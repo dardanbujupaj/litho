@@ -1,0 +1,6 @@
+{
+  "deadEnd": {
+    "kind": "malformed",
+    "note": "The header holds a picture whose blip names no image: Word prints a frame reading \"The picture can't be displayed\", litho prints nothing for it"
+  }
+}

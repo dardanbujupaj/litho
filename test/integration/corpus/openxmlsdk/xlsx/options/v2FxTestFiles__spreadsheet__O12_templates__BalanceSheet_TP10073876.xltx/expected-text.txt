@@ -1,0 +1,79 @@
+Your Company Name Balance Sheet
+2007 2008
+Assets
+Current assets:
+Cash - -
+Investments - -
+Inventories - -
+Accounts receivable - -
+Pre-paid expenses - -
+Other - -
+Total current assets - -
+Fixed assets:
+Property and equipment - -
+Leasehold improvements - -
+Equity and other investments - -
+Less accumulated depreciation - -
+Total fixed assets - -
+Other assets:
+Goodwill - -
+Total other assets - -
+Total assets - -
+2007 2008
+Liabilities and owner's equity
+Current liabilities:
+Accounts payable - -
+Accrued wages - -
+Accrued compensation - -
+Income taxes payable - -
+Unearned revenue - -
+Other - -
+Total current liabilities - -
+Long-term liabilities:
+Mortgage payable - -
+Total long-term liabilities - -
+Owner's equity:
+Investment capital - -
+Accumulated retained earnings - -
+Total owner's equity - -
+Total liabilities and owner's equity - -
+Balance - -
+Year-over-year comparison
+1.00
+0.90
+0.80
+0.70
+0.60
+0.50
+0.40
+0.30
+0.20
+0.10
+-
+Cash
+Investments
+Inventories
+Accounts receivable
+Pre-paid expenses
+Other
+Total current assets
+Property and equipment
+Leasehold improvements
+Equity and other investments
+Less accumulated depreciation
+Total fixed assets
+Goodwill
+Total other assets
+Accounts payable
+Accrued wages
+Accrued compensation
+Income taxes payable
+Unearned revenue
+Other
+Total current liabilities
+Mortgage payable
+Total long-term liabilities
+Investment capital
+Accumulated retained earnings
+Total owner's equity
+2007 2008

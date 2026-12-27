@@ -4,8 +4,8 @@ SpreadsheetML workbooks scored by the `diff` feature (see `FEATURES.md`) against
 
 | Path                | What it holds                                                                                                                                                              |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `documents.json`    | The 280 LibreOffice test workbooks, each by its ID, `<module>/<file>.xlsx` (`sc/tdf123.xlsx`, `chart2/tdf456.xlsx`)                                                        |
-| `files.sha256`      | Every fetched file, `<sha256>  <path in LibreOffice core>`: the 280 workbooks and `COPYING.MPL`                                                                            |
+| `documents.json`    | The 290 LibreOffice test workbooks, each by its ID, `<module>/<file>.xlsx` (`sc/tdf123.xlsx`, `chart2/tdf456.xlsx`)                                                        |
+| `files.sha256`      | Every fetched file, `<sha256>  <path in LibreOffice core>`: the 290 workbooks and `COPYING.MPL`                                                                            |
 | `corpus update`     | Selects the workbooks from a LibreOffice core checkout and writes the two files above                                                                                      |
 | `corpus fetch`      | `make corpus-fetch CORPUS=libreoffice/xlsx`: downloads each listed file at the pinned commit into `testdata/libreoffice/xlsx/sources/`, refusing one whose hash differs    |
 | `corpus references` | `make corpus-references CORPUS=libreoffice/xlsx`: converts every source through Microsoft Graph into `testdata/libreoffice/xlsx/references/<name>.pdf` and `manifest.json` |
@@ -26,7 +26,7 @@ make corpus CORPUS=libreoffice/xlsx FEATURE=diff # every missing step, then the 
 
 - it is at most 150 KiB;
 - its name is plain ASCII (letters, digits, dot, underscore, hyphen), so every shell and form field carries it intact;
-- it is a zip package holding `xl/workbook.xml`, and none of `xl/embeddings/`, `xl/activeX/`, `xl/vbaProject.bin`, or an EMF, WMF, SVM or TIFF picture: embedded objects, ActiveX controls, macros and the picture formats litho does not decode are out of scope. Charts are kept: the chart2 directory is there for them;
+- it is a zip package holding `xl/workbook.xml`, and none of `xl/embeddings/`, `xl/activeX/`, `xl/vbaProject.bin`, or an EMF, WMF, SVM or TIFF picture. Charts are kept: the chart2 directory is there for them;
 - the route converts it: every candidate did on the first run, so the script's `REFUSED` names none of this corpus.
 
 The candidates of each directory are sorted by name and the first ones kept, up to its cap:
@@ -38,6 +38,8 @@ The candidates of each directory are sorted by name and the first ones kept, up 
 | Total                        | 445       | 426        | 280 |
 
 `sc/qa/unit/data/xlsx` holds 352 files with its subdirectories (`pass/`, `fail/`, `indeterminate/` and the pivot table, data table, shared formula and track changes tests), which the script does not read.
+
+The workbooks left out for an EMF, WMF or TIFF picture alone, or for an embedded object, are selected beside them when they hold such a picture, by the rule the docx corpus's `FIXTURES.md` states. That adds 10 workbooks: 7 of `sc/qa/unit/data/xlsx` and 3 of `chart2/qa/extras/data/xlsx`.
 
 LibreOffice's test documents are under the Mozilla Public License 2.0 (some also under the LGPL 3.0 or later, `COPYING.MPL` is fetched beside them): they are downloaded for testing and never committed or redistributed.
 
@@ -51,7 +53,7 @@ With LibreOffice's references, before Microsoft's replaced them on 2026-11-11, e
 
 ## Refused by Microsoft
 
-28 of the 280: 17 have nothing to print (`XLSNothingToPrint`), Excel refusing a PDF rather than writing an empty one, and 11 Excel reads as corrupt (`XLSCorruptFile`). They have no reference and are not scored.
+29 of the 290: 18 have nothing to print (`XLSNothingToPrint`), Excel refusing a PDF rather than writing an empty one, and 11 Excel reads as corrupt (`XLSCorruptFile`). They have no reference and are not scored.
 
 ## Disagreements with LibreOffice's references
 

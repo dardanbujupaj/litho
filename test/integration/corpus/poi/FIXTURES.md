@@ -1,12 +1,12 @@
 # poi corpus fixtures
 
-Apache POI's test documents scored by the `diff` feature (see `FEATURES.md`) against Microsoft Office as Office for the web prints them through Microsoft Graph, as the libreoffice OOXML corpora are (see `corpus/libreoffice/docx/FIXTURES.md`). Office refuses some, which go unscored: in docx 4 it cannot open and 7 signed documents (`ErrorCodeLimitExceeded`); in xlsx 12 with nothing to print, 2 corrupt and 1 over its page limit; in pptx 2 corrupt and 3 signed; in doc 1 failing its security check; in xls 17 with nothing to print, 1 corrupt and 1 over the page limit; in ppt 2 it cannot read. POI's `test-data/` holds the documents its bug reports came with, most written by Microsoft Office, in the OOXML formats and in the Word, Excel and PowerPoint 97 to 2003 binary formats. Only the lists and the hashes are committed: `make corpus-fetch CORPUS=poi` downloads the documents at the commit `POI_COMMIT` pins, and `make office-references SOURCES=poi` builds their references in the testdata, both as the libreoffice corpora's `FIXTURES.md` documents.
+Apache POI's test documents scored by the `diff` feature (see `FEATURES.md`) against Microsoft Office as Office for the web prints them through Microsoft Graph, as the libreoffice OOXML corpora are (see `corpus/libreoffice/docx/FIXTURES.md`). Office refuses some, which go unscored: in docx 4 it cannot open and 7 signed documents (`ErrorCodeLimitExceeded`); in xlsx 12 with nothing to print, 2 corrupt and 1 over its page limit; in pptx 3 corrupt, 3 signed and 1 whose archive it cannot read; in doc 1 failing its security check; in xls 17 with nothing to print, 1 corrupt and 1 over the page limit; in ppt 2 it cannot read. POI's `test-data/` holds the documents its bug reports came with, most written by Microsoft Office, in the OOXML formats and in the Word, Excel and PowerPoint 97 to 2003 binary formats. Only the lists and the hashes are committed: `make corpus-fetch CORPUS=poi` downloads the documents at the commit `POI_COMMIT` pins, and `make office-references SOURCES=poi` builds their references in the testdata, both as the libreoffice corpora's `FIXTURES.md` documents.
 
 | Corpus     | Documents | Extensions             |
 | ---------- | --------- | ---------------------- |
-| `poi/docx` | 129       | `.docx`, `.dotx`       |
-| `poi/xlsx` | 200       | `.xlsx`, `.xltx`       |
-| `poi/pptx` | 57        | `.pptx`, `.potx`       |
+| `poi/docx` | 141       | `.docx`, `.dotx`       |
+| `poi/xlsx` | 210       | `.xlsx`, `.xltx`       |
+| `poi/pptx` | 74        | `.pptx`, `.potx`       |
 | `poi/doc`  | 85        | `.doc`, Word 97+       |
 | `poi/xls`  | 200       | `.xls`, BIFF8          |
 | `poi/ppt`  | 73        | `.ppt`, PowerPoint 97+ |
@@ -32,17 +32,22 @@ litho reads none of the binary formats yet: the `doc`, `xls` and `ppt` cells sco
 
 The qualifying documents are sorted by ID and the first 200 of each format kept.
 
+The DOCX, XLSX and PPTX documents left out for an EMF, WMF or TIFF picture alone, or for an embedded object its picture stands for, are selected beside them, up to 60 of each format, each of at most 1 MiB: a document that holds an EMF, WMF or TIFF picture (`.emf`, `.wmf`, `.emz`, `.wmz`, `.tif`, `.tiff`) and no macros, ActiveX control, SVM picture, audio or video (`metafileQualifies` in `cmd/corpus/select_qualify.go`). Their embedded objects stay: the picture is most often the preview an application prints in place of one. The documents selected without them keep their place, so a list only grows. That adds 12 documents in docx, 10 in xlsx and 17 in pptx. POI's list of exceptions and the rule on identical bytes apply to them too.
+
 POI is under the Apache License 2.0; its test documents come from its bug reports and are downloaded for testing, never committed.
 
 ## Expected text
 
-Three references hold part of the text, text the page does not show, or words in broken tokens. Each keeps, under `<format>/options/<fixture ID with / written __>/`, an `options.json` naming `expectedText` and the file `expected-text.txt` it names: the page's text in reading order, written from the source's runs and read against the reference drawn at 72 dpi. `corpus update` rewrites the lists alone and leaves the directory, and a directory that names no listed fixture fails the corpus's load. The `diff` cell scores litho's text against the file and reads the reference for the pages, layout, links and outline alone; the reference is the one built without the file (`FEATURES.md`, "Expected text").
+Six references hold part of the text, text the page does not show, or words in broken tokens. Each keeps, under `<format>/options/<fixture ID with / written __>/`, an `options.json` naming `expectedText` and the file `expected-text.txt` it names: the page's text in reading order, written from the source's runs and read against the reference drawn at 72 dpi. `corpus update` rewrites the lists alone and leaves the directory, and a directory that names no listed fixture fails the corpus's load. The `diff` cell scores litho's text against the file and reads the reference for the pages, layout, links and outline alone; the reference is the one built without the file (`FEATURES.md`, "Expected text").
 
 | Fixture                                       | What the reference does                                                                                                                                                                                 |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pptx` `slideshow/smartart-rotated-text.pptx` | Draws the text of turned SmartArt nodes and of a turned text box as outlines                                                                                                                            |
 | `pptx` `slideshow/smartart-simple.pptx`       | Spaces the slide's text box out of its words, so a word reads as several tokens (`cont ains`)                                                                                                           |
 | `xlsx` `spreadsheet/57362.xlsx`               | Writes the chart crossing pages 2 and 3 whole on page 3 under the clip of the print area, its right value axis title `Axis Title` included, which page 3 does not show; pages 1 and 2 hold litho's text |
+| `pptx` `slideshow/ArtisticEffectSample.pptx`  | Spaces the first slide's footer out of its words, so a word reads as several tokens (`Co pyrigh t`)                                                                                                     |
+| `pptx` `slideshow/bug65228.pptx`              | Draws the slide's footer and its number as outlines; holds the title                                                                                                                                    |
+| `xlsx` `spreadsheet/49156.xlsx`               | Writes column K, past the print area `$A$1:$J$78`, in the first page's text, 30 cells of digits no page shows                                                                                           |
 
 ## Dead ends
 

@@ -4,9 +4,9 @@ The Open XML SDK's test documents scored by the `diff` feature (see `FEATURES.md
 
 | Corpus            | Documents | Extensions       |
 | ----------------- | --------- | ---------------- |
-| `openxmlsdk/docx` | 250       | `.docx`, `.dotx` |
-| `openxmlsdk/xlsx` | 63        | `.xlsx`, `.xltx` |
-| `openxmlsdk/pptx` | 182       | `.pptx`, `.potx` |
+| `openxmlsdk/docx` | 305       | `.docx`, `.dotx` |
+| `openxmlsdk/xlsx` | 99        | `.xlsx`, `.xltx` |
+| `openxmlsdk/pptx` | 185       | `.pptx`, `.potx` |
 
 | Path                      | What it holds                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -18,13 +18,13 @@ The Open XML SDK's test documents scored by the `diff` feature (see `FEATURES.md
 
 ## How the documents were chosen
 
-`corpus update` walks `test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage` and keeps a document of the format's extensions when it is at most 150 KiB, is not under `Robustness/` (malformed on purpose), qualifies as `corpus update` (`cmd/corpus/select_qualify.go`) decides (see `poi/FIXTURES.md`), and its bytes are not those of a document already kept: the storage holds several sets twice. A file name holds spaces and other characters a shell or a form field mangles, so its ID writes each run of them `_`. The qualifying documents are sorted by ID and the first 250 of each format kept.
+`corpus update` walks `test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage` and keeps a document of the format's extensions when it is at most 150 KiB, is not under `Robustness/` (malformed on purpose), qualifies as `corpus update` (`cmd/corpus/select_qualify.go`) decides (see `poi/FIXTURES.md`), and its bytes are not those of a document already kept: the storage holds several sets twice. A file name holds spaces and other characters a shell or a form field mangles, so its ID writes each run of them `_`. The qualifying documents are sorted by ID and the first 250 of each format kept. The documents left out for an EMF, WMF or TIFF picture alone, or for an embedded object, are selected beside them when they hold such a picture, by the rule `poi/FIXTURES.md` states: 55 documents in docx, 36 in xlsx and 3 in pptx.
 
 The Open XML SDK is under the MIT licence; its test documents are downloaded for testing, never committed.
 
 ## Expected text
 
-Seventeen references hold no text, or part of it, or read it one letter a token, where the page shows text. Each keeps, under `options/<fixture ID with / written __>/`, an `options.json` naming `expectedText` and the file `expected-text.txt` it names: the page's text in reading order, written from the source's runs and read against the reference drawn at 72 dpi. `corpus update` rewrites the lists alone and leaves the directory, and a directory that names no listed fixture fails the corpus's load. The `diff` cell scores litho's text against the file and reads the reference for the pages, layout, links and outline alone; the reference is the one built without the file (`FEATURES.md`, "Expected text").
+Eighteen references hold no text, or part of it, or read it one letter a token, where the page shows text. Each keeps, under `options/<fixture ID with / written __>/`, an `options.json` naming `expectedText` and the file `expected-text.txt` it names: the page's text in reading order, written from the source's runs and read against the reference drawn at 72 dpi. `corpus update` rewrites the lists alone and leaves the directory, and a directory that names no listed fixture fails the corpus's load. The `diff` cell scores litho's text against the file and reads the reference for the pages, layout, links and outline alone; the reference is the one built without the file (`FEATURES.md`, "Expected text").
 
 | Fixture                                                                                                   | What the reference does                                                                                                                          |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -38,6 +38,7 @@ Seventeen references hold no text, or part of it, or read it one letter a token,
 | `pptx` `v2FxTestFiles/asSources/presentation/Text_withExtrusion_200chars*.pptx` (3)                       | As above                                                                                                                                         |
 | `pptx` `v2FxTestFiles/presentation/Text_withEffects_100chars*.pptx` (3), `Text_withEffects_200chars.pptx` | Holds the title; draws the bullets, in capitals (`cap="all"`) with a reflection, as a picture                                                    |
 | `xlsx` `O14ISOStrict/Graphics/3DRotation-O12-XL-OartTextEffects.xlsx`                                     | Draws 14 of the 15 `Some Text` shapes, turned in 3-D, as 200 ppi pictures; five cross the page's right edge, so their `Text` shows on page 2 too |
+| `xlsx` `v2FxTestFiles/spreadsheet/O12_templates/BalanceSheet_TP10073876.xltx`                             | Draws the 26 turned category labels of the chart sheet's 3-D columns as outlines; holds the table and the rest of the chart                      |
 
 ## Dead ends
 

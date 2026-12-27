@@ -4,8 +4,8 @@ DOCX documents scored by the `diff` feature (see `FEATURES.md`) against Microsof
 
 | Path                | What it holds                                                                                                                                                              |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `documents.json`    | The 350 LibreOffice test documents, each by its ID, `<dir>/<file>.docx` (`ooxmlexport/tdf123.docx`)                                                                        |
-| `files.sha256`      | Every fetched file, `<sha256>  <path in LibreOffice core>`: the 350 documents and `COPYING.MPL`                                                                            |
+| `documents.json`    | The 425 LibreOffice test documents, each by its ID, `<dir>/<file>.docx` (`ooxmlexport/tdf123.docx`)                                                                        |
+| `files.sha256`      | Every fetched file, `<sha256>  <path in LibreOffice core>`: the 425 documents and `COPYING.MPL`                                                                            |
 | `corpus update`     | Selects the documents from a LibreOffice core checkout and writes the two files above                                                                                      |
 | `corpus fetch`      | `make corpus-fetch CORPUS=libreoffice/docx`: downloads each listed file at the pinned commit into `testdata/libreoffice/docx/sources/`, refusing one whose hash differs    |
 | `corpus references` | `make corpus-references CORPUS=libreoffice/docx`: converts every source through Microsoft Graph into `testdata/libreoffice/docx/references/<name>.pdf` and `manifest.json` |
@@ -28,7 +28,7 @@ make corpus CORPUS=libreoffice/docx FEATURE=diff # every missing step, then the 
 
 - it is at most 150 KiB;
 - its name is plain ASCII (letters, digits, dot, underscore, hyphen), so every shell and form field carries it intact;
-- it is a zip package holding `word/document.xml`, and none of `word/embeddings/`, `word/charts/`, `word/diagrams/`, `word/activeX/`, a `vbaProject.bin`, or an EMF, WMF, SVM or TIFF picture: embedded objects, charts, SmartArt, ActiveX controls, macros and the picture formats litho does not decode are out of scope;
+- it is a zip package holding `word/document.xml`, and none of `word/embeddings/`, `word/charts/`, `word/diagrams/`, `word/activeX/`, a `vbaProject.bin`, or an EMF, WMF, SVM or TIFF picture;
 - the route converts it: `math-malformed_xml.docx` (malformed on purpose, answered 400) is left out by name.
 
 The candidates of each directory are sorted by name and the first ones kept, up to its cap:
@@ -40,11 +40,13 @@ The candidates of each directory are sorted by name and the first ones kept, up 
 | `layout`      | 107       | 74         | 40  |
 | Total         | 1616      | 1438       | 350 |
 
+The documents left out for an EMF, WMF or TIFF picture alone, or for an embedded object its picture stands for, are selected beside them, up to 60 of each directory, each of at most 1 MiB: a document that holds an EMF, WMF or TIFF picture (`.emf`, `.wmf`, `.emz`, `.wmz`, `.tif`, `.tiff`) and no macros, ActiveX control, SVM picture, audio or video (`metafileQualifies` in `cmd/corpus/select_qualify.go`). Embedded objects, charts and SmartArt stay in these: the picture is most often the preview Word prints in place of an object. The rest of the name and refusal rules above apply. The documents selected without them keep their place, so a list only grows. That adds 75 documents: 60 of `ooxmlexport`, 12 of `ooxmlimport` and 3 of `layout`.
+
 LibreOffice's test documents are under the Mozilla Public License 2.0 (some also under the LGPL 3.0 or later, `COPYING.MPL` is fetched beside them): they are downloaded for testing and never committed or redistributed.
 
 ## Fonts
 
-The cell converts with the fixture fonts `corpus fetch --corpus=fonts` installs, the font files of the Gotenberg image, with `corefonts` and the free equivalents after them (see `corpus/fonts/FIXTURES.md`): Carlito and Caladea for Calibri and Cambria, Liberation for Arial, Times New Roman and Courier New, DejaVu, Noto Sans and Serif CJK, Noto Core (Noto Sans and Noto Serif, which draw a sans or a serif family the image does not install, and the script families), URW base 35 (C059, Nimbus), Noto Color Emoji, which litho does not draw, and OpenSymbol (LibreOffice's bullet and symbol font). Of the committed sources, `contract` draws its list bullets in OpenSymbol, and `i18n` draws some characters in Noto Serif and its emoji in Noto Color Emoji; of the 350 fetched references, 15 draw Noto Sans, 21 Noto Serif, 9 OpenSymbol, 3 a URW face and 1 Noto Serif CJK. The standard 14 fonts the form fields' appearances name (Times-Roman, Helvetica, unembedded) are never drawn: the annotations are left out.
+The cell converts with the fixture fonts `corpus fetch --corpus=fonts` installs, the font files of the Gotenberg image, with `corefonts` and the free equivalents after them (see `corpus/fonts/FIXTURES.md`): Carlito and Caladea for Calibri and Cambria, Liberation for Arial, Times New Roman and Courier New, DejaVu, Noto Sans and Serif CJK, Noto Core (Noto Sans and Noto Serif, which draw a sans or a serif family the image does not install, and the script families), URW base 35 (C059, Nimbus), Noto Color Emoji, which litho does not draw, and OpenSymbol (LibreOffice's bullet and symbol font). Of the committed sources, `contract` draws its list bullets in OpenSymbol, and `i18n` draws some characters in Noto Serif and its emoji in Noto Color Emoji; of the references of the 350 documents selected without such a picture, 15 draw Noto Sans, 21 Noto Serif, 9 OpenSymbol, 3 a URW face and 1 Noto Serif CJK. The standard 14 fonts the form fields' appearances name (Times-Roman, Helvetica, unembedded) are never drawn: the annotations are left out.
 
 ## How the rig was proven
 
@@ -52,7 +54,7 @@ With LibreOffice's references, before Microsoft's replaced them on 2026-11-11, e
 
 ## Refused by Microsoft
 
-9 of the 350: Word for the web cannot open them (`WordCantOpenDocument`), LibreOffice bug reports whose files are malformed on purpose. They have no reference and are not scored.
+11 of the 425: Word for the web cannot open 9 (`WordCantOpenDocument`), LibreOffice bug reports whose files are malformed on purpose, and reads 2 as corrupt (`WordCorruptFile`), `ooxmlexport/mathtype.docx` and `ooxmlimport/ole-anchor.docx`. They have no reference and are not scored.
 
 ## Disagreements with LibreOffice's references
 
@@ -67,18 +69,22 @@ Recorded while LibreOffice built this corpus's references, until 2026-11-11: the
 
 ## Expected text
 
-Four references hold no text, or part of it, where the page shows text: Office for the web draws the text as outlines or a picture. Each keeps, under `options/<fixture ID with / written __>/`, an `options.json` naming `expectedText` and the file `expected-text.txt` it names: the page's text in reading order, written from the source's runs and read against the reference drawn at 72 dpi. `corpus update` rewrites the lists alone and leaves the directory, and a directory that names no listed fixture fails the corpus's load. The `diff` cell scores litho's text against the file and reads the reference for the pages, layout, links and outline alone; the reference is the one built without the file (`FEATURES.md`, "Expected text").
+Eight references hold no text, or part of it, where the page shows text: Office for the web draws the text as outlines or a picture. Each keeps, under `options/<fixture ID with / written __>/`, an `options.json` naming `expectedText` and the file `expected-text.txt` it names: the page's text in reading order, written from the source's runs and read against the reference drawn at 72 dpi. `corpus update` rewrites the lists alone and leaves the directory, and a directory that names no listed fixture fails the corpus's load. The `diff` cell scores litho's text against the file and reads the reference for the pages, layout, links and outline alone; the reference is the one built without the file (`FEATURES.md`, "Expected text").
 
-| Fixture                                    | What the reference does                                                                                      |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `ooxmlexport/fdo73247.docx`                | Draws a turned text box with a reflection as a picture                                                       |
-| `ooxmlexport/fdo76249.docx`                | Draws the locked canvas, its two words included, as a picture                                                |
-| `ooxmlexport/TextEffects_TextFill.docx`    | Holds `TextFill:` and `GradientFill`; draws `SolidFill` as outlines. `NoFill` prints nothing and is left out |
-| `ooxmlexport/TextEffects_TextOutline.docx` | Holds `NoLine`; draws the gradient and solid outlined runs as paths                                          |
+| Fixture                                            | What the reference does                                                                                                                |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `ooxmlexport/fdo73247.docx`                        | Draws a turned text box with a reflection as a picture                                                                                 |
+| `ooxmlexport/fdo76249.docx`                        | Draws the locked canvas, its two words included, as a picture                                                                          |
+| `ooxmlexport/TextEffects_TextFill.docx`            | Holds `TextFill:` and `GradientFill`; draws `SolidFill` as outlines. `NoFill` prints nothing and is left out                           |
+| `ooxmlexport/TextEffects_TextOutline.docx`         | Holds `NoLine`; draws the gradient and solid outlined runs as paths                                                                    |
+| `ooxmlexport/TextEffects_Groupshapes.docx`         | Draws the word of a shape in a group, under a glow, a shadow and a reflection, as outlines                                             |
+| `ooxmlexport/TextEffects_InStyle.docx`             | Draws the one word, its effects stated by its style, as outlines                                                                       |
+| `ooxmlexport/tdf135653.docx`                       | Draws the preview of an embedded object, an icon over its label, as a picture                                                          |
+| `ooxmlimport/tdf143476_lockedCanvas_position.docx` | Draws the WordArt of a locked canvas, warped and turned, as outlines; litho's extraction reads the turned words in pieces (text 0.727) |
 
 ## Dead ends
 
-Seven fixtures fail `diff` for a reason no converter faithful to the application's page can act on. Each keeps, under `options/<fixture ID with / written __>/`, an `options.json` naming `deadEnd`, its kind and a line saying what the reference or the document does: the `diff` cell leaves it unscored with that reason and its scores, counts it in `dead_end`, and fails it once its scores clear the bars (`FEATURES.md`, "Dead ends"). The scores in parentheses are those of litho's conversion against the reference.
+Nine fixtures fail `diff` for a reason no converter faithful to the application's page can act on. Each keeps, under `options/<fixture ID with / written __>/`, an `options.json` naming `deadEnd`, its kind and a line saying what the reference or the document does: the `diff` cell leaves it unscored with that reason and its scores, counts it in `dead_end`, and fails it once its scores clear the bars (`FEATURES.md`, "Dead ends"). The scores in parentheses are those of litho's conversion against the reference.
 
 | Fixture                                | Kind      | What the reference or the document does, and the evidence                                                                                                                                                                                                                                                                                                                                                                                             |
 | -------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -89,3 +95,5 @@ Seven fixtures fail `diff` for a reason no converter faithful to the application
 | `ooxmlimport/WordArt.docx`             | font      | VML WordArt in Arial Black, which the reference writes as outlines, so the face check never reads the face; litho draws the same arch in a fallback face (layout 0)                                                                                                                                                                                                                                                                                   |
 | `ooxmlimport/tdf103664.docx`           | invisible | A Wingdings check mark (`w:sym`): Word's text reads `✓`, litho draws the same glyph with no text (text 0, layout 0.868)                                                                                                                                                                                                                                                                                                                               |
 | `ooxmlimport/tdf108849.docx`           | malformed | The body ends with two `w:sectPr` of contradicting page sizes after a paragraph's own (pages 0.5)                                                                                                                                                                                                                                                                                                                                                     |
+| `ooxmlexport/fdo83057.docx`            | malformed | The header holds a picture whose blip names no image (`a:blip` with neither `r:embed` nor `r:link`): Word prints an empty frame that reads "The picture can't be displayed", litho prints nothing for it; the rest of the page agrees (layout 0.305; text 1)                                                                                                                                                                                          |
+| `ooxmlimport/tdf119200.docx`           | invisible | Seven equation previews, a set sign of Symbol each: Word's text holds their Private Use codes, litho draws the same glyphs, alike at 200 dpi, with other text (text 0, layout 0.834)                                                                                                                                                                                                                                                                  |

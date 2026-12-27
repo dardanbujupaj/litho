@@ -4,8 +4,8 @@ PresentationML presentations scored by the `diff` feature (see `FEATURES.md`) ag
 
 | Path                | What it holds                                                                                                                                                              |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `documents.json`    | The 315 LibreOffice test presentations, each by its ID, `<module>/<file>.pptx` (`sd/tdf123.pptx`, `oox/tdf456.pptx`, `chart2/a.pptx`, `sd-data/b.pptx`)                    |
-| `files.sha256`      | Every fetched file, `<sha256>  <path in LibreOffice core>`: the 315 presentations and `COPYING.MPL`                                                                        |
+| `documents.json`    | The 327 LibreOffice test presentations, each by its ID, `<module>/<file>.pptx` (`sd/tdf123.pptx`, `oox/tdf456.pptx`, `chart2/a.pptx`, `sd-data/b.pptx`)                    |
+| `files.sha256`      | Every fetched file, `<sha256>  <path in LibreOffice core>`: the 327 presentations and `COPYING.MPL`                                                                        |
 | `corpus update`     | Selects the presentations from a LibreOffice core checkout and writes the two files above                                                                                  |
 | `corpus fetch`      | `make corpus-fetch CORPUS=libreoffice/pptx`: downloads each listed file at the pinned commit into `testdata/libreoffice/pptx/sources/`, refusing one whose hash differs    |
 | `corpus references` | `make corpus-references CORPUS=libreoffice/pptx`: converts every source through Microsoft Graph into `testdata/libreoffice/pptx/references/<name>.pdf` and `manifest.json` |
@@ -26,7 +26,7 @@ make corpus CORPUS=libreoffice/pptx FEATURE=diff # every missing step, then the 
 
 - it is at most 150 KiB;
 - its name is plain ASCII (letters, digits, dot, underscore, hyphen), so every shell and form field carries it intact;
-- it is a zip package holding `ppt/presentation.xml`, and none of `ppt/activeX/`, `ppt/vbaProject.bin`, an EMF, WMF, SVM or TIFF picture, or an audio or video file (`.mp4 .mov .avi .wmv .mp3 .wav .m4a`): ActiveX controls, macros, the picture formats litho does not decode and the media a PDF cannot play are out of scope. A part under `ppt/embeddings/` is allowed when no relationship but a chart's targets it: the workbook a chart keeps its data in (ECMA-376 Part 1, 21.2.2.63), which nothing draws. Charts are kept: the chart2 directory is there for them; an embedded object is not;
+- it is a zip package holding `ppt/presentation.xml`, and none of `ppt/activeX/`, `ppt/vbaProject.bin`, an EMF, WMF, SVM or TIFF picture, or an audio or video file (`.mp4 .mov .avi .wmv .mp3 .wav .m4a`): ActiveX controls, macros and the media a PDF cannot play are out of scope. A part under `ppt/embeddings/` is allowed when no relationship but a chart's targets it: the workbook a chart keeps its data in (ECMA-376 Part 1, 21.2.2.63), which nothing draws. Charts are kept: the chart2 directory is there for them; an embedded object is not;
 - the route converts it: every candidate did on the first run, so the script's `REFUSED` names none of this corpus.
 
 The candidates of each directory are sorted by name and the first ones kept, up to its cap:
@@ -41,6 +41,8 @@ The candidates of each directory are sorted by name and the first ones kept, up 
 
 `sd/qa/unit/data/pptx` holds 403 files with its subdirectories (`pass/`, `fail/`, `indeterminate/`) and its 4 `.odp` and 1 `.ppt` files, which the script does not read; `oox/qa/unit/data` holds 152 files, 61 of them `.pptx`, the DrawingML shape tests.
 
+The presentations left out for an EMF, WMF or TIFF picture alone, or for an embedded object, are selected beside them when they hold such a picture, by the rule the docx corpus's `FIXTURES.md` states. That adds 12 presentations: 10 of `sd/qa/unit/data/pptx`, 1 of `oox/qa/unit/data` and 1 of `chart2/qa/extras/data/pptx`.
+
 LibreOffice's test documents are under the Mozilla Public License 2.0 (some also under the LGPL 3.0 or later, `COPYING.MPL` is fetched beside them): they are downloaded for testing and never committed or redistributed.
 
 ## Fonts
@@ -53,7 +55,7 @@ With LibreOffice's references, before Microsoft's replaced them on 2026-11-11, e
 
 ## Refused by Microsoft
 
-4 of the 315: PowerPoint for the web reads 3 as corrupt (`PPTCannotOpenFileMetroFileCorruption`) and cannot open 1 (`PPTCannotOpenDocument`). They have no reference and are not scored.
+4 of the 327: PowerPoint for the web reads 3 as corrupt (`PPTCannotOpenFileMetroFileCorruption`) and cannot open 1 (`PPTCannotOpenDocument`). They have no reference and are not scored.
 
 ## Disagreements with LibreOffice's references
 
