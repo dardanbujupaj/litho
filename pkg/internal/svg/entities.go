@@ -76,7 +76,7 @@ var predefinedEntities = map[string]bool{"lt": true, "gt": true, "amp": true, "a
 // internal subset, and when the subset does not read as XML: the HTML
 // parser then reads the file as it stands. The text read, the
 // document's and each replacement text expanded, and the text written
-// may each not pass [maxSourceBytes]: past it [ErrTooLarge], before the
+// may each not pass [MaxSourceBytes]: past it [ErrTooLarge], before the
 // result's memory is taken. [ErrEntityNesting] reports a nesting past
 // the cap, [ErrEntityDeclarations] a subset of too many declarations.
 func expandEntities(data []byte) ([]byte, error) {
@@ -227,7 +227,7 @@ func (t *entityTable) subset(s []byte, i, depth int) (int, bool, error) {
 				if depth >= maxEntityExpansions {
 					return 0, false, ErrEntityNesting
 				}
-				if len(v) > maxSourceBytes-t.read {
+				if len(v) > MaxSourceBytes-t.read {
 					return 0, false, ErrTooLarge
 				}
 				t.read += len(v)
@@ -368,7 +368,7 @@ type expander struct {
 	t *entityTable
 	// read counts the bytes read, the document's and each replacement
 	// text's, and written the bytes written; both stay within
-	// maxSourceBytes. out receives them when write is set.
+	// MaxSourceBytes. out receives them when write is set.
 	read, written int
 	out           []byte
 	write         bool
@@ -383,7 +383,7 @@ func (e *expander) emit(b []byte) {
 	if e.err != nil {
 		return
 	}
-	if len(b) > maxSourceBytes-e.written {
+	if len(b) > MaxSourceBytes-e.written {
 		e.err = ErrTooLarge
 		return
 	}
@@ -397,7 +397,7 @@ func (e *expander) emit(b []byte) {
 // references to declared entities expanded; depth is 0 for the document,
 // else the nesting of the replacement text s is.
 func (e *expander) content(s []byte, depth int) error {
-	if len(s) > maxSourceBytes-e.read {
+	if len(s) > MaxSourceBytes-e.read {
 		return ErrTooLarge
 	}
 	e.read += len(s)
@@ -499,7 +499,7 @@ func (e *expander) attribute(v []byte) {
 			continue
 		}
 		v = v[n:]
-		if len(r) > maxSourceBytes-e.read {
+		if len(r) > MaxSourceBytes-e.read {
 			e.err = ErrTooLarge
 			return
 		}

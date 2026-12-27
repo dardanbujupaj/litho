@@ -44,7 +44,7 @@ func FuzzExpandEntities(f *testing.F) {
 	f.Add([]byte(valid))
 	f.Add([]byte(valid[:len(valid)/2]))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) > maxSourceBytes {
+		if len(data) > MaxSourceBytes {
 			return
 		}
 		out, err := expandEntities(data)
@@ -54,7 +54,7 @@ func FuzzExpandEntities(f *testing.F) {
 			}
 			return
 		}
-		if len(out) > maxSourceBytes {
+		if len(out) > MaxSourceBytes {
 			t.Fatalf("%d bytes past the cap", len(out))
 		}
 		if _, _, ok := doctypeStart(data); !ok && !bytes.Equal(out, data) {

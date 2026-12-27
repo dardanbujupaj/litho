@@ -179,7 +179,7 @@ func TestParse_Errors(t *testing.T) {
 	if _, err := Parse(context.Background(), []byte("<html><p>no drawing</p>"), Options{}); !errors.Is(err, ErrNotSVG) {
 		t.Errorf("no svg: %v, want ErrNotSVG", err)
 	}
-	if _, err := Parse(context.Background(), []byte(strings.Repeat(" ", maxSourceBytes+1)), Options{}); !errors.Is(err, ErrTooLarge) {
+	if _, err := Parse(context.Background(), []byte(strings.Repeat(" ", MaxSourceBytes+1)), Options{}); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("too large: %v, want ErrTooLarge", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -25,7 +25,7 @@ var (
 	// ErrNotSVG reports a source without an svg root element.
 	ErrNotSVG = errors.New("svg: no svg root element")
 	// ErrTooLarge reports a source past the size cap.
-	ErrTooLarge = fmt.Errorf("svg: source larger than %d bytes", maxSourceBytes)
+	ErrTooLarge = fmt.Errorf("svg: source larger than %d bytes", MaxSourceBytes)
 )
 
 // Raster is a decoded raster picture an image element draws.
@@ -168,7 +168,7 @@ type Document struct {
 // for a subset of too many declarations, [ErrNotSVG] when no svg
 // element is found, the budget's error, and ctx's error.
 func Parse(ctx context.Context, data []byte, opts Options) (*Document, error) {
-	if len(data) > maxSourceBytes {
+	if len(data) > MaxSourceBytes {
 		return nil, ErrTooLarge
 	}
 	if err := ctx.Err(); err != nil {

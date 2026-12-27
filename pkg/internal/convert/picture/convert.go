@@ -6,8 +6,8 @@
 // a JPEG or a JPEG 2000 file is written as it is, every other format
 // decoded and written losslessly. An SVG file stays vector, drawn by
 // package svg as an HTML page's picture is, and so does an EMF or a WMF
-// file, drawn by package metafile as an Office document's picture is; a
-// metafile is read gzip-compressed as well.
+// file, drawn by package metafile as an Office document's picture is; all
+// three are read gzip-compressed as well.
 package picture
 
 import (

@@ -167,6 +167,7 @@ func FuzzConvert(f *testing.F) {
 		corpusMetafile(f, "images-formats/word/media/image7.emf"),
 		corpusMetafile(f, "images-formats/word/media/image8.wmf"),
 		compress(f, corpusMetafile(f, "images-formats/word/media/image7.emf")),
+		compress(f, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="5" height="5"/></svg>`)),
 		plusOnly(),
 	} {
 		f.Add(data)

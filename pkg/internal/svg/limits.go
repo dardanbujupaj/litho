@@ -1,9 +1,9 @@
 package svg
 
-// maxSourceBytes caps the SVG text Parse reads. Anti-DoS guard, not
+// MaxSourceBytes caps the SVG text Parse reads. Anti-DoS guard, not
 // spec-mandated: icons and charts weigh a few kilobytes, and drawings
 // exported from illustration tools a few megabytes.
-const maxSourceBytes = 16 << 20
+const MaxSourceBytes = 16 << 20
 
 // maxElements caps the elements of one document, the ones a use element
 // instantiates counted again. Anti-DoS guard, not spec-mandated: a dense

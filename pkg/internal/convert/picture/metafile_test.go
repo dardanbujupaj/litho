@@ -8,12 +8,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -125,6 +127,65 @@ func TestConvert_RefusesMetafiles(t *testing.T) {
 		{"compressed, past the source cap", packed, Options{MaxInputBytes: int64(len(emf)) - 1}, limits.ErrInputTooLarge, "exceeds"},
 		{"compressed bomb", compress(t, slices.Concat(emf, make([]byte, limits.DefaultMaxConvertInputBytes))), Options{}, limits.ErrInputTooLarge, "exceeds"},
 		{"compressed metafile compressed", compress(t, packed), Options{}, office.ErrMalformed, "gzip"},
+	} {
+		if _, err := convert(tc.data, tc.o); !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: %v, want %v saying %q", tc.name, err, tc.want, tc.says)
+		}
+	}
+}
+
+// TestConvert_ReadsACompressedSVG checks that an .svgz file converts as the
+// SVG file it holds, whatever comes before its root and after its one gzip
+// member.
+func TestConvert_ReadsACompressedSVG(t *testing.T) {
+	t.Parallel()
+	const drawing = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><title>A bar</title><rect width="40" height="40"/></svg>`
+	for name, src := range map[string]string{
+		"bare":                 drawing,
+		"a declaration":        "\xef\xbb\xbf\r\n<?xml version=\"1.0\"?>" + drawing,
+		"a licence":            "<!--" + strings.Repeat("licence ", 1000) + "-->" + drawing,
+		"white space, a block": strings.Repeat(" ", compressedHeadBytes) + drawing,
+	} {
+		want, err := convert([]byte(src), Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, data := range [][]byte{compress(t, []byte(src)), append(compress(t, []byte(src)), "past the end"...)} {
+			got, err := convert(data, Options{})
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			if !reflect.DeepEqual(got.Pages, want.Pages) || got.Metadata.Title != "A bar" {
+				t.Errorf("%s: the compressed file's document is not the plain one's", name)
+			}
+		}
+	}
+}
+
+// TestConvert_RefusesCompressedSVGs checks the .svgz files that fail: one
+// cut short, one past the source cap or package svg's own once expanded,
+// and compressed markup that is no SVG, of any size.
+func TestConvert_RefusesCompressedSVGs(t *testing.T) {
+	t.Parallel()
+	const root = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">`
+	packed := compress(t, []byte(root+"</svg>"))
+	filler := strings.Repeat(" ", svg.MaxSourceBytes)
+	for _, tc := range []struct {
+		name string
+		data []byte
+		o    Options
+		want error
+		says string
+	}{
+		{"cut", packed[:len(packed)-8], Options{}, office.ErrMalformed, "gzip-compressed SVG"},
+		{"past the source cap", compress(t, []byte(root+filler[:4096]+"</svg>")), Options{MaxInputBytes: 4096}, limits.ErrInputTooLarge, "SVG exceeds"},
+		{"bomb", compress(t, []byte(root+filler)), Options{MaxInputBytes: 1 << 30}, limits.ErrInputTooLarge, "SVG exceeds 16777216 bytes"},
+		{"HTML", compress(t, []byte("<html></html>")), Options{}, office.ErrMalformed, "gzip-compressed data"},
+		{"HTML past the cap", compress(t, []byte("<html>"+filler)), Options{MaxInputBytes: 1 << 30}, office.ErrMalformed, "gzip-compressed data"},
+		{"white space", compress(t, []byte(filler)), Options{}, office.ErrMalformed, "gzip-compressed data"},
+		{"compressed twice", compress(t, packed), Options{}, office.ErrMalformed, "gzip-compressed data"},
+		{"nothing", compress(t, nil), Options{}, office.ErrMalformed, "gzip-compressed data"},
 	} {
 		if _, err := convert(tc.data, tc.o); !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.says) {
 			t.Errorf("%s: %v, want %v saying %q", tc.name, err, tc.want, tc.says)

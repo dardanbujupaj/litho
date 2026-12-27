@@ -63,7 +63,7 @@ const maxTagNameBytes = 256
 // and a file that keeps its colours, styles or path data in them, or that
 // opens with a licence in a comment, writes more than [svgHeadBytes]
 // before its root. It is the most an SVG drawing may hold (package svg's
-// maxSourceBytes): markup that runs past it leaves no drawing to tell.
+// MaxSourceBytes): markup that runs past it leaves no drawing to tell.
 const svgSubsetBytes = 16 << 20
 
 // jp2Signature is the JPEG 2000 Signature box every JP2 file starts with
@@ -230,7 +230,7 @@ func doctypeEnd(s []byte, i int) (int, bool, bool) {
 // HEIF and AVIF (an ISO base media file whose ftyp box names a brand of
 // ISO/IEC 23008-12 or of AV1 Image File Format), JPEG XL (ISO/IEC 18181-2,
 // a bare codestream or the container), a cursor (the icon directory of
-// type 2) and a gzip-compressed SVG. "" for anything else.
+// type 2) and gzip-compressed data. "" for anything else.
 func Unsupported(data []byte) string {
 	switch {
 	case len(data) >= 12 && string(data[4:8]) == "ftyp":

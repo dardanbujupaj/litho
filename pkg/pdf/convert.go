@@ -287,7 +287,7 @@ func (k convertKind) name() string {
 //     alone, AVIF, HEIF and JPEG XL, within an HTML or Office document JPEG
 //     2000, and within an OpenDocument file ICO too, which [FromImage]
 //     reads as files of their own and which Chromium or LibreOffice do not
-//     draw in a page either. A gzip-compressed EMF or WMF within a
+//     draw in a page either. A gzip-compressed SVG, EMF or WMF within a
 //     document, which [FromImage] reads as well.
 //   - Values: a number, date or list format litho does not know prints in
 //     a default one.
@@ -669,7 +669,8 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 
 // FromImage returns the conversion of src, an image file: PNG, JPEG, GIF,
 // WebP, BMP, TIFF, JPEG 2000, ICO, SVG, or a Windows metafile, EMF or WMF,
-// the last two gzip-compressed (.emz, .wmz) or not, told from its bytes.
+// the last three gzip-compressed (.svgz, .emz, .wmz) or not, told from its
+// bytes.
 //
 // # Pages
 //
@@ -761,8 +762,8 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 //
 // # Not supported
 //
-// HEIF, AVIF, JPEG XL, cursors and gzip-compressed SVG fail with
-// [ErrConvertMalformed], their message naming the format. So do an EMF file of EMF+ records alone, or
+// HEIF, AVIF, JPEG XL and cursors fail with [ErrConvertMalformed], their
+// message naming the format. So do an EMF file of EMF+ records alone, or
 // any metafile that draws nothing because its records do not read; a BMP of
 // 2 bits a pixel, or of the Huffman or 24-bit run-length encoding of OS/2;
 // a TIFF page of CIE L*a*b* colours, of signed or floating-point samples,
@@ -775,7 +776,8 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 // A source that is no image of these formats, or whose bytes do not read as
 // its format, fails with [ErrConvertMalformed]. A source past
 // [models.Limits.MaxConvertInputBytes] fails with [ErrConvertInputTooLarge],
-// and so does a gzip-compressed file that expands past it. A bitmap inside a metafile past
+// and so do a gzip-compressed file that expands past it and an SVG file past
+// 16 MiB, expanded or not. A bitmap inside a metafile past
 // [models.Limits.MaxImagePixels] is left out with a warning.
 // A PNG that is not interlaced or a JPEG past
 // [models.Limits.MaxImagePixels], or whose decoded pixels alone pass
