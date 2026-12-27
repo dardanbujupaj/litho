@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/dib"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -46,5 +47,42 @@ func TestDIBDecode_ChargesAnEmbeddedPicture(t *testing.T) {
 			t.Errorf("budget %d: %d bytes held", tc.budget, mem.Held())
 		}
 		done()
+	}
+}
+
+// TestParse_BlendsRasterOperationsOnPaper checks the raster operations that
+// read what lies beneath a bitmap: those whose result on white is not the
+// bitmap itself, OR, XOR and an inversion, are blended on paper.
+func TestParse_BlendsRasterOperationsOnPaper(t *testing.T) {
+	bmi := le(uint32(40), int32(1), int32(1), uint16(1), uint16(1), uint32(0), uint32(0), int32(0), int32(0), uint32(0), uint32(0), uint32(0), uint32(0xFFFFFF))
+	bits := make([]byte, 4)
+	for _, tc := range []struct {
+		rop   uint32
+		blend typeset.BlendMode
+		paper bool
+	}{
+		{ropSrcPaint, typeset.BlendLighten, true},
+		{ropSrcInvert, typeset.BlendDifference, true},
+		{ropDstInvert, typeset.BlendDifference, true},
+		{ropSrcAnd, typeset.BlendMultiply, false},
+	} {
+		e := newEMF(100, 100).add(emrStretchDIBits, int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(1), int32(1),
+			uint32(80), uint32(len(bmi)), uint32(80+len(bmi)), uint32(len(bits)), uint32(0), tc.rop, int32(40), int32(30), bmi, bits)
+		var got *typeset.Group
+		var walk func([]typeset.Fragment)
+		walk = func(frags []typeset.Fragment) {
+			for _, f := range frags {
+				if g, ok := f.(*typeset.Group); ok {
+					if g.Blend != typeset.BlendNormal {
+						got = g
+					}
+					walk(g.Content)
+				}
+			}
+		}
+		walk(parseOK(t, e.bytes()).frags)
+		if got == nil || got.Blend != tc.blend || got.OnPaper != tc.paper {
+			t.Errorf("operation %#08x: group %+v, want blend %d, on paper %t", tc.rop, got, tc.blend, tc.paper)
+		}
 	}
 }

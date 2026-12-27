@@ -176,6 +176,13 @@ func (p *pageWriter) groupForm(ctx context.Context, content []Fragment, box [4]f
 	}
 	fw.endMark()
 	p.steps = fw.steps
+	if _, isolated := attrs["I"]; fw.paper != nil && !isolated && !mask {
+		// The page shows through the group: its paper is the page's.
+		if p.paper == nil {
+			p.paper = new(newBounds())
+		}
+		p.paper.box(Identity, fw.paper.x0, fw.paper.y0, fw.paper.x1, fw.paper.y1)
+	}
 	data := fw.buf.Bytes()
 	p.w.hashBytes(data)
 	stream, err := p.w.flateStream(ast.PdfDict{

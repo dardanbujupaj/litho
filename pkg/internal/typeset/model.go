@@ -558,6 +558,14 @@ type Group struct {
 	// Inside a transparency group's content the enclosing mode is Normal
 	// again (ISO 32000-1, 11.6.6).
 	Blend BlendMode
+	// OnPaper blends the content with white where nothing is painted
+	// beneath it, as a raster operation on a sheet of paper does. A page
+	// is transparent there (ISO 32000-1, 11.4.7), and a blend mode paints
+	// the source unblended: black, for a Lighten mask of black. The page
+	// is painted white under the content, below everything else it holds,
+	// so what the content overlaps shows as before. An isolated group
+	// around it hides the page, and the paper with it.
+	OnPaper bool
 	// Transparency, when set, paints the content as one transparency
 	// group, nil for none. It costs a form XObject in the file and, in a
 	// renderer, a raster of the group's area.

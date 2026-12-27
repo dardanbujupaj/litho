@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -687,5 +688,70 @@ func TestTransparencyEveryVersion(t *testing.T) {
 				t.Errorf("document %d: %d pixels differ from PDF 1.7 in version %d", i, differ, k+1)
 			}
 		}
+	}
+}
+
+// TestGroupOnPaper checks a blend over a page that paints nothing beneath
+// it: with OnPaper, black lightens to the paper's white and white's
+// difference to it is black, as on paper; without, the source shows as it
+// is. What the page paints beneath the group is blended and not hidden,
+// through a transparency group as well, unless the group is isolated.
+func TestGroupOnPaper(t *testing.T) {
+	t.Parallel()
+	black, white, yellow := rgb(0, 0, 0), rgb(1, 1, 1), rgb(1, 1, 0)
+	blend := func(mode typeset.BlendMode, c typeset.Color, paper bool) *typeset.Group {
+		return &typeset.Group{Blend: mode, OnPaper: paper, Content: []typeset.Fragment{solid(10, 10, 20, 20, c)}}
+	}
+	within := func(isolated bool) *typeset.Group {
+		return &typeset.Group{Transparency: &typeset.TransparencyGroup{Isolated: isolated}, Content: []typeset.Fragment{blend(typeset.BlendLighten, black, true)}}
+	}
+	for _, tc := range []struct {
+		name    string
+		content []typeset.Fragment
+		want    color.NRGBA
+	}{
+		{"black lightened", []typeset.Fragment{blend(typeset.BlendLighten, black, true)}, want8(1, 1, 1)},
+		{"black lightened, on no paper", []typeset.Fragment{blend(typeset.BlendLighten, black, false)}, want8(0, 0, 0)},
+		{"white's difference", []typeset.Fragment{blend(typeset.BlendDifference, white, true)}, want8(0, 0, 0)},
+		{"on yellow", []typeset.Fragment{solid(0, 0, 100, 100, yellow), blend(typeset.BlendLighten, black, true)}, want8(1, 1, 0)},
+		{"under a transform", []typeset.Fragment{&typeset.Group{Transform: typeset.Matrix{A: 0.25, D: 0.25}, Content: []typeset.Fragment{
+			&typeset.Group{Blend: typeset.BlendLighten, OnPaper: true, Content: []typeset.Fragment{solid(80, 80, 80, 80, black)}},
+		}}}, want8(1, 1, 1)},
+		{"in a group", []typeset.Fragment{within(false)}, want8(1, 1, 1)},
+		{"in an isolated group", []typeset.Fragment{within(true)}, want8(0, 0, 0)},
+	} {
+		_, img := writeRender(t, &typeset.Document{Pages: []*typeset.Page{{Width: 100, Height: 100, Content: tc.content}}})
+		checkPixels(t, img, 1, []pixelCheck{{28, 28, tc.want, tc.name}})
+	}
+}
+
+// TestGroupOnPaperRemediates checks that the paper of a tagged page is an
+// artifact, and that a page painting it passes PDF/A-1b, which flattens its
+// blend, and PDF/UA-1.
+func TestGroupOnPaperRemediates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	doc := transparencyTagged(t)
+	doc.Pages[0].Content = append(doc.Pages[0].Content, &typeset.Group{Blend: typeset.BlendLighten, OnPaper: true, Content: []typeset.Fragment{solid(10, 10, 20, 20, rgb(0, 0, 0))}})
+	out := write(t, doc)
+	if !slices.ContainsFunc(streamsOf(out), func(s pdfStream) bool {
+		return bytes.Contains(s.data, []byte("cm\nq\n/Artifact BMC\n1 1 1 rg\n9 9 22 22 re\nf\nEMC\nQ\n"))
+	}) {
+		t.Error("no page starts with its paper as an artifact")
+	}
+	_, a := remediate(t, out, func(ctx context.Context, w *pdf.Writer) (*models.RemediationReport, error) {
+		return w.RemediatePDFA(ctx, models.PDFA1b)
+	})
+	if v, err := open(t, a).ValidatePDFA(ctx, models.PDFA1b); err != nil || len(v) != 0 {
+		t.Errorf("PDF/A-1b: %v, %v", v, err)
+	}
+	if img := render(t, open(t, a), 1); !near(img, 20, 20, want8(1, 1, 1), 3) {
+		t.Errorf("PDF/A-1b: pixel (20, 20) = %v, want white", img.At(20, 20))
+	}
+	_, ua := remediate(t, out, func(ctx context.Context, w *pdf.Writer) (*models.RemediationReport, error) {
+		return w.RemediatePDFUA(ctx, models.PDFUA1)
+	})
+	if v, err := open(t, ua).ValidatePDFUA(ctx, models.PDFUA1); err != nil || len(v) != 0 {
+		t.Errorf("PDF/UA-1: %v, %v", v, err)
 	}
 }

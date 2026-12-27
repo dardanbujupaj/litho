@@ -905,10 +905,10 @@ func (p *player) blit(a blitArgs) {
 // blend adds f under a blend mode: the raster operations that combine a
 // bitmap with what lies beneath it, AND, OR and XOR, are the multiply,
 // lighten and difference blends for black and white and close to them
-// for colours.
+// for colours. A metafile is played on white paper.
 func (p *player) blend(f typeset.Fragment, mode typeset.BlendMode) {
 	p.flushStroke()
-	p.emit(&typeset.Group{Transform: typeset.Identity, Blend: mode, Content: []typeset.Fragment{f}})
+	p.emit(&typeset.Group{Transform: typeset.Identity, Blend: mode, OnPaper: mode != typeset.BlendMultiply, Content: []typeset.Fragment{f}})
 }
 
 // extTextOut plays an EMR_EXTTEXTOUTW or EMR_EXTTEXTOUTA record ([MS-EMF]

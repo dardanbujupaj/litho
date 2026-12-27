@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
@@ -86,6 +87,9 @@ type pageWriter struct {
 	gsNames   map[gsKey]string
 	shadings  []shUse
 	masks     []maskUse
+	// paper is the box to paint white beneath the stream's content, in the
+	// page's model coordinates, nil for none (see [Group.OnPaper]).
+	paper *bounds
 	// alpha is a stack mirroring q/Q: its top is the alpha in force.
 	alpha []alphaState
 	// blend is the blend mode in force, which the group writer saves and
@@ -188,10 +192,55 @@ func (p *pageWriter) content(ctx context.Context, content []Fragment) error {
 	// first onto the second for the whole stream.
 	fmt.Fprintf(&p.buf, "1 0 0 -1 0 %s cm\n", num(p.height))
 	p.local = Matrix{A: 1, D: -1, F: round(p.height)}
+	start := p.buf.Len()
 	if err := p.fragments(ctx, content, 1); err != nil {
 		return err
 	}
 	p.endMark()
+	p.paintPaper(start)
+	return nil
+}
+
+// paintPaper paints the page white over the box [pageWriter.paper], as an
+// artifact, at start in the content stream, before everything written past
+// it.
+func (p *pageWriter) paintPaper(start int) {
+	if p.paper == nil {
+		return
+	}
+	// A point more on every side holds the edges a renderer smooths.
+	box := intersect([4]float64{0, 0, p.width, p.height}, bounds{x0: p.paper.x0 - 1, y0: p.paper.y0 - 1, x1: p.paper.x1 + 1, y1: p.paper.y1 + 1})
+	if !(box[2] > box[0] && box[3] > box[1]) {
+		return
+	}
+	end := p.buf.Len()
+	p.buf.WriteString("q\n")
+	p.mark(nil, 0)
+	p.operator("rg", 1, 1, 1)
+	p.operator("re", box[0], box[1], box[2]-box[0], box[3]-box[1])
+	p.buf.WriteString("f\n")
+	p.endMark()
+	p.buf.WriteString("Q\n")
+	b := p.buf.Bytes()
+	paper := slices.Clone(b[end:])
+	copy(b[start+len(paper):], b[start:end])
+	copy(b[start:], paper)
+}
+
+// onPaper adds what the content of a group on paper spans to
+// [pageWriter.paper], under the transform in force.
+func (p *pageWriter) onPaper(ctx context.Context, g *Group) error {
+	b := newBounds()
+	if _, err := p.bounds(ctx, &b, g.Content, Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}); err != nil {
+		return err
+	}
+	if !(b.x1 >= b.x0 && b.y1 >= b.y0) {
+		return nil
+	}
+	if p.paper == nil {
+		p.paper = new(newBounds())
+	}
+	p.paper.box(p.ctm, b.x0, b.y0, b.x1, b.y1)
 	return nil
 }
 
@@ -924,6 +973,11 @@ func (p *pageWriter) group(ctx context.Context, g *Group, opacity float64) error
 	}
 	if g.Clip != nil {
 		if err := p.clip(ctx, g.Clip); err != nil {
+			return err
+		}
+	}
+	if g.OnPaper {
+		if err := p.onPaper(ctx, g); err != nil {
 			return err
 		}
 	}
