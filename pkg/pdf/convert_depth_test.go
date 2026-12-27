@@ -18,10 +18,15 @@ import (
 
 // TestConvert_NestedToTheCeiling converts sources nested as deep as the
 // highest limit lets them, on half the stack a 32-bit platform gives a
-// goroutine, and shows what lies deepest. HTML stops at its parser's 512, and
+// goroutine, and shows what lies deepest. The race detector, whose frames are
+// about twice as large, has a stack that doubles once more. HTML stops at its parser's 512, and
 // names no limit to raise.
 func TestConvert_NestedToTheCeiling(t *testing.T) {
-	defer debug.SetMaxStack(debug.SetMaxStack(125 << 20))
+	stack := 125 << 20
+	if raceEnabled {
+		stack *= 2
+	}
+	defer debug.SetMaxStack(debug.SetMaxStack(stack))
 	const ceiling, html = limits.MaxConvertDepthCeiling, 512
 	type source struct {
 		name string
