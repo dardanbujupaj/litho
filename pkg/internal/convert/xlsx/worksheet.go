@@ -832,15 +832,15 @@ func (w *sheetReader) namedPlace(loc string) string {
 		return loc
 	}
 	found := ""
-	for _, d := range w.r.allNames {
-		if !strings.EqualFold(d.name, loc) || (d.local >= 0 && d.local != w.index) {
+	for _, d := range w.r.names[strings.ToLower(loc)] {
+		if d.Sheet >= 0 && d.Sheet != w.index {
 			continue
 		}
-		if sheets, areas := sheetAreas(d.formula); len(areas) == 1 && sheets[0] != "" {
-			if d.local == w.index {
-				return d.formula
+		if sheets, areas := sheetAreas(d.Formula); len(areas) == 1 && sheets[0] != "" {
+			if d.Sheet == w.index {
+				return d.Formula
 			}
-			found = d.formula
+			found = d.Formula
 		}
 	}
 	return cmp.Or(found, loc)

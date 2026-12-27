@@ -204,6 +204,9 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 	if err != nil {
 		return nil, err
 	}
+	if doc, err = b.applyPrintNames(doc); err != nil {
+		return nil, err
+	}
 	if doc.Computed != nil {
 		doc.Computed(doc)
 		doc.Computed = nil

@@ -504,11 +504,8 @@ func (r *reader) pivotSource(doc *sheet.Document, pp *pendingPivot) (int, sheet.
 				}
 			}
 		}
-		for _, d := range r.allNames {
-			if !strings.EqualFold(d.name, pp.srcName) {
-				continue
-			}
-			sheets, areas := sheetAreas(d.formula)
+		for _, d := range r.names[strings.ToLower(pp.srcName)] {
+			sheets, areas := sheetAreas(d.Formula)
 			if len(areas) != 1 || sheets[0] == "" {
 				continue
 			}

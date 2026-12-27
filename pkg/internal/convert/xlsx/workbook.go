@@ -12,14 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// definedName is one of the print names of a workbook (ECMA-376 Part 1,
-// 18.2.5 definedName, the built-in names of 18.2.6).
-type definedName struct {
-	name    string
-	local   int
-	formula string
-}
-
 // workbook reads the workbook part root of main: its properties, its
 // defined names and its sheets in book order (ECMA-376 Part 1, 18.2.27).
 // A sheet the selection of opts leaves out ([sheet.Printed]) is read
@@ -36,28 +28,35 @@ func (r *reader) workbook(main string, root *ooxml.Element, doc *sheet.Document,
 	if pr := root.Child(nsMain, "workbookPr"); pr != nil {
 		r.date1904 = boolAttr(pr, "date1904")
 	}
-	var names []definedName
+	// names are the print names that list areas, doc.PrintNames those a
+	// formula computes.
+	var names []sheet.DefinedName
+	r.names = map[string][]sheet.DefinedName{}
 	r.pivotCaches = r.pivotCacheParts(main, root)
 	for _, d := range root.Child(nsMain, "definedNames").Kids() {
 		if !d.Is(nsMain, "definedName") {
 			continue
 		}
-		n := attr(d, "name")
-		if len(r.allNames) < maxAreas {
-			r.allNames = append(r.allNames, definedName{name: n, local: intAttr(d, "localSheetId", -1), formula: d.Text})
-		}
-		if !strings.EqualFold(n, "_xlnm.Print_Area") && !strings.EqualFold(n, "_xlnm.Print_Titles") {
+		dn := sheet.DefinedName{Name: attr(d, "name"), Sheet: max(intAttr(d, "localSheetId", -1), -1), Formula: d.Text}
+		doc.Names = append(doc.Names, dn)
+		key := strings.ToLower(dn.Name)
+		r.names[key] = append(r.names[key], dn)
+		if !strings.EqualFold(dn.Name, sheet.PrintAreaName) && !strings.EqualFold(dn.Name, sheet.PrintTitlesName) {
 			continue
 		}
-		dn := definedName{name: strings.ToLower(n), local: intAttr(d, "localSheetId", -1), formula: d.Text}
-		if !slices.ContainsFunc(names, func(o definedName) bool {
-			return o.name == dn.name && o.local == dn.local && (dn.local >= 0 || o.formula == dn.formula)
-		}) {
+		defined := func(o sheet.DefinedName) bool {
+			return strings.EqualFold(o.Name, dn.Name) && o.Sheet == dn.Sheet && (dn.Sheet >= 0 || o.Formula == dn.Formula)
+		}
+		if !slices.ContainsFunc(names, defined) && !slices.ContainsFunc(doc.PrintNames, defined) {
 			// A name is unique in its scope (ECMA-376 Part 1, 18.2.5): Excel
 			// prints a print area defined twice for one sheet once, so the
 			// first definition stands. A workbook-wide one names its sheet
 			// in its formula and stands with each other formula.
-			names = append(names, dn)
+			if plainAreas(dn.Formula) {
+				names = append(names, dn)
+			} else {
+				doc.PrintNames = append(doc.PrintNames, dn)
+			}
 		}
 	}
 	printed, err := printedSheets(root.Child(nsMain, "sheets"), opts)
@@ -119,16 +118,16 @@ func (r *reader) workbook(main string, root *ooxml.Element, doc *sheet.Document,
 // _xlnm.Print_Titles, local to the sheet localSheetId names). A title
 // area spanning every column repeats its rows; one spanning every row
 // its columns. An area naming another sheet than its own is skipped.
-func (r *reader) applyNames(names []definedName, index int, sh *sheet.Sheet) {
+func (r *reader) applyNames(names []sheet.DefinedName, index int, sh *sheet.Sheet) {
 	for _, n := range names {
-		sheets, areas := sheetAreas(n.formula)
+		sheets, areas := sheetAreas(n.Formula)
 		for i, a := range areas {
-			owner := n.local
+			owner := n.Sheet
 			if sheets[i] != "" {
-				if n.local >= 0 && !strings.EqualFold(sheets[i], sh.Name) && n.local == index {
+				if n.Sheet >= 0 && !strings.EqualFold(sheets[i], sh.Name) && n.Sheet == index {
 					continue
 				}
-				if n.local < 0 {
+				if n.Sheet < 0 {
 					owner = -1
 					if strings.EqualFold(sheets[i], sh.Name) {
 						owner = index
@@ -138,18 +137,7 @@ func (r *reader) applyNames(names []definedName, index int, sh *sheet.Sheet) {
 			if owner != index {
 				continue
 			}
-			if n.name == "_xlnm.print_area" {
-				sh.Page.PrintAreas = append(sh.Page.PrintAreas, a)
-				continue
-			}
-			switch {
-			case a.FirstColumn == 0 && a.LastColumn == maxColumns-1:
-				rows := a
-				sh.Page.RepeatRows = &rows
-			case a.FirstRow == 0 && a.LastRow == maxRows-1:
-				cols := a
-				sh.Page.RepeatColumns = &cols
-			}
+			sh.Page.AddPrintName(n.Name, a)
 		}
 	}
 }

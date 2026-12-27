@@ -377,7 +377,8 @@ func (cs *conditions) formula(f string, base *Range, ci, r, c int) (fval, bool) 
 		cs.eval = newFormulaEval(cs.ctx, cs.doc)
 		cs.eval.now = cs.now
 	}
-	return cs.eval.evalAt(f, cs.sheet, r, c, r-base.FirstRow, c-base.FirstColumn)
+	v, ok := cs.eval.evalAt(f, cs.sheet, r, c, r-base.FirstRow, c-base.FirstColumn)
+	return v, ok && v.rng == nil
 }
 
 // expressionHolds evaluates an expression rule at the cell (r, c): it

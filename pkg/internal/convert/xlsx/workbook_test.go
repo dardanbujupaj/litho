@@ -2,6 +2,7 @@ package xlsx
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
@@ -156,5 +157,34 @@ func TestJoinLines(t *testing.T) {
 	joinLines(&start)
 	if start.Value.Text != "123456" {
 		t.Errorf("a feed starting a run left %q", start.Value.Text)
+	}
+}
+
+// TestRead_PrintNames checks that the areas a print name lists are read,
+// past the 256 a formula's other readers take, and that a formula is left to
+// the builder with the names it reads.
+func TestRead_PrintNames(t *testing.T) {
+	t.Parallel()
+	many := strings.TrimSuffix(strings.Repeat("S!$A$1,", maxAreas+1), ",")
+	for _, tc := range []struct {
+		formula         string
+		areas, computed int
+	}{
+		{"S!$A$1:$B$2,S!$D$4", 2, 0},
+		{"S!$A$1:$B$2,S!#REF!", 1, 0},
+		{"S!#REF!", 0, 0},
+		{"OFFSET(Data,0,0,2)", 0, 1},
+		{"S!$A$1:$B$2,Data", 0, 1},
+		{many, 0, 1},
+	} {
+		files := workbookFiles([]testSheet{{name: "S", xml: `<sheetData/>`}}, minimalStyles, ``,
+			`<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">`+tc.formula+`</definedName><definedName name="_xlnm.Print_Area" localSheetId="0">`+tc.formula+`</definedName><definedName name="Data">S!$A$1:$C$9</definedName></definedNames>`, nil)
+		doc, _ := readBytes(t, zipFiles(t, files))
+		if got := len(doc.Sheets[0].Page.PrintAreas); got != tc.areas || len(doc.PrintNames) != tc.computed {
+			t.Errorf("%.40s: %d areas and %d formulas, want %d and %d", tc.formula, got, len(doc.PrintNames), tc.areas, tc.computed)
+		}
+		if n := len(doc.Names); n != 3 || doc.Names[2] != (sheet.DefinedName{Name: "Data", Sheet: -1, Formula: "S!$A$1:$C$9"}) {
+			t.Errorf("%.40s: names %+v", tc.formula, doc.Names)
+		}
 	}
 }

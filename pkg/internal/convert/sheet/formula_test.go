@@ -613,7 +613,8 @@ func TestConditions_ReadResults(t *testing.T) {
 }
 
 func FuzzFormula(f *testing.F) {
-	for _, s := range []string{"A1+2*3", "of:=SUM([.A1:.B3];1)", `"a"&"b"=TRUE`, "'S'!$A$1:B2", "-(1+2)%^2", "#N/A", "MAX(T!A1,[$T.A1])", `B1&B1&B1&"x"`} {
+	for _, s := range []string{"A1+2*3", "of:=SUM([.A1:.B3];1)", `"a"&"b"=TRUE`, "'S'!$A$1:B2", "-(1+2)%^2", "#N/A", "MAX(T!A1,[$T.A1])", `B1&B1&B1&"x"`,
+		"OFFSET(A1,0,0,Last,)", `INDIRECT("A1:B"&Last)`, "A1:INDEX($A:$C,MATCH(3,A1:A3,-1),2)", "S!$1:$3,(Last,Self)", "CHOOSE(2,A1,T!A1:B2):C5"} {
 		f.Add(s)
 	}
 	doc := formulaDoc()
@@ -627,6 +628,17 @@ func FuzzFormula(f *testing.F) {
 		e.compute([3]int{0, 5, 1})
 		if len(e.path) > 0 || len(e.open) > 0 {
 			t.Errorf("%d cells stay open", len(e.open))
+		}
+		whole.Names = []DefinedName{{Name: "Last", Sheet: -1, Formula: "COUNTA(S!$A:$A)"}, {Name: "Self", Sheet: 0, Formula: s}}
+		whole.PrintNames = []DefinedName{{Name: PrintAreaName, Sheet: 0, Formula: s}, {Name: PrintTitlesName, Sheet: -1, Formula: "Self"}}
+		out, err := newBuilder(t.Context(), whole, nil, office.Options{}).applyPrintNames(whole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range out.Sheets[0].Page.PrintAreas {
+			if a.FirstRow < 0 || a.FirstColumn < 0 || a.LastRow < a.FirstRow || a.LastColumn < a.FirstColumn || a.LastRow >= maxRows || a.LastColumn >= maxColumns {
+				t.Errorf("%q prints %+v", s, a)
+			}
 		}
 	})
 }

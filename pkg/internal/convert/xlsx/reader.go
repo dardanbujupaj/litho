@@ -144,10 +144,11 @@ type reader struct {
 	pivots      []pendingPivot
 	pivotCaches map[int]string
 	caches      map[string]*pivotCache
-	// tableAreas are the tables of every sheet, allNames the workbook's
-	// defined names, which a pivot cache's source may name.
+	// tableAreas are the tables of every sheet, names the workbook's
+	// defined names by name in lower case, which a pivot cache's source
+	// and a link may name.
 	tableAreas []tableArea
-	allNames   []definedName
+	names      map[string][]sheet.DefinedName
 	// annotate reads each note as the comment its annotation writes
 	// (office.Options Comments); comments counts those read, against
 	// typeset.MaxComments; persons maps the people of the threaded

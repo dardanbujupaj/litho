@@ -54,9 +54,21 @@ type fval struct {
 	// reference read, which Calc's result takes when its cell has none.
 	format string
 	// row and col are, for the value of a one-cell reference, the cell's
-	// row and column plus one, which ROW and COLUMN read; zero for any
-	// other value.
-	row, col int
+	// row and column plus one, which ROW and COLUMN read, and sheet its
+	// sheet; zero for any other value.
+	row, col, sheet int
+}
+
+// ref returns the cells the value v is a reference to, false for a value
+// that is none.
+func (v fval) ref() (frange, bool) {
+	switch {
+	case v.rng != nil:
+		return *v.rng, true
+	case v.row > 0 && v.col > 0:
+		return frange{sheet: v.sheet, rg: Range{FirstRow: v.row - 1, FirstColumn: v.col - 1, LastRow: v.row - 1, LastColumn: v.col - 1}}, true
+	}
+	return frange{}, false
 }
 
 // frange is a rectangle of cells of a sheet.
@@ -148,6 +160,18 @@ type formulaEval struct {
 	// fileName is the name CELL("filename") gives, the conversion's
 	// ([office.Options.SourceFileName]); empty leaves it unevaluated.
 	fileName string
+	// names holds the formulas of the document's defined names by sheet, -1
+	// for the book, and name in lower case, nil until the first is read.
+	names map[nameKey]string
+	// why says what stopped the last formula that did not evaluate, empty
+	// for a syntax the evaluator does not read.
+	why string
+}
+
+// nameKey is a defined name in its scope.
+type nameKey struct {
+	sheet int
+	name  string
 }
 
 // newFormulaEval returns an evaluator over doc, which the formulas of its
@@ -179,6 +203,9 @@ func (e *formulaEval) cellValue(s, r, c, depth int) fval {
 		return fval{}
 	}
 	if cell.Formula == "" || e.doc.computed {
+		if cell.NoResult && e.why == "" {
+			e.why = "it reads a formula that is not computed"
+		}
 		return e.stored(g, r, c, cell)
 	}
 	k := [3]int{s, r, c}
@@ -372,7 +399,7 @@ func (e *formulaEval) stored(g *grid, r, c int, cell *Cell) fval {
 // its formula once a cell of a range the file sizes; past the bound, or once
 // the context ends, it computes nothing.
 func (e *formulaEval) evalAt(f string, s, r, c, dr, dc int) (fval, bool) {
-	if e.reads += 1 + len(f)/formulaCharsPerRead; e.reads > maxFormulaCells || !e.live() {
+	if !e.charge(f) {
 		return fval{}, false
 	}
 	for {
@@ -437,6 +464,9 @@ type fparser struct {
 	// placing gives a reference the place of its cells alone, unread
 	// ([fparser.refSheet]).
 	placing bool
+	// named marks the formula of a defined name, whose relative references
+	// wrap around the edges of the sheet ([fparser.defined]).
+	named bool
 }
 
 // space skips white space.
@@ -574,6 +604,24 @@ func (p *fparser) power() (fval, bool) {
 	return a, true
 }
 
+// joined reads a reference made of references joined by ":", the smallest
+// range that holds them all (ECMA-376 Part 1, 18.17.2.2, the reference
+// operator ":"), or a value alone.
+func (p *fparser) joined() (fval, bool) {
+	a, ok := p.primary()
+	for ok && strings.HasPrefix(p.src[p.pos:], ":") {
+		p.pos++
+		b, bok := p.primary()
+		x, xok := a.ref()
+		y, yok := b.ref()
+		if !bok || !xok || !yok || x.sheet != y.sheet {
+			return fval{}, false
+		}
+		a = p.reference(x.sheet, min(x.rg.FirstRow, y.rg.FirstRow), min(x.rg.FirstColumn, y.rg.FirstColumn), max(x.rg.LastRow, y.rg.LastRow), max(x.rg.LastColumn, y.rg.LastColumn))
+	}
+	return a, ok
+}
+
 // unary reads a sign, then a postfix percent.
 func (p *fparser) unary() (fval, bool) {
 	switch {
@@ -586,7 +634,7 @@ func (p *fparser) unary() (fval, bool) {
 	case p.eat("+"):
 		return p.unary()
 	}
-	v, ok := p.primary()
+	v, ok := p.joined()
 	if !ok {
 		return v, false
 	}
@@ -609,6 +657,7 @@ func (p *fparser) primary() (fval, bool) {
 		if p.start > 1 && p.e.deep == nil {
 			p.e.deep = &[3]int{p.sheet, p.row, p.col}
 		}
+		p.e.why = fmt.Sprintf("it nests more than %d deep, or a name in it refers to itself", maxFormulaDepth)
 		return fval{}, false
 	}
 	p.space()
@@ -687,8 +736,9 @@ func (p *fparser) number() (fval, bool) {
 	return fval{v: Value{Kind: Number, Number: n}}, true
 }
 
-// name reads a function call, TRUE or FALSE, or an A1 reference with its
-// optional sheet ("Sheet2!A1", "'My sheet'!$A$1:B3").
+// name reads a function call, TRUE or FALSE, a defined name, or an A1
+// reference, the last two with their optional sheet ("Sheet2!A1",
+// "'My sheet'!$A$1:B3").
 func (p *fparser) name() (fval, bool) {
 	start := p.pos
 	sheet := p.sheet
@@ -715,14 +765,7 @@ func (p *fparser) name() (fval, bool) {
 		}
 	}
 	idStart := p.pos
-	for p.pos < len(p.src) {
-		r, size := utf8.DecodeRuneInString(p.src[p.pos:])
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '.' && r != '$' {
-			break
-		}
-		p.pos += size
-	}
-	word := p.src[idStart:p.pos]
+	word := p.word()
 	if word == "" {
 		return fval{}, false
 	}
@@ -731,7 +774,7 @@ func (p *fparser) name() (fval, bool) {
 			return fval{v: Value{Kind: Error, Text: errRef}}, true
 		}
 		p.pos++
-		return p.a1Ref(sheet)
+		return p.cellsOrName(sheet, p.word())
 	}
 	if p.eat("(") {
 		// OpenFormula names Excel's later functions in a namespace
@@ -744,8 +787,92 @@ func (p *fparser) name() (fval, bool) {
 	case "FALSE":
 		return fval{v: Value{Kind: Bool}}, true
 	}
-	p.pos = idStart
-	return p.a1Ref(sheet)
+	return p.cellsOrName(sheet, word)
+}
+
+// word reads the letters, digits and signs that names, functions and
+// references are made of.
+func (p *fparser) word() string {
+	start := p.pos
+	for p.pos < len(p.src) {
+		r, size := utf8.DecodeRuneInString(p.src[p.pos:])
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '.' && r != '$' {
+			break
+		}
+		p.pos += size
+	}
+	return p.src[start:p.pos]
+}
+
+// cellsOrName reads the word just read, of the sheet s, as the defined name
+// it is, else as the A1 reference it starts: no name looks like a reference
+// (ECMA-376 Part 1, 18.17.2.5).
+func (p *fparser) cellsOrName(s int, word string) (fval, bool) {
+	if f, ok := p.e.definedName(s, word); ok {
+		return p.defined(f)
+	}
+	p.pos -= len(word)
+	v, ok := p.a1Ref(s)
+	if !ok && p.e.why == "" && word != "" {
+		p.e.why = fmt.Sprintf("the workbook does not define the name %q", warn.Shown(word))
+	}
+	return v, ok
+}
+
+// definedName returns the formula of the document's name of the sheet s, or
+// of the book, false for none.
+func (e *formulaEval) definedName(s int, name string) (string, bool) {
+	if e.names == nil {
+		e.names = make(map[nameKey]string, len(e.doc.Names))
+		for _, n := range e.doc.Names {
+			k := nameKey{max(n.Sheet, -1), strings.ToLower(n.Name)}
+			if _, ok := e.names[k]; !ok {
+				e.names[k] = n.Formula
+			}
+		}
+	}
+	if len(e.names) == 0 {
+		return "", false
+	}
+	name = strings.ToLower(name)
+	f, ok := e.names[nameKey{s, name}]
+	if !ok {
+		f, ok = e.names[nameKey{-1, name}]
+	}
+	return f, ok
+}
+
+// defined evaluates the formula f of a defined name, whose relative
+// references are written as the cell A1 reads them. Each reading is charged
+// as a formula [formulaEval.evalAt] is given: names that each read another
+// twice are otherwise read without end.
+func (p *fparser) defined(f string) (fval, bool) {
+	if p.e.reads += readsPerName; !p.e.charge(f) {
+		return fval{}, false
+	}
+	q := &fparser{e: p.e, src: strings.TrimPrefix(strings.TrimSpace(f), "="), sheet: p.sheet, row: p.row, col: p.col, dr: p.row, dc: p.col, depth: p.depth, start: p.start, given: p.given, placing: p.placing, named: true}
+	v, ok := q.comparison()
+	q.space()
+	return v, ok && q.pos == len(q.src)
+}
+
+// readsPerName is how many reads of [maxFormulaCells] finding a defined name
+// costs besides those of its formula: about as long as reading three cells.
+const readsPerName = 3
+
+// charge counts the reading of the formula f with the reads
+// [maxFormulaCells] bounds, one and a read per [formulaCharsPerRead]
+// characters, and reports whether the evaluation goes on.
+func (e *formulaEval) charge(f string) bool {
+	if e.reads += 1 + len(f)/formulaCharsPerRead; !e.exhausted() && len(f) <= maxFormulaLen {
+		return e.live()
+	}
+	e.refuse()
+	e.why = fmt.Sprintf("it reads more than %d cells", maxFormulaCells)
+	if len(f) > maxFormulaLen {
+		e.why = fmt.Sprintf("it is longer than %d characters", maxFormulaLen)
+	}
+	return false
 }
 
 // cellInfo computes CELL("filename") and CELL("filename";reference), its
@@ -816,20 +943,65 @@ func (e *formulaEval) sheetIndex(name string) int {
 	return -1
 }
 
-// a1Ref reads an A1 cell or range reference on sheet s.
+// a1Ref reads an A1 cell or range reference on sheet s, or one of whole
+// columns or rows.
 func (p *fparser) a1Ref(s int) (fval, bool) {
+	start := p.pos
 	r0, c0, ok := p.cellRef()
 	if !ok {
-		return fval{}, false
+		p.pos = start
+		return p.wholeRef(s)
 	}
 	r1, c1 := r0, c0
-	if p.pos < len(p.src) && p.src[p.pos] == ':' {
+	if end := p.pos; p.pos < len(p.src) && p.src[p.pos] == ':' {
 		p.pos++
 		if r1, c1, ok = p.cellRef(); !ok {
-			return fval{}, false
+			// Another kind of reference ends the range ([fparser.joined]).
+			p.pos, r1, c1 = end, r0, c0
 		}
 	}
 	return p.reference(s, r0, c0, r1, c1), true
+}
+
+// wholeRef reads a reference to whole columns or rows of the sheet s,
+// "$A:$C" or "$1:$3" (ECMA-376 Part 1, 18.17.2.3).
+func (p *fparser) wholeRef(s int) (fval, bool) {
+	part := func() (at int, column, ok bool) {
+		abs := p.pos < len(p.src) && p.src[p.pos] == '$'
+		if abs {
+			p.pos++
+		}
+		start := p.pos
+		word := p.word()
+		q := &fparser{src: word + "$1"}
+		if _, at, ok = q.cellRef(); ok && q.pos == len(q.src) {
+			if !abs {
+				at += p.dc
+			}
+			return at, true, at >= 0 && at < maxColumns
+		}
+		q = &fparser{src: "$A$" + p.src[start:p.pos]}
+		if at, _, ok = q.cellRef(); ok && q.pos == len(q.src) {
+			if !abs {
+				at += p.dr
+			}
+			return at, false, at >= 0 && at < maxRows
+		}
+		return 0, false, false
+	}
+	first, column, ok := part()
+	if !ok || !strings.HasPrefix(p.src[p.pos:], ":") {
+		return fval{}, false
+	}
+	p.pos++
+	last, too, ok := part()
+	if !ok || too != column {
+		return fval{}, false
+	}
+	if column {
+		return p.reference(s, 0, first, maxRows-1, last), true
+	}
+	return p.reference(s, first, 0, last, maxColumns-1), true
 }
 
 // cellRef reads one A1 cell reference, its relative parts moved by the
@@ -872,6 +1044,9 @@ func (p *fparser) cellRef() (row, col int, ok bool) {
 	}
 	if !absC {
 		col += p.dc
+	}
+	if p.named {
+		row, col = row%maxRows, col%maxColumns
 	}
 	return row, col, true
 }
@@ -957,7 +1132,7 @@ func (e *formulaEval) reference(s, r0, c0, r1, c1, depth int) fval {
 	}
 	if r0 == r1 && c0 == c1 {
 		v := e.cellValue(s, r0, c0, depth)
-		v.row, v.col = r0+1, c0+1
+		v.row, v.col, v.sheet = r0+1, c0+1, s
 		return v
 	}
 	return fval{rng: &frange{sheet: s, rg: Range{FirstRow: min(r0, r1), FirstColumn: min(c0, c1), LastRow: max(r0, r1), LastColumn: max(c0, c1)}}}
@@ -976,11 +1151,19 @@ func (p *fparser) call(fn string) (fval, bool) {
 		p.pos = start
 	}
 	var args []fval
+	// omitted marks a call with an argument that is not given, between two
+	// separators.
+	omitted := false
 	if !p.eat(")") {
 		for {
-			v, ok := p.comparison()
-			if !ok {
-				return v, false
+			var v fval
+			if p.space(); p.pos < len(p.src) && strings.IndexByte(",;)", p.src[p.pos]) >= 0 {
+				omitted = true
+			} else {
+				var ok bool
+				if v, ok = p.comparison(); !ok {
+					return v, false
+				}
 			}
 			args = append(args, v)
 			if p.eat(")") {
@@ -990,6 +1173,14 @@ func (p *fparser) call(fn string) (fval, bool) {
 				return fval{}, false
 			}
 		}
+	}
+	if referenceFunctions[fn] && p.e.doc.ExcelRules && (p.e.whole || fn != "COUNTA") {
+		// COUNTA counts the empty strings, which Calc's rules read as
+		// empty cells.
+		return p.referenceFunction(fn, args)
+	}
+	if omitted {
+		return fval{}, false
 	}
 	switch fn {
 	case "SUM", "AVERAGE", "MIN", "MAX", "COUNT":
@@ -1003,6 +1194,7 @@ func (p *fparser) call(fn string) (fval, bool) {
 		if p.given {
 			p.e.direct[fn] = true
 		}
+		p.e.why = "it calls " + warn.Shown(fn)
 		return fval{}, false
 	}
 	var nums []float64
@@ -1158,8 +1350,8 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 	return fval{v: Value{Kind: Bool}}, true
 }
 
-// eachCell calls fn with the value of each cell of rg holding something,
-// row by row, until fn returns false or the read cap is reached. It
+// eachCell calls fn with the value of each cell of rg holding something and
+// its place, row by row, until fn returns false or the read cap is reached. It
 // starts at the range's first row: a walk from the sheet's first row for
 // each range is quadratic in a column of formulas over short ranges. Once
 // ctx is done it reads nothing and records ctx's error in e.err.
@@ -1182,6 +1374,7 @@ func (e *formulaEval) eachCell(rg *frange, depth int, fn func(fval) bool) {
 			}
 			if e.reads++; e.reads > maxFormulaCells {
 				e.refuse()
+				e.why = fmt.Sprintf("it reads more than %d cells", maxFormulaCells)
 				return
 			}
 			v := e.cellValue(rg.sheet, r, c.Column, depth)
@@ -1191,6 +1384,7 @@ func (e *formulaEval) eachCell(rg *frange, depth int, fn func(fval) bool) {
 				}
 				return
 			}
+			v.row, v.col, v.sheet = r+1, c.Column+1, rg.sheet
 			if !fn(v) {
 				return
 			}
@@ -1627,6 +1821,7 @@ func (b *builder) applyFormulas(doc *Document) (*Document, error) {
 					changed = true
 				}
 				nc := &rows[ri].Cells[ci]
+				nc.NoResult = nc.NoResult && !ok
 				if e.whole {
 					// The format of a cell stays as Excel keeps it.
 					if nc.Formula = ""; ok {
@@ -1740,9 +1935,10 @@ func (e *formulaEval) volatile(fn string, args int) (fval, bool) {
 //   - poi/xlsx: NewStyleConditionalFormattings.xlsx fills the cells of the
 //     odd rows of T2:T17 in purple by the rule MOD(ROW($T2),2)=1.
 func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
-	for _, a := range args {
-		if a.rng != nil && fn != "ROW" && fn != "COLUMN" {
-			// A range as a scalar argument reads as an array.
+	for i, a := range args {
+		if a.rng != nil && fn != "ROW" && fn != "COLUMN" && (fn != "IF" || i == 0) {
+			// A range as a scalar argument reads as an array; IF gives
+			// back the one it picks.
 			return fval{}, false
 		}
 	}

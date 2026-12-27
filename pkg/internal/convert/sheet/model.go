@@ -81,6 +81,12 @@ type Document struct {
 	Recalculated   bool
 	FormulaOffsets map[[3]int][2]int
 	KeptFormulas   int
+	// Names are the defined names the formulas read, the first of a scope
+	// and a name standing for them all. PrintNames are the names of the
+	// print areas and the print titles whose formula computes them, which
+	// the builder adds to the [PageSetup] of their sheets
+	// ([builder.applyPrintNames]).
+	Names, PrintNames []DefinedName
 	// Computed, when not nil, is called once the builder has computed the
 	// formulas, with the book that holds their results: a reader reads
 	// there again what it takes from the cells, the rules of the
@@ -840,6 +846,25 @@ type PageSetup struct {
 	// Notes is where the notes of the sheet's cells print.
 	Notes PrintNotes
 }
+
+// DefinedName is a name that stands for a formula (ECMA-376 Part 1, 18.2.5
+// definedName).
+type DefinedName struct {
+	Name string
+	// Sheet is the index of the sheet the name is local to, negative for a
+	// name of the book.
+	Sheet int
+	// Formula is the formula the name stands for, its relative references
+	// written as the cell A1 reads them.
+	Formula string
+}
+
+// The names of a sheet's print areas and print titles (ECMA-376 Part 1,
+// 18.2.6), which [Document.PrintNames] holds.
+const (
+	PrintAreaName   = "_xlnm.Print_Area"
+	PrintTitlesName = "_xlnm.Print_Titles"
+)
 
 // PrintErrors is how a sheet prints its error values (ECMA-376 Part 1,
 // 18.18.60 ST_PrintError).

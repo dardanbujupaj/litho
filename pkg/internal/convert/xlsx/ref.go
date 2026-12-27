@@ -123,7 +123,7 @@ const maxAreas = 256
 // names, "" when unqualified, with the area. Parts that are not areas are
 // skipped.
 func sheetAreas(formula string) (sheets []string, areas []sheet.Range) {
-	for _, part := range splitTopLevel(formula) {
+	for _, part := range sheet.SplitUnion(formula) {
 		if len(areas) >= maxAreas {
 			break
 		}
@@ -141,26 +141,21 @@ func sheetAreas(formula string) (sheets []string, areas []sheet.Range) {
 	return sheets, areas
 }
 
-// splitTopLevel splits a formula at the commas outside quotes and
-// parentheses.
-func splitTopLevel(s string) []string {
-	var out []string
-	depth, start, quoted := 0, 0, false
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\'':
-			quoted = !quoted
-		case quoted:
-		case c == '(':
-			depth++
-		case c == ')':
-			depth--
-		case c == ',' && depth <= 0:
-			out = append(out, s[start:i])
-			start = i + 1
+// plainAreas reports a formula that lists areas alone, those of a deleted
+// range, #REF!, aside: every other formula is computed
+// ([sheet.Document.PrintNames]).
+func plainAreas(formula string) bool {
+	parts := sheet.SplitUnion(formula)
+	if len(parts) > maxAreas {
+		// sheetAreas reads the first alone.
+		return false
+	}
+	for _, part := range parts {
+		if _, areas := sheetAreas(part); len(areas) == 0 && !strings.HasSuffix(strings.TrimSpace(part), "#REF!") {
+			return false
 		}
 	}
-	return append(out, s[start:])
+	return true
 }
 
 // unquoteSheet returns a sheet name as a formula writes it, its quotes
