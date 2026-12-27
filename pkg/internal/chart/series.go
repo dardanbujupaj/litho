@@ -265,6 +265,12 @@ func (rd *renderer) bars(g *Group, x, y *dim) []func() {
 	if !x.between && x.n > 1 {
 		catW = x.length() / float64(x.n-1)
 	}
+	if x.time != nil {
+		catW = x.length() / float64(x.time.slots)
+		if !x.between && x.time.slots > 1 {
+			catW = x.length() / float64(x.time.slots-1)
+		}
+	}
 	barW := catW / (float64(k) - float64(float64(k-1)*ov) + gap)
 	step := barW * (1 - ov)
 	total := barW + float64(float64(k-1)*step)

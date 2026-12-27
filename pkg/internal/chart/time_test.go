@@ -255,3 +255,57 @@ func TestCalcPeriodNames(t *testing.T) {
 		})
 	}
 }
+
+// TestRender_OfficeTimeColumns checks that columns on a date axis under
+// OfficeRules stand at their dates' slots, a slot a day, each as wide as
+// the gap leaves of a slot (ECMA-376 Part 1, 21.2.2.75 gapWidth), and that
+// an area's points stand at theirs, its last date inside the chart.
+func TestRender_OfficeTimeColumns(t *testing.T) {
+	// 1/1/2007, 1/8/2007 and 1/29/2007: 29 slots.
+	c := timeChart(39083, 39090, 39111)
+	g := c.Groups[0]
+	g.Kind, g.GapWidth, g.Series[0].Border, g.Series[0].Fill = Bar, 100, nil, &Paint{Color: blue}
+	filled := func(frags []typeset.Fragment) (out [][2]float64) {
+		walk(frags, 0, func(fr typeset.Fragment, _ int) {
+			if p, ok := fr.(*typeset.Path); ok && p.Fill != nil && near(p.Fill.Color, blue) {
+				x0, x1 := math.Inf(1), math.Inf(-1)
+				for _, op := range p.Ops {
+					if op.Kind != typeset.ClosePath {
+						x0, x1 = min(x0, op.P[0].X), max(x1, op.P[0].X)
+					}
+				}
+				out = append(out, [2]float64{x0, x1})
+			}
+		})
+		return out
+	}
+	bars := filled(Render(context.Background(), ahem(t), c, typeset.Rect{Width: 600, Height: 200}))
+	if len(bars) < 3 {
+		t.Fatalf("%d columns", len(bars))
+	}
+	slot := (bars[1][0] - bars[0][0]) / 7
+	if d := bars[2][0] - bars[0][0]; math.Abs(d-28*slot) > 1e-6 || math.Abs(bars[0][1]-bars[0][0]-slot/2) > 1e-6 {
+		t.Errorf("columns %v, want the third 28 slots of %v past the first and each half a slot wide", bars[:3], slot)
+	}
+
+	// 1/1/2007, 1/3/2007 and 1/4/2007: labels level, the second point two
+	// thirds along.
+	c = timeChart(39083, 39085, 39086)
+	g = c.Groups[0]
+	g.Kind, g.Series[0].Border, g.Series[0].Fill, c.Axes[0].BetweenCategories = Area, nil, &Paint{Color: blue}, false
+	frags := Render(context.Background(), ahem(t), c, typeset.Rect{Width: 600, Height: 200})
+	var left, mid, right float64
+	walk(frags, 0, func(fr typeset.Fragment, _ int) {
+		if p, ok := fr.(*typeset.Path); ok && p.Fill != nil && near(p.Fill.Color, blue) && len(p.Ops) > 3 && right == 0 {
+			left, mid, right = p.Ops[0].P[0].X, p.Ops[1].P[0].X, p.Ops[2].P[0].X
+		}
+	})
+	if math.Abs((mid-left)-(right-left)*2/3) > 1e-6 {
+		t.Errorf("area points at %v, %v and %v, want the second two thirds along", left, mid, right)
+	}
+	// The last date's label is centred on the plot area's end: half of the
+	// eight characters of 10 points it holds lies past it.
+	if right > 600-40 {
+		t.Errorf("the areas end at %v, no room for the last label", right)
+	}
+}

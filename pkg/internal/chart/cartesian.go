@@ -705,9 +705,9 @@ func (rd *renderer) dims(g0 *Group) (*dim, []*dim, map[*Group]*dim) {
 			byAxis[key] = y
 		}
 		yOf[g] = y
-		// Office lays a date axis out in time under line charts
-		// (timeAxis); the probes hold no other kind.
-		timed = timed && g.Kind == Line
+		// Office lays a date axis out in time under lines, columns and
+		// areas (timeAxis); the documents measured hold no other kind.
+		timed = timed && (g.Kind == Line || g.Kind == Bar || g.Kind == Area)
 		for _, s := range g.Series {
 			vals := rd.data(s.Values)
 			if y.format == "" && !y.sourced {

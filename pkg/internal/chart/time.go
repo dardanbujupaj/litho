@@ -72,6 +72,12 @@ const maxTimeTicks = 1024
 //   - libreoffice/pptx: chart2/tdf148117.pptx and chart2/1904NullDate.pptx
 //     print in PowerPoint four columns of yearly dates on an axis counted
 //     in years, labelled with each year's first day.
+//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/O12_templates/
+//     FitnessMen_TP10193649.xltx prints in Excel weekly columns and a line
+//     over them in slots a day wide, each column as wide as the gap leaves
+//     of its day.
+//   - openxmlsdk/pptx: O14ISOStrict/Graphics/2D_Area-O12-PPT-Charts.pptx
+//     prints areas over dates in time.
 func newTimeAxis(ax *Axis, cats Data) *timeAxis {
 	if ax == nil || ax.Kind != DateAxis || !cats.numeric() {
 		return nil
@@ -424,9 +430,9 @@ func officeTimeCrowded(ls []tickLabel) bool {
 const officeTimeGap = 0.5
 
 // officeTimeSpills reports a label b of d that takes no room right of the
-// plot area: a level label of a date axis Office lays out in time, which
-// runs past the plot area's right edge, out of the chart if it must,
-// where the plot area stays.
+// plot area: a level label of a date axis Office lays out in time, its
+// categories between the ticks, which runs past the plot area's right
+// edge, out of the chart if it must, where the plot area stays.
 //
 // # Corpus evidence
 //
@@ -435,8 +441,10 @@ const officeTimeGap = 0.5
 //     area's end and keeps the plot area 11.0 pt from the chart's right
 //     edge, the label running past the edge; a yearly axis over 1,100
 //     days does the same with 1/1/2027.
+//   - libreoffice/pptx: chart2/tdf127811.pptx's areas from tick to tick
+//     leave room for half of the last date.
 func (rd *renderer) officeTimeSpills(d *dim, b *block) bool {
-	return d.time != nil && !d.vertical && b.style.Rotation == 0 && rd.officeLayout()
+	return d.time != nil && d.between && !d.vertical && b.style.Rotation == 0 && rd.officeLayout()
 }
 
 // officeTimeFormat returns the format code of the labels of a date axis ax
