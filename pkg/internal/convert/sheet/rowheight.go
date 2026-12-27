@@ -133,15 +133,20 @@ func (b *builder) optimalHeights(g *grid) error {
 				lastC = m.LastColumn
 			}
 			budget--
-			// A row that stores a height is measured by its fonts alone,
-			// not by its wrapped lines.
-			if excel && ((fit && row.Height > 0) || (!g.style(ri, c.Column, c).Align.Wrap && !strings.Contains(c.Value.Text, "\n"))) {
+			al := g.style(ri, c.Column, c).Align
+			// A row that stores a height is measured by its fonts, and by
+			// the lines of its wrapped cells ([builder.storedLines]).
+			stored := fit && row.Height > 0
+			if stored && al.Wrap && al.Rotation == 0 && !al.Stacked && lastC == c.Column {
+				need = max(need, b.storedLines(pb, ri, c, max(need, base)))
+			}
+			if excel && (stored || !al.Wrap && !strings.Contains(c.Value.Text, "\n")) {
 				if fit {
 					need = max(need, cellFit(ri, c))
 				}
 				continue
 			}
-			if excel && !fit && g.style(ri, c.Column, c).Align.Vertical == VTop {
+			if excel && !fit && al.Vertical == VTop {
 				// A book whose fonts Excel knows keeps a row's top-aligned
 				// lines to its height ([excelHeight]).
 				continue
@@ -218,6 +223,57 @@ func (b *builder) optimalHeights(g *grid) error {
 		b.excelDrops(g, refitted)
 	}
 	return nil
+}
+
+// storedLines returns the height the wrapped lines of the cell c need in the
+// row ri of a book Excel fits (Document.FitRows) when the row stores a
+// height, 0 when they fit in the height least: as many of the rows Excel
+// fits to one line of the cell's tallest font ([builder.screenPixels]).
+// Excel measures the lines as it opens the book, on the screen, and grows a
+// row they do not fit in, whatever their vertical alignment; it leaves a row
+// taller than they are at the height it stores.
+//
+// # Corpus evidence
+//
+//   - libreoffice/xlsx: sc/tdf159581_optimalRowHeight.xlsx prints its rows of
+//     five and four bottom-aligned lines of Arial 10, stored 57.45 and 46.25
+//     points tall, 61.8 and 49.44 points tall, five and four rows of 12.36.
+//   - poi/xlsx: NumberFormatApproxTests.xlsx prints its row of three
+//     top-aligned lines of Verdana 10, stored 26 points tall, 38.88 points
+//     tall, three rows of 12.96, and FormatChoiceTests.xlsx its row of two
+//     such lines, stored 26 points tall, 25.92; 57523.xlsx its row of six
+//     lines of Calibri 10, 17 screen pixels each, stored 76.5 points tall,
+//     102 pixels, as stored.
+//   - openxmlsdk/xlsx: ProductCompetitiveAnalysis_TP10186503.xltx prints a
+//     row of four lines of Calibri 10 stored 63.75 points tall as stored.
+func (b *builder) storedLines(pb *pageBuilder, ri int, c *Cell, least float64) float64 {
+	std, screen := b.doc.StandardRowHeight, b.doc.StandardScreenRow
+	if !numeric.Positive(std) || !numeric.Positive(screen) {
+		return 0
+	}
+	u := &unit{r: ri, c: c.Column, lastR: ri, lastC: c.Column, cell: c, st: pb.g.style(ri, c.Column, c), w: pb.g.colWidth(c.Column)}
+	d, ok := pb.display(u, true)
+	w := u.w - d.padding[css.Left] - d.padding[css.Right] - max(u.st.Align.Indent, 0)
+	if !ok || !d.wrap || w <= 0 {
+		return 0
+	}
+	px, _ := b.screenPixels(d.font)
+	for _, r := range d.runs {
+		if r.Font != nil {
+			run, _ := b.screenPixels(overlay(d.font, r.Font))
+			px = max(px, run)
+		}
+	}
+	height := func(lines float64) float64 {
+		return math.Floor(float64(px*lines*std/excelPixel)/screen+1e-6) * excelPixel
+	}
+	w *= d.font.wrapScale()
+	if height(mostLines(&d, w)) <= least+epsilon {
+		return 0
+	}
+	lineH := b.m.lineHeight(d.font)
+	p := pb.paragraph(&d, d.font, lineH, css.AlignLeft, paraTurn{})
+	return height(math.Round(b.measureBlock(p, w) / lineH))
 }
 
 // refits returns the height Excel gives the row ri of a book whose fonts

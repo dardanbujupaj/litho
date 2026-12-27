@@ -765,6 +765,9 @@ func (b *pageBuilder) textNode(rg *region, u *unit) (*layout.Node, float64, floa
 		// The last line kept may cross the row's bottom, where the
 		// cell's clip cuts it.
 		b.textBottom = max(b.textBottom, u.y+padTop+shift+float64(float64(n)*pitch))
+	} else if d.wrap && st.Align.Vertical != VBottom {
+		// Lines taller than their row run past the row's bottom.
+		b.textBottom = max(b.textBottom, u.y+padTop+shift+b.wrappedRoom(&d, f, pitch, boxW))
 	}
 	ik := innerKey{left: boxX - cx0, width: math.Max(boxW, 0.01), height: u.h, top: padTop, bottom: padBottom, vertical: st.Align.Vertical, shift: shift}
 	inner := b.innerStyle(ik)
@@ -860,6 +863,25 @@ func (b *pageBuilder) keepShownLines(para *layout.Node, h, pitch float64) int {
 	st.LineClamp.MaxLines = 1 + numeric.ClampInt(lines, 0, math.MaxInt-1)
 	para.Style = &st
 	return st.LineClamp.MaxLines
+}
+
+// wrappedRoom returns a height that the wrapped lines of d in the font f,
+// pitch points apart in a box w points wide, do not pass ([mostLines]).
+func (b *pageBuilder) wrappedRoom(d *display, f font, pitch, w float64) float64 {
+	for _, r := range d.runs {
+		if r.Font != nil {
+			pitch = max(pitch, b.runLine(b.runFont(f, r.Font), true))
+		}
+	}
+	return float64(pitch * mostLines(d, w))
+}
+
+// mostLines returns a count of lines the text of d, wrapped in a box w
+// points wide, does not pass: two lines that follow each other are together
+// wider than the box, or the first would hold both, so it takes at most
+// twice the lines its width fills.
+func mostLines(d *display, w float64) float64 {
+	return float64((1 + math.Ceil(2*d.textW/max(w, 0.01))) * float64(1+strings.Count(d.text, "\n")))
 }
 
 // excelScriptShift returns how far down Excel moves the text of a cell

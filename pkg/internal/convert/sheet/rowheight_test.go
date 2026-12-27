@@ -144,11 +144,16 @@ func TestFont_Substitute(t *testing.T) {
 // font of its cells on the screen, at 121 printer pixels a 20-pixel
 // standard row, an empty styled cell's font included, Calibri 14 at 25
 // pixels, 151; a row stored shorter than its text, 14.45 points, prints
-// at its fit, its wrapped lines uncounted; a row of smaller text keeps the
-// default; a custom row keeps its height.
+// at its fit; a row of smaller text keeps the default; a custom row keeps
+// its height. A row stored shorter than its wrapped lines, bottom-aligned or
+// top-aligned, grows to them, a standard row each in the Normal font; one
+// stored taller keeps its height, and so does one whose wrapped lines stand
+// in a merge.
 func TestOptimalHeights_ExcelFitRows(t *testing.T) {
 	c14 := &Style{Font: Font{Families: []string{"Carlito"}, Size: 14}}
-	sh := &Sheet{Name: "S", Rows: []Row{
+	bottom := &Style{Align: Alignment{Wrap: true, Vertical: VBottom}}
+	top := &Style{Align: Alignment{Wrap: true, Vertical: VTop}}
+	sh := &Sheet{Name: "S", Merges: []Range{{FirstRow: 11, LastRow: 11, FirstColumn: 0, LastColumn: 1}}, Rows: []Row{
 		{Index: 0, Cells: []Cell{textCell(0, "label", nil), textCell(1, "fourteen", c14)}},
 		{Index: 1, Height: 116 * excelPixel, Cells: []Cell{textCell(0, "stored", nil)}},
 		{Index: 2, Cells: []Cell{textCell(0, "label", nil), {Column: 1, Style: c14}}},
@@ -158,10 +163,13 @@ func TestOptimalHeights_ExcelFitRows(t *testing.T) {
 		// A cell without a format is measured in the Normal font, whatever
 		// its column's.
 		{Index: 5, Cells: []Cell{textCell(2, "unformatted", nil)}},
-		// A row storing a height is measured by its fonts, not its lines.
-		{Index: 6, Height: 116 * excelPixel, Cells: []Cell{textCell(0, "small words that wrap over several lines", &Style{Font: Font{Families: []string{"Carlito"}, Size: 8}, Align: Alignment{Wrap: true}})}},
+		{Index: 6, Height: 116 * excelPixel, Cells: []Cell{textCell(0, "small", &Style{Font: Font{Families: []string{"Carlito"}, Size: 8}, Align: Alignment{Wrap: true}})}},
 		// A face no font serves is measured as the Default font.
 		{Index: 7, Cells: []Cell{textCell(0, "unserved", &Style{Font: Font{Families: []string{"No Such Face"}, Size: 14}})}},
+		{Index: 8, Height: 242 * excelPixel, Cells: []Cell{textCell(0, "one\ntwo\nthree", bottom)}},
+		{Index: 9, Height: 242 * excelPixel, Cells: []Cell{textCell(0, "one\ntwo\nthree", top)}},
+		{Index: 10, Height: 400 * excelPixel, Cells: []Cell{textCell(0, "one\ntwo\nthree", top)}},
+		{Index: 11, Height: 242 * excelPixel, Cells: []Cell{textCell(0, "one\ntwo\nthree", bottom)}},
 	}, Columns: []Column{{First: 2, Last: 2, Style: c14}}}
 	for _, fit := range []bool{false, true} {
 		doc := excelDoc(sh)
@@ -169,9 +177,9 @@ func TestOptimalHeights_ExcelFitRows(t *testing.T) {
 		b := newBuilder(context.Background(), doc, pinnedFonts(t), office.Options{})
 		g := newGrid(t.Context(), doc, sh)
 		b.heightsOf(t, g)
-		want := []float64{121, 116, 121, 116, 121, 121, 116, 121}
+		want := []float64{121, 116, 121, 116, 121, 121, 116, 121, 242, 242, 400, 242}
 		if fit {
-			want = []float64{151, 121, 151, 116, 121, 121, 116, 121}
+			want = []float64{151, 121, 151, 116, 121, 121, 116, 121, 363, 363, 400, 242}
 		}
 		for r, w := range want {
 			if got := math.Round(g.rowHeight(r) / excelPixel); got != w {
@@ -253,7 +261,11 @@ func TestOptimalHeights_ExcelThickRows(t *testing.T) {
 		g := newGrid(t.Context(), doc, sh)
 		b.heightsOf(t, g)
 		want := []float64{127, 127, 133, 121, 121, 200, 100}
-		if mode == "neither" {
+		switch mode {
+		case "fit":
+			// The wrapped row grows to its two lines.
+			want[4] = 242
+		case "neither":
 			want = []float64{121, 121, 121, 121, 121, 200, 100}
 		}
 		for r, w := range want {

@@ -38,7 +38,8 @@ import (
 //
 // The structure the engine built stays when the page holds more than
 // [maxPageCells] cells or when the cells it tagged do not match the
-// layout tree.
+// layout tree, and the cells set as plain text join it row by row
+// ([pageBuilder.attachPlain]).
 func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, frags []typeset.Fragment, links []typeset.Link) {
 	if root == nil {
 		return
@@ -50,14 +51,21 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 			break
 		}
 	}
-	if tbl == nil {
-		return
-	}
 	var nodes []*layout.Node
-	collectCells(table, &nodes)
+	if tbl == nil {
+		if len(b.plainElems) == 0 {
+			return
+		}
+		// No cell the engine laid out left content on the page.
+		tbl = &typeset.StructElem{Role: "Table", Lang: b.lang}
+		root.Kids = append(root.Kids, tbl)
+	} else {
+		collectCells(table, &nodes)
+	}
 	elems := make([]*typeset.StructElem, 0, len(nodes)+len(b.plainElems))
 	collectCellElems(tbl, &elems)
 	if len(nodes) != len(elems) {
+		b.attachPlain(tbl)
 		return
 	}
 	// The cells set as plain text follow those the engine laid out.
@@ -69,6 +77,7 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 	elems = append(elems, b.plainElems...)
 	rows, cols := b.printedRows(), b.printedCols()
 	if len(rows) == 0 || len(cols) == 0 || len(rows) > maxPageCells/len(cols) {
+		b.attachPlain(tbl)
 		return
 	}
 	g := b.g
@@ -217,6 +226,20 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 		}
 	}
 	tbl.Kids = trs
+}
+
+// attachPlain adds the cells set as plain text to tbl, a TR for each run of
+// them in one row: their text names its element, which has to stand in the
+// structure tree.
+func (b *pageBuilder) attachPlain(tbl *typeset.StructElem) {
+	var tr *typeset.StructElem
+	for i, el := range b.plainElems {
+		if tr == nil || b.plainAt[i][0] != b.plainAt[i-1][0] {
+			tr = &typeset.StructElem{Role: "TR"}
+			tbl.Kids = append(tbl.Kids, tr)
+		}
+		tr.Kids = append(tr.Kids, el)
+	}
 }
 
 // dropRepeatedMerges maps to nil, in remap, the cell elements whose

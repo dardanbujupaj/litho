@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -302,6 +303,28 @@ func TestConvert_TableDropsRowsAMergeCovers(t *testing.T) {
 		if w != 3 {
 			t.Errorf("row %d counts %d columns, want 3", i, w)
 		}
+	}
+}
+
+// TestConvert_TagsPlainCellsPastTheTableCap locks that a page of more cells
+// than its Table is rebuilt for still tags the cells set as plain text, and
+// writes.
+func TestConvert_TagsPlainCellsPastTheTableCap(t *testing.T) {
+	const rows, cols = 600, 250 // more than maxPageCells
+	sh := &Sheet{Name: "S", DefaultColumnWidth: 18, Page: a4(), Rows: []Row{
+		{Index: 0, Cells: []Cell{textCell(0, "a", nil), textCell(1, "b", nil)}},
+		{Index: rows - 1, Cells: []Cell{textCell(cols-1, "c", nil)}},
+	}}
+	sh.Page.Scale = 10
+	out := convert(t, newDoc(sh), office.Options{})
+	if len(out.Pages) != 1 {
+		t.Fatalf("%d pages, want 1", len(out.Pages))
+	}
+	if err := typeset.Write(context.Background(), out, io.Discard, typeset.Options{}); err != nil {
+		t.Error(err)
+	}
+	if rows*cols <= maxPageCells {
+		t.Errorf("the page holds %d cells, want more than %d", rows*cols, maxPageCells)
 	}
 }
 

@@ -231,8 +231,7 @@ func (b *pageBuilder) build() ([]typeset.Fragment, []typeset.Link, *typeset.Stru
 // that crosses its page's bottom to a page of its own, which the cells'
 // page leaves out; each region's box clips what runs past it, so the room
 // draws nothing more. A page that needs no room is the data area, and
-// so is its page-area clip. Of wrapped text only the lines Excel keeps of
-// a top-aligned cell are measured. The height stops at the layout's limit
+// so is its page-area clip. The height stops at the layout's limit
 // ([pageBuilder.layoutLimit]).
 func (b *pageBuilder) layoutHeight() float64 {
 	h := max(b.dataH, 1)
