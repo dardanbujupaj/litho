@@ -1076,6 +1076,8 @@ func (p *player) selectObject(i uint32) {
 		p.dc.brush = o.brush
 	case o.font != nil:
 		p.dc.font = o.font
+	case o.palette != nil:
+		p.dc.palette = o.palette
 	case o.region != nil:
 		p.setClip(o.region, 5)
 	}

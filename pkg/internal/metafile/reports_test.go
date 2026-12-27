@@ -137,6 +137,49 @@ func TestParse_WMFTextCountLowByte(t *testing.T) {
 	}
 }
 
+// TestParse_PaletteColours checks that a colour given as a palette index
+// is the selected palette's, and black with a warning past it.
+func TestParse_PaletteColours(t *testing.T) {
+	pal := []any{uint16(0x300), uint16(2), uint32(0x0000FF), uint32(0x00FF00)}
+	fills := func(brushes ...uint32) []byte {
+		e := newEMF(100, 100).add(emrCreatePalette, append([]any{uint32(1)}, pal...)...).add(emrSelectPalette, uint32(1))
+		for i, c := range brushes {
+			e.add(emrCreateBrushIndirect, uint32(2+i), uint32(bsSolid), c, uint32(0)).add(emrSelectObject, uint32(2+i)).
+				add(emrRectangle, int32(0), int32(0), int32(50), int32(50))
+		}
+		return e.bytes()
+	}
+	w := &wmfBuilder{bbox: [4]int16{0, 0, 100, 100}, inch: 72}
+	w.add(metaCreatePalette, pal...).add(metaSelectPalette, uint16(0)).
+		add(metaCreateBrushIndirect, uint16(bsSolid), uint32(0x01000001), uint16(0)).add(metaSelectObject, uint16(1)).
+		add(metaRectangle, int16(50), int16(50), int16(0), int16(0))
+	red, green := typeset.Color{R: 1, A: 1}, typeset.Color{G: 1, A: 1}
+	for _, tc := range []struct {
+		name  string
+		data  []byte
+		want  []typeset.Color
+		warns int
+	}{
+		{"emf", fills(0x01000000, 0x01000001), []typeset.Color{red, green}, 0},
+		{"emf, past the palette", fills(0x01000002), []typeset.Color{typeset.Black}, 1},
+		{"wmf", w.bytes(), []typeset.Color{green}, 0},
+	} {
+		pic := parseOK(t, tc.data)
+		var got []typeset.Color
+		for _, p := range paths(pic.frags) {
+			got = append(got, p.Fill.Color)
+		}
+		if len(got) != len(tc.want) || len(pic.Warnings()) != tc.warns {
+			t.Fatalf("%s: colours %v and warnings %v", tc.name, got, pic.Warnings())
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("%s: colour %d = %v, want %v", tc.name, i, got[i], tc.want[i])
+			}
+		}
+	}
+}
+
 // TestParse_ReportsWhatDrawsOtherwise checks that records left out, or
 // drawn otherwise than they ask, leave one warning each.
 func TestParse_ReportsWhatDrawsOtherwise(t *testing.T) {
@@ -169,6 +212,7 @@ func TestParse_ReportsWhatDrawsOtherwise(t *testing.T) {
 		{emf().add(emrWidenPath).bytes(), warn.Approximated, "path widening"},
 		{emf().add(emrExtFloodFill, int32(0), int32(0), uint32(0), uint32(0)).bytes(), warn.Omitted, "flood fill"},
 		{emf().add(emrGLSRecord, uint32(0)).bytes(), warn.Omitted, "OpenGL"},
+		{emf().add(emrResizePalette, uint32(1), uint32(2)).bytes(), warn.Approximated, "palette change"},
 		{emf().add(emrExtCreateFontIndirectW, uint32(1), font).add(emrSelectObject, uint32(1)).add(emrExtTextOutW, extTextOutW(10, 10, "A", nil)...).bytes(), warn.Approximated, "a font narrowed or widened"},
 		{wmf().add(metaCreatePatternBrush, make([]byte, 40)).bytes(), warn.Approximated, "device-dependent bitmap"},
 		{wmf().add(metaFloodFill, uint32(0), int16(0), int16(0)).bytes(), warn.Omitted, "flood fill"},

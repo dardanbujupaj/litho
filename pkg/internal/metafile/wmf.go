@@ -27,15 +27,19 @@ const (
 	metaDIBCreatePatternBrush = 0x0142
 	metaDeleteObject          = 0x01F0
 	metaCreatePatternBrush    = 0x01F9
+	metaSetPalEntries         = 0x0037
 	metaCreatePalette         = 0x00F7
 	metaInvertRegion          = 0x012A
 	metaPaintRegion           = 0x012B
+	metaResizePalette         = 0x0139
 	metaSetLayout             = 0x0149
 	metaSetTextJustification  = 0x020A
 	metaOffsetClipRgn         = 0x0220
 	metaFillRegion            = 0x0228
+	metaSelectPalette         = 0x0234
 	metaFloodFill             = 0x0419
 	metaFrameRegion           = 0x0429
+	metaAnimatePalette        = 0x0436
 	metaExtFloodFill          = 0x0548
 	metaSetBkColor            = 0x0201
 	metaSetTextColor          = 0x0209
@@ -343,9 +347,9 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 	case metaSetTextAlign:
 		d.textAlign = uint32(r.u16(0))
 	case metaSetBkColor:
-		d.bkColor = colorRef(r.u32(0))
+		d.bkColor = p.color(r.u32(0))
 	case metaSetTextColor:
-		d.textColor = colorRef(r.u32(0))
+		d.textColor = p.color(r.u32(0))
 	case metaSetWindowOrg:
 		d.winOrg = wmfPoint(r, 0)
 	case metaSetWindowExt:
@@ -417,7 +421,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 			return
 		}
 		a := apply(p.matrix(), q)
-		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: colorRef(c)}})
+		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: p.color(c)}})
 	case metaIntersectClipRect, metaExcludeClipRect:
 		b := wmfRect(r, 0)
 		if r.bad {
@@ -440,12 +444,12 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 	case metaCreatePenIndirect:
 		style, width, c := uint32(r.u16(0)), float64(r.i16(2)), r.u32(6)
 		if !r.bad {
-			p.add(object{pen: &pen{style: style, width: width, color: colorRef(c)}})
+			p.add(object{pen: &pen{style: style, width: width, color: p.color(c)}})
 		}
 	case metaCreateBrushIndirect:
 		style, c, hatch := uint32(r.u16(0)), r.u32(2), uint32(r.u16(6))
 		if !r.bad {
-			p.add(object{brush: &brush{style: style, color: colorRef(c), hatch: hatch}})
+			p.add(object{brush: &brush{style: style, color: p.color(c), hatch: hatch}})
 		}
 	case metaCreateFontIndirect:
 		p.add(object{font: wmfFont(r)})
@@ -465,7 +469,14 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		p.approximated("a brush of a device-dependent bitmap is drawn in one colour")
 		p.add(object{brush: &brush{style: bsSolid, color: d.textColor}})
 	case metaCreatePalette:
-		p.add(object{})
+		pal := palette(r, 2)
+		if !r.bad {
+			p.add(object{palette: pal})
+		}
+	case metaSelectPalette:
+		p.selectObject(uint32(r.u16(0)))
+	case metaSetPalEntries, metaResizePalette, metaAnimatePalette:
+		p.ignored("palette change")
 	case metaCreateRegion:
 		// The region's bounding rectangle ([MS-WMF] 2.2.1.5) stands for
 		// its scans.

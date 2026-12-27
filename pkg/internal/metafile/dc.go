@@ -48,14 +48,27 @@ const r2Nop = 11
 // over the destination, the default.
 const r2CopyPen = 13
 
-// colorRef returns the colour of a ColorRef ([MS-WMF] 2.2.2.8): red, green
-// and blue in its low three bytes. A palette index (reserved byte 1) has
-// no palette to read here and draws black, as a device without a palette
-// does.
-func colorRef(v uint32) typeset.Color {
-	if v>>24 == 1 {
+// paletteIndex is the high byte of a ColorRef whose low 16 bits index the
+// selected palette, as GDI's PALETTEINDEX macro writes one.
+const paletteIndex = 1
+
+// color returns the colour of a ColorRef ([MS-WMF] 2.2.2.8): red, green
+// and blue in its low three bytes, or an entry of the selected palette. An
+// index the palette does not hold draws black, with a warning.
+func (p *player) color(v uint32) typeset.Color {
+	if v>>24 == paletteIndex {
+		if i := int(v & 0xFFFF); i < len(p.dc.palette) {
+			return p.dc.palette[i]
+		}
+		p.approximated("a colour the selected palette does not hold is drawn black")
 		return typeset.Black
 	}
+	return colorRef(v)
+}
+
+// colorRef returns the colour of the low three bytes of v: red, green,
+// blue.
+func colorRef(v uint32) typeset.Color {
 	return typeset.Color{
 		R: float64(v&0xFF) / 255,
 		G: float64(v>>8&0xFF) / 255,
@@ -146,14 +159,15 @@ type font struct {
 }
 
 // object is one entry of the object table: a pen, a brush, a font, or
-// something else that takes a slot and draws nothing (a palette, a
-// colour space). A region keeps its rectangles.
+// something else that takes a slot and draws nothing (a colour space). A
+// region keeps its rectangles, a palette its colours.
 type object struct {
-	pen    *pen
-	brush  *brush
-	font   *font
-	region []box
-	used   bool
+	pen     *pen
+	brush   *brush
+	font    *font
+	region  []box
+	palette []typeset.Color
+	used    bool
 }
 
 // The stock objects ([MS-EMF] 2.1.31), by their index with the high bit
@@ -207,6 +221,8 @@ type dc struct {
 	brush *brush
 	font  *font
 
+	// palette is the selected palette's colours, nil for the default one.
+	palette            []typeset.Color
 	textColor, bkColor typeset.Color
 	bkMode             int
 	fillRule           typeset.FillRule

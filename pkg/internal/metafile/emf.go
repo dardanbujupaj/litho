@@ -58,7 +58,10 @@ const (
 	emrArc                     = 45
 	emrChord                   = 46
 	emrPie                     = 47
+	emrSelectPalette           = 48
 	emrCreatePalette           = 49
+	emrSetPaletteEntries       = 50
+	emrResizePalette           = 51
 	emrExtFloodFill            = 53
 	emrLineTo                  = 54
 	emrArcTo                   = 55
@@ -448,7 +451,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		}
 		m := p.matrix()
 		a := apply(m, q)
-		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: colorRef(c)}})
+		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: p.color(c)}})
 	case emrSetMapMode:
 		if v := r.u32(8); v >= mmText && v <= mmAnisotropic {
 			if v == mmIsotropic && d.mapMode != mmIsotropic && p.device.X > 0 && p.device.Y > 0 && p.mm.X > 0 && p.mm.Y > 0 {
@@ -473,9 +476,9 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 	case emrSetTextAlign:
 		d.textAlign = r.u32(8)
 	case emrSetTextColor:
-		d.textColor = colorRef(r.u32(8))
+		d.textColor = p.color(r.u32(8))
 	case emrSetBkColor:
-		d.bkColor = colorRef(r.u32(8))
+		d.bkColor = p.color(r.u32(8))
 	case emrMoveToEx:
 		p.moveTo(pointL(r, 8))
 	case emrLineTo:
@@ -523,7 +526,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		p.deleteObject(r.u32(8))
 	case emrCreatePen:
 		i := r.u32(8)
-		pn := &pen{style: r.u32(12), width: float64(r.i32(16)), color: colorRef(r.u32(24))}
+		pn := &pen{style: r.u32(12), width: float64(r.i32(16)), color: p.color(r.u32(24))}
 		if !r.bad {
 			p.put(i, object{pen: pn})
 		}
@@ -531,7 +534,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		p.extCreatePen(r)
 	case emrCreateBrushIndirect:
 		i := r.u32(8)
-		b := &brush{style: r.u32(12), color: colorRef(r.u32(16)), hatch: r.u32(20)}
+		b := &brush{style: r.u32(12), color: p.color(r.u32(16)), hatch: r.u32(20)}
 		if !r.bad {
 			p.put(i, object{brush: b})
 		}
@@ -544,7 +547,20 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		if b, ok := p.patternBrush(bmi, bits, usage, typ == emrCreateMonoBrush); ok {
 			p.put(i, object{brush: b})
 		}
-	case emrCreatePalette, emrCreateColorSpace, emrCreateColorSpaceW:
+	case emrCreatePalette:
+		i, pal := r.u32(8), palette(r, 14)
+		if !r.bad {
+			p.put(i, object{palette: pal})
+		}
+	case emrSelectPalette:
+		if i := r.u32(8); i&0x80000000 != 0 {
+			d.palette = nil
+		} else {
+			p.selectObject(i)
+		}
+	case emrSetPaletteEntries, emrResizePalette:
+		p.ignored("palette change")
+	case emrCreateColorSpace, emrCreateColorSpaceW:
 		p.put(r.u32(8), object{})
 	case emrExtCreateFontIndirectW:
 		p.put(r.u32(8), object{font: logFontW(r, 12)})
@@ -652,6 +668,22 @@ func (p *player) stop(err error) bool {
 	return false
 }
 
+// palette reads the colours of a LogPalette whose count of entries is at
+// off ([MS-EMF] 2.2.17, [MS-WMF] 2.2.1.3): red, green, blue and a flag
+// each.
+func palette(r *rec, off int) []typeset.Color {
+	n := int(r.u16(off))
+	b := r.bytes(off+2, 4*n)
+	if b == nil {
+		return nil
+	}
+	out := make([]typeset.Color, n)
+	for i := range out {
+		out[i] = colorRef(binary.LittleEndian.Uint32(b[4*i:]))
+	}
+	return out
+}
+
 // logFontW reads a LogFontW at off ([MS-EMF] 2.2.13).
 func logFontW(r *rec, off int) *font {
 	f := &font{
@@ -688,7 +720,7 @@ func (p *player) extCreatePen(r *rec) {
 	if r.bad {
 		return
 	}
-	pn := &pen{style: style, width: float64(width), color: colorRef(col)}
+	pn := &pen{style: style, width: float64(width), color: p.color(col)}
 	if bstyle == bsNull {
 		pn.style = pn.style&^psStyleMask | psNull
 	}

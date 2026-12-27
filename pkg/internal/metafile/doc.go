@@ -11,7 +11,8 @@
 //
 // The records drawn are the ones Office pictures use: the header and its
 // frame, the mapping modes, window, viewport and world transforms, pens,
-// brushes (solid, hatched, pattern) and fonts in the object table, lines,
+// brushes (solid, hatched, pattern), palettes and fonts in the object
+// table, lines,
 // polylines, polygons, poly-polygons, rectangles, ellipses, arcs, chords,
 // pies, rounded rectangles, Bézier curves, paths, text, device-independent
 // bitmaps under the common raster operations, gradient fills, and clipping
