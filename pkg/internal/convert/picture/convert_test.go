@@ -17,6 +17,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -90,6 +91,7 @@ func TestConvert_ClassifiesItsErrors(t *testing.T) {
 	}{
 		{"text", []byte("plain text"), Options{}, office.ErrMalformed},
 		{"pixel bomb", imagetest.PNGBomb(), Options{}, limits.ErrInputTooLarge},
+		{"BMP past the pixel cap", imagetest.BMPBomb(), Options{}, limits.ErrImageTooLarge},
 		{"input cap", pages, Options{MaxInputBytes: 16}, limits.ErrInputTooLarge},
 		{"page cap", pages, Options{MaxPages: 1}, limits.ErrTooManyPages},
 		{"SVG entities in a ring", []byte(`<!DOCTYPE svg [<!ENTITY a "x&b;"><!ENTITY b "y&a;">]><svg><text>&a;</text></svg>`), Options{}, office.ErrMalformed},
@@ -103,6 +105,55 @@ func TestConvert_ClassifiesItsErrors(t *testing.T) {
 	doc, err := convert(pages, Options{})
 	if err != nil || len(doc.Pages) != 2 || len(doc.Structure.Kids) != 2 || doc.Structure.Kids[1].Role != "Figure" {
 		t.Errorf("two pages: %v", err)
+	}
+}
+
+// TestConvert_KeepsThePagesItCanPrint checks the pages of a TIFF file that
+// holds one past the pixel cap or one that does not read: the others print,
+// with a warning of the page left out, and strict limits refuse the first.
+func TestConvert_KeepsThePagesItCanPrint(t *testing.T) {
+	t.Parallel()
+	page := imagetest.TIFFPage{Image: image.NewGray(image.Rect(0, 0, 4, 4)), Compression: imagetest.TIFFNone}
+	large := imagetest.TIFFPage{Image: image.NewGray(image.Rect(0, 0, 30, 30)), Compression: imagetest.TIFFNone}
+	other := page
+	other.Compression = 99
+	for _, tc := range []struct {
+		name   string
+		pages  []imagetest.TIFFPage
+		o      Options
+		want   int
+		code   warn.Code
+		strict error
+	}{
+		{"every page", []imagetest.TIFFPage{page, page}, Options{MaxPages: 2}, 2, warn.Code{}, nil},
+		{"the first page past the pixel cap", []imagetest.TIFFPage{large, page}, Options{}, 1, warn.LimitReached, limits.ErrImageTooLarge},
+		{"the last page past the pixel cap", []imagetest.TIFFPage{page, large}, Options{}, 1, warn.LimitReached, limits.ErrImageTooLarge},
+		{"every page past the pixel cap", []imagetest.TIFFPage{large, large}, Options{}, 0, warn.Code{}, limits.ErrImageTooLarge},
+		{"a page of a compression not read", []imagetest.TIFFPage{other, page}, Options{}, 1, warn.PictureUnreadable, nil},
+	} {
+		data := imagetest.TIFF(tc.pages, nil)
+		for _, strict := range []bool{false, true} {
+			ctx, budget, end := limits.WithBudget(t.Context(), limits.WithDefaults(models.Limits{MaxImagePixels: 100}))
+			if strict {
+				budget.SetStrict()
+			}
+			doc, err := Convert(ctx, bytes.NewReader(data), nil, tc.o)
+			end()
+			if strict && tc.strict != nil || tc.want == 0 {
+				if !errors.Is(err, tc.strict) {
+					t.Errorf("%s, strict %t: %v, want %v", tc.name, strict, err, tc.strict)
+				}
+				continue
+			}
+			if err != nil || len(doc.Pages) != tc.want {
+				t.Errorf("%s, strict %t: %d pages, %v, want %d", tc.name, strict, len(doc.Pages), err, tc.want)
+				continue
+			}
+			left := slices.ContainsFunc(doc.Warnings, func(w typeset.Warning) bool { return w.Code == tc.code && w.Effect == warn.Omitted })
+			if left != (tc.code != warn.Code{}) {
+				t.Errorf("%s, strict %t: warnings %+v, want one of %v", tc.name, strict, doc.Warnings, tc.code)
+			}
+		}
 	}
 }
 

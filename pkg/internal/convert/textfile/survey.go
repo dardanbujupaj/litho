@@ -19,6 +19,32 @@ type survey struct {
 	invalid bool
 	// letters counts the ASCII letters, high the bytes of 0x80 and above.
 	letters, high int64
+	// feeds counts the line feed bytes, returns the carriage returns, and
+	// breaks the form feeds, those that nothing but line ends follow yet in
+	// trailing.
+	feeds, returns, breaks, trailing int64
+}
+
+// lay adds the line ends and the form feeds of the next piece to s.
+func (s *survey) lay(piece []byte) {
+	s.feeds += int64(bytes.Count(piece, []byte{'\n'}))
+	s.returns += int64(bytes.Count(piece, []byte{'\r'}))
+	s.trailing += int64(bytes.Count(piece, []byte{'\f'}))
+	if s.trailing == 0 {
+		return
+	}
+	if rest := bytes.TrimRight(piece, "\r\n\f"); len(rest) > 0 {
+		after := int64(bytes.Count(piece[len(rest):], []byte{'\f'}))
+		s.breaks, s.trailing = s.breaks+s.trailing-after, after
+	}
+}
+
+// leastPages returns [Text.LeastPages] for a page of perPage lines. A line
+// ends with a line feed, a carriage return or both, and one that holds form
+// feeds alone takes no place.
+func (s *survey) leastPages(perPage int64) int64 {
+	lines := max(s.feeds, s.returns) - s.breaks - s.trailing
+	return max(s.breaks, (lines+perPage-1)/perPage)
 }
 
 // read adds the next piece of the text to s.
@@ -26,6 +52,7 @@ func (s *survey) read(piece []byte) {
 	if n := len(utf8Mark) - len(s.head); n > 0 {
 		s.head = append(s.head, piece[:min(n, len(piece))]...)
 	}
+	s.lay(piece)
 	for _, c := range piece {
 		switch {
 		case c >= utf8.RuneSelf:

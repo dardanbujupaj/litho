@@ -85,9 +85,15 @@ type Options struct {
 // image file of a format litho reads, its message naming what the bytes
 // look like when they are a format litho does not read, or whose bytes
 // do not read as their format, limits.ErrInputTooLarge for a source past
-// MaxInputBytes or a picture past the pixel cap of ctx's budget,
-// limits.ErrTooManyPages past MaxPages, the budget's refusal, and ctx's
-// error when ctx ends first.
+// MaxInputBytes, limits.ErrPictureLimit for a picture past the pixel cap of
+// ctx's budget, limits.ErrTooManyPages past MaxPages, the
+// budget's refusal, and ctx's error when ctx ends first.
+//
+// A page of a TIFF file that does not read or passes the pixel cap is left
+// out with a warning when another prints, and counts against MaxPages all
+// the same. A picture past the pixel cap that cannot be read reduced fails
+// when the file holds nothing else to print, where a document that holds it
+// leaves it out.
 func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (*typeset.Document, error) {
 	data, err := office.ReadAll(ctx, src, o.MaxInputBytes)
 	if err != nil {
@@ -114,6 +120,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 			PDF14:       o.Version == typeset.Version14,
 			MaxPictures: maxPages,
 			Warn:        c.fileWarning,
+			Skip:        c.pageLeftOut,
 		}, func(p *imagefile.Picture) error {
 			return c.raster(ctx, p)
 		})
@@ -135,7 +142,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 func convertError(err error) error {
 	switch {
 	case errors.Is(err, limits.ErrPictureTooLarge):
-		return classified{sentinel: limits.ErrInputTooLarge, err: err}
+		return classified{sentinel: limits.ErrPictureLimit, err: err}
 	case errors.Is(err, imagefile.ErrMalformed), errors.Is(err, imagefile.ErrUnsupported):
 		return classified{sentinel: office.ErrMalformed, err: err}
 	}
@@ -170,6 +177,15 @@ func (c *converter) fileWarning(msg string, omitted bool) {
 		effect, code = warn.Omitted, warn.PictureUnreadable
 	}
 	c.doc.Warnings = append(c.doc.Warnings, typeset.Warning{Code: code, Effect: effect, Message: msg})
+}
+
+// pageLeftOut records a page of a file of several that is left out for err.
+func (c *converter) pageLeftOut(err error) {
+	code := warn.PictureUnreadable
+	if errors.Is(err, limits.ErrPictureTooLarge) {
+		code = warn.LimitReached
+	}
+	c.doc.Warnings = append(c.doc.Warnings, typeset.Warning{Code: code, Effect: warn.Omitted, Message: "a page of the picture is left out: " + err.Error()})
 }
 
 // warn records a warning on the page being made.

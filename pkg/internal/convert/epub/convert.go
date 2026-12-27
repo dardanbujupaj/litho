@@ -218,7 +218,7 @@ func (c *converter) addCover(ctx context.Context) error {
 		if err != nil {
 			continue // layOut reads it again, and reports it
 		}
-		doc, err := parseContent(ctx, data)
+		doc, _, err := parseContent(ctx, data)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -254,6 +254,9 @@ func (c *converter) layOut(ctx context.Context, total int, hasTOC, keep bool) er
 		if errors.Is(err, errEmpty) {
 			continue
 		}
+		if errors.Is(err, limits.ErrTooManyPages) {
+			return err // the book's, whatever document it reached the limit in
+		}
 		if err != nil {
 			return fmt.Errorf("laying out %s: %w", warn.Shown(c.b.spine[i].path), err)
 		}
@@ -280,7 +283,7 @@ func (c *converter) document(ctx context.Context, i, total int, omitOutline bool
 	s := c.b.spine[i]
 	o := c.o.HTML
 	if o.MaxPages -= c.pages; o.MaxPages <= 0 {
-		return nil, nil, fmt.Errorf("%w: more than %d", limits.ErrTooManyPages, c.o.HTML.MaxPages)
+		return nil, nil, limits.TooManyPages(c.o.HTML.MaxPages)
 	}
 	o.OmitOutline = o.OmitOutline || omitOutline
 	o.PageCounterStart = min(o.PageCounterStart+c.pages, html.MaxPageCounterStart)
@@ -344,6 +347,10 @@ func (c *converter) document(ctx context.Context, i, total int, omitOutline bool
 		o.UserStylesheets = append(slices.Clone(c.callerSheets), "@page { "+pageRule+" }")
 	}
 	out, anchors, err := html.ConvertPart(ctx, doc, size, o, p)
+	if errors.Is(err, limits.ErrTooManyPages) {
+		// Its limit is what the documents before it left of the book's.
+		return nil, nil, limits.TooManyPages(c.o.HTML.MaxPages)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

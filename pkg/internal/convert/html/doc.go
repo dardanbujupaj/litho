@@ -5,8 +5,9 @@
 // # Input
 //
 // The source is decoded from the encoding a byte order mark or a <meta
-// charset> in its first 1024 bytes names, UTF-8 otherwise, and parsed as
-// the HTML Standard's tree construction asks (13.2). No script runs: a
+// charset> in its first 1024 bytes names, else as [DecodeText] says, and
+// parsed as the HTML Standard's tree construction asks (13.2). No script
+// runs: a
 // <noscript> element's content is left out, as a browser running scripts
 // leaves it.
 //

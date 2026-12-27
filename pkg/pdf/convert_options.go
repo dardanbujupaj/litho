@@ -648,7 +648,8 @@ func WithConvertLimits(l models.Limits) ConvertOption {
 //
 // The fixed anti-abuse caps that also warn limit-reached, such as the
 // segments of an SVG path, the records of a metafile or the depth of a
-// formula, keep warning under it.
+// formula, keep warning under it. A document of more pages, cells or merged
+// files than its limits allow fails with or without it (see [Conversion]).
 func WithStrictLimits() ConvertOption {
 	return convertOption(func(c *convertConfig) { c.strictLimits = true })
 }
@@ -1815,10 +1816,12 @@ func WithHandouts(slidesPerPage int) PresentationOption {
 // files come in the order the page lists them, those of the forwarded
 // messages in their place, each under a bookmark of its name. A file stays
 // attached to the PDF, with a [models.WarningContentUnsupported], when no
-// constructor reads it, when it does not convert, when it is encrypted, and
-// past the first 100; so does a signed PDF beside its pages, which lose the
-// signature. The email and its files together keep within
-// [models.Limits.MaxConvertPages]. They are converted one after the other, each
+// constructor reads it, when it does not convert and when it is encrypted; so
+// does a signed PDF beside its pages, which lose the
+// signature. An email whose pages and those of its files together pass
+// [models.Limits.MaxConvertPages] fails with [ErrConvertTooManyPages], and one
+// of more than 100 files to convert with [ErrConvertInputTooLarge]: the PDF
+// would miss the pages of the others. They are converted one after the other, each
 // within the memory limit on its own and the last one's memory given back before
 // the next begins, from and to temporary files ([WithConvertTempDir]): the whole
 // peaks as its most expensive file does, takes the time of all of them, and is

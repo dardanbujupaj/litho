@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
+	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -170,4 +172,15 @@ func texts(ps []slides.Paragraph) []string {
 		out = append(out, b.String())
 	}
 	return out
+}
+
+// pinnedFonts returns an index of the pinned Liberation fonts, skipping the
+// test when they are not fetched.
+func pinnedFonts(t testing.TB) *text.Fonts {
+	t.Helper()
+	fonts, err := text.NewFonts(t.Context(), nil, []string{filepath.Join("..", "..", "..", "..", "test", "integration", "testdata", "fonts", "liberation-2.1.5")})
+	if err != nil || fonts.Len() == 0 {
+		t.Skip("fixture fonts not fetched (make corpus-fetch CORPUS=fonts)")
+	}
+	return fonts
 }

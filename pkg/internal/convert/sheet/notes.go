@@ -112,7 +112,7 @@ func (b *builder) notePages(sp *sheetPlan) error {
 		Page:     layout.PageBox{Width: sp.width, Height: sp.height, Margin: margin},
 		Lang:     b.lang,
 		Fallback: b.fallback(),
-		MaxPages: maxSheetPages,
+		MaxPages: b.opts.PageLimit(),
 	})
 	if err != nil {
 		return fmt.Errorf("laying the notes of sheet %s out: %w", quote(sh.Name), err)

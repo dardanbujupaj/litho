@@ -62,8 +62,8 @@ var (
 	// ContentUnsupported is any other construct litho does not render as
 	// the source asks.
 	ContentUnsupported = Code{"content-unsupported"}
-	// EncodingGuessed is a text whose character encoding nothing in the
-	// file names.
+	// EncodingGuessed is a text, an HTML document among them, that is not
+	// UTF-8 and names no character encoding.
 	EncodingGuessed = Code{"encoding-guessed"}
 	// LimitReached is content past one of litho's anti-DoS caps.
 	LimitReached = Code{"limit-reached"}

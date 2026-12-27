@@ -950,8 +950,8 @@ var (
 	// document.
 	ErrConvertOutputTooLarge = limits.ErrOutputTooLarge
 
-	// ErrConvertTooManyPages is returned, wrapped, by a [Conversion] when the
-	// layout needs more than
+	// ErrConvertTooManyPages is returned, wrapped, by a [Conversion] whose
+	// document has more than
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxConvertPages] pages.
 	// Nothing is written.
 	ErrConvertTooManyPages = limits.ErrTooManyPages
@@ -960,9 +960,9 @@ var (
 	// DOCX, ODT, XLSX, ODS, PPTX or ODP source that is not a document of
 	// its format, or whose required parts are missing or unreadable, for
 	// an image source of no format [FromImage] reads or whose bytes do
-	// not read as its format, for a source of [FromEPUB] that is no book, for
-	// a source of [FromEML] or [FromMSG] that is no message, and for an empty
-	// CSV file.
+	// not read as its format, for a source of [FromEPUB] that is no book, and
+	// for a source of [FromEML] or [FromMSG] that is no message. Any bytes are
+	// a text, CSV, HTML or Markdown source.
 	ErrConvertMalformed = office.ErrMalformed
 
 	// ErrConvertEncrypted is returned, wrapped, by a [Conversion] for an
@@ -1044,7 +1044,8 @@ var (
 	// and, wrapped alongside [ErrInvalidImage], by [Writer.WriteTo] for a PNG
 	// given to [Writer.StampImage] whose header states more pixels than that
 	// cap. A conversion under [WithStrictLimits] returns it, wrapped
-	// alongside [ErrConvertInputTooLarge], for a picture past the cap.
+	// alongside [ErrConvertInputTooLarge], for a picture past the cap, and
+	// [FromImage] without it for one that cannot be read reduced.
 	ErrImageTooLarge = pdfimage.ErrImageTooLarge
 
 	// ErrSchematronRuleSkipped is returned by [Reader.ValidateFacturX]

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/encoding"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/convert/textfile"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/formula"
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -84,13 +85,21 @@ func convertChecked(ctx context.Context, src io.Reader, fonts *text.Fonts, o Opt
 	if err != nil {
 		return nil, err
 	}
-	doc, mode, shadows, err := parseDocument(data)
+	src8, guessed, err := Decode(ctx, data)
+	if err != nil {
+		return nil, err
+	}
+	doc, mode, shadows, err := parseDocument(src8)
 	if err != nil {
 		return nil, err
 	}
 	o.mode, o.shadows = mode, shadows
 	out, _, err := convertTree(ctx, doc, len(data), fonts, o, lay)
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	out.Warnings = append(guessed, out.Warnings...)
+	return out, nil
 }
 
 // convertTree lays the parsed document doc out, whose source holds size
@@ -220,16 +229,14 @@ func readCapped(src io.Reader, maxBytes int64) ([]byte, error) {
 // Decode returns the bytes of an HTML document as UTF-8, without a byte
 // order mark: it reads data in the encoding of a byte order mark, else
 // the one a <meta charset> or <meta http-equiv=Content-Type> in the first
-// 1024 bytes names (HTML Standard, 13.2.3.2, the prescan), else UTF-8. The
-// HTML Standard falls back on a locale-dependent legacy encoding;
-// litho picks UTF-8, what every document written this century uses, so
-// the output does not depend on where it runs. An invalid sequence reads
-// as U+FFFD.
-func Decode(data []byte) string {
+// 1024 bytes names (HTML Standard, 13.2.3.2, the prescan), else as
+// [DecodeText] reads a text that names none. An invalid sequence reads as
+// U+FFFD. The error is the budget's.
+func Decode(ctx context.Context, data []byte) (string, []typeset.Warning, error) {
 	enc, name, certain := charset.DetermineEncoding(data, "")
 	if !certain && name == "windows-1252" && !declaresCharset(data) {
 		// DetermineEncoding's own fallback, not a declaration.
-		enc = encoding.Nop
+		return DecodeText(ctx, data)
 	}
 	if enc != encoding.Nop && enc != nil {
 		// The decoders replace what they cannot map and never fail on
@@ -238,11 +245,60 @@ func Decode(data []byte) string {
 			data = out
 		}
 	}
+	return validText(data), nil, nil
+}
+
+// DecodeText returns the bytes of a text that names no encoding as UTF-8,
+// without a byte order mark: in UTF-8 when most of its characters outside
+// ASCII are written in it, an invalid byte reading as U+FFFD, else as
+// package textfile reads a plain text file, in Windows-1252 with a
+// [warn.EncodingGuessed] warning. The HTML Standard leaves the encoding
+// of an undeclared document to a guess (13.2.3.2, steps 7 and 9). The
+// output depends on the bytes alone, not on where it runs. The error is
+// the budget's.
+//
+// # Corpus evidence
+//
+//   - probe, html: Google Chrome 157 reads an undeclared page of Latin-1
+//     text of one accent or of eight as Windows-1252, and one of UTF-8
+//     text with one Latin-1 byte in it as UTF-8. It reads Russian text in
+//     Windows-1251 right too, which DecodeText reads as Windows-1252.
+func DecodeText(ctx context.Context, data []byte) (string, []typeset.Warning, error) {
+	if utf8.Valid(data) || mostlyUTF8(data) {
+		return validText(data), nil, nil
+	}
+	out, warnings, err := textfile.Decode(ctx, data, "")
+	if err != nil {
+		return "", nil, err
+	}
+	return out, warnings, nil
+}
+
+// validText returns data, UTF-8, without a byte order mark, each invalid
+// sequence replaced by U+FFFD.
+func validText(data []byte) string {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	if utf8.Valid(data) {
 		return string(data)
 	}
-	return strings.ToValidUTF8(string(data), "�")
+	return strings.ToValidUTF8(string(data), "\uFFFD")
+}
+
+// mostlyUTF8 reports whether data holds more characters outside ASCII
+// written in UTF-8 than bytes that are not UTF-8.
+func mostlyUTF8(data []byte) bool {
+	more := 0
+	for len(data) > 0 {
+		r, size := utf8.DecodeRune(data)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			more--
+		case size > 1:
+			more++
+		}
+		data = data[size:]
+	}
+	return more > 0
 }
 
 // declaresCharset reports whether the prescan window names a charset, the
@@ -313,12 +369,11 @@ type heading struct {
 	closed   bool
 }
 
-// parseDocument parses the HTML source data, running the insertion steps
+// parseDocument parses the HTML source src, UTF-8 ([Decode]), running the insertion steps
 // of the elements it inserts that change the tree, and returns the mode
 // its DOCTYPE sets the document in (see [documentMode]) and the shadow
 // trees its declarative shadow roots attach (see [attachShadows]).
-func parseDocument(data []byte) (*dom.Node, css.DocumentMode, *css.Shadows, error) {
-	src := Decode(data)
+func parseDocument(src string) (*dom.Node, css.DocumentMode, *css.Shadows, error) {
 	doc, err := dom.Parse(strings.NewReader(src))
 	if err != nil {
 		// A strings.Reader never fails, so the parser fails only on its
@@ -566,7 +621,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		ClipSource:       b.clipSource,
 		FilterSource:     b.filterSource,
 		MaskSource:       b.maskSource,
-		MaxPages:         o.MaxPages,
+		MaxPages:         office.LayoutPages(o.MaxPages, o.SinglePage),
 		OtherSideFirst:   leftFirst != rtl,
 		Logger:           o.Logger,
 		// The cascade charged the styles it computed for as long as

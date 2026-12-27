@@ -118,7 +118,12 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts Options
 		return nil, err
 	}
 	l.doc.Warnings = in.Warnings
-	err = l.run(ctx, in)
+	if in.LeastPages(l.linesPerPage()) > int64(o.MaxPages) {
+		// Its line ends alone say so: nothing is laid out for it.
+		err = limits.TooManyPages(o.MaxPages)
+	} else {
+		err = l.run(ctx, in)
+	}
 	if cerr := in.Close(); err == nil {
 		err = cerr
 	}
@@ -393,6 +398,13 @@ func (l *layouter) place(ctx context.Context, runs []*typeset.Text) error {
 	return nil
 }
 
+// linesPerPage returns a number of lines [layouter.place] puts on a page at
+// most: one more than fit, for the rounding of its sums.
+func (l *layouter) linesPerPage() int64 {
+	room := l.bottom - l.descent - l.opts.MarginTop - l.ascent
+	return int64(min(max(room, 0)/l.lineHeight, 1<<40)) + 2
+}
+
 // tag charges the marked content of a line of n runs, and gives the source
 // line being laid out its element when it has none and n is not 0. A
 // document of more elements than the sink tags has none.
@@ -427,7 +439,7 @@ func (l *layouter) tag(ctx context.Context, n int) error {
 // to its first baseline.
 func (l *layouter) newPage(ctx context.Context) error {
 	if l.pages >= l.opts.MaxPages {
-		return fmt.Errorf("%w: more than %d", limits.ErrTooManyPages, l.opts.MaxPages)
+		return limits.TooManyPages(l.opts.MaxPages)
 	}
 	if err := l.handOver(ctx); err != nil {
 		return err

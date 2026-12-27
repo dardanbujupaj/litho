@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"math"
 	"os"
@@ -563,15 +564,27 @@ func TestRead_Malformed(t *testing.T) {
 	}
 }
 
-func TestRead_Caps(t *testing.T) {
-	body := table("S", `<table:table-row table:number-rows-repeated="1048576"><table:table-cell table:number-columns-repeated="16384" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row>`)
-	doc, w := read(t, flat{body: body}.bytes())
-	n := 0
-	for _, r := range doc.Sheets[0].Rows {
-		n += len(r.Cells)
+// TestRead_FailsPastTheCells checks that a book of as many cells as
+// sheet.MaxCells reads, repeated rows and columns counted for the cells they
+// stand for, and that one more fails it.
+func TestRead_FailsPastTheCells(t *testing.T) {
+	t.Parallel()
+	rows := func(rows, columns int) string {
+		return fmt.Sprintf(`<table:table-row table:number-rows-repeated="%d"><table:table-cell table:number-columns-repeated="%d" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row>`, rows, columns)
 	}
-	if n > sheet.MaxCells || !hasWarning(w, warn.LimitReached) {
-		t.Errorf("cells = %d, warnings %+v", n, w)
+	for name, tc := range map[string]struct {
+		body string
+		fail bool
+	}{
+		"as many":           {table("S", rows(1000, sheet.MaxCells/1000)), false},
+		"one more":          {table("S", rows(1000, sheet.MaxCells/1000)+rows(1, 1)), true},
+		"one more sheet":    {table("S", rows(1000, sheet.MaxCells/1000)) + table("T", rows(1, 1)), true},
+		"every row, column": {table("S", rows(1<<20, 16384)), true},
+	} {
+		_, _, err := Read(t.Context(), flat{body: tc.body}.bytes(), nil, office.Options{})
+		if errors.Is(err, limits.ErrInputTooLarge) != tc.fail || !tc.fail && err != nil {
+			t.Errorf("%s: %v, want failure %t", name, err, tc.fail)
+		}
 	}
 }
 

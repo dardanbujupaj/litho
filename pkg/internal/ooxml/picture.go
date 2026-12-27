@@ -16,6 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // minPictureSide is the smallest side a picture takes, in points: the
@@ -57,6 +58,18 @@ func PictureFormat(data []byte) string {
 	return ""
 }
 
+// PictureFault returns the code of the warning for a picture that err,
+// [DecodePicture]'s, leaves out, and what became of the picture.
+func PictureFault(err error) (warn.Code, string) {
+	switch {
+	case errors.Is(err, limits.ErrPictureTooLarge):
+		return warn.LimitReached, "is left out"
+	case errors.Is(err, ErrUnsupportedPicture):
+		return warn.PictureFormatUnsupported, "is left out"
+	}
+	return warn.PictureUnreadable, "does not decode"
+}
+
 // DecodePicture decodes picture data into a layout picture at its natural
 // size (96 pixels an inch for a raster picture, as Word and LibreOffice
 // size one without a resolution). JPEG pictures keep their bytes, a PNG
@@ -75,7 +88,7 @@ func PictureFormat(data []byte) string {
 // themselves, is read reduced ([imagefile.ReducedPicture]) at its natural
 // size, and note says so for the caller's warning; note is "" otherwise.
 // A picture past the pixel cap that cannot be read reduced fails with
-// [ErrUnsupportedPicture], the error saying why. Under strict limits
+// limits.ErrPictureTooLarge, the error saying why. Under strict limits
 // ([limits.Budget.SetStrict]) a picture past the pixel cap fails with
 // the budget's error, which stops the conversion, and one the budget
 // cannot hold is decoded whole, so the budget refuses it.
@@ -100,7 +113,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 		if limits.Stops(err) {
 			return nil, "", fmt.Errorf("%s: %w", name, err)
 		}
-		if errors.Is(err, limits.ErrPictureTooLarge) || errors.Is(err, imagefile.ErrUnsupported) {
+		if errors.Is(err, imagefile.ErrUnsupported) {
 			return nil, "", fmt.Errorf("%w: %w", ErrUnsupportedPicture, err)
 		}
 		return pic, "", err
@@ -127,7 +140,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 		case limits.Stops(rerr):
 			return nil, "", rerr
 		case rerr != nil:
-			return nil, "", fmt.Errorf("%w: %w: %w", ErrUnsupportedPicture, err, rerr)
+			return nil, "", fmt.Errorf("%w: %w", err, rerr)
 		}
 		pic.Source = src
 		return pic, note, nil

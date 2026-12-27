@@ -459,7 +459,7 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			}
 			r.cells++
 			if r.cells > sheet.MaxCells {
-				return fmt.Errorf("%w: more than %d cells", limits.ErrInputTooLarge, sheet.MaxCells)
+				return sheet.TooManyCells()
 			}
 			if err := sheet.ChargeCells(limits.BudgetFrom(r.ctx), 1); err != nil {
 				return err

@@ -17,6 +17,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -260,6 +261,44 @@ func TestConvert_NamedFiles(t *testing.T) {
 	// A path the template may not name fails before the source is read.
 	if _, err := Convert(ctx, failingReader{}, ahem(t), Options{HTML: html.Options{Resources: fsys}, Template: `{{ toHTML "../README.md" }}`}); !errors.Is(err, typeset.ErrInvalidOptions) {
 		t.Errorf("outside the root: %v", err)
+	}
+}
+
+// TestConvert_ReadsMarkdownInAnotherEncoding checks that the source and a
+// named file are each read in UTF-8 with or without a byte order mark, else
+// in the encoding guessed for a document that declares none, with a warning
+// that names the file.
+func TestConvert_ReadsMarkdownInAnotherEncoding(t *testing.T) {
+	t.Parallel()
+	fsys := fstest.MapFS{"latin.md": {Data: []byte("caf\xe9\n")}, "bom.md": {Data: []byte("\xef\xbb\xbf# Bom\n")}}
+	for name, tc := range map[string]struct {
+		src, template string
+		title, text   string
+		guessed       string
+	}{
+		"utf-8":               {"# caf\xc3\xa9\n", "", "café", "café", ""},
+		"utf-8 with bom":      {"\xef\xbb\xbf# caf\xc3\xa9\n", "", "café", "café", ""},
+		"windows-1252":        {"# caf\xe9\n", "", "café", "café", "the text"},
+		"a windows-1252 file": {"# ok\n", `{{ toHTML "latin.md" }}`, "", "café", "latin.md"},
+		"a file with a bom":   {"", `<title>{{ .Title }}</title>{{ toHTML "bom.md" }}`, "Bom", "Bom", ""},
+	} {
+		doc, err := Convert(t.Context(), strings.NewReader(tc.src), ahem(t), Options{HTML: html.Options{Resources: fsys}, Template: tc.template})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if doc.Metadata.Title != tc.title || !strings.Contains(pageText(doc), tc.text) {
+			t.Errorf("%s: title %q, text %q, want %q, %q", name, doc.Metadata.Title, pageText(doc), tc.title, tc.text)
+		}
+		var guessed []string
+		for _, w := range doc.Warnings {
+			if w.Code == warn.EncodingGuessed {
+				guessed = append(guessed, w.Message)
+			}
+		}
+		if tc.guessed == "" && len(guessed) > 0 || tc.guessed != "" && (len(guessed) != 1 || !strings.Contains(guessed[0], tc.guessed)) {
+			t.Errorf("%s: warnings %q, want one about %q", name, guessed, tc.guessed)
+		}
 	}
 }
 

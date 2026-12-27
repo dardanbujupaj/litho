@@ -7,6 +7,7 @@ import (
 
 	dom "golang.org/x/net/html"
 
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -32,7 +33,9 @@ func (b *book) tableOfContents(ctx context.Context, inSpine func(path string) bo
 		data, err := b.pkg.document(src.path)
 		var doc *dom.Node
 		if err == nil {
-			doc, err = parseContent(ctx, data)
+			var guessed []typeset.Warning
+			doc, guessed, err = parseContent(ctx, data)
+			b.warnings.guessed(src.path, guessed)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

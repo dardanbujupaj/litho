@@ -8,7 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/effect"
 	"github.com/gotenberg/litho/pkg/internal/formula"
-	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
@@ -278,10 +277,7 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 			b.pages[s] = pageOf(i)
 		}
 	}
-	limit := opts.MaxPages
-	if limit <= 0 {
-		limit = layout.DefaultMaxPages
-	}
+	limit := opts.PageLimit()
 	pages := len(shown)
 	switch {
 	case per > 0:
@@ -290,7 +286,7 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		pages *= 2
 	}
 	if pages > limit {
-		return nil, fmt.Errorf("%w: more than %d", limits.ErrTooManyPages, limit)
+		return nil, limits.TooManyPages(limit)
 	}
 	out := &typeset.Document{
 		Metadata:  doc.Meta,

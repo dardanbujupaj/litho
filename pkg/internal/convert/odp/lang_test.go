@@ -1,6 +1,11 @@
 package odp
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
+)
 
 // TestRead_LanguageOfTheDefaultGraphicStyle locks the language of a
 // presentation whose metadata names none: its default graphic style's
@@ -24,6 +29,22 @@ func TestRead_LanguageOfTheDefaultGraphicStyle(t *testing.T) {
 		doc, _ := read(t, flat{styles: tc.styles, meta: tc.meta, body: page("")}.bytes())
 		if doc.Meta.Lang != tc.want {
 			t.Errorf("%s: language %q, want %q", tc.name, doc.Meta.Lang, tc.want)
+		}
+	}
+}
+
+// TestConvert_DefaultLanguage checks that a presentation that states no
+// language takes the one asked for, and that its own wins.
+func TestConvert_DefaultLanguage(t *testing.T) {
+	def := `<style:default-style style:family="graphic"><style:text-properties fo:language="pt" fo:country="BR"/></style:default-style>`
+	box := `<draw:frame svg:x="1cm" svg:y="1cm" svg:width="9cm" svg:height="3cm"><draw:text-box><text:p>a</text:p></draw:text-box></draw:frame>`
+	for _, tc := range []struct{ name, styles, want string }{{"none", "", "fr-FR"}, {"its own", def, "pt-BR"}} {
+		out, err := Convert(t.Context(), bytes.NewReader(flat{styles: tc.styles, body: page(box)}.bytes()), pinnedFonts(t), office.Options{DefaultLang: "fr-FR"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Metadata.Lang != tc.want {
+			t.Errorf("%s: language %q, want %q", tc.name, out.Metadata.Lang, tc.want)
 		}
 	}
 }

@@ -18,11 +18,11 @@ import (
 )
 
 // maxTIFFDirectories caps the IFDs a TIFF file's chain is walked through,
-// pages and reduced-resolution images alike. Anti-DoS guard, not
-// spec-mandated: TIFF 6.0, section 2 sets no count, and a chain that
-// loops is stopped by the offsets already visited; a scan of a few
-// hundred pages holds a few hundred IFDs.
-const maxTIFFDirectories = 1 << 16
+// pages and reduced-resolution images alike: 262,144, past the most pages a
+// conversion may be given ([limits.MaxConvertPagesCeiling]) with a reduced
+// image each. Anti-DoS guard, not spec-mandated: TIFF 6.0, section 2 sets no
+// count, and a chain that loops is stopped by the offsets already visited.
+const maxTIFFDirectories = 1 << 18
 
 // The TIFF tags read to choose and check a page (TIFF 6.0, section 8).
 const (
@@ -39,51 +39,51 @@ const tiffBlockCost = 8
 // (section 8), in the chain's order, decoded as [tiffData.decoder] says.
 // Each page's resolution, orientation and ICC profile are its IFD's; the
 // title is the first page's ImageDescription. A page of a layout that is
-// not read fails with [ErrUnsupported]. A chain that loops ends at the IFD
-// it meets
-// again.
+// not read fails with [ErrUnsupported], and with [Options.Skip] a page that
+// fails is left out while another reads. A chain that loops ends at the IFD
+// it meets again.
 func readTIFF(ctx context.Context, data []byte, o *Options, fn func(*Picture) error) (Info, error) {
 	t, err := readTIFFHeader(data)
 	if err != nil {
 		return Info{}, malformed("TIFF header", err)
 	}
+	pages, broken, err := t.pages(ctx, o.MaxPictures)
+	if err != nil {
+		return Info{}, err
+	}
 	var info Info
-	seen := map[int64]bool{}
-	pages := 0
-	for off, n := t.first, 0; off != 0; n++ {
+	// unread holds the errors of the pages before the first that reads.
+	var unread []error
+	for i, off := range pages {
 		if err := ctx.Err(); err != nil {
 			return info, err
 		}
-		if seen[off] || n >= maxTIFFDirectories {
-			break
-		}
-		seen[off] = true
-		entries, next, err := t.ifd(off)
+		entries, _, err := t.ifd(off)
 		if err != nil {
-			if pages == 0 {
-				return info, malformed("TIFF", err)
-			}
-			// A broken link past the first page ends the chain: the
-			// pages read stand.
-			o.omit("the TIFF file's chain of pages breaks after its last readable page; the pages past it are left out")
-			break
+			return info, malformed("TIFF", err)
 		}
-		if t.reduced(entries) {
-			off = next
-			continue
-		}
-		pages++
-		if o.MaxPictures > 0 && pages > o.MaxPictures {
-			return info, fmt.Errorf("%w: a TIFF file of more than %d pages", limits.ErrTooManyPages, o.MaxPictures)
-		}
-		if pages == 1 {
+		if i == 0 {
 			if e, ok := find(entries, tagImageDescription); ok {
 				info.Title = t.text(e)
 			}
 		}
 		pic, err := t.page(ctx, off, entries, o)
 		if err != nil {
-			return info, fmt.Errorf("page %d: %w", pages, err)
+			err = fmt.Errorf("page %d: %w", i+1, err)
+			switch {
+			case o.Skip == nil || limits.Stops(err):
+				return info, err
+			case len(unread) == i:
+				unread = append(unread, err)
+			default:
+				o.Skip(unreducible(err, TIFF))
+			}
+			continue
+		}
+		if len(unread) == i {
+			for _, err := range unread {
+				o.Skip(unreducible(err, TIFF))
+			}
 		}
 		if e, ok := find(entries, tagImageDescription); ok {
 			pic.Title = t.text(e)
@@ -91,12 +91,49 @@ func readTIFF(ctx context.Context, data []byte, o *Options, fn func(*Picture) er
 		if err := fn(pic); err != nil {
 			return info, err
 		}
-		off = next
 	}
-	if pages == 0 {
-		return info, malformed("TIFF", errors.New("no page"))
+	if len(unread) == len(pages) {
+		return info, unread[0]
+	}
+	if broken {
+		o.omit("the TIFF file's chain of pages breaks after its last readable page; the pages past it are left out")
 	}
 	return info, nil
+}
+
+// pages returns the offsets of the IFDs of the file's pages, in the chain's
+// order, one at least, and whether a broken link ended the chain past the
+// first. It decodes no page: it fails with [limits.TooManyPages] past most
+// of them, 0 for no cap, before any is.
+func (t *tiffData) pages(ctx context.Context, most int) (pages []int64, broken bool, err error) {
+	seen := map[int64]bool{}
+	for off := t.first; off != 0 && !seen[off]; {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if len(seen) >= maxTIFFDirectories {
+			return nil, false, fmt.Errorf("%w: a TIFF file of more than %d directories", limits.ErrInputTooLarge, maxTIFFDirectories)
+		}
+		seen[off] = true
+		entries, next, err := t.ifd(off)
+		if err != nil {
+			if len(pages) == 0 {
+				return nil, false, malformed("TIFF", err)
+			}
+			return pages, true, nil
+		}
+		if !t.reduced(entries) {
+			if most > 0 && len(pages) >= most {
+				return nil, false, limits.TooManyPages(most)
+			}
+			pages = append(pages, off)
+		}
+		off = next
+	}
+	if len(pages) == 0 {
+		return nil, false, malformed("TIFF", errors.New("no page"))
+	}
+	return pages, false, nil
 }
 
 // reduced reports an IFD that holds a reduced-resolution version of

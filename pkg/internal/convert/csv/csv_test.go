@@ -540,3 +540,28 @@ func TestRead_StatedSeparator(t *testing.T) {
 		}
 	}
 }
+
+// TestRead_FailsPastTheCells checks that a file of as many fields that hold
+// something as sheet.MaxCells reads, empty ones not counted, and that one
+// more fails it.
+func TestRead_FailsPastTheCells(t *testing.T) {
+	t.Parallel()
+	full := strings.Repeat(strings.Repeat("1,", 10)+"\n", sheet.MaxCells/10)
+	for src, fail := range map[string]bool{full: false, full + "1": true} {
+		_, _, err := parse(t.Context(), src, newSeparators([]rune{','}))
+		if errors.Is(err, budget.ErrInputTooLarge) != fail || !fail && err != nil {
+			t.Errorf("%d bytes: %v, want failure %t", len(src), err, fail)
+		}
+	}
+}
+
+// TestConvert_AnEmptyFile checks that a file of no bytes, and one of a byte
+// order mark alone, print one page without a cell.
+func TestConvert_AnEmptyFile(t *testing.T) {
+	for _, src := range []string{"", "\xef\xbb\xbf"} {
+		doc, err := Convert(t.Context(), strings.NewReader(src), fixtureFonts(t), office.Options{})
+		if err != nil || len(doc.Pages) != 1 || len(doc.Warnings) != 0 {
+			t.Errorf("%q: %+v, %v, want one page", src, doc, err)
+		}
+	}
+}

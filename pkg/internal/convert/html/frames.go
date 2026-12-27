@@ -586,7 +586,15 @@ func (s *frameSet) source(ctx context.Context, req *frameRequest) frameSource {
 	default:
 		switch kind := frameKindOf(req.u, f); kind {
 		case frameHTML, frameText:
-			src = frameSource{kind: kind, data: Decode(f.data), url: f.url}
+			data, guessed, err := Decode(ctx, f.data)
+			if err != nil {
+				// The budget refused the text and ended ctx.
+				return frameSource{err: err, code: warningCode(err)}
+			}
+			for _, w := range guessed {
+				s.warn(w.Code, w.Effect, fmt.Sprintf("the frame %s: %s", shownURL(req.u), w.Message))
+			}
+			src = frameSource{kind: kind, data: data, url: f.url}
 		case framePicture:
 			src = frameSource{kind: kind, url: f.url}
 		case frameNone:
@@ -727,7 +735,7 @@ func withoutFragment(u string) string {
 // [builder.frame]). It returns the document as its viewport shows it,
 // the warnings of its conversion, and the error that stopped it.
 func (s *frameSet) layOutDoc(ctx context.Context, o Options, fd *frameDoc, data string, w, h float64) (*layout.Embedded, []typeset.Warning, error) {
-	doc, mode, shadows, err := parseDocument([]byte(data))
+	doc, mode, shadows, err := parseDocument(data)
 	if err != nil {
 		return nil, nil, err
 	}

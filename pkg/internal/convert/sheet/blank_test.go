@@ -196,7 +196,7 @@ func TestEmit_ContentPages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		held, err := b.emitSheet(sp, sparse)
+		held, err := b.emitSheet(sp, sparse, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,7 +256,7 @@ func TestCount_Corners(t *testing.T) {
 			if want := int64(len(c.rows)) * int64(len(c.cols)); sp.full != want || tt.full != 0 && sp.full != tt.full {
 				t.Errorf("%d pages of %d by %d bands, want %d", sp.full, len(c.rows), len(c.cols), max(want, tt.full))
 			}
-			held, err := b.emitSheet(sp, true)
+			held, err := b.emitSheet(sp, true, 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}

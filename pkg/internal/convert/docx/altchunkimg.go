@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -182,12 +181,9 @@ func (d *document) chunkPicture(src string) (*layout.Picture, string) {
 	}
 	pic, note, err := ooxml.DecodePicture(d.ctx, data, d.fonts, "an HTML chunk's picture")
 	if err != nil {
-		switch {
-		case d.stop(err):
-		case errors.Is(err, ooxml.ErrUnsupportedPicture):
-			d.warn(warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("a picture of an imported HTML chunk is left out: %v", err))
-		default:
-			d.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture of an imported HTML chunk does not decode: %v", err))
+		if !d.stop(err) {
+			code, fate := ooxml.PictureFault(err)
+			d.warn(code, warn.Omitted, fmt.Sprintf("a picture of an imported HTML chunk %s: %v", fate, err))
 		}
 		return nil, ""
 	}

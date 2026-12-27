@@ -306,26 +306,47 @@ func showMarks(marks []models.Bookmark) string {
 }
 
 // TestFromEML_MergedLimits checks that a merged email and its files share
-// the page cap, and that a file past the count stays attached.
+// the page cap, that one past it fails, whichever of them passes it, and
+// that so does one of more files than the most it prints.
 func TestFromEML_MergedLimits(t *testing.T) {
 	t.Parallel()
 	fonts := WithConvertFontDirs(convertFontDir(t))
 	file := func(name, text string) string {
 		return "Content-Type: text/plain; name=" + name + "\nContent-Disposition: attachment\n\n" + text
 	}
-	r, rep := openConverted(t, t.Context(), FromEML(strings.NewReader(emailOf("\nMessage", file("a.txt", "one\ftwo\fthree"), file("b.txt", "one\ftwo\fthree"))), fonts,
-		WithEmailAttachments(models.EmailAttachmentsMerged), WithConvertLimits(models.Limits{MaxConvertPages: 5})))
-	if got := attached(t, r); rep.Pages != 4 || !slices.Equal(got, []string{"b.txt"}) || len(rep.Warnings) != 1 {
-		t.Errorf("attached %q, report %+v", got, rep)
+	long := "Content-Type: text/html\n\n<p style='break-after:page'>a<p style='break-after:page'>b<p>c"
+	merged := []string{"\nMessage"}
+	for i := range maxMergedAttachments {
+		merged = append(merged, file(fmt.Sprintf("f%d.txt", i), "x"))
 	}
-
-	parts := []string{"\nMessage"}
-	for i := range maxMergedAttachments + 2 {
-		parts = append(parts, file(fmt.Sprintf("f%d.txt", i), "x"))
-	}
-	r, rep = openConverted(t, t.Context(), FromEML(strings.NewReader(emailOf(parts...)), fonts, WithEmailAttachments(models.EmailAttachmentsMerged)))
-	if got := attached(t, r); !slices.Equal(got, []string{fmt.Sprintf("f%d.txt", maxMergedAttachments), fmt.Sprintf("f%d.txt", maxMergedAttachments+1)}) {
-		t.Errorf("attached %q, %d pages", got, rep.Pages)
+	// The message prints the names of a hundred files on three pages.
+	for name, tc := range map[string]struct {
+		parts []string
+		most  int
+		pages int
+		want  error
+	}{
+		"within the pages":              {[]string{"\nMessage", file("a.txt", "one\ftwo"), file("b.txt", "one\ftwo")}, 5, 5, nil},
+		"the last file past them":       {[]string{"\nMessage", file("a.txt", "one\ftwo"), file("b.txt", "one\ftwo")}, 4, 0, ErrConvertTooManyPages},
+		"no page left for a file":       {[]string{"\nMessage", file("a.txt", "one")}, 1, 0, ErrConvertTooManyPages},
+		"the message past what is left": {[]string{long, file("a.txt", "one\ftwo")}, 4, 0, ErrConvertTooManyPages},
+		"as many files":                 {merged, 0, maxMergedAttachments + 3, nil},
+		"one file more":                 {append(slices.Clone(merged), file("z.txt", "x")), 0, 0, ErrConvertInputTooLarge},
+		"one file more that is none":    {append(slices.Clone(merged), "Content-Type: application/zip; name=z.zip\n\nx"), 0, maxMergedAttachments + 3, nil},
+	} {
+		var out bytes.Buffer
+		rep, err := FromEML(strings.NewReader(emailOf(tc.parts...)), fonts,
+			WithEmailAttachments(models.EmailAttachmentsMerged), WithConvertLimits(models.Limits{MaxConvertPages: tc.most})).WriteTo(t.Context(), &out)
+		switch {
+		case !errors.Is(err, tc.want):
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		case errors.Is(err, ErrConvertTooManyPages):
+			if want := fmt.Sprintf("converting EML: too many pages: more than %d", tc.most); err.Error() != want || out.Len() != 0 {
+				t.Errorf("%s: %q, want %q", name, err, want)
+			}
+		case err == nil && rep.Pages != tc.pages:
+			t.Errorf("%s: %d pages, want %d", name, rep.Pages, tc.pages)
+		}
 	}
 }
 

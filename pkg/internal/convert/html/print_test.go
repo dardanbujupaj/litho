@@ -308,7 +308,11 @@ func FuzzConvertPrintOptions(f *testing.F) {
 // prepare parses data, cascades its stylesheets and builds the content
 // tree for a first layout, as [Convert] does.
 func prepare(ctx context.Context, data []byte, o Options, fonts *text.Fonts) (*prepared, error) {
-	doc, mode, shadows, err := parseDocument(data)
+	src, _, err := Decode(ctx, data)
+	if err != nil {
+		return nil, err
+	}
+	doc, mode, shadows, err := parseDocument(src)
 	if err != nil {
 		return nil, err
 	}

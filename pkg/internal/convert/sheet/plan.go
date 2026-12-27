@@ -163,12 +163,11 @@ type sheetPlan struct {
 	// cuts are the print ranges cut into pages, full the pages of cells
 	// they print by the sheet's program's rule; pages are the pages
 	// [sheetPlan.emit] makes, notes the sheet's pages of notes, which
-	// follow them, and capped reports cells past [maxSheetPages] left out.
-	cuts   []cut
-	full   int64
-	pages  []*pagePlan
-	notes  []*pagePlan
-	capped bool
+	// follow them.
+	cuts  []cut
+	full  int64
+	pages []*pagePlan
+	notes []*pagePlan
 	// single reports a page sized to the sheet's content.
 	single bool
 	// fitting reports a layout zoomFor tries, and cutCol and cutRow a
@@ -1154,10 +1153,10 @@ func (sp *sheetPlan) count(c *cut) int64 {
 // after them: every page its program prints, or, when sparse, those that
 // hold something ([sheetPlan.contentPages]). It returns how many of the
 // pages its program prints hold something, every page when not sparse.
-// A sheet makes at most [maxSheetPages] pages of cells, capped reporting
-// the rest left out. ctx's error stops it.
-func (sp *sheetPlan) emit(ctx context.Context, sparse bool) (int64, error) {
-	sp.pages, sp.capped = nil, false
+// It stops at room pages of cells, one past what the book may have: the
+// caller refuses the book then. ctx's error stops it.
+func (sp *sheetPlan) emit(ctx context.Context, sparse bool, room int) (int64, error) {
+	sp.pages = nil
 	var held int64
 	add := func(c *cut, ri, ci int) {
 		if !sp.shown(c, ri, ci) {
@@ -1168,17 +1167,16 @@ func (sp *sheetPlan) emit(ctx context.Context, sparse bool) (int64, error) {
 			return
 		}
 		held++
-		if len(sp.pages) >= maxSheetPages {
-			sp.capped = true
-			return
-		}
 		sp.pages = append(sp.pages, p)
 	}
 	overThenDown := sp.g.sh.Page.Order == OverThenDown
 	for i := range sp.cuts {
+		if len(sp.pages) >= room {
+			break
+		}
 		c := &sp.cuts[i]
 		if sparse {
-			keys, err := sp.contentPages(ctx, c)
+			keys, err := sp.contentPages(ctx, c, room-len(sp.pages))
 			if err != nil {
 				return 0, err
 			}
@@ -1200,8 +1198,8 @@ func (sp *sheetPlan) emit(ctx context.Context, sparse bool) (int64, error) {
 		if excel {
 			outer = min(outer, lastO+1)
 		}
-		for o := 0; o < outer && !sp.capped; o++ {
-			for in := 0; in < inner && !sp.capped && (!excel || o < lastO || in <= lastI); in++ {
+		for o := 0; o < outer && len(sp.pages) < room; o++ {
+			for in := 0; in < inner && len(sp.pages) < room && (!excel || o < lastO || in <= lastI); in++ {
 				if overThenDown {
 					add(c, o, in)
 				} else {
@@ -1216,11 +1214,6 @@ func (sp *sheetPlan) emit(ctx context.Context, sparse bool) (int64, error) {
 	sp.pages = append(sp.pages, sp.notes...)
 	return held, nil
 }
-
-// maxSheetPages caps the pages of one sheet. Anti-DoS guard, not
-// spec-mandated: a sheet of a million rows of one point prints under
-// 20,000 pages of A4, and the document's page cap applies too.
-const maxSheetPages = 1 << 15
 
 // singleSize returns the content size of the sheet's first print range at
 // 100%, for a page the size of its content: the sum of the layout widths

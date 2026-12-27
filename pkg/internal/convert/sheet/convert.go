@@ -9,7 +9,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
@@ -214,10 +213,7 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		return nil, err
 	}
 	b.doc = doc
-	limit := opts.MaxPages
-	if limit <= 0 {
-		limit = layout.DefaultMaxPages
-	}
+	limit := opts.PageLimit()
 	var plans []*sheetPlan
 	var pages []*pagePlan
 	// starts holds the index in pages of each plan's first page.
@@ -242,13 +238,13 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		plans = append(plans, sp)
 		full += sp.full + int64(len(sp.notes))
 		if full > int64(limit) && !doc.ExcelRules {
-			return nil, fmt.Errorf("%w: more than %d", limits.ErrTooManyPages, limit)
+			return nil, limits.TooManyPages(limit)
 		}
 	}
 	sparse := full > int64(limit)
 	var held int64
 	for _, sp := range plans {
-		n, err := b.emitSheet(sp, sparse)
+		n, err := b.emitSheet(sp, sparse, limit+1-len(pages))
 		if err != nil {
 			return nil, err
 		}
@@ -256,7 +252,7 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		starts = append(starts, len(pages))
 		pages = append(pages, sp.pages...)
 		if len(pages) > limit {
-			return nil, fmt.Errorf("%w: more than %d", limits.ErrTooManyPages, limit)
+			return nil, limits.TooManyPages(limit)
 		}
 	}
 	if sparse {
@@ -615,7 +611,7 @@ func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 		b.warn(warn.PageSetupUnsupported, warn.Approximated, fmt.Sprintf("sheet %s does not fit the pages asked for: it needs less than the smallest scale, %d%%", quote(sh.Name), minZoom))
 	}
 	if sp.single {
-		if _, err := sp.emit(b.ctx, false); err != nil {
+		if _, err := sp.emit(b.ctx, false, 1); err != nil {
 			return nil, err
 		}
 		if len(sp.pages) > 0 {
@@ -639,22 +635,15 @@ func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 	return sp, nil
 }
 
-// emitSheet makes the pages of the sheet of sp ([sheetPlan.emit]),
-// reporting cells past [maxSheetPages] left out, and returns how many of
-// the pages its program prints hold something. A sheet on one page keeps
-// the page [builder.planSheet] made.
-func (b *builder) emitSheet(sp *sheetPlan, sparse bool) (int64, error) {
+// emitSheet makes the pages of the sheet of sp ([sheetPlan.emit]), room
+// pages of cells at most, and returns how many of the pages its program
+// prints hold something. A sheet on one page keeps the page
+// [builder.planSheet] made.
+func (b *builder) emitSheet(sp *sheetPlan, sparse bool, room int) (int64, error) {
 	if sp.single {
 		return sp.full, nil
 	}
-	held, err := sp.emit(b.ctx, sparse)
-	if err != nil {
-		return 0, err
-	}
-	if sp.capped {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %s has more than %d pages; the rest are left out", quote(sp.g.sh.Name), maxSheetPages))
-	}
-	return held, nil
+	return sp.emit(b.ctx, sparse, room)
 }
 
 // renderPage draws the page p, first reporting the first page of its

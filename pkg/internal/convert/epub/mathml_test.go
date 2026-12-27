@@ -17,7 +17,7 @@ func TestConvert_FencesOfFormulas(t *testing.T) {
 		{"empty", `<mfenced/>`, "()"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			doc, err := parseContent(t.Context(), []byte(xhtml("", `<math xmlns="http://www.w3.org/1998/Math/MathML">`+tt.in+`</math>`)))
+			doc, _, err := parseContent(t.Context(), []byte(xhtml("", `<math xmlns="http://www.w3.org/1998/Math/MathML">`+tt.in+`</math>`)))
 			if err != nil {
 				t.Fatal(err)
 			}

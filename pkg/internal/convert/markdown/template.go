@@ -55,6 +55,8 @@ type templateData struct {
 type part struct {
 	html template.HTML
 	size int64
+	// guessed is the warning for an encoding the file does not name.
+	guessed []typeset.Warning
 }
 
 // inserts is what the toHTML calls of one execution insert.

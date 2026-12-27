@@ -28,6 +28,7 @@ func TestReader_StopsInALongParagraph(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	r := newReader(ctx, pkg, nil)
+	r.maxPages, r.maxPrinted = 1, 1
 	r.document(odf.Section(pkg.Content, "body").Child(odf.NSOffice, "presentation"))
 	if !errors.Is(r.err, context.Canceled) {
 		t.Errorf("reader error %v, want context.Canceled", r.err)

@@ -36,6 +36,11 @@ type Options struct {
 	// sentence each, omitted set for content left out rather than printed
 	// differently; nil for none.
 	Warn func(msg string, omitted bool)
+	// Skip receives the error of a page of a TIFF file that is left out:
+	// one that does not read, or past the pixel cap, beside others that
+	// read. Such a page fails the file when Skip is nil, when no page reads
+	// and when limits.Stops holds for its error.
+	Skip func(err error)
 }
 
 // warn reports msg, content printed differently, through o.Warn.
@@ -124,10 +129,17 @@ func Read(ctx context.Context, data []byte, f Format, o Options, fn func(*Pictur
 		return readJPEGFile(ctx, data, &o, fn)
 	}
 	info, err := readOther(ctx, data, f, &o, fn)
+	return info, unreducible(err, f)
+}
+
+// unreducible adds to err, the pixel cap's refusal of a picture of format f
+// that is never read reduced, the reason. Any other error is returned as it
+// is.
+func unreducible(err error, f Format) error {
 	if errors.Is(err, limits.ErrPictureTooLarge) {
-		err = fmt.Errorf("%w (%w: a %s picture is neither read by rows nor scaled by its decoder)", err, ErrUnreducible, f)
+		return fmt.Errorf("%w (%w: a %s picture is neither read by rows nor scaled by its decoder)", err, ErrUnreducible, f)
 	}
-	return info, err
+	return err
 }
 
 // readOther is [Read] for a format other than PNG and JPEG: its pictures

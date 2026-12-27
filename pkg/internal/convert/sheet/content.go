@@ -14,21 +14,22 @@ import (
 // page shows make it hold nothing, as Calc judges the page by its own
 // cells (ScDocument::IsPrintEmpty, called on each page's own range by
 // lcl_SetHidden in sc/source/ui/view/printfun.cxx). It visits the cells
-// and drawings of the sheet, never the pages between them, and stops past
-// [maxSheetPages] pages. ctx's error, checked every [rowsPerCheck] rows,
-// stops it.
-func (sp *sheetPlan) contentPages(ctx context.Context, c *cut) ([]pageKey, error) {
+// and drawings of the sheet, never the pages between them, and stops at
+// room pages. ctx's error, checked every [rowsPerCheck] rows, stops it.
+func (sp *sheetPlan) contentPages(ctx context.Context, c *cut, room int) ([]pageKey, error) {
 	g := sp.g
 	seen := map[pageKey]bool{}
 	var keys []pageKey
-	// mark records the page of bands ri and ci, false once past the cap.
+	// mark records the page of bands ri and ci when it prints, false once there are room.
 	mark := func(ri, ci int) bool {
 		k := pageKey{ri, ci}
 		if !seen[k] {
 			seen[k] = true
-			keys = append(keys, k)
+			if sp.shown(c, ri, ci) && sp.page(c, ri, ci) != nil {
+				keys = append(keys, k)
+			}
 		}
-		return len(keys) <= maxSheetPages
+		return len(keys) < room
 	}
 	full := false
 	i := sort.SearchInts(g.rowOrder, c.a.FirstRow)

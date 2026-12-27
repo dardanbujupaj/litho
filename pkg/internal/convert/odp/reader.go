@@ -19,10 +19,6 @@ import (
 
 // The caps of one presentation.
 const (
-	// maxSlides bounds the draw:page elements read: 10,000. Anti-DoS
-	// guard, not spec-mandated: a lecture deck holds a few hundred slides,
-	// and every slide is a page of the output.
-	maxSlides = 10_000
 	// maxShapes bounds the shapes one document reads, its masters'
 	// counted once per slide that shows them: 200,000. Anti-DoS guard, not
 	// spec-mandated: a dense slide holds a few hundred shapes, and each
@@ -111,6 +107,10 @@ type reader struct {
 	// it, to its 1-based position; pageCount is the number of pages read.
 	pageNames map[string]int
 	pageCount int
+	// maxPages is the most pages the conversion prints, and maxPrinted the
+	// most slides they can print; hiddenSlides prints the hidden ones too.
+	maxPages, maxPrinted int
+	hiddenSlides         bool
 	// formulas reads and lays out the presentation's formulas.
 	formulas odf.Formulas
 	// adjusted remembers the pictures their graphic styles redrew.
@@ -281,6 +281,10 @@ func (r *reader) document(body *odf.Element) *slides.Document {
 			r.warn("custom-show", warn.ContentUnsupported, warn.Approximated, "custom slide shows are not applied: every slide prints in document order")
 		}
 	}
+	if r.pastPages(pages) {
+		r.err = limits.TooManyPages(r.maxPages)
+		return doc
+	}
 	first := r.masterOf(nil)
 	if len(pages) > 0 {
 		first = r.masterOf(pages[0])
@@ -288,9 +292,9 @@ func (r *reader) document(body *odf.Element) *slides.Document {
 	doc.Width, doc.Height = r.pageSize(first)
 	doc.NotesWidth, doc.NotesHeight = r.notesSize(first)
 	r.notesMaster(doc, first)
-	r.pageCount = min(len(pages), maxSlides)
+	r.pageCount = len(pages)
 	r.pageNames = map[string]int{}
-	for i, pg := range pages[:r.pageCount] {
+	for i, pg := range pages {
 		for _, name := range []string{pg.A(odf.NSDraw, "name"), slideName(pg.A(odf.NSDraw, "name"), i+1)} {
 			if _, dup := r.pageNames[name]; !dup && name != "" {
 				r.pageNames[name] = i + 1
@@ -300,14 +304,10 @@ func (r *reader) document(body *odf.Element) *slides.Document {
 	// A link may name a shape: it goes to the page that holds it, as
 	// Impress's "Go to page or object" action does (ODF 1.3, Part 3,
 	// 19.414 presentation:action show); a page's own name comes first.
-	for i, pg := range pages[:r.pageCount] {
+	for i, pg := range pages {
 		r.nameShapes(pg, i+1, 0)
 	}
 	for i, pg := range pages {
-		if i >= maxSlides {
-			r.warn("too-many-slides", warn.LimitReached, warn.Omitted, fmt.Sprintf("slides past %d are not read", maxSlides))
-			break
-		}
 		if !r.tick() {
 			return doc
 		}
@@ -475,18 +475,43 @@ func slideName(name string, n int) string {
 	return name
 }
 
+// pastPages reports whether the conversion's pages cannot print all of pages
+// that it prints. It reads no slide.
+func (r *reader) pastPages(pages []*odf.Element) bool {
+	if len(pages) <= r.maxPrinted {
+		return false
+	}
+	printed := 0
+	for _, pg := range pages {
+		if r.hiddenSlides || !hidden(r.pageProps(pg)) {
+			printed++
+		}
+	}
+	return printed > r.maxPrinted
+}
+
+// pageProps returns the drawing-page properties of the style of the
+// draw:page pg.
+func (r *reader) pageProps(pg *odf.Element) odf.Props {
+	return r.styles.Resolve(odf.ScopeContent, odf.FamilyDrawingPage, pg.A(odf.NSDraw, "style-name"), odf.DrawingPageProps)
+}
+
+// hidden reports a slide the show skips, dp its drawing-page properties
+// (ODF 1.3, Part 3, presentation:visibility).
+func hidden(dp odf.Props) bool { return dp.Get("presentation:visibility") == "hidden" }
+
 // slide reads one draw:page (ODF 1.3, Part 3, 10.2.4): its drawing-page
 // style's visibility and background (17.25), the master page's shapes
 // that show through, its own shapes, its title and its notes.
 func (r *reader) slide(pg *odf.Element, n int) *slides.Slide {
 	s := &slides.Slide{Name: slideName(pg.A(odf.NSDraw, "name"), n)}
 	mp := r.masterOf(pg)
-	dp := r.styles.Resolve(odf.ScopeContent, odf.FamilyDrawingPage, pg.A(odf.NSDraw, "style-name"), odf.DrawingPageProps)
+	dp := r.pageProps(pg)
 	var mdp odf.Props
 	if mp != nil {
 		mdp = r.styles.Resolve(odf.ScopeStyles, odf.FamilyDrawingPage, mp.El.A(odf.NSDraw, "style-name"), odf.DrawingPageProps)
 	}
-	s.Hidden = dp.Get("presentation:visibility") == "hidden"
+	s.Hidden = hidden(dp)
 	if dp.Get("presentation:background-visible") != "false" {
 		// A page's own fill replaces the master's background; none, or no
 		// fill at all, shows the master's (20.232).
@@ -607,7 +632,8 @@ func (r *reader) notes(notes *odf.Element, pc *pageCtx) ([]slides.Paragraph, sli
 }
 
 // metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// the creator, the subject, else the description, the keywords, the
+// who created the document, else who edited it last, as LibreOffice writes
+// the PDF's author, the subject, else the description, the keywords, the
 // generator and the language; never a date.
 func (r *reader) metadata() typeset.Metadata {
 	var m typeset.Metadata
@@ -619,9 +645,9 @@ func (r *reader) metadata() typeset.Metadata {
 		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
 	}
 	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSDC, "creator")
+	m.Author = get(odf.NSMeta, "initial-creator")
 	if m.Author == "" {
-		m.Author = get(odf.NSMeta, "initial-creator")
+		m.Author = get(odf.NSDC, "creator")
 	}
 	m.Subject = get(odf.NSDC, "subject")
 	if m.Subject == "" {

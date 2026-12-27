@@ -125,11 +125,12 @@ Never load embedded files, images, or binary streams into memory during parsing.
 
 ### Cost and fallbacks
 
-litho works inside one envelope, `models.Limits`, and takes the cheapest path that fits it. Refusing a document is the last step, not the first.
+litho works inside one envelope, `models.Limits`, and takes the cheapest path that fits it. Refusing a document is the last step, not the first, except past the limits on how much a document holds.
 
 - **Fail last.** Before an operation refuses a document at a bound, it tries what costs less: release what is no longer needed, read by rows or by parts, keep intermediate bytes in the temporary directory, and only then lower the resolution of a picture or an effect. A bound with no cheaper path says so in its comment.
 - **The path depends on the document and the limits only.** Never on free memory, load, elapsed time or the timing of goroutines. A threshold is derived from `Limits`, so the same file under the same limits gives the same bytes on every machine (see [Deterministic output](#deterministic-output)).
 - **A memory pool decides when, never what.** Work under a `pdf.MemoryPool` waits, or starts again from its source, as the memory of the process allows. What it writes stays a function of the document and its limits: no code reads the pool, or how full it is, to choose a path. The one thing the pool refuses is a conversion too large for it even alone. It counts what conversions, open documents, the operations on them, drawn pages and decoded pictures hold: an operation that parses the objects of a document takes its memory first (`holdDocuments` in `pkg/pdf`).
+- **Past what a document may hold, refuse.** A document of more pages, cells or merged files than its limit fails, under `WithStrictLimits` or not: cut there, its PDF would miss a part of it that a reader cannot see is missing. The conversion fails as soon as the count is certain, before the layout where the source tells it. A fallback that still shows the content, a picture at a lower resolution or a simpler drawing, stays one.
 - **Change how, never what.** No content is dropped silently. What an operation leaves out or reduces, it reports: a `ConvertWarning`, a field of its report.
 - **Lossless before lossy.** A step that loses quality comes after every step that does not, and it is reported.
 - **A document under its bounds does not change.** A fallback acts only past a bound: adding one moves no byte of a document that fitted before.

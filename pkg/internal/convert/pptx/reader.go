@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -58,25 +57,6 @@ const (
 //   - litho/pptx: ink's three inks, each a p:contentPart in a Choice
 //     requiring p14 beside a picture in its Fallback, print nothing.
 var understood = append([]string{nsP, ooxml.NSA, ooxml.NSR, ooxml.NSPic, ooxml.NSChart, nsA14, nsP14}, chartExChoices...)
-
-// printableSlides returns the most slides the conversion's pages can
-// print: one a page, two pages a slide with notes pages after the slides,
-// a handout's count a page. Reading stops with limits.ErrTooManyPages past it, so a
-// deck too long for its pages fails before its slides are all laid out,
-// and no slide is ever dropped.
-func printableSlides(opts office.Options) int {
-	limit := opts.MaxPages
-	if limit <= 0 {
-		limit = layout.DefaultMaxPages
-	}
-	switch {
-	case opts.Handouts > 0:
-		return min(limit, math.MaxInt/opts.Handouts) * opts.Handouts
-	case opts.Notes == models.NotesAfterSlides:
-		return limit / 2
-	}
-	return limit
-}
 
 // maxFirstSlideNumber caps the number of the first slide. Anti-DoS guard,
 // not spec-mandated: firstSlideNum is an xsd:int (ECMA-376 Part 1,
@@ -266,7 +246,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 			}
 		}
 	}
-	printable, printed := printableSlides(opts), 0
+	printable, printed := opts.PrintedSlides(), 0
 	for _, id := range root.Child(nsP, "sldIdLst").Kids() {
 		if !id.Is(nsP, "sldId") {
 			continue
@@ -301,7 +281,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		doc.Slides = append(doc.Slides, s)
 		if !s.Hidden || opts.HiddenSlides {
 			if printed++; printed > printable {
-				return nil, nil, nil, fmt.Errorf("%w: the presentation prints more than %d slides", limits.ErrTooManyPages, printable)
+				return nil, nil, nil, limits.TooManyPages(opts.PageLimit())
 			}
 		}
 	}

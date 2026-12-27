@@ -11,12 +11,13 @@ import (
 // none: the graphic default style (its item pool's defaults) and the
 // "standard" graphic style a new shape takes, as LibreOffice writes them
 // into a presentation's styles.xml. A flat document of draw:page
-// elements alone prints its shapes with them.
+// elements alone prints its shapes with them. They state no language: the
+// document's is then office.Options.DefaultLang.
 const builtinXML = `<office:document-styles xmlns:office="` + odf.NSOffice + `" xmlns:style="` + odf.NSStyle +
 	`" xmlns:draw="` + odf.NSDraw + `" xmlns:fo="` + odf.NSFO + `" xmlns:svg="` + odf.NSSVG + `"><office:styles>` +
 	`<style:default-style style:family="graphic"><style:graphic-properties svg:stroke-color="#3465a4" draw:fill-color="#729fcf" fo:wrap-option="no-wrap"/>` +
 	`<style:paragraph-properties style:writing-mode="lr-tb"/>` +
-	`<style:text-properties fo:font-family="'Liberation Serif'" fo:font-size="24pt" fo:language="en" fo:country="US" style:font-family-asian="'DejaVu Sans'" style:font-family-complex="'DejaVu Sans'"/></style:default-style>` +
+	`<style:text-properties fo:font-family="'Liberation Serif'" fo:font-size="24pt" style:font-family-asian="'DejaVu Sans'" style:font-family-complex="'DejaVu Sans'"/></style:default-style>` +
 	`<style:style style:name="standard" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-width="0.106cm" svg:stroke-color="#127a02" draw:fill="solid" draw:fill-color="#18a303" draw:textarea-horizontal-align="justify" fo:padding-top="0.125cm" fo:padding-bottom="0.125cm" fo:padding-left="0.25cm" fo:padding-right="0.25cm" fo:wrap-option="wrap" draw:shadow="hidden"/>` +
 	`<style:paragraph-properties fo:margin-left="0cm" fo:margin-right="0cm" fo:margin-top="0cm" fo:margin-bottom="0cm" fo:line-height="100%" fo:text-indent="0cm"/>` +
 	`<style:text-properties style:use-window-font-color="true" fo:font-family="'Liberation Sans'" fo:font-size="18pt" fo:font-style="normal" fo:font-weight="normal" style:text-underline-style="none" style:text-line-through-style="none" style:font-family-asian="'Noto Sans CJK SC'" style:font-family-complex="'Noto Sans Devanagari'"/></style:style>` +

@@ -144,17 +144,27 @@ func TestPrepare_ResolvesRelativeToBase(t *testing.T) {
 func TestDecode_FollowsTheDeclaredCharset(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		src  []byte
-		want string
+		src     []byte
+		want    string
+		guessed bool
 	}{
-		"utf-8 default":      {[]byte("<p>caf\xc3\xa9</p>"), "café"},
-		"utf-8 with bom":     {[]byte("\xef\xbb\xbf<p>caf\xc3\xa9</p>"), "café"},
-		"windows-1252 meta":  {[]byte(`<meta charset="windows-1252"><p>caf` + "\xe9" + `</p>`), "café"},
-		"latin-1 http-equiv": {[]byte(`<meta http-equiv="Content-Type" content="text/html; charset=ISO-8859-1"><p>caf` + "\xe9 \x80" + `</p>`), "café €"},
-		"utf-16le bom":       {[]byte("\xff\xfe<\x00p\x00>\x00\xe9\x00"), "é"},
-		"undeclared latin":   {[]byte("<p>caf\xe9</p>"), "caf�"},
+		"utf-8 default":      {[]byte("<p>caf\xc3\xa9</p>"), "café", false},
+		"utf-8 with bom":     {[]byte("\xef\xbb\xbf<p>caf\xc3\xa9</p>"), "café", false},
+		"windows-1252 meta":  {[]byte(`<meta charset="windows-1252"><p>caf` + "\xe9" + `</p>`), "café", false},
+		"latin-1 http-equiv": {[]byte(`<meta http-equiv="Content-Type" content="text/html; charset=ISO-8859-1"><p>caf` + "\xe9 \x80" + `</p>`), "café €", false},
+		"utf-16le bom":       {[]byte("\xff\xfe<\x00p\x00>\x00\xe9\x00"), "é", false},
+		"undeclared latin":   {[]byte("<p>caf\xe9</p>"), "café", true},
+		"undeclared, mostly utf-8": {
+			[]byte("<p>caf\xc3\xa9 No\xc3\xabl caf\xe9</p>"), "café Noël caf\uFFFD", false,
+		},
 	} {
-		got := Decode(tc.src)
+		got, warnings, err := Decode(t.Context(), tc.src)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if guessed := len(warnings) == 1 && warnings[0].Code == warn.EncodingGuessed; guessed != tc.guessed || len(warnings) > 1 {
+			t.Errorf("%s: warnings %+v, want a guess %v", name, warnings, tc.guessed)
+		}
 		if !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want it to hold %q", name, got, tc.want)
 		}

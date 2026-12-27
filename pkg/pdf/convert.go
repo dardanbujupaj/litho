@@ -259,14 +259,18 @@ func (k convertKind) name() string {
 //     converts the document.
 //   - A cap on the source: its bytes past
 //     [models.Limits.MaxConvertInputBytes], its pages past
-//     [models.Limits.MaxConvertPages] ([ErrConvertTooManyPages]), or a
+//     [models.Limits.MaxConvertPages] ([ErrConvertTooManyPages]), the cells
+//     of a workbook past 1,000,000, the files merged with an email past 100
+//     ([WithEmailAttachments]), whose rest the PDF would miss, or a
 //     structure past a fixed cap set far above real documents, such as
 //     XML elements nested deeper than 256 or HTML elements deeper than
 //     512, which wraps [ErrConvertInputTooLarge] with a message naming the
 //     cap. A source that is not a document of its format fails with
-//     [ErrConvertMalformed], an option out of range with
-//     [ErrInvalidConvertOptions]. [IsInvalidInput] reports each of these:
-//     the caller's input caused it.
+//     [ErrConvertMalformed]; any bytes are a text, a CSV, an HTML or a
+//     Markdown source, no bytes among them, which print one blank page as a
+//     document without content of any format does. An option out of range
+//     fails with [ErrInvalidConvertOptions]. [IsInvalidInput] reports each
+//     of these: the caller's input caused it.
 //   - The host: a destination or a temporary file that does not write, no
 //     usable font ([ErrConvertNoFonts]), the context ending. [IsInvalidInput]
 //     reports none of them.
@@ -276,7 +280,8 @@ func (k convertKind) name() string {
 // format allows, else left out (under [WithStrictLimits] it fails the
 // conversion with [ErrConvertInputTooLarge] instead), the resources of an HTML
 // source past the counts of [WithResources], the rows and columns past a
-// sheet's size, the comments and index entries past the counts their
+// sheet's size, the comments and
+// index entries past the counts their
 // options state, the form fields past the counts of [WithFormFields], a
 // paragraph's tab stops past 64, a CSS
 // font-family list's families past 64. Each cut is reported with a
@@ -378,7 +383,9 @@ func FromText(src io.Reader, opts ...TextOption) *Conversion {
 // FromHTML returns the conversion of src, an HTML document with its CSS.
 //
 // The document is read in the encoding its byte order mark or <meta
-// charset> names, UTF-8 otherwise, and laid out for paged media with the
+// charset> names; without one, as a browser guesses it, in UTF-8 when it is
+// valid or nearly so, else in Windows-1252, with a
+// [models.WarningEncodingGuessed]. It is laid out for paged media with the
 // stylesheets of its <style> and <link rel=stylesheet> elements, their
 // imports, its style attributes and its presentational attributes, and
 // those of [WithUserStylesheet], evaluated for the media type of
@@ -495,7 +502,11 @@ func FromEPUB(src io.Reader, opts ...EPUBOption) *Conversion {
 	return newConversion(kindEPUB, src, cfg)
 }
 
-// FromMarkdown returns the conversion of src, a Markdown document in UTF-8.
+// FromMarkdown returns the conversion of src, a Markdown document.
+//
+// The Markdown, and each Markdown file a template names, is read in UTF-8,
+// a byte order mark dropped; one that is not UTF-8 is read as [FromHTML]
+// reads a document that names no encoding, with the same warning.
 //
 // The Markdown is rendered to HTML by github.com/gomarkdown/markdown with
 // its common extensions: the tables of GitHub Flavored Markdown, fenced
@@ -595,15 +606,14 @@ func wordProcessingConfig(opts []WordProcessingOption) convertConfig {
 // out. A workbook whose pages that hold something pass the limit by
 // themselves fails with [ErrConvertTooManyPages]. An OpenDocument
 // spreadsheet prints the pages that hold something alone, as LibreOffice
-// Calc does, and fails past the limit.
+// Calc does.
 //
-// A workbook holds at most 1,000,000 cells. An XLSX workbook that lists
-// more fails with [ErrConvertInputTooLarge]; an OpenDocument spreadsheet
-// prints its first 1,000,000 and reports the rest with a
-// [models.WarningLimitReached]. An XLSX file, and each part of an
-// OpenDocument one, holds at most 2,000,000 XML elements, which fails first,
-// with the same error, for an XLSX sheet of more than about 950,000 numbers
-// in ten columns.
+// A workbook of more than 1,000,000 cells, those a repeated row or column of
+// an OpenDocument spreadsheet stands for included, fails with
+// [ErrConvertInputTooLarge]: a PDF cut there would miss the rest. An XLSX
+// file, and each part of an OpenDocument one, holds at most 2,000,000 XML
+// elements, which fails first, with the same error, for an XLSX sheet of more
+// than about 950,000 numbers in ten columns.
 //
 // Each cell is charged to [models.Limits.MaxConvertMemoryBytes] as it is
 // read, and so are its tags. Under the default budget an XLSX workbook of
@@ -669,12 +679,13 @@ func spreadsheetConfig(opts []SpreadsheetOption) convertConfig {
 //
 // A control character other than a tab or a line break is dropped. The sheet holds at most 1,048,576 rows of 16,384 fields,
 // Calc's sheet size, and a field at most 65,536 bytes: what lies past them
-// is left out with a [models.WarningLimitReached], and so are the fields
-// that hold something past the first 1,000,000. The default memory budget
+// is left out with a [models.WarningLimitReached]. A file of more than
+// 1,000,000 fields that hold something fails with [ErrConvertInputTooLarge],
+// as a workbook does ([FromXLSX]). The default memory budget
 // holds that many short numbers and words, written without tags (see
 // [Conversion]); a file a lower budget does not hold without them either
-// fails with [ErrConvertMemoryBudget]. An empty file fails with
-// [ErrConvertMalformed]; any other bytes convert.
+// fails with [ErrConvertMemoryBudget]. Any bytes convert: an empty file is a
+// sheet without a cell, which prints one page.
 func FromCSV(src io.Reader, opts ...CSVOption) *Conversion {
 	var cfg convertConfig
 	for _, o := range opts {
@@ -845,11 +856,17 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 // [models.Limits.MaxImagePixels], or whose decoded pixels alone pass
 // [models.Limits.MaxConvertMemoryBytes], is drawn reduced at its size on the
 // page, with a [models.WarningLimitReached] warning; a picture of another
-// format past them fails with [ErrConvertInputTooLarge], before any of its
-// pixels is decoded. Under [WithStrictLimits] a PNG or JPEG past
+// format past MaxImagePixels fails with [ErrConvertInputTooLarge] and
+// [ErrImageTooLarge], before any of its pixels is decoded: a document that
+// holds such a picture leaves it out and prints the rest, and here there is
+// no rest. Under [WithStrictLimits] a PNG or JPEG past
 // MaxImagePixels fails the same way, and one whose decoded pixels pass
-// the budget fails with [ErrConvertMemoryBudget]. A TIFF file of more pages than
-// [models.Limits.MaxConvertPages] fails with [ErrConvertTooManyPages].
+// the budget fails with [ErrConvertMemoryBudget]. A page of a TIFF file that
+// does not read, or past MaxImagePixels, is left out with a warning when
+// another page prints, and still counts against
+// [models.Limits.MaxConvertPages]. Fonts are read for an SVG file's text alone: any other
+// file converts without one, where every other conversion fails with
+// [ErrConvertNoFonts].
 // An SVG file whose entities expand past 16 MiB, or that declares more
 // than 4,096 of them, fails with [ErrConvertInputTooLarge] before the
 // expansion is held; one whose entity references set off more than ten
@@ -890,8 +907,7 @@ func FromImage(src io.Reader, opts ...ImageOption) *Conversion {
 // boxes), [ErrConvertTooManyPages] past
 // [models.Limits.MaxConvertPages], [ErrConvertNoFonts] when the font
 // directories hold no usable font, [ErrConvertMalformed] for an Office or
-// image source that is not a document of its format and for an empty CSV
-// file, [ErrConvertEncrypted] for
+// image source that is not a document of its format, [ErrConvertEncrypted] for
 // one [WithOfficePassword] does not open, [ErrConvertResourceUnavailable] for
 // a resource of an HTML or Markdown source that does not load under
 // [WithRequiredResources] or a Markdown file a template names that does

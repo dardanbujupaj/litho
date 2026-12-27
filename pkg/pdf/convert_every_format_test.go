@@ -1,0 +1,753 @@
+package pdf
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"image"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gotenberg/litho/internal/cfbtest"
+	"github.com/gotenberg/litho/internal/imagetest"
+	"github.com/gotenberg/litho/internal/officetest"
+	"github.com/gotenberg/litho/pkg/models"
+)
+
+// everyFormat holds one constructor of a [Conversion] and the sources that
+// put it in the situations of [TestConvert_SameOutcomeInEveryFormat].
+type everyFormat struct {
+	// constructor is its name, file the format of its file where it reads
+	// several, and from what it makes of a source.
+	constructor, file string
+	from              func(io.Reader, ...ConvertOption) *Conversion
+	// pages returns a source of n pages, the i-th showing "page<i>".
+	pages func(t *testing.T, n int) []byte
+	// empty returns a source of the format that holds nothing to print, nil
+	// for a format whose file of no bytes is one.
+	empty func(t *testing.T) []byte
+	// described returns a source that states the title "T", the author
+	// "A", the subject "S", the keywords "k1, k2" and the language "de",
+	// nil for a format that states none of them. lacks lists what a format
+	// that states the others does not.
+	described func(t *testing.T) []byte
+	lacks     []string
+	// undeclared returns a source of 8-bit text whose encoding it does not
+	// declare, nil for a format whose text always is.
+	undeclared func(t *testing.T) []byte
+	// untitled is the title of a source that states none.
+	untitled string
+	// cells returns a source of n cells, nil for a format without any.
+	cells func(t *testing.T, n int) []byte
+	// encrypt returns the source src opened with password, nil for a format
+	// that takes none.
+	encrypt func(t *testing.T, src []byte, password string) []byte
+
+	// anyBytes marks a format any bytes are a source of.
+	anyBytes bool
+	// drawn marks a format whose pages are pictures, which show no text and
+	// need no font.
+	drawn bool
+	// single marks a format whose file is one page.
+	single bool
+	// names marks a format that shows the name of its file.
+	names bool
+}
+
+func (f everyFormat) String() string { return strings.TrimSpace(f.constructor + " " + f.file) }
+
+// everyFormats lists every constructor. A new one takes a row here, and
+// [TestConvert_EveryFormatIsListed] fails without it.
+var everyFormats = []everyFormat{
+	{
+		constructor: "FromText", anyBytes: true,
+		from:       func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatText, r, o...) },
+		undeclared: func(*testing.T) []byte { return []byte("a\xa0b") },
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte(repeated(n, "\f", "page%d"))
+		},
+	},
+	{
+		constructor: "FromHTML", anyBytes: true,
+		from:       func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatHTML, r, o...) },
+		undeclared: func(*testing.T) []byte { return []byte("a\xa0b") },
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte(repeated(n, "", `<p style="break-before: page">page%d</p>`))
+		},
+		described: func(*testing.T) []byte {
+			return []byte(`<html lang="de"><head><title>T</title><meta name="author" content="A"><meta name="description" content="S"><meta name="keywords" content="k1, k2"></head><body>x`)
+		},
+	},
+	{
+		constructor: "FromMarkdown", anyBytes: true,
+		from:       func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatMarkdown, r, o...) },
+		undeclared: func(*testing.T) []byte { return []byte("a\xa0b") },
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte(repeated(n, "\n\n", `<p style="break-before: page">page%d</p>`))
+		},
+	},
+	{
+		constructor: "FromDOCX",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatDOCX, r, o...) },
+		encrypt:     encryptOOXML,
+		pages: func(t *testing.T, n int) []byte {
+			return wordDOCX(t, repeated(n, "", `<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>page%d</w:t></w:r></w:p>`))
+		},
+		empty:     func(t *testing.T) []byte { return wordDOCX(t, "") },
+		described: func(t *testing.T) []byte { return describedOOXML(t, testDOCX(t), "word/document.xml") },
+	},
+	{
+		constructor: "FromODT",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatODT, r, o...) },
+		encrypt:     encryptFlatODF,
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte(wordODT(`<style:style style:name="P1" style:family="paragraph"><style:paragraph-properties fo:break-before="page"/></style:style>`,
+				repeated(n, "", `<text:p text:style-name="P1">page%d</text:p>`)))
+		},
+		empty:     func(*testing.T) []byte { return []byte(wordODT("", "")) },
+		described: func(*testing.T) []byte { return describedODF(testODT("", "")) },
+	},
+	{
+		constructor: "FromXLSX",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatXLSX, r, o...) },
+		encrypt:     encryptOOXML,
+		cells: func(t *testing.T, n int) []byte {
+			return sheetXLSX(t, `<sheetData>`+strings.Repeat(`<row>`+strings.Repeat(`<c><v>1</v></c>`, 100)+`</row>`, n/100)+`<row>`+strings.Repeat(`<c><v>1</v></c>`, n%100)+`</row></sheetData>`)
+		},
+		pages: func(t *testing.T, n int) []byte {
+			return sheetXLSX(t, `<sheetData>`+repeated(n, "", `<row r="%[1]d"><c r="A%[1]d" t="inlineStr"><is><t>page%[1]d</t></is></c></row>`)+`</sheetData>`+
+				`<rowBreaks>`+repeated(n-1, "", `<brk id="%d" man="1" max="16383"/>`)+`</rowBreaks>`)
+		},
+		empty:     func(t *testing.T) []byte { return sheetXLSX(t, `<sheetData/>`) },
+		described: func(t *testing.T) []byte { return describedOOXML(t, testXLSX(t), "xl/workbook.xml") },
+	},
+	{
+		constructor: "FromODS",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatODS, r, o...) },
+		encrypt:     encryptFlatODF,
+		cells: func(_ *testing.T, n int) []byte {
+			return []byte(flatODF("spreadsheet", "", "", fmt.Sprintf(`<office:spreadsheet><table:table table:name="S">`+
+				`<table:table-row table:number-rows-repeated="%d"><table:table-cell office:value-type="string"><text:p>1</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>`, n)))
+		},
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte(flatODF("spreadsheet", `<style:style style:name="ro1" style:family="table-row"><style:table-row-properties fo:break-before="page"/></style:style>`, "",
+				`<office:spreadsheet><table:table table:name="S">`+
+					repeated(n, "", `<table:table-row table:style-name="ro1"><table:table-cell office:value-type="string"><text:p>page%d</text:p></table:table-cell></table:table-row>`)+
+					`</table:table></office:spreadsheet>`))
+		},
+		empty: func(*testing.T) []byte {
+			return []byte(flatODF("spreadsheet", "", "", `<office:spreadsheet><table:table table:name="S"/></office:spreadsheet>`))
+		},
+		described: func(*testing.T) []byte { return describedODF(testODS("", "", "", 1)) },
+	},
+	{
+		constructor: "FromCSV", anyBytes: true, names: true,
+		from:       func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatCSV, r, o...) },
+		undeclared: func(*testing.T) []byte { return []byte("a\xa0b") },
+		cells:      func(_ *testing.T, n int) []byte { return bytes.Repeat([]byte("1\n"), n) },
+		pages: func(t *testing.T, n int) []byte {
+			// CSV has no page break: an A4 page holds 50 to 60 records.
+			var b strings.Builder
+			for i := range n {
+				b.WriteString(strings.Repeat(fmt.Sprintf("page%d\n", i+1), 50))
+			}
+			return []byte(b.String())
+		},
+	},
+	{
+		constructor: "FromPPTX",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatPPTX, r, o...) },
+		encrypt:     encryptOOXML,
+		pages: func(t *testing.T, n int) []byte {
+			return editParts(t, slidesPPTX(t, n), func(name, part string) string {
+				page := strings.TrimSuffix(strings.TrimPrefix(name, "ppt/slides/slide"), ".xml")
+				return strings.ReplaceAll(part, "Roadmap", "page"+page)
+			})
+		},
+		empty:     func(t *testing.T) []byte { return slidesPPTX(t, 0) },
+		described: func(t *testing.T) []byte { return describedOOXML(t, testPPTX(t), "ppt/presentation.xml") },
+	},
+	{
+		constructor: "FromODP",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatODP, r, o...) },
+		encrypt:     encryptFlatODF,
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte(presentationODP(repeated(n, "", `<draw:page draw:master-page-name="Default"><draw:frame svg:x="1cm" svg:y="1cm" svg:width="10cm" svg:height="3cm"><draw:text-box><text:p>page%d</text:p></draw:text-box></draw:frame></draw:page>`)))
+		},
+		empty:     func(*testing.T) []byte { return []byte(presentationODP("")) },
+		described: func(*testing.T) []byte { return describedODF(testODP("28cm", "21cm")) },
+	},
+	{
+		constructor: "FromEPUB",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatEPUB, r, o...) },
+		pages: func(t *testing.T, n int) []byte {
+			bodies := make([]string, n)
+			for i := range bodies {
+				bodies[i] = fmt.Sprintf("<p>page%d</p>", i+1)
+			}
+			return bookOf(t, "", bodies...)
+		},
+		empty: func(t *testing.T) []byte { return bookOf(t, "", "") },
+		described: func(t *testing.T) []byte {
+			return bookOf(t, `<dc:title>T</dc:title><dc:creator>A</dc:creator><dc:description>S</dc:description><dc:subject>k1</dc:subject><dc:subject>k2</dc:subject><dc:language>de</dc:language>`, "<p>x</p>")
+		},
+		undeclared: func(t *testing.T) []byte { return bookOf(t, "", "<p>a\xa0b</p>") },
+	},
+	{
+		constructor: "FromEML", untitled: "(No subject)", lacks: []string{"Subject", "Keywords"},
+		from: func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatEML, r, o...) },
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte("MIME-Version: 1.0\nContent-Type: text/html\n\n" + repeated(n, `<p style="break-before: page">`, "page%d"))
+		},
+		empty: func(*testing.T) []byte { return []byte("MIME-Version: 1.0\n\n") },
+		described: func(*testing.T) []byte {
+			return []byte("From: A <a@example.com>\nSubject: T\nContent-Language: de\n\nx")
+		},
+		undeclared: func(*testing.T) []byte { return []byte("MIME-Version: 1.0\n\na\xa0b") },
+	},
+	{
+		constructor: "FromMSG", untitled: "(No subject)", lacks: []string{"Subject", "Keywords", "Language"},
+		from: func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatMSG, r, o...) },
+		pages: func(t *testing.T, n int) []byte {
+			return messageOf(t, cfbtest.Entry{Name: "__substg1.0_10130102", Data: []byte(repeated(n, `<p style="break-before: page">`, "page%d"))})
+		},
+		empty: func(t *testing.T) []byte { return messageOf(t) },
+		described: func(t *testing.T) []byte {
+			return messageOf(t, cfbtest.Entry{Name: "__substg1.0_0037001E", Data: []byte("T")}, cfbtest.Entry{Name: "__substg1.0_0C1A001E", Data: []byte("A")})
+		},
+		undeclared: func(t *testing.T) []byte {
+			return messageOf(t, cfbtest.Entry{Name: "__substg1.0_1000001E", Data: []byte("a\xa0b")})
+		},
+	},
+	{
+		constructor: "FromImage", file: "TIFF", drawn: true, from: fromImage,
+		pages: func(_ *testing.T, n int) []byte {
+			page := imagetest.TIFFPage{Image: image.NewGray(image.Rect(0, 0, 4, 4)), Compression: imagetest.TIFFNone}
+			return imagetest.TIFF(slices.Repeat([]imagetest.TIFFPage{page}, n), nil)
+		},
+	},
+	{
+		constructor: "FromImage", file: "EMF", drawn: true, single: true, from: fromImage,
+		pages: func(*testing.T, int) []byte { return rectangleEMF() },
+	},
+	{
+		constructor: "FromImage", file: "WMF", drawn: true, single: true, from: fromImage,
+		pages: func(*testing.T, int) []byte { return rectangleWMF() },
+	},
+	{
+		constructor: "FromImage", file: "SVGZ", drawn: true, single: true, from: fromImage,
+		pages: func(t *testing.T, _ int) []byte {
+			return gzipped(t, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="20" height="10"/></svg>`))
+		},
+	},
+}
+
+func fromImage(r io.Reader, o ...ConvertOption) *Conversion {
+	return FromImage(r, optionsAs[ImageOption](o)...)
+}
+
+// rectangleWMF returns a WMF drawing of one rectangle, without a placeable
+// record ([MS-WMF] 2.3).
+func rectangleWMF() []byte {
+	var b []byte
+	for _, v := range []uint16{
+		1, 9, 0x300, 31, 0, 0, 7, 0, 0, // header: 31 words, the largest record of 7
+		4, 0, 0x0103, 8, // META_SETMAPMODE, anisotropic
+		5, 0, 0x020C, 50, 100, // META_SETWINDOWEXT
+		7, 0, 0x041B, 40, 90, 10, 10, // META_RECTANGLE
+		3, 0, 0, // META_EOF
+	} {
+		b = binary.LittleEndian.AppendUint16(b, v)
+	}
+	return b
+}
+
+func gzipped(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// bookOf returns an EPUB of the metadata elements meta, with a chapter for
+// each of bodies.
+func bookOf(t *testing.T, meta string, bodies ...string) []byte {
+	t.Helper()
+	files := []string{
+		"mimetype", "application/epub+zip",
+		"META-INF/container.xml", `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>`,
+	}
+	var manifest, spine string
+	for i, body := range bodies {
+		manifest += fmt.Sprintf(`<item id="c%[1]d" href="c%[1]d.xhtml" media-type="application/xhtml+xml"/>`, i)
+		spine += fmt.Sprintf(`<itemref idref="c%d"/>`, i)
+		files = append(files, fmt.Sprintf("c%d.xhtml", i), `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>c</title></head><body>`+body+`</body></html>`)
+	}
+	return zipOf(t, append(files, "book.opf", `<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" version="3.0"><metadata>`+
+		meta+`</metadata><manifest>`+manifest+`</manifest><spine>`+spine+`</spine></package>`))
+}
+
+// messageOf returns an MSG of the properties props.
+func messageOf(t *testing.T, props ...cfbtest.Entry) []byte {
+	t.Helper()
+	return cfbtest.Build(t, 3, append([]cfbtest.Entry{{Name: "__properties_version1.0", Data: make([]byte, 32)}}, props...))
+}
+
+func encryptOOXML(t *testing.T, src []byte, password string) []byte {
+	return officetest.EncryptOOXML(t, src, password)
+}
+
+// encryptFlatODF returns the flat document src as a package encrypted with
+// password.
+func encryptFlatODF(t *testing.T, src []byte, password string) []byte {
+	t.Helper()
+	_, mime, _ := strings.Cut(string(src), `office:mimetype="`)
+	mime, _, _ = strings.Cut(mime, `"`)
+	content := strings.ReplaceAll(string(src), "office:document ", "office:document-content ")
+	content = strings.ReplaceAll(content, "</office:document>", "</office:document-content>")
+	head, rest, _ := strings.Cut(content, "<office:master-styles>")
+	_, rest, _ = strings.Cut(rest, "</office:master-styles>")
+	styles := strings.ReplaceAll(string(src), "office:document ", "office:document-styles ")
+	styles, _, _ = strings.Cut(styles, "<office:body>")
+	return officetest.EncryptODF(t, zipOf(t, []string{
+		"mimetype", mime, "content.xml", head + rest, "styles.xml", styles + "</office:document-styles>",
+		"META-INF/manifest.xml", "",
+	}), password, officetest.ODFOptions{})
+}
+
+// repeated returns format printed with 1 to n, joined with sep.
+func repeated(n int, sep, format string) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = fmt.Sprintf(format, i+1)
+	}
+	return strings.Join(parts, sep)
+}
+
+// editParts returns the package pkg with each part as edit returns it.
+func editParts(t *testing.T, pkg []byte, edit func(name, part string) string) []byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(pkg), int64(len(pkg)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := map[string]string{}
+	for _, f := range zr.File {
+		b, err := fs.ReadFile(zr, f.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts[f.Name] = edit(f.Name, string(b))
+	}
+	return zipParts(t, parts)
+}
+
+// sheetXLSX returns an XLSX of one sheet whose worksheet holds body.
+func sheetXLSX(t *testing.T, body string) []byte {
+	t.Helper()
+	return editParts(t, testXLSX(t), func(name, part string) string {
+		if name != "xl/worksheets/sheet1.xml" {
+			return part
+		}
+		return `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` + body + `</worksheet>`
+	})
+}
+
+// presentationODP returns a flat ODP of the draw:page elements pages.
+func presentationODP(pages string) string {
+	return flatODF("presentation", pageLayout("PM1", "28cm", "21cm", ""),
+		`<style:master-page style:name="Default" style:page-layout-name="PM1"/>`, `<office:presentation>`+pages+`</office:presentation>`)
+}
+
+// describedOOXML returns the package pkg, whose main part is main, with the
+// core properties [everyFormat.described] wants.
+func describedOOXML(t *testing.T, pkg []byte, main string) []byte {
+	t.Helper()
+	return withPictureParts(t, pkg, map[string]string{
+		"_rels/.rels": `<Relationships ` + relsNS + `><Relationship Id="rId1" Type="` + relDoc + `" Target="` + main + `"/>` +
+			`<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
+		"docProps/core.xml": `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">` +
+			`<dc:title>T</dc:title><dc:creator>A</dc:creator><cp:lastModifiedBy>B</cp:lastModifiedBy><dc:subject>S</dc:subject><cp:keywords>k1, k2</cp:keywords><dc:language>de</dc:language></cp:coreProperties>`,
+	})
+}
+
+// describedODF returns the flat document doc with the metadata
+// [everyFormat.described] wants.
+func describedODF(doc string) []byte {
+	return []byte(strings.Replace(doc, `<office:automatic-styles>`,
+		`<office:meta xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"><dc:title>T</dc:title>`+
+			`<meta:initial-creator>A</meta:initial-creator><dc:creator>B</dc:creator><dc:subject>S</dc:subject><meta:keyword>k1</meta:keyword><meta:keyword>k2</meta:keyword>`+
+			`<dc:language>de</dc:language></office:meta><office:automatic-styles>`, 1))
+}
+
+// TestConvert_EveryFormatIsListed checks that everyFormats holds every
+// exported function of the package that returns a [Conversion].
+func TestConvert_EveryFormatIsListed(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Type.Results == nil {
+				continue
+			}
+			if star, ok := fn.Type.Results.List[0].Type.(*ast.StarExpr); ok {
+				if id, ok := star.X.(*ast.Ident); ok && id.Name == "Conversion" {
+					want = append(want, fn.Name.Name)
+				}
+			}
+		}
+	}
+	var got []string
+	for _, f := range everyFormats {
+		got = append(got, f.constructor)
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	got = slices.Compact(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("everyFormats lists %v, want %v", got, want)
+	}
+}
+
+// TestConvert_SameOutcomeInEveryFormat puts every constructor in the same
+// situations and checks one outcome for each: the error, the caller's or
+// the host's, or the pages printed with the codes of the warnings. A format
+// that differs has its field of [everyFormat], and its reason in the godoc
+// of its constructor.
+func TestConvert_SameOutcomeInEveryFormat(t *testing.T) {
+	t.Parallel()
+	fonts := t.TempDir()
+	fontDir := WithConvertFontDirs(convertFontDir(t))
+	limit := func(l models.Limits) ConvertOption { return WithConvertLimits(l) }
+	most := func(n int) ConvertOption { return limit(models.Limits{MaxConvertPages: n}) }
+	const guessed = models.WarningEncodingGuessed
+	for _, tc := range []struct {
+		name string
+		// n is the pages of the source, which a format of one page has when
+		// it is 1; src returns another one, nil for a format without it.
+		n    int
+		src  func(*testing.T, everyFormat) []byte
+		opts []ConvertOption
+		// err is the error, message what it says after the name of the
+		// format, "" for anything, and host that it is the host's; else
+		// pages is how many pages print, the first showing page<first>, and
+		// codes are the codes of the warnings.
+		err          error
+		message      string
+		host         bool
+		pages, first int
+		codes        []models.ConvertWarningCode
+		// but returns another error or none for a format that differs.
+		but func(f everyFormat, err error) error
+	}{
+		{name: "a document", n: 3, pages: 3, first: 1},
+		{name: "a page", n: 1, pages: 1, first: 1},
+		{name: "a document under strict limits", n: 3, opts: []ConvertOption{WithStrictLimits()}, pages: 3, first: 1},
+		{name: "as many pages as the limit", n: 3, opts: []ConvertOption{most(3), WithStrictLimits()}, pages: 3, first: 1},
+		{name: "past the page limit", n: 4, opts: []ConvertOption{most(2)}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
+		{name: "past the page limit under strict limits", n: 4, opts: []ConvertOption{most(2), WithStrictLimits()}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
+		{name: "a range within the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("1")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
+		{name: "a range past the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("2-")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
+		{
+			name: "past the cells", err: ErrConvertInputTooLarge,
+			src: func(t *testing.T, f everyFormat) []byte {
+				if f.cells == nil {
+					return nil
+				}
+				return f.cells(t, 1_000_001)
+			},
+		},
+		{name: "past the input limit", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertInputBytes: 1, MaxConvertOutputBytes: 1})}, err: ErrConvertInputTooLarge},
+		{name: "past the memory budget", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertMemoryBytes: 1})}, err: ErrConvertMemoryBudget},
+		{name: "past the output limit", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertOutputBytes: 100})}, err: ErrConvertOutputTooLarge},
+		{
+			name: "nothing to print", pages: 1,
+			src: func(t *testing.T, f everyFormat) []byte {
+				if f.empty == nil {
+					return []byte{}
+				}
+				return f.empty(t)
+			},
+			but: func(f everyFormat, _ error) error {
+				if f.drawn {
+					return ErrConvertMalformed // A picture file of no bytes is no picture.
+				}
+				return nil
+			},
+		},
+		{
+			name: "no bytes", src: func(*testing.T, everyFormat) []byte { return []byte{} }, err: ErrConvertMalformed, pages: 1,
+			but: anyBytesConvert,
+		},
+		{
+			name: "another format", src: func(*testing.T, everyFormat) []byte { return []byte("no such document") }, err: ErrConvertMalformed, pages: 1,
+			but: anyBytesConvert,
+		},
+		{
+			name: "an encoding not declared", pages: 1, codes: []models.ConvertWarningCode{guessed},
+			src: func(t *testing.T, f everyFormat) []byte {
+				if f.undeclared == nil {
+					return nil
+				}
+				return f.undeclared(t)
+			},
+		},
+		{
+			name: "no font", n: 1, opts: []ConvertOption{WithConvertFontDirs(fonts)}, err: ErrConvertNoFonts, host: true, pages: 1,
+			but: func(f everyFormat, err error) error {
+				if f.drawn {
+					return nil
+				}
+				return err
+			},
+		},
+		{name: "a range of no page", n: 1, opts: []ConvertOption{WithPageRanges("99")}, err: ErrInvalidPageRange},
+		{name: "a range that excludes every page", n: 1, opts: []ConvertOption{WithPageRanges("!1-")}, err: ErrInvalidPageRange},
+		{name: "no page range", n: 1, opts: []ConvertOption{WithPageRanges("x")}, err: ErrInvalidPageRange},
+		{name: "a version not written", n: 1, opts: []ConvertOption{WithConvertVersion("3.0")}, err: ErrInvalidConvertOptions},
+		{name: "no language tag", n: 1, opts: []ConvertOption{WithDefaultLanguage("not a tag")}, err: ErrInvalidConvertOptions},
+		{name: "a paper of no size", n: 1, opts: []ConvertOption{WithPaper(models.Paper{Width: 1, Height: 1})}, err: ErrInvalidPageSize},
+		{name: "a limit out of range", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertPages: -1})}, err: ErrInvalidLimits},
+	} {
+		for _, f := range everyFormats {
+			if tc.n > 1 && f.single {
+				continue
+			}
+			t.Run(tc.name+"/"+f.String(), func(t *testing.T) {
+				t.Parallel()
+				var src []byte
+				if tc.src == nil {
+					src = f.pages(t, tc.n)
+				} else if src = tc.src(t, f); src == nil {
+					t.Skip("the format has no such source")
+				}
+				want := tc.err
+				if tc.but != nil {
+					want = tc.but(f, want)
+				}
+				var out bytes.Buffer
+				c := f.from(bytes.NewReader(src), append([]ConvertOption{fontDir}, tc.opts...)...)
+				rep, err := c.WriteTo(t.Context(), &out)
+				if want != nil {
+					if !errors.Is(err, want) || IsInvalidInput(err) == tc.host || out.Len() != 0 {
+						t.Errorf("%v, the caller's %t, %d bytes written, want %v, the caller's %t", err, IsInvalidInput(err), out.Len(), want, !tc.host)
+					}
+					if message := "converting " + c.kind.name() + ": " + tc.message; tc.message != "" && err != nil && err.Error() != message {
+						t.Errorf("the error says %q, want %q", err, message)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var codes []models.ConvertWarningCode
+				for _, w := range rep.Warnings {
+					codes = append(codes, w.Code)
+				}
+				if rep.Pages != tc.pages || !slices.Equal(codes, tc.codes) {
+					t.Errorf("%d pages, warnings %+v, want %d and %v", rep.Pages, rep.Warnings, tc.pages, tc.codes)
+				}
+				if tc.first > 0 && !f.drawn {
+					if text := firstPageText(t, out.Bytes()); !strings.Contains(text, fmt.Sprintf("page%d", tc.first)) {
+						t.Errorf("the first page shows %q, want page%d", text, tc.first)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestConvert_RunsOnceInEveryFormat checks that a [Conversion] refuses a
+// second run.
+func TestConvert_RunsOnceInEveryFormat(t *testing.T) {
+	t.Parallel()
+	for _, f := range everyFormats {
+		c := f.from(bytes.NewReader(f.pages(t, 1)), WithConvertFontDirs(convertFontDir(t)))
+		if _, err := c.WriteTo(t.Context(), io.Discard); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if _, err := c.WriteTo(t.Context(), io.Discard); !errors.Is(err, ErrConversionReused) {
+			t.Errorf("%s: a second run: %v, want ErrConversionReused", f, err)
+		}
+	}
+}
+
+// TestConvert_SamePasswordOutcomeInEveryFormat opens an encrypted document
+// of every format that takes a password without it, with another one and
+// with it, and gives a document that is not encrypted one.
+func TestConvert_SamePasswordOutcomeInEveryFormat(t *testing.T) {
+	t.Parallel()
+	const password = "p\u00e4ss"
+	n := 0
+	for _, f := range everyFormats {
+		if f.encrypt == nil {
+			continue
+		}
+		n++
+		plain := f.pages(t, 1)
+		locked := f.encrypt(t, plain, password)
+		for _, tc := range []struct {
+			name, password string
+			src            []byte
+			want           error
+		}{
+			{"no password", "", locked, ErrConvertEncrypted},
+			{"another password", "other", locked, ErrConvertEncrypted},
+			{"its password", password, locked, nil},
+			{"a password it does not need", password, plain, nil},
+		} {
+			var out bytes.Buffer
+			_, err := f.from(bytes.NewReader(tc.src), WithConvertFontDirs(convertFontDir(t)), convertOption(WithOfficePassword(tc.password).(officeOption))).WriteTo(t.Context(), &out)
+			if !errors.Is(err, tc.want) || tc.want != nil && (!IsInvalidInput(err) || out.Len() != 0) {
+				t.Errorf("%s, %s: %v, %d bytes written, want %v", f, tc.name, err, out.Len(), tc.want)
+				continue
+			}
+			if err == nil && !strings.Contains(firstPageText(t, out.Bytes()), "page1") {
+				t.Errorf("%s, %s: the first page does not show page1", f, tc.name)
+			}
+		}
+	}
+	if n != 6 {
+		t.Errorf("%d formats take a password, want the six Office and OpenDocument ones", n)
+	}
+}
+
+// anyBytesConvert is the difference of the formats any bytes are a source
+// of.
+func anyBytesConvert(f everyFormat, err error) error {
+	if f.anyBytes {
+		return nil
+	}
+	return err
+}
+
+// firstPageText returns the text of the first page of the file data.
+func firstPageText(t *testing.T, data []byte) string {
+	t.Helper()
+	r, err := Open(t.Context(), bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close() //nolint:errcheck // test reader
+	text, err := r.ExtractText(t.Context(), 1, WithArtifacts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+// TestConvert_SameMetadataInEveryFormat checks what the PDF says of its
+// document: the properties the source states, the author the one who
+// created it, its language before the default one, and a date and a file
+// name no field shows never.
+func TestConvert_SameMetadataInEveryFormat(t *testing.T) {
+	t.Parallel()
+	fonts := WithConvertFontDirs(convertFontDir(t))
+	for _, f := range everyFormats {
+		t.Run(f.String(), func(t *testing.T) {
+			t.Parallel()
+			convert := func(src []byte, opts ...ConvertOption) []byte {
+				t.Helper()
+				var out bytes.Buffer
+				if _, err := f.from(bytes.NewReader(src), append(opts, fonts)...).WriteTo(t.Context(), &out); err != nil {
+					t.Fatal(err)
+				}
+				return out.Bytes()
+			}
+			properties := func(data []byte) map[string]string {
+				t.Helper()
+				r, err := Open(t.Context(), bytes.NewReader(data), int64(len(data)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close() //nolint:errcheck // test reader
+				m, err := r.Metadata(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			src := f.pages(t, 1)
+			if m := properties(convert(src, WithDefaultLanguage("fr"))); m["Language"] != "fr" || m["Title"] != f.untitled || m["Author"] != "" {
+				t.Errorf("properties %v, want the default language and the title %q alone", m, f.untitled)
+			}
+			opts := []ConvertOption{WithDate(time.Unix(1e9, 0))}
+			if !f.names {
+				opts = append(opts, WithSourceFileName("dir/name.ext"))
+			}
+			if !bytes.Equal(convert(src), convert(src, opts...)) {
+				t.Error("a date or a file name no field shows changes the PDF")
+			}
+			if f.described == nil {
+				return
+			}
+			m := properties(convert(f.described(t), WithDefaultLanguage("fr")))
+			for key, want := range map[string]string{"Title": "T", "Author": "A", "Subject": "S", "Keywords": "k1, k2", "Language": "de"} {
+				if m[key] != want && !slices.Contains(f.lacks, key) {
+					t.Errorf("%s %q, want %q", key, m[key], want)
+				}
+			}
+		})
+	}
+}
+
+// TestConvert_SamePictureOutcomeInEveryFormat converts a BMP picture past
+// MaxImagePixels, which no decoder reads reduced, in every format that
+// holds pictures: it is left out with a warning, or fails the conversion
+// under [WithStrictLimits]. A conversion of the picture alone fails either
+// way, with nothing else to print.
+func TestConvert_SamePictureOutcomeInEveryFormat(t *testing.T) {
+	t.Parallel()
+	data := imagetest.BMP(image.NewGray(image.Rect(0, 0, 40, 30)), 24, 96)
+	lim := models.Limits{MaxImagePixels: 100}
+	for name, conv := range reducedPictureConversions(t, data, lim) {
+		rep, err := conv().WriteTo(t.Context(), io.Discard)
+		if name == "image" {
+			if !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) {
+				t.Errorf("%s: %v, want ErrImageTooLarge", name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if len(rep.Warnings) != 1 || rep.Warnings[0].Code != models.WarningLimitReached || rep.Warnings[0].Effect != models.EffectOmitted {
+			t.Errorf("%s: warnings %+v, want one of %s, omitted", name, rep.Warnings, models.WarningLimitReached)
+		}
+	}
+	for name, conv := range reducedPictureConversions(t, data, lim, WithStrictLimits()) {
+		if _, err := conv().WriteTo(t.Context(), io.Discard); !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) {
+			t.Errorf("%s under strict limits: %v, want ErrImageTooLarge", name, err)
+		}
+	}
+}

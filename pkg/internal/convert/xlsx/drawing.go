@@ -2,7 +2,6 @@ package xlsx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -1072,12 +1071,9 @@ func (r *reader) loadPicture(part, id string) *layout.Picture {
 	}
 	pic, note, err := ooxml.DecodePicture(r.ctx, data, r.fonts, rel.Target)
 	if err != nil {
-		switch {
-		case r.stop(err):
-		case errors.Is(err, ooxml.ErrUnsupportedPicture):
-			r.warn(warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("picture %s is left out: %v", warn.Shown(rel.Target), err))
-		default:
-			r.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("picture %s does not decode: %v", warn.Shown(rel.Target), err))
+		if !r.stop(err) {
+			code, fate := ooxml.PictureFault(err)
+			r.warn(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
 		}
 		return nil
 	}

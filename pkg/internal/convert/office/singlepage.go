@@ -4,9 +4,21 @@ import (
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
+
+// LayoutPages returns the most pages a document may be laid out on when
+// maxPages are the most its PDF may have, 0 for the default. A document
+// written as a single page prints one: what flows past the tallest one is laid
+// out on more, which do not print and do not count.
+func LayoutPages(maxPages int, single bool) int {
+	if single {
+		return max(maxPages, limits.DefaultMaxConvertPages)
+	}
+	return maxPages
+}
 
 // FirstPageOnly cuts res, a text document laid out on one page under
 // [Options.SinglePage], to that page: content taller than limit, the

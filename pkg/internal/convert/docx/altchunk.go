@@ -203,7 +203,15 @@ func (d *document) closeChunk(s *story, c *cond, body *ooxml.Element, depth int,
 func (d *document) htmlChunk(data []byte) *ooxml.Element {
 	// The chunk is an HTML document of its own: its byte order mark and
 	// the charset it declares say how its bytes read, as a page's do.
-	root, err := dom.Parse(strings.NewReader(html.Decode(data)))
+	src, guessed, err := html.Decode(d.ctx, data)
+	if err != nil {
+		d.stop(err)
+		return nil
+	}
+	for _, w := range guessed {
+		d.warn(w.Code, w.Effect, "an imported HTML chunk: "+w.Message)
+	}
+	root, err := dom.Parse(strings.NewReader(src))
 	if err != nil {
 		d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("an imported HTML chunk does not parse: %v", err))
 		return nil

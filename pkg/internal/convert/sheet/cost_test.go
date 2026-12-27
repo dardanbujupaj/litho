@@ -239,7 +239,7 @@ func TestPageStructFloor_NeverPassesTheElementsBuilt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := b.emitSheet(sp, false); err != nil {
+			if _, err := b.emitSheet(sp, false, 1<<20); err != nil {
 				t.Fatal(err)
 			}
 			for _, p := range sp.pages {

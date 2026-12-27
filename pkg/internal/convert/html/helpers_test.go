@@ -251,6 +251,10 @@ func (*zeroFile) Read(p []byte) (int, error) {
 // parse parses the HTML source data as [parseDocument] does, without its
 // mode.
 func parse(data []byte) (*dom.Node, error) {
-	doc, _, _, err := parseDocument(data)
+	src, _, err := Decode(context.Background(), data)
+	if err != nil {
+		return nil, err
+	}
+	doc, _, _, err := parseDocument(src)
 	return doc, err
 }

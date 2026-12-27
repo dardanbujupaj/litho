@@ -12,6 +12,7 @@ import (
 	htmlconv "github.com/gotenberg/litho/pkg/internal/convert/html"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
@@ -75,6 +76,14 @@ func (o *convertConfig) validate() error {
 	}
 	if o.singlePage && o.pageRanges != "" {
 		return fmt.Errorf("%w: a single page has no page range to select", ErrInvalidConvertOptions)
+	}
+	if o.pageRanges != "" {
+		// A specification that is malformed, or names a page past the most
+		// the conversion lays out, fails whatever the document: it fails
+		// before the source is read, not after it is laid out.
+		if err := ValidatePageRanges(o.pageRanges, limits.WithDefaults(o.limits).MaxConvertPages); err != nil {
+			return fmt.Errorf("selecting pages: %w: %w", ErrInvalidConvertOptions, err)
+		}
 	}
 	if err := o.validateMargins(); err != nil {
 		return err

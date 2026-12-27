@@ -22,8 +22,9 @@ import (
 )
 
 // maxMergedAttachments caps the files [models.EmailAttachmentsMerged]
-// converts. Anti-DoS guard, not spec-mandated: each is a conversion under
-// the full budgets of its own.
+// converts: an email of more fails with [ErrConvertInputTooLarge], where the
+// PDF would miss the pages of the others. Anti-DoS guard, not spec-mandated:
+// each is a conversion under the full budgets of its own.
 const maxMergedAttachments = 100
 
 // FromEML returns the conversion of src, an email in the Internet message
@@ -272,6 +273,9 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 			continue
 		}
 		if err := f.convert(ctx, o, env, room, temps); err != nil {
+			if errors.Is(err, ErrConvertTooManyPages) {
+				return nil, fmt.Errorf("converting %s: %w", name, limits.TooManyPages(budget.MaxConvertPages))
+			}
 			if ctx.Err() != nil || errors.Is(err, ErrConvertNoFonts) || errors.Is(err, ErrConvertResourceUnavailable) ||
 				o.strictLimits && errors.Is(err, ErrConvertInputTooLarge) {
 				// The options ask for a failure where a resource or a limit costs
@@ -297,6 +301,10 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 	// The reader is not read: it says that the step can start again.
 	again := io.NewSectionReader(source, 0, source.Size())
 	report, err := newConversion(c.kind, again, message).attempt(ctx, first, message, version)
+	if errors.Is(err, ErrConvertTooManyPages) {
+		// Its limit was what the files left of the email's.
+		err = fmt.Errorf("converting %s: %w", name, limits.TooManyPages(budget.MaxConvertPages))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -396,8 +404,17 @@ func (c *Conversion) spoolFiles(ctx context.Context, o *convertConfig, budget mo
 		return "", nil, err
 	}
 	defer func() { err = errors.Join(err, closeMail()) }()
+	attached := emailconv.Files(m)
 	merged := 0
-	for _, a := range emailconv.Files(m) {
+	for _, a := range attached {
+		if _, _, known := attachmentKind(a); known && a.Encrypted == "" {
+			merged++
+		}
+	}
+	if merged > maxMergedAttachments {
+		return "", nil, fmt.Errorf("%w: more than %d attachments to print", limits.ErrInputTooLarge, maxMergedAttachments)
+	}
+	for _, a := range attached {
 		f := emailFile{name: a.Name}
 		var known bool
 		f.kind, f.isPDF, known = attachmentKind(a)
@@ -406,10 +423,7 @@ func (c *Conversion) spoolFiles(ctx context.Context, o *convertConfig, budget mo
 			f.why = "it is encrypted with " + a.Encrypted
 		case !known:
 			f.why = "its format is not one litho converts"
-		case merged == maxMergedAttachments:
-			f.why = fmt.Sprintf("%d are printed at most", maxMergedAttachments)
 		default:
-			merged++
 			if f.data, err = temps.create(); err != nil {
 				return "", nil, err
 			}

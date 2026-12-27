@@ -386,8 +386,14 @@ func hidePrintless(sheets []*sheet.Sheet, noPrint []bool) {
 }
 
 // metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// the creator, the subject, else the description, the keywords, the
-// generator and the language; never a date.
+// who created the document, else who edited it last, the subject, else the
+// description, the keywords, the generator and the language; never a date.
+//
+// # Corpus evidence
+//
+//   - libreoffice/ods: LibreOffice exports the meta:initial-creator of
+//     named-ranges-global.ods, matrix.ods and tdf129940.ods as the PDF's
+//     author, not the dc:creator that edited each last.
 func (r *reader) metadata() typeset.Metadata {
 	var m typeset.Metadata
 	meta := odf.Section(r.pkg.Meta, "meta")
@@ -398,9 +404,9 @@ func (r *reader) metadata() typeset.Metadata {
 		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
 	}
 	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSDC, "creator")
+	m.Author = get(odf.NSMeta, "initial-creator")
 	if m.Author == "" {
-		m.Author = get(odf.NSMeta, "initial-creator")
+		m.Author = get(odf.NSDC, "creator")
 	}
 	m.Subject = get(odf.NSDC, "subject")
 	if m.Subject == "" {
@@ -936,9 +942,13 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 		ts.rowY += float64(float64(n) * height)
 		return
 	}
+	if n > (sheet.MaxCells-r.cells)/len(cells) {
+		r.stop(sheet.TooManyCells())
+		return
+	}
 	for i := range n {
-		if r.cells+len(cells) > sheet.MaxCells || r.rows >= maxRowEntries {
-			r.warn("too-many-cells", warn.LimitReached, warn.Omitted, fmt.Sprintf("cells past %d are not read", sheet.MaxCells))
+		if r.rows >= maxRowEntries {
+			r.warn("too-many-rows", warn.LimitReached, warn.Omitted, fmt.Sprintf("rows past %d are not read", maxRowEntries))
 			break
 		}
 		idx := start + i
@@ -1295,7 +1305,7 @@ func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []shee
 			}
 		}
 		for i := range n {
-			if (ok || own || named && r.overrides(ts, col+i, cell.Style)) && len(cells) < sheet.MaxCells {
+			if ok || own || named && r.overrides(ts, col+i, cell.Style) {
 				cell.Column = col + i
 				cells = append(cells, cell)
 			}

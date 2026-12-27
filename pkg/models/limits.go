@@ -130,7 +130,10 @@ type Limits struct {
 	// keeps its size on the page and is reported with a warning of code
 	// [WarningLimitReached] and effect [EffectApproximated]. A larger
 	// picture of another format, an interlaced PNG among them, is left out
-	// with a warning that says why. Under
+	// with a warning of the same code and effect [EffectOmitted] that says
+	// why; as the one picture of a
+	// [github.com/gotenberg/litho/pkg/pdf.FromImage] source, which holds
+	// nothing else to print, it fails the conversion. Under
 	// [github.com/gotenberg/litho/pkg/pdf.WithStrictLimits] a picture past
 	// it, of any format, fails the conversion with
 	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertInputTooLarge] instead.
@@ -225,12 +228,26 @@ type Limits struct {
 	MaxConvertInputBytes int64 `json:"maxConvertInputBytes"`
 
 	// MaxConvertPages bounds the pages one
-	// [github.com/gotenberg/litho/pkg/pdf.Conversion] lays out. A source that
-	// needs more fails with
-	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertTooManyPages]; no page is
-	// dropped but the blank pages of a workbook, which
-	// [github.com/gotenberg/litho/pkg/pdf.FromXLSX] leaves out when they
-	// alone carry it past the limit. Default 10,000, at most 100,000.
+	// [github.com/gotenberg/litho/pkg/pdf.Conversion] lays out. A source of
+	// any format that needs more fails with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertTooManyPages], and
+	// nothing is written: a PDF cut there would miss every page past it. The
+	// pages of the whole document count, those
+	// [github.com/gotenberg/litho/pkg/pdf.WithPageRanges] leaves out too, and
+	// for an email
+	// ([github.com/gotenberg/litho/pkg/pdf.FromEML]) those of the messages it
+	// forwards and of the files merged with it; a page its application does
+	// not print, such as a hidden slide, does not. The blank pages of a
+	// workbook, which hold nothing to miss, are left out first when they
+	// alone carry it past the bound
+	// ([github.com/gotenberg/litho/pkg/pdf.FromXLSX]).
+	//
+	// [Limits.MaxConvertMemoryBytes] bounds what those pages hold, and a
+	// document of many pages may need more than its default: a spreadsheet of
+	// hundreds of thousands of cells, or Markdown of tens of thousands of
+	// pages, fails with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertMemoryBudget] first.
+	// Default 10,000, at most 100,000.
 	MaxConvertPages int `json:"maxConvertPages"`
 
 	// MaxConvertMemoryBytes bounds the memory one

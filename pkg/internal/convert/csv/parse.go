@@ -26,9 +26,6 @@ const (
 	// again up to its separator, so a line of many costs the square of its
 	// length; real files have a few.
 	maxQuoteScan = 64 << 20
-	// maxCells bounds the non-empty fields read: sheet.MaxCells, which
-	// every workbook reader applies.
-	maxCells = sheet.MaxCells
 )
 
 // ctxCheckRecords is how many records the reader goes through between
@@ -92,7 +89,7 @@ type record []string
 
 // limits reports what parse dropped.
 type limits struct {
-	rows, columns, bytes, cells, quotes bool
+	rows, columns, bytes, quotes bool
 }
 
 // skipBlanks returns the index of the first non-blank byte of text at or
@@ -159,7 +156,8 @@ func (s *separators) scanQuoted(text string, q int, add func(rune)) (int, bool, 
 
 // parse splits text into records at the separators seps (RFC 4180, 2, as
 // LibreOffice reads it): the line ends are CRLF, LF or CR; a quoted field
-// may hold any of them. It checks ctx every
+// may hold any of them. It fails with [sheet.TooManyCells] at the first
+// non-empty field past [sheet.MaxCells], and checks ctx every
 // [ctxCheckRecords] records.
 func parse(ctx context.Context, text string, seps *separators) ([]record, limits, error) {
 	var (
@@ -188,12 +186,7 @@ func parse(ctx context.Context, text string, seps *separators) ([]record, limits
 		}
 		s := field.String()
 		if s != "" {
-			if cells >= maxCells {
-				lim.cells = true
-				s = ""
-			} else {
-				cells++
-			}
+			cells++
 		}
 		cur = append(cur, s)
 		field.Reset()
@@ -210,7 +203,7 @@ func parse(ctx context.Context, text string, seps *separators) ([]record, limits
 	}
 	i, n := 0, len(text)
 	start, unclosed, scanned := true, false, 0
-	for i < n {
+	for i < n && cells <= sheet.MaxCells {
 		if len(out)%ctxCheckRecords == 0 && start {
 			if err := ctx.Err(); err != nil {
 				return nil, lim, err
@@ -259,6 +252,9 @@ func parse(ctx context.Context, text string, seps *separators) ([]record, limits
 	}
 	if field.Len() > 0 || len(cur) > 0 || !start {
 		endRecord()
+	}
+	if cells > sheet.MaxCells {
+		return nil, lim, sheet.TooManyCells()
 	}
 	return out, lim, nil
 }

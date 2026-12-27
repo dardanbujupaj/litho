@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -14,8 +15,15 @@ import (
 // anti-DoS guard, not spec-mandated: a repeated row or cell is one element
 // of the file and can ask for a million copies, and a million cells print
 // on some twenty thousand pages, past any page cap a conversion runs with.
-// Every reader (CSV, SpreadsheetML, OpenDocument) applies it.
+// Every reader (CSV, SpreadsheetML, OpenDocument) refuses a book past it with
+// [TooManyCells]: cut there, the PDF would miss the rest of the book.
 const MaxCells = 1_000_000
+
+// TooManyCells returns the error of a book of more than [MaxCells] cells. A
+// reader returns it at the first cell past them, before any is laid out.
+func TooManyCells() error {
+	return fmt.Errorf("%w: more than %d cells", limits.ErrInputTooLarge, MaxCells)
+}
 
 // ChargeCells charges mem for n cells as they are read: the cells of the
 // model and their plan entries ([cellModelCost]), and the one structure

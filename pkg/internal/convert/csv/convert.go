@@ -20,11 +20,11 @@ import (
 // document, with the fonts of the index fonts. It returns ctx's error when
 // ctx ends first, and the errors office.Options documents:
 // typeset.ErrInvalidOptions for options out of range or a nil fonts,
-// text.ErrNoFonts for an index without faces, office.ErrMalformed for a
-// file that is not text, limits.ErrInputTooLarge past a size cap and
-// limits.ErrTooManyPages past the page cap. A CSV file is never encrypted:
-// opts.Password is ignored. The output depends on src, fonts' index and
-// opts alone.
+// text.ErrNoFonts for an index without faces, limits.ErrInputTooLarge past
+// a size cap or sheet.MaxCells and limits.ErrTooManyPages past the page
+// cap. Any bytes are a CSV file, an empty one a sheet without a cell. A CSV
+// file is never encrypted: opts.Password is ignored. The output depends on
+// src, fonts' index and opts alone.
 func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.Options) (*typeset.Document, error) {
 	// The instances of variable fonts the conversion draws belong to it.
 	fonts = fonts.ForConversion()
@@ -43,9 +43,6 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	data, err := office.ReadAll(ctx, src, opts.MaxInputBytes)
 	if err != nil {
 		return nil, err
-	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: the file is empty", office.ErrMalformed)
 	}
 	doc, warnings, err := Read(ctx, data, fonts, opts)
 	if err != nil {
@@ -147,9 +144,6 @@ func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Optio
 	}
 	if lim.quotes {
 		report(warn.LimitReached, warn.Approximated, "quotes that enclose no field pass a limit; the fields after them keep their quotes")
-	}
-	if lim.cells {
-		report(warn.LimitReached, warn.Omitted, fmt.Sprintf("fields past %d are not read", maxCells))
 	}
 	year := fallbackYear
 	if !printDate.IsZero() {

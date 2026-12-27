@@ -29,8 +29,8 @@ var (
 
 	// ErrTooManyPages is returned, wrapped in an error naming the cap, by
 	// every converter whose layout needs more pages than
-	// [models.Limits.MaxConvertPages]. pkg/pdf re-exports it as
-	// pdf.ErrConvertTooManyPages.
+	// [models.Limits.MaxConvertPages] ([TooManyPages]). pkg/pdf re-exports
+	// it as pdf.ErrConvertTooManyPages.
 	ErrTooManyPages = errors.New("too many pages")
 
 	// ErrMemoryBudget is returned, wrapped in an error naming what was being
@@ -75,4 +75,12 @@ var (
 // without the construct.
 func Stops(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrInputTooLarge)
+}
+
+// TooManyPages returns the error of a document of more than limit pages,
+// [ErrTooManyPages] in the one wording of every converter. A converter
+// returns it as soon as it knows of one page past limit, not how many there
+// are.
+func TooManyPages(limit int) error {
+	return fmt.Errorf("%w: more than %d", ErrTooManyPages, limit)
 }

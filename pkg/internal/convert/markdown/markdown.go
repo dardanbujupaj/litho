@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+	"unicode/utf8"
 
 	md "github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/ast"
@@ -76,6 +77,11 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	if int64(len(data)) > maxBytes {
 		return nil, fmt.Errorf("%w: the source is longer than %d bytes", limits.ErrInputTooLarge, maxBytes)
 	}
+	size := int64(len(data))
+	data, guessed, err := decode(ctx, data)
+	if err != nil {
+		return nil, err
+	}
 	body, title, err := render(ctx, data)
 	if err != nil {
 		return nil, err
@@ -85,15 +91,19 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	held := int64(len(body))
 	defer func() { mem.Release(held) }()
 	in := inserts{
-		source: part{html: template.HTML(body), size: int64(len(data))}, //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
+		source: part{html: template.HTML(body), size: size}, //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
 		files:  make(map[string]part, len(tmpl.files)),
 		max:    maxBytes,
 	}
-	read := int64(len(data))
+	read := size
 	for _, path := range tmpl.files {
-		f, heading, err := renderFile(ctx, opts.Resources, path, read, maxBytes, read-int64(len(data)))
+		f, heading, err := renderFile(ctx, opts.Resources, path, read, maxBytes, read-size)
 		if err != nil {
 			return nil, err
+		}
+		for _, w := range f.guessed {
+			w.Message = fmt.Sprintf("the Markdown file %s: %s", warn.Shown(path), w.Message)
+			guessed = append(guessed, w)
 		}
 		held += int64(len(f.html))
 		read += f.size
@@ -110,8 +120,27 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	}
 	defer mem.Release(charged)
 	opts.MaxInputBytes = limits.MaxConvertInputBytesCeiling
-	opts.ResourcesRead = read - int64(len(data))
-	return html.Convert(ctx, bytes.NewReader(page), fonts, opts)
+	opts.ResourcesRead = read - size
+	doc, err := html.Convert(ctx, bytes.NewReader(page), fonts, opts)
+	if err != nil {
+		return nil, err
+	}
+	doc.Warnings = append(guessed, doc.Warnings...)
+	return doc, nil
+}
+
+// decode returns the Markdown data as UTF-8 without a byte order mark, as
+// [html.DecodeText] reads a text that names no encoding, with the warning
+// for one it guessed. Data already so is returned as it is.
+func decode(ctx context.Context, data []byte) ([]byte, []typeset.Warning, error) {
+	if utf8.Valid(data) && !bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
+		return data, nil, nil
+	}
+	out, guessed, err := html.DecodeText(ctx, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []byte(out), guessed, nil
 }
 
 // renderFile reads and renders the Markdown file at path of fsys, and
@@ -139,12 +168,17 @@ func renderFile(ctx context.Context, fsys fs.FS, path string, read, maxBytes, fi
 	if err := mem.Charge(int64(len(data)), "Markdown file"); err != nil {
 		return part{}, "", err
 	}
-	defer mem.Release(int64(len(data)))
+	size := int64(len(data))
+	defer mem.Release(size)
+	data, guessed, err := decode(ctx, data)
+	if err != nil {
+		return part{}, "", err
+	}
 	body, heading, err := render(ctx, data)
 	if err != nil {
 		return part{}, "", err
 	}
-	return part{html: template.HTML(body), size: int64(len(data))}, heading, nil //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
+	return part{html: template.HTML(body), size: size, guessed: guessed}, heading, nil //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
 }
 
 // astNodeCost is what one node of the parsed Markdown tree costs the

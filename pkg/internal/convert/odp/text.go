@@ -1,6 +1,7 @@
 package odp
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -988,8 +989,12 @@ func (r *reader) inline(el *odf.Element, tc *textCtx, rs runState, href string, 
 			if k.A(odf.NSText, "fixed") == "true" {
 				w.text(k.TextContent(), st, href)
 			}
-		case "initial-creator", "creator":
+		case "initial-creator":
 			w.raw(slides.Run{Text: k.TextContent(), Style: st, Href: href, Field: slides.FieldAuthor})
+		case "creator":
+			// Who edited the document last (ODF 1.3, Part 3, 7.5.17).
+			editor := strings.Join(strings.Fields(odf.Section(r.pkg.Meta, "meta").Child(odf.NSDC, "creator").TextContent()), " ")
+			w.raw(slides.Run{Text: cmp.Or(editor, k.TextContent()), Style: st, Href: href})
 		case "ruby":
 			r.inline(k.Child(odf.NSText, "ruby-base"), tc, rs, href, w, depth+1)
 		case "soft-page-break", "bookmark", "bookmark-start", "bookmark-end", "reference-mark", "reference-mark-start",

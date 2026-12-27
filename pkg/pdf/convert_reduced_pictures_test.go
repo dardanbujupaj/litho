@@ -56,6 +56,19 @@ func reducedPictureConversions(t *testing.T, data []byte, lim models.Limits, ext
 				`<style:master-page style:name="Default" style:page-layout-name="PM1"/>`,
 				`<office:presentation><draw:page draw:name="S1" draw:master-page-name="Default">`+frame+`</draw:page></office:presentation>`)), fonts, limit))
 		},
+		"epub": func() *Conversion {
+			return with(FromEPUB(bytes.NewReader(zipOf(t, []string{
+				"mimetype", "application/epub+zip",
+				"META-INF/container.xml", `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>`,
+				"book.opf", `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="p" href="a.png" media-type="image/png"/></manifest><spine><itemref idref="a"/></spine></package>`,
+				"a.xhtml", `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>a</title></head><body><img src="a.png" alt="" style="width: 2cm"/></body></html>`,
+				"a.png", string(data),
+			})), fonts, limit))
+		},
+		"eml": func() *Conversion {
+			return with(FromEML(strings.NewReader(emailHead+"Content-Type: multipart/related; boundary=b\n\n--b\nContent-Type: text/html\n\n<img src='cid:a' alt='' style='width: 2cm'>\n"+
+				"--b\nContent-Type: image/png\nContent-ID: <a>\nContent-Transfer-Encoding: base64\n\n"+embedded+"\n--b--\n"), fonts, limit))
+		},
 		"image": func() *Conversion { return with(FromImage(bytes.NewReader(data), fonts, limit)) },
 	}
 }

@@ -2,7 +2,6 @@ package docx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -476,12 +475,9 @@ func (d *document) loadPicture(part, id string) *layout.Picture {
 	}
 	pic, note, err := ooxml.DecodePicture(d.ctx, data, d.fonts, rel.Target)
 	if err != nil {
-		switch {
-		case d.stop(err):
-		case errors.Is(err, ooxml.ErrUnsupportedPicture):
-			d.warn(warn.PictureFormatUnsupported, warn.Omitted, fmt.Sprintf("picture %s is left out: %v", warn.Shown(rel.Target), err))
-		default:
-			d.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("picture %s does not decode: %v", warn.Shown(rel.Target), err))
+		if !d.stop(err) {
+			code, fate := ooxml.PictureFault(err)
+			d.warn(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
 		}
 		return nil
 	}

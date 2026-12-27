@@ -34,6 +34,8 @@ type Text struct {
 	size int64
 	// page is the encoding the text is read in, its zero value UTF-8.
 	page page
+	// survey is what the passes over the text told of it.
+	survey survey
 	// spool is what holds a source that does not seek, nil for another.
 	spool *office.Source
 }
@@ -71,7 +73,7 @@ func Open(ctx context.Context, src io.Reader, locale models.Locale, o office.Sou
 		t.size, err = scan(ctx, r, o.MaxBytes, read)
 		return err
 	}
-	if t.page, t.Warnings, err = detect(string(locale), pass); err != nil {
+	if t.page, t.Warnings, err = detect(&t.survey, string(locale), pass); err != nil {
 		return nil, err
 	}
 	r, err := rewind()
@@ -103,6 +105,17 @@ func rewinder(src io.Reader) func() (io.Reader, error) {
 // Read reads the text as UTF-8.
 func (t *Text) Read(p []byte) (int, error) { return t.r.Read(p) }
 
+// LeastPages returns a number of pages the text needs at least when it is laid
+// out in pages of perPage lines, a form feed starting one and no line shorter
+// than its source: what [Open] counted, before anything is laid out. 0 is a
+// text it says nothing of, as one in UTF-16.
+func (t *Text) LeastPages(perPage int64) int64 {
+	if t.page == utf16LE || t.page == utf16BE {
+		return 0
+	}
+	return t.survey.leastPages(perPage)
+}
+
 // Close removes what the text keeps of its source.
 func (t *Text) Close() error { return t.spool.Close() }
 
@@ -111,7 +124,7 @@ func (t *Text) Close() error { return t.spool.Close() }
 // warning for an encoding nothing in the file names. The text of a file that
 // is not UTF-8 is charged to ctx's budget while it is decoded.
 func Decode(ctx context.Context, data []byte, locale models.Locale) (string, []typeset.Warning, error) {
-	p, warnings, err := detect(string(locale), func(read func(piece []byte)) error {
+	p, warnings, err := detect(&survey{}, string(locale), func(read func(piece []byte)) error {
 		_, err := scan(ctx, bytes.NewReader(data), int64(len(data)), read)
 		return err
 	})
@@ -187,9 +200,9 @@ func scan(ctx context.Context, r io.Reader, maxBytes int64, read func(piece []by
 }
 
 // detect returns the encoding of a text of locale, its zero value UTF-8, and
-// the warning for one nothing in the text names. pass goes over the text once.
-func detect(locale string, pass func(read func(piece []byte)) error) (page, []typeset.Warning, error) {
-	var s survey
+// the warning for one nothing in the text names. pass goes over the text once,
+// for s and then for each encoding tried.
+func detect(s *survey, locale string, pass func(read func(piece []byte)) error) (page, []typeset.Warning, error) {
 	if err := pass(s.read); err != nil {
 		return page{}, nil, err
 	}

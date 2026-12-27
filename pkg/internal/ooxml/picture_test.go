@@ -125,7 +125,7 @@ func TestDecodePicture_IconAndJPEG2000(t *testing.T) {
 	if err != nil || pic.Source == nil || pic.Source.Width != 48 || pic.Width != 36 || pic.Height != 36 {
 		t.Fatalf("ICO = %+v, %v; want the 48-pixel image at 36pt", pic, err)
 	}
-	if _, _, err := DecodePicture(context.Background(), imagetest.ICOBomb(), nil, "p"); !errors.Is(err, ErrUnsupportedPicture) || !errors.Is(err, limits.ErrPictureTooLarge) {
+	if _, _, err := DecodePicture(context.Background(), imagetest.ICOBomb(), nil, "p"); errors.Is(err, ErrUnsupportedPicture) || !errors.Is(err, limits.ErrPictureTooLarge) {
 		t.Errorf("an icon past the pixel cap: %v", err)
 	}
 	if _, _, err := DecodePicture(context.Background(), imagetest.ICOOutside(), nil, "p"); err == nil || errors.Is(err, ErrUnsupportedPicture) {

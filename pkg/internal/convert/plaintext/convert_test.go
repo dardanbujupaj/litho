@@ -404,6 +404,46 @@ func TestConvert_RefusesPastThePageCap(t *testing.T) {
 	}
 }
 
+// TestConvert_RefusesPastThePageCapBeforeLayout checks what the line ends of
+// a source say of its pages: never more than its layout has, whatever ends
+// its lines, and past the cap no page reaches the sink.
+func TestConvert_RefusesPastThePageCapBeforeLayout(t *testing.T) {
+	t.Parallel()
+	fonts := testFonts(t)
+	for name, src := range map[string]string{
+		"empty":                   "",
+		"line feeds":              strings.Repeat("a\n", 300),
+		"empty lines":             strings.Repeat("\n", 300),
+		"carriage returns":        strings.Repeat("a\r", 300),
+		"both":                    strings.Repeat("a\r\n", 300),
+		"form feeds":              strings.Repeat("a\f", 9),
+		"form feeds in lines":     strings.Repeat("a\n\f\n", 9),
+		"leading form feeds":      strings.Repeat("\f", 9) + "a",
+		"trailing form feeds":     "a" + strings.Repeat("\f\r\n", 9),
+		"form feeds alone":        strings.Repeat("\f\n", 300),
+		"one line":                strings.Repeat("a", 3000),
+		"UTF-16":                  "\xff\xfe" + strings.Repeat("\n\x01\f\x01", 300),
+		"form feeds across reads": strings.Repeat(strings.Repeat("\f\n", 40000)+"a", 2),
+	} {
+		doc, err := plaintext.Convert(t.Context(), strings.NewReader(src), fonts, plaintext.Options{MaxPages: limits.MaxConvertPagesCeiling})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := plaintext.Convert(t.Context(), strings.NewReader(src), fonts, plaintext.Options{MaxPages: len(doc.Pages)}); err != nil {
+			t.Errorf("%s: %v under a cap of its %d pages", name, err, len(doc.Pages))
+		}
+	}
+	for name, src := range map[string]string{
+		"line feeds": strings.Repeat("a\n", 1000),
+		"form feeds": strings.Repeat("a\f", 9) + "a",
+	} {
+		sink := &collectSink{}
+		if _, err := plaintext.Convert(t.Context(), strings.NewReader(src), fonts, plaintext.Options{MaxPages: 5, Sink: sink}); !errors.Is(err, limits.ErrTooManyPages) || len(sink.pages) != 0 {
+			t.Errorf("%s: %v after %d pages, want ErrTooManyPages before the first", name, err, len(sink.pages))
+		}
+	}
+}
+
 func TestConvert_TagsEachLineThatDrawsText(t *testing.T) {
 	t.Parallel()
 	f := testFonts(t)

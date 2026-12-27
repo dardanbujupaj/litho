@@ -34,12 +34,15 @@ const (
 // left bare and, in a content document, a br, an img or a link never
 // closed. It decodes the encoding a byte order mark or the XML declaration
 // names, UTF-8 without one.
-func newDecoder(data []byte, content bool) *xml.Decoder {
+func newDecoder(ctx context.Context, data []byte, content bool) *xml.Decoder {
 	marked := len(data) >= 2 && (data[0] == 0xfe && data[1] == 0xff || data[0] == 0xff && data[1] == 0xfe)
 	if marked {
 		// A byte order mark wins over the declaration, which the decoder
-		// reads once the bytes are UTF-8.
-		data = []byte(html.Decode(data))
+		// reads once the bytes are UTF-8. A marked text leaves nothing to
+		// guess, which is all that warns or fails.
+		if src, _, err := html.Decode(ctx, data); err == nil {
+			data = []byte(src)
+		}
 	}
 	d := xml.NewDecoder(bytes.NewReader(bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), " \t\r\n")))
 	d.Strict = false
@@ -69,7 +72,7 @@ func newDecoder(data []byte, content bool) *xml.Decoder {
 // [limits.ErrInputTooLarge] past [maxXMLElements] or [maxXMLDepth], and
 // ctx's error when ctx ends first.
 func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error) {
-	d := newDecoder(data, content)
+	d := newDecoder(ctx, data, content)
 	doc := &dom.Node{Type: dom.DocumentNode}
 	cur, depth, count := doc, 0, 0
 	// run gathers the character data up to the next tag: comments and

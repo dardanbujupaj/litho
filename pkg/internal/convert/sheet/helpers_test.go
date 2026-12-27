@@ -195,7 +195,7 @@ func (b *builder) planOf(t testing.TB, i int, sh *Sheet) *sheetPlan {
 	t.Helper()
 	sp, err := b.planSheet(i, sh)
 	if err == nil {
-		_, err = b.emitSheet(sp, false)
+		_, err = b.emitSheet(sp, false, 1<<20)
 	}
 	if err != nil {
 		t.Fatal(err)

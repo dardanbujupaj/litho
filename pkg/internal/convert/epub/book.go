@@ -122,6 +122,13 @@ func (l *warnings) note(code warn.Code, effect warn.Effect, format string, args 
 	l.add(typeset.Warning{Code: code, Effect: effect, Message: fmt.Sprintf(format, args...)})
 }
 
+// guessed records list, the warnings of [parseContent] on the document name.
+func (l *warnings) guessed(name string, list []typeset.Warning) {
+	for _, w := range list {
+		l.note(w.Code, w.Effect, "the document %s: %s", warn.Shown(name), w.Message)
+	}
+}
+
 // openBook reads the container and the package document of the book pkg.
 func openBook(ctx context.Context, pkg *bookPackage) (*book, error) {
 	fonts, err := pkg.checkProtection(ctx)

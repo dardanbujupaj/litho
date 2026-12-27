@@ -173,7 +173,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 			NoLineGap:      b.noLineGap,
 			CellSlackOut:   true, CellLineSpacing: b.cellLineSpacing, CellMarginOut: b.cellMarginOut,
 			PrinterMetrics: b.printerMetrics,
-			MaxPages:       opts.MaxPages,
+			MaxPages:       office.LayoutPages(opts.MaxPages, b.single),
 			Logger:         opts.Logger,
 		})
 	}
@@ -852,7 +852,8 @@ const (
 )
 
 // metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
-// the creator, the subject, else the description, the keywords, the
+// who created the document, else who edited it last, as LibreOffice writes
+// the PDF's author, the subject, else the description, the keywords, the
 // generator and the language; never a date.
 func (b *builder) metadata(lang string) typeset.Metadata {
 	m := typeset.Metadata{Lang: lang}
@@ -864,9 +865,9 @@ func (b *builder) metadata(lang string) typeset.Metadata {
 		return strings.Join(strings.Fields(meta.Child(space, local).TextContent()), " ")
 	}
 	m.Title = get(odf.NSDC, "title")
-	m.Author = get(odf.NSDC, "creator")
+	m.Author = get(odf.NSMeta, "initial-creator")
 	if m.Author == "" {
-		m.Author = get(odf.NSMeta, "initial-creator")
+		m.Author = get(odf.NSDC, "creator")
 	}
 	m.Subject = get(odf.NSDC, "subject")
 	if m.Subject == "" {

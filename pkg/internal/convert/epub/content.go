@@ -16,6 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -27,23 +28,28 @@ const linkScheme = "litho-book:"
 
 // parseContent parses a content document or a navigation document: as XML,
 // what EPUB asks for, else, for one that is not well-formed or whose root is
-// no html or svg element, as an HTML parser reads it. It fails for a
-// document past a cap and when ctx ends, never for its syntax.
-func parseContent(ctx context.Context, data []byte) (*dom.Node, error) {
+// no html or svg element, as an HTML parser reads it, in the encoding
+// [html.Decode] finds, whose warnings it returns. It fails for a document
+// past a cap and when ctx ends, never for its syntax.
+func parseContent(ctx context.Context, data []byte) (*dom.Node, []typeset.Warning, error) {
 	doc, err := parseXML(ctx, data, true)
 	if err == nil {
 		root := rootOf(doc)
 		if root.DataAtom == atom.Html && root.Namespace == "" || root.Data == "svg" && root.Namespace == "svg" || child(root, "navMap") != nil {
-			return doc, nil
+			return doc, nil, nil
 		}
 	} else if !errors.Is(err, office.ErrMalformed) {
-		return nil, err
+		return nil, nil, err
 	}
-	doc, err = dom.Parse(strings.NewReader(html.Decode(data)))
+	src, guessed, err := html.Decode(ctx, data)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", html.ErrTooDeep, err)
+		return nil, nil, err
 	}
-	return doc, nil
+	doc, err = dom.Parse(strings.NewReader(src))
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", html.ErrTooDeep, err)
+	}
+	return doc, guessed, nil
 }
 
 // newElement returns an element of the HTML namespace.
@@ -75,10 +81,11 @@ func pageOf(content *dom.Node, sheets []*dom.Node, css string) *dom.Node {
 // content an epub:switch selects, the fences of its formulas written out, and
 // each link to a document of the book under [linkScheme].
 func (c *converter) readContent(ctx context.Context, data []byte, index int) (*dom.Node, error) {
-	doc, err := parseContent(ctx, data)
+	doc, guessed, err := parseContent(ctx, data)
 	if err != nil {
 		return nil, err
 	}
+	c.b.warnings.guessed(c.b.spine[index].path, guessed)
 	sheets := styleLinks(doc)
 	root := rootOf(doc)
 	if root.Namespace == "svg" {

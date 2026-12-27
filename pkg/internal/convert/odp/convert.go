@@ -116,6 +116,7 @@ func readDocument(ctx context.Context, in *office.Source, fonts *text.Fonts, opt
 	r.formFields = opts.FormFields
 	r.locale = opts.Locale
 	r.sourceFileName = opts.SourceFileName
+	r.maxPages, r.maxPrinted, r.hiddenSlides = opts.PageLimit(), opts.PrintedSlides(), opts.HiddenSlides
 	doc := r.document(body)
 	if opts.Handouts > 0 && r.err == nil {
 		r.handoutMaster(doc)

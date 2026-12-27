@@ -438,7 +438,10 @@ func (e *engine) reach(y float64) {
 	}
 	p := e.pageOf(y)
 	if p >= e.maxPages {
-		e.fail(fmt.Errorf("%w: more than %d", limits.ErrTooManyPages, e.maxPages))
+		if y <= e.pageTop(e.maxPages)+eps {
+			return // the end of the last page
+		}
+		e.fail(limits.TooManyPages(e.maxPages))
 		return
 	}
 	if p > e.seenPage {

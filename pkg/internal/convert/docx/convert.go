@@ -159,7 +159,7 @@ func (d *document) convert() (*typeset.Document, error) {
 			FittedLimit:    fittedLimit,
 			Lang:           d.lang(),
 			Image:          d.loadShade,
-			MaxPages:       d.opts.MaxPages,
+			MaxPages:       office.LayoutPages(d.opts.MaxPages, single),
 			CellMarks:      true,
 			PageModes:      pageModes,
 			Logger:         d.opts.Logger,

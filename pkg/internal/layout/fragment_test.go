@@ -156,6 +156,13 @@ func TestLayout_MaxPages(t *testing.T) {
 	if !errors.Is(err, limits.ErrTooManyPages) {
 		t.Errorf("error %v, want limits.ErrTooManyPages", err)
 	}
+	// Content that ends where the last page does needs no page more.
+	for lines, fail := range map[float64]bool{9: false, 10: true} {
+		_, err := Layout(context.Background(), doc(el(sty(height(lines), bg(red)))), ahem(t), Options{Page: page(10, 3), MaxPages: 3})
+		if errors.Is(err, limits.ErrTooManyPages) != fail || !fail && err != nil {
+			t.Errorf("%v units on three pages of 3: %v, want failure %t", lines, err, fail)
+		}
+	}
 }
 
 func TestLayout_ContextCancelled(t *testing.T) {

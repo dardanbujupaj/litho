@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -353,6 +354,31 @@ func (o Options) Validate() error {
 		return fmt.Errorf("%w: max pages %d is negative", typeset.ErrInvalidOptions, o.MaxPages)
 	}
 	return nil
+}
+
+// PageLimit returns the most pages the conversion prints: MaxPages, or the
+// layout engine's default.
+func (o Options) PageLimit() int {
+	if o.MaxPages > 0 {
+		return o.MaxPages
+	}
+	return limits.DefaultMaxConvertPages
+}
+
+// PrintedSlides returns the most slides the pages of the conversion can
+// print: one a page, two pages a slide with notes pages after the slides, a
+// handout's count a page. The reader of a presentation stops with
+// [limits.TooManyPages] at the first printed slide past them, before the
+// slides are laid out.
+func (o Options) PrintedSlides() int {
+	limit := o.PageLimit()
+	switch {
+	case o.Handouts > 0:
+		return min(limit, math.MaxInt/o.Handouts) * o.Handouts
+	case o.Notes == models.NotesAfterSlides:
+		return limit / 2
+	}
+	return limit
 }
 
 // Source returns how a package converter reads its source under o.

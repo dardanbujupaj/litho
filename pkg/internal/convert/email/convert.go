@@ -103,7 +103,13 @@ func (c *converter) convert(ctx context.Context, m *mail.Message, warnings []typ
 		Metadata:  typeset.Metadata{Title: Title(m, c.o.Locale), Author: author(m)},
 	}
 	c.files, c.names, c.spoken, c.pieces, c.reported = 0, map[string]int{}, nil, 0, map[string]bool{}
-	return c.message(ctx, m, c.doc.Structure)
+	out, err := c.message(ctx, m, c.doc.Structure)
+	if errors.Is(err, limits.ErrTooManyPages) {
+		// The limit of the piece that passed it is what the pieces before it
+		// left of the document's.
+		err = limits.TooManyPages(c.o.Page.MaxPages)
+	}
+	return out, err
 }
 
 // Title returns the title of the document of m: its subject, or the words
@@ -314,7 +320,7 @@ func (c *converter) html(ctx context.Context, src string, o htmlconv.Options, in
 	before := len(c.doc.Pages)
 	o.MaxPages -= before
 	if o.MaxPages <= 0 {
-		return nil, htmlconv.Area{}, fmt.Errorf("%w: more than %d", limits.ErrTooManyPages, c.o.Page.MaxPages)
+		return nil, htmlconv.Area{}, limits.TooManyPages(c.o.Page.MaxPages)
 	}
 	o.PageCounterStart = min(o.PageCounterStart+before, htmlconv.MaxPageCounterStart)
 	in.Place = htmlconv.Place{Title: c.doc.Metadata.Title, Before: before, Pages: c.total}
