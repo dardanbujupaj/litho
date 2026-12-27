@@ -3,6 +3,7 @@ package picture
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // corpusMetafile reads a metafile of the litho/docx corpus's parts.
@@ -131,6 +133,36 @@ func TestConvert_RefusesMetafiles(t *testing.T) {
 		if _, err := convert(tc.data, tc.o); !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.says) {
 			t.Errorf("%s: %v, want %v saying %q", tc.name, err, tc.want, tc.says)
 		}
+	}
+}
+
+// TestConvert_HoldsAMetafileToTheMemoryBudget checks that the shapes of a
+// metafile count against the conversion's memory budget as they are played,
+// and end the conversion past it.
+func TestConvert_HoldsAMetafileToTheMemoryBudget(t *testing.T) {
+	t.Parallel()
+	plus := plusOnly()
+	data := slices.Clone(plus[:88])
+	for range 20_000 {
+		for _, v := range []uint32{43, 24, 0, 0, 50, 50} { // EMR_RECTANGLE
+			data = binary.LittleEndian.AppendUint32(data, v)
+		}
+	}
+	data = append(data, plus[len(plus)-20:]...)
+	for budget, want := range map[int64]error{4 << 20: limits.ErrMemoryBudget, 64 << 20: nil} {
+		ctx, _, end := limits.WithBudget(context.Background(), limits.WithDefaults(models.Limits{MaxConvertMemoryBytes: budget}))
+		doc, err := Convert(ctx, bytes.NewReader(data), nil, Options{})
+		if !errors.Is(err, want) {
+			t.Errorf("a budget of %d bytes: %v, want %v", budget, err, want)
+		}
+		if want != nil {
+			end()
+			continue
+		}
+		if g := doc.Pages[0].Content[0].(*typeset.Group); len(g.Content) != 20_000 || g.Content[0].(*typeset.Path).Parent != doc.Structure.Kids[0] {
+			t.Errorf("%d shapes, or not of the page's Figure", len(g.Content))
+		}
+		end()
 	}
 }
 

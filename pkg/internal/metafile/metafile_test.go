@@ -528,6 +528,36 @@ func TestParse_ChargesWhatItDraws(t *testing.T) {
 	}
 }
 
+// TestParse_SharesThePaintOfShapes checks that shapes drawn one after the
+// other in one brush and one pen share their fill and their stroke, and
+// that another colour, fill rule or width takes its own.
+func TestParse_SharesThePaintOfShapes(t *testing.T) {
+	rect := []any{int32(0), int32(0), int32(50), int32(50)}
+	e := newEMF(100, 100).add(emrRectangle, rect...).add(emrRectangle, rect...).
+		add(emrCreateBrushIndirect, uint32(1), uint32(bsSolid), uint32(0x0000FF), uint32(0)).add(emrSelectObject, uint32(1)).
+		add(emrRectangle, rect...).
+		add(emrSetPolyFillMode, uint32(2)).add(emrRectangle, rect...).
+		add(emrCreatePen, uint32(2), uint32(psSolid), int32(5), int32(0), uint32(0)).add(emrSelectObject, uint32(2)).
+		add(emrRectangle, rect...)
+	ps := paths(parseOK(t, e.bytes()).frags)
+	if len(ps) != 5 {
+		t.Fatalf("%d paths, want 5", len(ps))
+	}
+	for i, want := range []struct{ fill, stroke bool }{{true, true}, {false, true}, {false, true}, {true, false}} {
+		a, b := ps[i], ps[i+1]
+		if got := a.Fill == b.Fill; got != want.fill {
+			t.Errorf("shapes %d and %d: one fill %t, want %t", i, i+1, got, want.fill)
+		}
+		if got := a.Stroke == b.Stroke; got != want.stroke {
+			t.Errorf("shapes %d and %d: one stroke %t, want %t", i, i+1, got, want.stroke)
+		}
+	}
+	red := typeset.Color{R: 1, A: 1}
+	if ps[1].Fill.Color == red || ps[2].Fill.Color != red || ps[2].Fill.Rule != typeset.EvenOdd || ps[3].Fill.Rule != typeset.NonZero || ps[3].Stroke.Width != 1 || ps[4].Stroke.Width != 5 {
+		t.Errorf("paint %+v %+v %+v", ps[1].Fill, ps[3].Fill, ps[4].Stroke)
+	}
+}
+
 func liveHeap() int64 {
 	runtime.GC()
 	runtime.GC()

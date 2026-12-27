@@ -98,6 +98,10 @@ type player struct {
 
 	out    emitter
 	points int
+	// lastFill and lastStroke are the last flat fill and stroke made,
+	// which the shapes they paint share.
+	lastFill   *typeset.Fill
+	lastStroke *typeset.Stroke
 	// pixels counts what the picture's bitmaps decoded ([bitmapPictures]).
 	pixels int64
 	// stroked is a run of LINETO strokes being joined into one path, nil
@@ -288,7 +292,8 @@ func (p *player) extend(q pt) {
 }
 
 // stroke returns the stroke the selected pen paints in device units under
-// the logical-to-device transform m, nil for a null pen.
+// the logical-to-device transform m, nil for a null pen: the last one
+// returned when it paints alike, as [player.flatFill].
 func (p *player) stroke(m typeset.Matrix) *typeset.Stroke {
 	pn := p.dc.pen
 	if pn == nil || pn.style&psStyleMask == psNull || p.dc.rop2 == r2Nop {
@@ -302,7 +307,7 @@ func (p *player) stroke(m typeset.Matrix) *typeset.Stroke {
 		// A cosmetic pen draws one device pixel wide ([MS-EMF] 2.2.20).
 		w = 1
 	}
-	s := &typeset.Stroke{Color: pn.color, Width: w, Cap: typeset.RoundCap, Join: typeset.RoundJoin, Miter: max(p.dc.miter, 1)}
+	s := typeset.Stroke{Color: pn.color, Width: w, Cap: typeset.RoundCap, Join: typeset.RoundJoin, Miter: max(p.dc.miter, 1)}
 	switch pn.style & psEndcapMask {
 	case psEndcapSq:
 		s.Cap = typeset.SquareCap
@@ -340,7 +345,11 @@ func (p *player) stroke(m typeset.Matrix) *typeset.Stroke {
 	if len(s.Dash) > 0 && s.Cap == typeset.RoundCap && pn.style&psStyleMask != psUserStyle {
 		s.Cap = typeset.ButtCap
 	}
-	return s
+	if !sameStroke(p.lastStroke, &s) {
+		next := s // the heap holds the strokes kept alone
+		p.lastStroke = &next
+	}
+	return p.lastStroke
 }
 
 // usableDash reports whether a dash array draws: some length positive.
@@ -369,7 +378,7 @@ func (p *player) fill() *typeset.Fill {
 	case bsPattern, bsDIBPattern, bsDIBPatternPT:
 		p.monoPattern(b)
 		if b.pattern == nil {
-			return &typeset.Fill{Rule: p.dc.fillRule, Color: b.color}
+			return p.flatFill(b.color)
 		}
 		w, h := float64(b.pattern.Width), float64(b.pattern.Height)
 		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: &typeset.Tiling{
@@ -377,7 +386,16 @@ func (p *player) fill() *typeset.Fill {
 			Width:   w, Height: h, XStep: w, YStep: h, Transform: typeset.Identity,
 		}}
 	}
-	return &typeset.Fill{Rule: p.dc.fillRule, Color: b.color}
+	return p.flatFill(b.color)
+}
+
+// flatFill returns the fill of the colour c: the last one returned when it
+// paints alike, which the shapes drawn one after the other then share.
+func (p *player) flatFill(c typeset.Color) *typeset.Fill {
+	if f := p.lastFill; f == nil || f.Rule != p.dc.fillRule || f.Color != c {
+		p.lastFill = &typeset.Fill{Rule: p.dc.fillRule, Color: c}
+	}
+	return p.lastFill
 }
 
 // patternBrush returns the brush of a device-independent bitmap, a

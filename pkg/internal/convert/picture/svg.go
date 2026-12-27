@@ -196,32 +196,23 @@ func viewBoxSize(v string) (float64, float64) {
 	return w, h
 }
 
-// adopt returns a copy of frags whose leaves hang from parent.
+// adopt hangs the leaves of frags, a drawing this page alone holds, from
+// parent, and returns frags. It changes them where they are: a copy of each
+// would weigh as much again as a small shape does.
 func adopt(frags []typeset.Fragment, parent *typeset.StructElem) []typeset.Fragment {
-	out := make([]typeset.Fragment, 0, len(frags))
 	for _, f := range frags {
 		switch v := f.(type) {
 		case *typeset.Group:
-			g := *v
-			g.Content = adopt(v.Content, parent)
-			out = append(out, &g)
+			adopt(v.Content, parent)
 		case *typeset.Text:
-			c := *v
-			c.Parent = parent
-			out = append(out, &c)
+			v.Parent = parent
 		case *typeset.Image:
-			c := *v
-			c.Parent = parent
-			out = append(out, &c)
+			v.Parent = parent
 		case *typeset.Path:
-			c := *v
-			c.Parent = parent
-			out = append(out, &c)
-		default:
-			out = append(out, f)
+			v.Parent = parent
 		}
 	}
-	return out
+	return frags
 }
 
 // depthOf returns the group nesting of frags.
