@@ -19,6 +19,10 @@ type File struct {
 	// Name is the file's name, not empty and unlike every other file's of
 	// the document.
 	Name string
+	// Desc says what the file is to a reader that lists the files, "" for
+	// nothing. It is written from PDF 1.6 up (ISO 32000-1, Table 44), and
+	// PDF/UA-2 asks for it (ISO 14289-2, 8.14.1).
+	Desc string
 	// MIMEType is the type of its content, "" for unknown.
 	MIMEType string
 	// Size is the number of its bytes.
@@ -108,6 +112,7 @@ func (w *docWriter) writeFile(ctx context.Context, f File) (ast.PdfIndirectRef, 
 	}
 	// The file identifier tells documents that differ by a file apart.
 	w.hashBytes([]byte(f.Name))
+	w.hashBytes([]byte(f.Desc))
 	var n [8]byte
 	binary.BigEndian.PutUint64(n[:], uint64(f.Size)) //nolint:gosec // validate refuses a negative size
 	w.id.Write(n[:])                                 // hash.Hash writes never fail
@@ -170,6 +175,9 @@ func (w *docWriter) writeFile(ctx context.Context, f File) (ast.PdfIndirectRef, 
 	if enc, ok := document.EncodePdfDocString(f.Name); ok {
 		// F is no text string: it takes no UTF-16 (ISO 32000-1, 7.11.2).
 		spec["F"] = enc
+	}
+	if f.Desc != "" && w.version != Version14 && w.version != Version15 {
+		spec["Desc"] = textString(f.Desc)
 	}
 	if w.version == Version17 || w.version == Version20 {
 		// ISO 32000-1, Table 44: UF is a PDF 1.7 entry.

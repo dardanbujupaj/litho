@@ -39,6 +39,13 @@ func TestWrite_Files(t *testing.T) {
 	if bytes.Contains(out, []byte("/UF")) {
 		t.Error("a PDF 1.4 file has a UF entry")
 	}
+	described := fileOf("a.txt", "one")
+	described.Desc = "a.txt (3 bytes)"
+	for version, want := range map[typeset.Version]bool{typeset.Version14: false, typeset.Version15: false, typeset.Version16: true, typeset.Version17: true, typeset.Version20: true} {
+		if got := bytes.Contains(objects(t, write(version, described)), []byte("/Desc (a.txt \\(3 bytes\\))")); got != want {
+			t.Errorf("PDF %s: described %v, want %v", version, got, want)
+		}
+	}
 	if !bytes.Equal(out, write(typeset.Version14, fileOf("b.txt", "two"), fileOf("été.txt", "x"), fileOf("a.txt", "one"))) {
 		t.Error("two writes differ")
 	}

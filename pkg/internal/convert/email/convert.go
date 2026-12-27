@@ -208,7 +208,7 @@ func NotPrinted(name string, kept bool, why string) typeset.Warning {
 		"the attachment %q is not printed%s: %s", warn.Shown(name), attached, why)}
 }
 
-// addFile adds a to the document's files.
+// addFile adds a to the document's files, described as the page lists it.
 func (c *converter) addFile(a mail.Attachment) {
 	n := c.files
 	c.files++
@@ -219,7 +219,10 @@ func (c *converter) addFile(a mail.Attachment) {
 	if !kept {
 		return
 	}
-	c.doc.Files = append(c.doc.Files, typeset.File{Name: mail.UniqueName(c.names, a.Name), MIMEType: a.MIMEType, Size: a.Size, Open: a.Open})
+	c.doc.Files = append(c.doc.Files, typeset.File{
+		Name: mail.UniqueName(c.names, a.Name), Desc: a.Name + " (" + fileSize(a.Size, c.o.Locale) + ")",
+		MIMEType: a.MIMEType, Size: a.Size, Open: a.Open,
+	})
 }
 
 // lay lays the block and the body of m out on new pages.
