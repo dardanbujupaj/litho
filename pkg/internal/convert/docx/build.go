@@ -348,8 +348,9 @@ const maxNesting = limits.MaxWalkDepth
 // Automatic spacing follows Word where it departs from the 14 points
 // [spacingOf] gives (17.3.1.33 leaves the amount to the application, as
 // HTML would space the paragraph): none before the first paragraph of the
-// document or of a table cell, which flowStart marks, and none between two
-// items of one list, as HTML gives a list item no margin.
+// document or of a table cell, which flowStart marks, none after the only
+// paragraph of a cell, which [document.table] leaves out, and none between
+// two items of one list, as HTML gives a list item no margin.
 //
 // The paragraphs' styles are shared: a paragraph whose spacing or borders
 // its neighbours change takes a changed copy, shared in turn.
@@ -363,6 +364,11 @@ const maxNesting = limits.MaxWalkDepth
 //     the same for a first paragraph outside a list.
 //   - libreoffice/docx layout/tdf117982.docx: the first paragraph of a
 //     cell, spaced automatically, starts at the cell's top.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/BusinessReport_TP10067040.dotx:
+//     Word prints rows of one paragraph spaced automatically at the
+//     paragraph's line height.
+//   - poi/docx document/drawing.docx: Word keeps the 14 points after the
+//     last of three paragraphs of a cell.
 //   - poi/docx document/delins.docx: the items of one list, spaced
 //     automatically, follow each other at their line pitch, 13.75 points
 //     of Times New Roman 10; 14 points more separate the last item of a

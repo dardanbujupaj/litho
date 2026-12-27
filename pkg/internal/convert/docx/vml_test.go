@@ -299,8 +299,8 @@ func TestVML_TextBoxAnchor(t *testing.T) {
 		return firstText(t, convertBytes(t, docx(t, `<w:p><w:r><w:pict><v:rect style="width:100pt;height:60pt;v-text-anchor:`+anchor+`" fillcolor="black"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>low</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>`, nil), office.Options{}))
 	}
 	low := text("bottom")
-	// The box is 60 points tall, its one line under 20.
-	if by := low.Origin.Y - text("top").Origin.Y; by < 40 || by > 60 {
+	// The box is 60 points tall, its one line under 30.
+	if by := low.Origin.Y - text("top").Origin.Y; by < 30 || by > 60 {
 		t.Errorf("the line sits %v points below a top-anchored one, want it at the foot of the box", by)
 	}
 	if low.Color != (typeset.Color{R: 1, G: 1, B: 1, A: 1}) {

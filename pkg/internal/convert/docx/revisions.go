@@ -66,7 +66,12 @@ func sectionMark(p *ooxml.Element) bool {
 //     edge, as the next paragraph aligns; LibreOffice keeps it centred.
 //   - libreoffice/docx layout/CT-formatted-deletion: joined so, layout
 //     rises from 0.70 to 0.95.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/AcademicReport_TP10067036.dotx:
+//     the content control of a cover page ends with a page break in a
+//     paragraph of a hidden mark, and Word prints no line for the empty
+//     paragraph after the control: the next one opens the page.
 func mergeDeleted(kids []*ooxml.Element) []*ooxml.Element {
+	kids = liftDeleted(kids)
 	merged := false
 	for i, k := range kids {
 		if j := nextParagraph(kids, i); markDeleted(k) && !sectionMark(k) && j > 0 && !sectionMark(kids[j]) {
@@ -112,6 +117,42 @@ func mergeDeleted(kids []*ooxml.Element) []*ooxml.Element {
 			i = j
 		}
 		out = append(out, p)
+	}
+	return out
+}
+
+// liftDeleted returns kids with the last paragraphs of every block-level
+// content control (17.5.2.31 sdt) a paragraph follows, those whose marks
+// are tracked deletions or hidden, moved out of it, for [mergeDeleted] to
+// join to that paragraph.
+func liftDeleted(kids []*ooxml.Element) []*ooxml.Element {
+	var out []*ooxml.Element
+	for i, k := range kids {
+		inner := k.Child(w, "sdtContent")
+		blocks := inner.Kids()
+		n := len(blocks)
+		if k.Is(w, "sdt") && nextParagraph(kids, i) > 0 {
+			for n > 0 && markDeleted(blocks[n-1]) {
+				n--
+			}
+		}
+		if n == len(blocks) {
+			if out != nil {
+				out = append(out, k)
+			}
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(kids[:i])
+		}
+		content, control := *inner, *k
+		content.Children = blocks[:n:n]
+		control.Children = slices.Clone(k.Children)
+		control.Children[slices.Index(k.Children, inner)] = &content
+		out = append(append(out, &control), blocks[n:]...)
+	}
+	if out == nil {
+		return kids
 	}
 	return out
 }

@@ -258,6 +258,42 @@ func TestSpacing_NoAutomaticSpacingUnderHTMLSpacingOff(t *testing.T) {
 	}
 }
 
+// TestSpacing_AutomaticSpacingInACell leaves out the automatic spacing
+// before the first of two paragraphs of a table cell and keeps it between
+// them and after the last.
+func TestSpacing_AutomaticSpacingInACell(t *testing.T) {
+	t.Parallel()
+	auto := `<w:p><w:pPr><w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>`
+	ps := role(build(t, `<w:tbl><w:tr><w:tc>`+auto+auto+`</w:tc></w:tr></w:tbl>`, nil).root, "P")
+	if len(ps) != 2 {
+		t.Fatalf("%d paragraphs", len(ps))
+	}
+	for i, want := range [][2]float64{{0, 14}, {14, 14}} {
+		if b, a := ps[i].Style.Margin[css.Top].Value, ps[i].Style.Margin[css.Bottom].Value; b != want[0] || a != want[1] {
+			t.Errorf("paragraph %d spaced %v before and %v after, want %v", i, b, a, want)
+		}
+	}
+}
+
+// TestParagraphs_HiddenMarkEndsAControl joins the last paragraph of a
+// content control, its mark hidden, to the paragraph after the control: a
+// page break it holds leaves no empty line on the next page.
+func TestParagraphs_HiddenMarkEndsAControl(t *testing.T) {
+	t.Parallel()
+	body := `<w:sdt><w:sdtContent><w:p><w:r><w:t>cover</w:t></w:r></w:p><w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:br w:type="page"/></w:r></w:p></w:sdtContent></w:sdt>` +
+		`<w:p/><w:p><w:r><w:t>title</w:t></w:r></w:p>`
+	var texts []string
+	for _, p := range role(build(t, body, nil).root, "P") {
+		texts = append(texts, textOf(p))
+		if textOf(p) == "title" && p.Style.BreakBefore != css.Page {
+			t.Error("the title does not open the page after the break")
+		}
+	}
+	if len(texts) != 3 || texts[0] != "cover" || texts[2] != "title" {
+		t.Errorf("paragraphs %q, want the cover, the break's line and the title", texts)
+	}
+}
+
 // TestTabs_PastTheMarginBeforeMode15 takes a tab to its stop past the
 // right indent in a document of a mode before 15, the text after it on
 // the same line; from mode 15 the text after a right or centred stop

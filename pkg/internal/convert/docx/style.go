@@ -521,8 +521,8 @@ func runBackground(r runProps) *css.Color {
 // autoTextBackground returns the background that decides the colour of
 // a run's automatic text (ECMA-376 Part 1, 17.3.2.6 color, auto): the
 // run's shading, else the paragraph's, else the table cell's, else the
-// text box's fill; none for a highlighted run, whose automatic text Word paints black on every
-// highlight colour.
+// text box's fill; none for a highlighted run, whose automatic text Word
+// paints black on every highlight colour.
 //
 // # Corpus evidence
 //

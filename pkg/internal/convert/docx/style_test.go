@@ -321,7 +321,8 @@ func TestParagraphSpacing(t *testing.T) {
 
 // TestParagraphSpacing_Automatic checks the automatic spacing of
 // 17.3.1.33 as Word gives it: 14 points, none before the first paragraph
-// of the document or of a cell, none between items of one list.
+// of the document or of a cell nor after the only one of a cell, none between
+// items of one list.
 func TestParagraphSpacing_Automatic(t *testing.T) {
 	t.Parallel()
 	numbering := `<w:numbering ` + nsDecl + `>` +
@@ -347,7 +348,7 @@ func TestParagraphSpacing_Automatic(t *testing.T) {
 		{"item two", 0, 14},
 		{"other list", 14, 14},
 		{"plain", 14, 14},
-		{"cell", 0, 14},
+		{"cell", 0, 0},
 	} {
 		ps := find(b.root, func(n *layout.Node) bool {
 			return (n.Role == "P" || n.Role == "LI") && strings.HasSuffix(textOf(n), tc.text)
