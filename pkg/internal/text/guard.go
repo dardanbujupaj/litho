@@ -4,6 +4,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
+	"unicode"
+
+	"github.com/go-text/typesetting/font"
+	"github.com/go-text/typesetting/shaping"
 )
 
 // errGoTextUnsafe reports a font program that would make go-text's parser
@@ -12,10 +17,11 @@ import (
 var errGoTextUnsafe = errors.New("font program go-text cannot parse safely")
 
 // goTextTables are the tables of a face [checkGoTextSafe] reads, each nil
-// when the face has none, and the length of its glyf table, 0 without one.
+// when the face has none or, for gdef, when the caller only indexes the face,
+// and the length of its glyf table, 0 without one.
 type goTextTables struct {
-	cmap, head, maxp, loca, hhea, vhea []byte
-	glyfLen                            int64
+	cmap, head, maxp, loca, hhea, vhea, gdef []byte
+	glyfLen                                  int64
 }
 
 // checkGoTextSafe refuses a face whose tables hold a construct go-text
@@ -30,7 +36,12 @@ type goTextTables struct {
 //     numGlyphs (ISO/IEC 14496-22, hhea and vhea tables): go-text sizes the
 //     side bearing array with the negative difference; or of 0 for a face
 //     with glyphs, where the specification asks for at least one: go-text
-//     reads the advance of the last long metric, which does not exist.
+//     reads the advance of the last long metric, which does not exist;
+//   - a GDEF markGlyphSetsDefOffset or itemVarStoreOffset past the table
+//     (ISO/IEC 14496-22, GDEF header): go-text slices the table with it
+//     unchecked.
+//
+// It also refuses a cmap subtable of more than [maxCmapCodes] characters.
 //
 // A table litho cannot read here is left to go-text, which reports its own
 // error.
@@ -43,6 +54,9 @@ func checkGoTextSafe(t goTextTables) error {
 		return fmt.Errorf("%w: %w", errGoTextUnsafe, err)
 	}
 	if err := checkLongMetrics(t.maxp, t.vhea, "vhea"); err != nil {
+		return fmt.Errorf("%w: %w", errGoTextUnsafe, err)
+	}
+	if err := checkGDEF(t.gdef); err != nil {
 		return fmt.Errorf("%w: %w", errGoTextUnsafe, err)
 	}
 	if len(cmap) < 4 {
@@ -59,6 +73,9 @@ func checkGoTextSafe(t goTextTables) error {
 			continue
 		}
 		sub := cmap[off:]
+		if err := checkCmapCodes(sub); err != nil {
+			return fmt.Errorf("cmap subtable %d: %w", i, err)
+		}
 		if binary.BigEndian.Uint16(sub) != 4 {
 			continue
 		}
@@ -82,6 +99,136 @@ func checkLongMetrics(maxp, header []byte, tag string) error {
 	}
 	return nil
 }
+
+// checkGDEF checks the offsets that versions 1.2 and 1.3 of the header of
+// gdef, a GDEF table, add to it.
+func checkGDEF(gdef []byte) error {
+	if len(gdef) < 4 {
+		return nil
+	}
+	minor := binary.BigEndian.Uint16(gdef[2:])
+	if minor >= 2 && len(gdef) >= 14 {
+		if off := binary.BigEndian.Uint16(gdef[12:]); int(off) > len(gdef) {
+			return fmt.Errorf("GDEF markGlyphSetsDefOffset %d past a table of %d bytes", off, len(gdef))
+		}
+	}
+	if minor >= 3 && len(gdef) >= 18 {
+		if off := binary.BigEndian.Uint32(gdef[14:]); uint64(off) > uint64(len(gdef)) {
+			return fmt.Errorf("GDEF itemVarStoreOffset %d past a table of %d bytes", off, len(gdef))
+		}
+	}
+	return nil
+}
+
+// boundedCmap is the character map of a font less the characters it maps
+// past the font's last glyph, which the font holds no advance or outline
+// for: another face draws them.
+type boundedCmap struct {
+	font.Cmap
+	// glyphs is the number of glyphs of the font.
+	glyphs font.GID
+}
+
+// Lookup returns the glyph of r, false when the font has none.
+func (c boundedCmap) Lookup(r rune) (font.GID, bool) {
+	gid, ok := c.Cmap.Lookup(r)
+	if !ok || gid >= c.glyphs {
+		return 0, false
+	}
+	return gid, true
+}
+
+// boundGlyphs makes each glyph of out a layout table substituted past the
+// last glyph of the font of face the missing glyph.
+func boundGlyphs(face *font.Face, out *shaping.Output) {
+	c, ok := face.Cmap.(boundedCmap)
+	if !ok {
+		return
+	}
+	for i := range out.Glyphs {
+		if g := &out.Glyphs[i]; g.GlyphID >= c.glyphs {
+			g.GlyphID = 0
+		}
+	}
+}
+
+// dropUnknownIndices removes from l, the scripts and features of a GSUB or
+// GPOS table, the features and the lookups its lists do not hold, lookups
+// being the length of the lookup list. go-text indexes the lists unchecked
+// when it shapes, and HarfBuzz ignores such an entry.
+func dropUnknownIndices(l *font.Layout, lookups int) {
+	drop := func(indices []uint16, n int) []uint16 {
+		return slices.DeleteFunc(indices, func(i uint16) bool { return int(i) >= n })
+	}
+	for i := range l.Scripts {
+		s := &l.Scripts[i]
+		if d := s.DefaultLangSys; d != nil {
+			d.FeatureIndices = drop(d.FeatureIndices, len(l.Features))
+		}
+		for j := range s.LangSys {
+			s.LangSys[j].FeatureIndices = drop(s.LangSys[j].FeatureIndices, len(l.Features))
+		}
+	}
+	for i := range l.Features {
+		l.Features[i].LookupListIndices = drop(l.Features[i].LookupListIndices, lookups)
+	}
+	for i := range l.FeatureVariations {
+		subs := l.FeatureVariations[i].Substitutions.Substitutions
+		for j := range subs {
+			subs[j].AlternateFeature.LookupListIndices = drop(subs[j].AlternateFeature.LookupListIndices, lookups)
+		}
+	}
+}
+
+// maxCmapCodes bounds the characters the ranges of a cmap subtable add up
+// to. Embedding a font reads them one by one, and ranges that overlap, 12
+// bytes each, could ask for a million characters apiece. Anti-DoS guard,
+// not spec-mandated: Unicode has 1 114 112 code points, and the ranges of a
+// subtable are in order and apart (ISO/IEC 14496-22, cmap).
+const maxCmapCodes = 1 << 21
+
+// checkCmapCodes checks sub, a cmap subtable, against [maxCmapCodes] when
+// it is of format 4 or 12, whose ranges can overlap.
+func checkCmapCodes(sub []byte) error {
+	be := binary.BigEndian
+	var codes uint64
+	add := func(first, last uint32) bool {
+		if first <= last {
+			codes += uint64(last-first) + 1
+		}
+		return codes <= maxCmapCodes
+	}
+	switch be.Uint16(sub) {
+	case 4:
+		if len(sub) < 14 {
+			return nil
+		}
+		n := int(be.Uint16(sub[6:]) / 2)
+		if len(sub) < 16+4*n {
+			return nil
+		}
+		for i := range n {
+			if !add(uint32(be.Uint16(sub[16+2*n+2*i:])), uint32(be.Uint16(sub[14+2*i:]))) {
+				return errCmapCodes
+			}
+		}
+	case 12:
+		if len(sub) < 16 {
+			return nil
+		}
+		n := min(int64(be.Uint32(sub[12:])), int64(len(sub)-16)/12)
+		for i := range n {
+			g := sub[16+12*i:]
+			if !add(be.Uint32(g), min(be.Uint32(g[4:]), unicode.MaxRune)) {
+				return errCmapCodes
+			}
+		}
+	}
+	return nil
+}
+
+// errCmapCodes reports a cmap subtable past [maxCmapCodes].
+var errCmapCodes = fmt.Errorf("ranges of more than %d characters", maxCmapCodes)
 
 // checkCmap4 checks the idRangeOffset of every segment of the cmap format 4
 // subtable sub against the segment's position.

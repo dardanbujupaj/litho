@@ -246,7 +246,12 @@ func LoadFace(ctx context.Context, program []byte, d FaceDescriptor) (*Face, err
 	if err := img.load(); err != nil {
 		return nil, fmt.Errorf("reading the font: %w", err)
 	}
-	ft, err := pf.load(img, fc.index)
+	// The check embeds the font once for nothing: it stops with ctx, and
+	// charges no budget, which the writer's own embedding does.
+	check, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	defer context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })()
+	ft, err := pf.load(check, img, fc.index)
 	if err != nil {
 		return nil, fmt.Errorf("parsing the font: %w", err)
 	}

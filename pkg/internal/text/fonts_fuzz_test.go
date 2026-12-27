@@ -3,6 +3,7 @@ package text
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -14,6 +15,9 @@ func FuzzLoadFontData(f *testing.F) {
 	f.Add(valid)
 	f.Add(valid[:len(valid)/2])
 	f.Add(fontbuild.Collection(valid, testDigits()))
+	f.Add(fontbuild.WithTable(valid, "cmap", fontbuild.ManyToOneCmap(0, 0x10FFFF, 1)))
+	f.Add(fontbuild.WithTable(valid, "GSUB", layoutTable([]uint16{0, 0x7FFF}, []uint16{0xFF00})))
+	f.Add(fontbuild.WithTable(valid, "GPOS", layoutTable([]uint16{0, 0x7FFF}, []uint16{0xFF00})))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fonts := memoryFonts(map[string][]byte{"fuzz.ttf": data})
 		if fonts.Len() == 0 {
@@ -24,7 +28,7 @@ func FuzzLoadFontData(f *testing.F) {
 				continue
 			}
 		}
-		if _, _, err := fonts.Layout(context.Background(), []Run{{Text: "AB Cé D", Style: Style{Size: 10}}}, 20, Options{}); err != nil {
+		if _, _, err := fonts.Layout(context.Background(), []Run{{Text: "AB Cé D", Style: Style{Size: 10}}}, 20, Options{}); err != nil && !errors.Is(err, ErrNoFonts) {
 			t.Fatalf("Layout on a fuzzed face: %v", err)
 		}
 	})
@@ -38,6 +42,9 @@ func FuzzLoadFace(f *testing.F) {
 	f.Add(valid)
 	f.Add(valid[:len(valid)/2])
 	f.Add(fontbuild.Collection(valid, testDigits()))
+	f.Add(fontbuild.WithTable(valid, "cmap", fontbuild.ManyToOneCmap(0, 0x10FFFF, 1)))
+	f.Add(fontbuild.WithTable(valid, "GSUB", layoutTable([]uint16{0, 0x7FFF}, []uint16{0xFF00})))
+	f.Add(fontbuild.WithTable(valid, "GPOS", layoutTable([]uint16{0, 0x7FFF}, []uint16{0xFF00})))
 	base := memoryFonts(map[string][]byte{"sans.ttf": valid})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fc, err := LoadFace(t.Context(), data, FaceDescriptor{Family: "Doc"})

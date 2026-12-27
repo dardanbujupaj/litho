@@ -231,7 +231,9 @@ func (k *shapingKit) shape(in shaping.Input) shaping.Output {
 		}
 		k.plans[key] = struct{}{}
 	}
-	return k.shaper.Shape(in)
+	out := k.shaper.Shape(in)
+	boundGlyphs(in.Face, &out)
+	return out
 }
 
 // takeKit returns a kit for one layout call: one a finished call handed

@@ -2,6 +2,8 @@ package text
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/typography/embed"
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
 )
 
@@ -264,15 +267,38 @@ func (img *fontImage) drop() {
 	img.kept, img.dropped = nil, true
 }
 
-// load parses the font of the face at index in the file of img, once.
-func (pf *parsedFont) load(img *fontImage, index int) (*font.Font, error) {
+// load parses the font of the face at index in the file of img, once. A
+// font the PDF writer cannot embed does not load either, so that layout
+// passes to the next face instead of the conversion failing on text already
+// set in this one.
+//
+// ctx stops the check of a font one conversion alone uses. It is
+// [context.Background] for a font conversions share, since the outcome is
+// kept for them all.
+//
+// # Corpus evidence
+//
+//   - probe, html: macOS ships LastResort.otf, whose only cmap subtable is
+//     of format 13, many characters to one glyph, which litho does not
+//     read. Chromium does not fall back to that font: a character no other
+//     font covers prints as the missing-glyph box of the text's own font.
+func (pf *parsedFont) load(ctx context.Context, img *fontImage, index int) (*font.Font, error) {
 	pf.once.Do(func() {
 		tf := img.typeset(index)
 		if tf == nil {
 			pf.err = fmt.Errorf("face %d missing from its file", index)
 			return
 		}
-		pf.font, pf.err = parseProgram(tf.Program)
+		ft, err := parseProgram(tf.Program)
+		if err != nil {
+			pf.err = err
+			return
+		}
+		if _, err := embed.Load(ctx, tf.Program); err != nil {
+			pf.err = fmt.Errorf("the font does not embed: %w", err)
+			return
+		}
+		pf.font = ft
 	})
 	return pf.font, pf.err
 }
@@ -292,11 +318,11 @@ func parseProgram(program []byte) (*font.Font, error) {
 	if err != nil {
 		return nil, err
 	}
-	tables := make(map[string][]byte, 5)
+	tables := make(map[string][]byte, 6)
 	for _, t := range []struct {
 		tag   string
 		limit uint32
-	}{{"cmap", maxCmapTableBytes}, {"maxp", maxSmallTableBytes}, {"loca", maxLocaTableBytes}, {"hhea", maxSmallTableBytes}, {"vhea", maxSmallTableBytes}} {
+	}{{"cmap", maxCmapTableBytes}, {"maxp", maxSmallTableBytes}, {"loca", maxLocaTableBytes}, {"hhea", maxSmallTableBytes}, {"vhea", maxSmallTableBytes}, {"GDEF", maxFontFileBytes}} {
 		if tables[t.tag], err = readTable(ld, records, t.tag, t.limit); err != nil {
 			return nil, err
 		}
@@ -308,11 +334,19 @@ func parseProgram(program []byte) (*font.Font, error) {
 	glyf, _ := findRecord(records, "glyf")
 	if err := checkGoTextSafe(goTextTables{
 		cmap: tables["cmap"], head: head, maxp: tables["maxp"], loca: tables["loca"],
-		hhea: tables["hhea"], vhea: tables["vhea"], glyfLen: int64(glyf.Length),
+		hhea: tables["hhea"], vhea: tables["vhea"], gdef: tables["GDEF"], glyfLen: int64(glyf.Length),
 	}); err != nil {
 		return nil, err
 	}
-	return font.NewFont(ld)
+	ft, err := font.NewFont(ld)
+	if err != nil {
+		return nil, err
+	}
+	dropUnknownIndices(&ft.GSUB.Layout, len(ft.GSUB.Lookups))
+	dropUnknownIndices(&ft.GPOS.Layout, len(ft.GPOS.Lookups))
+	// NewFont parsed the maxp table, so it holds the count.
+	ft.Cmap = boundedCmap{Cmap: ft.Cmap, glyphs: font.GID(binary.BigEndian.Uint16(tables["maxp"][4:]))}
+	return ft, nil
 }
 
 // What a face costs beside its bytes, for [Face.parsedCost]: the parsed
@@ -418,7 +452,7 @@ func (f *Fonts) loadFont(mem *limits.Budget, fc *Face) (*font.Font, *fontImage, 
 	}
 	var ft *font.Font
 	if err == nil {
-		ft, err = pf.load(img, fc.index)
+		ft, err = pf.load(context.Background(), img, fc.index)
 	}
 	if err != nil {
 		f.mu.Lock()

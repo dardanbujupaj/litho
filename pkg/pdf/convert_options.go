@@ -521,11 +521,13 @@ func WithConvertVersion(version string) ConvertOption {
 // WithConvertFontDirs sets the directories the conversion reads fonts from,
 // searched recursively for .ttf, .otf, .ttc and .otc files, in the order
 // given: the order decides between faces that match equally. A directory
-// that does not exist or does not read adds no face; a conversion whose
-// directories hold no usable font fails with [ErrConvertNoFonts]. Without
-// it, or with no directory, the conversion reads the operating system's
-// font directories, the ones [WithSystemFonts] reads, and its output then
-// depends on the fonts installed where litho runs.
+// that does not exist or does not read adds no face, nor does a font litho
+// cannot embed, a damaged one among them: its text takes the next face that
+// covers it. A conversion whose directories hold no usable font fails with
+// [ErrConvertNoFonts]. Without it, or with no directory, the conversion
+// reads the operating system's font directories, the ones [WithSystemFonts]
+// reads, and its output then depends on the fonts installed where litho
+// runs.
 //
 // A variable font among them, with TrueType or CFF2 outlines, offers each of
 // its named instances as a face of its family: a run draws the one its
