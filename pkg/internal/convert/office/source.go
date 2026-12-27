@@ -121,7 +121,7 @@ func ReadSource(ctx context.Context, src io.Reader, o SourceOptions) (_ *Source,
 // maxBytes.
 func (s *Source) checkSize(maxBytes int64) error {
 	if s.size > maxBytes {
-		return fmt.Errorf("%w: source exceeds %d bytes", limits.ErrInputTooLarge, maxBytes)
+		return limits.SourceTooLong(maxBytes)
 	}
 	return nil
 }

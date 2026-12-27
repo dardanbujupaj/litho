@@ -341,7 +341,7 @@ func TestFromEML_MergedLimits(t *testing.T) {
 		case !errors.Is(err, tc.want):
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		case errors.Is(err, ErrConvertTooManyPages):
-			if want := fmt.Sprintf("converting EML: too many pages: more than %d", tc.most); err.Error() != want || out.Len() != 0 {
+			if want := fmt.Sprintf("converting EML: too many pages: more than %d; raise Limits.MaxConvertPages", tc.most); err.Error() != want || out.Len() != 0 {
 				t.Errorf("%s: %q, want %q", name, err, want)
 			}
 		case err == nil && rep.Pages != tc.pages:

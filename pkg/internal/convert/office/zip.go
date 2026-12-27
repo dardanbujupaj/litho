@@ -91,7 +91,7 @@ func ParsedPart(name string) bool {
 // nothing.
 func CheckWholeSource(size, maxBytes int64) error {
 	if maxBytes > 0 && size > maxBytes {
-		return fmt.Errorf("%w: source exceeds %d bytes", limits.ErrInputTooLarge, maxBytes)
+		return limits.SourceTooLong(maxBytes)
 	}
 	return nil
 }
@@ -110,7 +110,7 @@ func CheckParsedBytes(files []*zip.File, maxBytes int64) error {
 		if ParsedPart(f.Name) {
 			sum += f.CompressedSize64
 			if sum > uint64(maxBytes) {
-				return fmt.Errorf("%w: the parts the conversion parses take more than %d bytes", limits.ErrInputTooLarge, maxBytes)
+				return limits.InputPast(maxBytes, fmt.Errorf("%w: the parts the conversion parses take more than %d bytes", limits.ErrInputTooLarge, maxBytes))
 			}
 		}
 	}

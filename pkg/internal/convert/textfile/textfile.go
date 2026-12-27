@@ -187,7 +187,7 @@ func scan(ctx context.Context, r io.Reader, maxBytes int64, read func(piece []by
 		n, err := r.Read(buf)
 		size += int64(n)
 		if size > maxBytes {
-			return 0, fmt.Errorf("%w: source exceeds %d bytes", limits.ErrInputTooLarge, maxBytes)
+			return 0, limits.SourceTooLong(maxBytes)
 		}
 		read(buf[:n])
 		if errors.Is(err, io.EOF) {

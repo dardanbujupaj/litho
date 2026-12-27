@@ -75,7 +75,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 		return nil, fmt.Errorf("reading the source: %w", err)
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: the source is longer than %d bytes", limits.ErrInputTooLarge, maxBytes)
+		return nil, limits.SourceTooLong(maxBytes)
 	}
 	size := int64(len(data))
 	data, guessed, err := decode(ctx, data)
@@ -162,7 +162,7 @@ func renderFile(ctx context.Context, fsys fs.FS, path string, read, maxBytes, fi
 		return part{}, "", fmt.Errorf("%w: the Markdown file %s: %w", html.ErrResourceUnavailable, warn.Shown(path), err)
 	}
 	if read+int64(len(data)) > maxBytes {
-		return part{}, "", fmt.Errorf("%w: the source and the Markdown files are longer than %d bytes with %s", limits.ErrInputTooLarge, maxBytes, warn.Shown(path))
+		return part{}, "", limits.InputPast(maxBytes, fmt.Errorf("%w: the source and the Markdown files are longer than %d bytes with %s", limits.ErrInputTooLarge, maxBytes, warn.Shown(path)))
 	}
 	mem := limits.BudgetFrom(ctx)
 	if err := mem.Charge(int64(len(data)), "Markdown file"); err != nil {

@@ -208,7 +208,7 @@ func (r *reading) warn(code warn.Code, effect warn.Effect, format string, args .
 func (r *reading) takeText(n int) error {
 	r.taken += int64(n)
 	if r.taken > r.MaxTextBytes {
-		return fmt.Errorf("%w: the text of the message passes %d bytes", limits.ErrInputTooLarge, r.MaxTextBytes)
+		return limits.InputPast(r.MaxTextBytes, fmt.Errorf("%w: the text of the message passes %d bytes", limits.ErrInputTooLarge, r.MaxTextBytes))
 	}
 	return r.mem.ChargeUnits(int64(n), 1, "the text of the message")
 }

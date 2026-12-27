@@ -221,7 +221,7 @@ func readCapped(src io.Reader, maxBytes int64) ([]byte, error) {
 		return nil, fmt.Errorf("reading the source: %w", err)
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: the source is longer than %d bytes", limits.ErrInputTooLarge, maxBytes)
+		return nil, limits.SourceTooLong(maxBytes)
 	}
 	return data, nil
 }

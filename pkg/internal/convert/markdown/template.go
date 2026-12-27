@@ -122,7 +122,7 @@ func (p *pageTemplate) insert(name ...string) (template.HTML, error) {
 	}
 	p.inserted += in.size
 	if p.inserted > p.in.max {
-		p.err = fmt.Errorf("%w: the template inserts more than %d bytes of Markdown", limits.ErrInputTooLarge, p.in.max)
+		p.err = limits.InputPast(p.in.max, fmt.Errorf("%w: the template inserts more than %d bytes of Markdown", limits.ErrInputTooLarge, p.in.max))
 		return "", p.err
 	}
 	return in.html, nil

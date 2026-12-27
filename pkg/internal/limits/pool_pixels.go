@@ -50,7 +50,7 @@ func hold(ctx context.Context, n, spare int64) (context.Context, func(), error) 
 		if err := l.take(ctx, n, nil); err != nil {
 			if l.conversion {
 				// It ends the conversion, whatever the drawing makes of it.
-				err = BudgetFrom(ctx).refuse(err)
+				err = BudgetFrom(ctx).Refuse(err)
 			}
 			return ctx, nil, err
 		}

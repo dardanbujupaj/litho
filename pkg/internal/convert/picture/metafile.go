@@ -102,7 +102,11 @@ func (c *converter) compressed(ctx context.Context, data []byte) ([]byte, error)
 	case markup && imagefile.Sniff(out) != imagefile.SVG:
 		return nil, nil
 	case int64(len(out)) > limit:
-		return nil, fmt.Errorf("%w: the gzip-compressed %s exceeds %d bytes once expanded", limits.ErrInputTooLarge, name, limit)
+		err := fmt.Errorf("%w: the gzip-compressed %s exceeds %d bytes once expanded", limits.ErrInputTooLarge, name, limit)
+		if markup && limit == svg.MaxSourceBytes {
+			return nil, err
+		}
+		return nil, limits.InputPast(limit, err)
 	case err != nil:
 		return nil, fmt.Errorf("%w: gzip-compressed %s: %w", office.ErrMalformed, name, err)
 	}

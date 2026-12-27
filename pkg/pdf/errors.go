@@ -925,8 +925,9 @@ var (
 	// budget cannot hold, in every format. Nothing is written. A refusal by
 	// the budget also wraps [ErrConvertMemoryBudget], and one by
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxConvertOutputBytes]
-	// [ErrConvertOutputTooLarge]; a cap names itself in the message, and no
-	// budget lets it through (see Refusals and caps in [Conversion]).
+	// [ErrConvertOutputTooLarge]; a cap names itself in the message, and one a
+	// larger limit lifts is a [LimitError] (see Refusals and caps in
+	// [Conversion]).
 	ErrConvertInputTooLarge = limits.ErrInputTooLarge
 
 	// ErrConvertMemoryBudget is returned, wrapped in an error naming what
@@ -1207,6 +1208,52 @@ func (e *EditError) Unwrap() error {
 		return nil
 	}
 	return e.Err
+}
+
+// LimitError reports a limit a [Conversion] reached that a field of
+// [github.com/gotenberg/litho/pkg/models.Limits] raises. Use [errors.As] to
+// extract it: every conversion that fails on such a limit returns one. A
+// failure without one, such as a cap of the source's own format, goes away
+// with no larger limit.
+//
+// It wraps the sentinel of the limit: [ErrConvertInputTooLarge],
+// [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge] or
+// [ErrConvertTooManyPages]. Concurrent reads of a value are safe.
+type LimitError struct {
+	// Field is the name of the field of
+	// [github.com/gotenberg/litho/pkg/models.Limits] to raise, such as
+	// "MaxConvertPages". Its documentation gives the ceiling it can be raised
+	// to ([WithConvertLimits] sets it).
+	Field string
+
+	err error
+}
+
+// Error implements the error interface. It ends with the field to raise.
+func (e *LimitError) Error() string {
+	if e == nil || e.err == nil {
+		return "limit reached"
+	}
+	return fmt.Sprintf("%s; raise Limits.%s", e.err.Error(), e.Field)
+}
+
+// Unwrap returns the wrapped error so callers can use [errors.Is].
+func (e *LimitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+// limitError returns err, the error a conversion ends with, as a [LimitError]
+// when a field of the limits raises what it reports.
+func limitError(err error) error {
+	field := limits.Field(err)
+	var known *LimitError
+	if field == "" || errors.As(err, &known) {
+		return err
+	}
+	return &LimitError{Field: field, err: err}
 }
 
 // invalidInputErrors lists the sentinels the caller causes: a document litho

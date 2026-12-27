@@ -111,11 +111,11 @@ func WithBudget(ctx context.Context, l models.Limits) (context.Context, *Budget,
 func (b *Budget) Lease(ctx context.Context, l *Lease, again bool) (context.Context, error) {
 	var stop func()
 	if again {
-		stop = func() { _ = b.refuse(errStopped) } // the conversion returns it
+		stop = func() { _ = b.Refuse(errStopped) } // the conversion returns it
 	}
 	b.lease, b.ctx = l, ctx
 	if err := l.start(ctx, stop); err != nil {
-		return nil, b.refuse(err)
+		return nil, b.Refuse(err)
 	}
 	return context.WithValue(ctx, leaseKey{}, l), nil
 }
@@ -198,7 +198,7 @@ func (b *Budget) CheckPicture(w, h int) error {
 	}
 	if capPx := b.Limits().MaxImagePixels; int64(w)*int64(h) > capPx {
 		if b.Strict() {
-			return b.refuse(fmt.Errorf("%w: a %d by %d picture, past the limit of %d pixels", ErrPictureLimit, w, h, capPx))
+			return b.Refuse(fmt.Errorf("%w: a %d by %d picture, past the limit of %d pixels", ErrPictureLimit, w, h, capPx))
 		}
 		return fmt.Errorf("%w: a %d by %d picture, past %d pixels", ErrPictureTooLarge, w, h, capPx)
 	}
@@ -282,11 +282,11 @@ func (b *Budget) charge(n int64, what string, key any) error {
 	}
 	if held > b.limit || held < 0 {
 		b.held.Add(-n)
-		return b.refuse(fmt.Errorf("%w: holding %d more bytes of %s would pass the limit of %d bytes", ErrMemoryBudget, n, what, b.limit))
+		return b.Refuse(fmt.Errorf("%w: holding %d more bytes of %s would pass the limit of %d bytes", ErrMemoryBudget, n, what, b.limit))
 	}
 	if err := b.settle(held, n, key); err != nil {
 		b.held.Add(-n)
-		return b.refuse(err)
+		return b.Refuse(err)
 	}
 	if b.trace != nil {
 		b.trace.add(what, n, held)
@@ -515,10 +515,15 @@ func (b *Budget) Peak() int64 {
 	return b.peak.Load()
 }
 
-// refuse records err as the budget's refusal, unless one is recorded
+// Refuse records err as the budget's refusal, unless one is recorded
 // already, cancels the conversion's context with it and returns the
-// recorded refusal.
-func (b *Budget) refuse(err error) error {
+// recorded refusal: the conversion ends with it at its next checkpoint. A
+// converter that reaches a limit where it has no error to return refuses it
+// here. The nil *Budget returns err.
+func (b *Budget) Refuse(err error) error {
+	if b == nil {
+		return err
+	}
 	b.mu.Lock()
 	if b.err == nil {
 		b.err = err
@@ -551,7 +556,7 @@ func (b *Budget) ChargeOutput(n int64, what string) error {
 		return nil
 	}
 	if made := b.made.Add(n); made > b.outLimit || made < 0 {
-		return b.refuse(fmt.Errorf("%w: writing %d more bytes of %s would pass the limit of %d bytes", ErrOutputTooLarge, n, what, b.outLimit))
+		return b.Refuse(fmt.Errorf("%w: writing %d more bytes of %s would pass the limit of %d bytes", ErrOutputTooLarge, n, what, b.outLimit))
 	}
 	return nil
 }
@@ -580,7 +585,7 @@ type outputWriter struct {
 
 func (o *outputWriter) Write(p []byte) (int, error) {
 	if int64(len(p)) > o.b.outLimit-o.n {
-		return 0, o.b.refuse(fmt.Errorf("%w: the file passes the limit of %d bytes", ErrOutputTooLarge, o.b.outLimit))
+		return 0, o.b.Refuse(fmt.Errorf("%w: the file passes the limit of %d bytes", ErrOutputTooLarge, o.b.outLimit))
 	}
 	n, err := o.w.Write(p)
 	o.n += int64(n)

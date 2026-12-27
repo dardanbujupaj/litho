@@ -469,7 +469,7 @@ func (l *Lease) take(ctx context.Context, n int64, key any) error {
 	case l.conversion && l.started && l.held+l.sharing+n > p.size+p.size/8:
 		p.stats.Refusals++
 		p.mu.Unlock()
-		return fmt.Errorf("%w: %d bytes, past the memory conversions share", ErrMemoryBudget, l.held+l.sharing+n)
+		return fmt.Errorf("%w: %d bytes", errPastPool, l.held+l.sharing+n)
 	}
 	l.need, l.key = n, key
 	if !l.started {

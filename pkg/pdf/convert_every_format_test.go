@@ -458,11 +458,13 @@ func TestConvert_SameOutcomeInEveryFormat(t *testing.T) {
 		src  func(*testing.T, everyFormat) []byte
 		opts []ConvertOption
 		// err is the error, message what it says after the name of the
-		// format, "" for anything, and host that it is the host's; else
+		// format, "" for anything, field the limit that raises it, "" for
+		// none, and host that it is the host's; else
 		// pages is how many pages print, the first showing page<first>, and
 		// codes are the codes of the warnings.
 		err          error
 		message      string
+		field        string
 		host         bool
 		pages, first int
 		codes        []models.ConvertWarningCode
@@ -473,10 +475,10 @@ func TestConvert_SameOutcomeInEveryFormat(t *testing.T) {
 		{name: "a page", n: 1, pages: 1, first: 1},
 		{name: "a document under strict limits", n: 3, opts: []ConvertOption{WithStrictLimits()}, pages: 3, first: 1},
 		{name: "as many pages as the limit", n: 3, opts: []ConvertOption{most(3), WithStrictLimits()}, pages: 3, first: 1},
-		{name: "past the page limit", n: 4, opts: []ConvertOption{most(2)}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
-		{name: "past the page limit under strict limits", n: 4, opts: []ConvertOption{most(2), WithStrictLimits()}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
-		{name: "a range within the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("1")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
-		{name: "a range past the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("2-")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2"},
+		{name: "past the page limit", n: 4, opts: []ConvertOption{most(2)}, err: ErrConvertTooManyPages, message: "too many pages: more than 2; raise Limits.MaxConvertPages", field: "MaxConvertPages"},
+		{name: "past the page limit under strict limits", n: 4, opts: []ConvertOption{most(2), WithStrictLimits()}, err: ErrConvertTooManyPages, message: "too many pages: more than 2; raise Limits.MaxConvertPages", field: "MaxConvertPages"},
+		{name: "a range within the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("1")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2; raise Limits.MaxConvertPages", field: "MaxConvertPages"},
+		{name: "a range past the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("2-")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2; raise Limits.MaxConvertPages", field: "MaxConvertPages"},
 		{
 			name: "past the cells", err: ErrConvertInputTooLarge,
 			src: func(t *testing.T, f everyFormat) []byte {
@@ -486,9 +488,9 @@ func TestConvert_SameOutcomeInEveryFormat(t *testing.T) {
 				return f.cells(t, 1_000_001)
 			},
 		},
-		{name: "past the input limit", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertInputBytes: 1, MaxConvertOutputBytes: 1})}, err: ErrConvertInputTooLarge},
-		{name: "past the memory budget", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertMemoryBytes: 1})}, err: ErrConvertMemoryBudget},
-		{name: "past the output limit", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertOutputBytes: 100})}, err: ErrConvertOutputTooLarge},
+		{name: "past the input limit", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertInputBytes: 1, MaxConvertOutputBytes: 1})}, err: ErrConvertInputTooLarge, field: "MaxConvertInputBytes"},
+		{name: "past the memory budget", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertMemoryBytes: 1})}, err: ErrConvertMemoryBudget, field: "MaxConvertMemoryBytes"},
+		{name: "past the output limit", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertOutputBytes: 100})}, err: ErrConvertOutputTooLarge, field: "MaxConvertOutputBytes"},
 		{
 			name: "nothing to print", pages: 1,
 			src: func(t *testing.T, f everyFormat) []byte {
@@ -563,6 +565,10 @@ func TestConvert_SameOutcomeInEveryFormat(t *testing.T) {
 					}
 					if message := "converting " + c.kind.name() + ": " + tc.message; tc.message != "" && err != nil && err.Error() != message {
 						t.Errorf("the error says %q, want %q", err, message)
+					}
+					var limit *LimitError
+					if got := errors.As(err, &limit); got != (tc.field != "") || got && limit.Field != tc.field {
+						t.Errorf("%v: %+v, want the limit %q", err, limit, tc.field)
 					}
 					return
 				}

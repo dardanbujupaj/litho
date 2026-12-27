@@ -157,7 +157,7 @@ func (o *object) stream(name string) ([]byte, error) {
 	}
 	if n > 2*o.MaxTextBytes {
 		// UTF-16 takes two bytes for one of a text at most.
-		return nil, fmt.Errorf("%w: a text of the message passes %d bytes", limits.ErrInputTooLarge, o.MaxTextBytes)
+		return nil, limits.InputPast(o.MaxTextBytes, fmt.Errorf("%w: a text of the message passes %d bytes", limits.ErrInputTooLarge, o.MaxTextBytes))
 	}
 	// The caller makes a text of it, which is charged for good, and drops it.
 	if err := o.mem.ChargeUnits(n, 1, "the text of the message"); err != nil {

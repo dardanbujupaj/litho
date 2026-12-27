@@ -29,7 +29,7 @@ func ReadAll(ctx context.Context, src io.Reader, maxBytes int64) ([]byte, error)
 		return nil, fmt.Errorf("reading the source: %w", err)
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: source exceeds %d bytes", limits.ErrInputTooLarge, maxBytes)
+		return nil, limits.SourceTooLong(maxBytes)
 	}
 	return data, nil
 }

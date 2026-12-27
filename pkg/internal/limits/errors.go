@@ -63,7 +63,63 @@ var (
 	// [ErrInputTooLarge], so it stops the conversion ([Stops]), and
 	// [ErrImageTooLarge], which tells it from the other caps.
 	ErrPictureLimit = fmt.Errorf("%w: %w", ErrInputTooLarge, ErrImageTooLarge)
+
+	// errPastPool is returned, wrapped, for a conversion the memory of its
+	// [Pool] cannot hold even alone. It wraps [ErrMemoryBudget], but no field
+	// of [models.Limits] raises it.
+	errPastPool = fmt.Errorf("%w: past the memory conversions share", ErrMemoryBudget)
 )
+
+// raisable is the error of a limit that a field of [models.Limits] raises and
+// no sentinel tells from the caps no field raises.
+type raisable struct {
+	error
+	field string
+}
+
+func (e raisable) Unwrap() error { return e.error }
+
+// Raisable returns err as the error of a limit that field, the name of a field
+// of [models.Limits], raises ([Field]).
+func Raisable(field string, err error) error { return raisable{error: err, field: field} }
+
+// Field returns the name of the field of [models.Limits] that raises the limit
+// err reports, "" when err reports none or one no field raises. An
+// [ErrTooManyPages] is told as the pages of the document: one of a layout of a
+// piece of it, such as a header, does not leave its converter.
+func Field(err error) string {
+	var r raisable
+	switch {
+	case errors.As(err, &r):
+		return r.field
+	case errors.Is(err, errPastPool):
+		return ""
+	case errors.Is(err, ErrMemoryBudget):
+		return "MaxConvertMemoryBytes"
+	case errors.Is(err, ErrOutputTooLarge):
+		return "MaxConvertOutputBytes"
+	case errors.Is(err, ErrTooManyPages):
+		return "MaxConvertPages"
+	case errors.Is(err, ErrPictureLimit):
+		return "MaxImagePixels"
+	}
+	return ""
+}
+
+// SourceTooLong returns the error of a source of more than limit bytes, a
+// limit [models.Limits.MaxConvertInputBytes] raises up to its ceiling.
+func SourceTooLong(limit int64) error {
+	return InputPast(limit, fmt.Errorf("%w: source exceeds %d bytes", ErrInputTooLarge, limit))
+}
+
+// InputPast returns err, the error of an input of more than limit bytes, as
+// one [models.Limits.MaxConvertInputBytes] raises, unless limit is its ceiling.
+func InputPast(limit int64, err error) error {
+	if limit >= MaxConvertInputBytesCeiling {
+		return err
+	}
+	return Raisable("MaxConvertInputBytes", err)
+}
 
 // Stops reports whether err ends a conversion wherever it surfaces: the
 // context ended, or the input passed a cap, the memory budget or the

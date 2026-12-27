@@ -275,6 +275,9 @@ func (k convertKind) name() string {
 //     usable font ([ErrConvertNoFonts]), the context ending. [IsInvalidInput]
 //     reports none of them.
 //
+// Where a field of [models.Limits] raises the limit reached, the error is a
+// [LimitError] that names it.
+//
 // Other caps cut what lies past them and the conversion goes on: a
 // picture past [models.Limits.MaxImagePixels], drawn reduced where its
 // format allows, else left out (under [WithStrictLimits] it fails the
@@ -913,7 +916,8 @@ func FromImage(src io.Reader, opts ...ImageOption) *Conversion {
 // [WithRequiredResources] or a Markdown file a template names that does
 // not load, [ErrInternalPanic] for a recovered panic, and ctx's
 // error when ctx ends first. A failure to write dst or a temporary file
-// wraps the error it met and no sentinel. The type's documentation, under
+// wraps the error it met and no sentinel. A limit a field of [models.Limits]
+// raises is reported as a [LimitError]. The type's documentation, under
 // Refusals and caps, says how to tell these apart.
 func (c *Conversion) WriteTo(ctx context.Context, dst io.Writer) (*models.ConvertReport, error) {
 	return c.run(ctx, dst, convertEnv{})
@@ -929,6 +933,7 @@ type convertEnv struct {
 // run converts c's source and writes the PDF to dst (see
 // [Conversion.WriteTo]).
 func (c *Conversion) run(ctx context.Context, dst io.Writer, env convertEnv) (_ *models.ConvertReport, err error) {
+	defer func() { err = limitError(err) }()
 	if c == nil {
 		return nil, fmt.Errorf("converting: nil conversion: %w", ErrNilSource)
 	}
