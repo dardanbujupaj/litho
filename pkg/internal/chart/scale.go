@@ -347,7 +347,7 @@ func officeMargin(lo, hi float64) float64 {
 func trimmedEnds(aMin, aMax, dist, lo, hi float64, autoMin, autoMax bool) float64 {
 	eps := float64(1e-9 * dist)
 	n := 0.0
-	if autoMax && aMax != 0 && aMax-dist > aMin && aMax-dist >= hi-eps {
+	if autoMax && hi > 0 && aMax != 0 && aMax-dist > aMin && aMax-dist >= hi-eps {
 		aMax -= dist
 		n++
 	}

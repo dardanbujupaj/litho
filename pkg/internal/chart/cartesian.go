@@ -917,7 +917,8 @@ func (d *dim) auto(opt scaleOptions) scale {
 // that interval, so the axis ends at the first of its multiples the data
 // reach. An end at zero stays, and so does an end the axis fixes and a
 // minimum above zero, which the zero rule sets half the data's span below
-// them and Office keeps.
+// them and Office keeps. The axis of values that are all zero, which runs
+// to 1 whatever they are, stays whole.
 //
 // # Corpus evidence
 //
@@ -940,6 +941,8 @@ func (d *dim) auto(opt scaleOptions) scale {
 //     Excel: the 3-D bars of charts 14 and 15 over 10.9 % to 13.0 % run
 //     from 9.0 % to 13.0 % by 1.0 %, the low end a whole interval under
 //     the lowest value, the high end trimmed at 13.0 %.
+//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/O12_templates/BalanceSheet_TP10073876.xltx,
+//     Excel: 3-D columns whose 52 values are zero run from 0 to 1 by 0.1.
 func trimScale(sc scale, ax *Axis, lo, hi float64) scale {
 	if sc.log > 0 || !(sc.major > 0) {
 		return sc
@@ -951,7 +954,7 @@ func trimScale(sc scale, ax *Axis, lo, hi float64) scale {
 	// A difference of two ends a rounding away from a value still
 	// reaches it.
 	eps := float64(1e-9 * sc.major)
-	if autoMax && sc.max != 0 && sc.max-sc.major > sc.min && sc.max-sc.major >= hi-eps {
+	if autoMax && hi > 0 && sc.max != 0 && sc.max-sc.major > sc.min && sc.max-sc.major >= hi-eps {
 		sc.max -= sc.major
 	}
 	if autoMin && sc.min < 0 && sc.min+sc.major < sc.max && sc.min+sc.major <= lo+eps {
