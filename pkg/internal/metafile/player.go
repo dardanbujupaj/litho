@@ -536,7 +536,7 @@ func (p *player) strokeHatch(ops []typeset.PathOp, s *typeset.Stroke) {
 	b := opsBox(ops)
 	// A miter reaches its limit times half the width past its corner (ISO
 	// 32000-1, 8.4.3.5), a square cap less than the width past its end.
-	d := s.Width * max(s.Miter/2, 1)
+	d := float64(s.Width * max(s.Miter/2, 1))
 	b = box{b.x0 - d, b.y0 - d, b.x1 + d, b.y1 + d}
 	p.extend(pt{X: b.x0 + d, Y: b.y0 + d})
 	p.extend(pt{X: b.x1 - d, Y: b.y1 - d})

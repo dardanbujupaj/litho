@@ -168,11 +168,16 @@ var attachmentKinds = map[string]convertKind{
 	".html": kindHTML, ".htm": kindHTML,
 	".md":   kindMarkdown,
 	".epub": kindEPUB,
-	".docx": kindDOCX, ".docm": kindDOCX, ".odt": kindODT,
-	".xlsx": kindXLSX, ".xlsm": kindXLSX, ".ods": kindODS, ".csv": kindCSV,
-	".pptx": kindPPTX, ".pptm": kindPPTX, ".odp": kindODP,
+	".docx": kindDOCX, ".docm": kindDOCX, ".dotx": kindDOCX, ".dotm": kindDOCX,
+	".odt": kindODT, ".ott": kindODT, ".fodt": kindODT,
+	".xlsx": kindXLSX, ".xlsm": kindXLSX, ".xltx": kindXLSX, ".xltm": kindXLSX,
+	".ods": kindODS, ".ots": kindODS, ".fods": kindODS,
+	".csv": kindCSV, ".tsv": kindCSV,
+	".pptx": kindPPTX, ".pptm": kindPPTX, ".potx": kindPPTX, ".potm": kindPPTX, ".ppsx": kindPPTX, ".ppsm": kindPPTX,
+	".odp": kindODP, ".otp": kindODP, ".fodp": kindODP,
 	".png": kindImage, ".jpg": kindImage, ".jpeg": kindImage, ".gif": kindImage, ".webp": kindImage,
-	".bmp": kindImage, ".tif": kindImage, ".tiff": kindImage, ".jp2": kindImage, ".svg": kindImage, ".ico": kindImage,
+	".bmp": kindImage, ".tif": kindImage, ".tiff": kindImage, ".jp2": kindImage, ".ico": kindImage,
+	".svg": kindImage, ".svgz": kindImage, ".emf": kindImage, ".emz": kindImage, ".wmf": kindImage, ".wmz": kindImage,
 	".eml": kindEML, ".msg": kindMSG,
 }
 
@@ -367,6 +372,9 @@ func (o *convertConfig) forAttachment(name string, maxPages int) convertConfig {
 	c.bands, c.firstPageNumber, c.firstPageNumberSet = nil, 0, false
 	c.pageRanges = ""
 	c.sourceFileName = office.FileName(name)
+	if strings.EqualFold(path.Ext(name), ".tsv") {
+		c.csvSeparators, c.csvSeparatorSet = []rune{'\t'}, true
+	}
 	c.emailAttachments, c.emailSource = models.EmailAttachmentsEmbedded, nil
 	c.limits.MaxConvertPages = maxPages
 	return c

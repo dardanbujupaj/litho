@@ -57,7 +57,8 @@ const paletteIndex = 1
 // index the palette does not hold draws black, with a warning.
 func (p *player) color(v uint32) typeset.Color {
 	if v>>24 == paletteIndex {
-		if i := int(v & 0xFFFF); i < len(p.dc.palette) {
+		i := int(v & 0xFFFF) // fits int: 16 bits
+		if i < len(p.dc.palette) {
 			return p.dc.palette[i]
 		}
 		p.approximated("a colour the selected palette does not hold is drawn black")

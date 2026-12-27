@@ -2,8 +2,10 @@ package pdf
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -244,6 +246,55 @@ func TestFromEML_Attachments(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFromEML_MergesEveryFormat checks that a file of each format litho
+// converts prints by its name, or by its type when the name has no extension.
+func TestFromEML_MergesEveryFormat(t *testing.T) {
+	t.Parallel()
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80"/></svg>`
+	var svgz bytes.Buffer
+	z := gzip.NewWriter(&svgz)
+	if _, err := z.Write([]byte(svg)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file := func(typ, name string, data []byte) string {
+		return "Content-Type: " + typ + "; name=" + name + "\nContent-Disposition: attachment\nContent-Transfer-Encoding: base64\n\n" + base64.StdEncoding.EncodeToString(data)
+	}
+	src := emailOf("\nMessage",
+		file("application/octet-stream", "drawing.EMF", rectangleEMF()),
+		file("image/x-emf", "untitled", rectangleEMF()),
+		file("application/octet-stream", "drawing.svgz", svgz.Bytes()),
+		file("application/octet-stream", "table.tsv", []byte("a,b;c\td\n1,2;3\t4\n")),
+	)
+	r, rep := openConverted(t, t.Context(), FromEML(strings.NewReader(src), WithConvertFontDirs(convertFontDir(t)), WithEmailAttachments(models.EmailAttachmentsMerged)))
+	if rep.Pages != 5 || len(rep.Warnings) != 0 {
+		t.Errorf("report %+v, want 5 pages and no warning", rep)
+	}
+	if got := attached(t, r); len(got) != 0 {
+		t.Errorf("attached %q, want none", got)
+	}
+	if text, err := r.ExtractText(t.Context(), 5); err != nil || !strings.Contains(text, "a,b;c") {
+		t.Errorf("the .tsv prints %q, %v, want its fields split at tabs alone", text, err)
+	}
+}
+
+// rectangleEMF returns an EMF drawing of one rectangle ([MS-EMF] 2.3).
+func rectangleEMF() []byte {
+	var records bytes.Buffer
+	put := func(v ...uint32) {
+		for _, x := range v {
+			records.Write(binary.LittleEndian.AppendUint32(nil, x))
+		}
+	}
+	const header, rectangle, eof = 88, 24, 20
+	put(1, header, 0, 0, 99, 99, 0, 0, 2600, 2600, 0x464D4520, 0x10000, header+rectangle+eof, 3, 1, 0, 0, 0, 1000, 1000, 260, 260)
+	put(43, rectangle, 10, 10, 90, 90)
+	put(14, eof, 0, 16, eof)
+	return records.Bytes()
 }
 
 func showMarks(marks []models.Bookmark) string {

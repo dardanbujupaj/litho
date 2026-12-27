@@ -20,10 +20,14 @@ var extensions = map[string]string{
 	"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   ".docx",
+	"application/vnd.openxmlformats-officedocument.presentationml.slideshow":    ".ppsx",
+	"application/epub+zip": ".epub", "application/vnd.ms-outlook": ".msg",
+	"image/emf": ".emf", "image/x-emf": ".emf", "image/wmf": ".wmf", "image/x-wmf": ".wmf", "image/jp2": ".jp2",
+	"image/vnd.microsoft.icon": ".ico", "image/x-icon": ".ico",
 	"image/bmp": ".bmp", "image/gif": ".gif", "image/jpeg": ".jpg", "image/pjpeg": ".jpg", "image/png": ".png",
 	"image/svg+xml": ".svg", "image/tiff": ".tif", "image/webp": ".webp",
 	"message/delivery-status": ".txt", "message/rfc822": ".eml", "text/calendar": ".ics", "text/csv": ".csv",
-	"text/html": ".html", "text/markdown": ".md", "text/plain": ".txt", "text/rfc822-headers": ".txt",
+	"text/html": ".html", "text/markdown": ".md", "text/plain": ".txt", "text/tab-separated-values": ".tsv", "text/rfc822-headers": ".txt",
 	"text/vcard": ".vcf", "text/x-vcard": ".vcf", "text/xml": ".xml",
 }
 

@@ -36,7 +36,7 @@
 // spreadsheet and presentation formats, CSV, EPUB books ([FromEPUB]), emails
 // ([FromEML], [FromMSG]), and image files, Windows metafiles included
 // ([FromImage]), with no browser and no office suite. Each format prints as
-// its own application prints it: HTML and EPUB as Chromium, DOCX, XLSX and
+// its own application prints it: HTML as Chromium, DOCX, XLSX and
 // PPTX as Office for the web, ODT, ODS, ODP and CSV as LibreOffice, and an
 // email under a block of its header fields. One constructor per format makes
 // it, [FromHTML] or [FromDOCX] among them, and takes the options of that

@@ -537,7 +537,7 @@ func (p *player) wmfTextOut(r *rec) {
 		p.skipped("WMF text")
 		return
 	}
-	s := r.bytes(2, int(p.textLength(uint32(n)))) //nolint:gosec // n is 0 to 32767, and the result at most maxTextChars
+	s := r.bytes(2, int(p.textLength(uint32(n)))) //nolint:gosec // fits int: n is 0 to 32767, and the result at most maxTextChars
 	at := 2 + n + n%2
 	q := wmfPoint(r, at)
 	if r.bad {
