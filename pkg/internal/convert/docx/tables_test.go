@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -118,6 +119,28 @@ func TestTables_LegacyIndent(t *testing.T) {
 		b := build(t, table(tc.tblPr, tc.rowPr), styled(nil))
 		if m := role(b.root, "Table")[0].Style.Margin[css.Left]; m != tc.want {
 			t.Errorf("%s: table margin %v, want %v", tc.name, m, tc.want)
+		}
+	}
+}
+
+// TestTables_CentredWiderThanColumn checks that a centred table wider than
+// its column reaches past both margins alike, and that a narrower one, and
+// one in a cell, keep the automatic margins.
+func TestTables_CentredWiderThanColumn(t *testing.T) {
+	t.Parallel()
+	table := func(w int, cell string) string {
+		return fmt.Sprintf(`<w:tbl><w:tblPr><w:tblW w:w="%d" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="%d"/></w:tblGrid><w:tr><w:tc>%s<w:p/></w:tc></w:tr></w:tbl>`, w, w, cell)
+	}
+	auto := css.Dimension{Kind: css.Auto}
+	page := `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1800" w:bottom="720" w:left="1800"/></w:sectPr>`
+	b := build(t, table(10080, table(12000, ""))+`<w:p/>`+table(4000, "")+page, styled(nil))
+	tables := role(b.root, "Table")
+	if len(tables) != 3 {
+		t.Fatalf("%d tables, want 3", len(tables))
+	}
+	for i, want := range []css.Dimension{css.Pts(-36), auto, auto} {
+		if m := tables[i].Style.Margin[css.Left]; m != want {
+			t.Errorf("table %d: left margin %v, want %v", i, m, want)
 		}
 	}
 }

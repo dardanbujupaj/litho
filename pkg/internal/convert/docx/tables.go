@@ -754,6 +754,9 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 		switch *jc {
 		case "center":
 			tableSt.Margin[css.Left], tableSt.Margin[css.Right] = css.Dimension{Kind: css.Auto}, css.Dimension{Kind: css.Auto}
+			if tp.floating == nil && d.inCell == 0 && d.nested == 0 && d.page != nil && width > d.page.columnWidth() {
+				d.centreTable(tableSt, "text")
+			}
 		case "right", "end":
 			tableSt.Margin[css.Left] = css.Dimension{Kind: css.Auto}
 		}
@@ -1815,9 +1818,9 @@ func tablePlacement(f *ooxml.Element, outdent float64) placement {
 	return p
 }
 
-// centreTable centres the floating table st, of a width in points, on
-// the area its horzAnchor names (17.4.58: the text column by default, the
-// margins or the page), as Word places it: a table wider than the area
+// centreTable centres the table st, of a width in points, on the area
+// anchor names, a floating table's horzAnchor (17.4.58: the text column by
+// default, the margins or the page), as Word places it: a table wider than the area
 // reaches past both its edges by the same amount, where the auto margins
 // of CSS would start it at the column's start edge.
 //
@@ -1826,6 +1829,9 @@ func tablePlacement(f *ooxml.Element, outdent float64) placement {
 //   - libreoffice/docx layout/fdo48718-1.docx and
 //     ooxmlexport/fdo77887.docx: Word prints a 504-point table centred on
 //     margins 442 points apart 31 points left of the left margin.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/WeeklyApptSheet_TP10169564.dotx:
+//     Word prints a 504-point table of jc center, in the flow, 36 points
+//     left of margins 432 points apart.
 func (d *document) centreTable(st *css.Style, anchor string) {
 	if d.page == nil || st.Width.Kind != css.Points {
 		return
