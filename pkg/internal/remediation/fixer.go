@@ -155,6 +155,10 @@ var registry = []fixer{
 	{name: "icc-dedup", safety: safetyResource, matches: matchICCDedup, apply: fixICCDedup},
 	{name: "file-structure", safety: safetyStructural, matches: matchFileStructure, apply: fixFileStructure},
 	{name: "catalog-cleanup", safety: safetyStructural, matches: matchCatalogCleanup, apply: fixCatalogCleanup},
+	// forbidden-files runs before the annotation fixers: a file is read, and
+	// named in the report, where the file put it, before an annotation that
+	// holds it goes for another reason.
+	{name: "forbidden-files", safety: safetyResource, matches: matchForbiddenFiles, apply: fixForbiddenFiles, reads: forbiddenFilesReads},
 	{name: "annotations", safety: safetyResource, matches: matchAnnotations, apply: fixAnnotations},
 	{name: "forbidden-annots", safety: safetyResource, matches: matchForbiddenAnnots, apply: fixForbiddenAnnots},
 	{name: "annot-artifact", safety: safetyResource, matches: matchAnnotArtifact, apply: fixAnnotArtifact},
@@ -211,7 +215,6 @@ var registry = []fixer{
 	// rewrites the images whose /Interpolate the images fixer respelled.
 	{name: "inline-filter", safety: safetyContent, matches: matchInlineImageFilter, apply: fixInlineImageFilters},
 	{name: "signature-strip", safety: safetyContent, matches: matchSignatureStrip, apply: fixSignatureStrip},
-	{name: "embedded-compliance", safety: safetyContent, matches: matchEmbeddedCompliance, apply: fixEmbeddedCompliance, reads: embeddedComplianceReads},
 	{name: "stream-file-keys", safety: safetyContent, matches: matchStreamFileKeys, apply: fixStreamFileKeys, reads: streamFileKeysReads},
 	{name: "aggressive", safety: safetyContent, matches: matchAggressive, apply: fixAggressive},
 	{name: "aggressive-limits", safety: safetyContent, matches: matchAggressiveLimits, apply: fixAggressiveLimits},

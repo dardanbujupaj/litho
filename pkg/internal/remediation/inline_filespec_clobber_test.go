@@ -46,7 +46,7 @@ func TestInlineFileSpecRepairs_KeepEarlierPendingWrites(t *testing.T) {
 		run  func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error
 		// repaired reports whether the specification at the page's
 		// /Annots[1]/AF[0], the annotation's /AF[0] or the image's /AF[0]
-		// carries the repair.
+		// carries the repair. It gets nil when the /AF is gone.
 		repaired func(spec ast.PdfObject) bool
 	}{
 		{
@@ -74,15 +74,7 @@ func TestInlineFileSpecRepairs_KeepEarlierPendingWrites(t *testing.T) {
 			repaired: func(spec ast.PdfObject) bool { _, ok := spec.(ast.PdfIndirectRef); return ok },
 		},
 		{
-			name: "pdfa1 embedded files",
-			run: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-				_, err := stripEFFromInlineFileSpecs(ctx, alloc, doc)
-				return err
-			},
-			repaired: func(spec ast.PdfObject) bool { _, ok := spec.(ast.PdfDict)["EF"]; return !ok },
-		},
-		{
-			name: "embedded compliance",
+			name: "forbidden files",
 			run: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
 				var vs []compliance.Violation
 				for _, label := range []string{"object 3 /Annots[1]/AF[0]", "object 4 /AF[0]", "object 6 /AF[0]"} {
@@ -91,10 +83,11 @@ func TestInlineFileSpecRepairs_KeepEarlierPendingWrites(t *testing.T) {
 						Context: label + ": embedded file is not a PDF document",
 					})
 				}
-				_, err := fixEmbeddedCompliance(ctx, alloc, doc, Options{}, vs, string(models.PDFA4))
+				_, err := fixForbiddenFiles(ctx, alloc, doc, Options{PreserveContent: true}, vs, string(models.PDFA4))
 				return err
 			},
-			repaired: func(spec ast.PdfObject) bool { _, ok := spec.(ast.PdfDict)["EF"]; return !ok },
+			// The only file of each /AF goes, and the entry with it.
+			repaired: func(spec ast.PdfObject) bool { return spec == nil },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +132,11 @@ func TestInlineFileSpecRepairs_KeepEarlierPendingWrites(t *testing.T) {
 				"inline annotation": inlineAnnot["AF"], "annotation": annot["AF"], "image": img.Dict["AF"],
 			} {
 				arr, _ := af.(ast.PdfArray)
-				if len(arr) != 1 || !tc.repaired(arr[0]) {
+				var spec ast.PdfObject
+				if len(arr) > 0 {
+					spec = arr[0]
+				}
+				if len(arr) > 1 || !tc.repaired(spec) {
 					t.Errorf("the %s's inline file specification was not repaired: %v", where, af)
 				}
 			}

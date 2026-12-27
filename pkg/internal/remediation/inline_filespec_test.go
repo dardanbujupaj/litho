@@ -81,11 +81,9 @@ func remediateAndReopen(t *testing.T, data []byte, profile models.PDFAProfile, o
 // TestRemediatePDFA4_RepairsInlineFileSpecs pins that a PDF/A-4 remediation
 // repairs a file specification written inline wherever compliance finds it,
 // here in an /AF array of an annotation and of an annotation written inline:
-// the embedded file's media type (ISO 19005-4, 6.9 t1), the missing /UF (t2)
-// and /AFRelationship (t4). The repairs reached an annotation's /FS alone, or
-// no inline specification at all, and each finding survived. The embedded
-// files are no PDF (t3), which only the aggressive mode repairs, by dropping
-// them.
+// the embedded files are no PDF (ISO 19005-4, 6.9 t3) and go, in both modes,
+// and with them the findings on their media type (t1), missing /UF (t2) and
+// /AFRelationship (t4).
 func TestRemediatePDFA4_RepairsInlineFileSpecs(t *testing.T) {
 	t.Parallel()
 
@@ -94,18 +92,10 @@ func TestRemediatePDFA4_RepairsInlineFileSpecs(t *testing.T) {
 		t.Fatalf("precondition: the source fails 6.9 %v, want tests 1 to 4 twice each", got)
 	}
 
-	safe := embeddedFileFindings(t, remediateAndReopen(t, inlineFileSpecsEverywherePDF(), models.PDFA4, Options{PreserveContent: true}), models.PDFA4)
-	for _, test := range []int{1, 2, 4} {
-		if safe[test] != 0 {
-			t.Errorf("default mode: the output still fails 6.9 t%d %d times", test, safe[test])
+	for mode, opts := range map[string]Options{"default": {PreserveContent: true}, "aggressive": {}} {
+		if got := embeddedFileFindings(t, remediateAndReopen(t, inlineFileSpecsEverywherePDF(), models.PDFA4, opts), models.PDFA4); len(got) != 0 {
+			t.Errorf("%s mode: the output still fails 6.9 %v", mode, got)
 		}
-	}
-	if safe[3] != 2 {
-		t.Errorf("default mode: 6.9 t3 = %d, want 2: dropping an attachment destroys content", safe[3])
-	}
-
-	if aggressive := embeddedFileFindings(t, remediateAndReopen(t, inlineFileSpecsEverywherePDF(), models.PDFA4, Options{}), models.PDFA4); len(aggressive) != 0 {
-		t.Errorf("aggressive mode: the output still fails 6.9 %v", aggressive)
 	}
 }
 
@@ -126,8 +116,8 @@ func TestRemediatePDFA3b_RepairsInlineFileSpecs(t *testing.T) {
 	}
 }
 
-// TestRemediatePDFA1b_StripsEFFromInlineFileSpecs pins that an aggressive
-// PDF/A-1b remediation removes /EF from a file specification written inline
+// TestRemediatePDFA1b_StripsEFFromInlineFileSpecs pins that a PDF/A-1b
+// remediation removes /EF from a file specification written inline
 // anywhere, as ISO 19005-1, 6.1.11 t1 forbids the key wherever the
 // specification sits. It stripped an annotation's inline /FS alone.
 func TestRemediatePDFA1b_StripsEFFromInlineFileSpecs(t *testing.T) {
@@ -137,7 +127,7 @@ func TestRemediatePDFA1b_StripsEFFromInlineFileSpecs(t *testing.T) {
 	if got := embeddedFileFindings(t, doc, models.PDFA1b); got[1] != 2 {
 		t.Fatalf("precondition: the source fails 6.1.11 t1 %d times, want 2", got[1])
 	}
-	if got := embeddedFileFindings(t, remediateAndReopen(t, inlineFileSpecsEverywherePDF(), models.PDFA1b, Options{}), models.PDFA1b); len(got) != 0 {
+	if got := embeddedFileFindings(t, remediateAndReopen(t, inlineFileSpecsEverywherePDF(), models.PDFA1b, Options{PreserveContent: true}), models.PDFA1b); len(got) != 0 {
 		t.Errorf("the output still fails 6.1.11 %v", got)
 	}
 }

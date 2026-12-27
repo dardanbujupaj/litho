@@ -17,7 +17,7 @@ import (
 func TestEmbeddedFilesArrayEncodesKeys(t *testing.T) {
 	t.Parallel()
 
-	arr := embeddedFilesArray([]EFEntry{
+	arr := EmbeddedFilesArray([]EFEntry{
 		{Name: "Café.txt", Ref: ast.PdfIndirectRef{ObjectNum: 5}},
 	})
 	if len(arr) != 2 {
@@ -43,7 +43,7 @@ func TestEmbeddedFilesArrayEncodesKeys(t *testing.T) {
 func TestEmbeddedFilesArrayUsesUTF16WhenNeeded(t *testing.T) {
 	t.Parallel()
 
-	arr := embeddedFilesArray([]EFEntry{
+	arr := EmbeddedFilesArray([]EFEntry{
 		{Name: "СУВОРОВ.txt", Ref: ast.PdfIndirectRef{ObjectNum: 5}},
 	})
 	key, _ := arr[0].(ast.PdfString)
@@ -62,7 +62,7 @@ func TestEmbeddedFilesArrayUsesUTF16WhenNeeded(t *testing.T) {
 func TestEmbeddedFilesArraySortsByEncodedBytes(t *testing.T) {
 	t.Parallel()
 
-	arr := embeddedFilesArray([]EFEntry{
+	arr := EmbeddedFilesArray([]EFEntry{
 		{Name: "zebra.txt", Ref: ast.PdfIndirectRef{ObjectNum: 1}},
 		{Name: "alpha.txt", Ref: ast.PdfIndirectRef{ObjectNum: 2}},
 		{Name: "Ünicode.txt", Ref: ast.PdfIndirectRef{ObjectNum: 3}},
@@ -88,7 +88,7 @@ func TestEmbeddedFilesArraySortsByEncodedBytes(t *testing.T) {
 func TestEmbeddedFilesArrayKeepsASCIIUnchanged(t *testing.T) {
 	t.Parallel()
 
-	arr := embeddedFilesArray([]EFEntry{
+	arr := EmbeddedFilesArray([]EFEntry{
 		{Name: "plain.txt", Ref: ast.PdfIndirectRef{ObjectNum: 5}},
 	})
 	if key, _ := arr[0].(ast.PdfString); string(key) != "plain.txt" {

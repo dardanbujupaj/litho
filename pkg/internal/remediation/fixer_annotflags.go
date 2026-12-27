@@ -43,7 +43,7 @@ func matchAnnotFlags(v compliance.Violation) bool {
 // An annotation that shows neither on screen nor in print is removed (see
 // [neverShownReason]): conforming flags would put on the page content its
 // author kept off it. Its pop-up and its replies go with it (see
-// [planNeverShown]), a widget takes its form field when it was the field's only
+// [planRemovals]), a widget takes its form field when it was the field's only
 // one (see [pruneRemovedWidgets]), and on a tagged document its structure
 // element and its /ParentTree entry go too
 // ([mutations.UntagRemovedAnnotations]). The removal answers a PDF/A profile
@@ -96,7 +96,10 @@ func fixAnnotFlags(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 
 	var plan removalPlan
 	if compliance.PDFAPart(profile) > 0 {
-		plan = planNeverShown(ctx, doc, sheets)
+		plan = planRemovals(ctx, doc, sheets, func(at annotSlot) (string, bool) {
+			sh := sheets[at.sheet]
+			return neverShownReason(ctx, doc, sh.dicts[at.entry], sh.subtypes[at.entry])
+		})
 	}
 
 	var (
@@ -253,7 +256,7 @@ func repairKeptAnnot(dict ast.PdfDict, subtype ast.PdfName, plan removalPlan) (a
 	return out, flagged, unowned, shown
 }
 
-// annotSheet is one page's /Annots as [fixAnnotFlags] reads it, alloc first:
+// annotSheet is one page's /Annots as [readAnnotSheets] reads it, alloc first:
 // its entries, the dictionary of each, nil when an entry does not resolve to
 // one, and the /Subtype of each.
 type annotSheet struct {
@@ -356,7 +359,7 @@ func writeSheetAnnots(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 // its /Annots array.
 type annotSlot struct{ sheet, entry int }
 
-// removalPlan names the annotations [fixAnnotFlags] removes, each with the
+// removalPlan names the annotations a fixer removes, each with the
 // start of the line its report gives: indirect ones by object number, so an
 // annotation listed twice goes from both places, and inline ones by slot.
 type removalPlan struct {
@@ -423,9 +426,9 @@ func annotSubtypeLabel(subtype ast.PdfName) string {
 // popupRemovedReason is the report line of a pop-up that goes with its parent.
 const popupRemovedReason = "removed Popup annotation of a removed annotation"
 
-// planNeverShown returns the annotations [fixAnnotFlags] removes: each one that
-// shows neither on screen nor in print ([neverShownReason]), and each one that
-// goes with a removed one.
+// planRemovals returns the annotations a fixer removes: each one goes returns a
+// report line for, with the start of that line, and each one that goes with a
+// removed one. goes is asked about the entries that resolve to a dictionary.
 //
 // A pop-up does not appear alone but with its parent annotation (ISO 32000-1,
 // 12.5.6.14), so the pop-up of a removed annotation goes, named by its /Popup
@@ -436,7 +439,7 @@ const popupRemovedReason = "removed Popup annotation of a removed annotation"
 //
 // A signed signature field keeps its widget (see [signedSignatureWidget]), and
 // a page with no object to write its /Annots into keeps every annotation.
-func planNeverShown(ctx context.Context, doc *document.Document, sheets []annotSheet) removalPlan {
+func planRemovals(ctx context.Context, doc *document.Document, sheets []annotSheet, goes func(annotSlot) (string, bool)) removalPlan {
 	plan := removalPlan{byObject: make(map[int]string), inline: make(map[annotSlot]string)}
 
 	// positions lists where each annotation object appears, and dependents the
@@ -494,7 +497,7 @@ func planNeverShown(ctx context.Context, doc *document.Document, sheets []annotS
 			if dict == nil {
 				continue
 			}
-			if reason, never := neverShownReason(ctx, doc, dict, sh.subtypes[i]); never {
+			if reason, gone := goes(annotSlot{si, i}); gone {
 				mark(annotSlot{si, i}, reason)
 			}
 		}

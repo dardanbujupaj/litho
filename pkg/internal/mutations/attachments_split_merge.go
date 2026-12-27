@@ -78,7 +78,7 @@ func rebuildEmbeddedFiles(
 	}
 
 	if len(entries) > 0 {
-		addNameTree(alloc, dst, "EmbeddedFiles", alloc.Alloc(ast.PdfDict{"Names": embeddedFilesArray(entries)}))
+		addNameTree(alloc, dst, "EmbeddedFiles", alloc.Alloc(ast.PdfDict{"Names": EmbeddedFilesArray(entries)}))
 	}
 	if len(associated) > 0 {
 		dst["AF"] = alloc.Alloc(associated)

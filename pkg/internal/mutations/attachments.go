@@ -93,7 +93,7 @@ func collectEmbeddedFileEntriesAt(
 		if document.VisitedBefore(kidsObj, seen) {
 			return
 		}
-		if kids, err := document.ResolveArray(ctx, doc, kidsObj); err == nil {
+		if kids := liveArray(ctx, alloc, doc, kidsObj); kids != nil {
 			for _, kid := range kids {
 				collectEmbeddedFileEntriesAt(ctx, alloc, doc, kid, depth+1, seen, out, truncated)
 			}
@@ -104,13 +104,7 @@ func collectEmbeddedFileEntriesAt(
 	if !ok {
 		return
 	}
-	arr, ok := namesObj.(ast.PdfArray)
-	if !ok {
-		var err error
-		if arr, err = document.ResolveArray(ctx, doc, namesObj); err != nil {
-			return
-		}
-	}
+	arr := liveArray(ctx, alloc, doc, namesObj)
 	for i := 0; i+1 < len(arr); i += 2 {
 		// A name-tree key may be an indirect reference like any other object.
 		// Asserting the type directly skipped those entries, and since the
@@ -128,11 +122,11 @@ func collectEmbeddedFileEntriesAt(
 	}
 }
 
-// embeddedFilesArray emits the flattened entries as a single-level
+// EmbeddedFilesArray emits the flattened entries as a single-level
 // /Names array, sorted lexically by key as ISO 32000-2 §7.9.6 requires.
 // Flattening is spec-valid: a root node carrying only /Names needs no
 // /Limits or /Kids.
-func embeddedFilesArray(entries []EFEntry) ast.PdfArray {
+func EmbeddedFilesArray(entries []EFEntry) ast.PdfArray {
 	// Encode first, then sort on the bytes that reach the file. ISO 32000-2,
 	// 7.9.6 orders keys by BYTE VALUE, so ordering the Go strings and encoding
 	// afterwards would write a tree whose /Limits do not bound it once a key
@@ -299,7 +293,7 @@ func AddAttachmentWithOptions(ctx context.Context, alloc *writer.ObjAllocator, d
 		entries = append(entries, EFEntry{Name: name, Ref: filespecRef})
 	}
 
-	efDict := ast.PdfDict{"Names": embeddedFilesArray(entries)}
+	efDict := ast.PdfDict{"Names": EmbeddedFilesArray(entries)}
 	efRef := alloc.Alloc(efDict)
 	namesDict["EmbeddedFiles"] = efRef
 
@@ -590,7 +584,7 @@ func removeAttachmentFromNameTree(ctx context.Context, alloc *writer.ObjAllocato
 		return nil // Nothing matched; leave the document untouched.
 	}
 
-	newEFDict := ast.PdfDict{"Names": embeddedFilesArray(kept)}
+	newEFDict := ast.PdfDict{"Names": EmbeddedFilesArray(kept)}
 	efRef := alloc.Alloc(newEFDict)
 
 	newNamesDict := make(ast.PdfDict, len(namesDict))

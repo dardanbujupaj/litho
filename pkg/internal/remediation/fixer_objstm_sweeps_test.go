@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 )
 
@@ -40,14 +41,15 @@ func TestFixFileSpecFUF_SpecInsideAnObjectStream(t *testing.T) {
 	}
 }
 
-// TestStripEFFromFileSpecs_SpecInsideAnObjectStream pins that ISO 19005-1,
+// TestFixForbiddenFiles_SpecInsideAnObjectStream pins that ISO 19005-1,
 // 6.1.11 t1 reaches a file specification stored in an object stream.
-func TestStripEFFromFileSpecs_SpecInsideAnObjectStream(t *testing.T) {
+func TestFixForbiddenFiles_SpecInsideAnObjectStream(t *testing.T) {
 	t.Parallel()
 
 	_, doc, alloc := objStmDoc(t, "<< /Type /Filespec /F (a.txt) /EF << /F 3 0 R >> >>")
-	if n := stripEFFromFileSpecs(context.Background(), alloc, doc); n != 1 {
-		t.Fatalf("stripped %d specifications, want 1", n)
+	vs := []compliance.Violation{{Rule: compliance.Rule_19005_1_6_1_11_t01, Context: "object 5: file specification contains EF key"}}
+	if _, err := fixForbiddenFiles(context.Background(), alloc, doc, Options{}, vs, "PDF/A-1b"); err != nil {
+		t.Fatalf("fixForbiddenFiles: %v", err)
 	}
 	if _, has := pendingDict(t, alloc, 5)["EF"]; has {
 		t.Error("the specification still carries /EF")

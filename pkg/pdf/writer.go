@@ -2610,7 +2610,8 @@ func (w *Writer) SeparatePageResources() {
 //
 // For PDF/A-3, Factur-X, or ZUGFeRD compliance where an embedded file
 // must carry a /AFRelationship and appear in the catalog /AF array,
-// use [Writer.AddAssociatedFile] instead.
+// use [Writer.AddAssociatedFile] instead. A later [Writer.RemediatePDFA]
+// removes the file when its profile forbids it.
 //
 // data is retained, not copied: the attachment is written when
 // [Writer.WriteTo] drains the queue, so the caller must leave the slice
@@ -2648,7 +2649,8 @@ func (w *Writer) AddAttachment(name string, data []byte, mimeType string) {
 // ZUGFeRD compliance.
 //
 // For generic attachments with no compliance requirement, prefer
-// [Writer.AddAttachment].
+// [Writer.AddAttachment]. A later [Writer.RemediatePDFA] removes the file when
+// its profile forbids it, as PDF/A-1 does every file.
 //
 // A file of the same name replaces the earlier one and takes its place in the
 // /AF array. An empty MimeType writes no /Subtype, and an empty Relationship
@@ -2830,6 +2832,27 @@ func (w *Writer) remediateConfig(opts []RemediateOption) (remediateOpts, remedia
 // [models.RemediationReport.Fixed] names each removal. A signed signature
 // field keeps its widget. Every other annotation gets the flags those clauses
 // require, so one that showed only in print now shows on screen too.
+//
+// It removes the attached files the profile forbids, whatever its options:
+//
+//   - PDF/A-1 forbids every one (ISO 19005-1, 6.1.11).
+//   - PDF/A-2 keeps those that conform to PDF/A-1 or PDF/A-2 (ISO 19005-2,
+//     6.8), and PDF/A-4 those that conform to PDF/A-1, PDF/A-2 or PDF/A-4 (ISO
+//     19005-4, 6.9), which it checks by validating each.
+//   - PDF/A-3, PDF/A-4e and PDF/A-4f keep any file.
+//
+// A Factur-X or ZUGFeRD invoice, which is a PDF/A-3 document, thus loses its XML
+// at PDF/A-1, PDF/A-2 and PDF/A-4. What presents a removed file goes with it:
+// its place in the attachment list and in every /AF array, the FileAttachment
+// annotation holding it with its pop-up and its replies, and the portfolio view
+// when no file is left.
+// [models.RemediationReport.Fixed] names each file, its size and the rule that
+// forbids it. In the incremental update a signed document gets, a removed file
+// is no longer attached but its bytes stay in the signed revision: give
+// [NewWriter] [WithFullRewrite] and [WithSignatureRemoval] to leave them out,
+// and the signatures with them. An attached PDF larger than
+// [models.Limits.MaxEmbeddedFileBytes] is not validated, stays, and is listed
+// in [models.RemediationReport.Unchecked].
 //
 // At PDF/A-1a and PDF/A-1b, which forbid transparency (ISO 19005-1, 6.4), it
 // flattens transparency first, in both modes, as [Writer.FlattenTransparency]

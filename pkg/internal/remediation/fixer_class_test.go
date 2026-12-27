@@ -152,11 +152,11 @@ func TestFixerReadsKeepWhatApplyReads(t *testing.T) {
 		{"xmp-metadata", xmp, func(vs []compliance.Violation) string {
 			return fmt.Sprint(slices.ContainsFunc(vs, namesComponentPacket))
 		}, 3},
-		{"embedded-compliance", embedded, func(vs []compliance.Violation) string {
+		{"forbidden-files", embedded, func(vs []compliance.Violation) string {
 			var reads []string
 			for _, v := range vs {
-				if objNum, path, ok := parseEmbeddedObjectContext(v.Context); ok {
-					reads = append(reads, fmt.Sprint(objNum, path))
+				if at, ok := parseFileSpecContext(v.Context); ok {
+					reads = append(reads, at.String())
 				}
 			}
 			slices.Sort(reads)
