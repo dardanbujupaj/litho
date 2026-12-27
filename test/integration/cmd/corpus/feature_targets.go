@@ -418,18 +418,11 @@ func (f *targetsFeature) HasGolden(fixtureID string) bool {
 }
 
 // office reports whether the corpus's sources are read as Office sources
-// are: Office documents a reference engine other than Chromium judges, or
-// the files of a build corpus no engine judges, the image files among them.
+// are ([readsDocuments]).
 func (f *targetsFeature) office() bool {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if f.m == nil {
-		return false
-	}
-	if f.m.References == nil {
-		return isBuildCorpus(f.m)
-	}
-	return f.m.References.Engine != engineChromium
+	return f.m != nil && readsDocuments(f.m)
 }
 
 // targetsOutput is the cell's per-fixture output.

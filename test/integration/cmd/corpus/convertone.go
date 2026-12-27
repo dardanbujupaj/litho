@@ -91,7 +91,11 @@ func runConvertOne(ctx context.Context, args []string) int {
 	if *measure {
 		res = measureOne(ctx, *op, fs.Arg(0), dirs, *copies, *profile)
 	} else {
-		res = convertOne(ctx, fs.Arg(0), dirs, textChecks{forbid: lines(*forbid), require: lines(*require)})
+		// A document handed no client must send no request through Go's own
+		// either: this process converts one document, and counts them all.
+		var fetches atomic.Int64
+		http.DefaultTransport = refusingTransport{&fetches}
+		res = convertOne(ctx, fs.Arg(0), dirs, textChecks{forbid: lines(*forbid), require: lines(*require)}, &fetches)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
 		fmt.Fprintf(os.Stderr, "convert-one: %v\n", err)
@@ -115,7 +119,7 @@ type textChecks struct {
 }
 
 // convertOne converts src at the options its options.json names, counting
-// every request the conversion tries and refusing it. It reads the source
+// every request the conversion tries in fetches and refusing it. It reads the source
 // from its file and writes the PDF to a temp file, so the memory its
 // parent measures is the conversion's and holds no copy of either.
 //
@@ -125,7 +129,7 @@ type textChecks struct {
 //     buffer peaked at 757 MiB alone and at 784 MiB beside twelve busy
 //     loops, where the same conversion written straight to a file peaks at
 //     249 MiB either way.
-func convertOne(ctx context.Context, src string, fonts []string, checks textChecks) convertOneResult {
+func convertOne(ctx context.Context, src string, fonts []string, checks textChecks, fetches *atomic.Int64) convertOneResult {
 	source, err := loadRobustnessSource(src)
 	if err != nil {
 		return convertOneResult{Result: "error", Detail: err.Error()}
@@ -141,8 +145,7 @@ func convertOne(ctx context.Context, src string, fonts []string, checks textChec
 	}
 	defer os.Remove(out.Name())
 	defer out.Close()
-	var fetches atomic.Int64
-	client := &http.Client{Transport: refusingTransport{&fetches}}
+	client := &http.Client{Transport: refusingTransport{fetches}}
 	var opts []pdf.ConvertOption
 	if len(fonts) > 0 {
 		opts = append(opts, pdf.WithConvertFontDirs(fonts...))

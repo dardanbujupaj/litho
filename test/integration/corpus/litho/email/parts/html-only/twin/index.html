@@ -1,0 +1,40 @@
+<html>
+<head>
+<meta charset="utf-8">
+<title></title>
+<link rel="stylesheet" href="twin.css">
+<style>
+/* What the quirks mode of a page without a doctype changes: the font of
+   a table, and the margin above the first paragraph. */
+.block table {
+  font: inherit;
+}
+.body > p:first-child {
+  margin-top: 0;
+}
+</style>
+</head>
+<body>
+<div class="block">
+<h1><bdi>A page without a doctype</bdi></h1>
+<table>
+<tr><th scope="row">From:</th><td><bdi>Ada Marsh &lt;ada@example.com&gt;</bdi></td></tr>
+<tr><th scope="row">To:</th><td><bdi>Ben Holt &lt;ben@example.com&gt;</bdi></td></tr>
+<tr><th scope="row">Date:</th><td>Tuesday, March 3, 2026, 2:05 PM UTC+01:00</td></tr>
+</table>
+</div>
+<div class="body">
+<p>Hello <b>Ben</b>,</p>
+<p>The <a href="https://example.com/ferry">ferry</a> leaves at seven. Bring:</p>
+<ul>
+<li>the blue folder</li>
+<li>two copies of the map</li>
+</ul>
+<table border="1" cellpadding="4">
+<tr><td>Holt</td><td>Seat 12</td></tr>
+<tr><td>Marsh</td><td>Seat 13</td></tr>
+</table>
+<p>Ada</p>
+</div>
+</body>
+</html>

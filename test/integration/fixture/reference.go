@@ -14,7 +14,8 @@ type Reference struct {
 	// LithoOptions are the litho-only keys the source's conversion applies
 	// ([Source.LithoOptions], [Office.LithoOptions]). No reference engine
 	// takes them, so a source that sets one and names no Of has no
-	// reference to be judged against.
+	// reference to be judged against. A source with a twin ([TwinDir]) has
+	// none here: the twin shows what the options make of it.
 	LithoOptions []string
 	// InstalledFonts are the fixture font directories the source names
 	// under [InstalledFontsName], which its reference is built with.
@@ -49,5 +50,9 @@ func LoadReference(path string) (Reference, error) {
 	if err != nil {
 		return Reference{}, err
 	}
-	return Reference{Of: src.Options.ReferenceOf, LithoOptions: src.LithoOptions(), InstalledFonts: src.Options.InstalledFonts, Locale: src.Options.Locale}, nil
+	ref := Reference{Of: src.Options.ReferenceOf, InstalledFonts: src.Options.InstalledFonts, Locale: src.Options.Locale}
+	if src.Twin == "" {
+		ref.LithoOptions = src.LithoOptions()
+	}
+	return ref, nil
 }

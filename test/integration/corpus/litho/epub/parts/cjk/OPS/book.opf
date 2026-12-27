@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:identifier id="id">urn:litho:cjk</dc:identifier>
+    <dc:title>島の灯台</dc:title>
+    <dc:language>ja</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="ja" href="ja.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ko" href="ko.xhtml" media-type="application/xhtml+xml"/>
+    <item id="zh" href="zh.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ja"/>
+    <itemref idref="zh"/>
+    <itemref idref="ko"/>
+  </spine>
+</package>

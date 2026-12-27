@@ -1,0 +1,21 @@
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: A signed note
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/signed; protocol="application/pgp-signature"; micalg=pgp-sha256; boundary="sig"
+
+--sig
+Content-Type: text/html; charset=utf-8
+
+<!DOCTYPE html><p>The content of a signed message prints.</p>
+
+--sig
+Content-Type: application/pgp-signature; name="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+
+Tm8gc2lnbmF0dXJl
+-----END PGP SIGNATURE-----
+
+--sig--

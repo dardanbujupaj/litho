@@ -265,7 +265,8 @@ func flattenOutline(marks []models.Bookmark) []diffOutlineItem {
 // pptx or odp corpus source is converted at the LibreOffice route's fields its
 // options.json names and compared with the PDF that route wrote, a
 // reference the host builds and [diffFeature.Prepare] checks, both sides
-// drawn without annotations. Six scores, each in [0, 1], land in the
+// drawn without annotations. It scores the EPUB and the email converters
+// against Chromium's print of each source's twin ([fixture.TwinDir]). Six scores, each in [0, 1], land in the
 // baseline per fixture, and a seventh for a reference with form fields:
 //
 //   - pages: the smaller page count over the larger, times the share of the
@@ -348,7 +349,7 @@ func (f *diffFeature) GoldenSource() string {
 // SetManifest records the corpus whose references the cell checks.
 func (f *diffFeature) SetManifest(m *Manifest) {
 	f.mu.Lock()
-	f.m, f.testdataRoot, f.office = m, m.TestdataRoot(), m.References != nil && m.References.Engine != engineChromium
+	f.m, f.testdataRoot, f.office = m, m.TestdataRoot(), readsDocuments(m)
 	f.mu.Unlock()
 }
 

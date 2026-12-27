@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320">
+<title>Two coasts</title>
+<rect width="480" height="320" fill="#d6e2ec"/>
+<path d="M0 220 Q120 160 240 220 T480 220 V320 H0 Z" fill="#26587c"/>
+<circle cx="380" cy="80" r="40" fill="#e2963c"/>
+<text x="40" y="70" font-family="sans-serif" font-size="28">Two coasts seen at once</text>
+</svg>

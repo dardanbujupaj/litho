@@ -60,16 +60,21 @@ const (
 const hostileMarker = "Hostile marker text"
 
 // hostileDocs returns the hostile documents of a format, by name: the ones
-// every format shares, then the format's own.
+// every Office format shares, then the format's own. A book and an email
+// have their own alone.
 func hostileDocs(format string) []hostileDoc {
-	docs := genericHostile(format)
+	var docs []hostileDoc
 	switch format {
 	case "docx":
-		docs = append(docs, docxHostile()...)
+		docs = append(genericHostile(format), docxHostile()...)
 	case "xlsx":
-		docs = append(docs, xlsxHostile()...)
+		docs = append(genericHostile(format), xlsxHostile()...)
 	case "pptx":
-		docs = append(docs, pptxHostile()...)
+		docs = append(genericHostile(format), pptxHostile()...)
+	case bookFormat:
+		docs = bookHostile()
+	case mailFormat:
+		docs = mailHostile()
 	}
 	for i := range docs {
 		docs[i].name = "hostile-" + docs[i].name
@@ -401,26 +406,32 @@ func fuzzed(main string) []hostileDoc {
 	out := make([]hostileDoc, 0, fuzzVariants)
 	for v := range fuzzVariants {
 		out = append(out, hostileDoc{fmt.Sprintf("fuzz-%d", v+1), edited(func(parts map[string][]byte) error {
-			data := bytes.Clone(parts[main])
-			r := rand.New(rand.NewPCG(uint64(v+1), 0x4c6974686f)) //nolint:gosec // deterministic noise, not a secret
-			for range 1 + len(data)/200 {
-				i := r.IntN(len(data))
-				switch r.IntN(4) {
-				case 0:
-					data[i] = byte(r.UintN(256)) //nolint:gosec // below 256
-				case 1:
-					data[i] = "<>&\"'/=\x00"[r.IntN(8)]
-				case 2:
-					j := min(len(data), i+1+r.IntN(64))
-					data = append(data[:i], data[j:]...)
-				default:
-					j := min(len(data), i+1+r.IntN(64))
-					data = slices.Insert(data, j, bytes.Clone(data[i:j])...)
-				}
-			}
-			parts[main] = data
+			parts[main] = mutated(parts[main], v)
 			return nil
 		})})
 	}
 	return out
+}
+
+// mutated returns a copy of data with bytes flipped, deleted and repeated,
+// the same ones each time for a variant v.
+func mutated(data []byte, v int) []byte {
+	data = bytes.Clone(data)
+	r := rand.New(rand.NewPCG(uint64(v+1), 0x4c6974686f)) //nolint:gosec // deterministic noise, not a secret
+	for range 1 + len(data)/200 {
+		i := r.IntN(len(data))
+		switch r.IntN(4) {
+		case 0:
+			data[i] = byte(r.UintN(256)) //nolint:gosec // below 256
+		case 1:
+			data[i] = "<>&\"'/=\x00"[r.IntN(8)]
+		case 2:
+			j := min(len(data), i+1+r.IntN(64))
+			data = append(data[:i], data[j:]...)
+		default:
+			j := min(len(data), i+1+r.IntN(64))
+			data = slices.Insert(data, j, bytes.Clone(data[i:j])...)
+		}
+	}
+	return data
 }

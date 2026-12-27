@@ -1,0 +1,51 @@
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: Pictures in the text
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: text/html; charset=utf-8
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+</head>
+<body>
+<p>The quay this morning:</p>
+<p><img src="cid:quay@example.com" alt="The quay" width="288" height="192"></p>
+<div style="background: #eef url(cid:back%40example.com) no-repeat right top; padding: 12px; min-height: 80px">A picture behind the text</div>
+<p>The end of the pictures.</p>
+</body>
+</html>
+
+--rel
+Content-Type: image/png; name="quay.png"
+Content-ID: <quay@example.com>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABLUlEQVR42u3asQ3CQAyFYU/DFAxC
+QcEgjEDNaAyQmiGgREkUJzn7HJtfev1JX3O6905ew5ssRCAACCCAAAIIIIAAIgABdHig4XmeBqB5
+lxpS0ocmr5H01MnIJP11chlJiM5uoOvjNsoRgdp1dhtNgbyNIoF2GM0CuRpJoI4hkJ9RMNBWowUg
+J6NSQB5GEqtjDmRuVBDI1qgmkKFRWSAro8pAJkbFgdqNql3z5kZ/AdRiVOep4WRU5LHqZ1Sh7nA1
+CivMooC2GiWrXE2ANhklK+2tgNYb9Z59Gut6Q6CVRsmGQ1ugNUaW03OHkcccSDVK9nnBA2jZCCDF
+CCDFCCDFCCDFSE6Xe6J0APrm90SAFCOAFCOAFCOAlAAEEEAAAQQQQAABBBBAAAEEEEDZgD58fS9a
+f9HTBgAAAABJRU5ErkJggg==
+
+--rel
+Content-Type: image/png; name="back.png"
+Content-ID: <back@example.com>
+Content-Disposition: inline; filename="back.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAABVUlEQVR42u3buxHCMBAG4SuMgJAi
+CCiImDqohgKIKQJiXmMbayXudmYL0HyZrV9xud4MKCQQWmgTWmihVRBaaBNaaKFVEFpoE7oq9P54
++JTQbX1rikdf4jrcMYhyeusYRzm3dQylnNg6RlNe0fq83T3139CrK69l/Qrd0TrGVF7F+i10L+uK
+0F2sY1jl362/QPPWdaFh69LQpHWMrPyj9RRozFpoyFpoyFpoyFpoyFpoyFpoyFpoyFpoyLr6lyFm
+LTRkLTRkXfR/NG8tNGRd7s6wl3WtW/CO1pl3HS2gF1tnXio1gl5mnXl71w56gXXmNWlT6LnWmffR
+raFnWWde/APQ060zv2FhoCdaCw1ZCw1ZCw1ZCw1ZCw1ZCw1Zx/W0yVpH6EdPhxEashYashYashYa
+shYaSmihhRZaaKGFFlpooYUWWmihhRZaaKGFFlpooYVOBH0HzNINGBBLjLwAAAAASUVORK5CYII=
+
+--rel--

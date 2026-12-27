@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/gotenberg/litho/internal/cfbtest"
 	"github.com/gotenberg/litho/pkg/models"
@@ -136,12 +134,7 @@ func costEML(body string, files []costFile) []byte {
 		"\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=" + boundary + "\r\n")
 	part := func(header string, data []byte) {
 		b.WriteString("\r\n--" + boundary + "\r\n" + header + "Content-Transfer-Encoding: base64\r\n\r\n")
-		text := base64.StdEncoding.EncodeToString(data)
-		for len(text) > 76 {
-			b.WriteString(text[:76] + "\r\n")
-			text = text[76:]
-		}
-		b.WriteString(text)
+		b.Write(base64Lines(data))
 	}
 	part("Content-Type: text/html; charset=utf-8\r\n", []byte(body))
 	for _, f := range files {
@@ -160,11 +153,7 @@ func costEML(body string, files []costFile) []byte {
 // (MS-OXMSG): a compound file of a stream a property.
 func costMSG(body string, files []costFile) ([]byte, error) {
 	text := func(id, s string) cfbtest.Entry {
-		var data []byte
-		for _, u := range utf16.Encode([]rune(s)) {
-			data = binary.LittleEndian.AppendUint16(data, u)
-		}
-		return cfbtest.Entry{Name: "__substg1.0_" + id + "001F", Data: data}
+		return cfbtest.Entry{Name: "__substg1.0_" + id + "001F", Data: utf16LE(s)}
 	}
 	entries := make([]cfbtest.Entry, 0, 6+len(files))
 	entries = append(entries,

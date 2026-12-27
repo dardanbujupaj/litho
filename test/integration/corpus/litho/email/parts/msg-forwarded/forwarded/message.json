@@ -1,0 +1,15 @@
+{
+  "subject": "The key",
+  "to": [
+    {
+      "name": "Ada Marsh",
+      "email": "ada@example.com"
+    }
+  ],
+  "sent": "2026-03-02T09:30:00Z",
+  "text": "body.txt",
+  "from": {
+    "name": "Zoe Ray",
+    "email": "zoe@example.com"
+  }
+}

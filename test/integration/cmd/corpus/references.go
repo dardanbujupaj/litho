@@ -929,6 +929,17 @@ func referenceJobs(m *Manifest, only []string) ([]referenceJob, error) {
 	return jobs, nil
 }
 
+// referenceSource returns the directory the reference of the source at path
+// is built from: its twin ([fixture.TwinDir]) when it has one, which the
+// engine prints in its place, else the source itself.
+func referenceSource(path string) string {
+	twin := filepath.Join(path, fixture.TwinDir)
+	if info, err := os.Stat(twin); err == nil && info.IsDir() {
+		return twin
+	}
+	return path
+}
+
 // optionsPath returns the options.json of a source directory, "" when it
 // has none.
 func optionsPath(dir string) string {
@@ -987,7 +998,8 @@ func builtReferenceJobs(m *Manifest, only []string) ([]referenceJob, error) {
 		if borrows {
 			continue
 		}
-		jobs = append(jobs, referenceJob{name, dir, optionsPath(dir), path.Join(m.Inputs.Build, name), litho, fonts, locale})
+		from := referenceSource(dir)
+		jobs = append(jobs, referenceJob{name, from, optionsPath(from), path.Join(m.Inputs.Build, name), litho, fonts, locale})
 	}
 	return jobs, nil
 }

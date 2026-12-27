@@ -1,0 +1,16 @@
+{
+  "subject": "Паром",
+  "from": {
+    "name": "Анна",
+    "email": "anna@example.com"
+  },
+  "to": [
+    {
+      "name": "Ben Holt",
+      "email": "ben@example.com"
+    }
+  ],
+  "sent": "2026-03-03T13:05:00Z",
+  "codepage": 1251,
+  "html": "body.html"
+}

@@ -1,0 +1,29 @@
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: The Harbor Letter
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+</head>
+<body style="margin: 0; padding: 0">
+<table width="100%" cellpadding="0" cellspacing="0" bgcolor="#eef2f5"><tr><td align="center">
+<table width="560" cellpadding="0" cellspacing="0" bgcolor="#ffffff">
+<tr><td bgcolor="#26587c" style="padding: 18px; color: #ffffff; font: bold 22px Arial, sans-serif">The Harbor Letter</td></tr>
+<tr><td style="padding: 18px; font: 14px/1.5 Arial, sans-serif">The ferry leaves the old harbor at seven, before the wind turns, and reaches the island a little after nine. Few people take it in winter: a baker, two teachers and the woman who reads the meters.</td></tr>
+<tr><td>
+<table width="100%" cellpadding="18" cellspacing="0"><tr>
+<td width="50%" valign="top" style="font: 13px/1.4 Arial, sans-serif"><b>Boats</b><br>Seven, noon and six.</td>
+<td width="50%" valign="top" style="font: 13px/1.4 Arial, sans-serif"><b>Weather</b><br>Wind from the west, rain by evening.</td>
+</tr></table>
+</td></tr>
+<tr><td align="center" style="padding: 12px"><a href="https://example.com/book" style="display: inline-block; padding: 10px 24px; background: #e2963c; color: #ffffff; font: bold 14px Arial, sans-serif; text-decoration: none">Book a seat</a></td></tr>
+<tr><td align="center" style="padding: 12px; font: 11px Arial, sans-serif; color: #667788">You receive this letter because you live on the island.</td></tr>
+</table>
+</td></tr></table>
+</body>
+</html>

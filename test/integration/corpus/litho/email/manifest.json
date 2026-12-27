@@ -1,0 +1,18 @@
+{
+  "name": "litho/email",
+  "source": "litho/email",
+  "pdf_root": "pdfs",
+  "inputs": {
+    "build": "parts",
+    "list_root": "sources"
+  },
+  "references": {
+    "dir": "references",
+    "engine": "chromium"
+  },
+  "goldens": {
+    "diff": "goldens/diff",
+    "targets": "sources",
+    "robustness": "sources"
+  }
+}

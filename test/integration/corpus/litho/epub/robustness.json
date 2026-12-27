@@ -1,0 +1,161 @@
+{
+  "hostile-css-import-cycle": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Two style sheets that import each other, and one itself."
+  },
+  "hostile-deflate-bomb": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "The chapter inflates to 300 MiB of white space from 300 KiB, past what one document may hold."
+  },
+  "hostile-deflate-bomb-lying": {
+    "result": "ErrConvertMalformed",
+    "why": "The same bomb whose headers declare 1 KiB: the read stops past the declared size, and the book has no other chapter."
+  },
+  "hostile-deflate-bomb-package": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "The package document is the bomb."
+  },
+  "hostile-encrypted-chapter": {
+    "result": "ErrConvertEncrypted",
+    "why": "META-INF/encryption.xml says that the chapter is encrypted with AES: a copy-protected book."
+  },
+  "hostile-encrypted-license": {
+    "result": "ErrConvertEncrypted",
+    "why": "A Readium LCP license: a copy-protected book."
+  },
+  "hostile-fallback-cycle": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Two items in formats litho does not read, each the fallback of the other: the item is left out, the chapter prints."
+  },
+  "hostile-fuzz-1": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-2": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-3": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-4": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-5": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-6": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-7": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-8": {
+    "result": "any",
+    "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-image-pixel-bombs": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Pictures whose headers declare 100,000 by 100,000 pixels, 65,500 square and 2^31 rows: none is decoded, the text prints."
+  },
+  "hostile-long-word": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "A word of 5,000,000 letters, past the characters one line may have."
+  },
+  "hostile-no-chapter": {
+    "result": "ErrConvertMalformed",
+    "why": "The one document of the spine is not in the archive: nothing to print."
+  },
+  "hostile-no-package-document": {
+    "result": "ErrConvertMalformed",
+    "why": "The container names a package document the archive lacks."
+  },
+  "hostile-outside-paths": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "forbid": ["root:"],
+    "why": "Pictures, a frame, an object and two spine items that name a file of the machine: a book reaches its own files alone."
+  },
+  "hostile-overlap-bomb": {
+    "result": "pdf",
+    "why": "Pictures that share one compressed stream, each declaring its full size, past the 32 MiB one resource may hold: each is left out."
+  },
+  "hostile-remote-resources": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "A style sheet, an import, a font, a background, pictures, a frame and an object on the network: none is asked for. The cell fails on any request."
+  },
+  "hostile-script": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "forbid": ["Script ran"],
+    "why": "An endless script and a script behind a link: none runs, and no link carries it."
+  },
+  "hostile-spine-flood": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "20,000 spine entries of one document: it prints once."
+  },
+  "hostile-svg-cycle": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "A drawing whose groups use each other and which draws itself as a picture."
+  },
+  "hostile-toc-deep": {
+    "result": "pdf",
+    "require": ["The island"],
+    "why": "A table of contents nested 5,000 levels, past the 32 read: the deeper entries are left out."
+  },
+  "hostile-xml-billion-laughs": {
+    "result": "pdf",
+    "forbid": ["lollollol"],
+    "why": "Nine entities, each ten of the one before: none expands."
+  },
+  "hostile-xml-deep-nesting": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "5,000 nested elements, past the 512 a document may have."
+  },
+  "hostile-xml-external-entity": {
+    "result": "pdf",
+    "forbid": ["root:"],
+    "why": "An entity that names a file of the machine: it is not read."
+  },
+  "hostile-xml-unclosed": {
+    "result": "pdf",
+    "require": ["Hostile marker text", "A cell"],
+    "why": "A chapter cut inside a table: it prints as far as it goes."
+  },
+  "hostile-zip-bad-crc": {
+    "result": "ErrConvertMalformed",
+    "why": "The checksum of the only chapter is wrong: it does not read, and the book has no other."
+  },
+  "hostile-zip-empty": {
+    "result": "ErrConvertMalformed",
+    "why": "No byte at all."
+  },
+  "hostile-zip-entry-flood": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "70,000 empty entries, past the 10,000 a package may have."
+  },
+  "hostile-zip-not-zip": {
+    "result": "ErrConvertMalformed",
+    "why": "Text where a zip archive belongs."
+  },
+  "hostile-zip-path-names": {
+    "result": "pdf",
+    "require": ["The island"],
+    "why": "Entries named to land outside the book: `../`, an absolute path, a drive, backslashes, a zero byte. No file is written and none of them is in the spine: the book prints."
+  },
+  "hostile-zip-truncated": {
+    "result": "ErrConvertMalformed",
+    "why": "The first half of a book: its central directory is lost, and with it the names of its files."
+  }
+}

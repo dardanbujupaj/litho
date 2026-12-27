@@ -1,0 +1,22 @@
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: A page without a doctype
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html>
+<body>
+<p>Hello <b>Ben</b>,</p>
+<p>The <a href="https://example.com/ferry">ferry</a> leaves at seven. Bring:</p>
+<ul>
+<li>the blue folder</li>
+<li>two copies of the map</li>
+</ul>
+<table border="1" cellpadding="4">
+<tr><td>Holt</td><td>Seat 12</td></tr>
+<tr><td>Marsh</td><td>Seat 13</td></tr>
+</table>
+<p>Ada</p>
+</body>
+</html>

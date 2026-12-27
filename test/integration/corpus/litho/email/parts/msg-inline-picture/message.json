@@ -1,0 +1,22 @@
+{
+  "subject": "A picture from Outlook",
+  "from": {
+    "name": "Ada Marsh",
+    "email": "ada@example.com"
+  },
+  "to": [
+    {
+      "name": "Ben Holt",
+      "email": "ben@example.com"
+    }
+  ],
+  "sent": "2026-03-03T13:05:00Z",
+  "html": "body.html",
+  "attachments": [
+    {
+      "file": "quay.png",
+      "type": "image/png",
+      "id": "quay@example.com"
+    }
+  ]
+}

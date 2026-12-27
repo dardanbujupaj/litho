@@ -9,6 +9,8 @@
 /test/integration/corpus/litho/docx/parts/
 /test/integration/corpus/litho/xlsx/parts/
 /test/integration/corpus/litho/pptx/parts/
+/test/integration/corpus/litho/epub/parts/
+/test/integration/corpus/litho/email/parts/
 /test/integration/corpus/weasyprint/resources/
 # A fetched test suite, never formatted.
 /pkg/internal/css/testdata/css-parsing-tests/

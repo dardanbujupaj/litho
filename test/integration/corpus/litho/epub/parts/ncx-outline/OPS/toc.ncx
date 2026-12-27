@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+<head><meta name="dtb:uid" content="urn:litho:ncx-outline"/></head>
+<docTitle><text>Three days</text></docTitle>
+<navMap>
+<navPoint id="n1" playOrder="1"><navLabel><text>The crossing</text></navLabel><content src="chapter1.xhtml"/>
+  <navPoint id="n1a" playOrder="2"><navLabel><text>What the baker carries</text></navLabel><content src="chapter1.xhtml#s1"/></navPoint>
+</navPoint>
+<navPoint id="n2" playOrder="3"><navLabel><text>The village</text></navLabel><content src="chapter2.xhtml"/>
+  <navPoint id="n2a" playOrder="4"><navLabel><text>The last house</text></navLabel><content src="chapter2.xhtml#s2"/></navPoint>
+</navPoint>
+<navPoint id="n3" playOrder="5"><navLabel><text>The lamp</text></navLabel><content src="chapter3.xhtml"/>
+  <navPoint id="n3a" playOrder="6"><navLabel><text>What the keeper writes</text></navLabel><content src="chapter3.xhtml#s3"/></navPoint>
+</navPoint>
+</navMap>
+</ncx>

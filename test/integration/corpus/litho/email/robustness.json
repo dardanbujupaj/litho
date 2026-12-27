@@ -1,0 +1,213 @@
+{
+  "hostile-boundary-reused": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "200 multiparts nested under one boundary, which ends the outer one each time."
+  },
+  "hostile-charset-lies": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Random bytes declared as HTML in ISO-2022-JP."
+  },
+  "hostile-empty": {
+    "result": "ErrConvertMalformed",
+    "why": "No byte at all."
+  },
+  "hostile-encoded-words": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Encoded words in no known character set, cut in a character, not base64 and never closed, and a date of the 99th: each shows as it is written."
+  },
+  "hostile-encrypted-forwarded": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "A message that reads and forwards an encrypted one: it prints, the other is a file of it."
+  },
+  "hostile-encrypted-pgp": {
+    "result": "ErrConvertEncrypted",
+    "why": "A multipart/encrypted message of OpenPGP."
+  },
+  "hostile-encrypted-pgp-inline": {
+    "result": "ErrConvertEncrypted",
+    "why": "A text that is an OpenPGP message in its armor and nothing else."
+  },
+  "hostile-encrypted-smime": {
+    "result": "ErrConvertEncrypted",
+    "why": "An S/MIME message of the enveloped-data type."
+  },
+  "hostile-file-names": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Attachments named to land outside a directory, with a zero byte, a character that turns the text around, 8,000 letters and nothing: no file is written, each is attached under a name of its own."
+  },
+  "hostile-fuzz-1": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-2": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-3": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-4": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-5": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-6": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-7": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-fuzz-8": {
+    "result": "any",
+    "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-header-flood": {
+    "result": "pdf",
+    "require": ["a@example.com"],
+    "why": "A subject of 8 MiB, past the 1 MiB a header may have: the rest is left out."
+  },
+  "hostile-html-deep-nesting": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "1,000,000 nested elements, past the 512 a body may have."
+  },
+  "hostile-html-deep-tables": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "5,000 tables in one another, past the 512 elements a body may nest."
+  },
+  "hostile-image-pixel-bombs": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Pictures of the message whose headers declare 100,000 by 100,000 pixels, 65,500 square and 2^31 rows: none is decoded, the text prints."
+  },
+  "hostile-long-word": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "A word of 5,000,000 letters, past the characters one line may have."
+  },
+  "hostile-messages-deep": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "forbid": ["The deepest text"],
+    "why": "A message forwarded 200 times, past the 32 read: each prints on pages of its own, the deepest are attached as they are."
+  },
+  "hostile-msg-chain-cycle": {
+    "result": "ErrConvertMalformed",
+    "why": "Every sector of the allocation table names itself as the one after it: the chains never end."
+  },
+  "hostile-msg-encrypted": {
+    "result": "ErrConvertEncrypted",
+    "why": "An item of the class of encrypted messages, its content an S/MIME message of the enveloped-data type."
+  },
+  "hostile-msg-fuzz-1": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-fuzz-2": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-fuzz-3": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-fuzz-4": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-fuzz-5": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-fuzz-6": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-fuzz-7": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-fuzz-8": {
+    "result": "any",
+    "why": "The rich text and the recipient of an item with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
+  },
+  "hostile-msg-items-deep": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "forbid": ["The deepest text"],
+    "why": "An item forwarded 200 times, past the 32 read."
+  },
+  "hostile-msg-not-an-item": {
+    "result": "ErrConvertMalformed",
+    "why": "A compound file of another application, without the properties of a message."
+  },
+  "hostile-msg-remote-resources": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "forbid": ["root:"],
+    "why": "Style sheets, a font, backgrounds, pictures, frames and an object on the network and in files of the machine: none is asked for or read. The cell fails on any request."
+  },
+  "hostile-msg-rich-text-bomb": {
+    "result": "ErrConvertInputTooLarge",
+    "why": "Rich text whose 17 MiB decompress to 128 MiB, declared as 2 GiB, past the text a message may hold."
+  },
+  "hostile-msg-truncated": {
+    "result": "ErrConvertMalformed",
+    "why": "The first half of an item: its sectors are lost."
+  },
+  "hostile-multipart-deep": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "Multiparts nested 200 deep, past the 32 read: the deepest are attached as they are."
+  },
+  "hostile-no-boundary": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "A multipart that names no boundary: its content prints as text."
+  },
+  "hostile-not-a-message": {
+    "result": "ErrConvertMalformed",
+    "why": "Lines without any field of a message header."
+  },
+  "hostile-parts-flood": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "20,000 attachments, past the 10,000 parts read: the rest is left out."
+  },
+  "hostile-quotes-deep": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "A line quoted a million times, past the 12 bars drawn."
+  },
+  "hostile-recipients-flood": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "20,000 recipients, past the 5,000 shown."
+  },
+  "hostile-remote-resources": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "forbid": ["root:"],
+    "why": "Style sheets, a font, backgrounds, pictures, frames and an object on the network and in files of the machine: none is asked for or read. The cell fails on any request."
+  },
+  "hostile-script": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "forbid": ["Script ran"],
+    "why": "A refresh to another page, an endless script, a form and a script behind a link: none runs or is sent."
+  },
+  "hostile-truncated": {
+    "result": "pdf",
+    "require": ["Hostile marker text"],
+    "why": "A message cut inside its last attachment, its boundary never closed: the body prints, the file is kept as far as it goes."
+  }
+}

@@ -137,8 +137,10 @@ type InputSpec struct {
 	// fixture: `corpus build` zips each into <ListRoot>/<name>/<name>.<ext>,
 	// the extension the corpus name ends with (litho/docx), beside the
 	// hostile documents it generates for that format (see [hostileDocs]).
-	// A parts directory's options.json is copied beside its document
-	// rather than zipped into it.
+	// An email is its text or a description instead (see [buildMail]).
+	// A parts directory's options.json, and its twin ([fixture.TwinDir]) in
+	// a corpus Chromium judges, are copied beside its document rather than
+	// zipped into it.
 	Build string `json:"build,omitempty"`
 
 	// Glob matches the sources, relative to the corpus source directory,
@@ -156,6 +158,14 @@ const (
 	engineChromium    = "chromium"
 	engineMicrosoft   = "microsoft"
 )
+
+// readsDocuments reports whether the sources of m are read as Office
+// sources are ([fixture.LoadOffice]), a document with its options, and not
+// as HTML pages: every corpus an engine other than Chromium judges, and the
+// files of a build corpus, the images, the books and the emails among them.
+func readsDocuments(m *Manifest) bool {
+	return isBuildCorpus(m) || m.References != nil && m.References.Engine != engineChromium
+}
 
 // prepareRemedy is the command that brings a corpus to a scorable state:
 // every message about a missing or stale input, reference or golden names it.

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:identifier id="id">urn:litho:file-names</dc:identifier>
+    <dc:title>Names</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="text-one" href="text%20one.xhtml" media-type="application/xhtml+xml"/>
+    <item id="art-a-view-png" href="art/a%20view.png" media-type="image/png"/>
+    <item id="art-quay-png" href="art/quay.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="text-one"/>
+  </spine>
+</package>

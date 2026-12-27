@@ -95,6 +95,10 @@ type OfficeOptions struct {
 	// Handouts prints a presentation as handout pages, that many slides a
 	// page. Default 0: the slides. litho's own option.
 	Handouts int `json:"handouts,omitempty"`
+	// Attachments is what an email does with the files it carries:
+	// "embedded", the default, "listed" or "merged"
+	// (pdf.WithEmailAttachments). litho's own option.
+	Attachments string `json:"attachments,omitempty"`
 	// Date is the date of the conversion, in RFC 3339, which date and time
 	// fields show. Default none. litho's own option.
 	Date string `json:"date,omitempty"`
@@ -156,7 +160,7 @@ var OfficeOptionNames = []string{"password", "landscape", "nativePages", "native
 // receives them. A source that sets one is judged against the reference of
 // the fixture its reference_of names, a document that is in itself what the
 // option makes of this one.
-var OfficeLithoOptionNames = []string{"trackedChanges", "sheets", "sheetNumbers", "hiddenSheets", "recalculation", "csvSeparators", "csvTypeDetection", "handouts", "date", "blankPages"}
+var OfficeLithoOptionNames = []string{"trackedChanges", "sheets", "sheetNumbers", "hiddenSheets", "recalculation", "csvSeparators", "csvTypeDetection", "handouts", "attachments", "date", "blankPages"}
 
 // SinglePageName is the key of an Office options file that asks for a
 // single page ([OfficeOptions.SinglePage]): a route field for a
@@ -206,7 +210,9 @@ const ReferenceOfName = "reference_of"
 // converts from a format litho does not read yet, named by its extension,
 // which [Office.Conversion] refuses with [ErrUnsupportedFormat]: its cell
 // scores a convert error until litho reads it. An image file converts
-// through [pdf.FromImage], which tells its format from its bytes.
+// through [pdf.FromImage], which tells its format from its bytes. A book
+// and an email are documents of their own format too, read as an Office
+// source is.
 var officeFormats = map[string]Format{
 	".docx": FormatDOCX,
 	".dotx": FormatDOCX,
@@ -245,7 +251,17 @@ var officeFormats = map[string]Format{
 	".emz":  FormatImage,
 	".wmf":  FormatImage,
 	".wmz":  FormatImage,
+	".epub": FormatEPUB,
+	".eml":  FormatEML,
+	".msg":  FormatMSG,
 }
+
+// TwinDir is the directory of a source that holds its HTML twin: a source
+// directory of its own ([Load]) which Chromium prints in place of a document
+// it cannot open, a book or an email. The twin is written by hand from what
+// the document holds and what its conversion promises, never from a
+// conversion.
+const TwinDir = "twin"
 
 // Office is one Office source, read.
 type Office struct {
@@ -260,19 +276,21 @@ type Office struct {
 	// ExpectedText is the content of the file Options.ExpectedText names,
 	// "" when it names none.
 	ExpectedText string
+	// Twin is the path of the source's [TwinDir], "" without one.
+	Twin string
 }
 
 // ErrNoOfficeDocument reports a source directory that does not hold exactly
-// one Office document of an extension officeFormats lists, or a source file
+// one document of an extension officeFormats lists, or a source file
 // of another type.
-var ErrNoOfficeDocument = errors.New("not one Office document (.docx, .dotx, .odt, .fodt, .xlsx, .xlsm, .xltx, .xltm, .ods, .fods, .ots, .csv, .pptx, .pptm, .potx, .ppsx, .odp, .fodp, .otp, .doc, .xls, .ppt) or image file (.png, .jpg, .gif, .webp, .bmp, .tif, .jp2, .j2k, .ico, .svg, .svgz, .emf, .emz, .wmf, .wmz)")
+var ErrNoOfficeDocument = errors.New("not one Office document (.docx, .dotx, .odt, .fodt, .xlsx, .xlsm, .xltx, .xltm, .ods, .fods, .ots, .csv, .pptx, .pptm, .potx, .ppsx, .odp, .fodp, .otp, .doc, .xls, .ppt), image file (.png, .jpg, .gif, .webp, .bmp, .tif, .jp2, .j2k, .ico, .svg, .svgz, .emf, .emz, .wmf, .wmz), book (.epub) or email (.eml, .msg)")
 
 // LoadOffice reads an Office source: path is a source directory, holding
-// one document, an optional options file and the expected text file it
-// names, and nothing else, or a document itself, which converts at the
-// defaults. An options file that names an unknown field or a value the
-// route refuses fails the load, and so does an expected text file that is
-// missing or holds no text.
+// one document, an optional options file, the expected text file it names
+// and an optional twin ([TwinDir]), and nothing else, or a document itself,
+// which converts at the defaults. An options file that names an unknown
+// field or a value the route refuses fails the load, and so does an expected
+// text file that is missing or holds no text.
 func LoadOffice(path string) (*Office, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -299,6 +317,10 @@ func LoadOffice(path string) (*Office, error) {
 	for _, e := range entries {
 		name := e.Name()
 		if name == OptionsFile || name == o.Options.ExpectedText {
+			continue
+		}
+		if name == TwinDir && e.IsDir() {
+			o.Twin = filepath.Join(path, name)
 			continue
 		}
 		format, ok := officeFormats[strings.ToLower(filepath.Ext(name))]
@@ -430,6 +452,9 @@ func (o OfficeOptions) validate() error {
 	if _, ok := recalculationModes[o.Recalculation]; !ok {
 		return fmt.Errorf("recalculation %q: want asNeeded, never or always", o.Recalculation)
 	}
+	if _, ok := emailAttachments[o.Attachments]; !ok {
+		return fmt.Errorf("attachments %q: want embedded, listed or merged", o.Attachments)
+	}
 	if o.Date != "" {
 		if _, err := time.Parse(time.RFC3339, o.Date); err != nil {
 			return fmt.Errorf("date %q: want an RFC 3339 time", o.Date)
@@ -464,6 +489,14 @@ var commentsViews = map[string]models.Comments{
 	"":            models.CommentsHidden,
 	"hidden":      models.CommentsHidden,
 	"annotations": models.CommentsAnnotations,
+}
+
+// emailAttachments maps the attachments values to litho's modes.
+var emailAttachments = map[string]models.EmailAttachments{
+	"":         models.EmailAttachmentsEmbedded,
+	"embedded": models.EmailAttachmentsEmbedded,
+	"listed":   models.EmailAttachmentsListed,
+	"merged":   models.EmailAttachmentsMerged,
 }
 
 // notesViews maps the notes values to litho's views.
@@ -549,7 +582,15 @@ func (o *Office) Conversion(src io.Reader, extra ...pdf.ConvertOption) (*pdf.Con
 		return pdf.FromPPTX(src, all...), nil
 	case FormatImage:
 		return pdf.FromImage(src, optionsAs[pdf.ImageOption](common)...), nil
-	case FormatText, FormatHTML, FormatMarkdown, FormatEPUB, FormatEML, FormatMSG:
+	case FormatEPUB:
+		return pdf.FromEPUB(src, optionsAs[pdf.EPUBOption](common)...), nil
+	case FormatEML, FormatMSG:
+		all := append(optionsAs[pdf.EmailOption](common), opts.mail...)
+		if o.Format == FormatMSG {
+			return pdf.FromMSG(src, all...), nil
+		}
+		return pdf.FromEML(src, all...), nil
+	case FormatText, FormatHTML, FormatMarkdown:
 	}
 	return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, o.Format)
 }
@@ -572,6 +613,8 @@ type officeOptions struct {
 	spreadsheet []pdf.SpreadsheetOption
 	// csv are the options of a CSV file, nil for another format.
 	csv []pdf.CSVOption
+	// mail are the options of an email, nil for another format.
+	mail []pdf.EmailOption
 	// litho are the keys of [OfficeLithoOptionNames] the options above
 	// apply, in schema order: those the source sets away from their default
 	// and the format takes.
@@ -583,7 +626,7 @@ type officeOptions struct {
 func (o *Office) options() officeOptions {
 	var opts officeOptions
 	opts.common = []pdf.ConvertOption{pdf.WithOutline(o.Options.NativeBookmarks == nil || *o.Options.NativeBookmarks)}
-	if !isPresentation(o.Format) && !judgedByLibreOffice(o.Format) && o.Format != FormatImage {
+	if !isPresentation(o.Format) && !judgedByLibreOffice(o.Format) && !judgedByChromium(o.Format) && o.Format != FormatImage {
 		opts.common = append(opts.common, pdf.WithDefaultPaper(ReferencePaper))
 	}
 	onePage := o.Options.SinglePage && isText(o.Format)
@@ -676,7 +719,12 @@ func (o *Office) options() officeOptions {
 			opts.slides = append(opts.slides, pdf.WithHandouts(o.Options.Handouts))
 			opts.litho = append(opts.litho, "handouts")
 		}
-	case FormatText, FormatHTML, FormatMarkdown, FormatImage, FormatEPUB, FormatEML, FormatMSG:
+	case FormatEML, FormatMSG:
+		if mode := emailAttachments[o.Options.Attachments]; mode != models.EmailAttachmentsEmbedded {
+			opts.mail = append(opts.mail, pdf.WithEmailAttachments(mode))
+			opts.litho = append(opts.litho, "attachments")
+		}
+	case FormatText, FormatHTML, FormatMarkdown, FormatImage, FormatEPUB:
 	}
 	if o.Options.Locale != "" {
 		loc := pdf.WithLocale(models.Locale(o.Options.Locale))
@@ -687,6 +735,8 @@ func (o *Office) options() officeOptions {
 			opts.word = append(opts.word, loc)
 		case o.Format == FormatPPTX || o.Format == FormatODP:
 			opts.slides = append(opts.slides, loc)
+		case o.Format == FormatEML || o.Format == FormatMSG:
+			opts.mail = append(opts.mail, loc)
 		}
 	}
 	if o.Options.DerivedAltText {
@@ -780,6 +830,12 @@ func isPresentation(f Format) bool {
 // others.
 func judgedByLibreOffice(f Format) bool {
 	return f == FormatODT || f == FormatODS || f == FormatCSV || f == FormatODP
+}
+
+// judgedByChromium reports whether a format's references are Chromium's, of
+// the source's twin ([TwinDir]): a book and an email.
+func judgedByChromium(f Format) bool {
+	return f == FormatEPUB || f == FormatEML || f == FormatMSG
 }
 
 // localized reports whether a format takes a locale (pdf.WithLocale): the

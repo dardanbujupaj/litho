@@ -1,0 +1,5 @@
+body { margin: 0 }
+.page { position: relative; width: 600px; height: 800px; overflow: hidden }
+.big { position: absolute; left: 60px; top: 80px; margin: 0; font: bold 64px sans-serif }
+.note { position: absolute; left: 60px; top: 200px; width: 300px; margin: 0; font: 20px/1.4 serif }
+.square { position: absolute; right: 60px; bottom: 60px; width: 200px; height: 200px; background: #26587c }

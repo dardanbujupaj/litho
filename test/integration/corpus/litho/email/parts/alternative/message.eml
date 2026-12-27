@@ -1,0 +1,29 @@
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: Two forms
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+This is the plain form.
+
+--alt
+Content-Type: text/html; charset=utf-8
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+</head>
+<body>
+<h2>Two seats</h2>
+<p>The ferry leaves the old harbor at seven, before the wind turns, and reaches the island a little after nine. Few people take it in winter: a baker, two teachers and the woman who reads the meters.</p>
+<p>On the far side the road climbs between low stone walls to a village of forty houses. From the last of them you can see both coasts at once, the gray one and the green one, and the lighthouse that parts them.</p>
+<p>This is the HTML form.</p>
+</body>
+</html>
+
+--alt--

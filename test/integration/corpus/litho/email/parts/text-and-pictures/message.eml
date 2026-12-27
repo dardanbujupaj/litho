@@ -1,0 +1,36 @@
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: Between the texts
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix"
+
+--mix
+Content-Type: text/plain; charset=utf-8
+
+Before the picture.
+
+--mix
+Content-Type: image/png; name="quay.png"
+Content-Disposition: inline; filename="quay.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABLUlEQVR42u3asQ3CQAyFYU/DFAxC
+QcEgjEDNaAyQmiGgREkUJzn7HJtfev1JX3O6905ew5ssRCAACCCAAAIIIIAAIgABdHig4XmeBqB5
+lxpS0ocmr5H01MnIJP11chlJiM5uoOvjNsoRgdp1dhtNgbyNIoF2GM0CuRpJoI4hkJ9RMNBWowUg
+J6NSQB5GEqtjDmRuVBDI1qgmkKFRWSAro8pAJkbFgdqNql3z5kZ/AdRiVOep4WRU5LHqZ1Sh7nA1
+CivMooC2GiWrXE2ANhklK+2tgNYb9Z59Gut6Q6CVRsmGQ1ugNUaW03OHkcccSDVK9nnBA2jZCCDF
+CCDFCCDFCCDFSE6Xe6J0APrm90SAFCOAFCOAFCOAlAAEEEAAAQQQQAABBBBAAAEEEEDZgD58fS9a
+f9HTBgAAAABJRU5ErkJggg==
+
+--mix
+Content-Type: text/plain; charset=utf-8
+
+After the picture.
+
+--mix
+Content-Type: text/html; charset=utf-8
+
+<p>And an <i>HTML</i> part.</p>
+
+--mix--

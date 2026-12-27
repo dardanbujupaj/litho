@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title></title>
+<link rel="stylesheet" href="twin.css">
+<style>
+@page { size: 600px 800px; margin: 0 }
+.plate { break-before: page }
+.page { position: relative; width: 600px; height: 800px; overflow: hidden }
+.big { position: absolute; left: 60px; top: 80px; margin: 0; font: bold 64px sans-serif }
+.note { position: absolute; left: 60px; top: 200px; width: 300px; margin: 0; font: 20px/1.4 serif }
+.square { position: absolute; right: 60px; bottom: 60px; width: 200px; height: 200px; background: #26587c }
+</style>
+</head>
+<body>
+<section class="plate" id="p1">
+<div class="page" style="background: #d6e2ec">
+<h1 class="big">Plate 1</h1>
+<p class="note">A page as large as its picture, set by the book.</p>
+<div class="square"></div>
+</div>
+</section>
+<section class="plate" id="p2">
+<div class="page" style="background: #f2e6d2">
+<h1 class="big">Plate 2</h1>
+<p class="note">The second page states the same size.</p>
+<div class="square"></div>
+</div>
+</section>
+</body>
+</html>

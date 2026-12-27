@@ -1,0 +1,27 @@
+{
+  "subject": "An Outlook message",
+  "from": {
+    "name": "Ada Marsh",
+    "email": "ada@example.com"
+  },
+  "to": [
+    {
+      "name": "Ben Holt",
+      "email": "ben@example.com"
+    }
+  ],
+  "sent": "2026-03-03T13:05:00Z",
+  "cc": [
+    {
+      "name": "Zoe Ray",
+      "email": "zoe@example.com"
+    }
+  ],
+  "bcc": [
+    {
+      "name": "Hidden",
+      "email": "hidden@example.com"
+    }
+  ],
+  "html": "body.html"
+}

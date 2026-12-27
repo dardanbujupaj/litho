@@ -1,0 +1,41 @@
+From: Cleo Lund <cleo@example.com>
+To: Ben Holt <ben@example.com>
+Subject: Fwd: Fwd: The key
+Date: Wed, 4 Mar 2026 08:00:00 -0500
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fw"
+
+--fw
+Content-Type: text/plain; charset=utf-8
+
+Two messages follow.
+
+--fw
+Content-Type: message/rfc822
+
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: Fwd: The key
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="inner"
+
+--inner
+Content-Type: text/plain; charset=utf-8
+
+For you.
+
+--inner
+Content-Type: message/rfc822
+
+From: Zoe Ray <zoe@example.com>
+To: Ada Marsh <ada@example.com>
+Subject: The key
+Date: Mon, 2 Mar 2026 09:30:00 +0000
+Content-Type: text/plain; charset=utf-8
+
+The key is under the third stone.
+
+--inner--
+
+--fw--

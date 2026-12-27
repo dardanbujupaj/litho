@@ -1,0 +1,5 @@
+.drop { float: left; font-size: 3.4em; line-height: .8; padding-right: .06em }
+.first { text-align: justify }
+.verse p { margin: 0 }
+.verse .in { padding-left: 2em }
+.verse { margin: 1em 0 1em 3em; font-style: italic }

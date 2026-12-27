@@ -130,6 +130,7 @@ func TestLoadOffice_MapsEveryExtension(t *testing.T) {
 		"a.ods": FormatODS, "a.fods": FormatODS, "a.ots": FormatODS, "a.csv": FormatCSV,
 		"a.pptx": FormatPPTX, "a.PPTM": FormatPPTX, "a.potx": FormatPPTX, "a.ppsx": FormatPPTX,
 		"a.odp": FormatODP, "a.fodp": FormatODP, "a.otp": FormatODP,
+		"a.epub": FormatEPUB, "a.eml": FormatEML, "a.msg": FormatMSG,
 	}
 	for name, want := range cases {
 		dir := t.TempDir()
@@ -144,17 +145,53 @@ func TestLoadOffice_MapsEveryExtension(t *testing.T) {
 		// references and one page per sheet; a text document no single
 		// page; a presentation no default paper either: its slides carry
 		// their size. A format LibreOffice judges takes no default paper:
-		// LibreOffice's fallback is litho's own.
+		// LibreOffice's fallback is litho's own. Nor does a book or an
+		// email: its twin states litho's.
 		n := 3
 		switch want {
 		case FormatDOCX, FormatODS, FormatCSV:
 			n = 2
-		case FormatODT, FormatPPTX, FormatODP:
+		case FormatODT, FormatPPTX, FormatODP, FormatEPUB, FormatEML, FormatMSG:
 			n = 1
 		}
 		if o.Format != want || !o.Options.SinglePage || optionCount(o) != n {
 			t.Errorf("%s: format %s, options %+v, %d convert options, want %s with single page", name, o.Format, o.Options, optionCount(o), want)
 		}
+	}
+}
+
+// TestLoadOffice_ReadsATwin checks that a twin is no second document, and
+// that it stands for the litho options an email sets, which would else leave
+// the source without a reference.
+func TestLoadOffice_ReadsATwin(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write(t, dir, "note.eml", "")
+	write(t, dir, OptionsFile, `{"attachments": "merged", "locale": "de-DE"}`)
+	ref, err := LoadReference(dir)
+	if err != nil || !slices.Equal(ref.LithoOptions, []string{"attachments"}) {
+		t.Errorf("without a twin: litho options %v, %v", ref.LithoOptions, err)
+	}
+	twin := filepath.Join(dir, TwinDir)
+	if err := os.Mkdir(twin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o, err := LoadOffice(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Twin != twin || o.Format != FormatEML {
+		t.Errorf("source %+v", o)
+	}
+	if opts := o.options(); len(opts.mail) != 2 {
+		t.Errorf("%d options of an email, want the attachments and the locale", len(opts.mail))
+	}
+	if ref, err = LoadReference(dir); err != nil || len(ref.LithoOptions) != 0 {
+		t.Errorf("with a twin: litho options %v, %v", ref.LithoOptions, err)
+	}
+	if _, err := ParseOfficeOptions([]byte(`{"attachments": "attached"}`)); err == nil {
+		t.Error("an attachments value of no mode is accepted")
 	}
 }
 
@@ -213,7 +250,7 @@ func TestOfficeConversion_MapsThePresentationFields(t *testing.T) {
 // TestOfficeConversion_TakesEveryField checks that the options of every
 // field hold together for every format: the conversion passes validation
 // and fails only on the font directory, empty on purpose, or, for an image,
-// which draws no text, on its empty source. A format litho does not read
+// which draws no text, a book and an email, on its empty source. A format litho does not read
 // fails with ErrUnsupportedFormat.
 func TestOfficeConversion_TakesEveryField(t *testing.T) {
 	t.Parallel()
@@ -235,7 +272,7 @@ func TestOfficeConversion_TakesEveryField(t *testing.T) {
 			t.Fatalf("%s: %v", ext, err)
 		}
 		want := pdf.ErrConvertNoFonts
-		if format == FormatImage {
+		if format == FormatImage || judgedByChromium(format) {
 			want = pdf.ErrConvertMalformed
 		}
 		if _, err := c.WriteTo(context.Background(), &bytes.Buffer{}); !errors.Is(err, want) {

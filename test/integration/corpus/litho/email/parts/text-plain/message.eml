@@ -1,0 +1,21 @@
+From: Ada Marsh <ada@example.com>
+To: Ben Holt <ben@example.com>
+Subject: Seats for Tuesday
+Date: Tue, 3 Mar 2026 14:05:00 +0100
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Hello Ben,
+
+The ferry leaves at seven. Bring:
+
+  - the blue folder
+  - two copies of the map
+
+Name      Seat   Fare
+Holt      12     4.50
+Marsh     13     4.50
+
+The timetable is at https://example.com/timetable?day=3 for now.
+
+Ada

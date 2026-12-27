@@ -1,0 +1,41 @@
+/* What every twin of the corpus needs to print as its book does. */
+
+/* The paper and the margins of a conversion without options. */
+@page {
+  size: A4;
+  margin: 2cm;
+}
+
+/* A document of the spine, on pages of its own: its margin is the one a
+   browser gives the body element. */
+body {
+  margin: 0;
+}
+.doc {
+  break-before: page;
+  margin: 8px;
+}
+
+/* A picture is no larger than its page: 95% of 257 mm. */
+img,
+svg {
+  max-width: 100%;
+  max-height: 244.15mm;
+  object-fit: contain;
+}
+
+/* A page of one picture, to its edges. */
+@page full {
+  margin: 0;
+}
+.full {
+  break-before: page;
+  page: full;
+}
+.full > img,
+.full > svg {
+  display: block;
+  width: 210mm;
+  height: 296.9mm;
+  max-height: none;
+}
