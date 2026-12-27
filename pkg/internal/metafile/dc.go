@@ -103,6 +103,18 @@ type brush struct {
 	hatch uint32
 	// pattern is the bitmap of a pattern brush, nil for another.
 	pattern *typeset.ImageSource
+	// mono is the bitmap of a brush of two colours, nil for another. Its
+	// pattern is made when the brush paints ([player.monoPattern]).
+	mono *monoPattern
+}
+
+// monoPattern is a one-bit bitmap a pattern brush was made of, which holds
+// no colours of its own: its 0 bits paint in the text colour and its 1 bits
+// in the background colour in force when the brush paints.
+type monoPattern struct {
+	bmi, bits []byte
+	// text and bk are the colours the brush's pattern was made in.
+	text, bk typeset.Color
 }
 
 // The brush styles ([MS-WMF] 2.1.1.4).

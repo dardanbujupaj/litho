@@ -199,6 +199,14 @@ func (d *Bitmap) Model() color.Model {
 	return color.NRGBAModel
 }
 
+// Monochrome reports pixels of one bit.
+func (d *Bitmap) Monochrome() bool { return d.bpp == 1 }
+
+// SetColors replaces the colour table by zero, the colour of the pixels
+// whose bit is 0, and one, that of the others. The bitmap is a
+// [Bitmap.Monochrome] one.
+func (d *Bitmap) SetColors(zero, one color.NRGBA) { d.palette = []color.NRGBA{zero, one} }
+
 // indexed reports pixels that index the colour table.
 func (d *Bitmap) indexed() bool { return d.bpp == 1 || d.bpp == 4 || d.bpp == 8 }
 

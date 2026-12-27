@@ -541,11 +541,9 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		if r.bad {
 			return
 		}
-		src, err := p.bitmap(bmi, bits, usage, nil, pixelOps{})
-		if err != nil && p.stop(err) {
-			return
+		if b, ok := p.patternBrush(bmi, bits, usage, typ == emrCreateMonoBrush); ok {
+			p.put(i, object{brush: b})
 		}
-		p.put(i, object{brush: &brush{style: bsDIBPatternPT, color: d.textColor, pattern: src}})
 	case emrCreatePalette, emrCreateColorSpace, emrCreateColorSpaceW:
 		p.put(r.u32(8), object{})
 	case emrExtCreateFontIndirectW:

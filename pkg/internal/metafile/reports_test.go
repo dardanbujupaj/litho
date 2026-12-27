@@ -1,9 +1,12 @@
 package metafile
 
 import (
+	"context"
+	"image/color"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -30,6 +33,66 @@ func TestParse_IsotropicWindowWithoutViewport(t *testing.T) {
 	e.add(emrSetViewportExtEx, int32(50), int32(-50)).add(emrRectangle, int32(100), int32(200), int32(500), int32(400))
 	if ps = paths(parseOK(t, e.bytes()).frags); len(ps) != 2 || !nearBox(bounds(ps[1]), box{5, 80, 25, 90}) {
 		t.Fatalf("paths %v, want the second over 5,80 to 25,90", ps)
+	}
+}
+
+// tile returns the pixels of the pattern the last filled path of pic
+// repeats.
+func tile(t *testing.T, pic *Picture) func(x, y int) color.NRGBA {
+	t.Helper()
+	ps := paths(pic.frags)
+	if len(ps) == 0 || ps[len(ps)-1].Fill == nil || ps[len(ps)-1].Fill.Tiling == nil {
+		t.Fatalf("paths %v, want one filled with a pattern", ps)
+	}
+	img, err := ps[len(ps)-1].Fill.Tiling.Content[0].(*typeset.Image).Source.Decode(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(x, y int) color.NRGBA { return color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA) }
+}
+
+// TestParse_MonochromePatternBrush checks that a pattern brush of a
+// monochrome bitmap paints in the text and the background colours in force
+// when it paints, and one of a bitmap with colours in those.
+func TestParse_MonochromePatternBrush(t *testing.T) {
+	bmi, bits := checker()
+	wmf := func(style uint16) []byte {
+		w := &wmfBuilder{bbox: [4]int16{0, 0, 100, 100}, inch: 72}
+		w.add(metaDIBCreatePatternBrush, style, uint16(0), bmi, bits).
+			add(metaSelectObject, uint16(0)).
+			add(metaSetTextColor, uint32(0x0000FF)).
+			add(metaSetBkColor, uint32(0xFF0000)).
+			add(metaRectangle, int16(50), int16(50), int16(0), int16(0)).
+			add(metaSetTextColor, uint32(0xFF0000)).
+			add(metaSetBkColor, uint32(0x0000FF)).
+			add(metaRectangle, int16(50), int16(50), int16(0), int16(0))
+		return w.bytes()
+	}
+	e := newEMF(100, 100).
+		add(emrCreateMonoBrush, uint32(1), uint32(0), uint32(32), uint32(len(bmi)), uint32(32+len(bmi)), uint32(len(bits)), bmi, bits).
+		add(emrSelectObject, uint32(1)).
+		add(emrSetTextColor, uint32(0x0000FF)).
+		add(emrSetBkColor, uint32(0xFF0000)).
+		add(emrRectangle, int32(0), int32(0), int32(50), int32(50))
+	red, blue := color.NRGBA{R: 255, A: 255}, color.NRGBA{B: 255, A: 255}
+	black, white := color.NRGBA{A: 255}, color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		zero, one color.NRGBA
+	}{
+		{"wmf, in its second colours", wmf(bsPattern), blue, red},
+		{"wmf, with colours", wmf(bsDIBPattern), black, white},
+		{"emf", e.bytes(), red, blue},
+	} {
+		pic := parseOK(t, tc.data)
+		at := tile(t, pic)
+		if at(0, 0) != tc.zero || at(1, 0) != tc.one || at(0, 1) != tc.one || at(1, 1) != tc.zero {
+			t.Errorf("%s: pixels %v %v / %v %v, want %v for a 0 bit and %v for a 1 bit", tc.name, at(0, 0), at(1, 0), at(0, 1), at(1, 1), tc.zero, tc.one)
+		}
+		if w := pic.Warnings(); len(w) != 0 {
+			t.Errorf("%s: warnings %v", tc.name, w)
+		}
 	}
 }
 

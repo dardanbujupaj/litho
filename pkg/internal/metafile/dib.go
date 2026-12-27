@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/dib"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
@@ -57,10 +58,12 @@ func decodeDIB(ctx context.Context, d *dib.Bitmap, alpha bool) (*image.NRGBA, er
 // pixelOps are what a record changes in a bitmap's pixels: invert inverts
 // the colours, for the NOTSRCCOPY raster operation; alpha reads the fourth
 // byte of 32-bit pixels as a premultiplied alpha; key, when set, is a
-// ColorRef whose pixels draw nothing.
+// ColorRef whose pixels draw nothing; mono, when set, holds the colours of
+// the 0 bits and the 1 bits of a monochrome bitmap.
 type pixelOps struct {
 	invert, alpha bool
 	key           *uint32
+	mono          *[2]typeset.Color
 }
 
 // bitmapPictures bounds the pixels one picture's bitmaps decode to in all,
@@ -71,6 +74,12 @@ type pixelOps struct {
 // not compressed never reach it under the default limits: 16 MiB of 1-bit
 // samples are 134 million pixels, against 400 million.
 const bitmapPictures = 4
+
+// rgb8 returns the opaque colour c, whose channels are of 8 bits
+// ([colorRef]).
+func rgb8(c typeset.Color) color.NRGBA {
+	return color.NRGBA{R: uint8(math.Round(c.R * 255)), G: uint8(math.Round(c.G * 255)), B: uint8(math.Round(c.B * 255)), A: 255}
+}
 
 // takePixels counts the pixels of a bitmap of w by h against
 // [bitmapPictures] and reports whether it may decode, with a warning when
@@ -99,7 +108,9 @@ func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, op
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := d.Model().(color.Palette); ok && usage != 0 {
+	if ops.mono != nil {
+		d.SetColors(rgb8(ops.mono[0]), rgb8(ops.mono[1]))
+	} else if _, ok := d.Model().(color.Palette); ok && usage != 0 {
 		p.approximated("a bitmap coloured by palette indices is drawn in greys")
 	}
 	mem := limits.BudgetFrom(p.ctx)

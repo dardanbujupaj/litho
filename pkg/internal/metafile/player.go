@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/gotenberg/litho/pkg/internal/dib"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -366,6 +367,7 @@ func (p *player) fill() *typeset.Fill {
 	case bsHatched:
 		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: hatchTiling(b.hatch, b.color, p.hatchBackground())}
 	case bsPattern, bsDIBPattern, bsDIBPatternPT:
+		p.monoPattern(b)
 		if b.pattern == nil {
 			return &typeset.Fill{Rule: p.dc.fillRule, Color: b.color}
 		}
@@ -376,6 +378,43 @@ func (p *player) fill() *typeset.Fill {
 		}}
 	}
 	return &typeset.Fill{Rule: p.dc.fillRule, Color: b.color}
+}
+
+// patternBrush returns the brush of a device-independent bitmap, a
+// monochrome one painted in the context's colours when mono is set, and
+// false when the bitmap ends the picture. A bitmap that does not decode
+// leaves a brush of the text colour, with a warning.
+func (p *player) patternBrush(bmi, bits []byte, usage uint32, mono bool) (*brush, bool) {
+	b := &brush{style: bsDIBPatternPT, color: p.dc.textColor}
+	if mono {
+		if d, err := dib.Parse(bmi, bits, usage); err == nil && d.Monochrome() {
+			b.mono = &monoPattern{bmi: bmi, bits: bits}
+			return b, true
+		}
+	}
+	src, err := p.bitmap(bmi, bits, usage, nil, pixelOps{})
+	if err != nil && p.stop(err) {
+		return nil, false
+	}
+	b.pattern = src
+	return b, true
+}
+
+// monoPattern makes the pattern of a brush of two colours in the context's,
+// unless it is made in them already.
+func (p *player) monoPattern(b *brush) {
+	m, d := b.mono, p.dc
+	if m == nil || b.pattern != nil && m.text == d.textColor && m.bk == d.bkColor {
+		return
+	}
+	src, err := p.bitmap(m.bmi, m.bits, 0, nil, pixelOps{mono: &[2]typeset.Color{d.textColor, d.bkColor}})
+	if err != nil {
+		p.stop(err)
+	}
+	b.pattern, b.color, m.text, m.bk = src, d.textColor, d.textColor, d.bkColor
+	if src == nil {
+		b.mono = nil
+	}
 }
 
 // checkROP2 reports a binary raster operation other than a copy ([MS-WMF]

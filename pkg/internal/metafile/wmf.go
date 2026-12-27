@@ -450,18 +450,17 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 	case metaCreateFontIndirect:
 		p.add(object{font: wmfFont(r)})
 	case metaDIBCreatePatternBrush:
+		// Under BS_PATTERN the record holds a device-independent bitmap as
+		// well, of colours of its own whatever the usage field ([MS-WMF]
+		// 2.3.4.8), unless it is monochrome: the brush was then made of a
+		// bitmap without any.
 		style, usage := r.u16(0), uint32(r.u16(2))
-		b := &brush{style: bsDIBPatternPT, color: d.textColor}
 		if style == bsPattern {
-			// A Bitmap16 pattern ([MS-WMF] 2.2.2.1) has no colour table: it
-			// draws in the text colour.
-			b.style = bsSolid
-		} else if src, err := p.bitmap(r.b[min(4, len(r.b)):], nil, usage, nil, pixelOps{}); err == nil {
-			b.pattern = src
-		} else if p.stop(err) {
-			return
+			usage = 0
 		}
-		p.add(object{brush: b})
+		if b, ok := p.patternBrush(r.b[min(4, len(r.b)):], nil, usage, style == bsPattern); ok {
+			p.add(object{brush: b})
+		}
 	case metaCreatePatternBrush:
 		p.approximated("a brush of a device-dependent bitmap is drawn in one colour")
 		p.add(object{brush: &brush{style: bsSolid, color: d.textColor}})
