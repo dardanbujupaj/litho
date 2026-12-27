@@ -422,6 +422,14 @@ func TestTokenF1(t *testing.T) {
 		{"2026年12月", "2026 年 12 月", 1},
 		{"Word2026", "Word 2026", 0},
 		{"ภาษาไทย", "ภาษา ไทย", 0},
+		// A currency sign counts alone on either side of its amount, in any
+		// script, and one lost still costs its token; one that touches a
+		// letter, as in a cell reference, stays with it.
+		{"$ 1,234 ($5) $-", "$1,234 ( $ 5) $ -", 1},
+		{"$A$1 US$5", "$A$1 US$5", 1},
+		{"$A$1", "$ A $ 1", 0},
+		{"12,50 € ₹ 7 ￥ 8 ៛9", "12,50€ ₹7 ¥8 ៛ 9", 1},
+		{"$ 5", "5", 2 * 1 * 0.5 / 1.5},
 	}
 	for _, tc := range tests {
 		if got := tokenF1(tc.golden, tc.got); fmt.Sprintf("%.6f", got) != fmt.Sprintf("%.6f", tc.want) {

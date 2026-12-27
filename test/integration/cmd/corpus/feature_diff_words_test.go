@@ -26,6 +26,9 @@ func TestMissingWords(t *testing.T) {
 		{"a stretch is used once", "ab ab", "a b", []string{"ab"}},
 		{"East Asian characters", "数 数字", "数字", []string{"数"}},
 		{"marks kept", "กำ กา", "กา", []string{"กํา"}},
+		{"a currency sign set apart", "$ 1,234 5€", "$1,234 5 €", nil},
+		{"a cell reference gone", "$A$1 $B$2", "$A$1", []string{"B2"}},
+		{"an amount gone", "$5 $7", "$ 5 $", []string{"7"}},
 		{"more words", "one", "one two", nil},
 		{"no text", "one", "", []string{"one"}},
 	} {

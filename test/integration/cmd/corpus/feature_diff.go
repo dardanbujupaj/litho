@@ -1059,18 +1059,22 @@ func pageCountScore(got, want int) float64 {
 
 // textTokens splits a page's text into the tokens text F1 counts:
 // NFKC-normalised, split at whitespace, and every character of a script
-// written without spaces between words its own token ([unspacedRune]).
+// written without spaces between words ([unspacedRune]) and every currency
+// sign no letter touches ([loneCurrencySign]) its own token.
 // Such text holds no word boundary an extractor could find, so how one
 // groups its characters says how the PDF drew them, not what it reads:
 // PDF.js reads each glyph Word or PowerPoint draws alone as a token, where
-// litho's extraction reads a column of the same characters as one.
+// litho's extraction reads a column of the same characters as one. A
+// currency sign that stands apart from its amount, as an accounting format
+// sets it at the cell's edge, joins it or not by the width of the gap,
+// which the column gives.
 func textTokens(s string) []string {
 	fields := strings.Fields(norm.NFKC.String(s))
 	out := fields[:0:0]
 	for _, f := range fields {
 		start := 0
 		for i, r := range f {
-			if !unspacedRune(r) {
+			if !unspacedRune(r) && !loneCurrencySign(f, i, r) {
 				continue
 			}
 			if start < i {
@@ -1084,6 +1088,18 @@ func textTokens(s string) []string {
 		}
 	}
 	return out
+}
+
+// loneCurrencySign reports whether r, at i in the token f, is a currency sign
+// (the Unicode category Sc) that no letter touches: the sign of an amount,
+// not the $ of a cell reference ($A$1) or of a name.
+func loneCurrencySign(f string, i int, r rune) bool {
+	if !unicode.Is(unicode.Sc, r) {
+		return false
+	}
+	before, _ := utf8.DecodeLastRuneInString(f[:i])
+	after, _ := utf8.DecodeRuneInString(f[i+utf8.RuneLen(r):])
+	return !unicode.IsLetter(before) && !unicode.IsLetter(after)
 }
 
 // unspacedRune reports whether text F1 counts r, after NFKC, as a token
