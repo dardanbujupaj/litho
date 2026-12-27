@@ -288,7 +288,7 @@ func genericHostile(format string) []hostileDoc {
 			return addPictures(parts, format, []picture{
 				{name: media + "/huge.png", data: pngImage(100_000, 100_000, 4)},
 				{name: media + "/huge.jpeg", data: jpegImage(65_500, 65_500)},
-				{name: media + "/huge.gif", data: gifImage(65_535, 65_535)},
+				{name: media + "/huge.gif", data: hugeGIF()},
 				{name: media + "/tall.png", data: pngImage(1, 1<<31-1, 4)},
 			})
 		})},

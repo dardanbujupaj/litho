@@ -289,7 +289,7 @@ func docxHostile() []hostileDoc {
 			html.WriteString("<p>")
 			for _, s := range []string{
 				src("image/png", pngImage(100_000, 100_000, 4)),
-				src("image/gif", gifImage(65_535, 65_535)),
+				src("image/gif", hugeGIF()),
 				src("image/jpeg", jpegImage(65_500, 65_500)),
 				src("image/png", pngImage(1, 1<<31-1, 4)),
 				src("image/png", pixelPNG()[:20]),

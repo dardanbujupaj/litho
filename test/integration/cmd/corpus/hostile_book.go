@@ -120,7 +120,7 @@ func bookHostile() []hostileDoc {
 		})},
 		{"image-pixel-bombs", edited(func(parts map[string][]byte) error {
 			parts["OPS/huge.png"], parts["OPS/huge.jpeg"] = pngImage(100_000, 100_000, 4), jpegImage(65_500, 65_500)
-			parts["OPS/huge.gif"], parts["OPS/tall.png"] = gifImage(65_535, 65_535), pngImage(1, 1<<31-1, 4)
+			parts["OPS/huge.gif"], parts["OPS/tall.png"] = hugeGIF(), pngImage(1, 1<<31-1, 4)
 			setChapter(parts, `<p>`+hostileMarker+`</p><p><img src="huge.png" alt=""/><img src="huge.jpeg" alt=""/><img src="huge.gif" alt=""/><img src="tall.png" alt=""/></p>`)
 			return nil
 		})},

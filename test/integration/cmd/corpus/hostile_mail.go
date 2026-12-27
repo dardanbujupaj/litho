@@ -112,7 +112,7 @@ func mailHostile() []hostileDoc {
 		}},
 		{"image-pixel-bombs", func(map[string][]byte) ([]byte, error) {
 			var body, files strings.Builder
-			for i, data := range [][]byte{pngImage(100_000, 100_000, 4), jpegImage(65_500, 65_500), gifImage(65_535, 65_535), pngImage(1, 1<<31-1, 4)} {
+			for i, data := range [][]byte{pngImage(100_000, 100_000, 4), jpegImage(65_500, 65_500), hugeGIF(), pngImage(1, 1<<31-1, 4)} {
 				fmt.Fprintf(&body, `<img src="cid:bomb%d" alt="">`, i)
 				fmt.Fprintf(&files, "--b\r\nContent-Type: image/png\r\nContent-ID: <bomb%d>\r\nContent-Transfer-Encoding: base64\r\n\r\n%s\r\n", i, base64Lines(data))
 			}

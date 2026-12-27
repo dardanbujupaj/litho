@@ -70,19 +70,20 @@ func jpegImage(w, h uint16) []byte {
 	return b.Bytes()
 }
 
-// gifImage returns a GIF89a whose screen and image claim w by h pixels and
-// whose LZW data holds a clear code and the end code alone.
-func gifImage(w, h uint16) []byte {
+// hugeGIF returns a GIF89a whose screen and image claim the largest size a GIF
+// can, and whose LZW data holds a clear code and the end code alone.
+func hugeGIF() []byte {
+	const side = uint16(0xFFFF)
 	var b bytes.Buffer
 	le := binary.LittleEndian
 	b.WriteString("GIF89a")
-	_ = binary.Write(&b, le, w) //nolint:errcheck // bytes.Buffer writes never fail
-	_ = binary.Write(&b, le, h) //nolint:errcheck // bytes.Buffer writes never fail
+	_ = binary.Write(&b, le, side) //nolint:errcheck // bytes.Buffer writes never fail
+	_ = binary.Write(&b, le, side) //nolint:errcheck // bytes.Buffer writes never fail
 	b.Write([]byte{0x80, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF})
 	b.WriteByte(0x2C)
 	_ = binary.Write(&b, le, uint32(0)) //nolint:errcheck // bytes.Buffer writes never fail
-	_ = binary.Write(&b, le, w)         //nolint:errcheck // bytes.Buffer writes never fail
-	_ = binary.Write(&b, le, h)         //nolint:errcheck // bytes.Buffer writes never fail
+	_ = binary.Write(&b, le, side)      //nolint:errcheck // bytes.Buffer writes never fail
+	_ = binary.Write(&b, le, side)      //nolint:errcheck // bytes.Buffer writes never fail
 	b.Write([]byte{0, 2, 1, 0x44, 0, 0x3B})
 	return b.Bytes()
 }
