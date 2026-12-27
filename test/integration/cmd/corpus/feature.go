@@ -66,9 +66,12 @@ type Verdict struct {
 	// fixture in the baseline (see [OutcomeFeature]): "pass", "fail" or
 	// "error".
 	Outcome string `json:"outcome,omitempty"`
-	// Scores carries the named scores, each in [0, 1], a feature records
-	// per fixture in the baseline (see [ScoreFeature]).
+	// Scores carries the named scores, each in [0, 1] but the counts of
+	// [costScores], a feature records per fixture in the baseline (see
+	// [ScoreFeature]).
 	Scores map[string]float64 `json:"scores,omitempty"`
+	// MissingWords are the first words a [scoreMissingWords] counts.
+	MissingWords []string `json:"missing_words,omitempty"`
 	// PDFSHA256 is the SHA-256, in hexadecimal, of the PDF litho wrote
 	// for the fixture, set by a feature that converts a source: two runs
 	// that give a fixture one hash wrote the same bytes. The baseline
@@ -96,8 +99,9 @@ type OutcomeFeature interface {
 // ScoreFeature is an optional interface a [Feature] implements when the
 // baseline records each fixture's [Verdict.Scores]. A score that drops by
 // more than ScoreTolerance is a regression; one that rises by more is an
-// improvement. A verdict with no Scores records every score the baseline
-// holds for it as 0.
+// improvement. A score of [costScores] is a count that regresses with any
+// rise. A verdict with no Scores records every score the baseline holds for
+// it as 0.
 type ScoreFeature interface {
 	ScoreTolerance() float64
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -54,6 +55,11 @@ type baselineFeature struct {
 	// that does not draw, a dead end. The check compares nothing in it;
 	// corpus failing prints it beside the failures.
 	Unscored map[string]string `json:"unscored,omitempty"`
+
+	// missingWords maps each fixture to the words its run lacks
+	// ([Verdict.MissingWords]), for the check to name them. The baseline
+	// records their count alone.
+	missingWords map[string][]string
 }
 
 const baselineCurrentVersion = 1
@@ -168,6 +174,11 @@ var costMetrics = map[string]bool{
 	metricVersionStrictFailed: true,
 	metricPdfcpuUnavailable:   true,
 }
+
+// costScores lists the scores that count what a conversion lacks: a rise is
+// a regression, whatever the cell's score tolerance, and a fixture without
+// one, which litho could not convert, regresses by its other scores.
+var costScores = map[string]bool{scoreMissingWords: true}
 
 // uncomparedMetrics lists raw inventory totals that shift with any
 // detection-coverage change and carry no pass/fail meaning of their
@@ -446,6 +457,12 @@ func recordPerFixture(bf *baselineFeature, fr *FeatureReport) {
 				scores[k] = roundScore(val)
 			}
 			bf.Scores[v.FixtureID] = scores
+			if len(v.MissingWords) > 0 {
+				if bf.missingWords == nil {
+					bf.missingWords = make(map[string][]string)
+				}
+				bf.missingWords[v.FixtureID] = v.MissingWords
+			}
 		}
 	}
 }
@@ -603,7 +620,9 @@ func diffBaseline(want, got *Baseline) (regressions, improvements, missing []str
 // one that passes now and did not is an improvement. A score below its
 // baseline by more than the baseline's tolerance is a regression, one above
 // it by more an improvement; a fixture the current run did not score reads
-// as 0. A baseline fixture absent from the current run is missing.
+// as 0. A score of [costScores] above its baseline is a regression, and the
+// line lists the words the run lacks. A baseline fixture absent from the
+// current run is missing.
 func diffPerFixture(cell string, want, got baselineFeature) (regressions, improvements, missing []string) {
 	ids := make([]string, 0, len(want.Outcomes))
 	for id := range want.Outcomes {
@@ -642,6 +661,18 @@ func diffPerFixture(cell string, want, got baselineFeature) (regressions, improv
 		sort.Strings(names)
 		for _, name := range names {
 			wv, gv := ws[name], gs[name]
+			if costScores[name] {
+				if _, ok := gs[name]; !ok {
+					continue
+				}
+				line := fmt.Sprintf("%s / %s / %s: got %.0f, baseline %.0f", cell, id, name, gv, wv)
+				if gv > wv {
+					regressions = append(regressions, fmt.Sprintf("%s: %s", line, strings.Join(got.missingWords[id], " ")))
+				} else if gv < wv {
+					improvements = append(improvements, line)
+				}
+				continue
+			}
 			switch {
 			case gv < wv-want.ScoreTolerance:
 				regressions = append(regressions, fmt.Sprintf("%s / %s / %s: got %.4f, baseline %.4f", cell, id, name, gv, wv))

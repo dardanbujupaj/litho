@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -67,6 +69,7 @@ func (s *Scoreboard) PrintText(w io.Writer) {
 
 	printMismatches(w, s)
 	printRuleSetMismatches(w, s)
+	printMissingWords(w, s)
 }
 
 func printFeatureRow(w io.Writer, fr *FeatureReport) {
@@ -219,6 +222,37 @@ func printMismatches(w io.Writer, s *Scoreboard) {
 	}
 	if !anyMismatches {
 		fmt.Fprintln(w, "No mismatches.")
+	}
+}
+
+// printMissingWords lists the words of the reference each fixture's
+// conversion lacks ([scoreMissingWords]), those that lack most first: a
+// matched fixture may lack some.
+func printMissingWords(w io.Writer, s *Scoreboard) {
+	for _, c := range s.Corpora {
+		for _, fr := range c.Features {
+			var lacking []Verdict
+			for _, v := range fr.Verdicts {
+				if len(v.MissingWords) > 0 {
+					lacking = append(lacking, v)
+				}
+			}
+			if len(lacking) == 0 {
+				continue
+			}
+			slices.SortFunc(lacking, func(a, b Verdict) int {
+				return cmp.Or(cmp.Compare(b.Scores[scoreMissingWords], a.Scores[scoreMissingWords]), strings.Compare(a.FixtureID, b.FixtureID))
+			})
+			fmt.Fprintf(w, "%s / %s fixtures missing words of the reference (%d):\n", c.Name, fr.Name, len(lacking))
+			for i, v := range lacking {
+				if i >= maxTextMismatches {
+					fmt.Fprintf(w, "  ... %d more\n", len(lacking)-i)
+					break
+				}
+				fmt.Fprintf(w, "  %s: %.0f: %s\n", v.FixtureID, v.Scores[scoreMissingWords], strings.Join(v.MissingWords, " "))
+			}
+			fmt.Fprintln(w)
+		}
 	}
 }
 

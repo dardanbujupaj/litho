@@ -266,8 +266,9 @@ func flattenOutline(marks []models.Bookmark) []diffOutlineItem {
 // options.json names and compared with the PDF that route wrote, a
 // reference the host builds and [diffFeature.Prepare] checks, both sides
 // drawn without annotations. It scores the EPUB and the email converters
-// against Chromium's print of each source's twin ([fixture.TwinDir]). Six scores, each in [0, 1], land in the
-// baseline per fixture, and a seventh for a reference with form fields:
+// against Chromium's print of each source's twin ([fixture.TwinDir]). Six
+// scores, each in [0, 1], land in the baseline per fixture, a count of words,
+// and a score more for a reference with form fields:
 //
 //   - pages: the smaller page count over the larger, times the share of the
 //     pages both have whose width and height lie within diffPageSizeSlack of
@@ -279,6 +280,10 @@ func flattenOutline(marks []models.Bookmark) []diffOutlineItem {
 //     options name an expected text (fixture.ExpectedTextName) scores the
 //     token F1 of litho's text, every page in order, against that file
 //     instead, and the reference's text is not read.
+//   - missing_words: how many of the reference's words, or of the expected
+//     text's, litho's text lacks over the whole document, its spacing and
+//     punctuation aside ([missingWords]); it holds no fixture back from
+//     matching, and any rise is a regression.
 //   - link_recall: the share of Chromium's links, by page and target, litho
 //     writes too; 1 when Chromium writes none. A link of Chromium's whose
 //     destination its PDF does not define is not counted.
@@ -564,6 +569,28 @@ type diffOutput struct {
 	// missing and drew in a family without their advance widths, with the
 	// fixture fonts the corpus converts with.
 	ReplacedFonts []string `json:"replaced_fonts,omitempty"`
+	// MissingWords are the first [maxListedWords] words of the reference
+	// litho's PDF lacks ([scoreMissingWords]).
+	MissingWords []string `json:"missing_words,omitempty"`
+}
+
+// countMissingWords sets the count of the words of expected, or of the
+// reference's pages when it is empty, that litho's pages lack, and lists
+// them.
+func (out *diffOutput) countMissingWords(expected string, reference []pdfjsRefPage, pages []diffLithoPage) {
+	var want, got strings.Builder
+	want.WriteString(expected)
+	if expected == "" {
+		for _, p := range reference {
+			want.WriteString(p.Text + "\n")
+		}
+	}
+	for _, p := range pages {
+		got.WriteString(p.text + "\n")
+	}
+	missing := missingWords(want.String(), got.String())
+	out.Scores[scoreMissingWords] = float64(len(missing))
+	out.MissingWords = missing[:min(len(missing), maxListedWords)]
 }
 
 // replacedFonts returns the families of missing whose replacement is not
@@ -960,6 +987,9 @@ func scoreDiff(g *diffGolden, doc diffLithoDoc, draw func(page int) (image.Image
 		scoreLayout:  meanOver(layoutSum, n),
 		scoreStrict:  meanOver(strictSum, n),
 		scoreOutline: outlineRecall(g.outline, doc.outline, outlineByPage),
+	}
+	if n <= maxDiffPages {
+		out.countMissingWords(expected, g.text.Pages, pages)
 	}
 	s := out.Scores
 	if diffClearsBars(s) {
@@ -1426,6 +1456,8 @@ func (f *diffFeature) Compare(fixtureID string, output []byte) Verdict {
 		Scores:    got.Scores,
 		Metrics:   map[string]int{metricConvertError: 0, metricPagesEqual: 0, metricReferenceFontsMissing: 0, metricReferenceUndrawn: 0, metricDeadEnd: 0, metricDeadEndPasses: 0, metricMissingFonts: replaced},
 		PDFSHA256: got.PDFSHA256,
+
+		MissingWords: got.MissingWords,
 	}
 	s := got.Scores
 	v.Score = (s[scorePages] + s[scoreText] + s[scoreLinks] + s[scoreLayout]) / 4
