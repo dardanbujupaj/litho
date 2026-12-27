@@ -1231,6 +1231,8 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 	}
 	sortStops(stops)
 	st.TabStops = stops
+	// The default stops count from the margin too (17.15.1.25).
+	st.TabFromMargin = true
 	return sv, lineMult
 }
 
@@ -1376,11 +1378,8 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 			// A label wider than the hanging indent pushes the text to the
 			// next tab stop past its end, the paragraph's own or a default
 			// one counted from the margin, as LibreOffice sets it.
-			// The indent: the content edge, inside a bordered or shaded
-			// paragraph's box.
-			ml := st.Margin[css.Left].Value + st.Padding[css.Left].Value + st.Border[css.Left].Width
-			if end := ml - hang + labelW(); end > ml+0.01 {
-				pst.TextIndent = css.Pts(nextTabStop(st, end) - ml)
+			if end := labelW() - hang; end > 0.01 {
+				pst.TextIndent = css.Pts(nextTabStop(st, end))
 			}
 		}
 		shared := d.share(ms)
@@ -1511,9 +1510,9 @@ const (
 )
 
 // nextTabStop returns the first tab stop of the paragraph style st past x,
-// a position from the start of its containing block: a left, centre,
-// right or decimal stop of its own, else the next multiple of its default
-// interval.
+// both positions from its indent, on the left: a left, centre, right or
+// decimal stop of its own, else the next multiple of its default interval
+// from the margin.
 func nextTabStop(st *css.Style, x float64) float64 {
 	for _, ts := range st.TabStops {
 		if ts.Align != css.TabBar && ts.Pos > x+0.01 {
@@ -1524,7 +1523,8 @@ func nextTabStop(st *css.Style, x float64) float64 {
 	if st.TabSize.Kind == css.Points && st.TabSize.Value > 0 {
 		dist = st.TabSize.Value
 	}
-	return dist * (math.Floor(x/dist+1e-9) + 1)
+	indent := st.Margin[css.Left].Value + st.Padding[css.Left].Value + st.Border[css.Left].Width
+	return float64(dist*(math.Floor((x+indent)/dist+1e-9)+1)) - indent
 }
 
 // textWidth returns the advance of s set in the style st, 0 when it

@@ -166,15 +166,17 @@ func TestNumbering_LabelWiderThanHangPushesTheText(t *testing.T) {
 		name   string
 		num    int
 		indent float64
+		tabs   string
 	}{
-		{"label fits", 1, 0},
+		{"label fits", 1, 0, ""},
 		// LibreOffice measured (cjklist34.docx): the text goes to the
 		// next default stop, 48 points from the margin.
-		{"label too wide", 2, 24},
+		{"label too wide", 2, 24, ""},
+		{"label too wide, a stop of its own", 2, 21, `<w:tabs><w:tab w:val="left" w:pos="900"/></w:tabs>`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body := `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="` + strconv.Itoa(tc.num) + `"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`
+			body := `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="` + strconv.Itoa(tc.num) + `"/></w:numPr>` + tc.tabs + `</w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`
 			styles := `<w:styles ` + nsDecl + `><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>`
 			b := build(t, body, map[string]string{"word/numbering.xml": numbering, "word/settings.xml": settings, "word/styles.xml": styles})
 			items := find(b.root, func(n *layout.Node) bool { return n.Marker != nil })

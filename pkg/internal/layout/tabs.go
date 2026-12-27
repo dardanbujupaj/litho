@@ -44,8 +44,15 @@ func (e *engine) officeStep(st *css.Style, lang string) float64 {
 // root (ECMA-376 Part 1, 17.3.1.37 and 17.15.1.25; ODF 1.3 Part 3, 17.8
 // and 20.389): the first custom stop, bar stops aside, whose position lies
 // past at, else the first multiple of the default interval past both at and
-// the last custom stop, a left stop. ok is false when there is no stop: a
+// the last custom stop, a left stop, counted from the margin box's start
+// edge under css.Office.TabFromMargin. ok is false when there is no stop: a
 // zero interval past the custom stops.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/fdo76591.docx: in a paragraph of a left
+//     indent of 90 points and a first line of 54, Word sets the text after
+//     the third tab 324 points from the margin, nine intervals of 36.
 func (e *engine) nextStop(root *box, at float64) (css.TabStop, bool) {
 	last := 0.0
 	for _, ts := range root.st.TabStops {
@@ -61,8 +68,16 @@ func (e *engine) nextStop(root *box, at float64) (css.TabStop, bool) {
 	if step <= eps {
 		return css.TabStop{}, false
 	}
-	base := max(at, last)
-	return css.TabStop{Pos: (math.Floor(base/step+eps) + 1) * step}, true
+	indent := 0.0
+	if root.st.TabFromMargin {
+		side := css.Left
+		if root.st.Direction == css.RTL {
+			side = css.Right
+		}
+		indent = root.m[side] + root.bd[side] + root.pd[side]
+	}
+	base := max(at, last) + indent
+	return css.TabStop{Pos: float64((math.Floor(base/step+eps)+1)*step) - indent}, true
 }
 
 // absoluteStop returns the stop an absolute tab abs of the block

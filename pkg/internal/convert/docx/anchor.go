@@ -52,6 +52,10 @@ type placement struct {
 	// top-left corner (20.4.2.13 simplePos, the anchor's simplePos on).
 	simple           bool
 	simpleX, simpleY float64
+	// indent is the left edge of the box of the drawing's paragraph, from
+	// its column's, and indentR its right edge from the column's: the
+	// paragraph an absolutely positioned drawing is laid out in.
+	indent, indentR float64
 	// outOfCell places a drawing anchored in a table cell as one outside
 	// the table (20.4.2.3 layoutInCell off).
 	outOfCell bool
@@ -182,11 +186,21 @@ func fromPageV(rel string) bool {
 //     of paragraph offsets -306.75, 133.9, 142.15 and 738.4 points on one
 //     page, the first cut by the page's top edge, the last by its bottom,
 //     the two others by its left and right edges.
+//   - libreoffice/docx ooxmlexport/fdo76591.docx: Word prints a text box
+//     of margin-left -13.95 points, in a paragraph of a left indent of
+//     -54, 13.95 points left of the margin.
 //   - libreoffice/docx ooxmlimport/tdf105143.docx: Word prints a VML
 //     shape of margin-top 248.65 points from 319.55 to 386.9 on a page
 //     366.85 points tall.
 func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 	st := n.Style
+	if ps := sink.para; ps != nil {
+		p.indent = ps.Margin[css.Left].Value + ps.Border[css.Left].Width
+		p.indentR = ps.Margin[css.Right].Value + ps.Border[css.Right].Width
+	}
+	if p.relH == "character" {
+		p.indent = 0
+	}
 	// A box as wide as its lines aligned by its right edge or its
 	// middle is placed by the width it is laid out at in Word's floats
 	// alone; elsewhere it keeps its extent.
@@ -301,7 +315,7 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 		if band {
 			d.marginAnchors = append(d.marginAnchors, pendingAnchor{n: n, st: st, p: p, area: true, inPart: true})
 		}
-		st.Left, st.Top = css.Pts(p.posH), css.Pts(p.posV)
+		st.Left, st.Top = css.Pts(p.posH-p.indent), css.Pts(p.posV)
 		if p.relV == "paragraph" {
 			d.fromPara = append(d.fromPara, n)
 		}
@@ -324,6 +338,7 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 			default:
 				st.Top = css.Pts(0)
 			}
+			st.Left = css.Pts(p.posH)
 			if !fromPageH(p.relH) {
 				st.Left = css.Pts(p.posH + d.cellPad)
 			}
@@ -348,7 +363,7 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 		case p.alignH == "center":
 			st.Left = css.Dimension{Kind: css.Percent, Value: 0.5}
 		case p.alignH == "right" || p.alignH == "outside":
-			st.Left, st.Right = css.Dimension{Kind: css.Auto}, css.Pts(0)
+			st.Left, st.Right = css.Dimension{Kind: css.Auto}, css.Pts(-p.indentR)
 		}
 		sink.positioned = true
 	}
@@ -540,7 +555,7 @@ func (a pendingAnchor) resolve(s *section) {
 		st.Margin[css.Left] = css.Pts(max(0, x-left))
 		return
 	case !a.page:
-		st.Left = css.Pts(x - left)
+		st.Left = css.Pts(x - left - p.indent)
 		return
 	}
 	if !fromPageH(p.relH) {

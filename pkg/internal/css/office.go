@@ -32,8 +32,8 @@ package css
 // keep every space.
 type TabStop struct {
 	// Pos is the stop's position in points from the start edge of the
-	// containing block's content box, the edge the paragraph's indent is
-	// measured from. It is finite and at least 0.
+	// container's content box, the paragraph's indent. It is finite and
+	// at least 0.
 	Pos float64
 	// Align says what the text after the tab, up to the next tab or the
 	// end of the line, aligns on the stop.
@@ -435,6 +435,12 @@ type Office struct {
 	// rules. No CSS property sets it; it sits in the padding after
 	// ExactOpenSides, to keep Style in its size class.
 	RubyRaised bool
+	// TabFromMargin counts the multiples of [Style.TabSize] that follow
+	// the stops of [Style.TabStops] from the start edge of the block
+	// container's margin box, a paragraph's margin, as Word counts them
+	// (ECMA-376 Part 1, 17.15.1.25), where they otherwise count from its
+	// content box, a paragraph's indent.
+	TabFromMargin bool
 	// RubyRaise is the raise of [Office.RubyRaised] in points. It is a
 	// float32, placed in the padding after ExactOpenSides, to keep Style
 	// in its size class.

@@ -120,6 +120,14 @@ func TestTabs_Office(t *testing.T) {
 			"abc\tx\ty", 300, nil, "", "a@0,8 b@10,8 c@20,8 x@40,8 y@80,8",
 		},
 		{
+			"the default ones from the margin",
+			[]css.TabStop{stop(25, L, none)},
+			"abc\tx\ty", 300, []func(*css.Style){func(s *css.Style) {
+				s.TabFromMargin = true
+				s.Margin[css.Left] = css.Pts(px(30))
+			}}, "", "a@30,8 b@40,8 c@50,8 x@80,8 y@120,8",
+		},
+		{
 			"however close the stop",
 			[]css.TabStop{stop(31, L, none)},
 			"abc\tx", 300, nil, "", "a@0,8 b@10,8 c@20,8 x@31,8",

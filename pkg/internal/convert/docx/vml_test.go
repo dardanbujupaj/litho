@@ -308,6 +308,41 @@ func TestVML_TextBoxAnchor(t *testing.T) {
 	}
 }
 
+// TestPlace_ColumnOfAnIndentedParagraph measures a drawing positioned from
+// the column from the column's edge, whatever its paragraph's indents, in
+// the body and in a table cell, and the paragraph's default tab
+// stops from the margin (17.15.1.25).
+func TestPlace_ColumnOfAnIndentedParagraph(t *testing.T) {
+	t.Parallel()
+	para := func(style string) string {
+		return `<w:p><w:pPr><w:ind w:left="-1080" w:right="400"/></w:pPr><w:r><w:pict><v:rect style="position:absolute;width:50pt;height:30pt;` + style + `" fillcolor="red"/></w:pict></w:r></w:p>`
+	}
+	cell := func(p string) string {
+		return `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>` + p + `</w:tc></w:tr></w:tbl><w:p/>`
+	}
+	for _, tc := range []struct {
+		name, body  string
+		left, right css.Dimension
+	}{
+		{"offset", para("margin-left:-14pt"), css.Pts(40), css.Dimension{Kind: css.Auto}},
+		{"aligned left", para("mso-position-horizontal:left"), css.Pts(54), css.Dimension{Kind: css.Auto}},
+		{"offset in the box of a cell", cell(para("margin-left:-14pt;mso-position-vertical-relative:margin")), css.Pts(-14 + unstyledCellMargin), css.Dimension{Kind: css.Auto}},
+		{"aligned right in a cell", cell(para("mso-position-horizontal:right")), css.Dimension{Kind: css.Auto}, css.Pts(-20)},
+	} {
+		b := build(t, tc.body, nil)
+		ns := find(b.root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 || ns[0].Style.Left != tc.left || ns[0].Style.Right != tc.right {
+			t.Errorf("%s: %d drawings, want one at left %v, right %v", tc.name, len(ns), tc.left, tc.right)
+			for _, n := range ns {
+				t.Logf("left %v, right %v", n.Style.Left, n.Style.Right)
+			}
+		}
+		if ps := role(b.root, "P"); !ps[0].Style.TabFromMargin {
+			t.Errorf("%s: default tab stops do not count from the margin", tc.name)
+		}
+	}
+}
+
 // TestDrawings_RunPosition lowers an object and a picture of the line by
 // the position of their run (17.3.2.24).
 func TestDrawings_RunPosition(t *testing.T) {
