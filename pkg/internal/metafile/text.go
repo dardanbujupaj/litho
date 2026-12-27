@@ -156,6 +156,31 @@ func charsetEncoding(charset uint8) encoding.Encoding {
 	return nil
 }
 
+// letters are what [player.checkWidth] takes a font's average width from.
+const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// checkWidth reports, once a font object, a font whose stated average
+// character width is far from the one it draws at, that of the style st:
+// its text is meant narrower or wider than it is drawn. unit is the shaped
+// text's units of a logical unit. A program that states the font's own
+// width counts every glyph, or the lower case alone, so the letters'
+// average differs from it by a third.
+func (p *player) checkWidth(f *font, st text.Style, unit float64) {
+	if f.width == 0 || f.widthChecked {
+		return
+	}
+	f.widthChecked = true
+	para, _, err := p.opts.Fonts.Shape(p.ctx, []text.ParagraphRun{{Text: letters, Style: st}}, text.ParagraphOptions{})
+	if err != nil {
+		return
+	}
+	defer para.Release()
+	own := para.Line(0, para.Len(), false).Width / float64(len(letters))
+	if ratio := math.Abs(f.width) * unit / own; ratio < 0.5 || ratio > 1.5 {
+		p.approximated("text of a font narrowed or widened is drawn at the font's own width")
+	}
+}
+
 // drawText draws the run t at the logical reference point ref under the
 // text record's options and its logical rectangle rect ([MS-EMF] 2.2.5
 // EmrText, [MS-WMF] 2.3.3.5 META_EXTTEXTOUT): the font's escapement and
@@ -266,6 +291,7 @@ func (p *player) drawText(ref pt, t textRun, opts uint32, rect *box) {
 		return
 	}
 	kx := float64(k*xs) / ys
+	p.checkWidth(f, st, xs/kx)
 	extra := d.charExtra
 	var xsOf func(int) float64
 	width := line.Width
@@ -379,6 +405,9 @@ func (p *player) drawText(ref pt, t textRun, opts uint32, rect *box) {
 		p.extend(apply(g, c))
 	}
 	saved := d.clip
+	if opts&etoClipped != 0 && rect != nil && (m.B != 0 || m.C != 0) {
+		p.approximated("turned text is drawn past its clipping rectangle")
+	}
 	if opts&etoClipped != 0 && rect != nil && m.B == 0 && m.C == 0 {
 		a, b := apply(m, pt{X: rect.x0, Y: rect.y0}), apply(m, pt{X: rect.x1, Y: rect.y1})
 		p.intersectClip([]box{{a.X, a.Y, b.X, b.Y}}, false)

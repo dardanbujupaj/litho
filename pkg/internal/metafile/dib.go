@@ -99,6 +99,9 @@ func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, op
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := d.Model().(color.Palette); ok && usage != 0 {
+		p.approximated("a bitmap coloured by palette indices is drawn in greys")
+	}
 	mem := limits.BudgetFrom(p.ctx)
 	charged, err := mem.ChargePicture(d.Width, d.Height, color.NRGBAModel)
 	if err != nil {

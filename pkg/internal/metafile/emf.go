@@ -36,7 +36,9 @@ const (
 	emrSetTextAlign            = 22
 	emrSetTextColor            = 24
 	emrSetBkColor              = 25
+	emrOffsetClipRgn           = 26
 	emrMoveToEx                = 27
+	emrSetMetaRgn              = 28
 	emrExcludeClipRect         = 29
 	emrIntersectClipRect       = 30
 	emrScaleViewportExtEx      = 31
@@ -57,6 +59,7 @@ const (
 	emrChord                   = 46
 	emrPie                     = 47
 	emrCreatePalette           = 49
+	emrExtFloodFill            = 53
 	emrLineTo                  = 54
 	emrArcTo                   = 55
 	emrPolyDraw                = 56
@@ -68,11 +71,13 @@ const (
 	emrFillPath                = 62
 	emrStrokeAndFillPath       = 63
 	emrStrokePath              = 64
+	emrWidenPath               = 66
 	emrSelectClipPath          = 67
 	emrAbortPath               = 68
 	emrComment                 = 70
 	emrFillRgn                 = 71
 	emrFrameRgn                = 72
+	emrInvertRgn               = 73
 	emrPaintRgn                = 74
 	emrExtSelectClipRgn        = 75
 	emrBitBlt                  = 76
@@ -98,10 +103,14 @@ const (
 	emrPolyTextOutA            = 96
 	emrPolyTextOutW            = 97
 	emrCreateColorSpace        = 99
+	emrGLSRecord               = 102
+	emrGLSBoundedRecord        = 103
 	emrSmallTextOut            = 108
 	emrAlphaBlend              = 114
+	emrSetLayout               = 115
 	emrTransparentBlt          = 116
 	emrGradientFill            = 118
+	emrSetTextJustification    = 120
 	emrCreateColorSpaceW       = 122
 )
 
@@ -256,7 +265,8 @@ func drawsSomething(t uint32) bool {
 		emrBitBlt, emrStretchBlt, emrMaskBlt, emrPlgBlt, emrSetDIBitsToDevice, emrStretchDIBits, emrExtTextOutA,
 		emrExtTextOutW, emrPolyBezier16, emrPolygon16, emrPolyline16, emrPolyBezierTo16, emrPolylineTo16,
 		emrPolyPolyline16, emrPolyPolygon16, emrPolyDraw16, emrPolyTextOutA, emrPolyTextOutW, emrSmallTextOut,
-		emrAlphaBlend, emrTransparentBlt, emrGradientFill:
+		emrAlphaBlend, emrTransparentBlt, emrGradientFill,
+		emrInvertRgn, emrExtFloodFill, emrGLSRecord, emrGLSBoundedRecord:
 		return true
 	}
 	return false
@@ -592,6 +602,28 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		p.unsupported("POLYTEXTOUT")
 	case emrGradientFill:
 		p.gradientFill(r)
+	case emrInvertRgn, emrExtFloodFill:
+		p.unsupported("region inversion and flood fill")
+	case emrGLSRecord, emrGLSBoundedRecord:
+		p.unsupported("OpenGL")
+	case emrOffsetClipRgn:
+		if d.clip != nil {
+			p.ignored("clip offset")
+		}
+	case emrSetMetaRgn:
+		if d.clip != nil {
+			p.ignored("meta-region")
+		}
+	case emrWidenPath:
+		p.ignored("path widening")
+	case emrSetLayout:
+		if r.u32(8) != 0 {
+			p.ignored("mirrored layout")
+		}
+	case emrSetTextJustification:
+		if r.i32(8) != 0 {
+			p.ignored("text justification")
+		}
 	}
 }
 
@@ -717,6 +749,7 @@ func (p *player) fillRegion(typ uint32, r *rec) {
 	}
 	if typ == emrFrameRgn {
 		if b.style != bsNull {
+			p.approximated("the frame of a region is drawn as a thin line")
 			p.paint(&typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: b.color, Width: 1}})
 		}
 	} else if f := p.fill(); f != nil {
@@ -847,6 +880,8 @@ func (p *player) blit(a blitArgs) {
 			if f := p.fill(); f != nil {
 				p.blend(&typeset.Path{Ops: p.boxPath(dst.norm()), Fill: f}, typeset.BlendDifference)
 			}
+		default:
+			p.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a fill under the raster operation 0x%08X is not drawn", rop))
 		}
 		return
 	}
@@ -897,6 +932,9 @@ func (p *player) blit(a blitArgs) {
 	case ropSrcInvert:
 		p.blend(frag, typeset.BlendDifference)
 	default:
+		if rop != ropSrcCopy && rop != ropNotSrcCopy {
+			p.approximated(fmt.Sprintf("a bitmap under the raster operation 0x%08X is drawn over what lies beneath it", rop))
+		}
 		p.flushStroke()
 		p.emit(frag)
 	}
@@ -921,10 +959,7 @@ func (p *player) extTextOut(r *rec, wide bool) {
 	if r.bad {
 		return
 	}
-	if n > maxTextChars {
-		p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("text past %d characters a record was left out", maxTextChars))
-		n = maxTextChars
-	}
+	n = p.textLength(n)
 	unit := uint32(1)
 	if wide {
 		unit = 2
@@ -942,6 +977,9 @@ func (p *player) extTextOut(r *rec, wide bool) {
 		if b := r.span(offDx, n*step); b != nil {
 			dx = make([]float64, n)
 			for i := range dx {
+				if step == 8 && binary.LittleEndian.Uint32(b[uint32(i)*step+4:]) != 0 { //nolint:gosec // i < n, the array holds n*step bytes
+					p.approximated("text whose characters step up or down is drawn on one line")
+				}
 				dx[i] = float64(int32(binary.LittleEndian.Uint32(b[uint32(i)*step:]))) //nolint:gosec // a signed spacing; i < n, the array holds n*step bytes
 			}
 		} else {
@@ -965,6 +1003,16 @@ func (p *player) extTextOut(r *rec, wide bool) {
 	p.drawText(ref, t, opts, rp)
 }
 
+// textLength returns the characters of a text record of n drawn,
+// [maxTextChars] at most, with a warning past it.
+func (p *player) textLength(n uint32) uint32 {
+	if n > maxTextChars {
+		p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("text past %d characters a record was left out", maxTextChars))
+		return maxTextChars
+	}
+	return n
+}
+
 // smallTextOut plays an EMR_SMALLTEXTOUT record ([MS-EMF] 2.3.5.37): a
 // string at a point, its clipping rectangle left out under ETO_NO_RECT and
 // its characters one byte each under ETO_SMALL_CHARS.
@@ -985,7 +1033,7 @@ func (p *player) smallTextOut(r *rec) {
 		rect = &b
 		at = 52
 	}
-	n = min(n, maxTextChars)
+	n = p.textLength(n)
 	var t textRun
 	if opts&smallChars != 0 {
 		raw := r.bytes(at, int(n)) // fits int: at most maxTextChars
@@ -1028,11 +1076,15 @@ func (p *player) gradientFill(r *rec) {
 	}
 	base := 36 + 16*len(vs)
 	m := p.matrix()
+	if mode == 2 && nt > 0 {
+		p.approximated("a triangle of a gradient is drawn in one colour")
+	}
 	for i := range int(nt) { // fits int: at most len(r.b)/12, checked above
 		if mode == 2 {
 			o := base + 12*i
 			a, b, c := r.u32(o), r.u32(o+4), r.u32(o+8)
 			if a >= nv || b >= nv || c >= nv {
+				p.skipped("EMF gradient")
 				continue
 			}
 			va, vb, vc := vs[a], vs[b], vs[c]
@@ -1047,6 +1099,7 @@ func (p *player) gradientFill(r *rec) {
 		o := base + 8*i
 		a, b := r.u32(o), r.u32(o+4)
 		if a >= nv || b >= nv {
+			p.skipped("EMF gradient")
 			continue
 		}
 		va, vb := vs[a], vs[b]

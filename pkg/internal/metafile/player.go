@@ -136,6 +136,22 @@ func (p *player) unsupported(what string) {
 	p.warn(warn.ContentUnsupported, warn.Omitted, what+" records are not drawn")
 }
 
+// ignored reports a record kind that changes how the records after it
+// draw, and is not applied.
+func (p *player) ignored(what string) {
+	p.approximated(what + " records are not applied")
+}
+
+// approximated reports what draws otherwise than its records ask.
+func (p *player) approximated(msg string) {
+	p.warn(warn.ContentUnsupported, warn.Approximated, msg)
+}
+
+// skipped reports a record that does not read and is left out alone.
+func (p *player) skipped(what string) {
+	p.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a malformed %s record is left out", what))
+}
+
 // pageToDevice returns the transform from page space to device space
 // ([MS-EMF] 3.1.1.1.1): the window maps onto the viewport, by the
 // extents the mapping mode fixes or the records set. A WMF maps its
@@ -184,6 +200,7 @@ const maxScale = 1 << 40
 func (p *player) matrix() typeset.Matrix {
 	m := then(p.dc.world, p.pageToDevice())
 	if !boundedMatrix(m, maxScale) {
+		p.approximated("a transform out of range is not applied")
 		return typeset.Identity
 	}
 	return m
@@ -273,6 +290,7 @@ func (p *player) stroke(m typeset.Matrix) *typeset.Stroke {
 	if pn == nil || pn.style&psStyleMask == psNull || p.dc.rop2 == r2Nop {
 		return nil
 	}
+	p.checkROP2()
 	scale := meanScale(m)
 	w := float64(pn.width * scale)
 	geometric := pn.style&psGeometric != 0
@@ -337,9 +355,11 @@ func (p *player) fill() *typeset.Fill {
 	if b == nil || p.dc.rop2 == r2Nop {
 		return nil
 	}
-	switch b.style {
-	case bsNull:
+	if b.style == bsNull {
 		return nil
+	}
+	p.checkROP2()
+	switch b.style {
 	case bsHatched:
 		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: hatchTiling(b.hatch, b.color, p.hatchBackground())}
 	case bsPattern, bsDIBPattern, bsDIBPatternPT:
@@ -353,6 +373,14 @@ func (p *player) fill() *typeset.Fill {
 		}}
 	}
 	return &typeset.Fill{Rule: p.dc.fillRule, Color: b.color}
+}
+
+// checkROP2 reports a binary raster operation other than a copy ([MS-WMF]
+// 2.1.1.2), under which pens and brushes draw as copies all the same.
+func (p *player) checkROP2() {
+	if p.dc.rop2 != r2CopyPen {
+		p.approximated(fmt.Sprintf("lines and fills under the raster operation %d are drawn over what lies beneath them", p.dc.rop2))
+	}
 }
 
 // hatchBackground returns the colour a hatched brush fills between its
@@ -687,7 +715,7 @@ func (p *player) arc(b box, start, end pt, kind int) {
 // sweep degrees counterclockwise, and moves the current position to its
 // end ([MS-EMF] 2.3.5.1).
 func (p *player) angleArc(c pt, r, start, sweep float64) {
-	if r <= 0 || math.Abs(sweep) > 360*16 {
+	if r <= 0 {
 		return
 	}
 	sweep = math.Max(-360, math.Min(360, sweep))
@@ -823,6 +851,9 @@ func (p *player) setClip(rects []box, mode uint32) {
 	case 2, 3:
 		// A union or exclusive or widens the clip: the result is drawn
 		// with the region added to the rectangle the clip holds.
+		if mode == 3 {
+			p.approximated("a clip region combined by exclusive or is drawn as the union")
+		}
 		if p.dc.clip == nil {
 			return
 		}
@@ -834,6 +865,7 @@ func (p *player) setClip(rects []box, mode uint32) {
 			p.dc.clip = &clip{path: &typeset.Path{Ops: rectsOps(all), Fill: &typeset.Fill{Rule: typeset.NonZero}}}
 			return
 		}
+		p.approximated("a clip region added to a clip path is drawn unclipped")
 		p.dc.clip = nil
 	}
 }
@@ -861,6 +893,9 @@ func (p *player) intersectClip(rects []box, exclude bool) {
 	if old != nil {
 		*next = *old
 	}
+	if next.path != nil && (exclude || len(rects) != 1) {
+		p.secondClipPath()
+	}
 	switch {
 	case !exclude && len(rects) == 1:
 		r := rects[0].norm()
@@ -879,6 +914,12 @@ func (p *player) intersectClip(rects []box, exclude bool) {
 	p.dc.clip = next
 }
 
+// secondClipPath reports a clip narrowed by a second shape that is not one
+// rectangle: the clip keeps the last alone ([clip]).
+func (p *player) secondClipPath() {
+	p.approximated("a clip of several shapes is drawn under the last of them")
+}
+
 // clipPath narrows the clip to the device path ops under the fill rule by
 // the region mode mode.
 func (p *player) clipPath(ops []typeset.PathOp, rule typeset.FillRule, mode uint32) {
@@ -894,6 +935,9 @@ func (p *player) clipPath(ops []typeset.PathOp, rule typeset.FillRule, mode uint
 		next := &clip{}
 		if p.dc.clip != nil {
 			*next = *p.dc.clip
+		}
+		if next.path != nil {
+			p.secondClipPath()
 		}
 		next.path = path
 		p.dc.clip = next

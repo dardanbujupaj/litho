@@ -28,6 +28,15 @@ const (
 	metaDeleteObject          = 0x01F0
 	metaCreatePatternBrush    = 0x01F9
 	metaCreatePalette         = 0x00F7
+	metaInvertRegion          = 0x012A
+	metaPaintRegion           = 0x012B
+	metaSetLayout             = 0x0149
+	metaSetTextJustification  = 0x020A
+	metaOffsetClipRgn         = 0x0220
+	metaFillRegion            = 0x0228
+	metaFloodFill             = 0x0419
+	metaFrameRegion           = 0x0429
+	metaExtFloodFill          = 0x0548
 	metaSetBkColor            = 0x0201
 	metaSetTextColor          = 0x0209
 	metaSetWindowOrg          = 0x020B
@@ -356,7 +365,12 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 	case metaLineTo:
 		p.lineTo(wmfPoint(r, 0))
 	case metaPolygon, metaPolyline:
-		pts := wmfPoints(r, 2, int(r.i16(0)))
+		n := int(r.i16(0))
+		if n < 0 {
+			p.skipped("WMF polygon")
+			return
+		}
+		pts := wmfPoints(r, 2, n)
 		if !r.bad {
 			p.polyline(pts, fn == metaPolygon)
 		}
@@ -449,6 +463,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		}
 		p.add(object{brush: b})
 	case metaCreatePatternBrush:
+		p.approximated("a brush of a device-dependent bitmap is drawn in one colour")
 		p.add(object{brush: &brush{style: bsSolid, color: d.textColor}})
 	case metaCreatePalette:
 		p.add(object{})
@@ -458,8 +473,12 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		b := box{float64(r.i16(14)), float64(r.i16(16)), float64(r.i16(18)), float64(r.i16(20))}
 		if r.bad {
 			r.bad = false
+			p.skipped("WMF region")
 			p.add(object{region: []box{}})
 			return
+		}
+		if r.u16(10) > 1 {
+			p.approximated("a region of several bands is drawn as the box around it")
 		}
 		m := p.matrix()
 		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
@@ -515,6 +534,20 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		p.wmfBitmap(fn, r)
 	case metaBitBlt, metaStretchBlt:
 		p.unsupported("device-dependent bitmap")
+	case metaFillRegion, metaFrameRegion, metaInvertRegion, metaPaintRegion, metaFloodFill, metaExtFloodFill:
+		p.unsupported("region and flood fill")
+	case metaOffsetClipRgn:
+		if d.clip != nil {
+			p.ignored("clip offset")
+		}
+	case metaSetLayout:
+		if r.u16(0) != 0 {
+			p.ignored("mirrored layout")
+		}
+	case metaSetTextJustification:
+		if r.i16(2) != 0 {
+			p.ignored("text justification")
+		}
 	case metaEscape:
 	}
 }

@@ -44,6 +44,10 @@ const gmAdvanced = 2
 // is ([MS-WMF] 2.1.1.4): a pen or brush drawn under it paints nothing.
 const r2Nop = 11
 
+// r2CopyPen is the binary raster operation that paints the pen or brush
+// over the destination, the default.
+const r2CopyPen = 13
+
 // colorRef returns the colour of a ColorRef ([MS-WMF] 2.2.2.8): red, green
 // and blue in its low three bytes. A palette index (reserved byte 1) has
 // no palette to read here and draws black, as a device without a palette
@@ -125,6 +129,8 @@ type font struct {
 	strikeout  bool
 	charset    uint8
 	face       string
+	// widthChecked is set once [player.checkWidth] has compared width.
+	widthChecked bool
 }
 
 // object is one entry of the object table: a pen, a brush, a font, or
@@ -221,7 +227,7 @@ func newDC() *dc {
 		bkColor:      typeset.Color{R: 1, G: 1, B: 1, A: 1},
 		bkMode:       bkOpaque,
 		fillRule:     typeset.EvenOdd,
-		rop2:         13,
+		rop2:         r2CopyPen,
 		arcDir:       adCounterClockwise,
 		graphicsMode: 1,
 		miter:        defaultMiter,
