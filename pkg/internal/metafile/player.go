@@ -78,6 +78,9 @@ type player struct {
 	// pxPerMM is the reference device's resolution, the device units of a
 	// millimetre, across and down ([MS-EMF] 2.2.9).
 	pxPerMM pt
+	// device and mm are the reference device's size in pixels and in
+	// millimetres, zero for a WMF or a header that states none.
+	device, mm pt
 	// wmf marks a WMF, whose logical units map to its frame through the
 	// window alone; ref is that frame.
 	wmf bool

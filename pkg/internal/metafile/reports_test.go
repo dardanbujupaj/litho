@@ -14,6 +14,25 @@ func checker() (bmi, bits []byte) {
 	return bmi, []byte{0x80, 0, 0, 0, 0x40, 0, 0, 0}
 }
 
+// TestParse_IsotropicWindowWithoutViewport checks that a window set in the
+// isotropic mode maps onto the device's own size, y up, until a viewport
+// is set.
+func TestParse_IsotropicWindowWithoutViewport(t *testing.T) {
+	e := newEMF(100, 100).
+		add(emrSetMapMode, uint32(mmIsotropic)).
+		add(emrSetWindowExtEx, int32(1000), int32(1000)).
+		add(emrSetViewportOrgEx, int32(0), int32(100)).
+		add(emrRectangle, int32(100), int32(200), int32(500), int32(400))
+	ps := paths(parseOK(t, e.bytes()).frags)
+	if len(ps) != 1 || !nearBox(bounds(ps[0]), box{10, 60, 50, 80}) {
+		t.Fatalf("paths %v, want one over 10,60 to 50,80", ps)
+	}
+	e.add(emrSetViewportExtEx, int32(50), int32(-50)).add(emrRectangle, int32(100), int32(200), int32(500), int32(400))
+	if ps = paths(parseOK(t, e.bytes()).frags); len(ps) != 2 || !nearBox(bounds(ps[1]), box{5, 80, 25, 90}) {
+		t.Fatalf("paths %v, want the second over 5,80 to 25,90", ps)
+	}
+}
+
 // TestParse_ReportsWhatDrawsOtherwise checks that records left out, or
 // drawn otherwise than they ask, leave one warning each.
 func TestParse_ReportsWhatDrawsOtherwise(t *testing.T) {

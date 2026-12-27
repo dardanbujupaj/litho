@@ -206,6 +206,7 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 	w = frame.w() / p.pxPerMM.X * 72 / 25.4
 	h = frame.h() / p.pxPerMM.Y * 72 / 25.4
 	p.title = hd.title
+	p.device, p.mm = hd.device, hd.mm
 	p.objs = make([]object, 0, min(hd.handles, 1024))
 
 	off, n := 0, 0
@@ -450,6 +451,13 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		p.paint(&typeset.Path{Ops: rectOps(box{a.X, a.Y, a.X + 1, a.Y + 1}), Fill: &typeset.Fill{Color: colorRef(c)}})
 	case emrSetMapMode:
 		if v := r.u32(8); v >= mmText && v <= mmAnisotropic {
+			if v == mmIsotropic && d.mapMode != mmIsotropic && p.device.X > 0 && p.device.Y > 0 && p.mm.X > 0 && p.mm.Y > 0 {
+				// The mode starts from tenths of a millimetre, y up, until
+				// the records set its extents: a window alone maps onto the
+				// whole device.
+				d.winExt = pt{X: p.mm.X * 10, Y: p.mm.Y * 10}
+				d.vpExt = pt{X: p.device.X, Y: -p.device.Y}
+			}
 			d.mapMode = int(v) // fits int: at most mmAnisotropic, checked above
 		}
 	case emrSetBkMode:
