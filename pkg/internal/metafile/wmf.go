@@ -483,46 +483,9 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		a, c := apply(m, pt{X: b.x0, Y: b.y0}), apply(m, pt{X: b.x1, Y: b.y1})
 		p.add(object{region: []box{{a.X, a.Y, c.X, c.Y}}})
 	case metaTextOut:
-		n := int(r.i16(0))
-		if n < 0 || n > maxTextChars {
-			p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("text past %d characters a record was left out", maxTextChars))
-			return
-		}
-		s := r.bytes(2, n)
-		at := 2 + n + n%2
-		q := wmfPoint(r, at)
-		if r.bad {
-			return
-		}
-		p.drawText(q, byteRun(s, d.font.charset, nil), 0, nil)
+		p.wmfTextOut(r)
 	case metaExtTextOut:
-		q := wmfPoint(r, 0)
-		n, opts := int(r.i16(4)), uint32(r.u16(6))
-		if r.bad || n < 0 {
-			return
-		}
-		n = min(n, maxTextChars)
-		at := 8
-		var rect *box
-		if opts&(etoOpaque|etoClipped) != 0 {
-			b := box{float64(r.i16(8)), float64(r.i16(10)), float64(r.i16(12)), float64(r.i16(14))}
-			rect = &b
-			at = 16
-		}
-		s := r.bytes(at, n)
-		if r.bad {
-			return
-		}
-		var dx []float64
-		if dxAt := at + n + n%2; r.has(dxAt, 2*n) {
-			dx = make([]float64, n)
-			for i := range dx {
-				dx[i] = float64(r.i16(dxAt + 2*i))
-			}
-		} else {
-			r.bad = false
-		}
-		p.drawText(q, byteRun(s, d.font.charset, dx), opts, rect)
+		p.wmfExtTextOut(r)
 	case metaPatBlt:
 		rop := r.u32(0)
 		h, w, y, x := float64(r.i16(4)), float64(r.i16(6)), float64(r.i16(8)), float64(r.i16(10))
@@ -549,6 +512,64 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 		}
 	case metaEscape:
 	}
+	if r.bad && (fn == metaTextOut || fn == metaExtTextOut) {
+		// As in an EMF ([player.emfRecord]).
+		p.skipped("WMF text")
+		r.bad = false
+	}
+}
+
+// wmfTextOut plays a META_TEXTOUT record ([MS-WMF] 2.3.3.20).
+func (p *player) wmfTextOut(r *rec) {
+	n := int(r.i16(0))
+	if n < 0 {
+		p.skipped("WMF text")
+		return
+	}
+	s := r.bytes(2, int(p.textLength(uint32(n)))) //nolint:gosec // n is 0 to 32767, and the result at most maxTextChars
+	at := 2 + n + n%2
+	q := wmfPoint(r, at)
+	if r.bad {
+		return
+	}
+	p.drawText(q, byteRun(s, p.dc.font.charset, nil), 0, nil)
+}
+
+// wmfExtTextOut plays a META_EXTTEXTOUT record ([MS-WMF] 2.3.3.5).
+func (p *player) wmfExtTextOut(r *rec) {
+	q := wmfPoint(r, 0)
+	n, opts := int(r.i16(4)), uint32(r.u16(6))
+	if r.bad {
+		return
+	}
+	if n < 0 {
+		// A count is positive ([MS-WMF] 2.3.3.5): of a negative one the
+		// low byte is read, the high byte being chance.
+		n &= 0xFF
+	}
+	count := n
+	n = int(p.textLength(uint32(n))) // fits int: at most maxTextChars
+	at := 8
+	var rect *box
+	if opts&(etoOpaque|etoClipped) != 0 {
+		b := box{float64(r.i16(8)), float64(r.i16(10)), float64(r.i16(12)), float64(r.i16(14))}
+		rect = &b
+		at = 16
+	}
+	s := r.bytes(at, n)
+	if r.bad {
+		return
+	}
+	var dx []float64
+	if dxAt := at + count + count%2; r.has(dxAt, 2*n) {
+		dx = make([]float64, n)
+		for i := range dx {
+			dx[i] = float64(r.i16(dxAt + 2*i))
+		}
+	} else {
+		r.bad = false
+	}
+	p.drawText(q, byteRun(s, p.dc.font.charset, dx), opts, rect)
 }
 
 // add stores o in the lowest free slot of the table, as a WMF's object

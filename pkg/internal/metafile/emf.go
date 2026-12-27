@@ -631,6 +631,12 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 			p.ignored("text justification")
 		}
 	}
+	if r.bad && (typ == emrExtTextOutW || typ == emrExtTextOutA || typ == emrSmallTextOut) {
+		// A string whose bytes are not there changes nothing the records
+		// after it read.
+		p.skipped("EMF text")
+		r.bad = false
+	}
 }
 
 // stop reports whether err ends the picture: the context's end or a

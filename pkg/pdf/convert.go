@@ -744,7 +744,7 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 //     One whose EMF records do not repeat the EMF+ ones is drawn from what
 //     they hold, with a [models.WarningPictureFormatUnsupported]. A record
 //     that does not read ends the picture, with a warning, what was drawn
-//     before it kept.
+//     before it kept; a text record is left out alone.
 //
 // # Structure
 //

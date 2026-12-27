@@ -96,6 +96,47 @@ func TestParse_MonochromePatternBrush(t *testing.T) {
 	}
 }
 
+// TestParse_SkipsMalformedText checks that a text record whose string is
+// not there is left out with a warning, and the records after it drawn.
+func TestParse_SkipsMalformedText(t *testing.T) {
+	bad := extTextOutW(0, 0, "AB", nil)
+	bad[10] = uint32(1 << 20) // the string's offset
+	small := []any{int32(0), int32(0), uint32(100), uint32(0x100), uint32(1), float32(1), float32(1)}
+	w := &wmfBuilder{bbox: [4]int16{0, 0, 100, 100}, inch: 72}
+	w.add(metaExtTextOut, int16(0), int16(0), int16(100), uint16(0), []byte("AB")).
+		add(metaTextOut, int16(100), []byte("AB")).
+		add(metaRectangle, int16(50), int16(50), int16(0), int16(0))
+	rect := []any{int32(0), int32(0), int32(50), int32(50)}
+	for name, data := range map[string][]byte{
+		"ext":   newEMF(100, 100).add(emrExtTextOutW, bad...).add(emrRectangle, rect...).bytes(),
+		"small": newEMF(100, 100).add(emrSmallTextOut, small...).add(emrRectangle, rect...).bytes(),
+		"wmf":   w.bytes(),
+	} {
+		pic := parseOK(t, data)
+		if n := len(paths(pic.frags)); n != 1 {
+			t.Errorf("%s: %d paths drawn, want the rectangle after the text", name, n)
+		}
+		if w := pic.Warnings(); len(w) != 1 || w[0].Code != warn.PictureUnreadable || w[0].Effect != warn.Omitted {
+			t.Errorf("%s: warnings %v, want one of the text", name, w)
+		}
+	}
+}
+
+// TestParse_WMFTextCountLowByte checks that the count of a META_EXTTEXTOUT
+// record is read from its low byte when it is negative.
+func TestParse_WMFTextCountLowByte(t *testing.T) {
+	w := &wmfBuilder{bbox: [4]int16{0, 0, 100, 100}, inch: 72}
+	w.add(metaExtTextOut, int16(50), int16(10), uint16(0xFE02), uint16(0), []byte("AB"), int16(20), int16(20))
+	pic := parseOK(t, w.bytes())
+	ts := texts(pic.frags)
+	if len(ts) != 1 || len(ts[0].Glyphs) != 2 {
+		t.Fatalf("texts %v, want one of two glyphs", ts)
+	}
+	if w := pic.Warnings(); len(w) != 0 {
+		t.Errorf("warnings %v", w)
+	}
+}
+
 // TestParse_ReportsWhatDrawsOtherwise checks that records left out, or
 // drawn otherwise than they ask, leave one warning each.
 func TestParse_ReportsWhatDrawsOtherwise(t *testing.T) {

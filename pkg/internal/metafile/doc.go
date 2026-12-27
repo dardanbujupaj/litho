@@ -24,7 +24,8 @@
 // Every length, count and offset a record states is checked against the
 // bytes present; record counts, the object table, path points, the saved
 // contexts, bitmap pixels and text lengths are capped. A malformed record
-// ends the picture with a warning, keeping what was drawn before it.
+// ends the picture with a warning, keeping what was drawn before it; a
+// malformed text record alone is left out.
 //
 // A record that is not drawn, or not as it asks, leaves a warning. The
 // exception is a bitmap combined with what lies beneath it by AND, OR or
