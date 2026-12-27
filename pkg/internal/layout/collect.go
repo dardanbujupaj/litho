@@ -52,10 +52,13 @@ type ifcPara struct {
 	p *text.Paragraph
 	// held is what the engine charged for p, its characters and its shaped
 	// items, which [engine.releaseParas] gives back.
-	held  int64
-	runs  []text.ParagraphRun
-	infos []runInfo
-	n     int
+	held int64
+	// uncovered marks a paragraph past those the boxes of its context cover
+	// ([paraCost]).
+	uncovered bool
+	runs      []text.ParagraphRun
+	infos     []runInfo
+	n         int
 	// opens lists the inline boxes opening before a character in tree
 	// order, closes the ones closing after one, innermost first, and
 	// floats the floats anchored before one.
@@ -220,7 +223,7 @@ func (e *engine) ifcOf(b *box) *ifcData {
 		c.d.order[k] = i
 	}
 	for _, p := range c.d.paras {
-		if e.err != nil {
+		if e.tick(); e.err != nil {
 			break
 		}
 		p.index()
@@ -238,7 +241,7 @@ func (e *engine) ifcOf(b *box) *ifcData {
 
 // walk collects the box k and its descendants.
 func (c *collector) walk(k *box) {
-	if c.e.err != nil || c.done {
+	if c.e.tick(); c.e.err != nil || c.done {
 		return
 	}
 	c.d.boxes = append(c.d.boxes, k)
@@ -401,7 +404,10 @@ func (c *collector) breakPara() {
 	c.cur.tail = split
 	c.d.paras = append(c.d.paras, c.cur)
 	c.done = c.firstOnly
-	c.cur = &ifcPara{browser: c.e.opts.BrowserRules, cont: split}
+	c.cur = &ifcPara{browser: c.e.opts.BrowserRules, cont: split, uncovered: len(c.d.paras) > len(c.d.boxes)}
+	if c.e.tick(); c.cur.uncovered {
+		c.e.charge(paraCost, "paragraphs")
+	}
 	c.reopenBidi()
 	c.space = true
 }
@@ -481,7 +487,7 @@ func (c *collector) text(k *box) {
 				flush()
 				c.trimSpace()
 				c.breakPara()
-				if c.done {
+				if c.done || c.e.err != nil {
 					return
 				}
 			case r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f':
@@ -516,7 +522,7 @@ func (c *collector) text(k *box) {
 			// A collapsible space after the break starts a line and is
 			// removed (CSS Text 3, 4.1.2).
 			c.breakPara()
-			if c.done {
+			if c.done || c.e.err != nil {
 				return
 			}
 		case r == '\t':
@@ -722,7 +728,11 @@ func (e *engine) shapePara(b *box, p *ifcPara) {
 		opts.Direction = text.DirectionAuto
 	}
 	before := e.held
-	e.charge(int64(p.n)*paraRuneCost, "shaped paragraphs")
+	n := int64(p.n) * paraRuneCost
+	if p.uncovered {
+		n += shapedParaCost
+	}
+	e.charge(n, "shaped paragraphs")
 	para, rep, err := e.shape(p.runs, opts)
 	if err != nil {
 		e.fail(fmt.Errorf("shaping text: %w", err))

@@ -356,11 +356,19 @@ func (e *engine) relayout(y float64) bool {
 	return true
 }
 
-// tick counts one box generated or laid out and checks the context every
-// [ctxCheckEvery] of them.
+// tick counts one box generated, collected or laid out, one paragraph of
+// inline content or one item placed on its pages, and checks the context
+// every [ctxCheckEvery] of them.
 func (e *engine) tick() {
 	e.ticks++
-	if e.ticks%ctxCheckEvery != 0 || e.err != nil {
+	if e.ticks%ctxCheckEvery == 0 {
+		e.checkContext()
+	}
+}
+
+// checkContext fails the layout once its context ends.
+func (e *engine) checkContext() {
+	if e.err != nil {
 		return
 	}
 	if err := e.ctx.Err(); err != nil {

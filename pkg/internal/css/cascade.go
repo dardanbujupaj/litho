@@ -986,6 +986,7 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 		parent *html.Node
 		exit   bool
 	}
+	cs.m.ctx = ctx
 	stack := []frame{{n: root}}
 	cs.reuse.on = !opts.noReuse
 	for len(stack) > 0 {
@@ -1006,6 +1007,9 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 			}
 			cs.element(n, parent)
 			if cs.m.over {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				return nil, fmt.Errorf("computing styles past %d steps: %w", maxComputeSteps, ErrTooComplex)
 			}
 			parent = n

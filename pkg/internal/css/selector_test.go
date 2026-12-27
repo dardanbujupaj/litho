@@ -1,6 +1,9 @@
 package css
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -242,5 +245,22 @@ func TestSelector_ClassListSplitsOnASCIIWhitespace(t *testing.T) {
 	}
 	if s := c.of("s"); s.FontWeight != 400 {
 		t.Errorf("[class~=a] matched the class a b: weight %v", s.FontWeight)
+	}
+}
+
+// TestCompute_OneElementStopsWithTheContext ends the matching of an element
+// that thousands of rules search the subtree of, not only the walk from one
+// element to the next.
+func TestCompute_OneElementStopsWithTheContext(t *testing.T) {
+	root := parseHTML(t, "<div>"+strings.Repeat("<b></b>", 80)+"</div>")
+	var rules strings.Builder
+	for i := range stepsPerCheck / 40 {
+		fmt.Fprintf(&rules, "div:has(> .x%d) { color: red }\n", i)
+	}
+	r := NewResolver(a4, []Sheet{{Sheet: mustParse(t, rules.String()), Origin: Author}})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := r.Compute(ctx, root, ComputeOptions{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Compute: %v, want the context's error", err)
 	}
 }

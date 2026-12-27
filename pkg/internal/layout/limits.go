@@ -99,6 +99,24 @@ func (s *inlineState) chargeLine(l *lineBox) {
 //     character.
 const paraRuneCost = 64
 
+// paraCost is what one paragraph of an inline formatting context costs the
+// conversion's memory budget past those its boxes cover ([linesPerBox]), one
+// for each forced break: its [ifcPara] of 336 bytes, a run of 288 and its
+// [runInfo], which live as long as the layout. shapedParaCost is what its
+// shaped text holds beside its characters ([paraRuneCost]), its
+// [text.Paragraph] of 328 bytes, the small allocations of its slices and its
+// position indexes, which are released with it.
+//
+// # Corpus evidence
+//
+//   - probe, html: 10,000 lines of one letter in a pre-wrap block hold 2,387
+//     bytes of live heap a line at the end of block flow, 1,394 of them
+//     beside its characters, line box and glyphs (TestBoxCostCoversABox).
+const (
+	paraCost       = 704
+	shapedParaCost = 768
+)
+
 // maxTreeDepth bounds the nesting of the boxes the engine generates: a node
 // deeper than this is left out with a warning. Recursion guard, not
 // spec-mandated: box generation, layout and painting recurse once per

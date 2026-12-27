@@ -39,6 +39,14 @@ func TestBuilder_StopsOnCancel(t *testing.T) {
 	if _, err := newBuilder(ctx, doc, nil, office.Options{}).applyFormulas(doc); !errors.Is(err, context.Canceled) {
 		t.Errorf("applyFormulas on a cancelled context = %v, want context.Canceled", err)
 	}
+	// A conditional format's formula that reads no range counts too.
+	e := newFormulaEval(ctx, doc)
+	for range formulaStepsPerCheck {
+		e.evalAt("1=1", 0, 0, 0, 0, 0)
+	}
+	if v, ok := e.evalAt("1=1", 0, 0, 0, 0, 0); ok || !errors.Is(e.err, context.Canceled) {
+		t.Errorf("evalAt on a cancelled context = %v, %v, error %v, want context.Canceled", v, ok, e.err)
+	}
 	pdoc := newDoc(pivotSheet(Pivot{
 		Name: "P", Column: 5, SourceSheet: 0, Source: Range{LastRow: 4, LastColumn: 2},
 		Data: []PivotData{{Field: 2, Function: PivotSum}},

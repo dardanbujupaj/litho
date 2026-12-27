@@ -369,10 +369,10 @@ func (e *formulaEval) stored(g *grid, r, c int, cell *Cell) fval {
 // its relative references moved dr rows and dc columns. Each call is
 // charged to the reads [maxFormulaCells] bounds, one and a read per
 // [formulaCharsPerRead] characters, since a conditional format evaluates
-// its formula once a cell of a range the file sizes; past the bound it
-// computes nothing.
+// its formula once a cell of a range the file sizes; past the bound, or once
+// the context ends, it computes nothing.
 func (e *formulaEval) evalAt(f string, s, r, c, dr, dc int) (fval, bool) {
-	if e.reads += 1 + len(f)/formulaCharsPerRead; e.reads > maxFormulaCells {
+	if e.reads += 1 + len(f)/formulaCharsPerRead; e.reads > maxFormulaCells || !e.live() {
 		return fval{}, false
 	}
 	for {
@@ -1199,11 +1199,13 @@ func (e *formulaEval) eachCell(rg *frange, depth int, fn func(fval) bool) {
 }
 
 // formulaStepsPerCheck is how many rows and cells the ranges of the
-// formulas visit between two checks of the context.
+// formulas visit, and formulas evalAt is given, between two checks of the
+// context.
 const formulaStepsPerCheck = 4096
 
-// live counts one step of a range's walk and reports whether the
-// evaluation goes on: false once a check of ctx found it done.
+// live counts one step of a range's walk, or one formula given, and
+// reports whether the evaluation goes on: false once a check of ctx found
+// it done.
 func (e *formulaEval) live() bool {
 	if e.err != nil {
 		return false

@@ -454,7 +454,7 @@ func (e *engine) distribute(it *ditem, depth, n int, used map[*typeset.StructEle
 			e.repeat(k, depth, n, used, out)
 			continue
 		}
-		if e.err != nil {
+		if e.tick(); e.err != nil {
 			return out
 		}
 		if k.group {
@@ -601,7 +601,7 @@ func (e *engine) repeat(it *ditem, depth, n int, used map[*typeset.StructElem]bo
 		from = int(it.fx.from)
 	}
 	for p := from; p < n; p++ {
-		if e.err != nil {
+		if e.checkContext(); e.err != nil {
 			return
 		}
 		if e.pageFrags[p]+leaves > maxPageFragments {

@@ -29,11 +29,26 @@ type splitIndex struct {
 	// steps counts the line boxes and boxes the index reads and moves: the
 	// work the breaks cost, which tests bound.
 	steps int
+	// e is the engine whose context the index checks once steps reaches
+	// check.
+	e     *engine
+	check int
 }
 
-// newSplitIndex returns an empty index.
-func newSplitIndex() *splitIndex {
-	return &splitIndex{lazy: map[*box]*lazyFlow{}, flows: map[*box]*flowInfo{}}
+// newSplitIndex returns an empty index of e.
+func newSplitIndex(e *engine) *splitIndex {
+	return &splitIndex{lazy: map[*box]*lazyFlow{}, flows: map[*box]*flowInfo{}, e: e}
+}
+
+// stopped reports whether the layout ends, having checked the context when the
+// index has taken [ctxCheckEvery] steps since the last time: tables nested in
+// one another are read again for each level at every page.
+func (ix *splitIndex) stopped() bool {
+	if ix.steps >= ix.check {
+		ix.check = ix.steps + ctxCheckEvery
+		ix.e.checkContext()
+	}
+	return ix.e.err != nil
 }
 
 // lazyFlow is the content of a box that breaks have opened in, moving
@@ -469,7 +484,7 @@ func (ix *splitIndex) lineRange(b *box, fi *flowInfo, off, lo, hi float64) (int,
 // and hi, as [collectBreaks] adds them all, b's content standing off
 // above where it lies.
 func (ix *splitIndex) cands(b *box, off, lo, hi float64, soft bool, depth int, out *[]breakCand) {
-	if depth > maxTreeDepth {
+	if depth > maxTreeDepth || ix.stopped() {
 		return
 	}
 	fi := ix.info(b, off, depth)
@@ -581,7 +596,7 @@ func (ix *splitIndex) rowRange(td *tableData, off, lo, hi float64) (int, int) {
 // or below lo, +Inf when none is, b's content standing off above.
 func (ix *splitIndex) firstCand(b *box, off, lo float64, depth int) float64 {
 	best := math.Inf(1)
-	if depth > maxTreeDepth {
+	if depth > maxTreeDepth || ix.stopped() {
 		return best
 	}
 	fi := ix.info(b, off, depth)
@@ -673,7 +688,7 @@ func (ix *splitIndex) firstRowCand(w *box, off, lo float64, depth int) float64 {
 // not break inside it, as [wholeSpans] lists them, in the block container
 // b, whose content stands off above where it lies.
 func (ix *splitIndex) crosses(b *box, off, y float64, depth int) bool {
-	if depth > maxTreeDepth {
+	if depth > maxTreeDepth || ix.stopped() {
 		return false
 	}
 	fi := ix.info(b, off, depth)
@@ -727,7 +742,7 @@ func (ix *splitIndex) crosses(b *box, off, y float64, depth int) bool {
 // lists them, -Inf for none, b's content standing off above.
 func (ix *splitIndex) wholeEnd(b *box, off float64, depth int) float64 {
 	end := math.Inf(-1)
-	if depth > maxTreeDepth {
+	if depth > maxTreeDepth || ix.stopped() {
 		return end
 	}
 	fi := ix.info(b, off, depth)

@@ -1641,7 +1641,7 @@ func (e *engine) placeRows(td *tableData, rowH []float64, start float64) (float6
 		for _, sc := range cells {
 			if sc.live {
 				if ix == nil {
-					ix = newSplitIndex()
+					ix = newSplitIndex(e)
 					defer func() {
 						ix.flush()
 						e.splitSteps += ix.steps

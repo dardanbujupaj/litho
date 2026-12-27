@@ -3,8 +3,10 @@ package layout
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -73,5 +75,52 @@ func TestAssemble_StopsAtTheNextPage(t *testing.T) {
 	}
 	if asked != 1 {
 		t.Errorf("margin content asked of %d pages, want 1", asked)
+	}
+}
+
+// TestEngine_LongStepsStopAfterCancel checks that the steps a large document
+// spends on one box or one item of the display list stop once the context
+// ends: collecting the inline content of a block of many lines, and repeating
+// a fixed box on every page.
+//
+// # Corpus evidence
+//
+//   - litho/stress html-fixed-box-pages: a cancel came back after up to
+//     6.2 s before, 41 ms at most after.
+//   - probe, html: 2 million lines of a pre block, 391 ms before, 34 ms
+//     after.
+func TestEngine_LongStepsStopAfterCancel(t *testing.T) {
+	const lines = 4 * ctxCheckEvery
+	run := func(root *Node) (*engine, *box, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(t.Context())
+		pb := page(100, 100)
+		e, rb, err := layoutFlow(ctx, root, ahem(t), Options{Page: pb}, pb, nil, nil, css.HorizontalTB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(e.release)
+		return e, rb, cancel
+	}
+
+	pre := sty(func(s *css.Style) { s.WhiteSpace = css.Pre })
+	e, rb, cancel := run(el(sty(), txt(pre, strings.Repeat("a\n", lines))))
+	b := rb
+	for b.ifc == nil {
+		b = b.kids[0]
+	}
+	b.ifc = nil
+	cancel()
+	if d := e.ifcOf(b); !errors.Is(e.err, context.Canceled) || len(d.paras) > ctxCheckEvery+1 {
+		t.Errorf("collected %d of %d lines, error %v, want context.Canceled", len(d.paras), lines, e.err)
+	}
+
+	fixed := el(sty(func(s *css.Style) { s.Position = css.Fixed }, height(10), bg(css.Color{R: 1, A: 1})))
+	e, rb, cancel = run(el(sty(), fixed, el(sty(height(5000)))))
+	disp, _, _ := e.paint(rb)
+	cancel()
+	n := e.pageCount(rb, disp)
+	e.pageFrags = make([]int, n)
+	if pages := e.distribute(disp, 0, n, map[*typeset.StructElem]bool{}, map[typeset.Fragment]bool{}); !errors.Is(e.err, context.Canceled) || len(pages) > 1 {
+		t.Errorf("placed items on %d of %d pages, error %v, want context.Canceled", len(pages), n, e.err)
 	}
 }

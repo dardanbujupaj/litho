@@ -78,6 +78,12 @@ const maxVarTokens = 1 << 14
 //     20,000 elements of it spend the 2^27 steps in tests in 1.2 s.
 const maxComputeSteps = 1 << 27
 
+// stepsPerCheck is how many steps of maxComputeSteps the matcher spends
+// between two checks of its context: one element can spend them all, against
+// a selector that searches its subtree for each of thousands of rules. They
+// take 10 to 40 ms.
+const stepsPerCheck = 1 << 20
+
 // passedOverPerStep is how many rules the cascade passes over without a
 // compound test (the ancestor filter rejects them, or they belong to
 // another tree scope) for one step of maxComputeSteps: 8, what one step

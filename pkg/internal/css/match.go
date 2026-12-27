@@ -1,6 +1,7 @@
 package css
 
 import (
+	"context"
 	"iter"
 	"slices"
 	"strings"
@@ -33,6 +34,10 @@ type matcher struct {
 	docLang  string
 	steps    int
 	maxSteps int
+	// ctx ends the matching too, checked once steps reaches check; nil for
+	// none.
+	ctx   context.Context
+	check int
 	// passed counts the rules passed over untested, which spend a step
 	// every passedOverPerStep.
 	passed int
@@ -94,11 +99,12 @@ func (m *matcher) charge(n int) bool {
 		return false
 	}
 	m.steps += n
-	if m.steps > m.maxSteps {
-		m.over = true
-		return false
+	if m.steps >= m.check {
+		m.check = m.steps + stepsPerCheck
+		m.over = m.ctx != nil && m.ctx.Err() != nil
 	}
-	return true
+	m.over = m.over || m.steps > m.maxSteps
+	return !m.over
 }
 
 // passOver counts a rule passed over without a compound test, spending a
