@@ -308,6 +308,29 @@ func TestVML_TextBoxAnchor(t *testing.T) {
 	}
 }
 
+// TestDrawings_RunPosition lowers an object and a picture of the line by
+// the position of their run (17.3.2.24).
+func TestDrawings_RunPosition(t *testing.T) {
+	t.Parallel()
+	run := func(rPr, c string) string { return `<w:p><w:r><w:rPr>` + rPr + `</w:rPr>` + c + `</w:r></w:p>` }
+	object := `<w:object><v:rect style="width:50pt;height:30pt" fillcolor="red"/></w:object>`
+	picture := `<w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><wp:docPr id="2" name="q"/>` + graphic("") + `</wp:inline></w:drawing>`
+	low := css.VerticalAlign{Kind: css.AlignLength, Length: css.Pts(-14)}
+	for _, tc := range []struct {
+		name, body string
+		want       css.VerticalAlign
+	}{
+		{"object", run(`<w:position w:val="-28"/>`, object), low},
+		{"picture", run(`<w:position w:val="-28"/>`, picture), low},
+		{"no position", run(``, object), css.VerticalAlign{}},
+	} {
+		ns := find(build(t, tc.body, map[string]string{"word/media/a.png": pngData(t, 4, 2)}).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(ns) != 1 || ns[0].Style.VerticalAlign != tc.want {
+			t.Errorf("%s: %d drawings, want one aligned %+v", tc.name, len(ns), tc.want)
+		}
+	}
+}
+
 // TestVML_PercentPosition places a VML shape at the shares of the area
 // its mso-left-percent and mso-top-percent give, in tenths of a percent,
 // in place of its margins, which hold where the percentage is -10001.

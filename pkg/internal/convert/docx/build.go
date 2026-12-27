@@ -1555,6 +1555,9 @@ type inlineSink struct {
 	// changed is set while the nodes of a run the marked view marked are
 	// added: they draw a change bar (layout.Node ChangeBar).
 	changed bool
+	// raise is set while the drawings of a run are added to how far, in
+	// points, the run's position raises them (17.3.2.24 position).
+	raise *float64
 	// para is the style of the paragraph the nodes are collected for,
 	// which a comment range's element takes ([inlineSink.addComment]).
 	para *css.Style
@@ -1583,7 +1586,15 @@ type linkFrame struct {
 	nodes   []*layout.Node
 }
 
-// add appends n to the open hyperlink, else the current segment.
+// add appends n to the open hyperlink, else the current segment. A drawing
+// of the line is raised or lowered as the text of its run is.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/equation/equation-1.docx:
+//     Word sets the preview of an equation 32.25 points tall, in a run of
+//     position -28, 14 points under the baseline, its middle beside the
+//     text.
 func (k *inlineSink) add(n *layout.Node) {
 	if call := k.markCall; call != nil {
 		k.markCall = nil
@@ -1597,6 +1608,9 @@ func (k *inlineSink) add(n *layout.Node) {
 	}
 	if k.changed {
 		n.ChangeBar = true
+	}
+	if st := n.Style; k.raise != nil && *k.raise != 0 && st.VerticalAlign == (css.VerticalAlign{}) {
+		st.VerticalAlign = css.VerticalAlign{Kind: css.AlignLength, Length: css.Pts(*k.raise)}
 	}
 	if len(k.links) > 0 {
 		f := k.links[len(k.links)-1]
@@ -2153,10 +2167,14 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 			sink.add(ref)
 		case c.Is(w, "drawing"):
 			emit()
+			sink.raise = props.position
 			d.drawing(s, c, st, sink, depth)
+			sink.raise = nil
 		case c.Is(w, "pict"), c.Is(w, "object"):
 			emit()
+			sink.raise = props.position
 			d.vml(s, c, st, sink, depth)
+			sink.raise = nil
 		case c.Is(w, "ruby"):
 			emit()
 			d.ruby(s, rp, ps, lineMult, c, sink, depth)
