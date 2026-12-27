@@ -609,3 +609,41 @@ func TestPicture_HoldsWhatParseCharged(t *testing.T) {
 		t.Errorf("the picture holds %d bytes of the %d Parse charged", got, held)
 	}
 }
+
+// TestParse_PixelLines checks that a pen line one pixel wide runs through
+// the centers of the pixels its points name, over the rectangle that fills
+// them, and that a scaled line, a wide one and a closed outline keep their
+// points.
+func TestParse_PixelLines(t *testing.T) {
+	line := func(setup func(*emfBuilder)) box {
+		e := newEMF(100, 100)
+		setup(e)
+		e.add(emrMoveToEx, int32(10), int32(20)).add(emrLineTo, int32(30), int32(20))
+		return bounds(paths(parseOK(t, e.bytes()).frags)[0])
+	}
+	pen := func(width int32) func(*emfBuilder) {
+		return func(e *emfBuilder) {
+			e.add(emrCreatePen, uint32(1), uint32(0), width, int32(0), uint32(0)).add(emrSelectObject, uint32(1))
+		}
+	}
+	for name, tc := range map[string]struct {
+		got, want box
+	}{
+		"one pixel": {line(pen(0)), box{10.5, 20.5, 30.5, 20.5}},
+		"wide":      {line(pen(3)), box{10, 20, 30, 20}},
+		"scaled": {line(func(e *emfBuilder) {
+			pen(0)(e)
+			e.add(emrSetMapMode, uint32(mmAnisotropic)).add(emrSetWindowExtEx, int32(200), int32(200)).add(emrSetViewportExtEx, int32(100), int32(100))
+		}), box{5, 10, 15, 10}},
+	} {
+		if !nearBox(tc.got, tc.want) {
+			t.Errorf("%s: line %+v, want %+v", name, tc.got, tc.want)
+		}
+	}
+	e := newEMF(100, 100)
+	pen(0)(e)
+	e.add(emrRectangle, int32(10), int32(20), int32(30), int32(40))
+	if b := bounds(paths(parseOK(t, e.bytes()).frags)[0]); !nearBox(b, box{10, 20, 30, 40}) {
+		t.Errorf("rectangle %+v", b)
+	}
+}

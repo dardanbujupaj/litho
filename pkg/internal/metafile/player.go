@@ -511,8 +511,37 @@ func (p *player) emitShape(ops []typeset.PathOp, closed bool) {
 	if closed {
 		f = p.fill()
 	}
-	s := p.stroke(p.matrix())
+	m := p.matrix()
+	s := p.stroke(m)
+	if d := p.pixelCenter(m); d != 0 && !closed {
+		for i := range ops {
+			for j := range ops[i].P {
+				ops[i].P[j].X += d
+				ops[i].P[j].Y += d
+			}
+		}
+	}
 	p.shape(ops, f, s)
+}
+
+// pixelCenter returns how far right and down the selected pen's lines are
+// drawn from their device points under the transform m: half a pixel for a
+// line one pixel wide drawn in device units, which covers the pixels its
+// points name, so runs through their centers ([MS-EMF] 2.2.20). An outline
+// with an inside is left on its points, and so is a line scaled to the
+// device.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/fdo77759.docx and fdo79969_xlsb.docx:
+//     Excel's previews of a sheet draw each grid line as a pen line and as
+//     a filled rectangle one pixel high, which Word prints one over the
+//     other.
+func (p *player) pixelCenter(m typeset.Matrix) float64 {
+	if pn := p.dc.pen; pn == nil || pn.width > 1 || pn.style&psGeometric != 0 || meanScale(m) != 1 {
+		return 0
+	}
+	return 0.5
 }
 
 // shape paints the device-unit path ops with the fill f and the stroke s of
@@ -664,6 +693,8 @@ func (p *player) lineTo(q pt) {
 	if s == nil {
 		return
 	}
+	d := p.pixelCenter(m)
+	a, b = pt{X: a.X + d, Y: a.Y + d}, pt{X: b.X + d, Y: b.Y + d}
 	if p.stroked != nil && p.strokeA == a && sameStroke(p.stroked.Stroke, s) && p.out.clip == p.dc.clip {
 		p.stroked.Ops = append(p.stroked.Ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{b}})
 		p.strokeA = b
