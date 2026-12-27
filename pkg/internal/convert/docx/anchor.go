@@ -692,9 +692,16 @@ func vPos(s *section, p placement) float64 {
 // detachKids takes the shapes of the group n, and of the groups in it,
 // out of it and returns them in paint order, their offsets made relative
 // to n. A group anchored to the page lays its shapes out as boxes anchored
-// to the page beside it, each on the group's page whole.
+// to the page beside it, each on the group's page whole. A turned or
+// flipped group keeps its shapes, which turn with it.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/cover_page/covwepage4.docx:
+//     Word prints the three chevrons of a group of rotation 90 inside
+//     another pointing down.
 func detachKids(n *layout.Node, dx, dy float64, depth int) []*layout.Node {
-	if depth > maxNesting {
+	if depth > maxNesting || len(n.Style.Transform) > 0 {
 		return nil
 	}
 	var out []*layout.Node

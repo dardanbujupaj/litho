@@ -520,8 +520,8 @@ func runBackground(r runProps) *css.Color {
 
 // autoTextBackground returns the background that decides the colour of
 // a run's automatic text (ECMA-376 Part 1, 17.3.2.6 color, auto): the
-// run's shading, else the paragraph's, else the table cell's; none for a
-// highlighted run, whose automatic text Word paints black on every
+// run's shading, else the paragraph's, else the table cell's, else the
+// text box's fill; none for a highlighted run, whose automatic text Word paints black on every
 // highlight colour.
 //
 // # Corpus evidence
@@ -530,6 +530,8 @@ func runBackground(r runProps) *css.Color {
 //     202020 and on a cell shaded 202020, black on a paragraph shaded
 //     404040 and on cells shaded 404040 and 606060; black on the
 //     highlights black, darkBlue, darkRed, darkGray, blue and red.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/cover_page/covwepage4.docx:
+//     white in a text box filled black.
 func (d *document) autoTextBackground(r runProps) *css.Color {
 	switch {
 	case r.highlight != nil:

@@ -202,6 +202,17 @@ func (d *document) vmlRelativeSize(vs ooxml.VMLStyle, w, h float64) (float64, fl
 // area; ten times it keeps a shape within ten pages' size.
 const maxVMLPercent = 10000
 
+// vmlPercent reads a VML position percentage v, in tenths of a percent, as
+// a share; false for none, which Word writes as -10001 or leaves out
+// (MS-OI29500, 2.1.1394, mso-left-percent and mso-top-percent).
+func vmlPercent(v string) (float64, bool) {
+	pct, ok := ooxml.Int(v)
+	if !ok || pct < -maxVMLPercent || pct > maxVMLPercent {
+		return 0, false
+	}
+	return float64(pct) / 1000, true
+}
+
 // vmlSizeRel maps a VML mso-width-relative or mso-height-relative value
 // (MS-OI29500, 2.1.1394) to the area it names, the page when empty.
 func vmlSizeRel(v string, vertical bool) string {
@@ -271,9 +282,10 @@ var vmlWrapDistance = [4]float64{0, 9, 0, 9}
 // vmlPlacement returns the placement of an absolutely positioned VML
 // shape: its margin-left and margin-top (with left and top) offsets, a
 // line's from the nearer of its end points (Part 4, 14.1.2.12 from and
-// to), its mso-position alignments and references, a negative z-index
-// behind the text, and its w10:wrap (none when absent: in front of the
-// text).
+// to), its mso-left-percent and mso-top-percent of the area it is placed
+// from in place of them, its mso-position alignments and references, a
+// negative z-index behind the text, and its w10:wrap (none when absent: in
+// front of the text).
 //
 // # Corpus evidence
 //
@@ -282,6 +294,11 @@ var vmlWrapDistance = [4]float64{0, 9, 0, 9}
 //     paragraph's top.
 //   - libreoffice/docx ooxmlimport/groupshape-line.docx: a line from
 //     75.3pt,9.6pt starts 75.3 pt right of the margin.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/
+//     TechnologyFax_TP10067041.dotx: Word sets a box of margin-left
+//     51.75pt, margin-top 156.75pt, mso-left-percent 80 and
+//     mso-top-percent 200 at 34.6 and 129.6 pt from the margins, 8 and 20
+//     per cent of the room between them.
 func vmlPlacement(k *ooxml.Element, vs ooxml.VMLStyle, w, h float64) placement {
 	p := placement{w: w, h: h, wrap: "wrapNone"}
 	ml, _ := vs.Length("margin-left", pxPt)
@@ -296,6 +313,8 @@ func vmlPlacement(k *ooxml.Element, vs ooxml.VMLStyle, w, h float64) placement {
 	}
 	p.relH = vmlRel(vs["mso-position-horizontal-relative"], false)
 	p.relV = vmlRel(vs["mso-position-vertical-relative"], true)
+	p.pctH, p.hasPctH = vmlPercent(vs["mso-left-percent"])
+	p.pctV, p.hasPctV = vmlPercent(vs["mso-top-percent"])
 	if a := vs["mso-position-horizontal"]; a != "" && a != "absolute" {
 		p.alignH = a
 	}
@@ -398,11 +417,16 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 				fitToText(n)
 			}
 			geom := d.vmlGeometry(k)
-			drawn := geom != "" && geom != "rect" && (rot != 0 || vmlFlow(tbs) == "")
-			if drawn {
+			level := rot != 0 || vmlFlow(tbs) == ""
+			drawn := geom != "" && geom != "rect" && level
+			if level {
 				// A text box of another shape draws it behind its text,
-				// laid out in the shape's text rectangle.
-				g := &shape.Geometry{Preset: geom}
+				// laid out in the shape's text rectangle; one of a
+				// rectangle only anchors its text.
+				g := &shape.Geometry{Preset: "rect"}
+				if drawn {
+					g.Preset = geom
+				}
 				if k.Local == "roundrect" {
 					g.Adjust = []shape.Adjust{{Name: "adj", Value: arcSize(k)}}
 				}

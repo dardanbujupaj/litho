@@ -680,13 +680,9 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		}
 		clearBand(anchors, geo.width)
 		for _, a := range anchors {
-			// The part is the drawing's containing block: its offsets
-			// from the page become offsets from the part's corner.
-			if a.inPart {
-				continue
-			}
-			a.st.Left = css.Pts(a.st.Left.Value - pb.Margin[css.Left])
-			a.st.Top = css.Pts(a.st.Top.Value - n.Style.Top.Value)
+			// The page is the drawing's containing block, whichever
+			// paragraph of the part anchors it.
+			a.st.PageAnchor = a.st.PageAnchor || !a.inPart
 		}
 		root.Children = append(root.Children, n)
 	}

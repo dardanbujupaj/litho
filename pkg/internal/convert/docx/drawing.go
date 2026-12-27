@@ -928,13 +928,12 @@ func (d *document) shapeTextBox(n *layout.Node, g *shape.Geometry, ss ooxml.Shap
 			inner -= bs.Border[css.Top].Width + bs.Border[css.Bottom].Width
 		}
 		area.Height = css.Pts(max(inner, 0))
-		// Positioned, the text paints over the shape before it (CSS 2.1,
-		// Appendix E).
-		area.Position = css.Relative
-		area.JustifyContent = css.BoxCenter
-		if anchor == "b" {
-			area.JustifyContent = css.BoxFlexEnd
+		if !rect && shape.Known(g) {
+			// Positioned, the text paints over the shape before it (CSS
+			// 2.1, Appendix E).
+			area.Position = css.Relative
 		}
+		area.JustifyContent = boxAnchor(anchor)
 		kids = []*layout.Node{{Kind: layout.Element, Style: area, Children: []*layout.Node{{Kind: layout.Element, Style: d.blockStyle(), Children: kids}}}}
 	}
 	if !rect && shape.Known(g) {
@@ -963,6 +962,22 @@ func (d *document) shapeTextBox(n *layout.Node, g *shape.Geometry, ss ooxml.Shap
 		kids = append([]*layout.Node{pic}, kids...)
 	}
 	n.Children = kids
+}
+
+// boxAnchor returns the alignment of the text of a box anchored in its
+// middle, ctr, or at its bottom, b: text taller than the box starts at
+// its top, where Word cuts it at the bottom.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/AcademicFax_TP10067034.dotx:
+//     Word prints a VML box anchored in its middle, holding a table with
+//     a last row of 1584 points, from the top of the table.
+func boxAnchor(anchor string) css.BoxAlign {
+	if anchor == "b" {
+		return css.BoxFlexEnd | css.BoxSafe
+	}
+	return css.BoxCenter | css.BoxSafe
 }
 
 // anchorVertical keeps the text box n of vertical text, of direction dir
@@ -999,10 +1014,7 @@ func (d *document) anchorVertical(n *layout.Node, dir, anchor string, h float64)
 	// the box's width less its insets and side borders.
 	inner := bs.Width.Value - bs.Padding[css.Left].Value - bs.Padding[css.Right].Value - bs.Border[css.Left].Width - bs.Border[css.Right].Width
 	area.Height = css.Pts(max(inner, 0))
-	area.JustifyContent = css.BoxCenter
-	if anchor == "b" {
-		area.JustifyContent = css.BoxFlexEnd
-	}
+	area.JustifyContent = boxAnchor(anchor)
 	n.Children = []*layout.Node{{Kind: layout.Element, Style: area, Children: []*layout.Node{{Kind: layout.Element, Style: d.blockStyle(), Children: n.Children}}}}
 }
 
@@ -1133,7 +1145,7 @@ func (d *document) textBox(s *story, content *ooxml.Element, w, h float64, ss oo
 		// The box's text lies on the box, not on the shading of the
 		// paragraph that anchors it.
 		under := d.under
-		d.under = nil
+		d.under = ss.Fill
 		restore := d.comments.apart()
 		if d.comments != nil {
 			d.comments.boxed++

@@ -418,6 +418,21 @@ func TestHeadersFooters_DrawingPastThePage(t *testing.T) {
 	}
 }
 
+// TestHeaders_DrawingOfALowerParagraph places a header's drawing
+// positioned from the page by the page, whichever paragraph of the header
+// anchors it.
+func TestHeaders_DrawingOfALowerParagraph(t *testing.T) {
+	t.Parallel()
+	header := map[string]string{"word/header1.xml": `<w:hdr ` + nsDecl + `><w:p><w:r><w:t>first</w:t></w:r></w:p><w:p><w:r><w:pict>` +
+		`<v:rect style="position:absolute;margin-left:30pt;margin-top:40pt;width:50pt;height:50pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" fillcolor="red" stroked="f"/>` +
+		`</w:pict></w:r></w:p></w:hdr>`}
+	doc := convertBytes(t, docx(t, `<w:p><w:r><w:t>x</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rIdheader1"/></w:sectPr>`, header), office.Options{})
+	_, boxes := vmlPaths(doc)
+	if len(boxes) != 1 || math.Abs(boxes[0][0]-30) > 0.01 || math.Abs(boxes[0][1]-40) > 0.01 {
+		t.Errorf("drawn at %v, want 30, 40", boxes)
+	}
+}
+
 func TestSections_ColumnBreaks(t *testing.T) {
 	t.Parallel()
 	body := func(cols string) string {

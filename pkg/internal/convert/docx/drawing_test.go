@@ -424,14 +424,14 @@ func TestTextBox_ShapeAndAnchor(t *testing.T) {
 	if pic := arrow.Children[0]; pic.Kind != layout.Replaced || pic.Style.Position != css.Absolute || pic.Picture.Vector == nil {
 		t.Errorf("arrow's first child %v position %v, want the shape, absolute", pic.Kind, pic.Style.Position)
 	}
-	if area := arrow.Children[1]; area.Style.Display != css.Flex || area.Style.JustifyContent != css.BoxCenter || arrow.Style.Height != css.Pts(100) {
+	if area := arrow.Children[1]; area.Style.Display != css.Flex || area.Style.JustifyContent != css.BoxCenter|css.BoxSafe || arrow.Style.Height != css.Pts(100) {
 		t.Errorf("arrow's text area display %v justify %v, box height %v", area.Style.Display, area.Style.JustifyContent, arrow.Style.Height)
 	}
 	rect := figure(box("rect", "t"))
 	if rect.Style.BackgroundColor.A == 0 || len(rect.Children) != 1 || rect.Children[0].Kind == layout.Replaced {
 		t.Errorf("a top-anchored rectangle changed: background %v, %d children", rect.Style.BackgroundColor, len(rect.Children))
 	}
-	if bottom := figure(box("rect", "b")); bottom.Children[0].Style.JustifyContent != css.BoxFlexEnd {
+	if bottom := figure(box("rect", "b")); bottom.Children[0].Style.JustifyContent != css.BoxFlexEnd|css.BoxSafe {
 		t.Errorf("a bottom-anchored box justifies %v", bottom.Children[0].Style.JustifyContent)
 	}
 }
@@ -515,7 +515,7 @@ func TestTextBox_VerticalAnchor(t *testing.T) {
 	for _, tc := range []struct {
 		anchor  string
 		justify css.BoxAlign
-	}{{"ctr", css.BoxCenter}, {"b", css.BoxFlexEnd}} {
+	}{{"ctr", css.BoxCenter | css.BoxSafe}, {"b", css.BoxFlexEnd | css.BoxSafe}} {
 		n := box(tc.anchor)
 		if n.Style.Height != css.Pts(200) || n.Style.WritingMode != css.SidewaysLR {
 			t.Errorf("%s: height %v mode %v, want 200 points, sideways", tc.anchor, n.Style.Height, n.Style.WritingMode)
@@ -569,7 +569,7 @@ func TestTextBox_AnchorInGroup(t *testing.T) {
 	if len(figs) != 1 || len(figs[0].Children) != 1 {
 		t.Fatalf("%d figures", len(figs))
 	}
-	if area := figs[0].Children[0]; area.Style.JustifyContent != css.BoxCenter || area.Style.Height != css.Pts(60-2*3.6) {
+	if area := figs[0].Children[0]; area.Style.JustifyContent != css.BoxCenter|css.BoxSafe || area.Style.Height != css.Pts(60-2*3.6) {
 		t.Errorf("text area justify %v height %v, want centred and 52.8 points", area.Style.JustifyContent, area.Style.Height)
 	}
 }

@@ -291,6 +291,58 @@ func TestVML_TextBoxShapes(t *testing.T) {
 	}
 }
 
+// TestVML_TextBoxAnchor places the text of a rectangular VML text box by
+// its v-text-anchor, white on a dark fill where its colour is automatic.
+func TestVML_TextBoxAnchor(t *testing.T) {
+	t.Parallel()
+	text := func(anchor string) *typeset.Text {
+		return firstText(t, convertBytes(t, docx(t, `<w:p><w:r><w:pict><v:rect style="width:100pt;height:60pt;v-text-anchor:`+anchor+`" fillcolor="black"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>low</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>`, nil), office.Options{}))
+	}
+	low := text("bottom")
+	// The box is 60 points tall, its one line under 20.
+	if by := low.Origin.Y - text("top").Origin.Y; by < 40 || by > 60 {
+		t.Errorf("the line sits %v points below a top-anchored one, want it at the foot of the box", by)
+	}
+	if low.Color != (typeset.Color{R: 1, G: 1, B: 1, A: 1}) {
+		t.Errorf("text painted %v on black, want white", low.Color)
+	}
+}
+
+// TestVML_PercentPosition places a VML shape at the shares of the area
+// its mso-left-percent and mso-top-percent give, in tenths of a percent,
+// in place of its margins, which hold where the percentage is -10001.
+func TestVML_PercentPosition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, style string
+		left, top   float64
+	}{
+		{"shares", "mso-left-percent:80;mso-top-percent:200", 72 + 0.08*468, 72 + 0.2*648},
+		{"none", "mso-left-percent:-10001;mso-top-percent:-10001", 122, 132},
+	} {
+		body := `<w:p><w:r><w:pict><v:rect style="position:absolute;margin-left:50pt;margin-top:60pt;width:100pt;height:50pt;mso-position-horizontal-relative:margin;mso-position-vertical-relative:margin;` + tc.style + `"/></w:pict></w:r></w:p>`
+		shapes := find(build(t, body, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(shapes) != 1 {
+			t.Fatalf("%s: %d shapes", tc.name, len(shapes))
+		}
+		if st := shapes[0].Style; !near(st.Left, tc.left) || !near(st.Top, tc.top) {
+			t.Errorf("%s: at %v, %v, want %v, %v", tc.name, st.Left, st.Top, tc.left, tc.top)
+		}
+	}
+}
+
+// TestVML_TurnedGroupInGroup keeps the shapes of a turned group inside a
+// group positioned from the page in it, turned with it.
+func TestVML_TurnedGroupInGroup(t *testing.T) {
+	t.Parallel()
+	body := `<w:p><w:r><w:pict><v:group style="position:absolute;margin-left:0;margin-top:0;width:100pt;height:100pt;mso-position-vertical-relative:page" coordsize="1000,1000">` +
+		`<v:group style="position:absolute;left:0;top:0;width:500;height:500;rotation:90" coordsize="500,500"><v:rect style="position:absolute;left:0;top:0;width:100;height:500" fillcolor="red" stroked="f"/></v:group></v:group></w:pict></w:r></w:p>`
+	turned := find(build(t, body, nil).root, func(n *layout.Node) bool { return n.Style != nil && len(n.Style.Transform) > 0 })
+	if len(turned) != 1 || len(turned[0].Children) != 1 {
+		t.Fatalf("%d turned groups, want one holding its rectangle", len(turned))
+	}
+}
+
 // vmlPaths returns the filled and stroked paths of the first page of doc,
 // with the box of their points.
 func vmlPaths(doc *typeset.Document) (paths []*typeset.Path, boxes [][4]float64) {
