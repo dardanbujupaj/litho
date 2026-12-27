@@ -404,6 +404,45 @@ func TestRead_ABMPOfFewBits(t *testing.T) {
 	}
 }
 
+// TestRead_DrawsABMPWhoseAlphaIsUnset checks a BMP of 32 bits a pixel under
+// a header with an alpha mask, one golang.org/x/image/bmp reads and one
+// package dib does: its alpha is straight, and one of 0 in every pixel
+// leaves a file of its own opaque and a page's picture transparent.
+func TestRead_DrawsABMPWhoseAlphaIsUnset(t *testing.T) {
+	t.Parallel()
+	bitmap := func(header int, pixels ...byte) []byte {
+		b := make([]byte, 14+header)
+		copy(b, "BM")
+		binary.LittleEndian.PutUint32(b[10:], uint32(len(b)))
+		for i, v := range []uint32{uint32(header), 2, 1, 1 | 32<<16, 3} {
+			binary.LittleEndian.PutUint32(b[14+4*i:], v)
+		}
+		for i, v := range []uint32{0xFF0000, 0xFF00, 0xFF, 0xFF000000} {
+			binary.LittleEndian.PutUint32(b[14+40+4*i:], v)
+		}
+		return append(b, pixels...)
+	}
+	for _, header := range []int{56, 108, 124} {
+		for _, tc := range []struct {
+			alpha  byte
+			opaque bool
+		}{{128, false}, {0, true}} {
+			data := bitmap(header, 10, 20, 64, tc.alpha, 1, 2, 3, 0)
+			if got := readOne(t, data, Options{}).Source.Layout.AlphaBits == 0; got != tc.opaque {
+				t.Errorf("a header of %d bytes, alpha %d: the file's picture opaque %t, want %t", header, tc.alpha, got, tc.opaque)
+			}
+			img, err := Decode(t.Context(), data)
+			if err != nil {
+				t.Errorf("a header of %d bytes: %v", header, err)
+				continue
+			}
+			if got, want := img.At(0, 0), (color.NRGBA{R: 64, G: 20, B: 10, A: tc.alpha}); got != want {
+				t.Errorf("a header of %d bytes, alpha %d: %v, want %v", header, tc.alpha, got, want)
+			}
+		}
+	}
+}
+
 // TestRead_AnIconOfFewBits checks that an icon's bitmap of 4 bits a pixel
 // is read with its colours and its AND mask.
 func TestRead_AnIconOfFewBits(t *testing.T) {

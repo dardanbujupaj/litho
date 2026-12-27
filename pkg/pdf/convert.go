@@ -720,7 +720,8 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 //     the four inks, as those of any TIFF page past its colours and its
 //     alpha, are left out with a warning.
 //   - An alpha channel is a soft mask, which a PDF/A-1 remediation
-//     flattens, as it flattens any transparency.
+//     flattens, as it flattens any transparency. A BMP file whose alpha is
+//     0 in every pixel left it unset, and is drawn opaque.
 //   - The EXIF orientation of a JPEG, a PNG or a WebP file, and the TIFF
 //     orientation, turn the picture as it is drawn, its samples untouched.
 //   - An embedded ICC profile of a gray, RGB or CMYK space is kept;

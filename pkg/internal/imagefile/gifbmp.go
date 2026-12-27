@@ -269,7 +269,10 @@ func bmpImage(ctx context.Context, data []byte, b *dib.Bitmap) (image.Image, err
 }
 
 // readBMP decodes the BMP data, its alpha, when mask is set, taken from
-// mask as an icon's AND mask gives it.
+// mask as an icon's AND mask gives it. A file of its own whose alpha is 0
+// in every pixel is opaque ([dib.Opaque]), as an image viewer shows it: its
+// page would be blank. [Decode], which a page's pictures go through, keeps
+// it transparent, as browsers draw it.
 func readBMP(ctx context.Context, data []byte, mask func(image.Image) image.Image) (*Picture, error) {
 	cfg, b, err := bmpConfig(data)
 	if err != nil {
@@ -281,10 +284,16 @@ func readBMP(ctx context.Context, data []byte, mask func(image.Image) image.Imag
 	src, err := decoded(ctx, cfg.Width, cfg.Height, cfg.ColorModel, func() (image.Image, error) {
 		if mask == nil || b != nil {
 			img, err := bmpImage(ctx, data, b)
-			if err != nil || mask == nil {
-				return img, err
+			if err != nil {
+				return nil, err
 			}
-			return mask(img), nil
+			if mask != nil {
+				return mask(img), nil
+			}
+			if p, ok := img.(*image.NRGBA); ok {
+				dib.Opaque(p)
+			}
+			return img, nil
 		}
 		img, err := bmp.Decode(bytes.NewReader(data))
 		if err != nil {

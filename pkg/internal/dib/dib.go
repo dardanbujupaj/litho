@@ -32,6 +32,9 @@ const (
 	biPNG       = 5
 )
 
+// fourthByte masks the byte of a 32-bit pixel its three colours leave.
+const fourthByte = 0xFF000000
+
 // UsagePalette is the colour usage whose palette holds indexes into a
 // logical palette rather than colours ([MS-WMF] 2.1.1.3, DIB_PAL_COLORS).
 const UsagePalette = 1
@@ -245,14 +248,46 @@ func (d *Bitmap) index(row []byte, x int) uint8 {
 
 // Decode returns the bitmap's pixels, top row first, those a run-length
 // encoded bitmap does not set transparent. Its caller has checked the size
-// against its pixel cap and charged its budget for the picture. alpha reads
-// the fourth byte of a 32-bit pixel as an alpha its colours are multiplied
-// by, as a metafile's EMR_ALPHABLEND does; otherwise only a header's alpha
-// mask gives an alpha, straight. It returns an error wrapping
-// [ErrMalformed] or [ErrUnsupported], or ctx's.
+// against its pixel cap and charged its budget for the picture. It returns
+// an error wrapping [ErrMalformed] or [ErrUnsupported], or ctx's.
+//
+// alpha reads a 32-bit pixel's alpha as one its colours are multiplied by,
+// as a metafile's EMR_ALPHABLEND asks: under the header's alpha mask, else
+// in the fourth byte, where no colour mask reaches it. Otherwise the
+// header's alpha mask alone gives an alpha, straight.
+//
+// An alpha of 0 in every pixel is one the writer left unset, and the bitmap
+// is opaque. The exception is a bitmap of alpha set whose colours are 0 as
+// well: that is what multiplying by 0 gives, and it stays transparent.
 func (d *Bitmap) Decode(ctx context.Context, alpha bool) (*image.NRGBA, error) {
-	if err := d.check(); err != nil {
+	img, colors, err := d.decode(ctx, alpha)
+	if err != nil {
 		return nil, err
+	}
+	if !d.indexed() && (!alpha || colors) {
+		Opaque(img)
+	}
+	return img, nil
+}
+
+// Opaque makes img opaque when every pixel's alpha is 0: the alpha of a
+// bitmap whose writer left it unset.
+func Opaque(img *image.NRGBA) {
+	for i := 3; i < len(img.Pix); i += 4 {
+		if img.Pix[i] != 0 {
+			return
+		}
+	}
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 0xFF
+	}
+}
+
+// decode is [Bitmap.Decode] with the alpha the pixels hold, unset or not.
+// colors reports a pixel of direct colour that is not black.
+func (d *Bitmap) decode(ctx context.Context, alpha bool) (img *image.NRGBA, colors bool, err error) {
+	if err := d.check(); err != nil {
+		return nil, false, err
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, d.Width, d.Height))
 	if d.compress == biRLE8 || d.compress == biRLE4 {
@@ -262,9 +297,9 @@ func (d *Bitmap) Decode(ctx context.Context, alpha bool) (*image.NRGBA, error) {
 			out.Pix[o], out.Pix[o+1], out.Pix[o+2], out.Pix[o+3] = c.R, c.G, c.B, c.A
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return out, nil
+		return out, false, nil
 	}
 	masks := d.masks
 	if d.compress != biBitfields || masks[0]|masks[1]|masks[2] == 0 {
@@ -273,15 +308,15 @@ func (d *Bitmap) Decode(ctx context.Context, alpha bool) (*image.NRGBA, error) {
 			masks = [4]uint32{0x7C00, 0x03E0, 0x001F, 0}
 		case 32:
 			masks = [4]uint32{0xFF0000, 0xFF00, 0xFF, 0}
-			if alpha {
-				masks[3] = 0xFF000000
-			}
 		}
+	}
+	if alpha && d.bpp == 32 && masks[3] == 0 && (masks[0]|masks[1]|masks[2])&fourthByte == 0 {
+		masks[3] = fourthByte
 	}
 	for y := range d.Height {
 		if y%ctxRows == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		row := d.row(y)
@@ -306,20 +341,26 @@ func (d *Bitmap) Decode(ctx context.Context, alpha bool) (*image.NRGBA, error) {
 					c.B = unpremultiply(c.B, c.A)
 				}
 			}
+			colors = colors || c.R|c.G|c.B != 0
 			o[4*x], o[4*x+1], o[4*x+2], o[4*x+3] = c.R, c.G, c.B, c.A
 		}
 	}
-	return out, nil
+	return out, colors, nil
 }
 
 // DecodeIndexed is [Bitmap.Decode] for a picture that keeps its colour
 // table: an [*image.Paletted] for a bitmap of indexes, whose palette names
 // a colour for every index of the depth, black past the bitmap's own, and
-// an [*image.NRGBA] for any other. The pixels a run-length encoded bitmap
-// does not set index the table's first colour.
+// an [*image.NRGBA] for any other, its alpha as the header's mask gives it,
+// 0 in every pixel included. The pixels a run-length encoded bitmap does
+// not set index the table's first colour.
 func (d *Bitmap) DecodeIndexed(ctx context.Context) (image.Image, error) {
 	if !d.indexed() {
-		return d.Decode(ctx, false)
+		img, _, err := d.decode(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		return img, nil
 	}
 	if err := d.check(); err != nil {
 		return nil, err

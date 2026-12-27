@@ -115,18 +115,57 @@ func words(v ...uint16) []byte {
 	return b
 }
 
-// TestDecode_StraightensAPremultipliedAlpha checks the alpha of a 32-bit
-// bitmap: read and divided out where asked, left out otherwise.
-func TestDecode_StraightensAPremultipliedAlpha(t *testing.T) {
+// TestDecode_TrustsAnAlphaThatIsWritten checks the alpha of a 32-bit bitmap
+// of two pixels: asked for, it is read and divided out of the colours,
+// whatever the header says of the colours' masks; not asked for, a header's
+// alpha mask alone gives one, straight. An alpha of 0 in both pixels is
+// none, unless what it multiplies is 0 too.
+func TestDecode_TrustsAnAlphaThatIsWritten(t *testing.T) {
 	t.Parallel()
-	b, err := Parse(append(info(40, 1, 1, 32, 0, 0), 10, 20, 64, 128), nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for alpha, want := range map[bool]color.NRGBA{false: {R: 64, G: 20, B: 10, A: 255}, true: {R: 128, G: 40, B: 20, A: 128}} {
-		img, err := b.Decode(t.Context(), alpha)
-		if err != nil || img.NRGBAAt(0, 0) != want {
-			t.Errorf("alpha %t: %v, %v, want %v", alpha, img.NRGBAAt(0, 0), err, want)
+	const r, g, b, a = 0xFF0000, 0xFF00, 0xFF, 0xFF000000
+	rgb := info(40, 2, 1, 32, 0, 0)
+	masks := info(40, 2, 1, 32, 3, 0, r, g, b)
+	v4 := info(108, 2, 1, 32, 3, 0, r, g, b, a)
+	v4NoAlpha := info(108, 2, 1, 32, 3, 0, r, g, b, 0)
+	reversed := info(40, 2, 1, 32, 3, 0, a, r, g) // red in the fourth byte
+	half, unset, zero := []byte{10, 20, 64, 128, 0, 0, 0, 0}, []byte{10, 20, 64, 0, 1, 2, 3, 0}, make([]byte, 8)
+	straight, divided := color.NRGBA{R: 64, G: 20, B: 10, A: 128}, color.NRGBA{R: 128, G: 40, B: 20, A: 128}
+	opaque, black := color.NRGBA{R: 64, G: 20, B: 10, A: 255}, color.NRGBA{A: 255}
+	for _, tc := range []struct {
+		name   string
+		header []byte
+		pixels []byte
+		alpha  bool
+		first  color.NRGBA
+		second color.NRGBA
+	}{
+		{"no masks", rgb, half, false, opaque, black},
+		{"no masks, asked for", rgb, half, true, divided, color.NRGBA{}},
+		{"no masks, asked for, unset", rgb, unset, true, opaque, color.NRGBA{R: 3, G: 2, B: 1, A: 255}},
+		{"no masks, asked for, all 0", rgb, zero, true, color.NRGBA{}, color.NRGBA{}},
+		{"colour masks", masks, half, false, opaque, black},
+		{"colour masks, asked for", masks, half, true, divided, color.NRGBA{}},
+		{"colour masks, asked for, unset", masks, unset, true, opaque, color.NRGBA{R: 3, G: 2, B: 1, A: 255}},
+		{"an alpha mask", v4, half, false, straight, color.NRGBA{}},
+		{"an alpha mask, asked for", v4, half, true, divided, color.NRGBA{}},
+		{"an alpha mask, unset", v4, unset, false, opaque, color.NRGBA{R: 3, G: 2, B: 1, A: 255}},
+		{"an alpha mask, all 0", v4, zero, false, black, black},
+		{"an alpha mask of 0", v4NoAlpha, half, false, opaque, black},
+		{"an alpha mask of 0, asked for", v4NoAlpha, half, true, divided, color.NRGBA{}},
+		{"a colour in the fourth byte, asked for", reversed, half, true, color.NRGBA{R: 128, G: 64, B: 20, A: 255}, black},
+	} {
+		d, err := Parse(slices.Concat(tc.header, tc.pixels), nil, 0)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		img, err := d.Decode(t.Context(), tc.alpha)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if p, q := img.NRGBAAt(0, 0), img.NRGBAAt(1, 0); p != tc.first || q != tc.second {
+			t.Errorf("%s: %v and %v, want %v and %v", tc.name, p, q, tc.first, tc.second)
 		}
 	}
 }
