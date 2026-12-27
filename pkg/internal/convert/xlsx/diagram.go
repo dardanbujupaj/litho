@@ -317,22 +317,61 @@ func (w *sheetReader) printedSize(d *sheet.Drawing) (width, height float64) {
 	if sh.UnlistedRowsHidden {
 		unlisted = 0
 	}
-	height = float64(float64(to.Row-from.Row)*unlisted) + to.DY - from.DY
-	for i := range sh.Rows {
-		row := &sh.Rows[i]
-		if row.Index < from.Row || row.Index >= to.Row {
+	return width, float64(float64(to.Row-from.Row)*unlisted) + to.DY - from.DY + w.rowsPast(from.Row, to.Row, unlisted)
+}
+
+// rowBlock is how many rows [sheetReader.rowsPast] adds up at once.
+const rowBlock = 1024
+
+// blockKey is what the sums of the blocks of a sheet's rows are of: the
+// count of rows, and the height they are measured against.
+type blockKey struct {
+	rows   int
+	height float64
+}
+
+// rowsPast returns how much taller than height each, a row the sheet does
+// not list, its rows from first to before end print together. The sums of
+// whole blocks of rows are kept, so that a sheet of a million rows costs each
+// of its diagrams no more than a few thousand steps.
+func (w *sheetReader) rowsPast(first, end int, height float64) float64 {
+	rows := w.sh.Rows
+	past := func(rows []sheet.Row) float64 {
+		sum := 0.0
+		for i := range rows {
+			h := rows[i].Height
+			switch {
+			case rows[i].Hidden:
+				h = 0
+			case h == 0:
+				h = w.sh.DefaultRowHeight
+			}
+			sum += h - height
+		}
+		return sum
+	}
+	if of := (blockKey{len(rows), height}); w.blocksOf != of {
+		w.blocksOf, w.blocks = of, w.blocks[:0]
+		for i := rowBlock; i <= len(rows); i += rowBlock {
+			w.blocks = append(w.blocks, past(rows[i-rowBlock:i]))
+		}
+	}
+	at := func(index int) int {
+		return sort.Search(len(rows), func(i int) bool { return rows[i].Index >= index })
+	}
+	i, j := at(first), at(end)
+	sum := 0.0
+	for i < j {
+		if i%rowBlock == 0 && j-i >= rowBlock {
+			sum += w.blocks[i/rowBlock]
+			i += rowBlock
 			continue
 		}
-		rh := row.Height
-		switch {
-		case row.Hidden:
-			rh = 0
-		case rh == 0:
-			rh = sh.DefaultRowHeight
-		}
-		height += rh - unlisted
+		next := min(j, i-i%rowBlock+rowBlock)
+		sum += past(rows[i:next])
+		i = next
 	}
-	return width, height
+	return sum
 }
 
 // onScreen returns the size on the screen, in points, of a box of cells

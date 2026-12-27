@@ -160,3 +160,50 @@ func TestPrintedSize(t *testing.T) {
 		t.Errorf("a sized drawing takes %v by %v", pw, ph)
 	}
 }
+
+// TestRowsPast checks the rows added up by blocks against those added up one
+// by one, over a sheet of more rows than a block, some of them missing.
+func TestRowsPast(t *testing.T) {
+	t.Parallel()
+	sh := &sheet.Sheet{DefaultRowHeight: 10}
+	for i := range 5000 {
+		if i%7 != 3 {
+			sh.Rows = append(sh.Rows, sheet.Row{Index: i, Height: float64(i % 5 * 4), Hidden: i%11 == 0})
+		}
+	}
+	w := &sheetReader{r: &reader{}, sh: sh}
+	for _, height := range []float64{10, 0} {
+		for _, span := range [][2]int{{0, 5000}, {0, 1}, {3, 4}, {1000, 1100}, {1193, 1195}, {1190, 3590}, {900, 4999}, {4990, 9000}, {6000, 9000}, {50, 50}, {50, 20}} {
+			want := 0.0
+			for _, row := range sh.Rows {
+				if row.Index < span[0] || row.Index >= span[1] {
+					continue
+				}
+				h := row.Height
+				if row.Hidden {
+					h = 0
+				} else if h == 0 {
+					h = 10
+				}
+				want += h - height
+			}
+			if got := w.rowsPast(span[0], span[1], height); got != want {
+				t.Errorf("rows %v past %v: %v, want %v", span, height, got, want)
+			}
+		}
+	}
+	if len(w.blocks) != len(sh.Rows)/rowBlock {
+		t.Errorf("%d blocks kept, want %d", len(w.blocks), len(sh.Rows)/rowBlock)
+	}
+}
+
+func BenchmarkRowsPast(b *testing.B) {
+	sh := &sheet.Sheet{DefaultRowHeight: 10, Rows: make([]sheet.Row, 1<<20)}
+	for i := range sh.Rows {
+		sh.Rows[i].Index = i
+	}
+	w := &sheetReader{r: &reader{}, sh: sh}
+	for b.Loop() {
+		w.rowsPast(1, 1<<20-1, 5)
+	}
+}

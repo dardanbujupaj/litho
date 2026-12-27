@@ -104,6 +104,10 @@ type sheetReader struct {
 	// readsCell reports a rule read since it was cleared one of whose
 	// thresholds is the value of a cell ([formulaFormat]).
 	readsCell bool
+	// blocks are the sums of the rows [sheetReader.rowsPast] keeps, and
+	// blocksOf what they are of.
+	blocks   []float64
+	blocksOf blockKey
 	// arrays are the ranges of the array formulas read so far that reach
 	// the row being read (18.3.1.40 f, t array, ref).
 	arrays []sheet.Range
