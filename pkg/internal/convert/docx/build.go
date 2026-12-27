@@ -665,6 +665,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 	d.holdNodes(paraNodeCost)
 	direct := d.parseParaProps(p.Child(w, "pPr"))
 	rp := d.resolvePara(direct, c)
+	d.divOf(p.Child(w, "pPr")).indent(&rp.pp)
 	pp := rp.pp
 	if pp.mark != nil && boolOf(pp.mark.vanish) && len(p.Children) <= 1 {
 		// A hidden paragraph mark on an empty paragraph hides it.
@@ -2179,14 +2180,16 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 func (d *document) runPropsOf(s *story, rp resolvedPara, r *ooxml.Element) (runProps, string) {
 	direct := d.parseRunProps(r.Child(w, "rPr"))
 	props := rp.run
-	if direct.style != "" && s.inTOC() && d.styles.isHyperlink(direct.style) {
-		// LibreOffice imports a table of contents as an index whose
-		// entries link without the Hyperlink character style: they print
-		// in the entry's paragraph style.
-		direct.style = ""
-	}
 	if direct.style != "" {
-		props = props.merge(new(d.styles.charStyle(direct.style)))
+		st := d.styles.charStyle(direct.style)
+		if s.inTOC() && d.styles.isHyperlink(direct.style) {
+			// Word prints the entries of a table of contents without the
+			// color and the underline of the Hyperlink style they link
+			// in, and keeps its other properties.
+			st.color, st.underline = nil, nil
+			direct.style = ""
+		}
+		props = props.merge(&st)
 	}
 	props = props.merge(direct)
 	if d.rubySize != nil {

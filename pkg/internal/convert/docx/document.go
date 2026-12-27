@@ -128,6 +128,9 @@ type document struct {
 	styles    *styleSheet
 	numbering *numbering
 	settings  settings
+	// divs holds the margins of the HTML divisions by their IDs
+	// ([readDivs]).
+	divs map[string]divMargins
 	// comments holds the comments of the text, nil when the conversion
 	// leaves them out (office.Options.Comments).
 	comments  *comments
@@ -428,6 +431,13 @@ func load(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 			return nil, err
 		}
 		d.readSettings(root)
+	}
+	if name := pkg.RelatedPart(ctx, main, ooxml.RelWebSettings); name != "" {
+		root, err := d.part(name)
+		if err != nil && !isSoft(err) {
+			return nil, err
+		}
+		d.divs = readDivs(root)
 	}
 	var stylesRoot *ooxml.Element
 	if name := pkg.RelatedPart(ctx, main, ooxml.RelStyles); name != "" {

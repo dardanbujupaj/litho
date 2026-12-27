@@ -37,6 +37,7 @@ const nsDecl = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006
 var relTypes = map[string]string{
 	"word/styles.xml":            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
 	"word/numbering.xml":         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
+	"word/webSettings.xml":       "http://schemas.openxmlformats.org/officeDocument/2006/relationships/webSettings",
 	"word/settings.xml":          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings",
 	"word/footnotes.xml":         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes",
 	"word/endnotes.xml":          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes",

@@ -272,10 +272,10 @@ var symbolChars = map[rune]rune{
 //     U+2794 and 0xFC as U+2713, numbering-bullets 0xFC as U+2713.
 //   - openxmlsdk/docx: v2FxTestFiles/ForTestCase/header.docx, whose list
 //     levels draw Wingdings "l", "n", "u" and 0xA7, writes U+25FC and
-//     U+25C6 for the two it prints, "n" and "u" (Wingdings "l" is U+26AB
-//     in PowerPoint's PDFs).
+//     U+25C6 for the two it prints, "n" and "u"; footnote.docx beside it
+//     writes U+26AB for its bullets "l".
 var wingdingsChars = map[rune]rune{
-	0xA7: '▪', 0xA8: '◻', 0x6E: '◼', 0x6F: '□', 0x71: '❑', 0x75: '◆', 0x76: '❖', 0xD8: '➢', 0xFC: '✓', 0xFB: '✘',
+	0xA7: '▪', 0xA8: '◻', 0x6C: '⚫', 0x6E: '◼', 0x6F: '□', 0x71: '❑', 0x75: '◆', 0x76: '❖', 0xD8: '➢', 0xFC: '✓', 0xFB: '✘',
 	0x9F: '•', 0xA1: '○', 0x77: '⬥', 0xE0: '➔', 0xE8: '➔', 0x4A: '☺', 0x4C: '☹', 0xF0: '⇨',
 }
 

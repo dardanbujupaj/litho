@@ -522,7 +522,7 @@ func numberingSystem(format, label string) typeset.ListNumbering {
 		return typeset.NumberingNone
 	case "bullet":
 		switch strings.TrimSpace(label) {
-		case "\u2022", "\u25cf", "\uf0b7", "\uf06c":
+		case "\u2022", "\u25cf", "\u26ab", "\uf0b7", "\uf06c":
 			return typeset.NumberingDisc
 		case "o", "\u25cb", "\u25e6":
 			return typeset.NumberingCircle

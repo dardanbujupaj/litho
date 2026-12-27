@@ -30,6 +30,7 @@ const (
 	RelStyles         = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
 	RelNumbering      = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
 	RelSettings       = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
+	RelWebSettings    = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/webSettings"
 	RelFontTable      = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable"
 	RelTheme          = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
 	RelHeader         = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"

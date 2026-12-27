@@ -224,9 +224,18 @@ func TestFields_Set(t *testing.T) {
 	}
 }
 
-func TestTOCEntriesDropTheHyperlinkStyle(t *testing.T) {
+// TestTOCEntriesDropTheHyperlinkColor checks that the entries of a table of
+// contents print without the color of the Hyperlink character style and
+// keep its other properties, and that a link elsewhere prints in it.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/ForTestCase/footnote.docx: Word prints
+//     the entries black in the Verdana the Hyperlink style names, not in
+//     the font of the toc styles nor in the style's blue.
+func TestTOCEntriesDropTheHyperlinkColor(t *testing.T) {
 	t.Parallel()
-	styles := stylesPart(`<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0000FF"/><w:u w:val="single"/></w:rPr></w:style>`)
+	styles := stylesPart(`<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:b/><w:color w:val="0000FF"/><w:u w:val="single"/></w:rPr></w:style>`)
 	link := `<w:hyperlink w:anchor="h"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>Entry</w:t></w:r></w:hyperlink>`
 	for _, tc := range []struct {
 		name, body string
@@ -244,6 +253,9 @@ func TestTOCEntriesDropTheHyperlinkStyle(t *testing.T) {
 			}
 			if blue := texts[0].Style.Color.B == 1 && texts[0].Style.Color.R == 0; blue != tc.blue {
 				t.Errorf("entry colour %+v, blue %v want %v", texts[0].Style.Color, blue, tc.blue)
+			}
+			if texts[0].Style.FontWeight != 700 {
+				t.Errorf("entry weight %v, want the style's bold", texts[0].Style.FontWeight)
 			}
 		})
 	}

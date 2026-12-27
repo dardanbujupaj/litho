@@ -745,6 +745,7 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			tableSt.Margin[css.Right] = css.Pts(-cellMar["right"])
 		}
 	}
+	indent += d.divOf(rows[0].Child(w, "trPr")).left
 	tableSt.Margin[css.Left] = css.Pts(indent)
 	// Only the table's own alignment (17.4.28) places it: Word prints a
 	// table whose row carries the legacy row alignment (17.4.27) where
