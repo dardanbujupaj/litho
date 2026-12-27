@@ -494,10 +494,69 @@ func (p *player) emitShape(ops []typeset.PathOp, closed bool) {
 		f = p.fill()
 	}
 	s := p.stroke(p.matrix())
-	if f == nil && s == nil {
+	p.shape(ops, f, s)
+}
+
+// shape paints the device-unit path ops with the fill f and the stroke s of
+// the selected pen, either nil for none.
+func (p *player) shape(ops []typeset.PathOp, f *typeset.Fill, s *typeset.Stroke) {
+	switch {
+	case f == nil && s == nil:
+	case s != nil && p.dc.pen.hatch != nil:
+		if f != nil {
+			p.paint(&typeset.Path{Ops: ops, Fill: f})
+		}
+		p.strokeHatch(ops, s)
+	default:
+		p.paint(&typeset.Path{Ops: ops, Fill: f, Stroke: s})
+	}
+}
+
+// strokeHatch paints the stroke s of ops in the selected pen's hatch: the
+// hatch over the box the stroke covers, masked by the stroke.
+func (p *player) strokeHatch(ops []typeset.PathOp, s *typeset.Stroke) {
+	b := opsBox(ops)
+	// A miter reaches its limit times half the width past its corner (ISO
+	// 32000-1, 8.4.3.5), a square cap less than the width past its end.
+	d := s.Width * max(s.Miter/2, 1)
+	b = box{b.x0 - d, b.y0 - d, b.x1 + d, b.y1 + d}
+	p.extend(pt{X: b.x0 + d, Y: b.y0 + d})
+	p.extend(pt{X: b.x1 - d, Y: b.y1 - d})
+	pn := p.dc.pen
+	g := &typeset.Group{
+		Transform:    typeset.Identity,
+		Transparency: &typeset.TransparencyGroup{Mask: &typeset.SoftMask{Kind: typeset.MaskAlpha, Content: []typeset.Fragment{&typeset.Path{Ops: ops, Stroke: s}}}},
+		Content:      []typeset.Fragment{&typeset.Path{Ops: rectOps(b), Fill: &typeset.Fill{Tiling: hatchTiling(*pn.hatch, pn.color, p.hatchBackground())}}},
+	}
+	// The group, its mask and its pattern hold more than the path
+	// [player.emit] counts.
+	cost := typeset.FragmentCost(g)
+	if b := limits.BudgetFrom(p.ctx); !b.Take(1, cost, "metafile paths") {
+		p.done, p.fatal = true, b.Err()
 		return
 	}
-	p.paint(&typeset.Path{Ops: ops, Fill: f, Stroke: s})
+	p.held += cost
+	p.flushStroke()
+	p.emit(g)
+}
+
+// opsBox returns the box around the points of ops.
+func opsBox(ops []typeset.PathOp) box {
+	b := box{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	for _, op := range ops {
+		n := 1
+		switch op.Kind {
+		case typeset.ClosePath:
+			n = 0
+		case typeset.CurveTo:
+			n = 3
+		case typeset.MoveTo, typeset.LineTo:
+		}
+		for _, q := range op.P[:n] {
+			b = box{min(b.x0, q.X), min(b.y0, q.Y), max(b.x1, q.X), max(b.y1, q.Y)}
+		}
+	}
+	return b
 }
 
 // paint adds a path to the picture under the current clip.
@@ -598,6 +657,10 @@ func (p *player) lineTo(q pt) {
 		{Kind: typeset.MoveTo, P: [3]typeset.Point{a}},
 		{Kind: typeset.LineTo, P: [3]typeset.Point{b}},
 	}, Stroke: s}
+	if p.dc.pen.hatch != nil {
+		p.strokeHatch(path.Ops, s)
+		return
+	}
 	p.extend(a)
 	p.extend(b)
 	p.emit(path)

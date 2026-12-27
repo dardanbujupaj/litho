@@ -721,8 +721,14 @@ func (p *player) extCreatePen(r *rec) {
 		return
 	}
 	pn := &pen{style: style, width: float64(width), color: p.color(col)}
-	if bstyle == bsNull {
+	switch bstyle {
+	case bsSolid:
+	case bsNull:
 		pn.style = pn.style&^psStyleMask | psNull
+	case bsHatched:
+		pn.hatch = new(r.u32(44))
+	default:
+		p.approximated("a pen of a bitmap pattern is drawn in one colour")
 	}
 	if style&psStyleMask == psUserStyle && nEntries > 0 && uint64(nEntries)*4 <= uint64(len(r.b)) {
 		for k := range int(nEntries) { // fits int: at most len(r.b)/4, checked above
@@ -752,10 +758,7 @@ func (p *player) paintPath(fill, stroke bool) {
 	if stroke {
 		s = p.stroke(p.matrix())
 	}
-	if f == nil && s == nil {
-		return
-	}
-	p.paint(&typeset.Path{Ops: ops, Fill: f, Stroke: s})
+	p.shape(ops, f, s)
 }
 
 // fillRegion paints a region record ([MS-EMF] 2.3.5.10 FILLRGN, 2.3.5.11

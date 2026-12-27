@@ -85,6 +85,8 @@ type pen struct {
 	color typeset.Color
 	// dash is a user style's dash array, in logical units.
 	dash []float64
+	// hatch is the pen's hatch in its color, nil for a pen of one colour.
+	hatch *uint32
 }
 
 // The pen styles ([MS-EMF] 2.1.25).

@@ -180,6 +180,43 @@ func TestParse_PaletteColours(t *testing.T) {
 	}
 }
 
+// TestParse_HatchedPen checks that a hatched pen paints its hatch where its
+// stroke would paint, for a line and for the outline of a filled shape.
+func TestParse_HatchedPen(t *testing.T) {
+	e := newEMF(100, 100).
+		add(emrExtCreatePen, uint32(1), uint32(0), uint32(0), uint32(0), uint32(0), uint32(psGeometric), uint32(10), uint32(bsHatched), uint32(0x0000FF), uint32(1), uint32(0)).
+		add(emrSelectObject, uint32(1)).
+		add(emrMoveToEx, int32(20), int32(50)).add(emrLineTo, int32(80), int32(50)).
+		add(emrRectangle, int32(20), int32(20), int32(80), int32(80))
+	pic := parseOK(t, e.bytes())
+	var hatched []*typeset.Group
+	for _, f := range pic.frags {
+		if g, ok := f.(*typeset.Group); ok && g.Transparency != nil {
+			hatched = append(hatched, g)
+		}
+	}
+	if len(hatched) != 2 {
+		t.Fatalf("fragments %v, want two hatched strokes", pic.frags)
+	}
+	for i, want := range []box{{0, 30, 100, 70}, {-30, -30, 130, 130}} {
+		mask, ok := hatched[i].Transparency.Mask.Content[0].(*typeset.Path)
+		if !ok || mask.Fill != nil || mask.Stroke == nil || mask.Stroke.Width != 10 {
+			t.Errorf("stroke %d: mask %+v, want a stroke 10 wide", i, mask)
+		}
+		area := hatched[i].Content[0].(*typeset.Path)
+		b := bounds(area)
+		if area.Fill.Tiling == nil || b.x0 > want.x0+20 || b.x1 < want.x1-20 || b.y0 > want.y0+20 || b.y1 < want.y1-20 {
+			t.Errorf("stroke %d: hatch over %v", i, b)
+		}
+	}
+	if n := len(paths(pic.frags)); n != 3 {
+		t.Errorf("%d paths, want the two hatches and the rectangle's fill", n)
+	}
+	if w := pic.Warnings(); len(w) != 0 {
+		t.Errorf("warnings %v", w)
+	}
+}
+
 // TestParse_ReportsWhatDrawsOtherwise checks that records left out, or
 // drawn otherwise than they ask, leave one warning each.
 func TestParse_ReportsWhatDrawsOtherwise(t *testing.T) {
@@ -191,6 +228,9 @@ func TestParse_ReportsWhatDrawsOtherwise(t *testing.T) {
 	rect := []any{int32(0), int32(0), int32(50), int32(50)}
 	emf := func() *emfBuilder { return newEMF(100, 100) }
 	wmf := func() *wmfBuilder { return &wmfBuilder{bbox: [4]int16{0, 0, 100, 100}, inch: 72} }
+	pen := func(style uint32) *emfBuilder {
+		return emf().add(emrExtCreatePen, uint32(1), uint32(0), uint32(0), uint32(0), uint32(0), uint32(psGeometric), uint32(3), style, uint32(0), uint32(0), uint32(0))
+	}
 	clipped := func() *emfBuilder { return emf().add(emrExcludeClipRect, rect...) }
 	font := logFont(-10, 400, "Ahem")
 	copy(font[4:], le(int32(2)))
@@ -204,6 +244,7 @@ func TestParse_ReportsWhatDrawsOtherwise(t *testing.T) {
 		{wmf().add(metaPatBlt, uint32(0x00A000C9), int16(10), int16(10), int16(0), int16(0)).bytes(), warn.Omitted, "a fill under the raster operation 0x00A000C9"},
 		{emf().add(emrSetROP2, uint32(7)).add(emrSelectObject, uint32(0x80000005)).add(emrRectangle, rect...).bytes(), warn.Approximated, "operation 7"},
 		{emf().add(emrSetROP2, uint32(7)).add(emrSelectObject, uint32(0x80000008)).add(emrRectangle, rect...).bytes(), warn.Approximated, "operation 7"},
+		{pen(bsPattern).bytes(), warn.Approximated, "a pen of a bitmap pattern"},
 		{clipped().add(emrExcludeClipRect, rect...).bytes(), warn.Approximated, "a clip of several shapes"},
 		{clipped().add(emrOffsetClipRgn, int32(1), int32(1)).bytes(), warn.Approximated, "clip offset"},
 		{clipped().add(emrSetMetaRgn).bytes(), warn.Approximated, "meta-region"},
