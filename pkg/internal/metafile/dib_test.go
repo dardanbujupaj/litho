@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/dib"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -47,6 +48,31 @@ func TestDIBDecode_ChargesAnEmbeddedPicture(t *testing.T) {
 			t.Errorf("budget %d: %d bytes held", tc.budget, mem.Held())
 		}
 		done()
+	}
+}
+
+// TestParse_BoundsTheBitmapsOfAPicture checks that a picture's bitmaps are
+// decoded up to [bitmapPictures] times the pixel cap in all, and the rest
+// left out with one warning.
+func TestParse_BoundsTheBitmapsOfAPicture(t *testing.T) {
+	bmi := le(uint32(40), int32(10), int32(10), uint16(1), uint16(1), uint32(0), uint32(0), int32(0), int32(0), uint32(0), uint32(0), uint32(0), uint32(0xFFFFFF))
+	bits := make([]byte, 40)
+	e := newEMF(100, 100)
+	for range bitmapPictures + 3 {
+		e.add(emrStretchDIBits, int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(10), int32(10),
+			uint32(80), uint32(len(bmi)), uint32(80+len(bmi)), uint32(len(bits)), uint32(0), uint32(ropSrcCopy), int32(40), int32(30), bmi, bits)
+	}
+	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxImagePixels: 100})
+	defer done()
+	pic, err := Parse(ctx, e.bytes(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(leaves(pic.frags)); n != bitmapPictures {
+		t.Errorf("%d bitmaps drawn, want %d", n, bitmapPictures)
+	}
+	if w := pic.Warnings(); len(w) != 1 || w[0].Code != warn.LimitReached {
+		t.Errorf("warnings %v, want one of a limit", w)
 	}
 }
 

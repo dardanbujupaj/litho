@@ -94,6 +94,8 @@ type player struct {
 
 	out    emitter
 	points int
+	// pixels counts what the picture's bitmaps decoded ([bitmapPictures]).
+	pixels int64
 	// stroked is a run of LINETO strokes being joined into one path, nil
 	// when none is.
 	stroked *typeset.Path

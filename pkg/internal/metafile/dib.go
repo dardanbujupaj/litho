@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // errBitmap reports a device-independent bitmap that does not decode.
@@ -62,10 +63,37 @@ type pixelOps struct {
 	key           *uint32
 }
 
+// bitmapPictures bounds the pixels one picture's bitmaps decode to in all,
+// as a multiple of [models.Limits.MaxImagePixels], which bounds each.
+// Anti-DoS guard of CPU time, not spec-mandated: a record of 128 bytes
+// holds a run-length encoded bitmap of a whole MaxImagePixels, half a
+// second to decode, and a file holds as many as fit it. Bitmaps that are
+// not compressed never reach it under the default limits: 16 MiB of 1-bit
+// samples are 134 million pixels, against 400 million.
+const bitmapPictures = 4
+
+// takePixels counts the pixels of a bitmap of w by h against
+// [bitmapPictures] and reports whether it may decode, with a warning when
+// not.
+func (p *player) takePixels(w, h int) bool {
+	limit := limits.BudgetFrom(p.ctx).Limits().MaxImagePixels
+	if limit <= 0 {
+		limit = limits.DefaultMaxImagePixels
+	}
+	n := int64(w) * int64(h)
+	if n > bitmapPictures*limit-p.pixels {
+		p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("bitmaps past %d pixels in all were left out", bitmapPictures*limit))
+		return false
+	}
+	p.pixels += n
+	return true
+}
+
 // bitmap decodes the bitmap of a record and encodes the part of it the
 // source rectangle src selects (whole when src is nil), its pixels charged
 // to the conversion's budget and checked against its picture cap, nil
-// when src selects nothing.
+// when src selects nothing or the picture's bitmaps pass
+// [bitmapPictures].
 func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, ops pixelOps) (*typeset.ImageSource, error) {
 	d, err := dib.Parse(bmi, bits, usage)
 	if err != nil {
@@ -75,6 +103,10 @@ func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, op
 	charged, err := mem.ChargePicture(d.Width, d.Height, color.NRGBAModel)
 	if err != nil {
 		return nil, err
+	}
+	if !p.takePixels(d.Width, d.Height) {
+		mem.Release(charged)
+		return nil, nil
 	}
 	img, err := decodeDIB(p.ctx, d, ops.alpha)
 	if err != nil {
