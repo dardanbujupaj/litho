@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"html"
 	"math/rand/v2"
@@ -647,4 +648,119 @@ func costDeckODP(n int) ([]byte, error) {
 		`<style:style style:name="dp0" style:family="drawing-page"><style:drawing-page-properties draw:fill="solid" draw:fill-color="#ffffff"/></style:style></office:automatic-styles>` +
 		`<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1" draw:style-name="dp0"/></office:master-styles></office:document-styles>`
 	return odfPackage("application/vnd.oasis.opendocument.presentation", content, styles)
+}
+
+// costShape is one shape of a measurement drawing: a line, or a rectangle
+// filled in one of the drawing's colours and outlined in the default pen.
+type costShape struct {
+	line           bool
+	colour         int
+	x0, y0, x1, y1 int16
+}
+
+// costDrawingColours are the colours a measurement drawing fills with, as a
+// ColorRef each.
+var costDrawingColours = []uint32{0x3366CC, 0x1239DC, 0x0099FF, 0x189610, 0x990099, 0xC69900, 0x7744DD, 0x00AA66}
+
+// costDrawingSide is the side of a measurement drawing, in units.
+const costDrawingSide = 10_000
+
+// costDrawing returns the n shapes of a measurement drawing: runs of ten
+// shapes in one colour, every fourth a line.
+func costDrawing(n int) []costShape {
+	r := rand.New(rand.NewPCG(11, 12)) //nolint:gosec // a fixed seed, for the same bytes each build
+	out := make([]costShape, n)
+	for i := range out {
+		x, y := int16(r.IntN(costDrawingSide-200)), int16(r.IntN(costDrawingSide-200)) //nolint:gosec // below 10,000
+		out[i] = costShape{
+			line: i%4 == 3, colour: i / 10 % len(costDrawingColours),
+			x0: x, y0: y, x1: x + int16(1+r.IntN(199)), y1: y + int16(1+r.IntN(199)), //nolint:gosec // below 200
+		}
+	}
+	return out
+}
+
+// costDrawingEMF returns an EMF file of n shapes ([MS-EMF]).
+func costDrawingEMF(n int) []byte {
+	var b []byte
+	records := uint32(1)
+	add := func(typ uint32, fields ...uint32) {
+		b = binary.LittleEndian.AppendUint32(b, typ)
+		b = binary.LittleEndian.AppendUint32(b, uint32(8+4*len(fields))) //nolint:gosec // some tens of bytes
+		for _, f := range fields {
+			b = binary.LittleEndian.AppendUint32(b, f)
+		}
+		records++
+	}
+	const side = costDrawingSide
+	// The header: bounds, a frame of 20 cm in hundredths of a millimetre,
+	// and a device of 50 pixels a millimetre.
+	add(1, 0, 0, side, side, 0, 0, 20_000, 20_000, 0x464D4520, 0x10000, 0, 0, uint32(1+len(costDrawingColours)), 0, 0, 0, side, side, 200, 200) //nolint:gosec // nine objects
+	for i, c := range costDrawingColours {
+		add(39, uint32(1+i), 0, c, 0) // EMR_CREATEBRUSHINDIRECT
+	}
+	colour := -1
+	for _, s := range costDrawing(n) {
+		if s.colour != colour {
+			colour = s.colour
+			add(37, uint32(1+colour)) //nolint:gosec // EMR_SELECTOBJECT, at most eight
+		}
+		x0, y0, x1, y1 := uint32(s.x0), uint32(s.y0), uint32(s.x1), uint32(s.y1) //nolint:gosec // positive
+		if s.line {
+			add(27, x0, y0) // EMR_MOVETOEX
+			add(54, x1, y1) // EMR_LINETO
+			continue
+		}
+		add(43, x0, y0, x1, y1) // EMR_RECTANGLE
+	}
+	add(14, 0, 16, 20)                                    // EMR_EOF
+	binary.LittleEndian.PutUint32(b[48:], uint32(len(b))) //nolint:gosec // a few megabytes
+	binary.LittleEndian.PutUint32(b[52:], records-1)
+	return b
+}
+
+// costDrawingWMF returns a placeable WMF file of n shapes ([MS-WMF]).
+func costDrawingWMF(n int) []byte {
+	const side = costDrawingSide
+	words := func(b []byte, v ...uint16) []byte {
+		for _, w := range v {
+			b = binary.LittleEndian.AppendUint16(b, w)
+		}
+		return b
+	}
+	// The placeable header: a box of 20 cm at 1,270 units an inch, and the
+	// exclusive or of the words before it.
+	head := [11]uint16{0xCDD7, 0x9AC6, 0, 0, 0, side, side, 1270}
+	for _, w := range head[:10] {
+		head[10] ^= w
+	}
+	b := words(nil, head[:]...)
+	b = words(b, 1, 9, 0x300, 0, 0, uint16(len(costDrawingColours)), 7, 0, 0) //nolint:gosec // eight
+	add := func(fn uint16, params ...uint16) {
+		b = words(b, uint16(3+len(params)), 0, fn) //nolint:gosec // a few words
+		b = words(b, params...)
+	}
+	add(0x0103, 8)          // META_SETMAPMODE, anisotropic
+	add(0x020B, 0, 0)       // META_SETWINDOWORG
+	add(0x020C, side, side) // META_SETWINDOWEXT
+	for _, c := range costDrawingColours {
+		add(0x02FC, 0, uint16(c), uint16(c>>16), 0) //nolint:gosec // META_CREATEBRUSHINDIRECT, a colour's two halves
+	}
+	colour := -1
+	for _, s := range costDrawing(n) {
+		if s.colour != colour {
+			colour = s.colour
+			add(0x012D, uint16(colour)) //nolint:gosec // META_SELECTOBJECT, below eight
+		}
+		x0, y0, x1, y1 := uint16(s.x0), uint16(s.y0), uint16(s.x1), uint16(s.y1) //nolint:gosec // positive
+		if s.line {
+			add(0x0214, y0, x0) // META_MOVETO
+			add(0x0213, y1, x1) // META_LINETO
+			continue
+		}
+		add(0x041B, y1, x1, y0, x0) // META_RECTANGLE
+	}
+	add(0)                                                         // META_EOF
+	binary.LittleEndian.PutUint32(b[22+6:], uint32((len(b)-22)/2)) //nolint:gosec // a megabyte
+	return b
 }

@@ -55,6 +55,10 @@ var (
 	costSizeNames = [3]string{"s", "m", "l"}
 )
 
+// costShapes are the shapes of the EMF and WMF drawings: a dense map or
+// circuit drawing.
+const costShapes = 100_000
+
 // costWriteFile returns a write that writes data() as file.
 func costWriteFile(file string, data func() ([]byte, error)) func(dir string) error {
 	return func(dir string) error {
@@ -149,6 +153,8 @@ func costGenerated() []costInput {
 		n := costSlides[i]
 		add("odp-deck-"+size, "index.odp", fmt.Sprintf("ODP of %d slides of a title and bullets", n), func() ([]byte, error) { return costDeckODP(n) })
 	}
+	add("emf-100k", "index.emf", fmt.Sprintf("EMF drawing of %d shapes", costShapes), costBytes(func() []byte { return costDrawingEMF(costShapes) }))
+	add("wmf-100k", "index.wmf", fmt.Sprintf("WMF drawing of %d shapes", costShapes), costBytes(func() []byte { return costDrawingWMF(costShapes) }))
 	return in
 }
 

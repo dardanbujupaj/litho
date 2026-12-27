@@ -240,6 +240,11 @@ var officeFormats = map[string]Format{
 	".j2k":  FormatImage,
 	".ico":  FormatImage,
 	".svg":  FormatImage,
+	".svgz": FormatImage,
+	".emf":  FormatImage,
+	".emz":  FormatImage,
+	".wmf":  FormatImage,
+	".wmz":  FormatImage,
 }
 
 // Office is one Office source, read.
@@ -260,7 +265,7 @@ type Office struct {
 // ErrNoOfficeDocument reports a source directory that does not hold exactly
 // one Office document of an extension officeFormats lists, or a source file
 // of another type.
-var ErrNoOfficeDocument = errors.New("not one Office document (.docx, .dotx, .odt, .fodt, .xlsx, .xlsm, .xltx, .xltm, .ods, .fods, .ots, .csv, .pptx, .pptm, .potx, .ppsx, .odp, .fodp, .otp, .doc, .xls, .ppt) or image file (.png, .jpg, .gif, .webp, .bmp, .tif, .jp2, .j2k, .ico, .svg)")
+var ErrNoOfficeDocument = errors.New("not one Office document (.docx, .dotx, .odt, .fodt, .xlsx, .xlsm, .xltx, .xltm, .ods, .fods, .ots, .csv, .pptx, .pptm, .potx, .ppsx, .odp, .fodp, .otp, .doc, .xls, .ppt) or image file (.png, .jpg, .gif, .webp, .bmp, .tif, .jp2, .j2k, .ico, .svg, .svgz, .emf, .emz, .wmf, .wmz)")
 
 // LoadOffice reads an Office source: path is a source directory, holding
 // one document, an optional options file and the expected text file it
