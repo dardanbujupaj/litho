@@ -1,0 +1,369 @@
+package ooxml
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/shape"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
+)
+
+// vmlPixel is the size of a VML pixel in points, the weight of a stroke
+// that states none (ECMA-376 Part 4, 14.1.2.19 strokeweight).
+const vmlPixel = 0.75
+
+// vmlPictureFrame is the shape type of a picture (ECMA-376 Part 4,
+// 14.1.2.20, o:spt 75), as Office writes it.
+var vmlPictureFrame = &Element{Space: NSV, Local: "shapetype", Attrs: attrList("filled", "f", "stroked", "f")}
+
+// VMLShapeStyle returns the fill and stroke of a VML shape k of shape
+// type typ (nil for none) (Part 4, 14.1.2.19 filled, fillcolor, stroked,
+// strokecolor, strokeweight, and the v:fill and v:stroke children): a
+// white fill and a black stroke of 0.75 point by default, a fill's
+// opacity as its colour's alpha. What k leaves unsaid its type says
+// (14.1.2.20 shapetype: a shape takes the attributes and children of the
+// type it names). A picture (v:imagedata) without a type is of the
+// picture frame type, which paints neither.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx: ooxmlexport/tdf135665.docx prints its two objects,
+//     shapes without a type that state no fill and no stroke, with neither.
+//   - libreoffice/docx: ooxmlimport/groupshape-fontname.docx prints no
+//     outline and no fill for its canvas shape of type _x0000_t75, whose
+//     shape type alone says filled="f" stroked="f".
+func VMLShapeStyle(k, typ *Element) ShapeStyle {
+	if typ == nil && k.Child(NSV, "imagedata") != nil {
+		typ = vmlPictureFrame
+	}
+	in := VMLInherit{k, typ}
+	var ss ShapeStyle
+	if VMLOn(in.holder("filled"), "filled") {
+		c := css.Color{R: 1, G: 1, B: 1, A: 1}
+		if v, ok := VMLColor(in.attr("fillcolor")); ok {
+			c = v
+		}
+		fill := in.Child("fill")
+		if fill != nil {
+			if v, ok := VMLColor(attrOr(fill, "color")); ok {
+				c = v
+			}
+			if v, ok := VMLFraction(attrOr(fill, "opacity")); ok {
+				c.A = v
+			}
+		}
+		if fill == nil || VMLOn(fill, "on") {
+			ss.Fill = &c
+			ss.Gradient = vmlGradient(fill, c)
+			ss.Blip = vmlPictureFill(fill, c)
+		}
+	}
+	if VMLOn(in.holder("stroked"), "stroked") {
+		c := css.Color{A: 1}
+		if v, ok := VMLColor(in.attr("strokecolor")); ok {
+			c = v
+		}
+		ss.LineWidth = vmlPixel
+		if v, ok := Measure(strings.TrimSuffix(in.attr("strokeweight"), "px"), 1); ok {
+			ss.LineWidth = max(0, v)
+		}
+		stroke := in.Child("stroke")
+		if stroke != nil {
+			if v, ok := VMLColor(attrOr(stroke, "color")); ok {
+				c = v
+			}
+			if v, ok := Measure(attrOr(stroke, "weight"), 1); ok {
+				ss.LineWidth = max(0, v)
+			}
+		}
+		if stroke == nil || VMLOn(stroke, "on") {
+			ss.Line = &c
+			vmlStroke(&ss, stroke)
+		}
+	}
+	return ss
+}
+
+// vmlPictureFill returns the picture fill of a v:fill of type frame or
+// tile (Part 4, 14.1.2.5 type, r:id or o:relid): its picture stretched
+// over the shape, or tiled at its natural size, faded to the fill's
+// opacity, over the fill's colour c at that opacity; nil for another type
+// or a fill naming no picture. A tiled fill's colour under its picture is
+// not measured and painted as a frame fill's. Its
+// recolor and the picture's colours are left as they are. A frame fill
+// whose rotate is off (14.1.2.5 rotate, false by default) does not turn
+// with a turned shape: the Word reader stretches its picture upright
+// over the bounding box of the turned shape, cut to the shape. A tiled
+// fill of a turned shape and a flipped shape's picture are not measured
+// and turn and flip with it.
+//
+// # Corpus evidence
+//
+//   - litho/docx shapes-vml: Word stretches the picture of a v:rect's
+//     frame fill over the rectangle; the rectangle turned 30 degrees, its
+//     fill stating no rotate, Word keeps the picture upright inside it.
+//   - probe, docx: vml-fills-shadows.docx, printed by Word for the web: a
+//     120 by 80 point v:rect turned 30 degrees, its frame fill stating no
+//     rotate, prints its picture upright, 1.2 times as wide as the
+//     rectangle (the 143.9 points of the turned rectangle's bounding
+//     box: two shapes of the picture 60 pixels apart stand 72 points
+//     apart), cut to the turned rectangle; with rotate="t" the picture
+//     turns with the rectangle and fills it.
+//   - openxmlsdk/docx O14ISOStrict/Graphics/AlphaMod_-_Parent_Cont_-_Enum_tree.docx:
+//     Word stretches the picture of a cube's frame fill of opacity 28836f
+//     over the cube's box, faded to 44 per cent, across its three faces.
+//   - probe, docx: vml-fill-under.docx, printed by Word for the web: a
+//     v:rect of fillcolor #ff0000 with a frame fill whose picture is
+//     transparent outside an ellipse of rgb(200, 30, 30) prints red
+//     around the ellipse; at opacity 32768f it prints rgb(255, 127, 127)
+//     around it and the ellipse rgb(226, 77, 77), the picture at half
+//     over the colour at half; over its shadow of opacity .5, grey 191,
+//     rgb(223, 95, 95) and rgb(210, 61, 61), the shadow seen through
+//     both.
+func vmlPictureFill(fill *Element, c css.Color) *BlipFill {
+	typ := attrOr(fill, "type")
+	if typ != "frame" && typ != "tile" {
+		return nil
+	}
+	id, ok := fill.AttrNS(NSR, "id")
+	if !ok {
+		id, _ = fill.AttrNS(NSO, "relid")
+	}
+	if id == "" {
+		return nil
+	}
+	c.A = max(0, min(1, c.A))
+	return &BlipFill{Embed: id, Tile: typ == "tile", ScaleX: 1, ScaleY: 1, Fade: 1 - c.A, Under: c}
+}
+
+// vmlDashes maps the named dash styles of a v:stroke (ECMA-376 Part 4,
+// 19.1.2.21 dashstyle, ST_StrokeDashStyle) onto the DrawingML preset
+// dashes Word draws them as (Part 1, 20.1.10.48 ST_PresetLineDashVal).
+var vmlDashes = map[string]string{ // a read-only spec table, ECMA-376 Part 4, 19.1.2.21.
+	"shortdash": "sysDash", "shortdot": "sysDot", "shortdashdot": "sysDashDot", "shortdashdotdot": "sysDashDotDot",
+	"dot": "dot", "dash": "dash", "longdash": "lgDash", "dashdot": "dashDot", "longdashdot": "lgDashDot", "longdashdotdot": "lgDashDotDot",
+}
+
+// maxVMLDashes caps the lengths of a custom VML dash. Anti-DoS guard, not
+// spec-mandated: a dash pattern holds a few lengths.
+const maxVMLDashes = 32
+
+// vmlStroke sets on ss the dashes, arrowheads, caps and joins a v:stroke
+// states (ECMA-376 Part 4, 19.1.2.21 dashstyle, startarrow, endarrow and
+// their widths and lengths, endcap, joinstyle), drawn as the DrawingML
+// line properties they stand for: a custom dash style lists its dash and
+// space lengths in line widths. A compound line style is drawn single,
+// which the caller warns of.
+func vmlStroke(ss *ShapeStyle, stroke *Element) {
+	if stroke == nil {
+		return
+	}
+	if v := strings.ToLower(attrOr(stroke, "dashstyle")); v != "" && v != "solid" {
+		if p, ok := vmlDashes[v]; ok {
+			ss.Dash = p
+		} else if lens := strings.Fields(v); len(lens) <= maxVMLDashes {
+			var out []float64
+			for _, l := range lens {
+				f, ok := Measure(l, 1)
+				if !ok || f < 0 {
+					out = nil
+					break
+				}
+				out = append(out, f)
+			}
+			if len(out) > 0 && len(out)%2 == 1 {
+				out = append(out, out...)
+			}
+			ss.CustDash = out
+		}
+	}
+	ss.Head = vmlArrow(attrOr(stroke, "startarrow"), attrOr(stroke, "startarrowwidth"), attrOr(stroke, "startarrowlength"))
+	ss.Tail = vmlArrow(attrOr(stroke, "endarrow"), attrOr(stroke, "endarrowwidth"), attrOr(stroke, "endarrowlength"))
+	switch attrOr(stroke, "endcap") {
+	case "round":
+		ss.Cap = typeset.RoundCap
+	case "square":
+		ss.Cap = typeset.SquareCap
+	case "flat":
+		ss.Cap = typeset.ButtCap
+	}
+	switch attrOr(stroke, "joinstyle") {
+	case "round":
+		ss.Join = typeset.RoundJoin
+	case "bevel":
+		ss.Join = typeset.BevelJoin
+	case "miter":
+		ss.Join = typeset.MiterJoin
+	}
+}
+
+// vmlArrow returns the arrowhead of a v:stroke's startarrow or endarrow
+// (ECMA-376 Part 4, 19.1.2.21, ST_StrokeArrowType: block, classic, oval,
+// diamond, open) and its width and length (ST_StrokeArrowWidth narrow,
+// medium, wide; ST_StrokeArrowLength short, medium, long), as the
+// DrawingML line end it stands for (Part 1, 20.1.10.33 triangle, stealth,
+// oval, diamond, arrow).
+func vmlArrow(kind, width, length string) shape.Arrowhead {
+	var a shape.Arrowhead
+	switch kind {
+	case "block":
+		a.Kind = shape.ArrowTriangle
+	case "classic":
+		a.Kind = shape.ArrowStealth
+	case "oval":
+		a.Kind = shape.ArrowOval
+	case "diamond":
+		a.Kind = shape.ArrowDiamond
+	case "open":
+		a.Kind = shape.ArrowOpen
+	default:
+		return a
+	}
+	size := func(v, small, large string) shape.ArrowSize {
+		switch v {
+		case small:
+			return shape.ArrowSmall
+		case large:
+			return shape.ArrowLarge
+		}
+		return shape.ArrowMedium
+	}
+	a.Width, a.Length = size(width, "narrow", "wide"), size(length, "short", "long")
+	return a
+}
+
+// VMLInherit reads a VML shape's attributes and children, its shape
+// type's where the shape has none (Part 4, 14.1.2.20).
+type VMLInherit struct{ Shape, Type *Element }
+
+// holder returns the element that sets the attribute name: the shape,
+// else its type, else nil.
+func (in VMLInherit) holder(name string) *Element {
+	if _, ok := in.Shape.Attr(name); ok {
+		return in.Shape
+	}
+	if _, ok := in.Type.Attr(name); ok {
+		return in.Type
+	}
+	return nil
+}
+
+// attr returns the attribute name of the shape, else of its type.
+func (in VMLInherit) attr(name string) string {
+	return attrOr(in.holder(name), name)
+}
+
+// child returns the VML child local of the shape, else of its type.
+func (in VMLInherit) Child(local string) *Element {
+	if c := in.Shape.Child(NSV, local); c != nil {
+		return c
+	}
+	return in.Type.Child(NSV, local)
+}
+
+// vmlGradient returns the linear gradient of a v:fill of type gradient
+// (Part 4, 14.1.2.5 type, color2, colors, angle, focus) whose first colour
+// is c: from color2 to c along the direction angle plus 90 degrees,
+// clockwise from the positive x axis; white for a missing color2. A focus
+// f between 0 and 100% puts color2 at f along that direction and c at
+// the ends on either side of it, so that 100% reverses the gradient and
+// 50% reflects it; a negative focus is read as none. A colors list
+// replaces both ends: each of its stops at its position from c's end, 0,
+// to color2's, 1, in c's opacity. nil for another type.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/Normalize/pict_pict.docx:
+//     Word fills a diamond of fill colour white, color2 #d6e3bc and focus
+//     100% from white at its top to #d6e3bc at its bottom.
+//   - libreoffice/docx ooxmlexport/fdo76016.docx: Word fills an arrow of
+//     fill colour #c2d69b, color2 #9bbb59 and focus 50% from #c2d69b at
+//     its top to #9bbb59 at its middle and back to #c2d69b at its bottom.
+//   - litho/docx shapes-wordart: Word fills the Classic WordArt of fill
+//     colour #4472C4, color2 #ED7D31 and angle -90 from #ED7D31 at its
+//     left edge to #4472C4 at its right.
+//   - libreoffice/docx ooxmlexport/fdo78300.docx: Word fills the WordArt
+//     of angle -90 and colors "0 #a603ab;13763f #0819fb;22938f
+//     #1a8d48;34079f yellow;47841f #ee3f17;57672f #e81766;1 #a603ab" with
+//     the stops from its right edge to its left: purple, pink and orange
+//     over "Homer", yellow over "was", green, blue and purple over
+//     "sleeping".
+func vmlGradient(fill *Element, c css.Color) *Gradient {
+	if attrOr(fill, "type") != "gradient" {
+		return nil
+	}
+	angle, _ := Measure(strings.TrimSuffix(attrOr(fill, "angle"), "fd"), 1)
+	if strings.HasSuffix(attrOr(fill, "angle"), "fd") {
+		angle /= 65536
+	}
+	tc := func(c css.Color) typeset.Color { return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A} }
+	if stops := vmlStops(attrOr(fill, "colors"), c.A); len(stops) >= 2 {
+		return &Gradient{Stops: stops, Angle: angle + 90}
+	}
+	c2 := css.Color{R: 1, G: 1, B: 1, A: c.A}
+	if v, ok := VMLColor(attrOr(fill, "color2")); ok {
+		c2 = v
+		c2.A = c.A
+	}
+	// VMLFraction reads a negative focus as 0.
+	f, _ := VMLFraction(attrOr(fill, "focus"))
+	stops := []typeset.ColorStop{{Offset: f, Color: tc(c2)}}
+	if f > 0 {
+		stops = append([]typeset.ColorStop{{Offset: 0, Color: tc(c)}}, stops...)
+	}
+	if f < 1 {
+		stops = append(stops, typeset.ColorStop{Offset: 1, Color: tc(c)})
+	}
+	return &Gradient{Stops: stops, Angle: angle + 90}
+}
+
+// maxVMLColors caps the stops of a VML gradient's colors list. Anti-DoS
+// guard, not spec-mandated: Word's preset gradients state at most ten.
+const maxVMLColors = 256
+
+// vmlStops reads the colors list of a v:fill (Part 4, 14.1.2.5 colors:
+// stops separated by semicolons, each a position, a fraction or a count
+// of 65536ths, then a colour) as the stops of [vmlGradient]: each at one
+// less its position, in the order of their offsets, in opacity alpha. An
+// entry that does not read is left out; nil when fewer than two read.
+func vmlStops(list string, alpha float64) []typeset.ColorStop {
+	if strings.TrimSpace(list) == "" {
+		return nil
+	}
+	var stops []typeset.ColorStop
+	for entry := range strings.SplitSeq(list, ";") {
+		if len(stops) >= maxVMLColors {
+			break
+		}
+		pos, col, ok := strings.Cut(strings.TrimSpace(entry), " ")
+		if !ok {
+			continue
+		}
+		at, okP := VMLFraction(pos)
+		c, okC := VMLColor(strings.TrimSpace(col))
+		if !okP || !okC {
+			continue
+		}
+		stops = append(stops, typeset.ColorStop{Offset: 1 - at, Color: typeset.Color{R: c.R, G: c.G, B: c.B, A: alpha}})
+	}
+	if len(stops) < 2 {
+		return nil
+	}
+	// The list runs from c's end; reversed, stops that share a position
+	// keep their order along the gradient.
+	slices.Reverse(stops)
+	slices.SortStableFunc(stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
+	return stops
+}
+
+// VMLOn reads a VML boolean attribute (Part 4, 14.1.2.19 ST_TrueFalse: t,
+// true, f, false), true when absent.
+func VMLOn(e *Element, name string) bool {
+	switch strings.ToLower(strings.TrimSpace(attrOr(e, name))) {
+	case "f", "false", "0", "off":
+		return false
+	}
+	return true
+}

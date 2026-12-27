@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/metafile"
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -230,6 +231,47 @@ func vectorPicture(doc *svg.Document) *layout.Picture {
 		h = w / s.Ratio
 	}
 	return &layout.Picture{Width: max(w, minPictureSide), Height: max(h, minPictureSide), Vector: doc.Draw}
+}
+
+// Framed returns pic, drawn in the geometry g and clipped to it, over the
+// fill and under the outline of ss: what the shape properties of a
+// picture (ECMA-376 Part 1, 20.1.2.2.35 spPr) or the attributes of its VML
+// shape (Part 4, 14.1.2.19) paint around it. A nil g is the picture's
+// rectangle. pic is returned as it is when they add nothing.
+func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle) *layout.Picture {
+	plain := g == nil || g.Custom == nil && (g.Preset == "" || g.Preset == "rect")
+	if pic == nil || plain && ss.Fill == nil && ss.Gradient == nil && ss.Line == nil {
+		return pic
+	}
+	under, over := ss, ss
+	under.Line, under.LineGradient, under.Blip = nil, nil, nil
+	over.Fill, over.Gradient, over.Blip = nil, nil, nil
+	inner := *pic
+	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Vector: func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
+		out := under.Paint(g, r)
+		var content []typeset.Fragment
+		if inner.Vector != nil {
+			content = inner.Vector(ctx, r)
+		} else if inner.Source != nil {
+			content = []typeset.Fragment{&typeset.Image{Rect: r, Source: inner.Source}}
+		}
+		switch {
+		case len(content) == 0:
+		case plain:
+			out = append(out, content...)
+		default:
+			var ops []typeset.PathOp
+			for _, p := range shape.Paths(g, r) {
+				if p.Fill {
+					ops = append(ops, p.Ops...)
+				}
+			}
+			if len(ops) > 0 {
+				out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: ops}, Content: content})
+			}
+		}
+		return append(out, over.Paint(g, r)...)
+	}}
 }
 
 // Cropped returns pic with the fractions crop (indexed by css.Side) cut off

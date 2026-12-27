@@ -3,6 +3,7 @@ package pptx
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -233,7 +234,7 @@ func (r *reader) loadPicture(part, id string) *layout.Picture {
 
 // graphicFrame reads a p:graphicFrame (19.3.1.21): a table, a chart, a
 // SmartArt diagram drawn from its drawing part, or an OLE object drawn
-// from its fallback picture.
+// from its fallback picture ([reader.object]).
 func (r *reader) graphicFrame(c *shapeCtx, el *ooxml.Element, depth int) (*slides.Shape, error) {
 	chain := inherited(c.layer, el)
 	nv := nvProps(el)
@@ -282,21 +283,95 @@ func (r *reader) graphicFrame(c *shapeCtx, el *ooxml.Element, depth int) (*slide
 		}
 		s.Kind, s.Chart = slides.KindChart, ch
 	case uriOLE:
-		ole := data.Child(nsP, "oleObj")
-		pic := ole.Child(nsP, "pic")
-		if pic == nil {
-			r.warn(warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
-			return nil, nil
-		}
-		ref := ooxml.ParsePicture(asPicture(pic))
-		p := r.pictureOf(c.part, ref)
-		if p == nil {
-			return nil, nil
-		}
-		s.Kind, s.Picture = slides.KindPicture, ooxml.Cropped(p, ref.Crop)
+		return r.object(c, data.Child(nsP, "oleObj"), s), nil
 	default:
 		r.warn(warn.ContentUnsupported, warn.Omitted, "a graphic frame of an unknown kind is left out")
 		return nil, nil
 	}
 	return s, nil
+}
+
+// object reads into s the OLE object ole (19.3.2.4 oleObj) as the picture
+// the application that made it left: its p:pic, over the picture's own
+// fill and under its line, else the v:imagedata of the shape its spid
+// names in the slide's legacy VML drawing (Part 4, 14.1.2.11), over that
+// shape's. nil, with a warning, for an object without a picture. The
+// object itself is never opened.
+//
+// # Corpus evidence
+//
+//   - libreoffice/pptx: sd/tdf169088.pptx: PowerPoint prints the object on
+//     the yellow of its picture's solidFill in the red 1.25-point frame of
+//     its ln.
+//   - openxmlsdk/pptx: v2FxTestFiles/presentation/HasLinkedPresentation's
+//     linked presentation has its picture in the VML drawing alone, and
+//     prints it.
+func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slides.Shape {
+	var pic *layout.Picture
+	if el := ole.Child(nsP, "pic"); el != nil {
+		ref := ooxml.ParsePicture(asPicture(el))
+		pic = ooxml.Cropped(r.pictureOf(c.part, ref), ref.Crop)
+		fc, chain := &fillCtx{sc: c.sc, part: c.part, group: c.group}, []*ooxml.Element{el}
+		s.Fill, s.Line = r.shapeFill(fc, chain, nil), r.shapeLine(fc, chain, nil)
+	} else {
+		part := r.related(c.part, relVMLDrawing)
+		sp, typ := r.vmlShape(part, attr(ole, "spid"))
+		ref := ooxml.VMLPicture(sp.Child(ooxml.NSV, "imagedata"))
+		if ref.Embed == "" {
+			r.warn(warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
+			return nil
+		}
+		pic = ooxml.Framed(ooxml.Cropped(r.pictureOf(part, ref), ref.Crop), nil, ooxml.VMLShapeStyle(sp, typ))
+		if s.Alt == "" {
+			s.Alt = ooxml.VMLAlt(sp)
+		}
+	}
+	if pic == nil {
+		return nil
+	}
+	s.Kind, s.Picture = slides.KindPicture, pic
+	return s
+}
+
+// vmlShape returns the shape of the VML drawing part whose id is id and
+// the shape type it names, nil for none.
+func (r *reader) vmlShape(part, id string) (sp, typ *ooxml.Element) {
+	root := r.vmlDrawing(part)
+	for _, k := range root.Kids() {
+		if k.Is(ooxml.NSV, "shape") && id != "" && attr(k, "id") == id {
+			sp = k
+			break
+		}
+	}
+	want := strings.TrimPrefix(attr(sp, "type"), "#")
+	for _, k := range root.Kids() {
+		if k.Is(ooxml.NSV, "shapetype") && want != "" && attr(k, "id") == want {
+			return sp, k
+		}
+	}
+	return sp, nil
+}
+
+// vmlDrawing parses the VML drawing part, once while a slide is read: its
+// objects and its ink ask for the same one. nil, with a warning, for a
+// part that does not parse.
+func (r *reader) vmlDrawing(part string) *ooxml.Element {
+	if part == "" {
+		return nil
+	}
+	if r.vmlPart == part {
+		return r.vmlRoot
+	}
+	root, err := r.pkg.ParseXML(r.ctx, part, nil)
+	if err != nil {
+		if r.stop(err) {
+			return nil
+		}
+		// PowerPoint writes the legacy drawing of an OLE object or a
+		// control in HTML-like VML that may not parse as XML.
+		r.warn(warn.ContentUnsupported, warn.Omitted, "a slide's legacy VML drawing does not parse: the ink and the pictures of embedded objects it holds do not print")
+		root = nil
+	}
+	r.vmlPart, r.vmlRoot = part, root
+	return root
 }

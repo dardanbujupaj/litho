@@ -25,8 +25,8 @@ const relVMLDrawing = "http://schemas.openxmlformats.org/officeDocument/2006/rel
 // Part 4, 14.4 x:ClientData).
 const nsExcelVML = "urn:schemas-microsoft-com:office:excel"
 
-// maxControls caps the form controls read from one sheet. Anti-DoS
-// guard, not spec-mandated: a form holds a few dozen controls.
+// maxControls caps the form controls and embedded objects read from one
+// sheet. Anti-DoS guard, not spec-mandated: a form holds a few dozen.
 const maxControls = 1024
 
 // maxCaptionRunes caps the characters of a control's caption. Anti-DoS
@@ -113,8 +113,9 @@ const (
 // row, offset, right column, offset, bottom row, offset, the offsets in
 // pixels of 0.75 point). A control whose x:PrintObject is False, or a
 // hidden shape, does not print, as Excel prints the controls of a sheet.
-// A note's shape (ObjectType Note) is no control: [sheetReader.notes]
-// reads it.
+// An embedded object's shape (ObjectType Pict) prints as its picture
+// ([sheetReader.object]). A note's shape (ObjectType Note) is no control:
+// [sheetReader.notes] reads it.
 func (w *sheetReader) controls(id string) error {
 	r := w.r
 	rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id)
@@ -124,7 +125,7 @@ func (w *sheetReader) controls(id string) error {
 	root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
 	if err != nil {
 		if isMalformed(err) {
-			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the form controls of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
+			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the form controls and embedded objects of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
 			return nil
 		}
 		return err
@@ -133,13 +134,18 @@ func (w *sheetReader) controls(id string) error {
 	// group names the option buttons of one group: those from a button
 	// marked FirstButton to the next.
 	group := ""
+	types := map[string]*ooxml.Element{}
 	for _, sp := range root.Kids() {
+		if sp.Is(ooxml.NSV, "shapetype") && len(types) < maxControls {
+			types[attr(sp, "id")] = sp
+		}
 		cd := sp.Child(nsExcelVML, "ClientData")
 		if !sp.Is(ooxml.NSV, "shape") || cd == nil {
 			continue
 		}
+		object := attr(cd, "ObjectType") == objectPicture
 		kind, ok := controlKinds[attr(cd, "ObjectType")]
-		if !ok {
+		if !ok && !object {
 			continue
 		}
 		vs := ooxml.ParseVMLStyle(attr(sp, "style"))
@@ -151,10 +157,19 @@ func (w *sheetReader) controls(id string) error {
 			continue
 		}
 		if n >= maxControls || len(w.sh.Drawings) >= maxDrawings {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %q holds more than %d form controls: the rest are left out", warn.Shown(w.sh.Name), maxControls))
+			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %q holds more than %d form controls and embedded objects: the rest are left out", warn.Shown(w.sh.Name), maxControls))
 			break
 		}
 		n++
+		if object {
+			d := sheet.Drawing{From: r.printedAnchor(from), Name: attr(sp, "id")}
+			to = r.printedAnchor(to)
+			d.To = &to
+			if w.object(rel.Target, sp, types[strings.TrimPrefix(attr(sp, "type"), "#")], &d) {
+				w.sh.Drawings = append(w.sh.Drawings, d)
+			}
+			continue
+		}
 		c := w.control(kind, sp, cd)
 		d := sheet.Drawing{From: from, To: &to, Shape: true, Name: c.caption, Alt: c.caption}
 		d.Picture = c.picture(r.fonts)

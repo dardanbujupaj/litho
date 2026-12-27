@@ -1,16 +1,13 @@
 package docx
 
 import (
-	"fmt"
 	"math"
-	"slices"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -73,39 +70,6 @@ func TestVML_Shapes(t *testing.T) {
 	}
 }
 
-// TestVMLShapeStyle locks the fill and stroke of a VML shape, which takes
-// what it leaves unsaid from its shape type (ECMA-376 Part 4, 14.1.2.20).
-func TestVMLShapeStyle(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		xml, typ     string
-		fill, stroke bool
-		width        float64
-	}{
-		{"defaults", `<v:rect/>`, "", true, true, 0.75},
-		{"none", `<v:rect filled="f" stroked="false"/>`, "", false, false, 0},
-		{"children off", `<v:rect><v:fill on="f"/><v:stroke on="f"/></v:rect>`, "", false, false, 0.75},
-		{"weight", `<v:rect strokeweight="2pt" strokecolor="red"/>`, "", true, true, 2},
-		{"type off", `<v:shape/>`, `<v:shapetype filled="f" stroked="f"/>`, false, false, 0},
-		{"shape over type", `<v:shape filled="t"/>`, `<v:shapetype filled="f" strokeweight="3pt"/>`, true, true, 3},
-		{"type child", `<v:shape/>`, `<v:shapetype><v:stroke on="f"/></v:shapetype>`, true, false, 0},
-	} {
-		root, err := ooxml.Parse(t.Context(), []byte(`<w:pict `+nsDecl+`>`+tc.xml+tc.typ+`</w:pict>`), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var typ *ooxml.Element
-		if tc.typ != "" {
-			typ = root.Kids()[1]
-		}
-		ss := vmlShapeStyle(root.Kids()[0], typ)
-		if (ss.Fill != nil) != tc.fill || (ss.Line != nil) != tc.stroke || (tc.stroke && ss.LineWidth != tc.width) {
-			t.Errorf("%s: fill %v stroke %v width %v", tc.name, ss.Fill, ss.Line, ss.LineWidth)
-		}
-	}
-}
-
 func TestVMLFlow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ style, want string }{
@@ -139,6 +103,37 @@ func TestVML_PictureAlt(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != "Figure:The alt" || got[1] != "Figure:The title" {
 		t.Errorf("pictures %q", got)
+	}
+}
+
+// TestVML_PictureFillAndStroke locks that a picture paints over the fill
+// and under the outline its shape states (ECMA-376 Part 4, 14.1.2.19), as
+// one of DrawingML paints over its spPr's, and alone when it states none.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx: ooxmlexport/tdf135653.docx prints the transparent
+//     icon of its object on the red its v:shape is filled with.
+func TestVML_PictureFillAndStroke(t *testing.T) {
+	t.Parallel()
+	vml := func(attrs string) string {
+		return `<w:p><w:r><w:pict><v:shape style="width:30pt;height:20pt" ` + attrs + `><v:imagedata r:id="rIda"/></v:shape></w:pict></w:r></w:p>`
+	}
+	dml := `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="381000" cy="254000"/><wp:docPr id="1" name="p"/><a:graphic><a:graphicData uri="` + uriPicture + `"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="p"/></pic:nvPicPr>` +
+		`<pic:blipFill><a:blip r:embed="rIda"/></pic:blipFill><pic:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
+	b := build(t, vml(`filled="t" fillcolor="red" stroked="t"`)+vml("")+dml, map[string]string{"word/media/a.png": pngData(t, 4, 4)})
+	pics := find(b.root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+	if len(pics) != 3 {
+		t.Fatalf("%d pictures, want 3", len(pics))
+	}
+	for i, want := range []int{3, 0, 3} {
+		got := 0
+		if v := pics[i].Picture.Vector; v != nil {
+			got = len(v(t.Context(), typeset.Rect{Width: 30, Height: 20}))
+		}
+		if got != want {
+			t.Errorf("picture %d paints %d fragments, want %d", i, got, want)
+		}
 	}
 }
 
@@ -296,77 +291,6 @@ func TestVML_TextBoxShapes(t *testing.T) {
 	}
 }
 
-// TestVMLStroke reads a v:stroke's dash style, named or custom, its
-// arrowheads and their sizes, its cap and join (ECMA-376 Part 4,
-// 19.1.2.21) as the DrawingML line properties they stand for.
-func TestVMLStroke(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, xml  string
-		dash       string
-		cust       []float64
-		head, tail shape.Arrowhead
-		cap        typeset.LineCap
-		join       typeset.LineJoin
-	}{
-		{name: "plain", xml: `<v:stroke/>`},
-		{name: "solid", xml: `<v:stroke dashstyle="solid"/>`},
-		{name: "named", xml: `<v:stroke dashstyle="longDashDot"/>`, dash: "lgDashDot"},
-		{name: "short", xml: `<v:stroke dashstyle="shortdot"/>`, dash: "sysDot"},
-		{name: "custom", xml: `<v:stroke dashstyle="3 1"/>`, cust: []float64{3, 1}},
-		{name: "odd custom", xml: `<v:stroke dashstyle="2"/>`, cust: []float64{2, 2}},
-		{name: "arrows", xml: `<v:stroke startarrow="oval" endarrow="block" endarrowwidth="narrow" endarrowlength="long"/>`,
-			head: shape.Arrowhead{Kind: shape.ArrowOval}, tail: shape.Arrowhead{Kind: shape.ArrowTriangle, Width: shape.ArrowSmall, Length: shape.ArrowLarge}},
-		{name: "classic open", xml: `<v:stroke startarrow="classic" startarrowwidth="wide" endarrow="open"/>`,
-			head: shape.Arrowhead{Kind: shape.ArrowStealth, Width: shape.ArrowLarge}, tail: shape.Arrowhead{Kind: shape.ArrowOpen}},
-		{name: "cap join", xml: `<v:stroke endcap="round" joinstyle="bevel"/>`, cap: typeset.RoundCap, join: typeset.BevelJoin},
-	} {
-		root, err := ooxml.Parse(t.Context(), []byte(`<w:pict `+nsDecl+`><v:line>`+tc.xml+`</v:line></w:pict>`), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ss := vmlShapeStyle(root.Kids()[0], nil)
-		if ss.Dash != tc.dash || fmt.Sprint(ss.CustDash) != fmt.Sprint(tc.cust) || ss.Head != tc.head || ss.Tail != tc.tail || ss.Cap != tc.cap || ss.Join != tc.join {
-			t.Errorf("%s: dash %q %v head %+v tail %+v cap %v join %v", tc.name, ss.Dash, ss.CustDash, ss.Head, ss.Tail, ss.Cap, ss.Join)
-		}
-	}
-}
-
-// TestVMLGradient_Colors checks that a VML gradient's colors list replaces
-// its two ends, each stop at one less its position, stops that share a
-// position kept in their order along the gradient, entries that do not
-// read left out, that a list of fewer than two stops leaves the ends, and
-// that a focus puts color2 at its place between the fill colour's ends.
-func TestVMLGradient_Colors(t *testing.T) {
-	t.Parallel()
-	purple := typeset.Color{R: 0x94 / 255.0, B: 0xed / 255.0, A: 0.5}
-	for _, tc := range []struct {
-		name, attrs string
-		want        []typeset.ColorStop
-	}{
-		{"ends", `color2="red"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
-		{"list", `colors="0 #0000ff;32768f yellow;1 red"`, []typeset.ColorStop{
-			{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 0.5, Color: typeset.Color{R: 1, G: 1, A: 0.5}}, {Offset: 1, Color: typeset.Color{B: 1, A: 0.5}},
-		}},
-		{"hard edge", `colors="0 red;.5 red;.5 #0000ff;1 #0000ff"`, []typeset.ColorStop{
-			{Offset: 0, Color: typeset.Color{B: 1, A: 0.5}}, {Offset: 0.5, Color: typeset.Color{B: 1, A: 0.5}}, {Offset: 0.5, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: typeset.Color{R: 1, A: 0.5}},
-		}},
-		{"unreadable entries", `color2="red" colors="x red;0 nocolor;1"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
-		{"focus 100%", `color2="red" focus="100%"`, []typeset.ColorStop{{Offset: 0, Color: purple}, {Offset: 1, Color: typeset.Color{R: 1, A: 0.5}}}},
-		{"focus 50%", `color2="red" focus="50%"`, []typeset.ColorStop{{Offset: 0, Color: purple}, {Offset: 0.5, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
-		{"negative focus", `color2="red" focus="-50%"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
-	} {
-		root, err := ooxml.Parse(t.Context(), []byte(`<w:pict `+nsDecl+`><v:fill type="gradient" `+tc.attrs+`/></w:pict>`), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		g := vmlGradient(root.Kids()[0], css.Color{R: 0x94 / 255.0, B: 0xed / 255.0, A: 0.5})
-		if g == nil || !slices.Equal(g.Stops, tc.want) {
-			t.Errorf("%s: %+v, want %+v", tc.name, g, tc.want)
-		}
-	}
-}
-
 // vmlPaths returns the filled and stroked paths of the first page of doc,
 // with the box of their points.
 func vmlPaths(doc *typeset.Document) (paths []*typeset.Path, boxes [][4]float64) {
@@ -385,31 +309,6 @@ func vmlPaths(doc *typeset.Document) (paths []*typeset.Path, boxes [][4]float64)
 	}
 	walk(doc.Pages[0].Content)
 	return paths, boxes
-}
-
-// TestVMLPictureFill reads a frame or tile fill naming a picture as a
-// picture fill faded to the fill's opacity, and no other fill as one.
-func TestVMLPictureFill(t *testing.T) {
-	t.Parallel()
-	red := css.Color{R: 1, A: 0.5}
-	for _, tc := range []struct {
-		attrs string
-		want  *ooxml.BlipFill
-	}{
-		{`type="frame" r:id="rIda"`, &ooxml.BlipFill{Embed: "rIda", ScaleX: 1, ScaleY: 1, Fade: 0.5, Under: red}},
-		{`type="tile" o:relid="rIdb"`, &ooxml.BlipFill{Embed: "rIdb", Tile: true, ScaleX: 1, ScaleY: 1, Fade: 0.5, Under: red}},
-		{`type="frame"`, nil},
-		{`type="gradient" r:id="rIda"`, nil},
-	} {
-		root, err := ooxml.Parse(t.Context(), []byte(`<w:pict `+nsDecl+`><v:fill `+tc.attrs+`/></w:pict>`), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := vmlPictureFill(root.Kids()[0], red)
-		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
-			t.Errorf("%s: %+v, want %+v", tc.attrs, got, tc.want)
-		}
-	}
 }
 
 // TestVMLPictureFill_OverColour fills a shape with its fill colour at

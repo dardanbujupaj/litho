@@ -5,11 +5,9 @@ import (
 	"image"
 	imgcolor "image/color"
 	"math"
-	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
-	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -81,28 +79,4 @@ func (d *document) adjustLum(pic *layout.Picture, bright, contrast float64) *lay
 	}
 	d.recolored.Keep(pic.Source, key, enc)
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
-}
-
-// vmlLum returns the brightness and contrast of a v:imagedata's blacklevel
-// and gain (Part 4, 14.1.2.11, fractions in 65536ths with an "f" suffix),
-// as [document.adjustLum] reads them.
-func vmlLum(img *ooxml.Element) (bright, contrast float64) {
-	frac := func(name string) (float64, bool) {
-		v := strings.TrimSpace(attrOr(img, name))
-		if v == "" {
-			return 0, false
-		}
-		f, ok := ooxml.Measure(strings.TrimSuffix(v, "f"), 1)
-		if ok && strings.HasSuffix(v, "f") {
-			f /= 65536
-		}
-		return f, ok && numeric.Finite(f)
-	}
-	if g, ok := frac("gain"); ok {
-		contrast = max(-1, min(g-1, 1))
-	}
-	if bl, ok := frac("blacklevel"); ok {
-		bright = max(-1, min(2*bl, 1))
-	}
-	return bright, contrast
 }

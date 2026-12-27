@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/internal/imagetest"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -78,6 +79,36 @@ func TestCropped(t *testing.T) {
 	img := g.Content[0].(*typeset.Image)
 	if img.Rect != (typeset.Rect{X: -15, Y: 0, Width: 100, Height: 100}) {
 		t.Errorf("image rect = %+v", img.Rect)
+	}
+}
+
+// TestFramed draws a picture over its shape's fill and under its outline,
+// clipped to a geometry that is not its rectangle, and leaves a picture
+// whose shape paints nothing as it is.
+func TestFramed(t *testing.T) {
+	t.Parallel()
+	pic, _, err := DecodePicture(context.Background(), pngBytes(t, 100, 50), nil, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Framed(pic, &shape.Geometry{Preset: "rect"}, ShapeStyle{}) != pic {
+		t.Error("a bare picture is wrapped")
+	}
+	ss := ShapeStyle{Fill: &css.Color{R: 1, A: 1}, Line: &css.Color{A: 1}, LineWidth: 2}
+	box := typeset.Rect{Width: 100, Height: 50}
+	frags := Framed(pic, nil, ss).Vector(context.Background(), box)
+	if len(frags) != 3 {
+		t.Fatalf("%d fragments, want the fill, the picture and the outline", len(frags))
+	}
+	fill, okF := frags[0].(*typeset.Path)
+	img, okI := frags[1].(*typeset.Image)
+	line, okL := frags[2].(*typeset.Path)
+	if !okF || !okI || !okL || fill.Fill == nil || fill.Stroke != nil || img.Rect != box || line.Stroke == nil || line.Fill != nil {
+		t.Errorf("fragments %#v", frags)
+	}
+	frags = Framed(pic, &shape.Geometry{Preset: "ellipse"}, ShapeStyle{}).Vector(context.Background(), box)
+	if g, ok := frags[0].(*typeset.Group); len(frags) != 1 || !ok || g.Clip == nil || len(g.Content) != 1 {
+		t.Errorf("an oval picture draws %#v, want it clipped", frags)
 	}
 }
 

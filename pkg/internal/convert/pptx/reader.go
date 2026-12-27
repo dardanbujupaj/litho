@@ -116,6 +116,10 @@ type reader struct {
 	// shapes and runes count against the caps.
 	shapes, runes int
 	pictures      map[string]*layout.Picture
+	// vmlRoot is the legacy VML drawing vmlPart, the last one asked for
+	// ([reader.vmlDrawing]).
+	vmlPart string
+	vmlRoot *ooxml.Element
 	// owner maps a placeholder shape or a text style of a layout, master
 	// or notes master to its part, whose relationships its pictures name.
 	owner map[*ooxml.Element]string

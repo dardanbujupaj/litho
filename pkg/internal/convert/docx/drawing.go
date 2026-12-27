@@ -402,6 +402,9 @@ func (d *document) picture(s *story, ref ooxml.PictureRef, st *css.Style, w, h f
 	if pic == nil {
 		return nil
 	}
+	if ref.Props != nil {
+		pic = ooxml.Framed(pic, ooxml.ParseGeometry(ref.Props), ooxml.ParseShapeStyle(ref.Props, nil, d.theme))
+	}
 	ps := d.inlineCopy(st)
 	ps.Display = css.Inline
 	if w <= 0 || h <= 0 {

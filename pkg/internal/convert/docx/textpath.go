@@ -61,10 +61,10 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 	ttp := typ.Child(ooxml.NSV, "textpath")
 	on := func(name string) bool {
 		if v, ok := tp.Attr(name); ok {
-			return vmlOn(tp, name) && v != ""
+			return ooxml.VMLOn(tp, name) && v != ""
 		}
 		if v, ok := ttp.Attr(name); ok {
-			return vmlOn(ttp, name) && v != ""
+			return ooxml.VMLOn(ttp, name) && v != ""
 		}
 		return false
 	}
@@ -87,7 +87,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 		ts.Weight = 700
 	}
 	trim := on("trim")
-	ss := vmlShapeStyle(k, typ)
+	ss := ooxml.VMLShapeStyle(k, typ)
 	shadow, shadowDX, shadowDY := vmlShadow(k)
 	fonts := d.fonts
 	ps := d.inlineCopy(st)
@@ -240,7 +240,7 @@ func warpTextPath(ctx context.Context, lines []text.Line, warp *shape.TextWarp, 
 // and down by default), nil when the shape has none.
 func vmlShadow(k *ooxml.Element) (*typeset.Color, float64, float64) {
 	s := k.Child(ooxml.NSV, "shadow")
-	if s == nil || !vmlOn(s, "on") || attrOr(s, "on") == "" {
+	if s == nil || !ooxml.VMLOn(s, "on") || attrOr(s, "on") == "" {
 		return nil, 0, 0
 	}
 	c := css.Color{R: 0.5, G: 0.5, B: 0.5, A: 1}

@@ -14,7 +14,8 @@ import (
 
 // relVMLDrawing relates a slide to its legacy VML drawing (ECMA-376 Part
 // 1, 19.3.1.24 legacyDrawing; Part 4, 14.1 VML), where PowerPoint 2007
-// keeps the ink annotations a pen drew on the slide.
+// keeps the ink annotations a pen drew on the slide and the pictures of
+// its embedded objects.
 const relVMLDrawing = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing"
 
 // maxInkStrokes caps the ink shapes read from one slide's VML drawing.
@@ -38,19 +39,7 @@ const maxInkStrokes = 4096
 //     Tip Pen" in red 1.5-point strokes and "Highlighter" in yellow
 //     10-point strokes a third opaque, where the shapes' styles place them.
 func (r *reader) inkStrokes(part string) []*slides.Shape {
-	vml := r.related(part, relVMLDrawing)
-	if vml == "" {
-		return nil
-	}
-	root, err := r.pkg.ParseXML(r.ctx, vml, nil)
-	if err != nil {
-		// PowerPoint writes the legacy drawing of an OLE object or a
-		// control in HTML-like VML that may not parse as XML; such a part
-		// holds previews the slide's own shapes draw, and its ink, if any,
-		// is lost with a warning.
-		r.warn(warn.ContentUnsupported, warn.Omitted, "a slide's legacy VML drawing does not parse: ink it holds does not print")
-		return nil
-	}
+	root := r.vmlDrawing(r.related(part, relVMLDrawing))
 	var out []*slides.Shape
 	for _, k := range root.Kids() {
 		if len(out) >= maxInkStrokes {

@@ -17,15 +17,19 @@ import (
 // drawing holds the shapes vml.
 func controlWorkbook(t *testing.T, vml string) []byte {
 	t.Helper()
+	return zipFiles(t, controlFiles(vml))
+}
+
+// controlFiles returns the parts of [controlWorkbook]'s workbook.
+func controlFiles(vml string) map[string]string {
 	sh := testSheet{
 		name: "S",
 		xml:  `<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Red</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Green</t></is></c></row></sheetData><legacyDrawing r:id="rIdV"/>`,
 		rels: `<Relationship Id="rIdV" Type="` + relVMLDrawing + `" Target="../drawings/vmlDrawing1.vml"/>`,
 	}
-	files := workbookFiles([]testSheet{sh}, minimalStyles, "", "", map[string]string{
+	return workbookFiles([]testSheet{sh}, minimalStyles, "", "", map[string]string{
 		"xl/drawings/vmlDrawing1.vml": `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">` + vml + `</xml>`,
 	})
-	return zipFiles(t, files)
 }
 
 // TestControls_PrintedAsExcelPrintsThem locks the form controls of a

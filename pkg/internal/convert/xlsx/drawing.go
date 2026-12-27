@@ -416,8 +416,8 @@ func (r *reader) anchorOf(m *ooxml.Element) sheet.Anchor {
 	a.Row = max(0, min(childInt(m, "row"), maxRows-1))
 	a.DX, _ = ooxml.EMU(textOf(m.Child(nsXDR, "colOff")))
 	a.DY, _ = ooxml.EMU(textOf(m.Child(nsXDR, "rowOff")))
-	a.DX, a.DY = printedOffset(max(0, a.DX), r.digitWidth/max(r.screenDigit, 1)), printedOffset(max(0, a.DY), r.standardPrinted*printerPixel/max(r.standardScreen, 1))
-	return a
+	a.DX, a.DY = max(0, a.DX), max(0, a.DY)
+	return r.printedAnchor(a)
 }
 
 // printedOffset returns an offset of v points into a cell as Excel prints
