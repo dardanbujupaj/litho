@@ -47,7 +47,7 @@ func TestStorage(t *testing.T) {
 	if dir != root.Storage("dir") {
 		t.Error("a storage opened again is another one")
 	}
-	if got := dir.TotalSize(); got != 5 {
+	if got := dir.TotalSize(); got != int64(5+len(big)) {
 		t.Errorf("total size %d", got)
 	}
 }

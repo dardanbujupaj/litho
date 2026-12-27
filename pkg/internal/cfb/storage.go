@@ -88,16 +88,22 @@ func (s *Storage) Size(name string) (int64, bool) {
 	return int64(min(e.size, math.MaxInt64)), ok
 }
 
-// TotalSize returns the length of the streams in s, without those of the
-// storages in it.
+// TotalSize returns the length of the streams in s and in the storages in it.
 func (s *Storage) TotalSize() int64 {
 	total := int64(0)
-	for name := range s.streams {
-		n, _ := s.Size(name)
-		if n > math.MaxInt64-total {
-			return math.MaxInt64
+	for stack := []*Storage{s}; len(stack) > 0; {
+		s := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for name := range s.streams {
+			n, _ := s.Size(name)
+			if n > math.MaxInt64-total {
+				return math.MaxInt64
+			}
+			total += n
 		}
-		total += n
+		for name := range s.storages {
+			stack = append(stack, s.Storage(name))
+		}
 	}
 	return total
 }
