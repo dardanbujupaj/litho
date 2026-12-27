@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"strings"
+	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/dib"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -107,12 +109,23 @@ const (
 // ([MS-EMF] 2.3.3.4, EMR_COMMENT_EMFPLUS: "EMF+").
 const emfPlusSignature = 0x2B464D45
 
+// emfPlusHeader is the type of the EMF+ record that opens the first of
+// those comments, whose low flag bit marks a dual file, its EMF records
+// carrying the same picture ([MS-EMFPLUS] 2.3.3.3).
+const emfPlusHeader = 0x4001
+
 // emfHeader is what a picture's EMF header states ([MS-EMF] 2.3.4.2).
 type emfHeader struct {
 	bounds, frame box
 	device, mm    pt
 	handles       int
+	title         string
 }
+
+// maxTitleChars caps the UTF-16 units of a header's description read.
+// Anti-DoS guard, not spec-mandated: a program writes its name and the
+// picture's, a few dozen characters.
+const maxTitleChars = 4096
 
 // isEMF reports whether data opens with an EMF header record.
 func isEMF(data []byte) bool {
@@ -139,7 +152,25 @@ func readEMFHeader(data []byte) (emfHeader, error) {
 	if r.bad {
 		return emfHeader{}, fmt.Errorf("%w: an EMF header that does not read", ErrMalformed)
 	}
+	h.title = emfTitle(data[:size], r.u32(60), r.u32(64))
 	return h, nil
+}
+
+// emfTitle returns the picture's title of the header record hdr, whose
+// description is n UTF-16 units at off ([MS-EMF] 2.3.4.2,
+// EmfDescriptionBuffer): the program's name, a null, the picture's name
+// and two nulls, as GDI's CreateEnhMetaFile takes it. "" for a description
+// of the program alone, or one that does not read.
+func emfTitle(hdr []byte, n, off uint32) string {
+	r := &rec{b: hdr}
+	raw := r.span(off, min(n, maxTitleChars)*2)
+	units := make([]uint16, len(raw)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(raw[2*i:])
+	}
+	_, title, _ := strings.Cut(string(utf16.Decode(units)), "\x00")
+	title, _, _ = strings.Cut(title, "\x00")
+	return strings.Join(strings.Fields(title), " ")
 }
 
 // playEMF plays the records of the EMF data and returns the frame of the
@@ -165,10 +196,11 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 	}
 	w = frame.w() / p.pxPerMM.X * 72 / 25.4
 	h = frame.h() / p.pxPerMM.Y * 72 / 25.4
+	p.title = hd.title
 	p.objs = make([]object, 0, min(hd.handles, 1024))
 
 	off, n := 0, 0
-	plus, plusOnly := false, true
+	plus, plusOnly, dual := false, true, true
 	for off+8 <= len(data) && !p.done {
 		if n%100 == 0 && p.ctx.Err() != nil {
 			return box{}, 0, 0, p.ctx.Err()
@@ -191,6 +223,9 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 		}
 		if typ == emrComment && r.u32(12) == emfPlusSignature {
 			plus = true
+			if r.u16(16) == emfPlusHeader {
+				dual = r.u16(18)&1 != 0
+			}
 			continue
 		}
 		if typ != emrHeader && typ != emrComment && drawsSomething(typ) {
@@ -201,8 +236,11 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 			p.malformed(fmt.Sprintf("EMF record %d", typ))
 		}
 	}
-	if plus && plusOnly {
+	switch {
+	case plus && plusOnly:
 		p.warn(warn.PictureFormatUnsupported, warn.Omitted, "an EMF+ picture without EMF records is not drawn")
+	case plus && !dual:
+		p.warn(warn.PictureFormatUnsupported, warn.Omitted, "the EMF+ records of a picture whose EMF records do not repeat them are not drawn")
 	}
 	p.flushStroke()
 	return frame, w, h, nil

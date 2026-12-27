@@ -45,12 +45,17 @@ func seeds(f *testing.F, isKind func([]byte) bool, built ...[]byte) {
 func fuzzParse(t *testing.T, data []byte) {
 	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxImagePixels: 1 << 16, MaxConvertMemoryBytes: 64 << 20})
 	defer done()
-	pic, err := Parse(ctx, data, Options{Fonts: ahem(t)})
-	if err != nil {
-		return
+	for _, standalone := range []bool{false, true} {
+		pic, err := Parse(ctx, data, Options{Fonts: ahem(t), Standalone: standalone})
+		if err != nil {
+			continue
+		}
+		if !(pic.Width > 0) && standalone || !(pic.Height > 0) && standalone {
+			t.Errorf("a standalone picture of %v by %v points", pic.Width, pic.Height)
+		}
+		pic.Draw(ctx, typeset.Rect{Width: 100, Height: 100})
+		pic.Warnings()
 	}
-	pic.Draw(ctx, typeset.Rect{Width: 100, Height: 100})
-	pic.Warnings()
 }
 
 func FuzzParseEMF(f *testing.F) {
@@ -71,7 +76,7 @@ func FuzzParseEMF(f *testing.F) {
 	o.add(emrCreateBrushIndirect, uint32(1), uint32(0), uint32(0x00FF00), uint32(0)).add(emrSelectObject, uint32(1))
 	o.add(emrSetPixelV, int32(5), int32(5), uint32(0xFF0000)).add(emrExcludeClipRect, int32(1), int32(1), int32(9), int32(9))
 	o.add(emrRectangle, int32(0), int32(0), int32(50), int32(50))
-	seeds(f, isEMF, e.bytes(), o.bytes())
+	seeds(f, isEMF, e.bytes(), o.bytes(), withDescription(o.bytes(), "Program\x00Title\x00\x00", 15))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fuzzParse(t, data)
 	})
@@ -91,7 +96,7 @@ func FuzzParseWMF(f *testing.F) {
 	o.add(metaDeleteObject, uint16(0)).add(metaCreateBrushIndirect, uint16(bsSolid), uint32(0x00FF00), uint16(0)).add(metaSelectObject, uint16(0))
 	o.add(metaSetPixel, uint32(0xFF0000), int16(5), int16(5)).add(metaExcludeClipRect, int16(9), int16(9), int16(1), int16(1))
 	o.add(metaRectangle, int16(600), int16(800), int16(100), int16(200))
-	seeds(f, isWMF, w.bytes(), o.bytes())
+	seeds(f, isWMF, w.bytes(), o.bytes(), bareWMF(0, 0, 200, 100, 20, 10, 60, 30))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fuzzParse(t, data)
 	})

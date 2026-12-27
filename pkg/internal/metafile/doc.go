@@ -1,7 +1,8 @@
 // Package metafile draws Windows metafiles, the EMF ([MS-EMF]) and WMF
-// ([MS-WMF]) pictures Office and LibreOffice documents hold, as vector
-// fragments of package typeset: paths stay paths and text stays text,
-// shaped in the conversion's fonts.
+// ([MS-WMF]) pictures Office and LibreOffice documents hold, or that are
+// files of their own ([Options.Standalone]), as vector fragments of
+// package typeset: paths stay paths and text stays text, shaped in the
+// conversion's fonts.
 //
 // One device-context model ([MS-EMF] 3.1, [MS-WMF] 3.1.5) serves both
 // formats: the 32-bit records of an EMF and the 16-bit records of a WMF
@@ -16,8 +17,9 @@
 // bitmaps under the common raster operations, gradient fills, and clipping
 // by rectangles, regions and paths with the saved device contexts. EMF+
 // records ([MS-EMFPLUS]) are not read: a dual file draws through its EMF
-// records, which carry the same picture, and a file with EMF+ records
-// alone draws nothing, with a warning.
+// records, which carry the same picture. A file with EMF+ records alone
+// draws nothing, and one whose EMF records do not repeat them draws those
+// EMF records, each with a warning.
 //
 // Every length, count and offset a record states is checked against the
 // bytes present; record counts, the object table, path points, the saved

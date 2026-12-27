@@ -287,7 +287,8 @@ func (k convertKind) name() string {
 //     alone, AVIF, HEIF and JPEG XL, within an HTML or Office document JPEG
 //     2000, and within an OpenDocument file ICO too, which [FromImage]
 //     reads as files of their own and which Chromium or LibreOffice do not
-//     draw in a page either.
+//     draw in a page either. A gzip-compressed EMF or WMF within a
+//     document, which [FromImage] reads as well.
 //   - Values: a number, date or list format litho does not know prints in
 //     a default one.
 //   - CSS: a property, value or rule the cascade does not apply is
@@ -667,15 +668,17 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 }
 
 // FromImage returns the conversion of src, an image file: PNG, JPEG, GIF,
-// WebP, BMP, TIFF, JPEG 2000, ICO or SVG, told from its bytes.
+// WebP, BMP, TIFF, JPEG 2000, ICO, SVG, or a Windows metafile, EMF or WMF,
+// the last two gzip-compressed (.emz, .wmz) or not, told from its bytes.
 //
 // # Pages
 //
 // Each picture of the file is a page: the one picture of a PNG, a JPEG, a
-// BMP, a JPEG 2000 or an SVG file; every page of a TIFF or BigTIFF file, its
-// reduced-resolution images left out; the first frame of an animated GIF
-// or WebP file, composed on its canvas, the rest of it transparent; the
-// largest picture of an ICO file, as a viewer shows an icon.
+// BMP, a JPEG 2000, an SVG or a metafile; every page of a TIFF or BigTIFF
+// file, its reduced-resolution images left out; the first frame of an
+// animated GIF or WebP file, composed on its canvas, the rest of it
+// transparent; the largest picture of an ICO file, as a viewer shows an
+// icon.
 //
 // A page is its picture's size: its pixels at the resolution the file
 // states (PNG pHYs, JFIF density, else EXIF resolution, TIFF resolution
@@ -683,7 +686,11 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 // inch, else 96 pixels an inch, a CSS pixel; a GIF,
 // a WebP, an ICO and a JPEG 2000 file state none that is read. An SVG
 // page is its width and height, else its view box, in CSS pixels, else
-// 300 by 150 pixels. [WithPaper] makes every page the paper, the picture
+// 300 by 150 pixels. An EMF page is the frame its header states, a WMF page
+// the box of its placeable header at the units an inch it states. A WMF
+// without that header states no size: its window's units are read as
+// pixels, 96 to the inch, and scaled down when its longer side passes 10
+// inches. [WithPaper] makes every page the paper, the picture
 // scaled down to fit it, never up, and centred; [WithOrientation] turns
 // the page and fits the picture to it. A picture always names its size,
 // so [WithDefaultPaper] changes nothing. A page of the picture's size may
@@ -728,6 +735,14 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 //     declarations of its parameter entities read; an external entity is
 //     never fetched and expands to nothing. Default attribute values of
 //     ATTLIST declarations are not applied.
+//   - A metafile stays vector, drawn as an Office document draws a
+//     metafile picture, its text in the fonts of [WithConvertFontDirs]; the
+//     bitmaps it holds are written losslessly. An EMF file that carries its
+//     picture a second time in EMF+ records is drawn from its EMF records.
+//     One whose EMF records do not repeat the EMF+ ones is drawn from what
+//     they hold, with a [models.WarningPictureFormatUnsupported]. A record
+//     that does not read ends the picture, with a warning, what was drawn
+//     before it kept.
 //
 // # Structure
 //
@@ -736,16 +751,19 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 // chunk of keyword Description (PNG 3rd edition, 11.3.3.2), an SVG
 // root's title, else its desc (SVG 2, 5.9); else the picture's title: a
 // PNG text chunk of keyword Title, the EXIF ImageDescription of a JPEG or
-// a WebP file, a TIFF page's own ImageDescription. The document's title
+// a WebP file, a TIFF page's own ImageDescription, the picture's name in
+// an EMF header's description. The document's title
 // is what the format defines as a title: a PNG text chunk of keyword
 // Title, the EXIF ImageDescription of a JPEG, a TIFF or a WebP file (EXIF
-// 2.32, 4.6.5), an SVG root's title. A figure without a description
-// fails a PDF/UA remediation unless [WithFigureAltText] gives it one.
+// 2.32, 4.6.5), an SVG root's title, an EMF picture's name. A figure
+// without a description fails a PDF/UA remediation unless
+// [WithFigureAltText] gives it one.
 //
 // # Not supported
 //
 // HEIF, AVIF, JPEG XL, cursors and gzip-compressed SVG fail with
-// [ErrConvertMalformed], their message naming the format. So do a BMP of
+// [ErrConvertMalformed], their message naming the format. So do an EMF file of EMF+ records alone, or
+// any metafile that draws nothing because its records do not read; a BMP of
 // 2 bits a pixel, or of the Huffman or 24-bit run-length encoding of OS/2;
 // a TIFF page of CIE L*a*b* colours, of signed or floating-point samples,
 // of 12, 24 or 32 bits a sample, or compressed otherwise than by CCITT,
@@ -756,7 +774,9 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 //
 // A source that is no image of these formats, or whose bytes do not read as
 // its format, fails with [ErrConvertMalformed]. A source past
-// [models.Limits.MaxConvertInputBytes] fails with [ErrConvertInputTooLarge].
+// [models.Limits.MaxConvertInputBytes] fails with [ErrConvertInputTooLarge],
+// and so does a gzip-compressed file that expands past it. A bitmap inside a metafile past
+// [models.Limits.MaxImagePixels] is left out with a warning.
 // A PNG that is not interlaced or a JPEG past
 // [models.Limits.MaxImagePixels], or whose decoded pixels alone pass
 // [models.Limits.MaxConvertMemoryBytes], is drawn reduced at its size on the

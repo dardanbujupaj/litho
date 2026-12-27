@@ -70,6 +70,17 @@ const placeableKey = 0x9AC6CDD7
 // placeableSize is the bytes of the placeable record before the header.
 const placeableSize = 22
 
+// pixelsPerInch is the logical units an inch of a standalone WMF that
+// states no size: each is a pixel, 96 to the inch, as an SVG file's view
+// box counts and as a picture without a resolution is sized.
+const pixelsPerInch = 96
+
+// maxUnsizedInches is the longer side of a standalone WMF that states no
+// size, at most: a Letter or an A4 page holds it. A program sets a window
+// of thousands of units for a finer grid, not for a larger picture, and
+// nothing in the file tells such units from pixels.
+const maxUnsizedInches = 10
+
 // wmfcComment is the comment identifier of the escape records that carry
 // an EMF ([MS-WMF] 2.3.6.2 META_ESCAPE_ENHANCED_METAFILE: "WMFC").
 const wmfcComment = 0x43464D57
@@ -221,12 +232,25 @@ func (p *player) playWMF(data []byte) (frame box, w, h float64, err error) {
 	}
 	inch := f.inch
 	if inch <= 0 {
-		// A WMF without a placeable record states no size: its logical
-		// units are taken as twips, the unit Office writes them in.
-		inch = 1440
+		inch = p.unsizedInch(frame)
 	}
 	w, h = frame.w()/inch*72, frame.h()/inch*72
 	return frame, w, h, nil
+}
+
+// unsizedInch returns the logical units an inch of a WMF of the given
+// frame that states none. In a document, which states the picture's size
+// itself, they are twips, the unit Office writes them in.
+//
+// # Corpus evidence
+//
+//   - probe, wmf: 93 of 135 files of no placeable record set a window of
+//     500 units or less on its longer side, a pixel each.
+func (p *player) unsizedInch(frame box) float64 {
+	if !p.opts.Standalone {
+		return 1440
+	}
+	return max(pixelsPerInch, max(frame.w(), frame.h())/maxUnsizedInches)
 }
 
 // firstWindow returns the window the records set before they draw, an

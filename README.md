@@ -58,7 +58,7 @@ violations, err := r.ValidatePDFAReport(ctx, models.PDFA2b)
 | Writer, Calc, Impress (OpenDocument) | `FromODT`, `FromODS`, `FromODP`    | LibreOffice          |
 | CSV                                  | `FromCSV`                          | LibreOffice          |
 | Plain text                           | `FromText`                         |                      |
-| Images and SVG                       | `FromImage`                        |                      |
+| Images, SVG, EMF and WMF             | `FromImage`                        |                      |
 
 - The output is a tagged PDF. PDF/A and PDF/UA conformance comes from a remediation stage after the conversion.
 - Text is drawn in the fonts installed, or in those of the directories you name. Install the fonts your documents use.

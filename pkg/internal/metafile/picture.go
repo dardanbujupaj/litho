@@ -14,9 +14,12 @@ type Picture struct {
 	// Width and Height are the picture's natural size in points: an EMF's
 	// frame, a placeable WMF's box at its units an inch.
 	Width, Height float64
-	frame         box
-	frags         []typeset.Fragment
-	warns         []typeset.Warning
+	// Title is the picture's title, the second string of an EMF header's
+	// description, "" for none.
+	Title string
+	frame box
+	frags []typeset.Fragment
+	warns []typeset.Warning
 	// Held is what [Parse] charged the conversion's budget for frags,
 	// which [Picture.Draw] shares between its calls: the holder that
 	// counts a drawing of them in full may take it over while it does,
@@ -54,7 +57,7 @@ func Parse(ctx context.Context, data []byte, opts Options) (*Picture, error) {
 	if !(frame.w() > 0) || !(frame.h() > 0) {
 		return nil, fmt.Errorf("%w: a picture of no area", ErrMalformed)
 	}
-	pic := &Picture{Width: w, Height: h, frame: frame, frags: p.out.frags, warns: p.warns}
+	pic := &Picture{Width: w, Height: h, Title: p.title, frame: frame, frags: p.out.frags, warns: p.warns}
 	pic.Held.Store(p.held)
 	return pic, nil
 }

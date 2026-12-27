@@ -5,7 +5,9 @@
 // The pictures are read by package imagefile, which keeps their samples:
 // a JPEG or a JPEG 2000 file is written as it is, every other format
 // decoded and written losslessly. An SVG file stays vector, drawn by
-// package svg as an HTML page's picture is.
+// package svg as an HTML page's picture is, and so does an EMF or a WMF
+// file, drawn by package metafile as an Office document's picture is; a
+// metafile is read gzip-compressed as well.
 package picture
 
 import (
@@ -69,7 +71,8 @@ type Options struct {
 // imagefile for the pictures of a file). The page is the picture's size,
 // its pixels at the resolution its file states, else 96 pixels an inch;
 // an SVG file's page is its width and height, else its view box, in CSS
-// pixels, else 300 by 150 pixels. A page of the picture's size may pass
+// pixels, else 300 by 150 pixels; a metafile's is the size it states (see
+// [converter.metafile]). A page of the picture's size may pass
 // the 14,400 points of ISO 32000-1, Annex C.2 (see
 // [typeset.FittedPageLimit]); a side past the limit of the version, or
 // past 14,400 points on the options' paper, is cut to it and the picture
@@ -99,10 +102,9 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	c.doc.Metadata.Lang = o.DefaultLang
 	switch format := imagefile.Sniff(data); format {
 	case imagefile.Unknown:
-		if name := imagefile.Unsupported(data); name != "" {
-			return nil, convertError(fmt.Errorf("%w: the source is %s, which litho does not convert", imagefile.ErrUnsupported, name))
+		if err := c.unknown(ctx, data, fonts); err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("%w: the source is not an image of a format litho converts", office.ErrMalformed)
 	case imagefile.SVG:
 		if err := c.svg(ctx, data, fonts); err != nil {
 			return nil, err

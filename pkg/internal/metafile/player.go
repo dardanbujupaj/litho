@@ -52,6 +52,10 @@ type Options struct {
 	Fonts *text.Fonts
 	// Fallback is the font fallback rule of the conversion's format.
 	Fallback text.Fallback
+	// Standalone marks a picture that is a file of its own, no document
+	// stating its size: a WMF without a placeable record then takes the
+	// size [player.unsizedInch] gives it.
+	Standalone bool
 }
 
 // player plays the records of one picture into fragments in the device
@@ -78,6 +82,8 @@ type player struct {
 	// window alone; ref is that frame.
 	wmf bool
 	ref box
+	// title is the picture's ([Picture.Title]).
+	title string
 
 	// path is the path a BEGINPATH record opened, in device units; inPath
 	// is set until its ENDPATH.

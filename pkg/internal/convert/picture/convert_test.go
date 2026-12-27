@@ -164,6 +164,10 @@ func FuzzConvert(f *testing.F) {
 		imagetest.TIFF([]imagetest.TIFFPage{{Image: gray, Compression: imagetest.TIFFPackBits}}, nil),
 		imagetest.RIFFWebP(imagetest.Chunk{FourCC: "VP8L", Body: imagetest.VP8L(pic)}),
 		[]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><title>t</title><rect width="5" height="5"/></svg>`),
+		corpusMetafile(f, "images-formats/word/media/image7.emf"),
+		corpusMetafile(f, "images-formats/word/media/image8.wmf"),
+		compress(f, corpusMetafile(f, "images-formats/word/media/image7.emf")),
+		plusOnly(),
 	} {
 		f.Add(data)
 		f.Add(data[:len(data)/2])
