@@ -340,7 +340,11 @@ func TestOfficeListsAndHashesAgree(t *testing.T) {
 			t.Errorf("%s: files.sha256 holds %d files, documents.json %d documents and the licence", corpus, len(listed), len(docs))
 		}
 		for sub, n := range per {
-			if limit, ok := dirs[sub]; !ok || n > limit {
+			limit, ok := dirs[sub]
+			if corpus == "docx" || corpus == "xlsx" || corpus == "pptx" {
+				limit += metafileCap
+			}
+			if !ok || n > limit {
 				t.Errorf("%s: %d documents from %s, cap %d", corpus, n, sub, limit)
 			}
 		}

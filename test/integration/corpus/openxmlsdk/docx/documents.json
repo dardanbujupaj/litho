@@ -998,5 +998,225 @@
   {
     "id": "v2FxTestFiles/wordprocessing/page_layout/pagelayout_with_break_in_the_end/Columns-Right.docx",
     "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/page layout/pagelayout with break in the end/Columns-Right.docx"
+  },
+  {
+    "id": "v2FxTestFiles/ForTestCase/comment.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/ForTestCase/comment.docx"
+  },
+  {
+    "id": "v2FxTestFiles/ForTestCase/endnote.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/ForTestCase/endnote.docx"
+  },
+  {
+    "id": "v2FxTestFiles/ForTestCase/footnote.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/ForTestCase/footnote.docx"
+  },
+  {
+    "id": "v2FxTestFiles/asSources/wordprocessing/complex1_NOR.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/asSources/wordprocessing/complex1_NOR.docx"
+  },
+  {
+    "id": "v2FxTestFiles/bvt/complex2005_12rtm.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/bvt/complex2005_12rtm.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/2007BusinessCalendar_SatSun_TP10169556.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/2007BusinessCalendar_SatSun_TP10169556.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/2007_calendar2_TP10072666.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/2007_calendar2_TP10072666.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/AcademicFax_TP10067034.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/AcademicFax_TP10067034.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/AcademicLetter_TP10067035.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/AcademicLetter_TP10067035.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/AcademicReport_TP10067036.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/AcademicReport_TP10067036.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Agenda_TP10169557.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Agenda_TP10169557.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/BiographyReport_TP10220236.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/BiographyReport_TP10220236.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Brochure_TP10072667.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Brochure_TP10072667.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/BusinessCard1_TP10072668.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/BusinessCard1_TP10072668.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/BusinessCard2_TP10072670.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/BusinessCard2_TP10072670.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/BusinessFax_TP10168649.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/BusinessFax_TP10168649.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/BusinessLetter_TP10067038.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/BusinessLetter_TP10067038.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/BusinessReport_TP10067040.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/BusinessReport_TP10067040.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/CD_DVDFaceLabel_TP10169558.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/CD_DVDFaceLabel_TP10169558.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/ChronologicalResume2_TP10173182.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/ChronologicalResume2_TP10173182.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/ChronologicalResume_TP10168650.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/ChronologicalResume_TP10168650.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/CoverLetter_ResponseToAd_TP10168651.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/CoverLetter_ResponseToAd_TP10168651.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/CoverLetter_SalaryRequirements_TP10168652.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/CoverLetter_SalaryRequirements_TP10168652.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/CurriculumVitae_TP10169559.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/CurriculumVitae_TP10169559.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Event_Schedule_Planner_TP10173183.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Event Schedule Planner_TP10173183.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Fax1_TP10072673.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Fax1_TP10072673.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/HappyBirthdayCard_TP10169560.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/HappyBirthdayCard_TP10169560.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Invoice1_TP10072676.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Invoice1_TP10072676.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Invoice_service_TP10072679.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Invoice_service_TP10072679.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/LetterheadEnvelope_TP10169561.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/LetterheadEnvelope_TP10169561.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/MH_CoverLetter_WithEnclosures_TP10169562.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/MH_CoverLetter_WithEnclosures_TP10169562.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/MH_FunctionalResume_EmphasisEd_TP10169563.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/MH_FunctionalResume_EmphasisEd_TP10169563.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/MeetingMinutes_TP10173185.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/MeetingMinutes_TP10173185.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Memo_TP10173186.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Memo_TP10173186.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/MonthlyWeeklyPlanner_TP10173187.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/MonthlyWeeklyPlanner_TP10173187.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/OfficeWordLook_TP10199652.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/OfficeWordLook_TP10199652.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/PartyInvitation_TP10173189.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/PartyInvitation_TP10173189.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/PersonalFax_TP10173190.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/PersonalFax_TP10173190.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/PositioningandMessagingFramework_TP10192906.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/PositioningandMessagingFramework_TP10192906.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/PurchaseOrder_TP10173387.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/PurchaseOrder_TP10173387.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/RL2_Proposal_TP10173385.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/RL2_Proposal_TP10173385.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Resume1_TP10072681.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Resume1_TP10072681.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/Resume2_TP10072663.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Resume2_TP10072663.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/TechnologyFax_TP10067041.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/TechnologyFax_TP10067041.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/TimeSheet_TP10173388.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/TimeSheet_TP10173388.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/O12_templates/WeeklyApptSheet_TP10169564.dotx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/WeeklyApptSheet_TP10169564.dotx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/complex0.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/complex0.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/complexDocx/complex0.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/complexDocx/complex0.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/complexDocx/complexity.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/complexDocx/complexity.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/complexDocx/complexity_-_part_1.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/complexDocx/complexity - part 1.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/equation/equation-1.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/equation/equation-1.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/hyperlink/632399964516872542_1.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/hyperlink/632399964516872542 1.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/hyperlink/632404333468899776_PFVI_Nutrition.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/hyperlink/632404333468899776 PFVI_Nutrition.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/object/object-chart.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/object/object-chart.docx"
+  },
+  {
+    "id": "v2FxTestFiles/wordprocessing/ole/ole.docx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/ole/ole.docx"
   }
 ]

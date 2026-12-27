@@ -222,6 +222,28 @@ func TestPackageQualifies(t *testing.T) {
 	}
 }
 
+// TestMetafileQualifies checks which documents are selected for their EMF,
+// WMF or TIFF pictures.
+func TestMetafileQualifies(t *testing.T) {
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  bool
+	}{
+		"an EMF picture":                {map[string]string{"word/document.xml": "", "word/media/image1.emf": ""}, true},
+		"the preview of an object":      {map[string]string{"xl/workbook.xml": "", "xl/media/image1.WMF": "", "xl/embeddings/oleObject1.bin": ""}, true},
+		"a TIFF picture":                {map[string]string{"ppt/presentation.xml": "", "ppt/media/image1.tif": ""}, true},
+		"no such picture":               {map[string]string{"word/document.xml": "", "word/media/image1.png": ""}, false},
+		"macros":                        {map[string]string{"word/document.xml": "", "word/media/image1.emf": "", "word/vbaProject.bin": ""}, false},
+		"an ActiveX control":            {map[string]string{"word/document.xml": "", "word/media/image1.emf": "", "word/activeX/activeX1.xml": ""}, false},
+		"an SVM picture beside the EMF": {map[string]string{"word/document.xml": "", "word/media/image1.emf": "", "word/media/image2.svm": ""}, false},
+		"no main part":                  {map[string]string{"word/media/image1.emf": ""}, false},
+	} {
+		if got := metafileQualifies(writeZip(t, c.files)); got != c.want {
+			t.Errorf("%s: qualifies %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestPlainIDAndWalkOrder(t *testing.T) {
 	t.Parallel()
 

@@ -1118,5 +1118,45 @@
   {
     "id": "chart2/no_marker.xlsx",
     "path": "chart2/qa/extras/data/xlsx/no_marker.xlsx"
+  },
+  {
+    "id": "sc/different-column-width-excel2010.xlsx",
+    "path": "sc/qa/unit/data/xlsx/different-column-width-excel2010.xlsx"
+  },
+  {
+    "id": "sc/singlecontrol.xlsx",
+    "path": "sc/qa/unit/data/xlsx/singlecontrol.xlsx"
+  },
+  {
+    "id": "sc/tdf110440.xlsx",
+    "path": "sc/qa/unit/data/xlsx/tdf110440.xlsx"
+  },
+  {
+    "id": "sc/tdf136721_letter_sized_paper.xlsx",
+    "path": "sc/qa/unit/data/xlsx/tdf136721_letter_sized_paper.xlsx"
+  },
+  {
+    "id": "sc/tdf139763ShapeAnchor.xlsx",
+    "path": "sc/qa/unit/data/xlsx/tdf139763ShapeAnchor.xlsx"
+  },
+  {
+    "id": "sc/tdf151818_SmartartThemeFontColor.xlsx",
+    "path": "sc/qa/unit/data/xlsx/tdf151818_SmartartThemeFontColor.xlsx"
+  },
+  {
+    "id": "sc/tdf83671_SmartArt_import.xlsx",
+    "path": "sc/qa/unit/data/xlsx/tdf83671_SmartArt_import.xlsx"
+  },
+  {
+    "id": "chart2/tdf135184RoundLineCap.xlsx",
+    "path": "chart2/qa/extras/data/xlsx/tdf135184RoundLineCap.xlsx"
+  },
+  {
+    "id": "chart2/tdf135184RoundLineCap2.xlsx",
+    "path": "chart2/qa/extras/data/xlsx/tdf135184RoundLineCap2.xlsx"
+  },
+  {
+    "id": "chart2/tdf136267.xlsx",
+    "path": "chart2/qa/extras/data/xlsx/tdf136267.xlsx"
   }
 ]

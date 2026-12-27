@@ -16,21 +16,26 @@ import (
 // The rules that decide whether an Office document is in scope for a
 // converter corpus: a well-formed package or compound file of its format,
 // with no macros, ActiveX controls or embedded objects (charts aside), no
-// picture of a format litho does not decode (EMF, WMF, SVM, TIFF), and no
-// audio or video; a binary document must also be unencrypted.
+// EMF, WMF, SVM or TIFF picture, and no audio or video; a binary document
+// must also be unencrypted. The documents that fail for such a picture alone,
+// SVM apart, or for an object whose preview it is, are selected beside the
+// others ([metafileQualifies]).
 
 var (
-	docxDeniedDirs    = []string{"word/embeddings/", "word/charts/", "word/diagrams/", "word/activex/"}
-	officeDeniedPics  = []string{".emf", ".wmf", ".svm", ".tif", ".tiff"}
-	odfDeniedPics     = []string{".wmf", ".emf", ".svm"}
-	xlsxDeniedDirs    = []string{"xl/embeddings/", "xl/activex/"}
-	mediaExtensions   = []string{".mp4", ".mov", ".avi", ".wmv", ".mp3", ".wav", ".m4a"}
-	chartMediaType    = []byte("application/vnd.oasis.opendocument.chart")
-	fileEntryPattern  = regexp.MustCompile(`<manifest:file-entry\b[^>]*>`)
-	attrPattern       = regexp.MustCompile(`manifest:(full-path|media-type)="([^"]*)"`)
-	embeddedType      = regexp.MustCompile(`<office:document\b[^>]*office:mimetype="([^"]*)"`)
-	flatMedia         = regexp.MustCompile(`(?i)<draw:plugin\b|xlink:href="[^"]*\.(?:wmf|emf|svm|mp4|mov|avi|wmv|mp3|wav|m4a)"|draw:mime-type="(?:audio|video)/`)
-	embeddingTarget   = regexp.MustCompile(`(?i)Target="[^"]*embeddings/`)
+	docxDeniedDirs   = []string{"word/embeddings/", "word/charts/", "word/diagrams/", "word/activex/"}
+	officeDeniedPics = []string{".emf", ".wmf", ".svm", ".tif", ".tiff"}
+	odfDeniedPics    = []string{".wmf", ".emf", ".svm"}
+	xlsxDeniedDirs   = []string{"xl/embeddings/", "xl/activex/"}
+	mediaExtensions  = []string{".mp4", ".mov", ".avi", ".wmv", ".mp3", ".wav", ".m4a"}
+	chartMediaType   = []byte("application/vnd.oasis.opendocument.chart")
+	fileEntryPattern = regexp.MustCompile(`<manifest:file-entry\b[^>]*>`)
+	attrPattern      = regexp.MustCompile(`manifest:(full-path|media-type)="([^"]*)"`)
+	embeddedType     = regexp.MustCompile(`<office:document\b[^>]*office:mimetype="([^"]*)"`)
+	flatMedia        = regexp.MustCompile(`(?i)<draw:plugin\b|xlink:href="[^"]*\.(?:wmf|emf|svm|mp4|mov|avi|wmv|mp3|wav|m4a)"|draw:mime-type="(?:audio|video)/`)
+	embeddingTarget  = regexp.MustCompile(`(?i)Target="[^"]*embeddings/`)
+	// metafilePics are the pictures a document is selected for beside those
+	// that qualify without them.
+	metafilePics      = []string{".emf", ".wmf", ".emz", ".wmz", ".tif", ".tiff"}
 	officeQualifiesBy = map[string]func(string) bool{
 		"docx": docxQualifies,
 		"odt":  odtQualifies,
@@ -109,6 +114,28 @@ func zipPart(z *zip.ReadCloser, name string) ([]byte, bool) {
 		return data, true
 	}
 	return nil, false
+}
+
+// metafileQualifies reports whether the Office Open XML document at path holds
+// an EMF, WMF or TIFF picture, with no macros, ActiveX controls, SVM picture,
+// audio or video. Its embedded objects stay: the picture is most often the
+// preview an application prints in place of one.
+func metafileQualifies(path string) bool {
+	z, names := zipNames(path)
+	if z == nil {
+		return false
+	}
+	defer z.Close()
+	main, held := false, false
+	for _, n := range names {
+		low := strings.ToLower(n)
+		if strings.HasSuffix(low, "vbaproject.bin") || strings.Contains(low, "/activex/") || strings.HasSuffix(low, ".svm") || hasAnySuffix(low, mediaExtensions) {
+			return false
+		}
+		main = main || low == "word/document.xml" || low == "xl/workbook.xml" || low == "ppt/presentation.xml"
+		held = held || hasAnySuffix(low, metafilePics)
+	}
+	return main && held
 }
 
 func docxQualifies(path string) bool {

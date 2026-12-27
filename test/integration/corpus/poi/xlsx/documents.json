@@ -798,5 +798,45 @@
   {
     "id": "spreadsheet/SimpleScatterChart.xlsx",
     "path": "test-data/spreadsheet/SimpleScatterChart.xlsx"
+  },
+  {
+    "id": "spreadsheet/47813.xlsx",
+    "path": "test-data/spreadsheet/47813.xlsx"
+  },
+  {
+    "id": "spreadsheet/49156.xlsx",
+    "path": "test-data/spreadsheet/49156.xlsx"
+  },
+  {
+    "id": "spreadsheet/54524.xlsx",
+    "path": "test-data/spreadsheet/54524.xlsx"
+  },
+  {
+    "id": "spreadsheet/58325_lt.xlsx",
+    "path": "test-data/spreadsheet/58325_lt.xlsx"
+  },
+  {
+    "id": "spreadsheet/60289.xlsx",
+    "path": "test-data/spreadsheet/60289.xlsx"
+  },
+  {
+    "id": "spreadsheet/WithDrawing.xlsx",
+    "path": "test-data/spreadsheet/WithDrawing.xlsx"
+  },
+  {
+    "id": "spreadsheet/WithEmbeded.xlsx",
+    "path": "test-data/spreadsheet/WithEmbeded.xlsx"
+  },
+  {
+    "id": "spreadsheet/bug64512_embed.xlsx",
+    "path": "test-data/spreadsheet/bug64512_embed.xlsx"
+  },
+  {
+    "id": "xmldsign/hello-world-signed.xlsx",
+    "path": "test-data/xmldsign/hello-world-signed.xlsx"
+  },
+  {
+    "id": "xmldsign/hello-world-unsigned.xlsx",
+    "path": "test-data/xmldsign/hello-world-unsigned.xlsx"
   }
 ]

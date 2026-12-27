@@ -151,8 +151,7 @@ func walkFiles(root string, fn func(path string) error) error {
 // skipped, and qualifying, one each of identical bytes, sorted by ID, the
 // first limit kept. A document's path is its path in the checkout, its ID its
 // path under subdir made plain; skip reads the path under subdir.
-func selectTree(checkout, subdir, format string, exts []string, limit int, maxBytes int64, skip func(string) bool) ([]selected, int, int, error) {
-	qualifies := officeQualifiesBy[format]
+func selectTree(checkout, subdir, format string, exts []string, limit int, maxBytes int64, qualifies, skip func(string) bool) ([]selected, int, int, error) {
 	root := filepath.Join(checkout, filepath.FromSlash(subdir))
 	seen := map[string]bool{}
 	var found []selected
@@ -276,6 +275,31 @@ const (
 	openXMLSDKCap = 250
 )
 
+// metafileCap bounds the documents each selection adds for their EMF, WMF or
+// TIFF pictures ([metafileQualifies]), and metafileMaxBytes one of them: an
+// embedded object and its preview weigh more than the text around them.
+const (
+	metafileCap      = 60
+	metafileMaxBytes = 1 << 20
+)
+
+// withMetafiles returns kept with the documents selectTree finds for their
+// pictures, those kept holds already left out: the lists only grow, and a
+// document selected without them keeps its place.
+func withMetafiles(kept []selected, checkout, subdir, format string, exts []string, skip func(string) bool) ([]selected, error) {
+	if format != "docx" && format != "xlsx" && format != "pptx" {
+		return kept, nil
+	}
+	more, _, qualifying, err := selectTree(checkout, subdir, format, exts, metafileCap, metafileMaxBytes, metafileQualifies, func(rel string) bool {
+		return skip(rel) || slices.ContainsFunc(kept, func(k selected) bool { return k.id == plainID(rel) })
+	})
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "%s: %d of at most %d for their pictures (%d qualifying)\n", format, len(more), metafileCap, qualifying)
+	return append(kept, more...), nil
+}
+
 // poiRefused and openXMLSDKRefused are the documents Gotenberg's LibreOffice
 // route refuses ("could not read the document", HTTP 400), which have no
 // reference to score litho against, by path under the test data directory.
@@ -317,10 +341,12 @@ func selectPOI(_ context.Context, checkout, format, dir string, _ map[string]str
 			excluded[r[0]] = true
 		}
 	}
-	kept, candidates, qualifying, err := selectTree(checkout, "test-data", format, exts, poiCap, officeMaxBytes, func(rel string) bool {
-		return excluded[rel] || slices.Contains(poiRefused, rel)
-	})
+	skip := func(rel string) bool { return excluded[rel] || slices.Contains(poiRefused, rel) }
+	kept, candidates, qualifying, err := selectTree(checkout, "test-data", format, exts, poiCap, officeMaxBytes, officeQualifiesBy[format], skip)
 	if err != nil {
+		return err
+	}
+	if kept, err = withMetafiles(kept, checkout, "test-data", format, exts, skip); err != nil {
 		return err
 	}
 	licence, err := licenceFiles(checkout, "legal/LICENSE", "legal/NOTICE")
@@ -338,11 +364,15 @@ func selectOpenXMLSDK(_ context.Context, checkout, format, dir string, _ map[str
 	if format != "docx" && format != "xlsx" && format != "pptx" {
 		return fmt.Errorf("no openxmlsdk corpus of format %q", format)
 	}
-	kept, candidates, qualifying, err := selectTree(checkout, "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage", format,
-		officeExtensions[format], openXMLSDKCap, officeMaxBytes, func(rel string) bool {
-			return strings.HasPrefix(rel, "Robustness/") || slices.Contains(openXMLSDKRefused, rel)
-		})
+	const storage = "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage"
+	skip := func(rel string) bool {
+		return strings.HasPrefix(rel, "Robustness/") || slices.Contains(openXMLSDKRefused, rel)
+	}
+	kept, candidates, qualifying, err := selectTree(checkout, storage, format, officeExtensions[format], openXMLSDKCap, officeMaxBytes, officeQualifiesBy[format], skip)
 	if err != nil {
+		return err
+	}
+	if kept, err = withMetafiles(kept, checkout, storage, format, officeExtensions[format], skip); err != nil {
 		return err
 	}
 	licence, err := licenceFiles(checkout, "LICENSE")

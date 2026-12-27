@@ -313,4 +313,16 @@ ff28c1c6a431b4061061d6064cdf4d7e1fe54147b97d429b474a245e658db91c  sd/qa/unit/dat
 24eb1df49f3fb65b0f4b8106605aea9443a0ace9a5d2391e788b749b8710d734  sd/qa/unit/data/tdf109317.pptx
 f0dba1cca1d291825fbdd470dd79dad276c8c1ba5570136f8e1a20a9bcc81430  sd/qa/unit/data/tdf90403.pptx
 dc31be974a1ce099be9371b79c0a1123f86845d178a52439d5411030291c0d6d  sd/qa/unit/data/theme.pptx
+cb3c1a8b3b778a3376eb0a74342fb8523acdce8777b0a4c72ff820f2c43546aa  sd/qa/unit/data/pptx/forum-mso-de-138303.pptx
+99d27ff56b7c2f2568bac1fb4fb4d5ece7c6a97aeb7e949db4e0a9c541f027d0  sd/qa/unit/data/pptx/ole-emf_min.pptx
+fe7df9c5e4303960df7c81e35dbd9a12a02ff887c49cc0573bed7cc66e6da489  sd/qa/unit/data/pptx/ole.pptx
+e1480512808fbf1703fe79403795ba1f567b1d3801541cbfb4a60d40643cf8c9  sd/qa/unit/data/pptx/tablescale.pptx
+0a362761e144db96c7812df1488b9de732960e811886360bffefb4af1e8949c3  sd/qa/unit/data/pptx/tdf103477.pptx
+8e746b8e6017f373af2233d4fd66807bef7fa79b38514cb8b1435edd96426f84  sd/qa/unit/data/pptx/tdf113163.pptx
+589e7454233dd51fdb055042c0d029df850c2429dbcf41c118f498dad3bca78e  sd/qa/unit/data/pptx/tdf143222.pptx
+0f7da86cfdf42dbce3bbdd09c420397169ae76595451bd183aadbdf2720a9136  sd/qa/unit/data/pptx/tdf149206.pptx
+4da2ef6b488d9c45d0c2943ec1092b918c971fa4b3b45552cde86db4d53af1d9  sd/qa/unit/data/pptx/tdf169088.pptx
+66c1080e9bafe35516bc36ff153d67fd8727245143d07a6940ae0afecf1a0763  sd/qa/unit/data/pptx/tdf169694.pptx
+07204210d6c408eac9698cff1a36cda857c326e0f927e75c4b008fd7f8c4270b  oox/qa/unit/data/graphic-stroke.pptx
+724522471c1e5f641e0263f7c9fbfd799216b213728d7b21b5647f7202a6d1c6  chart2/qa/extras/data/pptx/tdf127720.pptx
 1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5  COPYING.MPL

@@ -97,46 +97,66 @@ func libreOfficeShortDir(d string) string {
 // selectLibreOffice selects from the test data directories of a LibreOffice
 // core checkout the documents of the corpus: each directory's qualifying
 // documents of at most officeMaxBytes with a plain name, in name order, the
-// first of its cap kept.
+// first of its cap kept, then those [metafileQualifies] keeps.
 func selectLibreOffice(_ context.Context, checkout, format, dir string, _ map[string]string) error {
 	dirs, ok := libreOfficeDirs[format]
 	if !ok {
 		return fmt.Errorf("no libreoffice corpus of format %q", format)
 	}
-	qualifies := officeQualifiesBy[format]
 	var kept []selected
 	for _, d := range dirs {
-		exts := libreOfficeDirExts(d, libreOfficeExtensions[format])
-		full := filepath.Join(checkout, filepath.FromSlash(d.path))
-		entries, err := os.ReadDir(full)
+		more, err := selectLibreOfficeDir(checkout, format, d, officeQualifiesBy[format], d.cap, officeMaxBytes)
 		if err != nil {
 			return err
 		}
-		n, qualifying := 0, 0
-		for _, e := range entries {
-			name := e.Name()
-			p := filepath.Join(full, name)
-			info, err := os.Stat(p)
-			if err != nil || !info.Mode().IsRegular() || !hasAnySuffix(name, exts) || !plainName.MatchString(name) ||
-				slices.Contains(libreOfficeLeftOut, d.path+"/"+name) || info.Size() > officeMaxBytes || !qualifies(p) {
-				continue
-			}
-			qualifying++
-			if n == d.cap {
-				continue
-			}
-			digest, err := fileDigest(p)
+		kept = append(kept, more...)
+	}
+	if format == "docx" || format == "xlsx" || format == "pptx" {
+		for _, d := range dirs {
+			more, err := selectLibreOfficeDir(checkout, format, d, metafileQualifies, metafileCap, metafileMaxBytes)
 			if err != nil {
 				return err
 			}
-			kept = append(kept, selected{id: libreOfficeShortDir(d.path) + "/" + name, path: d.path + "/" + name, sha256: digest})
-			n++
+			kept = append(kept, more...)
 		}
-		fmt.Fprintf(os.Stderr, "%s: %d of at most %d (%d qualifying)\n", d.path, n, d.cap, qualifying)
 	}
 	licence, err := licenceFiles(checkout, "COPYING.MPL")
 	if err != nil {
 		return err
 	}
 	return writeLists(dir, kept, licence)
+}
+
+// selectLibreOfficeDir returns the first limit documents of the core directory
+// d that qualify, in name order, each of at most maxBytes with a plain name.
+func selectLibreOfficeDir(checkout, format string, d loDir, qualifies func(string) bool, limit int, maxBytes int64) ([]selected, error) {
+	var kept []selected
+	exts := libreOfficeDirExts(d, libreOfficeExtensions[format])
+	full := filepath.Join(checkout, filepath.FromSlash(d.path))
+	entries, err := os.ReadDir(full)
+	if err != nil {
+		return nil, err
+	}
+	n, qualifying := 0, 0
+	for _, e := range entries {
+		name := e.Name()
+		p := filepath.Join(full, name)
+		info, err := os.Stat(p)
+		if err != nil || !info.Mode().IsRegular() || !hasAnySuffix(name, exts) || !plainName.MatchString(name) ||
+			slices.Contains(libreOfficeLeftOut, d.path+"/"+name) || info.Size() > maxBytes || !qualifies(p) {
+			continue
+		}
+		qualifying++
+		if n == limit {
+			continue
+		}
+		digest, err := fileDigest(p)
+		if err != nil {
+			return nil, err
+		}
+		kept = append(kept, selected{id: libreOfficeShortDir(d.path) + "/" + name, path: d.path + "/" + name, sha256: digest})
+		n++
+	}
+	fmt.Fprintf(os.Stderr, "%s: %d of at most %d (%d qualifying)\n", d.path, n, limit, qualifying)
+	return kept, nil
 }

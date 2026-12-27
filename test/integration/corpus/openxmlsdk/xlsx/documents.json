@@ -250,5 +250,149 @@
   {
     "id": "v2FxTestFiles/spreadsheet/xl12_XLSX.xlsx",
     "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/xl12_XLSX.xlsx"
+  },
+  {
+    "id": "O14ISOStrict/Excel/2D_Rotation-O12-XL-OartEffects.xlsx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/O14ISOStrict/Excel/2D Rotation-O12-XL-OartEffects.xlsx"
+  },
+  {
+    "id": "O14ISOStrict/Excel/Hyperlinks_on_OArt_Objects-O12-XL-Hyperlinks.xlsx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/O14ISOStrict/Excel/Hyperlinks on OArt Objects-O12-XL-Hyperlinks.xlsx"
+  },
+  {
+    "id": "O14ISOStrict/Excel/OLE-O12-XL-OLE.xlsx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/O14ISOStrict/Excel/OLE-O12-XL-OLE.xlsx"
+  },
+  {
+    "id": "O14ISOStrict/Excel/Photo_Formats_-_CGM-O12-XL-Pictures.xlsx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/O14ISOStrict/Excel/Photo Formats - CGM-O12-XL-Pictures.xlsx"
+  },
+  {
+    "id": "O14ISOStrict/Graphics/2D_Rotation-O12-XL-OartEffects.xlsx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/O14ISOStrict/Graphics/2D Rotation-O12-XL-OartEffects.xlsx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/2006-2007StudentAttendanceRecord_TP10196270.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/2006-2007StudentAttendanceRecord_TP10196270.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/BalanceSheet_TP10073876.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/BalanceSheet_TP10073876.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/BillingStatement_TP10073877.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/BillingStatement_TP10073877.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/BloodPressureTracker_TP10073878.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/BloodPressureTracker_TP10073878.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/CheckRegister_TP10190983.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/CheckRegister_TP10190983.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/EmployeeTimeCard_TP10192140.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/EmployeeTimeCard_TP10192140.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/EventBudget_TP10194064.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/EventBudget_TP10194064.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/ExpenseBudget_TP10089940.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/ExpenseBudget_TP10089940.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/ExpenseReport_TP10073879.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/ExpenseReport_TP10073879.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/FamilyBudget_TP10188408.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/FamilyBudget_TP10188408.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/FitnessMen_TP10193649.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/FitnessMen_TP10193649.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/FitnessWomen_TP10193648.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/FitnessWomen_TP10193648.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/GeneralLedger_TP10073880.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/GeneralLedger_TP10073880.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/GraphPaper_TP10193274.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/GraphPaper_TP10193274.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/GroceryList_TP10196260.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/GroceryList_TP10196260.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/LoanAmortization_TP10073881.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/LoanAmortization_TP10073881.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/PayrollCalculator_TP10193213.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/PayrollCalculator_TP10193213.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/PersonalBudget_TP10188514.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/PersonalBudget_TP10188514.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/PersonalMonthlyBudget_TP10073882.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/PersonalMonthlyBudget_TP10073882.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/PortfolioAnalysis_TP10073883.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/PortfolioAnalysis_TP10073883.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/Projectto-dolist_TP10077385.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/Projectto-dolist_TP10077385.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/SalesReport_TP10073884.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/SalesReport_TP10073884.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/ShiftSchedule_TP10192013.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/ShiftSchedule_TP10192013.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/TelephoneList_TP10196212.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/TelephoneList_TP10196212.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/TimeCard_TP10073886.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/TimeCard_TP10073886.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/TimeSheetBi_TP10196200.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/TimeSheetBi_TP10196200.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/TimeSheetBreaks_TP10196205.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/TimeSheetBreaks_TP10196205.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/TrainingSchedule_TP10193844.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/TrainingSchedule_TP10193844.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/WeeklyClassRecord_TP10193937.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/WeeklyClassRecord_TP10193937.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/O12_templates/WeeklyMealPlanner_TP10193251.xltx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/O12 templates/WeeklyMealPlanner_TP10193251.xltx"
+  },
+  {
+    "id": "v2FxTestFiles/spreadsheet/pivot5.xlsx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/spreadsheet/pivot5.xlsx"
   }
 ]

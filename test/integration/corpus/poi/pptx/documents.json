@@ -226,5 +226,73 @@
   {
     "id": "xmldsign/ms-office-2010-signed.pptx",
     "path": "test-data/xmldsign/ms-office-2010-signed.pptx"
+  },
+  {
+    "id": "openxml4j/at.pzp.www_uploads_media_PP_Scheinecker-jdk6error.pptx",
+    "path": "test-data/openxml4j/at.pzp.www_uploads_media_PP_Scheinecker-jdk6error.pptx"
+  },
+  {
+    "id": "slideshow/45541_Footer.pptx",
+    "path": "test-data/slideshow/45541_Footer.pptx"
+  },
+  {
+    "id": "slideshow/45541_Header.pptx",
+    "path": "test-data/slideshow/45541_Header.pptx"
+  },
+  {
+    "id": "slideshow/45545_Comment.pptx",
+    "path": "test-data/slideshow/45545_Comment.pptx"
+  },
+  {
+    "id": "slideshow/ArtisticEffectSample.pptx",
+    "path": "test-data/slideshow/ArtisticEffectSample.pptx"
+  },
+  {
+    "id": "slideshow/aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+    "path": "test-data/slideshow/aascu.org_hbcu_leadershipsummit_cooper_.pptx"
+  },
+  {
+    "id": "slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx",
+    "path": "test-data/slideshow/aascu.org_workarea_downloadasset.aspx_id=5864.pptx"
+  },
+  {
+    "id": "slideshow/ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+    "path": "test-data/slideshow/ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx"
+  },
+  {
+    "id": "slideshow/alterman_security.pptx",
+    "path": "test-data/slideshow/alterman_security.pptx"
+  },
+  {
+    "id": "slideshow/bug54570.pptx",
+    "path": "test-data/slideshow/bug54570.pptx"
+  },
+  {
+    "id": "slideshow/bug62513.pptx",
+    "path": "test-data/slideshow/bug62513.pptx"
+  },
+  {
+    "id": "slideshow/bug64693.pptx",
+    "path": "test-data/slideshow/bug64693.pptx"
+  },
+  {
+    "id": "slideshow/bug65228.pptx",
+    "path": "test-data/slideshow/bug65228.pptx"
+  },
+  {
+    "id": "slideshow/bug65551.pptx",
+    "path": "test-data/slideshow/bug65551.pptx"
+  },
+  {
+    "id": "slideshow/customGeo.pptx",
+    "path": "test-data/slideshow/customGeo.pptx"
+  },
+  {
+    "id": "slideshow/sample_pptx_grouping_issues.pptx",
+    "path": "test-data/slideshow/sample_pptx_grouping_issues.pptx"
+  },
+  {
+    "id": "slideshow/tika-2605.pptx",
+    "path": "test-data/slideshow/tika-2605.pptx"
   }
 ]

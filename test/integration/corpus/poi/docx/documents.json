@@ -514,5 +514,53 @@
   {
     "id": "xmldsign/signed.docx",
     "path": "test-data/xmldsign/signed.docx"
+  },
+  {
+    "id": "document/61991.docx",
+    "path": "test-data/document/61991.docx"
+  },
+  {
+    "id": "document/EmbeddedDocument.docx",
+    "path": "test-data/document/EmbeddedDocument.docx"
+  },
+  {
+    "id": "document/VariousPictures.docx",
+    "path": "test-data/document/VariousPictures.docx"
+  },
+  {
+    "id": "document/WordWithAttachments.docx",
+    "path": "test-data/document/WordWithAttachments.docx"
+  },
+  {
+    "id": "document/drawing.docx",
+    "path": "test-data/document/drawing.docx"
+  },
+  {
+    "id": "document/tika-3388.docx",
+    "path": "test-data/document/tika-3388.docx"
+  },
+  {
+    "id": "integration/stress008.docx",
+    "path": "test-data/integration/stress008.docx"
+  },
+  {
+    "id": "integration/stress010.docx",
+    "path": "test-data/integration/stress010.docx"
+  },
+  {
+    "id": "integration/stress015.docx",
+    "path": "test-data/integration/stress015.docx"
+  },
+  {
+    "id": "integration/testPDFEmbeddingAndEmbedded.docx",
+    "path": "test-data/integration/testPDFEmbeddingAndEmbedded.docx"
+  },
+  {
+    "id": "integration/test_recursive_embedded.docx",
+    "path": "test-data/integration/test_recursive_embedded.docx"
+  },
+  {
+    "id": "openxml4j/TestPackageCommon.docx",
+    "path": "test-data/openxml4j/TestPackageCommon.docx"
   }
 ]

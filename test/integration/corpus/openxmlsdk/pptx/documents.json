@@ -726,5 +726,17 @@
   {
     "id": "v2FxTestFiles/presentation/test.pptx",
     "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/presentation/test.pptx"
+  },
+  {
+    "id": "v2FxTestFiles/ForTestCase/typical.pptx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/ForTestCase/typical.pptx"
+  },
+  {
+    "id": "v2FxTestFiles/presentation/HasLinkedPresentation.pptx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/presentation/HasLinkedPresentation.pptx"
+  },
+  {
+    "id": "v2FxTestFiles/presentation/O12_templates/SalesProposalPresentation_TP10219422.potx",
+    "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/presentation/O12 templates/SalesProposalPresentation_TP10219422.potx"
   }
 ]

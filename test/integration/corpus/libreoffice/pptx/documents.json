@@ -1258,5 +1258,53 @@
   {
     "id": "sd-data/theme.pptx",
     "path": "sd/qa/unit/data/theme.pptx"
+  },
+  {
+    "id": "sd/forum-mso-de-138303.pptx",
+    "path": "sd/qa/unit/data/pptx/forum-mso-de-138303.pptx"
+  },
+  {
+    "id": "sd/ole-emf_min.pptx",
+    "path": "sd/qa/unit/data/pptx/ole-emf_min.pptx"
+  },
+  {
+    "id": "sd/ole.pptx",
+    "path": "sd/qa/unit/data/pptx/ole.pptx"
+  },
+  {
+    "id": "sd/tablescale.pptx",
+    "path": "sd/qa/unit/data/pptx/tablescale.pptx"
+  },
+  {
+    "id": "sd/tdf103477.pptx",
+    "path": "sd/qa/unit/data/pptx/tdf103477.pptx"
+  },
+  {
+    "id": "sd/tdf113163.pptx",
+    "path": "sd/qa/unit/data/pptx/tdf113163.pptx"
+  },
+  {
+    "id": "sd/tdf143222.pptx",
+    "path": "sd/qa/unit/data/pptx/tdf143222.pptx"
+  },
+  {
+    "id": "sd/tdf149206.pptx",
+    "path": "sd/qa/unit/data/pptx/tdf149206.pptx"
+  },
+  {
+    "id": "sd/tdf169088.pptx",
+    "path": "sd/qa/unit/data/pptx/tdf169088.pptx"
+  },
+  {
+    "id": "sd/tdf169694.pptx",
+    "path": "sd/qa/unit/data/pptx/tdf169694.pptx"
+  },
+  {
+    "id": "oox/graphic-stroke.pptx",
+    "path": "oox/qa/unit/data/graphic-stroke.pptx"
+  },
+  {
+    "id": "chart2/tdf127720.pptx",
+    "path": "chart2/qa/extras/data/pptx/tdf127720.pptx"
   }
 ]
