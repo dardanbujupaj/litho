@@ -2,6 +2,7 @@ package email
 
 import (
 	"html"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +120,7 @@ func TestAddresses_Commas(t *testing.T) {
 // TestBlock_NoBorder keeps the rule a box: Poppler draws hairlines on the
 // other edges of a border of one side.
 func TestBlock_NoBorder(t *testing.T) {
-	fonts, err := text.NewFonts(t.Context(), nil, []string{"../../../../test/integration/testdata/fonts"})
+	fonts, err := text.NewFonts(t.Context(), nil, []string{filepath.Join("..", "..", "layout", "testdata")})
 	if err != nil {
 		t.Fatal(err)
 	}
