@@ -52,6 +52,9 @@ type placement struct {
 	// top-left corner (20.4.2.13 simplePos, the anchor's simplePos on).
 	simple           bool
 	simpleX, simpleY float64
+	// outOfCell places a drawing anchored in a table cell as one outside
+	// the table (20.4.2.3 layoutInCell off).
+	outOfCell bool
 }
 
 // maxZ bounds the stack level read from a drawing. Anti-DoS guard, not
@@ -102,6 +105,7 @@ func (d *document) anchor(k *ooxml.Element, n *layout.Node, w, h float64, sink *
 	if v, ok := ooxml.Int(attrOr(k, "relativeHeight")); ok {
 		p.z = max(0, min(v, maxZ))
 	}
+	p.outOfCell = hasAttr(k, "layoutInCell") && !ooxml.OnOff(attrOr(k, "layoutInCell"), true)
 	p.noOverlap = hasAttr(k, "allowOverlap") && !ooxml.OnOff(attrOr(k, "allowOverlap"), true)
 	p.dist = [4]float64{dist("distT"), dist("distR"), dist("distB"), dist("distL")}
 	if e := k.Child(ooxml.NSWP, "effectExtent"); e != nil {
@@ -161,10 +165,19 @@ func fromPageV(rel string) bool {
 // paragraph's start at the margin. One of no wrapping positioned from its
 // paragraph or its line lies on its paragraph's page where its offsets
 // put it, a part past the page's edge cut off rather than the drawing
-// moved onto the page (css.Office.PageCut).
+// moved onto the page (css.Office.PageCut). One of a table cell
+// positioned from the page or its margins is measured from the cell's
+// box, unless the anchor lays it out outside the cell (20.4.2.3
+// layoutInCell), which Word honours before its 2013 compatibility mode.
 //
 // # Corpus evidence
 //
+//   - libreoffice/docx layout/tdf115094.docx: Word for the web prints two
+//     pictures of layoutInCell 1, 29.7 and 2.25 points from the page's
+//     top, that far below the top of their cell, 127 points down the page.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/BusinessCard1_TP10072668.dotx:
+//     it prints the pictures of layoutInCell 0 at their offsets from the
+//     page.
 //   - libreoffice/docx layout/tdf106153.docx: Word prints four text boxes
 //     of paragraph offsets -306.75, 133.9, 142.15 and 738.4 points on one
 //     page, the first cut by the page's top edge, the last by its bottom,
@@ -267,7 +280,7 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 		if p.behind {
 			st.ZIndex = css.ZIndex{Level: -1}
 		}
-		if (fromPageV(p.relV) || p.simple) && d.pageAnchors() {
+		if (fromPageV(p.relV) || p.simple) && (d.pageAnchors() || p.outOfCell && d.cellAnchors() && d.settings.compat < 15) {
 			st.PageAnchor = true
 			kids := detachKids(n, 0, 0, 0)
 			describeDetached(n, kids)
@@ -298,6 +311,31 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 		// the page's bottom would push past its page.
 		st.PageClamp = d.pageAnchors() || d.inMargin && d.nested == 0
 		st.PageCut = true
+		if fromPageV(p.relV) && p.alignV != "center" && d.cellAnchors() {
+			// The page of a drawing laid out in a cell is the cell, whose
+			// box its offsets are measured from (20.4.2.3 layoutInCell).
+			d.inCellPage = true
+			st.PageClamp = false
+			switch p.alignV {
+			case "":
+				st.Top = css.Pts(p.posV)
+			case "bottom", "outside":
+				st.Top, st.Bottom = css.Dimension{Kind: css.Auto}, css.Pts(0)
+			default:
+				st.Top = css.Pts(0)
+			}
+			if !fromPageH(p.relH) {
+				st.Left = css.Pts(p.posH + d.cellPad)
+			}
+			switch p.alignH {
+			case "":
+			case "center":
+				st.Left = css.Dimension{Kind: css.Percent, Value: 0.5}
+			case "right", "outside":
+				st.Left, st.Right = css.Dimension{Kind: css.Auto}, css.Pts(0)
+			}
+			return
+		}
 		if fromPageV(p.relV) {
 			d.warn(warn.ContentUnsupported, warn.Approximated, "a drawing positioned from the page in a note, text box or table is positioned from its paragraph")
 			st.Top = css.Pts(0)
@@ -481,6 +519,10 @@ func wrapPolygon(e *ooxml.Element) []css.WrapPoint {
 // from its page: in the body, outside tables and text boxes, whose
 // drawings Word lays out in their cell or box.
 func (d *document) pageAnchors() bool { return d.inBody && d.nested == 0 }
+
+// cellAnchors reports whether a drawing being built is anchored in a table
+// cell of the body, in no text box or note.
+func (d *document) cellAnchors() bool { return d.inBody && d.inCell > 0 && d.nested == d.inCell }
 
 // resolve sets the offsets of the pending drawings of section s from its
 // page: the page box's left and top for a page-anchored box, the offset

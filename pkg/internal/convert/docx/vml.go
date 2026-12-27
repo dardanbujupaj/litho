@@ -302,6 +302,8 @@ func vmlPlacement(k *ooxml.Element, vs ooxml.VMLStyle, w, h float64) placement {
 	if a := vs["mso-position-vertical"]; a != "" && a != "absolute" {
 		p.alignV = a
 	}
+	in, _ := k.AttrNS(ooxml.NSO, "allowincell")
+	p.outOfCell = !ooxml.VMLTrue(in)
 	p.behind = strings.HasPrefix(vs["z-index"], "-")
 	if v, ok := ooxml.Int(vs["z-index"]); ok {
 		p.z = max(0, min(v, maxZ))

@@ -253,6 +253,9 @@ type document struct {
 	// inCell counts the table cells being built, whose paragraphs'
 	// frame properties are ignored.
 	inCell int
+	// inCellPage is set when a drawing of the cell being built is
+	// positioned from the cell's box.
+	inCellPage bool
 	// cellPad is the left padding, in points, of the innermost table
 	// cell being built.
 	cellPad float64

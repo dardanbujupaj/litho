@@ -887,7 +887,8 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			}
 			d.nested++
 			d.inCell++
-			cellPad, inFixed := d.cellPad, d.inFixed
+			cellPad, inFixed, inCellPage := d.cellPad, d.inFixed, d.inCellPage
+			d.inCellPage = false
 			if p := cst.Padding[css.Left]; p.Kind == css.Points {
 				d.cellPad = p.Value
 			}
@@ -917,7 +918,10 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			if c.props.hideMark && markOnly(c.xml) {
 				kids = nil
 			}
-			d.cellPad, d.inFixed = cellPad, inFixed
+			if d.inCellPage {
+				cst.Position = css.Relative
+			}
+			d.cellPad, d.inFixed, d.inCellPage = cellPad, inFixed, inCellPage
 			d.inCell--
 			d.nested--
 			role := "TD"

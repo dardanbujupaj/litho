@@ -143,7 +143,7 @@ func TestDrawings_FromThePage(t *testing.T) {
 		{"bottom margin", anchor(`<wp:wrapNone/>`, pos("H", "column", off(10)), pos("V", "bottomMargin", off(5))), false, true, 82, 792 - 144 + 5, 0, css.FloatNone},
 		{"page right from a paragraph", anchor(`<wp:wrapNone/>`, pos("H", "page", align("right")), pos("V", "paragraph", off(0))), false, false, 612 - 100 - 72, 0, 0, css.FloatNone},
 		{"square from the page", anchor(`<wp:wrapSquare wrapText="bothSides"/>`, pos("H", "page", off(200)), pos("V", "paragraph", off(0))), false, false, 0, 0, 128, css.FloatLeft},
-		{"in a table cell", anchor(`<wp:wrapNone/>`, pos("H", "column", off(10)), pos("V", "page", off(40))), true, false, 10, 0, 0, css.FloatNone},
+		{"in a table cell", anchor(`<wp:wrapNone/>`, pos("H", "column", off(10)), pos("V", "page", off(40))), true, false, 10.5, 40, 0, css.FloatNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -218,6 +218,53 @@ func TestDrawings_PageAnchoredGroup(t *testing.T) {
 		st := shapes[i].Style
 		if !st.PageAnchor || !near(st.Left, want[0]) || !near(st.Top, want[1]) {
 			t.Errorf("shape %d anchored %v at %v, %v; want %v", i, st.PageAnchor, st.Left, st.Top, want)
+		}
+	}
+}
+
+// TestDrawings_AnchoredInCell places a drawing of a table cell positioned
+// from the page from its cell's box, and one laid out outside its cell
+// from the page (ECMA-376 Part 1, 20.4.2.3 layoutInCell; Part 4, o:allowincell),
+// which Word 2013's compatibility mode does not.
+func TestDrawings_AnchoredInCell(t *testing.T) {
+	t.Parallel()
+	drawing := func(in, relH, v string) string {
+		return `<w:drawing><wp:anchor behindDoc="0" layoutInCell="` + in + `"><wp:positionH relativeFrom="` + relH + `"><wp:posOffset>254000</wp:posOffset></wp:positionH>` +
+			`<wp:positionV relativeFrom="page">` + v + `</wp:positionV><wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><wp:docPr id="2" name="q"/>` + graphic("") + `</wp:anchor></w:drawing>`
+	}
+	shape := func(in string) string {
+		return `<w:pict><v:rect style="position:absolute;margin-left:20pt;margin-top:30pt;width:100pt;height:50pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" o:allowincell="` + in + `"/></w:pict>`
+	}
+	const at = `<wp:posOffset>381000</wp:posOffset>`
+	mode15 := `<w:settings ` + nsDecl + `>` + compatMode15 + `</w:settings>`
+	for _, tc := range []struct {
+		name, drawing, settings string
+		page                    bool
+		left, top, bottom       css.Dimension
+	}{
+		{"in the cell", drawing("1", "page", at), "", false, css.Pts(20), css.Pts(30), css.Dimension{Kind: css.Auto}},
+		{"from the column", drawing("1", "column", at), "", false, css.Pts(27), css.Pts(30), css.Dimension{Kind: css.Auto}},
+		{"at the cell's bottom", drawing("1", "page", `<wp:align>bottom</wp:align>`), "", false, css.Pts(20), css.Dimension{Kind: css.Auto}, css.Pts(0)},
+		{"out of the cell", drawing("0", "page", at), "", true, css.Pts(20), css.Pts(30), css.Dimension{Kind: css.Auto}},
+		{"out of the cell in mode 15", drawing("0", "page", at), mode15, false, css.Pts(20), css.Pts(30), css.Dimension{Kind: css.Auto}},
+		{"VML in the cell", shape("t"), "", false, css.Pts(20), css.Pts(30), css.Dimension{Kind: css.Auto}},
+		{"VML out of the cell", shape("f"), "", true, css.Pts(20), css.Pts(30), css.Dimension{Kind: css.Auto}},
+	} {
+		parts := map[string]string{"word/media/a.png": pngData(t, 4, 2)}
+		if tc.settings != "" {
+			parts["word/settings.xml"] = tc.settings
+		}
+		b := build(t, `<w:tbl><w:tblPr><w:tblCellMar><w:left w:w="140" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>text</w:t></w:r></w:p><w:p><w:r>`+tc.drawing+`</w:r></w:p></w:tc></w:tr></w:tbl><w:p/>`, parts)
+		pics, cells := find(b.root, func(n *layout.Node) bool { return n.Kind == layout.Replaced }), role(b.root, "TD")
+		if len(pics) != 1 || len(cells) != 1 || len(b.d.warnings) != 0 {
+			t.Fatalf("%s: %d pictures in %d cells, warnings %v", tc.name, len(pics), len(cells), b.d.warnings)
+		}
+		st := pics[0].Style
+		if st.PageAnchor != tc.page || st.Left != tc.left || st.Top != tc.top || st.Bottom != tc.bottom {
+			t.Errorf("%s: anchored to the page %v at %v, %v, bottom %v", tc.name, st.PageAnchor, st.Left, st.Top, st.Bottom)
+		}
+		if holds := cells[0].Style.Position == css.Relative; holds == tc.page {
+			t.Errorf("%s: the cell holds the drawing: %v", tc.name, holds)
 		}
 	}
 }

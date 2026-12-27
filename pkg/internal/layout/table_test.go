@@ -647,6 +647,29 @@ func TestTable_CollapsedBordersPaintOverBlockBackgrounds(t *testing.T) {
 		____`)
 }
 
+// TestTable_CellStackLevels paints what a cell holds by stack level (CSS
+// 2.1, Appendix E): a box of negative z-index under the cell's text and
+// blocks, those of positive ones in the order of their levels.
+func TestTable_CellStackLevels(t *testing.T) {
+	t.Parallel()
+	at := func(x float64, z int, c css.Color) *Node {
+		return el(sty(abs(0, x), zIndex(z), width(2), height(2), bg(c)))
+	}
+	for _, model := range []func(*css.Style){nil, collapse} {
+		cell := part(css.TableCell, mods(width(4), height(2)), el(sty(width(1), height(2), bg(blue))), at(0, -1, red), at(2, 2, red), at(2, 1, blue))
+		m := []func(*css.Style){spacing(0, 0)}
+		if model != nil {
+			m = append(m, model)
+		}
+		root := doc(table(mods(m...), tr(nil, cell)))
+		assertPixels(t, run(t, root, page(4, 4)), 1, `
+			BRRR
+			BRRR
+			____
+			____`)
+	}
+}
+
 // TestTable_CellBoxShadow holds a cell's box shadows to CSS Backgrounds
 // 3, 7.1: a cell casts them as any box, an inset one over its background.
 //

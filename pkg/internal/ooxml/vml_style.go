@@ -34,13 +34,16 @@ var vmlPictureFrame = &Element{Space: NSV, Local: "shapetype", Attrs: attrList("
 //   - libreoffice/docx: ooxmlimport/groupshape-fontname.docx prints no
 //     outline and no fill for its canvas shape of type _x0000_t75, whose
 //     shape type alone says filled="f" stroked="f".
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/BusinessCard2_TP10072670.dotx:
+//     Word for the web leaves text boxes of fillcolor none, a v:fill in
+//     them, unfilled over the rectangles beneath.
 func VMLShapeStyle(k, typ *Element) ShapeStyle {
 	if typ == nil && k.Child(NSV, "imagedata") != nil {
 		typ = vmlPictureFrame
 	}
 	in := VMLInherit{k, typ}
 	var ss ShapeStyle
-	if VMLOn(in.holder("filled"), "filled") {
+	if VMLOn(in.holder("filled"), "filled") && !strings.EqualFold(strings.TrimSpace(in.attr("fillcolor")), "none") {
 		c := css.Color{R: 1, G: 1, B: 1, A: 1}
 		if v, ok := VMLColor(in.attr("fillcolor")); ok {
 			c = v
@@ -358,10 +361,13 @@ func vmlStops(list string, alpha float64) []typeset.ColorStop {
 	return stops
 }
 
-// VMLOn reads a VML boolean attribute (Part 4, 14.1.2.19 ST_TrueFalse: t,
-// true, f, false), true when absent.
-func VMLOn(e *Element, name string) bool {
-	switch strings.ToLower(strings.TrimSpace(attrOr(e, name))) {
+// VMLOn reads the VML boolean attribute name of e ([VMLTrue]).
+func VMLOn(e *Element, name string) bool { return VMLTrue(attrOr(e, name)) }
+
+// VMLTrue reads a VML boolean value (Part 4, 14.1.2.19 ST_TrueFalse: t,
+// true, f, false), true when empty.
+func VMLTrue(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "f", "false", "0", "off":
 		return false
 	}

@@ -26,6 +26,7 @@ func TestVMLShapeStyle(t *testing.T) {
 	}{
 		{"defaults", `<v:rect/>`, "", true, true, 0.75},
 		{"none", `<v:rect filled="f" stroked="false"/>`, "", false, false, 0},
+		{"colour none", `<v:rect fillcolor="none"><v:fill type="frame"/></v:rect>`, "", false, true, 0.75},
 		{"children off", `<v:rect><v:fill on="f"/><v:stroke on="f"/></v:rect>`, "", false, false, 0.75},
 		{"weight", `<v:rect strokeweight="2pt" strokecolor="red"/>`, "", true, true, 2},
 		{"type off", `<v:shape/>`, `<v:shapetype filled="f" stroked="f"/>`, false, false, 0},

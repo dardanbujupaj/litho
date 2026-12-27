@@ -1,6 +1,9 @@
 package layout
 
 import (
+	"cmp"
+	"slices"
+
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -495,10 +498,18 @@ func (p *painter) cellFlow(c *box) {
 	p.cellForeground(c)
 }
 
-// cellBlocks paints the decorations of the in-flow blocks of the cell c.
+// cellBlocks paints the stacking contexts of negative level the cell c
+// holds, then the decorations of its in-flow blocks (CSS 2.1, Appendix E,
+// steps 3 and 4).
 func (p *painter) cellBlocks(c *box) {
 	var blocks, floats, contexts []*box
 	p.collect(c, &blocks, &floats, &contexts)
+	sortByLevel(contexts)
+	for _, k := range contexts {
+		if k.zLevel() < 0 {
+			p.context(k)
+		}
+	}
 	for _, k := range blocks {
 		if !p.artifact {
 			p.linkBox(k)
@@ -508,10 +519,12 @@ func (p *painter) cellBlocks(c *box) {
 }
 
 // cellForeground paints the rest of what the cell c holds: its floats,
-// its line boxes and its blocks' content, then its stacking contexts.
+// its line boxes and its blocks' content, then its stacking contexts but
+// those [painter.cellBlocks] painted, the lowest level first.
 func (p *painter) cellForeground(c *box) {
 	var blocks, floats, contexts []*box
 	p.collect(c, &blocks, &floats, &contexts)
+	sortByLevel(contexts)
 	for _, f := range floats {
 		p.floating(f)
 	}
@@ -520,8 +533,16 @@ func (p *painter) cellForeground(c *box) {
 		p.content(k)
 	}
 	for _, k := range contexts {
-		p.context(k)
+		if k.zLevel() >= 0 {
+			p.context(k)
+		}
 	}
+}
+
+// sortByLevel sorts the layered boxes bs by stack level, those of one
+// level kept in tree order (CSS 2.1, Appendix E, steps 8 and 9).
+func sortByLevel(bs []*box) {
+	slices.SortStableFunc(bs, func(a, b *box) int { return cmp.Compare(a.zLevel(), b.zLevel()) })
 }
 
 // collapsedBorders paints the resolved borders of td's grid in the
