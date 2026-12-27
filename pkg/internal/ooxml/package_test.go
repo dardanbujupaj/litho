@@ -213,8 +213,6 @@ func TestParseXMLReleasable_KeepsTheStringsCharged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			parts := minimalPackage()
-			// The text is of numbers, not one letter repeated, which would
-			// inflate past office.MaxInflateRatio.
 			var body strings.Builder
 			for i := range tc.runs {
 				var text strings.Builder

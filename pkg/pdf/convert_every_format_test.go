@@ -318,6 +318,12 @@ func encryptOOXML(t *testing.T, src []byte, password string) []byte {
 // password.
 func encryptFlatODF(t *testing.T, src []byte, password string) []byte {
 	t.Helper()
+	return officetest.EncryptODF(t, packFlatODF(t, src), password, officetest.ODFOptions{})
+}
+
+// packFlatODF returns the flat document src as a package.
+func packFlatODF(t *testing.T, src []byte) []byte {
+	t.Helper()
 	_, mime, _ := strings.Cut(string(src), `office:mimetype="`)
 	mime, _, _ = strings.Cut(mime, `"`)
 	content := strings.ReplaceAll(string(src), "office:document ", "office:document-content ")
@@ -326,10 +332,10 @@ func encryptFlatODF(t *testing.T, src []byte, password string) []byte {
 	_, rest, _ = strings.Cut(rest, "</office:master-styles>")
 	styles := strings.ReplaceAll(string(src), "office:document ", "office:document-styles ")
 	styles, _, _ = strings.Cut(styles, "<office:body>")
-	return officetest.EncryptODF(t, zipOf(t, []string{
+	return zipOf(t, []string{
 		"mimetype", mime, "content.xml", head + rest, "styles.xml", styles + "</office:document-styles>",
-		"META-INF/manifest.xml", "",
-	}), password, officetest.ODFOptions{})
+		"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`,
+	})
 }
 
 // repeated returns format printed with 1 to n, joined with sep.

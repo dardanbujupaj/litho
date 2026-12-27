@@ -1,25 +1,40 @@
 package office
 
-import "testing"
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
 
-// TestInflateLimit pins the bound an entry inflates under: the floor for a
-// small entry, [MaxInflateRatio] times the compressed size above it, and
-// never more than the caller's limit.
-func TestInflateLimit(t *testing.T) {
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
+)
+
+// TestReadEntry pins what an entry read whole may inflate to: what the memory
+// budget has left, or its own compressed bytes when they are more.
+func TestReadEntry(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		compressed uint64
-		limit      int64
-		want       int64
+	for name, tc := range map[string]struct {
+		size, compressed int
+		held             int64
+		refused          bool
 	}{
-		{"under the floor", 10, 1 << 30, inflateRatioFloor},
-		{"the ratio", 4096, 1 << 30, 4096 * MaxInflateRatio},
-		{"past the limit", 1 << 40, 1 << 30, 1 << 30},
-		{"no limit", 4096, 0, 0},
+		"any ratio the budget holds":   {size: 1000, compressed: 1},
+		"past the budget":              {size: 1001, compressed: 1, refused: true},
+		"past what the budget has":     {size: 600, compressed: 1, held: 500, refused: true},
+		"no larger than it was stored": {size: 2000, compressed: 2000, held: 500},
 	} {
-		if got := InflateLimit(tc.compressed, tc.limit); got != tc.want {
-			t.Errorf("%s: InflateLimit(%d, %d) = %d, want %d", tc.name, tc.compressed, tc.limit, got, tc.want)
+		ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1000})
+		defer done()
+		if err := mem.Charge(tc.held, "boxes"); err != nil {
+			t.Fatal(err)
+		}
+		data, err := ReadEntry(mem, bytes.NewReader(make([]byte, tc.size)), "a.bin", uint64(tc.compressed))
+		if errors.Is(err, limits.ErrMemoryBudget) != tc.refused || !tc.refused && (err != nil || len(data) != tc.size) {
+			t.Errorf("%s: %d bytes, %v", name, len(data), err)
+		}
+		if got := limits.Field(context.Cause(ctx)); (got == "MaxConvertMemoryBytes") != tc.refused {
+			t.Errorf("%s: the conversion ends with the field %q", name, got)
 		}
 	}
 }

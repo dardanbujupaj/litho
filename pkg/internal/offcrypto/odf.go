@@ -581,7 +581,10 @@ func (e *odfEntry) inflate(ctx context.Context, plain []byte) ([]byte, error) {
 	}
 	r := flate.NewReader(bytes.NewReader(plain))
 	defer r.Close() //nolint:errcheck // a flate reader over memory has nothing to release
-	out, err := io.ReadAll(io.LimitReader(r, limit+1))
+	out, err := office.ReadEntry(limits.BudgetFrom(ctx), io.LimitReader(r, limit+1), "encrypted", uint64(len(plain)))
+	if errors.Is(err, limits.ErrMemoryBudget) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: ODF encryption data: the decrypted entry does not inflate: %w", office.ErrMalformed, err)
 	}

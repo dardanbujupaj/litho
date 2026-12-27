@@ -218,12 +218,12 @@ func openZip(ctx context.Context, src *office.Source, opts Options, outer bool, 
 			p.files[name] = f
 		}
 	}
-	if mt, err := p.readRaw("mimetype"); err == nil {
+	if mt, err := p.readRaw(ctx, "mimetype"); err == nil {
 		p.MimeType = strings.TrimSpace(string(mt))
 	} else if !errors.Is(err, errNoEntry) {
 		return nil, err
 	}
-	if m, err := p.readRaw("META-INF/manifest.xml"); err == nil {
+	if m, err := p.readRaw(ctx, "META-INF/manifest.xml"); err == nil {
 		if err := p.parseManifest(ctx, m); err != nil {
 			return nil, err
 		}
@@ -407,14 +407,15 @@ func (p *Package) Encryption(name string) *EncryptionData {
 // with an error [IsNotExist] reports for an entry the package does not
 // hold; office.ErrEncrypted for an encrypted one when the password is
 // empty or does not open it, or past [MaxDecryptedEntries] decryptions;
-// limits.ErrInputTooLarge past office.DefaultMaxEntryBytes or office.MaxPackageBytes; and
-// ctx's error when ctx ends first.
+// limits.ErrInputTooLarge past office.DefaultMaxEntryBytes,
+// office.MaxPackageBytes or what ctx's memory budget has left
+// ([office.ReadEntry]); and ctx's error when ctx ends first.
 func (p *Package) ReadFile(ctx context.Context, name string) ([]byte, error) {
 	name = cleanName(name)
 	if ed := p.enc[name]; ed != nil {
 		return p.readEncrypted(ctx, name, ed)
 	}
-	return p.readRaw(name)
+	return p.readRaw(ctx, name)
 }
 
 // readEncrypted decrypts the entry name (ODF 1.3, Part 2, 3.4): its
@@ -463,13 +464,13 @@ func (p *Package) readEncrypted(ctx context.Context, name string, ed *Encryption
 }
 
 // readRaw reads the entry name as stored, decompressed, within the caps.
-func (p *Package) readRaw(name string) ([]byte, error) {
+func (p *Package) readRaw(ctx context.Context, name string) ([]byte, error) {
 	rc, err := p.open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rc.Close() }() // a read-only zip entry reports nothing worth handling on close
-	data, err := io.ReadAll(rc)
+	data, err := office.ReadEntry(limits.BudgetFrom(ctx), rc, name, p.files[name].CompressedSize64)
 	if err != nil {
 		return nil, err // entryReader's errors name the entry already
 	}
@@ -478,9 +479,9 @@ func (p *Package) readRaw(name string) ([]byte, error) {
 
 // open opens the entry name for reading as it inflates, within the caps:
 // the reader fails with limits.ErrInputTooLarge one byte past
-// office.DefaultMaxEntryBytes under the inflate ratio or what the package has left of
-// office.MaxPackageBytes, and with office.ErrMalformed for an entry that does not
-// inflate.
+// office.DefaultMaxEntryBytes or what the package has left of
+// office.MaxPackageBytes, and with office.ErrMalformed for an entry that does
+// not inflate.
 func (p *Package) open(name string) (io.ReadCloser, error) {
 	f := p.files[name]
 	if f == nil {
@@ -491,7 +492,7 @@ func (p *Package) open(name string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("%w: opening the package entry %s: %w", office.ErrMalformed, name, err)
 	}
 	p.mu.Lock()
-	room := min(office.InflateLimit(f.CompressedSize64, office.DefaultMaxEntryBytes), office.MaxPackageBytes-p.read)
+	room := min(office.DefaultMaxEntryBytes, office.MaxPackageBytes-p.read)
 	p.mu.Unlock()
 	return &entryReader{rc: rc, p: p, name: name, room: room}, nil
 }

@@ -65,6 +65,9 @@ type Package struct {
 	// spent counts what the package's reads take, shared with the
 	// packages opened from its parts ([Package.OpenPart]).
 	spent *spent
+	// mem is the memory budget of the conversion that opened the package,
+	// nil for none.
+	mem *limits.Budget
 }
 
 // spent counts the uncompressed bytes a package and the packages nested
@@ -161,6 +164,7 @@ func open(ctx context.Context, src *office.Source, s *spent, maxParsed int64) (*
 		overrides: map[string]string{},
 		rels:      map[string][]Relationship{},
 		spent:     s,
+		mem:       limits.BudgetFrom(ctx),
 	}
 	for _, f := range zr.File {
 		name := partKey(f.Name)
@@ -205,7 +209,8 @@ func (p *Package) Has(name string) bool { return p.entry(name) != nil }
 
 // Read returns the bytes of the part name. It fails with [ErrNoPart] for a
 // part the package does not hold, with limits.ErrInputTooLarge past
-// office.DefaultMaxEntryBytes or the package's office.MaxPackageBytes, and with
+// office.DefaultMaxEntryBytes, the package's office.MaxPackageBytes or what the
+// memory budget has left ([office.ReadEntry]), and with
 // office.ErrMalformed for an entry that does not inflate.
 func (p *Package) Read(name string) ([]byte, error) {
 	rc, err := p.open(name)
@@ -213,7 +218,7 @@ func (p *Package) Read(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer rc.Close() //nolint:errcheck // a read-only zip entry has nothing to flush
-	data, err := io.ReadAll(rc)
+	data, err := office.ReadEntry(p.mem, rc, name, p.entry(name).CompressedSize64)
 	if err != nil {
 		return nil, err // partReader's errors name the part already
 	}
@@ -222,8 +227,8 @@ func (p *Package) Read(name string) ([]byte, error) {
 
 // open opens the part name for reading as it inflates: the reader fails
 // with limits.ErrInputTooLarge once the part passes its cap
-// (office.DefaultMaxEntryBytes under the inflate ratio) or the bytes the package has
-// left of office.MaxPackageBytes, and with office.ErrMalformed for an entry
+// (office.DefaultMaxEntryBytes) or the bytes the package has left of
+// office.MaxPackageBytes, and with office.ErrMalformed for an entry
 // that does not inflate. A declared size past the part's cap is refused
 // before anything is inflated.
 func (p *Package) open(name string) (io.ReadCloser, error) {
@@ -231,15 +236,14 @@ func (p *Package) open(name string) (io.ReadCloser, error) {
 	if f == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNoPart, warn.Shown(name))
 	}
-	partCap := office.InflateLimit(f.CompressedSize64, office.DefaultMaxEntryBytes)
-	if f.UncompressedSize64 > uint64(partCap) { //nolint:gosec // partCap is positive: at least the inflate floor
-		return nil, fmt.Errorf("%w: part %s is larger than %d bytes", limits.ErrInputTooLarge, warn.Shown(name), partCap)
+	if f.UncompressedSize64 > office.DefaultMaxEntryBytes {
+		return nil, fmt.Errorf("%w: part %s is larger than %d bytes", limits.ErrInputTooLarge, warn.Shown(name), office.DefaultMaxEntryBytes)
 	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, fmt.Errorf("%w: opening part %s: %w", office.ErrMalformed, name, err)
 	}
-	return &partReader{rc: rc, p: p, name: name, limit: min(partCap, office.MaxPackageBytes-p.spent.read)}, nil
+	return &partReader{rc: rc, p: p, name: name, limit: min(office.DefaultMaxEntryBytes, office.MaxPackageBytes-p.spent.read)}, nil
 }
 
 // partReader reads a part as it inflates, counting its bytes against the

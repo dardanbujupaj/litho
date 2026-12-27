@@ -136,13 +136,12 @@ func (p *bookPackage) Open(name string) (fs.File, error) {
 	if at == "" {
 		return fail(fs.ErrNotExist)
 	}
-	f := p.files[at]
-	rc, err := f.Open()
+	rc, err := p.files[at].Open()
 	if err != nil {
 		return fail(fmt.Errorf("%w: %w", office.ErrMalformed, err))
 	}
 	p.mu.Lock()
-	room := min(office.InflateLimit(f.CompressedSize64, office.DefaultMaxEntryBytes), office.MaxPackageBytes-p.read)
+	room := min(office.DefaultMaxEntryBytes, office.MaxPackageBytes-p.read)
 	p.mu.Unlock()
 	r := &entry{name: path.Base(at), rc: rc, p: p, room: room}
 	ob, ok := p.keys[at]

@@ -35,7 +35,6 @@ func TestConvert_Errors(t *testing.T) {
 		{"elements nested too deep", zipped(t, chapters("", "", []string{xhtml("", deep)})), Options{}, limits.ErrInputTooLarge},
 		{"too many elements", zipped(t, chapters("", "", []string{xhtml("", many)})), Options{}, limits.ErrInputTooLarge},
 		{"a package document that inflates past its cap", zipBomb(t, []file{{containerPath, container}}, "OPS/book.opf", maxDocumentBytes+1<<20, 1<<14), Options{}, limits.ErrInputTooLarge},
-		{"a package document compressed past the ratio", zipBomb(t, []file{{containerPath, container}}, "OPS/book.opf", 4<<20, 0), Options{}, limits.ErrInputTooLarge},
 		{"a chapter that inflates past its cap", zipBomb(t, []file{{containerPath, container}, {"OPS/book.opf", opf("", item("a.xhtml"), `<spine><itemref idref="a.xhtml"/></spine>`)}}, "OPS/a.xhtml", maxDocumentBytes+1<<20, 1<<14), Options{}, limits.ErrInputTooLarge},
 		{"no resources of the caller", zipped(t, one), Options{HTML: html.Options{BaseURL: "https://example.com"}}, typeset.ErrInvalidOptions},
 	} {

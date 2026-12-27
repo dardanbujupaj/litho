@@ -165,8 +165,7 @@ func TestConvert_ReadTreesLeaveTheBudget(t *testing.T) {
 // TestConvert_ReadTreesKeepTheirTextCharged, which the model keeps.
 const keptTextBytes = 4 << 20
 
-// keptText returns n bytes of text that does not compress past
-// office.MaxInflateRatio, the seed-th piece of it.
+// keptText returns n bytes of text of numbers, the seed-th piece of it.
 func keptText(seed, n int) string {
 	var b strings.Builder
 	for j := 0; b.Len() < n; j++ {
