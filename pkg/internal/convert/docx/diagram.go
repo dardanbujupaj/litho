@@ -1,7 +1,6 @@
 package docx
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -13,18 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// The namespaces of a SmartArt diagram (ECMA-376 Part 1, 21.4) and of the
-// drawing Word saves for it (MS-ODRAWXML, 2.4).
-const (
-	nsDgm = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
-	nsDSP = "http://schemas.microsoft.com/office/drawing/2008/diagram"
-)
-
-// maxDiagramShapes caps the shapes one SmartArt drawing draws. Anti-DoS
-// guard, not spec-mandated: a diagram holds a shape or two per data point,
-// and Office's diagrams stay under a few hundred points.
-const maxDiagramShapes = 4096
 
 // diagram builds a SmartArt graphic frame of w by h points (21.4.2.5
 // relIds): an inline block holding the diagram's shapes, each drawn with
@@ -45,23 +32,25 @@ const maxDiagramShapes = 4096
 //     diagram out again, from a data model without presentation points,
 //     which the layout engine does not lay out.
 func (d *document) diagram(s *story, data *ooxml.Element, st *css.Style, w, h float64, depth int) *layout.Node {
-	ids := data.Child(nsDgm, "relIds")
-	var roots [4]*ooxml.Element
-	for i, name := range [4]string{"dm", "lo", "qs", "cs"} {
-		roots[i] = d.diagramPart(s, ids, name)
-	}
+	dg := ooxml.LoadDiagram(d.ctx, d.pkg, s.part, data, understood, func(msg string, err error) {
+		if !d.stop(err) {
+			d.warn(warn.PartMalformed, warn.Approximated, msg)
+		}
+	})
 	gs := d.inlineCopy(st)
 	gs.Display = css.InlineBlock
 	gs.Width, gs.Height = css.Pts(w), css.Pts(h)
 	gs.Position = css.Relative
 	gs.LineHeight = css.Dimension{Kind: css.Normal}
 	n := &layout.Node{Kind: layout.Element, Style: gs, Role: "Figure"}
-	dg := ooxml.ParseDiagram(roots[0], roots[1], roots[2], roots[3])
 	count := 0
-	if drawing := d.diagramDrawing(s, dg); drawing != nil {
-		d.diagramTree(drawing.Child(nsDSP, "spTree"), st, n, &count, depth)
+	if dg.Saved != nil {
+		if bg := dg.Backdrop(ooxml.NSDsp); bg != nil {
+			n.Children = append(n.Children, d.diagramShapeAt(dg.DataPart, bg, st, box4{0, 0, w, h}, 0, box4{}, 0, true)...)
+		}
+		d.diagramTree(dg.SavedPart, dg.Saved.Child(ooxml.NSDsp, "spTree"), st, n, &count, depth)
 	} else if root := dg.LayOut(emuOf(w), emuOf(h), d.diagramTextFits()); root != nil {
-		d.diagramLaidOut(root, st, n, 0, 0, &count, depth)
+		d.diagramLaidOut(dg.DataPart, root, st, n, 0, 0, &count, depth)
 	}
 	if len(n.Children) == 0 {
 		d.warn(warn.ContentUnsupported, warn.Omitted, "a SmartArt diagram is left out: the document holds neither its layout nor a drawing of it")
@@ -97,8 +86,8 @@ const (
 // across lines.
 func (d *document) diagramTextFits() ooxml.DiagramTextFit {
 	return func(ds *ooxml.DiagramShape) bool {
-		sp := ds.Element(nsDSP, ds.Preset(), false)
-		body := sp.Child(nsDSP, "txBody")
+		sp := ds.Element(ooxml.NSDsp, ds.Preset(), false)
+		body := sp.Child(ooxml.NSDsp, "txBody")
 		if body == nil {
 			return true
 		}
@@ -108,7 +97,7 @@ func (d *document) diagramTextFits() ooxml.DiagramTextFit {
 		if !(w > 0) || !(h > 0) {
 			return false
 		}
-		face := d.themeFace(attrOr(sp.Child(nsDSP, "style").Child(ooxml.NSA, "fontRef"), "idx"))
+		face := d.themeFace(attrOr(sp.Child(ooxml.NSDsp, "style").Child(ooxml.NSA, "fontRef"), "idx"))
 		paras := func() []*layout.Node {
 			var out []*layout.Node
 			for _, p := range body.Kids() {
@@ -142,57 +131,10 @@ func (d *document) diagramTextFits() ooxml.DiagramTextFit {
 // emuOf returns pt points in EMU (20.1.2.1: 12700 to the point).
 func emuOf(pt float64) int64 { return int64(math.Round(pt * 12700)) }
 
-// diagramPart parses the diagram part the relIds attribute name names,
-// nil for none or one that does not parse (with a warning).
-func (d *document) diagramPart(s *story, ids *ooxml.Element, name string) *ooxml.Element {
-	id, ok := ids.AttrNS(ooxml.NSR, name)
-	if !ok {
-		return nil
-	}
-	rel, ok := d.pkg.RelationshipByID(d.ctx, s.part, id)
-	if !ok || rel.External || !d.pkg.Has(rel.Target) {
-		return nil
-	}
-	root, err := d.pkg.ParseXML(d.ctx, rel.Target, understood)
-	if err != nil {
-		if !d.stop(err) {
-			// The diagram is drawn without the part: from its saved drawing,
-			// or with the defaults the layout engine gives what is missing.
-			d.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("the SmartArt part %s does not parse: %v", warn.Shown(rel.Target), err))
-		}
-		return nil
-	}
-	return root
-}
-
-// diagramDrawing returns the root of the first drawing part the diagram's
-// data model names that holds a shape, nil for none.
-func (d *document) diagramDrawing(s *story, dg *ooxml.Diagram) *ooxml.Element {
-	for _, id := range dg.Drawings {
-		rel, ok := d.pkg.RelationshipByID(d.ctx, s.part, id)
-		if !ok || rel.External || !d.pkg.Has(rel.Target) {
-			continue
-		}
-		root, err := d.pkg.ParseXML(d.ctx, rel.Target, understood)
-		if err != nil {
-			if d.stop(err) {
-				return nil
-			}
-			// The next drawing, or the layout engine, draws the diagram.
-			d.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("the SmartArt drawing %s does not parse: %v", warn.Shown(rel.Target), err))
-			continue
-		}
-		if root.Find(nsDSP, "sp") != nil {
-			return root
-		}
-	}
-	return nil
-}
-
 // diagramLaidOut adds a laid out shape and its kids to n, at ox, oy EMU
 // in the frame: a group draws only its kids.
-func (d *document) diagramLaidOut(ds *ooxml.DiagramShape, st *css.Style, n *layout.Node, ox, oy int64, count *int, depth int) {
-	if depth > maxNesting || *count >= maxDiagramShapes {
+func (d *document) diagramLaidOut(part string, ds *ooxml.DiagramShape, st *css.Style, n *layout.Node, ox, oy int64, count *int, depth int) {
+	if depth > maxNesting || *count >= ooxml.MaxDiagramShapes {
 		return
 	}
 	x, y := ox+ds.X, oy+ds.Y
@@ -200,40 +142,40 @@ func (d *document) diagramLaidOut(ds *ooxml.DiagramShape, st *css.Style, n *layo
 		*count++
 		preset := ds.Preset()
 		draws := preset != "" && shape.Known(&shape.Geometry{Preset: preset})
-		sp := ds.Element(nsDSP, preset, draws)
+		sp := ds.Element(ooxml.NSDsp, preset, draws)
 		b := box4{float64(x) / 12700, float64(y) / 12700, float64(max(0, ds.W)) / 12700, float64(max(0, ds.H)) / 12700}
 		rot := float64(ds.Rot)/60000 + ds.DiagramRot
-		n.Children = append(n.Children, d.diagramShapeAt(sp, st, b, rot, b, rot+float64(ds.TextRot), draws)...)
+		n.Children = append(n.Children, d.diagramShapeAt(part, sp, st, b, rot, b, rot+float64(ds.TextRot), draws)...)
 	}
 	for _, k := range ds.Kids {
-		d.diagramLaidOut(k, st, n, x, y, count, depth+1)
+		d.diagramLaidOut(part, k, st, n, x, y, count, depth+1)
 	}
 }
 
 // diagramTree adds the shapes of a saved drawing's shape tree or group to
 // n, in the frame's coordinates: a drawing's offsets are the frame's own.
-func (d *document) diagramTree(tree *ooxml.Element, st *css.Style, n *layout.Node, count *int, depth int) {
+func (d *document) diagramTree(part string, tree *ooxml.Element, st *css.Style, n *layout.Node, count *int, depth int) {
 	if depth > maxNesting {
 		return
 	}
 	for _, k := range tree.Kids() {
-		if *count >= maxDiagramShapes {
+		if *count >= ooxml.MaxDiagramShapes {
 			return
 		}
 		switch {
-		case k.Is(nsDSP, "grpSp"):
-			d.diagramTree(k, st, n, count, depth+1)
-		case k.Is(nsDSP, "sp"):
+		case k.Is(ooxml.NSDsp, "grpSp"):
+			d.diagramTree(part, k, st, n, count, depth+1)
+		case k.Is(ooxml.NSDsp, "sp"):
 			*count++
-			xfrm := k.Child(nsDSP, "spPr").Child(ooxml.NSA, "xfrm")
+			xfrm := k.Child(ooxml.NSDsp, "spPr").Child(ooxml.NSA, "xfrm")
 			b := xfrmBox(xfrm)
 			rot, _, _ := ooxml.Transform2D(xfrm)
 			tb, trot := b, rot
-			if tx := k.Child(nsDSP, "txXfrm"); tx != nil {
+			if tx := k.Child(ooxml.NSDsp, "txXfrm"); tx != nil {
 				tb = xfrmBox(tx)
 				trot, _, _ = ooxml.Transform2D(tx)
 			}
-			n.Children = append(n.Children, d.diagramShapeAt(k, st, b, rot, tb, trot, true)...)
+			n.Children = append(n.Children, d.diagramShapeAt(part, k, st, b, rot, tb, trot, true)...)
 		}
 	}
 }
@@ -241,25 +183,28 @@ func (d *document) diagramTree(tree *ooxml.Element, st *css.Style, n *layout.Nod
 // box4 is a box in points: x, y, width, height.
 type box4 [4]float64
 
-// diagramShapeAt returns the nodes of one dsp:sp drawn in the box b turned
+// diagramShapeAt returns the nodes of one dsp:sp, whose pictures the
+// relationships of part name, drawn in the box b turned
 // by rot degrees, when draws: its geometry; then its text in the box tb
 // turned by trot degrees.
-func (d *document) diagramShapeAt(sp *ooxml.Element, st *css.Style, b box4, rot float64, tb box4, trot float64, draws bool) []*layout.Node {
-	spPr := sp.Child(nsDSP, "spPr")
+func (d *document) diagramShapeAt(part string, sp *ooxml.Element, st *css.Style, b box4, rot float64, tb box4, trot float64, draws bool) []*layout.Node {
+	spPr := sp.Child(ooxml.NSDsp, "spPr")
 	var out []*layout.Node
 	if draws && (b[2] > 0 || b[3] > 0) {
 		g := ooxml.ParseGeometry(spPr)
 		d.checkGeometry(g)
-		v := d.vectorShape(st, g, ooxml.ParseShapeStyle(spPr, sp.Child(nsDSP, "style"), d.theme), b[2], b[3])
+		ss := ooxml.ParseShapeStyle(spPr, sp.Child(ooxml.NSDsp, "style"), d.theme)
+		d.resolveBlip(part, &ss)
+		v := d.vectorShape(st, g, ss, b[2], b[3])
 		_, fh, fv := ooxml.Transform2D(spPr.Child(ooxml.NSA, "xfrm"))
 		setTransform(v.Style, rot, fh, fv)
 		out = append(out, absolute(v, b[0], b[1]))
 	}
-	body := sp.Child(nsDSP, "txBody")
+	body := sp.Child(ooxml.NSDsp, "txBody")
 	if body == nil || body.Find(ooxml.NSA, "t") == nil {
 		return out
 	}
-	t := d.drawingText(body, sp.Child(nsDSP, "style").Child(ooxml.NSA, "fontRef"), tb[2], tb[3], 1)
+	t := d.drawingText(body, sp.Child(ooxml.NSDsp, "style").Child(ooxml.NSA, "fontRef"), tb[2], tb[3], 1)
 	setTransform(t.Style, trot, false, false)
 	return append(out, absolute(t, tb[0], tb[1]))
 }

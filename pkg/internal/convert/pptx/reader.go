@@ -22,8 +22,8 @@ import (
 // read as these) and the diagram drawing namespace of MS-ODRAWXML, 2.4.
 const (
 	nsP   = "http://schemas.openxmlformats.org/presentationml/2006/main"
-	nsDSP = "http://schemas.microsoft.com/office/drawing/2008/diagram"
-	nsDgm = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+	nsDSP = ooxml.NSDsp
+	nsDgm = ooxml.NSDgm
 	// nsP14 is PowerPoint 2010's extension namespace ([MS-PPTX] 2.3), the
 	// sections' among them.
 	nsP14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"

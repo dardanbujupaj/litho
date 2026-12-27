@@ -544,7 +544,7 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 		}
 		return n
 	}
-	d.resolveBlip(s, &ss)
+	d.resolveBlip(s.part, &ss)
 	if tb := sp.Child(ooxml.NSWPS, "txbx"); tb != nil {
 		bodyPr := sp.Child(ooxml.NSWPS, "bodyPr")
 		boxText := d.boxText
@@ -686,17 +686,13 @@ func pictureShape(spPr *ooxml.Element, ss ooxml.ShapeStyle) bool {
 	return g == nil || (g.Custom == nil && (g.Preset == "" || g.Preset == "rect"))
 }
 
-// resolveBlip loads the picture of a shape's picture fill, when it has
-// one, into ss.
-func (d *document) resolveBlip(s *story, ss *ooxml.ShapeStyle) {
+// resolveBlip loads the picture of the picture fill of a shape of part,
+// when it has one, into ss.
+func (d *document) resolveBlip(part string, ss *ooxml.ShapeStyle) {
 	if ss.Blip == nil || ss.Blip.Embed == "" {
 		return
 	}
-	if pic := d.loadPicture(s.part, ss.Blip.Embed); pic != nil && pic.Source != nil {
-		b := *ss.Blip
-		b.Picture, b.Width, b.Height = pic.Source, pic.Width, pic.Height
-		ss.Blip = &b
-	}
+	ss.SetPicture(d.ctx, d.loadPicture(part, ss.Blip.Embed))
 }
 
 // checkGeometry warns of a geometry the engine draws as its bounding box

@@ -2,6 +2,7 @@ package ooxml
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -138,7 +139,7 @@ func TestVMLPictureFill(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := vmlPictureFill(root.Kids()[0], red)
-		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %+v, want %+v", tc.attrs, got, tc.want)
 		}
 	}

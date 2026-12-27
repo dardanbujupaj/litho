@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,6 +199,22 @@ paras:
 	}
 	st.reach, st.banded = st.pad()
 	return st
+}
+
+// scaled returns the text with its type at k times its size.
+func (st *shapeText) scaled(k float64) *shapeText {
+	out := &shapeText{insets: st.insets, anchor: st.anchor, wrap: st.wrap, upright: st.upright, clips: st.clips, vert: st.vert, scene: st.scene}
+	out.paras = slices.Clone(st.paras)
+	for i := range out.paras {
+		p := &out.paras[i]
+		p.size *= k
+		p.runs = slices.Clone(p.runs)
+		for j := range p.runs {
+			p.runs[j].Style.Size *= k
+		}
+	}
+	out.reach, out.banded = out.pad()
+	return out
 }
 
 // textVertical is the direction a shape's text runs in (ECMA-376 Part

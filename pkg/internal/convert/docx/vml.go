@@ -423,7 +423,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 	if img := k.Child(ooxml.NSV, "imagedata"); img != nil {
 		n := d.picture(s, ooxml.VMLPicture(img), st, w, h, ooxml.VMLAlt(k))
 		if n != nil && n.Picture != nil {
-			d.resolveBlip(s, &ss)
+			d.resolveBlip(s.part, &ss)
 			n.Picture = ooxml.Framed(n.Picture, nil, ss)
 		}
 		if caption, ok := d.captions[k]; ok && n != nil && n.Role == "Figure" && n.Alt == "" {
@@ -456,7 +456,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 		return d.box(st, w, h)
 	}
 	d.checkGeometry(g)
-	d.resolveBlip(s, &ss)
+	d.resolveBlip(s.part, &ss)
 	if ss.Blip != nil && !ss.Blip.Tile && !vmlTrue(attrOr((ooxml.VMLInherit{Shape: k, Type: d.vmlTypeOf(k)}).Child("fill"), "rotate")) {
 		// A frame fill stating no rotate stands upright in its turned
 		// shape ([ooxml.VMLShapeStyle]).

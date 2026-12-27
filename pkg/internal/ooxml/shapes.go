@@ -1,11 +1,13 @@
 package ooxml
 
 import (
+	"context"
 	"math"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -70,6 +72,8 @@ type BlipFill struct {
 	// Picture is the picture the caller resolved Embed to, nil until it
 	// does.
 	Picture *typeset.ImageSource
+	// Draw draws a vector picture Embed resolved to, Picture nil.
+	Draw func(r typeset.Rect) []typeset.Fragment
 	// Width and Height are the picture's natural size in points.
 	Width, Height float64
 	// FillRect is a stretched picture's fill rectangle, its insets from
@@ -86,6 +90,70 @@ type BlipFill struct {
 	// its own alpha: a VML picture fill's colour. A DrawingML picture
 	// fill has none, alpha 0.
 	Under css.Color
+}
+
+// SetPicture gives the picture fill of s the picture pic its Embed
+// resolved to, which ctx draws when it is a vector one; nil leaves the
+// fill painting nothing.
+func (s *ShapeStyle) SetPicture(ctx context.Context, pic *layout.Picture) {
+	if s.Blip == nil || pic == nil {
+		return
+	}
+	b := *s.Blip
+	b.Picture, b.Width, b.Height = pic.Source, pic.Width, pic.Height
+	if draw := pic.Vector; b.Picture == nil && draw != nil {
+		b.Draw = func(r typeset.Rect) []typeset.Fragment { return draw(ctx, r) }
+	}
+	s.Blip = &b
+}
+
+// maxVectorTiles caps the tiles a vector picture fills a shape with, past
+// which it is stretched over the shape. Anti-DoS guard, not
+// spec-mandated: each tile draws the whole picture again.
+const maxVectorTiles = 64
+
+// drawn returns the vector picture fill b of the path ops of a shape fitted to
+// r: the picture over the fill rectangle (20.1.8.30 fillRect), or repeated
+// at its size from the top left (20.1.8.58 tile), clipped to the path,
+// over the colour under it.
+func (b *BlipFill) drawn(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode) []typeset.Fragment {
+	var out []typeset.Fragment
+	if u := b.Under; u.A > 0 {
+		out = shape.Fill(ops, r, shape.Paint{Kind: shape.PaintSolid, Color: shape.Shade(typeset.Color{R: u.R, G: u.G, B: u.B, A: u.A}, m)})
+	}
+	if b.Fade >= 1 {
+		return out
+	}
+	at := typeset.Rect{
+		X: r.X + float64(b.FillRect[0]*r.Width), Y: r.Y + float64(b.FillRect[1]*r.Height),
+		Width: r.Width * (1 - b.FillRect[0] - b.FillRect[2]), Height: r.Height * (1 - b.FillRect[1] - b.FillRect[3]),
+	}
+	var content []typeset.Fragment
+	w, h := b.Width*b.ScaleX, b.Height*b.ScaleY
+	if cols, rows := math.Ceil(r.Width/w), math.Ceil(r.Height/h); b.Tile && numeric.PositiveFinite(w) && numeric.PositiveFinite(h) && cols*rows <= maxVectorTiles {
+		for i := range int(cols * rows) {
+			content = append(content, b.Draw(typeset.Rect{X: r.X + float64(float64(i%int(cols))*w), Y: r.Y + float64(float64(i/int(cols))*h), Width: w, Height: h})...)
+		}
+	} else if at.Width > 0 && at.Height > 0 {
+		content = b.Draw(at)
+	}
+	if len(content) == 0 {
+		return out
+	}
+	g := &typeset.Group{Clip: &typeset.Path{Ops: ops}, Content: content}
+	if b.Fade > 0 {
+		g.Opacity = 1 - b.Fade
+	}
+	return append(out, g)
+}
+
+// fill returns the fragments that fill the path ops of a shape fitted to
+// r, in the fill mode m.
+func (s ShapeStyle) fill(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode) []typeset.Fragment {
+	if s.Blip != nil && s.Blip.Draw != nil {
+		return s.Blip.drawn(ops, r, m)
+	}
+	return shape.Fill(ops, r, s.paint(m))
 }
 
 // officeLeastLine is the width in points of the narrowest line Word,
@@ -516,7 +584,7 @@ func (s ShapeStyle) Paint(g *shape.Geometry, r typeset.Rect) []typeset.Fragment 
 	var out, strokes []typeset.Fragment
 	for _, p := range paths {
 		if p.Fill {
-			out = append(out, shape.Fill(p.Ops, r, s.paint(p.Mode))...)
+			out = append(out, s.fill(p.Ops, r, p.Mode)...)
 		}
 		if p.Stroke && s.Line != nil && s.LineWidth > 0 {
 			c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
@@ -541,7 +609,7 @@ func (s ShapeStyle) Paint(g *shape.Geometry, r typeset.Rect) []typeset.Fragment 
 // with the style's fill, then stroke it with the style's line, its dash,
 // cap and join.
 func (s ShapeStyle) PaintOps(ops []typeset.PathOp, r typeset.Rect) []typeset.Fragment {
-	out := shape.Fill(ops, r, s.paint(shape.FillNorm))
+	out := s.fill(ops, r, shape.FillNorm)
 	if s.Line != nil && s.LineWidth > 0 {
 		c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
 		dash, lc := s.dash()

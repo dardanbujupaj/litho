@@ -1,11 +1,13 @@
 package ooxml
 
 import (
+	"context"
 	"math"
 	"strconv"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -313,5 +315,44 @@ func TestParseShapeStyle_PictureFillRect(t *testing.T) {
 	gone.Blip.Picture = &typeset.ImageSource{}
 	if frags := gone.Paint(nil, typeset.Rect{Width: 10, Height: 10}); len(frags) != 0 {
 		t.Errorf("a fully faded picture paints %d fragments", len(frags))
+	}
+}
+
+// TestShapeStylePaint_VectorPicture fills a shape with a vector picture as
+// with a raster one (20.1.8.14 blipFill): over the fill rectangle, clipped
+// to the shape, over the colour under it and faded; repeated at its size
+// when it tiles, and stretched when it would take too many tiles.
+func TestShapeStylePaint_VectorPicture(t *testing.T) {
+	t.Parallel()
+	var drawn []typeset.Rect
+	pic := &layout.Picture{Width: 10, Height: 5, Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
+		drawn = append(drawn, r)
+		return []typeset.Fragment{&typeset.Path{}}
+	}}
+	box := typeset.Rect{X: 100, Width: 40, Height: 10}
+	paint := func(b BlipFill) []typeset.Fragment {
+		drawn = nil
+		ss := ShapeStyle{Blip: &b}
+		ss.SetPicture(t.Context(), pic)
+		if b.Draw != nil {
+			t.Error("the caller's fill was changed")
+		}
+		return ss.Paint(&shape.Geometry{Preset: "ellipse"}, box)
+	}
+	frags := paint(BlipFill{ScaleX: 1, ScaleY: 1, FillRect: [4]float64{0.25, 0, 0.25, 0}, Fade: 0.5, Under: css.Color{R: 1, A: 1}})
+	if len(frags) != 2 || len(drawn) != 1 || drawn[0] != (typeset.Rect{X: 110, Width: 20, Height: 10}) {
+		t.Fatalf("%d fragments, picture at %v, want the colour and the picture in its fill rectangle", len(frags), drawn)
+	}
+	if g, ok := frags[1].(*typeset.Group); !ok || g.Clip == nil || g.Opacity != 0.5 {
+		t.Errorf("picture %#v, want it clipped at half its opacity", frags[1])
+	}
+	if paint(BlipFill{Tile: true, ScaleX: 1, ScaleY: 1}); len(drawn) != 8 || drawn[7] != (typeset.Rect{X: 130, Y: 5, Width: 10, Height: 5}) {
+		t.Errorf("tiles %v, want eight", drawn)
+	}
+	if paint(BlipFill{Tile: true, ScaleX: 0.01, ScaleY: 0.01}); len(drawn) != 1 || drawn[0] != box {
+		t.Errorf("%d tiles, want the picture stretched over the shape", len(drawn))
+	}
+	if frags := paint(BlipFill{ScaleX: 1, ScaleY: 1, Fade: 1}); len(frags) != 0 {
+		t.Errorf("a picture faded whole paints %d fragments", len(frags))
 	}
 }

@@ -26,7 +26,7 @@ const nsXDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawi
 // The graphic data URIs of a graphic frame (ECMA-376 Part 1, 20.1.2.2.17).
 const (
 	uriChart   = "http://schemas.openxmlformats.org/drawingml/2006/chart"
-	uriDiagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+	uriDiagram = ooxml.NSDgm
 	// uriChartEx is the graphic data of an Office 2016 chart (MS-ODRAWXML,
 	// 2.24.3 chartex: histograms, box and whisker, funnel, waterfall,
 	// sunburst, treemap and region map charts), which a workbook places in
@@ -63,7 +63,7 @@ func (w *sheetReader) userShapes(part string, d *sheet.Drawing) *layout.Picture 
 		for _, obj := range a.Objects {
 			switch obj.Local {
 			case "sp", "grpSp", "pic", "cxnSp":
-				if o := asSheetDrawing(obj, 0); !hidden(o) {
+				if o := asSheetDrawing(obj, ooxml.NSChartDrawing, 0); !hidden(o) {
 					w.leaves(part, o, a.X, a.Y, a.Width, a.Height, 0, &leaves)
 				}
 			case "graphicFrame":
@@ -80,13 +80,14 @@ func (w *sheetReader) userShapes(part string, d *sheet.Drawing) *layout.Picture 
 	return r.composite(leaves, &sheet.Drawing{})
 }
 
-// asSheetDrawing returns a copy of the chart drawing element e with its
-// chart drawing elements in the spreadsheet drawing namespace, which
-// names the same elements, for the sheet's drawing reader. The parser
+// asSheetDrawing returns a copy of the element e of a chart's or a
+// diagram's drawing with its elements of the namespace ns in the
+// spreadsheet drawing namespace, which names the same elements, for the
+// sheet's drawing reader. The parser
 // holds the tree to [ooxml.MaxDepth] levels, which bounds the copy.
-func asSheetDrawing(e *ooxml.Element, depth int) *ooxml.Element {
+func asSheetDrawing(e *ooxml.Element, ns string, depth int) *ooxml.Element {
 	out := *e
-	if out.Space == ooxml.NSChartDrawing {
+	if out.Space == ns {
 		out.Space = nsXDR
 	}
 	if depth > ooxml.MaxDepth {
@@ -95,7 +96,7 @@ func asSheetDrawing(e *ooxml.Element, depth int) *ooxml.Element {
 	}
 	out.Children = make([]*ooxml.Element, len(e.Children))
 	for i, k := range e.Children {
-		out.Children[i] = asSheetDrawing(k, depth+1)
+		out.Children[i] = asSheetDrawing(k, ns, depth+1)
 	}
 	return &out
 }
@@ -485,7 +486,8 @@ func (l *leaf) box(rect typeset.Rect) typeset.Rect {
 }
 
 // content reads the object of anchor a of the drawing part into d: a
-// chart frame as a chart, everything else as a picture drawing its leaves.
+// chart frame as a chart, everything else as a picture drawing its leaves,
+// a SmartArt diagram's shapes among them ([sheetReader.diagram]).
 // It reports false when the anchor holds nothing to draw.
 func (w *sheetReader) content(part string, a *ooxml.Element, d *sheet.Drawing) bool {
 	for _, obj := range a.Kids() {
@@ -539,7 +541,7 @@ func (w *sheetReader) content(part string, a *ooxml.Element, d *sheet.Drawing) b
 				d.Chart = c
 				return true
 			case uriDiagram:
-				w.r.warn(warn.ContentUnsupported, warn.Omitted, "a SmartArt diagram is left out: the workbook holds no picture of it")
+				return w.diagram(part, data, d)
 			default:
 				w.r.warn(warn.ContentUnsupported, warn.Omitted, "a drawing of an unknown kind is left out")
 			}
@@ -698,6 +700,12 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 			r.warn(warn.LimitReached, warn.Omitted, msg)
 		}
 		if pic != nil {
+			// A picture draws in its shape's geometry, over its fill and under
+			// its line (ECMA-376 Part 1, 20.1.2.2.35 spPr).
+			style := ooxml.ParseShapeStyle(obj.Child(nsXDR, "spPr"), nil, r.theme)
+			if framed := ooxml.Framed(ooxml.Cropped(pic, ref.Crop), ooxml.ParseGeometry(obj.Child(nsXDR, "spPr")), style); framed.Vector != nil {
+				pic, ref.Crop = framed, [4]float64{}
+			}
 			l := leaf{x: x, y: y, w: bw, h: bh, rot: ref.Rotation, flipH: ref.FlipH, flipV: ref.FlipV, pic: pic, crop: ref.Crop, fx: r.effectList(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"))}
 			l.scene = r.scene3D(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"), ooxml.ParseShapeStyle(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"), r.theme))
 			if l.scene != nil && l.scene.Top != nil {
@@ -721,6 +729,9 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 			}
 		}
 		l := leaf{x: x, y: y, w: bw, h: bh, geom: g, style: ooxml.ParseShapeStyle(spPr, obj.Child(nsXDR, "style"), r.theme), fx: r.effectList(spPr, obj.Child(nsXDR, "style"))}
+		if b := l.style.Blip; b != nil && b.Embed != "" {
+			l.style.SetPicture(r.ctx, r.loadPicture(part, b.Embed))
+		}
 		l.text = r.shapeTextOf(obj.Child(nsXDR, "txBody"), obj.Child(nsXDR, "style"))
 		l.scene = r.scene3D(spPr, obj.Child(nsXDR, "style"), l.style)
 		if xfrm := spPr.Child(ooxml.NSA, "xfrm"); xfrm != nil {

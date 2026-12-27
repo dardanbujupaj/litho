@@ -106,6 +106,72 @@ func TestRead_Drawings(t *testing.T) {
 	}
 }
 
+// TestRead_PictureShape draws a picture in its shape's geometry, over the
+// fill and under the line of its spPr (ECMA-376 Part 1, 20.1.2.2.35), and
+// a bare one as it is.
+func TestRead_PictureShape(t *testing.T) {
+	t.Parallel()
+	pic := func(spPr string) string {
+		return `<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="254000" cy="127000"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="P"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rIdImg"/></xdr:blipFill><xdr:spPr>` + spPr + `</xdr:spPr></xdr:pic><xdr:clientData/></xdr:absoluteAnchor>`
+	}
+	const relations = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+	doc, _ := readBytes(t, zipFiles(t, workbookFiles([]testSheet{{
+		name: "S", xml: `<sheetData/><drawing r:id="rIdD"/>`,
+		rels: `<Relationship Id="rIdD" Type="` + relDrawing + `" Target="../drawings/drawing1.xml"/>`,
+	}}, minimalStyles, "", "", map[string]string{
+		"xl/drawings/drawing1.xml": `<xdr:wsDr ` + drawingNS + `>` + pic(`<a:prstGeom prst="rect"/>`) +
+			pic(`<a:prstGeom prst="roundRect"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>`) + `</xdr:wsDr>`,
+		"xl/drawings/_rels/drawing1.xml.rels": relations + `<Relationship Id="rIdImg" Type="i" Target="../media/image1.png"/></Relationships>`,
+		"xl/media/image1.png":                 pngBytes(t),
+	})))
+	ds := doc.Sheets[0].Drawings
+	if len(ds) != 2 || ds[0].Picture.Vector != nil || ds[1].Picture.Vector == nil {
+		t.Fatalf("%d drawings, want the bare picture and one in its shape", len(ds))
+	}
+	frags := ds[1].Picture.Vector(t.Context(), typeset.Rect{Width: 20, Height: 10})
+	if len(frags) != 3 {
+		t.Fatalf("%d fragments, want the fill, the picture and the line", len(frags))
+	}
+	if g, ok := frags[1].(*typeset.Group); !ok || g.Clip == nil || len(g.Clip.Ops) <= 5 {
+		t.Errorf("the picture draws as %#v, want it clipped to the round corners", frags[1])
+	}
+}
+
+// TestRead_ShapePictureFill fills a shape with the picture its blipFill
+// names (ECMA-376 Part 1, 20.1.8.14).
+func TestRead_ShapePictureFill(t *testing.T) {
+	t.Parallel()
+	doc, warnings := readBytes(t, zipFiles(t, workbookFiles([]testSheet{{
+		name: "S", xml: `<sheetData/><drawing r:id="rIdD"/>`,
+		rels: `<Relationship Id="rIdD" Type="` + relDrawing + `" Target="../drawings/drawing1.xml"/>`,
+	}}, minimalStyles, "", "", map[string]string{
+		"xl/drawings/drawing1.xml": `<xdr:wsDr ` + drawingNS + `><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="254000" cy="127000"/><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="P"/><xdr:cNvSpPr/></xdr:nvSpPr>` +
+			`<xdr:spPr><a:prstGeom prst="ellipse"/><a:blipFill><a:blip r:embed="rIdImg"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></xdr:spPr></xdr:sp><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>`,
+		"xl/drawings/_rels/drawing1.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="i" Target="../media/image1.png"/></Relationships>`,
+		"xl/media/image1.png":                 pngBytes(t),
+	})))
+	ds := doc.Sheets[0].Drawings
+	if len(ds) != 1 || len(warnings) != 0 {
+		t.Fatalf("%d drawings, warnings %v", len(ds), warnings)
+	}
+	images := 0
+	var walk func([]typeset.Fragment)
+	walk = func(fs []typeset.Fragment) {
+		for _, f := range fs {
+			switch f := f.(type) {
+			case *typeset.Group:
+				walk(f.Content)
+			case *typeset.Image:
+				images++
+			}
+		}
+	}
+	walk(ds[0].Picture.Vector(t.Context(), typeset.Rect{Width: 20, Height: 10}))
+	if images != 1 {
+		t.Errorf("%d images, want the shape's fill", images)
+	}
+}
+
 // TestRead_AnchorOffsets checks an anchor's offsets as Excel prints them:
 // in screen pixels of 9,525 EMU, each the points its column or row prints
 // a pixel at, truncated to a printer pixel ([reader.anchorOf]). A Calibri
