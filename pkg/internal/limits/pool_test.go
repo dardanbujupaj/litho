@@ -328,3 +328,59 @@ func TestPool_OutsideLeavesTheOthers(t *testing.T) {
 		endSlow()
 	})
 }
+
+// TestPool_StepsOfOneConversion runs the steps of a conversion under one lease:
+// a step waits for what it holds itself, not for what the one before it did,
+// and may be stopped until it commits, not after.
+func TestPool_StepsOfOneConversion(t *testing.T) {
+	t.Parallel()
+	for _, commits := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			p := limits.NewPool(100*mib, 4, nil)
+			_, older, endOlder := lease(t.Context(), t, p)
+			if err := older.Charge(20*mib, "test"); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			l := p.Conversion(t.Context())
+			step := func(size int64, commit bool) func() {
+				ctx, b, end := limits.WithBudget(t.Context(), models.Limits{})
+				if _, err := b.Lease(ctx, l, true); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Charge(size, "test"); err != nil {
+					t.Fatal(err)
+				}
+				if commit {
+					if err := l.Commit(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return end
+			}
+			end := step(60*mib, true)
+			if l.End() {
+				t.Error("the first step was stopped")
+			}
+			end()
+			began := time.Now()
+			end = step(50*mib, commits)
+			if waited := time.Since(began); waited > 0 {
+				t.Errorf("the second step waited %v, for room it does not need", waited)
+			}
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				if err := older.Charge(70*mib, "test"); err != nil {
+					t.Error(err)
+				}
+				endOlder()
+			})
+			time.Sleep(time.Second)
+			if stopped := l.End(); stopped == commits {
+				t.Errorf("committed %v, stopped %v", commits, stopped)
+			}
+			end()
+			wg.Wait()
+		})
+	}
+}

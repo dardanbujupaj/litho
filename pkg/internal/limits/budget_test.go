@@ -323,3 +323,37 @@ func TestBudgetPart(t *testing.T) {
 		end()
 	}
 }
+
+// TestBudget_Passing pins what a conversion laid out in parts gives back
+// after each: all the part charged but what the conversion shares or keeps.
+func TestBudget_Passing(t *testing.T) {
+	t.Parallel()
+
+	_, b, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1000})
+	defer done()
+	if err := b.Charge(100, "boxes"); err != nil {
+		t.Fatal(err)
+	}
+	before := b.Passing()
+	if err := b.ChargeOnce(new(int), 60, "installed fonts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Charge(50, "a picture the parts share"); err != nil {
+		t.Fatal(err)
+	}
+	b.Keep(50)
+	if err := b.Charge(30, "boxes"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Passing() - before; got != 30 {
+		t.Errorf("the part passes %d bytes, want 30", got)
+	}
+	b.Release(b.Passing() - before)
+	if b.Held() != 210 {
+		t.Errorf("held %d, want 210", b.Held())
+	}
+	if none := limits.BudgetFrom(context.Background()); none.Passing() != 0 {
+		t.Error("a conversion without a budget passes bytes")
+	}
+	limits.BudgetFrom(context.Background()).Keep(1)
+}

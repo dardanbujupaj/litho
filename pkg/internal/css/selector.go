@@ -26,9 +26,12 @@ type attrSel struct {
 	name  string
 	op    attrOp
 	value string
-	// prefix is the namespace prefix of a name written ns|name, whose
-	// name is then "": an HTML element's attributes are in no namespace.
+	// prefix is the namespace prefix of a name written ns|name, "" for
+	// none, and ops marks one bound to the namespace of EPUB's attributes,
+	// the only one that holds an attribute of a document
+	// ([OPSAttributeNamespace]).
 	prefix string
+	ops    bool
 	// fold compares the value ASCII case-insensitively, the i flag.
 	// Selectors 4, 6.3 adds the s flag, which compares it exactly; litho
 	// refuses it, as Chromium does not parse it.
@@ -113,19 +116,20 @@ type compound struct {
 	attrs   []attrSel
 	pseudos []pseudoSel
 	// never marks a compound no element matches: |p, or an attribute
-	// selector with a namespace prefix.
+	// selector whose prefix is bound to a namespace of no attribute.
 	never bool
 	// ns is the namespace an element must be in, nsAny for any; prefix is
 	// the namespace prefix of its type selector as written, "" for none,
 	// which a style sheet's @namespace rules resolve (CSS Namespaces 3,
-	// 4), and attrPrefixes those of its attribute selectors. anyNS marks
+	// 4), and prefixed holds its attribute selectors with a prefix until
+	// those rules do: none of them matches before. anyNS marks
 	// a type selector written *|, which no default namespace narrows;
 	// typed a compound that writes a type or universal selector.
-	ns           elementNS
-	prefix       string
-	attrPrefixes []string
-	anyNS        bool
-	typed        bool
+	ns       elementNS
+	prefix   string
+	prefixed []attrSel
+	anyNS    bool
+	typed    bool
 	// slotted is the argument of a trailing ::slotted(), one compound
 	// selector (CSS Scoping 1, 3.2.2); partNames the names of a trailing
 	// ::part() (CSS Shadow Parts 1, 4.1).
@@ -137,14 +141,21 @@ type compound struct {
 type elementNS uint8
 
 // The namespaces of the elements of a parsed HTML document (HTML, 13.2):
-// HTML, SVG and MathML; nsUnknown is any other, which no element is in.
+// HTML, SVG and MathML; nsUnknown is any other, which no element is in, but
+// for nsOPS, that of the attributes of an EPUB content document.
 const (
 	nsAny elementNS = iota
 	nsHTML
 	nsSVG
 	nsMathML
 	nsUnknown
+	nsOPS
 )
+
+// void reports a compound no element matches.
+func (c *compound) void() bool {
+	return c.never || len(c.prefixed) > 0 || c.ns == nsUnknown || c.ns == nsOPS
+}
 
 // complexSel is a complex selector (Selectors 4, 3.1): compounds from
 // left to right and the combinators between them.
@@ -344,7 +355,7 @@ func parseComplex(list []token, depth int) (*complexSel, *selectorError) {
 // specificity is the specificity of a compound (Selectors 4, 17).
 func (c *compound) specificity() uint32 {
 	a := len(c.ids)
-	b := len(c.classes) + len(c.attrs)
+	b := len(c.classes) + len(c.attrs) + len(c.prefixed)
 	ct := 0
 	if c.tag != "" {
 		ct = 1
@@ -458,9 +469,8 @@ func parseCompound(c *selCursor, depth int) (compound, string, *selectorError) {
 			if !ok {
 				return comp, "", &selectorError{}
 			}
-			if a.name == "" {
-				comp.never = true
-				comp.attrPrefixes = append(comp.attrPrefixes, a.prefix)
+			if a.prefix != "" {
+				comp.prefixed = append(comp.prefixed, a)
 			} else {
 				comp.attrs = append(comp.attrs, a)
 			}
@@ -611,8 +621,8 @@ func parseAttr(list []token) (a attrSel, ok, sensitive bool) {
 		a.name = lower(t.value)
 		c.i++
 		if n := c.peek(); n != nil && n.isDelim('|') && c.i+1 < len(list) && list[c.i+1].typ == tIdent {
+			a.name, a.prefix = lower(list[c.i+1].value), t.value
 			c.i += 2
-			a.name, a.prefix = "", t.value
 		}
 	case t.isDelim('*') || t.isDelim('|'):
 		c.i++

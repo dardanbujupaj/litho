@@ -41,7 +41,7 @@ func styleKeys(r *styleRule) []string {
 			return nil
 		}
 		c := &sel.parts[0]
-		if c.never || c.prefix != "" || c.anyNS || len(c.ids) > 0 || len(c.attrs) > 0 || len(c.pseudos) > 0 ||
+		if c.void() || c.prefix != "" || c.anyNS || len(c.ids) > 0 || len(c.attrs) > 0 || len(c.pseudos) > 0 ||
 			len(c.slotted) > 0 || len(c.partNames) > 0 {
 			return nil
 		}

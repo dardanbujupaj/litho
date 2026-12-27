@@ -198,9 +198,9 @@ type Limits struct {
 	// MaxConvertMemoryBytes, which says what the document laid out from it
 	// costs.
 	//
-	// For a DOCX, XLSX, PPTX, ODT, ODS or ODP package it bounds the document
-	// and not what the package carries beside it: the compressed bytes of
-	// the parts a conversion parses, its XML and relationships, as the
+	// For a DOCX, XLSX, PPTX, ODT, ODS, ODP or EPUB package it bounds the
+	// document and not what the package carries beside it: the compressed bytes of
+	// the parts a conversion parses, its XML, XHTML and relationships, as the
 	// package's directory states them. Pictures, fonts, media and embedded
 	// files, told by their file extension, do not count: a picture is
 	// bounded by MaxImagePixels and by MaxConvertOutputBytes, which bounds
@@ -214,6 +214,11 @@ type Limits struct {
 	// it costs the budget what the conversion parses of it. An encrypted
 	// OOXML file and a flat OpenDocument file are no packages: they are
 	// read whole, and the bound is their size.
+	//
+	// For an email it bounds the text of the bodies, decoded, those of the
+	// messages it forwards included; its pictures and files do not count.
+	// MaxConvertOutputBytes bounds the source, to 1 GiB at most, and it is
+	// held whole or in a temporary file as a package is.
 	//
 	// Default 16 MiB, more than 3,000 A4 pages of plain text at 12 points,
 	// at most 1 GiB.

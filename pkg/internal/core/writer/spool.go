@@ -1,6 +1,7 @@
 package writer
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -18,8 +19,8 @@ import (
 // from the file, so the output is the same, byte for byte, as with the
 // stream held in memory.
 //
-// The file is created on the first [Spool.Stream] or [Spool.Put] call, in
-// the spool's directory, and [Spool.Close] closes and removes it. A Spool
+// The file is created on the first call that writes to it, in the
+// spool's directory, and [Spool.Close] closes and removes it. A Spool
 // is safe for concurrent use; the streams and blobs it returns may be read
 // from any goroutine, until Close.
 type Spool struct {
@@ -46,7 +47,7 @@ func (s *Spool) Stream(dict ast.PdfDict, data []byte) (ast.PdfStream, error) {
 	if err != nil {
 		return ast.PdfStream{}, err
 	}
-	return ast.NewLazyStreamReader(dict, b.n, b.Bytes, b.Reader), nil
+	return b.Stream(dict), nil
 }
 
 // Put writes data to the spool's file and returns the blob that reads it
@@ -55,19 +56,57 @@ func (s *Spool) Stream(dict ast.PdfDict, data []byte) (ast.PdfStream, error) {
 func (s *Spool) Put(data []byte) (Blob, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.f == nil {
-		f, err := os.CreateTemp(s.dir, "litho-spool-*")
-		if err != nil {
-			return Blob{}, fmt.Errorf("creating the spool file: %w", err)
-		}
-		s.f = f
+	f, err := s.file()
+	if err != nil {
+		return Blob{}, err
 	}
-	f, off := s.f, s.size
+	off := s.size
 	if _, err := f.WriteAt(data, off); err != nil {
 		return Blob{}, fmt.Errorf("writing the spool file: %w", err)
 	}
 	s.size += int64(len(data))
 	return Blob{f: f, off: off, n: int64(len(data))}, nil
+}
+
+// Write appends what write writes to the spool's file and returns the blob
+// that reads it back, and write's error when it fails: the file then keeps
+// nothing of it. Another call waits for it.
+func (s *Spool) Write(write func(io.Writer) error) (Blob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.file()
+	if err != nil {
+		return Blob{}, err
+	}
+	out := io.NewOffsetWriter(f, s.size)
+	// A compressor writes some hundred bytes at a time.
+	buffered := bufio.NewWriterSize(out, 64<<10)
+	if err := write(buffered); err != nil {
+		return Blob{}, err
+	}
+	if err := buffered.Flush(); err != nil {
+		return Blob{}, fmt.Errorf("writing the spool file: %w", err)
+	}
+	n, err := out.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return Blob{}, fmt.Errorf("writing the spool file: %w", err)
+	}
+	b := Blob{f: f, off: s.size, n: n}
+	s.size += n
+	return b, nil
+}
+
+// file returns the spool's file, made on the first call. The caller holds the
+// lock.
+func (s *Spool) file() (*os.File, error) {
+	if s.f == nil {
+		f, err := os.CreateTemp(s.dir, "litho-spool-*")
+		if err != nil {
+			return nil, fmt.Errorf("creating the spool file: %w", err)
+		}
+		s.f = f
+	}
+	return s.f, nil
 }
 
 // Rewrite writes data in place of what old, a stream [Spool.Stream]
@@ -84,7 +123,7 @@ func (s *Spool) Rewrite(old ast.PdfStream, data []byte) (ast.PdfStream, error) {
 				return ast.PdfStream{}, fmt.Errorf("writing the spool file: %w", err)
 			}
 			b := Blob{f: s.f, off: off, n: int64(len(data))}
-			return ast.NewLazyStreamReader(old.Dict, b.n, b.Bytes, b.Reader), nil
+			return b.Stream(old.Dict), nil
 		}
 	}
 	return s.Stream(old.Dict, data)
@@ -96,6 +135,12 @@ func (s *Spool) Rewrite(old ast.PdfStream, data []byte) (ast.PdfStream, error) {
 type Blob struct {
 	f      *os.File
 	off, n int64
+}
+
+// Stream returns the stream of dict and the blob's bytes, as [Spool.Stream]
+// returns one.
+func (b Blob) Stream(dict ast.PdfDict) ast.PdfStream {
+	return ast.NewLazyStreamReader(dict, b.n, b.Bytes, b.Reader)
 }
 
 // Len returns the bytes of the blob.

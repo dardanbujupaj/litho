@@ -94,7 +94,9 @@ var legacyAliases = map[string]string{
 // paddings and borders named before, after, start and end (the block-start,
 // block-end, inline-start and inline-end sides), the logical sizes, text
 // emphasis, shapes, clip-path, opacity, font-feature-settings,
-// hyphenate-character, writing-mode, text-orientation and user-select.
+// hyphenate-character, writing-mode, text-orientation and user-select, and
+// the names EPUB 3 prefixed ahead of the standards (EPUB 3.3, E) that
+// Chromium kept: -epub-writing-mode and its like.
 // The prefixed names Chromium reads with values or effects of their own
 // (-webkit-box-*, -webkit-text-combine, -webkit-ruby-position, the
 // shorthands -webkit-border-image and -webkit-mask-box-image, the origin
@@ -110,6 +112,10 @@ var legacyAliases = map[string]string{
 //     Every name parses (CSS.supports true); getComputedStyle lists
 //     -webkit-writing-mode and -webkit-text-orientation beside the
 //     standard names and none of the others.
+//   - probe, html: CSS.supports of Chromium 159 is true for the -epub-
+//     names of the table and for -epub-text-combine: horizontal, and false
+//     for -epub-hyphens, -epub-line-break, -epub-text-align-last,
+//     -epub-ruby-position and -epub-text-underline-position.
 var chromiumAliases = map[string]string{
 	"-webkit-column-count":           "column-count",
 	"-webkit-column-gap":             "column-gap",
@@ -169,6 +175,14 @@ var chromiumAliases = map[string]string{
 	"-webkit-mask-box-image-width":   "mask-border-width",
 	"-webkit-mask-box-image-outset":  "mask-border-outset",
 	"-webkit-mask-box-image-repeat":  "mask-border-repeat",
+	"-epub-caption-side":             "caption-side",
+	"-epub-text-emphasis":            "text-emphasis",
+	"-epub-text-emphasis-color":      "text-emphasis-color",
+	"-epub-text-emphasis-style":      "text-emphasis-style",
+	"-epub-text-orientation":         "text-orientation",
+	"-epub-text-transform":           "text-transform",
+	"-epub-word-break":               "word-break",
+	"-epub-writing-mode":             "writing-mode",
 }
 
 // propertyName returns the property a lowercased declared name stands
@@ -191,8 +205,8 @@ func propertyName(name string) string {
 //   - -webkit-column-break-before and -after: auto, always as column and
 //     avoid as avoid-column (CSS Fragmentation 3, 3.1); -inside: auto,
 //     avoid as avoid-column (3.2).
-//   - -webkit-text-combine: none, horizontal as all (text-combine-upright,
-//     CSS Writing Modes 4, 9.1).
+//   - -webkit-text-combine and -epub-text-combine: none, horizontal as all
+//     (text-combine-upright, CSS Writing Modes 4, 9.1).
 //   - -webkit-ruby-position: before as over, after as under, and
 //     inter-character as over (ruby-position, CSS Ruby 1, 4.1).
 //
@@ -210,6 +224,7 @@ func chromiumKeywordNames() map[string]shorthandDef {
 		"-webkit-column-break-after":  keywordAlias(pBreakAfter, map[string]string{"auto": "auto", "always": "column", "avoid": "avoid-column"}),
 		"-webkit-column-break-inside": keywordAlias(pBreakInside, map[string]string{"auto": "auto", "avoid": "avoid-column"}),
 		"-webkit-text-combine":        keywordAlias(pTextCombineUpright, map[string]string{"none": "none", "horizontal": "all"}),
+		"-epub-text-combine":          keywordAlias(pTextCombineUpright, map[string]string{"none": "none", "horizontal": "all"}),
 		"-webkit-ruby-position":       keywordAlias(pRubyPosition, map[string]string{"before": "over", "after": "under", "inter-character": "over"}),
 	}
 }

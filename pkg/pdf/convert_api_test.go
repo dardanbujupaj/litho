@@ -83,6 +83,8 @@ func TestConvert_ValidatesEveryOption(t *testing.T) {
 		"handouts with notes only":  FromPPTX(src(), fonts, WithHandouts(2), WithNotes(models.NotesOnly)),
 		"notes view":                FromODP(src(), fonts, WithNotes(models.Notes(3))),
 		"negative notes view":       FromPPTX(src(), fonts, WithNotes(models.Notes(-1))),
+		"email attachments mode":    FromEML(src(), fonts, WithEmailAttachments(models.EmailAttachments(3))),
+		"email no room":             FromEML(src(), fonts, WithMargins(500, 0, 500, 0)),
 	} {
 		var out bytes.Buffer
 		rep, err := c.WriteTo(context.Background(), &out)

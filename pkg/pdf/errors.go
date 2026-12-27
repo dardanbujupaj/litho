@@ -960,13 +960,17 @@ var (
 	// DOCX, ODT, XLSX, ODS, PPTX or ODP source that is not a document of
 	// its format, or whose required parts are missing or unreadable, for
 	// an image source of no format [FromImage] reads or whose bytes do
-	// not read as its format, and for an empty CSV file.
+	// not read as its format, for a source of [FromEPUB] that is no book, for
+	// a source of [FromEML] or [FromMSG] that is no message, and for an empty
+	// CSV file.
 	ErrConvertMalformed = office.ErrMalformed
 
 	// ErrConvertEncrypted is returned, wrapped, by a [Conversion] for an
 	// encrypted DOCX, ODT, XLSX, ODS, PPTX or ODP source that
 	// [WithOfficePassword] does not open: no password, a wrong one, or a
-	// scheme litho does not read.
+	// scheme litho does not read. It is returned too for a copy-protected
+	// book of [FromEPUB] and for an email encrypted with S/MIME or OpenPGP,
+	// which no option opens.
 	ErrConvertEncrypted = office.ErrEncrypted
 
 	// ErrConvertNoFonts is returned, wrapped, by a [Conversion] when the

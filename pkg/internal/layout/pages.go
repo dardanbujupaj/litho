@@ -116,9 +116,10 @@ func (g *geometry) resync() {
 
 // isRight reports whether page p is a right page: the first page is a
 // right page when the root's direction is left to right, a left page
-// otherwise, and the sides alternate (CSS Page 3, 4.3.2).
+// otherwise, and the sides alternate (CSS Page 3, 4.3.2);
+// [Options.OtherSideFirst] starts on the other side.
 func (e *engine) isRight(p int) bool {
-	return (p%2 == 0) != e.rtlRoot
+	return (p%2 == 0) != (e.rtlRoot != e.opts.OtherSideFirst)
 }
 
 // box returns the page box of page p.

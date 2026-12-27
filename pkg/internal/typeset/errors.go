@@ -72,6 +72,9 @@ var (
 	// ErrNotATree is returned for a structure tree or an outline that
 	// reaches one of its nodes twice, through a cycle or a shared node.
 	ErrNotATree = errors.New("structure or outline is not a tree")
+	// ErrInvalidFile is returned for a file of [Document.Files] without a
+	// name or content, or of the name of another.
+	ErrInvalidFile = errors.New("invalid embedded file")
 	// ErrLimitExceeded is returned when the document passes one of the
 	// package's anti-DoS caps: pages, fragments per page, glyphs per run,
 	// operators per path, dash entries, shading stops, group nesting,

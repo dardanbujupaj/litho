@@ -85,7 +85,18 @@ func (o *convertConfig) validate() error {
 	if err := o.validateHTML(); err != nil {
 		return err
 	}
+	if err := o.validateEmail(); err != nil {
+		return err
+	}
 	return o.validateOffice()
+}
+
+// validateEmail reports an email option out of range.
+func (o *convertConfig) validateEmail() error {
+	if o.emailAttachments < models.EmailAttachmentsEmbedded || o.emailAttachments > models.EmailAttachmentsMerged {
+		return fmt.Errorf("%w: email attachments mode %d", ErrInvalidConvertOptions, o.emailAttachments)
+	}
+	return nil
 }
 
 // checkPaper reports a paper whose sides do not both lie in the page sizes
@@ -119,7 +130,7 @@ func (o *convertConfig) validateMarginRoom(kind convertKind) error {
 	}
 	m := o.margins.Apply([4]float64{})
 	switch kind {
-	case kindText, kindHTML, kindMarkdown:
+	case kindText, kindHTML, kindMarkdown, kindEPUB, kindEML, kindMSG:
 		m[css.Top], m[css.Right], m[css.Bottom], m[css.Left] = o.pageMargins()
 	case kindDOCX, kindODT, kindXLSX, kindODS, kindCSV:
 		if !o.paperSet || o.onePagePerSheet {
@@ -215,7 +226,7 @@ func (o *convertConfig) validateFor(kind convertKind) error {
 		return fmt.Errorf("%w: a spreadsheet prints no comments in the margin", ErrInvalidConvertOptions)
 	case kindPPTX, kindODP:
 		return fmt.Errorf("%w: a presentation prints no comments in the margin", ErrInvalidConvertOptions)
-	case kindHTML, kindMarkdown, kindText, kindDOCX, kindODT, kindCSV, kindImage:
+	case kindHTML, kindMarkdown, kindEPUB, kindText, kindDOCX, kindODT, kindCSV, kindImage, kindEML, kindMSG:
 	}
 	return nil
 }

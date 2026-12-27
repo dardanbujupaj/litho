@@ -72,6 +72,17 @@ func pageBoxes(ctx context.Context, r *css.Resolver, o Options, rtl bool) (layou
 // leave no page area give way to o's, with a warning. ctx's error stops
 // it.
 func pageBox(ctx context.Context, r *css.Resolver, o Options, sel css.PageSelector) (layout.PageBox, []typeset.Warning, error) {
+	box, warns, err := paperBox(ctx, r, o, sel)
+	if o.SinglePage && err == nil {
+		// The page grows by what an inset adds, for which the paper needs no
+		// room.
+		box.Margin[css.Top] += o.inset.top()
+	}
+	return box, warns, err
+}
+
+// paperBox is [pageBox] on the paper: a single page adds [Inset.Top] to it.
+func paperBox(ctx context.Context, r *css.Resolver, o Options, sel css.PageSelector) (layout.PageBox, []typeset.Warning, error) {
 	if o.frame != nil {
 		// A frame's document lays out on its viewport, which no @page rule
 		// sizes (HTML Standard, 15.3.2; CSS Page 3, 3.1 styles the pages
@@ -133,6 +144,10 @@ func pageBox(ctx context.Context, r *css.Resolver, o Options, sel css.PageSelect
 	}
 	if a := ps.AreaHeight; a.Kind == css.Points && a.Value > 0 {
 		box.Height = min(box.Margin[css.Top]+a.Value+box.Margin[css.Bottom], maxPageSide)
+	}
+	if sel.First && !o.SinglePage {
+		box.Margin[css.Top] += o.inset.top()
+		opt[css.Top] += o.inset.top()
 	}
 	if fits(box) {
 		return box, warns, nil

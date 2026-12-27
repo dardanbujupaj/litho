@@ -1,22 +1,25 @@
 package offcrypto
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"strconv"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/cfb"
 )
 
 // FuzzReadCFB reads arbitrary bytes as a compound file and looks up the
 // streams OpenOOXML reads: no input may panic or loop.
 func FuzzReadCFB(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
-		cf, err := readCFB(context.Background(), data)
+		cf, err := cfb.Read(context.Background(), bytes.NewReader(data), int64(len(data)))
 		if err != nil {
 			return
 		}
 		for _, name := range []string{"EncryptionInfo", "EncryptedPackage", "WordDocument", "Workbook"} {
-			if _, _, err := cf.stream(context.Background(), name); err != nil {
+			if _, _, err := cf.Stream(context.Background(), name); err != nil {
 				return
 			}
 		}

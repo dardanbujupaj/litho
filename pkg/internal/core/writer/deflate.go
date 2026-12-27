@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"io"
 )
 
 // DeflaterState is what the compressor of a [Deflater] holds once it has
@@ -32,20 +33,29 @@ type Deflater struct {
 // writes.
 func (d *Deflater) Deflate(data []byte) ([]byte, error) {
 	d.buf.Reset()
-	if d.z == nil {
-		d.z = zlib.NewWriter(&d.buf)
-	} else {
-		d.z.Reset(&d.buf)
-	}
-	if _, err := d.z.Write(data); err != nil {
-		return nil, fmt.Errorf("compressing: %w", err)
-	}
-	if err := d.z.Close(); err != nil {
-		return nil, fmt.Errorf("compressing: %w", err)
+	if err := d.DeflateTo(&d.buf, bytes.NewReader(data)); err != nil {
+		return nil, err
 	}
 	out := make([]byte, d.buf.Len())
 	copy(out, d.buf.Bytes())
 	return out, nil
+}
+
+// DeflateTo writes to dst the bytes [Deflater.Deflate] returns for those of
+// src, as it reads them.
+func (d *Deflater) DeflateTo(dst io.Writer, src io.Reader) error {
+	if d.z == nil {
+		d.z = zlib.NewWriter(dst)
+	} else {
+		d.z.Reset(dst)
+	}
+	if _, err := io.Copy(d.z, src); err != nil {
+		return fmt.Errorf("compressing: %w", err)
+	}
+	if err := d.z.Close(); err != nil {
+		return fmt.Errorf("compressing: %w", err)
+	}
+	return nil
 }
 
 // Held returns the bytes d keeps between streams: [DeflaterState] once it

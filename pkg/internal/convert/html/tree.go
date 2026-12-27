@@ -212,7 +212,7 @@ func (b *builder) buildRoot(ctx context.Context, root *dom.Node) (*layout.Node, 
 		return n, nil
 	}
 	if b.frameOpts.mode == css.Quirks && root.Namespace == "" {
-		n.Quirks = quirksOf(root, st)
+		n.Quirks = b.quirksOf(root, st)
 	}
 	b.container(n, root)
 	v := b.applyCounters(root, st)
@@ -478,7 +478,7 @@ func (b *builder) semantics(node *layout.Node, n *dom.Node) {
 	}
 	node.Role = roles[n.DataAtom]
 	if b.frameOpts.mode == css.Quirks {
-		node.Quirks = quirksOf(n, node.Style)
+		node.Quirks = b.quirksOf(n, node.Style)
 	}
 	if lang, ok := attr(n, "lang"); ok {
 		node.Lang = strings.TrimSpace(lang)

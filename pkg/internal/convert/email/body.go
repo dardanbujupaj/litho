@@ -1,0 +1,281 @@
+package email
+
+import (
+	"bytes"
+	"fmt"
+	"html"
+	"net/url"
+	"strings"
+
+	dom "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
+
+	htmlconv "github.com/gotenberg/litho/pkg/internal/convert/html"
+	mail "github.com/gotenberg/litho/pkg/internal/email"
+)
+
+// bodyStyle is the user style sheet of a body: what a mail application gives
+// a message that styles nothing. The message's own styles win over it.
+//
+// The root has a background of its own, so that the body's ends with its
+// content, as in a mail application, and does not fill the last page (CSS
+// 2.1, 14.2). The tables and boxes in a centred cell are centred, as the
+// HTML Standard, 15.3.3 aligns the descendants of an align attribute, on
+// which the layout of most newsletters rests: the HTML converter centres
+// their text alone. The text of such a table starts where a line does, as
+// browsers reset the alignment the attribute gives, unlike a text-align.
+const bodyStyle = `
+html { background: #fff }
+body { margin: 0; font-family: sans-serif; font-size: 10.5pt }
+:is(center, [align=center]) > :is(table, div, center),
+:is(center, [align=center]) > :is(div, center) > :is(table, div) { margin-left: auto; margin-right: auto }
+[align=right] > :is(table, div) { margin-left: auto }
+:is(center, [align=center], [align=right]) > table,
+:is(center, [align=center]) > :is(div, center):not([style*=text-align i]) > table { text-align: start }
+`
+
+// textStyle is the style of the plain text of a body, in its own elements.
+// The text is set in a monospaced font, as its columns were typed.
+const textStyle = `
+.litho-text { font: 10pt/1.35 monospace; text-align: start; overflow-wrap: anywhere }
+.litho-text p { white-space: pre-wrap; margin: 0 0 1.35em; text-indent: 0 }
+.litho-text blockquote { margin: 0 0 1.35em; padding: 0 0 0 7pt; border-left: 1.5pt solid #aaa; color: #444 }
+.litho-text blockquote > :last-child { margin-bottom: 0 }
+.litho-picture { margin: 0 0 12pt } .litho-picture img { max-width: 100% }
+`
+
+// maxTextElements caps the paragraphs, quotes and links a plain text is
+// cut into, past which it goes on in one paragraph. Anti-DoS guard, not
+// spec-mandated: the HTML converter takes 262,144 elements, and a text of
+// that many paragraphs has thousands of pages.
+const maxTextElements = 100_000
+
+// maxQuoteDepth caps the bars of a quoted text: a reply to a reply twenty
+// times over leaves little room beside them. Not spec-mandated.
+const maxQuoteDepth = 12
+
+// bodyHTML returns the HTML document of the body of m: its HTML as it is
+// when that is all there is, and else a document of its sections in order.
+func bodyHTML(m *mail.Message) (string, error) {
+	if len(m.Body) == 1 && m.Body[0].HTML != "" {
+		// The mark says that the text is UTF-8, whatever its meta declares.
+		return "\uFEFF" + m.Body[0].HTML, nil
+	}
+	var b strings.Builder
+	b.WriteString("\uFEFF<!DOCTYPE html><html" + langAttr(m.Lang) + "><style>" + textStyle + "</style><body>")
+	elements := 0
+	for _, s := range m.Body {
+		switch {
+		case s.HTML != "":
+			part, err := fragment(s.HTML)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString("<div>" + part + "</div>")
+		case s.Picture != "":
+			fmt.Fprintf(&b, `<p class="litho-picture"><img src="%s" alt="%s"></p>`, html.EscapeString(s.Picture), html.EscapeString(s.Name))
+		default:
+			b.WriteString(`<div class="litho-text">`)
+			writeText(&b, s, &elements)
+			b.WriteString("</div>")
+		}
+	}
+	return b.String(), nil
+}
+
+// fragment returns src, one HTML document of several in a body, as elements
+// that close what they open: its style sheets and its body's content.
+func fragment(src string) (string, error) {
+	doc, err := dom.Parse(strings.NewReader(src))
+	if err != nil {
+		// A string never fails to read: the parser refuses its nesting.
+		return "", fmt.Errorf("reading a part of the body: %w: %w", htmlconv.ErrTooDeep, err)
+	}
+	var out bytes.Buffer
+	for root := doc.FirstChild; root != nil; root = root.NextSibling {
+		if root.DataAtom != atom.Html {
+			continue
+		}
+		for part := root.FirstChild; part != nil; part = part.NextSibling {
+			for n := part.FirstChild; n != nil; n = n.NextSibling {
+				if part.DataAtom == atom.Head && n.DataAtom != atom.Style && n.DataAtom != atom.Link {
+					continue
+				}
+				if err := dom.Render(&out, n); err != nil {
+					return "", fmt.Errorf("reading a part of the body: %w", err)
+				}
+			}
+		}
+	}
+	return out.String(), nil
+}
+
+// quoteLine is a line of a plain text: how deep it is quoted, and its text.
+type quoteLine struct {
+	depth int
+	text  string
+}
+
+// writeText writes a plain text as paragraphs between its empty lines, in a
+// quote for each level its lines start with ">", its URLs linked. elements
+// counts what the body holds against [maxTextElements].
+func writeText(b *strings.Builder, s mail.Section, elements *int) {
+	depth := 0
+	open := false
+	closeParagraph := func() {
+		if open {
+			b.WriteString("</p>")
+			open = false
+		}
+	}
+	level := func(n int) {
+		for ; depth < n; depth++ {
+			closeParagraph()
+			b.WriteString("<blockquote>")
+			*elements++
+		}
+		for ; depth > n; depth-- {
+			closeParagraph()
+			b.WriteString("</blockquote>")
+		}
+	}
+	for l := range textLines(s) {
+		if *elements < maxTextElements {
+			level(l.depth)
+			if strings.TrimSpace(l.text) == "" {
+				closeParagraph()
+				continue
+			}
+		}
+		if open {
+			b.WriteByte('\n')
+		} else {
+			b.WriteString("<p>")
+			open = true
+			*elements++
+		}
+		writeLinked(b, l.text, elements)
+	}
+	closeParagraph()
+	level(0)
+}
+
+// textLines yields the lines of s, those of a flowed text joined (RFC 3676,
+// 4).
+func textLines(s mail.Section) func(yield func(quoteLine) bool) {
+	return func(yield func(quoteLine) bool) {
+		var joined strings.Builder
+		joining, depth := false, 0
+		text := strings.ReplaceAll(s.Text, "\r\n", "\n")
+		text = strings.TrimRight(strings.ReplaceAll(text, "\r", "\n"), "\n \t")
+		for raw := range strings.SplitSeq(strings.TrimLeft(text, "\n"), "\n") {
+			l := quoteOf(raw)
+			if !s.Flowed {
+				if !yield(l) {
+					return
+				}
+				continue
+			}
+			// 4.4: a line starting with a space, ">" or "From " is stuffed
+			// with one.
+			if l.depth == 0 || strings.HasPrefix(l.text, " ") {
+				l.text = strings.TrimPrefix(l.text, " ")
+			}
+			signature := l.text == "-- "
+			if joining && (l.depth != depth || signature) {
+				if !yield(quoteLine{depth, joined.String()}) {
+					return
+				}
+				joined.Reset()
+			}
+			joining, depth = strings.HasSuffix(l.text, " ") && !signature, l.depth
+			if joining && s.DelSp {
+				l.text = l.text[:len(l.text)-1]
+			}
+			joined.WriteString(l.text)
+			if !joining {
+				if !yield(quoteLine{depth, joined.String()}) {
+					return
+				}
+				joined.Reset()
+			}
+		}
+		if joining {
+			yield(quoteLine{depth, joined.String()})
+		}
+	}
+}
+
+// quoteOf reads the quote marks l starts with: ">" repeated, spaces between
+// them or not, and one space after.
+func quoteOf(l string) quoteLine {
+	depth := 0
+	rest := l
+	for {
+		t := strings.TrimPrefix(rest, " ")
+		if depth == 0 {
+			t = rest
+		}
+		if !strings.HasPrefix(t, ">") {
+			break
+		}
+		depth++
+		rest = t[1:]
+	}
+	if depth > 0 {
+		rest = strings.TrimPrefix(rest, " ")
+	}
+	return quoteLine{min(depth, maxQuoteDepth), rest}
+}
+
+// writeLinked writes a line of text with its http and https URLs linked.
+func writeLinked(b *strings.Builder, s string, elements *int) {
+	for *elements < maxTextElements {
+		i := strings.Index(s, "http")
+		if i < 0 {
+			break
+		}
+		n := urlLength(s[i:])
+		if n == 0 || i > 0 && isWordByte(s[i-1]) {
+			b.WriteString(html.EscapeString(s[:i+len("http")]))
+			s = s[i+len("http"):]
+			continue
+		}
+		u := html.EscapeString(s[i : i+n])
+		b.WriteString(html.EscapeString(s[:i]) + `<a href="` + u + `">` + u + "</a>")
+		*elements++
+		s = s[i+n:]
+	}
+	b.WriteString(html.EscapeString(s))
+}
+
+// urlLength returns the length of the http or https URL s starts with, 0
+// for none: to the first space, quote or angle bracket, without the
+// punctuation of the sentence around it.
+func urlLength(s string) int {
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		return 0
+	}
+	n := strings.IndexFunc(s, func(c rune) bool {
+		return c <= ' ' || c == '<' || c == '>' || c == '"' || c == '\u00A0' || c == '\uFFFD'
+	})
+	if n < 0 {
+		n = len(s)
+	}
+	for n > 0 {
+		c := s[n-1]
+		if strings.IndexByte(".,;:!?'*]}", c) < 0 && (c != ')' || strings.Count(s[:n], "(") >= strings.Count(s[:n], ")")) {
+			break
+		}
+		n--
+	}
+	u, err := url.Parse(s[:n])
+	if err != nil || u.Host == "" {
+		return 0
+	}
+	return n
+}
+
+func isWordByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}

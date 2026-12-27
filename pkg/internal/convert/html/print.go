@@ -3,6 +3,7 @@ package html
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -253,6 +254,47 @@ func rectPath(r typeset.Rect) []typeset.PathOp {
 		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: r.X, Y: r.Y + r.Height}}},
 		{Kind: typeset.ClosePath},
 	}
+}
+
+// clipBelow leaves of the document's content on pg only what lies below top,
+// in points of the page: it is clipped there, and a link reaching above it is
+// cut or dropped ([Inset.Top]). margin, what the bands and the page-margin
+// boxes drew, stays as it is, between the canvas and the content.
+func clipBelow(pg *typeset.Page, top float64, margin marginArt) {
+	room := typeset.Rect{Y: top, Width: pg.Width, Height: pg.Height - top}
+	kept := make(map[typeset.Fragment]bool, len(margin.frags))
+	for _, f := range margin.frags {
+		kept[f] = true
+	}
+	var out []typeset.Fragment
+	for i := 0; i < len(pg.Content); {
+		j := i
+		for j < len(pg.Content) && kept[pg.Content[j]] == kept[pg.Content[i]] {
+			j++
+		}
+		if kept[pg.Content[i]] {
+			out = append(out, pg.Content[i:j]...)
+		} else {
+			out = append(out, &typeset.Group{
+				Transform: typeset.Identity,
+				Clip:      &typeset.Path{Ops: rectPath(room), Fill: &typeset.Fill{}},
+				Opacity:   1,
+				Content:   pg.Content[i:j:j],
+			})
+		}
+		i = j
+	}
+	pg.Content = out
+	links := slices.Clone(pg.Links[:margin.links])
+	for _, l := range pg.Links[margin.links:] {
+		if over := top - l.Rect.Y; over > 0 {
+			l.Rect.Y, l.Rect.Height = top, l.Rect.Height-over
+		}
+		if l.Rect.Height > 0 {
+			links = append(links, l)
+		}
+	}
+	pg.Links = links
 }
 
 // turnOf returns the page-orientation of page k of the layout, upright

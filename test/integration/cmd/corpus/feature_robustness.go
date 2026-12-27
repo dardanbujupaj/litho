@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gotenberg/litho/pkg/models"
 	"github.com/gotenberg/litho/pkg/pdf"
 	"github.com/gotenberg/litho/test/integration/fixture"
 )
@@ -280,8 +281,8 @@ func (f *robustnessFeature) Compare(fixtureID string, output []byte) Verdict {
 	return v
 }
 
-// stressSources are the text, HTML and Markdown documents a stress or
-// measurement fixture's directory may hold, by file name, with their format.
+// stressSources are the documents a stress or measurement fixture's directory
+// may hold beside those of Office, by file name, with their format.
 var stressSources = []struct {
 	file   string
 	format fixture.Format
@@ -289,16 +290,21 @@ var stressSources = []struct {
 	{"index.txt", fixture.FormatText},
 	{"index.html", fixture.FormatHTML},
 	{"index.md", fixture.FormatMarkdown},
+	{"index.epub", fixture.FormatEPUB},
+	{"index.eml", fixture.FormatEML},
+	{"index.msg", fixture.FormatMSG},
 }
 
 // robustnessSource is the document convert-one converts for a fixture: a
 // text, HTML or Markdown document of the stress corpus or of the
-// measurement inputs, or an Office source.
+// measurement inputs, an email or a book of these, or an Office source.
 type robustnessSource struct {
 	document string
 	format   fixture.Format
 	// dir is the stress fixture's directory, an HTML document's resources.
 	dir string
+	// mail is what an email or a book is converted with.
+	mail costMailOptions
 	// office is the Office source, nil for a stress document.
 	office *fixture.Office
 }
@@ -311,7 +317,12 @@ func loadRobustnessSource(path string) (robustnessSource, error) {
 	for _, s := range stressSources {
 		p := filepath.Join(path, s.file)
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			return robustnessSource{document: p, format: s.format, dir: path}, nil
+			source := robustnessSource{document: p, format: s.format, dir: path}
+			switch s.format { //nolint:exhaustive // no other takes options
+			case fixture.FormatEPUB, fixture.FormatEML, fixture.FormatMSG:
+				source.mail, err = readCostMailOptions(path)
+			}
+			return source, err
 		}
 	}
 	source, err := fixture.LoadOffice(path)
@@ -334,6 +345,24 @@ func (s robustnessSource) conversion(src io.Reader, client *http.Client, opts ..
 			html = append(html, o)
 		}
 		return fixture.Conversion(s.format, src, "", html...), nil
+	case s.format == fixture.FormatEPUB:
+		book := []pdf.EPUBOption{s.mail.footer()}
+		for _, o := range opts {
+			book = append(book, o)
+		}
+		return pdf.FromEPUB(src, book...), nil
+	case s.format == fixture.FormatEML || s.format == fixture.FormatMSG:
+		mail := []pdf.EmailOption{s.mail.footer(), pdf.WithHTTPClient(client)}
+		if s.mail.Merged {
+			mail = append(mail, pdf.WithEmailAttachments(models.EmailAttachmentsMerged))
+		}
+		for _, o := range opts {
+			mail = append(mail, o)
+		}
+		if s.format == fixture.FormatMSG {
+			return pdf.FromMSG(src, mail...), nil
+		}
+		return pdf.FromEML(src, mail...), nil
 	}
 	text := make([]pdf.TextOption, 0, len(opts))
 	for _, o := range opts {

@@ -44,6 +44,9 @@ type Budget struct {
 	// [Budget.ChargeOutput] accounted.
 	outLimit int64
 	made     atomic.Int64
+	// lasting is the part of what the account holds that lasts until the
+	// conversion ends ([Budget.Passing]).
+	lasting atomic.Int64
 
 	mu     sync.Mutex
 	err    error
@@ -371,7 +374,11 @@ func (b *Budget) ChargeOnce(key any, n int64, what string) error {
 	if charged || b.part {
 		return b.Err()
 	}
-	return b.charge(n, what, key)
+	if err := b.charge(n, what, key); err != nil {
+		return err
+	}
+	b.Keep(n)
+	return nil
 }
 
 // ChargeTags charges count structure elements of cost bytes each, the part
@@ -471,6 +478,25 @@ func (b *Budget) Err() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.err
+}
+
+// Keep marks n of the bytes the account holds as held until the conversion
+// ends, beside those [Budget.ChargeOnce] charged. It charges nothing.
+func (b *Budget) Keep(n int64) {
+	if b != nil {
+		b.lasting.Add(n)
+	}
+}
+
+// Passing returns the bytes the account holds that nothing marked as held
+// until the conversion ends ([Budget.Keep]). A conversion that lays its
+// document out in parts, one after the other, reads it before and after a
+// part and releases the difference once nothing of the part is left.
+func (b *Budget) Passing() int64 {
+	if b == nil {
+		return 0
+	}
+	return b.held.Load() - b.lasting.Load()
 }
 
 // Held returns the bytes the account holds now.

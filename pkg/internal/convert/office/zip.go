@@ -69,6 +69,8 @@ var passedExtensions = map[string]bool{
 	"wdp": true, "jxr": true, "hdp": true, "webp": true, "ico": true, "pcx": true, "pict": true,
 	"odttf": true, "ttf": true, "otf": true, "fntdata": true, "bin": true, "ole": true,
 	"mp3": true, "mp4": true, "m4a": true, "wav": true, "wma": true, "wmv": true, "avi": true, "mov": true,
+	"ttc": true, "otc": true, "woff": true, "woff2": true,
+	"m4v": true, "ogg": true, "oga": true, "ogv": true, "opus": true, "webm": true,
 }
 
 // ParsedPart reports whether the package entry name is one a conversion

@@ -242,7 +242,7 @@ func TestFontFace_TooManyFaces(t *testing.T) {
 
 func TestFontLoader_Budget(t *testing.T) {
 	t.Parallel()
-	l := &fontLoader{res: newResources(fontResources(t)), fonts: testFonts(t), programs: map[string]programResult{}, total: maxTotalFontBytes - 10}
+	l := &fontLoader{res: newResources(fontResources(t)), fonts: testFonts(t), fontCache: &fontCache{programs: map[string]programResult{}, total: maxTotalFontBytes - 10}}
 	if _, err := l.program(context.Background(), rootPrefix+"fonts/ahem.ttf"); !errors.Is(err, errFontBudget) {
 		t.Errorf("program past the budget: %v", err)
 	}

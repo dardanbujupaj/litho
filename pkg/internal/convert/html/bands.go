@@ -238,8 +238,11 @@ type bandState struct {
 }
 
 // selects reports whether the band shows on the page info names, a right
-// page when right, of a document whose page count is pages.
-func (s *bandState) selects(info layout.PageInfo, right bool, pages int) bool {
+// page when right, of a document whose page count is pages, at
+// place in a larger one when it is not nil.
+func (s *bandState) selects(info layout.PageInfo, right bool, pages int, place *Place) bool {
+	// The pages of a part are selected by their place in the whole.
+	info.Index, pages = place.at(info.Index, pages)
 	if f := s.band.Selects; f != nil && !f(info.Index+1, pages) {
 		return false
 	}
@@ -474,7 +477,7 @@ func (p *prepared) bandsOn(info layout.PageInfo, pages int) [2]*bandState {
 		if s.band.Footer {
 			edge = 1
 		}
-		if picked[edge] || !s.selects(info, right, pages) {
+		if picked[edge] || !s.selects(info, right, pages, p.o.place) {
 			continue
 		}
 		picked[edge] = true
@@ -503,7 +506,7 @@ func (p *prepared) bandBox(s *bandState, edge, index, pages int, pb layout.PageB
 	p.bandPages(s)
 	n := s.node
 	if len(s.gcpm.paged) > 0 {
-		n = s.gcpm.atPage(n, p.pageText(st, index, pages, pb.Bleed+pb.Margin[css.Top]), 0)
+		n = s.gcpm.atPage(n, p.pageText(st, index, pages, p.contentTop(index, pb)), 0)
 	}
 	mb.kids = []*layout.Node{n}
 	return mb
@@ -578,7 +581,7 @@ func (p *prepared) pageText(box *css.Style, index, pages int, top float64) func(
 				if p.o.SinglePage {
 					last = 0
 				}
-				return counterValues(p.b.counterStyles, it, []int{p.pageValue(last)})
+				return counterValues(p.b.counterStyles, it, []int{p.pageValue(last) + p.o.place.after(pages)})
 			}
 		}
 		if it.Kind != css.ItemNamedString {
@@ -594,11 +597,15 @@ func (p *prepared) pageText(box *css.Style, index, pages int, top float64) func(
 // namedString returns the value of the named string name on the page of
 // index, whose page area's top is top, under pick (see [gcpmState.pick]):
 // the entry value of [titleString] before any element sets it is the
-// source's title.
+// source's title, that of the whole for a document at a [Place] of one.
 func (p *prepared) namedString(name string, pick css.PagePick, index int, top float64) (assignment, bool) {
 	var initial *assignment
-	if name == titleString && p.meta.Title != "" {
-		initial = &assignment{name: name, value: p.meta.Title}
+	title := p.meta.Title
+	if at := p.o.place; at != nil && at.Title != "" {
+		title = at.Title
+	}
+	if name == titleString && title != "" {
+		initial = &assignment{name: name, value: title}
 	}
 	if p.b == nil {
 		if initial != nil && pick != css.PickFirstExcept {
@@ -656,18 +663,19 @@ func (p *prepared) grown(info layout.PageInfo, pages int) layout.PageBox {
 	pb := p.pages.box(info)
 	for edge, s := range p.bandsOn(info, pages) {
 		if s != nil {
-			s.grow(&pb, edge)
+			s.grow(&pb, edge, p.lead(info.Index, edge))
 		}
 	}
 	return pb
 }
 
 // grow grows the margin of pb at edge, 0 for the top and 1 for the bottom, to
-// the room of s.
-func (s *bandState) grow(pb *layout.PageBox, edge int) {
+// the room of s. lead is the part of the margin that is no room for a band
+// ([prepared.lead]).
+func (s *bandState) grow(pb *layout.PageBox, edge int, lead float64) {
 	side := edgeSide(edge)
-	if s.band.Room == RoomContent && s.need > pb.Margin[side]+overflowSlack {
-		pb.Margin[side] = s.need
+	if s.band.Room == RoomContent && s.need > pb.Margin[side]-lead+overflowSlack {
+		pb.Margin[side] = s.need + lead
 	}
 }
 
@@ -690,7 +698,7 @@ func (p *prepared) pageBox(info layout.PageInfo) layout.PageBox {
 			if s.band.Footer {
 				edge = 1
 			}
-			s.grow(&out, edge)
+			s.grow(&out, edge, p.lead(info.Index, edge))
 		}
 	}
 	if !p.hasArea(out) {

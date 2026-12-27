@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/internal/cfbtest"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 )
 
@@ -155,8 +156,8 @@ func TestOpenOOXML_Refusals(t *testing.T) {
 		msg  string
 	}{
 		{"neither", []byte("%PDF-1.7"), office.ErrMalformed, "neither"},
-		{"no encryption info", buildCFB(t, 3, []cfbStream{{"Other", []byte("x")}}), office.ErrMalformed, "without an EncryptionInfo"},
-		{"no package", buildCFB(t, 3, []cfbStream{{"EncryptionInfo", stdInfo}}), office.ErrMalformed, "EncryptedPackage"},
+		{"no encryption info", cfbtest.Build(t, 3, []cfbtest.Entry{{Name: "Other", Data: []byte("x")}}), office.ErrMalformed, "without an EncryptionInfo"},
+		{"no package", cfbtest.Build(t, 3, []cfbtest.Entry{{Name: "EncryptionInfo", Data: stdInfo}}), office.ErrMalformed, "EncryptedPackage"},
 		{"short info", encryptedOOXML(t, []byte{4, 0}, stdEnc), office.ErrMalformed, "EncryptionInfo of"},
 		{"rc4", encryptedOOXML(t, rc4, stdEnc), office.ErrEncrypted, "RC4"},
 		{"external", encryptedOOXML(t, external, stdEnc), office.ErrEncrypted, "external"},
@@ -192,19 +193,19 @@ func TestOpenOOXML_BinaryFormats(t *testing.T) {
 	eof := []byte{0x0A, 0x00, 0x00, 0x00}
 	for _, tc := range []struct {
 		name    string
-		streams []cfbStream
+		streams []cfbtest.Entry
 		want    error
 	}{
-		{"doc", []cfbStream{{"WordDocument", fib}}, office.ErrMalformed},
-		{"encrypted doc", []cfbStream{{"WordDocument", encFIB}}, office.ErrEncrypted},
-		{"xls", []cfbStream{{"Workbook", append(bytes.Clone(bof), eof...)}}, office.ErrMalformed},
-		{"encrypted xls", []cfbStream{{"Workbook", filePass}}, office.ErrEncrypted},
-		{"biff5 xls", []cfbStream{{"Book", bof}}, office.ErrMalformed},
-		{"ppt", []cfbStream{{"PowerPoint Document", []byte{1}}}, office.ErrMalformed},
-		{"encrypted ppt", []cfbStream{{"PowerPoint Document", []byte{1}}, {"EncryptedSummary", []byte{1}}}, office.ErrEncrypted},
+		{"doc", []cfbtest.Entry{{Name: "WordDocument", Data: fib}}, office.ErrMalformed},
+		{"encrypted doc", []cfbtest.Entry{{Name: "WordDocument", Data: encFIB}}, office.ErrEncrypted},
+		{"xls", []cfbtest.Entry{{Name: "Workbook", Data: append(bytes.Clone(bof), eof...)}}, office.ErrMalformed},
+		{"encrypted xls", []cfbtest.Entry{{Name: "Workbook", Data: filePass}}, office.ErrEncrypted},
+		{"biff5 xls", []cfbtest.Entry{{Name: "Book", Data: bof}}, office.ErrMalformed},
+		{"ppt", []cfbtest.Entry{{Name: "PowerPoint Document", Data: []byte{1}}}, office.ErrMalformed},
+		{"encrypted ppt", []cfbtest.Entry{{Name: "PowerPoint Document", Data: []byte{1}}, {Name: "EncryptedSummary", Data: []byte{1}}}, office.ErrEncrypted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := OpenOOXML(context.Background(), buildCFB(t, 3, tc.streams), "pw")
+			_, err := OpenOOXML(context.Background(), cfbtest.Build(t, 3, tc.streams), "pw")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}

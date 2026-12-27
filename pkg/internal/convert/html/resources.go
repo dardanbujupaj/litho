@@ -109,6 +109,8 @@ func resolveRef(base, ref string) string {
 type resources struct {
 	fsys   fs.FS
 	client *http.Client
+	// fileOf is [Inset.File], nil for none.
+	fileOf func(u string) string
 
 	// resourceAccount is what the document reads, which the documents of
 	// its frames share ([resources.forFrame]).
@@ -146,6 +148,9 @@ type resourceAccount struct {
 	// reduced holds the warnings of the pictures read reduced, read once
 	// every page is laid out.
 	reduced warnSink
+	// lasting keeps the pictures past the document that asked for them,
+	// for the other parts of a larger one ([Part]).
+	lasting bool
 }
 
 // pictureResult is a decoded picture or why it failed.
@@ -169,7 +174,7 @@ func newResourceAccount(read int64) *resourceAccount {
 // frames read within the bounds of the conversion, with SVG pictures and
 // formulas of their own.
 func (r *resources) forFrame() *resources {
-	return &resources{fsys: r.fsys, client: r.client, resourceAccount: r.resourceAccount, stop: r.stop, pdf14: r.pdf14, sealed: r.sealed}
+	return &resources{fsys: r.fsys, client: r.client, fileOf: r.fileOf, resourceAccount: r.resourceAccount, stop: r.stop, pdf14: r.pdf14, sealed: r.sealed}
 }
 
 // errSealed refuses a load an SVG image's own content asks for: an SVG
@@ -212,13 +217,33 @@ func (r *resources) fetch(ctx context.Context, u string) ([]byte, error) {
 		return nil, fmt.Errorf("parsing %s: %w", shownURL(u), shownErr(err))
 	}
 	if p.Scheme != "" || p.Host != "" {
+		if rel := r.file(u); rel != "" {
+			return r.readFile(ctx, rel)
+		}
 		return r.fetchAbsolute(ctx, p)
 	}
 	if r.fsys == nil {
 		return nil, errNoResources
 	}
 	rel, ok := strings.CutPrefix(p.Path, rootPrefix)
-	if !ok || rel == "" || !fs.ValidPath(rel) {
+	if !ok || rel == "" {
+		return nil, errOutsideRoot
+	}
+	return r.readFile(ctx, rel)
+}
+
+// file returns the path of the file of the resources that u, an absolute
+// URL, names, "" for none ([Inset.File]).
+func (r *resources) file(u string) string {
+	if r.fileOf == nil || r.fsys == nil {
+		return ""
+	}
+	return r.fileOf(u)
+}
+
+// readFile returns the bytes of the file of the resources at rel.
+func (r *resources) readFile(ctx context.Context, rel string) ([]byte, error) {
+	if !fs.ValidPath(rel) {
 		return nil, errOutsideRoot
 	}
 	r.mu.Lock()
@@ -413,7 +438,14 @@ func (r *resources) picture(ctx context.Context, u string) (*layout.Picture, err
 	if full {
 		return nil, errTooManyImgs
 	}
+	mem := limits.BudgetFrom(ctx)
+	before, read := mem.Passing(), r.bytesRead()
 	pic, err := r.decodePicture(ctx, u)
+	if r.lasting && pic != nil && pic.Source != nil {
+		// The picture is encoded: what holds it lasts, and the file it was
+		// read from is charged to the part alone.
+		mem.Keep(mem.Passing() - before - (r.bytesRead() - read))
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -421,6 +453,13 @@ func (r *resources) picture(ctx context.Context, u string) (*layout.Picture, err
 	r.pictures[u] = pictureResult{pic: pic, err: err}
 	r.mu.Unlock()
 	return pic, err
+}
+
+// bytesRead returns the bytes of resources read so far.
+func (r *resourceAccount) bytesRead() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.read
 }
 
 // decodePicture reads and decodes the picture u names. A JPEG whose colour

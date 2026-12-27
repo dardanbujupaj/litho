@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/csv"
 	"github.com/gotenberg/litho/pkg/internal/convert/docx"
+	"github.com/gotenberg/litho/pkg/internal/convert/epub"
 	htmlconv "github.com/gotenberg/litho/pkg/internal/convert/html"
 	"github.com/gotenberg/litho/pkg/internal/convert/markdown"
 	"github.com/gotenberg/litho/pkg/internal/convert/odp"
@@ -35,6 +36,7 @@ const (
 	kindText convertKind = iota
 	kindHTML
 	kindMarkdown
+	kindEPUB
 	kindDOCX
 	kindODT
 	kindXLSX
@@ -43,6 +45,8 @@ const (
 	kindPPTX
 	kindODP
 	kindImage
+	kindEML
+	kindMSG
 )
 
 // name names the kind in an error.
@@ -54,6 +58,8 @@ func (k convertKind) name() string {
 		return "HTML"
 	case kindMarkdown:
 		return "Markdown"
+	case kindEPUB:
+		return "EPUB"
 	case kindDOCX:
 		return "DOCX"
 	case kindODT:
@@ -70,16 +76,20 @@ func (k convertKind) name() string {
 		return "ODP"
 	case kindImage:
 		return "image"
+	case kindEML:
+		return "EML"
+	case kindMSG:
+		return "MSG"
 	}
 	return "source"
 }
 
 // Conversion is one source document and how it is laid out as a PDF. A
 // constructor makes it, one per format the conversion reads: [FromText],
-// [FromHTML], [FromMarkdown], [FromDOCX], [FromODT], [FromXLSX], [FromODS],
-// [FromCSV], [FromPPTX], [FromODP] and [FromImage]. Each takes the options
-// of its format alone, so an option a format has no use for does not
-// compile.
+// [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT], [FromXLSX],
+// [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromImage], [FromEML] and
+// [FromMSG]. Each takes the options of its format alone, so an option a format
+// has no use for does not compile.
 //
 // [Conversion.WriteTo] runs it alone. [Pipeline.Convert] opens a pipeline on
 // its output, so that later stages edit, remediate, encrypt or sign what it
@@ -140,7 +150,7 @@ func (k convertKind) name() string {
 // conversion never reads the clock, and a field of the current date shows
 // the date of [WithDate], else what its file stores. Three things outside the source change the output: the font files and the order of
 // their directories ([WithConvertFontDirs]); without that option, the fonts
-// installed on the host; and the resources an HTML or Markdown source
+// installed on the host; and the resources a web source (see [WebOption])
 // reads, which [WithResources] and [WithHTTPClient] deliver.
 //
 // # The application each format follows
@@ -150,6 +160,10 @@ func (k convertKind) name() string {
 // other:
 //
 //   - HTML and Markdown: Chromium's print of the page.
+//   - EPUB: Chromium's print of each document, on the pages of a book (see
+//     [FromEPUB]).
+//   - EML and MSG: Chromium's print of the body, below a block that names
+//     the message (see [FromEML]).
 //   - DOCX, XLSX and PPTX: Microsoft Office, as Office for the web prints
 //     the document.
 //   - ODT, ODS, ODP and CSV: LibreOffice's PDF export.
@@ -165,7 +179,7 @@ func (k convertKind) name() string {
 //
 // A conversion draws its text in the fonts of [WithConvertFontDirs], else
 // of the operating system's font directories, and in the fonts the source
-// carries: the @font-face rules of an HTML or Markdown source, the fonts a
+// carries: the @font-face rules of a web source (see [WebOption]), the fonts a
 // DOCX, PPTX or ODT file embeds. A directory that does not exist holds no
 // font and is no error; a conversion that finds no usable font at all
 // fails with [ErrConvertNoFonts].
@@ -193,7 +207,7 @@ func (k convertKind) name() string {
 // en-US, British for the other regions), German in the reformed spelling,
 // French, Spanish, Italian, Portuguese and Dutch.
 //
-//   - HTML and Markdown: text under hyphens: auto whose language, its lang
+//   - HTML, Markdown, EPUB, EML and MSG: text under hyphens: auto whose language, its lang
 //     attribute, else [WithDefaultLanguage], is one of the eight, as
 //     Chromium hyphenates it: at least two letters before a break and three
 //     after, an English word that starts with a capital kept whole, and the
@@ -216,16 +230,18 @@ func (k convertKind) name() string {
 //
 // # Memory
 //
-// A conversion spends memory within [models.Limits.MaxConvertMemoryBytes] and
-// fails with [ErrConvertInputTooLarge] past it. The index of the installed
-// fonts is not charged to it: the process shares it between conversions
-// (see [WithConvertFontDirs]). A text source, a
-// spreadsheet, a presentation and an image file write each page as it is
-// laid out, under a page selection too ([WithPageRanges]); an HTML or Markdown source and a DOCX or ODT source are laid
-// out whole first. A package source (DOCX, XLSX, PPTX, ODT, ODS, ODP)
-// past a sixty-fourth of the budget is read from a temporary file
-// ([WithConvertTempDir]) and costs the budget what the conversion parses
-// of it, not the pictures it writes as they are.
+// A conversion spends memory within [models.Limits.MaxConvertMemoryBytes]
+// and fails with [ErrConvertInputTooLarge] past it. The index of the
+// installed fonts is not charged to it: the process shares it between
+// conversions (see [WithConvertFontDirs]). A text source, a spreadsheet, a
+// presentation and an image file write each page as it is laid out, under a
+// page selection too ([WithPageRanges]); a web source (see [WebOption]) and
+// a DOCX or ODT source are laid out whole first, a book a document at a
+// time and an email a message at a time. A package source (DOCX, XLSX, PPTX,
+// ODT, ODS, ODP, EPUB) or an email (EML, MSG) past a sixty-fourth of the budget
+// is read from a temporary file ([WithConvertTempDir]) and costs the budget what
+// the conversion parses of it, not the pictures and the files it writes as they
+// are.
 //
 // # Refusals and caps
 //
@@ -432,6 +448,51 @@ func FromHTML(src io.Reader, opts ...HTMLOption) *Conversion {
 		}
 	}
 	return newConversion(kindHTML, src, cfg)
+}
+
+// FromEPUB returns the conversion of src, an EPUB 2 or EPUB 3 book.
+//
+//	report, err := pdf.FromEPUB(book, pdf.WithPaper(models.PaperA5)).WriteTo(ctx, out)
+//
+// Each document of the book's spine starts on a new page and is laid out as
+// [FromHTML] lays one out, under its own style sheets, with every option of
+// an HTML source but [WithResources], [WithBaseURL] and [WithSinglePage]: a
+// book holds its own files and has pages. A band of
+// [WithHeader] or [WithFooter], a page range and the page numbers count the
+// pages of the whole book. The documents the book sets apart from its flow
+// (linear="no") print at the end, where its links reach them.
+//
+// The bookmarks are the book's table of contents, else its headings; the
+// links between its documents work in the PDF; its title, authors, subjects,
+// description and language are those of the PDF. The cover picture fills the
+// first page. A fixed-layout document takes one page of the size it states.
+//
+// A script, a video, a sound and the narration of a media overlay are left
+// out with a warning. The fonts of the book are embedded, those its
+// publisher obfuscated too.
+//
+// The book is laid out a document at a time, each within
+// [models.Limits.MaxConvertMemoryBytes] and written before the next, so a book
+// of a thousand pages costs the budget little more than its longest chapter;
+// [models.Limits.MaxConvertInputBytes] bounds its text, and
+// [models.Limits.MaxConvertPages] its pages. A header or a footer that shows the
+// page count, or is chosen by it, is drawn once the last page is laid out. The
+// book is laid out twice instead, in twice the time, where that cannot be: under
+// a page selection ([WithPageRanges]), for a band that takes the room of its
+// content or holds a link, for a style sheet of [WithUserStylesheet] that
+// imports another, and where what draws the bands would pass an eighth of the
+// memory limit.
+//
+// A copy-protected book fails with [ErrConvertEncrypted]: litho removes no
+// protection. A source that is no book fails with [ErrConvertMalformed].
+func FromEPUB(src io.Reader, opts ...EPUBOption) *Conversion {
+	var cfg convertConfig
+	for _, o := range opts {
+		if o != nil {
+			o.applyConvert(&cfg)
+		}
+	}
+	return newConversion(kindEPUB, src, cfg)
 }
 
 // FromMarkdown returns the conversion of src, a Markdown document in UTF-8.
@@ -888,15 +949,29 @@ func (c *Conversion) run(ctx context.Context, dst io.Writer, env convertEnv) (_ 
 		return nil, fmt.Errorf("converting %s: %w", name, ErrConversionReused)
 	}
 
+	if (c.kind == kindEML || c.kind == kindMSG) && o.emailAttachments == models.EmailAttachmentsMerged {
+		return c.convertMerged(ctx, dst, o, version, env)
+	}
+	return c.attempt(ctx, dst, o, version)
+}
+
+// attempt converts c's source, o its configuration, and starts again when
+// the pool of ctx stops it for an older conversion.
+func (c *Conversion) attempt(ctx context.Context, dst io.Writer, o convertConfig, version typeset.Version) (*models.ConvertReport, error) {
+	name := c.kind.name()
 	pool := limits.PoolFrom(ctx)
 	if pool == nil {
 		return c.convert(ctx, dst, o, version, nil, false)
 	}
-	lease := pool.Conversion(ctx)
+	lease := o.lease
+	if lease == nil {
+		lease = pool.Conversion(ctx)
+	}
 	defer lease.End()
 	src, again := c.src.(io.Seeker)
 	var at int64
 	if again {
+		var err error
 		at, err = src.Seek(0, io.SeekCurrent)
 		again = err == nil // a pipe has the method and does not seek
 	}
@@ -931,7 +1006,7 @@ func (w committingWriter) Write(p []byte) (int, error) {
 	return w.Writer.Write(p)
 }
 
-// convert is one attempt of [Conversion.run] at the conversion, o its
+// convert is one attempt of [Conversion.attempt] at the conversion, o its
 // configuration. lease is what it holds of the pool, nil without one, and
 // again whether the pool may stop it, as its source can be read again.
 func (c *Conversion) convert(ctx context.Context, dst io.Writer, o convertConfig, version typeset.Version, lease *limits.Lease, again bool) (_ *models.ConvertReport, err error) {
@@ -990,6 +1065,9 @@ func (c *Conversion) convert(ctx context.Context, dst io.Writer, o convertConfig
 	switch c.kind {
 	case kindHTML, kindMarkdown:
 		doc, err = convertHTML(ctx, src, c.kind, fonts, &o, version, budget.MaxConvertInputBytes, budget.MaxConvertPages)
+	case kindEPUB:
+		// A package converter reads its source itself.
+		doc, err = convertEPUB(ctx, c.src, fonts, &o, version, budget, stream)
 	case kindDOCX, kindODT, kindXLSX, kindODS, kindCSV, kindPPTX, kindODP:
 		var sink typeset.PageSink = stream
 		if o.skipsBlankPages(c.kind) {
@@ -1011,6 +1089,18 @@ func (c *Conversion) convert(ctx context.Context, dst io.Writer, o convertConfig
 		doc, err = convertPlainText(ctx, c.src, fonts, &o, budget.MaxConvertInputBytes, sourceHold(budget, o.spool), budget.MaxConvertPages, stream)
 	case kindImage:
 		doc, err = convertImage(ctx, src, fonts, &o, version, budget.MaxConvertInputBytes, budget.MaxConvertPages, stream)
+	case kindEML, kindMSG:
+		m, warnings, closeMail, mailErr := readEmail(ctx, c.src, c.kind, &o, budget)
+		if mailErr != nil {
+			return nil, fmt.Errorf("converting %s: %w", name, mailErr)
+		}
+		// The files are read from the source as the PDF is written.
+		defer func() {
+			if err := closeMail(); err != nil && o.logger != nil {
+				o.logger.Debug("convert: removing the source of an email failed", slog.Any("error", err))
+			}
+		}()
+		doc, err = convertEmail(ctx, m, warnings, c.kind, fonts, &o, version, budget)
 	}
 	// The other converters hold their source whole, or the tree they parse
 	// it into, until they return.
@@ -1166,6 +1256,47 @@ func convertPlainText(ctx context.Context, src io.Reader, fonts *text.Fonts, o *
 // complexity [ErrConvertInputTooLarge], its page cap
 // [ErrConvertTooManyPages].
 func convertHTML(ctx context.Context, src io.Reader, kind convertKind, fonts *text.Fonts, o *convertConfig, version typeset.Version, maxBytes int64, maxPages int) (*typeset.Document, error) {
+	opts := o.htmlOptions(version, maxBytes, maxPages)
+	name := kind.name()
+	var doc *typeset.Document
+	var err error
+	if kind == kindMarkdown {
+		doc, err = markdown.Convert(ctx, src, fonts, markdown.Options{HTML: opts, Template: o.markdownTemplate})
+	} else {
+		doc, err = htmlconv.Convert(ctx, src, fonts, opts)
+	}
+	if err != nil {
+		// The converter's errors wrap the public sentinels themselves.
+		return nil, fmt.Errorf("converting %s: %w", name, err)
+	}
+	return doc, nil
+}
+
+// convertEPUB lays an EPUB book out, handing its pages to sink as it makes
+// them. Its errors wrap the public sentinels as those of [convertHTML] do; a
+// source that is no book fails with [ErrConvertMalformed] and a
+// copy-protected one with [ErrConvertEncrypted].
+func convertEPUB(ctx context.Context, src io.Reader, fonts *text.Fonts, o *convertConfig, version typeset.Version, l models.Limits, sink typeset.PageSink) (*typeset.Document, error) {
+	file, parsed := packageInput(l)
+	doc, err := epub.Convert(ctx, src, fonts, epub.Options{
+		HTML:           o.htmlOptions(version, l.MaxConvertInputBytes, l.MaxConvertPages),
+		MaxInputBytes:  file,
+		MaxParsedBytes: parsed,
+		SourceHold:     sourceHold(l, o.spool),
+		TempDir:        o.tempDir,
+		Sink:           sink,
+		// A selection that knows the page count holds no page.
+		CountFirst: o.pageRanges != "",
+	})
+	if err != nil {
+		// The converter's errors wrap the public sentinels themselves.
+		return nil, fmt.Errorf("converting EPUB: %w", err)
+	}
+	return doc, nil
+}
+
+// htmlOptions returns the options of the HTML converter c asks for.
+func (o *convertConfig) htmlOptions(version typeset.Version, maxBytes int64, maxPages int) htmlconv.Options {
 	// The converter takes the paper as a portrait sheet and a landscape
 	// switch, which also widens a single page. A paper the caller neither
 	// turns nor names portrait goes as it is.
@@ -1175,7 +1306,7 @@ func convertHTML(ctx context.Context, src io.Reader, kind convertKind, fonts *te
 		w, h = h, w
 	}
 	top, right, bottom, left := o.pageMargins()
-	opts := htmlconv.Options{
+	return htmlconv.Options{
 		PageWidth:     w,
 		PageHeight:    h,
 		MarginTop:     top,
@@ -1212,19 +1343,6 @@ func convertHTML(ctx context.Context, src io.Reader, kind convertKind, fonts *te
 		DerivedAltText:        o.derivedAltText,
 		RequiredResources:     o.requiredResources,
 	}
-	name := kind.name()
-	var doc *typeset.Document
-	var err error
-	if kind == kindMarkdown {
-		doc, err = markdown.Convert(ctx, src, fonts, markdown.Options{HTML: opts, Template: o.markdownTemplate})
-	} else {
-		doc, err = htmlconv.Convert(ctx, src, fonts, opts)
-	}
-	if err != nil {
-		// The converter's errors wrap the public sentinels themselves.
-		return nil, fmt.Errorf("converting %s: %w", name, err)
-	}
-	return doc, nil
 }
 
 // convertOffice lays an Office source out, handing its pages to sink as a
@@ -1251,7 +1369,7 @@ func convertOffice(ctx context.Context, src io.Reader, kind convertKind, fonts *
 		conv = pptx.Convert
 	case kindODP:
 		conv = odp.Convert
-	case kindText, kindHTML, kindMarkdown, kindImage:
+	case kindText, kindHTML, kindMarkdown, kindEPUB, kindImage, kindEML, kindMSG:
 		// run lays these kinds out without an Office converter.
 		return nil, fmt.Errorf("converting %s: no Office converter reads it", name)
 	}

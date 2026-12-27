@@ -36,8 +36,8 @@
 // # Not supported
 //
 // A namespace prefix matches the HTML, SVG and MathML elements of the
-// namespace an @namespace rule binds it to, and nothing for any other
-// namespace; :has(), :dir() and the form state pseudo-classes other than
+// namespace an @namespace rule binds it to, the attributes EPUB adds
+// ([OPSAttributeNamespace]), and nothing for any other namespace; :has(), :dir() and the form state pseudo-classes other than
 // :checked, :disabled and :enabled make a selector invalid. min(), max() and clamp() comparing a length with a
 // percentage make a value invalid, and so does a calc() mixing lengths and
 // percentages outside the box sizes, margins, paddings, insets, gaps,

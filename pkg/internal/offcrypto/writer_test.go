@@ -15,10 +15,11 @@ import (
 	"hash"
 	"math/rand/v2"
 	"testing"
-	"unicode/utf16"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/blowfish" //nolint:staticcheck // ODF 1.3 Part 2, 4.16.1 requires consumers to read Blowfish CFB
+
+	"github.com/gotenberg/litho/internal/cfbtest"
 )
 
 // The test encryptors run each scheme forward, so every branch of the
@@ -37,174 +38,11 @@ func testRand(seed uint64) func(n int) []byte {
 	}
 }
 
-// cfbStream is one root-level stream of a test compound file.
-type cfbStream struct {
-	name string
-	data []byte
-}
-
-// buildCFB writes a compound file (MS-CFB) of the given version holding
-// streams at the root, those under 4096 bytes in the mini stream. The
-// directory is a right-leaning chain, which MS-CFB, 2.6.4 allows readers to
-// accept.
-func buildCFB(t testing.TB, major uint16, streams []cfbStream) []byte {
-	t.Helper()
-	shift := uint16(9)
-	if major == 4 {
-		shift = 12
-	}
-	ss := 1 << shift
-	per := ss / 4
-	le := binary.LittleEndian
-	type placed struct {
-		start uint32
-		mini  bool
-	}
-	var mini []byte
-	var miniFAT []uint32
-	pos := make([]placed, len(streams))
-	for i, s := range streams {
-		if len(s.data) >= 4096 || len(s.data) == 0 {
-			continue
-		}
-		start := uint32(len(mini) / 64)
-		n := (len(s.data) + 63) / 64
-		for j := range n {
-			next := uint32(cfbEndOfChain)
-			if j < n-1 {
-				next = start + uint32(j) + 1
-			}
-			miniFAT = append(miniFAT, next)
-		}
-		mini = append(mini, s.data...)
-		mini = append(mini, make([]byte, n*64-len(s.data))...)
-		pos[i] = placed{start, true}
-	}
-	var sectors [][]byte
-	var fat []uint32
-	addChain := func(b []byte) uint32 {
-		if len(b) == 0 {
-			return cfbEndOfChain
-		}
-		start := uint32(len(sectors))
-		n := (len(b) + ss - 1) / ss
-		for j := range n {
-			sec := make([]byte, ss)
-			copy(sec, b[j*ss:])
-			sectors = append(sectors, sec)
-			next := uint32(cfbEndOfChain)
-			if j < n-1 {
-				next = start + uint32(j) + 1
-			}
-			fat = append(fat, next)
-		}
-		return start
-	}
-	dir := make([]byte, cfbDirEntryBytes*(1+len(streams)))
-	entry := func(i int, name string, typ byte, right, child, start uint32, size uint64) {
-		e := dir[i*cfbDirEntryBytes:]
-		u := utf16.Encode([]rune(name))
-		for j, c := range u {
-			le.PutUint16(e[2*j:], c)
-		}
-		le.PutUint16(e[0x40:], uint16(2*len(u)+2))
-		e[0x42], e[0x43] = typ, 1
-		le.PutUint32(e[0x44:], cfbNoStream)
-		le.PutUint32(e[0x48:], right)
-		le.PutUint32(e[0x4C:], child)
-		le.PutUint32(e[0x74:], start)
-		le.PutUint64(e[0x78:], size)
-	}
-	firstDir := addChain(dir)
-	miniFATBytes := make([]byte, 4*len(miniFAT))
-	for i, v := range miniFAT {
-		le.PutUint32(miniFATBytes[4*i:], v)
-	}
-	firstMiniFAT := addChain(miniFATBytes)
-	miniStart := addChain(mini)
-	for i, s := range streams {
-		if !pos[i].mini {
-			pos[i].start = addChain(s.data)
-		}
-	}
-	child := uint32(cfbNoStream)
-	if len(streams) > 0 {
-		child = 1
-	}
-	rootStart := miniStart
-	if len(mini) == 0 {
-		rootStart = cfbEndOfChain
-	}
-	entry(0, "Root Entry", cfbTypeRoot, cfbNoStream, child, rootStart, uint64(len(mini)))
-	for i, s := range streams {
-		right := uint32(cfbNoStream)
-		if i < len(streams)-1 {
-			right = uint32(i + 2)
-		}
-		start := pos[i].start
-		if len(s.data) == 0 {
-			start = cfbEndOfChain
-		}
-		entry(i+1, s.name, cfbTypeStream, right, cfbNoStream, start, uint64(len(s.data)))
-	}
-	// The directory was placed before its entries were written: copy them
-	// into its sectors.
-	for j := 0; j*ss < len(dir); j++ {
-		copy(sectors[int(firstDir)+j], dir[j*ss:])
-	}
-	nFAT := 1
-	for (len(sectors)+nFAT+per-1)/per > nFAT {
-		nFAT++
-	}
-	if nFAT > cfbHeaderDIFAT {
-		t.Fatalf("buildCFB: %d FAT sectors need a DIFAT", nFAT)
-	}
-	fatStart := uint32(len(sectors))
-	for range nFAT {
-		fat = append(fat, 0xFFFFFFFD)
-	}
-	for len(fat)%per != 0 {
-		fat = append(fat, cfbFreeSect)
-	}
-	for j := range nFAT {
-		sec := make([]byte, ss)
-		for k := range per {
-			le.PutUint32(sec[4*k:], fat[j*per+k])
-		}
-		sectors = append(sectors, sec)
-	}
-	hdr := make([]byte, ss)
-	copy(hdr, cfbSignature)
-	le.PutUint16(hdr[0x18:], 0x3E)
-	le.PutUint16(hdr[0x1A:], major)
-	le.PutUint16(hdr[0x1C:], 0xFFFE)
-	le.PutUint16(hdr[0x1E:], shift)
-	le.PutUint16(hdr[0x20:], 6)
-	le.PutUint32(hdr[0x2C:], uint32(nFAT))
-	le.PutUint32(hdr[0x30:], firstDir)
-	le.PutUint32(hdr[0x38:], 4096)
-	le.PutUint32(hdr[0x3C:], firstMiniFAT)
-	le.PutUint32(hdr[0x40:], uint32((len(miniFATBytes)+ss-1)/ss))
-	le.PutUint32(hdr[0x44:], cfbEndOfChain)
-	for i := range cfbHeaderDIFAT {
-		v := uint32(cfbFreeSect)
-		if i < nFAT {
-			v = fatStart + uint32(i)
-		}
-		le.PutUint32(hdr[0x4C+4*i:], v)
-	}
-	out := bytes.NewBuffer(hdr)
-	for _, s := range sectors {
-		out.Write(s)
-	}
-	return out.Bytes()
-}
-
 // encryptedOOXML wraps an EncryptionInfo and EncryptedPackage in a
 // compound file, as Office writes them (MS-OFFCRYPTO, 2.3.4.4).
 func encryptedOOXML(t testing.TB, info, pkg []byte) []byte {
 	t.Helper()
-	return buildCFB(t, 3, []cfbStream{{"EncryptionInfo", info}, {"EncryptedPackage", pkg}})
+	return cfbtest.Build(t, 3, []cfbtest.Entry{{Name: "EncryptionInfo", Data: info}, {Name: "EncryptedPackage", Data: pkg}})
 }
 
 // agileOptions are the parameters of a test Agile descriptor.

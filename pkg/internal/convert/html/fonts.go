@@ -53,10 +53,20 @@ type fontLoader struct {
 	res    *resources
 	fonts  *text.Fonts
 	logger *slog.Logger
+	// fontCache is what the loader keeps of the programs and faces it
+	// loads, which the parts of a document share.
+	*fontCache
+	warnings []typeset.Warning
+}
+
+// fontCache holds the font programs and the faces @font-face rules loaded.
+type fontCache struct {
 	// programs caches the decoded program, or the error, of each URL.
 	programs map[string]programResult
 	total    int64
-	warnings []typeset.Warning
+	// faces holds the face each rule loaded, by the rule as it reads, nil
+	// where no other document of the conversion shares it.
+	faces map[string]*text.Face
 }
 
 // programResult is the decoded program of one URL or why it failed.
@@ -69,15 +79,19 @@ type programResult struct {
 // the local faces of fonts (CSS Fonts 4, 4.3). Each rule's sources are tried
 // in order and the first that loads is its face; a rule none of whose
 // sources loads is reported with [warn.FontNotLoaded] and still declares
-// its family. fonts may be nil, which loads nothing.
-func loadFontFaces(ctx context.Context, rules []css.FontFace, res *resources, fonts *text.Fonts, logger *slog.Logger) (*text.FaceSet, []typeset.Warning) {
+// its family. fonts may be nil, which loads nothing. shared, when not nil,
+// keeps the faces for the other parts of the document.
+func loadFontFaces(ctx context.Context, rules []css.FontFace, res *resources, fonts *text.Fonts, logger *slog.Logger, shared *Shared) (*text.FaceSet, []typeset.Warning) {
 	if fonts == nil || len(rules) == 0 {
 		return nil, nil
 	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	l := &fontLoader{res: res, fonts: fonts, logger: logger, programs: map[string]programResult{}}
+	l := &fontLoader{res: res, fonts: fonts, logger: logger, fontCache: &fontCache{programs: map[string]programResult{}}}
+	if shared != nil {
+		l.fontCache = &shared.fonts
+	}
 	var faces []*text.Face
 	var declared []string
 	for i, rule := range rules {
@@ -103,6 +117,27 @@ func loadFontFaces(ctx context.Context, rules []css.FontFace, res *resources, fo
 // load returns the face of the first source of rule that loads, nil when
 // none does.
 func (l *fontLoader) load(ctx context.Context, rule css.FontFace) *text.Face {
+	if l.faces == nil {
+		return l.loadRule(ctx, rule)
+	}
+	key := fmt.Sprintf("%+v", rule)
+	if fc := l.faces[key]; fc != nil {
+		return fc
+	}
+	mem := limits.BudgetFrom(ctx)
+	before := mem.Passing()
+	fc := l.loadRule(ctx, rule)
+	if fc != nil {
+		// The face, its program and the file it was read from live as long
+		// as the parts that share them.
+		mem.Keep(mem.Passing() - before)
+		l.faces[key] = fc
+	}
+	return fc
+}
+
+// loadRule is [fontLoader.load] for a rule no document loaded yet.
+func (l *fontLoader) loadRule(ctx context.Context, rule css.FontFace) *text.Face {
 	d := descriptorOf(rule)
 	var reasons []string
 	// unloaded is the first url() source whose file did not arrive, and

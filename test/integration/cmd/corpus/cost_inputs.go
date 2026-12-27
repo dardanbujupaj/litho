@@ -155,6 +155,37 @@ func costGenerated() []costInput {
 	}
 	add("emf-100k", "index.emf", fmt.Sprintf("EMF drawing of %d shapes", costShapes), costBytes(func() []byte { return costDrawingEMF(costShapes) }))
 	add("wmf-100k", "index.wmf", fmt.Sprintf("WMF drawing of %d shapes", costShapes), costBytes(func() []byte { return costDrawingWMF(costShapes) }))
+	for i, size := range costSizeNames {
+		n := costReportSections[i]
+		add("epub-book-"+size, "index.epub", fmt.Sprintf("EPUB book, %d sections in chapters of %d", n, costChapterSections), func() ([]byte, error) { return costBookEPUB(n) })
+	}
+	// A footer of the page and the page count, which no page knows until the
+	// last is laid out.
+	in = append(in, costInput{
+		name: "epub-pages-l", file: "index.epub", kind: fmt.Sprintf("EPUB book, %d sections, the page count in its footer", costReportSections[2]),
+		write: costWithOptions("index.epub", `{"pageCount": true}`, func() ([]byte, error) { return costBookEPUB(costReportSections[2]) }),
+	})
+	mail := func(files func() ([]costFile, error), sections int, build func(string, []costFile) ([]byte, error)) func() ([]byte, error) {
+		return func() ([]byte, error) {
+			f, err := files()
+			if err != nil {
+				return nil, err
+			}
+			return build(costMailBody(sections), f)
+		}
+	}
+	eml := func(body string, files []costFile) ([]byte, error) { return costEML(body, files), nil }
+	for i, size := range costSizeNames {
+		n := costReportSections[i]
+		add("eml-report-"+size, "index.eml", fmt.Sprintf("EML of an HTML report, %d sections, and four small attachments", n), mail(costReportFiles, n, eml))
+	}
+	add("eml-files", "index.eml", "EML of a short report and 32 MiB of attachments", mail(costLargeFiles, 1, eml))
+	in = append(in, costInput{
+		name: "eml-merged", file: "index.eml", kind: "EML of a short report merged with four attachments: DOCX, XLSX, CSV and HTML",
+		write: costWithOptions("index.eml", `{"merged": true}`, mail(costReportFiles, 1, eml)),
+	})
+	add("msg-report-m", "index.msg", fmt.Sprintf("MSG of an HTML report, %d sections, and four small attachments", costReportSections[1]), mail(costReportFiles, costReportSections[1], costMSG))
+	add("msg-files", "index.msg", "MSG of a short report and 32 MiB of attachments", mail(costLargeFiles, 1, costMSG))
 	return in
 }
 

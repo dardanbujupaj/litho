@@ -647,7 +647,16 @@ func (s *inlineState) compressJustified(l *lineBox, need float64) bool {
 // order: a run's glyphs grouped by the cluster each starts, an atomic
 // inline as one unit.
 func lineClusters(l *lineBox) []jcluster {
-	var out []jcluster
+	n := 0
+	for _, it := range l.items {
+		switch {
+		case it.text != nil:
+			n += len(it.text.Glyphs)
+		case it.atomic != nil:
+			n++
+		}
+	}
+	out := make([]jcluster, 0, n)
 	for _, it := range l.items {
 		if it.tab {
 			continue

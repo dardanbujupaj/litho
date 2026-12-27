@@ -325,12 +325,16 @@ func insertByAge(leases []*Lease, l *Lease) []*Lease {
 }
 
 // start waits until the conversion may run. stop stops it; nil for one that
-// cannot start again. After [Lease.End] it may be called again: the lease
-// then waits until twice what it held at most before fits, so that one
-// conversion is stopped a few times at most.
+// cannot start again. After [Lease.End] it may be called again, for the same
+// conversion or for its next step, at the age it has. When the pool stopped
+// the lease, it waits until twice what it held at most before fits, so that
+// one conversion is stopped a few times at most.
 func (l *Lease) start(ctx context.Context, stop func()) error {
 	l.pool.mu.Lock()
-	l.stop, l.stopped = stop, false
+	if !l.stopped {
+		l.peak = 0 // a step says nothing of the next
+	}
+	l.stop, l.stopped, l.committed = stop, false, false
 	need := min(2*l.peak, l.pool.size)
 	l.pool.mu.Unlock()
 	return l.take(ctx, need, nil)

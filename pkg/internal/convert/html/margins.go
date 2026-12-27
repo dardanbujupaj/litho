@@ -283,13 +283,15 @@ func (p *prepared) marginContent(ctx context.Context, info layout.PageInfo, page
 		// bottom margins run across its width.
 		pb.Width, pb.Height = info.Width, info.Height
 	}
+	// The boxes lie in the margin alone, not in what an [Inset] adds to it.
+	pb.Margin[css.Top] -= float64(p.lead(info.Index, 0) * p.setup.factor)
 	var boxes []*marginBox
 	for which := range css.NumMarginBoxes {
 		side, pos := marginSide(which)
 		if edge := sideEdge(side); edge >= 0 && bands[edge] != nil {
 			if pos == 1 {
 				mb := p.bandBox(bands[edge], edge, info.Index, pages, pb)
-				mb.fill = p.setup.layoutBox(p.pages.box(info)).Margin[edgeSide(edge)]
+				mb.fill = p.setup.layoutBox(p.pages.box(info)).Margin[edgeSide(edge)] - float64(p.lead(info.Index, edge)*p.setup.factor)
 				boxes = append(boxes, mb)
 			}
 			continue
@@ -798,7 +800,7 @@ func (p *prepared) marginNodes(ctx context.Context, st *css.Style, index, pages 
 				out = append(out, n)
 			}
 		case css.ItemNamedString, css.ItemElement:
-			top := pb.Bleed + pb.Margin[css.Top]
+			top := p.contentTop(index, pb)
 			if it.Kind == css.ItemNamedString {
 				if a, ok := p.namedString(it.Text, it.Pick, index, top); ok {
 					sb.WriteString(a.value)
@@ -839,9 +841,10 @@ func (p *prepared) counterText(box *css.Style, index, pages int) func(css.Conten
 		g = &p.b.gcpm
 		cs = p.b.counterStyles
 	}
+	_, whole := p.o.place.at(index, pages)
 	values := func(name string) []int {
 		if name == pagesCounter {
-			return []int{pages}
+			return []int{whole}
 		}
 		if v, ok := pc[name]; ok {
 			return []int{v}

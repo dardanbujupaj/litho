@@ -156,7 +156,7 @@ func (p *prepared) setupPages(ctx context.Context, r *css.Resolver) {
 		// 3.2).
 		p.layout.PageGroups = r.HasPageGroups()
 	}
-	boxes := r.HasMarginBoxes() || len(p.bands) > 0
+	boxes := (r.HasMarginBoxes() || len(p.bands) > 0) && !p.o.inset.bare()
 	if boxes && p.b != nil && (p.b.gcpm.active() || len(p.bands) > 0) {
 		// The named strings and running elements a page shows follow
 		// where their elements landed (CSS GCPM 3, 1), and the links of
@@ -192,11 +192,21 @@ func (p *prepared) setupPages(ctx context.Context, r *css.Resolver) {
 		// The page counters and the room of RoomContent read the pages
 		// laid out.
 		p.infos = append(p.infos, info)
-		return p.marginContent(ctx, info, pages)
+		if p.o.late() != nil {
+			return p.later(ctx, info, pages)
+		}
+		frags := p.marginContent(ctx, info, pages)
+		if info.Index == 0 {
+			p.firstMargin.frags = frags
+		}
+		return frags
 	}
-	p.layout.MarginLinks = func(layout.PageInfo) []typeset.Link {
+	p.layout.MarginLinks = func(info layout.PageInfo) []typeset.Link {
 		links := p.pages.links
 		p.pages.links = nil
+		if info.Index == 0 {
+			p.firstMargin.links = len(links)
+		}
 		return links
 	}
 }

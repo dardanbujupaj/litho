@@ -1,6 +1,10 @@
 package typeset
 
-import "github.com/gotenberg/litho/pkg/internal/warn"
+import (
+	"context"
+
+	"github.com/gotenberg/litho/pkg/internal/warn"
+)
 
 // Document is a laid-out document: its pages in order, document-wide
 // metadata, the outline and, when the converter kept the semantics of its
@@ -17,6 +21,8 @@ type Document struct {
 	// for an untagged document. Its role is Document. A fragment whose
 	// Parent is nil while Structure is set is written as an artifact.
 	Structure *StructElem
+	// Files are the files the document carries, in no order a reader shows.
+	Files []File
 	// Warnings lists what the converter could not render faithfully, in
 	// the order it met them. A caller surfaces them so a reader learns why
 	// a page differs from the source instead of guessing.
@@ -571,6 +577,22 @@ type Group struct {
 	// renderer, a raster of the group's area.
 	Transparency *TransparencyGroup
 	Content      []Fragment
+	// Late, when set, is what the group shows, and its other fields are not
+	// read: content that a later page decides.
+	Late *Late
+}
+
+// Late is content of a page that is not known as the page is handed to a
+// [PageSink]: a page number that counts the pages to come. A page written
+// before Draw is set shows it through a form XObject (ISO 32000-1, 8.10), drawn
+// at the end of the document; one written after holds it as a page holds any
+// content.
+type Late struct {
+	// Draw returns the content, which may be empty and is an artifact: its
+	// fragments have no Parent. The converter sets it before the end of the
+	// document. The writer calls it as it writes the content and keeps none of
+	// it, so the content of one page is in memory at a time.
+	Draw func(ctx context.Context) ([]Fragment, error)
 }
 
 // BlendMode is how a colour painted composites with the backdrop beneath

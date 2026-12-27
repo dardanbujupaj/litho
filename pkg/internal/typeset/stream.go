@@ -61,7 +61,8 @@ type PageSink interface {
 // meanwhile. The caller never changes a page it handed over, nor the
 // fragments, faces or pictures it holds.
 //
-// Two things may still change after a page is handed over, until Close:
+// Three things may still change after a page is handed over, until Close:
+// the content of a [Late],
 // the structure tree, which grows as the converter goes and arrives
 // whole at the end, and the [Dest.Elem] of a link's destination, which the
 // Stream reads through the link's Dest pointer at the end, so a link to a
@@ -548,6 +549,9 @@ func (s *Stream) end(ctx context.Context, tail *Document) (func(Dest) Dest, erro
 	if err := end.outline(ctx, tail.Outline, 1, &entries, nil); err != nil {
 		return nil, fmt.Errorf("outline: %w", err)
 	}
+	if err := checkFiles(tail.Files); err != nil {
+		return nil, err
+	}
 	return dest, nil
 }
 
@@ -556,6 +560,9 @@ func (s *Stream) writeFile(ctx context.Context, tail *Document, dst io.Writer, d
 	w := s.w
 	if w.untagged {
 		tail.Structure = nil
+	}
+	if err := w.writeLate(ctx); err != nil {
+		return err
 	}
 	trailer, err := w.finish(ctx, tail, s.producer, dest)
 	if err != nil {

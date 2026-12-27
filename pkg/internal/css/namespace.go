@@ -19,6 +19,16 @@ const (
 	mathmlNamespace = "http://www.w3.org/1998/Math/MathML"
 )
 
+// opsNamespace is the namespace of the attributes EPUB adds to XHTML and SVG
+// (EPUB 3.3, 6.1.2), epub:type among them.
+const opsNamespace = "http://www.idpf.org/2007/ops"
+
+// OPSAttributeNamespace is the Namespace of a node's attribute that a parser
+// of XML read in the namespace of EPUB's attributes: a selector names it
+// epub|type under the @namespace rule of a book. An HTML parser puts no
+// attribute in it (HTML, 13.2.6.1).
+const OPSAttributeNamespace = "epub"
+
 // namespaces are the @namespace rules of one style sheet (CSS Namespaces
 // 3, 3): the prefixes it declares and its default namespace.
 type namespaces struct {
@@ -43,6 +53,8 @@ func elementNSOf(url string) elementNS {
 		return nsSVG
 	case mathmlNamespace:
 		return nsMathML
+	case opsNamespace:
+		return nsOPS
 	}
 	return nsUnknown
 }
@@ -58,7 +70,7 @@ func (e elementNS) holds(n *html.Node) bool {
 		return n.Namespace == "svg"
 	case nsMathML:
 		return n.Namespace == "math"
-	case nsUnknown:
+	case nsUnknown, nsOPS:
 	}
 	return false
 }
@@ -153,11 +165,17 @@ func resolveNamespaces(list []*complexSel, ns *namespaces, top bool) bool {
 			} else if (top || i < len(s.parts)-1 || p.typed) && p.ns == nsAny && !p.anyNS && ns != nil {
 				p.ns = ns.def
 			}
-			for _, a := range p.attrPrefixes {
-				if _, ok := ns.lookup(a); !ok {
+			for _, a := range p.prefixed {
+				e, ok := ns.lookup(a.prefix)
+				if !ok {
 					return false
 				}
+				if a.ops = e == nsOPS; !a.ops {
+					p.never = true
+				}
+				p.attrs = append(p.attrs, a)
 			}
+			p.prefixed = nil
 			for j := range p.pseudos {
 				ps := &p.pseudos[j]
 				switch ps.kind { //nolint:exhaustive // the other pseudo-classes hold no forgiving list

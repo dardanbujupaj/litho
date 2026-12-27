@@ -250,6 +250,10 @@ type docWriter struct {
 	// it keeps between streams that charged holds.
 	deflate  writer.Deflater
 	deflated int64
+	// lateForms are the forms the pages written paint what is not known yet
+	// with ([Late]), and lateOrder the same in the order of the pages.
+	lateForms map[*Late]*lateForm
+	lateOrder []*lateForm
 }
 
 // pageCost is what one page written costs the conversion's memory budget
@@ -346,39 +350,48 @@ func (w *docWriter) spill(ctx context.Context) error {
 		if !ok || w.shared[num] {
 			continue
 		}
-		// Every stream queued since the mark is one the writer built in
-		// memory, so Bytes reads nothing.
-		data, err := s.Bytes(ctx)
+		n, err := w.settle(ctx, num, s)
 		if err != nil {
 			return err
 		}
-		made += int64(len(data))
-		// A stream kept in memory holds its buffer, whose capacity can
-		// pass its length: the streams the writer compresses are cut to
-		// their length, the ones other packages build are not.
-		n := int64(cap(data))
-		if w.hold < 0 || w.held+n <= w.hold {
-			// A stream kept in memory is held until the file is written.
-			if err := w.mem.ChargeUnits(n, 1, "the output streams"); err != nil {
-				return err
-			}
-			w.charged += n
-			w.held += n
-			continue
-		}
-		spooled, err := w.spool.Stream(s.Dict, data)
-		if err != nil {
-			return err
-		}
-		w.alloc.AllocAt(num, spooled)
-		// Past the threshold every later stream spools: held stays put.
-		w.held = w.hold
+		made += n
 	}
 	w.mark = next
 	if err := w.mem.ChargeOutput(made, "the output streams"); err != nil {
 		return err
 	}
 	return nil
+}
+
+// settle holds s, the stream of the object num that the writer built in
+// memory, or moves it to the spool file, and returns its length.
+func (w *docWriter) settle(ctx context.Context, num int, s ast.PdfStream) (int64, error) {
+	// The stream is in memory, so Bytes reads nothing.
+	data, err := s.Bytes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// A stream kept in memory holds its buffer, whose capacity can
+	// pass its length: the streams the writer compresses are cut to
+	// their length, the ones other packages build are not.
+	n := int64(cap(data))
+	if w.hold < 0 || w.held+n <= w.hold {
+		// A stream kept in memory is held until the file is written.
+		if err := w.mem.ChargeUnits(n, 1, "the output streams"); err != nil {
+			return 0, err
+		}
+		w.charged += n
+		w.held += n
+		return int64(len(data)), nil
+	}
+	spooled, err := w.spool.Stream(s.Dict, data)
+	if err != nil {
+		return 0, err
+	}
+	w.alloc.AllocAt(num, spooled)
+	// Past the threshold every later stream spools: held stays put.
+	w.held = w.hold
+	return int64(len(data)), nil
 }
 
 // finish queues the objects of the document's end, from tail's
@@ -454,6 +467,13 @@ func (w *docWriter) finish(ctx context.Context, tail *Document, producer string,
 	}
 	if form := w.finishForm(n); form != nil {
 		catalog["AcroForm"] = form
+	}
+	if len(tail.Files) > 0 {
+		files, err := w.writeFiles(ctx, tail.Files)
+		if err != nil {
+			return nil, err
+		}
+		catalog["Names"] = ast.PdfDict{"EmbeddedFiles": w.alloc.Alloc(files)}
 	}
 	if tail.Metadata.Lang != "" {
 		catalog["Lang"] = textString(tail.Metadata.Lang)

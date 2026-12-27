@@ -21,6 +21,7 @@ pkg/internal/convert/markdown/   Markdown converter: renders with gomarkdown at 
 pkg/internal/ooxml/              OOXML package reading (ECMA-376 Part 2): parts, relationships, content types, the shared DrawingML and theme.
 pkg/internal/odf/                OpenDocument package reading (ODF 1.3 Part 2): manifest, content and styles, page layouts.
 pkg/internal/offcrypto/          Office document encryption: MS-OFFCRYPTO containers and ODF encrypted entries, opened with a password.
+pkg/internal/cfb/                Compound file reading (MS-CFB): the storages and streams of encrypted Office files and .msg files.
 pkg/internal/convert/office/     What the Office converters share: options, errors, the source read.
 pkg/internal/convert/docx/       DOCX converter: WordprocessingML to the layout tree.
 pkg/internal/convert/odt/        ODT converter: OpenDocument text to the layout tree.
@@ -34,10 +35,12 @@ pkg/internal/raster/             Coverage masks, blurs, morphology and tints: th
 pkg/internal/convert/slides/     What the presentation converters share: the slide model and its layout as Impress prints a show.
 pkg/internal/convert/pptx/       PPTX converter: PresentationML to the slide model.
 pkg/internal/convert/odp/        ODP converter: OpenDocument presentations to the slide model.
+pkg/internal/email/              Email reading: RFC 5322, MIME and MS-OXMSG messages into one message model.
+pkg/internal/convert/email/      Email converter: a block with the header of the message, then its body through html.
 pkg/internal/xmp/                The XMP packet writer the backend and the remediation share.
 pkg/internal/limits/             The budgets of a conversion, its memory account among them.
 pkg/internal/warn/               The codes of the warnings a conversion reports: one closed set.
-pkg/pdf/convert.go               Public entry points: pdf.FromHTML and its nine siblings, pdf.Conversion.
+pkg/pdf/convert.go               Public entry points: pdf.FromHTML and its siblings, pdf.Conversion.
 pkg/pdf/convert_warnings.go      The warning codes as public constants, one for each code of warn.
 pkg/pdf/convert_stage.go         A conversion as the first stage of a pipeline, and pipelines merged.
 ```
@@ -62,6 +65,8 @@ same tree from its document model and never touches CSS syntax.
 encodes:
 
 - Points, top-left origin, y down. The backend flips.
+- `Files` are files the document carries, written in the EmbeddedFiles
+  name tree; each is read when the writer reaches it.
 - A `Fragment` is a `Text`, an `Image`, a `Path` or a `Group`. Paint order
   is slice order. The structure tree reads an element's content on a page
   by the fragments' `Order`, paint order among equals, so a converter that

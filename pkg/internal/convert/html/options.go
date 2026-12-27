@@ -16,6 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // Page setup defaults: A4, the ISO 216 size, 210 by 297 mm.
@@ -230,6 +231,17 @@ type Options struct {
 	// frame, when set, makes the document the one of a frame, laid out on
 	// its viewport ([builder.frame]).
 	frame *frameDoc
+	// part, when set, makes the document a part of a larger one
+	// ([ConvertPart]).
+	part *Part
+	// inset, when set, makes the document a guest on the pages of the
+	// options ([ConvertInset]).
+	inset *Inset
+	// area, set with inset, takes the area of the first page.
+	area *Area
+	// place is where the document stands in a larger one, nil for one that
+	// stands alone.
+	place *Place
 	// mode is the document's mode, which its DOCTYPE sets
 	// ([documentMode]).
 	mode css.DocumentMode
@@ -240,6 +252,27 @@ type Options struct {
 	// zero, which a larger value cannot raise. A test lowers it to hold a
 	// document at the cap without cascading the full count.
 	maxElements int
+}
+
+// CountsPages reports whether the bands or the user style sheets need the page
+// count of the whole the document stands in ([Place.Pages]): they show it, or
+// it decides the pages a band is on. It may report one that does not, which
+// costs time alone.
+func (o Options) CountsPages() bool {
+	shows := func(s string) bool {
+		s = strings.ToLower(s)
+		return strings.Contains(s, pagesCounter) || strings.Contains(s, lastPageCounter) || strings.Contains(s, `\`)
+	}
+	if slices.ContainsFunc(o.Bands, func(b Band) bool {
+		return b.Selects != nil || shows(b.CSS+b.HTML) ||
+			slices.ContainsFunc(b.Pages.Terms(), func(t models.PageTerm) bool { return t.Kind == models.PageKindLast })
+	}) {
+		return true
+	}
+	return slices.ContainsFunc(o.UserStylesheets, func(s string) bool {
+		lower := strings.ToLower(s)
+		return strings.Contains(lower, "@import") || strings.Contains(lower, "counter") && shows(s)
+	})
 }
 
 // elementCap returns the cap on the elements of the document: o's own when

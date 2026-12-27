@@ -383,7 +383,7 @@ func (x *selIndex) add(ref selRef) {
 		(*m)[k] = append((*m)[k], ref)
 	}
 	switch {
-	case last.never || last.ns == nsUnknown:
+	case last.void():
 		// A selector that never matches needs no bucket.
 	case len(last.ids) > 0:
 		// IDs and classes are bucketed ASCII lowercase, which a document

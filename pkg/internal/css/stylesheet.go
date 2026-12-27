@@ -73,6 +73,22 @@ type Stylesheet struct {
 // capped. The slice is a copy.
 func (s *Stylesheet) Warnings() []Warning { return append([]Warning(nil), s.warns...) }
 
+// DropPageRules removes the @page rules of s and of the sheets it imported,
+// for a caller whose pages the document does not lay out. It is called
+// before s joins a [Resolver].
+func (s *Stylesheet) DropPageRules() { s.pages = nil }
+
+// DropPageMargins removes the page margins that the @page rules of s and of
+// the sheets it imported set, for a caller whose margins win over the
+// document's. It is called before s joins a [Resolver].
+func (s *Stylesheet) DropPageMargins() {
+	for i := range s.pages {
+		for j := range s.pages[i].decls {
+			s.pages[i].decls[j].margins = nil
+		}
+	}
+}
+
 // styleRule is a qualified rule with a valid selector list.
 type styleRule struct {
 	selectors []*complexSel

@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/go-text/typesetting/shaping"
+	"golang.org/x/image/math/fixed"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -467,6 +471,49 @@ func TestShape_LeadingSpaceTakesItsRunsFace(t *testing.T) {
 // its characters when the clusters run one way, found by bisection, so
 // the lines of a run of n glyphs cost n log n and not n times the lines;
 // every glyph when a font leaves the clusters in no order.
+// TestSplitByRun_KeepsEachRunsGlyphs deals glyphs to the runs of their
+// characters in the order shaping left them, whether those of a run follow one
+// another or not.
+func TestSplitByRun_KeepsEachRunsGlyphs(t *testing.T) {
+	p := &Paragraph{runOf: []uint16{9, 0, 0, 1, 1, 1, 2, 9}}
+	for scenario, clusters := range map[string][]int{
+		"left to right":                {1, 2, 3, 4, 5, 6},
+		"right to left":                {6, 5, 4, 3, 2, 1},
+		"a ligature over a run":        {1, 2, 5, 6},
+		"a run between two of another": {1, 3, 2, 4, 5, 6},
+		"a glyph of another item":      {1, 7, 3, 6},
+		"none":                         nil,
+	} {
+		out := &shaping.Output{Runes: shaping.Range{Offset: 1, Count: 6}}
+		want := make([][]int, 3)
+		for i, c := range clusters {
+			g := shaping.Glyph{Advance: fixed.Int26_6(1 << i)}
+			g.ClusterIndex = c
+			out.Glyphs = append(out.Glyphs, g)
+			if c < 7 {
+				want[p.runOf[c]] = append(want[p.runOf[c]], c)
+			}
+		}
+		subs := p.splitByRun(out)
+		for k, sub := range subs {
+			var got []int
+			sum := fixed.Int26_6(0)
+			for _, g := range sub.Glyphs {
+				got = append(got, g.TextIndex())
+				sum += g.Advance
+			}
+			if !slices.Equal(got, want[k]) || sub.Advance != sum {
+				t.Errorf("%s: run %d has the glyphs of %v over %v, want %v over %v", scenario, k, got, sub.Advance, want[k], sum)
+			}
+			// What is added to one output does not reach the next.
+			_ = append(sub.Glyphs, shaping.Glyph{})
+		}
+		if len(subs) != 3 {
+			t.Errorf("%s: %d outputs, want 3", scenario, len(subs))
+		}
+	}
+}
+
 func TestShapedItemSpan(t *testing.T) {
 	item := func(clusters ...int) *shapedItem {
 		it := &shapedItem{}

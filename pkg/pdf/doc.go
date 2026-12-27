@@ -10,8 +10,8 @@
 //     against a Reader and emit a new PDF via [Writer.WriteTo].
 //   - [Pipeline]: chain Convert, Split, Merge, Apply and WriteTo
 //     operations with managed intermediate storage. See [NewPipeline].
-//   - [Conversion]: lay a text, HTML, Markdown, Office or image source out
-//     as a new PDF. See [FromHTML] and the other From constructors.
+//   - [Conversion]: lay a text, HTML, Markdown, EPUB, Office or image
+//     source out as a new PDF. See [FromHTML] and the other From constructors.
 //
 // The values these types take and return, reports, results and the values
 // a caller passes, are the data types of
@@ -33,18 +33,19 @@
 //
 // A [Conversion] makes a new, tagged PDF from another format: plain text,
 // Markdown, HTML with its CSS, the Office and OpenDocument text,
-// spreadsheet and presentation formats, CSV, and image files, Windows
-// metafiles included ([FromImage]), with no browser and no office suite.
-// Each format prints as its own application prints it: HTML as Chromium,
-// DOCX, XLSX and PPTX as Office for the web, ODT, ODS, ODP and CSV as
-// LibreOffice. One constructor per format makes it, [FromHTML] or
-// [FromDOCX] among them, and takes the options of that format alone.
-// [Conversion.WriteTo] runs it; [Pipeline.Convert] opens a pipeline on its
-// output, where a later stage remediates it to a PDF/A or PDF/UA profile,
-// encrypts it or signs it; [Pipeline.MergePipelines] runs several pipelines
-// at once and merges what they write. The documentation of [Conversion]
-// says what a conversion needs and does beyond its format: the fonts,
-// automatic hyphenation, the bytes it writes, its memory, the caps and
+// spreadsheet and presentation formats, CSV, EPUB books ([FromEPUB]), emails
+// ([FromEML], [FromMSG]), and image files, Windows metafiles included
+// ([FromImage]), with no browser and no office suite. Each format prints as
+// its own application prints it: HTML and EPUB as Chromium, DOCX, XLSX and
+// PPTX as Office for the web, ODT, ODS, ODP and CSV as LibreOffice, and an
+// email under a block of its header fields. One constructor per format makes
+// it, [FromHTML] or [FromDOCX] among them, and takes the options of that
+// format alone. [Conversion.WriteTo] runs it; [Pipeline.Convert] opens a
+// pipeline on its output, where a later stage remediates it to a PDF/A or
+// PDF/UA profile, encrypts it or signs it; [Pipeline.MergePipelines] runs
+// several pipelines at once and merges what they write. The documentation of
+// [Conversion] says what a conversion needs and does beyond its format: the
+// fonts, automatic hyphenation, the bytes it writes, its memory, the caps and
 // refusals that stop it, and what it does not support.
 //
 // The [models.ConvertReport] of every conversion lists, beside its
@@ -262,20 +263,24 @@
 //     [WithMarginBottom], [WithMarginLeft].
 //   - [FromText] takes [TextOption]: [WithFontFamilies], [WithFontSize],
 //     [WithLineHeight], [WithTabWidth].
-//   - [FromHTML] takes [HTMLOption], and so does [FromMarkdown]:
-//     [WithResources], [WithBaseURL], [WithHTTPClient], [WithMediaType],
-//     [WithMediaFeatures], [WithScale], [WithShrinkToFit],
+//   - A conversion of HTML, Markdown, an EPUB book or an email takes
+//     [WebOption]: [WithHTTPClient], [WithRequiredResources],
+//     [WithMediaType], [WithMediaFeatures], [WithScale], [WithShrinkToFit],
 //     [WithCanvasBackground], [WithFinishedAnimations], [WithHeader],
 //     [WithFooter], [WithFirstPageNumber], [WithFractionalFontMetrics],
-//     [WithUserStylesheet], [WithRequiredResources].
-//   - [FromHTML], [FromMarkdown], [FromDOCX] and [FromODT] take
-//     [SinglePageOption]: [WithSinglePage].
+//     [WithUserStylesheet].
+//   - [FromHTML] takes [HTMLOption], and so does [FromMarkdown]:
+//     [WithResources], [WithBaseURL].
+//   - [FromEPUB] takes [EPUBOption]: the [ConvertOption], [MarginOption] and
+//     [WebOption] values, and no option of its own.
+//   - [FromHTML], [FromMarkdown], [FromDOCX], [FromODT], [FromEML] and
+//     [FromMSG] take [SinglePageOption]: [WithSinglePage].
 //   - [FromMarkdown] takes [MarkdownOption]: [WithMarkdownTemplate].
 //   - A conversion of an Office package takes [OfficeOption]:
 //     [WithOfficePassword], [WithComments], [WithFormFields].
 //   - [FromDOCX] and [FromODT] take [WordProcessingOption]:
 //     [WithTrackedChanges], [WithUpdatedIndexes], [WithBlankPages].
-//   - A conversion of an Office package, a CSV file or a text takes
+//   - A conversion of an Office package, a CSV file, a text or an email takes
 //     [LocaleOption]: [WithLocale].
 //   - A conversion of sheets takes [SheetOption]: [WithOnePagePerSheet],
 //     [WithFitToPages], [WithRepeatedRows], [WithGridLines],
@@ -288,6 +293,7 @@
 //     [WithHiddenSlides], [WithNotes], [WithHandouts].
 //   - [FromImage] takes [ImageOption]: the [ConvertOption] values, and no
 //     option of its own.
+//   - [FromEML] and [FromMSG] take [EmailOption]: [WithEmailAttachments].
 //
 // [WithFullRewrite], [WithVersion], and [WithXRefStream] are advanced
 // serialization controls. The defaults suit most callers:

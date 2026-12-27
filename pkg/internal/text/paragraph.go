@@ -1575,10 +1575,31 @@ func (p *Paragraph) splitByRun(out *shaping.Output) []shaping.Output {
 	}
 	counts := make([]int, len(subs))
 	p.steps += 2 * len(out.Glyphs)
-	for _, g := range out.Glyphs {
-		if k := at(g.TextIndex()); k >= 0 {
-			counts[k]++
+	// apart is whether the glyphs of each output follow one another, as they
+	// do but where shaping moves one: each output is then a part of the slice.
+	apart := true
+	for i, last := 0, -1; i < len(out.Glyphs); i++ {
+		k := at(out.Glyphs[i].TextIndex())
+		if k < 0 {
+			apart = false
+			continue
 		}
+		if k != last && counts[k] > 0 {
+			apart = false
+		}
+		counts[k]++
+		last = k
+	}
+	if apart {
+		for i := 0; i < len(out.Glyphs); {
+			k := at(out.Glyphs[i].TextIndex())
+			subs[k].Glyphs = out.Glyphs[i : i+counts[k] : i+counts[k]]
+			for _, g := range subs[k].Glyphs {
+				subs[k].Advance += g.Advance
+			}
+			i += counts[k]
+		}
+		return subs
 	}
 	for k := range subs {
 		if counts[k] > 0 {

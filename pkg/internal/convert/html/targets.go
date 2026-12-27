@@ -320,7 +320,7 @@ func layOutTargets(ctx context.Context, lay layoutFunc, p *prepared, res *layout
 // resetPages forgets what painting a layout's pages recorded, before the
 // document is laid out again.
 func (p *prepared) resetPages() {
-	p.infos = nil
+	p.infos, p.late = nil, nil
 	p.pages.counters, p.pages.links = nil, nil
 	p.pages.dropOverflow()
 	if p.b == nil {

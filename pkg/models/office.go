@@ -84,3 +84,18 @@ const (
 	// order, and no slide page.
 	NotesOnly
 )
+
+// EmailAttachments is what a conversion does with the files an email
+// carries. The page lists them, by name and size, whichever it is.
+type EmailAttachments int
+
+const (
+	// EmailAttachmentsEmbedded attaches the files to the PDF as they are. It
+	// is the zero value and the default.
+	EmailAttachmentsEmbedded EmailAttachments = iota
+	// EmailAttachmentsListed leaves the files out of the PDF.
+	EmailAttachmentsListed
+	// EmailAttachmentsMerged converts the files and puts their pages after
+	// the message's. A file that does not convert is attached to the PDF.
+	EmailAttachmentsMerged
+)

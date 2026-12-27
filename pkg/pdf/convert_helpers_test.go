@@ -25,6 +25,9 @@ const (
 	formatCSV      testFormat = "csv"
 	formatPPTX     testFormat = "pptx"
 	formatODP      testFormat = "odp"
+	formatEPUB     testFormat = "epub"
+	formatEML      testFormat = "eml"
+	formatMSG      testFormat = "msg"
 )
 
 // fromFormat returns the conversion of src as format with opts, through the
@@ -52,6 +55,12 @@ func fromFormat(format testFormat, src io.Reader, opts ...ConvertOption) *Conver
 		return FromPPTX(src, optionsAs[PresentationOption](opts)...)
 	case formatODP:
 		return FromODP(src, optionsAs[PresentationOption](opts)...)
+	case formatEPUB:
+		return FromEPUB(src, optionsAs[EPUBOption](opts)...)
+	case formatEML:
+		return FromEML(src, optionsAs[EmailOption](opts)...)
+	case formatMSG:
+		return FromMSG(src, optionsAs[EmailOption](opts)...)
 	}
 	panic(fmt.Sprintf("unknown test format %q", format))
 }

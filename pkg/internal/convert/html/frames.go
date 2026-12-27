@@ -785,7 +785,7 @@ func frameOptions(o Options, fd *frameDoc, w, h float64) Options {
 	o.MarginTop, o.MarginRight, o.MarginBottom, o.MarginLeft = 0, 0, 0, 0
 	o.Scale, o.SinglePage, o.NoShrinkToFit, o.OmitOutline = 1, true, true, true
 	o.Bands, o.PageCounterStart = nil, 0
-	o.frame = fd
+	o.frame, o.inset, o.place = fd, nil, nil
 	return o
 }
 

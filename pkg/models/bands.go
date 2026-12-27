@@ -3,7 +3,7 @@ package models
 import "slices"
 
 // PageBand is content drawn in the top or the bottom margin of the pages of an
-// HTML or Markdown source: a header with
+// HTML, Markdown, EPUB or email source: a header with
 // [github.com/gotenberg/litho/pkg/pdf.WithHeader], a footer with
 // [github.com/gotenberg/litho/pkg/pdf.WithFooter]. A value is safe for
 // concurrent reads.
@@ -119,7 +119,7 @@ type PageBand struct {
 	IgnoreDocumentStyles bool `json:"ignoreDocumentStyles"`
 }
 
-// PageSet selects pages of an HTML or Markdown source for a [PageBand]. The
+// PageSet selects pages of an HTML, Markdown, EPUB or email source for a [PageBand]. The
 // zero value selects every page; the constructors select one kind of page,
 // and [PageSet.Or] joins sets. A value is safe for concurrent reads.
 type PageSet struct {

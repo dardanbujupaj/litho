@@ -62,7 +62,7 @@ func (d *Document) validate(ctx context.Context, version Version, maxElems int, 
 	if err := v.outline(ctx, d.Outline, 1, &entries, nil); err != nil {
 		return fmt.Errorf("outline: %w", err)
 	}
-	return nil
+	return checkFiles(d.Files)
 }
 
 // validator carries what the checks of one document share.
@@ -528,6 +528,10 @@ func checkStroke(s *Stroke) error {
 func (v *validator) group(ctx context.Context, g *Group, depth int) error {
 	if depth >= maxGroupDepth {
 		return fmt.Errorf("%w: groups nested deeper than %d", ErrLimitExceeded, maxGroupDepth)
+	}
+	if g.Late != nil {
+		// It is checked as it is drawn ([docWriter.drawLate]).
+		return nil
 	}
 	m := g.Transform
 	for _, c := range []float64{m.A, m.B, m.C, m.D, m.E, m.F} {

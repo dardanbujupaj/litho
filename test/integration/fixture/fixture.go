@@ -71,6 +71,9 @@ const (
 	FormatPPTX     Format = "pptx"
 	FormatODP      Format = "odp"
 	FormatImage    Format = "image"
+	FormatEPUB     Format = "epub"
+	FormatEML      Format = "eml"
+	FormatMSG      Format = "msg"
 )
 
 // ErrUnsupportedFormat reports a document of a format litho does not

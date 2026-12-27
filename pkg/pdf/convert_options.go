@@ -94,6 +94,17 @@ type convertConfig struct {
 	hiddenSlides        bool
 	notes               models.Notes
 	handouts            int
+	emailAttachments    models.EmailAttachments
+	// emailKeep is email.Options.Keep, set by a conversion that merges the
+	// files of an email.
+	emailKeep func(n int) bool
+	// emailAfter is email.Options.After, the pages of those files.
+	emailAfter int
+	// emailSource is the email, read already, in place of the conversion's
+	// source, and lease what the steps of such a conversion hold of a pool,
+	// one after the other.
+	emailSource *office.Source
+	lease       *limits.Lease
 
 	// spool is typeset.Options.Spool and the hold of the conversion's
 	// typeset.PictureStore: zero in every public use, set by tests to
@@ -115,36 +126,55 @@ type TextOption interface {
 }
 
 // MarkdownOption tunes a conversion [FromMarkdown] makes. Every
-// [ConvertOption], every [MarginOption] and every [HTMLOption] is one too:
-// a Markdown source is laid out as the HTML it renders to.
+// [ConvertOption], every [MarginOption], every [WebOption] and every
+// [HTMLOption] is one too: a Markdown source is laid out as the HTML it
+// renders to.
 type MarkdownOption interface {
 	applyConvert(c *convertConfig)
 	markdownOption()
 }
 
 // HTMLOption tunes a conversion [FromHTML] or [FromMarkdown] makes. Every
-// [ConvertOption] and every [MarginOption] is one too.
+// [ConvertOption], every [MarginOption] and every [WebOption] is one too.
 type HTMLOption interface {
 	MarkdownOption
 	htmlOption()
 }
 
+// EPUBOption tunes a conversion [FromEPUB] makes. Every [ConvertOption],
+// every [MarginOption] and every [WebOption] is one too.
+type EPUBOption interface {
+	applyConvert(c *convertConfig)
+	epubOption()
+}
+
+// WebOption is an option of the sources written in HTML and laid out as a
+// browser prints them, the web sources: [FromHTML], [FromMarkdown],
+// [FromEPUB], [FromEML] and [FromMSG] take it.
+type WebOption interface {
+	HTMLOption
+	EPUBOption
+	EmailOption
+}
+
 // MarginOption is an option of the sources whose pages have margins:
-// [FromText], [FromHTML], [FromMarkdown], [FromDOCX], [FromODT], [FromXLSX],
-// [FromODS] and [FromCSV] take it. A presentation and an image have none.
+// [FromText], [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT],
+// [FromXLSX], [FromODS], [FromCSV], [FromEML] and [FromMSG] take it. A
+// presentation and an image have none.
 type MarginOption interface {
 	TextOption
-	HTMLOption
+	WebOption
 	WordProcessingOption
 	SheetOption
 }
 
 // SinglePageOption is an option of the sources litho can write on one page
-// sized to their content: [FromHTML], [FromMarkdown], [FromDOCX] and
-// [FromODT] take it.
+// sized to their content: [FromHTML], [FromMarkdown], [FromDOCX], [FromODT],
+// [FromEML] and [FromMSG] take it.
 type SinglePageOption interface {
 	HTMLOption
 	WordProcessingOption
+	EmailOption
 }
 
 // WordProcessingOption tunes a conversion [FromDOCX] or [FromODT] makes.
@@ -179,11 +209,20 @@ type SheetOption interface {
 
 // LocaleOption is an option of the sources whose values print in a
 // locale or whose encoding it may tell: [FromDOCX], [FromODT], [FromXLSX],
-// [FromODS], [FromCSV], [FromPPTX], [FromODP] and [FromText] take it.
+// [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromText], [FromEML] and
+// [FromMSG] take it.
 type LocaleOption interface {
 	OfficeOption
 	CSVOption
 	TextOption
+	EmailOption
+}
+
+// EmailOption tunes a conversion [FromEML] or [FromMSG] makes. Every
+// [ConvertOption], every [MarginOption] and every [WebOption] is one too.
+type EmailOption interface {
+	applyConvert(c *convertConfig)
+	emailOption()
 }
 
 // PresentationOption tunes a conversion [FromPPTX] or [FromODP] makes.
@@ -210,8 +249,9 @@ type ImageOption interface {
 }
 
 // ConvertOption is an option every conversion takes: each of [FromText],
-// [FromHTML], [FromMarkdown], [FromDOCX], [FromODT], [FromXLSX], [FromODS],
-// [FromCSV], [FromPPTX], [FromODP] and [FromImage] accepts it.
+// [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT], [FromXLSX],
+// [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromImage], [FromEML] and
+// [FromMSG] accepts it.
 type ConvertOption interface {
 	MarginOption
 	OfficeOption
@@ -225,6 +265,7 @@ type (
 	marginOption         func(*convertConfig)
 	textOption           func(*convertConfig)
 	htmlOption           func(*convertConfig)
+	webOption            func(*convertConfig)
 	markdownOption       func(*convertConfig)
 	singlePageOption     func(*convertConfig)
 	officeOption         func(*convertConfig)
@@ -234,25 +275,30 @@ type (
 	csvOption            func(*convertConfig)
 	presentationOption   func(*convertConfig)
 	localeOption         func(*convertConfig)
+	emailOption          func(*convertConfig)
 )
 
 func (f convertOption) applyConvert(c *convertConfig) { f(c) }
 func (convertOption) textOption()                     {}
 func (convertOption) htmlOption()                     {}
 func (convertOption) markdownOption()                 {}
+func (convertOption) epubOption()                     {}
 func (convertOption) wordProcessingOption()           {}
 func (convertOption) spreadsheetOption()              {}
 func (convertOption) csvOption()                      {}
 func (convertOption) presentationOption()             {}
 func (convertOption) imageOption()                    {}
+func (convertOption) emailOption()                    {}
 
 func (f marginOption) applyConvert(c *convertConfig) { f(c) }
 func (marginOption) textOption()                     {}
 func (marginOption) htmlOption()                     {}
 func (marginOption) markdownOption()                 {}
+func (marginOption) epubOption()                     {}
 func (marginOption) wordProcessingOption()           {}
 func (marginOption) spreadsheetOption()              {}
 func (marginOption) csvOption()                      {}
+func (marginOption) emailOption()                    {}
 
 func (f textOption) applyConvert(c *convertConfig) { f(c) }
 func (textOption) textOption()                     {}
@@ -261,6 +307,12 @@ func (f htmlOption) applyConvert(c *convertConfig) { f(c) }
 func (htmlOption) htmlOption()                     {}
 func (htmlOption) markdownOption()                 {}
 
+func (f webOption) applyConvert(c *convertConfig) { f(c) }
+func (webOption) htmlOption()                     {}
+func (webOption) markdownOption()                 {}
+func (webOption) epubOption()                     {}
+func (webOption) emailOption()                    {}
+
 func (f markdownOption) applyConvert(c *convertConfig) { f(c) }
 func (markdownOption) markdownOption()                 {}
 
@@ -268,6 +320,7 @@ func (f singlePageOption) applyConvert(c *convertConfig) { f(c) }
 func (singlePageOption) htmlOption()                     {}
 func (singlePageOption) markdownOption()                 {}
 func (singlePageOption) wordProcessingOption()           {}
+func (singlePageOption) emailOption()                    {}
 
 func (f officeOption) applyConvert(c *convertConfig) { f(c) }
 func (officeOption) wordProcessingOption()           {}
@@ -296,6 +349,10 @@ func (localeOption) spreadsheetOption()              {}
 func (localeOption) csvOption()                      {}
 func (localeOption) presentationOption()             {}
 func (localeOption) textOption()                     {}
+func (localeOption) emailOption()                    {}
+
+func (f emailOption) applyConvert(c *convertConfig) { f(c) }
+func (emailOption) emailOption()                    {}
 
 // WithPaper lays every page out on paper, whatever the source names: the
 // paper replaces the size and the orientation of an HTML document's @page
@@ -309,6 +366,9 @@ func (localeOption) textOption()                     {}
 //   - [FromHTML], [FromMarkdown]: a page whose @page size differs is laid
 //     out at that size and drawn scaled down to fit the paper, centred, the
 //     paper turned to the page's orientation.
+//   - [FromEPUB]: the same, and a fixed-layout page is scaled down to it.
+//   - [FromEML], [FromMSG]: the messages are laid out on the paper. They
+//     name no size: an @page size of theirs is not read.
 //   - [FromDOCX], [FromODT], [FromXLSX], [FromODS], [FromCSV]: every section
 //     or sheet is laid out again on the paper. A sheet fitted to a page
 //     count is fitted to the new paper.
@@ -325,8 +385,8 @@ func WithPaper(paper models.Paper) ConvertOption {
 }
 
 // WithDefaultPaper sets the paper of a source that names none: a text or
-// Markdown file, an HTML document without an @page size, a section or a sheet
-// without a page setup, a CSV file. Without it that paper is [models.PaperA4].
+// Markdown file, an email, a book or an HTML document without an @page size,
+// a section or a sheet without a page setup, a CSV file. Without it that paper is [models.PaperA4].
 // It never replaces a size the source names, which [WithPaper] does: a
 // presentation always names its slide size, and an image its own. Each side
 // must lie between 3 and 14,400 points, as [WithPaper] asks, or the conversion
@@ -384,7 +444,8 @@ func WithPageRanges(spec string) ConvertOption {
 // WithOutline sets whether the conversion writes a document outline: the
 // headings of an HTML or Markdown source, the paragraphs of a DOCX or ODT
 // source whose style has an outline level, the sheets of a spreadsheet, the
-// slides of a presentation. true is the default. A text source and an
+// slides of a presentation, the table of contents of a book, the messages of
+// an email and the headings of each. true is the default. A text source and an
 // image have no outline either way.
 func WithOutline(outline bool) ConvertOption {
 	return convertOption(func(c *convertConfig) { c.omitOutline = !outline })
@@ -450,8 +511,8 @@ func WithDerivedAltText(derived bool) ConvertOption {
 // source that show the current date or time take: the date and time fields
 // of a spreadsheet's headers and footers and of a slide, and in a text
 // document the fields of the current date, the current time and the print
-// date that the file neither fixes nor locks. An HTML or Markdown source
-// has no such field: a band of [WithHeader] shows a date written in its
+// date that the file neither fixes nor locks. A web source (see [WebOption])
+// has no such field, the date of an email being the one it was sent: a band of [WithHeader] shows a date written in its
 // HTML. A field of the date a document was created or
 // saved keeps what the file stores. The zero time, the default, leaves
 // every field showing what its file stored, or nothing where the file
@@ -475,6 +536,9 @@ func WithDate(t time.Time) ConvertOption {
 //   - ODT and ODP: the file name fields that are not fixed.
 //   - CSV: the name of the sheet, "budget", which the outline shows.
 //
+// A file attached to an email and merged with it
+// ([models.EmailAttachmentsMerged]) has the name the email gives it.
+//
 // No field shows a folder the source does not store. In a text document or a
 // presentation, a field that shows the folder, with the file name or without
 // it, keeps the path the source stores, which its last application wrote. A
@@ -493,7 +557,7 @@ func WithSourceFileName(name string) ConvertOption {
 // none, as a BCP 47 tag such as "en-US" or "ja": the language the file
 // declares for its text (ISO 32000-1, 14.9.2), the one that chooses
 // between the regional faces of a font family for Han characters, and, in
-// an HTML or Markdown source, the one whose patterns hyphenate the text
+// a web source (see [WebOption]), the one whose patterns hyphenate the text
 // under hyphens: auto that no lang attribute covers (see Hyphenation in
 // [Conversion]). Empty,
 // the default, leaves the language unset. It never replaces a language the
@@ -613,7 +677,9 @@ func WithConvertLogger(logger *slog.Logger) ConvertOption {
 // no more than it together. A DOCX, XLSX, PPTX, ODT, ODS or ODP source past
 // a sixty-fourth of [models.Limits.MaxConvertMemoryBytes] is copied there
 // whole as it is read, within [models.Limits.MaxConvertOutputBytes] and 1
-// GiB, and read from there.
+// GiB, and read from there; so are an EPUB source and an email. An email
+// merged with its attachments ([models.EmailAttachmentsMerged]) is copied there
+// whatever its size, with each file it carries and the pages each converts to.
 func WithConvertTempDir(dir string) ConvertOption {
 	return convertOption(func(c *convertConfig) { c.tempDir = dir })
 }
@@ -631,6 +697,16 @@ func WithConvertTempDir(dir string) ConvertOption {
 //     56.693 points, 2 cm. An @page margin of the source wins on its side,
 //     and an @page size the margins leave no room on prints without any,
 //     which [models.ConvertReport.Warnings] reports.
+//   - [FromEPUB]: a side no option sets is 2 cm too, but the options win over
+//     the @page margins of the book, as they do over an Office source. An
+//     HTML source differs because it prints as Chromium prints it, which
+//     keeps the page's own @page; no application sets that rule for a book,
+//     whose margins its publisher chose for the screen of a reader. An @page
+//     margin of [WithUserStylesheet] wins over the options. A cover picture
+//     and a fixed-layout page have none.
+//   - [FromEML], [FromMSG]: a side no option sets is 2 cm too. An @page rule
+//     of the message is not read; an @page margin of [WithUserStylesheet]
+//     wins on its side.
 //   - [FromDOCX], [FromODT]: the margins replace those of every section or
 //     page style, a gutter included on the left. In a document of mirrored
 //     margins the left one is the inside margin, the right one the outside.
@@ -763,19 +839,24 @@ func WithBaseURL(u string) HTMLOption {
 	return htmlOption(func(c *convertConfig) { c.baseURL = u })
 }
 
-// WithHTTPClient fetches the http and https resources an HTML or Markdown
-// source names, stylesheets, images and fonts, through client, each read up
-// to the caps of [WithResources]. The caller's client decides what the
+// WithHTTPClient fetches the http and https resources a web source (see
+// [WebOption]) names, stylesheets, images and fonts, through client, each read
+// up to the caps of [WithResources]. The caller's client decides what the
 // document may reach: its transport, its timeouts and its redirects. nil,
 // the default, leaves every such reference out with a warning. Each URL is
 // fetched once a conversion, and again when a [MemoryPool] stops the
-// conversion to start it again.
-func WithHTTPClient(client *http.Client) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.httpClient = client })
+// conversion to start it again. The bands of an email fetch theirs apart
+// from the message, and so does each file merged with it.
+//
+// The remote pictures of an email often tell its sender that it was opened,
+// and where: a client that fetches them does so too. A book holds its own
+// files, but for fonts, sound and video (EPUB 3.3, 3.6), and seldom needs one.
+func WithHTTPClient(client *http.Client) WebOption {
+	return webOption(func(c *convertConfig) { c.httpClient = client })
 }
 
-// WithRequiredResources sets whether a resource an HTML or Markdown source
-// names that does not load fails the conversion. false, the default,
+// WithRequiredResources sets whether a resource a web source (see
+// [WebOption]) names that does not load fails the conversion. false, the default,
 // leaves such a resource out and reports it as a warning; true ends the
 // conversion at the first one with an error wrapping
 // [ErrConvertResourceUnavailable] that names the resource and why it did
@@ -807,23 +888,26 @@ func WithHTTPClient(client *http.Client) HTMLOption {
 // @font-face rule, whether text uses it or not, and every stylesheet,
 // whatever medium it is for.
 //
+// With [models.EmailAttachmentsMerged] it holds for the attached files that
+// are web sources too.
+//
 // The client of [WithHTTPClient] still decides what the document may
 // reach: to fail on some statuses alone, set this option and let the
 // client's transport answer the others with an empty 200 response, which
 // loads and draws nothing.
-func WithRequiredResources(required bool) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.requiredResources = required })
+func WithRequiredResources(required bool) WebOption {
+	return webOption(func(c *convertConfig) { c.requiredResources = required })
 }
 
-// WithMediaType sets the media type the stylesheets of an HTML or Markdown
-// source are evaluated for: "print", the default, or "screen". Any other
+// WithMediaType sets the media type the stylesheets of a web source
+// (see [WebOption]) are evaluated for: "print", the default, or "screen". Any other
 // value fails the conversion with [ErrInvalidConvertOptions].
-func WithMediaType(media string) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.media = media })
+func WithMediaType(media string) WebOption {
+	return webOption(func(c *convertConfig) { c.media = media })
 }
 
-// WithMediaFeatures sets the discrete media features the @media rules of an
-// HTML or Markdown source evaluate against, by lowercase name, such as
+// WithMediaFeatures sets the discrete media features the @media rules of a
+// web source (see [WebOption]) evaluate against, by lowercase name, such as
 // "prefers-color-scheme": "dark" (Media Queries 5, 2.4). A feature absent
 // keeps its default, what a browser reports when it prints: a light colour
 // scheme, no preference for motion, contrast or transparency, no hover, no
@@ -833,42 +917,44 @@ func WithMediaType(media string) HTMLOption {
 // and scroll, scroll and fast for screen. A name that is not lowercase
 // fails the conversion with [ErrInvalidConvertOptions]. The map is read
 // when the conversion runs and must not change until then.
-func WithMediaFeatures(features map[string]string) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.mediaFeatures = features })
+func WithMediaFeatures(features map[string]string) WebOption {
+	return webOption(func(c *convertConfig) { c.mediaFeatures = features })
 }
 
-// WithScale scales the content of an HTML or Markdown source: 1, the
+// WithScale scales the content of a web source (see [WebOption]): 1, the
 // default, draws it as laid out; a scale in [0.1, 2] lays the content out
 // in the page area divided by it and draws it at that scale, the page
 // keeping its size and margins. Any other value, 0 included, fails the
-// conversion with [ErrInvalidConvertOptions].
-func WithScale(scale float64) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.scale, c.scaleSet = scale, true })
+// conversion with [ErrInvalidConvertOptions]. The block above an email's body
+// is scaled as the body is.
+func WithScale(scale float64) WebOption {
+	return webOption(func(c *convertConfig) { c.scale, c.scaleSet = scale, true })
 }
 
-// WithShrinkToFit sets whether an HTML or Markdown source wider than its
+// WithShrinkToFit sets whether a web source (see [WebOption]) wider than its
 // page area is shrunk to fit it. true, the default, lays it out at its
 // content's width, at most 1.5 times the area's, and draws it scaled down
 // to the area, as browsers print a wide document; false lays it out at the
-// area's width and lets the page clip what overflows.
-func WithShrinkToFit(shrink bool) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.noShrinkToFit = !shrink })
+// area's width and lets the page clip what overflows. Each document of a
+// book and each message of an email is fitted on its own.
+func WithShrinkToFit(shrink bool) WebOption {
+	return webOption(func(c *convertConfig) { c.noShrinkToFit = !shrink })
 }
 
-// WithCanvasBackground sets whether the canvas background of an HTML or
-// Markdown source prints. true, the default, prints every background; false
+// WithCanvasBackground sets whether the canvas background of a web
+// source (see [WebOption]) prints. true, the default, prints every background; false
 // drops the background colours and images of the html and body elements,
 // which paint the canvas (CSS Backgrounds 3, 2.11.1), and of every element
 // whose print-color-adjust computes to economy because it or an ancestor
 // below the root says so (CSS Color Adjust 1, 3.1); those elements keep
 // their borders and shadows. Every other element keeps its background, so
 // the page is white behind content whose own colours stay exact.
-func WithCanvasBackground(print bool) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.omitCanvasBackground = !print })
+func WithCanvasBackground(print bool) WebOption {
+	return webOption(func(c *convertConfig) { c.omitCanvasBackground = !print })
 }
 
-// WithFinishedAnimations sets the moment the CSS animations of an HTML or
-// Markdown source print at. false, the default, prints each at time zero,
+// WithFinishedAnimations sets the moment the CSS animations of a web
+// source (see [WebOption]) print at. false, the default, prints each at time zero,
 // its first keyframe or its fill before a delay, as a browser prints a
 // page that has just loaded; true prints each as it stands once finished:
 // its last keyframe by direction and iteration count where its fill mode
@@ -876,12 +962,12 @@ func WithCanvasBackground(print bool) HTMLOption {
 // first iteration of an animation that repeats forever. A paused
 // animation, and one on a scroll or a view timeline or on none, prints the
 // same either way. No transition runs either way.
-func WithFinishedAnimations(finished bool) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.finishedAnimations = finished })
+func WithFinishedAnimations(finished bool) WebOption {
+	return webOption(func(c *convertConfig) { c.finishedAnimations = finished })
 }
 
-// WithHeader draws band in the top margin of the pages of an HTML or Markdown
-// source that band.Pages selects, in the place of the page-margin boxes of
+// WithHeader draws band in the top margin of the pages of a web source
+// (see [WebOption]) that band.Pages selects, in the place of the page-margin boxes of
 // that margin (CSS Paged Media 3, 5). Several apply in order: on a page two
 // select, the later one draws, and one whose HTML is empty leaves the page to
 // the document's own boxes. None, the default, draws the margins as the
@@ -889,6 +975,12 @@ func WithFinishedAnimations(finished bool) HTMLOption {
 // and how it is laid out. Past 64 headers and footers together, a band whose
 // HTML and CSS pass 1 MiB together, or a band out of range, the conversion
 // fails with [ErrInvalidConvertOptions].
+//
+// A book and an email number and count the pages of the whole PDF. In an
+// email the bands take the styles of [WithUserStylesheet] and none of the
+// message's, so its sender changes nothing in them. With
+// [models.EmailAttachmentsMerged] they draw on the pages of the messages
+// alone: an attached file keeps the headers and footers it has.
 //
 // A band on every page but the first:
 //
@@ -905,20 +997,20 @@ func WithFinishedAnimations(finished bool) HTMLOption {
 //			CSS:  `.t::after { content: string(document-title) } .s::before { content: " | " string(section) }`,
 //		}),
 //	)
-func WithHeader(band models.PageBand) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.bands = append(c.bands, configBand{band: band}) })
+func WithHeader(band models.PageBand) WebOption {
+	return webOption(func(c *convertConfig) { c.bands = append(c.bands, configBand{band: band}) })
 }
 
-// WithFooter draws band in the bottom margin of the pages of an HTML or
-// Markdown source that band.Pages selects, as [WithHeader] draws one in the
+// WithFooter draws band in the bottom margin of the pages of a web
+// source (see [WebOption]) that band.Pages selects, as [WithHeader] draws one in the
 // top margin. Headers and footers are chosen apart: a footer never takes
 // the place of a header.
-func WithFooter(band models.PageBand) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.bands = append(c.bands, configBand{band: band, footer: true}) })
+func WithFooter(band models.PageBand) WebOption {
+	return webOption(func(c *convertConfig) { c.bands = append(c.bands, configBand{band: band, footer: true}) })
 }
 
-// WithFirstPageNumber numbers the first page of an HTML or Markdown source n,
-// and the pages after it on from there: the page counter that counter(page)
+// WithFirstPageNumber numbers the first page of a web source (see
+// [WebOption]) n, and the pages after it on from there: the page counter that counter(page)
 // shows in a [models.PageBand] and in a page-margin box starts at n (CSS Paged
 // Media 3, 6.1). 1 is the default. counter(pages) stays the page count (CSS
 // Paged Media 3, 6.1), and counter(last-page) of a band is the number of the
@@ -928,8 +1020,8 @@ func WithFooter(band models.PageBand) HTMLOption {
 // conversion with [ErrInvalidConvertOptions]. It numbers nothing else:
 // [WithPageRanges], the Pages and the PageRanges of a [models.PageBand] count
 // pages from 1 whatever their number.
-func WithFirstPageNumber(n int) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.firstPageNumber, c.firstPageNumberSet = n, true })
+func WithFirstPageNumber(n int) WebOption {
+	return webOption(func(c *convertConfig) { c.firstPageNumber, c.firstPageNumberSet = n, true })
 }
 
 // WithSinglePage writes the source on one page sized to its content: the
@@ -958,6 +1050,12 @@ func WithFirstPageNumber(n int) HTMLOption {
 // and show such a page 1/UserUnit as large; pdf.js shows it at its size.
 // PDF/A-4 and PDF/UA take the tall page as it is, and PDF/A-1 up to its
 // 32,767 points (ISO 19005-1, 6.1.12).
+//
+// # Emails
+//
+// Each message, the forwarded ones included, takes a page of its own, its
+// block above its body, laid out as an HTML source is. A book takes no such
+// option: it is written to be read a page at a time.
 //
 // # HTML and Markdown
 //
@@ -1038,30 +1136,31 @@ func WithSinglePage(single bool) SinglePageOption {
 	return singlePageOption(func(c *convertConfig) { c.singlePage = single })
 }
 
-// WithFractionalFontMetrics sets whether the lines of an HTML or Markdown
-// source use the fonts' fractional ascent, descent and line gap. false, the
+// WithFractionalFontMetrics sets whether the lines of a web source
+// (see [WebOption]) use the fonts' fractional ascent, descent and line gap. false, the
 // default, rounds them to whole CSS pixels first, as browsers do for
 // document text, so lines of line-height: normal sit where a browser puts
 // them; true keeps the fractions, as print formatters do.
-func WithFractionalFontMetrics(fractional bool) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.fractionalFontMetrics = fractional })
+func WithFractionalFontMetrics(fractional bool) WebOption {
+	return webOption(func(c *convertConfig) { c.fractionalFontMetrics = fractional })
 }
 
-// WithUserStylesheet adds the stylesheet css to an HTML or Markdown source
-// as a user stylesheet: its declarations cascade above the defaults of the
+// WithUserStylesheet adds the stylesheet css to a web source (see
+// [WebOption]) as a user stylesheet: its declarations cascade above the defaults of the
 // engine and below the document's own, and its !important declarations
 // above the document's (CSS Cascading 4, 6.2). It sets what the caller
 // wants of any document without editing it: an @page size or margin, a
 // page-margin box, a font, a rule hiding an element. Several stylesheets
 // apply in the order given. Its relative URLs resolve as the document's do.
 // It styles the bands of [WithHeader] and [WithFooter] too, unless they set
-// IgnoreDocumentStyles.
+// IgnoreDocumentStyles. It styles every document of a book, and the block
+// and the body of every message of an email.
 //
 // A stylesheet counts against the caps of [WithResources], and a construct
 // of it the engine does not support is reported as a warning, as one of the
 // document's is.
-func WithUserStylesheet(css string) HTMLOption {
-	return htmlOption(func(c *convertConfig) { c.userStylesheets = append(c.userStylesheets, css) })
+func WithUserStylesheet(css string) WebOption {
+	return webOption(func(c *convertConfig) { c.userStylesheets = append(c.userStylesheets, css) })
 }
 
 // DefaultMarkdownTemplate is the template a Markdown source renders into
@@ -1543,6 +1642,10 @@ func WithRowAndColumnHeadings(show bool) SheetOption {
 // digits. Excel's own print of an XLSX source under a locale other than
 // en-US is not followed: it was not measured.
 //
+// Of an email, it writes the date and the sizes of the files, and names the
+// fields of the block above the message in its language, in English for a
+// language litho has no words for.
+//
 // The default is [models.LocaleEnUS]; the zero Locale means it too, and
 // without the option no conversion writes another byte. A value that is
 // not one of the constants fails the conversion with
@@ -1694,4 +1797,44 @@ func WithNotes(view models.Notes) PresentationOption {
 // handout page down to fit the paper, never up, and centres it.
 func WithHandouts(slidesPerPage int) PresentationOption {
 	return presentationOption(func(c *convertConfig) { c.handouts = slidesPerPage })
+}
+
+// WithEmailAttachments sets what a conversion does with the files an email
+// carries: it attaches them to the PDF ([models.EmailAttachmentsEmbedded], the
+// default), only lists them ([models.EmailAttachmentsListed]), or converts
+// them and puts their pages after the message's
+// ([models.EmailAttachmentsMerged]). Any other value fails the conversion
+// with [ErrInvalidConvertOptions].
+//
+// Merged, a file is read by its name's extension, else by its declared type,
+// as the constructor of its format reads it, under the options of the email
+// that its format takes; a PDF is taken as it is. The bands and the page
+// numbers alone are the messages' ([WithHeader], [WithFooter],
+// [WithFirstPageNumber]): a file keeps the headers and the numbers it has,
+// whatever its format, and its pages are in the page count a band shows. The
+// files come in the order the page lists them, those of the forwarded
+// messages in their place, each under a bookmark of its name. A file stays
+// attached to the PDF, with a [models.WarningContentUnsupported], when no
+// constructor reads it, when it does not convert, when it is encrypted, and
+// past the first 100; so does a signed PDF beside its pages, which lose the
+// signature. The email and its files together keep within
+// [models.Limits.MaxConvertPages]. They are converted one after the other, each
+// within the memory limit on its own and the last one's memory given back before
+// the next begins, from and to temporary files ([WithConvertTempDir]): the whole
+// peaks as its most expensive file does, takes the time of all of them, and is
+// one conversion to a [MemoryPool]. [WithPageRanges] selects among the pages
+// of them all. A file that lacks a resource [WithRequiredResources] asks
+// for, or passes a limit under [WithStrictLimits], fails the conversion. A
+// PDF of a later version than [WithConvertVersion] names raises the version
+// of the whole to its own.
+//
+// [Writer.RemediatePDFA] removes the attached files its profile forbids, and
+// names each in [models.RemediationReport.Fixed]: PDF/A-1 all of them, PDF/A-2
+// and PDF/A-4 those that are not PDF/A themselves; PDF/A-3, PDF/A-4e and
+// PDF/A-4f keep them. The block at the top of the message lists what the email
+// carried, a removed file included: it is what the sender attached, not what
+// the PDF holds. [models.EmailAttachmentsMerged] keeps the content of the files
+// as pages under any profile.
+func WithEmailAttachments(mode models.EmailAttachments) EmailOption {
+	return emailOption(func(c *convertConfig) { c.emailAttachments = mode })
 }

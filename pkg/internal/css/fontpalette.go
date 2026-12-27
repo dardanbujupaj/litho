@@ -306,3 +306,10 @@ type paletteValuesRule struct {
 func (r *Resolver) FontPaletteValues(name string) []*PaletteValues {
 	return r.paletteValues[name]
 }
+
+// FontValues returns a resolver that answers [Resolver.FontFeatureValues] and
+// [Resolver.FontPaletteValues] as r does and cascades nothing: a caller that
+// has every style computed keeps it, and lets the rules go.
+func (r *Resolver) FontValues() *Resolver {
+	return &Resolver{featureValues: r.featureValues, paletteValues: r.paletteValues}
+}

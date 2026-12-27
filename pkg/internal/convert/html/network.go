@@ -115,7 +115,7 @@ func (r *resources) fetchTyped(ctx context.Context, u string) (fetched, error) {
 	if r.sealedOut(u) {
 		return fetched{}, errSealed
 	}
-	if isNetworkURL(u) {
+	if isNetworkURL(u) && r.file(u) == "" {
 		return r.fetchNetwork(ctx, u)
 	}
 	data, err := r.fetch(ctx, u)

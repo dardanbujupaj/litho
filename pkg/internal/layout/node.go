@@ -606,6 +606,11 @@ type Options struct {
 	// Effects 1, 6 and 7). found reports that url names a filter element.
 	// nil names none.
 	FilterSource func(ctx context.Context, url string, box typeset.Rect) (f *FilterRef, found bool)
+	// OtherSideFirst makes the first page a left page of a root laid out
+	// left to right and a right page of one laid out right to left, where
+	// CSS Page 3, 4.3.2 starts on the other side: the document follows an
+	// odd number of pages of another one.
+	OtherSideFirst bool
 	// MaxPages bounds the pages laid out; past it Layout fails with
 	// [limits.ErrTooManyPages]. Zero means [DefaultMaxPages].
 	MaxPages int

@@ -34,7 +34,7 @@ type ConvertReport struct {
 // the font directories of the conversion
 // ([github.com/gotenberg/litho/pkg/pdf.WithConvertFontDirs], else the
 // system's), embedded in the document, or loaded by an @font-face rule of
-// an HTML or Markdown source.
+// an HTML, Markdown, EPUB or email source.
 //
 // Not missing: a family the document declares and no printed text uses; a
 // character a family that is present lacks, which another face draws (a

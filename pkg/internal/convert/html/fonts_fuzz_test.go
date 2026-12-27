@@ -24,7 +24,7 @@ func FuzzLoadFontFace(f *testing.F) {
 		base := testFonts(t)
 		res := newResources(fstest.MapFS{"f": {Data: data}})
 		rule := css.FontFace{Family: "F", Sources: []css.FontSource{{URL: rootPrefix + "f"}}, WeightMin: 400, WeightMax: 400}
-		set, _ := loadFontFaces(ctx, []css.FontFace{rule}, res, base, nil)
+		set, _ := loadFontFaces(ctx, []css.FontFace{rule}, res, base, nil, nil)
 		fonts := base.WithFaces(set)
 		style := text.Style{Families: []string{"F"}, Size: 12, Weight: 700, Italic: true}
 		lines, _, err := fonts.Layout(ctx, []text.Run{{Text: "AB Épé一 X", Style: style}}, 100, text.Options{})

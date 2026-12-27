@@ -29,7 +29,7 @@ import (
 //     neither of a figure; through a div, at the start of the body, after
 //     an empty span or an empty p, under a cell's padding, and at the end
 //     of a floated body; an author's margin: 1em 0 stays.
-func quirksOf(n *dom.Node, st *css.Style) layout.Quirks {
+func (b *builder) quirksOf(n *dom.Node, st *css.Style) layout.Quirks {
 	if st == nil || st.WritingMode != css.HorizontalTB {
 		return 0
 	}
@@ -41,12 +41,15 @@ func quirksOf(n *dom.Node, st *css.Style) layout.Quirks {
 			q |= layout.QuirkyNowrap
 		}
 	case atom.Html:
-		if n.Parent != nil && n.Parent.Type == dom.DocumentNode {
+		if n.Parent != nil && n.Parent.Type == dom.DocumentNode && b.frameOpts.inset == nil {
 			q = layout.FillsViewport
 		}
 	case atom.Body:
 		if p := n.Parent; p != nil && p.DataAtom == atom.Html && p.Namespace == "" && p.Parent != nil && p.Parent.Type == dom.DocumentNode {
-			q = layout.QuirkyContainer | layout.FillsViewport
+			q = layout.QuirkyContainer
+			if b.frameOpts.inset == nil {
+				q |= layout.FillsViewport
+			}
 		}
 	case atom.P, atom.Pre, atom.Xmp, atom.Listing, atom.Plaintext:
 		if !st.AuthorMarginBottom {

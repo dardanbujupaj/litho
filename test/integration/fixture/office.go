@@ -549,7 +549,7 @@ func (o *Office) Conversion(src io.Reader, extra ...pdf.ConvertOption) (*pdf.Con
 		return pdf.FromPPTX(src, all...), nil
 	case FormatImage:
 		return pdf.FromImage(src, optionsAs[pdf.ImageOption](common)...), nil
-	case FormatText, FormatHTML, FormatMarkdown:
+	case FormatText, FormatHTML, FormatMarkdown, FormatEPUB, FormatEML, FormatMSG:
 	}
 	return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, o.Format)
 }
@@ -676,7 +676,7 @@ func (o *Office) options() officeOptions {
 			opts.slides = append(opts.slides, pdf.WithHandouts(o.Options.Handouts))
 			opts.litho = append(opts.litho, "handouts")
 		}
-	case FormatText, FormatHTML, FormatMarkdown, FormatImage:
+	case FormatText, FormatHTML, FormatMarkdown, FormatImage, FormatEPUB, FormatEML, FormatMSG:
 	}
 	if o.Options.Locale != "" {
 		loc := pdf.WithLocale(models.Locale(o.Options.Locale))

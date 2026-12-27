@@ -291,6 +291,6 @@ func svgImageOptions(o Options, res *resources, u string) Options {
 	}
 	o.frame = &frameDoc{url: u, base: u, links: u, res: sealed, depth: maxFrameDepth}
 	o.UserStylesheets, o.Bands, o.OmitOutline = nil, nil, true
-	o.mode, o.shadows = css.NoQuirks, nil
+	o.mode, o.shadows, o.inset, o.place = css.NoQuirks, nil, nil, nil
 	return o
 }

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/net/html/atom"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -26,6 +27,12 @@ type collector struct {
 	// ([css.ParseOptions.Quirks]); a user sheet is parsed as it is
 	// written.
 	quirks bool
+	// noPageRules drops the @page rules of the author's sheets ([Inset]),
+	// noPageMargins the margins they set ([Part.KeepMargins]).
+	noPageRules, noPageMargins bool
+	// shared keeps the linked sheets for the other parts of a larger
+	// document ([Part]), nil for a document of its own.
+	shared *Shared
 
 	styles   int
 	warnings []typeset.Warning
@@ -57,6 +64,7 @@ func (c *collector) stylesheets(ctx context.Context, user []string, elems []*dom
 			s = c.linkElement(ctx, n)
 		}
 		if s != nil {
+			c.dropPages(s)
 			sheets = append(sheets, css.Sheet{Sheet: s, Origin: css.Author, Owner: n})
 		}
 	}
@@ -72,11 +80,23 @@ func (c *collector) stylesheets(ctx context.Context, user []string, elems []*dom
 				s = c.linkElement(ctx, n)
 			}
 			if s != nil {
+				c.dropPages(s)
 				sheets = append(sheets, css.Sheet{Sheet: s, Origin: css.Author, Scope: ts.root, Owner: n})
 			}
 		}
 	}
 	return sheets
+}
+
+// dropPages removes from s, a sheet of the author, what it asks of pages
+// that are not its own.
+func (c *collector) dropPages(s *css.Stylesheet) {
+	switch {
+	case c.noPageRules:
+		s.DropPageRules()
+	case c.noPageMargins:
+		s.DropPageMargins()
+	}
 }
 
 // userSheet parses body, the n-th user stylesheet. It is held to the caps
@@ -153,7 +173,14 @@ func (c *collector) linkElement(ctx context.Context, n *dom.Node) *css.Styleshee
 			return nil
 		}
 	}
-	f, err := c.res.fetchTyped(ctx, resolveRef(c.base, href))
+	media, _ := attr(n, "media")
+	key := sheetKey{url: resolveRef(c.base, href), media: media, quirks: c.quirks}
+	if s := c.shared.sheet(key); s != nil {
+		return s
+	}
+	mem := limits.BudgetFrom(ctx)
+	before := mem.Passing()
+	f, err := c.res.fetchTyped(ctx, key.url)
 	if err == nil && f.mediaType != "" && f.mediaType != "text/css" {
 		// A stylesheet served under another type is not applied (HTML
 		// Standard, 4.6.7.18, the fetch and process steps for a
@@ -161,16 +188,21 @@ func (c *collector) linkElement(ctx context.Context, n *dom.Node) *css.Styleshee
 		err = fmt.Errorf("%w: it is served as %s", errStylesheetMIMEType, f.mediaType)
 	}
 	if err != nil {
-		if ctx.Err() != nil || c.res.failLoad("stylesheet", resolveRef(c.base, href), err) {
+		if ctx.Err() != nil || c.res.failLoad("stylesheet", key.url, err) {
 			return nil
 		}
 		c.warn(warningCode(err), warn.Approximated, fmt.Sprintf("the stylesheet %s was left out: %v", shownURL(strings.TrimSpace(href)), err))
 		return nil
 	}
-	media, _ := attr(n, "media")
 	// Its url() values and imports resolve against its own URL, the
 	// response's after redirects (CSS Values 4, 4.5.1).
-	return c.parse(ctx, f.data, f.url, media, "", c.quirks)
+	s := c.parse(ctx, f.data, f.url, media, "", c.quirks)
+	if c.shared != nil && s != nil {
+		// The rules last as long as the parts that share them.
+		mem.Keep(mem.Passing() - before)
+		c.shared.sheets[key] = s
+	}
+	return s
 }
 
 // parse parses body, the stylesheet at u, under the media query list

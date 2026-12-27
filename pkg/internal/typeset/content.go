@@ -945,6 +945,9 @@ func (p *pageWriter) ops(ctx context.Context, ops []PathOp) error {
 //     translation, those within the page included, made the file 0.25%
 //     larger; keeping those as cm leaves it byte for byte as it was.
 func (p *pageWriter) group(ctx context.Context, g *Group, opacity float64) error {
+	if g.Late != nil {
+		return p.late(ctx, g.Late, opacity)
+	}
 	p.endMark()
 	p.buf.WriteString("q\n")
 	p.alpha = append(p.alpha, p.currentAlpha())

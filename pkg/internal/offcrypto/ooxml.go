@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/gotenberg/litho/pkg/internal/cfb"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 )
 
@@ -58,24 +59,24 @@ func OpenOOXML(ctx context.Context, data []byte, password string) ([]byte, error
 	if IsZip(data) {
 		return data, nil
 	}
-	if !bytes.HasPrefix(data, cfbSignature) {
+	if !bytes.HasPrefix(data, cfb.Signature) {
 		return nil, fmt.Errorf("%w: neither a zip package nor a compound file", office.ErrMalformed)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cf, err := readCFB(ctx, data)
+	cf, err := cfb.Read(ctx, bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
-	info, ok, err := cf.stream(ctx, "EncryptionInfo")
+	info, ok, err := cf.Stream(ctx, "EncryptionInfo")
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, classifyBinary(ctx, cf)
 	}
-	pkg, ok, err := cf.stream(ctx, "EncryptedPackage")
+	pkg, ok, err := cf.Stream(ctx, "EncryptedPackage")
 	if err != nil {
 		return nil, err
 	}
@@ -151,8 +152,8 @@ func parseEncryptionInfo(info []byte) (packageScheme, error) {
 // classifyBinary names what a compound file without EncryptionInfo is: a
 // binary Word, Excel or PowerPoint document, encrypted (office.ErrEncrypted)
 // or not (office.ErrMalformed), or something else (office.ErrMalformed).
-func classifyBinary(ctx context.Context, cf *cfbFile) error {
-	if wd, ok, err := cf.stream(ctx, "WordDocument"); err != nil {
+func classifyBinary(ctx context.Context, cf *cfb.File) error {
+	if wd, ok, err := cf.Stream(ctx, "WordDocument"); err != nil {
 		return err
 	} else if ok {
 		// MS-DOC, 2.5.2: FibBase.fEncrypted is bit 8 of the flags at offset
@@ -163,7 +164,7 @@ func classifyBinary(ctx context.Context, cf *cfbFile) error {
 		return fmt.Errorf("%w: a Word 97-2003 binary document (MS-DOC), not an OOXML package", office.ErrMalformed)
 	}
 	for _, name := range []string{"Workbook", "Book"} {
-		wb, ok, err := cf.stream(ctx, name)
+		wb, ok, err := cf.Stream(ctx, name)
 		if err != nil {
 			return err
 		}
@@ -174,12 +175,12 @@ func classifyBinary(ctx context.Context, cf *cfbFile) error {
 			return fmt.Errorf("%w: an Excel 97-2003 binary workbook (MS-XLS), not an OOXML package", office.ErrMalformed)
 		}
 	}
-	if _, ok, err := cf.stream(ctx, "PowerPoint Document"); err != nil {
+	if _, ok, err := cf.Stream(ctx, "PowerPoint Document"); err != nil {
 		return err
 	} else if ok {
 		// MS-PPT, 2.3.7: an encrypted presentation carries the
 		// EncryptedSummary stream.
-		if _, enc, err := cf.stream(ctx, "EncryptedSummary"); err != nil {
+		if _, enc, err := cf.Stream(ctx, "EncryptedSummary"); err != nil {
 			return err
 		} else if enc {
 			return fmt.Errorf("%w: an encrypted PowerPoint 97-2003 binary presentation (MS-PPT), whose encryption is not read", office.ErrEncrypted)

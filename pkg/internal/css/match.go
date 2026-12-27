@@ -139,6 +139,16 @@ func attr(n *html.Node, name string) (string, bool) {
 	return "", false
 }
 
+// opsAttr returns the value of n's attribute name of EPUB's namespace.
+func opsAttr(n *html.Node, name string) (string, bool) {
+	for _, a := range n.Attr {
+		if a.Namespace == OPSAttributeNamespace && eqFold(a.Key, name) {
+			return a.Val, true
+		}
+	}
+	return "", false
+}
+
 func hasAttr(n *html.Node, name string) bool {
 	_, ok := attr(n, name)
 	return ok
@@ -356,7 +366,7 @@ func (m *matcher) anyMatchesHost(list []*complexSel, n *html.Node) bool {
 // the pseudo-classes [matcher.featurelessCompound] lists, a :not() whose
 // every argument ends in such a compound.
 func featurelessCapable(c *compound) bool {
-	if c.never || c.typed || c.tag != "" || len(c.ids)+len(c.classes)+len(c.attrs) > 0 || len(c.pseudos) == 0 {
+	if c.void() || c.typed || c.tag != "" || len(c.ids)+len(c.classes)+len(c.attrs) > 0 || len(c.pseudos) == 0 {
 		return false
 	}
 	for i := range c.pseudos {
@@ -433,7 +443,7 @@ const maxShadowAncestors = 1 << 16
 
 // compound matches one compound selector.
 func (m *matcher) compound(c *compound, n *html.Node) bool {
-	if !m.charge(1) || c.never || !c.ns.holds(n) {
+	if !m.charge(1) || c.void() || !c.ns.holds(n) {
 		return false
 	}
 	// Names compare ASCII case-insensitively (Selectors 4, 5.1 and HTML,
@@ -490,11 +500,14 @@ var caseInsensitiveAttrs = map[string]bool{
 // matchAttr matches an attribute selector (Selectors 4, 6).
 func matchAttr(a *attrSel, n *html.Node) bool {
 	v, ok := attr(n, a.name)
+	if a.ops {
+		v, ok = opsAttr(n, a.name)
+	}
 	if !ok {
 		return false
 	}
 	want := a.value
-	fold := a.fold || n.Namespace == "" && caseInsensitiveAttrs[a.name]
+	fold := a.fold || n.Namespace == "" && !a.ops && caseInsensitiveAttrs[a.name]
 	if fold {
 		v, want = lower(v), lower(want)
 	}
@@ -1019,7 +1032,7 @@ func ancestorFeatures(s *complexSel) []uint64 {
 			continue
 		}
 		p := &s.parts[i]
-		if p.never || p.ns == nsUnknown {
+		if p.void() {
 			continue
 		}
 		if p.tag != "" {

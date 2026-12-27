@@ -60,7 +60,9 @@ func convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts Options
 	ctx, o, done := requireResources(ctx, o)
 	defer done()
 	o.frames = newFrameSet(fonts, lay)
-	o.account = newResourceAccount(o.ResourcesRead)
+	if o.account == nil {
+		o.account = newResourceAccount(o.ResourcesRead)
+	}
 	out, err := convertChecked(ctx, src, fonts, o, lay)
 	if failure := resourceFailure(ctx); failure != nil {
 		// The context ended at a required resource: its error, not the
@@ -87,16 +89,23 @@ func convertChecked(ctx context.Context, src io.Reader, fonts *text.Fonts, o Opt
 		return nil, err
 	}
 	o.mode, o.shadows = mode, shadows
+	out, _, err := convertTree(ctx, doc, len(data), fonts, o, lay)
+	return out, err
+}
+
+// convertTree lays the parsed document doc out, whose source holds size
+// bytes, and returns it with where its elements landed when it is a [Part].
+func convertTree(ctx context.Context, doc *dom.Node, size int, fonts *text.Fonts, o Options, lay layoutFunc) (*typeset.Document, map[string]typeset.Dest, error) {
 	// Every layout pass prepares the tree again, so it lives until the
 	// document is assembled: its charge is given back as Convert returns.
-	charged, err := chargeTree(ctx, doc, shadows, len(data))
+	charged, err := chargeTree(ctx, doc, o.shadows, size)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer limits.BudgetFrom(ctx).Release(charged)
 	p, res, err := prepareAndLayOut(ctx, doc, o, fonts, newPrintSetup(o), lay, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s, again := p.refit(res); again {
 		// The document is wider than its page area: lay it out again, its
@@ -108,26 +117,26 @@ func convertChecked(ctx context.Context, src io.Reader, fonts *text.Fonts, o Opt
 		choices := res.PositionChoices
 		keep := func(p *prepared) { p.layout.PositionChoices = choices }
 		if p, res, err = prepareAndLayOut(ctx, doc, o, fonts, s, lay, keep); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if res, err = layOutTargets(ctx, lay, p, res); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for n := 0; n < maxRoomLayouts && p.roomed(len(res.Pages)); n++ {
 		if p, err = p.makeRoom(ctx, doc, len(res.Pages)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if res, err = layOut(ctx, lay, p); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if res, err = layOutTargets(ctx, lay, p, res); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	out, err := p.assemble(res)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out.Warnings = append(out.Warnings, o.frames.take()...)
 	if p.singleCut(res) {
@@ -139,12 +148,18 @@ func convertChecked(ctx context.Context, src io.Reader, fonts *text.Fonts, o Opt
 	// pages are not charged, so nothing is held for a document never
 	// returned.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := chargePages(ctx, out); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	anchors := p.anchors
+	if l := o.late(); l != nil {
+		if err := l.add(ctx, p); err != nil {
+			return nil, nil, err
+		}
+	}
+	return out, anchors, nil
 }
 
 // makeRoom readies the next layout of [RoomContent] after one whose page
@@ -259,9 +274,16 @@ type prepared struct {
 	// and b lay out and fill the page-margin boxes, the headers and the
 	// footers.
 	pages *pageSetup
+	// firstMargin is what the margins of the first page show.
+	firstMargin marginArt
+	// bandRes are the resources of the bands where they are not the
+	// document's, nil otherwise.
+	bandRes *resources
 	// infos are the pages the layout laid out, in order, once it called
 	// layout.Options.MarginContent for them.
 	infos []layout.PageInfo
+	// late are the pages whose margins are drawn later ([Late]).
+	late []latePage
 	// turns are the page-orientation of each page the layout laid out,
 	// in order, nil when no @page rule turns a page.
 	turns []css.PageTurn
@@ -275,6 +297,9 @@ type prepared struct {
 	// the document's @font-face faces ahead of it.
 	fonts *text.Fonts
 	b     *builder
+	// anchors are where the elements of the source with an id landed, once
+	// the document is assembled.
+	anchors map[string]typeset.Dest
 }
 
 // heading is an element of the content tree the outline lists (CSS
@@ -316,8 +341,11 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		o.frames = newFrameSet(fonts, layout.Layout)
 	}
 	docURL := documentBase(o.BaseURL)
-	if o.frame != nil {
+	switch {
+	case o.frame != nil:
 		docURL = o.frame.base
+	case o.part != nil:
+		docURL = o.part.url()
 	}
 	scan, err := scanDocument(ctx, doc, o.shadows, docURL, o.elementCap())
 	if err != nil {
@@ -353,13 +381,23 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		return p.b.foreign
 	}
 	res.client = o.HTTPClient
+	if o.inset != nil {
+		res.fileOf = o.inset.File
+	}
 	res.stop = o.stop
 	if o.frame == nil {
 		res.pdf14 = o.Version == typeset.Version14
 	}
-	c := &collector{res: res, base: scan.resourceBase, logger: o.Logger, quirks: o.mode == css.Quirks}
+	c := &collector{res: res, base: scan.resourceBase, logger: o.Logger, quirks: o.mode == css.Quirks, noPageRules: o.inset != nil}
+	if o.part != nil {
+		c.shared, c.noPageMargins = o.part.Shared, o.part.KeepMargins
+	}
+	user := o.UserStylesheets
+	if o.inset != nil && o.inset.Style != "" && o.frame == nil {
+		user = append([]string{o.inset.Style}, user...)
+	}
 	docSheets := func() []css.Sheet {
-		sheets := c.stylesheets(ctx, o.UserStylesheets, scan.sheets, scan.shadowSheets)
+		sheets := c.stylesheets(ctx, user, scan.sheets, scan.shadowSheets)
 		if scan.math {
 			// MathML Core, 2.2.2: a document holding MathML holds the rules
 			// of its user agent stylesheet, after HTML's.
@@ -392,7 +430,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	// The direction that decides whether the first page is a left or a
 	// right one is not known before the cascade: the viewport takes a
 	// left-to-right document's.
-	first, _, err := pageBox(ctx, resolver, o, pageSel(0, false))
+	first, _, err := paperBox(ctx, resolver, o, pageSel(0, false))
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +454,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		resolver = css.NewResolver(media, sheets)
 	}
 
-	faceSet, fontWarns := loadFontFaces(ctx, resolver.FontFaces(), res, fonts, o.Logger)
+	faceSet, fontWarns := loadFontFaces(ctx, resolver.FontFaces(), res, fonts, o.Logger, c.shared)
 	if fonts != nil {
 		fonts = fonts.WithFaces(faceSet)
 		if scan.math {
@@ -441,7 +479,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		// The first page takes the root's start page value (CSS Page 3,
 		// 4.1), and the viewport units its page area: compute again when
 		// that page's area is not the one assumed.
-		named, _, err := pageBox(ctx, resolver, o, css.PageSelector{Name: name, First: true, Right: true, Index: 1})
+		named, _, err := paperBox(ctx, resolver, o, css.PageSelector{Name: name, First: true, Right: true, Index: 1})
 		if err != nil {
 			return nil, err
 		}
@@ -460,7 +498,11 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	}
 	rootStyle := computed.Style(scan.root)
 	rtl := rootStyle != nil && rootStyle.Direction == css.RTL
-	page, pageAt, pageWarns, err := pageBoxes(ctx, resolver, o, rtl)
+	// leftFirst reports a first page on the left: the first page of a
+	// document written right to left, or of a part that follows an odd
+	// number of pages of one written left to right.
+	leftFirst := rtl != (o.pagesBefore()%2 == 1)
+	page, pageAt, pageWarns, err := pageBoxes(ctx, resolver, o, leftFirst)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +527,12 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 
 	// The bands are built first: the source's builder records what their
 	// cross-references read at their targets.
+	var guestRes *resources
 	env := bandEnv{o: o, scan: scan, sheets: bandSheets, media: media, res: res, c: c, opts: computeOpts, factor: setup.factor}
+	if o.inset != nil && len(o.Bands) > 0 {
+		env.guest(ctx)
+		guestRes = env.res
+	}
 	bands, bandBoxes, bandWarns, err := buildBands(ctx, env, rootStyle)
 	if err != nil {
 		return nil, err
@@ -520,6 +567,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		FilterSource:     b.filterSource,
 		MaskSource:       b.maskSource,
 		MaxPages:         o.MaxPages,
+		OtherSideFirst:   leftFirst != rtl,
 		Logger:           o.Logger,
 		// The cascade charged the styles it computed for as long as
 		// the document tree lives, which outlives the layout.
@@ -556,11 +604,12 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		first:     sourceFirst,
 		svg:       &res.svg,
 		res:       res.resourceAccount,
-		pages:     newPageSetup(ctx, resolver, o, rtl, rootStyle),
+		pages:     newPageSetup(ctx, resolver, o, leftFirst, rootStyle),
 		fonts:     fonts,
 		b:         b,
 		bands:     bands,
 		bandBoxes: bandBoxes,
+		bandRes:   guestRes,
 	}
 	if b.lines != nil {
 		p.layout.FirstLine = b.lines
@@ -609,6 +658,9 @@ func (p *prepared) assemble(res *layout.Result) (*typeset.Document, error) {
 		}
 		keep = append(keep, k)
 	}
+	if len(res.Pages) > 0 {
+		p.insetFirst(res.Pages[0])
+	}
 	// at maps a page of the layout to its 1-based number in the output,
 	// 0 for a page left out; places holds each kept page's placement.
 	at := make([]int, len(res.Pages))
@@ -650,14 +702,16 @@ func (p *prepared) assemble(res *layout.Result) (*typeset.Document, error) {
 		culled = cullPage(pg) || culled
 		doc.Pages = append(doc.Pages, pg)
 	}
-	if !p.o.OmitOutline {
-		anchors := make(map[string]typeset.Dest, len(res.Anchors))
+	if !p.o.OmitOutline || p.o.part != nil {
+		p.anchors = make(map[string]typeset.Dest, len(res.Anchors))
 		for id, d := range res.Anchors {
 			if d, ok := dest(d); ok {
-				anchors[id] = d
+				p.anchors[id] = d
 			}
 		}
-		doc.Outline = outline(p.headings, anchors)
+	}
+	if !p.o.OmitOutline {
+		doc.Outline = outline(p.headings, p.anchors)
 	}
 	if len(keep) < len(res.Pages) || culled {
 		typeset.PruneStructure(doc)
@@ -676,6 +730,11 @@ func (p *prepared) assemble(res *layout.Result) (*typeset.Document, error) {
 			w.Message = displayURL(w.Message)
 			doc.Warnings = append(doc.Warnings, w)
 		}
+	}
+	if p.bandRes != nil {
+		doc.Warnings = append(doc.Warnings, p.bandRes.svg.images.Take()...)
+		doc.Warnings = append(doc.Warnings, p.bandRes.svg.inline.Take()...)
+		doc.Warnings = append(doc.Warnings, p.bandRes.reduced.take()...)
 	}
 	if err := p.pages.err; err != nil {
 		return nil, err

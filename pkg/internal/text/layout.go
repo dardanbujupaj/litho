@@ -970,12 +970,12 @@ func (m fixedFontmap) ResolveFace(rune) *font.Face {
 	return m.face
 }
 
-// split itemizes in.Text[in.RunStart:in.RunEnd] by direction, script and
-// face with go-text's segmenter, in pieces of at most [maxBidiRunes]
+// split itemizes in.Text[in.RunStart:in.RunEnd], which face draws, by direction
+// and script with go-text's segmenter, in pieces of at most [maxBidiRunes]
 // characters cut by [bidiCut], so its bidi algorithm never sees more at
 // once. ctx's error stops it between two pieces. The items are the
 // caller's.
-func (st *layoutState) split(ctx context.Context, in shaping.Input, faces shaping.Fontmap) ([]shaping.Input, error) {
+func (st *layoutState) split(ctx context.Context, in shaping.Input, face fixedFontmap) ([]shaping.Input, error) {
 	var items []shaping.Input
 	for start, end := in.RunStart, in.RunEnd; start < end; {
 		if err := ctx.Err(); err != nil {
@@ -983,11 +983,44 @@ func (st *layoutState) split(ctx context.Context, in shaping.Input, faces shapin
 		}
 		piece := in
 		piece.RunStart, piece.RunEnd = start, bidiCut(in.Text, start, end)
-		items = append(items, st.kit.seg.Split(piece, faces)...)
+		if i := oneItem(piece); i >= 0 {
+			// The segmenter finds for the character what it finds for all.
+			one := piece
+			one.RunStart, one.RunEnd = i, i+1
+			items = append(items, st.kit.seg.Split(one, face)...)
+			items[len(items)-1].RunStart, items[len(items)-1].RunEnd = piece.RunStart, piece.RunEnd
+		} else {
+			items = append(items, st.kit.seg.Split(piece, face)...)
+		}
 		start = piece.RunEnd
 	}
 	joinSuffixConnectors(items)
 	return items, nil
+}
+
+// oneItem returns a character of the script of in's text when that is one item:
+// horizontal text that runs left to right, in one script beside characters
+// common to all. It returns -1 for any other text. Most text is one item, and
+// the segmenter's bidi algorithm allocates as much for it as for any.
+func oneItem(in shaping.Input) int {
+	if in.Direction != di.DirectionLTR || needsBidi(in.Text[in.RunStart:in.RunEnd], LeftToRight) {
+		return -1
+	}
+	at, script := -1, language.Common
+	for i := in.RunStart; i < in.RunEnd; i++ {
+		r := in.Text[i]
+		if paragraphSeparator(r) {
+			return -1
+		}
+		switch s := language.LookupScript(r); {
+		case !s.Strong() || s == script:
+		case at >= 0:
+			return -1
+		default:
+			at, script = i, s
+		}
+	}
+	return at
 }
 
 // MongolianSuffixConnector is the narrow no-break space, which joins a

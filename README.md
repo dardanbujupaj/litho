@@ -54,20 +54,22 @@ violations, err := r.ValidatePDFAReport(ctx, models.PDFA2b)
 | Source                               | Constructors                       | Follows the print of |
 | ------------------------------------ | ---------------------------------- | -------------------- |
 | HTML with its CSS, Markdown          | `FromHTML`, `FromMarkdown`         | Chromium             |
+| EPUB 2 and EPUB 3 books              | `FromEPUB`                         |                      |
 | Word, Excel, PowerPoint (OOXML)      | `FromDOCX`, `FromXLSX`, `FromPPTX` | Office for the web   |
 | Writer, Calc, Impress (OpenDocument) | `FromODT`, `FromODS`, `FromODP`    | LibreOffice          |
 | CSV                                  | `FromCSV`                          | LibreOffice          |
 | Plain text                           | `FromText`                         |                      |
 | Images, SVG, SVGZ, EMF and WMF       | `FromImage`                        |                      |
+| Emails (.eml, Outlook .msg)          | `FromEML`, `FromMSG`               |                      |
 
 - The output is a tagged PDF. PDF/A and PDF/UA conformance comes from a remediation stage after the conversion.
 - Text is drawn in the fonts installed, or in those of the directories you name. Install the fonts your documents use.
 - No script runs in an HTML document.
-- The legacy `.doc`, `.xls` and `.ppt` formats and RTF are not read.
+- The legacy `.doc`, `.xls` and `.ppt` formats and RTF are not read. An Outlook message in rich text prints as plain text.
 
 ## Features
 
-- **Convert** text, web and office documents and images to tagged PDF: one constructor per format with the options of that format alone, as the first stage of a pipeline or several at once, merged. Every conversion reports what it left out or drew differently, and the font families it lacked.
+- **Convert** text, web and office documents, emails and images to tagged PDF: one constructor per format with the options of that format alone, as the first stage of a pipeline or several at once, merged. Every conversion reports what it left out or drew differently, and the font families it lacked.
 - **Extract** text with layout inference, positioned text, tables, images decoded to sRGB, annotations, form fields, bookmarks, attachments, and PDF 2.0 data (geospatial, measurements, 3D, formulas).
 - **Validate** PDF/A (every part and level), PDF/UA-1 and UA-2, WTPDF 1.0, Factur-X and ZUGFeRD, with the clause, test number and severity of each violation.
 - **Remediate** PDF/A, PDF/UA and WTPDF violations, to one profile or to a PDF/A and PDF/UA pair at once, embedding the fonts you supply, behind an integrity check that rolls back a fix that degrades the document.
