@@ -1,6 +1,7 @@
 package email
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,10 +18,6 @@ import (
 
 // Anti-DoS caps, not spec-mandated.
 const (
-	// maxDepth caps how deep parts and messages nest, one in the other. A
-	// forwarded message with pictures nests three levels, and a thread
-	// forwarded ten times over as attachments fits.
-	maxDepth = 32
 	// maxParts caps the parts of a source, its forwarded messages'
 	// included. A message has under a hundred.
 	maxParts = 10_000
@@ -201,6 +198,16 @@ func (r *reading) warn(code warn.Code, effect warn.Effect, format string, args .
 	}
 	r.warned[msg] = true
 	r.warnings = append(r.warnings, typeset.Warning{Code: code, Effect: effect, Message: msg})
+}
+
+// admit returns why the reading stops, nil for none, once a container depth
+// deep is opened: a part in several, a forwarded message or a group of a rich
+// text, 0 deep when nothing holds it.
+func (r *reading) admit(depth int) error {
+	if limit := r.mem.Limits().MaxConvertDepth; depth >= limit && r.failed == nil {
+		r.failed = limits.TooDeep(limit)
+	}
+	return cmp.Or(r.failed, r.ctx.Err())
 }
 
 // takeText charges n bytes of body text to the source's cap and to the

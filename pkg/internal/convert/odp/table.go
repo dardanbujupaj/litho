@@ -31,7 +31,7 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 	budget := maxTableCells
 	var walk func(el *odf.Element, depth int)
 	walk = func(el *odf.Element, depth int) {
-		if depth > 2 {
+		if depth > odf.MaxDepth {
 			return
 		}
 		for _, k := range el.Children {

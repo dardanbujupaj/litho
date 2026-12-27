@@ -1,5 +1,7 @@
 package svg
 
+import "github.com/gotenberg/litho/pkg/internal/limits"
+
 // MaxSourceBytes caps the SVG text Parse reads. Anti-DoS guard, not
 // spec-mandated: icons and charts weigh a few kilobytes, and drawings
 // exported from illustration tools a few megabytes.
@@ -10,10 +12,11 @@ const MaxSourceBytes = 16 << 20
 // chart holds a few thousand elements.
 const maxElements = 100_000
 
-// maxDepth caps the nesting of elements the renderer walks, through use
-// references too. Anti-DoS guard protecting litho's own stack, not
-// spec-mandated: real drawings nest a few dozen groups.
-const maxDepth = 256
+// maxDepth is the deepest level the walks of a drawing's elements follow:
+// [limits.MaxWalkDepth], which says why. The renderer, which walks the
+// elements a use element instantiates too, fails past
+// [models.Limits.MaxConvertDepth] of them.
+const maxDepth = limits.MaxWalkDepth
 
 // maxUseDepth caps the chain of use elements that reference one another.
 // Anti-DoS guard, not spec-mandated: SVG 1.1, 5.6 forbids circular

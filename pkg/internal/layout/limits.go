@@ -1,6 +1,10 @@
 package layout
 
-import "github.com/gotenberg/litho/pkg/internal/limits"
+import (
+	"fmt"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
+)
 
 // MaxBoxes bounds the boxes one [Layout] call generates; past it Layout
 // fails with [ErrTooManyBoxes]. Anti-DoS guard, not spec-mandated: a box
@@ -118,10 +122,12 @@ const (
 )
 
 // maxTreeDepth bounds the nesting of the boxes the engine generates: a node
-// deeper than this is left out with a warning. Recursion guard, not
-// spec-mandated: box generation, layout and painting recurse once per
-// level, and real documents nest a few dozen levels deep.
-const maxTreeDepth = 512
+// deeper than this fails the layout. It is [limits.MaxWalkDepth], which says
+// why no converted document reaches it.
+const maxTreeDepth = limits.MaxWalkDepth
+
+// errTreeDepth reports boxes nested past [maxTreeDepth].
+var errTreeDepth = fmt.Errorf("%w: boxes nested deeper than %d", limits.ErrInputTooLarge, maxTreeDepth)
 
 // ctxCheckEvery is how many boxes the engine generates or lays out
 // between two checks of its context, beside the check at every new page:

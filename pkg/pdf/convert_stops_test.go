@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/models"
@@ -34,14 +33,14 @@ func chartDOCX(t *testing.T, chart string) []byte {
 
 // TestConvert_ACapPassedInAPartStopsTheConversion locks the line between
 // an error that stops a conversion and one that drops a construct: a chart
-// part nested past the XML depth cap ends the conversion with
+// part nested past [models.Limits.MaxConvertDepth] ends the conversion with
 // [ErrConvertInputTooLarge], where a chart part that does not parse is
 // left out with a warning.
 func TestConvert_ACapPassedInAPartStopsTheConversion(t *testing.T) {
 	t.Parallel()
 	dir := convertFontDir(t)
 	cs := `xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"`
-	deep := `<c:chartSpace ` + cs + `>` + strings.Repeat("<c:x>", 300) + strings.Repeat("</c:x>", 300) + `</c:chartSpace>`
+	deep := `<c:chartSpace ` + cs + `>` + wrapped(DefaultLimits().MaxConvertDepth, "<c:x>", "</c:x>", "") + `</c:chartSpace>`
 	_, err := FromDOCX(bytes.NewReader(chartDOCX(t, deep)), WithConvertFontDirs(dir)).WriteTo(context.Background(), io.Discard)
 	if !errors.Is(err, ErrConvertInputTooLarge) || !IsInvalidInput(err) {
 		t.Fatalf("a chart part past the depth cap: %v, want ErrConvertInputTooLarge", err)

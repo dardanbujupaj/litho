@@ -231,6 +231,18 @@ const DefaultMaxConvertMemoryBytes = 1 << 30
 //     seconds in, the conversion returns 1.2 ms after the refusal.
 const DefaultMaxConvertOutputBytes = 1 << 30
 
+// DefaultMaxConvertDepth caps the elements nested in one another in a source at
+// 1,024. It is an anti-DoS guard, not spec-mandated: no format bounds the
+// nesting, and a converter walks the tree of a source recursively, where a
+// stack overflow is fatal. A table nested in a table takes three levels, so
+// 1,024 hold some 340 tables, one in another, where a person nests a handful.
+//
+// # Corpus evidence
+//
+//   - poi/docx deep-table-cell.docx: 5,000 tables nested in one another, a
+//     document written to break a reader.
+const DefaultMaxConvertDepth = 1024
+
 // MaxConvertPictures caps the distinct pictures one conversion decodes:
 // 4,096. It is an anti-DoS guard, not spec-mandated: no format bounds the
 // pictures a document holds, and each costs a decode. The memory their
@@ -323,7 +335,22 @@ const (
 	// made, never held in one buffer, so the ceiling does not depend on the
 	// width of int.
 	MaxConvertOutputBytesCeiling = 10_000_000_000
+
+	// MaxConvertDepthCeiling is 4,096 nested elements, four times the
+	// default. Every level costs the walks of a source a few stack frames, and a
+	// goroutine whose stack passes 250 MB on a 32-bit platform, 1 GB on a 64-bit
+	// one, ends the process. A source nested this deep converts within a stack
+	// of 64 MB on a 64-bit platform, whose frames are the larger
+	// (TestConvert_NestedToTheCeiling).
+	MaxConvertDepthCeiling = 4096
 )
+
+// MaxWalkDepth is the deepest level the recursive walks of a converted document
+// follow, of its elements and of the boxes and nodes made of them. Recursion
+// guard, not spec-mandated: no walk reaches it, since a source nested past
+// [models.Limits.MaxConvertDepth] fails as it is parsed, and an element makes
+// at most a few nodes nested in one another.
+const MaxWalkDepth = 4 * MaxConvertDepthCeiling
 
 // Default returns every budget at its default.
 func Default() models.Limits {
@@ -339,6 +366,7 @@ func Default() models.Limits {
 
 		MaxConvertMemoryBytes: DefaultMaxConvertMemoryBytes,
 		MaxConvertOutputBytes: DefaultMaxConvertOutputBytes,
+		MaxConvertDepth:       DefaultMaxConvertDepth,
 	}
 }
 
@@ -375,6 +403,9 @@ func WithDefaults(l models.Limits) models.Limits {
 	if l.MaxConvertOutputBytes == 0 {
 		l.MaxConvertOutputBytes = d.MaxConvertOutputBytes
 	}
+	if l.MaxConvertDepth == 0 {
+		l.MaxConvertDepth = d.MaxConvertDepth
+	}
 	return l
 }
 
@@ -396,6 +427,7 @@ func Validate(l models.Limits) error {
 		{"MaxConvertPages", int64(l.MaxConvertPages), MaxConvertPagesCeiling},
 		{"MaxConvertMemoryBytes", l.MaxConvertMemoryBytes, MaxConvertMemoryBytesCeiling},
 		{"MaxConvertOutputBytes", l.MaxConvertOutputBytes, MaxConvertOutputBytesCeiling},
+		{"MaxConvertDepth", int64(l.MaxConvertDepth), MaxConvertDepthCeiling},
 	} {
 		if b.value < 0 {
 			return fmt.Errorf("%w: %s is %d, below zero", ErrInvalid, b.name, b.value)

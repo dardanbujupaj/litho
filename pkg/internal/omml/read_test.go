@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/formula"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -283,14 +284,14 @@ func TestReadSettings(t *testing.T) {
 	}
 }
 
-// TestRead_Bounds leaves out what lies past the nesting and text bounds,
-// with a warning.
+// TestRead_Bounds reads objects nested as deep as a part may nest its
+// elements, and leaves out what lies past the text bound with a warning.
 func TestRead_Bounds(t *testing.T) {
 	t.Parallel()
-	deep := strings.Repeat("<m:sSup><m:e>", maxDepth+2) + r("x") + strings.Repeat("</m:e><m:sup>"+r("2")+"</m:sup></m:sSup>", maxDepth+2)
-	q := read(t, deep)
-	if !hasWarning(q, warn.LimitReached) {
-		t.Error("no warning past the depth")
+	const levels = limits.DefaultMaxConvertDepth/2 - 5
+	q := read(t, strings.Repeat("<m:sSup><m:e>", levels)+r("x")+strings.Repeat("</m:e><m:sup>"+r("2")+"</m:sup></m:sSup>", levels))
+	if alt := q.AltText(); len(q.Warnings()) != 0 || !strings.Contains(alt, "𝑥") {
+		t.Errorf("%d nested objects: warnings %v, text %.40q", levels, q.Warnings(), alt)
 	}
 	q = read(t, r(strings.Repeat("x", maxTextBytes+10)))
 	if !hasWarning(q, warn.LimitReached) || len(q.root.Children) != maxTextBytes {

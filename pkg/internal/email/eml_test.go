@@ -245,15 +245,24 @@ func TestReadEML_NotAMessage(t *testing.T) {
 // TestReadEML_Caps passes each cap of the reader.
 func TestReadEML_Caps(t *testing.T) {
 	t.Run("depth", func(t *testing.T) {
-		var b strings.Builder
-		b.WriteString(testHead)
-		for i := range maxDepth + 10 {
-			fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=b%d.\n\n--b%d.\n", i, i)
+		nested := func(levels int, kind string) string {
+			var b strings.Builder
+			b.WriteString(testHead)
+			for i := range levels {
+				fmt.Fprintf(&b, "Content-Type: multipart/%s; boundary=b%d.\n\n--b%d.\n", kind, i, i)
+			}
+			b.WriteString("\ndeep\n")
+			return b.String()
 		}
-		b.WriteString("\ndeep\n")
-		m, warnings := readTest(t, b.String())
-		if !slices.Contains(codes(warnings), warn.LimitReached) || len(m.Attachments) != 1 {
-			t.Errorf("warnings %v, %d attachments", codes(warnings), len(m.Attachments))
+		for _, kind := range []string{"mixed", "alternative"} {
+			m, warnings := readTest(t, nested(limits.DefaultMaxConvertDepth, kind))
+			if len(warnings) != 0 || len(m.Body) != 1 || strings.TrimSpace(m.Body[0].Text) != "deep" {
+				t.Errorf("multipart/%s: warnings %v, body %+v", kind, warnings, m.Body)
+			}
+			_, _, err := readEML(context.Background(), crlf(nested(limits.DefaultMaxConvertDepth+1, kind)), Options{})
+			if limits.Field(err) != "MaxConvertDepth" {
+				t.Errorf("multipart/%s past the depth: %v", kind, err)
+			}
 		}
 	})
 	t.Run("parts", func(t *testing.T) {

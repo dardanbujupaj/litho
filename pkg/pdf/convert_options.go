@@ -618,10 +618,10 @@ func WithConvertFontDirs(dirs ...string) ConvertOption {
 
 // WithConvertLimits sets the resource budgets of the conversion. It reads
 // [models.Limits.MaxConvertInputBytes], [models.Limits.MaxConvertPages],
-// [models.Limits.MaxConvertMemoryBytes], [models.Limits.MaxConvertOutputBytes]
-// and [models.Limits.MaxImagePixels]; a zero field keeps its default, and a
-// field out of range fails the conversion with [ErrInvalidLimits] before it
-// reads the source.
+// [models.Limits.MaxConvertMemoryBytes], [models.Limits.MaxConvertOutputBytes],
+// [models.Limits.MaxConvertDepth] and [models.Limits.MaxImagePixels]; a zero
+// field keeps its default, and a field out of range fails the conversion with
+// [ErrInvalidLimits] before it reads the source.
 func WithConvertLimits(l models.Limits) ConvertOption {
 	return convertOption(func(c *convertConfig) { c.limits = l })
 }

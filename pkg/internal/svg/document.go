@@ -2,9 +2,12 @@ package svg
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -18,6 +21,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/internal/xmldom"
 )
 
 // Errors [Parse] and [FromNode] return.
@@ -184,7 +188,11 @@ func Parse(ctx context.Context, data []byte, opts Options) (*Document, error) {
 	}
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("parsing the SVG: %w", err)
+		// A bytes.Reader never fails: the parser refuses elements nested
+		// deeper than 512.
+		if doc, err = parseDeep(ctx, data); err != nil {
+			return nil, fmt.Errorf("parsing the SVG: %w", err)
+		}
 	}
 	root := findSVG(doc, 0)
 	if root == nil {
@@ -204,6 +212,45 @@ func Parse(ctx context.Context, data []byte, opts Options) (*Document, error) {
 		}
 	}
 	return d, nil
+}
+
+// parseDeep parses data as XML into the tree the HTML parser would build of
+// it, but for its bound of 512 nested elements:
+// [models.Limits.MaxConvertDepth] is the only one.
+func parseDeep(ctx context.Context, data []byte) (*html.Node, error) {
+	budget := limits.BudgetFrom(ctx)
+	limit := budget.Limits().MaxConvertDepth
+	d := xml.NewDecoder(bytes.NewReader(data))
+	d.Strict = false
+	d.Entity = xml.HTMLEntity
+	d.CharsetReader = func(_ string, in io.Reader) (io.Reader, error) { return in, nil } // decodeXML decoded it
+	doc := &html.Node{Type: html.DocumentNode}
+	for cur, depth := doc, 0; ; {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return doc, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if depth++; depth > limit {
+				return nil, budget.Refuse(limits.TooDeep(limit))
+			}
+			n := xmldom.Element(t, cur)
+			cur.AppendChild(n)
+			cur = n
+		case xml.EndElement:
+			cur, depth = cur.Parent, depth-1
+		case xml.CharData:
+			if cur != doc {
+				cur.AppendChild(&html.Node{Type: html.TextNode, Data: string(t)})
+			}
+		case xml.ProcInst:
+			cur.AppendChild(&html.Node{Type: html.CommentNode, Data: "?" + t.Target + " " + string(t.Inst)})
+		}
+	}
 }
 
 // pseudoHref matches the href pseudo-attribute of an xml-stylesheet
@@ -307,10 +354,13 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 		cache: map[[2]float64]rendering{}, warned: map[string]bool{},
 	}
 	var sheets []string
-	count := 0
+	budget := limits.BudgetFrom(ctx)
+	limit := budget.Limits().MaxConvertDepth
+	count, tooDeep := 0, false
+	// walk indexes the descendants of n, the element depth levels deep.
 	var walk func(n *html.Node, depth int)
 	walk = func(n *html.Node, depth int) {
-		if depth > maxDepth || count > maxElements {
+		if count > maxElements {
 			return
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -318,6 +368,9 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 				continue
 			}
 			count++
+			if tooDeep = tooDeep || depth >= limit; tooDeep {
+				return
+			}
 			if id := attrOf(c, "id"); id != "" {
 				if _, ok := d.ids[id]; !ok {
 					d.ids[id] = c
@@ -335,7 +388,10 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 	if id := attrOf(root, "id"); id != "" {
 		d.ids[id] = root
 	}
-	walk(root, 0)
+	walk(root, 1)
+	if tooDeep {
+		return nil, budget.Refuse(limits.TooDeep(limit))
+	}
 	if count > maxElements {
 		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the drawing holds more than %d elements; the rest were left out", maxElements))
 	}
@@ -539,7 +595,7 @@ func (d *Document) render(ctx context.Context, w, h float64) (rendering, error) 
 	}
 	r := newRenderer(ctx, d, vw, vh, host)
 	rd := rendering{content: r.root(), links: r.links}
-	if err := ctx.Err(); err != nil {
+	if err := cmp.Or(r.err, ctx.Err()); err != nil {
 		return rendering{}, err
 	}
 	if vb.ok && !r.hostUsed {

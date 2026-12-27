@@ -1,6 +1,7 @@
 package html
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -112,7 +113,7 @@ func TestShadow_Bounded(t *testing.T) {
 	for range 10000 {
 		b.WriteString(`<div><template shadowrootmode="open"><slot></slot>`)
 	}
-	_, _, _, err := parseDocument(b.String())
+	_, _, _, err := parseDocument(context.Background(), b.String())
 	if err != nil && !errors.Is(err, ErrTooDeep) {
 		t.Errorf("nested roots: %v", err)
 	}
@@ -123,7 +124,7 @@ func TestShadow_CountsTowardTheElementCap(t *testing.T) {
 	// The elements of a shadow tree are the document's, detached from its
 	// tree: the cap and the budget count them.
 	src := `<!DOCTYPE html><div><template shadowrootmode="open"><b></b><b></b><b></b><b></b></template></div>`
-	doc, _, shadows, err := parseDocument(src)
+	doc, _, shadows, err := parseDocument(context.Background(), src)
 	if err != nil {
 		t.Fatal(err)
 	}

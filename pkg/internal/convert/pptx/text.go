@@ -1472,11 +1472,6 @@ func displayAlign(j omml.Justify) css.TextAlign {
 	return css.AlignCenter
 }
 
-// maxMathDepth bounds the nesting of an Office Math zone that mathText
-// walks. Anti-DoS guard, not spec-mandated: an equation nests a few
-// levels of fractions, scripts and radicals.
-const maxMathDepth = 64
-
 // mathText returns the text of the m:t elements of an Office Math zone
 // (ECMA-376 Part 1, 22.1.2.116 t), in document order: the equation as its
 // plain text, as a Word document's equation is drawn.
@@ -1484,7 +1479,7 @@ func mathText(e *ooxml.Element) string {
 	var b strings.Builder
 	var walk func(x *ooxml.Element, depth int)
 	walk = func(x *ooxml.Element, depth int) {
-		if depth > maxMathDepth || b.Len() > maxMathBytes {
+		if depth > ooxml.MaxDepth || b.Len() > maxMathBytes {
 			return
 		}
 		if x.Is(ooxml.NSM, "t") {

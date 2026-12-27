@@ -361,7 +361,6 @@ func hasPresentation(e *formula.Element) bool {
 // the others.
 func (r *mathReader) element(el *Element, depth int) *formula.Element {
 	if depth > formula.MaxDepth {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("formula elements nested past %d levels are not drawn", formula.MaxDepth))
 		return nil
 	}
 	r.count++

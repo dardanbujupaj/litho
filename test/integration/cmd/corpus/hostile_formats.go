@@ -252,9 +252,8 @@ func docxHostile() []hostileDoc {
 		})},
 		{"split-text", withBodyContent("docx", func() string {
 			// Each piece is its own token of character data: the text is
-			// gathered once, not copied whole for each piece. A letter
-			// drawn from a fixed seed keeps the part under the inflate
-			// ratio.
+			// gathered once, not copied whole for each piece. The letters are
+			// drawn from a fixed seed.
 			r := rand.New(rand.NewPCG(11, 12)) //nolint:gosec // a fixed seed, for the same bytes each build
 			var b strings.Builder
 			b.WriteString(para("", hostileMarker) + `<w:p><w:r><w:t xml:space="preserve">`)

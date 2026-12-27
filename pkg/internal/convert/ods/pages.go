@@ -433,7 +433,7 @@ func (r *reader) spans(el *odf.Element) []sheet.Span {
 	space, collapsed := true, false
 	var walk func(e *odf.Element, f *sheet.Font, depth int)
 	walk = func(e *odf.Element, f *sheet.Font, depth int) {
-		if depth > maxTextDepth {
+		if depth > odf.MaxDepth {
 			return
 		}
 		for _, c := range e.Children {

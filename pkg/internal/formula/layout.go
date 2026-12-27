@@ -3,6 +3,7 @@ package formula
 import (
 	"fmt"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -106,13 +107,14 @@ func centred(name string) bool {
 
 // admit counts one more element laid out depth levels below the root,
 // checks the context and charges its box, and reports whether it is laid
-// out: past [MaxDepth] or [MaxElements] it is left out with a warning.
+// out: past [MaxDepth] the layout fails, and past [MaxElements] it is left
+// out with a warning.
 func (l *layouter) admit(depth int) bool {
 	if l.err != nil {
 		return false
 	}
 	if depth > MaxDepth {
-		l.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("formula content nested deeper than %d elements was left out", MaxDepth))
+		l.fail(fmt.Errorf("%w: a formula nested deeper than %d", limits.ErrInputTooLarge, MaxDepth))
 		return false
 	}
 	l.elements++

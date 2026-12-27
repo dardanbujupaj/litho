@@ -3,7 +3,6 @@ package epub
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/internal/xmldom"
 )
 
 // linkScheme starts the URL of a link from one document of the book to
@@ -45,9 +45,9 @@ func parseContent(ctx context.Context, data []byte) (*dom.Node, []typeset.Warnin
 	if err != nil {
 		return nil, nil, err
 	}
-	doc, err = dom.Parse(strings.NewReader(src))
+	doc, err = html.ParseTree(ctx, src)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", html.ErrTooDeep, err)
+		return nil, nil, err
 	}
 	return doc, guessed, nil
 }
@@ -103,7 +103,7 @@ func (c *converter) readContent(ctx context.Context, data []byte, index int) (*d
 		}
 	}
 	for _, sw := range descendants(root, "switch") {
-		if sw.Namespace == nsOPS {
+		if sw.Namespace == xmldom.NSOPS {
 			selectCase(sw)
 		}
 	}
@@ -150,7 +150,7 @@ func selectCase(sw *dom.Node) {
 	var keep *dom.Node
 	for _, k := range children(sw, "case") {
 		ns := strings.TrimSpace(attr(k, "required-namespace"))
-		if ns == nsMathML || ns == nsSVG {
+		if ns == xmldom.NSMathML || ns == xmldom.NSSVG {
 			keep = k
 			break
 		}

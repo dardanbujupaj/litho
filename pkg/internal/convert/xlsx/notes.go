@@ -109,7 +109,7 @@ func (w *sheetReader) notes(root *ooxml.Element) {
 // noteText writes the text of a note's rich text e (18.7.7 text: its t,
 // or the t of each of its runs r) to sb, leaving the phonetic runs out.
 func noteText(e *ooxml.Element, sb *strings.Builder, depth int) {
-	if depth > maxTextDepth {
+	if depth > ooxml.MaxDepth {
 		return
 	}
 	for _, k := range e.Kids() {

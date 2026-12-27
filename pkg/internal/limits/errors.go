@@ -121,6 +121,12 @@ func InputPast(limit int64, err error) error {
 	return Raisable("MaxConvertInputBytes", err)
 }
 
+// TooDeep returns the error of a source whose elements nest deeper than limit,
+// its [models.Limits.MaxConvertDepth].
+func TooDeep(limit int) error {
+	return Raisable("MaxConvertDepth", fmt.Errorf("%w: elements nested deeper than %d", ErrInputTooLarge, limit))
+}
+
 // Stops reports whether err ends a conversion wherever it surfaces: the
 // context ended, or the input passed a cap, the memory budget or the
 // output bound ([ErrInputTooLarge], which [ErrMemoryBudget] and

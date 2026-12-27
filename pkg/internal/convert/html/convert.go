@@ -89,7 +89,7 @@ func convertChecked(ctx context.Context, src io.Reader, fonts *text.Fonts, o Opt
 	if err != nil {
 		return nil, err
 	}
-	doc, mode, shadows, err := parseDocument(src8)
+	doc, mode, shadows, err := parseDocument(ctx, src8)
 	if err != nil {
 		return nil, err
 	}
@@ -369,16 +369,57 @@ type heading struct {
 	closed   bool
 }
 
-// parseDocument parses the HTML source src, UTF-8 ([Decode]), running the insertion steps
-// of the elements it inserts that change the tree, and returns the mode
-// its DOCTYPE sets the document in (see [documentMode]) and the shadow
-// trees its declarative shadow roots attach (see [attachShadows]).
-func parseDocument(src string) (*dom.Node, css.DocumentMode, *css.Shadows, error) {
+// ParseTree parses the HTML source src, UTF-8 ([Decode]). It fails with
+// [ErrTooDeep] for elements nested deeper than the parser follows, and past
+// [models.Limits.MaxConvertDepth] when that is lower.
+func ParseTree(ctx context.Context, src string) (*dom.Node, error) {
 	doc, err := dom.Parse(strings.NewReader(src))
 	if err != nil {
 		// A strings.Reader never fails, so the parser fails only on its
 		// own nesting cap.
-		return nil, css.NoQuirks, nil, fmt.Errorf("%w: %w", ErrTooDeep, err)
+		return nil, fmt.Errorf("%w: %w", ErrTooDeep, err)
+	}
+	if err := checkDepth(ctx, doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// checkDepth fails for elements of doc nested deeper than
+// [models.Limits.MaxConvertDepth], when it is lower than the parser's own cap.
+func checkDepth(ctx context.Context, doc *dom.Node) error {
+	limit := limits.BudgetFrom(ctx).Limits().MaxConvertDepth
+	if limit >= maxTreeDepth {
+		return nil
+	}
+	depth := 0
+	for n := doc.FirstChild; n != nil; {
+		if n.Type == dom.ElementNode && depth >= limit {
+			return limits.TooDeep(limit)
+		}
+		if n.FirstChild != nil {
+			n, depth = n.FirstChild, depth+1
+			continue
+		}
+		for n != doc && n.NextSibling == nil {
+			n, depth = n.Parent, depth-1
+		}
+		if n == doc {
+			return nil
+		}
+		n = n.NextSibling
+	}
+	return nil
+}
+
+// parseDocument parses the HTML source src, UTF-8 ([Decode]), running the insertion steps
+// of the elements it inserts that change the tree, and returns the mode
+// its DOCTYPE sets the document in (see [documentMode]) and the shadow
+// trees its declarative shadow roots attach (see [attachShadows]).
+func parseDocument(ctx context.Context, src string) (*dom.Node, css.DocumentMode, *css.Shadows, error) {
+	doc, err := ParseTree(ctx, src)
+	if err != nil {
+		return nil, css.NoQuirks, nil, err
 	}
 	shadows := attachShadows(doc)
 	closeExclusiveDetails(doc)

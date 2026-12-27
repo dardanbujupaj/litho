@@ -632,10 +632,9 @@ func TestRead_DataStyleLocale(t *testing.T) {
 	}
 }
 
-// TestRead_TableGroupDepth locks the bound on the nesting of the elements
-// that hold columns and rows, table:table-columns and table:table-rows
-// alike: a column and a row inside [maxGroupDepth] of them are read, those
-// inside one more are left out with a warning.
+// TestRead_TableGroupDepth reads a column and a row inside as many elements
+// that hold them, table:table-columns and table:table-rows alike, as a document
+// may nest.
 func TestRead_TableGroupDepth(t *testing.T) {
 	auto := `<style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style>`
 	nested := func(n int, local, inner string) string {
@@ -643,20 +642,10 @@ func TestRead_TableGroupDepth(t *testing.T) {
 	}
 	column := `<table:table-column table:style-name="co1"/>`
 	row := `<table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row>`
-	for _, tc := range []struct {
-		depth   int
-		read    bool
-		warning bool
-	}{{maxGroupDepth, true, false}, {maxGroupDepth + 1, false, true}} {
-		body := table("S", nested(tc.depth, "table-columns", column)+nested(tc.depth, "table-rows", row))
-		doc, w := read(t, flat{auto: auto, body: body}.bytes())
-		sh := doc.Sheets[0]
-		if got := len(sh.Columns) == 1 && cellAt(sh, 0, 0) != nil; got != tc.read {
-			t.Errorf("depth %d: columns %+v, rows %+v, want read %v", tc.depth, sh.Columns, sh.Rows, tc.read)
-		}
-		if got := hasWarning(w, warn.LimitReached); got != tc.warning {
-			t.Errorf("depth %d: warnings %+v, want a table-group-depth warning %v", tc.depth, w, tc.warning)
-		}
+	const depth = limits.DefaultMaxConvertDepth - 10
+	doc, w := read(t, flat{auto: auto, body: table("S", nested(depth, "table-columns", column)+nested(depth, "table-rows", row))}.bytes())
+	if sh := doc.Sheets[0]; len(sh.Columns) != 1 || cellAt(sh, 0, 0) == nil || len(w) != 0 {
+		t.Errorf("columns %+v, rows %+v, warnings %+v", sh.Columns, sh.Rows, w)
 	}
 }
 
@@ -787,7 +776,7 @@ func TestRead_ChartPastACapStops(t *testing.T) {
 		return zipOf(t, "mimetype", "application/vnd.oasis.opendocument.spreadsheet", "META-INF/manifest.xml", manifest,
 			"content.xml", content, "Object 1/content.xml", chart)
 	}
-	deep := `<office:document-content ` + nsDecl + `>` + strings.Repeat("<office:body>", 300) + strings.Repeat("</office:body>", 300) + `</office:document-content>`
+	deep := `<office:document-content ` + nsDecl + `>` + strings.Repeat("<office:body>", limits.DefaultMaxConvertDepth) + strings.Repeat("</office:body>", limits.DefaultMaxConvertDepth) + `</office:document-content>`
 	if _, _, err := Read(context.Background(), pkg(deep), nil, office.Options{}); !errors.Is(err, limits.ErrInputTooLarge) {
 		t.Errorf("a chart past the depth cap: %v, want limits.ErrInputTooLarge", err)
 	}

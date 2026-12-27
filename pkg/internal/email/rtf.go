@@ -104,11 +104,6 @@ type richText struct {
 // \ansi stands for.
 const rtfDefaultCharset = "windows-1252"
 
-// maxRTFGroups caps how deep the groups of a rich text nest: those past it
-// are read as part of the one they are in. Anti-DoS guard, not
-// spec-mandated: Word refuses a text a few hundred deep.
-const maxRTFGroups = 1000
-
 // rtfGroup is the state a group of a rich text restores when it ends.
 type rtfGroup struct {
 	// skip leaves the text of a destination out.
@@ -136,8 +131,6 @@ type rtfReader struct {
 	// font is the font table entry being read.
 	font   int
 	groups []rtfGroup
-	// deeper counts the groups open past maxRTFGroups.
-	deeper int
 	// starts is set between a "{" and what follows it, star after "\*".
 	starts, star bool
 	// drop counts the characters left to skip after a \u.
@@ -167,7 +160,7 @@ var rtfCharacters = map[string]string{
 // readRTF returns the text of src, or the HTML document it was made from
 // (MS-OXRTFEX, 2.2.3 and 3.1.1): the pieces of HTML its \*\htmltag
 // destinations hold, and the text outside those not under \htmlrtf. No
-// formatting is read.
+// formatting is read. Groups nested past [models.Limits.MaxConvertDepth] fail.
 func (r *reading) readRTF(src []byte) (richText, error) {
 	x := &rtfReader{reading: r, source: rtfOwn, charset: rtfDefaultCharset, fonts: map[int]string{}, groups: []rtfGroup{{fallback: 1}}}
 	if !bytes.HasPrefix(src, []byte(`{\rtf`)) {
@@ -181,6 +174,9 @@ func (r *reading) readRTF(src []byte) (richText, error) {
 		}
 		switch c := src[0]; c {
 		case '{':
+			if err := r.admit(len(x.groups) - 1); err != nil {
+				return richText{}, err
+			}
 			x.open()
 			src = src[1:]
 		case '}':
@@ -206,20 +202,12 @@ func (r *reading) readRTF(src []byte) (richText, error) {
 func (x *rtfReader) group() *rtfGroup { return &x.groups[len(x.groups)-1] }
 
 func (x *rtfReader) open() {
-	if len(x.groups) > maxRTFGroups {
-		x.deeper++
-		return
-	}
 	x.groups = append(x.groups, *x.group())
 	x.starts, x.star, x.drop = true, false, 0
 }
 
 func (x *rtfReader) close() {
 	x.starts, x.star, x.drop = false, false, 0
-	if x.deeper > 0 {
-		x.deeper--
-		return
-	}
 	if len(x.groups) > 1 {
 		x.groups = x.groups[:len(x.groups)-1]
 	}
@@ -297,7 +285,7 @@ func (x *rtfReader) word(word string, value int, number, starts, star bool, src 
 		x.character(s, s)
 		return src
 	}
-	if starts && (star || rtfHidden[word]) && x.deeper == 0 {
+	if starts && (star || rtfHidden[word]) {
 		g.tag = star && word == "htmltag"
 		g.skip = !g.tag
 		g.fonts = word == "fonttbl"

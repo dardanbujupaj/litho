@@ -498,9 +498,8 @@ func (w *walker) attachment(a *object, depth int) error {
 	inner := a.s.Storage(valueName(propAttachData, typeObject))
 	switch method := a.integer(propAttachMethod); {
 	case inner != nil && method != attachOLEObject:
-		if depth+1 >= maxDepth {
-			w.warn(warn.LimitReached, warn.Omitted, "messages nest deeper than %d: the deepest are left out", maxDepth)
-			return nil
+		if err := w.admit(depth + 1); err != nil {
+			return err
 		}
 		m, err := w.item(inner, innerHeader, depth+1)
 		if e := asEncrypted(err); e != nil {

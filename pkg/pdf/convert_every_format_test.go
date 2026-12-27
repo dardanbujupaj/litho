@@ -50,6 +50,9 @@ type everyFormat struct {
 	untitled string
 	// cells returns a source of n cells, nil for a format without any.
 	cells func(t *testing.T, n int) []byte
+	// nested returns a source of one page showing "page1" with n elements
+	// nested in one another, nil for a format without any.
+	nested func(t *testing.T, n int) []byte
 	// encrypt returns the source src opened with password, nil for a format
 	// that takes none.
 	encrypt func(t *testing.T, src []byte, password string) []byte
@@ -63,6 +66,15 @@ type everyFormat struct {
 	single bool
 	// names marks a format that shows the name of its file.
 	names bool
+}
+
+// nestedOr returns the source of n nested elements, nil for a format without
+// any.
+func (f everyFormat) nestedOr(t *testing.T, n int) []byte {
+	if f.nested == nil {
+		return nil
+	}
+	return f.nested(t, n)
 }
 
 func (f everyFormat) String() string { return strings.TrimSpace(f.constructor + " " + f.file) }
@@ -88,6 +100,9 @@ var everyFormats = []everyFormat{
 		described: func(*testing.T) []byte {
 			return []byte(`<html lang="de"><head><title>T</title><meta name="author" content="A"><meta name="description" content="S"><meta name="keywords" content="k1, k2"></head><body>x`)
 		},
+		nested: func(_ *testing.T, n int) []byte {
+			return []byte("<html><body>" + wrapped(n-2, "<div>", "</div>", "page1") + "</body></html>")
+		},
 	},
 	{
 		constructor: "FromMarkdown", anyBytes: true,
@@ -96,6 +111,7 @@ var everyFormats = []everyFormat{
 		pages: func(_ *testing.T, n int) []byte {
 			return []byte(repeated(n, "\n\n", `<p style="break-before: page">page%d</p>`))
 		},
+		nested: func(_ *testing.T, n int) []byte { return []byte(wrapped(n-2, "<div>", "</div>", "page1")) },
 	},
 	{
 		constructor: "FromDOCX",
@@ -106,6 +122,9 @@ var everyFormats = []everyFormat{
 		},
 		empty:     func(t *testing.T) []byte { return wordDOCX(t, "") },
 		described: func(t *testing.T) []byte { return describedOOXML(t, testDOCX(t), "word/document.xml") },
+		nested: func(t *testing.T, n int) []byte {
+			return wordDOCX(t, wrapped(n-5, `<w:customXml w:element="e">`, `</w:customXml>`, `<w:p><w:r><w:t>page1</w:t></w:r></w:p>`))
+		},
 	},
 	{
 		constructor: "FromODT",
@@ -117,6 +136,9 @@ var everyFormats = []everyFormat{
 		},
 		empty:     func(*testing.T) []byte { return []byte(wordODT("", "")) },
 		described: func(*testing.T) []byte { return describedODF(testODT("", "")) },
+		nested: func(_ *testing.T, n int) []byte {
+			return []byte(wordODT("", wrapped(n-4, `<text:section>`, `</text:section>`, `<text:p>page1</text:p>`)))
+		},
 	},
 	{
 		constructor: "FromXLSX",
@@ -131,6 +153,9 @@ var everyFormats = []everyFormat{
 		},
 		empty:     func(t *testing.T) []byte { return sheetXLSX(t, `<sheetData/>`) },
 		described: func(t *testing.T) []byte { return describedOOXML(t, testXLSX(t), "xl/workbook.xml") },
+		nested: func(t *testing.T, n int) []byte {
+			return sheetXLSX(t, `<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>page1</t></is></c></row></sheetData>`+wrapped(n-1, `<extLst>`, `</extLst>`, ""))
+		},
 	},
 	{
 		constructor: "FromODS",
@@ -150,6 +175,10 @@ var everyFormats = []everyFormat{
 			return []byte(flatODF("spreadsheet", "", "", `<office:spreadsheet><table:table table:name="S"/></office:spreadsheet>`))
 		},
 		described: func(*testing.T) []byte { return describedODF(testODS("", "", "", 1)) },
+		nested: func(_ *testing.T, n int) []byte {
+			return []byte(flatODF("spreadsheet", "", "", `<office:spreadsheet><table:table table:name="S">`+wrapped(n-7, `<table:table-row-group>`, `</table:table-row-group>`,
+				`<table:table-row><table:table-cell office:value-type="string"><text:p>page1</text:p></table:table-cell></table:table-row>`)+`</table:table></office:spreadsheet>`))
+		},
 	},
 	{
 		constructor: "FromCSV", anyBytes: true, names: true,
@@ -177,6 +206,14 @@ var everyFormats = []everyFormat{
 		},
 		empty:     func(t *testing.T) []byte { return slidesPPTX(t, 0) },
 		described: func(t *testing.T) []byte { return describedOOXML(t, testPPTX(t), "ppt/presentation.xml") },
+		nested: func(t *testing.T, n int) []byte {
+			return editParts(t, slidesPPTX(t, 1), func(name, part string) string {
+				if name == "ppt/slides/slide1.xml" {
+					part = strings.Replace(part, "</p:sld>", wrapped(n-1, `<p:extLst>`, `</p:extLst>`, "")+"</p:sld>", 1)
+				}
+				return strings.ReplaceAll(part, "Roadmap", "page1")
+			})
+		},
 	},
 	{
 		constructor: "FromODP",
@@ -187,6 +224,10 @@ var everyFormats = []everyFormat{
 		},
 		empty:     func(*testing.T) []byte { return []byte(presentationODP("")) },
 		described: func(*testing.T) []byte { return describedODF(testODP("28cm", "21cm")) },
+		nested: func(_ *testing.T, n int) []byte {
+			return []byte(presentationODP(`<draw:page draw:master-page-name="Default"><draw:frame svg:x="1cm" svg:y="1cm" svg:width="10cm" svg:height="3cm"><draw:text-box><text:p>` +
+				wrapped(n-7, `<text:span>`, `</text:span>`, "page1") + `</text:p></draw:text-box></draw:frame></draw:page>`))
+		},
 	},
 	{
 		constructor: "FromEPUB",
@@ -203,6 +244,7 @@ var everyFormats = []everyFormat{
 			return bookOf(t, `<dc:title>T</dc:title><dc:creator>A</dc:creator><dc:description>S</dc:description><dc:subject>k1</dc:subject><dc:subject>k2</dc:subject><dc:language>de</dc:language>`, "<p>x</p>")
 		},
 		undeclared: func(t *testing.T) []byte { return bookOf(t, "", "<p>a\xa0b</p>") },
+		nested:     func(t *testing.T, n int) []byte { return bookOf(t, "", wrapped(n-2, "<div>", "</div>", "page1")) },
 	},
 	{
 		constructor: "FromEML", untitled: "(No subject)", lacks: []string{"Subject", "Keywords"},
@@ -215,6 +257,13 @@ var everyFormats = []everyFormat{
 			return []byte("From: A <a@example.com>\nSubject: T\nContent-Language: de\n\nx")
 		},
 		undeclared: func(*testing.T) []byte { return []byte("MIME-Version: 1.0\n\na\xa0b") },
+		nested: func(_ *testing.T, n int) []byte {
+			b := []byte("MIME-Version: 1.0\n")
+			for i := range n {
+				b = fmt.Appendf(b, "Content-Type: multipart/mixed; boundary=b%d.\n\n--b%d.\n", i, i)
+			}
+			return append(b, "\npage1\n"...)
+		},
 	},
 	{
 		constructor: "FromMSG", untitled: "(No subject)", lacks: []string{"Subject", "Keywords", "Language"},
@@ -228,6 +277,9 @@ var everyFormats = []everyFormat{
 		},
 		undeclared: func(t *testing.T) []byte {
 			return messageOf(t, cfbtest.Entry{Name: "__substg1.0_1000001E", Data: []byte("a\xa0b")})
+		},
+		nested: func(t *testing.T, n int) []byte {
+			return messageOf(t, cfbtest.Entry{Name: "__substg1.0_10130102", Data: []byte("<html><body>" + wrapped(n-2, "<div>", "</div>", "page1") + "</body></html>")})
 		},
 	},
 	{
@@ -249,6 +301,9 @@ var everyFormats = []everyFormat{
 		constructor: "FromImage", file: "SVGZ", drawn: true, single: true, from: fromImage,
 		pages: func(t *testing.T, _ int) []byte {
 			return gzipped(t, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="20" height="10"/></svg>`))
+		},
+		nested: func(t *testing.T, n int) []byte {
+			return gzipped(t, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30">`+wrapped(n-2, "<g>", "</g>", `<rect width="20" height="10"/>`)+`</svg>`))
 		},
 	},
 }
@@ -336,6 +391,11 @@ func packFlatODF(t *testing.T, src []byte) []byte {
 		"mimetype", mime, "content.xml", head + rest, "styles.xml", styles + "</office:document-styles>",
 		"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`,
 	})
+}
+
+// wrapped returns inner between n times open and n times end.
+func wrapped(n int, open, end, inner string) string {
+	return strings.Repeat(open, n) + inner + strings.Repeat(end, n)
 }
 
 // repeated returns format printed with 1 to n, joined with sep.
@@ -493,6 +553,14 @@ func TestConvert_SameOutcomeInEveryFormat(t *testing.T) {
 				}
 				return f.cells(t, 1_000_001)
 			},
+		},
+		{
+			name: "elements nested as deep as the limit", opts: []ConvertOption{limit(models.Limits{MaxConvertDepth: 100})}, pages: 1, first: 1,
+			src: func(t *testing.T, f everyFormat) []byte { return f.nestedOr(t, 100) },
+		},
+		{
+			name: "elements nested past the depth limit", opts: []ConvertOption{limit(models.Limits{MaxConvertDepth: 100})}, err: ErrConvertInputTooLarge, field: "MaxConvertDepth",
+			src: func(t *testing.T, f everyFormat) []byte { return f.nestedOr(t, 101) },
 		},
 		{name: "past the input limit", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertInputBytes: 1, MaxConvertOutputBytes: 1})}, err: ErrConvertInputTooLarge, field: "MaxConvertInputBytes"},
 		{name: "past the memory budget", n: 1, opts: []ConvertOption{limit(models.Limits{MaxConvertMemoryBytes: 1})}, err: ErrConvertMemoryBudget, field: "MaxConvertMemoryBytes"},

@@ -87,7 +87,7 @@ func TestOpen_Package(t *testing.T) {
 func TestOpen_Refusals(t *testing.T) {
 	encManifest := `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">` +
 		`<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"><manifest:encryption-data/></manifest:file-entry></manifest:manifest>`
-	deep := strings.Repeat("<a>", MaxDepth+1) + strings.Repeat("</a>", MaxDepth+1)
+	deep := strings.Repeat("<a>", limits.DefaultMaxConvertDepth+1) + strings.Repeat("</a>", limits.DefaultMaxConvertDepth+1)
 	cases := []struct {
 		name string
 		data []byte
@@ -422,5 +422,25 @@ func TestDropContentShare_GivesBackItsShare(t *testing.T) {
 	// A paragraph is three nodes: its start, its text and its end.
 	if got, want := charged-mem.Held(), int64(3*paras*share); got != want {
 		t.Errorf("the drop gives back %d bytes, want %d", got, want)
+	}
+}
+
+// TestParseXML_Depth reads elements nested to the depth of the conversion's
+// limits, each declaring a namespace of its own, and no deeper.
+func TestParseXML_Depth(t *testing.T) {
+	t.Parallel()
+	nested := func(n int) []byte {
+		return []byte(strings.Repeat(`<x:a xmlns:x="urn:x">`, n) + strings.Repeat("</x:a>", n))
+	}
+	for _, limit := range []int{100, limits.DefaultMaxConvertDepth, limits.MaxConvertDepthCeiling} {
+		ctx, _, stop := limits.WithBudget(context.Background(), models.Limits{MaxConvertDepth: limit})
+		defer stop()
+		root, err := ParseXML(ctx, nested(limit))
+		if err != nil || root.Name.Space != "urn:x" {
+			t.Errorf("%d levels: %v", limit, err)
+		}
+		if _, err := ParseXML(ctx, nested(limit+1)); limits.Field(err) != "MaxConvertDepth" {
+			t.Errorf("%d levels: %v, want MaxConvertDepth", limit+1, err)
+		}
 	}
 }

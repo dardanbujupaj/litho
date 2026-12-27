@@ -1,0 +1,106 @@
+// Package xmldom builds the nodes of an HTML tree from the tokens of an XML
+// decoder, for the documents an HTML parser would misread or refuse.
+package xmldom
+
+import (
+	"encoding/xml"
+	"strings"
+
+	dom "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
+
+	"github.com/gotenberg/litho/pkg/internal/css"
+)
+
+// The namespaces of the elements a document draws.
+const (
+	NSSVG    = "http://www.w3.org/2000/svg"
+	NSMathML = "http://www.w3.org/1998/Math/MathML"
+	NSOPS    = "http://www.idpf.org/2007/ops"
+
+	nsXHTML = "http://www.w3.org/1999/xhtml"
+	nsXLink = "http://www.w3.org/1999/xlink"
+	nsXML   = "http://www.w3.org/XML/1998/namespace"
+)
+
+// Element returns the node of the start tag t inside parent, its name and
+// namespace those an HTML parser gives an XHTML, SVG or MathML element; any
+// other element keeps its local name and its namespace.
+func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
+	n := &dom.Node{Type: dom.ElementNode, Data: t.Name.Local, Namespace: namespaceOf(t.Name, parent)}
+	if n.Namespace == "" {
+		n.Data = strings.ToLower(n.Data)
+		n.DataAtom = atom.Lookup([]byte(n.Data))
+	}
+	lang := ""
+	for _, a := range t.Attr {
+		if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
+			continue
+		}
+		v := strings.ToValidUTF8(a.Value, "�")
+		switch a.Name.Space {
+		case nsXML, "xml":
+			if a.Name.Local == "lang" {
+				lang = v
+			}
+		case nsXLink, "xlink":
+			n.Attr = append(n.Attr, dom.Attribute{Namespace: "xlink", Key: a.Name.Local, Val: v})
+		case NSOPS, "epub":
+			n.Attr = append(n.Attr, dom.Attribute{Namespace: css.OPSAttributeNamespace, Key: a.Name.Local, Val: v})
+		case "":
+			key := a.Name.Local
+			if n.Namespace == "" {
+				key = strings.ToLower(key)
+			}
+			if key == "lang" && lang != "" {
+				continue
+			}
+			n.Attr = append(n.Attr, dom.Attribute{Key: key, Val: v})
+		}
+	}
+	if lang != "" {
+		// xml:lang is the language of an XML document's element, whatever
+		// its lang attribute says (HTML Standard, 3.2.6.2).
+		n.Attr = append(removeAttr(n.Attr, "lang"), dom.Attribute{Key: "lang", Val: lang})
+	}
+	return n
+}
+
+// removeAttr returns attrs without the attribute key.
+func removeAttr(attrs []dom.Attribute, key string) []dom.Attribute {
+	out := attrs[:0]
+	for _, a := range attrs {
+		if a.Namespace != "" || a.Key != key {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// namespaceOf returns the namespace an HTML parser gives the element name
+// inside parent: "" for XHTML, "svg" and "math". A document that leaves the
+// declarations out means what its names say. Any other namespace is kept.
+func namespaceOf(name xml.Name, parent *dom.Node) string {
+	inherited := parent.Namespace
+	if inherited == "svg" && strings.EqualFold(parent.Data, "foreignObject") || inherited == "math" && parent.Data == "annotation-xml" {
+		inherited = ""
+	}
+	switch name.Space {
+	case NSSVG, "svg":
+		return "svg"
+	case NSMathML, "m", "mml", "math":
+		return "math"
+	case nsXHTML:
+	case "":
+		if inherited != "" {
+			return inherited
+		}
+	default:
+		return name.Space
+	}
+	switch name.Local {
+	case "svg", "math":
+		return name.Local
+	}
+	return ""
+}

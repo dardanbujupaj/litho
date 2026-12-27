@@ -7,8 +7,9 @@ package html
 const MaxElements = 1 << 18
 
 // maxTreeDepth caps the element nesting the tree builder follows: 512, the
-// depth the layout engine lays out. Anti-DoS guard, not spec-mandated: the
-// builder recurses once a level. Deeper content is left out with a warning.
+// deepest a tree of the HTML parser goes. Anti-DoS guard, not spec-mandated:
+// the builder recurses once a level. A deeper document fails with
+// [ErrTooDeep].
 const maxTreeDepth = 512
 
 // maxResourceBytes caps one resource read through [Options.Resources]: 32

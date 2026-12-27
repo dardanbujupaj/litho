@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/symbolfont"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -123,8 +124,10 @@ func (d *document) blocks(s *story, c *cond, parent *ooxml.Element, depth int) [
 //     next page (its 17th), and every page after it starts a block later
 //     than a conversion that keeps the table on the page of the break.
 func (d *document) blocksInto(s *story, c *cond, parent *ooxml.Element, depth int, out *[]blockNode) {
-	if depth > maxNesting {
-		d.warn(warn.LimitReached, warn.Omitted, "content nested too deep is left out")
+	if limit := limits.BudgetFrom(d.ctx).Limits().MaxConvertDepth; depth > limit {
+		// Only chunks nested in chunks nest deeper than the parts they are
+		// read from, each parsed within the limit.
+		d.stop(limits.TooDeep(limit))
 		return
 	}
 	kids := mergeDeleted(parent.Kids())
@@ -328,10 +331,9 @@ func (d *document) breakClear(st *css.Style, clear string) *css.Style {
 	return d.share(&cs)
 }
 
-// maxNesting caps the nesting of tables, content controls and text boxes
-// the converter follows. Anti-DoS guard, not spec-mandated: well under
-// [ooxml.MaxDepth], and Word nests tables at most a few levels.
-const maxNesting = 64
+// maxNesting is the deepest level the walks of the document's elements and of
+// the nodes made of them follow: [limits.MaxWalkDepth], which says why.
+const maxNesting = limits.MaxWalkDepth
 
 // finish applies what depends on neighbouring paragraphs: the spacing
 // between them, the larger of the space after one and before the next as

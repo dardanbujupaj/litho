@@ -68,6 +68,7 @@ func TestDefaultLimits_KeepThePreviousCaps(t *testing.T) {
 
 		MaxConvertMemoryBytes: 1 << 30,
 		MaxConvertOutputBytes: 1 << 30,
+		MaxConvertDepth:       1024,
 	}
 	if got := DefaultLimits(); got != want {
 		t.Errorf("DefaultLimits() = %+v, want %+v", got, want)
@@ -103,6 +104,8 @@ func TestOpen_RefusesInvalidLimits(t *testing.T) {
 		"convert memory past ceiling":   {MaxConvertMemoryBytes: limits.MaxConvertMemoryBytesCeiling + 1},
 		"negative convert output":       {MaxConvertOutputBytes: -1},
 		"convert output past ceiling":   {MaxConvertOutputBytes: limits.MaxConvertOutputBytesCeiling + 1},
+		"negative convert depth":        {MaxConvertDepth: -1},
+		"convert depth past ceiling":    {MaxConvertDepth: 4097},
 		"one bad field among good ones": {MaxStreamBytes: 1 << 20, MaxFormDepth: -3},
 	} {
 		if _, err := Open(context.Background(), bytes.NewReader(data), int64(len(data)), WithLimits(l)); !errors.Is(err, ErrInvalidLimits) {
@@ -122,6 +125,7 @@ func TestOpen_RefusesInvalidLimits(t *testing.T) {
 
 		MaxConvertMemoryBytes: limits.MaxConvertMemoryBytesCeiling,
 		MaxConvertOutputBytes: limits.MaxConvertOutputBytesCeiling,
+		MaxConvertDepth:       limits.MaxConvertDepthCeiling,
 	}
 	for _, l := range []models.Limits{{}, DefaultLimits(), ceilings, {MaxFormDepth: 1, MaxCachedObjects: 1}} {
 		openLimited(t, data, l)
@@ -150,6 +154,7 @@ func TestLimitsValidate_IsTheCheckOpenRuns(t *testing.T) {
 		"negative convert pages":       {models.Limits{MaxConvertPages: -1}, "MaxConvertPages"},
 		"convert memory past ceiling":  {models.Limits{MaxConvertMemoryBytes: limits.MaxConvertMemoryBytesCeiling + 1}, "MaxConvertMemoryBytes"},
 		"convert output past ceiling":  {models.Limits{MaxConvertOutputBytes: limits.MaxConvertOutputBytesCeiling + 1}, "MaxConvertOutputBytes"},
+		"convert depth past ceiling":   {models.Limits{MaxConvertDepth: 4097}, "MaxConvertDepth"},
 		"the first bad field is named": {models.Limits{MaxStreamBytes: limits.MaxStreamBytesCeiling + 1, MaxFormDepth: -1}, "MaxStreamBytes"},
 	} {
 		verr := ValidateLimits(tc.l)
@@ -178,6 +183,7 @@ func TestLimitsValidate_IsTheCheckOpenRuns(t *testing.T) {
 
 		MaxConvertMemoryBytes: limits.MaxConvertMemoryBytesCeiling,
 		MaxConvertOutputBytes: limits.MaxConvertOutputBytesCeiling,
+		MaxConvertDepth:       limits.MaxConvertDepthCeiling,
 	}
 	for _, l := range []models.Limits{{}, DefaultLimits(), ceilings} {
 		if err := ValidateLimits(l); err != nil {
@@ -533,7 +539,7 @@ func TestReader_ReopenCarriesLimits(t *testing.T) {
 	t.Parallel()
 
 	data := nestedFormsPDF()
-	l := models.Limits{MaxStreamBytes: 1 << 20, MaxImagePixels: 1 << 16, MaxEmbeddedFileBytes: 1 << 10, MaxFormDepth: 2, MaxCachedObjects: 7, MaxRenderPixels: 1 << 20, MaxConvertInputBytes: 1 << 10, MaxConvertPages: 3, MaxConvertMemoryBytes: 1 << 20, MaxConvertOutputBytes: 1 << 20}
+	l := models.Limits{MaxStreamBytes: 1 << 20, MaxImagePixels: 1 << 16, MaxEmbeddedFileBytes: 1 << 10, MaxFormDepth: 2, MaxCachedObjects: 7, MaxRenderPixels: 1 << 20, MaxConvertInputBytes: 1 << 10, MaxConvertPages: 3, MaxConvertMemoryBytes: 1 << 20, MaxConvertOutputBytes: 1 << 20, MaxConvertDepth: 5}
 	r := openLimited(t, data, l)
 	path := filepath.Join(t.TempDir(), "reopen.pdf")
 	if err := os.WriteFile(path, data, 0o600); err != nil {

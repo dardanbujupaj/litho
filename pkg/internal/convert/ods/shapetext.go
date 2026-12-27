@@ -134,7 +134,7 @@ func hasSize(layers []odf.Props) bool {
 // (6.1.3), a tab as a space, a line break as a new line. n counts the
 // characters read; reading stops past [maxShapeTextRunes].
 func (r *reader) shapeRuns(el *odf.Element, f sheet.Font, out *[]text.Run, n *int, depth int) {
-	if depth > maxTextDepth {
+	if depth > odf.MaxDepth {
 		return
 	}
 	style := runStyle(f)

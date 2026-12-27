@@ -26,10 +26,6 @@ const (
 	// guard, not spec-mandated: a cell styles a few words apart, and the
 	// runs past it keep their text in the last run's font.
 	maxCellRuns = 256
-	// maxTextDepth bounds the nesting of spans and links read in a cell:
-	// 16. Anti-DoS guard, not spec-mandated: a cell nests a span in a link
-	// or two, and the reading recurses once per level.
-	maxTextDepth = 16
 )
 
 // cell reads the value, text, style and link of a table:table-cell (ODF
@@ -497,7 +493,7 @@ func scriptFont(f sheet.Font, sc odf.Script) sheet.Font {
 
 // inline reads the inline content of a paragraph or span in font f.
 func (tb *textBuilder) inline(el *odf.Element, f *sheet.Font, depth int) {
-	if depth > maxTextDepth {
+	if depth > odf.MaxDepth {
 		return
 	}
 	for _, c := range el.Children {

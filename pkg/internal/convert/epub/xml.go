@@ -10,23 +10,13 @@ import (
 	"strings"
 
 	dom "golang.org/x/net/html"
-	"golang.org/x/net/html/atom"
 	"golang.org/x/net/html/charset"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/html"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-)
-
-// The namespaces of the elements a content document draws.
-const (
-	nsXHTML  = "http://www.w3.org/1999/xhtml"
-	nsSVG    = "http://www.w3.org/2000/svg"
-	nsMathML = "http://www.w3.org/1998/Math/MathML"
-	nsXLink  = "http://www.w3.org/1999/xlink"
-	nsXML    = "http://www.w3.org/XML/1998/namespace"
-	nsOPS    = "http://www.idpf.org/2007/ops"
+	"github.com/gotenberg/litho/pkg/internal/xmldom"
 )
 
 // newDecoder returns a decoder of the XML document data that reads what
@@ -74,6 +64,7 @@ func newDecoder(ctx context.Context, data []byte, content bool) *xml.Decoder {
 func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error) {
 	d := newDecoder(ctx, data, content)
 	doc := &dom.Node{Type: dom.DocumentNode}
+	maxDepth := min(limits.BudgetFrom(ctx).Limits().MaxConvertDepth, maxXMLDepth)
 	cur, depth, count := doc, 0, 0
 	// run gathers the character data up to the next tag: comments and
 	// CDATA sections split it into any number of tokens.
@@ -100,11 +91,14 @@ func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error)
 			if count%1024 == 0 && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if depth++; depth > maxXMLDepth {
-				return nil, fmt.Errorf("%w: XML nested past %d levels", limits.ErrInputTooLarge, maxXMLDepth)
+			if depth++; depth > maxDepth {
+				if maxDepth < maxXMLDepth {
+					return nil, limits.TooDeep(maxDepth)
+				}
+				return nil, fmt.Errorf("%w: past %d", html.ErrTooDeep, maxXMLDepth)
 			}
 			flush()
-			n := element(t, cur)
+			n := xmldom.Element(t, cur)
 			cur.AppendChild(n)
 			cur = n
 		case xml.EndElement:
@@ -131,86 +125,6 @@ func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error)
 		return nil, fmt.Errorf("%w: an XML document without a root element", office.ErrMalformed)
 	}
 	return doc, nil
-}
-
-// element returns the node of the start tag t inside parent.
-func element(t xml.StartElement, parent *dom.Node) *dom.Node {
-	n := &dom.Node{Type: dom.ElementNode, Data: t.Name.Local, Namespace: namespaceOf(t.Name, parent)}
-	if n.Namespace == "" {
-		n.Data = strings.ToLower(n.Data)
-		n.DataAtom = atom.Lookup([]byte(n.Data))
-	}
-	lang := ""
-	for _, a := range t.Attr {
-		if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
-			continue
-		}
-		v := strings.ToValidUTF8(a.Value, "�")
-		switch a.Name.Space {
-		case nsXML, "xml":
-			if a.Name.Local == "lang" {
-				lang = v
-			}
-		case nsXLink, "xlink":
-			n.Attr = append(n.Attr, dom.Attribute{Namespace: "xlink", Key: a.Name.Local, Val: v})
-		case nsOPS, "epub":
-			n.Attr = append(n.Attr, dom.Attribute{Namespace: css.OPSAttributeNamespace, Key: a.Name.Local, Val: v})
-		case "":
-			key := a.Name.Local
-			if n.Namespace == "" {
-				key = strings.ToLower(key)
-			}
-			if key == "lang" && lang != "" {
-				continue
-			}
-			n.Attr = append(n.Attr, dom.Attribute{Key: key, Val: v})
-		}
-	}
-	if lang != "" {
-		// xml:lang is the language of an XML document's element, whatever
-		// its lang attribute says (HTML Standard, 3.2.6.2).
-		n.Attr = append(removeAttr(n.Attr, "lang"), dom.Attribute{Key: "lang", Val: lang})
-	}
-	return n
-}
-
-// removeAttr returns attrs without the attribute key.
-func removeAttr(attrs []dom.Attribute, key string) []dom.Attribute {
-	out := attrs[:0]
-	for _, a := range attrs {
-		if a.Namespace != "" || a.Key != key {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// namespaceOf returns the namespace an HTML parser gives the element name
-// inside parent: "" for XHTML, "svg" and "math". A document that leaves the
-// declarations out means what its names say. Any other namespace is kept.
-func namespaceOf(name xml.Name, parent *dom.Node) string {
-	inherited := parent.Namespace
-	if inherited == "svg" && strings.EqualFold(parent.Data, "foreignObject") || inherited == "math" && parent.Data == "annotation-xml" {
-		inherited = ""
-	}
-	switch name.Space {
-	case nsSVG, "svg":
-		return "svg"
-	case nsMathML, "m", "mml", "math":
-		return "math"
-	case nsXHTML:
-	case "":
-		if inherited != "" {
-			return inherited
-		}
-	default:
-		return name.Space
-	}
-	switch name.Local {
-	case "svg", "math":
-		return name.Local
-	}
-	return ""
 }
 
 // rootOf returns the root element of the document doc, nil for none.

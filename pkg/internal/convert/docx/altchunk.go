@@ -32,8 +32,9 @@ const (
 	// maxChunkElements caps the WordprocessingML elements a chunk
 	// becomes.
 	maxChunkElements = 1 << 16
-	// maxChunkDepth caps the nesting of the HTML walked.
-	maxChunkDepth = 128
+	// maxChunkDepth caps the nesting of the HTML walked, which no chunk
+	// passes: it is the deepest a tree of the HTML parser goes.
+	maxChunkDepth = html.MaxTreeDepth
 )
 
 // maxWordChunks caps the WordprocessingML chunks a conversion imports,
@@ -211,9 +212,9 @@ func (d *document) htmlChunk(data []byte) *ooxml.Element {
 	for _, w := range guessed {
 		d.warn(w.Code, w.Effect, "an imported HTML chunk: "+w.Message)
 	}
-	root, err := dom.Parse(strings.NewReader(src))
+	root, err := html.ParseTree(d.ctx, src)
 	if err != nil {
-		d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("an imported HTML chunk does not parse: %v", err))
+		d.stop(err)
 		return nil
 	}
 	hb := &htmlBody{d: d, body: &ooxml.Element{Space: w, Local: "body"}, css: d.chunkCascade(root), after: -1}
@@ -243,10 +244,6 @@ func (d *document) htmlChunk(data []byte) *ooxml.Element {
 //     document's Heading 1 style, its paragraphs and its table of Table
 //     Grid in the document's Normal, between the paragraphs around it.
 func (d *document) wordChunk(s *story, c *cond, name string, depth int, out *[]blockNode) {
-	if depth+1 > maxNesting {
-		d.warn(warn.LimitReached, warn.Omitted, "an imported chunk nested too deep is left out")
-		return
-	}
 	if d.wordChunks >= maxWordChunks {
 		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("imported WordprocessingML chunks past %d are left out", maxWordChunks))
 		return

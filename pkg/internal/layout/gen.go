@@ -373,7 +373,7 @@ func (e *engine) genNode(n *Node, parent *box, ctx genCtx, ordinal *int) []*box 
 		return nil
 	}
 	if ctx.depth >= maxTreeDepth {
-		e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("content nested deeper than %d levels left out", maxTreeDepth), -1)
+		e.fail(errTreeDepth)
 		return nil
 	}
 	st := n.Style

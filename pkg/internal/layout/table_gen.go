@@ -535,6 +535,7 @@ func (e *engine) genColumn(n *Node, st *css.Style, ctx genCtx) *box {
 			continue
 		}
 		if cctx.depth >= maxTreeDepth {
+			e.fail(errTreeDepth)
 			break
 		}
 		k := e.genColumn(c, c.Style, cctx)

@@ -71,11 +71,9 @@ const (
 	// text nodes, for the walks that visit them all: a text node follows a
 	// tag, and an element has two.
 	MaxNodes = 3 * MaxElements
-	// MaxDepth bounds the element nesting of one XML document: 256.
-	// Anti-DoS guard, not spec-mandated: nested lists, tables and frames
-	// of real documents stay under 40 levels, and the converters walk the
-	// tree recursively.
-	MaxDepth = 256
+	// MaxDepth is the deepest level the walks of a parsed document follow:
+	// [limits.MaxWalkDepth], which says why.
+	MaxDepth = limits.MaxWalkDepth
 )
 
 // Element is one element of an XML document, or one of its text nodes:
@@ -173,14 +171,11 @@ func (e *Element) TextContent() string {
 // to the memory budget and two checks of its context.
 const xmlChargeEvery = 4096
 
-// errTooDeep reports a document nested past [MaxDepth].
-var errTooDeep = errors.New("odf: XML nested too deep")
-
 // ParseXML parses the XML document data into its root element. A DOCTYPE
 // is skipped, never processed, so no entity but the five predefined ones
 // expands; a document that is not well-formed fails with
-// office.ErrMalformed, one past [MaxElements] or [MaxDepth] with
-// limits.ErrInputTooLarge. It returns ctx's error when ctx ends first.
+// office.ErrMalformed, one past [MaxElements] or
+// [models.Limits.MaxConvertDepth] with limits.ErrInputTooLarge. It returns ctx's error when ctx ends first.
 func ParseXML(ctx context.Context, data []byte) (*Element, error) {
 	root, _, err := parseXML(ctx, office.NewTokenReader(bytes.NewReader(data), int64(len(data))+1))
 	return root, err
@@ -193,6 +188,7 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 	d.Strict = true
 	d.CharsetReader = charsetReader
 	mem := limits.BudgetFrom(ctx)
+	maxDepth := mem.Limits().MaxConvertDepth
 	strs := office.NewTextCharge(mem)
 	var (
 		stack []*Element
@@ -241,8 +237,8 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 			if elements++; elements > MaxElements {
 				return nil, nil, fmt.Errorf("%w: more than %d XML elements", limits.ErrInputTooLarge, MaxElements)
 			}
-			if len(stack) >= MaxDepth {
-				return nil, nil, fmt.Errorf("%w: %w past %d levels", limits.ErrInputTooLarge, errTooDeep, MaxDepth)
+			if len(stack) >= maxDepth {
+				return nil, nil, limits.TooDeep(maxDepth)
 			}
 			el := &Element{Name: t.Name, Attr: t.Attr}
 			for _, a := range t.Attr {

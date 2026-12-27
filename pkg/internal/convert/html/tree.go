@@ -379,8 +379,7 @@ func (b *builder) styled(ctx context.Context, n *dom.Node, parent *css.Style, de
 		st = withoutBackground(st)
 	}
 	if depth >= maxTreeDepth {
-		b.warnOnce(warn.LimitReached, warn.Omitted, "depth", fmt.Sprintf("content nested deeper than %d elements was left out", maxTreeDepth))
-		return nil, nil
+		return nil, fmt.Errorf("%w: past %d", ErrTooDeep, maxTreeDepth)
 	}
 	v := b.applyCounters(n, st)
 	pushed := slices.Clone(b.counters.pushed)

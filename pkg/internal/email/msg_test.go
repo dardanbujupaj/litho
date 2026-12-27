@@ -241,12 +241,16 @@ func TestReadRTF(t *testing.T) {
 		{"from text", `{\rtf1\ansi\fromtext a\line b}`, "a\r\nb", rtfFromText},
 		{"double bytes", `{\rtf1\ansicpg932 \'82\'a0}`, "あ", rtfOwn},
 		{"unbalanced", `{\rtf1 a}}}}b\`, "ab", rtfOwn},
-		{"deep", `{\rtf1 ` + strings.Repeat("{", 5*maxRTFGroups) + "a" + strings.Repeat("}", 5*maxRTFGroups) + "b}", "ab", rtfOwn},
+		{"deep", `{\rtf1 ` + strings.Repeat("{", limits.DefaultMaxConvertDepth-1) + "a" + strings.Repeat("}", limits.DefaultMaxConvertDepth-1) + "b}", "ab", rtfOwn},
 		{"not rich text", "hello", "", 0},
 	} {
 		got, err := r.readRTF([]byte(tc.in))
 		if err != nil || got.text != tc.want || got.source != tc.source {
 			t.Errorf("%s: %q %d, %v; want %q", tc.name, got.text, got.source, err, tc.want)
 		}
+	}
+	_, err := r.readRTF([]byte(`{\rtf1 ` + strings.Repeat("{", limits.DefaultMaxConvertDepth)))
+	if limits.Field(err) != "MaxConvertDepth" {
+		t.Errorf("groups past the depth: %v", err)
 	}
 }

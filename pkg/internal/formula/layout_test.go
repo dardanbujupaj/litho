@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	mt "github.com/gotenberg/litho/pkg/internal/typography/mathtable"
@@ -285,17 +286,32 @@ func TestTable_CentredOnTheAxis(t *testing.T) {
 	}
 }
 
-// TestBounds_DepthAndElements leaves out what lies past MaxDepth and past
-// MaxElements, with a warning each.
+// TestBounds_DepthAndElements lays out elements of each kind nested as deep
+// as a conversion may let them, and leaves out what lies past MaxElements with
+// a warning.
 func TestBounds_DepthAndElements(t *testing.T) {
 	s := dejavu(t)
 	st := mathStyle("DejaVu Math TeX Gyre", 10)
-	deep := tok("mi", "x")
-	for range MaxDepth + 5 {
-		deep = el("mrow", deep)
-	}
-	if b := lay(t, s, el("math", deep), st); len(b.Warnings) != 1 || b.Width != 0 {
-		t.Fatalf("a formula nested %d deep: width %g, warnings %v", MaxDepth+5, b.Width, b.Warnings)
+	x := func() *Element { return tok("mi", "x") }
+	for name, nest := range map[string]func(e *Element) *Element{
+		"mrow":       func(e *Element) *Element { return el("mrow", e) },
+		"mrow fence": func(e *Element) *Element { return el("mrow", tok("mo", "("), e, tok("mo", ")")) },
+		"mfrac":      func(e *Element) *Element { return el("mfrac", e, x()) },
+		"msqrt":      func(e *Element) *Element { return el("msqrt", e) },
+		"msup base":  func(e *Element) *Element { return el("msup", e, x()) },
+		"msup":       func(e *Element) *Element { return el("msup", x(), e) },
+		"mover":      func(e *Element) *Element { return el("mover", e, tok("mo", "^")) },
+		"munderover": func(e *Element) *Element { return el("munderover", e, x(), x()) },
+		"mtable":     func(e *Element) *Element { return el("mtable", el("mtr", el("mtd", e))) },
+	} {
+		deep := x()
+		for range limits.MaxConvertDepthCeiling {
+			deep = nest(deep)
+		}
+		b := lay(t, s, el("math", deep), st)
+		if b.Width == 0 {
+			t.Errorf("%s nested %d deep: nothing laid out", name, limits.MaxConvertDepthCeiling)
+		}
 	}
 	wide := el("math")
 	for range MaxElements + 10 {

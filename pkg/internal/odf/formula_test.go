@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/formula"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -132,13 +133,14 @@ func TestReadFormula_StarMathOnly(t *testing.T) {
 }
 
 func TestReadFormula_Bounds(t *testing.T) {
-	deep := strings.Repeat("<mrow>", formula.MaxDepth+5) + "<mi>x</mi>" + strings.Repeat("</mrow>", formula.MaxDepth+5)
+	const levels = limits.DefaultMaxConvertDepth - 5
+	deep := strings.Repeat("<mrow>", levels) + "<mi>x</mi>" + strings.Repeat("</mrow>", levels)
 	f, err := ReadFormula(context.Background(), nil, objectOf(t, `<math xmlns="http://www.w3.org/1998/Math/MathML">`+deep+`</math>`))
 	if err != nil || f == nil {
 		t.Fatal(err)
 	}
-	if len(f.Warnings) != 1 || !strings.Contains(f.Warnings[0].Message, "nested") {
-		t.Errorf("warnings %v, want one of the nesting", f.Warnings)
+	if len(f.Warnings) != 0 || !strings.Contains(treeOf(f.Root), "x") {
+		t.Errorf("%d nested elements: warnings %v, tree %.80s", levels, f.Warnings, treeOf(f.Root))
 	}
 	r := &mathReader{count: formula.MaxElements}
 	if e := r.element(&Element{}, 0); e != nil || len(r.warnings) != 1 {

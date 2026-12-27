@@ -69,7 +69,7 @@ func (r *reader) noteComment(a *odf.Element) *typeset.Comment {
 // spaces, a text:tab as a tab, a text:line-break as a line feed (ODF 1.3,
 // Part 3, 6.1), spans and links entered.
 func noteRun(el *odf.Element, sb *strings.Builder, depth int) {
-	if depth > maxTextDepth {
+	if depth > odf.MaxDepth {
 		return
 	}
 	for _, k := range el.Children {

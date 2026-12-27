@@ -5,8 +5,8 @@ package models
 // embedded PDF validation opens, how deeply form XObjects nest, how many
 // parsed objects stay cached, how many pixels a rendered page may hold, and
 // how large a source a [github.com/gotenberg/litho/pkg/pdf.Conversion] reads,
-// how many pages it lays out, how much memory it holds and how large a file
-// it writes. Each budget is an
+// how deeply the source's elements nest, how many pages it lays out, how much
+// memory it holds and how large a file it writes. Each budget is an
 // anti-DoS guard, not a requirement of ISO 32000: a few kilobytes of crafted
 // input can otherwise ask for gigabytes of memory or unbounded work. The
 // defaults ([github.com/gotenberg/litho/pkg/pdf.DefaultLimits]) sit far above
@@ -31,11 +31,11 @@ package models
 // most 2^29 - 1 and MaxRenderPixels at most 2^27 - 1. The defaults are the same
 // on both.
 //
-// The recursion guards that protect litho's own stack are not configurable:
-// the depth of the page tree, of nested arrays and dictionaries, of name,
-// number and structure trees, of CMap chains, and the like. A Go stack
-// overflow is a fatal error that no recover can catch, so those bounds stay
-// fixed at values real documents never approach.
+// The recursion guards that protect litho's own stack as it reads a PDF are
+// not configurable: the depth of the page tree, of nested arrays and
+// dictionaries, of name, number and structure trees, of CMap chains, and the
+// like. A Go stack overflow is a fatal error that no recover can catch, so
+// those bounds stay fixed at values real documents never approach.
 //
 // Limits is a plain value, safe to copy and share.
 // [github.com/gotenberg/litho/pkg/pdf.Open] reads it once, and the
@@ -348,4 +348,26 @@ type Limits struct {
 	// at the default MaxConvertMemoryBytes six times over, at most 10^10
 	// bytes, the largest file a cross-reference table addresses.
 	MaxConvertOutputBytes int64 `json:"maxConvertOutputBytes"`
+
+	// MaxConvertDepth bounds how deeply the elements of a source nest in one
+	// another. A source past it fails with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertInputTooLarge], and what
+	// lies deeper is never left out. It counts every element of the XML of an
+	// Office or OpenDocument document and of an SVG drawing, so a table nested
+	// in a table takes three levels and a content control two; the documents a
+	// DOCX holds in chunks count from the element that places them; and for an
+	// email, the messages forwarded in one another, the parts of a multipart
+	// message and the groups of an RTF body, each on their own.
+	//
+	// HTML and Markdown, the XHTML of an EPUB and the HTML a DOCX or an email
+	// holds stop at 512 elements whatever this field says: the bound of the
+	// HTML parser, past which a browser flattens the tree too. A lower value
+	// applies to them.
+	//
+	// Nesting takes no memory to speak of but time: tables nested in one
+	// another are measured level by level, and the context's deadline stops
+	// such a document. Default 1,024, more than ten times what the documents
+	// people write nest, at most 4,096: every level takes stack, and a stack
+	// overflow ends the process.
+	MaxConvertDepth int `json:"maxConvertDepth"`
 }

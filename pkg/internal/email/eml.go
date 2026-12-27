@@ -141,6 +141,8 @@ type walker struct {
 	// pgp is set once a part said that the next one is encrypted with
 	// OpenPGP.
 	pgp bool
+	// ranks holds what [walker.rank] told of the parts in several.
+	ranks map[spanKey]int
 }
 
 // candidate is a part that is a resource of the body when the body names
@@ -183,10 +185,10 @@ func (w *walker) part(p part, depth int, shown bool) error {
 	attached := disposition.value == "attachment"
 	kind, _, _ := strings.Cut(ct.value, "/")
 
-	if depth >= maxDepth && (kind == "multipart" || kind == "message") {
-		w.warn(warn.LimitReached, warn.Approximated, "parts nest deeper than %d: the deepest are attached as they are", maxDepth)
-		w.attach(p, enc, ct.value, name)
-		return nil
+	if kind == "multipart" || ct.value == "message/rfc822" || ct.value == "message/global" {
+		if err := w.admit(depth); err != nil {
+			return err
+		}
 	}
 	switch {
 	case kind == "multipart":
@@ -445,12 +447,21 @@ func (w *walker) rank(p part, depth int) int {
 		return 2
 	case ct.value == "text/plain" || ct.value == "":
 		return 1
-	case strings.HasPrefix(ct.value, "multipart/") && depth < maxDepth:
+	case strings.HasPrefix(ct.value, "multipart/") && w.admit(depth) == nil:
+		// Each level of parts nested in one another asks again for those below.
+		key := p.raw.key()
+		if n, ok := w.ranks[key]; ok {
+			return n
+		}
 		best := 0
 		for _, b := range w.split(p.raw, ct.params["boundary"]) {
 			h, content := w.splitHeader(b)
 			best = max(best, w.rank(part{h: h, raw: content}, depth+1))
 		}
+		if w.ranks == nil {
+			w.ranks = map[spanKey]int{}
+		}
+		w.ranks[key] = best
 		return best
 	}
 	return 0

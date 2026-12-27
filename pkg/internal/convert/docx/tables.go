@@ -11,7 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // maxGridColumns caps the grid columns of a table. Anti-DoS guard, not
@@ -579,10 +578,6 @@ func rowCells(r *ooxml.Element, depth int) []*ooxml.Element {
 //     tblHeader row of its own, page 6 starts with the outer heading alone
 //     (H3).
 func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
-	if depth > maxNesting {
-		d.warn(warn.LimitReached, warn.Omitted, "a table nested too deep is left out")
-		return nil
-	}
 	direct := d.parseTableProps(t.Child(w, "tblPr"))
 	chain := d.styles.tableStyle(direct.style)
 	var tp tableProps

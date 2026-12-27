@@ -51,7 +51,7 @@ func TestParse_Strict(t *testing.T) {
 
 func TestParse_Refuses(t *testing.T) {
 	t.Parallel()
-	deep := strings.Repeat("<a>", MaxDepth+2) + strings.Repeat("</a>", MaxDepth+2)
+	deep := strings.Repeat("<a>", limits.DefaultMaxConvertDepth+1) + strings.Repeat("</a>", limits.DefaultMaxConvertDepth+1)
 	for _, tc := range []struct {
 		name, doc string
 		want      error
@@ -168,5 +168,25 @@ func TestParseXML_StreamsThePart(t *testing.T) {
 				t.Fatalf("ParseXML = %v, %v; want %v", root, err, tc.want)
 			}
 		})
+	}
+}
+
+// TestParse_Depth reads elements nested to the depth of the conversion's
+// limits, each declaring a namespace of its own, and no deeper.
+func TestParse_Depth(t *testing.T) {
+	t.Parallel()
+	nested := func(n int) []byte {
+		return []byte(strings.Repeat(`<x:a xmlns:x="urn:x">`, n) + strings.Repeat("</x:a>", n))
+	}
+	for _, limit := range []int{100, limits.DefaultMaxConvertDepth, limits.MaxConvertDepthCeiling} {
+		ctx, _, stop := limits.WithBudget(context.Background(), models.Limits{MaxConvertDepth: limit})
+		defer stop()
+		root, err := Parse(ctx, nested(limit), nil)
+		if err != nil || root.Space != "urn:x" {
+			t.Errorf("%d levels: %v", limit, err)
+		}
+		if _, err := Parse(ctx, nested(limit+1), nil); limits.Field(err) != "MaxConvertDepth" {
+			t.Errorf("%d levels: %v, want MaxConvertDepth", limit+1, err)
+		}
 	}
 }

@@ -262,10 +262,10 @@ func (k convertKind) name() string {
 //     [models.Limits.MaxConvertPages] ([ErrConvertTooManyPages]), the cells
 //     of a workbook past 1,000,000, the files merged with an email past 100
 //     ([WithEmailAttachments]), whose rest the PDF would miss, or a
-//     structure past a fixed cap set far above real documents, such as
-//     XML elements nested deeper than 256 or HTML elements deeper than
-//     512, which wraps [ErrConvertInputTooLarge] with a message naming the
-//     cap. A source that is not a document of its format fails with
+//     structure past a cap set far above real documents, such as elements
+//     nested deeper than [models.Limits.MaxConvertDepth] or HTML elements
+//     deeper than 512, which wraps [ErrConvertInputTooLarge] with a message
+//     naming the cap. A source that is not a document of its format fails with
 //     [ErrConvertMalformed]; any bytes are a text, a CSV, an HTML or a
 //     Markdown source, no bytes among them, which print one blank page as a
 //     document without content of any format does. An option out of range

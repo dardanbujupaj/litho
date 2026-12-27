@@ -205,7 +205,7 @@ func (ts *tableState) cellText(row, col int) string {
 		n := 0
 		var walk func(el *odf.Element, depth int)
 		walk = func(el *odf.Element, depth int) {
-			if depth > maxGroupDepth {
+			if depth > odf.MaxDepth {
 				return
 			}
 			for _, c := range el.Children {

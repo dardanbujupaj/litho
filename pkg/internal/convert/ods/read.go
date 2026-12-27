@@ -43,11 +43,6 @@ const (
 	// break asks for one per repetition, and a printed sheet holds a few
 	// dozen pages.
 	maxBreaks = 4096
-	// maxGroupDepth bounds the nesting of column and row groups, header
-	// columns and rows, and their table:table-columns and table:table-rows
-	// read: 32. Anti-DoS guard, not spec-mandated: Calc nests groups 8
-	// deep.
-	maxGroupDepth = 32
 	// maxMerges bounds the merged ranges of one document: 100,000.
 	// Anti-DoS guard, not spec-mandated: a repeated merged cell asks for
 	// one range per repetition.
@@ -718,11 +713,9 @@ func repeat(el *odf.Element, local string, limit int) int {
 // columns reads the table:table-column elements of el and of its column
 // groups and header columns (ODF 1.3, Part 3, 9.1.6 to 9.1.11). A group
 // whose table:display is false is collapsed: its columns are hidden.
-// depth is the number of elements around el that hold columns; columns
-// nested past [maxGroupDepth] are left out, with a warning.
+// depth is the number of elements around el that hold columns.
 func (r *reader) columns(ts *tableState, el *odf.Element, hidden, header bool, depth int) {
-	if depth > maxGroupDepth {
-		r.warn("table-group-depth", warn.LimitReached, warn.Approximated, fmt.Sprintf("column and row groups nested past %d levels are not read", maxGroupDepth))
+	if depth > odf.MaxDepth {
 		return
 	}
 	for _, c := range el.Children {
@@ -816,11 +809,9 @@ func (ts *tableState) colLeft(c int) float64 {
 
 // rowsOf reads the rows of el and of its row groups and header rows
 // (ODF 1.3, Part 3, 9.1.3, 9.1.7, 9.1.9 and 9.1.10). depth is the number
-// of elements around el that hold rows; rows nested past [maxGroupDepth]
-// are left out, with a warning.
+// of elements around el that hold rows.
 func (r *reader) rowsOf(ts *tableState, el *odf.Element, hidden, header bool, depth int) {
-	if depth > maxGroupDepth {
-		r.warn("table-group-depth", warn.LimitReached, warn.Omitted, fmt.Sprintf("column and row groups nested past %d levels are not read", maxGroupDepth))
+	if depth > odf.MaxDepth {
 		return
 	}
 	for _, c := range el.Children {

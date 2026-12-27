@@ -605,15 +605,8 @@ func TestPrepare_CapsTheTreeDepth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := prepareDoc(context.Background(), doc, o, nil, newPrintSetup(o))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(treeText(p.root), "deep") {
-		t.Errorf("content past the depth cap kept")
-	}
-	if !hasWarning(p.warnings, warn.LimitReached, "512") {
-		t.Errorf("warnings %+v", p.warnings)
+	if _, err := prepareDoc(context.Background(), doc, o, nil, newPrintSetup(o)); !errors.Is(err, ErrTooDeep) {
+		t.Errorf("content past the depth cap: %v", err)
 	}
 }
 

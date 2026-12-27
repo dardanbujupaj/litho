@@ -294,7 +294,7 @@ func (c *converter) lay(ctx context.Context, m *mail.Message, parent *typeset.St
 
 // body lays the body of m out, top points below the top of its first page.
 func (c *converter) body(ctx context.Context, m *mail.Message, top float64) (*typeset.Document, htmlconv.Area, error) {
-	src, err := bodyHTML(m)
+	src, err := bodyHTML(ctx, m)
 	if err != nil {
 		return nil, htmlconv.Area{}, err
 	}

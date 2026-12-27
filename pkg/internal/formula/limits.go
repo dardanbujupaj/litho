@@ -1,11 +1,10 @@
 package formula
 
-// MaxDepth is the deepest nesting of elements a formula is laid out to;
-// what lies deeper is left out with a warning. Anti-DoS guard, not
-// spec-mandated: the layout recurses once a level, and formulas written
-// by people or produced by editors nest a few dozen levels at most, such
-// as a continued fraction of thirty terms.
-const MaxDepth = 128
+import "github.com/gotenberg/litho/pkg/internal/limits"
+
+// MaxDepth is the deepest nesting of elements the walks of a formula follow:
+// [limits.MaxWalkDepth], which says why no document reaches it.
+const MaxDepth = limits.MaxWalkDepth
 
 // MaxElements is the most elements of one formula the layout lays out;
 // the rest is left out with a warning. Anti-DoS guard, not

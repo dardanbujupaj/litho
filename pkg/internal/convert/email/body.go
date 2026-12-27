@@ -2,6 +2,7 @@ package email
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html"
 	"net/url"
@@ -56,7 +57,7 @@ const maxQuoteDepth = 12
 
 // bodyHTML returns the HTML document of the body of m: its HTML as it is
 // when that is all there is, and else a document of its sections in order.
-func bodyHTML(m *mail.Message) (string, error) {
+func bodyHTML(ctx context.Context, m *mail.Message) (string, error) {
 	if len(m.Body) == 1 && m.Body[0].HTML != "" {
 		// The mark says that the text is UTF-8, whatever its meta declares.
 		return "\uFEFF" + m.Body[0].HTML, nil
@@ -67,7 +68,7 @@ func bodyHTML(m *mail.Message) (string, error) {
 	for _, s := range m.Body {
 		switch {
 		case s.HTML != "":
-			part, err := fragment(s.HTML)
+			part, err := fragment(ctx, s.HTML)
 			if err != nil {
 				return "", err
 			}
@@ -85,11 +86,10 @@ func bodyHTML(m *mail.Message) (string, error) {
 
 // fragment returns src, one HTML document of several in a body, as elements
 // that close what they open: its style sheets and its body's content.
-func fragment(src string) (string, error) {
-	doc, err := dom.Parse(strings.NewReader(src))
+func fragment(ctx context.Context, src string) (string, error) {
+	doc, err := htmlconv.ParseTree(ctx, src)
 	if err != nil {
-		// A string never fails to read: the parser refuses its nesting.
-		return "", fmt.Errorf("reading a part of the body: %w: %w", htmlconv.ErrTooDeep, err)
+		return "", fmt.Errorf("reading a part of the body: %w", err)
 	}
 	var out bytes.Buffer
 	for root := doc.FirstChild; root != nil; root = root.NextSibling {

@@ -255,6 +255,6 @@ func parse(data []byte) (*dom.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	doc, _, _, err := parseDocument(src)
+	doc, _, _, err := parseDocument(context.Background(), src)
 	return doc, err
 }

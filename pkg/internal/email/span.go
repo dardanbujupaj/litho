@@ -32,6 +32,22 @@ type span struct {
 // held returns the span of data.
 func held(data []byte) span { return span{data: data, n: int64(len(data))} }
 
+// spanKey tells the bytes of a span from those of another.
+type spanKey struct {
+	first  *byte
+	at     io.ReaderAt
+	off, n int64
+}
+
+// key returns the key of s.
+func (s span) key() spanKey {
+	k := spanKey{at: s.at, off: s.off, n: s.n}
+	if len(s.data) > 0 {
+		k.first = &s.data[0]
+	}
+	return k
+}
+
 // cut returns the bytes of s from start to end.
 func (s span) cut(start, end int64) span {
 	if s.data != nil {

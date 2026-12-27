@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -24,18 +25,21 @@ func TestGenerate_DisplayNoneAndColumns(t *testing.T) {
 	}
 }
 
-func TestGenerate_DepthCapWarns(t *testing.T) {
-	n := txt(inlineSty(), "deep")
-	for range maxTreeDepth + 10 {
-		n = el(inlineSty(), n)
-	}
-	res := run(t, el(sty(), n), page(100, 20))
-	found := false
-	for _, w := range res.Warnings {
-		found = found || w.Code == warn.LimitReached
-	}
-	if !found {
-		t.Error("no warning for content past the depth cap")
+// TestGenerate_Depth lays out the deepest tree a converter makes and fails for
+// one past the cap, never leaving out what lies deeper.
+func TestGenerate_Depth(t *testing.T) {
+	for levels, want := range map[int]error{limits.MaxConvertDepthCeiling: nil, maxTreeDepth + 10: limits.ErrInputTooLarge} {
+		n := txt(inlineSty(), "deep")
+		for range levels {
+			n = el(inlineSty(), n)
+		}
+		res, err := Layout(context.Background(), el(sty(), n), ahem(t), Options{Page: page(100, 20)})
+		if !errors.Is(err, want) {
+			t.Errorf("%d levels: %v, want %v", levels, err, want)
+		}
+		if want == nil && (err != nil || len(res.Warnings) != 0) {
+			t.Errorf("%d levels: %v, warnings %+v", levels, err, res.Warnings)
+		}
 	}
 }
 

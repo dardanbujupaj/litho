@@ -20,11 +20,6 @@ import (
 // "standard" style's 18 points.
 const defaultFontSize = 18
 
-// maxListDepth bounds the nesting of text:list elements read: 10, the
-// levels of a list style (ODF 1.3, Part 3, 19.840); deeper lists take
-// the last level.
-const maxListDepth = 10
-
 // textCtx is what the text of one shape reads: its styles, its page,
 // and the colour behind it, which an automatic text colour contrasts with.
 type textCtx struct {
@@ -126,12 +121,13 @@ func (r *reader) blocks(el *odf.Element, tc *textCtx, lc listCtx, out *[]slides.
 			*out = append(*out, r.paragraph(k, tc, lc))
 			lc.first = false
 		case k.Is(odf.NSText, "list"):
-			if depth >= maxListDepth*2 {
+			if depth >= odf.MaxDepth {
 				continue
 			}
 			nl := listCtx{inList: true, style: lc.style}
 			if lc.inList {
-				nl.level = min(lc.level+1, maxListDepth-1)
+				// A deeper list takes the last level of its style.
+				nl.level = min(lc.level+1, odf.MaxListLevels-1)
 			}
 			if name := k.A(odf.NSText, "style-name"); name != "" {
 				if ls := r.styles.List(tc.ss.scope, name); ls != nil {
@@ -885,17 +881,12 @@ func sameStyle(a, b slides.RunStyle) bool {
 		a.Script == b.Script && a.Rise == b.Rise && a.Caps == b.Caps && a.Lang == b.Lang && a.Highlight == b.Highlight
 }
 
-// maxInlineDepth bounds the nesting of spans and links read in one
-// paragraph: 64. Anti-DoS guard, not spec-mandated: a paragraph nests a
-// span in a link a few levels deep.
-const maxInlineDepth = 64
-
 // inline reads the content of a paragraph or a span (ODF 1.3, Part 3,
 // 6.1 and 7): character data, text:span with its text style, text:a,
 // text:s, text:tab, text:line-break and the fields, LibreOffice's
 // loext:page-name, the slide's name, among them.
 func (r *reader) inline(el *odf.Element, tc *textCtx, rs runState, href string, w *runWriter, depth int) {
-	if depth > maxInlineDepth {
+	if depth > odf.MaxDepth {
 		return
 	}
 	st := rs.final(tc.bg)

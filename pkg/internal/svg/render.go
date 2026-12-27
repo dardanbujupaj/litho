@@ -11,6 +11,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -64,8 +65,10 @@ type renderer struct {
 	frags  int
 	uses   int
 	active map[*html.Node]bool
-	full   bool
-	count  int
+	// full ends the drawing, err is why when that fails the conversion.
+	full  bool
+	err   error
+	count int
 	// bboxSteps counts the elements bounding boxes visited, runes the
 	// text characters collected.
 	bboxSteps int
@@ -198,8 +201,9 @@ func (r *renderer) element(n *html.Node, parent *style, s sink, depth int) {
 	if !containers[name] && !shapes[name] && name != "use" && name != "text" && name != "image" && name != "foreignObject" {
 		return
 	}
-	if depth > maxDepth {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("elements nested deeper than %d were left out", maxDepth))
+	budget := limits.BudgetFrom(r.ctx)
+	if limit := budget.Limits().MaxConvertDepth; depth >= limit {
+		r.err, r.full = budget.Refuse(limits.TooDeep(limit)), true
 		return
 	}
 	if r.stop() || !passes(n) {

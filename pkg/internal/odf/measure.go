@@ -94,10 +94,6 @@ const maxMeasureFont = 1000
 // Anti-DoS guard, not spec-mandated: the text is a number and a unit.
 const maxMeasureText = 1024
 
-// maxMeasureDepth bounds the nesting of a dimension line's text read.
-// Anti-DoS guard, not spec-mandated: its spans nest once or twice.
-const maxMeasureDepth = 16
-
 // measureLineWidth is the width a dimension line's text is laid out in:
 // 65,536 points, wider than any text [maxMeasureText] bytes long, so the
 // text stays on one line.
@@ -574,7 +570,7 @@ func measureString(el *Element, p Props, app MeasureApp, value string) string {
 // measureRuns writes the text of el to sb as [measureString] says. It
 // stops once sb holds more than [maxMeasureText] bytes.
 func measureRuns(el *Element, sb *strings.Builder, value, unit string, depth int) {
-	if depth > maxMeasureDepth {
+	if depth > MaxDepth {
 		return
 	}
 	for _, c := range el.Children {

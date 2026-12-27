@@ -312,7 +312,7 @@ func prepare(ctx context.Context, data []byte, o Options, fonts *text.Fonts) (*p
 	if err != nil {
 		return nil, err
 	}
-	doc, mode, shadows, err := parseDocument(src)
+	doc, mode, shadows, err := parseDocument(context.Background(), src)
 	if err != nil {
 		return nil, err
 	}

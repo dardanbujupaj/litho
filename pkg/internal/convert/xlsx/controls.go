@@ -249,13 +249,9 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 	return c
 }
 
-// maxTextDepth caps the depth of a caption's markup walked. Anti-DoS
-// guard, not spec-mandated: a caption's div holds a font or two.
-const maxTextDepth = 16
-
 // collectText appends the character data under e.
 func collectText(e *ooxml.Element, b *strings.Builder, depth int) {
-	if depth > maxTextDepth || b.Len() > 4*maxCaptionRunes {
+	if depth > ooxml.MaxDepth || b.Len() > 4*maxCaptionRunes {
 		return
 	}
 	b.WriteString(e.Text)

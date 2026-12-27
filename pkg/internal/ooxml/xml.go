@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"strings"
 
@@ -22,10 +21,9 @@ import (
 // bytes an element.
 const MaxElements = 2_000_000
 
-// MaxDepth caps the nesting of XML elements. Anti-DoS guard, not
-// spec-mandated: tables nested in tables, content controls and drawings
-// rarely pass forty levels, and the converters walk the tree recursively.
-const MaxDepth = 256
+// MaxDepth is the deepest level the walks of a parsed tree follow:
+// [limits.MaxWalkDepth], which says why.
+const MaxDepth = limits.MaxWalkDepth
 
 // The namespaces the converters read, in their Transitional form (ECMA-376
 // Part 1, Annex A; the Microsoft extensions of MS-ODRAWXML and MS-DOCX).
@@ -153,7 +151,7 @@ func attrOr(e *Element, local string) string {
 // understood, else by its mc:Fallback (ECMA-376 Part 3, 10.2). It fails
 // with [ErrNoPart] for a missing part, office.ErrMalformed for XML that
 // does not parse or declares a document type, and limits.ErrInputTooLarge
-// past [MaxElements] for the package or [MaxDepth].
+// past [MaxElements] for the package or [models.Limits.MaxConvertDepth].
 func (p *Package) ParseXML(ctx context.Context, name string, understood []string) (*Element, error) {
 	root, _, err := p.parseXML(ctx, name, understood)
 	return root, err
@@ -222,12 +220,29 @@ const openTextStep = 1 << 20
 // [office.TextCharge] has counted.
 type parseFrame struct {
 	el      *Element
-	ns      map[string]string
+	ns      *scope
 	raw     xml.Name
 	text    string
 	more    []byte
 	split   bool
 	counted int
+}
+
+// scope is the namespaces an element declares, by prefix, in those of the
+// elements around it. Only the elements that declare one have their own.
+type scope struct {
+	uris  map[string]string
+	outer *scope
+}
+
+// uri returns the namespace prefix stands for in s.
+func (s *scope) uri(prefix string) (string, bool) {
+	for ; s != nil; s = s.outer {
+		if uri, ok := s.uris[prefix]; ok {
+			return uri, true
+		}
+	}
+	return "", false
 }
 
 // size returns the bytes of character data f holds.
@@ -254,9 +269,10 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 	dec.Strict = true
 	dec.CharsetReader = charsetReader
 	mem := limits.BudgetFrom(ctx)
+	maxDepth := mem.Limits().MaxConvertDepth
 	strs := office.NewTextCharge(mem)
 	doc := &Element{}
-	stack := []parseFrame{{el: doc, ns: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace"}}}
+	stack := []parseFrame{{el: doc, ns: &scope{uris: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace"}}}}
 	for {
 		tok, err := dec.RawToken()
 		if errors.Is(err, io.EOF) {
@@ -285,24 +301,21 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 					return nil, office.TreeHold{}, err
 				}
 			}
-			if len(stack) > MaxDepth {
-				return nil, office.TreeHold{}, fmt.Errorf("%w: XML nested deeper than %d", limits.ErrInputTooLarge, MaxDepth)
+			if len(stack) > maxDepth {
+				return nil, office.TreeHold{}, limits.TooDeep(maxDepth)
 			}
 			parent := &stack[len(stack)-1]
 			ns := parent.ns
-			copied := false
 			for _, a := range t.Attr {
 				if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
-					if !copied {
-						copied = true
-						ns = make(map[string]string, len(parent.ns)+4)
-						maps.Copy(ns, parent.ns)
+					if ns == parent.ns {
+						ns = &scope{uris: map[string]string{}, outer: parent.ns}
 					}
 					prefix := a.Name.Local
 					if a.Name.Space == "" {
 						prefix = ""
 					}
-					ns[prefix] = normalizeNS(a.Value)
+					ns.uris[prefix] = normalizeNS(a.Value)
 				}
 			}
 			el := &Element{Space: resolvePrefix(ns, t.Name.Space, true), Local: t.Name.Local}
@@ -440,11 +453,11 @@ func contains(list []string, s string) bool {
 // resolvePrefix returns the namespace URI prefix stands for in scope ns:
 // the default namespace for an element without prefix, no namespace for
 // an attribute without one, the prefix itself when it is undeclared.
-func resolvePrefix(ns map[string]string, prefix string, element bool) string {
+func resolvePrefix(ns *scope, prefix string, element bool) string {
 	if prefix == "" && !element {
 		return ""
 	}
-	if uri, ok := ns[prefix]; ok {
+	if uri, ok := ns.uri(prefix); ok {
 		return uri
 	}
 	return prefix

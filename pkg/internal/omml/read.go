@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/formula"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -61,11 +62,11 @@ type Equation struct {
 
 // The bounds of one equation. Anti-DoS guards, not spec-mandated.
 const (
-	// maxDepth bounds the nesting of math objects: past it an object is
-	// left out. An equation nests a few levels of fractions, scripts and
-	// radicals; the depth is that of the plain text reading Office Math
-	// had, which walked 64 levels.
-	maxDepth = 64
+	// maxDepth is the deepest nesting of math objects the walks follow:
+	// [limits.MaxWalkDepth], which says why no document reaches it. Those of
+	// an EQ field nest as deep as its instructions are long, which
+	// [maxTextBytes] bounds.
+	maxDepth = limits.MaxWalkDepth
 	// maxObjects bounds the math objects and runs of one equation: past
 	// it the rest is left out. The longest equations of the corpora hold
 	// a few hundred.
@@ -272,7 +273,6 @@ func (b *reader) warn(code warn.Code, effect warn.Effect, msg string) {
 // whether it is read.
 func (b *reader) admit(depth int) bool {
 	if depth > maxDepth {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("equation content nested deeper than %d objects was left out", maxDepth))
 		return false
 	}
 	b.objects++

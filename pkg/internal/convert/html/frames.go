@@ -735,7 +735,7 @@ func withoutFragment(u string) string {
 // [builder.frame]). It returns the document as its viewport shows it,
 // the warnings of its conversion, and the error that stopped it.
 func (s *frameSet) layOutDoc(ctx context.Context, o Options, fd *frameDoc, data string, w, h float64) (*layout.Embedded, []typeset.Warning, error) {
-	doc, mode, shadows, err := parseDocument(data)
+	doc, mode, shadows, err := parseDocument(ctx, data)
 	if err != nil {
 		return nil, nil, err
 	}
