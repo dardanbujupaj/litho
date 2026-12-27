@@ -405,6 +405,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 	}
 	if tb := k.Child(ooxml.NSV, "textbox"); tb != nil {
 		if content := tb.Child(ooxml.NSW, "txbxContent"); content != nil {
+			d.resolveBlip(s.part, &ss)
 			n := d.textBox(s, content, w, h, ss, vmlInsets(attrOr(tb, "inset")), attrOr(k, "alt"), depth)
 			tbs := ooxml.ParseVMLStyle(attrOr(tb, "style"))
 			fit := tbs["mso-fit-shape-to-text"] == "t"

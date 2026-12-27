@@ -110,13 +110,40 @@ func TestVMLGradient_Colors(t *testing.T) {
 		{"focus 50%", `color2="red" focus="50%"`, []typeset.ColorStop{{Offset: 0, Color: purple}, {Offset: 0.5, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
 		{"negative focus", `color2="red" focus="-50%"`, []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 0.5}}, {Offset: 1, Color: purple}}},
 	} {
-		root, err := Parse(t.Context(), []byte(`<w:pict `+vmlNamespaces+`><v:fill type="gradient" `+tc.attrs+`/></w:pict>`), nil)
+		root, err := Parse(t.Context(), []byte(`<w:pict `+vmlNamespaces+`><v:fill type="gradient" o:opacity2=".5" `+tc.attrs+`/></w:pict>`), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		g := vmlGradient(root.Kids()[0], css.Color{R: 0x94 / 255.0, B: 0xed / 255.0, A: 0.5})
 		if g == nil || !slices.Equal(g.Stops, tc.want) {
 			t.Errorf("%s: %+v, want %+v", tc.name, g, tc.want)
+		}
+	}
+}
+
+// TestVMLGradient_Radial checks a gradient along rectangles: the point its
+// focusposition gives, the fill colour there under focus 100%, and an opacity
+// that runs from the fill's to color2's, opaque unless o:opacity2 says.
+func TestVMLGradient_Radial(t *testing.T) {
+	t.Parallel()
+	blue := func(a float64) typeset.Color { return typeset.Color{B: 1, A: a} }
+	red := func(a float64) typeset.Color { return typeset.Color{R: 1, A: a} }
+	for _, tc := range []struct {
+		attrs string
+		off   [2]float64
+		want  []typeset.ColorStop
+	}{
+		{`color2="red" focus="100%" focusposition=",1" focussize=""`, [2]float64{-1, 1}, []typeset.ColorStop{{Offset: 0, Color: blue(0)}, {Offset: 1, Color: red(1)}}},
+		{`color2="red" focusposition=".5,.5" o:opacity2="32768f"`, [2]float64{0, 0}, []typeset.ColorStop{{Offset: 0, Color: red(0.5)}, {Offset: 1, Color: blue(0)}}},
+		{`colors="0 #0000ff;.5 red;1 red" focus="100%"`, [2]float64{-1, -1}, []typeset.ColorStop{{Offset: 0, Color: red(1)}, {Offset: 0.5, Color: red(0.5)}, {Offset: 1, Color: blue(0)}}},
+	} {
+		root, err := Parse(t.Context(), []byte(`<w:pict `+vmlNamespaces+`><v:fill type="gradientRadial" `+tc.attrs+`/></w:pict>`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := vmlGradient(root.Kids()[0], css.Color{B: 1})
+		if g == nil || !g.Rect || g.Off != tc.off || !slices.Equal(g.Stops, tc.want) {
+			t.Errorf("%s: %+v, want %v from %v", tc.attrs, g, tc.want, tc.off)
 		}
 	}
 }

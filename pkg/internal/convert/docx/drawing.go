@@ -576,7 +576,7 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 		} else if vert := bodyVert(attrOr(bodyPr, "vert")); vert == "" {
 			g := ooxml.ParseGeometry(spPr)
 			d.checkGeometry(g)
-			if fitLine && attrOr(bodyPr, "wrap") == "none" && fx == nil && !pathOutline(ss) && plainRect(g) && !turned(spPr) {
+			if fitLine && attrOr(bodyPr, "wrap") == "none" && fx == nil && !paintsBehind(ss) && plainRect(g) && !turned(spPr) {
 				fitLineWidth(n)
 			}
 			d.shapeTextBox(n, g, ss, fx, w, h, attrOr(bodyPr, "anchor"), bodyPr.Child(ooxml.NSA, "spAutoFit") != nil)
@@ -634,17 +634,21 @@ func describeShape(n *layout.Node, alt string) *layout.Node {
 	return n
 }
 
-// pathOutline reports whether the outline of ss is one a box's border
-// cannot draw: a dashed line (20.1.8.48 prstDash, 20.1.8.21 custDash) or a
-// gradient line (20.1.8.33 gradFill in 20.1.2.2.24 ln).
+// paintsBehind reports whether ss has an outline a box's border cannot
+// draw, a dashed line (20.1.8.48 prstDash, 20.1.8.21 custDash) or a
+// gradient line (20.1.8.33 gradFill in 20.1.2.2.24 ln), or a fill its
+// background cannot: a gradient, a picture or a pattern.
 //
 // # Corpus evidence
 //
 //   - libreoffice/docx ooxmlexport/LineStyle_DashType.docx: Word strokes
 //     the outlines of its seven text boxes with their dashes, 4.5 points
 //     in lgDashDotDot as 36 13.5 4.5 13.5 4.5 13.5.
-func pathOutline(ss ooxml.ShapeStyle) bool {
-	return ss.Line != nil && (ss.Dash != "" || len(ss.CustDash) > 0 || ss.LineGradient != nil)
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/Brochure_TP10072667.dotx:
+//     Word fills its rectangular text boxes with their gradients.
+func paintsBehind(ss ooxml.ShapeStyle) bool {
+	return ss.Gradient != nil || ss.Blip != nil || ss.Pattern != "" ||
+		ss.Line != nil && (ss.Dash != "" || len(ss.CustDash) > 0 || ss.LineGradient != nil)
 }
 
 // turnTextBox turns the text box n by its shape's rotation (ECMA-376
@@ -873,8 +877,8 @@ func (d *document) textBoxEffectsOmitted(fx *css.OfficeEffects) {
 // h points, the geometry g of its shape and the vertical anchor of its
 // text (ECMA-376 Part 1, 20.1.2.1.1 bodyPr anchor; 20.1.10.59
 // ST_TextAnchoringType t, ctr, b): a shape other than a rectangle, or one
-// with the effects fx (20.1.8.26 effectLst) or an outline no border draws
-// ([pathOutline]), draws behind the text with the fill and outline ss and
+// with the effects fx (20.1.8.26 effectLst) or paint no box holds
+// ([paintsBehind]), draws behind the text with the fill and outline ss and
 // its effects around it, which the box then leaves unpainted, its text
 // laid out in the geometry's text rectangle (20.1.9.22 rect; the presets
 // of Annex D), the insets counted from it; and the text sits at the top,
@@ -896,7 +900,7 @@ func (d *document) shapeTextBox(n *layout.Node, g *shape.Geometry, ss ooxml.Shap
 	if autoFit || (anchor != "ctr" && anchor != "b") {
 		anchor = ""
 	}
-	if (fx != nil || pathOutline(ss)) && (rect || !shape.Known(g)) {
+	if (fx != nil || paintsBehind(ss)) && (rect || !shape.Known(g)) {
 		// The box's own fill and outline give way to a rectangle drawn
 		// behind the text, which carries the effects and the outline.
 		g, rect = &shape.Geometry{Preset: "rect"}, false

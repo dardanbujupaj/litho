@@ -53,12 +53,13 @@ type ShapeStyle struct {
 
 // Gradient is a gradient fill: its stops, and a linear gradient's angle
 // in degrees clockwise, or a path gradient drawn as radial, or along
-// rectangles for a path rect.
+// rectangles for a path rect, from the point Off ([shape.Paint] Off).
 type Gradient struct {
 	Stops  []typeset.ColorStop
 	Angle  float64
 	Radial bool
 	Rect   bool
+	Off    [2]float64
 }
 
 // BlipFill is a picture fill (20.1.8.14 blipFill): its picture's
@@ -530,7 +531,15 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 		}
 	} else if p := g.Child(NSA, "path"); p != nil {
 		out.Radial = attrOr(p, "path") != "rect"
-		out.Rect = !out.Radial
+		if out.Rect = !out.Radial; out.Rect {
+			// The middle of the rectangle the gradient starts from
+			// (20.1.8.31 fillToRect), one of no size in Office's own.
+			side := func(name string) float64 {
+				v, _ := Int(attrOr(p.Child(NSA, "fillToRect"), name))
+				return float64(v) / 100000
+			}
+			out.Off = [2]float64{side("l") - side("r"), side("t") - side("b")}
+		}
 	}
 	return out
 }
@@ -715,7 +724,7 @@ func (s ShapeStyle) paint(m shape.FillMode) shape.Paint {
 		for i, st := range s.Gradient.Stops {
 			stops[i] = typeset.ColorStop{Offset: st.Offset, Color: shape.Shade(st.Color, m)}
 		}
-		return shape.Paint{Kind: shape.PaintGradient, Stops: stops, Angle: s.Gradient.Angle, Radial: s.Gradient.Radial, Rect: s.Gradient.Rect}
+		return shape.Paint{Kind: shape.PaintGradient, Stops: stops, Angle: s.Gradient.Angle, Radial: s.Gradient.Radial, Rect: s.Gradient.Rect, Off: s.Gradient.Off}
 	}
 	if s.Pattern != "" && s.Fill != nil && s.PatternBg != nil {
 		fg, bg := s.Fill, s.PatternBg

@@ -944,7 +944,7 @@ func (p *chartReader) fill(spPr *Element) (*chart.Paint, bool) {
 			}
 			return &chart.Paint{
 				Color: g.Stops[len(g.Stops)/2].Color,
-				Shape: &shape.Paint{Kind: shape.PaintGradient, Stops: rampStops(g.Stops), Angle: g.Angle, Radial: g.Radial},
+				Shape: &shape.Paint{Kind: shape.PaintGradient, Stops: rampStops(g.Stops), Angle: g.Angle, Radial: g.Radial, Rect: g.Rect, Off: g.Off},
 			}, true
 		case "pattFill":
 			// A pattern without colours draws black on white (20.1.8.47

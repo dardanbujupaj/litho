@@ -431,7 +431,7 @@ func (r *reader) glyphFill(e *ooxml.Element) *shape.Paint {
 	switch {
 	case st.Gradient != nil:
 		g := st.Gradient
-		return &shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial, Rect: g.Rect}
+		return &shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial, Rect: g.Rect, Off: g.Off}
 	case st.Pattern != "" && st.Fill != nil && st.PatternBg != nil:
 		return &shape.Paint{Kind: shape.PaintPattern, Pattern: st.Pattern, Color: typesetColor(*st.Fill), Background: typesetColor(*st.PatternBg)}
 	}

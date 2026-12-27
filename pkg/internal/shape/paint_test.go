@@ -224,6 +224,18 @@ func TestFill_RectGradient(t *testing.T) {
 	if top.From != (typeset.Point{X: 60, Y: 45}) || top.To != (typeset.Point{X: 60, Y: 20}) {
 		t.Errorf("top triangle shades %v to %v, want the centre to the top edge", top.From, top.To)
 	}
+	// From the bottom left corner two triangles are left, one shaded up and
+	// one to the right.
+	g = Fill(ops, box, Paint{Kind: PaintGradient, Stops: stops, Rect: true, Off: [2]float64{-1, 1}})[0].(*typeset.Group)
+	corner := typeset.Point{X: 10, Y: 70}
+	if len(g.Content) != 2 {
+		t.Fatalf("%d triangles from a corner, want 2", len(g.Content))
+	}
+	for i, to := range []typeset.Point{{X: 10, Y: 20}, {X: 110, Y: 70}} {
+		if sh := g.Content[i].(*typeset.Path).Fill.Shading; sh.From != corner || sh.To != to {
+			t.Errorf("triangle %d shades %v to %v, want %v to %v", i, sh.From, sh.To, corner, to)
+		}
+	}
 }
 
 // TestGradientStroke checks that a gradient line fills its stroke's

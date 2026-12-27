@@ -555,6 +555,31 @@ func TestTextBox_DashedOutline(t *testing.T) {
 	}
 }
 
+// TestTextBox_PaintedFill checks that a rectangular text box of a gradient
+// or a pattern draws it behind its text, in DrawingML and in VML, not its
+// first colour as a background.
+func TestTextBox_PaintedFill(t *testing.T) {
+	t.Parallel()
+	text := `<w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent>`
+	drawing := func(fill string) string {
+		return `<w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><a:graphic><a:graphicData uri="` + ooxml.NSWPS + `"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/>` + fill +
+			`</wps:spPr><wps:txbx>` + text + `</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>`
+	}
+	for _, body := range []string{
+		drawing(`<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>`),
+		drawing(`<a:pattFill prst="ltHorz"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="0000FF"/></a:bgClr></a:pattFill>`),
+		`<w:pict><v:rect style="width:100pt;height:50pt" fillcolor="red" stroked="f"><v:fill type="gradientRadial" color2="blue"/><v:textbox>` + text + `</v:textbox></v:rect></w:pict>`,
+	} {
+		boxes := role(build(t, `<w:p><w:r>`+body+`</w:r></w:p>`, nil).root, "Div")
+		if len(boxes) != 1 || boxes[0].Style.BackgroundColor != css.Transparent {
+			t.Fatalf("%.60s: boxes %+v", body, boxes)
+		}
+		if pic := boxes[0].Children[0].Picture; pic == nil || pic.Vector == nil || len(pic.Vector(t.Context(), typeset.Rect{Width: 100, Height: 50})) == 0 {
+			t.Errorf("%.60s: nothing is drawn behind the text", body)
+		}
+	}
+}
+
 // TestTextBox_AnchorInGroup checks that a centred text box inside a group,
 // an absolutely positioned box, gives its text area a height in points:
 // the box's height less its insets, which a percentage would leave

@@ -151,8 +151,13 @@ func TestShape_Fills(t *testing.T) {
 	if sh := tiled[0].(*typeset.Path).Fill.Shading; !near(sh.Transform.E, 0, 1e-9) || !near(sh.Transform.F, 0, 1e-9) || !near(sh.Transform.A, math.Hypot(400, 200)/2, 1e-9) {
 		t.Errorf("tiled circle shading %+v", sh)
 	}
-	// A rect path gradient is four shaded triangles meeting at the centre.
-	rect := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, Rect: true, CenterX: 1, CenterY: 1, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
+	// A rect path gradient is shaded triangles meeting at its centre: four,
+	// or two at a corner.
+	corner := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, Rect: true, CenterX: 1, CenterY: 0, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
+	if g, ok := corner[0].(*typeset.Group); !ok || len(g.Content) != 2 || g.Content[0].(*typeset.Path).Fill.Shading.From != (typeset.Point{X: 200}) {
+		t.Errorf("rect gradient from a corner %+v", corner)
+	}
+	rect := b.fill(&Fill{Kind: FillGradient, Gradient: &Gradient{Radial: true, Rect: true, CenterX: 0.5, CenterY: 0.5, Stops: []Stop{{0, red}, {1, red}}}}, box, ops, shape.FillNorm)
 	if g, ok := rect[0].(*typeset.Group); !ok || len(g.Content) != 4 {
 		t.Errorf("rect gradient %+v", rect)
 	} else if sh := g.Content[0].(*typeset.Path).Fill.Shading; sh.Kind != typeset.Axial || !near(sh.From.X, 100, 1e-9) || !near(sh.From.Y, 50, 1e-9) {

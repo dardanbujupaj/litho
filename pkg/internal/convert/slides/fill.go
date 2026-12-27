@@ -60,7 +60,7 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 		for _, st := range stops {
 			p.Stops = append(p.Stops, typeset.ColorStop{Offset: border + float64(st.Position*(1-border)), Color: colorOf(st.Color)})
 		}
-		p.Rect = g.Rect
+		p.Rect, p.Off = g.Rect, [2]float64{2*g.CenterX - 1, 2*g.CenterY - 1}
 		out := shape.Fill(ops, box, p)
 		switch {
 		case g.Circle:

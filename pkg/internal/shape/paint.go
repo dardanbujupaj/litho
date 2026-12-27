@@ -39,10 +39,12 @@ type Paint struct {
 	Stops  []typeset.ColorStop
 	Angle  float64
 	Radial bool
-	// Rect makes the gradient run from the box's centre, stop 0, to its
+	// Rect makes the gradient run from a point of the box, stop 0, to its
 	// edges, stop 1, along rectangles (20.1.10.67 ST_PathShadeType rect);
-	// it takes over Radial.
+	// it takes over Radial. Off is where that point lies from the box's
+	// centre, in halves of its width and height, from -1 to 1.
 	Rect bool
+	Off  [2]float64
 	// Picture is a PaintPicture's image, stretched over the box unless
 	// TileWidth and TileHeight, in points, are both positive, which
 	// repeat it from the box's corner at that size.
@@ -107,7 +109,7 @@ func Fill(ops []typeset.PathOp, box typeset.Rect, p Paint) []typeset.Fragment {
 			return nil
 		}
 		if p.Rect {
-			if frags := rectGradient(ops, box, stops); frags != nil {
+			if frags := rectGradient(ops, box, stops, p.Off); frags != nil {
 				return frags
 			}
 		}
@@ -244,24 +246,38 @@ func gradientShading(box typeset.Rect, stops []typeset.ColorStop, angle float64,
 }
 
 // rectGradient returns a rectangle path gradient over box clipped to ops:
-// the four triangles between the box's centre and its edges, each shaded
-// from the centre, stop 0, to its edge, stop 1. nil when the box has no
-// area.
+// the four triangles between the point off of the box ([Paint] Off) and its
+// edges, each shaded from the point, stop 0, to its edge, stop 1. nil when
+// the box has no area.
 //
 // # Corpus evidence
 //
 //   - litho/docx shapes-fills-lines: Word fills a path rect gradient of
 //     FFC000 at 0 and 7030A0 at 1 orange at the centre and purple at every
 //     edge, the seams running from the corners to the centre.
-func rectGradient(ops []typeset.PathOp, box typeset.Rect, stops []typeset.ColorStop) []typeset.Fragment {
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/Brochure_TP10072667.dotx:
+//     Word fills a rectangle whose point is its bottom left corner in two
+//     triangles, a seam running from that corner to the opposite one.
+//   - openxmlsdk/xlsx O14ISOStrict/Excel/xl8galry.xlsx: Excel fills the
+//     chart area of a path rect gradient whose fillToRect is l and b 100%
+//     from its top right corner.
+func rectGradient(ops []typeset.PathOp, box typeset.Rect, stops []typeset.ColorStop, off [2]float64) []typeset.Fragment {
 	if box.Width <= 0 || box.Height <= 0 {
 		return nil
 	}
-	c := typeset.Point{X: box.X + float64(box.Width/2), Y: box.Y + float64(box.Height/2)}
+	at := func(start, size, off float64) float64 {
+		return start + float64(size/2*(1+max(-1, min(1, off))))
+	}
+	c := typeset.Point{X: at(box.X, box.Width, off[0]), Y: at(box.Y, box.Height, off[1])}
+	var content []typeset.Fragment
 	tl, tr := typeset.Point{X: box.X, Y: box.Y}, typeset.Point{X: box.X + box.Width, Y: box.Y}
 	br, bl := typeset.Point{X: tr.X, Y: box.Y + box.Height}, typeset.Point{X: box.X, Y: box.Y + box.Height}
-	tri := func(a, b typeset.Point, edge typeset.Point) typeset.Fragment {
-		return &typeset.Path{
+	tri := func(a, b typeset.Point, edge typeset.Point) {
+		if edge == c {
+			// The point lies on the edge.
+			return
+		}
+		content = append(content, &typeset.Path{
 			Ops: []typeset.PathOp{
 				{Kind: typeset.MoveTo, P: [3]typeset.Point{c}},
 				{Kind: typeset.LineTo, P: [3]typeset.Point{a}},
@@ -269,16 +285,15 @@ func rectGradient(ops []typeset.PathOp, box typeset.Rect, stops []typeset.ColorS
 				{Kind: typeset.ClosePath},
 			},
 			Fill: &typeset.Fill{Rule: typeset.NonZero, Shading: &typeset.Shading{Kind: typeset.Axial, From: c, To: edge, Stops: stops}},
-		}
+		})
 	}
+	tri(tl, tr, typeset.Point{X: c.X, Y: box.Y})
+	tri(tr, br, typeset.Point{X: tr.X, Y: c.Y})
+	tri(br, bl, typeset.Point{X: c.X, Y: br.Y})
+	tri(bl, tl, typeset.Point{X: box.X, Y: c.Y})
 	return []typeset.Fragment{&typeset.Group{
-		Clip: &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: FillRule}},
-		Content: []typeset.Fragment{
-			tri(tl, tr, typeset.Point{X: c.X, Y: box.Y}),
-			tri(tr, br, typeset.Point{X: tr.X, Y: c.Y}),
-			tri(br, bl, typeset.Point{X: c.X, Y: br.Y}),
-			tri(bl, tl, typeset.Point{X: box.X, Y: c.Y}),
-		},
+		Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: FillRule}},
+		Content: content,
 	}}
 }
 

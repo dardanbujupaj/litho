@@ -286,6 +286,10 @@ func TestParseShapeStyle_PatternPictureLineGradient(t *testing.T) {
 	if p, ok := frags[0].(*typeset.Path); len(frags) != 1 || !ok || p.Fill == nil || p.Fill.Shading == nil {
 		t.Errorf("gradient line drew %+v", frags)
 	}
+	corner := ParseShapeStyle(spPrOf(t, `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FFC000"/></a:gs></a:gsLst><a:path path="rect"><a:fillToRect l="100000" b="100000"/></a:path></a:gradFill>`), nil, nil)
+	if corner.Gradient == nil || corner.Gradient.Off != [2]float64{1, -1} {
+		t.Errorf("a path rect gradient from its top right corner: %+v", corner.Gradient)
+	}
 	rect := ParseShapeStyle(spPrOf(t, `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FFC000"/></a:gs></a:gsLst><a:path path="rect"/></a:gradFill>`), nil, nil)
 	if rect.Gradient == nil || !rect.Gradient.Rect || rect.Gradient.Radial {
 		t.Errorf("path rect %+v", rect.Gradient)
