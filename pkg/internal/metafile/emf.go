@@ -801,6 +801,7 @@ func (p *player) fillRegion(typ uint32, r *rec) {
 		}
 	} else if f := p.fill(); f != nil {
 		f.Rule = typeset.NonZero
+		p.checkROP2()
 		p.paint(&typeset.Path{Ops: ops, Fill: f})
 	}
 	p.dc.brush = saved

@@ -10,14 +10,29 @@ type emitter struct {
 	clip *clip
 	// open is the innermost group fragments under clip go to.
 	open *typeset.Group
+	// count is how many fragments were added, and size those open holds.
+	count, size int
+}
+
+// rewind drops what was added since e was as before, but the groups before
+// held open.
+func (e *emitter) rewind(before emitter) {
+	clear(e.frags[len(before.frags):])
+	if before.open != nil {
+		clear(before.open.Content[before.size:])
+		before.open.Content = before.open.Content[:before.size]
+	}
+	before.count = e.count
+	*e = before
 }
 
 // add appends f under the clip c: fragments drawn one after the other
 // under the same clip share its groups, at most two deep, a rectangle's
 // and a path's. It returns the groups it opened.
 func (e *emitter) add(f typeset.Fragment, c *clip) (groups int) {
+	e.count++
 	if c != e.clip {
-		e.clip, e.open = c, nil
+		e.clip, e.open, e.size = c, nil, 0
 		if c != nil {
 			var outer, inner *typeset.Group
 			if c.rect != nil {
@@ -41,6 +56,7 @@ func (e *emitter) add(f typeset.Fragment, c *clip) (groups int) {
 	}
 	if e.open != nil {
 		e.open.Content = append(e.open.Content, f)
+		e.size++
 		return groups
 	}
 	e.frags = append(e.frags, f)

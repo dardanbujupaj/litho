@@ -47,6 +47,7 @@ func Parse(ctx context.Context, data []byte, opts Options) (*Picture, error) {
 	default:
 		return nil, ErrUnknownFormat
 	}
+	p.endXOR()
 	if err == nil {
 		err = p.fatal
 	}

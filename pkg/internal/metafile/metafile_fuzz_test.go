@@ -76,7 +76,11 @@ func FuzzParseEMF(f *testing.F) {
 	o.add(emrCreateBrushIndirect, uint32(1), uint32(0), uint32(0x00FF00), uint32(0)).add(emrSelectObject, uint32(1))
 	o.add(emrSetPixelV, int32(5), int32(5), uint32(0xFF0000)).add(emrExcludeClipRect, int32(1), int32(1), int32(9), int32(9))
 	o.add(emrRectangle, int32(0), int32(0), int32(50), int32(50))
-	seeds(f, isEMF, e.bytes(), o.bytes(), withDescription(o.bytes(), "Program\x00Title\x00\x00", 15))
+	// A fill drawn twice by exclusive or around a black one.
+	x := newEMF(200, 100).add(emrSelectObject, uint32(0x80000008)).add(emrSetROP2, uint32(r2XorPen)).add(emrRectangle, int32(0), int32(0), int32(50), int32(50))
+	x.add(emrSetROP2, uint32(r2CopyPen)).add(emrSelectObject, uint32(0x80000004)).add(emrRectangle, int32(9), int32(9), int32(30), int32(30)).add(emrSelectObject, uint32(0x80000000))
+	x.add(emrSetROP2, uint32(r2XorPen)).add(emrRectangle, int32(0), int32(0), int32(50), int32(50))
+	seeds(f, isEMF, e.bytes(), o.bytes(), x.bytes(), withDescription(o.bytes(), "Program\x00Title\x00\x00", 15))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fuzzParse(t, data)
 	})

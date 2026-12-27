@@ -97,6 +97,7 @@ type player struct {
 	open bool
 
 	out    emitter
+	xor    xorMask
 	points int
 	// lastFill and lastStroke are the last flat fill and stroke made,
 	// which the shapes they paint share.
@@ -299,7 +300,6 @@ func (p *player) stroke(m typeset.Matrix) *typeset.Stroke {
 	if pn == nil || pn.style&psStyleMask == psNull || p.dc.rop2 == r2Nop {
 		return nil
 	}
-	p.checkROP2()
 	scale := meanScale(m)
 	w := float64(pn.width * scale)
 	geometric := pn.style&psGeometric != 0
@@ -371,7 +371,6 @@ func (p *player) fill() *typeset.Fill {
 	if b.style == bsNull {
 		return nil
 	}
-	p.checkROP2()
 	switch b.style {
 	case bsHatched:
 		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: hatchTiling(b.hatch, b.color, p.hatchBackground())}
@@ -439,8 +438,14 @@ func (p *player) monoPattern(b *brush) {
 // 2.1.1.2), under which pens and brushes draw as copies all the same.
 func (p *player) checkROP2() {
 	if p.dc.rop2 != r2CopyPen {
-		p.approximated(fmt.Sprintf("lines and fills under the raster operation %d are drawn over what lies beneath them", p.dc.rop2))
+		p.approximatedROP2(p.dc.rop2)
 	}
+}
+
+// approximatedROP2 warns of pens and brushes drawn as copies under the
+// binary raster operation op.
+func (p *player) approximatedROP2(op int) {
+	p.approximated(fmt.Sprintf("lines and fills under the raster operation %d are drawn over what lies beneath them", op))
 }
 
 // hatchBackground returns the colour a hatched brush fills between its
@@ -553,9 +558,12 @@ func (p *player) shape(ops []typeset.PathOp, f *typeset.Fill, s *typeset.Stroke)
 		if f != nil {
 			p.paint(&typeset.Path{Ops: ops, Fill: f})
 		}
+		p.checkROP2()
 		p.strokeHatch(ops, s)
 	default:
-		p.paint(&typeset.Path{Ops: ops, Fill: f, Stroke: s})
+		before, path := p.out, &typeset.Path{Ops: ops, Fill: f, Stroke: s}
+		p.paint(path)
+		p.followXOR(path, before)
 	}
 }
 
@@ -693,6 +701,7 @@ func (p *player) lineTo(q pt) {
 	if s == nil {
 		return
 	}
+	p.checkROP2()
 	d := p.pixelCenter(m)
 	a, b = pt{X: a.X + d, Y: a.Y + d}, pt{X: b.X + d, Y: b.Y + d}
 	if p.stroked != nil && p.strokeA == a && sameStroke(p.stroked.Stroke, s) && p.out.clip == p.dc.clip {
