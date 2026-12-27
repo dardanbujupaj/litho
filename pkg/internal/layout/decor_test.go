@@ -2,6 +2,7 @@ package layout
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -479,4 +480,210 @@ func TestBorders_WriterDash(t *testing.T) {
 			}
 		})
 	}
+}
+
+// doubledEdge returns a straight edge that two segments of one filled path
+// of frags share, or one of it and one of the clip it is filled under, over
+// more than a hundredth of a point: a viewer that antialiases draws it as a
+// faint line, although it bounds nothing.
+func doubledEdge(frags []typeset.Fragment, clip *typeset.Path) (string, bool) {
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-3 }
+	overlap := func(a0, a1, b0, b1 float64) bool {
+		return min(max(a0, a1), max(b0, b1))-max(min(a0, a1), min(b0, b1)) > 0.01
+	}
+	for _, f := range frags {
+		switch f := f.(type) {
+		case *typeset.Group:
+			if s, ok := doubledEdge(f.Content, f.Clip); ok {
+				return s, true
+			}
+		case *typeset.Path:
+			if f.Fill == nil {
+				continue
+			}
+			segs := straightEdges(f)
+			others := segs
+			if clip != nil {
+				others = append(slices.Clone(segs), straightEdges(clip)...)
+			}
+			for i, s := range segs {
+				for _, u := range others[i+1:] {
+					h := near(s[0].Y, s[1].Y) && near(u[0].Y, u[1].Y) && near(s[0].Y, u[0].Y) && overlap(s[0].X, s[1].X, u[0].X, u[1].X)
+					v := near(s[0].X, s[1].X) && near(u[0].X, u[1].X) && near(s[0].X, u[0].X) && overlap(s[0].Y, s[1].Y, u[0].Y, u[1].Y)
+					if h || v {
+						return fmt.Sprintf("%v and %v", s, u), true
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// straightEdges returns the straight edges of p, each its two ends.
+func straightEdges(p *typeset.Path) [][2]typeset.Point {
+	var segs [][2]typeset.Point
+	var start, last typeset.Point
+	line := func(p typeset.Point) {
+		if math.Abs(p.X-last.X)+math.Abs(p.Y-last.Y) > 0.01 {
+			segs = append(segs, [2]typeset.Point{last, p})
+		}
+		last = p
+	}
+	for _, op := range p.Ops {
+		switch op.Kind {
+		case typeset.MoveTo:
+			start, last = op.P[0], op.P[0]
+		case typeset.LineTo:
+			line(op.P[0])
+		case typeset.CurveTo:
+			last = op.P[2]
+		case typeset.ClosePath:
+			line(start)
+		}
+	}
+	return segs
+}
+
+// TestBorders_NoEdgeWithoutASide locks that no path of a border, an
+// outline, a column rule or a shadow holds an edge where nothing shows.
+func TestBorders_NoEdgeWithoutASide(t *testing.T) {
+	side := func(w float64, bs css.BorderStyle, c css.Color, on ...css.Side) func(*css.Style) {
+		return func(s *css.Style) {
+			for _, i := range on {
+				s.Border[i] = css.Border{Width: px(w), Style: bs, Color: c}
+			}
+		}
+	}
+	radius := func(r float64) func(*css.Style) {
+		return func(s *css.Style) {
+			for i := range s.BorderRadius {
+				s.BorderRadius[i] = css.Radius{H: css.Pts(px(r)), V: css.Pts(px(r))}
+			}
+		}
+	}
+	shadow := func(sh css.Shadow) func(*css.Style) { return func(s *css.Style) { s.BoxShadow = []css.Shadow{sh} } }
+	cases := []struct {
+		name string
+		mods []func(*css.Style)
+	}{
+		{"bottom", []func(*css.Style){side(1, css.Solid, red, css.Bottom)}},
+		{"top and left", []func(*css.Style){side(1, css.Solid, red, css.Top, css.Left)}},
+		{"top and bottom", []func(*css.Style){side(1, css.Solid, red, css.Top, css.Bottom)}},
+		{"all but the right", []func(*css.Style){side(1, css.Solid, red, css.Top, css.Left, css.Bottom)}},
+		{"two colours", []func(*css.Style){side(1, css.Solid, red, css.Top), side(4, css.Solid, blue, css.Left)}},
+		{"double", []func(*css.Style){side(3, css.Double, red, css.Bottom)}},
+		{"groove", []func(*css.Style){side(4, css.Groove, red, css.Left)}},
+		{"ridge", []func(*css.Style){side(4, css.Ridge, red, css.Top, css.Right)}},
+		{"inset", []func(*css.Style){side(4, css.Inset, red, css.Top, css.Right)}},
+		{"beside a dashed side", []func(*css.Style){side(2, css.Solid, red, css.Top, css.Bottom), side(2, css.Dashed, red, css.Left)}},
+		{"rounded", []func(*css.Style){side(4, css.Solid, red, css.Left), radius(6)}},
+		{"rounded, two sides", []func(*css.Style){side(4, css.Double, red, css.Left, css.Bottom), radius(6)}},
+		{"offset shadow", []func(*css.Style){shadow(css.Shadow{X: px(3), Color: red})}},
+		{"shadow to a corner", []func(*css.Style){shadow(css.Shadow{X: px(3), Y: px(-3), Color: red})}},
+		{"shadow all around", []func(*css.Style){shadow(css.Shadow{Spread: px(3), Color: red})}},
+		{"shadow to one side", []func(*css.Style){shadow(css.Shadow{X: px(5), Spread: px(-3), Color: red})}},
+		{"inset shadow", []func(*css.Style){shadow(css.Shadow{Y: px(3), Inset: true, Color: red})}},
+		{"rounded inset shadow", []func(*css.Style){radius(6), shadow(css.Shadow{Y: px(3), Inset: true, Color: red})}},
+	}
+	for _, tt := range cases {
+		root := doc(el(sty(append([]func(*css.Style){width(40), height(20), margin(4)}, tt.mods...)...)))
+		res := run(t, root, page(60, 40))
+		if len(res.Pages[0].Content) == 0 {
+			t.Errorf("%s: nothing painted", tt.name)
+		}
+		if s, ok := doubledEdge(res.Pages[0].Content, nil); ok {
+			t.Errorf("%s: a path holds one edge twice: %s", tt.name, s)
+		}
+	}
+}
+
+// TestBorders_RoundedSidesOfTwoColours locks that a wide side of one
+// colour beside thin ones of another meets them inside its rounded
+// corners, which are painted whole.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium prints a box of a 1px grey border, a 6px blue
+//     left one and a 12px radius with its corners whole, the two colours
+//     meeting along the diagonal.
+func TestBorders_RoundedSidesOfTwoColours(t *testing.T) {
+	root := doc(el(sty(width(40), height(30), border(2, css.Solid, blue), func(s *css.Style) {
+		s.Border[css.Left] = css.Border{Width: px(8), Style: css.Solid, Color: red}
+		for i := range s.BorderRadius {
+			s.BorderRadius[i] = css.Radius{H: css.Pts(px(12)), V: css.Pts(px(12))}
+		}
+	})))
+	img := render(t, run(t, root, page(50, 34)), 1)
+	// The middle of the band along the corner's arc, from the left side to
+	// the top one, is border all the way.
+	for _, p := range []struct {
+		x, y int
+		want color.NRGBA
+	}{
+		{1, 12, color.NRGBA{255, 0, 0, 255}},
+		{2, 8, color.NRGBA{255, 0, 0, 255}},
+		{4, 5, color.NRGBA{255, 0, 0, 255}},
+		{12, 0, color.NRGBA{0, 0, 255, 255}},
+		{12, 1, color.NRGBA{0, 0, 255, 255}},
+	} {
+		if got := at(img, p.x, p.y); !similar(got, p.want) {
+			t.Errorf("pixel (%d, %d) is %v, want %v", p.x, p.y, got, p.want)
+		}
+	}
+}
+
+// TestBorders_AroundNothing locks that the long sides of a border that
+// encloses nothing are rectangles of their own when its colours differ: a
+// viewer that antialiases shows a pale line along a side cut at its
+// corners.
+func TestBorders_AroundNothing(t *testing.T) {
+	inset := func(s *css.Style) {
+		for i := range s.Border {
+			s.Border[i] = css.Border{Width: px(2), Style: css.Inset, Color: red}
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		w, h float64
+		mods []func(*css.Style)
+		want []typeset.Rect
+	}{
+		{"a rule", 40, 0, []func(*css.Style){inset}, []typeset.Rect{{Width: px(44), Height: px(2)}, {Y: px(2), Width: px(44), Height: px(2)}}},
+		{"an upright rule", 0, 20, []func(*css.Style){inset}, []typeset.Rect{{X: px(2), Width: px(2), Height: px(24)}, {Width: px(2), Height: px(24)}}},
+		{"a box", 40, 20, []func(*css.Style){inset}, nil},
+		{"one colour", 40, 0, []func(*css.Style){border(2, css.Solid, red)}, []typeset.Rect{{Width: px(44), Height: px(4)}}},
+	} {
+		res := run(t, doc(el(sty(append([]func(*css.Style){width(tt.w), height(tt.h)}, tt.mods...)...))), page(60, 40))
+		var got []typeset.Rect
+		for _, p := range filledPaths(res.Pages[0].Content) {
+			if len(p.Ops) != 5 {
+				continue
+			}
+			a, b := p.Ops[0].P[0], p.Ops[2].P[0]
+			if slices.Equal(p.Ops, rectOps(typeset.Rect{X: a.X, Y: a.Y, Width: b.X - a.X, Height: b.Y - a.Y})) {
+				got = append(got, typeset.Rect{X: a.X, Y: a.Y, Width: b.X - a.X, Height: b.Y - a.Y})
+			}
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: rectangles %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// filledPaths returns the filled paths of the fragments, those of the
+// groups among them.
+func filledPaths(frags []typeset.Fragment) []*typeset.Path {
+	var out []*typeset.Path
+	for _, f := range frags {
+		switch f := f.(type) {
+		case *typeset.Group:
+			out = append(out, filledPaths(f.Content)...)
+		case *typeset.Path:
+			if f.Fill != nil {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }

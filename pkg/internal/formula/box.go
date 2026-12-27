@@ -1,6 +1,7 @@
 package formula
 
 import (
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -179,7 +180,7 @@ func (b *box) paint(x, y float64, decor bool, out *[]typeset.Fragment) {
 			p := &typeset.Path{Ops: rectOps(x0, y0, r.w, r.h), Fill: &typeset.Fill{Color: r.color}}
 			if in := r.ring; in != nil {
 				if w, h := r.w-in[left]-in[right], r.h-in[top]-in[bottom]; w > 0 && h > 0 {
-					p.Ops = append(p.Ops, rectOps(x0+in[left], y0+in[top], w, h)...)
+					p.Ops = ringOps(typeset.Rect{X: x0, Y: y0, Width: r.w, Height: r.h}, typeset.Rect{X: x0 + in[left], Y: y0 + in[top], Width: w, Height: h}, *in)
 				}
 				p.Fill.Rule = typeset.EvenOdd
 			}
@@ -286,6 +287,21 @@ func edges(c *box, st *Style, centred bool) *box {
 	}
 	b.add(c, float64(m[left]+startPB), 0)
 	return b
+}
+
+// ringOps returns the even-odd path of the frame between the rectangles
+// outer and inner, whose sides are widths wide. A side of no width has no
+// edge in it: a viewer that antialiases would draw the two edges that lie
+// on each other as a faint line.
+func ringOps(outer, inner typeset.Rect, widths [4]float64) []typeset.PathOp {
+	var on [4]bool
+	for s, w := range widths {
+		on[s] = w > 0
+	}
+	if ops := shape.Frame(shape.FrameEdge{Rect: outer}, shape.FrameEdge{Rect: inner}, widths, on); ops != nil {
+		return ops
+	}
+	return append(rectOps(outer.X, outer.Y, outer.Width, outer.Height), rectOps(inner.X, inner.Y, inner.Width, inner.Height)...)
 }
 
 // rectOps returns the closed path of the rectangle of top-left corner x,

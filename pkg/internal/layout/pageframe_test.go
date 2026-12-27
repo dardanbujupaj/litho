@@ -77,7 +77,7 @@ func TestPageFrame_Draws(t *testing.T) {
 }
 
 // TestPageFrame_StyleAndBleed draws each side of the frame in its own
-// style and colour, the corners where two colours meet split along the
+// style and colour, the corner where two colours meet split along the
 // diagonal, and places it in the page box when the sheet bleeds.
 func TestPageFrame_StyleAndBleed(t *testing.T) {
 	f := frameOf(2, 1, red)
@@ -95,7 +95,7 @@ func TestPageFrame_StyleAndBleed(t *testing.T) {
 		___B__R___
 		___B__R___
 		___B__R___
-		___?RR?___
+		___?RRR___
 		__________
 		__________
 		__________`)

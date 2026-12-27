@@ -100,13 +100,32 @@ func (p *painter) outerShadow(b *box, r typeset.Rect, radii [4][2]float64, x, y,
 	if shape.Width <= 0 || shape.Height <= 0 {
 		return
 	}
+	frag := p.blurred([]effect.Path{{Ops: roundedRect(shape, sradii)}}, nil, shape, blur, col, r.Y)
+	sharp := radii == ([4][2]float64{}) && sradii == ([4][2]float64{})
+	if frag == nil && !sharp {
+		// The part of the shadow outside the box is a path of its own where
+		// it can be: under the clip below, an edge the shadow shares with
+		// the box shows as a faint line in a viewer that antialiases.
+		if ops, whole := lessHole(shape, sradii, r, radii); whole {
+			if len(ops) > 0 {
+				path := &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: col, Rule: typeset.EvenOdd}}
+				p.emitGroup(b, &ditem{group: true, kids: []*ditem{{frag: path, y0: shape.Y, y1: shape.Y + shape.Height, page: -1}}})
+			}
+			return
+		}
+	}
 	reach := float64(1.5 * blur)
 	bounds := union(r, typeset.Rect{X: shape.X - reach, Y: shape.Y - reach, Width: shape.Width + 2*reach, Height: shape.Height + 2*reach})
 	bounds = typeset.Rect{X: bounds.X - 1, Y: bounds.Y - 1, Width: bounds.Width + 2, Height: bounds.Height + 2}
 	// The shadow never shows under the box (CSS Backgrounds 3, 7.1).
 	clip := &typeset.Path{Ops: append(rectOps(bounds), roundedRect(r, radii)...), Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
+	if frag == nil && sharp {
+		if clip.Ops = besideHole(bounds, r, shape); clip.Ops == nil {
+			return
+		}
+	}
 	g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: clip}}
-	if frag := p.blurred([]effect.Path{{Ops: roundedRect(shape, sradii)}}, nil, shape, blur, col, r.Y); frag != nil {
+	if frag != nil {
 		g.kids = append(g.kids, &ditem{frag: frag, y0: bounds.Y, y1: bounds.Y + bounds.Height, page: -1})
 	} else {
 		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: roundedRect(shape, sradii), Fill: &typeset.Fill{Color: col}}, y0: shape.Y, y1: shape.Y + shape.Height, page: -1})
@@ -124,8 +143,7 @@ func (p *painter) innerShadow(b *box, r typeset.Rect, radii [4][2]float64, bd [4
 	hole, hradii := growRect(pr, pradii, -spread)
 	hole.X += x
 	hole.Y += y
-	clip := &typeset.Path{Ops: roundedRect(pr, pradii), Fill: &typeset.Fill{}}
-	g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: clip}}
+	g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: &typeset.Path{Ops: roundedRect(pr, pradii), Fill: &typeset.Fill{}}}}
 	y0, y1 := pr.Y, pr.Y+pr.Height
 	// The shadow is the padding box, grown as Chromium grows it, less the
 	// hole (see innerReach).
@@ -133,13 +151,80 @@ func (p *painter) innerShadow(b *box, r typeset.Rect, radii [4][2]float64, bd [4
 	if frag := p.blurred([]effect.Path{{Ops: roundedRect(ring, rradii)}}, holePaths(hole, hradii), ring, blur, col, r.Y); frag != nil {
 		g.kids = append(g.kids, &ditem{frag: frag, y0: y0, y1: y1, page: -1})
 	} else {
-		ops := rectOps(pr)
-		if hole.Width > 0 && hole.Height > 0 {
-			ops = append(ops, roundedRect(hole, hradii)...)
+		ops, whole := lessHole(pr, pradii, hole, hradii)
+		if len(ops) == 0 {
+			return
+		}
+		if whole {
+			g.fx = nil
 		}
 		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: col, Rule: typeset.EvenOdd}}, y0: y0, y1: y1, page: -1})
 	}
 	p.emitGroup(b, g)
+}
+
+// besideHole returns the even-odd path of the part of bounds outside hole
+// where shape passes hole, nil when it does on no side. A side of hole
+// that shape doesn't pass gives the path no edge, so that shape, filled
+// under the path as a clip, leaves no faint line there. bounds reaches past
+// both.
+func besideHole(bounds, hole, shape typeset.Rect) []typeset.PathOp {
+	past := func(in, out typeset.Rect) [4]float64 {
+		return [4]float64{
+			css.Top: in.Y - out.Y, css.Right: out.X + out.Width - in.X - in.Width,
+			css.Bottom: out.Y + out.Height - in.Y - in.Height, css.Left: in.X - out.X,
+		}
+	}
+	d := past(hole, bounds)
+	var on [4]bool
+	for s, w := range past(hole, shape) {
+		on[s] = w > eps
+		if !on[s] {
+			d[s] = 0
+		}
+	}
+	if on == ([4]bool{}) {
+		return nil
+	}
+	none := [4][2]float64{}
+	hole, _ = insetRect(bounds, none, d)
+	return frameOps(bounds, none, hole, none, d, on)
+}
+
+// lessHole returns the even-odd path of the part of the rounded rectangle
+// r outside the rounded rectangle hole, empty when hole covers r. It draws
+// no edge the two share ([frameOps]). whole reports a path that lies in r
+// as it is; another is right only under a clip to r: where the corners of
+// the two may cross, or hole reaches past r beside a side that shows.
+func lessHole(r typeset.Rect, radii [4][2]float64, hole typeset.Rect, hradii [4][2]float64) (ops []typeset.PathOp, whole bool) {
+	in, ok := intersect(r, hole)
+	if !ok {
+		return roundedRect(r, radii), true
+	}
+	if radii == ([4][2]float64{}) && hradii == ([4][2]float64{}) {
+		hole, whole = in, true
+	}
+	d := [4]float64{
+		css.Top: hole.Y - r.Y, css.Right: r.X + r.Width - hole.X - hole.Width,
+		css.Bottom: r.Y + r.Height - hole.Y - hole.Height, css.Left: hole.X - r.X,
+	}
+	var on [4]bool
+	shown := false
+	for s := range d {
+		if math.Abs(d[s]) < eps {
+			d[s] = 0
+		}
+		on[s] = d[s] > 0
+		shown = shown || on[s]
+	}
+	if !shown {
+		return nil, true
+	}
+	if radii == hradii && (d[css.Left] == 0 && d[css.Right] == 0 || d[css.Top] == 0 && d[css.Bottom] == 0) {
+		// The hole is r moved along one axis: their corners never cross.
+		whole = true
+	}
+	return frameOps(r, radii, hole, hradii, d, on), whole
 }
 
 // holePaths returns the hole of an inner shadow, the rectangle r with

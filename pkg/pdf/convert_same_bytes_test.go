@@ -26,7 +26,7 @@ var sameBytesCases = []struct {
 	path   string
 	want   string
 }{
-	{formatHTML, "html/sources/grid-invoice", "9f0ac9667c994e1f2551d12ea3a2948d5fa3b42e835befab5cc556027b303c19"},
+	{formatHTML, "html/sources/grid-invoice", "10e37b9179daa24d626287dc19455ae72aec27b461c567953feae9089d3fcf9d"},
 	{formatHTML, "html/sources/backgrounds", "2a6a721f730a80b8d7385bac988d9a2b6f039881513e48dd2bea6762aa4e818c"},
 	{formatHTML, "html/sources/images", "f16103f55a83ff1a267e1019dfab389f380f3cca5c94e75085a57fadfe9067f7"},
 	{formatHTML, "html/sources/svg", "b6ef2ffe5cc191d354a3e1dad1808923ea6b0b79285c5cd0b8c72bba43aa6804"},

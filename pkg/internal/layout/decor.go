@@ -7,6 +7,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	drawshape "github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -114,14 +115,25 @@ func roundedRect(r typeset.Rect, radii [4][2]float64) []typeset.PathOp {
 	return append(ops, typeset.PathOp{Kind: typeset.ClosePath})
 }
 
-// ring returns the even-odd path between the rounded rectangles outer and
-// inner.
-func ring(outer typeset.Rect, oradii [4][2]float64, inner typeset.Rect, iradii [4][2]float64) []typeset.PathOp {
-	ops := roundedRect(outer, oradii)
-	if inner.Width > 0 && inner.Height > 0 {
-		ops = append(ops, roundedRect(inner, iradii)...)
+// frameOps returns the even-odd path of the sides in on of the frame
+// between the rounded rectangles outer and inner, a frame whose sides are
+// widths wide. All its sides together are the two rectangles; fewer are a
+// shape for each run of them ([drawshape.Frame]): a side of no width has an
+// edge in neither, since a viewer that antialiases draws two edges of one
+// path that lie on each other as a faint line.
+func frameOps(outer typeset.Rect, oradii [4][2]float64, inner typeset.Rect, iradii [4][2]float64, widths [4]float64, on [4]bool) []typeset.PathOp {
+	whole, rest := true, false
+	for s := range 4 {
+		whole = whole && on[s]
+		rest = rest || !on[s] && widths[s] > 0
 	}
-	return ops
+	switch {
+	case !rest && (inner.Width <= 0 || inner.Height <= 0):
+		return roundedRect(outer, oradii)
+	case whole:
+		return append(roundedRect(outer, oradii), roundedRect(inner, iradii)...)
+	}
+	return drawshape.Frame(drawshape.FrameEdge{Rect: outer, Radii: oradii}, drawshape.FrameEdge{Rect: inner, Radii: iradii}, widths, on)
 }
 
 // background paints the background of box b of style st on the border box
@@ -788,50 +800,10 @@ func (p *painter) border(b *box, st *css.Style, r typeset.Rect, radii [4][2]floa
 			return
 		}
 	}
-	inner, iradii := insetRect(r, radii, bd)
-	ref := 0
-	for !visible[ref] {
-		ref++
-	}
-	// A side cut away, not drawn and of no width, as the slice of a box a
-	// page break cuts has, does not break the uniformity of the others.
-	// The ring of the solid and double styles also passes over a side of
-	// no width, which paints nothing at the corners it shares, and takes
-	// sides of one style and colour whatever their widths: its inner edge
-	// is inset by each side's own. A border of lines (css.Border.Lines)
-	// lays its bands in page order, the same on no two opposite sides of
-	// most of them: it draws side by side.
-	uniform, ringed := true, true
-	for s := range 4 {
-		if !visible[s] && bd[s] == 0 {
-			if draw[s] {
-				uniform = false
-			}
-			continue
-		}
-		if !visible[s] || st.Border[s].Style != st.Border[ref].Style || st.Border[s].Color != st.Border[ref].Color {
-			uniform, ringed = false, false
-		}
-		if st.Border[s].Width != st.Border[ref].Width || bd[s] != bd[ref] {
-			uniform = false
-		}
-	}
-	if ringed && st.Border[ref].Lines.Kind == css.LinesNone && (st.Border[ref].Style == css.Solid || st.Border[ref].Style == css.Double) {
-		// One colour all round needs no cut at the corners: the sides
-		// meet without the seam two clipped trapezoids leave on their
-		// shared diagonal, as Chromium fills them.
-
-		g := &ditem{}
-		p.side(g, css.Side(ref), st.Border[ref], quirkShades(b, st, css.Side(ref)), p.e.litSide(b, css.Side(ref)), r, radii, inner, iradii, bd)
-		for _, k := range g.kids {
-			p.emit(b, false, k.frag, r.Y, r.Y+r.Height, -1)
-		}
-		return
-	}
-	if bs := st.Border[0].Style; uniform && ref == 0 && visible[2] && (bs == css.Dashed || bs == css.Dotted) && radii != ([4][2]float64{}) {
-		// A rounded dashed or dotted border runs its pattern along the
-		// whole rounded outline, as Blink strokes it.
-		c, _ := colorOf(st.Border[0].Color)
+	// A rounded dashed or dotted border runs its pattern along the whole
+	// rounded outline, as Blink strokes it.
+	if bs := st.Border[0]; (bs.Style == css.Dashed || bs.Style == css.Dotted) && radii != ([4][2]float64{}) && uniformBorder(st, bd, visible, draw) {
+		c, _ := colorOf(bs.Color)
 		mid, midRadii := insetRect(r, radii, [4]float64{bd[0] / 2, bd[0] / 2, bd[0] / 2, bd[0] / 2})
 		ops := roundedRect(mid, midRadii)
 		l := roundedLength(mid, midRadii)
@@ -840,34 +812,213 @@ func (p *painter) border(b *box, st *css.Style, r typeset.Rect, radii [4][2]floa
 			// fraction.
 			l = math.Floor(l/css.Pt) * css.Pt
 		}
-		stroke := dashStroke(bs, c, bd[0], l, true, p.blink())
+		stroke := dashStroke(bs.Style, c, bd[0], l, true, p.blink())
 		p.emit(b, false, &typeset.Path{Ops: ops, Stroke: stroke}, r.Y, r.Y+r.Height, -1)
 		return
 	}
-	for _, s := range p.e.sideOrder(b) {
+	if p.ruleBorder(b, st, r, radii, bd, visible) {
+		return
+	}
+	order := p.e.sideOrder(b)
+	for i, s := range order {
 		if !visible[s] {
 			continue
 		}
-		g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: &typeset.Path{Ops: sideClip(s, r, inner), Fill: &typeset.Fill{}}}}
-		if bs := st.Border[s].Style; bs == css.Dashed || bs == css.Dotted || st.Border[s].Lines.Kind != css.LinesNone {
-			// A stroke along the side stays inside it, and so do the
-			// bands of a border of lines, which meet at the corners on
-			// their own: no clip.
-			g = &ditem{group: true}
-		}
-		p.side(g, s, st.Border[s], quirkShades(b, st, s), p.e.litSide(b, s), r, radii, inner, iradii, bd)
-		if len(g.kids) == 0 {
+		if strokedStyle(st.Border[s]) {
+			// A stroke along the side stays inside it, and so do the bands
+			// of a border of lines, which meet at the corners on their own.
+			g := &ditem{group: true}
+			p.side(g, s, st.Border[s], r, bd)
+			if len(g.kids) == 0 {
+				continue
+			}
+			for _, k := range g.kids {
+				k.y0, k.y1, k.page = r.Y, r.Y+r.Height, -1
+				if p.mono >= 0 {
+					k.page = p.mono
+				}
+			}
+			c := p.holder(b, false)
+			c.kids = append(c.kids, g)
 			continue
 		}
-		for _, k := range g.kids {
-			k.y0, k.y1, k.page = r.Y, r.Y+r.Height, -1
-			if p.mono >= 0 {
-				k.page = p.mono
+		// Sides painted alike fill one path, whose shapes turn the corners
+		// they share: two shapes would leave a seam on the diagonal. A
+		// stroked side covers its corners, so the sides painted after it
+		// stay after it.
+		fill := p.sideFill(b, st, s)
+		var on [4]bool
+		on[s] = true
+		for _, t := range order[i+1:] {
+			if !visible[t] {
+				continue
+			}
+			if strokedStyle(st.Border[t]) {
+				break
+			}
+			if p.sideFill(b, st, t) == fill {
+				on[t], visible[t] = true, false
 			}
 		}
-		c := p.holder(b, false)
-		c.kids = append(c.kids, g)
+		for _, band := range fill.bands[:fill.n] {
+			outer, oradii := insetRect(r, radii, scaleSides(bd, band.from))
+			inner, iradii := insetRect(r, radii, scaleSides(bd, band.to))
+			path := &typeset.Path{Ops: frameOps(outer, oradii, inner, iradii, bd, on), Fill: &typeset.Fill{Color: band.color, Rule: typeset.EvenOdd}}
+			p.emit(b, false, path, r.Y, r.Y+r.Height, -1)
+		}
 	}
+}
+
+// ruleBorder paints the border of box b of style st when it encloses
+// nothing, as that of an hr element does, and its sides are of several
+// colours, and reports whether it did. bd are the used widths on the border
+// box r with corner radii, and visible the sides to paint.
+//
+// Each long side is a rectangle over the whole length, and the two short
+// sides are painted over their ends: a viewer that antialiases fits a
+// rectangle to its pixels and not a side cut along its corners, whose long
+// edge would show as a second, faint line. Sides painted over each other
+// would show through, so a translucent border is left to [painter.border].
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 156 prints an hr element as two rectangles of
+//     its full width, then a shape for its right side and one for its left.
+//   - litho/html markdown-plain: the hr element, 1.5pt high.
+func (p *painter) ruleBorder(b *box, st *css.Style, r typeset.Rect, radii [4][2]float64, bd [4]float64, visible [4]bool) bool {
+	inner, _ := insetRect(r, radii, bd)
+	if radii != ([4][2]float64{}) || inner.Width > 0 && inner.Height > 0 {
+		return false
+	}
+	var fills [4]sideFill
+	several, first := false, -1
+	for s := range 4 {
+		if !visible[s] {
+			if bd[s] > 0 {
+				return false
+			}
+			continue
+		}
+		c, _ := colorOf(st.Border[s].Color)
+		if strokedStyle(st.Border[s]) || c.A < 1 {
+			return false
+		}
+		fills[s] = p.sideFill(b, st, css.Side(s))
+		if first < 0 {
+			first = s
+		}
+		several = several || fills[s] != fills[first]
+	}
+	if !several {
+		return false
+	}
+	order := [4]css.Side{css.Top, css.Bottom, css.Right, css.Left}
+	if inner.Height > 0 {
+		order = [4]css.Side{css.Right, css.Left, css.Top, css.Bottom}
+	}
+	for i, s := range order {
+		if !visible[s] {
+			continue
+		}
+		for _, band := range fills[s].bands[:fills[s].n] {
+			outer, _ := insetRect(r, radii, scaleSides(bd, band.from))
+			ops := roundedRect(sideRect(outer, s, float64(bd[s]*(band.to-band.from))), radii)
+			if i >= 2 {
+				within, _ := insetRect(r, radii, scaleSides(bd, band.to))
+				var on [4]bool
+				on[s] = true
+				ops = frameOps(outer, radii, within, radii, bd, on)
+			}
+			p.emit(b, false, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: band.color, Rule: typeset.EvenOdd}}, r.Y, r.Y+r.Height, -1)
+		}
+	}
+	return true
+}
+
+// sideRect returns the band w wide along side s of r, inside it.
+func sideRect(r typeset.Rect, s css.Side, w float64) typeset.Rect {
+	switch s {
+	case css.Top:
+		r.Height = w
+	case css.Bottom:
+		r.Y, r.Height = r.Y+r.Height-w, w
+	case css.Left:
+		r.Width = w
+	case css.Right:
+		r.X, r.Width = r.X+r.Width-w, w
+	}
+	return r
+}
+
+// uniformBorder reports a border of st drawn on its top and its bottom
+// whose sides have one style, one colour and one width; bd are the used
+// widths. A side cut away, not in draw and of no width, as the slice of a
+// box a line break cuts has, doesn't count.
+func uniformBorder(st *css.Style, bd [4]float64, visible, draw [4]bool) bool {
+	for s := range 4 {
+		if css.Side(s) != css.Top && css.Side(s) != css.Bottom && !draw[s] && bd[s] == 0 {
+			continue
+		}
+		if !visible[s] || bd[s] != bd[0] || st.Border[s].Style != st.Border[0].Style || st.Border[s].Color != st.Border[0].Color || st.Border[s].Width != st.Border[0].Width {
+			return false
+		}
+	}
+	return true
+}
+
+// strokedStyle reports a border side drawn as lines or bands of its own
+// ([painter.side]), not filled between the edges of the border.
+func strokedStyle(b css.Border) bool {
+	return b.Style == css.Dashed || b.Style == css.Dotted || b.Lines.Kind != css.LinesNone
+}
+
+// scaleSides returns the widths bd times f.
+func scaleSides(bd [4]float64, f float64) [4]float64 {
+	for i := range bd {
+		bd[i] *= f
+	}
+	return bd
+}
+
+// sideFill is how a border side is filled: the first n of bands.
+type sideFill struct {
+	bands [2]sideBand
+	n     int
+}
+
+// sideBand is a band along a border side, from a fraction of its width in
+// from the outer edge to another, and its colour.
+type sideBand struct {
+	from, to float64
+	color    typeset.Color
+}
+
+// sideFill returns how side s of the border of box b, of style st, a style
+// that is not [strokedStyle], is filled.
+func (p *painter) sideFill(b *box, st *css.Style, s css.Side) sideFill {
+	bdr := st.Border[s]
+	c, _ := colorOf(bdr.Color)
+	one := func(c typeset.Color) sideFill { return sideFill{bands: [2]sideBand{{0, 1, c}}, n: 1} }
+	switch bdr.Style { //nolint:exhaustive // the other styles are solid, or not filled
+	case css.Double:
+		return sideFill{bands: [2]sideBand{{0, 1.0 / 3, c}, {2.0 / 3, 1, c}}, n: 2}
+	case css.Groove, css.Ridge, css.Inset, css.Outset:
+	default:
+		return one(c)
+	}
+	dark, light := shades(c, p.blink())
+	if p.blink() && quirkShades(b, st, s) {
+		dark, light = currentShades(c.A)
+	}
+	// Inset and groove are dark on the lit sides, outset and ridge light.
+	first, second := dark, light
+	if p.e.litSide(b, s) != (bdr.Style == css.Inset || bdr.Style == css.Groove) {
+		first, second = light, dark
+	}
+	if bdr.Style == css.Inset || bdr.Style == css.Outset {
+		return one(first)
+	}
+	return sideFill{bands: [2]sideBand{{0, 0.5, first}, {0.5, 1, second}}, n: 2}
 }
 
 // dashStroke returns the stroke of a dashed or dotted line of width w
@@ -1221,128 +1372,60 @@ func roundedLength(r typeset.Rect, radii [4][2]float64) float64 {
 	return l
 }
 
-// sideClip returns the trapezoid of side s between the outer box r and the
-// inner box in, its ends cut on the diagonals from the outer to the inner
-// corners.
-func sideClip(s css.Side, r, in typeset.Rect) []typeset.PathOp {
-	pt := func(x, y float64) typeset.Point { return typeset.Point{X: x, Y: y} }
-	x0, y0, x1, y1 := r.X, r.Y, r.X+r.Width, r.Y+r.Height
-	ix0, iy0, ix1, iy1 := in.X, in.Y, in.X+in.Width, in.Y+in.Height
-	var q [4]typeset.Point
-	switch s {
-	case css.Top:
-		q = [4]typeset.Point{pt(x0, y0), pt(x1, y0), pt(ix1, iy0), pt(ix0, iy0)}
-	case css.Right:
-		q = [4]typeset.Point{pt(x1, y0), pt(x1, y1), pt(ix1, iy1), pt(ix1, iy0)}
-	case css.Bottom:
-		q = [4]typeset.Point{pt(x1, y1), pt(x0, y1), pt(ix0, iy1), pt(ix1, iy1)}
-	case css.Left:
-		q = [4]typeset.Point{pt(x0, y1), pt(x0, y0), pt(ix0, iy0), pt(ix0, iy1)}
-	}
-	ops := []typeset.PathOp{{Kind: typeset.MoveTo, P: [3]typeset.Point{q[0]}}}
-	for _, v := range q[1:] {
-		ops = append(ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{v}})
-	}
-	return append(ops, typeset.PathOp{Kind: typeset.ClosePath})
-}
-
-// side draws one border side of style bdr into g, which clips it to the
-// side's trapezoid; current reports a side whose two-tone styles paint as
-// [currentShades] say ([quirkShades]), topLeft one that lies on the top or
-// the left of the page, lit as such ([engine.litSide]).
-func (p *painter) side(g *ditem, s css.Side, bdr css.Border, current, topLeft bool, r typeset.Rect, radii [4][2]float64, inner typeset.Rect, iradii [4][2]float64, bd [4]float64) {
+// side draws one border side of [strokedStyle] bdr, side s of the border
+// box r of used widths bd, into g.
+func (p *painter) side(g *ditem, s css.Side, bdr css.Border, r typeset.Rect, bd [4]float64) {
 	c, _ := colorOf(bdr.Color)
-	fill := func(ops []typeset.PathOp, col typeset.Color) {
-		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: col, Rule: typeset.EvenOdd}}})
-	}
-	frac := func(f float64) (typeset.Rect, [4][2]float64) {
-		var d [4]float64
-		for i := range d {
-			d[i] = bd[i] * f
-		}
-		return insetRect(r, radii, d)
-	}
-	dark, light := shades(c, p.blink())
-	if current && p.blink() {
-		dark, light = currentShades(c.A)
-	}
 	if bdr.Lines.Kind != css.LinesNone {
 		linesSide(g, s, bdr, c, r, bd)
 		return
 	}
-	switch bdr.Style {
-	case css.Double:
-		o1, o1r := frac(1.0 / 3)
-		i1, i1r := frac(2.0 / 3)
-		fill(ring(r, radii, o1, o1r), c)
-		fill(ring(i1, i1r, inner, iradii), c)
-	case css.Groove, css.Ridge:
-		mid, midr := frac(0.5)
-		outer, in := dark, light
-		if !topLeft {
-			outer, in = light, dark
-		}
-		if bdr.Style == css.Ridge {
-			outer, in = in, outer
-		}
-		fill(ring(r, radii, mid, midr), outer)
-		fill(ring(mid, midr, inner, iradii), in)
-	case css.Inset, css.Outset:
-		col := light
-		if (bdr.Style == css.Inset) == topLeft {
-			col = dark
-		}
-		fill(ring(r, radii, inner, iradii), col)
-	case css.Dashed, css.Dotted:
-		w := bd[s]
-		if p.blink() {
-			blinkDashedSide(g, s, bdr.Style, c, r, w)
-			return
-		}
-		var a, z typeset.Point
-		switch s {
-		case css.Top:
-			a, z = typeset.Point{X: r.X, Y: r.Y + float64(w/2)}, typeset.Point{X: r.X + r.Width, Y: r.Y + float64(w/2)}
-		case css.Right:
-			a, z = typeset.Point{X: r.X + r.Width - float64(w/2), Y: r.Y}, typeset.Point{X: r.X + r.Width - float64(w/2), Y: r.Y + r.Height}
-		case css.Bottom:
-			a, z = typeset.Point{X: r.X + r.Width, Y: r.Y + r.Height - float64(w/2)}, typeset.Point{X: r.X, Y: r.Y + r.Height - float64(w/2)}
-		case css.Left:
-			a, z = typeset.Point{X: r.X + float64(w/2), Y: r.Y + r.Height}, typeset.Point{X: r.X + float64(w/2), Y: r.Y}
-		}
-		if stroke := officeDash(bdr.Dash, c, w); stroke != nil {
-			if bdr.Dash.Absolute() {
-				// Writer strokes each side whole along its middle, from
-				// one outer corner to the other, clockwise, the pattern
-				// starting at the first.
-				g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: []typeset.PathOp{
-					{Kind: typeset.MoveTo, P: [3]typeset.Point{a}},
-					{Kind: typeset.LineTo, P: [3]typeset.Point{z}},
-				}, Stroke: stroke}})
-				return
-			}
-			officeDashedSide(g, s, a, z, w, stroke)
-			return
-		}
-		l := detmath.Hypot(z.X-a.X, z.Y-a.Y)
-		if bdr.Style == css.Dotted && !squareDots(w) {
-			// The dots sit on the line, the first and the last centred
-			// half a width in from the corners.
-			if l <= w {
-				return
-			}
-			ux, uy := (z.X-a.X)/l, (z.Y-a.Y)/l
-			a = typeset.Point{X: a.X + float64(ux*w/2), Y: a.Y + float64(uy*w/2)}
-			z = typeset.Point{X: z.X - float64(ux*w/2), Y: z.Y - float64(uy*w/2)}
-			l -= w
-		}
-		g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: []typeset.PathOp{
-			{Kind: typeset.MoveTo, P: [3]typeset.Point{a}},
-			{Kind: typeset.LineTo, P: [3]typeset.Point{z}},
-		}, Stroke: dashStroke(bdr.Style, c, w, l, false, false)}})
-	case css.Solid, css.BorderNone, css.BorderHidden:
-		fill(ring(r, radii, inner, iradii), c)
+	w := bd[s]
+	if p.blink() {
+		blinkDashedSide(g, s, bdr.Style, c, r, w)
+		return
 	}
+	var a, z typeset.Point
+	switch s {
+	case css.Top:
+		a, z = typeset.Point{X: r.X, Y: r.Y + float64(w/2)}, typeset.Point{X: r.X + r.Width, Y: r.Y + float64(w/2)}
+	case css.Right:
+		a, z = typeset.Point{X: r.X + r.Width - float64(w/2), Y: r.Y}, typeset.Point{X: r.X + r.Width - float64(w/2), Y: r.Y + r.Height}
+	case css.Bottom:
+		a, z = typeset.Point{X: r.X + r.Width, Y: r.Y + r.Height - float64(w/2)}, typeset.Point{X: r.X, Y: r.Y + r.Height - float64(w/2)}
+	case css.Left:
+		a, z = typeset.Point{X: r.X + float64(w/2), Y: r.Y + r.Height}, typeset.Point{X: r.X + float64(w/2), Y: r.Y}
+	}
+	if stroke := officeDash(bdr.Dash, c, w); stroke != nil {
+		if bdr.Dash.Absolute() {
+			// Writer strokes each side whole along its middle, from
+			// one outer corner to the other, clockwise, the pattern
+			// starting at the first.
+			g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: []typeset.PathOp{
+				{Kind: typeset.MoveTo, P: [3]typeset.Point{a}},
+				{Kind: typeset.LineTo, P: [3]typeset.Point{z}},
+			}, Stroke: stroke}})
+			return
+		}
+		officeDashedSide(g, s, a, z, w, stroke)
+		return
+	}
+	l := detmath.Hypot(z.X-a.X, z.Y-a.Y)
+	if bdr.Style == css.Dotted && !squareDots(w) {
+		// The dots sit on the line, the first and the last centred
+		// half a width in from the corners.
+		if l <= w {
+			return
+		}
+		ux, uy := (z.X-a.X)/l, (z.Y-a.Y)/l
+		a = typeset.Point{X: a.X + float64(ux*w/2), Y: a.Y + float64(uy*w/2)}
+		z = typeset.Point{X: z.X - float64(ux*w/2), Y: z.Y - float64(uy*w/2)}
+		l -= w
+	}
+	g.kids = append(g.kids, &ditem{frag: &typeset.Path{Ops: []typeset.PathOp{
+		{Kind: typeset.MoveTo, P: [3]typeset.Point{a}},
+		{Kind: typeset.LineTo, P: [3]typeset.Point{z}},
+	}, Stroke: dashStroke(bdr.Style, c, w, l, false, false)}})
 }
 
 // strokedSide returns the side s of the border box r, w points wide, as
