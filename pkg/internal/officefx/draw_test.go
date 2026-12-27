@@ -142,6 +142,47 @@ func TestUnder_ShadowSkewsBeforeScaling(t *testing.T) {
 	}
 }
 
+// TestUnder_ShadowOfOnePaint checks that the shadow of a shape of one
+// translucent paint, a fill or a line, has its alpha and the corners of its
+// line, and that one of a shape of two paints is opaque.
+func TestUnder_ShadowOfOnePaint(t *testing.T) {
+	ops := square().Paths[0].Ops
+	fill := &typeset.Fill{Color: typeset.Color{R: 1, A: 0.4}}
+	line := &typeset.Stroke{Color: typeset.Color{R: 1, A: 0.4}, Width: 4}
+	for _, tc := range []struct {
+		name         string
+		fill         *typeset.Fill
+		line         *typeset.Stroke
+		left         float64
+		edge, center uint8
+	}{
+		{"fill", fill, nil, 10, 102, 102},
+		{"line", nil, line, 8, 102, 0},
+		{"both", fill, line, 8, 255, 255},
+	} {
+		p := &typeset.Path{Ops: ops, Fill: tc.fill, Stroke: tc.line}
+		src := &Source{Paths: Outlines(p), Bounds: square().Bounds, Content: []typeset.Fragment{p}}
+		var px effect.Page
+		frags, _, err := Under(t.Context(), src, &css.OfficeEffects{Shadow: &css.OfficeShadow{Color: css.Color{A: 1}, SX: 1, SY: 1}}, &px)
+		if err != nil || len(frags) != 1 {
+			t.Fatalf("%s: %d fragments, error %v", tc.name, len(frags), err)
+		}
+		im := frags[0].(*typeset.Image)
+		pix, err := im.Source.Decode(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := func(x, y float64) uint8 {
+			px, py := (x-im.Rect.X)*float64(im.Source.Width)/im.Rect.Width, (y-im.Rect.Y)*float64(im.Source.Height)/im.Rect.Height
+			_, _, _, a := pix.At(int(px), int(py)).RGBA()
+			return uint8(a >> 8)
+		}
+		if corner, center := at(tc.left+0.3, tc.left+0.3), at(20, 20); corner != tc.edge || center != tc.center {
+			t.Errorf("%s: alpha %d in the corner and %d in the middle, want %d and %d", tc.name, corner, center, tc.edge, tc.center)
+		}
+	}
+}
+
 // TestReflectionMap locks the map of a full reflection aligned bottom
 // left: the bounds mirrored about their bottom edge, then moved dist down.
 func TestReflectionMap(t *testing.T) {

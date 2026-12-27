@@ -575,9 +575,9 @@ func skewTan(deg float64) float64 {
 }
 
 // translucentShadow returns s with its outer shadow's opacity times the
-// alpha of its fill when s paints a translucent solid fill and no line, as
-// PowerPoint casts the shadow of a shape its fill lets the page show
-// through; s itself otherwise.
+// alpha of its one paint when that is a translucent solid fill, or a
+// translucent line around no fill, as PowerPoint casts the shadow of a shape
+// that lets the page show through; s itself otherwise.
 //
 // # Corpus evidence
 //
@@ -585,10 +585,19 @@ func skewTan(deg float64) float64 {
 //     shadow at 60% blurred 6 points, prints the shadow D8D8D8 under the
 //     box and BABABA where it passes the box's edge: a shadow at 30%,
 //     where one at 60% prints B0B0B0 under the box.
+//   - libreoffice/docx ooxmlexport/tdf143219ContourWrap_stroke_shadow.docx:
+//     Word casts the shadow of a rectangle of a line alone at the line's
+//     alpha.
 func translucentShadow(s *Shape) *Shape {
 	sh := s.Shadow
 	a := s.Fill.Color.A
-	if sh == nil || s.Fill.Kind != FillSolid || !(a < 1) || !(a >= 0) || s.Line.Color.A > 0 && (s.Line.Hairline || numeric.Positive(s.Line.Width)) {
+	lined := s.Line.Color.A > 0 && (s.Line.Hairline || numeric.Positive(s.Line.Width))
+	if lined && s.Fill.Kind == FillNone {
+		a = s.Line.Color.A
+	} else if lined || s.Fill.Kind != FillSolid {
+		return s
+	}
+	if sh == nil || !(a < 1) || !(a >= 0) {
 		return s
 	}
 	t := *sh

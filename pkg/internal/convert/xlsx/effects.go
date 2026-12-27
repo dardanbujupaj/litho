@@ -156,16 +156,7 @@ func (l *leaf) effectSource(box typeset.Rect) *officefx.Source {
 				continue
 			}
 			content = append(content, p)
-			if p.Fill != nil {
-				rule := effect.NonZero
-				if p.Fill.Rule == typeset.EvenOdd {
-					rule = effect.EvenOdd
-				}
-				paths = append(paths, effect.Path{Ops: p.Ops, Rule: rule})
-			}
-			if p.Stroke != nil {
-				paths = append(paths, effect.Path{Ops: p.Ops, Width: max(p.Stroke.Width, 0.1)})
-			}
+			paths = append(paths, officefx.Outlines(p)...)
 		}
 	}
 	return &officefx.Source{Paths: paths, Bounds: box, Content: content}

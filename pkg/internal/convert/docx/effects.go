@@ -131,15 +131,9 @@ func silhouette(frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Pat
 		for _, f := range frags {
 			switch v := f.(type) {
 			case *typeset.Path:
-				if v.Fill != nil {
-					rule := effect.NonZero
-					if v.Fill.Rule == typeset.EvenOdd {
-						rule = effect.EvenOdd
-					}
-					out = append(out, effect.Path{Ops: mapOps(v.Ops, m), Rule: rule})
-				}
-				if v.Stroke != nil {
-					out = append(out, effect.Path{Ops: mapOps(v.Ops, m), Width: max(v.Stroke.Width, 0.1)})
+				for _, p := range officefx.Outlines(v) {
+					p.Ops = mapOps(p.Ops, m)
+					out = append(out, p)
 				}
 			case *typeset.Image:
 				out = append(out, effect.Path{Ops: mapOps(ooxml.RectPath(v.Rect).Ops, m)})

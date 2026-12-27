@@ -8,6 +8,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -125,7 +126,8 @@ func Under(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *effe
 
 // shadow draws an outer shadow: the silhouette mapped by the shadow's
 // scale, skew and offset, blurred by a Gaussian of a third of its blur
-// radius, in its colour.
+// radius, in its colour, at the shadow's opacity times the alpha of the one
+// paint a shape of one paint has ([paintAlpha]).
 //
 // # Corpus evidence
 //
@@ -137,6 +139,7 @@ func shadow(ctx context.Context, src *Source, sh *css.OfficeShadow, pixels *effe
 	if !ok {
 		return nil, Notes{}, nil
 	}
+	col.A = float64(col.A * paintAlpha(src.Content))
 	m := shadowMatrix(sh, src.Bounds)
 	sigma := radius(sh.Blur) / 3
 	cov, notes, err := cover(ctx, src.Paths, pathBounds(src.Paths), m, sigma, 3*sigma, pixels)
@@ -149,6 +152,49 @@ func shadow(ctx context.Context, src *Source, sh *css.OfficeShadow, pixels *effe
 	}
 	f, err := tinted(ctx, cov, col)
 	return f, notes, err
+}
+
+// paintAlpha returns the alpha of content that is one path with one solid
+// paint, a fill or a line, which its shadow shares; 1 for any other.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/tdf143219ContourWrap_stroke_shadow.docx:
+//     Word draws the opaque black shadow of an unfilled rectangle whose line
+//     has an alpha of 30% in B2B2B2, 30% of black.
+func paintAlpha(content []typeset.Fragment) float64 {
+	if len(content) != 1 {
+		return 1
+	}
+	switch p, _ := content[0].(*typeset.Path); {
+	case p == nil || p.Fill != nil && p.Stroke != nil:
+	case p.Stroke != nil:
+		return unit(p.Stroke.Color.A)
+	case p.Fill != nil && p.Fill.Shading == nil && p.Fill.Tiling == nil:
+		return unit(p.Fill.Color.A)
+	}
+	return 1
+}
+
+// Outlines returns the silhouette of the path p, for [Source.Paths]: its
+// fill by its rule, then its line, whose joins, caps and dashes a shadow
+// repeats.
+func Outlines(p *typeset.Path) []effect.Path {
+	var out []effect.Path
+	if p.Fill != nil {
+		rule := effect.NonZero
+		if p.Fill.Rule == typeset.EvenOdd {
+			rule = effect.EvenOdd
+		}
+		out = append(out, effect.Path{Ops: p.Ops, Rule: rule})
+	}
+	if s := p.Stroke; s != nil {
+		if ops := shape.StrokeOutline(p.Ops, shape.Line{Width: s.Width, Dash: s.Dash, Cap: s.Cap, Join: s.Join}); ops != nil {
+			return append(out, effect.Path{Ops: ops, Rule: effect.NonZero})
+		}
+		out = append(out, effect.Path{Ops: p.Ops, Width: max(s.Width, 0.1)})
+	}
+	return out
 }
 
 // ShadowMap returns the map through which an outer shadow sh draws the
