@@ -1,7 +1,6 @@
 package sheet
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -138,16 +137,6 @@ func (b *pageBuilder) build() ([]typeset.Fragment, []typeset.Link, *typeset.Stru
 	if b.cellBudget <= 0 {
 		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a page of sheet %s holds more than %d cells; the rest are left out", quote(b.g.sh.Name), maxPageCells))
 	}
-	lay := func(height float64) (*layout.Result, error) {
-		return layout.Layout(b.ctx, table, b.fonts, layout.Options{
-			Page:        layout.PageBox{Width: max(b.dataW, 1), Height: height},
-			FittedLimit: b.layoutLimit(),
-			Lang:        b.lang,
-			Fallback:    b.fallback(),
-			MaxPages:    maxSubPages,
-			Logger:      b.opts.Logger,
-		})
-	}
 	height := b.layoutHeight()
 	var res *layout.Result
 	var err error
@@ -155,13 +144,15 @@ func (b *pageBuilder) build() ([]typeset.Fragment, []typeset.Link, *typeset.Stru
 		// Every cell of the page is plain text: nothing is left to lay out.
 		res = &layout.Result{Structure: &typeset.StructElem{Role: "Document", Lang: b.lang, Kids: []*typeset.StructElem{{Role: "Table", Lang: b.lang}}}}
 	} else {
-		res, err = lay(height)
-	}
-	if errors.Is(err, limits.ErrTooManyPages) && height < b.layoutLimit() {
-		// Wrapped text far taller than its row runs on past the pages
-		// the cells' page leaves out; its cell clips it, so a page as tall
-		// as the layout takes holds it and draws nothing more.
-		res, err = lay(b.layoutLimit())
+		// Wrapped text far taller than its row runs on past the page; its
+		// cell clips it.
+		res, err = layout.Part(b.ctx, table, b.fonts, layout.Options{
+			Page:        layout.PageBox{Width: max(b.dataW, 1), Height: height},
+			FittedLimit: b.layoutLimit(),
+			Lang:        b.lang,
+			Fallback:    b.fallback(),
+			Logger:      b.opts.Logger,
+		})
 	}
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("sheet %s: %w", quote(b.g.sh.Name), err)
@@ -173,9 +164,6 @@ func (b *pageBuilder) build() ([]typeset.Fragment, []typeset.Link, *typeset.Stru
 	} else {
 		b.warnings = append(b.warnings, res.Warnings...)
 	}
-	// The page holds the first page the cells lay out on: the others are
-	// given back.
-	res.Keep(1)
 	var frags []typeset.Fragment
 	frags = append(frags, b.fills...)
 	frags = append(frags, b.borderPaths...)
@@ -249,11 +237,6 @@ func (b *pageBuilder) layoutLimit() float64 {
 	}
 	return maxSide
 }
-
-// maxSubPages caps the pages of a layout call that lays out one page.
-// Anti-DoS guard, not spec-mandated: the cells fit one page by
-// construction.
-const maxSubPages = 4
 
 // region lays out one region: its fills and borders as paths, its text in
 // row nodes inside a clipping box.

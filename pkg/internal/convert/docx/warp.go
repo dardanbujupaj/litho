@@ -60,11 +60,10 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 	if unwrapped {
 		flow.Style.Width = css.Dimension{Kind: css.MaxContent}
 	}
-	res, err := layout.Layout(d.ctx, flow, d.fonts, layout.Options{
-		Page:     layout.PageBox{Width: measureSide, Height: measureSide},
-		Lang:     d.lang(),
-		Image:    d.loadShade,
-		MaxPages: maxSubLayoutPages,
+	res, err := layout.Part(d.ctx, flow, d.fonts, layout.Options{
+		Page:  layout.PageBox{Width: measureSide, Height: measureSide},
+		Lang:  d.lang(),
+		Image: d.loadShade,
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {

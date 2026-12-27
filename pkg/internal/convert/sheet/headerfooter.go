@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -275,12 +276,14 @@ func (b *builder) margins(p *pagePlan, first bool, number, total int, width, hei
 		}
 		return zoomed(artifacts(pics), z, pageW, pageH)
 	}
-	res, err := layout.Layout(b.ctx, tree, b.fonts, layout.Options{
+	res, err := layout.Part(b.ctx, tree, b.fonts, layout.Options{
 		Page:     layout.PageBox{Width: width, Height: height},
 		Lang:     b.lang,
 		Fallback: b.fallback(),
-		MaxPages: maxSubPages,
 	})
+	if limits.Stop(b.ctx, err) {
+		return nil
+	}
 	if err != nil || len(res.Pages) == 0 {
 		b.warn(warn.PageSetupUnsupported, warn.Omitted, fmt.Sprintf("a header or footer of sheet %s could not be laid out", quote(p.sp.g.sh.Name)))
 		return nil
@@ -446,17 +449,16 @@ func (b *builder) measureBlock(n *layout.Node, w float64) float64 {
 	defer func() { n.ID = "" }()
 	st := b.style()
 	st.Width = css.Pts(w)
-	res, err := layout.Layout(b.ctx, &layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{n}}, b.fonts, layout.Options{
+	res, err := layout.Part(b.ctx, &layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{n}}, b.fonts, layout.Options{
 		Page:     layout.PageBox{Width: w, Height: measureHeight},
 		Lang:     b.lang,
 		Fallback: b.fallback(),
-		MaxPages: maxSubPages,
 	})
 	defer res.Release()
 	if err != nil {
 		// A block that cannot be laid out takes no room: the caller keeps
-		// its default height, and a cancelled ctx fails the conversion at
-		// Convert's next check.
+		// its default height.
+		limits.Stop(b.ctx, err)
 		return 0
 	}
 	return res.Extents[n.ID].Height

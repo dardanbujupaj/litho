@@ -133,6 +133,22 @@ func Stops(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrInputTooLarge)
 }
 
+// Stop ends the conversion of ctx with err when [Stops] says it ends one, for
+// a converter that has no error to return where it meets it: the conversion
+// returns it at its next checkpoint. It reports whether the conversion ends,
+// false for any other err and for a ctx without a [Budget] to refuse it.
+func Stop(ctx context.Context, err error) bool {
+	if !Stops(err) {
+		return false
+	}
+	if ctx.Err() != nil {
+		return true
+	}
+	b := BudgetFrom(ctx)
+	_ = b.Refuse(err) // the conversion returns it
+	return b != nil
+}
+
 // TooManyPages returns the error of a document of more than limit pages,
 // [ErrTooManyPages] in the one wording of every converter. A converter
 // returns it as soon as it knows of one page past limit, not how many there

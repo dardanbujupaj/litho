@@ -701,3 +701,36 @@ func TestConvert_OnePagePerSheetTall(t *testing.T) {
 		})
 	}
 }
+
+// TestConvert_HeaderTallerThanThePages checks that a header of more lines than
+// several pages hold prints what the page has room for, in every format of one.
+func TestConvert_HeaderTallerThanThePages(t *testing.T) {
+	t.Parallel()
+	const n = 1000
+	ps := pageSetup{w: 595, h: 842, margin: [4]float64{72, 72, 72, 72}, bands: true}
+	docx := editParts(t, marginDOCX(t, ps), func(name, part string) string {
+		if name != "word/header1.xml" {
+			return part
+		}
+		return strings.Replace(part, `<w:p><w:r><w:t>HEAD</w:t></w:r></w:p>`, repeated(n, "", `<w:p><w:r><w:t>HEAD%d</w:t></w:r></w:p>`), 1)
+	})
+	odf := func(doc string) *strings.Reader {
+		return strings.NewReader(strings.Replace(doc, `<text:p>HEAD</text:p>`, repeated(n, "", `<text:p>HEAD%d</text:p>`), 1))
+	}
+	fonts := WithConvertFontDirs(convertFontDir(t))
+	for name, c := range map[string]*Conversion{
+		"DOCX": FromDOCX(bytes.NewReader(docx), fonts),
+		"ODT":  FromODT(odf(marginODT(ps)), fonts),
+		"ODS":  FromODS(odf(marginODS(ps, "")), fonts),
+		"HTML": FromHTML(strings.NewReader("<p>x"), fonts, WithHeader(models.PageBand{HTML: repeated(n, "", `<p>HEAD%d</p>`)})),
+	} {
+		var out bytes.Buffer
+		if _, err := c.WriteTo(t.Context(), &out); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if text := firstPageText(t, out.Bytes()); !strings.Contains(text, "HEAD") {
+			t.Errorf("%s: the first page shows %.80q, want its header", name, text)
+		}
+	}
+}

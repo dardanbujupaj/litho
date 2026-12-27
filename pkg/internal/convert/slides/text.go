@@ -3,7 +3,6 @@ package slides
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -971,28 +970,25 @@ func (b *builder) layoutBody(body *TextBody, w, h float64, f fit) *laidBody {
 	for i := range paras {
 		tree.Children = append(tree.Children, b.paragraph(&paras[i], i, len(paras), body, f, nums[i], &budget))
 	}
-	res, err := layout.Layout(b.ctx, tree, b.fonts, layout.Options{
+	res, err := layout.Part(b.ctx, tree, b.fonts, layout.Options{
 		Page:     layout.PageBox{Width: min(max(w, 1), office.MaxPageSide), Height: office.MaxPageSide},
 		Lang:     b.lang,
 		Fallback: b.doc.Fallback,
-		MaxPages: 2,
 		Logger:   b.opts.Logger,
 		// A slide's run effects count against its effect pixels with its
 		// shapes' ([effect.MaxPagePixels]).
 		EffectPixels: &b.effectPixels,
 	})
 	if err != nil {
-		if !errors.Is(err, b.ctx.Err()) {
+		if !limits.Stop(b.ctx, err) {
 			b.warn(warn.TextNotLaidOut, warn.Omitted, "a text body could not be laid out: "+err.Error())
 		}
 		return nil
 	}
 	b.warnings = append(b.warnings, res.Warnings...)
-	// The body is the first page: a second holds what overflows it.
-	res.Keep(1)
 	out := &laidBody{res: res}
 	if len(res.Pages) > 0 {
-		out.frags = unclipped(res.Pages[0].Content, min(max(w, 1), office.MaxPageSide))
+		out.frags = unclipped(res.Pages[0].Content, min(max(w, 1), office.MaxPageSide), res.Pages[0].Height)
 		out.links = res.Pages[0].Links
 		if len(b.recode) > 0 {
 			out.frags = b.recodeLabels(out.frags, b.recode)
@@ -1016,7 +1012,7 @@ func (l *laidBody) drop() {
 }
 
 // unclipped returns frags, the content of a text body's one page laid out
-// w wide, with the clip of the page area the layout cuts each run of the
+// w wide and h tall, with the clip of the page area the layout cuts each run of the
 // flow at opened above and below: a text body is no page, and what its
 // lines draw past their tops, a bullet larger than its text or glyphs
 // taller than a line that spacing narrows, prints, as PowerPoint prints
@@ -1027,9 +1023,9 @@ func (l *laidBody) drop() {
 //
 //   - libreoffice/pptx: sd/tdf126234.pptx's bullet of 400% of 18 points
 //     prints whole above its line's top.
-func unclipped(frags []typeset.Fragment, w float64) []typeset.Fragment {
+func unclipped(frags []typeset.Fragment, w, h float64) []typeset.Fragment {
 	out := make([]typeset.Fragment, len(frags))
-	open := &typeset.Path{Ops: rectOps(typeset.Rect{X: 0, Y: -office.MaxPageSide, Width: w, Height: 3 * office.MaxPageSide}), Fill: &typeset.Fill{}}
+	open := &typeset.Path{Ops: rectOps(typeset.Rect{X: 0, Y: -office.MaxPageSide, Width: w, Height: 2*office.MaxPageSide + h}), Fill: &typeset.Fill{}}
 	for i, f := range frags {
 		if g, ok := f.(*typeset.Group); ok && g.Clip != nil {
 			c := *g

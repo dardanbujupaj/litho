@@ -164,7 +164,7 @@ func newForeignSet(opts layout.Options, fonts *text.Fonts, sink *warnSink) *fore
 		laid:  map[*dom.Node]map[[2]float64]foreignLayout{},
 		opts: layout.Options{
 			Lang: opts.Lang, Fallback: opts.Fallback, Mode: opts.Mode,
-			Image: opts.Image, MaxPages: maxSubLayoutPages,
+			Image:            opts.Image,
 			PixelFontMetrics: opts.PixelFontMetrics, BrowserRules: opts.BrowserRules,
 			FeatureValues: opts.FeatureValues, PaletteValues: opts.PaletteValues,
 			ClipSource: opts.ClipSource, FilterSource: opts.FilterSource, MaskSource: opts.MaskSource,
@@ -237,7 +237,7 @@ func (f *foreignSet) lay(ctx context.Context, root *layout.Node, w, h float64) f
 	box.Style = &st
 	opts := f.opts
 	opts.Page = layout.PageBox{Width: w, Height: max(h, foreignPageHeight)}
-	res, err := layout.Layout(ctx, wrapRoot(&box), f.fonts, opts)
+	res, err := layout.Part(ctx, wrapRoot(&box), f.fonts, opts)
 	defer res.Release()
 	if err != nil {
 		if ctx.Err() == nil {

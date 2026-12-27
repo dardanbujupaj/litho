@@ -2,6 +2,8 @@ package layout
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -883,4 +885,34 @@ const DefaultMaxPages = limits.DefaultMaxConvertPages
 // and opts alone. It returns ctx's error when ctx ends first.
 func Layout(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*Result, error) {
 	return layout(ctx, root, fonts, opts)
+}
+
+// Part lays root out as [Layout] does, as a part of a page such as a header
+// or a text box: on one page, whatever [Options.MaxPages] says. Content that
+// runs past the bottom of opts.Page keeps its place below it, for the page the
+// part is placed on to cut, where Layout carries it on to another page. It
+// fails with an error wrapping [limits.ErrInputTooLarge] past the longest
+// length the engine holds.
+//
+// The pages of a part in a vertical writing mode follow each other across, so
+// what runs past the first is not kept.
+func Part(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*Result, error) {
+	opts.MaxPages = 1
+	res, err := Layout(ctx, root, fonts, opts)
+	if !errors.Is(err, limits.ErrTooManyPages) {
+		return res, err
+	}
+	if principalMode(root, opts).Vertical() {
+		opts.MaxPages = 0
+		if res, err = Layout(ctx, root, fonts, opts); err == nil {
+			res.Keep(1)
+		}
+	} else {
+		opts.Page.Height, opts.FittedLimit = maxLength, maxLength
+		res, err = Layout(ctx, root, fonts, opts)
+	}
+	if errors.Is(err, limits.ErrTooManyPages) {
+		return nil, fmt.Errorf("%w: a part of a page longer than %d points", limits.ErrInputTooLarge, maxLength)
+	}
+	return res, err
 }

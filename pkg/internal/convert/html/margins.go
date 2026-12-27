@@ -18,12 +18,6 @@ import (
 // points, the PDF page limit, wider than any page-margin box.
 const measureSide = maxPageSide
 
-// maxSubLayoutPages caps the pages of the layout of a page's margin boxes,
-// headers or footers: 16. Anti-DoS guard, not spec-mandated: only the
-// first page is drawn, the rest is content overflowing the page, and the
-// cap stops a box of runaway content from laying out page after page.
-const maxSubLayoutPages = 16
-
 // The page counters a page-margin box reads (CSS Page 3, 5; CSS Lists 3,
 // 4.4.1, page-based counters).
 const (
@@ -605,10 +599,10 @@ func (p *prepared) measureHeights(ctx context.Context, boxes []*marginBox) error
 // measure lays root out on a measuring page and returns the extents of its
 // boxes and how far the content of those of the IDs over overflows them.
 func (p *prepared) measure(ctx context.Context, root *layout.Node, over ...string) (map[string]typeset.Rect, map[string][2]float64, error) {
-	res, err := layout.Layout(ctx, wrapRoot(root), p.fonts, layout.Options{
+	res, err := layout.Part(ctx, wrapRoot(root), p.fonts, layout.Options{
 		Page: layout.PageBox{Width: measureSide, Height: measureSide},
 		Lang: p.layout.Lang, Fallback: p.layout.Fallback,
-		Image: p.layout.Image, MaxPages: maxSubLayoutPages,
+		Image:            p.layout.Image,
 		PixelFontMetrics: p.layout.PixelFontMetrics, BrowserRules: p.layout.BrowserRules,
 		FeatureValues: p.layout.FeatureValues,
 		PaletteValues: p.layout.PaletteValues,
@@ -660,10 +654,10 @@ func (p *prepared) paintMargins(ctx context.Context, boxes []*marginBox, pb layo
 	if p.b != nil {
 		targets = p.b.gcpm.placed
 	}
-	res, err := layout.Layout(ctx, wrapRoot(root), p.fonts, layout.Options{
+	res, err := layout.Part(ctx, wrapRoot(root), p.fonts, layout.Options{
 		Page: layout.PageBox{Width: pb.Width, Height: pb.Height},
 		Lang: p.layout.Lang, Fallback: p.layout.Fallback,
-		Image: p.layout.Image, MaxPages: maxSubLayoutPages,
+		Image:            p.layout.Image,
 		PixelFontMetrics: p.layout.PixelFontMetrics, BrowserRules: p.layout.BrowserRules,
 		FeatureValues: p.layout.FeatureValues,
 		PaletteValues: p.layout.PaletteValues,

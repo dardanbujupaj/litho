@@ -228,7 +228,10 @@ func (p *prepared) drawLate(ctx context.Context, info layout.PageInfo, pages int
 	before, met := mem.Passing(), len(p.pages.warnings)
 	defer func() { mem.Release(mem.Passing() - before) }()
 	p.pages.ctx = ctx
-	frags := p.marginContent(ctx, info, pages)
+	// What a page shows of its margins is cut as the rest of it is
+	// ([cullPage]).
+	pb := p.setup.layoutBox(p.pageBox(info))
+	frags, _ := cullFrags(p.marginContent(ctx, info, pages), typeset.Identity, area{-pb.Bleed, -pb.Bleed, pb.Width + pb.Bleed, pb.Height + pb.Bleed}, 0)
 	if err := errors.Join(p.pages.err, ctx.Err()); err != nil {
 		return nil, err
 	}

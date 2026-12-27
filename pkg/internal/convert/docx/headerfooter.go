@@ -11,10 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxSubLayoutPages caps the pages of a header or footer laid out on its
-// own. Anti-DoS guard, not spec-mandated: a header is a few lines.
-const maxSubLayoutPages = 4
-
 // measureSide is the height of the page a header or footer is measured
 // on, in points: taller than any header.
 const measureSide = 14400
@@ -137,11 +133,10 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 	st.Display = css.FlowRoot
 	st.Width = css.Pts(width)
 	n := &layout.Node{Kind: layout.Element, Style: st, ID: "\x00notice", Children: content}
-	res, err := layout.Layout(d.ctx, wrap(d.blockStyle(), n), d.fonts, layout.Options{
-		Page:     layout.PageBox{Width: width, Height: measureSide},
-		Lang:     d.lang(),
-		Image:    d.loadShade,
-		MaxPages: maxSubLayoutPages,
+	res, err := layout.Part(d.ctx, wrap(d.blockStyle(), n), d.fonts, layout.Options{
+		Page:  layout.PageBox{Width: width, Height: measureSide},
+		Lang:  d.lang(),
+		Image: d.loadShade,
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
@@ -210,11 +205,10 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 	n.Style.Width = css.Pts(areaW)
 	root := p.d.blockStyle()
 	root.Padding[css.Top] = css.Pts(measureLift)
-	res, err := layout.Layout(p.d.ctx, wrap(root, n), p.d.fonts, layout.Options{
-		Page:     layout.PageBox{Width: areaW, Height: measureSide},
-		Lang:     p.d.lang(),
-		Image:    p.d.loadShade,
-		MaxPages: maxSubLayoutPages,
+	res, err := layout.Part(p.d.ctx, wrap(root, n), p.d.fonts, layout.Options{
+		Page:  layout.PageBox{Width: areaW, Height: measureSide},
+		Lang:  p.d.lang(),
+		Image: p.d.loadShade,
 	})
 	defer res.Release()
 	if err != nil {
@@ -706,12 +700,11 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 	if len(root.Children) == 0 {
 		return nil
 	}
-	res, err := layout.Layout(p.d.ctx, wrap(p.d.blockStyle(), root), p.d.fonts, layout.Options{
+	res, err := layout.Part(p.d.ctx, wrap(p.d.blockStyle(), root), p.d.fonts, layout.Options{
 		Page:      layout.PageBox{Width: pb.Width, Height: pb.Height},
 		Lang:      p.d.lang(),
 		Image:     p.d.loadShade,
 		CellMarks: true,
-		MaxPages:  maxSubLayoutPages,
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {

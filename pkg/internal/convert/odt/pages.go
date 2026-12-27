@@ -867,10 +867,6 @@ func (f *pageFlow) hf(el *odf.Element, props odf.Props, x, w float64, top bool) 
 //     line 0.5 cm less its spacing above the bottom margin.
 const hfMinHeight = 0.5 / 2.54 * 72
 
-// maxSubLayoutPages bounds the pages a header or footer lays out on: one
-// is drawn.
-const maxSubLayoutPages = 2
-
 // hfNodes builds the content of a header or footer for the page number
 // of pages, after pages following it.
 func (f *pageFlow) hfNodes(g *hfGeom, number, pages, after int, format string, page int, top, pageW float64) []*layout.Node {
@@ -918,8 +914,8 @@ func (f *pageFlow) measure(g *hfGeom, pages int) float64 {
 	across, _ := g.edges()
 	st.Width = css.Pts(max(g.w-across, 0))
 	box := &layout.Node{Kind: layout.Element, Style: st, ID: "odt-hf-measure", Children: nodes}
-	res, err := layout.Layout(f.b.ctx, wrap(box), f.b.fonts, layout.Options{
-		Page: layout.PageBox{Width: g.w + 2, Height: office.MaxPageSide}, MaxPages: maxSubLayoutPages,
+	res, err := layout.Part(f.b.ctx, wrap(box), f.b.fonts, layout.Options{
+		Page:  layout.PageBox{Width: g.w + 2, Height: office.MaxPageSide},
 		Image: f.b.loadPicture, Fallback: text.FallbackLibreOffice, NoLineGap: f.b.noLineGap, CellSlackOut: true, CellLineSpacing: f.b.cellLineSpacing, CellMarginOut: f.b.cellMarginOut, PrinterMetrics: f.b.printerMetrics,
 	})
 	defer res.Release()
@@ -1001,7 +997,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		rn.Children = append(rn.Children, partNode(hg, y, hfPartIDs[k], f.hfNodes(hg, e.number, count, after, part.format, info.Index+1, y, e.box.Width)))
 	}
 	opts := layout.Options{
-		Page: layout.PageBox{Width: e.box.Width, Height: pageH}, MaxPages: maxSubLayoutPages,
+		Page:  layout.PageBox{Width: e.box.Width, Height: pageH},
 		Image: f.b.loadPicture, Fallback: text.FallbackLibreOffice, NoLineGap: f.b.noLineGap, CellSlackOut: true, CellLineSpacing: f.b.cellLineSpacing, CellMarginOut: f.b.cellMarginOut, PrinterMetrics: f.b.printerMetrics,
 	}
 	front := f.hfFront
@@ -1014,7 +1010,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 			setVisibility(n, css.Hidden)
 		}
 	}
-	res, err := layout.Layout(f.b.ctx, rn, f.b.fonts, opts)
+	res, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
 		// A header or footer that does not lay out prints nothing.
@@ -1033,7 +1029,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		for n, st := range kept {
 			n.Style = st
 		}
-		fr, err := layout.Layout(f.b.ctx, rn, f.b.fonts, opts)
+		fr, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 		defer fr.Release()
 		if err != nil || len(fr.Pages) == 0 {
 			f.b.stop(err)
@@ -1133,8 +1129,8 @@ func (f *pageFlow) hfExclusions(g *pageGeom) *[]layout.PageExclusion {
 	for i, w := range wraps {
 		w.n.ID = hfExclusionID + strconv.Itoa(i)
 	}
-	res, err := layout.Layout(f.b.ctx, rn, f.b.fonts, layout.Options{
-		Page: layout.PageBox{Width: g.box.Width, Height: g.box.Height}, MaxPages: maxSubLayoutPages,
+	res, err := layout.Part(f.b.ctx, rn, f.b.fonts, layout.Options{
+		Page:  layout.PageBox{Width: g.box.Width, Height: g.box.Height},
 		Image: f.b.loadPicture, Fallback: text.FallbackLibreOffice, NoLineGap: f.b.noLineGap, CellSlackOut: true, CellLineSpacing: f.b.cellLineSpacing, CellMarginOut: f.b.cellMarginOut, PrinterMetrics: f.b.printerMetrics,
 	})
 	defer res.Release()
