@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -46,6 +47,11 @@ type pages struct {
 	// than measured, which their page boxes take; seen collects them as
 	// the pages are painted, for the next layout ([document.convert]).
 	grown, seen map[int][2]float64
+	// owners holds, by 0-based page index, the section whose header, footer
+	// and margins above and below the text a page takes, where it is a later
+	// one than its box is named for ([pages.noteOwner]); owning collects
+	// them as seen does.
+	owners, owning map[int]*section
 	// lineMarks holds the line numbers of each page by its 0-based index
 	// ([pages.linesPlaced]).
 	lineMarks map[int][]lineMark
@@ -55,7 +61,8 @@ type pages struct {
 }
 
 // maxRunningHeadPasses caps the layouts the running heads of a document
-// add: a page whose header grows with the heading it shows is laid out
+// add: a page whose header grows with the heading it shows, or with the
+// continuous section that starts on the page before it, is laid out
 // again on a page box that holds it, which may move the headings. Anti-DoS
 // guard, not spec-mandated: one more layout settles a header that grows
 // on some pages, a second one the pages it moved.
@@ -66,17 +73,13 @@ const maxRunningHeadPasses = 2
 // a line.
 const heightSlack = 0.01
 
-// relayout reports whether the running heads of the pages just painted
+// relayout reports whether the headers and footers of the pages just painted
 // need page boxes other than those they were laid out on, and takes them
 // for the next layout.
 func (p *pages) relayout() bool {
-	same := len(p.seen) == len(p.grown)
-	for k, v := range p.seen {
-		if p.grown[k] != v {
-			same = false
-		}
-	}
+	same := maps.Equal(p.seen, p.grown) && maps.Equal(p.owning, p.owners)
 	p.grown, p.seen = p.seen, nil
+	p.owners, p.owning = p.owning, nil
 	return !same
 }
 
@@ -441,7 +444,8 @@ func (s *section) footerAt(height float64) float64 {
 // the page's 0-based position in the document (see [pages.box]). The
 // first page of a section with a title page grows its margins by the
 // first header and footer alone, the parts it prints (17.10.1), any other
-// page by the section's taller default or even part.
+// page by the section's taller default or even part. A page of a later
+// continuous section takes its edges ([pages.noteOwner]).
 //
 // # Corpus evidence
 //
@@ -451,8 +455,11 @@ func (s *section) footerAt(height float64) float64 {
 //     taller than its distance leaves grows the top margin of the pages
 //     after it.
 func (p *pages) sectionBox(s *section, index int, titlePage bool) layout.PageBox {
-	m := s.margin
-	hh, fh := s.bandHeights(titlePage)
+	m, own := s.margin, s
+	if o := p.owners[index]; o != nil && !titlePage {
+		own = o
+	}
+	hh, fh := own.bandHeights(titlePage)
 	kind := "default"
 	switch {
 	case titlePage:
@@ -464,10 +471,10 @@ func (p *pages) sectionBox(s *section, index int, titlePage bool) layout.PageBox
 		hh, fh = max(hh, g[0]), max(fh, g[1])
 	}
 	var areas *[]layout.PageExclusion
-	if a, ok := s.areas[kind]; ok && len(a) > 0 {
+	if a, ok := own.areas[kind]; ok && len(a) > 0 {
 		areas = &a
 	}
-	top, bottom := s.bodyEdges(hh, fh)
+	top, bottom := own.bodyEdges(hh, fh)
 	if over := top + bottom + minPageArea - s.height; over > 0 {
 		// A running head grown on this page alone passes the room the
 		// caller's margins leave: the text keeps the least area.
@@ -711,6 +718,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 	if p.d.refs != nil {
 		p.noteGrown(info.Index, res, [2]float64{s.headerH[kind], foot.footerH[footKind]})
 	}
+	p.noteOwner(info, s)
 	p.hfComments = res.Pages[0].Comments
 	return artifacts(res.Pages[0].Content)
 }
@@ -744,6 +752,33 @@ func (p *pages) noteGrown(index int, res *layout.Result, measured [2]float64) {
 		p.seen = map[int][2]float64{}
 	}
 	p.seen[index] = g
+}
+
+// noteOwner records the section s whose header and footer the page info
+// names shows, where its box was made for an earlier section whose text
+// starts or ends elsewhere: a continuous section sets the header, the footer
+// and the top and bottom margins of its pages from the one after that it
+// starts on (17.6.22 type, 17.10.1).
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx v2FxTestFiles/asSources/wordprocessing/complex1_NOR.docx:
+//     Word starts the text of pages 4 to 8 below the header of the last of
+//     its continuous sections, taller than its top margin of 72 points,
+//     where the first section's is -72, which no header moves.
+func (p *pages) noteOwner(info layout.PageInfo, s *section) {
+	boxed := p.byName[info.Name]
+	if boxed == nil || boxed == s || p.d.opts.SinglePage {
+		return
+	}
+	t0, b0 := boxed.bodyEdges(boxed.bandHeights(false))
+	if t, b := s.bodyEdges(s.bandHeights(false)); math.Abs(t-t0) <= heightSlack && math.Abs(b-b0) <= heightSlack {
+		return
+	}
+	if p.owning == nil {
+		p.owning = map[int]*section{}
+	}
+	p.owning[info.Index] = s
 }
 
 // singleParts returns what the margins of a single page show: the

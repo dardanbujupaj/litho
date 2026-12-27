@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -1162,5 +1163,53 @@ func TestSections_CallerMargins(t *testing.T) {
 	}
 	if _, got = margins(office.PageMargins{Set: [4]bool{css.Left: true}}); got != [4]float64{72, 72, 72, 0} {
 		t.Errorf("margins %v, want the left one alone at zero", got)
+	}
+}
+
+// TestPages_ContinuousSectionEdges checks that the text of the pages after
+// the one a continuous section starts on keeps clear of that section's
+// header and starts at its top margin, taller and shorter than the first
+// section's, and that the page it starts on keeps the first one's.
+func TestPages_ContinuousSectionEdges(t *testing.T) {
+	t.Parallel()
+	sect := func(top, header int, breakType string) string {
+		return fmt.Sprintf(`<w:sectPr><w:headerReference w:type="default" r:id="rIdheader%d"/>%s<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="%d" w:header="360" w:bottom="720" w:footer="360" w:left="1440" w:right="1440"/></w:sectPr>`, header, breakType, top)
+	}
+	line := `<w:p><w:r><w:t>Head</w:t></w:r></w:p>`
+	extra := map[string]string{
+		"word/header1.xml": `<w:hdr ` + nsDecl + `>` + line + `</w:hdr>`,
+		"word/header2.xml": `<w:hdr ` + nsDecl + `>` + strings.Repeat(line, 10) + `</w:hdr>`,
+	}
+	next := `<w:p><w:r><w:br w:type="page"/></w:r></w:p>`
+	for _, tc := range []struct {
+		name                   string
+		top1, top2, header     int
+		first, second, clearTo float64
+	}{
+		{"taller header", 720, 720, 2, 36, 150, 260},
+		{"exact first margin", -720, 720, 2, 36, 150, 260},
+		{"lower margin", 2880, 720, 1, 144, 36, 60},
+	} {
+		body := `<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:pPr>` + sect(tc.top1, 1, "") + `</w:pPr></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>` +
+			next + `<w:p><w:r><w:t>Three</w:t></w:r></w:p>` + sect(tc.top2, tc.header, `<w:type w:val="continuous"/>`)
+		doc := convertBytes(t, docx(t, body, extra), office.Options{})
+		if len(doc.Pages) != 2 {
+			t.Fatalf("%s: %d pages, want 2", tc.name, len(doc.Pages))
+		}
+		at := func(page int, word string) float64 {
+			for _, pt := range placedTexts(doc.Pages[page].Content, 0) {
+				if pt.text.Parent != nil && glyphText(pt.text) == word {
+					return pt.y
+				}
+			}
+			t.Fatalf("%s: no %q on page %d", tc.name, word, page+1)
+			return 0
+		}
+		if y := at(0, "One"); y < tc.first || y > tc.first+20 {
+			t.Errorf("%s: page 1 starts at %.1f, want the first section's margin, %.0f", tc.name, y, tc.first)
+		}
+		if y := at(1, "Three"); y < tc.second || y > tc.clearTo {
+			t.Errorf("%s: page 2 starts at %.1f, want %.0f to %.0f", tc.name, y, tc.second, tc.clearTo)
+		}
 	}
 }

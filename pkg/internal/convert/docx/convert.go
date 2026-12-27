@@ -185,9 +185,10 @@ func (d *document) convert() (*typeset.Document, error) {
 			return nil, d.err
 		}
 	}
-	for pass := 0; d.refs != nil && !single && pass < maxRunningHeadPasses && pg.relayout(); pass++ {
-		// A running head made a header or footer taller than measured:
-		// its page is laid out again on a box that holds it.
+	for pass := 0; !single && pass < maxRunningHeadPasses && pg.relayout(); pass++ {
+		// A running head made a header or footer taller than measured, or a
+		// continuous section moved the edges of the text: the pages are laid
+		// out again on boxes that take them.
 		res.Release()
 		if res, err = lay(); err != nil {
 			return nil, err
