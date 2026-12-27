@@ -96,9 +96,8 @@
   },
   "hostile-messages-deep": {
     "result": "pdf",
-    "require": ["Hostile marker text"],
-    "forbid": ["The deepest text"],
-    "why": "A message forwarded 200 times, past the 32 read: each prints on pages of its own, the deepest are attached as they are."
+    "require": ["Hostile marker text", "The deepest text"],
+    "why": "A message forwarded 200 times: each prints on pages of its own, down to the first."
   },
   "hostile-msg-chain-cycle": {
     "result": "ErrConvertMalformed",
@@ -142,9 +141,8 @@
   },
   "hostile-msg-items-deep": {
     "result": "pdf",
-    "require": ["Hostile marker text"],
-    "forbid": ["The deepest text"],
-    "why": "An item forwarded 200 times, past the 32 read."
+    "require": ["Hostile marker text", "The deepest text"],
+    "why": "An item forwarded 200 times: each prints, down to the first."
   },
   "hostile-msg-not-an-item": {
     "result": "ErrConvertMalformed",
