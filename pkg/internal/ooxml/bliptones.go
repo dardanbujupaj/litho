@@ -13,7 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// BlipTones returns the raster picture pic with the colour effects of its
+// BlipTones returns the picture pic with the colour effects of its
 // blip applied as Excel and Word print them, in the order the blip lists
 // them (ECMA-376 Part 1, 20.1.8.34 grayscl, 20.1.8.42 lum, 20.1.8.23
 // duotone, 20.1.8.11 biLevel), every pixel's alpha kept; lum is left to
@@ -25,8 +25,9 @@ import (
 // more, black below; lum scales each channel about its middle by the
 // contrast's factor k (1 / (1 - contrast) above 0, 1 + contrast below)
 // and adds the brightness times (1 + k) / 2, the result held to [0, 1]
-// and truncated to a level. It returns pic itself when the blip asks for
-// none of them, pic is a vector, or pic does not decode, or the recoloured
+// and truncated to a level. A vector picture has its flat colours toned as
+// pixels of those colours are ([TonedVector]). It returns pic itself when
+// the blip asks for none of them, or pic does not decode, or the recoloured
 // pictures of the conversion reach their pixels ([BlipMemo.TakePixels]);
 // a picture memo has toned under the same effects before is not toned
 // again.
@@ -56,8 +57,11 @@ import (
 //   - openxmlsdk/docx O12_templates/Framework_for_KPIs_TP10203699.dotx:
 //     Word prints its header and footer art, a PNG under a duotone of
 //     accent1 shaded to white, mid blue.
+//   - openxmlsdk/xlsx O14ISOStrict/Excel/Photo_Formats_-_CGM-O12-XL-
+//     Pictures.xlsx: Excel for the web prints an EMF drawing under
+//     Washout pale and one under a duotone in shades of its colour.
 func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *Element, color func(*Element) (css.Color, bool), lum bool) *layout.Picture {
-	if pic == nil || pic.Source == nil || blip == nil {
+	if pic == nil || pic.Source == nil && pic.Vector == nil || blip == nil {
 		return pic
 	}
 	// changes names the effects apart from the colour changes BlipColors
@@ -132,6 +136,14 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 	}
 	if len(steps) == 0 {
 		return pic
+	}
+	if pic.Source == nil {
+		return TonedVector(pic, func(c imgcolor.NRGBA) imgcolor.NRGBA {
+			for _, step := range steps {
+				c = step(c)
+			}
+			return c
+		})
 	}
 	key := blipKey{src: pic.Source, changes: changes.String()}
 	if enc := memo.get(key); enc != nil {

@@ -139,3 +139,43 @@ func TestBlipRecolours_ShareAndCut(t *testing.T) {
 		t.Error("a recolour already made was not shared past the pixels")
 	}
 }
+
+// TestBlipColors_Vector changes and tones the flat colours of a vector
+// picture as pixels of those colours (ECMA-376 Part 1, 20.1.8.16, 20.1.8.42
+// and 20.1.8.23), its other fragments kept.
+func TestBlipColors_Vector(t *testing.T) {
+	t.Parallel()
+	white, green := typeset.Color{R: 1, G: 1, B: 1, A: 1}, typeset.Color{G: 1, A: 1}
+	pic := &layout.Picture{Width: 10, Height: 5, Vector: func(context.Context, typeset.Rect) []typeset.Fragment {
+		return []typeset.Fragment{&typeset.Path{Fill: &typeset.Fill{Color: white}, Stroke: &typeset.Stroke{Color: green}}}
+	}}
+	theme := func(e *Element) (css.Color, bool) { return SchemeColor(e, nil) }
+	for _, tc := range []struct {
+		blip         string
+		fill, stroke typeset.Color // the zero colour for none
+	}{
+		{`<a:clrChange><a:clrFrom><a:srgbClr val="FFFFFF"/></a:clrFrom><a:clrTo><a:srgbClr val="FFFFFF"><a:alpha val="0"/></a:srgbClr></a:clrTo></a:clrChange>`, typeset.Color{}, green},
+		{`<a:duotone><a:srgbClr val="000000"/><a:srgbClr val="FF0000"/></a:duotone>`, typeset.Color{R: 1, A: 1}, typeset.Color{R: 182.0 / 255, A: 1}},
+		{`<a:lum bright="100000"/>`, white, white},
+	} {
+		blip, err := Parse(t.Context(), []byte(`<a:blip xmlns:a="`+NSA+`">`+tc.blip+`</a:blip>`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := BlipTones(t.Context(), nil, BlipColors(t.Context(), nil, pic, blip, theme), blip, theme, true)
+		if got.Width != 10 || got.Height != 5 || got.Vector == nil {
+			t.Fatalf("picture %+v", got)
+		}
+		p := got.Vector(t.Context(), typeset.Rect{Width: 1, Height: 1})[0].(*typeset.Path)
+		var fill typeset.Color
+		if p.Fill != nil {
+			fill = p.Fill.Color
+		}
+		if fill != tc.fill || p.Stroke.Color != tc.stroke {
+			t.Errorf("%s: fill %v stroke %v, want %v and %v", tc.blip, fill, p.Stroke.Color, tc.fill, tc.stroke)
+		}
+	}
+	if p := pic.Vector(t.Context(), typeset.Rect{})[0].(*typeset.Path); p.Fill.Color != white {
+		t.Error("the picture given was changed")
+	}
+}

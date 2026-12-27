@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -24,17 +25,28 @@ import (
 //     the brightness adds 0.454 of full scale, 0.649 a unit.
 const brightGain = 0.649
 
-// adjustLum returns the raster picture pic with Word's brightness and
+// adjustLum returns the picture pic with Word's brightness and
 // contrast applied to every colour channel v in [0, 1]: (1 + contrast)
-// (v - 0.5) + 0.5 + brightGain bright, clamped; pic itself for no change
-// or a vector picture. A VML picture's gain and blacklevel (ECMA-376 Part
+// (v - 0.5) + 0.5 + brightGain bright, clamped, to a vector picture's flat
+// colours ([ooxml.TonedVector]); pic itself for no change. A VML picture's gain and blacklevel (ECMA-376 Part
 // 4, 14.1.2.11 imagedata) reach it as a contrast of gain minus 1 and a
 // brightness of twice the black level, as Word writes the same washout
 // both ways. Only the washout Word's watermark dialog writes has been
 // measured.
 func (d *document) adjustLum(pic *layout.Picture, bright, contrast float64) *layout.Picture {
-	if pic == nil || pic.Source == nil || (bright == 0 && contrast == 0) || !numeric.Finite(bright) || !numeric.Finite(contrast) {
+	if pic == nil || pic.Source == nil && pic.Vector == nil || (bright == 0 && contrast == 0) || !numeric.Finite(bright) || !numeric.Finite(contrast) {
 		return pic
+	}
+	var table [256]uint8
+	for v := range table {
+		f := float64((1+contrast)*(float64(v)/255-0.5)) + 0.5 + float64(brightGain*bright)
+		table[v] = uint8(math.Round(max(0, min(1, f)) * 255))
+	}
+	if pic.Source == nil {
+		return ooxml.TonedVector(pic, func(c imgcolor.NRGBA) imgcolor.NRGBA {
+			c.R, c.G, c.B = table[c.R], table[c.G], table[c.B]
+			return c
+		})
 	}
 	// The washout is named apart from the changes BlipColors and BlipTones
 	// keep in the same memo.
@@ -51,11 +63,6 @@ func (d *document) adjustLum(pic *layout.Picture, bright, contrast float64) *lay
 			return nil
 		}
 		return pic
-	}
-	var table [256]uint8
-	for v := range table {
-		f := float64((1+contrast)*(float64(v)/255-0.5)) + 0.5 + float64(brightGain*bright)
-		table[v] = uint8(math.Round(max(0, min(1, f)) * 255))
 	}
 	b := src.Bounds()
 	if err := typeset.ChargeImage(d.ctx, b.Dx(), b.Dy(), imgcolor.NRGBAModel); err != nil {

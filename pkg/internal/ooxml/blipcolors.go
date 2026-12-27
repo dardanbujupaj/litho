@@ -16,7 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// BlipColors returns the raster picture pic with the colour changes of
+// BlipColors returns the picture pic with the colour changes of
 // its blip applied, in the order the blip lists them: a colour change
 // (ECMA-376 Part 1, 20.1.8.16 clrChange) paints every pixel of the
 // clrFrom colour in the clrTo colour, its alpha included, a pixel
@@ -24,9 +24,10 @@ import (
 // alpha too; a colour replacement (20.1.8.18 clrRepl) paints every pixel
 // in its colour, the pixel's alpha kept; a tint (20.1.8.60 tint) moves
 // each pixel's hue amt of the way toward hue, the short way round the
-// circle, its saturation and lightness kept. color resolves the colour a
-// container element holds. It returns pic itself when the blip asks for
-// neither, pic is a vector, or pic does not decode, or the budget
+// circle, its saturation and lightness kept. A vector picture has its flat
+// colours changed as pixels of those colours are ([TonedVector]). color
+// resolves the colour a container element holds. It returns pic itself
+// when the blip asks for neither, or pic does not decode, or the budget
 // refuses the bitmap, which stops the conversion, or the recoloured
 // pictures of the conversion reach their pixels ([BlipMemo.TakePixels]).
 // Past maxBlipColorChanges changes the rest are left out; a picture memo
@@ -46,8 +47,11 @@ import (
 //     Youtube.xlsx: the fallback picture of a web extension, a logo on
 //     black under a clrChange from black to black of alpha 0, prints on
 //     the sheet's white.
+//   - libreoffice/pptx sd/tdf113163.pptx: an EMF picture under a clrChange
+//     from white to white of alpha 0 prints the slide's black through its
+//     white ground.
 func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *Element, color func(*Element) (css.Color, bool)) *layout.Picture {
-	if pic == nil || pic.Source == nil || blip == nil {
+	if pic == nil || pic.Source == nil && pic.Vector == nil || blip == nil {
 		return pic
 	}
 	var changes strings.Builder
@@ -108,6 +112,14 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 	}
 	if len(steps) == 0 {
 		return pic
+	}
+	if pic.Source == nil {
+		return TonedVector(pic, func(c imgcolor.NRGBA) imgcolor.NRGBA {
+			for _, step := range steps {
+				c = step(c)
+			}
+			return c
+		})
 	}
 	key := blipKey{src: pic.Source, changes: changes.String()}
 	if enc := memo.get(key); enc != nil {

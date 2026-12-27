@@ -1,10 +1,12 @@
 package docx
 
 import (
+	"context"
 	imgcolor "image/color"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // TestWashout checks Word's washout of a picture, written as DrawingML lum
@@ -31,5 +33,18 @@ func TestWashout(t *testing.T) {
 				t.Errorf("black prints %v, want 205", c)
 			}
 		})
+	}
+}
+
+// TestWashout_Vector washes the flat colours of a vector picture out as a
+// raster picture's pixels.
+func TestWashout_Vector(t *testing.T) {
+	t.Parallel()
+	pic := &layout.Picture{Width: 1, Height: 1, Vector: func(context.Context, typeset.Rect) []typeset.Fragment {
+		return []typeset.Fragment{&typeset.Path{Fill: &typeset.Fill{Color: typeset.Color{A: 1}}}}
+	}}
+	got := (&document{}).adjustLum(pic, 0.7, -0.7).Vector(t.Context(), typeset.Rect{Width: 1, Height: 1})[0].(*typeset.Path)
+	if want := 205.0 / 255; got.Fill.Color != (typeset.Color{R: want, G: want, B: want, A: 1}) {
+		t.Errorf("black prints %v, want 205", got.Fill.Color)
 	}
 }

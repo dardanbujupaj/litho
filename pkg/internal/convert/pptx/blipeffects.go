@@ -24,7 +24,7 @@ import (
 // Bitmap::Adjust); pic itself when the blip asks for none. A vector
 // picture, an SVG blip, has the flat colours of its paths and text mapped
 // as pixels of those colours, as PowerPoint prints it under the effect
-// ([tonedVector]). The blip's alphaModFix (20.1.8.4, amt a percentage, 100 when
+// ([ooxml.TonedVector]). The blip's alphaModFix (20.1.8.4, amt a percentage, 100 when
 // absent) then scales every pixel's alpha, as PowerPoint fades a picture
 // or a picture fill.
 //
@@ -126,7 +126,7 @@ func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture,
 		return c
 	}
 	if pic.Source == nil {
-		return tonedVector(pic, tone)
+		return ooxml.TonedVector(pic, tone)
 	}
 	// The effects are named apart from the colour changes BlipColors keeps
 	// in the same memo.
@@ -165,58 +165,4 @@ func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture,
 	}
 	memo.Keep(pic.Source, key, enc)
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
-}
-
-// tonedVector returns the vector picture pic with the flat colours of its
-// paths and text, their alpha included, mapped by tone, as the pixels of
-// a raster picture are: a flat colour is mapped as a pixel of that colour
-// would be. Shadings, tiling patterns and embedded images are kept.
-func tonedVector(pic *layout.Picture, tone func(imgcolor.NRGBA) imgcolor.NRGBA) *layout.Picture {
-	col := func(c typeset.Color) typeset.Color {
-		level := func(v float64) uint8 { return uint8(math.Round(max(0, min(1, v)) * 255)) } // at most 255: v is held to [0, 1]
-		t := tone(imgcolor.NRGBA{R: level(c.R), G: level(c.G), B: level(c.B), A: level(c.A)})
-		return typeset.Color{R: float64(t.R) / 255, G: float64(t.G) / 255, B: float64(t.B) / 255, A: float64(t.A) / 255}
-	}
-	draw := pic.Vector
-	out := *pic
-	out.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
-		return tonedFragments(draw(ctx, r), col, 0)
-	}
-	return &out
-}
-
-// tonedFragments returns copies of frags whose flat fill, stroke and text
-// colours go through col, groups followed to [layout.MaxVectorDepth].
-func tonedFragments(frags []typeset.Fragment, col func(typeset.Color) typeset.Color, depth int) []typeset.Fragment {
-	out := make([]typeset.Fragment, len(frags))
-	for i, f := range frags {
-		switch v := f.(type) {
-		case *typeset.Path:
-			p := *v
-			if v.Fill != nil && v.Fill.Shading == nil && v.Fill.Tiling == nil {
-				fl := *v.Fill
-				fl.Color = col(fl.Color)
-				p.Fill = &fl
-			}
-			if v.Stroke != nil {
-				st := *v.Stroke
-				st.Color = col(st.Color)
-				p.Stroke = &st
-			}
-			out[i] = &p
-		case *typeset.Text:
-			t := *v
-			t.Color = col(t.Color)
-			out[i] = &t
-		case *typeset.Group:
-			g := *v
-			if depth < layout.MaxVectorDepth {
-				g.Content = tonedFragments(v.Content, col, depth+1)
-			}
-			out[i] = &g
-		default:
-			out[i] = f
-		}
-	}
-	return out
 }
