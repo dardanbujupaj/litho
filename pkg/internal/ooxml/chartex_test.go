@@ -362,3 +362,15 @@ func TestChartExFromElement_Treemap(t *testing.T) {
 		}
 	}
 }
+
+// TestLevelData_General reads the names other languages give the General
+// format as General, and keeps a code.
+func TestLevelData_General(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[string]string{"General": "", "Standard": "", "Estándar": "", "0.0": "0.0"} {
+		lvl := &Element{Attrs: attrList("formatCode", code)}
+		if got := levelData(lvl, true, "").Format; got != want {
+			t.Errorf("%s: format %q, want %q", code, got, want)
+		}
+	}
+}

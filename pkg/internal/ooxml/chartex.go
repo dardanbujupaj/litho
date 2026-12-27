@@ -383,6 +383,17 @@ func parentLevels(dim *Element) []chart.Data {
 	return out
 }
 
+// generalNames are the names of the General number format (ECMA-376 Part
+// 1, 18.8.30): its own and those Excel shows in German, French, Italian,
+// the Scandinavian languages, Dutch, Spanish and Portuguese, which a chart
+// saved in such an Excel caches in place of it.
+//
+// # Corpus evidence
+//
+//   - libreoffice/pptx sd/forum-mso-de-138303.pptx: PowerPoint for the web
+//     labels a waterfall chart of formatCode Standard with plain numbers.
+var generalNames = []string{"General", "Standard", "Standaard", "Estándar", "Geral"}
+
 // levelData reads the points of one cx:lvl cache (MS-ODRAWXML, 2.24.3.87
 // CT_StringLevel and 2.24.3.69 CT_NumericLevel), numbers when numeric,
 // with ref its formula.
@@ -390,7 +401,7 @@ func levelData(lvl *Element, numeric bool, ref string) chart.Data {
 	d := chart.Data{Ref: ref}
 	d.Cached = true
 	d.Format = attrOr(lvl, "formatCode")
-	if strings.EqualFold(d.Format, "General") {
+	if slices.ContainsFunc(generalNames, func(s string) bool { return strings.EqualFold(d.Format, s) }) {
 		d.Format = ""
 	}
 	n, ok := Int(attrOr(lvl, "ptCount"))
