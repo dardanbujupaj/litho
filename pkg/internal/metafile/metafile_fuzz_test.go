@@ -96,7 +96,7 @@ func FuzzParseWMF(f *testing.F) {
 	o.add(metaDeleteObject, uint16(0)).add(metaCreateBrushIndirect, uint16(bsSolid), uint32(0x00FF00), uint16(0)).add(metaSelectObject, uint16(0))
 	o.add(metaSetPixel, uint32(0xFF0000), int16(5), int16(5)).add(metaExcludeClipRect, int16(9), int16(9), int16(1), int16(1))
 	o.add(metaRectangle, int16(600), int16(800), int16(100), int16(200))
-	seeds(f, isWMF, w.bytes(), o.bytes(), bareWMF(0, 0, 200, 100, 20, 10, 60, 30))
+	seeds(f, isWMF, w.bytes(), o.bytes(), bareWMF(0, 100, 200, -100, 20, 90, 60, 70), bareWMF(0, 0, 1, 1, 100, 100, 300, 200))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fuzzParse(t, data)
 	})

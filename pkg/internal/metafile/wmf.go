@@ -211,7 +211,12 @@ func (p *player) playWMF(data []byte) (frame box, w, h float64, err error) {
 	p.wmf = true
 	ref := f.bbox.norm()
 	if f.inch == 0 || ref.w() == 0 || ref.h() == 0 {
-		ref = p.firstWindow(f.records)
+		// A window whose extent is negative runs up or leftwards
+		// ([MS-WMF] 3.1.5): its frame is the box it covers. One of a
+		// single unit frames nothing, and what is drawn does.
+		if ref = p.firstWindow(f.records).norm(); ref.w() <= 1 && ref.h() <= 1 {
+			ref = box{}
+		}
 	}
 	p.ref = ref
 	if ref.w() != 0 && ref.h() != 0 {

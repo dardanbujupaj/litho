@@ -23,7 +23,9 @@ func bareWMF(ox, oy, ex, ey, x0, y0, x1, y1 int16) []byte {
 
 // TestParse_SizesAWMFThatStatesNoSize checks the size of a WMF without a
 // placeable record: in a document its units are twips; standalone they are
-// pixels of a 96th of an inch, scaled down to ten inches past them.
+// pixels of a 96th of an inch, scaled down to ten inches past them. In
+// both, a window of negative extent is the box it covers, drawn the right
+// way up, and one of a single unit gives way to what is drawn.
 func TestParse_SizesAWMFThatStatesNoSize(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -34,8 +36,13 @@ func TestParse_SizesAWMFThatStatesNoSize(t *testing.T) {
 		at box
 	}{
 		{"in a document", bareWMF(0, 0, 200, 100, 20, 10, 60, 30), false, 10, 5, box{1, 0.5, 3, 1.5}},
+		{"in a document, upward", bareWMF(0, 100, 200, -100, 20, 90, 60, 70), false, 10, 5, box{1, 0.5, 3, 1.5}},
+		{"in a document, up and leftward", bareWMF(200, 100, -200, -100, 180, 90, 140, 70), false, 10, 5, box{1, 0.5, 3, 1.5}},
+		{"in a document, one unit", bareWMF(0, 0, 1, 1, 100, 100, 300, 200), false, 10, 5, box{0, 0, 10, 5}},
 		{"pixels", bareWMF(0, 0, 200, 100, 20, 10, 60, 30), true, 150, 75, box{15, 7.5, 45, 22.5}},
 		{"past ten inches", bareWMF(0, 0, 7200, 3600, 0, 0, 720, 720), true, 720, 360, box{0, 0, 72, 72}},
+		{"upward", bareWMF(0, 100, 200, -100, 20, 90, 60, 70), true, 150, 75, box{15, 7.5, 45, 22.5}},
+		{"one unit", bareWMF(0, 0, 1, 1, 100, 100, 300, 200), true, 150, 75, box{0, 0, 150, 75}},
 	} {
 		pic, err := Parse(t.Context(), tc.data, Options{Standalone: tc.standalone})
 		if err != nil {
