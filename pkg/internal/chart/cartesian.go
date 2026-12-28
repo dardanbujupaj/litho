@@ -503,7 +503,7 @@ func (rd *renderer) cartesian(avail typeset.Rect) {
 					inner = kept.grow(labelSides(all))
 				}
 			}
-		} else if pj == nil && x.vertical && rd.office() {
+		} else if pj == nil && x.vertical && rd.office() && rd.c.PowerPoint {
 			fit(false)
 			inner = rd.officeLabelsInside(inner, all)
 		}

@@ -1536,7 +1536,7 @@ const powerPointLabelClearance = 5.68
 const powerPointLabelInset = 3.4
 
 // officeLabelsInside returns inner, the plot area the file places for a flat
-// chart whose bars run across, moved and narrowed as Office does to keep the
+// chart whose bars run across, moved and narrowed as PowerPoint does to keep the
 // labels dims lay out around it inside the chart: powerPointLabelInset from
 // its left edge, officeLabelRightInset from its right one. Labels the file
 // turns are left where they stand, and so is a plot area the labels leave no

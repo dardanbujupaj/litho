@@ -1119,21 +1119,31 @@ func TestRender_PowerPointPlacedValueLabels(t *testing.T) {
 // for bars across so that their labels stay inside the chart: the widest
 // name powerPointLabelInset from its left edge, the last value
 // officeLabelRightInset from its right one, the names Office's gap from the
-// axis. LibreOffice's rules keep it.
+// axis. Excel and Word, which no print shows doing so, and LibreOffice's rules
+// keep it.
 func TestRender_OfficeLabelsInsideAcross(t *testing.T) {
 	r := typeset.Rect{Width: 300, Height: 200}
-	for _, rules := range []Rules{OfficeRules, LibreOfficeRules} {
+	for _, tc := range []struct {
+		name             string
+		rules            Rules
+		powerPoint, word bool
+	}{
+		{"PowerPoint", OfficeRules, true, false},
+		{"Word", OfficeRules, false, true},
+		{"Excel", OfficeRules, false, false},
+		{"LibreOffice", LibreOfficeRules, false, false},
+	} {
 		c := officeChart(100, 200, 300)
-		c.Rules, c.PowerPoint = rules, rules == OfficeRules
+		c.Rules, c.PowerPoint, c.Word = tc.rules, tc.powerPoint, tc.word
 		c.Groups[0].Horizontal = true
 		c.PlotLayout = &ManualLayout{X: 0.1, Y: 0.1, Width: 0.9, Height: 0.7, Inner: true}
 		c.Groups[0].Series[0].Categories = Data{Values: strs("NAMES", "B", "C")}
 		c.Axes[0].Style = TextStyle{Size: 10, Color: typeset.Black}
 		c.Axes[1].Style = TextStyle{Size: 10, Color: typeset.Black}
 		b, frags := plotBounds(t, c, r)
-		if rules != OfficeRules {
+		if !tc.powerPoint {
 			if math.Abs(b.X-30) > 0.01 || math.Abs(b.Width-270) > 0.01 {
-				t.Errorf("LibreOffice: plot area %v, want it where the file puts it", b)
+				t.Errorf("%s: plot area %v, want it where the file puts it", tc.name, b)
 			}
 			continue
 		}

@@ -281,9 +281,11 @@ func (rd *renderer) legend(page typeset.Rect, rem *typeset.Rect) {
 	}
 	// sized is the rectangle of a legend whose size the file states, under
 	// Office's rules: its entries break at its width and spread over its
-	// height (officeSizedRows).
+	// height (officeSizedRows). A legend above or below the plot area of a
+	// Word chart keeps every entry: PowerPoint and Excel print those their
+	// height does not hold left out, and no print shows what Word does.
 	var sized typeset.Rect
-	if l := lg.Layout; l != nil && rd.office() {
+	if l := lg.Layout; l != nil && rd.office() && (side || !rd.c.Word) {
 		if lr := l.rect(page); lr.Width > 0 && lr.Height > 0 {
 			sized = lr
 		}
@@ -720,12 +722,12 @@ func officeSideRows(page, rem typeset.Rect, n int, pitch, yPad, yOff float64) in
 // officeSizedRows returns how many rows of entries a legend h points high,
 // as the file states it, holds under Office's rules, for its font size in
 // points: the most, at least one, whose equal bands of the height each hold
-// the lines of the tallest entry of the legend, kept or not, at the size PowerPoint prints them, rounded to
-// powerPointSizeStep, whatever the face's line height. Each entry breaks at
-// the stated width less its key, inside a word when a word is wider
-// (legend), and the entries kept share the height in their bands
-// (officeSizedTop). Excel's prints fit the rule; Word's are not measured
-// and take it too.
+// the lines of the tallest entry of the legend, kept or not, at the size
+// PowerPoint prints them, rounded to powerPointSizeStep, whatever the face's
+// line height. Each entry breaks at the stated width less its key, inside a
+// word when a word is wider (legend), and the entries kept share the height
+// in their bands (officeSizedTop). Excel's prints fit the rule; Word's are
+// not measured, and take it for a legend beside the plot area.
 //
 // # Corpus evidence
 //
@@ -795,9 +797,9 @@ func officeSizedRows(entries []legendEntry, h, size float64) int {
 
 // officeSizedColumns returns the most columns a legend w points wide as the
 // file states it, on any side of the plot area, lays its n entries out in
-// under Office's rules when they do not fit in one row (officeSizedGap), for its font size in points: as many equal
-// columns, at least one and at most n, as each hold the widest entry's
-// text, widest points, unbroken, where officeSizedLeft puts it (inset
+// under Office's rules when they do not fit in one row (officeSizedGap), for
+// its font size in points: as many equal columns, at least one and at most
+// n, as each hold the widest entry's text, widest points, unbroken, where officeSizedLeft puts it (inset
 // points from the column's edge at least), and officeSizedColumnPad after
 // it. The entries fill the columns row by row. They take the fewest rows
 // those columns need, then the fewest columns those rows need; the rows

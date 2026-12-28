@@ -92,6 +92,32 @@ func TestRender_OfficeSizedLegendCentredOnWidest(t *testing.T) {
 	}
 }
 
+// TestRender_WordSizedLegendKeepsEntries checks that a legend sized below a
+// Word chart's plot area keeps every entry, where Excel leaves out those its
+// height does not hold.
+func TestRender_WordSizedLegendKeepsEntries(t *testing.T) {
+	lines := func(word bool) int {
+		c := officeChart(1, 2, 3)
+		c.Word = word
+		c.Groups[0].Series[0].Name = "AAAAAAAA"
+		for i, n := range []string{"BBBBBBBB", "CCCCCCCC", "DDDDDDDD"} {
+			c.Groups[0].Series = append(c.Groups[0].Series, &Series{Index: i + 1, Name: n, Values: Data{Values: nums(1, 2, 3), Cached: true}, Fill: &Paint{Color: green}})
+		}
+		c.Legend = &Legend{Position: LegendBottom, Style: TextStyle{Size: 10, Color: typeset.Black}, Layout: &ManualLayout{X: 0.1, Y: 0.9, Width: 0.6, Height: 0.07}}
+		_, frags := plotBounds(t, c, typeset.Rect{Width: 200, Height: 200})
+		n := 0
+		walk(frags, 0, func(fr typeset.Fragment, _ int) {
+			if tx, ok := fr.(*typeset.Text); ok && len(tx.Glyphs) == 8 {
+				n++
+			}
+		})
+		return n
+	}
+	if word, excel := lines(true), lines(false); word != 4 || excel >= 4 {
+		t.Errorf("%d entries in Word and %d in Excel, want all 4 and fewer", word, excel)
+	}
+}
+
 // TestOfficeSizedLeft locks where a sized Office legend's text starts:
 // centred as the widest, officeSizedShift ems right, and no nearer the left
 // edge than the inset its text width leaves the key.
