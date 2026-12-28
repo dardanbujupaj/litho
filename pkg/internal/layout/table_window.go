@@ -26,6 +26,10 @@ type splitIndex struct {
 	// in turn: a box moves by the same sums at every run.
 	order []*box
 	flows map[*box]*flowInfo
+	// found holds what [splitIndex.cellCand] returned since the last clear:
+	// a table asks twice for each of its cells, the tables in the cell twice
+	// for each of theirs, and so on down.
+	found map[candKey]float64
 	// steps counts the line boxes and boxes the index reads and moves: the
 	// work the breaks cost, which tests bound.
 	steps int
@@ -35,9 +39,15 @@ type splitIndex struct {
 	check int
 }
 
+// candKey names a call of [splitIndex.cellCand].
+type candKey struct {
+	c       *box
+	off, lo float64
+}
+
 // newSplitIndex returns an empty index of e.
 func newSplitIndex(e *engine) *splitIndex {
-	return &splitIndex{lazy: map[*box]*lazyFlow{}, flows: map[*box]*flowInfo{}, e: e}
+	return &splitIndex{lazy: map[*box]*lazyFlow{}, flows: map[*box]*flowInfo{}, found: map[candKey]float64{}, e: e}
 }
 
 // stopped reports whether the layout ends, having checked the context when the
@@ -487,6 +497,9 @@ func (ix *splitIndex) cands(b *box, off, lo, hi float64, soft bool, depth int, o
 	if depth > maxTreeDepth || ix.stopped() {
 		return
 	}
+	if depth == 0 {
+		clear(ix.found) // the breaks since have moved the content
+	}
 	fi := ix.info(b, off, depth)
 	n := len(b.lines)
 	orphans, widows := max(b.st.Orphans, 1), max(b.st.Widows, 1)
@@ -557,7 +570,7 @@ func (ix *splitIndex) rowCands(w *box, off, lo, hi float64, soft bool, depth int
 				}
 				// A break before the cell's first content leaves only the
 				// row's top edge above it: the row's top stands for it.
-				first := ix.firstCand(c, off, math.Inf(-1), depth+1)
+				first := ix.cellCand(c, off, math.Inf(-1), depth+1)
 				start := len(*out)
 				ix.cands(c, off, max(lo, first+eps), hi, s, depth+1, out)
 				kept := (*out)[:start]
@@ -598,6 +611,9 @@ func (ix *splitIndex) firstCand(b *box, off, lo float64, depth int) float64 {
 	best := math.Inf(1)
 	if depth > maxTreeDepth || ix.stopped() {
 		return best
+	}
+	if depth == 0 {
+		clear(ix.found) // the breaks since have moved the content
 	}
 	fi := ix.info(b, off, depth)
 	from, _ := ix.lineRange(b, fi, off, lo, math.Inf(1))
@@ -644,6 +660,18 @@ func (ix *splitIndex) firstCand(b *box, off, lo float64, depth int) float64 {
 	return best
 }
 
+// cellCand is [splitIndex.firstCand] for the cell c of a nested table, read
+// once for the same c, off and lo.
+func (ix *splitIndex) cellCand(c *box, off, lo float64, depth int) float64 {
+	key := candKey{c, off, lo}
+	y, known := ix.found[key]
+	if !known {
+		y = ix.firstCand(c, off, lo, depth)
+		ix.found[key] = y
+	}
+	return y
+}
+
 // firstRowCand returns the highest break point at or below lo of the
 // table whose wrapper is w, as [nestedRowBreaks] adds them.
 func (ix *splitIndex) firstRowCand(w *box, off, lo float64, depth int) float64 {
@@ -674,9 +702,9 @@ func (ix *splitIndex) firstRowCand(w *box, off, lo float64, depth int) float64 {
 				if c.tpart != partCell || c.cell == nil || c.cell.rowSpan != 1 || td.exactCell(c) {
 					continue
 				}
-				first := ix.firstCand(c, off, math.Inf(-1), depth+1)
+				first := ix.cellCand(c, off, math.Inf(-1), depth+1)
 				if !math.IsInf(first, 1) {
-					best = min(best, ix.firstCand(c, off, max(lo, math.Nextafter(first+eps, math.Inf(1))), depth+1))
+					best = min(best, ix.cellCand(c, off, max(lo, math.Nextafter(first+eps, math.Inf(1))), depth+1))
 				}
 			}
 		}

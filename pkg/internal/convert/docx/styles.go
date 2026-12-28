@@ -1,15 +1,14 @@
 package docx
 
 import (
+	"maps"
+	"slices"
 	"strings"
+	"unsafe"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
-
-// maxStyleChain caps the basedOn chain followed from a style. Anti-DoS
-// guard, not spec-mandated: Word's style hierarchies are a handful deep,
-// and a cycle stops at the first style seen twice anyway.
-const maxStyleChain = 64
 
 // style is one w:style definition (ECMA-376 Part 1, 17.7.4.17).
 type style struct {
@@ -81,6 +80,119 @@ type styleSheet struct {
 	// headings of imported HTML, found once a set of styles; nil until
 	// asked, and again once styles are added.
 	headings []string
+	// merged holds the properties of the paragraph and character styles
+	// merged along their chains, by id, charged to mem; nil until one is
+	// asked for, and again once styles are added.
+	merged map[string]*mergedStyle
+	mem    *limits.Budget
+}
+
+// mergedStyle is the properties of a style merged along its chain.
+type mergedStyle struct {
+	ppr paraProps
+	rpr runProps
+	// table is what a table style has besides, nil for one of another type.
+	table *mergedTable
+	// cycle marks a style whose chain comes back to a style in it, and so
+	// reads another way from each of them: what is merged is its alone.
+	cycle bool
+}
+
+// mergedTable is the table and cell properties of a table style, and its
+// conditional formats by their type (17.7.6), read and never written.
+type mergedTable struct {
+	tbl  tableProps
+	tc   cellProps
+	cond map[string]*condFormat
+}
+
+// merge returns t with the properties of the style st laid over it.
+func (t *mergedTable) merge(st *style) *mergedTable {
+	if st.typ != "table" {
+		return nil
+	}
+	if t == nil {
+		t = &mergedTable{}
+	}
+	out := &mergedTable{tbl: t.tbl.merge(st.tbl), tc: t.tc.merge(st.tc), cond: t.cond}
+	if len(st.cond) > 0 {
+		out.cond = maps.Clone(t.cond)
+		if out.cond == nil {
+			out.cond = map[string]*condFormat{}
+		}
+		maps.Copy(out.cond, st.cond)
+	}
+	return out
+}
+
+// styleCost and mergedStyleCost are what a style and its merged properties
+// hold of the conversion's memory budget.
+const (
+	styleCost       = 2 << 10
+	mergedStyleCost = int64(unsafe.Sizeof(mergedStyle{})) + 128
+	// mergedTableCost covers the map of the formats, a dozen at most.
+	mergedTableCost = int64(unsafe.Sizeof(mergedTable{})) + 1<<10
+)
+
+// add records st, reporting false when a style of its id is there already.
+func (s *styleSheet) add(st *style) bool {
+	if _, dup := s.byID[st.id]; dup {
+		return false
+	}
+	s.byID[st.id] = st
+	s.headings, s.merged = nil, nil
+	return true
+}
+
+// merge returns the properties of the style id merged along its basedOn chain,
+// from its root down, a style of another type, a missing one or one already in
+// the chain ending it. Each style of a chain is merged once however many styles
+// and paragraphs use it.
+func (s *styleSheet) merge(id string) *mergedStyle {
+	first, ok := s.byID[id]
+	if !ok {
+		return &mergedStyle{}
+	}
+	if m := s.merged[id]; m != nil {
+		return m
+	}
+	if s.merged == nil {
+		s.merged = map[string]*mergedStyle{}
+	}
+	m, cycle := &mergedStyle{}, false
+	var chain []*style
+	seen := map[*style]bool{}
+	for st := first; st != nil && st.typ == first.typ; st = s.byID[st.basedOn] {
+		if known := s.merged[st.id]; known != nil && !known.cycle {
+			m = known
+			break
+		}
+		if seen[st] {
+			cycle = true
+			break
+		}
+		seen[st] = true
+		chain = append(chain, st)
+	}
+	for _, st := range slices.Backward(chain) {
+		cost := mergedStyleCost
+		if st.typ == "table" {
+			cost += mergedTableCost
+		}
+		if n := len(st.ppr.stops()); n > 0 {
+			// The merged style has a list of its own; one that states no
+			// stop shares its parent's.
+			cost += int64(len(m.ppr.tabs)+n) * int64(unsafe.Sizeof(tabSpec{}))
+		}
+		if s.mem.Charge(cost, "styles") != nil {
+			break // the refusal ends the conversion
+		}
+		m = &mergedStyle{ppr: m.ppr.merge(st.ppr), rpr: m.rpr.merge(st.rpr), table: m.table.merge(st), cycle: cycle}
+		if !cycle || st == first {
+			s.merged[st.id] = m
+		}
+	}
+	return m
 }
 
 // paragraphStyleNamed returns the id of the paragraph style named name,
@@ -148,7 +260,7 @@ func (s *styleSheet) headingStyle(n int) string {
 //     it unkerned in the last two. At 6 pt, without a styles part, both
 //     kern it too.
 func (d *document) parseStyles(root *ooxml.Element) *styleSheet {
-	s := &styleSheet{byID: map[string]*style{}}
+	s := &styleSheet{byID: map[string]*style{}, mem: d.mem}
 	if root == nil || root.Child(w, "docDefaults").Child(w, "rPrDefault") == nil {
 		s.defRun.fonts = fontSpec{ascii: "Calibri", hAnsi: "Calibri"}
 		s.defRun.size = new(12.0)
@@ -184,6 +296,9 @@ func (d *document) parseStyles(root *ooxml.Element) *styleSheet {
 	for _, e := range root.Kids() {
 		if !e.Is(w, "style") {
 			continue
+		}
+		if !d.take(1+len(e.Kids()), styleCost, "styles") {
+			return s
 		}
 		st := &style{
 			id:        attrOr(e, "styleId"),
@@ -224,6 +339,10 @@ func (d *document) parseStyles(root *ooxml.Element) *styleSheet {
 			if st.cond == nil {
 				st.cond = map[string]*condFormat{}
 			}
+			typ := attrOr(c, "type")
+			if !slices.Contains(condOrder[:], typ) {
+				continue // of no cell (17.18.89 ST_TblStyleOverrideType)
+			}
 			cf := &condFormat{}
 			if p := c.Child(w, "pPr"); p != nil {
 				cf.ppr = d.parseParaProps(p)
@@ -240,7 +359,7 @@ func (d *document) parseStyles(root *ooxml.Element) *styleSheet {
 			if t := c.Child(w, "trPr"); t != nil {
 				cf.tr = parseRowProps(t)
 			}
-			st.cond[attrOr(c, "type")] = cf
+			st.cond[typ] = cf
 		}
 		if st.id == "" {
 			// Word keys a style without a styleId by its name: a pStyle
@@ -258,11 +377,10 @@ func (d *document) parseStyles(root *ooxml.Element) *styleSheet {
 		if st.id == "" {
 			continue
 		}
-		if _, dup := s.byID[st.id]; dup {
+		if !s.add(st) {
 			// The first definition of an ID wins, as Word reads it.
 			continue
 		}
-		s.byID[st.id] = st
 		if st.isDefault {
 			switch st.typ {
 			case "paragraph":
@@ -290,26 +408,6 @@ func hasAttr(e *ooxml.Element, local string) bool {
 	return ok
 }
 
-// chain returns the styles from the root of id's basedOn chain down to
-// id, of type typ, a cycle or a missing style ending it.
-func (s *styleSheet) chain(id, typ string) []*style {
-	var out []*style
-	seen := map[string]bool{}
-	for id != "" && len(out) < maxStyleChain && !seen[id] {
-		seen[id] = true
-		st := s.byID[id]
-		if st == nil || st.typ != typ {
-			break
-		}
-		out = append(out, st)
-		id = st.basedOn
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out
-}
-
 // paraStyle returns the paragraph and run properties of paragraph style
 // id merged along its chain; an unknown id takes the default paragraph
 // style (17.7.4.17).
@@ -317,13 +415,11 @@ func (s *styleSheet) paraStyle(id string) (paraProps, runProps) {
 	if _, ok := s.byID[id]; !ok || s.byID[id].typ != "paragraph" {
 		id = s.defaultPara
 	}
-	var p paraProps
-	var r runProps
-	for _, st := range s.chain(id, "paragraph") {
-		p = p.merge(st.ppr)
-		r = r.merge(st.rpr)
+	if st, ok := s.byID[id]; !ok || st.typ != "paragraph" {
+		return paraProps{}, runProps{}
 	}
-	return p, r
+	m := s.merge(id)
+	return m.ppr, m.rpr
 }
 
 // isHyperlink reports the character style Word links take, the one
@@ -336,11 +432,10 @@ func (s *styleSheet) isHyperlink(id string) bool {
 // charStyle returns the run properties of character style id merged along
 // its chain, none for an unknown id.
 func (s *styleSheet) charStyle(id string) runProps {
-	var r runProps
-	for _, st := range s.chain(id, "character") {
-		r = r.merge(st.rpr)
+	if st, ok := s.byID[id]; !ok || st.typ != "character" {
+		return runProps{}
 	}
-	return r
+	return s.merge(id).rpr
 }
 
 // styleByName returns the ID of the style of type typ whose name is name,
@@ -355,13 +450,20 @@ func (s *styleSheet) styleByName(name, typ string) string {
 	return best
 }
 
-// tableStyle returns the chain of table style id, the default table style
-// for an unknown id.
-func (s *styleSheet) tableStyle(id string) []*style {
+// tableStyle returns the table style id merged along its chain, the default
+// table style for an unknown id.
+func (s *styleSheet) tableStyle(id string) *mergedStyle {
 	if st, ok := s.byID[id]; !ok || st.typ != "table" {
 		id = s.defaultTable
 	}
-	return s.chain(id, "table")
+	m := &mergedStyle{}
+	if st, ok := s.byID[id]; ok && st.typ == "table" {
+		m = s.merge(id)
+	}
+	if m.table == nil {
+		return &mergedStyle{ppr: m.ppr, rpr: m.rpr, table: &mergedTable{}}
+	}
+	return m
 }
 
 // builtinHeading returns the outline level of a built-in heading style,

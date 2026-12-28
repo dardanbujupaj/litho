@@ -101,10 +101,6 @@ type chainLink struct {
 	index int
 }
 
-// maxChain bounds the links followed in one chain. Anti-DoS guard, not
-// spec-mandated.
-const maxChain = 1 << 12
-
 // scanChains maps the name of every frame of a chain of linked text
 // boxes under root (ODF 1.3 Part 3, 19.112 draw:chain-next-name) onto
 // its place in the chain, counted from the frame no other names. A
@@ -141,7 +137,7 @@ func scanChains(root *odf.Element) map[string]chainLink {
 			continue
 		}
 		name := head
-		for i := 0; i < maxChain && name != ""; i++ {
+		for i := 0; name != ""; i++ {
 			if _, seen := out[name]; seen {
 				break
 			}

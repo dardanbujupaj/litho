@@ -3,21 +3,47 @@ package office
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
-// MaxAltText caps the bytes of the text a Figure's alt repeats.
-// Anti-DoS guard, not spec-mandated: a text box shows a few paragraphs,
-// and a reader is told the first few thousand characters of a longer
-// one.
-const MaxAltText = 4096
+// altText builds the text a Figure's alt repeats: its white space collapsed,
+// charged against mem as it grows, since every box that holds another repeats
+// what that one shows.
+type altText struct {
+	mem   *limits.Budget
+	sb    strings.Builder
+	space bool
+	full  bool
+}
+
+// add appends s.
+func (a *altText) add(s string) {
+	if a.full = a.full || !a.mem.Take(int64(len(s)), 1, "alternative text"); a.full {
+		return
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			a.space = true
+			continue
+		}
+		if a.space && a.sb.Len() > 0 {
+			a.sb.WriteByte(' ')
+		}
+		a.space = false
+		a.sb.WriteRune(r)
+	}
+}
+
+// part parts what is added next from what was added before.
+func (a *altText) part() { a.space = true }
 
 // ShownText returns the text of nodes, its white space collapsed and a
-// space between blocks, at most [MaxAltText] bytes cut at a character:
-// the alt of a Figure that shows text, such as a text box. A text node
+// space between blocks, charged against mem: the alt of a Figure that shows
+// text, such as a text box. A text node
 // with an ActualText reads as it, not as the characters it draws: a
 // symbol font's codes drawn in OpenSymbol are private-use characters,
 // which no Alt may hold (ISO 14289-2, 8.4.3). A replaced node reads as
@@ -25,59 +51,52 @@ const MaxAltText = 4096
 // outlines, a picture's description; the Figure's Alt stands for all it
 // encloses (ISO 32000-1, 14.9.3), so a picture's description must not be
 // lost to it.
-func ShownText(nodes []*layout.Node) string {
-	var sb strings.Builder
+func ShownText(mem *limits.Budget, nodes []*layout.Node) string {
+	out := altText{mem: mem}
 	stack := slices.Clone(nodes)
 	slices.Reverse(stack)
-	for len(stack) > 0 && sb.Len() < MaxAltText {
+	for len(stack) > 0 && !out.full {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		switch {
 		case n == nil:
 		case n.Kind == layout.Text && n.ActualText != "":
-			sb.WriteString(n.ActualText)
+			out.add(n.ActualText)
 		case n.Kind == layout.Text:
-			sb.WriteString(n.Text)
+			out.add(n.Text)
 		case n.Kind == layout.Replaced:
 			if n.Alt != "" {
-				if sb.Len() > 0 {
-					sb.WriteByte(' ')
-				}
 				// The text after it is another word: a caption beside
 				// a picture reads apart from its description.
-				sb.WriteString(n.Alt)
-				sb.WriteByte(' ')
+				out.part()
+				out.add(n.Alt)
+				out.part()
 			}
 		case n.Kind == layout.LineBreak:
-			sb.WriteByte(' ')
+			out.part()
 		default:
-			if n.Style != nil && n.Style.Display != css.Inline && sb.Len() > 0 {
-				sb.WriteByte(' ')
+			if n.Style != nil && n.Style.Display != css.Inline {
+				out.part()
 			}
 			for i := len(n.Children) - 1; i >= 0; i-- {
 				stack = append(stack, n.Children[i])
 			}
 		}
 	}
-	out := strings.Join(strings.Fields(sb.String()), " ")
-	for len(out) > MaxAltText {
-		_, size := utf8.DecodeLastRuneInString(out)
-		out = out[:len(out)-size]
-	}
-	return out
+	return out.sb.String()
 }
 
 // LinkedBox makes n, a box a hyperlink holds, a Figure described by the
-// text it shows when it is a Div of that text: a Link holds inline content
+// text it shows, charged against mem, when it is a Div of that text: a Link holds inline content
 // alone, never a paragraph (ISO 32000-2, 14.8.4.4.2; ISO 32005, Table 5),
 // and the link stays on the whole box as drawn.
-func LinkedBox(n *layout.Node) {
+func LinkedBox(mem *limits.Budget, n *layout.Node) {
 	if n.Role != "Div" {
 		return
 	}
 	n.Role = "Figure"
 	if n.Alt == "" {
-		n.Alt = ShownText(n.Children)
+		n.Alt = ShownText(mem, n.Children)
 	}
 }
 
@@ -102,15 +121,16 @@ func HasText(nodes []*layout.Node) bool {
 	return false
 }
 
-// Caption returns the text of a caption as a picture's alt: its white
-// space collapsed, at most [MaxAltText] bytes cut at a character.
-func Caption(text string) string {
-	out := strings.Join(strings.Fields(text), " ")
-	for len(out) > MaxAltText {
-		_, size := utf8.DecodeLastRuneInString(out)
-		out = out[:len(out)-size]
+// Caption returns the texts parts, those of a caption or of the paragraphs a
+// drawing shows, as the alt of the picture or the drawing: their white space
+// collapsed, a space between two of them, charged against mem.
+func Caption(mem *limits.Budget, parts ...string) string {
+	out := altText{mem: mem}
+	for _, p := range parts {
+		out.part()
+		out.add(p)
 	}
-	return out
+	return out.sb.String()
 }
 
 // FigureSequence reports whether a caption numbered by the sequence name

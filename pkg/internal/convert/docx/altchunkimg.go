@@ -15,7 +15,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/layout"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -46,10 +45,9 @@ var chunkPictureFormats = map[string]string{
 // hairline in its place, which litho draws where the width and height
 // attributes size it.
 //
-// The picture's bytes come from the chunk, itself at most
-// [maxChunkBytes]; its pixels are checked against the conversion's
-// memory budget as a DOCX picture's are, and it counts towards
-// [limits.MaxConvertPictures]. A data: URL met again is decoded once.
+// The picture's bytes come from the chunk; its pixels are checked against
+// the conversion's memory budget as a DOCX picture's are. A data: URL met
+// again is decoded once.
 //
 // # Corpus evidence
 //
@@ -78,11 +76,7 @@ func (hb *htmlBody) image(n *dom.Node) {
 		return
 	}
 	el := func(space, local string, kv ...string) *ooxml.Element {
-		hb.n++
-		if hb.n > maxChunkElements {
-			hb.full = true
-		}
-		e := &ooxml.Element{Space: space, Local: local}
+		e := hb.d.chunkElement(space, local)
 		for i := 0; i+1 < len(kv); i += 2 {
 			e.Attrs = append(e.Attrs, xml.Attr{Name: xml.Name{Local: kv[i]}, Value: kv[i+1]})
 		}
@@ -154,10 +148,6 @@ func (d *document) chunkPicture(src string) (*layout.Picture, string) {
 	key := chunkPicturePrefix + hex.EncodeToString(sum[:])
 	if pic, ok := d.pictures[key]; ok {
 		return pic, key
-	}
-	if len(d.pictures) >= limits.MaxConvertPictures {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures past %d are not drawn", limits.MaxConvertPictures))
-		return nil, ""
 	}
 	d.pictures[key] = nil
 	// White space may break a data: URL in an attribute.

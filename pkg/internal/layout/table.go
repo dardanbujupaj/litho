@@ -1470,11 +1470,7 @@ func (td *tableData) halfAbove(r int) float64 {
 	if !td.collapse || td.nCols == 0 {
 		return 0
 	}
-	h := 0.0
-	for c := range td.nCols {
-		h = max(h, td.hl[r*td.nCols+c].w/2)
-	}
-	return h
+	return td.hlHalf[r]
 }
 
 func (td *tableData) halfBelow(r int) float64 { return td.halfAbove(r + 1) }
@@ -2105,6 +2101,32 @@ func (e *engine) placeGroups(td *tableData) {
 	t := td.table
 	nr, nc := len(td.rows), td.nCols
 	hs, _ := td.spacing()
+	// at holds the first and the last row or column of each group's box: a
+	// table may hold as many groups as rows, and as many columns' boxes as
+	// columns.
+	at := map[*box][2]int{}
+	put := func(b *box, i int) {
+		if b == nil {
+			return
+		}
+		if s, ok := at[b]; ok {
+			at[b] = [2]int{s[0], i}
+			return
+		}
+		at[b] = [2]int{i, i}
+	}
+	for i, row := range td.rows {
+		put(row.group, i)
+	}
+	for i, col := range td.cols {
+		put(col.col, i)
+		if col.group != col.col {
+			put(col.group, i)
+		}
+		if col.col != nil && col.col.parent != col.group {
+			put(col.col.parent, i)
+		}
+	}
 	for _, g := range td.groups {
 		g.pd, g.bd, g.m = [4]float64{}, [4]float64{}, [4]float64{}
 		g.laidOut = true
@@ -2113,17 +2135,8 @@ func (e *engine) placeGroups(td *tableData) {
 			g.w = max(td.colX[nc]-td.colX[0]-hs, 0)
 		}
 		g.y, g.h = t.contentY(), 0
-		first, last := -1, -1
-		for r, row := range td.rows {
-			if row.group == g {
-				if first < 0 {
-					first = r
-				}
-				last = r
-			}
-		}
-		if first >= 0 {
-			a, b := td.rows[first].box, td.rows[last].box
+		if s, ok := at[g]; ok {
+			a, b := td.rows[s[0]].box, td.rows[s[1]].box
 			g.y, g.h = a.y, max(b.y+b.h-a.y, 0)
 		}
 	}
@@ -2140,24 +2153,12 @@ func (e *engine) placeGroups(td *tableData) {
 		b.y, b.h = top, max(bottom-top, 0)
 	}
 	for _, cb := range td.colBoxes {
-		a, z := -1, -1
-		for i, col := range td.cols {
-			if col.col == cb || col.group == cb || col.col != nil && col.col.parent == cb {
-				if a < 0 {
-					a = i
-				}
-				z = i
-			}
-		}
-		if a >= 0 {
-			span(cb, a, z)
+		if s, ok := at[cb]; ok {
+			span(cb, s[0], s[1])
 		}
 		for _, k := range cb.kids {
-			for i, col := range td.cols {
-				if col.col == k {
-					span(k, i, i)
-					break
-				}
+			if s, ok := at[k]; ok {
+				span(k, s[0], s[0])
 			}
 		}
 	}

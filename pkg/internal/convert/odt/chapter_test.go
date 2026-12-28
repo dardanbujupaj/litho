@@ -291,19 +291,20 @@ func TestChapter_AtByIndex(t *testing.T) {
 			}
 		}
 	}
-	large := build(maxChapterBlocks, func(i int) int { return 1 + i/20 }, func(i int) int {
+	const blocks = 100_000
+	large := build(blocks, func(i int) int { return 1 + i/20 }, func(i int) int {
 		if i%50 == 0 {
 			return 1
 		}
 		return 0
 	})
 	start := time.Now()
-	for page := 1; page <= maxChapterBlocks/20; page++ {
+	for page := 1; page <= blocks/20; page++ {
 		if _, ok := large.at(page, 1, page%2 == 0); !ok {
 			t.Fatalf("page %d shows no chapter", page)
 		}
 	}
 	if d := time.Since(start); d > testlimit.Duration(5*time.Second) {
-		t.Errorf("%d pages answered in %v", maxChapterBlocks/20, d)
+		t.Errorf("%d pages answered in %v", blocks/20, d)
 	}
 }

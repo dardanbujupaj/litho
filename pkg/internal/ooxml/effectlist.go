@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // EffectList is an effect list read for drawing: the effects the
@@ -148,11 +149,9 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 					continue
 				}
 				p.Gradient = append(p.Gradient, css.OfficeStop{Pos: min(max(float64(n)/100000, 0), 1), Color: c})
-				if len(p.Gradient) == maxTextStops {
-					break
-				}
 			}
 			slices.SortStableFunc(p.Gradient, func(a, b css.OfficeStop) int { return cmp.Compare(a.Pos, b.Pos) })
+			p.Gradient = sampleTextStops(p.Gradient)
 			p.Angle = 90
 			if ang, ok := g.Child(NSW14, "lin").AttrNS(NSW14, "ang"); ok {
 				if n, ok := Int(ang); ok {
@@ -192,9 +191,27 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 	return &p, solid
 }
 
-// maxTextStops caps the stops of a run's gradient fill read. Anti-DoS
-// guard, not spec-mandated: Word's dialog makes at most ten stops.
+// maxTextStops is the stops past which a run's gradient fill is drawn with
+// that many of its colors, evenly apart. Anti-DoS guard, not spec-mandated:
+// Word's dialog makes at most ten stops, and the gradient still spans the text.
 const maxTextStops = 64
+
+// sampleTextStops returns stops, in order, or [maxTextStops] of the colors they
+// span.
+func sampleTextStops(stops []css.OfficeStop) []css.OfficeStop {
+	if len(stops) <= maxTextStops {
+		return stops
+	}
+	all := make([]typeset.ColorStop, len(stops))
+	for i, s := range stops {
+		all[i] = typeset.ColorStop{Offset: s.Pos, Color: typeset.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
+	}
+	out := make([]css.OfficeStop, 0, maxTextStops)
+	for _, s := range typeset.SampleStops(all, maxTextStops) {
+		out = append(out, css.OfficeStop{Pos: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}})
+	}
+	return out
+}
 
 // w14Color returns a w14 colour choice as the DrawingML one it mirrors,
 // its alpha turned from a transparency into an opacity.

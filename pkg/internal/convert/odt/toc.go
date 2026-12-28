@@ -1,19 +1,18 @@
 package odt
 
 import (
+	"crypto/sha256"
 	"encoding/xml"
-	"fmt"
+	"io"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+	"unsafe"
 
-	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // maxIndexPasses bounds the layouts a document with an updated index
@@ -22,22 +21,6 @@ import (
 // to other pages, and a table that keeps moving them is left as the last
 // pass drew it.
 const maxIndexPasses = 3
-
-// maxUpdatedIndexes caps the indexes of a document the update rebuilds;
-// those past it print as stored, with a warning. Anti-DoS guard, not spec-mandated: a
-// document holds a table of contents and an index of figures or two, and
-// each rebuilt index reads every source paragraph on every pass.
-const maxUpdatedIndexes = 32
-
-// indexRoom reports whether the update rebuilds one more index, warning
-// once of the first it leaves as stored.
-func (b *builder) indexRoom() bool {
-	if len(b.tocs) < maxUpdatedIndexes {
-		return true
-	}
-	b.warn("index-count", warn.LimitReached, warn.Omitted, fmt.Sprintf("the document holds more than %d indexes to update; the rest print as stored", maxUpdatedIndexes))
-	return false
-}
 
 // paraCost returns what the paragraph p of an index holds once built, in
 // units of [limits.StyleCost]: every element of its markup becomes a node
@@ -82,8 +65,8 @@ type toc struct {
 	// seq is the sequence a caption index lists and format how an entry
 	// shows its caption (text:caption-sequence-format).
 	seq, format string
-	// sig is the entries the node holds, to tell a pass that changed
-	// nothing.
+	// sig is a digest of the entries the node holds, to tell a pass that
+	// changed nothing.
 	sig string
 }
 
@@ -150,7 +133,7 @@ func (b *builder) tableOfContent(c *odf.Element, ctx blockCtx) []*layout.Node {
 	for _, k := range n.Children {
 		tocRole(k, "TOCI")
 	}
-	if b.updateIndexes && b.indexRoom() {
+	if b.updateIndexes {
 		b.tocs = append(b.tocs, &toc{kind: indexContents, node: n, src: c.Child(odf.NSText, "table-of-content-source"), ctx: ctx})
 	}
 	sect := baseStyle()
@@ -166,7 +149,7 @@ func (b *builder) tableOfContent(c *odf.Element, ctx blockCtx) []*layout.Node {
 // stored.
 func (b *builder) captionIndex(c *odf.Element, ctx blockCtx) []*layout.Node {
 	src := c.Child(odf.NSText, c.Name.Local+"-source")
-	if !b.updateIndexes || src == nil || src.A(odf.NSText, "use-caption") == "false" || src.A(odf.NSText, "caption-sequence-name") == "" || !b.indexRoom() {
+	if !b.updateIndexes || src == nil || src.A(odf.NSText, "use-caption") == "false" || src.A(odf.NSText, "caption-sequence-name") == "" {
 		return b.blocks(c.Child(odf.NSText, "index-body"), ctx)
 	}
 	st := baseStyle()
@@ -236,7 +219,7 @@ func (b *builder) needs() indexNeeds {
 // index in builder headings, else -1), a paragraph holding table of
 // contents marks or a caption of a sequence an index lists, or a
 // paragraph of a style a table of contents names. It gives n an ID to
-// link to. Past [office.MaxIndexEntries] sources the rest are left out.
+// link to.
 func (b *builder) recordSource(n *layout.Node, el *odf.Element, name string, heading int) {
 	if !b.updateIndexes {
 		return
@@ -252,8 +235,7 @@ func (b *builder) recordSource(n *layout.Node, el *odf.Element, name string, hea
 	if heading < 0 && len(src.marks) == 0 && len(src.caps) == 0 && !nd.styles[src.style] {
 		return
 	}
-	if len(b.sources) >= office.MaxIndexEntries {
-		b.warn("index-entries", warn.LimitReached, warn.Omitted, fmt.Sprintf("the indexes take entries from %d paragraphs; the rest are left out", office.MaxIndexEntries))
+	if !b.take(1+len(src.marks)+len(src.caps), int64(unsafe.Sizeof(src)), "index entries") {
 		return
 	}
 	if n.ID == "" {
@@ -331,30 +313,9 @@ func scanSource(el *odf.Element, nd indexNeeds, src *indexSource) {
 	}
 }
 
-// maxEntryText caps the bytes of text an index entry takes from a mark or
-// a caption. Anti-DoS guard, not spec-mandated: an entry is a line, and
-// every index rebuilt copies its text, where a mark's string value or a
-// caption's paragraph may be a whole document long. A heading's entry is
-// its outline title, cut at [maxOutlineTitleRunes].
-const maxEntryText = 4 * maxOutlineTitleRunes
-
 // entryText returns the text of parts joined, its leading and trailing
-// spaces dropped, cut to [maxEntryText] bytes at a character boundary
-// before it is copied.
-func entryText(parts ...string) string {
-	var b strings.Builder
-	for _, p := range parts {
-		if cut := maxEntryText - b.Len(); len(p) > cut {
-			for cut > 0 && !utf8.RuneStart(p[cut]) {
-				cut--
-			}
-			b.WriteString(p[:cut])
-			break
-		}
-		b.WriteString(p)
-	}
-	return strings.TrimSpace(b.String())
-}
+// spaces dropped.
+func entryText(parts ...string) string { return strings.TrimSpace(strings.Join(parts, "")) }
 
 // markLevel returns the outline level of a table of contents mark, 1
 // when it states none (ODF 1.3, Part 3, 19.844.4).
@@ -395,11 +356,10 @@ func (b *builder) updateTOCs(res *layout.Result) bool {
 		pages[i] = b.sourcePage(res, s.node)
 	}
 	changed := false
-	budget := office.MaxIndexEntries
 	for _, t := range b.tocs {
 		// The entries are charged as the first pass builds them; a later
 		// pass replaces them by as many.
-		kids, sig, err := b.tocBody(t, pages, &budget, t.sig == "")
+		kids, sig, err := b.tocBody(t, pages, t.sig == "")
 		if err != nil {
 			b.stop(err)
 			return false
@@ -422,21 +382,14 @@ type entry struct {
 	target            *layout.Node
 }
 
-// entries returns the entries of the index t from the sources, whose
-// pages are pages, at most budget of them, which it lowers.
-func (b *builder) entries(t *toc, pages []string, budget *int) []entry {
-	var out []entry
-	add := func(e entry) bool {
-		if *budget <= 0 {
-			b.warn("index-entries", warn.LimitReached, warn.Omitted, fmt.Sprintf("the indexes hold more than %d entries; the rest are left out", office.MaxIndexEntries))
-			return false
-		}
-		*budget--
-		out = append(out, e)
-		return true
-	}
+// entries yields the entries of the index t from the sources, whose pages
+// are pages, until yield returns false or the context ends.
+func (b *builder) entries(t *toc, pages []string, yield func(entry) bool) {
 	if t.kind == indexCaptions {
 		for i, s := range b.sources {
+			if b.stop(b.ctx.Err()) {
+				return
+			}
 			for _, c := range s.caps {
 				if c.name != t.seq {
 					continue
@@ -450,12 +403,12 @@ func (b *builder) entries(t *toc, pages []string, budget *int) []entry {
 				case "caption":
 					text = entryText(strings.TrimLeft(c.after, " :.-\u2013\u2014\t"))
 				}
-				if !add(entry{level: 1, text: text, page: pages[i], target: s.node}) {
-					return out
+				if !yield(entry{level: 1, text: text, page: pages[i], target: s.node}) {
+					return
 				}
 			}
 		}
-		return out
+		return
 	}
 	maxLevel := odf.MaxListLevels
 	if lv, err := intconv.Atoi(t.src.A(odf.NSText, "outline-level")); err == nil && lv > 0 {
@@ -476,35 +429,37 @@ func (b *builder) entries(t *toc, pages []string, budget *int) []entry {
 		}
 	}
 	for i, s := range b.sources {
+		if b.stop(b.ctx.Err()) {
+			return
+		}
 		switch {
 		case s.heading >= 0 && useOutline:
 			h := b.headings[s.heading]
-			if h.level <= maxLevel && !add(entry{level: h.level, label: h.label, text: h.text, page: pages[i], target: s.node}) {
-				return out
+			if h.level <= maxLevel && !yield(entry{level: h.level, label: h.label, text: h.text, page: pages[i], target: s.node}) {
+				return
 			}
 		case s.heading < 0 && styles[s.style] > 0:
-			if !add(entry{level: styles[s.style], text: headingTitle(s.node), page: pages[i], target: s.node}) {
-				return out
+			if !yield(entry{level: styles[s.style], text: headingTitle(s.node), page: pages[i], target: s.node}) {
+				return
 			}
 		}
 		if !useMarks {
 			continue
 		}
 		for _, m := range s.marks {
-			if m.level <= maxLevel && !add(entry{level: m.level, text: m.text, page: pages[i], target: s.node}) {
-				return out
+			if m.level <= maxLevel && !yield(entry{level: m.level, text: m.text, page: pages[i], target: s.node}) {
+				return
 			}
 		}
 	}
-	return out
 }
 
 // tocBody returns the paragraphs of the index t and their signature, the
-// pages of the sources being pages, its entries counted against budget.
-// With charge set it charges each paragraph to the conversion's budget
+// pages of the sources being pages. With charge set it charges each paragraph to the conversion's budget
 // before it builds it, and fails once the budget is spent.
-func (b *builder) tocBody(t *toc, pages []string, budget *int, charge bool) ([]*layout.Node, string, error) {
-	var sig strings.Builder
+func (b *builder) tocBody(t *toc, pages []string, charge bool) ([]*layout.Node, string, error) {
+	sig := sha256.New()
+	put := func(s string) { _, _ = io.WriteString(sig, s) } // a hash never fails
 	var paras []*odf.Element
 	title, titleStyle := "", ""
 	if t.kind == indexContents {
@@ -529,7 +484,7 @@ func (b *builder) tocBody(t *toc, pages []string, budget *int, charge bool) ([]*
 		if err := add(para(titleStyle, &odf.Element{Text: title})); err != nil {
 			return nil, "", err
 		}
-		sig.WriteString(title)
+		put(title)
 	}
 	templates := map[int]*odf.Element{}
 	defStyle := "Contents_20_"
@@ -548,7 +503,7 @@ func (b *builder) tocBody(t *toc, pages []string, budget *int, charge bool) ([]*
 			defStyle = "Table_20_index_20_"
 		}
 	}
-	for _, e := range b.entries(t, pages, budget) {
+	for e := range func(yield func(entry) bool) { b.entries(t, pages, yield) } {
 		tm := templates[e.level]
 		style := defStyle + strconv.Itoa(e.level)
 		if tm != nil && tm.A(odf.NSText, "style-name") != "" {
@@ -557,7 +512,10 @@ func (b *builder) tocBody(t *toc, pages []string, budget *int, charge bool) ([]*
 		if err := add(para(style, b.tocEntry(tm, e)...)); err != nil {
 			return nil, "", err
 		}
-		sig.WriteString("\x00" + e.label + e.text + "\x01" + e.page)
+		put("\x00" + e.label + e.text + "\x01" + e.page)
+	}
+	if b.err != nil {
+		return nil, "", b.err
 	}
 	ctx := t.ctx
 	out := make([]*layout.Node, 0, len(paras))
@@ -575,7 +533,7 @@ func (b *builder) tocBody(t *toc, pages []string, budget *int, charge bool) ([]*
 	}
 	b.spacing(out)
 	b.rightTabs(out)
-	return out, sig.String(), nil
+	return out, string(sig.Sum(nil)), nil
 }
 
 // para returns a text:p of the style name holding kids.

@@ -543,7 +543,7 @@ func (r *reader) measureArt(el *odf.Element, p odf.Props, dx, dy float64) (shape
 	b.X, b.Y = b.X+dx, b.Y+dy
 	art := shapeArt{bounds: b, draw: func(context.Context) []typeset.Fragment { return m.Draw(dx, dy) }}
 	if m.Text != "" {
-		art.text = sheet.ShownText([]string{m.Text})
+		art.text = office.Caption(limits.BudgetFrom(r.ctx), m.Text)
 	}
 	return art, true
 }

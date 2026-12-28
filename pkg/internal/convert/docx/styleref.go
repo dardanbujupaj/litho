@@ -6,18 +6,13 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxStyleRefParas caps the body paragraphs recorded for STYLEREF fields.
-// Anti-DoS guard, not spec-mandated: a running head refers to the
-// headings of a document, a few hundred in a long book; a paragraph past
-// the cap is not found and the field keeps its cached result.
-const maxStyleRefParas = 100_000
 
 // styleRefs resolves the STYLEREF fields of the headers and footers of a
 // document (ECMA-376 Part 1, 17.16.5.59): the body paragraphs of the
@@ -218,9 +213,7 @@ func (d *document) collectStyleRefs(root *ooxml.Element, names map[string]bool) 
 			case "fldChar":
 				switch attrOr(e, "fldCharType") {
 				case "begin":
-					if len(open) < maxOpenFields {
-						open = append(open, &strings.Builder{})
-					}
+					open = append(open, &strings.Builder{})
 				case "separate", "end":
 					if len(open) > 0 {
 						if r, ok := parseStyleRef(open[len(open)-1].String()); ok {
@@ -234,7 +227,7 @@ func (d *document) collectStyleRefs(root *ooxml.Element, names map[string]bool) 
 				}
 				continue
 			case "instrText":
-				if len(open) > 0 && open[len(open)-1].Len() < 4096 {
+				if len(open) > 0 {
 					open[len(open)-1].WriteString(e.Text)
 				}
 				continue
@@ -271,7 +264,7 @@ func (d *document) styleKeys(id string) (name, lowID string) {
 //     style Strong, for a header's STYLEREF "Strong" on every page.
 func (d *document) recordStyleRef(s *story, n *layout.Node, id string) {
 	r := d.refs
-	if r == nil || !d.inBody || s.part != d.main || d.nested != d.inCell || len(r.paras) >= maxStyleRefParas {
+	if r == nil || !d.inBody || s.part != d.main || d.nested != d.inCell {
 		return
 	}
 	name, lowID := d.styleKeys(id)
@@ -280,6 +273,9 @@ func (d *document) recordStyleRef(s *story, n *layout.Node, id string) {
 	}
 	if n.ID == "" {
 		n.ID = d.newID("r")
+	}
+	if !d.take(1, int64(unsafe.Sizeof(refPara{})), "STYLEREF sources") {
+		return
 	}
 	r.paras = append(r.paras, refPara{node: n, name: name, id: lowID})
 }
@@ -305,9 +301,7 @@ func (d *document) recordRunRef(s *story, n *layout.Node, id string, sink *inlin
 	name, lowID := d.styleKeys(id)
 	if k := len(r.paras) - 1; k >= 0 {
 		if last := &r.paras[k]; last.sink == sink && sink != nil && last.name == name && last.id == lowID && d.runSeq-last.seq <= 1 {
-			if len(last.more) < maxStyleRefParas {
-				last.more = append(last.more, n)
-			}
+			last.more = append(last.more, n)
 			last.seq = d.runSeq
 			return
 		}

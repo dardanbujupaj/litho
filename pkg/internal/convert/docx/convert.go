@@ -266,10 +266,8 @@ func (d *document) convert() (*typeset.Document, error) {
 			again.Release()
 		}
 	}
-	if single {
-		if w := office.FirstPageOnly(res, d.opts.FittedPageLimit()); w != nil {
-			d.warn(w.Code, w.Effect, w.Message)
-		}
+	if single && len(res.Pages) > 1 {
+		return nil, office.SinglePageTooLarge(d.opts.FittedPageLimit())
 	}
 	if checkSharedStyles && !d.shared.Intact() {
 		return nil, errSharedStyleWritten
@@ -404,7 +402,9 @@ func (d *document) assemble(res *layout.Result) (*typeset.Document, error) {
 	if lang == "" {
 		lang = d.lang()
 	}
-	padTableRows(res.Structure)
+	if err := padTableRows(d.mem, res.Structure); err != nil {
+		return nil, err
+	}
 	if err := d.attachControls(res); err != nil {
 		return nil, err
 	}

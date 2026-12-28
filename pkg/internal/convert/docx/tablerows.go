@@ -1,6 +1,9 @@
 package docx
 
-import "github.com/gotenberg/litho/pkg/internal/typeset"
+import (
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
+)
 
 // padTableRows makes every table of the structure tree under root count
 // the same columns in each row, as ISO 14289-1, 7.2 and ISO 32000-1,
@@ -20,19 +23,22 @@ import "github.com/gotenberg/litho/pkg/internal/typeset"
 //     rows with gridBefore or gridAfter, and litho/docx tables-merged does
 //     too: veraPDF failed each at PDF/UA-1, 7.2 tests 42 and 43, before the
 //     rows were padded.
-func padTableRows(root *typeset.StructElem) {
+func padTableRows(mem *limits.Budget, root *typeset.StructElem) error {
 	if root == nil {
-		return
+		return nil
 	}
 	stack := []*typeset.StructElem{root}
 	for len(stack) > 0 {
 		e := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if e.Role == "Table" {
-			padRows(tableRowsOf(e))
+			if err := padRows(mem, tableRowsOf(e)); err != nil {
+				return err
+			}
 		}
 		stack = append(stack, e.Kids...)
 	}
+	return nil
 }
 
 // tableRowsOf returns the TR elements of the Table t in order, those of
@@ -55,9 +61,11 @@ func tableRowsOf(t *typeset.StructElem) []*typeset.StructElem {
 }
 
 // padRows inserts in rows, the rows of one table, the empty cells that
-// make each count the columns of the widest ([padTableRows]). A table
-// wider than [maxGridColumns] is left as it is.
-func padRows(rows []*typeset.StructElem) {
+// make each count the columns of the widest ([padTableRows]). The slots of the
+// table, a row times a column, are charged to mem while it looks at them.
+func padRows(mem *limits.Budget, rows []*typeset.StructElem) error {
+	held := int64(0)
+	defer func() { mem.Release(held) }()
 	// covered[i] marks the columns of row i a cell takes, its own or one
 	// spanning down from a row above.
 	covered := make([][]bool, len(rows))
@@ -73,13 +81,14 @@ func padRows(rows []*typeset.StructElem) {
 				col++
 			}
 			cs := max(c.ColSpan, 1)
-			if col+cs > maxGridColumns {
-				return
-			}
 			starts[i] = append(starts[i], col)
 			for j := i; j < min(i+max(c.RowSpan, 1), len(rows)); j++ {
-				for len(covered[j]) < col+cs {
-					covered[j] = append(covered[j], false)
+				if more := col + cs - len(covered[j]); more > 0 {
+					if err := mem.Charge(2*int64(more), "table slots"); err != nil {
+						return err
+					}
+					held += 2 * int64(more)
+					covered[j] = append(covered[j], make([]bool, more)...)
 				}
 				for k := col; k < col+cs; k++ {
 					covered[j][k] = true
@@ -90,10 +99,7 @@ func padRows(rows []*typeset.StructElem) {
 		widest = max(widest, len(covered[i]))
 	}
 	for i, r := range rows {
-		cov := covered[i]
-		for len(cov) < widest {
-			cov = append(cov, false)
-		}
+		cov := append(make([]bool, 0, widest), covered[i]...)[:widest]
 		kids := make([]*typeset.StructElem, 0, len(r.Kids)+1)
 		next := 0
 		// gap returns an empty cell for the free run starting at col, the
@@ -138,4 +144,5 @@ func padRows(rows []*typeset.StructElem) {
 		}
 		r.Kids = kids
 	}
+	return nil
 }

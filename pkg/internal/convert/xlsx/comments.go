@@ -121,7 +121,7 @@ func (r *reader) people() map[string]string {
 		return r.persons
 	}
 	for _, e := range root.Kids() {
-		if e.Is(nsThreaded, "person") && len(r.persons) < typeset.MaxComments {
+		if e.Is(nsThreaded, "person") {
 			r.persons[attr(e, "id")] = attr(e, "displayName")
 		}
 	}

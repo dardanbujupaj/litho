@@ -10,7 +10,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -403,7 +402,7 @@ func (d *document) picture(s *story, ref ooxml.PictureRef, st *css.Style, w, h f
 	pic = ooxml.BlipTones(d.ctx, &d.recolored, pic, ref.Blip, themed, false)
 	pic = ooxml.Cropped(d.adjustLum(pic, ref.Bright, ref.Contrast), ref.Crop)
 	if msg := d.recolored.Cut(); msg != "" {
-		d.warn(warn.LimitReached, warn.Omitted, msg)
+		d.warn(warn.LimitReached, warn.Approximated, msg)
 	}
 	if pic == nil {
 		return nil
@@ -470,10 +469,6 @@ func (d *document) loadPicture(part, id string) *layout.Picture {
 	}
 	if pic, ok := d.pictures[rel.Target]; ok {
 		return pic
-	}
-	if len(d.pictures) >= limits.MaxConvertPictures {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures past %d are not drawn", limits.MaxConvertPictures))
-		return nil
 	}
 	d.pictures[rel.Target] = nil
 	data, err := d.pkg.Read(d.ctx, rel.Target)
@@ -1162,7 +1157,7 @@ func (d *document) textBox(s *story, content *ooxml.Element, w, h float64, ss oo
 		if d.comments != nil {
 			d.comments.boxed++
 		}
-		kids = d.finish(d.blocks(ts, nil, content, depth+1), false)
+		kids = d.finish(d.blocks(ts, nil, content, depth+boxLevels), false)
 		if d.comments != nil {
 			d.comments.boxed--
 		}
@@ -1176,7 +1171,7 @@ func (d *document) textBox(s *story, content *ooxml.Element, w, h float64, ss oo
 		return n
 	}
 	if alt == "" {
-		alt = office.ShownText(kids)
+		alt = office.ShownText(d.mem, kids)
 	}
 	if len(kids) > 0 && alt != "" {
 		// A box that shows nothing to read, such as one holding an

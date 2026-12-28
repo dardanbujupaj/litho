@@ -115,12 +115,17 @@ type layouter struct {
 	err      error
 	warnings []typeset.Warning
 	warned   map[string]bool
-	// elements counts the elements laid out, against [MaxElements].
-	elements int
+	// elements counts the elements laid out, charged those the budget
+	// holds a box of ([boxCost]).
+	elements, charged int
 	// cores and spaces keep what [layouter.core] and
 	// [layouter.spaceLike] found of each element.
 	cores  map[*Element]*Element
 	spaces map[*Element]bool
+	// boxes keeps the boxes a [Measurer] laid out, nil for a layouter that
+	// lays one formula out, and kept counts those of charged they hold.
+	boxes map[*Element]measuredBox
+	kept  int
 }
 
 // warn records a warning once per message.

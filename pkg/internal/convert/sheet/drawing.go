@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
-	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -619,31 +617,6 @@ func figureOf(d *Drawing, derived bool, lang string) *typeset.StructElem {
 		return &typeset.StructElem{Role: "Formula", Alt: alt}
 	}
 	return &typeset.StructElem{Role: "Figure", Alt: alt}
-}
-
-// ShownText returns the text of the paragraphs paras as the Alt of a
-// drawing's Figure repeats it ([Drawing.Text]): its white space collapsed,
-// the paragraphs joined by a space, cut at a character to
-// [office.MaxAltText] bytes.
-func ShownText(paras []string) string {
-	var sb strings.Builder
-	for _, p := range paras {
-		for _, w := range strings.Fields(p) {
-			if sb.Len() > office.MaxAltText {
-				break
-			}
-			if sb.Len() > 0 {
-				sb.WriteByte(' ')
-			}
-			sb.WriteString(w)
-		}
-	}
-	out := sb.String()
-	for len(out) > office.MaxAltText {
-		_, size := utf8.DecodeLastRuneInString(out)
-		out = out[:len(out)-size]
-	}
-	return out
 }
 
 // adopt makes parent the structure element of the fragments frags paint,

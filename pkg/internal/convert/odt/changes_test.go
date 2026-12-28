@@ -151,7 +151,7 @@ func markedTree(t *testing.T, regions, body, contentAuto string) *layout.Node {
 	t.Helper()
 	b := newTestBuilder(t, doc{contentAuto: contentAuto, body: `<text:tracked-changes>` + regions + `</text:tracked-changes>` + body})
 	el := odfBody(b)
-	marks, err := resolveChanges(context.Background(), el, models.TrackedChangesMarked, b.rowTracked, b.warn)
+	marks, err := resolveChanges(context.Background(), el, models.TrackedChangesMarked, b.rowTracked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestConvert_TrackedChangesBars(t *testing.T) {
 	}
 	b := newTestBuilder(t, doc{body: `<text:tracked-changes>` + regions + `</text:tracked-changes>` + body})
 	el := odfBody(b)
-	if _, err := resolveChanges(context.Background(), el, models.TrackedChangesAccepted, b.rowTracked, b.warn); err != nil {
+	if _, err := resolveChanges(context.Background(), el, models.TrackedChangesAccepted, b.rowTracked); err != nil {
 		t.Fatal(err)
 	}
 	root, _ := b.document(el)
@@ -304,7 +304,7 @@ func TestResolveChanges_KeepsTheSpaceASplitPutsFirst(t *testing.T) {
 		b := newTestBuilder(t, doc{body: `<text:tracked-changes>` + region("d", "deletion", "Ada", `<text:p/><text:p/>`) +
 			`</text:tracked-changes><text:p>first<text:change text:change-id="d"/> second</text:p>`})
 		el := odfBody(b)
-		if _, err := resolveChanges(context.Background(), el, view, b.rowTracked, b.warn); err != nil {
+		if _, err := resolveChanges(context.Background(), el, view, b.rowTracked); err != nil {
 			t.Fatal(err)
 		}
 		ps := el.All(odf.NSText, "p")

@@ -13,7 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // zone parses body as the content of an m:oMath, or as an m:oMathPara
@@ -37,9 +37,9 @@ func black(*ooxml.Element) RunStyle { return RunStyle{Size: 11, Color: typeset.C
 // read reads body with the default settings.
 func read(t *testing.T, body string) *Equation {
 	t.Helper()
-	q := Read(zone(t, body, false), Options{Settings: DefaultSettings(), Run: black})
-	if q == nil {
-		t.Fatal("no equation")
+	q, err := Read(context.Background(), zone(t, body, false), Options{Settings: DefaultSettings(), Run: black})
+	if err != nil || q == nil {
+		t.Fatalf("no equation: %v", err)
 	}
 	return q
 }
@@ -228,12 +228,15 @@ func TestRead_OperatorsInScripts(t *testing.T) {
 func TestRead_RunSizeAndColour(t *testing.T) {
 	t.Parallel()
 	body := r("a") + `<m:r><w:rPr><w:sz w:val="44"/></w:rPr><m:t>b</m:t></m:r>`
-	q := Read(zone(t, body, false), Options{Settings: DefaultSettings(), Run: func(e *ooxml.Element) RunStyle {
+	q, err := Read(context.Background(), zone(t, body, false), Options{Settings: DefaultSettings(), Run: func(e *ooxml.Element) RunStyle {
 		if e != nil && e.Find(ooxml.NSW, "sz") != nil {
 			return RunStyle{Size: 22, Color: typeset.Color{R: 1, A: 1}}
 		}
 		return RunStyle{Size: 11, Color: typeset.Color{A: 1}}
 	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := "(math (mi mathvariant=normal '𝑎') (mi mathvariant=normal mathsize=200.00% mathcolor=#ff0000 '𝑏'))"
 	if got := tree(q.root); got != want {
 		t.Fatalf("tree %s, want %s", got, want)
@@ -254,14 +257,17 @@ func TestRead_MathParagraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := Read(root, Options{Settings: DefaultSettings(), Run: black})
+	q, err := Read(context.Background(), root, Options{Settings: DefaultSettings(), Run: black})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !q.Display() || q.Justify() != Right || !q.Style().Display {
 		t.Fatalf("display %v, justify %v", q.Display(), q.Justify())
 	}
 	if got := tree(q.root); got != "(math display=block (mi mathvariant=normal '𝑎') (mi mathvariant=normal '𝑏'))" {
 		t.Errorf("tree %s", got)
 	}
-	if Read(zone(t, "", false), Options{Settings: DefaultSettings(), Run: black}) != nil {
+	if q, err := Read(context.Background(), zone(t, "", false), Options{Settings: DefaultSettings(), Run: black}); q != nil || err != nil {
 		t.Error("an empty equation reads as one")
 	}
 }
@@ -284,29 +290,116 @@ func TestReadSettings(t *testing.T) {
 	}
 }
 
-// TestRead_Bounds reads objects nested as deep as a part may nest its
-// elements, and leaves out what lies past the text bound with a warning.
-func TestRead_Bounds(t *testing.T) {
+// TestRead_KeepsEverything reads objects nested as deep as a part may nest its
+// elements, and more text, objects and cells than any equation of a real
+// document holds, whole and without a warning.
+func TestRead_KeepsEverything(t *testing.T) {
 	t.Parallel()
 	const levels = limits.DefaultMaxConvertDepth/2 - 5
 	q := read(t, strings.Repeat("<m:sSup><m:e>", levels)+r("x")+strings.Repeat("</m:e><m:sup>"+r("2")+"</m:sup></m:sSup>", levels))
-	if alt := q.AltText(); len(q.Warnings()) != 0 || !strings.Contains(alt, "𝑥") {
-		t.Errorf("%d nested objects: warnings %v, text %.40q", levels, q.Warnings(), alt)
+	if alt := q.AltText(); !strings.Contains(alt, "𝑥") {
+		t.Errorf("%d nested objects: text %.40q", levels, alt)
 	}
-	q = read(t, r(strings.Repeat("x", maxTextBytes+10)))
-	if !hasWarning(q, warn.LimitReached) || len(q.root.Children) != maxTextBytes {
-		t.Errorf("%d tokens past the text bound", len(q.root.Children))
+	count := func(e *formula.Element, name string) int {
+		n := 0
+		var walk func(e *formula.Element)
+		walk = func(e *formula.Element) {
+			if e.Name == name {
+				n++
+			}
+			for _, k := range e.Children {
+				walk(k)
+			}
+		}
+		walk(e)
+		return n
+	}
+	for _, c := range []struct {
+		name, body, token string
+		want              int
+	}{
+		{"text", r(strings.Repeat("x", 10_000)), "mi", 10_000},
+		{"runs", strings.Repeat(r("x"), 6_000), "mi", 6_000},
+		{"matrix", "<m:m>" + strings.Repeat("<m:mr><m:e>"+r("x")+"</m:e></m:mr>", 1_100) + "</m:m>", "mtr", 1_100},
+		{"array", "<m:eqArr>" + strings.Repeat("<m:e>"+r("x")+"</m:e>", 1_100) + "</m:eqArr>", "mtr", 1_100},
+	} {
+		q := read(t, c.body)
+		if n := count(q.root, c.token); n != c.want {
+			t.Errorf("%s: %d %s, want %d", c.name, n, c.token, c.want)
+		}
+	}
+	const cells = 9_000
+	q, err := ReadField(context.Background(), `EQ \a(`+strings.Repeat("x,", cells-1)+"x)", nil, RunStyle{Size: 10})
+	if err != nil || count(q.root, "mtr") != cells {
+		t.Errorf("field: %d cells, want %d: %v", count(q.root, "mtr"), cells, err)
 	}
 }
 
-// hasWarning reports whether q warns with code.
-func hasWarning(q *Equation, code warn.Code) bool {
-	for _, w := range q.Warnings() {
-		if w.Code == code {
-			return true
+// TestRead_FailsPastTheLimits fails an equation past the memory budget and an
+// EQ field nested past the depth, each error naming the limit that raises it,
+// and gives back what an equation held.
+func TestRead_FailsPastTheLimits(t *testing.T) {
+	t.Parallel()
+	opts := Options{Settings: DefaultSettings(), Run: black}
+	z := zone(t, r(strings.Repeat("x", 10_000)), false)
+	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer done()
+	_, err := Read(ctx, z, opts)
+	if limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("text past the budget: %v", err)
+	}
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
+	defer done()
+	q, err := Read(ctx, z, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mem.Held() == 0 {
+		t.Error("the equation holds nothing of the budget")
+	}
+	if q.Release(); mem.Held() != 0 {
+		t.Errorf("%d bytes still held once released", mem.Held())
+	}
+	const nested = limits.DefaultMaxConvertDepth + 1
+	_, err = ReadField(ctx, "EQ "+strings.Repeat(`\r(`, nested)+"x"+strings.Repeat(")", nested), nil, RunStyle{Size: 10})
+	if limits.Field(err) != "MaxConvertDepth" {
+		t.Errorf("%d nested switches: %v", nested, err)
+	}
+}
+
+// TestAlignment_LongRows sets the equal signs of an equation array under one
+// another where one row holds more marks than are measured together, in as many
+// spaces as segments: a row of few marks takes one space for the columns it
+// lacks.
+func TestAlignment_LongRows(t *testing.T) {
+	s := setter(t)
+	const marks = 3 * maxMeasured
+	q := read(t, "<m:eqArr><m:e>"+r("ab&amp;=")+"</m:e><m:e>"+r(strings.Repeat("a&amp;=", marks))+"</m:e></m:eqArr>")
+	st := q.Style()
+	st.Families = []string{"DejaVu Math TeX Gyre"}
+	b, err := q.Layout(context.Background(), s, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := map[float64]float64{}
+	for _, f := range b.Draw(0, 0) {
+		if tx, ok := f.(*typeset.Text); ok && len(tx.Glyphs) > 0 && tx.GlyphText(0) == "=" {
+			if x, seen := first[tx.Origin.Y]; !seen || tx.Origin.X < x {
+				first[tx.Origin.Y] = tx.Origin.X
+			}
 		}
 	}
-	return false
+	var xs []float64
+	for _, x := range first {
+		xs = append(xs, x)
+	}
+	if len(xs) != 2 || math.Abs(xs[0]-xs[1]) > 0.02 {
+		t.Errorf("first equal signs at %v, want one place on two rows", xs)
+	}
+	a, ok := q.fixups[0].(*alignment)
+	if !ok || len(a.cells[0].Children) > 8 {
+		t.Errorf("the short row holds %d elements", len(a.cells[0].Children))
+	}
 }
 
 // fixtureDejaVu holds the DejaVu faces of the reference image, its math
@@ -414,8 +507,8 @@ func FuzzRead(f *testing.F) {
 		if err != nil {
 			return
 		}
-		q := Read(root, Options{Settings: DefaultSettings(), Run: black})
-		if q != nil {
+		q, err := Read(context.Background(), root, Options{Settings: DefaultSettings(), Run: black})
+		if err == nil && q != nil {
 			_ = q.AltText()
 		}
 	})

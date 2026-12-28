@@ -1,7 +1,6 @@
 package odt
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -18,14 +17,6 @@ import (
 // two checks of the context.
 const commentCheck = 1024
 
-// maxOpenComments bounds the comment ranges open at once whose content is
-// wrapped in an Annot element of each. Anti-DoS guard, not spec-mandated:
-// content under several ranges is nested once per range, so ranges that
-// all overlap would nest every piece of their text in each of them; a
-// passage is commented by a few reviewers at once. A range opening past
-// it is marked at its start, as a comment on a point.
-const maxOpenComments = 32
-
 // comments holds the comments of a document's body and the ranges open
 // while its paragraphs are built. It is nil when the conversion leaves the
 // comments out.
@@ -40,6 +31,9 @@ type comments struct {
 	// marks holds the marker nodes [builder.commentMark] made in the
 	// paragraph being built, which [builder.wrapComments] takes out.
 	marks map[*layout.Node]commentMark
+	// style is the style every Annot element shares: a stretch of text
+	// under many ranges has an element for each.
+	style *css.Style
 }
 
 // commentEntry is one office:annotation of the body.
@@ -76,7 +70,7 @@ const (
 // read: the body, and the master pages when the comments of headers and
 // footers print too.
 func (b *builder) readComments(roots ...*odf.Element) {
-	cs := &comments{byElem: map[*odf.Element]*commentEntry{}, byName: map[string]*commentEntry{}, ended: map[string]bool{}, marks: map[*layout.Node]commentMark{}}
+	cs := &comments{byElem: map[*odf.Element]*commentEntry{}, byName: map[string]*commentEntry{}, ended: map[string]bool{}, marks: map[*layout.Node]commentMark{}, style: baseStyle()}
 	b.comments = cs
 	var order []*commentEntry
 	parent := map[*commentEntry]string{}
@@ -103,14 +97,13 @@ func (b *builder) readComments(roots ...*odf.Element) {
 			cs.ended[e.A(odf.NSOffice, "name")] = true
 			continue
 		case e.Is(odf.NSOffice, "annotation"):
-			if len(order) >= typeset.MaxComments {
-				b.warn("comments-limit", warn.LimitReached, warn.Omitted, fmt.Sprintf("the document holds more than %d comments; the rest are left out", typeset.MaxComments))
-				continue
-			}
 			c := &typeset.Comment{
-				Author:   b.commentText(e.Child(odf.NSDC, "creator").TextContent()),
-				Text:     b.commentText(odf.AnnotationText(limits.BudgetFrom(b.ctx), e)),
+				Author:   strings.ToValidUTF8(e.Child(odf.NSDC, "creator").TextContent(), "\uFFFD"),
+				Text:     strings.ToValidUTF8(odf.AnnotationText(limits.BudgetFrom(b.ctx), e), "\uFFFD"),
 				Resolved: e.A(odf.NSLOExt, "resolved") == "true",
+			}
+			if !b.take(1, office.CommentCost+int64(len(c.Author)+len(c.Text)), "comments") {
+				return
 			}
 			c.Date, c.Zoned = office.CommentDate(e.Child(odf.NSDC, "date").TextContent())
 			ce := &commentEntry{c: c, el: e}
@@ -169,10 +162,6 @@ func (b *builder) readComments(roots ...*odf.Element) {
 		if p == ce || up(p) != nil {
 			continue
 		}
-		if len(p.c.Replies) >= typeset.MaxCommentReplies {
-			b.warn("comment-replies-limit", warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment thread holds more than %d replies; the rest are left out", typeset.MaxCommentReplies))
-			continue
-		}
 		ce.reply = true
 		ce.c.Resolved = false
 		p.c.Replies = append(p.c.Replies, ce.c)
@@ -186,16 +175,6 @@ func (b *builder) readComments(roots ...*odf.Element) {
 			delete(cs.byElem, ce.el)
 		}
 	}
-}
-
-// commentText returns s as a comment holds it ([office.CommentText]),
-// with a warning when it cuts.
-func (b *builder) commentText(s string) string {
-	s, cut := office.CommentText(s)
-	if cut {
-		b.warn("comment-text-limit", warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment holds more than %d bytes of text; the rest is left out", typeset.MaxCommentText))
-	}
-	return s
 }
 
 // commentMark appends to out the marker of the office:annotation or
@@ -248,9 +227,9 @@ func (b *builder) commentMark(c *odf.Element, out *[]*layout.Node) {
 // start marker to its end marker in document order, through the
 // paragraphs between them; content under several ranges sits in an Annot
 // element of each, nested in the order the ranges opened. A node that
-// holds markers is entered rather than wrapped. Each Annot element is
-// charged to the conversion's budget, a computed style of its own; past
-// [maxOpenComments] ranges open, a range opening is marked at its start.
+// holds markers is entered rather than wrapped. Past
+// [office.MaxOpenComments] ranges open, a range opening is marked at its
+// start.
 func (b *builder) wrapComments(kids []*layout.Node, depth int) []*layout.Node {
 	cs := b.comments
 	if cs == nil || depth > odf.MaxDepth {
@@ -258,12 +237,8 @@ func (b *builder) wrapComments(kids []*layout.Node, depth int) []*layout.Node {
 	}
 	var out, group []*layout.Node
 	var groupOpen []*commentEntry
-	mem := limits.BudgetFrom(b.ctx)
 	annot := func(c *typeset.Comment, kids []*layout.Node) *layout.Node {
-		if err := mem.Charge(limits.StyleCost, "comments"); err != nil {
-			b.stop(err)
-		}
-		return b.node(&layout.Node{Kind: layout.Element, Style: baseStyle(), Role: "Annot", Comment: c, Children: kids})
+		return b.node(&layout.Node{Kind: layout.Element, Style: cs.style, Role: "Annot", Comment: c, Children: kids})
 	}
 	flush := func() {
 		if len(group) == 0 {
@@ -277,6 +252,9 @@ func (b *builder) wrapComments(kids []*layout.Node, depth int) []*layout.Node {
 		group, groupOpen = nil, nil
 	}
 	for _, n := range kids {
+		if b.err != nil {
+			break
+		}
 		if m, ok := cs.marks[n]; ok {
 			delete(cs.marks, n)
 			switch m.kind {
@@ -285,8 +263,8 @@ func (b *builder) wrapComments(kids []*layout.Node, depth int) []*layout.Node {
 					break
 				}
 				flush()
-				if len(cs.open) >= maxOpenComments {
-					b.warn("comment-ranges-limit", warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d comment ranges overlap; the rest are marked at their start", maxOpenComments))
+				if len(cs.open) >= office.MaxOpenComments {
+					b.warn("comment-ranges-limit", warn.LimitReached, warn.Approximated, office.OpenCommentsMessage)
 					out = append(out, annot(m.ce.c, nil))
 					break
 				}

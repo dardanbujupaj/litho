@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -492,7 +491,7 @@ func TestConvert_ShapeTextIsFigure(t *testing.T) {
 	sh := &Sheet{
 		Name: "S",
 		Drawings: []Drawing{
-			{From: Anchor{Row: 1, Column: 1}, Width: 40, Height: 20, Picture: box, Name: "note", Shape: true, Text: ShownText([]string{" my  styled", "text "})},
+			{From: Anchor{Row: 1, Column: 1}, Width: 40, Height: 20, Picture: box, Name: "note", Shape: true, Text: office.Caption(nil, " my  styled", "text ")},
 			{From: Anchor{Row: 4, Column: 1}, Width: 40, Height: 20, Picture: box, Name: "described", Shape: true, Text: "shown", Alt: "A callout"},
 		},
 	}
@@ -508,9 +507,6 @@ func TestConvert_ShapeTextIsFigure(t *testing.T) {
 	}
 	if len(out.Outline) != 1 || out.Outline[0].Dest.Elem != figs[0] {
 		t.Errorf("outline %+v, want an entry naming the first Figure", out.Outline)
-	}
-	if long := ShownText([]string{strings.Repeat("é", office.MaxAltText)}); len(long) > office.MaxAltText || !utf8.ValidString(long) {
-		t.Errorf("ShownText of a long text is %d bytes, valid %v", len(long), utf8.ValidString(long))
 	}
 }
 

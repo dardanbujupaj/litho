@@ -87,3 +87,28 @@ func TestEmbeddedFontDrawsTheRun(t *testing.T) {
 		})
 	}
 }
+
+// TestEmbeddedFonts_ReadsEveryFace loads the last of the many programs one
+// font declaration embeds.
+func TestEmbeddedFonts_ReadsEveryFace(t *testing.T) {
+	program := embedFace(0)
+	src := string(embedDoc(program, "truetype"))
+	restricted := `<svg:font-face-src><svg:font-face-uri><office:binary-data>` + base64.StdEncoding.EncodeToString(embedFace(2)) + `</office:binary-data></svg:font-face-uri></svg:font-face-src>`
+	src = strings.Replace(src, "<svg:font-face-src>", strings.Repeat(restricted, 20)+"<svg:font-face-src>", 1)
+	drawn := false
+	var walk func([]typeset.Fragment)
+	walk = func(frags []typeset.Fragment) {
+		for _, f := range frags {
+			switch v := f.(type) {
+			case *typeset.Text:
+				drawn = drawn || v.Face != nil && bytes.Equal(v.Face.Program, program)
+			case *typeset.Group:
+				walk(v.Content)
+			}
+		}
+	}
+	walk(convertDoc(t, []byte(src), office.Options{}).Pages[0].Content)
+	if !drawn {
+		t.Error("no run is drawn with the program the declaration embeds last")
+	}
+}

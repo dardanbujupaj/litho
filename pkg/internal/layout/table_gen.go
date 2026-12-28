@@ -269,6 +269,9 @@ type tableData struct {
 	// hl holds the collapsed border of every row edge, (rows + 1) by
 	// columns, and vl of every column edge, rows by (columns + 1).
 	hl, vl []cborder
+	// hlHalf holds half the widest border of each row edge of hl
+	// ([tableData.halfAbove]), which every cell of a row asks for.
+	hlHalf []float64
 
 	measured bool
 	cm       []colMeasure
@@ -1111,9 +1114,12 @@ func (td *tableData) resolveBorders() {
 		return
 	}
 	td.hl = make([]cborder, (nr+1)*nc) // fits int: placeCells charged collapsedSlotCost for each
+	td.hlHalf = make([]float64, nr+1)
 	for j := 0; j <= nr; j++ {
 		for c := range nc {
-			td.hl[j*nc+c] = td.hEdge(j-1, j, c)
+			b := td.hEdge(j-1, j, c)
+			td.hl[j*nc+c] = b
+			td.hlHalf[j] = max(td.hlHalf[j], b.w/2)
 		}
 	}
 	td.vl = make([]cborder, nr*(nc+1)) // fits int: placeCells charged collapsedSlotCost for each

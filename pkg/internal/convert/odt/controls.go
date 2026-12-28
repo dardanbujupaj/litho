@@ -54,8 +54,8 @@ func (b *builder) formControl(c *odf.Element, g frameGeom) *layout.Node {
 		return n
 	}
 	f, ok := formfield.ODFField(el, len(b.controls))
-	if ok && formfield.Bound(&f) {
-		b.warn("form-field-limit", warn.LimitReached, warn.Omitted, formfield.CutMessage)
+	if ok && !b.take(1, formfield.Cost(&f), "form fields") {
+		return n
 	}
 	n.PrintField = formfield.ODFPrinted(el, &f)
 	var other func([]typeset.Fragment, typeset.Rect, *typeset.Measurer) []typeset.Fragment
@@ -137,6 +137,9 @@ func (b *builder) listRows(el *odf.Element) []*layout.Node {
 	opts := el.All(odf.NSForm, "option")
 	rows := make([]*layout.Node, 0, len(opts))
 	for _, o := range opts {
+		if b.err != nil {
+			break
+		}
 		label := o.A(odf.NSForm, "label")
 		if label == "" {
 			label = "\u00a0"
@@ -174,18 +177,15 @@ func markStyle(g frameGeom) *css.Style {
 }
 
 // attachControls makes the controls of b into the form fields of the pages
-// of res, warning of those that stay printed without a field, past the
-// caps included. It fails as formfield.Attach does.
+// of res, warning of those that stay printed without a field. It fails as
+// formfield.Attach does.
 func (b *builder) attachControls(res *layout.Result) error {
-	missed, capped, err := formfield.Attach(b.ctx, res, b.controls)
+	missed, err := formfield.Attach(b.ctx, res, b.controls)
 	if err != nil {
 		return err
 	}
 	if missed > 0 && len(b.controls) > 0 {
 		b.warn("form-field", warn.FormFieldOmitted, warn.Approximated, "a form control that spans pages or shows nothing is printed without its field")
-	}
-	if capped > 0 {
-		b.warn("form-field-cap", warn.LimitReached, warn.Omitted, formfield.CapMessage)
 	}
 	return nil
 }

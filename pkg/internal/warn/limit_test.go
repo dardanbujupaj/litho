@@ -12,15 +12,6 @@ import (
 	"testing"
 )
 
-// omitsPastLimits lists the packages and files under pkg that still report
-// a limit reached with content left out.
-var omitsPastLimits = []string{
-	"internal/convert/docx",
-	"internal/convert/odt",
-	"internal/convert/office/singlepage.go", // docx and odt
-	"internal/omml",
-}
-
 // unlistedWarnings lists the files whose limit is that of a report's
 // warnings: they say that more were met, and no content is left out.
 var unlistedWarnings = []string{"pdf/convert.go", "pdf/convert_email.go"}
@@ -28,8 +19,8 @@ var unlistedWarnings = []string{"pdf/convert.go", "pdf/convert_email.go"}
 // TestLimitReached_NeverOmits checks that no call and no literal names both
 // [LimitReached] and [Omitted]: past a limit the conversion fails, naming
 // the setting that raises it where one does, or shows the content another
-// way ([Approximated]). A place of omitsPastLimits that no longer does is
-// reported too, to be taken off the list.
+// way ([Approximated]). A place of unlistedWarnings that no longer
+// does is reported too, to be taken off the list.
 func TestLimitReached_NeverOmits(t *testing.T) {
 	t.Parallel()
 
@@ -72,7 +63,7 @@ func TestLimitReached_NeverOmits(t *testing.T) {
 				return true
 			}
 			for _, known := range []string{rel, path.Dir(rel)} {
-				if slices.Contains(omitsPastLimits, known) || slices.Contains(unlistedWarnings, known) {
+				if slices.Contains(unlistedWarnings, known) {
 					met[known] = true
 					return true
 				}
@@ -85,7 +76,7 @@ func TestLimitReached_NeverOmits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, known := range slices.Concat(omitsPastLimits, unlistedWarnings) {
+	for _, known := range unlistedWarnings {
 		if !met[known] {
 			t.Errorf("%s leaves nothing out past a limit: take it off the list", known)
 		}

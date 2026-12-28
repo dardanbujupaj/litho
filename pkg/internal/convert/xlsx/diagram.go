@@ -67,7 +67,7 @@ func (w *sheetReader) diagram(part string, data *ooxml.Element, d *sheet.Drawing
 		r.warn(warn.ContentUnsupported, warn.Omitted, "a SmartArt diagram is left out: the workbook holds neither its layout nor a drawing of it")
 		return false
 	}
-	d.Shape, d.Text = true, leavesText(leaves)
+	d.Shape, d.Text = true, leavesText(limits.BudgetFrom(r.ctx), leaves)
 	d.Picture = r.composite(leaves, d)
 	return d.Picture != nil
 }

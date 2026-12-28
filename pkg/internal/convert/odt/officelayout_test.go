@@ -46,7 +46,7 @@ func TestConvert_LineSpacing(t *testing.T) {
 
 // TestLineRule_Fields checks the css.Style fields each line spacing sets.
 func TestLineRule_Fields(t *testing.T) {
-	b := &builder{}
+	b := &builder{ctx: context.Background()}
 	ts := textState{size: 12}
 	cases := []struct {
 		p    paraState
@@ -77,7 +77,7 @@ func TestLineRule_Fields(t *testing.T) {
 // and 0.62 cm 351.50, 17.03 pt 340.6 and 0.04 in 57.6.
 func TestWriterTwips_Lengths(t *testing.T) {
 	cm := func(v float64) float64 { return v / 2.54 * 72 }
-	b := &builder{}
+	b := &builder{ctx: context.Background()}
 	ts := textState{size: 12}
 	st := baseStyle()
 	b.lineRule(st, paraState{line: lineFixed, lineVal: cm(0.65)}, ts)
@@ -409,7 +409,7 @@ func TestConvert_ContextualSpacingAutomatic(t *testing.T) {
 // next, the outer indents the container's padding.
 func TestColumnTracks(t *testing.T) {
 	cm := 72 / 2.54
-	b := &builder{}
+	b := &builder{ctx: context.Background()}
 	col := func(rel, start, end string) string {
 		return `<style:column style:rel-width="` + rel + `" fo:start-indent="` + start + `" fo:end-indent="` + end + `"/>`
 	}
@@ -865,7 +865,7 @@ func TestColumnTracks_NaNShare(t *testing.T) {
 	col := func(w string) *odf.Element {
 		return &odf.Element{Name: xmlName(odf.NSStyle, "column"), Attr: []xml.Attr{xmlAttr(odf.NSStyle, "rel-width", w)}}
 	}
-	b := &builder{}
+	b := &builder{ctx: context.Background()}
 	if tracks, _, _, ok := b.columnTracks([]*odf.Element{col("NaN*"), col("1*")}, 400); ok {
 		t.Errorf("tracks %v from a NaN share", tracks)
 	}

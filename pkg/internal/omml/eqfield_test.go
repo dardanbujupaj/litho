@@ -1,6 +1,7 @@
 package omml
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -26,9 +27,9 @@ func TestReadField(t *testing.T) {
 		{`EQ \a \co2 (a,b,c,d)`, "(math (mtable (mtr (mtd (mspace height=0.85em depth=0.32em) (mrow (mtext 'a'))) (mtd (mspace height=0.85em depth=0.32em) (mrow (mtext 'b')))) " +
 			"(mtr (mtd (mspace height=0.85em depth=0.32em) (mrow (mtext 'c'))) (mtd (mspace height=0.85em depth=0.32em) (mrow (mtext 'd'))))))"},
 	} {
-		q := ReadField(c.instr, []string{"Calibri"}, st)
-		if q == nil {
-			t.Errorf("%s: no equation", c.instr)
+		q, err := ReadField(context.Background(), c.instr, []string{"Calibri"}, st)
+		if err != nil || q == nil {
+			t.Errorf("%s: no equation: %v", c.instr, err)
 			continue
 		}
 		if got := tree(q.root); got != c.want {
@@ -39,7 +40,7 @@ func TestReadField(t *testing.T) {
 		}
 	}
 	for _, instr := range []string{"PAGE", "EQUATION", "EQ", `EQ \x(`} {
-		if q := ReadField(instr, nil, st); q != nil && instr != `EQ \x(` {
+		if q, err := ReadField(context.Background(), instr, nil, st); err != nil || q != nil && instr != `EQ \x(` {
 			t.Errorf("%q reads as an equation", instr)
 		}
 	}
@@ -50,7 +51,7 @@ func FuzzReadField(f *testing.F) {
 	f.Add(`EQ \a \al (Milk,Eggs,Detergent)`)
 	f.Add(`EQ \f(\r(3,x`)
 	f.Fuzz(func(_ *testing.T, instr string) {
-		if q := ReadField(instr, nil, RunStyle{Size: 10}); q != nil {
+		if q, err := ReadField(context.Background(), instr, nil, RunStyle{Size: 10}); err == nil && q != nil {
 			_ = q.AltText()
 		}
 	})

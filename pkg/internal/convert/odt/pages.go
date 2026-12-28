@@ -60,7 +60,10 @@ type pageFlow struct {
 	frontPaint []typeset.Fragment
 	// hfWraps collects the drawings of the header and footer parts being
 	// built that the body's text wraps around ([pageFlow.hfExclusions]).
-	hfWraps   []hfWrap
+	hfWraps []hfWrap
+	// chains holds the master pages that follow each master page
+	// ([pageFlow.masterAt]).
+	chains    map[*odf.MasterPage]*masterChain
 	b         *builder
 	opts      office.Options
 	instances []*instance
@@ -217,23 +220,51 @@ func (f *pageFlow) start(master string, restart int) *instance {
 	return inst
 }
 
-// maxNextChain bounds the style:next-style-name steps followed for one
-// page: 64. Anti-DoS guard, not spec-mandated: a chain of master pages
-// is a few deep, and a cycle repeats.
-const maxNextChain = 64
+// masterChain is the master pages the pages of an instance take in turn by
+// style:next-style-name, as far as a page has asked: pages, each once, at
+// their index in at; closed says that the last one leads back to the index
+// back, its own when it names no other.
+type masterChain struct {
+	pages  []*odf.MasterPage
+	at     map[*odf.MasterPage]int
+	back   int
+	closed bool
+}
 
 // masterAt returns the master page of the page offset pages after the
 // first page of an instance whose master is mp: style:next-style-name
-// followed that many times (ODF 1.3, Part 3, 16.9).
+// followed that many times (ODF 1.3, Part 3, 16.9). It follows a chain no
+// further than offset, which the pages laid out bound: each of many instances
+// may start a chain of its own through every master page of the document.
 func (f *pageFlow) masterAt(mp *odf.MasterPage, offset int) *odf.MasterPage {
-	for i := 0; i < offset && i < maxNextChain && mp != nil; i++ {
-		next := f.b.styles.Master(mp.Next)
-		if next == nil || next == mp {
-			break
-		}
-		mp = next
+	if mp == nil || offset <= 0 {
+		return mp
 	}
-	return mp
+	c := f.chains[mp]
+	if c == nil {
+		c = &masterChain{pages: []*odf.MasterPage{mp}, at: map[*odf.MasterPage]int{mp: 0}}
+		if f.chains == nil {
+			f.chains = map[*odf.MasterPage]*masterChain{}
+		}
+		f.chains[mp] = c
+	}
+	for !c.closed && len(c.pages) <= offset {
+		n := f.b.styles.Master(c.pages[len(c.pages)-1].Next)
+		i, seen := c.at[n]
+		switch {
+		case n == nil:
+			c.back, c.closed = len(c.pages)-1, true
+		case seen:
+			c.back, c.closed = i, true
+		default:
+			c.at[n] = len(c.pages)
+			c.pages = append(c.pages, n)
+		}
+	}
+	if n := len(c.pages); offset >= n {
+		offset = c.back + (offset-n)%(n-c.back)
+	}
+	return c.pages[offset]
 }
 
 // pageFor is the layout's PageFor: the page box of the master page the
@@ -1065,12 +1096,6 @@ type hfWrap struct {
 	mode css.FrameWrap
 	gap  [4]float64
 }
-
-// maxHFWraps bounds the drawings of one header or footer the body's
-// text wraps around: 256. Anti-DoS guard, not spec-mandated: a
-// letterhead holds a few, and the layout tracks a bounded count of
-// exclusions a page.
-const maxHFWraps = 256
 
 // hfExclusionID is the node ID prefix of the drawings
 // [pageFlow.hfExclusions] measures.

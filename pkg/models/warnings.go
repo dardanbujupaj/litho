@@ -206,20 +206,19 @@ const (
 	// bound the time and memory of a conversion, drawn another way: a
 	// picture of too many pixels drawn reduced, clips and blending nested
 	// too deep drawn without the inner ones, an effect drawn at a lower
-	// resolution or left off, layout passes that stop, a source line laid
+	// resolution, layout passes that stop, a source line laid
 	// out in pieces, a document written without tags. The message says
 	// what printed instead, and
 	// [github.com/gotenberg/litho/pkg/pdf.WithStrictLimits] fails the
 	// conversion for it. Content is not left out past a limit: the
 	// conversion fails, with an error naming the field of [Limits] that
 	// raises it where one does
-	// ([github.com/gotenberg/litho/pkg/pdf.LimitError]). DOCX, ODT, PPTX
-	// and ODP still leave some out, such as the shapes of a drawing past a
-	// count, and a report that lists as many warnings as it may says so
-	// with this code. Every format reports it.
+	// ([github.com/gotenberg/litho/pkg/pdf.LimitError]). A report that
+	// lists as many warnings as it may says so with this code. Every format
+	// reports it.
 	//
-	// Its effect is [EffectApproximated], and [EffectOmitted] for what DOCX,
-	// ODT, PPTX and ODP leave out and for a report cut short.
+	// Its effect is [EffectApproximated], and [EffectOmitted] for a report
+	// cut short.
 	WarningLimitReached ConvertWarningCode = "limit-reached"
 	// WarningScriptNotRun is a document holding scripts a browser would
 	// run: a script element whose type is JavaScript or a module, inline

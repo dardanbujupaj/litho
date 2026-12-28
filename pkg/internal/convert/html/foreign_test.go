@@ -3,6 +3,7 @@ package html
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io/fs"
 	"strings"
 	"sync"
@@ -70,6 +71,22 @@ func TestForeignObject_LaidOutByTheDocument(t *testing.T) {
 	for _, w := range doc.Warnings {
 		if strings.Contains(w.Message, "foreign") {
 			t.Errorf("warning %+v", w)
+		}
+	}
+}
+
+// TestForeignObject_VerticalOverflow keeps the lines of vertical text that run
+// past the box of a foreign object whose overflow is visible.
+func TestForeignObject_VerticalOverflow(t *testing.T) {
+	for _, mode := range []string{"vertical-rl", "vertical-lr"} {
+		var lines strings.Builder
+		for i := range 12 {
+			fmt.Fprintf(&lines, "<div>line%d;</div>", i)
+		}
+		got := docText(convertDoc(t, `<!doctype html><svg width="500" height="100"><foreignObject x="200" y="0" width="40" height="100" style="overflow:visible;writing-mode:`+mode+`">`+
+			lines.String()+`</foreignObject></svg>`, Options{}))
+		if n := strings.Count(got, ";"); n != 12 {
+			t.Errorf("%s: %d lines of 12 in %q", mode, n, got)
 		}
 	}
 }

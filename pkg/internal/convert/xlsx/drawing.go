@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
@@ -530,7 +531,7 @@ func (w *sheetReader) content(part string, a *ooxml.Element, d *sheet.Drawing) b
 			}
 			d.Shape = !slices.ContainsFunc(leaves, func(l leaf) bool { return l.pic != nil })
 			if d.Shape {
-				d.Text = leavesText(leaves)
+				d.Text = leavesText(limits.BudgetFrom(w.r.ctx), leaves)
 			}
 			d.Picture = w.r.composite(leaves, d)
 			return d.Picture != nil
@@ -613,7 +614,7 @@ const generalLabelFormat = "0.000000"
 
 // leavesText returns the text the shapes of leaves show, their
 // paragraphs in order ([sheet.Drawing.Text]).
-func leavesText(leaves []leaf) string {
+func leavesText(mem *limits.Budget, leaves []leaf) string {
 	var paras []string
 	for _, l := range leaves {
 		if l.text == nil {
@@ -627,7 +628,7 @@ func leavesText(leaves []leaf) string {
 			paras = append(paras, sb.String())
 		}
 	}
-	return sheet.ShownText(paras)
+	return office.Caption(mem, paras...)
 }
 
 // hidden reports a shape its non-visual properties hide (ECMA-376 Part 1,

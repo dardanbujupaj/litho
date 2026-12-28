@@ -117,9 +117,14 @@ type document struct {
 	shades shadeTiles
 	// bound holds the custom XML data stores content controls bind to.
 	bound bindings
-	// wordChunks counts the WordprocessingML chunks imported
-	// ([maxWordChunks]).
-	wordChunks int
+	// storeVisits counts the nodes of data stores visited.
+	storeVisits int
+	// wordChunks counts the WordprocessingML and RTF chunks imported,
+	// chunkElements the elements made of the chunks of other kinds.
+	wordChunks, chunkElements int
+	// chunkBodies holds the plain text and HTML chunks of the package being
+	// read, each read once however often the document imports it.
+	chunkBodies map[chunkKey]*ooxml.Element
 	// imported holds the document styles Word's import makes of the
 	// HTML chunks imported so far, nil before the first
 	// ([document.chunkCascade]).
@@ -208,6 +213,8 @@ type document struct {
 	// hfRoots holds the parsed headers and footers by part name, nil for
 	// a part that does not parse ([document.hfRoot]).
 	hfRoots map[string]*ooxml.Element
+	// mem is the memory budget of the conversion.
+	mem *limits.Budget
 	// nextID numbers the anchors the converter makes up.
 	nextID int
 	// pictures caches decoded pictures by part name.
@@ -236,12 +243,9 @@ type document struct {
 	// pageNotes are the footnotes numbered on each page, in document
 	// order ([document.renumberNotes]).
 	pageNotes []*pageNote
-	// noteBuilds counts the times each note's body was built, one a
-	// reference to it.
-	noteBuilds    map[*ooxml.Element]int
+	// noteSizes holds the elements of each note's body built.
+	noteSizes     map[*ooxml.Element]int64
 	endnoteBodies []*layout.Node
-	// nodes counts the layout nodes built, against [maxNodes].
-	nodes int
 	// pending collects the drawings of the section being read whose
 	// position needs its page; inBody is set while the body is read and
 	// nested counts the table cells, text boxes and notes being built,
@@ -331,6 +335,8 @@ type document struct {
 	fromPara []*layout.Node
 	// background is the page background of every page, nil for none.
 	background *css.Style
+	// tabStops keeps the long lists of tab stops of the paragraphs.
+	tabStops office.TabStops
 	// form gathers the form controls made fields.
 	form formState
 	// root is the main part's root, read before the parts it relates to
@@ -353,11 +359,6 @@ type heading struct {
 	node  *layout.Node
 	level int
 }
-
-// maxNodes caps the layout nodes the converter builds. Anti-DoS guard, not
-// spec-mandated: it bounds the tree a document of [ooxml.MaxElements]
-// elements expands to through fields, numbering and repeated headers.
-const maxNodes = 4_000_000
 
 // oneBody moves the content of every w:body of the document root after
 // the first into the first, in order, as Word reads a main part of
@@ -420,7 +421,7 @@ func load(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		return nil, fmt.Errorf("%w: the main part is %s, not WordprocessingML", office.ErrMalformed, warn.Shown(ct))
 	}
 	d := &document{
-		ctx: ctx, pkg: pkg, main: main, fonts: fonts, opts: opts, symbols: office.NewSymbolCodes(),
+		ctx: ctx, mem: limits.BudgetFrom(ctx), pkg: pkg, main: main, fonts: fonts, opts: opts, symbols: office.NewSymbolCodes(),
 		warned: map[string]bool{}, pictures: map[string]*layout.Picture{}, lineFactors: map[string][3]float64{}, vmlTypes: map[string]int{}, vmlTypeElems: map[string]*ooxml.Element{},
 		settings: settings{defaultTab: 36, math: omml.DefaultSettings()}, shared: css.NewStyles(), tree: &treeHold{mem: limits.BudgetFrom(ctx)},
 		revisions: &revisions{view: opts.TrackedChanges, authors: map[string]int{}, marked: map[*ooxml.Element]bool{}, markEnd: map[*ooxml.Element]bool{}, markStart: map[*ooxml.Element]bool{}, moved: map[*ooxml.Element]bool{}},

@@ -14,10 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
 
-// maxOpenFields caps the complex fields open at once. Anti-DoS guard, not
-// spec-mandated: Word nests fields a few levels (an IF around a REF).
-const maxOpenFields = 32
-
 // field is a complex field being read (ECMA-376 Part 1, 17.16.18): its
 // instruction, whether its result is being read, and what the converter
 // does with the result.
@@ -51,10 +47,11 @@ type field struct {
 
 // maxButtonHead caps the instruction read to find the display text of a
 // MACROBUTTON or GOTOBUTTON field, its keyword and its first argument, a
-// macro or bookmark name. Anti-DoS guard, not spec-mandated: it keeps a
-// field split over many instrText runs from rescanning a long
-// instruction at each; Word's macro and bookmark names are far shorter.
-const maxButtonHead = 512
+// macro or bookmark name. It leaves no such name out and keeps a field split
+// over many instrText runs from rescanning a long instruction at each: a
+// macro is named by a project, a module and a procedure, each of at most 255
+// characters (MS-VBAL, 3.3.5.1), and a bookmark by at most 40.
+const maxButtonHead = 1024
 
 // buttonText returns the display text of a MACROBUTTON (17.16.5.36) or
 // GOTOBUTTON (17.16.5.24) field instruction: what follows the keyword,
@@ -179,9 +176,6 @@ func (s *story) hiding() bool {
 func (d *document) fieldChar(s *story, c *ooxml.Element, st *css.Style, lang string, sink *inlineSink) {
 	switch attrOr(c, "fldCharType") {
 	case "begin":
-		if len(s.open) >= maxOpenFields {
-			return
-		}
 		if f := s.top(); f != nil && f.shows {
 			// A field nested in a button's display text prints in it.
 			f.lead = false
@@ -227,7 +221,12 @@ func (d *document) startResult(s *story, f *field, st *css.Style, sink *inlineSi
 	if d.legacyResult(f, st, sink) {
 		return
 	}
-	if q := omml.ReadField(instr, st.FontFamilies, omml.RunStyle{Size: st.FontSize, Color: colorOf(st.Color)}); q != nil {
+	q, err := omml.ReadField(d.ctx, instr, st.FontFamilies, omml.RunStyle{Size: st.FontSize, Color: colorOf(st.Color)})
+	if err != nil {
+		d.stop(err)
+		return
+	}
+	if q != nil {
 		// An EQ field (17.16.5.20) draws its equation in place of a
 		// result, as Word does, which stores none.
 		f.computed = true

@@ -1103,7 +1103,7 @@ type Drawing struct {
 	// a Figure that carries that text.
 	Shape bool
 	// Text is the text the shapes of a Shape drawing show, their
-	// paragraphs joined by a space, "" for none ([ShownText]). The text a
+	// paragraphs joined by a space, "" for none ([office.Caption]). The text a
 	// shape shows is real content (ISO 14289-1, 7.1), which an artifact
 	// would hide from a reader: an undescribed shape that shows text is a
 	// Figure whose Alt repeats it (ISO 14289-1, 7.3), as a text box of a

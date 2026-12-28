@@ -11,7 +11,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -148,10 +147,9 @@ func TestConvert_NoIndexSameUnderUpdate(t *testing.T) {
 	}
 }
 
-// TestConvert_UpdatedTOCCapsItsEntries leaves the entries past
-// office.MaxIndexEntries out of the updated indexes of a document of one
-// heading more, with a warning.
-func TestConvert_UpdatedTOCCapsItsEntries(t *testing.T) {
+// TestConvert_UpdatedTOCKeepsEveryEntry gives an updated index an entry for
+// every heading of a document of more than any real one has.
+func TestConvert_UpdatedTOCKeepsEveryEntry(t *testing.T) {
 	if testing.Short() {
 		t.Skip("lays out a long document")
 	}
@@ -162,18 +160,17 @@ func TestConvert_UpdatedTOCCapsItsEntries(t *testing.T) {
 	// process's.
 	defer runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(20))
+	const headings = 10_500
 	var body bytes.Buffer
 	body.WriteString(`<text:table-of-content text:name="T"><text:table-of-content-source text:outline-level="1"/><text:index-body/></text:table-of-content>`)
-	for i := range office.MaxIndexEntries + 1 {
+	for i := range headings {
 		fmt.Fprintf(&body, `<text:h text:outline-level="1">H%d</text:h>`, i)
 	}
 	res := convertDoc(t, doc{body: body.String()}.pack(t), office.Options{UpdateIndexes: true, MaxPages: 100_000})
-	found := false
 	for _, w := range res.Warnings {
-		found = found || w.Code == warn.LimitReached
-	}
-	if !found {
-		t.Error("no warning of the cap")
+		if w.Code == warn.LimitReached {
+			t.Errorf("warning %+v", w)
+		}
 	}
 	entries := 0
 	for _, pg := range res.Pages {
@@ -183,37 +180,26 @@ func TestConvert_UpdatedTOCCapsItsEntries(t *testing.T) {
 			}
 		}
 	}
-	if entries != office.MaxIndexEntries {
-		t.Errorf("%d entries, want %d", entries, office.MaxIndexEntries)
+	if entries != headings {
+		t.Errorf("%d entries, want %d", entries, headings)
 	}
 }
 
-// TestConvert_UpdatedIndexesCapped rebuilds at most maxUpdatedIndexes
-// indexes of a document of many, the rest printing as stored.
-func TestConvert_UpdatedIndexesCapped(t *testing.T) {
+// TestConvert_UpdatesEveryIndex rebuilds every index of a document of many.
+func TestConvert_UpdatesEveryIndex(t *testing.T) {
+	const indexes = 300
 	var body strings.Builder
-	for range 2 * maxUpdatedIndexes {
+	for range indexes {
 		body.WriteString(`<text:table-of-content text:name="T"><text:table-of-content-source text:outline-level="1"><text:index-title-template>C</text:index-title-template></text:table-of-content-source><text:index-body><text:p>stored</text:p></text:index-body></text:table-of-content>`)
 	}
-	for i := range 50 {
-		fmt.Fprintf(&body, `<text:h text:outline-level="1">H%d</text:h>`, i)
-	}
+	body.WriteString(`<text:h text:outline-level="1">H</text:h>`)
 	res := convertDoc(t, doc{body: body.String()}.pack(t), office.Options{UpdateIndexes: true, MaxPages: 10_000})
 	var text strings.Builder
 	for _, pg := range res.Pages {
 		text.WriteString(pageText(pg) + "\n")
 	}
-	if n := strings.Count(text.String(), "stored"); n != maxUpdatedIndexes {
-		t.Errorf("%d indexes print as stored, want %d", n, maxUpdatedIndexes)
-	}
-	warned := 0
-	for _, w := range res.Warnings {
-		if w.Code == warn.LimitReached && w.Effect == warn.Omitted && strings.Contains(w.Message, "print as stored") {
-			warned++
-		}
-	}
-	if warned != 1 {
-		t.Errorf("warnings = %v, want one of the indexes left as stored", res.Warnings)
+	if n := strings.Count(text.String(), "stored"); n != 0 || len(res.Warnings) != 0 {
+		t.Errorf("%d indexes print as stored; warnings %+v", n, res.Warnings)
 	}
 }
 
@@ -248,29 +234,25 @@ func TestScanSource_ManyOpenRangesReadTheTextOnce(t *testing.T) {
 	}
 }
 
-// TestEntryText_CapsAMarksOrCaptionsText cuts the text an entry takes
-// from a mark or a caption at maxEntryText bytes, at a character
-// boundary, and keeps a short one whole.
-func TestEntryText_CapsAMarksOrCaptionsText(t *testing.T) {
+// TestEntryText joins and trims the parts of an entry's text, a long mark's
+// kept whole.
+func TestEntryText(t *testing.T) {
 	if got := entryText(" Figure ", "1", ": a picture "); got != "Figure 1: a picture" {
 		t.Errorf("short text %q", got)
 	}
-	long := strings.Repeat("é", maxEntryText)
-	for _, parts := range [][]string{{long}, {"Figure ", "1", long}, {"x", long, long}} {
-		got := entryText(parts...)
-		if len(got) > maxEntryText || !utf8.ValidString(got) || len(got) < maxEntryText-2 {
-			t.Errorf("%d bytes, valid %v", len(got), utf8.ValidString(got))
-		}
-	}
+	long := strings.Repeat("é", 50_000)
 	var src indexSource
 	scanSource(&odf.Element{Name: xmlName(odf.NSText, "p"), Children: []*odf.Element{
 		{Name: xmlName(odf.NSText, "toc-mark"), Attr: []xml.Attr{xmlAttr(odf.NSText, "string-value", long)}},
 		{Name: xmlName(odf.NSText, "toc-mark-start"), Attr: []xml.Attr{xmlAttr(odf.NSText, "id", "r")}},
 		{Text: long},
 	}}, indexNeeds{}, &src)
+	if len(src.marks) != 2 {
+		t.Fatalf("%d marks", len(src.marks))
+	}
 	for i, m := range src.marks {
-		if len(m.text) > maxEntryText {
-			t.Errorf("mark %d holds %d bytes", i, len(m.text))
+		if m.text != long {
+			t.Errorf("mark %d holds %d bytes, want %d", i, len(m.text), len(long))
 		}
 	}
 }

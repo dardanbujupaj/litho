@@ -607,8 +607,8 @@ func (r *reader) eachBorder(set func(*border)) {
 	}
 }
 
-// maxTabs caps the tab stops of a paragraph the reader keeps, as many as
-// the layout draws and as Word holds.
+// maxTabs is the most tab stops Word gives a paragraph (MS-DOC,
+// PChgTabsAdd: cTabs is at most 64), which leave out no text.
 const maxTabs = 64
 
 func (r *reader) addTab(p *paraProps, pos int32, isBar bool) {

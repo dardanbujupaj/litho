@@ -3,7 +3,6 @@ package odt
 import (
 	"context"
 	"encoding/xml"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -13,17 +12,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
-
-// maxTrackedChanges bounds the tracked changes a document's view is built
-// from: 20,000. Anti-DoS guard, not spec-mandated: each change rebuilds
-// the path from the body to its marks, so the work grows with the changes
-// times the body's width; a heavily reviewed contract holds a few
-// thousand. Past it, the remaining changes print as the file stores them
-// (insertions in, deletions out), with a warning.
-const maxTrackedChanges = 20_000
 
 // changeCheckEvery is how many change marks the view rewrites between
 // two checks of its context: each rewrite copies a path of the tree.
@@ -76,7 +66,6 @@ type changes struct {
 	// rowTracked reports a table row whose changes are the row's own
 	// (LibreOffice's loext:text-changes-only false).
 	rowTracked func(*odf.Element) bool
-	report     func(what string, code warn.Code, effect warn.Effect, msg string)
 }
 
 // resolveChanges rewrites body, the office:text of a document, into the
@@ -87,7 +76,7 @@ type changes struct {
 // too, both kept, each change's text drawn by its mark. A formatting
 // change prints with its new formatting under every view: the file keeps
 // no record of the old one but what text:format-change names (5.5.5).
-func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedChanges, rowTracked func(*odf.Element) bool, report func(what string, code warn.Code, effect warn.Effect, msg string)) (map[string]changeMark, error) {
+func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedChanges, rowTracked func(*odf.Element) bool) (map[string]changeMark, error) {
 	tc := body.Child(odf.NSText, "tracked-changes")
 	if tc == nil {
 		return nil, nil
@@ -96,7 +85,7 @@ func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedC
 		body: body, regions: map[string]*change{},
 		parent: map[*odf.Element]*odf.Element{},
 		starts: map[string]*odf.Element{}, ends: map[string]*odf.Element{}, points: map[string]*odf.Element{},
-		rowTracked: rowTracked, report: report,
+		rowTracked: rowTracked,
 	}
 	c.readRegions(tc)
 	if len(c.regions) == 0 {
@@ -132,16 +121,11 @@ func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedC
 	return marks, nil
 }
 
-// readRegions reads the changed regions of text:tracked-changes, at most
-// [maxTrackedChanges].
+// readRegions reads the changed regions of text:tracked-changes.
 func (c *changes) readRegions(tc *odf.Element) {
 	for _, r := range tc.Children {
 		if !r.Is(odf.NSText, "changed-region") {
 			continue
-		}
-		if len(c.regions) >= maxTrackedChanges {
-			c.report("tracked-changes-cap", warn.LimitReached, warn.Approximated, fmt.Sprintf("changes past the first %d print as the file stores them", maxTrackedChanges))
-			return
 		}
 		// ODF 1.3 names a region by xml:id; text:id is its ODF 1.2 name,
 		// which LibreOffice writes beside it (5.5.2).

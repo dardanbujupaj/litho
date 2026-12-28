@@ -129,10 +129,6 @@ func (d *document) parseNumbering(part string, root *ooxml.Element) *numbering {
 	return n
 }
 
-// maxPicBullets caps the picture bullets of a numbering part read.
-// Anti-DoS guard, not spec-mandated: a document's lists use a few.
-const maxPicBullets = 64
-
 // picBullets reads the picture bullets of the numbering part root, named
 // part (17.9.21 numPicBullet): each a VML picture whose style gives its
 // width and height, its picture resolved against the part's
@@ -140,7 +136,7 @@ const maxPicBullets = 64
 func (d *document) picBullets(part string, root *ooxml.Element) map[string]picBullet {
 	out := map[string]picBullet{}
 	for _, e := range root.Kids() {
-		if !e.Is(w, "numPicBullet") || len(out) >= maxPicBullets {
+		if !e.Is(w, "numPicBullet") {
 			continue
 		}
 		sh := e.Child(w, "pict").Child(ooxml.NSV, "shape")

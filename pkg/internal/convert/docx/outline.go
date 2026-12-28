@@ -3,16 +3,11 @@ package docx
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
-
-// maxOutlineTitleRunes caps an outline entry's title. Anti-DoS guard, not
-// spec-mandated: a heading's text is a line.
-const maxOutlineTitleRunes = 512
 
 // outline returns the bookmark tree of the headings, in document order,
 // each nested under the closest preceding heading of a higher level: the
@@ -63,8 +58,7 @@ func outline(headings []heading, anchors map[string]typeset.Dest) []typeset.Outl
 }
 
 // headingTitle returns the text a heading's subtree draws, its marker's
-// label first and a space after it, whitespace collapsed, at most
-// [maxOutlineTitleRunes] characters.
+// label first and a space after it, whitespace collapsed.
 //
 // # Corpus evidence
 //
@@ -72,8 +66,8 @@ func outline(headings []heading, anchors map[string]typeset.Dest) []typeset.Outl
 //     numbered "1.1" followed by a tab "1.1 Section heading 1.1".
 func headingTitle(n *layout.Node) string { return nodeTitle(n, true) }
 
-// nodeTitle returns the text n's subtree draws, whitespace collapsed, at
-// most [maxOutlineTitleRunes] characters, its marker's label first when
+// nodeTitle returns the text n's subtree draws, whitespace collapsed,
+// its marker's label first when
 // label is set.
 func nodeTitle(n *layout.Node, label bool) string {
 	var b strings.Builder
@@ -81,7 +75,7 @@ func nodeTitle(n *layout.Node, label bool) string {
 	if label && n.Marker != nil {
 		stack = append(stack, &layout.Node{Kind: layout.LineBreak}, n.Marker)
 	}
-	for len(stack) > 0 && b.Len() < 4*maxOutlineTitleRunes {
+	for len(stack) > 0 {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		switch cur.Kind {
@@ -107,10 +101,5 @@ func nodeTitle(n *layout.Node, label bool) string {
 			}
 		}
 	}
-	s := strings.Join(strings.Fields(strings.NewReplacer("\u200b", "", "\u00a0", " ").Replace(b.String())), " ")
-	if utf8.RuneCountInString(s) > maxOutlineTitleRunes {
-		r := []rune(s)
-		s = strings.TrimSpace(string(r[:maxOutlineTitleRunes]))
-	}
-	return s
+	return strings.Join(strings.Fields(strings.NewReplacer("\u200b", "", "\u00a0", " ").Replace(b.String())), " ")
 }

@@ -22,11 +22,6 @@ type fitRun struct {
 	last bool
 }
 
-// maxFitRuns bounds the runs a document fits to a width. Anti-DoS guard,
-// not spec-mandated: fitted text is a label of a few characters, a form
-// holds a few hundred; past it the runs print at their own width.
-const maxFitRuns = 1 << 16
-
 // maxFitWidth bounds the width text is fitted to, in points: 22 inches,
 // the widest page Word sets. Anti-DoS guard, not spec-mandated: a wider
 // value would only spread a run off any page.
@@ -139,7 +134,7 @@ func hasFitText(e *ooxml.Element, depth int) bool {
 // width val, in twips.
 func (d *document) fitGroup(rp resolvedPara, ps *css.Style, lineMult float64, group []*ooxml.Element, val string) {
 	width, ok := ooxml.Twips(val)
-	if !ok || width <= 0 || len(d.fits)+len(group) > maxFitRuns {
+	if !ok || width <= 0 {
 		return
 	}
 	width = min(width, maxFitWidth)

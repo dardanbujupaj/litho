@@ -20,11 +20,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxChunkSheets caps the style elements of an HTML chunk read. Anti-DoS
-// guard, not spec-mandated: each is parsed and indexed; a page holds a
-// few, an editor's export one.
-const maxChunkSheets = 64
-
 // chunkCSS is the author's styling of an HTML chunk: the styles the
 // cascade computes over the chunk with its style elements, its style
 // attributes and its presentational attributes (auth), and those it
@@ -61,12 +56,6 @@ type chunkCSS struct {
 	classP *css.Computed
 	plain  map[*dom.Node]bool
 }
-
-// maxCarriedSheets caps the style sheets the HTML chunks of a document
-// hand on to the chunks after them. Anti-DoS guard, not spec-mandated:
-// each later chunk's cascade reads them all, and a document may hold any
-// number of chunks; past it a chunk's rules stay with it.
-const maxCarriedSheets = 64
 
 // importedStyles is what Word's import of the HTML chunks of a document
 // makes document styles of: the style rules of the chunks so far that
@@ -189,7 +178,6 @@ func (d *document) chunkCascade(root *dom.Node) *chunkCSS {
 	classes := map[string]bool{} // the classes the chunk's elements carry
 	var plain map[*dom.Node]bool
 	var newKeys []string
-	read := 0
 	var visit func(n *dom.Node, depth int)
 	visit = func(n *dom.Node, depth int) {
 		if depth > maxChunkDepth || d.ctx.Err() != nil {
@@ -214,10 +202,6 @@ func (d *document) chunkCascade(root *dom.Node) *chunkCSS {
 					}
 				}
 			case atom.Style:
-				if read >= maxChunkSheets {
-					return
-				}
-				read++
 				if t := attrOf(n, "type"); t != "" && !strings.EqualFold(strings.TrimSpace(t), "text/css") {
 					return
 				}
@@ -246,9 +230,6 @@ func (d *document) chunkCascade(root *dom.Node) *chunkCSS {
 	// The chunk's rules that define a style are handed on once the chunk
 	// is read whole: a heading rule needs a heading of its level in it.
 	for _, sh := range sheets[1+len(cs.rules):] {
-		if len(cs.rules) >= maxCarriedSheets {
-			break
-		}
 		carried := 0
 		c := sh.Sheet.Filter(func(keys []string) bool {
 			if len(keys) == 0 || !wordStyleKeys(keys) {

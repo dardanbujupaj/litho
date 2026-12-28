@@ -2,6 +2,8 @@ package docx
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -244,23 +246,55 @@ func fragmentTexts(frags []typeset.Fragment) []string {
 	return out
 }
 
-// TestComments_TextBounded cuts a comment's text at typeset.MaxCommentText
-// bytes, on a character, with a warning.
-func TestComments_TextBounded(t *testing.T) {
+// TestComments_LongText keeps the whole text of a comment.
+func TestComments_LongText(t *testing.T) {
 	t.Parallel()
-	long := strings.Repeat("é", typeset.MaxCommentText)
+	long := strings.Repeat("é", 5_000)
 	body := `<w:p>` + rs("0") + tr("x") + re("0") + rf("0") + `</w:p>`
 	doc := convertBytes(t, docx(t, body, commentParts([][3]string{{"0", "Ada", long}}, nil, nil)), office.Options{Comments: models.CommentsAnnotations})
-	c := doc.Pages[0].Comments[0].Comment
-	if len(c.Text) > typeset.MaxCommentText || !strings.HasPrefix(long, c.Text) {
-		t.Errorf("text of %d bytes", len(c.Text))
+	if c := doc.Pages[0].Comments[0].Comment; c.Text != long {
+		t.Errorf("text of %d bytes, want %d", len(c.Text), len(long))
 	}
-	found := false
-	for _, w := range doc.Warnings {
-		found = found || w.Code == warn.LimitReached
-	}
-	if !found {
+	if len(doc.Warnings) != 0 {
 		t.Errorf("warnings %+v", doc.Warnings)
+	}
+}
+
+// TestComments_OverlappingRangesNestBounded writes every comment of a
+// paragraph whose ranges all overlap: past office.MaxOpenComments of them, a
+// comment is marked at the start of its range, with a warning.
+func TestComments_OverlappingRangesNestBounded(t *testing.T) {
+	t.Parallel()
+	const n = 300
+	var body strings.Builder
+	body.WriteString("<w:p>")
+	comments := make([][3]string, 0, n)
+	for i := range n {
+		id := strconv.Itoa(i)
+		comments = append(comments, [3]string{id, "Ada", "Note " + id + "."})
+		body.WriteString(rs(id) + tr("w"+id+" "))
+	}
+	for i := range n {
+		id := strconv.Itoa(i)
+		body.WriteString(re(id) + rf(id))
+	}
+	body.WriteString("</w:p>")
+	d := convertBytes(t, docx(t, body.String(), commentParts(comments, nil, nil)), office.Options{Comments: models.CommentsAnnotations})
+	ranges, points := map[*typeset.Comment]bool{}, map[*typeset.Comment]bool{}
+	for _, pg := range d.Pages {
+		for _, m := range pg.Comments {
+			if m.Lines == nil {
+				points[m.Comment] = true
+			} else {
+				ranges[m.Comment] = true
+			}
+		}
+	}
+	if len(ranges) != office.MaxOpenComments || len(points) != n-office.MaxOpenComments {
+		t.Errorf("%d ranges and %d points, want %d and %d", len(ranges), len(points), office.MaxOpenComments, n-office.MaxOpenComments)
+	}
+	if !slices.ContainsFunc(d.Warnings, func(w typeset.Warning) bool { return w.Code == warn.LimitReached }) {
+		t.Errorf("warnings %+v", d.Warnings)
 	}
 }
 

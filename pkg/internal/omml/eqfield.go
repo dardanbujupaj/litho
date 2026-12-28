@@ -1,14 +1,15 @@
 package omml
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/formula"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // ReadField reads instr, the instruction of a Word EQ field (ECMA-376 Part
@@ -21,23 +22,26 @@ import (
 // (\up) or subscript (\do), \d a space (\fo); \x draws its argument
 // without its box, and the spacing
 // options (\vs, \hs, \ba, \li, \ai, \di) are not read. Text is set
-// upright, as Word sets a field's text.
-func ReadField(instr string, families []string, style RunStyle) *Equation {
+// upright, as Word sets a field's text. It charges what it reads as [Read]
+// does, and fails as it does and past [models.Limits.MaxConvertDepth].
+func ReadField(ctx context.Context, instr string, families []string, style RunStyle) (*Equation, error) {
 	s := strings.TrimSpace(strings.ToValidUTF8(instr, "\uFFFD"))
 	if len(s) < 2 || !strings.EqualFold(s[:2], "EQ") || len(s) > 2 && s[2] != ' ' && s[2] != '\\' {
-		return nil
+		return nil, nil //nolint:nilnil // another field is no failure
 	}
-	p := &eqParser{s: s[2:], r: &reader{base: style}}
+	p := &eqParser{s: s[2:], r: &reader{base: style, ctx: ctx, mem: limits.BudgetFrom(ctx)}}
 	p.r.opts.Run = func(*ooxml.Element) RunStyle { return style }
 	nodes := p.seq(0, false)
-	if len(nodes) == 0 {
-		return nil
+	if p.r.err != nil || len(nodes) == 0 {
+		p.r.mem.Release(p.r.held)
+		return nil, p.r.err
 	}
 	q := &Equation{
 		root: &formula.Element{Name: "math", Children: nodes}, base: style, families: families,
-		fixups: p.r.fixups, cells: p.r.cells, warnings: p.r.warnings,
+		fixups: p.r.fixups, cells: p.r.cells,
+		mem: p.r.mem, held: p.r.held,
 	}
-	return q
+	return q, nil
 }
 
 // eqParser reads the switches of an EQ field.
@@ -47,12 +51,6 @@ type eqParser struct {
 	r *reader
 }
 
-// maxFieldBytes bounds the instruction an EQ field is read from. Anti-DoS
-// guard, not spec-mandated: Word stores a field instruction of at most
-// 255 characters an instrText element, and an equation field holds a few
-// dozen; past it the rest is left out.
-const maxFieldBytes = maxTextBytes
-
 // seq reads text and switches up to the end of the instruction or, in an
 // argument, up to the comma or closing parenthesis that ends it, depth
 // switches deep.
@@ -60,12 +58,12 @@ func (p *eqParser) seq(depth int, arg bool) []*formula.Element {
 	var out []*formula.Element
 	var text strings.Builder
 	flush := func() {
-		if t := strings.TrimSpace(text.String()); t != "" {
+		if t := strings.TrimSpace(text.String()); t != "" && p.r.take(tokenCost+int64(len(t))) {
 			out = append(out, &formula.Element{Name: "mtext", Text: t})
 		}
 		text.Reset()
 	}
-	for p.i < len(p.s) && p.i < maxFieldBytes {
+	for p.i < len(p.s) && p.r.err == nil {
 		c := p.s[p.i]
 		switch {
 		case arg && (c == ',' || c == ';' || c == ')'):
@@ -100,6 +98,9 @@ type eqOption struct {
 // field reads one switch, its options and its arguments, depth switches
 // deep, and returns its element.
 func (p *eqParser) field(depth int) *formula.Element {
+	if !p.enter(depth) {
+		return nil
+	}
 	name := strings.ToLower(p.s[p.i+1 : p.i+2])
 	p.i += 2
 	var opts []eqOption
@@ -139,8 +140,7 @@ func (p *eqParser) field(depth int) *formula.Element {
 	if p.i < len(p.s) && p.s[p.i] == '(' {
 		p.i++
 		for p.i < len(p.s) {
-			if depth > maxDepth || !p.r.admit(depth) {
-				p.skipArgs()
+			if !p.r.take(objectCost) {
 				return nil
 			}
 			args = append(args, p.seq(depth, true))
@@ -157,21 +157,15 @@ func (p *eqParser) field(depth int) *formula.Element {
 	return p.build(name, opts, args)
 }
 
-// skipArgs moves past the arguments being read, to the parenthesis that
-// closes them.
-func (p *eqParser) skipArgs() {
-	level := 1
-	for p.i < len(p.s) && level > 0 {
-		switch p.s[p.i] {
-		case '\\':
-			p.i++
-		case '(':
-			level++
-		case ')':
-			level--
-		}
-		p.i++
+// enter charges one more switch depth switches deep and reports whether it is
+// read. The switches nest in a text, whose length alone bounds them, where the
+// objects of an Office Math zone nest as its XML does: past
+// [models.Limits.MaxConvertDepth] the read fails, as that of the XML would.
+func (p *eqParser) enter(depth int) bool {
+	if limit := p.r.mem.Limits().MaxConvertDepth; depth > limit && p.r.err == nil {
+		p.r.err = limits.TooDeep(limit)
 	}
+	return p.r.take(objectCost)
 }
 
 // decodeRune returns the first character of s and its size in bytes, a
@@ -319,7 +313,7 @@ func (p *eqParser) array(opts []eqOption, args [][]*formula.Element) *formula.El
 	cols := 1
 	if v, ok := option(opts, "co"); ok {
 		if n, err := strconv.ParseInt(v, 10, 32); err == nil && n > 0 {
-			cols = int(min(n, maxMatrixCells)) // fits int: at most maxMatrixCells
+			cols = int(n) // fits int: parsed at 32 bits
 		}
 	}
 	j := Center
@@ -333,10 +327,6 @@ func (p *eqParser) array(opts []eqOption, args [][]*formula.Element) *formula.El
 	var aligns []*alignment
 	var tr *formula.Element
 	for i, a := range args {
-		if i >= maxMatrixCells {
-			p.r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("equation field array cells past the first %d were left out", maxMatrixCells))
-			break
-		}
 		if i%cols == 0 {
 			tr = el("mtr")
 			table.Children = append(table.Children, tr)

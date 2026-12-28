@@ -10,7 +10,7 @@ import (
 // the box, 640 bytes on a 64-bit platform, and what the layout builds
 // around it, its inline formatting state. The style it holds is charged
 // apart, once whatever the number of boxes holding it
-// ([limits.StyleCost]), and so are its shaped text ([paraRuneCost]), its
+// ([limits.StyleCost]), and so are its shaped text ([limits.ParaRuneCost]), its
 // line boxes ([lineCost]), their glyph runs ([limits.TextCost]) and what
 // it paints ([ditemCost]). A layout
 // pass holds its boxes until the next pass or the end of the layout, which
@@ -85,23 +85,11 @@ func (s *inlineState) chargeLine(l *lineBox) {
 	}
 }
 
-// paraRuneCost is what one character of a shaped paragraph costs the
-// conversion's memory budget: its shaped glyphs, advances, breaks and
-// levels, which the layout holds until block flow releases them
-// (release.go) or the engine is dropped.
-//
-// # Corpus evidence
-//
-//   - probe, html: 1 MiB of paragraphs shapes into about 1 million
-//     characters whose paragraphs hold 64 MiB of live heap, 64 bytes a
-//     character.
-const paraRuneCost = 64
-
 // paraCost is what one paragraph of an inline formatting context costs the
 // conversion's memory budget past those its boxes cover ([linesPerBox]), one
 // for each forced break: its [ifcPara] of 336 bytes, a run of 288 and its
 // [runInfo], which live as long as the layout. shapedParaCost is what its
-// shaped text holds beside its characters ([paraRuneCost]), its
+// shaped text holds beside its characters ([limits.ParaRuneCost]), its
 // [text.Paragraph] of 328 bytes, the small allocations of its slices and its
 // position indexes, which are released with it.
 //

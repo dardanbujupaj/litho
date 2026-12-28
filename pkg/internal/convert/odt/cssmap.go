@@ -1,12 +1,12 @@
 package odt
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -639,10 +639,14 @@ var tabTypes = map[string]css.TabAlign{"left": css.TabLeft, "center": css.TabCen
 //     its paragraphs of a -1 in first line indent prints at their 1 in
 //     indent, not on their right stop.
 func (b *builder) tabStops(ts *odf.Element, indent float64) []css.TabStop {
-	out := []css.TabStop{}
 	if b.tabsRelative {
 		indent = 0
 	}
+	key := tabListKey{ts, indent}
+	if out, known := b.tabLists[key]; known {
+		return out
+	}
+	out := []css.TabStop{}
 	for _, t := range ts.All(odf.NSStyle, "tab-stop") {
 		pos, ok := odf.Length(t.A(odf.NSStyle, "position"))
 		if !ok || pos < 0 {
@@ -650,10 +654,6 @@ func (b *builder) tabStops(ts *odf.Element, indent float64) []css.TabStop {
 		}
 		if pos < indent {
 			continue
-		}
-		if len(out) >= maxTabStops {
-			b.warn("tab stops", warn.LimitReached, warn.Omitted, fmt.Sprintf("a paragraph's tab stops past %d are left out", maxTabStops))
-			break
 		}
 		stop := css.TabStop{Pos: pos - indent, Align: tabTypes[t.A(odf.NSStyle, "type")]}
 		switch t.A(odf.NSStyle, "leader-text") {
@@ -685,18 +685,24 @@ func (b *builder) tabStops(ts *odf.Element, indent float64) []css.TabStop {
 		}
 		out = append(out, stop)
 	}
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j].Pos < out[j-1].Pos; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
+	out, err := b.stopLists.Sort(limits.BudgetFrom(b.ctx), out)
+	if err != nil {
+		b.stop(err)
+		return []css.TabStop{}
 	}
+	if b.tabLists == nil {
+		b.tabLists = map[tabListKey][]css.TabStop{}
+	}
+	b.tabLists[key] = out
 	return out
 }
 
-// maxTabStops bounds the tab stops of one paragraph: 64. Anti-DoS guard,
-// not spec-mandated: Writer's ruler holds a few dozen, and the layout
-// scans them per tab.
-const maxTabStops = 64
+// tabListKey names the stops of a paragraph: its style's style:tab-stops and
+// the indent they are read against.
+type tabListKey struct {
+	stops  *odf.Element
+	indent float64
+}
 
 // backgroundImage sets the background picture a style:background-image
 // names on st (ODF 1.3, Part 3, 17.3): its repeat and position.

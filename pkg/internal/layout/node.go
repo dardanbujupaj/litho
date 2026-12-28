@@ -752,6 +752,10 @@ type PageBox struct {
 	// WritingMode is the writing mode of the flow on the page under
 	// [Options.PageModes]; other layouts ignore it.
 	WritingMode css.WritingMode
+	// past is how far, in points, the flow of a vertical writing mode runs
+	// past the side of the page its lines run to before another page takes
+	// it, which [Part] sets.
+	past float64
 	// FootnoteRule, when not nil, is the separator drawn above the page's
 	// footnote area when the area holds a note, as Word and Writer draw
 	// one. nil draws none; the area's borders come from Footnote.
@@ -891,27 +895,23 @@ func Layout(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*
 // Part lays root out as [Layout] does, as a part of a page such as a header
 // or a text box: on one page, whatever [Options.MaxPages] says. Content that
 // runs past the bottom of opts.Page keeps its place below it, for the page the
-// part is placed on to cut, where Layout carries it on to another page. It
+// part is placed on to cut, where Layout carries it on to another page; in a
+// vertical writing mode it keeps its place past the side its lines run to. It
 // fails with an error wrapping [limits.ErrInputTooLarge] past the longest
 // length the engine holds.
-//
-// The pages of a part in a vertical writing mode follow each other across, so
-// what runs past the first is not kept.
 func Part(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*Result, error) {
 	opts.MaxPages = 1
 	res, err := Layout(ctx, root, fonts, opts)
 	if !errors.Is(err, limits.ErrTooManyPages) {
 		return res, err
 	}
+	opts.FittedLimit = maxLength
 	if principalMode(root, opts).Vertical() {
-		opts.MaxPages = 0
-		if res, err = Layout(ctx, root, fonts, opts); err == nil {
-			res.Keep(1)
-		}
+		opts.Page.past = maxLength - opts.Page.Width
 	} else {
-		opts.Page.Height, opts.FittedLimit = maxLength, maxLength
-		res, err = Layout(ctx, root, fonts, opts)
+		opts.Page.Height = maxLength
 	}
+	res, err = Layout(ctx, root, fonts, opts)
 	if errors.Is(err, limits.ErrTooManyPages) {
 		return nil, fmt.Errorf("%w: a part of a page longer than %d points, the most a page's geometry holds, which no setting raises", limits.ErrInputTooLarge, maxLength)
 	}

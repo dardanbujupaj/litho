@@ -71,6 +71,17 @@ func (d *document) chargeTree(n int64, what string) {
 	d.tree.held += n
 }
 
+// take charges count parts of size bytes each that the converter keeps
+// until the conversion ends, recording the refusal; it reports whether the
+// budget holds them.
+func (d *document) take(count int, size int64, what string) bool {
+	if err := d.mem.ChargeUnits(int64(count), size, what); err != nil {
+		d.stop(err)
+		return false
+	}
+	return true
+}
+
 // elementLive is what an element of a parsed tree holds of the heap
 // once the parse has ended, its strings aside: its node, its attribute
 // slots and its slot in its parent. A parse is charged
@@ -149,7 +160,7 @@ func (d *document) releaseRoot(secs []*section) {
 func (d *document) forgetElements(root *ooxml.Element) int64 {
 	r := d.revisions
 	tables := []map[*ooxml.Element]bool{r.marked, r.markEnd, r.markStart, r.moved}
-	keyed := len(d.fits) > 0 || len(d.captions) > 0 || len(d.noteBuilds) > 0 || slices.ContainsFunc(tables, func(m map[*ooxml.Element]bool) bool { return len(m) > 0 })
+	keyed := len(d.fits) > 0 || len(d.captions) > 0 || len(d.noteSizes) > 0 || slices.ContainsFunc(tables, func(m map[*ooxml.Element]bool) bool { return len(m) > 0 })
 	var n int64
 	stack := []*ooxml.Element{root}
 	for len(stack) > 0 {
@@ -159,7 +170,7 @@ func (d *document) forgetElements(root *ooxml.Element) int64 {
 		if keyed {
 			delete(d.fits, e)
 			delete(d.captions, e)
-			delete(d.noteBuilds, e)
+			delete(d.noteSizes, e)
 			for _, m := range tables {
 				delete(m, e)
 			}

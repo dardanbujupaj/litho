@@ -87,30 +87,19 @@ func TestDataBinding_DeepStore(t *testing.T) {
 	}
 }
 
-// TestDataBinding_VisitsBounded stops the bindings of a document once
-// they visited [maxBindingVisits] store nodes in all: the controls past it
-// keep their cached text, with a warning, where each walking a large
-// store multiplies its size by the controls.
-func TestDataBinding_VisitsBounded(t *testing.T) {
+// TestDataBinding_ManyControls shows the store's value in every control of a
+// document of more than any template binds, each of whose bindings walks a
+// large store, and stops when the context does.
+func TestDataBinding_ManyControls(t *testing.T) {
 	t.Parallel()
-	const nodes = 100_000
+	const nodes, controls = 10_000, 600
 	store := `<r xmlns="urn:test">` + strings.Repeat(`<e/>`, nodes) + `<v>found</v></r>`
 	const id = "{11111111-2222-3333-4444-555555555555}"
-	body := strings.Repeat(boundControl(`<w:text/>`, "xmlns:ns0='urn:test'", "/ns0:r[1]/ns0:v[1]", id, "cached"), 64)
-	doc := convertBytes(t, boundPackage(t, body, store), office.Options{})
-	got := docText(doc)
-	if n := strings.Count(got, "found"); n == 0 || n >= 64 {
-		t.Errorf("%d controls show the store, want some, not all 64", n)
-	}
-	if !strings.Contains(got, "cached") {
-		t.Errorf("text %q, want the controls past the cap cached", got)
-	}
-	found := false
-	for _, w := range doc.Warnings {
-		found = found || strings.Contains(w.Message, "data nodes")
-	}
-	if !found {
-		t.Errorf("warnings %+v, want the cap's", doc.Warnings)
+	body := strings.Repeat(boundControl(`<w:text/>`, "xmlns:ns0='urn:test'", "/ns0:r[1]/ns0:v[1]", id, "cached"), controls)
+	data := boundPackage(t, body, store)
+	doc := convertBytes(t, data, office.Options{})
+	if n := strings.Count(docText(doc), "found"); n != controls || len(doc.Warnings) != 0 {
+		t.Errorf("%d controls show the store, want %d; warnings %+v", n, controls, doc.Warnings)
 	}
 }
 
@@ -124,8 +113,7 @@ func TestPrefixMap(t *testing.T) {
 }
 
 // FuzzBindingPath parses any expression as a binding path and walks a
-// small store with it: neither panics, and a walk returns at most
-// maxBoundText bytes.
+// small store with it: neither panics.
 func FuzzBindingPath(f *testing.F) {
 	f.Add("/ns0:inv[1]/ns0:customer[1]")
 	f.Add("/*[name()='ns0:inv']/*[name()='f:field' and @ref='x']/@text")
@@ -136,14 +124,12 @@ func FuzzBindingPath(f *testing.F) {
 		f.Fatal(err)
 	}
 	ns := map[string]string{"ns0": "urn:test", "f": "urn:f"}
-	f.Fuzz(func(t *testing.T, expr string) {
+	f.Fuzz(func(_ *testing.T, expr string) {
 		p, ok := parseBindingPath(expr, ns)
 		if !ok {
 			return
 		}
-		left := maxBindingVisits
-		if v, _ := p.value(store, &left); len(v) > maxBoundText {
-			t.Errorf("value of %d bytes", len(v))
-		}
+		d := &document{ctx: context.Background()}
+		_, _ = d.boundValue(p, store)
 	})
 }

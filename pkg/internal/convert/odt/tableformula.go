@@ -173,14 +173,23 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 	// still spans, the first column of that cell and its width.
 	type span struct{ rows, first, width int }
 	var below []span
-	cells := 0
+	widest := widestSpan(t)
+	// hold charges n boxes of the grid.
+	hold := func(n int) bool {
+		if tc.b.tree != nil {
+			tc.b.chargeTree(int64(n)*tableBoxCost, "table formula cells")
+		} else {
+			tc.b.take(n, tableBoxCost, "table formula cells")
+		}
+		return tc.b.err == nil && !tc.b.stop(tc.b.ctx.Err())
+	}
 	var walk func(el *odf.Element, depth int)
 	walk = func(el *odf.Element, depth int) {
 		if depth > odf.MaxDepth {
 			return
 		}
 		for _, k := range el.Children {
-			if k.Name.Space != odf.NSTable || cells > maxTableCells {
+			if k.Name.Space != odf.NSTable {
 				continue
 			}
 			switch k.Name.Local {
@@ -188,6 +197,9 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 				walk(k, depth+1)
 			case "table-row":
 				for range repeat(k, "number-rows-repeated") {
+					if !hold(1) {
+						return
+					}
 					var row []wbox
 					// skip counts the covered cells after a cell spanning
 					// columns, which take no column of their own.
@@ -198,8 +210,8 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 							continue
 						}
 						for range repeat(c, "number-columns-repeated") {
-							if cells++; cells > maxTableCells {
-								break
+							if !hold(1) {
+								return
 							}
 							if covered && skip > 0 {
 								skip--
@@ -212,14 +224,14 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 								col++
 								continue
 							}
-							w := min(max(attrInt(c, "number-columns-spanned"), 1), maxRepeat)
-							if col+w > maxTableCells {
-								break
-							}
-							h := min(max(attrInt(c, "number-rows-spanned"), 1), maxRepeat)
+							w := min(max(attrInt(c, "number-columns-spanned"), 1), widest)
+							h := max(attrInt(c, "number-rows-spanned"), 1)
 							row = append(row, wbox{cell: c, l: col, r: col + w, top: len(g.rows), bot: len(g.rows) + h})
 							tc.owner[c] = t
 							if h > 1 {
+								if !hold(max(col+w-len(below), 0)) {
+									return
+								}
 								for len(below) < col+w {
 									below = append(below, span{})
 								}
@@ -235,9 +247,6 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 						if below[i].rows > 0 {
 							below[i].rows--
 						}
-					}
-					if tc.b.tree != nil {
-						tc.b.chargeTree(int64(len(row))*tableBoxCost, "table formula cells")
 					}
 					g.rows = append(g.rows, row)
 				}

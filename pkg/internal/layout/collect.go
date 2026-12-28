@@ -13,6 +13,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/formula"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -728,7 +729,7 @@ func (e *engine) shapePara(b *box, p *ifcPara) {
 		opts.Direction = text.DirectionAuto
 	}
 	before := e.held
-	n := int64(p.n) * paraRuneCost
+	n := int64(p.n) * limits.ParaRuneCost
 	if p.uncovered {
 		n += shapedParaCost
 	}

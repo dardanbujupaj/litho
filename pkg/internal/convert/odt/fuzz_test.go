@@ -40,7 +40,7 @@ func FuzzBuild(f *testing.F) {
 // newFuzzBuilder returns a builder of pkg's layout tree without fonts.
 func newFuzzBuilder(pkg *odf.Package) *builder {
 	b := &builder{
-		ctx: context.Background(), pkg: pkg, styles: odf.NewStyles(pkg),
+		ctx: context.Background(), pkg: pkg, styles: odf.NewStyles(nil, pkg),
 		metricsCache: map[string][2]float64{}, warned: map[string]bool{}, pics: map[string]picResult{},
 		meta: map[*layout.Node]paraMeta{}, tabsRelative: true,
 	}
@@ -59,12 +59,12 @@ func FuzzComments(f *testing.F) {
 		`<text:p>` + ann("y", "C", "r", ` loext:parent-name="x"`) + `e` + annEnd("y") + `</text:p>`
 	f.Add(flat(seed))
 	f.Add(flat(seed)[:200])
-	// Ranges that all overlap, past maxOpenComments.
+	// Ranges that all overlap, past office.MaxOpenComments.
 	overlap := `<text:p>`
-	for i := range maxOpenComments + 2 {
+	for i := range office.MaxOpenComments + 2 {
 		overlap += ann(fmt.Sprint("o", i), "A", "n", "") + `w`
 	}
-	for i := range maxOpenComments + 2 {
+	for i := range office.MaxOpenComments + 2 {
 		overlap += annEnd(fmt.Sprint("o", i))
 	}
 	f.Add(flat(overlap + `</text:p>`))

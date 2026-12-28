@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -896,5 +897,26 @@ func TestTable_CostsCoverTheirTypes(t *testing.T) {
 	}
 	if n := unsafe.Sizeof(tableCol{}); n > tableColCost {
 		t.Errorf("a column takes %d bytes, charged %d", n, tableColCost)
+	}
+}
+
+// TestTable_ManyColumns lays out a row of cells each in a column of its own:
+// a table visits its columns once for all of them, not once for each.
+func TestTable_ManyColumns(t *testing.T) {
+	if raceEnabled {
+		t.Skip("runs in one goroutine, where the race detector has nothing to report")
+	}
+	const n = 60_000
+	cells, cols := make([]*Node, n), make([]*Node, n)
+	for i := range n {
+		cells[i], cols[i] = td(nil, ""), col(nil)
+	}
+	root := doc(table(mods(func(s *css.Style) {
+		s.BorderCollapse, s.WordRules, s.TableLayout = css.CollapseBorders, 1, css.TableFixed
+	}), append(cols, tr(nil, cells...))...))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := Layout(ctx, root, ahem(t), Options{Page: page(1000, 1000)}); err != nil {
+		t.Fatal(err)
 	}
 }

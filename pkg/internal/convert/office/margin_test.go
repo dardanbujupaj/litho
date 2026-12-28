@@ -163,7 +163,7 @@ func TestPageHeights_OnlyInTheMargin(t *testing.T) {
 func TestMarginNotes_LongCommentCut(t *testing.T) {
 	fonts := marginFonts(t)
 	span := &typeset.StructElem{Role: "Annot"}
-	c := &typeset.Comment{Text: strings.Repeat("word ", 4*typeset.MaxCommentText/5)}
+	c := &typeset.Comment{Text: strings.Repeat("word ", 2_000)}
 	pg := &typeset.Page{Width: 600, Height: 800, Comments: []typeset.CommentMark{{Comment: c, At: typeset.Rect{X: 10, Y: 10, Width: 5, Height: 5}, Parent: span}}}
 	if err := NewMarginNotes(context.Background(), fonts, "Liberation Serif", 12).Page(0, pg); err != nil {
 		t.Fatal(err)

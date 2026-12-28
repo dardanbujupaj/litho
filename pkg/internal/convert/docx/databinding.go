@@ -1,13 +1,12 @@
 package docx
 
 import (
-	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // relCustomXML and relCustomXMLProps are the relationship types of a
@@ -22,38 +21,47 @@ const (
 // Part 1, 22.5).
 const nsCustomXML = "http://schemas.openxmlformats.org/officeDocument/2006/customXml"
 
-// maxBoundControls caps the data bindings a document evaluates. Anti-DoS
-// guard, not spec-mandated: each walks one path of a data store, and a
-// template binds a few dozen controls.
-const maxBoundControls = 512
-
-// maxBindingXPath caps the length of a binding's XPath expression and of
-// its prefix mappings. Anti-DoS guard, not spec-mandated: Word writes a
-// path of a few steps.
-const maxBindingXPath = 2048
-
-// maxBoundText caps the bytes of text a binding gathers from the node it
-// selects. Anti-DoS guard, not spec-mandated: a bound control shows a
-// value a person typed, a few words.
-const maxBoundText = 64 << 10
-
-// maxBindingVisits caps the store nodes the bindings of a document visit
-// in all, the nodes their paths step over and those whose text they
-// gather. Anti-DoS guard, not spec-mandated: each of [maxBoundControls]
-// bindings may walk a whole store, and a template's few dozen controls
-// select a few nodes of a small one.
-const maxBindingVisits = 1 << 22
-
 // bindings holds the custom XML data stores of a document, by item ID,
-// read on the first binding, and the store nodes the bindings visited.
+// read on the first binding.
 type bindings struct {
-	read   bool
-	parts  map[string]string
-	trees  map[string]*ooxml.Element
-	count  int
-	visits int
-	warned bool
+	read  bool
+	parts map[string]string
+	trees map[string]*ooxml.Element
+	// values holds what each binding selects, by its attributes: the controls
+	// that repeat one value each name it alike.
+	values map[bindingKey]boundTo
+	// index holds the children of the store elements the paths step into, and
+	// texts the string value of each element they select.
+	index map[*ooxml.Element]*storeIndex
+	texts map[*ooxml.Element]string
 }
+
+// storeIndex is the children of an element of a data store in document order,
+// by what a step tests of them, each map made at the first step that asks.
+type storeIndex struct {
+	names, locals, attrs map[storeName][]*ooxml.Element
+}
+
+// storeName is what one test of a step asks of an element: its name, its local
+// name alone, or an attribute's name and value.
+type storeName struct{ space, local, value string }
+
+// storeEntryCost is what an entry of a [storeIndex] holds: the name, its list
+// and the child's slot in it.
+const storeEntryCost = int64(unsafe.Sizeof(storeName{})+unsafe.Sizeof([]*ooxml.Element{}))*2 + 8
+
+// bindingKey is the attributes of a w:dataBinding.
+type bindingKey struct{ store, path, mappings string }
+
+// boundTo is the text a binding selects, ok false for none.
+type boundTo struct {
+	text string
+	ok   bool
+}
+
+// bindingCost is what a binding kept in [bindings.values] holds of the
+// conversion's memory budget beside its text and its attributes.
+const bindingCost = 192
 
 // storeKey normalises a data store item ID: braces and case do not
 // distinguish one (ECMA-376 Part 1, 22.5.2.1 itemID is a GUID).
@@ -83,38 +91,27 @@ func (d *document) boundText(pr *ooxml.Element) (string, bool) {
 		return "", false
 	}
 	expr, mappings := attrOr(db, "xpath"), attrOr(db, "prefixMappings")
-	if expr == "" || len(expr) > maxBindingXPath || len(mappings) > maxBindingXPath {
+	if expr == "" {
 		return "", false
 	}
-	path, ok := parseBindingPath(expr, prefixMap(mappings))
-	if !ok {
-		return "", false
+	key := bindingKey{attrOr(db, "storeItemID"), expr, mappings}
+	if v, known := d.bound.values[key]; known {
+		return v.text, v.ok
 	}
-	b := &d.bound
-	if b.count >= maxBoundControls {
-		if !b.warned {
-			b.warned = true
-			d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("content controls past %d show their cached text, not their bound data", maxBoundControls))
+	var v boundTo
+	if path, ok := parseBindingPath(expr, prefixMap(mappings)); ok {
+		if tree := d.dataStore(key.store); tree != nil {
+			v.text, v.ok = d.boundValue(path, tree)
 		}
+	}
+	if !d.take(1, bindingCost+int64(len(key.store)+len(expr)+len(mappings)), "data bindings") {
 		return "", false
 	}
-	b.count++
-	tree := d.dataStore(attrOr(db, "storeItemID"))
-	if tree == nil {
-		return "", false
+	if d.bound.values == nil {
+		d.bound.values = map[bindingKey]boundTo{}
 	}
-	if b.visits >= maxBindingVisits {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("content controls whose bindings read past %d data nodes show their cached text", maxBindingVisits))
-		return "", false
-	}
-	left := maxBindingVisits - b.visits
-	v, ok := path.value(tree, &left)
-	b.visits = maxBindingVisits - left
-	if left <= 0 {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("content controls whose bindings read past %d data nodes show their cached text", maxBindingVisits))
-		return "", false
-	}
-	return v, ok
+	d.bound.values[key] = v
+	return v.text, v.ok
 }
 
 // dataStore returns the parsed custom XML part of the data store id, read
@@ -236,14 +233,13 @@ type bindingPath []bindingStep
 // alone: the store's tree keeps no prefixes, and a template names an
 // element by the prefix its store declares, which may bind another URI
 // than the mappings'. false for any other expression, an unknown prefix,
-// or past [maxBindingSteps] steps: such a binding keeps the control's
-// cached text. Each step tests each child of the node before it once, so
+// such a binding keeps the control's cached text. Each step tests each child of the node before it once, so
 // a walk costs at most the store's size.
 func parseBindingPath(expr string, ns map[string]string) (bindingPath, bool) {
 	var path bindingPath
 	s := strings.TrimSpace(expr)
 	for s != "" {
-		if s[0] != '/' || len(path) >= maxBindingSteps || len(path) > 0 && path[len(path)-1].attr {
+		if s[0] != '/' || len(path) > 0 && path[len(path)-1].attr {
 			return nil, false
 		}
 		s = s[1:]
@@ -299,9 +295,6 @@ func (st *bindingStep) predicate(p string, ns map[string]string) bool {
 		return n >= 1
 	}
 	for part := range strings.SplitSeq(p, " and ") {
-		if len(st.conds) >= maxBindingConds {
-			return false
-		}
 		lhs, lit, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if !ok {
 			return false
@@ -333,10 +326,6 @@ func (st *bindingStep) predicate(p string, ns map[string]string) bool {
 	return true
 }
 
-// maxBindingConds caps the conditions of one step. Anti-DoS guard, not
-// spec-mandated: a template names an element and one attribute.
-const maxBindingConds = 8
-
 // literal returns the string an XPath literal quoted with ' or " holds.
 func literal(s string) (string, bool) {
 	if len(s) < 2 || s[0] != s[len(s)-1] || s[0] != '\'' && s[0] != '"' || strings.IndexByte(s[1:len(s)-1], s[0]) >= 0 {
@@ -362,11 +351,6 @@ func resolveName(s string, ns map[string]string) (space, local, rest string, ok 
 	}
 	return "", qn, s[n:], true
 }
-
-// maxBindingSteps caps the steps of a binding path. Anti-DoS guard, not
-// spec-mandated: Word writes a step per level of a store a few levels
-// deep.
-const maxBindingSteps = 256
 
 // qnameLen returns the length of the qualified name at the start of s: a
 // name, or two joined by one colon; 0 for none.
@@ -421,17 +405,19 @@ func (st *bindingStep) matches(e *ooxml.Element) bool {
 	return true
 }
 
-// value walks the path from root, the store's document element, and
+// bindingCheckEvery is how many store nodes are visited between two checks of
+// the context: each control may walk a whole store.
+const bindingCheckEvery = 4096
+
+// boundValue walks the path p from root, the store's document element, and
 // returns the string value of the node it selects: an attribute's value,
-// or an element's text and its descendants' in document order, at most
-// [maxBoundText] bytes. false when no node matches a step. Each node it
-// visits takes one from left, and it stops where left runs out.
-func (p bindingPath) value(root *ooxml.Element, left *int) (string, bool) {
+// or an element's text and its descendants' in document order.
+// false when no node matches a step, or once the conversion has failed.
+func (d *document) boundValue(p bindingPath, root *ooxml.Element) (string, bool) {
 	if root == nil || len(p) == 0 {
 		return "", false
 	}
-	cur := []*ooxml.Element{root}
-	var last *ooxml.Element
+	last := &ooxml.Element{Children: []*ooxml.Element{root}}
 	for _, st := range p {
 		if st.attr {
 			if v, ok := last.AttrNS(st.space, st.local); ok {
@@ -439,44 +425,130 @@ func (p bindingPath) value(root *ooxml.Element, left *int) (string, bool) {
 			}
 			return "", false
 		}
-		var pick *ooxml.Element
-		seen := 0
-		for _, e := range cur {
-			if *left--; *left <= 0 {
-				return "", false
-			}
-			if st.matches(e) {
-				seen++
-				if st.index == 0 || seen == st.index {
-					pick = e
-					break
-				}
-			}
-		}
+		pick := d.storeChild(last, &st)
 		if pick == nil {
 			return "", false
 		}
-		last, cur = pick, pick.Children
+		last = pick
+	}
+	if text, known := d.bound.texts[last]; known {
+		return text, true
 	}
 	var b strings.Builder
-	gatherText(last, &b, 0, left)
-	return strings.ToValidUTF8(b.String(), ""), true
+	d.gatherText(last, &b, 0)
+	text := strings.ToValidUTF8(b.String(), "")
+	if d.bound.texts == nil {
+		d.bound.texts = map[*ooxml.Element]string{}
+	}
+	d.bound.texts[last] = text
+	return text, true
+}
+
+// fewChildren is how many children of a store element a step reads through
+// rather than index.
+const fewChildren = 16
+
+// storeChild returns the child of the store element e the step st selects,
+// nil for none.
+func (d *document) storeChild(e *ooxml.Element, st *bindingStep) *ooxml.Element {
+	kids, exact := e.Children, false
+	if len(kids) > fewChildren {
+		kids, exact = d.storeKids(e, st)
+	}
+	n := max(st.index, 1)
+	if exact {
+		if n > len(kids) {
+			return nil
+		}
+		return kids[n-1]
+	}
+	for _, k := range kids {
+		if !d.visitStore() {
+			return nil
+		}
+		if !st.matches(k) {
+			continue
+		}
+		if n--; n == 0 {
+			return k
+		}
+	}
+	return nil
+}
+
+// storeKids returns the children of e that pass the test of st the fewest
+// pass, exact when it is the only one.
+func (d *document) storeKids(e *ooxml.Element, st *bindingStep) (kids []*ooxml.Element, exact bool) {
+	ix := d.bound.index[e]
+	if ix == nil {
+		if d.bound.index == nil {
+			d.bound.index = map[*ooxml.Element]*storeIndex{}
+		}
+		ix = &storeIndex{}
+		d.bound.index[e] = ix
+	}
+	kids, tests := e.Children, 0
+	narrow := func(m *map[storeName][]*ooxml.Element, name storeName, names func(k *ooxml.Element, add func(storeName))) {
+		if *m == nil {
+			*m = map[storeName][]*ooxml.Element{}
+			for _, k := range e.Children {
+				names(k, func(n storeName) {
+					if d.visitStore() && d.take(1, storeEntryCost, "data bindings") {
+						(*m)[n] = append((*m)[n], k)
+					}
+				})
+			}
+		}
+		tests++
+		if found := (*m)[name]; len(found) < len(kids) {
+			kids = found
+		}
+	}
+	if !st.any {
+		narrow(&ix.names, storeName{space: st.space, local: st.local}, func(k *ooxml.Element, add func(storeName)) {
+			add(storeName{space: k.Space, local: k.Local})
+		})
+	}
+	for _, c := range st.conds {
+		if !c.attr {
+			narrow(&ix.locals, storeName{local: c.local}, func(k *ooxml.Element, add func(storeName)) {
+				add(storeName{local: k.Local})
+			})
+			continue
+		}
+		narrow(&ix.attrs, storeName{space: c.space, local: c.local, value: c.value}, func(k *ooxml.Element, add func(storeName)) {
+			for _, a := range k.Attrs {
+				add(storeName{space: a.Name.Space, local: a.Name.Local, value: a.Value})
+			}
+		})
+	}
+	return kids, tests <= 1
+}
+
+// visitStore counts a visited node of a data store and reports whether the
+// walk goes on: it ends with the context and with the conversion.
+func (d *document) visitStore() bool {
+	d.storeVisits++
+	if d.storeVisits%bindingCheckEvery == 0 {
+		d.stop(d.ctx.Err())
+	}
+	return d.err == nil
 }
 
 // gatherText appends the text of e and of its descendants to b, in
-// document order, while b holds less than [maxBoundText] bytes and left
-// is above 0, taking one from it a node.
-func gatherText(e *ooxml.Element, b *strings.Builder, depth int, left *int) {
-	if depth > maxNesting || b.Len() >= maxBoundText || *left <= 0 {
+// document order, charged as [document.take] does.
+func (d *document) gatherText(e *ooxml.Element, b *strings.Builder, depth int) {
+	if depth > maxNesting || !d.visitStore() {
 		return
 	}
-	*left--
 	if len(e.Children) == 0 {
-		b.WriteString(e.Text[:min(len(e.Text), maxBoundText-b.Len())])
+		if d.take(len(e.Text), 1, "bound text") {
+			b.WriteString(e.Text)
+		}
 		return
 	}
 	for _, k := range e.Children {
-		gatherText(k, b, depth+1, left)
+		d.gatherText(k, b, depth+1)
 	}
 }
 

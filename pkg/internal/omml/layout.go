@@ -11,9 +11,9 @@ import (
 // fixup is what the layout of an equation measures and sizes before it
 // lays the equation out.
 type fixup interface {
-	// fix measures what it needs laid out by s in st and sets the
+	// fix measures what it needs laid out by m in st and sets the
 	// attributes or children that depend on it.
-	fix(ctx context.Context, s *formula.Setter, st formula.Style) error
+	fix(m *formula.Measurer, st formula.Style) error
 }
 
 // rule is the rule of an m:bar (22.1.2.7): an mspace as wide as the base,
@@ -42,11 +42,11 @@ type overstrike struct {
 	justify     Justify
 }
 
-func (o *overstrike) fix(ctx context.Context, s *formula.Setter, st formula.Style) error {
+func (o *overstrike) fix(m *formula.Measurer, st formula.Style) error {
 	widths := make([]float64, len(o.parts))
 	widest := 0.0
 	for i, part := range o.parts {
-		b, err := s.Layout(ctx, &formula.Element{Name: "mrow", Children: []*formula.Element{part}}, st)
+		b, err := m.Measure(&formula.Element{Name: "mrow", Children: []*formula.Element{part}}, st)
 		if err != nil {
 			return err
 		}
@@ -94,14 +94,14 @@ type growth struct {
 	fences, content []*formula.Element
 }
 
-func (g *growth) fix(ctx context.Context, s *formula.Setter, st formula.Style) error {
-	c, err := s.Layout(ctx, &formula.Element{Name: "mrow", Children: g.content}, st)
+func (g *growth) fix(m *formula.Measurer, st formula.Style) error {
+	c, err := m.Measure(&formula.Element{Name: "mrow", Children: g.content}, st)
 	if err != nil {
 		return err
 	}
 	for _, f := range g.fences {
 		glyph := &formula.Element{Name: "mo", Text: f.Text, Attrs: []formula.Attr{{Name: "stretchy", Value: "false"}}}
-		b, err := s.Layout(ctx, glyph, st)
+		b, err := m.Measure(glyph, st)
 		if err != nil {
 			return err
 		}
@@ -129,7 +129,7 @@ type rowSpacing struct {
 	exact float64
 }
 
-func (r *rowSpacing) fix(_ context.Context, _ *formula.Setter, st formula.Style) error {
+func (r *rowSpacing) fix(_ *formula.Measurer, st formula.Style) error {
 	pitch := float64(r.lines*(rowAscent+rowDescent)) * st.Size
 	if r.exact > 0 {
 		pitch = r.exact
@@ -150,8 +150,8 @@ func (r *rowSpacing) fix(_ context.Context, _ *formula.Setter, st formula.Style)
 // ruleThickness is the thickness of an m:bar's rule, in em.
 const ruleThickness = 0.04
 
-func (r *rule) fix(ctx context.Context, s *formula.Setter, st formula.Style) error {
-	b, err := s.Layout(ctx, &formula.Element{Name: "mrow", Children: []*formula.Element{r.base}}, st)
+func (r *rule) fix(m *formula.Measurer, st formula.Style) error {
+	b, err := m.Measure(&formula.Element{Name: "mrow", Children: []*formula.Element{r.base}}, st)
 	if err != nil {
 		return err
 	}
@@ -181,6 +181,10 @@ type alignment struct {
 	justify Justify
 }
 
+// maxMeasured is the most segments of a row [alignment.fix] lays out together
+// to measure how far one reaches.
+const maxMeasured = 16
+
 // Layout lays the equation out with s in style st, the equation's
 // [Equation.Style] or one the converter adjusts.
 func (q *Equation) Layout(ctx context.Context, s *formula.Setter, st formula.Style) (*formula.Box, error) {
@@ -191,17 +195,17 @@ func (q *Equation) Layout(ctx context.Context, s *formula.Setter, st formula.Sty
 		cell.Padding = [4]float64{0, float64(cellSpace * st.Size), 0, float64(cellSpace * st.Size)}
 		c.Style = &cell
 	}
+	// The fixups run from the innermost out, so that each measures parts
+	// whose own are done.
+	m := s.Measurer(ctx)
 	for _, f := range q.fixups {
-		if err := f.fix(ctx, s, measure); err != nil {
+		if err := f.fix(m, measure); err != nil {
+			m.Close()
 			return nil, err
 		}
 	}
-	box, err := s.Layout(ctx, q.root, st)
-	if err != nil {
-		return nil, err
-	}
-	box.Warnings = append(append([]typeset.Warning(nil), q.warnings...), box.Warnings...)
-	return box, nil
+	m.Close()
+	return s.Layout(ctx, q.root, st)
 }
 
 // fix fills each cell of a with its segments and the spaces that align
@@ -218,7 +222,7 @@ func (q *Equation) Layout(ctx context.Context, s *formula.Setter, st formula.Sty
 // A segment is measured as the width the row reaches at its end less the
 // width it reaches at its start, so that an operator at a mark keeps the
 // spacing it takes in the row.
-func (a *alignment) fix(ctx context.Context, s *formula.Setter, st formula.Style) error {
+func (a *alignment) fix(m *formula.Measurer, st formula.Style) error {
 	marks := false
 	for _, r := range a.rows {
 		if len(r) > 1 {
@@ -236,7 +240,7 @@ func (a *alignment) fix(ctx context.Context, s *formula.Setter, st formula.Style
 		if len(row.Children) == 0 {
 			return 0, nil
 		}
-		b, err := s.Layout(ctx, row, st)
+		b, err := m.Measure(row, st)
 		if err != nil {
 			return 0, err
 		}
@@ -249,10 +253,19 @@ func (a *alignment) fix(ctx context.Context, s *formula.Setter, st formula.Style
 	widths := make([][]float64, len(a.rows))
 	widest := make([]float64, cols)
 	for i, r := range a.rows {
-		widths[i] = make([]float64, cols)
-		prev := 0.0
+		widths[i] = make([]float64, len(r))
+		prev, from := 0.0, 0
 		for j := range r {
-			reach, err := width(r[:j+1])
+			if j-from == maxMeasured {
+				// The reach is measured again from closer by: a row of many
+				// marks would else be laid out once a mark, whole.
+				from = j - maxMeasured/2
+				var err error
+				if prev, err = width(r[from:j]); err != nil {
+					return err
+				}
+			}
+			reach, err := width(r[from : j+1])
 			if err != nil {
 				return err
 			}
@@ -264,10 +277,16 @@ func (a *alignment) fix(ctx context.Context, s *formula.Setter, st formula.Style
 	em := func(v float64) *formula.Element {
 		return space(strconv.FormatFloat(v/st.Size, 'f', 4, 64) + "em")
 	}
+	// after[j] is the room the columns from j on take, which one space fills
+	// at the end of a row that has none of them.
+	after := make([]float64, cols+1)
+	for j := cols - 1; j >= 0; j-- {
+		after[j] = after[j+1] + widest[j]
+	}
 	for i, r := range a.rows {
 		cell := a.cells[i]
 		cell.Children = nil
-		for j := range cols {
+		for j := range r {
 			rest := float64(widest[j] - widths[i][j])
 			right := j%2 == 0
 			if !marks {
@@ -276,12 +295,13 @@ func (a *alignment) fix(ctx context.Context, s *formula.Setter, st formula.Style
 			if right && rest > 0 {
 				cell.Children = append(cell.Children, em(rest))
 			}
-			if j < len(r) {
-				cell.Children = append(cell.Children, r[j]...)
-			}
+			cell.Children = append(cell.Children, r[j]...)
 			if !right && rest > 0 {
 				cell.Children = append(cell.Children, em(rest))
 			}
+		}
+		if rest := after[len(r)]; rest > 0 {
+			cell.Children = append(cell.Children, em(rest))
 		}
 	}
 	return nil

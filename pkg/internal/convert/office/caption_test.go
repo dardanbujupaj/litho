@@ -1,9 +1,6 @@
 package office
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // TestFigureSequence holds the sequences that number figures: any name
 // but those of tables, equations and text, without case.
@@ -18,12 +15,9 @@ func TestFigureSequence(t *testing.T) {
 	}
 }
 
-// TestCaption collapses a caption's white space and bounds it.
+// TestCaption collapses a caption's white space.
 func TestCaption(t *testing.T) {
-	if got := Caption("  Figure\t1:\n  Sales  "); got != "Figure 1: Sales" {
+	if got := Caption(nil, "  Figure\t1:\n  Sales  "); got != "Figure 1: Sales" {
 		t.Errorf("Caption = %q", got)
-	}
-	if got := Caption(strings.Repeat("é", MaxAltText)); len(got) > MaxAltText || strings.ContainsRune(got, '�') {
-		t.Errorf("Caption of %d bytes, want at most %d whole characters", len(got), MaxAltText)
 	}
 }

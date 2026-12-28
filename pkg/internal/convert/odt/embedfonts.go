@@ -21,7 +21,7 @@ var embeddedFormats = map[string]bool{"": true, "truetype": true, "opentype": tr
 // embed its fonts: a run in a family the document embeds draws with the
 // embedded face of its style, as LibreOffice prints it, whether or not
 // the family is installed. The faces load as the DOCX converter's do
-// ([office.EmbeddedFonts]): the same caps, and a program whose licence
+// ([office.EmbeddedFonts]): the same charge, and a program whose licence
 // forbids embedding refused. A face that does not load is left out with
 // a warning, and its runs take the family's installed face or its
 // fallback.

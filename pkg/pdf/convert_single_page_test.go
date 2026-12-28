@@ -97,9 +97,7 @@ func TestWithSinglePage_TextDocumentsOnOnePage(t *testing.T) {
 // sized from its content passes the 14,400 points of ISO 32000-1, Annex
 // C.2, an informative limit that ISO 32000-2 drops, and holds the whole
 // document at every version but PDF 1.4, whose real numbers stop at
-// 32,767 (PDF Reference 1.4, Appendix C): there an HTML and a Markdown
-// source fail, and a DOCX and an ODT source report the content past that,
-// left out.
+// 32,767 (PDF Reference 1.4, Appendix C): there every source fails.
 func TestWithSinglePage_TallPageIsWhole(t *testing.T) {
 	t.Parallel()
 	fonts := WithConvertFontDirs(convertFontDir(t))
@@ -150,8 +148,8 @@ func TestWithSinglePage_TallPageIsWhole(t *testing.T) {
 		}
 		for _, version := range []string{"1.7", "1.4"} {
 			var out bytes.Buffer
-			report, err := src(WithSinglePage(true), WithConvertVersion(version)).WriteTo(ctx, &out)
-			if version == "1.4" && (name == "HTML" || name == "Markdown") {
+			_, err := src(WithSinglePage(true), WithConvertVersion(version)).WriteTo(ctx, &out)
+			if version == "1.4" {
 				var le *LimitError
 				if !errors.Is(err, ErrConvertInputTooLarge) || errors.As(err, &le) || !strings.Contains(err.Error(), "32767 points") {
 					t.Errorf("%s at 1.4: err %v, want a limit no field raises, with the longest page", name, err)
@@ -169,18 +167,12 @@ func TestWithSinglePage_TallPageIsWhole(t *testing.T) {
 			pg, _ := r.Page(ctx, 1)
 			text, _ := r.ExtractText(ctx, 1)
 			r.Close()
-			cut := false
-			for _, w := range report.Warnings {
-				cut = cut || w.Code == models.WarningLimitReached && w.Effect == models.EffectOmitted
-			}
 			whole := strings.Contains(text, "theend")
 			switch {
 			case n != 1 || pg.UserUnit != 1:
 				t.Errorf("%s at %s: %d pages, user unit %v; want one page in points", name, version, n, pg.UserUnit)
-			case version == "1.7" && (pg.Height <= 30000 || !whole || cut):
-				t.Errorf("%s at 1.7: page %v tall, whole %v, cut reported %v; want the whole document past 30,000 points", name, pg.Height, whole, cut)
-			case version == "1.4" && (pg.Height > 32767 || pg.Height < 32767-100 || whole || !cut):
-				t.Errorf("%s at 1.4: page %v tall, whole %v, cut reported %v; want about 32,767 points and the cut reported", name, pg.Height, whole, cut)
+			case pg.Height <= 30000 || !whole:
+				t.Errorf("%s at %s: page %v tall, whole %v; want the whole document past 30,000 points", name, version, pg.Height, whole)
 			}
 		}
 	}

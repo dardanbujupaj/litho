@@ -243,7 +243,7 @@ func TestStyles_Resolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewStyles(p)
+	s := NewStyles(nil, p)
 	if ff := s.Fonts["F1"]; ff.Family != "Liberation Sans" || ff.Generic != "swiss" {
 		t.Errorf("font face = %+v", ff)
 	}
@@ -319,7 +319,7 @@ func TestStyles_EmbeddedFonts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ff := NewStyles(p).Fonts["E"]
+	ff := NewStyles(nil, p).Fonts["E"]
 	if len(ff.Embedded) != 2 {
 		t.Fatalf("embedded %+v, want two", ff.Embedded)
 	}

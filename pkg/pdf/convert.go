@@ -289,10 +289,6 @@ func (k convertKind) name() string {
 // too deep are drawn without the inner ones, a document is written without
 // tags. Under [WithStrictLimits] each fails the conversion instead.
 //
-// DOCX, ODT, PPTX and ODP sources still lose what lies past a few counts,
-// with a warning: the comments, the index entries and the form fields past
-// those their options state, and a paragraph's tab stops past 64.
-//
 // # Not supported
 //
 // No conversion runs a script or a macro, plays an animation, a

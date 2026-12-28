@@ -100,26 +100,6 @@ type Field struct {
 	Parent *StructElem
 }
 
-// MaxFieldText is how many bytes of a field's [Field.Name],
-// [Field.Description], [Field.Value] and each of its [Field.Options] a
-// converter of text documents and slides keeps. Written as UTF-16 they take
-// 32,767 bytes, the longest string of a content stream (ISO 32000-1, Annex
-// C.2); any other string may be longer, but in PDF/A (ISO 19005-2, 6.1.13).
-const MaxFieldText = 16 << 10
-
-// MaxFieldOptions is how many of the [Field.Options] of one field a converter
-// of text documents and slides keeps: the longest array of ISO 32000-1, Annex
-// C.2.
-const MaxFieldOptions = 8191
-
-// MaxFieldsPerPage is how many fields of one page a converter of text
-// documents and slides keeps.
-const MaxFieldsPerPage = 4096
-
-// MaxFields is how many fields of a document a converter of text documents and
-// slides keeps.
-const MaxFields = 100_000
-
 // onState returns the name of the on state of f.
 func (f *Field) onState() string {
 	if f.OnState == "" {

@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -131,7 +132,7 @@ func (d *document) anchor(k *ooxml.Element, n *layout.Node, w, h float64, sink *
 		if c.Space == ooxml.NSWP && strings.HasPrefix(c.Local, "wrap") {
 			p.wrap = c.Local
 			p.wrapText = attrOr(c, "wrapText")
-			p.poly = wrapPolygon(c.Child(ooxml.NSWP, "wrapPolygon"))
+			p.poly = d.wrapPolygon(c.Child(ooxml.NSWP, "wrapPolygon"))
 			break
 		}
 	}
@@ -499,9 +500,10 @@ func wordFrameWrap(p placement) css.FrameWrap {
 	return css.FrameWrapBoth
 }
 
-// maxPolygonPoints bounds the points read from a wrap polygon.
-// Anti-DoS guard, not spec-mandated: Word writes a few dozen, and the
-// layout follows at most as many.
+// maxPolygonPoints is the most points of a wrap polygon followed, each a
+// step of every line beside it. Anti-DoS guard, not spec-mandated: Word
+// writes a few dozen. Text wraps around the box of a drawing whose polygon
+// has more, which leaves nothing out and covers nothing.
 const maxPolygonPoints = 1024
 
 // wrapPolygonSpace is the size of the space Word writes a wrap polygon's
@@ -510,20 +512,24 @@ const wrapPolygonSpace = 21600.0
 
 // wrapPolygon reads a wp:wrapPolygon (20.4.2.16): its wp:start and
 // wp:lineTo points, in fractions of the drawing's size, nil for fewer
-// than three.
-func wrapPolygon(e *ooxml.Element) []css.WrapPoint {
+// than three and, with a warning, for more than [maxPolygonPoints].
+func (d *document) wrapPolygon(e *ooxml.Element) []css.WrapPoint {
 	if e == nil {
 		return nil
 	}
 	var out []css.WrapPoint
 	for _, c := range e.Kids() {
-		if c.Space != ooxml.NSWP || (c.Local != "start" && c.Local != "lineTo") || len(out) >= maxPolygonPoints {
+		if c.Space != ooxml.NSWP || (c.Local != "start" && c.Local != "lineTo") {
 			continue
 		}
 		x, okX := ooxml.Int(attrOr(c, "x"))
 		y, okY := ooxml.Int(attrOr(c, "y"))
 		if !okX || !okY {
 			continue
+		}
+		if len(out) == maxPolygonPoints {
+			d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("text wraps around the box of a drawing whose wrap contour has more than %d points", maxPolygonPoints))
+			return nil
 		}
 		out = append(out, css.WrapPoint{X: float64(x) / wrapPolygonSpace, Y: float64(y) / wrapPolygonSpace})
 	}
@@ -860,6 +866,9 @@ func (d *document) group(s *story, g *ooxml.Element, st *css.Style, w, h float64
 		return n
 	}
 	for _, c := range g.Kids() {
+		if d.err != nil {
+			break
+		}
 		var xfrm *ooxml.Element
 		switch {
 		case c.Is(ooxml.NSWPS, "wsp"):

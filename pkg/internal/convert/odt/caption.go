@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 )
 
@@ -26,7 +27,7 @@ import (
 //     frames as their pictures with "Figure 1: ..." and "Illustration 1:
 //     ..." under them; its PDF/UA export tags four Figures, none with
 //     /Alt.
-func captionOf(box *odf.Element) (*odf.Element, string) {
+func (b *builder) captionOf(box *odf.Element) (*odf.Element, string) {
 	var para *odf.Element
 	for _, c := range box.Children {
 		switch {
@@ -77,7 +78,7 @@ func captionOf(box *odf.Element) (*odf.Element, string) {
 	if frames != 1 || frame == nil || !sequence {
 		return nil, ""
 	}
-	if caption := office.Caption(sb.String()); caption != "" {
+	if caption := office.Caption(limits.BudgetFrom(b.ctx), sb.String()); caption != "" {
 		return frame, caption
 	}
 	return nil, ""

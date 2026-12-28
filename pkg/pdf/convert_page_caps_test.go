@@ -54,10 +54,10 @@ func TestConvert_ManyCommentsOnAPageOfAText(t *testing.T) {
 	}
 }
 
-// TestConvert_FormFieldsPastThePageCapOfAText holds what [WithFormFields]
-// states of a text document: past 4,096 fields on one page the rest print
-// without their fields, with a warning, and the conversion goes on.
-func TestConvert_FormFieldsPastThePageCapOfAText(t *testing.T) {
+// TestConvert_ManyFormFieldsOnAPageOfAText holds what [WithFormFields] states
+// of a page of a text document: every control is a field of it, however many
+// the page holds.
+func TestConvert_ManyFormFieldsOnAPageOfAText(t *testing.T) {
 	if raceEnabled {
 		t.Skip("runs in one goroutine, where the race detector has nothing to report")
 	}
@@ -76,12 +76,8 @@ func TestConvert_FormFieldsPastThePageCapOfAText(t *testing.T) {
 	if rep.Pages != 1 {
 		t.Fatalf("pages = %d, want the controls on one page", rep.Pages)
 	}
-	warned := false
-	for _, w := range rep.Warnings {
-		warned = warned || w.Code == models.WarningLimitReached
-	}
-	if !warned {
-		t.Errorf("warnings = %v, want a %s", rep.Warnings, models.WarningLimitReached)
+	if len(rep.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", rep.Warnings)
 	}
 	r, err := Open(ctx, bytes.NewReader(out.Bytes()), int64(out.Len()))
 	if err != nil {
@@ -92,8 +88,8 @@ func TestConvert_FormFieldsPastThePageCapOfAText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(annots) != 4096 {
-		t.Errorf("widgets = %d, want 4096", len(annots))
+	if len(annots) != 4097 {
+		t.Errorf("widgets = %d, want 4097", len(annots))
 	}
 }
 

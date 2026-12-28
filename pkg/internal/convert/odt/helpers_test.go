@@ -291,7 +291,7 @@ func newTestBuilder(t testing.TB, d doc) *builder {
 		t.Fatal(err)
 	}
 	b := &builder{
-		ctx: context.Background(), pkg: pkg, styles: odf.NewStyles(pkg), shared: css.NewStyles(), fonts: fixtureFonts(t),
+		ctx: context.Background(), pkg: pkg, styles: odf.NewStyles(nil, pkg), shared: css.NewStyles(), fonts: fixtureFonts(t),
 		metricsCache: map[string][2]float64{}, warned: map[string]bool{}, pics: map[string]picResult{},
 		meta: map[*layout.Node]paraMeta{}, tabsRelative: true,
 	}

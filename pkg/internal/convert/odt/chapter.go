@@ -12,12 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxChapterBlocks caps the body paragraphs whose pages the running heads
-// of a document follow. Anti-DoS guard, not spec-mandated: a 500-page
-// report holds some 20,000 paragraphs; a page past the cap shows the
-// chapter its header or footer saved.
-const maxChapterBlocks = 200_000
-
 // chapters resolves the text:chapter fields of the headers and footers
 // (ODF 1.3, Part 3, 7.3.8): the body's paragraphs in document order, the
 // place of each heading among them, and where they landed once the body
@@ -151,13 +145,13 @@ func (b *builder) collectChapters(root *layout.Node) {
 }
 
 // bodyBlocks returns the paragraphs and headings of the body root in
-// document order, at most [maxChapterBlocks]: those of the text, its
+// document order: those of the text, its
 // lists and sections, not those of tables, notes and anchored frames.
 func bodyBlocks(root *layout.Node) []*layout.Node {
 	var out []*layout.Node
 	var walk func(n *layout.Node, depth int)
 	walk = func(n *layout.Node, depth int) {
-		if depth > odf.MaxDepth || len(out) >= maxChapterBlocks {
+		if depth > odf.MaxDepth {
 			return
 		}
 		for _, k := range n.Children {

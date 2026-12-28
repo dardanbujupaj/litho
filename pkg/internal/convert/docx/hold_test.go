@@ -47,11 +47,11 @@ func TestConvert_ChargesSharedStylesAsTheyAreBuilt(t *testing.T) {
 // treeShapes returns the bodies of documents whose trees the converter
 // holds until they are laid out: plain runs, twenty a paragraph, empty
 // paragraphs, a table of two cells a row, each a paragraph of one run,
-// legacy check boxes, VML pictures of the package's a.png, bookmarks and
-// plain text content controls, twenty a paragraph. Each holds n runs,
-// paragraphs, cells, boxes, pictures, bookmarks or controls.
+// legacy check boxes, VML pictures of the package's a.png, bookmarks,
+// plain text content controls and links, twenty a paragraph. Each holds n
+// runs, paragraphs, cells, boxes, pictures, bookmarks, controls or links.
 func treeShapes(n int) map[string]string {
-	var runs, empty, cells, boxes, pictures, marks, controls strings.Builder
+	var runs, empty, cells, boxes, pictures, marks, controls, links strings.Builder
 	for i := range n / 20 {
 		runs.WriteString(`<w:p>`)
 		for j := range 20 {
@@ -87,9 +87,12 @@ func treeShapes(n int) map[string]string {
 	for range n / 20 {
 		controls.WriteString(`<w:p>` + strings.Repeat(control, 20) + `</w:p>`)
 	}
+	for range n / 20 {
+		links.WriteString(`<w:p>` + strings.Repeat(`<w:hyperlink w:anchor="a"><w:r><w:t>a</w:t></w:r></w:hyperlink>`, 20) + `</w:p>`)
+	}
 	return map[string]string{
 		"runs": runs.String(), "empty paragraphs": empty.String(), "table cells": cells.String(), "check boxes": boxes.String(),
-		"pictures": pictures.String(), "bookmarks": marks.String(), "text controls": controls.String(),
+		"pictures": pictures.String(), "bookmarks": marks.String(), "text controls": controls.String(), "links": links.String(),
 	}
 }
 

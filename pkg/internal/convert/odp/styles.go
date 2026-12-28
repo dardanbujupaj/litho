@@ -70,9 +70,9 @@ func builtinStyles(ctx context.Context) *odf.Styles {
 func parseStyles(ctx context.Context, xml string) *odf.Styles {
 	root, err := odf.ParseXML(ctx, []byte(xml))
 	if err != nil {
-		return odf.NewStyles(&odf.Package{})
+		return odf.NewStyles(nil, &odf.Package{})
 	}
-	return odf.NewStyles(&odf.Package{Styles: root, Content: root, Flat: true})
+	return odf.NewStyles(nil, &odf.Package{Styles: root, Content: root, Flat: true})
 }
 
 // layer is the properties one style of a shape's chain sets: its

@@ -18,7 +18,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -310,15 +309,16 @@ func TestAltChunk_ResolvesInItsOwnPackage(t *testing.T) {
 	}
 }
 
-// TestAltChunk_Capped imports at most maxWordChunks WordprocessingML
-// chunks, those a chunk nests included, and warns of the rest.
-func TestAltChunk_Capped(t *testing.T) {
+// TestAltChunk_ManyWordChunks imports every WordprocessingML chunk of a
+// document of three hundred, each with the one it nests.
+func TestAltChunk_ManyWordChunks(t *testing.T) {
 	t.Parallel()
 	nested := zipFiles(t, pkgFiles(`<w:p><w:r><w:t>deep</w:t></w:r></w:p>`, nil))
 	innerFiles := pkgFiles(`<w:p><w:r><w:t>chunk</w:t></w:r></w:p><w:altChunk r:id="rIdN"/>`, map[string]string{"word/nested.docx": string(nested)})
 	innerFiles["word/_rels/document.xml.rels"] = strings.Replace(innerFiles["word/_rels/document.xml.rels"], `</Relationships>`,
 		`<Relationship Id="rIdN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="nested.docx"/></Relationships>`, 1)
-	body := strings.Repeat(`<w:altChunk r:id="rIdD"/>`, maxWordChunks)
+	const chunks = 300
+	body := strings.Repeat(`<w:altChunk r:id="rIdD"/>`, chunks)
 	files := pkgFiles(body, map[string]string{"word/chunk.docx": string(zipFiles(t, innerFiles))})
 	files["word/_rels/document.xml.rels"] = strings.Replace(files["word/_rels/document.xml.rels"], `</Relationships>`,
 		`<Relationship Id="rIdD" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.docx"/></Relationships>`, 1)
@@ -335,16 +335,11 @@ func TestAltChunk_Capped(t *testing.T) {
 		root.Children = append(root.Children, d.sectionNode(s, nil))
 	}
 	got := textOf(root)
-	// Each chunk and the one it nests count: half the chunks named fit.
-	if n, m := strings.Count(got, "chunk"), strings.Count(got, "deep"); n != maxWordChunks/2 || m != maxWordChunks/2 {
-		t.Errorf("%d chunks and %d nested ones imported, want %d of each", n, m, maxWordChunks/2)
+	if n, m := strings.Count(got, "chunk"), strings.Count(got, "deep"); n != chunks || m != chunks {
+		t.Errorf("%d chunks and %d nested ones imported, want %d of each", n, m, chunks)
 	}
-	warned := false
-	for _, w := range d.warnings {
-		warned = warned || strings.Contains(w.Message, "chunks past")
-	}
-	if !warned {
-		t.Errorf("no warning of the chunks left out")
+	if d.err != nil || len(d.warnings) != 0 {
+		t.Errorf("error %v, warnings %+v", d.err, d.warnings)
 	}
 }
 
@@ -1011,16 +1006,17 @@ func TestAltChunk_DataPicturesCount(t *testing.T) {
 	t.Parallel()
 	var html strings.Builder
 	html.WriteString("<p>")
-	for i := range limits.MaxConvertPictures + 10 {
+	const pictures = 5_000
+	for i := range pictures {
 		fmt.Fprintf(&html, `<img src="data:image/gif;base64,%s">`, base64.StdEncoding.EncodeToString([]byte(gifData(i))))
 	}
 	html.WriteString("</p>")
 	b := htmlChunk(t, html.String(), nil)
-	if n := len(b.d.pictures); n != limits.MaxConvertPictures {
-		t.Errorf("%d pictures decoded, want %d", n, limits.MaxConvertPictures)
+	if n := len(b.d.pictures); n != pictures {
+		t.Errorf("%d pictures decoded, want %d", n, pictures)
 	}
-	if len(b.d.warnings) == 0 || b.d.warnings[len(b.d.warnings)-1].Code != warn.LimitReached {
-		t.Errorf("no warning past the cap: %+v", b.d.warnings)
+	if len(b.d.warnings) != 0 {
+		t.Errorf("warnings %+v", b.d.warnings)
 	}
 }
 

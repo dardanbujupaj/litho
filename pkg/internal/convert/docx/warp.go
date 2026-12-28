@@ -115,7 +115,7 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 	}
 	n.Role, n.Alt = "Figure", alt
 	if alt == "" {
-		n.Alt = office.ShownText(tb.Children)
+		n.Alt = office.ShownText(d.mem, tb.Children)
 	}
 	if xfrm := spPr.Child(ooxml.NSA, "xfrm"); xfrm != nil {
 		rot, fh, fv := ooxml.Transform2D(xfrm)

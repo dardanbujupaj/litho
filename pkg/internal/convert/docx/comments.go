@@ -1,7 +1,6 @@
 package docx
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -26,6 +25,8 @@ type comments struct {
 	// open lists the comments whose range is open, in the order they
 	// opened.
 	open []*commentEntry
+	// points lists the comments the next paragraph marks at its start.
+	points []*commentEntry
 	// boxed counts the text boxes the text being built lies in.
 	boxed int
 }
@@ -74,20 +75,19 @@ func (d *document) readComments() {
 		if !e.Is(w, "comment") {
 			continue
 		}
-		if len(order) >= typeset.MaxComments {
-			d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the document holds more than %d comments; the rest are left out", typeset.MaxComments))
-			break
-		}
 		id := attrOr(e, "id")
 		if _, dup := cs.byID[id]; dup {
 			continue
 		}
-		c := &typeset.Comment{Author: d.commentText(attrOr(e, "author"))}
+		c := &typeset.Comment{Author: strings.ToValidUTF8(attrOr(e, "author"), "\uFFFD")}
 		c.Date, c.Zoned = office.CommentDate(attrOr(e, "date"))
 		var paras []string
 		last := ""
 		d.commentParas(e, &paras, &last, 0)
-		c.Text = d.commentText(strings.Join(paras, "\n"))
+		c.Text = strings.ToValidUTF8(strings.Join(paras, "\n"), "\uFFFD")
+		if !d.take(1, office.CommentCost+int64(len(c.Text)), "comments") {
+			return
+		}
 		ce := &commentEntry{c: c, id: id}
 		cs.byID[id] = ce
 		order = append(order, ce)
@@ -153,10 +153,6 @@ func (d *document) readComments() {
 		if p == ce || parent[p] != nil {
 			continue
 		}
-		if len(p.c.Replies) >= typeset.MaxCommentReplies {
-			d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment thread holds more than %d replies; the rest are left out", typeset.MaxCommentReplies))
-			continue
-		}
 		ce.reply = true
 		ce.c.Resolved = false
 		p.c.Replies = append(p.c.Replies, ce.c)
@@ -214,21 +210,25 @@ func commentRuns(e *ooxml.Element, sb *strings.Builder, depth int) {
 	}
 }
 
-// commentText returns s as a comment holds it ([office.CommentText]),
-// with a warning when it cuts.
-func (d *document) commentText(s string) string {
-	s, cut := office.CommentText(s)
-	if cut {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment holds more than %d bytes of text; the rest is left out", typeset.MaxCommentText))
-	}
-	return s
-}
-
-// start opens the range of comment id (17.13.4.4 commentRangeStart) in
-// sink, nil between paragraphs: the next paragraph opens it.
-func (cs *comments) start(id string, sink *inlineSink) {
+// startComment opens the range of comment id (17.13.4.4
+// commentRangeStart) in sink, nil between paragraphs: the next paragraph
+// opens it. Past [office.MaxOpenComments] ranges open, the comment is
+// marked at its range's start, as a comment on a point.
+func (d *document) startComment(id string, sink *inlineSink) {
+	cs := d.comments
 	ce := cs.byID[id]
 	if ce == nil || ce.reply || slices.Contains(cs.open, ce) {
+		return
+	}
+	if len(cs.open) >= office.MaxOpenComments {
+		d.warn(warn.LimitReached, warn.Approximated, office.OpenCommentsMessage)
+		switch {
+		case ce.covered || ce.placed:
+		case sink == nil:
+			cs.points = append(cs.points, ce)
+		default:
+			cs.place(ce, sink.para, sink)
+		}
 		return
 	}
 	cs.open = append(cs.open, ce)
@@ -262,13 +262,24 @@ func (cs *comments) reference(id string, ps *css.Style, sink *inlineSink, again 
 	if ce == nil || ce.reply || (ce.placed && !again) || ce.covered || slices.Contains(cs.open, ce) {
 		return
 	}
-	ce.placed = true
-	ce.c.InFrame = ce.c.InFrame || cs.boxed > 0
-	sink.add(&layout.Node{Kind: layout.Element, Style: inlineStyle(ps), Role: "Annot", Comment: ce.c})
+	cs.place(ce, ps, sink)
 }
 
-// resume opens in sink, a new paragraph's, the ranges still open.
+// place marks the comment of ce at a point of sink, in the style ps.
+func (cs *comments) place(ce *commentEntry, ps *css.Style, sink *inlineSink) {
+	ce.placed = true
+	ce.c.InFrame = ce.c.InFrame || cs.boxed > 0
+	sink.wrap(&layout.Node{Kind: layout.Element, Style: inlineStyle(ps), Role: "Annot", Comment: ce.c})
+}
+
+// resume opens in sink, a new paragraph's, the ranges still open, and marks
+// the comments whose range opened between paragraphs past the ranges open
+// at once.
 func (cs *comments) resume(sink *inlineSink) {
+	for _, ce := range cs.points {
+		cs.place(ce, sink.para, sink)
+	}
+	cs.points = nil
 	for _, ce := range cs.open {
 		sink.openComment(ce)
 	}

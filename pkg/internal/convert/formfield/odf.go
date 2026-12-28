@@ -2,6 +2,7 @@ package formfield
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -133,9 +134,9 @@ func ODFField(el *odf.Element, n int) (typeset.Field, bool) {
 		f.Kind = typeset.FieldText
 		f.Value = ODFValue(el)
 		f.Multiline = el.Name.Local == "textarea"
-		if v, err := intconv.Atoi(el.A(odf.NSForm, "max-length")); err == nil && v > 0 && v <= typeset.MaxFieldText {
+		if v, err := intconv.Atoi(el.A(odf.NSForm, "max-length")); err == nil && v > 0 && v <= math.MaxInt32 {
 			// form:max-length is a non-negative integer (ODF 1.3, Part 3,
-			// 19.243); a count past what a field holds is no limit.
+			// 19.243); a count past a PDF integer is no limit.
 			f.MaxLen = v
 		}
 	case "combobox":

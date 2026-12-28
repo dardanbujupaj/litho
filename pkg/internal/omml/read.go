@@ -1,6 +1,7 @@
 package omml
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,7 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // RunStyle is what a converter resolves of the word-processing
@@ -53,41 +53,41 @@ type Equation struct {
 	fixups []fixup
 	// cells are the cells whose style [Equation.Layout] sets.
 	cells []*formula.Element
-	// warnings lists what the reading could not map.
-	warnings []typeset.Warning
 	// letterRun maps each identifier a run's letter makes to the run, by
 	// its count among the equation's runs (see [Equation.AltText]).
 	letterRun map[*formula.Element]int
+	// mem is the budget the equation is charged to, held what it holds.
+	mem  *limits.Budget
+	held int64
 }
 
-// The bounds of one equation. Anti-DoS guards, not spec-mandated.
+// maxDepth is the deepest nesting of math objects the walks follow:
+// [limits.MaxWalkDepth], which says why no document reaches it.
+const maxDepth = limits.MaxWalkDepth
+
+// objectCost and tokenCost are what a math object or a run, and a token of a
+// run's text, hold of the conversion's memory budget until the equation is
+// released: the formula elements each makes, their attributes and their slots
+// in their parents and in what the layout measures.
 const (
-	// maxDepth is the deepest nesting of math objects the walks follow:
-	// [limits.MaxWalkDepth], which says why no document reaches it. Those of
-	// an EQ field nest as deep as its instructions are long, which
-	// [maxTextBytes] bounds.
-	maxDepth = limits.MaxWalkDepth
-	// maxObjects bounds the math objects and runs of one equation: past
-	// it the rest is left out. The longest equations of the corpora hold
-	// a few hundred.
-	maxObjects = 5000
-	// maxTextBytes bounds the bytes of text of one equation's runs: past
-	// it the rest is left out, as the plain text reading cut an equation
-	// at 8 KiB.
-	maxTextBytes = 8192
-	// maxMatrixCells bounds the cells of one matrix or equation array:
-	// the rows past it are left out. Matrices of real documents hold
-	// tens of cells, and each aligned cell is measured apart.
-	maxMatrixCells = 1024
+	objectCost = 2 << 10
+	tokenCost  = 512
 )
+
+// checkEvery is how many objects, runs and tokens are read between two checks
+// of the context.
+const checkEvery = 256
 
 // Read reads zone, an m:oMath or m:oMathPara (ECMA-376 Part 1, 22.1.2.77
 // and 22.1.2.78), nil when it holds nothing to draw. A math paragraph is
 // a display equation: its m:oMath children are set on one line, as Word
 // merges adjacent ones (MS-OI29500, 2.1.1689, a), unless a line break
-// in a run between them starts a new line.
-func Read(zone *ooxml.Element, opts Options) *Equation {
-	b := &reader{opts: opts}
+// in a run between them starts a new line. What it reads is charged to ctx's
+// memory budget until [Equation.Release]; it fails with an error wrapping
+// [limits.ErrInputTooLarge] once the budget is spent, and with ctx's error when
+// ctx ends first.
+func Read(ctx context.Context, zone *ooxml.Element, opts Options) (*Equation, error) {
+	b := &reader{opts: opts, ctx: ctx, mem: limits.BudgetFrom(ctx)}
 	q := &Equation{font: opts.Settings.Font, justify: opts.Settings.Justify}
 	if q.font == "" {
 		q.font = DefaultSettings().Font
@@ -119,6 +119,10 @@ func Read(zone *ooxml.Element, opts Options) *Equation {
 	} else {
 		lines = [][]*formula.Element{b.row(zone, 0, nil)}
 	}
+	if b.err != nil {
+		b.mem.Release(b.held)
+		return nil, b.err
+	}
 	var kept [][]*formula.Element
 	for _, l := range lines {
 		if len(l) > 0 {
@@ -127,7 +131,8 @@ func Read(zone *ooxml.Element, opts Options) *Equation {
 	}
 	switch len(kept) {
 	case 0:
-		return nil
+		b.mem.Release(b.held)
+		return nil, nil //nolint:nilnil // nothing to draw is no failure
 	case 1:
 		q.root = &formula.Element{Name: "math", Children: kept[0]}
 	default:
@@ -155,9 +160,16 @@ func Read(zone *ooxml.Element, opts Options) *Equation {
 	}
 	q.fixups = b.fixups
 	q.cells = b.cells
-	q.warnings = b.warnings
 	q.letterRun = b.letterRun
-	return q
+	q.mem, q.held = b.mem, b.held
+	return q, nil
+}
+
+// Release gives back what the equation holds of the memory budget, once it is
+// laid out and dropped; a box laid out from it keeps its own charge.
+func (q *Equation) Release() {
+	q.mem.Release(q.held)
+	q.held = 0
 }
 
 // Display reports a math paragraph, a display equation (22.1.2.78).
@@ -169,9 +181,6 @@ func (q *Equation) Justify() Justify { return q.justify }
 // Margins returns the left and right margins of a display equation, in
 // points.
 func (q *Equation) Margins() (left, right float64) { return q.margins[0], q.margins[1] }
-
-// Warnings returns what the reading could not map.
-func (q *Equation) Warnings() []typeset.Warning { return q.warnings }
 
 // AltText returns the alternate description of the equation: its tokens
 // in reading order ([formula.AltText]), the letters of one run read as one
@@ -239,47 +248,48 @@ const defaultSize = 10
 // reader is the state of one [Read].
 type reader struct {
 	opts Options
+	// ctx is the context of the read, whose reader does not outlive it.
+	ctx context.Context
+	// mem is the budget what is read is charged to, held what it holds;
+	// err is the refusal or the context's error that ended the read.
+	mem  *limits.Budget
+	held int64
+	err  error
 	base RunStyle
 	// script counts the script arguments the run being read is in;
 	// scaled counts those and the fractions, whose content may be set
 	// smaller than the root.
 	script, scaled int
 	// cells are the cells of the tables at the root's size.
-	cells    []*formula.Element
-	objects  int
-	text     int
-	fixups   []fixup
-	warnings []typeset.Warning
-	warned   map[string]bool
+	cells   []*formula.Element
+	objects int
+	fixups  []fixup
 	// runs counts the runs read; letterRun maps each identifier a run's
 	// letter makes to its run's count.
 	runs      int
 	letterRun map[*formula.Element]int
 }
 
-// warn records a warning once per message.
-func (b *reader) warn(code warn.Code, effect warn.Effect, msg string) {
-	if b.warned[msg] {
-		return
-	}
-	if b.warned == nil {
-		b.warned = map[string]bool{}
-	}
-	b.warned[msg] = true
-	b.warnings = append(b.warnings, typeset.Warning{Code: code, Effect: effect, Message: msg})
-}
+// admit charges one more object or run depth levels deep and reports whether
+// it is read.
+func (b *reader) admit(depth int) bool { return depth <= maxDepth && b.take(objectCost) }
 
-// admit counts one more object or run depth levels deep and reports
-// whether it is read.
-func (b *reader) admit(depth int) bool {
-	if depth > maxDepth {
+// take charges cost bytes of the equation and reports whether the read goes
+// on: a refusal or the end of the context stops it.
+func (b *reader) take(cost int64) bool {
+	if b.err != nil {
 		return false
 	}
 	b.objects++
-	if b.objects > maxObjects {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("equation objects past the first %d were left out", maxObjects))
+	if b.objects%checkEvery == 0 {
+		if b.err = b.ctx.Err(); b.err != nil {
+			return false
+		}
+	}
+	if b.err = b.mem.Charge(cost, "equations"); b.err != nil {
 		return false
 	}
+	b.held += cost
 	return true
 }
 
@@ -317,6 +327,9 @@ func (b *reader) row(parent *ooxml.Element, depth int, seg *segmenter) []*formul
 			return
 		}
 		for _, c := range p.Kids() {
+			if b.err != nil {
+				return
+			}
 			switch {
 			case c.Is(ooxml.NSM, "r"):
 				b.run(c, depth, seg, emit)
@@ -758,8 +771,7 @@ func (b *reader) eqArr(o *ooxml.Element, depth int) *formula.Element {
 		if !row.Is(ooxml.NSM, "e") {
 			continue
 		}
-		if len(a.rows) >= maxMatrixCells {
-			b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("equation array rows past the first %d were left out", maxMatrixCells))
+		if !b.take(objectCost) {
 			break
 		}
 		seg := &segmenter{}
@@ -850,6 +862,13 @@ const (
 // columns taking the properties of the m:mc entries in order, each for
 // count columns (22.1.2.21).
 func (b *reader) matrix(o, pr *ooxml.Element, depth int) *formula.Element {
+	// most is the most cells a row holds.
+	most := 0
+	for _, mr := range o.Kids() {
+		if mr.Is(ooxml.NSM, "mr") {
+			most = max(most, len(mr.Kids()))
+		}
+	}
 	var jc []Justify
 	for _, mc := range pr.Child(ooxml.NSM, "mcs").Kids() {
 		if !mc.Is(ooxml.NSM, "mc") {
@@ -859,22 +878,19 @@ func (b *reader) matrix(o, pr *ooxml.Element, depth int) *formula.Element {
 		n := 1
 		if v, ok := prop(mcPr, "count"); ok {
 			if c, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32); err == nil {
-				n = int(min(max(c, 1), maxMatrixCells)) // fits int: at most maxMatrixCells
+				n = int(max(c, 1)) // fits int: parsed at 32 bits
 			}
 		}
 		j := Center
 		if v, _ := prop(mcPr, "mcJc"); v == "left" || v == "right" {
 			j, _ = justifyOf(v)
 		}
-		for range n {
-			if len(jc) < maxMatrixCells {
-				jc = append(jc, j)
-			}
+		for ; n > 0 && len(jc) < most; n-- {
+			jc = append(jc, j)
 		}
 	}
 	table := &formula.Element{Name: "mtable"}
 	var cols []*alignment
-	cells := 0
 	for _, mr := range o.Kids() {
 		if !mr.Is(ooxml.NSM, "mr") {
 			continue
@@ -885,11 +901,9 @@ func (b *reader) matrix(o, pr *ooxml.Element, depth int) *formula.Element {
 			if !c.Is(ooxml.NSM, "e") {
 				continue
 			}
-			if cells >= maxMatrixCells {
-				b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("matrix cells past the first %d were left out", maxMatrixCells))
+			if !b.take(objectCost) {
 				break
 			}
-			cells++
 			cell := b.arg(c, depth)
 			if col < len(jc) && jc[col] != Center {
 				for len(cols) <= col {
@@ -907,7 +921,7 @@ func (b *reader) matrix(o, pr *ooxml.Element, depth int) *formula.Element {
 			col++
 		}
 		table.Children = append(table.Children, tr)
-		if cells >= maxMatrixCells {
+		if b.err != nil {
 			break
 		}
 	}
@@ -944,11 +958,6 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 	if s == "" {
 		return
 	}
-	if b.text+len(s) > maxTextBytes {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("equation text past the first %d bytes was left out", maxTextBytes))
-		s = cut(s, maxTextBytes-b.text)
-	}
-	b.text += len(s)
 	s = strings.ToValidUTF8(s, "�")
 	attrs := b.runAttrs(r)
 	tok := func(name, text string, kv ...string) *formula.Element {
@@ -964,7 +973,7 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 			if i > 0 && seg != nil {
 				seg.split()
 			}
-			if part != "" {
+			if part != "" && b.take(tokenCost+int64(len(part))) {
 				emit(tok("mtext", part))
 			}
 		}
@@ -976,7 +985,7 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 	v := variantOf(sty, scr)
 	upright := sty == "p" && (scr == "" || scr == "roman")
 	rs := []rune(s)
-	for i := 0; i < len(rs); {
+	for i := 0; i < len(rs) && b.take(tokenCost); {
 		c := rs[i]
 		j := i + 1
 		// A character takes the combining marks that follow it.
@@ -1045,21 +1054,6 @@ func mapRunes(rs []rune, v variant) string {
 		sb.WriteRune(styled(r, v))
 	}
 	return sb.String()
-}
-
-// cut returns the longest prefix of s of at most n bytes that ends on a
-// character boundary.
-func cut(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if n >= len(s) {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }
 
 // runAttrs returns the attributes that state the size and colour of the

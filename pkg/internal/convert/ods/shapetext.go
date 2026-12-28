@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -225,8 +227,8 @@ func (st *shapeText) draw(ctx context.Context, fonts *text.Fonts, box typeset.Re
 	return out
 }
 
-// shown returns the text st shows ([sheet.Drawing.Text]).
-func (st *shapeText) shown() string {
+// shown returns the text st shows, charged against mem ([sheet.Drawing.Text]).
+func (st *shapeText) shown(mem *limits.Budget) string {
 	paras := make([]string, 0, len(st.paras))
 	for _, p := range st.paras {
 		var sb strings.Builder
@@ -235,7 +237,7 @@ func (st *shapeText) shown() string {
 		}
 		paras = append(paras, sb.String())
 	}
-	return sheet.ShownText(paras)
+	return office.Caption(mem, paras...)
 }
 
 // withText returns art with the text st drawn over it in the shape's
@@ -254,7 +256,7 @@ func (r *reader) withText(art shapeArt, st *shapeText) shapeArt {
 	m := lb.lin
 	m.E, m.F = lb.x, lb.y
 	art.logic = &nb
-	art.text = st.shown()
+	art.text = st.shown(limits.BudgetFrom(r.ctx))
 	art.draw = func(ctx context.Context) []typeset.Fragment {
 		return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: local(ctx, typeset.Rect{Width: nb.w, Height: nb.h})}}
 	}

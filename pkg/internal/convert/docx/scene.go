@@ -146,7 +146,8 @@ func (d *document) bevel(sc *shape.Scene, ss ooxml.ShapeStyle, g *shape.Geometry
 // perspective camera of sc projects it, its text as projected glyph
 // outlines over invisible text; frags themselves under any other camera,
 // whose map the drawing's box transform applies. A drawing that reaches
-// its camera's viewpoint is drawn flat, turned and mirrored, with a
+// its camera's viewpoint, or whose projection passes
+// [shape.MaxProjectedOps], is drawn flat, turned and mirrored, with a
 // warning.
 func (d *document) onFront(sc *shape.Scene, frags []typeset.Fragment, r typeset.Rect, rot float64, flipH, flipV bool) []typeset.Fragment {
 	if !sc.Perspective() || len(frags) == 0 {
@@ -154,15 +155,16 @@ func (d *document) onFront(sc *shape.Scene, frags []typeset.Fragment, r typeset.
 	}
 	var ol text.Outlines
 	out, err := sc.Project(frags, r, rot, flipH, flipV, ol.Run)
-	switch {
-	case errors.Is(err, shape.ErrNearViewpoint):
-		d.warn(warn.ContentUnsupported, warn.Approximated, "a 3-D drawing reaches its perspective camera's viewpoint: it prints flat")
+	if err != nil {
+		if errors.Is(err, shape.ErrProjectionCapped) {
+			d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a 3-D projection writes more than %d path operations: the drawing prints flat", shape.MaxProjectedOps))
+		} else {
+			d.warn(warn.ContentUnsupported, warn.Approximated, "a 3-D drawing reaches its perspective camera's viewpoint: it prints flat")
+		}
 		// A front camera that does not turn maps the plane by the
 		// drawing's own turn and flips alone.
 		flat := (&shape.Scene{Camera: "orthographicFront"}).Map(r, rot, flipH, flipV)
 		return []typeset.Fragment{&typeset.Group{Transform: flat, Content: frags}}
-	case errors.Is(err, shape.ErrProjectionCapped):
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a 3-D projection writes more than %d path operations; the rest is left out", shape.MaxProjectedOps))
 	}
 	return out
 }

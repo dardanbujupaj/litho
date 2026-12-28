@@ -603,10 +603,10 @@ func TestRead_FailsPastTheMemory(t *testing.T) {
 		},
 		"breaks": func(n int) string { return row(50*n, `table:style-name="brk"`, `<table:table-cell/>`) },
 		"spaces": func(n int) string {
-			return `<table:table-row><table:table-cell>` + spaces(1000*n) + `</table:table-cell></table:table-row>`
+			return `<table:table-row><table:table-cell>` + spaces(10*n) + `</table:table-cell></table:table-row>`
 		},
 		"spaces of a note": func(n int) string {
-			return `<table:table-row><table:table-cell><office:annotation>` + spaces(1000*n) + `</office:annotation></table:table-cell></table:table-row>`
+			return `<table:table-row><table:table-cell><office:annotation>` + spaces(10*n) + `</office:annotation></table:table-cell></table:table-row>`
 		},
 	} {
 		for n, fail := range map[int]bool{100: false, 10_000: true} {

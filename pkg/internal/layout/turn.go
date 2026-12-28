@@ -216,7 +216,7 @@ func (e *engine) pageTurn(p int) css.WritingMode {
 // [turnSides] turns a box's.
 func turnBox(pb PageBox, wm css.WritingMode) PageBox {
 	t := pb
-	t.Width, t.Height = pb.Height, pb.Width
+	t.Width, t.Height = pb.Height, pb.Width+pb.past
 	from := turnSides(wm)
 	for i := range 4 {
 		t.Margin[i] = pb.Margin[from[i]]
@@ -228,7 +228,7 @@ func turnBox(pb PageBox, wm css.WritingMode) PageBox {
 // made of.
 func paperBox(pb PageBox, wm css.WritingMode) PageBox {
 	t := pb
-	t.Width, t.Height = pb.Height, pb.Width
+	t.Width, t.Height = pb.Height-pb.past, pb.Width
 	from := turnSides(wm)
 	for i := range 4 {
 		t.Margin[from[i]] = pb.Margin[i]
@@ -247,7 +247,7 @@ func turnMatrix(pb PageBox, wm css.WritingMode) typeset.Matrix {
 	if wm == css.SidewaysLR {
 		return typeset.Matrix{B: -1, C: 1, F: pb.Width}
 	}
-	return typeset.Matrix{B: 1, C: -1, E: pb.Height}
+	return typeset.Matrix{B: 1, C: -1, E: pb.Height - pb.past}
 }
 
 // turnPoint returns the point (x, y) of the sheet of the turned page box
@@ -259,7 +259,7 @@ func turnPoint(pb PageBox, wm css.WritingMode, x, y float64) (float64, float64) 
 	if wm == css.SidewaysLR {
 		return y, pb.Width + float64(2*pb.Bleed) - x
 	}
-	return pb.Height + float64(2*pb.Bleed) - y, x
+	return pb.Height - pb.past + float64(2*pb.Bleed) - y, x
 }
 
 // turnRect returns the rectangle r of the sheet of the turned page box pb

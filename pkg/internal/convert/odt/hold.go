@@ -69,10 +69,21 @@ func (b *builder) chargeTree(n int64, what string) {
 	b.tree.held += n
 }
 
-// holdNode charges the node n, and its style when n holds one the
+// take charges count parts of size bytes each that the builder keeps until
+// the conversion ends, recording the refusal; it reports whether the budget
+// holds them.
+func (b *builder) take(count int, size int64, what string) bool {
+	if err := limits.BudgetFrom(b.ctx).ChargeUnits(int64(count), size, what); err != nil {
+		b.stop(err)
+		return false
+	}
+	return true
+}
+
+// holdNode charges the node n and its text, and its style when n holds one the
 // builder's table did not adopt.
 func (b *builder) holdNode(n *layout.Node) {
-	b.chargeTree(treeNodeCost, "layout nodes")
+	b.chargeTree(treeNodeCost+int64(len(n.Text)), "layout nodes")
 	st := n.Style
 	if st == nil || st == b.tree.fresh {
 		return

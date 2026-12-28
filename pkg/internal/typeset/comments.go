@@ -56,22 +56,6 @@ type CommentMark struct {
 	Parent *StructElem
 }
 
-// MaxCommentText is how many bytes of a [Comment]'s Author and Text a
-// converter of text documents and slides keeps ([MaxFieldText]).
-const MaxCommentText = 16 << 10
-
-// MaxComments is how many comments of one document, replies included, a
-// converter of text documents and slides keeps.
-const MaxComments = 10_000
-
-// MaxCommentReplies is how many replies of one [Comment] a converter of text
-// documents and slides keeps.
-const MaxCommentReplies = 1000
-
-// MaxCommentMarksPerPage is how many of the [Page.Comments] of one page a
-// converter of slides keeps.
-const MaxCommentMarksPerPage = 2048
-
 // commentCost is what one comment annotation held until the end of the
 // file costs the conversion's budget, past the bytes of its text: its
 // dictionary of a dozen entries as Go maps and values. Memory guard, not

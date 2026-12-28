@@ -12,23 +12,10 @@ import (
 // This file holds the set of font programs a document embeds in itself,
 // which every converter that reads embedded fonts loads alike. How a
 // format stores a program (an obfuscated or Embedded OpenType part, a
-// font declaration) is its reader's; the set of faces, its caps and the
+// font declaration) is its reader's; the set of faces, their charge and the
 // refusal of a program whose licence forbids embedding are format-neutral
 // and live here, in the package every Office and OpenDocument converter
 // imports, which no package reader needs and none imports.
-
-// maxEmbeddedFaces caps the embedded faces one document loads: 256.
-// Anti-DoS guard, not spec-mandated: every face costs a parse and its
-// tables in memory, and a document embeds a few families of at most four
-// faces each. Faces past it are not loaded.
-const maxEmbeddedFaces = 256
-
-// maxEmbeddedFontBytes caps the font programs one document loads:
-// [limits.MaxLoadedFontBytes], the bound the font index applies to the
-// faces it keeps loaded. Anti-DoS guard, not spec-mandated: the faces
-// stay in memory for the whole conversion. Each program is also charged
-// to the conversion's memory budget.
-const maxEmbeddedFontBytes = limits.MaxLoadedFontBytes
 
 // Font weights of an embedded face (ISO/IEC 14496-22, OS/2 table,
 // usWeightClass): the regular and the bold face.
@@ -42,24 +29,18 @@ const (
 // concurrent use.
 type EmbeddedFonts struct {
 	faces []*text.Face
-	total int64
 }
 
 // Load parses program, an sfnt font program, into a face of family in the
-// style bold and italic name. The face joins the set only when it loads.
+// style bold and italic name. The face joins the set only when it loads. The
+// faces of a set have no cap of their own: each stays in memory for the whole
+// conversion, whose memory budget its program and its tables are charged to.
 //
 // It returns an error the conversion stops on (see limits.Stops) when
 // ctx ends or the program passes the conversion's memory budget, and an
-// error for a program past [maxEmbeddedFaces] or [maxEmbeddedFontBytes],
-// or one that does not parse: the caller warns and goes on. Load keeps
-// program and the caller must not modify it.
+// error for a program that does not parse or may not be embedded: the caller
+// warns and goes on. Load keeps program and the caller must not modify it.
 func (e *EmbeddedFonts) Load(ctx context.Context, program []byte, family string, bold, italic bool) error {
-	if len(e.faces) >= maxEmbeddedFaces {
-		return fmt.Errorf("the document embeds more than %d faces", maxEmbeddedFaces)
-	}
-	if e.total+int64(len(program)) > maxEmbeddedFontBytes {
-		return fmt.Errorf("the document's embedded fonts pass %d bytes", maxEmbeddedFontBytes)
-	}
 	d := text.FaceDescriptor{Family: family, WeightMin: weightRegular, WeightMax: weightRegular}
 	if bold {
 		d.WeightMin, d.WeightMax = weightBold, weightBold
@@ -75,14 +56,15 @@ func (e *EmbeddedFonts) Load(ctx context.Context, program []byte, family string,
 			return fmt.Errorf("%w: fsType 0x%04X", ErrFontRestricted, info.FSType)
 		}
 	}
+	mem := limits.BudgetFrom(ctx)
+	if err := mem.ChargeUnits(int64(len(program)), 1, "font programs"); err != nil {
+		return err
+	}
 	fc, err := text.LoadFace(ctx, program, d)
 	if err != nil {
+		mem.Release(int64(len(program)))
 		return err
 	}
-	if err := limits.BudgetFrom(ctx).ChargeUnits(int64(len(program)), 1, "font programs"); err != nil {
-		return err
-	}
-	e.total += int64(len(program))
 	e.faces = append(e.faces, fc)
 	return nil
 }

@@ -2,6 +2,7 @@ package odt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -26,12 +27,6 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxNodes bounds the layout nodes one document builds: 4,000,000.
-// Anti-DoS guard, not spec-mandated: the XML caps bound the elements, but
-// repeated table rows and columns multiply them; a 1,000-page report
-// builds some 500,000 nodes.
-const maxNodes = 4_000_000
-
 // nodeCheckEvery is how many layout nodes the builder makes between two
 // checks of its context.
 const nodeCheckEvery = 4096
@@ -41,6 +36,11 @@ type builder struct {
 	// hiddenMarks holds the names of the hidden bookmarks open at the
 	// text being built ([builder.hiddenMark]): their text prints nothing.
 	hiddenMarks map[string]bool
+	// stopLists keeps the long lists of tab stops of the paragraphs.
+	stopLists office.TabStops
+	// tabLists holds the stops read of each style:tab-stops and indent
+	// ([builder.tabStops]): the paragraphs of a style share them.
+	tabLists map[tabListKey][]css.TabStop
 	// comments holds the comments of the body, nil when the conversion
 	// leaves them out (office.Options.Comments).
 	comments *comments
@@ -359,12 +359,9 @@ func (b *builder) stop(err error) bool {
 	return true
 }
 
-// node counts a new node against [maxNodes], recording the error.
+// node counts and charges a new node, recording the error.
 func (b *builder) node(n *layout.Node) *layout.Node {
 	b.nodes++
-	if b.nodes > maxNodes && b.err == nil {
-		b.err = fmt.Errorf("%w: more than %d layout nodes", limits.ErrInputTooLarge, maxNodes)
-	}
 	if b.nodes%nodeCheckEvery == 0 && b.err == nil {
 		b.err = b.ctx.Err()
 	}
@@ -1537,6 +1534,9 @@ func (b *builder) inline(el *odf.Element, t textState, out *[]*layout.Node, ws *
 	}
 	depth++
 	for _, c := range el.Children {
+		if b.err != nil {
+			break
+		}
 		if c.IsText() {
 			if t.hidden || len(b.hiddenMarks) > 0 {
 				continue
@@ -1582,10 +1582,10 @@ func (b *builder) inlineElement(c *odf.Element, t textState, out *[]*layout.Node
 			b.inline(c, st, out, ws, depth)
 		case "s":
 			count := 1
-			if v, err := intconv.Atoi(c.A(odf.NSText, "c")); err == nil && v > 1 {
-				count = min(v, maxSpaces)
+			if v, err := intconv.Atoi(c.A(odf.NSText, "c")); (err == nil || errors.Is(err, strconv.ErrRange)) && v > 1 {
+				count = v
 			}
-			if !t.hidden && len(b.hiddenMarks) == 0 {
+			if !t.hidden && len(b.hiddenMarks) == 0 && b.take(count, limits.ParaRuneCost, "spaces") {
 				*out = append(*out, b.run(strings.Repeat(" ", count), t))
 			}
 			ws.space = false
@@ -1899,10 +1899,6 @@ func (b *builder) scriptParts(s string, t textState) []*layout.Node {
 	}
 	return nodes
 }
-
-// maxSpaces bounds the spaces one text:s inserts: 10,000. Anti-DoS guard,
-// not spec-mandated: a page line holds a few hundred.
-const maxSpaces = 10_000
 
 // anchor returns an empty inline node carrying the link target name.
 func (b *builder) anchor(name string) *layout.Node {

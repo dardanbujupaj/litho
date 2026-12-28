@@ -96,15 +96,12 @@ func overFills(content []typeset.Fragment, f typeset.Fragment) []typeset.Fragmen
 }
 
 // effectFailed settles what drawing a drawing's effects noted and its
-// error: an effect left out or drawn coarser warns; an error that ends
+// error: an effect drawn coarser warns; an error that ends
 // the conversion fails it, any other leaves the effect out with a
 // warning.
 func (d *document) effectFailed(notes officefx.Notes, err error) {
-	if notes.Skipped {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("drawing effects past %s are not drawn", effect.Caps()))
-	}
 	if notes.Reduced {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("drawing effects past %d pixels a bitmap are drawn at a lower resolution", effect.MaxPixels))
+		d.warn(warn.LimitReached, warn.Approximated, "drawing effects past "+effect.Caps()+" are drawn at a lower resolution")
 	}
 	switch {
 	case err == nil:

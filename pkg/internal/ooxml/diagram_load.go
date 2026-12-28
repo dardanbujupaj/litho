@@ -7,11 +7,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// MaxDiagramShapes caps the shapes one SmartArt drawing draws. Anti-DoS
-// guard, not spec-mandated: a diagram holds a shape or two per data point,
-// and Office's diagrams stay under a few hundred points.
-const MaxDiagramShapes = 4096
-
 // LoadedDiagram is a SmartArt diagram as its parts hold it: its data
 // model, layout definition, quick style and colours, and the root of the
 // first drawing Office saved for it that holds a shape (MS-ODRAWXML, 2.4:

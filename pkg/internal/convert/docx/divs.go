@@ -6,11 +6,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
 
-// maxDivs caps the HTML divisions read. Anti-DoS guard, not spec-mandated:
-// Word keeps one a div element of the page a document was opened from or
-// pasted, a few hundred at most.
-const maxDivs = 1 << 16
-
 // divMargins are the left and right margins of an HTML division, in points,
 // those of the divisions around it included.
 type divMargins struct{ left, right float64 }
@@ -32,7 +27,7 @@ func readDivs(root *ooxml.Element) map[string]divMargins {
 	var read func(list *ooxml.Element, around divMargins)
 	read = func(list *ooxml.Element, around divMargins) {
 		for _, e := range list.Kids() {
-			if !e.Is(w, "div") || len(divs) >= maxDivs {
+			if !e.Is(w, "div") {
 				continue
 			}
 			left, _ := ooxml.Twips(attrOr(e.Child(w, "marLeft"), "val"))

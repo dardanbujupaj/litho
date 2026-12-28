@@ -537,7 +537,7 @@ func (r *revisions) bound(p *ooxml.Element, ps *css.Style, sink *inlineSink, sta
 	if start && !r.markStart[p] || !start && !r.markEnd[p] {
 		return
 	}
-	sink.add(&layout.Node{Kind: layout.Element, Style: inlineStyle(ps), ChangeBar: true})
+	sink.wrap(&layout.Node{Kind: layout.Element, Style: inlineStyle(ps), ChangeBar: true})
 }
 
 // maxMoveText bounds the characters of a revision's text the marked view

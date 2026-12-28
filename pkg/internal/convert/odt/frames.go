@@ -71,10 +71,6 @@ func (b *builder) picture(href string, bin *odf.Element) *layout.Picture {
 	if r, ok := b.pics[key]; ok {
 		return r.pic
 	}
-	if len(b.pics) >= limits.MaxConvertPictures {
-		b.warn("too-many-pictures", warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures past %d are not drawn", limits.MaxConvertPictures))
-		return nil
-	}
 	pic := b.decodePicture(href, bin)
 	b.pics[key] = picResult{pic: pic, pdfErr: b.pdfErr}
 	b.pdfErr = nil
@@ -571,6 +567,9 @@ func (b *builder) inlineFrame(c *odf.Element, out *[]*layout.Node, ws *wsState, 
 		var kids []*layout.Node
 		anchor := c.A(odf.NSText, "anchor-type")
 		for _, k := range c.Children {
+			if b.err != nil {
+				break
+			}
 			if anchor != "" && k.A(odf.NSText, "anchor-type") == "" {
 				if b.linkAnchors == nil {
 					b.linkAnchors = map[*odf.Element]string{}
@@ -580,7 +579,7 @@ func (b *builder) inlineFrame(c *odf.Element, out *[]*layout.Node, ws *wsState, 
 			b.inlineFrame(k, &kids, ws, depth+1)
 		}
 		for _, k := range kids {
-			office.LinkedBox(k)
+			office.LinkedBox(limits.BudgetFrom(b.ctx), k)
 		}
 		*out = append(*out, b.placedLink(b.node(&layout.Node{Kind: layout.Element, Style: baseStyle(), Href: b.pkg.LinkTarget(c.A(odf.NSXLink, "href")), Role: "Link", Children: kids})))
 		return
@@ -788,7 +787,7 @@ func (b *builder) place(n *layout.Node, g frameGeom, page bool) {
 	if b.hf != nil && stackLevel(g) >= 0 {
 		b.hf.front = append(b.hf.front, n)
 	}
-	if mode := frameWraps[g.wrap]; b.hf != nil && mode != css.FrameWrapThrough && !b.formerWrap && b.textBoxes == 0 && len(b.hf.wraps) < maxHFWraps {
+	if mode := frameWraps[g.wrap]; b.hf != nil && mode != css.FrameWrapThrough && !b.formerWrap && b.textBoxes == 0 {
 		b.hf.wraps = append(b.hf.wraps, hfWrap{n: n, mode: mode, gap: frameMargins(g.props)})
 	}
 	if page || g.wrap == "run-through" || b.hf != nil && !b.formerWrap {
@@ -1567,6 +1566,9 @@ func (b *builder) group(c *odf.Element, g frameGeom, depth int) *layout.Node {
 		n.Role, n.Alt = "Figure", alt
 	}
 	for _, k := range c.Children {
+		if b.err != nil {
+			break
+		}
 		if k.Name.Space != odf.NSDraw {
 			continue
 		}
@@ -1655,7 +1657,7 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			}
 			pic = odf.AdjustPicture(b.ctx, &b.adjusted, pic, g.props)
 			if msg := b.adjusted.Cut(); msg != "" {
-				b.warn("picture-adjust", warn.LimitReached, warn.Omitted, msg)
+				b.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
 			}
 			if alt == "" {
 				alt = b.captions[c]
@@ -1979,7 +1981,7 @@ func (b *builder) textBox(k *odf.Element, g frameGeom, depth int) *layout.Node {
 	}
 	n := b.node(&layout.Node{Kind: layout.Element, Style: st})
 	if b.derivedAlt {
-		if frame, caption := captionOf(k); frame != nil {
+		if frame, caption := b.captionOf(k); frame != nil {
 			if b.captions == nil {
 				b.captions = map[*odf.Element]string{}
 			}
@@ -2438,8 +2440,6 @@ func (b *builder) reducedPicture(pic *layout.Picture, data []byte, tooLarge erro
 	case b.stop(err):
 	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
 		return nil, false
-	case tooLarge != nil:
-		b.warn("picture-pixels", warn.LimitReached, warn.Omitted, fmt.Sprintf("a picture is not drawn: %v: %v", tooLarge, err))
 	default:
 		b.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
 	}

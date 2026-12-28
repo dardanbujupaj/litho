@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -250,6 +251,28 @@ func TestTableSplit_NestedTableRows(t *testing.T) {
 		RR__
 		RR__
 		RR__`, wpLetters)
+}
+
+// TestTableSplit_DeepTablesReadOnce breaks forty tables, each in the cell of
+// the one around it and a line of its own under it, between the lines: a table
+// reads its cells twice for a break, which doubled the work at each level.
+func TestTableSplit_DeepTablesReadOnce(t *testing.T) {
+	cell := mods(fg(red), valign(css.AlignTop))
+	n := table(nil, tr(nil, td(cell, "a")))
+	for range 40 {
+		c := td(cell, "a")
+		c.Children = append([]*Node{n}, c.Children...)
+		n = table(nil, tr(nil, c))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := Layout(ctx, doc(deep(n, font(2))), ahem(t), Options{Page: page(4, 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pages) < 3 {
+		t.Errorf("%d pages, want 41 lines of two pixels on pages of forty", len(res.Pages))
+	}
 }
 
 // TestTableSplit_ClonedCellBorders draws the borders of a split cell whole

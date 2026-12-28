@@ -279,7 +279,7 @@ func TestStyleRef_CharacterStyleStretch(t *testing.T) {
 // else the first after it, each lookup without a scan of every paragraph.
 func TestStyleRef_OnPageAtScale(t *testing.T) {
 	t.Parallel()
-	const paras, pages = maxStyleRefParas, 10_000
+	const paras, pages = 100_000, 10_000
 	r := &styleRefs{}
 	anchors := map[string]typeset.Dest{}
 	for i := range paras {

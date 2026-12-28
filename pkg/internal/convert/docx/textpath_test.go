@@ -2,6 +2,7 @@ package docx
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -51,6 +52,39 @@ func TestVMLTextPath(t *testing.T) {
 	x0, y0, x1, y1, _ := opsBounds(paths(`trim="t"`)[1].Ops)
 	if !near(x0, 0) || !near(y0, 0) || !near(x1, 200) || !near(y1, 50) {
 		t.Errorf("trimmed ink %.2f,%.2f..%.2f,%.2f, want the box", x0, y0, x1, y1)
+	}
+}
+
+// TestVMLTextPath_DrawsEveryLine draws the lines of a text path that follows
+// no curve, one under the other in its shape, an empty first one included.
+func TestVMLTextPath_DrawsEveryLine(t *testing.T) {
+	t.Parallel()
+	draw := func(attrs, str string) []typeset.PathOp {
+		t.Helper()
+		pics := find(build(t, `<w:p><w:r><w:pict><v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136"><v:textpath on="t" fitshape="t"/></v:shapetype>`+
+			`<v:shape id="w" type="#_x0000_t136" style="width:200pt;height:50pt" fillcolor="red" stroked="f">`+
+			`<v:textpath style="font-family:&quot;Test Sans&quot;" `+attrs+` string="`+str+`"/></v:shape></w:pict></w:r></w:p>`, nil).root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+		if len(pics) != 1 {
+			t.Fatalf("%d replaced boxes, want the text path", len(pics))
+		}
+		for _, f := range pics[0].Picture.Vector(t.Context(), typeset.Rect{Width: 200, Height: 50}) {
+			if p, ok := f.(*typeset.Path); ok {
+				return p.Ops
+			}
+		}
+		return nil
+	}
+	one := draw("", "AB")
+	for _, str := range []string{"AB&#10;AB&#10;AB", "&#10;AB"} {
+		for _, attrs := range []string{"", `trim="t"`} {
+			ops := draw(attrs, str)
+			if want := strings.Count(str, "AB") * len(one); len(ops) != want {
+				t.Errorf("%q %s: %d outline steps, want %d", str, attrs, len(ops), want)
+			}
+			if x0, y0, x1, y1, ok := opsBounds(ops); !ok || x0 < -0.01 || y0 < -0.01 || x1 > 200.01 || y1 > 50.01 {
+				t.Errorf("%q %s: drawn from %.2f, %.2f to %.2f, %.2f, want inside the shape", str, attrs, x0, y0, x1, y1)
+			}
+		}
 	}
 }
 

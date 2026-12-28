@@ -7,10 +7,8 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
-	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -219,10 +217,9 @@ func TestConvert_UpdatedTOCKeepsUnendedField(t *testing.T) {
 	}
 }
 
-// TestConvert_UpdatedTOCCapsItsEntries takes the entries of a table of
-// contents from the first office.MaxIndexEntries headings of a document of
-// one heading more, with the warning of that cap.
-func TestConvert_UpdatedTOCCapsItsEntries(t *testing.T) {
+// TestConvert_UpdatedTOCKeepsEveryEntry gives an updated table of contents an
+// entry for every heading of a document of more than any real one has.
+func TestConvert_UpdatedTOCKeepsEveryEntry(t *testing.T) {
 	if testing.Short() {
 		t.Skip("lays out a long document")
 	}
@@ -233,77 +230,20 @@ func TestConvert_UpdatedTOCCapsItsEntries(t *testing.T) {
 	// process's.
 	defer runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(20))
+	const headings = 10_500
 	var body strings.Builder
 	body.WriteString(staleTOC(`TOC \o "1-1"`))
-	for i := range office.MaxIndexEntries + 1 {
+	for i := range headings {
 		fmt.Fprintf(&body, `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>H%d</w:t></w:r></w:p>`, i)
 	}
 	doc := convertBytes(t, docx(t, body.String(), map[string]string{"word/styles.xml": tocStyles}), office.Options{UpdateIndexes: true, MaxPages: 100_000})
-	found := false
 	for _, w := range doc.Warnings {
-		found = found || w.Code == warn.LimitReached && strings.Contains(w.Message, "take entries from")
+		if w.Code == warn.LimitReached {
+			t.Errorf("warning %+v", w)
+		}
 	}
-	if !found {
-		t.Error("no warning of the cap on the paragraphs entries come from")
-	}
-	if n := tocEntries(doc); n != office.MaxIndexEntries {
-		t.Errorf("%d entries, want %d", n, office.MaxIndexEntries)
-	}
-}
-
-// TestConvert_UpdatedTOCCapsEntriesInAll stops the entries of the tables
-// of contents at office.MaxIndexEntries in all, with the warning of that
-// cap: two tables over half as many headings and one more, each source
-// under the cap, hold one entry past it twice over.
-func TestConvert_UpdatedTOCCapsEntriesInAll(t *testing.T) {
-	if testing.Short() {
-		t.Skip("lays out a long document")
-	}
-	// As in TestConvert_UpdatedTOCCapsItsEntries: the pages are held at
-	// once. Not parallel: the setting is the process's.
-	defer runtime.GC()
-	defer debug.SetGCPercent(debug.SetGCPercent(20))
-	var body strings.Builder
-	body.WriteString(staleTOC(`TOC \o "1-1"`) + staleTOC(`TOC \o "1-1"`))
-	for i := range office.MaxIndexEntries/2 + 1 {
-		fmt.Fprintf(&body, `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>H%d</w:t></w:r></w:p>`, i)
-	}
-	doc := convertBytes(t, docx(t, body.String(), map[string]string{"word/styles.xml": tocStyles}), office.Options{UpdateIndexes: true, MaxPages: 100_000})
-	found := false
-	for _, w := range doc.Warnings {
-		found = found || w.Code == warn.LimitReached && strings.Contains(w.Message, "hold more than")
-	}
-	if !found {
-		t.Error("no warning of the cap on the entries")
-	}
-	if n := tocEntries(doc); n != office.MaxIndexEntries {
-		t.Errorf("%d entries, want %d", n, office.MaxIndexEntries)
-	}
-}
-
-// TestTOCReadStoredCapsThePages keeps the page numbers of the first
-// office.MaxIndexEntries PAGEREF fields of a stored table of one more. The
-// cap shows in no output: the update writes every entry's page number from
-// the layout, the stored one only starting it.
-func TestTOCReadStoredCapsThePages(t *testing.T) {
-	t.Parallel()
-	ev := make([]fieldEvent, 0, 5*(office.MaxIndexEntries+1))
-	for i := range office.MaxIndexEntries + 1 {
-		ev = append(ev,
-			fieldEvent{kind: 'b'},
-			fieldEvent{kind: 'i', text: fmt.Sprintf(" PAGEREF _Toc%d \\h ", i)},
-			fieldEvent{kind: 's'},
-			fieldEvent{kind: 't', text: "7"},
-			fieldEvent{kind: 'e'},
-		)
-	}
-	var tc tocs
-	tc.readStored(ev)
-	if len(tc.stored) != office.MaxIndexEntries {
-		t.Errorf("%d page numbers kept, want %d", len(tc.stored), office.MaxIndexEntries)
-	}
-	if got := tc.stored["_Toc0"]; got != "7" {
-		t.Errorf("_Toc0 kept %q, want %q", got, "7")
+	if n := tocEntries(doc); n != headings {
+		t.Errorf("%d entries, want %d", n, headings)
 	}
 }
 
@@ -331,34 +271,27 @@ func TestConvert_NoTOCSameUnderUpdate(t *testing.T) {
 	}
 }
 
-// TestConvert_UpdatedTOCCapsTheFields rebuilds at most maxTOCFields
-// tables of a document of many, the rest printing as stored, so that
-// a document of many tables over many headings costs no more than the
-// cap's worth of tables.
-func TestConvert_UpdatedTOCCapsTheFields(t *testing.T) {
+// TestConvert_UpdatesEveryTOC rebuilds every table of contents of a document of
+// many.
+func TestConvert_UpdatesEveryTOC(t *testing.T) {
+	const tables = 300
 	var body strings.Builder
-	for range 2 * maxTOCFields {
+	for range tables {
 		body.WriteString(`<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC \o "1-1" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>stored</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`)
 	}
-	for i := range 50 {
-		fmt.Fprintf(&body, `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>H%d</w:t></w:r></w:p>`, i)
-	}
+	body.WriteString(`<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Head</w:t></w:r></w:p>`)
 	doc := convertBytes(t, docx(t, body.String(), map[string]string{"word/styles.xml": tocStyles}), office.Options{UpdateIndexes: true, MaxPages: 10_000})
 	text := docText(doc)
-	if n := strings.Count(text, "stored"); n != maxTOCFields {
-		t.Errorf("%d tables print as stored, want %d", n, maxTOCFields)
+	if n := strings.Count(text, "stored"); n != 0 {
+		t.Errorf("%d tables print as stored", n)
 	}
-	if n := strings.Count(text, "H49"); n != maxTOCFields+1 {
-		t.Errorf("H49 printed %d times, want %d", n, maxTOCFields+1)
+	if n := strings.Count(text, "Head"); n != tables+1 {
+		t.Errorf("the heading printed %d times, want %d", n, tables+1)
 	}
-	warned := 0
 	for _, w := range doc.Warnings {
-		if w.Code == warn.LimitReached && w.Effect == warn.Omitted && strings.Contains(w.Message, "print as stored") {
-			warned++
+		if w.Code == warn.LimitReached {
+			t.Errorf("warning %+v", w)
 		}
-	}
-	if warned != 1 {
-		t.Errorf("warnings = %v, want one of the tables left as stored", doc.Warnings)
 	}
 }
 
@@ -409,12 +342,10 @@ func TestConvert_UpdatedTOCIgnoresTheBodysEnd(t *testing.T) {
 	}
 }
 
-// TestSourceRuns_CapsAnEntrysText copies at most four times
-// maxOutlineTitleRunes bytes of a heading's text, and as many runs, into
-// its entry: a heading of one run of many texts, or of one long text,
-// would otherwise be copied whole by every table rebuilt.
-func TestSourceRuns_CapsAnEntrysText(t *testing.T) {
-	limit := 4 * maxOutlineTitleRunes
+// TestSourceRuns_KeepAnEntrysText copies the whole text of a heading into its
+// entry, of one run of many texts or of one long text.
+func TestSourceRuns_KeepAnEntrysText(t *testing.T) {
+	t.Parallel()
 	text := func(s string) *ooxml.Element {
 		el := wEl("t", nil)
 		el.Text = s
@@ -424,26 +355,25 @@ func TestSourceRuns_CapsAnEntrysText(t *testing.T) {
 	for range 20_000 {
 		many.Children = append(many.Children, text("ab"))
 	}
-	for name, p := range map[string]*ooxml.Element{
-		"many texts":  wEl("p", nil, many),
-		"long text":   wEl("p", nil, wEl("r", nil, text(strings.Repeat("é", 100_000)))),
-		"empty texts": wEl("p", nil, wEl("r", nil, slices.Repeat([]*ooxml.Element{text("")}, 20_000)...)),
+	for name, tc := range map[string]struct {
+		p    *ooxml.Element
+		want string
+	}{
+		"many texts": {wEl("p", nil, many), strings.Repeat("ab", 20_000)},
+		"long text":  {wEl("p", nil, wEl("r", nil, text(strings.Repeat("é", 100_000)))), strings.Repeat("é", 100_000)},
+		"short":      {wEl("p", nil, wEl("r", nil, text("Heading"))), "Heading"},
 	} {
-		runs := (&document{}).sourceRuns(tocSource{p: p}, tocSwitches{})
-		size := 0
-		for _, r := range runs {
-			s := r.Child(w, "t").Text
-			if !utf8.ValidString(s) {
-				t.Errorf("%s: text cut inside a character", name)
-			}
-			size += len(s)
+		var got strings.Builder
+		runs := 0
+		for _, r := range (&document{ctx: t.Context()}).sourceRuns(tocSource{p: tc.p}, tocSwitches{}) {
+			runs++
+			got.WriteString(r.Child(w, "t").Text)
 		}
-		if len(runs) > limit || size > limit {
-			t.Errorf("%s: %d runs, %d bytes, want at most %d of each", name, len(runs), size, limit)
+		if got.String() != tc.want {
+			t.Errorf("%s: %d bytes, want %d", name, got.Len(), len(tc.want))
 		}
-	}
-	short := (&document{}).sourceRuns(tocSource{p: wEl("p", nil, wEl("r", nil, text("Heading")))}, tocSwitches{})
-	if len(short) != 1 || short[0].Child(w, "t").Text != "Heading" {
-		t.Errorf("a short heading's runs %v", short)
+		if runs != 1 {
+			t.Errorf("%s: %d runs, want the texts in a row as one", name, runs)
+		}
 	}
 }

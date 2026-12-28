@@ -135,7 +135,7 @@ func (r *reader) nameShapes(el *odf.Element, n int) {
 func newReader(ctx context.Context, pkg *odf.Package, fonts *text.Fonts) *reader {
 	r := &reader{
 		ctx: ctx, mem: limits.BudgetFrom(ctx), model: slides.NewMeter(limits.BudgetFrom(ctx)), pkg: pkg, fonts: fonts,
-		styles: odf.NewStyles(pkg), draw: odf.NewDrawStyles(pkg), data: odf.NewDataStyles(pkg),
+		styles: odf.NewStyles(limits.BudgetFrom(ctx), pkg), draw: odf.NewDrawStyles(pkg), data: odf.NewDataStyles(pkg),
 		builtin: builtinStyles(ctx), absoluteAlign: odf.AbsoluteStartEnd(pkg),
 		warned: map[string]bool{}, pics: map[string]*picResult{}, layers: map[string]string{},
 		footers: map[string]string{}, headers: map[string]string{}, dates: map[string]*odf.Element{},

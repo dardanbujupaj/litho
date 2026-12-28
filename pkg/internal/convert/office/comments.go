@@ -1,27 +1,25 @@
 package office
 
 import (
+	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// CommentText returns s as a comment holds it, valid UTF-8 cut to
-// [typeset.MaxCommentText] bytes at a character boundary, and whether it
-// cut: the converter warns of a cut.
-func CommentText(s string) (string, bool) {
-	s = strings.ToValidUTF8(s, "�")
-	if len(s) <= typeset.MaxCommentText {
-		return s, false
-	}
-	cut := typeset.MaxCommentText
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut], true
-}
+// CommentCost is what a comment a converter of text documents read holds
+// beside its text, in bytes: the comment, what the converter keeps of it
+// and its places in the tables they are found by.
+const CommentCost = 512
+
+// MaxOpenComments is how many comment ranges open at once wrap the content
+// they cover: content under several ranges is nested once per range, and
+// the most the documents of the corpora open at once is 38, a sample of
+// every kind of comment. A range opening past it is marked at its start, as a
+// comment on a point, so every comment is kept.
+const MaxOpenComments = 128
+
+// OpenCommentsMessage is the warning of ranges past [MaxOpenComments].
+var OpenCommentsMessage = fmt.Sprintf("more than %d comment ranges overlap; the rest are marked at their start", MaxOpenComments)
 
 // CommentDate reads the date of a comment, an xsd:dateTime (XML Schema
 // Part 2, 3.2.7), the type every Office format writes it in: with its

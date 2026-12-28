@@ -382,7 +382,7 @@ func tableAttr(local, v string) xml.Attr {
 // formulas; the cells past the bounds keep their stored values.
 func TestTableFormula_ColumnOfRunningSumsIsBounded(t *testing.T) {
 	t.Parallel()
-	const rows = maxTableCells
+	const rows = 100_000
 	tab := formulaTable("T", rows, func(r int) ([]xml.Attr, string) {
 		if r == 0 {
 			return []xml.Attr{{Name: xml.Name{Space: odf.NSOffice, Local: "value-type"}, Value: "float"}, {Name: xml.Name{Space: odf.NSOffice, Local: "value"}, Value: "1"}}, "1"

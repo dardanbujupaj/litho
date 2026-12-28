@@ -60,6 +60,19 @@ func TextCost(runs, glyphs int64) int64 {
 	return runs*RunCost + glyphs*GlyphCost
 }
 
+// ParaRuneCost is what one character of a shaped paragraph costs: its shaped
+// glyphs, advances, breaks and levels, which the layout holds until block flow
+// releases them or its engine is dropped. A converter that makes the
+// characters a count in the document asks for charges as much before it
+// writes them, as the layout copies the text before it shapes it.
+//
+// # Corpus evidence
+//
+//   - probe, html: 1 MiB of paragraphs shapes into about 1 million
+//     characters whose paragraphs hold 64 MiB of live heap, 64 bytes a
+//     character.
+const ParaRuneCost = 64
+
 // StyleCost is what one distinct computed style costs: the css.Style,
 // 4,960 bytes on a 64-bit platform in an allocation of 5,376, and the
 // entry of the table that shares it. Elements and boxes styled alike share

@@ -55,7 +55,9 @@ func TestPadTableRows(t *testing.T) {
 		{Role: "Table", Kids: []*typeset.StructElem{{Role: "TBody", Kids: rows}}},
 		{Role: "Table", Kids: gapped},
 	}}
-	padTableRows(root)
+	if err := padTableRows(nil, root); err != nil {
+		t.Fatal(err)
+	}
 	want := []string{"a b:||||||| c d _", "e f g h i j k _", "l:||||||| _", "m:|||||||||||"}
 	for i, r := range rows {
 		if got := rowNames(r); got != want[i] {

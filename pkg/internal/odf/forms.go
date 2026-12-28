@@ -55,7 +55,7 @@ func Spaces(mem *limits.Budget, el *Element) string {
 	if v, err := intconv.Atoi(el.A(NSText, "c")); err == nil && v > 1 {
 		n = v
 	}
-	if !mem.Take(int64(n), 1, "spaces") {
+	if !mem.Take(int64(n), limits.ParaRuneCost, "spaces") {
 		return ""
 	}
 	return strings.Repeat(" ", n)

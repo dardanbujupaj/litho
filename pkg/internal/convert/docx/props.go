@@ -2,7 +2,7 @@ package docx
 
 import (
 	"maps"
-	"math"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -617,9 +617,6 @@ type paraProps struct {
 	borders       map[string]*borderSpec
 	shading       *css.Color
 	noShading     bool
-	// tabsCut records that tab stops past [maxTabStops] were left out,
-	// here or in the properties merged into these.
-	tabsCut bool
 	// pattern is the URL of the tile of a pattern shading, "" for a
 	// shading of one colour ([document.shadePattern]).
 	pattern     string
@@ -637,12 +634,13 @@ type paraProps struct {
 	mark *runProps
 }
 
-// maxTabStops bounds the tab stops a paragraph's properties keep, its
-// own and those its styles pass on, in document order. Anti-DoS guard, not
-// spec-mandated: the layout sorts them and every run's style carries and
-// hashes them, so a list of n costs n squared; the corpora's paragraphs and
-// styles state at most 16, and Writer's paragraphs keep 64 as well.
-const maxTabStops = 64
+// stops returns the tab stops p states, nil for a nil p.
+func (p *paraProps) stops() []tabSpec {
+	if p == nil {
+		return nil
+	}
+	return p.tabs
+}
 
 // merge returns p with the properties o sets laid over it; the tab stops
 // accumulate, a clear removing an inherited stop at its position.
@@ -712,31 +710,33 @@ func (p paraProps) merge(o *paraProps) paraProps {
 		p.shading, p.noShading, p.pattern = o.shading, o.noShading, o.pattern
 	}
 	if len(o.tabs) > 0 {
-		var tabs []tabSpec
-		for _, t := range p.tabs {
-			cleared := false
-			for _, n := range o.tabs {
-				if n.clear && math.Abs(n.stop.Pos-t.stop.Pos) < 0.5 {
-					cleared = true
-				}
+		var clears []float64
+		for _, n := range o.tabs {
+			if n.clear {
+				clears = append(clears, n.stop.Pos)
 			}
-			if !cleared {
+		}
+		slices.Sort(clears)
+		tabs := make([]tabSpec, 0, len(p.tabs)+len(o.tabs)-len(clears))
+		for _, t := range p.tabs {
+			// The first clear within half a point of the stop, or past it.
+			i, _ := slices.BinarySearchFunc(clears, t.stop.Pos, func(c, pos float64) int {
+				if pos-c >= 0.5 {
+					return -1
+				}
+				return 1
+			})
+			if i == len(clears) || clears[i]-t.stop.Pos >= 0.5 {
 				tabs = append(tabs, t)
 			}
 		}
 		for _, n := range o.tabs {
-			if n.clear {
-				continue
+			if !n.clear {
+				tabs = append(tabs, n)
 			}
-			if len(tabs) >= maxTabStops {
-				p.tabsCut = true
-				continue
-			}
-			tabs = append(tabs, n)
 		}
 		p.tabs = tabs
 	}
-	p.tabsCut = p.tabsCut || o.tabsCut
 	if o.framePr != nil {
 		p.framePr = o.framePr
 	}
@@ -839,7 +839,9 @@ func (d *document) parseParaProps(e *ooxml.Element) *paraProps {
 				case "end":
 					name = "right"
 				}
-				p.borders[name] = d.parseBorder(b)
+				if slices.Contains(borderSides[:], name) {
+					p.borders[name] = d.parseBorder(b)
+				}
 			}
 		case "shd":
 			col, ok := d.shadingColor(c)
@@ -856,10 +858,6 @@ func (d *document) parseParaProps(e *ooxml.Element) *paraProps {
 		case "tabs":
 			for _, t := range c.Kids() {
 				if !t.Is(w, "tab") {
-					continue
-				}
-				if len(p.tabs) >= maxTabStops {
-					p.tabsCut = true
 					continue
 				}
 				if ts, ok := parseTab(t); ok {

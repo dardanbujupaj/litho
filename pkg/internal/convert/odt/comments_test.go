@@ -1,6 +1,8 @@
 package odt
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
@@ -162,7 +165,7 @@ func TestComments_Margin(t *testing.T) {
 
 // TestComments_OverlappingRangesNestBounded writes every comment of a
 // paragraph whose ranges all overlap, each piece of text wrapped in at
-// most maxOpenComments of them: the ranges past the cap are marked at
+// most office.MaxOpenComments of them: the ranges past the cap are marked at
 // their start, with a warning, so the wrapping stays linear in the text.
 func TestComments_OverlappingRangesNestBounded(t *testing.T) {
 	t.Parallel()
@@ -187,10 +190,32 @@ func TestComments_OverlappingRangesNestBounded(t *testing.T) {
 			}
 		}
 	}
-	if len(ranges) != maxOpenComments || len(points) != n-maxOpenComments {
-		t.Errorf("%d ranges and %d points, want %d and %d", len(ranges), len(points), maxOpenComments, n-maxOpenComments)
+	if len(ranges) != office.MaxOpenComments || len(points) != n-office.MaxOpenComments {
+		t.Errorf("%d ranges and %d points, want %d and %d", len(ranges), len(points), office.MaxOpenComments, n-office.MaxOpenComments)
 	}
 	if !slices.ContainsFunc(d.Warnings, func(w typeset.Warning) bool { return w.Code == warn.LimitReached }) {
 		t.Errorf("warnings %+v", d.Warnings)
+	}
+}
+
+// TestComments_OverlappingRangesShareAStyle converts 1,000 ranges that all
+// overlap within a budget a style for each element of each range would pass:
+// the elements around a piece of text are alike.
+func TestComments_OverlappingRangesShareAStyle(t *testing.T) {
+	t.Parallel()
+	const n = 1000
+	var body strings.Builder
+	body.WriteString("<text:p>")
+	for i := range n {
+		fmt.Fprintf(&body, `%s<text:span>w%d</text:span>`, ann(fmt.Sprint("c", i), "Ada", "Note.", ""), i)
+	}
+	for i := range n {
+		body.WriteString(annEnd(fmt.Sprint("c", i)))
+	}
+	body.WriteString("</text:p>")
+	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 400 << 20})
+	defer done()
+	if _, err := Convert(ctx, bytes.NewReader(doc{body: body.String()}.flat()), fixtureFonts(t), office.Options{Comments: models.CommentsAnnotations}); err != nil {
+		t.Fatal(err)
 	}
 }

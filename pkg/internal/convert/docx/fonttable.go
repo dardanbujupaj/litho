@@ -56,7 +56,7 @@ func (d *document) readFontTable(root *ooxml.Element) {
 		if name == "" {
 			continue
 		}
-		if alt := strings.TrimSpace(attrOr(f.Child(w, "altName"), "val")); alt != "" && !strings.EqualFold(alt, name) && len(d.fontAlt) < maxFontAlts {
+		if alt := strings.TrimSpace(attrOr(f.Child(w, "altName"), "val")); alt != "" && !strings.EqualFold(alt, name) {
 			d.fontAlt[name] = alt
 		}
 		class := ""
@@ -85,10 +85,6 @@ func (d *document) readFontTable(root *ooxml.Element) {
 		}
 	}
 }
-
-// maxFontAlts bounds the alternate names read from a font table.
-// Anti-DoS guard, not spec-mandated: a document names a few dozen fonts.
-const maxFontAlts = 1024
 
 // fallbackFor returns the fallback faces of a family, in the order they
 // are tried: the alternate name the font table gives it, as Word prints a

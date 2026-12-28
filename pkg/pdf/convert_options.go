@@ -1036,8 +1036,7 @@ func WithFirstPageNumber(n int) WebOption {
 // /UserUnit. It stops at 1,048,576
 // points (2^20, about 370 metres), and at 32,767 points under
 // [WithConvertVersion] "1.4", whose real numbers stop there (PDF Reference
-// 1.4, Appendix C): a taller source fails with [ErrConvertInputTooLarge], but
-// for a text document, whose content past it is left out with a warning. A
+// 1.4, Appendix C): a taller source fails with [ErrConvertInputTooLarge]. A
 // conversion's memory limit,
 // [models.Limits.MaxConvertMemoryBytes], may stop a long document first,
 // as it stops a paged one.
@@ -1305,10 +1304,10 @@ func WithTrackedChanges(view models.TrackedChanges) WordProcessingOption {
 // Not written: the formatting and pictures of a comment's text. A
 // document that holds no comment converts the same under every value.
 // Each annotation costs about a kilobyte of the output and holds its text
-// in memory until the file is written. A text document or a presentation
-// writes at most 10,000 comments, replies included, and a page of one at most
-// 2,048: the rest write no annotation, or print no box in the margin, with a
-// warning that says which. A spreadsheet writes every comment.
+// in memory until the file is written, charged to
+// [models.Limits.MaxConvertMemoryBytes]. Where more than 128 comment ranges of
+// a text document overlap, the rest are marked at their start, with a
+// [models.WarningLimitReached].
 func WithComments(view models.Comments) OfficeOption {
 	return officeOption(func(c *convertConfig) { c.comments = view })
 }
@@ -1374,11 +1373,9 @@ func WithComments(view models.Comments) OfficeOption {
 // of a sheet laid out from the right prints whole, without its field,
 // with a [models.WarningFormFieldOmitted].
 //
-// A page of a text document or a presentation writes at most 4,096 fields and
-// the document 100,000. The controls past them print as they show, without
-// their fields, with a [models.WarningLimitReached]. A field's name,
-// description, value and each option are cut at 16 KiB, and its options at
-// 8,191, with the same warning. A spreadsheet writes every field whole.
+// Every field is written whole, charged to
+// [models.Limits.MaxConvertMemoryBytes]: its name, its description, its value
+// and all its options.
 //
 // A control a field does not take prints as it shows: a DOCX content
 // control around paragraphs or table rows, a picture, building block,
@@ -1459,9 +1456,8 @@ func WithFormFields(fields bool) OfficeOption {
 // document holds no mark of its kind, as LibreOffice prints it, and as
 // stored otherwise. Object and user-defined indexes print as stored.
 //
-// Not every index is rebuilt in a document of many: past 32 the indexes
-// print as stored, and past 10,000 entries in all the rest are left out,
-// each cut reported once as a [models.WarningLimitReached]. Rebuilt entries can move
+// Every index is rebuilt whole, its entries charged to
+// [models.Limits.MaxConvertMemoryBytes]. Rebuilt entries can move
 // the headings they number, as a longer table pushes the text down: the
 // conversion lays the document out again until the numbers settle, three
 // layouts at most. With an index to rebuild, a conversion takes up to

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // controlsDoc holds a control of every kind the converter writes as a
@@ -150,7 +150,7 @@ func TestControlElem_ManyControlsLinear(t *testing.T) {
 	textEl := &odf.Element{Name: xmlName(odf.NSOffice, "text"), Children: []*odf.Element{forms}}
 	body := &odf.Element{Name: xmlName(odf.NSOffice, "body"), Children: []*odf.Element{textEl}}
 	root := &odf.Element{Name: xmlName(odf.NSOffice, "document-content"), Children: []*odf.Element{body}}
-	b := &builder{pkg: &odf.Package{Content: root}}
+	b := &builder{ctx: context.Background(), pkg: &odf.Package{Content: root}}
 	start := time.Now()
 	for i := range n {
 		id := "c" + strconv.Itoa(i)
@@ -191,7 +191,7 @@ func FuzzControls(f *testing.F) {
 		b.formFields = true
 		b.document(body)
 		for _, c := range b.controls {
-			if c.ID == "" || c.Field.MaxLen < 0 || c.Field.MaxLen > typeset.MaxFieldText {
+			if c.ID == "" || c.Field.MaxLen < 0 || c.Field.MaxLen > math.MaxInt32 {
 				t.Fatalf("control %+v", c)
 			}
 		}
@@ -249,16 +249,16 @@ func TestConvertFormControlsPrintField(t *testing.T) {
 	}
 }
 
-// TestConvertFormControlsCutToWhatAFieldHolds converts a list of more
-// options than a PDF field holds, and a control named by a page of text,
-// into fields cut to the caps, with a warning, rather than failing.
-func TestConvertFormControlsCutToWhatAFieldHolds(t *testing.T) {
+// TestConvertFormControlsKeepWhatAFieldHolds converts a list of more options
+// than any form offers, and a control named by a page of text, whole.
+func TestConvertFormControlsKeepWhatAFieldHolds(t *testing.T) {
 	t.Parallel()
+	const count = 5_000
 	var options strings.Builder
-	for i := range typeset.MaxFieldOptions + 100 {
+	for i := range count {
 		fmt.Fprintf(&options, `<form:option form:label="o%d"/>`, i)
 	}
-	name := strings.Repeat("n", 3*typeset.MaxFieldText)
+	name := strings.Repeat("n", 10_000)
 	forms := `<office:forms xmlns:form="urn:oasis:names:tc:opendocument:xmlns:form:1.0"><form:form form:name="F">` +
 		`<form:listbox form:name="` + name + `" form:id="c1" form:size="3">` + options.String() + `</form:listbox>` +
 		`</form:form></office:forms>`
@@ -268,10 +268,7 @@ func TestConvertFormControlsCutToWhatAFieldHolds(t *testing.T) {
 		t.Fatalf("%d fields", len(d.Pages[0].Fields))
 	}
 	f := d.Pages[0].Fields[0]
-	if len(f.Options) != typeset.MaxFieldOptions || len(f.Name) != typeset.MaxFieldText {
-		t.Errorf("%d options, a name of %d bytes", len(f.Options), len(f.Name))
-	}
-	if !slices.ContainsFunc(d.Warnings, func(w typeset.Warning) bool { return w.Code == warn.LimitReached }) {
-		t.Errorf("warnings %+v", d.Warnings)
+	if len(f.Options) != count || f.Name != name || len(d.Warnings) != 0 {
+		t.Errorf("%d options, a name of %d bytes, warnings %+v", len(f.Options), len(f.Name), d.Warnings)
 	}
 }

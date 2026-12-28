@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -92,7 +93,7 @@ func TestRelease_FinalParagraphsGiveBackTheirText(t *testing.T) {
 	if freed.reshaped != 0 {
 		t.Errorf("shaped %d contents again, want none", freed.reshaped)
 	}
-	if want := kept.held - 29*int64(len("aa bb cc dd ee ff"))*paraRuneCost; freed.held != want {
+	if want := kept.held - 29*int64(len("aa bb cc dd ee ff"))*limits.ParaRuneCost; freed.held != want {
 		t.Errorf("accounted %d bytes, want %d", freed.held, want)
 	}
 }

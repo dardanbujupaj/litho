@@ -23,8 +23,11 @@ const defaultFontSize = 10
 
 // blockStyle returns a fresh style of a block box with the document's text
 // defaults: preserved spaces that wrap, as Word lays text out, and the
-// default tab interval.
+// default tab interval. It is charged as that of [document.inlineCopy] is.
 func (d *document) blockStyle() *css.Style {
+	if d.tree != nil {
+		d.chargeTree(limits.StyleCost, "computed styles")
+	}
 	st := d.blockOf()
 	return &st
 }

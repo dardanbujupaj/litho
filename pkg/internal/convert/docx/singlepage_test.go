@@ -3,11 +3,13 @@ package docx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -241,29 +243,14 @@ func TestSinglePage_TallerThanAnnexCIsWhole(t *testing.T) {
 	}
 }
 
-func TestSinglePage_TooTallIsCutWithAWarning(t *testing.T) {
+// TestSinglePage_TooTallFails fails a document whose single page would pass the
+// longest one, rather than leave out what lies past it.
+func TestSinglePage_TooTallFails(t *testing.T) {
 	t.Parallel()
-	var b strings.Builder
-	for range 2000 {
-		b.WriteString(para("text"))
-	}
-	b.WriteString(para("theend"))
-	doc, err := Convert(context.Background(), bytes.NewReader(docx(t, b.String(), nil)), testFonts(t), office.Options{SinglePage: true, FittedLimit: 15000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(doc.Pages) != 1 || doc.Pages[0].Height > 15000 || doc.Pages[0].Height < 15000-72-36 {
-		t.Fatalf("%d pages, the first %v tall; want one filled to 15000", len(doc.Pages), doc.Pages[0].Height)
-	}
-	if strings.Contains(docText(doc), "theend") {
-		t.Error("the content past the tallest page is drawn")
-	}
-	warned := false
-	for _, w := range doc.Warnings {
-		warned = warned || strings.Contains(w.Message, "single page")
-	}
-	if !warned {
-		t.Errorf("no warning of the content left out: %+v", doc.Warnings)
+	body := strings.Repeat(para("text"), 2000)
+	_, err := Convert(context.Background(), bytes.NewReader(docx(t, body, nil)), testFonts(t), office.Options{SinglePage: true, FittedLimit: 15000})
+	if !errors.Is(err, limits.ErrInputTooLarge) || !strings.Contains(err.Error(), "15000 points") {
+		t.Fatalf("error %v, want the single page too long", err)
 	}
 }
 

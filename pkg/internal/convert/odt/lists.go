@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/symbolfont"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -119,7 +120,7 @@ func (b *builder) list(c *odf.Element, ctx *blockCtx) []*layout.Node {
 		inner.indent = item
 		out = append(out, b.blocks(it, inner)...)
 	}
-	if len(out) > 0 && len(b.listNums) < maxLists {
+	if len(out) > 0 {
 		if b.listPath == nil {
 			b.listPath = map[*layout.Node][]int{}
 		}
@@ -131,11 +132,6 @@ func (b *builder) list(c *odf.Element, ctx *blockCtx) []*layout.Node {
 	}
 	return out
 }
-
-// maxLists caps the lists tagged as L elements; the blocks of the lists
-// past it hang from their parent's element. Anti-DoS guard, not
-// spec-mandated: a long text document holds a few thousand lists.
-const maxLists = 1 << 16
 
 // listNumbering returns the numbering system of the labels of level, from
 // 1, of the list style ls (ODF 1.3 Part 3, 16.32: its bullets, pictures
@@ -327,6 +323,10 @@ func (b *builder) levelLabel(lc *listCtx, l int) string {
 		}
 		s := formatNumber(n, format)
 		if dl != nil && (format == "a" || format == "A") && dl.El.A(odf.NSStyle, "num-letter-sync") == "true" && n > 0 {
+			// The letters repeat with the number, which the list may start at.
+			if !b.take(n/26, limits.ParaRuneCost, "list labels") {
+				return ""
+			}
 			s = alphaSync(n)
 			if format == "A" {
 				s = strings.ToUpper(s)

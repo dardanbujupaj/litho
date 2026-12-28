@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 )
 
@@ -52,11 +53,6 @@ const (
 	RubyProps         = "style:ruby-properties"
 )
 
-// maxStyleChain bounds the parent chain resolved for one style: 64.
-// Anti-DoS guard, not spec-mandated: a cycle is refused by the visited
-// set, and real style hierarchies are under ten deep.
-const maxStyleChain = 64
-
 // Props is the merged attributes of one kind of property element along a
 // style's chain, keyed by conventional prefix and local name
 // ("fo:margin-left", see [Element]), and its child elements by the same
@@ -92,13 +88,30 @@ func (p Props) merge(el *Element) Props {
 	out := Props{attrs: make(map[string]string, len(p.attrs)+len(el.Attr)), kids: make(map[string]*Element, len(p.kids))}
 	maps.Copy(out.attrs, p.attrs)
 	maps.Copy(out.kids, p.kids)
+	out.lay(el)
+	return out
+}
+
+// lay writes the attributes and children of el over those of p.
+func (p Props) lay(el *Element) {
 	for _, a := range el.Attr {
-		out.attrs[qname(a.Name)] = a.Value
+		p.attrs[qname(a.Name)] = a.Value
 	}
 	for _, c := range el.Children {
 		if !c.IsText() {
-			out.kids[qname(c.Name)] = c
+			p.kids[qname(c.Name)] = c
 		}
+	}
+}
+
+// propsOf merges the property elements els, each over the ones before it.
+func propsOf(els []*Element) Props {
+	if len(els) == 0 {
+		return Props{}
+	}
+	out := Props{attrs: map[string]string{}, kids: map[string]*Element{}}
+	for _, el := range els {
+		out.lay(el)
 	}
 	return out
 }
@@ -233,9 +246,16 @@ type MasterPage struct {
 
 // Styles indexes the styles of a document: its font faces, default
 // styles, common and automatic styles of both scopes, list styles, page
-// layouts, master pages and notes configurations. It is read-only once
-// built and safe for concurrent reads.
+// layouts, master pages and notes configurations. It serves one goroutine:
+// it keeps the ancestors its long chains share ([Styles.Chain]).
 type Styles struct {
+	// Percentages reports an application that works out a font size or a
+	// margin in percent against the parent style's, as Writer does and Calc
+	// and Impress do not.
+	Percentages bool
+
+	mem    *limits.Budget
+	folded map[*Style]foldedStyle
 	// Fonts are the style:font-face declarations, by style:name.
 	Fonts     map[string]FontFace
 	defaults  map[string]*Element
@@ -258,9 +278,11 @@ type Styles struct {
 // styleKey keys a style by family and name.
 func styleKey(family, name string) string { return family + "\x00" + name }
 
-// NewStyles indexes the styles of p.
-func NewStyles(p *Package) *Styles {
+// NewStyles indexes the styles of p. The ancestors kept for long chains are
+// charged against mem, which may be nil.
+func NewStyles(mem *limits.Budget, p *Package) *Styles {
 	s := &Styles{
+		mem:   mem,
 		Fonts: map[string]FontFace{}, defaults: map[string]*Element{},
 		common: map[string]*Style{}, lists: map[string]*ListStyle{},
 		PageLayouts: map[string]*PageLayout{}, masters: map[string]*MasterPage{},
@@ -343,9 +365,6 @@ func (s *Styles) addFont(ff *Element) {
 	face := FontFace{Name: name, Family: fam, Generic: ff.A(NSStyle, "font-family-generic"), Pitch: ff.A(NSStyle, "font-pitch")}
 	for _, src := range ff.All(NSSVG, "font-face-src") {
 		for _, uri := range src.All(NSSVG, "font-face-uri") {
-			if len(face.Embedded) >= MaxEmbeddedFonts {
-				break
-			}
 			weight, style := uri.A(NSLOExt, "font-weight"), uri.A(NSLOExt, "font-style")
 			if weight == "" {
 				weight = ff.A(NSSVG, "font-weight")
@@ -363,11 +382,6 @@ func (s *Styles) addFont(ff *Element) {
 	}
 	s.Fonts[name] = face
 }
-
-// MaxEmbeddedFonts caps the programs one style:font-face embeds. Anti-DoS
-// guard, not spec-mandated: a family embeds a face for each of its four
-// styles, and LibreOffice writes one entry a style.
-const MaxEmbeddedFonts = 16
 
 // boldWeight reports an svg:font-weight (ODF 1.3, Part 3, 19.539) of a
 // bold face: bold, or a weight of 600 and over.
@@ -520,49 +534,22 @@ func (s *Styles) List(scope Scope, name string) *ListStyle {
 	return s.lists[name]
 }
 
-// Chain returns the style family:name and its ancestors, the farthest
-// first, as scope sees them (ODF 1.3, Part 3, 16.2: an automatic style's
-// parent is a common style). A cycle or a chain past [maxStyleChain]
-// stops where it repeats.
-func (s *Styles) Chain(scope Scope, family, name string) []*Style {
-	var chain []*Style
-	seen := map[*Style]bool{}
-	st := s.Style(scope, family, name)
-	for st != nil && !seen[st] && len(chain) < maxStyleChain {
-		seen[st] = true
-		chain = append(chain, st)
-		if st.Parent == "" {
-			break
-		}
-		if st.Auto {
-			st = s.common[styleKey(family, st.Parent)]
-			if st == nil {
-				st = s.Style(scope, family, chain[len(chain)-1].Parent)
-			}
-			continue
-		}
-		st = s.common[styleKey(family, st.Parent)]
-	}
-	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
-		chain[i], chain[j] = chain[j], chain[i]
-	}
-	return chain
-}
-
 // Resolve returns the properties of kind (a property element key such as
 // [ParagraphProps]) of the style family:name: the family's default style
 // (16.3), then each style of [Styles.Chain] from the farthest, the
 // nearest winning (16.2, the inheritance of properties). A name that
 // resolves to no style gives the default style's properties.
 func (s *Styles) Resolve(scope Scope, family, name, kind string) Props {
-	var p Props
-	if d := s.defaults[family]; d != nil {
-		p = p.merge(propChild(d, kind))
+	els := make([]*Element, 0, 8)
+	if el := propChild(s.defaults[family], kind); el != nil {
+		els = append(els, el)
 	}
 	for _, st := range s.Chain(scope, family, name) {
-		p = p.merge(propChild(st.El, kind))
+		if el := propChild(st.El, kind); el != nil {
+			els = append(els, el)
+		}
 	}
-	return p
+	return propsOf(els)
 }
 
 // Default returns the properties of kind of the family's default style.

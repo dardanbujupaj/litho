@@ -43,14 +43,13 @@ func (d *document) diagram(s *story, data *ooxml.Element, st *css.Style, w, h fl
 	gs.Position = css.Relative
 	gs.LineHeight = css.Dimension{Kind: css.Normal}
 	n := &layout.Node{Kind: layout.Element, Style: gs, Role: "Figure"}
-	count := 0
 	if dg.Saved != nil {
 		if bg := dg.Backdrop(ooxml.NSDsp); bg != nil {
 			n.Children = append(n.Children, d.diagramShapeAt(dg.DataPart, bg, st, box4{0, 0, w, h}, 0, box4{}, 0, true)...)
 		}
-		d.diagramTree(dg.SavedPart, dg.Saved.Child(ooxml.NSDsp, "spTree"), st, n, &count, depth)
+		d.diagramTree(dg.SavedPart, dg.Saved.Child(ooxml.NSDsp, "spTree"), st, n, depth)
 	} else if root := dg.LayOut(d.ctx, emuOf(w), emuOf(h), d.diagramTextFits()); root != nil {
-		d.diagramLaidOut(dg.DataPart, root, st, n, 0, 0, &count, depth)
+		d.diagramLaidOut(dg.DataPart, root, st, n, 0, 0, depth)
 	}
 	if len(n.Children) == 0 {
 		d.warn(warn.ContentUnsupported, warn.Omitted, "a SmartArt diagram is left out: the document holds neither its layout nor a drawing of it")
@@ -69,7 +68,7 @@ func (d *document) diagram(s *story, data *ooxml.Element, st *css.Style, w, h fl
 		}
 		return n
 	}
-	n.Alt = office.ShownText(n.Children)
+	n.Alt = office.ShownText(d.mem, n.Children)
 	return n
 }
 
@@ -134,13 +133,12 @@ func emuOf(pt float64) int64 { return int64(math.Round(pt * 12700)) }
 
 // diagramLaidOut adds a laid out shape and its kids to n, at ox, oy EMU
 // in the frame: a group draws only its kids.
-func (d *document) diagramLaidOut(part string, ds *ooxml.DiagramShape, st *css.Style, n *layout.Node, ox, oy int64, count *int, depth int) {
-	if depth > maxNesting || *count >= ooxml.MaxDiagramShapes {
+func (d *document) diagramLaidOut(part string, ds *ooxml.DiagramShape, st *css.Style, n *layout.Node, ox, oy int64, depth int) {
+	if depth > maxNesting {
 		return
 	}
 	x, y := ox+ds.X, oy+ds.Y
 	if !ds.Group {
-		*count++
 		preset := ds.Preset()
 		draws := preset != "" && shape.Known(&shape.Geometry{Preset: preset})
 		sp := ds.Element(ooxml.NSDsp, preset, draws)
@@ -149,25 +147,27 @@ func (d *document) diagramLaidOut(part string, ds *ooxml.DiagramShape, st *css.S
 		n.Children = append(n.Children, d.diagramShapeAt(part, sp, st, b, rot, b, rot+float64(ds.TextRot), draws)...)
 	}
 	for _, k := range ds.Kids {
-		d.diagramLaidOut(part, k, st, n, x, y, count, depth+1)
+		if d.err != nil {
+			break
+		}
+		d.diagramLaidOut(part, k, st, n, x, y, depth+1)
 	}
 }
 
 // diagramTree adds the shapes of a saved drawing's shape tree or group to
 // n, in the frame's coordinates: a drawing's offsets are the frame's own.
-func (d *document) diagramTree(part string, tree *ooxml.Element, st *css.Style, n *layout.Node, count *int, depth int) {
+func (d *document) diagramTree(part string, tree *ooxml.Element, st *css.Style, n *layout.Node, depth int) {
 	if depth > maxNesting {
 		return
 	}
 	for _, k := range tree.Kids() {
-		if *count >= ooxml.MaxDiagramShapes {
-			return
+		if d.err != nil {
+			break
 		}
 		switch {
 		case k.Is(ooxml.NSDsp, "grpSp"):
-			d.diagramTree(part, k, st, n, count, depth+1)
+			d.diagramTree(part, k, st, n, depth+1)
 		case k.Is(ooxml.NSDsp, "sp"):
-			*count++
 			xfrm := k.Child(ooxml.NSDsp, "spPr").Child(ooxml.NSA, "xfrm")
 			b := xfrmBox(xfrm)
 			rot, _, _ := ooxml.Transform2D(xfrm)
@@ -267,6 +267,9 @@ func (d *document) drawingText(body, fontRef *ooxml.Element, w, h, zoom float64)
 	inner := d.blockStyle()
 	var paras []*layout.Node
 	for _, p := range body.Kids() {
+		if d.err != nil {
+			break
+		}
 		if p.Is(ooxml.NSA, "p") {
 			paras = append(paras, d.drawingPara(p, face, color, scale))
 		}
@@ -309,6 +312,9 @@ func (d *document) drawingPara(p *ooxml.Element, face string, color css.Color, s
 	n := &layout.Node{Kind: layout.Element, Style: ps, Role: "P"}
 	size := 18.0
 	for _, r := range p.Kids() {
+		if d.err != nil {
+			break
+		}
 		switch {
 		case r.Is(ooxml.NSA, "r"), r.Is(ooxml.NSA, "fld"):
 			rp := d.drawingRunProps(r.Child(ooxml.NSA, "rPr"), face, color, scale)

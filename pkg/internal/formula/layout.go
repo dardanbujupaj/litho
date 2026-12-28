@@ -37,6 +37,10 @@ func (l *layouter) layoutRoot(root *Element, st *Style) *box {
 // layout lays e out, styled st, under the constraints of c, depth levels
 // below the root, and returns its margin box.
 func (l *layouter) layout(e *Element, st *Style, c lctx, depth int) *box {
+	if b := l.measured(e, st, c); b != nil {
+		return b
+	}
+	loose := l.charged - l.kept
 	if !l.admit(depth) {
 		return &box{}
 	}
@@ -72,7 +76,9 @@ func (l *layouter) layout(e *Element, st *Style, c lctx, depth int) *box {
 	if st.RTL && !isToken(e.Name) && e.Name != "mo" {
 		mirror(b)
 	}
-	return edges(b, st, centred(e.Name))
+	b = edges(b, st, centred(e.Name))
+	l.keep(e, measuredBox{st: st, c: c, box: b, own: l.charged - l.kept - loose})
+	return b
 }
 
 // mirror places the items of b, laid out from the left, from the right:
@@ -126,6 +132,7 @@ func (l *layouter) admit(depth int) bool {
 		l.fail(err)
 		return false
 	}
+	l.charged++
 	return true
 }
 

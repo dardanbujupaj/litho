@@ -5,8 +5,8 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // The graphic data URI and namespace of a drawing canvas (MS-ODRAWXML,
@@ -51,6 +51,9 @@ func (d *document) canvas(s *story, c *ooxml.Element, st *css.Style, w, h float6
 		n.Children = append(n.Children, absolute(d.vectorShape(st, nil, ss, w, h), 0, 0))
 	}
 	for _, k := range c.Kids() {
+		if d.err != nil {
+			break
+		}
 		var xfrm *ooxml.Element
 		switch {
 		case k.Is(ooxml.NSWPS, "wsp"):
@@ -82,11 +85,6 @@ func (d *document) canvas(s *story, c *ooxml.Element, st *css.Style, w, h float6
 // uriLockedCanvas is the graphic data URI and the namespace of a locked
 // canvas (ECMA-376 Part 1, 20.3.2.1 lockedCanvas).
 const uriLockedCanvas = "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas"
-
-// maxCanvasShapes caps the shapes one locked canvas draws. Anti-DoS
-// guard, not spec-mandated: a canvas holds the few shapes of a figure,
-// far under it.
-const maxCanvasShapes = 4096
 
 // canvasSpace maps a group's child coordinates onto the canvas's, in
 // points: a point p of the child space lands at (p - off) * scale + at.
@@ -170,32 +168,28 @@ func (d *document) lockedCanvas(s *story, c *ooxml.Element, st *css.Style, w, h 
 		// top left corner of their bounds at its origin.
 		root.off = canvasOrigin(c)
 	}
-	count := 0
-	d.canvasTree(s, c, st, root, n, &count, depth+1)
+	d.canvasTree(s, c, st, root, n, depth+1)
 	return n
 }
 
 // canvasTree adds the shapes, pictures and groups of the DrawingML group
 // g, in the space c, to n.
-func (d *document) canvasTree(s *story, g *ooxml.Element, st *css.Style, c canvasSpace, n *layout.Node, count *int, depth int) {
+func (d *document) canvasTree(s *story, g *ooxml.Element, st *css.Style, c canvasSpace, n *layout.Node, depth int) {
 	if depth > maxNesting {
 		return
 	}
 	for _, k := range g.Kids() {
-		if k.Space != ooxml.NSA || d.ctx.Err() != nil {
+		if k.Space != ooxml.NSA || d.err != nil || d.ctx.Err() != nil {
 			continue
-		}
-		if *count >= maxCanvasShapes {
-			d.warn(warn.LimitReached, warn.Omitted, "shapes of a locked canvas past the limit are left out")
-			return
 		}
 		switch k.Local {
 		case "grpSp":
 			if xfrm := k.Child(ooxml.NSA, "grpSpPr").Child(ooxml.NSA, "xfrm"); xfrm != nil {
-				d.canvasTree(s, k, st, c.childSpace(xfrm), n, count, depth+1)
+				d.canvasTree(s, k, st, c.childSpace(xfrm), n, depth+1)
 			}
 		case "sp", "cxnSp", "pic":
-			*count++
+			// The shape's node and the styles of its boxes.
+			d.holdNodes(runNodeCost + 2*limits.StyleCost)
 			spPr := k.Child(ooxml.NSA, "spPr")
 			xfrm := spPr.Child(ooxml.NSA, "xfrm")
 			b := xfrmBox(xfrm)

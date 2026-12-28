@@ -1,7 +1,10 @@
 package odt
 
 import (
+	"errors"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -9,36 +12,56 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxRepeat bounds what one table:number-columns-repeated or
-// table:number-rows-repeated expands to, and maxTableCells the cells of
-// one table: 1,024 and 100,000. Anti-DoS guard, not spec-mandated: a text
-// document's table has tens of columns and hundreds of rows, while a
-// spreadsheet pasted into one may repeat an empty row a million times.
-const (
-	maxRepeat     = 1024
-	maxTableCells = 100_000
-)
+// maxSpan is the widest cell and column a table lays out where it declares no
+// more columns: 1,024. Anti-DoS guard, not spec-mandated: a span is one
+// number, and each column it reaches takes a slot in every row.
+const maxSpan = 1024
 
-// repeat returns the count of a number-*-repeated attribute, at least 1
-// and at most [maxRepeat].
+// repeat returns the count of a number-*-repeated attribute, at least 1. What
+// it repeats is charged to the memory budget one by one.
 func repeat(el *odf.Element, attr string) int {
 	n, err := intconv.Atoi(el.A(odf.NSTable, attr))
-	if err != nil || n < 1 {
+	if err != nil && !errors.Is(err, strconv.ErrRange) || n < 1 {
 		return 1
 	}
-	return min(n, maxRepeat)
+	return n
+}
+
+// widestSpan returns the most columns a cell of the table t spans: those the
+// table declares, [maxSpan] when they are fewer.
+func widestSpan(t *odf.Element) int {
+	n := maxSpan
+	declared := 0
+	stack := []*odf.Element{t}
+	for len(stack) > 0 {
+		e := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, c := range e.Children {
+			if c.Name.Space != odf.NSTable {
+				continue
+			}
+			switch c.Name.Local {
+			case "table-column":
+				declared = min(declared, math.MaxInt32) + min(repeat(c, "number-columns-repeated"), math.MaxInt32/2)
+				n = max(n, declared)
+			case "table-columns", "table-header-columns", "table-column-group":
+				stack = append(stack, c)
+			}
+		}
+	}
+	return n
 }
 
 // tableBuild is one table being built.
 type tableBuild struct {
-	cells int
-	ctx   blockCtx
+	ctx blockCtx
 	// table is the table:table, whose cells the formulas of its cells
 	// name.
 	table *odf.Element
+	// widest is the most columns a cell spans ([widestSpan]).
+	widest int
 }
 
 // table builds a table:table (ODF 1.3, Part 3, 9.1) through the CSS table
@@ -110,7 +133,7 @@ func (b *builder) table(c *odf.Element, ctx blockCtx) []*layout.Node {
 		st.BreakInside = css.InsideAvoid
 	}
 	n := b.node(&layout.Node{Kind: layout.Element, Style: st, Role: "Table", ID: c.A(odf.NSTable, "name")})
-	tb := &tableBuild{ctx: ctx, table: c}
+	tb := &tableBuild{ctx: ctx, table: c, widest: widestSpan(c)}
 	tb.ctx.item, tb.ctx.indent, tb.ctx.list = nil, nil, nil
 	n.Children = b.tableParts(c, tb, false)
 	if !hasWidth && st.Width.Kind == css.Auto {
@@ -170,8 +193,7 @@ func (b *builder) tableParts(el *odf.Element, tb *tableBuild, header bool) []*la
 			out = append(out, b.tableParts(c, tb, header)...)
 		case "table-row":
 			for range repeat(c, "number-rows-repeated") {
-				if tb.cells > maxTableCells {
-					b.warn("table-cells", warn.LimitReached, warn.Omitted, "a table's rows past its cell cap are left out")
+				if b.err != nil || b.stop(b.ctx.Err()) {
 					return out
 				}
 				out = append(out, b.row(c, tb, header))
@@ -227,8 +249,7 @@ func (b *builder) row(c *odf.Element, tb *tableBuild, header bool) *layout.Node 
 			continue
 		}
 		for range repeat(cell, "number-columns-repeated") {
-			tb.cells++
-			if tb.cells > maxTableCells {
+			if b.err != nil || b.stop(b.ctx.Err()) {
 				return n
 			}
 			k := b.cell(cell, tb, header)
@@ -306,10 +327,10 @@ func (b *builder) cell(c *odf.Element, tb *tableBuild, header bool) *layout.Node
 		n.Scope = typeset.ScopeColumn
 	}
 	if v, err := intconv.Atoi(c.A(odf.NSTable, "number-columns-spanned")); err == nil && v > 1 {
-		n.ColSpan = min(v, maxRepeat)
+		n.ColSpan = min(v, tb.widest)
 	}
 	if v, err := intconv.Atoi(c.A(odf.NSTable, "number-rows-spanned")); err == nil && v > 1 {
-		n.RowSpan = min(v, maxRepeat)
+		n.RowSpan = v
 	}
 	content := withoutParagraphAfterTable(c)
 	if text, ok := b.cellValueText(tb.table, c); ok {

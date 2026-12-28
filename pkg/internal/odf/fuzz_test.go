@@ -14,7 +14,7 @@ func FuzzOpen(f *testing.F) {
 		if err != nil {
 			return
 		}
-		s := NewStyles(p)
+		s := NewStyles(nil, p)
 		_ = s.Resolve(ScopeContent, FamilyParagraph, "Standard", ParagraphProps).Get("fo:margin-left")
 	})
 }

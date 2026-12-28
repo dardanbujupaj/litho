@@ -38,7 +38,7 @@ func TestLegacyShapeColours(t *testing.T) {
 		if fill != tt.fill || stroke != tt.stroke {
 			t.Errorf("%q: %q, %q, want %q, %q", tt.generator, fill, stroke, tt.fill, tt.stroke)
 		}
-		s := NewStyles(p)
+		s := NewStyles(nil, p)
 		s.SetDefaultGraphicColours(fill, stroke)
 		props := s.Resolve(ScopeContent, FamilyGraphic, "", GraphicProps)
 		if props.Get("draw:fill-color") != tt.fill || props.Get("svg:stroke-color") != tt.stroke || props.Get("svg:stroke-width") != "0cm" {
@@ -50,7 +50,7 @@ func TestLegacyShapeColours(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewStyles(p)
+	s := NewStyles(nil, p)
 	s.SetDefaultGraphicColours("#cfe7f5", "#808080")
 	props := s.Resolve(ScopeContent, FamilyGraphic, "", GraphicProps)
 	if props.Get("draw:fill-color") != "#ff0000" || props.Get("svg:stroke-color") != "#808080" {

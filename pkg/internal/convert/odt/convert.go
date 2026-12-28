@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -66,7 +68,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		return nil, fmt.Errorf("%w: the document has no office:text body", office.ErrMalformed)
 	}
 	b := &builder{
-		ctx: ctx, pkg: pkg, styles: odf.NewStyles(pkg), shared: css.NewStyles(), fonts: fonts, symbols: office.NewSymbolCodes(),
+		ctx: ctx, pkg: pkg, styles: odf.NewStyles(limits.BudgetFrom(ctx), pkg), shared: css.NewStyles(), fonts: fonts, symbols: office.NewSymbolCodes(),
 		metricsCache: map[string][2]float64{}, warned: map[string]bool{}, pics: map[string]picResult{}, meta: map[*layout.Node]paraMeta{},
 		tabsRelative:       configBool(pkg.Settings, "TabsRelativeToIndent", true),
 		tabOverMargin:      configBool(pkg.Settings, "TabOverMargin", false),
@@ -85,6 +87,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		ignoreFirstIndent: configSet(pkg.Settings) != nil && setBool(configSet(pkg.Settings), "IgnoreFirstLineIndentInNumbering", true),
 		absoluteAlign:     odf.AbsoluteStartEnd(pkg),
 	}
+	b.styles.Percentages = true
 	b.holdTree()
 	b.styles.SetDefaultGraphicColours(odf.LegacyShapeColours(pkg))
 	fonts = b.loadEmbeddedFonts(fonts)
@@ -92,7 +95,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	if b.err != nil {
 		return nil, b.err
 	}
-	marks, err := resolveChanges(ctx, body, opts.TrackedChanges, b.rowTracked, b.warn)
+	marks, err := resolveChanges(ctx, body, opts.TrackedChanges, b.rowTracked)
 	if err != nil {
 		return nil, err
 	}
@@ -263,10 +266,8 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 			again.Release()
 		}
 	}
-	if b.single {
-		if w := office.FirstPageOnly(res, opts.FittedPageLimit()); w != nil {
-			b.warn("single-page", w.Code, w.Effect, w.Message)
-		}
+	if b.single && len(res.Pages) > 1 {
+		return nil, office.SinglePageTooLarge(opts.FittedPageLimit())
 	}
 	if checkSharedStyles && !b.shared.Intact() {
 		return nil, errSharedStyleWritten
@@ -721,20 +722,15 @@ func blockLike(c *odf.Element) bool {
 	return false
 }
 
-// maxMasterSearch bounds the elements searched for the first paragraph
-// of a body child: 64. Anti-DoS guard, not spec-mandated: a list's or
-// section's first paragraph sits a few levels down.
-const maxMasterSearch = 64
-
 // masterOf returns the master page a body child starts, with its page
 // number restart: the style:master-page-name of its first paragraph's or
 // its table's style (ODF 1.3, Part 3, 20.307), and the
 // style:page-number of its paragraph or table properties (20.321).
 func (b *builder) masterOf(c *odf.Element) (string, int, bool) {
 	stack := []*odf.Element{c}
-	for steps := 0; len(stack) > 0 && steps < maxMasterSearch; steps++ {
-		cur := stack[0]
-		stack = stack[1:]
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
 		var st *odf.Style
 		var kind string
 		switch {
@@ -746,7 +742,7 @@ func (b *builder) masterOf(c *odf.Element) (string, int, bool) {
 			kind = odf.TableProps
 		case cur.Is(odf.NSText, "list"), cur.Is(odf.NSText, "list-item"), cur.Is(odf.NSText, "section"),
 			cur.Is(odf.NSText, "list-header"), cur.Is(odf.NSText, "numbered-paragraph"):
-			for _, k := range cur.Children {
+			for _, k := range slices.Backward(cur.Children) {
 				if !k.IsText() {
 					stack = append(stack, k)
 				}

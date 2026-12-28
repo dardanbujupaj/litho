@@ -662,7 +662,7 @@ func TestResources_CapImages(t *testing.T) {
 
 	r = newResources(nil)
 	data := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes(t, 1, 1))
-	for i := range limits.MaxConvertPictures + 1 {
+	for i := range 5_000 {
 		if _, err := r.picture(ctx, fmt.Sprintf("%s#%d", data, i)); err != nil {
 			t.Fatalf("image %d: %v", i, err)
 		}

@@ -1413,7 +1413,7 @@ const nsA14 = "http://schemas.microsoft.com/office/drawing/2010/main"
 // pc as text runs do; nil when it holds nothing to draw. A presentation
 // has no math settings: Word's defaults apply (22.1.2.62).
 func (r *reader) equation(zone *ooxml.Element, pc chain, ts *textStyles) *omml.Equation {
-	q := omml.Read(zone, omml.Options{Settings: omml.DefaultSettings(), Run: func(mr *ooxml.Element) omml.RunStyle {
+	q, err := omml.Read(r.ctx, zone, omml.Options{Settings: omml.DefaultSettings(), Run: func(mr *ooxml.Element) omml.RunStyle {
 		st := r.runStyle(runChain(mr.Child(ooxml.NSA, "rPr"), pc), ts.sc)
 		c := st.Color
 		if c == (css.Color{}) {
@@ -1422,11 +1422,12 @@ func (r *reader) equation(zone *ooxml.Element, pc chain, ts *textStyles) *omml.E
 		cl := func(v float64) float64 { return min(max(v, 0), 1) }
 		return omml.RunStyle{Size: st.Size, Color: typeset.Color{R: cl(c.R), G: cl(c.G), B: cl(c.B), A: cl(c.A)}}
 	}})
-	if q == nil {
+	if err != nil {
+		r.stop(err)
 		return nil
 	}
-	for _, w := range q.Warnings() {
-		r.warn(w.Code, w.Effect, w.Message)
+	if q == nil {
+		return nil
 	}
 	return q
 }

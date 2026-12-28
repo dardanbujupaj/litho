@@ -3,16 +3,11 @@ package odt
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
-
-// maxOutlineTitleRunes bounds an outline entry's title: 256 characters.
-// Anti-DoS guard, not spec-mandated: a heading's title is a line.
-const maxOutlineTitleRunes = 256
 
 // outline returns the bookmark tree of the headings, each under the
 // closest preceding heading of a lower outline level (ODF 1.3, Part 3,
@@ -89,7 +84,7 @@ func outline(headings []heading, anchors map[string]typeset.Dest, dest func(type
 }
 
 // headingTitle returns the text a heading draws, white space collapsed,
-// at most [maxOutlineTitleRunes] characters, the frames and drawings
+// the frames and drawings
 // anchored in it and the citations of its notes left out as Writer leaves
 // them out of its outline and its tables of contents.
 //
@@ -103,7 +98,7 @@ func outline(headings []heading, anchors map[string]typeset.Dest, dest func(type
 func headingTitle(n *layout.Node) string {
 	var b strings.Builder
 	stack := []*layout.Node{n}
-	for len(stack) > 0 && b.Len() < 4*maxOutlineTitleRunes {
+	for len(stack) > 0 {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if strings.HasPrefix(cur.ID, noteCallID) {
@@ -127,9 +122,5 @@ func headingTitle(n *layout.Node) string {
 			}
 		}
 	}
-	s := strings.Join(strings.Fields(b.String()), " ")
-	if utf8.RuneCountInString(s) > maxOutlineTitleRunes {
-		s = strings.TrimSpace(string([]rune(s)[:maxOutlineTitleRunes]))
-	}
-	return s
+	return strings.Join(strings.Fields(b.String()), " ")
 }

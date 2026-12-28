@@ -2,25 +2,17 @@ package docx
 
 import (
 	"encoding/xml"
-	"fmt"
+	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+	"unsafe"
 
-	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxTOCFields caps the TOC fields of a document the update rebuilds; the
-// fields past it print their stored results, with a warning. Anti-DoS guard, not
-// spec-mandated: a document holds a table of contents and a table of
-// figures or two, and each rebuilt table reads every source paragraph.
-const maxTOCFields = 32
 
 // maxIndexPasses bounds the layouts a document with an updated table of
 // contents takes: 3. Anti-DoS guard, not spec-mandated: the first layout
@@ -62,8 +54,6 @@ type tocs struct {
 	stored map[string]string
 	// filling is set while the entries are built, which are no sources.
 	filling bool
-	// entries counts the entries built, against [office.MaxIndexEntries].
-	entries int
 }
 
 // tocField is a TOC field of the body (ECMA-376 Part 1, 17.16.5.68)
@@ -357,9 +347,7 @@ func (d *document) scanTOCs(body *ooxml.Element) {
 			case k.Is(w, "fldChar"):
 				switch attrOr(k, "fldCharType") {
 				case "begin":
-					if len(stack) < maxOpenFields {
-						stack = append(stack, &readField{para: para})
-					}
+					stack = append(stack, &readField{para: para})
 				case "separate", "end":
 					if len(stack) == 0 {
 						continue
@@ -375,7 +363,7 @@ func (d *document) scanTOCs(body *ooxml.Element) {
 				}
 			case k.Is(w, "instrText"):
 				if len(stack) > 0 {
-					if f := stack[len(stack)-1]; !f.sep && f.instr.Len() < maxInstrBytes {
+					if f := stack[len(stack)-1]; !f.sep {
 						f.instr.WriteString(k.Text)
 					}
 				}
@@ -393,11 +381,6 @@ func (d *document) scanTOCs(body *ooxml.Element) {
 		d.toc = t
 	}
 }
-
-// maxInstrBytes caps the bytes of a field instruction the scan of the
-// tables of contents reads. Anti-DoS guard, not spec-mandated: a TOC
-// instruction is a line of switches.
-const maxInstrBytes = 4096
 
 // note reads the instruction instr into what the tables ask of the
 // paragraphs, and reports whether it is a TOC field's.
@@ -485,7 +468,7 @@ func (d *document) tocBlock(s *story, c *cond, p *ooxml.Element, depth int, out 
 				t.depth++
 			}
 		case 'i':
-			if len(stack) > 0 && !stack[len(stack)-1].sep && stack[len(stack)-1].instr.Len() < maxInstrBytes {
+			if len(stack) > 0 && !stack[len(stack)-1].sep {
 				stack[len(stack)-1].instr.WriteString(e.text)
 			}
 		case 's':
@@ -509,10 +492,6 @@ func (d *document) tocBlock(s *story, c *cond, p *ooxml.Element, depth int, out 
 		}
 	}
 	if begin < 0 || !t.closed[p] {
-		return false
-	}
-	if len(t.fields) >= maxTOCFields {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the document holds more than %d tables of contents to update; the rest print as stored", maxTOCFields))
 		return false
 	}
 	f := &tocField{sw: parseTOC(instr), s: s, at: tocPlace{linePitch: d.linePitch, charGrid: d.charGrid, page: d.page, columned: d.columned, noteSect: d.noteSect, noteSects: d.noteSects}}
@@ -546,7 +525,7 @@ func (t *tocs) readStored(ev []fieldEvent) {
 		case 'b':
 			stack = append(stack, &readField{})
 		case 'i':
-			if len(stack) > 0 && !stack[len(stack)-1].sep && stack[len(stack)-1].instr.Len() < maxInstrBytes {
+			if len(stack) > 0 && !stack[len(stack)-1].sep {
 				stack[len(stack)-1].instr.WriteString(e.text)
 			}
 		case 's':
@@ -554,7 +533,7 @@ func (t *tocs) readStored(ev []fieldEvent) {
 				stack[len(stack)-1].sep = true
 			}
 		case 't':
-			if len(stack) > 0 && stack[len(stack)-1].sep && stack[len(stack)-1].result.Len() < maxInstrBytes {
+			if len(stack) > 0 && stack[len(stack)-1].sep {
 				stack[len(stack)-1].result.WriteString(e.text)
 			}
 		case 'e':
@@ -564,7 +543,7 @@ func (t *tocs) readStored(ev []fieldEvent) {
 			f := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			args := ooxml.FieldArgs(f.instr.String())
-			if len(args) >= 2 && strings.EqualFold(args[0], "PAGEREF") && len(t.stored) < office.MaxIndexEntries {
+			if len(args) >= 2 && strings.EqualFold(args[0], "PAGEREF") {
 				if t.stored == nil {
 					t.stored = map[string]string{}
 				}
@@ -670,8 +649,7 @@ func (d *document) recordTOCSource(s *story, n *layout.Node, rp resolvedPara, ow
 	if src.styleLevel == 0 && src.ownLevel == 0 && !t.styles[src.style] && !t.styles[src.id] && len(src.seqs) == 0 && len(src.tcs) == 0 {
 		return
 	}
-	if len(t.sources) >= office.MaxIndexEntries {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the tables of contents take entries from %d paragraphs; the rest are left out", office.MaxIndexEntries))
+	if !d.take(1+len(src.seqs)+len(src.tcs), int64(unsafe.Sizeof(src)), "tables of contents") {
 		return
 	}
 	t.sources = append(t.sources, src)
@@ -724,7 +702,7 @@ func (d *document) readSeqs(p *ooxml.Element, src *tocSource) {
 		case 'b':
 			stack = append(stack, &readField{})
 		case 'i':
-			if len(stack) > 0 && !stack[len(stack)-1].sep && stack[len(stack)-1].instr.Len() < maxInstrBytes {
+			if len(stack) > 0 && !stack[len(stack)-1].sep {
 				stack[len(stack)-1].instr.WriteString(e.text)
 			}
 		case 's':
@@ -732,7 +710,7 @@ func (d *document) readSeqs(p *ooxml.Element, src *tocSource) {
 				stack[len(stack)-1].sep = true
 			}
 		case 't':
-			if after != nil && len(stack) == 0 && after.Len() < 4*maxOutlineTitleRunes {
+			if after != nil && len(stack) == 0 {
 				after.WriteString(e.text)
 				src.seqs[len(src.seqs)-1].after = after.String()
 			}
@@ -748,14 +726,12 @@ func (d *document) readSeqs(p *ooxml.Element, src *tocSource) {
 			}
 			switch strings.ToUpper(args[0]) {
 			case "SEQ":
-				if len(args) >= 2 && d.toc.seqs[strings.ToLower(args[1])] && len(src.seqs) < maxOpenFields {
+				if len(args) >= 2 && d.toc.seqs[strings.ToLower(args[1])] {
 					src.seqs = append(src.seqs, tocSeq{id: strings.ToLower(args[1])})
 					after = &strings.Builder{}
 				}
 			case "TC":
-				if len(src.tcs) < maxOpenFields {
-					src.tcs = append(src.tcs, readTC(args))
-				}
+				src.tcs = append(src.tcs, readTC(args))
 			}
 		}
 	}
@@ -787,6 +763,10 @@ func readTC(args []string) tocTC {
 	return tc
 }
 
+// itemsCheckEvery is how many source paragraphs a table of contents looks at
+// between two checks of the context.
+const itemsCheckEvery = 1 << 10
+
 // tocItem is an entry an updated table lists: its level, text, the
 // source node it points at, and whether it shows a page number.
 type tocItem struct {
@@ -800,24 +780,26 @@ type tocItem struct {
 	runs  []*ooxml.Element
 }
 
-// items returns the entries of the table f from the sources, in
+// items yields the entries of the table f from the sources, in
 // document order (17.16.5.68): with \c or \a, the captions of its
 // sequence; else the paragraphs of the outline levels \o takes from
 // their styles and \u from their own properties, those of the styles \t
 // names, and with \f or \l the TC fields of its type and levels, all
-// within \b's bookmark.
-func (d *document) items(f *tocField) []tocItem {
+// within \b's bookmark. It ends when yield returns false or the context ends.
+func (d *document) items(f *tocField, yield func(tocItem) bool) {
 	t, sw := d.toc, f.sw
-	var out []tocItem
 	from, to := 0, -1
 	if sw.mark != "" {
 		var ok bool
 		if from, ok = t.from[sw.mark]; !ok {
-			return nil
+			return
 		}
 		to = t.to[sw.mark]
 	}
-	for _, src := range t.sources {
+	for i, src := range t.sources {
+		if i%itemsCheckEvery == 0 && d.stop(d.ctx.Err()) {
+			return
+		}
 		if to >= 0 && (src.order < from || src.order > to) {
 			continue
 		}
@@ -830,7 +812,9 @@ func (d *document) items(f *tocField) []tocItem {
 				if sw.bare {
 					text = strings.TrimSpace(strings.TrimLeft(sq.after, " :.-\u2013\u2014\t"))
 				}
-				out = append(out, tocItem{level: 1, text: text, target: src.node})
+				if !yield(tocItem{level: 1, text: text, target: src.node}) {
+					return
+				}
 			}
 			continue
 		}
@@ -848,7 +832,9 @@ func (d *document) items(f *tocField) []tocItem {
 		if level > 0 {
 			// A paragraph that shows no text makes no entry.
 			if text := d.entryText(src.node, sw); strings.TrimSpace(text) != "" {
-				out = append(out, tocItem{level: level, text: text, label: label(src.node), target: src.node, runs: d.sourceRuns(src, sw)})
+				if !yield(tocItem{level: level, text: text, label: label(src.node), target: src.node, runs: d.sourceRuns(src, sw)}) {
+					return
+				}
 			}
 		}
 		if !sw.tc {
@@ -859,18 +845,18 @@ func (d *document) items(f *tocField) []tocItem {
 				continue
 			}
 			if tc.text != "" {
-				out = append(out, tocItem{level: tc.level, text: tc.text, target: src.node, noPage: tc.noPage})
+				if !yield(tocItem{level: tc.level, text: tc.text, target: src.node, noPage: tc.noPage}) {
+					return
+				}
 			}
 		}
 	}
-	return out
 }
 
 // entryText returns the text an entry shows of the paragraph n, its list
 // label aside, as the switches keep
 // its tabs and line breaks, spaces otherwise.
 func (d *document) entryText(n *layout.Node, sw tocSwitches) string {
-	var b strings.Builder
 	text := rawText(&layout.Node{Kind: layout.Element, Children: n.Children})
 	if !sw.tabs {
 		text = strings.ReplaceAll(text, "\t", " ")
@@ -878,12 +864,7 @@ func (d *document) entryText(n *layout.Node, sw tocSwitches) string {
 	if !sw.breaks {
 		text = strings.ReplaceAll(text, "\n", " ")
 	}
-	b.WriteString(strings.TrimSpace(text))
-	s := b.String()
-	if len(s) > 4*maxOutlineTitleRunes {
-		s = nodeTitle(n, false)
-	}
-	return s
+	return strings.TrimSpace(text)
 }
 
 // label returns the list label the paragraph n draws and the separator
@@ -906,9 +887,7 @@ func label(n *layout.Node) string {
 // in its entry, field results included and field codes, deleted text,
 // notes and drawings left out; tabs and line breaks print as spaces
 // unless the switches keep them. Leading and trailing spaces are
-// dropped. An entry holds at most four times [maxOutlineTitleRunes]
-// bytes of text and as many runs, a text cut at a character boundary,
-// since every table rebuilt copies it.
+// dropped.
 //
 // # Corpus evidence
 //
@@ -918,8 +897,6 @@ func label(n *layout.Node) string {
 //     size and underline do not pass to the entry.
 func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 	var out []*ooxml.Element
-	size, limit := 0, 4*maxOutlineTitleRunes
-	full := func() bool { return size > limit || len(out) >= limit }
 	// instr counts the fields whose codes are being read.
 	var fields []bool
 	inCode := func() bool {
@@ -944,23 +921,17 @@ func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 			return
 		}
 		for _, k := range e.Kids() {
-			if full() {
-				return
-			}
 			switch {
 			case k.Is(w, "r"):
 				rpr := k.Child(w, "rPr")
-				for _, c := range k.Kids() {
-					if full() {
-						return
-					}
+				kids := k.Kids()
+				for i := 0; i < len(kids); i++ {
+					c := kids[i]
 					switch {
 					case c.Is(w, "fldChar"):
 						switch attrOr(c, "fldCharType") {
 						case "begin":
-							if len(fields) < maxOpenFields {
-								fields = append(fields, true)
-							}
+							fields = append(fields, true)
 						case "separate":
 							if len(fields) > 0 {
 								fields[len(fields)-1] = false
@@ -973,8 +944,17 @@ func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 					case inCode():
 					case c.Is(w, "t"):
 						t := wEl("t", []xml.Attr{{Name: xml.Name{Space: xmlNS, Local: "space"}, Value: "preserve"}})
-						t.Text = cutBytes(c.Text, limit-size)
-						size += len(c.Text)
+						t.Text = c.Text
+						if n := textsFrom(kids[i:]); n > 1 {
+							// One text stands for the texts in a row, which
+							// every entry of every table would copy.
+							var b strings.Builder
+							for _, c := range kids[i : i+n] {
+								b.WriteString(c.Text)
+							}
+							t.Text = b.String()
+							i += n - 1
+						}
 						add(rpr, t)
 					case c.Is(w, "tab") && sw.tabs, c.Is(w, "br") && sw.breaks:
 						add(rpr, wEl(c.Local, nil))
@@ -998,16 +978,13 @@ func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 	return out
 }
 
-// cutBytes returns s cut to at most n bytes at a character boundary.
-func cutBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
+// textsFrom returns how many of kids, from the first, are w:t.
+func textsFrom(kids []*ooxml.Element) int {
+	n := slices.IndexFunc(kids, func(c *ooxml.Element) bool { return !c.Is(w, "t") })
+	if n < 0 {
+		return len(kids)
 	}
-	n = max(n, 0)
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
+	return n
 }
 
 // trimRuns drops the spaces that start the first text and end the last
@@ -1032,12 +1009,11 @@ func trimRuns(runs []*ooxml.Element) {
 }
 
 // rawText returns the text n's subtree draws, its tabs and line breaks
-// kept, notes and anchored drawings left out, at most four times
-// [maxOutlineTitleRunes] bytes.
+// kept, notes and anchored drawings left out.
 func rawText(n *layout.Node) string {
 	var b strings.Builder
 	stack := []*layout.Node{n}
-	for len(stack) > 0 && b.Len() < 4*maxOutlineTitleRunes {
+	for len(stack) > 0 {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		switch cur.Kind {
@@ -1077,6 +1053,9 @@ func (d *document) fillTOCs(secs []*section) {
 	// The entries are no running heads.
 	d.inBody, d.refs = true, nil
 	for _, f := range t.fields {
+		if d.err != nil {
+			break
+		}
 		d.linePitch, d.page, d.columned, d.noteSect, d.noteSects = f.at.linePitch, f.at.page, f.at.columned, f.at.noteSect, f.at.noteSects
 		d.charGrid = f.at.charGrid
 		// The entries take nothing of where the body's story ended: no
@@ -1084,18 +1063,13 @@ func (d *document) fillTOCs(secs []*section) {
 		st := *f.s
 		f.s.breakNext, f.s.breakColumn, f.s.stray, f.s.open = false, false, nil, nil
 		var blocks []blockNode
-		for _, it := range d.items(f) {
+		for it := range func(yield func(tocItem) bool) { d.items(f, yield) } {
 			// An entry is the unit between two checks of the context: it
 			// may copy a long heading.
 			if err := d.ctx.Err(); err != nil {
 				d.stop(err)
 				break
 			}
-			if t.entries >= office.MaxIndexEntries {
-				d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the tables of contents hold more than %d entries; the rest are left out", office.MaxIndexEntries))
-				break
-			}
-			t.entries++
 			if it.target.ID == "" {
 				it.target.ID = d.newID("toc")
 			}

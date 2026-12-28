@@ -13,9 +13,14 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxGridColumns caps the grid columns of a table. Anti-DoS guard, not
-// spec-mandated: Word allows 63 columns.
-const maxGridColumns = 1000
+// maxGridSpan is the most grid columns one cell or one skipped end of a row
+// covers. Word allows a table 63 columns, so no cell of a real document
+// covers more, and a cell that states more keeps its content in fewer.
+const maxGridSpan = 1000
+
+// gridColumnCost is what a grid column of a table holds of the
+// conversion's memory budget: its width, its box and the cell open in it.
+const gridColumnCost = runNodeCost
 
 // defaultCellMargin is the left and right cell margin of a table that sets
 // none, 108 twips (Word's Normal Table style, ECMA-376 Part 1, 17.4.42).
@@ -165,6 +170,10 @@ func mergeBorders(a, b map[string]*borderSpec) map[string]*borderSpec {
 	return m
 }
 
+// borderSides are the borders a paragraph, a table or a cell has, the four
+// sides first, start and end read as left and right (ECMA-376 Part 1, 17.3.1.24, 17.4.38 and 17.4.66).
+var borderSides = [...]string{"top", "left", "bottom", "right", "between", "bar", "insideH", "insideV", "tl2br", "tr2bl"}
+
 // parseBorders reads a tblBorders or tcBorders element, start and end
 // read as left and right, each border as wide as Word draws it.
 func (d *document) parseBorders(e *ooxml.Element) map[string]*borderSpec {
@@ -176,6 +185,9 @@ func (d *document) parseBorders(e *ooxml.Element) map[string]*borderSpec {
 			name = "left"
 		case "end":
 			name = "right"
+		}
+		if !slices.Contains(borderSides[:], name) {
+			continue
 		}
 		bs := d.parseBorder(b)
 		if v, ok := ooxml.Int(attrOr(b, "sz")); ok && bs.Width > 0 {
@@ -268,7 +280,7 @@ func parseMargins(e *ooxml.Element) map[string]float64 {
 		case "end":
 			name = "right"
 		}
-		if ws := parseWidth(c); ws != nil && ws.kind == "dxa" {
+		if ws := parseWidth(c); ws != nil && ws.kind == "dxa" && slices.Contains(borderSides[:4], name) {
 			m[name] = ws.v
 		}
 	}
@@ -445,7 +457,7 @@ func (d *document) parseCellProps(e *ooxml.Element) *cellProps {
 			c.width = parseWidth(x)
 		case "gridSpan":
 			if v, ok := ooxml.Int(val); ok && v > 0 {
-				c.span = min(v, maxGridColumns)
+				c.span = min(v, maxGridSpan)
 			}
 		case "vMerge":
 			if !hasVal {
@@ -514,11 +526,11 @@ func parseRowProps(e *ooxml.Element) *rowProps {
 			r.header = new(ooxml.Toggle(x))
 		case "gridBefore":
 			if v, ok := ooxml.Int(val); ok && v > 0 {
-				r.gridBefore = min(v, maxGridColumns)
+				r.gridBefore = min(v, maxGridSpan)
 			}
 		case "gridAfter":
 			if v, ok := ooxml.Int(val); ok && v > 0 {
-				r.gridAfter = min(v, maxGridColumns)
+				r.gridAfter = min(v, maxGridSpan)
 			}
 		}
 	}
@@ -579,19 +591,9 @@ func rowCells(r *ooxml.Element, depth int) []*ooxml.Element {
 //     (H3).
 func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	direct := d.parseTableProps(t.Child(w, "tblPr"))
-	chain := d.styles.tableStyle(direct.style)
-	var tp tableProps
-	var styleCell cellProps
-	var stylePara paraProps
-	var styleRun runProps
-	conds := map[string]*condFormat{}
-	for _, st := range chain {
-		tp = tp.merge(st.tbl)
-		styleCell = styleCell.merge(st.tc)
-		stylePara = stylePara.merge(st.ppr)
-		styleRun = styleRun.merge(st.rpr)
-		maps.Copy(conds, st.cond)
-	}
+	style := d.styles.tableStyle(direct.style)
+	tp, styleCell, conds := style.table.tbl, style.table.tc, style.table.cond
+	stylePara, styleRun := style.ppr, style.rpr
 	styleShading := tp.shading
 	tp = tp.merge(direct)
 	tp.shading = cellsShading(&tp, direct, styleShading)
@@ -601,7 +603,10 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	}
 	var grid []float64
 	for _, g := range t.Child(w, "tblGrid").Kids() {
-		if g.Is(w, "gridCol") && len(grid) < maxGridColumns {
+		if g.Is(w, "gridCol") {
+			if d.holdNodes(gridColumnCost); d.err != nil {
+				return nil
+			}
 			v, _ := ooxml.Twips(attrOr(g, "w"))
 			grid = append(grid, max(0, v))
 		}
@@ -628,8 +633,11 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			cells = append(cells, &cellRef{col: col, span: span, props: *cp, xml: tc})
 			col += span
 		}
-		for len(grid) < col+rp.gridAfter && len(grid) < maxGridColumns {
-			grid = append(grid, 0)
+		if more := col + rp.gridAfter - len(grid); more > 0 {
+			if d.holdNodes(int64(more) * gridColumnCost); d.err != nil {
+				return nil
+			}
+			grid = append(grid, make([]float64, more)...)
 		}
 		placed = append(placed, rowRef{props: rp, cells: cells})
 	}
@@ -839,10 +847,7 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 		}
 		rowTypes := rowCondTypes(look, rowBand, colBand, ri, nrows, row.cells, ncols)
 		for ci, c := range row.cells {
-			if c.col >= ncols {
-				break
-			}
-			span := min(c.span, ncols-c.col)
+			span := c.span
 			if c.props.vMerge != nil && *c.props.vMerge != "restart" {
 				if prev := open[c.col]; prev != nil && prev.node != nil {
 					prev.node.RowSpan = max(prev.node.RowSpan, 1) + 1
@@ -908,7 +913,7 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			if cp.textDir != "" {
 				d.vertical = cellTextDirection(cp.textDir) != ""
 			}
-			bs := d.blocks(s, cc, c.xml, depth+1)
+			bs := d.blocks(s, cc, c.xml, depth+cellLevels)
 			d.vertical = vertical
 			if last && !floating && len(bs) > 0 && keptWithNext(bs[0]) {
 				keepsNext = true

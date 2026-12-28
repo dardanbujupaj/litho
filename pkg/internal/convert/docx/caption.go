@@ -69,7 +69,7 @@ func (d *document) markCaptions(kids []*ooxml.Element) {
 			pic = next
 		}
 		claims[pic]++
-		named[pic] = office.Caption(shownText(p))
+		named[pic] = office.Caption(d.mem, shownText(p))
 	}
 	for pic, n := range claims {
 		if n != 1 || named[pic] == "" {
@@ -181,7 +181,7 @@ func shownText(p *ooxml.Element) string {
 	var sb strings.Builder
 	var walk func(e *ooxml.Element, depth int)
 	walk = func(e *ooxml.Element, depth int) {
-		if depth > maxNesting || sb.Len() > office.MaxAltText {
+		if depth > maxNesting {
 			return
 		}
 		for _, k := range e.Kids() {

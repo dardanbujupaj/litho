@@ -36,10 +36,14 @@ func (d *document) math(rp resolvedPara, ps *css.Style, lineMult float64, e *oox
 		d.applyRun(&rs, props, lineMult)
 		return rs
 	}
-	q := omml.Read(e, omml.Options{Settings: d.settings.math, Run: func(r *ooxml.Element) omml.RunStyle {
+	q, err := omml.Read(d.ctx, e, omml.Options{Settings: d.settings.math, Run: func(r *ooxml.Element) omml.RunStyle {
 		rs := styleOf(r)
 		return omml.RunStyle{Size: rs.FontSize, Color: colorOf(rs.Color)}
 	}})
+	if err != nil {
+		d.stop(err)
+		return
+	}
 	if q == nil {
 		return
 	}
@@ -51,13 +55,14 @@ func (d *document) math(rp resolvedPara, ps *css.Style, lineMult float64, e *oox
 // content of a paragraph styled ps: an inline equation on its line by its
 // baseline, a display one as a line of its own.
 func (d *document) equation(q *omml.Equation, inner, ps *css.Style, sink *inlineSink) {
+	defer q.Release()
 	if d.formulas == nil {
 		d.formulas = formula.NewSetter(d.fonts, d.opts.Logger)
 	}
 	st := q.Style()
 	box, err := q.Layout(d.ctx, d.formulas, st)
 	if err != nil {
-		if d.ctx.Err() == nil {
+		if !d.stop(err) {
 			d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("an equation was left out: %v", err))
 		}
 		return

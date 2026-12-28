@@ -431,24 +431,17 @@ func TestNotes_EachPageFixture(t *testing.T) {
 	}
 }
 
-// TestNotes_OneNoteReferencedOftenIsBuiltFewTimes builds a note's body for
-// at most [maxNoteBuilds] references to it, with a warning: each would
-// lay the body out again.
-func TestNotes_OneNoteReferencedOftenIsBuiltFewTimes(t *testing.T) {
+// TestNotes_OneNoteReferencedOften gives every reference to one note a note of
+// its own.
+func TestNotes_OneNoteReferencedOften(t *testing.T) {
 	t.Parallel()
+	const refs = 200
 	notes := `<w:footnotes ` + nsDecl + `><w:footnote w:id="1"><w:p><w:r><w:t>Shared body</w:t></w:r></w:p></w:footnote></w:footnotes>`
-	body := `<w:p>` + strings.Repeat(`<w:r><w:t>x</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>`, 10*maxNoteBuilds) + `</w:p>`
+	body := `<w:p>` + strings.Repeat(`<w:r><w:t>x</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>`, refs) + `</w:p>`
 	b := build(t, body, map[string]string{"word/footnotes.xml": notes})
 	calls := find(b.root, func(n *layout.Node) bool { return n.Footnote != nil })
-	if len(calls) != maxNoteBuilds {
-		t.Errorf("%d notes built, want %d", len(calls), maxNoteBuilds)
-	}
-	found := false
-	for _, w := range b.d.warnings {
-		found = found || strings.Contains(w.Message, "references past")
-	}
-	if !found {
-		t.Errorf("warnings %+v, want the references left out named", b.d.warnings)
+	if len(calls) != refs || len(b.d.warnings) != 0 {
+		t.Errorf("%d notes built, want %d; warnings %+v", len(calls), refs, b.d.warnings)
 	}
 }
 

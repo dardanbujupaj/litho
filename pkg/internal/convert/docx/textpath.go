@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -22,10 +23,10 @@ import (
 // the type of WordArt and of Word's text watermarks.
 const sptPlainText = 136
 
-// maxTextPathRunes caps the characters of a VML text path drawn. Anti-DoS
-// guard, not spec-mandated: WordArt and watermarks are a few words, and
-// each glyph becomes a path.
-const maxTextPathRunes = 1024
+// textPathCost is what a character of a VML text path drawn holds of the
+// conversion's memory budget: its outline, a few dozen curves, twice while
+// a shadow is drawn.
+const textPathCost = 8 << 10
 
 // textPathBaseline is where the baseline of a VML text path that is not
 // trimmed lies, as a share of the shape's height from its top: Word sets
@@ -73,8 +74,8 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 	if tp == nil || !on("on") || strings.TrimSpace(str) == "" || w <= 0 || h <= 0 {
 		return nil
 	}
-	if r := []rune(str); len(r) > maxTextPathRunes {
-		str = string(r[:maxTextPathRunes])
+	if !d.take(utf8.RuneCountInString(str), textPathCost, "text along a path") {
+		return nil
 	}
 	vs := ooxml.ParseVMLStyle(attrOr(tp, "style"))
 	family := strings.Trim(strings.TrimSpace(vs["font-family"]), `"'`)
@@ -101,15 +102,37 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 			return nil
 		}
 		lines, _, err := fonts.Layout(ctx, []text.Run{{Text: str, Style: ts}}, math.MaxFloat32, text.Options{Whitespace: text.Preserve})
-		if err != nil || len(lines) == 0 || !numeric.Positive(lines[0].Width) {
+		width := 0.0
+		for i := range lines {
+			width = max(width, lines[i].Width)
+		}
+		if err != nil || !numeric.Positive(width) {
 			return nil
 		}
 		var outlines text.Outlines
-		ops, warped := warpTextPath(ctx, lines, warp, r, &outlines)
+		ops, warped := warpTextPath(ctx, lines, width, warp, r, &outlines)
 		if !warped {
-			for _, t := range lines[0].Runs {
-				if t != nil {
-					ops = outlines.Run(ops, t)
+			// Each line is centred on the widest and set at its line
+			// distance under the one above it, the baseline of the first
+			// at the origin; the lines share the shape's height.
+			y := 0.0
+			for i := range lines {
+				l := &lines[i]
+				if i > 0 {
+					y += l.Ascent
+				}
+				var line []typeset.PathOp
+				for _, t := range l.Runs {
+					if t != nil {
+						line = outlines.Run(line, t)
+					}
+				}
+				if x := (width - l.Width) / 2; x != 0 || y != 0 {
+					line = transformOps(line, typeset.Matrix{A: 1, D: 1, E: x, F: y})
+				}
+				ops = append(ops, line...)
+				if i < len(lines)-1 {
+					y += l.Descent + l.LineGap
 				}
 			}
 			x0, y0, x1, y1, ok := opsBounds(ops)
@@ -117,7 +140,8 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 				return nil
 			}
 			// The outlines are at the baseline origin, y downward.
-			m := typeset.Matrix{A: r.Width / lines[0].Width, D: 1, E: r.X, F: r.Y + float64(textPathBaseline*r.Height)}
+			m := typeset.Matrix{A: r.Width / width, D: r.Height / (r.Height + y), E: r.X}
+			m.F = r.Y + float64(float64(textPathBaseline*r.Height)*m.D)
 			if trim && x1 > x0 && y1 > y0 {
 				m = typeset.Matrix{A: r.Width / (x1 - x0), D: r.Height / (y1 - y0)}
 				m.E, m.F = r.X-float64(x0*m.A), r.Y-float64(y0*m.D)
@@ -152,13 +176,8 @@ func (d *document) vmlTextWarp(k, typ *ooxml.Element) *shape.TextWarp {
 	return &shape.TextWarp{Custom: c}
 }
 
-// maxTextPathLines caps the lines of a VML text path's string set along
-// its path. Anti-DoS guard, not spec-mandated: WordArt holds a line or
-// two.
-const maxTextPathLines = 16
-
 // warpTextPath returns the outlines of the lines of a VML text path's
-// string set along the path warp fitted to r, as officefx.WarpText sets
+// string, width at the widest, set along the path warp fitted to r, as officefx.WarpText sets
 // a body converted from WordArt, the lines stacked at their line
 // distance; false when warp is nil or draws nothing. The string is not
 // kept as text: Word writes none for a VML text path, whose shape's
@@ -173,22 +192,14 @@ const maxTextPathLines = 16
 //   - libreoffice/docx ooxmlimport/WordArt and ooxmlexport/fdo74110,
 //     litho/docx shapes-wordart: Word's PDFs hold no text for their VML
 //     text paths.
-func warpTextPath(ctx context.Context, lines []text.Line, warp *shape.TextWarp, r typeset.Rect, outlines *text.Outlines) ([]typeset.PathOp, bool) {
+func warpTextPath(ctx context.Context, lines []text.Line, width float64, warp *shape.TextWarp, r typeset.Rect, outlines *text.Outlines) ([]typeset.PathOp, bool) {
 	lanes := shape.WarpLanes(warp, r)
 	if lanes == nil {
 		return nil, false
 	}
 	var frags []typeset.Fragment
-	y, width := 0.0, 0.0
+	y := 0.0
 	for i := range lines {
-		if i < maxTextPathLines {
-			width = max(width, lines[i].Width)
-		}
-	}
-	for i := range lines {
-		if i >= maxTextPathLines {
-			break
-		}
 		l := &lines[i]
 		// Each line is centred on the widest, as Word sets the lines of
 		// a text path.

@@ -2,7 +2,6 @@ package docx
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/symbolfont"
 	"github.com/gotenberg/litho/pkg/internal/text"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // story is one flow of text being built: the body, a header or footer, a
@@ -139,6 +137,21 @@ func (d *document) blocks(s *story, c *cond, parent *ooxml.Element, depth int) [
 	return out
 }
 
+// The levels a text box, a table cell and a note add to the depth of what they
+// hold: the least elements each nests its paragraphs under, a w:p, a w:r, a
+// w:pict, a shape, its v:textbox and w:txbxContent; the w:tr and the w:tc of a
+// table, whose w:tbl [document.table] counts; a w:p and the w:r of the note's
+// reference; a w:r, its w:ruby and w:rubyBase. The depth of a part is so at most that of its elements, and a
+// chain of parts, an imported chunk in a box of another, nests its content no
+// deeper than one part may ([models.Limits.MaxConvertDepth]): each level is a
+// part of the stack, whose overflow nothing recovers from.
+const (
+	boxLevels  = 6
+	cellLevels = 2
+	noteLevels = 2
+	rubyLevels = 3
+)
+
 // blocksInto appends the block-level content of parent to out. A page
 // break that ends a paragraph moves the block after it, a table as a
 // paragraph (17.3.3.1 br type page).
@@ -204,16 +217,14 @@ func (d *document) blocksInto(s *story, c *cond, parent *ooxml.Element, depth in
 			// A range marker between paragraphs: the next paragraph opens
 			// the range, or the last one closed it.
 			if d.comments != nil && e.Local == "commentRangeStart" {
-				d.comments.start(attrOr(e, "id"), nil)
+				d.startComment(attrOr(e, "id"), nil)
 			} else if d.comments != nil {
 				d.comments.end(attrOr(e, "id"), nil)
 			}
 		case "br":
 			// A break outside a run, which the schema does not allow: the
 			// next paragraph opens with it ([withLeadingBreaks]).
-			if len(s.stray) < maxStrayBreaks {
-				s.stray = append(s.stray, e)
-			}
+			s.stray = append(s.stray, e)
 		}
 	}
 }
@@ -233,11 +244,6 @@ func (d *document) blocksInto(s *story, c *cond, parent *ooxml.Element, depth in
 func endsDeleted(kids []*ooxml.Element, i int) bool {
 	return markDeleted(kids[i]) && !slices.ContainsFunc(kids[i+1:], func(k *ooxml.Element) bool { return k.Is(w, "p") })
 }
-
-// maxStrayBreaks caps the breaks outside a run one paragraph takes in.
-// Anti-DoS guard, not spec-mandated: such breaks are a producer's slip,
-// a few in a row.
-const maxStrayBreaks = 64
 
 // withLeadingBreaks returns a copy of the paragraph p that opens with the
 // breaks brs, met outside any run before it, in a run of their own after
@@ -730,7 +736,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 	// st is the paragraph's style before what each piece changes: its runs
 	// derive theirs from it.
 	st := d.share(&base)
-	sink := &inlineSink{para: st}
+	sink := &inlineSink{para: st, hold: d.holdNodes, mem: d.mem, share: d.share}
 	if d.comments != nil {
 		d.comments.resume(sink)
 	}
@@ -1260,9 +1266,6 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 	// one before the first line's start is dropped. A hanging indent is a stop of
 	// its own (17.3.1.37). The slice is never nil, so that the paragraph
 	// lays its tabs out the Office way.
-	if pp.tabsCut {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a paragraph's tab stops past %d are left out", maxTabStops))
-	}
 	// The default stops count from the margin too (17.15.1.25).
 	st.TabOrigin = -left
 	stops := make([]css.TabStop, 0, len(pp.tabs)+1)
@@ -1281,18 +1284,13 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 	if pp.firstLine != nil && *pp.firstLine < 0 {
 		stops = append(stops, css.TabStop{Indent: len(pp.tabs) > 0})
 	}
-	sortStops(stops)
+	stops, err := d.tabStops.Sort(d.mem, stops)
+	if err != nil {
+		d.stop(err)
+		stops = []css.TabStop{}
+	}
 	st.TabStops = stops
 	return sv, lineMult
-}
-
-// sortStops sorts tab stops by position, insertion sort over a short list.
-func sortStops(s []css.TabStop) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j].Pos < s[j-1].Pos; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
 }
 
 // number makes the paragraph n a list item of its numbering: its ordinal
@@ -1406,7 +1404,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 		}
 	}
 	if lv.pic != nil && label != "" {
-		pw, pk := bulletPicture(lv, ms)
+		pw, pk := d.bulletPicture(lv, ms)
 		labelW = func() float64 { return pw }
 		labelKids = func(shared *css.Style, text string) []*layout.Node {
 			suffix := strings.TrimPrefix(text, label)
@@ -1445,6 +1443,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	}
 	pst.ListStylePosition = css.Inside
 	shared := d.share(ms)
+	d.holdNodes(int64(len(label)))
 	kids := labelKids(shared, label+suffix)
 	if suffix == " " && d.settings.compat >= 14 {
 		// Word 2010 and later set the space after a label in Arial, in
@@ -1476,10 +1475,10 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 //     bullet of a 234.75 by 281.25 point shape 7.5 by 9 points in an
 //     11-point list and 38.5 by 46 points in a 48-point one, its bottom on
 //     the baseline, at the number position.
-func bulletPicture(lv *level, ms *css.Style) (float64, *layout.Node) {
+func (d *document) bulletPicture(lv *level, ms *css.Style) (float64, *layout.Node) {
 	h := max(ms.FontSize-2, 1)
 	pw := h * lv.picRatio
-	ps := inlineStyle(ms)
+	ps := d.inlineCopy(ms)
 	ps.Display = css.Inline
 	ps.Width, ps.Height = css.Pts(pw), css.Pts(h)
 	ps.VerticalAlign = css.VerticalAlign{}
@@ -1610,6 +1609,14 @@ type inlineSink struct {
 	// para is the style of the paragraph the nodes are collected for,
 	// which a comment range's element takes ([inlineSink.addComment]).
 	para *css.Style
+	// hold charges the element of a comment range, nil charges nothing: a
+	// range makes one in every paragraph it covers.
+	hold func(cost int64)
+	// mem is charged the text a linked box is described by
+	// ([office.LinkedBox]).
+	mem *limits.Budget
+	// share returns the conversion's style equal to one ([document.share]).
+	share func(st *css.Style) *css.Style
 	// runRTL holds whether each element of a run [inlineSink.markRun]
 	// marked reads right to left.
 	runRTL map[*layout.Node]bool
@@ -1811,9 +1818,22 @@ func (k *inlineSink) closeFrame(f *linkFrame) {
 		return
 	}
 	for _, n := range f.nodes {
-		office.LinkedBox(n)
+		office.LinkedBox(k.mem, n)
 	}
-	k.add(&layout.Node{Kind: layout.Element, Style: wrapperStyle(f.nodes[0].Style), Href: f.href, Role: "Link", Children: f.nodes})
+	k.wrap(&layout.Node{Kind: layout.Element, Style: wrapperStyle(f.nodes[0].Style), Href: f.href, Role: "Link", Children: f.nodes})
+}
+
+// wrap adds n, an element around runs or at a point of the line, whose style is
+// n's own: it is charged and its style shared where the sink builds a document's
+// tree.
+func (k *inlineSink) wrap(n *layout.Node) {
+	if k.hold != nil {
+		k.hold(runNodeCost)
+	}
+	if k.share != nil {
+		n.Style = k.share(n.Style)
+	}
+	k.add(n)
 }
 
 // wrapperStyle returns the inline style of an element wrapping runs, a
@@ -1845,7 +1865,7 @@ func (k *inlineSink) addComment(f *linkFrame) {
 		if k.para != nil {
 			st = inlineStyle(k.para)
 		}
-		k.add(&layout.Node{Kind: layout.Element, Style: st, Role: "Annot", Comment: f.comment.c, Children: run})
+		k.wrap(&layout.Node{Kind: layout.Element, Style: st, Role: "Annot", Comment: f.comment.c, Children: run})
 		f.comment.covered = true
 		run = nil
 	}
@@ -1882,6 +1902,9 @@ func (d *document) inlines(s *story, rp resolvedPara, ps *css.Style, lineMult fl
 	}
 	kids := parent.Kids()
 	for i := 0; i < len(kids); i++ {
+		if d.err != nil || d.stop(d.ctx.Err()) {
+			return
+		}
 		e := kids[i]
 		switch {
 		case e.Is(w, "r"):
@@ -1924,7 +1947,7 @@ func (d *document) inlines(s *story, rp resolvedPara, ps *css.Style, lineMult fl
 			d.math(rp, ps, lineMult, e, sink)
 		case d.comments != nil && e.Is(w, "commentRangeStart"):
 			if d.commentsHere(s) {
-				d.comments.start(attrOr(e, "id"), sink)
+				d.startComment(attrOr(e, "id"), sink)
 			}
 		case d.comments != nil && e.Is(w, "commentRangeEnd"):
 			if d.commentsHere(s) {
@@ -1955,13 +1978,8 @@ func (d *document) hyperlink(s *story, e *ooxml.Element) string {
 // run builds a w:r (17.3.2.25): its text, tabs, breaks, symbols, fields,
 // note references and drawings, in the run's style.
 func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float64, r *ooxml.Element, sink *inlineSink, depth int) {
-	d.nodes++
 	d.runSeq++
 	d.holdNodes(runNodeCost)
-	if d.nodes > maxNodes {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the document builds more than %d nodes; the rest is left out", maxNodes))
-		return
-	}
 	props, charStyle := d.runPropsOf(s, rp, r)
 	hidden := boolOf(props.vanish)
 	rs := inlineOf(ps)
@@ -2008,6 +2026,7 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 				el.Lang = lang
 			}
 			t = strings.ToValidUTF8(t, "�")
+			d.holdNodes(int64(len(t)))
 			if forced && csSt == nil {
 				csSt = d.complexStyle(ps, props, lineMult)
 			}
@@ -2201,7 +2220,7 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 			buf.addRune('\u00ad')
 		case c.Is(w, "footnoteReference"), c.Is(w, "endnoteReference"):
 			emit()
-			d.noteCall(s, c, st, sink)
+			d.noteCall(s, c, st, sink, depth)
 		case d.comments != nil && c.Is(w, "commentReference"):
 			if d.commentsHere(s) {
 				emit()
@@ -2574,8 +2593,8 @@ func (d *document) ruby(s *story, rp resolvedPara, ps *css.Style, lineMult float
 		if e == nil {
 			return nil
 		}
-		sub := &inlineSink{para: ps}
-		d.inlines(s, rp, ps, lineMult, e, sub, depth+1)
+		sub := &inlineSink{para: ps, hold: d.holdNodes, mem: d.mem, share: d.share}
+		d.inlines(s, rp, ps, lineMult, e, sub, depth+rubyLevels)
 		var out []*layout.Node
 		for _, seg := range sub.finish() {
 			out = append(out, seg.nodes...)

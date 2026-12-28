@@ -16,28 +16,13 @@ import (
 // This file shows the values of table cells as Writer does
 // ([builder.cellValueText]).
 
-// maxStyleChain bounds the parent styles followed for a cell's data
-// style. Anti-DoS guard, not spec-mandated.
-const maxStyleChain = 32
-
 // cellDataStyle returns the data style name of the cell style name,
 // following its parent styles (style:data-style-name, ODF 1.3 Part 3,
 // 19.479), "" for none.
 func (b *builder) cellDataStyle(name string) string {
-	for range maxStyleChain {
-		if name == "" {
-			return ""
-		}
-		s := b.styles.Style(b.scope, odf.FamilyCell, name)
-		if s == nil || s.El == nil {
-			return ""
-		}
-		if ds, ok := s.El.Lookup(odf.NSStyle, "data-style-name"); ok {
-			return ds
-		}
-		name = s.Parent
-	}
-	return ""
+	return b.styles.Inherited(b.scope, odf.FamilyCell, name, func(s *odf.Style) (string, bool) {
+		return s.El.Lookup(odf.NSStyle, "data-style-name")
+	})
 }
 
 // faultyFormula is the text Writer prints in a table cell whose formula

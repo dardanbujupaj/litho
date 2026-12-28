@@ -244,14 +244,6 @@ const DefaultMaxConvertOutputBytes = 1 << 30
 //     document written to break a reader.
 const DefaultMaxConvertDepth = 1024
 
-// MaxConvertPictures caps the distinct pictures one conversion decodes:
-// 4,096. It is an anti-DoS guard, not spec-mandated: no format bounds the
-// pictures a document holds, and each costs a decode. The memory their
-// pixels take is the budget's to bound ([DefaultMaxConvertMemoryBytes]); this
-// cap bounds the work. A catalogue of product photographs holds a few
-// hundred. A converter leaves the pictures past it out with a warning.
-const MaxConvertPictures = 4096
-
 // MaxLoadedFontBytes caps the font programs held loaded at once: 128 MiB.
 // It bounds the programs one conversion loads from its own sources (CSS
 // @font-face rules), and a font index keeps the programs of the machine's

@@ -29,7 +29,7 @@ func FuzzResolveChanges(f *testing.F) {
 			return
 		}
 		b := newFuzzBuilder(pkg)
-		marks, err := resolveChanges(context.Background(), body, models.TrackedChanges(view%3), b.rowTracked, b.warn)
+		marks, err := resolveChanges(context.Background(), body, models.TrackedChanges(view%3), b.rowTracked)
 		if err != nil {
 			t.Fatal(err)
 		}

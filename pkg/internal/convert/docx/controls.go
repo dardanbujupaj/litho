@@ -112,19 +112,13 @@ func sdtField(pr *ooxml.Element, content *ooxml.Element) (typeset.Field, bool) {
 	return f, true
 }
 
-// maxControlText bounds the characters [runText] gathers from a control.
-// Anti-DoS guard, not spec-mandated: a field holds at most
-// typeset.MaxFieldText bytes.
-const maxControlText = typeset.MaxFieldText / 4
-
 // runText returns the text the runs under e show: their w:t, a tab for a
 // w:tab and a line break for a w:br or w:cr, a paragraph's end a line
 // break too; deleted text left out.
 func runText(e *ooxml.Element) string {
 	var b strings.Builder
-	n := 0
 	stack := []*ooxml.Element{e}
-	for len(stack) > 0 && n < maxControlText {
+	for len(stack) > 0 {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if cur == nil {
@@ -133,7 +127,6 @@ func runText(e *ooxml.Element) string {
 		switch {
 		case cur.Is(w, "t"):
 			b.WriteString(cur.Text)
-			n += len(cur.Text)
 			continue
 		case cur.Is(w, "tab"):
 			b.WriteByte('\t')
@@ -147,7 +140,6 @@ func runText(e *ooxml.Element) string {
 		for i := len(cur.Children) - 1; i >= 0; i-- {
 			stack = append(stack, cur.Children[i])
 		}
-		n++
 	}
 	return strings.ToValidUTF8(strings.TrimRight(b.String(), "\n"), "�")
 }
@@ -165,8 +157,8 @@ func (d *document) inlineControl(s *story, rp resolvedPara, ps *css.Style, lineM
 	ok := d.fieldsOn()
 	if ok {
 		f, ok = sdtField(e.Child(w, "sdtPr"), content)
-		if ok && formfield.Bound(&f) {
-			d.warn(warn.LimitReached, warn.Omitted, formfield.CutMessage)
+		if ok && !d.take(1, formfield.Cost(&f), "form fields") {
+			return
 		}
 	}
 	if !ok {
@@ -289,7 +281,7 @@ func legacyField(instr string, ff *ooxml.Element) (typeset.Field, bool) {
 	switch strings.ToUpper(firstWord(instr)) {
 	case "FORMTEXT":
 		f.Kind = typeset.FieldText
-		if v, err := intconv.Atoi(attrOr(ff.Child(w, "textInput").Child(w, "maxLength"), "val")); err == nil && v > 0 && v <= typeset.MaxFieldText {
+		if v, err := intconv.Atoi(attrOr(ff.Child(w, "textInput").Child(w, "maxLength"), "val")); err == nil && v > 0 && v <= maxInputLength {
 			f.MaxLen = v
 		}
 	case "FORMDROPDOWN":
@@ -327,6 +319,11 @@ func legacyField(instr string, ff *ooxml.Element) (typeset.Field, bool) {
 	return f, true
 }
 
+// maxInputLength is the longest text a legacy text input takes: Word's own
+// bound ([MS-DOC], FFData, cch: at most 32,767). A length past it states
+// none.
+const maxInputLength = 32767
+
 // legacyResult starts the result of the legacy form field fl. A check
 // box, which has no result, prints as a box whatever the options say, as
 // Word prints one (see [legacyBox]), and becomes a field when the
@@ -342,10 +339,10 @@ func (d *document) legacyResult(fl *field, st *css.Style, sink *inlineSink) bool
 	if !ok {
 		return false
 	}
-	if formfield.Bound(&f) {
-		d.warn(warn.LimitReached, warn.Omitted, formfield.CutMessage)
-	}
 	on := d.fieldsOn()
+	if on && !d.take(1, formfield.Cost(&f), "form fields") {
+		return true
+	}
 	ctl := &formfield.Control{ID: formfield.NodeID(len(d.form.controls)), Field: f}
 	if f.Kind != typeset.FieldCheckBox {
 		if on {
@@ -479,7 +476,7 @@ func (d *document) endLegacy(fl *field, sink *inlineSink) {
 	if fr := sink.innermost(); fr != nil && ctl.Field.Kind == typeset.FieldText {
 		var b strings.Builder
 		for _, n := range fr.nodes {
-			b.WriteString(office.ShownText([]*layout.Node{n}))
+			b.WriteString(office.ShownText(d.mem, []*layout.Node{n}))
 		}
 		ctl.Field.Value = strings.TrimRight(b.String(), " ")
 	}
@@ -487,18 +484,15 @@ func (d *document) endLegacy(fl *field, sink *inlineSink) {
 }
 
 // attachControls makes the controls of d into the form fields of the
-// pages of res, warning of those that stay printed without a field, past
-// the caps included. It fails as formfield.Attach does.
+// pages of res, warning of those that stay printed without a field. It
+// fails as formfield.Attach does.
 func (d *document) attachControls(res *layout.Result) error {
-	missed, capped, err := formfield.Attach(d.ctx, res, d.form.controls)
+	missed, err := formfield.Attach(d.ctx, res, d.form.controls)
 	if err != nil {
 		return err
 	}
 	if missed > 0 {
 		d.warn(warn.FormFieldOmitted, warn.Approximated, "a form control that spans pages or shows nothing is printed without its field")
-	}
-	if capped > 0 {
-		d.warn(warn.LimitReached, warn.Omitted, formfield.CapMessage)
 	}
 	return nil
 }

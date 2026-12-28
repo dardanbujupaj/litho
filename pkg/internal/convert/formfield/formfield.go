@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
-	"strings"
-	"unicode/utf8"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -44,14 +42,12 @@ type Control struct {
 // a combo box show their value as text, the tv role; a list box takes
 // [typeset.PrintList]; a check box and a radio button take cb and rb with
 // their state, on or off. The description is the one the field's
-// alternate name would carry: f's Description, else its Name, cut at
-// [typeset.MaxFieldText] bytes.
+// alternate name would carry: f's Description, else its Name.
 func Printed(f *typeset.Field) typeset.PrintField {
 	pf := typeset.PrintField{Role: typeset.PrintText, Desc: f.Description}
 	if pf.Desc == "" {
 		pf.Desc = f.Name
 	}
-	pf.Desc = Clip(pf.Desc)
 	switch f.Kind {
 	case typeset.FieldCheckBox, typeset.FieldRadio:
 		pf.Role, pf.Checked = typeset.PrintCheckBox, typeset.CheckOff
@@ -68,51 +64,10 @@ func Printed(f *typeset.Field) typeset.PrintField {
 	return pf
 }
 
-// Clip returns s cut at [typeset.MaxFieldText] bytes, on a character's
-// boundary, its invalid UTF-8 replaced: a text a PrintField description
-// holds.
-func Clip(s string) string {
-	s = strings.ToValidUTF8(s, "�")
-	if len(s) <= typeset.MaxFieldText {
-		return s
-	}
-	cut := typeset.MaxFieldText
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
-// Bound cuts the field f to what a PDF form field holds, and reports
-// whether it cut anything: at most [typeset.MaxFieldOptions] options, the
-// selections among those kept, and its name, description, value, on state
-// and each option as [Clip] cuts them. A list a reader scrolls past
-// thousands of items, or a name of a page's text, is cut rather than
-// failing the conversion, and the converter warns of it.
-func Bound(f *typeset.Field) bool {
-	cut := false
-	if len(f.Options) > typeset.MaxFieldOptions {
-		f.Options, cut = f.Options[:typeset.MaxFieldOptions], true
-		f.Selected = slices.DeleteFunc(f.Selected, func(i int) bool { return i >= typeset.MaxFieldOptions })
-	}
-	for _, s := range append([]*string{&f.Name, &f.Description, &f.Value, &f.OnState}, optionRefs(f.Options)...) {
-		if c := Clip(*s); c != *s {
-			*s, cut = c, true
-		}
-	}
-	return cut
-}
-
-// CutMessage is the warning a converter gives when [Bound] cuts a field.
-var CutMessage = fmt.Sprintf("a form field holds more than %d options or a text of more than %d bytes; the rest is left out", typeset.MaxFieldOptions, typeset.MaxFieldText)
-
-// optionRefs returns the addresses of the options.
-func optionRefs(options []string) []*string {
-	out := make([]*string, len(options))
-	for i := range options {
-		out[i] = &options[i]
-	}
-	return out
+// Cost returns what a control of the field f holds of the memory budget: the
+// control and the options and the value a converter gathered for it.
+func Cost(f *typeset.Field) int64 {
+	return int64(unsafe.Sizeof(Control{})) + int64(len(f.Options))*int64(unsafe.Sizeof("")) + int64(len(f.Value))
 }
 
 // idPrefix starts the IDs [NodeID] makes: a control character no XML
@@ -135,13 +90,72 @@ type formElem struct {
 	// pages counts the pages its content lands on.
 	pages int
 	taken bool
+	// order is the element's place in the structure tree.
+	order int
 }
 
-// maxWalk bounds the fragments and elements one walk visits. Anti-DoS
-// guard, not spec-mandated: the layout holds at most a million fragments
-// a page, and a walk past this many gives up on the controls it has not
-// placed rather than spend unbounded time.
-const maxWalk = 50_000_000
+// formIndex holds the Form elements of a page by the square of the page
+// their first fragment starts in ([cellSide]).
+type formIndex map[[2]int][]*formElem
+
+// cellSide is the side in points of the squares of a [formIndex]: a control
+// that flows with the text is searched in one or two.
+const cellSide = 64
+
+// cell returns the square of the page v lies in along an axis.
+func cell(v float64) int {
+	return int(math.Floor(max(-1e6, min(v, 2e6)) / cellSide)) // fits int: clamped on the line
+}
+
+// add adds f to the index.
+func (x formIndex) add(f *formElem) {
+	k := [2]int{cell(f.at.X), cell(f.at.Y)}
+	x[k] = append(x[k], f)
+}
+
+// nearest returns the element of the index not taken whose first fragment
+// starts in area, the nearest to p, the first of the tree of those as near,
+// nil for none. It drops the taken elements it meets.
+func (x formIndex) nearest(area typeset.Rect, p typeset.Point) *formElem {
+	var best *formElem
+	bestD := math.Inf(1)
+	look := func(k [2]int) {
+		forms := x[k]
+		for i := 0; i < len(forms); i++ {
+			f := forms[i]
+			if f.taken {
+				forms[i] = forms[len(forms)-1]
+				forms = forms[:len(forms)-1]
+				i--
+				continue
+			}
+			if f.at.X < area.X || f.at.X > area.X+area.Width || f.at.Y < area.Y || f.at.Y > area.Y+area.Height {
+				continue
+			}
+			if d := detmath.Hypot(f.at.X-p.X, f.at.Y-p.Y); d < bestD || d == bestD && f.order < best.order {
+				best, bestD = f, d
+			}
+		}
+		if len(forms) < len(x[k]) {
+			x[k] = forms
+		}
+	}
+	x0, x1, y0, y1 := cell(area.X), cell(area.X+area.Width), cell(area.Y), cell(area.Y+area.Height)
+	if (x1-x0+1)*(y1-y0+1) > len(x) { // fits int: each side at most 3e6/cellSide squares
+		for k := range x {
+			if k[0] >= x0 && k[0] <= x1 && k[1] >= y0 && k[1] <= y1 {
+				look(k)
+			}
+		}
+		return best
+	}
+	for i := x0; i <= x1; i++ {
+		for j := y0; j <= y1; j++ {
+			look([2]int{i, j})
+		}
+	}
+	return best
+}
 
 // walkCheck is how many fragments or elements a walk visits between two
 // checks of the context.
@@ -170,95 +184,62 @@ const (
 // typeset.ErrInvalidFont when a face the controls show does not load,
 // which the PDF backend refuses too, and with ctx's error once ctx ends,
 // the fields attached so far left in place.
-func Attach(ctx context.Context, res *layout.Result, controls []*Control) (missed, capped int, err error) {
+func Attach(ctx context.Context, res *layout.Result, controls []*Control) (missed int, err error) {
 	if len(controls) == 0 || res == nil || res.Structure == nil {
-		return len(controls), 0, nil
+		return len(controls), nil
 	}
 	forms, owner, err := formElems(ctx, res.Structure)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	if err := locate(ctx, res.Pages, forms, owner); err != nil {
-		return 0, 0, err
+		return 0, err
 	}
-	byPage := map[int][]*formElem{}
-	for _, f := range forms {
+	byPage := map[int]formIndex{}
+	for i, f := range forms {
 		if f.page >= 0 {
-			byPage[f.page] = append(byPage[f.page], f)
+			f.order = i
+			if byPage[f.page] == nil {
+				byPage[f.page] = formIndex{}
+			}
+			byPage[f.page].add(f)
 		}
 	}
 	m := typeset.NewMeasurer(ctx)
 	t := &takes{pages: res.Pages, owner: owner}
-	attached := 0
 	for _, c := range controls {
 		if err := ctx.Err(); err != nil {
 			t.finish()
-			return 0, 0, err
+			return 0, err
 		}
-		switch attach(res, c, byPage, m, t, attached) {
-		case attachDone:
-			attached++
-		case attachMissed:
+		if !attach(res, c, byPage, m, t) {
 			missed++
-		case attachCapped:
-			capped++
 		}
 	}
 	t.finish()
 	if err := m.Err(); err != nil {
-		return missed, capped, fmt.Errorf("measuring form controls: %w", err)
+		return missed, fmt.Errorf("measuring form controls: %w", err)
 	}
-	return missed, capped, nil
+	return missed, nil
 }
 
-// CapMessage is the warning a converter gives when [Attach] leaves
-// controls past the caps without their field.
-var CapMessage = fmt.Sprintf("a page holds more than %d form fields or the document more than %d; the rest print without their field", typeset.MaxFieldsPerPage, typeset.MaxFields)
-
-// attachResult is what [attach] did with a control.
-type attachResult uint8
-
-const (
-	attachDone attachResult = iota
-	attachMissed
-	attachCapped
-)
-
-// attach makes c a field of its page, the document holding attached
-// fields so far, its content taken through t, and says what it did.
-func attach(res *layout.Result, c *Control, byPage map[int][]*formElem, m *typeset.Measurer, t *takes, attached int) attachResult {
+// attach makes c a field of its page, its content taken through t, and
+// reports whether it did.
+func attach(res *layout.Result, c *Control, byPage map[int]formIndex, m *typeset.Measurer, t *takes) bool {
 	anchor, ok := res.Anchors[c.ID]
 	if !ok || anchor.Page < 1 || anchor.Page > len(res.Pages) {
-		return attachMissed
+		return false
 	}
 	page := anchor.Page - 1
-	// The caps are checked before the search, so a page of more controls
-	// than it may hold fields costs no search past them.
-	if pg := res.Pages[page]; pg != nil && (attached >= typeset.MaxFields || len(pg.Fields) >= typeset.MaxFieldsPerPage) {
-		return attachCapped
-	}
 	box, hasBox := res.Extents[c.ID]
-	var best *formElem
-	bestD := math.Inf(1)
-	for _, f := range byPage[page] {
-		if f.taken {
-			continue
-		}
-		dx, dy := f.at.X-anchor.X, f.at.Y-anchor.Y
-		if c.Box && hasBox {
-			const slack = 1
-			if f.at.X < box.X-slack || f.at.X > box.X+box.Width+slack || f.at.Y < box.Y-slack || f.at.Y > box.Y+box.Height+slack {
-				continue
-			}
-		} else if dx < -flowSlack || dx > flowSlack || dy < -flowSlack || dy > maxBaselineDrop {
-			continue
-		}
-		if d := detmath.Hypot(dx, dy); d < bestD {
-			best, bestD = f, d
-		}
+	area := typeset.Rect{X: anchor.X - flowSlack, Y: anchor.Y - flowSlack, Width: 2 * flowSlack, Height: flowSlack + maxBaselineDrop}
+	if c.Box && hasBox {
+		const slack = 1
+		area = typeset.Rect{X: box.X - slack, Y: box.Y - slack, Width: box.Width + 2*slack, Height: box.Height + 2*slack}
 	}
+	best := byPage[page].nearest(area, typeset.Point{X: anchor.X, Y: anchor.Y})
 	if best == nil || best.pages != 1 {
-		return attachMissed
+		return false
 	}
 	pg := res.Pages[page]
 	taken := t.take(page, best)
@@ -267,7 +248,7 @@ func attach(res *layout.Result, c *Control, byPage map[int][]*formElem, m *types
 		rect = box
 	} else if rect, ok = m.Bounds(taken); !ok || !numeric.Positive(rect.Width) || !numeric.Positive(rect.Height) {
 		t.putBack(taken)
-		return attachMissed
+		return false
 	}
 	f := c.Field
 	f.Rect, f.Parent = rect, best.elem
@@ -286,7 +267,7 @@ func attach(res *layout.Result, c *Control, byPage map[int][]*formElem, m *types
 		f.Appearance = taken
 	}
 	pg.Fields = append(pg.Fields, f)
-	return attachDone
+	return true
 }
 
 // takes moves the content of Form elements off their pages, a page at a
@@ -356,7 +337,7 @@ func formElems(ctx context.Context, root *typeset.StructElem) ([]*formElem, map[
 		form *formElem
 	}
 	stack := []item{{e: root}}
-	for steps := 0; len(stack) > 0 && steps < maxWalk; steps++ {
+	for steps := 0; len(stack) > 0; steps++ {
 		if steps%walkCheck == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
@@ -401,7 +382,7 @@ func locate(ctx context.Context, pages []*typeset.Page, forms []*formElem, owner
 		walk = func(frags []typeset.Fragment, t typeset.Matrix, depth int) {
 			for _, fr := range frags {
 				steps++
-				if steps > maxWalk || steps%walkCheck == 0 && ctx.Err() != nil {
+				if steps%walkCheck == 0 && ctx.Err() != nil {
 					return
 				}
 				var parent *typeset.StructElem

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
 	dom "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -20,32 +21,31 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// The bounds of an imported HTML chunk. Anti-DoS guards, not
-// spec-mandated: a chunk is a fragment of a page, its elements a few
-// thousand at most; each element read is a paragraph, a run or a cell of
-// the WordprocessingML it becomes.
-const (
-	// maxChunkBytes caps the size of an HTML chunk read.
-	maxChunkBytes = 8 << 20
-	// maxChunkElements caps the WordprocessingML elements a chunk
-	// becomes.
-	maxChunkElements = 1 << 16
-	// maxChunkDepth caps the nesting of the HTML walked, which no chunk
-	// passes: it is the deepest a tree of the HTML parser goes.
-	maxChunkDepth = html.MaxTreeDepth
-)
+// maxChunkDepth caps the nesting of the HTML of a chunk walked, which no
+// chunk passes: it is the deepest a tree of the HTML parser goes.
+const maxChunkDepth = html.MaxTreeDepth
 
-// maxWordChunks caps the WordprocessingML and RTF chunks a conversion imports,
-// those nested in a chunk included. Anti-DoS guard, not spec-mandated:
-// each opens and parses a package of its own, and a body can name one
-// part from thousands of altChunk elements; a generated document merges
-// a handful.
-const maxWordChunks = 32
+// chunkCheckEvery is how many elements a chunk makes between two checks of
+// the context.
+const chunkCheckEvery = 1 << 10
+
+// chunkElement returns the element space:local of a chunk, charged to the
+// conversion's memory budget; d.err is set once the conversion stops, by a
+// refusal or its context.
+func (d *document) chunkElement(space, local string) *ooxml.Element {
+	d.chunkElements++
+	if d.chunkElements%chunkCheckEvery == 0 {
+		d.stop(d.ctx.Err())
+	}
+	d.take(1, limits.XMLElementCost, "imported chunks")
+	return &ooxml.Element{Space: space, Local: local}
+}
 
 // altChunk imports the alternative format chunk e (ECMA-376 Part 1,
 // 17.17.2.1 altChunk) in place: an HTML part (its content type
@@ -89,26 +89,43 @@ func (d *document) altChunk(s *story, c *cond, e *ooxml.Element, depth int, out 
 		d.warn(warn.ContentUnsupported, warn.Omitted, "an imported chunk (altChunk) of "+kind+" is left out")
 		return
 	}
-	data, err := d.pkg.Read(d.ctx, rel.Target)
-	if err != nil {
-		if d.stop(err) {
+	// The styles are part of the key: an HTML chunk names the document's
+	// heading styles, which another chunk may bring.
+	key := chunkKey{rel.Target, len(d.styles.byID)}
+	body, known := d.chunkBodies[key]
+	if !known {
+		data, err := d.pkg.Read(d.ctx, rel.Target)
+		if err != nil {
+			if d.stop(err) {
+				return
+			}
+			d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("an imported %s chunk cannot be read: %v", kind, err))
 			return
 		}
-		d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("an imported %s chunk cannot be read: %v", kind, err))
+		if kind == "plain text" {
+			body = d.textChunk(data)
+		} else {
+			body = d.htmlChunk(data)
+		}
+		if d.chunkBodies == nil {
+			d.chunkBodies = map[chunkKey]*ooxml.Element{}
+		}
+		d.chunkBodies[key] = body
+	}
+	if body == nil || d.err != nil {
 		return
 	}
-	if len(data) > maxChunkBytes {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("an imported %s chunk past %d bytes is left out", kind, maxChunkBytes))
-		return
-	}
-	if kind == "plain text" {
-		d.blocksInto(s, c, d.textChunk(data), depth+1, out)
-		return
-	}
-	if body := d.htmlChunk(data); body != nil {
-		d.blocksInto(s, c, body, depth+1, out)
+	d.blocksInto(s, c, body, depth+1, out)
+	if kind == "HTML" {
 		d.closeChunk(s, c, body, depth, out)
 	}
+}
+
+// chunkKey names a plain text or an HTML chunk that is read: its part, and
+// how many styles the document had.
+type chunkKey struct {
+	part   string
+	styles int
 }
 
 // textChunk returns the WordprocessingML body of the plain text chunk
@@ -116,22 +133,23 @@ func (d *document) altChunk(s *story, c *cond, e *ooxml.Element, depth int, out 
 // Its bytes read as UTF-8, as UTF-16 after a byte order mark, and as
 // Windows-1252 where they are not UTF-8. Word's import of a text chunk is
 // application-defined (17.17.2.1) and no Office print shows it: this is
-// the least wrong reading, warned as approximate. At most
-// [maxChunkElements] lines are read.
+// the least wrong reading, warned as approximate.
 func (d *document) textChunk(data []byte) *ooxml.Element {
 	d.warn(warn.ContentUnsupported, warn.Approximated, "an imported plain text chunk (altChunk) is laid out as paragraphs of the default style, one a line")
 	body := &ooxml.Element{Space: w, Local: "body"}
 	text := decodeText(data)
-	el := func(local string) *ooxml.Element { return &ooxml.Element{Space: w, Local: local} }
+	if !d.take(len(text), 1, "imported chunks") {
+		return body
+	}
+	el := func(local string) *ooxml.Element { return d.chunkElement(w, local) }
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "\n")
 	if len(lines) > 1 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	if len(lines) > maxChunkElements {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("an imported plain text chunk past %d lines is cut", maxChunkElements))
-		lines = lines[:maxChunkElements]
-	}
 	for _, line := range lines {
+		if d.err != nil {
+			return body
+		}
 		p := el("p")
 		if line != "" {
 			r := el("r")
@@ -216,6 +234,9 @@ func (d *document) htmlChunk(data []byte) *ooxml.Element {
 	for _, w := range guessed {
 		d.warn(w.Code, w.Effect, "an imported HTML chunk: "+w.Message)
 	}
+	if !d.take(len(src), 1, "imported chunks") {
+		return nil
+	}
 	root, err := html.ParseTree(d.ctx, src)
 	if err != nil {
 		d.stop(err)
@@ -224,9 +245,6 @@ func (d *document) htmlChunk(data []byte) *ooxml.Element {
 	hb := &htmlBody{d: d, body: &ooxml.Element{Space: w, Local: "body"}, css: d.chunkCascade(root), after: -1}
 	hb.walk(root, 0)
 	hb.flush()
-	if hb.full {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("an imported HTML chunk past %d elements is cut", maxChunkElements))
-	}
 	return hb.body
 }
 
@@ -275,9 +293,7 @@ func (d *document) chunkPackage(kind, name string) (*ooxml.Package, string, bool
 // where the document's are written. Everything
 // the chunk's blocks read from its package (pictures, charts, diagrams,
 // links, numbering, bound data, VML shape types) is read during the walk,
-// while the chunk's package stands in for the document's. A conversion
-// imports at most [maxWordChunks] chunks, those nested in a chunk
-// included.
+// while the chunk's package stands in for the document's.
 //
 // # Corpus evidence
 //
@@ -288,10 +304,6 @@ func (d *document) chunkPackage(kind, name string) (*ooxml.Package, string, bool
 //     the spacing the RTF states: Times New Roman of 11 points with 6 points
 //     after each paragraph.
 func (d *document) wordChunk(s *story, c *cond, kind, name string, depth int, out *[]blockNode) {
-	if d.wordChunks >= maxWordChunks {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("imported WordprocessingML and RTF chunks past %d are left out", maxWordChunks))
-		return
-	}
 	d.wordChunks++
 	pkg, main, ok := d.chunkPackage(kind, name)
 	if !ok {
@@ -303,17 +315,18 @@ func (d *document) wordChunk(s *story, c *cond, kind, name string, depth int, ou
 	keepFoot, keepEnd, keepComments := d.footnotes, d.endnotes, d.comments
 	keepFootPart, keepEndPart := d.footnotesPart, d.endnotesPart
 	keepBound, keepTypes, keepTypeElems := d.bound, d.vmlTypes, d.vmlTypeElems
+	keepBodies := d.chunkBodies
 	defer func() {
 		d.pkg, d.main, d.numbering, d.pictures = keepPkg, keepMain, keepNum, keepPics
 		d.footnotes, d.endnotes, d.comments = keepFoot, keepEnd, keepComments
 		d.footnotesPart, d.endnotesPart = keepFootPart, keepEndPart
-		// The bindings the chunk resolved count against the document's.
-		keepBound.count, keepBound.warned = d.bound.count, d.bound.warned
 		d.bound, d.vmlTypes, d.vmlTypeElems = keepBound, keepTypes, keepTypeElems
+		d.chunkBodies = keepBodies
 	}()
 	d.pkg, d.main, d.pictures = pkg, main, map[string]*layout.Picture{}
 	d.footnotes, d.endnotes, d.comments = nil, nil, nil
-	d.bound = bindings{count: keepBound.count, warned: keepBound.warned}
+	d.bound = bindings{}
+	d.chunkBodies = nil
 	d.vmlTypes, d.vmlTypeElems = map[string]int{}, map[string]*ooxml.Element{}
 	root, err := d.part(main)
 	if err != nil {
@@ -392,11 +405,8 @@ func (d *document) chunkStyles(root *ooxml.Element) {
 	unit := d.charUnit
 	chunk := d.parseStyles(root)
 	d.charUnit = unit
-	for id, st := range chunk.byID {
-		if _, ok := d.styles.byID[id]; !ok {
-			d.styles.byID[id] = st
-			d.styles.headings = nil
-		}
+	for _, st := range chunk.byID {
+		d.styles.add(st)
 	}
 }
 
@@ -449,8 +459,6 @@ type htmlBody struct {
 	run  []*ooxml.Element // the run properties of the inline elements open
 	into []*ooxml.Element // the containers blocks go into, the body first
 	list []listLevel
-	n    int
-	full bool
 	// space records that a collapsible space is due before the next text.
 	space bool
 	// link is the HYPERLINK field of the open paragraph the runs of an a
@@ -493,13 +501,9 @@ type listLevel struct {
 }
 
 // el returns a new WordprocessingML element of attributes kv (name,
-// value pairs), counted against maxChunkElements.
+// value pairs).
 func (hb *htmlBody) el(local string, kv ...string) *ooxml.Element {
-	hb.n++
-	if hb.n > maxChunkElements {
-		hb.full = true
-	}
-	e := &ooxml.Element{Space: w, Local: local}
+	e := hb.d.chunkElement(w, local)
 	for i := 0; i+1 < len(kv); i += 2 {
 		e.Attrs = append(e.Attrs, xml.Attr{Name: xml.Name{Space: w, Local: kv[i]}, Value: kv[i+1]})
 	}
@@ -561,7 +565,7 @@ func (hb *htmlBody) ownPara(n *dom.Node, before, after int) {
 // text adds the characters s to the open paragraph, opening a Normal one
 // when none is; white space collapses as HTML collapses it.
 func (hb *htmlBody) text(s string) {
-	if hb.full {
+	if hb.d.err != nil {
 		return
 	}
 	// White space is ASCII white space (HTML Standard, 2.3.4.2): a
@@ -607,6 +611,8 @@ func (hb *htmlBody) textRun(txt string, run []*ooxml.Element) *ooxml.Element {
 	t.Attrs = append(t.Attrs, xml.Attr{Name: xml.Name{Space: "http://www.w3.org/XML/1998/namespace", Local: "space"}, Value: "preserve"})
 	t.Text = txt
 	rpr := hb.el("rPr")
+	// Each run lists the properties of every inline element open around it.
+	hb.d.take(len(run), int64(unsafe.Sizeof(rpr)), "imported chunks")
 	rpr.Children = append(append(append(rpr.Children, hb.rPr...), run...), hb.authorRun(hb.at)...)
 	return with(hb.el("r"), rpr, t)
 }
@@ -698,7 +704,7 @@ func (hb *htmlBody) headingStyle(n int) string {
 
 // walk converts the HTML node n.
 func (hb *htmlBody) walk(n *dom.Node, depth int) {
-	if depth > maxChunkDepth || hb.full {
+	if depth > maxChunkDepth || hb.d.err != nil {
 		return
 	}
 	switch n.Type { //nolint:exhaustive // comments, doctypes and raw nodes draw nothing
@@ -806,7 +812,7 @@ func (hb *htmlBody) anchor(n *dom.Node, kids func()) {
 	outside := len(hb.run)
 	hb.run = append(hb.run, props...)
 	defer func() { hb.run = hb.run[:len(hb.run)-len(props)] }()
-	if href == "" || strings.ContainsRune(href, '"') || hb.link != nil || hb.full {
+	if href == "" || strings.ContainsRune(href, '"') || hb.link != nil || hb.d.err != nil {
 		kids()
 		return
 	}
@@ -1015,14 +1021,14 @@ func (hb *htmlBody) table(n *dom.Node, depth int) {
 		if dd > maxChunkDepth {
 			return
 		}
-		for r := p.FirstChild; r != nil && !hb.full; r = r.NextSibling {
+		for r := p.FirstChild; r != nil && hb.d.err == nil; r = r.NextSibling {
 			switch r.DataAtom { //nolint:exhaustive // a table holds row groups and rows alone
 			case atom.Thead, atom.Tbody, atom.Tfoot:
 				rows(r, dd+1)
 			case atom.Tr:
 				tr := hb.el("tr")
 				height := hb.rowHeight(r)
-				for c := r.FirstChild; c != nil && !hb.full; c = c.NextSibling {
+				for c := r.FirstChild; c != nil && hb.d.err == nil; c = c.NextSibling {
 					if c.DataAtom != atom.Td && c.DataAtom != atom.Th {
 						continue
 					}

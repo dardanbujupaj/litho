@@ -1,11 +1,8 @@
 package office
 
 import (
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 func TestCommentDate_ReadsEveryFormOfXSDDateTime(t *testing.T) {
@@ -28,16 +25,5 @@ func TestCommentDate_ReadsEveryFormOfXSDDateTime(t *testing.T) {
 	}
 	if got, _ := CommentDate("yesterday"); !got.IsZero() {
 		t.Errorf("an unparsed date reads %v, want none", got)
-	}
-}
-
-func TestCommentText_CutsAtACharacter(t *testing.T) {
-	s := strings.Repeat("é", typeset.MaxCommentText)
-	got, cut := CommentText(s)
-	if !cut || len(got) > typeset.MaxCommentText || !strings.HasSuffix(got, "é") {
-		t.Fatalf("cut %t to %d bytes ending %q", cut, len(got), got[len(got)-2:])
-	}
-	if got, cut := CommentText("a\xffb"); cut || got != "a�b" {
-		t.Errorf("CommentText of invalid UTF-8 = %q, %t", got, cut)
 	}
 }

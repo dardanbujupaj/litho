@@ -28,6 +28,9 @@ func (d *document) vml(s *story, c *ooxml.Element, st *css.Style, sink *inlineSi
 	d.readShapeTypes(c)
 	drawn := false
 	for _, k := range c.Kids() {
+		if d.err != nil {
+			break
+		}
 		if k.Space != ooxml.NSV || k.Local == "shapetype" {
 			continue
 		}
@@ -86,9 +89,7 @@ func (d *document) readShapeTypes(c *ooxml.Element) {
 		if !k.Is(ooxml.NSV, "shapetype") {
 			continue
 		}
-		if len(d.vmlTypeElems) < maxVMLTypes {
-			d.vmlTypeElems[attrOr(k, "id")] = k
-		}
+		d.vmlTypeElems[attrOr(k, "id")] = k
 		spt, ok := k.AttrNS(ooxml.NSO, "spt")
 		if !ok {
 			continue
@@ -119,11 +120,6 @@ func vmlSize(k *ooxml.Element, vs ooxml.VMLStyle, unit float64) (float64, float6
 	return max(0, w), max(0, h)
 }
 
-// maxPolylinePoints caps the points of a v:polyline the converter reads.
-// Anti-DoS guard, not spec-mandated: a drawn polyline holds a few dozen
-// points, a traced freehand line a few thousand.
-const maxPolylinePoints = 1 << 16
-
 // polylinePoints returns the points of a v:polyline (ECMA-376 Part 4,
 // 14.1.2.15 points: x and y pairs separated by commas or spaces, lengths
 // of a unit or, bare, of pixels, as a v:line's ends), in points from the
@@ -131,7 +127,7 @@ const maxPolylinePoints = 1 << 16
 func polylinePoints(k *ooxml.Element) [][2]float64 {
 	f := strings.FieldsFunc(attrOr(k, "points"), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' })
 	var out [][2]float64
-	for i := 0; i+1 < len(f) && len(out) < maxPolylinePoints; i += 2 {
+	for i := 0; i+1 < len(f); i += 2 {
 		x, okX := ooxml.Measure(strings.TrimSuffix(f[i], "px"), pxPt)
 		y, okY := ooxml.Measure(strings.TrimSuffix(f[i+1], "px"), pxPt)
 		if !okX || !okY {
@@ -659,11 +655,6 @@ func (d *document) vmlType(k *ooxml.Element) int {
 	return -1
 }
 
-// maxVMLTypes caps the VML shape types a document records. Anti-DoS
-// guard, not spec-mandated: Word writes one shape type per kind of shape
-// it uses, a few dozen at most.
-const maxVMLTypes = 4096
-
 // shapeShadow returns the hard shadow a VML shape k casts under itself,
 // a copy of its outline: [vmlShadow]'s colour, at its v:shadow's opacity
 // (Part 4, 14.1.2.18 opacity, 1 by default), and offset; nil for none. A
@@ -768,6 +759,9 @@ func (d *document) vmlGroup(s *story, g *ooxml.Element, st *css.Style, w, h floa
 	}
 	d.readShapeTypes(g)
 	for _, k := range g.Kids() {
+		if d.err != nil {
+			break
+		}
 		if k.Space != ooxml.NSV || k.Local == "shapetype" {
 			continue
 		}
