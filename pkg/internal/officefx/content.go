@@ -70,10 +70,9 @@ func BlurContent(ctx context.Context, g Grid, c *effect.Surface, rad float64) er
 }
 
 // Overlay blends col over the content surface c on g by mode, in place,
-// and keeps the result where the content paints (ECMA-376 Part 1,
-// 20.1.8.29 fillOverlay): the colour blended over c, then c's alpha In
-// it.
-func Overlay(ctx context.Context, g Grid, c *effect.Surface, col effect.Color, mode effect.BlendMode) error {
+// and keeps the result where the content paints, or by cover when it is not
+// nil ([OverlayContent]) (ECMA-376 Part 1, 20.1.8.29 fillOverlay).
+func Overlay(ctx context.Context, g Grid, c, cover *effect.Surface, col effect.Color, mode effect.BlendMode) error {
 	layer, err := g.Surface(ctx, effect.RGBA)
 	if err != nil {
 		return err
@@ -82,7 +81,7 @@ func Overlay(ctx context.Context, g Grid, c *effect.Surface, col effect.Color, m
 	if err := effect.Flood(ctx, layer, col); err != nil {
 		return err
 	}
-	return OverlayContent(ctx, c, layer, nil, mode)
+	return OverlayContent(ctx, c, layer, cover, mode)
 }
 
 // OverlayContent blends the surface layer over the content surface c by
@@ -113,6 +112,17 @@ func OverlayContent(ctx context.Context, c, layer, cover *effect.Surface, mode e
 	}
 	copy(c.Pix, blended.Pix)
 	return effect.Mask(ctx, c, cover)
+}
+
+// onlyPaths reports whether content paints nothing but the paths of a shape's
+// fills and lines: no text, no picture and nothing clipped.
+func onlyPaths(content []typeset.Fragment) bool {
+	for _, f := range content {
+		if _, ok := f.(*typeset.Path); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // overlayModes maps an overlay's blend to its blend mode (Compositing 1,
@@ -182,7 +192,7 @@ func Inner(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *effe
 	if err != nil {
 		return nil, Notes{}, err
 	}
-	if a := paintAlpha(src.Content); a < 1 {
+	if a := fillAlpha(src.Content); a < 1 {
 		// A translucent fill lets its shadow through ([FadeCoverage]).
 		if err := FadeCoverage(ctx, g, cov, a); err != nil {
 			cov.Release()
@@ -264,7 +274,17 @@ func Content(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *ef
 		}
 	}
 	if fo != nil {
-		if err := Overlay(ctx, g, out, effect.ColorOf(typeset.Color{R: unit(fo.Color.R), G: unit(fo.Color.G), B: unit(fo.Color.B), A: unit(fo.Color.A)}), BlendOf(fo.Blend)); err != nil {
+		// The overlay fills the shape its fill does, whatever that fill's
+		// alpha; over a picture, a text or a clipped fill, or what a blur
+		// has spread, it paints where they do.
+		var cover *effect.Surface
+		if bl == nil && onlyPaths(src.Content) {
+			if cover, err = g.Coverage(ctx, src.Paths, typeset.Identity); err != nil {
+				return nil, Notes{}, err
+			}
+			defer cover.Release()
+		}
+		if err := Overlay(ctx, g, out, cover, effect.ColorOf(typeset.Color{R: unit(fo.Color.R), G: unit(fo.Color.G), B: unit(fo.Color.B), A: unit(fo.Color.A)}), BlendOf(fo.Blend)); err != nil {
 			return nil, Notes{}, err
 		}
 	}

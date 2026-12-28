@@ -195,6 +195,42 @@ func TestUnder_ShadowOfOnePaint(t *testing.T) {
 	}
 }
 
+// TestContent_TranslucentFill checks that a fill overlay fills a translucent
+// shape whole, and that the shadow inside a translucent fill, lined or not,
+// lets through what the fill does.
+func TestContent_TranslucentFill(t *testing.T) {
+	const alpha = 0.4
+	for _, line := range []*typeset.Stroke{nil, {Color: typeset.Color{A: 1}, Width: 2}} {
+		p := &typeset.Path{Ops: square().Paths[0].Ops, Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: alpha}}, Stroke: line}
+		src := &Source{Paths: Outlines(p), Bounds: square().Bounds, Content: []typeset.Fragment{p}}
+		center := func(f typeset.Fragment) uint8 {
+			im := f.(*typeset.Image)
+			pix, err := im.Source.Decode(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			px, py := (20-im.Rect.X)*float64(im.Source.Width)/im.Rect.Width, (20-im.Rect.Y)*float64(im.Source.Height)/im.Rect.Height
+			_, _, _, a := pix.At(int(px), int(py)).RGBA()
+			return uint8(a >> 8)
+		}
+		var px effect.Page
+		drawn, _, err := Content(t.Context(), src, &css.OfficeEffects{FillOverlay: &css.OfficeOverlay{Color: css.Color{B: 1, A: 1}}}, &px)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := center(drawn); a != 255 {
+			t.Errorf("line %v: overlaid alpha %d, want 255", line != nil, a)
+		}
+		inner, _, err := Inner(t.Context(), src, &css.OfficeEffects{InnerShadow: &css.OfficeShadow{Color: css.Color{A: 1}, Blur: 2}}, &px)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a, want := float64(center(inner)), 255*alpha*(1-alpha); math.Abs(a-want) > 3 {
+			t.Errorf("line %v: inner shadow alpha %.0f, want %.0f", line != nil, a, want)
+		}
+	}
+}
+
 // TestReflectionMap locks the map of a full reflection aligned bottom
 // left: the bounds mirrored about their bottom edge, then moved dist down.
 func TestReflectionMap(t *testing.T) {

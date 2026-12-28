@@ -177,6 +177,31 @@ func paintAlpha(content []typeset.Fragment) float64 {
 	return 1
 }
 
+// fillAlpha returns the alpha of the solid colour that fills content, lined or
+// not; 1 when it paints anything but paths, fills with a shading or a tiling,
+// or in several alphas.
+func fillAlpha(content []typeset.Fragment) float64 {
+	a := math.NaN()
+	for _, f := range content {
+		p, ok := f.(*typeset.Path)
+		if !ok || p == nil {
+			return 1
+		}
+		if p.Fill == nil {
+			continue
+		}
+		v := unit(p.Fill.Color.A)
+		if p.Fill.Shading != nil || p.Fill.Tiling != nil || !math.IsNaN(a) && a != v {
+			return 1
+		}
+		a = v
+	}
+	if math.IsNaN(a) {
+		return 1
+	}
+	return a
+}
+
 // Outlines returns the silhouette of the path p, for [Source.Paths]: its
 // fill by its rule, then its line, whose joins, caps and dashes a shadow
 // repeats.
