@@ -97,7 +97,7 @@ func hexColor(v uint32) css.Color {
 // of [Package.ParseXML]; a part whose root is not c:chartSpace fails with
 // office.ErrMalformed. ctx's error stops it.
 func ParseChart(ctx context.Context, pkg *Package, part string, pictures PictureLoader) (*chart.Chart, error) {
-	c, shapes, err := ParseChartShapes(ctx, pkg, part, pictures)
+	c, shapes, err := ParseChartShapes(ctx, pkg, part, nil, pictures)
 	if err != nil {
 		return nil, err
 	}
@@ -110,27 +110,37 @@ func ParseChart(ctx context.Context, pkg *Package, part string, pictures Picture
 // ParseChartShapes reads the chart part as [ParseChart] does and returns
 // the name of the drawing part of the shapes drawn over it (ECMA-376 Part
 // 1, 21.2.2.208 userShapes; 21.3 the chart drawing), "" for none, for the
-// caller to draw: it reports nothing about them.
-func ParseChartShapes(ctx context.Context, pkg *Package, part string, pictures PictureLoader) (*chart.Chart, string, error) {
+// caller to draw: it reports nothing about them. theme is the one of the slide
+// that shows the chart, under the slide's colour mapping, nil for that of the
+// document.
+//
+// # Corpus evidence
+//
+//   - poi/pptx: slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx
+//     slide 16, of the deck's third master, prints the series of its charts in
+//     the colours of that master's theme, not of the first one's.
+//   - govdocs/pptx: 216/216690.pptx slides 14 and 15, whose master maps tx1 to
+//     lt1, print the text and the gridlines of their charts white.
+//   - libreoffice/pptx: sd/chart_pt_color_bg1.pptx, a chart on such a slide
+//     whose c:clrMapOvr maps bg1 to lt1, prints its point of bg1 light.
+func ParseChartShapes(ctx context.Context, pkg *Package, part string, theme *Theme, pictures PictureLoader) (*chart.Chart, string, error) {
 	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
 	if err != nil {
 		return nil, "", err
 	}
 	defer release(0)
-	theme := officeTheme
 	mem := limits.BudgetFrom(ctx)
 	opts := ChartOptions{MSO2007: isMSO2007(ctx, pkg), Budget: mem}
 	if main, err := pkg.MainPart(ctx); err == nil {
 		opts.Presentation = strings.HasSuffix(main, "/presentation.xml")
-		if name := pkg.RelatedPart(ctx, main, RelTheme); name != "" {
-			if troot, err := pkg.ParseXML(ctx, name, nil); err == nil {
-				if t := ParseTheme(troot); len(t.Colors) > 0 {
-					theme = t
-				}
-			}
+		if theme == nil {
+			theme = documentTheme(ctx, pkg, main)
 		}
 	}
 	theme = chartTheme(ctx, pkg, part, theme)
+	if m := root.Child(NSChart, "clrMapOvr"); m != nil {
+		theme = theme.Mapped(readColorMap(m))
+	}
 	if pictures != nil {
 		opts.Pictures = func(id string) *layout.Picture { return pictures(part, id) }
 	}
@@ -178,11 +188,39 @@ const chartPointCost = 576
 // part (ECMA-376 Part 1, 14.2.9).
 const relThemeOverride = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/themeOverride"
 
+// documentTheme returns the theme of the main part, Office's own when it has
+// none.
+func documentTheme(ctx context.Context, pkg *Package, main string) *Theme {
+	if name := pkg.RelatedPart(ctx, main, RelTheme); name != "" {
+		if root, err := pkg.ParseXML(ctx, name, nil); err == nil {
+			if t := ParseTheme(root); len(t.Colors) > 0 {
+				return t
+			}
+		}
+	}
+	return officeTheme
+}
+
+// readColorMap reads the colour mapping e (ECMA-376 Part 1, 20.1.6.8
+// overrideClrMapping).
+func readColorMap(e *Element) map[string]string {
+	m := map[string]string{}
+	for _, a := range e.Attrs {
+		if a.Name.Space == "" {
+			m[a.Name.Local] = a.Value
+		}
+	}
+	return m
+}
+
 // chartTheme returns theme with the colours and fonts the chart part's
 // theme override replaces (ECMA-376 Part 1, 20.1.6.12 themeOverride: a
 // colour, font or format scheme the chart takes instead of the
-// document's), theme itself without one.
+// document's), theme itself without one, Office's own for nil.
 func chartTheme(ctx context.Context, pkg *Package, part string, theme *Theme) *Theme {
+	if theme == nil {
+		theme = officeTheme
+	}
 	name := pkg.RelatedPart(ctx, part, relThemeOverride)
 	if name == "" {
 		return theme
@@ -192,7 +230,7 @@ func chartTheme(ctx context.Context, pkg *Package, part string, theme *Theme) *T
 		return theme
 	}
 	o := ParseTheme(&Element{Space: NSA, Local: "theme", Children: []*Element{{Space: NSA, Local: "themeElements", Children: root.Children}}})
-	out := &Theme{Colors: map[string]css.Color{}, Major: theme.Major, Minor: theme.Minor, LineStyles: theme.LineStyles}
+	out := &Theme{Colors: map[string]css.Color{}, Major: theme.Major, Minor: theme.Minor, LineStyles: theme.LineStyles, ColorMap: theme.ColorMap}
 	maps.Copy(out.Colors, theme.Colors)
 	maps.Copy(out.Colors, o.Colors)
 	if root.Child(NSA, "fontScheme") != nil {
@@ -1313,11 +1351,10 @@ func (p *chartReader) families(name string) []string {
 	return []string{name}
 }
 
-// emptyRich reports tx, a title's text, holding rich text whose runs hold
-// no character: a title the author emptied, which Office prints as
-// nothing, where a title stating no text shows its placeholder. An
-// emptied axis title keeps the room of its line; an emptied chart title
-// takes none.
+// emptyRich reports tx, a title's text, holding rich text of no character:
+// a title the author emptied, which Office prints as nothing, where a title
+// stating no text shows its placeholder. An emptied axis title keeps the
+// room of its line; an emptied chart title takes none.
 //
 // # Corpus evidence
 //
@@ -1325,22 +1362,11 @@ func (p *chartReader) families(name string) []string {
 //     are each one a:r of an empty a:t; Excel prints none of them, and
 //     ends its plot area 20 pt over the chart's bottom edge where litho's
 //     plot area without the category axis title's room ended 20 pt lower.
+//   - poi/pptx: slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx
+//     slide 9: the chart title is one paragraph without a run, and
+//     PowerPoint prints no title over the chart of one series.
 func (p *chartReader) emptyRich(tx *Element) bool {
-	rich := tx.Child(NSChart, "rich")
-	if rich == nil || p.richText(tx) != "" {
-		return false
-	}
-	for _, para := range rich.Kids() {
-		if !para.Is(NSA, "p") {
-			continue
-		}
-		for _, r := range para.Kids() {
-			if r.Is(NSA, "r") || r.Is(NSA, "fld") {
-				return true
-			}
-		}
-	}
-	return false
+	return tx.Child(NSChart, "rich") != nil && p.richText(tx) == ""
 }
 
 // richText returns the text of a c:tx holding c:rich (its paragraphs'
@@ -1587,6 +1613,7 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 		r := math.Mod(tp.rotation+360, 360)
 		a.Overlap = tp.hasRotation && r == 0
 		a.NoBreak = tp.hasRotation && r != 0 && (p.fixedInner || r != 90 && r != 270)
+		a.OneLevel = boolVal(e, "noMultiLvlLbl", false)
 		a.LabelSkip, a.TickSkip = skipVal(e, "tickLblSkip"), skipVal(e, "tickMarkSkip")
 	case chart.ValueAxis, chart.SeriesAxis:
 	}

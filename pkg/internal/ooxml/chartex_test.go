@@ -189,7 +189,7 @@ func TestParseChartEx_DefinedNamesAndTheme(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := ParseChartEx(context.Background(), pkg, "xl/charts/chartEx1.xml")
+	c, err := ParseChartEx(context.Background(), pkg, "xl/charts/chartEx1.xml", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,12 +202,12 @@ func TestParseChartEx_DefinedNamesAndTheme(t *testing.T) {
 	if c.Area.Border == nil {
 		t.Error("a workbook's chart area has no border")
 	}
-	if _, err := ParseChartEx(context.Background(), pkg, "xl/charts/missing.xml"); !IsMissing(err) {
+	if _, err := ParseChartEx(context.Background(), pkg, "xl/charts/missing.xml", nil); !IsMissing(err) {
 		t.Errorf("missing part: err = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ParseChartEx(ctx, pkg, "xl/charts/chartEx1.xml"); err == nil {
+	if _, err := ParseChartEx(ctx, pkg, "xl/charts/chartEx1.xml", nil); err == nil {
 		t.Error("a cancelled context reads the chart")
 	}
 }

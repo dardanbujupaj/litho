@@ -66,25 +66,21 @@ const chartExLineWidth = 18 * 72.0 / 2540
 //
 // It fails with [ErrNoPart] for a missing part and wraps the parse errors
 // of [Package.ParseXML]; a part whose root is not cx:chartSpace fails
-// with office.ErrMalformed. ctx's error stops it.
-func ParseChartEx(ctx context.Context, pkg *Package, part string) (*chart.Chart, error) {
+// with office.ErrMalformed. ctx's error stops it. theme is as for
+// [ParseChartShapes].
+func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) (*chart.Chart, error) {
 	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer release(0)
-	theme := officeTheme
 	mem := limits.BudgetFrom(ctx)
 	opts := ChartOptions{Budget: mem}
 	var names map[string]string
 	if main, err := pkg.MainPart(ctx); err == nil {
 		opts.Presentation = strings.HasSuffix(main, "/presentation.xml")
-		if name := pkg.RelatedPart(ctx, main, RelTheme); name != "" {
-			if troot, err := pkg.ParseXML(ctx, name, nil); err == nil {
-				if t := ParseTheme(troot); len(t.Colors) > 0 {
-					theme = t
-				}
-			}
+		if theme == nil {
+			theme = documentTheme(ctx, pkg, main)
 		}
 		if wb, release, err := pkg.ParseXMLReleasable(ctx, main, nil); err == nil {
 			if wb.Is(nsSpreadsheet, "workbook") {
@@ -97,7 +93,11 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string) (*chart.Chart,
 		return nil, err
 	}
 	opts.ChartStyle, opts.ColorStyle = readChartStyles(ctx, pkg, part)
-	c, err := ChartExFromElement(root, chartTheme(ctx, pkg, part, theme), opts, names)
+	theme = chartTheme(ctx, pkg, part, theme)
+	if m := root.Child(NSChartEx, "clrMapOvr"); m != nil {
+		theme = theme.Mapped(readColorMap(m))
+	}
+	c, err := ChartExFromElement(root, theme, opts, names)
 	if err != nil {
 		return nil, fmt.Errorf("reading the chart %s: %w", part, err)
 	}

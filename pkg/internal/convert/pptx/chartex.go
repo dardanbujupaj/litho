@@ -23,19 +23,19 @@ var chartExChoices = []string{
 }
 
 // chartExOf returns the Office 2016 chart (funnel, waterfall, sunburst,
-// treemap, histogram, box and whisker) of a frame of part whose graphic
+// treemap, histogram, box and whisker) of a frame of c whose graphic
 // data is data (MS-ODRAWXML, 2.24.3 cx:chart, its r:id naming the chartEx
 // part), read by [ooxml.ParseChartEx]; nil with a warning when the part
 // is missing or malformed, the frame then printing nothing. The chart's
 // own warnings join the reader's.
-func (r *reader) chartExOf(part string, data *ooxml.Element) *chart.Chart {
+func (r *reader) chartExOf(c *shapeCtx, data *ooxml.Element) *chart.Chart {
 	id, _ := data.Child(ooxml.NSChartEx, "chart").AttrNS(ooxml.NSR, "id")
-	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
+	rel, ok := r.pkg.RelationshipByID(r.ctx, c.part, id)
 	if !ok || rel.External || !r.pkg.Has(rel.Target) {
 		r.warn(warn.ContentUnsupported, warn.Omitted, "an Office 2016 chart (funnel, waterfall, sunburst, treemap, histogram, box and whisker) without its chart part is left out")
 		return nil
 	}
-	ch, err := ooxml.ParseChartEx(r.ctx, r.pkg, rel.Target)
+	ch, err := ooxml.ParseChartEx(r.ctx, r.pkg, rel.Target, c.sc.theme.Mapped(c.sc.cmap))
 	if err != nil {
 		if r.stop(err) {
 			return nil

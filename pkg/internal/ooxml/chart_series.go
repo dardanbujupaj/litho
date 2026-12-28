@@ -2,6 +2,7 @@ package ooxml
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
@@ -404,7 +405,20 @@ func (p *chartReader) series(e *Element, g *chart.Group, scatterLines, lineMarke
 			s.Marker.Symbol = officeAutoSymbol(markerKey)
 		}
 	}
-	if g.Kind == chart.Bar && boolVal(e, "invertIfNegative", unstatedInvert) {
+	if g.Kind == chart.Bar && boolVal(e, "invertIfNegative", !p.mso2007) {
+		// ECMA-376 Part 1, 21.2.2.86 leaves the absent element to the
+		// application: Office inverts the negative bars, except in a file
+		// Office 2007 saved.
+		//
+		// # Corpus evidence
+		//
+		//   - probe, xlsx: ten column charts whose series of -4 to 5 states
+		//     no invertIfNegative and no fill print their bar of -4 white
+		//     with a black outline in Excel.
+		//   - poi/pptx: slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx
+		//     slide 8, openxmlsdk/xlsx: O12_templates/StatusReportforProjectSponsors_TP10204408.xltx,
+		//     both saved by Office 2007: such bars print in their series'
+		//     colour.
 		s.Invert = p.invertFill(e)
 	}
 	if g.Kind == chart.Bubble && g.NegativeBubbles {
@@ -794,10 +808,7 @@ func (p *chartReader) readData(e *Element) chart.Data {
 		case "multiLvlStrRef":
 			d.Ref = textOf(src.Child(NSChart, "f"))
 			if mc := src.Child(NSChart, "multiLvlStrCache"); mc != nil {
-				// The innermost level labels the categories.
-				if lvl := mc.Child(NSChart, "lvl"); lvl != nil {
-					cache = &Element{Space: NSChart, Local: "strCache", Children: append([]*Element{mc.Child(NSChart, "ptCount")}, lvl.Children...)}
-				}
+				d.Cached = p.readLevels(mc, &d)
 			}
 		case "numLit", "strLit":
 			cache = src
@@ -809,6 +820,26 @@ func (p *chartReader) readData(e *Element) chart.Data {
 		break
 	}
 	return d
+}
+
+// readLevels reads mc, the cache of categories of several levels (ECMA-376
+// Part 1, 21.2.2.102 multiLvlStrCache), into d: its c:lvl elements, the
+// innermost first. It reports whether mc holds one.
+func (p *chartReader) readLevels(mc *Element, d *chart.Data) bool {
+	n := 0
+	for _, lvl := range mc.Kids() {
+		if !lvl.Is(NSChart, "lvl") {
+			continue
+		}
+		vals, _ := p.readCache(&Element{Space: NSChart, Local: "strCache", Children: append([]*Element{mc.Child(NSChart, "ptCount")}, lvl.Children...)}, d.Ref)
+		if n++; n == 1 {
+			d.Values = vals
+		} else {
+			d.Levels = append(d.Levels, vals)
+		}
+	}
+	slices.Reverse(d.Levels)
+	return n > 0
 }
 
 // readCache reads the c:numCache, c:strCache or literal of the range ref:
@@ -1050,17 +1081,6 @@ func officeAutoSymbol(idx int) chart.MarkerSymbol {
 	sym, _ := markerSymbol(officeAutoSymbols[max(0, idx)%len(officeAutoSymbols)]) // every name of the sequence maps
 	return sym
 }
-
-// unstatedInvert is whether a bar series that states no invertIfNegative
-// inverts its negative bars: ECMA-376 Part 1, 21.2.2.86 leaves the absent
-// element to the application, and Office inverts them.
-//
-// # Corpus evidence
-//
-//   - probe, xlsx: ten column charts whose series of -4 to 5 states no
-//     invertIfNegative and no fill print their bar of -4 white with a black
-//     outline in Excel, the others in the automatic colour.
-const unstatedInvert = true
 
 // nsChart14 is the namespace of Office 2010's chart extensions (MS-ODRAWXML,
 // 2.3.1 c14).

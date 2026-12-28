@@ -114,7 +114,7 @@ const maxGroupDepth = limits.MaxSourceGroupDepth
 // chart's warnings become the document's, and its series read the sheets'
 // cells through [reader.rangeValues] when their part holds no cache.
 func (r *reader) chartShapes(part string) (*chart.Chart, string) {
-	c, shapes, err := ooxml.ParseChartShapes(r.ctx, r.pkg, part, r.loadPicture)
+	c, shapes, err := ooxml.ParseChartShapes(r.ctx, r.pkg, part, nil, r.loadPicture)
 	if err != nil {
 		if r.stop(err) {
 			return nil, ""
@@ -171,7 +171,7 @@ func (r *reader) chartData(k chartRange, read func() []chart.Value) []chart.Valu
 // cells of hidden rows and columns when visible is set (ECMA-376 Part 1,
 // 21.2.2.143 plotVisOnly); nil when an area names no sheet of the
 // workbook, or spans rows and columns both, as the categories of several
-// levels do, whose cache holds the innermost level alone.
+// levels do, which their cache gives.
 //
 // # Corpus evidence
 //
@@ -479,7 +479,7 @@ func (w *sheetReader) chartFrame(part string, data *ooxml.Element, name string) 
 	}
 	// An Office 2016 chart (MS-ODRAWXML, 2.24.3 cx:chart): Excel caches no
 	// data for it, so the chart reads its ranges through the workbook.
-	c, err := ooxml.ParseChartEx(r.ctx, r.pkg, rel.Target)
+	c, err := ooxml.ParseChartEx(r.ctx, r.pkg, rel.Target, nil)
 	if err != nil {
 		if !r.stop(err) {
 			r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the Office 2016 chart %q is left out: %v", warn.Shown(name), err))

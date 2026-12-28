@@ -26,6 +26,18 @@ type Theme struct {
 	// (20.1.4.1.13 fillStyleLst), in order: a shape's fillRef of idx n
 	// names the nth.
 	FillStyles []*Element
+	// ColorMap is the colour mapping of the slide or the chart the theme
+	// colours (19.3.1.6 clrMap, 21.2.2.30 clrMapOvr): the theme colour each
+	// of bg1, tx1, bg2, tx2, accent1 to accent6, hlink and folHlink stands
+	// for. A name it lacks takes the default mapping of [Theme.Color].
+	ColorMap map[string]string
+}
+
+// Mapped returns the theme under the colour mapping m.
+func (t *Theme) Mapped(m map[string]string) *Theme {
+	out := *t
+	out.ColorMap = m
+	return &out
 }
 
 // FontScheme is one font collection of a theme (ECMA-376 Part 1,
@@ -154,26 +166,49 @@ func presetColor(name string) (css.Color, bool) {
 
 // Color returns the theme colour of a WordprocessingML ST_ThemeColor name
 // (ECMA-376 Part 1, 17.18.97: dark1, text1, background1, accent1...) or a
-// DrawingML scheme name (dk1, tx1, bg1, accent1...), with the default
-// colour mapping (text on dark 1, background on light 1).
+// DrawingML scheme name (dk1, tx1, bg1, accent1...), under the theme's
+// ColorMap, else the default colour mapping (text on dark 1, background on
+// light 1).
 func (t *Theme) Color(name string) (css.Color, bool) {
 	if t == nil {
 		return css.Color{}, false
 	}
 	key := strings.ToLower(name)
 	switch key {
-	case "dark1", "text1", "tx1":
+	case "dark1":
 		key = "dk1"
-	case "light1", "background1", "bg1":
+	case "light1":
 		key = "lt1"
-	case "dark2", "text2", "tx2":
+	case "dark2":
 		key = "dk2"
-	case "light2", "background2", "bg2":
+	case "light2":
 		key = "lt2"
+	case "text1":
+		key = "tx1"
+	case "background1":
+		key = "bg1"
+	case "text2":
+		key = "tx2"
+	case "background2":
+		key = "bg2"
 	case "hyperlink":
 		key = "hlink"
 	case "followedhyperlink", "folhlink":
 		key = "folHlink"
+	}
+	if name, ok := t.ColorMap[key]; ok {
+		key = name
+	} else {
+		switch key {
+		case "tx1":
+			key = "dk1"
+		case "bg1":
+			key = "lt1"
+		case "tx2":
+			key = "dk2"
+		case "bg2":
+			key = "lt2"
+		}
 	}
 	c, ok := t.Colors[key]
 	return c, ok

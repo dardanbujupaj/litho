@@ -73,7 +73,9 @@ func (d *document) chart(s *story, ref *ooxml.Element, st *css.Style, w, h float
 		return ooxml.ParseChart(ctx, pkg, part, d.loadPicture)
 	}
 	if ex {
-		parse = ooxml.ParseChartEx
+		parse = func(ctx context.Context, pkg *ooxml.Package, part string) (*chart.Chart, error) {
+			return ooxml.ParseChartEx(ctx, pkg, part, nil)
+		}
 	}
 	c, err := parse(d.ctx, d.pkg, rel.Target)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1171,6 +1172,80 @@ func TestChartFromElement_Blanks(t *testing.T) {
 		if c := readChart(t, chartXML("", tc.kids, plot), tc.mso2007); c.Blanks != tc.want {
 			t.Errorf("%q, Office 2007 %v: blanks %v, want %v", tc.kids, tc.mso2007, c.Blanks, tc.want)
 		}
+	}
+}
+
+// TestChartFromElement_InvertUnstated fills the negative bars of a series
+// that states no c:invertIfNegative (21.2.2.86) white, except in a file
+// Office 2007 saved.
+func TestChartFromElement_InvertUnstated(t *testing.T) {
+	for _, tc := range []struct {
+		state   string
+		mso2007 bool
+		want    bool
+	}{
+		{"", false, true},
+		{"", true, false},
+		{`<c:invertIfNegative val="1"/>`, true, true},
+		{`<c:invertIfNegative val="0"/>`, false, false},
+	} {
+		plot := `<c:barChart><c:barDir val="col"/>` + ser(0, "A", tc.state, "1", "-2") + `<c:axId val="1"/><c:axId val="2"/></c:barChart>` + axes
+		if got := readChart(t, chartXML("", "", plot), tc.mso2007).Groups[0].Series[0].Invert != nil; got != tc.want {
+			t.Errorf("%q, Office 2007 %v: inverts %v, want %v", tc.state, tc.mso2007, got, tc.want)
+		}
+	}
+}
+
+// TestChartFromElement_TitleWithoutARun prints no title for rich text of
+// one paragraph without a run, where a title without text takes the name of
+// the one series.
+func TestChartFromElement_TitleWithoutARun(t *testing.T) {
+	plot := `<c:barChart><c:barDir val="col"/>` + ser(0, "A", "", "1") + `<c:axId val="1"/><c:axId val="2"/></c:barChart>` + axes
+	if c := readChart(t, chartXML("", `<c:title/>`, plot), true); c.Title == nil || c.Title.Text != "A" {
+		t.Errorf("title %+v, want the series' name", c.Title)
+	}
+	emptied := `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1800"/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:rich></c:tx></c:title>`
+	if c := readChart(t, chartXML("", emptied, plot), true); c.Title != nil {
+		t.Errorf("title %+v, want none", c.Title)
+	}
+}
+
+// TestChartFromElement_CategoryLevels reads the levels of a
+// c:multiLvlStrRef (21.2.2.103), written innermost first, and whether the
+// axis labels them (21.2.2.114 noMultiLvlLbl).
+func TestChartFromElement_CategoryLevels(t *testing.T) {
+	lvl := func(pts ...string) string {
+		var b strings.Builder
+		for i, p := range pts {
+			if p != "" {
+				b.WriteString(`<c:pt idx="` + strconv.Itoa(i) + `"><c:v>` + p + `</c:v></c:pt>`)
+			}
+		}
+		return `<c:lvl>` + b.String() + `</c:lvl>`
+	}
+	cats := `<c:cat><c:multiLvlStrRef><c:f>Sheet1!$A$2:$C$5</c:f><c:multiLvlStrCache><c:ptCount val="4"/>` +
+		lvl("a", "b", "c", "d") + lvl("X", "", "Y") + lvl("2026") + `</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>`
+	s := ser(0, "A", "", "1", "2", "3", "4")
+	s = s[:strings.Index(s, "<c:cat>")] + cats + s[strings.Index(s, "<c:val>"):]
+	plot := `<c:barChart><c:barDir val="col"/>` + s + `<c:axId val="1"/><c:axId val="2"/></c:barChart>`
+	c := readChart(t, chartXML("", "", plot+axes), false)
+	texts := func(vs []chart.Value) string {
+		var out []string
+		for _, v := range vs {
+			out = append(out, v.Text)
+		}
+		return strings.Join(out, ",")
+	}
+	got := c.Groups[0].Series[0].Categories
+	if !got.Cached || texts(got.Values) != "a,b,c,d" || len(got.Levels) != 2 || texts(got.Levels[0]) != "2026,,," || texts(got.Levels[1]) != "X,,Y," {
+		t.Errorf("categories %+v", got)
+	}
+	if c.Axes[0].OneLevel {
+		t.Error("the axis labels one level, want every one")
+	}
+	one := strings.Replace(axes, `</c:catAx>`, `<c:noMultiLvlLbl val="1"/></c:catAx>`, 1)
+	if !readChart(t, chartXML("", "", plot+one), false).Axes[0].OneLevel {
+		t.Error("noMultiLvlLbl: the axis labels every level, want one")
 	}
 }
 
