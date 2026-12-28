@@ -253,6 +253,35 @@ func TestText_DefaultTab(t *testing.T) {
 	}
 }
 
+// TestText_TabOrigin checks where a tab leads in a paragraph with a margin:
+// PowerPoint counts the default stops from the text's left edge and stops at
+// the margin of a hanging indent, Impress counts them from the margin.
+func TestText_TabOrigin(t *testing.T) {
+	at := func(fallback text.Fallback, margin, indent float64, s string) float64 {
+		p := para(s, arial(10))
+		p.MarginLeft, p.Indent = margin, indent
+		d := deck(&Slide{Shapes: []*Shape{box(100, 100, 400, 100, p)}})
+		d.Fallback = fallback
+		return find(t, convert(t, d, office.Options{}).Pages[0], "B").x - 100
+	}
+	for _, tc := range []struct {
+		name           string
+		fallback       text.Fallback
+		margin, indent float64
+		text           string
+		want           float64
+	}{
+		{"PowerPoint", text.FallbackFontconfig, 27, 0, "A\tB", 72},
+		{"Impress", text.FallbackLibreOffice, 27, 0, "A\tB", 99},
+		{"PowerPoint, hanging", text.FallbackFontconfig, 27, -27, "A\tB", 27},
+		{"PowerPoint, past the margin", text.FallbackFontconfig, 27, -27, "A\t\tB", 72},
+	} {
+		if got := at(tc.fallback, tc.margin, tc.indent, tc.text); !near(got, tc.want, 0.3) {
+			t.Errorf("%s: B at %.2f, want %.2f", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestText_PowerPointKeepsEmoji checks that a line of a PowerPoint
 // presentation breaks at the space before a run of emoji, not between two
 // of them, as PowerPoint sets "A " and ten emoji in a narrow box, where

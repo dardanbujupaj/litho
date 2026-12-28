@@ -2315,11 +2315,20 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 	if !b.takeFlow(len(p.TabStops), int64(unsafe.Sizeof(css.TabStop{})), "tab stops") {
 		return &layout.Node{Kind: layout.Element, Style: st}
 	}
-	stops := make([]css.TabStop, 0, len(p.TabStops))
+	stops := make([]css.TabStop, 0, len(p.TabStops)+1)
+	hang := 0.0
+	if powerPointTabOrigin(b.doc) {
+		st.TabOrigin = -ml
+		hang = min(indent+shift, 0)
+	}
 	for _, t := range p.TabStops {
-		if pos := t - ml; pos >= 0 && !math.IsInf(pos, 0) {
+		if pos := t - ml; pos >= hang && !math.IsInf(pos, 0) {
 			stops = append(stops, css.TabStop{Pos: pos})
 		}
+	}
+	if hang < 0 {
+		// A hanging indent is a stop of its own.
+		stops = append(stops, css.TabStop{Indent: len(p.TabStops) > 0})
 	}
 	slices.SortStableFunc(stops, func(a, b css.TabStop) int { return cmp.Compare(a.Pos, b.Pos) })
 	st.TabStops = stops
@@ -2842,6 +2851,22 @@ func powerPointDropsLigatures(doc *Document) bool {
 //     margin (79.25, 115.25); without a bullet the first line at the inset
 //     and the others at the margin.
 func powerPointClampsIndent(doc *Document) bool {
+	return doc != nil && doc.Fallback != text.FallbackLibreOffice
+}
+
+// powerPointTabOrigin reports whether the default tab stops of doc's
+// paragraphs count from the text rectangle's left edge (ECMA-376 Part 1,
+// 21.1.2.2.7 defTabSz), as PowerPoint counts them, where Impress counts them
+// from the paragraph's margin. A hanging indent is a stop too, and so is a
+// custom stop between the first line's start and the margin.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 320/320164.pptx's fourth slide, margin 27 and indent -27
+//     points, prints "Drug", two tabs and "% Receiving" 144 points from the
+//     box's left inset, not 171; 392/392790.pptx's third, margin 48 and
+//     indent -48, prints "Yes" after one tab 72 points from it.
+func powerPointTabOrigin(doc *Document) bool {
 	return doc != nil && doc.Fallback != text.FallbackLibreOffice
 }
 
