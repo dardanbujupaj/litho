@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -617,6 +618,73 @@ func TestRead_ChartUserShapes(t *testing.T) {
 	})
 	if n != 1000 {
 		t.Errorf("%d shapes drawn, want 1000", n)
+	}
+}
+
+// TestRead_ChartsInGroups draws a chart that is a member of a group of shapes,
+// and one placed over another chart, in its box, and leaves out the shapes over
+// that one, which may be the chart itself.
+func TestRead_ChartsInGroups(t *testing.T) {
+	t.Parallel()
+	const main = "http://schemas.openxmlformats.org/drawingml/2006/"
+	ns := drawingNS + ` xmlns:cdr="` + main + `chartDrawing"`
+	frame := func(p, hidden string) string {
+		return `<` + p + `:graphicFrame macro=""><` + p + `:nvGraphicFramePr><` + p + `:cNvPr id="4" name="Inner" hidden="` + hidden + `"/><` + p + `:cNvGraphicFramePr/></` + p + `:nvGraphicFramePr>` +
+			`<` + p + `:xfrm><a:off x="50" y="0"/><a:ext cx="50" cy="25"/></` + p + `:xfrm>` +
+			`<a:graphic><a:graphicData uri="` + main + `chart"><c:chart r:id="rIdChart"/></a:graphicData></a:graphic></` + p + `:graphicFrame>`
+	}
+	group := `<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="9" name="G"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="50"/><a:chOff x="0" y="0"/><a:chExt cx="100" cy="50"/></a:xfrm></xdr:grpSpPr>` +
+		frame("xdr", "0") + frame("xdr", "1") + `</xdr:grpSp>`
+	over := func(uri string) string {
+		return `<cdr:relSizeAnchor><cdr:from><cdr:x>0.5</cdr:x><cdr:y>0</cdr:y></cdr:from><cdr:to><cdr:x>1</cdr:x><cdr:y>0.5</cdr:y></cdr:to>` + strings.Replace(frame("cdr", "0"), main+"chart", uri, 1) + `</cdr:relSizeAnchor>`
+	}
+	rels := func(items string) string {
+		return `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` + items + `</Relationships>`
+	}
+	const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+	anchor := func(body string) string {
+		return `<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="2540000" cy="1270000"/>` + body + `<xdr:clientData/></xdr:absoluteAnchor>`
+	}
+	read := func(shapes string) ([]sheet.Drawing, []typeset.Warning) {
+		chartRel := `<Relationship Id="rIdChart" Type="` + office + `chart" Target="../charts/chart1.xml"/>`
+		doc, warnings := readBytes(t, zipFiles(t, workbookFiles([]testSheet{{
+			name: "S", xml: `<sheetData/><drawing r:id="rIdD"/>`,
+			rels: `<Relationship Id="rIdD" Type="` + office + `drawing" Target="../drawings/drawing1.xml"/>`,
+		}}, minimalStyles, "", "", map[string]string{
+			"xl/drawings/drawing1.xml":            `<xdr:wsDr ` + ns + `>` + anchor(group) + anchor(frame("xdr", "0")) + `</xdr:wsDr>`,
+			"xl/drawings/_rels/drawing1.xml.rels": rels(chartRel),
+			"xl/charts/chart1.xml":                `<c:chartSpace ` + ns + `><c:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></c:spPr></c:chartSpace>`,
+			"xl/charts/_rels/chart1.xml.rels":     rels(`<Relationship Id="rIdU" Type="` + office + `chartUserShapes" Target="../drawings/drawing2.xml"/>`),
+			"xl/drawings/drawing2.xml":            `<c:userShapes ` + ns + `>` + shapes + `</c:userShapes>`,
+			"xl/drawings/_rels/drawing2.xml.rels": rels(chartRel),
+		})))
+		return doc.Sheets[0].Drawings, warnings
+	}
+	green := func(p *layout.Picture) []typeset.Rect {
+		var out []typeset.Rect
+		walkFragments(p.Vector(t.Context(), typeset.Rect{X: 10, Y: 20, Width: 200, Height: 100}), func(f typeset.Fragment) {
+			if p, ok := f.(*typeset.Path); ok && p.Fill != nil && p.Fill.Color == (typeset.Color{G: 1, A: 1}) {
+				out = append(out, pathBounds(p))
+			}
+		})
+		return out
+	}
+	ds, warnings := read(over(main + "chart"))
+	if len(ds) != 2 || ds[0].Picture == nil || ds[1].Chart == nil || ds[1].Overlay == nil {
+		t.Fatalf("drawings %+v, want a group and a chart with a chart over it", ds)
+	}
+	want := []typeset.Rect{{X: 110, Y: 20, Width: 100, Height: 50}}
+	if got := green(ds[0].Picture); !slices.Equal(got, want) {
+		t.Errorf("charts of the group at %v, want %v", got, want)
+	}
+	if got := green(ds[1].Overlay); !slices.Equal(got, want) {
+		t.Errorf("charts over the chart at %v, want %v", got, want)
+	}
+	if !hasWarning(warnings, `the shapes over chart "Inner", in a group or over a chart, are left out`) {
+		t.Errorf("warnings %v, want the shapes over the inner charts reported", warnings)
+	}
+	if ds, warnings = read(over(main + "table")); ds[1].Overlay != nil || !hasWarning(warnings, "of a kind left out") {
+		t.Errorf("overlay %v and warnings %v, want a table over a chart left out", ds[1].Overlay, warnings)
 	}
 }
 

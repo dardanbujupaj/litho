@@ -69,7 +69,11 @@ func (w *sheetReader) userShapes(part string, d *sheet.Drawing) *layout.Picture 
 					w.leaves(part, o, a.X, a.Y, a.Width, a.Height, &leaves)
 				}
 			case "graphicFrame":
-				r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a chart or table drawn over chart %q is left out", warn.Shown(d.Name)))
+				if o := asSheetDrawing(obj, ooxml.NSChartDrawing, 0); !hidden(o) {
+					if l, ok := w.chartLeaf(part, o, a.X, a.Y, a.Width, a.Height); ok {
+						leaves = append(leaves, l)
+					}
+				}
 			}
 		}
 	}
@@ -455,6 +459,67 @@ func (l *leaf) box(rect typeset.Rect) typeset.Rect {
 	return outer
 }
 
+// chartFrame reads the chart the graphic data of a frame of the drawing part
+// names, called name, nil for one that is not there or does not parse, and
+// returns the name of the drawing part of the shapes drawn over it, "" for
+// none.
+func (w *sheetReader) chartFrame(part string, data *ooxml.Element, name string) (*chart.Chart, string) {
+	r := w.r
+	ns := nsC
+	if ooxml.GraphicURI(data) == uriChartEx {
+		ns = ooxml.NSChartEx
+	}
+	id, _ := data.Child(ns, "chart").AttrNS(ooxml.NSR, "id")
+	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
+	if !ok || rel.External || !r.pkg.Has(rel.Target) {
+		return nil, ""
+	}
+	if ns == nsC {
+		return r.chartShapes(rel.Target)
+	}
+	// An Office 2016 chart (MS-ODRAWXML, 2.24.3 cx:chart): Excel caches no
+	// data for it, so the chart reads its ranges through the workbook.
+	c, err := ooxml.ParseChartEx(r.ctx, r.pkg, rel.Target)
+	if err != nil {
+		if !r.stop(err) {
+			r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the Office 2016 chart %q is left out: %v", warn.Shown(name), err))
+		}
+		return nil, ""
+	}
+	for _, x := range c.Warnings {
+		r.warn(x.Code, x.Effect, x.Message)
+	}
+	r.charts = true
+	c.Resolver = r.rangeValues
+	numericLabelsHidden(c)
+	generalLabelsFixed(c)
+	return c, ""
+}
+
+// chartLeaf returns the leaf that draws the chart of the frame obj, a member
+// of a group or a shape over a chart, false for a frame of anything else. The
+// shapes over that chart are left out, so that charts over charts end.
+func (w *sheetReader) chartLeaf(part string, obj *ooxml.Element, x, y, bw, bh float64) (leaf, bool) {
+	r := w.r
+	name := attr(obj.Find(nsXDR, "cNvPr"), "name")
+	data := obj.Find(ooxml.NSA, "graphicData")
+	if uri := ooxml.GraphicURI(data); uri != uriChart && uri != uriChartEx {
+		r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the drawing %q, in a group or over a chart, is of a kind left out there", warn.Shown(name)))
+		return leaf{}, false
+	}
+	c, shapes := w.chartFrame(part, data, name)
+	if c == nil {
+		return leaf{}, false
+	}
+	if shapes != "" {
+		r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the shapes over chart %q, in a group or over a chart, are left out", warn.Shown(name)))
+	}
+	fonts := r.fonts
+	return leaf{x: x, y: y, w: bw, h: bh, pic: &layout.Picture{Width: 1, Height: 1, Vector: func(ctx context.Context, rect typeset.Rect) []typeset.Fragment {
+		return chart.Render(ctx, fonts, c, rect)
+	}}}, true
+}
+
 // content reads the object of anchor a of the drawing part into d: a
 // chart frame as a chart, everything else as a picture drawing its leaves,
 // a SmartArt diagram's shapes among them ([sheetReader.diagram]).
@@ -472,43 +537,14 @@ func (w *sheetReader) content(part string, a *ooxml.Element, d *sheet.Drawing) b
 			d.Href = w.drawingLink(part, nv)
 			data := obj.Find(ooxml.NSA, "graphicData")
 			switch ooxml.GraphicURI(data) {
-			case uriChart:
-				id, _ := data.Child(nsC, "chart").AttrNS(ooxml.NSR, "id")
-				rel, ok := w.r.pkg.RelationshipByID(w.r.ctx, part, id)
-				if !ok || rel.External || !w.r.pkg.Has(rel.Target) {
+			case uriChart, uriChartEx:
+				var shapes string
+				if d.Chart, shapes = w.chartFrame(part, data, d.Name); d.Chart == nil {
 					return false
 				}
-				var shapes string
-				d.Chart, shapes = w.r.chartShapes(rel.Target)
-				if d.Chart != nil && shapes != "" {
+				if shapes != "" {
 					d.Overlay = w.userShapes(shapes, d)
 				}
-				return true
-			case uriChartEx:
-				// An Office 2016 chart (MS-ODRAWXML, 2.24.3 cx:chart):
-				// Excel caches no data for it, so the chart reads its
-				// ranges through the workbook.
-				id, _ := data.Child(ooxml.NSChartEx, "chart").AttrNS(ooxml.NSR, "id")
-				rel, ok := w.r.pkg.RelationshipByID(w.r.ctx, part, id)
-				if !ok || rel.External || !w.r.pkg.Has(rel.Target) {
-					return false
-				}
-				c, err := ooxml.ParseChartEx(w.r.ctx, w.r.pkg, rel.Target)
-				if err != nil {
-					if w.r.stop(err) {
-						return false
-					}
-					w.r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the Office 2016 chart %q is left out: %v", warn.Shown(d.Name), err))
-					return false
-				}
-				for _, x := range c.Warnings {
-					w.r.warn(x.Code, x.Effect, x.Message)
-				}
-				w.r.charts = true
-				c.Resolver = w.r.rangeValues
-				numericLabelsHidden(c)
-				generalLabelsFixed(c)
-				d.Chart = c
 				return true
 			case uriDiagram:
 				return w.diagram(part, data, d)
@@ -715,7 +751,9 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 	case "grpSp":
 		for k, box := range groupMembers(obj, typeset.Rect{X: x, Y: y, Width: bw, Height: bh}) {
 			if k.Local == "graphicFrame" {
-				r.warn(warn.ContentUnsupported, warn.Omitted, "a chart inside a shape group is left out")
+				if l, ok := w.chartLeaf(part, k, box.X, box.Y, box.Width, box.Height); ok {
+					*out = append(*out, l)
+				}
 				continue
 			}
 			w.leaves(part, k, box.X, box.Y, box.Width, box.Height, out)
@@ -726,7 +764,7 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 // groupMembers yields the members of the group obj that print, each with
 // its box: the group's box is given, in fractions of the anchor's, and its
 // members are mapped from its child coordinates (ECMA-376 Part 1,
-// 20.1.7.5 chOff and chExt). A chart comes without a box.
+// 20.1.7.5 chOff and chExt).
 func groupMembers(obj *ooxml.Element, box typeset.Rect) iter.Seq2[*ooxml.Element, typeset.Rect] {
 	return func(yield func(*ooxml.Element, typeset.Rect) bool) {
 		xfrm := obj.Child(nsXDR, "grpSpPr").Child(ooxml.NSA, "xfrm")
@@ -740,20 +778,20 @@ func groupMembers(obj *ooxml.Element, box typeset.Rect) iter.Seq2[*ooxml.Element
 			if k.Space != nsXDR || hidden(k) {
 				continue
 			}
-			var b typeset.Rect
+			kx := xfrmOf(k)
 			switch k.Local {
 			case "pic", "sp", "cxnSp", "grpSp":
-				kx := xfrmOf(k)
-				if kx == nil || cw <= 0 || ch <= 0 {
-					continue
-				}
-				ox, oy := emuAttr(kx.Child(ooxml.NSA, "off"), "x"), emuAttr(kx.Child(ooxml.NSA, "off"), "y")
-				ew, eh := emuAttr(kx.Child(ooxml.NSA, "ext"), "cx"), emuAttr(kx.Child(ooxml.NSA, "ext"), "cy")
-				b = typeset.Rect{X: box.X + float64((ox-cx)/cw*box.Width), Y: box.Y + float64((oy-cy)/ch*box.Height), Width: ew / cw * box.Width, Height: eh / ch * box.Height}
 			case "graphicFrame":
+				kx = k.Child(nsXDR, "xfrm")
 			default:
 				continue
 			}
+			if kx == nil || cw <= 0 || ch <= 0 {
+				continue
+			}
+			ox, oy := emuAttr(kx.Child(ooxml.NSA, "off"), "x"), emuAttr(kx.Child(ooxml.NSA, "off"), "y")
+			ew, eh := emuAttr(kx.Child(ooxml.NSA, "ext"), "cx"), emuAttr(kx.Child(ooxml.NSA, "ext"), "cy")
+			b := typeset.Rect{X: box.X + float64((ox-cx)/cw*box.Width), Y: box.Y + float64((oy-cy)/ch*box.Height), Width: ew / cw * box.Width, Height: eh / ch * box.Height}
 			if !yield(k, b) {
 				return
 			}
@@ -776,9 +814,6 @@ func (w *sheetReader) memberLinks(part string, obj *ooxml.Element, x, y, bw, bh 
 		return
 	}
 	for k, box := range groupMembers(obj, typeset.Rect{X: x, Y: y, Width: bw, Height: bh}) {
-		if k.Local == "graphicFrame" {
-			continue
-		}
 		nv := k.Find(nsXDR, "cNvPr")
 		if href := w.drawingLink(part, nv); href != "" {
 			alt, _ := ooxml.Describe(nv)
