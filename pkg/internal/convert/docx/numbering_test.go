@@ -147,6 +147,21 @@ func TestNumbering_BreakOpeningTheParagraph(t *testing.T) {
 	}
 }
 
+// TestNumbering_HiddenItemsCount numbers an item after hidden empty items
+// of its list: they draw nothing and count.
+func TestNumbering_HiddenItemsCount(t *testing.T) {
+	t.Parallel()
+	hidden := func(lvl string) string {
+		return `<w:p><w:pPr><w:numPr><w:ilvl w:val="` + lvl + `"/><w:numId w:val="1"/></w:numPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p>`
+	}
+	body := hidden("0") + hidden("0") + hidden("1") + hidden("1") +
+		`<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>shown</w:t></w:r></w:p>`
+	items := role(build(t, body, map[string]string{"word/numbering.xml": listNumbering}).root, "LI")
+	if len(items) != 1 || textOf(items[0].Marker) != "2.2.1 " {
+		t.Fatalf("%d items, the first labeled %q, want one labeled %q", len(items), textOf(items[0].Marker), "2.2.1 ")
+	}
+}
+
 // TestNumbering_LabelSlots sets a label's characters in the typefaces of
 // their slots, as Word prints them: the number of decimalEnclosedCircle
 // and a bullet under hint eastAsia in the East Asian typeface, MS Mincho

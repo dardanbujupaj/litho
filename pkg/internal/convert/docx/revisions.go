@@ -87,7 +87,11 @@ func mergeDeleted(kids []*ooxml.Element) []*ooxml.Element {
 		p := kids[i]
 		if hiddenAll(p) && !sectionMark(p) && i+1 < len(kids) && kids[i+1].Is(w, "p") {
 			// A hidden paragraph whose runs are all hidden is left out
-			// whole: the next paragraph keeps its own properties.
+			// whole: the next paragraph keeps its own properties. An empty
+			// one stays for its list to count it ([document.paragraph]).
+			if len(p.Children) == 1 {
+				out = append(out, p)
+			}
 			continue
 		}
 		for markDeleted(p) && !sectionMark(p) {

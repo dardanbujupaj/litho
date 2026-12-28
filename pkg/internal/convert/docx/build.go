@@ -716,22 +716,30 @@ func (d *document) resolvePara(direct *paraProps, c *cond) resolvedPara {
 //     libreoffice/docx ooxmlexport/tdf124637_sectionMargin.docx: a numbered
 //     paragraph that a page break or a column break opens prints its number
 //     beside its text, after the break, and nothing before it.
+//   - govdocs/docx 037/037824.docx: seven hidden empty items of level 0
+//     and three of level 1 open a list whose first visible item, of level
+//     2, prints 7.3.1.
 func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []blockNode {
-	if len(s.stray) > 0 || p.Child(w, "br") != nil {
-		p = withLeadingBreaks(p, s.stray)
-		s.stray = nil
-	}
 	d.holdNodes(paraNodeCost)
-	opens := !s.begun
-	s.begun = true
 	direct := d.parseParaProps(p.Child(w, "pPr"))
 	rp := d.resolvePara(direct, c)
 	d.divOf(p.Child(w, "pPr")).indent(&rp.pp)
 	pp := rp.pp
 	if pp.mark != nil && boolOf(pp.mark.vanish) && len(p.Children) <= 1 {
-		// A hidden paragraph mark on an empty paragraph hides it.
+		// A hidden paragraph mark on an empty paragraph hides it; its list
+		// counts it all the same, as Word leaves such items to start a
+		// list at the number it continues.
+		if rp.num != nil {
+			rp.num.next(rp.ilvl)
+		}
 		return nil
 	}
+	if len(s.stray) > 0 || p.Child(w, "br") != nil {
+		p = withLeadingBreaks(p, s.stray)
+		s.stray = nil
+	}
+	opens := !s.begun
+	s.begun = true
 	if pp.shading != nil {
 		under := d.under
 		d.under = pp.shading
