@@ -294,7 +294,8 @@ type Node struct {
 	// that such a container drops at its content's start or end (HTML
 	// Standard, 15.3.3), [FillsViewport] for the html and body elements
 	// (Quirks Mode Standard, 3.6 and 3.7), [QuirkyNowrap] for a cell of a
-	// nowrap attribute (3.9), [StickyImage] for an img element (3.8); a
+	// nowrap attribute (3.9), [StickyImage] for an img element (3.8), and
+	// [WholeLines] for a no-wrap cell of a Word document; a
 	// td or th also sizes its border box by its height (3.13). Zero for
 	// every other node.
 	Quirks Quirks
@@ -363,6 +364,11 @@ const (
 	// has no soft wrap opportunity before or after it (Quirks Mode
 	// Standard, 3.8).
 	StickyImage
+	// WholeLines marks a table cell whose lines its column holds whole while
+	// the automatic layout has the room beside the least widths of the other
+	// columns, and which wraps past it: Microsoft Word's no-wrap cell
+	// (ECMA-376 Part 1, 17.4.29 noWrap), in any document.
+	WholeLines
 )
 
 // Options parametrises one [Layout] call.

@@ -121,6 +121,35 @@ func TestTable_ColumnWidths(t *testing.T) {
 	}
 }
 
+// TestTable_WholeLines checks the columns of cells that hold their lines
+// whole ([WholeLines]): they take their lines' width before the other columns
+// take more than their longest word, share what is left when it does not hold
+// them all, and never push the table past its room.
+func TestTable_WholeLines(t *testing.T) {
+	t.Parallel()
+	whole := func(n *Node) *Node { n.Quirks |= WholeLines; return n }
+	long := "aa aa aa aa aa aa aa aa aa aa"
+	for _, tt := range []struct {
+		name  string
+		table *Node
+		want  []float64
+	}{
+		{"beside a long cell", table(nil, tr(nil, whole(td(nil, "aa aa aa")), td(nil, long))), []float64{80, 120}},
+		{"longer than the room", table(nil, tr(nil, whole(td(nil, long)), td(nil, "aaa a"))), []float64{170, 30}},
+		{"alone and longer than the room", table(nil, tr(nil, whole(td(nil, long)))), []float64{200}},
+		{"two alike", table(nil, tr(nil, whole(td(nil, long)), whole(td(nil, long)))), []float64{100, 100}},
+		{"with room for all", table(nil, tr(nil, whole(td(nil, "aa aa")), td(nil, "a a"))), []float64{50, 30}},
+		{"in one row of two", table(nil, tr(nil, whole(td(nil, "aa aa aa")), td(nil, long)), tr(nil, td(nil, "a"), td(nil, "a"))), []float64{80, 120}},
+		{"over two columns", table(nil, tr(nil, whole(spans(td(nil, "aa aa aa aa"), 2, 1)), td(nil, long)), tr(nil, td(nil, "aa"), td(nil, "aa"), td(nil, "a"))), []float64{55, 55, 90}},
+		{"of a stated width", table(nil, tr(nil, whole(td(mods(width(30)), "aa aa aa")), td(nil, long))), []float64{30, 170}},
+	} {
+		tm := tableOf(t, doc(tt.table), page(200, 100))
+		if got := colWidths(tm); fmt.Sprint(got) != fmt.Sprint(tt.want) {
+			t.Errorf("%s: columns %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestTable_ShrinkToFitWidth(t *testing.T) {
 	tb := table(nil, tr(nil, td(nil, "aa aa aa")))
 	for name, root := range map[string]*Node{

@@ -211,9 +211,11 @@ func (td *tableData) fixedLayout() bool {
 
 // colMeasure is what the automatic layout knows of one column (CSS 2.1,
 // 17.5.2.2): its min- and max-content widths, the fixed width a column or
-// cell sets, its percentage, and whether a cell starts in it.
+// cell sets, its percentage, and whether a cell starts in it. whole is the
+// width that holds the lines of its [WholeLines] cells whole, 0 without one.
 type colMeasure struct {
 	min, max float64
+	whole    float64
 	fixed    float64
 	hasFixed bool
 	pct      float64
@@ -325,6 +327,9 @@ func (e *engine) measureColumns(td *tableData) []colMeasure {
 		}
 		m := &cm[cd.col]
 		m.min, m.max = max(m.min, lo), max(m.max, hi)
+		if wholeLines(c) {
+			m.whole = max(m.whole, hi)
+		}
 		if w, ok := cellFixed(c); ok {
 			m.fixed, m.hasFixed = max(m.fixed, w), true
 		}
@@ -366,6 +371,16 @@ func (e *engine) measureColumns(td *tableData) []colMeasure {
 				grow(cols, weights(all), extra, func(m *colMeasure, d float64) { m.min += d })
 			}
 		}
+		if wholeLines(c) {
+			sum := 0.0
+			for i := range cols {
+				cols[i].whole = max(cols[i].whole, cols[i].min)
+				sum += cols[i].whole
+			}
+			if extra := hi - sum - inner; extra > eps {
+				grow(cols, weights(all), extra, func(m *colMeasure, d float64) { m.whole += d })
+			}
+		}
 		if extra := hi - sumMax - inner; extra > eps {
 			grow(cols, weights(all), extra, func(m *colMeasure, d float64) { m.max += d })
 		}
@@ -392,6 +407,45 @@ func (e *engine) measureColumns(td *tableData) []colMeasure {
 	}
 	td.cm = cm
 	return cm
+}
+
+// wholeLines reports a cell that asks its column for the width of its lines
+// ([WholeLines]): one that states a width keeps to it.
+func wholeLines(c *box) bool {
+	return c.node != nil && c.node.Quirks&WholeLines != 0 && c.st.Width.Kind == css.Auto
+}
+
+// holdLines returns cm with the least width of each column that asks for
+// whole lines raised toward them, as far as the content width avail holds
+// them beside the least widths of the columns; columns that do not all fit
+// come as near to theirs in proportion to what they lack.
+//
+// # Corpus evidence
+//
+//   - probe, docx: Word prints "a phrase that stays on one line here", in a
+//     no-wrap cell of a table without widths, on one line 173.8 points wide
+//     beside a cell of sixty words, which wraps in the other 294.4; two
+//     no-wrap cells of the sixty words wrap in 234.1 points each, and one
+//     alone in the text's 468.7.
+//   - probe, docx: beside a no-wrap cell of those sixty words, "short side"
+//     prints a letter a line in 8.3 points: the longest word of a column is
+//     kept whole here.
+func holdLines(cm []colMeasure, avail float64) []colMeasure {
+	least, lack := 0.0, 0.0
+	for _, m := range cm {
+		least += m.min
+		lack += max(m.whole-m.min, 0)
+	}
+	if lack <= eps || avail-least <= eps {
+		return cm
+	}
+	share := min((avail-least)/lack, 1)
+	out := slices.Clone(cm)
+	for i, m := range out {
+		out[i].min += float64(share * max(m.whole-m.min, 0))
+		out[i].max = max(m.max, out[i].min)
+	}
+	return out
 }
 
 // spreadMinByPercent raises the minimum widths of the columns cols, some
@@ -739,7 +793,7 @@ func (e *engine) columnWidths(td *tableData, w float64) []float64 {
 	if td.fixedLayout() {
 		ws = e.fixedWidths(td, avail)
 	} else {
-		ws = autoWidths(e.measureColumns(td), avail)
+		ws = autoWidths(holdLines(e.measureColumns(td), avail), avail)
 	}
 	for i := range td.cols {
 		if td.colCollapsed(i) {

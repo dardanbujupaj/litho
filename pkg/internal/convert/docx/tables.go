@@ -958,6 +958,12 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 				cst.Overflow = css.OverflowHidden
 			}
 			cn := &layout.Node{Kind: layout.Element, Style: d.share(cst), Role: role, Children: kids}
+			if sized && boolOf(cp.noWrap) {
+				// A no-wrap cell (17.4.29) of a table whose cells state no
+				// width asks for its lines' width; one that states a width
+				// wraps in it.
+				cn.Quirks = layout.WholeLines
+			}
 			if isHeader {
 				// A tblHeader row repeats atop every page as the table's
 				// heading (ECMA-376 Part 1, 17.4.49): its cells head
@@ -1647,9 +1653,6 @@ func (d *document) cellOf(cp cellProps, tableMar map[string]float64, tb map[stri
 		case "bottom":
 			st.VerticalAlign = css.VerticalAlign{Kind: css.AlignBottom}
 		}
-	}
-	if boolOf(cp.noWrap) {
-		st.WhiteSpace = css.Pre
 	}
 	// Writer draws a cell's borders whole on every page its row spans:
 	// the bottom border at the cut, the top border again on the next

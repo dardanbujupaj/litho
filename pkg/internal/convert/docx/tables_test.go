@@ -956,6 +956,28 @@ func TestTables_SizedByContent(t *testing.T) {
 	}
 }
 
+// TestTables_NoWrap locks that a no-wrap cell holds its lines whole in a
+// table whose cells state no width, and in no other: one that states a width
+// wraps in it.
+func TestTables_NoWrap(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, tblPr, tcPr string
+		want              layout.Quirks
+	}{
+		{"without a width", ``, `<w:noWrap/>`, layout.WholeLines},
+		{"of an auto width", ``, `<w:tcW w:w="0" w:type="auto"/><w:noWrap/>`, layout.WholeLines},
+		{"switched off", ``, `<w:noWrap w:val="0"/>`, 0},
+		{"of a stated width", ``, `<w:tcW w:w="2400" w:type="dxa"/><w:noWrap/>`, 0},
+		{"of a fixed table", `<w:tblLayout w:type="fixed"/>`, `<w:noWrap/>`, 0},
+	} {
+		b := build(t, `<w:tbl><w:tblPr>`+tc.tblPr+`</w:tblPr><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:tcPr>`+tc.tcPr+`</w:tcPr><w:p><w:r><w:t>a b</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>`, nil)
+		if got := role(b.root, "TD")[0].Quirks; got != tc.want {
+			t.Errorf("a no-wrap cell %s: quirks %b, want %b", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestTables_GridFromCells locks that a grid its rows outgrow takes its
 // columns from the widths the cells state: a cell spanning one column
 // sets it, a spanning cell shares what its width leaves among the
