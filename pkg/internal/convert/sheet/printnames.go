@@ -31,6 +31,7 @@ func (b *builder) applyPrintNames(doc *Document) (*Document, error) {
 		return nil, err
 	}
 	e := newFormulaEval(b.ctx, doc)
+	defer e.release()
 	e.whole, e.fileName, e.now, e.locale = true, b.opts.SourceFileName, b.opts.PrintDate, b.opts.Locale
 	out := *doc
 	out.PrintNames, out.Sheets = nil, append([]*Sheet(nil), doc.Sheets...)

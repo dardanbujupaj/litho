@@ -45,6 +45,7 @@ func (b *builder) applyLinks(doc *Document) (*Document, error) {
 		return doc, nil
 	}
 	e := newFormulaEval(b.ctx, doc)
+	defer e.release()
 	out := *doc
 	out.LinkFormulas = nil
 	out.Sheets = append([]*Sheet(nil), doc.Sheets...)

@@ -191,9 +191,10 @@ func TestFormula_ArraysReadOnce(t *testing.T) {
 	}
 	doc := newDoc(s)
 	doc.ExcelRules = true
-	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{})
+	ctx, budget, done := limits.WithBudget(t.Context(), models.Limits{})
 	defer done()
 	e := newFormulaEval(ctx, doc)
+	start := budget.Held()
 	for i := range 100 {
 		formula := fmt.Sprintf("SUMPRODUCT((A1:A2000=%d)*B1:B2000)", i%7)
 		if got := computed(e, formula); got != "286" && got != "285" {
@@ -205,6 +206,9 @@ func TestFormula_ArraysReadOnce(t *testing.T) {
 	}
 	if e.arrayBytes != 0 {
 		t.Errorf("the arrays still hold %d bytes", e.arrayBytes)
+	}
+	if e.release(); budget.Held() != start {
+		t.Errorf("the conversion holds %d bytes, %d before the formulas", budget.Held(), start)
 	}
 }
 

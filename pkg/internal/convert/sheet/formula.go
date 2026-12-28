@@ -195,6 +195,9 @@ type formulaEval struct {
 	rangeArrays  map[frange]*array
 	keptElements int
 	arrayBytes   int64
+	// spares are the values of arrays no longer read, for the next ones
+	// ([formulaEval.drop]).
+	spares [][]Value
 	// sortedOf is the last array sorted, and sortedArray its numbers
 	// ([fparser.sorted]).
 	sortedOf    *array
@@ -1833,7 +1836,9 @@ func number(v Value) (float64, *Value) {
 		return 0, &Value{Kind: Error, Text: errValue}
 	case Error:
 	}
-	return 0, &v
+	// The copy keeps v off the heap for the numbers.
+	failed := v
+	return 0, &failed
 }
 
 // condition converts a value to the truth of a condition, false for 0. By
@@ -2202,6 +2207,7 @@ func (b *builder) applyFormulas(doc *Document) (*Document, error) {
 		return doc, nil
 	}
 	e := newFormulaEval(b.ctx, doc)
+	defer e.release()
 	e.whole, e.fileName = doc.Recalculated, b.opts.SourceFileName
 	e.now, e.locale = b.opts.PrintDate, b.opts.Locale
 	out := *doc

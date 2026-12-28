@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -83,6 +84,10 @@ func (a *array) each(e *formulaEval, fn func(v fval) bool) {
 	}
 }
 
+// maxSpares is how many arrays no value reads any more a conversion keeps for the
+// next ones: as many as an operator reads.
+const maxSpares = 2
+
 // newArray returns an array of the given shape that holds the first rows held,
 // nil when it holds more than [maxArrayElements] or passes the budget.
 func (e *formulaEval) newArray(rows, columns, held int) *array {
@@ -93,6 +98,17 @@ func (e *formulaEval) newArray(rows, columns, held int) *array {
 		return nil
 	}
 	n := int64(held) * int64(columns)
+	for i, values := range e.spares {
+		// A small array leaves a large one to the next.
+		if room := int64(cap(values)); room >= n && room <= 4*n+1024 {
+			e.spares = slices.Delete(e.spares, i, i+1)
+			values = values[:n]
+			clear(values)
+			a := &array{rows: rows, columns: columns, values: values, charged: int64(cap(values)) * arrayValueCost}
+			e.arrayBytes += a.charged
+			return a
+		}
+	}
 	if !limits.BudgetFrom(e.ctx).Take(n, arrayValueCost, "formula arrays") {
 		return nil
 	}
@@ -101,15 +117,35 @@ func (e *formulaEval) newArray(rows, columns, held int) *array {
 	return a
 }
 
-// drop gives back what the array of v holds of the budget, unless it is that of
-// kept: no value reads it again.
+// drop takes the values of the array of v for the next arrays, or gives back what
+// they hold of the budget, unless the array is that of kept: no value reads it
+// again.
 func (e *formulaEval) drop(v, kept fval) {
 	if v.arr == nil || v.arr == kept.arr || v.arr.charged == 0 {
 		return
 	}
 	e.arrayBytes -= v.arr.charged
-	limits.BudgetFrom(e.ctx).Release(v.arr.charged)
-	v.arr.charged = 0
+	if len(e.spares) == maxSpares {
+		// The largest serve the most.
+		if at := slices.IndexFunc(e.spares, func(s []Value) bool { return cap(s) < cap(v.arr.values) }); at >= 0 {
+			v.arr.values, e.spares[at] = e.spares[at], v.arr.values
+		}
+		limits.BudgetFrom(e.ctx).Release(int64(cap(v.arr.values)) * arrayValueCost)
+	} else {
+		e.spares = append(e.spares, v.arr.values)
+	}
+	v.arr.values, v.arr.charged = nil, 0
+}
+
+// release gives back what the arrays kept for the formulas hold of the budget,
+// once they are computed.
+func (e *formulaEval) release() {
+	held := int64(e.keptElements)
+	for _, s := range e.spares {
+		held += int64(cap(s))
+	}
+	limits.BudgetFrom(e.ctx).Release(held * arrayValueCost)
+	e.rangeArrays, e.keptElements, e.spares = nil, 0, nil
 }
 
 // dropSince gives back what the arrays charged since held was the count
@@ -168,9 +204,9 @@ func (p *fparser) matrix(v fval) *array {
 	switch {
 	case !met && len(e.rangeArrays) < maxKeptElements/keptSteps:
 		e.rangeArrays[*v.rng] = nil
-	case met && e.bound == bound && e.keptElements+len(a.values) <= maxKeptElements:
-		// It stays charged to the end of the conversion.
-		e.keptElements += len(a.values)
+	case met && e.bound == bound && e.keptElements+cap(a.values) <= maxKeptElements:
+		// It stays charged until [formulaEval.release].
+		e.keptElements += cap(a.values)
 		e.arrayBytes -= a.charged
 		a.charged = 0
 		e.rangeArrays[*v.rng] = a
