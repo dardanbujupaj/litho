@@ -424,6 +424,15 @@ func (cs *conditions) formula(f string, base *Range, ci, r, c int) (fval, bool) 
 	return v, ok && v.rng == nil
 }
 
+// release gives back what the evaluator of the rules' formulas keeps of the
+// budget ([formulaEval.release]), once the sheet is printed. A nil cs keeps
+// nothing.
+func (cs *conditions) release() {
+	if cs != nil && cs.eval != nil {
+		cs.eval.release()
+	}
+}
+
 // expressionHolds evaluates an expression rule at the cell (r, c): it
 // holds for TRUE or a number other than 0 (ScConditionEntry::IsValid,
 // ScConditionMode::Direct).

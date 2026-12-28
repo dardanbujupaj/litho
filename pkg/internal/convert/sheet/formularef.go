@@ -77,9 +77,9 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		for _, a := range args {
 			switch {
 			case a.multiple():
-				p.eachOf(a, func(v fval) bool {
+				p.eachOf(a, func(v fval, times int) bool {
 					if p.e.holds(v) {
-						n++
+						n += times
 					}
 					return true
 				})
@@ -205,10 +205,12 @@ func (p *fparser) part(a *array, r, c int) (fval, bool) {
 		return fval{}, false
 	}
 	for i := range out.values {
+		row, column := i, c-1
 		if r > 0 {
-			out.values[i] = a.value(r-1, i)
-		} else {
-			out.values[i] = a.value(i, c-1)
+			row, column = r-1, i
+		}
+		if !p.e.live() || !p.e.put(out, i, a.value(row, column)) {
+			return fval{}, false
 		}
 	}
 	return fval{arr: out}, true

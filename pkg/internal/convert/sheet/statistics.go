@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
@@ -19,28 +18,120 @@ type numbersOf struct {
 	skip func(v fval) bool
 	// texts counts the logical values and, as 0, the texts of a range too.
 	texts bool
+	// each lists a number once for each row it stands for, in their order,
+	// not with the number of them ([array.each]).
+	each bool
+}
+
+// numberList are the numbers a function reads of its arguments.
+type numberList struct {
+	nums []float64
+	// times holds how many times each of nums comes, nil when each comes once.
+	times []float64
+	// format is the number format of the first, and failed the error met, nil
+	// for none.
+	format string
+	failed *Value
+	// charged is what the list holds of the budget ([formulaEval.hold]).
+	charged int64
+}
+
+// add adds n to l, times times, and reports whether the budget holds it.
+func (e *formulaEval) add(l *numberList, n float64, times int) bool {
+	weighs := times > 1 && l.times == nil
+	if len(l.nums) == cap(l.nums) || weighs {
+		// The list and the one it is copied from are held together.
+		room, before := cap(l.nums), l.charged
+		if len(l.nums) == room {
+			room = max(64, 2*room)
+		}
+		size := int64(room) * 8
+		if weighs || l.times != nil {
+			size *= 2
+		}
+		if !e.hold(size) {
+			return false
+		}
+		l.nums = append(make([]float64, 0, room), l.nums...)
+		if weighs {
+			l.times = make([]float64, 0, room)
+			for range l.nums {
+				l.times = append(l.times, 1)
+			}
+		} else if l.times != nil {
+			l.times = append(make([]float64, 0, room), l.times...)
+		}
+		l.charged = size
+		e.give(before)
+	}
+	if l.nums = append(l.nums, n); l.times != nil {
+		l.times = append(l.times, float64(times))
+	}
+	return true
+}
+
+// count returns how many numbers l stands for.
+func (l *numberList) count() float64 {
+	if l.times == nil {
+		return float64(len(l.nums))
+	}
+	n := 0.0
+	for _, times := range l.times {
+		n += times
+	}
+	return n
+}
+
+// weight returns how many times the number i of l comes.
+func (l *numberList) weight(i int) float64 {
+	if l.times == nil {
+		return 1
+	}
+	return l.times[i]
+}
+
+// free gives back what l holds of the budget: nothing reads it again.
+func (e *formulaEval) free(l *numberList) {
+	e.give(l.charged)
+	*l = numberList{}
 }
 
 // numbers returns the numbers of args, those of a range in its order, the
-// format of the first, and the first error, nil for none: a range counts its
-// numbers alone, and an argument that is a text the number it types, passed over
-// when it is a reference to one cell.
+// format of the first, and the first error, with no number then: a range counts
+// its numbers alone, and an argument that is a text the number it types, passed
+// over when it is a reference to one cell. The caller frees the list
+// ([formulaEval.free]).
 //
 // # Corpus evidence
 //
 //   - probe, ods: LibreOffice 26.8.3.1 computes 2 for PRODUCT, SUM and MEDIAN of
 //     references to a cell of text and one of 2, and #VALUE! for SUM("nan";4).
-func (p *fparser) numbers(args []fval, of numbersOf) (nums []float64, format string, failed *Value) {
-	add := func(v fval) {
-		if nums = append(nums, v.v.Number); format == "" {
-			format = v.format
+func (p *fparser) numbers(args []fval, of numbersOf) (l numberList) {
+	add := func(v fval, times int) bool {
+		if l.format == "" {
+			l.format = v.format
 		}
+		return p.e.add(&l, v.v.Number, times)
+	}
+	fail := func(v Value) numberList {
+		p.e.free(&l)
+		return numberList{failed: &v}
 	}
 	for _, a := range args {
 		if a.multiple() {
 			// Excel counts no logical value of an array.
 			logical := !of.texts && p.e.doc.ExcelRules
-			p.eachOf(a, func(v fval) bool {
+			var failed *Value
+			// last is where the numbers of the last row of an array start, and
+			// rows how many it stands for.
+			last, rows := len(l.nums), 1
+			p.eachOf(a, func(v fval, times int) bool {
+				if of.each && times > 1 {
+					if rows == 1 {
+						last, rows = len(l.nums), times
+					}
+					times = 1
+				}
 				if of.skip != nil && of.skip(v) || logical && v.v.Kind == Bool {
 					// Excel passes over the logical values of a reference
 					// (ECMA-376 Part 1, 18.17.7, SUM).
@@ -48,7 +139,7 @@ func (p *fparser) numbers(args []fval, of numbersOf) (nums []float64, format str
 				}
 				switch v.v.Kind {
 				case Number, Bool:
-					add(v)
+					return add(v, times)
 				case Error:
 					if !of.errors {
 						e := v.v
@@ -57,23 +148,30 @@ func (p *fparser) numbers(args []fval, of numbersOf) (nums []float64, format str
 					}
 				case Empty:
 					if p.e.zero(v) {
-						add(v)
+						return add(v, times)
 					}
 				case Text:
 					if of.texts {
-						nums = append(nums, 0)
+						return p.e.add(&l, 0, times)
 					}
 				}
 				return true
 			})
 			if failed != nil {
-				return nil, "", failed
+				return fail(*failed)
+			}
+			for row := l.nums[last:]; rows > 1 && len(row) > 0; rows-- {
+				for _, n := range row {
+					if !p.e.live() || !p.e.add(&l, n, 1) {
+						return l
+					}
+				}
 			}
 			continue
 		}
 		v := a.v
 		if of.texts && (a.row > 0 || !p.e.doc.ExcelRules) && v.Kind == Text {
-			nums = append(nums, 0)
+			p.e.add(&l, 0, 1)
 			continue
 		}
 		if of.skip != nil && of.skip(a) || !of.texts && a.row > 0 && (v.Kind == Text || p.e.doc.ExcelRules && v.Kind == Bool) {
@@ -83,10 +181,10 @@ func (p *fparser) numbers(args []fval, of numbersOf) (nums []float64, format str
 		}
 		switch v.Kind {
 		case Number, Bool:
-			add(a)
+			add(a, 1)
 		case Error:
 			if !of.errors {
-				return nil, "", &v
+				return fail(v)
 			}
 		case Text:
 			if of.errors {
@@ -94,16 +192,29 @@ func (p *fparser) numbers(args []fval, of numbersOf) (nums []float64, format str
 			}
 			n, ok := typedNumber(v.Text)
 			if !ok {
-				return nil, "", &Value{Kind: Error, Text: errValue}
+				return fail(Value{Kind: Error, Text: errValue})
 			}
-			nums = append(nums, n)
+			p.e.add(&l, n, 1)
 		case Empty:
 			if p.e.zero(a) {
-				add(a)
+				add(a, 1)
 			}
 		}
 	}
-	return nums, format, nil
+	return l
+}
+
+// aggregateOf computes the aggregate fn of the numbers of args, or the error met
+// among them.
+func (p *fparser) aggregateOf(fn string, args []fval, of numbersOf) (fval, bool) {
+	of.each = fn == "MEDIAN" || fn == "MODE"
+	l := p.numbers(args, of)
+	defer p.e.free(&l)
+	if l.failed != nil {
+		return fval{v: *l.failed}, true
+	}
+	v := p.e.aggregate(fn, &l)
+	return v, p.e.err == nil
 }
 
 // aggregateNames names each aggregate by the name of [formulaEval.aggregate]:
@@ -121,20 +232,21 @@ var textAggregates = map[string]string{
 	"AVERAGEA": "AVERAGE", "MAXA": "MAX", "MINA": "MIN", "STDEVA": "STDEV", "STDEVPA": "STDEVP", "VARA": "VAR", "VARPA": "VARP",
 }
 
-// aggregate computes the function fn of nums, format being that of the first.
+// aggregate computes the function fn of l, whose numbers it may sort. MEDIAN and
+// MODE read each as one ([numbersOf]).
 //
 // # Corpus evidence
 //
 //   - probe, xlsx: LibreOffice 26.8.3.1 computes 2.16024689946929 for STDEV of
 //     1.5 to 7.5 by 1, 2 for its STDEVP and 4.5 for its MEDIAN, and 2 for
 //     MODE(1,2,2,3,3).
-func (e *formulaEval) aggregate(fn string, nums []float64, format string) fval {
-	out := 0.0
+func (e *formulaEval) aggregate(fn string, l *numberList) fval {
+	out, nums, count, format := 0.0, l.nums, l.count(), l.format
 	switch fn {
 	case "SUM":
-		out = e.sum(nums)
+		out = e.sum(l)
 	case "COUNT":
-		out, format = float64(len(nums)), ""
+		out, format = count, ""
 	case "MIN", "MAX":
 		for i, n := range nums {
 			if i == 0 || (fn == "MIN") == (n < out) {
@@ -145,18 +257,21 @@ func (e *formulaEval) aggregate(fn string, nums []float64, format string) fval {
 		if len(nums) > 0 {
 			out = 1
 		}
-		for _, n := range nums {
+		for i, n := range nums {
+			if times := l.weight(i); times > 1 {
+				n = detmath.Pow(n, times)
+			}
 			out = float64(out * n)
 		}
 	case "SUMSQ":
-		for _, n := range nums {
-			out += float64(n * n)
+		for i, n := range nums {
+			out += float64(float64(n*n) * l.weight(i))
 		}
 	case "AVERAGE":
 		if len(nums) == 0 {
 			return errorValue(errDiv0)
 		}
-		out = e.sum(nums) / float64(len(nums))
+		out = e.sum(l) / count
 	case "MEDIAN":
 		if len(nums) == 0 {
 			return errorValue(errNum)
@@ -167,27 +282,24 @@ func (e *formulaEval) aggregate(fn string, nums []float64, format string) fval {
 		if len(nums) == 0 {
 			return errorValue(errNum)
 		}
-		mean := 0.0
-		for _, n := range nums {
-			mean += n / float64(len(nums))
-		}
-		for _, n := range nums {
+		mean := l.mean()
+		for i, n := range nums {
 			if fn == "DEVSQ" {
-				out += float64((n - mean) * (n - mean))
+				out += float64(float64((n-mean)*(n-mean)) * l.weight(i))
 			} else {
-				out += math.Abs(n-mean) / float64(len(nums))
+				out += float64(math.Abs(n-mean) / count * l.weight(i))
 			}
 		}
 		format = ""
 	case "GEOMEAN", "HARMEAN":
-		for _, n := range nums {
+		for i, n := range nums {
 			switch {
 			case n <= 0:
 				return errorValue(errNum)
 			case fn == "GEOMEAN":
-				out += detmath.Log(n) / float64(len(nums))
+				out += float64(detmath.Log(n) / count * l.weight(i))
 			default:
-				out += 1 / n
+				out += float64(1 / n * l.weight(i))
 			}
 		}
 		if len(nums) == 0 {
@@ -196,15 +308,32 @@ func (e *formulaEval) aggregate(fn string, nums []float64, format string) fval {
 		if fn == "GEOMEAN" {
 			out = detmath.Exp(out)
 		} else {
-			out = float64(len(nums)) / out
+			out = count / out
 		}
 	case "MODE":
-		most, counts := 1, map[float64]int{}
-		for _, n := range nums {
-			counts[n]++
-			most = max(most, counts[n])
+		// The first of the numbers that come the most.
+		size := int64(len(nums)) * 8
+		if !e.hold(size) {
+			return fval{}
 		}
-		i := slices.IndexFunc(nums, func(n float64) bool { return counts[n] == most })
+		defer e.give(size)
+		sorted := slices.Clone(nums)
+		slices.Sort(sorted)
+		most, often := 1, sorted[:0]
+		for i := 0; i < len(sorted); {
+			n, first := sorted[i], i
+			for i < len(sorted) && sorted[i] == n {
+				i++
+			}
+			if i-first > most {
+				most, often = i-first, often[:0]
+			}
+			if i-first == most {
+				// It takes the place of a number counted.
+				often = append(often, n)
+			}
+		}
+		i := slices.IndexFunc(nums, func(n float64) bool { _, ok := slices.BinarySearch(often, n); return ok })
 		if most == 1 {
 			if e.doc.ExcelRules {
 				return errorValue(errNA)
@@ -213,19 +342,16 @@ func (e *formulaEval) aggregate(fn string, nums []float64, format string) fval {
 		}
 		out = nums[i]
 	default:
-		of := float64(len(nums))
+		of := count
 		if !strings.HasSuffix(fn, "P") {
 			of--
 		}
 		if of < 1 {
 			return errorValue(errDiv0)
 		}
-		mean := 0.0
-		for _, n := range nums {
-			mean += n / float64(len(nums))
-		}
-		for _, n := range nums {
-			out += float64((n - mean) * (n - mean))
+		mean := l.mean()
+		for i, n := range nums {
+			out += float64(float64((n-mean)*(n-mean)) * l.weight(i))
 		}
 		if out /= of; strings.HasPrefix(fn, "STDEV") {
 			out = math.Sqrt(out)
@@ -235,6 +361,15 @@ func (e *formulaEval) aggregate(fn string, nums []float64, format string) fval {
 		return errorValue(errNum)
 	}
 	return fval{v: Value{Kind: Number, Number: out}, format: format}
+}
+
+// mean returns the mean of the numbers of l.
+func (l *numberList) mean() float64 {
+	mean, count := 0.0, l.count()
+	for i, n := range l.nums {
+		mean += float64(n / count * l.weight(i))
+	}
+	return mean
 }
 
 // quantile returns the value that the part at of the sorted nums, from 0 to 1,
@@ -248,42 +383,39 @@ func quantile(nums []float64, at float64) float64 {
 	return nums[i] + float64((place-float64(i))*(nums[i+1]-nums[i]))
 }
 
-// sortedNumbers are the numbers of a range in order, and the format of its
-// first or the error it holds, kept so that a column of RANK or LARGE over one
-// range sorts it once.
-type sortedNumbers struct {
-	nums   []float64
-	format string
-	failed *Value
-}
-
-// sorted returns the numbers of v in order, as [fparser.numbers] gives them:
-// the caller changes none.
-func (p *fparser) sorted(v fval) (nums []float64, format string, failed *Value) {
+// sorted returns the numbers of v in order, as [fparser.numbers] gives them: the
+// caller changes none and does not free them. Those of a range are kept, so that a
+// column of RANK or LARGE over one range sorts it once, and those of the last
+// other argument until the formula is computed, or another is sorted.
+func (p *fparser) sorted(v fval) numberList {
 	if v.rng != nil {
 		if s := p.e.sortedRanges[*v.rng]; s != nil {
-			return s.nums, s.format, s.failed
+			return *s
 		}
 	}
-	if s := &p.e.sortedArray; v.arr != nil && p.e.sortedOf == v.arr {
-		return s.nums, s.format, s.failed
+	if v.arr != nil && p.e.sortedOf == v.arr {
+		return p.e.sortedArray
 	}
 	bound := p.e.bound
-	nums, format, failed = p.numbers([]fval{v}, numbersOf{})
-	slices.Sort(nums)
-	if v.arr != nil && p.e.deep == nil {
-		// LARGE of an array for each number of another sorts it once.
-		p.e.sortedOf, p.e.sortedArray = v.arr, sortedNumbers{nums, format, failed}
+	l := p.numbers([]fval{v}, numbersOf{each: true})
+	p.e.passed(len(l.nums))
+	slices.Sort(l.nums)
+	if v.rng != nil && p.e.bound == bound && p.e.deep == nil && p.e.err == nil && p.e.mem.Take(1, sharedValueCost, "formula results") {
+		if p.e.sortedRanges == nil {
+			p.e.sortedRanges = map[frange]*numberList{}
+		}
+		// It stays charged for the formulas after.
+		p.e.arrayBytes -= l.charged
+		l.charged = 0
+		p.e.sortedRanges[*v.rng] = &l
+		return l
 	}
-	if v.rng == nil || p.e.bound != bound || p.e.deep != nil || p.e.err != nil ||
-		!limits.BudgetFrom(p.e.ctx).Take(int64(cap(nums))+sharedValueCost/8, 8, "formula results") {
-		return nums, format, failed
+	p.e.free(&p.e.sortedArray)
+	p.e.sortedOf, p.e.sortedArray = nil, l
+	if p.e.deep == nil {
+		p.e.sortedOf = v.arr
 	}
-	if p.e.sortedRanges == nil {
-		p.e.sortedRanges = map[frange]*sortedNumbers{}
-	}
-	p.e.sortedRanges[*v.rng] = &sortedNumbers{nums, format, failed}
-	return nums, format, failed
+	return l
 }
 
 // rangeFunction computes the functions that read ranges whole besides the
@@ -339,14 +471,13 @@ func (p *fparser) ranked(fn string, args []fval) (fval, bool) {
 	if len(args) != 2 {
 		return fval{}, false
 	}
-	nums, format, failed := p.sorted(args[0])
-	return p.rankedOf(fn, nums, format, failed, args[1])
+	return p.rankedOf(fn, p.sorted(args[0]), args[1])
 }
 
-// rankedOf is ranked of the sorted nums, or the error failed they hold, and the
+// rankedOf is ranked of the sorted numbers of l, or the error they hold, and the
 // place at.
-func (p *fparser) rankedOf(fn string, nums []float64, format string, failed *Value, at fval) (fval, bool) {
-	a := &arguments{e: p.e, list: []fval{at}, failed: failed}
+func (p *fparser) rankedOf(fn string, l numberList, at fval) (fval, bool) {
+	a, nums := &arguments{e: p.e, list: []fval{at}, failed: l.failed}, l.nums
 	k := a.number(0, 0)
 	var x float64
 	switch fn {
@@ -395,7 +526,7 @@ func (p *fparser) rankedOf(fn string, nums []float64, format string, failed *Val
 		return fval{v: *a.failed}, true
 	}
 	v := numberValue(x)
-	v.format = format
+	v.format = l.format
 	return v, true
 }
 
@@ -406,12 +537,13 @@ func (p *fparser) divisors(greatest bool, args []fval) fval {
 			return errorValue(errValue)
 		}
 	}
-	nums, _, failed := p.numbers(args, numbersOf{})
-	if failed != nil {
-		return fval{v: *failed}
+	l := p.numbers(args, numbersOf{})
+	defer p.e.free(&l)
+	if l.failed != nil {
+		return fval{v: *l.failed}
 	}
 	a, out := &arguments{e: p.e}, 0.0
-	for i, n := range nums {
+	for i, n := range l.nums {
 		if n = math.Floor(n); !(n >= 0 && n < 1<<53) {
 			a.fail(errNum)
 			return fval{v: *a.failed}
@@ -452,9 +584,10 @@ func (p *fparser) rank(args []fval, mean bool) (fval, bool) {
 	if a.refused {
 		return fval{}, false
 	}
-	nums, _, failed := p.sorted(args[1])
+	l := p.sorted(args[1])
+	nums := l.nums
 	if a.failed == nil {
-		a.failed = failed
+		a.failed = l.failed
 	}
 	if a.failed != nil {
 		return fval{v: *a.failed}, true
@@ -488,8 +621,9 @@ func (p *fparser) percentRank(args []fval, outside bool) (fval, bool) {
 		return fval{}, false
 	}
 	a := &arguments{e: p.e, list: args}
-	nums, _, failed := p.sorted(args[0])
-	a.failed = failed
+	l := p.sorted(args[0])
+	nums := l.nums
+	a.failed = l.failed
 	x, digits := a.number(1, 0), a.whole(2, 3)
 	switch {
 	case a.refused:
@@ -676,11 +810,7 @@ func (p *fparser) aggregated(fn string, args []fval, of numbersOf, skip func(v f
 		return numberValue(float64(n)), true
 	}
 	of.errors, of.skip = of.errors || fn == "COUNT", skip
-	nums, format, failed := p.numbers(refs, of)
-	if failed != nil {
-		return fval{v: *failed}, true
-	}
-	return p.e.aggregate(fn, nums, format), true
+	return p.aggregateOf(fn, refs, of)
 }
 
 // aggregateKinds are the functions AGGREGATE numbers from 1: from LARGE on they
@@ -734,16 +864,21 @@ func (p *fparser) anyAggregate(args []fval) (fval, bool) {
 	if len(args) != 4 {
 		return fval{}, false
 	}
-	if args[3].arr != nil || p.several(args[3]) {
-		return p.lift(args, func(i int) bool { return i == 3 }, p.anyAggregate)
-	}
 	if _, ok := args[2].ref(); ok {
 		of.skip = skip
 	}
-	nums, format, failed := p.numbers(args[2:3], of)
-	slices.Sort(nums)
-	v, ok := p.rankedOf(fn, nums, format, failed, args[3])
-	return v, ok && !filtered
+	of.each = true
+	l := p.numbers(args[2:3], of)
+	defer p.e.free(&l)
+	p.e.passed(len(l.nums))
+	slices.Sort(l.nums)
+	if filtered {
+		return fval{}, false
+	}
+	if p.several(args[3]) {
+		return p.lift(args[3:], func(int) bool { return true }, func(at []fval) (fval, bool) { return p.rankedOf(fn, l, at[0]) })
+	}
+	return p.rankedOf(fn, l, args[3])
 }
 
 // CallsSubtotal reports whether the formula f calls SUBTOTAL, or AGGREGATE,

@@ -136,6 +136,7 @@ func (c *criterion) equal(e *formulaEval, v Value) bool {
 // character, "*" any number of them, and "~" before one of the three the
 // character itself.
 func (e *formulaEval) like(s string, pattern []rune) bool {
+	e.worked(len(s))
 	return e.matches([]rune(strings.ToLower(s)), pattern)
 }
 
@@ -287,22 +288,21 @@ func (p *fparser) conditionalFunction(fn string, args []fval) (fval, bool) {
 		}
 		return fval{v: Value{Kind: Number, Number: n}}, ok && p.e.deep == nil && p.e.err == nil
 	}
-	var nums []float64
-	var failed *Value
-	format := ""
+	var l numberList
+	defer p.e.free(&l)
 	// add takes v, the value of the cell of the range to add at r and c.
 	add := func(v fval, r, c int) bool {
 		if v.v.Kind != Number && v.v.Kind != Error || !p.answers(conds, r, c) {
 			return p.e.deep == nil
 		}
 		if v.v.Kind == Error {
-			failed = &v.v
+			l.failed = &v.v
 			return false
 		}
-		if nums = append(nums, v.v.Number); format == "" {
-			format = v.format
+		if l.format == "" {
+			l.format = v.format
 		}
-		return true
+		return p.e.add(&l, v.v.Number, 1)
 	}
 	if index != nil {
 		p.e.eachIndexed(index, by.v, func(r, c int) bool {
@@ -317,16 +317,16 @@ func (p *fparser) conditionalFunction(fn string, args []fval) (fval, bool) {
 	switch {
 	case p.e.deep != nil || p.e.err != nil:
 		return fval{}, false
-	case failed != nil:
-		return fval{v: *failed}, true
+	case l.failed != nil:
+		return fval{v: *l.failed}, true
 	case strings.HasPrefix(fn, "M"):
-		return p.e.aggregate(fn[:3], nums, format), true
+		return p.e.aggregate(fn[:3], &l), true
 	case !strings.HasPrefix(fn, "AVERAGE"):
-		return fval{v: Value{Kind: Number, Number: p.e.sum(nums)}, format: format}, true
-	case len(nums) == 0:
+		return fval{v: Value{Kind: Number, Number: p.e.sum(&l)}, format: l.format}, true
+	case len(l.nums) == 0:
 		return fval{v: Value{Kind: Error, Text: errDiv0}}, true
 	}
-	return fval{v: Value{Kind: Number, Number: p.e.sum(nums) / float64(len(nums))}, format: format}, true
+	return fval{v: Value{Kind: Number, Number: p.e.sum(&l) / float64(len(l.nums))}, format: l.format}, true
 }
 
 // size returns the rows and the columns of r.

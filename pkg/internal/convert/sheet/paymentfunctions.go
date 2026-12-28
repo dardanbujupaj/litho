@@ -165,14 +165,19 @@ func (p *fparser) flow(fn string, args []fval) (fval, bool) {
 	if len(args) > 2 && fn == "IRR" || len(amounts) == 0 || a.refused {
 		return fval{}, false
 	}
-	nums, format, failed := p.numbers(amounts, numbersOf{})
-	if failed != nil && a.failed == nil {
-		a.failed = failed
+	l := p.numbers(amounts, numbersOf{each: true})
+	defer p.e.free(&l)
+	nums := l.nums
+	if l.failed != nil && a.failed == nil {
+		a.failed = l.failed
 	}
 	if a.failed != nil {
 		return fval{v: *a.failed}, true
 	}
 	value := func(rate float64) float64 {
+		if p.e.passed(len(nums)); p.e.err != nil {
+			return math.NaN()
+		}
 		total := 0.0
 		for i := len(nums) - 1; i >= 0; i-- {
 			total = (total + nums[i]) / (1 + rate)
@@ -184,7 +189,7 @@ func (p *fparser) flow(fn string, args []fval) (fval, bool) {
 			return errorValue(errDiv0), true
 		}
 		v := numberValue(value(rate))
-		v.format = format
+		v.format = l.format
 		return v, true
 	}
 	up, down := false, false

@@ -129,9 +129,10 @@ type formulaVisit struct {
 
 // formulaEval evaluates the formulas of a document's cells.
 type formulaEval struct {
-	// ctx is the conversion's context: an evaluator does not outlive the
-	// conversion it serves.
+	// ctx is the conversion's context, and mem its budget: an evaluator does
+	// not outlive the conversion it serves.
 	ctx   context.Context
+	mem   *limits.Budget
 	doc   *Document
 	grids []*grid
 	// cells holds the formula cells met, by sheet, row and column.
@@ -185,7 +186,7 @@ type formulaEval struct {
 	// for one met once, notIndexed those that are to have none, and
 	// indexedCells counts the cells of all ([formulaEval.index]).
 	indexes      map[frange]*rangeIndex
-	sortedRanges map[frange]*sortedNumbers
+	sortedRanges map[frange]*numberList
 	notIndexed   map[frange]bool
 	indexedCells int
 	// rangeArrays holds the array of each range read again as one, nil for one
@@ -195,13 +196,15 @@ type formulaEval struct {
 	rangeArrays  map[frange]*array
 	keptElements int
 	arrayBytes   int64
+	// runTexts holds the text of each cell of formatted runs read.
+	runTexts map[*Cell]string
 	// spares are the values of arrays no longer read, for the next ones
 	// ([formulaEval.drop]).
 	spares [][]Value
 	// sortedOf is the last array sorted, and sortedArray its numbers
 	// ([fparser.sorted]).
 	sortedOf    *array
-	sortedArray sortedNumbers
+	sortedArray numberList
 	// tables holds the tables by name in lower case, and tableColumns the
 	// places of their columns, nil until the first is read ([fparser.table]).
 	tables       map[string]*Table
@@ -254,7 +257,7 @@ func sharedValue[K comparable](e *formulaEval, values *map[K]fval, k K, least in
 	bound, steps := e.bound, e.steps
 	v, ok := compute()
 	if !ok || v.arr != nil || e.bound != bound || e.steps-steps < least || e.deep != nil || e.err != nil ||
-		!limits.BudgetFrom(e.ctx).Take(1, sharedValueCost+int64(len(v.v.Text)), "formula results") {
+		!e.mem.Take(1, sharedValueCost+int64(len(v.v.Text)), "formula results") {
 		return v, ok
 	}
 	if *values == nil {
@@ -267,7 +270,7 @@ func sharedValue[K comparable](e *formulaEval, values *map[K]fval, k K, least in
 // newFormulaEval returns an evaluator over doc, which the formulas of its
 // cells and of its conditional formats read.
 func newFormulaEval(ctx context.Context, doc *Document) *formulaEval {
-	e := &formulaEval{ctx: ctx, doc: doc, grids: make([]*grid, len(doc.Sheets)), cells: map[[3]int]*formulaCell{}, unsupported: map[string]bool{}, direct: map[string]bool{}}
+	e := &formulaEval{ctx: ctx, mem: limits.BudgetFrom(ctx), doc: doc, grids: make([]*grid, len(doc.Sheets)), cells: map[[3]int]*formulaCell{}, unsupported: map[string]bool{}, direct: map[string]bool{}}
 	for i, sh := range doc.Sheets {
 		if sh != nil {
 			e.grids[i] = newPlainGrid(ctx, doc, sh)
@@ -377,7 +380,7 @@ func (e *formulaEval) evaluateLast(depth int) bool {
 			res.v = Value{Kind: Number}
 		}
 		fc.val = res
-		if n := len(res.v.Text); res.row == 0 && n > 0 && !limits.BudgetFrom(e.ctx).Take(1, int64(n), "formula results") {
+		if n := len(res.v.Text); res.row == 0 && n > 0 && !e.mem.Take(1, int64(n), "formula results") {
 			e.err = context.Cause(e.ctx)
 		}
 	}
@@ -479,16 +482,37 @@ func (e *formulaEval) nextUnread() ([3]int, bool) {
 func (e *formulaEval) stored(g *grid, r, c int, cell *Cell) fval {
 	v := cell.Value
 	if v.Kind == Text && v.Text == "" && len(cell.Runs) > 0 {
-		var sb strings.Builder
-		for _, run := range cell.Runs {
-			sb.WriteString(run.Text)
-		}
-		v.Text = sb.String()
+		v.Text = e.runText(cell)
 	}
 	if e.doc.ExcelRules && cell.EmptyText {
 		v = Value{Kind: Text}
 	}
 	return fval{v: v, format: g.baseStyle(r, c, cell).Format}
+}
+
+// runText returns the text of the runs of cell, joined once for all the formulas
+// that read it.
+func (e *formulaEval) runText(cell *Cell) string {
+	if s, ok := e.runTexts[cell]; ok {
+		return s
+	}
+	n := 0
+	for _, run := range cell.Runs {
+		n += len(run.Text)
+	}
+	if !e.mem.Take(1, sharedValueCost+int64(n), "formula results") {
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(n)
+	for _, run := range cell.Runs {
+		sb.WriteString(run.Text)
+	}
+	if e.runTexts == nil {
+		e.runTexts = map[*Cell]string{}
+	}
+	e.runTexts[cell] = sb.String()
+	return e.runTexts[cell]
 }
 
 // evalAt evaluates the formula f as the cell (r, c) of sheet s reads it,
@@ -1426,6 +1450,9 @@ func (p *fparser) call(fn string) (fval, bool) {
 	// omitted marks a call with an argument that is not given, between two
 	// separators, and lifted one with an argument to read element by element.
 	omitted, lifted := false, false
+	// texts counts the bytes of the texts computed for the arguments, held
+	// until the call returns.
+	texts := int64(0)
 	if !p.eat(")") {
 		for {
 			var v fval
@@ -1445,6 +1472,11 @@ func (p *fparser) call(fn string) (fval, bool) {
 					p.one(&v)
 				}
 				lifted = lifted || one && p.several(v)
+				if n := int64(len(v.v.Text)); n > 0 && v.row == 0 {
+					if texts += n; !p.e.hold(n) {
+						return v, false
+					}
+				}
 			}
 			args = append(args, v)
 			if p.eat(")") {
@@ -1460,6 +1492,7 @@ func (p *fparser) call(fn string) (fval, bool) {
 	for _, arg := range args {
 		p.e.drop(arg, v)
 	}
+	p.e.give(texts)
 	return v, ok
 }
 
@@ -1591,18 +1624,10 @@ func (p *fparser) apply(fn string, args []fval, omitted bool) (fval, bool) {
 		return fval{}, false
 	}
 	if name := aggregateNames[fn]; name != "" {
-		nums, format, failed := p.numbers(args, numbersOf{errors: name == "COUNT"})
-		if failed != nil {
-			return fval{v: *failed}, true
-		}
-		return p.e.aggregate(name, nums, format), true
+		return p.aggregateOf(name, args, numbersOf{errors: name == "COUNT"})
 	}
 	if name := textAggregates[fn]; name != "" {
-		nums, format, failed := p.numbers(args, numbersOf{texts: true})
-		if failed != nil {
-			return fval{v: *failed}, true
-		}
-		return p.e.aggregate(name, nums, format), true
+		return p.aggregateOf(name, args, numbersOf{texts: true})
 	}
 	if _, ok := conditionalFunctions[fn]; ok {
 		v, ok := p.conditionalFunction(fn, args)
@@ -1660,13 +1685,13 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 	}
 	and := fn == "AND"
 	out, counted := and, false
-	take := func(n float64) {
+	take := func(n float64, times int) {
 		counted = true
 		switch {
 		case and:
 			out = out && n != 0
 		case fn == "XOR":
-			out = out != (n != 0)
+			out = out != (n != 0 && times%2 == 1)
 		default:
 			out = out || n != 0
 		}
@@ -1674,10 +1699,10 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 	for _, a := range args {
 		if a.multiple() {
 			var errV *Value
-			p.eachOf(a, func(v fval) bool {
+			p.eachOf(a, func(v fval, times int) bool {
 				switch v.v.Kind {
 				case Number, Bool:
-					take(v.v.Number)
+					take(v.v.Number, times)
 				case Error:
 					e := v.v
 					errV = &e
@@ -1706,7 +1731,7 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 		if errV != nil {
 			return fval{v: *errV}, true
 		}
-		take(n)
+		take(n, 1)
 	}
 	if !counted {
 		return fval{v: Value{Kind: Error, Text: errValue}}, true
@@ -1718,13 +1743,14 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 }
 
 // eachOf calls fn with each cell of the range v that holds something, or with
-// each element of the array v.
-func (p *fparser) eachOf(v fval, fn func(fval) bool) {
+// each element of the array v, and the number of times it comes
+// ([array.each]).
+func (p *fparser) eachOf(v fval, fn func(v fval, times int) bool) {
 	if v.arr != nil {
 		v.arr.each(p.e, fn)
 		return
 	}
-	p.e.eachCell(v.rng, p.depth, fn)
+	p.e.eachCell(v.rng, p.depth, func(v fval) bool { return fn(v, 1) })
 }
 
 // eachCell calls fn with the value of each cell of rg holding something and
@@ -1788,9 +1814,12 @@ func (e *formulaEval) live() bool {
 const workPerStep = 32
 
 // worked counts the steps of a function that read or wrote n bytes of text.
-func (e *formulaEval) worked(n int) {
+func (e *formulaEval) worked(n int) { e.passed(n / workPerStep) }
+
+// passed counts n steps at once.
+func (e *formulaEval) passed(n int) {
 	before := e.steps
-	if e.steps += n / workPerStep; e.err == nil && before/formulaStepsPerCheck != e.steps/formulaStepsPerCheck {
+	if e.steps += n; e.err == nil && before/formulaStepsPerCheck != e.steps/formulaStepsPerCheck {
 		e.err = e.ctx.Err()
 	}
 }
@@ -1883,6 +1912,7 @@ func (p *fparser) arith(op byte, a, b fval) (fval, bool) {
 // operand's number format, and is 0, by Calc's rules, where the operands
 // cancel ([approxSum]).
 func (e *formulaEval) arith(op byte, a, b fval) fval {
+	e.worked(len(a.v.Text) + len(b.v.Text))
 	x, errA := number(scalar(a))
 	if errA != nil {
 		return fval{v: *errA}
@@ -2022,6 +2052,7 @@ func compareValues(op string, a, b Value, numbers func(x, y float64) int) fval {
 //     caches TRUE for FALSE=D7, D7 empty, and FALSE for
 //     1.11111111111111=1.1111111111111.
 func (e *formulaEval) compare(op string, a, b Value) fval {
+	e.worked(min(len(a.Text), len(b.Text)))
 	if !e.doc.ExcelRules {
 		return compareValues(op, a, b, cmpFloat)
 	}
@@ -2138,16 +2169,19 @@ func approxSum(x, y float64) float64 {
 	return x + y
 }
 
-// sum returns the sum of nums. By Calc's rules it carries what each addition
+// sum returns the sum of the numbers of l. By Calc's rules it carries what each addition
 // loses, and the last number but the zeros may cancel the others ([approxSum]):
 // a column that balances sums to 0 (KahanSum).
 //
 // # Corpus evidence
 //
 //   - probe, ods: LibreOffice 26.8.3.1 computes 0 for =SUM(0.1;0.2;-0.3;0).
-func (e *formulaEval) sum(nums []float64) float64 {
+func (e *formulaEval) sum(l *numberList) float64 {
 	total, lost, last := 0.0, 0.0, 0.0
-	for _, n := range nums {
+	for i, n := range l.nums {
+		if l.times != nil {
+			n = float64(n * l.times[i])
+		}
 		if e.doc.ExcelRules {
 			total += n
 			continue

@@ -31,6 +31,9 @@ func (e *formulaEval) table(name string) *Table {
 func (p *fparser) tableAround() *Table {
 	p.moved()
 	for i := range p.e.doc.Tables {
+		if !p.e.live() {
+			return nil
+		}
 		if t := &p.e.doc.Tables[i]; t.Sheet == p.sheet && inRange(t.Area, [2]int{p.row, p.col}) {
 			return t
 		}

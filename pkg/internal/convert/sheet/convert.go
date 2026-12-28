@@ -254,7 +254,9 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		if err != nil {
 			return nil, err
 		}
-		held += n + int64(len(sp.notes))
+		if held += n + int64(len(sp.notes)); len(sp.pages) == 0 {
+			sp.g.cond.release()
+		}
 		starts = append(starts, len(pages))
 		pages = append(pages, sp.pages...)
 		if len(pages) > limit {
@@ -306,6 +308,9 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		pg, st, err := b.renderPage(p, k == 0 || pages[k-1].sp != p.sp, len(pages), built)
 		if err != nil {
 			return nil, err
+		}
+		if k == len(pages)-1 || pages[k+1].sp != p.sp {
+			p.sp.g.cond.release()
 		}
 		if st != nil {
 			if err := elems.add(ctx, st.Kids); err != nil {

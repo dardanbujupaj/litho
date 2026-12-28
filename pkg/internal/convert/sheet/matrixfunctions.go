@@ -18,13 +18,13 @@ var pairFunctions = map[string]bool{
 	"COVAR": true, "COVARIANCE.P": true, "COVARIANCE.S": true, "FORECAST": true, "FORECAST.LINEAR": true,
 }
 
-// pairs returns the numbers of the arrays x and y, a place where one of them has
-// none left out, or the error the function gives; false for arrays it does not
-// read.
-func (p *fparser) pairs(x, y fval) (xs, ys []float64, failed *Value, ok bool) {
+// pairs adds to xs and ys the numbers of the arrays x and y, a place where one of
+// them has none left out, and returns the error the function gives; false for
+// arrays it does not read.
+func (p *fparser) pairs(x, y fval, xs, ys *numberList) (failed *Value, ok bool) {
 	a, b := p.matrix(x), p.matrix(y)
 	if a == nil || b == nil {
-		return nil, nil, nil, false
+		return nil, false
 	}
 	if a.rows != b.rows || a.columns != b.columns {
 		// Two of as many elements in another shape go together in a way the
@@ -33,30 +33,32 @@ func (p *fparser) pairs(x, y fval) (xs, ys []float64, failed *Value, ok bool) {
 		if !p.e.doc.ExcelRules {
 			text = errValue
 		}
-		return nil, nil, &Value{Kind: Error, Text: text}, int64(a.rows)*int64(a.columns) != int64(b.rows)*int64(b.columns)
+		return &Value{Kind: Error, Text: text}, int64(a.rows)*int64(a.columns) != int64(b.rows)*int64(b.columns)
 	}
 	held := max(a.held(), b.held())
 	for r := range held {
 		for c := range a.columns {
 			if !p.e.live() {
-				return nil, nil, nil, false
+				return nil, false
 			}
 			v, w := a.value(r, c), b.value(r, c)
 			switch {
 			case v.Kind == Error:
-				return nil, nil, &v, true
+				return &v, true
 			case w.Kind == Error:
-				return nil, nil, &w, true
+				return &w, true
 			case v.Kind != Number || w.Kind != Number:
 				continue
 			case r == held-1 && held < a.rows:
 				// The numbers of the rows after are not counted here.
-				return nil, nil, nil, false
+				return nil, false
 			}
-			xs, ys = append(xs, v.Number), append(ys, w.Number)
+			if !p.e.add(xs, v.Number, 1) || !p.e.add(ys, w.Number, 1) {
+				return nil, false
+			}
 		}
 	}
-	return xs, ys, nil, true
+	return nil, true
 }
 
 // pairFunction computes the function fn of [pairFunctions] of args; false for
@@ -85,7 +87,11 @@ func (p *fparser) pairFunction(fn string, args []fval) (fval, bool) {
 		return fval{}, false
 	}
 	// The regressions name the dependent values first.
-	ys, xs, failed, ok := p.pairs(args[0], args[1])
+	var dependent, other numberList
+	defer p.e.free(&dependent)
+	defer p.e.free(&other)
+	failed, ok := p.pairs(args[0], args[1], &dependent, &other)
+	ys, xs := dependent.nums, other.nums
 	switch {
 	case !ok:
 		return fval{}, false
@@ -179,6 +185,7 @@ func (p *fparser) product(args []fval) (fval, bool) {
 		return fval{}, false
 	}
 	for _, m := range []*array{a, b} {
+		p.e.passed(len(m.values))
 		for _, v := range m.values {
 			if v.Kind == Error {
 				return fval{v: v}, true
@@ -241,7 +248,9 @@ func (p *fparser) transposed(args []fval) (fval, bool) {
 			if v.Kind == Empty {
 				v = Value{Kind: Number}
 			}
-			out.values[c*a.rows+r] = v
+			if !p.e.live() || !p.e.put(out, c*a.rows+r, v) {
+				return fval{}, false
+			}
 		}
 	}
 	return fval{arr: out}, true
@@ -254,25 +263,33 @@ func (p *fparser) frequency(args []fval) (fval, bool) {
 	if len(args) != 2 {
 		return fval{}, false
 	}
-	nums, _, failed := p.numbers(args[:1], numbersOf{})
-	if failed != nil {
-		return fval{v: *failed}, true
+	l := p.numbers(args[:1], numbersOf{})
+	defer p.e.free(&l)
+	if l.failed != nil {
+		return fval{v: *l.failed}, true
 	}
-	bounds, _, failed := p.numbers(args[1:], numbersOf{})
-	if failed != nil {
-		return fval{v: *failed}, true
+	ends := p.numbers(args[1:], numbersOf{each: true})
+	defer p.e.free(&ends)
+	if ends.failed != nil {
+		return fval{v: *ends.failed}, true
 	}
+	bounds := ends.nums
 	out := p.e.newArray(len(bounds)+1, 1, len(bounds)+1)
-	if out == nil {
+	// The order of the bounds takes 8 bytes for each.
+	size := int64(len(bounds)) * 8
+	if out == nil || !p.e.hold(size) {
 		return fval{}, false
 	}
+	defer p.e.give(size)
 	order := make([]int, len(bounds))
 	for i := range order {
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(bounds[i], bounds[j]) })
-	counts := make([]int, len(bounds)+1)
-	for _, n := range nums {
+	for i := range out.values {
+		out.values[i].Kind = Number
+	}
+	for i, n := range l.nums {
 		if !p.e.live() {
 			return fval{}, false
 		}
@@ -280,10 +297,7 @@ func (p *fparser) frequency(args []fval) (fval, bool) {
 		if at < len(order) {
 			at = order[at]
 		}
-		counts[at]++
-	}
-	for i, n := range counts {
-		out.values[i] = Value{Kind: Number, Number: float64(n)}
+		out.values[at].Number += l.weight(i)
 	}
 	return fval{arr: out}, true
 }

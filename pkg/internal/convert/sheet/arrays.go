@@ -1,11 +1,11 @@
 package sheet
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
@@ -34,8 +34,9 @@ type array struct {
 	// from is the range the values are those of, nil for computed ones.
 	from *frange
 	// charged is what the array holds of the budget ([formulaEval.drop]), 0
-	// for one kept for the next formula.
-	charged int64
+	// for one kept for the next formula, and room the part of it that waits
+	// for texts ([formulaEval.put]).
+	charged, room int64
 }
 
 // held returns how many rows a holds.
@@ -62,26 +63,64 @@ func (a *array) at(r, c int) fval {
 	return v
 }
 
-// each calls fn with each element of a, row by row, until fn returns false. The
-// rows after the last held are left out where every one holds nothing.
-func (a *array) each(e *formulaEval, fn func(v fval) bool) {
-	rows := a.rows
-	if held := a.held(); held < rows {
-		empty := true
-		for c := range a.columns {
-			empty = empty && a.value(held-1, c).Kind == Empty
+// each calls fn with each element of the rows a holds, row by row, and the
+// number of rows it stands for, until fn returns false.
+func (a *array) each(e *formulaEval, fn func(v fval, times int) bool) {
+	for r, held := 0, a.held(); r < held; r++ {
+		times := 1
+		if r == held-1 {
+			times = a.rows - r
 		}
-		if empty {
-			rows = held
-		}
-	}
-	for r := range rows {
 		for c := range a.columns {
-			if !e.live() || !fn(a.at(r, c)) {
+			if !e.live() || !fn(a.at(r, c), times) {
 				return
 			}
 		}
 	}
+}
+
+// hold charges n bytes more for the formula being evaluated, before they are
+// taken, and reports whether the budget has them. [formulaEval.give] gives them
+// back, or the end of the formula ([formulaEval.dropSince]). The values that wait
+// for the next arrays make room first.
+func (e *formulaEval) hold(n int64) bool {
+	mem := e.mem
+	if len(e.spares) > 0 && mem.Held()+n > mem.Limits().MaxConvertMemoryBytes {
+		e.dropSpares()
+	}
+	if !mem.Take(n, 1, "formula arrays") {
+		if e.err == nil {
+			e.err = context.Cause(e.ctx)
+		}
+		return false
+	}
+	e.arrayBytes += n
+	return true
+}
+
+// give gives back n bytes of those [formulaEval.hold] charged.
+func (e *formulaEval) give(n int64) {
+	e.arrayBytes -= n
+	e.mem.Release(n)
+}
+
+// textGrain is how many bytes of texts an array charges at once: a charge for
+// each of its texts would take longer than the text.
+const textGrain = 1 << 12
+
+// put sets the element i of a to v, whose text it charges first, and reports
+// whether the evaluation goes on.
+func (e *formulaEval) put(a *array, i int, v Value) bool {
+	if n := int64(len(v.Text)); n > a.room {
+		more := max(n, textGrain)
+		if !e.hold(more) {
+			return false
+		}
+		a.charged, a.room = a.charged+more, a.room+more
+	}
+	a.room -= int64(len(v.Text))
+	a.values[i] = v
+	return true
 }
 
 // maxSpares is how many arrays no value reads any more a conversion keeps for the
@@ -102,57 +141,63 @@ func (e *formulaEval) newArray(rows, columns, held int) *array {
 		// A small array leaves a large one to the next.
 		if room := int64(cap(values)); room >= n && room <= 4*n+1024 {
 			e.spares = slices.Delete(e.spares, i, i+1)
-			values = values[:n]
-			clear(values)
-			a := &array{rows: rows, columns: columns, values: values, charged: int64(cap(values)) * arrayValueCost}
+			a := &array{rows: rows, columns: columns, values: values[:n], charged: int64(cap(values)) * arrayValueCost}
 			e.arrayBytes += a.charged
 			return a
 		}
 	}
-	if !limits.BudgetFrom(e.ctx).Take(n, arrayValueCost, "formula arrays") {
+	// The memory is cleared, which takes time a long array of few cells counts.
+	if e.worked(int(n)); !e.hold(n * arrayValueCost) { // fits int: at most maxArrayElements
 		return nil
 	}
-	a := &array{rows: rows, columns: columns, values: make([]Value, n), charged: n * arrayValueCost}
-	e.arrayBytes += a.charged
-	return a
+	return &array{rows: rows, columns: columns, values: make([]Value, n), charged: n * arrayValueCost}
 }
 
-// drop takes the values of the array of v for the next arrays, or gives back what
-// they hold of the budget, unless the array is that of kept: no value reads it
-// again.
+// drop takes the memory of the array of v for the next arrays, or gives back what
+// it holds of the budget, unless the array is that of kept: no value reads it
+// again. Its texts are given back at once.
 func (e *formulaEval) drop(v, kept fval) {
 	if v.arr == nil || v.arr == kept.arr || v.arr.charged == 0 {
 		return
 	}
-	e.arrayBytes -= v.arr.charged
+	values := int64(cap(v.arr.values)) * arrayValueCost
+	e.give(v.arr.charged - values)
+	e.arrayBytes -= values
+	clear(v.arr.values)
 	if len(e.spares) == maxSpares {
 		// The largest serve the most.
 		if at := slices.IndexFunc(e.spares, func(s []Value) bool { return cap(s) < cap(v.arr.values) }); at >= 0 {
 			v.arr.values, e.spares[at] = e.spares[at], v.arr.values
 		}
-		limits.BudgetFrom(e.ctx).Release(int64(cap(v.arr.values)) * arrayValueCost)
+		e.mem.Release(int64(cap(v.arr.values)) * arrayValueCost)
 	} else {
 		e.spares = append(e.spares, v.arr.values)
 	}
-	v.arr.values, v.arr.charged = nil, 0
+	v.arr.values, v.arr.charged, v.arr.room = nil, 0, 0
+}
+
+// dropSpares gives back what the memory that waits for the next arrays holds of
+// the budget.
+func (e *formulaEval) dropSpares() {
+	for _, s := range e.spares {
+		e.mem.Release(int64(cap(s)) * arrayValueCost)
+	}
+	e.spares = nil
 }
 
 // release gives back what the arrays kept for the formulas hold of the budget,
 // once they are computed.
 func (e *formulaEval) release() {
-	held := int64(e.keptElements)
-	for _, s := range e.spares {
-		held += int64(cap(s))
-	}
-	limits.BudgetFrom(e.ctx).Release(held * arrayValueCost)
-	e.rangeArrays, e.keptElements, e.spares = nil, 0, nil
+	e.dropSpares()
+	e.mem.Release(int64(e.keptElements) * arrayValueCost)
+	e.rangeArrays, e.keptElements = nil, 0
 }
 
 // dropSince gives back what the arrays charged since held was the count
 // ([formulaEval.arrayBytes]) hold.
 func (e *formulaEval) dropSince(held int64) {
-	limits.BudgetFrom(e.ctx).Release(e.arrayBytes - held)
-	e.arrayBytes, e.sortedOf, e.sortedArray = held, nil, sortedNumbers{}
+	e.mem.Release(e.arrayBytes - held)
+	e.arrayBytes, e.sortedOf, e.sortedArray = held, nil, numberList{}
 }
 
 // several reports whether v is an array, or a range to read as one.
@@ -275,7 +320,9 @@ func (p *fparser) lift(args []fval, lifted func(i int) bool, of func(args []fval
 				}
 				v.v = Value{Kind: Number}
 			}
-			out.values[r*columns+c] = v.v
+			if !p.e.put(out, r*columns+c, v.v) {
+				return fval{}, false
+			}
 		}
 	}
 	result := fval{arr: out}
@@ -307,8 +354,7 @@ func (p *fparser) constant() (fval, bool) {
 	if !p.e.doc.ExcelRules {
 		next, end = ";", "|"
 	}
-	var values []Value
-	rows, columns := 1, 0
+	out := &array{rows: 1}
 	for {
 		sign := 1.0
 		if p.eat("-") {
@@ -340,26 +386,38 @@ func (p *fparser) constant() (fval, bool) {
 		if !ok {
 			return fval{}, false
 		}
-		values = append(values, v.v)
+		if n := len(out.values); n == cap(out.values) {
+			// The array holds the new list and the old one while it is copied.
+			room, before := max(16, 2*n), out.charged
+			if !p.e.hold(int64(room) * arrayValueCost) {
+				return fval{}, false
+			}
+			out.values = append(make([]Value, 0, room), out.values...)
+			out.charged = int64(room) * arrayValueCost
+			p.e.give(before)
+		}
+		if out.values = append(out.values, v.v); !p.e.live() {
+			return fval{}, false
+		}
 		switch {
 		case p.eat(next):
 			continue
 		case p.eat(end):
-			if columns == 0 {
-				columns = len(values)
+			if out.columns == 0 {
+				out.columns = len(out.values)
 			}
-			if len(values) != rows*columns {
+			if len(out.values) != out.rows*out.columns { // fits int: the rows before are full, so at most twice the values held
 				return fval{}, false
 			}
-			rows++
+			out.rows++
 			continue
 		case !p.eat("}"):
 			return fval{}, false
 		}
-		if columns == 0 {
-			columns = len(values)
+		if out.columns == 0 {
+			out.columns = len(out.values)
 		}
-		return fval{arr: &array{rows: rows, columns: columns, values: values}}, len(values) == rows*columns
+		return fval{arr: out}, len(out.values) == out.rows*out.columns // fits int: the rows before are full, so at most twice the values held
 	}
 }
 
@@ -379,6 +437,9 @@ func (p *fparser) numbered(at frange, down bool) (fval, bool) {
 		return fval{}, false
 	}
 	for i := range a.values {
+		if !p.e.live() {
+			return fval{}, false
+		}
 		a.values[i] = Value{Kind: Number, Number: float64(first + i + 1)}
 	}
 	return fval{arr: a}, true

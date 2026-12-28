@@ -5,8 +5,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-
-	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // maxIndexedCells caps the cells the [rangeIndex] of one conversion hold
@@ -79,13 +77,16 @@ func (e *formulaEval) index(in *frange, depth int) *rangeIndex {
 		return kept
 	}
 	x := &rangeIndex{seed: maphash.MakeSeed(), lists: map[uint64][2]int32{}}
-	bound, full := e.bound, false
+	bound, full, held := e.bound, false, e.arrayBytes
 	e.eachCell(in, depth, func(v fval) bool {
 		key, ok := indexKey(v.v)
 		if !ok {
 			return true
 		}
 		if full = e.indexedCells+len(x.cells) >= maxIndexedCells; full {
+			return false
+		}
+		if e.worked(len(key)); len(x.cells)%keptSteps == 0 && !e.hold(keptSteps*indexedCellCost) {
 			return false
 		}
 		h, at := maphash.String(x.seed, key), int32(len(x.cells))                                                           //nolint:gosec // at most maxIndexedCells
@@ -101,15 +102,19 @@ func (e *formulaEval) index(in *frange, depth int) *rangeIndex {
 		return true
 	})
 	if e.deep != nil || e.err != nil {
+		e.give(e.arrayBytes - held)
 		return nil
 	}
-	if full || e.bound != bound || len(x.cells) < keptSteps || !limits.BudgetFrom(e.ctx).Take(int64(len(x.cells)), indexedCellCost, "formula lookups") {
+	if full || e.bound != bound || len(x.cells) < keptSteps {
+		e.give(e.arrayBytes - held)
 		if e.notIndexed == nil {
 			e.notIndexed = map[frange]bool{}
 		}
 		e.notIndexed[*in] = true
 		return nil
 	}
+	// It stays charged for the formulas after.
+	e.arrayBytes = held
 	e.indexedCells += len(x.cells)
 	e.indexes[*in] = x
 	return x

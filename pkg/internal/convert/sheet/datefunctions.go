@@ -276,22 +276,25 @@ func (p *fparser) workdayFunction(fn string, args []fval) (fval, bool) {
 	if from < 0 || from > maxSerialDay || math.Abs(n) > maxSerialDay || fn == "NETWORKDAYS" && n < 0 {
 		a.fail(errNum)
 	}
-	var holidays []int
+	var holidays []float64
 	if len(args) == 3 {
-		nums, _, failed := p.numbers(args[2:], numbersOf{})
+		l := p.numbers(args[2:], numbersOf{})
+		defer p.e.free(&l)
 		if p.e.deep != nil {
 			return fval{}, false
 		}
-		if failed != nil && a.failed == nil {
-			a.failed = failed
+		if l.failed != nil && a.failed == nil {
+			a.failed = l.failed
 		}
-		for _, h := range nums {
+		holidays = l.nums[:0]
+		for _, h := range l.nums {
 			if d := math.Floor(h); d > 0 && d <= maxSerialDay && workdays(int(d)) > workdays(int(d)-1) { // fit int: within maxSerialDay
-				holidays = append(holidays, int(d))
+				holidays = append(holidays, d)
 			}
 		}
 		slices.Sort(holidays)
 		holidays = slices.Compact(holidays)
+		p.e.passed(len(holidays))
 	}
 	switch {
 	case a.refused:
@@ -304,7 +307,7 @@ func (p *fparser) workdayFunction(fn string, args []fval) (fval, bool) {
 		lo, hi := min(day, other), max(day, other)
 		count := workdays(hi) - workdays(max(lo, 1)-1)
 		for _, h := range holidays {
-			if h >= lo && h <= hi {
+			if h >= float64(lo) && h <= float64(hi) {
 				count--
 			}
 		}
@@ -317,7 +320,7 @@ func (p *fparser) workdayFunction(fn string, args []fval) (fval, bool) {
 	case other > 0:
 		rank := workdays(day) + other
 		for _, h := range holidays {
-			if h > day && h <= workday(rank) {
+			if h > float64(day) && h <= float64(workday(rank)) {
 				rank++
 			}
 		}
@@ -325,7 +328,7 @@ func (p *fparser) workdayFunction(fn string, args []fval) (fval, bool) {
 	case other < 0:
 		rank := workdays(max(day, 1)-1) + other + 1
 		for _, h := range slices.Backward(holidays) {
-			if rank > 0 && h < day && h >= workday(rank) {
+			if rank > 0 && h < float64(day) && h >= float64(workday(rank)) {
 				rank--
 			}
 		}
