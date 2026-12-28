@@ -128,8 +128,13 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 			txt = u
 		}
 		ms.FontFamilies = b.families(rs.Families)
+		ts := b.textStyle(&rs, 1)
+		if slices.ContainsFunc(fams, symbolfont.Recodes) {
+			// A symbol font has no colours: its computers are no emoji.
+			ms.FontVariantEmoji, ts.Settings = css.EmojiText, &text.FontSettings{Emoji: text.EmojiText}
+		}
 		marker.Children = []*layout.Node{{Kind: layout.Text, Style: ms, Text: label}}
-		bw = b.width(label, b.textStyle(&rs, 1))
+		bw = b.width(label, ts)
 		rec := recoded{text: txt, shape: shape}
 		if !b.doc.ImpressBullets {
 			office = true

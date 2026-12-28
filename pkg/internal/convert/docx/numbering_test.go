@@ -1,15 +1,21 @@
 package docx
 
 import (
+	"bytes"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/typography/fontbuild"
 )
 
 func TestFormatNumber(t *testing.T) {
@@ -385,5 +391,71 @@ func TestNumbering_PictureBullet(t *testing.T) {
 	}
 	if strings.Contains(textOf(items[0].Marker), "") {
 		t.Errorf("the label draws its text %q too", textOf(items[0].Marker))
+	}
+}
+
+// TestSymbols_MissingFont draws a code of a symbol font, the bullet of a list
+// or a w:sym, as the character Unicode has for its symbol, and records the
+// font as missing whether a face draws the symbol or none does. A bullet that
+// is a common character draws in the paragraph's face and records nothing, and
+// OpenSymbol, which no document names, is never recorded.
+func TestSymbols_MissingFont(t *testing.T) {
+	t.Parallel()
+	symbols := fontbuild.TrueType{
+		PostScriptName: "NotoSansSymbols2-Regular", Family: "Noto Sans Symbols2", Subfamily: "Regular", NotdefAdvance: 500,
+		Glyphs: []fontbuild.Glyph{{Name: "space", Unicode: ' ', Advance: 500, Empty: true}, {Name: "uni2702", Unicode: '✂', Advance: 900}, {Name: "uni25AA", Unicode: '▪', Advance: 400}},
+	}.Build()
+	index := func(faces map[string][]byte) *text.Fonts {
+		dir := t.TempDir()
+		for name, data := range faces {
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fonts, err := text.NewFonts(t.Context(), nil, []string{dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fonts
+	}
+	slim := index(map[string][]byte{"sans.ttf": testSans(), "symbols.ttf": symbols})
+	bare := index(map[string][]byte{"sans.ttf": testSans()})
+	bullet := func(code string) (string, map[string]string) {
+		return `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
+			map[string]string{"word/numbering.xml": `<w:numbering ` + nsDecl + `><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="` + code + `"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`}
+	}
+	sym := func(code string) (string, map[string]string) {
+		return `<w:p><w:r><w:sym w:font="Wingdings" w:char="` + code + `"/><w:t>Item</w:t></w:r></w:p>`, nil
+	}
+	for _, tc := range []struct {
+		name  string
+		fonts *text.Fonts
+		src   func(string) (string, map[string]string)
+		code  string
+		by    string // the family that stands in for Wingdings, "" for a font not recorded
+	}{
+		{"bullet", slim, bullet, "\uf022", "Noto Sans Symbols2"},
+		{"common bullet", slim, bullet, "\uf0a7", ""},
+		{"symbol", slim, sym, "F022", "Noto Sans Symbols2"},
+		{"symbol no face draws", bare, sym, "F022", "Test Sans"},
+	} {
+		var missing text.Substitutions
+		body, parts := tc.src(tc.code)
+		_, err := Convert(t.Context(), bytes.NewReader(docx(t, body, parts)), tc.fonts.Recording(&missing), office.Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		by := ""
+		for _, s := range missing.List() {
+			switch s.Family {
+			case "Wingdings":
+				by = s.Replacement
+			case "OpenSymbol":
+				t.Errorf("%s: OpenSymbol recorded as missing", tc.name)
+			}
+		}
+		if by != tc.by {
+			t.Errorf("%s: Wingdings drawn by %q, want %q", tc.name, by, tc.by)
+		}
 	}
 }

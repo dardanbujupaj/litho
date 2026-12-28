@@ -112,7 +112,8 @@ func TestDraw(t *testing.T) {
 	}
 }
 
-// TestUnicode names the characters of the codes OpenSymbol has no glyph for.
+// TestUnicode names the characters of the codes of the symbol fonts, and holds
+// one for every code a font has a symbol at.
 func TestUnicode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -124,10 +125,14 @@ func TestUnicode(t *testing.T) {
 		{"wingdings3", 0xf070, '▲'},
 		{"Wingdings 3", 0x22, '⭢'},
 		{"Webdings", 0x4a, '\U0001f3dd'},
-		{"Wingdings", 0xfc, 0}, // OpenSymbol draws it
+		{"Wingdings", 0xfc, '✓'},
+		{"Wingdings", 0xfe, '\U0001f5f9'},
+		{"Wingdings 2", 0x52, '☑'},
 		{"Wingdings 3", 0x1f, 0},
 		{"Wingdings 3", 0x170, 0},
-		{"Symbol", 0x61, 0},
+		{"Symbol", 0x61, 'α'},
+		{"Symbol", 0xb7, '•'},
+		{"Symbol", 0x80, 0},
 		{"Arial", 0x70, 0},
 	} {
 		got, ok := Unicode(tc.family, tc.code)
@@ -135,7 +140,17 @@ func TestUnicode(t *testing.T) {
 			t.Errorf("Unicode(%q, %#x) = %q, %v, want %q", tc.family, tc.code, got, ok, tc.want)
 		}
 	}
+	empty := map[string]int{"symbol": 36, "wingdings": 1, "wingdings2": 8, "wingdings3": 16, "webdings": 1}
 	for family, table := range unicodeSymbols {
+		none := 0
+		for _, r := range table {
+			if r == 0 {
+				none++
+			}
+		}
+		if none != empty[family] {
+			t.Errorf("%s: %d codes without a character, want %d", family, none, empty[family])
+		}
 		for i, r := range table {
 			if r != 0 && (unicode.Is(unicode.Co, r) || r < 0x20) {
 				t.Errorf("%s %#x stands for %#x", family, 0x20+i, r)

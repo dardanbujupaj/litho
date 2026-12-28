@@ -474,6 +474,9 @@ func (f font) textStyle(lang string, fallback text.Fallback) text.Style {
 type measurer struct {
 	ctx   context.Context
 	fonts *text.Fonts
+	// quiet is fonts for the text that is measured and does not print, whose
+	// families it does not record ([text.Fonts.Unrecorded]).
+	quiet *text.Fonts
 	lang  string
 	// fallback is the font fallback rule cell text is measured with.
 	fallback text.Fallback
@@ -576,7 +579,7 @@ func (m *measurer) remember(k measureKey, v float64) {
 // ([limits.WithLayoutRuns]) and each paragraph gives its items back once
 // measured ([text.Paragraph.Release]).
 func newMeasurer(ctx context.Context, fonts *text.Fonts, lang string) *measurer {
-	return &measurer{ctx: limits.WithLayoutRuns(ctx), fonts: fonts, lang: lang, cache: map[measureKey]float64{}, lineCache: map[lineKey]float64{}, keys: map[fontID]string{}, prints: map[string]*printTable{}}
+	return &measurer{ctx: limits.WithLayoutRuns(ctx), fonts: fonts, quiet: fonts.Unrecorded(), lang: lang, cache: map[measureKey]float64{}, lineCache: map[lineKey]float64{}, keys: map[fontID]string{}, prints: map[string]*printTable{}}
 }
 
 // key returns f.key(), written once for each font.
@@ -677,7 +680,7 @@ func (m *measurer) printedWidth(f font, s string) float64 {
 	ts := m.textStyle(f)
 	ts.Size = t.size
 	w := 0.0
-	if p, _, err := m.fonts.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{}); err == nil {
+	if p, _, err := m.quiet.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{}); err == nil {
 		defer p.Release()
 		for i := range p.Len() {
 			w += float64(math.Round(p.Advance(i)/excelPixel) * excelPixel)
@@ -814,7 +817,7 @@ func simplePrintRune(r rune) bool {
 
 // runsWidth returns the widest line of the runs.
 func (m *measurer) runsWidth(runs []text.ParagraphRun) float64 {
-	p, _, err := m.fonts.Shape(m.ctx, runs, text.ParagraphOptions{})
+	p, _, err := m.quiet.Shape(m.ctx, runs, text.ParagraphOptions{})
 	if err != nil {
 		// A text that cannot be shaped measures nothing, as an empty one:
 		// the page that draws it reports the failure, a cancelled ctx
@@ -860,7 +863,7 @@ func (m *measurer) textLineHeight(f font, s string) float64 {
 		mt := fc.Metrics(ts.Size)
 		own = mt.Ascent + mt.Descent
 	}
-	p, _, err := m.fonts.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
+	p, _, err := m.quiet.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
 	if err == nil {
 		defer p.Release()
 		for _, sp := range p.Line(0, p.Len(), false).Spans {

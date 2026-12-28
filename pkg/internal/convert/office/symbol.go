@@ -296,15 +296,14 @@ var wingdingsChars = map[rune]rune{
 }
 
 // SymbolChar returns the Unicode character the code, a byte from 0x20 to
-// 0xFF, stands for in the symbol font family (Symbol or Wingdings, 2 and
-// 3), for the codes bullets and list labels use; false for another code
-// or font.
+// 0xFF, stands for in the symbol font family, Symbol or Wingdings, for the
+// codes bullets and list labels use; false for another code or font.
 func SymbolChar(code rune, family string) (rune, bool) {
 	var table map[rune]rune
 	switch strings.ToLower(strings.TrimSpace(family)) {
 	case "symbol":
 		table = symbolChars
-	case "wingdings", "wingdings 2", "wingdings 3":
+	case "wingdings":
 		table = wingdingsChars
 	}
 	u, ok := table[code]

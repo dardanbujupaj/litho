@@ -358,6 +358,24 @@ func TestFittedRow(t *testing.T) {
 	}
 }
 
+// TestMeasurer_RecordsNoSymbolFont measures a cell of a symbol font without
+// recording the text face its letters are measured in: the layout sets the
+// cell, in the face that draws the symbols. A cell of a text font is set as it
+// was measured, and is recorded.
+func TestMeasurer_RecordsNoSymbolFont(t *testing.T) {
+	t.Parallel()
+	for family, want := range map[string]int{"Wingdings": 0, "Gill Sans MT": 1} {
+		var missing text.Substitutions
+		m := newMeasurer(t.Context(), pinnedFonts(t).Recording(&missing), "")
+		if w := m.width(font{families: []string{family}, size: 20}, "n"); w <= 0 {
+			t.Errorf("%s: width %v", family, w)
+		}
+		if got := missing.List(); len(got) != want {
+			t.Errorf("%s: %+v recorded, want %d", family, got, want)
+		}
+	}
+}
+
 // TestMeasurer_StandInLine locks that text of a family of Office's another
 // stands in for takes the line of Office's face, 2306 units of 2048 for Eras
 // Light ITC, letters outside ASCII included, a character that falls back to

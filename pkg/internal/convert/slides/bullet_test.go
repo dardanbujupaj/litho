@@ -223,6 +223,40 @@ func TestText_PowerPointBulletFace(t *testing.T) {
 	}
 }
 
+// TestText_SymbolBulletHasNoColour draws a symbol font's computer, a character
+// a colour face draws as an emoji, in a face of outlines.
+func TestText_SymbolBulletHasNoColour(t *testing.T) {
+	t.Parallel()
+	p := para("One", arial(20))
+	p.MarginLeft, p.Indent = 36, -36
+	p.Bullet = &Bullet{Kind: BulletChar, Char: ":", Families: []string{"Wingdings"}}
+	pg := convert(t, deck(&Slide{Shapes: []*Shape{box(0, 0, 300, 300, p)}}), office.Options{}).Pages[0]
+	n := 0
+	for _, r := range runsOf(pg.Content) {
+		if strings.Contains(string(r.Face.Key), "Emoji") {
+			t.Errorf("a bullet drawn in %s", r.Face.Key)
+		}
+		n++
+	}
+	if n != 2 {
+		t.Errorf("%d runs, want the bullet and its text", n)
+	}
+}
+
+// runsOf returns the runs of frags.
+func runsOf(frags []typeset.Fragment) []*typeset.Text {
+	var out []*typeset.Text
+	for _, f := range frags {
+		switch v := f.(type) {
+		case *typeset.Text:
+			out = append(out, v)
+		case *typeset.Group:
+			out = append(out, runsOf(v.Content)...)
+		}
+	}
+	return out
+}
+
 // runOf returns the first run of frags that reads s, nil for none.
 func runOf(frags []typeset.Fragment, s string) *typeset.Text {
 	for _, f := range frags {

@@ -1433,8 +1433,11 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	// slots are the typefaces of the label's characters ([labelSlots]);
 	// a label of a symbol face keeps the mark's faces.
 	var slots runSlots
+	symbolIn := ""
 	if fam := d.families(mr); len(fam) > 0 {
-		if mapped, drop := mapSymbolText(label, fam[0]); drop {
+		if d.symbolLabel(label, fam[0]) {
+			symbolIn = fam[0]
+		} else if mapped, drop := mapSymbolText(label, fam[0]); drop {
 			label = mapped
 			ms.FontFamilies = d.families(rp.mark)
 			// The label's line stands as tall as Word sets it in the
@@ -1497,6 +1500,25 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 			return d.slotNodes(shared, text, slots)
 		}
 	}
+	if symbolIn != "" {
+		// The symbol is drawn, read and reported missing as a run's is.
+		own := *ms
+		if adv, ok := symbolfont.OfficeAdvance(symbolIn, []rune(label)[0]); ok {
+			d.symbolAdvance(&own, label, symbolIn, float64(adv*ms.FontSize))
+			labelW = func() float64 { return float64(adv * ms.FontSize) }
+		}
+		sym := &layout.Node{Kind: layout.Text, Style: &own, Text: label}
+		office.SymbolNode(sym, d.fonts, symbolfont.RuleWord, d.symbols)
+		ms.FontFamilies = d.families(rp.mark)
+		ms.FaceAscent, _, _ = symbolfont.OfficeLine(symbolIn)
+		labelKids = func(shared *css.Style, text string) []*layout.Node {
+			out := []*layout.Node{sym}
+			if suffix := strings.TrimPrefix(text, label); suffix != "" {
+				out = append(out, &layout.Node{Kind: layout.Text, Style: shared, Text: suffix})
+			}
+			return out
+		}
+	}
 	if lv.pic != nil && label != "" {
 		pw, pk := d.bulletPicture(lv, ms)
 		labelW = func() float64 { return pw }
@@ -1556,6 +1578,24 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 		kids = append(labelKids(shared, label), &layout.Node{Kind: layout.Text, Style: d.slotStyle(shared, "Arial"), Text: suffix})
 	}
 	n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Children: kids}
+}
+
+// symbolLabel reports whether label, a list's bullet in the face family, is
+// one code of a symbol font to draw as a run's code is: one [office.SymbolChar]
+// has no common character for, which any text face would draw, and which a face
+// draws.
+func (d *document) symbolLabel(label, family string) bool {
+	c, size := utf8.DecodeRuneInString(label)
+	if size == 0 || size != len(label) || !symbolfont.Recodes(family) {
+		return false
+	}
+	if c >= 0xf020 && c <= 0xf0ff {
+		c -= 0xf000
+	}
+	if _, common := office.SymbolChar(c, family); common {
+		return false
+	}
+	return office.SymbolDrawn(label, family, d.fonts, symbolfont.RuleWord)
 }
 
 // bulletPicture returns the width and the node of the picture bullet of
@@ -1694,7 +1734,7 @@ func (d *document) symbolAdvance(st *css.Style, code, family string, adv float64
 		return
 	}
 	own := *st
-	own.FontFamilies = fams
+	own.FontFamilies, own.FontVariantEmoji = fams, css.EmojiText
 	switch w := d.textWidth(draw, &own); {
 	case w <= 0:
 	case w > adv && tallSymbol(family, code):
@@ -1725,7 +1765,10 @@ func (d *document) textWidth(s string, st *css.Style) float64 {
 		return 0
 	}
 	ts := text.Style{Families: text.BrowserFamilies(st.FontFamilies, ""), Weight: st.FontWeight, Italic: st.FontStyle != css.FontNormal, Size: st.FontSize}
-	p, _, err := d.fonts.Shape(d.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
+	if st.FontVariantEmoji == css.EmojiText {
+		ts.Settings = &text.FontSettings{Emoji: text.EmojiText}
+	}
+	p, _, err := d.fonts.Unrecorded().Shape(d.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
 	if err != nil || p.Len() == 0 {
 		return 0
 	}
@@ -2322,13 +2365,15 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 			}
 			if recodes && !office.SymbolDrawn(code, font, d.fonts, symbolfont.RuleWord) {
 				// A symbol font's code no face draws keeps its Latin-1
-				// character in the run's font: set in its own font it
-				// would fall to a face that holds no glyph for it. It
-				// advances as the font's glyph, and its text is the code,
-				// as Word writes it.
+				// character, in the run's font where its own is missing,
+				// which the conversion then reports. It advances as the
+				// font's glyph, and its text is the code, as Word writes it.
 				flush()
 				runStyle := st
 				stand := symbol(c)
+				named := *st
+				named.FontFamilies = append([]string{font}, st.FontFamilies...)
+				st = d.share(&named)
 				if adv, ok := symbolfont.OfficeAdvance(font, []rune(code)[0]); ok {
 					if w := d.textWidth(stand, st); w > 0 {
 						// The stand-in is scaled to the advance, which

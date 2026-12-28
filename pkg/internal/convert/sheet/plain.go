@@ -266,7 +266,13 @@ const (
 func (m *measurer) para(f font, s string) (*text.Paragraph, text.Report) {
 	k := measureKey{font: m.key(f), text: s}
 	if m.last == nil || m.lastKey != k {
-		p, rep, err := m.fonts.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: m.textStyle(f)}}, text.ParagraphOptions{Direction: text.LeftToRight})
+		fonts := m.fonts
+		if len(f.families) > 0 && symbolfont.Recodes(f.families[0]) {
+			// The layout sets it, in the face that draws the symbols
+			// ([pageBuilder.plainCell]).
+			fonts = m.quiet
+		}
+		p, rep, err := fonts.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: m.textStyle(f)}}, text.ParagraphOptions{Direction: text.LeftToRight})
 		if err != nil {
 			return nil, text.Report{}
 		}
