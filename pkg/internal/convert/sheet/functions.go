@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
@@ -27,7 +28,7 @@ type function struct {
 // functionOf returns the function of single values fn names, one without
 // compute for another name (ECMA-376 Part 1, 18.17.7; ODF 1.3 Part 4, 6).
 func functionOf(fn string) function {
-	for _, of := range []func(string) function{textFunctionOf, numberFunctionOf, dateFunctionOf, paymentFunctionOf} {
+	for _, of := range []func(string) function{textFunctionOf, numberFunctionOf, dateFunctionOf, paymentFunctionOf, baseFunctionOf} {
 		if f := of(fn); f.compute != nil {
 			return f
 		}
@@ -72,6 +73,29 @@ func functionOf(fn string) function {
 				return boolValue(v.Kind != Text)
 			}
 			return boolValue(v.Kind == Text)
+		}}
+	case "TYPE":
+		return function{1, 1, func(a *arguments) fval {
+			switch {
+			case a.list[0].arr != nil:
+				return numberValue(64)
+			case a.list[0].rng != nil, !a.e.doc.ExcelRules && (a.list[0].row > 0 || a.list[0].v.Kind == Bool):
+				// Calc gives 1 for a logical value and 8 for a formula.
+				a.refused = true
+			}
+			return numberValue(map[Kind]float64{Empty: 1, Number: 1, Text: 2, Bool: 4, Error: 16}[a.list[0].v.Kind])
+		}}
+	case "ERROR.TYPE":
+		return function{1, 1, func(a *arguments) fval {
+			v := a.list[0].v
+			i := slices.Index(errorCodes, v.Text)
+			if v.Kind != Error {
+				return errorValue(errNA)
+			}
+			// Excel numbers more errors than a formula gives here, and Calc
+			// has its own.
+			a.refused = i < 0
+			return numberValue(float64(i + 1))
 		}}
 	case "ISREF":
 		return function{1, 1, func(a *arguments) fval {
@@ -314,6 +338,20 @@ func numberFunctionOf(fn string) function {
 		return function{2, 2, func(a *arguments) fval {
 			return a.e.arith('^', numberValue(a.number(0, 0)), numberValue(a.number(1, 0)))
 		}}
+	case "SINH", "COSH", "TANH":
+		return of(func(x float64) float64 { return hyperbolic(fn, x) })
+	case "ASINH":
+		return of(inverseSinh)
+	case "ACOSH":
+		return within(func(x float64) bool { return x >= 1 }, func(x float64) float64 {
+			return detmath.Log(x + math.Sqrt(float64((x-1)*(x+1))))
+		})
+	case "ATANH":
+		return within(func(x float64) bool { return math.Abs(x) < 1 }, func(x float64) float64 {
+			return detmath.Log((1+x)/(1-x)) / 2
+		})
+	case "SQRTPI":
+		return within(func(x float64) bool { return x >= 0 }, func(x float64) float64 { return math.Sqrt(float64(x * math.Pi)) })
 	case "PI":
 		return function{0, 0, func(*arguments) fval { return numberValue(math.Pi) }}
 	case "SIN":
@@ -383,6 +421,10 @@ func numberFunctionOf(fn string) function {
 			// number round.
 			return numberValue(multipleOf(x, step, (fn == "CEILING.MATH") != (x < 0 && a.number(2, 0) != 0)))
 		}}
+	case "CEILING.PRECISE", "ISO.CEILING", "FLOOR.PRECISE":
+		return function{1, 2, func(a *arguments) fval {
+			return numberValue(multipleOf(a.number(0, 0), math.Abs(a.number(1, 1)), fn != "FLOOR.PRECISE"))
+		}}
 	case "MROUND":
 		return function{2, 2, func(a *arguments) fval {
 			x, step := a.number(0, 0), a.number(1, 0)
@@ -410,6 +452,18 @@ func numberFunctionOf(fn string) function {
 			}
 			return n
 		})
+	case "PERMUT":
+		return function{2, 2, func(a *arguments) fval {
+			n, k := a.whole(0, 0), a.whole(1, 0)
+			if n <= 0 || k < 0 || k > n || n > math.MaxInt32 {
+				return a.fail(errNum)
+			}
+			c := 1.0
+			for i := 0.0; i < k && numeric.Finite(c); i++ {
+				c = float64(c * (n - i))
+			}
+			return numberValue(c)
+		}}
 	case "COMBIN":
 		return function{2, 2, func(a *arguments) fval {
 			n, k := a.whole(0, 0), a.whole(1, 0)
@@ -424,6 +478,54 @@ func numberFunctionOf(fn string) function {
 		}}
 	}
 	return function{}
+}
+
+// hyperbolic computes the hyperbolic function fn of x: by its series next to 0,
+// where the exponentials cancel.
+func hyperbolic(fn string, x float64) float64 {
+	if fn == "COSH" {
+		grown := detmath.Exp(math.Abs(x))
+		return (grown + 1/grown) / 2
+	}
+	y := math.Abs(x)
+	if y < 0.5 {
+		sinh, term := y, y
+		for i := 2.0; i < 20; i += 2 {
+			term = float64(term*y) * y / float64(i*(i+1))
+			sinh += term
+		}
+		if fn == "TANH" {
+			sinh /= hyperbolic("COSH", y)
+		}
+		return math.Copysign(sinh, x)
+	}
+	grown := detmath.Exp(y)
+	if fn == "SINH" {
+		return math.Copysign((grown-1/grown)/2, x)
+	}
+	if y > 20 {
+		return math.Copysign(1, x)
+	}
+	return math.Copysign((grown-1/grown)/(grown+1/grown), x)
+}
+
+// inverseSinh computes ASINH of x: by its series next to 0, where the logarithm
+// loses the digits of x.
+func inverseSinh(x float64) float64 {
+	y := math.Abs(x)
+	square := float64(y * y)
+	if y < 0.1 {
+		sum, term := y, y
+		for i := 1.0; i < 20; i += 2 {
+			term = -float64(float64(term*square)*i) / (i + 1)
+			sum += term / (i + 2)
+		}
+		return math.Copysign(sum, x)
+	}
+	if y > 1e8 {
+		return math.Copysign(detmath.Log(y)+math.Ln2, x)
+	}
+	return math.Copysign(detmath.Log(y+math.Sqrt(square+1)), x)
 }
 
 // logarithm computes LOG of a number, to the base 10 or to another.
