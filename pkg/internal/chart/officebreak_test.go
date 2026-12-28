@@ -47,3 +47,40 @@ func TestMeasure_OfficeKeepsJoinedWords(t *testing.T) {
 		}
 	}
 }
+
+// TestRender_OfficeCategoryLabelBreaksAtHyphen prints category labels
+// wider than the distance between their ticks broken after their hyphen,
+// not on one line over their neighbours.
+func TestRender_OfficeCategoryLabelBreaksAtHyphen(t *testing.T) {
+	c := officeChart(1, 2, 3)
+	c.PowerPoint = true
+	c.PlotLayout = &ManualLayout{X: 0.1, Y: 0.1, Width: 0.75, Height: 0.6, Inner: true}
+	c.Groups[0].Series[0].Categories = Data{Values: strs("Apr-03", "Jun-03", "Sep-03")}
+	// Ticks 56 pt apart: "Apr-03" is 60 pt wide in Ahem, "Apr-0" 50 pt.
+	c.Axes[0].Style = TextStyle{Size: 10, Color: typeset.Black}
+	c.Axes[0].Overlap, c.Axes[0].LabelSkip = true, 1
+	_, frags := plotBounds(t, c, typeset.Rect{Width: 224, Height: 200})
+	got := texts(frags)
+	for _, want := range []string{"Apr-", "Jun-", "Sep-", "03"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("no line %q in %q", want, got)
+		}
+	}
+}
+
+// TestOfficeHyphenParts breaks a word after each hyphen between two
+// letters or digits, not after a sign or a dash of its own.
+func TestOfficeHyphenParts(t *testing.T) {
+	for in, want := range map[string][]string{
+		"Apr-03":       {"Apr-", "03"},
+		"YEAR-TO-DATE": {"YEAR-", "TO-", "DATE"},
+		"-5":           {"-5"},
+		"A--B":         {"A--B"},
+		"A-":           {"A-"},
+		"":             {""},
+	} {
+		if got := officeHyphenParts(in); !slices.Equal(got, want) {
+			t.Errorf("officeHyphenParts(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

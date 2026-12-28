@@ -66,10 +66,37 @@ func officeJoins(s string) bool {
 	return false
 }
 
+// officeHyphenParts returns the parts of p, a piece of officeSegments,
+// between the breaks Office takes in it when it is wider than its room:
+// after each hyphen-minus between two letters or digits. UAX #14 has no
+// break between a hyphen and a digit.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 545393.pptx, PowerPoint: the category labels "Apr-03" to
+//     "Dec-08" of four charts, wider than the distance between the ticks,
+//     print "Apr-" over "03"; its other charts print them whole.
+//   - openxmlsdk/xlsx: RelationalPivotA2.xlsx, Excel: "B-11", "7-363",
+//     "05454-876" and "QUICK-Stop" break after the hyphen in columns narrower
+//     than they are.
+func officeHyphenParts(p string) []string {
+	r := []rune(p)
+	var out []string
+	start := 0
+	for i := 1; i+1 < len(r); i++ {
+		if r[i] == '-' && wordRune(r[i-1]) && wordRune(r[i+1]) {
+			out = append(out, string(r[start:i+1]))
+			start = i + 1
+		}
+	}
+	return append(out, string(r[start:]))
+}
+
 // officeLines breaks s into the lines Office gives it in ts, no wider than
 // maxW points where its pieces allow (officeSegments): it fills each line
-// with the pieces that fit and joins the lines with line breaks for the
-// text stack, which breaks a piece wider than maxW on its own.
+// with the pieces that fit, a piece wider than maxW in its parts
+// (officeHyphenParts), and joins the lines with line breaks for the text
+// stack, which breaks a part wider than maxW on its own.
 func (rd *renderer) officeLines(s string, ts text.Style, maxW float64) string {
 	width := func(line string) float64 {
 		ls, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: line, Style: ts}}, 1e4, text.Options{Whitespace: text.Preserve})
@@ -80,7 +107,15 @@ func (rd *renderer) officeLines(s string, ts text.Style, maxW float64) string {
 	}
 	var b strings.Builder
 	cur := ""
+	var pieces []string
 	for _, p := range officeSegments(s) {
+		if officeJoins(p) && width(strings.TrimRight(p, "\n")) > maxW {
+			pieces = append(pieces, officeHyphenParts(p)...)
+			continue
+		}
+		pieces = append(pieces, p)
+	}
+	for _, p := range pieces {
 		if cur != "" && !strings.HasSuffix(cur, "\n") && width(cur+strings.TrimRight(p, "\n")) > maxW {
 			b.WriteString(cur)
 			b.WriteByte('\n')

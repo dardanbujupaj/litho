@@ -1045,7 +1045,8 @@ func (rd *renderer) officeStep(d *dim, st TextStyle, step int, slot float64) ([]
 // officeWholeWords lays out again, in st, the category labels items whose
 // blocks broke at maxW, a share of slot, the distance between the ticks,
 // so that no word breaks: Office breaks a category label between its
-// words only. It reports false when a word of any label is wider than
+// words, and after the hyphens of a word wider than the room
+// (officeHyphenParts), only. It reports false when a word of any label is wider than
 // slot: Office then keeps every label on one line. Otherwise a label
 // with a word wider than maxW breaks at that word's width, the word alone
 // on its line. LibreOffice breaks such a word where the file lets the
@@ -1075,7 +1076,9 @@ func (rd *renderer) officeWholeWords(items []item, blocks []*block, st TextStyle
 			// A label on one line holds no word wider than maxW.
 			continue
 		}
-		widest[i] = rd.widestWord(items[i].text, st)
+		for _, p := range officeHyphenParts(items[i].text) {
+			widest[i] = max(widest[i], rd.widestWord(p, st))
+		}
 		if widest[i] > slot+0.01 {
 			return false
 		}
