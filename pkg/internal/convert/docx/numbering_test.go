@@ -162,6 +162,23 @@ func TestNumbering_HiddenItemsCount(t *testing.T) {
 	}
 }
 
+// TestNumbering_SkippedLevelsCount numbers the items of a level that a
+// deeper one passed over from the number the deeper one showed for it.
+func TestNumbering_SkippedLevelsCount(t *testing.T) {
+	t.Parallel()
+	var body strings.Builder
+	for _, it := range []struct{ num, lvl string }{{"1", "0"}, {"1", "2"}, {"1", "2"}, {"1", "1"}, {"1", "0"}, {"1", "1"}, {"2", "2"}, {"2", "0"}} {
+		body.WriteString(`<w:p><w:pPr><w:numPr><w:ilvl w:val="` + it.lvl + `"/><w:numId w:val="` + it.num + `"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`)
+	}
+	var got []string
+	for _, n := range role(build(t, body.String(), map[string]string{"word/numbering.xml": listNumbering}).root, "LI") {
+		got = append(got, strings.TrimSpace(textOf(n.Marker)))
+	}
+	if g, want := strings.Join(got, " "), "1. 1.1.1 1.1.2 1.b) 2. 2.a) 2.1.1 5."; g != want {
+		t.Errorf("labels %q, want %q", g, want)
+	}
+}
+
 // TestNumbering_LabelSlots sets a label's characters in the typefaces of
 // their slots, as Word prints them: the number of decimalEnclosedCircle
 // and a bullet under hint eastAsia in the East Asian typeface, MS Mincho

@@ -251,20 +251,27 @@ func (ni *numInstance) levelOf(ilvl int) *level {
 // its label and its ordinal (17.9.6: the counters of the abstract
 // numbering continue across its instances; a level restarts after a
 // higher one unless lvlRestart says otherwise; a startOverride restarts
-// its level at the instance's first use).
+// its level at the instance's first use). A level above ilvl that has no
+// item yet takes its first number, which the label shows, and its next
+// item the one after.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 648/648893.docx: after a heading 2 of level 0 and two
+//     items of level 3, the first item of level 1 prints 2.2.
+//   - litho/docx numbering-multilevel: after items 4. and 4.1.1.1. of
+//     levels 0 and 3, the next item of level 1 prints 4.2.
+//   - govdocs/docx 502/502911.docx and openxmlsdk/docx
+//     v2FxTestFiles/wordprocessing/mixed_features/MSDN_-_EULA.docx: the
+//     first item of a level that a deeper item passed over prints 2 and b.
 func (ni *numInstance) next(ilvl int) (string, int) {
 	a := ni.abs
-	lv := ni.levelOf(ilvl)
-	if s := ni.starts[ilvl]; s != nil && !ni.restarted[ilvl] {
-		ni.restarted[ilvl] = true
-		a.counters[ilvl] = *s - 1
-		a.used[ilvl] = true
+	for higher := range ilvl {
+		if !a.used[higher] {
+			ni.count(higher)
+		}
 	}
-	if !a.used[ilvl] {
-		a.counters[ilvl] = lv.start - 1
-		a.used[ilvl] = true
-	}
-	a.counters[ilvl]++
+	ni.count(ilvl)
 	for deeper := ilvl + 1; deeper < maxLevels; deeper++ {
 		dl := ni.levelOf(deeper)
 		if dl.restart == 0 || dl.restart > 0 && dl.restart-1 < ilvl {
@@ -273,6 +280,22 @@ func (ni *numInstance) next(ilvl int) (string, int) {
 		a.used[deeper] = false
 	}
 	return ni.label(ilvl), a.counters[ilvl]
+}
+
+// count moves the counter of level ilvl to its next number, its first when
+// the level restarts.
+func (ni *numInstance) count(ilvl int) {
+	a := ni.abs
+	if s := ni.starts[ilvl]; s != nil && !ni.restarted[ilvl] {
+		ni.restarted[ilvl] = true
+		a.counters[ilvl] = *s - 1
+		a.used[ilvl] = true
+	}
+	if !a.used[ilvl] {
+		a.counters[ilvl] = ni.levelOf(ilvl).start - 1
+		a.used[ilvl] = true
+	}
+	a.counters[ilvl]++
 }
 
 // label formats the lvlText of level ilvl: each %n stands for level n's
