@@ -181,6 +181,7 @@ var faces = [...]face{
 	{family: "comic sans ms", ascent: 2257.0 / 2048, line: 2257.0 / 2854, typo: 1638.0 / 2202},
 	{family: "century", ascent: 2019.0 / 2048, line: 2019.0 / 2461, typo: 1516.0 / 1915},
 	{family: "century schoolbook", ascent: 2019.0 / 2048, line: 2019.0 / 2461, typo: 1516.0 / 1915},
+	{family: "book antiqua", ascent: 1967.0 / 2048, line: 1967.0 / 2545, typo: 1489.0 / 2067},
 	{family: "bookman old style", ascent: 1831.0 / 2048, line: 1831.0 / 2304, typo: 1467.0 / 1928},
 	{family: "arial narrow", ascent: 1888.0 / 2048, line: 1888.0 / 2319, typo: 1491.0 / 1922},
 	{family: "lucida sans typewriter", ascent: 1900.0 / 2048, line: 1900.0 / 2320, typo: 1579.0 / 1999},
@@ -255,7 +256,8 @@ func Substitute(family string) string {
 //     11.1% and 0.5%; DejaVu Serif Condensed than Rockwell 0.1% and 3.8%;
 //     Century Gothic than Poppins Light -2.2%; Noto Sans than Lucida Sans
 //     Unicode -3.4%; DejaVu Sans Mono than Consolas 9.5%, every other
-//     fixed-pitch face 9.1% or more.
+//     fixed-pitch face 9.1% or more; P052, which Palatino Linotype takes,
+//     than Book Antiqua 0.0% in its four styles.
 //   - govdocs/docx: 216/216688.docx sets code in Consolas, whose lines are
 //     1.17 em tall: DejaVu Sans Mono's are 1.16, Noto Sans Mono's 1.36.
 //   - No reference embeds a bold face of the seven families marked one, not
@@ -282,6 +284,7 @@ var standIns = [...]struct {
 	{"arial unicode ms", "arial", true},
 	{"microsoft sans serif", "arial", true},
 	{"franklin gothic medium cond", "arial narrow", true},
+	{"book antiqua", "palatino linotype", false},
 	{"constantia", "cambria", false},
 	{"garamond", "times new roman", false},
 	{"goudy old style", "times new roman", false},
@@ -362,6 +365,7 @@ var digits = [...]struct {
 	{"aptos", 1094, 416},
 	{"aptos narrow", 1038, 383},
 	{"arial unicode ms", 1139, 569},
+	{"book antiqua", 1024, 512},
 	{"candara", 1130, 444},
 	{"consolas", 1126, 1126},
 	{"constantia", 1119, 514},
