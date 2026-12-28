@@ -193,8 +193,8 @@ func TestOptimalHeights_ExcelFitRows(t *testing.T) {
 // Excel knows (RefitStored) that store a height without customHeight:
 // each takes the fit of its cells' fonts, lower or higher than the
 // stored height, an empty styled cell's font included, and sets its
-// bottom-aligned text above the deepest font; a row of wrapped text, a
-// custom row, a row without a stored height, a row of a thick border
+// bottom-aligned text above the deepest font, a wrapped cell beside a plain
+// one included; a row of wrapped text alone, a custom row, a row without a stored height, a row of a thick border
 // stored taller than its fit and a row holding a font of the theme's
 // scheme keep theirs.
 func TestOptimalHeights_ExcelRefitStored(t *testing.T) {
@@ -212,6 +212,7 @@ func TestOptimalHeights_ExcelRefitStored(t *testing.T) {
 		{Index: 6, Cells: []Cell{textCell(0, "label", nil), textCell(1, "twenty", c20)}},
 		{Index: 7, Height: stored, ThickBottom: true, Cells: []Cell{textCell(0, "label", nil)}},
 		{Index: 8, Height: stored, Cells: []Cell{textCell(0, "label", nil), textCell(1, "theme", theme)}},
+		{Index: 9, Height: stored, Cells: []Cell{textCell(0, "label", nil), textCell(1, "wraps", wrap)}},
 	}}
 	for _, refit := range []bool{false, true} {
 		doc := excelDoc(sh)
@@ -219,9 +220,9 @@ func TestOptimalHeights_ExcelRefitStored(t *testing.T) {
 		b := newBuilder(context.Background(), doc, pinnedFonts(t), office.Options{})
 		g := newGrid(t.Context(), doc, sh)
 		b.heightsOf(t, g)
-		want := []float64{250, math.Round(10 / excelPixel), 250, 250, 250, 250, 121, 250, 250}
+		want := []float64{250, math.Round(10 / excelPixel), 250, 250, 250, 250, 121, 250, 250, 250}
 		if refit {
-			want = []float64{121, 121, 211, 211, 250, 250, 121, 250, 250}
+			want = []float64{121, 121, 211, 211, 250, 250, 121, 250, 250, 121}
 		}
 		for r, w := range want {
 			if got := math.Round(g.rowHeight(r) / excelPixel); got != w {
@@ -327,9 +328,9 @@ func TestOptimalHeights_CalcStandard(t *testing.T) {
 	}
 }
 
-// TestFittedRow locks that Excel's fitted rows of a Microsoft family drawn
-// by another face come from the table at the sizes it lists, for a family
-// some face serves and one none does, and nowhere else.
+// TestFittedRow locks that Excel's fitted rows of a Microsoft family come from
+// the table at the sizes it lists, for a family another face draws, its own
+// does or none does, and nowhere else.
 func TestFittedRow(t *testing.T) {
 	t.Parallel()
 	m := newMeasurer(t.Context(), pinnedFonts(t), "")
@@ -342,6 +343,9 @@ func TestFittedRow(t *testing.T) {
 		{"comic sans ms by comic relief", font{families: []string{"Comic Sans MS"}, size: 20}, 42, true},
 		{"case and spaces", font{families: []string{" comic SANS ms "}, size: 10}, 21, true},
 		{"yu gothic served by none", font{families: []string{"Yu Gothic"}, size: 20}, 44, true},
+		{"verdana by itself", font{families: []string{"Verdana"}, size: 10}, 17, true},
+		{"italic", font{families: []string{"Verdana"}, size: 10, italic: true}, 17, true},
+		{"italic outside", font{families: []string{"Georgia"}, size: 10, italic: true}, 0, false},
 		{"size outside", font{families: []string{"Comic Sans MS"}, size: 16}, 0, false},
 		{"bold", font{families: []string{"Comic Sans MS"}, size: 20, bold: true}, 0, false},
 		{"family outside", font{families: []string{"Calibri"}, size: 20}, 0, false},

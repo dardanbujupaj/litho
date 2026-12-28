@@ -1016,18 +1016,19 @@ func (m *measurer) screenLine(f font) float64 {
 }
 
 // fittedRow returns the row Excel fits to a line of f, in screen pixels,
-// where [excelFittedRows] lists f's first family at its size and another
-// face draws it; false otherwise.
+// where [excelFittedRows] lists f's first family at its size; false
+// otherwise.
 func (m *measurer) fittedRow(f font) (float64, bool) {
-	if f.bold || f.italic || len(f.families) == 0 {
+	if f.bold || len(f.families) == 0 {
 		return 0, false
 	}
 	family := strings.ToLower(strings.TrimSpace(f.families[0]))
-	px, ok := excelFittedRows[excelFace{family, f.size}]
-	if !ok {
-		return 0, false
+	face := excelFace{family, f.size}
+	if f.italic {
+		face.family += " italic"
 	}
-	if fc := m.fonts.Match(m.textStyle(f)); fc != nil && strings.EqualFold(fc.Family(), family) {
+	px, ok := excelFittedRows[face]
+	if !ok {
 		return 0, false
 	}
 	return px, true

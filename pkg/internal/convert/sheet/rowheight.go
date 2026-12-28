@@ -276,9 +276,10 @@ func (b *builder) storedLines(pb *pageBuilder, ri int, c *Cell, least float64) f
 // It reports false for a row that keeps the height it stores: one Excel
 // grows for a thick border ([builder.thickHeight]), one holding a font of the theme's
 // scheme, which Excel prints at the height it stores, or a face no font
-// serves, whose height litho cannot measure; and one Excel's rule is not
-// known for, holding wrapped, broken or turned text, or no cell to
-// measure. cellFit is the fit of one cell.
+// serves, whose height litho cannot measure; one whose cells all wrap; and
+// one Excel's rule is not known for, holding broken or turned text or text
+// wrapped across merged cells, or no cell to measure. cellFit is the fit of
+// one cell; a wrapped one counts its lines ([builder.storedLines]).
 //
 // # Corpus evidence
 //
@@ -298,9 +299,14 @@ func (b *builder) storedLines(pb *pageBuilder, ri int, c *Cell, least float64) f
 //     standard row: 18 pages, where the stored heights give 19.
 //   - poi/xlsx: 56644.xlsx prints its rows of Calibri cells of the minor
 //     scheme stored 14.45 points tall as stored; 57171_57163_57165.xlsx
-//     its Verdana 24 row stored 29.25 points tall as stored; 61652.xlsx,
+//     its Verdana 24 row stored 29.25 points tall as stored;
+//     FormatConditionTests.xlsx and NumberFormatTests.xlsx their rows of
+//     wrapped and plain Verdana 10 cells stored 14 and 28 points tall at one
+//     and two standard rows; 61652.xlsx,
 //     53798.xlsx, 57423.xlsx and FillWithoutColor.xlsx their rows of a
 //     thick bottom border stored 15.75 and 16.5 points tall as stored.
+//   - libreoffice/xlsx: sc/pivottable_invalid_formats.xlsx prints its rows of
+//     wrapped Arial 10 cells alone, stored 13.2 points tall, as stored.
 func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) float64) (float64, bool) {
 	if row.ThickTop || row.ThickBottom {
 		return 0, false
@@ -319,7 +325,7 @@ func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) flo
 		}
 		return false
 	}
-	need := 0.0
+	need, plain := 0.0, false
 	for i := range row.Cells {
 		c := &row.Cells[i]
 		if c.Column < 0 || c.Column >= g.colEnd {
@@ -341,12 +347,20 @@ func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) flo
 			continue
 		}
 		al := g.style(ri, c.Column, c).Align
-		if al.Wrap || al.Rotation != 0 || al.Stacked || strings.Contains(c.Value.Text, "\n") || known(c) {
+		if al.Rotation != 0 || al.Stacked || !al.Wrap && strings.Contains(c.Value.Text, "\n") || known(c) {
 			return 0, false
+		}
+		if al.Wrap {
+			if m, ok := g.merges[[2]int{ri, c.Column}]; ok && m.LastColumn > m.FirstColumn {
+				return 0, false
+			}
+			need = max(need, b.storedLines(&pageBuilder{builder: b, g: g}, ri, c, 0))
+		} else {
+			plain = true
 		}
 		need = max(need, cellFit(ri, c))
 	}
-	return min(need, maxSide), need > 0
+	return min(need, maxSide), need > 0 && plain
 }
 
 // calcStyledHeight returns the least optimal height Calc gives row: its
@@ -490,12 +504,10 @@ type excelFace struct {
 
 // excelFittedRows are the rows, in screen pixels with the cell's 2 pixels
 // of insets, Excel fits to a line of a regular Microsoft family at the
-// sizes a print measured: 10, 11, 12 and 20 points. GDI sizes those faces
-// from their own pixel extents and metrics, which the faces litho draws
-// them with do not carry. Where the face served is the Microsoft one, its
-// own line wins ([measurer.screenLine]), as its VDMX extents win for the
-// standard row (xlsx pixelStandardRow); a size or style outside the table
-// is fitted as before.
+// sizes a print measured, an italic face under its family's name and
+// "italic". GDI sizes those faces from their own pixel extents and metrics,
+// which the faces litho draws them with do not carry. A size or style outside
+// the table takes its face's line ([measurer.screenLine]).
 //
 // # Corpus evidence
 //
@@ -507,12 +519,15 @@ type excelFace struct {
 //     to 24 pixels off, and 2 plus the Microsoft faces' win ascent and
 //     descent rounded at the screen size misses most of them.
 //   - poi/xlsx: NumberFormatApproxTests.xlsx and three more books whose
-//     Normal font is Verdana 10 (standard row 18 pixels) print their
+//     Normal font is Verdana 10 (standard row 17 pixels) print their
 //     Lucida Sans Typewriter 10 rows as litho fits them: a row the print
 //     shows at the standard row is not in the table.
-//     Century and Century Schoolbook, drawn in C059, fit Excel's rows;
-//     Tahoma, drawn in Wine's Tahoma, is the family itself and keeps its
-//     line, 35 pixels at 20 points where Excel prints 34.
+//     Century and Century Schoolbook, drawn in C059, fit Excel's rows.
+//   - poi/xlsx: DateFormatTests.xlsx prints its rows of Verdana 10, upright
+//     and italic, at its standard row of 17 pixels, and 48962.xlsx its rows of
+//     a Verdana 16 cell 165 printer pixels tall, 26 screen pixels.
+//   - Georgia 10, Tahoma 10 and Book Antiqua 10 are the standard rows of books
+//     of those fonts (xlsx deviceStandardRows).
 var excelFittedRows = map[excelFace]float64{
 	{"comic sans ms", 10}: 21, {"comic sans ms", 11}: 22, {"comic sans ms", 12}: 26, {"comic sans ms", 20}: 42,
 	{"century gothic", 11}: 22, {"century gothic", 12}: 23, {"century gothic", 20}: 35,
@@ -520,7 +535,9 @@ var excelFittedRows = map[excelFace]float64{
 	{"arial narrow", 11}: 22, {"arial narrow", 12}: 21, {"arial narrow", 20}: 34,
 	{"lucida sans typewriter", 12}: 21, {"lucida sans typewriter", 20}: 34,
 	{"lucida console", 12}: 21, {"lucida console", 20}: 34,
-	{"georgia", 12}: 21, {"georgia", 20}: 34,
+	{"book antiqua", 10}: 18,
+	{"tahoma", 10}:       17, {"tahoma", 20}: 34, {"verdana", 10}: 17, {"verdana italic", 10}: 17, {"verdana", 16}: 26,
+	{"georgia", 10}: 17, {"georgia", 12}: 21, {"georgia", 20}: 34,
 	{"segoe ui", 11}: 22, {"segoe ui", 12}: 23, {"segoe ui", 20}: 41,
 	{"ms mincho", 12}: 21, {"ms mincho", 20}: 32,
 	{"ms gothic", 12}: 21, {"ms gothic", 20}: 32,

@@ -58,7 +58,7 @@ func TestRead_ColumnsAndRows(t *testing.T) {
 	}
 	doc, _ := readBytes(t, oneSheet(t, `<cols><col min="3" max="4" width="10" customWidth="1"/><col min="1" max="1" width="2"/>`+
 		`<col min="4" max="6" hidden="1"/><col min="8" max="8" style="0"/><col min="9" max="9"/></cols>`+
-		`<sheetData><row r="2" ht="30" customHeight="1"><c r="A2"><v>1</v></c></row><row r="3" ht="40"><c r="A3"><v>1</v></c></row><row r="5" hidden="1" s="0" customFormat="1"/>`+
+		`<sheetData><row r="2" ht="30" customHeight="1"><c r="A2"><v>1</v></c></row><row r="3" ht="39"><c r="A3"><v>1</v></c></row><row r="5" hidden="1" s="0" customFormat="1"/>`+
 		`<row r="7" s="0"/><row><c><v>1</v></c><c r="1_1"><v>2</v></c><c r="E8"/><c r="E8" t="b"><v>1</v></c></row></sheetData>`))
 	sh := doc.Sheets[0]
 	want := []sheet.Column{{First: 0, Last: 0, Width: 11.04}, {First: 2, Last: 3, Width: 55.2}, {First: 4, Last: 5, Hidden: true}, {First: 7, Last: 7}}
@@ -80,12 +80,12 @@ func TestRead_ColumnsAndRows(t *testing.T) {
 	if !slices.Equal(idx, []int{1, 2, 4, 7}) {
 		t.Fatalf("rows %v, want 1, 2, 4 and 7", idx)
 	}
-	// 40 and 53.33 screen pixels times 100 over 17, truncated: 235 and 313
+	// 40 and 52 screen pixels times 100 over 17, truncated: 235 and 305
 	// printer pixels.
 	if r := sh.Rows[0]; math.Abs(r.Height-28.2) > 1e-9 || !r.CustomHeight {
 		t.Errorf("row 2 = %+v", r)
 	}
-	if r := sh.Rows[1]; math.Abs(r.Height-37.56) > 1e-9 || r.CustomHeight {
+	if r := sh.Rows[1]; math.Abs(r.Height-36.6) > 1e-9 || r.CustomHeight {
 		t.Errorf("row 3 = %+v, want the stored height of a row without a custom one", r)
 	}
 	if r := sh.Rows[2]; !r.Hidden || r.Style == nil {
@@ -750,6 +750,10 @@ func TestRead_StandardRowHeights(t *testing.T) {
 		{"Gill Sans MT", "11", "17.25", 140, nil, nil},
 		{"Perpetua", "11", "15.75", 113, nil, nil},
 		{"Tw Cen MT", "11", "14.25", 113, nil, nil},
+		{"Book Antiqua", "10", "13.5", 110, []float64{15}, []float64{122}},
+		{"Georgia", "10", "12.75", 104, []float64{18.75}, []float64{152}},
+		{"Tahoma", "10", "12.75", 108, []float64{12.75}, []float64{108}},
+		{"Verdana", "10", "12.75", 108, []float64{23.25}, []float64{196}},
 		// A face whose VDMX table records its pixel extents
 		// ([pixelStandardRow]): 124 printer and 22 screen pixels.
 		{"Trebuchet MS", "11", "16.5", 124, []float64{12.75, 18}, []float64{95, 135}},
@@ -757,7 +761,7 @@ func TestRead_StandardRowHeights(t *testing.T) {
 		styles := strings.Replace(strings.Replace(minimalStyles, "Test Sans", tc.family, 1), `<sz val="11"/>`, `<sz val="`+tc.size+`"/>`, 1)
 		var rows strings.Builder
 		for i, h := range tc.rows {
-			fmt.Fprintf(&rows, `<row r="%d" ht="%g"><c r="A%d"><v>1</v></c></row>`, i+1, h, i+1)
+			fmt.Fprintf(&rows, `<row r="%d" ht="%g" customHeight="1"><c r="A%d"><v>1</v></c></row>`, i+1, h, i+1)
 		}
 		xml := `<sheetFormatPr defaultRowHeight="` + tc.defHeight + `"/><sheetData>` + rows.String() + `</sheetData>`
 		data := zipFiles(t, workbookFiles([]testSheet{{name: "S", xml: xml}}, styles, "", "", nil))
@@ -772,6 +776,34 @@ func TestRead_StandardRowHeights(t *testing.T) {
 		for i, r := range sh.Rows {
 			if got := math.Round(r.Height / printerPixel); got != tc.height[i] {
 				t.Errorf("%s %s: a row of %v points prints %v printer pixels, want %v", tc.family, tc.size, tc.rows[i], got, tc.height[i])
+			}
+		}
+	}
+}
+
+// TestRead_RowOfAnotherScreen checks which rows without customHeight keep the
+// height they store: in a book Excel measures, those of whole screen pixels,
+// 15 points but not the 14 a Mac stores; every one in a book whose fonts it
+// knows.
+func TestRead_RowOfAnotherScreen(t *testing.T) {
+	t.Parallel()
+	rows := `<sheetData><row r="1" ht="14"><c r="A1"><v>1</v></c></row><row r="2" ht="15"><c r="A2"><v>1</v></c></row><row r="3" ht="14" customHeight="1"><c r="A3"><v>1</v></c></row></sheetData>`
+	for _, tc := range []struct {
+		name, fonts string
+		kept        []bool
+	}{
+		{"measured", "<fonts>", []bool{false, true, true}},
+		{"known", `<fonts xmlns:x14ac="` + nsX14ac + `" x14ac:knownFonts="1">`, []bool{true, true, true}},
+	} {
+		styles := strings.Replace(strings.Replace(minimalStyles, "<fonts>", tc.fonts, 1), "Test Sans", "Carlito", 1)
+		data := zipFiles(t, workbookFiles([]testSheet{{name: "S", xml: rows}}, styles, "", "", nil))
+		doc, _, err := load(context.Background(), bytes.NewReader(data), pinnedFonts(t), office.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range doc.Sheets[0].Rows {
+			if (r.Height > 0) != tc.kept[i] {
+				t.Errorf("%s: row %d is %v points tall, want its height kept: %v", tc.name, i+1, r.Height, tc.kept[i])
 			}
 		}
 	}

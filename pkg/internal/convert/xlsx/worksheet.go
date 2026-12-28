@@ -344,6 +344,26 @@ func (r *reader) rowHeight(ht float64) float64 {
 	return math.Floor(px+1e-6) * printerPixel
 }
 
+// wholePixels reports whether ht points are a whole number of Excel's screen
+// pixels, as every height Excel measures on Windows is. A Mac, which has 72
+// pixels an inch, and LibreOffice store others.
+//
+// # Corpus evidence
+//
+//   - poi/xlsx: DateFormatTests.xlsx, 48962.xlsx, FormatChoiceTests.xlsx and
+//     NumberFormatApproxTests.xlsx, saved by Excel for Mac without
+//     knownFonts, print their rows stored 14, 20 and 26 points tall without
+//     customHeight at the fit of their Verdana 10, Verdana 16 and wrapped
+//     text, 17, 26 and 34 screen pixels.
+//   - govdocs/xlsx 848990.xlsx, 528206.xlsx, poi/xlsx 45544.xlsx,
+//     libreoffice/xlsx sc/invalid_ext_data_validation.xlsx and twelve more
+//     books without knownFonts print their rows stored taller than their
+//     text, whole screen pixels all, as stored.
+func wholePixels(ht float64) bool {
+	px := float64(ht * screenPixelsPerPoint)
+	return math.Abs(px-math.Round(px)) < 0.05
+}
+
 // columns reads the column ranges (ECMA-376 Part 1, 18.3.1.13 col),
 // sorted and without overlap, the later of two overlapping ranges cut.
 func (w *sheetReader) columns(cols *ooxml.Element) {
@@ -418,7 +438,11 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 		next = idx + 1
 		row := sheet.Row{Index: idx, CustomHeight: boolAttr(re, "customHeight"), Hidden: boolAttr(re, "hidden"), ThickTop: boolAttr(re, "thickTop"), ThickBottom: boolAttr(re, "thickBot")}
 		if v, err := strconv.ParseFloat(attr(re, "ht"), 64); err == nil && numeric.PositiveFinite(v) {
-			row.Height = r.rowHeight(v)
+			// Excel measures again a row whose height no screen of its own
+			// gives, in a book it measures (sheet.Document.FitRows).
+			if row.CustomHeight || w.customDefault || r.styles.knownFonts || r.normalUnserved || wholePixels(v) {
+				row.Height = r.rowHeight(v)
+			}
 		} else if w.customDefault && !row.ThickTop && !row.ThickBottom {
 			// A custom default height is the row's own; Excel fits a row
 			// of a thick border whatever the default.

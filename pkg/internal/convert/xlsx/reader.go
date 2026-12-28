@@ -477,6 +477,17 @@ type deviceFace struct {
 //     17.25, 15.75 and 14.25 points; govdocs/xlsx 214/214553.xlsx, Eras Light
 //     ITC 10, prints 76 at 73% and stores 12.75. The metrics of those faces
 //     give up to 24 printer pixels less.
+//   - openxmlsdk/xlsx O12_templates, the same way: rows without a height print
+//     100 printer pixels apart at 96% for Georgia 10
+//     (WeeklyMealPlanner_TP10193251.xltx, default stored as 12.75 points) and
+//     65 at 60% for Verdana 10 (TimeCard_TP10073886.xltx, 12.75), whose rows
+//     of 23.25 points, 31 screen pixels, print 118; rows of 15 points print
+//     122 for Book Antiqua 10 (GeneralLedger_TP10073880.xltx; its default is
+//     stored as 13.5 points in LoanAmortization_TP10073881.xltx). poi/xlsx
+//     54206.xlsx, Tahoma 10, prints its rows of 12.75 points 108. Rockwell 10
+//     (PortfolioAnalysis_TP10073883.xltx: rows of 21 screen pixels 94 at 75%)
+//     and Corbel 7.5 (EmployeeTimeCard_TP10192140.xltx) state all their rows:
+//     their print fixes the ratio of the two values alone.
 var deviceStandardRows = map[deviceFace][2]float64{
 	{"arial", 11}:                {114, 19},
 	{"liberation sans", 11}:      {114, 19},
@@ -501,7 +512,13 @@ var deviceStandardRows = map[deviceFace][2]float64{
 	{"ｍｓ ｐゴシック", 11}:             {102, 18},
 	{"ms gothic", 11}:            {102, 18},
 	{"ｍｓ ゴシック", 11}:              {102, 18},
+	{"book antiqua", 10}:         {110, 18},
+	{"corbel", 7.5}:              {84, 14},
 	{"eras light itc", 10}:       {104, 17},
+	{"georgia", 10}:              {104, 17},
+	{"rockwell", 10}:             {107, 18},
+	{"tahoma", 10}:               {108, 17},
+	{"verdana", 10}:              {108, 17},
 	{"franklin gothic book", 11}: {124, 21},
 	{"gill sans mt", 10}:         {126, 20},
 	{"gill sans mt", 11}:         {140, 23},
