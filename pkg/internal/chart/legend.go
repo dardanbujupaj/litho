@@ -279,11 +279,11 @@ func (rd *renderer) legend(page typeset.Rect, rem *typeset.Rect) {
 	if !side {
 		maxText = rem.Width
 	}
-	// sized is the rectangle of a legend beside the plot area whose size
-	// the file states, under Office's rules: its entries break at its
-	// width and spread over its height (officeSizedRows).
+	// sized is the rectangle of a legend whose size the file states, under
+	// Office's rules: its entries break at its width and spread over its
+	// height (officeSizedRows).
 	var sized typeset.Rect
-	if l := lg.Layout; l != nil && rd.office() && side {
+	if l := lg.Layout; l != nil && rd.office() {
 		if lr := l.rect(page); lr.Width > 0 && lr.Height > 0 {
 			sized = lr
 		}
@@ -291,12 +291,12 @@ func (rd *renderer) legend(page typeset.Rect, rem *typeset.Rect) {
 	entries := rd.legendEntries(lg.Style, maxText)
 	symDist := max(minLegendSpacing, fs*0.22)
 	symH := float64(fs * 0.6)
-	if office || officeRows {
+	if office || officeRows || sized.Width > 0 {
 		symH, symDist = officeKey(entries, fs)
 	}
 	symW := symH
 	lineKey := lineKeyWidth
-	if office || officeRows {
+	if office || officeRows || sized.Width > 0 {
 		lineKey = officeLineKeyWidth(entries)
 	}
 	for _, e := range entries {
@@ -336,6 +336,9 @@ func (rd *renderer) legend(page typeset.Rect, rem *typeset.Rect) {
 	// legend and the text of its widest, kept or not, which every kept
 	// entry is centred on (officeSizedTop, officeSizedLeft).
 	tallest, widest := 0.0, 0.0
+	// oneSizedRow is a sized legend of one row of entries, each after a gap
+	// of rowGap points (officeSizedGap).
+	oneSizedRow, rowGap := false, 0.0
 	switch {
 	case sized.Width > 0:
 		for _, e := range entries {
@@ -343,9 +346,17 @@ func (rd *renderer) legend(page typeset.Rect, rem *typeset.Rect) {
 			widest = max(widest, e.label.w)
 		}
 		cols = officeSizedColumns(sized.Width, widest, fs, inset, n)
-		rows = min(officeSizedRows(entries, sized.Height, fs), (n+cols-1)/cols)
+		if officeSizedGap(entries, sized.Width, fs, inset) >= 0 {
+			cols = n
+		}
+		rows = (n + cols - 1) / cols
+		cols = (n + rows - 1) / rows
+		rows = min(officeSizedRows(entries, sized.Height, fs), rows)
 		n = min(n, rows*cols) // fits int: rows*cols < 2*len(entries): cols <= n, rows <= ceil(n/cols)
 		entries = entries[:n]
+		if oneSizedRow = rows == 1 && n > 1; oneSizedRow {
+			rowGap = officeSizedGap(entries, sized.Width, fs, inset)
+		}
 	case officeRows:
 		// Office keeps a legend beside the plot area in one column and
 		// drops the entries its height does not hold (officeSideRows).
@@ -486,8 +497,15 @@ func (rd *renderer) legend(page typeset.Rect, rem *typeset.Rect) {
 		entriesTop = buttons
 	}
 	cx := x + leftPad
+	left := x
 	for c := 0; c < cols; c++ {
-		if sized.Width > 0 {
+		switch {
+		case oneSizedRow:
+			// The free width stands before each entry and after the last.
+			left += rowGap + officeSizedKey(fs, inset)
+			cx = left - symPlus
+			left += entries[c].label.w
+		case sized.Width > 0:
 			// Each column takes an equal share of the stated width
 			// (officeSizedColumns); its entries stand across it as the
 			// widest would (officeSizedLeft), and in their bands as the
@@ -511,7 +529,7 @@ func (rd *renderer) legend(page typeset.Rect, rem *typeset.Rect) {
 			}
 			lineH := e.label.lineH[0]
 			sy := top + float64((lineH-symH)/2)
-			if office || officeRows {
+			if office || officeRows || sized.Width > 0 {
 				l := e.label.lines[0]
 				base := top + float64((lineH-l.Ascent-l.Descent)/2) + l.Ascent
 				sy = base - float64(fs*officeKeyRaise) - float64(symH/2)
@@ -699,11 +717,10 @@ func officeSideRows(page, rem typeset.Rect, n int, pitch, yPad, yOff float64) in
 	return max(1, min(n, fit))
 }
 
-// officeSizedRows returns how many of entries a legend beside the plot
-// area, h points high as the file states it, holds under Office's rules,
-// for its font size in points: the most, at least one, whose equal bands of
-// the height each hold the lines of the tallest entry of the legend, kept
-// or not, at the size PowerPoint prints them, rounded to
+// officeSizedRows returns how many rows of entries a legend h points high,
+// as the file states it, holds under Office's rules, for its font size in
+// points: the most, at least one, whose equal bands of the height each hold
+// the lines of the tallest entry of the legend, kept or not, at the size PowerPoint prints them, rounded to
 // powerPointSizeStep, whatever the face's line height. Each entry breaks at
 // the stated width less its key, inside a word when a word is wider
 // (legend), and the entries kept share the height in their bands
@@ -776,15 +793,16 @@ func officeSizedRows(entries []legendEntry, h, size float64) int {
 	return numeric.ClampInt((h+0.01)/float64(float64(most)*line), 1, max(1, len(entries)))
 }
 
-// officeSizedColumns returns how many columns a legend beside the plot
-// area, w points wide as the file states it, lays its n entries out in
-// under Office's rules, for its font size in points: as many equal
+// officeSizedColumns returns the most columns a legend w points wide as the
+// file states it, on any side of the plot area, lays its n entries out in
+// under Office's rules when they do not fit in one row (officeSizedGap), for its font size in points: as many equal
 // columns, at least one and at most n, as each hold the widest entry's
 // text, widest points, unbroken, where officeSizedLeft puts it (inset
 // points from the column's edge at least), and officeSizedColumnPad after
-// it. The entries fill the columns row by row; the rows are as many as
-// the height holds (officeSizedRows) or as the entries need, whichever is
-// fewer.
+// it. The entries fill the columns row by row. They take the fewest rows
+// those columns need, then the fewest columns those rows need; the rows
+// printed are as many as the height holds (officeSizedRows), and Office
+// leaves the entries of the others out.
 //
 // # Corpus evidence
 //
@@ -809,6 +827,17 @@ func officeSizedRows(entries []legendEntry, h, size float64) int {
 //     102.5 pt; the text placed by officeSizedLeft ends 1.68 and 1.20 pt
 //     before the column's end where PowerPoint keeps one column, 2.05 and
 //     1.99 pt where it makes two.
+//   - govdocs/pptx: 545393.pptx, PowerPoint: a legend over the plot area,
+//     612.6 pt wide, sets eight line series, the widest name 129 pt, in
+//     three columns 204.4 pt apart and three rows; one under it, 554.1 pt
+//     wide, seven, the widest 161 pt, in two columns 277.3 pt apart and four
+//     rows, each row a share of the height.
+//   - poi/pptx: slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx,
+//     PowerPoint: five 16 pt entries under the plot area in one column, 25.2
+//     pt apart, a fifth of the stated height.
+//   - openxmlsdk/xlsx: O14ISOStrict/Excel/xl8galry.xlsx's tenth page, Excel:
+//     ten entries of 37 pt at most in 380.7 pt, room for seven columns,
+//     stand in rows of five.
 func officeSizedColumns(w, widest, size, inset float64, n int) int {
 	cols := 1
 	for k := 2; k <= n; k++ {
@@ -894,7 +923,50 @@ func officeSizedTop(y, h float64, r, rows int, tallest float64) float64 {
 //     Excel: two two-line 8 pt entries as wide as the text width allows
 //     start their text 9.55 pt from the legend's edge, 1.19 em.
 func officeSizedLeft(x, w, widest, size, inset float64) float64 {
-	return x + max(inset, float64((w-widest)/2)+float64(size*officeSizedShift))
+	return x + max(inset, float64((w-widest)/2)+float64(officeSizedKey(size, inset)/2))
+}
+
+// officeSizedKey returns the room, in points, the key of an entry of a
+// sized Office legend takes before its text, its pad included, for its font
+// size in points and the inset of its text (officeSizedLeft): a square
+// key's is twice officeSizedShift, a line key's as much more as the line is
+// longer than the square.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 545393.pptx, PowerPoint: line series in columns 204.2
+//     and 277.1 pt wide start their texts 13.0 and 13.2 pt right of the
+//     widest one centred, in 12.1 and 12.3 pt text: half of the line, 19.2
+//     pt, and of twice officeSizedShift less the square, 12.7 and 12.8 pt.
+func officeSizedKey(size, inset float64) float64 {
+	return float64(2*size*officeSizedShift) + inset - float64(size*officeSizedInset)
+}
+
+// officeSizedGap returns the room, in points, Office leaves before each
+// entry of a sized legend of one row, w points wide, and after the last: an
+// equal share of the width the entries leave, each as wide as its own text
+// and the room of its key (officeSizedKey). It is negative when they do not
+// fit in one row; they then stand in columns of one width
+// (officeSizedColumns).
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 545393.pptx, PowerPoint: the legends of twelve charts,
+//     three to five entries in 11 to 16.5 pt text in 163 to 432 pt, stand in
+//     one row, eleven above or below the plot area and one beside it by its
+//     position. The distance from a text to the next is the same all along
+//     a legend, to 0.7 pt, whatever the texts' widths; litho's texts start
+//     0.3 to 1.5 pt left of PowerPoint's.
+//   - openxmlsdk/xlsx: O14ISOStrict/Excel/xl8galry.xlsx, Excel: three bottom
+//     legends whose stated height holds one row of 9.4 pt text print the
+//     first five of ten entries on two pages and the first two of three on a
+//     third, 70.4 pt apart, 34.0 pt from a text to the next and 53.8 pt
+//     apart: this rule on the entries kept gives 70.4, 34.0 and 53.8 pt.
+func officeSizedGap(entries []legendEntry, w, size, inset float64) float64 {
+	for _, e := range entries {
+		w -= officeSizedKey(size, inset) + e.label.w
+	}
+	return w / float64(len(entries)+1)
 }
 
 // The distances, in ems of its font, of a legend PowerPoint puts above or

@@ -3,6 +3,7 @@ package chart
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,6 +206,65 @@ func TestRender_OfficeSizedLegendColumns(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestRender_OfficeSizedLegendBelow holds a sized Office legend under the
+// plot area to its stated rectangle: entries that fit stand in one row
+// with equal gaps before, between and after them; those that do not, in
+// columns of one width; and rows the height does not hold are left out.
+func TestRender_OfficeSizedLegendBelow(t *testing.T) {
+	r := typeset.Rect{Width: 400, Height: 200}
+	layout := func(w, h float64, names ...string) (typeset.Rect, map[string]typeset.Point) {
+		c := officeChart(1, 2, 3)
+		c.PowerPoint = true
+		s := c.Groups[0].Series[0]
+		c.Groups[0].Series = nil
+		for i, n := range names {
+			c.Groups[0].Series = append(c.Groups[0].Series, &Series{Index: i, Name: n, Values: s.Values, Fill: s.Fill})
+		}
+		c.Legend = &Legend{Position: LegendBottom, Style: TextStyle{Size: 10, Color: typeset.Black}, Layout: &ManualLayout{X: 0.1, Y: 0.7, Width: w / r.Width, Height: h / r.Height}}
+		at := map[string]typeset.Point{}
+		walk(Render(context.Background(), ahem(t), c, r), 0, func(fr typeset.Fragment, _ int) {
+			if tx, ok := fr.(*typeset.Text); ok && slices.Contains(names, texts([]typeset.Fragment{tx})[0]) {
+				at[texts([]typeset.Fragment{tx})[0]] = tx.Origin
+			}
+		})
+		return c.Legend.Layout.rect(r), at
+	}
+	t.Run("one row", func(t *testing.T) {
+		box, at := layout(300, 20, "S", "TT", "UUUUUU")
+		if len(at) != 3 {
+			t.Fatalf("legend texts %v, want three", at)
+		}
+		g1 := at["TT"].X - (at["S"].X + 10)
+		g2 := at["UUUUUU"].X - (at["TT"].X + 20)
+		if math.Abs(g1-g2) > 1e-6 {
+			t.Errorf("gaps of %.3f and %.3f pt between the texts, want equal", g1, g2)
+		}
+		// The last gap has no key: it is the first one's room less the key.
+		first, last := at["S"].X-box.X, box.X+box.Width-(at["UUUUUU"].X+60)
+		if math.Abs(first-g1) > 1e-6 || last >= first || last <= 0 {
+			t.Errorf("%.3f pt before the first text and %.3f after the last, gap %.3f", first, last, g1)
+		}
+	})
+	t.Run("columns", func(t *testing.T) {
+		box, at := layout(190, 60, "AA", "BBBBBB", "CC", "DD", "EE")
+		if len(at) != 5 {
+			t.Fatalf("legend texts %v, want five", at)
+		}
+		for n, want := range map[string]typeset.Point{"BBBBBB": {X: 1}, "CC": {Y: 1}, "DD": {X: 1, Y: 1}, "EE": {Y: 2}} {
+			dx, dy := at[n].X-at["AA"].X, at[n].Y-at["AA"].Y
+			if math.Abs(dx-want.X*box.Width/2) > 1e-6 || math.Abs(dy-want.Y*box.Height/3) > 1e-6 {
+				t.Errorf("%s stands %.3f, %.3f pt from AA, want %.3f, %.3f", n, dx, dy, want.X*box.Width/2, want.Y*box.Height/3)
+			}
+		}
+	})
+	t.Run("one row of two held", func(t *testing.T) {
+		_, at := layout(160, 15, "AA", "BBBBBB", "CC", "DD")
+		if _, ok := at["BBBBBB"]; len(at) != 2 || !ok {
+			t.Errorf("legend texts %v, want AA and BBBBBB", at)
+		}
+	})
 }
 
 // TestRender_OfficeLegendPastBottom holds a placed Office legend whose
