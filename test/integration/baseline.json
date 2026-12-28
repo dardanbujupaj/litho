@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T16:22:44Z",
+  "captured_at": "2026-12-28T17:02:35Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -15000,7 +15000,7 @@
           },
           "score_tolerance": 0.02,
           "unscored": {
-            "214/214553.xlsx": "unscored: the reference draws ErasITC-Light, which no fixture font draws as it does; pages 6 against 6, text F1 0.983, link recall 1.000, layout 0.557, strict 0.000, outline recall 1.000",
+            "214/214553.xlsx": "unscored: the reference draws ErasITC-Light, which no fixture font draws as it does; pages 6 against 6, text F1 0.991, link recall 1.000, layout 0.633, strict 0.000, outline recall 1.000",
             "528/528206.xlsx": "unscored: the reference draws AgencyFB-Bold, which no fixture font draws as it does"
           }
         },
@@ -122679,7 +122679,7 @@
               "text_f1": 0.9206
             },
             "v2FxTestFiles/spreadsheet/O12_templates/EventBudget_TP10194064.xltx": {
-              "layout": 0.9414,
+              "layout": 0.9696,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -122688,13 +122688,13 @@
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/FamilyBudget_TP10188408.xltx": {
-              "layout": 0.935,
+              "layout": 0.9898,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 0.9946
+              "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/FitnessMen_TP10193649.xltx": {
               "layout": 0.7942,
@@ -122724,7 +122724,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/PayrollCalculator_TP10193213.xltx": {
-              "layout": 0.9509,
+              "layout": 0.9538,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -122769,12 +122769,12 @@
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/ShiftSchedule_TP10192013.xltx": {
-              "layout": 0.8544,
+              "layout": 0.9677,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0.5,
+              "strict": 1,
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/StatusReportforProjectSponsors_TP10204408.xltx": {
@@ -122787,13 +122787,13 @@
               "text_f1": 0.9846
             },
             "v2FxTestFiles/spreadsheet/O12_templates/TelephoneList_TP10196212.xltx": {
-              "layout": 0.9669,
+              "layout": 0.9947,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 0.9143
+              "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/TimeCard_TP10073886.xltx": {
               "layout": 0.9585,
@@ -122832,7 +122832,7 @@
               "text_f1": 0.9734
             },
             "v2FxTestFiles/spreadsheet/O12_templates/WeeklyMealPlanner_TP10193251.xltx": {
-              "layout": 0.913,
+              "layout": 0.9266,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -122991,16 +122991,16 @@
             "v2FxTestFiles/spreadsheet/O12_templates/BillingStatement_TP10073877.xltx": "unscored: the reference draws GillSansMT, GillSansMT-Bold, GillSansMT-BoldItalic, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/BloodPressureTracker_TP10073878.xltx": "unscored: the reference draws GillSansMT, GillSansMT-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/CheckRegister_TP10190983.xltx": "unscored: the reference draws AgencyFB-Reg, Corbel, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/DonutChart_TP10214150.xltx": "unscored: the reference draws TwCenMT-Bold, TwCenMT-Regular, which no fixture font draws as it does; pages 1 against 1, text F1 0.722, link recall 1.000, layout 0.478, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/DonutChart_TP10214150.xltx": "unscored: the reference draws TwCenMT-Bold, TwCenMT-Regular, which no fixture font draws as it does; pages 1 against 1, text F1 0.722, link recall 1.000, layout 0.510, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/spreadsheet/O12_templates/EmployeeTimeCard_TP10192140.xltx": "unscored: the reference draws Corbel, Corbel-Bold, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/ExpenseBudget_TP10089940.xltx": "unscored: the reference draws FranklinGothic-Book, FranklinGothic-Medium, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.722, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/ExpenseBudget_TP10089940.xltx": "unscored: the reference draws FranklinGothic-Book, FranklinGothic-Medium, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/ExpenseReport_TP10073879.xltx": "unscored: the reference draws Constantia, Constantia-Bold, Constantia-Italic, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/GeneralLedger_TP10073880.xltx": "unscored: the reference draws BookAntiqua, BookAntiqua-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/GroceryList_TP10196260.xltx": "unscored: the reference draws AgencyFB-Reg, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/LoanAmortization_TP10073881.xltx": "unscored: the reference draws BookAntiqua, BookAntiqua-Bold, LucidaSans-Demi, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.675, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/spreadsheet/O12_templates/PersonalBudget_TP10188514.xltx": "unscored: the reference draws Corbel, Corbel-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/PortfolioAnalysis_TP10073883.xltx": "unscored: the reference draws Rockwell, Rockwell-Bold, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/Projectto-dolist_TP10077385.xltx": "unscored: the reference draws Perpetua, Perpetua-Bold, which no fixture font draws as it does; pages 2 against 1, text F1 0.492, link recall 1.000, layout 0.128, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/Projectto-dolist_TP10077385.xltx": "unscored: the reference draws Perpetua, Perpetua-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/SimpleInvoice_TP10188486.xltx": "unscored: the reference draws Constantia, Constantia-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/TimeSheetBi_TP10196200.xltx": "unscored: the reference draws Constantia, Constantia-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/TrainingSchedule_TP10193844.xltx": "unscored: the reference draws Corbel, Corbel-Bold, Corbel-Italic, which no fixture font draws as it does",
