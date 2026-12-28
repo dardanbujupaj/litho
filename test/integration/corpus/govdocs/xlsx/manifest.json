@@ -1,0 +1,21 @@
+{
+  "name": "govdocs/xlsx",
+  "source": "govdocs/xlsx",
+  "pdf_root": "pdfs",
+  "inputs": {
+    "list": "documents.json",
+    "list_root": "sources"
+  },
+  "references": {
+    "dir": "references",
+    "engine": "microsoft",
+    "source_pin": "GOVDOCS_OOXML_THREADS"
+  },
+  "goldens": {
+    "diff": "goldens/diff"
+  },
+  "fetch": {
+    "zip": "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/zipfiles",
+    "pin": "GOVDOCS_OOXML_THREADS"
+  }
+}

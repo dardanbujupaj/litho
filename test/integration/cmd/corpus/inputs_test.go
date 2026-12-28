@@ -419,6 +419,7 @@ func TestFetchedOfficeListsAgree(t *testing.T) {
 		}, []string{"LICENSE"}},
 		{"govdocs", "GOVDOCS_THREADS", map[string][]string{"doc": {".doc"}, "xls": {".xls"}, "ppt": {".ppt"}}, nil},
 		{"govdocs", "GOVDOCS_RTF_THREADS", map[string][]string{"rtf": {".rtf"}}, nil},
+		{"govdocs", "GOVDOCS_OOXML_THREADS", map[string][]string{"docx": {".docx"}, "xlsx": {".xlsx"}, "pptx": {".pptx"}}, nil},
 	}
 	for _, s := range sources {
 		source := s.name

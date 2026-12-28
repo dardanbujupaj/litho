@@ -30,9 +30,9 @@ test/integration/
 │   │   ├── documents.json  Every PDF at the pin, by fixture ID and path (corpus update)
 │   │   ├── files.sha256    Their SHA-256 (corpus fetch checks each download)
 │   │   └── manifest.json
-│   ├── govdocs/                Govdocs1 (US government documents), fetched from five pinned threads
-│   │   ├── FIXTURES.md         The four corpora and how the Office documents were chosen
-│   │   ├── doc/, xls/, ppt/    As libreoffice/docx: manifest.json, documents.json, files.sha256
+│   ├── govdocs/                Govdocs1 (US government documents), fetched from its pinned threads
+│   │   ├── FIXTURES.md         The corpora and how the Office documents were chosen
+│   │   ├── doc/, docx/, …      As libreoffice/docx: manifest.json, documents.json, files.sha256
 │   │   └── pdf/
 │   │       ├── documents.json  Every PDF of the threads, by fixture ID and archive entry (corpus update)
 │   │       ├── files.sha256    Their SHA-256 (corpus fetch checks each download)
@@ -344,6 +344,9 @@ The cells that compare drawings take each side from a stated renderer. `render` 
 | `govdocs/rtf`      | 100 RTF documents                           | A sample of the RTF documents of every Govdocs1 thread, as `govdocs/doc`                                                                                                             |
 | `govdocs/xls`      | 100 Excel 97 to 2003 workbooks              | As `govdocs/doc`                                                                                                                                                                     |
 | `govdocs/ppt`      | 100 PowerPoint 97 to 2003 presentations     | As `govdocs/doc`                                                                                                                                                                     |
+| `govdocs/docx`     | 50 Word documents                           | A sample of the DOCX files of every Govdocs1 thread, as `govdocs/doc`                                                                                                                |
+| `govdocs/xlsx`     | 19 Excel workbooks                          | As `govdocs/docx`                                                                                                                                                                    |
+| `govdocs/pptx`     | 50 PowerPoint presentations                 | As `govdocs/docx`                                                                                                                                                                    |
 
 The counts of `litho/docx`, `litho/xlsx`, `litho/pptx`, `litho/epub` and `litho/email` are the documents `corpus build` writes under `testdata/litho/<format>/sources`: the parts trees, the paper and option documents it generates and the committed sources, then the hostile documents apart, each named `hostile-*` and listed in the corpus's `robustness.json`. `ls test/integration/testdata/litho/docx/sources | grep -vc '^hostile-'` counts the first, `grep -c '^  "hostile-' test/integration/corpus/litho/docx/robustness.json` the second.
 
@@ -353,7 +356,7 @@ Fixture ID format depends on the corpus's `profile_mode` (see manifest schema):
 - `none` (pdfjs): one fixture per PDF, ID = `<basename>`.
 - `auto` (govdocs/pdf, pdf20, facturx): one fixture per PDF, profile read from the document's XMP claim. Files claiming `PDF_A-Nx` or `PDF_UA-N` get ID = `<profile>/<basename>` and run compliance/remediation. Files with no claim get ID = `<basename>` and run only the profile-agnostic features (text, metadata).
 
-A converter corpus (`wpt`, `resvg`, `weasyprint`, `litho/html`, `litho/docx`, `litho/xlsx`, `litho/pptx`, `litho/odt`, `litho/ods`, `litho/odp`, `litho/csv`, `litho/epub`, `litho/email`, `libreoffice/*`, `poi/*`, `openxmlsdk/*`, `govdocs/doc`, `govdocs/rtf`, `govdocs/xls`, `govdocs/ppt`) lists source documents instead of PDFs, through its manifest's `inputs`. Its fixture IDs are the WPT paths of the tests (`css/CSS2/floats/float-001.html`), the resvg paths of the SVG tests (`shapes/rect/simple-case.svg`), the fixture file names (`test_float__test_float`), the source directory names (`invoice`), the parts directory names (`run-underline`, `hostile-deflate-bomb`), and, for a fetched LibreOffice test document, its directory and file name (`ooxmlexport/tdf123.docx`), or the module of a Calc, Impress, DrawingML or chart test and its file name (`sc/tdf123.xlsx`, `chart2/tdf456.ods`, `sd/tdf789.pptx`, `oox/tdf1.pptx`), `sd-data` for the Impress test directory itself (`sd-data/tdf2.odp`).
+A converter corpus (`wpt`, `resvg`, `weasyprint`, `litho/html`, `litho/docx`, `litho/xlsx`, `litho/pptx`, `litho/odt`, `litho/ods`, `litho/odp`, `litho/csv`, `litho/epub`, `litho/email`, `libreoffice/*`, `poi/*`, `openxmlsdk/*`, `govdocs/doc`, `govdocs/rtf`, `govdocs/xls`, `govdocs/ppt`, `govdocs/docx`, `govdocs/xlsx`, `govdocs/pptx`) lists source documents instead of PDFs, through its manifest's `inputs`. Its fixture IDs are the WPT paths of the tests (`css/CSS2/floats/float-001.html`), the resvg paths of the SVG tests (`shapes/rect/simple-case.svg`), the fixture file names (`test_float__test_float`), the source directory names (`invoice`), the parts directory names (`run-underline`, `hostile-deflate-bomb`), and, for a fetched LibreOffice test document, its directory and file name (`ooxmlexport/tdf123.docx`), or the module of a Calc, Impress, DrawingML or chart test and its file name (`sc/tdf123.xlsx`, `chart2/tdf456.ods`, `sd/tdf789.pptx`, `oox/tdf1.pptx`), `sd-data` for the Impress test directory itself (`sd-data/tdf2.odp`).
 
 Auto-mode provisioning scans the XMP claims first (`corpus scan-claims` runs the same scan on its own), writing `<testdata_root>/claims.csv` keyed `<basename>,<profile>`. The veraPDF stage of `corpus provision` reads that file and validates each PDF only against the profile it claims (one veraPDF invocation per profile, hard-linked staging buckets), so cost scales with corpus size, not corpus size × profile count. The runner picks up the same CSV on `corpus run` to skip the live XMP scan. Delete the CSV (or `make corpus-clean`) to force a re-scan.
 

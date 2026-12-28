@@ -168,12 +168,14 @@ var localToolPins = map[string]bool{
 	"GOTENBERG_IMAGE":        true,
 	// The commits `make corpus-fetch` downloads the Office corpora's
 	// documents at: LibreOffice core's, Apache POI's and the Open XML
-	// SDK's, and the Govdocs1 threads govdocs/rtf comes from. The other
-	// govdocs Office corpora share GOVDOCS_THREADS with govdocs/pdf.
+	// SDK's, and the Govdocs1 threads govdocs/rtf and the OOXML corpora
+	// come from. The other govdocs Office corpora share GOVDOCS_THREADS with
+	// govdocs/pdf.
 	"LIBREOFFICE_CORE_COMMIT": true,
 	"POI_COMMIT":              true,
 	"OPENXMLSDK_COMMIT":       true,
 	"GOVDOCS_RTF_THREADS":     true,
+	"GOVDOCS_OOXML_THREADS":   true,
 }
 
 // stagePins maps each directory a provisioning stage fills to the pins its
@@ -271,6 +273,9 @@ var sourcePins = map[string][]string{
 	"govdocs/rtf":      nil,
 	"govdocs/xls":      nil,
 	"govdocs/ppt":      nil,
+	"govdocs/docx":     nil,
+	"govdocs/xlsx":     nil,
+	"govdocs/pptx":     nil,
 }
 
 // pinEntry is one KEY=VALUE line of versions.env.
