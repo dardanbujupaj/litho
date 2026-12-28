@@ -1455,8 +1455,11 @@ func (a aspectRank) less(b aspectRank) bool {
 
 // bestInFamily returns the face of family key that covers r, by its
 // footprint, and ranks best for req, nil when none does. Ties go to index
-// order.
+// order. A key after [regularKeyPrefix] takes no bold face.
 func (f *Fonts) bestInFamily(key string, req request, r rune) *Face {
+	if family, ok := strings.CutPrefix(key, regularKeyPrefix); ok {
+		key, req.weight = family, min(req.weight, 400)
+	}
 	var best *Face
 	var bestRank aspectRank
 	for _, fc := range f.byFamily[key] {

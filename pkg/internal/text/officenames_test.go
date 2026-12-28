@@ -2,6 +2,7 @@ package text
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -137,6 +138,33 @@ func TestWithOfficeFamilies_StandIns(t *testing.T) {
 		st.Families = []string{tc.name, "Noto Sans"}
 		if got := tc.f.Match(st).Family(); got != tc.want {
 			t.Errorf("%s draws in %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestWithOfficeFamilies_SingleWeight checks that the bold of a family of
+// Office's of one weight is its stand-in's regular face thickened, as
+// Office thickens its own, and that of one with a bold the stand-in's bold.
+func TestWithOfficeFamilies_SingleWeight(t *testing.T) {
+	t.Parallel()
+	office := newTestFonts(t,
+		fontFile{name: "a.ttf", data: namedFace("Noto Sans")}, fontFile{name: "b.ttf", data: familyFace("Noto Sans", "Bold", 700, false)},
+		fontFile{name: "c.ttf", data: namedFace("Carlito")}, fontFile{name: "d.ttf", data: familyFace("Carlito", "Bold", 700, false)}).WithOfficeFamilies()
+	for _, tc := range []struct {
+		name, key string
+		thick     bool
+	}{
+		{"Lucida Sans Unicode", "a.ttf", true},
+		{"Franklin Gothic Medium", "c.ttf", true},
+		{"Corbel", "d.ttf", false},
+		{"Noto Sans", "b.ttf", false},
+	} {
+		st := style()
+		st.Families, st.Weight = []string{tc.name}, 700
+		fc := office.Match(st)
+		stroke, _ := synthesis(requestOf(st), fc, st.Size)
+		if !strings.Contains(fc.Key(), tc.key) || stroke > 0 != tc.thick {
+			t.Errorf("bold %s draws in %s with a stroke of %v, want %s, thickened: %v", tc.name, fc.Key(), stroke, tc.key, tc.thick)
 		}
 	}
 }

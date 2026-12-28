@@ -232,28 +232,52 @@ func Substitute(family string) string {
 //     Century Gothic than Poppins Light -2.2%; Noto Sans than Lucida Sans
 //     Unicode -3.4%; Noto Sans Mono than Consolas 9.1%, as every other
 //     fixed-pitch face.
-var standIns = [...][2]string{
-	{"corbel", "calibri"}, {"candara", "calibri"}, {"tw cen mt", "calibri"}, {"gill sans mt", "calibri"},
-	{"franklin gothic book", "calibri"}, {"franklin gothic medium", "calibri"}, {"eras light itc", "calibri"}, {"aptos narrow", "calibri"},
-	{"segoe ui", "arial"}, {"aptos", "arial"}, {"arial unicode ms", "arial"}, {"microsoft sans serif", "arial"},
-	{"franklin gothic medium cond", "arial narrow"},
-	{"constantia", "cambria"},
-	{"garamond", "times new roman"}, {"goudy old style", "times new roman"}, {"perpetua", "times new roman"},
-	{"rockwell", "dejavu serif condensed"},
-	{"poppins", "century gothic"},
-	{"lucida sans unicode", "noto sans"}, {"lucida sans", "noto sans"},
-	{"consolas", "noto sans mono"},
+//   - No reference embeds a bold face of the seven families marked one, not
+//     one of the eight in Lucida Sans Unicode: Office thickens the regular
+//     face and keeps its widths. The titles of the theme Concourse, bold
+//     Lucida Sans Unicode, print so in govdocs/pptx 242/242658.pptx, openxmlsdk/pptx
+//     O12_templates/BrainstrmSess_TP10167123.potx and poi/pptx
+//     slideshow/ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx.
+var standIns = [...]struct {
+	family, by string
+	// one is true for a family of a single weight.
+	one bool
+}{
+	{"corbel", "calibri", false},
+	{"candara", "calibri", false},
+	{"tw cen mt", "calibri", false},
+	{"gill sans mt", "calibri", false},
+	{"franklin gothic book", "calibri", true},
+	{"franklin gothic medium", "calibri", true},
+	{"eras light itc", "calibri", true},
+	{"aptos narrow", "calibri", false},
+	{"segoe ui", "arial", false},
+	{"aptos", "arial", false},
+	{"arial unicode ms", "arial", true},
+	{"microsoft sans serif", "arial", true},
+	{"franklin gothic medium cond", "arial narrow", true},
+	{"constantia", "cambria", false},
+	{"garamond", "times new roman", false},
+	{"goudy old style", "times new roman", false},
+	{"perpetua", "times new roman", false},
+	{"rockwell", "dejavu serif condensed", false},
+	{"poppins", "century gothic", false},
+	{"lucida sans unicode", "noto sans", true},
+	{"lucida sans", "noto sans", false},
+	{"consolas", "noto sans mono", false},
 }
 
 // StandIn returns the family that stands in for family, one of Office's
 // that no free face has the widths of, "" for a family without one.
-func StandIn(family string) string {
+// regular is true when Office's has a single weight, whose bold it
+// thickens: the stand-in's regular face then stands for it in bold too.
+func StandIn(family string) (by string, regular bool) {
 	for _, s := range standIns {
-		if strings.EqualFold(s[0], family) {
-			return s[1]
+		if strings.EqualFold(s.family, family) {
+			return s.by, s.one
 		}
 	}
-	return ""
+	return "", false
 }
 
 // faceOf returns the entry of family in [faces], nil for none.

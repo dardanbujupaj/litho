@@ -33,6 +33,11 @@ var officeStyleWords = map[string]bool{
 // other match reaches them.
 const officeKeyPrefix = "\x00"
 
+// regularKeyPrefix starts the key of a family that stands in for one of a
+// single weight ([officeface.StandIn]): [Fonts.bestInFamily] ranks its faces
+// for a regular weight at most, and [synthesis] thickens the face it finds.
+const regularKeyPrefix = "\x01"
+
 // officeStyle splits a family name into its typographic family and the
 // style words it ends in ([officeStyleWords]), "" for a name ending in
 // none or made of them alone. The hyphens of a word do not count.
@@ -115,7 +120,13 @@ func (l *familyList) addNamed(name string, office bool) {
 	l.addWithAliases(name)
 	if office {
 		l.addOfficeStyled(name)
-		if s := officeface.StandIn(strings.Trim(strings.TrimSpace(name), `"`)); s != "" {
+		if s, regular := officeface.StandIn(strings.Trim(strings.TrimSpace(name), `"`)); regular {
+			key := familyKey(s)
+			l.add(regularKeyPrefix + key)
+			for _, alias := range metricAliases[key] {
+				l.add(regularKeyPrefix + alias)
+			}
+		} else if s != "" {
 			l.addWithAliases(s)
 		}
 	}
