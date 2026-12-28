@@ -1329,6 +1329,11 @@ func textReach(frags []typeset.Fragment, m typeset.Matrix) (typeset.Rect, bool) 
 //     bitmaps sit 0.45 to 0.55 pt right of and below the shape, as its
 //     outer shadows' do (up to 0.4 pt right, 0.4 to 0.5 pt below), which a
 //     shadow faded on two sides cannot tell from a smaller silhouette.
+//   - openxmlsdk/pptx: the panel of the theme Foundry, a fill of 65% alpha
+//     under a black inner shadow blurred 9 pt, prints 0.76 of the
+//     brightness of what is under it far from its edges in
+//     webPr-WebProperties-Navigation and MultiChoiceTest_TP10165953.potx: the
+//     shadow of a silhouette of 65% alpha is 35% black there, kept at 65%.
 func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typeset.Matrix) []typeset.Fragment {
 	sh := s.InnerShadow
 	if sh == nil || sh.Opacity <= 0 || len(fills) == 0 || b.doc.Effects == EffectsImpress {
@@ -1357,6 +1362,12 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 	cov, err := sil.coverage(b.ctx, g, typeset.Identity)
 	if err != nil {
 		return nil
+	}
+	if a := s.Fill.Color.A; s.Fill.Kind == FillSolid && a >= 0 && a < 1 {
+		if err := officefx.FadeCoverage(b.ctx, g, cov, a); err != nil {
+			cov.Release()
+			return nil
+		}
 	}
 	mask, err := officefx.InnerMask(b.ctx, g, cov, dx, dy, sh.Blur)
 	cov.Release()

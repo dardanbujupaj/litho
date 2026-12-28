@@ -2,6 +2,7 @@ package officefx
 
 import (
 	"context"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
@@ -44,6 +45,20 @@ func InnerMask(ctx context.Context, g Grid, cov *effect.Surface, dx, dy, blurRad
 		}
 	}
 	return out, nil
+}
+
+// FadeCoverage multiplies the coverage cov on g by alpha, 0 to 1, in place:
+// the silhouette of a translucent fill, whose effects show through it.
+func FadeCoverage(ctx context.Context, g Grid, cov *effect.Surface, alpha float64) error {
+	a, err := g.Surface(ctx, effect.Coverage)
+	if err != nil {
+		return err
+	}
+	defer a.Release()
+	if err := effect.Flood(ctx, a, effect.Color{A: uint8(math.Round(min(max(alpha, 0), 1) * 255))}); err != nil {
+		return err
+	}
+	return effect.Composite(ctx, cov, a, effect.In)
 }
 
 // BlurContent blurs the content surface c on g by a Gaussian of a third
@@ -166,6 +181,13 @@ func Inner(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *effe
 	cov, err := g.Coverage(ctx, paths, typeset.Identity)
 	if err != nil {
 		return nil, Notes{}, err
+	}
+	if a := paintAlpha(src.Content); a < 1 {
+		// A translucent fill lets its shadow through ([FadeCoverage]).
+		if err := FadeCoverage(ctx, g, cov, a); err != nil {
+			cov.Release()
+			return nil, Notes{}, err
+		}
 	}
 	mask, err := InnerMask(ctx, g, cov, dx, dy, blurRad)
 	cov.Release()

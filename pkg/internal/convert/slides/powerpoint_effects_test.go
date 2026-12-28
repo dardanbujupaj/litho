@@ -307,6 +307,25 @@ func TestShape_ContentEffects(t *testing.T) {
 			t.Errorf("blur alpha on the outline %d, want half", got)
 		}
 	})
+	t.Run("inner shadow of a translucent fill", func(t *testing.T) {
+		// Past the reach of the blur the shadow of a fill of 60% alpha is
+		// 40% opaque, kept where the fill is: 0.6 times 0.4.
+		fill := Fill{Kind: FillSolid, Color: css.Color{R: 1, G: 1, B: 1, A: 0.6}}
+		ps, _ := effectPage(t, EffectsPowerPoint, &Shape{Box: box, Geometry: rect, Fill: fill, InnerShadow: &Shadow{Blur: 3, Opacity: 1}})
+		found := false
+		for _, p := range ps {
+			if p.img == nil {
+				continue
+			}
+			found = true
+			if got := alphaAt(t, p, box.X+box.Width/2, box.Y+box.Height/2); got < 59 || got > 63 {
+				t.Errorf("shadow alpha %d in the middle, want 61", got)
+			}
+		}
+		if !found {
+			t.Error("no inner shadow")
+		}
+	})
 	t.Run("fill overlay", func(t *testing.T) {
 		fill := Fill{Kind: FillSolid, Color: css.Color{R: 0x44 / 255.0, G: 0x72 / 255.0, B: 0xC4 / 255.0, A: 1}}
 		ps, _ := effectPage(t, EffectsPowerPoint, &Shape{Box: box, Geometry: rect, Fill: fill, FillOverlay: &FillOverlay{Fill: Fill{Kind: FillSolid, Color: css.Color{R: 1, A: 1}}, Mode: css.OfficeMultiply}})
