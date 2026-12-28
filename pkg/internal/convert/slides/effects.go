@@ -50,9 +50,9 @@ type silhouette struct {
 
 // silhouetteOf returns the silhouette of frags drawn under m (their
 // coordinates to the slide's): each path filled or stroked, each picture
-// its rectangle, each clipped group its clip, or what it paints when that
-// stands inside the clip ([insideClip]), as the lines under the text of a
-// table's cell do in a clip open past the slide. Text is left out: its
+// its rectangle, each clipped group its clip, or what it paints when the
+// clip is a rectangle around it ([insideClip]), as for the lines under the
+// text of a table's cell in a clip open past the slide. Text is left out: its
 // glyphs have no outline here. Every path covers by the non-zero rule,
 // its subpaths summed by direction, as Impress's silhouettes do.
 func silhouetteOf(frags []typeset.Fragment, m typeset.Matrix) *silhouette {
@@ -111,7 +111,7 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64) 
 					if in == nil {
 						continue
 					}
-					if clip := pathBounds(f.Clip.Ops, then(t, tr)); !insideClip(in.bounds, clip) {
+					if clip := pathBounds(f.Clip.Ops, then(t, tr)); !isBox(f.Clip.Ops) || !insideClip(in.bounds, clip) {
 						// A clipped fill, a picture or a gradient in its
 						// shape, covers its clip.
 						s.flat, s.filled = false, true
@@ -145,6 +145,22 @@ func insideClip(in, clip typeset.Rect) bool {
 	return in.X >= clip.X-tol && in.X+in.Width <= clip.X+clip.Width+tol &&
 		in.Y >= clip.Y-tol && in.Y+in.Height <= clip.Y+clip.Height+tol &&
 		(in.Width < clip.Width-tol || in.Height < clip.Height-tol)
+}
+
+// isBox reports whether ops trace one rectangle along the axes, as
+// [rectOps] does: the only clip whose bounds tell what it lets through.
+func isBox(ops []typeset.PathOp) bool {
+	if len(ops) != 5 || ops[0].Kind != typeset.MoveTo || ops[4].Kind != typeset.ClosePath {
+		return false
+	}
+	for _, op := range ops[1:4] {
+		if op.Kind != typeset.LineTo {
+			return false
+		}
+	}
+	a, b, c, d := ops[0].P[0], ops[1].P[0], ops[2].P[0], ops[3].P[0]
+	return a.Y == b.Y && b.X == c.X && c.Y == d.Y && d.X == a.X ||
+		a.X == b.X && b.Y == c.Y && c.X == d.X && d.Y == a.Y
 }
 
 // pathBounds returns the bounds of the points of ops mapped through m.

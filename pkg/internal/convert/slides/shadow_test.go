@@ -121,3 +121,25 @@ func TestSilhouette_ClippedContent(t *testing.T) {
 		}
 	}
 }
+
+// TestSilhouette_ShapedClip checks that a picture a little smaller than the
+// pentagon it is clipped to covers the pentagon, not its own rectangle.
+func TestSilhouette_ShapedClip(t *testing.T) {
+	t.Parallel()
+	pt := func(x, y float64) [3]typeset.Point { return [3]typeset.Point{{X: x, Y: y}} }
+	clip := []typeset.PathOp{
+		{Kind: typeset.MoveTo, P: pt(0, 0)},
+		{Kind: typeset.LineTo, P: pt(80, 0)},
+		{Kind: typeset.LineTo, P: pt(100, 50)},
+		{Kind: typeset.LineTo, P: pt(80, 100)},
+		{Kind: typeset.LineTo, P: pt(0, 100)},
+		{Kind: typeset.ClosePath},
+	}
+	got := silhouetteOf([]typeset.Fragment{&typeset.Group{
+		Opacity: 1, Clip: &typeset.Path{Ops: clip, Fill: &typeset.Fill{}},
+		Content: []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: 99, Height: 100}}},
+	}}, typeset.Identity)
+	if got == nil || len(got.paths) != 1 || len(got.paths[0].Ops) != len(clip) {
+		t.Fatalf("silhouette %+v, want the pentagon", got)
+	}
+}
