@@ -113,6 +113,20 @@ func (s *inlineState) officeLine(l *lineBox) {
 			if st.WriterLines {
 				h = writerShrunk(above+below, text, f, s.paraLine)
 				base = writerExactAscent(h)
+			} else if _, atomics := lineContent(l, false); atomics && st.WordRules > 0 {
+				// Word shrinks the text of a line holding a picture alone:
+				// the picture keeps its height, and the baseline its
+				// distance from the bottom of a line of text.
+				//
+				// # Corpus evidence
+				//
+				//   - probe, docx: Word for the web prints a picture 60
+				//     points tall alone at 216, 180 and 120/240 of Calibri
+				//     11 on lines of 58.7, 56.8 and 53.1 points, with text
+				//     beside it 61.6, 59.6 and 56.3, and one 2 or 8 points
+				//     tall on a line of text's.
+				h = above + below + room
+				base = h - float64((1-exactAscent)*float64(f*text))
 			}
 		}
 	case css.LineRuleCSS:

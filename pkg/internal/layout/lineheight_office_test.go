@@ -188,6 +188,9 @@ func TestWordRules_LineHeight(t *testing.T) {
 	img := func() *Node {
 		return &Node{Kind: Replaced, Style: inlineSty(), Picture: pic(color.NRGBA{R: 255, A: 255}, 10, 10)}
 	}
+	tallImg := func() *Node {
+		return &Node{Kind: Replaced, Style: inlineSty(), Picture: pic(color.NRGBA{R: 255, A: 255}, 10, 30)}
+	}
 	rule := func() *Node {
 		n := img()
 		n.Picture.Rule = true
@@ -215,6 +218,11 @@ func TestWordRules_LineHeight(t *testing.T) {
 		// mode 15 one the next line wraps from is the picture alone.
 		{"picture", []func(*css.Style){multiple(1.5)}, []*Node{el(small, txt(small, "a")), nil, img(), nil, el(small, txt(small, "b"))}, [2]float64{8, 53}},
 		{"picture before 15", []func(*css.Style){multiple(1.5), func(s *css.Style) { s.WordRules = 14 }}, []*Node{el(small, txt(small, "a")), nil, img(), nil, el(small, txt(small, "b"))}, [2]float64{8, 53}},
+		// At 50% a line loses half its text's height: the 30px picture's
+		// line is 30px less half the mark's 20px, and a 10px run beside it
+		// sits 1px over the bottom of 30 + 2 - 5.
+		{"picture at 0.5 lines", []func(*css.Style){multiple(0.5)}, []*Node{tallImg(), nil, el(small, txt(small, "b"))}, [2]float64{24, 24}},
+		{"picture and text at 0.5 lines", []func(*css.Style){multiple(0.5)}, []*Node{tallImg(), el(small, txt(small, "a")), nil, el(small, txt(small, "b"))}, [2]float64{26, 31}},
 		{"wrapping picture", []func(*css.Style){multiple(1.5)}, []*Node{img(), el(small, txt(small, "aaaaaaaaaa"))}, [2]float64{38, 38}},
 		{"wrapping picture before 15", []func(*css.Style){multiple(1.5), func(s *css.Style) { s.WordRules = 14 }}, []*Node{img(), el(small, txt(small, "aaaaaaaaaa"))}, [2]float64{18, 18}},
 		// A horizontal line keeps the mark's line before mode 15 too.
