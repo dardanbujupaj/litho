@@ -337,6 +337,12 @@ type Shadow struct {
 	// that part's own alpha under Opacity, where a copy is otherwise
 	// opaque under it: the copies of a preset shadow.
 	KeepAlpha bool
+
+	// camera maps the slide the shape lies flat on to the slide its 3-D
+	// scene shows it on, nil without one ([builder.cameraShadow]); flat is the
+	// shape's box on the first.
+	camera *typeset.Matrix
+	flat   typeset.Rect
 }
 
 // Reflection is a mirrored copy of what a shape paints, its fill, line and

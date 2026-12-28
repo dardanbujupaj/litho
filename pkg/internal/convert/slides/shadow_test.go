@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/shape"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // TestTurnedShadow_TurnsOffsetsWithTheShape locks ECMA-376 Part 1,
@@ -53,6 +55,33 @@ func TestTranslucentShadow_FadesWithTheOnePaint(t *testing.T) {
 		tc.s.Shadow = &Shadow{Opacity: 0.6}
 		if got := translucentShadow(&tc.s).Shadow.Opacity; got != tc.want {
 			t.Errorf("%s: opacity %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestCameraShadow checks that a shape its 3-D scene turns a quarter turn
+// casts, under PowerPoint's rules, the shadow of its flat form turned with
+// it: one a quarter as tall as the shape is a quarter as wide on the slide.
+func TestCameraShadow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		effects       EffectRules
+		width, height float64
+	}{
+		{"PowerPoint", EffectsPowerPoint, 5, 200},
+		{"Impress", EffectsImpress, 20, 50},
+	} {
+		s := &Shape{
+			Box:    typeset.Rect{X: 100, Y: 100, Width: 200, Height: 20},
+			Scene:  &shape.Scene{Camera: "orthographicFront", HasRot: true, Rev: 90},
+			Shadow: &Shadow{ScaleY: 0.25, Opacity: 1},
+		}
+		b := &builder{doc: &Document{Effects: tc.effects}}
+		turned := transformRect(shapeMatrix(s, s.Box), s.Box)
+		got := transformRect(shadowMatrix(b.cameraShadow(s, s.Box, typeset.Identity).Shadow, turned), turned)
+		if !near(got.Width, tc.width, 0.01) || !near(got.Height, tc.height, 0.01) {
+			t.Errorf("%s: shadow %.2f by %.2f, want %v by %v", tc.name, got.Width, got.Height, tc.width, tc.height)
 		}
 	}
 }

@@ -278,6 +278,7 @@ func (b *builder) effects(s *Shape, paths []shape.Path, box typeset.Rect, m type
 	if b.doc.Effects == EffectsPowerPoint {
 		s = translucentShadow(s)
 	}
+	s = b.cameraShadow(s, box, m)
 	sm := shapeMatrix(s, box)
 	toSlide := then(sm, m)
 	var own, fills []typeset.Fragment
@@ -332,7 +333,7 @@ func (b *builder) contentEffects(s *Shape, frags []typeset.Fragment, m typeset.M
 	if s.Shadow == nil && s.Glow == nil && !numeric.Positive(s.SoftEdge) && s.Reflection == nil && s.Blur == nil && s.FillOverlay == nil {
 		return frags
 	}
-	s = turnedShadow(s)
+	s = b.cameraShadow(turnedShadow(s), s.Box, m)
 	t := *s
 	if s.Kind != KindPicture || b.doc.Effects == EffectsImpress {
 		if s.SoftEdge > 0 || (b.doc.Effects == EffectsPowerPoint && (s.Blur != nil || s.FillOverlay != nil)) {
@@ -525,6 +526,7 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 // (ECMA-376 Part 1, 20.1.8.45 outerShdw: kx, ky, sx, sy, dist and dir,
 // which the reader resolves into the skew, the scale and the offsets,
 // turned with the shape by [turnedShadow] when the shadow turns with it).
+// A shape in a 3-D scene casts it lying flat, and the camera shows both.
 //
 // # Corpus evidence
 //
@@ -537,6 +539,11 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 //   - probe, pptx: in Impress, two rectangles turned 30 degrees with a
 //     shadow 20 pt to the right print the same shadow bitmap 20 pt to the
 //     right of each, whether rotWithShape is 0 or 1.
+//   - govdocs/pptx: 216/216691.pptx, slide 12, an arrow 600 points long the
+//     camera turns to point down and right, its shadow scaled by sy 23% and
+//     skewed by kx 20 degrees about the bottom right: PowerPoint prints the
+//     shadow along the arrow's lower edge, where one cast by the turned
+//     arrow would cross the slide a quarter as steep.
 func shadowMatrix(sh *Shadow, bounds typeset.Rect) typeset.Matrix {
 	sx, sy := sh.ScaleX, sh.ScaleY
 	if sx == 0 || !numeric.Finite(sx) {
@@ -545,13 +552,43 @@ func shadowMatrix(sh *Shadow, bounds typeset.Rect) typeset.Matrix {
 	if sy == 0 || !numeric.Finite(sy) {
 		sy = 1
 	}
+	if sh.camera != nil {
+		bounds = sh.flat
+	}
 	cx, cy := bounds.X+float64(bounds.Width/2), bounds.Y+float64(bounds.Height/2)
 	m := translate(-cx, -cy)
 	if kx, ky := skewTan(sh.SkewX), skewTan(sh.SkewY); kx != 0 || ky != 0 {
 		m = then(m, typeset.Matrix{A: 1, B: ky, C: kx, D: 1})
 	}
 	m = then(m, typeset.Matrix{A: sx, D: sy})
-	return then(m, translate(cx+sh.OffsetX, cy+sh.OffsetY))
+	m = then(m, translate(cx+sh.OffsetX, cy+sh.OffsetY))
+	if sh.camera != nil {
+		m = then(then(invertOr(*sh.camera), m), *sh.camera)
+	}
+	return m
+}
+
+// cameraShadow returns s, fitted to box and drawn on the slide by m, with the
+// map of its 3-D scene's camera on its shadow, under PowerPoint's rules; s
+// itself without a scene, a shadow or a map that inverts.
+func (b *builder) cameraShadow(s *Shape, box typeset.Rect, m typeset.Matrix) *Shape {
+	if s.Scene == nil || s.Shadow == nil || b.doc.Effects != EffectsPowerPoint {
+		return s
+	}
+	flat := then(flatMatrix(s, box), m)
+	back, ok := invert(flat)
+	if !ok {
+		return s
+	}
+	camera := then(back, then(shapeMatrix(s, box), m))
+	if _, ok := invert(camera); !ok {
+		return s
+	}
+	sh := *s.Shadow
+	sh.camera, sh.flat = &camera, transformRect(flat, box)
+	c := *s
+	c.Shadow = &sh
+	return &c
 }
 
 // skewTan returns the tangent of a skew of deg degrees, deg clamped to
