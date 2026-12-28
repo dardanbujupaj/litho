@@ -266,6 +266,8 @@ type effectPlan struct {
 	// once one is drawn coarser than its rule.
 	page    *effect.Page
 	reduced func()
+	// bitmaps holds the bitmaps drawn so far, nil to draw each.
+	bitmaps *effectBitmaps
 }
 
 // grid returns the grid of an effect over box whose blur has standard
@@ -517,7 +519,7 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 	}
 	p := &effectPlan{
 		s: s, sil: sil, shadowSil: shadowSil, area: typeset.Rect{Width: sw, Height: sh},
-		impress: b.doc.Effects == EffectsImpress, twice: twice, page: &b.effectPixels, reduced: b.effectReduced,
+		impress: b.doc.Effects == EffectsImpress, twice: twice, page: &b.effectPixels, reduced: b.effectReduced, bitmaps: &b.effectBitmaps,
 	}
 	var top []typeset.Fragment
 	var drawn []typeset.Fragment
@@ -939,18 +941,16 @@ func (p *effectPlan) glow(ctx context.Context, outer bool) typeset.Fragment {
 	if !ok {
 		return nil
 	}
-	mask, err := p.glowMask(ctx, g, typeset.Identity, outer)
-	if err != nil {
-		return nil
-	}
-	defer mask.Release()
-	c := colorOf(gl.Color)
-	c.A = min(gl.Opacity, 1)
-	img, err := officefx.Tinted(ctx, mask, c)
-	if err != nil {
-		return nil
-	}
-	return imageOn(ctx, g, img)
+	return p.bitmap(ctx, "glow", g, typeset.Identity, nil, func() (*image.NRGBA, error) {
+		mask, err := p.glowMask(ctx, g, typeset.Identity, outer)
+		if err != nil {
+			return nil, err
+		}
+		defer mask.Release()
+		c := colorOf(gl.Color)
+		c.A = min(gl.Opacity, 1)
+		return officefx.Tinted(ctx, mask, c)
+	}, reach)
 }
 
 // softMask returns a soft edge's coverage on g: its fade
@@ -1062,11 +1062,9 @@ func (p *effectPlan) softEdge(ctx context.Context) typeset.Fragment {
 	if !ok {
 		return nil
 	}
-	img, err := p.softEdgeImage(ctx, g)
-	if err != nil {
-		return nil
-	}
-	return imageOn(ctx, g, img)
+	return p.bitmap(ctx, "soft edge", g, typeset.Identity, nil, func() (*image.NRGBA, error) {
+		return p.softEdgeImage(ctx, g)
+	})
 }
 
 // softEdgeImage paints the silhouette's paths in their colours on g, each
@@ -1155,18 +1153,16 @@ func (p *effectPlan) shadow(ctx context.Context) typeset.Fragment {
 	if !ok {
 		return nil
 	}
-	mask, err := p.shadowMask(ctx, g, tr)
-	if err != nil {
-		return nil
-	}
-	defer mask.Release()
-	c := colorOf(sh.Color)
-	c.A = min(sh.Opacity, 1)
-	img, err := officefx.Tinted(ctx, mask, c)
-	if err != nil {
-		return nil
-	}
-	return imageOn(ctx, g, img)
+	return p.bitmap(ctx, "shadow", g, typeset.Identity, nil, func() (*image.NRGBA, error) {
+		mask, err := p.shadowMask(ctx, g, tr)
+		if err != nil {
+			return nil, err
+		}
+		defer mask.Release()
+		c := colorOf(sh.Color)
+		c.A = min(sh.Opacity, 1)
+		return officefx.Tinted(ctx, mask, c)
+	})
 }
 
 // shadowMask returns the coverage of the shadow on g, the silhouette moved
@@ -1384,7 +1380,7 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 		return nil
 	}
 	p := &effectPlan{
-		s: s, sil: sil, page: &b.effectPixels, reduced: b.effectReduced,
+		s: s, sil: sil, page: &b.effectPixels, reduced: b.effectReduced, bitmaps: &b.effectBitmaps,
 	}
 	dx, dy := sh.OffsetX, sh.OffsetY
 	margin := detmath.Hypot(dx, dy) + max(sh.Blur, 0)
@@ -1395,29 +1391,35 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 	if !ok {
 		return nil
 	}
-	cov, err := sil.coverage(b.ctx, g, typeset.Identity)
-	if err != nil {
-		return nil
+	alpha := 1.0
+	if s.Fill.Kind == FillSolid {
+		alpha = min(max(s.Fill.Color.A, 0), 1)
 	}
-	if a := s.Fill.Color.A; s.Fill.Kind == FillSolid && a >= 0 && a < 1 {
-		if err := officefx.FadeCoverage(b.ctx, g, cov, a); err != nil {
-			cov.Release()
-			return nil
+	img := p.bitmap(b.ctx, "inner shadow", g, typeset.Identity, nil, func() (*image.NRGBA, error) {
+		cov, err := sil.coverage(b.ctx, g, typeset.Identity)
+		if err != nil {
+			return nil, err
 		}
-	}
-	mask, err := officefx.InnerMask(b.ctx, g, cov, dx, dy, sh.Blur)
-	cov.Release()
-	if err != nil {
+		if alpha < 1 {
+			if err := officefx.FadeCoverage(b.ctx, g, cov, alpha); err != nil {
+				cov.Release()
+				return nil, err
+			}
+		}
+		mask, err := officefx.InnerMask(b.ctx, g, cov, dx, dy, sh.Blur)
+		cov.Release()
+		if err != nil {
+			return nil, err
+		}
+		defer mask.Release()
+		c := colorOf(sh.Color)
+		c.A = min(sh.Opacity, 1)
+		return officefx.Tinted(b.ctx, mask, c)
+	}, alpha)
+	if img == nil {
 		return nil
 	}
-	defer mask.Release()
-	c := colorOf(sh.Color)
-	c.A = min(sh.Opacity, 1)
-	img, err := officefx.Tinted(b.ctx, mask, c)
-	if err != nil {
-		return nil
-	}
-	return group(back, []typeset.Fragment{imageOn(b.ctx, g, img)})
+	return group(back, []typeset.Fragment{img})
 }
 
 // reflection returns the bitmap of the shape's reflection in slide
@@ -1535,48 +1537,46 @@ func (p *effectPlan) contentBitmap(ctx context.Context, own, over []typeset.Frag
 	if !ok {
 		return nil
 	}
-	contents := []effect.Content{{Fragments: own, Transform: toSlide, Grid: g.Place(), W: g.W, H: g.H}}
-	if len(over) > 0 {
-		contents = append(contents, effect.Content{Fragments: over, Transform: toSlide, Grid: g.Place(), W: g.W, H: g.H})
-	}
-	surfaces, err := effect.Paint(ctx, contents)
-	if err != nil {
-		return nil
-	}
-	for _, sf := range surfaces {
-		defer sf.Release()
-	}
-	out := surfaces[0]
-	if bl := s.Blur; bl != nil {
-		if err := officefx.BlurContent(ctx, g, out, bl.Radius); err != nil {
-			return nil
+	return p.bitmap(ctx, "content", g, toSlide, [][]typeset.Fragment{own, over}, func() (*image.NRGBA, error) {
+		contents := []effect.Content{{Fragments: own, Transform: toSlide, Grid: g.Place(), W: g.W, H: g.H}}
+		if len(over) > 0 {
+			contents = append(contents, effect.Content{Fragments: over, Transform: toSlide, Grid: g.Place(), W: g.W, H: g.H})
 		}
-	}
-	if len(over) > 0 {
-		// The overlay fills the shape its fill does, whatever that fill's
-		// alpha; over a picture, or what a blur has spread, it paints where
-		// they do.
-		var cover *effect.Surface
-		if s.Kind != KindPicture && s.Blur == nil {
-			if cover, err = g.Coverage(ctx, p.sil.filledAsDrawn(), typeset.Identity); err != nil {
-				return nil
+		surfaces, err := effect.Paint(ctx, contents)
+		if err != nil {
+			return nil, err
+		}
+		for _, sf := range surfaces {
+			defer sf.Release()
+		}
+		out := surfaces[0]
+		if bl := s.Blur; bl != nil {
+			if err := officefx.BlurContent(ctx, g, out, bl.Radius); err != nil {
+				return nil, err
 			}
-			defer cover.Release()
 		}
-		if err := officefx.OverlayContent(ctx, out, surfaces[1], cover, officefx.BlendOf(s.FillOverlay.Mode)); err != nil {
-			return nil
+		if len(over) > 0 {
+			// The overlay fills the shape its fill does, whatever that fill's
+			// alpha; over a picture, or what a blur has spread, it paints where
+			// they do.
+			var cover *effect.Surface
+			if s.Kind != KindPicture && s.Blur == nil {
+				if cover, err = g.Coverage(ctx, p.sil.filledAsDrawn(), typeset.Identity); err != nil {
+					return nil, err
+				}
+				defer cover.Release()
+			}
+			if err := officefx.OverlayContent(ctx, out, surfaces[1], cover, officefx.BlendOf(s.FillOverlay.Mode)); err != nil {
+				return nil, err
+			}
 		}
-	}
-	if s.SoftEdge > 0 {
-		if err := p.fadeContent(ctx, g, out); err != nil {
-			return nil
+		if s.SoftEdge > 0 {
+			if err := p.fadeContent(ctx, g, out); err != nil {
+				return nil, err
+			}
 		}
-	}
-	img, err := officefx.Straight(ctx, out)
-	if err != nil {
-		return nil
-	}
-	return imageOn(ctx, g, img)
+		return officefx.Straight(ctx, out)
+	})
 }
 
 // overlay returns what the fill overlay of s paints, nil for none: its fill

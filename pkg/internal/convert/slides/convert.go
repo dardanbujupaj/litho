@@ -101,6 +101,8 @@ type builder struct {
 	// effectPixels counts the pixels of the effect bitmaps of the slide
 	// being drawn.
 	effectPixels effect.Page
+	// effectBitmaps holds the effect bitmaps of the slides drawn so far.
+	effectBitmaps effectBitmaps
 	// outlines reads the glyph outlines of warped text.
 	outlines text.Outlines
 	// stackedBelow is how far the columns of the stacked body being laid
