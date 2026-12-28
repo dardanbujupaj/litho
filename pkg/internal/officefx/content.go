@@ -110,7 +110,13 @@ func OverlayContent(ctx context.Context, c, layer, cover *effect.Surface, mode e
 	if cover == nil {
 		return effect.Composite(ctx, c, blended, effect.In)
 	}
-	copy(c.Pix, blended.Pix)
+	// A pixel of the outline the content leaves empty stays so: the layer
+	// alone would draw a line of its own colour there.
+	for i, a := range cover.Pix {
+		if px := c.Pix[4*i : 4*i+4]; a == 255 || px[3] > 0 {
+			copy(px, blended.Pix[4*i:4*i+4])
+		}
+	}
 	return effect.Mask(ctx, c, cover)
 }
 

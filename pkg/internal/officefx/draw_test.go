@@ -231,6 +231,31 @@ func TestContent_TranslucentFill(t *testing.T) {
 	}
 }
 
+// TestOverlayContent_Outline checks that an overlay kept by a coverage paints a
+// translucent content opaque where the coverage is whole, by the coverage on
+// its outline, and nothing on a pixel of the outline the content leaves empty.
+func TestOverlayContent_Outline(t *testing.T) {
+	surface := func(f effect.Format, pix ...uint8) *effect.Surface {
+		s, err := effect.New(t.Context(), f, len(pix)/int(f), 1, effect.Grid{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(s.Pix, pix)
+		return s
+	}
+	c := surface(effect.RGBA, 0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 128, 128, 0, 0, 0, 0)
+	layer := surface(effect.RGBA, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255)
+	cover := surface(effect.Coverage, 255, 255, 100, 100)
+	if err := OverlayContent(t.Context(), c, layer, cover, effect.Normal); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []uint8{255, 255, 100, 0} {
+		if got := c.Pix[4*i+3]; got != want {
+			t.Errorf("pixel %d: alpha %d, want %d", i, got, want)
+		}
+	}
+}
+
 // TestReflectionMap locks the map of a full reflection aligned bottom
 // left: the bounds mirrored about their bottom edge, then moved dist down.
 func TestReflectionMap(t *testing.T) {
