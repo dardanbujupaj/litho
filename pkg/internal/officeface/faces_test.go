@@ -75,6 +75,26 @@ func TestStandInLine(t *testing.T) {
 	}
 }
 
+// TestStandInDigit checks that each family with measured digits is one another
+// stands in for, whatever the case of its name, and that no other family has
+// any.
+func TestStandInDigit(t *testing.T) {
+	t.Parallel()
+	for _, d := range digits {
+		if by, _ := StandIn(d.family); by == "" {
+			t.Errorf("no family stands in for %s", d.family)
+		}
+	}
+	if digit, space, ok := StandInDigit("Franklin Gothic BOOK"); !ok || digit != 1201.0/2048 || space != 0.25 {
+		t.Errorf("Franklin Gothic Book: %v, %v, %v", digit, space, ok)
+	}
+	for _, family := range []string{"Calibri", ""} {
+		if _, _, ok := StandInDigit(family); ok {
+			t.Errorf("%q has digits of a face another stands in for", family)
+		}
+	}
+}
+
 // TestStrike locks Word's strikeout of a face: the face's OS/2 strikeout
 // position and size at the size, each rounded to a quarter point, and
 // nothing for a face without an entry.

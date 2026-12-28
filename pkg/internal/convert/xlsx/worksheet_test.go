@@ -504,6 +504,31 @@ func TestRead_TableStyleFontSize(t *testing.T) {
 	}
 }
 
+// TestRead_StandInDigits checks that columns count in the digits of the Normal
+// font where another font stands in for it: 54 printer pixels for Franklin
+// Gothic Book 11, 51 for Tw Cen MT 11 and 44 for Corbel 10, Carlito's
+// being 47 and 42.
+func TestRead_StandInDigits(t *testing.T) {
+	t.Parallel()
+	read := func(family, size string) *sheet.Document {
+		styles := strings.Replace(strings.Replace(minimalStyles, "Test Sans", family, 1), `<sz val="11"/>`, `<sz val="`+size+`"/>`, 1)
+		data := zipFiles(t, workbookFiles([]testSheet{{name: "S", xml: `<cols><col min="1" max="1" width="10" customWidth="1"/></cols><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>`}}, styles, "", "", nil))
+		doc, _, err := load(context.Background(), bytes.NewReader(data), pinnedFonts(t).WithOfficeFamilies(), office.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	for _, tc := range []struct {
+		family, size string
+		digit        float64
+	}{{"Calibri", "11", 47}, {"Franklin Gothic Book", "11", 54}, {"Tw Cen MT", "11", 51}, {"Corbel", "10", 44}} {
+		if got := math.Round(read(tc.family, tc.size).Sheets[0].Columns[0].Width / printerPixel); got != 10*tc.digit {
+			t.Errorf("%s %s: a column of 10 digits prints %v printer pixels wide, want %v", tc.family, tc.size, got, 10*tc.digit)
+		}
+	}
+}
+
 // TestRead_TableStyleWholeSheet checks a table whose area names the whole
 // sheet: its style reaches a cell the sheet holds past maxTableCells, and
 // the reading follows the sheet's cells, not the area's 17 billion.

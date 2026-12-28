@@ -381,6 +381,12 @@ func TestMeasurer_StandInLine(t *testing.T) {
 	if a, d := office.ascent(f), office.descent(f); !near(a, 1810.0*20/2048, 1e-6) || !near(d, 496.0*20/2048, 1e-6) {
 		t.Errorf("ascent %v and descent %v", a, d)
 	}
+	if w := office.digit(f); w != 1098.0/2048 {
+		t.Errorf("the widest digit is %v em, want Eras Light's 1098 / 2048", w)
+	}
+	if w := plain.digit(f); w == 1098.0/2048 {
+		t.Error("without Office's names the widest digit is Eras Light's")
+	}
 	if h := plain.lineHeight(f); near(h, want, 0.1) {
 		t.Errorf("without Office's names the line is %v, Eras Light's", h)
 	}

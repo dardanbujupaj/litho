@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/officeface"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -322,7 +323,8 @@ func printerPixels(v float64) float64 {
 // which the default column width counts in. A stylesheet without fonts
 // gives Excel no font to measure: the digits are then Calibri 11's. A
 // family no font serves is measured in Excel's substitute
-// ([sheet.ExcelSubstitute]).
+// ([sheet.ExcelSubstitute]), one another stands in for by its own digits
+// ([officeface.StandInDigit]).
 //
 // # Corpus evidence
 //
@@ -379,14 +381,20 @@ func (r *reader) measureNormalFont() {
 	for i := range 10 {
 		digit = max(digit, p.Advance(i))
 	}
+	space := p.Advance(10)
+	if face := r.fonts.Match(style); face != nil && !f.Bold && !f.Italic {
+		if d, s, ok := officeface.StandInDigit(r.fonts.StoodInFor(face, style.Families)); ok {
+			digit, space = d*size, s*size
+		}
+	}
 	if digit > 0 {
 		r.digitWidth = max(printerPixels(digit), printerPixel)
 		// The screen draws the digit at the size in pixels of 0.75
 		// points, rounded to a pixel.
 		r.screenDigit = max(math.Round(float64(digit/size*f.Size)/0.75), 1)
 	}
-	if sp := p.Advance(10); sp > 0 {
-		r.spaceWidth = printerPixels(sp)
+	if space > 0 {
+		r.spaceWidth = printerPixels(space)
 	}
 }
 

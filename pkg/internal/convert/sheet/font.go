@@ -895,7 +895,8 @@ func (m *measurer) lineHeight(f font) float64 {
 }
 
 // digit returns the advance of the widest digit of f, in font sizes, half
-// one for a face without digits.
+// one for a face without digits; where another face stands in for f's, the
+// digit of f's own ([officeface.StandInDigit]).
 func (m *measurer) digit(f font) float64 {
 	// The share is the same at any scale.
 	f.zoom = 0
@@ -904,8 +905,11 @@ func (m *measurer) digit(f font) float64 {
 		return w
 	}
 	w := 0.0
-	if fc := m.fonts.Match(m.textStyle(f)); fc != nil {
-		if gf := fc.GlyphFace(limits.BudgetFrom(m.ctx)); gf != nil && gf.Upem() > 0 {
+	ts := m.textStyle(f)
+	if fc := m.fonts.Match(ts); fc != nil {
+		if d, _, ok := officeface.StandInDigit(m.fonts.StoodInFor(fc, ts.Families)); ok && !f.bold && !f.italic {
+			w = d
+		} else if gf := fc.GlyphFace(limits.BudgetFrom(m.ctx)); gf != nil && gf.Upem() > 0 {
 			for r := '0'; r <= '9'; r++ {
 				if gid, ok := gf.NominalGlyph(r); ok {
 					w = max(w, float64(gf.HorizontalAdvance(gid))/float64(gf.Upem()))

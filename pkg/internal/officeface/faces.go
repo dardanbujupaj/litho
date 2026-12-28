@@ -339,6 +339,58 @@ func Ascent(family string) (em float64, ok bool) {
 	return 0, false
 }
 
+// digits are the advances, in 2048ths of an em, the unit of these faces, of the
+// widest digit and of the space of the regular faces others stand in for: what
+// Excel counts the width of a column and an indent in.
+//
+// # Corpus evidence
+//
+//   - govdocs, libreoffice, litho, openxmlsdk, poi (docx, xlsx, pptx): the
+//     advances of the faces the references embed. The digits are all alike but
+//     in Candara, Constantia and Corbel, whose old style digits vary, the "1"
+//     the narrowest.
+//   - openxmlsdk/xlsx O12_templates/ExpenseBudget_TP10089940.xltx, Normal font
+//     Franklin Gothic Book: Excel prints its table 1.157 times as wide as
+//     Carlito's digits of 1038 units make it, 1201 over 1038.
+//   - openxmlsdk/xlsx O12_templates/TrainingSchedule_TP10193844.xltx, Normal
+//     font Corbel 10: Excel counts digits of 44 printer pixels, what 1074 units
+//     make of an em of 83 pixels; 524 thousandths would make 43.
+var digits = [...]struct {
+	family       string
+	digit, space float64
+}{
+	{"aptos", 1094, 416},
+	{"aptos narrow", 1038, 383},
+	{"arial unicode ms", 1139, 569},
+	{"candara", 1130, 444},
+	{"consolas", 1126, 1126},
+	{"constantia", 1119, 514},
+	{"corbel", 1074, 410},
+	{"eras light itc", 1098, 512},
+	{"franklin gothic book", 1201, 512},
+	{"garamond", 960, 512},
+	{"gill sans mt", 1024, 569},
+	{"goudy old style", 1024, 512},
+	{"lucida sans unicode", 1295, 648},
+	{"microsoft sans serif", 1139, 544},
+	{"perpetua", 938, 461},
+	{"rockwell", 1110, 512},
+	{"segoe ui", 1104, 561},
+	{"tw cen mt", 1130, 565},
+}
+
+// StandInDigit returns the advances, in ems, of the widest digit and of the
+// space of the regular face of family, one that another family stands in for
+// ([StandIn]). ok is false for a family whose digits were not measured.
+func StandInDigit(family string) (digit, space float64, ok bool) {
+	for _, d := range digits {
+		if strings.EqualFold(d.family, family) {
+			return d.digit / 2048, d.space / 2048, true
+		}
+	}
+	return 0, 0, false
+}
+
 // StandInLine returns the ascent and the descent, in ems, of the line Office
 // sets text of family on, where family is one that another stands in for
 // ([StandIn]), whose own line is another: the ascent and descent DirectWrite
