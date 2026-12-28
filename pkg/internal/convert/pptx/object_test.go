@@ -1,6 +1,7 @@
 package pptx
 
 import (
+	"image/color"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
@@ -10,7 +11,8 @@ import (
 // TestObject_DrawnByItsPicture draws an OLE object by its p:pic over the
 // picture's fill and under its line (ECMA-376 Part 1, 19.3.2.4 oleObj),
 // else by the picture of the shape its spid names in the slide's legacy
-// VML drawing by its id or, beside a name, its o:spid, and leaves one without either out with a warning.
+// VML drawing by its id or, beside a name, its o:spid, in the colours that one
+// changes, and leaves one without either out with a warning.
 func TestObject_DrawnByItsPicture(t *testing.T) {
 	t.Parallel()
 	frame := func(name, ole string) string {
@@ -30,9 +32,9 @@ func TestObject_DrawnByItsPicture(t *testing.T) {
 		}},
 		parts: map[string]string{
 			"ppt/media/image1.png": pngBytes(t),
-			"ppt/drawings/vmlDrawing1.vml": `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shapetype id="_x0000_t75" filled="f" stroked="f"/>` +
+			"ppt/drawings/vmlDrawing1.vml": `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:p="urn:schemas-microsoft-com:office:powerpoint"><v:shapetype id="_x0000_t75" filled="f" stroked="f"/>` +
 				`<v:shape id="_x0000_s1026" type="#_x0000_t75" filled="t" fillcolor="red"><v:imagedata o:relid="rId1" o:title="Linked"/></v:shape>` +
-				`<v:shape id="Object_x0020_6" o:spid="_x0000_s1027" type="#_x0000_t75"><v:imagedata o:relid="rId1" o:title=""/></v:shape></xml>`,
+				`<v:shape id="Object_x0020_6" o:spid="_x0000_s1027" type="#_x0000_t75"><v:imagedata o:relid="rId1" o:title=""/><p:recolorinfo recolorstate="t" numcolors="1"><p:recolorinfoentry tocolor="schemeText" fromcolor="rgb(255,0,0)"/></p:recolorinfo></v:shape></xml>`,
 			"ppt/drawings/_rels/vmlDrawing1.vml.rels": relationships,
 		},
 	})
@@ -49,6 +51,10 @@ func TestObject_DrawnByItsPicture(t *testing.T) {
 	}
 	if s := shapeNamed(shapes, "Named"); s == nil || s.Picture == nil {
 		t.Errorf("object whose shape has a name %+v, want its picture", s)
+	} else if src, err := s.Picture.Source.Decode(t.Context()); err != nil {
+		t.Error(err)
+	} else if c := typeset.NRGBAAt(src, 0, 0); c != (color.NRGBA{A: 255}) {
+		t.Errorf("its red pixels print %v, want the black its p:recolorinfo gives them", c)
 	}
 	if shapeNamed(shapes, "Nothing") != nil || len(warnings) != 1 {
 		t.Errorf("warnings %v, want one of the object without a picture", warnings)

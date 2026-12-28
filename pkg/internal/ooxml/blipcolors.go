@@ -55,10 +55,6 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 		return pic
 	}
 	var changes strings.Builder
-	level := func(v float64) uint8 { return uint8(math.Round(max(0, min(v, 1)) * 255)) } // at most 255: v is held to [0, 1]
-	toNRGBA := func(c css.Color) imgcolor.NRGBA {
-		return imgcolor.NRGBA{R: level(c.R), G: level(c.G), B: level(c.B), A: level(c.A)}
-	}
 	var steps []func(imgcolor.NRGBA) imgcolor.NRGBA
 	for _, k := range blip.Kids() {
 		if k.Space != NSA {
@@ -74,7 +70,7 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 			if !ok {
 				continue
 			}
-			want, put := toNRGBA(from), toNRGBA(to)
+			want, put := colorOfPixel(from), colorOfPixel(to)
 			useA := OnOff(attrOr(k, "useA"), false)
 			fmt.Fprintf(&changes, "c%v%v%v;", want, put, useA)
 			steps = append(steps, func(c imgcolor.NRGBA) imgcolor.NRGBA {
@@ -103,13 +99,84 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 			if !ok {
 				continue
 			}
-			put := toNRGBA(to)
+			put := colorOfPixel(to)
 			fmt.Fprintf(&changes, "r%v;", put)
 			steps = append(steps, func(c imgcolor.NRGBA) imgcolor.NRGBA {
 				return imgcolor.NRGBA{R: put.R, G: put.G, B: put.B, A: c.A}
 			})
 		}
 	}
+	return recolored(ctx, memo, pic, changes.String(), steps)
+}
+
+// colorOfPixel returns c as the colour of a pixel.
+func colorOfPixel(c css.Color) imgcolor.NRGBA {
+	level := func(v float64) uint8 { return uint8(math.Round(max(0, min(v, 1)) * 255)) } // at most 255: v is held to [0, 1]
+	return imgcolor.NRGBA{R: level(c.R), G: level(c.G), B: level(c.B), A: level(c.A)}
+}
+
+// VMLRecolored returns pic, the picture of a shape of a VML drawing of
+// PowerPoint, with the colours its p:recolorinfo info lists changed
+// (ECMA-376 Part 4, 14.5.2.3 recolorinfo and recolorinfoentry): what is in the
+// fromcolor of an entry prints in its tocolor, whatever the others change.
+// scheme resolves the name of a colour of the theme. A picture is changed as
+// [BlipColors] changes it.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: PowerPoint prints the equations of 346/346596.pptx, black in
+//     their metafiles, in the red, the blue and the accent of their entries.
+//   - openxmlsdk/pptx: v2FxTestFiles/presentation/O12_templates
+//     SalesProposalPresentation_TP10219422.potx changes three colours of one
+//     picture.
+func VMLRecolored(ctx context.Context, memo *BlipMemo, pic *layout.Picture, info *Element, scheme func(name string) (css.Color, bool)) *layout.Picture {
+	if pic == nil || pic.Source == nil && pic.Vector == nil || !VMLOn(info, "recolorstate") {
+		return pic
+	}
+	color := func(s string) (css.Color, bool) {
+		if name := vmlSchemeColors[s]; name != "" {
+			return scheme(name)
+		}
+		return VMLColor(s)
+	}
+	var changes strings.Builder
+	put := map[imgcolor.NRGBA]imgcolor.NRGBA{}
+	for _, k := range info.Kids() {
+		if !k.Is(NSPV, "recolorinfoentry") {
+			continue
+		}
+		from, okF := color(attrOr(k, "fromcolor"))
+		to, okT := color(attrOr(k, "tocolor"))
+		if !okF || !okT {
+			continue
+		}
+		f, t := colorOfPixel(from), colorOfPixel(to)
+		if _, met := put[f]; !met {
+			put[f] = t
+			fmt.Fprintf(&changes, "v%v%v;", f, t)
+		}
+	}
+	if len(put) == 0 {
+		return pic
+	}
+	return recolored(ctx, memo, pic, changes.String(), []func(imgcolor.NRGBA) imgcolor.NRGBA{func(c imgcolor.NRGBA) imgcolor.NRGBA {
+		if t, ok := put[imgcolor.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}]; ok {
+			return imgcolor.NRGBA{R: t.R, G: t.G, B: t.B, A: c.A}
+		}
+		return c
+	}})
+}
+
+// vmlSchemeColors names, as a DrawingML scheme colour, each of the eight colours
+// of the scheme of a presentation before PowerPoint 2007.
+var vmlSchemeColors = map[string]string{
+	"schemeBackground": "bg1", "schemeText": "tx1", "schemeShadow": "bg2", "schemeTitle": "tx2",
+	"schemeFill": "accent1", "schemeAccent": "accent2", "schemeHyperlink": "hlink", "schemeFollowedHyperlink": "folHlink",
+}
+
+// recolored returns pic with each of its colours changed by steps, one after
+// the other, which changes describes.
+func recolored(ctx context.Context, memo *BlipMemo, pic *layout.Picture, changes string, steps []func(imgcolor.NRGBA) imgcolor.NRGBA) *layout.Picture {
 	if len(steps) == 0 {
 		return pic
 	}
@@ -121,7 +188,7 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 			return c
 		})
 	}
-	key := blipKey{src: pic.Source, changes: changes.String()}
+	key := blipKey{src: pic.Source, changes: changes}
 	if enc := memo.get(key); enc != nil {
 		return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 	}
@@ -141,7 +208,7 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 		return pic
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	recolored := func(c imgcolor.NRGBA) imgcolor.NRGBA {
+	stepped := func(c imgcolor.NRGBA) imgcolor.NRGBA {
 		for _, step := range steps {
 			c = step(c)
 		}
@@ -149,7 +216,7 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 	}
 	// The pixel before and what it became: a picture holds runs of one color.
 	var last imgcolor.NRGBA
-	put := recolored(last)
+	put := stepped(last)
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		if ctx.Err() != nil {
 			typeset.ReleaseImage(ctx, src)
@@ -157,7 +224,7 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 		}
 		for x := b.Min.X; x < b.Max.X; x++ {
 			if c := typeset.NRGBAAt(src, x, y); c != last {
-				last, put = c, recolored(c)
+				last, put = c, stepped(c)
 			}
 			out.SetNRGBA(x-b.Min.X, y-b.Min.Y, put)
 		}

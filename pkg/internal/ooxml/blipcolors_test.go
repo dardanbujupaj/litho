@@ -178,3 +178,36 @@ func TestBlipColors_Vector(t *testing.T) {
 		t.Error("the picture given was changed")
 	}
 }
+
+// TestVMLRecolored changes each colour a p:recolorinfo lists once, whatever the
+// others give, by its value or by its name in the theme.
+func TestVMLRecolored(t *testing.T) {
+	t.Parallel()
+	white, green := typeset.Color{R: 1, G: 1, B: 1, A: 1}, typeset.Color{G: 1, A: 1}
+	pic := &layout.Picture{Width: 10, Height: 5, Vector: func(context.Context, typeset.Rect) []typeset.Fragment {
+		return []typeset.Fragment{&typeset.Path{Fill: &typeset.Fill{Color: white}, Stroke: &typeset.Stroke{Color: green}}}
+	}}
+	scheme := func(name string) (css.Color, bool) { return css.Color{B: 1, A: 1}, name == "accent2" }
+	for _, tc := range []struct {
+		state, entries string
+		fill, stroke   typeset.Color
+	}{
+		{"t", `<p:recolorinfoentry fromcolor="rgb(255,255,255)" tocolor="rgb(0,255,0)"/><p:recolorinfoentry fromcolor="rgb(0,255,0)" tocolor="schemeAccent"/>`, green, typeset.Color{B: 1, A: 1}},
+		{"t", `<p:recolorinfoentry fromcolor="rgb(0,255,0)" tocolor="red"/><p:recolorinfoentry fromcolor="rgb(0,255,0)" tocolor="rgb(0,0,0)"/>`, white, typeset.Color{R: 1, A: 1}},
+		{"t", `<p:recolorinfoentry fromcolor="rgb(0,255,0)" tocolor="schemeText"/><p:recolorinfoentry tocolor="red"/>`, white, green},
+		{"f", `<p:recolorinfoentry fromcolor="rgb(0,255,0)" tocolor="red"/>`, white, green},
+	} {
+		info, err := Parse(t.Context(), []byte(`<p:recolorinfo xmlns:p="`+NSPV+`" recolorstate="`+tc.state+`">`+tc.entries+`</p:recolorinfo>`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := VMLRecolored(t.Context(), nil, pic, info, scheme)
+		p := got.Vector(t.Context(), typeset.Rect{Width: 1, Height: 1})[0].(*typeset.Path)
+		if p.Fill.Color != tc.fill || p.Stroke.Color != tc.stroke {
+			t.Errorf("%s %s: fill %v stroke %v, want %v and %v", tc.state, tc.entries, p.Fill.Color, p.Stroke.Color, tc.fill, tc.stroke)
+		}
+	}
+	if VMLRecolored(t.Context(), nil, pic, nil, scheme) != pic {
+		t.Error("a picture without a p:recolorinfo is not the one given")
+	}
+}

@@ -61,11 +61,27 @@ var vmlColors = map[string]uint32{
 }
 
 // VMLColor parses a VML colour (Part 4, 14.1.2.19 fillcolor): "#rgb",
-// "#rrggbb" or a colour name, an index in brackets that may follow
-// ignored. A system colour or anything else that does not parse reports
+// "#rrggbb", "rgb(r,g,b)" of whole numbers to 255, or a colour name, an index
+// in brackets that may follow ignored. A system colour or anything else that does not parse reports
 // false.
 func VMLColor(s string) (css.Color, bool) {
 	s = strings.TrimSpace(s)
+	if in, ok := strings.CutPrefix(s, "rgb("); ok {
+		in, _, ok = strings.Cut(in, ")")
+		parts := strings.Split(in, ",")
+		if !ok || len(parts) != 3 {
+			return css.Color{}, false
+		}
+		var c [3]float64
+		for i, part := range parts {
+			n, err := strconv.ParseUint(strings.TrimSpace(part), 10, 8)
+			if err != nil {
+				return css.Color{}, false
+			}
+			c[i] = float64(n) / 255
+		}
+		return css.Color{R: c[0], G: c[1], B: c[2], A: 1}, true
+	}
 	if i := strings.IndexByte(s, ' '); i >= 0 {
 		s = s[:i]
 	}

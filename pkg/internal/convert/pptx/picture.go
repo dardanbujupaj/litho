@@ -317,7 +317,8 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 			r.warn(warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
 			return nil
 		}
-		pic = ooxml.Framed(ooxml.Cropped(r.pictureOf(part, ref), ref.Crop), nil, ooxml.VMLShapeStyle(sp, typ), 0)
+		pic = ooxml.VMLRecolored(r.ctx, &r.recolored, r.pictureOf(part, ref), sp.Child(ooxml.NSPV, "recolorinfo"), c.sc.resolver(nil))
+		pic = ooxml.Framed(ooxml.Cropped(pic, ref.Crop), nil, ooxml.VMLShapeStyle(sp, typ), 0)
 		if s.Alt == "" {
 			s.Alt = ooxml.VMLAlt(sp)
 		}

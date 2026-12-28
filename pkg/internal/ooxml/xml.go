@@ -42,6 +42,7 @@ const (
 	NSW15  = "http://schemas.microsoft.com/office/word/2012/wordml"
 	NSV    = "urn:schemas-microsoft-com:vml"
 	NSO    = "urn:schemas-microsoft-com:office:office"
+	NSPV   = "urn:schemas-microsoft-com:office:powerpoint"
 	NSW10  = "urn:schemas-microsoft-com:office:word"
 	NSASVG = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 	NSCP   = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"

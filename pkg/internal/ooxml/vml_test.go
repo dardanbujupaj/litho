@@ -47,6 +47,10 @@ func TestVMLValues(t *testing.T) {
 		{"#FF0000", css.Color{R: 1, A: 1}, true},
 		{"red", css.Color{R: 1, A: 1}, true},
 		{"#4f81bd [3204]", css.Color{R: 0x4f / 255.0, G: 0x81 / 255.0, B: 0xbd / 255.0, A: 1}, true},
+		{"rgb(51,153, 102)", css.Color{R: 0.2, G: 0.6, B: 0.4, A: 1}, true},
+		{"rgb(256,0,0)", css.Color{}, false},
+		{"rgb(1,2)", css.Color{}, false},
+		{"rgb(1,2,3", css.Color{}, false},
 		{"window", css.Color{}, false},
 		{"#12", css.Color{}, false},
 	} {
