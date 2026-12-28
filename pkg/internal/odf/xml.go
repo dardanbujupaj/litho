@@ -62,9 +62,8 @@ func qname(n xml.Name) string {
 // The bounds of the walks of one parsed XML document.
 const (
 	// MaxNodes is no bound of its own: the memory budget charges every
-	// start tag, end tag and piece of text parsed, [limits.XMLElementCost]
-	// each, so a walk that counts its steps against it visits a whole
-	// tree.
+	// element and text node parsed, so a walk that counts its steps
+	// against it visits a whole tree.
 	MaxNodes = math.MaxInt
 	// MaxDepth is the deepest level the walks of a parsed document follow:
 	// [limits.MaxWalkDepth], which says why.
@@ -166,6 +165,44 @@ func (e *Element) TextContent() string {
 // to the memory budget and two checks of its context.
 const xmlChargeEvery = 4096
 
+// nodeCost is what an element or a text node costs the memory budget: the
+// [Element], 96 bytes on a 64-bit platform, its slot in its parent's
+// children and the string of its name. An attribute adds attrSlotCost for
+// each slot of the element's list, its xml.Attr, and attrCost for the
+// strings of its name and value. A name longer than nameCover costs its
+// bytes too, and so do the characters of a text node past textCover and of
+// an attribute's value past valueCover ([office.TextCharge]).
+//
+// An end tag makes no node and costs nothing.
+//
+// # Corpus evidence
+//
+//   - probe, ods: 20,000 number cells as Calc writes them, of four attributes
+//     and a paragraph, hold 649 bytes of live heap a cell against a charge of
+//     768, and 20,000 text cells 437 against 480
+//     (TestParseXML_ChargeCoversTheTree).
+const (
+	nodeCost     = 128
+	attrSlotCost = 64
+	attrCost     = 32
+	nameCover    = 16
+	textCover    = 16
+	valueCover   = 8
+)
+
+// charge returns what the node e costs beside the characters it holds past
+// its cover, and that cover.
+func (e *Element) charge() (cost, cover int64) {
+	if e.IsText() {
+		return nodeCost, textCover
+	}
+	cost = nodeCost + int64(cap(e.Attr))*attrSlotCost + max(int64(len(e.Name.Local))-nameCover, 0)
+	for i := range e.Attr {
+		cost += attrCost + max(int64(len(e.Attr[i].Name.Local))-nameCover, 0)
+	}
+	return cost, int64(len(e.Attr)) * valueCover
+}
+
 // ParseXML parses the XML document data into its root element. A DOCTYPE
 // is skipped, never processed, so no entity but the five predefined ones
 // expands; a document that is not well-formed fails with
@@ -188,8 +225,10 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 	var (
 		stack []*Element
 		root  *Element
-		// count counts the tokens, each charged.
 		count int
+		// charged is what the nodes were charged, due what those made
+		// since the last charge cost.
+		charged, due int64
 		// A text node's character data is its first token's string, and
 		// once a second token comes, comments or processing instructions
 		// between them, gathered in more until an element starts or ends,
@@ -204,6 +243,18 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 			split, more = nil, more[:0]
 		}
 	}
+	keep := func(e *Element) {
+		cost, cover := e.charge()
+		strs.Node(cost, cover)
+		due += cost
+	}
+	settle := func() error {
+		if err := mem.Charge(due, "XML trees"); err != nil {
+			return err
+		}
+		charged, due = charged+due, 0
+		return nil
+	}
 	for {
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
@@ -217,9 +268,8 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 		}
 		in.Mark()
 		count++
-		strs.Element()
 		if count%xmlChargeEvery == 0 {
-			if err := mem.ChargeUnits(xmlChargeEvery, limits.XMLElementCost, "XML trees"); err != nil {
+			if err := settle(); err != nil {
 				return nil, nil, err
 			}
 			if err := ctx.Err(); err != nil {
@@ -233,6 +283,7 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 				return nil, nil, limits.TooDeep(maxDepth)
 			}
 			el := &Element{Name: t.Name, Attr: t.Attr}
+			keep(el)
 			for _, a := range t.Attr {
 				if err := strs.Add(len(a.Value)); err != nil {
 					return nil, nil, err
@@ -268,20 +319,22 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 				more = append(more, t...)
 				continue
 			}
-			p.Children = append(p.Children, &Element{Text: string(t)})
+			el := &Element{Text: string(t)}
+			keep(el)
+			p.Children = append(p.Children, el)
 		}
 	}
 	if root == nil {
 		return nil, nil, fmt.Errorf("%w: parsing XML: no root element", office.ErrMalformed)
 	}
-	// The tokens read since the last charge, fewer than xmlChargeEvery,
-	// are the whole tree of a small part.
-	if err := mem.ChargeUnits(int64(count%xmlChargeEvery), limits.XMLElementCost, "XML trees"); err != nil {
+	// The nodes made since the last charge are the whole tree of a small
+	// part.
+	if err := settle(); err != nil {
 		return nil, nil, err
 	}
 	if err := strs.Settle(); err != nil {
 		return nil, nil, err
 	}
-	hold := strs.Hold(int64(count)*limits.XMLElementCost + strs.Charged())
+	hold := strs.Hold(charged + strs.Charged())
 	return root, &hold, nil
 }

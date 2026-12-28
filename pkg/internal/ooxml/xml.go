@@ -172,7 +172,7 @@ func (p *Package) ParseXMLReleasable(ctx context.Context, name string, understoo
 	if err != nil {
 		return nil, func(int64) {}, err
 	}
-	return root, func(kept int64) { hold.Drop(hold.Nodes() - max(kept, 0)) }, nil
+	return root, func(kept int64) { hold.Keep(kept) }, nil
 }
 
 // parseXML is [Package.ParseXML] returning what the tree holds of the

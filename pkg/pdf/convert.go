@@ -626,10 +626,10 @@ func wordProcessingConfig(opts []WordProcessingOption) convertConfig {
 // for included, and so are its tags. Under the default budget an XLSX workbook of
 // more than about 810,000 short numbers in ten columns is written without
 // tags (see [Conversion]), and an OpenDocument one, whose XML is held while
-// its cells are read, of more than about 510,000. A workbook the budget does
+// its cells are read, of more than about 680,000. A workbook the budget does
 // not hold without them either fails with [ErrConvertMemoryBudget]: an
 // XLSX one of more than about 1,300,000 cells, and an OpenDocument one of
-// more than about 670,000, unless the file repeats cells or rows, which cost
+// more than about 1,000,000, unless the file repeats cells or rows, which cost
 // no XML. Nothing of a workbook the budget holds is
 // left out for its number or its length: every sheet, row, drawing,
 // conditional format, note and form field is read, and every character of a

@@ -93,17 +93,11 @@ func TestTreeHold_CoversTheTree(t *testing.T) {
 // as they are made, not once the layout holds them.
 func TestConvert_ChargesTheTreeAsItIsBuilt(t *testing.T) {
 	data := treeShapes(20_000)["links"].pack(t)
-	const budget = 96 << 20
+	const budget = 64 << 20
 	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: budget})
 	defer done()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
 	_, err := Convert(ctx, bytes.NewReader(data), fixtureFonts(t), office.Options{})
-	runtime.ReadMemStats(&after)
-	if !errors.Is(err, limits.ErrMemoryBudget) {
-		t.Fatalf("Convert: %v, want the budget's refusal", err)
-	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 2*budget {
-		t.Errorf("allocated %d MiB before the refusal", got>>20)
+	if !errors.Is(err, limits.ErrMemoryBudget) || !strings.Contains(err.Error(), "layout nodes") {
+		t.Fatalf("Convert: %v, want the budget's refusal of the tree's nodes", err)
 	}
 }

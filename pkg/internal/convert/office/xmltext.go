@@ -12,14 +12,18 @@ const textChargeStep = 64 << 10
 // with its text and attributes, so a part whose strings average that much
 // an element costs nothing more; past it, each byte costs one, the bytes of
 // a string the tree keeps. A part of few elements holding long strings is
-// charged its strings, not its element count.
+// charged its strings, not its element count. A parser that charges its
+// nodes another cost says how much of it stands for their strings
+// ([TextCharge.Node]).
 //
 // A TextCharge counts one parse and is not safe for concurrent use.
 type TextCharge struct {
-	mem      *limits.Budget
-	elements int64
-	text     int64
-	charged  int64
+	mem *limits.Budget
+	// cost is what the nodes counted are charged, and cover how much of it
+	// stands for their strings.
+	cost, cover int64
+	text        int64
+	charged     int64
 }
 
 // NewTextCharge returns a TextCharge of one parse charging mem, which may
@@ -28,9 +32,16 @@ func NewTextCharge(mem *limits.Budget) *TextCharge {
 	return &TextCharge{mem: mem}
 }
 
-// Element counts one more node the parse keeps, which the parser charges
+// Element counts one more element the parse keeps, which the parser charges
 // [limits.XMLElementCost] itself.
-func (c *TextCharge) Element() { c.elements++ }
+func (c *TextCharge) Element() { c.Node(limits.XMLElementCost, limits.XMLElementCost) }
+
+// Node counts one more node the parse keeps, which the parser charges cost
+// itself, cover of it for the strings of the node.
+func (c *TextCharge) Node(cost, cover int64) {
+	c.cost += cost
+	c.cover += cover
+}
 
 // Add counts n more bytes of strings the parse keeps, charging their excess
 // over the elements' share once it reaches a step. It fails with the
@@ -63,40 +74,45 @@ func (c *TextCharge) Charged() int64 { return c.charged }
 // over returns the counted strings' excess over the elements' share and
 // what is charged already.
 func (c *TextCharge) over() int64 {
-	return c.text - c.elements*limits.XMLElementCost - c.charged
+	return c.text - c.cover - c.charged
 }
 
 // Hold returns what the parse holds of the budget once it has ended, its
 // charge charged: the elements' and the strings' charges together.
 func (c *TextCharge) Hold(charged int64) TreeHold {
-	return TreeHold{mem: c.mem, held: charged, nodes: c.elements, text: c.text}
+	return TreeHold{mem: c.mem, held: charged, cost: c.cost, cover: c.cover, text: c.text}
 }
 
 // TreeHold is what one parsed XML tree holds of a conversion's memory
 // budget while its nodes are dropped, part or all of it. The strings of a
 // dropped node may live on in the model, which keeps character data and
 // attribute values without charging them again, so the hold never falls
-// below the bytes of every string the parse made: it keeps the larger of
-// the live nodes' share ([limits.XMLElementCost] each) and those bytes, as
-// a parse of the live nodes holding every string would be charged, and
-// never more than the parse charged.
+// below the bytes of every string the parse made: it keeps the charge of the
+// live nodes and what those bytes pass their share by, as a parse of the
+// live nodes holding every string would be charged, and never more than the
+// parse charged.
 //
 // A TreeHold is not safe for concurrent use.
 type TreeHold struct {
-	mem   *limits.Budget
-	held  int64
-	nodes int64
-	text  int64
+	mem  *limits.Budget
+	held int64
+	// cost, cover and text are those of the parse ([TextCharge]), of the
+	// live nodes but for text.
+	cost, cover, text int64
 }
 
-// Nodes returns the nodes of the tree the hold counts live.
-func (h *TreeHold) Nodes() int64 { return h.nodes }
+// Keep gives back what the hold no longer needs once all its elements but
+// n, each counted by [TextCharge.Element], are garbage.
+func (h *TreeHold) Keep(n int64) {
+	gone := max(h.cost-max(n, 0)*limits.XMLElementCost, 0)
+	h.Drop(gone, gone)
+}
 
-// Drop gives back what the hold no longer needs once n more of its nodes
-// are garbage.
-func (h *TreeHold) Drop(n int64) {
-	h.nodes = max(h.nodes-n, 0)
-	keep := max(h.nodes*limits.XMLElementCost, h.text)
+// Drop gives back what the hold no longer needs once more of its nodes are
+// garbage, which [TextCharge.Node] counted cost and cover for in all.
+func (h *TreeHold) Drop(cost, cover int64) {
+	h.cost, h.cover = max(h.cost-cost, 0), max(h.cover-cover, 0)
+	keep := h.cost + max(h.text-h.cover, 0)
 	if keep >= h.held {
 		return
 	}

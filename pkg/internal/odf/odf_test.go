@@ -169,13 +169,12 @@ func TestParseXML_ChargesLongTexts(t *testing.T) {
 func TestParseXML_ChargesEveryNode(t *testing.T) {
 	for _, n := range []int{1, xmlChargeEvery - 1, xmlChargeEvery, xmlChargeEvery + 7} {
 		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
-		// The root's start and end and n-1 empty children's are n nodes
-		// of each kind: 2n tokens.
+		// The root and its n-1 empty children are n nodes, of 2n tokens.
 		src := "<a>" + strings.Repeat("<b/>", n-1) + "</a>"
 		if _, err := ParseXML(ctx, []byte(src)); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := mem.Held(), int64(2*n)*limits.XMLElementCost; got != want {
+		if got, want := mem.Held(), int64(n)*nodeCost; got != want {
 			t.Errorf("%d elements: %d bytes charged, want %d", n, got, want)
 		}
 		done()
@@ -405,27 +404,6 @@ func TestDropContent_KeepsTheStringsCharged(t *testing.T) {
 				t.Errorf("the budget holds %d of the %d bytes the parse charged, want most given back", held, charged)
 			}
 		})
-	}
-}
-
-// TestDropContentShare_GivesBackItsShare pins that a drop by share gives
-// back that share of each node's charge and keeps the rest held.
-func TestDropContentShare_GivesBackItsShare(t *testing.T) {
-	t.Parallel()
-	const paras, share = 1000, 96
-	doc := `<office:document ` + ns + ` office:mimetype="application/vnd.oasis.opendocument.text"><office:body><office:text>` +
-		strings.Repeat(`<text:p>x</text:p>`, paras) + `</office:text></office:body></office:document>`
-	ctx, mem, end := limits.WithBudget(context.Background(), models.Limits{})
-	defer end()
-	p, err := Open(ctx, []byte(doc), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	charged := mem.Held()
-	p.DropContentShare(Section(p.Content, "body").Child(NSOffice, "text"), share)
-	// A paragraph is three nodes: its start, its text and its end.
-	if got, want := charged-mem.Held(), int64(3*paras*share); got != want {
-		t.Errorf("the drop gives back %d bytes, want %d", got, want)
 	}
 }
 

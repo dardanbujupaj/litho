@@ -101,28 +101,13 @@ func (b *builder) holdShared(st *css.Style) {
 	b.chargeTree(limits.StyleCost, "computed styles")
 }
 
-// nodeLive is what a node of the content tree holds of the heap once the
-// parse has ended, its strings aside: its element, its name, its attribute
-// slots and its slot in its parent, an element counting as two nodes, its
-// start and its end. The parse is charged [limits.XMLElementCost] a node,
-// which covers the parse itself; a body dropped gives back this share
-// alone, so the account never falls faster than the heap.
-//
-// # Corpus evidence
-//
-//   - probe, odt: the content trees of the odt-report-l, odt-report-m and
-//     odt-report-s cost inputs, 103,955, 19,854 and 3,710 nodes, hold
-//     106.5, 108.7 and 119.6 bytes of live heap a node beside their text.
-const nodeLive = 96
-
 // releaseBody drops the body text, the office:text the layout tree is
-// built from, once the tree is finished, and gives back the share of the
-// memory budget its nodes held ([nodeLive]): the layout and its passes
-// read the layout tree, and the headers and footers they build read the
-// styles. It keeps what a header or a footer may still read: the forms a
-// control names and the declarations of the document's fields. The text
-// stays charged, since the layout tree keeps strings that share its
-// bytes.
+// built from, once the tree is finished, and gives back what its nodes
+// held of the memory budget: the layout and its passes read the layout
+// tree, and the headers and footers they build read the styles. It keeps
+// what a header or a footer may still read: the forms a control names and
+// the declarations of the document's fields. The text stays charged, since
+// the layout tree keeps strings that share its bytes.
 //
 // Some constructs read the body again while the pages are laid out: the
 // indexes, rebuilt after each layout, and a table formula, which reads
@@ -153,7 +138,7 @@ func (b *builder) releaseBody(text *odf.Element) {
 	if bodyReleased != nil {
 		after = bodyReleased(&dropped)
 	}
-	b.pkg.DropContentShare(&dropped, nodeLive)
+	b.pkg.DropContent(&dropped)
 	clear(kids[n:])
 	text.Children = kids[:n]
 	if after != nil {
