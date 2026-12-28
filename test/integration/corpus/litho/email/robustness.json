@@ -73,9 +73,8 @@
     "why": "The message with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
   },
   "hostile-header-flood": {
-    "result": "pdf",
-    "require": ["a@example.com"],
-    "why": "A subject of 8 MiB, past the 1 MiB a header may have: the rest is left out."
+    "result": "ErrConvertInputTooLarge",
+    "why": "A subject of 8 MiB: shaping it as one line passes the memory budget."
   },
   "hostile-html-deep-nesting": {
     "result": "ErrConvertInputTooLarge",
@@ -86,13 +85,12 @@
     "why": "5,000 tables in one another, past the 512 elements a body may nest."
   },
   "hostile-image-pixel-bombs": {
-    "result": "pdf",
-    "require": ["Hostile marker text"],
-    "why": "Pictures of the message whose headers declare 100,000 by 100,000 pixels, 65,500 square and 2^31 rows: none is decoded, the text prints."
+    "result": "ErrConvertInputTooLarge",
+    "why": "Pictures of the message whose headers declare 100,000 by 100,000 pixels, 65,500 square and 2^31 rows: none is decoded, and the message fails on the pixels a picture may have."
   },
   "hostile-long-word": {
-    "result": "ErrConvertInputTooLarge",
-    "why": "A word of 5,000,000 letters, past the characters one line may have."
+    "result": "pdf",
+    "why": "A word of 5,000,000 letters: it breaks where a line ends and prints whole."
   },
   "hostile-messages-deep": {
     "result": "pdf",

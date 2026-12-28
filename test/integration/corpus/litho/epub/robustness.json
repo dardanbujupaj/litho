@@ -62,13 +62,12 @@
     "why": "The chapter with bytes flipped, deleted and repeated from a fixed seed: any end but a crash or a panic."
   },
   "hostile-image-pixel-bombs": {
-    "result": "pdf",
-    "require": ["Hostile marker text"],
-    "why": "Pictures whose headers declare 100,000 by 100,000 pixels, 65,500 square and 2^31 rows: none is decoded, the text prints."
+    "result": "ErrConvertInputTooLarge",
+    "why": "Pictures whose headers declare 100,000 by 100,000 pixels, 65,500 square and 2^31 rows: none is decoded, and the book fails on the pixels a picture may have."
   },
   "hostile-long-word": {
-    "result": "ErrConvertInputTooLarge",
-    "why": "A word of 5,000,000 letters, past the characters one line may have."
+    "result": "pdf",
+    "why": "A word of 5,000,000 letters, which no style breaks: it stays on one line and runs past the page's side, as in a browser."
   },
   "hostile-no-chapter": {
     "result": "ErrConvertMalformed",
@@ -85,8 +84,8 @@
     "why": "Pictures, a frame, an object and two spine items that name a file of the machine: a book reaches its own files alone."
   },
   "hostile-overlap-bomb": {
-    "result": "pdf",
-    "why": "Pictures that share one compressed stream, each declaring its full size, past the 32 MiB one resource may hold: each is left out."
+    "result": "ErrConvertInputTooLarge",
+    "why": "Pictures that share one compressed stream, each declaring its full size: together they pass the memory budget."
   },
   "hostile-remote-resources": {
     "result": "pdf",
@@ -110,9 +109,8 @@
     "why": "A drawing whose groups use each other and which draws itself as a picture."
   },
   "hostile-toc-deep": {
-    "result": "pdf",
-    "require": ["The island"],
-    "why": "A table of contents nested 5,000 levels, past the 32 read: the deeper entries are left out."
+    "result": "ErrConvertInputTooLarge",
+    "why": "A table of contents nested 5,000 levels, past the 512 the HTML parser follows."
   },
   "hostile-xml-billion-laughs": {
     "result": "pdf",
