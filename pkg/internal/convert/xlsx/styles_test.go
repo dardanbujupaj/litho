@@ -331,7 +331,7 @@ func TestRead_SubstituteFamily(t *testing.T) {
 		}
 		return doc.Sheets[0].DefaultColumnWidth
 	}
-	if unknown, arial := width("Aptos Narrow"), width("Arial"); unknown != arial {
+	if unknown, arial := width("Nosuch Family"), width("Arial"); unknown != arial {
 		t.Errorf("an unknown family's columns are %v points, Arial's %v", unknown, arial)
 	}
 }

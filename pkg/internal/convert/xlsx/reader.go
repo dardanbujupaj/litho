@@ -344,6 +344,11 @@ func printerPixels(v float64) float64 {
 //     its default columns 51.6 points wide (430 pixels, 9.14 digits).
 //   - libreoffice/xlsx: sc/tdf139934.xlsx prints Arial 10 columns of
 //     23.4375 characters 129.38 points wide (1078 pixels, digits of 46).
+//   - probe, xlsx: rows1 and rows2, the default columns of books of 64
+//     Normal fonts at six sizes: the screen digit is the digit's share of the
+//     em times the em in whole pixels, a half rounded down (Times New Roman
+//     at 15 pixels 7, at 19 pixels 9), for all but 12 of the first 292;
+//     [sheet.MeasuredNormalFont] lists every one.
 func (r *reader) measureNormalFont() {
 	r.digitWidth, r.spaceWidth, r.screenDigit = 47*printerPixel, 24*printerPixel, 7
 	r.standardPrinted, r.standardScreen = calibriStandardPrinted, calibriStandardScreen
@@ -378,9 +383,14 @@ func (r *reader) measureNormalFont() {
 		r.standardPrinted, r.standardScreen = standardRow(r.fonts.OfficeMetrics(face, style.Families, 1), f.Size)
 		r.standardPrinted, r.standardScreen = pixelStandardRow(face, f.Size, r.standardPrinted, r.standardScreen)
 	}
+	var measured sheet.NormalFont
 	if len(f.Families) > 0 && !f.Bold && !f.Italic {
 		if row, ok := deviceStandardRows[deviceFace{strings.ToLower(f.Families[0]), f.Size}]; ok {
 			r.standardPrinted, r.standardScreen = row[0], row[1]
+		}
+		var ok bool
+		if measured, ok = sheet.MeasuredNormalFont(f.Families[0], f.Size); ok {
+			r.standardPrinted, r.standardScreen = measured.PrintedRow, measured.ScreenRow
 		}
 	}
 	// The digits size the columns; they print nothing.
@@ -400,13 +410,23 @@ func (r *reader) measureNormalFont() {
 	}
 	if digit > 0 {
 		r.digitWidth = max(printerPixels(digit), printerPixel)
-		// The screen draws the digit at the size in pixels of 0.75
-		// points, rounded to a pixel.
-		r.screenDigit = max(math.Round(float64(digit/size*f.Size)/0.75), 1)
+		r.screenDigit = screenDigitOf(digit/size, f.Size)
+	}
+	if measured.ScreenDigit > 0 {
+		r.digitWidth, r.screenDigit = float64(measured.PrintedDigit*printerPixel), measured.ScreenDigit
 	}
 	if space > 0 {
 		r.spaceWidth = printerPixels(space)
 	}
+}
+
+// screenDigitOf returns the width in pixels of a digit taking share of the
+// em on Excel's 96 dpi screen, which draws a font of size points at a whole
+// number of pixels: the digit's own rounded, a half down, at least 1. The
+// thousandth taken off keeps the shares fonts round to their units, 0.5 as
+// 1024 of 2048 or 0.5005, on the same side.
+func screenDigitOf(share, size float64) float64 {
+	return max(math.Ceil(float64(share*math.Round(size/0.75))-0.5-1e-3), 1)
 }
 
 // The standard row height of Calibri 11, in printer and screen pixels: what
@@ -500,41 +520,11 @@ type deviceFace struct {
 //     and Corbel 7.5 (EmployeeTimeCard_TP10192140.xltx) state all their rows:
 //     their print fixes the ratio of the two values alone.
 var deviceStandardRows = map[deviceFace][2]float64{
-	{"arial", 11}:                {114, 19},
-	{"liberation sans", 11}:      {114, 19},
-	{"times new roman", 12}:      {126, 21},
-	{"courier new", 10}:          {96, 18},
-	{"comic sans ms", 16}:        {206, 32},
-	{"aptos narrow", 10}:         {116, 18},
-	{"aptos narrow", 11}:         {127, 20},
-	{"aptos narrow", 12}:         {137, 21},
-	{"aptos narrow", 20}:         {225, 35},
-	{"simsun", 10}:               {103, 16},
-	{"simsun", 11}:               {113, 18},
-	{"simsun", 12}:               {122, 19},
-	{"simsun", 20}:               {202, 34},
-	{"宋体", 10}:                   {103, 16},
-	{"宋体", 11}:                   {113, 18},
-	{"宋体", 12}:                   {122, 19},
-	{"宋体", 20}:                   {202, 34},
-	{"malgun gothic", 11}:        {139, 22},
-	{"맑은 고딕", 11}:                {139, 22},
-	{"ms pgothic", 11}:           {102, 18},
-	{"ｍｓ ｐゴシック", 11}:             {102, 18},
-	{"ms gothic", 11}:            {102, 18},
-	{"ｍｓ ゴシック", 11}:              {102, 18},
-	{"book antiqua", 10}:         {110, 18},
-	{"corbel", 7.5}:              {84, 14},
-	{"eras light itc", 10}:       {104, 17},
-	{"georgia", 10}:              {104, 17},
-	{"rockwell", 10}:             {107, 18},
-	{"tahoma", 10}:               {108, 17},
-	{"verdana", 10}:              {108, 17},
-	{"franklin gothic book", 11}: {124, 21},
-	{"gill sans mt", 10}:         {126, 20},
-	{"gill sans mt", 11}:         {140, 23},
-	{"perpetua", 11}:             {113, 21},
-	{"tw cen mt", 11}:            {113, 19},
+	{"comic sans ms", 16}: {206, 32},
+	{"aptos narrow", 20}:  {225, 35},
+	{"simsun", 20}:        {202, 34},
+	{"宋体", 20}:            {202, 34},
+	{"corbel", 7.5}:       {84, 14},
 }
 
 // screenPixelsPerPoint is the screen Excel lays a sheet out on: 96 pixels

@@ -756,16 +756,19 @@ func TestRead_StandardRowHeights(t *testing.T) {
 		{"Aptos Narrow", "12", "15.75", 137, []float64{15.75}, []float64{137}},
 		{"Aptos Narrow", "10", "13.5", 116, []float64{30}, []float64{257}},
 		{"Aptos Narrow", "20", "26.25", 225, []float64{30}, []float64{257}},
-		{"Eras Light ITC", "10", "12.75", 104, nil, nil},
+		{"Eras Light ITC", "10", "13.5", 103, []float64{30}, []float64{228}},
 		{"Franklin Gothic Book", "11", "15.75", 124, []float64{15}, []float64{118}},
 		{"Gill Sans MT", "10", "15", 126, []float64{30}, []float64{252}},
-		{"Gill Sans MT", "11", "17.25", 140, nil, nil},
+		{"Gill Sans MT", "11", "17.25", 138, []float64{30}, []float64{240}},
 		{"Perpetua", "11", "15.75", 113, nil, nil},
 		{"Tw Cen MT", "11", "14.25", 113, nil, nil},
 		{"Book Antiqua", "10", "13.5", 110, []float64{15}, []float64{122}},
 		{"Georgia", "10", "12.75", 104, []float64{18.75}, []float64{152}},
 		{"Tahoma", "10", "12.75", 108, []float64{12.75}, []float64{108}},
 		{"Verdana", "10", "12.75", 108, []float64{23.25}, []float64{196}},
+		{"Times New Roman", "10", "12.75", 106, []float64{30}, []float64{249}},
+		{"Aptos", "11", "15", 127, []float64{30}, []float64{254}},
+		{"PMingLiU", "12", "16.5", 130, []float64{30}, []float64{236}},
 		// A face whose VDMX table records its pixel extents
 		// ([pixelStandardRow]): 124 printer and 22 screen pixels.
 		{"Trebuchet MS", "11", "16.5", 124, []float64{12.75, 18}, []float64{95, 135}},
@@ -789,6 +792,60 @@ func TestRead_StandardRowHeights(t *testing.T) {
 			if got := math.Round(r.Height / printerPixel); got != tc.height[i] {
 				t.Errorf("%s %s: a row of %v points prints %v printer pixels, want %v", tc.family, tc.size, tc.rows[i], got, tc.height[i])
 			}
+		}
+	}
+}
+
+// TestRead_DefaultColumnWidths checks the columns Excel prints for a Normal
+// font: the digit of the screen is measured at the font's size in whole
+// pixels ([screenDigitOf]), but where [sheet.MeasuredNormalFont] says
+// otherwise.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: rows1 and rows2, the pitch of the default columns in
+//     printer pixels.
+func TestRead_DefaultColumnWidths(t *testing.T) {
+	t.Parallel()
+	fonts := pinnedFonts(t)
+	for _, tc := range []struct {
+		family, size string
+		want         float64
+	}{
+		{"Times New Roman", "10", 392},
+		{"Times New Roman", "14", 524},
+		{"Calibri", "8", 317},
+		{"Calibri", "11", 430},
+		{"Calibri", "14", 519},
+		{"Arial", "14", 567},
+		{"PMingLiU", "11", 393},
+	} {
+		styles := strings.Replace(strings.Replace(minimalStyles, "Test Sans", tc.family, 1), `<sz val="11"/>`, `<sz val="`+tc.size+`"/>`, 1)
+		data := zipFiles(t, workbookFiles([]testSheet{{name: "S", xml: `<sheetData/>`}}, styles, "", "", nil))
+		doc, _, err := load(context.Background(), bytes.NewReader(data), fonts, office.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := math.Round(doc.Sheets[0].DefaultColumnWidth / printerPixel); got != tc.want {
+			t.Errorf("%s %s: default columns %v printer pixels, want %v", tc.family, tc.size, got, tc.want)
+		}
+	}
+}
+
+// TestScreenDigitOf holds screen digits Excel sizes its default columns
+// with, against the share of the em the font's digits take.
+func TestScreenDigitOf(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ share, size, want float64 }{
+		{0.556, 14, 11}, // Arial, 19 pixels an em.
+		{0.5, 11, 7},    // Times New Roman, 15 pixels an em.
+		{0.5, 14, 9},
+		{0.507, 8, 6}, // Calibri, 11 pixels an em.
+		{0.507, 14, 10},
+		{0.01, 8, 1},
+	} {
+		if got := screenDigitOf(tc.share, tc.size); got != tc.want {
+			t.Errorf("a digit of %v of the em at %v points: %v pixels, want %v", tc.share, tc.size, got, tc.want)
 		}
 	}
 }

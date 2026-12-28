@@ -1019,8 +1019,8 @@ func (m *measurer) screenLine(f font) float64 {
 }
 
 // fittedRow returns the row Excel fits to a line of f, in screen pixels,
-// where [excelFittedRows] lists f's first family at its size; false
-// otherwise.
+// where [excelFittedRows] or [MeasuredNormalFont] lists f's first family at
+// its size; false otherwise.
 func (m *measurer) fittedRow(f font) (float64, bool) {
 	if f.bold || len(f.families) == 0 {
 		return 0, false
@@ -1030,11 +1030,14 @@ func (m *measurer) fittedRow(f font) (float64, bool) {
 	if f.italic {
 		face.family += " italic"
 	}
-	px, ok := excelFittedRows[face]
-	if !ok {
+	if px, ok := excelFittedRows[face]; ok {
+		return px, true
+	}
+	if f.italic {
 		return 0, false
 	}
-	return px, true
+	n, ok := MeasuredNormalFont(family, f.size)
+	return n.ScreenRow, ok
 }
 
 // served reports a font a face serves: one that falls through to

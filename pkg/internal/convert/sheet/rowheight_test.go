@@ -345,6 +345,7 @@ func TestFittedRow(t *testing.T) {
 		{"yu gothic served by none", font{families: []string{"Yu Gothic"}, size: 20}, 44, true},
 		{"verdana by itself", font{families: []string{"Verdana"}, size: 10}, 17, true},
 		{"italic", font{families: []string{"Verdana"}, size: 10, italic: true}, 17, true},
+		{"measured as a Normal font", font{families: []string{"Georgia"}, size: 14}, 24, true},
 		{"italic outside", font{families: []string{"Georgia"}, size: 10, italic: true}, 0, false},
 		{"size outside", font{families: []string{"Comic Sans MS"}, size: 16}, 0, false},
 		{"bold", font{families: []string{"Comic Sans MS"}, size: 20, bold: true}, 0, false},
