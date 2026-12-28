@@ -234,9 +234,8 @@ func docxHostile() []hostileDoc {
 		})},
 		{"note-references", edited(func(parts map[string][]byte) error {
 			const notes = "word/footnotes.xml"
-			parts[notes] = []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes ` + wNS + `><w:footnote w:id="1"><w:p><w:r><w:t>` +
-				strings.Repeat("note ", noteWords) + `</w:t></w:r></w:p></w:footnote></w:footnotes>`)
-			ensurePart(parts, main, relFootnotes, notes, ctFootnotes, parts[notes])
+			ensurePart(parts, main, relFootnotes, notes, ctFootnotes, []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes `+wNS+`><w:footnote w:id="1"><w:p><w:r><w:t>`+
+				strings.Repeat("note ", noteWords)+`</w:t></w:r></w:p></w:footnote></w:footnotes>`))
 			return setBody(parts, "docx", para("", hostileMarker)+`<w:p>`+strings.Repeat(`<w:r><w:t>x</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>`, noteReferences)+`</w:p>`)
 		})},
 		{"binding-visits", edited(func(parts map[string][]byte) error {

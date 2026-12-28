@@ -153,8 +153,9 @@
   },
   "odt-toc-ranges": {
     "result": "pdf",
+    "max_rss_mib": 1536,
     "max_seconds": 30,
-    "why": "A table of contents updated from 3,000 ranges opened in one paragraph and never closed: each range's text is read once as a stretch of the paragraph and cut at an entry's length, not copied into every open range span by span."
+    "why": "A table of contents updated from 3,000 ranges opened in one paragraph and never closed: each range's text is read once as a stretch of the paragraph, not copied into every open range span by span, and each entry prints it whole: 4,098 pages, the process near 1.3 GiB."
   },
   "odt-toc-template": {
     "result": "ErrConvertInputTooLarge",
@@ -163,7 +164,7 @@
   "odt-comment-ranges": {
     "result": "pdf",
     "require": ["Overlapping comments."],
-    "why": "1,500 comment ranges overlapping in one paragraph, printed in the margin: the text nests in at most 32 of them, the rest marked at their start, each element charged, not wrapped in every open range."
+    "why": "1,500 comment ranges overlapping in one paragraph, printed in the margin: the text nests in at most 128 of them, the rest marked at their start, each element charged and their style shared, not wrapped in every open range."
   },
   "ods-list-options": {
     "result": "pdf",
@@ -172,8 +173,10 @@
   },
   "docx-toc-run-texts": {
     "result": "pdf",
+    "max_rss_mib": 1536,
+    "max_seconds": 30,
     "require": ["Tables of contents."],
-    "why": "32 tables of contents updated over a heading of one run of 200,000 texts: each entry copies at most an entry's length of the heading, not the whole run for every table."
+    "why": "32 tables of contents updated over a heading of one run of 200,000 texts: each entry holds the whole heading, its texts in a row copied as one, not 200,000 elements for every table: 3,800 pages in 8 seconds, the process near 1 GiB."
   },
   "odt-deep-lists": {
     "result": "pdf",
@@ -270,7 +273,7 @@
   "rtf-nested-tables": {
     "result": "ErrConvertInputTooLarge",
     "max_seconds": 10,
-    "why": "Tables nested 100,000 deep: the reader builds the elements a DOCX file would hold and refuses them at the depth it refuses a DOCX file, 256."
+    "why": "Tables nested 100,000 deep: the reader builds the elements a DOCX file would hold and refuses them at the depth it refuses a DOCX file, 1,024."
   },
   "rtf-notes": {
     "result": "pdf",
@@ -287,9 +290,9 @@
   "rtf-row-cells": {
     "result": "pdf",
     "max_seconds": 10,
-    "max_rss_mib": 1024,
+    "max_rss_mib": 1536,
     "require": ["Hostile marker text"],
-    "why": "A row of 100,000 merged cells: a merged cell adds to the one before it, so the row prints in 0.2 seconds, the process near 200 MiB."
+    "why": "A row of 100,000 cells that each start a merge: each keeps a column of its own, and the table visits its columns once for all of them, so the row prints in 2 seconds, the process near 860 MiB; 56 s with the columns read again at each."
   },
   "rtf-style-chain": {
     "result": "pdf",
