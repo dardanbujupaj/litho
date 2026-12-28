@@ -318,6 +318,17 @@ func TestShape_ContentEffects(t *testing.T) {
 			t.Errorf("overlaid colour %v, want blue multiplied by red", c)
 		}
 	})
+	t.Run("fill overlay over a translucent fill", func(t *testing.T) {
+		fill := Fill{Kind: FillSolid, Color: css.Color{R: 1, G: 1, B: 1, A: 0.5}}
+		ps, _ := effectPage(t, EffectsPowerPoint, &Shape{Box: box, Geometry: rect, Fill: fill, FillOverlay: &FillOverlay{Fill: Fill{Kind: FillSolid, Color: css.Color{R: 1, A: 1}}, Mode: css.OfficeMultiply}})
+		if len(ps) != 1 || ps[0].img == nil {
+			t.Fatalf("%d fragments, want the shape's bitmap alone", len(ps))
+		}
+		img := decoded(t, ps[0].img.Source)
+		if c := img.NRGBAAt(img.Bounds().Dx()/2, img.Bounds().Dy()/2); c != (color.NRGBA{R: 255, A: 255}) {
+			t.Errorf("overlaid colour %v, want opaque red", c)
+		}
+	})
 	t.Run("gradient fill overlay", func(t *testing.T) {
 		white := Fill{Kind: FillSolid, Color: css.Color{R: 1, G: 1, B: 1, A: 1}}
 		over := Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{Position: 0, Color: css.Color{R: 1, A: 1}}, {Position: 1, Color: css.Color{B: 1, A: 1}}}}}

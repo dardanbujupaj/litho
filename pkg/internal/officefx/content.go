@@ -67,13 +67,24 @@ func Overlay(ctx context.Context, g Grid, c *effect.Surface, col effect.Color, m
 	if err := effect.Flood(ctx, layer, col); err != nil {
 		return err
 	}
-	return OverlayContent(ctx, c, layer, mode)
+	return OverlayContent(ctx, c, layer, nil, mode)
 }
 
 // OverlayContent blends the surface layer over the content surface c by
 // mode, in place, and keeps the result where c paints, as [Overlay] does
-// with a colour. Both have the same size.
-func OverlayContent(ctx context.Context, c, layer *effect.Surface, mode effect.BlendMode) error {
+// with a colour, or, with cover not nil, by that coverage: an opaque layer
+// over a translucent fill is opaque. All have the same size.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx, poi/pptx, openxmlsdk/pptx: the band of the theme
+//     Concourse, a picture fill of 50% alpha under an opaque gradient
+//     multiplied over it, prints opaque in PowerPoint in
+//     242/242658.pptx,
+//     slideshow/ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx,
+//     slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx and
+//     v2FxTestFiles/presentation/O12_templates/BrainstrmSess_TP10167123.potx.
+func OverlayContent(ctx context.Context, c, layer, cover *effect.Surface, mode effect.BlendMode) error {
 	blended, err := c.Clone(ctx)
 	if err != nil {
 		return err
@@ -82,7 +93,11 @@ func OverlayContent(ctx context.Context, c, layer *effect.Surface, mode effect.B
 	if err := effect.Blend(ctx, blended, layer, mode); err != nil {
 		return err
 	}
-	return effect.Composite(ctx, c, blended, effect.In)
+	if cover == nil {
+		return effect.Composite(ctx, c, blended, effect.In)
+	}
+	copy(c.Pix, blended.Pix)
+	return effect.Mask(ctx, c, cover)
 }
 
 // overlayModes maps an overlay's blend to its blend mode (Compositing 1,

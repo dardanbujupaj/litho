@@ -1455,7 +1455,7 @@ func fadeLine(r typeset.Rect, rf *Reflection) (x0, y0, x1, y1 float64) {
 // shape paints but its text, in the coordinates toSlide maps to the
 // slide, drawn by [effect.Paint], blurred by a Gaussian of a third of the
 // blur's radius, blended with over, what the overlay paints ([overlay]),
-// where it paints, then faded by the soft edge. A blur that grows
+// over the shape's outline, then faded by the soft edge. A blur that grows
 // reaches its radius past the shape's bounds; one that does not is cut
 // there. It returns nil when nothing is drawn.
 //
@@ -1506,7 +1506,17 @@ func (p *effectPlan) contentBitmap(ctx context.Context, own, over []typeset.Frag
 		}
 	}
 	if len(over) > 0 {
-		if err := officefx.OverlayContent(ctx, out, surfaces[1], officefx.BlendOf(s.FillOverlay.Mode)); err != nil {
+		// The overlay fills the shape its fill does, whatever that fill's
+		// alpha; over a picture, or what a blur has spread, it paints where
+		// they do.
+		var cover *effect.Surface
+		if s.Kind != KindPicture && s.Blur == nil {
+			if cover, err = p.sil.coverage(ctx, g, typeset.Identity); err != nil {
+				return nil
+			}
+			defer cover.Release()
+		}
+		if err := officefx.OverlayContent(ctx, out, surfaces[1], cover, officefx.BlendOf(s.FillOverlay.Mode)); err != nil {
 			return nil
 		}
 	}
