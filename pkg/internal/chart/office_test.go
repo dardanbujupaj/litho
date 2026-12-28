@@ -695,21 +695,21 @@ func TestRender_OfficeSideLegend(t *testing.T) {
 
 // TestRender_OfficePlacedLegendKeepsItsOwnRoom lays a plot area out beside
 // a legend the file places at the right or the left, narrower than its
-// entries: PowerPoint, and Excel at the right, end the plot area where they
-// end it beside the legend their own layout draws there
-// (placedLegendRoom), its key and gap in ems (officeSideLegendWidth), which
-// Ahem's key narrows by drift; Excel at the left and Word keep
-// LibreOffice's distance to the placed legend.
+// entries, or over or under it: Office ends the plot area where it ends it
+// at the legend its own layout draws there (placedLegendRoom), beside the
+// plot area its key and gap in ems (officeSideLegendWidth), which Ahem's
+// key narrows by drift.
 func TestRender_OfficePlacedLegendKeepsItsOwnRoom(t *testing.T) {
 	const powerPoint, excel, word = 0, 1, 2
 	for _, tc := range []struct {
 		name string
 		pos  LegendPosition
-		x    float64
-		own  [3]bool
+		x, y float64
 	}{
-		{"right", LegendRight, 0.9, [3]bool{true, true, false}},
-		{"left", LegendLeft, 0.05, [3]bool{true, false, false}},
+		{"right", LegendRight, 0.9, 0.4},
+		{"left", LegendLeft, 0.05, 0.4},
+		{"top", LegendTop, 0.4, 0.05},
+		{"bottom", LegendBottom, 0.4, 0.6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// edge returns the side of the plot area that faces the legend.
@@ -718,26 +718,30 @@ func TestRender_OfficePlacedLegendKeepsItsOwnRoom(t *testing.T) {
 				c.PowerPoint, c.Word = app == powerPoint, app == word
 				c.Legend = &Legend{Position: tc.pos, Style: TextStyle{Size: 10, Color: typeset.Black}, Layout: placed}
 				b, _ := plotBounds(t, c, typeset.Rect{Width: 216, Height: 145.2})
-				if tc.pos == LegendLeft {
+				switch tc.pos {
+				case LegendLeft:
 					return b.X
+				case LegendTop:
+					return b.Y
+				case LegendBottom:
+					return b.Y + b.Height
+				case LegendRight, LegendTopRight:
 				}
 				return b.X + b.Width
 			}
-			narrow := &ManualLayout{X: tc.x, Y: 0.4, Width: 0.05, Height: 0.2}
+			narrow := &ManualLayout{X: tc.x, Y: tc.y, Width: 0.05, Height: 0.2}
 			drift := 10*(officeKeySize+officeKeyGap) - ahemKey - ahemKeyGap
-			if tc.pos == LegendLeft {
+			switch tc.pos {
+			case LegendLeft:
 				drift = -drift
+			case LegendTop, LegendBottom:
+				drift = 0
+			case LegendRight, LegendTopRight:
 			}
 			for app, name := range []string{"PowerPoint", "Excel", "Word"} {
-				own, got := edge(app, nil), edge(app, narrow)
-				if tc.own[app] {
-					own -= drift
-				}
-				if tc.own[app] && math.Abs(got-own) > 1e-6 {
+				own, got := edge(app, nil)-drift, edge(app, narrow)
+				if math.Abs(got-own) > 1e-6 {
 					t.Errorf("%s's plot area stands at %.2f beside the placed legend, want %.2f, as beside its own", name, got, own)
-				}
-				if !tc.own[app] && math.Abs(got-own) < 1 {
-					t.Errorf("%s's plot area stands at %.2f beside the placed legend, want LibreOffice's distance, not %.2f", name, got, own)
 				}
 			}
 		})
