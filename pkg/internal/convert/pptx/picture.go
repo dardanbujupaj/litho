@@ -329,8 +329,16 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 	return s
 }
 
-// vmlShape returns the shape of the VML drawing part whose id is id and
-// the shape type it names, nil for none.
+// vmlShape returns the shape of the VML drawing part whose shape ID is id
+// and the shape type it names, nil for none. The ID is the o:spid of a
+// shape whose id holds a name (ECMA-376 Part 4, 14.1.2.19 shape), its id
+// otherwise.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 274/274496.pptx names the equations of its slides
+//     "Object_x0020_6" and gives their number in o:spid; PowerPoint prints
+//     them.
 func (r *reader) vmlShape(part, id string) (sp, typ *ooxml.Element) {
 	if id == "" || r.vmlDrawing(part) == nil {
 		return nil, nil
@@ -344,7 +352,11 @@ func (r *reader) vmlShape(part, id string) (sp, typ *ooxml.Element) {
 			} else if !k.Is(ooxml.NSV, "shape") {
 				continue
 			}
-			if id := attr(k, "id"); byID[id] == nil {
+			id, named := k.AttrNS(ooxml.NSO, "spid")
+			if !named {
+				id = attr(k, "id")
+			}
+			if byID[id] == nil {
 				byID[id] = k
 			}
 		}

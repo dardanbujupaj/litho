@@ -10,7 +10,7 @@ import (
 // TestObject_DrawnByItsPicture draws an OLE object by its p:pic over the
 // picture's fill and under its line (ECMA-376 Part 1, 19.3.2.4 oleObj),
 // else by the picture of the shape its spid names in the slide's legacy
-// VML drawing, and leaves one without either out with a warning.
+// VML drawing by its id or, beside a name, its o:spid, and leaves one without either out with a warning.
 func TestObject_DrawnByItsPicture(t *testing.T) {
 	t.Parallel()
 	frame := func(name, ole string) string {
@@ -24,13 +24,15 @@ func TestObject_DrawnByItsPicture(t *testing.T) {
 			tree: frame("Pic", `<p:oleObj><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="0" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdP"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>`+
 				`<p:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="15875"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></p:spPr></p:pic></p:oleObj>`) +
 				frame("Legacy", `<p:oleObj spid="_x0000_s1026"><p:link/></p:oleObj>`) +
+				frame("Named", `<p:oleObj spid="_x0000_s1027"><p:embed/></p:oleObj>`) +
 				frame("Nothing", `<p:oleObj spid="_x0000_s9999"><p:link/></p:oleObj>`),
 			rels: `<Relationship Id="rIdP" Type="` + tRelImage + `" Target="../media/image1.png"/><Relationship Id="rIdV" Type="` + relVMLDrawing + `" Target="../drawings/vmlDrawing1.vml"/>`,
 		}},
 		parts: map[string]string{
 			"ppt/media/image1.png": pngBytes(t),
 			"ppt/drawings/vmlDrawing1.vml": `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shapetype id="_x0000_t75" filled="f" stroked="f"/>` +
-				`<v:shape id="_x0000_s1026" type="#_x0000_t75" filled="t" fillcolor="red"><v:imagedata o:relid="rId1" o:title="Linked"/></v:shape></xml>`,
+				`<v:shape id="_x0000_s1026" type="#_x0000_t75" filled="t" fillcolor="red"><v:imagedata o:relid="rId1" o:title="Linked"/></v:shape>` +
+				`<v:shape id="Object_x0020_6" o:spid="_x0000_s1027" type="#_x0000_t75"><v:imagedata o:relid="rId1" o:title=""/></v:shape></xml>`,
 			"ppt/drawings/_rels/vmlDrawing1.vml.rels": relationships,
 		},
 	})
@@ -44,6 +46,9 @@ func TestObject_DrawnByItsPicture(t *testing.T) {
 	}
 	if frags := s.Picture.Vector(t.Context(), typeset.Rect{Width: 100, Height: 50}); len(frags) != 2 {
 		t.Errorf("it paints %d fragments, want its fill and its image", len(frags))
+	}
+	if s := shapeNamed(shapes, "Named"); s == nil || s.Picture == nil {
+		t.Errorf("object whose shape has a name %+v, want its picture", s)
 	}
 	if shapeNamed(shapes, "Nothing") != nil || len(warnings) != 1 {
 		t.Errorf("warnings %v, want one of the object without a picture", warnings)
