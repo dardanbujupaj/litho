@@ -178,7 +178,7 @@ type formulaEval struct {
 	// that read them again share them. bound counts what a value depends on
 	// besides the document: the place of the cell that reads it, or a cell
 	// whose evaluation is not over. A value that added to it is not shared.
-	named  map[nameKey]fval
+	named  map[readName]fval
 	ranged map[rangedKey]fval
 	bound  int
 	// indexes holds the index of each range a criterion was looked up in, nil
@@ -221,6 +221,13 @@ type formulaEval struct {
 type nameKey struct {
 	sheet int
 	name  string
+}
+
+// readName is the formula of a defined name and how it is read: ROW of a range is
+// one number in a cell and an array in an argument of SUMPRODUCT.
+type readName struct {
+	nameKey
+	arrays, lifts, whole bool
 }
 
 // rangedKey is a function of one range.
@@ -1029,7 +1036,7 @@ func (p *fparser) cellsOrName(s int, word string) (fval, bool) {
 		if p.placing {
 			return p.defined(f)
 		}
-		return sharedValue(p.e, &p.e.named, nameKey{p.sheet, f}, 0, func() (fval, bool) { return p.defined(f) })
+		return sharedValue(p.e, &p.e.named, readName{nameKey{p.sheet, f}, p.arrays, p.lifts, p.whole}, 0, func() (fval, bool) { return p.defined(f) })
 	}
 	if t := p.e.table(word); t != nil {
 		return p.tableCells(t, tableRows{data: true}, 0, len(t.Columns)-1)

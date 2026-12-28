@@ -250,3 +250,21 @@ func TestFormula_ArraysWithinTheBudget(t *testing.T) {
 		t.Error("the conversion goes on past its budget")
 	}
 }
+
+// TestFormula_NameReadAsAnArray gives a defined name the value of the place that
+// reads it, whichever reads it first.
+func TestFormula_NameReadAsAnArray(t *testing.T) {
+	t.Parallel()
+	doc := arraysDoc()
+	doc.ExcelRules = true
+	doc.Names = []DefinedName{{Name: "N", Sheet: -1, Formula: "ROW(S!$A$1:$A$5)"}}
+	want := map[string]string{"N": "1", "N*2": "2", "SUMPRODUCT(N)": "15", "SUMPRODUCT(N*A1:A5)": "55"}
+	for _, order := range [][]string{{"N", "SUMPRODUCT(N)", "N*2", "SUMPRODUCT(N*A1:A5)"}, {"SUMPRODUCT(N)", "N", "SUMPRODUCT(N*A1:A5)", "N*2"}} {
+		e := newFormulaEval(t.Context(), doc)
+		for _, formula := range order {
+			if got := computed(e, formula); got != want[formula] {
+				t.Errorf("%s of %v = %s, want %s", formula, order, got, want[formula])
+			}
+		}
+	}
+}
