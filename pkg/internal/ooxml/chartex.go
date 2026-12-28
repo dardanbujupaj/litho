@@ -572,7 +572,7 @@ func (x *chartExReader) axis(e *Element, kind chart.AxisKind, grid bool) *chart.
 			a.Format = code
 		}
 	}
-	auto := &chart.Stroke{Color: x.autoLine().Color, Width: chartExLineWidth}
+	auto := &chart.Stroke{Color: x.tintedLine(0.75).Color, Width: chartExLineWidth}
 	styleName := "valueAxis"
 	if kind == chart.CategoryAxis {
 		styleName = "categoryAxis"

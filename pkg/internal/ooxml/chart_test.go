@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -205,8 +207,62 @@ func TestChartFromElement_TickMarkDefaults(t *testing.T) {
 	if cat := c.Axes[0]; cat.MinorTicks != chart.TickCross || cat.MajorTicks != chart.TickCross {
 		t.Errorf("category axis ticks %v %v, want cross and cross", cat.MajorTicks, cat.MinorTicks)
 	}
-	if val := c.Axes[1]; val.MajorTicks != chart.TickCross || val.MinorTicks != chart.TickNone {
-		t.Errorf("value axis ticks %v %v, want cross and none", val.MajorTicks, val.MinorTicks)
+	if val := c.Axes[1]; val.MajorTicks != chart.TickCross || val.MinorTicks != chart.TickCross {
+		t.Errorf("value axis ticks %v %v, want cross and cross", val.MajorTicks, val.MinorTicks)
+	}
+}
+
+// TestChartFromElement_AutomaticLines strokes axes and gridlines without a
+// line of their own in the text colour: tinted in a file of Office 2007 and
+// in a chart that states c14:style, black in any other, through the theme's
+// thinnest line style, and the lines Office draws black in every file so.
+func TestChartFromElement_AutomaticLines(t *testing.T) {
+	const shaded = `<a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"><a:shade val="95000"/></a:schemeClr></a:solidFill></a:ln>`
+	c14 := `<c14:style xmlns:c14="` + nsChart14 + `" val="136"/>`
+	bars := `<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="1"/></c:errBars>`
+	plot := `<c:lineChart>` + ser(0, "A", bars, "1", "2") + `<c:hiLowLines/><c:axId val="1"/><c:axId val="2"/></c:lineChart>` +
+		`<c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx>`
+	for _, tt := range []struct {
+		name, style, line string
+		mso2007           bool
+		grey, width, plot float64
+	}{
+		{"no style part", `<c:style val="36"/>`, `<a:ln w="6350"/>`, false, 0, 0.5, 0xed},
+		{"Office 2007", `<c:style val="36"/>`, `<a:ln w="6350"/>`, true, 0x89, 0.5, 0xfb},
+		{"c14 style", c14, `<a:ln w="6350"/>`, false, 0x89, 0.5, 0xfb},
+		{"c14 style, shaded theme line", c14, shaded, false, 0x86, 0.75, 0xfb},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := Parse(context.Background(), []byte(`<a:lnStyleLst xmlns:a="`+NSA+`">`+tt.line+`</a:lnStyleLst>`), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			th := *officeTheme
+			th.Colors = maps.Clone(th.Colors)
+			th.Colors["accent2"] = css.Color{R: 0xed / 255.0, G: 0x7d / 255.0, B: 0x31 / 255.0, A: 1}
+			th.LineStyles = ln.Children
+			root, err := Parse(context.Background(), []byte(chartXML(tt.style, "", plot)), []string{nsChart14})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := ChartFromElement(root, &th, ChartOptions{MSO2007: tt.mso2007})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(what string, s *chart.Stroke, grey float64) {
+				t.Helper()
+				if s == nil || math.Abs(s.Color.R*255-grey) > 0.6 || s.Width != tt.width {
+					t.Errorf("%s = %+v, want grey %v, %v points", what, s, grey, tt.width)
+				}
+			}
+			check("axis", c.Axes[0].Line, tt.grey)
+			check("gridlines", c.Axes[1].MajorGrid, tt.grey)
+			check("high-low lines", c.Groups[0].HighLow, 0)
+			check("error bars", c.Groups[0].Series[0].ErrorBars[0].Line, 0)
+			if f := c.PlotArea.Fill; f == nil || math.Abs(f.Color.R*255-tt.plot) > 1 {
+				t.Errorf("plot area = %+v, want red %v", f, tt.plot)
+			}
+		})
 	}
 }
 
@@ -477,9 +533,9 @@ func TestChartFromElement_AutomaticFrames(t *testing.T) {
 			if (c.Area.Fill != nil) != tt.areaFill || (c.Area.Border != nil) != tt.areaLine {
 				t.Errorf("chart area = %+v", c.Area)
 			}
-			// Office's automatic chart area line: 0.75 points of grey 0.525.
-			if b := c.Area.Border; tt.areaLine && b != nil && (math.Abs(b.Color.R-0.525) > 0.002 || b.Width != 0.75) {
-				t.Errorf("chart area line = grey %.3f, %.2f points; want 0.525, 0.75", b.Color.R, b.Width)
+			// Office's automatic chart area line under Office's own theme.
+			if b := c.Area.Border; tt.areaLine && b != nil && (math.Abs(b.Color.R-0.537) > 0.002 || b.Width != 0.5) {
+				t.Errorf("chart area line = grey %.3f, %.2f points; want 0.537, 0.5", b.Color.R, b.Width)
 			}
 			if (c.PlotArea.Fill != nil) != tt.plotFill {
 				t.Fatalf("plot area = %+v", c.PlotArea)
@@ -830,7 +886,7 @@ func TestChartFromElement_Trendlines(t *testing.T) {
 	if a := got[0]; a.Kind != chart.TrendPolynomial || a.Order != 3 || a.Forward != 1.5 || !a.HasIntercept || a.Intercept != 2 || a.Name != "Fit" || a.Line == nil || a.Line.Width != 1.5 {
 		t.Errorf("first trendline = %+v", a)
 	}
-	if b := got[1]; b.Kind != chart.TrendMovingAverage || b.Period != 4 || b.Order != 2 || b.Line != nil {
+	if b := got[1]; b.Kind != chart.TrendMovingAverage || b.Period != 4 || b.Order != 2 || b.Line == nil || b.Line.Color.R != 0 {
 		t.Errorf("second trendline = %+v", b)
 	}
 	if !got[0].Equation || got[0].RSquared || got[1].Equation {
@@ -1040,8 +1096,8 @@ func TestChartFromElement_StockLines(t *testing.T) {
 	if ud.Up.Fill == nil || ud.Up.Border == nil || ud.Up.Border.Width != upDownOutline || ud.Up.Border.Color.R != 1 {
 		t.Errorf("up bars = %+v %+v, want the file's fill and red outline %v wide", ud.Up.Fill, ud.Up.Border, upDownOutline)
 	}
-	if ud.Down.Fill == nil || ud.Down.Fill.Color.R != 0 || ud.Down.Border == nil || ud.Down.Border.Width != upDownOutline {
-		t.Errorf("down bars = %+v %+v, want black outlined in black", ud.Down.Fill, ud.Down.Border)
+	if ud.Down.Fill == nil || math.Abs(ud.Down.Fill.Color.R-0x3f/255.0) > 0.002 || ud.Down.Border == nil || ud.Down.Border.Width != upDownOutline {
+		t.Errorf("down bars = %+v %+v, want #3F3F3F outlined in black", ud.Down.Fill, ud.Down.Border)
 	}
 	for _, w := range c.Warnings {
 		t.Errorf("warning %q", w.Message)
@@ -1371,8 +1427,8 @@ func TestChartFromElement_VaryColorsAbsent(t *testing.T) {
 	}
 }
 
-// TestSavedBy2007 tells an Office 2007 file by its AppVersion, under an
-// Application naming Microsoft, or under none in a workbook whose
+// TestSavedBy2007 tells an Office 2007 file by an AppVersion below 14
+// under an Application naming Microsoft, or by 12 under none in a workbook whose
 // fileVersion says Excel 2007: AppVersion 12 alone is not one.
 func TestSavedBy2007(t *testing.T) {
 	for _, tc := range []struct {
@@ -1384,7 +1440,11 @@ func TestSavedBy2007(t *testing.T) {
 		{"", "12.0000", false, true, true},
 		{"", "12.0000", false, false, false},
 		{"LibreOffice/7.6", "12.0000", true, true, false},
+		{"Microsoft Excel", "3.1", true, false, true},
+		{"Microsoft Excel", "14.0300", true, false, false},
 		{"Microsoft Excel", "16.0300", true, false, false},
+		{"Microsoft Excel", "", true, false, false},
+		{"", "3.1", false, true, false},
 		{"", "16.0300", false, true, false},
 		{"", "", false, false, false},
 	} {

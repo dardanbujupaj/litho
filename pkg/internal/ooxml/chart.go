@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -124,7 +125,7 @@ func ParseChart(ctx context.Context, pkg *Package, part string, pictures Picture
 //   - libreoffice/pptx: sd/chart_pt_color_bg1.pptx, a chart on such a slide
 //     whose c:clrMapOvr maps bg1 to lt1, prints its point of bg1 light.
 func ParseChartShapes(ctx context.Context, pkg *Package, part string, theme *Theme, pictures PictureLoader) (*chart.Chart, string, error) {
-	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
+	root, release, err := pkg.ParseXMLReleasable(ctx, part, []string{nsChart14})
 	if err != nil {
 		return nil, "", err
 	}
@@ -296,9 +297,11 @@ func excel2007Book(ctx context.Context, pkg *Package) bool {
 	return false
 }
 
-// savedBy2007 reports extended properties of a file Office 2007 saved:
-// AppVersion 12.x (ECMA-376 Part 1, 22.2.2.2) under an Application that
-// names Microsoft, or under none in a workbook Excel 2007 last edited
+// savedBy2007 reports extended properties of a file Office reads with
+// Office 2007's defaults: an AppVersion below 14 (ECMA-376 Part 1,
+// 22.2.2.2) under an Application that names Microsoft, which openpyxl
+// writes with its own version, or 12.x under none in a workbook Excel 2007
+// last edited
 // (book2007, excel2007Book), as Office's own templates leave the name out.
 // AppVersion 12 alone does not tell one: LibreOffice requires the name,
 // and Excel reads a workbook without it or a fileVersion by the
@@ -318,14 +321,17 @@ func excel2007Book(ctx context.Context, pkg *Package) bool {
 //     c:cat, none with c:varyColors, in a workbook of AppVersion 12.0000
 //     with no Application and no fileVersion: Excel keys the categories,
 //     as with no AppVersion and with 16.0300.
+//   - probe, xlsx: charts of every kind without the elements whose
+//     defaults changed: Excel prints them alike under Microsoft Excel
+//     14.0300, 16.0300 and with no properties, and with Office 2007's
+//     defaults under Microsoft Excel 3.1, openpyxl's version.
 func savedBy2007(app, ver string, named, book2007 bool) bool {
-	if !strings.HasPrefix(ver, "12.") {
-		return false
+	if !named {
+		return book2007 && strings.HasPrefix(ver, "12.")
 	}
-	if named {
-		return strings.HasPrefix(app, "Microsoft")
-	}
-	return book2007
+	major, _, _ := strings.Cut(ver, ".")
+	n, err := intconv.Atoi32(major)
+	return err == nil && n >= 0 && n < 14 && strings.HasPrefix(app, "Microsoft")
 }
 
 // ChartOptions says what [ChartFromElement] knows of the package a chart
@@ -369,9 +375,16 @@ func ChartFromElement(root *Element, theme *Theme, opts ChartOptions) (*chart.Ch
 		theme = officeTheme
 	}
 	p := &chartReader{theme: theme, style: defaultChartStyle, c: &chart.Chart{Rules: chart.OfficeRules, PowerPoint: opts.Presentation}, mso2007: opts.MSO2007, impress: opts.Presentation, pictures: opts.Pictures, mem: opts.Budget}
-	if v, ok := Int(childVal(root, "style")); ok && v >= 1 && v <= 48 {
+	v, ok := Int(childVal(root, "style"))
+	c14 := root.Child(nsChart14, "style")
+	if c14 != nil {
+		v, ok = Int(attrOr(c14, "val"))
+		v -= c14Styles
+	}
+	if ok && v >= 1 && v <= 48 {
 		p.style = v
 	}
+	p.classic = opts.MSO2007 || c14 != nil
 	p.global = p.textProps(root.Child(NSChart, "txPr"))
 	p.read(root)
 	return p.c, nil
@@ -385,6 +398,9 @@ type chartReader struct {
 	// mso2007 reads absent booleans with Office 2007's defaults: no
 	// varied colours, no smoothing, an automatic title.
 	mso2007 bool
+	// classic draws the chart's automatic lines in Office 2007's looks,
+	// which Office keeps for a chart of its own ([c14Styles]).
+	classic bool
 	// impress reads a presentation's chart (ChartOptions.Presentation).
 	impress bool
 	// pictures loads a picture fill's picture (ChartOptions.Pictures).
@@ -559,7 +575,8 @@ func (p *chartReader) read(root *Element) {
 	n := c.SeriesCount()
 	for _, s := range p.autoLines {
 		b := *s.Border
-		b.Color = c.SeriesColor(s.Index, n)
+		sc := c.SeriesColor(s.Index, n)
+		b.Color = toTypeset(p.lineStyled(css.Color{R: sc.R, G: sc.G, B: sc.B, A: sc.A}))
 		s.Border = &b
 	}
 	for _, m := range p.autoMarks {
@@ -788,7 +805,7 @@ func (p *chartReader) palette(accents []string) []typeset.Color {
 // area for the chart's style (oox's spChartSpaceFill and
 // spPlotArea2dFills): the chart area takes the background colour (styles
 // 1 to 32), the light colour (33 to 40) or the dark colour (41 to 48) with
-// Office's grey border ([autoAreaBorder]); the plot area the
+// Office's grey border; the plot area the
 // background colour (1 to 32), the dark colour tinted to 20% (33 and 34),
 // the style's accent tinted to 20% (35 to 40) or the dark colour tinted to
 // 95% (41 to 48), with no border. A presentation's chart area has no
@@ -816,36 +833,47 @@ func (p *chartReader) autoFrame(area bool) chart.Frame {
 	case p.style <= 34:
 		f.Fill = col("dk1", 0.2)
 	case p.style <= 40:
-		f.Fill = col("accent"+strconv.Itoa(p.style-34), 0.2)
+		// Office 2007 tints the accent, later versions do not.
+		//
+		// # Corpus evidence
+		//
+		//   - probe, xlsx: columns of styles 36, 38 and 40 without a c:spPr
+		//     of the plot area: Excel fills it with the style's accent in
+		//     files of AppVersion 14 and 16 and with no properties, and
+		//     with its tint in one of 3.1.
+		tint := 1.0
+		if p.classic {
+			tint = 0.2
+		}
+		f.Fill = col("accent"+strconv.Itoa(p.style-34), tint)
 	default:
 		f.Fill = col("dk1", 0.95)
 	}
 	if area && !p.impress {
-		f.Border = &chart.Stroke{Color: toTypeset(hexColor(autoAreaBorder)), Width: themeLineWidth}
+		// The line of a chart area whose part states none: the text colour
+		// at 75%, the theme's thinnest line, darker than the light grey
+		// (D9D9D9) Office writes into the charts it saves.
+		//
+		// # Corpus evidence
+		//
+		//   - libreoffice/xlsx: sc/tdf107586.xlsx and openxmlsdk/xlsx
+		//     ChartSheet.xlsx, chartsheets of empty charts stating no chart
+		//     area line, print a 0.75-point frame in grey 0.525; poi/xlsx
+		//     spreadsheet/56557.xlsx, whose part states tx1 at 15%
+		//     (D9D9D9), prints it in 0.851.
+		//   - libreoffice/xlsx: chart2/hidden_cells.xlsx,
+		//     chart-area-style-border, chart_pie2007 (style 10), fdo54361
+		//     (style 36), autotitledel_2007 (no style), openxmlsdk/xlsx
+		//     3D_Bar-O12-XL-Charts and Axis_Title-O12-XL-ChartProperties,
+		//     poi/xlsx 60509: their chart areas without a line print a
+		//     0.75-point frame in grey 0.525.
+		//   - probe, xlsx: a chartsheet's chart without a chart area line,
+		//     under a theme whose thinnest line is phClr alone and 6350
+		//     EMUs wide, prints its frame 0.5 pt wide in grey 0.537.
+		f.Border = &chart.Stroke{Color: p.tintedLine(0.75).Color, Width: p.thinLine()}
 	}
 	return f
 }
-
-// autoAreaBorder is the colour of the border Office gives a chart area
-// whose part states no line of its own (no chartSpace spPr): a mid grey,
-// 0.75 points wide, darker than the light grey (D9D9D9) of the line oox
-// writes into the charts it saves.
-//
-// # Corpus evidence
-//
-//   - libreoffice/xlsx: sc/tdf107586.xlsx and openxmlsdk/xlsx
-//     ChartSheet.xlsx, chartsheets of empty charts stating no chart area
-//     line, print a 0.75-point frame in grey 0.525; poi/xlsx
-//     spreadsheet/56557.xlsx, whose part states tx1 at 15% (D9D9D9),
-//     prints it in 0.851.
-//   - libreoffice/xlsx: chart2/hidden_cells.xlsx, chart-area-style-border,
-//     chart_pie2007 (style 10), fdo54361 (style 36), autotitledel_2007 (no
-//     style), openxmlsdk/xlsx 3D_Bar-O12-XL-Charts and
-//     Axis_Title-O12-XL-ChartProperties, poi/xlsx 60509: their chart
-//     areas without a line print a 0.75-point frame in grey 0.525.
-//   - probe, xlsx: a chartsheet's chart without a chart area line prints
-//     its frame in grey 0.537.
-const autoAreaBorder = 0x868686
 
 // themeLineWidth is the width of the theme's thinnest line, 9525 EMUs in
 // Office's themes (ECMA-376 Part 1, 20.1.4.1.21 lnStyleLst).
@@ -897,15 +925,76 @@ func (p *chartReader) thinLine() float64 {
 	return themeLineWidth
 }
 
-// autoLine returns the automatic axis and gridline colour: the text colour
-// tinted to 75% (oox's spAxisLines and spMajorGridLines).
+// autoLine returns the automatic line of an axis and of its major
+// gridlines, as wide as the theme's thinnest line ([chartReader.thinLine]):
+// the text colour, which a file of Office 2007 takes tinted to 75% (oox's
+// spAxisLines and spMajorGridLines).
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: axes and gridlines without c:spPr in styles 1, 2, 10,
+//     34 and 42, flat and in three dimensions, under a theme whose
+//     thinnest line is 6350 EMUs: Excel strokes them 0.5 pt wide, black
+//     in files of AppVersion 14 and 16 and with no properties, #898989 in
+//     one of 3.1.
 func (p *chartReader) autoLine() *chart.Stroke {
+	if p.classic {
+		return p.tintedLine(0.75)
+	}
+	return p.tintedLine(1)
+}
+
+// c14Styles is what c14:style (MS-ODRAWXML) adds to the number of a
+// chart's c:style, which stands in its mc:Fallback. Office 2010 and later
+// write it in every chart they draw with Office 2007's looks.
+//
+// # Corpus evidence
+//
+//   - libreoffice/pptx: chart2/bnc864396.pptx, sparse-chart.pptx and
+//     stacked-non-stacked-mix-y-axis.pptx; libreoffice/xlsx: chart2/
+//     hidden_cells.xlsx, majorTickMark.xlsx, axis_title_rotated.xlsx;
+//     poi/pptx: slideshow/bar-chart.pptx, line-chart.pptx: files of
+//     AppVersion 14 and 15 with a c14:style of 102 beside a c:style of 2
+//     and axes without c:spPr, which Excel and PowerPoint draw in grey.
+//   - probe, xlsx: the same charts without c14:style, whose axes Excel
+//     draws black.
+const c14Styles = 100
+
+// tintedLine returns an automatic line of the text colour tinted to t.
+func (p *chartReader) tintedLine(t float64) *chart.Stroke {
 	name := "tx1"
 	if p.style > 32 {
 		name = "dk1"
 	}
 	c, _ := p.theme.Color(name)
-	return &chart.Stroke{Color: toTypeset(linearTint(c, 0.75)), Width: themeLineWidth}
+	if t < 1 {
+		c = linearTint(c, t)
+	}
+	return &chart.Stroke{Color: toTypeset(p.lineStyled(c)), Width: p.thinLine()}
+}
+
+// lineStyled returns the colour an automatic line of colour c takes from
+// the theme's thinnest line style, whose fill names it phClr (ECMA-376
+// Part 1, 20.1.4.1.21 lnStyleLst, 20.1.10.54 phClr).
+//
+// # Corpus evidence
+//
+//   - poi/pptx: slideshow/line-chart.pptx, libreoffice/xlsx:
+//     chart2/majorTickMark.xlsx, whose theme's first line shades phClr to
+//     95% and saturates it to 105%: PowerPoint and Excel draw axes #868686
+//     and the lines of accents 1 and 2 #4A7EBB and #BE4B48, of #4F81BD and
+//     #C0504D. libreoffice/xlsx: chart2/auto_marker_excel10.xlsx, whose
+//     theme's lines are phClr alone: axes #898989.
+func (p *chartReader) lineStyled(c css.Color) css.Color {
+	if p.theme == officeTheme || len(p.theme.LineStyles) == 0 {
+		return c
+	}
+	for _, k := range p.theme.LineStyles[0].Child(NSA, "solidFill").Kids() {
+		if s, ok := DrawingColorChoice(k, themeResolver(p.theme, &c)); ok {
+			return s
+		}
+	}
+	return c
 }
 
 // linearTint lightens c as oox's colour tint does for the automatic chart
@@ -1597,20 +1686,21 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 	//     O12_templates/EdStudPres_TP10167125.potx, of Office 2007 and
 	//     without the element: Excel and PowerPoint print the marks of both
 	//     axes outside alone.
-	ticks := chart.TickCross
+	//   - probe, xlsx: columns, lines and bars without c:majorTickMark and
+	//     c:minorTickMark: Excel crosses the axes with both in files of
+	//     AppVersion 14 and 16 and with no properties, and marks the major
+	//     units alone, outside, in one of 3.1.
+	major, minor := chart.TickCross, chart.TickCross
 	if p.mso2007 {
-		ticks = chart.TickOut
+		major, minor = chart.TickOut, chart.TickNone
 	}
-	a.MajorTicks = tickMarkOf(e, "majorTickMark", ticks)
-	a.MinorTicks = tickMarkOf(e, "minorTickMark", chart.TickNone)
+	a.MajorTicks = tickMarkOf(e, "majorTickMark", major)
+	a.MinorTicks = tickMarkOf(e, "minorTickMark", minor)
 	if g := e.Child(NSChart, "majorGridlines"); g != nil {
 		a.MajorGrid = p.lineOf(g.Child(NSChart, "spPr"), p.autoLine())
 	}
 	if g := e.Child(NSChart, "minorGridlines"); g != nil {
-		minor := p.autoLine()
-		tx, _ := p.theme.Color("tx1")
-		minor.Color = toTypeset(linearTint(tx, 0.5))
-		a.MinorGrid = p.lineOf(g.Child(NSChart, "spPr"), minor)
+		a.MinorGrid = p.lineOf(g.Child(NSChart, "spPr"), p.tintedLine(0.5))
 	}
 	a.Line = p.lineOf(e.Child(NSChart, "spPr"), p.autoLine())
 	tp := p.textProps(e.Child(NSChart, "txPr"))

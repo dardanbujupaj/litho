@@ -238,6 +238,14 @@ func (p *chartReader) trendline(e *Element) (chart.Trendline, bool) {
 		t.Intercept, t.HasIntercept = v, true
 	}
 	t.Name = textOf(e.Child(NSChart, "name"))
+	// Without a line of its own a trend line is black, in every version.
+	//
+	// # Corpus evidence
+	//
+	//   - probe, xlsx: error bars, high-low lines and a trend line without
+	//     c:spPr: Excel strokes them black and as wide as the theme's
+	//     thinnest line, 0.5 pt, under AppVersion 3.1 and 16 alike.
+	t.Line = p.tintedLine(1)
 	if ln := e.Child(NSChart, "spPr").Child(NSA, "ln"); ln != nil {
 		t.Line = p.seriesLine(ln, nil)
 	}
@@ -289,7 +297,7 @@ func (p *chartReader) errorBars(e *Element, g *chart.Group) (chart.ErrorBars, bo
 		b.Up, b.Down = true, true
 	}
 	b.NoCap = boolVal(e, "noEndCap", false)
-	b.Line = p.lineOf(e.Child(NSChart, "spPr"), p.autoLine())
+	b.Line = p.lineOf(e.Child(NSChart, "spPr"), p.tintedLine(1))
 	return b, true
 }
 
@@ -925,13 +933,13 @@ func (p *chartReader) autoSeriesBorder() *chart.Stroke {
 	switch {
 	case p.style >= 9 && p.style <= 16:
 		c, _ := p.theme.Color("lt1")
-		return &chart.Stroke{Color: toTypeset(c), Width: themeLineWidth}
+		return &chart.Stroke{Color: toTypeset(c), Width: p.thinLine()}
 	case p.style == 33:
 		c, _ := p.theme.Color("dk1")
-		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: themeLineWidth}
+		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: p.thinLine()}
 	case p.style >= 35 && p.style <= 40:
 		c, _ := p.theme.Color("accent" + strconv.Itoa(p.style-34))
-		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: themeLineWidth}
+		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: p.thinLine()}
 	}
 	return nil
 }
@@ -1142,7 +1150,7 @@ func (p *chartReader) stockLines(e *Element, g *chart.Group) {
 		return
 	}
 	if hl != nil {
-		g.HighLow = p.lineOf(hl.Child(NSChart, "spPr"), p.autoLine())
+		g.HighLow = p.lineOf(hl.Child(NSChart, "spPr"), p.tintedLine(1))
 	}
 	if ud == nil {
 		return
@@ -1152,8 +1160,8 @@ func (p *chartReader) stockLines(e *Element, g *chart.Group) {
 		b.GapWidth = v
 	}
 	outline := &chart.Stroke{Color: typeset.Black, Width: upDownOutline}
-	b.Up = p.frame(ud.Child(NSChart, "upBars").Child(NSChart, "spPr"), chart.Frame{Fill: &chart.Paint{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}, Border: outline})
-	b.Down = p.frame(ud.Child(NSChart, "downBars").Child(NSChart, "spPr"), chart.Frame{Fill: &chart.Paint{Color: typeset.Black}, Border: outline})
+	b.Up = p.frame(ud.Child(NSChart, "upBars").Child(NSChart, "spPr"), chart.Frame{Fill: &chart.Paint{Color: p.tintedLine(upBarTint).Color}, Border: outline})
+	b.Down = p.frame(ud.Child(NSChart, "downBars").Child(NSChart, "spPr"), chart.Frame{Fill: &chart.Paint{Color: p.tintedLine(downBarTint).Color}, Border: outline})
 	g.UpDown = b
 }
 
@@ -1167,6 +1175,19 @@ func (p *chartReader) stockLines(e *Element, g *chart.Group) {
 //   - litho/xlsx: charts_labels_trend_errors.xlsx, Excel: black, 0.38 pt
 //     on a page printed at 75.6 %, 0.5 pt.
 const dropLineWidth = 0.5
+
+// upBarTint and downBarTint are the shares of the text colour in the fills
+// of Office's automatic up and down bars.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: a c:upDownBars without shape properties: Excel fills
+//     the up bars with #F9F9F9 and the down bars with #3F3F3F, under
+//     AppVersion 3.1 and 16 alike.
+const (
+	upBarTint   = 0.05
+	downBarTint = 0.95
+)
 
 // upDownOutline is the width of the automatic outline of Office's up-down
 // bars, in points (stockLines).
