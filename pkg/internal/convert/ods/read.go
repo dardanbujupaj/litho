@@ -824,6 +824,7 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 		Hidden: hidden || el.A(odf.NSTable, "visibility") == "collapse" || el.A(odf.NSTable, "visibility") == "filter",
 		Style:  r.cellStyle(el.A(odf.NSTable, "default-cell-style-name")),
 	}
+	tmpl.Filtered = el.A(odf.NSTable, "visibility") == "filter"
 	// A row whose style states its height keeps it unless
 	// style:use-optimal-row-height says true (ODF 1.3, Part 3, 20.391):
 	// Calc sets the height it reads as the user's own.

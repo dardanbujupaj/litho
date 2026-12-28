@@ -179,6 +179,7 @@ func (w *sheetReader) read(root *ooxml.Element) error {
 			}
 		}
 	}
+	w.filter(root.Child(nsMain, "autoFilter"))
 	if err := w.tables(root.Child(nsMain, "tableParts")); err != nil {
 		return err
 	}
@@ -651,6 +652,7 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 			}
 		}
 	}
+	cell.Array = attr(c.Child(nsMain, "f"), "t") == "array"
 	cell.NoResult = cell.Formula != "" && cell.Value.Kind == sheet.Empty && !cell.EmptyText
 	if f := c.Child(nsMain, "f"); f != nil {
 		shown := cell.Value.Kind != sheet.Empty
@@ -662,6 +664,7 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 			shown = false
 		}
 		w.linkFormula(f, row.Index, col, shown)
+		cell.Subtotal = w.callsSubtotal(f)
 	}
 	if cell.Value.Kind == sheet.Empty && cell.Style == nil && cell.Formula == "" && !cell.EmptyText {
 		return cell, false

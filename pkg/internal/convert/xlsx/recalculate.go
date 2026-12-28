@@ -1,6 +1,7 @@
 package xlsx
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
@@ -75,6 +76,37 @@ func (w *sheetReader) shared(f *ooxml.Element, text string, row, col int) string
 	}
 	cells.others = append(cells.others, [2]int{row, col})
 	return sharedPending
+}
+
+// callsSubtotal reports whether the cell of the formula f holds a subtotal,
+// by its own text or by the one it shares.
+func (w *sheetReader) callsSubtotal(f *ooxml.Element) bool {
+	calls := sheet.CallsSubtotal(f.Text)
+	if attr(f, "t") != "shared" {
+		return calls
+	}
+	k := sharedFormula{sheet: w.index, index: attr(f, "si")}
+	if calls {
+		if w.r.sharedSubtotals == nil {
+			w.r.sharedSubtotals = map[sharedFormula]bool{}
+		}
+		w.r.sharedSubtotals[k] = true
+	}
+	return calls || strings.TrimSpace(f.Text) == "" && w.r.sharedSubtotals[k]
+}
+
+// filter marks the hidden rows of the range af filters, when a column of it
+// has a criterion: Excel does not tell them from those hidden by hand
+// (ECMA-376 Part 1, 18.3.1.2 autoFilter, 18.3.2.7 filterColumn).
+func (w *sheetReader) filter(af *ooxml.Element) {
+	rg, ok := rangeRef(attr(af, "ref"))
+	if !ok || af.Child(nsMain, "filterColumn") == nil {
+		return
+	}
+	rows := w.sh.Rows
+	for i := sort.Search(len(rows), func(i int) bool { return rows[i].Index > rg.FirstRow }); i < len(rows) && rows[i].Index <= rg.LastRow; i++ {
+		rows[i].Filtered = rows[i].Filtered || rows[i].Hidden
+	}
 }
 
 // shareFormulas gives the cells of doc that share a formula its text, and how

@@ -101,6 +101,8 @@ type reader struct {
 	// sharedLinks are the shared formulas that call HYPERLINK, each with the
 	// cell that holds it.
 	sharedLinks map[sharedFormula]sheet.LinkFormula
+	// sharedSubtotals are the shared formulas that call SUBTOTAL.
+	sharedSubtotals map[sharedFormula]bool
 	// keptFormulas counts the formulas whose cells keep their cached
 	// results under models.RecalculateAlways ([sheetReader.recalculated]).
 	keptFormulas int

@@ -28,15 +28,17 @@ const relTable = "http://schemas.openxmlformats.org/officeDocument/2006/relation
 //     and its light blue banded rows.
 func (w *sheetReader) tables(parts *ooxml.Element) error {
 	r := w.r
+	read := map[string]bool{}
 	for _, tp := range parts.Kids() {
 		if !tp.Is(nsMain, "tablePart") {
 			continue
 		}
 		id, _ := tp.AttrNS(ooxml.NSR, "id")
 		rel, ok := r.pkg.RelationshipByID(w.r.ctx, w.part, id)
-		if !ok || rel.External || rel.Type != relTable || !r.pkg.Has(rel.Target) {
+		if !ok || rel.External || rel.Type != relTable || read[rel.Target] || !r.pkg.Has(rel.Target) {
 			continue
 		}
+		read[rel.Target] = true
 		root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
 		if err != nil {
 			if isMalformed(err) {
@@ -49,6 +51,7 @@ func (w *sheetReader) tables(parts *ooxml.Element) error {
 		if !ok {
 			continue
 		}
+		w.filter(root.Child(nsMain, "autoFilter"))
 		name := decodeXString(attr(root, "displayName"))
 		if name == "" {
 			name = decodeXString(attr(root, "name"))

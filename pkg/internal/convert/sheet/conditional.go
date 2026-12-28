@@ -1295,13 +1295,7 @@ func Percentile(nums []float64, p float64) float64 {
 	if !(p >= 0) {
 		p = 0
 	}
-	p = min(p, 100) / 100
-	pos := float64(p * float64(len(nums)-1))
-	i := numeric.ClampInt(math.Floor(pos), 0, len(nums)-1)
-	if i >= len(nums)-1 {
-		return nums[len(nums)-1]
-	}
-	return nums[i] + float64((pos-float64(i))*(nums[i+1]-nums[i]))
+	return quantile(nums, min(p, 100)/100)
 }
 
 // valueHidden reports a cell whose icon set or data bar rule shows its

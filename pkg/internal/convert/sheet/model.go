@@ -439,8 +439,9 @@ type Row struct {
 	// ([builder.thickHeight]); Excel sets the bottom-aligned text of a row
 	// marked ThickBottom higher ([thickBottomLift]).
 	ThickTop, ThickBottom bool
-	// Hidden marks a row that is not printed.
-	Hidden bool
+	// Hidden marks a row that is not printed, and Filtered one a filter
+	// hides, which SUBTOTAL leaves out.
+	Hidden, Filtered bool
 	// Style, when not nil, is the style the row's cells without one take,
 	// before a column's.
 	Style *Style
@@ -475,8 +476,13 @@ type Cell struct {
 	// table:formula and no value): it shows nothing, and Excel and Calc
 	// count it in the range they print.
 	EmptyText bool
-	// NoResult reports a cell whose formula the file stores no result for.
-	NoResult bool
+	// NoResult reports a cell whose formula the file stores no result for,
+	// and Subtotal one whose formula calls SUBTOTAL ([CallsSubtotal]), which
+	// another such formula leaves out.
+	NoResult, Subtotal bool
+	// Array reports a cell of an array formula, which reads each range
+	// whole.
+	Array bool
 	// Formula is the cell's formula when Calc computes it as it loads the
 	// file, as the file writes it (ECMA-376 Part 1, 18.3.1.40 f, of a cell
 	// saved without its result, or of every cell of a workbook Calc
@@ -484,9 +490,8 @@ type Cell struct {
 	// cell, Calc recalculating an OpenDocument spreadsheet whole), the
 	// models.RecalculateAsNeeded rule; the reader keeps every formula
 	// under models.RecalculateAlways and none under
-	// models.RecalculateNever. The builder computes the arithmetic, the
-	// comparisons and SUM, AVERAGE, MIN, MAX and COUNT over the cells and
-	// ranges of the book, and keeps Value for what it does not compute.
+	// models.RecalculateNever. The builder computes it over the
+	// cells of the book, and keeps Value for what it does not compute.
 	Formula string
 }
 

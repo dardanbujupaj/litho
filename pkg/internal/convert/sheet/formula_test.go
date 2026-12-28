@@ -58,7 +58,7 @@ func TestApplyFormulas(t *testing.T) {
 		{"[$T.A1]+[.A1]", num(12), ""},
 		{"C1+1", num(45001), "YYYY-MM-DD"},
 		{"F6+1", num(3), ""},
-		{"VLOOKUP(1,A1:A3,1)", num(-1), ""},
+		{"BESSELJ(1,2)", num(-1), ""},
 		{"HOUR(0.5208333)+MINUTE(0.5208333)/100", num(12.3), ""},
 		{`of:=COM.MICROSOFT.SWITCH([.A1];1;"one";2;"two";"other")`, Value{Kind: Text, Text: "two"}, ""},
 		{`COM.MICROSOFT.SWITCH(A1,"2","text two","other")`, Value{Kind: Text, Text: "text two"}, ""},
@@ -285,10 +285,11 @@ func TestApplyFormulas_Recalculated(t *testing.T) {
 		{"0.1+0.2=0.3", Value{Kind: Bool, Number: 1}},
 		{`SWITCH(1,"1","text",1,"number")`, text("number")},
 		{"TODAY()", num(46370)},
-		// A range that stands for one value asks for an array.
-		{"A1:A3*2", num(-1)},
-		{"SUM(A1:A3*2)", num(-1)},
-		{"VLOOKUP(1,A1:A3,1)", num(-1)},
+		// A range that stands for one value is its cell on the formula's row
+		// or column, which these do not cross.
+		{"A1:A3*2", Value{Kind: Error, Text: errValue}},
+		{"SUM(A1:A3*2)", Value{Kind: Error, Text: errValue}},
+		{"BESSELJ(1,2)", num(-1)},
 	}
 	for _, tc := range tests {
 		doc := formulaDoc(tc.formula)
@@ -510,13 +511,13 @@ func TestApplyFormulas_KeepsStoredResults(t *testing.T) {
 			name: "a function not computed", n: 100,
 			formula: func(r int) string {
 				if r == 50 {
-					return "VLOOKUP(1,B1:B2,1)"
+					return "BESSELJ(1,2)"
 				}
 				return strconv.Itoa(r)
 			},
 			from: 50,
-			msg:  "1 formulas are not computed and print their stored results (VLOOKUP)",
-			none: "1 formulas are not computed and print nothing, as the file stores no result for them (VLOOKUP)",
+			msg:  "1 formulas are not computed and print their stored results (BESSELJ)",
+			none: "1 formulas are not computed and print nothing, as the file stores no result for them (BESSELJ)",
 		},
 		{
 			// Running sums, which read 18 million cells: those the file
@@ -574,7 +575,7 @@ func TestApplyFormulas_KeepsStoredResults(t *testing.T) {
 
 	// A formula that reads one without a result has none either, and one
 	// that reads a stored result has.
-	doc := formulaDoc("VLOOKUP(1,A1:A3,1)", "A6+1", "VLOOKUP(1,A1:A3,1)", "C6+1")
+	doc := formulaDoc("BESSELJ(1,2)", "A6+1", "BESSELJ(1,2)", "C6+1")
 	for i := range 2 {
 		c := &doc.Sheets[0].Rows[3].Cells[i]
 		c.Value, c.NoResult = Value{}, true
@@ -584,7 +585,7 @@ func TestApplyFormulas_KeepsStoredResults(t *testing.T) {
 	if row[0].Value.Kind != Empty || row[1].Value.Kind != Empty || row[2].Value.Number != -1 || row[3].Value.Number != 0 {
 		t.Errorf("cells %+v", row[:4])
 	}
-	if want := "3 formulas are not computed: 1 print their stored results, and 2 print nothing, as the file stores no result for them (VLOOKUP)"; len(b.warnings) != 1 || b.warnings[0].Message != want {
+	if want := "3 formulas are not computed: 1 print their stored results, and 2 print nothing, as the file stores no result for them (BESSELJ)"; len(b.warnings) != 1 || b.warnings[0].Message != want {
 		t.Errorf("warnings %+v, want %q", b.warnings, want)
 	}
 }

@@ -6,13 +6,11 @@ import (
 )
 
 // referenceFunctions are the functions that take or give back references,
-// and read cells by their place (ECMA-376 Part 1, 18.17.7), which
-// [fparser.referenceFunction] computes by Excel's rules. Calc's differ in
-// what a text matches and in the addresses INDIRECT reads: under them the
-// cells keep their stored results.
+// and read cells by their place (ECMA-376 Part 1, 18.17.7; ODF 1.3 Part 4),
+// which [fparser.referenceFunction] computes.
 var referenceFunctions = map[string]bool{
 	"CHOOSE": true, "COLUMNS": true, "COUNTA": true, "INDEX": true,
-	"INDIRECT": true, "MATCH": true, "OFFSET": true, "ROWS": true,
+	"INDIRECT": true, "OFFSET": true, "ROWS": true,
 }
 
 // referenceFunction computes the function fn of [referenceFunctions] of
@@ -32,6 +30,12 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 	}
 	if len(args) == 0 {
 		return refused()
+	}
+	for i, a := range args {
+		if a.rng != nil && p.arrays && p.e.takesOne(fn, i) {
+			// It gives one result for each cell of the range.
+			return refused()
+		}
 	}
 	at, isRef := args[0].ref()
 	// whole returns the whole part of argument i, or other when it is not
@@ -67,12 +71,12 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 			switch {
 			case a.rng != nil:
 				p.e.eachCell(a.rng, p.depth, func(v fval) bool {
-					if v.v.Kind != Empty {
+					if p.e.holds(v) {
 						n++
 					}
 					return true
 				})
-			case a.v.Kind != Empty:
+			case p.e.holds(a):
 				n++
 			case a.row == 0:
 				// Excel counts an argument that is not given.
@@ -135,26 +139,6 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 			rg.FirstColumn, rg.LastColumn = rg.FirstColumn+c-1, rg.FirstColumn+c-1
 		}
 		return p.reference(at.sheet, rg.FirstRow, rg.FirstColumn, rg.LastRow, rg.LastColumn), true
-	case "MATCH":
-		if len(args) < 2 || len(args) > 3 || args[0].rng != nil {
-			return refused()
-		}
-		in, ok := args[1].ref()
-		if !ok {
-			return refused()
-		}
-		kind := whole(2, 1)
-		if errV != nil {
-			return fval{v: *errV}, true
-		}
-		n, ok := p.match(args[0].v, in, kind)
-		switch {
-		case !ok:
-			return refused()
-		case n == 0:
-			return failed("#N/A")
-		}
-		return number(n)
 	}
 	// INDIRECT: its one text, an A1 reference or a name.
 	if len(args) > 2 || args[0].rng != nil || args[0].v.Kind != Text {
@@ -167,6 +151,10 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		}
 	}
 	f := args[0].v.Text
+	if !p.e.doc.ExcelRules && strings.ContainsAny(f, "!.") {
+		// Calc reads the name of a sheet by a setting of its user.
+		return refused()
+	}
 	if !p.e.charge(f, p.read) {
 		return fval{}, false
 	}
@@ -181,41 +169,19 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 	return v, true
 }
 
+// holds reports whether the cell v was read from holds something: an empty
+// string, which the arithmetic of Calc reads as an empty cell
+// ([formulaEval.stored]), and a formula that reads an empty cell do.
+func (e *formulaEval) holds(v fval) bool {
+	if v.v.Kind != Empty {
+		return true
+	}
+	if v.row == 0 || v.sheet < 0 || v.sheet >= len(e.grids) || e.grids[v.sheet] == nil {
+		return false
+	}
+	cell := e.grids[v.sheet].cell(v.row-1, v.col-1)
+	return cell != nil && (cell.EmptyText || cell.Formula != "")
+}
+
 // numberOf returns the number the argument v gives, or the error it is.
 func numberOf(v fval) (float64, *Value) { return number(scalar(v)) }
-
-// match returns the place, counted from 1, of the value x in the cells of
-// in, one row or column of them, 0 for none (ECMA-376 Part 1, 18.17.7,
-// MATCH): the first equal one when kind is 0, else, in cells that rise when
-// kind is positive and fall when it is negative, the last that is not past
-// x. A cell of another type than x is passed over. It is false for a text
-// with wildcards and for the empty value.
-func (p *fparser) match(x Value, in frange, kind int) (int, bool) {
-	if x.Kind == Empty || x.Kind == Text && kind == 0 && strings.ContainsAny(x.Text, "*?~") {
-		return 0, false
-	}
-	if in.rg.FirstRow != in.rg.LastRow && in.rg.FirstColumn != in.rg.LastColumn || x.Kind == Error {
-		return 0, true
-	}
-	past := map[bool]string{true: ">", false: "<"}[kind > 0]
-	n := 0
-	p.e.eachCell(&in, p.depth, func(v fval) bool {
-		if v.v.Kind != x.Kind {
-			return true
-		}
-		at := v.row - in.rg.FirstRow + v.col - 1 - in.rg.FirstColumn
-		if kind == 0 {
-			if c := p.e.compare("=", v.v, x); c.v.Number != 0 {
-				n = at
-				return false
-			}
-			return true
-		}
-		if c := p.e.compare(past, v.v, x); c.v.Number != 0 {
-			return false
-		}
-		n = at
-		return true
-	})
-	return n, true
-}

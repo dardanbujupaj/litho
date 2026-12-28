@@ -180,8 +180,14 @@ type formulaEval struct {
 	// for one met once, notIndexed those that are to have none, and
 	// indexedCells counts the cells of all ([formulaEval.index]).
 	indexes      map[frange]*rangeIndex
+	sortedRanges map[frange]*sortedNumbers
 	notIndexed   map[frange]bool
 	indexedCells int
+	// matched counts the characters compared with a pattern
+	// ([formulaEval.matches]).
+	matched int
+	// functions holds the functions of single values met, by name.
+	functions map[string]function
 	// why says what stopped the last formula that did not evaluate, empty
 	// for a syntax the evaluator does not read.
 	why string
@@ -339,6 +345,9 @@ func (e *formulaEval) evaluateLast(depth int) bool {
 			res.v = Value{Kind: Number}
 		}
 		fc.val = res
+		if n := len(res.v.Text); res.row == 0 && n > 0 && !limits.BudgetFrom(e.ctx).Take(1, int64(n), "formula results") {
+			e.err = context.Cause(e.ctx)
+		}
 	}
 	if v.low < fc.order && last > 0 {
 		by := &e.path[last-1]
@@ -495,12 +504,50 @@ func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fva
 	}
 	f = strings.TrimPrefix(f, "=")
 	p := &fparser{e: e, src: f, sheet: s, row: r, col: c, dr: dr, dc: dc, depth: depth, start: depth, given: depth == 0, read: read}
+	if depth > 0 {
+		cell := e.grids[s].cell(r, c)
+		p.arrays = cell != nil && cell.Array
+		p.meets = cell != nil && !cell.Array
+	}
 	v, ok := p.comparison()
 	p.space()
 	if !ok || p.pos != len(p.src) {
 		return fval{}, false
 	}
+	p.one(&v)
 	return v, true
+}
+
+// one makes v, a range where one value is read, its cell on the row or the
+// column of the formula, #VALUE! when it crosses neither: the implicit
+// intersection of Excel and Calc. It reports whether v is one value: a
+// range stands for all its cells where [fparser.meets] is not set.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/xlsx: LoanAmortization, saved by Excel, computes each row of
+//     its schedule by names of whole columns, IF(Pay_Num<>"",Total_Pay-Int,"").
+func (p *fparser) one(v *fval) bool {
+	switch {
+	case v.rng == nil:
+		return true
+	case !p.meets || p.placing:
+		return false
+	}
+	p.moved()
+	r, c := v.rng.rg.FirstRow, v.rng.rg.FirstColumn
+	if v.rng.rg.LastRow > r {
+		r = p.row
+	}
+	if v.rng.rg.LastColumn > c {
+		c = p.col
+	}
+	if !inRange(v.rng.rg, [2]int{r, c}) || r == p.row && c == p.col && v.rng.sheet == p.sheet {
+		*v = errorValue(errValue)
+		return true
+	}
+	*v = p.reference(v.rng.sheet, r, c, r, c)
+	return true
 }
 
 // fparser reads and evaluates one formula as it goes.
@@ -524,6 +571,14 @@ type fparser struct {
 	// array is the element an argument of SUMPRODUCT is read for, nil where
 	// a range is read whole.
 	array *arrayElement
+	// meets marks the formula of a cell that is no array formula, outside
+	// the arguments that take arrays, where a range is read as one of its
+	// cells ([fparser.one]).
+	meets bool
+	// arrays marks what is read as an array, an array formula, an argument of
+	// SUMPRODUCT or one of a function that reads a range whole: a function of
+	// one value gives it one result for each cell of its range.
+	arrays bool
 	// named marks the formula of a defined name, whose relative references
 	// wrap around the edges of the sheet ([fparser.defined]).
 	named bool
@@ -559,9 +614,7 @@ func (p *fparser) comparison() (fval, bool) {
 	for _, op := range []string{"<>", "<=", ">=", "=", "<", ">"} {
 		if p.eat(op) {
 			b, ok := p.concat()
-			if !ok || a.rng != nil || b.rng != nil {
-				// A range compared reads as an array, which the
-				// evaluator does not compute.
+			if !ok || !p.one(&a) || !p.one(&b) {
 				return b, false
 			}
 			return p.e.compare(op, scalar(a), scalar(b)), true
@@ -578,7 +631,7 @@ func (p *fparser) concat() (fval, bool) {
 	}
 	for p.eat("&") {
 		b, ok := p.additive()
-		if !ok || a.rng != nil || b.rng != nil {
+		if !ok || !p.one(&a) || !p.one(&b) {
 			return b, false
 		}
 		x, y := scalar(a), scalar(b)
@@ -590,7 +643,7 @@ func (p *fparser) concat() (fval, bool) {
 			a = fval{v: y}
 			continue
 		}
-		tx, ty := textOfValue(x), textOfValue(y)
+		tx, ty := p.e.text(x), p.e.text(y)
 		if len(tx)+len(ty) > maxCellText {
 			// A text past what a cell holds is an error, as Excel
 			// answers it: a chain of cells each joining the one before
@@ -599,6 +652,7 @@ func (p *fparser) concat() (fval, bool) {
 			continue
 		}
 		a = fval{v: Value{Kind: Text, Text: tx + ty}}
+		p.e.worked(len(tx) + len(ty))
 	}
 	return a, true
 }
@@ -620,7 +674,7 @@ func (p *fparser) additive() (fval, bool) {
 			return a, true
 		}
 		b, ok := p.multiplicative()
-		if !ok || a.rng != nil || b.rng != nil {
+		if !ok || !p.one(&a) || !p.one(&b) {
 			return b, false
 		}
 		a = p.e.arith(op, a, b)
@@ -644,7 +698,7 @@ func (p *fparser) multiplicative() (fval, bool) {
 			return a, true
 		}
 		b, ok := p.power()
-		if !ok || a.rng != nil || b.rng != nil {
+		if !ok || !p.one(&a) || !p.one(&b) {
 			return b, false
 		}
 		a = p.e.arith(op, a, b)
@@ -659,7 +713,7 @@ func (p *fparser) power() (fval, bool) {
 	}
 	for p.eat("^") {
 		b, ok := p.unary()
-		if !ok || a.rng != nil || b.rng != nil {
+		if !ok || !p.one(&a) || !p.one(&b) {
 			return b, false
 		}
 		a = p.e.arith('^', a, b)
@@ -693,7 +747,7 @@ func (p *fparser) unary() (fval, bool) {
 	switch {
 	case p.eat("-"):
 		v, ok := p.unary()
-		if !ok || v.rng != nil {
+		if !ok || !p.one(&v) {
 			return v, false
 		}
 		return p.e.arith('-', fval{v: Value{Kind: Number}}, v), true
@@ -705,7 +759,7 @@ func (p *fparser) unary() (fval, bool) {
 		return v, false
 	}
 	for p.eat("%") {
-		if v.rng != nil {
+		if !p.one(&v) {
 			return v, false
 		}
 		v = p.e.arith('/', v, fval{v: Value{Kind: Number, Number: 100}})
@@ -843,9 +897,7 @@ func (p *fparser) name() (fval, bool) {
 		return p.cellsOrName(sheet, p.word())
 	}
 	if p.eat("(") {
-		// OpenFormula names Excel's later functions in a namespace
-		// (ODF 1.3 Part 4, 4.15: COM.MICROSOFT.SWITCH).
-		return p.call(strings.TrimPrefix(strings.ToUpper(word), "COM.MICROSOFT."))
+		return p.call(p.e.calledFunction(word))
 	}
 	switch strings.ToUpper(word) {
 	case "TRUE":
@@ -854,6 +906,30 @@ func (p *fparser) name() (fval, bool) {
 		return fval{v: Value{Kind: Bool}}, true
 	}
 	return p.cellsOrName(sheet, word)
+}
+
+// calledFunction returns the name of the function word names, in capitals,
+// without the namespace of a later one: OpenFormula writes
+// COM.MICROSOFT.SWITCH (ODF 1.3 Part 4, 4.15), and Excel _xlfn.SWITCH and
+// _xlfn._xlws.SORT.
+//
+// CEILING and FLOOR of an OpenDocument book are its own, which round a negative
+// number up and down (ODF 1.3 Part 4, CEILING and FLOOR), and those of Excel
+// are in the namespace.
+//
+// # Corpus evidence
+//
+//   - libreoffice/ods: sc/functions.ods holds -12 for FLOOR(-11;-2) and -10 for
+//     CEILING(-11;-2), where COM.MICROSOFT.FLOOR(-2.5;-2) is -2.
+func (e *formulaEval) calledFunction(word string) string {
+	word = strings.ToUpper(word)
+	if !e.doc.ExcelRules && (word == "CEILING" || word == "FLOOR") {
+		return word + ".ODF"
+	}
+	for _, space := range []string{"COM.MICROSOFT.", "_XLFN.", "_XLWS."} {
+		word = strings.TrimPrefix(word, space)
+	}
+	return word
 }
 
 // word reads the letters, digits and signs that names, functions and
@@ -917,7 +993,7 @@ func (p *fparser) defined(f string) (fval, bool) {
 	if !p.e.charge(f, p.read) {
 		return fval{}, false
 	}
-	q := &fparser{e: p.e, src: strings.TrimPrefix(strings.TrimSpace(f), "="), sheet: p.sheet, row: p.row, col: p.col, dr: p.row, dc: p.col, depth: p.depth, start: p.start, given: p.given, placing: p.placing, named: true, read: p.read}
+	q := &fparser{e: p.e, src: strings.TrimPrefix(strings.TrimSpace(f), "="), sheet: p.sheet, row: p.row, col: p.col, dr: p.row, dc: p.col, depth: p.depth, start: p.start, given: p.given, placing: p.placing, arrays: p.arrays, named: true, read: p.read}
 	v, ok := q.comparison()
 	q.space()
 	return v, ok && q.pos == len(q.src)
@@ -1247,8 +1323,8 @@ func (p *fparser) call(fn string) (fval, bool) {
 	if fn == "SUMPRODUCT" {
 		return p.sumProduct()
 	}
-	array := p.array
-	defer func() { p.array = array }()
+	array, meets, arrays := p.array, p.meets, p.arrays
+	defer func() { p.array, p.meets, p.arrays = array, meets, arrays }()
 	var args []fval
 	// omitted marks a call with an argument that is not given, between two
 	// separators.
@@ -1259,12 +1335,17 @@ func (p *fparser) call(fn string) (fval, bool) {
 			if p.space(); p.pos < len(p.src) && strings.IndexByte(",;)", p.src[p.pos]) >= 0 {
 				omitted = true
 			} else {
-				if p.array = nil; elementwise(fn, len(args)) {
+				if p.array = nil; p.e.elementwise(fn, len(args)) {
 					p.array = array
 				}
+				p.meets = meets && !takesArray(fn, len(args))
+				p.arrays = arrays || !p.e.takesOne(fn, len(args)) && fn != "IF" && fn != "ROW" && fn != "COLUMN"
 				var ok bool
 				if v, ok = p.comparison(); !ok {
 					return v, false
+				}
+				if p.e.takesOne(fn, len(args)) {
+					p.one(&v)
 				}
 			}
 			args = append(args, v)
@@ -1282,118 +1363,115 @@ func (p *fparser) call(fn string) (fval, bool) {
 	return p.apply(fn, args, omitted)
 }
 
+// takesArray reports whether the argument i of the function fn is an array: a
+// range in it stands for all its cells, whatever is computed of them.
+func takesArray(fn string, i int) bool {
+	switch fn {
+	case "INDEX":
+		return i == 0
+	case "LOOKUP", "XLOOKUP":
+		return i == 1 || i == 2
+	case "HLOOKUP", "MATCH", "VLOOKUP", "XMATCH":
+		return i == 1
+	}
+	return false
+}
+
+// takesOne reports whether the argument i of the function fn is one value.
+func (e *formulaEval) takesOne(fn string, i int) bool {
+	switch fn {
+	case "IF", "CHOOSE":
+		return i == 0
+	case "INDEX", "OFFSET":
+		return i > 0
+	case "ISREF", "N", "T", "XOR", "ROW", "COLUMN":
+		// These read a range.
+		return false
+	}
+	return lookupFunctions[fn] && i == 0 || conditionalFunctions[fn] == 0 && e.elementwise(fn, i)
+}
+
 // apply computes the function fn of args, omitted marking a call with an
 // argument that is not given.
 func (p *fparser) apply(fn string, args []fval, omitted bool) (fval, bool) {
-	if referenceFunctions[fn] && p.e.doc.ExcelRules && (p.e.whole || fn != "COUNTA") {
-		// COUNTA counts the empty strings, which Calc's rules read as
-		// empty cells.
-		return p.referenceFunction(fn, args)
-	}
-	if omitted {
-		return fval{}, false
-	}
-	switch fn {
-	case "SUM", "AVERAGE", "MIN", "MAX", "COUNT":
-	case "AND", "OR":
-		return p.logical(fn, args)
-	case "COUNTIF", "COUNTIFS", "SUMIF", "SUMIFS", "AVERAGEIF", "AVERAGEIFS": //nolint:misspell // the function's name
-		v, ok := p.conditionalFunction(fn, args)
-		if !ok && p.e.why == "" {
+	// refused says that litho does not read the arguments of fn.
+	refused := func() (fval, bool) {
+		if p.e.why == "" {
 			p.e.why = "it calls " + fn + " with arguments litho does not read"
 		}
-		return v, ok
-	default:
-		if v, ok := p.scalarFunction(fn, args); ok {
-			return v, true
-		}
 		p.e.unsupported[fn] = true
-		if p.given {
-			p.e.direct[fn] = true
-		}
-		p.e.why = "it calls " + warn.Shown(fn)
 		return fval{}, false
 	}
-	var nums []float64
-	format := ""
-	for _, a := range args {
-		if a.rng != nil {
-			var errV *Value
-			p.e.eachCell(a.rng, p.depth, func(v fval) bool {
-				if p.e.whole && v.v.Kind == Bool {
-					// Excel passes over the logical values of a reference
-					// (ECMA-376 Part 1, 18.17.7, SUM).
-					return true
-				}
-				switch v.v.Kind {
-				case Number, Bool:
-					nums = append(nums, v.v.Number)
-					if format == "" {
-						format = v.format
-					}
-				case Error:
-					if fn != "COUNT" {
-						e := v.v
-						errV = &e
-						return false
-					}
-				case Text, Empty:
-				}
-				return true
-			})
-			if errV != nil {
-				return fval{v: *errV}, true
-			}
-			continue
-		}
-		v := a.v
-		if p.e.whole && a.row > 0 && (v.Kind == Text || v.Kind == Bool) {
-			// So it does the text and the logical value of a reference to
-			// one cell.
-			continue
-		}
-		switch v.Kind {
-		case Number, Bool:
-			nums = append(nums, v.Number)
-			if format == "" {
-				format = a.format
-			}
-		case Error:
-			if fn != "COUNT" {
-				return fval{v: v}, true
-			}
-		case Text:
-			if fn == "COUNT" {
-				continue
-			}
-			n, err := strconv.ParseFloat(strings.TrimSpace(v.Text), 64)
-			if err != nil {
-				return fval{v: Value{Kind: Error, Text: errValue}}, true
-			}
-			nums = append(nums, n)
-		case Empty:
-		}
+	if referenceFunctions[fn] {
+		return p.referenceFunction(fn, args)
 	}
-	out := fval{v: Value{Kind: Number}, format: format}
-	switch fn {
-	case "SUM":
-		out.v.Number = p.e.sum(nums)
-	case "AVERAGE":
-		if len(nums) == 0 {
-			return fval{v: Value{Kind: Error, Text: errDiv0}}, true
+	if lookupFunctions[fn] {
+		v, ok := p.lookupFunction(fn, args)
+		if !ok && p.e.deep == nil {
+			return refused()
 		}
-		out.v.Number = p.e.sum(nums) / float64(len(nums))
-	case "MIN", "MAX":
-		for i, n := range nums {
-			if i == 0 || (fn == "MIN") == (n < out.v.Number) {
-				out.v.Number = n
-			}
-		}
-	case "COUNT":
-		out.v.Number, out.format = float64(len(nums)), ""
+		return v, ok
 	}
-	return out, true
+	if f := p.e.function(fn); f.compute != nil {
+		v, ok := p.callFunction(f, args)
+		if !ok {
+			return refused()
+		}
+		return v, true
+	}
+	if v, known, ok := p.rangeFunction(fn, args); known {
+		if !ok && p.e.deep == nil {
+			return refused()
+		}
+		return v, ok
+	}
+	if omitted && fn != "IF" {
+		return fval{}, false
+	}
+	if name := aggregateNames[fn]; name != "" {
+		nums, format, failed := p.numbers(args, numbersOf{errors: name == "COUNT"})
+		if failed != nil {
+			return fval{v: *failed}, true
+		}
+		return p.e.aggregate(name, nums, format), true
+	}
+	if _, ok := conditionalFunctions[fn]; ok {
+		v, ok := p.conditionalFunction(fn, args)
+		if !ok && p.e.deep == nil {
+			return refused()
+		}
+		return v, ok
+	}
+	if fn == "AND" || fn == "OR" {
+		return p.logical(fn, args)
+	}
+	if v, ok := p.scalarFunction(fn, args); ok {
+		return v, true
+	}
+	p.e.unsupported[fn] = true
+	if p.given {
+		p.e.direct[fn] = true
+	}
+	p.e.why = "it calls " + warn.Shown(fn)
+	return fval{}, false
 }
+
+// function returns what [functionOf] does, kept for the next call.
+func (e *formulaEval) function(fn string) function {
+	f, ok := e.functions[fn]
+	if !ok && len(e.functions) < maxKeptFunctions {
+		if e.functions == nil {
+			e.functions = map[string]function{}
+		}
+		f = functionOf(fn)
+		e.functions[fn] = f
+	}
+	return f
+}
+
+// maxKeptFunctions caps the names [formulaEval.function] keeps, more than the
+// functions there are: past them no other name is a function.
+const maxKeptFunctions = 1 << 10
 
 // logical computes AND or OR of args (ECMA-376 Part 1, 18.17.7, AND and
 // OR; ODF 1.3 Part 4, 6.15, AND and OR): a number or a logical value of a
@@ -1523,6 +1601,45 @@ func (e *formulaEval) live() bool {
 	return e.err == nil
 }
 
+// workPerStep is how many bytes of text a function reads or writes in the
+// time of one step.
+const workPerStep = 32
+
+// worked counts the steps of a function that read or wrote n bytes of text.
+func (e *formulaEval) worked(n int) {
+	before := e.steps
+	if e.steps += n / workPerStep; e.err == nil && before/formulaStepsPerCheck != e.steps/formulaStepsPerCheck {
+		e.err = e.ctx.Err()
+	}
+}
+
+// stored reports whether the file holds a result for the cell the formula is
+// read for, which the conversion keeps where the application would read the
+// formula by the clock or the language of its user.
+func (p *fparser) stored() bool {
+	p.moved()
+	if p.e.whole || p.e.grids[p.sheet] == nil {
+		return false
+	}
+	c := p.e.grids[p.sheet].cell(p.row, p.col)
+	return c == nil || !c.NoResult
+}
+
+// zero reports whether v is the cell of a formula that reads an empty cell,
+// which counts among the numbers as 0.
+//
+// # Corpus evidence
+//
+//   - probe, ods: LibreOffice 26.8.3.1 computes 1 for COUNT and 0 for PRODUCT(…;4)
+//     of a cell =[.Z50], Z50 empty, and FALSE for its ISBLANK.
+func (e *formulaEval) zero(v fval) bool {
+	if v.v.Kind != Empty || v.row == 0 {
+		return false
+	}
+	fc := e.cells[[3]int{v.sheet, v.row - 1, v.col - 1}]
+	return fc != nil && fc.ok
+}
+
 // scalar returns the value of v, a range's first cell standing for it as
 // Calc's implicit intersection would not: an error.
 func scalar(v fval) Value {
@@ -1609,13 +1726,38 @@ func (e *formulaEval) arith(op byte, a, b fval) fval {
 		}
 		r = x / y
 	case '^':
-		r = detmath.Pow(x, y)
+		r = e.power(x, y)
+		if x == 0 && y < 0 && e.doc.ExcelRules {
+			return errorValue(errDiv0)
+		}
 	}
 	if !numeric.Finite(r) {
 		return fval{v: Value{Kind: Error, Text: "#NUM!"}}
 	}
 	out.v = Value{Kind: Number, Number: r}
 	return out
+}
+
+// power returns x to the power y, NaN for none: Calc has an odd root of a
+// negative number, and gives 1 for 0 to the power 0, where Excel has none.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: LibreOffice 26.8.3.1 computes -2 for POWER(-8,1/3) and 1 for
+//     0^0.
+//   - poi/xlsx: spreadsheet/FormulaEvalTestData_Copy.xlsx, saved by Excel,
+//     holds #NUM! for 0 to the power 0.
+func (e *formulaEval) power(x, y float64) float64 {
+	if e.doc.ExcelRules {
+		if x == 0 && y == 0 {
+			return math.NaN()
+		}
+		return detmath.Pow(x, y)
+	}
+	if root := math.Round(1 / y); x < 0 && math.Abs(root) < 1<<53 && math.Mod(root, 2) != 0 && 1/root == y {
+		return -detmath.Pow(-x, y)
+	}
+	return detmath.Pow(x, y)
 }
 
 // compareValues compares a and b by op as Calc does: numbers by value,
@@ -1888,9 +2030,7 @@ func (b *builder) applyFormulas(doc *Document) (*Document, error) {
 	}
 	e := newFormulaEval(b.ctx, doc)
 	e.whole, e.fileName = doc.Recalculated, b.opts.SourceFileName
-	if !doc.ExcelRules || e.whole {
-		e.now, e.locale = b.opts.PrintDate, b.opts.Locale
-	}
+	e.now, e.locale = b.opts.PrintDate, b.opts.Locale
 	out := *doc
 	out.Sheets = append([]*Sheet(nil), doc.Sheets...)
 	// What reads the cells next finds their results.
@@ -2018,10 +2158,7 @@ func (e *formulaEval) volatile(fn string, args int) (fval, bool) {
 	if args != 0 || e.now.IsZero() {
 		return fval{}, false
 	}
-	loc := e.locale
-	if numfmt.IsDefault(loc) {
-		loc = models.LocaleEnUS
-	}
+	loc := e.formatLocale()
 	y, m, d := e.now.Date()
 	days := float64(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Sub(nullDate) / (24 * time.Hour))
 	if fn == "TODAY" {
@@ -2029,6 +2166,15 @@ func (e *formulaEval) volatile(fn string, args int) (fval, bool) {
 	}
 	h, mi, sec := e.now.Clock()
 	return fval{v: Value{Kind: Number, Number: days + float64(h*3600+mi*60+sec)/86400}, format: numfmt.Code(loc, numfmt.CodeDateTime)}, true
+}
+
+// formatLocale returns the locale whose formats the results take, en-US for
+// none.
+func (e *formulaEval) formatLocale() models.Locale {
+	if numfmt.IsDefault(e.locale) {
+		return models.LocaleEnUS
+	}
+	return e.locale
 }
 
 // scalarFunction computes the functions of scalar arguments the
@@ -2075,6 +2221,10 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 	}
 	switch fn {
 	case "NOW", "TODAY":
+		if p.e.doc.ExcelRules && p.e.grids[p.sheet] != nil && p.stored() {
+			// The workbook shows the moment it was saved.
+			return fval{}, false
+		}
 		return p.e.volatile(fn, len(args))
 	case "ROW", "COLUMN":
 		if len(args) > 1 {
@@ -2087,6 +2237,11 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 		if len(args) == 1 {
 			switch a := args[0]; {
 			case a.rng != nil:
+				rows, columns := a.rng.size()
+				if p.arrays && (fn == "ROW" && rows > 1 || fn == "COLUMN" && columns > 1) {
+					// It gives one number for each.
+					return fval{}, false
+				}
 				r, c = a.rng.rg.FirstRow, a.rng.rg.FirstColumn
 			case a.row > 0 && a.col > 0:
 				r, c = a.row-1, a.col-1
@@ -2097,6 +2252,14 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 		}
 		if r < 0 || c < 0 {
 			return fval{}, false
+		}
+		if el := p.array; el != nil && len(args) == 1 {
+			if fn == "ROW" && el.columns > 1 || fn == "COLUMN" && el.rows > 1 {
+				// It gives one number for a whole row, or a whole column.
+				return fval{}, false
+			}
+			// The empty rows are not alike to it.
+			el.used = max(el.used, el.rows)
 		}
 		if fn == "ROW" {
 			return val(float64(r + 1))
@@ -2234,15 +2397,23 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 		}
 		switch {
 		case x != 0 && len(args) >= 2:
-			return args[1], true
+			return given(args[1]), true
 		case x != 0:
 			return boolean(true)
 		case len(args) == 3:
-			return args[2], true
+			return given(args[2]), true
 		}
 		return boolean(false)
 	}
 	return fval{}, false
+}
+
+// given returns the argument v as a result, 0 when it is not given.
+func given(v fval) fval {
+	if v.rng == nil && v.row == 0 && v.v.Kind == Empty {
+		return numberValue(0)
+	}
+	return v
 }
 
 // dateFunction computes DAY, MONTH, YEAR and WEEKDAY of a serial number

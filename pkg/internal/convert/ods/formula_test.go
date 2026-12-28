@@ -124,3 +124,24 @@ func TestRead_EmptyStringCells(t *testing.T) {
 		}
 	}
 }
+
+// TestRead_FormulasOfFilteredRows marks what a subtotal leaves out, the rows a
+// filter hides and the cells of another subtotal, and the array formulas, whose
+// ranges are read whole.
+func TestRead_FormulasOfFilteredRows(t *testing.T) {
+	t.Parallel()
+	cell := func(attrs string) string {
+		return `<table:table-row ` + attrs + `<text:p>1</text:p></table:table-cell></table:table-row>`
+	}
+	value := ` office:value-type="float" office:value="1">`
+	doc, _ := read(t, flat{body: table("S",
+		cell(`table:visibility="filter"><table:table-cell table:formula="of:=SUBTOTAL(9;[.B1:.B2])"`+value)+
+			cell(`table:visibility="collapse"><table:table-cell table:formula="of:=SUM([.B1:.B2]*2)" table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="1"`+value)+
+			cell(`><table:table-cell table:formula="of:=SUM([.B1:.B2])"`+value))}.bytes())
+	for i, want := range []struct{ hidden, filtered, subtotal, array bool }{{true, true, true, false}, {true, false, false, true}, {}} {
+		row, c := doc.Sheets[0].Rows[i], cellAt(doc.Sheets[0], i, 0)
+		if c == nil || row.Hidden != want.hidden || row.Filtered != want.filtered || c.Subtotal != want.subtotal || c.Array != want.array {
+			t.Errorf("row %d: hidden %v, filtered %v, cell %+v, want %+v", i+1, row.Hidden, row.Filtered, c, want)
+		}
+	}
+}

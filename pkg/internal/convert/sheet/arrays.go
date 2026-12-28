@@ -57,15 +57,17 @@ func (el *arrayElement) of(p *fparser, v fval) fval {
 // elementwise reports whether the function fn, inside the arguments of
 // SUMPRODUCT, reads its argument i element by element. The others read their
 // ranges whole, as SUM does.
-func elementwise(fn string, i int) bool {
+func (e *formulaEval) elementwise(fn string, i int) bool {
 	if first, ok := conditionalFunctions[fn]; ok {
 		return i > first && (i-first)%2 == 1
 	}
 	switch fn {
-	case "ABS", "INT", "ISEVEN", "ISODD", "MOD", "ROUND", "HOUR", "MINUTE", "SECOND", "DAY", "MONTH", "YEAR", "WEEKDAY", "NOT":
+	case "ABS", "INT", "ISEVEN", "ISODD", "MOD", "ROUND", "HOUR", "MINUTE", "SECOND", "DAY", "MONTH", "YEAR", "WEEKDAY", "NOT", "ROW", "COLUMN":
 		return true
+	case "ISREF", "N", "T", "XOR":
+		return false
 	}
-	return false
+	return e.function(fn).compute != nil
 }
 
 // sumProduct reads the arguments of SUMPRODUCT, its name read, and computes
@@ -83,13 +85,14 @@ func elementwise(fn string, i int) bool {
 //   - probe, xlsx: LibreOffice 26.8.3.1 computes 3 for
 //     SUMPRODUCT(--(A1:A15="apple"),B1:B15), text and empty cells among B1:B15
 //     and #VALUE! for SUMPRODUCT(B1:B3,B1:B2).
+//   - probe, ods: LibreOffice 26.8.3.1 computes 10 for SUMPRODUCT(ROW(A1:A4)).
 //   - poi/xlsx: spreadsheet/FormulaEvalTestData_Copy.xlsx, saved by Excel,
 //     holds #VALUE! for SUMPRODUCT(G1330:G1330,I1330:I1330), a text and 2.
 func (p *fparser) sumProduct() (fval, bool) {
-	start, outer := p.pos, p.array
+	start, outer, meets, arrays := p.pos, p.array, p.meets, p.arrays
 	el := &arrayElement{}
-	p.array = el
-	defer func() { p.array = outer }()
+	p.array, p.meets, p.arrays = el, false, true
+	defer func() { p.array, p.meets, p.arrays = outer, meets, arrays }()
 	var rows, columns int
 	even := true
 	// at computes the product of the elements at row and column.

@@ -62,7 +62,7 @@ func TestConditional_Rules(t *testing.T) {
 		// compares above every number.
 		{"an expression, relative", Rule{Kind: RuleExpression, Formula: "A1>1"}, []bool{false, true, true, true, false, true, true}},
 		{"an expression on the row", Rule{Kind: RuleExpression, Formula: "ISEVEN(ROW())"}, []bool{false, true, false, true, false, true, false}},
-		{"an expression the evaluator does not compute", Rule{Kind: RuleExpression, Formula: "VLOOKUP(A1,B1:B2,1)"}, []bool{false, false, false, false, false, false, false}},
+		{"an expression the evaluator does not compute", Rule{Kind: RuleExpression, Formula: "BESSELJ(A1,1)"}, []bool{false, false, false, false, false, false, false}},
 		// A formula written for the base cell A2 that reads A1 reads the
 		// cell above each cell.
 		{"an expression from its base cell", Rule{Kind: RuleExpression, Formula: "A1>1", Base: &Range{FirstRow: 1, LastRow: 1}}, []bool{false, false, true, true, true, false, true}},
@@ -572,14 +572,14 @@ func TestConvert_DataBarAlone(t *testing.T) {
 func TestConditional_UnevaluatedNamesWhy(t *testing.T) {
 	sh := column(numCell(0, 1, nil), Cell{Formula: "FOO(1)", Value: num(3)})
 	sh.Conditional = []Conditional{{Ranges: []Range{{LastRow: 1}}, Rules: []Rule{
-		{Kind: RuleExpression, Formula: "EDATE(A1,1)>0"},
+		{Kind: RuleExpression, Formula: "BESSELI(A1,1)>0"},
 		{Kind: RuleExpression, Formula: "A2>2"},
-		{Kind: RuleExpression, Formula: "HLOOKUP(A1,A1:A2,1)"},
+		{Kind: RuleExpression, Formula: "BESSELJ(A1,1)"},
 		{Kind: RuleIconSet, Icons: "9Unknown", Values: []Value{num(0)}},
 	}}}
 	g := newGrid(t.Context(), newDoc(sh), sh)
 	n, why := unevaluated(g)
-	if want := []string{"formulas calling EDATE, HLOOKUP", "unknown icon sets"}; n != 3 || !slices.Equal(why, want) {
+	if want := []string{"formulas calling BESSELI, BESSELJ", "unknown icon sets"}; n != 3 || !slices.Equal(why, want) {
 		t.Errorf("%d rules not applied for %q, want 3 for %q", n, why, want)
 	}
 }

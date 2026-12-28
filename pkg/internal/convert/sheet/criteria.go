@@ -73,7 +73,7 @@ func readCriterion(v Value, excel bool) (criterion, bool) {
 	}
 	c.v = Value{Kind: Text, Text: rest}
 	if !excel {
-		return c, !strings.ContainsAny(rest, `*?~.^$[](){}|+\`)
+		return c, !strings.ContainsAny(rest, calcPattern)
 	}
 	if equality && strings.ContainsAny(rest, "*?~") {
 		c.pattern = []rune(strings.ToLower(rest))
@@ -136,12 +136,16 @@ func (c *criterion) equal(e *formulaEval, v Value) bool {
 // character, "*" any number of them, and "~" before one of the three the
 // character itself.
 func (e *formulaEval) like(s string, pattern []rune) bool {
-	in := []rune(strings.ToLower(s))
+	return e.matches([]rune(strings.ToLower(s)), pattern)
+}
+
+// matches is like for a text in, in lower case.
+func (e *formulaEval) matches(in, pattern []rune) bool {
 	// star is the place in pattern after the last "*" met, -1 for none, and
 	// from the character it is tried from.
 	i, j, star, from := 0, 0, -1, 0
-	for n := 1; i < len(in); n++ {
-		if n&0xffff == 0 && e.err == nil {
+	for i < len(in) {
+		if e.matched++; e.matched&0xffff == 0 && e.err == nil {
 			// A long text in many cells takes longer than a walk of the
 			// cells, which checks the context between them.
 			e.err = e.ctx.Err()
@@ -150,7 +154,9 @@ func (e *formulaEval) like(s string, pattern []rune) bool {
 			return false
 		}
 		if j < len(pattern) && pattern[j] == '*' {
-			j++
+			if j++; j == len(pattern) {
+				return true
+			}
 			star, from = j, i
 			continue
 		}
@@ -182,6 +188,7 @@ func (e *formulaEval) like(s string, pattern []rune) bool {
 // and the index of the argument their first range and criterion take.
 var conditionalFunctions = map[string]int{
 	"COUNTIF": 0, "SUMIF": 0, "AVERAGEIF": 0,
+	"MAXIFS": 1, "MINIFS": 1,
 	"COUNTIFS": 0, "SUMIFS": 1, "AVERAGEIFS": 1, //nolint:misspell // the function's name
 }
 
@@ -312,6 +319,8 @@ func (p *fparser) conditionalFunction(fn string, args []fval) (fval, bool) {
 		return fval{}, false
 	case failed != nil:
 		return fval{v: *failed}, true
+	case strings.HasPrefix(fn, "M"):
+		return p.e.aggregate(fn[:3], nums, format), true
 	case !strings.HasPrefix(fn, "AVERAGE"):
 		return fval{v: Value{Kind: Number, Number: p.e.sum(nums)}, format: format}, true
 	case len(nums) == 0:

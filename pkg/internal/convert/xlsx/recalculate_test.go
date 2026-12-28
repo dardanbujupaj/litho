@@ -160,3 +160,43 @@ func TestRead_ResultsInRulesAndCharts(t *testing.T) {
 		}
 	}
 }
+
+// TestRead_Subtotals marks what a subtotal leaves out: the hidden rows of a
+// range that is filtered, of the sheet or of a table, and the cells of another
+// subtotal, which may share its formula. It marks the array formulas too.
+func TestRead_Subtotals(t *testing.T) {
+	t.Parallel()
+	row := func(n int, attrs, cells string) string {
+		return fmt.Sprintf(`<row r="%d"%s><c r="A%d"><v>1</v></c>%s</row>`, n, attrs, n, cells)
+	}
+	hidden := ` hidden="1"`
+	ws := testSheet{
+		name: "S",
+		xml: `<sheetData>` + row(1, hidden, `<c r="B1"><f t="shared" ref="B1:B2" si="0">SUBTOTAL(9,A1)</f><v>1</v></c>`) +
+			row(2, hidden, `<c r="B2"><f t="shared" si="0"/><v>1</v></c>`) +
+			row(3, "", `<c r="B3"><f t="array" ref="B3">SUM(A1:A2*2)</f><v>4</v></c>`) +
+			row(4, hidden, "") + row(6, hidden, "") + row(8, hidden, "") +
+			`</sheetData><autoFilter ref="A1:B3"><filterColumn colId="0"><filters><filter val="1"/></filters></filterColumn></autoFilter>` +
+			`<tableParts count="1"><tablePart r:id="rIdT"/></tableParts>`,
+		rels: `<Relationship Id="rIdT" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>`,
+	}
+	table := `<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A5:B7"><autoFilter ref="A5:B7">%s</autoFilter><tableColumns count="2"><tableColumn id="1" name="a"/><tableColumn id="2" name="b"/></tableColumns></table>`
+	for _, filtered := range []bool{true, false} {
+		column := map[bool]string{true: `<filterColumn colId="0"><filters><filter val="1"/></filters></filterColumn>`}[filtered]
+		doc, _, err := load(t.Context(), bytes.NewReader(zipFiles(t, workbookFiles([]testSheet{ws}, minimalStyles, "", "", map[string]string{"xl/tables/table1.xml": fmt.Sprintf(table, column)}))), testFonts(t), office.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[int]bool{2: true, 6: filtered}
+		for _, r := range doc.Sheets[0].Rows {
+			if r.Filtered != want[r.Index+1] {
+				t.Errorf("table filtered %v: row %d filtered %v", filtered, r.Index+1, r.Filtered)
+			}
+		}
+		for i, want := range []struct{ subtotal, array bool }{{true, false}, {true, false}, {false, true}} {
+			if c, ok := cellAt(doc.Sheets[0], i, 1); !ok || c.Subtotal != want.subtotal || c.Array != want.array {
+				t.Errorf("B%d = %+v, want %+v", i+1, c, want)
+			}
+		}
+	}
+}

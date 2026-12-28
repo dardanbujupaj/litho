@@ -16,7 +16,7 @@ func namedDoc() *Document {
 	doc := formulaDoc()
 	doc.ExcelRules = true
 	s := doc.Sheets[0]
-	s.Rows = append(s.Rows[:3], Row{Index: 7, Cells: []Cell{textCell(3, "pear", nil), textCell(4, "S!$A$2:$B$3", nil), {Column: 5, EmptyText: true}}}, Row{Index: 8, Cells: []Cell{{Column: 0, Formula: "PMT(1,2,3)", NoResult: true}}})
+	s.Rows = append(s.Rows[:3], Row{Index: 7, Cells: []Cell{textCell(3, "pear", nil), textCell(4, "S!$A$2:$B$3", nil), {Column: 5, EmptyText: true}}}, Row{Index: 8, Cells: []Cell{{Column: 0, Formula: "BESSELJ(1,2)", NoResult: true}}})
 	doc.Names = []DefinedName{
 		{Name: "Whole", Sheet: -1, Formula: "S!$A$1:$F$20"},
 		{Name: "Last", Sheet: -1, Formula: "MATCH(4,S!$A:$A,0)+Extra"},
@@ -69,7 +69,7 @@ func TestApplyPrintNames(t *testing.T) {
 		{"T!$A$1:OFFSET(T!$A$1,2,2)", "", ""},
 		{"Loop", "", "refers to itself"},
 		{"Nobody", "", `the name "Nobody"`},
-		{"OFFSET(Whole,0,0,PMT(1,2,3))", "", "it calls PMT"},
+		{"OFFSET(Whole,0,0,BESSELJ(1,2))", "", "it calls BESSELJ"},
 		{"OFFSET(Whole,0,0,S!$A$9)", "", "reads a formula that is not computed"},
 		{"1+1", "", "gives a value"},
 		{"S!$A$1:$A$2000000", "", "past the edge of the sheet"},
@@ -120,7 +120,7 @@ func TestApplyPrintNames_Titles(t *testing.T) {
 	doc.PrintNames = []DefinedName{
 		{Name: PrintTitlesName, Sheet: 0, Formula: "OFFSET(S!$1:$1,0,0,MATCH(4,S!$A$1:$A$3,0)),INDEX(S!$A:$C,0,2)"},
 		{Name: PrintAreaName, Sheet: -1, Formula: "OFFSET(S!$A$1,1,1)"},
-		{Name: PrintAreaName, Sheet: 1, Formula: "PMT(1,2,3)"},
+		{Name: PrintAreaName, Sheet: 1, Formula: "BESSELJ(1,2)"},
 	}
 	b := newBuilder(context.Background(), doc, nil, office.Options{})
 	out, err := b.applyPrintNames(doc)
