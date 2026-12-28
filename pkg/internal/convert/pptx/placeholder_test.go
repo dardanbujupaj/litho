@@ -99,6 +99,14 @@ func TestPlaceholders_Inheritance(t *testing.T) {
 			shape: "F", want: typeset.Rect{X: 246, Y: 500.5, Width: 228, Height: 28.75},
 		},
 		{
+			name: "a footer takes the slide number of its index in the layout",
+			deck: testDeck{
+				layoutTree: phShape("N", "sldNum", 11, 127000, 0, 12700, 12700, para("x")) + phShape("L", "ftr", 12, 254000, 0, 12700, 12700, para("x")),
+				slides:     []testSlide{{tree: phShape("F", "ftr", 11, 0, 0, 0, 0, para("FOOT"))}},
+			},
+			shape: "F", want: typeset.Rect{X: 10, Width: 1, Height: 1},
+		},
+		{
 			name:  "a slide number prints only when the layout has one",
 			deck:  testDeck{slides: []testSlide{{tree: phShape("N", "sldNum", 12, 0, 0, 0, 0, para("3"))}}},
 			shape: "N", absent: true,

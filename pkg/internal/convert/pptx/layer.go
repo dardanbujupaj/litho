@@ -272,10 +272,16 @@ func (l *layer) find(p placeholder) *ooxml.Element {
 // matches, inherits from the first placeholder of its type, or of the
 // type standing for it, in its layout, else in its master, as PowerPoint
 // prints it. A placeholder without a type that its layout has one of the
-// same index for takes that one's type.
+// same index for takes that one's type. A slide's date, footer
+// or slide number inherits from the layout's of the same index, even when
+// that one is another of the three.
 //
 // # Corpus evidence
 //
+//   - govdocs/pptx: 128/128293.pptx and 464/464082.pptx number the footer 11
+//     and the slide number 12 on their slides, and the other way round on
+//     their layouts: PowerPoint prints the footer at the place and in the
+//     style of the layout's slide number, and the number at the footer's.
 //   - libreoffice/pptx: sd-data/n759180's body placeholder of idx 4294967295, on a
 //     layout of a title, a footer and a slide number, prints at its own box
 //     and inset.
@@ -304,7 +310,20 @@ func inherited(l *layer, el *ooxml.Element) []*ooxml.Element {
 		}
 	}
 	for up := l.parent; up != nil; up = up.parent {
-		k := up.find(p)
+		var k *ooxml.Element
+		if up.parent != nil && p.hasIdx && footerKind(p) {
+			// A layout numbers its placeholders apart from its master's: the
+			// index names one of the layout alone.
+			x := up.index()
+			if x.byTypeIdx[phKey{p.typ, p.idxKey()}] == nil {
+				if q, ok := phOf(x.byIdx[p.idxKey()]); ok && footerKind(q) {
+					k = x.byIdx[p.idxKey()]
+				}
+			}
+		}
+		if k == nil {
+			k = up.find(p)
+		}
 		if k == nil {
 			break
 		}
