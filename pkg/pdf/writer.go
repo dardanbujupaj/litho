@@ -3356,14 +3356,14 @@ func probeIntegrity(ctx context.Context, r *Reader, tree bool) (integritySnap, e
 }
 
 // probeIntegrityText is [probeIntegrity] in mode, whose tree reads the text a
-// reader of the structure is given as well: the characters of each page outside every artifact but a
-// pagination one (/Type /Pagination, ISO 32000-1, 14.8.2.2.2), the running
-// headers, footers and page numbers auto-tagging and the content-artifact fixer
-// mark as such. Assistive technology reads the structure tree and skips
-// artifacts (ISO 14289-1, 7.1), so text a remediation moves into a plain
-// artifact is text a reader loses, though a viewer still draws it; text it
-// moves into page furniture is what a reader of the structure skips on every
-// page by design, and is kept in the count.
+// reader of the structure is given as well: the characters of each page
+// outside every artifact but a pagination one (/Type /Pagination, ISO 32000-1,
+// 14.8.2.2.2), the running headers, footers and page numbers auto-tagging and
+// the content-artifact fixer mark as such. Assistive technology reads the
+// structure tree and skips artifacts (ISO 14289-1, 7.1), so text a remediation
+// moves into a plain artifact is text a reader loses, though a viewer still
+// draws it; text it moves into page furniture is what a reader of the structure
+// skips on every page by design, and is kept in the count.
 func probeIntegrityText(ctx context.Context, r *Reader, mode probeMode) (integritySnap, error) {
 	snap := integritySnap{probeMode: mode}
 	pages, err := r.PageCount(ctx)
@@ -3372,13 +3372,16 @@ func probeIntegrityText(ctx context.Context, r *Reader, mode probeMode) (integri
 	}
 	snap.pageCount = pages
 	shared := r.sharedPageOperations(ctx)
+	// parse returns the operations of the page being sampled, parsed once for
+	// all its readings.
+	var parse pageOperations
 	// count returns the characters page p reads under opts, and those of its
 	// white text when that is counted apart: what a second reading with it
 	// adds, taken only of a page that holds some.
 	count := func(p int, opts ...ExtractTextOption) (text, white int) {
 		opts = append(opts, withUnvaluedMarked())
 		read := func(o ...ExtractTextOption) int {
-			s, err := r.extractText(ctx, p, shared, append(slices.Clip(opts), o...)...)
+			s, err := r.extractText(ctx, p, parse, append(slices.Clip(opts), o...)...)
 			if err != nil {
 				return 0
 			}
@@ -3400,6 +3403,18 @@ func probeIntegrityText(ctx context.Context, r *Reader, mode probeMode) (integri
 	for p := 1; p <= pages; p++ {
 		if err := ctx.Err(); err != nil {
 			return snap, err
+		}
+		if shared != nil {
+			var ops []content.Operation
+			var parseErr error
+			parsed := false
+			parse = func(ctx context.Context, page *document.Page) ([]content.Operation, error) {
+				if !parsed {
+					ops, parseErr = shared(ctx, page)
+					parsed = true
+				}
+				return ops, parseErr
+			}
 		}
 		text, white := count(p, WithArtifacts())
 		snap.textLen += text
