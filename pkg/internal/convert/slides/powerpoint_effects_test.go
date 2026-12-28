@@ -309,13 +309,30 @@ func TestShape_ContentEffects(t *testing.T) {
 	})
 	t.Run("fill overlay", func(t *testing.T) {
 		fill := Fill{Kind: FillSolid, Color: css.Color{R: 0x44 / 255.0, G: 0x72 / 255.0, B: 0xC4 / 255.0, A: 1}}
-		ps, _ := effectPage(t, EffectsPowerPoint, &Shape{Box: box, Geometry: rect, Fill: fill, FillOverlay: &FillOverlay{Color: css.Color{R: 1, A: 1}, Opacity: 1, Mode: css.OfficeMultiply}})
+		ps, _ := effectPage(t, EffectsPowerPoint, &Shape{Box: box, Geometry: rect, Fill: fill, FillOverlay: &FillOverlay{Fill: Fill{Kind: FillSolid, Color: css.Color{R: 1, A: 1}}, Mode: css.OfficeMultiply}})
 		if len(ps) != 1 || ps[0].img == nil {
 			t.Fatalf("%d fragments, want the shape's bitmap alone", len(ps))
 		}
 		img := decoded(t, ps[0].img.Source)
 		if c := img.NRGBAAt(img.Bounds().Dx()/2, img.Bounds().Dy()/2); c != (color.NRGBA{R: 0x44, A: 255}) {
 			t.Errorf("overlaid colour %v, want blue multiplied by red", c)
+		}
+	})
+	t.Run("gradient fill overlay", func(t *testing.T) {
+		white := Fill{Kind: FillSolid, Color: css.Color{R: 1, G: 1, B: 1, A: 1}}
+		over := Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{Position: 0, Color: css.Color{R: 1, A: 1}}, {Position: 1, Color: css.Color{B: 1, A: 1}}}}}
+		ps, warns := effectPage(t, EffectsPowerPoint, &Shape{Box: box, Geometry: rect, Fill: white, FillOverlay: &FillOverlay{Fill: over, Mode: css.OfficeMultiply}})
+		if len(ps) != 1 || ps[0].img == nil {
+			t.Fatalf("%d fragments, want the shape's bitmap alone", len(ps))
+		}
+		if len(warns) != 0 {
+			t.Errorf("warnings %v, want none", warns)
+		}
+		img := decoded(t, ps[0].img.Source)
+		w, y := img.Bounds().Dx(), img.Bounds().Dy()/2
+		left, right := img.NRGBAAt(w/20, y), img.NRGBAAt(w-w/20, y)
+		if left.R < 200 || left.B > 60 || right.B < 200 || right.R > 60 {
+			t.Errorf("overlaid white from %v to %v, want from red to blue", left, right)
 		}
 	})
 	t.Run("picture soft edge", func(t *testing.T) {

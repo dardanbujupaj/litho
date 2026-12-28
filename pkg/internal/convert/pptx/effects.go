@@ -35,11 +35,10 @@ import (
 // (20.1.8.40 innerShdw), none without a colour, fills
 // [slides.Shape.InnerShadow], the reflection (20.1.8.50) fills
 // [slides.Shape.Reflection], the blur (20.1.8.15) [slides.Shape.Blur] and
-// the fill overlay of a solid fill (20.1.8.29) [slides.Shape.FillOverlay].
+// the fill overlay (20.1.8.29) [slides.Shape.FillOverlay].
 // A preset shadow (20.1.8.49 prstShdw) fills [slides.Shape.Shadow] and
-// [slides.Shape.ShadowUnder] as [presetShadow] reads it. Fill overlays of
-// other fills print nothing, with a warning; so does an effect container
-// (20.1.8.25 effectDag). A
+// [slides.Shape.ShadowUnder] as [presetShadow] reads it. An effect
+// container (20.1.8.25 effectDag) prints nothing, with a warning. A
 // shadow's skew (kx, ky, 60,000ths of a degree) fills
 // [slides.Shadow.SkewX] and [slides.Shadow.SkewY], about the same
 // alignment as its scale.
@@ -153,9 +152,7 @@ func (r *reader) effectList(chain []*ooxml.Element, style *ooxml.Element, fc *fi
 				s.Blur = &slides.Blur{Radius: min(rad, maxEffectRadius), Grow: ooxml.OnOff(attr(e, "grow"), true)}
 			}
 		case "fillOverlay":
-			if fo := r.fillOverlay(e, color); fo != nil {
-				s.FillOverlay = fo
-			}
+			s.FillOverlay = r.fillOverlay(e, fc, ph)
 		}
 	}
 }
@@ -487,20 +484,16 @@ func reflection(e *ooxml.Element, box typeset.Rect) *slides.Reflection {
 }
 
 // fillOverlay reads a fill overlay (20.1.8.29 fillOverlay): its blend
-// mode (20.1.10.11 ST_BlendMode, required) and its fill, of which a solid
-// fill is drawn; another fill warns and gives nil. color resolves the
-// colour of the solid fill.
-func (r *reader) fillOverlay(e *ooxml.Element, color func(*ooxml.Element) (css.Color, float64)) *slides.FillOverlay {
-	solid := e.Child(ooxml.NSA, "solidFill")
-	if solid == nil {
-		r.warn(warn.ContentUnsupported, warn.Approximated, "fill overlays of a fill other than a solid colour are not drawn")
+// mode (20.1.10.11 ST_BlendMode, required) and its fill, nil for one that
+// paints nothing. ph is what phClr stands for in it.
+func (r *reader) fillOverlay(e *ooxml.Element, fc *fillCtx, ph *css.Color) *slides.FillOverlay {
+	own := *fc
+	own.ph = ph
+	f, _ := r.fillOf(&own, e)
+	if f.Kind == slides.FillNone || f.Kind == slides.FillSolid && f.Color.A <= 0 {
 		return nil
 	}
-	c, a := color(solid)
-	if a <= 0 {
-		return nil
-	}
-	fo := &slides.FillOverlay{Color: c, Opacity: a}
+	fo := &slides.FillOverlay{Fill: f}
 	switch attr(e, "blend") {
 	case "mult":
 		fo.Mode = css.OfficeMultiply

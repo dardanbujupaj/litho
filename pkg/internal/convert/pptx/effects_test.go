@@ -63,7 +63,6 @@ func TestEffects_EffectList(t *testing.T) {
 		// The skew keeps the bottom fixed: the centre, 10 pt above it,
 		// moves right by 10 tan 13.34 degrees.
 		{"skewed shadow", `<a:effectLst><a:outerShdw kx="-800400"><a:prstClr val="black"/></a:outerShdw></a:effectLst>`, "", &slides.Shadow{Color: css.Color{A: 1}, Opacity: 1, OffsetX: 10 * math.Tan(13.34*math.Pi/180), ScaleX: 1, ScaleY: 1, SkewX: -13.34}, nil, 0, false, ""},
-		{"a fill overlay of a gradient", `<a:effectLst><a:fillOverlay blend="mult"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs></a:gsLst></a:gradFill></a:fillOverlay></a:effectLst>`, "", nil, nil, 0, false, "fill overlays"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -102,6 +101,26 @@ func TestEffects_EffectList(t *testing.T) {
 				t.Errorf("warnings %v, want one on %q", warnings, tc.warn)
 			}
 		})
+	}
+}
+
+// TestEffects_GradientOverlay checks that a fill overlay keeps its gradient,
+// and that one without a fill is none.
+func TestEffects_GradientOverlay(t *testing.T) {
+	t.Parallel()
+	read := func(fill string) *slides.FillOverlay {
+		doc, warnings := readDeck(t, testDeck{slides: []testSlide{{tree: sp("S", `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:effectLst><a:fillOverlay blend="mult">`+fill+`</a:fillOverlay></a:effectLst>`, "")}}})
+		if len(warnings) != 0 {
+			t.Errorf("warnings %v, want none", warnings)
+		}
+		return shapeNamed(doc.Slides[0].Shapes, "S").FillOverlay
+	}
+	fo := read(`<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="50000"><a:srgbClr val="00FF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>`)
+	if fo == nil || fo.Mode != css.OfficeMultiply || fo.Fill.Kind != slides.FillGradient || len(fo.Fill.Gradient.Stops) != 3 || !nearly(fo.Fill.Gradient.Angle, 90) {
+		t.Errorf("fill overlay %+v, want a multiplied gradient of three stops at 90 degrees", fo)
+	}
+	if fo := read(`<a:noFill/>`); fo != nil {
+		t.Errorf("fill overlay %+v of no fill, want none", fo)
 	}
 }
 
@@ -149,7 +168,7 @@ func TestEffects_ContentEffects(t *testing.T) {
 	if s.Blur == nil || !nearly(s.Blur.Radius, 10) || s.Blur.Grow {
 		t.Errorf("blur %+v, want 10 pt without growing", s.Blur)
 	}
-	if fo := s.FillOverlay; fo == nil || fo.Mode != css.OfficeMultiply || !colorNear(fo.Color, css.Color{R: 1, A: 1}) || !nearly(fo.Opacity, 0.5) {
+	if fo := s.FillOverlay; fo == nil || fo.Mode != css.OfficeMultiply || fo.Fill.Kind != slides.FillSolid || !colorNear(fo.Fill.Color, css.Color{R: 1, A: 0.5}) {
 		t.Errorf("fill overlay %+v, want red at 50%% multiplied", fo)
 	}
 	rf := s.Reflection

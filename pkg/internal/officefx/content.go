@@ -67,6 +67,13 @@ func Overlay(ctx context.Context, g Grid, c *effect.Surface, col effect.Color, m
 	if err := effect.Flood(ctx, layer, col); err != nil {
 		return err
 	}
+	return OverlayContent(ctx, c, layer, mode)
+}
+
+// OverlayContent blends the surface layer over the content surface c by
+// mode, in place, and keeps the result where c paints, as [Overlay] does
+// with a colour. Both have the same size.
+func OverlayContent(ctx context.Context, c, layer *effect.Surface, mode effect.BlendMode) error {
 	blended, err := c.Clone(ctx)
 	if err != nil {
 		return err

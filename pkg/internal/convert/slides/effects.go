@@ -456,7 +456,7 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 	}
 	switch {
 	case !p.impress && (s.Blur != nil || s.FillOverlay != nil || s.SoftEdge > 0 && !sil.flat):
-		if img := p.contentBitmap(b.ctx, own, toSlide); img != nil {
+		if img := p.contentBitmap(b.ctx, own, b.overlay(s, box), toSlide); img != nil {
 			drawn = []typeset.Fragment{img}
 		} else {
 			b.warn(warn.ContentUnsupported, warn.Omitted, "the blur, fill overlay or soft edge of "+quote(s.Name)+" is not drawn")
@@ -1375,8 +1375,8 @@ func fadeLine(r typeset.Rect, rf *Reflection) (x0, y0, x1, y1 float64) {
 // a picture), applied in the order of the effect list: own, what the
 // shape paints but its text, in the coordinates toSlide maps to the
 // slide, drawn by [effect.Paint], blurred by a Gaussian of a third of the
-// blur's radius, blended with the overlay's colour where it paints, then
-// faded by the soft edge. A blur that grows reaches its radius past the
+// blur's radius, blended with over, what the overlay paints ([overlay]),
+// where it paints, then faded by the soft edge. A blur that grows reaches its radius past the
 // shape's bounds; one that does not is cut there. It returns nil when
 // nothing is drawn.
 //
@@ -1386,7 +1386,7 @@ func fadeLine(r typeset.Rect, rf *Reflection) (x0, y0, x1, y1 float64) {
 //     blurred rectangle, its rectangle under a multiplied red overlay and
 //     its picture with a soft edge each as one bitmap in place of the
 //     shape, the blurred one over its box grown by the radius.
-func (p *effectPlan) contentBitmap(ctx context.Context, own []typeset.Fragment, toSlide typeset.Matrix) typeset.Fragment {
+func (p *effectPlan) contentBitmap(ctx context.Context, own, over []typeset.Fragment, toSlide typeset.Matrix) typeset.Fragment {
 	s := p.s
 	var reach, sigma, morph float64
 	if bl := s.Blur; bl != nil {
@@ -1409,21 +1409,25 @@ func (p *effectPlan) contentBitmap(ctx context.Context, own []typeset.Fragment, 
 	if !ok {
 		return nil
 	}
-	surfaces, err := effect.Paint(ctx, []effect.Content{{Fragments: own, Transform: toSlide, Grid: g.Place(), W: g.W, H: g.H}})
+	contents := []effect.Content{{Fragments: own, Transform: toSlide, Grid: g.Place(), W: g.W, H: g.H}}
+	if len(over) > 0 {
+		contents = append(contents, effect.Content{Fragments: over, Transform: toSlide, Grid: g.Place(), W: g.W, H: g.H})
+	}
+	surfaces, err := effect.Paint(ctx, contents)
 	if err != nil {
 		return nil
 	}
+	for _, sf := range surfaces {
+		defer sf.Release()
+	}
 	out := surfaces[0]
-	defer out.Release()
 	if bl := s.Blur; bl != nil {
 		if err := officefx.BlurContent(ctx, g, out, bl.Radius); err != nil {
 			return nil
 		}
 	}
-	if fo := s.FillOverlay; fo != nil {
-		col := effect.ColorOf(colorOf(fo.Color))
-		col.A = effect.ColorOf(typeset.Color{A: fo.Opacity}).A
-		if err := officefx.Overlay(ctx, g, out, col, officefx.BlendOf(fo.Mode)); err != nil {
+	if len(over) > 0 {
+		if err := officefx.OverlayContent(ctx, out, surfaces[1], officefx.BlendOf(s.FillOverlay.Mode)); err != nil {
 			return nil
 		}
 	}
@@ -1437,6 +1441,22 @@ func (p *effectPlan) contentBitmap(ctx context.Context, own []typeset.Fragment, 
 		return nil
 	}
 	return imageOn(ctx, g, img)
+}
+
+// overlay returns what the fill overlay of s paints, nil for none: its fill
+// fitted to box, the shape's box, over that box and its size around it, so
+// that a path past the box is overlaid too.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 216/216690.pptx, 216/216691.pptx and 242/242658.pptx
+//     print the band at the foot of their slides in PowerPoint with a
+//     multiplied gradient of seven stops over its own gradient.
+func (b *builder) overlay(s *Shape, box typeset.Rect) []typeset.Fragment {
+	if s.FillOverlay == nil {
+		return nil
+	}
+	return b.fill(&s.FillOverlay.Fill, box, shape.RectOps(grow(box, max(box.Width, box.Height))), shape.FillNorm)
 }
 
 // fadeContent fades the content surface c by the shape's soft edge, in

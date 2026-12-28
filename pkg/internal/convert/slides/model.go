@@ -241,7 +241,7 @@ type Shape struct {
 	// (ECMA-376 Part 1, 20.1.8.50 reflection). Impress's rules draw none.
 	Reflection *Reflection
 	// Blur blurs what the shape paints, nil for none (ECMA-376 Part 1,
-	// 20.1.8.15 blur); FillOverlay blends a colour over it, nil for none
+	// 20.1.8.15 blur); FillOverlay blends a fill over it, nil for none
 	// (20.1.8.29 fillOverlay). The shape is then drawn as a bitmap, its
 	// text kept as text above. Impress's rules draw neither.
 	Blur        *Blur
@@ -368,13 +368,12 @@ type Blur struct {
 	Grow   bool
 }
 
-// FillOverlay is a colour blended over what a shape paints, where it
-// paints (ECMA-376 Part 1, 20.1.8.29 fillOverlay): Color at Opacity by
-// Mode.
+// FillOverlay is a fill blended over what a shape paints, where it paints
+// (ECMA-376 Part 1, 20.1.8.29 fillOverlay): Fill, fitted to the shape's
+// box, by Mode.
 type FillOverlay struct {
-	Color   css.Color
-	Opacity float64
-	Mode    css.OfficeBlend
+	Fill Fill
+	Mode css.OfficeBlend
 }
 
 // Glow is a shape's glow: a blurred halo of Radius points around the
