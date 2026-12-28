@@ -2,6 +2,7 @@ package text
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -140,6 +141,51 @@ func TestWithOfficeFamilies_StandIns(t *testing.T) {
 		st.Families = []string{tc.name, "Noto Sans"}
 		if got := tc.f.Match(st).Family(); got != tc.want {
 			t.Errorf("%s draws in %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestFonts_OfficeMetrics checks that a face standing in for one of Office's
+// has that one's line, under Office's names alone and not where the text names
+// the face itself, or a family it is a clone of, first; and that Word's metrics
+// ([Style.WordMetrics]) give it the same line.
+func TestFonts_OfficeMetrics(t *testing.T) {
+	t.Parallel()
+	plain := newTestFonts(t, fontFile{name: "a.ttf", data: namedFace("Carlito")}, fontFile{name: "b.ttf", data: namedFace("Liberation Sans")})
+	office := plain.WithOfficeFamilies()
+	for _, tc := range []struct {
+		f               *Fonts
+		families        []string
+		ascent, descent float64
+	}{
+		{office, []string{"Eras Light ITC"}, 1810, 496},
+		{office, []string{"No Such Font", "Tw Cen MT"}, 1753, 477},
+		{office, []string{ownFaceMark + "Tw Cen MT", "Calibri"}, 1753, 477},
+		{office, []string{"Segoe UI"}, 2210, 514},
+		{office, []string{"Calibri", "Tw Cen MT"}, 0, 0},
+		{office, []string{"Carlito", "Tw Cen MT"}, 0, 0},
+		{office, []string{"No Such Font", "Calibri"}, 0, 0},
+		{plain, []string{"Tw Cen MT", "Carlito"}, 0, 0},
+	} {
+		st := style()
+		st.Families, st.Size = tc.families, 20
+		fc := tc.f.Match(st)
+		want := fc.Metrics(20)
+		if tc.ascent > 0 {
+			want.Ascent, want.Descent, want.LineGap = tc.ascent*20/2048, tc.descent*20/2048, 0
+		}
+		near := func(m Metrics) bool {
+			return math.Abs(m.Ascent-want.Ascent) < 1e-9 && math.Abs(m.Descent-want.Descent) < 1e-9 && m.LineGap == want.LineGap
+		}
+		if got := tc.f.OfficeMetrics(fc, tc.families, 20); !near(got) {
+			t.Errorf("%q: metrics %+v, want %+v", tc.families, got, want)
+		}
+		if tc.f == plain {
+			continue
+		}
+		st.WordMetrics = true
+		if got := fc.MetricsFor(st); !near(got) {
+			t.Errorf("%q: Word's metrics %+v, want %+v", tc.families, got, want)
 		}
 	}
 }

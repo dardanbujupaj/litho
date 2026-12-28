@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/gotenberg/litho/pkg/internal/officeface"
 )
 
 // wordFace is the vertical metrics, in em, Word lays the lines of a
@@ -245,6 +247,11 @@ func (fc *Face) wordLine(style Style, size float64) (m Metrics, wf wordFace, ok 
 		}
 		aliases := metricAliases[key]
 		if !w.anyFace && !slices.ContainsFunc(fc.keys, func(k string) bool { return slices.Contains(aliases, k) }) {
+			if ascent, descent, ok := fc.standInLine(f); ok {
+				m = fc.Metrics(size)
+				m.Ascent, m.Descent, m.LineGap = ascent*size, descent*size, 0
+				return m, wordFace{}, true
+			}
 			continue
 		}
 		if !found {
@@ -255,6 +262,44 @@ func (fc *Face) wordLine(style Style, size float64) (m Metrics, wf wordFace, ok 
 		return m, w, true
 	}
 	return Metrics{}, wordFace{}, false
+}
+
+// standInLine returns the ascent and the descent, in ems, of Office's face of
+// family where fc stands in for it ([officeface.StandInLine]), false where it
+// does not.
+func (fc *Face) standInLine(family string) (ascent, descent float64, ok bool) {
+	family = strings.Trim(strings.TrimSpace(OwnName(family)), `"`)
+	by, _ := officeface.StandIn(family)
+	if by == "" {
+		return 0, 0, false
+	}
+	key := familyKey(by)
+	if !slices.ContainsFunc(fc.keys, func(k string) bool { return k == key || slices.Contains(metricAliases[key], k) }) {
+		return 0, 0, false
+	}
+	return officeface.StandInLine(family)
+}
+
+// OfficeMetrics returns the vertical metrics of fc, the face f matches a text
+// of families with, at size points, as [Face.Metrics] does, or, under Office's
+// names ([Fonts.WithOfficeFamilies]), where fc stands in for a face of Office's
+// that families names, that face's.
+func (f *Fonts) OfficeMetrics(fc *Face, families []string, size float64) Metrics {
+	m := fc.Metrics(size)
+	if !f.office {
+		return m
+	}
+	for _, family := range families {
+		key := familyKey(OwnName(family))
+		if slices.ContainsFunc(fc.keys, func(k string) bool { return k == key || slices.Contains(metricAliases[key], k) }) {
+			break
+		}
+		if ascent, descent, ok := fc.standInLine(family); ok {
+			m.Ascent, m.Descent, m.LineGap = ascent*size, descent*size, 0
+			break
+		}
+	}
+	return m
 }
 
 // MetricsFor returns the face's vertical metrics at the size of style, as

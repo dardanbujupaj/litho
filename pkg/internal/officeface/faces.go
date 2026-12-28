@@ -137,6 +137,18 @@ type face struct {
 //     Sans Mono CJK JP, and Noto Sans for Microsoft JhengHei, Yu Gothic
 //     and PMingLiU). Each family is also listed by the name Windows gives it
 //     in its own script.
+//   - govdocs, libreoffice, litho, openxmlsdk, poi (docx, xlsx, pptx): the
+//     references embed Aptos Narrow (USE_TYPO_METRICS, typo 1923 and -577),
+//     Arial Unicode MS (win 2189 and 555, typo 1491 and -430), Candara (1950,
+//     550; 1484, -564), Consolas (1884, 514; 1521, -527), Eras Light ITC
+//     (1810, 496; 1395, -485), Franklin Gothic Book, Medium and Medium Cond
+//     (1877, 445; 1434, -389), Garamond (1765, 539; 1339, -539), Goudy Old
+//     Style (1792, 486; 1832, -486), Lucida Sans (1900, 432; 1579 and a
+//     descender recorded as +420), Microsoft Sans Serif (1888, 430; 1491,
+//     -431) and Perpetua (1679, 668; 1286, -621). With these the bold Garamond
+//     of govdocs/pptx 288/288847.pptx lies 0.1 points off PowerPoint's
+//     baselines, 2.1 with Liberation Serif's, and the Consolas of govdocs/pptx
+//     037/037829.pptx on it, 1.4 off with DejaVu Sans Mono's.
 var faces = [...]face{
 	{family: "calibri", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1536.0 / 2048, ulTop: 232.0 / 2048, ulThick: 134.0 / 2048, boldTop: 232.0 / 2048, boldThick: 134.0 / 2048, stTop: 512.0 / 2048, stThick: 134.0 / 2048, boldStTop: 512.0 / 2048, boldStThick: 186.0 / 2048},
 	{family: "calibri light", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1536.0 / 2048, ulTop: 261.0 / 2048, ulThick: 104.0 / 2048, boldTop: 261.0 / 2048, boldThick: 104.0 / 2048},
@@ -144,7 +156,7 @@ var faces = [...]face{
 	{family: "times new roman", ascent: 1825.0 / 2048, line: 1825.0 / 2268, typo: 1420.0 / 1862, ulTop: 223.0 / 2048, ulThick: 100.0 / 2048, boldTop: 223.0 / 2048, boldThick: 195.0 / 2048, stTop: 530.0 / 2048, stThick: 102.0 / 2048, boldStTop: 530.0 / 2048, boldStThick: 102.0 / 2048},
 	{family: "aptos", ascent: 1923.0 / 2048, line: 1923.0 / 2500, typo: 1923.0 / 2500},
 	{family: "cambria", ascent: 1946.0 / 2048, line: 1946.0 / 2401, typo: 1593.0 / 2048, ulTop: 125.0 / 2048, ulThick: 116.0 / 2048, boldTop: 105.0 / 2048, boldThick: 156.0 / 2048},
-	{family: "candara", ulTop: 133.0 / 2048, ulThick: 20.0 / 2048, boldTop: 133.0 / 2048, boldThick: 20.0 / 2048},
+	{family: "candara", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1484.0 / 2048, ulTop: 133.0 / 2048, ulThick: 20.0 / 2048, boldTop: 133.0 / 2048, boldThick: 20.0 / 2048},
 	{family: "century gothic", ascent: 1989.0 / 2048, line: 1989.0 / 2440, typo: 1536.0 / 1962},
 	{family: "constantia", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1538.0 / 2048},
 	{family: "corbel", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1523.0 / 2048},
@@ -172,6 +184,18 @@ var faces = [...]face{
 	{family: "bookman old style", ascent: 1831.0 / 2048, line: 1831.0 / 2304, typo: 1467.0 / 1928},
 	{family: "arial narrow", ascent: 1888.0 / 2048, line: 1888.0 / 2319, typo: 1491.0 / 1922},
 	{family: "lucida sans typewriter", ascent: 1900.0 / 2048, line: 1900.0 / 2320, typo: 1579.0 / 1999},
+	{family: "aptos narrow", ascent: 1923.0 / 2048, line: 1923.0 / 2500, typo: 1923.0 / 2500},
+	{family: "arial unicode ms", ascent: 2189.0 / 2048, line: 2189.0 / 2744, typo: 1491.0 / 1921},
+	{family: "consolas", ascent: 1884.0 / 2048, line: 1884.0 / 2398, typo: 1521.0 / 2048},
+	{family: "eras light itc", ascent: 1810.0 / 2048, line: 1810.0 / 2306, typo: 1395.0 / 1880},
+	{family: "franklin gothic book", ascent: 1877.0 / 2048, line: 1877.0 / 2322, typo: 1434.0 / 1823},
+	{family: "franklin gothic medium", ascent: 1877.0 / 2048, line: 1877.0 / 2322, typo: 1434.0 / 1823},
+	{family: "franklin gothic medium cond", ascent: 1877.0 / 2048, line: 1877.0 / 2322, typo: 1434.0 / 1823},
+	{family: "garamond", ascent: 1765.0 / 2048, line: 1765.0 / 2304, typo: 1339.0 / 1878},
+	{family: "goudy old style", ascent: 1792.0 / 2048, line: 1792.0 / 2278, typo: 1832.0 / 2318},
+	{family: "lucida sans", ascent: 1900.0 / 2048, line: 1900.0 / 2332, typo: 1579.0 / 1999},
+	{family: "microsoft sans serif", ascent: 1888.0 / 2048, line: 1888.0 / 2318, typo: 1491.0 / 1922},
+	{family: "perpetua", ascent: 1679.0 / 2048, line: 1679.0 / 2347, typo: 1286.0 / 1907},
 	{family: "microsoft jhenghei", ascent: 2203.0 / 2048, line: 2203.0 / 2724, typo: 1823.0 / 2048},
 	{family: "微軟正黑體", ascent: 2203.0 / 2048, line: 2203.0 / 2724, typo: 1823.0 / 2048},
 	{family: "yu gothic", ascent: 2017.0 / 2048, line: 2017.0 / 2636, typo: 1802.0 / 2048},
@@ -313,6 +337,30 @@ func Ascent(family string) (em float64, ok bool) {
 		return f.ascent, true
 	}
 	return 0, false
+}
+
+// StandInLine returns the ascent and the descent, in ems, of the line Office
+// sets text of family on, where family is one that another stands in for
+// ([StandIn]), whose own line is another: the ascent and descent DirectWrite
+// reads from Office's face (see [LineShares]). ok is false for a family no
+// other stands in for.
+//
+// # Corpus evidence
+//
+//   - govdocs, poi, openxmlsdk, libreoffice (docx): the single spaced lines
+//     of these faces lie as many ems apart in Word's prints as their ascent
+//     and descent make: Candara 1.22, Consolas 1.17, Franklin Gothic Medium
+//     1.14, Garamond Bold 1.125, Lucida Sans Unicode 1.535, Segoe UI 1.33,
+//     Tw Cen MT 1.09, and at 1.15 lines Perpetua 1.32, Corbel 1.40.
+func StandInLine(family string) (ascent, descent float64, ok bool) {
+	if by, _ := StandIn(family); by == "" {
+		return 0, 0, false
+	}
+	f := faceOf(family)
+	if f == nil || f.line <= 0 {
+		return 0, 0, false
+	}
+	return f.ascent, f.ascent/f.line - f.ascent, true
 }
 
 // Underline returns where Microsoft Office draws the single underline of

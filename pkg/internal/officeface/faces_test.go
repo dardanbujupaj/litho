@@ -56,6 +56,25 @@ func TestUnderline(t *testing.T) {
 	}
 }
 
+// TestStandInLine checks that every family another stands in for has a line of
+// its own, its ascent and descent, and that no other family does.
+func TestStandInLine(t *testing.T) {
+	t.Parallel()
+	for _, s := range standIns {
+		if ascent, descent, ok := StandInLine(s.family); !ok || !(ascent > 0.8 && ascent < 1.2) || !(descent > 0.2 && descent < 0.5) {
+			t.Errorf("%s: line %v and %v, %v", s.family, ascent, descent, ok)
+		}
+	}
+	if ascent, descent, ok := StandInLine("GARAMOND"); !ok || math.Abs(ascent-1765.0/2048) > 1e-12 || math.Abs(descent-539.0/2048) > 1e-12 {
+		t.Errorf("Garamond: line %v and %v, %v", ascent, descent, ok)
+	}
+	for _, family := range []string{"Calibri", "Carlito", "No Such Font", ""} {
+		if _, _, ok := StandInLine(family); ok {
+			t.Errorf("%q has the line of a face it stands in for", family)
+		}
+	}
+}
+
 // TestStrike locks Word's strikeout of a face: the face's OS/2 strikeout
 // position and size at the size, each rounded to a quarter point, and
 // nothing for a face without an entry.
@@ -103,9 +122,9 @@ func TestLineShares(t *testing.T) {
 	if _, _, ok := LineShares("HELVETICA"); !ok {
 		t.Error("Helvetica has no shares")
 	}
-	// Candara's underline was measured, its line not.
-	if _, _, ok := LineShares("Candara"); ok {
-		t.Error("Candara has shares")
+	// Palatino Linotype's underline was measured, its line not.
+	if _, _, ok := LineShares("Palatino Linotype"); ok {
+		t.Error("Palatino Linotype has shares")
 	}
 	// PowerPoint prints Liberation Sans in Arial.
 	if line, _, ok := LineShares("Liberation Sans"); !ok || line != 1854.0/2288 {

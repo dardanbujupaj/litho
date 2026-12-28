@@ -362,7 +362,7 @@ func (r *reader) measureNormalFont() {
 		}
 	}
 	if face := r.fonts.Match(style); face != nil {
-		r.standardPrinted, r.standardScreen = standardRow(face.Metrics(1), f.Size)
+		r.standardPrinted, r.standardScreen = standardRow(r.fonts.OfficeMetrics(face, style.Families, 1), f.Size)
 		r.standardPrinted, r.standardScreen = pixelStandardRow(face, f.Size, r.standardPrinted, r.standardScreen)
 	}
 	if len(f.Families) > 0 && !f.Bold && !f.Italic {

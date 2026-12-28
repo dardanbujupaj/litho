@@ -852,11 +852,21 @@ func (m *measurer) textLineHeight(f font, s string) float64 {
 	if v, ok := m.cache[k]; ok {
 		return v
 	}
-	p, _, err := m.fonts.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: m.textStyle(f)}}, text.ParagraphOptions{})
+	ts := m.textStyle(f)
+	// The face of f may stand in for one of another line, h
+	// ([text.Fonts.OfficeMetrics]): what it draws takes h, not its own.
+	own := 0.0
+	if fc := m.fonts.Match(ts); fc != nil {
+		mt := fc.Metrics(ts.Size)
+		own = mt.Ascent + mt.Descent
+	}
+	p, _, err := m.fonts.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
 	if err == nil {
 		defer p.Release()
 		for _, sp := range p.Line(0, p.Len(), false).Spans {
-			h = max(h, sp.Ascent+sp.Descent)
+			if line := sp.Ascent + sp.Descent; math.Abs(line-own) > 1e-6 {
+				h = max(h, line)
+			}
 		}
 	}
 	m.remember(k, h)
@@ -873,7 +883,7 @@ func (m *measurer) lineHeight(f font) float64 {
 	ts := m.textStyle(f)
 	h := ts.Size * 1.2
 	if fc := m.fonts.Match(ts); fc != nil {
-		mt := fc.Metrics(ts.Size)
+		mt := m.fonts.OfficeMetrics(fc, ts.Families, ts.Size)
 		if a := mt.Ascent + mt.Descent; a > 0 {
 			h = a
 		}
@@ -922,7 +932,7 @@ func (m *measurer) descent(f font) float64 {
 	ts := m.textStyle(f)
 	d := ts.Size * 0.2
 	if fc := m.fonts.Match(ts); fc != nil {
-		if mt := fc.Metrics(ts.Size); mt.Ascent+mt.Descent > 0 {
+		if mt := m.fonts.OfficeMetrics(fc, ts.Families, ts.Size); mt.Ascent+mt.Descent > 0 {
 			d = mt.Descent
 		}
 	}
@@ -942,7 +952,7 @@ func (m *measurer) ascent(f font) float64 {
 	a := 0.0
 	ts := m.textStyle(f)
 	if fc := m.fonts.Match(ts); fc != nil {
-		a = fc.Metrics(ts.Size).Ascent
+		a = m.fonts.OfficeMetrics(fc, ts.Families, ts.Size).Ascent
 	}
 	if len(m.lineCache) < maxMeasureCache {
 		m.lineCache[k] = a
@@ -965,7 +975,7 @@ func (m *measurer) printedLine(f font) float64 {
 	ts := m.textStyle(f)
 	h := m.lineHeight(f)
 	if fc := m.fonts.Match(ts); fc != nil {
-		mt := fc.Metrics(1)
+		mt := m.fonts.OfficeMetrics(fc, ts.Families, 1)
 		em := math.Round(ts.Size / excelPixel)
 		if px := math.Round(float64(mt.Ascent*em)) + math.Round(float64(mt.Descent*em)) + math.Floor(float64(mt.LineGap*em)+1e-9); px > 0 {
 			h = px * excelPixel
@@ -990,7 +1000,7 @@ func (m *measurer) screenLine(f font) float64 {
 	em := math.Round(float64(ts.Size * 96 / 72))
 	h := 2 + math.Round(float64(m.lineHeight(f)*96/72))
 	if fc := m.fonts.Match(ts); fc != nil {
-		mt := fc.Metrics(1)
+		mt := m.fonts.OfficeMetrics(fc, ts.Families, 1)
 		if px := math.Round(float64(mt.Ascent*em)) + math.Round(float64(mt.Descent*em)) + math.Floor(float64(mt.LineGap*em)+1e-9); px > 0 {
 			h = 2 + px
 		}
@@ -1041,7 +1051,7 @@ func (m *measurer) lineGap(f font) float64 {
 	g := 0.0
 	ts := m.textStyle(f)
 	if fc := m.fonts.Match(ts); fc != nil {
-		g = max(fc.Metrics(ts.Size).LineGap, 0)
+		g = max(m.fonts.OfficeMetrics(fc, ts.Families, ts.Size).LineGap, 0)
 	}
 	if len(m.lineCache) < maxMeasureCache {
 		m.lineCache[k] = g

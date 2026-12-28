@@ -354,6 +354,38 @@ func TestFittedRow(t *testing.T) {
 	}
 }
 
+// TestMeasurer_StandInLine locks that text of a family of Office's another
+// stands in for takes the line of Office's face, 2306 units of 2048 for Eras
+// Light ITC, letters outside ASCII included, a character that falls back to
+// another face still growing it, and that only Office's names do so.
+//
+// # Corpus evidence
+//
+//   - govdocs/xlsx 214/214553.xlsx: Excel prints its rows of Eras Light ITC,
+//     without heights of their own, on six pages; on Carlito's line, 2500
+//     units, they take seven.
+func TestMeasurer_StandInLine(t *testing.T) {
+	t.Parallel()
+	f := font{families: []string{"Eras Light ITC"}, size: 20}
+	office := newMeasurer(t.Context(), pinnedFonts(t).WithOfficeFamilies(), "")
+	plain := newMeasurer(t.Context(), pinnedFonts(t), "")
+	const want = 2306.0 * 20 / 2048
+	for _, s := range []string{"rows", "élevé"} {
+		if h := office.textLineHeight(f, s); !near(h, want, 1e-6) {
+			t.Errorf("%q: line %v, want %v", s, h, want)
+		}
+	}
+	if h := office.textLineHeight(f, "行"); h <= want {
+		t.Errorf("a line of a Chinese character is %v high, want more than %v", h, want)
+	}
+	if a, d := office.ascent(f), office.descent(f); !near(a, 1810.0*20/2048, 1e-6) || !near(d, 496.0*20/2048, 1e-6) {
+		t.Errorf("ascent %v and descent %v", a, d)
+	}
+	if h := plain.lineHeight(f); near(h, want, 0.1) {
+		t.Errorf("without Office's names the line is %v, Eras Light's", h)
+	}
+}
+
 // TestOptimalHeights_ValuesThatDoNotFit locks that a row takes the height of
 // its font whatever its cell shows: a value, one too wide for its column, or
 // a format's fill alone.
