@@ -2595,7 +2595,11 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 		}
 		empty := b.lines(p, b.textStyle(mark, f.font), emptyFit, body.FontLineSpacing, nil, nil)
 		if k := len(node.Children) - 1; k > 0 && hasText(runs) {
-			node.Children = node.Children[:k]
+			// The break itself ends its line; one right after another break
+			// stays, since it alone holds the empty line between them.
+			if node.Children[k-1].Kind != layout.LineBreak {
+				node.Children = node.Children[:k]
+			}
 			st.Padding[css.Bottom] = css.Pts(st.Padding[css.Bottom].Value + empty.height)
 		} else {
 			zs := st

@@ -53,6 +53,8 @@ func TestText_LinePlacement(t *testing.T) {
 		// A closing line break leaves a line as tall as the end mark's
 		// size (sd-data/n759180.pptx: 13 points, end mark 5).
 		{"closing-break", []Paragraph{{Runs: []Run{{Text: "B0", Style: a20}, {Break: true, Style: a20}}, Style: arial(5)}, para("B1", a20)}, map[string]float64{"B0": 47.79, "B1": 77.79}},
+		// Two leave two lines, the first as tall as its own break's.
+		{"closing-breaks", []Paragraph{{Runs: []Run{{Text: "B0", Style: a20}, {Break: true, Style: a20}, {Break: true, Style: a20}}, Style: arial(5)}, para("B1", a20)}, map[string]float64{"B0": 47.79, "B1": 101.79}},
 		{"spacing", []Paragraph{spaced(para("P0", a20), 10, 5), spaced(para("P1", a20), 10, 5), spaced(para("P2", a20), 10, 5)}, map[string]float64{"P0": 47.79, "P1": 86.79, "P2": 125.79}},
 		// A percentage spacing is a share of the 24-point single line.
 		{"spacing-percent", []Paragraph{pct(para("P0", a20), 0.2), pct(para("P1", a20), 0.2), pct(para("P2", a20), 0.2)}, map[string]float64{"P0": 47.79, "P1": 76.59, "P2": 105.39}},
