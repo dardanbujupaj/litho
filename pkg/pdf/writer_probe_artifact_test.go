@@ -61,12 +61,11 @@ func TestProbeIntegrityCountsWhiteText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probeIntegrity: %v", err)
 	}
-	extra := snap.textLen + snap.whiteLen - utf8.RuneCountInString(shown)
-	if n := len("GHOSTED"); extra < n || extra > n+2 {
-		t.Errorf("probe counts %d characters more than the text that shows, want the %d of GHOSTED and its line break", extra, n)
+	if want := len("HEADING") + len("GHOSTED"); snap.whiteLen != want {
+		t.Errorf("%d white characters counted apart, want the %d of HEADING and GHOSTED", snap.whiteLen, want)
 	}
-	if snap.whiteLen < len("GHOSTED") {
-		t.Errorf("%d white characters counted apart, want GHOSTED among them", snap.whiteLen)
+	if want := len("BODYTEXT"); snap.textLen != want {
+		t.Errorf("%d other characters counted, want the %d of BODYTEXT", snap.textLen, want)
 	}
 	judged, err := probeIntegrityText(ctx, r, probeMode{judged: true})
 	if err != nil {

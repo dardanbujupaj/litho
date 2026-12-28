@@ -3376,29 +3376,20 @@ func probeIntegrityText(ctx context.Context, r *Reader, mode probeMode) (integri
 	// all its readings.
 	var parse pageOperations
 	// count returns the characters page p reads under opts, and those of its
-	// white text when that is counted apart: what a second reading with it
-	// adds, taken only of a page that holds some.
+	// white text when that is counted apart.
 	count := func(p int, opts ...ExtractTextOption) (text, white int) {
 		opts = append(opts, withUnvaluedMarked())
-		read := func(o ...ExtractTextOption) int {
-			s, err := r.extractText(ctx, p, parse, append(slices.Clip(opts), o...)...)
-			if err != nil {
-				return 0
-			}
-			return utf8.RuneCountInString(s)
-		}
 		switch {
 		case mode.invisible:
-			return read(WithInvisibleText()), 0
-		case mode.judged:
-			return read(), 0
+			opts = append(opts, WithInvisibleText())
+		case !mode.judged:
+			opts = append(opts, withWhiteTextApart(&white))
 		}
-		saw := false
-		text = read(withWhiteText(whiteLeftOut, &saw))
-		if saw {
-			white = max(0, read(withWhiteText(whiteRead, nil))-text)
+		s, err := r.extractText(ctx, p, parse, opts...)
+		if err != nil {
+			return 0, white
 		}
-		return text, white
+		return utf8.RuneCountInString(s), white
 	}
 	for p := 1; p <= pages; p++ {
 		if err := ctx.Err(); err != nil {
