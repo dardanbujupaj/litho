@@ -239,6 +239,28 @@ func (o diffOutlineItem) key() string {
 	return fmt.Sprintf("%d %s", o.Page, strings.Join(textTokens(o.Title), " "))
 }
 
+// wordTitleLength is the length Word cuts a longer outline title to, the
+// three dots it ends it with counted.
+const wordTitleLength = 254
+
+// cutTitle returns the start of the title of a reference's outline item that
+// Word cut, "" for a whole one.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx, poi/docx: Word writes the five headings longer than 254
+//     characters as their first 251 and "...".
+func (o diffOutlineItem) cutTitle() string {
+	if utf8.RuneCountInString(o.Title) != wordTitleLength {
+		return ""
+	}
+	start, _ := strings.CutSuffix(o.Title, "...")
+	if start == o.Title {
+		return ""
+	}
+	return start
+}
+
 // flattenOutline lists a bookmark tree depth first, in outline order.
 func flattenOutline(marks []models.Bookmark) []diffOutlineItem {
 	var out []diffOutlineItem
@@ -1011,7 +1033,8 @@ func diffClearsBars(s map[string]float64) bool {
 
 // outlineRecall is the share of the reference's outline items, matched by
 // title and page as multisets, or by page alone when byPage is set, that
-// litho's outline holds; 1 when the reference has none. An outline litho
+// litho's outline holds, a title Word cut ([diffOutlineItem.cutTitle])
+// matched by its start; 1 when the reference has none. An outline litho
 // writes and Chromium does not is not penalised: the route writes none
 // unless asked (nativeBookmarks), and the fixtures that ask score the
 // items Chromium writes.
@@ -1029,8 +1052,18 @@ func outlineRecall(golden, got []diffOutlineItem, byPage bool) float64 {
 	}
 	found := 0
 	for _, o := range golden {
-		if have[key(o)] > 0 {
-			have[key(o)]--
+		k := key(o)
+		if start := o.cutTitle(); start != "" && !byPage {
+			// litho writes the whole title.
+			for _, g := range got {
+				if g.Page == o.Page && strings.HasPrefix(g.Title, start) {
+					k = key(g)
+					break
+				}
+			}
+		}
+		if have[k] > 0 {
+			have[k]--
 			found++
 		}
 	}

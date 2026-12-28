@@ -683,6 +683,7 @@ func TestOutlineRecall(t *testing.T) {
 	t.Parallel()
 
 	golden := []diffOutlineItem{{Title: "A", Page: 1}, {Title: "A", Page: 1}, {Title: "B", Page: 2}}
+	long := strings.Repeat("a long title ", 30)
 	cases := []struct {
 		name         string
 		golden, have []diffOutlineItem
@@ -695,6 +696,9 @@ func TestOutlineRecall(t *testing.T) {
 		{"the same", golden, golden, false, 1},
 		{"a duplicate counted once", golden, []diffOutlineItem{{Title: "A", Page: 1}, {Title: "B", Page: 2}}, false, 2.0 / 3},
 		{"NFKC and white space", []diffOutlineItem{{Title: "ﬁle  one", Page: 1}}, []diffOutlineItem{{Title: "file one", Page: 1}}, false, 1},
+		{"a title Word cut", []diffOutlineItem{{Title: long[:251] + "...", Page: 1}}, []diffOutlineItem{{Title: long, Page: 1}}, false, 1},
+		{"a title Word cut, on another page", []diffOutlineItem{{Title: long[:251] + "...", Page: 1}}, []diffOutlineItem{{Title: long, Page: 2}}, false, 0},
+		{"a short title ending in dots", []diffOutlineItem{{Title: "one...", Page: 1}}, []diffOutlineItem{{Title: "one two", Page: 1}}, false, 0},
 		{"another title on the page", []diffOutlineItem{{Title: "3f2a-uuid", Page: 1}}, []diffOutlineItem{{Title: "Sheet1", Page: 1}}, false, 0},
 		{"by page, another title on the page", []diffOutlineItem{{Title: "3f2a-uuid", Page: 1}}, []diffOutlineItem{{Title: "Sheet1", Page: 1}}, true, 1},
 		{"by page, the wrong page", []diffOutlineItem{{Title: "3f2a-uuid", Page: 1}}, []diffOutlineItem{{Title: "Sheet1", Page: 2}}, true, 0},
