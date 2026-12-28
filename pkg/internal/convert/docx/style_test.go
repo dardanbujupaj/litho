@@ -545,6 +545,38 @@ func TestParagraphSpacing_AtBreaks(t *testing.T) {
 	}
 }
 
+// TestParagraphSpacing_BreakOpeningTheParagraph keeps, at the top of the page
+// a break opens, the space before of the paragraph the break belongs to: what
+// the space after the paragraph before does not give of it, or all of it where
+// spacings add up.
+func TestParagraphSpacing_BreakOpeningTheParagraph(t *testing.T) {
+	t.Parallel()
+	p := func(before, after, runs string) string {
+		return `<w:p><w:pPr><w:spacing w:before="` + before + `" w:after="` + after + `"/></w:pPr>` + runs + `</w:p>`
+	}
+	const text, pageBreak = `<w:r><w:t>x</w:t></w:r>`, `<w:r><w:br w:type="page"/></w:r>`
+	for _, tc := range []struct {
+		name, body, compat string
+		want               float64
+	}{
+		{"no space after", p("0", "0", text) + p("240", "0", pageBreak+text), "", 12},
+		{"some space after", p("0", "100", text) + p("240", "0", pageBreak+text), "", 7},
+		{"more space after", p("0", "400", text) + p("240", "0", pageBreak+text), "", 0},
+		{"added", p("0", "400", text) + p("240", "0", pageBreak+text), `<w:doNotUseHTMLParagraphAutoSpacing/>`, 12},
+		{"bookmark before the break", p("0", "100", text) + p("240", "60", `<w:bookmarkStart w:id="1" w:name="b"/><w:bookmarkEnd w:id="1"/>`+pageBreak+text), "", 7},
+		{"first paragraph", p("240", "400", pageBreak+text), "", 12},
+		{"text before the break", p("240", "0", text+pageBreak+text), "", 0},
+		{"empty after the break", p("0", "0", text) + p("240", "0", pageBreak+`<w:bookmarkStart w:id="1" w:name="b"/><w:bookmarkEnd w:id="1"/>`), "", 0},
+	} {
+		b := build(t, tc.body, map[string]string{"word/settings.xml": `<w:settings ` + nsDecl + `><w:compat>` + tc.compat + `</w:compat></w:settings>`})
+		ps := role(b.root, "P")
+		last := ps[len(ps)-1]
+		if got := last.Style.Margin[css.Top]; last.Style.BreakBefore != css.Page || got != css.Pts(tc.want) {
+			t.Errorf("%s: break %v, margin %v, want %v", tc.name, last.Style.BreakBefore, got, tc.want)
+		}
+	}
+}
+
 func TestRunKerning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

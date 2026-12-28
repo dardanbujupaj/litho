@@ -95,8 +95,9 @@ type paraInfo struct {
 	// shaded marks a paragraph of a shading (17.3.1.31 shd).
 	shaded bool
 	// breakLine marks the empty line of a paragraph a page break opens,
-	// before the break.
-	breakLine bool
+	// before the break; opening any piece of it before that break, and
+	// opened the text after.
+	breakLine, opening, opened bool
 }
 
 // breakLineHangs reports whether the block i of bs is the line of a page
@@ -416,6 +417,15 @@ const maxNesting = limits.MaxWalkDepth
 //     between a paragraph of 12 after and one of 18 before, 12 between
 //     6 after and 6 before; spacing-html-on.docx, without the setting,
 //     18 and 6.
+//   - govdocs/docx 883/883596.docx: a heading of 12 points before whose
+//     paragraph a page break opens, after one of no space after, keeps the
+//     12 points at the top of its page.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/footer_header/Business_Plan_for_a_Startup_Business_July.docx:
+//     one of 12 points before, after a paragraph of 12 points after, prints
+//     at the top of its page.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/complexDocx/complexity.docx,
+//     govdocs/rtf 388/388484.rtf, 826/826280.rtf and 990/990685.rtf: where
+//     spacings add up, such a paragraph keeps all of its space before.
 func (d *document) finish(bs []blockNode, flowStart bool) []*layout.Node {
 	out := make([]*layout.Node, 0, len(bs))
 	var list *layout.Node
@@ -426,6 +436,9 @@ func (d *document) finish(bs []blockNode, flowStart bool) []*layout.Node {
 	// prevAfter is the space after the paragraph before kept as its
 	// margin.
 	prevAfter := 0.0
+	// above is the whole space after the last paragraph before the one the
+	// block belongs to.
+	above := 0.0
 	for i, b := range bs {
 		if breakLineHangs(bs, i) {
 			filled, prevAfter, joined = 0, 0, false
@@ -460,7 +473,7 @@ func (d *document) finish(bs []blockNode, flowStart bool) []*layout.Node {
 		}
 		info := b.info
 		if info == nil {
-			filled, prevAfter, joined = 0, 0, false
+			filled, prevAfter, above, joined = 0, 0, 0, false
 			continue
 		}
 		var prev, next *paraInfo
@@ -497,6 +510,9 @@ func (d *document) finish(bs []blockNode, flowStart bool) []*layout.Node {
 			// added to this one's space before.
 			before += prevAfter + filled
 		}
+		if info.opened && !d.settings.addSpacing {
+			before = max(before-above, 0)
+		}
 		before = max(before-filled, 0)
 		d.measureFromTop(info.fromPara, before)
 		// The part of the space before past the shading above is
@@ -511,6 +527,9 @@ func (d *document) finish(bs []blockNode, flowStart bool) []*layout.Node {
 			fill, after = after, 0
 		}
 		filled, prevAfter = fill, after
+		if !info.opening {
+			above = fill + after
+		}
 		st := *b.node.Style
 		st.Margin[css.Top], st.Margin[css.Bottom] = css.Pts(before), css.Pts(after)
 		if len(info.borders) > 0 {
@@ -809,6 +828,8 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 	}
 	numbered = max(numbered, 0)
 	for i, seg := range segs {
+		// opened marks the text of a paragraph a break opens.
+		opened := i > 0 && i == numbered
 		if len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" {
 			if i == len(segs)-1 && (seg.column || !d.settings.splitMark) {
 				// A page break ending the paragraph moves the next one.
@@ -829,8 +850,8 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		bst := *st
 		pst := &bst
 		n := &layout.Node{Kind: layout.Element, Role: "P", ID: seg.id}
-		// A hard page break drops the space before the text it moves, as
-		// LibreOffice lays DOCX documents out.
+		// A hard page break drops the space before the text it moves, unless
+		// it opens the text's own paragraph ([document.finish]).
 		hardBreak := i > 0 || s.breakNext
 		column := i > 0 && seg.column || i == 0 && s.breakNext && s.breakColumn
 		switch {
@@ -911,7 +932,8 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		}
 		info.fromPara = holding(seg.nodes, fromPara)
 		info.breakLine = i == 0 && len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" && (rp.num == nil || i != numbered)
-		if hardBreak {
+		info.opening, info.opened = i < numbered, opened
+		if hardBreak && !opened {
 			info.before = 0
 		}
 		// The spacing between paragraphs alone, which [document.finish]
