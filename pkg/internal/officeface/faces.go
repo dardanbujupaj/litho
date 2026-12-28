@@ -155,6 +155,7 @@ var faces = [...]face{
 	{family: "arial", ascent: 1854.0 / 2048, line: 1854.0 / 2288, typo: 1491.0 / 1922, ulTop: 217.0 / 2048, ulThick: 150.0 / 2048, boldTop: 217.0 / 2048, boldThick: 215.0 / 2048, stTop: 530.0 / 2048, stThick: 102.0 / 2048, boldStTop: 530.0 / 2048, boldStThick: 102.0 / 2048},
 	{family: "times new roman", ascent: 1825.0 / 2048, line: 1825.0 / 2268, typo: 1420.0 / 1862, ulTop: 223.0 / 2048, ulThick: 100.0 / 2048, boldTop: 223.0 / 2048, boldThick: 195.0 / 2048, stTop: 530.0 / 2048, stThick: 102.0 / 2048, boldStTop: 530.0 / 2048, boldStThick: 102.0 / 2048},
 	{family: "aptos", ascent: 1923.0 / 2048, line: 1923.0 / 2500, typo: 1923.0 / 2500},
+	{family: "aptos display", ascent: 1923.0 / 2048, line: 1923.0 / 2500, typo: 1923.0 / 2500},
 	{family: "cambria", ascent: 1946.0 / 2048, line: 1946.0 / 2401, typo: 1593.0 / 2048, ulTop: 125.0 / 2048, ulThick: 116.0 / 2048, boldTop: 105.0 / 2048, boldThick: 156.0 / 2048},
 	{family: "candara", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1484.0 / 2048, ulTop: 133.0 / 2048, ulThick: 20.0 / 2048, boldTop: 133.0 / 2048, boldThick: 20.0 / 2048},
 	{family: "century gothic", ascent: 1989.0 / 2048, line: 1989.0 / 2440, typo: 1536.0 / 1962},
@@ -256,8 +257,9 @@ func Substitute(family string) string {
 //     11.1% and 0.5%; DejaVu Serif Condensed than Rockwell 0.1% and 3.8%;
 //     Century Gothic than Poppins Light -2.2%; Noto Sans than Lucida Sans
 //     Unicode -3.4%; DejaVu Sans Mono than Consolas 9.5%, every other
-//     fixed-pitch face 9.1% or more; Calibri than Calibri Light 1.3%; DejaVu
-//     Sans than Verdana 1.0% and 0.7%; P052, which Palatino Linotype takes,
+//     fixed-pitch face 9.1% or more; Calibri than Calibri Light 1.3% and
+//     Aptos Display 1.2% and -2.1%, which Arial passes by 7.8% and 11.1%;
+//     DejaVu Sans than Verdana 1.0% and 0.7%; P052, which Palatino Linotype takes,
 //     than Book Antiqua 0.0% in its four styles.
 //   - govdocs/docx: 216/216688.docx sets code in Consolas, whose lines are
 //     1.17 em tall: DejaVu Sans Mono's are 1.16, Noto Sans Mono's 1.36.
@@ -282,6 +284,7 @@ var standIns = [...]struct {
 	{"aptos narrow", "calibri", false},
 	{"segoe ui", "arial", false},
 	{"aptos", "arial", false},
+	{"aptos display", "calibri", false},
 	{"calibri light", "calibri", true},
 	{"verdana", "dejavu sans", false},
 	{"arial unicode ms", "arial", true},
@@ -366,6 +369,7 @@ var digits = [...]struct {
 	digit, space float64
 }{
 	{"aptos", 1094, 416},
+	{"aptos display", 1071, 395},
 	{"aptos narrow", 1038, 383},
 	{"arial unicode ms", 1139, 569},
 	{"book antiqua", 1024, 512},

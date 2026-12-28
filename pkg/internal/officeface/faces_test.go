@@ -64,7 +64,7 @@ func TestStandIn(t *testing.T) {
 		by      string
 		regular bool
 	}{
-		"Aptos": {"arial", false}, "Calibri Light": {"calibri", true}, "VERDANA": {"dejavu sans", false}, "Calibri": {"", false},
+		"Aptos": {"arial", false}, "Aptos Display": {"calibri", false}, "Calibri Light": {"calibri", true}, "VERDANA": {"dejavu sans", false}, "Calibri": {"", false},
 	} {
 		if by, regular := StandIn(family); by != want.by || regular != want.regular {
 			t.Errorf("%s: drawn by %q, single weight %v, want %q, %v", family, by, regular, want.by, want.regular)
