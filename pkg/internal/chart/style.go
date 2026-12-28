@@ -23,7 +23,8 @@ func rgb(v uint32) typeset.Color {
 // palette's colours in turn, and with PaletteCycleTint the colours of
 // each cycle through the palette shaded or tinted as Office does: from a
 // 70% shade before the first cycle to a 70% tint after the last, in equal
-// steps (oox's ObjectFormatter, getPhColor).
+// steps (oox's ObjectFormatter, getPhColor). An item past n counts too, so
+// that no colour is tinted past white.
 func (c *Chart) AutoColor(i, n int) typeset.Color {
 	pal := c.Palette
 	if len(pal) == 0 {
@@ -36,6 +37,7 @@ func (c *Chart) AutoColor(i, n int) typeset.Color {
 	if !c.PaletteCycleTint || n <= 0 {
 		return col
 	}
+	n = max(n, i+1)
 	cycle, last := i/len(pal), (n-1)/len(pal)
 	t := float64(float64(cycle+1)/float64(last+2)*1.4) - 0.7
 	switch {
@@ -54,7 +56,7 @@ func (c *Chart) AutoColor(i, n int) typeset.Color {
 // one more than full cycles (n/len), so that six series of six colours
 // take the first cycle's variation; it shades and tints in linear light,
 // from a 70% shade before the first cycle to a 70% tint after the last in
-// equal steps.
+// equal steps. [Chart.SeriesCount] gives n.
 //
 // # Corpus evidence
 //
@@ -76,6 +78,7 @@ func (c *Chart) SeriesColor(i, n int) typeset.Color {
 		return c.AutoColor(i, n)
 	}
 	i = max(i, 0)
+	n = max(n, i+1)
 	col := pal[i%len(pal)]
 	cycle, last := i/len(pal), n/len(pal)
 	t := float64(float64(cycle+1)/float64(last+2)*1.4) - 0.7
@@ -109,14 +112,25 @@ func encodeLight(v float64) float64 {
 	return float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
 }
 
-// seriesCount returns the number of series of the chart, for the colour
-// cycles.
-func (c *Chart) seriesCount() int {
-	n := 0
+// SeriesCount returns the number of series the chart's colour cycles run
+// over: its series, and those deleted before the last of them, whose
+// indexes the others keep.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: line series without c:spPr in Office 2013's theme, their
+//     c:idx with gaps: Excel paints 0 and 12 as 375da1 and a7b5db, the
+//     colours of thirteen series, and 3, 6, 7, 19 and 21 as c89600, 3f6ab7,
+//     de752d, f5c2b1 and ffddad, those of twenty-two.
+func (c *Chart) SeriesCount() int {
+	n, last := 0, -1
 	for _, g := range c.Groups {
 		n += len(g.Series)
+		for _, s := range g.Series {
+			last = max(last, s.Index)
+		}
 	}
-	return n
+	return max(n, last+1)
 }
 
 // maxMarkerSize caps a marker's size, in points. Anti-DoS guard, not
@@ -157,7 +171,7 @@ func (rd *renderer) fillOf(g *Group, s *Series, j int) *Paint {
 	if s.Fill != nil {
 		return s.Fill
 	}
-	return &Paint{Color: rd.c.SeriesColor(s.Index, rd.c.seriesCount())}
+	return &Paint{Color: rd.c.SeriesColor(s.Index, rd.c.SeriesCount())}
 }
 
 // borderOf returns the outline of point j of series s, nil for none. A
@@ -170,7 +184,7 @@ func (rd *renderer) borderOf(g *Group, s *Series, j int) *Stroke {
 		return s.Border
 	}
 	if lined(g.Kind) && (g.Kind != Radar || !g.Filled) {
-		return &Stroke{Color: rd.c.SeriesColor(s.Index, rd.c.seriesCount()), Width: 1}
+		return &Stroke{Color: rd.c.SeriesColor(s.Index, rd.c.SeriesCount()), Width: 1}
 	}
 	return nil
 }

@@ -391,6 +391,27 @@ func TestSeriesColor_OfficeCycles(t *testing.T) {
 	}
 }
 
+// TestSeriesCount_KeepsTheIndexesOfDeletedSeries counts the series deleted
+// before the last one, so that no series is tinted past white.
+func TestSeriesCount_KeepsTheIndexesOfDeletedSeries(t *testing.T) {
+	c := &Chart{
+		Palette:          []typeset.Color{rgb(0x4472c4), rgb(0xed7d31)},
+		PaletteCycleTint: true,
+		Groups:           []*Group{{Series: []*Series{{Index: 1}, {Index: 21}}}, {Series: []*Series{{Index: 6}}}},
+	}
+	n := c.SeriesCount()
+	if n != 22 {
+		t.Errorf("series counted: %d, want 22", n)
+	}
+	for _, g := range c.Groups {
+		for _, s := range g.Series {
+			if col := c.SeriesColor(s.Index, n); max(col.R, col.G, col.B) > 1 {
+				t.Errorf("series %d: colour %v, past white", s.Index, col)
+			}
+		}
+	}
+}
+
 func TestRender_VaryColorsKeepsSeriesFill(t *testing.T) {
 	c := barChart(1, 2)
 	c.Palette = []typeset.Color{blue}

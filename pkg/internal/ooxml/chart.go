@@ -515,10 +515,7 @@ func (p *chartReader) read(root *Element) {
 	}
 	p.categoryPositions()
 	p.readView3D(ch)
-	n := 0
-	for _, g := range c.Groups {
-		n += len(g.Series)
-	}
+	n := c.SeriesCount()
 	for _, s := range p.autoLines {
 		b := *s.Border
 		b.Color = c.SeriesColor(s.Index, n)
