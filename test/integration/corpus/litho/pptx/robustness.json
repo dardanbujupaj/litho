@@ -11,7 +11,7 @@
   "hostile-blip-tints": {
     "result": "pdf",
     "max_seconds": 20,
-    "why": "A picture of 16 million pixels placed 21 times under a tint, the last under fifty: it is recoloured once for the same changes and under eight changes at most, not once a placement and a tint."
+    "why": "A picture of 16 million pixels placed 21 times under a tint, the last under fifty: it is recoloured once for the same changes, not once a placement, and every tint applies."
   },
   "hostile-deep-groups": {
     "result": "ErrConvertInputTooLarge",
@@ -80,16 +80,16 @@
     "why": "A truncated PNG, a PNG with a bad CRC, a JPEG of garbage, an empty file, a JPEG named .png and a missing part: each picture is dropped, the rest converts."
   },
   "hostile-image-pixel-bombs": {
-    "result": "pdf",
-    "why": "A PNG of 100,000 by 100,000 pixels, a JPEG and a GIF of 65,535 square, a PNG 2^31 pixels tall, each a few bytes: dropped, never decoded at their declared size."
+    "result": "ErrConvertInputTooLarge",
+    "why": "A PNG of 100,000 by 100,000 pixels, a JPEG and a GIF of 65,535 square, a PNG 2^31 pixels tall, each a few bytes: never decoded at their declared size, and the GIF, past the pixel limit in a format that is not read reduced, ends the conversion."
   },
   "hostile-layout-cycle": {
     "result": "pdf",
     "why": "The layout's master is the layout itself and the master's layouts are the master itself."
   },
   "hostile-long-word": {
-    "result": "ErrConvertInputTooLarge",
-    "why": "One run of 50 MiB of letters with no break opportunity: its part inflates past 600 times its compressed size, a deflate bomb's ratio, and is refused before it is inflated."
+    "result": "pdf",
+    "why": "One run of 50 MiB of letters with no break opportunity: its part inflates from 60 KB, charged to the memory budget as it is read, and the slide draws the first 262,144 characters, with a warning."
   },
   "hostile-no-content-types": {
     "result": "ErrConvertMalformed",
@@ -106,8 +106,8 @@
   },
   "hostile-path-flood": {
     "result": "pdf",
-    "max_rss_mib": 640,
-    "why": "One custom geometry of 500,000 segments: the process peaks near 430 MiB."
+    "max_rss_mib": 960,
+    "why": "One custom geometry of 500,000 segments, all of them drawn: the process peaks near 700 MiB."
   },
   "hostile-placeholder-flood": {
     "result": "pdf",

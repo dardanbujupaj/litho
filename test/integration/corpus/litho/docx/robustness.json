@@ -1,8 +1,7 @@
 {
   "hostile-altchunk-data-pictures": {
-    "result": "pdf",
-    "require": ["Hostile marker text"],
-    "why": "An HTML chunk's data: pictures: a PNG of 100,000 by 100,000 pixels, a GIF and a JPEG of about 65,500 square, a PNG 2^31 pixels tall, a truncated PNG, a PNG labelled GIF, a URL that is not base64, an SVG, an http: and a file: URL, then 1,000 distinct small PNGs: the bombs and the broken ones are dropped, no URL is fetched, the small ones are drawn."
+    "result": "ErrConvertInputTooLarge",
+    "why": "An HTML chunk's data: pictures: a PNG of 100,000 by 100,000 pixels, a GIF and a JPEG of about 65,500 square, a PNG 2^31 pixels tall, a truncated PNG, a PNG labelled GIF, a URL that is not base64, an SVG, an http: and a file: URL, then 1,000 distinct small PNGs: no URL is fetched, and the GIF, past the pixel limit in a format that is not read reduced, ends the conversion."
   },
   "hostile-binding-visits": {
     "result": "pdf",
@@ -82,8 +81,8 @@
     "why": "A truncated PNG, a PNG with a bad CRC, a JPEG of garbage, an empty file, a JPEG named .png and a missing part: each picture is dropped, the rest converts."
   },
   "hostile-image-pixel-bombs": {
-    "result": "pdf",
-    "why": "A PNG of 100,000 by 100,000 pixels, a JPEG and a GIF of 65,535 square, a PNG 2^31 pixels tall, each a few bytes: dropped, never decoded at their declared size."
+    "result": "ErrConvertInputTooLarge",
+    "why": "A PNG of 100,000 by 100,000 pixels, a JPEG and a GIF of 65,535 square, a PNG 2^31 pixels tall, each a few bytes: never decoded at their declared size, and the GIF, past the pixel limit in a format that is not read reduced, ends the conversion."
   },
   "hostile-long-word": {
     "result": "ErrConvertInputTooLarge",
@@ -134,9 +133,9 @@
     "why": "9,000 continuous sections, each switching the column count."
   },
   "hostile-split-text": {
-    "result": "ErrConvertInputTooLarge",
+    "result": "pdf",
     "max_seconds": 10,
-    "why": "One run of 1,000,000 pieces of text, each after a comment: the parser gathers the text once, not once a piece, and the run is refused as more text than one layout holds."
+    "why": "One run of 1,000,000 pieces of text, each after a comment: the parser gathers the text once, not once a piece, and all of it prints, on 495 pages."
   },
   "hostile-strict-namespaces": {
     "result": "pdf",

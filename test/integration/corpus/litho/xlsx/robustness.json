@@ -76,12 +76,12 @@
     "why": "A truncated PNG, a PNG with a bad CRC, a JPEG of garbage, an empty file, a JPEG named .png and a missing part: each picture is dropped, the rest converts."
   },
   "hostile-image-pixel-bombs": {
-    "result": "pdf",
-    "why": "A PNG of 100,000 by 100,000 pixels, a JPEG and a GIF of 65,535 square, a PNG 2^31 pixels tall, each a few bytes: dropped, never decoded at their declared size."
+    "result": "ErrConvertInputTooLarge",
+    "why": "A PNG of 100,000 by 100,000 pixels, a JPEG and a GIF of 65,535 square, a PNG 2^31 pixels tall, each a few bytes: never decoded at their declared size, and the GIF, past the pixel limit in a format that is not read reduced, ends the conversion."
   },
   "hostile-long-word": {
-    "result": "ErrConvertInputTooLarge",
-    "why": "One run of 50 MiB of letters with no break opportunity: its part inflates past 600 times its compressed size, a deflate bomb's ratio, and is refused before it is inflated."
+    "result": "pdf",
+    "why": "One run of 50 MiB of letters with no break opportunity: its part inflates from 60 KB, charged to the memory budget as it is read, and the cell shows the first 1,024 characters, as Excel prints it."
   },
   "hostile-max-dimensions": {
     "result": "pdf",
@@ -118,8 +118,8 @@
     "why": "Pictures linked to file:///etc/passwd, a loopback URL, a UNC path and a relative path climbing out of the package: nothing outside the package is read or fetched."
   },
   "hostile-sheet-flood": {
-    "result": "ErrConvertInputTooLarge",
-    "why": "10,001 sheets naming one worksheet part, past the sheets a workbook may have."
+    "result": "ErrConvertTooManyPages",
+    "why": "10,001 sheets naming one worksheet part: a page each, more than the page limit."
   },
   "hostile-strict-namespaces": {
     "result": "pdf",

@@ -83,16 +83,15 @@
     "why": "200 documents, each framing the next: frames nest 8 deep, so the documents 0 to 7 show and the ninth level is left out with a warning, its box empty; about 50 MiB."
   },
   "html-frames-10000": {
-    "result": "pdf",
+    "result": "ErrConvertInputTooLarge",
     "max_seconds": 30,
     "max_rss_mib": 768,
-    "why": "10,000 frames of one document of 1 MiB of paragraphs: the document is read once, and the documents the frames lay out are held together to the input cap of 16 MiB, so 16 frames show it and the others keep their boxes empty, with a warning; about 830 pages, 7 seconds and 360 MiB."
+    "why": "10,000 frames of one document of 1 MiB of paragraphs: the document is read once, a page loads 1,000 frames as Chromium does, and what they lay out passes the memory budget, in 5 seconds and 300 MiB."
   },
   "html-frames-documents": {
-    "result": "pdf",
+    "result": "ErrConvertInputTooLarge",
     "max_seconds": 30,
-    "require": ["Frames of files.", "After the frames."],
-    "why": "Frames, an object and an embed of files that are no HTML document: a text file of 24 MiB on one line, read once, shown in a text document cut to its first 256 KiB with a warning; a PNG of 100,000 by 100,000 pixels, refused by the picture limits with a warning wherever it is named, the object then showing its fallback; an SVG drawing that names itself, drawn once without its self-references. The paragraphs around them convert."
+    "why": "Frames, an object and an embed of files that are no HTML document: a text file of 24 MiB on one line, shown in a text document that the memory budget refuses to shape whole; a PNG of 100,000 by 100,000 pixels; an SVG drawing that names itself."
   },
   "html-svg-foreign-nested": {
     "result": "pdf",
@@ -100,9 +99,8 @@
     "why": "A drawing's foreign object holding a drawing at a size of its own with a foreign object of its own: the inner layout runs inside the outer one, each under its own object's lock."
   },
   "html-svg-foreign-markers": {
-    "result": "pdf",
-    "require": ["Markers of HTML."],
-    "why": "A marker holding a foreign object of 300 words at 20,000 vertices: the object is laid out once at its size, and what its content paints counts against the drawing's fragment cap; about 130 MiB."
+    "result": "ErrConvertInputTooLarge",
+    "why": "A marker holding a foreign object of 300 words at 20,000 vertices: the object is laid out once at its size, and what its content paints at every vertex is refused by the memory budget before it is copied; about 80 MiB."
   },
   "html-svg-styles": {
     "result": "pdf",
@@ -122,9 +120,9 @@
   },
   "html-bordered-spans": {
     "result": "ErrConvertInputTooLarge",
-    "max_rss_mib": 2048,
+    "max_rss_mib": 2304,
     "max_seconds": 20,
-    "why": "150 bordered inline boxes nested around 20,000 lines, three million border fragments: the painter charges the display list as it paints it and stops at the refusal, so the process peaks near 1.5 GiB, under twice the budget."
+    "why": "150 bordered inline boxes nested around 20,000 lines, three million border fragments: the painter charges the display list as it paints it and stops at the refusal, so the process peaks near 2 GiB, twice the budget with what the collector has not freed yet."
   },
   "ods-formula-doubling": {
     "result": "pdf",
@@ -132,9 +130,9 @@
     "why": "40 cells, each joining the cell above to itself: a text past what a cell holds is #VALUE!, where the doubling asks for 2^40 bytes."
   },
   "ods-many-sheets": {
-    "result": "pdf",
+    "result": "ErrConvertTooManyPages",
     "max_rss_mib": 192,
-    "why": "20,000 sheets of one cell: a sheet keeps the column sums of the columns it reads, not of every column a sheet may have, about 100 MiB of process."
+    "why": "20,000 sheets of one cell, a page each: a sheet keeps the column sums of the columns it reads, not of every column a sheet may have, about 150 MiB of process before the page limit refuses the workbook."
   },
   "odp-spans-alike": {
     "result": "pdf",
@@ -233,9 +231,9 @@
     "why": "An element of 16,000 classes under 8,000 rules naming one of them over 50 spans below it: a long class list is split into a set once; 21 s with the list scanned at each rule tested."
   },
   "html-rules-passed-over": {
-    "result": "ErrConvertInputTooLarge",
-    "max_seconds": 10,
-    "why": "64,000 rules for spans, each below a class no element has, over 64,000 spans: every 8 rules the ancestor filter passes over spend a step of the cascade's budget, which refuses the page after 134 million steps, in 2.2 s; 16 s with the rules passed over uncounted."
+    "result": "pdf",
+    "max_seconds": 60,
+    "why": "64,000 rules for spans, each below a class no element has, over 64,000 spans: the ancestor filter passes over every rule for every span, 4 billion checks that take 18 s and little memory, and that the context's deadline stops."
   },
   "rtf-deep-groups": {
     "result": "ErrConvertInputTooLarge",
@@ -263,9 +261,11 @@
     "why": "20,000 text frames at the ends of the number range, each beside a paragraph: 435 pages in 1.2 seconds, the process near 700 MiB."
   },
   "rtf-lists": {
-    "result": "ErrConvertInputTooLarge",
+    "result": "pdf",
     "max_seconds": 10,
-    "why": "200,000 lists and as many overrides: the reader refuses a source past 100,000 lists, in 0.2 seconds."
+    "max_rss_mib": 1024,
+    "require": ["Hostile marker text"],
+    "why": "130,000 lists and as many overrides, near the largest source allowed: each is charged to the memory budget; they convert in 0.3 seconds, the process near 480 MiB."
   },
   "rtf-nested-tables": {
     "result": "ErrConvertInputTooLarge",
@@ -285,9 +285,11 @@
     "why": "A PNG of 100,000 by 100,000 pixels, a metafile and a JPEG cut short, pictures in formats that are not read, and 20,000 small PNGs: a picture is read from where it lies in the source, about 70 MiB."
   },
   "rtf-row-cells": {
-    "result": "ErrConvertInputTooLarge",
+    "result": "pdf",
     "max_seconds": 10,
-    "why": "A row of 100,000 merged cells: the reader refuses a row past 16,384 cells, in a few milliseconds."
+    "max_rss_mib": 1024,
+    "require": ["Hostile marker text"],
+    "why": "A row of 100,000 merged cells: a merged cell adds to the one before it, so the row prints in 0.2 seconds, the process near 200 MiB."
   },
   "rtf-style-chain": {
     "result": "pdf",

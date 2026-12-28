@@ -10,7 +10,7 @@
     "why": "A header promising 65,535 by 65,535 pixels in a few hundred bytes: past the pixel cap, refused before a byte of the picture is decoded."
   },
   "bomb-ico": {
-    "result": "ErrConvertInputTooLarge",
+    "result": "ErrConvertMalformed",
     "max_seconds": 5,
     "why": "An icon whose one image is a PNG promising 100,000 by 100,000 pixels: refused as that PNG is."
   },
@@ -20,14 +20,14 @@
     "why": "A codestream whose SIZ promises 100,000 by 100,000 pixels: past the samples the JPEG 2000 decoder takes, refused before a sample is allocated."
   },
   "bomb-jpeg": {
-    "result": "ErrConvertInputTooLarge",
+    "result": "ErrConvertMalformed",
     "max_seconds": 5,
-    "why": "A header promising 65,535 by 65,535 pixels in a few hundred bytes: past the pixel cap, refused before a byte of the picture is decoded."
+    "why": "A header promising 65,535 by 65,535 pixels in a few hundred bytes, more than its data can hold: refused before a byte of the picture is decoded."
   },
   "bomb-png": {
-    "result": "ErrConvertInputTooLarge",
+    "result": "ErrConvertMalformed",
     "max_seconds": 5,
-    "why": "A header promising 100,000 by 100,000 pixels in a few hundred bytes: past the pixel cap, refused before a byte of the picture is decoded."
+    "why": "A header promising 100,000 by 100,000 pixels in a few hundred bytes, more than its data can hold: refused before a byte of the picture is decoded."
   },
   "bomb-svg": {
     "result": "pdf",
@@ -67,9 +67,9 @@
     "why": "A 100 by 100 TIFF whose one PackBits strip of 2 MiB unpacks to 128 MiB, a byte repeated 128 times every two: the decoder holds every unpacked byte in a buffer that doubles as it grows, which the budget is charged for before the strip is read."
   },
   "svg-entity-declarations": {
-    "result": "ErrConvertInputTooLarge",
+    "result": "pdf",
     "max_seconds": 5,
-    "why": "An SVG whose internal DTD subset declares 900,000 entities in 16 MB: refused at the 4,097th declaration, before the table of names grows."
+    "why": "An SVG whose internal DTD subset declares 900,000 entities in 16 MB: each is charged to the memory budget as the table of names grows, about 130 MiB, and the drawing prints."
   },
   "svg-entity-laughs": {
     "result": "ErrConvertMalformed",

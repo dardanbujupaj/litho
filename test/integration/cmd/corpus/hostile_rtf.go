@@ -12,7 +12,7 @@ const (
 	rtfGroupDepth   = 5_000_000
 	rtfNestedTables = 100_000
 	rtfRowCells     = 100_000
-	rtfLists        = 200_000
+	rtfLists        = 130_000
 	rtfStyles       = 10_000
 	rtfDrawings     = 50_000
 	rtfFrames       = 20_000

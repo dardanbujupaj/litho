@@ -608,7 +608,7 @@ func pptxHostile() []hostileDoc {
 		{"blip-tints", edited(func(parts map[string][]byte) error {
 			// One picture of 16 million pixels placed again and again
 			// under the same tint, and once under fifty: it is recoloured
-			// once for the same changes, and under eight at most.
+			// once for the same changes.
 			img := image.NewPaletted(image.Rect(0, 0, tintedSide, tintedSide), color.Palette{color.NRGBA{R: 200, G: 60, B: 30, A: 255}})
 			var buf bytes.Buffer
 			if err := png.Encode(&buf, img); err != nil {

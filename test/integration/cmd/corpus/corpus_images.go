@@ -362,8 +362,7 @@ func svgEntityLaughs() []byte {
 }
 
 // svgEntityDeclarations is an SVG whose internal subset declares 900,000
-// entities of names up to five characters, 16 MB, under the size a
-// drawing may have.
+// entities of names up to five characters, 16 MB.
 func svgEntityDeclarations() []byte {
 	var b strings.Builder
 	b.WriteString(`<!DOCTYPE svg [`)
