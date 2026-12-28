@@ -174,6 +174,10 @@ func (d *document) families(r runProps) []string {
 	for _, f := range d.fallbackFor(out[0]) {
 		add(f)
 	}
+	if alt := d.fontAlt[strings.ToLower(out[0])]; alt != "" {
+		// The alternate name is the source's own, before any stand-in.
+		out[0] = d.fonts.OwnFacesFirst([]string{out[0], alt})[0]
+	}
 	return out
 }
 
@@ -356,7 +360,7 @@ func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 			st.TextDecorationStyle = css.DecorationDouble
 		}
 		if len(st.FontFamilies) > 0 {
-			if top, thick, ok := officeface.Strike(st.FontFamilies[0], st.FontWeight >= 700, st.FontSize, wordUnderlineGrid); ok {
+			if top, thick, ok := officeface.Strike(text.OwnName(st.FontFamilies[0]), st.FontWeight >= 700, st.FontSize, wordUnderlineGrid); ok {
 				// A double strike's lines lie just above and just below
 				// the single line's place: the first, the lower, a
 				// thickness below its top.
@@ -468,7 +472,7 @@ func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 		st.VerticalAlign = css.VerticalAlign{Kind: css.AlignLength, Length: css.Pts(*r.position)}
 	}
 	if u := r.underline; u != nil && wordSingleUnderline(u.style) && len(st.FontFamilies) > 0 {
-		if top, thick, ok := officeface.Underline(st.FontFamilies[0], st.FontWeight >= 700, st.FontSize, wordUnderlineGrid); ok {
+		if top, thick, ok := officeface.Underline(text.OwnName(st.FontFamilies[0]), st.FontWeight >= 700, st.FontSize, wordUnderlineGrid); ok {
 			st.TextUnderlineOffset, st.TextDecorationThickness = css.Pts(top), css.Pts(thick)
 		}
 	}

@@ -28,9 +28,9 @@ const widthNormal = 5
 // familyKey returns the form family names are compared in: lower case,
 // without spaces or tabs, so "DejaVu Sans" and "dejavusans" match. The
 // double quotes that mark a family name spelled like a generic family (see
-// [Style.Families]) do not count.
+// [Style.Families]) do not count, nor does [ownFaceMark].
 func familyKey(name string) string {
-	name = strings.TrimSpace(name)
+	name = strings.TrimSpace(strings.TrimPrefix(name, ownFaceMark))
 	if len(name) >= 2 && name[0] == '"' && name[len(name)-1] == '"' {
 		name = name[1 : len(name)-1]
 	}

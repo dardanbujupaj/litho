@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/officeface"
@@ -105,12 +106,57 @@ func (l *familyList) addOfficeStyled(name string) {
 	}
 }
 
+// ownFaceMark starts a family name no family stands in for
+// ([Fonts.OwnFacesFirst]).
+const ownFaceMark = "\x02"
+
+// OwnFacesFirst returns families, a list the source gives whole, such as a
+// CSS font-family or a family with its alternate name, so that under Office's
+// names ([Fonts.WithOfficeFamilies]) a family without a face draws in the next
+// one of the list that has one, not in the family that stands in for it
+// ([officeface.StandIn]). A family after which none has a face, before the
+// first generic family, keeps its stand-in. It returns a new list when it
+// changes one, and families itself otherwise.
+func (f *Fonts) OwnFacesFirst(families []string) []string {
+	if f == nil || !f.office {
+		return families
+	}
+	end := 0
+	for end < len(families) && genericOf(families[end]) == genericNone {
+		end++
+	}
+	has := func(name string) bool {
+		key := familyKey(name)
+		return f.present(key) || slices.ContainsFunc(metricAliases[key], f.present)
+	}
+	last := end - 1
+	for last > 0 && !has(families[last]) {
+		last--
+	}
+	out := families
+	for i := range max(last, 0) {
+		if s, _ := officeface.StandIn(strings.Trim(strings.TrimSpace(families[i]), `"`)); s == "" {
+			continue
+		}
+		if &out[0] == &families[0] {
+			out = slices.Clone(families)
+		}
+		out[i] = ownFaceMark + families[i]
+	}
+	return out
+}
+
+// OwnName returns name, one of a list of families, without the mark of
+// [Fonts.OwnFacesFirst].
+func OwnName(name string) string { return strings.TrimPrefix(name, ownFaceMark) }
+
 // addNamed appends the family name, one a source names, and its
 // metric-compatible aliases; under Office's names, those of the face Windows
 // draws it in first, the faces of its style ([familyList.addOfficeStyled]),
-// and at last the family that stands in for it ([officeface.StandIn]).
-// The family of the exact name wins.
+// and at last the family that stands in for it ([officeface.StandIn]), but
+// for a name [Fonts.OwnFacesFirst] marks. The family of the exact name wins.
 func (l *familyList) addNamed(name string, office bool) {
+	name, marked := strings.CutPrefix(name, ownFaceMark)
 	if office {
 		if w := officeface.Substitute(familyKey(name)); w != "" {
 			l.add(familyKey(name))
@@ -120,6 +166,9 @@ func (l *familyList) addNamed(name string, office bool) {
 	l.addWithAliases(name)
 	if office {
 		l.addOfficeStyled(name)
+		if marked {
+			return
+		}
 		if s, regular := officeface.StandIn(strings.Trim(strings.TrimSpace(name), `"`)); regular {
 			key := familyKey(s)
 			l.add(regularKeyPrefix + key)

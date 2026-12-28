@@ -389,14 +389,14 @@ func (r *renderer) anchor(pieces []*piece) {
 }
 
 // textStyle returns the text package style of an element styled st,
-// drawn under the fallback rule fb.
-func textStyle(st *style, fb text.Fallback) text.Style {
+// drawn with fonts under the fallback rule fb.
+func textStyle(st *style, fonts *text.Fonts, fb text.Fallback) text.Style {
 	familyLang := ""
 	if fb == text.FallbackChromium {
 		familyLang = st.lang
 	}
 	return text.Style{
-		Families: text.BrowserFamilies(st.families, familyLang),
+		Families: text.BrowserFamilies(fonts.OwnFacesFirst(st.families), familyLang),
 		Weight:   st.weight,
 		Italic:   st.italic,
 		Size:     min(st.fontSize, maxFontSize),
@@ -416,7 +416,7 @@ func (r *renderer) shapePiece(p *piece) {
 	if !utf8.ValidString(str) {
 		str = strings.ToValidUTF8(str, "�")
 	}
-	para, _, err := r.d.opts.Fonts.Shape(r.ctx, []text.ParagraphRun{{Text: str, Style: textStyle(p.st, r.d.opts.Fallback)}}, text.ParagraphOptions{})
+	para, _, err := r.d.opts.Fonts.Shape(r.ctx, []text.ParagraphRun{{Text: str, Style: textStyle(p.st, r.d.opts.Fonts, r.d.opts.Fallback)}}, text.ParagraphOptions{})
 	if limits.Stops(err) {
 		r.fail(err)
 		return

@@ -142,6 +142,40 @@ func TestWithOfficeFamilies_StandIns(t *testing.T) {
 	}
 }
 
+// TestFonts_OwnFacesFirst checks that a family of Office's draws in the next
+// family of a list the source gives whole that has a face, in its stand-in
+// where none before a generic family has, and that the list still names it
+// first, as the report of missing families reads it.
+func TestFonts_OwnFacesFirst(t *testing.T) {
+	t.Parallel()
+	office := newTestFonts(t,
+		fontFile{name: "a.ttf", data: namedFace("Noto Sans")}, fontFile{name: "b.ttf", data: namedFace("Caladea")},
+		fontFile{name: "c.ttf", data: namedFace("Roboto")}).WithOfficeFamilies()
+	for _, tc := range []struct {
+		list []string
+		want string
+	}{
+		{[]string{"Constantia", "Roboto"}, "Roboto"},
+		{[]string{"Constantia", "Cambria", "Roboto"}, "Caladea"},
+		{[]string{"Constantia", "No Such Font"}, "Caladea"},
+		{[]string{"Constantia", "sans-serif", "Roboto"}, "Caladea"},
+		{[]string{"Constantia"}, "Caladea"},
+		{nil, "Noto Sans"},
+	} {
+		st := style()
+		st.Families = office.OwnFacesFirst(tc.list)
+		if got := office.Match(st).Family(); got != tc.want {
+			t.Errorf("%q draws in %s, want %s", tc.list, got, tc.want)
+		}
+		if src := sourceFamilies(st.Families); len(tc.list) > 0 && src[0].name != tc.list[0] {
+			t.Errorf("%q names %q first", tc.list, src[0].name)
+		}
+		if len(tc.list) > 0 && OwnName(st.Families[0]) != tc.list[0] {
+			t.Errorf("%q marked reads %q", tc.list, OwnName(st.Families[0]))
+		}
+	}
+}
+
 // TestWithOfficeFamilies_SingleWeight checks that the bold of a family of
 // Office's of one weight is its stand-in's regular face thickened, as
 // Office thickens its own, and that of one with a bold the stand-in's bold.

@@ -105,7 +105,7 @@ func sourceFamilies(families []string) []sourceFamily {
 		if key == "" || systemKeywords[key] {
 			continue
 		}
-		name = strings.TrimSpace(name)
+		name = strings.TrimSpace(strings.TrimPrefix(name, ownFaceMark))
 		if len(name) >= 2 && name[0] == '"' && name[len(name)-1] == '"' {
 			name = strings.TrimSpace(name[1 : len(name)-1])
 		}

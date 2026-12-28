@@ -113,7 +113,7 @@ func TestTextStyle_LanguagePicksTheGenericFace(t *testing.T) {
 			if n == nil {
 				t.Fatalf("no element %s", id)
 			}
-			if got := textStyle(d.styleOf(n, 0), tt.fb).Families; len(got) == 0 || got[0] != want {
+			if got := textStyle(d.styleOf(n, 0), nil, tt.fb).Families; len(got) == 0 || got[0] != want {
 				t.Errorf("fallback %v, %s: families %q, want %s first", tt.fb, id, got, want)
 			}
 		}
