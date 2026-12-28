@@ -339,6 +339,8 @@ func TestText_SymbolBulletText(t *testing.T) {
 		{false, "\uf0a8", "Wingdings", "\uf0a8", ""},
 		{false, "\uf0b7", "Symbol", "\u2022", "\u2022"},
 		{false, "\uf075", "Wingdings", "\u25c6", "\u25c6"},
+		{false, "\uf070", "Wingdings 3", "\uf070", "\u25b2"},
+		{true, "p", "Wingdings 3", "\uf070", "\u25b2"},
 	} {
 		p := para("aaa", arial(18))
 		p.MarginLeft, p.Indent = 18, -18

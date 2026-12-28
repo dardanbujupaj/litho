@@ -328,7 +328,7 @@ func (s *inlineState) markedItem() *box {
 // list label of the line being built takes under Word's rules
 // (css.Style.WordRules): the ascent of the label's face at its size, its
 // line gap too when gap is set, or the ascent of the face it stands for
-// (css.Office.LabelAscent), or the height of a picture bullet, whose
+// (css.Office.FaceAscent), or the height of a picture bullet, whose
 // bottom sits on the baseline. Word grows a list item's first line by its
 // label above the baseline only: the label's descent adds nothing below,
 // so a label larger than its item's text lowers the first line's baseline
@@ -360,8 +360,8 @@ func (s *inlineState) wordMarkerAbove(gap bool) (float64, bool) {
 	if mst == nil {
 		mst = c.st
 	}
-	if mst.LabelAscent > 0 {
-		return float64(mst.LabelAscent * s.e.fontSize(mst)), true
+	if mst.FaceAscent > 0 {
+		return float64(float64(mst.FaceAscent) * s.e.fontSize(mst)), true
 	}
 	mt := s.e.faceMetrics(mst, c.lang)
 	above := mt.Ascent

@@ -1439,7 +1439,7 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 			ms.FontFamilies = d.families(rp.mark)
 			// The label's line stands as tall as Word sets it in the
 			// symbol face it names.
-			ms.LabelAscent, _ = symbolfont.OfficeAscent(fam[0])
+			ms.FaceAscent, _, _ = symbolfont.OfficeLine(fam[0])
 		} else {
 			slots = labelSlots(mr, lv.format)
 		}
@@ -1667,6 +1667,55 @@ func nextTabStop(st *css.Style, x float64) float64 {
 		dist = st.TabSize.Value
 	}
 	return st.TabOrigin + float64(dist*(math.Floor((x-st.TabOrigin)/dist+1e-9)+1))
+}
+
+// symbolAdvance makes st, the style of a run of the one code of the symbol font
+// family, give it the advance adv of Word's font where another face draws it:
+// the glyph is set smaller, to that width, or takes the rest as space after it.
+// One Office draws taller than wide ([symbolfont.OfficeGlyph]) keeps its height
+// and is narrowed alone.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/docx: v2FxTestFiles/wordprocessing/Normalize/sdsd.docx prints
+//     lines of glued words between codes of Webdings, which break where the
+//     advances of Webdings put them.
+//   - openxmlsdk/docx: v2FxTestFiles/wordprocessing/O12_templates
+//     OrielLetter_TP10192748.dotx prints Wingdings 2 0x97 as a round dot 0.39 em
+//     wide, which OpenSymbol draws 1.5 times as large, and
+//     OriginFax_TP10192751.dotx Wingdings 3 0x7D as a triangle twice as tall as
+//     wide, which OpenSymbol draws as wide as tall.
+func (d *document) symbolAdvance(st *css.Style, code, family string, adv float64) {
+	if d.fonts == nil {
+		return
+	}
+	draw, fams, ok := symbolfont.Draw(code, family, symbolfont.RuleWord, d.fonts.Covers)
+	if !ok || fams == nil {
+		return
+	}
+	own := *st
+	own.FontFamilies = fams
+	switch w := d.textWidth(draw, &own); {
+	case w <= 0:
+	case w > adv && tallSymbol(family, code):
+		st.TextScale = adv / w * cmp.Or(st.TextScale, 1)
+	case w > adv:
+		// The line stays as tall as the symbol font makes it.
+		if a, de, ok := symbolfont.OfficeLine(family); ok {
+			st.FaceAscent, st.FaceDescent = float32(float64(a)*(w/adv)), float32(float64(de)*(w/adv))
+		}
+		st.FontSize = float64(st.FontSize * (adv / w))
+	default:
+		st.LetterSpacing = css.Pts(st.LetterSpacing.Value + adv - w)
+	}
+}
+
+// tallSymbol reports whether Office draws code, one code of the symbol font
+// family, taller than wide.
+func tallSymbol(family, code string) bool {
+	c, _ := utf8.DecodeRuneInString(code)
+	g, ok := symbolfont.OfficeGlyph(family, c)
+	return ok && g.Top-g.Bottom > g.Right-g.Left+0.01
 }
 
 // textWidth returns the advance of s set in the style st, 0 when it
@@ -2303,6 +2352,9 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 			flush()
 			own := *st
 			own.FontFamilies = append([]string{font}, st.FontFamilies...)
+			if adv, ok := symbolfont.OfficeAdvance(font, []rune(code)[0]); ok && recodes {
+				d.symbolAdvance(&own, code, font, float64(adv*st.FontSize))
+			}
 			runStyle := st
 			st = d.share(&own)
 			buf.add(code)

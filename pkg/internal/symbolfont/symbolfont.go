@@ -80,7 +80,9 @@ const (
 // whose every character a face of family itself covers, draw as they are.
 // covers reports whether a face of fam covers r, one of its
 // metric-compatible clones too when aliases is set. A code whose recoding
-// OpenSymbol lacks keeps its character, which the run's fallback draws.
+// OpenSymbol lacks draws as the character Unicode has for its symbol, in
+// another face ([StandIn]), and keeps its character, which the run's fallback
+// draws, when no face has that one.
 //
 // A code is a character from U+0020 to U+00FF, or that code in the
 // private use area at U+F000, where Word and the fonts' own symbol cmaps
@@ -93,6 +95,8 @@ const (
 //     U+F0B7 in Symbol and U+F04A U+F0FC U+F028 in Wingdings in OpenSymbol.
 //   - libreoffice/odt: odfexport/WordTest_edit.odt prints its U+F0B7 bullets
 //     in Symbol in OpenSymbol.
+//   - govdocs/pptx: 346/346596.pptx and 593/593982.pptx, whose Wingdings 3
+//     codes 0x70 and 0x22 OpenSymbol lacks ([unicodeSymbols]).
 //   - litho/docx: run-fonts-fallback and fields-logic-formula print Symbol
 //     runs in SymbolMT and Wingdings runs in Wingdings in Word, whose
 //     metrics Standard Symbols PS, Symbol's clone, keeps.
@@ -129,22 +133,30 @@ func Draw(s, family string, rule Rule, covers func(fam string, aliases bool, r r
 		}
 	}
 	var b strings.Builder
-	recoded := false
+	recoded, others := false, false
 	for _, r := range s {
 		if code(r) < 0 {
 			b.WriteRune(r)
 			continue
 		}
 		draw, _, _ := Recode(string(r), []string{family})
-		if d := []rune(draw); len(d) != 1 || !covers("OpenSymbol", false, d[0]) {
-			b.WriteRune(r)
-			continue
+		d := []rune(draw)[0] // a code gives one character
+		if !covers("OpenSymbol", false, d) {
+			u, ok := StandIn(family, r, d, covers)
+			if !ok {
+				b.WriteRune(r)
+				continue
+			}
+			d, others = u, true
 		}
 		recoded = true
-		b.WriteString(draw)
+		b.WriteRune(d)
 	}
-	if !recoded {
+	switch {
+	case !recoded:
 		return s, nil, false
+	case others:
+		return b.String(), StandInFamilies(), true
 	}
 	return b.String(), []string{"OpenSymbol"}, true
 }

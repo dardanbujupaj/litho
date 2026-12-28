@@ -37,6 +37,8 @@ func TestSymbolText(t *testing.T) {
 func symbolClone(t *testing.T) *text.Fonts {
 	t.Helper()
 	dir := t.TempDir()
+	label, _, _ := symbolfont.Recode("\uf06c", []string{"Wingdings"})
+	disc := []rune(label)[0]
 	for name, face := range map[string]fontbuild.TrueType{
 		"symbols.ttf": {
 			PostScriptName: "StandardSymbolsPS", Family: "Standard Symbols PS", Subfamily: "Regular", NotdefAdvance: 500,
@@ -44,7 +46,7 @@ func symbolClone(t *testing.T) *text.Fonts {
 		},
 		"opensymbol.ttf": {
 			PostScriptName: "OpenSymbol", Family: "OpenSymbol", Subfamily: "Regular", NotdefAdvance: 500,
-			Glyphs: []fontbuild.Glyph{{Name: "space", Unicode: ' ', Advance: 250, Empty: true}, {Name: "alpha", Unicode: '\u03b1', Advance: 600}},
+			Glyphs: []fontbuild.Glyph{{Name: "space", Unicode: ' ', Advance: 250, Empty: true}, {Name: "alpha", Unicode: '\u03b1', Advance: 600}, {Name: "disc", Unicode: disc, Advance: 600}},
 		},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), face.Build(), 0o600); err != nil {
@@ -80,6 +82,33 @@ func TestSymbolNode_DrawsNoMissingGlyph(t *testing.T) {
 		}
 		if !slices.Equal(st.FontFamilies, []string{"Symbol", "serif"}) {
 			t.Fatalf("rule %d: the shared style changed to %v", tc.rule, st.FontFamilies)
+		}
+	}
+}
+
+// TestSymbolNode_OfficeLine gives a run drawn in another face the line of the
+// font Office uses, and no emoji: LibreOffice sets its own by OpenSymbol.
+func TestSymbolNode_OfficeLine(t *testing.T) {
+	t.Parallel()
+	f := symbolClone(t)
+	for _, tc := range []struct {
+		name            string
+		rule            symbolfont.Rule
+		family, text    string
+		set             float32
+		ascent, descent float32
+		emoji           css.VariantEmoji
+	}{
+		{"stand-in", symbolfont.RuleWord, "Wingdings", "\uf06c", 0, 0.899, 0.211, css.EmojiText},
+		{"stand-in of a set line", symbolfont.RuleWord, "Wingdings", "\uf06c", 2, 2, 0, css.EmojiText},
+		{"clone", symbolfont.RuleWord, "Symbol", "\uf061", 0, 0, 0, css.EmojiNormal},
+		{"OpenSymbol for LibreOffice", symbolfont.RuleLibreOffice, "Wingdings", "\uf06c", 0, 0, 0, css.EmojiText},
+	} {
+		tn := &layout.Node{Kind: layout.Text, Style: &css.Style{FontFamilies: []string{tc.family}}, Text: tc.text}
+		tn.Style.FaceAscent = tc.set
+		SymbolNode(tn, f, tc.rule, NewSymbolCodes())
+		if st := tn.Style; st.FaceAscent != tc.ascent || st.FaceDescent != tc.descent || st.FontVariantEmoji != tc.emoji {
+			t.Errorf("%s: %v, line %v and %v, emoji %d; want %v and %v, %d", tc.name, st.FontFamilies, st.FaceAscent, st.FaceDescent, st.FontVariantEmoji, tc.ascent, tc.descent, tc.emoji)
 		}
 	}
 }

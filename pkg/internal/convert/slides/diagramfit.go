@@ -8,7 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
-	"github.com/gotenberg/litho/pkg/internal/symbolfont"
 	"github.com/gotenberg/litho/pkg/internal/text"
 )
 
@@ -94,7 +93,7 @@ func (b *builder) bulletOverhang(p *Paragraph) float64 {
 	if len(bu.Families) > 0 {
 		fams = bu.Families
 	}
-	label, _, recoded := symbolfont.Recode(bu.Char, fams)
+	label, _, recoded := b.symbolLabel(bu.Char, fams)
 	if label == "" {
 		return 0
 	}

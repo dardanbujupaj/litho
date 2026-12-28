@@ -114,7 +114,7 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 	case BulletChar:
 		var txt string
 		fams := rs.Families
-		label, txt, rs.Families = symbolfont.Recode(char, rs.Families)
+		label, txt, rs.Families = b.symbolLabel(char, rs.Families)
 		if label == "" {
 			return
 		}
@@ -297,6 +297,31 @@ func powerPointBullet(c string, fams []string) (string, bool) {
 		return "", false
 	}
 	return string(u), true
+}
+
+// symbolLabel is [symbolfont.Recode] for the bullet char of the families fams,
+// a code whose recoding OpenSymbol has no glyph for drawn as Unicode's
+// character for its symbol ([symbolfont.StandIn]).
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/pptx: v2FxTestFiles/presentation/O12_templates
+//     RelationshipDiagram_TP10174327.potx gives a level of its master the bullet
+//     Wingdings 3 0xAD, and libreoffice/pptx sd/tdf125346.pptx 0x84, which
+//     OpenSymbol has no glyph for.
+func (b *builder) symbolLabel(char string, fams []string) (label, txt string, out []string) {
+	label, txt, out = symbolfont.Recode(char, fams)
+	code, size := utf8.DecodeRuneInString(char)
+	to, one := utf8.DecodeRuneInString(label)
+	if b.fonts == nil || size == 0 || size != len(char) || one != len(label) || b.fonts.Covers("OpenSymbol", false, to) {
+		return label, txt, out
+	}
+	for _, f := range fams {
+		if u, ok := symbolfont.StandIn(f, code, to, b.fonts.Covers); ok && symbolfont.Recodes(f) {
+			return string(u), txt, slices.Concat(symbolfont.StandInFamilies(), fams)
+		}
+	}
+	return label, txt, out
 }
 
 // officeAdvance returns the advance, in ems, Office's symbol font gives

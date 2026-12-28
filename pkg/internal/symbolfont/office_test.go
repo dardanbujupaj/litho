@@ -27,22 +27,24 @@ func TestOfficeAdvance(t *testing.T) {
 	}
 }
 
-// TestOfficeAscent gives the ascent Word measures Symbol and Wingdings
-// labels by, in any spelling of the family, and none for another family.
-func TestOfficeAscent(t *testing.T) {
+// TestOfficeLine gives the metrics Office measures a line of a symbol font by,
+// in any spelling of the family, and none for another family.
+func TestOfficeLine(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		family string
-		want   float64
-		ok     bool
+		family          string
+		ascent, descent float32
+		ok              bool
 	}{
-		{"Symbol", 1.005, true},
-		{" wingdings ", 0.899, true},
-		{"Wingdings 2", 0, false},
-		{"Times New Roman", 0, false},
+		{"Symbol", 1.005, 0.22, true},
+		{" wingdings ", 0.899, 0.211, true},
+		{"Wingdings 2", 0.843, 0.211, true},
+		{"wingdings3", 0.928, 0.211, true},
+		{"Webdings", 0.8, 0.2, true},
+		{"Times New Roman", 0, 0, false},
 	} {
-		if got, ok := OfficeAscent(tc.family); got != tc.want || ok != tc.ok {
-			t.Errorf("%q: %v %v, want %v %v", tc.family, got, ok, tc.want, tc.ok)
+		if a, d, ok := OfficeLine(tc.family); a != tc.ascent || d != tc.descent || ok != tc.ok {
+			t.Errorf("%q: %v %v %v, want %v %v %v", tc.family, a, d, ok, tc.ascent, tc.descent, tc.ok)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package symbolfont
 import (
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestRecode(t *testing.T) {
@@ -73,6 +74,13 @@ func TestDraw(t *testing.T) {
 	// fonts; bare covers nothing at all.
 	opensymbol := func(fam string, _ bool, _ rune) bool { return fam == "OpenSymbol" }
 	bare := func(string, bool, rune) bool { return false }
+	// others covers the characters of Unicode in the faces that stand in for
+	// OpenSymbol, which covers the checkmark alone.
+	others := func(fam string, _ bool, r rune) bool {
+		return fam == "OpenSymbol" && r == 0xe4c2 || fam == "Noto Sans Symbols2" && r < 0xe000 || fam == "DejaVu Sans" && r == 0x2192
+	}
+	arrow := func(fam string, _ bool, r rune) bool { return fam == "DejaVu Sans" && r == 0x25b2 }
+	all := []string{"OpenSymbol", "Noto Sans Symbols2", "Noto Sans Symbols", "DejaVu Sans"}
 	for _, tc := range []struct {
 		name, s, family string
 		rule            Rule
@@ -88,11 +96,50 @@ func TestDraw(t *testing.T) {
 		{"LibreOffice, Symbol through its clone", "\uf061 a", "Symbol", RuleLibreOffice, clone, "\u03b1 \u03b1", []string{"OpenSymbol"}, true},
 		{"LibreOffice, Symbol itself", "\uf061", "Symbol", RuleLibreOffice, own, "\uf061", nil, false},
 		{"a text font", "\uf061", "Arial", RuleLibreOffice, opensymbol, "\uf061", nil, false},
+		{"Unicode's character in another face", "\uf070", "Wingdings 3", RuleWord, others, "\u25b2", all, true},
+		{"Unicode's character by LibreOffice's rule", "p", "Wingdings 3", RuleLibreOffice, others, "\u25b2", all, true},
+		{"Unicode's character in the last face", "\uf070", "Wingdings 3", RuleWord, arrow, "\u25b2", all, true},
+		{"beside one of OpenSymbol", "\uf0fc\uf02c", "Wingdings", RuleWord, func(fam string, _ bool, r rune) bool {
+			return fam == "OpenSymbol" && r == 0xe4c2 || fam == "Noto Sans Symbols2" && r == unicodeSymbols["wingdings"][0x2c-0x20]
+		}, "\ue4c2" + string(unicodeSymbols["wingdings"][0x2c-0x20]), all, true},
+		{"Unicode's character in no face", "\uf070", "Wingdings 3", RuleWord, bare, "\uf070", nil, false},
 		{"OpenSymbol lacking the recoding", "\uf061", "Symbol", RuleLibreOffice, bare, "\uf061", nil, false},
 	} {
 		got, fams, changed := Draw(tc.s, tc.family, tc.rule, tc.covers)
 		if got != tc.want || changed != tc.changed || strings.Join(fams, ",") != strings.Join(tc.fams, ",") {
 			t.Errorf("%s: Draw = %q, %v, %t, want %q, %v, %t", tc.name, got, fams, changed, tc.want, tc.fams, tc.changed)
+		}
+	}
+}
+
+// TestUnicode names the characters of the codes OpenSymbol has no glyph for.
+func TestUnicode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		family string
+		code   rune
+		want   rune
+	}{
+		{"Wingdings 3", 0x70, '▲'},
+		{"wingdings3", 0xf070, '▲'},
+		{"Wingdings 3", 0x22, '⭢'},
+		{"Webdings", 0x4a, '\U0001f3dd'},
+		{"Wingdings", 0xfc, 0}, // OpenSymbol draws it
+		{"Wingdings 3", 0x1f, 0},
+		{"Wingdings 3", 0x170, 0},
+		{"Symbol", 0x61, 0},
+		{"Arial", 0x70, 0},
+	} {
+		got, ok := Unicode(tc.family, tc.code)
+		if got != tc.want || ok != (tc.want != 0) {
+			t.Errorf("Unicode(%q, %#x) = %q, %v, want %q", tc.family, tc.code, got, ok, tc.want)
+		}
+	}
+	for family, table := range unicodeSymbols {
+		for i, r := range table {
+			if r != 0 && (unicode.Is(unicode.Co, r) || r < 0x20) {
+				t.Errorf("%s %#x stands for %#x", family, 0x20+i, r)
+			}
 		}
 	}
 }

@@ -650,7 +650,7 @@ func TestWordRules_RunAlignManyRuns(t *testing.T) {
 
 // TestWordRules_ListLabelStandsForAFace grows the first line of a list
 // item under css.Style.WordRules by the ascent of the face its label
-// stands for (css.Office.LabelAscent), in ems of the label's size, in
+// stands for (css.Office.FaceAscent), in ems of the label's size, in
 // place of the ascent of the face that draws it. A proportional spacing
 // adds its room for the text alone, not for the label.
 //
@@ -683,7 +683,7 @@ func TestWordRules_ListLabelStandsForAFace(t *testing.T) {
 				s.LineRule, s.LineHeight = css.LineRuleMultiple, css.Dimension{Kind: css.Number, Value: tt.multiple}
 			}
 		})
-		mst := sty(func(s *css.Style) { s.Display = css.Inline; s.FontSize = px(10); s.LabelAscent = tt.ascent })
+		mst := sty(func(s *css.Style) { s.Display = css.Inline; s.FontSize = px(10); s.FaceAscent = float32(tt.ascent) })
 		li := el(item, txt(item, "ab"), br(item), txt(item, "cd"))
 		li.Marker = el(mst, txt(mst, "1."))
 		res := run(t, doc(li), page(200, 200))

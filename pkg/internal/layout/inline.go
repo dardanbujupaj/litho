@@ -2415,6 +2415,9 @@ func (s *inlineState) buildLine(p *ifcPara, start, end int, left, right float64)
 			s.openEdges(p, sp.Start, true, opened, &x, widen)
 		}
 		ascent, descent, gap := sp.Ascent, sp.Descent, sp.LineGap
+		if st := info.box.st; st.FaceAscent > 0 && sp.Text != nil {
+			ascent, descent, gap = float64(float64(st.FaceAscent)*sp.Text.Size), float64(float64(st.FaceDescent)*sp.Text.Size), 0
+		}
 		if s.e.opts.PixelFontMetrics {
 			ascent, descent, gap = pixelMetrics(ascent, descent, gap)
 		}

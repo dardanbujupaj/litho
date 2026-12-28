@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/symbolfont"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -162,6 +163,14 @@ func SymbolNode(tn *layout.Node, fonts *text.Fonts, rule symbolfont.Rule, codes 
 	if fams != nil {
 		st := *tn.Style
 		st.FontFamilies = slices.Concat(fams, tn.Style.FontFamilies)
+		// A symbol font has no colours: its zodiac signs and computers are
+		// no emoji.
+		st.FontVariantEmoji = css.EmojiText
+		if st.FaceAscent == 0 && (rule == symbolfont.RuleWord || fams[0] != "OpenSymbol") {
+			// LibreOffice sets the line of the codes it draws in OpenSymbol
+			// by that face.
+			st.FaceAscent, st.FaceDescent, _ = symbolfont.OfficeLine(family)
+		}
 		tn.Style = &st
 	}
 }
@@ -185,7 +194,8 @@ func SymbolStandIn(tn *layout.Node, src, family string, codes *SymbolCodes) {
 
 // SymbolDrawn reports whether s, symbol-font codes set in family, draws in
 // a face [SymbolNode] gives it after rule: family itself, a clone of it,
-// or OpenSymbol through LibreOffice's recoding ([symbolfont.Draw]). It is
+// OpenSymbol through LibreOffice's recoding, or a face that has Unicode's
+// character for the symbol ([symbolfont.Draw]). It is
 // false when a code would fall to a face that holds no glyph for it, or
 // fonts is nil.
 func SymbolDrawn(s, family string, fonts *text.Fonts, rule symbolfont.Rule) bool {
@@ -193,12 +203,14 @@ func SymbolDrawn(s, family string, fonts *text.Fonts, rule symbolfont.Rule) bool
 		return false
 	}
 	draw, fams, ok := symbolfont.Draw(s, family, rule, fonts.Covers)
-	fam, aliases := family, true
+	aliases := true
 	if ok && fams != nil {
-		fam, aliases = fams[0], false
+		aliases = false
+	} else {
+		fams = []string{family}
 	}
 	for _, r := range draw {
-		if !fonts.Covers(fam, aliases, r) {
+		if !slices.ContainsFunc(fams, func(fam string) bool { return fonts.Covers(fam, aliases, r) }) {
 			return false
 		}
 	}
@@ -210,8 +222,9 @@ func SymbolDrawn(s, family string, fonts *text.Fonts, rule symbolfont.Rule) bool
 // and their kin, [symbolfont.Recode]): each code from 0x20 to 0xFF, or
 // that code in the private use area at U+F000, as the character
 // [SymbolChar] names, else the character LibreOffice's recoding table
-// draws it as, U+FFFD when that one is private-use too. Other characters stay. It returns "" when family is no such
-// font or text holds no symbol code.
+// draws it as, or that of [symbolfont.Unicode] when that one is private-use,
+// U+FFFD when there is none. Other characters stay. It returns "" when family is
+// no such font or text holds no symbol code.
 //
 // A run's glyphs keep the codes the source wrote, which a reader cannot
 // name when they are private-use: the converters give the run this text
@@ -246,6 +259,9 @@ func SymbolText(text, family string) string {
 		for _, d := range draw {
 			if unicode.Is(unicode.Co, d) {
 				d = unicode.ReplacementChar
+				if u, ok := symbolfont.Unicode(family, code); ok {
+					d = u
+				}
 			}
 			b.WriteRune(d)
 		}

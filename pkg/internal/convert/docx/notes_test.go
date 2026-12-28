@@ -296,9 +296,74 @@ func TestSymbol_SetInItsFont(t *testing.T) {
 	}
 }
 
+// TestSymbol_KeepsTheLine sets a code whose stand-in is wider than Word's glyph
+// smaller, or narrower where Word's is taller than wide, on a line as tall as
+// Word's font makes it.
+func TestSymbol_KeepsTheLine(t *testing.T) {
+	t.Parallel()
+	fonts := pinnedFonts(t)
+	for _, tc := range []struct {
+		font, code string
+		narrowed   bool
+	}{{"Wingdings 2", "F097", false}, {"Wingdings 3", "F07D", true}, {"Wingdings 2", "F063", false}} {
+		var y [2]float64
+		var sym *typeset.Text
+		for i, r := range []string{`<w:sym w:font="` + tc.font + `" w:char="` + tc.code + `"/>`, `<w:t>x</w:t>`} {
+			para := `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="48"/></w:rPr>` + r + `</w:r></w:p>`
+			doc, err := Convert(t.Context(), bytes.NewReader(docx(t, para+`<w:p><w:r><w:t>end</w:t></w:r></w:p>`, nil)), fonts, office.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tx := range textsOf(doc.Pages[0].Content) {
+				if y[i] = tx.Origin.Y; i == 0 && sym == nil {
+					sym = tx
+				}
+			}
+		}
+		// The line under the symbol lies where Word's font puts it: Liberation
+		// Sans is 1.149 em tall, its line gap included.
+		a, d, _ := symbolfont.OfficeLine(tc.font)
+		if got, want := y[1]-y[0], float64((1.149-float64(a+d))*24); math.Abs(got-want) > 0.1 {
+			t.Errorf("%s %s: the next line lies %.2f points above the one under text, want %.2f", tc.font, tc.code, got, want)
+		}
+		if narrowed := sym.HScale != 0 && sym.HScale < 1; narrowed != tc.narrowed || !narrowed && sym.Size > 24 || narrowed && sym.Size != 24 {
+			t.Errorf("%s %s: drawn at %v points, scaled %v", tc.font, tc.code, sym.Size, sym.HScale)
+		}
+	}
+}
+
+// TestSymbol_TakesTheAdvance starts the text after a code a narrower glyph
+// draws where the advance of Word's font puts it.
+func TestSymbol_TakesTheAdvance(t *testing.T) {
+	t.Parallel()
+	d := &document{ctx: t.Context(), fonts: pinnedFonts(t)}
+	st := &css.Style{FontFamilies: []string{"Wingdings", "Liberation Sans"}, FontSize: 20}
+	d.symbolAdvance(st, "\uf06c", "Wingdings", 40)
+	own := *st
+	draw, fams, _ := symbolfont.Draw("\uf06c", "Wingdings", symbolfont.RuleWord, d.fonts.Covers)
+	own.FontFamilies = fams
+	if got := d.textWidth(draw, &own) + st.LetterSpacing.Value; st.FontSize != 20 || st.TextScale != 0 || math.Abs(got-40) > 0.01 {
+		t.Errorf("drawn at %v points, scaled %v, %v points wide; want 20 points, unscaled, 40 wide", st.FontSize, st.TextScale, got)
+	}
+}
+
+// textsOf returns the glyph runs of frags, those of its groups included.
+func textsOf(frags []typeset.Fragment) []*typeset.Text {
+	var out []*typeset.Text
+	for _, f := range frags {
+		switch v := f.(type) {
+		case *typeset.Text:
+			out = append(out, v)
+		case *typeset.Group:
+			out = append(out, textsOf(v.Content)...)
+		}
+	}
+	return out
+}
+
 // TestSymbol_StandIn locks that a w:sym of a symbol font no face draws,
-// Webdings in the fixture fonts, prints its Latin-1 letter in the run's
-// font, scaled to the advance Word's font gives the code, with the code
+// Webdings in the fixture fonts, prints the character Unicode has for it in
+// another face, at the advance Word's font gives the code, with the code
 // the source wrote as its text and what it stands for as its ActualText.
 //
 // # Corpus evidence
@@ -315,6 +380,7 @@ func TestSymbol_StandIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stand *typeset.Text
+	size := 0.0
 	var got strings.Builder
 	x := map[string]float64{}
 	var walk func([]typeset.Fragment)
@@ -329,6 +395,8 @@ func TestSymbol_StandIn(t *testing.T) {
 					x[tx.GlyphText(gi)] = tx.Origin.X + float64(g.X*cmp.Or(tx.HScale, 1))
 					if tx.GlyphText(gi) == "\uf045" {
 						stand = tx
+					} else {
+						size = tx.Size
 					}
 				}
 			}
@@ -342,8 +410,8 @@ func TestSymbol_StandIn(t *testing.T) {
 		t.Errorf("stand-in without an ActualText")
 	}
 	adv, _ := symbolfont.OfficeAdvance("Webdings", 0x45)
-	if w := x["b"] - x["\uf045"]; stand.HScale == 0 || math.Abs(w-float64(adv*stand.Size)) > 0.01 {
-		t.Errorf("stand-in advances %.3f, want Webdings's %.3f", w, adv*stand.Size)
+	if w := x["b"] - x["\uf045"]; math.Abs(w-float64(adv*size)) > 0.01 {
+		t.Errorf("stand-in advances %.3f, want Webdings's %.3f", w, adv*size)
 	}
 }
 

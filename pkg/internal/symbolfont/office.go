@@ -75,14 +75,15 @@ var officeGlyphs = map[string]map[rune]Glyph{
 	"webdings": {0x34: {Left: 0.375, Bottom: 0, Right: 0.688, Top: 0.625}},
 }
 
-// OfficeAscent returns the ascent, in ems, Word measures a list label of
-// the symbol font family by, from the faces Windows ships: false for a
-// family it is not measured for. A converter that draws the label in
-// another face gives its line this ascent, so that the line stands as
-// tall as Word sets it.
+// OfficeLine returns the ascent and the descent, in ems, of the symbol font
+// family Windows ships, which Word and PowerPoint measure a line by: false for
+// another family. A converter that draws the font's codes in another face gives
+// their line these, so that it stands as tall as Office sets it.
 //
 // # Corpus evidence
 //
+//   - The metrics are those of the subsets Microsoft's references of every
+//     docx corpus embed.
 //   - probe, docx: d56-docx-list-labels: over Times New Roman and Calibri
 //     at 9 and 11 points, single spacing, each line under an 18-point
 //     Symbol bullet stands 9.75, 7.83, 9.50 and 7.58 points below the one
@@ -92,14 +93,20 @@ var officeGlyphs = map[string]map[rune]Glyph{
 //     at the text's size; an 18-point Wingdings bullet 0.897 to 0.902 em.
 //     A Wingdings label at the text's size, and the label's descent,
 //     add nothing.
-func OfficeAscent(family string) (float64, bool) {
+func OfficeLine(family string) (ascent, descent float32, ok bool) {
 	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "") {
 	case "symbol":
-		return 1.005, true
+		return 1.005, 0.22, true
 	case "wingdings":
-		return 0.899, true
+		return 0.899, 0.211, true
+	case "wingdings2":
+		return 0.843, 0.211, true
+	case "wingdings3":
+		return 0.928, 0.211, true
+	case "webdings":
+		return 0.8, 0.2, true
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 // officeAdvances holds, by family, the advances in thousandths of an em

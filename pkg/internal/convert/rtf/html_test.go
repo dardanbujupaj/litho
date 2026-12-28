@@ -59,7 +59,7 @@ func TestHTML(t *testing.T) {
 		{"empty paragraph", `{\rtf1 a\par\par b}`, []string{"<br></span></p>"}, nil},
 		{"label of a list", `{\rtf1\pard{\listtext\f0 1.\tab}\ls1 a\par}`, []string{"1.\ta"}, nil},
 		{"label of an older list", `{\rtf1\pard{\pntext\f0 2.\tab}{\*\pn\pnlvlbody\pndec}b\par}`, []string{"2.\tb"}, nil},
-		{"bullet of a symbol font", `{\rtf1{\fonttbl{\f1\fcharset2 Symbol;}}{\f1\'b7}}`, []string{`{font-family:"OpenSymbol";}`}, []string{"\uf0b7"}},
+		{"bullet of a symbol font", `{\rtf1{\fonttbl{\f1\fcharset2 Symbol;}}{\f1\'b7}}`, []string{`{font-family:"Symbol";}`, "\uf0b7"}, nil},
 		{"link", `{\rtf1{\field{\*\fldinst HYPERLINK "http://a.example/?a=1&b=2"}{\fldrslt b}}c}`, []string{`<a href="http://a.example/?a=1&amp;b=2"`, ">b</a>c"}, []string{"HYPERLINK"}},
 		{"link over paragraphs", `{\rtf1{\field{\*\fldinst HYPERLINK "http://a.example"}{\fldrslt b\par c}}\par d}`, []string{">b</a></p>", ">c</a></p><p>d"}, nil},
 		{"hidden text", `{\rtf1 a{\v b}c}`, []string{"<p>ac</p>"}, nil},

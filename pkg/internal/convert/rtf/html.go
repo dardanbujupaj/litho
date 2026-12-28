@@ -523,24 +523,16 @@ func (w *htmlWriter) symbol(e *ooxml.Element) string {
 		return ""
 	}
 	font := at(e, "font")
-	return "<span" + w.class(familyCSS(font)) + ">" + w.text(string(rune(code)), font) + "</span>"
+	return "<span" + w.class(familyCSS(font)) + ">" + html.EscapeString(string(rune(code))) + "</span>"
 }
 
-// text returns s, written in font, as HTML. The codes of a symbol font are
-// those of OpenSymbol, which has the characters they stand for where the
-// symbol font is not installed, and other fonts most of them.
+// text returns s, written in font, as HTML: the codes of a symbol font in
+// that font, for the converter of HTML draws them as symbols.
 func (w *htmlWriter) text(s, font string) string {
 	if !symbolfont.Recodes(font) {
 		return html.EscapeString(s)
 	}
-	var b strings.Builder
-	for _, c := range s {
-		if d, ok := symbolfont.Lookup(font, c); ok && c != ' ' {
-			c = d
-		}
-		b.WriteRune(c)
-	}
-	return "<span" + w.class(familyCSS("OpenSymbol")) + ">" + html.EscapeString(b.String()) + "</span>"
+	return "<span" + w.class(familyCSS(font)) + ">" + html.EscapeString(s) + "</span>"
 }
 
 // familyCSS returns the font-family of the fonts names, "" for none.

@@ -175,8 +175,13 @@ func (f *Fonts) missingFamily(src []sourceFamily, style *Style, primary *Face) *
 	}
 	if style.Fallback.rule() != FallbackChromium {
 		first := &src[0]
-		if len(src) > 1 && first.key == openSymbolKey && symbolfont.Recodes(src[1].name) {
-			first = &src[1]
+		if first.key == openSymbolKey {
+			for i := range src {
+				if symbolfont.Recodes(src[i].name) {
+					first = &src[i]
+					break
+				}
+			}
 		}
 		if f.present(first.key) {
 			return nil
