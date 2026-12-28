@@ -961,7 +961,8 @@ const officeRimInset = 2.0
 // that the file moves by lay from its automatic centre (ax, ay): an edge
 // sets the label's box, its text inset by officeLabelInsetX and
 // officeLabelInsetY, at a fraction of the chart; a factor moves the
-// centre by a fraction of the chart's size (ECMA-376 Part 1, 21.2.2.95).
+// centre by a fraction of the chart's size (ECMA-376 Part 1, 21.2.2.95). The
+// label stays inside the chart (officeLabelInside).
 func (rd *renderer) officeLabelPlace(lay *LabelLayout, w, h, ax, ay float64) (float64, float64) {
 	pg := rd.page
 	x := ax + float64(lay.X*pg.Width)
@@ -972,7 +973,7 @@ func (rd *renderer) officeLabelPlace(lay *LabelLayout, w, h, ax, ay float64) (fl
 	if lay.EdgeY {
 		y = pg.Y + float64(lay.Y*pg.Height) + officeLabelInsetY + float64(h/2)
 	}
-	return x, y
+	return rd.officeLabelInside(w, h, x, y)
 }
 
 // officeLeader draws the leader line from (px, py) on a pie sector's

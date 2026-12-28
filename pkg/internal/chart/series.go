@@ -467,11 +467,38 @@ func (rd *renderer) barLabel(g *Group, s *Series, j int, v float64, lb Labels, r
 // labelFrame draws a data label b centred on (cx, cy) with its frame.
 func (rd *renderer) labelFrame(b *block, lb Labels, cx, cy float64) {
 	w, h := b.rotated()
+	cx, cy = rd.officeLabelInside(w, h, cx, cy)
 	if lb.Frame.Fill != nil || lb.Frame.Border != nil {
 		pad := float64(0.18 * b.style.Size)
 		rd.frame(typeset.Rect{X: cx - float64(w/2) - pad, Y: cy - float64(h/2), Width: w + 2*pad, Height: h}, lb.Frame)
 	}
 	rd.emit(b.draw(cx, cy, alignCenter)...)
+}
+
+// officeLabelInside returns the centre of a data label of w by h points
+// placed at (cx, cy), moved under Office's rules just as far as keeps the
+// label's box, its text inset by officeLabelInsetX and officeLabelInsetY,
+// inside the chart; a box larger than the chart starts at its left or top
+// edge.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 545393.pptx, PowerPoint: the plot areas of nine line
+//     charts end 7.3 to 8.7 pt from the chart's right edge, and the labels
+//     right of their last points are 18 to 32 pt wide: the text of all 27
+//     ends 1.6 to 3.0 pt inside the chart, over the points.
+//   - litho/docx: charts-pie-doughnut.docx, Word: the label under a pie,
+//     which its place would put 0.9 pt too low for its box, stands with its
+//     middle 0.1 pt from where this rule moves it.
+func (rd *renderer) officeLabelInside(w, h, cx, cy float64) (float64, float64) {
+	if !rd.office() {
+		return cx, cy
+	}
+	pg := rd.page
+	inside := func(c, start, size, half float64) float64 {
+		return math.Max(start+half, math.Min(c, start+size-half))
+	}
+	return inside(cx, pg.X, pg.Width, float64(w/2)+officeLabelInsetX), inside(cy, pg.Y, pg.Height, float64(h/2)+officeLabelInsetY)
 }
 
 // labelText composes a data label's text from its parts: the series

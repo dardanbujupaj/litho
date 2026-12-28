@@ -1258,3 +1258,23 @@ func TestRender_OfficePieLabelInFrame(t *testing.T) {
 		t.Errorf("label's top at %.2f, want %.2f, officeFrameInset under the frame's top", top, want)
 	}
 }
+
+// TestRender_OfficeDataLabelInsideChart keeps the data label of a line's
+// last point, right of a point at the chart's edge, inside the chart, its
+// text officeLabelInsetX from the edge.
+func TestRender_OfficeDataLabelInsideChart(t *testing.T) {
+	c := officeChart(1, 2, 3)
+	c.Groups[0].Kind = Line
+	c.Axes[0].BetweenCategories = false
+	c.PlotLayout = &ManualLayout{X: 0.1, Y: 0.1, Width: 0.88, Height: 0.7, Inner: true}
+	c.Groups[0].Series[0].Labels = Labels{ShowValue: true, Format: `"VAL"0`, Placement: LabelRight, Style: TextStyle{Size: 10, Color: typeset.Black}}
+	right := math.NaN()
+	walk(Render(context.Background(), ahem(t), c, typeset.Rect{Width: 300, Height: 200}), 0, func(fr typeset.Fragment, _ int) {
+		if tx, ok := fr.(*typeset.Text); ok && texts([]typeset.Fragment{tx})[0] == "VAL3" {
+			right = tx.Origin.X + 40
+		}
+	})
+	if want := 300 - officeLabelInsetX; math.Abs(right-want) > 0.01 {
+		t.Errorf("last data label ends at %.3f, want %.3f", right, want)
+	}
+}
