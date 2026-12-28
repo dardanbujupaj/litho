@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T17:02:35Z",
+  "captured_at": "2026-12-28T17:46:02Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -65081,7 +65081,7 @@
               "text_f1": 1
             },
             "chart2/chart.xlsx": {
-              "layout": 0.9594,
+              "layout": 0.9638,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -66152,7 +66152,7 @@
               "text_f1": 1
             },
             "sc/preserve_space.xlsx": {
-              "layout": 0.9294,
+              "layout": 0.9606,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -66260,7 +66260,7 @@
               "text_f1": 1
             },
             "sc/tdf100034.xlsx": {
-              "layout": 0.9574,
+              "layout": 0.9553,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -66620,7 +66620,7 @@
               "text_f1": 1
             },
             "sc/tdf134392.xlsx": {
-              "layout": 0.2223,
+              "layout": 0.2206,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -122796,7 +122796,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/TimeCard_TP10073886.xltx": {
-              "layout": 0.9585,
+              "layout": 0.9613,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -122832,12 +122832,12 @@
               "text_f1": 0.9734
             },
             "v2FxTestFiles/spreadsheet/O12_templates/WeeklyMealPlanner_TP10193251.xltx": {
-              "layout": 0.9266,
+              "layout": 0.9416,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0,
+              "strict": 1,
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/Pivot.xlsx": {
@@ -122997,7 +122997,7 @@
             "v2FxTestFiles/spreadsheet/O12_templates/ExpenseReport_TP10073879.xltx": "unscored: the reference draws Constantia, Constantia-Bold, Constantia-Italic, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/GeneralLedger_TP10073880.xltx": "unscored: the reference draws BookAntiqua, BookAntiqua-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/GroceryList_TP10196260.xltx": "unscored: the reference draws AgencyFB-Reg, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/LoanAmortization_TP10073881.xltx": "unscored: the reference draws BookAntiqua, BookAntiqua-Bold, LucidaSans-Demi, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.675, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/LoanAmortization_TP10073881.xltx": "unscored: the reference draws BookAntiqua, BookAntiqua-Bold, LucidaSans-Demi, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/PersonalBudget_TP10188514.xltx": "unscored: the reference draws Corbel, Corbel-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/PortfolioAnalysis_TP10073883.xltx": "unscored: the reference draws Rockwell, Rockwell-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/Projectto-dolist_TP10077385.xltx": "unscored: the reference draws Perpetua, Perpetua-Bold, which no fixture font draws as it does",
@@ -142095,7 +142095,7 @@
               "text_f1": 1
             },
             "spreadsheet/47813.xlsx": {
-              "layout": 0.9486,
+              "layout": 0.9483,
               "link_recall": 1,
               "missing_words": 31,
               "outline_recall": 1,
@@ -142158,12 +142158,12 @@
               "text_f1": 1
             },
             "spreadsheet/48962.xlsx": {
-              "layout": 0.8942,
+              "layout": 0.8982,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0.5,
+              "strict": 1,
               "text_f1": 1
             },
             "spreadsheet/49156.xlsx": {
@@ -142446,13 +142446,13 @@
               "text_f1": 1
             },
             "spreadsheet/54206.xlsx": {
-              "layout": 0.9113,
+              "layout": 0.9806,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0,
-              "text_f1": 0.9865
+              "strict": 1,
+              "text_f1": 0.9935
             },
             "spreadsheet/54288-ref.xlsx": {
               "layout": 0.9908,
@@ -143130,7 +143130,7 @@
               "text_f1": 1
             },
             "spreadsheet/61605.xlsx": {
-              "layout": 0.9759,
+              "layout": 0.9636,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -143319,7 +143319,7 @@
               "text_f1": 1
             },
             "spreadsheet/DateFormatNumberTests.xlsx": {
-              "layout": 0.909,
+              "layout": 0.9122,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -143382,7 +143382,7 @@
               "text_f1": 1
             },
             "spreadsheet/FormatConditionTests.xlsx": {
-              "layout": 0.9358,
+              "layout": 0.9382,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -143508,7 +143508,7 @@
               "text_f1": 1
             },
             "spreadsheet/NumberFormatTests.xlsx": {
-              "layout": 0.9552,
+              "layout": 0.9558,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
