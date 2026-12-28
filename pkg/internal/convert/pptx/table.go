@@ -541,8 +541,7 @@ func setAttr(list []xml.Attr, name, v string) []xml.Attr {
 }
 
 // builtinTableStyle returns the built-in table style of id (ECMA-376 Part
-// 1, 20.1.4.2.26 tableStyleId: the GUIDs of the styles PowerPoint ships),
-// as Impress draws it, nil for an ID it does not know.
+// 1, 20.1.4.2.26 tableStyleId), nil for an ID it does not know.
 func builtinTableStyle(ctx context.Context, id string) *ooxml.Element {
 	src, ok := builtinTableStyleXML(id)
 	if !ok {
