@@ -101,15 +101,14 @@ func (c chain) firstWith(locals ...string) (child, holder *ooxml.Element) {
 // (21.1.2.4.12 lstStyle; 19.3.1.51 txStyles; 19.2.1.8 defaultTextStyle):
 // the shape's own and its placeholders', then extra (a shape style's font
 // reference or a table style's text style, as a level of its own), then
-// the master's text style for the placeholder's kind, then the
-// presentation's default text style.
+// base, the one text style of the master or the presentation that the
+// body takes ([layer.styleFor]).
 type textStyles struct {
-	lists  []*ooxml.Element
-	extra  *ooxml.Element
-	master *ooxml.Element
-	def    *ooxml.Element
-	sc     scope
-	part   string
+	lists []*ooxml.Element
+	extra *ooxml.Element
+	base  *ooxml.Element
+	sc    scope
+	part  string
 	// owners maps a list style to the part its bullet pictures belong to,
 	// when not part.
 	owners map[*ooxml.Element]string
@@ -140,14 +139,13 @@ func (ts *textStyles) level(lvl int) chain {
 		}
 	}
 	add(ts.extra)
-	if lv := ts.master.Child(ooxml.NSA, name); lv != nil {
+	if lv := ts.base.Child(ooxml.NSA, name); lv != nil {
 		add(lv)
-		if p, ok := ts.owners[ts.master]; ok {
+		if p, ok := ts.owners[ts.base]; ok {
 			ts.owners[lv] = p
 		}
 	}
-	add(ts.def.Child(ooxml.NSA, name))
-	add(ts.def.Child(ooxml.NSA, "defPPr"))
+	add(ts.base.Child(ooxml.NSA, "defPPr"))
 	return c
 }
 
@@ -189,8 +187,7 @@ func fontRefLevel(ref *ooxml.Element) *ooxml.Element {
 // textBody reads the text body of the first shape of chain (19.3.1.51
 // txBody), its body properties and list styles inherited along the
 // chain, its paragraphs resolved through the text styles of the
-// placeholder p (the master's other style for a shape that is no
-// placeholder). ref is the shape style's font reference. nil for a shape
+// placeholder p ([layer.styleFor]). ref is the shape style's font reference. nil for a shape
 // without a text body.
 //
 // # Corpus evidence
@@ -211,16 +208,16 @@ func (r *reader) textBody(c *shapeCtx, sc []*ooxml.Element, p placeholder, ref *
 	// its layout lacks it, one of the index 4294967295 too, as PowerPoint
 	// prints it.
 	own, isPh := phOf(sc[0])
-	master := c.layer.styleFor(p, isPh)
+	base := c.layer.styleFor(p, isPh, r.defaultText)
 	if isPh && own.typ == "obj" && !own.hasIdx {
 		// An object placeholder without an index takes no list style of
 		// its layout's or master's placeholder and no master body style:
 		// the presentation's default text style.
-		sc, master = sc[:1], nil
+		sc, base = sc[:1], r.defaultText
 	}
-	ts := &textStyles{extra: fontRefLevel(ref), master: master, def: r.defaultText, sc: c.sc, part: c.part, owners: map[*ooxml.Element]string{}}
-	if ts.master != nil {
-		ts.owners[ts.master] = r.partOf(ts.master, c.part)
+	ts := &textStyles{extra: fontRefLevel(ref), base: base, sc: c.sc, part: c.part, owners: map[*ooxml.Element]string{}}
+	if ts.base != nil {
+		ts.owners[ts.base] = r.partOf(ts.base, c.part)
 	}
 	var bodies chain
 	for _, el := range sc {

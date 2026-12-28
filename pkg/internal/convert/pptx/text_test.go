@@ -2055,6 +2055,46 @@ func TestText_DefaultTab(t *testing.T) {
 	}
 }
 
+// TestText_OneInheritedStyle locks the text style each kind of text body
+// takes ([layer.styleFor]): the master's for titles, bodies and table
+// cells, the presentation's default for dates and text boxes, and
+// nothing of the other.
+func TestText_OneInheritedStyle(t *testing.T) {
+	t.Parallel()
+	style := func(name string, size int) string {
+		return fmt.Sprintf(`<p:%s><a:lvl1pPr><a:defRPr sz="%d"/></a:lvl1pPr></p:%s>`, name, size, name)
+	}
+	def := `<p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="3000" b="1"/></a:lvl1pPr></p:defaultTextStyle>`
+	body := `<a:bodyPr/>` + para("x")
+	table := `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>` +
+		`<p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic><a:graphicData uri="` + uriTable + `"><a:tbl><a:tblGrid><a:gridCol w="914400"/></a:tblGrid>` +
+		`<a:tr h="914400"><a:tc><a:txBody>` + body + `</a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+	doc, _ := readDeck(t, testDeck{
+		presExtra:   def,
+		masterExtra: `<p:txStyles>` + style("titleStyle", 2200) + style("bodyStyle", 2000) + style("otherStyle", 1400) + `</p:txStyles>`,
+		slides: []testSlide{{tree: phShape("Title", "title", 0, 0, 0, 914400, 914400, body) + phShape("Body", "body", 1, 0, 0, 914400, 914400, body) +
+			phShape("Date", "dt", 10, 0, 0, 914400, 914400, body) + textBox("Box", 0, 0, 914400, 914400, body) + table}},
+	})
+	for _, tc := range []struct {
+		name string
+		size float64
+		bold bool
+	}{{"Title", 22, false}, {"Body", 20, false}, {"Date", 30, true}, {"Box", 30, true}, {"Table", 14, false}} {
+		s := shapeNamed(doc.Slides[0].Shapes, tc.name)
+		if s == nil {
+			t.Errorf("%s: not read", tc.name)
+			continue
+		}
+		text := s.Text
+		if s.Table != nil {
+			text = s.Table.Rows[0].Cells[0].Text
+		}
+		if got := text.Paragraphs[0].Runs[0].Style; got.Size != tc.size || got.Bold != tc.bold {
+			t.Errorf("%s: %v points, bold %v; want %v, %v", tc.name, got.Size, got.Bold, tc.size, tc.bold)
+		}
+	}
+}
+
 func TestText_ShapeTakesNoOtherStyle(t *testing.T) {
 	t.Parallel()
 	doc, _ := readDeck(t, testDeck{

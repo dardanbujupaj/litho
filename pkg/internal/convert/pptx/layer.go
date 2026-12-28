@@ -316,27 +316,38 @@ func inherited(l *layer, el *ooxml.Element) []*ooxml.Element {
 	return chain
 }
 
-// styleFor returns the master text style a text body of placeholder p
-// takes (19.3.1.51 txStyles): the title style for the titles, the body
-// style for the bodies and content placeholders, the other style for the
-// other placeholders; none for a shape that is no placeholder, whose text
-// takes the presentation's default text style alone, as Impress prints
-// it.
+// styleFor returns the one text style a text body of placeholder p takes
+// under its list styles (19.3.1.51 txStyles; 19.2.1.8 defaultTextStyle):
+// the master's title style for the titles, its body style for the bodies
+// and content placeholders, and def, the presentation's default text
+// style, for the other placeholders and for a shape that is no
+// placeholder. A property the style leaves out takes no value from
+// another: PowerPoint's built-in one.
 //
 // # Corpus evidence
 //
 //   - libreoffice/pptx: oox/tdf151008_eaVertAnchor's text boxes, of no size of their
 //     own on a master whose other style sets 15.12 points, print at the
 //     default text style's 18 points, upright or vertical.
-func (l *layer) styleFor(p placeholder, isPh bool) *ooxml.Element {
+//   - govdocs/pptx: 274/274496.pptx prints its titles and bodies regular
+//     under a bold default text style.
+//   - probe, pptx: under a default text style in bold, italic, red and
+//     underlined Courier New at 30 points, PowerPoint prints the title,
+//     body, subtitle and object placeholders in none of it, with master
+//     styles that state a size alone and with empty ones, and the footer,
+//     date and slide number placeholders and a text box in all of it, at
+//     30 points where the master's other style states 14. A kern is
+//     inherited the same way.
+func (l *layer) styleFor(p placeholder, isPh bool, def *ooxml.Element) *ooxml.Element {
+	if !isPh {
+		return def
+	}
 	m := l.masterOf()
-	switch {
-	case !isPh:
-		return nil
-	case p.class() == "title":
+	switch p.class() {
+	case "title":
 		return m.title
-	case p.class() == "body":
+	case "body":
 		return m.body
 	}
-	return m.other
+	return def
 }
