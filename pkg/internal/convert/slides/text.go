@@ -979,11 +979,12 @@ func (b *builder) layoutBody(body *TextBody, w, h float64, f fit) *laidBody {
 	}
 	b.warnings = append(b.warnings, res.Warnings...)
 	out := &laidBody{res: res}
+	labels := bulletRecodings(res.Structure, b.recode)
 	if len(res.Pages) > 0 {
 		out.frags = unclipped(res.Pages[0].Content, min(max(w, 1), office.MaxPageSide), res.Pages[0].Height)
 		out.links = res.Pages[0].Links
-		if len(b.recode) > 0 {
-			out.frags = b.recodeLabels(out.frags, b.recode)
+		if len(labels) > 0 {
+			out.frags = b.recodeLabels(out.frags, labels)
 		}
 	}
 	if res.Structure != nil {

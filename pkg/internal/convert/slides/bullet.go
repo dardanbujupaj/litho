@@ -143,8 +143,11 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 				rec.scale = 1
 			}
 		}
-		if (txt != label || rec.scale != 0) && len(b.recode) < maxRecode {
-			b.recode[label] = rec
+		if key := recodeKey(char, fams); txt != label || rec.scale != 0 {
+			if _, known := b.recode[key]; known || len(b.recode) < maxRecode {
+				rec.drawn = label
+				b.recode[key], marker.ActualText = rec, key
+			}
 		}
 	case BulletNumber:
 		var ok bool
@@ -367,6 +370,9 @@ const officeAdvanceTolerance = 0.001
 // recoded is what a bullet's character drawn in a face that stands in for
 // a symbol font stands for.
 type recoded struct {
+	// drawn is the label drawn for the character: the codes of two symbol
+	// fonts can share one.
+	drawn string
 	// text is the text the character stands for, as the printed text
 	// reads it.
 	text string
@@ -378,11 +384,37 @@ type recoded struct {
 	shape symbolfont.Glyph
 }
 
+// recodeKey is the key of the bullet char of the families fams in
+// [builder.recode], which its Lbl holds as its ActualText through the layout,
+// until [bulletRecodings] reads it.
+func recodeKey(char string, fams []string) string {
+	return "\x00" + strings.Join(fams, "\x00") + "\x00" + char
+}
+
+// bulletRecodings returns the recoding of each Lbl under root that holds a
+// key of recode, which it takes off the element.
+func bulletRecodings(root *typeset.StructElem, recode map[string]recoded) map[*typeset.StructElem]recoded {
+	out := map[*typeset.StructElem]recoded{}
+	var walk func(e *typeset.StructElem)
+	walk = func(e *typeset.StructElem) {
+		if r, ok := recode[e.ActualText]; ok {
+			e.ActualText = ""
+			out[e] = r
+		}
+		for _, k := range e.Kids {
+			walk(k)
+		}
+	}
+	if root != nil {
+		walk(root)
+	}
+	return out
+}
+
 // recodeLabels gives the glyphs of the bullets of frags the text their
-// characters stand for, by recode: a bullet drawn at an OpenSymbol code
+// characters stand for, by recode, the recoding of each Lbl: a bullet drawn at an OpenSymbol code
 // point reads as its symbol font's private-use code, or as the character
-// PowerPoint writes for it. The bullets are the runs of the frags whose
-// structure element is a Lbl. It returns frags, a bullet that changes its
+// PowerPoint writes for it. It returns frags, a bullet that changes its
 // advance replaced as below.
 //
 // A private-use code means nothing to a reader, so the Lbl of a recoded
@@ -396,31 +428,30 @@ type recoded struct {
 // scaled across to that advance (ISO 32000-1, 9.3.4 and 9.3.6), so that a
 // reader sets it apart from the text after it where PowerPoint's PDF
 // does. A run drawn in a colour face, or stroked, keeps its glyph.
-func (b *builder) recodeLabels(frags []typeset.Fragment, recode map[string]recoded) []typeset.Fragment {
+func (b *builder) recodeLabels(frags []typeset.Fragment, recode map[*typeset.StructElem]recoded) []typeset.Fragment {
 	var out []typeset.Fragment
 	for k, f := range frags {
 		switch v := f.(type) {
 		case *typeset.Text:
-			if v.Parent == nil || v.Parent.Role != "Lbl" {
+			r, ok := recode[v.Parent]
+			if !ok {
 				break
 			}
 			scale, shape := 0.0, symbolfont.Glyph{}
 			for i, g := range v.Glyphs {
-				if !g.HasText() {
+				if !g.HasText() || v.GlyphText(i) != r.drawn {
 					continue
 				}
-				if r, ok := recode[v.GlyphText(i)]; ok {
-					if v.Parent.ActualText == "" {
-						v.Parent.ActualText = readable(v.GlyphText(i))
-						if readable(r.text) == r.text {
-							v.Parent.ActualText = r.text
-						}
+				if v.Parent.ActualText == "" {
+					v.Parent.ActualText = readable(r.drawn)
+					if readable(r.text) == r.text {
+						v.Parent.ActualText = r.text
 					}
-					scale, shape = r.scale, r.shape
 				}
+				scale, shape = r.scale, r.shape
 			}
 			v.MapGlyphTexts(func(s string) string {
-				if r, ok := recode[s]; ok {
+				if s == r.drawn {
 					return r.text
 				}
 				return s

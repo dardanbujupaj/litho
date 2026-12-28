@@ -138,6 +138,58 @@ func TestText_PowerPointBullets(t *testing.T) {
 	}
 }
 
+// TestText_BulletsOfOneGlyph checks that two bullets whose codes, in two symbol
+// fonts, draw one character each read at the advance of their own font, and
+// that no key of theirs is left in the structure.
+func TestText_BulletsOfOneGlyph(t *testing.T) {
+	bullets := []*Bullet{
+		{Kind: BulletChar, Char: "\uf096", Families: []string{"Wingdings 2"}},
+		{Kind: BulletChar, Char: "\uf09f", Families: []string{"Wingdings"}},
+	}
+	read := func(bs ...*Bullet) []*typeset.Text {
+		var ps []Paragraph
+		for _, b := range bs {
+			p := para("One", arial(28))
+			p.MarginLeft, p.Indent, p.Bullet = 40, -40, b
+			ps = append(ps, p)
+		}
+		var out []*typeset.Text
+		var walk func([]typeset.Fragment)
+		walk = func(fs []typeset.Fragment) {
+			for _, f := range fs {
+				switch v := f.(type) {
+				case *typeset.Text:
+					if v.Parent != nil && v.Parent.Role == "Lbl" {
+						out = append(out, v)
+					}
+				case *typeset.Group:
+					walk(v.Content)
+				}
+			}
+		}
+		walk(convert(t, deck(&Slide{Shapes: []*Shape{box(0, 0, 300, 300, ps...)}}), office.Options{}).Pages[0].Content)
+		return out
+	}
+	both := read(bullets...)
+	if len(both) != 2 {
+		t.Fatalf("%d bullets, want 2", len(both))
+	}
+	for i, b := range bullets {
+		alone := read(b)[0]
+		got := both[i]
+		if got.HScale != alone.HScale || got.GlyphText(0) != alone.GlyphText(0) || got.Parent.ActualText != alone.Parent.ActualText {
+			t.Errorf("bullet %d beside the other reads %q at %.3f as %q, alone %q at %.3f as %q", i,
+				got.GlyphText(0), got.HScale, got.Parent.ActualText, alone.GlyphText(0), alone.HScale, alone.Parent.ActualText)
+		}
+		if strings.ContainsRune(got.Parent.ActualText, 0) {
+			t.Errorf("bullet %d keeps its key %q", i, got.Parent.ActualText)
+		}
+	}
+	if both[0].GlyphText(0) == both[1].GlyphText(0) {
+		t.Errorf("both bullets read %q, want each its own code", both[0].GlyphText(0))
+	}
+}
+
 // TestText_PowerPointBulletFace checks that a character bullet of bold
 // italic text prints in the regular face under PowerPoint's rules and in
 // the text's under Impress's, and a number in the text's under both.
