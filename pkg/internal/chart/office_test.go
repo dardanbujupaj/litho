@@ -1115,6 +1115,43 @@ func TestRender_PowerPointPlacedValueLabels(t *testing.T) {
 	}
 }
 
+// TestRender_OfficeLabelsInsideAcross narrows the plot area a file places
+// for bars across so that their labels stay inside the chart: the widest
+// name powerPointLabelInset from its left edge, the last value
+// officeLabelRightInset from its right one, the names Office's gap from the
+// axis. LibreOffice's rules keep it.
+func TestRender_OfficeLabelsInsideAcross(t *testing.T) {
+	r := typeset.Rect{Width: 300, Height: 200}
+	for _, rules := range []Rules{OfficeRules, LibreOfficeRules} {
+		c := officeChart(100, 200, 300)
+		c.Rules, c.PowerPoint = rules, rules == OfficeRules
+		c.Groups[0].Horizontal = true
+		c.PlotLayout = &ManualLayout{X: 0.1, Y: 0.1, Width: 0.9, Height: 0.7, Inner: true}
+		c.Groups[0].Series[0].Categories = Data{Values: strs("NAMES", "B", "C")}
+		c.Axes[0].Style = TextStyle{Size: 10, Color: typeset.Black}
+		c.Axes[1].Style = TextStyle{Size: 10, Color: typeset.Black}
+		b, frags := plotBounds(t, c, r)
+		if rules != OfficeRules {
+			if math.Abs(b.X-30) > 0.01 || math.Abs(b.Width-270) > 0.01 {
+				t.Errorf("LibreOffice: plot area %v, want it where the file puts it", b)
+			}
+			continue
+		}
+		left, right := math.Inf(1), math.Inf(-1)
+		walk(frags, 0, func(fr typeset.Fragment, _ int) {
+			if tx, ok := fr.(*typeset.Text); ok {
+				left, right = min(left, tx.Origin.X), max(right, tx.Origin.X+10*float64(len(tx.Glyphs)))
+			}
+		})
+		if got, want := b.X-(left+50), float64(powerPointSideLabelGap*10); math.Abs(got-want) > 0.01 {
+			t.Errorf("the widest name ends %.3f pt left of the axis, want %.3f", got, want)
+		}
+		if math.Abs(left-powerPointLabelInset) > 0.01 || math.Abs(300-right-officeLabelRightInset) > 0.01 {
+			t.Errorf("labels from %.3f to %.3f in a chart 300 pt wide, want %.3f to %.3f", left, right, powerPointLabelInset, 300-officeLabelRightInset)
+		}
+	}
+}
+
 // gappedAhem returns an index holding Ahem with a line gap of 0.2 em in
 // its hhea table: lines of 1.2 em, ascent 0.8 em, descent 0.2 em.
 func gappedAhem(t *testing.T) *text.Fonts {

@@ -503,6 +503,9 @@ func (rd *renderer) cartesian(avail typeset.Rect) {
 					inner = kept.grow(labelSides(all))
 				}
 			}
+		} else if pj == nil && x.vertical && rd.office() {
+			fit(false)
+			inner = rd.officeLabelsInside(inner, all)
 		}
 	}
 	fit(true)

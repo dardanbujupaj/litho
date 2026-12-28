@@ -679,7 +679,8 @@ func (rd *renderer) officeSideGap(st TextStyle) float64 {
 // automatic layout places: officeLabelGap from the axis, in Office's lines
 // (faceLineHeight). Under a flat plot area and a right-angled box (the
 // oblique view) that is the category axis under or over it and the value
-// axis beside it. Excel and Word keep LibreOffice's gap and line there,
+// axis beside it; under a flat one, the axes of bars that run across as
+// well. Excel and Word keep LibreOffice's gap and line there,
 // and so do labels the file turns and the turned view. The count of a flat
 // value axis reads the automatic layout's plot area before any label takes
 // room (powerPointFlatLength), so the gap does not move it.
@@ -715,15 +716,22 @@ func (rd *renderer) officeSideGap(st TextStyle) float64 {
 //     LibreOffice's gap: Office's gap puts them within 1 pt of PowerPoint's
 //     on all 49 slides of two decks, where LibreOffice's did on 20, every
 //     count and category label unmoved.
+//   - govdocs/pptx: 545393.pptx's bars across, PowerPoint: "0%" to "100%" in
+//     18 and 16 pt Times New Roman print 0.0 to 0.4 pt from where Office's
+//     gap puts them under the plot area, 3.2 to 3.8 pt lower than
+//     LibreOffice's; the names end 15.2 pt left of the axis, Office's gap
+//     15.1.
+//   - libreoffice/pptx: chart2/tdf48041.pptx's 12 pt Arial names end 9.8 pt
+//     left of the axis, Office's gap 10.2.
 //   - libreoffice/pptx: chart2/tdf116163.pptx turns its 18 pt Arial labels
 //     a quarter under a placed plot area; Office's gap moves them further
 //     from PowerPoint's print (layout 0.9116 to 0.8969).
 func (rd *renderer) powerPointPlacedLabels(d *dim) bool {
-	if !rd.office() || !rd.c.PowerPoint || rd.fixed == nil || d.category == d.vertical || d.style().Rotation != 0 {
+	if !rd.office() || !rd.c.PowerPoint || rd.fixed == nil || d.style().Rotation != 0 {
 		return false
 	}
 	pj := rd.threeD(rd.c.Groups[0])
-	return pj == nil || !pj.turned
+	return pj == nil || !pj.turned && d.category != d.vertical
 }
 
 // officeRoom returns bb, the plot area inner with its axis labels, grown
@@ -1523,6 +1531,61 @@ const powerPointLabelClearance = 5.68
 //     to 1.4 pt left of PowerPoint's, where without it they print 1.1 to
 //     11.2 pt left of them.
 const powerPointLabelInset = 3.4
+
+// officeLabelsInside returns inner, the plot area the file places for a flat
+// chart whose bars run across, moved and narrowed as Office does to keep the
+// labels dims lay out around it inside the chart: powerPointLabelInset from
+// its left edge, officeLabelRightInset from its right one. Labels the file
+// turns are left where they stand, and so is a plot area the labels leave no
+// width.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 545393.pptx's eighteenth slide, PowerPoint: bars in a
+//     plot area placed from 64.5 pt to the right edge of a chart 642 pt
+//     wide, labels in 18 pt Times New Roman. The value axis runs from 71.6 to
+//     614.0 pt, "Dec-08" starting 3.6 pt from the left edge and "100%" ending
+//     5.7 pt from the right one, both cut without the move.
+//   - libreoffice/pptx: chart2/tdf48041.pptx, PowerPoint: bars in a plot area
+//     placed 142 pt from the left edge under 12 pt Arial names up to 155 pt
+//     wide: the category axis stands at 167.3 pt, the widest name 1.7 pt
+//     from the left edge, and "5" ends 5.3 pt from the right one, where
+//     the placed plot area would leave it 3.3 pt.
+//   - The value labels left of the columns and lines of the placed plot
+//     areas of govdocs/pptx stay where the plot area puts them, down to 1.5
+//     pt from the edge: only bars across are moved.
+func (rd *renderer) officeLabelsInside(inner typeset.Rect, dims []*dim) typeset.Rect {
+	left, right := math.Inf(1), math.Inf(-1)
+	for _, d := range dims {
+		if d.table != nil {
+			continue
+		}
+		for _, l := range d.labels {
+			if l.b.style.Rotation != 0 {
+				continue
+			}
+			left = math.Min(left, l.cx-float64(l.b.w/2))
+			right = math.Max(right, l.cx+float64(l.b.w/2))
+		}
+	}
+	r := inner
+	if in := left - rd.page.X; in < powerPointLabelInset {
+		r.X += powerPointLabelInset - in
+		r.Width -= powerPointLabelInset - in
+	}
+	if in := rd.page.X + rd.page.Width - right; in < officeLabelRightInset {
+		r.Width -= officeLabelRightInset - in
+	}
+	if !above(r.Width, 4) {
+		return inner
+	}
+	return r
+}
+
+// officeLabelRightInset is the least distance, in points, Office keeps from
+// the last label of a value axis across a placed plot area to the chart's
+// right edge (officeLabelsInside): 5.3 and 5.7 pt on its two prints.
+const officeLabelRightInset = 5.5
 
 // officeLabelRoom returns the room the labels of x, a category axis under
 // the plot area, take below its line, their gap included: down to the
