@@ -1099,6 +1099,10 @@ func TestChartFromElement_StockLines(t *testing.T) {
 	if ud.Down.Fill == nil || math.Abs(ud.Down.Fill.Color.R-0x3f/255.0) > 0.002 || ud.Down.Border == nil || ud.Down.Border.Width != upDownOutline {
 		t.Errorf("down bars = %+v %+v, want #3F3F3F outlined in black", ud.Down.Fill, ud.Down.Border)
 	}
+	bare := readChart(t, chartXML("", "", `<c:stockChart>`+two+`<c:upDownBars><c:upBars/><c:downBars/></c:upDownBars></c:stockChart>`), false).Groups[0].UpDown
+	if bare == nil || bare.Up.Fill == nil || math.Abs(bare.Up.Fill.Color.R-0xf9/255.0) > 0.002 {
+		t.Errorf("up bars without a fill = %+v, want #F9F9F9", bare)
+	}
 	for _, w := range c.Warnings {
 		t.Errorf("warning %q", w.Message)
 	}
