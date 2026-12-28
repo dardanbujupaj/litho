@@ -230,8 +230,10 @@ func Substitute(family string) string {
 //     than Garamond 3.8% and 1.2%, Goudy Old Style 1.7% and 5.4%, Perpetua
 //     11.1% and 0.5%; DejaVu Serif Condensed than Rockwell 0.1% and 3.8%;
 //     Century Gothic than Poppins Light -2.2%; Noto Sans than Lucida Sans
-//     Unicode -3.4%; Noto Sans Mono than Consolas 9.1%, as every other
-//     fixed-pitch face.
+//     Unicode -3.4%; DejaVu Sans Mono than Consolas 9.5%, every other
+//     fixed-pitch face 9.1% or more.
+//   - govdocs/docx: 216/216688.docx sets code in Consolas, whose lines are
+//     1.17 em tall: DejaVu Sans Mono's are 1.16, Noto Sans Mono's 1.36.
 //   - No reference embeds a bold face of the seven families marked one, not
 //     one of the eight in Lucida Sans Unicode: Office thickens the regular
 //     face and keeps its widths. The titles of the theme Concourse, bold
@@ -264,7 +266,7 @@ var standIns = [...]struct {
 	{"poppins", "century gothic", false},
 	{"lucida sans unicode", "noto sans", true},
 	{"lucida sans", "noto sans", false},
-	{"consolas", "noto sans mono", false},
+	{"consolas", "dejavu sans mono", false},
 }
 
 // StandIn returns the family that stands in for family, one of Office's

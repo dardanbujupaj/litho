@@ -120,7 +120,8 @@ func TestWithOfficeFamilies_StandIns(t *testing.T) {
 	plain := newTestFonts(t,
 		fontFile{name: "a.ttf", data: namedFace("Noto Sans")}, fontFile{name: "b.ttf", data: namedFace("Caladea")},
 		fontFile{name: "c.ttf", data: namedFace("Carlito")}, fontFile{name: "d.ttf", data: namedFace("Selawik")},
-		fontFile{name: "e.ttf", data: namedFace("Liberation Sans")})
+		fontFile{name: "e.ttf", data: namedFace("Liberation Sans")}, fontFile{name: "f.ttf", data: namedFace("Noto Sans Mono")},
+		fontFile{name: "g.ttf", data: namedFace("DejaVu Sans Mono")})
 	office := plain.WithOfficeFamilies()
 	for _, tc := range []struct {
 		f    *Fonts
@@ -131,6 +132,7 @@ func TestWithOfficeFamilies_StandIns(t *testing.T) {
 		{office, "corbel", "Carlito"},
 		{office, "Segoe UI", "Selawik"},
 		{office, "Arial Unicode MS", "Liberation Sans"},
+		{office, "Consolas", "DejaVu Sans Mono"},
 		{office, "No Such Font", "Noto Sans"},
 		{plain, "Constantia", "Noto Sans"},
 	} {
