@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -67,19 +68,6 @@ const (
 // in points. Anti-DoS guard, not spec-mandated: a line of tabs at a
 // smaller interval takes thousands of stops.
 const minDefaultTab = 1
-
-// maxParagraphs caps the paragraphs of a text body laid out. Anti-DoS
-// guard, not spec-mandated: a slide's text box shows a few dozen.
-const maxParagraphs = 4096
-
-// maxRuns caps the runs of a paragraph laid out. Anti-DoS guard, not
-// spec-mandated: a paragraph holds a few dozen runs.
-const maxRuns = 4096
-
-// maxBodyText caps the characters of a text body laid out. Anti-DoS
-// guard, not spec-mandated: a full slide of 10-point text holds about
-// 5,000 characters.
-const maxBodyText = 1 << 18
 
 // fixedLineFactor is a line's height over its largest font size when
 // the line's height does not follow the faces' metrics: Impress's
@@ -482,7 +470,10 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 // text is not warped, with a warning. The links of the text keep their
 // unwarped places.
 func (b *builder) warpText(body *TextBody, box typeset.Rect, m typeset.Matrix, block float64, frags []typeset.Fragment) ([]typeset.Fragment, bool) {
-	lanes := shape.WarpLanes(body.Warp, box)
+	lanes, cut := shape.WarpLanesCut(body.Warp, box)
+	if cut {
+		b.warn(warn.LimitReached, warn.Approximated, "warped text follows the start of a path of too many points or lines")
+	}
 	if lanes == nil {
 		if body.Warp.Custom != nil || body.Warp.Preset != "textNoShape" {
 			b.warn(warn.ContentUnsupported, warn.Approximated, "warped text of an unknown shape is drawn unwarped")
@@ -512,7 +503,7 @@ func (b *builder) warpText(body *TextBody, box typeset.Rect, m typeset.Matrix, b
 	}
 	b.warped += cost
 	if body.WarpFill != nil || body.WarpLine != nil {
-		out = b.paintWarped(body, box, out, 0)
+		out = b.paintWarped(body, box, out)
 	}
 	return out, true
 }
@@ -520,12 +511,12 @@ func (b *builder) warpText(body *TextBody, box typeset.Rect, m typeset.Matrix, b
 // paintWarped returns the warped text frags with each glyph outline
 // filled by body.WarpFill, fitted to the shape's box, and stroked by
 // body.WarpLine; glyphs set on a path as text keep their colour.
-func (b *builder) paintWarped(body *TextBody, box typeset.Rect, frags []typeset.Fragment, depth int) []typeset.Fragment {
+func (b *builder) paintWarped(body *TextBody, box typeset.Rect, frags []typeset.Fragment) []typeset.Fragment {
 	out := make([]typeset.Fragment, 0, len(frags))
 	for _, f := range frags {
 		switch v := f.(type) {
 		case *typeset.Path:
-			if v.Fill == nil || depth > maxGroupDepth {
+			if v.Fill == nil {
 				out = append(out, v)
 				continue
 			}
@@ -542,7 +533,7 @@ func (b *builder) paintWarped(body *TextBody, box typeset.Rect, frags []typeset.
 				continue
 			}
 			g := *v
-			g.Content = b.paintWarped(body, box, v.Content, depth+1)
+			g.Content = b.paintWarped(body, box, v.Content)
 			out = append(out, &g)
 		default:
 			out = append(out, f)
@@ -663,11 +654,8 @@ func (b *builder) widestWrapped(body *TextBody, lay *laidBody, lw, lh float64, f
 // widest line when every line starts at the left.
 func (b *builder) widestLine(frags []typeset.Fragment) float64 {
 	right := 0.0
-	var walk func([]typeset.Fragment, typeset.Matrix, int)
-	walk = func(frags []typeset.Fragment, m typeset.Matrix, depth int) {
-		if depth > maxGroupDepth {
-			return
-		}
+	var walk func([]typeset.Fragment, typeset.Matrix)
+	walk = func(frags []typeset.Fragment, m typeset.Matrix) {
 		for _, f := range frags {
 			switch v := f.(type) {
 			case *typeset.Text:
@@ -687,11 +675,11 @@ func (b *builder) widestLine(frags []typeset.Fragment) float64 {
 				if gm == (typeset.Matrix{}) {
 					gm = typeset.Identity
 				}
-				walk(v.Content, then(gm, m), depth+1)
+				walk(v.Content, then(gm, m))
 			}
 		}
 	}
-	walk(frags, typeset.Identity, 0)
+	walk(frags, typeset.Identity)
 	return right
 }
 
@@ -767,15 +755,12 @@ func (b *builder) naturalWidth(body *TextBody, f fit) float64 {
 func (b *builder) contentWidth(body *TextBody, f fit, words bool) float64 {
 	best := 0.0
 	for i := range body.Paragraphs {
-		if i >= maxParagraphs {
+		if b.ctx.Err() != nil {
 			break
 		}
 		p := &body.Paragraphs[i]
 		var runs []text.ParagraphRun
 		for k := range p.Runs {
-			if k >= maxRuns {
-				break
-			}
 			r := &p.Runs[k]
 			ts := b.textStyle(&r.Style, f.font)
 			if r.Break {
@@ -942,10 +927,6 @@ func scaledSize(s, k float64) float64 {
 // at the scaling f, nil when the layout fails.
 func (b *builder) layoutBody(body *TextBody, w, h float64, f fit) *laidBody {
 	paras := body.Paragraphs
-	if len(paras) > maxParagraphs {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a text body has more than %d paragraphs; the rest are left out", maxParagraphs))
-		paras = paras[:maxParagraphs]
-	}
 	root := css.Initial()
 	root.Display = css.Block
 	root.Width = css.Pts(w)
@@ -966,9 +947,17 @@ func (b *builder) layoutBody(body *TextBody, w, h float64, f fit) *laidBody {
 	b.recode = map[string]recoded{}
 	tree := &layout.Node{Kind: layout.Element, Style: root, ID: "slides-body"}
 	nums := numbers(paras)
-	budget := maxBodyText
+	flow := b.flow
+	defer func() {
+		// The flow is the body's own: what is kept of its layout holds none.
+		b.mem.Release(b.flow - flow)
+		b.flow = flow
+	}()
 	for i := range paras {
-		tree.Children = append(tree.Children, b.paragraph(&paras[i], i, len(paras), body, f, nums[i], &budget))
+		if b.ctx.Err() != nil {
+			return nil
+		}
+		tree.Children = append(tree.Children, b.paragraph(&paras[i], i, len(paras), body, f, nums[i]))
 	}
 	res, err := layout.Part(b.ctx, tree, b.fonts, layout.Options{
 		Page:     layout.PageBox{Width: min(max(w, 1), office.MaxPageSide), Height: office.MaxPageSide},
@@ -980,6 +969,9 @@ func (b *builder) layoutBody(body *TextBody, w, h float64, f fit) *laidBody {
 		EffectPixels: &b.effectPixels,
 	})
 	if err != nil {
+		if limits.Stops(err) && b.slide != nil {
+			err = fmt.Errorf("the text of shape %s on slide %d: %w", quote(b.holder), b.number, err)
+		}
 		if !limits.Stop(b.ctx, err) {
 			b.warn(warn.TextNotLaidOut, warn.Omitted, "a text body could not be laid out: "+err.Error())
 		}
@@ -1638,11 +1630,11 @@ func (b *builder) measureDrawn(runs []Run, ts text.Style, k float64) (text.Metri
 		if rs.Size != ts.Size {
 			continue
 		}
-		t := r.Text
-		if n := utf8.RuneCountInString(t); n > left {
-			t = string([]rune(t)[:left])
+		s := r.Text
+		if n := utf8.RuneCountInString(s); n > left {
+			s = string([]rune(s)[:left])
 		}
-		left -= utf8.RuneCountInString(t)
+		left -= utf8.RuneCountInString(s)
 		st := ts
 		st.Families, st.Weight, st.Italic, st.Lang = rs.Families, rs.Weight, rs.Italic, rs.Lang
 		st.Fallback = b.doc.Fallback
@@ -1651,7 +1643,7 @@ func (b *builder) measureDrawn(runs []Run, ts text.Style, k float64) (text.Metri
 			m.Descent = max(m.Descent, float64(em.Descent*st.Size))
 			continue
 		}
-		in = append(in, text.ParagraphRun{Text: t, Style: st})
+		in = append(in, text.ParagraphRun{Text: s, Style: st})
 	}
 	if len(in) == 0 {
 		return m, m.Ascent+m.Descent > 0
@@ -1741,10 +1733,16 @@ func drawsAll(fc *text.Face, s string) bool {
 // point: a shaped bound within it of a face's own is that face's.
 const shapedGrid = 1.0 / 64
 
-// maxMeasuredText caps the characters of a paragraph shaped to find the
-// faces that draw it. Anti-DoS guard, not spec-mandated: the faces of a
-// paragraph show in its first characters, and a slide's paragraph seldom
-// holds more.
+// maxMeasuredText is how many characters at the start of a paragraph's text
+// are shaped to find the faces that draw it: a face that draws a character far
+// into the text is no face of its lines, and all of the text is drawn whatever
+// its lines measure.
+//
+// # Corpus evidence
+//
+//   - probe, odp: a run of 1,200 Latin characters in Liberation Sans 12 with a
+//     check mark near its end, which another face draws: Impress spaces its
+//     lines 13.4 points apart throughout, as without the mark.
 const maxMeasuredText = 1024
 
 // maxLineSpacing caps a proportional line spacing. Anti-DoS guard, not
@@ -2186,14 +2184,11 @@ func powerPointHeavy(family string, bold bool, size float64, solid bool) (top, t
 }
 
 // paragraph returns the block of the i-th of n paragraphs of body at the
-// scaling f, number its list number, budget the characters left to lay
-// out.
-func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, number int, budget *int) *layout.Node {
+// scaling f, number its list number. The styles of its runs are charged as
+// they are made ([builder.takeStyle]); a refusal leaves the rest out and stops
+// the conversion.
+func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, number int) *layout.Node {
 	runs := p.Runs
-	if len(runs) > maxRuns {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a paragraph has more than %d runs; the rest are left out", maxRuns))
-		runs = runs[:maxRuns]
-	}
 	// The style the line heights and the bullet follow: the largest run's,
 	// the first run's for the bullet, the paragraph's own when empty.
 	first := &p.Style
@@ -2231,6 +2226,7 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 	}
 	size := bigTS.Size
 
+	b.takeStyle()
 	st := css.Initial()
 	st.Display = css.Block
 	st.FontFamilies = bigTS.Families
@@ -2316,13 +2312,16 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 	}
 	st.Margin[start], st.Margin[end] = css.Pts(ml), css.Pts(mr)
 	st.TextIndent = css.Pts(indent + shift)
+	if !b.takeFlow(len(p.TabStops), int64(unsafe.Sizeof(css.TabStop{})), "tab stops") {
+		return &layout.Node{Kind: layout.Element, Style: st}
+	}
 	stops := make([]css.TabStop, 0, len(p.TabStops))
 	for _, t := range p.TabStops {
-		if pos := t - ml; pos >= 0 && !math.IsInf(pos, 0) && len(stops) < maxTabStops {
+		if pos := t - ml; pos >= 0 && !math.IsInf(pos, 0) {
 			stops = append(stops, css.TabStop{Pos: pos})
 		}
 	}
-	sortStops(stops)
+	slices.SortStableFunc(stops, func(a, b css.TabStop) int { return cmp.Compare(a.Pos, b.Pos) })
 	st.TabStops = stops
 	spacing := f.spacing
 	if powerPointKeepsParagraphSpace(b.doc, body) {
@@ -2383,8 +2382,18 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 	// holds already.
 	// Numbers a right-to-left row reads left to right sit in one
 	// left-to-right isolate of their own inside it, sub while it lasts.
+	// The rows of a paragraph share a style each way.
 	var row, sub *layout.Node
 	var rowKind Embedding
+	var rowStyles [EmbedLeftToRight + 1]*css.Style
+	newRow := func(e Embedding) *layout.Node {
+		if rowStyles[e] == nil {
+			b.takeStyle()
+			rowStyles[e] = rowStyle(st, e)
+		}
+		b.takeNodes(1)
+		return &layout.Node{Kind: layout.Element, Style: rowStyles[e]}
+	}
 	add := func(child *layout.Node, e Embedding, numbers bool) {
 		if e == EmbedNone {
 			row, sub = nil, nil
@@ -2392,7 +2401,7 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 			return
 		}
 		if row == nil || rowKind != e {
-			row, sub = &layout.Node{Kind: layout.Element, Style: rowStyle(st, e)}, nil
+			row, sub = newRow(e), nil
 			rowKind = e
 			node.Children = append(node.Children, row)
 		}
@@ -2402,7 +2411,7 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 			return
 		}
 		if sub == nil {
-			sub = &layout.Node{Kind: layout.Element, Style: rowStyle(st, EmbedLeftToRight)}
+			sub = newRow(EmbedLeftToRight)
 			row.Children = append(row.Children, sub)
 		}
 		sub.Children = append(sub.Children, child)
@@ -2412,15 +2421,33 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 		if !runs[k].Break {
 			texts[k] = b.fieldText(&runs[k])
 		}
+		// A field's text is the document's own once more, and the parts and
+		// the languages of a paragraph are read from copies of its text.
+		if !b.takeFlow(len(texts[k]), 2, "text") {
+			return node
+		}
+	}
+	// Its right-to-left text is read character by character.
+	units := 0
+	for k := range runs {
+		if unitRun(&runs[k], texts[k]) {
+			units += len(texts[k])
+		}
+	}
+	if !b.takeFlow(units, int64(unsafe.Sizeof(unitChar{})), "right-to-left text") {
+		return node
 	}
 	cuts := languageParts(runs, texts)
 	for k := range runs {
 		r := &runs[k]
 		if r.Break {
 			row, sub = nil, nil
+			if !b.takeNodes(1) {
+				break
+			}
 			bs := st
 			if runLines {
-				if rl := b.runLine(p, runs, k, lf, body); rl != st.RunLine {
+				if rl := b.runLine(p, runs, k, lf, body); rl != st.RunLine && b.takeStyle() {
 					c := *st
 					c.RunLine = rl
 					bs = &c
@@ -2433,11 +2460,9 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 		if s == "" {
 			continue
 		}
-		if utf8.RuneCountInString(s) > *budget {
-			b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a text body has more than %d characters; the rest are left out", maxBodyText))
+		if !b.takeStyle() {
 			break
 		}
-		*budget -= utf8.RuneCountInString(s)
 		is := b.inline(st, &r.Style, f.font)
 		switch r.Embedding {
 		case EmbedRightToLeft:
@@ -2484,14 +2509,19 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 		if cuts != nil && cuts[k] != nil {
 			parts = cuts[k]
 		}
+		var ltr *css.Style
 		for _, pt := range parts {
 			ps := is
 			if pt.embedding != r.Embedding || pt.numbers {
 				// A part read left to right is laid as the paragraph's own
 				// text in its row, or in the numbers' isolate.
-				c := *is
-				c.Direction, c.UnicodeBidi = css.LTR, css.BidiNormal
-				ps = &c
+				if ltr == nil {
+					b.takeStyle()
+					c := *is
+					c.Direction, c.UnicodeBidi = css.LTR, css.BidiNormal
+					ltr = &c
+				}
+				ps = ltr
 			}
 			// PowerPoint sets a run's East Asian characters in its East
 			// Asian typeface and the others in its Latin one.
@@ -2499,8 +2529,14 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 			if kids == nil {
 				kids = []*layout.Node{{Kind: layout.Text, Style: ps, Text: pt.text}}
 			}
+			if !b.takeNodes(1 + len(kids)) {
+				return node
+			}
 			for _, tn := range kids {
-				office.SymbolNode(tn, b.fonts, b.symbolRule(), b.symbols)
+				ns := tn.Style
+				if office.SymbolNode(tn, b.fonts, b.symbolRule(), b.symbols); tn.Style != ns {
+					b.takeStyle()
+				}
 			}
 			run := &layout.Node{Kind: layout.Element, Style: ps, Lang: r.Style.Lang, Href: href, Children: kids}
 			if href != "" {
@@ -2539,6 +2575,31 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 		b.bullet(node, p, first, lead, runLines, f, number, indent, shift)
 	}
 	return node
+}
+
+// takeStyle charges one computed style of the text body being laid out to the
+// memory budget, false when it refuses. A run in its own style is one, and
+// with it stand the few variants its breaks and its East Asian characters take.
+func (b *builder) takeStyle() bool {
+	return b.takeFlow(1, limits.StyleCost, "computed styles")
+}
+
+// takeNodes charges count nodes of the layout tree of the text body being laid
+// out, each with its place in its parent's children, to the memory budget,
+// false when it refuses.
+func (b *builder) takeNodes(count int) bool {
+	const size = int64(unsafe.Sizeof(layout.Node{}) + unsafe.Sizeof((*layout.Node)(nil)))
+	return b.takeFlow(count, size, "layout nodes")
+}
+
+// takeFlow charges count parts of the text body being laid out, of size bytes
+// each, to the memory budget until it is, false when it refuses.
+func (b *builder) takeFlow(count int, size int64, what string) bool {
+	if !b.mem.Take(int64(count), size, what) {
+		return false
+	}
+	b.flow += int64(count) * size
+	return true
 }
 
 // runLine returns the line box run k of runs takes on a line of paragraph
@@ -2833,20 +2894,6 @@ func pctLine(size float64) float64 {
 	return float64(size * fixedLineFactor)
 }
 
-// maxTabStops caps a paragraph's tab stops. Anti-DoS guard, not
-// spec-mandated: DrawingML stops at 32 (21.1.2.2.13 tabLst).
-const maxTabStops = 64
-
-// sortStops sorts tab stops by position, insertion sort over a short
-// list.
-func sortStops(s []css.TabStop) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j].Pos < s[j-1].Pos; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
-}
-
 // hasText reports whether runs hold a character to draw: Impress draws
 // no bullet on an empty paragraph.
 func hasText(runs []Run) bool {
@@ -2952,10 +2999,10 @@ func quote(s string) string {
 // scale (TextBody.ShrinkGroup).
 func (b *builder) groupFits(shapes []*Shape) map[int]fit {
 	var out map[int]fit
-	var walk func(shapes []*Shape, depth int)
-	walk = func(shapes []*Shape, depth int) {
+	var walk func(shapes []*Shape)
+	walk = func(shapes []*Shape) {
 		for _, s := range shapes {
-			if s == nil || !finite(s.Box) || depth > maxGroupDepth || b.ctx.Err() != nil {
+			if s == nil || !finite(s.Box) || b.ctx.Err() != nil {
 				continue
 			}
 			if s.Kind == KindGroup {
@@ -2973,7 +3020,7 @@ func (b *builder) groupFits(shapes []*Shape) map[int]fit {
 					kk.Box = kidBox(k, child, s.Box, sx, sy)
 					kids = append(kids, &kk)
 				}
-				walk(kids, depth+1)
+				walk(kids)
 				continue
 			}
 			t := s.Text
@@ -2985,6 +3032,7 @@ func (b *builder) groupFits(shapes []*Shape) map[int]fit {
 			if t.Vertical.Vertical() {
 				w, h = h, w
 			}
+			b.holder = s.Name
 			f := b.fitBody(t, w, h)
 			if out == nil {
 				out = map[int]fit{}
@@ -2994,7 +3042,7 @@ func (b *builder) groupFits(shapes []*Shape) map[int]fit {
 			}
 		}
 	}
-	walk(shapes, 0)
+	walk(shapes)
 	return out
 }
 

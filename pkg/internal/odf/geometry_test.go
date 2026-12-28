@@ -3,12 +3,13 @@ package odf
 import (
 	"context"
 	"math"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // geometryXML wraps an enhanced geometry's attributes and equations.
@@ -23,7 +24,7 @@ func parseGeometryXML(t testing.TB, s string) *shape.Geometry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ParseGeometry(el)
+	return ParseGeometry(nil, el)
 }
 
 // ends returns the end points of a path's operations.
@@ -150,7 +151,7 @@ func TestParseGeometry_Types(t *testing.T) {
 			t.Errorf("%s: %+v", tt.xml, g)
 		}
 	}
-	if ParseGeometry(nil) != nil {
+	if ParseGeometry(nil, nil) != nil {
 		t.Error("a nil element has a geometry")
 	}
 }
@@ -181,14 +182,35 @@ func TestParseGeometry_OpenSubpaths(t *testing.T) {
 	}
 }
 
-// TestParseGeometry_SignsNestedTooDeep stops a formula of a long run of
-// signs at the nesting cap: each sign recursed once more, as deep as the
-// formula is long.
-func TestParseGeometry_SignsNestedTooDeep(t *testing.T) {
+// TestParseGeometry_LongFormulas evaluates a sum of thousands of terms and
+// signs nested past a hundred levels, and refuses the ones nested deeper than
+// the conversion allows.
+func TestParseGeometry_LongFormulas(t *testing.T) {
 	t.Parallel()
-	formula := strings.Repeat("+", 10*maxFormulaDepth) + "1"
-	g := parseGeometryXML(t, geometryXML(`draw:enhanced-path="M ?f0 0 L 1 1"`, `<draw:equation draw:name="f0" draw:formula="`+formula+`"/>`))
-	if g == nil || g.Custom == nil || !slices.Contains(g.Custom.Unresolved, "(formula nested too deep)") {
-		t.Fatalf("geometry %+v, want the formula reported nested too deep", g)
+	of := func(mem *limits.Budget, formula string) *shape.Geometry {
+		el, err := ParseXML(context.Background(), []byte(geometryXML(`draw:enhanced-path="M ?f0 0 L 1 1" svg:viewBox="0 0 100 100"`, `<draw:equation draw:name="f0" draw:formula="`+formula+`"/>`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ParseGeometry(mem, el)
+	}
+	for name, c := range map[string]struct {
+		formula string
+		want    float64
+	}{
+		"sum": {strings.Repeat("0.001+", 5000) + "1", 6}, "signs": {strings.Repeat("+-", 100) + "7", 7}, "parentheses": {strings.Repeat("(", 200) + "3" + strings.Repeat(")", 200), 3},
+	} {
+		g := of(nil, c.formula)
+		if err := shape.Check(g); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := shape.Paths(g, typeset.Rect{Width: 100, Height: 100})[0].Ops[0].P[0].X; math.Abs(got-c.want) > 1e-6 {
+			t.Errorf("%s = %v, want %v", name, got, c.want)
+		}
+	}
+	_, mem, end := limits.WithBudget(t.Context(), models.Limits{})
+	defer end()
+	if of(mem, strings.Repeat("-", 5000)+"1"); limits.Field(mem.Err()) != "MaxConvertDepth" {
+		t.Errorf("a formula of 5,000 signs ended with %v", mem.Err())
 	}
 }

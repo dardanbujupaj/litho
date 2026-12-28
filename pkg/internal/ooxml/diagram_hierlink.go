@@ -73,12 +73,13 @@ func (e *engine) drawLinks() {
 				}
 			}
 		}
-		fx, fy, fw, fh, ok1 := absBox(from)
-		tx, ty, tw, th, ok2 := absBox(l.to)
-		px, py, ok3 := absOrigin(l.container)
-		if !ok1 || !ok2 || !ok3 {
-			continue
+		if e.step() {
+			return
 		}
+		fx, fy := absOrigin(from)
+		tx, ty := absOrigin(l.to)
+		px, py := absOrigin(l.container)
+		fw, fh, tw, th := from.W, from.H, l.to.W, l.to.H
 		// The line is found in the tree's own frame, where it grows down,
 		// and turned back.
 		fx, fy, fw, fh = l.toTree(fx, fy, fw, fh)
@@ -167,22 +168,10 @@ func linkLines(style, parent *DiagramShape, pts [][2]int64, px, py int64) *Diagr
 	return g
 }
 
-// absBox returns a shape's box in the diagram's coordinates.
-func absBox(s *DiagramShape) (x, y, w, h int64, ok bool) {
-	x, y, ok = absOrigin(s)
-	return x, y, s.W, s.H, ok
-}
-
-// absOrigin returns a shape's top left corner in the diagram's coordinates,
-// false when its chain of parents is longer than a diagram nests.
-func absOrigin(s *DiagramShape) (int64, int64, bool) {
-	var x, y int64
-	for i := 0; s != nil; i++ {
-		if i >= maxDiagramDepth*4 {
-			return 0, 0, false
-		}
+// absOrigin returns a shape's top left corner in the diagram's coordinates.
+func absOrigin(s *DiagramShape) (x, y int64) {
+	for ; s != nil; s = s.parent {
 		x, y = x+s.X, y+s.Y
-		s = s.parent
 	}
-	return x, y, true
+	return x, y
 }

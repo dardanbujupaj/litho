@@ -1,12 +1,12 @@
 package pptx
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -64,9 +64,17 @@ func kid(el *ooxml.Element, local string) *ooxml.Element {
 }
 
 // shapeList reads the shapes of the shape tree or group tree into out, in
-// stacking order (ECMA-376 Part 1, 19.3.1.45 spTree). It stops with
-// errStop past [maxShapes].
-func (r *reader) shapeList(out *[]*slides.Shape, c *shapeCtx, tree *ooxml.Element, depth int) error {
+// stacking order (ECMA-376 Part 1, 19.3.1.45 spTree), each charged to the
+// memory budget. A tree inside another, a group's or that of the drawing part
+// of a chart or a diagram, counts against [models.Limits.MaxConvertDepth]: a
+// part holds its own nesting alone, and parts that name one another in a chain
+// add theirs up.
+func (r *reader) shapeList(out *[]*slides.Shape, c *shapeCtx, tree *ooxml.Element) error {
+	r.depth++
+	defer func() { r.depth-- }()
+	if limit := r.mem.Limits().MaxConvertDepth; r.depth > limit {
+		return r.mem.Refuse(limits.TooDeep(limit))
+	}
 	for _, el := range tree.Kids() {
 		if el.Space != c.ns {
 			continue
@@ -82,10 +90,8 @@ func (r *reader) shapeList(out *[]*slides.Shape, c *shapeCtx, tree *ooxml.Elemen
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		r.shapes++
-		if r.shapes > maxShapes {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the presentation holds more than %d shapes: the rest are left out", maxShapes))
-			return errStop
+		if !r.model.Take(1, slides.ShapeSize, "shapes") {
+			return r.mem.Err()
 		}
 		if hidden(el) {
 			continue
@@ -101,9 +107,9 @@ func (r *reader) shapeList(out *[]*slides.Shape, c *shapeCtx, tree *ooxml.Elemen
 		case "pic":
 			s = r.picture(c, el)
 		case "graphicFrame":
-			s, err = r.graphicFrame(c, el, depth)
+			s, err = r.graphicFrame(c, el)
 		case "grpSp":
-			s, err = r.group(c, el, depth)
+			s, err = r.group(c, el)
 		}
 		if err != nil {
 			return err
@@ -521,11 +527,7 @@ func fixGradient(s *slides.Shape, chain []*ooxml.Element, turn float64) {
 // group reads a p:grpSp (19.3.1.22): its box and child space, and its
 // members in the child space; members with grpFill take the group's
 // fill.
-func (r *reader) group(c *shapeCtx, el *ooxml.Element, depth int) (*slides.Shape, error) {
-	if depth >= maxGroupDepth {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("shape groups nested deeper than %d are left out", maxGroupDepth))
-		return nil, nil
-	}
+func (r *reader) group(c *shapeCtx, el *ooxml.Element) (*slides.Shape, error) {
 	nv := nvProps(el)
 	s := &slides.Shape{Kind: slides.KindGroup, Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
@@ -541,7 +543,7 @@ func (r *reader) group(c *shapeCtx, el *ooxml.Element, depth int) (*slides.Shape
 	if f, ok := r.fillOf(&fillCtx{sc: c.sc, part: c.part, group: c.group}, pr); ok {
 		inner.group = &f
 	}
-	if err := r.shapeList(&s.Kids, &inner, el, depth+1); err != nil {
+	if err := r.shapeList(&s.Kids, &inner, el); err != nil {
 		return nil, err
 	}
 	c.title = inner.title

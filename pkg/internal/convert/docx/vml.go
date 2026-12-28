@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -634,7 +635,7 @@ func (d *document) vmlCustom(k *ooxml.Element) *shape.Geometry {
 	if !ok {
 		return nil
 	}
-	c, problems := shape.VML(src)
+	c, problems := shape.VML(limits.BudgetFrom(d.ctx), src)
 	if len(problems) > 0 {
 		d.warn(warn.ContentUnsupported, warn.Approximated, "a VML shape's path is drawn in part: "+strings.Join(problems, "; "))
 	}

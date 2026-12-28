@@ -1,7 +1,6 @@
 package pptx
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -118,10 +117,6 @@ func (r *reader) legacyComments(name string) []slides.Comment {
 			continue
 		}
 		p := out[i].Comment
-		if len(p.Replies) >= typeset.MaxCommentReplies {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment thread holds more than %d replies; the rest are left out", typeset.MaxCommentReplies))
-			continue
-		}
 		p.Replies = append(p.Replies, rp.c)
 	}
 	return out
@@ -145,7 +140,7 @@ func (r *reader) commentAuthors() map[string]string {
 			continue
 		}
 		for _, e := range root.Kids() {
-			if (e.Is(nsP, "cmAuthor") || e.Is(nsP188, "author")) && len(r.authors) < typeset.MaxComments {
+			if e.Is(nsP, "cmAuthor") || e.Is(nsP188, "author") {
 				r.authors[attr(e, "id")] = attr(e, "name")
 			}
 		}
@@ -162,6 +157,7 @@ func (r *reader) modernComments(name string, slide *ooxml.Element) []slides.Comm
 		return nil
 	}
 	authors := r.commentAuthors()
+	shapes := shapesByID(slide)
 	var out []slides.Comment
 	for _, e := range root.Kids() {
 		if !e.Is(nsP188, "cm") {
@@ -177,15 +173,11 @@ func (r *reader) modernComments(name string, slide *ooxml.Element) []slides.Comm
 			if !rp.Is(nsP188, "reply") {
 				continue
 			}
-			if len(c.Replies) >= typeset.MaxCommentReplies {
-				r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment thread holds more than %d replies; the rest are left out", typeset.MaxCommentReplies))
-				break
-			}
 			if rc := r.comment(paragraphsText(rp.Child(nsP188, "txBody")), authors[attr(rp, "authorId")], attr(rp, "created")); rc != nil {
 				c.Replies = append(c.Replies, rc)
 			}
 		}
-		ox, oy := anchorOrigin(e, slide)
+		ox, oy := anchorOrigin(e, shapes)
 		pos := e.Child(nsP188, "pos")
 		x, _ := strconv.ParseFloat(attr(pos, "x"), 64)
 		y, _ := strconv.ParseFloat(attr(pos, "y"), 64)
@@ -196,10 +188,10 @@ func (r *reader) modernComments(name string, slide *ooxml.Element) []slides.Comm
 
 // anchorOrigin returns the top-left corner, in slide points, of the
 // shape a modern comment e is anchored to (ac:deMkLst, its last
-// ac:spMk's id naming a p:cNvPr of the slide), the slide's corner for a
+// ac:spMk's id naming one of shapes, the slide's by id), the slide's corner for a
 // comment on the slide or on a shape the slide does not hold. A shape in
 // a group is placed by its own offset.
-func anchorOrigin(e, slide *ooxml.Element) (float64, float64) {
+func anchorOrigin(e *ooxml.Element, shapes map[string]*ooxml.Element) (float64, float64) {
 	var id string
 	for _, k := range e.Child(nsAC, "deMkLst").Kids() {
 		if k.Is(nsAC, "spMk") || k.Is(nsAC, "picMk") || k.Is(nsAC, "graphicFrameMk") || k.Is(nsAC, "cxnSpMk") || k.Is(nsAC, "grpSpMk") {
@@ -209,26 +201,7 @@ func anchorOrigin(e, slide *ooxml.Element) (float64, float64) {
 	if id == "" {
 		return 0, 0
 	}
-	tree := slide.Find(nsP, "spTree")
-	steps := 0
-	var hit *ooxml.Element
-	var walk func(*ooxml.Element, int)
-	walk = func(el *ooxml.Element, depth int) {
-		if hit != nil || depth > maxGroupDepth || steps > maxCommentAnchorScan {
-			return
-		}
-		for _, k := range el.Kids() {
-			steps++
-			if shapeID(k) == id {
-				hit = k
-				return
-			}
-			if k.Is(nsP, "grpSp") {
-				walk(k, depth+1)
-			}
-		}
-	}
-	walk(tree, 0)
+	hit := shapes[id]
 	if hit == nil {
 		return 0, 0
 	}
@@ -236,6 +209,25 @@ func anchorOrigin(e, slide *ooxml.Element) (float64, float64) {
 	x, _ := strconv.ParseFloat(attr(off, "x"), 64)
 	y, _ := strconv.ParseFloat(attr(off, "y"), 64)
 	return x / emuPerPoint, y / emuPerPoint
+}
+
+// shapesByID returns the shapes of a slide's shape tree and its groups by the
+// id of their p:cNvPr, the first in document order of each.
+func shapesByID(slide *ooxml.Element) map[string]*ooxml.Element {
+	out := map[string]*ooxml.Element{}
+	var walk func(*ooxml.Element)
+	walk = func(el *ooxml.Element) {
+		for _, k := range el.Kids() {
+			if id := shapeID(k); id != "" && out[id] == nil {
+				out[id] = k
+			}
+			if k.Is(nsP, "grpSp") {
+				walk(k)
+			}
+		}
+	}
+	walk(slide.Find(nsP, "spTree"))
+	return out
 }
 
 // shapeID returns the id of the p:cNvPr of the shape el, in its
@@ -248,11 +240,6 @@ func shapeID(el *ooxml.Element) string {
 	}
 	return ""
 }
-
-// maxCommentAnchorScan bounds the shapes the search for a comment's
-// anchor visits. Anti-DoS guard, not spec-mandated: a slide holds tens of
-// shapes, and the cap stays below the slide's own shape cap.
-const maxCommentAnchorScan = 100_000
 
 // markerBox returns the box of a comment's marker whose corner is (x, y).
 func markerBox(x, y float64) typeset.Rect {
@@ -282,23 +269,12 @@ func paragraphsText(body *ooxml.Element) string {
 }
 
 // comment returns the comment of text body by author, dated by the
-// xsd:dateTime date, counted against [typeset.MaxComments]; nil for one
-// without text or past the cap, with a warning.
+// xsd:dateTime date, charged to the memory budget; nil for one without text.
 func (r *reader) comment(body, author, date string) *typeset.Comment {
-	if r.comments >= typeset.MaxComments {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the presentation holds more than %d comments; the annotations of the rest are left out", typeset.MaxComments))
+	if strings.TrimSpace(body) == "" || !r.model.Take(1, slides.CommentSize+int64(len(body)), "comments") {
 		return nil
 	}
-	body, cut := office.CommentText(body)
-	author, cutAuthor := office.CommentText(author)
-	if cut || cutAuthor {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment holds more than %d bytes of text; its annotation leaves the rest out", typeset.MaxCommentText))
-	}
-	if strings.TrimSpace(body) == "" {
-		return nil
-	}
-	r.comments++
-	c := &typeset.Comment{Author: author, Text: body}
+	c := &typeset.Comment{Author: strings.ToValidUTF8(author, "\uFFFD"), Text: strings.ToValidUTF8(body, "\uFFFD")}
 	c.Date, c.Zoned = office.CommentDate(date)
 	return c
 }

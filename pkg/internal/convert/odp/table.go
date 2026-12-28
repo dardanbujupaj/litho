@@ -1,15 +1,15 @@
 package odp
 
 import (
-	"fmt"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // tableRow is one table:table-row read, before the columns are known.
@@ -28,7 +28,6 @@ type tableRow struct {
 func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Table {
 	var cols []float64
 	var rows []tableRow
-	budget := maxTableCells
 	var walk func(el *odf.Element, depth int)
 	walk = func(el *odf.Element, depth int) {
 		if depth > odf.MaxDepth {
@@ -38,10 +37,11 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 			switch {
 			case k.Is(odf.NSTable, "table-column"):
 				w, _ := odf.Length(r.styles.Resolve(pc.scope, odf.FamilyColumn, k.A(odf.NSTable, "style-name"), odf.ColumnProps).Get("style:column-width"))
-				for range min(repeatCount(k, "number-columns-repeated"), budget) {
-					cols = append(cols, w)
-					budget--
+				n := repeatCount(k, "number-columns-repeated")
+				if !r.model.Take(n, int64(unsafe.Sizeof(w)), "table columns") {
+					return
 				}
+				cols = append(cols, slices.Repeat([]float64{w}, n)...)
 			case k.Is(odf.NSTable, "table-row"):
 				rp := r.styles.Resolve(pc.scope, odf.FamilyRow, k.A(odf.NSTable, "style-name"), odf.RowProps)
 				h, ok := odf.Length(rp.Get("style:row-height"))
@@ -51,18 +51,18 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 				var cells []*odf.Element
 				for _, c := range k.Children {
 					if c.Is(odf.NSTable, "table-cell") || c.Is(odf.NSTable, "covered-table-cell") {
-						for range min(repeatCount(c, "number-columns-repeated"), budget) {
-							cells = append(cells, c)
-							budget--
+						n := repeatCount(c, "number-columns-repeated")
+						if !r.model.Take(n, int64(unsafe.Sizeof(c)), "table cells") {
+							return
 						}
+						cells = append(cells, slices.Repeat([]*odf.Element{c}, n)...)
 					}
 				}
-				// A row of no cells still takes a cell of the grid, which
-				// the columns pad it to.
-				for range min(repeatCount(k, "number-rows-repeated"), max(budget, 0)/max(len(cells), 1)) {
-					rows = append(rows, tableRow{height: h, cells: cells})
-					budget -= max(len(cells), 1)
+				n := repeatCount(k, "number-rows-repeated")
+				if !r.model.Take(n, int64(unsafe.Sizeof(tableRow{})), "table rows") {
+					return
 				}
+				rows = append(rows, slices.Repeat([]tableRow{{height: h, cells: cells}}, n)...)
 			case k.Is(odf.NSTable, "table-columns"), k.Is(odf.NSTable, "table-header-columns"), k.Is(odf.NSTable, "table-column-group"),
 				k.Is(odf.NSTable, "table-rows"), k.Is(odf.NSTable, "table-header-rows"), k.Is(odf.NSTable, "table-row-group"):
 				walk(k, depth+1)
@@ -74,16 +74,11 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 	for _, row := range rows {
 		n = max(n, len(row.cells))
 	}
-	// Every row is padded to the widest: the grid, not the cells read,
-	// holds the cap.
-	if n > 0 && len(rows) > maxTableCells/n {
-		rows = rows[:maxTableCells/n]
-		budget = 0
-	}
-	if budget <= 0 {
-		r.warn("table-cells", warn.LimitReached, warn.Omitted, fmt.Sprintf("table cells past %d are not read", maxTableCells))
-	}
 	if len(rows) == 0 {
+		return nil
+	}
+	// Every row is padded to the widest.
+	if !r.model.Take(len(rows), int64(n)*slides.CellSize, "table cells") {
 		return nil
 	}
 	for len(cols) < n {
@@ -108,6 +103,9 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 	for i, row := range rows {
 		tr := slides.TableRow{Height: heights[i]}
 		for j := range n {
+			if !r.tick() {
+				return nil
+			}
 			var c *odf.Element
 			if j < len(row.cells) {
 				c = row.cells[j]
@@ -119,15 +117,19 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 	return out
 }
 
+// maxRepeat bounds a repetition or a span: 2^30, which keeps a cell's index
+// plus its span within 32 bits. No table loses a cell by it: a span this long
+// reaches past every grid, and the memory budget holds no such repetition.
+const maxRepeat = 1 << 30
+
 // repeatCount returns a repetition or span attribute of el, at least 1 and
-// at most [maxTableCells], past which a span reaches beyond every grid
-// alike: the cap keeps a cell's index plus its span within 32 bits.
+// at most [maxRepeat].
 func repeatCount(el *odf.Element, local string) int {
 	n, err := intconv.Atoi(el.A(odf.NSTable, local))
 	if err != nil || n < 1 {
 		return 1
 	}
-	return min(n, maxTableCells)
+	return min(n, maxRepeat)
 }
 
 // fillSizes shares what total leaves of the sizes set among those at 0.
@@ -167,17 +169,17 @@ func (r *reader) template(t *odf.Element) tableTemplate {
 	if name == "" {
 		return tableTemplate{}
 	}
-	var el *odf.Element
-	for _, part := range []*odf.Element{r.pkg.Styles, r.pkg.Content} {
-		for _, k := range odf.Section(part, "styles").All(odf.NSTable, "table-template") {
-			if k.A(odf.NSTable, "name") == name || k.A(odf.NSText, "style-name") == name {
-				el = k
+	if r.templates == nil {
+		// The templates of styles.xml go first, and the last of a name.
+		r.templates = map[string]*odf.Element{}
+		for _, part := range []*odf.Element{r.pkg.Content, r.pkg.Styles} {
+			for _, k := range odf.Section(part, "styles").All(odf.NSTable, "table-template") {
+				r.templates[k.A(odf.NSTable, "name")] = k
+				r.templates[k.A(odf.NSText, "style-name")] = k
 			}
 		}
-		if el != nil {
-			break
-		}
 	}
+	el := r.templates[name]
 	if el == nil {
 		return tableTemplate{}
 	}

@@ -2,7 +2,6 @@ package odp
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -10,7 +9,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -113,11 +111,10 @@ func (r *reader) blocks(el *odf.Element, tc *textCtx, lc listCtx, out *[]slides.
 		}
 		switch {
 		case k.Is(odf.NSText, "p"), k.Is(odf.NSText, "h"):
-			if r.paras >= maxParagraphs {
-				r.warn("too-many-paragraphs", warn.LimitReached, warn.Omitted, fmt.Sprintf("paragraphs past %d are not read", maxParagraphs))
+			// A refusal stops the conversion, which reports it.
+			if !r.model.Take(1, slides.ParagraphSize, "paragraphs") {
 				return
 			}
-			r.paras++
 			*out = append(*out, r.paragraph(k, tc, lc))
 			lc.first = false
 		case k.Is(odf.NSText, "list"):
@@ -243,24 +240,28 @@ func (r *reader) applyPara(ps *paraState, p odf.Props, direction bool) {
 		ps.rtl = false
 	}
 	if ts := p.Child("style:tab-stops"); ts != nil {
-		ps.tabs = nil
-		for _, t := range ts.All(odf.NSStyle, "tab-stop") {
-			v, ok := odf.Length(t.A(odf.NSStyle, "position"))
-			if !ok {
-				continue
-			}
-			if len(ps.tabs) >= maxTabStops {
-				r.warn("tab stops", warn.LimitReached, warn.Omitted, fmt.Sprintf("a paragraph's tab stops past %d are left out", maxTabStops))
-				break
-			}
-			ps.tabs = append(ps.tabs, v)
-		}
+		ps.tabs = r.tabStops(ts)
 	}
 }
 
-// maxTabStops bounds the tab stops of one paragraph: 64. Anti-DoS guard,
-// not spec-mandated: a slide's paragraph sets a handful.
-const maxTabStops = 64
+// tabStops returns the positions of the tab stops ts lists, read once for
+// every shape and level that inherits them. No reader writes through them.
+func (r *reader) tabStops(ts *odf.Element) []float64 {
+	if tabs, ok := r.tabs[ts]; ok {
+		return tabs
+	}
+	var tabs []float64
+	for _, t := range ts.All(odf.NSStyle, "tab-stop") {
+		if v, ok := odf.Length(t.A(odf.NSStyle, "position")); ok {
+			tabs = append(tabs, v)
+		}
+	}
+	if r.tabs == nil {
+		r.tabs = map[*odf.Element][]float64{}
+	}
+	r.tabs[ts] = tabs
+	return tabs
+}
 
 // runState is a run's style as its layers set it (ODF 1.3, Part 3, 17.7
 // style:text-properties), the automatic colour kept apart until the
@@ -638,6 +639,9 @@ func (r *reader) paragraph(p *odf.Element, tc *textCtx, lc listCtx) slides.Parag
 			out.Bullet = r.bullet(lc.style, lv, lc.item, lc.listStart)
 		}
 	}
+	if !r.model.Take(len(ps.tabs), slides.TabStopSize, "tab stops") {
+		return out
+	}
 	for _, t := range ps.tabs {
 		out.TabStops = append(out.TabStops, out.MarginLeft+t)
 	}
@@ -683,12 +687,10 @@ func (r *reader) paraLayers(ss *shapeStyle, lv int, name string) (paraState, run
 			rs.colored = true
 		}
 	}
-	if len(ss.paras) < maxShapeParaStyles {
-		if ss.paras == nil {
-			ss.paras = map[paraKey]paraResolved{}
-		}
-		ss.paras[k] = paraResolved{para: ps, run: rs}
+	if ss.paras == nil {
+		ss.paras = map[paraKey]paraResolved{}
 	}
+	ss.paras[k] = paraResolved{para: ps, run: rs}
 	return ps, rs
 }
 
@@ -715,6 +717,13 @@ func (r *reader) splitScripts(runs []slides.Run, scripts [][2]slides.RunStyle, r
 		return runs
 	}
 	if parts == nil {
+		return runs
+	}
+	n := 0
+	for _, p := range parts {
+		n += len(p)
+	}
+	if !r.model.Take(n, slides.RunSize, "text runs") {
 		return runs
 	}
 	out := make([]slides.Run, 0, len(runs))
@@ -763,7 +772,6 @@ type runWriter struct {
 	// collapsible white space after it writes nothing; collapsed reports
 	// that it is a collapsed space, which the paragraph's end trims.
 	space, collapsed bool
-	full             bool
 	// blank is the style of the last span that wrote nothing, which an
 	// empty paragraph's line takes; blanks counts those spans.
 	blank  *slides.RunStyle
@@ -787,10 +795,16 @@ func (w *runWriter) settle() {
 // collapses to nothing.
 func newRunWriter(r *reader) *runWriter { return &runWriter{r: r, space: true} }
 
+// textCost is what a byte of a run's text holds: the text, and the buffer it
+// is gathered in, which holds it twice while it grows.
+const textCost = 4
+
 // add appends run, merged into the last run when it has the same style,
-// link and no field.
+// link and no field, charging it and its text to the memory budget: a
+// field's text is the document's own once more. A refusal stops the
+// conversion, which reports it.
 func (w *runWriter) add(run slides.Run) {
-	if w.full {
+	if !w.r.model.Take(len(run.Text), textCost, "text") {
 		return
 	}
 	if n := len(w.runs); n > 0 && run.Field == slides.FieldNone && !run.Break {
@@ -805,9 +819,7 @@ func (w *runWriter) add(run slides.Run) {
 		}
 	}
 	w.settle()
-	if len(w.runs) >= maxRuns {
-		w.r.warn("too-many-runs", warn.LimitReached, warn.Omitted, fmt.Sprintf("runs past %d in a paragraph are not read", maxRuns))
-		w.full = true
+	if !w.r.model.Take(1, slides.RunSize, "text runs") {
 		return
 	}
 	w.runs = append(w.runs, run)
@@ -936,11 +948,7 @@ func (r *reader) inline(el *odf.Element, tc *textCtx, rs runState, href string, 
 			}
 			r.inline(k, tc, sub, r.pkg.LinkTarget(k.A(odf.NSXLink, "href")), w, depth+1)
 		case "s":
-			n, err := intconv.Atoi(k.A(odf.NSText, "c"))
-			if err != nil || n < 1 {
-				n = 1
-			}
-			w.raw(slides.Run{Text: strings.Repeat(" ", min(n, maxSpaces)), Style: st, Href: href})
+			w.raw(slides.Run{Text: odf.Spaces(r.mem, k), Style: st, Href: href})
 		case "tab":
 			w.raw(slides.Run{Text: "\t", Style: st, Href: href})
 		case "line-break":
@@ -995,10 +1003,6 @@ func (r *reader) inline(el *odf.Element, tc *textCtx, rs runState, href string, 
 		}
 	}
 }
-
-// maxSpaces bounds the spaces one text:s writes: 1,024. Anti-DoS guard,
-// not spec-mandated: text:c is a count the file sets.
-const maxSpaces = 1024
 
 // presentationField writes a presentation field (ODF 1.3, Part 3,
 // 10.9.3): presentation:footer and presentation:header show the slide's

@@ -46,7 +46,10 @@ type engine struct {
 	warnings     []pendingWarning
 	warned       map[string]bool
 	boxes        int
-	relayouts    int
+	// stopLists says of each long list of tab stops whether it can be
+	// searched by halves ([engine.sortedStops]).
+	stopLists map[*css.TabStop]bool
+	relayouts int
 	// ticks counts the boxes generated and laid out, for the context
 	// check of [engine.tick].
 	ticks int

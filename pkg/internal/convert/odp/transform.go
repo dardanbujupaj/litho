@@ -71,14 +71,10 @@ func (m matrix) place(w, h float64) placement {
 	return placement{box: typeset.Rect{X: cx - float64(bw/2), Y: cy - float64(bh/2), Width: bw, Height: bh}, rotation: rot, flipV: sy < 0, skew: skew}
 }
 
-// maxTransformOps bounds the operations of one draw:transform read: 16.
-// Anti-DoS guard, not spec-mandated: Impress writes a rotation, a skew
-// and a translation at most.
-const maxTransformOps = 16
-
 // maxTransformValue bounds a number of a draw:transform read. Anti-DoS
-// guard, not spec-mandated: a billion keeps the composed transform finite,
-// far past any angle, scale or length a page shows.
+// guard, not spec-mandated: a billion is far past any angle, scale or length
+// a page shows, and keeps the transform of the few operations a shape takes
+// finite.
 const maxTransformValue = 1e9
 
 // parseTransform parses a draw:transform (ODF 1.4, Part 3, 19.228): a
@@ -99,10 +95,7 @@ func parseTransform(s string) (matrix, bool, bool) {
 	m := identity
 	skew := false
 	rest := strings.TrimSpace(s)
-	for n := 0; rest != ""; n++ {
-		if n >= maxTransformOps {
-			return m, skew, false
-		}
+	for rest != "" {
 		open := strings.IndexByte(rest, '(')
 		end := strings.IndexByte(rest, ')')
 		if open <= 0 || end < open {
@@ -181,6 +174,9 @@ func parseTransform(s string) (matrix, bool, bool) {
 			return m, skew, false
 		}
 		m = op.mul(m)
+		if !numeric.Finite(m.a + m.b + m.c + m.d + m.e + m.f) {
+			return identity, false, false
+		}
 	}
 	return m, skew, true
 }

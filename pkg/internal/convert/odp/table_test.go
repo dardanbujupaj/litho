@@ -4,13 +4,11 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// TestRead_TableGridCap locks the cell cap on the grid a table lays out,
-// every row padded to the widest: rows of no cells, and short rows under
-// more columns, count the cells they are padded to.
-func TestRead_TableGridCap(t *testing.T) {
+// TestRead_TableGrid reads every cell of a table whose rows are padded to the
+// widest: rows of no cells, and short rows under more columns.
+func TestRead_TableGrid(t *testing.T) {
 	t.Parallel()
 	for name, table := range map[string]string{
 		"empty rows": `<table:table-column/>` +
@@ -31,13 +29,10 @@ func TestRead_TableGridCap(t *testing.T) {
 			}
 			cells := 0
 			for _, row := range tb.Rows {
-				cells += max(len(row.Cells), len(tb.ColumnWidths))
+				cells += len(row.Cells)
 			}
-			if cells > maxTableCells {
-				t.Errorf("the grid holds %d cells, want at most %d", cells, maxTableCells)
-			}
-			if !hasWarning(warnings, warn.LimitReached) {
-				t.Errorf("warnings = %+v, want table-cells", warnings)
+			if cells != 200_000 || len(warnings) != 0 {
+				t.Errorf("the grid holds %d cells, want 200000; warnings %+v", cells, warnings)
 			}
 			if tb.Rows[0].Cells[0].Covered || tb.Rows[0].Cells[0].ColSpan != 1 {
 				t.Errorf("first cell = %+v", tb.Rows[0].Cells[0])

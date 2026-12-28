@@ -44,8 +44,8 @@ func TextFits(ctx context.Context, fonts *text.Fonts, s *Shape) bool {
 	// line's text past it (see [builder.bullet]): the widest word of that
 	// line has that much less room.
 	for i := range body.Paragraphs {
-		if i >= maxParagraphs {
-			break
+		if ctx.Err() != nil {
+			return false
 		}
 		p := &body.Paragraphs[i]
 		over := b.bulletOverhang(p)

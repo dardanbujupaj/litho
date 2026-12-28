@@ -18,12 +18,6 @@ type part struct {
 	numbers   bool
 }
 
-// maxUnitParts caps the parts [languageParts] cuts the runs of one
-// language into. Anti-DoS guard, not spec-mandated: a run of Hebrew or
-// Arabic holds a few Latin words and numbers; past the cap the runs are
-// laid whole, each in its right-to-left isolate.
-const maxUnitParts = 256
-
 // The kinds of a character of a stretch of right-to-left runs, by the
 // row it reads in.
 const (
@@ -162,8 +156,7 @@ func unitRun(r *Run, text string) bool {
 
 // cutUnit cuts the stretch of runs members, whose texts are texts, into
 // parts as [languageParts] states, one slice a member, nil when the
-// stretch holds no left-to-right letter or needs more than
-// [maxUnitParts] parts.
+// stretch holds no left-to-right letter.
 func cutUnit(members []int, texts []string) [][]part {
 	n, latin := 0, false
 	for _, m := range members {
@@ -342,18 +335,13 @@ func pairBrackets(cs []unitChar) {
 }
 
 // partsOf groups the characters cs of the stretch members into parts,
-// one slice a member, nil past [maxUnitParts].
+// one slice a member.
 func partsOf(cs []unitChar, members []int, texts []string) [][]part {
 	out := make([][]part, len(members))
-	total := 0
 	for i := 0; i < len(cs); {
 		j := i
 		for j < len(cs) && cs[j].run == cs[i].run && cs[j].kind == cs[i].kind {
 			j++
-		}
-		total++
-		if total > maxUnitParts {
-			return nil
 		}
 		text := texts[members[cs[i].run]]
 		end := len(text)

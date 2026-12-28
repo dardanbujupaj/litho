@@ -49,17 +49,16 @@ func (b *builder) sphere(s *Shape, box typeset.Rect) []typeset.Fragment {
 	for _, p := range clip {
 		ops = append(ops, p.Ops...)
 	}
-	if !b.effectPixels.Take(effect.Resolution{W: w, H: h}) {
+	var surf *effect.Surface
+	if b.effectPixels.Take(effect.Resolution{W: w, H: h}) {
+		surf, _ = effect.New(b.ctx, effect.RGBA, w, h, effect.Grid{X: box.X, Y: box.Y, Scale: sphereScale}) // refused by the budget, it stops the conversion
+	}
+	if surf == nil {
 		// Each pixel is lit by every light: a slide's spheres together
 		// take no more pixels than its effects may, past which a sphere
 		// is its disc in its colour.
 		b.warn(warn.LimitReached, warn.Approximated, "a 3-D sphere past the slide's effect pixels is drawn as a flat disc")
 		return []typeset.Fragment{&typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: colorOf(sp.Color)}}}
-	}
-	surf, err := effect.New(b.ctx, effect.RGBA, w, h, effect.Grid{X: box.X, Y: box.Y, Scale: sphereScale})
-	if err != nil {
-		b.warn(warn.LimitReached, warn.Omitted, "a 3-D sphere is too large to draw")
-		return nil
 	}
 	defer surf.Release()
 	for y := range h {

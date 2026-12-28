@@ -1,6 +1,9 @@
 package shape
 
 import (
+	"unsafe"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -183,26 +186,32 @@ type Cmd struct {
 	Args []Arg
 }
 
-// The caps of a geometry read from one string, a VML or an OpenDocument path:
-// a character of it can ask for a command of a hundred bytes. A reader stops
-// adding past them. A DrawingML geometry has none ([DrawingML]).
+// The costs of what a geometry holds, charged for one read from a string, a VML
+// or an OpenDocument path, where a character can ask for a command of a hundred
+// bytes. A DrawingML geometry holds what its source's tree does ([DrawingML]).
 const (
-	// MaxGuides caps a geometry's adjustments and guides together. Anti-DoS
-	// guard, not spec-mandated: the largest preset of Annex D has 244.
-	MaxGuides = 4096
-	// MaxCommands caps a geometry's path commands, over all its paths.
-	// Anti-DoS guard, not spec-mandated: the largest preset has 70, a
-	// freeform traced from a drawing a few thousand.
-	MaxCommands = 1 << 16
-	// MaxPaths caps a geometry's paths. Anti-DoS guard, not
-	// spec-mandated: the presets have at most 6.
-	MaxPaths = 1024
-	// MaxGuideDepth caps the chain of forward guide references evaluated
-	// recursively, which protects the stack. Anti-DoS guard, not
-	// spec-mandated: DrawingML guides name earlier guides only, so a
-	// preset never recurses.
-	MaxGuideDepth = 64
+	cmdCost   = int64(unsafe.Sizeof(Cmd{}))
+	argCost   = int64(unsafe.Sizeof(Arg{}))
+	guideCost = int64(unsafe.Sizeof(Guide{}))
+	pathCost  = int64(unsafe.Sizeof(PathDef{}))
+	// customCost is an empty geometry with its viewBox and text rectangle.
+	customCost = int64(unsafe.Sizeof(Custom{}) + unsafe.Sizeof(typeset.Rect{}) + unsafe.Sizeof(TextBox{}))
+	// geometryWhat names them in the error of a spent budget.
+	geometryWhat = "the outline of a drawing"
 )
+
+// TakeCmd charges a command of args operands to mem, TakeGuide a guide or an
+// adjustment and TakePath a path. They report false once the memory budget is
+// spent, where the reader stops and the conversion fails.
+func TakeCmd(mem *limits.Budget, args int) bool {
+	return mem.Take(1, cmdCost+int64(args)*argCost, geometryWhat)
+}
+
+// TakeGuide is [TakeCmd] for a guide or an adjustment.
+func TakeGuide(mem *limits.Budget) bool { return mem.Take(1, guideCost, geometryWhat) }
+
+// TakePath is [TakeCmd] for a path.
+func TakePath(mem *limits.Budget) bool { return mem.Take(1, pathCost, geometryWhat) }
 
 // Path is one outline of a geometry fitted to a box, with how it is
 // painted: the shape's fill when Fill is set, its line when Stroke is.

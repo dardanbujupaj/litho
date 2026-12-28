@@ -1,23 +1,19 @@
 package slides
 
 import (
+	"fmt"
 	"math"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxTileCells caps the cells of a tiled picture fill over its area,
-// which a reader paints one by one. Anti-DoS guard, not spec-mandated: a
-// slide tiled with a 2-point texture, the smallest the corpora print,
-// takes about 120,000 cells; past the cap a cell is under a tenth of a
-// point, too small to show a texture, and the picture is stretched.
-const maxTileCells = 1 << 20
 
 // colorOf returns c as a composition colour.
 func colorOf(c css.Color) typeset.Color {
@@ -59,6 +55,9 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 		}
 		for _, st := range stops {
 			p.Stops = append(p.Stops, typeset.ColorStop{Offset: border + float64(st.Position*(1-border)), Color: colorOf(st.Color)})
+		}
+		if len(p.Stops) > typeset.MaxShadingStops {
+			b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
 		}
 		p.Rect, p.Off = g.Rect, [2]float64{2*g.CenterX - 1, 2*g.CenterY - 1}
 		out := shape.Fill(ops, box, p)
@@ -127,7 +126,7 @@ func circleRadial(frags []typeset.Fragment, box typeset.Rect, tile [4]float64) {
 // (ISO 32000-1, 8.7.3.1) the reader repeats over the box: the picture at
 // its natural size times the rule's scales, the first tile aligned in
 // the box and moved by the rule's offsets (ECMA-376 Part 1, 20.1.8.58
-// tile). A fill whose cells over the box pass [maxTileCells] is
+// tile). A fill whose cells over the box pass [shape.MaxTileCells] is
 // stretched, with a warning.
 //
 // # Corpus evidence
@@ -140,6 +139,9 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 		b.warn(warn.PictureMissing, warn.Omitted, "a picture fill has no picture and paints nothing")
 		return nil
 	}
+	if f.Stretched != nil && f.Stretched(box) {
+		b.warn(warn.LimitReached, warn.Approximated, stretchedMessage)
+	}
 	if !f.Tile || !numeric.Positive(pic.Width) || !numeric.Positive(pic.Height) {
 		return b.picture(pic, box)
 	}
@@ -148,8 +150,8 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 		rule = *f.TileRule
 	}
 	w, h := float64(pic.Width*rule.ScaleX), float64(pic.Height*rule.ScaleY)
-	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) || math.Ceil(box.Width/w)*math.Ceil(box.Height/h) > maxTileCells {
-		b.warn(warn.LimitReached, warn.Approximated, "a tiled picture fill needs too many copies and is stretched instead")
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) || math.Ceil(box.Width/w)*math.Ceil(box.Height/h) > shape.MaxTileCells {
+		b.warn(warn.LimitReached, warn.Approximated, stretchedMessage)
 		return b.picture(pic, box)
 	}
 	content := b.picture(pic, typeset.Rect{Width: w, Height: h})
@@ -158,6 +160,9 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 	}
 	return b.picture(pic, box)
 }
+
+// stretchedMessage warns of a tiled picture fill drawn as one picture.
+const stretchedMessage = "a tiled picture fill needs too many copies and is stretched instead"
 
 // tiling returns the path filling box with a tiling pattern of one cell
 // of w by h drawn by content, its first tile placed by rule's alignment
@@ -168,10 +173,7 @@ func (b *builder) tiling(box typeset.Rect, rule TileRule, w, h float64, content 
 	if !numeric.Finite(x) || !numeric.Finite(y) {
 		return nil
 	}
-	return []typeset.Fragment{&typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{Tiling: &typeset.Tiling{
-		Content: content, Width: w, Height: h, XStep: w, YStep: h,
-		Transform: typeset.Matrix{A: 1, D: 1, E: x, F: y},
-	}}}}
+	return []typeset.Fragment{shape.Tiled(box, typeset.Rect{X: x, Y: y, Width: w, Height: h}, content)}
 }
 
 // picture returns the fragments that paint pic into r.
@@ -209,6 +211,9 @@ func (b *builder) picture(pic *layout.Picture, r typeset.Rect) []typeset.Fragmen
 //     angle on the page.
 func (b *builder) patternFill(f *Fill, box typeset.Rect, ops []typeset.PathOp) []typeset.Fragment {
 	if f.PatternTile {
+		if f.Color.A > 0 && shape.PatternBlended(f.Pattern, box) {
+			b.warn(warn.LimitReached, warn.Approximated, "the pattern "+quote(f.Pattern)+" takes too many lines and is drawn as a blend of its colors")
+		}
 		return shape.Fill(ops, box, shape.Paint{Kind: shape.PaintPattern, Pattern: f.Pattern, Color: colorOf(f.Color), Background: colorOf(f.Background)})
 	}
 	var out []typeset.Fragment
@@ -222,7 +227,7 @@ func (b *builder) patternFill(f *Fill, box typeset.Rect, ops []typeset.PathOp) [
 	// The hatch keeps its angle on the page: the shape's clockwise turn
 	// turns it back.
 	h.angle += float64(10 * b.hatchTurn)
-	lines := hatchOps(h, box)
+	lines := hatchOps(b.mem, h, box)
 	if !ok || lines == nil {
 		b.warn(warn.ContentUnsupported, warn.Approximated, "the pattern "+quote(f.Pattern)+" is drawn as its foreground at half opacity")
 		c := colorOf(f.Color)
@@ -239,10 +244,6 @@ func (b *builder) patternFill(f *Fill, box typeset.Rect, ops []typeset.PathOp) [
 // hatchLineWidth is the width of a hatch's lines, in points: the line
 // width Impress sets at the top of every page and leaves in place.
 const hatchLineWidth = 0.1
-
-// maxHatchLines caps the lines of one hatch drawn. Anti-DoS guard, not
-// spec-mandated: the densest preset over a full slide takes about 3,000.
-const maxHatchLines = 1 << 14
 
 // hatchStyle is how many sets of lines a hatch draws: one; two crossing at
 // a right angle; three, the third at 45 degrees to the first
@@ -267,8 +268,8 @@ type hatch struct {
 }
 
 // hatchOps returns the lines of the hatch h over box, through its top-left
-// corner, nil for a hatch without spacing or with too many lines.
-func hatchOps(h hatch, box typeset.Rect) []typeset.PathOp {
+// corner, charged to mem; nil for a hatch without spacing.
+func hatchOps(mem *limits.Budget, h hatch, box typeset.Rect) []typeset.PathOp {
 	d := h.distance * 72 / 2540
 	if !numeric.Positive(d) || !finite(box) {
 		return nil
@@ -294,7 +295,7 @@ func hatchOps(h hatch, box typeset.Rect) []typeset.PathOp {
 		o := float64((box.X-cx)*nx) + float64((box.Y-cy)*ny)
 		lo := math.Ceil((-r - o) / d)
 		hi := math.Floor((r - o) / d)
-		if hi-lo+1 > maxHatchLines || len(ops)/2+int(hi-lo+1) > maxHatchLines {
+		if !numeric.Finite(hi-lo) || !mem.Take(int64(max(hi-lo+1, 0)), 2*int64(unsafe.Sizeof(typeset.PathOp{})), "hatch lines") {
 			return nil
 		}
 		for k := lo; k <= hi; k++ {

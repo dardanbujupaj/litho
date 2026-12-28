@@ -154,7 +154,7 @@ func take(box typeset.Rect, sigma, morph float64, pixels *effect.Page) (Grid, No
 	if !ok {
 		return Grid{}, Notes{}, false
 	}
-	g, coarse := g.fit(pixels)
+	g, coarse := g.Fit(pixels)
 	return g, Notes{Reduced: reduced || coarse}, true
 }
 

@@ -403,13 +403,6 @@ func (e *engine) snakeGrid(a *DiagramAtom, s *DiagramShape, cons []DiagramConstr
 	return g, sizes
 }
 
-// step counts one step of the layout against maxDiagramSteps and reports
-// whether the steps are spent.
-func (e *engine) step() bool {
-	e.steps++
-	return e.steps > maxDiagramSteps
-}
-
 // snakeLength returns the length a constraint of a snake sets, in EMU: its
 // factor of the length it refers to (the snake's own box for no
 // refForName), its value in millimetres when it refers to none, its factor
@@ -513,26 +506,23 @@ func snakeTransitionNames(a *DiagramAtom) map[string]bool {
 	if a == nil || a.Node == nil {
 		return out
 	}
-	var walk func(x *DiagramAtom, trans bool, depth int)
-	walk = func(x *DiagramAtom, trans bool, depth int) {
-		if depth >= maxDiagramDepth {
-			return
-		}
+	var walk func(x *DiagramAtom, trans bool)
+	walk = func(x *DiagramAtom, trans bool) {
 		for _, k := range x.Kids {
 			switch k.Kind {
 			case AtomForEach:
-				walk(k, trans || k.Iter.PtType == "sibTrans" || k.Iter.PtType == "parTrans", depth+1)
+				walk(k, trans || k.Iter.PtType == "sibTrans" || k.Iter.PtType == "parTrans")
 			case AtomLayoutNode:
 				if trans {
 					out[k.Name] = true
 				}
 			case AtomChoose, AtomIf:
-				walk(k, trans, depth+1)
+				walk(k, trans)
 			case AtomAlg, AtomShape, AtomConstraint, AtomRule:
 			}
 		}
 	}
-	walk(a.Node, false, 0)
+	walk(a.Node, false)
 	return out
 }
 

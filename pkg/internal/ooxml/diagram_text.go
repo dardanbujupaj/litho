@@ -2,7 +2,9 @@ package ooxml
 
 import (
 	"math"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
@@ -15,22 +17,7 @@ import (
 // not keep it or change it.
 type DiagramTextFit func(s *DiagramShape) bool
 
-// The caps of the text sizing of a diagram. Anti-DoS guards, not
-// spec-mandated.
 const (
-	// maxDiagramFits caps the measurements one diagram's text sizing asks
-	// for. A size is found in at most 13 measurements of each shape a
-	// group ties (its start, then a halving search over whole points, at
-	// most 4000), and the diagrams PowerPoint offers hold tens of text
-	// shapes, starting at 65 points or less (8 measurements): 4096 size
-	// about 500. Past the cap, every measurement fails and the groups
-	// left take their floor.
-	maxDiagramFits = 4096
-	// maxDiagramTexts caps the text shapes one diagram's text sizing sizes;
-	// the shapes past it keep the size and autofit the text algorithm gave
-	// them. 2048 is past a hundred times the text shapes of the diagrams
-	// PowerPoint offers.
-	maxDiagramTexts = 2048
 	// maxDiagramFontSize is the largest font size a constraint starts at,
 	// in points: the largest a DrawingML run holds (ST_TextFontSize,
 	// 400000 hundredths of a point).
@@ -98,14 +85,12 @@ type sizeCap struct {
 }
 
 // sizer is one run of the text sizing of a diagram: the text shapes in
-// layout order, the groups their equality constraints tie, the
-// measurements left.
+// layout order, the groups their equality constraints tie.
 type sizer struct {
 	e      *engine
 	fit    DiagramTextFit
 	sizes  []*textSize
 	parent []int
-	fits   int
 	// members lists, for each shape around a text shape, the text shapes
 	// under it with how many layout levels down; holders lists those
 	// shapes in layout order.
@@ -197,13 +182,16 @@ type nodeLists struct {
 func (e *engine) sizeText(fit DiagramTextFit) map[string]float64 {
 	z := &sizer{e: e, fit: fit, members: map[*DiagramShape][]member{}}
 	var texts []*DiagramShape
-	collectTexts(e.root, 0, &texts)
+	collectTexts(e.root, &texts)
 	if len(texts) == 0 {
 		return nil
 	}
 	for i, s := range texts {
 		depth := 1
-		for a := s.parent; a != nil && depth < maxDiagramDepth; a, depth = a.parent, depth+1 {
+		for a := s.parent; a != nil; a, depth = a.parent, depth+1 {
+			if !e.hold(1, int64(unsafe.Sizeof(member{}))) {
+				return nil
+			}
 			if _, ok := z.members[a]; !ok {
 				z.holders = append(z.holders, a)
 			}
@@ -234,21 +222,16 @@ func (e *engine) sizeText(fit DiagramTextFit) map[string]float64 {
 	return found
 }
 
-// step counts one step of the sizing against the layout's steps and
-// reports whether the steps are spent.
+// step counts one step of the sizing as [layoutWork.step] does.
 func (z *sizer) step() bool { return z.e.step() }
 
-// collectTexts appends the text shapes of s and its kids, in layout order,
-// at most maxDiagramTexts.
-func collectTexts(s *DiagramShape, depth int, out *[]*DiagramShape) {
-	if depth >= maxDiagramDepth || len(*out) >= maxDiagramTexts {
-		return
-	}
+// collectTexts appends the text shapes of s and its kids, in layout order.
+func collectTexts(s *DiagramShape, out *[]*DiagramShape) {
 	if s.text && len(s.Paragraphs) > 0 && s.atom != nil {
 		*out = append(*out, s)
 	}
 	for _, k := range s.Kids {
-		collectTexts(k, depth+1, out)
+		collectTexts(k, out)
 	}
 }
 
@@ -258,16 +241,17 @@ func collectTexts(s *DiagramShape, depth int, out *[]*DiagramShape) {
 // for-each it holds.
 func (e *engine) own(a *DiagramAtom, p *DiagramPoint) ([]DiagramConstraint, []DiagramRule) {
 	key := nodePoint{a, p}
+	if a != nil && !slices.ContainsFunc(a.Kids, func(k *DiagramAtom) bool { return k.Kind == AtomChoose }) {
+		// Without a choice the lists are the same for every point.
+		key.p = nil
+	}
 	if l, ok := e.lists[key]; ok {
 		return l.cons, l.rules
 	}
 	var cons []DiagramConstraint
 	var rules []DiagramRule
-	var walk func(a *DiagramAtom, depth int)
-	walk = func(a *DiagramAtom, depth int) {
-		if depth >= maxDiagramDepth {
-			return
-		}
+	var walk func(a *DiagramAtom)
+	walk = func(a *DiagramAtom) {
 		for _, k := range a.Kids {
 			switch k.Kind {
 			case AtomConstraint:
@@ -277,7 +261,7 @@ func (e *engine) own(a *DiagramAtom, p *DiagramPoint) ([]DiagramConstraint, []Di
 			case AtomChoose:
 				for _, b := range k.Kids {
 					if b.Kind == AtomIf && e.decide(b, p) {
-						walk(b, depth+1)
+						walk(b)
 						break
 					}
 				}
@@ -286,7 +270,10 @@ func (e *engine) own(a *DiagramAtom, p *DiagramPoint) ([]DiagramConstraint, []Di
 		}
 	}
 	if a != nil {
-		walk(a, 0)
+		walk(a)
+	}
+	if !e.hold(len(cons), int64(unsafe.Sizeof(DiagramConstraint{}))) || !e.hold(len(rules), int64(unsafe.Sizeof(DiagramRule{}))) {
+		return nil, nil
 	}
 	e.lists[key] = nodeLists{cons, rules}
 	return cons, rules
@@ -403,8 +390,11 @@ func (z *sizer) spec(s *DiagramShape) *textSize {
 		}
 	}()
 	depth := 1
-	for a := s.parent; a != nil && depth < maxDiagramDepth; a, depth = a.parent, depth+1 {
+	for a := s.parent; a != nil; a, depth = a.parent, depth+1 {
 		ac, ar := z.e.own(a.atom, a.pt)
+		if z.e.stepN(int64(1 + len(ac) + len(ar))) {
+			break
+		}
 		for _, c := range ac {
 			if _, ok := a.user[c.RefType]; (c.Type == "w" || c.Type == "h") && strings.HasPrefix(c.RefType, "user") && (!ok && !setsOwnUser(ac, c.RefType) || c.RefForName != "") {
 				t.unresolved = true
@@ -610,8 +600,14 @@ func (z *sizer) solve() {
 		groups[t.group] = append(groups[t.group], t)
 	}
 	for range order {
+		for len(order) > 0 && groups[order[0]][0].done {
+			order = order[1:]
+		}
 		next := -1
 		for _, g := range order {
+			if z.step() {
+				return
+			}
 			if groups[g][0].done {
 				continue
 			}
@@ -727,8 +723,7 @@ func (z *sizer) size(all []*textSize) {
 	}
 }
 
-// fitsAt reports whether every shape of the group fits at size pt; false
-// once the measurements run out.
+// fitsAt reports whether every shape of the group fits at size pt.
 func (z *sizer) fitsAt(group []*textSize, pt float64) bool {
 	if z.fit == nil {
 		return true
@@ -737,10 +732,9 @@ func (z *sizer) fitsAt(group []*textSize, pt float64) bool {
 		if t.fixed {
 			continue
 		}
-		if z.fits >= maxDiagramFits {
+		if z.step() {
 			return false
 		}
-		z.fits++
 		z.set(t, pt)
 		if !z.fit(t.s) {
 			return false

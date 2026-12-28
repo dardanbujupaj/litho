@@ -38,7 +38,7 @@ func sizedNodes(t *testing.T, texts []string, rootBody, nodeBody string) []*Diag
 	layout := `<dgm:alg type="lin"/><dgm:shape/>` + rootBody +
 		`<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` + nodeBody + noMargins + `</dgm:layoutNode></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, diagramData(texts...)), mustParse(t, diagramLayout(layout)), nil, nil)
-	root := d.LayOut(int64(len(texts))*3*914400, 2*914400, charFit)
+	root := d.LayOut(t.Context(), int64(len(texts))*3*914400, 2*914400, charFit)
 	var out []*DiagramShape
 	for _, k := range root.Kids {
 		if k.Name == "node" {
@@ -116,7 +116,7 @@ func TestDiagramTextSizeInsets(t *testing.T) {
 	layout := `<dgm:alg type="lin"/><dgm:shape/>` + tied +
 		`<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` + node + `</dgm:layoutNode></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
-	n := d.LayOut(3*914400, 2*914400, charFit).Kids[1]
+	n := d.LayOut(t.Context(), 3*914400, 2*914400, charFit).Kids[1]
 	want := [4]int64{76200, 36000, 142240, 142240}
 	if n.Insets != want || n.Inset != [4]bool{true, true, true, true} {
 		t.Errorf("insets %v %v, want %v", n.Insets, n.Inset, want)
@@ -132,7 +132,7 @@ func TestDiagramTextSizeInsetsOfAHugeFactor(t *testing.T) {
 	layout := `<dgm:alg type="lin"/><dgm:shape/>` + tied +
 		`<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` + node + `</dgm:layoutNode></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
-	n := d.LayOut(3*914400, 2*914400, charFit).Kids[1]
+	n := d.LayOut(t.Context(), 3*914400, 2*914400, charFit).Kids[1]
 	if n.Insets[0] != 1<<53 {
 		t.Errorf("left inset %d, want %d", n.Insets[0], int64(1<<53))
 	}
@@ -153,7 +153,7 @@ func TestDiagramTextSizeSecondary(t *testing.T) {
 		`<dgm:layoutNode name="sib"><dgm:alg type="tx"/><dgm:shape type="rect"/><dgm:constrLst><dgm:constr type="secFontSz" val="65"/><dgm:constr type="primFontSz" refType="secFontSz"/></dgm:constrLst></dgm:layoutNode>` +
 		`</dgm:forEach>`
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
-	root := d.LayOut(2*3*914400, 914400, charFit)
+	root := d.LayOut(t.Context(), 2*3*914400, 914400, charFit)
 	sizes := map[string][]float64{}
 	var walk func(s *DiagramShape)
 	walk = func(s *DiagramShape) {
@@ -203,7 +203,7 @@ func TestDiagramTextSizeKeepsTextFormattedByHand(t *testing.T) {
 		`<dgm:constrLst><dgm:constr type="lMarg" refType="primFontSz" fact="0.05"/></dgm:constrLst><dgm:ruleLst><dgm:rule type="primFontSz" val="5"/></dgm:ruleLst></dgm:layoutNode></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
 	calls := 0
-	root := d.LayOut(3*914400, 914400, func(s *DiagramShape) bool { calls++; return charFit(s) })
+	root := d.LayOut(t.Context(), 3*914400, 914400, func(s *DiagramShape) bool { calls++; return charFit(s) })
 	n := root.Kids[len(root.Kids)-1]
 	if n.FontSize != 0 || n.Autofit || n.Insets[0] != 4445 || calls != 0 {
 		t.Errorf("size %v autofit %v left inset %d, %d measurements; want 0, false, 4445, 0", n.FontSize, n.Autofit, n.Insets[0], calls)
@@ -213,7 +213,7 @@ func TestDiagramTextSizeKeepsTextFormattedByHand(t *testing.T) {
 // TestDiagramTextSizeOfHostileDefinitions sizes layout definitions an
 // attacker writes: bounds that refer to each other in a cycle, rules of
 // NaN and of a negative floor, a start past any font size, and ten
-// thousand nodes. Each ends, the same on every run, within the caps.
+// thousand nodes. Each ends, the same on every run,.
 func TestDiagramTextSizeOfHostileDefinitions(t *testing.T) {
 	cycle := `<dgm:constrLst><dgm:constr type="primFontSz" for="ch" forName="node" refType="primFontSz" refFor="ch" refForName="sib" op="lte"/>` +
 		`<dgm:constr type="primFontSz" for="ch" forName="sib" refType="primFontSz" refFor="ch" refForName="node" op="lte"/></dgm:constrLst>`
@@ -222,9 +222,9 @@ func TestDiagramTextSizeOfHostileDefinitions(t *testing.T) {
 			`<dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/></dgm:layoutNode>` +
 			`<dgm:layoutNode name="sib"><dgm:alg type="tx"/><dgm:shape type="rect"/></dgm:layoutNode></dgm:forEach>`
 		d := ParseDiagram(mustParse(t, diagramData("abc", "abcdefghijkl")), mustParse(t, diagramLayout(layout)), nil, nil)
-		first := fmt.Sprint(sizesOf(d.LayOut(6*914400, 914400, charFit).Kids))
+		first := fmt.Sprint(sizesOf(d.LayOut(t.Context(), 6*914400, 914400, charFit).Kids))
 		for range 3 {
-			if got := fmt.Sprint(sizesOf(d.LayOut(6*914400, 914400, charFit).Kids)); got != first {
+			if got := fmt.Sprint(sizesOf(d.LayOut(t.Context(), 6*914400, 914400, charFit).Kids)); got != first {
 				t.Fatalf("sizes %s, then %s", first, got)
 			}
 		}
@@ -253,15 +253,16 @@ func TestDiagramTextSizeOfHostileDefinitions(t *testing.T) {
 			`<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` +
 			`<dgm:ruleLst><dgm:rule type="primFontSz" val="5"/></dgm:ruleLst></dgm:layoutNode></dgm:forEach>`
 		d := ParseDiagram(mustParse(t, diagramData(texts...)), mustParse(t, diagramLayout(layout)), nil, nil)
-		calls := 0
 		done := make(chan *DiagramShape, 1)
 		go func() {
-			done <- d.LayOut(30_000_000, 914400, func(s *DiagramShape) bool { calls++; return charFit(s) })
+			done <- d.LayOut(t.Context(), 30_000_000, 914400, charFit)
 		}()
 		select {
-		case <-done:
-			if calls > maxDiagramFits {
-				t.Errorf("%d measurements, want at most %d", calls, maxDiagramFits)
+		case root := <-done:
+			for i, k := range root.Kids {
+				if k.Name == "node" && k.FontSize != 5 {
+					t.Fatalf("node %d is set at %v points, want them all at their floor, 5", i, k.FontSize)
+				}
 			}
 		case <-time.After(20 * time.Second):
 			t.Fatal("the sizing did not finish in 20 s")
@@ -293,7 +294,7 @@ func TestDiagramTextSizeMarginOfAMargin(t *testing.T) {
 	layout := `<dgm:alg type="lin"/><dgm:shape/>` + tied +
 		`<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` + node + `</dgm:layoutNode></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
-	n := d.LayOut(3*914400, 2*914400, charFit).Kids[1]
+	n := d.LayOut(t.Context(), 3*914400, 2*914400, charFit).Kids[1]
 	if want := [4]int64{0, 127000, 0, 127000}; n.Insets != want {
 		t.Errorf("insets %v, want %v", n.Insets, want)
 	}
@@ -318,7 +319,7 @@ func TestDiagramTextSizeByLevel(t *testing.T) {
 		layout := `<dgm:alg type="lin"/><dgm:shape/><dgm:constrLst><dgm:constr type="primFontSz" for="ch" forName="node" val="40"/>` + c.cons + `</dgm:constrLst>` +
 			`<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` + noMargins + `</dgm:layoutNode></dgm:forEach>`
 		d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
-		root := d.LayOut(3*914400, 2*914400, charFit)
+		root := d.LayOut(t.Context(), 3*914400, 2*914400, charFit)
 		var node *DiagramShape
 		for _, k := range root.Kids {
 			if k.Name == "node" {
@@ -360,7 +361,7 @@ func TestDiagramTextSizeOfAResolvedUserVariable(t *testing.T) {
 		`<dgm:constr type="primFontSz" for="ch" forName="node" op="equ" val="65"/><dgm:constr type="w" for="ch" forName="node" refType="userA"/></dgm:constrLst>` +
 		`<dgm:forEach axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` +
 		noMargins + `<dgm:ruleLst><dgm:rule type="primFontSz" val="5"/></dgm:ruleLst></dgm:layoutNode></dgm:forEach></dgm:layoutNode>`)
-	root := ParseDiagram(mustParse(t, data), mustParse(t, layout), nil, nil).LayOut(6*914400, 2*914400, charFit)
+	root := ParseDiagram(mustParse(t, data), mustParse(t, layout), nil, nil).LayOut(t.Context(), 6*914400, 2*914400, charFit)
 	var node *DiagramShape
 	var walk func(s *DiagramShape)
 	walk = func(s *DiagramShape) {
@@ -391,7 +392,7 @@ func TestDiagramTextSizeMarginOfALength(t *testing.T) {
 		`<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` +
 		`<dgm:constrLst><dgm:constr type="tMarg"/><dgm:constr type="bMarg"/></dgm:constrLst></dgm:layoutNode></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
-	n := d.LayOut(3*914400, 2*914400, charFit).Kids[1]
+	n := d.LayOut(t.Context(), 3*914400, 2*914400, charFit).Kids[1]
 	// 0.1 of 216 points is 21.6, read as 7.62 millimetres: 7.62 points.
 	if want := [4]int64{96774, 0, 96774, 0}; n.Insets != want {
 		t.Errorf("insets %v, want %v", n.Insets, want)
@@ -423,7 +424,7 @@ func TestDiagramTextSizeHoldsInBoxesItSizes(t *testing.T) {
 		`<dgm:ruleLst><dgm:rule type="primFontSz" for="ch" forName="node" val="5"/></dgm:ruleLst>`
 	layout := root + `<dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect"/>` + noMargins + `</dgm:layoutNode></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, diagramData("abcdefghij klmnopqrst")), mustParse(t, diagramLayout(layout)), nil, nil)
-	n := d.LayOut(3*914400, 6*914400, wrapFit).Kids[1]
+	n := d.LayOut(t.Context(), 3*914400, 6*914400, wrapFit).Kids[1]
 	if n.FontSize != 20 || n.H != 360000 {
 		t.Errorf("size %v in a box %d tall, want 20 in 360000", n.FontSize, n.H)
 	}
@@ -438,7 +439,7 @@ func TestDiagramTextSizeBesideAnOwnUserVariable(t *testing.T) {
 	layout := strings.Replace(targetRow, `</dgm:constrLst>`, `<dgm:constr type="primFontSz" for="ch" op="equ" val="20"/></dgm:constrLst>`, 1)
 	layout = strings.Replace(layout, `<dgm:layoutNode name="bar"><dgm:shape type="rect"/>`, `<dgm:layoutNode name="bar"><dgm:alg type="tx"/><dgm:shape type="rect"/>`, 1)
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("abc"), 1, "circle", "space", "bar")), mustParse(t, diagramLayout(layout)), nil, nil)
-	for _, k := range d.LayOut(3*914400, 914400, charFit).Kids {
+	for _, k := range d.LayOut(t.Context(), 3*914400, 914400, charFit).Kids {
 		if k.Name == "bar" && k.FontSize != 20 {
 			t.Errorf("bar text at %v points, want 20", k.FontSize)
 		}

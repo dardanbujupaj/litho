@@ -4,21 +4,14 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
-
-// maxPathDataLen caps the length of one svg:d or draw:points attribute
-// read. Anti-DoS guard, not spec-mandated: a freehand line of thousands
-// of points stays under a megabyte.
-const maxPathDataLen = 1 << 20
-
-// maxPolygonCorners caps draw:corners. Anti-DoS guard, not
-// spec-mandated: Impress's dialog stops at 100 corners.
-const maxPolygonCorners = 1024
 
 // PathData reads svg:d path data (ODF 1.3 Part 3, 19.530 svg:d, whose
 // syntax is SVG 1.1, 8.3) as a custom geometry in the coordinate space
@@ -28,12 +21,10 @@ const maxPolygonCorners = 1024
 // turn (SVG 1.1, F.6). The geometry has one path, filled and stroked,
 // whose open subpaths are stroked only, as LibreOffice draws a path
 // shape. On an error it keeps the path up to the last complete command,
-// as SVG 1.1, F.2 asks. It returns nil for data that draws nothing.
-func PathData(d string, view typeset.Rect) *shape.Custom {
-	if len(d) > maxPathDataLen {
-		return nil
-	}
-	cmds := parsePathData(d)
+// as SVG 1.1, F.2 asks. It returns nil for data that draws nothing. The
+// commands are charged to mem.
+func PathData(mem *limits.Budget, d string, view typeset.Rect) *shape.Custom {
+	cmds := parsePathData(mem, d)
 	if len(cmds) == 0 {
 		return nil
 	}
@@ -44,14 +35,12 @@ func PathData(d string, view typeset.Rect) *shape.Custom {
 // by white space, as a custom geometry in the coordinate space view: a
 // closed polygon (10.3.5 draw:polygon) or an open polyline (10.3.4
 // draw:polyline), which is stroked only. A pair that does not parse ends
-// the list. It returns nil for fewer than two points.
-func Points(points string, view typeset.Rect, closed bool) *shape.Custom {
-	if len(points) > maxPathDataLen {
-		return nil
-	}
+// the list. It returns nil for fewer than two points. The points are charged to
+// mem.
+func Points(mem *limits.Budget, points string, view typeset.Rect, closed bool) *shape.Custom {
 	sc := pathScanner{s: points}
 	var cmds []shape.Cmd
-	for len(cmds) < shape.MaxCommands {
+	for shape.TakeCmd(mem, 2) {
 		x, okX := sc.number()
 		y, okY := sc.number()
 		if !okX || !okY {
@@ -83,9 +72,9 @@ func Points(points string, view typeset.Rect, closed bool) *shape.Custom {
 // first outer corner of a star with an odd count is at the top, of a star
 // with an even count the first inner corner is (19.211); the model is
 // scaled so its bounding box fills the shape's (19.123 draw:concave). It
-// returns nil for fewer than 3 corners.
-func RegularPolygon(corners int, concave bool, sharpness float64) *shape.Custom {
-	if corners < 3 || corners > maxPolygonCorners {
+// returns nil for fewer than 3 corners. The corners are charged to mem.
+func RegularPolygon(mem *limits.Budget, corners int, concave bool, sharpness float64) *shape.Custom {
+	if corners < 3 || !mem.Take(int64(corners), cornerCost, "the corners of a polygon") {
 		return nil
 	}
 	step := 2 * math.Pi / float64(corners)
@@ -124,6 +113,10 @@ func RegularPolygon(corners int, concave bool, sharpness float64) *shape.Custom 
 	view, _ := Bounds(cmds)
 	return &shape.Custom{View: &view, Paths: []shape.PathDef{{Stroke: true, Cmds: cmds}}}
 }
+
+// cornerCost is what [RegularPolygon] holds for a corner: of a star two
+// points, twice while the outline is built, and their commands.
+const cornerCost = 2 * (2*int64(unsafe.Sizeof([2]float64{})) + int64(unsafe.Sizeof(shape.Cmd{})) + 2*int64(unsafe.Sizeof(shape.Arg{})))
 
 // Bounds returns the bounding box of the points and control points of
 // cmds, which PathData, Points and RegularPolygon write with literal
@@ -246,14 +239,14 @@ func (sc *pathScanner) atNumber() bool {
 }
 
 // parsePathData parses svg:d into commands of absolute literal operands.
-func parsePathData(d string) []shape.Cmd {
+func parsePathData(mem *limits.Budget, d string) []shape.Cmd {
 	sc := pathScanner{s: d}
 	var out []shape.Cmd
 	var cx, cy, sx, sy float64 // current point, subpath start
 	var lastCtl [2]float64     // last control point, for S and T
 	var prev byte
 	add := func(c shape.Cmd) bool {
-		if len(out) >= shape.MaxCommands {
+		if !shape.TakeCmd(mem, len(c.Args)) {
 			return false
 		}
 		out = append(out, c)

@@ -3,6 +3,7 @@ package shape
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
@@ -32,9 +33,9 @@ type evaluator struct {
 	vals     []float64
 	state    []uint8
 	builtins [builtinCount]float64
-	depth    int
-	// problem records a cycle, a chain past MaxGuideDepth or a reference
-	// out of range.
+	// chain is the stack of [evaluator.guide].
+	chain []int
+	// problem records a cycle or a reference out of range.
 	problem string
 	// gx, gy, gsx and gsy map guide space onto the box: x = gx + v*gsx.
 	gx, gy, gsx, gsy float64
@@ -124,7 +125,9 @@ func ratio(a, b float64) float64 {
 	return a / b
 }
 
-// guide returns the value of guide i, evaluating it on first use.
+// guide returns the value of guide i, evaluating it on first use, after the
+// guides it refers to: these wait on a stack of their own, for a formula of
+// thousands of terms is a chain of as many guides.
 func (ev *evaluator) guide(i int) float64 {
 	if i < 0 || i >= len(ev.vals) {
 		ev.fail(fmt.Sprintf("guide %d out of range", i))
@@ -137,22 +140,31 @@ func (ev *evaluator) guide(i int) float64 {
 		ev.fail("a guide reference cycle")
 		return 0
 	}
-	if ev.depth >= MaxGuideDepth {
-		ev.fail(fmt.Sprintf("guide references deeper than %d", MaxGuideDepth))
-		return 0
-	}
+	ev.chain = append(ev.chain[:0], i)
 	ev.state[i] = guideBusy
-	ev.depth++
-	var gd *Guide
-	if i < len(ev.def.Adjust) {
-		gd = &ev.def.Adjust[i]
-	} else {
-		gd = &ev.def.Guides[i-len(ev.def.Adjust)]
+	for len(ev.chain) > 0 {
+		at := ev.chain[len(ev.chain)-1]
+		var gd *Guide
+		if at < len(ev.def.Adjust) {
+			gd = &ev.def.Adjust[at]
+		} else {
+			gd = &ev.def.Guides[at-len(ev.def.Adjust)]
+		}
+		if a := slices.IndexFunc(gd.Args[:], ev.pending); a >= 0 {
+			ev.state[gd.Args[a].Ref] = guideBusy
+			ev.chain = append(ev.chain, gd.Args[a].Ref)
+			continue
+		}
+		ev.vals[at] = guideValue(apply(gd.Op, ev.arg(gd.Args[0]), ev.arg(gd.Args[1]), ev.arg(gd.Args[2])))
+		ev.state[at] = guideDone
+		ev.chain = ev.chain[:len(ev.chain)-1]
 	}
-	v := guideValue(apply(gd.Op, ev.arg(gd.Args[0]), ev.arg(gd.Args[1]), ev.arg(gd.Args[2])))
-	ev.depth--
-	ev.vals[i], ev.state[i] = v, guideDone
-	return v
+	return ev.vals[i]
+}
+
+// pending reports whether a names a guide that no evaluation has reached.
+func (ev *evaluator) pending(a Arg) bool {
+	return a.Kind == ArgGuide && a.Ref >= 0 && a.Ref < len(ev.state) && ev.state[a.Ref] == guidePending
 }
 
 // maxGuideValue bounds a guide's value and a constant operand: 10^100.

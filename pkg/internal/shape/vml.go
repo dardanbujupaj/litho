@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unsafe"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -35,18 +37,10 @@ type VMLSource struct {
 	LimoX, LimoY float64
 }
 
-// The caps of a VML geometry, past those of every geometry.
-const (
-	// MaxVMLFormulas caps the formulas read. Anti-DoS guard, not
-	// spec-mandated: the shape types Word writes have at most a few
-	// dozen, and a formula compiles into at most six guides, so the cap
-	// keeps a geometry within [MaxGuides].
-	MaxVMLFormulas = 512
-	// MaxVMLAdjust caps the adjustment values read. Anti-DoS guard, not
-	// spec-mandated: Part 4, 14.1.2.19 adj lists at most eight, which
-	// the cap keeps with room.
-	MaxVMLAdjust = 16
-)
+// MaxVMLAdjust caps the adjustment values read. Anti-DoS guard, not
+// spec-mandated: Part 4, 14.1.2.19 adj lists at most eight, which the cap
+// keeps with room.
+const MaxVMLAdjust = 16
 
 // vmlCmd is a command of the VML path grammar (Part 4, 14.1.2.19 path):
 // its name, the number of parameters of one segment (repeated while
@@ -109,13 +103,13 @@ const fd = 65536
 
 // vmlBuilder compiles one VML geometry.
 type vmlBuilder struct {
+	mem      *limits.Budget
 	c        Custom
 	src      *VMLSource
 	nFormula int
 	problems []string
 	// named holds the guides of the built-in names that need one.
 	named map[string]Arg
-	cmds  int
 	path  int
 	// The current point and the start of the subpath, as operands.
 	cx, cy, sx, sy Arg
@@ -136,12 +130,18 @@ type vmlBuilder struct {
 // cap reached. Names a formula or a parameter uses that are not defined
 // are in the geometry's Unresolved, as [Check] reports them.
 //
-// VML is bounded: at most [MaxVMLFormulas] formulas and [MaxVMLAdjust]
-// adjustments are read, and the commands and guides stop at [MaxCommands]
-// and [MaxGuides]. A formula naming a later one is evaluated through the
-// guides' references, which [MaxGuideDepth] bounds.
-func VML(src VMLSource) (*Custom, []string) {
-	b := &vmlBuilder{src: &src, named: map[string]Arg{}}
+// What the geometry holds is charged to mem; it stops short once the memory
+// budget is spent, which fails the conversion.
+func VML(mem *limits.Budget, src VMLSource) (*Custom, []string) {
+	b := vml(mem, src)
+	// A copy, so that the geometry does not keep the builder and its source.
+	c := b.c
+	return &c, b.problems
+}
+
+// vml compiles the geometry of src for [VML].
+func vml(mem *limits.Budget, src VMLSource) *vmlBuilder {
+	b := &vmlBuilder{mem: mem, src: &src, named: map[string]Arg{}}
 	if src.SizeX <= 0 {
 		src.SizeX = 1000
 	}
@@ -161,9 +161,8 @@ func VML(src VMLSource) (*Custom, []string) {
 		b.c.Adjust = append(b.c.Adjust, Guide{Name: "#" + strconv.Itoa(i), Op: OpVal, Args: [3]Arg{{Kind: ArgConst, Value: v}}})
 	}
 	fs := src.Formulas
-	if len(fs) > MaxVMLFormulas {
-		fs = fs[:MaxVMLFormulas]
-		b.problem(fmt.Sprintf("formulas past %d", MaxVMLFormulas))
+	if !mem.Take(1, customCost+int64(len(adj))*guideCost, geometryWhat) || !mem.Take(int64(len(fs)), guideCost, geometryWhat) {
+		return b
 	}
 	b.nFormula = len(fs)
 	// Formula n's value is guide n, so that @n resolves before any
@@ -177,7 +176,7 @@ func VML(src VMLSource) (*Custom, []string) {
 	}
 	b.textRect(src.TextBoxRect)
 	b.pathCommands(src.Path)
-	return &b.c, b.problems
+	return b
 }
 
 // maxVMLProblems caps the problems a geometry records. Anti-DoS guard,
@@ -198,7 +197,7 @@ func (b *vmlBuilder) guideRef(i int) Arg {
 }
 
 // node returns the operand of op over x, y and z: a literal when every
-// operand is one, else a new guide; 0 with a problem past [MaxGuides].
+// operand is one, else a new guide; 0 once the memory budget is spent.
 func (b *vmlBuilder) node(op Op, x, y, z Arg) Arg {
 	if x.Kind == ArgConst && y.Kind == ArgConst && z.Kind == ArgConst {
 		v := apply(op, x.Value, y.Value, z.Value)
@@ -207,8 +206,7 @@ func (b *vmlBuilder) node(op Op, x, y, z Arg) Arg {
 		}
 		return Arg{Kind: ArgConst, Value: v}
 	}
-	if len(b.c.Adjust)+len(b.c.Guides) >= MaxGuides {
-		b.problem(fmt.Sprintf("guides past %d", MaxGuides))
+	if !TakeGuide(b.mem) {
 		return Arg{}
 	}
 	b.c.Guides = append(b.c.Guides, Guide{Op: op, Args: [3]Arg{x, y, z}})
@@ -299,8 +297,8 @@ func (b *vmlBuilder) operand(s string) Arg {
 		b.unresolved(s)
 		return Arg{}
 	case s[0] == '@':
-		if i, err := strconv.ParseUint(s[1:], 10, 16); err == nil && int(i) < b.nFormula { // fits int: 16 bits
-			return b.guideRef(int(i)) // fits int: 16 bits
+		if i, err := strconv.ParseUint(s[1:], 10, 31); err == nil && int(i) < b.nFormula { // fits int: 31 bits
+			return b.guideRef(int(i)) // fits int: 31 bits
 		}
 		b.unresolved(s)
 		return Arg{}
@@ -478,7 +476,14 @@ func (b *vmlBuilder) pathCommands(s string) {
 			b.problem("path command " + name)
 			continue
 		}
+		// A parameter takes a character at least, and is held as a string,
+		// then as an operand, while its command is read.
+		held := int64(len(text)) * (argCost + int64(unsafe.Sizeof("")))
+		if b.mem.Charge(held, geometryWhat) != nil {
+			return
+		}
 		vals = params(text, vals[:0])
+		b.mem.Release(held)
 		if c.n == 0 {
 			if len(vals) > 0 {
 				b.problem("parameters after command " + name)
@@ -528,7 +533,7 @@ func (b *vmlBuilder) pathCommands(s string) {
 }
 
 // flag applies a command of no parameter: x, e, nf, ns and the hints.
-// It reports false once the caps are reached.
+// It reports false once the memory budget is spent.
 func (b *vmlBuilder) flag(k vmlKind) bool {
 	switch k { //nolint:exhaustive // the hints draw nothing; the other kinds take parameters
 	case vmlClose:
@@ -556,14 +561,13 @@ func (b *vmlBuilder) flag(k vmlKind) bool {
 }
 
 // startPath opens a path when none is, at the current point: a path
-// after an e starts where the last one ended. It reports false past
-// [MaxPaths].
+// after an e starts where the last one ended. It reports false once the
+// memory budget is spent.
 func (b *vmlBuilder) startPath() bool {
 	if b.path >= 0 {
 		return true
 	}
-	if len(b.c.Paths) >= MaxPaths {
-		b.problem(fmt.Sprintf("paths past %d", MaxPaths))
+	if !TakePath(b.mem) {
 		return false
 	}
 	b.c.Paths = append(b.c.Paths, PathDef{Stroke: true})
@@ -572,16 +576,14 @@ func (b *vmlBuilder) startPath() bool {
 }
 
 // emit appends a command to the current path, opening one; it reports
-// false past [MaxCommands].
+// false once the memory budget is spent.
 func (b *vmlBuilder) emit(kind CmdKind, args ...Arg) bool {
 	if !b.startPath() {
 		return false
 	}
-	if b.cmds >= MaxCommands {
-		b.problem(fmt.Sprintf("path commands past %d", MaxCommands))
+	if !TakeCmd(b.mem, len(args)) {
 		return false
 	}
-	b.cmds++
 	p := &b.c.Paths[b.path]
 	// A line or curve that opens a path starts at the current point; a
 	// move, an arc and an angle ellipse start where they say.
@@ -606,7 +608,7 @@ func (b *vmlBuilder) moveTo(x, y Arg) bool {
 }
 
 // segment draws one segment of a command of parameters a. It reports
-// false once the caps are reached.
+// false once the memory budget is spent.
 func (b *vmlBuilder) segment(k vmlKind, a []Arg) bool {
 	switch k { //nolint:exhaustive // the kinds of no parameter and qb are drawn by flag and quadBezier
 	case vmlMove:

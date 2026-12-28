@@ -19,7 +19,7 @@ func TestDiagramLinearKeepsStatedSpacers(t *testing.T) {
 		`<dgm:forEach axis="followSib" ptType="sibTrans" cnt="1"><dgm:layoutNode name="gap"><dgm:alg type="sp"/><dgm:shape/></dgm:layoutNode></dgm:forEach></dgm:forEach>`
 	data := strings.ReplaceAll(diagramData("a", "b"), `presName="sibTrans"`, `presName="gap"`)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(1900, 1000, nil))
+	got := boxes(d.LayOut(t.Context(), 1900, 1000, nil))
 	want := []string{"background rect 0,0 1900x1000", "node rect 0,0 1000x1000", "node rect 900,0 1000x1000"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -32,7 +32,7 @@ func TestDiagramLinearKeepsStatedSpacers(t *testing.T) {
 func TestDiagramLinearOwnRatio(t *testing.T) {
 	layout := `<dgm:alg type="lin"/><dgm:shape/>` + nodeList("chevron", `<dgm:constrLst><dgm:constr type="h" refType="w" op="equ" fact="0.4"/></dgm:constrLst>`)
 	d := ParseDiagram(mustParse(t, diagramData("a", "b")), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(2000, 1000, nil))
+	got := boxes(d.LayOut(t.Context(), 2000, 1000, nil))
 	want := []string{"background rect 0,0 2000x1000", "node chevron 0,300 1000x400", "node chevron 1000,300 1000x400"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -51,7 +51,7 @@ func TestDiagramLinearSizesByPointType(t *testing.T) {
 		`<dgm:forEach axis="followSib" ptType="sibTrans" cnt="1"><dgm:layoutNode name="arrow"><dgm:alg type="sp"/><dgm:shape type="rightArrow"/></dgm:layoutNode></dgm:forEach></dgm:forEach>`
 	data := strings.ReplaceAll(diagramData("a", "b"), `presName="sibTrans"`, `presName="arrow"`)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(2250, 1000, nil))
+	got := boxes(d.LayOut(t.Context(), 2250, 1000, nil))
 	want := []string{"background rect 0,0 2250x1000", "node rect 0,0 1000x1000", "arrow rightArrow 1000,0 249x1000", "node rect 1249,0 1000x1000"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -71,7 +71,7 @@ func TestDiagramLinearNodesByPointType(t *testing.T) {
 		`<dgm:forEach axis="followSib" ptType="sibTrans" cnt="1"><dgm:layoutNode name="space"><dgm:alg type="sp"/><dgm:shape/></dgm:layoutNode></dgm:forEach></dgm:forEach>`
 	data := strings.ReplaceAll(diagramData("a", "b", "c", "d", "e"), `presName="sibTrans"`, `presName="space"`)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(1000, 600, nil))
+	got := boxes(d.LayOut(t.Context(), 1000, 600, nil))
 	want := []string{"background rect 0,0 1000x600",
 		"node ellipse 0,181 238x238", "node ellipse 191,181 238x238", "node ellipse 382,181 238x238", "node ellipse 573,181 238x238", "node ellipse 764,181 238x238"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
@@ -115,7 +115,7 @@ func TestDiagramStepsOverPairs(t *testing.T) {
 		`</dgm:forEach>`
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(boxes(d.LayOut(700, 100, nil)), "; ")
+	got := strings.Join(boxes(d.LayOut(t.Context(), 700, 100, nil)), "; ")
 	want := "odd rect 0,0 100x100; oddTrans ellipse 100,0 100x100; even roundRect 200,0 100x100; evenTrans ellipse 300,0 100x100; " +
 		"odd rect 400,0 100x100; oddTrans ellipse 500,0 100x100; even roundRect 600,0 100x100"
 	if got != want {

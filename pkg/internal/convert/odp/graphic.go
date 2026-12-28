@@ -125,7 +125,7 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 			}
 			return slides.Fill{Kind: slides.FillPicture, Picture: pic, Tile: true}
 		}
-		return slides.Fill{Kind: slides.FillPicture, Picture: t.picture(pic)}
+		return slides.Fill{Kind: slides.FillPicture, Picture: t.picture(pic), Stretched: t.stretched}
 	case "hatch":
 		h := r.draw.Hatches[p.Get("draw:fill-hatch-name")]
 		if h == nil {
@@ -517,9 +517,9 @@ func placedOnce(pic *layout.Picture, ref string, size fillImageSize) *layout.Pic
 // clamp returns v within [lo, hi].
 func clamp(v, lo, hi float64) float64 { return math.Max(lo, math.Min(hi, v)) }
 
-// maxTiles caps the tiles one tiled picture fill draws itself: 10,000.
-// Anti-DoS guard, not spec-mandated: a slide tiled with a 1 cm picture
-// holds a few hundred; past the cap the fill tiles from its corner.
+// maxTiles is the tiles past which a tiled picture fill draws them as one
+// tiling pattern: 10,000. A slide tiled with a 1 cm picture holds a few
+// hundred.
 const maxTiles = 10_000
 
 // tiling is how a picture fill of style:repeat repeat (ODF 1.3, Part 3,
@@ -543,21 +543,47 @@ func (t tiling) plain() bool {
 	return (t.ref == "" || t.ref == "top-left") && t.refX == 0 && t.refY == 0 && t.offset == 0 && t.size.relW == 0 && t.size.relH == 0
 }
 
+// tile returns the size of one tile over area.
+func (t tiling) tile(area typeset.Rect) (w, h float64) {
+	w, h = t.size.w, t.size.h
+	if t.size.relW > 0 {
+		w = float64(area.Width * t.size.relW)
+	}
+	if t.size.relH > 0 {
+		h = float64(area.Height * t.size.relH)
+	}
+	return w, h
+}
+
+// tilesOver returns how many tiles of w by h cover area, with those that
+// cross its edges.
+func tilesOver(area typeset.Rect, w, h float64) float64 {
+	return (area.Width/w + 2) * (area.Height/h + 2)
+}
+
+// stretched reports whether the picture of t draws one copy stretched over
+// area: its tiles have no size, or are more than [shape.MaxTileCells].
+func (t tiling) stretched(area typeset.Rect) bool {
+	w, h := t.tile(area)
+	return w <= 0 || h <= 0 || tilesOver(area, w, h) > shape.MaxTileCells
+}
+
 // picture returns a picture that, stretched over an area as the model
 // draws a fill picture, paints pic tiled over it as t says, clipped to
 // the area.
 func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 	src := pic
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: true, Vector: func(ctx context.Context, area typeset.Rect) []typeset.Fragment {
-		w, h := t.size.w, t.size.h
-		if t.size.relW > 0 {
-			w = float64(area.Width * t.size.relW)
+		w, h := t.tile(area)
+		draw := func(at typeset.Rect) []typeset.Fragment {
+			if src.Vector != nil {
+				return src.Vector(ctx, at)
+			}
+			return []typeset.Fragment{&typeset.Image{Rect: at, Source: src.Source}}
 		}
-		if t.size.relH > 0 {
-			h = float64(area.Height * t.size.relH)
-		}
-		if w <= 0 || h <= 0 || (area.Width/w+2)*(area.Height/h+2) > maxTiles {
-			return nil
+		if t.stretched(area) {
+			// Tiles too small to show are the picture stretched.
+			return draw(area)
 		}
 		// The tile aligned with the reference point, then moved.
 		x0, y0 := area.X+float64((area.Width-w)/2), area.Y+float64((area.Height-h)/2)
@@ -573,6 +599,9 @@ func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 		}
 		x0 += float64(t.refX * w)
 		y0 += float64(t.refY * h)
+		if tilesOver(area, w, h) > maxTiles {
+			return []typeset.Fragment{t.pattern(area, typeset.Rect{X: x0, Y: y0, Width: w, Height: h}, draw)}
+		}
 		// The first row and column at or before the area's corner, of the
 		// same parity as the aligned tile's.
 		col0 := 2*math.Floor((area.X-x0)/w/2) - 2
@@ -592,14 +621,33 @@ func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 				if ctx.Err() != nil {
 					return nil
 				}
-				at := typeset.Rect{X: x, Y: y, Width: w, Height: h}
-				if src.Vector != nil {
-					content = append(content, src.Vector(ctx, at)...)
-				} else {
-					content = append(content, &typeset.Image{Rect: at, Source: src.Source})
-				}
+				content = append(content, draw(typeset.Rect{X: x, Y: y, Width: w, Height: h})...)
 			}
 		}
 		return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: shape.RectOps(area)}, Content: content}}
 	}}
+}
+
+// pattern returns the path that fills area with the tiles of t as one tiling
+// pattern, tile the one aligned with the reference point: a cell of one tile,
+// or of two rows, or columns when vertical, the second one shifted.
+func (t tiling) pattern(area, tile typeset.Rect, draw func(typeset.Rect) []typeset.Fragment) *typeset.Path {
+	cell := tile
+	at := typeset.Rect{Width: tile.Width, Height: tile.Height}
+	content := draw(at)
+	if t.offset > 0 {
+		if t.vertical {
+			cell.Width *= 2
+			at.X, at.Y = tile.Width, float64(t.offset*tile.Height)
+			content = append(content, draw(at)...)
+			at.Y -= tile.Height
+		} else {
+			cell.Height *= 2
+			at.X, at.Y = float64(t.offset*tile.Width), tile.Height
+			content = append(content, draw(at)...)
+			at.X -= tile.Width
+		}
+		content = append(content, draw(at)...)
+	}
+	return shape.Tiled(area, cell, content)
 }

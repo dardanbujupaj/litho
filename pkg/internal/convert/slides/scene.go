@@ -32,7 +32,8 @@ func flatMatrix(s *Shape, box typeset.Rect) typeset.Matrix {
 // as the camera of sc shows them on the shape's front: under m for a
 // parallel camera or none, projected for a perspective one, its text as
 // projected glyph outlines over invisible text. A shape that reaches its
-// camera's viewpoint is drawn under flat, with a warning; what a
+// camera's viewpoint, or whose projection passes [shape.MaxProjectedOps], is
+// drawn under flat, with a warning; what a
 // projection writes is charged to the budget as warped text is.
 func (b *builder) onFront(sc *shape.Scene, frags []typeset.Fragment, box typeset.Rect, rot float64, flipH, flipV bool, m, flat typeset.Matrix) []typeset.Fragment {
 	if !sc.Perspective() || len(frags) == 0 {
@@ -44,7 +45,8 @@ func (b *builder) onFront(sc *shape.Scene, frags []typeset.Fragment, box typeset
 		b.warn(warn.ContentUnsupported, warn.Approximated, "a 3-D shape reaches its perspective camera's viewpoint: it prints flat")
 		return group(flat, frags)
 	case errors.Is(err, shape.ErrProjectionCapped):
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a 3-D projection writes more than %d path operations; the rest is left out", shape.MaxProjectedOps))
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a 3-D projection writes more than %d path operations: the shape prints flat", shape.MaxProjectedOps))
+		return group(flat, frags)
 	}
 	cost := typeset.ContentCost(out)
 	if err := b.mem.Charge(cost, "3-D projection"); err != nil {
@@ -193,6 +195,7 @@ func (b *builder) bevel(s *Shape, paths []shape.Path, box typeset.Rect) (bands [
 		c = css.Color{R: c.R / n, G: c.G / n, B: c.B / n, A: c.A / n}
 	case FillNone:
 	case FillPicture, FillPattern:
+		b.bevelCoarse(s.Scene, paths, box, false)
 		return b.chargedBands(s.Scene.BevelOverlay(paths, box, s.Rotation, s.FlipH, s.FlipV)), nil, shape.Rim{}
 	}
 	if !(c.A > 0) && rim.Width == 0 {
@@ -202,6 +205,7 @@ func (b *builder) bevel(s *Shape, paths []shape.Path, box typeset.Rect) (bands [
 	if len(bands) == 0 {
 		return nil, nil, shape.Rim{}
 	}
+	b.bevelCoarse(s.Scene, paths, box, false)
 	return b.chargedBands(bands), faceClip, rim
 }
 
@@ -219,6 +223,13 @@ func lineRim(s *Shape, paths []shape.Path) shape.Rim {
 		}
 	}
 	return shape.Rim{}
+}
+
+// bevelCoarse warns of a bevel the outlines of paths leave few bands for.
+func (b *builder) bevelCoarse(sc *shape.Scene, paths []shape.Path, box typeset.Rect, glyphs bool) {
+	if sc.BevelCoarse(paths, box, glyphs) {
+		b.warn(warn.LimitReached, warn.Approximated, "the 3-D bevel of an outline of too many points is drawn in fewer or simpler bands")
+	}
 }
 
 // chargedBands returns the bands of a bevel once what they hold is
@@ -259,7 +270,9 @@ func (b *builder) pictureBevel(s *Shape, box typeset.Rect) []typeset.Fragment {
 	if g == nil {
 		g = &shape.Geometry{Preset: "rect"}
 	}
-	return b.chargedBands(s.Scene.BevelOverlay(shape.Paths(g, box), box, s.Rotation, s.FlipH, s.FlipV))
+	outline := shape.Paths(g, box)
+	b.bevelCoarse(s.Scene, outline, box, false)
+	return b.chargedBands(s.Scene.BevelOverlay(outline, box, s.Rotation, s.FlipH, s.FlipV))
 }
 
 // translucent reports whether the fill f lets what lies beneath it show:
@@ -295,7 +308,7 @@ func (b *builder) textSolid(s *Shape, txt *textResult, box typeset.Rect) shape.S
 	}
 	ops, all := b.outlines.Fragments(nil, txt.frags, maxSolidGlyphs)
 	if !all {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the 3-D extrusion of more than %d glyphs of a text is not drawn", maxSolidGlyphs))
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a text extruded in 3-D prints flat past its first %d glyphs", maxSolidGlyphs))
 	}
 	if len(ops) == 0 {
 		return shape.Solid{}
@@ -353,11 +366,8 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 	sc := body.Scene
 	glyphs := 0
 	capped, shaded := false, false
-	var walk func(frags []typeset.Fragment, m typeset.Matrix, depth int)
-	walk = func(frags []typeset.Fragment, m typeset.Matrix, depth int) {
-		if depth > maxBevelDepth {
-			return
-		}
+	var walk func(frags []typeset.Fragment, m typeset.Matrix)
+	walk = func(frags []typeset.Fragment, m typeset.Matrix) {
 		for i, f := range frags {
 			switch f := f.(type) {
 			case *typeset.Group:
@@ -365,7 +375,7 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 				if t == (typeset.Matrix{}) {
 					t = typeset.Identity
 				}
-				walk(f.Content, then(t, m), depth+1)
+				walk(f.Content, then(t, m))
 			case *typeset.Text:
 				// A run painted with a gradient is invisible text followed by
 				// the shading that fills its outlines ([css.OfficeTextPaint]).
@@ -384,13 +394,15 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 					if len(ops) == 0 {
 						continue
 					}
-					run, face := sc.GlyphBevel([]shape.Path{{Ops: ops, Fill: true}}, block, rot, f.Color)
+					outline := []shape.Path{{Ops: ops, Fill: true}}
+					run, face := sc.GlyphBevel(outline, block, rot, f.Color)
 					// Each glyph's bands are charged as they are made: a
 					// wide bevel lays many bands on each of thousands of
 					// glyphs.
 					if len(run) == 0 {
 						continue
 					}
+					b.bevelCoarse(sc, outline, block, true)
 					if run = b.chargedBands(run); run == nil {
 						// The refusal stops the conversion, which reports it.
 						return
@@ -402,9 +414,9 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 			}
 		}
 	}
-	walk(txt.frags, typeset.Identity, 0)
+	walk(txt.frags, typeset.Identity)
 	if capped {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the 3-D bevel of more than %d glyphs of a text is not drawn", maxSolidGlyphs))
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("the 3-D bevel of more than %d glyphs of a text is not drawn", maxSolidGlyphs))
 	}
 	if shaded {
 		b.warn(warn.ContentUnsupported, warn.Approximated, "the 3-D bevel of text filled with a gradient is not drawn")
@@ -421,17 +433,13 @@ func shadingPath(f typeset.Fragment) bool {
 	return ok && p.Fill != nil && p.Fill.Shading != nil
 }
 
-// maxBevelDepth caps the groups [builder.textBevel] walks into. Recursion
-// guard, not spec-mandated: a laid-out text body nests a few groups.
-const maxBevelDepth = 16
-
 // charged returns sol after charging what its faces hold to the budget
 // until the slide's page is handed over, as warped text is: an
 // extrusion multiplies the path operations of an outline. The zero Solid
 // when the budget refuses, which stops the conversion.
 func (b *builder) charged(sol shape.Solid) shape.Solid {
 	if sol.Partial {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the 3-D walls of an outline past %d edges are not drawn", shape.MaxSolidEdges))
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("the 3-D walls of an outline past %d edges are not drawn", shape.MaxSolidEdges))
 	}
 	if len(sol.Under)+len(sol.Over)+len(sol.Edges) == 0 {
 		return sol

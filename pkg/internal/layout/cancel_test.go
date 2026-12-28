@@ -80,8 +80,8 @@ func TestAssemble_StopsAtTheNextPage(t *testing.T) {
 
 // TestEngine_LongStepsStopAfterCancel checks that the steps a large document
 // spends on one box or one item of the display list stop once the context
-// ends: collecting the inline content of a block of many lines, and repeating
-// a fixed box on every page.
+// ends: collecting the inline content of a block of many lines, breaking the
+// lines of a paragraph, and repeating a fixed box on every page.
 //
 // # Corpus evidence
 //
@@ -91,9 +91,9 @@ func TestAssemble_StopsAtTheNextPage(t *testing.T) {
 //     after.
 func TestEngine_LongStepsStopAfterCancel(t *testing.T) {
 	const lines = 4 * ctxCheckEvery
-	run := func(root *Node) (*engine, *box, context.CancelFunc) {
+	run := func(root *Node, height float64) (*engine, *box, context.CancelFunc) {
 		ctx, cancel := context.WithCancel(t.Context())
-		pb := page(100, 100)
+		pb := page(100, height)
 		e, rb, err := layoutFlow(ctx, root, ahem(t), Options{Page: pb}, pb, nil, nil, css.HorizontalTB)
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +103,7 @@ func TestEngine_LongStepsStopAfterCancel(t *testing.T) {
 	}
 
 	pre := sty(func(s *css.Style) { s.WhiteSpace = css.Pre })
-	e, rb, cancel := run(el(sty(), txt(pre, strings.Repeat("a\n", lines))))
+	e, rb, cancel := run(el(sty(), txt(pre, strings.Repeat("a\n", lines))), 100)
 	b := rb
 	for b.ifc == nil {
 		b = b.kids[0]
@@ -114,8 +114,18 @@ func TestEngine_LongStepsStopAfterCancel(t *testing.T) {
 		t.Errorf("collected %d of %d lines, error %v, want context.Canceled", len(d.paras), lines, e.err)
 	}
 
+	e, rb, cancel = run(el(sty(), txt(sty(), strings.Repeat("a ", lines))), 1<<20) // a single page
+	b = rb
+	for b.ifc == nil {
+		b = b.kids[0]
+	}
+	cancel()
+	if end := e.layoutInline(b, cblock{w: 20}, &bfc{}, 0, &marginState{}); !errors.Is(e.err, context.Canceled) || end > 2*b.h {
+		t.Errorf("broke lines down to %g, the paragraph %g tall in lines five times as wide, error %v, want context.Canceled", end, b.h, e.err)
+	}
+
 	fixed := el(sty(func(s *css.Style) { s.Position = css.Fixed }, height(10), bg(css.Color{R: 1, A: 1})))
-	e, rb, cancel = run(el(sty(), fixed, el(sty(height(5000)))))
+	e, rb, cancel = run(el(sty(), fixed, el(sty(height(5000)))), 100)
 	disp, _, _ := e.paint(rb)
 	cancel()
 	n := e.pageCount(rb, disp)

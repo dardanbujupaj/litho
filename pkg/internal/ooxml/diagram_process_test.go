@@ -82,7 +82,7 @@ func TestDiagramNodeWithoutShapeIsAGroup(t *testing.T) {
 	data := presData([]string{"a", "b"}, [][]string{{"compositeNode", "tile"}}, nil)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(compositeRow(""))), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(drawn(d.LayOut(2000, 1000, nil)), "; ")
+	got := strings.Join(drawn(d.LayOut(t.Context(), 2000, 1000, nil)), "; ")
 	want := "tile rect 0,0 500x1000; tile rect 1000,0 500x1000"
 	if got != want {
 		t.Errorf("shapes\n got %q\nwant %q", got, want)
@@ -98,7 +98,7 @@ func TestDiagramLinearHoldsOwnBound(t *testing.T) {
 	layout := compositeRow(`<dgm:constr type="h" refType="w" op="lte" fact="0.5"/>`)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(drawn(d.LayOut(2000, 1000, nil)), "; ")
+	got := strings.Join(drawn(d.LayOut(t.Context(), 2000, 1000, nil)), "; ")
 	want := "tile rect 0,0 500x500; tile rect 1000,0 500x500"
 	if got != want {
 		t.Errorf("shapes\n got %q\nwant %q", got, want)
@@ -121,7 +121,7 @@ func TestDiagramLinearSpacerNodeStandsInLine(t *testing.T) {
 		`<dgm:layoutNode name="sibTrans"><dgm:alg type="sp"/><dgm:shape/></dgm:layoutNode></dgm:forEach></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(drawn(d.LayOut(3200, 1000, nil)), "; ")
+	got := strings.Join(drawn(d.LayOut(t.Context(), 3200, 1000, nil)), "; ")
 	want := "node rect 0,0 1000x1000; box ellipse 1000,0 200x1000; node rect 1100,0 1000x1000; box ellipse 2100,0 200x1000; node rect 2200,0 1000x1000"
 	if got != want {
 		t.Errorf("shapes\n got %q\nwant %q", got, want)
@@ -152,7 +152,7 @@ func TestDiagramLinearLengthsByOtherNodes(t *testing.T) {
 		`</dgm:layoutNode></dgm:forEach></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(drawn(d.LayOut(2200, 1000, nil)), "; ")
+	got := strings.Join(drawn(d.LayOut(t.Context(), 2200, 1000, nil)), "; ")
 	want := "tile rect 0,0 1000x1000; conn triangle 1000,500 200x200; tile rect 1200,0 1000x1000"
 	if got != want {
 		t.Errorf("shapes\n got %q\nwant %q", got, want)
@@ -172,7 +172,7 @@ func TestDiagramLinearValueLengths(t *testing.T) {
 		`<dgm:forEach axis="followSib" ptType="sibTrans" cnt="1"><dgm:layoutNode name="sp"><dgm:alg type="sp"/><dgm:shape/></dgm:layoutNode></dgm:forEach></dgm:forEach>`
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(drawn(d.LayOut(500000, 1000000, nil)), "; ")
+	got := strings.Join(drawn(d.LayOut(t.Context(), 500000, 1000000, nil)), "; ")
 	want := "node rect 0,0 500000x378787; node rect 0,310606 500000x378787; node rect 0,621212 500000x378787"
 	if got != want {
 		t.Errorf("shapes\n got %q\nwant %q", got, want)
@@ -206,7 +206,7 @@ func TestDiagramCopiesKeepTheirOwnLine(t *testing.T) {
 			}
 		}
 	}
-	walk(d.LayOut(3000, 1000, nil), 0)
+	walk(d.LayOut(t.Context(), 3000, 1000, nil), 0)
 	if want := []bool{false, true, false}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("nodes with a line %v, want %v", got, want)
 	}

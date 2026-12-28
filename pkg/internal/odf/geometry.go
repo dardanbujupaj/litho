@@ -4,8 +4,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -24,16 +26,6 @@ const nsDrawOOO = "http://openoffice.org/2010/draw"
 // shapes, which LibreOffice also assumes.
 const defaultViewBox = 21600
 
-// maxFormulaLen caps the length of one draw:formula, draw:enhanced-path or
-// draw:modifiers attribute read. Anti-DoS guard, not spec-mandated: a
-// freeform of thousands of points stays under a megabyte.
-const maxFormulaLen = 1 << 20
-
-// maxFormulaDepth caps the nesting of a draw:formula's parentheses and
-// operators, which the parser follows recursively. Anti-DoS guard, not
-// spec-mandated: real formulas nest a few levels.
-const maxFormulaDepth = 64
-
 // ParseGeometry reads an OpenDocument custom shape's geometry: el is a
 // draw:enhanced-geometry (ODF 1.3 Part 3, 10.6.2) or the draw:custom-shape
 // holding one. A geometry that spells out its outline (draw:enhanced-path,
@@ -51,7 +43,10 @@ const maxFormulaDepth = 64
 // reports. draw:mirror-horizontal and draw:mirror-vertical set the
 // mirroring. An open subpath of a geometry of LibreOffice's own types is
 // stroked, not filled, as LibreOffice draws it. It returns nil for a nil el or one without a geometry.
-func ParseGeometry(el *Element) *shape.Geometry {
+//
+// What the geometry holds is charged to mem. A formula nested deeper than the
+// conversion allows fails the conversion.
+func ParseGeometry(mem *limits.Budget, el *Element) *shape.Geometry {
 	if el.Is(NSDraw, "custom-shape") {
 		el = el.Child(NSDraw, "enhanced-geometry")
 	}
@@ -67,8 +62,8 @@ func ParseGeometry(el *Element) *shape.Geometry {
 	if strings.TrimSpace(path) == "" {
 		path = el.A(NSDraw, "enhanced-path")
 	}
-	if strings.TrimSpace(path) != "" && len(path) <= maxFormulaLen {
-		g.Custom = parseEnhanced(el, path)
+	if strings.TrimSpace(path) != "" {
+		g.Custom = parseEnhanced(mem, el, path)
 		// LibreOffice fills the open subpaths of a DrawingML geometry it
 		// wrote ("ooxml-" types) and leaves its own shapes' unfilled.
 		g.Custom.OpenUnfilled = !strings.HasPrefix(typ, "ooxml-")
@@ -97,14 +92,14 @@ func PresetType(typ string) (string, bool) {
 
 // enhanced compiles one enhanced geometry.
 type enhanced struct {
-	c       *shape.Custom
-	names   map[string]int
-	nAdj    int
-	dropped bool
+	mem   *limits.Budget
+	c     *shape.Custom
+	names map[string]int
+	nAdj  int
 }
 
 // parseEnhanced reads the custom geometry of el, whose path is path.
-func parseEnhanced(el *Element, path string) *shape.Custom {
+func parseEnhanced(mem *limits.Budget, el *Element, path string) *shape.Custom {
 	c := &shape.Custom{}
 	view := typeset.Rect{Width: defaultViewBox, Height: defaultViewBox}
 	if f := strings.Fields(strings.ReplaceAll(el.A(NSSVG, "viewBox"), ",", " ")); len(f) == 4 {
@@ -122,25 +117,26 @@ func parseEnhanced(el *Element, path string) *shape.Custom {
 		}
 	}
 	c.View = &view
-	e := &enhanced{c: c, names: map[string]int{}}
-	if mods := el.A(NSDraw, "modifiers"); len(mods) <= maxFormulaLen {
-		for i, s := range strings.Fields(strings.ReplaceAll(mods, ",", " ")) {
-			if i >= shape.MaxGuides/2 {
-				break
-			}
-			v, err := strconv.ParseFloat(s, 64)
-			if err != nil || !numeric.Finite(v) {
-				v = 0
-			}
-			c.Adjust = append(c.Adjust, shape.Guide{Name: "$" + strconv.Itoa(i), Op: shape.OpVal, Args: [3]shape.Arg{{Value: v}}})
+	e := &enhanced{mem: mem, c: c, names: map[string]int{}}
+	for s := range strings.FieldsFuncSeq(el.A(NSDraw, "modifiers"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if !shape.TakeGuide(mem) {
+			return c
 		}
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil || !numeric.Finite(v) {
+			v = 0
+		}
+		c.Adjust = append(c.Adjust, shape.Guide{Name: "$" + strconv.Itoa(len(c.Adjust)), Op: shape.OpVal, Args: [3]shape.Arg{{Value: v}}})
 	}
 	e.nAdj = len(c.Adjust)
 	// Every equation takes a slot first, so a reference to a later one
 	// resolves; its formula's inner nodes follow all the slots.
 	var eqs []*Element
 	for _, k := range el.Children {
-		if k.Is(NSDraw, "equation") && len(eqs) < shape.MaxGuides/2 {
+		if k.Is(NSDraw, "equation") {
+			if !shape.TakeGuide(mem) {
+				return c
+			}
 			eqs = append(eqs, k)
 			if name := k.A(NSDraw, "name"); name != "" {
 				if _, dup := e.names[name]; !dup {
@@ -152,9 +148,6 @@ func parseEnhanced(el *Element, path string) *shape.Custom {
 	}
 	for i, k := range eqs {
 		f := k.A(NSDraw, "formula")
-		if len(f) > maxFormulaLen {
-			f = ""
-		}
 		p := &formulaParser{e: e, s: f}
 		arg := p.expr(0)
 		p.skipSpace()
@@ -163,24 +156,32 @@ func parseEnhanced(el *Element, path string) *shape.Custom {
 		}
 		c.Guides[i].Args[0] = arg
 	}
-	if areas := el.A(NSDraw, "text-areas"); areas != "" && len(areas) <= maxFormulaLen {
-		toks := pathTokens(areas)
-		if len(toks) >= 4 {
+	if areas := el.A(NSDraw, "text-areas"); areas != "" {
+		var toks [4]string
+		at := 0
+		for ; at < len(toks) && areas != ""; at++ {
+			toks[at], areas = pathToken(areas)
+		}
+		if at == len(toks) && toks[3] != "" {
 			c.Text = &shape.TextBox{L: e.param(toks[0]), T: e.param(toks[1]), R: e.param(toks[2]), B: e.param(toks[3])}
 		}
 	}
 	e.path(path)
-	if sizes := strings.Fields(el.A(nsDrawOOO, "sub-view-size")); len(sizes) <= maxFormulaLen {
-		for i := 0; i+1 < len(sizes) && i/2 < len(c.Paths); i += 2 {
-			w, errW := strconv.ParseFloat(sizes[i], 64)
-			h, errH := strconv.ParseFloat(sizes[i+1], 64)
-			if errW == nil && errH == nil && w > 0 && h > 0 && numeric.Finite(w) && numeric.Finite(h) {
-				c.Paths[i/2].W, c.Paths[i/2].H = w, h
-			}
+	i, w := 0, 0.0
+	for s := range strings.FieldsSeq(el.A(nsDrawOOO, "sub-view-size")) {
+		if i/2 >= len(c.Paths) {
+			break
 		}
-	}
-	if e.dropped {
-		e.unresolved("(geometry past its caps)")
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil || !numeric.PositiveFinite(v) {
+			v = 0
+		}
+		if i%2 == 0 {
+			w = v
+		} else if w > 0 && v > 0 {
+			c.Paths[i/2].W, c.Paths[i/2].H = w, v
+		}
+		i++
 	}
 	return c
 }
@@ -207,8 +208,7 @@ func (e *enhanced) unresolved(s string) {
 // node appends a guide for an inner node of a formula and returns a
 // reference to it.
 func (e *enhanced) node(op shape.Op, args ...shape.Arg) shape.Arg {
-	if len(e.c.Adjust)+len(e.c.Guides) >= shape.MaxGuides {
-		e.dropped = true
+	if !shape.TakeGuide(e.mem) {
 		return shape.Arg{}
 	}
 	g := shape.Guide{Op: op}
@@ -277,18 +277,22 @@ func (p *formulaParser) peek() byte {
 	return 0
 }
 
-// tooDeep gives up on the rest of a formula nested past
-// [maxFormulaDepth].
-func (p *formulaParser) tooDeep() shape.Arg {
+// tooDeep reports whether depth is past the nesting the conversion allows,
+// which fails it.
+func (p *formulaParser) tooDeep(depth int) bool {
+	limit := p.e.mem.Limits().MaxConvertDepth
+	if depth <= limit {
+		return false
+	}
 	p.pos = len(p.s)
-	p.e.unresolved("(formula nested too deep)")
-	return shape.Arg{}
+	_ = p.e.mem.Refuse(limits.TooDeep(limit)) // the conversion returns it
+	return true
 }
 
 // expr parses a sum.
 func (p *formulaParser) expr(depth int) shape.Arg {
-	if depth > maxFormulaDepth {
-		return p.tooDeep()
+	if p.tooDeep(depth) {
+		return shape.Arg{}
 	}
 	a := p.term(depth)
 	for {
@@ -337,8 +341,8 @@ var functions = map[string]struct {
 // unary parses a signed primary. Each sign nests a level, as a
 // parenthesis does.
 func (p *formulaParser) unary(depth int) shape.Arg {
-	if depth > maxFormulaDepth {
-		return p.tooDeep()
+	if p.tooDeep(depth) {
+		return shape.Arg{}
 	}
 	switch c := p.peek(); {
 	case c == '-':
@@ -401,30 +405,27 @@ func isWordByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
 }
 
-// pathTokens splits a path or a parameter list into command letters and
-// parameters, at white space and commas and around a command letter
-// written against a number ("M0 0L10 10"); a reference or an identifier
-// runs to its end.
-func pathTokens(s string) []string {
-	var toks []string
-	for i := 0; i < len(s); {
-		c := s[i]
-		if c == ' ' || c == ',' || c == '\t' || c == '\n' || c == '\r' {
-			i++
-			continue
-		}
-		start := i
-		i++
-		if !isCommand(c) {
-			num := isNumberStart(c)
-			for i < len(s) && (!num || !isCommand(s[i])) && (isWordByte(s[i]) || s[i] == '.' ||
-				((s[i] == '-' || s[i] == '+') && (s[i-1] == 'e' || s[i-1] == 'E') && isNumberStart(s[start]))) {
-				i++
-			}
-		}
-		toks = append(toks, s[start:i])
+// pathToken returns the next command letter or parameter of a path or a
+// parameter list and what follows it: they end at white space and commas and
+// around a command letter written against a number ("M0 0L10 10"); a reference
+// or an identifier runs to its end. The token is empty at the end of s.
+func pathToken(s string) (string, string) {
+	start := 0
+	for start < len(s) && strings.IndexByte(" ,\t\n\r", s[start]) >= 0 {
+		start++
 	}
-	return toks
+	if start == len(s) {
+		return "", ""
+	}
+	i := start + 1
+	if !isCommand(s[start]) {
+		num := isNumberStart(s[start])
+		for i < len(s) && (!num || !isCommand(s[i])) && (isWordByte(s[i]) || s[i] == '.' ||
+			((s[i] == '-' || s[i] == '+') && (s[i-1] == 'e' || s[i-1] == 'E') && num)) {
+			i++
+		}
+	}
+	return s[start:i], s[i:]
 }
 
 // isNumberStart reports a byte that starts a number.
@@ -458,25 +459,24 @@ var shadeModes = map[byte]shape.FillMode{
 // parameters follow (an M's further points are lines, an X's and a Y's
 // alternate); N ends a path, F and S turn its fill and stroke off.
 func (e *enhanced) path(s string) {
-	toks := pathTokens(s)
 	cur := -1
 	start := func() {
 		if cur < 0 {
-			if len(e.c.Paths) >= shape.MaxPaths {
-				e.dropped = true
+			if !shape.TakePath(e.mem) {
 				return
 			}
 			e.c.Paths = append(e.c.Paths, shape.PathDef{Stroke: true})
 			cur = len(e.c.Paths) - 1
 		}
 	}
-	cmds := 0
 	var letter byte
-	for i := 0; i < len(toks); {
-		t := toks[i]
+	for {
+		t, rest := pathToken(s)
+		if t == "" {
+			return
+		}
 		if len(t) == 1 && isCommand(t[0]) {
-			letter = t[0]
-			i++
+			letter, s = t[0], rest
 			switch letter {
 			case 'N':
 				cur = -1
@@ -498,39 +498,39 @@ func (e *enhanced) path(s string) {
 				continue
 			case 'Z':
 				start()
-				if cur >= 0 && cmds < shape.MaxCommands {
-					e.c.Paths[cur].Cmds = append(e.c.Paths[cur].Cmds, shape.Cmd{Kind: shape.CmdClose})
-					cmds++
+				if cur < 0 || !shape.TakeCmd(e.mem, 0) {
+					return
 				}
+				e.c.Paths[cur].Cmds = append(e.c.Paths[cur].Cmds, shape.Cmd{Kind: shape.CmdClose})
 				continue
 			}
 		}
 		n := commandArgs[letter]
 		if letter == 0 || n == 0 {
 			// A parameter with no command to take it.
-			i++
+			s = rest
 			continue
 		}
-		if i+n > len(toks) {
-			break
+		var toks [8]string
+		for j := range n {
+			if toks[j], s = pathToken(s); toks[j] == "" {
+				return
+			}
 		}
 		start()
-		if cur < 0 || cmds >= shape.MaxCommands {
-			e.dropped = true
+		if cur < 0 || !shape.TakeCmd(e.mem, n) {
 			return
 		}
 		args := make([]shape.Arg, n)
 		for j := range n {
-			args[j] = e.param(toks[i+j])
+			args[j] = e.param(toks[j])
 		}
 		if letter == 'G' {
 			// G's angles are in degrees; the engine's arc reads 60,000ths.
 			args[2] = e.node(shape.OpMul, args[2], shape.Arg{Value: 60000})
 			args[3] = e.node(shape.OpMul, args[3], shape.Arg{Value: 60000})
 		}
-		i += n
 		e.c.Paths[cur].Cmds = append(e.c.Paths[cur].Cmds, shape.Cmd{Kind: commandKinds[letter], Args: args})
-		cmds++
 		switch letter {
 		case 'M':
 			letter = 'L'

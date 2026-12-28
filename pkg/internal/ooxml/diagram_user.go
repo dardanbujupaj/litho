@@ -2,12 +2,6 @@ package ooxml
 
 import "strings"
 
-// maxUserChain caps the constraints followed to resolve one user-defined
-// variable. Anti-DoS guard, not spec-mandated: the definitions PowerPoint
-// offers refer from a variable to a spacing and from it to a shape's
-// length, two steps.
-const maxUserChain = 4
-
 // userVars returns the user-defined variables (21.4.7.21 ST_ConstraintType
 // userA to userZ) that the constraints of the layout nodes above a node
 // set for their descendants and that resolve, in EMU: a factor of a
@@ -66,7 +60,8 @@ func (e *engine) desValue(cons []DiagramConstraint, c DiagramConstraint) (int64,
 // value is [engine.desValue] at depth constraints down a chain.
 func (r *desRefs) value(c DiagramConstraint, depth int) (int64, bool) {
 	e := r.e
-	if depth >= maxUserChain || c.RefFor != "des" {
+	// More steps than there are types to refer to go round in a circle.
+	if depth > len(r.last) || c.RefFor != "des" || e.step() {
 		return 0, false
 	}
 	switch c.RefType {
@@ -118,7 +113,7 @@ func (r *desRefs) shape(name string) *DiagramShape {
 	if r.shapes == nil {
 		r.shapes = map[string]*DiagramShape{}
 	}
-	s := findShape(r.e.root, name, 0)
+	s := r.e.findShape(r.e.root, name)
 	r.shapes[name] = s
 	return s
 }
@@ -138,15 +133,15 @@ func (e *engine) desLength(cons []DiagramConstraint, name, along string) (int64,
 
 // findShape returns the first drawn shape of a name under s, nil for
 // none.
-func findShape(s *DiagramShape, name string, depth int) *DiagramShape {
-	if s == nil || depth >= maxDiagramDepth {
+func (e *engine) findShape(s *DiagramShape, name string) *DiagramShape {
+	if s == nil || e.stepN(int64(len(s.Kids))) {
 		return nil
 	}
 	for _, k := range s.Kids {
 		if k.Name == name && !k.Group && k.W > 0 {
 			return k
 		}
-		if f := findShape(k, name, depth+1); f != nil {
+		if f := e.findShape(k, name); f != nil {
 			return f
 		}
 	}

@@ -64,29 +64,6 @@ var understood = append([]string{nsP, ooxml.NSA, ooxml.NSR, ooxml.NSPic, ooxml.N
 // platform; PowerPoint takes at most 9999. A number below 1 reads as 1.
 const maxFirstSlideNumber = 1_000_000
 
-// maxShapes caps the shapes read from a presentation, every slide, group
-// and notes page together. Anti-DoS guard, not spec-mandated: a dense
-// slide holds a few hundred shapes.
-const maxShapes = 200_000
-
-// maxGroupDepth caps the nesting of shape groups at
-// [limits.MaxSourceGroupDepth], which says why: the reader walks groups
-// recursively, and each becomes a group of the page.
-const maxGroupDepth = limits.MaxSourceGroupDepth
-
-// maxParagraphs caps the paragraphs of one text body, and maxRuns the runs
-// of one paragraph. Anti-DoS guards, not spec-mandated: a slide's text
-// holds a few dozen paragraphs of a few runs.
-const (
-	maxParagraphs = 10_000
-	maxRuns       = 10_000
-)
-
-// maxRunes caps the characters read from a presentation, all text bodies
-// together. Anti-DoS guard, not spec-mandated: four million characters is
-// some two thousand slides of dense text.
-const maxRunes = 4 << 20
-
 // The default slide and notes sizes when presentation.xml sets none
 // (ECMA-376 Part 1, 19.2.1.36 sldSz and 19.2.1.22 notesSz are required;
 // PowerPoint's 10 by 7.5 inch slide and 7.5 by 10 inch notes page).
@@ -97,6 +74,7 @@ const (
 
 // reader is one presentation's reading state.
 type reader struct {
+	mem   *limits.Budget
 	ctx   context.Context
 	pkg   *ooxml.Package
 	fonts *text.Fonts
@@ -113,13 +91,21 @@ type reader struct {
 	// tableStyles are the presentation's table styles by ID (ECMA-376
 	// Part 1, 20.1.4.2.27 tblStyleLst).
 	tableStyles map[string]*ooxml.Element
-	// shapes and runes count against the caps.
-	shapes, runes int
-	pictures      map[string]*layout.Picture
+	// model charges the slide model to mem as it is read.
+	model    slides.Meter
+	pictures map[string]*layout.Picture
+	// within holds the chart and diagram drawing parts being read, each
+	// inside the one before ([reader.enter]).
+	within map[string]bool
+	// depth is how many shape trees the one being read is inside of, across
+	// the parts ([reader.shapeList]).
+	depth int
 	// vmlRoot is the legacy VML drawing vmlPart, the last one asked for
 	// ([reader.vmlDrawing]).
 	vmlPart string
 	vmlRoot *ooxml.Element
+	// vmlShapes and vmlTypes are the shapes and shape types of vmlRoot by id.
+	vmlShapes, vmlTypes map[string]*ooxml.Element
 	// owner maps a placeholder shape or a text style of a layout, master
 	// or notes master to its part, whose relationships its pictures name.
 	owner map[*ooxml.Element]string
@@ -141,11 +127,9 @@ type reader struct {
 	warnings                    []typeset.Warning
 	warned                      map[string]bool
 	// annotate reads the slides' comments as their annotations write them
-	// (office.Options Comments); comments counts those read, against
-	// typeset.MaxComments, and authors holds the comment authors by id,
+	// (office.Options Comments); authors holds the comment authors by id,
 	// read at the first comment.
 	annotate bool
-	comments int
 	authors  map[string]string
 	// err is the first error that ends the conversion met where a
 	// construct is otherwise left out with a warning ([reader.stop]).
@@ -181,6 +165,23 @@ func (r *reader) stop(err error) bool {
 	return true
 }
 
+// enter marks the chart or diagram drawing part as being read, false when it
+// is already: a drawing that holds itself draws itself once.
+func (r *reader) enter(part string) bool {
+	if r.within[part] {
+		r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the drawing %s holds itself and is not drawn again inside itself", warn.Shown(part)))
+		return false
+	}
+	if r.within == nil {
+		r.within = map[string]bool{}
+	}
+	r.within[part] = true
+	return true
+}
+
+// leave ends what [reader.enter] began.
+func (r *reader) leave(part string) { delete(r.within, part) }
+
 // isMalformed reports a part that does not parse, which the reader skips
 // with a warning rather than failing the conversion.
 func isMalformed(err error) bool {
@@ -198,7 +199,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		return nil, nil, nil, err
 	}
 	r := &reader{
-		ctx: ctx, pkg: pkg, fonts: fonts, main: main,
+		ctx: ctx, mem: limits.BudgetFrom(ctx), model: slides.NewMeter(limits.BudgetFrom(ctx)), pkg: pkg, fonts: fonts, main: main,
 		layers: map[string]*layer{}, themes: map[string]*theme{},
 		pictures: map[string]*layout.Picture{}, warned: map[string]bool{}, owner: map[*ooxml.Element]string{},
 		annotate: opts.Comments == models.CommentsAnnotations,
@@ -265,9 +266,6 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 			continue
 		}
 		s, err := r.slide(len(doc.Slides)+1, rel.Target)
-		if errors.Is(err, errStop) {
-			break
-		}
 		if err != nil {
 			if isMalformed(err) {
 				r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("slide %s does not parse and is left out: %v", warn.Shown(rel.Target), err))
@@ -298,6 +296,9 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 	}
 	if r.err != nil {
 		return nil, nil, nil, r.err
+	}
+	if err := r.mem.Err(); err != nil {
+		return nil, nil, nil, err
 	}
 	return doc, r.fonts, r.warnings, nil
 }

@@ -136,7 +136,7 @@ func TestDiagramLayOut(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := ParseDiagram(mustParse(t, diagramData(c.texts...)), mustParse(t, diagramLayout(c.layout)), nil, nil)
 			d.keepPlace = true
-			got := boxes(d.LayOut(c.w, c.h, nil))
+			got := boxes(d.LayOut(t.Context(), c.w, c.h, nil))
 			if strings.Join(got, "; ") != strings.Join(c.want, "; ") {
 				t.Errorf("boxes\n got %q\nwant %q", got, c.want)
 			}
@@ -188,7 +188,7 @@ func TestDiagramText(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			layout := `<dgm:alg type="lin"/><dgm:shape/><dgm:forEach axis="ch" ptType="node"><dgm:layoutNode name="node">` + c.alg + `<dgm:shape type="rect"/></dgm:layoutNode></dgm:forEach>`
 			d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
-			root := d.LayOut(600, 300, nil)
+			root := d.LayOut(t.Context(), 600, 300, nil)
 			if len(root.Kids) != 2 {
 				t.Fatalf("kids %q", boxes(root))
 			}
@@ -202,7 +202,7 @@ func TestDiagramStyleAndColors(t *testing.T) {
 	colors := `<dgm:colorsDef ` + dgmNS + `><dgm:styleLbl name="node1"><dgm:fillClrLst meth="repeat"><a:schemeClr val="accent1"/><a:schemeClr val="accent2"/></dgm:fillClrLst><dgm:txFillClrLst><a:schemeClr val="dk1"/></dgm:txFillClrLst></dgm:styleLbl></dgm:colorsDef>`
 	layout := `<dgm:alg type="lin"/><dgm:shape/>` + nodeList("rect", "")
 	d := ParseDiagram(mustParse(t, diagramData("a", "b", "c")), mustParse(t, diagramLayout(layout)), mustParse(t, style), mustParse(t, colors))
-	root := d.LayOut(900, 300, nil)
+	root := d.LayOut(t.Context(), 900, 300, nil)
 	want := []string{"accent1", "accent2", "accent1"}
 	for i, k := range root.Kids[1:] {
 		if k.Style.Fill == nil || attrOr(k.Style.Fill, "idx") != "1" || attrOr(k.Style.Line, "idx") != "2" {
@@ -233,7 +233,7 @@ func TestDiagramTextRotationOfAHugeStartAngle(t *testing.T) {
 		nodeList("ellipse", "")
 	d := ParseDiagram(mustParse(t, diagramData(texts...)), mustParse(t, diagramLayout(layout)), nil, nil)
 	done := make(chan *DiagramShape, 1)
-	go func() { done <- d.LayOut(1200, 1200, nil) }()
+	go func() { done <- d.LayOut(t.Context(), 1200, 1200, nil) }()
 	select {
 	case root := <-done:
 		n := 0
@@ -264,7 +264,7 @@ func TestDiagramTextUprightInATurnedShape(t *testing.T) {
 	}{{"90", -90}, {"-90", -270}, {"180", -180}, {"0", 0}} {
 		layout := `<dgm:alg type="lin"/><dgm:shape/>` + strings.Replace(nodeList("rect", ""), `<dgm:shape type="rect"/>`, `<dgm:shape type="rect" rot="`+tc.rot+`"/>`, 1)
 		d := ParseDiagram(mustParse(t, diagramData("a", "b")), mustParse(t, diagramLayout(layout)), nil, nil)
-		root := d.LayOut(1200000, 600000, nil)
+		root := d.LayOut(t.Context(), 1200000, 600000, nil)
 		n := 0
 		for _, k := range root.Kids {
 			if k.Name != "node" {
@@ -281,12 +281,12 @@ func TestDiagramTextUprightInATurnedShape(t *testing.T) {
 	}
 }
 
-// TestParseDiagramCapsTheAtoms reads a layout definition whose constraint
-// list, rule list and choose each hold more entries than maxDiagramAtoms:
-// the atoms read stop at the cap.
-func TestParseDiagramCapsTheAtoms(t *testing.T) {
+// TestParseDiagramReadsEveryAtom reads a layout definition whose constraint
+// list, rule list and choose each hold thousands of entries.
+func TestParseDiagramReadsEveryAtom(t *testing.T) {
+	const entries = 12_000
 	var constr, rules, branches strings.Builder
-	for range maxDiagramAtoms + 10 {
+	for range entries {
 		constr.WriteString(`<dgm:constr type="w" forName="node" refType="w" fact="0.5"/>`)
 		rules.WriteString(`<dgm:rule forName="node"/>`)
 		branches.WriteString(`<dgm:if func="cnt" op="gt" val="2"/>`)
@@ -297,20 +297,20 @@ func TestParseDiagramCapsTheAtoms(t *testing.T) {
 		"branches":    `<dgm:choose>` + branches.String() + `</dgm:choose>`,
 	} {
 		d := ParseDiagram(nil, mustParse(t, diagramLayout(body)), nil, nil)
-		if n := countAtoms(d.Layout, 0); n > maxDiagramAtoms+1 {
-			t.Errorf("%s: %d atoms, want at most %d", name, n, maxDiagramAtoms+1)
+		if n := countAtoms(d.Layout); n < entries {
+			t.Errorf("%s: %d atoms, want %d at least", name, n, entries)
 		}
 	}
 }
 
 // countAtoms counts a and the atoms under it.
-func countAtoms(a *DiagramAtom, depth int) int {
-	if a == nil || depth > maxDiagramDepth+1 {
+func countAtoms(a *DiagramAtom) int {
+	if a == nil {
 		return 0
 	}
 	n := 1
 	for _, k := range a.Kids {
-		n += countAtoms(k, depth+1)
+		n += countAtoms(k)
 	}
 	return n
 }
@@ -349,7 +349,7 @@ func TestDiagramTextSpacing(t *testing.T) {
 			data := strings.Replace(diagramData("a"), `<a:p><a:r>`, `<a:p>`+c.ppr+`<a:r>`, 1)
 			layout := `<dgm:alg type="lin"/><dgm:shape/><dgm:forEach axis="ch" ptType="node"><dgm:layoutNode name="node">` + c.alg + `<dgm:shape type="rect"/></dgm:layoutNode></dgm:forEach>`
 			d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
-			p := d.LayOut(600, 300, nil).Kids[1].Paragraphs[0]
+			p := d.LayOut(t.Context(), 600, 300, nil).Kids[1].Paragraphs[0]
 			if got := [2]int64{p.LineSpacing, p.SpaceAfter}; got != c.want {
 				t.Errorf("spacing %v, want %v", got, c.want)
 			}
@@ -379,7 +379,7 @@ func TestDiagramLinearSizesFromTheFont(t *testing.T) {
 			`<dgm:constr type="h" for="des" forName="node" op="equ"/>` +
 			`<dgm:constr type="h" for="des" forName="node" refType="h" op="lte" fact="0.1"/></dgm:constrLst>` + nodeList("rect", "")
 		d := ParseDiagram(mustParse(t, diagramData("a", "b")), mustParse(t, diagramLayout(layout)), nil, nil)
-		root := d.LayOut(1270000, 1270000, nil)
+		root := d.LayOut(t.Context(), 1270000, 1270000, nil)
 		for _, k := range root.Kids {
 			if k.Name != "node" {
 				continue
@@ -409,7 +409,7 @@ func TestDiagramLinearAlignment(t *testing.T) {
 		layout := `<dgm:alg type="lin">` + c.params + `</dgm:alg><dgm:shape/>` + cons + nodeList("rect", "")
 		d := ParseDiagram(mustParse(t, diagramData("a", "b")), mustParse(t, diagramLayout(layout)), nil, nil)
 		d.keepPlace = true
-		got := boxes(d.LayOut(400, 400, nil))[1:]
+		got := boxes(d.LayOut(t.Context(), 400, 400, nil))[1:]
 		if strings.Join(got, "; ") != strings.Join(c.want, "; ") {
 			t.Errorf("%s: boxes %q, want %q", c.params, got, c.want)
 		}
@@ -427,7 +427,7 @@ func TestDiagramCompositeBottomEdge(t *testing.T) {
 		`<dgm:constr type="t" for="ch" forName="label" refType="b" refFor="ch" refForName="pict"/></dgm:constrLst>` +
 		`<dgm:layoutNode name="pict"><dgm:shape type="rect"/></dgm:layoutNode><dgm:layoutNode name="label"><dgm:shape type="ellipse"/></dgm:layoutNode>`
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "pict", "label")), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(1000, 1000, nil))
+	got := boxes(d.LayOut(t.Context(), 1000, 1000, nil))
 	want := []string{"background rect 0,0 1000x1000", "pict rect 0,0 1000x650", "label ellipse 0,650 1000x350"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -459,7 +459,7 @@ func TestDiagramCompositeSizesFromTheFont(t *testing.T) {
 		{2000000, []string{"pict rect 0,18280 1000x777600", "label ellipse 0,795880 1000x1185840"}, 27, "the size falls"},
 	} {
 		d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "pict", "label")), mustParse(t, diagramLayout(layout)), nil, nil)
-		root := d.LayOut(1000, c.h, nil)
+		root := d.LayOut(t.Context(), 1000, c.h, nil)
 		got := boxes(root)[1:]
 		if strings.Join(got, "; ") != strings.Join(c.want, "; ") {
 			t.Errorf("%s: boxes %q, want %q", c.description, got, c.want)
@@ -486,7 +486,7 @@ func TestDiagramCompositeOwnBound(t *testing.T) {
 			`<dgm:constr type="w" for="ch" forName="pict" refType="w"/><dgm:constr type="h" for="ch" forName="pict" refType="h" fact="` + c.fact + `"/></dgm:constrLst>` +
 			`<dgm:layoutNode name="pict"><dgm:shape type="rect"/><dgm:constrLst><dgm:constr type="h" refType="w" op="lte" fact="0.4"/></dgm:constrLst></dgm:layoutNode>`
 		d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "pict")), mustParse(t, diagramLayout(layout)), nil, nil)
-		if got := boxes(d.LayOut(1000, 1000, nil))[1]; got != c.want {
+		if got := boxes(d.LayOut(t.Context(), 1000, 1000, nil))[1]; got != c.want {
 			t.Errorf("height %s of the box: %q, want %q", c.fact, got, c.want)
 		}
 	}
@@ -507,7 +507,7 @@ func TestDiagramCompositeInferredEdges(t *testing.T) {
 		`<dgm:constr type="h" for="ch" forName="mark" refType="h" fact="0.5"/><dgm:constr type="t" for="ch" forName="mark" refType="h" fact="0.5"/></dgm:constrLst>` +
 		`<dgm:layoutNode name="pict"><dgm:shape type="rect"/></dgm:layoutNode><dgm:layoutNode name="label"><dgm:shape type="ellipse"/></dgm:layoutNode><dgm:layoutNode name="mark"><dgm:shape type="rect"/></dgm:layoutNode>`
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "pict", "label", "mark")), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(1000, 1000, nil))[1:]
+	got := boxes(d.LayOut(t.Context(), 1000, 1000, nil))[1:]
 	want := []string{"pict rect 250,0 500x500", "label ellipse 500,500 250x500", "mark rect 400,500 100x500"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -525,7 +525,7 @@ func TestDiagramCompositeOffsets(t *testing.T) {
 		`<dgm:layoutNode name="pict"><dgm:shape type="rect"/></dgm:layoutNode>`
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "pict")), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
-	if got, want := boxes(d.LayOut(1000, 1000, nil))[1], "pict rect 50,0 350x1000"; got != want {
+	if got, want := boxes(d.LayOut(t.Context(), 1000, 1000, nil))[1], "pict rect 50,0 350x1000"; got != want {
 		t.Errorf("box %q, want %q", got, want)
 	}
 }
@@ -542,7 +542,7 @@ func TestDiagramCompositeRefersToPlacedBox(t *testing.T) {
 		`<dgm:constr type="ctrX" for="ch" forName="label" refType="ctrX" refFor="ch" refForName="pict"/></dgm:constrLst>` +
 		`<dgm:layoutNode name="pict"><dgm:shape type="rect"/></dgm:layoutNode><dgm:layoutNode name="label"><dgm:shape type="ellipse"/></dgm:layoutNode>`
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "pict", "label")), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(1000, 1000, nil))[1:]
+	got := boxes(d.LayOut(t.Context(), 1000, 1000, nil))[1:]
 	want := []string{"pict rect 0,0 1000x1000", "label ellipse 250,500 500x500"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -558,7 +558,7 @@ func TestDiagramCompositeCutsBeforePlacing(t *testing.T) {
 		`<dgm:constr type="ctrY" for="ch" forName="pict" val="1"/></dgm:constrLst>` +
 		`<dgm:layoutNode name="pict"><dgm:shape type="rect"/></dgm:layoutNode>`
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "pict")), mustParse(t, diagramLayout(layout)), nil, nil)
-	if got, want := boxes(d.LayOut(100000, 100000, nil))[1], "pict rect 0,-14000 100000x100000"; got != want {
+	if got, want := boxes(d.LayOut(t.Context(), 100000, 100000, nil))[1], "pict rect 0,-14000 100000x100000"; got != want {
 		t.Errorf("box %q, want %q", got, want)
 	}
 }
@@ -588,7 +588,7 @@ func TestDiagramShapesFollowTheSettledSize(t *testing.T) {
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("abcdefghijkl"), 1, "pict", "label")), mustParse(t, diagramLayout(layout)), nil, nil)
 	// Twelve characters at half an em fit 100 points at 16 points: the kids
 	// are then 0.8 and 1.22 of 16 mm tall.
-	root := d.LayOut(100*12700, 3000000, charFit)
+	root := d.LayOut(t.Context(), 100*12700, 3000000, charFit)
 	pict, label := root.Kids[1], root.Kids[2]
 	if pict.FontSize != 16 || pict.H != 460800 || label.H != 702720 {
 		t.Errorf("text at %v points, kids %d and %d EMU tall, want 16, 460800 and 702720", pict.FontSize, pict.H, label.H)
@@ -611,7 +611,7 @@ func TestDiagramShapesKeepTheFirstSizeWhenTextFalls(t *testing.T) {
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("abcdefghijkl"), 1, "pict", "label")), mustParse(t, diagramLayout(layout)), nil, nil)
 	// Both texts settle at 16 points in kids sized at 40. Kids sized at 16
 	// leave the label 9.1 points, where its text would fall to 7.
-	root := d.LayOut(100*12700, 3000000, charFit)
+	root := d.LayOut(t.Context(), 100*12700, 3000000, charFit)
 	pict, label := root.Kids[1], root.Kids[2]
 	if pict.H != 1152000 || label.H != 288000 || label.FontSize != 16 {
 		t.Errorf("kids %d and %d EMU tall, the label at %v points, want 1152000, 288000 and 16", pict.H, label.H, label.FontSize)
@@ -670,7 +670,7 @@ func TestDiagramLinearShareOfAShrinkingRow(t *testing.T) {
 		`<dgm:forEach axis="followSib" ptType="sibTrans" cnt="1">` + sp("space") + `</dgm:forEach></dgm:forEach>` + sp("padding2") + `</dgm:layoutNode>`)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, layout), nil, nil)
 	d.keepPlace = true
-	root := d.LayOut(10000, 5000, nil)
+	root := d.LayOut(t.Context(), 10000, 5000, nil)
 	if root == nil {
 		t.Fatal("no layout")
 	}
@@ -701,7 +701,7 @@ func TestDiagramDirectionOfTheDiagram(t *testing.T) {
 		`<dgm:prSet presAssocID="0" presName="root"><dgm:presLayoutVars><dgm:dir val="rev"/></dgm:presLayoutVars></dgm:prSet>`, 1)
 	shape := `<dgm:choose><dgm:if func="var" arg="dir" op="equ" val="norm"><dgm:shape type="rect"/></dgm:if><dgm:else><dgm:shape type="ellipse"/></dgm:else></dgm:choose>`
 	layout := diagramLayout(`<dgm:alg type="lin"/><dgm:shape/><dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/>` + shape + `</dgm:layoutNode></dgm:forEach>`)
-	root := ParseDiagram(mustParse(t, data), mustParse(t, layout), nil, nil).LayOut(2000, 1000, nil)
+	root := ParseDiagram(mustParse(t, data), mustParse(t, layout), nil, nil).LayOut(t.Context(), 2000, 1000, nil)
 	n := 0
 	for _, k := range root.Kids {
 		if k.Name == "node" {
@@ -731,7 +731,7 @@ func TestDiagramCompositeCustomSize(t *testing.T) {
 	data = strings.Replace(data, `presName="pict"/>`, `presName="pict" custScaleX="50000" custScaleY="200000"/>`, 1)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
-	got := boxes(d.LayOut(1000, 1000, nil))[1:]
+	got := boxes(d.LayOut(t.Context(), 1000, 1000, nil))[1:]
 	if want := []string{"pict rect 100,300 200x400", "text rect 400,0 600x1000"}; strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes %q, want %q", got, want)
 	}

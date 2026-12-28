@@ -8,7 +8,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
@@ -399,17 +398,9 @@ func (r *reader) chargeRun() bool {
 	return limits.BudgetFrom(r.ctx).Take(1, styledRunCost, "styled text")
 }
 
-// spaces returns the spaces a text:s writes, as many as its text:c says (ODF
-// 1.3, Part 3, 6.1.3), "" once the budget refuses them.
+// spaces returns the spaces a text:s writes ([odf.Spaces]).
 func (r *reader) spaces(el *odf.Element) string {
-	n := 1
-	if v, err := intconv.Atoi(el.A(odf.NSText, "c")); err == nil && v > 1 {
-		n = v
-	}
-	if !limits.BudgetFrom(r.ctx).Take(int64(n), 1, "spaces") {
-		return ""
-	}
-	return strings.Repeat(" ", n)
+	return odf.Spaces(limits.BudgetFrom(r.ctx), el)
 }
 
 // sameFont reports two run fonts that draw alike.

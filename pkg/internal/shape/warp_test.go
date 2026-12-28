@@ -233,7 +233,7 @@ func TestWarpLanes_FollowsAVMLArcTheWayItsSwingRuns(t *testing.T) {
 		{"al10800,10800,10800,10800@2@14e", 0, 1},
 		{"al10800,10800,10800,10800@3@15e", 200, -1},
 	} {
-		custom, problems := VML(VMLSource{Path: c.path, Formulas: formulas, Adjust: []float64{11796480}, SizeX: 21600, SizeY: 21600})
+		custom, problems := VML(nil, VMLSource{Path: c.path, Formulas: formulas, Adjust: []float64{11796480}, SizeX: 21600, SizeY: 21600})
 		if len(problems) > 0 {
 			t.Fatalf("%s: %v", c.path, problems)
 		}

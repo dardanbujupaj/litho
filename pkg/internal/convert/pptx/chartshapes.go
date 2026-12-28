@@ -24,10 +24,11 @@ import (
 //   - libreoffice/pptx: chart2/tdf106217.pptx, PowerPoint prints the red
 //     oval of the chart's drawing part over "UK", in the box of its
 //     relSizeAnchor; the oval's a:xfrm offset lies outside the chart.
-func (r *reader) chartShapes(c *shapeCtx, s *slides.Shape, part string, depth int) (*slides.Shape, error) {
-	if depth >= maxGroupDepth {
+func (r *reader) chartShapes(c *shapeCtx, s *slides.Shape, part string) (*slides.Shape, error) {
+	if !r.enter(part) {
 		return s, nil
 	}
+	defer r.leave(part)
 	root, err := r.pkg.ParseXML(r.ctx, part, slices.Concat(understood, []string{ooxml.NSChartDrawing}))
 	if err != nil {
 		if isMalformed(err) {
@@ -36,20 +37,16 @@ func (r *reader) chartShapes(c *shapeCtx, s *slides.Shape, part string, depth in
 		}
 		return nil, err
 	}
-	anchors, more := ooxml.ChartShapes(root)
-	if more {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("chart %s holds more than %d shapes: the rest are left out", warn.Shown(s.Name), ooxml.MaxChartShapes))
-	}
 	w, h := s.Box.Width, s.Box.Height
 	inner := &shapeCtx{layer: c.layer, sc: c.sc, ns: ooxml.NSChartDrawing, part: part, slide: c.slide, master: c.master}
 	var over []*slides.Shape
-	for _, a := range anchors {
+	for _, a := range ooxml.AllChartShapes(root) {
 		if a.Absolute {
 			r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a shape of absolute size over chart %s is left out", warn.Shown(s.Name)))
 			continue
 		}
 		var got []*slides.Shape
-		if err := r.shapeList(&got, inner, &ooxml.Element{Children: a.Objects}, depth+1); err != nil {
+		if err := r.shapeList(&got, inner, &ooxml.Element{Children: a.Objects}); err != nil {
 			return nil, err
 		}
 		box := typeset.Rect{X: float64(a.X * w), Y: float64(a.Y * h), Width: float64(a.Width * w), Height: float64(a.Height * h)}

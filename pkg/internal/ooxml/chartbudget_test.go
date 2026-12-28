@@ -95,3 +95,31 @@ func TestChartFromElement_KeepsWhatAChartHolds(t *testing.T) {
 		}
 	}
 }
+
+// TestParseChart_RefusesAPointPastTheMemory checks that a cached point
+// whose index asks for more than the budget holds is refused, and not left
+// out of its series.
+func TestParseChart_RefusesAPointPastTheMemory(t *testing.T) {
+	files := minimalPackage()
+	files["word/charts/chart1.xml"] = chartXML("", "", `<c:lineChart><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="16777216"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>`)
+	pkg, err := Open(t.Context(), buildZip(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	if _, err := ParseChart(ctx, pkg, "word/charts/chart1.xml", nil); limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("err = %v, want the budget's refusal", err)
+	}
+
+	lvl, err := Parse(t.Context(), []byte(`<cx:lvl xmlns:cx="`+NSChartEx+`" ptCount="1"><cx:pt idx="16777216">2</cx:pt></cx:lvl>`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, mem, end := limits.WithBudget(t.Context(), models.Limits{})
+	defer end()
+	(&chartExReader{chartReader: &chartReader{mem: mem}}).levelData(lvl, true, "")
+	if limits.Field(mem.Err()) != "MaxConvertMemoryBytes" {
+		t.Errorf("err = %v, want the budget's refusal", mem.Err())
+	}
+}

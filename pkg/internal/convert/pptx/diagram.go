@@ -36,10 +36,7 @@ type diagramParts struct {
 //   - libreoffice/pptx: sd/smartart-cycle's five ellipses on a circle with an arrow
 //     between each two, laid out from the layout definition, its drawing
 //     part empty.
-func (r *reader) diagram(c *shapeCtx, data *ooxml.Element, s *slides.Shape, depth int) (*slides.Shape, error) {
-	if depth >= maxGroupDepth {
-		return nil, nil
-	}
+func (r *reader) diagram(c *shapeCtx, data *ooxml.Element, s *slides.Shape) (*slides.Shape, error) {
 	ids := data.Child(nsDgm, "relIds")
 	var parts diagramParts
 	for _, p := range []struct {
@@ -78,13 +75,17 @@ func (r *reader) diagram(c *shapeCtx, data *ooxml.Element, s *slides.Shape, dept
 			}
 			return nil, err
 		}
+		if !r.enter(part) {
+			return nil, nil
+		}
+		defer r.leave(part)
 		drawn := &shapeCtx{layer: c.layer, sc: c.sc, ns: nsDSP, part: part}
 		// Impress gives the drawing's font references the last text colour
 		// of the colour definition's node0 label.
 		if cd := ooxml.ParseDiagram(nil, nil, nil, colors).Colors["node0"]; cd != nil && len(cd.TextFill) > 0 {
 			drawn.fontColor = cd.TextFill[len(cd.TextFill)-1]
 		}
-		if err := r.shapeList(&s.Kids, drawn, root.Child(nsDSP, "spTree"), depth+1); err != nil {
+		if err := r.shapeList(&s.Kids, drawn, root.Child(nsDSP, "spTree")); err != nil {
 			return nil, err
 		}
 	} else {
@@ -99,14 +100,14 @@ func (r *reader) diagram(c *shapeCtx, data *ooxml.Element, s *slides.Shape, dept
 			r.warn(warn.ContentUnsupported, warn.Omitted, "a SmartArt diagram without a saved drawing or a layout definition is left out")
 			return nil, nil
 		}
-		root := d.LayOut(emu(s.Box.Width), emu(s.Box.Height), func(ds *ooxml.DiagramShape) bool {
+		root := d.LayOut(r.ctx, emu(s.Box.Width), emu(s.Box.Height), func(ds *ooxml.DiagramShape) bool {
 			return r.diagramTextFits(inner, ds)
 		})
 		for _, k := range root.Kids {
 			if k.Name == "background" && k.FillSpPr == d.Background {
 				continue
 			}
-			r.diagramShapes(&s.Kids, inner, k, 0, 0, 0)
+			r.diagramShapes(&s.Kids, inner, k, 0, 0)
 		}
 		r.shrinkGroups(s.Kids, roots[0])
 		fitAgain(s.Kids)
@@ -172,25 +173,26 @@ func (r *reader) diagramCamera(d *ooxml.Diagram, s *slides.Shape) {
 }
 
 // diagramTextFits reports whether the text of a laid out shape fits it,
-// measured as the slide builder draws it (slides.TextFits). Measuring
-// counts nothing against the reader's caps: the shape is read again to be
-// drawn.
-func (r *reader) diagramTextFits(c *shapeCtx, ds *ooxml.DiagramShape) bool {
-	runes := r.runes
-	defer func() { r.runes = runes }()
-	s := r.diagramShape(c, ds, ds.Preset(), 0, 0)
-	if s == nil {
-		return true
-	}
-	if s.Kind == slides.KindGroup {
-		// A text turned against its shape is the group's last kid.
-		for _, k := range s.Kids {
-			if k.Text != nil {
-				s = k
+// measured as the slide builder draws it (slides.TextFits). What the
+// shape was charged is given back: it is read again to be drawn.
+func (r *reader) diagramTextFits(c *shapeCtx, ds *ooxml.DiagramShape) (fits bool) {
+	r.model.Measure(func() {
+		s := r.diagramShape(c, ds, ds.Preset(), 0, 0)
+		if s == nil {
+			fits = true
+			return
+		}
+		if s.Kind == slides.KindGroup {
+			// A text turned against its shape is the group's last kid.
+			for _, k := range s.Kids {
+				if k.Text != nil {
+					s = k
+				}
 			}
 		}
-	}
-	return s.Text == nil || slides.TextFits(r.ctx, r.fonts, s)
+		fits = s.Text == nil || slides.TextFits(r.ctx, r.fonts, s)
+	})
+	return fits
 }
 
 // fitAgain makes the shrinking text bodies of shapes laid out from a
@@ -230,11 +232,8 @@ func fitAgain(shapes []*slides.Shape) {
 //     its layout node's own list.
 func (r *reader) shrinkGroups(shapes []*slides.Shape, layoutDef *ooxml.Element) {
 	equal := map[string]bool{}
-	var walk func(e *ooxml.Element, depth int)
-	walk = func(e *ooxml.Element, depth int) {
-		if depth > maxGroupDepth*4 {
-			return
-		}
+	var walk func(e *ooxml.Element)
+	walk = func(e *ooxml.Element) {
 		for _, k := range e.Kids() {
 			if k.Local == "constrLst" && e.Local == "layoutNode" {
 				for _, c := range k.Kids() {
@@ -243,10 +242,10 @@ func (r *reader) shrinkGroups(shapes []*slides.Shape, layoutDef *ooxml.Element) 
 					}
 				}
 			}
-			walk(k, depth+1)
+			walk(k)
 		}
 	}
-	walk(layoutDef, 0)
+	walk(layoutDef)
 	ids := map[string]int{}
 	var tie func(list []*slides.Shape)
 	tie = func(list []*slides.Shape) {
@@ -317,18 +316,18 @@ func (r *reader) diagramDrawing(c *shapeCtx, d *ooxml.Diagram) string {
 // diagramShapes appends a laid out shape and its kids to out, flattened
 // into the frame's coordinates: a group draws only its kids, a shape
 // draws itself under its kids.
-func (r *reader) diagramShapes(out *[]*slides.Shape, c *shapeCtx, ds *ooxml.DiagramShape, ox, oy int64, depth int) {
-	if depth >= maxGroupDepth {
-		return
-	}
+func (r *reader) diagramShapes(out *[]*slides.Shape, c *shapeCtx, ds *ooxml.DiagramShape, ox, oy int64) {
 	x, y := ox+ds.X, oy+ds.Y
 	if !ds.Group {
+		if !r.model.Take(1, slides.ShapeSize, "shapes") {
+			return
+		}
 		if s := r.diagramShape(c, ds, ds.Preset(), x, y); s != nil {
 			*out = append(*out, s)
 		}
 	}
 	for _, k := range ds.Kids {
-		r.diagramShapes(out, c, k, x, y, depth+1)
+		r.diagramShapes(out, c, k, x, y)
 	}
 }
 

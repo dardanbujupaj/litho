@@ -17,31 +17,6 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// The caps of one presentation.
-const (
-	// maxShapes bounds the shapes one document reads, its masters'
-	// counted once per slide that shows them: 200,000. Anti-DoS guard, not
-	// spec-mandated: a dense slide holds a few hundred shapes, and each
-	// costs a few hundred bytes of the model.
-	maxShapes = 200_000
-	// maxGroupDepth bounds the nesting of draw:g groups and draw:a links
-	// read at [limits.MaxSourceGroupDepth], which says why: the builder
-	// walks them recursively, and each becomes a group of the page.
-	maxGroupDepth = limits.MaxSourceGroupDepth
-	// maxParagraphs bounds the paragraphs one document reads: 500,000.
-	// Anti-DoS guard, not spec-mandated: a slide holds a few dozen, and
-	// notes a few more.
-	maxParagraphs = 500_000
-	// maxRuns bounds the runs of one paragraph: 10,000. Anti-DoS guard,
-	// not spec-mandated: text:s and text:span elements can each start a
-	// run, and a paragraph of a slide holds a few dozen.
-	maxRuns = 10_000
-	// maxTableCells bounds the cells of one table read, repetitions
-	// expanded: 100,000. Anti-DoS guard, not spec-mandated: a table on a
-	// slide shows a few hundred cells at most.
-	maxTableCells = 100_000
-)
-
 // The slide sizes of a document that names none: Impress's default 16:9
 // slide, 28 cm by 15.75 cm, the size LibreOffice gives a new presentation.
 const (
@@ -51,16 +26,17 @@ const (
 
 // reader reads one presentation into the slide model.
 type reader struct {
-	ctx context.Context
+	mem *limits.Budget
+	// model charges the slide model to mem as it is read.
+	model slides.Meter
+	ctx   context.Context
 	// paraFolds counts the paragraphs whose layers were folded
 	// ([reader.paraLayers]), which tests bound.
 	paraFolds int
 	pkg       *odf.Package
 	// annotate reads the pages' comments as their annotations write them
-	// (office.Options Comments); comments counts those read, against
-	// typeset.MaxComments.
+	// (office.Options Comments).
 	annotate bool
-	comments int
 	// formFields makes the pages' form controls fields (office.Options
 	// FormFields): pageForms indexes the forms of the page being read,
 	// pageFields gathers its controls, fields counts the fields.
@@ -89,13 +65,17 @@ type reader struct {
 	warnings    []typeset.Warning
 	warned      map[string]bool
 	err         error
-	steps       int
-	shapes      int
-	paras       int
 	pics        map[string]*picResult
 	// pdfErr is why the embedded PDF file decodePicture last met does not
 	// draw, which picture records with the picture.
 	pdfErr error
+	// placeholders holds the boxes of the placeholders of each master page by
+	// their class, and templates the table templates by name
+	// ([reader.template]).
+	placeholders map[*odf.MasterPage]map[string]typeset.Rect
+	templates    map[string]*odf.Element
+	// tabs holds the positions each style:tab-stops read lists.
+	tabs map[*odf.Element][]float64
 	// layers maps a draw:layer name to its draw:display (ODF 1.3, Part 3,
 	// 10.2.3 and 19.153): always, screen, printer or none.
 	layers map[string]string
@@ -135,10 +115,7 @@ func (r *reader) fieldLocale(st slides.RunStyle) models.Locale {
 // nameShapes maps the draw:name of every drawing shape el holds, groups
 // and links walked, but not its notes, to the page n, a name already
 // taken keeping its first page.
-func (r *reader) nameShapes(el *odf.Element, n, depth int) {
-	if depth > maxGroupDepth {
-		return
-	}
+func (r *reader) nameShapes(el *odf.Element, n int) {
 	for _, k := range el.Children {
 		if k.IsText() || k.Is(odf.NSPresentation, "notes") || k.Name.Space != odf.NSDraw {
 			continue
@@ -149,7 +126,7 @@ func (r *reader) nameShapes(el *odf.Element, n, depth int) {
 			}
 		}
 		if k.Is(odf.NSDraw, "g") || k.Is(odf.NSDraw, "a") {
-			r.nameShapes(k, n, depth+1)
+			r.nameShapes(k, n)
 		}
 	}
 }
@@ -157,7 +134,7 @@ func (r *reader) nameShapes(el *odf.Element, n, depth int) {
 // newReader returns a reader of pkg.
 func newReader(ctx context.Context, pkg *odf.Package, fonts *text.Fonts) *reader {
 	r := &reader{
-		ctx: ctx, pkg: pkg, fonts: fonts,
+		ctx: ctx, mem: limits.BudgetFrom(ctx), model: slides.NewMeter(limits.BudgetFrom(ctx)), pkg: pkg, fonts: fonts,
 		styles: odf.NewStyles(pkg), draw: odf.NewDrawStyles(pkg), data: odf.NewDataStyles(pkg),
 		builtin: builtinStyles(ctx), absoluteAlign: odf.AbsoluteStartEnd(pkg),
 		warned: map[string]bool{}, pics: map[string]*picResult{}, layers: map[string]string{},
@@ -215,9 +192,6 @@ func chartWarning(code warn.Code) string {
 	return "chart-unsupported"
 }
 
-// tickSteps is how many reading steps pass between two checks of ctx.
-const tickSteps = 1024
-
 // stop records err as the reader's error when it ends the conversion (see
 // limits.Stops) and reports whether it does. A construct whose error does
 // not stop the conversion is left out with a warning.
@@ -231,18 +205,15 @@ func (r *reader) stop(err error) bool {
 	return true
 }
 
-// tick checks ctx every [tickSteps] steps, and reports whether reading
-// goes on.
+// tick checks ctx, and reports whether reading goes on: a step may read a
+// text or a list of any length again.
 func (r *reader) tick() bool {
 	if r.err != nil {
 		return false
 	}
-	r.steps++
-	if r.steps%tickSteps == 0 {
-		if err := r.ctx.Err(); err != nil {
-			r.err = err
-			return false
-		}
+	if err := r.ctx.Err(); err != nil {
+		r.err = err
+		return false
 	}
 	return true
 }
@@ -305,7 +276,7 @@ func (r *reader) document(body *odf.Element) *slides.Document {
 	// Impress's "Go to page or object" action does (ODF 1.3, Part 3,
 	// 19.414 presentation:action show); a page's own name comes first.
 	for i, pg := range pages {
-		r.nameShapes(pg, i+1, 0)
+		r.nameShapes(pg, i+1)
 	}
 	for i, pg := range pages {
 		if !r.tick() {
@@ -574,7 +545,9 @@ func (r *reader) title(pg *odf.Element, pc *pageCtx) string {
 			continue
 		}
 		var parts []string
-		for _, p := range r.textBody(el.Child(odf.NSDraw, "text-box"), r.shapeStyle(el, pc), pc).Paragraphs {
+		var body *slides.TextBody
+		r.model.Measure(func() { body = r.textBody(el.Child(odf.NSDraw, "text-box"), r.shapeStyle(el, pc), pc) })
+		for _, p := range body.Paragraphs {
 			var b strings.Builder
 			for _, run := range p.Runs {
 				if run.Break {

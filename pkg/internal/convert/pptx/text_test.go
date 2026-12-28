@@ -18,7 +18,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -2237,23 +2236,8 @@ func TestText_DateFieldLocale(t *testing.T) {
 	}
 }
 
-// TestDirectionPieces_Cap locks the bound on the pieces of one run: a run
-// that would be cut into more than maxDirectionPieces keeps its
-// paragraph's context, whole.
-func TestDirectionPieces_Cap(t *testing.T) {
-	t.Parallel()
-	under := strings.Repeat("a ש ", maxDirectionPieces/2)
-	if got := directionPieces("en-US", under, false); len(got) != maxDirectionPieces {
-		t.Errorf("%d pieces, want %d", len(got), maxDirectionPieces)
-	}
-	if got := directionPieces("en-US", under+"a", false); got != nil {
-		t.Errorf("%d pieces past the cap, want none", len(got))
-	}
-}
-
 // FuzzDirectionPieces checks that the pieces of a run, when it is cut,
-// hold its text in order, alternate in direction and stay within the
-// bound.
+// hold its text in order and alternate in direction.
 func FuzzDirectionPieces(f *testing.F) {
 	f.Add("en-US", "abc דצמבר، 2026", false)
 	f.Add("en-US", "abc \xd7", false)
@@ -2262,9 +2246,6 @@ func FuzzDirectionPieces(f *testing.F) {
 		pieces := directionPieces(lang, text, afterRTL)
 		if pieces == nil {
 			return
-		}
-		if len(pieces) > maxDirectionPieces {
-			t.Fatalf("%d pieces", len(pieces))
 		}
 		var b strings.Builder
 		for i, p := range pieces {
@@ -2277,39 +2258,4 @@ func FuzzDirectionPieces(f *testing.F) {
 			t.Fatalf("pieces %+v of %q", pieces, text)
 		}
 	})
-}
-
-// TestText_TabStopsPastTheCapReported reports the tab stops a paragraph
-// leaves out past maxTabStops, a hanging indent's stop among them, and
-// nothing at the cap.
-func TestText_TabStopsPastTheCapReported(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		n       int
-		hanging bool
-		want    int
-	}{{maxTabStops, false, 0}, {maxTabStops - 1, true, 0}, {maxTabStops + 1, false, 1}, {maxTabStops, true, 1}} {
-		var stops strings.Builder
-		for i := range tc.n {
-			fmt.Fprintf(&stops, `<a:tab pos="%d"/>`, (i+1)*12700)
-		}
-		ppr := `<a:pPr marL="0" indent="0">`
-		if tc.hanging {
-			ppr = `<a:pPr marL="457200" indent="-457200">`
-		}
-		body := `<a:bodyPr/><a:p>` + ppr + `<a:tabLst>` + stops.String() + `</a:tabLst></a:pPr><a:r><a:t>x</a:t></a:r></a:p>`
-		doc, warnings := readDeck(t, testDeck{slides: []testSlide{{tree: textBox("TB", 0, 0, 914400, 914400, body)}}})
-		if got := len(doc.Slides[0].Shapes[0].Text.Paragraphs[0].TabStops); got != maxTabStops && tc.want == 1 {
-			t.Errorf("%d stops, hanging %v: the paragraph keeps %d", tc.n, tc.hanging, got)
-		}
-		got := 0
-		for _, w := range warnings {
-			if w.Code == warn.LimitReached && w.Effect == warn.Omitted && strings.Contains(w.Message, "tab stops") {
-				got++
-			}
-		}
-		if got != tc.want {
-			t.Errorf("%d stops, hanging %v: %d tab stop warnings, want %d: %+v", tc.n, tc.hanging, got, tc.want, warnings)
-		}
-	}
 }

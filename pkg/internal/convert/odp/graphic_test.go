@@ -266,3 +266,37 @@ func TestTiling_Placement(t *testing.T) {
 		})
 	}
 }
+
+// TestTiling_Pattern tiles an area with more tiles than are drawn one by one:
+// they are one pattern, of a cell of two rows where every other one is
+// shifted, and tiles too small to show are the picture stretched.
+func TestTiling_Pattern(t *testing.T) {
+	area := typeset.Rect{Width: 1000, Height: 1000}
+	src := &layout.Picture{Width: 1, Height: 1, Source: &typeset.ImageSource{}}
+	for _, c := range []struct {
+		tiling tiling
+		w, h   float64
+		tiles  int
+	}{
+		{tiling{ref: "center", size: fillImageSize{w: 5, h: 4}}, 5, 4, 1},
+		{tiling{offset: 0.5, size: fillImageSize{w: 5, h: 4}}, 5, 8, 3},
+		{tiling{offset: 0.5, vertical: true, size: fillImageSize{w: 5, h: 4}}, 10, 4, 3},
+	} {
+		frags := c.tiling.picture(src).Vector(t.Context(), area)
+		p, ok := frags[0].(*typeset.Path)
+		if len(frags) != 1 || !ok || p.Fill.Tiling == nil {
+			t.Fatalf("%+v is drawn as %#v, want a tiling pattern", c.tiling, frags)
+		}
+		if g := p.Fill.Tiling; g.Width != c.w || g.Height != c.h || len(g.Content) != c.tiles {
+			t.Errorf("%+v: a cell of %g by %g and %d tiles, want %g by %g and %d", c.tiling, g.Width, g.Height, len(g.Content), c.w, c.h, c.tiles)
+		}
+	}
+	tiny := tiling{offset: 0.5, size: fillImageSize{w: 0.001, h: 0.001}}
+	if whole := (tiling{offset: 0.5, size: fillImageSize{w: 5, h: 4}}); !tiny.stretched(area) || whole.stretched(area) {
+		t.Errorf("stretched: %v and %v, want the tiny tiles alone", tiny.stretched(area), whole.stretched(area))
+	}
+	frags := tiny.picture(src).Vector(t.Context(), area)
+	if im, ok := frags[0].(*typeset.Image); !ok || im.Rect != area {
+		t.Errorf("tiles of a thousandth of a point are drawn as %#v, want the picture over the area", frags)
+	}
+}

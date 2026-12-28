@@ -196,7 +196,7 @@ func TestShape_Fills(t *testing.T) {
 }
 
 // TestShape_TiledFillRule checks a tile rule: the cell scaled, placed by
-// the rule's alignment and offsets; and that a fill past maxTileCells is
+// the rule's alignment and offsets; and that a fill past shape.MaxTileCells is
 // stretched with a warning.
 func TestShape_TiledFillRule(t *testing.T) {
 	b := &builder{warned: map[string]bool{}}

@@ -22,7 +22,7 @@ func TestDiagramShapeAdjustValues(t *testing.T) {
 			layout := `<dgm:alg type="lin"/><dgm:shape/><dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/>` +
 				`<dgm:shape type="` + c.preset + `"><dgm:adjLst>` + c.adj + `</dgm:adjLst></dgm:shape></dgm:layoutNode></dgm:forEach>`
 			d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
-			node := d.LayOut(1000, 1000, nil).Kids[1]
+			node := d.LayOut(t.Context(), 1000, 1000, nil).Kids[1]
 			av := node.Element(NSDgm, node.Preset(), true).Find(NSA, "avLst")
 			var got []string
 			for _, g := range av.Kids() {
@@ -46,7 +46,7 @@ func TestDiagramColourByStyleIndex(t *testing.T) {
 	layout := `<dgm:alg type="lin"/><dgm:shape/>` + nodeList("rect", "")
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(layout)), nil, mustParse(t, colors))
 	var got []string
-	for _, k := range d.LayOut(1000, 1000, nil).Kids[1:] {
+	for _, k := range d.LayOut(t.Context(), 1000, 1000, nil).Kids[1:] {
 		got = append(got, attrOr(k.StyleColor.Fill, "val"))
 	}
 	if want := []string{"0000FF", "FF0000"}; strings.Join(got, " ") != strings.Join(want, " ") {
@@ -127,7 +127,7 @@ func TestDiagramShapeTakesItsPointsGeometry(t *testing.T) {
 		`<dgm:pt modelId="n1"><dgm:prSet/><dgm:spPr><a:custGeom><a:pathLst><a:path w="2" h="1"><a:moveTo><a:pt x="0" y="1"/></a:moveTo><a:lnTo><a:pt x="2" y="1"/></a:lnTo><a:lnTo><a:pt x="1" y="0"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom></dgm:spPr>`, 1)
 	d := ParseDiagram(mustParse(t, data), mustParse(t, diagramLayout(`<dgm:alg type="lin"/><dgm:shape/>`+nodeList("roundRect", ""))), nil, nil)
 	var got []string
-	for _, k := range d.LayOut(3000, 1000, nil).Kids {
+	for _, k := range d.LayOut(t.Context(), 3000, 1000, nil).Kids {
 		if k.Name != "node" {
 			continue
 		}

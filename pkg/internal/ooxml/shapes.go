@@ -62,6 +62,9 @@ type Gradient struct {
 	Radial bool
 	Rect   bool
 	Off    [2]float64
+	// Sampled reports more stops than [maxGradientStops]: Stops holds that
+	// many of the gradient's colours.
+	Sampled bool
 }
 
 // BlipFill is a picture fill (20.1.8.14 blipFill): its picture's
@@ -110,9 +113,9 @@ func (s *ShapeStyle) SetPicture(ctx context.Context, pic *layout.Picture) {
 	s.Blip = &b
 }
 
-// maxVectorTiles caps the tiles a vector picture fills a shape with, past
-// which it is stretched over the shape. Anti-DoS guard, not
-// spec-mandated: each tile draws the whole picture again.
+// maxVectorTiles is the copies of a vector picture past which a tiled fill
+// draws them as one tiling pattern ([shape.Tiled]): each copy draws the whole
+// picture again.
 const maxVectorTiles = 64
 
 // drawn returns the vector picture fill b of the path ops of a shape fitted to
@@ -133,11 +136,15 @@ func (b *BlipFill) drawn(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode)
 	}
 	var content []typeset.Fragment
 	w, h := b.Width*b.ScaleX, b.Height*b.ScaleY
-	if cols, rows := math.Ceil(r.Width/w), math.Ceil(r.Height/h); b.Tile && numeric.PositiveFinite(w) && numeric.PositiveFinite(h) && cols*rows <= maxVectorTiles {
+	cols, rows := math.Ceil(r.Width/w), math.Ceil(r.Height/h)
+	switch tiles := b.Tile && numeric.PositiveFinite(w) && numeric.PositiveFinite(h) && cols*rows <= shape.MaxTileCells; {
+	case tiles && cols*rows > maxVectorTiles:
+		content = []typeset.Fragment{shape.Tiled(r, typeset.Rect{X: r.X, Y: r.Y, Width: w, Height: h}, b.Draw(typeset.Rect{Width: w, Height: h}))}
+	case tiles:
 		for i := range int(cols * rows) {
 			content = append(content, b.Draw(typeset.Rect{X: r.X + float64(float64(i%int(cols))*w), Y: r.Y + float64(float64(i/int(cols))*h), Width: w, Height: h})...)
 		}
-	} else if at.Width > 0 && at.Height > 0 {
+	case at.Width > 0 && at.Height > 0:
 		content = b.Draw(at)
 	}
 	if len(content) == 0 {
@@ -531,7 +538,7 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 	}
 	if len(out.Stops) > maxGradientStops {
 		slices.SortStableFunc(out.Stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
-		out.Stops = typeset.SampleStops(out.Stops, maxGradientStops)
+		out.Stops, out.Sampled = typeset.SampleStops(out.Stops, maxGradientStops), true
 	}
 	if lin := g.Child(NSA, "lin"); lin != nil {
 		if v, err := strconv.ParseFloat(attrOr(lin, "ang"), 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {

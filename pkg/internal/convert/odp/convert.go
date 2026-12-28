@@ -124,5 +124,8 @@ func readDocument(ctx context.Context, in *office.Source, fonts *text.Fonts, opt
 	if r.err != nil {
 		return nil, nil, r.err
 	}
+	if err := r.model.Err(); err != nil {
+		return nil, nil, err
+	}
 	return doc, r.warnings, nil
 }

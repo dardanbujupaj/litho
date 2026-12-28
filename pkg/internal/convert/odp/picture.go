@@ -44,10 +44,6 @@ func (r *reader) picture(el *odf.Element) *layout.Picture {
 	if res, ok := r.pics[key]; ok {
 		return res.pic
 	}
-	if len(r.pics) >= limits.MaxConvertPictures {
-		r.warn("too-many-pictures", warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures past %d are not drawn", limits.MaxConvertPictures))
-		return nil
-	}
 	res := &picResult{pic: r.decodePicture(el)}
 	res.pdfErr, r.pdfErr = r.pdfErr, nil
 	r.pics[key] = res
@@ -346,8 +342,9 @@ func translucent(pic *layout.Picture, op float64) *layout.Picture {
 // reducedPicture reads the picture data reduced into pic
 // (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
 // reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture is left out with a warning
-// or stops the conversion; done is false only for a picture the budget
+// pic with a warning, or nil when the picture does not decode, with a
+// warning, or stops the conversion, as one past the pixel cap that cannot be
+// read reduced does; done is false only for a picture the budget
 // cannot hold that cannot be read reduced, which the caller decodes as
 // before, so that the budget refuses it.
 func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
@@ -360,8 +357,6 @@ func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error
 	case r.stop(err):
 	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
 		return nil, false
-	case tooLarge != nil:
-		r.warn("picture-pixels", warn.LimitReached, warn.Omitted, fmt.Sprintf("a picture is not drawn: %v: %v", tooLarge, err))
 	default:
 		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
 	}

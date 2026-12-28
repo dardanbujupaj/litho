@@ -88,8 +88,8 @@ func ChartFromDocument(ctx context.Context, content, styles *Element) (*chart.Ch
 
 // chartPointCost is what one point a chart:data-point styles costs the
 // conversion's budget: its chart.Point, labels included, with the fill
-// and the line its style gives it. One element styles up to
-// chart.MaxPoints points through chart:repeated, so 255 series of one
+// and the line its style gives it. One element styles as many
+// points as its chart:repeated says, so 255 series of one
 // element each, 2 KB of XML, would otherwise hold 4 GB.
 //
 // # Corpus evidence
@@ -1077,15 +1077,15 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 	for _, dp := range se.All(NSChart, "data-point") {
 		rep := 1
 		if v, err := intconv.Atoi(dp.A(NSChart, "repeated")); err == nil && v > 1 {
-			rep = min(v, chart.MaxPoints)
+			rep = min(v, math.MaxInt32-idx)
 		}
 		dName := dp.A(NSChart, "style-name")
 		if dName != "" && r.styles[dName] != nil {
-			if !r.mem.Take(int64(min(rep, chart.MaxPoints-idx)), chartPointCost, "chart points") {
+			if !r.mem.Take(int64(rep), chartPointCost, "chart points") {
 				// The refusal stops the conversion.
 				break
 			}
-			for k := 0; k < rep && idx+k < chart.MaxPoints; k++ {
+			for k := range rep {
 				pt := r.point(dName, idx+k, s, g)
 				if pt.HasLabels {
 					r.labelFrame(dp, &pt.Labels)
@@ -1094,7 +1094,7 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 			}
 		}
 		idx += rep
-		if idx >= chart.MaxPoints {
+		if idx == math.MaxInt32 {
 			break
 		}
 	}

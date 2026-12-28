@@ -2,7 +2,6 @@ package pptx
 
 import (
 	"encoding/xml"
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -407,19 +406,16 @@ func percent(v string) float64 {
 	return max(0, min(1, float64(n)/100000))
 }
 
-// paragraphs reads the paragraphs of a text body.
+// paragraphs reads the paragraphs of a text body, each charged to the memory
+// budget.
 func (r *reader) paragraphs(tb *ooxml.Element, ts *textStyles) []slides.Paragraph {
 	var out []slides.Paragraph
 	for _, p := range tb.Kids() {
 		if !p.Is(ooxml.NSA, "p") {
 			continue
 		}
-		if len(out) >= maxParagraphs {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a text body holds more than %d paragraphs: the rest are left out", maxParagraphs))
-			break
-		}
-		if r.runes > maxRunes {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the presentation holds more than %d characters of text: the rest are left out", maxRunes))
+		// A refusal and an ended context stop the conversion, which reports it.
+		if r.ctx.Err() != nil || !r.model.Take(1, slides.ParagraphSize, "paragraphs") {
 			break
 		}
 		out = append(out, r.paragraph(p, ts))
@@ -510,21 +506,16 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 		if !ok {
 			continue
 		}
-		if len(out.TabStops) >= maxTabStops {
-			r.warn(warn.LimitReached, warn.Omitted, tabStopsCut)
-			break
-		}
 		out.TabStops = append(out.TabStops, max(0, v))
 	}
 	if out.Indent < 0 && out.MarginLeft > 0 {
 		// A hanging indent is a tab stop (ECMA-376 Part 1, 21.1.2.2.7 marL
 		// and indent): a tab on the first line before the margin goes to
 		// the margin, as PowerPoint prints it.
-		if len(out.TabStops) >= maxTabStops {
-			r.warn(warn.LimitReached, warn.Omitted, tabStopsCut)
-		} else {
-			out.TabStops = append(out.TabStops, out.MarginLeft)
-		}
+		out.TabStops = append(out.TabStops, out.MarginLeft)
+	}
+	if !r.model.Take(len(out.TabStops), slides.TabStopSize, "tab stops") {
+		return out
 	}
 	// The interval of the default stops past the last explicit one,
 	// from the paragraph, its list levels, the master's text style or the
@@ -539,8 +530,7 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 	// [directionPieces] and ends in a piece read right to left.
 	afterRTL := false
 	for _, k := range p.Kids() {
-		if len(out.Runs) >= maxRuns {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a paragraph holds more than %d runs: the rest are left out", maxRuns))
+		if !r.model.Take(1, slides.RunSize, "text runs") {
 			break
 		}
 		var run slides.Run
@@ -595,9 +585,8 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 		default:
 			continue
 		}
-		r.runes += utf8.RuneCountInString(run.Text)
 		if k.Local == "r" {
-			if pieces := directionPieces(run.Style.Lang, run.Text, afterRTL); len(pieces) > 0 && len(out.Runs)+len(pieces) <= maxRuns {
+			if pieces := directionPieces(run.Style.Lang, run.Text, afterRTL); len(pieces) > 0 && r.model.Take(len(pieces), slides.RunSize, "text runs") {
 				for _, pc := range pieces {
 					part := run
 					part.Text, part.Embedding = pc.text, slides.EmbedLeftToRight
@@ -687,12 +676,6 @@ type directionPiece struct {
 	rtl  bool
 }
 
-// maxDirectionPieces caps the pieces [directionPieces] cuts one run into.
-// Anti-DoS guard, not spec-mandated: a run typed in the wrong proofing
-// language holds a few words of the other script; past the cap the run
-// keeps its paragraph's context.
-const maxDirectionPieces = 256
-
 // directionPieces cuts a run of a stated left-to-right language lang
 // whose text holds a right-to-left letter, or starts with white space
 // when afterRTL, into the pieces PowerPoint orders it by, nil for any
@@ -763,9 +746,6 @@ func directionPieces(lang, text string, afterRTL bool) []directionPiece {
 		cls := p.Class()
 		r := rightToLeftChar(c, cls) || (rtl && cls == bidi.WS)
 		if i > start && r != rtl {
-			if len(out) == maxDirectionPieces-1 {
-				return nil
-			}
 			out = append(out, directionPiece{text[start:i], rtl})
 			start = i
 		}
@@ -879,13 +859,6 @@ func holdsRightToLeft(text string) bool {
 // the widest slide PowerPoint makes. Anti-DoS guard, not spec-mandated:
 // a wider interval puts every default stop past the text.
 const maxTabInterval = 1584
-
-// maxTabStops caps a paragraph's tab stops. Anti-DoS guard, not
-// spec-mandated: PowerPoint keeps at most 32.
-const maxTabStops = 64
-
-// tabStopsCut is the warning of a paragraph's tab stops past [maxTabStops].
-var tabStopsCut = fmt.Sprintf("a paragraph's tab stops past %d are left out", maxTabStops)
 
 // emuOf returns the EMU attribute local along c in points, 0 when unset.
 func emuOf(c chain, local string) float64 {
@@ -1477,25 +1450,18 @@ func displayAlign(j omml.Justify) css.TextAlign {
 // plain text, as a Word document's equation is drawn.
 func mathText(e *ooxml.Element) string {
 	var b strings.Builder
-	var walk func(x *ooxml.Element, depth int)
-	walk = func(x *ooxml.Element, depth int) {
-		if depth > ooxml.MaxDepth || b.Len() > maxMathBytes {
-			return
-		}
+	var walk func(x *ooxml.Element)
+	walk = func(x *ooxml.Element) {
 		if x.Is(ooxml.NSM, "t") {
 			b.WriteString(x.Text)
 		}
 		for _, c := range x.Kids() {
-			walk(c, depth+1)
+			walk(c)
 		}
 	}
-	walk(e, 0)
+	walk(e)
 	return b.String()
 }
-
-// maxMathBytes bounds the bytes of one equation's text. Anti-DoS guard,
-// not spec-mandated: an equation holds a few dozen characters.
-const maxMathBytes = 8192
 
 // zeroWidth reports a run outline whose first width stated is 0 (ECMA-376
 // Part 1, 20.1.2.2.24 ln w): the run is drawn without an outline, where a

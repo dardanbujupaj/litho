@@ -47,7 +47,7 @@ func (r *reader) handoutMaster(root *ooxml.Element, doc *slides.Document) error 
 	}
 	doc.HandoutBackground = r.background(hm)
 	c := &shapeCtx{layer: hm, sc: hm.sc, ns: nsP, part: hm.part, master: true}
-	if err := r.shapeList(&doc.HandoutShapes, c, hm.tree, 0); err != nil {
+	if err := r.shapeList(&doc.HandoutShapes, c, hm.tree); err != nil {
 		return err
 	}
 	// The master's own placeholders are what a handout page prints: they

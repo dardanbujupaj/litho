@@ -90,6 +90,16 @@ func verticalShapesCount(a *DiagramAtom, s *DiagramShape) int64 {
 // layoutShape runs an algorithm over a shape: it places the shape's kids,
 // or for conn and tx the shape itself.
 func (e *engine) layoutShape(a *DiagramAtom, s *DiagramShape, cons []DiagramConstraint, rules []string) {
+	// An algorithm reads its constraints and those its layout node states
+	// for each kid.
+	own, _ := e.own(a.Node, s.pt)
+	reads := int64(len(cons)) + int64(len(own))
+	if a.Node != nil {
+		reads += int64(len(a.Node.Kids))
+	}
+	if e.stepN((1 + reads) * int64(1+len(s.Kids))) {
+		return
+	}
 	if a.Alg != "lin" {
 		s.Kids = dropEmptyGroups(s.Kids)
 	}
@@ -848,15 +858,12 @@ func cycle(a *DiagramAtom, s *DiagramShape) {
 
 // containsType reports a shape presenting, or holding one presenting, a
 // data point of a type.
-func containsType(s *DiagramShape, typ string, depth int) bool {
+func containsType(s *DiagramShape, typ string) bool {
 	if s.DataType == typ {
 		return true
 	}
-	if depth >= maxDiagramDepth {
-		return false
-	}
 	for _, k := range s.Kids {
-		if containsType(k, typ, depth+1) {
+		if containsType(k, typ) {
 			return true
 		}
 	}
@@ -891,7 +898,7 @@ func hierarchy(a *DiagramAtom, s *DiagramShape) {
 	const spaceW, spaceH = 0.1, 0.3
 	if a.Alg == "hierRoot" && count == 3 {
 		k := s.Kids
-		if !containsType(k[1], "asst", 0) && containsType(k[2], "asst", 0) {
+		if !containsType(k[1], "asst") && containsType(k[2], "asst") {
 			k[1], k[2] = k[2], k[1]
 		}
 	}
@@ -1509,7 +1516,7 @@ func siblingLength(c DiagramConstraint, props layoutProps, s *DiagramShape) (int
 // laidOutLength returns the width or height of the shape of a name laid
 // out beside s or beside one of the shapes above it, the nearest first.
 func laidOutLength(s *DiagramShape, name, typ string) (int64, bool) {
-	for p, depth := s.parent, 0; p != nil && depth < maxDiagramDepth; p, depth = p.parent, depth+1 {
+	for p := s.parent; p != nil; p = p.parent {
 		for _, k := range p.Kids {
 			if k.Name != name || k.W <= 0 || k.H <= 0 {
 				continue
@@ -1599,7 +1606,7 @@ func shrinkToFit(s *DiagramShape, props layoutProps, ruled map[string]bool, depF
 		case depFactor[k.Name] != 0:
 			total += depFactor[k.Name]
 		case ruled[k.Name]:
-			f := customScale(k, 0)
+			f := customScale(k)
 			scaled = scaled || f != 1
 			total += f
 			v, ok := props.get(k.Name, "w")
@@ -1628,7 +1635,7 @@ func shrinkToFit(s *DiagramShape, props layoutProps, ruled map[string]bool, depF
 		case depFactor[k.Name] != 0:
 			out[k] = trunc(float64(share * depFactor[k.Name]))
 		case ruled[k.Name]:
-			out[k] = trunc(float64(share * customScale(k, 0)))
+			out[k] = trunc(float64(share * customScale(k)))
 		}
 	}
 	return out
@@ -1663,16 +1670,13 @@ func customSize(k *DiagramShape) {
 
 // customScale returns the factor the user widened a shape by, or the
 // widest a shape it holds was widened by (prSet custScaleX), 1 for none.
-func customScale(s *DiagramShape, depth int) float64 {
+func customScale(s *DiagramShape) float64 {
 	if s.pt != nil && s.pt.ScaleX > 0 {
 		return s.pt.ScaleX
 	}
 	f := 1.0
-	if depth >= maxDiagramDepth {
-		return f
-	}
 	for _, k := range s.Kids {
-		if v := customScale(k, depth+1); v > f {
+		if v := customScale(k); v > f {
 			f = v
 		}
 	}
@@ -1794,7 +1798,7 @@ func (e *engine) fontLengths(s *DiagramShape, cons []DiagramConstraint, along, a
 			continue
 		}
 		under := map[string]bool{}
-		nodeNames(k.atom, under, 0)
+		nodeNames(k.atom, under)
 		for _, f := range cons {
 			if f.Type != along || !under[f.ForName] || !setsLength(f) {
 				continue
@@ -1884,17 +1888,16 @@ func (e *engine) capFont(key string, cons []DiagramConstraint, f float64) {
 	e.fontCaps[key] = c
 }
 
-// nodeNames adds the names of the layout nodes under a, at most
-// maxDiagramDepth levels down.
-func nodeNames(a *DiagramAtom, out map[string]bool, depth int) {
-	if a == nil || depth >= maxDiagramDepth {
+// nodeNames adds the names of the layout nodes under a.
+func nodeNames(a *DiagramAtom, out map[string]bool) {
+	if a == nil {
 		return
 	}
 	for _, k := range a.Kids {
 		if k.Kind == AtomLayoutNode {
 			out[k.Name] = true
 		}
-		nodeNames(k, out, depth+1)
+		nodeNames(k, out)
 	}
 }
 

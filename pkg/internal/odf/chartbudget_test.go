@@ -65,4 +65,13 @@ func TestReadLocalTable_ChargesItsRepetitions(t *testing.T) {
 	if limits.Field(mem.Err()) != "MaxConvertMemoryBytes" || mem.Peak() > 64<<20 {
 		t.Errorf("budget %v, peak %d, want its refusal under it", mem.Err(), mem.Peak())
 	}
+
+	// Under the memory of 17 million cells, over that of 2^24: the cells
+	// past them are refused, not left out.
+	_, mem, end := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1_620_000_000})
+	defer end()
+	readLocalTable(table("1", "17000000"), mem)
+	if limits.Field(mem.Err()) != "MaxConvertMemoryBytes" {
+		t.Errorf("budget %v, want its refusal", mem.Err())
+	}
 }

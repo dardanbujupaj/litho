@@ -86,6 +86,8 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 	if bu.Color.A > 0 {
 		rs.Color = bu.Color
 	}
+	b.takeStyle()
+	b.takeNodes(2)
 	ms := b.inline(node.Style, &rs, 1)
 	ms.WhiteSpace = css.Pre
 	ms.TextAlign = css.AlignStart

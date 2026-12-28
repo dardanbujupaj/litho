@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/svg"
@@ -254,7 +255,7 @@ func LayMeasure(ctx context.Context, el *Element, p Props, ds *DrawStyles, app M
 	ax, ay := x1+float64(dist*vx), y1+float64(dist*vy)
 	ends := [2]*measureEnd{measureMarker(p, ds, app, "start"), measureMarker(p, ds, app, "end")}
 	m := &Measure{}
-	txt := measureString(el, p, app, measureValue(app, x1, y1, x2, y2))
+	txt := measureString(limits.BudgetFrom(ctx), el, p, app, measureValue(app, x1, y1, x2, y2))
 	var tl *text.Line
 	if strings.TrimSpace(txt) != "" && fonts != nil {
 		lines, _, err := fonts.Layout(ctx, []text.Run{{Text: txt, Style: text.Style{Families: ts.Families, Size: ts.Size, Color: ts.Color}}}, measureLineWidth, text.Options{Whitespace: text.Preserve})
@@ -545,7 +546,7 @@ func measureValue(app MeasureApp, x1, y1, x2, y2 float64) string {
 // as its text:c spaces (ODF 1.3, Part 3, 6.1.3), a tab or line break as
 // a space, a value field (7.6.5 text:measure kind value) as value and a
 // unit field as app's unit when draw:show-unit is true, else nothing.
-func measureString(el *Element, p Props, app MeasureApp, value string) string {
+func measureString(mem *limits.Budget, el *Element, p Props, app MeasureApp, value string) string {
 	unit := ""
 	if p.Get("draw:show-unit") == "true" {
 		unit = "mm"
@@ -554,18 +555,16 @@ func measureString(el *Element, p Props, app MeasureApp, value string) string {
 		}
 	}
 	var sb strings.Builder
-	left := maxRunSpaces
 	for _, c := range el.Children {
 		if c.Is(NSText, "p") {
-			measureRuns(c, &sb, value, unit, &left, 0)
+			measureRuns(mem, c, &sb, value, unit, 0)
 		}
 	}
 	return sb.String()
 }
 
-// measureRuns writes the text of el to sb as [measureString] says,
-// its spaces taken from left ([writeSpaces]).
-func measureRuns(el *Element, sb *strings.Builder, value, unit string, left *int, depth int) {
+// measureRuns writes the text of el to sb as [measureString] says.
+func measureRuns(mem *limits.Budget, el *Element, sb *strings.Builder, value, unit string, depth int) {
 	if depth > MaxDepth {
 		return
 	}
@@ -574,7 +573,7 @@ func measureRuns(el *Element, sb *strings.Builder, value, unit string, left *int
 		case c.IsText():
 			sb.WriteString(c.Text)
 		case c.Is(NSText, "s"):
-			writeSpaces(sb, c, left)
+			sb.WriteString(Spaces(mem, c))
 		case c.Is(NSText, "tab"), c.Is(NSText, "line-break"):
 			sb.WriteByte(' ')
 		case c.Is(NSText, "measure"):
@@ -585,7 +584,7 @@ func measureRuns(el *Element, sb *strings.Builder, value, unit string, left *int
 				sb.WriteString(unit)
 			}
 		default:
-			measureRuns(c, sb, value, unit, left, depth+1)
+			measureRuns(mem, c, sb, value, unit, depth+1)
 		}
 	}
 }

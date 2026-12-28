@@ -188,12 +188,6 @@ type paraResolved struct {
 	run  runState
 }
 
-// maxShapeParaStyles bounds the paragraph resolutions a shape keeps.
-// Anti-DoS guard, not spec-mandated: a shape's paragraphs take a few
-// styles at a few levels, and a resolution past the bound is folded each
-// time it is used, as before it was kept.
-const maxShapeParaStyles = 64
-
 // maxOutlineLevels is the outline levels of a presentation's outline
 // placeholder: the master's outline1 to outline9 styles.
 const maxOutlineLevels = 9

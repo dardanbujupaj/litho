@@ -16,7 +16,7 @@ import (
 // the same way; one whose shape is not laid out yet does not resolve and
 // asks for a second layout.
 func TestDiagramUserVariables(t *testing.T) {
-	e := &engine{root: &DiagramShape{Kids: []*DiagramShape{{Group: true, Kids: []*DiagramShape{{Name: "box", W: 1000, H: 500}}}}}}
+	e := &engine{layoutWork: &layoutWork{ctx: t.Context()}, root: &DiagramShape{Kids: []*DiagramShape{{Group: true, Kids: []*DiagramShape{{Name: "box", W: 1000, H: 500}}}}}}
 	cons := []DiagramConstraint{
 		{Type: "sp", For: "des", RefFor: "des", RefForName: "box", RefType: "w", Factor: 0.4},
 		{Type: "userA", For: "des", RefFor: "des", RefForName: "box", RefType: "w", Factor: 1},
@@ -47,24 +47,23 @@ func TestDiagramUserVariables(t *testing.T) {
 // spaces a composite kid whose own constraints size its kids without
 // reference to its box by those kids' far edge, not by the length its own
 // constraints give the composite.
-// TestDiagramUserVariablesAtTheCaps resolves the user variables of a
-// layout node holding the most constraints a definition may, each
-// referring to another that names a shape, among the most shapes a drawing
-// may hold: the constraint and the shape a reference names are found once,
+// TestDiagramUserVariablesAreFoundOnce resolves the user variables of a
+// layout node of ten thousand constraints, each referring to another that
+// names a shape, in a drawing of twenty thousand shapes: the constraint and the shape a reference names are found once,
 // so the node costs its constraints and the drawing's shapes, not their
 // product. Finding them for each reference took 0.84 s a node, and a
-// for-each repeats a node for each of up to 10,000 points.
-func TestDiagramUserVariablesAtTheCaps(t *testing.T) {
+// for-each repeats a node for each point.
+func TestDiagramUserVariablesAreFoundOnce(t *testing.T) {
 	root := &DiagramShape{Group: true}
-	for i := range maxDiagramShapes {
+	for i := range 20_000 {
 		root.Kids = append(root.Kids, &DiagramShape{Name: "s" + strconv.Itoa(i), W: 10})
 	}
-	cons := make([]DiagramConstraint, maxDiagramAtoms)
+	cons := make([]DiagramConstraint, 10_000)
 	for i := range cons {
 		cons[i] = DiagramConstraint{Type: "userA", For: "des", RefFor: "des", RefType: "userB", Factor: 2}
 	}
 	cons[0] = DiagramConstraint{Type: "userB", For: "des", RefFor: "des", RefType: "w", RefForName: "s19999", Factor: 1}
-	e := &engine{root: root}
+	e := &engine{layoutWork: &layoutWork{ctx: t.Context()}, root: root}
 	start := time.Now()
 	vars := e.userVars(cons)
 	if took := time.Since(start); took > testlimit.Duration(time.Second/4) {
@@ -94,7 +93,7 @@ func TestDiagramLinearTakesACompositesExtent(t *testing.T) {
 			walk(k, x)
 		}
 	}
-	walk(d.LayOut(1000000, 100000, nil), 0)
+	walk(d.LayOut(t.Context(), 1000000, 100000, nil), 0)
 	if len(got) != 4 || got[0] != 0 || got[1] != 36000 || got[2] != 36000 || got[3] != 36000 {
 		t.Errorf("levels at x, width %v, want 0 36000 36000 36000: the composites side by side at their kids' width", got)
 	}
@@ -109,7 +108,7 @@ func TestDiagramCentresTheDrawing(t *testing.T) {
 	for _, keep := range []bool{true, false} {
 		d := ParseDiagram(mustParse(t, diagramData("a", "b")), mustParse(t, diagramLayout(layout)), nil, nil)
 		d.keepPlace = keep
-		got := boxes(d.LayOut(1000, 400, nil))
+		got := boxes(d.LayOut(t.Context(), 1000, 400, nil))
 		want := []string{"background rect 0,0 1000x400", "node rect 400,100 100x200", "node rect 500,100 100x200"}
 		if keep {
 			want = []string{"background rect 0,0 1000x400", "node rect 0,100 100x200", "node rect 100,100 100x200"}
@@ -130,7 +129,7 @@ func TestDiagramSinkShapes(t *testing.T) {
 		{Name: "tree", Group: true, Kids: []*DiagramShape{{Name: "box", W: 3, H: 3}}},
 		{Name: "lanes", Group: true, X: 100, Y: 200, Kids: []*DiagramShape{label, lane}},
 	}}
-	sortByZOrder(root, 0)
+	sortByZOrder(root, true)
 	sinkShapes(root)
 	if root.Kids[0] != lane || lane.X != 105 || lane.Y != 206 {
 		t.Fatalf("first kid %q at %d,%d, want the lane at 105,206", root.Kids[0].Name, root.Kids[0].X, root.Kids[0].Y)
@@ -158,7 +157,7 @@ func TestDiagramHierarchyColumnSide(t *testing.T) {
 		d := ParseDiagram(mustParse(t, hierData([]hierNode{{"M", -1, false}}, false)), mustParse(t, layout), nil, nil)
 		d.keepPlace = true
 		var got []string
-		compBoxes(d.LayOut(14400, 1000, nil), 0, 0, &got)
+		compBoxes(d.LayOut(t.Context(), 14400, 1000, nil), 0, 0, &got)
 		if len(got) != 1 || got[0] != c.want {
 			t.Errorf("chAlign %q: %q, want %q", c.align, got, c.want)
 		}
@@ -181,7 +180,7 @@ func TestDiagramSnakeOverhang(t *testing.T) {
 	d := ParseDiagram(mustParse(t, pyramidData("a", "b", "c")), mustParse(t, diagramLayout(layout)), nil, nil)
 	d.keepPlace = true
 	var comps []*DiagramShape
-	for _, k := range d.LayOut(6096000, 5418000, nil).Kids {
+	for _, k := range d.LayOut(t.Context(), 6096000, 5418000, nil).Kids {
 		if k.Name == "comp" {
 			comps = append(comps, k)
 		}
@@ -224,7 +223,7 @@ const targetRow = `<dgm:alg type="composite"/><dgm:shape/><dgm:constrLst>` +
 func TestDiagramCompositeSetsItsOwnUserVariable(t *testing.T) {
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "circle", "space", "bar")), mustParse(t, diagramLayout(targetRow)), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(boxes(d.LayOut(1000, 1000, nil)), "; ")
+	got := strings.Join(boxes(d.LayOut(t.Context(), 1000, 1000, nil)), "; ")
 	if want := "circle ellipse 0,300 600x600"; !strings.Contains(got, want) {
 		t.Errorf("boxes %q, want %q among them", got, want)
 	}
@@ -239,7 +238,7 @@ func TestDiagramCompositeSetsItsOwnUserVariable(t *testing.T) {
 func TestDiagramCompositeKeepsATiedKidRound(t *testing.T) {
 	d := ParseDiagram(mustParse(t, withPresNames(diagramData("a"), 1, "circle", "space", "bar")), mustParse(t, diagramLayout(targetRow)), nil, nil)
 	d.keepPlace = true
-	got := strings.Join(boxes(d.LayOut(1000, 300, nil)), "; ")
+	got := strings.Join(boxes(d.LayOut(t.Context(), 1000, 300, nil)), "; ")
 	if want := "background rect 0,0 1000x300; circle ellipse 0,0 300x300; bar rect 150,0 850x300"; got != want {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
 	}

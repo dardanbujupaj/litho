@@ -1,11 +1,16 @@
 package shape
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"unsafe"
+	"weak"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // vmlBox is the box the VML tests fit their geometries to.
@@ -14,7 +19,7 @@ var vmlBox = typeset.Rect{X: 10, Y: 20, Width: 100, Height: 50}
 // vmlPaths compiles src and returns its paths in vmlBox.
 func vmlPaths(t *testing.T, src VMLSource) ([]Path, []string) {
 	t.Helper()
-	c, problems := VML(src)
+	c, problems := VML(nil, src)
 	return Paths(&Geometry{Custom: c}, vmlBox), problems
 }
 
@@ -69,7 +74,7 @@ func TestVML_FormulasAndAdjust(t *testing.T) {
 	if p := pts(ps[0].Ops)[0]; !near(p, typeset.Point{X: 10 + 62.5, Y: 20}) {
 		t.Errorf("apex of sum(prod) %v, want x 72.5", p)
 	}
-	c, _ := VML(src)
+	c, _ := VML(nil, src)
 	if err := Check(&Geometry{Custom: c}); err != nil {
 		t.Error(err)
 	}
@@ -104,7 +109,7 @@ func TestVML_EveryOperation(t *testing.T) {
 		{"val width", 200},
 		{"val xcenter", 150},
 	} {
-		c, problems := VML(VMLSource{Path: "m@0,0", Formulas: []string{tc.eqn}, OriginX: 50, SizeX: 200, SizeY: 100})
+		c, problems := VML(nil, VMLSource{Path: "m@0,0", Formulas: []string{tc.eqn}, OriginX: 50, SizeX: 200, SizeY: 100})
 		if len(problems) > 0 {
 			t.Errorf("%s: %v", tc.eqn, problems)
 			continue
@@ -214,14 +219,14 @@ func TestVML_Params(t *testing.T) {
 // nothing, and a formula naming a later one, which resolves.
 func TestVML_Problems(t *testing.T) {
 	t.Parallel()
-	_, problems := VML(VMLSource{Path: "m,l10,10,5zxe", Formulas: []string{"frob 1"}})
+	_, problems := VML(nil, VMLSource{Path: "m,l10,10,5zxe", Formulas: []string{"frob 1"}})
 	joined := strings.Join(problems, "; ")
 	for _, want := range []string{"path command z", "formula operation frob", "left over after command l"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("problems %q lack %q", joined, want)
 		}
 	}
-	c, _ := VML(VMLSource{Path: "m@0,@7l#3,@2", Formulas: []string{"val @1", "sum 3 0 0", "val nosuch"}})
+	c, _ := VML(nil, VMLSource{Path: "m@0,@7l#3,@2", Formulas: []string{"val @1", "sum 3 0 0", "val nosuch"}})
 	if err := Check(&Geometry{Custom: c}); err == nil || !strings.Contains(err.Error(), "@7") || !strings.Contains(err.Error(), "#3") || !strings.Contains(err.Error(), "nosuch") {
 		t.Errorf("Check = %v", err)
 	}
@@ -229,40 +234,60 @@ func TestVML_Problems(t *testing.T) {
 	if v := ev.guide(0); v != 3 {
 		t.Errorf("@0 naming the later @1 = %g, want 3", v)
 	}
-	cyc, _ := VML(VMLSource{Path: "m@0,0", Formulas: []string{"val @1", "val @0"}})
+	cyc, _ := VML(nil, VMLSource{Path: "m@0,0", Formulas: []string{"val @1", "val @0"}})
 	if err := Check(&Geometry{Custom: cyc}); err == nil {
 		t.Error("a cycle of formulas checks")
 	}
 }
 
-// TestVML_Caps locks the bounds on what a file can make VML compute: the
-// formulas past MaxVMLFormulas, the adjustments past MaxVMLAdjust and the
-// commands past MaxCommands are dropped with a problem.
-func TestVML_Caps(t *testing.T) {
+// TestVML_IsWhole reads thousands of formulas and commands, each relative
+// command over a formula one more guide: all of them are kept, and the memory
+// budget refuses what it cannot hold. The adjustments past [MaxVMLAdjust]
+// alone are dropped, with a problem.
+func TestVML_IsWhole(t *testing.T) {
 	t.Parallel()
-	fs := make([]string, MaxVMLFormulas+5)
+	const n = 70_000
+	fs := make([]string, n)
 	for i := range fs {
 		fs[i] = "val 1"
 	}
-	c, problems := VML(VMLSource{Path: "m,l1,1e", Formulas: fs, Adjust: make([]float64, MaxVMLAdjust+1)})
-	if len(c.Guides) > MaxGuides || !strings.Contains(strings.Join(problems, ";"), "formulas past") || !strings.Contains(strings.Join(problems, ";"), "adjustments past") {
-		t.Errorf("guides %d, problems %v", len(c.Guides), problems)
+	src := VMLSource{Path: "m@69999,@0" + strings.Repeat("r1,1", n) + "e", Formulas: fs}
+	c, problems := VML(nil, src)
+	if len(problems) != 0 || len(c.Unresolved) != 0 || len(c.Paths) != 1 || len(c.Paths[0].Cmds) < n || len(c.Guides) < 3*n {
+		t.Errorf("%d guides, %d paths, problems %v, unresolved %v", len(c.Guides), len(c.Paths), problems, c.Unresolved)
 	}
-	path := "m,l" + strings.Repeat("1,1,", MaxCommands+10) + "e"
-	c, problems = VML(VMLSource{Path: path})
-	n := 0
-	for _, p := range c.Paths {
-		n += len(p.Cmds)
+	if err := Check(&Geometry{Custom: c}); err != nil {
+		t.Error(err)
 	}
-	if n > MaxCommands+1 || !strings.Contains(strings.Join(problems, ";"), "commands past") {
-		t.Errorf("%d commands, problems %v", n, problems)
+	_, mem, end := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
+	defer end()
+	if VML(mem, src); limits.Field(mem.Err()) != "MaxConvertMemoryBytes" {
+		t.Errorf("a budget of four megabytes ended with %v", mem.Err())
 	}
-	// Relative commands over formulas need guides: they stop at
-	// MaxGuides.
-	path = "m@0,@0" + strings.Repeat("r1,1", MaxGuides)
-	c, problems = VML(VMLSource{Path: path, Formulas: []string{"val 1"}})
-	if len(c.Adjust)+len(c.Guides) > MaxGuides || !strings.Contains(strings.Join(problems, ";"), "guides past") {
-		t.Errorf("%d guides, problems %v", len(c.Guides), problems)
+	if _, problems := VML(nil, VMLSource{Path: "m,l1,1e", Adjust: make([]float64, MaxVMLAdjust+1)}); !strings.Contains(strings.Join(problems, ";"), "adjustments past") {
+		t.Errorf("problems %v", problems)
+	}
+}
+
+// TestVML_HoldsItsGeometryAlone compiles a geometry that keeps nothing of its
+// source, and charges an empty one.
+func TestVML_HoldsItsGeometryAlone(t *testing.T) {
+	t.Parallel()
+	_, mem, end := limits.WithBudget(t.Context(), models.Limits{})
+	defer end()
+	formulas := []string{"val 1"}
+	source := weak.Make(&formulas[0])
+	c, _ := VML(mem, VMLSource{Path: "m0,0l1,1e", Formulas: formulas})
+	formulas = nil
+	runtime.GC()
+	if source.Value() != nil {
+		t.Error("the geometry holds its source")
+	}
+	runtime.KeepAlive(c)
+	held := mem.Held()
+	VML(mem, VMLSource{})
+	if got := mem.Held() - held; got < int64(unsafe.Sizeof(Custom{})) {
+		t.Errorf("%d bytes charged for an empty geometry", got)
 	}
 }
 
@@ -271,7 +296,7 @@ func TestVML_Caps(t *testing.T) {
 // which alternate.
 func TestVML_QuadraticAndQuadrants(t *testing.T) {
 	t.Parallel()
-	c, problems := VML(VMLSource{Path: "m,qb10,0,10,10,0,10qx10,0,0,10e", SizeX: 10, SizeY: 10})
+	c, problems := VML(nil, VMLSource{Path: "m,qb10,0,10,10,0,10qx10,0,0,10e", SizeX: 10, SizeY: 10})
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
@@ -293,7 +318,7 @@ func TestVML_QuadraticAndQuadrants(t *testing.T) {
 // parameters repeat, as at and wa do: only the first starts a subpath.
 func TestVML_RepeatedArcs(t *testing.T) {
 	t.Parallel()
-	c, problems := VML(VMLSource{Path: "ar,,10,10,0,10,10,0,10,,10,10,0,0,0,10wr0,0,10,10,10,0,0,10,0,0,10,10,0,10,10,0xe", SizeX: 20, SizeY: 20})
+	c, problems := VML(nil, VMLSource{Path: "ar,,10,10,0,10,10,0,10,,10,10,0,0,0,10wr0,0,10,10,10,0,0,10,0,0,10,10,0,10,10,0xe", SizeX: 20, SizeY: 20})
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
@@ -312,7 +337,7 @@ func FuzzVML(f *testing.F) {
 	f.Add("m@0,l,21600r21600,xe", "val #0")
 	f.Add("m@0,l,216", "prod #0 1")
 	f.Fuzz(func(t *testing.T, path, eqn string) {
-		c, _ := VML(VMLSource{Path: path, Formulas: []string{eqn, "sum @0 1 0"}, Adjust: []float64{5400}, SizeX: 21600, SizeY: 21600})
+		c, _ := VML(nil, VMLSource{Path: path, Formulas: []string{eqn, "sum @0 1 0"}, Adjust: []float64{5400}, SizeX: 21600, SizeY: 21600})
 		g := &Geometry{Custom: c}
 		_ = Check(g) // Check's report is not under test: Paths must not fail.
 		Paths(g, vmlBox)

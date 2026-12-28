@@ -45,20 +45,13 @@ type timeAxis struct {
 	fixedDays, fixedMonths int
 }
 
-// maxTimeSlots bounds the days a date axis spans for it to be laid out in
-// time. Anti-DoS guard, not spec-mandated: a wider span keeps the axis's
-// categories evenly spaced; 65,536 days is 179 years, past any chart's
-// span in the corpora.
-const maxTimeSlots = 1 << 16
-
 // maxTimeTicks bounds the major ticks of a date axis. Anti-DoS guard, not
 // spec-mandated: a major unit the file fixes that gives more is ignored
 // for the automatic one, which gives at most a few hundred.
 const maxTimeTicks = 1024
 
 // newTimeAxis returns the time layout of a date axis ax over the
-// categories cats, nil when they are not all dates within maxTimeSlots
-// slots of each other. A slot is a day, or a calendar month or year when
+// categories cats, nil when they are not all dates. A slot is a day, or a calendar month or year when
 // ax counts in months or years (ECMA-376 Part 1, 21.2.2.18
 // baseTimeUnit): each date then falls in the slot of its month or year.
 //
@@ -101,31 +94,31 @@ func newTimeAxis(ax *Axis, cats Data) *timeAxis {
 		t.day = append(t.day, v)
 		lo, hi = math.Min(lo, v), math.Max(hi, v)
 	}
-	if math.IsInf(lo, 0) || hi-lo >= maxTimeSlots {
+	if math.IsInf(lo, 0) {
 		return nil
 	}
-	t.slots = int(hi-lo) + 1 // fits int: under maxTimeSlots
+	t.slots = int(hi-lo) + 1 // fits int: at most maxSerialDay
 	t.first = t.startOf(lo)
 	for i, v := range t.day {
 		t.day[i] = v - lo
 	}
-	if u := ax.MajorUnit; numeric.Positive(u) && u == math.Floor(u) && u <= maxTimeSlots {
+	if u := ax.MajorUnit; numeric.Positive(u) && u == math.Floor(u) && u <= maxSerialDay {
 		switch ax.MajorTimeUnit {
 		case TimeMonths:
-			t.fixedMonths = int(u) // fits int: at most maxTimeSlots
+			t.fixedMonths = int(u) // fits int: at most maxSerialDay
 		case TimeYears:
-			t.fixedMonths = 12 * int(u) // fits int: at most 12 times maxTimeSlots
+			t.fixedMonths = 12 * int(u) // fits int: at most 12 times maxSerialDay
 		case TimeDays:
-			t.fixedDays = int(u) // fits int: at most maxTimeSlots
+			t.fixedDays = int(u) // fits int: at most maxSerialDay
 		case TimeAuto:
 			// A major unit of no unit counts in the axis's base unit.
 			switch t.base {
 			case TimeMonths:
-				t.fixedMonths = int(u) // fits int: at most maxTimeSlots
+				t.fixedMonths = int(u) // fits int: at most maxSerialDay
 			case TimeYears:
-				t.fixedMonths = 12 * int(u) // fits int: at most 12 times maxTimeSlots
+				t.fixedMonths = 12 * int(u) // fits int: at most 12 times maxSerialDay
 			case TimeAuto, TimeDays:
-				t.fixedDays = int(u) // fits int: at most maxTimeSlots
+				t.fixedDays = int(u) // fits int: at most maxSerialDay
 			}
 		}
 	}
@@ -251,7 +244,7 @@ func (t *timeAxis) fit(length float64) {
 		if t.base == TimeMonths {
 			t.step = 1
 			if numeric.Positive(slot) && slot < officeTimePitch {
-				t.step = int(math.Min(math.Ceil(officeTimePitch/slot), maxTimeSlots)) // fits int: at most maxTimeSlots
+				t.step = int(math.Min(math.Ceil(officeTimePitch/slot), maxSerialDay)) // fits int: at most maxSerialDay
 			}
 			return
 		}
@@ -296,7 +289,7 @@ func officeTimeUnit(slot float64) (days, months int) {
 			return s.days, s.months
 		}
 	}
-	return 0, 12 * int(math.Min(math.Ceil(need/365), maxTimeSlots/365)) // fits int: at most 179 years
+	return 0, 12 * int(math.Min(math.Ceil(need/365), maxSerialDay/365)) // fits int: at most 8,105 years
 }
 
 // officeTimePitch is the least distance, in points, Office keeps between
@@ -335,7 +328,7 @@ func (t *timeAxis) majors() []int {
 		base := serialDate(t.first)
 		for k := 0; len(out) < maxTimeTicks; k++ {
 			d := base.AddDate(0, k*t.months, 0)
-			off := int(d.Sub(base).Hours()/24 + 0.5) // fits int: under maxTimeSlots days
+			off := int((d.Unix() - base.Unix()) / 86400) // fits int: at most one unit, under 1.1e9 days, past the last slot
 			if off > t.slots {
 				break
 			}

@@ -5,7 +5,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -207,22 +206,12 @@ func PresetMaps(src *Source, p *css.OfficePreset) []typeset.Matrix {
 	return out
 }
 
-// maxRecolorDepth bounds the groups [Recolor] descends. Anti-DoS guard,
-// not spec-mandated: the converters nest groups
-// [limits.MaxSourceGroupDepth] deep, and a shape adds a few of its own.
-const maxRecolorDepth = limits.MaxSourceGroupDepth + 8
-
 // Recolor returns a copy of frags painted in the one colour c, a hard
 // shadow's: fills, strokes and text in c, pictures as their rectangles
 // filled with c, groups at their own opacity. keepAlpha keeps the alpha
 // of each fill, stroke and text it copies in place of c's. A copy of a
 // text keeps no structure parent.
 func Recolor(frags []typeset.Fragment, c typeset.Color, keepAlpha bool) []typeset.Fragment {
-	return recolor(frags, c, keepAlpha, 0)
-}
-
-// recolor is [Recolor] at the group depth depth.
-func recolor(frags []typeset.Fragment, c typeset.Color, keepAlpha bool, depth int) []typeset.Fragment {
 	paint := func(own typeset.Color) typeset.Color {
 		if keepAlpha {
 			return typeset.Color{R: c.R, G: c.G, B: c.B, A: own.A}
@@ -259,11 +248,9 @@ func recolor(frags []typeset.Fragment, c typeset.Color, keepAlpha bool, depth in
 				{Kind: typeset.ClosePath},
 			}, Fill: &typeset.Fill{Color: c}})
 		case *typeset.Group:
-			if depth < maxRecolorDepth {
-				g := *f
-				g.Content = recolor(f.Content, c, keepAlpha, depth+1)
-				out = append(out, &g)
-			}
+			g := *f
+			g.Content = Recolor(f.Content, c, keepAlpha)
+			out = append(out, &g)
 		}
 	}
 	return out

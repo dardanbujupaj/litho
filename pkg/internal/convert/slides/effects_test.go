@@ -451,8 +451,8 @@ func TestShape_TextReflection(t *testing.T) {
 // TestShape_DeckTakesTheDocumentsEffectPixels checks that the slides of a
 // deck count their effects against the conversion's effect pixels
 // (effect.MaxDocumentPixels), not each slide's alone: once a conversion
-// has taken them all, a later slide's blurred shadow is left out with a
-// warning, where a fresh conversion draws it.
+// has taken them all, a later slide's blurred shadow is drawn coarser with a
+// warning, where a fresh conversion draws it at its own resolution.
 func TestShape_DeckTakesTheDocumentsEffectPixels(t *testing.T) {
 	box := typeset.Rect{X: 100, Y: 100, Width: 200, Height: 100}
 	sh := func() *Shape {
@@ -481,11 +481,13 @@ func TestShape_DeckTakesTheDocumentsEffectPixels(t *testing.T) {
 		for i, pg := range doc.Pages {
 			var ps []placed
 			flatten(pg.Content, typeset.Identity, 1, &ps)
-			if drawn := len(ps) > 0 && ps[0].img != nil; drawn == spent {
-				t.Errorf("spent %v: slide %d draws its shadow %v", spent, i+1, drawn)
+			if len(ps) == 0 || ps[0].img == nil {
+				t.Errorf("spent %v: slide %d draws no shadow", spent, i+1)
+			} else if coarse := ps[0].img.Source.Width*ps[0].img.Source.Height <= 1<<12; coarse != spent {
+				t.Errorf("spent %v: slide %d draws its shadow in %d by %d pixels", spent, i+1, ps[0].img.Source.Width, ps[0].img.Source.Height)
 			}
 		}
-		warned := slices.ContainsFunc(doc.Warnings, func(w typeset.Warning) bool { return strings.Contains(w.Message, "document's effect bitmaps") })
+		warned := slices.ContainsFunc(doc.Warnings, func(w typeset.Warning) bool { return strings.Contains(w.Message, "at a lower resolution") })
 		if warned != spent {
 			t.Errorf("spent %v: warnings %v", spent, doc.Warnings)
 		}

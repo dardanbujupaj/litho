@@ -62,10 +62,6 @@ func (r *reader) shapeList(els []*odf.Element, pc *pageCtx, depth int) []*slides
 // line, its prompt text being the screen's alone (measured on the pinned
 // LibreOffice).
 func (r *reader) shape(el *odf.Element, pc *pageCtx, depth int, href string) []*slides.Shape {
-	if depth > maxGroupDepth {
-		r.warn("group-depth", warn.LimitReached, warn.Omitted, fmt.Sprintf("groups nested past %d levels are not drawn", maxGroupDepth))
-		return nil
-	}
 	switch {
 	case el.Is(odf.NSDraw, "a"):
 		var out []*slides.Shape
@@ -103,11 +99,9 @@ func (r *reader) shape(el *odf.Element, pc *pageCtx, depth int, href string) []*
 	if d := r.layers[el.A(odf.NSDraw, "layer")]; d == "none" || d == "screen" {
 		return nil
 	}
-	if r.shapes >= maxShapes {
-		r.warn("too-many-shapes", warn.LimitReached, warn.Omitted, fmt.Sprintf("shapes past %d are not drawn", maxShapes))
+	if !r.model.Take(1, slides.ShapeSize, "shapes") {
 		return nil
 	}
-	r.shapes++
 	jump := r.eventJump(el, pc)
 	if h := eventHref(el); h != "" && jump == 0 {
 		href = r.pkg.LinkTarget(h)
@@ -290,7 +284,7 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 			s.Kind = slides.KindPicture
 			s.Picture = r.cropped(odf.AdjustPicture(r.ctx, &r.adjusted, pic, ss.graphic), ss.graphic.Get("fo:clip"))
 			if msg := r.adjusted.Cut(); msg != "" {
-				r.warn("picture-adjust", warn.LimitReached, warn.Omitted, msg)
+				r.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
 			}
 			if v, ok := odf.Percent(ss.graphic.Get("draw:image-opacity")); ok && v < 1 {
 				s.Picture = translucent(s.Picture, max(v, 0))
@@ -378,14 +372,27 @@ func (r *reader) placeholderBox(el *odf.Element, pc *pageCtx) *typeset.Rect {
 	if class == "" || pc.master || pc.mp == nil {
 		return nil
 	}
-	for _, k := range pc.mp.El.Children {
-		if k.Is(odf.NSDraw, "frame") && k.A(odf.NSPresentation, "class") == class {
+	boxes, ok := r.placeholders[pc.mp]
+	if !ok {
+		boxes = map[string]typeset.Rect{}
+		for _, k := range pc.mp.El.Children {
+			name := k.A(odf.NSPresentation, "class")
+			if _, dup := boxes[name]; dup || !k.Is(odf.NSDraw, "frame") {
+				continue
+			}
 			x, _ := odf.Length(k.A(odf.NSSVG, "x"))
 			y, _ := odf.Length(k.A(odf.NSSVG, "y"))
 			w, _ := odf.Length(k.A(odf.NSSVG, "width"))
 			h, _ := odf.Length(k.A(odf.NSSVG, "height"))
-			return &typeset.Rect{X: x, Y: y, Width: w, Height: h}
+			boxes[name] = typeset.Rect{X: x, Y: y, Width: w, Height: h}
 		}
+		if r.placeholders == nil {
+			r.placeholders = map[*odf.MasterPage]map[string]typeset.Rect{}
+		}
+		r.placeholders[pc.mp] = boxes
+	}
+	if box, ok := boxes[class]; ok {
+		return &box
 	}
 	return nil
 }
@@ -455,7 +462,7 @@ func (r *reader) drawShape(el *odf.Element, pc *pageCtx) *slides.Shape {
 		s.Geometry = &shape.Geometry{Preset: "line"}
 		if el.Name.Local == "connector" {
 			s.Geometry = &shape.Geometry{Preset: connectorPreset(el.A(odf.NSDraw, "type"))}
-			if box, g := connectorRoute(el); g != nil {
+			if box, g := r.connectorRoute(el); g != nil {
 				s.Box, s.FlipH, s.FlipV, s.Geometry = box, false, false, g
 			}
 		}
@@ -465,7 +472,7 @@ func (r *reader) drawShape(el *odf.Element, pc *pageCtx) *slides.Shape {
 	case "polygon", "path", "regular-polygon":
 		s.Geometry = r.outline(el)
 	case "caption":
-		s.Geometry = odf.CaptionGeometry(el, s.Box.Width, s.Box.Height)
+		s.Geometry = odf.CaptionGeometry(r.mem, el, s.Box.Width, s.Box.Height)
 	}
 	if hasParagraphs(el) {
 		r.inFontwork = el.Name.Local == "custom-shape" && isFontwork(el.Child(odf.NSDraw, "enhanced-geometry"))
@@ -617,7 +624,7 @@ func (r *reader) enhancedGeometry(eg *odf.Element) *shape.Geometry {
 	if eg == nil {
 		return nil
 	}
-	g := odf.ParseGeometry(eg)
+	g := odf.ParseGeometry(r.mem, eg)
 	if g != nil && g.Custom != nil && eg.A(odf.NSDraw, "type") == "non-primitive" {
 		// A freeform of no LibreOffice type fills its open subpaths as if
 		// closed.
@@ -645,13 +652,13 @@ func (r *reader) outline(el *odf.Element) *shape.Geometry {
 	view := viewBoxOf(el)
 	switch el.Name.Local {
 	case "path":
-		c = odf.PathData(el.A(odf.NSSVG, "d"), view)
+		c = odf.PathData(r.mem, el.A(odf.NSSVG, "d"), view)
 	case "polygon", "polyline":
-		c = odf.Points(el.A(odf.NSDraw, "points"), view, el.Name.Local == "polygon")
+		c = odf.Points(r.mem, el.A(odf.NSDraw, "points"), view, el.Name.Local == "polygon")
 	case "regular-polygon":
 		n, _ := intconv.Atoi(el.A(odf.NSDraw, "corners"))
 		sharp, _ := strconv.ParseFloat(strings.TrimSuffix(el.A(odf.NSDraw, "sharpness"), "%"), 64)
-		c = odf.RegularPolygon(n, el.A(odf.NSDraw, "concave") == "true", sharp)
+		c = odf.RegularPolygon(r.mem, n, el.A(odf.NSDraw, "concave") == "true", sharp)
 	}
 	if c == nil {
 		r.warn("custom-geometry", warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("the outline of draw:%s is drawn as its bounding box", warn.Shown(el.Name.Local)))
@@ -696,12 +703,12 @@ const hundredthMM = 2540.0 / 72
 // drawn connector in page coordinates in 1/100 mm, svg:viewBox giving
 // only its size. It returns the route's bounding box in points and the
 // geometry that draws it there; a zero box and nil without a route.
-func connectorRoute(el *odf.Element) (typeset.Rect, *shape.Geometry) {
+func (r *reader) connectorRoute(el *odf.Element) (typeset.Rect, *shape.Geometry) {
 	d := el.A(odf.NSSVG, "d")
 	if strings.TrimSpace(d) == "" {
 		return typeset.Rect{}, nil
 	}
-	c := odf.PathData(d, typeset.Rect{})
+	c := odf.PathData(r.mem, d, typeset.Rect{})
 	if c == nil {
 		return typeset.Rect{}, nil
 	}

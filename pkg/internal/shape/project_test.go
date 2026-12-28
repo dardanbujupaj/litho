@@ -188,3 +188,27 @@ func TestScene_ProjectRefusesTheViewpoint(t *testing.T) {
 		t.Errorf("error %v, want ErrProjectionCapped with %d operations", err, MaxProjectedOps)
 	}
 }
+
+// TestScene_ProjectKeepsDeepGroups projects what lies under a hundred groups.
+func TestScene_ProjectKeepsDeepGroups(t *testing.T) {
+	t.Parallel()
+	box := typeset.Rect{Width: 100, Height: 50}
+	s := &Scene{Camera: "perspectiveRelaxed"}
+	frags := []typeset.Fragment{&typeset.Path{Ops: RectOps(box), Fill: &typeset.Fill{Color: typeset.Black}}}
+	for range 100 {
+		frags = []typeset.Fragment{&typeset.Group{Content: frags}}
+	}
+	out, err := s.Project(frags, box, 0, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if len(out) != 1 {
+			t.Fatalf("%d fragments in a group, want one", len(out))
+		}
+		out = out[0].(*typeset.Group).Content
+	}
+	if _, ok := out[0].(*typeset.Path); !ok {
+		t.Errorf("the innermost group draws %T", out[0])
+	}
+}

@@ -215,6 +215,39 @@ func (s *Scene) BevelRim(paths []Path, box typeset.Rect, rot float64, flipH, fli
 	return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: edge, Fill: &typeset.Fill{Rule: FillRule}}, Opacity: 1, Content: bands}}, nil
 }
 
+// BevelCoarse reports whether the bevel of the filled outlines of paths, a
+// shape fitted to box or, with glyphs, the outline of a glyph within it, is
+// drawn in fewer or simpler bands than its width asks for: its outline has
+// more edges than [MaxBevelQuads] leaves room for at that many steps, or a
+// glyph's more points than [maxLimitPoints].
+func (s *Scene) BevelCoarse(paths []Path, box typeset.Rect, glyphs bool) bool {
+	if s == nil || s.Top == nil {
+		return false
+	}
+	edges := 0
+	for _, p := range paths {
+		if !p.Fill {
+			continue
+		}
+		for _, op := range p.Ops {
+			switch op.Kind {
+			case typeset.MoveTo, typeset.LineTo:
+				edges++
+			case typeset.CurveTo:
+				edges += solidCurveSteps
+			case typeset.ClosePath:
+			}
+		}
+	}
+	w := min(s.Top.Width, float64(min(box.Width, box.Height)/2))
+	return numeric.Positive(w) && (glyphs && edges > maxLimitPoints || edges > MaxBevelQuads/bevelSteps(w))
+}
+
+// bevelSteps returns the bands a bevel w points wide is cut into.
+func bevelSteps(w float64) int {
+	return numeric.ClampInt(math.Ceil(w/bevelStep), minBevelSteps, maxBevelSteps)
+}
+
 // GlyphBevel returns the bands of the top bevel of glyph outlines, as
 // [Scene.BevelRim] lays them out for a front of colour c and no line,
 // clipped to the outlines at the bevel's edge and at its face together
@@ -274,7 +307,7 @@ func (s *Scene) bevelBands(paths []Path, box typeset.Rect, rot float64, flipH, f
 	if edges == 0 {
 		return nil, nil, nil, false
 	}
-	steps := numeric.ClampInt(math.Ceil(w/bevelStep), minBevelSteps, maxBevelSteps)
+	steps := bevelSteps(w)
 	steps = max(1, min(steps, MaxBevelQuads/edges))
 	l := s.lighting(&p)
 	toViewer := l.toViewer

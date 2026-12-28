@@ -41,7 +41,7 @@ func (r *reader) noteComment(a *odf.Element) *typeset.Comment {
 	if !r.annotate {
 		return nil
 	}
-	body := strings.ToValidUTF8(odf.AnnotationText(a), "\uFFFD")
+	body := strings.ToValidUTF8(odf.AnnotationText(limits.BudgetFrom(r.ctx), a), "\uFFFD")
 	author := strings.ToValidUTF8(a.Child(odf.NSDC, "creator").TextContent(), "\uFFFD")
 	if strings.TrimSpace(body) == "" {
 		return nil

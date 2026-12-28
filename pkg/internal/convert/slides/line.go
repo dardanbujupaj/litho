@@ -6,11 +6,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxDash caps the entries of a dash array drawn. Anti-DoS guard, not
-// spec-mandated: the preset dashes have at most six entries.
-const maxDash = 64
 
 // maxLineWidth caps a line's width, in points. Anti-DoS guard, not
 // spec-mandated: DrawingML stops at 1584 points (20.1.10.35
@@ -55,7 +52,7 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 	case JoinMiter:
 		sl.Join = typeset.MiterJoin
 	}
-	if len(l.Dash) > 0 && len(l.Dash) <= maxDash {
+	if len(l.Dash) > 0 {
 		ok, sum := true, 0.0
 		for _, d := range l.Dash {
 			if !numeric.Finite(d) || d < 0 {
@@ -71,6 +68,9 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 		if out := b.paintedStroke(l.Paint, ops, sl); out != nil {
 			return out
 		}
+	}
+	if shape.BandsMerged(ops, sl) {
+		b.warn(warn.LimitReached, warn.Approximated, "a compound line along an outline of too many points is drawn as one line of its whole width")
 	}
 	out := shape.Stroke(ops, sl)
 	if l.Hairline {

@@ -25,8 +25,8 @@ func TestRead_SpanPastThirtyTwoBits(t *testing.T) {
 	if len(doc.Slides) != 1 || len(doc.Slides[0].Shapes) != 1 || doc.Slides[0].Shapes[0].Table == nil {
 		t.Fatalf("slides = %+v, want one table", doc.Slides)
 	}
-	if got := doc.Slides[0].Shapes[0].Table.Rows[0].Cells[1].ColSpan; got != maxTableCells {
-		t.Errorf("ColSpan = %d, want %d", got, maxTableCells)
+	if got := doc.Slides[0].Shapes[0].Table.Rows[0].Cells[1].ColSpan; got != maxRepeat {
+		t.Errorf("ColSpan = %d, want %d", got, maxRepeat)
 	}
 	dir := filepath.Join("..", "..", "..", "..", "test", "integration", "testdata", "fonts", "liberation-2.1.5")
 	if _, err := os.Stat(dir); err != nil {

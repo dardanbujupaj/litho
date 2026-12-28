@@ -86,7 +86,7 @@ func TestDiagramCycle(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := ParseDiagram(mustParse(t, diagramData(c.texts...)), mustParse(t, diagramLayout(c.layout)), nil, nil)
 			d.keepPlace = true
-			got := boxes(d.LayOut(c.w, c.h, nil))
+			got := boxes(d.LayOut(t.Context(), c.w, c.h, nil))
 			if strings.Join(got, "; ") != strings.Join(c.want, "; ") {
 				t.Errorf("boxes\n got %q\nwant %q", got, c.want)
 			}
@@ -104,7 +104,7 @@ func TestDiagramCycleTurned(t *testing.T) {
 		`<dgm:constr type="sibSp" refType="w" refFor="ch" refPtType="node" fact="0.5"/></dgm:constrLst>` +
 		nodeList("rect", `<dgm:constrLst><dgm:constr type="h" refType="w"/></dgm:constrLst>`)
 	d := ParseDiagram(mustParse(t, diagramData("a", "b", "c", "d")), mustParse(t, diagramLayout(layout)), nil, nil)
-	root := d.LayOut(3000, 3000, nil)
+	root := d.LayOut(t.Context(), 3000, 3000, nil)
 	want := []string{"background rect 0,0 3000x3000", "node rect 1000,0 1000x1000", "node rect 2000,1000 1000x1000", "node rect 1000,2000 1000x1000", "node rect 0,1000 1000x1000"}
 	if got := boxes(root); strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -124,7 +124,7 @@ func TestDiagramCycleTurned(t *testing.T) {
 func TestDiagramCompositeRatioPlacesAnUnplacedKid(t *testing.T) {
 	layout := `<dgm:alg type="composite"><dgm:param type="ar" val="1"/></dgm:alg><dgm:shape/>` + nodeList("ellipse", "")
 	d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
-	got := boxes(d.LayOut(3000, 1000, nil))
+	got := boxes(d.LayOut(t.Context(), 3000, 1000, nil))
 	want := []string{"background rect 0,0 3000x1000", "node ellipse 1000,0 1000x1000"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
@@ -149,7 +149,7 @@ func TestDiagramCompositeRatioSizesItsKids(t *testing.T) {
 	} {
 		d := ParseDiagram(mustParse(t, diagramData("a")), mustParse(t, diagramLayout(layout)), nil, nil)
 		d.keepPlace = true
-		if got := boxes(d.LayOut(c.w, c.h, nil)); got[len(got)-1] != c.want {
+		if got := boxes(d.LayOut(t.Context(), c.w, c.h, nil)); got[len(got)-1] != c.want {
 			t.Errorf("%dx%d: boxes %q, want %s", c.w, c.h, got, c.want)
 		}
 	}

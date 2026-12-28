@@ -164,19 +164,19 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 		// resolve their fields for this slide. They repeat on every notes
 		// page, as a running header or footer does: artifacts (ISO
 		// 32000-1, 14.8.2.2.2).
-		b.shapes, b.links = 0, nil
+		b.links = nil
 		for _, sp := range b.doc.NotesShapes {
 			if sp == nil {
 				continue
 			}
 			furniture := *sp
 			furniture.Decorative = true
-			pg.Content = append(pg.Content, b.shape(&furniture, typeset.Identity, 0, sect)...)
+			pg.Content = append(pg.Content, b.shape(&furniture, typeset.Identity, sect)...)
 		}
 		if !hasNotes {
 			// A slide without notes shows the master's empty notes box.
 			for _, sp := range b.doc.NotesFrame {
-				pg.Content = append(pg.Content, b.shape(sp, typeset.Identity, 0, sect)...)
+				pg.Content = append(pg.Content, b.shape(sp, typeset.Identity, sect)...)
 			}
 		}
 		pg.Links = append(pg.Links, b.links...)

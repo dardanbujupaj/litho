@@ -63,6 +63,9 @@ type Package struct {
 	defaults  map[string]string
 	overrides map[string]string
 	rels      map[string][]Relationship
+	// relIndex finds the relationships of rels that a part with many of them
+	// is asked for again and again.
+	relIndex map[string]*relIndex
 	// elements counts the XML elements parsed, whose charges it paces, with
 	// those of the packages opened from its parts ([Package.OpenPart]).
 	elements *int
@@ -404,12 +407,40 @@ func (p *Package) RelationshipByID(ctx context.Context, source, id string) (Rela
 	if err != nil {
 		return Relationship{}, false
 	}
-	for _, r := range rels {
-		if r.ID == id {
-			return r, true
+	i, ok := p.indexOf(source, rels).byID[id]
+	if !ok {
+		return Relationship{}, false
+	}
+	return rels[i], true
+}
+
+// relIndex holds, for the relationships of a part, the first of each id and
+// the target of the first internal one of each type that the package holds.
+type relIndex struct {
+	byID   map[string]int
+	byType map[string]string
+}
+
+// indexOf returns the index of rels, the relationships of source, made once.
+func (p *Package) indexOf(source string, rels []Relationship) *relIndex {
+	key := partKey(source)
+	if x, ok := p.relIndex[key]; ok {
+		return x
+	}
+	x := &relIndex{byID: make(map[string]int, len(rels)), byType: map[string]string{}}
+	for i, r := range rels {
+		if _, dup := x.byID[r.ID]; !dup {
+			x.byID[r.ID] = i
+		}
+		if _, dup := x.byType[r.Type]; !dup && !r.External && p.Has(r.Target) {
+			x.byType[r.Type] = r.Target
 		}
 	}
-	return Relationship{}, false
+	if p.relIndex == nil {
+		p.relIndex = map[string]*relIndex{}
+	}
+	p.relIndex[key] = x
+	return x
 }
 
 // RelatedPart returns the target of source's first internal relationship
@@ -419,12 +450,7 @@ func (p *Package) RelatedPart(ctx context.Context, source, relType string) strin
 	if err != nil {
 		return ""
 	}
-	for _, r := range rels {
-		if r.Type == relType && !r.External && p.Has(r.Target) {
-			return r.Target
-		}
-	}
-	return ""
+	return p.indexOf(source, rels).byType[relType]
 }
 
 // MainPart returns the package's main part, the target of its

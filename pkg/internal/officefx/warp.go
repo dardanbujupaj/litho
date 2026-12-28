@@ -124,7 +124,7 @@ func WarpText(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix, w
 		return unwarped, WarpNotes{}, nil
 	}
 	wp := &warper{w: w, outlines: outlines}
-	if err := wp.collect(ctx, frags, m, 0); err != nil {
+	if err := wp.collect(ctx, frags, m); err != nil {
 		return nil, WarpNotes{}, err
 	}
 	if wp.glyphs > MaxWarpGlyphs || len(wp.runs) == 0 {
@@ -186,10 +186,7 @@ type glyphCell struct {
 }
 
 // collect gathers the runs of frags, mapped by m, and counts their glyphs.
-func (wp *warper) collect(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix, depth int) error {
-	if depth > maxWarpDepth {
-		return nil
-	}
+func (wp *warper) collect(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix) error {
 	for _, f := range frags {
 		switch v := f.(type) {
 		case *typeset.Text:
@@ -206,17 +203,13 @@ func (wp *warper) collect(ctx context.Context, frags []typeset.Fragment, m types
 			y := mapPoint(m, v.Origin)
 			wp.runs = append(wp.runs, &warpRun{t: v, m: m, baseline: y.Y})
 		case *typeset.Group:
-			if err := wp.collect(ctx, v.Content, mul(m, groupTransform(v)), depth+1); err != nil {
+			if err := wp.collect(ctx, v.Content, mul(m, groupTransform(v))); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
 }
-
-// maxWarpDepth caps the groups a warp walks into. Recursion guard, not
-// spec-mandated: a laid-out body nests a few groups.
-const maxWarpDepth = 32
 
 // lines numbers the runs' lines from the top, runs whose baselines lie
 // within a quarter of the larger size apart sharing one, and gives each

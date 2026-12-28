@@ -109,7 +109,7 @@ func (b *builder) readComments(roots ...*odf.Element) {
 			}
 			c := &typeset.Comment{
 				Author:   b.commentText(e.Child(odf.NSDC, "creator").TextContent()),
-				Text:     b.commentText(odf.AnnotationText(e)),
+				Text:     b.commentText(odf.AnnotationText(limits.BudgetFrom(b.ctx), e)),
 				Resolved: e.A(odf.NSLOExt, "resolved") == "true",
 			}
 			c.Date, c.Zoned = office.CommentDate(e.Child(odf.NSDC, "date").TextContent())

@@ -1,18 +1,11 @@
 package slides
 
 import (
-	"fmt"
-
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxTableCells caps the cells of a table drawn. Anti-DoS guard, not
-// spec-mandated: a slide's table shows a few hundred cells.
-const maxTableCells = 1 << 14
 
 // verticalCellHeight returns the height the vertical text body of a
 // cell w wide inside its insets needs, its insets left out: Impress lays
@@ -59,14 +52,11 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 	}
 	cols := t.ColumnWidths
 	rows := t.Rows
-	// Divided rather than multiplied: the product of two lengths a
-	// document sets overflows a 32-bit int.
-	if len(rows) > maxTableCells/len(cols) {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a table has more than %d cells; the rest are left out", maxTableCells))
-		if len(cols) > maxTableCells {
-			cols = cols[:maxTableCells]
-		}
-		rows = rows[:max(maxTableCells/len(cols), 1)]
+	// The grid's cells, the ones a row lists and the ones it leaves out, are
+	// charged as shapes are: each fills, strokes and tags its place.
+	if !b.mem.Take(int64(len(rows)), int64(len(cols))*shapeCost, "table cells") {
+		// The refusal stops the conversion, which reports it.
+		return nil
 	}
 	side := func(v float64) float64 {
 		if !numeric.PositiveFinite(v) {
@@ -81,6 +71,9 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 	}
 	hs := make([]float64, len(rows))
 	for r, row := range rows {
+		if b.ctx.Err() != nil {
+			return nil
+		}
 		hs[r] = side(row.Height)
 		// A row grows to the text of its cells that span it alone.
 		for c := range min(len(row.Cells), len(cols)) {
@@ -113,7 +106,7 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 	// spanned holds, for each grid cell a span covers, 1 plus the grid
 	// index of the cell whose span it is, 0 for none, so that a row the
 	// source lists short still counts every column (ISO 14289-1, 7.2).
-	spanned := make([]int, len(rows)*len(cols)) // fits int: rows*cols <= maxTableCells (2^14), cut at lines 64-70
+	spanned := make([]int, len(rows)*len(cols)) // fits int: shapeCost bytes a cell are within the budget, an int64 of bytes this machine holds
 	var fills, texts, borders []typeset.Fragment
 	if t.Background != nil {
 		whole := typeset.Rect{X: xs[0], Y: ys[0], Width: xs[len(xs)-1] - xs[0], Height: ys[len(ys)-1] - ys[0]}
@@ -130,6 +123,10 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 			c1 := min(c+max(cell.ColSpan, 1), len(cols))
 			r1 := min(r+max(cell.RowSpan, 1), len(rows))
 			for y := r; y < r1; y++ {
+				// Spans that overlap cover the same cells again.
+				if b.ctx.Err() != nil {
+					return nil
+				}
 				for x := c; x < c1; x++ {
 					spanned[y*len(cols)+x] = r*len(cols) + c + 1
 				}
@@ -232,7 +229,7 @@ func sharedEdgeBefore(rows []TableRow, spanned []int, ncols, r, c int, side css.
 	if rows[r].Cells[c].Stated[side] {
 		return true
 	}
-	k := spanned[br*ncols+bc] - 1 // fits int: br < len(rows), ncols = len(cols): product <= maxTableCells (2^14)
+	k := spanned[br*ncols+bc] - 1 // fits int: br < len(rows), ncols = len(cols): an index of spanned
 	if k < 0 {
 		return false
 	}

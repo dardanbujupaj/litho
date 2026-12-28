@@ -1,6 +1,7 @@
 package odf
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -92,14 +93,14 @@ func readLocalTable(t *Element, mem *limits.Budget) *localTable {
 	return lt
 }
 
-// repeat reads a repetition count, 1 when absent or invalid, capped by
-// chart.MaxPoints.
+// repeat reads a repetition count, 1 when absent or invalid, at most
+// math.MaxInt32: the caller charges the budget what it repeats.
 func repeat(s string) int {
 	n, err := intconv.Atoi(s)
 	if err != nil || n < 1 {
 		return 1
 	}
-	return min(n, chart.MaxPoints)
+	return min(n, math.MaxInt32)
 }
 
 // readRow reads the cells of a table:table-row, the next of t.

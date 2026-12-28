@@ -1,7 +1,10 @@
 package layout
 
 import (
+	"cmp"
 	"math"
+	"slices"
+	"sort"
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
@@ -62,7 +65,16 @@ func (e *engine) officeStep(st *css.Style, lang string) float64 {
 //     indent.
 func (e *engine) nextStop(root *box, at float64) (ts css.TabStop, custom, ok bool) {
 	last, indent := root.st.TabOrigin, math.Inf(1)
-	for _, ts = range root.st.TabStops {
+	stops := root.st.TabStops
+	if e.sortedStops(stops) {
+		i := sort.Search(len(stops), func(i int) bool { return stops[i].Pos > at+eps })
+		if i < len(stops) {
+			return stops[i], true, true
+		}
+		last = max(last, stops[i-1].Pos)
+		stops = nil
+	}
+	for _, ts = range stops {
 		if ts.Align == css.TabBar || !(ts.Pos >= min(0, root.st.TabOrigin)) || math.IsInf(ts.Pos, 1) {
 			continue
 		}
@@ -83,6 +95,30 @@ func (e *engine) nextStop(root *box, at float64) (ts css.TabStop, custom, ok boo
 	}
 	base := max(at, last) - root.st.TabOrigin
 	return css.TabStop{Pos: min(indent, root.st.TabOrigin+float64((math.Floor(base/step+eps)+1)*step))}, false, true
+}
+
+// manyStops is how many tab stops a block holds before a tab searches them by
+// halves: a block of many tabs would walk them all for each.
+const manyStops = 64
+
+// sortedStops reports that stops are more than [manyStops], in the order of
+// their positions, each a place text goes to and none an indent, once a list.
+func (e *engine) sortedStops(stops []css.TabStop) bool {
+	if len(stops) <= manyStops {
+		return false
+	}
+	sorted, ok := e.stopLists[&stops[0]]
+	if !ok {
+		sorted = slices.IsSortedFunc(stops, func(a, b css.TabStop) int { return cmp.Compare(a.Pos, b.Pos) }) &&
+			!slices.ContainsFunc(stops, func(ts css.TabStop) bool {
+				return ts.Indent || ts.Align == css.TabBar || !numeric.NonNegative(ts.Pos) || math.IsInf(ts.Pos, 1)
+			})
+		if e.stopLists == nil {
+			e.stopLists = map[*css.TabStop]bool{}
+		}
+		e.stopLists[&stops[0]] = sorted
+	}
+	return sorted
 }
 
 // absoluteStop returns the stop an absolute tab abs of the block

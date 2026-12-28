@@ -24,11 +24,6 @@ const (
 	defaultSlideHeight = 595.28
 )
 
-// maxSlideShapes caps the shapes drawn on one slide, groups and their
-// kids counted. Anti-DoS guard, not spec-mandated: a dense slide holds a
-// few hundred shapes.
-const maxSlideShapes = 1 << 14
-
 // shapeCost is what one shape drawn costs the conversion's memory budget:
 // its fragments, paths and structure element, which live until the
 // document is written. The shapes of the model are read whole first, the
@@ -45,21 +40,13 @@ const maxSlideShapes = 1 << 14
 //     686 and 1,035 bytes of live heap a fragment, their glyphs included.
 const shapeCost = 1 << 10
 
-// maxGroupDepth caps the nesting of groups followed at
-// [limits.MaxSourceGroupDepth], which says why: every level costs a stack
-// frame, a transform and a group of the page.
-const maxGroupDepth = limits.MaxSourceGroupDepth
-
 // builder holds what one conversion shares.
 type builder struct {
-	// fieldCount counts the form fields of the pages, against
-	// typeset.MaxFields.
-	fieldCount int
-	ctx        context.Context
-	mem        *limits.Budget
-	doc        *Document
-	fonts      *text.Fonts
-	opts       office.Options
+	ctx   context.Context
+	mem   *limits.Budget
+	doc   *Document
+	fonts *text.Fonts
+	opts  office.Options
 	// symbols maps what the symbol runs draw back to their codes.
 	symbols  *office.SymbolCodes
 	lang     string
@@ -86,8 +73,8 @@ type builder struct {
 	// hidden slides counted, and count the show's slides, for the fields.
 	slide         *Slide
 	number, count int
-	// shapes counts the shapes drawn on the slide.
-	shapes int
+	// holder is the name of the shape being drawn, for an error.
+	holder string
 	// links collects the slide's links in slide coordinates.
 	links []typeset.Link
 	// pages maps each slide printed to its 1-based page number, the
@@ -119,6 +106,10 @@ type builder struct {
 	// stackedBelow is how far the columns of the stacked body being laid
 	// out run past their baselines ([builder.stackedLine]).
 	stackedBelow float64
+	// flow is what the computed styles, the tab stops and the texts of the
+	// body being laid out hold, charged to the budget until it is
+	// ([builder.takeFlow]).
+	flow int64
 	// warped is what the warped text, the extruded walls and the form
 	// controls of the slide being built hold, charged to the budget until
 	// its page is handed over.
@@ -296,26 +287,21 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 	// A slide's number is its place in the show, hidden slides counted,
 	// from the document's first number, on its slide and on its notes
 	// page alike.
-	numberOf := func(s *Slide) int {
-		n := 0
-		if doc.FirstNumber != 0 {
-			n = doc.FirstNumber - 1
-		}
-		for _, t := range doc.Slides {
-			if t != nil {
-				n++
-			}
-			if t == s {
-				return n
-			}
-		}
-		return n
+	numbers := make(map[*Slide]int, len(doc.Slides))
+	first := 1
+	if doc.FirstNumber != 0 {
+		first = doc.FirstNumber
 	}
 	for _, s := range doc.Slides {
-		if s != nil {
-			b.count++
+		if s == nil {
+			continue
 		}
+		if _, dup := numbers[s]; !dup {
+			numbers[s] = first + b.count
+		}
+		b.count++
 	}
+	numberOf := func(s *Slide) int { return numbers[s] }
 	if opts.Sink != nil {
 		opts.Sink.Expect(max(pages, 1))
 	}
@@ -510,8 +496,14 @@ func (b *builder) dest(s *Slide) *typeset.Dest {
 }
 
 // handOver gives the page pg, laid out, to the sink of the options, and
-// its glyphs back to the budget, or appends it to out without a sink.
+// its glyphs back to the budget, or appends it to out without a sink. Its
+// groups nest no deeper than a page's may ([limits.MaxGroupDepth]): the inner
+// ones of deeper groups are painted beside those that hold them.
 func (b *builder) handOver(out *typeset.Document, pg *typeset.Page) error {
+	var lossy bool
+	if pg.Content, lossy = typeset.FitDepth(pg.Content, limits.MaxGroupDepth); lossy {
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("groups nested deeper than %d levels are painted without the clip and the blend mode of the ones around them", limits.MaxGroupDepth))
+	}
 	b.symbols.Restore(pg)
 	sink := b.opts.Sink
 	if sink == nil {
@@ -603,9 +595,7 @@ func (b *builder) slidePage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 // fields returns the form fields of the slide s on its page, placed by
 // m, each widget's Form element under sect, and adds to pg what each
 // control prints on the page, under a P element before its Form element.
-// At most [typeset.MaxFieldsPerPage] a page and [typeset.MaxFields] a
-// document, with a warning past them: a control past them prints its page
-// part alone; a field of no size is left out. What each control draws is
+// A field of no size is left out. What each control draws is
 // charged to the budget as it is drawn, until the page is handed over; a
 // refusal leaves the rest out and stops the conversion, which reports it.
 func (b *builder) fields(pg *typeset.Page, s *Slide, m typeset.Matrix, sect *typeset.StructElem) []typeset.Field {
@@ -642,10 +632,6 @@ func (b *builder) fields(pg *typeset.Page, s *Slide, m typeset.Matrix, sect *typ
 		if sf.Face == nil {
 			continue
 		}
-		if len(out) >= typeset.MaxFieldsPerPage || b.fieldCount >= typeset.MaxFields {
-			b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a slide holds more than %d form fields or the presentation more than %d; the rest are left out", typeset.MaxFieldsPerPage, typeset.MaxFields))
-			continue
-		}
 		wr, on, off := sf.Face(b.ctx, sf.Box)
 		if !charge(on, off) {
 			return out
@@ -662,7 +648,6 @@ func (b *builder) fields(pg *typeset.Page, s *Slide, m typeset.Matrix, sect *typ
 			f.OffAppearance = wrap(off)
 		}
 		out = append(out, f)
-		b.fieldCount++
 	}
 	return out
 }
@@ -687,16 +672,11 @@ func adopted(frags []typeset.Fragment, parent *typeset.StructElem) bool {
 // commentMarks returns the comment marks of the slide s on its page,
 // placed by m, each a point at its marker's box, moved onto the slide
 // when the file places it past an edge, which belongs to an Annot element
-// under sect. At most [typeset.MaxCommentMarksPerPage], with a warning
-// past them.
+// under sect.
 func (b *builder) commentMarks(s *Slide, m typeset.Matrix, sect *typeset.StructElem) []typeset.CommentMark {
 	var out []typeset.CommentMark
 	sw, sh := b.slideSize()
 	for _, c := range s.Comments {
-		if len(out) >= typeset.MaxCommentMarksPerPage {
-			b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a slide holds more than %d comments; the annotations of the rest are left out", typeset.MaxCommentMarksPerPage))
-			break
-		}
 		box := c.At
 		box.X = max(0, min(box.X, sw-box.Width))
 		box.Y = max(0, min(box.Y, sh-box.Height))
@@ -715,7 +695,7 @@ func (b *builder) commentMarks(s *Slide, m typeset.Matrix, sect *typeset.StructE
 // coordinates: its background and shapes, its links and its structure
 // element.
 func (b *builder) slideContent(s *Slide, n int, w, h float64) ([]typeset.Fragment, []typeset.Link, *typeset.StructElem) {
-	b.slide, b.number, b.shapes, b.links = s, n, 0, nil
+	b.slide, b.number, b.links = s, n, nil
 	b.effectPixels = effect.Page{}
 	b.effectPixels.Bind(b.ctx)
 	b.groupFit = b.groupFits(s.Shapes)
@@ -727,7 +707,7 @@ func (b *builder) slideContent(s *Slide, n int, w, h float64) ([]typeset.Fragmen
 		if err := b.ctx.Err(); err != nil {
 			break
 		}
-		out = append(out, b.shape(sp, typeset.Identity, 0, sect)...)
+		out = append(out, b.shape(sp, typeset.Identity, sect)...)
 	}
 	return out, b.links, sect
 }

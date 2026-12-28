@@ -2,6 +2,7 @@ package odp
 
 import (
 	"context"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/formfield"
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
@@ -39,8 +40,9 @@ func (r *reader) formControl(el *odf.Element, pc *pageCtx) {
 		return
 	}
 	f, ok := formfield.ODFField(fe, r.fields)
-	if ok && formfield.Bound(&f) {
-		r.warn("form-field-limit", warn.LimitReached, warn.Omitted, formfield.CutMessage)
+	// Many controls may name one element of the forms.
+	if !r.model.Take(1, slides.FieldSize+int64(len(f.Options))*int64(unsafe.Sizeof("")), "form fields") {
+		return
 	}
 	x, _ := odf.Length(el.A(odf.NSSVG, "x"))
 	y, _ := odf.Length(el.A(odf.NSSVG, "y"))

@@ -18,11 +18,6 @@ import (
 // its embedded objects.
 const relVMLDrawing = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing"
 
-// maxInkStrokes caps the ink shapes read from one slide's VML drawing.
-// Anti-DoS guard, not spec-mandated: a slide written on by hand holds a
-// few dozen strokes, one shape a word.
-const maxInkStrokes = 4096
-
 // inkStrokes returns the ink annotations of the slide part, drawn over its
 // shapes as PowerPoint prints them: each v:shape of the slide's legacy VML
 // drawing that carries o:ink (Part 4, 14.2.2.13 ink) is its path stroked in
@@ -42,12 +37,11 @@ func (r *reader) inkStrokes(part string) []*slides.Shape {
 	root := r.vmlDrawing(r.related(part, relVMLDrawing))
 	var out []*slides.Shape
 	for _, k := range root.Kids() {
-		if len(out) >= maxInkStrokes {
-			r.warn(warn.LimitReached, warn.Omitted, "ink strokes past the cap of a slide do not print")
-			break
-		}
 		if !k.Is(ooxml.NSV, "shape") || k.Child(ooxml.NSO, "ink") == nil {
 			continue
+		}
+		if r.ctx.Err() != nil || !r.model.Take(1, slides.ShapeSize, "ink strokes") {
+			break
 		}
 		if sh := r.inkStroke(k); sh != nil {
 			out = append(out, sh)
@@ -75,7 +69,7 @@ func (r *reader) inkStroke(k *ooxml.Element) *slides.Shape {
 	if !ok {
 		return nil
 	}
-	c, problems := shape.VML(src)
+	c, problems := shape.VML(r.mem, src)
 	if len(problems) > 0 {
 		r.warn(warn.ContentUnsupported, warn.Approximated, "an ink stroke's path is drawn in part: "+strings.Join(problems, "; "))
 	}

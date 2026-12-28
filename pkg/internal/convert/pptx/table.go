@@ -12,15 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxTableColumns and maxTableRows cap a table's grid, maxTableCells its
-// cells. Anti-DoS guards, not spec-mandated: PowerPoint holds at most 75
-// columns and 75 rows.
-const (
-	maxTableColumns = 1000
-	maxTableRows    = 1000
-	maxTableCells   = 100_000
-)
-
 // The default cell margins (ECMA-376 Part 1, 21.1.3.17 tcPr: marL and
 // marR 91440 EMU, marT and marB 45720 EMU).
 const (
@@ -106,10 +97,6 @@ func (r *reader) table(c *shapeCtx, tbl *ooxml.Element) (*slides.Table, error) {
 		if !g.Is(ooxml.NSA, "gridCol") {
 			continue
 		}
-		if len(t.ColumnWidths) >= maxTableColumns {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a table has more than %d columns: the rest are left out", maxTableColumns))
-			break
-		}
 		t.ColumnWidths = append(t.ColumnWidths, max(0, emuAttr(g, "w")))
 	}
 	ncols := len(t.ColumnWidths)
@@ -119,15 +106,15 @@ func (r *reader) table(c *shapeCtx, tbl *ooxml.Element) (*slides.Table, error) {
 	var trs []*ooxml.Element
 	for _, tr := range tbl.Kids() {
 		if tr.Is(ooxml.NSA, "tr") {
-			if len(trs) >= maxTableRows || (len(trs)+1)*ncols > maxTableCells { // fits int: len(trs) < maxTableRows (1000) first, ncols <= maxTableColumns (1000)
-				r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a table has more than %d rows or %d cells: the rest are left out", maxTableRows, maxTableCells))
-				break
-			}
 			trs = append(trs, tr)
 		}
 	}
 	if len(trs) == 0 {
 		return nil, nil
+	}
+	// Every row counts the grid's columns, whatever the cells it lists.
+	if !r.model.Take(len(trs), int64(ncols)*slides.CellSize, "table cells") {
+		return nil, r.mem.Err()
 	}
 	ts := &tableStyle{
 		style: r.tableStyle(pr),

@@ -21,7 +21,7 @@ func FuzzParseGeometry(f *testing.F) {
 			Attr:     []xml.Attr{a("enhanced-path", path), a("modifiers", mods), a("text-areas", path)},
 			Children: []*Element{eq("f0", formula), eq("f1", "?f0+"+formula)},
 		}
-		g := ParseGeometry(el)
+		g := ParseGeometry(nil, el)
 		_ = shape.Check(g)
 		r := typeset.Rect{Width: 100, Height: 50}
 		for _, p := range shape.Paths(g, r) {

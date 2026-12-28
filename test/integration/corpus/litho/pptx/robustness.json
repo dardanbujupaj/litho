@@ -88,8 +88,8 @@
     "why": "The layout's master is the layout itself and the master's layouts are the master itself."
   },
   "hostile-long-word": {
-    "result": "pdf",
-    "why": "One run of 50 MiB of letters with no break opportunity: its part inflates from 60 KB, charged to the memory budget as it is read, and the slide draws the first 262,144 characters, with a warning."
+    "result": "ErrConvertInputTooLarge",
+    "why": "One run of 50 MiB of letters with no break opportunity: its part inflates from 60 KB, charged to the memory budget as it is read, and what shaping it would hold is refused before it is shaped."
   },
   "hostile-no-content-types": {
     "result": "ErrConvertMalformed",
@@ -126,7 +126,7 @@
   "hostile-shape-flood": {
     "result": "pdf",
     "max_rss_mib": 576,
-    "why": "100,000 shapes on one slide, 16,384 drawn: the process peaks near 400 MiB."
+    "why": "100,000 shapes on one slide, all drawn: the process peaks near 480 MiB."
   },
   "hostile-slide-flood": {
     "result": "ErrConvertTooManyPages",

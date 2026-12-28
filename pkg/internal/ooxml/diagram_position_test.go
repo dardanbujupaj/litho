@@ -26,7 +26,7 @@ func TestDiagramIfReadsThePosition(t *testing.T) {
 				`<dgm:else><dgm:shape type="rect"/></dgm:else></dgm:choose></dgm:layoutNode></dgm:forEach>`
 			d := ParseDiagram(mustParse(t, diagramData("a", "b", "c")), mustParse(t, diagramLayout(layout)), nil, nil)
 			var got []string
-			for _, k := range d.LayOut(900, 300, nil).Kids {
+			for _, k := range d.LayOut(t.Context(), 900, 300, nil).Kids {
 				if k.Name == "node" {
 					got = append(got, k.Preset())
 				}

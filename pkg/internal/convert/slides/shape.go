@@ -1,7 +1,6 @@
 package slides
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -15,7 +14,7 @@ import (
 )
 
 // shape returns the fragments of s in its parent's coordinates, m mapping
-// those to the slide's, depth the groups it sits in, recording its links
+// those to the slide's, recording its links
 // and hanging its structure from parent. A picture's own fill paints under
 // it and its line over it, as Impress draws a picture whose shape
 // properties fill and stroke it.
@@ -24,22 +23,21 @@ import (
 //
 //   - libreoffice/pptx: oox/tdf163803_image_with_fill.pptx prints its
 //     picture's fill under it.
-func (b *builder) shape(s *Shape, m typeset.Matrix, depth int, parent *typeset.StructElem) []typeset.Fragment {
+func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) []typeset.Fragment {
 	if s == nil || !finite(s.Box) {
 		return nil
 	}
 	if s.Decorative && parent != nil {
-		return b.decorative(s, m, depth, parent)
+		return b.decorative(s, m, parent)
 	}
-	b.shapes++
-	if b.shapes > maxSlideShapes {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a slide has more than %d shapes; the rest are left out", maxSlideShapes))
+	if b.ctx.Err() != nil {
 		return nil
 	}
 	if !b.mem.Take(1, shapeCost, "shapes") {
 		// The refusal stops the conversion, which reports it.
 		return nil
 	}
+	b.holder = s.Name
 	sm := shapeMatrix(s, s.Box)
 	var out []typeset.Fragment
 	box := s.Box
@@ -91,10 +89,6 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, depth int, parent *typeset.S
 	case KindSphere:
 		out = group(sm, b.sphere(s, box))
 	case KindGroup:
-		if depth >= maxGroupDepth {
-			b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("groups nest deeper than %d levels; the deeper ones are left out", maxGroupDepth))
-			return nil
-		}
 		child := s.Child
 		if !usable(child) {
 			child = box
@@ -114,7 +108,7 @@ func (b *builder) shape(s *Shape, m typeset.Matrix, depth int, parent *typeset.S
 			// box; the kid keeps its own turn and flips.
 			kk := *k
 			kk.Box = kidBox(k, child, box, sx, sy)
-			frags = append(frags, b.shape(&kk, inner, depth+1, elem)...)
+			frags = append(frags, b.shape(&kk, inner, elem)...)
 		}
 		if elem != parent && len(frags) > 0 {
 			describeGroup(s.Alt, frags, elem, parent)
@@ -190,11 +184,11 @@ func kidBox(k *Shape, child, box typeset.Rect, sx, sy float64) typeset.Rect {
 // 7.1): drawn as any shape, with no structure element of its own. The Link
 // elements of its links still hang from parent, since every link
 // annotation needs one (ISO 14289-1, 7.18.1).
-func (b *builder) decorative(s *Shape, m typeset.Matrix, depth int, parent *typeset.StructElem) []typeset.Fragment {
+func (b *builder) decorative(s *Shape, m typeset.Matrix, parent *typeset.StructElem) []typeset.Fragment {
 	kept := *s
 	kept.Decorative = false
 	scratch := &typeset.StructElem{}
-	out := b.shape(&kept, m, depth, scratch)
+	out := b.shape(&kept, m, scratch)
 	adopt(out, nil)
 	parent.Kids = append(parent.Kids, links(scratch, nil)...)
 	return out

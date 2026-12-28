@@ -7,11 +7,11 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// MaxPoints is the index past which a file's count or index of points is
-// no point of a series: 16,777,216. Anti-DoS guard, not spec-mandated: it
-// is sixteen whole columns of a sheet, and Excel limits a series by the
-// memory it has. It keeps the arithmetic on counts and indices small; the
-// points under it are charged to the conversion's budget before a reader
+// MaxPoints is the most empty points a file's count alone gives a series:
+// 16,777,216. Anti-DoS guard, not spec-mandated: it is sixteen whole
+// columns of a sheet, and Excel limits a series by the memory it has. A
+// point the file states past it is a point as any other. Counted or
+// stated, points are charged to the conversion's budget before a reader
 // makes room for them.
 const MaxPoints = 1 << 24
 

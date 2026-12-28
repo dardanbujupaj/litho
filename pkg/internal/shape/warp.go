@@ -106,6 +106,9 @@ func (c *WarpCurve) At(u float64) (typeset.Point, typeset.Point) {
 
 // The bounds of a text warp's paths. A warp evaluates no more.
 const (
+	// maxWarpCommands caps the path commands of a warp read. Anti-DoS guard,
+	// not spec-mandated: a warp preset has two paths of a few commands.
+	maxWarpCommands = 1 << 16
 	// maxWarpLanes caps the lanes of a warp. Anti-DoS guard, not
 	// spec-mandated: the presets have at most three, a Fontwork shape a
 	// few.
@@ -161,9 +164,17 @@ const (
 //     the two shortest arcs are 1.75 and 1.6 times shorter than the ones
 //     PowerPoint fits its lines to.
 func WarpLanes(w *TextWarp, r typeset.Rect) []WarpLane {
+	lanes, _ := WarpLanesCut(w, r)
+	return lanes
+}
+
+// WarpLanesCut returns the lanes of [WarpLanes], and reports whether the
+// paths of w pass the bounds of a warp's commands, lanes or vertices, so
+// that the lanes follow the start of them only.
+func WarpLanesCut(w *TextWarp, r typeset.Rect) (lanes []WarpLane, cut bool) {
 	def, heightShort := warpDefinition(w)
 	if def == nil || len(def.Paths) == 0 {
-		return nil
+		return nil, false
 	}
 	var g *Geometry
 	if w.Custom == nil {
@@ -171,17 +182,23 @@ func WarpLanes(w *TextWarp, r typeset.Rect) []WarpLane {
 	}
 	ev := newEvaluatorShort(def, g, squareBox(r, heightShort), heightShort)
 	var curves []WarpCurve
-	budget := MaxCommands
+	budget := maxWarpCommands
 	points := MaxWarpCurvePoints
 	for i := range def.Paths {
-		if i >= MaxPaths || budget <= 0 || len(curves) >= 2*maxWarpLanes {
+		if budget <= 0 || points <= 0 || len(curves) >= 2*maxWarpLanes {
+			cut = true
 			break
 		}
 		pd := &def.Paths[i]
 		n := min(len(pd.Cmds), budget)
+		cut = cut || n < len(pd.Cmds)
 		budget -= n
 		ops := stretchToBox(ev.path(pd, pd.Cmds[:n]), r, heightShort)
-		for start := 0; start < len(ops) && len(curves) < 2*maxWarpLanes && points > 0; {
+		for start := 0; start < len(ops); {
+			if len(curves) >= 2*maxWarpLanes || points <= 0 {
+				cut = true
+				break
+			}
 			end := start + 1
 			for end < len(ops) && ops[end].Kind != typeset.MoveTo {
 				end++
@@ -189,11 +206,11 @@ func WarpLanes(w *TextWarp, r typeset.Rect) []WarpLane {
 			if c := flatten(ops[start:end], points); len(c.pts) > 0 {
 				curves = append(curves, c)
 				points -= len(c.pts)
+				cut = cut || points <= 0
 			}
 			start = end
 		}
 	}
-	var lanes []WarpLane
 	if len(curves)%2 == 0 {
 		for i := 0; i+1 < len(curves) && len(lanes) < maxWarpLanes; i += 2 {
 			lanes = append(lanes, WarpLane{Top: curves[i], Bottom: curves[i+1]})
@@ -202,13 +219,14 @@ func WarpLanes(w *TextWarp, r typeset.Rect) []WarpLane {
 		for i := 0; i < len(curves) && len(lanes) < maxWarpLanes; i++ {
 			lanes = append(lanes, WarpLane{Top: curves[i]})
 		}
+		cut = cut || len(curves) > maxWarpLanes
 	}
 	for _, l := range lanes {
 		if !l.Top.Empty() {
-			return lanes
+			return lanes, cut
 		}
 	}
-	return nil
+	return nil, false
 }
 
 // Offset returns the curve moved by d along its normal, the direction

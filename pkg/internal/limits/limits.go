@@ -272,9 +272,9 @@ const MaxGroupDepth = 24
 // MaxSourceGroupDepth caps the groups of a document's own that a converter
 // follows (shape groups, nested opacity and clipping): 20, which leaves
 // [MaxGroupDepth] room for the groups the converter adds around them (the
-// page, a slide's transform, an effect). Deeper groups are left out, or
-// painted without their group, with a warning. It is an anti-DoS guard,
-// not spec-mandated: real documents nest groups a few levels deep.
+// page, a slide's transform, an effect). Deeper groups paint their content
+// without the group, with a warning. It is an anti-DoS guard, not
+// spec-mandated: real documents nest groups a few levels deep.
 const MaxSourceGroupDepth = MaxGroupDepth - 4
 
 // Ceilings bound what a caller may configure. Past its ceiling a budget stops

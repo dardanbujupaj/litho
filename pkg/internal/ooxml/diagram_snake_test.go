@@ -93,7 +93,7 @@ func TestDiagramSnake(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := ParseDiagram(mustParse(t, diagramData(c.texts...)), mustParse(t, diagramLayout(blockList(c.params))), nil, nil)
 			d.keepPlace = true
-			got := boxes(d.LayOut(c.w, c.h, nil))
+			got := boxes(d.LayOut(t.Context(), c.w, c.h, nil))
 			if strings.Join(got, "; ") != strings.Join(c.want, "; ") {
 				t.Errorf("boxes\n got %q\nwant %q", got, c.want)
 			}
@@ -118,7 +118,7 @@ func TestDiagramSnakeSpacing(t *testing.T) {
 	// Three a row, two rows: 2.28 node widths tall fill 2280, so a node is
 	// 1000 by 1060, 80 apart across and 160 down; the 3160-wide block sits
 	// 420 from the left.
-	got := boxes(d.LayOut(4000, 2280, nil))
+	got := boxes(d.LayOut(t.Context(), 4000, 2280, nil))
 	want := []string{"background rect 0,0 4000x2280",
 		"node rect 420,0 1000x1060", "sibTrans  1420,0 80x1060", "node rect 1500,0 1000x1060", "sibTrans  2500,0 80x1060", "node rect 2580,0 1000x1060",
 		"sibTrans  3580,0 80x1060", "node rect 420,1220 1000x1060", "sibTrans  1420,1220 80x1060", "node rect 1500,1220 1000x1060",
@@ -141,7 +141,7 @@ func TestDiagramSnakeSizesFromTheStart(t *testing.T) {
 	d := ParseDiagram(mustParse(t, diagramData("abcdefghijkl")), mustParse(t, diagramLayout(layout)), nil, nil)
 	// 60 mm tall at 40 points; twelve characters at half an em fit the 100
 	// point width at 16 points, which leaves the node as it is.
-	k := d.LayOut(100*12700, 3000000, charFit).Kids[1]
+	k := d.LayOut(t.Context(), 100*12700, 3000000, charFit).Kids[1]
 	if k.FontSize != 16 || k.H != 2160000 {
 		t.Errorf("node %d EMU tall at %v points, want 2160000 at 16", k.H, k.FontSize)
 	}

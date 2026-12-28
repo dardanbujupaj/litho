@@ -16,11 +16,8 @@ import (
 // a limit reached with content left out.
 var omitsPastLimits = []string{
 	"internal/convert/docx",
-	"internal/convert/odp",
 	"internal/convert/odt",
 	"internal/convert/office/singlepage.go", // docx and odt
-	"internal/convert/pptx",
-	"internal/convert/slides",
 	"internal/omml",
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/shape"
@@ -569,7 +570,7 @@ func (r *reader) geometryArt(el *odf.Element, paint *shape.Paint, hatch hatchArt
 	case "custom-shape":
 		eg := el.Child(odf.NSDraw, "enhanced-geometry")
 		if eg != nil {
-			g = odf.ParseGeometry(eg)
+			g = odf.ParseGeometry(limits.BudgetFrom(r.ctx), eg)
 		}
 		if g != nil && !shape.Known(g) {
 			r.warn("custom-geometry", warn.ContentUnsupported, warn.Approximated, "the shape type "+strconv.Quote(g.Preset)+" is drawn as its bounding box")
@@ -582,14 +583,14 @@ func (r *reader) geometryArt(el *odf.Element, paint *shape.Paint, hatch hatchArt
 		}
 	case "caption":
 		// A callout: its box and the line to its caption point.
-		g = odf.CaptionGeometry(el, w, h)
+		g = odf.CaptionGeometry(limits.BudgetFrom(r.ctx), el, w, h)
 	case "ellipse", "circle":
 		if k := el.A(odf.NSDraw, "kind"); k != "" && k != "full" {
 			r.warn("approximated", warn.ContentUnsupported, warn.Approximated, "ellipse sections, cuts and arcs are drawn as whole ellipses")
 		}
 		g = &shape.Geometry{Preset: "ellipse"}
 	case "polyline", "polygon", "path", "regular-polygon":
-		g = outline(el)
+		g = r.outline(el)
 		if g == nil {
 			r.warn("custom-geometry", warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("the outline of draw:%s is drawn as its bounding box", warn.Shown(el.Name.Local)))
 		}
@@ -709,7 +710,7 @@ const adjustUnit = 100000
 // space svg:viewBox fitted to the shape's box, or the regular polygon
 // draw:corners, draw:concave and draw:sharpness describe; nil when it
 // does not parse.
-func outline(el *odf.Element) *shape.Geometry {
+func (r *reader) outline(el *odf.Element) *shape.Geometry {
 	var c *shape.Custom
 	view := typeset.Rect{}
 	if v, ok := odf.ParseViewBox(el.A(odf.NSSVG, "viewBox")); ok && v[2] > 0 && v[3] > 0 {
@@ -717,16 +718,16 @@ func outline(el *odf.Element) *shape.Geometry {
 	}
 	switch el.Name.Local {
 	case "path":
-		c = odf.PathData(el.A(odf.NSSVG, "d"), view)
+		c = odf.PathData(limits.BudgetFrom(r.ctx), el.A(odf.NSSVG, "d"), view)
 	case "polygon", "polyline":
-		c = odf.Points(el.A(odf.NSDraw, "points"), view, el.Name.Local == "polygon")
+		c = odf.Points(limits.BudgetFrom(r.ctx), el.A(odf.NSDraw, "points"), view, el.Name.Local == "polygon")
 	case "regular-polygon":
 		// A count that does not parse reads as 0, which RegularPolygon
 		// refuses; a sharpness that does not parse reads as 0, a concave
 		// polygon's inner corners left on its outer circle.
 		n, _ := intconv.Atoi(el.A(odf.NSDraw, "corners"))
 		sharp, _ := strconv.ParseFloat(strings.TrimSuffix(el.A(odf.NSDraw, "sharpness"), "%"), 64)
-		c = odf.RegularPolygon(n, el.A(odf.NSDraw, "concave") == "true", sharp)
+		c = odf.RegularPolygon(limits.BudgetFrom(r.ctx), n, el.A(odf.NSDraw, "concave") == "true", sharp)
 	}
 	if c == nil {
 		return nil

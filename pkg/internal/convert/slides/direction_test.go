@@ -72,14 +72,10 @@ func TestLanguageParts(t *testing.T) {
 			t.Errorf("parts %s, want %s", got, want)
 		}
 	})
-	t.Run("cap", func(t *testing.T) {
-		s := strings.Repeat("a 1 ", maxUnitParts)
-		if cut := languageParts(rtl(s), []string{s}); cut != nil {
-			t.Errorf("%d parts past the cap, want the run left whole", len(cut[0]))
-		}
-		s = strings.Repeat("a 1 ", maxUnitParts/4)
-		if cut := languageParts(rtl(s), []string{s}); cut == nil {
-			t.Error("no parts under the cap")
+	t.Run("many parts", func(t *testing.T) {
+		s := strings.Repeat("a \u05d0 ", 1000)
+		if cut := languageParts(rtl(s), []string{s}); len(cut) != 1 || len(cut[0]) != 2000 {
+			t.Errorf("parts %s, want each letter's own", show(cut))
 		}
 	})
 }

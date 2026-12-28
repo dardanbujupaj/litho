@@ -87,7 +87,7 @@ func (r *reader) picture(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	blip := kid(el, "blipFill").Child(ooxml.NSA, "blip")
 	pic := blipEffects(r.ctx, &r.recolored, ooxml.BlipColors(r.ctx, &r.recolored, r.pictureOf(c.part, ref), blip, fc.heldColor), blip, fc.colorChoice)
 	if msg := r.recolored.Cut(); msg != "" {
-		r.warn(warn.LimitReached, warn.Omitted, msg)
+		r.warn(warn.LimitReached, warn.Approximated, msg)
 	}
 	style := styleRefs(chain)
 	s.Line = r.shapeLine(fc, chain, style)
@@ -204,10 +204,6 @@ func (r *reader) loadPicture(part, id string) *layout.Picture {
 	if pic, ok := r.pictures[rel.Target]; ok {
 		return pic
 	}
-	if len(r.pictures) >= limits.MaxConvertPictures {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures past %d are not drawn", limits.MaxConvertPictures))
-		return nil
-	}
 	r.pictures[rel.Target] = nil
 	data, err := r.pkg.Read(r.ctx, rel.Target)
 	if err != nil {
@@ -235,7 +231,7 @@ func (r *reader) loadPicture(part, id string) *layout.Picture {
 // graphicFrame reads a p:graphicFrame (19.3.1.21): a table, a chart, a
 // SmartArt diagram drawn from its drawing part, or an OLE object drawn
 // from its fallback picture ([reader.object]).
-func (r *reader) graphicFrame(c *shapeCtx, el *ooxml.Element, depth int) (*slides.Shape, error) {
+func (r *reader) graphicFrame(c *shapeCtx, el *ooxml.Element) (*slides.Shape, error) {
 	chain := inherited(c.layer, el)
 	nv := nvProps(el)
 	s := &slides.Shape{Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
@@ -272,10 +268,10 @@ func (r *reader) graphicFrame(c *shapeCtx, el *ooxml.Element, depth int) (*slide
 		}
 		s.Kind, s.Chart = slides.KindChart, ch
 		if shapes != "" {
-			return r.chartShapes(c, s, shapes, depth)
+			return r.chartShapes(c, s, shapes)
 		}
 	case uriDiagram:
-		return r.diagram(c, data, s, depth)
+		return r.diagram(c, data, s)
 	case uriChartEx:
 		ch := r.chartExOf(c.part, data)
 		if ch == nil {
@@ -336,20 +332,28 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 // vmlShape returns the shape of the VML drawing part whose id is id and
 // the shape type it names, nil for none.
 func (r *reader) vmlShape(part, id string) (sp, typ *ooxml.Element) {
-	root := r.vmlDrawing(part)
-	for _, k := range root.Kids() {
-		if k.Is(ooxml.NSV, "shape") && id != "" && attr(k, "id") == id {
-			sp = k
-			break
+	if id == "" || r.vmlDrawing(part) == nil {
+		return nil, nil
+	}
+	if r.vmlShapes == nil {
+		r.vmlShapes, r.vmlTypes = map[string]*ooxml.Element{}, map[string]*ooxml.Element{}
+		for _, k := range r.vmlRoot.Kids() {
+			byID := r.vmlShapes
+			if k.Is(ooxml.NSV, "shapetype") {
+				byID = r.vmlTypes
+			} else if !k.Is(ooxml.NSV, "shape") {
+				continue
+			}
+			if id := attr(k, "id"); byID[id] == nil {
+				byID[id] = k
+			}
 		}
 	}
-	want := strings.TrimPrefix(attr(sp, "type"), "#")
-	for _, k := range root.Kids() {
-		if k.Is(ooxml.NSV, "shapetype") && want != "" && attr(k, "id") == want {
-			return sp, k
-		}
+	sp = r.vmlShapes[id]
+	if want := strings.TrimPrefix(attr(sp, "type"), "#"); want != "" {
+		typ = r.vmlTypes[want]
 	}
-	return sp, nil
+	return sp, typ
 }
 
 // vmlDrawing parses the VML drawing part, once while a slide is read: its
@@ -372,6 +376,6 @@ func (r *reader) vmlDrawing(part string) *ooxml.Element {
 		r.warn(warn.ContentUnsupported, warn.Omitted, "a slide's legacy VML drawing does not parse: the ink and the pictures of embedded objects it holds do not print")
 		root = nil
 	}
-	r.vmlPart, r.vmlRoot = part, root
+	r.vmlPart, r.vmlRoot, r.vmlShapes, r.vmlTypes = part, root, nil, nil
 	return root
 }

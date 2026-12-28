@@ -81,8 +81,8 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64) 
 		s.paths = append(s.paths, effect.Path{Ops: ops, Width: width})
 		s.colors = append(s.colors, c)
 	}
-	var walk func(fs []typeset.Fragment, tr typeset.Matrix, depth int)
-	walk = func(fs []typeset.Fragment, tr typeset.Matrix, depth int) {
+	var walk func(fs []typeset.Fragment, tr typeset.Matrix)
+	walk = func(fs []typeset.Fragment, tr typeset.Matrix) {
 		for _, f := range fs {
 			switch f := f.(type) {
 			case *typeset.Path:
@@ -100,24 +100,22 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64) 
 				s.flat, s.filled = false, true
 				add(rectOps(f.Rect), 0, typeset.Color{A: 1}, tr)
 			case *typeset.Group:
-				if depth < maxGroupDepth {
-					t := f.Transform
-					if t == (typeset.Matrix{}) {
-						t = typeset.Identity
-					}
-					if f.Clip != nil {
-						// A clipped fill, a picture or a gradient in its
-						// shape, covers its clip.
-						s.flat, s.filled = false, true
-						add(f.Clip.Ops, 0, typeset.Color{A: 1}, then(t, tr))
-						continue
-					}
-					walk(f.Content, then(t, tr), depth+1)
+				t := f.Transform
+				if t == (typeset.Matrix{}) {
+					t = typeset.Identity
 				}
+				if f.Clip != nil {
+					// A clipped fill, a picture or a gradient in its
+					// shape, covers its clip.
+					s.flat, s.filled = false, true
+					add(f.Clip.Ops, 0, typeset.Color{A: 1}, then(t, tr))
+					continue
+				}
+				walk(f.Content, then(t, tr))
 			}
 		}
 	}
-	walk(frags, m, 0)
+	walk(frags, m)
 	w, h := x1-x0, y1-y0
 	if len(s.paths) == 0 || !numeric.Positive(w) || !numeric.Positive(h) {
 		return nil
@@ -192,32 +190,33 @@ type effectPlan struct {
 	area      typeset.Rect
 	impress   bool
 	twice     bool
-	// page counts the pixels of the slide's effect bitmaps; capped warns
-	// once it refuses one, reduced once the engine draws one coarser than
-	// its rule.
+	// page counts the pixels of the slide's effect bitmaps; reduced warns
+	// once one is drawn coarser than its rule.
 	page    *effect.Page
-	capped  func()
 	reduced func()
 }
 
 // grid returns the grid of an effect over box whose blur has standard
 // deviation sigma points, after growing or shrinking by morph points, by
-// the engine's rule on both programs' rules ([officefx.PlanGrid]). It returns false
-// for an area too small to draw or a bitmap past the slide's pixel cap
-// ([effect.MaxPagePixels]), which warns that the effect is left out.
+// the engine's rule on both programs' rules ([officefx.PlanGrid]), or a
+// coarser one, with a warning, once the slide's effect bitmaps have taken
+// their pixels ([officefx.Grid.Fit]). It returns false for an area too small
+// to draw.
 func (p *effectPlan) grid(box typeset.Rect, sigma, morph float64) (officefx.Grid, bool) {
 	g, reduced, ok := officefx.PlanGrid(box, sigma, morph)
 	if !ok {
 		return officefx.Grid{}, false
 	}
-	if reduced {
+	g, coarse := g.Fit(p.page)
+	if reduced || coarse {
 		p.reduced()
 	}
-	if !p.page.Take(effect.Resolution{W: g.W, H: g.H}) {
-		p.capped()
-		return officefx.Grid{}, false
-	}
 	return g, true
+}
+
+// effectReduced warns that effects are drawn at a lower resolution.
+func (b *builder) effectReduced() {
+	b.warn(warn.LimitReached, warn.Approximated, "effects past the pixels an effect bitmap may hold are drawn at a lower resolution")
 }
 
 // effectsTwice reports whether Impress applies the glow and the soft edge
@@ -342,9 +341,9 @@ func (b *builder) contentEffects(s *Shape, frags []typeset.Fragment, m typeset.M
 		t.SoftEdge, t.Blur, t.FillOverlay = 0, nil, nil
 	}
 	sm := shapeMatrix(s, s.Box)
-	under, drawn := b.paintEffects(&t, withoutText(frags, 0), nil, s.Box, then(sm, m), false)
+	under, drawn := b.paintEffects(&t, withoutText(frags), nil, s.Box, then(sm, m), false)
 	if drawn != nil {
-		adopt(drawn, figureOf(frags, s.Kind == KindPicture, 0))
+		adopt(drawn, figureOf(frags, s.Kind == KindPicture))
 		return append(under, drawn...)
 	}
 	return append(under, frags...)
@@ -353,7 +352,7 @@ func (b *builder) contentEffects(s *Shape, frags []typeset.Fragment, m typeset.M
 // figureOf returns the structure element the first picture of frags hangs
 // from, nil for none. With vector set, frags are a picture shape's and a
 // path or text its vector drawing paints names the picture's Figure too.
-func figureOf(frags []typeset.Fragment, vector bool, depth int) *typeset.StructElem {
+func figureOf(frags []typeset.Fragment, vector bool) *typeset.StructElem {
 	for _, f := range frags {
 		switch f := f.(type) {
 		case *typeset.Image:
@@ -369,10 +368,8 @@ func figureOf(frags []typeset.Fragment, vector bool, depth int) *typeset.StructE
 				return f.Parent
 			}
 		case *typeset.Group:
-			if depth < maxRecolorDepth {
-				if p := figureOf(f.Content, vector, depth+1); p != nil {
-					return p
-				}
+			if p := figureOf(f.Content, vector); p != nil {
+				return p
 			}
 		}
 	}
@@ -380,17 +377,15 @@ func figureOf(frags []typeset.Fragment, vector bool, depth int) *typeset.StructE
 }
 
 // withoutText returns frags without their text runs, groups copied.
-func withoutText(frags []typeset.Fragment, depth int) []typeset.Fragment {
+func withoutText(frags []typeset.Fragment) []typeset.Fragment {
 	var out []typeset.Fragment
 	for _, f := range frags {
 		switch f := f.(type) {
 		case *typeset.Text:
 		case *typeset.Group:
-			if depth < maxRecolorDepth {
-				g := *f
-				g.Content = withoutText(f.Content, depth+1)
-				out = append(out, &g)
-			}
+			g := *f
+			g.Content = withoutText(f.Content)
+			out = append(out, &g)
 		default:
 			out = append(out, f)
 		}
@@ -449,13 +444,7 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 	}
 	p := &effectPlan{
 		s: s, sil: sil, shadowSil: shadowSil, area: typeset.Rect{Width: sw, Height: sh},
-		impress: b.doc.Effects == EffectsImpress, twice: twice, page: &b.effectPixels,
-		capped: func() {
-			b.warn(warn.LimitReached, warn.Omitted, "effects past the pixels a slide's or the document's effect bitmaps may hold are not drawn")
-		},
-		reduced: func() {
-			b.warn(warn.LimitReached, warn.Approximated, "effects past the pixels an effect bitmap may hold are drawn at a lower resolution")
-		},
+		impress: b.doc.Effects == EffectsImpress, twice: twice, page: &b.effectPixels, reduced: b.effectReduced,
 	}
 	var top []typeset.Fragment
 	var drawn []typeset.Fragment
@@ -650,7 +639,7 @@ func (b *builder) hardShadow(ctx context.Context, sh *Shadow, glows, frags []typ
 			}
 		}
 	}
-	content = append(content, group(toSlide, b.outlinedText(officefx.Recolor(frags, c, sh.KeepAlpha), 0))...)
+	content = append(content, group(toSlide, b.outlinedText(officefx.Recolor(frags, c, sh.KeepAlpha)))...)
 	if len(content) == 0 {
 		return nil
 	}
@@ -671,7 +660,7 @@ func (b *builder) hardShadow(ctx context.Context, sh *Shadow, glows, frags []typ
 //     shadow: PowerPoint's page text holds "Text shape with shadow" once.
 //   - poi/pptx: slideshow/prProps.pptx holds each of the labels of its
 //     three shadowed shapes once.
-func (b *builder) outlinedText(frags []typeset.Fragment, depth int) []typeset.Fragment {
+func (b *builder) outlinedText(frags []typeset.Fragment) []typeset.Fragment {
 	out := frags[:0:0]
 	for _, f := range frags {
 		switch v := f.(type) {
@@ -689,11 +678,9 @@ func (b *builder) outlinedText(frags []typeset.Fragment, depth int) []typeset.Fr
 			}
 			out = append(out, p)
 		case *typeset.Group:
-			if depth < maxRecolorDepth {
-				g := *v
-				g.Content = b.outlinedText(v.Content, depth+1)
-				out = append(out, &g)
-			}
+			g := *v
+			g.Content = b.outlinedText(v.Content)
+			out = append(out, &g)
 		default:
 			out = append(out, f)
 		}
@@ -748,11 +735,6 @@ func retint(ctx context.Context, src *typeset.ImageSource, c typeset.Color) *typ
 	}
 	return out
 }
-
-// maxRecolorDepth bounds the groups [figureOf] and [withoutText] descend.
-// Anti-DoS guard, not spec-mandated: the builder nests groups
-// maxGroupDepth deep, and a shape adds a few of its own.
-const maxRecolorDepth = maxGroupDepth + 8
 
 // glowMask returns a glow's coverage on g of the silhouette moved by tr:
 // on PowerPoint's rules [officefx.Rules.GlowMask]; on Impress's the
@@ -1134,13 +1116,7 @@ func (p *effectPlan) shadowSigma() float64 {
 // nothing but its text, on PowerPoint's rules over the slide area.
 func (b *builder) textEffectPlan(s *Shape, area typeset.Rect) *effectPlan {
 	return &effectPlan{
-		s: s, area: area, page: &b.effectPixels,
-		capped: func() {
-			b.warn(warn.LimitReached, warn.Omitted, "effects past the pixels a slide's or the document's effect bitmaps may hold are not drawn")
-		},
-		reduced: func() {
-			b.warn(warn.LimitReached, warn.Approximated, "effects past the pixels an effect bitmap may hold are drawn at a lower resolution")
-		},
+		s: s, area: area, page: &b.effectPixels, reduced: b.effectReduced,
 	}
 }
 
@@ -1165,7 +1141,7 @@ func (b *builder) textEffectPlan(s *Shape, area typeset.Rect) *effectPlan {
 //     give 1.65), and its 18 pt line reaches half the shadow's alpha.
 func (p *effectPlan) textShadow(ctx context.Context, text []typeset.Fragment, toSlide typeset.Matrix, bounds typeset.Rect) typeset.Fragment {
 	sh := p.s.Shadow
-	reach, ok := textReach(text, toSlide, 0)
+	reach, ok := textReach(text, toSlide)
 	if !ok {
 		return nil
 	}
@@ -1207,7 +1183,7 @@ func (p *effectPlan) textShadow(ctx context.Context, text []typeset.Fragment, to
 // textReach returns the slide area the runs of text may paint, mapped by
 // m: each run's advances grown by its size across and from its ascent to
 // its descent, as no glyph of a face reaches further; false for no run.
-func textReach(frags []typeset.Fragment, m typeset.Matrix, depth int) (typeset.Rect, bool) {
+func textReach(frags []typeset.Fragment, m typeset.Matrix) (typeset.Rect, bool) {
 	var out typeset.Rect
 	found := false
 	add := func(r typeset.Rect) {
@@ -1239,14 +1215,12 @@ func textReach(frags []typeset.Fragment, m typeset.Matrix, depth int) (typeset.R
 			}
 			add(transformRect(m, r))
 		case *typeset.Group:
-			if depth < maxGroupDepth {
-				t := f.Transform
-				if t == (typeset.Matrix{}) {
-					t = typeset.Identity
-				}
-				if r, ok := textReach(f.Content, then(t, m), depth+1); ok {
-					add(r)
-				}
+			t := f.Transform
+			if t == (typeset.Matrix{}) {
+				t = typeset.Identity
+			}
+			if r, ok := textReach(f.Content, then(t, m)); ok {
+				add(r)
 			}
 		}
 	}
@@ -1290,13 +1264,7 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 		return nil
 	}
 	p := &effectPlan{
-		s: s, sil: sil, page: &b.effectPixels,
-		capped: func() {
-			b.warn(warn.LimitReached, warn.Omitted, "effects past the pixels a slide's or the document's effect bitmaps may hold are not drawn")
-		},
-		reduced: func() {
-			b.warn(warn.LimitReached, warn.Approximated, "effects past the pixels an effect bitmap may hold are drawn at a lower resolution")
-		},
+		s: s, sil: sil, page: &b.effectPixels, reduced: b.effectReduced,
 	}
 	dx, dy := sh.OffsetX, sh.OffsetY
 	margin := detmath.Hypot(dx, dy) + max(sh.Blur, 0)

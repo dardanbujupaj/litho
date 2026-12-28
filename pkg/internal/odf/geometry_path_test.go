@@ -3,10 +3,13 @@ package odf
 import (
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // cmdString writes commands as a kind letter and their rounded operands.
@@ -48,7 +51,7 @@ func TestPathData_Commands(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := PathData(tt.d, typeset.Rect{Width: 10, Height: 10})
+			c := PathData(nil, tt.d, typeset.Rect{Width: 10, Height: 10})
 			if c == nil {
 				t.Fatal("no geometry")
 			}
@@ -61,8 +64,8 @@ func TestPathData_Commands(t *testing.T) {
 
 func TestPathData_Empty(t *testing.T) {
 	for _, d := range []string{"", "  ", "L1 1", "Z", "x"} {
-		if c := PathData(d, typeset.Rect{}); c != nil {
-			t.Errorf("PathData(%q) = %+v, want nil", d, c)
+		if c := PathData(nil, d, typeset.Rect{}); c != nil {
+			t.Errorf("PathData(nil, %q) = %+v, want nil", d, c)
 		}
 	}
 }
@@ -80,7 +83,7 @@ func TestPoints_Outline(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := Points(tt.points, typeset.Rect{Width: 10, Height: 10}, tt.closed)
+			c := Points(nil, tt.points, typeset.Rect{Width: 10, Height: 10}, tt.closed)
 			if c == nil {
 				t.Fatal("no geometry")
 			}
@@ -89,7 +92,7 @@ func TestPoints_Outline(t *testing.T) {
 			}
 		})
 	}
-	if c := Points("1,1", typeset.Rect{}, true); c != nil {
+	if c := Points(nil, "1,1", typeset.Rect{}, true); c != nil {
 		t.Errorf("one point = %+v, want nil", c)
 	}
 }
@@ -110,7 +113,7 @@ func TestRegularPolygon_Corners(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := RegularPolygon(tt.corners, tt.concave, tt.sharpness)
+			c := RegularPolygon(nil, tt.corners, tt.concave, tt.sharpness)
 			if c == nil {
 				t.Fatal("no geometry")
 			}
@@ -119,7 +122,49 @@ func TestRegularPolygon_Corners(t *testing.T) {
 			}
 		})
 	}
-	if RegularPolygon(2, false, 0) != nil || RegularPolygon(maxPolygonCorners+1, false, 0) != nil {
+	if RegularPolygon(nil, 2, false, 0) != nil {
 		t.Error("a polygon out of range has a geometry")
+	}
+}
+
+// TestOutlines_AreWhole reads outlines of more commands than a drawing holds:
+// each is read whole, and refused by the memory budget it passes.
+func TestOutlines_AreWhole(t *testing.T) {
+	const points = 100_000
+	line := "M0 0" + strings.Repeat("L1 1 2 2", points/2)
+	enhanced, err := ParseXML(t.Context(), []byte(geometryXML(`draw:enhanced-path="`+line+"N"+strings.Repeat("M0 0L1 1N", 2000)+`"`, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]func(*limits.Budget) *shape.Custom{
+		"path": func(mem *limits.Budget) *shape.Custom { return PathData(mem, line, typeset.Rect{}) },
+		"points": func(mem *limits.Budget) *shape.Custom {
+			return Points(mem, strings.Repeat("1,1 ", points), typeset.Rect{}, false)
+		},
+		"polygon": func(mem *limits.Budget) *shape.Custom { return RegularPolygon(mem, points, false, 0) },
+		"enhanced": func(mem *limits.Budget) *shape.Custom {
+			return ParseGeometry(mem, enhanced).Custom
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, mem, end := limits.WithBudget(t.Context(), models.Limits{})
+			defer end()
+			n := 0
+			c := read(mem)
+			for _, p := range c.Paths {
+				n += len(p.Cmds)
+			}
+			if n < points || mem.Err() != nil {
+				t.Errorf("%d commands and %v, want %d", n, mem.Err(), points)
+			}
+			if held := mem.Held(); held < int64(n)*48 {
+				t.Errorf("%d commands are charged %d bytes", n, held)
+			}
+			_, small, end := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+			defer end()
+			if read(small); limits.Field(small.Err()) != "MaxConvertMemoryBytes" {
+				t.Errorf("a budget of a megabyte ended with %v", small.Err())
+			}
+		})
 	}
 }

@@ -931,6 +931,9 @@ func (p *chartReader) fill(spPr *Element) (*chart.Paint, bool) {
 			if g == nil {
 				return nil, true
 			}
+			if g.Sampled {
+				p.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colors", maxGradientStops))
+			}
 			return &chart.Paint{
 				Color: g.Stops[len(g.Stops)/2].Color,
 				Shape: &shape.Paint{Kind: shape.PaintGradient, Stops: rampStops(g.Stops), Angle: g.Angle, Radial: g.Radial, Rect: g.Rect, Off: g.Off},

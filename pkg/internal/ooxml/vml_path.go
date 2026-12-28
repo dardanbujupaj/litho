@@ -71,9 +71,6 @@ func vmlPath(sp, typ *Element) (shape.VMLSource, bool) {
 		fs = typ.Child(NSV, "formulas")
 	}
 	for _, f := range fs.Kids() {
-		if len(src.Formulas) >= shape.MaxVMLFormulas+1 {
-			break
-		}
 		if f.Is(NSV, "f") {
 			v, _ := f.Attr("eqn")
 			src.Formulas = append(src.Formulas, v)
@@ -84,7 +81,7 @@ func vmlPath(sp, typ *Element) (shape.VMLSource, bool) {
 		if !ok {
 			continue
 		}
-		for i, part := range strings.Split(v, ",") {
+		for i, part := range strings.SplitN(v, ",", shape.MaxVMLAdjust+2) {
 			if i > shape.MaxVMLAdjust {
 				break
 			}

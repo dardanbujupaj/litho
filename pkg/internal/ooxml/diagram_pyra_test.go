@@ -76,7 +76,7 @@ func TestDiagramPyramid(t *testing.T) {
 					walk(k, x, y)
 				}
 			}
-			walk(d.LayOut(6000, c.h, nil), 0, 0)
+			walk(d.LayOut(t.Context(), 6000, c.h, nil), 0, 0)
 			if strings.Join(got, "; ") != strings.Join(c.want, "; ") {
 				t.Errorf("levels\n got %q\nwant %q", got, c.want)
 			}

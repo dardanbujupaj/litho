@@ -269,7 +269,7 @@ func (b *builder) handoutPage(n int, group []*Slide, numberOf func(*Slide) int) 
 	// The handout master's shapes repeat on every handout page: pagination
 	// artifacts (ISO 32000-1, 14.8.2.2.2), their links left out with their
 	// structure.
-	b.slide, b.number, b.shapes, b.links = nil, n, 0, nil
+	b.slide, b.number, b.links = nil, n, nil
 	scratch := &typeset.StructElem{}
 	for _, sp := range b.doc.HandoutShapes {
 		if sp == nil {
@@ -284,7 +284,7 @@ func (b *builder) handoutPage(n int, group []*Slide, numberOf func(*Slide) int) 
 			}
 			art.Box = turnBox(art.Box, art.Kind == KindGeometry && art.Geometry == nil, mw, mh, b.doc.HandoutMargins)
 		}
-		content = append(content, b.shape(&art, typeset.Identity, 0, scratch)...)
+		content = append(content, b.shape(&art, typeset.Identity, scratch)...)
 	}
 	b.links = nil
 	pg := &typeset.Page{Width: pw, Height: ph}

@@ -186,7 +186,9 @@ func hasArea(ops []typeset.PathOp) bool {
 }
 
 // normalStops returns the stops sorted by position, clamped to [0, 1],
-// with a stop at each end, as a shading needs; nil for none.
+// with a stop at each end, as a shading needs; nil for none. More than
+// [typeset.MaxShadingStops] are sampled at as many places, which look the
+// same.
 func normalStops(in []typeset.ColorStop) []typeset.ColorStop {
 	if len(in) == 0 {
 		return nil
@@ -216,6 +218,9 @@ func normalStops(in []typeset.ColorStop) []typeset.ColorStop {
 	}
 	if last := s[len(s)-1]; last.Offset < 1 || len(s) == 1 {
 		s = append(s, typeset.ColorStop{Offset: 1, Color: last.Color})
+	}
+	if len(s) > typeset.MaxShadingStops {
+		return typeset.SampleStops(s, typeset.MaxShadingStops)
 	}
 	return s
 }
@@ -297,15 +302,33 @@ func rectGradient(ops []typeset.PathOp, box typeset.Rect, stops []typeset.ColorS
 	}}
 }
 
-// maxPictureTiles caps the copies of a tiled picture. Anti-DoS guard, not
-// spec-mandated: past it the picture is stretched, as a tile too small to
-// see is no texture anyway.
+// maxPictureTiles is the copies of a tiled picture past which they are drawn as
+// one tiling pattern ([Tiled]).
 const maxPictureTiles = 4096
+
+// MaxTileCells caps the cells of a tiling pattern over its area, which a
+// reader paints one by one. Anti-DoS guard, not spec-mandated: a slide tiled
+// with a 2-point texture, the smallest the corpora print, takes about 120,000
+// cells; past the cap a cell is under a tenth of a point, too small to show a
+// texture, and the picture is stretched.
+const MaxTileCells = 1 << 20
+
+// Tiled returns the path filling area with a tiling pattern (ISO 32000-1,
+// 8.7.3.1) of one cell, at the place and size of cell, that content draws from
+// (0, 0).
+func Tiled(area, cell typeset.Rect, content []typeset.Fragment) *typeset.Path {
+	return &typeset.Path{Ops: RectOps(area), Fill: &typeset.Fill{Tiling: &typeset.Tiling{
+		Content: content, Width: cell.Width, Height: cell.Height, XStep: cell.Width, YStep: cell.Height,
+		Transform: typeset.Matrix{A: 1, D: 1, E: cell.X, F: cell.Y},
+	}}}
+}
 
 // pictureTiles places a picture fill's image over box.
 func pictureTiles(box typeset.Rect, p Paint) []typeset.Fragment {
 	tw, th := p.TileWidth, p.TileHeight
-	if numeric.PositiveFinite(tw) && numeric.PositiveFinite(th) && math.Ceil(box.Width/tw)*math.Ceil(box.Height/th) <= maxPictureTiles {
+	if cells := math.Ceil(box.Width/tw) * math.Ceil(box.Height/th); tiled(p) && cells > maxPictureTiles && cells <= MaxTileCells {
+		return []typeset.Fragment{Tiled(box, typeset.Rect{X: box.X, Y: box.Y, Width: tw, Height: th}, []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: tw, Height: th}, Source: p.Picture}})}
+	} else if tiled(p) && cells <= maxPictureTiles {
 		var out []typeset.Fragment
 		for y := box.Y; y < box.Y+box.Height; y += th {
 			for x := box.X; x < box.X+box.Width; x += tw {
@@ -468,11 +491,24 @@ func btoi(b bool) float64 {
 	return 0
 }
 
+// PatternBlended reports whether [Fill] paints the line pattern preset name
+// over box as a blend, its lines being past [maxPatternLines].
+func PatternBlended(name string, box typeset.Rect) bool {
+	lp, ok := linePatterns[name]
+	return ok && manyPatternLines(box, lp)
+}
+
+// manyPatternLines reports that a line pattern over box takes more than
+// [maxPatternLines] lines.
+func manyPatternLines(box typeset.Rect, lp linePattern) bool {
+	return (box.Width+box.Height)/float64(lp.pitch*patternPixel)*4 > maxPatternLines
+}
+
 // patternLines returns the lines of a line pattern over box, nil past
 // maxPatternLines.
 func patternLines(box typeset.Rect, lp linePattern) []typeset.PathOp {
 	step := float64(lp.pitch * patternPixel)
-	if box.Width <= 0 || box.Height <= 0 || (box.Width+box.Height)/step*4 > maxPatternLines {
+	if box.Width <= 0 || box.Height <= 0 || manyPatternLines(box, lp) {
 		return nil
 	}
 	pt := func(x, y float64) [3]typeset.Point { return [3]typeset.Point{{X: x, Y: y}} }

@@ -49,7 +49,7 @@ func (d *document) diagram(s *story, data *ooxml.Element, st *css.Style, w, h fl
 			n.Children = append(n.Children, d.diagramShapeAt(dg.DataPart, bg, st, box4{0, 0, w, h}, 0, box4{}, 0, true)...)
 		}
 		d.diagramTree(dg.SavedPart, dg.Saved.Child(ooxml.NSDsp, "spTree"), st, n, &count, depth)
-	} else if root := dg.LayOut(emuOf(w), emuOf(h), d.diagramTextFits()); root != nil {
+	} else if root := dg.LayOut(d.ctx, emuOf(w), emuOf(h), d.diagramTextFits()); root != nil {
 		d.diagramLaidOut(dg.DataPart, root, st, n, 0, 0, &count, depth)
 	}
 	if len(n.Children) == 0 {

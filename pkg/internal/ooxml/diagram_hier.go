@@ -76,7 +76,7 @@ func (t *hierTree) length(name, typ string) (float64, bool) {
 	if v, ok := t.memo[key]; ok {
 		return v, true
 	}
-	if t.busy[key] || len(t.busy) >= maxDiagramDepth {
+	if t.busy[key] || t.e.stepN(int64(len(t.cons))) {
 		return 0, false
 	}
 	t.busy[key] = true
@@ -133,7 +133,7 @@ func (t *hierTree) typeLength(pt, typ string) (float64, bool) {
 	if v, ok := t.memo[key]; ok {
 		return v, true
 	}
-	if t.busy[key] || len(t.busy) >= maxDiagramDepth {
+	if t.busy[key] || t.e.stepN(int64(len(t.cons))) {
 		return 0, false
 	}
 	t.busy[key] = true
@@ -219,9 +219,9 @@ func (t *hierTree) spacing(name, typ string) float64 {
 // point: its own, or the one of the branch its chooses take; nil for
 // none.
 func (e *engine) algOf(a *DiagramAtom, p *DiagramPoint) *DiagramAtom {
-	var walk func(a *DiagramAtom, depth int) *DiagramAtom
-	walk = func(a *DiagramAtom, depth int) *DiagramAtom {
-		if a == nil || depth >= maxDiagramDepth {
+	var walk func(a *DiagramAtom) *DiagramAtom
+	walk = func(a *DiagramAtom) *DiagramAtom {
+		if a == nil {
 			return nil
 		}
 		for _, k := range a.Kids {
@@ -231,7 +231,7 @@ func (e *engine) algOf(a *DiagramAtom, p *DiagramPoint) *DiagramAtom {
 			case AtomChoose:
 				for _, b := range k.Kids {
 					if b.Kind == AtomIf && e.decide(b, p) {
-						if alg := walk(b, depth+1); alg != nil {
+						if alg := walk(b); alg != nil {
 							return alg
 						}
 						break
@@ -242,7 +242,7 @@ func (e *engine) algOf(a *DiagramAtom, p *DiagramPoint) *DiagramAtom {
 		}
 		return nil
 	}
-	return walk(a, 0)
+	return walk(a)
 }
 
 // algOf returns the algorithm a laid out shape runs, nil for none.
@@ -308,16 +308,16 @@ func (t *hierTree) assistants(c *DiagramShape) bool {
 func (e *engine) hierTree(a *DiagramAtom, s *DiagramShape, cons []DiagramConstraint) bool {
 	own, _ := e.own(s.atom, s.pt)
 	t := &hierTree{e: e, cons: append(append([]DiagramConstraint(nil), cons...), own...), w: float64(s.W), h: float64(s.H), memo: map[string]float64{}, busy: map[string]bool{}}
-	if align := t.firstAlign(a, s, 0); align != "" {
+	if align := t.firstAlign(a, s); align != "" {
 		t.across = align[0] == 'l' || align[0] == 'r'
 		t.mirror = align[0] == 'r'
 	}
 	var sub hierSub
 	switch a.Alg {
 	case "hierChild":
-		sub = t.container(a, s, nil, -1, 0)
+		sub = t.container(a, s, nil, -1)
 	case "hierRoot":
-		sub = t.root(a, s, 0)
+		sub = t.root(a, s)
 	}
 	if t.failed || len(sub.items) == 0 {
 		return false
@@ -356,7 +356,7 @@ func (e *engine) hierTree(a *DiagramAtom, s *DiagramShape, cons []DiagramConstra
 			float64(float64((it.r.x1-b.x0)*f) + ox), float64(float64((it.r.y1-b.y0)*f) + oy),
 		}
 	}
-	t.place(s, abs, hierRect{0, 0, t.w, t.h}, 0)
+	t.place(s, abs, hierRect{0, 0, t.w, t.h})
 	e.hierDone[s] = true
 	for _, l := range t.links {
 		if l.bend >= 0 {
@@ -380,15 +380,12 @@ func (e *engine) hierTree(a *DiagramAtom, s *DiagramShape, cons []DiagramConstra
 
 // firstAlign returns the hierAlign of the first hierRoot of a tree, ""
 // for none.
-func (t *hierTree) firstAlign(a *DiagramAtom, s *DiagramShape, depth int) string {
+func (t *hierTree) firstAlign(a *DiagramAtom, s *DiagramShape) string {
 	if a != nil && a.Alg == "hierRoot" {
 		return param(a, "hierAlign", "tCtrCh")
 	}
-	if depth >= maxDiagramDepth {
-		return ""
-	}
 	for _, k := range s.Kids {
-		if v := t.firstAlign(t.algOf(k), k, depth+1); v != "" {
+		if v := t.firstAlign(t.algOf(k), k); v != "" {
 			return v
 		}
 	}
@@ -398,37 +395,31 @@ func (t *hierTree) firstAlign(a *DiagramAtom, s *DiagramShape, depth int) string
 // place gives every shape under s its box relative to its parent's: a
 // laid out shape its own, a group the box around what it holds, any
 // other shape the parent's top left corner.
-func (t *hierTree) place(s *DiagramShape, abs map[*DiagramShape]hierRect, parent hierRect, depth int) {
-	if depth >= maxDiagramDepth {
-		return
-	}
+func (t *hierTree) place(s *DiagramShape, abs map[*DiagramShape]hierRect, parent hierRect) {
 	for _, k := range s.Kids {
 		r, ok := abs[k]
 		if !ok {
-			r, ok = t.around(k, abs, 0)
+			r, ok = t.around(k, abs)
 		}
 		if !ok {
 			k.X, k.Y = 0, 0
-			t.place(k, abs, parent, depth+1)
+			t.place(k, abs, parent)
 			continue
 		}
 		k.X, k.Y = trunc(r.x0-parent.x0), trunc(r.y0-parent.y0)
 		k.W, k.H = trunc(r.x1-r.x0), trunc(r.y1-r.y0)
 		t.e.hierDone[k] = true
-		t.place(k, abs, r, depth+1)
+		t.place(k, abs, r)
 	}
 }
 
 // around returns the box around the laid out shapes under s.
-func (t *hierTree) around(s *DiagramShape, abs map[*DiagramShape]hierRect, depth int) (hierRect, bool) {
-	if depth >= maxDiagramDepth {
-		return hierRect{}, false
-	}
+func (t *hierTree) around(s *DiagramShape, abs map[*DiagramShape]hierRect) (hierRect, bool) {
 	b, found := hierRect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}, false
 	for _, k := range s.Kids {
 		r, ok := abs[k]
 		if !ok {
-			r, ok = t.around(k, abs, depth+1)
+			r, ok = t.around(k, abs)
 		}
 		if ok {
 			b.x0, b.y0, b.x1, b.y1 = min(b.x0, r.x0), min(b.y0, r.y0), max(b.x1, r.x1), max(b.y1, r.y1)
@@ -443,9 +434,9 @@ func (t *hierTree) around(s *DiagramShape, abs map[*DiagramShape]hierRect, depth
 
 // root lays out a hierRoot shape: its root shape, then its assistants and
 // its children below it.
-func (t *hierTree) root(a *DiagramAtom, s *DiagramShape, depth int) hierSub {
+func (t *hierTree) root(a *DiagramAtom, s *DiagramShape) hierSub {
 	var out hierSub
-	if depth >= maxDiagramDepth || t.e.step() {
+	if t.e.step() {
 		t.failed = true
 		return out
 	}
@@ -508,7 +499,7 @@ func (t *hierTree) root(a *DiagramAtom, s *DiagramShape, depth int) hierSub {
 	line := float64(w / 2)
 	y := float64(h + sp)
 	for i, c := range asst {
-		rows := t.container(asstAlg[i], c, comp, bend, depth+1)
+		rows := t.container(asstAlg[i], c, comp, bend)
 		if t.failed {
 			return out
 		}
@@ -520,7 +511,7 @@ func (t *hierTree) root(a *DiagramAtom, s *DiagramShape, depth int) hierSub {
 		y = float64(rows.bounds().y1 + sp)
 	}
 	for i, c := range kids {
-		row := t.container(kidAlg[i], c, comp, bend, depth+1)
+		row := t.container(kidAlg[i], c, comp, bend)
 		if t.failed {
 			return out
 		}
@@ -555,6 +546,9 @@ func (t *hierTree) root(a *DiagramAtom, s *DiagramShape, depth int) hierSub {
 func (t *hierTree) firstLast(row hierSub, c *DiagramShape) (float64, float64) {
 	first, last := math.NaN(), math.NaN()
 	for _, k := range c.Kids {
+		if t.e.stepN(int64(len(row.items))) {
+			break
+		}
 		for _, it := range row.items {
 			if it.s.parent == k {
 				m := float64((it.r.x0 + it.r.x1) / 2)
@@ -579,9 +573,9 @@ func (t *hierTree) firstLast(row hierSub, c *DiagramShape) (float64, float64) {
 // subtrees before at sibSp (fromL, fromR) or a column sibSp apart (fromT);
 // with secLinDir fromT, rows of two either side of the line through the
 // container's origin, half of sibSp from it, secSibSp apart down.
-func (t *hierTree) container(a *DiagramAtom, s, from *DiagramShape, bend float64, depth int) hierSub {
+func (t *hierTree) container(a *DiagramAtom, s, from *DiagramShape, bend float64) hierSub {
 	var out hierSub
-	if depth >= maxDiagramDepth || t.e.step() {
+	if t.e.step() {
 		t.failed = true
 		return out
 	}
@@ -616,7 +610,7 @@ func (t *hierTree) container(a *DiagramAtom, s, from *DiagramShape, bend float64
 				t.links = append(t.links, hierLink{container: s, style: style, from: from, to: to, kind: kind, bend: bend})
 			}
 		}
-		sub := t.root(ka, k, depth+1)
+		sub := t.root(ka, k)
 		if t.failed {
 			return out
 		}

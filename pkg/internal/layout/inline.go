@@ -1416,7 +1416,7 @@ func (e *engine) flowLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor float6
 		pos := 0
 		paraFirst := true
 		for pos < ln {
-			if e.err != nil {
+			if e.tick(); e.err != nil {
 				return y
 			}
 			if !paraFirst {

@@ -149,10 +149,6 @@ var vmlDashes = map[string]string{ // a read-only spec table, ECMA-376 Part 4, 1
 	"dot": "dot", "dash": "dash", "longdash": "lgDash", "dashdot": "dashDot", "longdashdot": "lgDashDot", "longdashdotdot": "lgDashDotDot",
 }
 
-// maxVMLDashes caps the lengths of a custom VML dash. Anti-DoS guard, not
-// spec-mandated: a dash pattern holds a few lengths.
-const maxVMLDashes = 32
-
 // vmlStroke sets on ss the dashes, arrowheads, caps and joins a v:stroke
 // states (ECMA-376 Part 4, 19.1.2.21 dashstyle, startarrow, endarrow and
 // their widths and lengths, endcap, joinstyle), drawn as the DrawingML
@@ -166,9 +162,9 @@ func vmlStroke(ss *ShapeStyle, stroke *Element) {
 	if v := strings.ToLower(attrOr(stroke, "dashstyle")); v != "" && v != "solid" {
 		if p, ok := vmlDashes[v]; ok {
 			ss.Dash = p
-		} else if lens := strings.Fields(v); len(lens) <= maxVMLDashes {
+		} else {
 			var out []float64
-			for _, l := range lens {
+			for l := range strings.FieldsSeq(v) {
 				f, ok := Measure(l, 1)
 				if !ok || f < 0 {
 					out = nil
@@ -348,10 +344,6 @@ func vmlGradient(fill *Element, c css.Color) *Gradient {
 	return g
 }
 
-// maxVMLColors caps the stops of a VML gradient's colors list. Anti-DoS
-// guard, not spec-mandated: Word's preset gradients state at most ten.
-const maxVMLColors = 256
-
 // vmlStops reads the colors list of a v:fill (Part 4, 14.1.2.5 colors:
 // stops separated by semicolons, each a position, a fraction or a count
 // of 65536ths, then a colour) as the stops of [vmlGradient]: each at one
@@ -364,9 +356,6 @@ func vmlStops(list string, alpha, alpha2 float64) []typeset.ColorStop {
 	}
 	var stops []typeset.ColorStop
 	for entry := range strings.SplitSeq(list, ";") {
-		if len(stops) >= maxVMLColors {
-			break
-		}
 		pos, col, ok := strings.Cut(strings.TrimSpace(entry), " ")
 		if !ok {
 			continue

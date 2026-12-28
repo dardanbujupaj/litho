@@ -2,14 +2,17 @@ package odf
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 const measureNS = ns + ` xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"`
@@ -93,28 +96,35 @@ func TestMeasureString(t *testing.T) {
 	el, _ := measureOf(t, `<draw:measure svg:x1="0in" svg:y1="0in" svg:x2="1in" svg:y2="0in">`+
 		`<text:p><text:measure text:kind="gap"/><text:s/><text:measure text:kind="value">25,4</text:measure><text:s text:c="3"/><text:measure text:kind="unit">mm</text:measure></text:p></draw:measure>`, ``)
 	_, shown := measureOf(t, `<draw:measure/>`, `draw:show-unit="true"`)
-	if got := measureString(el, shown, CalcMeasure, "25.4"); got != " 25.4   mm" {
+	if got := measureString(nil, el, shown, CalcMeasure, "25.4"); got != " 25.4   mm" {
 		t.Errorf("Calc text %q", got)
 	}
-	if got := measureString(el, Props{}, WriterMeasure, "25.4"); got != " 25.4   " {
+	if got := measureString(nil, el, Props{}, WriterMeasure, "25.4"); got != " 25.4   " {
 		t.Errorf("text without draw:show-unit %q", got)
 	}
-	if got := measureString(el, shown, ImpressMeasure, "1"); got != ` 1   "` {
+	if got := measureString(nil, el, shown, ImpressMeasure, "1"); got != ` 1   "` {
 		t.Errorf("Impress text %q", got)
 	}
 }
 
-// TestMeasureRuns_KeepsTheWords checks that a dimension line's text and a
-// comment's keep every word past the spaces they may hold, each wide
-// text:s then writing one.
-func TestMeasureRuns_KeepsTheWords(t *testing.T) {
-	root, err := ParseXML(context.Background(), []byte(`<office:annotation `+ns+`><text:p>`+strings.Repeat(`<text:s text:c="2000000000"/>word`, 1000)+`</text:p></office:annotation>`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, got := range map[string]string{"dimension line": measureString(root, Props{}, WriterMeasure, ""), "comment": AnnotationText(root)} {
-		if n, words := strings.Count(got, " "), strings.Count(got, "word"); words != 1000 || n != maxRunSpaces+1000 {
-			t.Errorf("%s: %d words and %d spaces, want 1000 and %d", name, words, n, maxRunSpaces+1000)
+// TestMeasureRuns_KeepsTheSpaces checks that a dimension line's text and a
+// comment's keep every space their wide text:s write, and that the memory
+// budget refuses the ones it cannot hold.
+func TestMeasureRuns_KeepsTheSpaces(t *testing.T) {
+	for _, n := range []int{30, 2_000_000_000} {
+		root, err := ParseXML(context.Background(), []byte(`<office:annotation `+ns+`><text:p>`+strings.Repeat(fmt.Sprintf(`<text:s text:c="%d"/>word`, n), 1000)+`</text:p></office:annotation>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, mem, end := limits.WithBudget(t.Context(), models.Limits{})
+		defer end()
+		for name, got := range map[string]string{"dimension line": measureString(mem, root, Props{}, WriterMeasure, ""), "comment": AnnotationText(mem, root)} {
+			if n == 30 && (strings.Count(got, " ") != 30_000 || mem.Err() != nil) {
+				t.Errorf("%s: %d spaces and %v, want 30000", name, strings.Count(got, " "), mem.Err())
+			}
+		}
+		if n != 30 && limits.Field(mem.Err()) != "MaxConvertMemoryBytes" {
+			t.Errorf("%d spaces ended with %v", n*1000, mem.Err())
 		}
 	}
 }

@@ -58,7 +58,7 @@ func (w *sheetReader) diagram(part string, data *ooxml.Element, d *sheet.Drawing
 			if !slices.ContainsFunc(dg.Points, func(p *ooxml.DiagramPoint) bool { return p.CustomText }) {
 				f.fitText()
 			}
-		} else if root := dg.LayOut(emuOf(pw), emuOf(ph), r.diagramTextFits); root != nil {
+		} else if root := dg.LayOut(r.ctx, emuOf(pw), emuOf(ph), r.diagramTextFits); root != nil {
 			f.laidOut(root, 0, 0)
 		}
 		leaves = f.leaves

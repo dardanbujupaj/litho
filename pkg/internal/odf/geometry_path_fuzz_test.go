@@ -13,7 +13,7 @@ func FuzzPathData(f *testing.F) {
 	f.Fuzz(func(t *testing.T, d, points string) {
 		view := typeset.Rect{Width: 100, Height: 100}
 		r := typeset.Rect{Width: 50, Height: 20}
-		for _, c := range []*shape.Custom{PathData(d, view), Points(points, view, true), Points(points, view, false)} {
+		for _, c := range []*shape.Custom{PathData(nil, d, view), Points(nil, points, view, true), Points(nil, points, view, false)} {
 			if c == nil {
 				continue
 			}

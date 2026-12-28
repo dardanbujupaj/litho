@@ -18,30 +18,11 @@ const (
 	NSDsp = "http://schemas.microsoft.com/office/drawing/2008/diagram"
 )
 
-// The caps of a diagram. Anti-DoS guards, not spec-mandated: the
-// diagrams PowerPoint offers lay out tens of points, and a hand-made one
-// with thousands is past any slide.
-const (
-	// maxDiagramPoints caps the points and the connections of a data
-	// model.
-	maxDiagramPoints = 10_000
-	// maxDiagramAtoms caps the atoms of a layout definition.
-	maxDiagramAtoms = 10_000
-	// maxDiagramShapes caps the shapes the layout engine creates: a
-	// forEach repeats its layout nodes once per point.
-	maxDiagramShapes = 20_000
-	// maxDiagramSteps caps the atoms the layout walks visit in all: a
-	// for-each referencing itself repeats its atoms for every point at
-	// every level.
-	maxDiagramSteps = 1_000_000
-	// maxDiagramDepth caps the nesting of layout nodes and of the data
-	// model's parent chains the engine follows.
-	maxDiagramDepth = 64
-	// maxCustomScale caps the factor a point's custScaleX or custScaleY
-	// stretches its shape by: PowerPoint's handles stretch a shape a few times at most, and the
-	// cap keeps the lengths a linear layout sums finite.
-	maxCustomScale = 100
-)
+// maxCustomScale caps the factor a point's custScaleX or custScaleY
+// stretches its shape by. Anti-DoS guard, not spec-mandated: PowerPoint's
+// handles stretch a shape a few times at most, and the cap keeps the lengths
+// a linear layout sums finite.
+const maxCustomScale = 100
 
 // Diagram is a SmartArt diagram as its parts hold it (ECMA-376 Part 1,
 // 21.4): the data model with its points and connections, the layout
@@ -72,6 +53,13 @@ type Diagram struct {
 	byID      map[string]*DiagramPoint
 	presNames map[string][]*DiagramPoint
 	presOf    map[string][]presItem
+	// kids are the parOf connections by their source, in document order,
+	// links the first connection of each type by one of its ends, and
+	// below the depth of the data tree under each point asked for
+	// ([engine.maxDepth]).
+	kids  map[string][]DiagramConnection
+	links map[linkEnd]string
+	below map[string]int
 	// keepPlace leaves the shapes where the algorithms put them, without
 	// the drawing centred in the frame ([centreDrawing]): the tests of one
 	// algorithm read its own placement.
@@ -253,6 +241,13 @@ type IteratorAttr struct {
 	St, Step      int
 }
 
+// linkEnd is one end of a connection of a type: its source, forward set, or
+// its destination.
+type linkEnd struct {
+	typ, id string
+	forward bool
+}
+
 // presItem is a data point a presentation point presents (a presOf
 // connection), with its depth in the data tree, -1 for the document.
 type presItem struct {
@@ -270,9 +265,8 @@ func ParseDiagram(data, layout, style, colors *Element) *Diagram {
 		d.parseData(dm)
 	}
 	if ld := diagramRoot(layout, "layoutDef"); ld != nil {
-		n := 0
 		if ln := ld.Child(NSDgm, "layoutNode"); ln != nil {
-			d.Layout = d.parseAtom(ln, nil, nil, &n, 0)
+			d.Layout = d.parseAtom(ln, nil, nil)
 			if d.Layout.ChildOrder == "" {
 				d.Layout.ChildOrder = "b"
 			}
@@ -301,7 +295,7 @@ func diagramRoot(root *Element, local string) *Element {
 // the extension naming the saved drawing.
 func (d *Diagram) parseData(dm *Element) {
 	for _, pt := range dm.Child(NSDgm, "ptLst").Kids() {
-		if !pt.Is(NSDgm, "pt") || len(d.Points) >= maxDiagramPoints {
+		if !pt.Is(NSDgm, "pt") {
 			continue
 		}
 		p := &DiagramPoint{ModelID: attrOr(pt, "modelId"), Type: tokenOr(pt, "type", "node"), Dir: "norm", PresStyleIdx: -1}
@@ -338,7 +332,7 @@ func (d *Diagram) parseData(dm *Element) {
 		d.Points = append(d.Points, p)
 	}
 	for _, c := range dm.Child(NSDgm, "cxnLst").Kids() {
-		if !c.Is(NSDgm, "cxn") || len(d.Connections) >= maxDiagramPoints {
+		if !c.Is(NSDgm, "cxn") {
 			continue
 		}
 		cx := DiagramConnection{
@@ -377,7 +371,7 @@ func tokenOr(e *Element, local, def string) string {
 // parseAtom reads a layout node, for-each or if (21.4.2.13, 21.4.2.8,
 // 21.4.2.11) and the atoms it holds, as LibreOffice's layout node context
 // does.
-func (d *Diagram) parseAtom(el *Element, parent, node *DiagramAtom, n *int, depth int) *DiagramAtom {
+func (d *Diagram) parseAtom(el *Element, parent, node *DiagramAtom) *DiagramAtom {
 	a := &DiagramAtom{Name: attrOr(el, "name"), Parent: parent, Node: node}
 	switch el.Local {
 	case "layoutNode":
@@ -400,25 +394,14 @@ func (d *Diagram) parseAtom(el *Element, parent, node *DiagramAtom, n *int, dept
 		a.Iter = parseIterator(el)
 		a.Func, a.Arg, a.Op, a.Val = attrOr(el, "func"), tokenOr(el, "arg", "none"), attrOr(el, "op"), attrOr(el, "val")
 	}
-	if depth >= maxDiagramDepth {
-		return a
-	}
-	// add keeps k while the layout definition holds fewer atoms than
-	// [maxDiagramAtoms]: a list of constraints or of branches counts each.
-	add := func(k *DiagramAtom) {
-		if *n >= maxDiagramAtoms {
-			return
-		}
-		*n++
-		a.Kids = append(a.Kids, k)
-	}
+	add := func(k *DiagramAtom) { a.Kids = append(a.Kids, k) }
 	for _, k := range el.Kids() {
-		if k.Space != NSDgm || *n >= maxDiagramAtoms {
+		if k.Space != NSDgm {
 			continue
 		}
 		switch k.Local {
 		case "layoutNode", "forEach":
-			add(d.parseAtom(k, a, a.Node, n, depth+1))
+			add(d.parseAtom(k, a, a.Node))
 		case "shape":
 			s := &DiagramAtom{Kind: AtomShape, Parent: a, Node: a.Node}
 			if v, ok := k.Attr("type"); ok {
@@ -460,9 +443,8 @@ func (d *Diagram) parseAtom(el *Element, parent, node *DiagramAtom, n *int, dept
 		case "choose":
 			c := &DiagramAtom{Kind: AtomChoose, Name: attrOr(k, "name"), Parent: a, Node: a.Node}
 			for _, b := range k.Kids() {
-				if (b.Is(NSDgm, "if") || b.Is(NSDgm, "else")) && *n < maxDiagramAtoms {
-					*n++
-					c.Kids = append(c.Kids, d.parseAtom(b, c, a.Node, n, depth+1))
+				if b.Is(NSDgm, "if") || b.Is(NSDgm, "else") {
+					c.Kids = append(c.Kids, d.parseAtom(b, c, a.Node))
 				}
 			}
 			add(c)
@@ -601,7 +583,7 @@ func (d *Diagram) parseColors(cd *Element) {
 			}
 			*dst = nil
 			for _, col := range l.Kids() {
-				if col.Space == NSA && len(*dst) < maxDiagramPoints {
+				if col.Space == NSA {
 					*dst = append(*dst, col)
 				}
 			}
@@ -618,12 +600,23 @@ func (d *Diagram) index() {
 	d.byID = map[string]*DiagramPoint{}
 	d.presNames = map[string][]*DiagramPoint{}
 	d.presOf = map[string][]presItem{}
+	d.kids, d.links, d.below = map[string][]DiagramConnection{}, map[linkEnd]string{}, map[string]int{}
 	for _, p := range d.Points {
 		if _, ok := d.byID[p.ModelID]; !ok {
 			d.byID[p.ModelID] = p
 		}
 		if p.PresName != "" {
 			d.presNames[p.PresName] = append(d.presNames[p.PresName], p)
+		}
+	}
+	for _, c := range d.Connections {
+		if c.Type == "parOf" {
+			d.kids[c.Src] = append(d.kids[c.Src], c)
+		}
+		for end, other := range map[linkEnd]string{{c.Type, c.Src, true}: c.Dest, {c.Type, c.Dest, false}: c.Src} {
+			if _, ok := d.links[end]; !ok {
+				d.links[end] = other
+			}
 		}
 	}
 	byOrd := map[string]map[int]string{}
@@ -646,6 +639,7 @@ func (d *Diagram) index() {
 			}
 		}
 	}
+	depths := chainDepths{parent: parent, known: map[string]int{}}
 	for dest, m := range byOrd {
 		ords := make([]int, 0, len(m))
 		for o := range m {
@@ -654,15 +648,7 @@ func (d *Diagram) index() {
 		sort.Ints(ords)
 		items := make([]presItem, 0, len(ords))
 		for _, o := range ords {
-			depth := 0
-			for id, n := m[o], 0; n < maxDiagramDepth; n++ {
-				p, ok := parent[id]
-				if !ok {
-					break
-				}
-				depth++
-				id = p
-			}
+			depth := depths.of(m[o])
 			if depth == 0 {
 				depth = -1
 			}
@@ -670,6 +656,39 @@ func (d *Diagram) index() {
 		}
 		d.presOf[dest] = items
 	}
+}
+
+// chainDepths finds how many parents a data point has, each point once.
+type chainDepths struct {
+	parent map[string]string
+	known  map[string]int
+}
+
+// of returns the parents above the point id. Points whose parents run in a
+// circle count those met before it closes.
+func (c *chainDepths) of(id string) int {
+	var chain []string
+	on := map[string]bool{}
+	var depth int
+	for {
+		if n, ok := c.known[id]; ok {
+			depth = n
+			break
+		}
+		chain = append(chain, id)
+		on[id] = true
+		p, ok := c.parent[id]
+		if !ok || on[p] {
+			depth = -1
+			break
+		}
+		id = p
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		depth++
+		c.known[chain[i]] = depth
+	}
+	return depth
 }
 
 // root returns the data model's document point (21.4.3.4 pt type doc),

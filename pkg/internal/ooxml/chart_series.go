@@ -822,18 +822,21 @@ func (p *chartReader) readCache(cache *Element, ref string) ([]chart.Value, stri
 	if !ok || n < 0 || toSheetEnd(ref) {
 		n = 0
 	}
+	last := int64(-1)
 	for _, pt := range cache.Kids() {
 		if pt != nil && pt.Is(NSChart, "pt") {
-			if i, ok := Int(attrOr(pt, "idx")); ok && i >= n && i < chart.MaxPoints {
-				n = i + 1
+			if i, ok := Int(attrOr(pt, "idx")); ok {
+				last = max(last, int64(i))
 			}
 		}
 	}
-	n = min(n, chart.MaxPoints)
-	if !p.mem.Take(int64(n), chartValueCost, "chart data") {
+	// A count alone asks for empty points: those past chart.MaxPoints are
+	// none. A point past it is charged as any other.
+	count := max(int64(min(n, chart.MaxPoints)), last+1)
+	if !p.mem.Take(count, chartValueCost, "chart data") {
 		return nil, format
 	}
-	vals := make([]chart.Value, n)
+	vals := make([]chart.Value, count) // fits int: the values of the budget, an int64 of bytes this machine holds
 	next := 0
 	for _, pt := range cache.Kids() {
 		if pt == nil || !pt.Is(NSChart, "pt") {
@@ -844,7 +847,7 @@ func (p *chartReader) readCache(cache *Element, ref string) ([]chart.Value, stri
 			i = next
 		}
 		next = i + 1
-		if i < 0 || i >= n {
+		if i < 0 || int64(i) >= count {
 			continue
 		}
 		text := textOf(pt.Child(NSChart, "v"))

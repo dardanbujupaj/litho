@@ -309,3 +309,30 @@ func TestRender_OfficeTimeColumns(t *testing.T) {
 		t.Errorf("the areas end at %v, no room for the last label", right)
 	}
 }
+
+// TestTimeAxis_LongSpan checks that dates centuries apart keep their places
+// in time, and that the major years of such an axis land on their dates.
+func TestTimeAxis_LongSpan(t *testing.T) {
+	// 1900-03-01, 2000-01-01, 2500-01-01.
+	days := []float64{61, 36526, 219148}
+	ta := newTimeAxis(&Axis{Kind: DateAxis}, Data{Cached: true, Values: []Value{Num(days[0]), Num(days[1]), Num(days[2])}})
+	if ta == nil {
+		t.Fatal("the axis is not laid out in time")
+	}
+	for i, d := range days {
+		want := (d - days[0]) / (days[2] - days[0])
+		if got := ta.frac(float64(i), false); math.Abs(got-want) > 1e-9 {
+			t.Errorf("date %d at %v of the axis, want %v", i, got, want)
+		}
+	}
+	ta.fit(400)
+	majors := ta.majors()
+	if ta.months == 0 || len(majors) < 2 {
+		t.Fatalf("major unit of %d months, ticks %v; want years", ta.months, majors)
+	}
+	last := majors[len(majors)-1]
+	d := serialDate(ta.first + float64(last))
+	if d.Month() != 3 || d.Day() != 1 || d.Year() < 2300 {
+		t.Errorf("last major date %v, want a first of March after 2300", d)
+	}
+}

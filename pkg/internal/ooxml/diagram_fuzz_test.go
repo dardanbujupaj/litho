@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 func FuzzDiagram(f *testing.F) {
@@ -74,16 +77,11 @@ func FuzzDiagram(f *testing.F) {
 		if err != nil {
 			return
 		}
-		calls := 0
-		root := ParseDiagram(dm, ld, nil, nil).LayOut(1_000_000, 500_000, func(s *DiagramShape) bool {
-			calls++
-			return charFit(s)
-		})
+		ctx, _, end := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 32 << 20})
+		defer end()
+		root := ParseDiagram(dm, ld, nil, nil).LayOut(ctx, 1_000_000, 500_000, charFit)
 		if root == nil || root.W != 1_000_000 {
 			t.Fatal("the root is not the diagram's box")
-		}
-		if calls > maxDiagramFits {
-			t.Fatalf("%d measurements, past %d", calls, maxDiagramFits)
 		}
 		for _, k := range root.Kids {
 			k.Element(NSDgm, k.Preset(), true)

@@ -90,7 +90,7 @@ func (s *Scene) Project(frags []typeset.Fragment, box typeset.Rect, rot float64,
 	}
 	g := max(box.Width, box.Height)
 	pr := projection{p: &p, z: s.Z, glyphs: glyphs, reach: typeset.Rect{X: box.X - g, Y: box.Y - g, Width: float64(box.Width + float64(2*g)), Height: float64(box.Height + float64(2*g))}}
-	out := pr.frags(frags, typeset.Identity, 0)
+	out := pr.frags(frags, typeset.Identity)
 	if pr.capped {
 		return out, ErrProjectionCapped
 	}
@@ -126,11 +126,6 @@ type projection struct {
 	reach typeset.Rect
 }
 
-// maxProjectDepth bounds the nesting of groups a projection follows.
-// Anti-DoS guard, not spec-mandated: a shape's content nests a few groups,
-// and deeper ones are left out.
-const maxProjectDepth = 32
-
 // at returns where the point q, in coordinates m maps to the box's, lands
 // on the page.
 func (pr *projection) at(m typeset.Matrix, q typeset.Point) typeset.Point {
@@ -154,7 +149,7 @@ func (pr *projection) affineAt(m typeset.Matrix, q typeset.Point) typeset.Matrix
 }
 
 // frags returns frags, in coordinates m maps to the box's, projected.
-func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix, depth int) []typeset.Fragment {
+func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix) []typeset.Fragment {
 	var out []typeset.Fragment
 	for _, f := range frags {
 		if pr.capped {
@@ -170,9 +165,6 @@ func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix, depth in
 				out = append(out, g)
 			}
 		case *typeset.Group:
-			if depth >= maxProjectDepth {
-				continue
-			}
 			t := v.Transform
 			if t == (typeset.Matrix{}) {
 				t = typeset.Identity
@@ -180,7 +172,7 @@ func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix, depth in
 			inner := mulMatrix(t, m)
 			g := *v
 			g.Transform = typeset.Identity
-			g.Content = pr.frags(v.Content, inner, depth+1)
+			g.Content = pr.frags(v.Content, inner)
 			if v.Clip != nil {
 				c := *v.Clip
 				c.Ops = pr.ops2(pr.reachable(v.Clip.Ops, inner), typeset.Identity)
@@ -190,7 +182,7 @@ func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix, depth in
 			if tg := v.Transparency; tg != nil && tg.Mask != nil {
 				ntg := *tg
 				mask := *tg.Mask
-				mask.Content = pr.frags(tg.Mask.Content, inner, depth+1)
+				mask.Content = pr.frags(tg.Mask.Content, inner)
 				ntg.Mask = &mask
 				g.Transparency = &ntg
 			}

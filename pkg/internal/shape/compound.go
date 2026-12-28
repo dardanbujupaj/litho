@@ -73,6 +73,16 @@ func (c Compound) Bands() [][2]float64 {
 	return nil
 }
 
+// BandsMerged reports whether [Stroke] draws the compound line l of ops as
+// one line of its whole width, its outline being past [maxCompoundPoints].
+func BandsMerged(ops []typeset.PathOp, l Line) bool {
+	if l.Compound.Bands() == nil || len(l.Dash) > 0 && !l.DashBands || len(ops) <= maxCompoundPoints/compoundSteps {
+		return false
+	}
+	_, ok := flattenSubpaths(ops)
+	return !ok
+}
+
 // maxCompoundPoints caps the points one compound line is flattened into.
 // Anti-DoS guard, not spec-mandated: a preset outline flattens into a few
 // hundred points; past the cap the line is drawn single.

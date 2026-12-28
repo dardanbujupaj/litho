@@ -913,7 +913,7 @@ func Part(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*Re
 		res, err = Layout(ctx, root, fonts, opts)
 	}
 	if errors.Is(err, limits.ErrTooManyPages) {
-		return nil, fmt.Errorf("%w: a part of a page longer than %d points", limits.ErrInputTooLarge, maxLength)
+		return nil, fmt.Errorf("%w: a part of a page longer than %d points, the most a page's geometry holds, which no setting raises", limits.ErrInputTooLarge, maxLength)
 	}
 	return res, err
 }

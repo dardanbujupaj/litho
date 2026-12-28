@@ -193,7 +193,7 @@ func TestDiagramHierarchy(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := ParseDiagram(mustParse(t, hierData(tc.nodes, false)), mustParse(t, hierLayout(tc.rootAlg, tc.kidsAlg, tc.rootCons)), nil, nil)
-			root := d.LayOut(tc.w, tc.h, nil)
+			root := d.LayOut(t.Context(), tc.w, tc.h, nil)
 			if root == nil {
 				t.Fatal("no layout")
 			}
@@ -229,7 +229,7 @@ func TestDiagramHierarchyConnectors(t *testing.T) {
 	nodes := []hierNode{{"Manager", -1, false}, {"E1", 0, false}, {"E2", 0, false}, {"A", 0, true}, {"Manager2", -1, false}}
 	bend := `<dgm:constr type="bendDist" for="des" ptType="parTrans" refType="sp" fact="0.5"/>`
 	d := ParseDiagram(mustParse(t, hierData(nodes, true)), mustParse(t, hierLayout(`<dgm:alg type="hierRoot"/>`, `<dgm:alg type="hierChild"/>`, bend)), nil, nil)
-	root := d.LayOut(14400, 9120, nil)
+	root := d.LayOut(t.Context(), 14400, 9120, nil)
 	if root == nil {
 		t.Fatal("no layout")
 	}
@@ -276,7 +276,7 @@ func TestDiagramHierarchyOfHostileDefinitions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
-			root := ParseDiagram(mustParse(t, hierData(tc.nodes, false)), mustParse(t, tc.layout), nil, nil).LayOut(1_000_000, 500_000, nil)
+			root := ParseDiagram(mustParse(t, hierData(tc.nodes, false)), mustParse(t, tc.layout), nil, nil).LayOut(t.Context(), 1_000_000, 500_000, nil)
 			if root == nil || root.W != 1_000_000 || root.H != 500_000 {
 				t.Fatal("the root is not the diagram's box")
 			}
@@ -306,7 +306,7 @@ func texts(s *DiagramShape) []string {
 // of its name, and every point shows its text.
 func TestDiagramLayoutNodeOutsideItsForEach(t *testing.T) {
 	nodes := []hierNode{{"Manager", -1, false}, {"E1", 0, false}, {"A", 0, true}, {"Manager2", -1, false}}
-	root := ParseDiagram(mustParse(t, hierData(nodes, false)), mustParse(t, hierLayout(`<dgm:alg type="hierRoot"/>`, `<dgm:alg type="hierChild"/>`, ``)), nil, nil).LayOut(14400, 9120, nil)
+	root := ParseDiagram(mustParse(t, hierData(nodes, false)), mustParse(t, hierLayout(`<dgm:alg type="hierRoot"/>`, `<dgm:alg type="hierChild"/>`, ``)), nil, nil).LayOut(t.Context(), 14400, 9120, nil)
 	if got, want := strings.Join(texts(root), " "), "A E1 Manager Manager2"; got != want {
 		t.Errorf("texts %q, want %q", got, want)
 	}
@@ -316,7 +316,7 @@ func TestDiagramLayoutNodeOutsideItsForEach(t *testing.T) {
 // (21.4.2.8): every assistant of the point, not the first alone.
 func TestDiagramForEachOfAssistants(t *testing.T) {
 	nodes := []hierNode{{"M", -1, false}, {"A1", 0, true}, {"A2", 0, true}, {"E1", 0, false}}
-	root := ParseDiagram(mustParse(t, hierData(nodes, false)), mustParse(t, hierLayout(`<dgm:alg type="hierRoot"/>`, `<dgm:alg type="hierChild"/>`, ``)), nil, nil).LayOut(14400, 9120, nil)
+	root := ParseDiagram(mustParse(t, hierData(nodes, false)), mustParse(t, hierLayout(`<dgm:alg type="hierRoot"/>`, `<dgm:alg type="hierChild"/>`, ``)), nil, nil).LayOut(t.Context(), 14400, 9120, nil)
 	if got, want := strings.Join(texts(root), " "), "A1 A2 E1 M"; got != want {
 		t.Errorf("texts %q, want %q", got, want)
 	}
@@ -330,7 +330,7 @@ func TestDiagramIfCountsItsPointType(t *testing.T) {
 	data = strings.Replace(data, `</dgm:cxnLst>`, `<dgm:cxn modelId="kx" srcId="n0" destId="k0" srcOrd="0"/></dgm:cxnLst>`, 1)
 	shape := `<dgm:choose><dgm:if axis="ch" ptType="asst" func="cnt" op="gte" val="1"><dgm:shape type="ellipse"/></dgm:if><dgm:else><dgm:shape type="rect"/></dgm:else></dgm:choose>`
 	layout := diagramLayout(`<dgm:alg type="lin"/><dgm:shape/><dgm:forEach name="each" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/>` + shape + `</dgm:layoutNode></dgm:forEach>`)
-	root := ParseDiagram(mustParse(t, data), mustParse(t, layout), nil, nil).LayOut(2000, 1000, nil)
+	root := ParseDiagram(mustParse(t, data), mustParse(t, layout), nil, nil).LayOut(t.Context(), 2000, 1000, nil)
 	for _, k := range root.Kids {
 		if k.Name == "node" && k.Preset() != "rect" {
 			t.Errorf("node %s, want rect: no child is an assistant", k.Preset())

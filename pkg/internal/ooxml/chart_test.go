@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -626,6 +627,19 @@ func TestChartFromElement_GradientAndPatternFills(t *testing.T) {
 	pf := c.PlotArea.Fill
 	if pf == nil || pf.Shape == nil || pf.Shape.Pattern != "dkDnDiag" || pf.Shape.Color.G != 1 || pf.Shape.Background.R != 1 {
 		t.Errorf("plot area fill = %+v", pf)
+	}
+}
+
+// TestChartFromElement_GradientOfManyStops checks that a gradient of more
+// stops than a chart draws is drawn with some of them, and warned of.
+func TestChartFromElement_GradientOfManyStops(t *testing.T) {
+	stops := strings.Repeat(`<a:gs pos="50000"><a:srgbClr val="FF0000"/></a:gs>`, maxGradientStops+1)
+	c := readChart(t, chartXML("", "", `<c:barChart>`+ser(0, "A", `<c:spPr><a:gradFill><a:gsLst>`+stops+`</a:gsLst></a:gradFill></c:spPr>`, "1")+`</c:barChart>`), false)
+	if f := c.Groups[0].Series[0].Fill; f == nil || f.Shape == nil {
+		t.Errorf("series fill = %+v", f)
+	}
+	if !slices.ContainsFunc(c.Warnings, func(w typeset.Warning) bool { return w.Code == warn.LimitReached && w.Effect == warn.Approximated }) {
+		t.Errorf("warnings = %+v, want the gradient's", c.Warnings)
 	}
 }
 

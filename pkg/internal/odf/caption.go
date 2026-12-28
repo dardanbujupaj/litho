@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -15,7 +16,7 @@ import (
 // which are relative to the shape's corner. The line is straight, a
 // caption's simplest kind; nil without a caption point or for a box of
 // no size, w by h points.
-func CaptionGeometry(el *Element, w, h float64) *shape.Geometry {
+func CaptionGeometry(mem *limits.Budget, el *Element, w, h float64) *shape.Geometry {
 	px, okX := Length(el.A(NSDraw, "caption-point-x"))
 	py, okY := Length(el.A(NSDraw, "caption-point-y"))
 	if !okX || !okY || w <= 0 || h <= 0 {
@@ -32,8 +33,8 @@ func CaptionGeometry(el *Element, w, h float64) *shape.Geometry {
 	case dy > 0:
 		sx, sy = w/2, h
 	}
-	rect := Points(fmt.Sprintf("0,0 %g,0 %g,%g 0,%g", w, w, h, h), typeset.Rect{Width: w, Height: h}, true)
-	line := Points(fmt.Sprintf("%g,%g %g,%g", sx, sy, px, py), typeset.Rect{Width: w, Height: h}, false)
+	rect := Points(mem, fmt.Sprintf("0,0 %g,0 %g,%g 0,%g", w, w, h, h), typeset.Rect{Width: w, Height: h}, true)
+	line := Points(mem, fmt.Sprintf("%g,%g %g,%g", sx, sy, px, py), typeset.Rect{Width: w, Height: h}, false)
 	if rect == nil || line == nil {
 		return nil
 	}

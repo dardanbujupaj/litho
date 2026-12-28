@@ -2292,7 +2292,7 @@ func (b *builder) withText(n, text *layout.Node, g frameGeom) *layout.Node {
 // darker blue line where the style says none; nil for a geometry the
 // engine draws as its box.
 func (b *builder) customShape(c *odf.Element, g frameGeom) *layout.Picture {
-	geom := odf.ParseGeometry(c)
+	geom := odf.ParseGeometry(limits.BudgetFrom(b.ctx), c)
 	if geom == nil || !shape.Known(geom) {
 		return nil
 	}

@@ -28,7 +28,7 @@ func ParseGeometry(spPr *Element) *shape.Geometry {
 func adjustValues(p *Element) []shape.Adjust {
 	var out []shape.Adjust
 	for _, gd := range p.Child(NSA, "avLst").Kids() {
-		if !gd.Is(NSA, "gd") || len(out) >= shape.MaxGuides {
+		if !gd.Is(NSA, "gd") {
 			continue
 		}
 		// An adjustment value is "val n" (20.1.9.5 avLst); a formula

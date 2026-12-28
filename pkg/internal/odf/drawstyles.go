@@ -237,9 +237,6 @@ func parseGradient(el *Element, opacity, legacy bool) *Gradient {
 		g.End = intensity(g.End, v)
 	}
 	for _, s := range el.All(NSLOExt, "gradient-stop") {
-		if len(g.Stops) >= maxGradientStops {
-			break
-		}
 		off, err := strconv.ParseFloat(strings.TrimSpace(s.A(NSSVG, "offset")), 64)
 		if err != nil || math.IsNaN(off) {
 			continue
@@ -255,11 +252,6 @@ func parseGradient(el *Element, opacity, legacy bool) *Gradient {
 	}
 	return g
 }
-
-// maxGradientStops bounds the stops of one gradient read: 64. Anti-DoS
-// guard, not spec-mandated: LibreOffice's multi-colour gradients come
-// from OOXML ones, which carry ten stops at most in practice.
-const maxGradientStops = 64
 
 // intensity scales a colour by an intensity in [0, 1], as LibreOffice
 // draws draw:start-intensity and draw:end-intensity: towards black.
