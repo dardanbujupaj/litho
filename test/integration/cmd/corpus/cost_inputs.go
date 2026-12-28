@@ -43,7 +43,7 @@ func (r costRow) name() string {
 // Sizes of the generated measurement documents, small, medium and large.
 var (
 	// costReportSections are the sections of the reports in HTML, Markdown,
-	// DOCX and ODT: each is about a page of prose, half of them a table.
+	// DOCX, RTF and ODT: each is about a page of prose, half of them a table.
 	costReportSections = [3]int{10, 60, 300}
 	// costSalesSheets and costSalesRows shape the workbooks: sheets of rows
 	// of eight cells.
@@ -128,6 +128,10 @@ func costGenerated() []costInput {
 		name: "docx-toc-l", file: "index.docx", kind: fmt.Sprintf("DOCX report, %d sections, its table of contents updated", costReportSections[2]),
 		write: costWithOptions("index.docx", `{"updateIndexes": true}`, func() ([]byte, error) { return costReportDocx(costReportSections[2], true) }),
 	})
+	for i, size := range costSizeNames {
+		n := costReportSections[i]
+		add("rtf-report-"+size, "index.rtf", fmt.Sprintf("RTF report, %d sections with tables and lists", n), costBytes(func() []byte { return costReportRTF(n) }))
+	}
 	add("docx-2000pages", "index.docx", "DOCX of 2,000 one-paragraph pages", func() ([]byte, error) { return stressDocx(stressDocxPages) })
 	for i, size := range costSizeNames {
 		n := costReportSections[i]

@@ -216,6 +216,7 @@ const ReferenceOfName = "reference_of"
 var officeFormats = map[string]Format{
 	".docx": FormatDOCX,
 	".dotx": FormatDOCX,
+	".rtf":  FormatRTF,
 	".odt":  FormatODT,
 	".fodt": FormatODT,
 	".xlsx": FormatXLSX,
@@ -555,11 +556,14 @@ func (o *Office) Conversion(src io.Reader, extra ...pdf.ConvertOption) (*pdf.Con
 	}
 	common := opts.common
 	switch o.Format {
-	case FormatDOCX, FormatODT:
+	case FormatDOCX, FormatODT, FormatRTF:
 		all := append(optionsAs[pdf.WordProcessingOption](common), optionsAs[pdf.WordProcessingOption](opts.office)...)
 		all = append(all, opts.word...)
 		if o.Format == FormatODT {
 			return pdf.FromODT(src, all...), nil
+		}
+		if o.Format == FormatRTF {
+			return pdf.FromRTF(src, all...), nil
 		}
 		return pdf.FromDOCX(src, all...), nil
 	case FormatXLSX, FormatODS:
@@ -663,7 +667,7 @@ func (o *Office) options() officeOptions {
 		opts.office = append(opts.office, pdf.WithComments(view))
 	}
 	switch o.Format {
-	case FormatDOCX, FormatODT:
+	case FormatDOCX, FormatODT, FormatRTF:
 		if o.formFields() {
 			opts.word = append(opts.word, pdf.WithFormFields(true))
 		}
@@ -847,7 +851,7 @@ func localized(f Format) bool {
 // isText reports whether a format is a text document's, which
 // [pdf.WithSinglePage] writes on one page.
 func isText(f Format) bool {
-	return f == FormatDOCX || f == FormatODT
+	return f == FormatDOCX || f == FormatODT || f == FormatRTF
 }
 
 // isSheets reports whether a format is laid out as sheets, which

@@ -105,7 +105,7 @@ func TestLoadOffice_ReadsADirectoryOrADocument(t *testing.T) {
 		"no document":     {OptionsFile: `{}`},
 		"two documents":   {"a.docx": "", "b.odt": ""},
 		"another file":    {"a.docx": "", "notes.txt": ""},
-		"another format":  {"a.rtf": ""},
+		"another format":  {"a.wps": ""},
 		"invalid options": {"a.docx": "", OptionsFile: `{"paperHeight": 6}`},
 	} {
 		d := t.TempDir()

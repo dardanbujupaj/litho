@@ -655,7 +655,7 @@ func (f *diffFeature) Run(ctx context.Context, srcPath, fixtureID string) ([]byt
 	var data []byte
 	var missing []models.MissingFont
 	if err == nil {
-		if settings.Office != nil && settings.Office.Options.Date == "" && settings.Format != fixture.FormatDOCX {
+		if settings.Office != nil && settings.Office.Options.Date == "" && settings.Format != fixture.FormatDOCX && settings.Format != fixture.FormatRTF {
 			// An Office source that states no date converts at its
 			// reference's; a Word document keeps the results its fields
 			// saved, as Word for the web prints them.

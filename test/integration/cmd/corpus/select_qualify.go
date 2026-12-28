@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,6 +45,7 @@ var (
 		"csv":  func(string) bool { return true },
 		"pptx": pptxQualifies,
 		"odp":  odpQualifies,
+		"rtf":  rtfQualifies,
 		"doc":  docQualifies,
 		"xls":  xlsQualifies,
 		"ppt":  pptQualifies,
@@ -154,6 +156,16 @@ func docxQualifies(path string) bool {
 		}
 	}
 	return true
+}
+
+// exploitName finds the documents LibreOffice core names for the published
+// attack they hold: Word refuses them and virus scanners remove them.
+var exploitName = regexp.MustCompile(`(?:^|/)(?:CVE|EDB)-[^/]*$`)
+
+// rtfQualifies keeps every RTF document but the attacks of [exploitName]:
+// litho draws the pictures and the objects' pictures the format holds.
+func rtfQualifies(path string) bool {
+	return !exploitName.MatchString(filepath.ToSlash(path))
 }
 
 func odtQualifies(path string) bool {

@@ -168,11 +168,12 @@ var localToolPins = map[string]bool{
 	"GOTENBERG_IMAGE":        true,
 	// The commits `make corpus-fetch` downloads the Office corpora's
 	// documents at: LibreOffice core's, Apache POI's and the Open XML
-	// SDK's. The govdocs Office corpora share GOVDOCS_THREADS with
-	// govdocs/pdf.
+	// SDK's, and the Govdocs1 threads govdocs/rtf comes from. The other
+	// govdocs Office corpora share GOVDOCS_THREADS with govdocs/pdf.
 	"LIBREOFFICE_CORE_COMMIT": true,
 	"POI_COMMIT":              true,
 	"OPENXMLSDK_COMMIT":       true,
+	"GOVDOCS_RTF_THREADS":     true,
 }
 
 // stagePins maps each directory a provisioning stage fills to the pins its
@@ -251,6 +252,7 @@ var sourcePins = map[string][]string{
 	// [diffFeature.Prepare]).
 	"libreoffice/docx": nil,
 	"libreoffice/odt":  nil,
+	"libreoffice/rtf":  nil,
 	"libreoffice/xlsx": nil,
 	"libreoffice/ods":  nil,
 	"libreoffice/csv":  nil,
@@ -266,6 +268,7 @@ var sourcePins = map[string][]string{
 	"openxmlsdk/xlsx":  nil,
 	"openxmlsdk/pptx":  nil,
 	"govdocs/doc":      nil,
+	"govdocs/rtf":      nil,
 	"govdocs/xls":      nil,
 	"govdocs/ppt":      nil,
 }

@@ -236,5 +236,63 @@
     "result": "ErrConvertInputTooLarge",
     "max_seconds": 10,
     "why": "64,000 rules for spans, each below a class no element has, over 64,000 spans: every 8 rules the ancestor filter passes over spend a step of the cascade's budget, which refuses the page after 134 million steps, in 2.2 s; 16 s with the rules passed over uncounted."
+  },
+  "rtf-deep-groups": {
+    "result": "ErrConvertInputTooLarge",
+    "max_seconds": 10,
+    "why": "5,000,000 groups opened and none closed: each open group is charged to the memory budget, which refuses the document in 0.1 seconds; the process peaks near 450 MiB."
+  },
+  "rtf-drawings": {
+    "result": "pdf",
+    "max_seconds": 10,
+    "max_rss_mib": 1024,
+    "require": ["Hostile marker text"],
+    "why": "50,000 drawings of one paragraph, their rotation and points out of any range: they convert in 1.2 seconds, the process near 530 MiB."
+  },
+  "rtf-fields": {
+    "result": "ErrConvertInputTooLarge",
+    "max_seconds": 10,
+    "max_rss_mib": 1024,
+    "why": "200,000 fields opened in one another and none closed: their groups are charged to the memory budget, which refuses the document."
+  },
+  "rtf-frames": {
+    "result": "pdf",
+    "max_seconds": 10,
+    "max_rss_mib": 1024,
+    "require": ["Hostile marker text"],
+    "why": "20,000 text frames at the ends of the number range, each beside a paragraph: 435 pages in 1.2 seconds, the process near 700 MiB."
+  },
+  "rtf-lists": {
+    "result": "ErrConvertInputTooLarge",
+    "max_seconds": 10,
+    "why": "200,000 lists and as many overrides: the reader refuses a source past 100,000 lists, in 0.2 seconds."
+  },
+  "rtf-nested-tables": {
+    "result": "ErrConvertInputTooLarge",
+    "max_seconds": 10,
+    "why": "Tables nested 100,000 deep: the reader builds the elements a DOCX file would hold and refuses them at the depth it refuses a DOCX file, 256."
+  },
+  "rtf-notes": {
+    "result": "pdf",
+    "max_seconds": 10,
+    "require": ["Hostile marker text"],
+    "why": "20,000 sections, each of a footnote holding a footnote, a header and a comment: 435 pages in 0.4 seconds, the process near 320 MiB."
+  },
+  "rtf-pictures": {
+    "result": "pdf",
+    "max_seconds": 10,
+    "require": ["Hostile marker text"],
+    "why": "A PNG of 100,000 by 100,000 pixels, a metafile and a JPEG cut short, pictures in formats that are not read, and 20,000 small PNGs: a picture is read from where it lies in the source, about 70 MiB."
+  },
+  "rtf-row-cells": {
+    "result": "ErrConvertInputTooLarge",
+    "max_seconds": 10,
+    "why": "A row of 100,000 merged cells: the reader refuses a row past 16,384 cells, in a few milliseconds."
+  },
+  "rtf-style-chain": {
+    "result": "pdf",
+    "max_seconds": 10,
+    "require": ["Hostile marker text"],
+    "why": "10,000 styles, each based on the next and the last on the first: a style states its own properties and none is followed, about 70 MiB."
   }
 }

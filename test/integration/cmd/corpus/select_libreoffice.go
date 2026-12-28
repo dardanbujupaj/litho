@@ -32,6 +32,13 @@ var libreOfficeDirs = map[string][]loDir{
 		{"sw/qa/extras/odfimport/data", 10, []string{".fodt"}},
 		{"sw/qa/extras/layout/data", 20, []string{".fodt"}},
 	},
+	"rtf": {
+		{"sw/qa/extras/rtfexport/data", 180, nil},
+		{"sw/qa/extras/rtfimport/data", 70, nil},
+		{"sw/qa/extras/layout/data", 20, nil},
+		{"sw/qa/core/data/rtf/pass", 11, nil},
+		{"sw/qa/writerfilter/filters-test/data/pass", 3, nil},
+	},
 	"xlsx": {{"sc/qa/unit/data/xlsx", 220, nil}, {"chart2/qa/extras/data/xlsx", 60, nil}},
 	"ods":  {{"sc/qa/unit/data/ods", 200, nil}, {"sc/qa/unit/data/fods", 16, nil}, {"chart2/qa/extras/data/ods", 40, nil}},
 	"csv":  {{"sc/qa/unit/data/csv", 9, nil}},
@@ -44,7 +51,7 @@ var libreOfficeDirs = map[string][]loDir{
 // libreOfficeExtensions are the extensions each corpus reads.
 var libreOfficeExtensions = map[string][]string{
 	"docx": {".docx"}, "odt": {".odt", ".fodt"}, "xlsx": {".xlsx"}, "ods": {".ods", ".fods"},
-	"csv": {".csv"}, "pptx": {".pptx"}, "odp": {".odp", ".fodp"},
+	"csv": {".csv"}, "rtf": {".rtf"}, "pptx": {".pptx"}, "odp": {".odp", ".fodp"},
 }
 
 // libreOfficeMixedDirs are the module test data directories that hold
@@ -81,11 +88,13 @@ func libreOfficeDirExts(d loDir, exts []string) []string {
 }
 
 // libreOfficeShortDir returns the <dir> of the fixture IDs of the core
-// directory d: the Writer test directory, "<module>-data" for a mixed
-// directory, or the module.
+// directory d: the Writer test directory, which the extras tests keep one
+// level down, "<module>-data" for a mixed directory, or the module.
 func libreOfficeShortDir(d string) string {
 	parts := strings.Split(d, "/")
 	switch {
+	case parts[0] == "sw" && parts[2] != "extras":
+		return parts[2]
 	case parts[0] == "sw":
 		return parts[3]
 	case slices.Contains(libreOfficeMixedDirs, d):

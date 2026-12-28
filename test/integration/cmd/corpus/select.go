@@ -414,6 +414,9 @@ func selectGovdocs(ctx context.Context, _, format, dir string, pins map[string]s
 	if format == "pdf" {
 		return selectGovdocsPDF(ctx, pins, dir)
 	}
+	if format == "rtf" {
+		return errors.New("the documents of govdocs/rtf were drawn once, at random: see FIXTURES.md")
+	}
 	if format != "doc" && format != "xls" && format != "ppt" {
 		return fmt.Errorf("no govdocs Office corpus of format %q", format)
 	}

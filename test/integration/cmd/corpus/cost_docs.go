@@ -9,10 +9,11 @@ import (
 	"math/rand/v2"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // The measurement documents of `corpus cost` that no corpus holds: a report
-// of headings, paragraphs, lists and tables in HTML, Markdown, DOCX and ODT,
+// of headings, paragraphs, lists and tables in HTML, Markdown, DOCX, RTF and ODT,
 // a sales workbook in XLSX and ODS, and a slide deck in ODP. Each is drawn
 // from a fixed seed, so a build writes the same bytes every time.
 
@@ -311,6 +312,76 @@ func costReportDocx(n int, toc bool) ([]byte, error) {
 		"word/document.xml": []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ` + costWordNS + `><w:body>` + body.String() +
 			`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`),
 	})
+}
+
+// costReportRTF returns the report of n sections as a Rich Text Format
+// document that looks as [costReportDocx]'s does.
+func costReportRTF(n int) []byte {
+	const para, item = `\pard\plain\s0\sa120\sl264\slmult1\f0\fs22 `, `\pard\plain\s3\ls1\fi-360\li720\sa40\sl264\slmult1\f0\fs22 `
+	var b strings.Builder
+	b.WriteString(`{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\froman Liberation Serif;}{\f1\fswiss Liberation Sans;}}{\colortbl;\red119\green119\blue119;\red228\green228\blue228;}` +
+		`{\stylesheet{\s0\sa120\sl264\slmult1\f0\fs22 Normal;}{\s1\sbasedon0\keepn\sb240\sa120\outlinelevel0\f1\b\fs28 heading 1;}{\s2\sbasedon0\sa240\f1\b\fs40 Title;}{\s3\sbasedon0\li720\sa40 List Paragraph;}}` +
+		`{\*\listtable{\list{\listlevel\levelnfc23{\leveltext\'01\'95;}{\levelnumbers;}\fi-360\li720}\listid1}}{\*\listoverridetable{\listoverride\listid1\ls1}}` +
+		`\paperw11906\paperh16838\margl1134\margr1134\margt1134\margb1134\headery567\footery567\pard\plain\s2\sa240\sl264\slmult1\f1\b\fs40 Quarterly report\par` + "\n")
+	widths := []int{1300, 1900, 1300, 1300, 1200, 1500}
+	row := func(cells []string, numeric []bool, head bool) {
+		b.WriteString(`\trowd\trgaph80`)
+		shade, bold := "", ""
+		if head {
+			b.WriteString(`\trhdr`)
+			shade, bold = `\clcbpat2`, `\b`
+		}
+		x := 0
+		for _, w := range widths {
+			x += w
+			for _, side := range []string{"t", "l", "b", "r"} {
+				b.WriteString(`\clbrdr` + side + `\brdrs\brdrw10\brdrcf1`)
+			}
+			fmt.Fprintf(&b, `%s\cellx%d`, shade, x)
+		}
+		for c, v := range cells {
+			align := `\ql`
+			if !head && numeric[c] {
+				align = `\qr`
+			}
+			b.WriteString(`\pard\plain\intbl` + align + `\sl264\slmult1\f0\fs19` + bold + " " + rtfText(v) + `\cell`)
+		}
+		b.WriteString("\\row\n")
+	}
+	for _, s := range costReport(n) {
+		b.WriteString(`\pard\plain\s1\keepn\sb240\sa120\sl264\slmult1\outlinelevel0\f1\b\fs28 ` + rtfText(s.title) + "\\par\n")
+		for _, p := range s.paras {
+			b.WriteString(para + rtfText(p) + "\\par\n")
+		}
+		for _, i := range s.list {
+			b.WriteString(item + rtfText(i) + "\\par\n")
+		}
+		if t := s.table; t != nil {
+			row(t.head, t.numeric, true)
+			for _, r := range t.rows {
+				row(r, t.numeric, false)
+			}
+			b.WriteString(para + "\\par\n")
+		}
+	}
+	b.WriteString("}")
+	return []byte(b.String())
+}
+
+// rtfText returns s as RTF text: its characters past ASCII as \u words.
+func rtfText(s string) string {
+	var b strings.Builder
+	for _, c := range utf16.Encode([]rune(s)) {
+		switch {
+		case c == '\\' || c == '{' || c == '}':
+			b.WriteString(`\` + string(rune(c)))
+		case c < 0x80:
+			b.WriteByte(byte(c))
+		default:
+			fmt.Fprintf(&b, `\u%d?`, int16(c)) //nolint:gosec // the control word takes a signed 16-bit value
+		}
+	}
+	return b.String()
 }
 
 // The namespaces of the OpenDocument parts.

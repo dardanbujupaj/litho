@@ -259,6 +259,10 @@ func TestOfficeListsAndHashesAgree(t *testing.T) {
 			"sw/qa/extras/odfexport/data odt": 80, "sw/qa/extras/odfimport/data odt": 40, "sw/qa/extras/layout/data odt": 30,
 			"sw/qa/extras/odfexport/data fodt": 15, "sw/qa/extras/odfimport/data fodt": 10, "sw/qa/extras/layout/data fodt": 20,
 		},
+		"rtf": {
+			"sw/qa/extras/rtfexport/data": 180, "sw/qa/extras/rtfimport/data": 70, "sw/qa/extras/layout/data": 20,
+			"sw/qa/core/data/rtf/pass": 11, "sw/qa/writerfilter/filters-test/data/pass": 3,
+		},
 		"xlsx": {"sc/qa/unit/data/xlsx": 220, "chart2/qa/extras/data/xlsx": 60},
 		"ods":  {"sc/qa/unit/data/ods": 200, "sc/qa/unit/data/fods": 16, "chart2/qa/extras/data/ods": 40},
 		"csv":  {"sc/qa/unit/data/csv": 9},
@@ -266,7 +270,7 @@ func TestOfficeListsAndHashesAgree(t *testing.T) {
 		"odp":  {"sd/qa/unit/data/odp": 150, "sd/qa/unit/data": 20},
 	}
 	exts := map[string][]string{
-		"docx": {"docx"}, "odt": {"odt", "fodt"}, "xlsx": {"xlsx"}, "ods": {"ods", "fods"}, "csv": {"csv"},
+		"docx": {"docx"}, "rtf": {"rtf"}, "odt": {"odt", "fodt"}, "xlsx": {"xlsx"}, "ods": {"ods", "fods"}, "csv": {"csv"},
 		"pptx": {"pptx"}, "odp": {"odp", "fodp"},
 	}
 	// corePath is the LibreOffice core path of a fixture ID: a Writer test
@@ -285,6 +289,10 @@ func TestOfficeListsAndHashesAgree(t *testing.T) {
 			return "sd/qa/unit/data/" + name
 		case "oox":
 			return "oox/qa/unit/data/" + name
+		case "core":
+			return "sw/qa/core/data/" + ext + "/pass/" + name
+		case "writerfilter":
+			return "sw/qa/writerfilter/filters-test/data/pass/" + name
 		case "chart2":
 			return "chart2/qa/extras/data/" + ext + "/" + name
 		}
@@ -396,21 +404,24 @@ func TestFetchedOfficeListsAgree(t *testing.T) {
 	t.Parallel()
 
 	plain := regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
-	sources := map[string]struct {
+	sources := []struct {
+		name    string
 		pin     string
 		formats map[string][]string
 		licence []string
 	}{
-		"poi": {"POI_COMMIT", map[string][]string{
+		{"poi", "POI_COMMIT", map[string][]string{
 			"docx": {".docx", ".dotx"}, "xlsx": {".xlsx", ".xltx"}, "pptx": {".pptx", ".potx"},
 			"doc": {".doc"}, "xls": {".xls"}, "ppt": {".ppt"},
 		}, []string{"legal/LICENSE", "legal/NOTICE"}},
-		"openxmlsdk": {"OPENXMLSDK_COMMIT", map[string][]string{
+		{"openxmlsdk", "OPENXMLSDK_COMMIT", map[string][]string{
 			"docx": {".docx", ".dotx"}, "xlsx": {".xlsx", ".xltx"}, "pptx": {".pptx", ".potx"},
 		}, []string{"LICENSE"}},
-		"govdocs": {"GOVDOCS_THREADS", map[string][]string{"doc": {".doc"}, "xls": {".xls"}, "ppt": {".ppt"}}, nil},
+		{"govdocs", "GOVDOCS_THREADS", map[string][]string{"doc": {".doc"}, "xls": {".xls"}, "ppt": {".ppt"}}, nil},
+		{"govdocs", "GOVDOCS_RTF_THREADS", map[string][]string{"rtf": {".rtf"}}, nil},
 	}
-	for source, s := range sources {
+	for _, s := range sources {
+		source := s.name
 		for format, exts := range s.formats {
 			dir := filepath.Join(corpusSourceDir, source, format)
 			data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))

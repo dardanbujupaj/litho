@@ -193,6 +193,7 @@ func stressDocs() []stressDoc {
 			return os.WriteFile(filepath.Join(dir, "index.docx"), data, 0o644) //nolint:gosec // testdata is world-readable
 		}},
 	)
+	docs = append(docs, rtfStressDocs()...)
 	docs = append(docs, stressDoc{fmt.Sprintf("docx-%dpages", stressDocxPages), "index.docx", func(dir string) error {
 		data, err := stressDocx(stressDocxPages)
 		if err != nil {

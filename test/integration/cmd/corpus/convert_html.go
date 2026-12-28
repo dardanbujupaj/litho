@@ -298,14 +298,14 @@ func sourceFontDirs(fonts []string, format fixture.Format, installed []string) (
 }
 
 // judgedByMicrosoft reports whether Microsoft Office prints the references
-// of a format: DOCX, XLSX and PPTX (see "The application a conversion is
+// of a format: DOCX, RTF, XLSX and PPTX (see "The application a conversion is
 // judged against" in test/integration/README.md). Those are converted with
 // the faces Office has and the Gotenberg image lacks, [coreFontsDir], with
 // and with free faces that carry the advances of others,
 // [officeEquivalentDirs]; the others are judged by engines of the image,
 // which draw with its fonts alone.
 func judgedByMicrosoft(format fixture.Format) bool {
-	return format == fixture.FormatDOCX || format == fixture.FormatXLSX || format == fixture.FormatPPTX
+	return format == fixture.FormatDOCX || format == fixture.FormatRTF || format == fixture.FormatXLSX || format == fixture.FormatPPTX
 }
 
 // maxConvertedPages bounds the pages a converter feature renders of one

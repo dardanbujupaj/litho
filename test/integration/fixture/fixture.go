@@ -65,6 +65,7 @@ const (
 	FormatMarkdown Format = "markdown"
 	FormatDOCX     Format = "docx"
 	FormatODT      Format = "odt"
+	FormatRTF      Format = "rtf"
 	FormatXLSX     Format = "xlsx"
 	FormatODS      Format = "ods"
 	FormatCSV      Format = "csv"

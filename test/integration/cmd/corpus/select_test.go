@@ -244,6 +244,16 @@ func TestMetafileQualifies(t *testing.T) {
 	}
 }
 
+func TestRTFQualifies(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]bool{"a/fdo1.rtf": true, "a/CVE-2010-3333-1.rtf": false, "EDB-18754-1.rtf": false, "a/notCVE-1.rtf": true} {
+		if got := rtfQualifies(name); got != want {
+			t.Errorf("%s: qualifies %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestPlainIDAndWalkOrder(t *testing.T) {
 	t.Parallel()
 
