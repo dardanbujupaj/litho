@@ -638,7 +638,7 @@ func (d *document) recordTOCSource(s *story, n *layout.Node, rp resolvedPara, ow
 	if st, ok := d.styles.byID[rp.styleID]; ok {
 		src.style, src.id = styleKey(st.name), styleKey(st.id)
 	}
-	sp, _ := d.styles.paraStyle(rp.styleID)
+	sp := d.styles.paraStyle(rp.styleID)
 	if sp.outline != nil && *sp.outline < 9 {
 		src.styleLevel = *sp.outline + 1
 	}
@@ -1208,7 +1208,7 @@ func (d *document) entryParagraph(f *tocField, it tocItem) (*ooxml.Element, bool
 	}
 	ppr := wEl("pPr", nil)
 	id := d.styles.idByName(style)
-	sp, _ := d.styles.paraStyle(id)
+	sp := d.styles.paraStyle(id)
 	var right, left bool
 	for _, t := range sp.tabs {
 		if !t.clear {

@@ -179,6 +179,43 @@ func TestNumbering_SkippedLevelsCount(t *testing.T) {
 	}
 }
 
+// TestNumbering_StyleIndents indents the paragraphs of a style that names a
+// numbering: by the level, by what the style or one based on it states
+// itself, and by the level again where the paragraph names the numbering;
+// numbering 0 takes the indents off.
+func TestNumbering_StyleIndents(t *testing.T) {
+	t.Parallel()
+	numbering := `<w:numbering ` + nsDecl + `><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/>` +
+		`<w:pPr><w:ind w:left="1440" w:hanging="400"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`
+	const numPr = `<w:numPr><w:numId w:val="1"/></w:numPr>`
+	style := func(id, base, ppr string) string {
+		return `<w:style w:type="paragraph" w:styleId="` + id + `"><w:basedOn w:val="` + base + `"/><w:pPr>` + ppr + `</w:pPr></w:style>`
+	}
+	styles := stylesPart(style("Body", "", `<w:ind w:left="200" w:right="300"/>`) + style("Level", "Body", numPr) +
+		style("Own", "Body", numPr+`<w:ind w:left="600"/>`) + style("Child", "Level", `<w:ind w:left="800"/>`) + style("Grandchild", "Child", `<w:ind w:hanging="100"/>`) +
+		style("Out", "Child", `<w:numPr><w:numId w:val="0"/></w:numPr>`))
+	for _, tc := range []struct {
+		style, direct string
+		left, first   float64
+	}{
+		{"Level", "", 72, -20},
+		{"Own", "", 30, -20},
+		{"Child", "", 40, -20},
+		{"Grandchild", "", 40, -5},
+		{"Own", numPr, 72, -20},
+		{"Own", `<w:ind w:left="1000"/>`, 50, -20},
+		{"Out", "", 0, 0},
+		{"Body", `<w:numPr><w:numId w:val="0"/></w:numPr>`, 0, 0},
+	} {
+		b := build(t, `<w:p><w:pPr><w:pStyle w:val="`+tc.style+`"/>`+tc.direct+`</w:pPr><w:r><w:t>x</w:t></w:r></w:p>`,
+			map[string]string{"word/styles.xml": styles, "word/numbering.xml": numbering})
+		st := b.d.resolvePara(b.d.parseParaProps(b.d.root.Child(w, "body").Child(w, "p").Child(w, "pPr")), nil).pp
+		if *st.indLeft != tc.left || *st.firstLine != tc.first || *st.indRight != 15 {
+			t.Errorf("%s %s: indents %v %v %v, want %v %v 15", tc.style, tc.direct, *st.indLeft, *st.firstLine, *st.indRight, tc.left, tc.first)
+		}
+	}
+}
+
 // TestNumbering_LabelSlots sets a label's characters in the typefaces of
 // their slots, as Word prints them: the number of decimalEnclosedCircle
 // and a bullet under hint eastAsia in the East Asian typeface, MS Mincho

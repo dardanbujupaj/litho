@@ -90,7 +90,12 @@ type styleSheet struct {
 // mergedStyle is the properties of a style merged along its chain.
 type mergedStyle struct {
 	ppr paraProps
-	rpr runProps
+	// base and own are ppr in two parts when a style of the chain states a
+	// numbering (17.3.1.19 numPr): what the styles before it state, then what
+	// it and those after it do. The numbering's paragraph properties lay
+	// between them ([document.resolvePara]). Both are nil otherwise.
+	base, own *paraProps
+	rpr       runProps
 	// table is what a table style has besides, nil for one of another type.
 	table *mergedTable
 	// cycle marks a style whose chain comes back to a style in it, and so
@@ -184,10 +189,21 @@ func (s *styleSheet) merge(id string) *mergedStyle {
 			// stop shares its parent's.
 			cost += int64(len(m.ppr.tabs)+n) * int64(unsafe.Sizeof(tabSpec{}))
 		}
+		base, own := m.base, m.own
+		later := own != nil && st.ppr != nil
+		if p := st.ppr; p != nil && (p.numID != nil || p.ilvl != nil) {
+			base, own, later = &m.ppr, p, false
+		}
+		if later {
+			cost += int64(unsafe.Sizeof(paraProps{})) + int64(len(own.tabs)+len(st.ppr.tabs))*int64(unsafe.Sizeof(tabSpec{}))
+		}
 		if s.mem.Charge(cost, "styles") != nil {
 			break // the refusal ends the conversion
 		}
-		m = &mergedStyle{ppr: m.ppr.merge(st.ppr), rpr: m.rpr.merge(st.rpr), table: m.table.merge(st), cycle: cycle}
+		if later {
+			own = new(own.merge(st.ppr))
+		}
+		m = &mergedStyle{ppr: m.ppr.merge(st.ppr), base: base, own: own, rpr: m.rpr.merge(st.rpr), table: m.table.merge(st), cycle: cycle}
 		if !cycle || st == first {
 			s.merged[st.id] = m
 		}
@@ -408,18 +424,23 @@ func hasAttr(e *ooxml.Element, local string) bool {
 	return ok
 }
 
-// paraStyle returns the paragraph and run properties of paragraph style
-// id merged along its chain; an unknown id takes the default paragraph
-// style (17.7.4.17).
-func (s *styleSheet) paraStyle(id string) (paraProps, runProps) {
+// paraStyle returns the paragraph properties of paragraph style id merged
+// along its chain; an unknown id takes the default paragraph style
+// (17.7.4.17).
+func (s *styleSheet) paraStyle(id string) paraProps {
+	return s.mergedPara(id).ppr
+}
+
+// mergedPara returns the paragraph style id merged along its chain, as
+// [styleSheet.paraStyle] finds it.
+func (s *styleSheet) mergedPara(id string) *mergedStyle {
 	if _, ok := s.byID[id]; !ok || s.byID[id].typ != "paragraph" {
 		id = s.defaultPara
 	}
 	if st, ok := s.byID[id]; !ok || st.typ != "paragraph" {
-		return paraProps{}, runProps{}
+		return &mergedStyle{}
 	}
-	m := s.merge(id)
-	return m.ppr, m.rpr
+	return s.merge(id)
 }
 
 // isHyperlink reports the character style Word links take, the one

@@ -638,22 +638,41 @@ type resolvedPara struct {
 }
 
 // resolvePara resolves the properties of a paragraph with direct
-// properties direct inside the conditional formatting c.
+// properties direct inside the conditional formatting c. The properties of
+// a list level lie over what precedes the numbering that names it: over
+// the whole style for a numbering the paragraph states, over the styles
+// before the one that states it otherwise, whose own indents and tab
+// stops win. Numbering 0, which takes a paragraph out of its style's list
+// (17.9.18 numId), sets the left and first-line indents to none the same
+// way.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 470/470116.docx: its heading styles name a numbering of
+//     levels indented 1152 and 1296 twips, hanging 432 and 576, and state
+//     left indents of 432 and 576 themselves: Word prints their numbers at
+//     the margin.
+//   - govdocs/docx 883/883596.docx: headings of styles made alike print at
+//     the margin too, and so does the one of a style based on them that
+//     states numbering 0 alone.
+//   - litho/docx numbering-restart: "No number here", a List Paragraph of
+//     a left indent of 720 twips that states numbering 0, prints at the
+//     margin.
 func (d *document) resolvePara(direct *paraProps, c *cond) resolvedPara {
 	ss := d.styles
 	styleID := direct.style
 	if st, ok := ss.byID[styleID]; !ok || st.typ != "paragraph" {
 		styleID = ss.defaultPara
 	}
-	sp, sr := ss.paraStyle(styleID)
+	ms := ss.mergedPara(styleID)
+	sp := &ms.ppr
 	pp := ss.defPara
 	run := ss.defRun
 	if c != nil {
 		pp = pp.merge(&c.ppr)
 		run = run.merge(&c.rpr)
 	}
-	pp = pp.merge(&sp)
-	run = run.merge(&sr)
+	run = run.merge(&ms.rpr)
 	rp := resolvedPara{styleID: styleID}
 	// The numbering a paragraph names directly, else its style's.
 	numID, ilvl := sp.numID, sp.ilvl
@@ -669,8 +688,19 @@ func (d *document) resolvePara(direct *paraProps, c *cond) resolvedPara {
 			if ilvl != nil {
 				rp.ilvl = *ilvl
 			}
-			pp = pp.merge(ni.levelOf(rp.ilvl).ppr)
 		}
+	}
+	var level *paraProps
+	switch {
+	case rp.num != nil:
+		level = rp.num.levelOf(rp.ilvl).ppr
+	case numID != nil && *numID == 0:
+		level = &paraProps{indLeft: new(0.0), firstLine: new(0.0)}
+	}
+	if level != nil && direct.numID == nil && direct.ilvl == nil && ms.own != nil {
+		pp = pp.merge(ms.base).merge(level).merge(ms.own)
+	} else {
+		pp = pp.merge(sp).merge(level)
 	}
 	pp = pp.merge(direct)
 	// An indent in character units counts the characters of the
