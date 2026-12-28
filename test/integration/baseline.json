@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T18:10:36Z",
+  "captured_at": "2026-12-28T19:17:21Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -34081,13 +34081,13 @@
               "text_f1": 1
             },
             "sc/functions.ods": {
-              "layout": 0.9949,
+              "layout": 0.9951,
               "link_recall": 1,
-              "missing_words": 6,
+              "missing_words": 5,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 0.9973
+              "text_f1": 0.9976
             },
             "sc/hard-recalc.ods": {
               "layout": 0.9971,
@@ -143409,7 +143409,7 @@
               "text_f1": 1
             },
             "spreadsheet/FormulaEvalTestData_Copy.xlsx": {
-              "layout": 0.9388,
+              "layout": 0.9392,
               "link_recall": 1,
               "missing_words": 19,
               "outline_recall": 1,
