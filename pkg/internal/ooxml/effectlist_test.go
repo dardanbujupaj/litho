@@ -115,3 +115,25 @@ func TestParseTextPaint(t *testing.T) {
 		t.Errorf("paint %+v, solid %+v, want red at 0.75 and no paint", p, solid)
 	}
 }
+
+func TestHasGroupEffects(t *testing.T) {
+	for _, tc := range []struct {
+		name, pr string
+		want     bool
+	}{
+		{"none", ``, false},
+		{"empty list", `<a:effectLst/>`, false},
+		{"shadow", `<a:effectLst><a:outerShdw dist="38100"><a:prstClr val="black"/></a:outerShdw></a:effectLst>`, true},
+		{"container", `<a:effectDag><a:blur rad="12700"/></a:effectDag>`, true},
+		{"front camera", `<a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>`, false},
+		{"turned camera", `<a:scene3d><a:camera prst="orthographicFront"><a:rot lat="0" lon="2700000" rev="0"/></a:camera></a:scene3d>`, true},
+		{"other camera", `<a:scene3d><a:camera prst="isometricTopUp"/></a:scene3d>`, true},
+	} {
+		if got := HasGroupEffects(mustParse(t, `<a:grpSpPr `+effectNS+`>`+tc.pr+`</a:grpSpPr>`)); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if HasGroupEffects(nil) {
+		t.Error("a group without properties has effects")
+	}
+}

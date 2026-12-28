@@ -749,6 +749,9 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 		}
 		*out = append(*out, l)
 	case "grpSp":
+		if ooxml.HasGroupEffects(obj.Child(nsXDR, "grpSpPr")) {
+			r.warn(warn.ContentUnsupported, warn.Omitted, ooxml.GroupEffectsUndrawn)
+		}
 		for k, box := range groupMembers(obj, typeset.Rect{X: x, Y: y, Width: bw, Height: bh}) {
 			if k.Local == "graphicFrame" {
 				if l, ok := w.chartLeaf(part, k, box.X, box.Y, box.Width, box.Height); ok {

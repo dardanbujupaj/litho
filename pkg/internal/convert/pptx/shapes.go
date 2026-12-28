@@ -532,6 +532,9 @@ func (r *reader) group(c *shapeCtx, el *ooxml.Element) (*slides.Shape, error) {
 	s := &slides.Shape{Kind: slides.KindGroup, Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
 	pr := kid(el, "grpSpPr")
+	if ooxml.HasGroupEffects(pr) {
+		r.warn(warn.ContentUnsupported, warn.Omitted, ooxml.GroupEffectsUndrawn)
+	}
 	p, ok := readXfrm(pr.Child(ooxml.NSA, "xfrm"))
 	if ok {
 		s.Box, s.Rotation, s.FlipH, s.FlipV, s.Child = p.box, p.rot, p.flipH, p.flipV, p.child

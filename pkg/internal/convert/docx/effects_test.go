@@ -5,10 +5,12 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -202,5 +204,18 @@ func TestShapePresetShadow(t *testing.T) {
 	doc = shapeDoc(t, `<a:effectLst><a:prstShdw prst="shdw21" dist="127000"><a:srgbClr val="808080"/></a:prstShdw></a:effectLst>`)
 	if len(doc.Warnings) != 1 || !strings.Contains(doc.Warnings[0].Message, "preset shadow shdw21") {
 		t.Errorf("warnings %v, want one on shdw21", doc.Warnings)
+	}
+}
+
+func TestGroupEffectsWarn(t *testing.T) {
+	t.Parallel()
+	for _, fx := range []string{"", `<a:effectLst><a:outerShdw dist="38100"><a:prstClr val="black"/></a:outerShdw></a:effectLst>`} {
+		body := `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="g"/>` +
+			`<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">` +
+			`<wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm>` + fx + `</wpg:grpSpPr><wps:wsp><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></wps:spPr><wps:bodyPr/></wps:wsp></wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
+		doc := convertBytes(t, docx(t, body, nil), office.Options{})
+		if got := slices.ContainsFunc(doc.Warnings, func(w typeset.Warning) bool { return w.Message == ooxml.GroupEffectsUndrawn }); got != (fx != "") {
+			t.Errorf("effects %q: warnings %v", fx, doc.Warnings)
+		}
 	}
 }

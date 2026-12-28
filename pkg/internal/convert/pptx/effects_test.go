@@ -3,11 +3,13 @@ package pptx
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -438,5 +440,16 @@ func TestEffects_RunPaint(t *testing.T) {
 				t.Errorf("warnings %v, want one on %q", warnings, tc.warn)
 			}
 		})
+	}
+}
+
+func TestEffects_GroupWarns(t *testing.T) {
+	t.Parallel()
+	for _, fx := range []string{"", `<a:effectLst><a:outerShdw dist="38100"><a:prstClr val="black"/></a:outerShdw></a:effectLst>`} {
+		_, warnings := readDeck(t, testDeck{slides: []testSlide{{tree: `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="6" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm>` + fx + `</p:grpSpPr>` +
+			`<p:sp><p:nvSpPr><p:cNvPr id="7" name="M"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:sp></p:grpSp>`}}})
+		if got := slices.ContainsFunc(warnings, func(w typeset.Warning) bool { return w.Message == ooxml.GroupEffectsUndrawn }); got != (fx != "") {
+			t.Errorf("effects %q: warnings %v", fx, warnings)
+		}
 	}
 }

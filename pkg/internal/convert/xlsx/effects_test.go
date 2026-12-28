@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -103,5 +104,21 @@ func TestDrawing_ShapePresetShadow(t *testing.T) {
 	if len(grays) != 2 || math.Abs(grays[0]-(0x80/255.0+0.4)) > 1e-9 || math.Abs(grays[1]-0x80/255.0) > 1e-9 ||
 		math.Abs(moves[0]-12) > 1e-9 || math.Abs(moves[1]-6) > 1e-9 {
 		t.Errorf("copies in grays %v moved %v, want the far one at 0.902 12 points right, then 0.502 6 points right", grays, moves)
+	}
+}
+
+func TestDrawing_GroupEffectsWarn(t *testing.T) {
+	t.Parallel()
+	for _, fx := range []string{"", `<a:effectLst><a:outerShdw dist="38100"><a:prstClr val="black"/></a:outerShdw></a:effectLst>`} {
+		files := workbookFiles([]testSheet{{
+			name: "S", xml: `<sheetData/><drawing r:id="rIdD"/>`,
+			rels: `<Relationship Id="rIdD" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>`,
+		}}, minimalStyles, "", "", map[string]string{"xl/drawings/drawing1.xml": `<xdr:wsDr ` + drawingNS + `><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="914400" cy="914400"/>` +
+			`<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="9" name="G"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm>` + fx + `</xdr:grpSpPr>` +
+			`<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="Box"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></xdr:spPr></xdr:sp></xdr:grpSp>` +
+			`<xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>`})
+		if _, warnings := readBytes(t, zipFiles(t, files)); hasWarning(warnings, ooxml.GroupEffectsUndrawn) != (fx != "") {
+			t.Errorf("effects %q: warnings %v", fx, warnings)
+		}
 	}
 }

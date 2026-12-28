@@ -864,8 +864,12 @@ func (d *document) group(s *story, g *ooxml.Element, st *css.Style, w, h float64
 	gs.Width, gs.Height = css.Pts(w), css.Pts(h)
 	gs.Position = css.Relative
 	gs.LineHeight = css.Dimension{Kind: css.Normal}
+	pr := g.Child(ooxml.NSWPG, "grpSpPr")
+	if ooxml.HasGroupEffects(pr) {
+		d.warn(warn.ContentUnsupported, warn.Omitted, ooxml.GroupEffectsUndrawn)
+	}
 	var offX, offY, extX, extY float64
-	if x := g.Child(ooxml.NSWPG, "grpSpPr").Child(ooxml.NSA, "xfrm"); x != nil {
+	if x := pr.Child(ooxml.NSA, "xfrm"); x != nil {
 		offX, _ = ooxml.EMU(attrOr(x.Child(ooxml.NSA, "chOff"), "x"))
 		offY, _ = ooxml.EMU(attrOr(x.Child(ooxml.NSA, "chOff"), "y"))
 		extX, _ = ooxml.EMU(attrOr(x.Child(ooxml.NSA, "chExt"), "cx"))

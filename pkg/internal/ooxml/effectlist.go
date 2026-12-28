@@ -63,6 +63,24 @@ func ParseEffectList(spPr, style *Element, theme *Theme) EffectList {
 	return l
 }
 
+// GroupEffectsUndrawn is the warning for a group whose properties
+// [HasGroupEffects] reports.
+const GroupEffectsUndrawn = "the effects and 3-D scene of a group of shapes are not drawn"
+
+// HasGroupEffects reports effects, or a 3-D scene seen otherwise than from
+// the front, in a group's properties grpSpPr (ECMA-376 Part 1,
+// 20.1.2.2.22): they apply to its members drawn together, which the
+// converters do not.
+func HasGroupEffects(grpSpPr *Element) bool {
+	for _, n := range []string{"effectLst", "effectDag"} {
+		if len(grpSpPr.Child(NSA, n).Kids()) > 0 {
+			return true
+		}
+	}
+	cam := grpSpPr.Child(NSA, "scene3d").Child(NSA, "camera")
+	return cam != nil && (attrOr(cam, "prst") != "orthographicFront" || cam.Child(NSA, "rot") != nil)
+}
+
 // ParseTextEffects reads the effects of a WordprocessingML run's
 // properties rPr: w14:glow, w14:shadow and w14:reflection (MS-DOCX,
 // 2.6.1.4, 2.6.1.27, 2.6.1.24), their attributes and colours those of
