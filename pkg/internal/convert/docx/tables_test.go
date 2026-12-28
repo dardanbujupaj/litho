@@ -128,17 +128,18 @@ func TestTables_LegacyIndent(t *testing.T) {
 // one in a cell, keep the automatic margins.
 func TestTables_CentredWiderThanColumn(t *testing.T) {
 	t.Parallel()
-	table := func(w int, cell string) string {
-		return fmt.Sprintf(`<w:tbl><w:tblPr><w:tblW w:w="%d" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="%d"/></w:tblGrid><w:tr><w:tc>%s<w:p/></w:tc></w:tr></w:tbl>`, w, w, cell)
+	sized := func(width string, w int, cell string) string {
+		return fmt.Sprintf(`<w:tbl><w:tblPr><w:tblW %s/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="%d"/></w:tblGrid><w:tr><w:tc>%s<w:p/></w:tc></w:tr></w:tbl>`, width, w, cell)
 	}
+	table := func(w int, cell string) string { return sized(fmt.Sprintf(`w:w="%d" w:type="dxa"`, w), w, cell) }
 	auto := css.Dimension{Kind: css.Auto}
 	page := `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1800" w:bottom="720" w:left="1800"/></w:sectPr>`
-	b := build(t, table(10080, table(12000, ""))+`<w:p/>`+table(4000, "")+page, styled(nil))
+	b := build(t, table(10080, table(12000, ""))+`<w:p/>`+table(4000, "")+`<w:p/>`+sized(`w:w="5000" w:type="pct"`, 9000, "")+page, styled(nil))
 	tables := role(b.root, "Table")
-	if len(tables) != 3 {
-		t.Fatalf("%d tables, want 3", len(tables))
+	if len(tables) != 4 {
+		t.Fatalf("%d tables, want 4", len(tables))
 	}
-	for i, want := range []css.Dimension{css.Pts(-36), auto, auto} {
+	for i, want := range []css.Dimension{css.Pts(-36), auto, auto, css.Pts(-9)} {
 		if m := tables[i].Style.Margin[css.Left]; m != want {
 			t.Errorf("table %d: left margin %v, want %v", i, m, want)
 		}

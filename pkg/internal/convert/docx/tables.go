@@ -763,7 +763,13 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 		case "center":
 			tableSt.Margin[css.Left], tableSt.Margin[css.Right] = css.Dimension{Kind: css.Auto}, css.Dimension{Kind: css.Auto}
 			if tp.floating == nil && d.inCell == 0 && d.nested == 0 && d.page != nil && width > d.page.columnWidth() {
-				d.centreTable(tableSt, "text")
+				// A table of fixed layout is as wide as its grid at least,
+				// whatever share of the column it asks for.
+				w := width
+				if tableSt.TableLayout != css.TableFixed {
+					w = pointsOf(tableSt.Width)
+				}
+				d.centreTable(tableSt, "text", w)
 			}
 		case "right", "end":
 			tableSt.Margin[css.Left] = css.Dimension{Kind: css.Auto}
@@ -1630,7 +1636,7 @@ func (d *document) floatTable(st *css.Style, f *ooxml.Element) {
 	case "center":
 		st.Float = css.FloatNone
 		st.Margin[css.Left], st.Margin[css.Right] = css.Dimension{Kind: css.Auto}, css.Dimension{Kind: css.Auto}
-		d.centreTable(st, attrOr(f, "horzAnchor"))
+		d.centreTable(st, attrOr(f, "horzAnchor"), pointsOf(st.Width))
 		tableOffset(st, f)
 		return
 	}
@@ -1823,7 +1829,7 @@ func tablePlacement(f *ooxml.Element, outdent float64) placement {
 	return p
 }
 
-// centreTable centres the table st, of a width in points, on the area
+// centreTable centres the table st, w points wide, on the area
 // anchor names, a floating table's horzAnchor (17.4.58: the text column by
 // default, the margins or the page), as Word places it: a table wider than the area
 // reaches past both its edges by the same amount, where the auto margins
@@ -1837,8 +1843,12 @@ func tablePlacement(f *ooxml.Element, outdent float64) placement {
 //   - openxmlsdk/docx v2FxTestFiles/wordprocessing/O12_templates/WeeklyApptSheet_TP10169564.dotx:
 //     Word prints a 504-point table of jc center, in the flow, 36 points
 //     left of margins 432 points apart.
-func (d *document) centreTable(st *css.Style, anchor string) {
-	if d.page == nil || st.Width.Kind != css.Points {
+//   - govdocs/docx 523/523860.docx and poi/docx document/Bug54771a.docx:
+//     so does a table of jc center and a tblW of 100% whose grid is wider
+//     than the column, 477 points on 468 starting 4.5 points left of the
+//     margin.
+func (d *document) centreTable(st *css.Style, anchor string, w float64) {
+	if d.page == nil || w <= 0 {
 		return
 	}
 	rel := anchor
@@ -1846,9 +1856,17 @@ func (d *document) centreTable(st *css.Style, anchor string) {
 		rel = "column"
 	}
 	left, width := hArea(d.page, rel)
-	x := left + float64((width-st.Width.Value)/2)
+	x := left + float64((width-w)/2)
 	st.Margin[css.Left] = css.Pts(x - d.page.margin[css.Left] - d.page.gutter)
 	st.Margin[css.Right] = css.Dimension{Kind: css.Auto}
+}
+
+// pointsOf returns the length v in points, 0 for one of another kind.
+func pointsOf(v css.Dimension) float64 {
+	if v.Kind != css.Points {
+		return 0
+	}
+	return v.Value
 }
 
 // tableOffset moves a floating table anchored to the text (17.4.58
