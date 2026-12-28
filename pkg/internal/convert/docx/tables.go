@@ -680,7 +680,7 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	tableSt.BoxDecorationBreak = css.DecorationCloneAll
 	tableSt.TableLayout = css.TableFixed
 	tableSt.LineHeight = css.Dimension{Kind: css.Normal}
-	spaced := tp.cellSpacing != nil && *tp.cellSpacing > 0
+	spaced := tp.spaced()
 	if spaced {
 		d.spaceCells(tableSt, *tp.cellSpacing, tp.borders)
 	}
@@ -1336,6 +1336,26 @@ func spans(rows [][]*cellRef) bool {
 	return false
 }
 
+// spaced reports whether the cells of a table of properties tp stand apart,
+// each with borders of its own inside the table's: any cell spacing a table
+// states (tblCellSpacing) sets them apart, 0 too, which leaves no room
+// between their borders and the table's.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 523/523860.docx: Word prints the outset borders of 0.75
+//     points of a table of spacing 0 side by side, the table's FFFFE1 along
+//     its top from 164.05 to 164.8 and its cells' A0A0A0 from 164.8 to
+//     165.55, one row's FFFFE1 bottom from 242.08 to 242.83 and the next
+//     row's A0A0A0 top from there to 243.58.
+//   - poi/docx document/bug57031.docx, govdocs/docx 633/633495.docx and
+//     openxmlsdk/docx comment.docx: the text of their tables of spacing 0,
+//     of single borders and of outset ones, falls where Word prints it with
+//     each cell's borders apart, and above it with them collapsed.
+func (tp *tableProps) spaced() bool {
+	return tp.cellSpacing != nil
+}
+
 // cellsShading returns the shading that fills the cells of the table of
 // properties tp, its own properties direct over its style's, whose
 // shading is styleShading: Word fills the cells of a table without cell
@@ -1348,7 +1368,7 @@ func spans(rows [][]*cellRef) bool {
 //     tables-floating: Word prints white the cells without their own
 //     shading of tables whose tblPr sets a light fill.
 func cellsShading(tp, direct *tableProps, styleShading *css.Color) *css.Color {
-	if direct.shading != nil && (tp.cellSpacing == nil || *tp.cellSpacing <= 0) {
+	if direct.shading != nil && !tp.spaced() {
 		return styleShading
 	}
 	return tp.shading

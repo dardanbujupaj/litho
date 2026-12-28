@@ -787,10 +787,8 @@ const maxColSpan = 1000
 // it, its cell spacing in the separated borders model (half the CSS
 // border spacing: Word keeps the spacing on each side of a cell,
 // 17.4.45 tblCellSpacing), and the indent of its containers. A table in
-// the separated model keeps a cell spacing of at least a twip, so that
-// the table's borders and its cells' are drawn apart, a 3-D border in
-// Word's two shades, as Word draws a table of cellspacing="0": a table
-// of no cell spacing would collapse them into one line.
+// the separated model states a spacing of 0 too: the table's borders and
+// its cells' are then drawn apart ([tableProps.spaced]).
 //
 // # Corpus evidence
 //
@@ -818,7 +816,7 @@ func (hb *htmlBody) tableProps(n *dom.Node) []*ooxml.Element {
 			out = append(out, borders)
 		}
 		if a.BorderCollapse == css.SeparateBorders {
-			out = append(out, hb.el("tblCellSpacing", "w", strconv.Itoa(max(1, twips(a.BorderSpacing[0]/2))), "type", "dxa"))
+			out = append(out, hb.el("tblCellSpacing", "w", strconv.Itoa(max(0, twips(a.BorderSpacing[0]/2))), "type", "dxa"))
 		}
 	}
 	if hb.indent[0] != 0 {

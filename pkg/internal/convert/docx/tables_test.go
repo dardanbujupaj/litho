@@ -325,6 +325,29 @@ func TestTables_CellSpacing(t *testing.T) {
 	}
 }
 
+// TestTables_CellSpacingOfZero locks that a table stating a cell spacing of 0
+// keeps its cells' borders apart from each other's and from its own, where
+// one stating none collapses them.
+func TestTables_CellSpacingOfZero(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		spacing string
+		model   css.BorderCollapse
+		table   css.Color
+		cell    css.Color
+	}{
+		{`<w:tblCellSpacing w:w="0" w:type="dxa"/>`, css.SeparateBorders, spacedLight, spacedDark},
+		{``, css.CollapseBorders, css.Color{}, css.Color{A: 1}},
+	} {
+		b := build(t, `<w:tbl><w:tblPr>`+tc.spacing+`<w:tblBorders><w:top w:val="outset" w:sz="6" w:color="auto"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>`+
+			`<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="outset" w:sz="6" w:color="auto"/></w:tcBorders></w:tcPr><w:p/></w:tc></w:tr></w:tbl>`, nil)
+		table, cell := role(b.root, "Table")[0].Style, role(b.root, "TD")[0].Style
+		if table.BorderCollapse != tc.model || table.BorderSpacing != [2]float64{} || table.Border[css.Top].Color != tc.table || cell.Border[css.Top].Color != tc.cell {
+			t.Errorf("%q: model %v spacing %v table %v cell %v", tc.spacing, table.BorderCollapse, table.BorderSpacing, table.Border[css.Top].Color, cell.Border[css.Top].Color)
+		}
+	}
+}
+
 // TestTables_Floating locks where a floating table of the body is placed
 // (17.4.58 tblpPr): at its offsets or alignments in the areas its anchors
 // name, as Word places an anchored drawing, whether a paragraph follows
