@@ -1472,13 +1472,8 @@ func (rd *renderer) officeCut(d *dim, items []item, blocks []*block, st TextStyl
 			if len(r) < 2 {
 				continue
 			}
-			for n := len(r) - 1; n >= 1; n-- {
-				t := string(r[:n])
-				if c := rd.measure(t, st, 0); fits(c) || n == 1 {
-					short, text = c, t
-					break
-				}
-			}
+			text = string(r[:longestStart(len(r), func(n int) bool { return fits(rd.measure(string(r[:n]), st, 0)) })])
+			short = rd.measure(text, st, 0)
 		}
 		if short == nil {
 			continue
@@ -1609,14 +1604,10 @@ const officeTurnedPitch = 0.79
 // (officeLabelGap) to the chart's bottom edge, where chart2 cuts by an
 // average character (truncateLabel).
 //
-// The search bisects the start's length, so it lays out the label as many
-// times as the length halves: 17 for a full cell's 32,767 characters. A
-// turned label of one line is never shorter for a longer start, so
-// whether a start fits falls once from true to false and the bisection
-// finds the longest. A label that wraps in the measure's width may gain
-// a line for a shorter start, so there the test is not monotone: the
-// search returns a start that fits, not always the longest, or its first
-// rune when none it tries fits.
+// A turned label of one line is never shorter for a longer start, so the
+// search finds the longest that fits ([longestStart]). A label that wraps in
+// the measure's width may gain a line for a shorter start: the search then
+// returns a start that fits, not always the longest.
 //
 // # Corpus evidence
 //
@@ -1638,22 +1629,25 @@ func (rd *renderer) powerPointTruncate(s string, room float64, measure func(stri
 	if len(r) < 2 || fits(measure(s)) {
 		return s, nil
 	}
-	// lo fits or is the shortest start kept; hi is known not to fit.
-	lo, hi := 1, len(r)
-	var best *block
+	t := string(r[:longestStart(len(r), func(n int) bool { return fits(measure(string(r[:n]) + officeEllipsis)) })]) + officeEllipsis
+	return t, measure(t)
+}
+
+// longestStart returns the length of the longest start of a text of n runes,
+// too long whole, that fits, 1 when none does. It bisects the length, so it
+// lays out the text as many times as the length halves, 15 for a full cell's
+// 32,767 characters, each time half as much of it while none fits.
+func longestStart(n int, fits func(n int) bool) int {
+	lo, hi := 1, n
 	for lo < hi-1 {
 		mid := lo + (hi-lo)/2
-		if c := measure(string(r[:mid]) + officeEllipsis); fits(c) {
-			lo, best = mid, c
+		if fits(mid) {
+			lo = mid
 		} else {
 			hi = mid
 		}
 	}
-	t := string(r[:lo]) + officeEllipsis
-	if best == nil {
-		best = measure(t)
-	}
-	return t, best
+	return lo
 }
 
 // truncateLabel shortens s, w points wide, by excess points as chart2

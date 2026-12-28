@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -1441,6 +1443,46 @@ func TestPowerPointTruncate(t *testing.T) {
 		if layouts > 17 {
 			t.Errorf("powerPointTruncate(%d runes) laid out %d texts, want at most 17", len([]rune(tt.in)), layouts)
 		}
+	}
+}
+
+// TestOfficeCut cuts turned labels too long for the room under the plot area
+// to the longest start of their first word that fits, its first rune when none
+// does, and lays out a word of a full cell a few times, not once a character.
+// The labels stand upright in a room of 100 points, each letter 10 long.
+func TestOfficeCut(t *testing.T) {
+	st := TextStyle{Size: 10, Rotation: -90, Color: typeset.Black}
+	const height = 300.0
+	for _, tt := range []struct {
+		name, in, want string
+		room           float64
+	}{
+		{"word that fits", "xxxx", "", 100},
+		{"first word", "xxxx xxxxxxxx", "xxxx", 100},
+		{"start of a word", strings.Repeat("x", 11), strings.Repeat("x", 10), 100},
+		{"full cell", strings.Repeat("x", 32_767), strings.Repeat("x", 10), 100},
+		{"no room", "xxx", "x", 5},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rd := &renderer{ctx: context.Background(), fonts: ahem(t), c: &Chart{Rules: OfficeRules}}
+			rd.page.Height = height
+			d := &dim{}
+			d.inner.Y = height - officePad - height*officeTurnedPlot - tt.room
+			// A label that never fits makes the axis cut.
+			items := []item{{text: tt.in}, {text: strings.Repeat("y", 200)}}
+			blocks := []*block{rd.measure(items[0].text, st, 0), rd.measure(items[1].text, st, 0)}
+			start := time.Now()
+			drawn := rd.officeCut(d, items, blocks, st, 0)
+			if e := time.Since(start); e > testlimit.Duration(time.Second) {
+				t.Errorf("took %v", e)
+			}
+			if len(drawn) != 2 || (drawn[0] == nil) != (tt.want == "") {
+				t.Fatalf("drawn = %v, want a cut label: %v", drawn, tt.want != "")
+			}
+			if want := float64(len(tt.want) * 10); tt.want != "" && math.Abs(blocks[0].w-want) > 0.01 {
+				t.Errorf("label kept %v points long, want %v", blocks[0].w, want)
+			}
+		})
 	}
 }
 
