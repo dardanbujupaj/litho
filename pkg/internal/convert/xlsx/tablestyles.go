@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -27,9 +29,11 @@ const (
 // Part 1, 18.8.14): only what it sets.
 type dxf struct {
 	bold, italic *bool
-	color        *css.Color
-	fill         *css.Color
-	border       [6]*sheet.Border
+	// size is the font's size in points, 0 for none.
+	size   float64
+	color  *css.Color
+	fill   *css.Color
+	border [6]*sheet.Border
 }
 
 // tableStyle is a table style (ECMA-376 Part 1, 18.8.40): the format of
@@ -40,7 +44,7 @@ type tableStyle struct {
 }
 
 // readDxf reads a differential format (ECMA-376 Part 1, 18.8.14): its
-// font's weight, slant and colour, its fill's colour (a solid fill's
+// font's weight, slant, size and colour, its fill's colour (a solid fill's
 // background colour, else its pattern colour, as LibreOffice reads a
 // differential fill) and its border lines.
 func (r *reader) readDxf(e *ooxml.Element) *dxf {
@@ -53,6 +57,9 @@ func (r *reader) readDxf(e *ooxml.Element) *dxf {
 		if i := f.Child(nsMain, "i"); i != nil {
 			v := ooxml.Toggle(i)
 			d.italic = &v
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(attr(f.Child(nsMain, "sz"), "val")), 64); err == nil && v > 0 {
+			d.size = min(v, maxFontSize)
 		}
 		if c, ok := r.color(f.Child(nsMain, "color")); ok {
 			d.color = &c
@@ -161,13 +168,24 @@ type tableInfo struct {
 const maxTableCells = 1 << 16
 
 // styleTable applies the table style ts to the cells of table t, over
-// their own style: its fill where the cell has none, its font weight,
-// slant and colour where the cell keeps the Normal style's, its borders
-// where the cell draws none. Each attribute comes from the first element
+// their own style: its fill where the cell has none, its font weight, slant,
+// size and colour where the cell keeps the Normal style's, its borders where
+// the cell draws none. Each attribute comes from the first element
 // of the table that sets it, in LibreOffice's order: the header row's
 // last and first cells, the header and total rows, the first and last
 // columns, the row and column stripes outside the total row, the whole
 // table.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/xlsx O12_templates: Excel prints a table's cells of the
+//     Normal font at the size of the table style's format. The header row's
+//     wins over the whole table's: EmployeeTimeCard_TP10192140.xltx, Normal
+//     7.5, prints its header rows at 9, FamilyBudget_TP10188408.xltx its
+//     headers of 9 at 6.8 points and its rows of 8 at 6.1, the page scaled.
+//     A row stripe's does too: ExpenseBudget_TP10089940.xltx, Normal 11,
+//     whole table 9 and stripes 8, prints 8, ShiftSchedule_TP10192013.xltx,
+//     8 and 7.5, prints 7.5.
 func (w *sheetReader) styleTable(ts *tableStyle, t tableInfo) {
 	area := t.area
 	cache := map[styleKey]*sheet.Style{}
@@ -230,9 +248,30 @@ fill:
 // overlay is what a table style gives one cell.
 type overlay struct {
 	bold, italic, hasBold, hasItalic bool
-	color, fill                      css.Color
-	hasColor, hasFill                bool
-	border                           [4]sheet.Border
+	// size is a font size in points, 0 for none.
+	size              float64
+	color, fill       css.Color
+	hasColor, hasFill bool
+	border            [4]sheet.Border
+}
+
+// add gives o each font and fill attribute d sets and o has not.
+func (o *overlay) add(d *dxf) {
+	if !o.hasBold && d.bold != nil {
+		o.bold, o.hasBold = *d.bold, true
+	}
+	if !o.hasItalic && d.italic != nil {
+		o.italic, o.hasItalic = *d.italic, true
+	}
+	if !o.hasColor && d.color != nil {
+		o.color, o.hasColor = *d.color, true
+	}
+	if !o.hasFill && d.fill != nil {
+		o.fill, o.hasFill = *d.fill, true
+	}
+	if o.size == 0 {
+		o.size = d.size
+	}
 }
 
 // styleKey caches the styles a table makes.
@@ -260,6 +299,9 @@ func (k styleKey) apply(normal sheet.Style) *sheet.Style {
 	}
 	if o.hasItalic && st.Font.Italic == normal.Font.Italic {
 		st.Font.Italic = o.italic
+	}
+	if o.size > 0 && st.Font.Size == normal.Font.Size {
+		st.Font.Size = o.size
 	}
 	for i, b := range o.border {
 		if b.Line != sheet.LineNone && st.Border[i].Line == sheet.LineNone {
@@ -307,18 +349,7 @@ func (ts *tableStyle) overlay(t tableInfo, row, col int) overlay {
 	add(true, "wholeTable")
 	var o overlay
 	for _, d := range chain {
-		if !o.hasBold && d.bold != nil {
-			o.bold, o.hasBold = *d.bold, true
-		}
-		if !o.hasItalic && d.italic != nil {
-			o.italic, o.hasItalic = *d.italic, true
-		}
-		if !o.hasColor && d.color != nil {
-			o.color, o.hasColor = *d.color, true
-		}
-		if !o.hasFill && d.fill != nil {
-			o.fill, o.hasFill = *d.fill, true
-		}
+		o.add(d)
 	}
 	// A border side comes from the first element that draws it there: an
 	// element's outer side on the edge of the region it covers, its inner

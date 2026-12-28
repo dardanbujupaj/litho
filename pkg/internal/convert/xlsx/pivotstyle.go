@@ -296,19 +296,7 @@ func (ts *tableStyle) pivotOverlay(l *pivotLayout, row, col int) overlay {
 	parts := ts.pivotParts(l, row, col)
 	var o overlay
 	for _, p := range parts {
-		d := ts.elements[p.name]
-		if !o.hasBold && d.bold != nil {
-			o.bold, o.hasBold = *d.bold, true
-		}
-		if !o.hasItalic && d.italic != nil {
-			o.italic, o.hasItalic = *d.italic, true
-		}
-		if !o.hasColor && d.color != nil {
-			o.color, o.hasColor = *d.color, true
-		}
-		if !o.hasFill && d.fill != nil {
-			o.fill, o.hasFill = *d.fill, true
-		}
+		o.add(ts.elements[p.name])
 	}
 	for side, s := range [4]struct {
 		outer, inner int

@@ -474,6 +474,36 @@ func TestRead_TableStyles(t *testing.T) {
 	}
 }
 
+// TestRead_TableStyleFontSize checks the font size a table style gives the
+// cells of the Normal font: the header row's, a row stripe's, else the whole
+// table's, a cell of another size keeping its own.
+func TestRead_TableStyleFontSize(t *testing.T) {
+	t.Parallel()
+	size := func(v string) string { return `<dxf><font><sz val="` + v + `"/></font></dxf>` }
+	styles := strings.Replace(minimalStyles, `<sz val="11"/>`, `<sz val="10"/>`, 1) +
+		`<dxfs>` + size("8") + size("9") + size("7.5") + size("-3") + `</dxfs>` +
+		`<tableStyles count="1"><tableStyle name="Mine" pivot="0" count="4"><tableStyleElement type="wholeTable" dxfId="0"/><tableStyleElement type="headerRow" dxfId="1"/>` +
+		`<tableStyleElement type="firstRowStripe" dxfId="2"/><tableStyleElement type="secondRowStripe" dxfId="3"/></tableStyle></tableStyles>`
+	files := workbookFiles([]testSheet{{
+		name: "S",
+		xml:  `<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><tableParts count="1"><tablePart r:id="rIdT"/></tableParts>`,
+		rels: `<Relationship Id="rIdT" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>`,
+	}}, styles, "", "", map[string]string{"xl/tables/table1.xml": `<table ` + nsDecl + ` id="1" name="T" displayName="T" ref="A1:A3"><tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns>` +
+		`<tableStyleInfo name="Mine" showRowStripes="1"/></table>`})
+	doc, _ := readBytes(t, zipFiles(t, files))
+	for row, want := range []float64{9, 7.5, 8} {
+		if c, ok := cellAt(doc.Sheets[0], row, 0); !ok || c.Style == nil || c.Style.Font.Size != want {
+			t.Errorf("row %d: %+v, want size %v", row, c.Style, want)
+		}
+	}
+	normal := doc.Default
+	own := normal
+	own.Font.Size = 12
+	if st := (styleKey{base: &own, overlay: overlay{size: 8}}).apply(normal); st.Font.Size != 12 {
+		t.Errorf("a cell of its own size prints at %v, want 12", st.Font.Size)
+	}
+}
+
 // TestRead_TableStyleWholeSheet checks a table whose area names the whole
 // sheet: its style reaches a cell the sheet holds past maxTableCells, and
 // the reading follows the sheet's cells, not the area's 17 billion.
