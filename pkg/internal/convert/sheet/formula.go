@@ -540,6 +540,10 @@ func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fva
 	p := &fparser{e: e, src: f, sheet: s, row: r, col: c, dr: dr, dc: dc, depth: depth, start: depth, given: depth == 0, read: read}
 	if depth > 0 {
 		cell := e.grids[s].cell(r, c)
+		if cell != nil && cell.Spread {
+			e.unsupported["array formulas that fill several cells"] = true
+			return fval{}, false
+		}
 		p.arrays = cell != nil && cell.Array
 		p.meets = cell != nil && !cell.Array
 		p.lifts, p.whole = p.arrays, p.arrays
@@ -560,10 +564,10 @@ func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fva
 func (p *fparser) first(v fval) (fval, bool) {
 	cell := p.e.grids[p.sheet].cell(p.row, p.col)
 	switch {
-	case v.arr != nil && (!cell.Spread || v.arr.rows == 1 && v.arr.columns == 1):
+	case v.arr != nil && (!cell.Spills || v.arr.rows == 1 && v.arr.columns == 1):
 		first := v.arr.at(0, 0)
 		return first, true
-	case v.rng != nil && !cell.Spread:
+	case v.rng != nil && !cell.Spills:
 		at := v.rng.rg
 		return p.reference(v.rng.sheet, at.FirstRow, at.FirstColumn, at.FirstRow, at.FirstColumn), true
 	}

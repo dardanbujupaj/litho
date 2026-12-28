@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -30,6 +31,16 @@ func arraysDoc() *Document {
 		s.Rows = append(s.Rows, Row{Index: i, Cells: append(cells, quotient)})
 	}
 	return newDoc(s)
+}
+
+// arrayFormula returns arraysDoc under Excel's rules with the array formula f in
+// the cell G5.
+func arrayFormula(f string) (*Document, [3]int) {
+	doc := arraysDoc()
+	doc.ExcelRules = true
+	rows := doc.Sheets[0].Rows
+	rows[4].Cells = append(rows[4].Cells, Cell{Column: 6, Formula: f, NoResult: true, Array: true})
+	return doc, [3]int{0, 4, 6}
 }
 
 // TestFormula_ComputedArrays locks the functions over arrays: under Excel's
@@ -159,27 +170,30 @@ func TestFormula_ArrayConstants(t *testing.T) {
 func TestFormula_ArrayFormulas(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		formula string
-		spread  bool
-		want    string
+		formula        string
+		spread, spills bool
+		want           string
 	}{
-		{"SUM(IF(A1:A5>2,D1:D5,0))", false, "9"},
-		{"MAX(IF(B1:B5=\"x\",A1:A5))", false, "4"},
-		{"A2:A5*2", false, "4"},
-		{"A2:A5*2", true, "refused"},
-		{"SUM(A2:A5*2)", true, "28"},
+		{"SUM(IF(A1:A5>2,D1:D5,0))", false, false, "9"},
+		{"MAX(IF(B1:B5=\"x\",A1:A5))", false, false, "4"},
+		{"A2:A5*2", false, false, "4"},
+		{"A2:A5*2", false, true, "refused"},
+		{"A2:A5", false, true, "refused"},
+		{"SUM(A2:A5*2)", false, true, "28"},
+		{"A2:A5*2", true, false, "refused"},
+		{"SUM(A2:A5)", true, false, "refused"},
 	} {
 		doc := arraysDoc()
 		doc.ExcelRules = true
 		rows := doc.Sheets[0].Rows
-		rows[4].Cells = append(rows[4].Cells, Cell{Column: 7, Formula: tc.formula, NoResult: true, Array: true, Spread: tc.spread})
+		rows[4].Cells = append(rows[4].Cells, Cell{Column: 7, Formula: tc.formula, NoResult: true, Array: true, Spread: tc.spread, Spills: tc.spills})
 		v, ok := newFormulaEval(t.Context(), doc).compute([3]int{0, 4, 7})
 		got := "refused"
 		if ok {
 			got = shownValue(v.v)
 		}
 		if got != tc.want {
-			t.Errorf("%s, more cells %v: %s, want %s", tc.formula, tc.spread, got, tc.want)
+			t.Errorf("%s, several cells %v, the cells it needs %v: %s, want %s", tc.formula, tc.spread, tc.spills, got, tc.want)
 		}
 	}
 }
@@ -266,5 +280,22 @@ func TestFormula_NameReadAsAnArray(t *testing.T) {
 				t.Errorf("%s of %v = %s, want %s", formula, order, got, want[formula])
 			}
 		}
+	}
+}
+
+// TestFormula_ArrayOverSeveralCells leaves a formula that fills several cells to
+// the warning.
+func TestFormula_ArrayOverSeveralCells(t *testing.T) {
+	t.Parallel()
+	doc, _ := arrayFormula("SUM(A1:A5)")
+	cells := doc.Sheets[0].Rows[4].Cells
+	cells[len(cells)-1].Spread = true
+	b := newBuilder(t.Context(), doc, nil, office.Options{})
+	out := b.formulasOf(t, doc)
+	if c := out.Sheets[0].Rows[4].Cells[len(cells)-1]; c.Value != (Value{}) {
+		t.Errorf("the first cell shows %+v", c.Value)
+	}
+	if len(b.warnings) != 1 || !strings.Contains(b.warnings[0].Message, "(array formulas that fill several cells)") {
+		t.Errorf("warnings %+v", b.warnings)
 	}
 }

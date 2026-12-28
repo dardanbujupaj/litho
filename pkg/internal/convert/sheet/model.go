@@ -483,8 +483,9 @@ type Cell struct {
 	// another such formula leaves out.
 	NoResult, Subtotal bool
 	// Array reports a cell of an array formula, which reads each range
-	// whole, and Spread one whose results fill other cells too.
-	Array, Spread bool
+	// whole, Spread one whose results fill other cells too, and Spills one
+	// whose results fill the cells they need.
+	Array, Spread, Spills bool
 	// Formula is the cell's formula when Calc computes it as it loads the
 	// file, as the file writes it (ECMA-376 Part 1, 18.3.1.40 f, of a cell
 	// saved without its result, or of every cell of a workbook Calc

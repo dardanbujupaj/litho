@@ -202,17 +202,18 @@ func TestRead_Subtotals(t *testing.T) {
 	}
 }
 
-// TestRead_ArrayFormulas marks the array formulas whose results fill more than
-// their cell: those of a range, and those with cell metadata, dynamic arrays.
+// TestRead_ArrayFormulas marks the array formulas whose results fill several
+// cells, and those with cell metadata, dynamic arrays, that fill the cells they
+// need.
 func TestRead_ArrayFormulas(t *testing.T) {
 	t.Parallel()
 	doc := recalculated(t, oneSheet(t, `<sheetData><row r="1">`+
 		`<c r="A1"><f t="array" ref="A1">SUM(B1:B2*2)</f></c><c r="B1"><f t="array" ref="B1:B2">C1:C2*2</f></c>`+
 		`<c r="C1" cm="1"><f t="array" ref="C1">D1:D2</f></c><c r="D1"><f>1+1</f></c></row></sheetData>`), models.RecalculateAsNeeded)
-	for col, want := range [][2]bool{{true, false}, {true, true}, {true, true}, {false, false}} {
+	for col, want := range [][3]bool{{true}, {true, true}, {true, false, true}, {}} {
 		c, ok := cellAt(doc.Sheets[0], 0, col)
-		if got := [2]bool{c.Array, c.Spread}; !ok || got != want {
-			t.Errorf("column %d: array and more cells %v, want %v", col, got, want)
+		if got := [3]bool{c.Array, c.Spread, c.Spills}; !ok || got != want {
+			t.Errorf("column %d: array, several cells and the cells it needs %v, want %v", col, got, want)
 		}
 	}
 }
