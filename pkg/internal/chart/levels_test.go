@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -106,6 +107,124 @@ func TestRender_CategoryLevelsUpright(t *testing.T) {
 	}
 	if !turned(levelChart([]string{"a", "b", "c", "d"}, "XXXXXXXXXXXXXXXXXXXXXXXXX", "", "Y", "")) {
 		t.Error("an outer label wider than its group left the inner labels unturned")
+	}
+}
+
+// levelLines returns the lengths of the vertical lines of frags in the
+// colour of levelChart's axis, by the times they are drawn.
+func levelLines(frags []typeset.Fragment) map[float64]int {
+	out := map[float64]int{}
+	walk(frags, 0, func(fr typeset.Fragment, _ int) {
+		if p, ok := fr.(*typeset.Path); ok && p.Stroke != nil && near(p.Stroke.Color, blue) {
+			if bb := bounds(p); bb.Width == 0 {
+				out[math.Round(bb.Height*100)/100]++
+			}
+		}
+	})
+	return out
+}
+
+// TestRender_CategoryLevelsOffice locks the rows of Office's rules: each as
+// high as its labels with the gap of an axis's labels over them and
+// officeLevelPad under them, and lines from the axis past each row.
+func TestRender_CategoryLevelsOffice(t *testing.T) {
+	c := levelChart([]string{"a", "b", "c", "d"}, "X", "", "Y", "")
+	c.Rules = OfficeRules
+	frags := Render(context.Background(), ahem(t), c, chartRect)
+	x, okX := labelAt(frags, "X")
+	a, okA := labelAt(frags, "a")
+	b, okB := labelAt(frags, "b")
+	if !okX || !okA || !okB {
+		t.Fatalf("labels %v %v %v: %q", okX, okA, okB, texts(frags))
+	}
+	if mid := (a.X + b.X) / 2; math.Abs(x.X-mid) > 0.01 {
+		t.Errorf("X at %.2f, want centred between a and b at %.2f", x.X, mid)
+	}
+	// Ahem's line is an em high.
+	row := 10 + 10*officeUnderLabelGap + 10*officeLevelPad
+	if math.Abs(x.Y-a.Y-row) > 0.01 {
+		t.Errorf("X's baseline %.2f under a's, want a row of %.2f", x.Y-a.Y, row)
+	}
+	lines := levelLines(frags)
+	if one, two := math.Round(row*100)/100, math.Round(2*row*100)/100; lines[one] != 5 || lines[two] != 3 {
+		t.Errorf("lines %v, want 5 past a row of %.2f and 3 past two", lines, one)
+	}
+	c.Axes[0].OneLevel = true
+	if _, ok := labelAt(Render(context.Background(), ahem(t), c, chartRect), "X"); ok {
+		t.Error("an axis of one level labels its outer level")
+	}
+}
+
+// TestRender_CategoryLevelsOfficeTurn turns Office's innermost labels
+// upright when a word is wider than its category, breaks them between their
+// words otherwise, and never for an outer label.
+func TestRender_CategoryLevelsOfficeTurn(t *testing.T) {
+	turned := func(c *Chart) bool {
+		c.Rules = OfficeRules
+		found := false
+		walk(Render(context.Background(), ahem(t), c, chartRect), 0, func(fr typeset.Fragment, _ int) {
+			if g, ok := fr.(*typeset.Group); ok && g.Transform != (typeset.Matrix{}) {
+				found = true
+			}
+		})
+		return found
+	}
+	long := strings.Repeat("X", 25)
+	if turned(levelChart([]string{"aaaa aaaa aaaa", "b", "c", "d"}, "X", "", "Y", "")) {
+		t.Error("a label that breaks between its words turned")
+	}
+	if turned(levelChart([]string{"a", "b", "c", "d"}, long, "", "Y", "")) {
+		t.Error("an outer label wider than its group turned the inner labels")
+	}
+	if !turned(levelChart([]string{strings.Repeat("a", 12), "b", "c", "d"}, "X", "", "Y", "")) {
+		t.Error("a word wider than its category left its label unturned")
+	}
+}
+
+// TestRender_CategoryLevelsOfficeCrowded thins upright labels that overlap,
+// and lets the label of a narrow group take a line's height a category.
+func TestRender_CategoryLevelsOfficeCrowded(t *testing.T) {
+	const n = 80
+	vals := make([]float64, n)
+	inner, outer := make([]string, n), make([]Value, n)
+	for i := range n {
+		vals[i], inner[i] = 1, "aaaa"
+		if i%2 == 0 {
+			outer[i] = Str("XY")
+		}
+	}
+	c := levelChart(inner)
+	c.Rules = OfficeRules
+	c.Groups[0].Series[0].Values = Data{Values: nums(vals...), Cached: true}
+	c.Groups[0].Series[0].Categories.Levels = [][]Value{outer}
+	got := map[string]int{}
+	for _, s := range texts(Render(context.Background(), ahem(t), c, chartRect)) {
+		got[s]++
+	}
+	// The slots are some 4.6 pt wide and the lines 10 pt high.
+	if got["aaaa"] < n/4 || got["aaaa"] > n/2 {
+		t.Errorf("%d of %d upright labels, want every third", got["aaaa"], n)
+	}
+	if got["XY"] != n/2 {
+		t.Errorf("%d outer labels whole, want %d: %v", got["XY"], n/2, got)
+	}
+}
+
+// TestRender_CategoryLevelsWithoutRoom labels the innermost level alone
+// when the rows of every level leave no plot area.
+func TestRender_CategoryLevelsWithoutRoom(t *testing.T) {
+	c := levelChart([]string{"a", "b", "c", "d"}, "X", "", "Y", "")
+	c.Rules = OfficeRules
+	outer := c.Groups[0].Series[0].Categories.Levels[0]
+	for range 12 {
+		c.Groups[0].Series[0].Categories.Levels = append(c.Groups[0].Series[0].Categories.Levels, outer)
+	}
+	frags := Render(context.Background(), ahem(t), c, chartRect)
+	if _, ok := labelAt(frags, "X"); ok {
+		t.Error("an outer level is labelled over the plot area")
+	}
+	if a, ok := labelAt(frags, "a"); !ok || a.Y > chartRect.Y+chartRect.Height {
+		t.Errorf("the innermost labels stand at %v, %v, want inside the chart", a, ok)
 	}
 }
 

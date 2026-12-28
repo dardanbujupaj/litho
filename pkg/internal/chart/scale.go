@@ -77,6 +77,9 @@ type scaleOptions struct {
 	// past the data by a twentieth of their extent, rounded out to the
 	// unit.
 	twentieth bool
+	// halfSpan keeps the zero rule's half span beside Office's margin: the
+	// value axis of categories (officeMargin).
+	halfSpan bool
 }
 
 // autoScale returns the scale of an axis over the values [lo, hi], with
@@ -147,13 +150,17 @@ func autoScale(ax *Axis, lo, hi float64, opt scaleOptions) scale {
 		autoMin, autoMax = autoMax, autoMin
 	}
 	tMin, tMax := srcMin, srcMax
+	// halved is whether the axis starts half the values' span under them,
+	// past any margin.
+	halved := false
 	if autoMin && tMin > 0 {
 		if tMin == tMax || tMin/tMax < 5.0/6.0 {
 			if opt.zero {
 				tMin = 0
 			}
-		} else if opt.zero && !opt.twentieth {
+		} else if opt.zero && (!opt.twentieth || opt.halfSpan) {
 			tMin -= float64((tMax - tMin) / 2)
+			halved = opt.twentieth
 		}
 	}
 	if tMin == tMax {
@@ -230,14 +237,17 @@ func autoScale(ax *Axis, lo, hi float64, opt scaleOptions) scale {
 		if opt.border && autoMax && tMax != 0 {
 			ext += float64((tMax - tMin) / 20)
 		}
-		if opt.border && autoMin && tMin != 0 {
+		if opt.border && autoMin && tMin != 0 && !halved {
 			ext += float64((tMax - tMin) / 20)
 		}
 		span := ext / dist
 		if opt.twentieth && opt.border {
 			// Office's ends stand a margin past the values (officeMargin).
 			m := officeMargin(tMin, tMax)
-			if autoMin && tMin != 0 {
+			if halved {
+				m = officeMargin(srcMin, tMax)
+			}
+			if autoMin && tMin != 0 && !halved {
 				aMin = floorAt(aMin-m, dist, base)
 				if tMin > 0 && aMin < 0 {
 					aMin = 0
@@ -296,9 +306,10 @@ func autoScale(ax *Axis, lo, hi float64, opt scaleOptions) scale {
 // automatic scale puts the ends of a two-dimensional value axis before it
 // rounds them out to the unit (scaleOptions.twentieth): a twentieth of
 // their extent, counted from zero where the zero rule takes the axis to
-// zero. A minimum at zero stays there, and a minimum above zero that the
-// zero rule leaves stands the margin below the lowest value, where
-// LibreOffice sets it half the values' span below.
+// zero. A minimum at zero stays there. A minimum above zero that the zero
+// rule leaves stands the margin below the lowest value on an axis of scatter
+// points or bubbles, and half the values' span below it, as LibreOffice's,
+// on the value axis of categories (scaleOptions.halfSpan).
 //
 // # Corpus evidence
 //
@@ -312,6 +323,11 @@ func autoScale(ax *Axis, lo, hi float64, opt scaleOptions) scale {
 //     to -8.2 by 0.2 and from -10.5 to -8 by 0.5: the ends 0.08 and 0.05
 //     past the values, where the half span would start the axes at 7.5
 //     and 8.5.
+//   - openxmlsdk/xlsx: O12_templates/FitnessWomen_TP10193648.xltx's columns
+//     of 139 to 140 run from 138.4 to 140.2 by 0.2, its line of 22.10 to
+//     22.26 from 22.00 to 22.30 by 0.05; FitnessMen_TP10193649.xltx's
+//     columns of 198 to 200 from 197.0 to 200.5 by 0.5, its line of 25.77
+//     to 26.03 from 25.60 to 26.05 by 0.05.
 func officeMargin(lo, hi float64) float64 {
 	return float64((hi - lo) / 20)
 }

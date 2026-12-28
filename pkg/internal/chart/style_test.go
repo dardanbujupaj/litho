@@ -2,11 +2,27 @@ package chart
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
+
+// TestSeriesColor_OneAccent locks PowerPoint's colours of four series under a
+// chart style of one accent.
+func TestSeriesColor_OneAccent(t *testing.T) {
+	c := &Chart{Palette: []typeset.Color{rgb(0x9f2936)}, PaletteCycleTint: true}
+	for _, tc := range []struct {
+		i, n int
+		want uint32
+	}{{0, 4, 0x7c1e28}, {1, 4, 0x942632}, {2, 4, 0xb16f73}, {3, 4, 0xcfb0b1}, {0, 1, 0x9f2936}} {
+		got, w := c.SeriesColor(tc.i, tc.n), rgb(tc.want)
+		if d := max(math.Abs(got.R-w.R), math.Abs(got.G-w.G), math.Abs(got.B-w.B)); d > 0.6/255 {
+			t.Errorf("series %d of %d is %v, want %06x", tc.i, tc.n, got, tc.want)
+		}
+	}
+}
 
 func TestPoint_FirstOverrideOfAnIndexWins(t *testing.T) {
 	first, second := &Paint{Color: red}, &Paint{Color: typeset.Black}

@@ -1914,6 +1914,32 @@ func TestRender_OfficeMarginEnd(t *testing.T) {
 	}
 }
 
+// TestRender_OfficeNarrowRange starts an Office value axis over a narrow
+// range half its span under it for columns and lines, and nearer for scatter
+// points, and repeats the labels its format rounds alike.
+func TestRender_OfficeNarrowRange(t *testing.T) {
+	page := typeset.Rect{Width: 361.2, Height: 203.28}
+	c := officeChart(139, 140)
+	if got := texts(Render(context.Background(), ahem(t), c, page)); !slices.Contains(got, "138.4") {
+		t.Errorf("columns: labels %q, want the axis to start at 138.4", got)
+	}
+	c.Axes[1].Format = "0"
+	ones := 0
+	for _, s := range texts(Render(context.Background(), ahem(t), c, page)) {
+		if s == "139" {
+			ones++
+		}
+	}
+	if ones < 2 {
+		t.Errorf("%d labels of 139 in a format without decimals, want one a tick", ones)
+	}
+	c = officeChart(139, 140)
+	c.Groups[0].Kind = Scatter
+	if got := texts(Render(context.Background(), ahem(t), c, page)); slices.Contains(got, "138.4") || !slices.Contains(got, "138.8") {
+		t.Errorf("scatter: labels %q, want the axis to start at 138.8", got)
+	}
+}
+
 // TestTitleBlock_UnturnedSideTitleWrapsAtItsReach breaks the unturned
 // title of a value axis, and of a turned view's series axis, at
 // officeTitleReach of the chart's width, whatever its height: Excel keeps

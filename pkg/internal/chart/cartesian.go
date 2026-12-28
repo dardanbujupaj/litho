@@ -57,6 +57,9 @@ type dim struct {
 	// (officeIntervals up the chart, officeHorizontalIntervals across it)
 	// rather than LibreOffice's.
 	officeScale bool
+	// xy marks an axis of scatter points or bubbles, whose automatic scale
+	// starts nearer to the values (officeMargin).
+	xy bool
 	// loc is the separators of the chart's locale.
 	loc models.Locale
 	// other is the crossing dimension.
@@ -442,8 +445,9 @@ func (rd *renderer) cartesian(avail typeset.Rect) {
 		}
 	}
 	// settle lays the plot out in room as the automatic layout does: the
-	// plot area takes what the labels leave of it.
-	settle := func(room typeset.Rect) {
+	// plot area takes what the labels leave of it. It reports whether they
+	// leave any.
+	settle := func(room typeset.Rect) bool {
 		inner = room
 		for pass := 0; pass < layoutPasses; pass++ {
 			fit(false)
@@ -458,7 +462,7 @@ func (rd *renderer) cartesian(avail typeset.Rect) {
 			next.Width = room.X + room.Width - (bb.X + bb.Width - (ref.X + ref.Width)) - next.X
 			next.Height = room.Y + room.Height - (bb.Y + bb.Height - (ref.Y + ref.Height)) - next.Y
 			if !above(next.Width, 4) || !above(next.Height, 4) {
-				break
+				return false
 			}
 			if math.Abs(next.X-inner.X)+math.Abs(next.Y-inner.Y)+math.Abs(next.Width-inner.Width)+math.Abs(next.Height-inner.Height) < 0.01 {
 				break
@@ -470,9 +474,22 @@ func (rd *renderer) cartesian(avail typeset.Rect) {
 				x.bare = rd.bareWidth(room, ref, all)
 			}
 		}
+		return true
 	}
 	if rd.fixed == nil {
-		settle(avail)
+		if !settle(avail) && len(x.levels) > 0 {
+			// Rows of labels that leave no plot area give way to the
+			// innermost one.
+			//
+			// # Corpus evidence
+			//
+			//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/RelationalPivotA2.xlsx:
+			//     Excel prints the seven levels of 92 categories over each
+			//     other and past the chart's bottom edge, under a plot area
+			//     6 pt high in which no bar can be read.
+			x.levels, x.seps = nil, nil
+			settle(avail)
+		}
 	} else {
 		inner = *rd.fixed
 		if roomBack {
@@ -743,7 +760,7 @@ func (rd *renderer) dims(g0 *Group) (*dim, []*dim, map[*Group]*dim) {
 					for i := range cats.Len() {
 						x.names = append(x.names, cats.labelAs(i, x.format, c.Locale))
 					}
-					if len(cats.Levels) > 0 && !rd.office() {
+					if len(cats.Levels) > 0 && (x.ax == nil || !x.ax.OneLevel) {
 						x.levels = levelNames(cats, len(x.names), c.Locale)
 					}
 				}
@@ -790,7 +807,7 @@ func (rd *renderer) dims(g0 *Group) (*dim, []*dim, map[*Group]*dim) {
 		// up the chart (officeIntervals) or across it
 		// (officeHorizontalIntervals).
 		for _, y := range ys {
-			y.officeScale = true
+			y.officeScale, y.xy = true, true
 			// Office's three-dimensional value axis ends at the multiple
 			// of its major unit the data reach: the unit is the one the
 			// axis takes with the interval LibreOffice adds for data at
@@ -799,7 +816,12 @@ func (rd *renderer) dims(g0 *Group) (*dim, []*dim, map[*Group]*dim) {
 				y.trimEnds = true
 			}
 		}
-		x.officeScale = xy
+		for g, y := range yOf {
+			if g.Kind != Scatter && g.Kind != Bubble {
+				y.xy = false
+			}
+		}
+		x.officeScale, x.xy = xy, xy
 	}
 	if xy && (math.IsInf(x.lo, 0) || math.IsInf(x.hi, 0)) {
 		x.lo, x.hi = 0, 0
@@ -974,7 +996,7 @@ func (rd *renderer) fitScale(d *dim) {
 	// Office's flat value axes end a margin past the values
 	// (officeMargin); its three-dimensional ones keep the border rule and
 	// trim its interval (trimScale).
-	opt := scaleOptions{zero: d.zero, border: d.border, maxCount: maxAutoTicks, twentieth: d.officeScale && !d.trimEnds}
+	opt := scaleOptions{zero: d.zero, border: d.border, maxCount: maxAutoTicks, twentieth: d.officeScale && !d.trimEnds, halfSpan: !d.xy}
 	if d.fixed != nil {
 		d.sc = *d.fixed
 		return
@@ -986,7 +1008,14 @@ func (rd *renderer) fitScale(d *dim) {
 	need := 0.0
 	ticks := d.sc.ticks()
 	// Ticks whose labels format alike are fewer intervals than they look:
-	// LibreOffice caps the count so no label repeats (tdf#48041).
+	// LibreOffice caps the count so no label repeats (tdf#48041). Office
+	// repeats them.
+	//
+	// # Corpus evidence
+	//
+	//   - openxmlsdk/xlsx: O12_templates/FitnessWomen_TP10193648.xltx's axis
+	//     from 25.45 to 25.90 by 0.05 in a format of one decimal is labelled
+	//     25.9, 25.9, 25.8, 25.8 and so on in Excel.
 	same, run, prev := 0, 0, ""
 	for i, v := range ticks {
 		t := d.tickText(v)
@@ -1040,9 +1069,6 @@ func (rd *renderer) fitScale(d *dim) {
 					length = d.counted.Width
 				}
 				opt.maxCount = officeHorizontalIntervals(length, lineH, rd.c.PowerPoint)
-			}
-			if same > 0 {
-				opt.maxCount = max(1, min(opt.maxCount, len(ticks)/(same+1)))
 			}
 			d.sc = d.auto(opt)
 			d.sc.origin = officeOrigin(d.sc)
@@ -1164,7 +1190,7 @@ func (rd *renderer) placeLabels(d *dim) {
 	if rd.faceLines || rd.officeLayout() {
 		gap = rd.officeLabelGap(d, st)
 	}
-	if len(d.levels) > 0 && d.category && !d.vertical && d.time == nil && !rd.officeLayout() {
+	if len(d.levels) > 0 && d.category && !d.vertical && d.time == nil {
 		rd.placeLevels(d, st, gap)
 		return
 	}

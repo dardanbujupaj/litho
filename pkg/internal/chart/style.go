@@ -54,7 +54,8 @@ func (c *Chart) AutoColor(i, n int) typeset.Color {
 // but with PaletteCycleTint as Office varies the cycles of its series
 // colours. Office counts a cycle for every whole palette the series fill,
 // one more than full cycles (n/len), so that six series of six colours
-// take the first cycle's variation; it shades and tints in linear light,
+// take the first cycle's variation; a chart style of one accent varies it once
+// for each series. It shades and tints in linear light,
 // from a 70% shade before the first cycle to a 70% tint after the last in
 // equal steps. [Chart.SeriesCount] gives n.
 //
@@ -72,6 +73,10 @@ func (c *Chart) AutoColor(i, n int) typeset.Color {
 //   - libreoffice/xlsx: chart2/auto_marker_excel10.xlsx, twelve automatic
 //     series: the first cycle shaded 0.65 in linear light, the second
 //     plain.
+//   - poi/pptx: slideshow/aascu.org_hbcu_leadershipsummit_cooper_.pptx,
+//     style 12, whose one accent is 9f2936: PowerPoint paints four series
+//     7c1e28, 942632, b16f73 and cfb0b1, shaded to 0.58 and 0.86, then
+//     tinted by 0.14 and 0.42.
 func (c *Chart) SeriesColor(i, n int) typeset.Color {
 	pal := c.Palette
 	if !c.PaletteCycleTint || len(pal) == 0 || n <= 0 {
@@ -81,6 +86,9 @@ func (c *Chart) SeriesColor(i, n int) typeset.Color {
 	n = max(n, i+1)
 	col := pal[i%len(pal)]
 	cycle, last := i/len(pal), n/len(pal)
+	if len(pal) == 1 {
+		last = n - 1
+	}
 	t := float64(float64(cycle+1)/float64(last+2)*1.4) - 0.7
 	f := func(v float64) float64 {
 		l := linearLight(v)

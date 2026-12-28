@@ -986,6 +986,9 @@ type Axis struct {
 	Style TextStyle
 	// Title is the axis title, nil for none.
 	Title *Title
+	// OneLevel labels categories of several levels ([Data.Levels]) with
+	// their innermost level alone.
+	OneLevel bool
 	// NoBreak keeps each category label on one line: a label wider than
 	// its category neither wraps nor breaks (LibreOffice's TextBreak off;
 	// ODF 1.3 Part 3, 20.25 text:line-break false).

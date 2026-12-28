@@ -68,6 +68,24 @@ func TestAutoScale_OfficeMargin(t *testing.T) {
 	}
 }
 
+// TestAutoScale_OfficeHalfSpan holds the value axis of categories in Office
+// to start half the values' span under a narrow range, not a margin more
+// (officeMargin).
+func TestAutoScale_OfficeHalfSpan(t *testing.T) {
+	for _, tt := range []struct{ lo, hi, min, max, major float64 }{
+		{139, 140, 138.4, 140.2, 0.2},
+		{22.097, 22.256, 22, 22.3, 0.05},
+		{198, 200, 197, 200.5, 0.5},
+		{25.766, 26.026, 25.6, 26.05, 0.05},
+		{-140, -139, -140.2, -138.4, 0.2},
+	} {
+		s := autoScale(nil, tt.lo, tt.hi, scaleOptions{zero: true, border: true, maxCount: 10, twentieth: true, halfSpan: true})
+		if math.Abs(s.min-tt.min) > 1e-9 || math.Abs(s.max-tt.max) > 1e-9 || math.Abs(s.major-tt.major) > 1e-9 {
+			t.Errorf("%v to %v: scale [%v, %v] by %v, want [%v, %v] by %v", tt.lo, tt.hi, s.min, s.max, s.major, tt.min, tt.max, tt.major)
+		}
+	}
+}
+
 // TestAutoScale_SpanPastTheFloatRange holds an axis whose fixed bounds or
 // values span more than a float holds: fixed bounds give way to the
 // values' automatic ones, values to a span of their halves, and the scale
@@ -184,8 +202,8 @@ func TestAutoScale_FiniteNearTheFloatRange(t *testing.T) {
 	ranges := [][2]float64{{-5e307, 4.9e307}, {-1.7e308, 1.7e308}, {1e308, 1.79e308}, {-1.79e308, -1e308}, {0, 1.79e308}, {-1.79e308, 0}}
 	for _, r := range ranges {
 		for maxCount := 1; maxCount <= 3; maxCount++ {
-			for mask := range 8 {
-				opt := scaleOptions{maxCount: maxCount, zero: mask&1 != 0, border: mask&2 != 0, twentieth: mask&4 != 0}
+			for mask := range 16 {
+				opt := scaleOptions{maxCount: maxCount, zero: mask&1 != 0, border: mask&2 != 0, twentieth: mask&4 != 0, halfSpan: mask&8 != 0}
 				sc := autoScale(nil, r[0], r[1], opt)
 				if !finiteAll(sc.min, sc.max, sc.major, sc.max-sc.min) || sc.major <= 0 {
 					t.Errorf("%v, %+v: scale %+v", r, opt, sc)

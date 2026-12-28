@@ -6,7 +6,7 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// levelSep is a line LibreOffice draws from a category axis between two
+// levelSep is a line drawn from a category axis between two
 // groups of categories of several levels: at pos along the axis, length
 // points long, away from the plot area.
 type levelSep struct {
@@ -26,6 +26,10 @@ func levelNames(cats Data, n int, loc models.Locale) [][]string {
 	}
 	return out
 }
+
+// officeLevelPad pads a row of labels of categories of several levels under
+// them, in ems of their font size (placeLevels).
+const officeLevelPad = 0.074
 
 // placeLevels lays out the labels of d, a category axis across the page
 // whose categories have several levels, as LibreOffice prints them: the
@@ -57,6 +61,27 @@ func levelNames(cats Data, n int, loc models.Locale) [][]string {
 //     years 11.28 pt longer. tdf107097 with "Gla" and "Liv" for its long
 //     cities, or 30 cm wide, prints "A" and "B" unturned, its lines 15.54,
 //     26.82 and 38.10 pt long.
+//
+// Office's rows ([Chart.Rules]) are each as high as its labels, the gap
+// between an axis and its labels over them and officeLevelPad under them,
+// and its lines run from row to row without a tick mark's length. Its
+// innermost labels break between their words as those of one level do, and
+// stand upright, thinned where they overlap, when a word is wider than its
+// category; an outer label turns nothing. A group is at least a line's
+// height a category wide for its label to break in.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/xlsx: O12_templates/BloodPressureTracker_TP10073878.xltx:
+//     Excel prints "Morning" and "Evening" at 10 pt, their dates a row
+//     lower, in rows of 18.54 pt where the face's line is 11.46 pt high,
+//     and lines from the axis past both rows at each category.
+//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/RelationalPivotA2.xlsx,
+//     92 categories of seven levels 2.13 pt apart: rows of 80.69 pt for
+//     upright names of 73.6 pt, every sixth printed, then of 68.12 and
+//     92.54 pt for labels of five and seven lines of 12.21 pt; the label
+//     of one category breaks after two digits, 10.1 pt, of two after
+//     four, 20.3 pt.
 func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 	d.labels = d.labels[:0]
 	n := min(d.n, len(d.names))
@@ -80,6 +105,14 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 	// starts at.
 	starts := make([]bool, n)
 	fits := true
+	office := rd.officeLayout()
+	size := fontSize(st.Size)
+	// over and under pad each row; tick is the length of the lines over
+	// the first.
+	over, under, tick := 0.0, 0.0, tickLength
+	if office {
+		over, under, tick = gap, float64(officeLevelPad*size), 0
+	}
 	for k, names := range d.levels {
 		start := 0
 		for i := 1; i <= n; i++ {
@@ -92,7 +125,9 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 			g := group{a: start, b: i}
 			span := math.Abs(edge(i) - edge(start))
 			if names[start] != "" {
-				if one := rd.measure(names[start], plain, 0); one != nil && one.w > span {
+				if office {
+					span = math.Max(span, float64(float64(i-start)*lineHeight(size)))
+				} else if one := rd.measure(names[start], plain, 0); one != nil && one.w > span {
 					fits = false
 				}
 				g.b0 = rd.measure(names[start], plain, span)
@@ -103,10 +138,21 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 	}
 	inner := make([]*block, n)
 	for i := range n {
+		if office {
+			inner[i] = rd.measure(d.names[i], plain, slot)
+			continue
+		}
 		inner[i] = rd.measure(d.names[i], plain, 0)
 		if inner[i] != nil && inner[i].w > slot {
 			fits = false
 		}
+	}
+	if office {
+		items := make([]item, n)
+		for i := range n {
+			items[i].text = d.names[i]
+		}
+		fits = !rd.breaksWord(items, inner, plain, slot)
 	}
 	if !fits && st.Rotation == 0 {
 		st.Rotation = 90
@@ -128,30 +174,36 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 		p := d.pixel(d.catFrac(float64(i)))
 		d.labels = append(d.labels, tickLabel{b: b, pos: p, cx: p, cy: d.lineAt + float64(down*(gap+float64(h/2)))})
 	}
-	d.seps = d.seps[:0]
-	depth := row
-	for i := 0; i <= n; i++ {
-		d.seps = append(d.seps, levelSep{pos: edge(i), length: tickLength + depth})
+	if office {
+		d.labels = thin(d.labels, false)
 	}
-	off := gap + row
+	d.seps = d.seps[:0]
+	depth := over + row + under
+	for i := 0; i <= n; i++ {
+		d.seps = append(d.seps, levelSep{pos: edge(i), length: tick + depth})
+	}
+	off := gap + row + under + over
 	for k := len(groups) - 1; k >= 0; k-- {
-		h := lineHeight(fontSize(st.Size))
+		h := 0.0
 		for _, g := range groups[k] {
 			if g.b0 != nil {
 				h = max(h, g.b0.h)
 			}
 		}
-		depth += h
+		if h == 0 || !office {
+			h = max(h, lineHeight(size))
+		}
+		depth += over + h + under
 		for _, g := range groups[k] {
 			if g.b0 != nil {
 				p := (edge(g.a) + edge(g.b)) / 2
 				d.labels = append(d.labels, tickLabel{b: g.b0, pos: p, cx: p, cy: d.lineAt + float64(down*(off+float64(g.b0.h/2)))})
 			}
-			d.seps = append(d.seps, levelSep{pos: edge(g.a), length: tickLength + depth})
+			d.seps = append(d.seps, levelSep{pos: edge(g.a), length: tick + depth})
 		}
 		if gs := groups[k]; len(gs) > 0 {
-			d.seps = append(d.seps, levelSep{pos: edge(gs[len(gs)-1].b), length: tickLength + depth})
+			d.seps = append(d.seps, levelSep{pos: edge(gs[len(gs)-1].b), length: tick + depth})
 		}
-		off += h
+		off += h + under + over
 	}
 }
