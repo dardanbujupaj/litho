@@ -67,6 +67,12 @@ type mantissa struct {
 const maxDecimalExponent = 400
 
 // analyse returns the layout of the number section's tokens.
+//
+// # Corpus evidence
+//
+//   - poi/xlsx: spreadsheet/NumberFormatTests.xlsx, saved by Excel, holds 1.2 for
+//     1234567 in the format #,.#, and spreadsheet/NumberFormatApproxTests.xlsx
+//     1e5 for 123456.789 in #,e-#.
 func (s *section) analyse() mantissa {
 	m := mantissa{dot: len(s.toks), exp: len(s.toks), role: make([]uint8, len(s.toks))}
 	for i, t := range s.toks {
@@ -101,7 +107,13 @@ func (s *section) analyse() mantissa {
 		for j := 0; j < i; j++ {
 			before = before || s.toks[j].kind == tDigit
 		}
-		for j := i + 1; j < m.exp; j++ {
+		// Excel divides by a comma that ends the placeholders before the
+		// point as well, but not a number in scientific notation.
+		end := m.exp
+		if s.excel && i < m.dot {
+			end = min(end, m.dot)
+		}
+		for j := i + 1; j < end; j++ {
 			after = after || s.toks[j].kind == tDigit
 		}
 		switch {
@@ -110,7 +122,9 @@ func (s *section) analyse() mantissa {
 			m.group = true
 		case before && !after:
 			m.role[i] = 2
-			m.scale++
+			if !s.excel || m.exp == len(s.toks) {
+				m.scale++
+			}
 		}
 	}
 	return m
