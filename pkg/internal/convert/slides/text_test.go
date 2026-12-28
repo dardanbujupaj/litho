@@ -3,6 +3,7 @@ package slides
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -278,6 +279,27 @@ func TestText_TabOrigin(t *testing.T) {
 	} {
 		if got := at(tc.fallback, tc.margin, tc.indent, tc.text); !near(got, tc.want, 0.3) {
 			t.Errorf("%s: B at %.2f, want %.2f", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestText_MissingFamily checks the faces tried for a run: a PowerPoint
+// presentation's family is followed by Calibri, but for one of an East Asian
+// face, an Impress one's by [FallbackFamily] alone.
+func TestText_MissingFamily(t *testing.T) {
+	for _, tc := range []struct {
+		fallback text.Fallback
+		family   string
+		want     []string
+	}{
+		{text.FallbackFontconfig, "Gill Sans", []string{"Gill Sans", "Calibri", FallbackFamily}},
+		{text.FallbackFontconfig, "游ゴシック", []string{"游ゴシック", FallbackFamily}},
+		{text.FallbackFontconfig, "Dotum", []string{"Dotum", FallbackFamily}},
+		{text.FallbackLibreOffice, "Gill Sans", []string{"Gill Sans", FallbackFamily}},
+	} {
+		b := &builder{doc: &Document{Fallback: tc.fallback}}
+		if got := b.families([]string{tc.family}); !slices.Equal(got, tc.want) {
+			t.Errorf("families of %s: %v, want %v", tc.family, got, tc.want)
 		}
 	}
 }

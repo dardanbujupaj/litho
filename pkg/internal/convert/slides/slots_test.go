@@ -12,7 +12,7 @@ import (
 // Japanese text alone (see eastAsianChar).
 func TestSlotNodes_EastAsianFace(t *testing.T) {
 	rs := &RunStyle{Families: []string{"Courier New", "MS Gothic", "Comic Sans MS"}, EastAsian: 2, ComplexScript: 3}
-	st := &css.Style{FontFamilies: families(rs.Families)}
+	st := &css.Style{FontFamilies: (&builder{}).families(rs.Families)}
 	tests := []struct {
 		text, lang string
 		want       []string

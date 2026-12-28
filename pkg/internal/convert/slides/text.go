@@ -1819,10 +1819,36 @@ func lowerIs(s, want string) bool {
 	return true
 }
 
+// powerPointSubstitute returns the face PowerPoint prints family in when it
+// has no such font: Calibri for a family named in ASCII, and "" for one named
+// in another script or for a Korean face of Windows by its English name, as
+// Excel takes Arial (sheet.ExcelSubstitute).
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 128/128293.pptx and 464/464082.pptx print their runs of
+//     Gill Sans in Calibri, 274/274496.pptx those of Hoefler Text, whose
+//     pitchFamily says roman, and 261/261385.pptx those of Bradley Hand ITC
+//     TT-Bold.
+//   - poi/pptx: slideshow/45541_Footer.pptx prints Plain and
+//     slideshow/bug65228.pptx Graphik in Calibri.
+func powerPointSubstitute(family string) string {
+	for i := 0; i < len(family); i++ {
+		if family[i] >= 0x80 {
+			return ""
+		}
+	}
+	if text.OfficeEastAsianFamily(family) {
+		return ""
+	}
+	return "Calibri"
+}
+
 // families returns the family list of a run style, fontconfig's generic
-// aliases resolved, ending with the fallback face.
-func families(fams []string) []string {
-	out := make([]string, 0, len(fams)+1)
+// aliases resolved, ending with the face the presentation's program draws a
+// family it lacks in: [powerPointSubstitute], then [FallbackFamily].
+func (b *builder) families(fams []string) []string {
+	out := make([]string, 0, len(fams)+2)
 	for _, f := range fams {
 		f = strings.TrimSpace(f)
 		switch {
@@ -1834,6 +1860,11 @@ func families(fams []string) []string {
 			f = "monospace"
 		}
 		out = append(out, f)
+	}
+	if len(out) > 0 && b.doc != nil && b.doc.Fallback != text.FallbackLibreOffice {
+		if sub := powerPointSubstitute(out[0]); sub != "" {
+			out = append(out, sub)
+		}
 	}
 	return append(out, FallbackFamily)
 }
@@ -1848,7 +1879,7 @@ func (b *builder) textStyle(rs *RunStyle, k float64) text.Style {
 	if lang == "" {
 		lang = b.lang
 	}
-	return text.Style{Families: families(rs.Families), Weight: w, Italic: rs.Italic, Size: scaledSize(rs.Size, k), Lang: lang, Color: colorOf(textColor(rs.Color)), NoKerning: rs.NoKerning}
+	return text.Style{Families: b.families(rs.Families), Weight: w, Italic: rs.Italic, Size: scaledSize(rs.Size, k), Lang: lang, Color: colorOf(textColor(rs.Color)), NoKerning: rs.NoKerning}
 }
 
 // powerPointPlainTranslucent reports a run of a presentation PowerPoint
@@ -1900,7 +1931,7 @@ func (b *builder) inline(ps *css.Style, rs *RunStyle, k float64) *css.Style {
 	st.LineRule = ps.LineRule
 	st.LineHeight = ps.LineHeight
 	st.TabSize = ps.TabSize
-	st.FontFamilies = families(rs.Families)
+	st.FontFamilies = b.families(rs.Families)
 	size := scaledSize(rs.Size, k)
 	st.FontSize = size
 	st.FontWeight = 400

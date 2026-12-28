@@ -112,7 +112,7 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 		if u, ok := powerPointBullet(char, fams); ok && !b.doc.ImpressBullets {
 			txt = u
 		}
-		ms.FontFamilies = families(rs.Families)
+		ms.FontFamilies = b.families(rs.Families)
 		marker.Children = []*layout.Node{{Kind: layout.Text, Style: ms, Text: label}}
 		bw = b.width(label, b.textStyle(&rs, 1))
 		rec := recoded{text: txt}
@@ -148,7 +148,7 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 			if ea := int(first.EastAsian) - 1; ea >= 0 && ea < len(first.Families) && !hasASCII(label) {
 				rs.Families = numberFamilies(first.Families[ea:ea+1], rs.Families)
 			}
-			ms.FontFamilies = families(rs.Families)
+			ms.FontFamilies = b.families(rs.Families)
 		}
 		marker.Children = []*layout.Node{{Kind: layout.Text, Style: ms, Text: label}}
 		bw = b.width(label, b.textStyle(&rs, 1))
