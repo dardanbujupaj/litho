@@ -1,12 +1,15 @@
 package xlsx
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // The sides of a differential format's border, in its element order
@@ -151,9 +154,10 @@ type tableInfo struct {
 	rowStripes, colStripes bool
 }
 
-// maxTableCells caps the cells a table style adds to a sheet. Anti-DoS
-// guard, not spec-mandated: a table area can name a whole column; past
-// the cap, only the cells the sheet holds are styled.
+// maxTableCells is the empty cells a table's style reaches past which only the
+// cells the sheet holds are styled, with a warning. Anti-DoS guard, not
+// spec-mandated: a table made of whole columns names a million rows, and each
+// empty cell styled is one more to hold and to print.
 const maxTableCells = 1 << 16
 
 // styleTable applies the table style ts to the cells of table t, over
@@ -189,6 +193,7 @@ func (w *sheetReader) styleTable(ts *tableStyle, t tableInfo) {
 // work follows the sheet's cells and not the area, which can name the
 // whole sheet.
 func (w *sheetReader) eachAreaCell(area sheet.Range, apply func(cell *sheet.Cell, row, col int)) {
+	mem := limits.BudgetFrom(w.r.ctx)
 	added := 0
 	stopRow, stopCol := area.LastRow+1, area.FirstColumn
 fill:
@@ -196,11 +201,14 @@ fill:
 		for col := area.FirstColumn; col <= area.LastColumn; col++ {
 			if added >= maxTableCells {
 				stopRow, stopCol = row, col
+				w.r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a table of sheet %q styles more than %d empty cells; the rest of them print without its style", warn.Shown(w.sh.Name), maxTableCells))
 				break fill
 			}
 			cell := w.cellRef(row, col)
 			if cell.Style == nil {
-				added++
+				if added++; w.r.stop(sheet.ChargeCells(mem, 1)) {
+					return
+				}
 			}
 			apply(cell, row, col)
 		}

@@ -1,8 +1,10 @@
 package ooxml
 
 import (
+	"cmp"
 	"context"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -391,7 +393,7 @@ func parseLineStyle(s *ShapeStyle, lns []*Element) {
 		}
 		if d := ln.Child(NSA, "custDash"); d != nil {
 			for _, ds := range d.Children {
-				if !ds.Is(NSA, "ds") || len(s.CustDash) >= maxCustDashes {
+				if !ds.Is(NSA, "ds") {
 					continue
 				}
 				// 20.1.10.44 ST_PositivePercentage: thousandths of a percent
@@ -471,8 +473,10 @@ func arrowhead(e *Element) shape.Arrowhead {
 	return a
 }
 
-// maxGradientStops caps a gradient's stops. Anti-DoS guard, not
-// spec-mandated: Office's gradient editor offers ten.
+// maxGradientStops is the stops past which a gradient is drawn with that
+// many of its colours, evenly apart. Anti-DoS guard, not spec-mandated:
+// Office's gradient editor offers ten, a shading holds
+// [typeset.MaxShadingStops], and the gradient still spans the shape.
 const maxGradientStops = 256
 
 // parseGradient reads a gradient fill (20.1.8.33 gradFill): its stops
@@ -509,7 +513,7 @@ func parseGradientStops(g *Element, theme *Theme) *Gradient {
 func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient {
 	out := &Gradient{}
 	for _, gs := range g.Child(NSA, "gsLst").Kids() {
-		if !gs.Is(NSA, "gs") || len(out.Stops) >= maxGradientStops {
+		if !gs.Is(NSA, "gs") {
 			continue
 		}
 		c, ok := color(gs)
@@ -524,6 +528,10 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 	}
 	if len(out.Stops) == 0 {
 		return nil
+	}
+	if len(out.Stops) > maxGradientStops {
+		slices.SortStableFunc(out.Stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
+		out.Stops = typeset.SampleStops(out.Stops, maxGradientStops)
 	}
 	if lin := g.Child(NSA, "lin"); lin != nil {
 		if v, err := strconv.ParseFloat(attrOr(lin, "ang"), 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
@@ -626,12 +634,6 @@ func (s ShapeStyle) PaintOps(ops []typeset.PathOp, r typeset.Rect) []typeset.Fra
 	}
 	return out
 }
-
-// maxCustDashes bounds the dash and space lengths of a custom dash read:
-// 64, 32 pairs.
-// Anti-DoS guard, not spec-mandated: Office's dialogs make at most a few,
-// and each pair adds to every stroke's dash array.
-const maxCustDashes = 64
 
 // dash returns the dash array in points of the line and the cap it is
 // stroked with: the custom dash in line widths when there is one, else the

@@ -136,13 +136,10 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 }
 
 // convertError classifies err, a read's: a file litho does not read or
-// whose bytes do not read is malformed, a picture past the pixel cap too
-// large; limits and the context stay as they are. The message is err's,
+// whose bytes do not read is malformed; limits and the context stay as they are. The message is err's,
 // which names the format and the fault.
 func convertError(err error) error {
 	switch {
-	case errors.Is(err, limits.ErrPictureTooLarge):
-		return classified{sentinel: limits.ErrPictureLimit, err: err}
 	case errors.Is(err, imagefile.ErrMalformed), errors.Is(err, imagefile.ErrUnsupported):
 		return classified{sentinel: office.ErrMalformed, err: err}
 	}
@@ -181,11 +178,7 @@ func (c *converter) fileWarning(msg string, omitted bool) {
 
 // pageLeftOut records a page of a file of several that is left out for err.
 func (c *converter) pageLeftOut(err error) {
-	code := warn.PictureUnreadable
-	if errors.Is(err, limits.ErrPictureTooLarge) {
-		code = warn.LimitReached
-	}
-	c.doc.Warnings = append(c.doc.Warnings, typeset.Warning{Code: code, Effect: warn.Omitted, Message: "a page of the picture is left out: " + err.Error()})
+	c.doc.Warnings = append(c.doc.Warnings, typeset.Warning{Code: warn.PictureUnreadable, Effect: warn.Omitted, Message: "a page of the picture is left out: " + err.Error()})
 }
 
 // warn records a warning on the page being made.
@@ -252,7 +245,7 @@ func (c *converter) pageFor(w, h float64) (float64, float64, typeset.Rect) {
 		pw, ph = min(pw, limit), min(ph, limit)
 	}
 	if pw < minPageSide || ph < minPageSide {
-		c.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a page of %.2f by %.2f points is grown to %d points a side, the PDF minimum, the picture centred on it", pw, ph, minPageSide))
+		c.warn(warn.PageSetupUnsupported, warn.Approximated, fmt.Sprintf("a page of %.2f by %.2f points is grown to %d points a side, the PDF minimum, the picture centred on it", pw, ph, minPageSide))
 		pw, ph = max(pw, minPageSide), max(ph, minPageSide)
 	}
 	s := min(pw/w, ph/h, 1)

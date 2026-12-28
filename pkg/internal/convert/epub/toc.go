@@ -7,6 +7,7 @@ import (
 
 	dom "golang.org/x/net/html"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -30,14 +31,18 @@ func (b *book) tableOfContents(ctx context.Context, inSpine func(path string) bo
 		if src.path == "" {
 			continue
 		}
-		data, err := b.pkg.document(src.path)
+		data, release, err := b.pkg.document(src.path)
 		var doc *dom.Node
 		if err == nil {
 			var guessed []typeset.Warning
 			doc, guessed, err = parseContent(ctx, data)
+			release()
 			b.warnings.guessed(src.path, guessed)
 		}
 		if err != nil {
+			if limits.Stops(err) {
+				return nil, err
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -46,8 +51,8 @@ func (b *book) tableOfContents(ctx context.Context, inSpine func(path string) bo
 		}
 		r := &tocReader{at: src.path, pkg: b.pkg}
 		entries := src.read(r, doc)
-		if r.count > maxTOCEntries {
-			b.warnings.note(warn.LimitReached, warn.Omitted, "the table of contents holds more than %d entries; the others were left out", maxTOCEntries)
+		if err := ctx.Err(); err != nil {
+			return nil, err // the budget refused an entry
 		}
 		if namesSpine(entries, inSpine) {
 			return entries, nil
@@ -66,14 +71,14 @@ func namesSpine(entries []tocEntry, inSpine func(string) bool) bool {
 
 // tocReader reads the entries of the table of contents at a path of pkg.
 type tocReader struct {
-	at    string
-	pkg   *bookPackage
-	count int
+	at  string
+	pkg *bookPackage
 }
 
 // entry returns the entry of the label title and the reference href.
 func (r *tocReader) entry(title, href string) tocEntry {
 	e := tocEntry{title: title}
+	r.pkg.mem.Take(1, itemCost+int64(len(title)+len(href)), "the table of contents")
 	if at, frag, external := resolve(r.at, href); href != "" && !external {
 		e.path, e.fragment = r.pkg.find(at), frag
 	}
@@ -108,9 +113,6 @@ func (r *tocReader) nav(doc *dom.Node) []tocEntry {
 func (r *tocReader) list(ol *dom.Node, depth int) []tocEntry {
 	var out []tocEntry
 	for _, li := range children(ol, "li") {
-		if r.count++; r.count > maxTOCEntries {
-			return out
-		}
 		var e tocEntry
 		if as := firstOutside(li, "a", "ol"); as != nil {
 			e = r.entry(textOf(as), attr(as, "href"))
@@ -158,9 +160,6 @@ func (r *tocReader) ncx(doc *dom.Node) []tocEntry {
 func (r *tocReader) points(n *dom.Node, depth int) []tocEntry {
 	var out []tocEntry
 	for _, p := range children(n, "navPoint") {
-		if r.count++; r.count > maxTOCEntries {
-			return out
-		}
 		title, src := "", ""
 		if l := child(p, "navLabel"); l != nil {
 			title = textOf(l)

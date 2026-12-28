@@ -3,7 +3,6 @@ package css
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -489,9 +488,6 @@ type ComputeOptions struct {
 	// over the flat tree, each element inheriting from its parent there
 	// (CSS Scoping 1, 2.2 and 2.3). nil is a document without them.
 	Shadows *Shadows
-	// maxSteps lowers the step budget below maxComputeSteps, for tests;
-	// zero keeps it.
-	maxSteps int
 	// noReuse computes every element's style without reusing an equal
 	// cascade's (reuse.go), for tests.
 	noReuse bool
@@ -812,6 +808,12 @@ type computeState struct {
 	// mem is the conversion's memory budget each distinct computed style
 	// is charged to, nil for none.
 	mem *limits.Budget
+	// varBytes is what mem holds for the custom properties of the cascade ran
+	// last ([computeState.holdVars]).
+	varBytes int64
+	// scopes keeps the roots of the @scope rules others nest in, by element
+	// ([computeState.outerRoots]).
+	scopes map[scopeKey][]scopeHit
 	// styles shares the computed styles of the tree: the elements of one
 	// class, and the many that inherit alike, hold one style.
 	styles *Styles
@@ -831,6 +833,15 @@ type computeState struct {
 	// pend is the buffer of the longhands an element's var() values set,
 	// reused from one cascade to the next.
 	pend []pendingAt
+	// expanded keeps what the declarations holding var() give under the
+	// custom properties expandedVars, which an element that declares none
+	// shares with its parent and its siblings. ofNode is set by a value that
+	// also depends on node, which is not kept, and expandedBytes is what mem
+	// holds for them.
+	expanded      map[*Declaration][]entry
+	expandedBytes int64
+	expandedVars  map[string][]token
+	ofNode        bool
 	// letterCands and lineCands hold the declarations of each
 	// ::first-letter and ::first-line, for [Computed.FirstLetter] and
 	// [Computed.FirstLine], nil for none.
@@ -963,11 +974,11 @@ var computeOrder = func() []propID {
 // element root inherits from the initial style. The result depends only on
 // the resolver, the tree and opts.
 //
-// Compute returns [ErrTooComplex] when the cascade needs more than
-// maxComputeSteps steps, and ctx's error when it is done.
+// Compute returns ctx's error when it is done, or when its budget refused the
+// styles.
 func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOptions) (*Computed, error) {
 	cs := &computeState{
-		r: r, opts: opts, m: newMatcher(opts.Lang, cmp.Or(opts.maxSteps, maxComputeSteps), opts.Mode == Quirks, opts.Shadows), mem: limits.BudgetFrom(ctx), styles: NewStyles(),
+		r: r, opts: opts, m: newMatcher(opts.Lang, 0, opts.Mode == Quirks, opts.Shadows), mem: limits.BudgetFrom(ctx), styles: NewStyles(),
 		out: map[*html.Node]*Style{}, pseudo: map[pseudoKey]*Style{}, vars: map[*html.Node]map[string][]token{}, anc: &ancestorFilter{},
 		stamp: make([]int, len(r.rules)), spec: make([]uint32, len(r.rules)), prox: make([]int32, len(r.rules)),
 	}
@@ -1007,10 +1018,7 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 			}
 			cs.element(n, parent)
 			if cs.m.over {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				return nil, fmt.Errorf("computing styles past %d steps: %w", maxComputeSteps, ErrTooComplex)
+				return nil, ctx.Err()
 			}
 			parent = n
 			cs.anc.push(n)
@@ -1029,6 +1037,7 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 	// The styles a restyle computes inherit from styles the caller
 	// gives, which no shared table holds: none is reused.
 	cs.reuse = reuseCache{}
+	cs.forgetExpanded()
 	c := &Computed{styles: cs.out, pseudo: cs.pseudo, warns: cs.warns.result(), table: cs.styles, queried: cs.queried, inheritsTry: cs.inheritsTry}
 	if cs.letterCands != nil || cs.lineCands != nil {
 		c.re = &restyler{cs: cs, letters: cs.letterCands, lines: cs.lineCands}
@@ -1064,6 +1073,7 @@ func (cs *computeState) element(n, parent *html.Node) {
 	}
 	cs.out[n] = st
 	cs.vars[n] = vars
+	cs.varBytes = 0
 	if st.SizeContainer() {
 		cs.sizeContainers++
 	}
@@ -1152,7 +1162,7 @@ func (cs *computeState) elementCands(n *html.Node) []cand {
 	// The style attribute of an HTML, SVG and MathML element (MathML Core,
 	// 2.1.4: the same syntax and semantics as on an HTML element).
 	if v, ok := attr(n, "style"); ok && (n.Namespace == "" || n.Namespace == "svg" || n.Namespace == "math") {
-		decls := ParseDeclarations(v, ParseOptions{BaseURL: cs.opts.BaseURL, Quirks: cs.opts.Mode == Quirks})
+		decls := ParseDeclarations(v, ParseOptions{BaseURL: cs.opts.BaseURL, Quirks: cs.opts.Mode == Quirks, Mem: cs.mem})
 		var own *html.Node
 		if cs.opts.Shadows != nil {
 			own = treeScope(n)
@@ -1221,6 +1231,8 @@ func (cs *computeState) boxParentOf(p *html.Node) Display {
 // properties. only, when not nil, names the longhands the declarations
 // may set: the others take their inherited or initial values.
 func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map[string][]token, isRoot bool, only *[numProps]bool) (*Style, map[string][]token) {
+	cs.mem.Release(cs.varBytes)
+	cs.varBytes = 0
 	inherited := parentVars
 	parentVars = cs.registeredBase(parentVars)
 	slices.SortStableFunc(cands, func(a, b cand) int {

@@ -46,7 +46,7 @@ func TestSelector_MatchesForeignContent(t *testing.T) {
 		}
 	}
 	find(doc)
-	m := NewMatcher("", 1<<20)
+	m := NewMatcher("")
 	tests := []struct {
 		sel  string
 		spec uint32
@@ -71,8 +71,5 @@ func TestSelector_MatchesForeignContent(t *testing.T) {
 	}
 	if _, ok := ParseSelector("a[[b"); ok {
 		t.Errorf("invalid selector parsed")
-	}
-	if m.Exhausted() {
-		t.Errorf("budget exhausted")
 	}
 }

@@ -249,9 +249,6 @@ func TestValidateRefusesBadSemantics(t *testing.T) {
 		"unknown check state": func(_ *typeset.Document, el map[string]*typeset.StructElem) {
 			el["Lbl"].PrintField.Checked = 9
 		},
-		"description past the cap": func(_ *typeset.Document, el map[string]*typeset.StructElem) {
-			el["Lbl"].PrintField.Desc = strings.Repeat("a", typeset.MaxFieldText+1)
-		},
 		"description not UTF-8": func(_ *typeset.Document, el map[string]*typeset.StructElem) {
 			el["Lbl"].PrintField.Desc = "\xff"
 		},

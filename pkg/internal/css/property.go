@@ -6,12 +6,6 @@ import (
 	"strings"
 )
 
-// maxSyntaxComponents caps the components of one @property syntax string:
-// 32. Anti-DoS guard, not spec-mandated: CSS Properties and Values API 1,
-// 5.1 sets no bound, and a registered property's syntax names one to a
-// handful of types.
-const maxSyntaxComponents = 32
-
 // propertyRule is an @property rule: the registration of a custom
 // property (CSS Properties and Values API 1, 3). One in a shadow tree
 // registers nothing, in the tree or outside it, as Chromium reads it.
@@ -131,9 +125,6 @@ func parseSyntaxString(s string) ([]syntaxComponent, bool, bool) {
 	s = strings.Trim(s, " \t\n\f\r")
 	if s == "*" {
 		return nil, true, true
-	}
-	if strings.Count(s, "|") >= maxSyntaxComponents {
-		return nil, false, false
 	}
 	parts := strings.Split(s, "|")
 	comps := make([]syntaxComponent, 0, len(parts))

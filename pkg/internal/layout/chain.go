@@ -21,11 +21,6 @@ import (
 // its page of that layout in its content box, and lays none of its own
 // children out.
 
-// maxChainLinks bounds the links of every chain of a document together.
-// Anti-DoS guard, not spec-mandated: a chain of linked text boxes runs over
-// a handful of frames, a newsletter's over a few dozen.
-const maxChainLinks = 1000
-
 // autoLinkHeight is the height a link without a definite height lays its
 // share of the chain's content out in before it takes the height of what
 // it holds: the tallest page box [Layout] accepts, 200 inches.
@@ -157,13 +152,12 @@ type linkNode struct {
 func prepareChains(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) map[*Node]*chainLink {
 	chains := map[string][]linkNode{}
 	var names []string
-	count := 0
 	type item struct {
 		n     *Node
 		depth int
 	}
 	stack := []item{{root, 0}}
-	for len(stack) > 0 && count < maxChainLinks {
+	for len(stack) > 0 {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		n := it.n
@@ -176,7 +170,6 @@ func prepareChains(ctx context.Context, root *Node, fonts *text.Fonts, opts Opti
 				names = append(names, name)
 			}
 			chains[name] = append(chains[name], linkNode{n: n, index: n.Style.ChainIndex})
-			count++
 		}
 		for _, v := range slices.Backward(n.Children) {
 			stack = append(stack, item{v, it.depth + 1})
@@ -278,22 +271,20 @@ func layoutChain(ctx context.Context, links []linkNode, fonts *text.Fonts, opts 
 		}
 		cl := out[n]
 		cl.flow = flow
-		if depthOf(res.Pages[i].Content) < MaxVectorDepth {
-			cl.frags = res.Pages[i].Content
-			for _, l := range res.Pages[i].Links {
-				// A link to a place in the chain's own layout has no
-				// page of the document to point at.
-				if l.URI != "" {
-					cl.links = append(cl.links, l)
-				} else if l.Parent != nil {
-					// A Link element holds a link annotation (ISO
-					// 32000-1, 14.8.4.4.2), which this one loses.
-					l.Parent.Role = "Span"
-				}
+		cl.frags, _ = typeset.FitDepth(res.Pages[i].Content, MaxVectorDepth-1)
+		for _, l := range res.Pages[i].Links {
+			// A link to a place in the chain's own layout has no
+			// page of the document to point at.
+			if l.URI != "" {
+				cl.links = append(cl.links, l)
+			} else if l.Parent != nil {
+				// A Link element holds a link annotation (ISO
+				// 32000-1, 14.8.4.4.2), which this one loses.
+				l.Parent.Role = "Span"
 			}
-			if len(cl.frags) > 0 {
-				flow.links = append(flow.links, cl)
-			}
+		}
+		if len(cl.frags) > 0 {
+			flow.links = append(flow.links, cl)
 		}
 		if cl.auto {
 			cl.h = 0

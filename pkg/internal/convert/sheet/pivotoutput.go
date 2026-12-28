@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -145,6 +146,7 @@ func (b *builder) pivotOutput(p *Pivot) (*pivotOut, bool) {
 	if !ok {
 		return nil, false
 	}
+	defer limits.BudgetFrom(b.ctx).Release(src.held)
 	p = resolveNames(p, src.names)
 	pr := &pivotRun{b: b, p: p, src: src}
 	pr.recs = pr.active()

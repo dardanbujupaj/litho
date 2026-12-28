@@ -2,25 +2,24 @@ package svg
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 
 	"golang.org/x/net/html"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // foreignStub lays a foreign object out as a red square twice the box's
-// width and height, from its top left, with its links, and records the
-// room it was given.
+// width and height, from its top left, with its links.
 type foreignStub struct {
-	rooms []int
 	links []typeset.Link
 }
 
-func (f *foreignStub) layOut(_ context.Context, _ *html.Node, w, h float64, room int) ([]typeset.Fragment, []typeset.Link) {
-	f.rooms = append(f.rooms, room)
+func (f *foreignStub) layOut(_ context.Context, _ *html.Node, w, h float64) ([]typeset.Fragment, []typeset.Link) {
 	return []typeset.Fragment{&typeset.Path{Ops: rectOps(0, 0, 2*w, 2*h), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}}, f.links
 }
 
@@ -62,23 +61,27 @@ func TestDraw_ForeignObject(t *testing.T) {
 	}
 }
 
-// TestDraw_ForeignObjectRoom holds that the content is given the group
-// nesting the drawing leaves, and that one under the deepest groups is
-// left out with a warning.
-func TestDraw_ForeignObjectRoom(t *testing.T) {
+// TestDraw_ForeignObjectUnderDeepGroups draws the content of an object under
+// more opacities than the drawing nests groups, at their product.
+func TestDraw_ForeignObjectUnderDeepGroups(t *testing.T) {
 	t.Parallel()
-	f := &foreignStub{}
-	parseForeign(t, `<svg width="10" height="10"><foreignObject width="5" height="5"/><g opacity="0.5"><foreignObject width="5" height="5"/></g></svg>`, f)
-	if len(f.rooms) != 2 || f.rooms[0] != maxGroupNesting-1 || f.rooms[1] != maxGroupNesting-2 {
-		t.Errorf("rooms %v, want %d then %d", f.rooms, maxGroupNesting-1, maxGroupNesting-2)
+	const deep = maxGroupNesting + 1
+	d := parseForeign(t, `<svg width="10" height="10">`+strings.Repeat(`<g opacity="0.5">`, deep)+`<foreignObject width="5" height="5"/>`+strings.Repeat(`</g>`, deep)+`</svg>`, &foreignStub{})
+	alpha, found := 1.0, false
+	var walk func(frags []typeset.Fragment, a float64)
+	walk = func(frags []typeset.Fragment, a float64) {
+		for _, f := range frags {
+			switch f := f.(type) {
+			case *typeset.Group:
+				walk(f.Content, a*f.Opacity)
+			case *typeset.Path:
+				alpha, found = a, true
+			}
+		}
 	}
-	d := parseForeign(t, `<svg width="10" height="10"><g opacity="0.5"><g opacity="0.5"><g opacity="0.5"><foreignObject width="5" height="5"/></g></g></g></svg>`, &foreignStub{})
-	found := false
-	for _, w := range d.Warnings() {
-		found = found || w.Code == warn.LimitReached
-	}
-	if !found {
-		t.Errorf("warnings %+v, want the nesting cap's", d.Warnings())
+	walk(d.Draw(t.Context(), typeset.Rect{Width: 10, Height: 10}), 1)
+	if !found || math.Abs(alpha-math.Pow(0.5, deep)) > 1e-9 {
+		t.Errorf("content drawn %v at opacity %v, want %v", found, alpha, math.Pow(0.5, deep))
 	}
 }
 
@@ -98,12 +101,12 @@ func TestDraw_ForeignObjectWithoutLayout(t *testing.T) {
 	}
 }
 
-// TestDraw_ForeignObjectCountsItsContent counts what a foreign object's
-// content paints against [maxFragments]: markers repeating an object
-// whose layout paints many fragments stop at the cap with a warning.
+// TestDraw_ForeignObjectCountsItsContent charges what a foreign object's
+// content paints for each instance: markers repeating an object whose layout
+// paints many fragments are all drawn, or refused by the memory budget.
 func TestDraw_ForeignObjectCountsItsContent(t *testing.T) {
 	t.Parallel()
-	many := func(_ context.Context, _ *html.Node, w, h float64, _ int) ([]typeset.Fragment, []typeset.Link) {
+	many := func(_ context.Context, _ *html.Node, w, h float64) ([]typeset.Fragment, []typeset.Link) {
 		out := make([]typeset.Fragment, 1000)
 		for i := range out {
 			out[i] = &typeset.Path{Ops: rectOps(0, 0, w, h), Fill: &typeset.Fill{Color: typeset.Color{R: 1, A: 1}}}
@@ -112,19 +115,17 @@ func TestDraw_ForeignObjectCountsItsContent(t *testing.T) {
 	}
 	src := `<svg width="100" height="100"><defs><marker id="m" markerWidth="4" markerHeight="4"><foreignObject width="4" height="4"/></marker></defs>` +
 		`<path d="M0 0` + strings.Repeat(" l 0.1 0", 1000) + `" stroke="black" marker-mid="url(#m)"/></svg>`
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+	defer done()
+	if _, err := Parse(ctx, []byte(src), Options{Fonts: ahem(t), Foreign: many}); limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("under 64 MiB: %v, want the memory budget's refusal", err)
+	}
 	d, err := Parse(context.Background(), []byte(src), Options{Fonts: ahem(t), Foreign: many})
 	if err != nil {
 		t.Fatal(err)
 	}
 	frags := d.Draw(context.Background(), typeset.Rect{Width: 75, Height: 75})
-	if n := leaves(frags, 10*maxFragments); n > maxFragments+10 {
-		t.Errorf("%d fragments drawn, want at most the cap %d", n, maxFragments)
-	}
-	found := false
-	for _, w := range d.Warnings() {
-		found = found || strings.Contains(w.Message, "fragments")
-	}
-	if !found {
-		t.Errorf("warnings %+v, want the fragment cap's", d.Warnings())
+	if n := paths(frags); n != 999*1000+1 || len(d.Warnings()) != 0 {
+		t.Errorf("%d paths drawn, warnings %+v; want every one", n, d.Warnings())
 	}
 }

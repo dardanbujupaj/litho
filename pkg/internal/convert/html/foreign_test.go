@@ -133,16 +133,18 @@ func TestForeignObject_InAnSVGImage(t *testing.T) {
 	}
 }
 
-// Foreign objects nested through the inline drawings of their content stop
-// at maxForeignDepth, with a warning.
-func TestForeignObject_NestingIsBounded(t *testing.T) {
-	inner := `<p>Deepest</p>`
-	for range maxForeignDepth + 1 {
-		inner = `<svg width="100" height="100"><foreignObject width="100" height="100">` + inner + `</foreignObject></svg>`
-	}
-	doc := convertDoc(t, `<!doctype html>`+inner, Options{})
-	if !hasWarning(doc.Warnings, warn.LimitReached, "foreign objects nested deeper") {
-		t.Errorf("warnings %+v, want the nesting cap's", doc.Warnings)
+// TestForeignObject_NestsAsDeepAsTheTree draws the text of a foreign object
+// nested in many others through the inline drawings of their content, each under
+// a clip of its own.
+func TestForeignObject_NestsAsDeepAsTheTree(t *testing.T) {
+	const deep = 60
+	doc := convertDoc(t, `<!doctype html>`+strings.Repeat(`<svg width="100" height="100"><foreignObject width="100" height="100">`, deep)+
+		`<p>Deepest</p>`+strings.Repeat(`</foreignObject></svg>`, deep), Options{})
+	colorOf(t, doc, "Deepest")
+	for _, w := range doc.Warnings {
+		if w.Effect == warn.Omitted {
+			t.Errorf("warning %+v, want nothing left out", w)
+		}
 	}
 }
 
@@ -239,9 +241,8 @@ func TestForeignObject_NestedAtAnotherSizeEnds(t *testing.T) {
 }
 
 // TestForeignObject_LaidOutOnceASize lays a foreign object out once at a
-// size however often a drawing asks for it there, and at no more than
-// [maxForeignSizes] sizes, so that a marker or a use repeating one object
-// cannot multiply its layouts.
+// size however often a drawing asks for it there, and again each time at a size
+// past [maxForeignSizes].
 func TestForeignObject_LaidOutOnceASize(t *testing.T) {
 	sink := &warnSink{}
 	f := newForeignSet(layout.Options{}, testFonts(t), sink)
@@ -249,25 +250,27 @@ func TestForeignObject_LaidOutOnceASize(t *testing.T) {
 	f.roots[n] = &layout.Node{Kind: layout.Element, Style: foreignStyle(css.Initial()), Children: []*layout.Node{{Kind: layout.Text, Style: css.Initial(), Text: "Label"}}}
 	f.locks[n] = &sync.Mutex{}
 	f.laid[n] = map[[2]float64]foreignLayout{}
-	first, _ := f.layOut(t.Context(), n, 100, 50, 10)
+	first, _ := f.layOut(t.Context(), n, 100, 50)
 	if len(first) == 0 {
 		t.Fatal("the object painted nothing")
 	}
 	for range 100 {
-		again, _ := f.layOut(t.Context(), n, 100, 50, 10)
+		again, _ := f.layOut(t.Context(), n, 100, 50)
 		if len(again) == 0 || again[0] != first[0] {
 			t.Fatal("the object was laid out again at the same size")
 		}
 	}
 	for i := 1; i < maxForeignSizes; i++ {
-		if got, _ := f.layOut(t.Context(), n, 100+float64(i), 50, 10); len(got) == 0 {
+		if got, _ := f.layOut(t.Context(), n, 100+float64(i), 50); len(got) == 0 {
 			t.Fatalf("size %d painted nothing", i+1)
 		}
 	}
-	if got, _ := f.layOut(t.Context(), n, 300, 50, 10); got != nil {
-		t.Error("the object was laid out at a size past the cap")
+	for range 2 {
+		if got, _ := f.layOut(t.Context(), n, 300, 50); len(got) == 0 {
+			t.Error("the object painted nothing at a size past those kept")
+		}
 	}
-	if !hasWarning(sink.take(), warn.LimitReached, "more than") {
-		t.Error("no warning names the sizes left out")
+	if len(f.laid[n]) != maxForeignSizes {
+		t.Errorf("%d layouts kept, want %d", len(f.laid[n]), maxForeignSizes)
 	}
 }

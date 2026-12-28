@@ -29,11 +29,6 @@ type Enclosure struct {
 	Notations []string
 }
 
-// maxNotations bounds the notations of one menclose read. Anti-DoS guard,
-// not spec-mandated: 3.3.9 lists sixteen, a repeated one draws once, and
-// the words past the bound are not read.
-const maxNotations = 32
-
 // enclosed is what the notations of one menclose draw.
 type enclosed struct {
 	sides                                  [4]bool
@@ -47,11 +42,7 @@ type enclosed struct {
 func notations(e *Element, rules *Enclosure) enclosed {
 	var n enclosed
 	v, _ := e.Attr("notation")
-	i := 0
 	for w := range strings.FieldsSeq(v) {
-		if i++; i > maxNotations {
-			break
-		}
 		w = strings.ToLower(w)
 		if len(rules.Notations) > 0 && !containsFold(rules.Notations, w) {
 			continue

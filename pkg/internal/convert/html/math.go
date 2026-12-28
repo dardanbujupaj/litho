@@ -105,8 +105,7 @@ func (b *builder) mathElement(ctx context.Context, n *dom.Node, st *css.Style) [
 // style the cascade's, nil when CSS displays it none. Text and elements
 // outside MathML count as the text of a token, the content of an
 // element of another kind is left out; depth is n's nesting under the
-// math element and count the elements met, against the bounds of
-// [formula.MaxDepth] and [formula.MaxElements].
+// math element and count the elements met, for the context's check.
 func (b *builder) formulaTree(ctx context.Context, n *dom.Node, lang string, depth int, count *int) *formula.Element {
 	st := b.computed.Style(n)
 	if st == nil || st.Display == css.DisplayNone || depth > 0 && (st.Position == css.Absolute || st.Position == css.Fixed) {
@@ -119,9 +118,8 @@ func (b *builder) formulaTree(ctx context.Context, n *dom.Node, lang string, dep
 	if *count%1024 == 0 && ctx.Err() != nil {
 		return nil
 	}
-	if *count > formula.MaxElements || depth > formula.MaxDepth {
-		// The formula layout warns of what lies past its bounds; the tree
-		// stops just past them.
+	if depth > formula.MaxDepth {
+		// The formula's layout fails there: the tree stops just past it.
 		return &formula.Element{Name: "mrow"}
 	}
 	if l, ok := attr(n, "lang"); ok && strings.TrimSpace(l) != "" {

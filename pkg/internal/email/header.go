@@ -65,7 +65,6 @@ func fieldName(l []byte) (name, value string, ok bool) {
 func (r *reading) splitHeader(s span) (header, span) {
 	h := header{}
 	last := ""
-	size := 0
 	var value strings.Builder
 	extend := func(l []byte) {
 		value.WriteByte(' ')
@@ -78,8 +77,8 @@ func (r *reading) splitHeader(s span) (header, span) {
 		value.Reset()
 	}
 	defer end()
-	for at := int64(0); at < s.n; {
-		l, after := r.line(s, at)
+	for at := int64(0); at < s.n && r.failed == nil; {
+		l, after := r.line(s, at, wholeLine)
 		if len(bytes.TrimSpace(l)) == 0 {
 			if len(l) == 0 {
 				return h, s.from(after)
@@ -87,28 +86,32 @@ func (r *reading) splitHeader(s span) (header, span) {
 			at = after
 			continue
 		}
-		size += len(l)
-		if size > maxHeaderBytes {
-			r.warn(warn.LimitReached, warn.Omitted, "a header passes %d bytes: the rest of it is left out", maxHeaderBytes)
-			return h, r.bodyAfter(s.from(after))
-		}
 		if l[0] == ' ' || l[0] == '\t' {
+			if !r.hold(len(l), headerCost, "a header") {
+				break
+			}
 			extend(l)
 			at = after
 			continue
 		}
 		name, text, ok := fieldName(l)
 		if !ok {
-			l = bytes.Clone(l)
-			next, _ := r.line(s, after)
+			next, _ := r.line(s, after, lineStart)
 			_, _, follows := fieldName(next)
 			if !follows || last == "" {
 				r.warn(warn.PartMalformed, warn.Approximated, "a header ends without an empty line")
 				return h, s.from(at)
 			}
+			l, _ = r.line(s, at, wholeLine)
+			if !r.hold(len(l), headerCost, "a header") {
+				break
+			}
 			extend(l)
 			at = after
 			continue
+		}
+		if !r.hold(1, fieldCost+int64(len(l))*headerCost, "a header") {
+			break
 		}
 		end()
 		value.WriteString(text)
@@ -116,17 +119,6 @@ func (r *reading) splitHeader(s span) (header, span) {
 		at = after
 	}
 	return h, span{}
-}
-
-// bodyAfter returns what follows the first empty line of s.
-func (r *reading) bodyAfter(s span) span {
-	for at := int64(0); at < s.n; {
-		l, next := r.line(s, at)
-		if at = next; len(l) == 0 {
-			return s.from(at)
-		}
-	}
-	return span{}
 }
 
 // decodeWords returns s, the value of an unstructured field or a phrase,
@@ -139,6 +131,7 @@ func (r *reading) decodeWords(s string) string {
 	var out strings.Builder
 	var pending []byte
 	charset := ""
+	last := strings.LastIndex(s, "?=") + 2 // the end of the last encoded word
 	flush := func() {
 		if len(pending) > 0 {
 			out.WriteString(r.decodeCharset(pending, charset))
@@ -146,15 +139,15 @@ func (r *reading) decodeWords(s string) string {
 		pending = nil
 	}
 	for len(s) > 0 {
-		i := strings.Index(s, "=?")
+		i := strings.Index(s[:max(last, 0)], "=?")
 		if i < 0 {
 			break
 		}
-		cs, data, n, ok := encodedWord(s[i:])
+		cs, data, n, ok := encodedWord(s[i:last])
 		if !ok {
 			flush()
 			out.WriteString(r.rawText(s[:i+2]))
-			s = s[i+2:]
+			s, last = s[i+2:], last-i-2
 			continue
 		}
 		// RFC 2047, 6.2: the space between two encoded words is not shown.
@@ -170,7 +163,7 @@ func (r *reading) decodeWords(s string) string {
 		if pending == nil {
 			pending = []byte{}
 		}
-		s = s[i+n:]
+		s, last = s[i+n:], last-i-n
 	}
 	flush()
 	out.WriteString(r.rawText(s))
@@ -179,7 +172,8 @@ func (r *reading) decodeWords(s string) string {
 
 // encodedWord reads the encoded word s starts with (RFC 2047, 2): its
 // charset, its bytes and its length. Spaces in its text, which the standard
-// forbids and mail applications write, are read.
+// forbids and mail applications write, are read. The caller ends s with the
+// last "?=" it holds, so that a text full of starts is searched once.
 func encodedWord(s string) (charset string, data []byte, n int, ok bool) {
 	rest, ok := strings.CutPrefix(s, "=?")
 	if !ok {
@@ -190,19 +184,19 @@ func encodedWord(s string) (charset string, data []byte, n int, ok bool) {
 		return "", nil, 0, false
 	}
 	enc := rest[0] | 0x20
-	text := rest[2:min(len(rest), 2+maxWordBytes)]
+	if enc != 'q' && enc != 'b' {
+		return "", nil, 0, false
+	}
+	text := rest[2:]
 	end := strings.Index(text, "?=")
 	if end < 0 {
 		return "", nil, 0, false
 	}
 	text, after := text[:end], rest[2+end+2:]
-	switch enc {
-	case 'q':
+	if enc == 'q' {
 		data = decodeQuotedPrintable([]byte(strings.ReplaceAll(text, "_", " ")))
-	case 'b':
+	} else {
 		data = decodeBase64([]byte(text))
-	default:
-		return "", nil, 0, false
 	}
 	// RFC 2231, 5: a language may follow the charset.
 	charset, _, _ = strings.Cut(charset, "*")

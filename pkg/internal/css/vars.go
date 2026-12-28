@@ -2,17 +2,14 @@ package css
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxVarDepth caps the chain of custom properties referring to one
-// another on one element: 64. Design systems chain a handful. Anti-DoS
-// guard, not spec-mandated: it bounds the resolver's recursion.
-const maxVarDepth = 64
 
 // resolveCustom computes the custom properties of an element (CSS
 // Variables 1, 2 and 3): the declared ones with their var() references
@@ -29,6 +26,9 @@ const maxVarDepth = 64
 // initial value.
 func (cs *computeState) resolveCustom(names []string, declared map[string][]token, base, parent map[string][]token) map[string][]token {
 	if !cs.m.charge(len(base) + len(names)) {
+		return base
+	}
+	if !cs.holdVars(int64(len(base)+len(names)) * varEntryCost) {
 		return base
 	}
 	out := make(map[string][]token, len(base)+len(names))
@@ -98,16 +98,21 @@ func (cs *computeState) resolveCustom(names []string, declared map[string][]toke
 			}
 			return unset(name)
 		}
-		if depth > maxVarDepth {
+		if limit := cs.mem.Limits().MaxConvertDepth; depth > limit {
+			_ = cs.mem.Refuse(limits.TooDeep(limit)) // the conversion returns it
 			return invalid(name)
 		}
-		budget := maxVarTokens
-		v, ok := cs.substitute(raw, func(ref string) ([]token, bool) { return resolve(ref, depth+1) }, &budget, 0)
+		v, ok := raw, true
+		if containsVar(raw) || containsSubstitution(raw) {
+			budget := maxVarTokens
+			v, ok = cs.substitute(raw, func(ref string) ([]token, bool) { return resolve(ref, depth+1) }, &budget)
+			ok = cs.holdVars(int64(maxVarTokens-budget)*heldTokenCost) && ok
+		}
 		if ok && reg != nil && !reg.universal {
 			// A registered value computes on its element, its
 			// tree-counting functions with it; an unregistered one keeps
 			// them for the element that uses it (CSS Values 5, 9).
-			v, ok = cs.countSiblings(v, 0)
+			v, ok = cs.countSiblings(v)
 		}
 		if !ok || reg != nil && !reg.matches(significant(v)) {
 			return invalid(name)
@@ -118,6 +123,22 @@ func (cs *computeState) resolveCustom(names []string, declared map[string][]toke
 		resolve(name, 0)
 	}
 	return out
+}
+
+// varEntryCost is what the memory budget is charged for a custom property of an
+// element that declares some, on top of the tokens substituted into it.
+const varEntryCost = 64
+
+// holdVars charges n bytes of custom properties, which the next cascade gives
+// back unless the element that declares them is computed ([computeState.element]
+// keeps its own for its children). It reports false once the budget refused
+// them.
+func (cs *computeState) holdVars(n int64) bool {
+	if !cs.mem.Take(1, n, "custom properties") {
+		return false
+	}
+	cs.varBytes += n
+	return true
 }
 
 // registeredBase returns the custom properties an element takes before
@@ -169,10 +190,7 @@ func sharedTokens(a, b []token) bool {
 // referenced property's value, else with the fallback, else the whole
 // value fails; and every attr() and env() (substituteFunc). budget counts
 // the tokens produced.
-func (cs *computeState) substitute(l []token, lookup func(string) ([]token, bool), budget *int, depth int) ([]token, bool) {
-	if depth > maxNestingDepth {
-		return nil, false
-	}
+func (cs *computeState) substitute(l []token, lookup func(string) ([]token, bool), budget *int) ([]token, bool) {
 	out := make([]token, 0, len(l))
 	for _, t := range l {
 		if t.typ == tFunction && (eqFold(t.value, "attr") || eqFold(t.value, "env")) {
@@ -181,7 +199,7 @@ func (cs *computeState) substitute(l []token, lookup func(string) ([]token, bool
 				return nil, false
 			}
 			if fallback {
-				if v, ok = cs.substitute(v, lookup, budget, depth+1); !ok {
+				if v, ok = cs.substitute(v, lookup, budget); !ok {
 					return nil, false
 				}
 			}
@@ -199,7 +217,7 @@ func (cs *computeState) substitute(l []token, lookup func(string) ([]token, bool
 			return nil, false
 		}
 		if t.typ == tFunction && eqFold(t.value, "if") {
-			v, ok := cs.ifValue(&t, lookup, budget, depth+1)
+			v, ok := cs.ifValue(&t, lookup, budget)
 			if !ok {
 				return nil, false
 			}
@@ -233,7 +251,7 @@ func (cs *computeState) substitute(l []token, lookup func(string) ([]token, bool
 				if !hasFallback {
 					return nil, false
 				}
-				if v, ok = cs.substitute(fallback, lookup, budget, depth+1); !ok {
+				if v, ok = cs.substitute(fallback, lookup, budget); !ok {
 					return nil, false
 				}
 			}
@@ -246,7 +264,7 @@ func (cs *computeState) substitute(l []token, lookup func(string) ([]token, bool
 			continue
 		}
 		if len(t.children) > 0 {
-			kids, ok := cs.substitute(t.children, lookup, budget, depth+1)
+			kids, ok := cs.substitute(t.children, lookup, budget)
 			if !ok {
 				return nil, false
 			}
@@ -331,6 +349,7 @@ func envValue(args []token) ([]token, bool) {
 // for a missing attribute or a value that does not parse as the type;
 // without a type a missing attribute still gives the empty string.
 func (cs *computeState) attrValue(args []token) (v []token, found bool) {
+	cs.ofNode = true
 	if len(args) == 0 || len(args) > 2 || args[0].typ != tIdent || cs.node == nil {
 		return nil, false
 	}
@@ -345,7 +364,7 @@ func (cs *computeState) attrValue(args []token) (v []token, found bool) {
 	if !has {
 		return nil, false
 	}
-	toks, _ := parseComponentValues(val)
+	toks, _ := parseComponentValues(val, cs.mem)
 	toks = significant(toks)
 	typ := args[1]
 	if typ.typ == tIdent || typ.typ == tDelim && typ.delim == '%' {
@@ -435,15 +454,67 @@ func matchesType(t token, name string) bool {
 
 // substituteDecl substitutes the var() references of a declaration and
 // parses the result (CSS Variables 1, 3.1). It returns nil when the value
-// is invalid at computed-value time: its longhands then compute as unset.
+// is invalid at computed-value time: its longhands then compute as unset. The
+// elements that share vars share the result, unless it depends on the element.
 func (cs *computeState) substituteDecl(d *Declaration, vars map[string][]token) []entry {
+	if !sameMap(cs.expandedVars, vars) {
+		cs.forgetExpanded()
+		cs.expandedVars = vars
+	}
+	if es, ok := cs.expanded[d]; ok {
+		return es
+	}
+	cs.ofNode = false
 	budget := maxVarTokens
+	es := cs.expandDecl(d, vars, &budget)
+	held := expandedCost + int64(maxVarTokens-budget)*heldTokenCost
+	if cs.ofNode || cs.m.over || held > maxExpandedBytes {
+		return es
+	}
+	if cs.expandedBytes+held > maxExpandedBytes {
+		cs.forgetExpanded()
+	}
+	if !cs.mem.Take(1, held, "values of custom properties") {
+		return es
+	}
+	if cs.expanded == nil {
+		cs.expanded = map[*Declaration][]entry{}
+	}
+	cs.expanded[d] = es
+	cs.expandedBytes += held
+	return es
+}
+
+// forgetExpanded gives back what [computeState.substituteDecl] keeps.
+func (cs *computeState) forgetExpanded() {
+	cs.mem.Release(cs.expandedBytes)
+	cs.expandedBytes = 0
+	clear(cs.expanded)
+}
+
+// expandedCost is what a declaration holding var() keeps, its longhands with
+// their map entry, on top of the tokens of its value, and maxExpandedBytes how
+// much the declarations keep together: past it they start again, and a value
+// used again is only read again.
+const (
+	expandedCost     = 512
+	maxExpandedBytes = 8 << 20
+)
+
+// sameMap reports whether a and b are one map, not two that are equal.
+func sameMap(a, b map[string][]token) bool {
+	return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
+}
+
+// expandDecl is [computeState.substituteDecl] for a declaration under custom
+// properties met for the first time; budget counts the tokens its value takes.
+func (cs *computeState) expandDecl(d *Declaration, vars map[string][]token, budget *int) []entry {
 	v, ok := cs.substitute(d.pending, func(name string) ([]token, bool) {
 		x, ok := vars[name]
 		return x, ok
-	}, &budget, 0)
+	}, budget)
 	if ok {
-		v, ok = cs.countSiblings(v, 0)
+		v, ok = cs.countSiblings(v)
 	}
 	if !ok {
 		return nil
@@ -471,10 +542,7 @@ func treeCounting(name string) bool {
 // 9): its 1-based position among the element children of its parent, and
 // their number, a pseudo-element's those of its originating element. A
 // tree-counting function with arguments makes the value invalid.
-func (cs *computeState) countSiblings(l []token, depth int) ([]token, bool) {
-	if depth > maxNestingDepth {
-		return nil, false
-	}
+func (cs *computeState) countSiblings(l []token) ([]token, bool) {
 	out := l
 	for i := range l {
 		t := l[i]
@@ -483,6 +551,7 @@ func (cs *computeState) countSiblings(l []token, depth int) ([]token, bool) {
 			if len(significant(t.children)) > 0 || cs.node == nil {
 				return nil, false
 			}
+			cs.ofNode = true
 			info := cs.m.infoOf(cs.node)
 			n := info.index
 			if eqFold(t.value, "sibling-count") {
@@ -490,7 +559,7 @@ func (cs *computeState) countSiblings(l []token, depth int) ([]token, bool) {
 			}
 			t = token{typ: tNumber, num: float64(n), repr: strconv.Itoa(n), integer: true}
 		case len(t.children) > 0:
-			kids, ok := cs.countSiblings(t.children, depth+1)
+			kids, ok := cs.countSiblings(t.children)
 			if !ok {
 				return nil, false
 			}

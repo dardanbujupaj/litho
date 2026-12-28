@@ -142,10 +142,6 @@ func TestReadFormula_Bounds(t *testing.T) {
 	if len(f.Warnings) != 0 || !strings.Contains(treeOf(f.Root), "x") {
 		t.Errorf("%d nested elements: warnings %v, tree %.80s", levels, f.Warnings, treeOf(f.Root))
 	}
-	r := &mathReader{count: formula.MaxElements}
-	if e := r.element(&Element{}, 0); e != nil || len(r.warnings) != 1 {
-		t.Errorf("an element past the element bound gives %v and warnings %v", e, r.warnings)
-	}
 }
 
 func TestReadFormula_Package(t *testing.T) {

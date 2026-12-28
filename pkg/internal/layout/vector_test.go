@@ -105,7 +105,7 @@ func TestVector_BackgroundWithoutSizeCovers(t *testing.T) {
 	assertPixels(t, res, 1, "RRRBBB\nRRRBBB")
 }
 
-func TestVector_DeepGroupsLeftOut(t *testing.T) {
+func TestVector_DeepGroupsAreDrawn(t *testing.T) {
 	deep := vec(4, 2)
 	inner := deep.Vector
 	deep.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
@@ -121,6 +121,7 @@ func TestVector_DeepGroupsLeftOut(t *testing.T) {
 			t.Errorf("depth %d", depthOf(pg.Content))
 		}
 	}
+	assertPixels(t, res, 1, "RRBB__\nRRBB__\n______\n______")
 }
 
 // TestPicture_DecorativeIsAnArtifact locks that a picture its node marks
@@ -335,4 +336,15 @@ func TestVector_CopiesALeafOnce(t *testing.T) {
 	if seen != leaves {
 		t.Errorf("%d leaves hang from the figure, want %d", seen, leaves)
 	}
+}
+
+// depthOf returns the group nesting of frags.
+func depthOf(frags []typeset.Fragment) int {
+	d := 0
+	for _, f := range frags {
+		if g, ok := f.(*typeset.Group); ok {
+			d = max(d, 1+depthOf(g.Content))
+		}
+	}
+	return d
 }

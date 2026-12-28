@@ -1,6 +1,10 @@
 package css
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
+)
 
 // eqFold reports whether a and b are equal under ASCII case folding, the
 // only folding CSS keywords get (CSS Syntax 3, 2.1). strings.EqualFold
@@ -43,6 +47,9 @@ type item struct {
 	name string
 	// prelude is the rule's prelude; value is the declaration's value.
 	prelude, value []token
+	// size is the size of the prelude of a rule nested in a style rule, its
+	// nesting selectors expanded, zero for any other.
+	size selectorSize
 	// block is the contents of the rule's {} block; hasBlock tells an
 	// at-rule with an empty block from one with none.
 	block     []token
@@ -60,9 +67,10 @@ type parser struct {
 	cur  token
 	back bool
 	// depth is the current block and function nesting; deep records that
-	// it went past maxNestingDepth, after which the input reads as ended.
-	depth int
-	deep  bool
+	// it went past limit, [models.Limits.MaxConvertDepth], after which the
+	// input reads as ended.
+	depth, limit int
+	deep         bool
 	// nested parses a style rule's block (CSS Syntax 3, 5.4.4, consume a
 	// block's contents): what does not read as a declaration reads as a
 	// nested rule (CSS Nesting 1, 2). It applies to a list parser.
@@ -121,6 +129,23 @@ func blockAndMore(v []token) bool {
 	return block && other
 }
 
+// newTextParser parses src, charged to mem, whose limits bound its nesting.
+// The caller asks the parser's err once it has read src, then releases it.
+func newTextParser(src string, mem *limits.Budget) *parser {
+	return &parser{tz: newTokenizer(src, mem), limit: mem.Limits().MaxConvertDepth}
+}
+
+// err returns why the text was not read to its end, nil when it was.
+func (p *parser) err() error {
+	switch {
+	case p.deep:
+		return limits.TooDeep(p.limit)
+	case p.tz != nil && p.tz.over:
+		return p.tz.mem.Err()
+	}
+	return nil
+}
+
 // newListParser parses an already consumed list of component values.
 func newListParser(list []token) *parser { return &parser{list: list} }
 
@@ -165,7 +190,7 @@ func (p *parser) componentValue(t token) token {
 // enter accounts for one more level of nesting.
 func (p *parser) enter() bool {
 	p.depth++
-	if p.depth > maxNestingDepth {
+	if p.depth > p.limit {
 		p.deep = true
 		return false
 	}
@@ -395,17 +420,24 @@ func declaration(list []token) (item, bool) {
 }
 
 // parseComponentValues parses a list of component values (CSS Syntax 3,
-// 5.3.10), at most [maxTokens] of them.
-func parseComponentValues(src string) ([]token, *parser) {
-	p := &parser{tz: newTokenizer(src, maxTokens)}
+// 5.3.10). It reports false for a text the limits of mem do not hold, which
+// ends the conversion mem accounts.
+func parseComponentValues(src string, mem *limits.Budget) ([]token, bool) {
+	p := newTextParser(src, mem)
+	defer p.tz.release()
 	var out []token
 	for {
 		t := p.next()
 		if t.typ == tEOF {
-			return out, p
+			break
 		}
 		out = append(out, p.componentValue(t))
 	}
+	if err := p.err(); err != nil {
+		_ = mem.Refuse(err) // the conversion returns it
+		return nil, false
+	}
+	return out, true
 }
 
 // trimWS drops leading and trailing whitespace tokens.

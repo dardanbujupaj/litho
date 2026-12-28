@@ -44,11 +44,6 @@ const (
 	boxMeanSize = 6.0
 )
 
-// maxBoxCategories caps the categories of a box and whisker series.
-// Anti-DoS guard, not spec-mandated: a category is a box, and a series
-// keeps at most MaxPoints values.
-const maxBoxCategories = MaxPoints
-
 // boxStats are the statistics a box draws.
 type boxStats struct {
 	q1, median, q3, mean float64
@@ -144,7 +139,7 @@ func boxed(c *Chart) *Chart {
 			index := map[string]int{}
 			ss.Categories, ss.Values = Data{Cached: true}, Data{Cached: true, Format: vals.Format}
 			ss.samples = nil
-			for k := range min(vals.Len(), MaxPoints) {
+			for k := range vals.Len() {
 				v, ok := vals.number(k)
 				if !ok {
 					continue
@@ -155,9 +150,6 @@ func boxed(c *Chart) *Chart {
 				}
 				at, seen := index[key]
 				if !seen {
-					if len(ss.samples) >= maxBoxCategories {
-						continue
-					}
 					at = len(ss.samples)
 					index[key] = at
 					ss.samples = append(ss.samples, nil)
@@ -309,8 +301,7 @@ const (
 // labelled right of their caps, the quartiles and the median right of
 // the box, the mean right of its cross, the outliers and inner points
 // that b shows right of their markers, each value once: an inner point
-// at a whisker's end takes the end's label alone. A series labels at
-// most MaxPoints values and six marks a category.
+// at a whisker's end takes the end's label alone.
 func (rd *renderer) boxLabels(g *Group, s *Series, j int, lb Labels, b *Box, st boxStats, c, w, ms float64, y *dim) func() {
 	return func() {
 		right := rd.page.X + rd.page.Width - boxLabelInset

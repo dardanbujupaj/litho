@@ -13,6 +13,7 @@ import (
 
 	htmlconv "github.com/gotenberg/litho/pkg/internal/convert/html"
 	mail "github.com/gotenberg/litho/pkg/internal/email"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // bodyStyle is the user style sheet of a body: what a mail application gives
@@ -45,43 +46,61 @@ const textStyle = `
 .litho-picture { margin: 0 0 12pt } .litho-picture img { max-width: 100% }
 `
 
-// maxTextElements caps the paragraphs, quotes and links a plain text is
-// cut into, past which it goes on in one paragraph. Anti-DoS guard, not
-// spec-mandated: the HTML converter takes 262,144 elements, and a text of
-// that many paragraphs has thousands of pages.
-const maxTextElements = 100_000
-
 // maxQuoteDepth caps the bars of a quoted text: a reply to a reply twenty
 // times over leaves little room beside them. Not spec-mandated.
 const maxQuoteDepth = 12
 
+// page is an HTML document being written, charged to the memory budget as it
+// grows: a line of plain text may open and close many quotes.
+type page struct {
+	strings.Builder
+	mem     *limits.Budget
+	charged int64
+}
+
+// charge accounts what was written since the last call, twice as the builder
+// makes room for more. It fails once the budget is spent.
+func (p *page) charge() error {
+	n := 2*int64(p.Len()) - p.charged
+	if err := p.mem.Charge(n, "the body of the message"); err != nil {
+		return err
+	}
+	p.charged += n
+	return nil
+}
+
 // bodyHTML returns the HTML document of the body of m: its HTML as it is
-// when that is all there is, and else a document of its sections in order.
-func bodyHTML(ctx context.Context, m *mail.Message) (string, error) {
+// when that is all there is, and else a document of its sections in order,
+// with what it charged to the budget of ctx for it.
+func bodyHTML(ctx context.Context, m *mail.Message) (src string, charged int64, err error) {
 	if len(m.Body) == 1 && m.Body[0].HTML != "" {
 		// The mark says that the text is UTF-8, whatever its meta declares.
-		return "\uFEFF" + m.Body[0].HTML, nil
+		return "\uFEFF" + m.Body[0].HTML, 0, nil
 	}
-	var b strings.Builder
+	b := page{mem: limits.BudgetFrom(ctx)}
 	b.WriteString("\uFEFF<!DOCTYPE html><html" + langAttr(m.Lang) + "><style>" + textStyle + "</style><body>")
-	elements := 0
 	for _, s := range m.Body {
 		switch {
 		case s.HTML != "":
 			part, err := fragment(ctx, s.HTML)
 			if err != nil {
-				return "", err
+				return "", 0, err
 			}
 			b.WriteString("<div>" + part + "</div>")
 		case s.Picture != "":
 			fmt.Fprintf(&b, `<p class="litho-picture"><img src="%s" alt="%s"></p>`, html.EscapeString(s.Picture), html.EscapeString(s.Name))
 		default:
 			b.WriteString(`<div class="litho-text">`)
-			writeText(&b, s, &elements)
+			if err := writeText(&b, s); err != nil {
+				return "", 0, err
+			}
 			b.WriteString("</div>")
 		}
+		if err := b.charge(); err != nil {
+			return "", 0, err
+		}
 	}
-	return b.String(), nil
+	return b.String(), b.charged, nil
 }
 
 // fragment returns src, one HTML document of several in a body, as elements
@@ -117,9 +136,8 @@ type quoteLine struct {
 }
 
 // writeText writes a plain text as paragraphs between its empty lines, in a
-// quote for each level its lines start with ">", its URLs linked. elements
-// counts what the body holds against [maxTextElements].
-func writeText(b *strings.Builder, s mail.Section, elements *int) {
+// quote for each level its lines start with ">", its URLs linked.
+func writeText(b *page, s mail.Section) error {
 	depth := 0
 	open := false
 	closeParagraph := func() {
@@ -132,7 +150,6 @@ func writeText(b *strings.Builder, s mail.Section, elements *int) {
 		for ; depth < n; depth++ {
 			closeParagraph()
 			b.WriteString("<blockquote>")
-			*elements++
 		}
 		for ; depth > n; depth-- {
 			closeParagraph()
@@ -140,24 +157,25 @@ func writeText(b *strings.Builder, s mail.Section, elements *int) {
 		}
 	}
 	for l := range textLines(s) {
-		if *elements < maxTextElements {
-			level(l.depth)
-			if strings.TrimSpace(l.text) == "" {
-				closeParagraph()
-				continue
-			}
+		if err := b.charge(); err != nil {
+			return err
+		}
+		level(l.depth)
+		if strings.TrimSpace(l.text) == "" {
+			closeParagraph()
+			continue
 		}
 		if open {
 			b.WriteByte('\n')
 		} else {
 			b.WriteString("<p>")
 			open = true
-			*elements++
 		}
-		writeLinked(b, l.text, elements)
+		writeLinked(b, l.text)
 	}
 	closeParagraph()
 	level(0)
+	return nil
 }
 
 // textLines yields the lines of s, those of a flowed text joined (RFC 3676,
@@ -229,51 +247,56 @@ func quoteOf(l string) quoteLine {
 }
 
 // writeLinked writes a line of text with its http and https URLs linked.
-func writeLinked(b *strings.Builder, s string, elements *int) {
-	for *elements < maxTextElements {
+func writeLinked(b *page, s string) {
+	for {
 		i := strings.Index(s, "http")
 		if i < 0 {
 			break
 		}
-		n := urlLength(s[i:])
-		if n == 0 || i > 0 && isWordByte(s[i-1]) {
+		if i > 0 && isWordByte(s[i-1]) || !strings.HasPrefix(s[i:], "http://") && !strings.HasPrefix(s[i:], "https://") {
 			b.WriteString(html.EscapeString(s[:i+len("http")]))
 			s = s[i+len("http"):]
 			continue
 		}
+		n, ok := urlLength(s[i:])
+		if !ok {
+			b.WriteString(html.EscapeString(s[:i+n]))
+			s = s[i+n:]
+			continue
+		}
 		u := html.EscapeString(s[i : i+n])
 		b.WriteString(html.EscapeString(s[:i]) + `<a href="` + u + `">` + u + "</a>")
-		*elements++
 		s = s[i+n:]
 	}
 	b.WriteString(html.EscapeString(s))
 }
 
-// urlLength returns the length of the http or https URL s starts with, 0
-// for none: to the first space, quote or angle bracket, without the
-// punctuation of the sentence around it.
-func urlLength(s string) int {
-	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
-		return 0
-	}
-	n := strings.IndexFunc(s, func(c rune) bool {
+// urlLength returns the length of the URL s starts with: to the first space,
+// quote or angle bracket, without the punctuation of the sentence around it. ok
+// is false for one that does not read, whose length has that punctuation.
+func urlLength(s string) (n int, ok bool) {
+	n = strings.IndexFunc(s, func(c rune) bool {
 		return c <= ' ' || c == '<' || c == '>' || c == '"' || c == '\u00A0' || c == '\uFFFD'
 	})
 	if n < 0 {
 		n = len(s)
 	}
+	whole := n
+	unopened := strings.Count(s[:n], ")") - strings.Count(s[:n], "(")
 	for n > 0 {
 		c := s[n-1]
-		if strings.IndexByte(".,;:!?'*]}", c) < 0 && (c != ')' || strings.Count(s[:n], "(") >= strings.Count(s[:n], ")")) {
+		if strings.IndexByte(".,;:!?'*]}", c) < 0 && (c != ')' || unopened <= 0) {
 			break
+		}
+		if c == ')' {
+			unopened--
 		}
 		n--
 	}
-	u, err := url.Parse(s[:n])
-	if err != nil || u.Host == "" {
-		return 0
+	if u, err := url.Parse(s[:n]); err != nil || u.Host == "" {
+		return whole, false
 	}
-	return n
+	return n, true
 }
 
 func isWordByte(c byte) bool {

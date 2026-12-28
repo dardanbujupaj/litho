@@ -23,11 +23,6 @@ type ShapeCommand struct {
 	OneRadius bool
 }
 
-// maxShapeCommands caps the commands of a shape(). Anti-DoS guard, not
-// spec-mandated: a drawn outline holds a few hundred; past the cap the
-// value is invalid.
-const maxShapeCommands = 10000
-
 // shapeCmdSpec is a specified shape() command.
 type shapeCmdSpec struct {
 	op           byte
@@ -43,7 +38,7 @@ type shapeCmdSpec struct {
 // Shapes 1, 3.2.1). It computes to the path its commands draw.
 func parseShapeFunction(args []token) (*shapeSpec, bool) {
 	parts := splitCommas(args)
-	if len(parts) < 2 || len(parts) > maxShapeCommands {
+	if len(parts) < 2 {
 		return nil, false
 	}
 	first := parts[0]

@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -67,12 +68,14 @@ const chartExLineWidth = 18 * 72.0 / 2540
 // of [Package.ParseXML]; a part whose root is not cx:chartSpace fails
 // with office.ErrMalformed. ctx's error stops it.
 func ParseChartEx(ctx context.Context, pkg *Package, part string) (*chart.Chart, error) {
-	root, err := pkg.ParseXML(ctx, part, nil)
+	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
 	if err != nil {
 		return nil, err
 	}
+	defer release(0)
 	theme := officeTheme
-	opts := ChartOptions{}
+	mem := limits.BudgetFrom(ctx)
+	opts := ChartOptions{Budget: mem}
 	var names map[string]string
 	if main, err := pkg.MainPart(ctx); err == nil {
 		opts.Presentation = strings.HasSuffix(main, "/presentation.xml")
@@ -83,8 +86,11 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string) (*chart.Chart,
 				}
 			}
 		}
-		if wb, err := pkg.ParseXML(ctx, main, nil); err == nil && wb.Is(nsSpreadsheet, "workbook") {
-			names = definedNames(wb)
+		if wb, release, err := pkg.ParseXMLReleasable(ctx, main, nil); err == nil {
+			if wb.Is(nsSpreadsheet, "workbook") {
+				names = definedNames(wb)
+			}
+			release(0)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -95,24 +101,17 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string) (*chart.Chart,
 	if err != nil {
 		return nil, fmt.Errorf("reading the chart %s: %w", part, err)
 	}
-	if err := chargeChartData(ctx, c); err != nil {
-		return nil, err
+	if err := mem.Err(); err != nil {
+		return nil, fmt.Errorf("reading the chart %s: %w", part, err)
 	}
 	return c, nil
 }
-
-// maxDefinedNames caps the defined names read from a workbook. Anti-DoS
-// guard, not spec-mandated: a workbook holds a few hundred names.
-const maxDefinedNames = 65536
 
 // definedNames returns the workbook-wide defined names of a workbook
 // element by name (ECMA-376 Part 1, 18.2.5 definedName).
 func definedNames(wb *Element) map[string]string {
 	out := map[string]string{}
 	for _, d := range wb.Child(nsSpreadsheet, "definedNames").Kids() {
-		if len(out) >= maxDefinedNames {
-			break
-		}
 		if !d.Is(nsSpreadsheet, "definedName") {
 			continue
 		}
@@ -143,7 +142,7 @@ func ChartExFromElement(root *Element, theme *Theme, opts ChartOptions, names ma
 	if theme == nil || len(theme.Colors) == 0 {
 		theme = officeTheme
 	}
-	p := &chartReader{theme: theme, style: defaultChartStyle, c: &chart.Chart{Rules: chart.OfficeRules, Office2016: true}, impress: opts.Presentation}
+	p := &chartReader{theme: theme, style: defaultChartStyle, c: &chart.Chart{Rules: chart.OfficeRules, Office2016: true}, impress: opts.Presentation, mem: opts.Budget}
 	p.global = p.textProps(cxChild(root, "txPr"))
 	x := &chartExReader{chartReader: p, names: names, data: map[string]*Element{}, style: newChartStyle(opts.ChartStyle, opts.ColorStyle, theme)}
 	x.read(root)
@@ -189,7 +188,7 @@ func (x *chartExReader) read(root *Element) {
 	for _, s := range cxChild(pa, "plotAreaRegion").Kids() {
 		// A hidden series is left out of the layout (MS-ODRAWXML,
 		// 2.24.3.82 CT_Series hidden).
-		if s.Is(NSChartEx, "series") && !boolAttr(s, "hidden") && len(series) < chart.MaxSeries {
+		if s.Is(NSChartEx, "series") && !boolAttr(s, "hidden") {
 			series = append(series, s)
 		}
 	}
@@ -352,7 +351,7 @@ func (x *chartExReader) dimData(dim *Element, numeric bool) chart.Data {
 		d.Ref = r
 	}
 	if lvl := cxChild(dim, "lvl"); lvl != nil {
-		d = levelData(lvl, numeric, d.Ref)
+		d = x.levelData(lvl, numeric, d.Ref)
 	}
 	if !d.Cached && d.Ref != "" {
 		x.warn(warn.ChartNoCache, warn.Omitted, "an Office 2016 chart's data have no cached values in the file and are drawn empty")
@@ -363,8 +362,9 @@ func (x *chartExReader) dimData(dim *Element, numeric bool) chart.Data {
 // parentLevels returns the cached levels of the category dimension dim
 // after its first, the points' parents, the nearest first (MS-ODRAWXML,
 // 2.24.3.86 CT_StringDimension: a cx:lvl per level of a hierarchy, the
-// leaves first), at most chart.MaxLevels.
-func parentLevels(dim *Element) []chart.Data {
+// leaves first). Levels nested past the conversion's MaxConvertDepth refuse
+// the chart: a treemap and a sunburst draw one inside the other.
+func (x *chartExReader) parentLevels(dim *Element) []chart.Data {
 	var out []chart.Data
 	first := true
 	for _, lvl := range dim.Kids() {
@@ -375,10 +375,11 @@ func parentLevels(dim *Element) []chart.Data {
 			first = false
 			continue
 		}
-		if len(out) >= chart.MaxLevels {
-			break
+		if limit := x.mem.Limits().MaxConvertDepth; limit > 0 && len(out) >= limit {
+			_ = x.mem.Refuse(limits.TooDeep(limit)) // the caller reads the budget's error
+			return nil
 		}
-		out = append(out, levelData(lvl, false, ""))
+		out = append(out, x.levelData(lvl, false, ""))
 	}
 	return out
 }
@@ -397,7 +398,7 @@ var generalNames = []string{"General", "Standard", "Standaard", "Estándar", "Ge
 // levelData reads the points of one cx:lvl cache (MS-ODRAWXML, 2.24.3.87
 // CT_StringLevel and 2.24.3.69 CT_NumericLevel), numbers when numeric,
 // with ref its formula.
-func levelData(lvl *Element, numeric bool, ref string) chart.Data {
+func (x *chartExReader) levelData(lvl *Element, numeric bool, ref string) chart.Data {
 	d := chart.Data{Ref: ref}
 	d.Cached = true
 	d.Format = attrOr(lvl, "formatCode")
@@ -405,7 +406,7 @@ func levelData(lvl *Element, numeric bool, ref string) chart.Data {
 		d.Format = ""
 	}
 	n, ok := Int(attrOr(lvl, "ptCount"))
-	if !ok || n < 0 {
+	if !ok || n < 0 || toSheetEnd(ref) {
 		n = 0
 	}
 	for _, pt := range lvl.Kids() {
@@ -416,6 +417,9 @@ func levelData(lvl *Element, numeric bool, ref string) chart.Data {
 		}
 	}
 	n = min(n, chart.MaxPoints)
+	if !x.mem.Take(int64(n), chartValueCost, "chart data") {
+		return d
+	}
 	d.Values = make([]chart.Value, n)
 	next := 0
 	for _, pt := range lvl.Kids() {
@@ -756,7 +760,7 @@ func (x *chartExReader) hierarchy(e *Element, s *chart.Series) {
 	if d := x.data[attrOr(cxChild(e, "dataId"), "val")]; d != nil {
 		for _, dim := range d.Kids() {
 			if dim.Is(NSChartEx, "strDim") && attrOr(dim, "type") == "cat" {
-				h.Parents = parentLevels(dim)
+				h.Parents = x.parentLevels(dim)
 				break
 			}
 		}
@@ -794,11 +798,6 @@ func splitPareto(series []*Element) ([]*Element, []*Element) {
 	return cols, lines
 }
 
-// maxSubtotals caps the subtotal indices read from a waterfall series.
-// Anti-DoS guard, not spec-mandated: a subtotal names a point, and a
-// series keeps at most chart.MaxPoints.
-const maxSubtotals = chart.MaxPoints
-
 // waterfall reads the waterfall properties of the cx:series e into s: its
 // subtotal points (MS-ODRAWXML, 2.24.3.90 CT_Subtotals) and its connector
 // lines, shown unless its cx:visibility hides them (2.24.3.83
@@ -806,9 +805,6 @@ const maxSubtotals = chart.MaxPoints
 func (x *chartExReader) waterfall(e *Element, s *chart.Series) {
 	lp := cxChild(e, "layoutPr")
 	for _, idx := range cxChild(lp, "subtotals").Kids() {
-		if len(s.Subtotals) >= maxSubtotals {
-			break
-		}
 		if idx.Is(NSChartEx, "idx") {
 			if v, ok := Int(attrOr(idx, "val")); ok && v >= 0 && v < chart.MaxPoints {
 				s.Subtotals = append(s.Subtotals, v)

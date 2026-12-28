@@ -136,24 +136,31 @@ func TestGlyphEffects_PowerPointShadowBlursByTheSize(t *testing.T) {
 
 // TestGlyphEffects_InkCountsAgainstThePage counts the surface a run's ink
 // is found on against the pixels of the page's effects: on a page whose
-// effects took every pixel, the run's shadow and inner shadow are left
-// out as skipped, without a surface painted to find their ink.
+// effects took every pixel, the run's shadow and inner shadow are still
+// drawn, their ink found on a coarser surface.
 func TestGlyphEffects_InkCountsAgainstThePage(t *testing.T) {
 	sh := &css.OfficeShadow{Color: css.Color{A: 0.4}, Blur: 8, SX: 1, SY: 1}
 	var px effect.Page
 	if !px.Take(effect.Resolution{W: 8192, H: effect.MaxPagePixels / 8192}) {
 		t.Fatal("the page did not take its pixels")
 	}
-	// A budget of a byte refuses any surface painted.
-	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1})
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
 	defer done()
-	frags, notes, err := glyphEffects(ctx, blockRun(30), nil, &css.OfficeEffects{Shadow: sh}, &px)
-	if err != nil || len(frags) != 0 || !notes.Skipped {
-		t.Errorf("shadow: %d fragments, notes %+v, error %v, want none skipped", len(frags), notes, err)
+	run := blockRun(300)
+	ink, ok, err := inkBounds(ctx, run, &px)
+	if err != nil || !ok || mem.Peak() > 1<<20 {
+		t.Errorf("ink %v, %v, error %v, a peak of %d bytes, want it found in little memory", ink, ok, err, mem.Peak())
 	}
-	frags, notes, err = Over(ctx, &Source{Glyphs: blockRun(30)}, &css.OfficeEffects{Rules: css.OfficePowerPoint, InnerShadow: sh}, &px)
-	if err != nil || len(frags) != 0 || !notes.Skipped {
-		t.Errorf("inner shadow: %d fragments, notes %+v, error %v, want none skipped", len(frags), notes, err)
+	if full, _, _ := inkBounds(ctx, run, new(effect.Page)); math.Abs(ink.Width-full.Width) > 60 {
+		t.Errorf("ink %v on a coarse surface, want about %v", ink, full)
+	}
+	frags, notes, err := glyphEffects(ctx, run, nil, &css.OfficeEffects{Shadow: sh}, &px)
+	if err != nil || len(frags) != 1 || !notes.Reduced {
+		t.Errorf("shadow: %d fragments, notes %+v, error %v, want one reduced", len(frags), notes, err)
+	}
+	frags, notes, err = Over(ctx, &Source{Glyphs: run}, &css.OfficeEffects{Rules: css.OfficePowerPoint, InnerShadow: sh}, &px)
+	if err != nil || len(frags) != 1 || !notes.Reduced {
+		t.Errorf("inner shadow: %d fragments, notes %+v, error %v, want one reduced", len(frags), notes, err)
 	}
 }
 

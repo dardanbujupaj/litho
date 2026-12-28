@@ -71,9 +71,9 @@ func (r *resources) decodeSVG(ctx context.Context, u string, data []byte) (*layo
 		// image a document of its own.
 		var once sync.Once
 		var set *foreignSet
-		opts.Foreign = func(ctx context.Context, n *dom.Node, w, h float64, room int) ([]typeset.Fragment, []typeset.Link) {
+		opts.Foreign = func(ctx context.Context, n *dom.Node, w, h float64) ([]typeset.Fragment, []typeset.Link) {
 			once.Do(func() { set = prepare(ctx, documentOf(n), u) })
-			return set.layOut(ctx, n, w, h, room)
+			return set.layOut(ctx, n, w, h)
 		}
 	}
 	doc, err := svg.Parse(ctx, data, opts)
@@ -213,7 +213,7 @@ func (b *builder) svgOptions(n *dom.Node, st *css.Style) svg.Options {
 			if s.Data != "style" {
 				continue
 			}
-			if sh := svg.ParseStyleSheet(textContent(s), s); sh.Len() > 0 {
+			if sh := svg.ParseStyleSheet(b.mem, textContent(s), s); sh.Len() > 0 {
 				b.svgSheets = append(b.svgSheets, sh)
 			}
 		}
@@ -459,7 +459,7 @@ func (b *builder) filterSource(ctx context.Context, url string, box typeset.Rect
 func svgDerivedAlt(n *dom.Node) string {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type == dom.ElementNode && c.Namespace == "svg" && c.Data == "desc" {
-			return bounded(collapse(textContent(c)))
+			return collapse(textContent(c))
 		}
 	}
 	return ""

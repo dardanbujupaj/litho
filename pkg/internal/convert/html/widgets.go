@@ -9,7 +9,6 @@ import (
 	dom "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
-	"github.com/gotenberg/litho/pkg/internal/convert/formfield"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
@@ -70,7 +69,7 @@ func formRole(node *layout.Node, n *dom.Node, role typeset.PrintRole, checked bo
 			}
 		}
 	}
-	node.PrintField = typeset.PrintField{Role: role, Desc: formfield.Clip(desc)}
+	node.PrintField = typeset.PrintField{Role: role, Desc: desc}
 	if role == typeset.PrintCheckBox || role == typeset.PrintRadio {
 		node.PrintField.Checked = typeset.CheckOff
 		if checked {

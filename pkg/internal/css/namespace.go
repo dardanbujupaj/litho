@@ -6,11 +6,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxNamespaces caps the @namespace rules one style sheet declares: an
-// anti-DoS guard, not spec-mandated. A style sheet binds a handful of
-// prefixes; past the cap a rule is ignored with a warning.
-const maxNamespaces = 64
-
 // The namespace names of the elements an HTML parser makes (HTML, 13.2;
 // Infra, 8).
 const (
@@ -32,15 +27,9 @@ const OPSAttributeNamespace = "epub"
 // namespaces are the @namespace rules of one style sheet (CSS Namespaces
 // 3, 3): the prefixes it declares and its default namespace.
 type namespaces struct {
-	prefixes []namespacePrefix
+	prefixes map[string]elementNS
 	// def is the default namespace, nsAny when the sheet declares none.
 	def elementNS
-}
-
-// namespacePrefix is one declared prefix and the namespace it names.
-type namespacePrefix struct {
-	prefix string
-	ns     elementNS
 }
 
 // elementNSOf maps a namespace name to the namespace of the elements in
@@ -81,12 +70,8 @@ func (ns *namespaces) lookup(prefix string) (elementNS, bool) {
 	if ns == nil {
 		return nsUnknown, false
 	}
-	for i := len(ns.prefixes) - 1; i >= 0; i-- {
-		if ns.prefixes[i].prefix == prefix {
-			return ns.prefixes[i].ns, true
-		}
-	}
-	return nsUnknown, false
+	e, ok := ns.prefixes[prefix]
+	return e, ok
 }
 
 // declare reads the prelude of an @namespace rule (CSS Namespaces 3, 2):
@@ -127,11 +112,10 @@ func (ns *namespaces) declare(prelude []token, c *declCtx) {
 		}
 		return
 	}
-	if len(ns.prefixes) >= maxNamespaces {
-		c.warn(warn.LimitReached, warn.Omitted, "more than %d @namespace rules in one style sheet: the rest were ignored", maxNamespaces)
-		return
+	if ns.prefixes == nil {
+		ns.prefixes = map[string]elementNS{}
 	}
-	ns.prefixes = append(ns.prefixes, namespacePrefix{prefix: prefix, ns: e})
+	ns.prefixes[prefix] = e
 }
 
 // resolveNamespaces binds the namespace prefixes of a selector list to the

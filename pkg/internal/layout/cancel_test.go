@@ -119,7 +119,6 @@ func TestEngine_LongStepsStopAfterCancel(t *testing.T) {
 	disp, _, _ := e.paint(rb)
 	cancel()
 	n := e.pageCount(rb, disp)
-	e.pageFrags = make([]int, n)
 	if pages := e.distribute(disp, 0, n, map[*typeset.StructElem]bool{}, map[typeset.Fragment]bool{}); !errors.Is(e.err, context.Canceled) || len(pages) > 1 {
 		t.Errorf("placed items on %d of %d pages, error %v, want context.Canceled", len(pages), n, e.err)
 	}

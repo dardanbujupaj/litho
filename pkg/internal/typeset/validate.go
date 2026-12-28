@@ -58,8 +58,7 @@ func (d *Document) validate(ctx context.Context, version Version, maxElems int, 
 			return fmt.Errorf("page %d: %w", i+1, err)
 		}
 	}
-	entries := 0
-	if err := v.outline(ctx, d.Outline, 1, &entries, nil); err != nil {
+	if err := v.outline(ctx, d.Outline, 1, nil); err != nil {
 		return fmt.Errorf("outline: %w", err)
 	}
 	return checkFiles(d.Files)
@@ -87,8 +86,6 @@ type validator struct {
 	// images is every source already checked, so a shared source is
 	// decoded once.
 	images map[*ImageSource]bool
-	// count is the fragments and links of the page being checked.
-	count int
 	// steps counts the fragments checked, for the context checks.
 	steps int
 	// masks counts the soft masks whose content is being checked.
@@ -112,7 +109,6 @@ func (v *validator) page(ctx context.Context, p *Page, links []Link) error {
 	if err := pageBoxes(p); err != nil {
 		return err
 	}
-	v.count = len(links)
 	if err := v.fragments(ctx, p.Content, 0); err != nil {
 		return err
 	}
@@ -121,16 +117,10 @@ func (v *validator) page(ctx context.Context, p *Page, links []Link) error {
 			return fmt.Errorf("link %d: %w", i, err)
 		}
 	}
-	if len(p.Fields) > MaxFieldsPerPage {
-		return fmt.Errorf("%w: %d form fields on the page, at most %d", ErrLimitExceeded, len(p.Fields), MaxFieldsPerPage)
-	}
 	for i := range p.Fields {
 		if err := v.field(ctx, &p.Fields[i]); err != nil {
 			return fmt.Errorf("form field %d: %w", i, err)
 		}
-	}
-	if len(p.Comments) > MaxCommentMarksPerPage {
-		return fmt.Errorf("%w: %d comments on the page, at most %d", ErrLimitExceeded, len(p.Comments), MaxCommentMarksPerPage)
 	}
 	for i, m := range p.Comments {
 		if err := v.comment(m); err != nil {
@@ -141,10 +131,6 @@ func (v *validator) page(ctx context.Context, p *Page, links []Link) error {
 }
 
 func (v *validator) fragments(ctx context.Context, content []Fragment, depth int) error {
-	v.count += len(content)
-	if v.count > maxFragmentsPerPage {
-		return fmt.Errorf("%w: more than %d fragments and links on the page", ErrLimitExceeded, maxFragmentsPerPage)
-	}
 	for i, f := range content {
 		v.steps++
 		if v.steps%validateCheck == 0 {
@@ -222,9 +208,6 @@ func (v *validator) text(t *Text) error {
 	}
 	if t.HScale != 0 && (math.IsNaN(t.HScale) || t.HScale < MinHScale || t.HScale > MaxHScale) {
 		return fmt.Errorf("%w: horizontal scale %v outside [%v, %v]", ErrInvalidText, t.HScale, MinHScale, MaxHScale)
-	}
-	if len(t.Glyphs) > maxGlyphsPerRun {
-		return fmt.Errorf("%w: %d glyphs in a run, at most %d", ErrLimitExceeded, len(t.Glyphs), maxGlyphsPerRun)
 	}
 	for i, g := range t.Glyphs {
 		y := t.GlyphY(i)
@@ -392,9 +375,6 @@ func tilingMatrix(t *Tiling) Matrix {
 // begins every path with m (or re), so a first operator that is not a
 // MoveTo would leave l, c and h without a current point.
 func checkOps(ops []PathOp) error {
-	if len(ops) > maxOpsPerPath {
-		return fmt.Errorf("%w: %d operators in a path, at most %d", ErrLimitExceeded, len(ops), maxOpsPerPath)
-	}
 	for i, op := range ops {
 		if i == 0 && op.Kind != MoveTo {
 			return fmt.Errorf("%w: first operator is not a MoveTo", ErrInvalidPath)
@@ -452,8 +432,8 @@ func checkShading(sh *Shading) error {
 		}
 	}
 	n := len(sh.Stops)
-	if n > maxShadingStops {
-		return fmt.Errorf("%w: %d stops in a shading, at most %d", ErrLimitExceeded, n, maxShadingStops)
+	if n > MaxShadingStops {
+		return fmt.Errorf("%w: %d stops in a shading, at most %d", ErrLimitExceeded, n, MaxShadingStops)
 	}
 	if n < 2 {
 		return fmt.Errorf("%w: %d stops, at least 2", ErrInvalidShading, n)
@@ -505,9 +485,6 @@ func checkStroke(s *Stroke) error {
 	}
 	if !numeric.Finite(s.Miter) || (s.Miter != 0 && s.Miter < 1) {
 		return fmt.Errorf("%w: miter limit %v", ErrInvalidPath, s.Miter)
-	}
-	if len(s.Dash) > maxDashEntries {
-		return fmt.Errorf("%w: %d dash entries, at most %d", ErrLimitExceeded, len(s.Dash), maxDashEntries)
 	}
 	sum := 0.0
 	for _, d := range s.Dash {
@@ -606,20 +583,16 @@ func (v *validator) dest(d Dest) error {
 	return nil
 }
 
-// outline checks entries and their kids, counting into total. path holds
+// outline checks entries and their kids. path holds
 // the Kids slices on the way down, so an entry whose kids alias an
 // ancestor's slice, a cycle Go values can build, is caught before the walk
 // loops.
-func (v *validator) outline(ctx context.Context, entries []Outline, depth int, total *int, path []*Outline) error {
+func (v *validator) outline(ctx context.Context, entries []Outline, depth int, path []*Outline) error {
 	if len(entries) == 0 {
 		return nil
 	}
 	if depth > maxTreeDepth {
 		return fmt.Errorf("%w: outline deeper than %d", ErrLimitExceeded, maxTreeDepth)
-	}
-	*total += len(entries)
-	if *total > maxOutlineEntries {
-		return fmt.Errorf("%w: more than %d outline entries", ErrLimitExceeded, maxOutlineEntries)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -632,7 +605,7 @@ func (v *validator) outline(ctx context.Context, entries []Outline, depth int, t
 		if err := v.dest(e.Dest); err != nil {
 			return fmt.Errorf("entry %q: %w", e.Title, err)
 		}
-		if err := v.outline(ctx, e.Kids, depth+1, total, append(path, e)); err != nil {
+		if err := v.outline(ctx, e.Kids, depth+1, append(path, e)); err != nil {
 			return err
 		}
 	}
@@ -716,7 +689,7 @@ func structElems(ctx context.Context, root *StructElem, limit int) (map[*StructE
 // checkAttributes checks the attribute fields of e: spans in [0,
 // [MaxCellSpan]], known scope and numbering values (ISO 32000-1, 14.8.5.5
 // and 14.8.5.7, Tables 347 and 349), and known PrintField values with a
-// description of at most [MaxFieldText] bytes of UTF-8 (14.8.5.6, Table
+// description of UTF-8 (14.8.5.6, Table
 // 348).
 func checkAttributes(e *StructElem) error {
 	if e.ColSpan < 0 || e.ColSpan > MaxCellSpan || e.RowSpan < 0 || e.RowSpan > MaxCellSpan {
@@ -731,8 +704,8 @@ func checkAttributes(e *StructElem) error {
 	if pf := e.PrintField; pf.Role > PrintList || pf.Checked > CheckNeutral {
 		return fmt.Errorf("%w: %q has print field role %d and state %d", ErrInvalidElement, e.Role, pf.Role, pf.Checked)
 	}
-	if d := e.PrintField.Desc; len(d) > MaxFieldText || !utf8.ValidString(d) {
-		return fmt.Errorf("%w: %q has a print field description of %d bytes, at most %d of UTF-8", ErrInvalidElement, e.Role, len(d), MaxFieldText)
+	if d := e.PrintField.Desc; !utf8.ValidString(d) {
+		return fmt.Errorf("%w: %q has a print field description that is not UTF-8", ErrInvalidElement, e.Role)
 	}
 	return nil
 }

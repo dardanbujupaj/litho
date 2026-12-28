@@ -52,8 +52,7 @@ func newEvaluator(def *Custom, g *Geometry, r typeset.Rect) *evaluator {
 // fractions) is the height when heightShort is set, whatever the box's
 // shape.
 func newEvaluatorShort(def *Custom, g *Geometry, r typeset.Rect, heightShort bool) *evaluator {
-	nAdj := min(len(def.Adjust), MaxGuides)
-	nGd := min(len(def.Guides), MaxGuides-nAdj)
+	nAdj, nGd := len(def.Adjust), len(def.Guides)
 	ev := &evaluator{
 		def:   def,
 		vals:  make([]float64, nAdj+nGd),
@@ -99,7 +98,7 @@ func newEvaluatorShort(def *Custom, g *Geometry, r typeset.Rect, heightShort boo
 	if g != nil && len(g.Adjust) > 0 {
 		// The last adjustment of a name wins. A map keeps the match
 		// linear: g.Adjust has no cap of its own.
-		adjust := make(map[string]float64, min(len(g.Adjust), MaxGuides))
+		adjust := make(map[string]float64, len(g.Adjust))
 		for _, a := range g.Adjust {
 			if a.Name != "" && numeric.Finite(a.Value) {
 				adjust[a.Name] = a.Value

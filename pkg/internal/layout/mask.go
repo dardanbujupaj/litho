@@ -174,21 +174,13 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 		}
 	} else if pic := zoomedPicture(p.e.picture(l.Image, origin.Y), b.st.UsedZoom()); pic != nil {
 		pic = naturalPicture(pic, origin.Width, origin.Height)
-		if pa := p.e.patternTiles(st, pic, origin, clip); pa != nil {
+		if pa := p.e.patternTiles(st, pic, origin, clip, origin.Y); pa != nil {
 			// A raster image tiled as a background is.
 			frags = append(frags, pa)
 			return maskClipped(out, frags, clip)
 		}
-		tiles := p.e.tiles(st, pic, origin, clip, origin.Y)
-		for i, t := range tiles {
-			f := p.e.pictureFrag(pic, t, nil)
-			if f == nil {
-				break
-			}
-			if i == 0 && pic.Vector != nil {
-				tiles = p.e.vectorTiles(tiles, fragNodes(f), origin.Y)
-			}
-			frags = append(frags, f)
+		for _, t := range p.e.tiles(st, pic, origin, clip, origin.Y) {
+			frags = append(frags, t.frag)
 		}
 	} else if l.Image != "" {
 		out.unread = true

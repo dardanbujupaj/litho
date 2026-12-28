@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -196,10 +197,7 @@ func parseODFParams(p ODFParams) (*odfEntry, error) {
 	e := &odfEntry{}
 	var err error
 	if p.Size != "" {
-		if e.size, err = parseCount("manifest:size", p.Size, office.DefaultMaxEntryBytes); err != nil {
-			if errors.Is(err, office.ErrEncrypted) {
-				return nil, fmt.Errorf("%w: ODF entry of %s bytes past the cap of %d", limits.ErrInputTooLarge, p.Size, office.DefaultMaxEntryBytes)
-			}
+		if e.size, err = parseCount("manifest:size", p.Size, math.MaxInt64-1); err != nil {
 			return nil, err
 		}
 		e.hasSize = true
@@ -575,13 +573,14 @@ func (e *odfEntry) inflate(ctx context.Context, plain []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	limit := int64(office.DefaultMaxEntryBytes)
+	mem := limits.BudgetFrom(ctx)
+	limit := office.EntryRoom(mem)
 	if e.hasSize {
 		limit = e.size
 	}
 	r := flate.NewReader(bytes.NewReader(plain))
 	defer r.Close() //nolint:errcheck // a flate reader over memory has nothing to release
-	out, err := office.ReadEntry(limits.BudgetFrom(ctx), io.LimitReader(r, limit+1), "encrypted", uint64(len(plain)))
+	out, err := office.ReadEntry(ctx, mem, io.LimitReader(r, limit+1), "encrypted", uint64(len(plain)), 0)
 	if errors.Is(err, limits.ErrMemoryBudget) {
 		return nil, err
 	}
@@ -592,7 +591,7 @@ func (e *odfEntry) inflate(ctx context.Context, plain []byte) ([]byte, error) {
 		if e.hasSize {
 			return nil, odfMalformed("the entry inflates past its manifest:size of %d", e.size)
 		}
-		return nil, fmt.Errorf("%w: ODF entry inflates past %d bytes", limits.ErrInputTooLarge, office.DefaultMaxEntryBytes)
+		return nil, office.EntryTooLarge(mem, "encrypted")
 	}
 	if e.hasSize && int64(len(out)) != e.size {
 		return nil, odfMalformed("the entry inflates to %d bytes, its manifest:size is %d", len(out), e.size)

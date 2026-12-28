@@ -194,11 +194,6 @@ type pageGroup struct {
 	page, end int
 }
 
-// maxPageGroups bounds the page groups of a layout: 4,096. Anti-DoS guard,
-// not spec-mandated: a group starts a page, a book has a few hundred
-// chapters, and every page's info scans the groups.
-const maxPageGroups = 4096
-
 // startsGroup reports a box that makes a page group (CSS GCPM 3, 3.2): an
 // in-flow block-level box whose page property names a page and whose
 // break-before forces a page break.
@@ -217,9 +212,7 @@ func (e *engine) startGroup(b *box, p int) {
 		}
 	}
 	e.groups = kept
-	if len(e.groups) < maxPageGroups {
-		e.groups = append(e.groups, pageGroup{owner: b, name: b.st.Page, page: p, end: -1})
-	}
+	e.groups = append(e.groups, pageGroup{owner: b, name: b.st.Page, page: p, end: -1})
 	e.geom.resync()
 }
 

@@ -1,6 +1,7 @@
 package chart
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -76,14 +77,14 @@ func TestLive_NamesSeriesFromCells(t *testing.T) {
 	if got[0].Name != "uno" || got[0].Unnamed || got[1].Name != "B" {
 		t.Errorf("names %q (unnamed %v) and %q, want uno and B", got[0].Name, got[0].Unnamed, got[1].Name)
 	}
-	// A range of many long cells gives a name cut at maxLabelRunes.
-	long := make([]Value, MaxPoints)
+	// A range of many long cells gives a name of them all.
+	long := make([]Value, 100)
 	for i := range long {
 		long[i] = Str(strings.Repeat("w", 1000))
 	}
 	c.Cells = func(string) []Value { return long }
-	if n := len([]rune(live(c).Groups[0].Series[0].Name)); n != maxLabelRunes {
-		t.Errorf("name of %d runes, want %d", n, maxLabelRunes)
+	if n := len([]rune(live(c).Groups[0].Series[0].Name)); n != 100*1000+99 {
+		t.Errorf("name of %d runes, want %d", n, 100*1000+99)
 	}
 }
 
@@ -145,7 +146,7 @@ func TestLive_OmitsUncachedSeries(t *testing.T) {
 func TestLabelsAt_SeriesDeletesGroupLabels(t *testing.T) {
 	off, plain := &Series{Labels: Labels{Deleted: true}}, &Series{}
 	g := &Group{Kind: Bar, Labels: Labels{ShowValue: true}, Series: []*Series{off, plain}}
-	rd := &renderer{c: &Chart{Groups: []*Group{g}}}
+	rd := &renderer{ctx: context.Background(), c: &Chart{Groups: []*Group{g}}}
 	if rd.labelsAt(g, off, 0).Any() {
 		t.Error("a series that deletes its labels shows its group's")
 	}

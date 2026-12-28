@@ -117,11 +117,11 @@ func TestBackgroundRepeat_GradientsStayTiles(t *testing.T) {
 	}
 }
 
-// TestBackgroundRepeat_TilesPastTheCellCapDrawOnce locks a background image
-// repeated more often than typeset.MaxTilingCells, five million times over
-// a box of 10 by 8 px: it is drawn once, with a warning, as a layer of
-// tiles past maxBackgroundTiles is.
-func TestBackgroundRepeat_TilesPastTheCellCapDrawOnce(t *testing.T) {
+// TestBackgroundRepeat_TilesPastTheCellCapAreLarger locks a background image
+// repeated more often than typeset.MaxTilingCells, five million times over a
+// box of 10 by 8 px: it still covers the box, through a pattern of larger
+// tiles, with a warning.
+func TestBackgroundRepeat_TilesPastTheCellCapAreLarger(t *testing.T) {
 	t.Parallel()
 	root := doc(el(sty(width(10), height(8), func(s *css.Style) {
 		s.BackgroundImage = "i.png"
@@ -131,14 +131,17 @@ func TestBackgroundRepeat_TilesPastTheCellCapDrawOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tiled, _ := tiledPaths(res); len(tiled) != 0 {
-		t.Errorf("%d paths filled with a pattern of %v cells, want none", len(tiled), 5e6)
+	tiled, _ := tiledPaths(res)
+	if len(tiled) != 1 {
+		t.Fatalf("%d paths filled with a pattern, want 1", len(tiled))
 	}
-	found := false
-	for _, w := range res.Warnings {
-		found = found || w.Code == warn.LimitReached
+	if n := typeset.TilingCells(tiled[0].Fill.Tiling, px(10), px(8)); n > typeset.MaxTilingCells {
+		t.Errorf("%v cells, at most %v", n, typeset.MaxTilingCells)
 	}
-	if !found {
-		t.Errorf("warnings %+v, want the background drawn once reported", res.Warnings)
+	if end := tiled[0].Ops[2].P[0]; !near(end.X, px(10)) || !near(end.Y, px(8)) {
+		t.Errorf("the pattern ends at %v, want the box's corner", end)
+	}
+	if !hasWarning(res, warn.LimitReached, "larger tiles") {
+		t.Errorf("warnings %v, want the larger tiles reported", res.Warnings)
 	}
 }

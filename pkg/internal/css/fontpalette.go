@@ -65,7 +65,7 @@ func parseFontPalette(v []token, _ *declCtx) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	p, ok := fontPaletteOf(t, 0)
+	p, ok := fontPaletteOf(t)
 	if !ok {
 		return nil, false
 	}
@@ -76,8 +76,8 @@ func parseFontPalette(v []token, _ *declCtx) (any, bool) {
 }
 
 // fontPaletteOf parses one palette of a font-palette value, a palette-mix()
-// of nested ones up to [maxColorDepth] deep.
-func fontPaletteOf(t token, depth int) (FontPalette, bool) {
+// of nested ones.
+func fontPaletteOf(t token) (FontPalette, bool) {
 	switch t.typ { //nolint:exhaustive // the other token types are invalid here
 	case tIdent:
 		switch k := lower(t.value); {
@@ -91,8 +91,8 @@ func fontPaletteOf(t token, depth int) (FontPalette, bool) {
 			return FontPalette{Kind: PaletteNamed, Name: t.value}, true
 		}
 	case tFunction:
-		if lower(t.value) == "palette-mix" && depth < maxColorDepth {
-			return paletteMix(t.children, depth)
+		if lower(t.value) == "palette-mix" {
+			return paletteMix(t.children)
 		}
 	}
 	return FontPalette{}, false
@@ -102,7 +102,7 @@ func fontPaletteOf(t token, depth int) (FontPalette, bool) {
 // <color-interpolation-method>, then two palettes, each with an optional
 // percentage from 0% to 100%, which complete one another as color-mix()'s
 // do.
-func paletteMix(args []token, depth int) (FontPalette, bool) {
+func paletteMix(args []token) (FontPalette, bool) {
 	parts := splitCommas(args)
 	if len(parts) != 3 {
 		return FontPalette{}, false
@@ -132,7 +132,7 @@ func paletteMix(args []token, depth int) (FontPalette, bool) {
 			}
 			pcts[i], given[i] = v, true
 		}
-		if pals[i], ok = fontPaletteOf(l[pi], depth+1); !ok {
+		if pals[i], ok = fontPaletteOf(l[pi]); !ok {
 			return FontPalette{}, false
 		}
 	}
@@ -176,11 +176,6 @@ type PaletteOverride struct {
 	Index int
 	Color Color
 }
-
-// maxPaletteOverrides caps the entries of one override-colors descriptor.
-// Anti-DoS guard, not spec-mandated: a CPAL palette counts at most 65,535
-// entries and real rules override a handful.
-const maxPaletteOverrides = 1 << 16
 
 // parsePaletteValues parses an @font-palette-values rule (CSS Fonts 4,
 // 9.2): its <dashed-ident> prelude and the font-family, base-palette and
@@ -269,7 +264,7 @@ func genericFamilyKeyword(k string) bool {
 // list of a non-negative <integer> and an absolute colour.
 func paletteOverrides(v []token) ([]PaletteOverride, bool) {
 	parts := splitCommas(v)
-	if len(parts) == 0 || len(parts) > maxPaletteOverrides {
+	if len(parts) == 0 {
 		return nil, false
 	}
 	out := make([]PaletteOverride, 0, len(parts))

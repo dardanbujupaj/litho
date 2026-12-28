@@ -236,3 +236,29 @@ func TestAssemble_ChargesThePagesCopies(t *testing.T) {
 		})
 	}
 }
+
+// TestGenerate_StopsAtTheBudget checks that an inline element split around
+// its blocks makes no more pieces once the memory budget refused one: each
+// of many inline elements around many blocks is cut at every block.
+func TestGenerate_StopsAtTheBudget(t *testing.T) {
+	t.Parallel()
+	root := el(inlineSty())
+	for range 500 {
+		root.Children = append(root.Children, el(sty(), txt(inlineSty(), "a")))
+	}
+	for range 100 {
+		root = el(inlineSty(), root)
+	}
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1000 * boxCost})
+	defer done()
+	pb := page(100, 100)
+	e := newEngine(ctx, ahem(t), Options{Page: pb}, 100, 100)
+	defer e.release()
+	e.generate(doc(root))
+	if limits.Field(e.err) != "MaxConvertMemoryBytes" {
+		t.Fatalf("%v, want the memory budget's refusal", e.err)
+	}
+	if e.boxes > 1200 {
+		t.Errorf("%d boxes made on a budget for 1,000", e.boxes)
+	}
+}

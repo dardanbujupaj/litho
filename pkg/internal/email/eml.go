@@ -81,7 +81,7 @@ func (r *reading) messageHeader(s span) (header, span) {
 		}
 	}
 	if b := r.peek(s, 0, len(">From ")); bytes.HasPrefix(b, []byte("From ")) || bytes.HasPrefix(b, []byte(">From ")) {
-		_, next := r.line(s, 0)
+		_, next := r.line(s, 0, lineStart)
 		s = s.from(next)
 	}
 	return r.splitHeader(s)
@@ -106,7 +106,7 @@ func (r *reading) message(h header, body span, depth int) (*Message, error) {
 		if ok {
 			m.Date, m.NoZone = t, noZone
 		} else {
-			m.RawDate = clean(r.decodeWords(prefix(date, maxDateBytes)))
+			m.RawDate = clean(r.decodeWords(date))
 		}
 	}
 	w := &walker{reading: r, m: m}
@@ -163,10 +163,6 @@ type candidate struct {
 func (w *walker) part(p part, depth int, shown bool) error {
 	if err := cmp.Or(w.failed, w.ctx.Err()); err != nil {
 		return err
-	}
-	if w.parts++; w.parts > maxParts {
-		w.warn(warn.LimitReached, warn.Omitted, "the message has more than %d parts: the rest is left out", maxParts)
-		return nil
 	}
 	fallback := p.fallback
 	if fallback == "" {
@@ -531,7 +527,7 @@ func (r *reading) split(raw span, boundary string) []span {
 		}
 	}
 	for at := int64(0); at < raw.n; {
-		l, rest := r.line(raw, at)
+		l, rest := r.line(raw, at, lineStart)
 		at = rest
 		l = bytes.TrimRight(l, " \t")
 		if len(l) <= 4 || !bytes.HasPrefix(l, []byte("--")) {
@@ -540,7 +536,7 @@ func (r *reading) split(raw span, boundary string) []span {
 		// Only the first is tried, so a text full of dashes is not searched
 		// again for each of its lines.
 		l = bytes.Clone(l)
-		if name, _ := r.line(raw, rest); bytes.IndexByte(name, ':') > 0 && r.find(raw, rest, l) >= 0 {
+		if name, _ := r.line(raw, rest, lineStart); bytes.IndexByte(name, ':') > 0 && r.find(raw, rest, l) >= 0 {
 			r.warn(warn.PartMalformed, warn.Approximated, "a part in several does not name its boundary: the one its lines show is taken")
 			return r.cutParts(raw, l)
 		}
@@ -565,7 +561,7 @@ func (r *reading) cutParts(raw span, delimiter []byte) []span {
 			break
 		}
 		at = i + int64(len(delimiter))
-		l, after := r.line(raw, at)
+		l, after := r.line(raw, at, lineStart)
 		tail := bytes.TrimRight(l, " \t")
 		last := bytes.HasPrefix(tail, []byte("--"))
 		if len(tail) > 0 && !last {
@@ -584,14 +580,14 @@ func (r *reading) cutParts(raw span, delimiter []byte) []span {
 			if end > start && ends(end, '\r') {
 				end--
 			}
+			if !r.hold(1, partCost, "the parts of the message") {
+				return nil
+			}
 			parts = append(parts, raw.cut(start, max(end, start)))
 		}
 		start = after
 		at = start
 		if last {
-			return parts
-		}
-		if len(parts) > maxParts {
 			return parts
 		}
 	}

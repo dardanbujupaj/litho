@@ -2,15 +2,13 @@ package svg
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
-	"fmt"
 	"strconv"
 	"unicode/utf8"
-)
 
-// ErrEntityDeclarations reports an internal DTD subset that declares more
-// entities than [maxEntityDeclarations].
-var ErrEntityDeclarations = fmt.Errorf("svg: more than %d entity declarations", maxEntityDeclarations)
+	"github.com/gotenberg/litho/pkg/internal/limits"
+)
 
 // ErrEntityNesting reports a reference to an internal entity whose
 // expansion sets off more references than a browser expands: a deep
@@ -33,18 +31,11 @@ var ErrEntityNesting = errors.New("svg: entity references nest past the limit")
 //     and a ring of two.
 const maxEntityExpansions = 10
 
-// maxEntityDeclarations caps the entity declarations of one internal DTD
-// subset, parameter entities and repeats included: past it the drawing is
-// refused with [ErrEntityDeclarations]. Anti-DoS guard, not spec-mandated: Adobe
-// Illustrator declares ten namespace entities, and a hand-written file a
-// colour, a style or a path a few dozen; the cap keeps the table of names
-// within a few hundred kilobytes.
-//
-// # Corpus evidence
-//
-//   - libreoffice/odp, sd/tdf90626.odp: the one SVG text with an internal
-//     subset among 563 in the corpora declares two entities.
-const maxEntityDeclarations = 4096
+// entityCost is what one entity declaration of an internal DTD subset costs
+// the conversion's memory budget while the entities are expanded, its name
+// and its value aside: its entry in the table of names, which it takes even
+// when the name was declared before it.
+const entityCost = 128
 
 // predefinedEntities are the five entities every XML processor knows
 // (XML 1.0, 4.6): a declaration does not replace them, and a reference to
@@ -74,37 +65,39 @@ var predefinedEntities = map[string]bool{"lt": true, "gt": true, "amp": true, "a
 //
 // data is returned as it is when its prolog holds no DOCTYPE with an
 // internal subset, and when the subset does not read as XML: the HTML
-// parser then reads the file as it stands. The text read, the
-// document's and each replacement text expanded, and the text written
-// may each not pass [MaxSourceBytes]: past it [ErrTooLarge], before the
-// result's memory is taken. [ErrEntityNesting] reports a nesting past
-// the cap, [ErrEntityDeclarations] a subset of too many declarations.
-func expandEntities(data []byte) ([]byte, error) {
+// parser then reads the file as it stands. mem is charged the declarations,
+// the text read, the document's and each replacement text expanded, which
+// bounds the time expansions take, and the text written, before the
+// result's memory is taken. held is what it still holds for the result,
+// for the caller to release once it drops it. [ErrEntityNesting] reports a
+// nesting past the cap.
+func expandEntities(mem *limits.Budget, data []byte) (out []byte, held int64, err error) {
 	start, open, ok := doctypeStart(data)
 	if !ok {
-		return data, nil
+		return data, 0, nil
 	}
-	t := &entityTable{values: map[string][]byte{}}
+	t := &entityTable{values: map[string][]byte{}, mem: mem}
+	defer func() { mem.Release(t.held - held) }()
 	end, ok, err := t.subset(data, open, 0)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !ok {
-		return data, nil
+		return data, 0, nil
 	}
 	body := data[end:]
 	// The first pass measures, the second writes into a buffer of the
 	// measured size: a refused expansion takes no memory.
 	count := &expander{t: t, written: start}
-	if err := count.content(body, 0); err != nil {
-		return nil, err
+	if err := cmp.Or(t.hold(start), count.content(body, 0)); err != nil {
+		return nil, 0, err
 	}
 	w := &expander{t: t, out: make([]byte, 0, count.written), write: true}
 	w.emit(data[:start])
 	if err := w.content(body, 0); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return w.out, nil
+	return w.out, int64(count.written), nil
 }
 
 // doctypeStart finds the DOCTYPE of data's prolog (XML 1.0, 2.8), past a
@@ -163,15 +156,26 @@ func doctypeStart(data []byte) (int, int, bool) {
 // each by its replacement text; an external entity's is empty.
 type entityTable struct {
 	values map[string][]byte
-	// declared counts the declarations read, repeats included, and read
-	// the bytes of the parameter entities read as declarations.
-	declared, read int
+	// mem is the conversion's budget, nil for none, and held what it was
+	// charged for the entities.
+	mem  *limits.Budget
+	held int64
+}
+
+// hold charges n bytes read, written or kept.
+func (t *entityTable) hold(n int) error {
+	if err := t.mem.Charge(int64(n), "the entities of an SVG drawing"); err != nil {
+		return err
+	}
+	t.held += int64(n)
+	return nil
 }
 
 // subset reads the declarations of s from i: an internal subset when
 // depth is 0, up to its ]>, else the replacement text of a parameter
 // entity, whole (XML 1.0, 2.8, intSubset). It returns where it ends;
-// false when s does not read as XML; an error past a cap.
+// false when s does not read as XML; an error past the nesting a browser
+// expands or the budget.
 func (t *entityTable) subset(s []byte, i, depth int) (int, bool, error) {
 	for {
 		i = skipSpace(s, i)
@@ -227,10 +231,9 @@ func (t *entityTable) subset(s []byte, i, depth int) (int, bool, error) {
 				if depth >= maxEntityExpansions {
 					return 0, false, ErrEntityNesting
 				}
-				if len(v) > MaxSourceBytes-t.read {
-					return 0, false, ErrTooLarge
+				if err := t.hold(len(v)); err != nil {
+					return 0, false, err
 				}
-				t.read += len(v)
 				if _, ok, err := t.subset(v, 0, depth+1); !ok || err != nil {
 					return 0, false, err
 				}
@@ -245,8 +248,7 @@ func (t *entityTable) subset(s []byte, i, depth int) (int, bool, error) {
 // declaration reads an entity declaration of s from i, after its
 // <!ENTITY (XML 1.0, 4.2): a general or a parameter entity, internal by
 // its literal value or external by its identifiers. It returns where the
-// declaration ends; false when it does not read as XML;
-// [ErrEntityDeclarations] past [maxEntityDeclarations].
+// declaration ends; false when it does not read as XML; the budget's error.
 func (t *entityTable) declaration(s []byte, i int) (int, bool, error) {
 	j := skipSpace(s, i)
 	if j == i {
@@ -301,9 +303,8 @@ func (t *entityTable) declaration(s []byte, i int) (int, bool, error) {
 // declaration of it came first (XML 1.0, 4.2) or it is predefined (4.6),
 // and returns end.
 func (t *entityTable) declare(key string, value []byte, end int) (int, bool, error) {
-	t.declared++
-	if t.declared > maxEntityDeclarations {
-		return 0, false, ErrEntityDeclarations
+	if err := t.hold(entityCost + len(key) + len(value)); err != nil {
+		return 0, false, err
 	}
 	if _, ok := t.values[key]; !ok && !predefinedEntities[key] {
 		t.values[key] = value
@@ -366,12 +367,11 @@ func charRef(s []byte, i int) (rune, int, bool) {
 // expanded, or only measures what it would write.
 type expander struct {
 	t *entityTable
-	// read counts the bytes read, the document's and each replacement
-	// text's, and written the bytes written; both stay within
-	// MaxSourceBytes. out receives them when write is set.
-	read, written int
-	out           []byte
-	write         bool
+	// written counts the bytes written, and out receives them when write is
+	// set. The pass that only measures charges what it reads and writes.
+	written int
+	out     []byte
+	write   bool
 	// expansions counts the non-empty expansions the current reference
 	// in content has set off; err is the first error met.
 	expansions int
@@ -383,24 +383,23 @@ func (e *expander) emit(b []byte) {
 	if e.err != nil {
 		return
 	}
-	if len(b) > MaxSourceBytes-e.written {
-		e.err = ErrTooLarge
-		return
-	}
 	e.written += len(b)
 	if e.write {
 		e.out = append(e.out, b...)
+		return
 	}
+	e.err = e.t.hold(len(b))
 }
 
 // content reads s as content (XML 1.0, 3.1) and writes it with the
 // references to declared entities expanded; depth is 0 for the document,
 // else the nesting of the replacement text s is.
 func (e *expander) content(s []byte, depth int) error {
-	if len(s) > MaxSourceBytes-e.read {
-		return ErrTooLarge
+	if !e.write {
+		if err := e.t.hold(len(s)); err != nil {
+			return err
+		}
 	}
-	e.read += len(s)
 	for len(s) > 0 && e.err == nil {
 		k := bytes.IndexAny(s, "<&")
 		if k < 0 {
@@ -499,11 +498,11 @@ func (e *expander) attribute(v []byte) {
 			continue
 		}
 		v = v[n:]
-		if len(r) > MaxSourceBytes-e.read {
-			e.err = ErrTooLarge
-			return
+		if !e.write {
+			if e.err = e.t.hold(len(r)); e.err != nil {
+				return
+			}
 		}
-		e.read += len(r)
 		for len(r) > 0 {
 			k := bytes.IndexAny(r, `&"'`)
 			if k < 0 {

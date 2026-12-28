@@ -12,13 +12,13 @@ import (
 // colX returns the x of column c's left edge from the sheet's origin, in
 // printed points ([grid.colWidth]), hidden columns taking no room.
 func (g *grid) colX(c int) float64 {
-	return colSum(g.sums(&g.colPrefix), g.colWidth, c)
+	return runningSum(g.sums(&g.colPrefix), g.colWidth, c, g.colEnd)
 }
 
 // rowY returns the y of row r's top edge from the sheet's origin, in
 // printed points ([grid.rowHeight]), hidden rows taking no room.
 func (g *grid) rowY(r int) float64 {
-	return rowSum(g.sums(&g.rowPrefix), g.rowHeight, r)
+	return runningSum(g.sums(&g.rowPrefix), g.rowHeight, r, g.rowEnd)
 }
 
 // mirrored reports a sheet whose columns run from the right edge of its
@@ -72,7 +72,7 @@ func (g *grid) layoutColX(c int) float64 {
 	if g.doc.ExcelRules {
 		return g.colX(c)
 	}
-	return colSum(g.sums(&g.layoutColPrefix), g.layoutColWidth, c)
+	return runningSum(g.sums(&g.layoutColPrefix), g.layoutColWidth, c, g.colEnd)
 }
 
 // layoutRowY is [grid.layoutColX] for row r's top edge.
@@ -80,10 +80,10 @@ func (g *grid) layoutRowY(r int) float64 {
 	if g.doc.ExcelRules {
 		return g.rowY(r)
 	}
-	return rowSum(g.sums(&g.layoutRowPrefix), g.layoutRowHeight, r)
+	return runningSum(g.sums(&g.layoutRowPrefix), g.layoutRowHeight, r, g.rowEnd)
 }
 
-// sums returns the running sums rowSum extends: prefix, or once the grid is
+// sums returns the running sums runningSum extends: prefix, or once the grid is
 // frozen a copy of its header, whose extension stays with the caller.
 func (g *grid) sums(prefix *[]float64) *[]float64 {
 	if !g.frozen {
@@ -109,8 +109,8 @@ func (g *grid) freeze(row, col int) {
 }
 
 // freezeGrids freezes the grid of every sheet pages print, to the last row
-// and column they show.
-func freezeGrids(pages []*pagePlan) {
+// and column they show, once the cells of its drawings are found.
+func freezeGrids(ctx context.Context, pages []*pagePlan) {
 	last := map[*grid][2]int{}
 	for _, p := range pages {
 		if p.notes == nil {
@@ -119,22 +119,17 @@ func freezeGrids(pages []*pagePlan) {
 		}
 	}
 	for g, l := range last {
+		g.drawn(ctx)
 		g.freeze(l[0], l[1])
 	}
 }
 
-// colSum returns the running sum of width over the columns before c,
-// extending *prefix up to c: a sheet holds the sums of the columns it
-// reaches, not of the 16,384 a sheet may have, so a workbook of many
-// small sheets holds a few sums each.
-func colSum(prefix *[]float64, width func(int) float64, c int) float64 {
-	return rowSum(prefix, width, min(max(c, 0), maxColumns))
-}
-
-// rowSum returns the running sum of height over the rows before r,
-// extending *prefix up to r.
-func rowSum(prefix *[]float64, height func(int) float64, r int) float64 {
-	r = min(max(r, 0), maxRows)
+// runningSum returns the running sum of height over the rows, or of the widths
+// over the columns, before r, extending *prefix up to r, end at most: a sheet
+// holds the sums of the columns it reaches, not of all a sheet may have, so a
+// workbook of many small sheets holds a few sums each.
+func runningSum(prefix *[]float64, height func(int) float64, r, end int) float64 {
+	r = min(max(r, 0), end)
 	p := *prefix
 	if r < len(p) {
 		return p[r]
@@ -271,6 +266,32 @@ func (g *grid) drawingCells(ctx context.Context, d *Drawing) (Range, bool) {
 		rc = p
 	}
 	return g.boxCells(d, rc, painted), true
+}
+
+// drawn returns the cells of each drawing of the sheet ([grid.drawingParts]),
+// found once the rows have their heights and before the grid is frozen, and
+// kept: every page asks which drawings reach it.
+func (g *grid) drawn(ctx context.Context) [][]Range {
+	if g.drawnParts == nil && len(g.sh.Drawings) > 0 {
+		g.drawnParts = make([][]Range, len(g.sh.Drawings))
+		for i := range g.sh.Drawings {
+			g.drawnParts[i] = g.drawingParts(ctx, &g.sh.Drawings[i])
+		}
+	}
+	return g.drawnParts
+}
+
+// reaches reports a drawing of cells parts that may show in one of regs: it
+// covers a cell of it or one beside it, its edge a rounding away.
+func reaches(parts []Range, regs []*region) bool {
+	for _, r := range parts {
+		for _, rg := range regs {
+			if r.FirstRow <= rg.rows.last+1 && r.LastRow >= rg.rows.first-1 && r.FirstColumn <= rg.cols.last+1 && r.LastColumn >= rg.cols.first-1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // drawingParts returns, for each box a drawing reaches, the cells it covers

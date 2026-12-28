@@ -108,7 +108,7 @@ type sheetKey struct {
 func NewShared(fonts *text.Fonts) *Shared {
 	s := &Shared{
 		index:   fonts.ForConversion(),
-		account: newResourceAccount(0),
+		account: newResourceAccount(),
 		sheets:  map[sheetKey]*css.Stylesheet{},
 		fonts:   fontCache{programs: map[string]programResult{}, faces: map[string]*text.Face{}},
 	}

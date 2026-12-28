@@ -6,10 +6,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
-// maxTransformFuncs bounds the functions of one transform list: 32 is far
-// more than any real stylesheet chains. Anti-DoS guard, not spec-mandated.
-const maxTransformFuncs = 32
-
 // zIndexProp defines z-index: auto or an integer (CSS 2.1, 9.9.1).
 func zIndexProp() propDef {
 	return propDef{
@@ -97,7 +93,7 @@ func parseTransform(v []token, _ *declCtx) (any, bool) {
 		return []tfSpec{}, k == "none"
 	}
 	l := significant(v)
-	if len(l) == 0 || len(l) > maxTransformFuncs {
+	if len(l) == 0 {
 		return nil, false
 	}
 	out := make([]tfSpec, 0, len(l))

@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	mt "github.com/gotenberg/litho/pkg/internal/typography/mathtable"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestFraction_BarOnTheAxis centres the bar of a fraction on the math
@@ -286,10 +287,10 @@ func TestTable_CentredOnTheAxis(t *testing.T) {
 	}
 }
 
-// TestBounds_DepthAndElements lays out elements of each kind nested as deep
-// as a conversion may let them, and leaves out what lies past MaxElements with
-// a warning.
-func TestBounds_DepthAndElements(t *testing.T) {
+// TestLayout_LargeFormulas lays out elements of each kind nested as deep as a
+// conversion may let them, a row of 50,000 elements and a table of more than
+// 10,000 cells, each whole.
+func TestLayout_LargeFormulas(t *testing.T) {
 	s := dejavu(t)
 	st := mathStyle("DejaVu Math TeX Gyre", 10)
 	x := func() *Element { return tok("mi", "x") }
@@ -313,12 +314,39 @@ func TestBounds_DepthAndElements(t *testing.T) {
 			t.Errorf("%s nested %d deep: nothing laid out", name, limits.MaxConvertDepthCeiling)
 		}
 	}
-	wide := el("math")
-	for range MaxElements + 10 {
-		wide.Children = append(wide.Children, &Element{Name: "mspace"})
+	wide, tall := el("math"), el("mtable")
+	for range 50_010 {
+		wide.Children = append(wide.Children, space("1pt", "0", "0"))
 	}
-	if b := lay(t, s, wide, st); len(b.Warnings) != 1 {
-		t.Fatalf("%d elements: warnings %v", MaxElements+11, b.Warnings)
+	for range 5100 {
+		tall.Children = append(tall.Children, el("mtr", el("mtd", x()), el("mtd", space("0", "1px", "0"))))
+	}
+	if b := lay(t, s, wide, st); !near(b.Width, 50_010) || len(b.Warnings) != 0 {
+		t.Errorf("50,010 spaces: %v wide, warnings %v", b.Width, b.Warnings)
+	}
+	b := lay(t, s, el("math", tall), st)
+	if got := countGlyphs(b); got != 5100 || len(b.Warnings) != 0 {
+		t.Errorf("a table of 10,200 cells draws %d glyphs, warnings %v", got, b.Warnings)
+	}
+}
+
+// TestTable_SpansPastTheBudgetFail refuses the slots of cells that each span
+// 1,000 columns once they pass the memory budget, naming it.
+func TestTable_SpansPastTheBudgetFail(t *testing.T) {
+	s := dejavu(t)
+	row := el("mtr")
+	for range 1000 {
+		row.Children = append(row.Children, attrs(el("mtd"), "columnspan", "1000", "rowspan", "0"))
+	}
+	table := el("mtable", row)
+	for range 500 {
+		table.Children = append(table.Children, el("mtr"))
+	}
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 30})
+	defer done()
+	_, err := s.Layout(ctx, el("math", table), mathStyle("DejaVu Math TeX Gyre", 10))
+	if limits.Field(err) != "MaxConvertMemoryBytes" || !strings.Contains(err.Error(), "a formula's table") {
+		t.Errorf("Layout = %v, want the table refused by the memory budget", err)
 	}
 }
 
@@ -729,4 +757,14 @@ func TestToken_MissingGlyph(t *testing.T) {
 	if w := b.Warnings[0]; w.Code != warn.MissingGlyph || w.Effect != warn.Omitted || !strings.Contains(w.Message, "\U00017000") || !strings.Contains(w.Message, "missing-glyph box") {
 		t.Errorf("warning %+v, want missing-glyph, omitted, naming the character and the box drawn", w)
 	}
+}
+
+// countGlyphs returns how many glyphs b draws.
+func countGlyphs(b *Box) (n int) {
+	for _, f := range b.Draw(0, 0) {
+		if t, ok := f.(*typeset.Text); ok {
+			n += len(t.Glyphs)
+		}
+	}
+	return n
 }

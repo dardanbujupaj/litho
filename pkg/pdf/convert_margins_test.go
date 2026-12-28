@@ -680,51 +680,44 @@ func TestConvert_FitToPagesPrintRanges(t *testing.T) {
 
 // TestConvert_OnePagePerSheetTall pins that a sheet taller than 14,400 points
 // stays whole on its page, and that a PDF 1.4 file, whose numbers stop at
-// 32,767, leaves out the rows past it with a warning.
+// 32,767, fails the conversion.
 func TestConvert_OnePagePerSheetTall(t *testing.T) {
 	var csv strings.Builder
 	for i := range 3000 {
 		fmt.Fprintf(&csv, "row%d\n", i+1)
 	}
-	for _, tc := range []struct {
-		version string
-		height  float64
-		last    int
-		warns   bool
-	}{
-		{"1.7", 38500, 3000, false},
-		{"1.4", 32767, 2559, true},
-	} {
-		t.Run(tc.version, func(t *testing.T) {
-			var out bytes.Buffer
-			c := FromCSV(strings.NewReader(csv.String()), WithConvertFontDirs(convertFontDir(t)), WithOnePagePerSheet(true), WithMargins(50, 0, 50, 0), WithConvertVersion(tc.version))
-			rep, err := c.WriteTo(t.Context(), &out)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := slices.ContainsFunc(rep.Warnings, func(w models.ConvertWarning) bool { return strings.Contains(w.Message, "the tallest single page") }); got != tc.warns {
-				t.Errorf("a warning of rows left out: %v, want %v (%v)", got, tc.warns, rep.Warnings)
-			}
-			r, err := Open(t.Context(), bytes.NewReader(out.Bytes()), int64(out.Len()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer r.Close()
-			pg, err := r.Page(t.Context(), 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if math.Abs(pg.Height-tc.height) > 1 {
-				t.Errorf("a page %v high, want %v", pg.Height, tc.height)
-			}
-			text, err := r.ExtractText(t.Context(), 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if last, past := fmt.Sprintf("row%d", tc.last), fmt.Sprintf("row%d", tc.last+1); !strings.Contains(text, last) || strings.Contains(text, past) {
-				t.Errorf("the last row is not %s", last)
-			}
-		})
+	write := func(version string, dst io.Writer) (*models.ConvertReport, error) {
+		return FromCSV(strings.NewReader(csv.String()), WithConvertFontDirs(convertFontDir(t)), WithOnePagePerSheet(true), WithMargins(50, 0, 50, 0), WithConvertVersion(version)).WriteTo(t.Context(), dst)
+	}
+	if _, err := write("1.4", io.Discard); !errors.Is(err, ErrConvertInputTooLarge) || !strings.Contains(err.Error(), "longer than 32767 points") {
+		t.Errorf("PDF 1.4: %v, want %v", err, ErrConvertInputTooLarge)
+	}
+	var out bytes.Buffer
+	rep, err := write("1.7", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Errorf("warnings %v", rep.Warnings)
+	}
+	r, err := Open(t.Context(), bytes.NewReader(out.Bytes()), int64(out.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	pg, err := r.Page(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(pg.Height-38500) > 1 {
+		t.Errorf("a page %v high, want 38500", pg.Height)
+	}
+	text, err := r.ExtractText(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "row3000") {
+		t.Error("the last row is not on the page")
 	}
 }
 

@@ -292,23 +292,23 @@ func TestApplyPivots_ExcelRules(t *testing.T) {
 	}
 }
 
-// TestPivot_WideSparseSourceBounded checks that a source range of 1,024
-// columns whose one value sits on row 4,000 is read into at most
-// maxPivotSourceCells values: the records times the fields are bounded
-// together, not each by its own cap.
-func TestPivot_WideSparseSourceBounded(t *testing.T) {
+// TestPivot_LargeSourceKeepsTheSavedOutput checks that a source range of
+// more than maxPivotSourceCells values, wide and with one value far down, is
+// not read in part: the table prints the output the file saved, whole.
+func TestPivot_LargeSourceKeepsTheSavedOutput(t *testing.T) {
+	wide := Range{LastRow: 4000, LastColumn: 1023}
 	sh := &Sheet{Name: "S", Rows: []Row{
-		{Index: 0, Cells: []Cell{textCell(0, "k", nil)}},
+		{Index: 0, Cells: []Cell{textCell(0, "k", nil), textCell(5, "saved", nil)}},
 		{Index: 4000, Cells: []Cell{numCell(0, 1, nil)}},
 	}}
+	sh.Pivots = []Pivot{{Name: "P", Column: 5, Source: wide, Rows: []PivotField{{Field: 0}}, Data: []PivotData{{Field: 0}}}}
 	doc := newDoc(sh)
-	p := &Pivot{Source: Range{LastRow: 4000, LastColumn: maxPivotFields - 1}, Rows: []PivotField{{Field: 0}}}
 	b := newBuilder(context.Background(), doc, nil, office.Options{})
-	src, ok := b.readPivotSource(p)
-	if !ok {
-		t.Fatal("the source is not read")
+	if _, ok := b.readPivotSource(&sh.Pivots[0]); ok {
+		t.Error("the source is read")
 	}
-	if n := len(src.recs) * len(src.names); n > maxPivotSourceCells {
-		t.Errorf("%d records of %d fields: %d values", len(src.recs), len(src.names), n)
+	out := b.pivotsOf(t, doc)
+	if c := out.Sheets[0].Rows[0].Cells[1]; c.Value.Text != "saved" || len(b.warnings) != 1 {
+		t.Errorf("cell %+v, warnings %v, want the saved output and a warning", c, b.warnings)
 	}
 }

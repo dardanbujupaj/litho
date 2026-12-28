@@ -118,6 +118,18 @@ func (e *engine) chargeDrawn(n int64) {
 	}
 }
 
+// checkRoom fails the layout when the conversion's budget has no room for n
+// bytes of what, which the painter gathers before it knows the fragment that
+// holds them, charged as it is emitted.
+func (e *engine) checkRoom(n int64, what string) bool {
+	if err := e.mem.Charge(n, what); err != nil {
+		e.fail(fmt.Errorf("laying out: %w", err))
+		return false
+	}
+	e.mem.Release(n)
+	return true
+}
+
 // heldCharge is what the engine took over of a vector picture's charge,
 // from the picture's Held.
 type heldCharge struct {

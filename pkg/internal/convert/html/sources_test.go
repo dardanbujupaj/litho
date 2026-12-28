@@ -36,10 +36,10 @@ func TestParseSrcset(t *testing.T) {
 		}
 	}
 	many := ""
-	for range maxSrcsetCandidates + 10 {
+	for range 100 {
 		many += "a.png 1x,"
 	}
-	if got := len(parseSrcset(many)); got != maxSrcsetCandidates {
+	if got := len(parseSrcset(many)); got != 100 {
 		t.Errorf("%d candidates kept", got)
 	}
 }
@@ -153,9 +153,6 @@ func FuzzParseSrcset(f *testing.F) {
 	b := &builder{media: css.Media{Type: "print", Width: DefaultPageWidth, Height: DefaultPageHeight}}
 	f.Fuzz(func(t *testing.T, srcset, sizes string) {
 		cands := parseSrcset(srcset)
-		if len(cands) > maxSrcsetCandidates {
-			t.Fatalf("%d candidates", len(cands))
-		}
 		for _, c := range cands {
 			if c.url == "" || c.width < 0 || c.density < 0 {
 				t.Fatalf("candidate %+v", c)

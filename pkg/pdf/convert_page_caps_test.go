@@ -10,10 +10,10 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// TestConvert_CommentsPastThePageCapOfAText holds what [WithComments]
-// states of a page of a text document: past 2,048 comments on one page the
-// rest are left out with a warning, and the conversion goes on.
-func TestConvert_CommentsPastThePageCapOfAText(t *testing.T) {
+// TestConvert_ManyCommentsOnAPageOfAText holds what [WithComments] states of a
+// page of a text document: every comment is an annotation of it, however many
+// the page holds.
+func TestConvert_ManyCommentsOnAPageOfAText(t *testing.T) {
 	if raceEnabled {
 		t.Skip("runs in one goroutine, where the race detector has nothing to report")
 	}
@@ -37,12 +37,8 @@ func TestConvert_CommentsPastThePageCapOfAText(t *testing.T) {
 	if rep.Pages != 1 {
 		t.Fatalf("pages = %d, want the comments on one page", rep.Pages)
 	}
-	warned := false
-	for _, w := range rep.Warnings {
-		warned = warned || w.Code == models.WarningLimitReached
-	}
-	if !warned {
-		t.Errorf("warnings = %v, want a %s", rep.Warnings, models.WarningLimitReached)
+	if len(rep.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", rep.Warnings)
 	}
 	r, err := Open(ctx, bytes.NewReader(out.Bytes()), int64(out.Len()))
 	if err != nil {
@@ -53,8 +49,8 @@ func TestConvert_CommentsPastThePageCapOfAText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(annots) != 2048 {
-		t.Errorf("annotations = %d, want 2048", len(annots))
+	if len(annots) != n {
+		t.Errorf("annotations = %d, want %d", len(annots), n)
 	}
 }
 

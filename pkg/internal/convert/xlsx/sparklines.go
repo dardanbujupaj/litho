@@ -1,22 +1,16 @@
 package xlsx
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxSparklines caps the sparklines read from one sheet. Anti-DoS guard,
-// not spec-mandated: a dashboard holds a sparkline a row of a few
-// hundred rows, and each one is a drawing of its own.
-const maxSparklines = 4096
 
 // sparklines reads the sparkline groups of the worksheet's extLst
 // (MS-XLSX, 2.6.90 CT_SparklineGroup, 2.6.88 CT_Sparkline): each
@@ -25,7 +19,6 @@ const maxSparklines = 4096
 // range on a later sheet is read.
 func (w *sheetReader) sparklines(root *ooxml.Element) {
 	r := w.r
-	n := 0
 	for _, x := range root.Child(nsMain, "extLst").Kids() {
 		for _, gs := range x.Kids() {
 			if !gs.Is(nsX14, "sparklineGroups") {
@@ -45,11 +38,6 @@ func (w *sheetReader) sparklines(root *ooxml.Element) {
 					if !ok {
 						continue
 					}
-					if n >= maxSparklines || len(w.sh.Drawings) >= maxDrawings {
-						r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %q holds more than %d sparklines: the rest are left out", warn.Shown(w.sh.Name), maxSparklines))
-						return
-					}
-					n++
 					to := sheet.Anchor{Row: row + 1, Column: col + 1}
 					w.sh.Drawings = append(w.sh.Drawings, sheet.Drawing{
 						From: sheet.Anchor{Row: row, Column: col}, To: &to, Shape: true, InCell: true,
@@ -59,7 +47,9 @@ func (w *sheetReader) sparklines(root *ooxml.Element) {
 				}
 				g.Count = len(refs)
 				r.charts = true
-				g.Values = func(i int) []chart.Value { return r.rangeValues(refs[i]) }
+				g.Values = func(i int) []chart.Value {
+					return sheet.ReleaseChartValues(limits.BudgetFrom(r.ctx), r.rangeValues(refs[i]))
+				}
 			}
 		}
 	}

@@ -33,11 +33,6 @@ type keyframeBlock struct {
 	composition *Composition
 }
 
-// maxKeyframeOffsets caps the offsets of one @keyframes rule: 1000.
-// Anti-DoS guard, not spec-mandated: each animated property walks the
-// offsets once per element, and real rules name a handful.
-const maxKeyframeOffsets = 1000
-
 // notAnimatable holds the longhands whose definitions say they are not
 // animatable (Web Animations 1, 5.2), which a keyframe does not set:
 // the animation, transition and timeline longhands but view-timeline-inset,
@@ -105,16 +100,14 @@ func parseKeyframesRule(prelude, block []token, c *declCtx) (*keyframesRule, boo
 		return nil, false
 	}
 	r := &keyframesRule{name: name}
-	count := 0
 	newListParser(block).rules(false, func(it item) bool {
 		if it.kind != itemQualified {
 			return true
 		}
 		offsets, ok := keyframeSelectors(it.prelude, c)
-		if !ok || count+len(offsets) > maxKeyframeOffsets {
+		if !ok {
 			return true
 		}
-		count += len(offsets)
 		kb := keyframeBlock{offsets: offsets}
 		newListParser(it.block).declarations(func(d item) bool {
 			if d.kind != itemDeclaration || d.important {

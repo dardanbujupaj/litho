@@ -92,7 +92,7 @@ func TestExpandEntities_AsChromiumShowsTheFile(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := expandEntities([]byte(tc.in))
+			got, _, err := expandEntities(nil, []byte(tc.in))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,7 +121,7 @@ func TestExpandEntities_LeavesOtherFilesAsTheyAre(t *testing.T) {
 		`<!DOCTYPE svg "unterminated [<svg/>`,
 		`text<!DOCTYPE svg [<!ENTITY a "x">]><svg>&a;</svg>`,
 	} {
-		got, err := expandEntities([]byte(in))
+		got, _, err := expandEntities(nil, []byte(in))
 		if err != nil {
 			t.Errorf("%q: %v", in, err)
 			continue
@@ -138,7 +138,7 @@ func TestExpandEntities_LeavesOtherFilesAsTheyAre(t *testing.T) {
 // to another that refers back.
 func TestExpandEntities_RefusesNestingPastTheBrowsers(t *testing.T) {
 	ten := `<!DOCTYPE svg [<!ENTITY l0 "L"><!ENTITY l1 "&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;">]><svg>&l1;&l1;</svg>`
-	got, err := expandEntities([]byte(ten))
+	got, _, err := expandEntities(nil, []byte(ten))
 	if err != nil || string(got) != "<svg>"+strings.Repeat("L", 18)+"</svg>" {
 		t.Errorf("ten expansions: %q, %v", got, err)
 	}
@@ -147,19 +147,19 @@ func TestExpandEntities_RefusesNestingPastTheBrowsers(t *testing.T) {
 		`<!DOCTYPE svg [<!ENTITY s "x&s;">]><svg>&s;</svg>`,
 		`<!DOCTYPE svg [<!ENTITY a "x&b;"><!ENTITY b "y&a;">]><svg><text>&a;</text></svg>`,
 	} {
-		if _, err := expandEntities([]byte(in)); !errors.Is(err, ErrEntityNesting) {
+		if _, _, err := expandEntities(nil, []byte(in)); !errors.Is(err, ErrEntityNesting) {
 			t.Errorf("%q: got %v, want ErrEntityNesting", in, err)
 		}
 	}
 	// An entity that refers to itself and is never referenced is read.
-	if _, err := expandEntities([]byte(`<!DOCTYPE svg [<!ENTITY s "&s;">]><svg/>`)); err != nil {
+	if _, _, err := expandEntities(nil, []byte(`<!DOCTYPE svg [<!ENTITY s "&s;">]><svg/>`)); err != nil {
 		t.Errorf("unreferenced self-reference: %v", err)
 	}
 }
 
 // TestExpandEntities_HostileExpansionsAreRefusedAtOnce locks the classic
 // attacks of an internal subset: each is refused in milliseconds, before
-// the expanded text takes memory, with [ErrTooLarge] or
+// the expanded text takes memory, by the memory budget or with
 // [ErrEntityNesting].
 func TestExpandEntities_HostileExpansionsAreRefusedAtOnce(t *testing.T) {
 	var laughs strings.Builder
@@ -187,18 +187,23 @@ func TestExpandEntities_HostileExpansionsAreRefusedAtOnce(t *testing.T) {
 		want     error
 	}{
 		{"ten levels of ten", laughs.String(), ErrEntityNesting},
-		{"one entity of 1 MiB referenced 10,000 times", big, ErrTooLarge},
-		{"in attributes", bigAttr, ErrTooLarge},
-		{"empty entities", empty, ErrTooLarge},
-		{"a million declarations", many.String(), ErrEntityDeclarations},
-		{"a parameter entity read a million times", pe, ErrTooLarge},
+		{"one entity of 1 MiB referenced 10,000 times", big, limits.ErrMemoryBudget},
+		{"in attributes", bigAttr, limits.ErrMemoryBudget},
+		{"empty entities", empty, ErrEntityNesting},
+		{"a million declarations", many.String(), limits.ErrMemoryBudget},
+		{"a parameter entity read a million times", pe, limits.ErrMemoryBudget},
 		{"a reference inside its own value", `<!DOCTYPE svg [<!ENTITY a "&a;&a;">]><svg>&a;</svg>`, ErrEntityNesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
-			_, err := expandEntities([]byte(tc.in))
+			_, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+			defer done()
+			_, held, err := expandEntities(mem, []byte(tc.in))
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if held != 0 || mem.Held() != 0 {
+				t.Errorf("a refused expansion holds %d bytes", mem.Held())
 			}
 			if d := time.Since(start); d > testlimit.Duration(2*time.Second) {
 				t.Errorf("refused after %s", d)
@@ -209,8 +214,8 @@ func TestExpandEntities_HostileExpansionsAreRefusedAtOnce(t *testing.T) {
 
 // TestParse_DrawsTheEntitiesOfAnInternalSubset locks the expansion
 // through Parse: an Illustrator file draws in the colour its entity names,
-// under a budget of 64 MiB, and the attacks are refused before the budget
-// is charged.
+// under a budget of 64 MiB, and an attack is refused before the tree is
+// built, with nothing left charged.
 func TestParse_DrawsTheEntitiesOfAnInternalSubset(t *testing.T) {
 	src := `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [
@@ -248,10 +253,10 @@ func TestParse_DrawsTheEntitiesOfAnInternalSubset(t *testing.T) {
 	bomb := `<!DOCTYPE svg [<!ENTITY b "` + strings.Repeat("x", 1<<20) + `">]><svg><text>` + strings.Repeat("&b;", 10_000) + `</text></svg>`
 	bctx, b, bdone := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
 	defer bdone()
-	if _, err := Parse(bctx, []byte(bomb), Options{}); !errors.Is(err, ErrTooLarge) {
+	if _, err := Parse(bctx, []byte(bomb), Options{}); !errors.Is(err, limits.ErrMemoryBudget) {
 		t.Errorf("bomb: %v", err)
 	}
-	if b.Peak() != 0 {
-		t.Errorf("bomb charged %d bytes", b.Peak())
+	if b.Held() != 0 {
+		t.Errorf("the refused bomb holds %d bytes", b.Held())
 	}
 }

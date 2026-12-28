@@ -3,6 +3,7 @@ package html
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
@@ -89,18 +91,6 @@ const (
 // [prepared.pageBox]), so no band is left without it.
 const maxRoomLayouts = 3
 
-// MaxBands caps [Options.Bands]: 64. Anti-DoS guard, not spec-mandated:
-// each band is styled and built once and each page picks its band among
-// them; a document asks for a header and a footer, a few more for its
-// first, last, left and right pages.
-const MaxBands = 64
-
-// maxBandBytes caps the HTML and the CSS of one band together: 1 MiB.
-// Anti-DoS guard, not spec-mandated: a band is laid out on every page it
-// selects, and a header holding a logo as a data: URL takes a few hundred
-// kilobytes.
-const maxBandBytes = 1 << 20
-
 // The range of [Options.PageCounterStart]: a first page numbered 0 to
 // 2^30.
 const (
@@ -111,14 +101,8 @@ const (
 // checkBands returns an error wrapping [typeset.ErrInvalidOptions] for
 // bands out of range.
 func checkBands(bands []Band) error {
-	if len(bands) > MaxBands {
-		return fmt.Errorf("%w: %d headers and footers, more than %d", typeset.ErrInvalidOptions, len(bands), MaxBands)
-	}
 	for i, b := range bands {
 		name := fmt.Sprintf("%s %d", b.edgeName(), i+1)
-		if len(b.HTML)+len(b.CSS) > maxBandBytes {
-			return fmt.Errorf("%w: %s holds more than %d bytes of HTML and CSS", typeset.ErrInvalidOptions, name, maxBandBytes)
-		}
 		if b.Room != RoomMargin && b.Room != RoomContent {
 			return fmt.Errorf("%w: %s has an unknown room %d", typeset.ErrInvalidOptions, name, b.Room)
 		}
@@ -235,6 +219,8 @@ type bandState struct {
 	need float64
 	// lastPage reports a band that shows [lastPageCounter].
 	lastPage bool
+	// held is what the band's document is charged.
+	held int64
 }
 
 // selects reports whether the band shows on the page info names, a right
@@ -322,11 +308,14 @@ func buildBands(ctx context.Context, env bandEnv, root *css.Style) ([]*bandState
 // build styles and builds the band's document, the n-th band.
 func (s *bandState) build(ctx context.Context, env bandEnv, base *css.Stylesheet, n int) ([]typeset.Warning, error) {
 	b := s.band
-	doc, err := bandDocument(b, env.scan.root)
+	doc, err := bandDocument(ctx, b, env.scan.root)
 	if err != nil {
 		return nil, err
 	}
-	sc, err := scanDocument(ctx, doc, nil, documentBase(env.o.BaseURL), env.o.elementCap())
+	if s.held, err = chargeTree(ctx, doc, nil, 0); err != nil {
+		return nil, err
+	}
+	sc, err := scanDocument(ctx, doc, nil, documentBase(env.o.BaseURL))
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +352,7 @@ func (s *bandState) build(ctx context.Context, env bandEnv, base *css.Stylesheet
 		return nil, fmt.Errorf("computing the styles of the %s: %w", b.edgeName(), err)
 	}
 	bb := &builder{
-		computed: computed, res: env.res, scan: sc, media: env.media,
+		mem: limits.BudgetFrom(ctx), computed: computed, res: env.res, scan: sc, media: env.media,
 		warned: map[string]bool{}, omitBackgrounds: env.o.OmitBackgrounds,
 		counterStyles: r.CounterStyles(), band: true,
 	}
@@ -379,6 +368,7 @@ func (s *bandState) build(ctx context.Context, env bandEnv, base *css.Stylesheet
 		s.node.Style = &st
 	}
 	s.gcpm = &bb.gcpm
+	s.held += bb.held
 	s.lastPage = s.gcpm.readsLastPage()
 	s.use, s.refs = r.TargetUse(), bb.targets.refs
 	for _, w := range computed.Warnings() {
@@ -392,13 +382,11 @@ func (s *bandState) build(ctx context.Context, env bandEnv, base *css.Stylesheet
 // their lang and dir alone, and the band's element holding b.HTML parsed
 // as a fragment in it (HTML Standard, 13.4), so that nothing of it closes
 // the element.
-func bandDocument(b Band, root *dom.Node) (*dom.Node, error) {
+func bandDocument(ctx context.Context, b Band, root *dom.Node) (*dom.Node, error) {
 	el := &dom.Node{Type: dom.ElementNode, Data: bandElement, Attr: []dom.Attribute{{Key: "id", Val: bandID}}}
-	kids, err := dom.ParseFragment(strings.NewReader(b.HTML), el)
+	kids, err := parseWithin(ctx, b.HTML, func(r io.Reader) ([]*dom.Node, error) { return dom.ParseFragment(r, el) })
 	if err != nil {
-		// A strings.Reader never fails, so the parser fails only on its
-		// own nesting cap.
-		return nil, fmt.Errorf("%w: %w", ErrTooDeep, err)
+		return nil, err
 	}
 	for _, k := range kids {
 		el.AppendChild(k)
@@ -417,7 +405,7 @@ func bandDocument(b Band, root *dom.Node) (*dom.Node, error) {
 	html.AppendChild(&dom.Node{Type: dom.ElementNode, Data: "head", DataAtom: atom.Head})
 	html.AppendChild(body)
 	body.AppendChild(el)
-	return doc, nil
+	return doc, checkDepth(ctx, doc)
 }
 
 // bandAttrs returns the attributes of the source's element n the band's

@@ -238,7 +238,6 @@ func TestValidateRefusesBadComments(t *testing.T) {
 		{"empty point", typeset.CommentMark{Comment: ok}, typeset.ErrInvalidComment},
 		{"empty line", typeset.CommentMark{Comment: ok, Lines: []typeset.Rect{{Width: 0, Height: 10}}}, typeset.ErrInvalidComment},
 		{"reply with replies", typeset.CommentMark{Comment: &typeset.Comment{Replies: []*typeset.Comment{{Replies: []*typeset.Comment{ok}}}}, At: typeset.Rect{Width: 1, Height: 1}}, typeset.ErrInvalidComment},
-		{"long text", typeset.CommentMark{Comment: &typeset.Comment{Text: strings.Repeat("a", typeset.MaxCommentText+1)}, At: typeset.Rect{Width: 1, Height: 1}}, typeset.ErrLimitExceeded},
 		{"not UTF-8", typeset.CommentMark{Comment: &typeset.Comment{Author: "\xff"}, At: typeset.Rect{Width: 1, Height: 1}}, typeset.ErrInvalidComment},
 	} {
 		page := letter()

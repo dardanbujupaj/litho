@@ -498,6 +498,8 @@ type measurer struct {
 	last       *text.Paragraph
 	lastKey    measureKey
 	lastReport text.Report
+	// lastCost is what last is charged ([keptRuneCost]).
+	lastCost int64
 }
 
 // styleID is what the text style of a font depends on ([font.textStyle]),

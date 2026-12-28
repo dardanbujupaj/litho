@@ -1,11 +1,5 @@
 package css
 
-// maxBackgroundLayers caps the layers of a background. Anti-DoS guard,
-// not spec-mandated: each layer costs a group and its tiles in the
-// output, real pages stack a handful, and the illustrations drawn in CSS
-// alone a few dozen; past the cap the value is invalid, as for masks.
-const maxBackgroundLayers = 32
-
 // LayerImage is the <bg-image> of one background layer: a URL, a
 // gradient, or none when both are unset.
 type LayerImage struct {
@@ -184,7 +178,7 @@ func (st *Style) setBackgroundRest(empty bool, set func(*BackgroundLists)) {
 // with item (CSS Backgrounds 3, 2.2): every item valid or the value is.
 func bgList[T any](v []token, item func([]token) (T, bool)) ([]T, bool) {
 	parts := splitCommas(v)
-	if len(parts) == 0 || len(parts) > maxBackgroundLayers {
+	if len(parts) == 0 {
 		return nil, false
 	}
 	out := make([]T, len(parts))

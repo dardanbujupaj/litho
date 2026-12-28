@@ -12,9 +12,11 @@ import (
 // units: every command, absolute and relative, with quadratic Béziers
 // raised to cubics (8.3.7) and elliptical arcs converted to cubics (F.6).
 // On an error it returns the path up to the last complete command, as SVG
-// 1.1, F.2 asks, and ok false. It stops at [maxPathSegments] operators.
-func parsePath(d string) (ops []typeset.PathOp, ok bool) {
-	return parsePathSegs(d, nil)
+// 1.1, F.2 asks, and ok false. room, unless nil, is asked for each
+// [chargeStep] operators once they are read, and ends the path when it
+// refuses.
+func parsePath(d string, room func(n int) bool) (ops []typeset.PathOp, ok bool) {
+	return parsePathSegs(d, nil, room)
 }
 
 // segKind is what a segment of path data does: start a subpath, draw, or
@@ -40,7 +42,7 @@ type pathSeg struct {
 // nil, appends to it the segments the operators come from, which the
 // markers are placed by (SVG 2, 9.5.1 and 13.7.4): an arc drawn as several
 // cubics is one segment, and an arc whose ends coincide is omitted.
-func parsePathSegs(d string, segs *[]pathSeg) (ops []typeset.PathOp, ok bool) {
+func parsePathSegs(d string, segs *[]pathSeg, room func(n int) bool) (ops []typeset.PathOp, ok bool) {
 	seg := func(k segKind) {
 		if segs != nil {
 			*segs = append(*segs, pathSeg{end: len(ops), kind: k})
@@ -53,7 +55,7 @@ func parsePathSegs(d string, segs *[]pathSeg) (ops []typeset.PathOp, ok bool) {
 	open := false // a subpath is started
 	closed := false
 	add := func(op typeset.PathOp) bool {
-		if len(ops) >= maxPathSegments {
+		if n := len(ops); n > 0 && n%chargeStep == 0 && room != nil && !room(chargeStep) {
 			return false
 		}
 		ops = append(ops, op)
@@ -366,4 +368,4 @@ func arcToCubics(p0 typeset.Point, rx, ry, rotDeg float64, large, sweep bool, p1
 // units, as the d attribute of a path element reads: on an error, the path
 // up to the last complete command and false. A CSS path() shape takes the
 // same grammar (CSS Shapes 1, 3.1).
-func PathData(d string) ([]typeset.PathOp, bool) { return parsePath(d) }
+func PathData(d string) ([]typeset.PathOp, bool) { return parsePath(d, nil) }

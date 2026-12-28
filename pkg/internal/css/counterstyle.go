@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -87,11 +88,6 @@ type counterStyleRule struct {
 	layer int
 }
 
-// maxCounterSymbols bounds the symbols and additive tuples of one
-// counter style: 1024. Anti-DoS guard, not spec-mandated: the predefined
-// styles use at most 60.
-const maxCounterSymbols = 1024
-
 // maxCounterLength bounds a counter representation, in characters: a
 // longer one draws in the fallback style, which CSS Counter Styles 3, 1.3
 // allows past 60 characters. Anti-DoS guard: a symbolic or additive
@@ -102,10 +98,10 @@ const maxCounterLength = 60
 // it pads stays within maxCounterLength.
 const maxCounterPad = maxCounterLength
 
-// maxExtendsDepth bounds a chain of extends and fallback styles.
-// Anti-DoS guard, not spec-mandated: a chain longer than the count of
-// styles holds a cycle.
-const maxExtendsDepth = 64
+// maxExtendsDepth is the longest chain of extends followed. Recursion guard,
+// not spec-mandated: a style past it counts in decimal, as one of a cycle
+// does.
+const maxExtendsDepth = limits.MaxWalkDepth
 
 // fixedCounterNames are the counter style names an @counter-style rule
 // cannot define (CSS Counter Styles 3, 3): the rule is invalid.
@@ -200,7 +196,7 @@ func (r *counterStyleRule) descriptor(name string, v []token, c *declCtx) bool {
 		}
 		r.fallback, r.hasFall = counterStyleName(v[0].value), true
 	case "symbols":
-		if len(v) == 0 || len(v) > maxCounterSymbols {
+		if len(v) == 0 {
 			return false
 		}
 		syms := make([]string, 0, len(v))
@@ -266,7 +262,7 @@ func parseCounterRange(v []token) ([]counterRange, bool) {
 	}
 	var out []counterRange
 	for _, part := range splitCommas(v) {
-		if len(part) != 2 || len(out) == maxCounterSymbols {
+		if len(part) != 2 {
 			return nil, false
 		}
 		var b [2]int64
@@ -318,7 +314,7 @@ func (r *counterStyleRule) parsePad(v []token, c *declCtx) bool {
 // and a symbol, in either order, the weights strictly decreasing.
 func (r *counterStyleRule) parseAdditive(v []token, c *declCtx) bool {
 	parts := splitCommas(v)
-	if len(parts) == 0 || len(parts) > maxCounterSymbols {
+	if len(parts) == 0 {
 		return false
 	}
 	out := make([]additiveSymbol, 0, len(parts))
@@ -442,7 +438,7 @@ func (c *CounterStyles) Counter(name string, v int) string {
 	if c == nil {
 		c = noCounterRules
 	}
-	return c.represent(c.resolve(name), v, 0)
+	return c.represent(c.resolve(name), v)
 }
 
 // Marker returns the text of a list item's marker numbered v in the
@@ -453,7 +449,7 @@ func (c *CounterStyles) Marker(name string, v int) string {
 		c = noCounterRules
 	}
 	s := c.resolve(name)
-	return s.prefix + c.represent(s, v, 0) + s.suffix
+	return s.prefix + c.represent(s, v) + s.suffix
 }
 
 // noCounterRules is the counter styles of a document without
@@ -577,16 +573,30 @@ func (s *counterStyle) usesNegative() bool {
 }
 
 // represent generates the representation of v in s (CSS Counter Styles
-// 3, 1.3), at depth of a fallback chain.
-func (c *CounterStyles) represent(s *counterStyle, v int, depth int) string {
-	fallback := func() string {
-		if depth >= maxExtendsDepth || s.name == "decimal" && s.fallback == "decimal" {
+// 3, 1.3), or in the first style of its fallbacks that represents it, decimal
+// for a chain that comes back to a style it tried.
+func (c *CounterStyles) represent(s *counterStyle, v int) string {
+	var tried map[*counterStyle]bool
+	for {
+		if rep, ok := s.represent(v); ok {
+			return rep
+		}
+		if tried[s] || s.name == "decimal" && s.fallback == "decimal" {
 			return strconv.Itoa(v)
 		}
-		return c.represent(c.resolve(s.fallback), v, depth+1)
+		if tried == nil {
+			tried = map[*counterStyle]bool{}
+		}
+		tried[s] = true
+		s = c.resolve(s.fallback)
 	}
+}
+
+// represent generates the representation of v in s, false for a value the
+// style does not represent or writes too long.
+func (s *counterStyle) represent(v int) (string, bool) {
 	if !s.inRange(v) {
-		return fallback()
+		return "", false
 	}
 	neg := v < 0 && s.usesNegative()
 	// In int64, so that the magnitude of MinInteger is no overflow.
@@ -596,7 +606,7 @@ func (c *CounterStyles) represent(s *counterStyle, v int, depth int) string {
 	}
 	rep, ok := s.initial(abs)
 	if !ok {
-		return fallback()
+		return "", false
 	}
 	if s.pad > 0 {
 		diff := s.pad - graphemeCount(rep)
@@ -610,10 +620,7 @@ func (c *CounterStyles) represent(s *counterStyle, v int, depth int) string {
 	if neg {
 		rep = s.negative[0] + rep + s.negative[1]
 	}
-	if utf8.RuneCountInString(rep) > maxCounterLength && depth < maxExtendsDepth && s.name != "decimal" {
-		return fallback()
-	}
-	return rep
+	return rep, utf8.RuneCountInString(rep) <= maxCounterLength || s.name == "decimal"
 }
 
 // graphemeCount counts the grapheme clusters of s, a character with the
@@ -782,7 +789,7 @@ func parseSymbolsFunction(t token, c *declCtx) (string, bool) {
 		sys = k
 		args = args[1:]
 	}
-	if len(args) == 0 || len(args) > maxCounterSymbols {
+	if len(args) == 0 {
 		return "", false
 	}
 	syms := make([]string, 0, len(args))

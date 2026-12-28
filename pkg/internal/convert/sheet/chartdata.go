@@ -4,24 +4,45 @@ import (
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // ChartValues returns the values of the cells of sh in the range rg, row
 // by row, as the points of a chart series whose file holds no cache: a
 // number or a boolean as a number, a string or an error as its text, and
-// an absent cell as an empty point. At most chart.MaxPoints values are
-// returned.
-func ChartValues(sh *Sheet, rg Range) []chart.Value {
-	return chartValues(sh, rg, false)
+// an absent cell as an empty point. A range that runs to the sheet's last
+// row ends at the last row the sheet lists.
+//
+// mem is charged [ChartValueCost] a value before it is read, for as long as
+// the workbook is converted; a range the budget cannot hold reads none, and
+// the refusal stops the conversion.
+func ChartValues(mem *limits.Budget, sh *Sheet, rg Range) []chart.Value {
+	return chartValues(mem, sh, rg, false)
 }
 
 // ChartVisibleValues returns the values of the cells of sh in the range
 // rg as [ChartValues] does, leaving out the cells of hidden rows and
 // columns: the points of a chart that plots visible cells alone
 // (ECMA-376 Part 1, 21.2.2.143 plotVisOnly).
-func ChartVisibleValues(sh *Sheet, rg Range) []chart.Value {
-	return chartValues(sh, rg, true)
+func ChartVisibleValues(mem *limits.Budget, sh *Sheet, rg Range) []chart.Value {
+	return chartValues(mem, sh, rg, true)
 }
+
+// ChartValueCost is what one value a chart reads from the cells costs the
+// conversion's budget, as the chart readers charge the values of a cache:
+// the value, 32 bytes on a 64-bit platform, and what drawing its point
+// holds while the chart is drawn.
+const ChartValueCost = 64
+
+// ReleaseChartValues gives back what [ChartValues] charged for v, for a
+// caller that keeps none of it.
+func ReleaseChartValues(mem *limits.Budget, v []chart.Value) []chart.Value {
+	mem.Release(int64(len(v)) * ChartValueCost)
+	return v
+}
+
+// chartValueChunk is how many values are charged at a time.
+const chartValueChunk = 4096
 
 // chartValues returns the values of the cells of sh in rg, row by row,
 // without those of hidden rows and columns when visible is set.
@@ -31,8 +52,19 @@ func ChartVisibleValues(sh *Sheet, rg Range) []chart.Value {
 // column of a sheet, so a stretch of unlisted hidden rows, or a hidden
 // column range, is passed over in one step, the row's cells are walked
 // once as the columns rise, and the first row is found by search.
-func chartValues(sh *Sheet, rg Range, visible bool) []chart.Value {
+func chartValues(mem *limits.Budget, sh *Sheet, rg Range, visible bool) []chart.Value {
+	if rg.LastRow >= maxRows-1 {
+		last := -1
+		if n := len(sh.Rows); n > 0 {
+			last = sh.Rows[n-1].Index
+		}
+		rg.LastRow = min(rg.LastRow, max(last, rg.FirstRow))
+	}
 	var out []chart.Value
+	paid, chunk := 0, chartValueChunk
+	if n := int64(rg.LastRow-rg.FirstRow+1) * int64(rg.LastColumn-rg.FirstColumn+1); n < int64(chunk) {
+		chunk = max(int(n), 1) // fits int: under chartValueChunk
+	}
 	next := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index >= rg.FirstRow })
 	for ri := rg.FirstRow; ri <= rg.LastRow; ri++ {
 		for next < len(sh.Rows) && sh.Rows[next].Index < ri {
@@ -60,12 +92,16 @@ func chartValues(sh *Sheet, rg Range, visible bool) []chart.Value {
 				c = max(c, min(sh.Columns[col].Last, rg.LastColumn))
 				continue
 			}
-			if len(out) >= chart.MaxPoints {
-				return out
+			if len(out) == paid {
+				if !mem.Take(int64(chunk), ChartValueCost, "chart data") {
+					return nil
+				}
+				paid += chunk
 			}
 			out = append(out, chartValue(cellAt(row, c, &at)))
 		}
 	}
+	mem.Release(int64(paid-len(out)) * ChartValueCost)
 	return out
 }
 

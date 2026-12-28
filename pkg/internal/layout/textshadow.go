@@ -73,7 +73,7 @@ func (p *painter) textShadows(it *lineItem, l *lineBox, page int) {
 //     paragraph of emboss read three times over, once for the run and once
 //     for each of its two copies.
 func (p *painter) paintedTextShadow(it *lineItem, l *lineBox, ds *decoShadow, c *typeset.Text, hollow bool) typeset.Fragment {
-	ops, _, _ := p.runOutlines(it, l, "shadows")
+	ops, _, _ := p.runOutlines(it, l)
 	if len(ops) == 0 {
 		return nil
 	}
@@ -122,7 +122,7 @@ func (p *painter) paintedTextShadow(it *lineItem, l *lineBox, ds *decoShadow, c 
 //     an inch, then the run again at the shadow's offset under /ca 0; a
 //     sharp one as a coloured copy of the run.
 func (p *painter) blurredTextShadow(it *lineItem, l *lineBox, page int, ds *decoShadow, blur float64, c *typeset.Text, hollow bool, top, bottom float64) bool {
-	ops, _, _ := p.runOutlines(it, l, "shadows")
+	ops, _, _ := p.runOutlines(it, l)
 	if len(ops) == 0 {
 		return false
 	}

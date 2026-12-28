@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"fmt"
 	"image"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -60,15 +59,9 @@ func (p *painter) maskBorderOf(b *box) (maskLayer, bool) {
 		}
 		return pixels
 	}
-	tiles := 0
-cut:
 	for _, pc := range pieces {
 		pc.crop = p.cropSource(src.pic, pc.src, decode)
-		for _, t := range pc.tiles() {
-			if tiles == maxBackgroundTiles {
-				p.e.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a mask border image repeated more than %d times was cut short", maxBackgroundTiles), b.y)
-				break cut
-			}
+		for _, t := range p.e.nineTiles(pc, b.y) {
 			f, clip, ok := p.e.nineFrag(src, pc, t)
 			if !ok {
 				continue
@@ -76,8 +69,10 @@ cut:
 			if clip != t || pc.crop == nil {
 				f = &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{f}}
 			}
+			if p.e.charge(typeset.FragmentCost(f), "a mask border"); p.e.err != nil {
+				return out, true
+			}
 			out.frags = append(out.frags, f)
-			tiles++
 		}
 	}
 	return out, true

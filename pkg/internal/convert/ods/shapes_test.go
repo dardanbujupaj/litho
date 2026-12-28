@@ -9,7 +9,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 func TestParseTransform(t *testing.T) {
@@ -134,23 +133,22 @@ func firstFill(frags []typeset.Fragment) *typeset.Fill {
 	return nil
 }
 
-// TestRead_ShapeGroupDepth locks the bound on draw:g nesting: a shape
-// inside [maxShapeGroupDepth] groups is drawn, one inside a group more is
-// left out with a warning.
+// TestRead_ShapeGroupDepth checks that a shape inside a hundred draw:g groups
+// is drawn.
 func TestRead_ShapeGroupDepth(t *testing.T) {
 	nested := func(groups int, name string) string {
 		return strings.Repeat(`<draw:g>`, groups) +
 			`<draw:rect draw:name="` + name + `" svg:x="0in" svg:y="0in" svg:width="1in" svg:height="1in"/>` +
 			strings.Repeat(`</draw:g>`, groups)
 	}
-	body := `<table:table table:name="S"><table:shapes>` + nested(maxShapeGroupDepth, "kept") + nested(maxShapeGroupDepth+1, "deep") + `</table:shapes></table:table>`
+	body := `<table:table table:name="S"><table:shapes>` + nested(100, "deep") + `</table:shapes></table:table>`
 	doc, w := read(t, flat{body: body}.bytes())
 	ds := doc.Sheets[0].Drawings
-	if len(ds) != 1 || ds[0].Name != "kept" {
-		t.Errorf("drawings %+v, want the shape kept alone", ds)
+	if len(ds) != 1 || ds[0].Name != "deep" {
+		t.Errorf("drawings %+v, want the shape", ds)
 	}
-	if !hasWarning(w, warn.LimitReached) {
-		t.Errorf("no group-depth warning in %+v", w)
+	if len(w) != 0 {
+		t.Errorf("warnings %+v", w)
 	}
 }
 

@@ -5,12 +5,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/odf"
 )
 
-// maxFieldButtons caps the field buttons of one band of a pivot chart.
-// Anti-DoS guard, not spec-mandated: a pivot table has a field per
-// column of its source, and past a few buttons a band runs off the
-// chart's edge, where nothing of it prints.
-const maxFieldButtons = 64
-
 // The texts Calc writes on field buttons, in the English of the pinned
 // image's LibreOffice: the data field's button, and what a page field
 // shows after its name when it filters on no member, or on several.
@@ -43,12 +37,18 @@ const (
 //   - probe, ods: PivotChartRoundTrip's row and page fields given a
 //     tableooo:display-name print their source names on their buttons.
 func (r *reader) pivotButtons(pilots *odf.Element) {
+	if len(r.pivots) == 0 {
+		return
+	}
+	named := map[string]*odf.Element{}
+	for _, t := range pilots.All(odf.NSTable, "data-pilot-table") {
+		if name := t.A(odf.NSTable, "name"); named[name] == nil {
+			named[name] = t
+		}
+	}
 	for _, c := range r.pivots {
-		for _, t := range pilots.All(odf.NSTable, "data-pilot-table") {
-			if t.A(odf.NSTable, "name") == c.PivotSource {
-				c.FieldButtons = fieldButtons(t)
-				break
-			}
+		if t := named[c.PivotSource]; t != nil {
+			c.FieldButtons = fieldButtons(t)
 		}
 	}
 }
@@ -80,9 +80,7 @@ func fieldButtons(t *odf.Element) *chart.FieldButtons {
 		default:
 			continue
 		}
-		if len(*band) < maxFieldButtons {
-			*band = append(*band, b)
-		}
+		*band = append(*band, b)
 	}
 	return fb
 }

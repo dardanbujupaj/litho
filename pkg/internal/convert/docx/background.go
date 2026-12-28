@@ -124,7 +124,7 @@ func (d *document) pictureDPI(id string) (float64, float64) {
 	if !ok || rel.External {
 		return 0, 0
 	}
-	data, err := d.pkg.Read(rel.Target)
+	data, err := d.pkg.Read(d.ctx, rel.Target)
 	if err != nil {
 		return 0, 0
 	}

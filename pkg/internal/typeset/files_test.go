@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -132,7 +131,6 @@ func TestWrite_FilesKeepTheirBytes(t *testing.T) {
 
 func TestWrite_FilesRefused(t *testing.T) {
 	failing := errors.New("failing")
-	many := slices.Repeat([]typeset.File{fileOf("a", "")}, typeset.MaxFiles+1)
 	for name, tc := range map[string]struct {
 		files []typeset.File
 		want  error
@@ -140,7 +138,6 @@ func TestWrite_FilesRefused(t *testing.T) {
 		"no name":              {[]typeset.File{fileOf("", "x")}, typeset.ErrInvalidFile},
 		"one name":             {[]typeset.File{fileOf("a", "x"), fileOf("a", "y")}, typeset.ErrInvalidFile},
 		"no content":           {[]typeset.File{{Name: "a"}}, typeset.ErrInvalidFile},
-		"too many":             {many, typeset.ErrLimitExceeded},
 		"shorter than it says": {[]typeset.File{{Name: "a", Size: 9, Open: fileOf("a", "x").Open}}, io.ErrUnexpectedEOF},
 		"longer than it says":  {[]typeset.File{{Name: "a", Size: 200 << 10, Open: fileOf("a", strings.Repeat("x", 300<<10)).Open}}, typeset.ErrInvalidFile},
 		"a read fail":          {[]typeset.File{{Name: "a", Open: func(context.Context) (io.Reader, error) { return nil, failing }}}, failing},

@@ -1366,7 +1366,7 @@ func TestOfficeBubbleRoom(t *testing.T) {
 
 // TestPowerPointTruncate cuts a turned label to its longest start that
 // fits the room with an ellipsis after it, keeps one that fits whole, and
-// cuts a label far past maxLabelRunes within a dozen layouts.
+// cuts a label of a full cell within 17 layouts.
 func TestPowerPointTruncate(t *testing.T) {
 	rd := &renderer{ctx: context.Background(), fonts: ahem(t), c: &Chart{Rules: OfficeRules, PowerPoint: true}}
 	st := TextStyle{Size: 10, Rotation: -90, Color: typeset.Black}
@@ -1383,7 +1383,7 @@ func TestPowerPointTruncate(t *testing.T) {
 		{"Bbbbbbb", "Bbb" + officeEllipsis, 45},
 		{"Dd", "Dd", 45},
 		{strings.Repeat("x", 30_000), strings.Repeat("x", 99) + officeEllipsis, 1000},
-		{strings.Repeat("x", 30_000), strings.Repeat("x", maxLabelRunes-1) + officeEllipsis, 1e6},
+		{strings.Repeat("x", 30_000), strings.Repeat("x", 30_000), 1e6},
 	}
 	for _, tt := range tests {
 		layouts = 0
@@ -1391,8 +1391,8 @@ func TestPowerPointTruncate(t *testing.T) {
 		if got != tt.want || (c == nil) != (tt.in == tt.want) {
 			t.Errorf("powerPointTruncate(%d runes) = %d runes, cut %v, want %d", len([]rune(tt.in)), len([]rune(got)), c != nil, len([]rune(tt.want)))
 		}
-		if layouts > 13 {
-			t.Errorf("powerPointTruncate(%d runes) laid out %d texts, want at most 13", len([]rune(tt.in)), layouts)
+		if layouts > 17 {
+			t.Errorf("powerPointTruncate(%d runes) laid out %d texts, want at most 17", len([]rune(tt.in)), layouts)
 		}
 	}
 }

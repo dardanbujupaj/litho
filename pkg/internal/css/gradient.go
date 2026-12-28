@@ -6,12 +6,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
-// maxGradientStops caps the comma-separated stops and hints of one
-// gradient: 256, a stop with two positions counting once.
-// Anti-DoS guard, not spec-mandated: CSS Images 3, 3.4 sets no bound, and
-// real gradients hold two to a dozen stops.
-const maxGradientStops = 256
-
 // gradientSpec is a specified <gradient> (CSS Images 3, 3).
 type gradientSpec struct {
 	kind      GradientKind
@@ -682,7 +676,7 @@ func stopPosition(t token, conic bool) (length, bool) {
 // positions, a hint a lone position between two stops. One stop is
 // enough, as CSS Images 4 allows. conic takes angular positions.
 func parseStops(parts [][]token, conic bool) ([]stopSpec, bool) {
-	if len(parts) == 0 || len(parts) > maxGradientStops {
+	if len(parts) == 0 {
 		return nil, false
 	}
 	var out []stopSpec

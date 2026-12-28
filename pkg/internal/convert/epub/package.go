@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/url"
 	"path"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -59,8 +59,10 @@ type bookPackage struct {
 	// bytes it changes.
 	keys map[string]obfuscation
 
-	mu   sync.Mutex
-	read int64
+	// ctx is the conversion's, which the package does not outlive, and mem its
+	// memory budget, which bounds what one file inflates to.
+	ctx context.Context //nolint:containedctx // see above: [fs.FS] has none to take
+	mem *limits.Budget
 }
 
 // obfuscation restores one font.
@@ -73,7 +75,7 @@ type obfuscation struct {
 // mimetype entry is not checked: a book whose first entry is another one, or
 // that has none, opens in every reading system. maxParsed caps the
 // compressed bytes of the parts a conversion parses, zero for no cap.
-func openPackage(src *office.Source, maxParsed int64) (*bookPackage, error) {
+func openPackage(ctx context.Context, src *office.Source, maxParsed int64) (*bookPackage, error) {
 	zr, err := zip.NewReader(src, src.Size())
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading the zip archive: %w", office.ErrMalformed, err)
@@ -84,7 +86,7 @@ func openPackage(src *office.Source, maxParsed int64) (*bookPackage, error) {
 	if err := office.CheckParsedBytes(zr.File, maxParsed); err != nil {
 		return nil, err
 	}
-	p := &bookPackage{files: make(map[string]*zip.File, len(zr.File)), folded: make(map[string]string, len(zr.File)), keys: map[string]obfuscation{}}
+	p := &bookPackage{ctx: ctx, mem: limits.BudgetFrom(ctx), files: make(map[string]*zip.File, len(zr.File)), folded: make(map[string]string, len(zr.File)), keys: map[string]obfuscation{}}
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
@@ -140,24 +142,18 @@ func (p *bookPackage) Open(name string) (fs.File, error) {
 	if err != nil {
 		return fail(fmt.Errorf("%w: %w", office.ErrMalformed, err))
 	}
-	p.mu.Lock()
-	room := min(office.DefaultMaxEntryBytes, office.MaxPackageBytes-p.read)
-	p.mu.Unlock()
-	r := &entry{name: path.Base(at), rc: rc, p: p, room: room}
+	r := &entry{ctx: p.ctx, name: path.Base(at), rc: rc, size: int64(min(p.files[at].UncompressedSize64, math.MaxInt64))} //nolint:gosec // fits int64: at most MaxInt64
 	ob, ok := p.keys[at]
 	if !ok {
 		return r, nil
 	}
 	defer r.Close() // read-only: a close error loses nothing
-	data, err := io.ReadAll(io.LimitReader(r, maxFontBytes+1))
+	data, err := office.ReadEntry(p.ctx, p.mem, r, at, p.files[at].CompressedSize64, p.files[at].UncompressedSize64)
 	if err != nil {
 		return fail(err)
 	}
-	if len(data) > maxFontBytes {
-		return fail(fmt.Errorf("%w: a font of more than %d bytes", limits.ErrInputTooLarge, maxFontBytes))
-	}
 	ob.restore(data)
-	return &entry{name: path.Base(at), rc: io.NopCloser(bytes.NewReader(data)), room: int64(len(data))}, nil
+	return &entry{ctx: p.ctx, name: path.Base(at), rc: io.NopCloser(bytes.NewReader(data)), size: int64(len(data))}, nil
 }
 
 // restore undoes the obfuscation of the font data in place: a XOR of its
@@ -171,48 +167,38 @@ func (o obfuscation) restore(data []byte) {
 	}
 }
 
-// document reads the file at name, an XML document of the package, at most
-// [maxDocumentBytes] bytes.
-func (p *bookPackage) document(name string) ([]byte, error) {
-	f, err := p.Open(cleanPath(name))
+// document reads the file at name, an XML document of the package. Its bytes
+// are charged to the memory budget; release gives them back.
+func (p *bookPackage) document(name string) (data []byte, release func(), err error) {
+	name = cleanPath(name)
+	f, err := p.Open(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close() // read-only: a close error loses nothing
-	data, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
+	zf := p.files[p.find(name)]
+	data, held, err := office.HoldEntry(p.ctx, p.mem, f, name, zf.CompressedSize64, zf.UncompressedSize64)
 	if err != nil {
-		return nil, err
+		p.mem.Release(held)
+		return nil, nil, err
 	}
-	if len(data) > maxDocumentBytes {
-		return nil, fmt.Errorf("%w: %s holds more than %d bytes", limits.ErrInputTooLarge, warn.Shown(name), maxDocumentBytes)
-	}
-	return data, nil
+	return data, func() { p.mem.Release(held) }, nil
 }
 
-// entry reads a file as it inflates, counting its bytes against
-// office.MaxPackageBytes and failing one byte past room, whatever the
-// archive declares. It is an [fs.File] and its own [fs.FileInfo].
+// entry reads a file as it inflates, until ctx ends. It is an [fs.File] and its own
+// [fs.FileInfo], whose size is the one the archive declares.
 type entry struct {
-	name    string
-	rc      io.ReadCloser
-	p       *bookPackage
-	room, n int64
+	ctx  context.Context //nolint:containedctx // the conversion's, which the entry does not outlive
+	name string
+	rc   io.ReadCloser
+	size int64
 }
 
 func (e *entry) Read(b []byte) (int, error) {
-	if left := e.room + 1 - e.n; int64(len(b)) > left {
-		b = b[:left] // never negative: the read that passes the room fails
+	if err := e.ctx.Err(); err != nil {
+		return 0, err
 	}
 	n, err := e.rc.Read(b)
-	e.n += int64(n)
-	if e.p != nil {
-		e.p.mu.Lock()
-		e.p.read += int64(n)
-		e.p.mu.Unlock()
-	}
-	if e.n > e.room {
-		return n, fmt.Errorf("%w: the package entry %s inflates past the caps", limits.ErrInputTooLarge, warn.Shown(e.name))
-	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		return n, fmt.Errorf("%w: reading the package entry %s: %w", office.ErrMalformed, warn.Shown(e.name), err)
 	}
@@ -222,7 +208,7 @@ func (e *entry) Read(b []byte) (int, error) {
 func (e *entry) Close() error               { return e.rc.Close() }
 func (e *entry) Stat() (fs.FileInfo, error) { return e, nil }
 func (e *entry) Name() string               { return e.name }
-func (e *entry) Size() int64                { return e.room }
+func (e *entry) Size() int64                { return e.size }
 func (e *entry) Mode() fs.FileMode          { return 0o444 }
 func (e *entry) ModTime() time.Time         { return time.Time{} }
 func (e *entry) IsDir() bool                { return false }
@@ -248,10 +234,11 @@ func (p *bookPackage) checkProtection(ctx context.Context) (map[string]string, e
 	if !p.has(encryptionPath) {
 		return nil, nil
 	}
-	data, err := p.document(encryptionPath)
+	data, release, err := p.document(encryptionPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", encryptionPath, err)
 	}
+	defer release()
 	root, err := parseXML(ctx, data, false)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", encryptionPath, err)

@@ -11,7 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/dib"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -52,27 +51,34 @@ func TestDIBDecode_ChargesAnEmbeddedPicture(t *testing.T) {
 }
 
 // TestParse_BoundsTheBitmapsOfAPicture checks that a picture's bitmaps are
-// decoded up to [bitmapPictures] times the pixel cap in all, and the rest
-// left out with one warning.
+// decoded up to [bitmapPictures] times the pixel cap in all, and that a
+// picture of more, or of one bitmap past the cap, fails naming the setting
+// that raises it.
 func TestParse_BoundsTheBitmapsOfAPicture(t *testing.T) {
 	bmi := le(uint32(40), int32(10), int32(10), uint16(1), uint16(1), uint32(0), uint32(0), int32(0), int32(0), uint32(0), uint32(0), uint32(0), uint32(0xFFFFFF))
 	bits := make([]byte, 40)
-	e := newEMF(100, 100)
-	for range bitmapPictures + 3 {
-		e.add(emrStretchDIBits, int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(10), int32(10),
-			uint32(80), uint32(len(bmi)), uint32(80+len(bmi)), uint32(len(bits)), uint32(0), uint32(ropSrcCopy), int32(40), int32(30), bmi, bits)
+	picture := func(n int) []byte {
+		e := newEMF(100, 100)
+		for range n {
+			e.add(emrStretchDIBits, int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(10), int32(10),
+				uint32(80), uint32(len(bmi)), uint32(80+len(bmi)), uint32(len(bits)), uint32(0), uint32(ropSrcCopy), int32(40), int32(30), bmi, bits)
+		}
+		return e.bytes()
 	}
-	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxImagePixels: 100})
-	defer done()
-	pic, err := Parse(ctx, e.bytes(), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := len(leaves(pic.frags)); n != bitmapPictures {
-		t.Errorf("%d bitmaps drawn, want %d", n, bitmapPictures)
-	}
-	if w := pic.Warnings(); len(w) != 1 || w[0].Code != warn.LimitReached {
-		t.Errorf("warnings %v, want one of a limit", w)
+	for _, tc := range []struct {
+		bitmaps int
+		pixels  int64
+		field   string
+	}{{bitmapPictures, 100, ""}, {bitmapPictures + 1, 100, "MaxImagePixels"}, {1, 99, "MaxImagePixels"}} {
+		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxImagePixels: tc.pixels})
+		pic, err := Parse(ctx, picture(tc.bitmaps), Options{})
+		if limits.Field(err) != tc.field || limits.Field(mem.Err()) != tc.field {
+			t.Errorf("%d bitmaps under %d pixels: %v, want field %q", tc.bitmaps, tc.pixels, err, tc.field)
+		}
+		if tc.field == "" && (err != nil || len(leaves(pic.frags)) != tc.bitmaps || len(pic.Warnings()) != 0) {
+			t.Errorf("%d bitmaps: %v", tc.bitmaps, err)
+		}
+		done()
 	}
 }
 

@@ -13,18 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxSrcsetCandidates caps the image candidates read from one srcset
-// attribute: 64. Anti-DoS guard, not spec-mandated: the candidates are
-// sorted, and a responsive image lists a handful of widths or densities.
-// Candidates past the cap are ignored.
-const maxSrcsetCandidates = 64
-
-// maxPictureSources caps the <source> elements of one <picture> the
-// selection considers: 32. Anti-DoS guard, not spec-mandated: each may
-// evaluate a media query and a sizes attribute, and a picture offers a
-// few formats at a few breakpoints. Sources past the cap are ignored.
-const maxPictureSources = 32
-
 // pictureTypes are the image media types litho decodes, what a <source
 // type> must name to be chosen (HTML Standard, 4.8.4.3.6, update the
 // source set: a type the user agent does not support skips the source).
@@ -65,15 +53,8 @@ type srcCandidate struct {
 //     Chromium picks it.
 func (b *builder) imageSource(n *dom.Node) (string, float64) {
 	if p := n.Parent; p != nil && p.Type == dom.ElementNode && p.DataAtom == atom.Picture && p.Namespace == "" {
-		seen := 0
-		for c := p.FirstChild; c != nil && c != n && seen < maxPictureSources; c = c.NextSibling {
-			if c.Type != dom.ElementNode || c.DataAtom != atom.Source || c.Namespace != "" {
-				continue
-			}
-			seen++
-			if u, d, ok := b.sourceElement(c); ok {
-				return u, d
-			}
+		if u, d, ok := b.pictureSource(p, n); ok {
+			return u, d
 		}
 	}
 	src, _ := attr(n, "src")
@@ -89,6 +70,41 @@ func (b *builder) imageSource(n *dom.Node) (string, float64) {
 	}
 	sizes, _ := attr(n, "sizes")
 	return pickCandidate(cands, b.slotSize(sizes))
+}
+
+// pictureScan is the last search for the source of an img in a picture element:
+// the img it was for, and what its sources give, ok false for none.
+type pictureScan struct {
+	img     *dom.Node
+	url     string
+	density float64
+	ok      bool
+}
+
+// pictureSource returns what the source elements of the picture p before its img
+// n select, false for nothing. The search for the next img of p goes on where
+// the last one stopped: a source is read once however many images follow it.
+func (b *builder) pictureSource(p, n *dom.Node) (string, float64, bool) {
+	s := &b.picture
+	from := p.FirstChild
+	if s.img != nil && s.img.Parent == p {
+		for c := s.img; c != nil; c = c.NextSibling {
+			if c == n {
+				from = s.img
+				break
+			}
+		}
+	}
+	if from == p.FirstChild {
+		*s = pictureScan{}
+	}
+	for c := from; c != nil && c != n && !s.ok; c = c.NextSibling {
+		if c.Type == dom.ElementNode && c.DataAtom == atom.Source && c.Namespace == "" {
+			s.url, s.density, s.ok = b.sourceElement(c)
+		}
+	}
+	s.img = n
+	return s.url, s.density, s.ok
 }
 
 // sourceElement returns the URL a <source> of a <picture> selects, false
@@ -153,11 +169,11 @@ func pickCandidate(cands []srcCandidate, slot float64) (string, float64) {
 // a srcset attribute): comma-separated candidates, each a URL and at most
 // one descriptor of each of w, x and h. A candidate with an invalid or a
 // repeated descriptor, both w and x, h without w, or a zero width or
-// density is dropped. At most [maxSrcsetCandidates] are kept.
+// density is dropped.
 func parseSrcset(s string) []srcCandidate {
 	var out []srcCandidate
 	i := 0
-	for len(out) < maxSrcsetCandidates {
+	for {
 		for i < len(s) && (isHTMLSpace(s[i]) || s[i] == ',') {
 			i++
 		}

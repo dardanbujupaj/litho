@@ -41,7 +41,7 @@ func isOpener(r rune) bool {
 // the explicit formatting characters each run opens and closes around its
 // characters, an override run's LRO or RLO and PDF among them, and the
 // index of every character of text in it.
-func bidiInput(runs []ParagraphRun, text []rune, runOf []uint16) ([]rune, []int) {
+func bidiInput(runs []ParagraphRun, text []rune, runOf []int32) ([]rune, []int) {
 	out := make([]rune, 0, len(text))
 	at := make([]int, len(text))
 	for i, c := range text {
@@ -127,13 +127,14 @@ const maxDepth = 125
 const maxBidiRunes = 1 << 15
 
 // bidiCutSlack is how far back from [maxBidiRunes] a cut looks for a
-// space.
+// space, then for the start of a grapheme.
 const bidiCutSlack = 1024
 
 // bidiCut returns the end of the piece of text[start:end] that starts at
 // start: end when the rest fits [maxBidiRunes], else just after the last
 // space of the piece's last [bidiCutSlack] characters, else before the
-// character that starts a grapheme closest to maxBidiRunes.
+// last of them that starts a grapheme, else, within a longer grapheme, at
+// maxBidiRunes.
 func bidiCut(text []rune, start, end int) int {
 	if end-start <= maxBidiRunes {
 		return end
@@ -144,11 +145,7 @@ func bidiCut(text []rune, start, end int) int {
 			return i + 1
 		}
 	}
-	cut := limit
-	for cut > start+1 && continuesGrapheme(text[cut]) {
-		cut--
-	}
-	return cut
+	return graphemeCut(text, limit, bidiCutSlack)
 }
 
 // paragraphEnd returns the end of the first paragraph of text[start:end]:

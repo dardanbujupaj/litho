@@ -833,9 +833,6 @@ func (p *calcParser) anchorFn(t *token, size bool, depth int) (*calcNode, calcTy
 			n.kids = []*calcNode{fb}
 		}
 	}
-	if !p.count() {
-		return nil, calcType{}, false
-	}
 	return n, typeLength, true
 }
 

@@ -11,7 +11,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -62,33 +61,32 @@ type renderer struct {
 	// vw and vh are the viewport percentages resolve against, in user
 	// units.
 	vw, vh float64
-	frags  int
-	uses   int
-	active map[*html.Node]bool
+	// active holds the elements uses are drawing, boxing those a bounding
+	// box is being computed through.
+	active, boxing map[*html.Node]bool
 	// full ends the drawing, err is why when that fails the conversion.
-	full  bool
-	err   error
-	count int
-	// bboxSteps counts the elements bounding boxes visited, runes the
-	// text characters collected.
-	bboxSteps int
-	runes     int
+	full bool
+	err  error
+	// depth is how deep the element drawn nests, count the elements
+	// visited, ticks the operations [renderer.tick] counted since it last
+	// looked at the context, and passing what the budget holds until the
+	// rendering ends.
+	depth, count, ticks int
+	passing             int64
 	// outlines holds the glyph outlines of each face by key, nil for a
-	// face whose outlines cannot be read; glyphsOutlined counts the glyphs
-	// converted to paths.
-	outlines       map[string]*outlineFont
-	glyphsOutlined int
+	// face whose outlines cannot be read.
+	outlines map[string]*outlineFont
 	// masking holds the mask elements whose content is being drawn, so a
 	// mask reached again from its own content is dropped; blends reports
 	// a group drawn under a blend mode.
 	masking map[*html.Node]bool
 	blends  bool
-	// marking holds the marker elements whose content is being drawn,
-	// markerCount the marker instances drawn.
-	marking     map[*html.Node]bool
-	markerCount int
+	// marking holds the marker elements whose content is being drawn.
+	marking map[*html.Node]bool
 	// patterning holds the patterns whose content is being drawn.
 	patterning map[*html.Node]bool
+	// gradients holds the gradients the shapes drawn refer to, by id.
+	gradients map[string]*gradient
 	// filterPixels counts the pixels of the filtered elements drawn.
 	filterPixels effect.Page
 	// host maps the root's user space to the host coordinate space, the
@@ -104,7 +102,19 @@ type renderer struct {
 }
 
 func newRenderer(ctx context.Context, d *Document, vw, vh float64, host typeset.Matrix) *renderer {
-	return &renderer{ctx: ctx, d: d, vw: vw, vh: vh, active: map[*html.Node]bool{}, host: host}
+	return &renderer{ctx: ctx, d: d, vw: vw, vh: vh, active: map[*html.Node]bool{}, boxing: map[*html.Node]bool{}, host: host, depth: 1}
+}
+
+// styleOf is [Document.styleOf], and counts the rules it matches.
+func (r *renderer) styleOf(n *html.Node) *style {
+	r.tick(1 + len(r.d.rules))
+	return r.d.styleOf(n, 0)
+}
+
+// computeStyle is [Document.computeStyle], and counts the rules it matches.
+func (r *renderer) computeStyle(n *html.Node, parent *style) *style {
+	r.tick(1 + len(r.d.rules))
+	return r.d.computeStyle(n, parent)
 }
 
 // lc returns the length context of an element styled st.
@@ -125,13 +135,13 @@ func (r *renderer) length(n *html.Node, key string, st *style, a axis, def float
 // root draws the root element and returns its fragments in user units.
 func (r *renderer) root() []typeset.Fragment {
 	c := &container{}
-	st := r.d.computeStyle(r.d.root, initialStyle(r.d.opts.Context))
+	st := r.computeStyle(r.d.root, initialStyle(r.d.opts.Context))
 	if !st.displayed {
 		return nil
 	}
 	s := sink{c: c, pending: identity, alpha: 1, ctm: identity}
 	inner, done := r.open(s, r.d.root, st, nil)
-	r.children(r.d.root, st, inner, 0)
+	r.children(r.d.root, st, inner)
 	done()
 	if r.blends && len(c.out) > 0 {
 		// What blends inside the drawing blends with the drawing alone:
@@ -141,28 +151,20 @@ func (r *renderer) root() []typeset.Fragment {
 	return c.out
 }
 
-// stop reports whether drawing must end: the context is done, or a cap is
-// reached.
+// stop counts an element visited and reports whether drawing must end: the
+// context is done, or the budget refused what the drawing holds.
 func (r *renderer) stop() bool {
-	if r.full {
-		return true
-	}
-	r.count++
-	if r.count%256 == 0 && r.ctx.Err() != nil {
-		r.full = true
-	}
-	if r.count > maxElements {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the drawing instantiates more than %d elements; the rest were left out", maxElements))
-		r.full = true
+	if r.count++; r.count%256 == 0 {
+		r.pass(256, stepCost)
 	}
 	return r.full
 }
 
 // children draws the element children of n, styled parent.
-func (r *renderer) children(n *html.Node, parent *style, s sink, depth int) {
+func (r *renderer) children(n *html.Node, parent *style, s sink) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type == html.ElementNode && c.Namespace == "svg" {
-			r.element(c, parent, s, depth+1)
+			r.element(c, parent, s)
 		}
 	}
 }
@@ -188,7 +190,7 @@ var unsupported = map[string]string{
 // element the renderer does not draw is skipped with its subtree, as SVG
 // 1.1, 1.6 and 19.1 ask of unknown elements and of definitions such as
 // defs, symbol, gradients and clipPath.
-func (r *renderer) element(n *html.Node, parent *style, s sink, depth int) {
+func (r *renderer) element(n *html.Node, parent *style, s sink) {
 	name := n.Data
 	if msg, ok := unsupported[name]; ok {
 		r.d.warn(warn.ContentUnsupported, warn.Omitted, msg)
@@ -201,15 +203,14 @@ func (r *renderer) element(n *html.Node, parent *style, s sink, depth int) {
 	if !containers[name] && !shapes[name] && name != "use" && name != "text" && name != "image" && name != "foreignObject" {
 		return
 	}
-	budget := limits.BudgetFrom(r.ctx)
-	if limit := budget.Limits().MaxConvertDepth; depth >= limit {
-		r.err, r.full = budget.Refuse(limits.TooDeep(limit)), true
+	if r.stop() || !r.enter() {
 		return
 	}
-	if r.stop() || !passes(n) {
+	defer r.leave()
+	if !passes(n) {
 		return
 	}
-	st := r.d.computeStyle(n, parent)
+	st := r.computeStyle(n, parent)
 	if !st.displayed {
 		return
 	}
@@ -223,16 +224,16 @@ func (r *renderer) element(n *html.Node, parent *style, s sink, depth int) {
 	s = s.with(local)
 	switch {
 	case name == "svg":
-		r.nestedSVG(n, st, s, depth)
+		r.nestedSVG(n, st, s)
 	case name == "use":
-		r.use(n, st, s, depth)
+		r.use(n, st, s)
 	case name == "switch":
 		inner, done := r.open(s, n, st, nil)
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			// A foreign object that cannot be drawn fails, so that the
 			// fallback after it draws (SVG 2, 5.7.1 and 5.9).
 			if c.Type == html.ElementNode && c.Namespace == "svg" && passes(c) && (c.Data != "foreignObject" || r.d.opts.Foreign != nil) {
-				r.element(c, st, inner, depth+1)
+				r.element(c, st, inner)
 				break
 			}
 		}
@@ -243,17 +244,17 @@ func (r *renderer) element(n *html.Node, parent *style, s sink, depth int) {
 		if g != nil {
 			r.opened = append(r.opened, g)
 		}
-		r.children(n, st, inner, depth)
+		r.children(n, st, inner)
 		if g != nil {
 			r.opened = r.opened[:len(r.opened)-1]
 		}
 		done()
 	case containers[name]:
 		inner, done := r.open(s, n, st, nil)
-		r.children(n, st, inner, depth)
+		r.children(n, st, inner)
 		done()
 	case shapes[name]:
-		r.shape(n, st, s, depth)
+		r.shape(n, st, s)
 	case name == "text":
 		r.text(n, st, s)
 	case name == "image":
@@ -336,7 +337,7 @@ func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func(
 	}
 	fx := effects{blend: st.blend, isolate: st.isolate}
 	if st.mask != "" && op > 0 {
-		m, found := r.mask(n, st, st.mask, box, 0)
+		m, found := r.mask(n, st, st.mask, box)
 		switch {
 		case !found:
 			// CSS Masking 1, 6.1 makes a mask that names no mask element
@@ -359,7 +360,8 @@ func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func(
 		if inner, done, ok := r.openUnion(s, op, regions, fx); ok {
 			return inner, done
 		}
-		regions = regions[:1]
+		// One of the regions alone would leave out what the others show.
+		regions = nil
 	}
 	if op >= 1 && len(regions) == 0 && !fx.any() && st.filter == "" {
 		return s, func() {}
@@ -429,15 +431,21 @@ func (r *renderer) openUnion(s sink, op float64, regions []clipRegion, fx effect
 		if len(c.out) == 0 {
 			return
 		}
+		// Each region paints the content again, and whoever walks the
+		// drawing meets it as often.
+		if !r.hold(len(regions)-1, typeset.ContentCost(c.out)) {
+			return
+		}
 		var out []typeset.Fragment
 		for _, reg := range regions {
 			content := c.out
-			for i, r := range slices.Backward(reg) {
+			for i, clip := range slices.Backward(reg) {
+				r.hold(1, groupHeld(clip))
 				m := identity
 				if i == 0 && op >= 1 && !fx.any() {
 					m = s.pending
 				}
-				content = []typeset.Fragment{&typeset.Group{Transform: m, Clip: r, Opacity: 1, Content: content}}
+				content = []typeset.Fragment{&typeset.Group{Transform: m, Clip: clip, Opacity: 1, Content: content}}
 			}
 			out = append(out, content...)
 		}
@@ -467,6 +475,7 @@ func (r *renderer) openGroup(s sink, op float64, clip *typeset.Path, fx effects)
 		if len(c.out) == 0 {
 			return
 		}
+		r.hold(1, groupHeld(clip))
 		g.Content = c.out
 		s.c.out = append(s.c.out, composite(g, fx))
 		s.c.last = nil
@@ -526,12 +535,9 @@ func oneObject(content []typeset.Fragment) bool {
 // moved there exactly when the transform in force allows (see
 // [transformLeaf]), else under a group for that transform.
 func (r *renderer) emit(s sink, f typeset.Fragment) {
-	if r.frags >= maxFragments {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the drawing produced more than %d fragments; the rest were left out", maxFragments))
-		r.full = true
+	if !r.hold(1, typeset.FragmentCost(f)) {
 		return
 	}
-	r.frags++
 	c := s.c
 	if !isIdentity(s.pending) {
 		if !invertible(s.pending) {
@@ -544,6 +550,7 @@ func (r *renderer) emit(s sink, f typeset.Fragment) {
 				c.last.Content = append(c.last.Content, f)
 				return
 			}
+			r.hold(1, groupHeld(nil))
 			g := &typeset.Group{Transform: s.pending, Opacity: 1, Content: []typeset.Fragment{f}}
 			c.out = append(c.out, g)
 			c.last, c.lastM = g, s.pending
@@ -643,25 +650,25 @@ func similarity(m typeset.Matrix) (float64, bool) {
 // nestedSVG draws an svg element inside the drawing (SVG 1.1, 7.9): a new
 // viewport at x, y of width by height, 100% by default, its viewBox mapped
 // onto it, its content clipped to it unless overflow is visible.
-func (r *renderer) nestedSVG(n *html.Node, st *style, s sink, depth int) {
+func (r *renderer) nestedSVG(n *html.Node, st *style, s sink) {
 	x := r.length(n, "x", st, axisX, 0)
 	y := r.length(n, "y", st, axisY, 0)
 	w := r.length(n, "width", st, axisX, r.vw)
 	h := r.length(n, "height", st, axisY, r.vh)
-	r.viewport(n, st, s, depth, x, y, w, h, n)
+	r.viewport(n, st, s, x, y, w, h, n)
 }
 
 // viewport draws the content of the element content inside a new
 // viewport at (x, y) of w by h, with the viewBox and preserveAspectRatio
 // of vbOf: a nested svg, or a symbol a use instantiates.
-func (r *renderer) viewport(n *html.Node, st *style, s sink, depth int, x, y, w, h float64, vbOf *html.Node) {
+func (r *renderer) viewport(n *html.Node, st *style, s sink, x, y, w, h float64, vbOf *html.Node) {
 	if !numeric.Positive(w) || !numeric.Positive(h) {
 		// A zero width or height disables rendering (SVG 1.1, 7.9).
 		return
 	}
 	cs := st
 	if vbOf != n {
-		cs = r.d.computeStyle(vbOf, st)
+		cs = r.computeStyle(vbOf, st)
 		if !cs.displayed {
 			return
 		}
@@ -684,7 +691,7 @@ func (r *renderer) viewport(n *html.Node, st *style, s sink, depth int, x, y, w,
 	} else {
 		r.vw, r.vh = w, h
 	}
-	r.children(vbOf, cs, inner, depth)
+	r.children(vbOf, cs, inner)
 	r.vw, r.vh = ovw, ovh
 	done()
 }
@@ -708,7 +715,7 @@ const useOutside = "a use element was left out: the document it references is no
 // and y and styled as the use's child. A symbol, or an svg, becomes a
 // viewport of the use's width and height, 100% by default. A reference
 // that does not resolve, or that leads back to itself, draws nothing.
-func (r *renderer) use(n *html.Node, st *style, s sink, depth int) {
+func (r *renderer) use(n *html.Node, st *style, s sink) {
 	id, ok := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
 	if !ok {
 		r.hrefOutside(n, warn.Omitted, useOutside)
@@ -718,20 +725,21 @@ func (r *renderer) use(n *html.Node, st *style, s sink, depth int) {
 	if target == nil || r.active[target] || isAncestor(target, n) {
 		return
 	}
-	r.uses++
-	if r.uses > maxUseCount || len(r.active) >= maxUseDepth {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("use elements past %d, or chained deeper than %d, were left out", maxUseCount, maxUseDepth))
-		return
-	}
 	r.active[target] = true
 	defer delete(r.active, target)
 	x := r.length(n, "x", st, axisX, 0)
 	y := r.length(n, "y", st, axisY, 0)
 	inner, done := r.open(s, n, st, nil)
 	defer done()
+	if target.Data == "symbol" || target.Data == "svg" {
+		if !r.enter() {
+			return
+		}
+		defer r.leave()
+	}
 	switch target.Data {
 	case "symbol":
-		ts := r.d.computeStyle(target, st)
+		ts := r.computeStyle(target, st)
 		if !ts.displayed {
 			return
 		}
@@ -740,24 +748,24 @@ func (r *renderer) use(n *html.Node, st *style, s sink, depth int) {
 		// A symbol's own transform is ignored: SVG 1.1, 5.5 gives it
 		// none, and resvg and the SVG 1.1 test suite follow it.
 		inner = inner.with(translate(x, y))
-		r.symbol(target, ts, inner, depth+1, w, h)
+		r.symbol(target, ts, inner, w, h)
 	case "svg":
 		w := r.length(n, "width", st, axisX, r.length(target, "width", st, axisX, r.vw))
 		h := r.length(n, "height", st, axisY, r.length(target, "height", st, axisY, r.vh))
 		inner = inner.with(translate(x, y))
-		ts := r.d.computeStyle(target, st)
+		ts := r.computeStyle(target, st)
 		if !ts.displayed {
 			return
 		}
-		r.viewport(target, ts, inner, depth+1, r.length(target, "x", ts, axisX, 0), r.length(target, "y", ts, axisY, 0), w, h, target)
+		r.viewport(target, ts, inner, r.length(target, "x", ts, axisX, 0), r.length(target, "y", ts, axisY, 0), w, h, target)
 	default:
-		r.element(target, st, inner.with(translate(x, y)), depth+1)
+		r.element(target, st, inner.with(translate(x, y)))
 	}
 }
 
 // symbol draws the content of a symbol a use instantiates, styled st, in
 // a viewport of w by h (SVG 1.1, 5.5).
-func (r *renderer) symbol(sym *html.Node, st *style, s sink, depth int, w, h float64) {
+func (r *renderer) symbol(sym *html.Node, st *style, s sink, w, h float64) {
 	if !numeric.Positive(w) || !numeric.Positive(h) {
 		return
 	}
@@ -776,7 +784,7 @@ func (r *renderer) symbol(sym *html.Node, st *style, s sink, depth int, w, h flo
 		inner = inner.with(m)
 		r.vw, r.vh = vb.w, vb.h
 	}
-	r.children(sym, st, inner, depth)
+	r.children(sym, st, inner)
 	r.vw, r.vh = ovw, ovh
 	done()
 }

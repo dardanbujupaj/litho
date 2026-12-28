@@ -32,11 +32,6 @@ func pixels(v float64) float64 {
 	return math.Floor(v/screenPixel + 1e-9)
 }
 
-// maxMeasuredCells caps the cells whose text is measured for the optimal
-// row heights. Anti-DoS guard, not spec-mandated: past it the rows keep
-// their heights.
-const maxMeasuredCells = 1 << 16
-
 // optimalHeights grows every row without a custom height to the height
 // of its text, as Calc's optimal row height: the tallest cell's lines plus
 // its top and bottom padding. A cell merged down several rows does not
@@ -68,7 +63,6 @@ func (b *builder) optimalHeights(g *grid) error {
 		}
 		return h
 	}
-	budget := maxMeasuredCells
 	for k, ri := range g.rowOrder {
 		if k%rowsPerCheck == 0 {
 			if err := b.ctx.Err(); err != nil {
@@ -80,7 +74,7 @@ func (b *builder) optimalHeights(g *grid) error {
 			continue
 		}
 		if (fit || refit) && (row.ThickTop || row.ThickBottom) {
-			if h, ok := b.thickHeight(g, ri, row, &budget); ok {
+			if h, ok := b.thickHeight(g, ri, row); ok {
 				g.heights[ri] = h
 				if refit {
 					refitted[ri] = true
@@ -90,7 +84,7 @@ func (b *builder) optimalHeights(g *grid) error {
 		}
 		if excel && !fit && row.Height > 0 {
 			if refit {
-				if h, ok := b.refits(g, ri, row, cellFit, &budget); ok {
+				if h, ok := b.refits(g, ri, row, cellFit); ok {
 					g.heights[ri] = h
 					refitted[ri] = true
 				}
@@ -111,7 +105,7 @@ func (b *builder) optimalHeights(g *grid) error {
 		shrink := true
 		for i := range row.Cells {
 			c := &row.Cells[i]
-			if c.Column < 0 || c.Column >= maxColumns || budget <= 0 {
+			if c.Column < 0 || c.Column >= g.colEnd {
 				shrink = false
 				continue
 			}
@@ -132,7 +126,6 @@ func (b *builder) optimalHeights(g *grid) error {
 				}
 				lastC = m.LastColumn
 			}
-			budget--
 			al := g.style(ri, c.Column, c).Align
 			// A row that stores a height is measured by its fonts, and by
 			// the lines of its wrapped cells ([builder.storedLines]).
@@ -285,8 +278,7 @@ func (b *builder) storedLines(pb *pageBuilder, ri int, c *Cell, least float64) f
 // scheme, which Excel prints at the height it stores, or a face no font
 // serves, whose height litho cannot measure; and one Excel's rule is not
 // known for, holding wrapped, broken or turned text, or no cell to
-// measure. cellFit is the fit of one cell; budget counts the cells
-// measured, [maxMeasuredCells] at most.
+// measure. cellFit is the fit of one cell.
 //
 // # Corpus evidence
 //
@@ -309,7 +301,7 @@ func (b *builder) storedLines(pb *pageBuilder, ri int, c *Cell, least float64) f
 //     its Verdana 24 row stored 29.25 points tall as stored; 61652.xlsx,
 //     53798.xlsx, 57423.xlsx and FillWithoutColor.xlsx their rows of a
 //     thick bottom border stored 15.75 and 16.5 points tall as stored.
-func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) float64, budget *int) (float64, bool) {
+func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) float64) (float64, bool) {
 	if row.ThickTop || row.ThickBottom {
 		return 0, false
 	}
@@ -330,7 +322,7 @@ func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) flo
 	need := 0.0
 	for i := range row.Cells {
 		c := &row.Cells[i]
-		if c.Column < 0 || c.Column >= maxColumns || *budget <= 0 {
+		if c.Column < 0 || c.Column >= g.colEnd {
 			return 0, false
 		}
 		if !hasContent(c) {
@@ -348,7 +340,6 @@ func (b *builder) refits(g *grid, ri int, row *Row, cellFit func(int, *Cell) flo
 		if m, ok := g.merges[[2]int{ri, c.Column}]; ok && m.LastRow > m.FirstRow {
 			continue
 		}
-		*budget--
 		al := g.style(ri, c.Column, c).Align
 		if al.Wrap || al.Rotation != 0 || al.Stacked || strings.Contains(c.Value.Text, "\n") || known(c) {
 			return 0, false
@@ -547,8 +538,7 @@ var excelFittedRows = map[excelFace]float64{
 // pixels a screen pixel, or the height the row stores when it is taller
 // (Excel writes the grown height). It reports false, the row
 // keeping what the other rules give it, for a row Excel's rule is not
-// known for: one holding wrapped, broken or turned text. budget counts
-// the cells measured, [maxMeasuredCells] at most.
+// known for: one holding wrapped, broken or turned text.
 //
 // # Corpus evidence
 //
@@ -569,7 +559,7 @@ var excelFittedRows = map[excelFace]float64{
 //     marked with both 22 (15.96 points).
 //   - litho/xlsx: row_heights prints its rows marked thickTop and thickBot
 //     without a height, of thin borders, 127 printer pixels tall.
-func (b *builder) thickHeight(g *grid, ri int, row *Row, budget *int) (float64, bool) {
+func (b *builder) thickHeight(g *grid, ri int, row *Row) (float64, bool) {
 	std, screen := b.doc.StandardRowHeight, b.doc.StandardScreenRow
 	if !numeric.Positive(std) || !numeric.Positive(screen) {
 		return 0, false
@@ -577,7 +567,7 @@ func (b *builder) thickHeight(g *grid, ri int, row *Row, budget *int) (float64, 
 	px := 0.0
 	for i := range row.Cells {
 		c := &row.Cells[i]
-		if c.Column < 0 || c.Column >= maxColumns || *budget <= 0 {
+		if c.Column < 0 || c.Column >= g.colEnd {
 			return 0, false
 		}
 		if !hasContent(c) && c.Style == nil {
@@ -589,7 +579,6 @@ func (b *builder) thickHeight(g *grid, ri int, row *Row, budget *int) (float64, 
 		if m, ok := g.merges[[2]int{ri, c.Column}]; ok && m.LastRow > m.FirstRow {
 			continue
 		}
-		*budget--
 		al := g.style(ri, c.Column, c).Align
 		if hasContent(c) && (al.Wrap || al.Rotation != 0 || al.Stacked || strings.Contains(c.Value.Text, "\n")) {
 			return 0, false
@@ -639,7 +628,6 @@ func (b *builder) excelDrops(g *grid, only map[int]bool) {
 	def := resolveFont(Font{}, b.doc.Default.Font)
 	def.excel = true
 	base := b.m.descent(def) + b.m.lineGap(def)
-	budget := maxMeasuredCells
 	// The depth of a cell's own font, by its format, where no conditional
 	// format changes it; -1 for a face no font serves.
 	depthOf := map[*Style]float64{}
@@ -666,10 +654,9 @@ func (b *builder) excelDrops(g *grid, only map[int]bool) {
 		deep := base
 		for i := range row.Cells {
 			c := &row.Cells[i]
-			if budget <= 0 || (!hasContent(c) && c.Style == nil) {
+			if !hasContent(c) && c.Style == nil {
 				continue
 			}
-			budget--
 			// A script counts at its full size, the size its baseline is
 			// set from ([pageBuilder.excelScriptShift]).
 			d := depth(ri, c)

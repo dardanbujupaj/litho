@@ -32,18 +32,10 @@ type File struct {
 	Open func(ctx context.Context) (io.Reader, error)
 }
 
-// MaxFiles caps [Document.Files] at 10,000. Anti-DoS guard, not
-// spec-mandated: each costs three objects of the file; a message carries a
-// few attachments, a large one some hundreds.
-const MaxFiles = 10_000
-
-// checkFiles reports files a document can't carry: too many, one without a
-// name, or two of one name, whose keys the name tree could not tell apart
+// checkFiles reports files a document can't carry: one without a name, or two
+// of one name, whose keys the name tree could not tell apart
 // (ISO 32000-1, 7.9.6).
 func checkFiles(files []File) error {
-	if len(files) > MaxFiles {
-		return fmt.Errorf("%w: %d embedded files, at most %d", ErrLimitExceeded, len(files), MaxFiles)
-	}
 	seen := make(map[string]bool, len(files))
 	for i, f := range files {
 		if f.Name == "" || f.Open == nil || f.Size < 0 || seen[f.Name] {

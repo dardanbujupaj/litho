@@ -43,8 +43,6 @@ type formState struct {
 	groups []*radioGroup
 	// widgets are the widgets written, finished at the end.
 	widgets []pendingWidget
-	// count is the fields met, radio buttons included.
-	count int
 	// font is the default resources' font, allocated with the first field
 	// that sets text; zero before.
 	font ast.PdfIndirectRef
@@ -105,8 +103,7 @@ func (fs *formState) fieldName(f *Field) (string, *radioGroup) {
 	}
 	name := base
 	if u, ok := fs.names[base]; ok {
-		// The fields of a document are at most MaxFields, so the loop
-		// ends within that many tries past the suffixes already taken.
+		// The loop ends within as many tries as the document has fields.
 		if u.next < 2 {
 			u.next = 2
 		}
@@ -133,10 +130,6 @@ func (fs *formState) fieldName(f *Field) (string, *radioGroup) {
 func (w *docWriter) fields(ctx context.Context, page int, height float64, fields []Field) (ast.PdfArray, error) {
 	if len(fields) == 0 {
 		return nil, nil
-	}
-	fs := &w.form
-	if fs.count+len(fields) > MaxFields {
-		return nil, fmt.Errorf("%w: more than %d form fields", ErrLimitExceeded, MaxFields)
 	}
 	refs := make(ast.PdfArray, 0, len(fields))
 	for i := range fields {
@@ -167,7 +160,6 @@ func (w *docWriter) widget(ctx context.Context, page int, height float64, f *Fie
 		return ast.PdfIndirectRef{}, fmt.Errorf("writing page %d: %w", page+1, err)
 	}
 	fs.charged += cost
-	fs.count++
 	name, group := fs.fieldName(f)
 	ref := w.alloc.Alloc(ast.PdfNull{})
 	r := f.Rect

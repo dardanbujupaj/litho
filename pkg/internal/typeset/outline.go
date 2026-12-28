@@ -10,8 +10,7 @@ import (
 // 153) and returns its root. The /Count of an entry with children is the
 // number of its descendants shown when it is open, negated for a closed
 // one, and the root's the number of entries shown. The entries have passed [Document.Validate]:
-// the recursion is bounded by [maxTreeDepth], the entries by
-// [maxOutlineEntries]. ctx's error stops it before each level.
+// the recursion is bounded by [maxTreeDepth]. ctx's error stops it before each level.
 func (w *docWriter) outlines(ctx context.Context, entries []Outline) (ast.PdfIndirectRef, error) {
 	root := w.alloc.Alloc(ast.PdfNull{})
 	first, last, count, err := w.outlineLevel(ctx, entries, root)

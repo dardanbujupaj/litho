@@ -23,8 +23,8 @@ import (
 // books hold: an entity HTML defines, an ampersand or an attribute value
 // left bare and, in a content document, a br, an img or a link never
 // closed. It decodes the encoding a byte order mark or the XML declaration
-// names, UTF-8 without one.
-func newDecoder(ctx context.Context, data []byte, content bool) *xml.Decoder {
+// names, UTF-8 without one. The caller marks the returned reader at each token.
+func newDecoder(ctx context.Context, data []byte, content bool) (*xml.Decoder, *office.TokenReader) {
 	marked := len(data) >= 2 && (data[0] == 0xfe && data[1] == 0xff || data[0] == 0xff && data[1] == 0xfe)
 	if marked {
 		// A byte order mark wins over the declaration, which the decoder
@@ -34,7 +34,9 @@ func newDecoder(ctx context.Context, data []byte, content bool) *xml.Decoder {
 			data = []byte(src)
 		}
 	}
-	d := xml.NewDecoder(bytes.NewReader(bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), " \t\r\n")))
+	data = bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), " \t\r\n")
+	in := office.NewTokenReader(untilEnd{ctx, bytes.NewReader(data)}, limits.BudgetFrom(ctx))
+	d := xml.NewDecoder(in)
 	d.Strict = false
 	if content {
 		// A package document's meta and link hold text.
@@ -47,7 +49,21 @@ func newDecoder(ctx context.Context, data []byte, content bool) *xml.Decoder {
 		}
 		return charset.NewReaderLabel(label, in)
 	}
-	return d
+	return d, in
+}
+
+// untilEnd reads r until ctx ends: a decoder reads a comment of any length
+// before it returns a token.
+type untilEnd struct {
+	ctx context.Context //nolint:containedctx // lives for one parse
+	r   io.Reader
+}
+
+func (u untilEnd) Read(p []byte) (int, error) {
+	if err := u.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return u.r.Read(p)
 }
 
 // parseXML parses the XML document data, a content document of the book when
@@ -59,12 +75,14 @@ func newDecoder(ctx context.Context, data []byte, content bool) *xml.Decoder {
 // HTML's expands.
 //
 // It fails with [office.ErrMalformed] for data that is not XML,
-// [limits.ErrInputTooLarge] past [maxXMLElements] or [maxXMLDepth], and
-// ctx's error when ctx ends first.
+// [limits.ErrInputTooLarge] past [maxXMLDepth] or the memory budget, which it
+// charges for the tree while it makes it, and ctx's error when ctx ends first.
 func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error) {
-	d := newDecoder(ctx, data, content)
+	d, in := newDecoder(ctx, data, content)
 	doc := &dom.Node{Type: dom.DocumentNode}
-	maxDepth := min(limits.BudgetFrom(ctx).Limits().MaxConvertDepth, maxXMLDepth)
+	mem, held := limits.BudgetFrom(ctx), int64(0)
+	defer func() { mem.Release(held) }()
+	maxDepth := min(mem.Limits().MaxConvertDepth, maxXMLDepth)
 	cur, depth, count := doc, 0, 0
 	// run gathers the character data up to the next tag: comments and
 	// CDATA sections split it into any number of tokens.
@@ -81,14 +99,23 @@ func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error)
 			break
 		}
 		if err != nil {
+			if refused := mem.Err(); refused != nil {
+				return nil, refused
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			return nil, fmt.Errorf("%w: parsing XML: %w", office.ErrMalformed, err)
 		}
+		in.Mark()
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if count++; count > maxXMLElements {
-				return nil, fmt.Errorf("%w: more than %d XML elements", limits.ErrInputTooLarge, maxXMLElements)
+			cost := limits.XMLElementCost + int64(len(t.Attr))*attrCost
+			if err := mem.Charge(cost, "XML elements"); err != nil {
+				return nil, err
 			}
-			if count%1024 == 0 && ctx.Err() != nil {
+			held += cost
+			if count++; count%1024 == 0 && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			if depth++; depth > maxDepth {
@@ -110,6 +137,12 @@ func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error)
 			}
 		case xml.CharData:
 			if cur != doc {
+				// The run, and the string the node keeps of it.
+				cost := 2 * int64(len(t))
+				if err := mem.Charge(cost, "the text of a document"); err != nil {
+					return nil, err
+				}
+				held += cost
 				run.Write(t)
 			}
 		case xml.ProcInst:

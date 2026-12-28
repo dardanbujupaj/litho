@@ -14,10 +14,6 @@ var (
 	// ErrInvalidStyle reports a [Style] whose size or spacing is not finite
 	// or lies outside its documented range.
 	ErrInvalidStyle = errors.New("invalid text style")
-	// ErrTooManyRuns reports a Layout call with more runs than
-	// [MaxLayoutRuns]. It wraps limits.ErrInputTooLarge: a paragraph past
-	// the cap is a document past it.
-	ErrTooManyRuns = fmt.Errorf("%w: too many runs in one layout", limits.ErrInputTooLarge)
 	// ErrTextTooLong reports a Layout call whose runs hold more characters
 	// than [MaxLayoutRunes]. It wraps limits.ErrInputTooLarge.
 	ErrTextTooLong = fmt.Errorf("%w: too much text in one layout", limits.ErrInputTooLarge)

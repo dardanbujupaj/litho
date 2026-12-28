@@ -5,18 +5,20 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 )
 
 const (
 	// windowBytes is how much of a source on disk the reader looks at in one
-	// read.
+	// read. What a longer line takes past it is charged.
 	windowBytes = 64 << 10
-	// maxLineBytes is how much of a line the reader keeps: more than the
-	// longest header it reads (maxHeaderBytes). The rest of a longer one is
-	// skipped, as no field and no boundary is of that length.
-	maxLineBytes = maxHeaderBytes + 1
+	// wholeLine keeps a line whole ([reading.line]), and lineStart enough of
+	// one to tell a boundary, which has 70 bytes at most (RFC 2046, 5.1.1), or
+	// the name of a field.
+	wholeLine = math.MaxInt
+	lineStart = 4 << 10
 )
 
 // span is a stretch of a source, or of a part decoded from one: the bytes stay
@@ -112,6 +114,10 @@ func (r *reading) peek(s span, off int64, n int) []byte {
 	if w.at != s.at || at < w.off || at+int64(n) > w.off+int64(len(w.buf)) {
 		size := int(min(int64(max(n, windowBytes)), left)) // fits int: at most the larger of two ints
 		if cap(w.buf) < size {
+			if size > windowBytes && !r.hold(size-max(cap(w.buf), windowBytes), 1, "a line of the message") {
+				w.at = nil
+				return nil
+			}
 			w.buf = make([]byte, size)
 		}
 		w.at, w.off, w.buf = s.at, at, w.buf[:size]
@@ -125,22 +131,22 @@ func (r *reading) peek(s span, off int64, n int) []byte {
 }
 
 // line returns the line of s that starts at off without its end, CR LF, LF or
-// CR, and where the next one starts. Of a line past maxLineBytes it returns as
-// many. The bytes last until the next call of a method of r.
-func (r *reading) line(s span, off int64) (l []byte, next int64) {
+// CR, and where the next one starts. Of a line longer than keep it returns as
+// many bytes. The bytes last until the next call of a method of r.
+func (r *reading) line(s span, off int64, keep int) (l []byte, next int64) {
 	for n := 1; ; {
 		b := r.peek(s, off, n)
 		i := bytes.IndexAny(b, "\r\n")
 		if i < 0 {
 			switch {
 			case r.failed != nil || off+int64(len(b)) >= s.n:
-				return b[:min(len(b), maxLineBytes)], s.n
-			case len(b) > maxLineBytes:
-				l = bytes.Clone(b[:maxLineBytes])
+				return b[:min(len(b), keep)], s.n
+			case len(b) > keep:
+				l = bytes.Clone(b[:keep])
 				for next = off + int64(len(b)); next < s.n && r.failed == nil; next += int64(len(b)) {
 					b = r.peek(s, next, 1)
 					if i := bytes.IndexAny(b, "\r\n"); i >= 0 {
-						_, next = r.line(s, next+int64(i))
+						_, next = r.line(s, next+int64(i), keep)
 						return l, next
 					}
 				}
@@ -155,7 +161,7 @@ func (r *reading) line(s span, off int64) (l []byte, next int64) {
 				next++
 			}
 		}
-		return b[:min(i, maxLineBytes, len(b))], next
+		return b[:min(i, keep, len(b))], next
 	}
 }
 

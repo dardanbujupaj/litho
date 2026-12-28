@@ -170,6 +170,12 @@ func TestReadReduced_SaysWhatItCannotReduce(t *testing.T) {
 		if !errors.Is(err, ErrUnreducible) {
 			t.Errorf("%s: %v, want ErrUnreducible", name, err)
 		}
+		ctx, mem, end := budgetOf(models.Limits{MaxImagePixels: 63})
+		_, _, _, err = ReadReduced(ctx, data)
+		if !errors.Is(err, limits.ErrPictureTooLarge) || !errors.Is(mem.Err(), limits.ErrPictureTooLarge) {
+			t.Errorf("%s past the pixels: %v, the conversion %v, want both refused", name, err, mem.Err())
+		}
+		end()
 	}
 }
 

@@ -167,10 +167,10 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		}
 	}
 	f := args[0].v.Text
-	if !p.e.charge(f) {
+	if !p.e.charge(f, p.read) {
 		return fval{}, false
 	}
-	q := &fparser{e: p.e, src: strings.TrimSpace(f), sheet: p.sheet, row: p.row, col: p.col, depth: p.depth, start: p.start, given: p.given, placing: p.placing}
+	q := &fparser{e: p.e, src: strings.TrimSpace(f), sheet: p.sheet, row: p.row, col: p.col, depth: p.depth, start: p.start, given: p.given, placing: p.placing, read: p.read}
 	v, ok := q.joined()
 	if !ok || q.pos != len(q.src) {
 		return refused()

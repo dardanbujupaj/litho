@@ -12,7 +12,6 @@ import (
 	dom "golang.org/x/net/html"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -36,11 +35,6 @@ var foreignTypes = map[string]bool{
 	"text/css":                  true,
 	"application/oebps-package": true,
 }
-
-// maxFallbacks caps the manifest fallbacks followed from one document: 16.
-// Anti-DoS guard, not spec-mandated: a chain is one or two items long, and
-// one may loop.
-const maxFallbacks = 16
 
 // manifestItem is one publication resource (EPUB 3.3, 5.6.2).
 type manifestItem struct {
@@ -101,14 +95,16 @@ type warningKey struct {
 	msg  string
 }
 
-// add records w unless one like it is recorded already or [maxWarnings] are.
+// add records w unless one like it is recorded already, or [maxWarnings] are
+// and it reports no limit reached.
 func (l *warnings) add(w typeset.Warning) {
 	k := warningKey{w.Code, w.Message}
-	if l.seen[k] || len(l.list) > maxWarnings {
+	limit := w.Code == warn.LimitReached
+	if l.seen[k] || len(l.list) > maxWarnings && !limit {
 		return
 	}
-	if len(l.list) == maxWarnings {
-		w = typeset.Warning{Code: warn.LimitReached, Effect: warn.Omitted, Message: fmt.Sprintf("the book gives more than %d warnings; the others were left out", maxWarnings)}
+	if len(l.list) == maxWarnings && !limit {
+		w = typeset.Warning{Code: warn.ContentUnsupported, Effect: warn.Approximated, Message: fmt.Sprintf("the book gives more than %d warnings; the others are not listed", maxWarnings)}
 	}
 	if l.seen == nil {
 		l.seen = map[warningKey]bool{}
@@ -140,10 +136,11 @@ func openBook(ctx context.Context, pkg *bookPackage) (*book, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := pkg.document(at)
+	data, release, err := pkg.document(at)
 	if err != nil {
 		return nil, fmt.Errorf("reading the package document: %w", err)
 	}
+	defer release()
 	doc, err := parseXML(ctx, data, false)
 	if err != nil {
 		return nil, fmt.Errorf("parsing the package document %s: %w", warn.Shown(at), err)
@@ -166,8 +163,9 @@ func openBook(ctx context.Context, pkg *bookPackage) (*book, error) {
 // the first rendition the container lists (EPUB 3.3, 4.2.6.3.1), else, in a
 // package without a container that names one, the first .opf file.
 func (b *book) packageDocument(ctx context.Context) (string, error) {
-	data, err := b.pkg.document(containerPath)
+	data, release, err := b.pkg.document(containerPath)
 	if err == nil {
+		defer release()
 		var doc *dom.Node
 		if doc, err = parseXML(ctx, data, false); err == nil {
 			for _, r := range descendants(doc, "rootfile") {
@@ -319,8 +317,8 @@ func (b *book) readManifest(root *dom.Node, at string) (map[string]manifestItem,
 		return items, nil
 	}
 	for _, n := range children(man, "item") {
-		if len(items) >= maxManifest {
-			return nil, fmt.Errorf("%w: more than %d manifest items", limits.ErrInputTooLarge, maxManifest)
+		if err := b.pkg.mem.Charge(itemCost, "the manifest"); err != nil {
+			return nil, err
 		}
 		it := manifestItem{
 			id:         attr(n, "id"),
@@ -366,6 +364,41 @@ func isPictureFile(name string) bool {
 	return false
 }
 
+// fallbacks finds the items to read in place of those of a type the reading
+// system does not (EPUB 3.3, 3.5.1).
+type fallbacks struct {
+	items map[string]manifestItem
+	// ends maps an item of such a type to the last of its chain, which may
+	// loop.
+	ends map[string]string
+}
+
+// of returns the item id, or the one its fallbacks lead to; false for none.
+func (f *fallbacks) of(id string) (manifestItem, bool) {
+	var chain []string
+	for {
+		it, ok := f.items[id]
+		if !ok || !foreignTypes[it.mediaType] || it.fallback == "" {
+			break
+		}
+		if end, seen := f.ends[id]; seen {
+			id = end
+			break
+		}
+		if f.ends == nil {
+			f.ends = map[string]string{}
+		}
+		f.ends[id] = id
+		chain = append(chain, id)
+		id = it.fallback
+	}
+	for _, c := range chain {
+		f.ends[c] = id
+	}
+	it, ok := f.items[id]
+	return it, ok
+}
+
 // readSpine reads the spine (EPUB 3.3, 5.7): each document once, in reading
 // order, those of the flow then those linear="no" sets aside, which only
 // links reach. One that opens the book stays there: it is a cover.
@@ -379,13 +412,11 @@ func (b *book) readSpine(root *dom.Node, items map[string]manifestItem, fixed bo
 		}
 	}
 	seen := map[string]bool{}
+	read := fallbacks{items: items}
 	var aside []spineItem
 	overlays, missing := 0, 0
 	for _, r := range refs {
-		it, ok := items[attr(r, "idref")]
-		for n := 0; ok && foreignTypes[it.mediaType] && it.fallback != "" && n < maxFallbacks; n++ {
-			it, ok = items[it.fallback]
-		}
+		it, ok := read.of(attr(r, "idref"))
 		if !ok || it.path == "" {
 			missing++
 			if missing <= 8 {
@@ -408,8 +439,8 @@ func (b *book) readSpine(root *dom.Node, items map[string]manifestItem, fixed bo
 		if it.overlay {
 			overlays++
 		}
-		if len(seen) > maxSpine {
-			return fmt.Errorf("%w: more than %d documents in the spine", limits.ErrInputTooLarge, maxSpine)
+		if err := b.pkg.mem.Charge(itemCost, "the spine"); err != nil {
+			return err
 		}
 		if s.linear || len(b.spine) == 0 {
 			b.spine = append(b.spine, s)

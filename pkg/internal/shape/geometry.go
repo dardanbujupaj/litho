@@ -183,8 +183,9 @@ type Cmd struct {
 	Args []Arg
 }
 
-// The caps of a geometry. A reader stops adding past them, and the
-// engine evaluates no more.
+// The caps of a geometry read from one string, a VML or an OpenDocument path:
+// a character of it can ask for a command of a hundred bytes. A reader stops
+// adding past them. A DrawingML geometry has none ([DrawingML]).
 const (
 	// MaxGuides caps a geometry's adjustments and guides together. Anti-DoS
 	// guard, not spec-mandated: the largest preset of Annex D has 244.
@@ -238,10 +239,8 @@ func definition(g *Geometry) *Custom {
 // lacks are the rectangle r; a custom geometry with no path draws nothing.
 // Arcs are turned into cubic Béziers of at most a quarter turn each.
 //
-// Paths takes no context: its work is bounded by the caps of a geometry,
-// [MaxGuides] guides each evaluated once, [MaxPaths] paths and
-// [MaxCommands] commands of at most four Béziers each, and is linear in
-// g's adjustments.
+// Paths takes no context: its work is linear in g's guides, each evaluated
+// once, its adjustments and its commands, of at most four Béziers each.
 func Paths(g *Geometry, r typeset.Rect) []Path {
 	def := definition(g)
 	if def == nil {
@@ -249,15 +248,9 @@ func Paths(g *Geometry, r typeset.Rect) []Path {
 	}
 	ev := newEvaluator(def, g, r)
 	out := make([]Path, 0, len(def.Paths))
-	budget := MaxCommands
 	for i := range def.Paths {
-		if i >= MaxPaths || budget <= 0 {
-			break
-		}
 		pd := &def.Paths[i]
-		n := min(len(pd.Cmds), budget)
-		budget -= n
-		ops := ev.path(pd, pd.Cmds[:n])
+		ops := ev.path(pd, pd.Cmds)
 		if len(ops) == 0 {
 			continue
 		}

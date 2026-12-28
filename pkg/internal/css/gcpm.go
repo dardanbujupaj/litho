@@ -144,11 +144,6 @@ func gcpmItem(name string, args [][]token) (it ContentItem, ok, valid bool) {
 // contentParts are the arguments of content() (CSS GCPM 3, 2.1.1.1).
 var contentParts = map[string]bool{"text": true, "before": true, "after": true, "first-letter": true, "marker": true}
 
-// maxStringSets bounds the named strings one string-set value assigns:
-// 32. Anti-DoS guard, not spec-mandated: a heading sets a string or two,
-// and each one costs a text extraction of its element.
-const maxStringSets = 32
-
 // parseStringSet parses string-set (CSS GCPM 3, 2.1.1): none, or a comma
 // separated list of a name followed by a content list of strings,
 // counter(), counters(), content() and attr().
@@ -157,13 +152,10 @@ func parseStringSet(v []token, c *declCtx) (any, bool) {
 		return []NamedString(nil), true
 	}
 	parts := splitCommas(v)
-	if len(parts) > maxStringSets {
-		return nil, false
-	}
 	var out []NamedString
 	for _, part := range parts {
 		part = significant(part)
-		if len(part) < 2 || part[0].typ != tIdent || part[0].isIdent("none") || len(part) > maxContentItems+1 {
+		if len(part) < 2 || part[0].typ != tIdent || part[0].isIdent("none") {
 			return nil, false
 		}
 		items, ok := parseContentList(part[1:], c, "string-set")
@@ -214,7 +206,7 @@ func parseContentList(v []token, c *declCtx, prop string) ([]ContentItem, bool) 
 // content list, content(text) alone being the initial value, held as nil.
 func bookmarkLabel(v []token, c *declCtx) (any, bool) {
 	items, ok := parseContentList(v, c, "bookmark-label")
-	if !ok || len(items) > maxContentItems {
+	if !ok {
 		return nil, false
 	}
 	if len(items) == 1 && items[0].Kind == ItemContent && items[0].Text == "text" {

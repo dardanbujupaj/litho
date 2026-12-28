@@ -6,10 +6,10 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -50,14 +50,15 @@ type Note struct {
 	Comment *typeset.Comment
 }
 
-// MaxNotes bounds the notes of one sheet. Anti-DoS guard, not
-// spec-mandated: each note prints a few lines at the end of its sheet,
-// and a reviewed sheet holds tens of notes.
-const MaxNotes = 10_000
+// ChargeNote charges mem for the note of a cell as it is read, text its
+// text, held until the document is written.
+func ChargeNote(mem *limits.Budget, text string) error {
+	return mem.Charge(int64(noteCost+2*len(text)), "notes")
+}
 
-// MaxNoteText bounds the bytes of a note's text. Anti-DoS guard, not
-// spec-mandated: Excel holds at most 32,767 characters in a note.
-const MaxNoteText = 32 << 10
+// noteCost is what a note holds beside its text: the note, its comment and
+// its place in the sheet.
+const noteCost = 512
 
 // The measures of the pages of notes Calc prints at the end of a sheet
 // (ScPrintFunc::PrintNotes): the cell's name and a colon at the left
@@ -238,20 +239,6 @@ func (b *builder) excelNotes(sp *sheetPlan, notes []Note) *layout.Node {
 		root.Children = append(root.Children, line(excelCellLabel, cellName(n.Row, n.Column), false), line(excelNoteLabel, n.Text, i < len(notes)-1))
 	}
 	return root
-}
-
-// NoteText returns s cut to [MaxNoteText] bytes at a line or character
-// boundary and whether it cut: the text a reader keeps of a note.
-func NoteText(s string) (string, bool) {
-	s = strings.ToValidUTF8(s, "�")
-	if len(s) <= MaxNoteText {
-		return s, false
-	}
-	cut := MaxNoteText
-	for cut > 0 && s[cut]&0xC0 == 0x80 {
-		cut--
-	}
-	return s[:cut], true
 }
 
 // noteWidth returns the advance of s in the font f.

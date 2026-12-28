@@ -169,3 +169,20 @@ func TestOfficeHistogram_ValuesPastTheFloatRange(t *testing.T) {
 		}
 	}
 }
+
+// TestHistogram_CountsEveryValueInWiderBins checks that a histogram of more
+// bins than maxBins keeps its range and counts every value, under both
+// rules.
+func TestHistogram_CountsEveryValueInWiderBins(t *testing.T) {
+	vals := []float64{0, 1, 500_000, 999_999, 1_000_000}
+	for name, count := range map[string]func([]float64, Binning) ([]string, []float64){"LibreOffice": histogram, "Office": officeHistogram} {
+		labels, counts := count(vals, Binning{Width: 1})
+		sum := 0.0
+		for _, n := range counts {
+			sum += n
+		}
+		if len(labels) != maxBins || sum != 5 || counts[0] != 2 || counts[maxBins/2]+counts[maxBins/2-1] != 1 || counts[maxBins-1] != 2 {
+			t.Errorf("%s: %d bins counting %v values, first %v, last %v", name, len(labels), sum, counts[0], counts[len(counts)-1])
+		}
+	}
+}

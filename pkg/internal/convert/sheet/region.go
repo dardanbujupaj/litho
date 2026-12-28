@@ -1,5 +1,10 @@
 package sheet
 
+import (
+	"iter"
+	"sort"
+)
+
 // region is a block of a page's cells laid out together: the repeated
 // rows or columns, or the page's bands, with its box on the page in sheet
 // points from the top-left corner of the page's cells.
@@ -68,22 +73,24 @@ type unit struct {
 
 // units calls fn for every cell or merge whose top-left cell lies in the
 // region, and every merge that starts before it and reaches into it,
-// rows then columns, hidden rows and columns left out.
-func (b *pageBuilder) units(rg *region, fn func(u *unit)) {
+// rows then columns, hidden rows and columns left out. It calls row before
+// each row that prints and ends when that returns false. It may leave out a
+// cell that draws nothing: one the file does not hold, of a plain style.
+func (b *pageBuilder) units(rg *region, row func() bool, fn func(u *unit)) {
 	g := b.g
 	seen := map[[2]int]bool{}
+	styled := b.styledCols(rg)
 	for r := rg.rows.first; r <= rg.rows.last; r++ {
 		if g.rowHidden(r) {
 			continue
 		}
-		for c := rg.cols.first; c <= rg.cols.last; c++ {
+		if !row() {
+			return
+		}
+		for c := range b.drawnCols(rg, r, styled) {
 			if g.colHidden(c) {
 				continue
 			}
-			if b.cellBudget <= 0 {
-				return
-			}
-			b.cellBudget--
 			r0, c0 := r, c
 			if tl, ok := g.covered[[2]int{r, c}]; ok {
 				r0, c0 = tl[0], tl[1]
@@ -101,6 +108,62 @@ func (b *pageBuilder) units(rg *region, fn func(u *unit)) {
 			u.x, u.y = rg.left(g, c0, u.lastC), rg.y(g, r0)
 			u.w, u.h = g.spanW(c0, u.lastC), g.spanH(r0, u.lastR)
 			fn(&u)
+		}
+	}
+}
+
+// styledCols returns the columns of the region, rising, whose own style paints
+// an empty cell.
+func (b *pageBuilder) styledCols(rg *region) []int {
+	var out []int
+	for c := rg.cols.first; c <= rg.cols.last; c++ {
+		if col := b.g.column(c); visible(&b.doc.Default) || col != nil && visible(col.Style) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// drawnCols returns the columns of the region, rising, whose cell in row r may
+// draw something: those of styled and those of the cells the file holds, or all
+// of them where the row's style, a merge or a conditional format reaches the
+// row.
+func (b *pageBuilder) drawnCols(rg *region, r int, styled []int) iter.Seq[int] {
+	g := b.g
+	row := g.rows[r]
+	none := func(int) bool { return false }
+	return func(yield func(int) bool) {
+		if row != nil && visible(row.Style) || !g.merged.holding(r, none) || g.cond != nil && !g.cond.byRow.holding(r, none) {
+			for c := rg.cols.first; c <= rg.cols.last; c++ {
+				if !yield(c) {
+					return
+				}
+			}
+			return
+		}
+		var cells []Cell
+		if row != nil {
+			cells = row.Cells
+		}
+		i := sort.Search(len(cells), func(i int) bool { return cells[i].Column >= rg.cols.first })
+		styled := styled
+		for {
+			c := rg.cols.last + 1
+			if i < len(cells) {
+				c = min(c, cells[i].Column)
+			}
+			if len(styled) > 0 {
+				c = min(c, styled[0])
+			}
+			if c > rg.cols.last || !yield(c) {
+				return
+			}
+			for i < len(cells) && cells[i].Column == c {
+				i++
+			}
+			if len(styled) > 0 && styled[0] == c {
+				styled = styled[1:]
+			}
 		}
 	}
 }

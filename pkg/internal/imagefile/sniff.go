@@ -62,8 +62,8 @@ const maxTagNameBytes = 256
 // read: a document type declaration's internal subset declares entities,
 // and a file that keeps its colours, styles or path data in them, or that
 // opens with a licence in a comment, writes more than [svgHeadBytes]
-// before its root. It is the most an SVG drawing may hold (package svg's
-// MaxSourceBytes): markup that runs past it leaves no drawing to tell.
+// before its root. Anti-DoS guard, not spec-mandated: a file that opens with
+// more markup than that is told as none this package knows.
 const svgSubsetBytes = 16 << 20
 
 // jp2Signature is the JPEG 2000 Signature box every JP2 file starts with

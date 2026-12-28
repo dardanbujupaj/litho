@@ -209,7 +209,7 @@ func (r *reader) loadPicture(part, id string) *layout.Picture {
 		return nil
 	}
 	r.pictures[rel.Target] = nil
-	data, err := r.pkg.Read(rel.Target)
+	data, err := r.pkg.Read(r.ctx, rel.Target)
 	if err != nil {
 		if r.stop(err) {
 			return nil

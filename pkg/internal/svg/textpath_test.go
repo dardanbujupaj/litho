@@ -7,13 +7,13 @@ import (
 )
 
 // TestTextPath_Measure holds the distances along a flattened path: a
-// point and a direction on the path, none past its ends, and the cap on
-// the points a path is flattened into.
+// point and a direction on the path, none past its ends, and a long path
+// followed to its end, its segments charged.
 func TestTextPath_Measure(t *testing.T) {
 	t.Parallel()
-	ops, _ := parsePath("M0 0 H10 V10")
+	ops, _ := parsePath("M0 0 H10 V10", nil)
 	tp := &textPath{}
-	tp.flatten(ops)
+	tp.flatten(ops, nil)
 	if tp.length != 20 {
 		t.Fatalf("length %v, want 20", tp.length)
 	}
@@ -24,11 +24,12 @@ func TestTextPath_Measure(t *testing.T) {
 	if _, _, ok := tp.at(21); ok {
 		t.Errorf("a point past the end")
 	}
-	many, _ := parsePath("M0 0" + strings.Repeat(" c 1 5 2 -5 3 0", 5000))
+	many, _ := parsePath("M0 0"+strings.Repeat(" c 1 5 2 -5 3 0", 5000), nil)
 	big := &textPath{}
-	big.flatten(many)
-	if len(big.segs) != maxTextPathPoints {
-		t.Errorf("%d segments, want the cap %d", len(big.segs), maxTextPathPoints)
+	asked := 0
+	big.flatten(many, func(n int) bool { asked += n; return true })
+	if last := big.segs[len(big.segs)-1].b; last.X != 15000 || asked < len(big.segs)-chargeStep {
+		t.Errorf("the path ends at %v after %d segments, %d charged", last, len(big.segs), asked)
 	}
 }
 

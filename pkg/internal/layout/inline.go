@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"unicode"
@@ -9,7 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // lineBox is one line box of an inline formatting context (CSS 2.1,
@@ -793,8 +791,6 @@ type inlineState struct {
 	// column's trim-end lets hang past the column's end
 	// ([inlineState.columnTrim]).
 	under float64
-	// glyphs counts the glyphs of the line being built.
-	glyphs int
 	// steps counts the inline boxes the lines visit to anchor the empty
 	// ones: the work a paragraph's lines cost, which tests bound.
 	steps int
@@ -1421,11 +1417,6 @@ func (e *engine) flowLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor float6
 		paraFirst := true
 		for pos < ln {
 			if e.err != nil {
-				return y
-			}
-			if len(s.lines) >= maxLinesPerBlock {
-				e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a block of more than %d lines was cut short", maxLinesPerBlock), y)
-				b.lines = s.lines
 				return y
 			}
 			if !paraFirst {
@@ -2314,7 +2305,6 @@ func (s *inlineState) buildLine(p *ifcPara, start, end int, left, right float64)
 		}
 		ext[k] = &extent{x0, x1}
 	}
-	s.glyphs = 0
 	x := 0.0
 	opened, closed := map[*box]bool{}, map[*box]bool{}
 	for _, o := range p.openAt[start] {
@@ -2396,7 +2386,7 @@ func (s *inlineState) buildLine(p *ifcPara, start, end int, left, right float64)
 			it.atomic = info.box
 		case runText:
 			it.blank = s.root.st.WordRules > 0 && lineSpaces(p.p, sp.Start, sp.End)
-			if sp.Text != nil && s.glyphs+len(sp.Text.Glyphs) <= maxGlyphsPerLine {
+			if sp.Text != nil {
 				it.text = sp.Text
 				d := e.uprightShift(ascent, descent, sp.EmAscent, sp.EmDescent)
 				if s.writerVertical() {
@@ -2412,9 +2402,6 @@ func (s *inlineState) buildLine(p *ifcPara, start, end int, left, right float64)
 				if sp.Text.Upright && !sp.Text.Combined && s.wordVertical() && (l.upright == nil || sp.Text.Size > l.upright.text.Size) {
 					l.upright, l.uprightMid = it, float64((sp.EmDescent-sp.EmAscent)/2)
 				}
-				s.glyphs += len(sp.Text.Glyphs)
-			} else if sp.Text != nil {
-				e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a line of more than %d glyphs was cut short", maxGlyphsPerLine), -1)
 			}
 		case runTab:
 			it.tab = true

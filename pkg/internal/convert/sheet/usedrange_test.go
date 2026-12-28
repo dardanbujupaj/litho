@@ -57,7 +57,6 @@ func TestUsedRange_FormattedColumns(t *testing.T) {
 			doc := newDoc(sh)
 			doc.ExcelRules = tc.excel
 			g := newGrid(t.Context(), doc, sh)
-			g.overflowBudget = maxOverflowCells
 			u, ok := g.usedRange(t.Context(), false)
 			if !ok || u.LastColumn != tc.want {
 				t.Errorf("used range %+v, want last column %d", u, tc.want)
@@ -114,7 +113,6 @@ func TestUsedRange_PaintedDrawing(t *testing.T) {
 				Unbounded: true, Shape: true, Painted: tc.painted,
 			}}
 			g := newGrid(t.Context(), newDoc(sh), sh)
-			g.overflowBudget = maxOverflowCells
 			u, ok := g.usedRange(t.Context(), false)
 			if !ok || u.LastColumn != tc.want {
 				t.Errorf("used range %+v, want last column %d", u, tc.want)
@@ -138,7 +136,6 @@ func TestUsedRange_EmptyMerges(t *testing.T) {
 		doc := newDoc(sh)
 		doc.ExcelRules = excel
 		g := newGrid(t.Context(), doc, sh)
-		g.overflowBudget = maxOverflowCells
 		u, ok := g.usedRange(t.Context(), false)
 		if ok != excel || excel && (u.LastRow != 2 || u.LastColumn != 4) {
 			t.Errorf("Excel rules %t: used range %+v, %t", excel, u, ok)

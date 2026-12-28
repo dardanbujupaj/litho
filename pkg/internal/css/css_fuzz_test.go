@@ -80,8 +80,8 @@ func FuzzSelector(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, sel string) {
-		l, _ := parseComponentValues(sel)
-		list, serr := parseSelectorList(trimWS(l), 0, false)
+		l, _ := parseComponentValues(sel, nil)
+		list, serr := parseSelectorList(trimWS(l), false)
 		if serr != nil {
 			return
 		}

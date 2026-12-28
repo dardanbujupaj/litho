@@ -62,10 +62,7 @@ func PictureFormat(data []byte) string {
 // PictureFault returns the code of the warning for a picture that err,
 // [DecodePicture]'s, leaves out, and what became of the picture.
 func PictureFault(err error) (warn.Code, string) {
-	switch {
-	case errors.Is(err, limits.ErrPictureTooLarge):
-		return warn.LimitReached, "is left out"
-	case errors.Is(err, ErrUnsupportedPicture):
+	if errors.Is(err, ErrUnsupportedPicture) {
 		return warn.PictureFormatUnsupported, "is left out"
 	}
 	return warn.PictureUnreadable, "does not decode"
@@ -89,7 +86,7 @@ func PictureFault(err error) (warn.Code, string) {
 // themselves, is read reduced ([imagefile.ReducedPicture]) at its natural
 // size, and note says so for the caller's warning; note is "" otherwise.
 // A picture past the pixel cap that cannot be read reduced fails with
-// limits.ErrPictureTooLarge, the error saying why. Under strict limits
+// limits.ErrPictureLimit, which stops the conversion. Under strict limits
 // ([limits.Budget.SetStrict]) a picture past the pixel cap fails with
 // the budget's error, which stops the conversion, and one the budget
 // cannot hold is decoded whole, so the budget refuses it.

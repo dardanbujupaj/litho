@@ -113,7 +113,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts Options
 		return nil, err
 	}
 	defer func() { _ = source.Close() }() // the book is read: a temp file that stays behind is the system's to remove
-	pkg, err := openPackage(source, opts.MaxParsedBytes)
+	pkg, err := openPackage(ctx, source, opts.MaxParsedBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -214,11 +214,12 @@ func (c *converter) addCover(ctx context.Context) error {
 		if s.isPicture() {
 			continue
 		}
-		data, err := b.pkg.document(s.path)
+		data, release, err := b.pkg.document(s.path)
 		if err != nil {
 			continue // layOut reads it again, and reports it
 		}
 		doc, _, err := parseContent(ctx, data)
+		release()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -303,18 +304,16 @@ func (c *converter) document(ctx context.Context, i, total int, omitOutline bool
 		p.Path = file
 		doc = picturePage((&url.URL{Path: "./" + path.Base(file)}).String(), c.coverText(i, ""))
 	} else {
-		data, err := c.b.pkg.document(s.path)
+		// Its charge lasts as long as the layout, for the text of the tree.
+		data, _, err := c.b.pkg.document(s.path)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, limits.ErrInputTooLarge) {
+			if limits.Stops(err) || ctx.Err() != nil {
 				return nil, nil, err
 			}
 			c.b.warnings.note(warn.PartMalformed, warn.Omitted, "the document %s was left out: %v", warn.Shown(s.path), err)
 			return nil, nil, errEmpty
 		}
 		size = len(data)
-		if err := c.mem.Charge(int64(size), "the source"); err != nil {
-			return nil, nil, err
-		}
 		if doc, err = c.readContent(ctx, data, i); err != nil {
 			return nil, nil, err
 		}
@@ -520,7 +519,7 @@ func (c *converter) resolveLinks() {
 func (c *converter) bookmarks(entries []tocEntry) []typeset.Outline {
 	var out []typeset.Outline
 	for _, e := range entries {
-		o := typeset.Outline{Title: clip(e.title), Kids: c.bookmarks(e.kids)}
+		o := typeset.Outline{Title: e.title, Kids: c.bookmarks(e.kids)}
 		if i, ok := c.at[e.path]; ok && e.path != "" {
 			o.Dest = c.dest(i, e.fragment)
 		}
@@ -538,19 +537,4 @@ func (c *converter) bookmarks(entries []tocEntry) []typeset.Outline {
 		out = append(out, o)
 	}
 	return out
-}
-
-// maxTitleRunes caps the label of a bookmark: 1,024 characters. Anti-DoS
-// guard, not spec-mandated: no viewer shows more.
-const maxTitleRunes = 1024
-
-// clip returns title cut at [maxTitleRunes].
-func clip(title string) string {
-	n := 0
-	for i := range title {
-		if n++; n > maxTitleRunes {
-			return title[:i]
-		}
-	}
-	return title
 }

@@ -22,8 +22,9 @@ var dataStyleKinds = map[string]bool{
 
 // maxDataStyleMaps bounds the style:map elements of one data style read:
 // 8. Anti-DoS guard, not spec-mandated: a format code holds four sections
-// at most (ECMA-376 Part 1, 18.8.31), and LibreOffice writes three maps
-// at most.
+// at most (ECMA-376 Part 1, 18.8.31), LibreOffice writes three maps at
+// most, and a value the maps past them would choose prints under the
+// style's own format.
 const maxDataStyleMaps = 8
 
 // maxFormatCode bounds the length of one translated format code: 1,024

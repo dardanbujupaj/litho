@@ -12,7 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/metafile"
-	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -69,7 +68,7 @@ const compressedHeadBytes = 512
 // bytes, which it charges to the conversion's budget and the caller
 // releases. Data that expands to anything else, or does not expand, returns
 // nil. The expansion is held to the source cap, as the file it holds would
-// be, and an SVG file's to [svg.MaxSourceBytes].
+// be.
 func (c *converter) compressed(ctx context.Context, data []byte) ([]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -91,7 +90,7 @@ func (c *converter) compressed(ctx context.Context, data []byte) ([]byte, error)
 	markup := name == "" && startsMarkup(head)
 	switch {
 	case markup:
-		name, limit = "SVG", min(limit, svg.MaxSourceBytes)
+		name = "SVG"
 	case name == "":
 		return nil, nil
 	}
@@ -102,11 +101,7 @@ func (c *converter) compressed(ctx context.Context, data []byte) ([]byte, error)
 	case markup && imagefile.Sniff(out) != imagefile.SVG:
 		return nil, nil
 	case int64(len(out)) > limit:
-		err := fmt.Errorf("%w: the gzip-compressed %s exceeds %d bytes once expanded", limits.ErrInputTooLarge, name, limit)
-		if markup && limit == svg.MaxSourceBytes {
-			return nil, err
-		}
-		return nil, limits.InputPast(limit, err)
+		return nil, limits.InputPast(limit, fmt.Errorf("%w: the gzip-compressed %s exceeds %d bytes once expanded", limits.ErrInputTooLarge, name, limit))
 	case err != nil:
 		return nil, fmt.Errorf("%w: gzip-compressed %s: %w", office.ErrMalformed, name, err)
 	}

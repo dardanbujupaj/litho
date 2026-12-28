@@ -14,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 const testHead = "From: Ada <ada@example.com>\nTo: ben@example.com\nSubject: S\nDate: Tue, 3 Mar 2026 14:05:00 +0100\n"
@@ -268,15 +269,39 @@ func TestReadEML_Caps(t *testing.T) {
 		}
 	})
 	t.Run("parts", func(t *testing.T) {
-		m, warnings := readTest(t, testHead+"Content-Type: multipart/mixed; boundary=b\n\n"+strings.Repeat("--b\nContent-Type: application/x\n\nx\n", maxParts+50))
-		if !slices.Contains(codes(warnings), warn.LimitReached) || len(m.Attachments) >= maxParts {
+		const n = 20_000
+		m, warnings := readTest(t, testHead+"Content-Type: multipart/mixed; boundary=b\n\n"+strings.Repeat("--b\nContent-Type: application/x\n\nx\n", n))
+		if len(warnings) > 0 || len(m.Attachments) != n {
 			t.Errorf("warnings %v, %d attachments", codes(warnings), len(m.Attachments))
 		}
 	})
 	t.Run("addresses", func(t *testing.T) {
-		m, _ := readTest(t, "From: a@example.com\nTo: "+strings.Repeat("a@example.com, ", maxAddresses+50)+"\n\nx")
-		if len(m.To) != maxAddresses {
+		m, _ := readTest(t, "From: a@example.com\nTo: "+strings.Repeat("a@example.com, ", 20_000)+"\n\nx")
+		if len(m.To) != 20_000 {
 			t.Errorf("%d addresses", len(m.To))
+		}
+	})
+	t.Run("header", func(t *testing.T) {
+		long := strings.Repeat("word ", 500_000) + "end"
+		word := "=?utf-8?q?" + strings.Repeat("a", 50_000) + "?="
+		date := strings.Repeat("soon ", 200) + "end"
+		m, warnings := readTest(t, "From: a@example.com\nSubject: "+long+"\nDate: "+date+"\nTo: "+word+" <b@example.com>\n\nx")
+		if len(warnings) > 0 || m.Subject != long || m.RawDate != date || len(m.To) != 1 || m.To[0].Name != strings.Repeat("a", 50_000) || len(m.Body) != 1 {
+			t.Errorf("warnings %v, a subject of %d bytes, a date of %d, %d recipients", codes(warnings), len(m.Subject), len(m.RawDate), len(m.To))
+		}
+	})
+	t.Run("memory", func(t *testing.T) {
+		for name, src := range map[string]string{
+			"parts":     testHead + "Content-Type: multipart/mixed; boundary=b\n\n" + strings.Repeat("--b\n\nx\n", 10_000),
+			"addresses": "From: a@example.com\nTo: " + strings.Repeat("a, ", 100_000) + "\n\nx",
+			"fields":    "From: a@example.com\n" + strings.Repeat("a: b\n", 100_000) + "\nx",
+			"subject":   "From: a@example.com\nSubject: " + strings.Repeat("x", 3<<20) + "\n\nx",
+		} {
+			ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 8 << 20})
+			if _, _, err := readEML(ctx, crlf(src), Options{}); limits.Field(err) != "MaxConvertMemoryBytes" {
+				t.Errorf("%s: %v", name, err)
+			}
+			done()
 		}
 	})
 	t.Run("text", func(t *testing.T) {

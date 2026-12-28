@@ -1,10 +1,12 @@
 package layout
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // tileAxis is where the tiles of a background image lie along one axis:
@@ -43,8 +45,9 @@ func axisTiles(rep css.Repeat, start, size, areaStart, areaSize, clipStart, clip
 // tiles' span within clip, and the pattern places a cell where each tile
 // lies. It returns nil for a layer of one tile or none, which paints its
 // tile as it is, for a gradient, which paints its tiles one by one
-// ([engine.gradientTiles]), and for tiles past [typeset.MaxTilingCells],
-// which [engine.tiles] draws once with a warning.
+// ([engine.gradientTiles]), and for one whose image
+// draws nothing. Tiles past [typeset.MaxTilingCells], a hundredth of a pixel
+// each, are painted larger, with a warning.
 //
 // A tiling pattern is exact: PDF repeats the cell at the steps the tiles
 // are at (ISO 32000-1, 8.7.3.1), space's gaps included (CSS Backgrounds 3,
@@ -70,7 +73,7 @@ func axisTiles(rep css.Repeat, start, size, areaStart, areaSize, clipStart, clip
 //     white stripes for 2 px and white seams between cells for 6 and
 //     10 px (4.5 and 7.5 device pixels); pdf.js and litho draw it
 //     seamless.
-func (e *engine) patternTiles(l *css.BackgroundLayer, pic *Picture, area, clip typeset.Rect) *typeset.Path {
+func (e *engine) patternTiles(l *css.BackgroundLayer, pic *Picture, area, clip typeset.Rect, y float64) *typeset.Path {
 	if l.Gradient != nil || pic == nil || pic.Gradient != nil {
 		return nil
 	}
@@ -93,9 +96,14 @@ func (e *engine) patternTiles(l *css.BackgroundLayer, pic *Picture, area, clip t
 		return nil
 	}
 	t := &typeset.Tiling{Width: w, Height: h, XStep: ax.step, YStep: ay.step, Transform: typeset.Matrix{A: 1, D: 1, E: ax.first, F: ay.first}}
-	if !(typeset.TilingCells(t, span.Width, span.Height) <= typeset.MaxTilingCells) {
-		// The tiles one by one, which draw it once past their own cap.
-		return nil
+	if n := typeset.TilingCells(t, span.Width, span.Height); !(n <= typeset.MaxTilingCells) {
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a background repeated more than %d times was drawn with larger tiles", typeset.MaxTilingCells), y)
+		k := math.Ceil(math.Sqrt(n / typeset.MaxTilingCells))
+		if !(k > 0 && k*max(w, h) <= maxLength) {
+			k = max(span.Width/w, span.Height/h)
+		}
+		w, h = w*k, h*k
+		t.Width, t.Height, t.XStep, t.YStep = w, h, ax.step*k, ay.step*k
 	}
 	content := e.pictureFrag(pic, typeset.Rect{Width: w, Height: h}, nil)
 	if content == nil {

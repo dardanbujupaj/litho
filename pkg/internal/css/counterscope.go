@@ -78,7 +78,7 @@ func (c *counterScopes) rescope(rules []*counterStyleRule) {
 // tree around it that defines one, else the document's name as written.
 func (cs *computeState) counterNameOf(name string, scope *html.Node) string {
 	names := cs.r.counterScopes.names
-	for depth := 0; scope != nil && depth <= maxShadowAncestors; depth++ {
+	for scope != nil {
 		if k, ok := names[scopedName{scope: scope, name: name}]; ok {
 			return k
 		}

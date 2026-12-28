@@ -103,20 +103,16 @@ func TestBackgroundLayers_OneLayerHoldsNoLists(t *testing.T) {
 	}
 }
 
-// TestBackgroundLayers_CapsTheLayers locks maxBackgroundLayers: a list
-// longer than the cap is invalid and leaves the earlier value.
-func TestBackgroundLayers_CapsTheLayers(t *testing.T) {
+// TestBackgroundLayers_KeepsEveryLayer keeps the layers of a long list, in the
+// longhand and in the shorthand.
+func TestBackgroundLayers_KeepsEveryLayer(t *testing.T) {
 	t.Parallel()
-	list := func(n int) string { return strings.TrimSuffix(strings.Repeat("linear-gradient(red, red), ", n), ", ") }
-	if st := styleOf(t, "background-image: "+list(maxBackgroundLayers)); st.BackgroundLayerCount() != maxBackgroundLayers {
-		t.Errorf("%d layers at the cap, want %d", st.BackgroundLayerCount(), maxBackgroundLayers)
-	}
-	st := styleOf(t, "background-image: url(a.png); background-image: "+list(maxBackgroundLayers+1))
-	if st.BackgroundLayerCount() != 1 || st.BackgroundImage == "" {
-		t.Errorf("%d layers past the cap, want the earlier value of one", st.BackgroundLayerCount())
-	}
-	if st := styleOf(t, "background: "+list(maxBackgroundLayers+1)); st.HasBackgroundImage() {
-		t.Errorf("the shorthand took a list past the cap")
+	const layers = 5000
+	list := strings.TrimSuffix(strings.Repeat("linear-gradient(red, red), ", layers), ", ")
+	for _, property := range []string{"background-image", "background"} {
+		if got := styleOf(t, property+": "+list).BackgroundLayerCount(); got != layers {
+			t.Errorf("%s: %d layers, want %d", property, got, layers)
+		}
 	}
 }
 

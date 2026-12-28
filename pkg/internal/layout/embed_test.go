@@ -2,6 +2,7 @@ package layout
 
 import (
 	"context"
+	"image/color"
 	"strings"
 	"testing"
 
@@ -124,9 +125,9 @@ func TestEmbed_LinksArePlacedAndCut(t *testing.T) {
 	}
 }
 
-// A document whose groups nest deeper than MaxEmbedDepth is left out with
-// a warning.
-func TestEmbed_TooDeepIsLeftOut(t *testing.T) {
+// A document whose groups nest deeper than MaxEmbedDepth is drawn whole;
+// groups that do nothing lose nothing, so there is no warning.
+func TestEmbed_DeepGroupsAreDrawn(t *testing.T) {
 	make := func(float64, float64) *Embedded {
 		d := redDoc(4)
 		for range MaxEmbedDepth + 1 {
@@ -137,12 +138,12 @@ func TestEmbed_TooDeepIsLeftOut(t *testing.T) {
 	frame := &Node{Kind: Replaced, Style: sty(width(3), height(2)), Role: "DocumentFragment", Picture: embedded(make)}
 	res := run(t, doc(frame), page(4, 4))
 	assertPixels(t, res, 1, `
-		____
-		____
+		RRR_
+		RRR_
 		____
 		____`)
-	if !hasWarning(res, warn.LimitReached, "a frame whose document nests groups") {
-		t.Errorf("warnings %v, want the frame left out", res.Warnings)
+	if len(res.Warnings) != 0 {
+		t.Errorf("warnings %v, want none", res.Warnings)
 	}
 }
 
@@ -213,26 +214,30 @@ func TestEmbed_ViewportOnWholePixels(t *testing.T) {
 	}
 }
 
-// A frame whose document has no room left under the groups around it is
-// left out with a warning that says it is a frame's document.
-func TestEmbed_DroppedUnderGroupsIsNamed(t *testing.T) {
+// A frame whose document has no room left under the groups around it is drawn
+// with its groups side by side, which loses the clip of the inner ones and is
+// reported.
+func TestEmbed_NoRoomUnderGroupsIsDrawn(t *testing.T) {
 	make := func(float64, float64) *Embedded {
 		d := redDoc(4)
 		for range MaxEmbedDepth {
-			d.Content = []typeset.Fragment{&typeset.Group{Opacity: 1, Content: d.Content}}
+			d.Content = []typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(typeset.Rect{Width: 100, Height: 100})}, Content: d.Content}}
 		}
 		return d
 	}
 	n := &Node{Kind: Replaced, Style: sty(width(3), height(2)), Role: "DocumentFragment", Picture: embedded(make)}
 	for range maxGroupDepth {
-		n = el(sty(func(s *css.Style) { s.Opacity = 0.5 }), n)
+		n = el(sty(func(s *css.Style) { s.Opacity = 0.99 }), n)
 	}
 	res := run(t, doc(n), page(4, 4))
-	if !hasWarning(res, warn.LimitReached, "a frame's document under groups") {
-		t.Errorf("warnings %v, want the frame named", res.Warnings)
+	if !hasWarning(res, warn.LimitReached, "painted without the clip") {
+		t.Errorf("warnings %v, want the lost clips reported", res.Warnings)
 	}
-	if hasWarning(res, warn.LimitReached, "a vector picture") {
-		t.Errorf("warnings %v name a vector picture", res.Warnings)
+	if d := depthOf(res.Pages[0].Content); d > typesetGroupDepth {
+		t.Errorf("groups nested %d deep, at most %d", d, typesetGroupDepth)
+	}
+	if at(render(t, res, 1), 2, 1) == (color.NRGBA{255, 255, 255, 255}) {
+		t.Error("the frame's document is not drawn")
 	}
 }
 

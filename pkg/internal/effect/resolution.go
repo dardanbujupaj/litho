@@ -52,9 +52,14 @@ const MaxPagePixels = 1 << 26
 //     hostile-effect-blurs reaches a page's bound in 2.1 seconds.
 const MaxDocumentPixels = 1 << 29
 
-// Caps names the bounds a refused [Page.Take] meets, for a warning.
+// coarsePixels is the most pixels an effect takes once [MaxPagePixels] or
+// [MaxDocumentPixels] is spent ([Page.Fit]): 64 by 64, which cost about what
+// a few fragments of the page do.
+const coarsePixels = 1 << 12
+
+// Caps names the bounds an effect meets, for a warning.
 func Caps() string {
-	return fmt.Sprintf("%d pixels a page or %d a document", MaxPagePixels, MaxDocumentPixels)
+	return fmt.Sprintf("%d pixels a bitmap, %d a page or %d a document", MaxPixels, MaxPagePixels, MaxDocumentPixels)
 }
 
 // RecolorsCut is the warning of a conversion that drew recoloured
@@ -85,32 +90,45 @@ type Resolution struct {
 // The arithmetic rounds every product on its own, so the grid is the
 // same on every machine.
 func Plan(sigma, w, h float64) (Resolution, bool) {
-	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) || w > maxPixelCoordinate || h > maxPixelCoordinate {
-		return Resolution{}, false
-	}
 	k := MaxScale
 	if numeric.PositiveFinite(sigma) {
 		k = min(max(pixelsPerSigma/sigma, MinScale), MaxScale)
 	}
-	r := Resolution{Scale: k}
-	r.W, r.H = PixelSide(float64(w*k)), PixelSide(float64(h*k))
-	if !fits(r.W, r.H) {
-		f := min(math.Sqrt(MaxPixels/float64(float64(r.W)*float64(r.H))), maxSide/float64(r.W), maxSide/float64(r.H))
-		r.Scale = float64(k * f)
-		r.Reduced = true
-		r.W, r.H = PixelSide(float64(w*r.Scale)), PixelSide(float64(h*r.Scale))
-		for !fits(r.W, r.H) {
-			r.Scale = float64(r.Scale * 0.99)
-			r.W, r.H = PixelSide(float64(w*r.Scale)), PixelSide(float64(h*r.Scale))
-		}
-	}
-	return r, true
+	return PlanAt(k, w, h)
 }
 
-// fits reports whether a grid of w by h pixels holds within [MaxPixels]
-// and within the longest side [Fill] covers.
-func fits(w, h int) bool {
-	return w <= maxSide && h <= maxSide && int64(w)*int64(h) <= MaxPixels
+// PlanAt returns the grid of w by h points at k pixels a point, lowered as
+// [Plan] says.
+func PlanAt(k, w, h float64) (Resolution, bool) {
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) || w > maxPixelCoordinate || h > maxPixelCoordinate {
+		return Resolution{}, false
+	}
+	r := Resolution{Scale: k}
+	r.W, r.H = PixelSide(float64(w*k)), PixelSide(float64(h*k))
+	return r.within(w, h, MaxPixels), true
+}
+
+// within returns r, the grid of w by h points, at a scale lowered until it
+// holds no more than most pixels and no side longer than [Fill] covers.
+func (r Resolution) within(w, h float64, most int64) Resolution {
+	if fits(r.W, r.H, most) {
+		return r
+	}
+	f := min(math.Sqrt(float64(most)/float64(float64(r.W)*float64(r.H))), maxSide/float64(r.W), maxSide/float64(r.H))
+	r.Scale = float64(r.Scale * f)
+	r.Reduced = true
+	r.W, r.H = PixelSide(float64(w*r.Scale)), PixelSide(float64(h*r.Scale))
+	for !fits(r.W, r.H, most) {
+		r.Scale = float64(r.Scale * 0.99)
+		r.W, r.H = PixelSide(float64(w*r.Scale)), PixelSide(float64(h*r.Scale))
+	}
+	return r
+}
+
+// fits reports whether a grid of w by h pixels holds within most pixels and
+// within the longest side [Fill] covers.
+func fits(w, h int, most int64) bool {
+	return w <= maxSide && h <= maxSide && int64(w)*int64(h) <= most
 }
 
 // pixelSlack is how far past a whole number of pixels a side may reach and
@@ -162,4 +180,15 @@ func (p *Page) Take(r Resolution) bool {
 	}
 	p.used += n
 	return true
+}
+
+// Fit accounts the pixels of r as [Page.Take] does and returns it. Where Take
+// refuses, it returns r at a scale lowered to 4,096 pixels, Reduced set, which
+// it does not account: an effect that says something, a text's glow, is drawn
+// coarser rather than left out.
+func (p *Page) Fit(r Resolution) Resolution {
+	if p.Take(r) {
+		return r
+	}
+	return r.within(float64(r.W)/r.Scale, float64(r.H)/r.Scale, coarsePixels)
 }

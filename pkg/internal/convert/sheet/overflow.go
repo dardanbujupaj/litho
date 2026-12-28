@@ -7,12 +7,8 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
-
-// maxOverflowCells caps the text cells of a sheet whose width the print
-// range is extended by. Anti-DoS guard, not spec-mandated: a sheet's
-// last columns hold a few hundred text cells at most.
-const maxOverflowCells = 1 << 16
 
 // textNeed returns the function that measures the room a text cell
 // needs on one line: its text's width, its padding and its indent; 0 for
@@ -79,6 +75,10 @@ func textWidthCache(w float64) float64 {
 	return float64(px&0xffff) * 72 / textWidthDPI
 }
 
+// overflowCost is what the reach of one text cell costs the conversion's
+// budget: its entry in the grid's index of them.
+const overflowCost = 64
+
 // overflowEnd returns the last column the text of the cell at (r, c)
 // reaches into the empty cells right of it, c itself when it reaches none
 // (ScTable::MaybeAddExtraColumn): the room the text misses in its column,
@@ -91,10 +91,9 @@ func (g *grid) overflowEnd(r, c int, cell *Cell) int {
 	if end, ok := g.overflows[[2]int{r, c}]; ok {
 		return end
 	}
-	if g.overflowBudget <= 0 {
-		return c
+	if !limits.BudgetFrom(g.ctx).Take(1, overflowCost, "overflowing cells") {
+		return c // the refusal stops the conversion
 	}
-	g.overflowBudget--
 	end := g.reach(r, c, cell)
 	g.overflows[[2]int{r, c}] = end
 	return end
@@ -124,7 +123,7 @@ func (g *grid) reach(r, c int, cell *Cell) int {
 		}
 	}
 	end := c
-	for i := 0; missing > epsilon && end+1 < maxColumns && i < maxOverflowScan; i++ {
+	for missing > epsilon && end+1 < g.colEnd {
 		if hasContent(g.cell(r, end+1)) {
 			break
 		}

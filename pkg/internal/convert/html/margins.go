@@ -769,9 +769,6 @@ func (p *prepared) marginNodes(ctx context.Context, st *css.Style, index, pages 
 	}
 	text := p.counterText(st, index, pages)
 	for _, it := range st.Content.Items {
-		if sb.Len() > maxGeneratedBytes {
-			break
-		}
 		switch it.Kind {
 		case css.ItemString:
 			sb.WriteString(it.Text)

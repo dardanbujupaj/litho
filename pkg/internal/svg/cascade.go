@@ -6,18 +6,7 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
-
-	"github.com/gotenberg/litho/pkg/internal/css"
 )
-
-// matcherState wraps the selector matcher the cascade shares.
-type matcherState struct {
-	m *css.Matcher
-}
-
-func newMatcherState() *matcherState {
-	return &matcherState{m: css.NewMatcher("", maxMatchSteps)}
-}
 
 // ranked is a declaration with what orders it in the cascade.
 type ranked struct {
@@ -49,7 +38,7 @@ func (d *Document) declsOf(n *html.Node) []declaration {
 	match := func(rs []rule) {
 		for i := range rs {
 			r := &rs[i]
-			spec, ok := d.matcher.m.Match(r.sel, n)
+			spec, ok := d.matcher.Match(r.sel, n)
 			if !ok {
 				continue
 			}
@@ -82,6 +71,14 @@ func (d *Document) declsOf(n *html.Node) []declaration {
 		}
 		return cmp.Compare(a.order, b.order)
 	})
+	cost := int64(len(all)) * declarationCost
+	for _, r := range all {
+		if len(r.d.value) > chargeStep {
+			// A list the style keeps, as a dash array's.
+			cost += int64(len(r.d.value)) * lengthCost
+		}
+	}
+	d.hold(cost)
 	out := make([]declaration, len(all))
 	for i, r := range all {
 		out[i] = r.d
@@ -142,6 +139,7 @@ func (d *Document) styleOf(n *html.Node, depth int) *style {
 		parent = d.styleOf(p, depth+1)
 	}
 	st := d.computeStyle(n, parent)
+	d.hold(styleCost)
 	d.mu.Lock()
 	d.domStyle[n] = st
 	d.mu.Unlock()

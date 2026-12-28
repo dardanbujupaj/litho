@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/symbolfont"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -251,6 +252,14 @@ func (b *pageBuilder) laidRegions(laid []typeset.Fragment) ([]typeset.Fragment, 
 	return root.Content, true
 }
 
+// keptRuneCost is what a character of the text a measurer keeps shaped costs
+// the memory budget, a text under longText characters holding too little to be
+// charged.
+const (
+	keptRuneCost = 64
+	longText     = 4096
+)
+
 // para returns the text s shaped in the font f, the last one shaped when it
 // is asked again: a cell's text is measured, then set. It is nil for a text
 // that cannot be shaped.
@@ -262,6 +271,12 @@ func (m *measurer) para(f font, s string) (*text.Paragraph, text.Report) {
 			return nil, text.Report{}
 		}
 		p.Release()
+		mem := limits.BudgetFrom(m.ctx)
+		mem.Release(m.lastCost)
+		m.lastCost = 0
+		if cost := int64(p.Len()) * keptRuneCost; p.Len() >= longText && mem.Take(1, cost, "text being measured") {
+			m.lastCost = cost
+		}
 		m.last, m.lastKey, m.lastReport = p, k, rep
 	}
 	return m.last, m.lastReport

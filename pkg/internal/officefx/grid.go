@@ -44,6 +44,18 @@ func PlanGrid(box typeset.Rect, sigma, morph float64) (g Grid, reduced, ok bool)
 	return Grid{Box: box, W: res.W, H: res.H, Unit: res.Scale}, res.Reduced, true
 }
 
+// fit takes g's pixels from pixels and returns it, or a coarser grid over the
+// same area once they are spent ([effect.Page.Fit]), reduced then.
+func (g Grid) fit(pixels *effect.Page) (fitted Grid, reduced bool) {
+	res := pixels.Fit(effect.Resolution{Scale: g.Unit, W: g.W, H: g.H})
+	if !res.Reduced {
+		return g, false
+	}
+	g.Box.Width, g.Box.Height = float64(res.W)/res.Scale, float64(res.H)/res.Scale
+	g.W, g.H, g.Unit = res.W, res.H, res.Scale
+	return g, true
+}
+
 // usable reports a rectangle of finite coordinates and positive sides.
 func usable(r typeset.Rect) bool {
 	return numeric.Finite(r.X) && numeric.Finite(r.Y) && numeric.Finite(r.Width) && numeric.Finite(r.Height) && r.Width > 0 && r.Height > 0

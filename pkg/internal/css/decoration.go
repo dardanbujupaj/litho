@@ -5,13 +5,7 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxShadows caps the shadows of one box-shadow value: 32. Real designs
-// stack two or three; each shadow is a path or a blurred raster the layout
-// engine paints. Anti-DoS guard, not spec-mandated.
-const maxShadows = 32
 
 // snapBorderWidth snaps a width in points as a border width (CSS Values 4,
 // 6.1.1, "snap as a border width"), one CSS pixel standing for a device
@@ -137,10 +131,6 @@ func parseBoxShadow(v []token, c *declCtx) (any, bool) {
 		return []shadowSpec(nil), true
 	}
 	layers := splitCommas(v)
-	if len(layers) > maxShadows {
-		c.warn(warn.CSSUnsupported, warn.Approximated, "box-shadow: only the first %d shadows are drawn", maxShadows)
-		layers = layers[:maxShadows]
-	}
 	out := make([]shadowSpec, 0, len(layers))
 	for _, l := range layers {
 		s, ok := parseShadow(l)

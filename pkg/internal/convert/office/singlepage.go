@@ -44,3 +44,10 @@ func SinglePageCut(limit float64) typeset.Warning {
 		Message: fmt.Sprintf("the content past %.0f points, the tallest single page, is left out", limit),
 	}
 }
+
+// SinglePageTooLarge returns the error of a single page whose content passes
+// limit, the longest side a page has in a file of the version asked for: no
+// setting raises it, and nothing past it would print.
+func SinglePageTooLarge(limit float64) error {
+	return fmt.Errorf("%w: the content of a single page is longer than %.0f points, the longest page", limits.ErrInputTooLarge, limit)
+}

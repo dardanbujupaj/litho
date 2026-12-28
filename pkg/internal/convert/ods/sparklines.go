@@ -1,22 +1,16 @@
 package ods
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxSparklines caps the sparklines one document places. Anti-DoS guard,
-// not spec-mandated: each is a drawing of its own, and a dashboard holds
-// a few hundred.
-const maxSparklines = 4096
 
 // sparklines reads the calcext:sparkline-groups element el of the table
 // sh, the sparklines Calc writes (calcext:sparkline-group with its
@@ -44,10 +38,6 @@ func (r *reader) sparklines(ts *tableState, el *odf.Element) {
 			if !ok || at.whole {
 				continue
 			}
-			if r.sparks >= maxSparklines {
-				r.warn("too-many-sparklines", warn.LimitReached, warn.Omitted, fmt.Sprintf("sparklines past %d are not drawn", maxSparklines))
-				return
-			}
 			r.sparks++
 			last = max(last, at.row)
 			to := sheet.Anchor{Row: at.row + 1, Column: at.col + 1}
@@ -58,7 +48,9 @@ func (r *reader) sparklines(ts *tableState, el *odf.Element) {
 			refs = append(refs, strings.TrimSpace(sp.A(nsCalcExt, "data-range")))
 		}
 		g.Count = len(refs)
-		g.Values = func(i int) []chart.Value { return r.rangeValues(refs[i]) }
+		g.Values = func(i int) []chart.Value {
+			return sheet.ReleaseChartValues(limits.BudgetFrom(r.ctx), r.rangeValues(refs[i]))
+		}
 	}
 }
 

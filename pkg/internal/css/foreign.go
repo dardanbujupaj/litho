@@ -15,7 +15,7 @@ import (
 // ok false for anything else, surrounding white space allowed. A colour
 // function that refers to currentColor resolves against opaque black.
 func ParseColor(s string) (c Color, current, ok bool) {
-	toks, _ := parseComponentValues(s)
+	toks, _ := parseComponentValues(s, nil)
 	toks = significant(toks)
 	if len(toks) != 1 {
 		return Color{}, false, false
@@ -41,14 +41,11 @@ type Selector struct {
 // not match: the rule it heads is then dropped (CSS Syntax 3, 9). A
 // selector that targets a pseudo-element never matches an element.
 func ParseSelector(src string) (*Selector, bool) {
-	if len(src) > maxStylesheetBytes {
+	toks, ok := parseComponentValues(src, nil)
+	if !ok {
 		return nil, false
 	}
-	toks, p := parseComponentValues(src)
-	if p.tz.over || p.deep {
-		return nil, false
-	}
-	list, err := parseSelectorList(trimWS(toks), 0, false)
+	list, err := parseSelectorList(trimWS(toks), false)
 	if err != nil {
 		return nil, false
 	}
@@ -56,18 +53,17 @@ func ParseSelector(src string) (*Selector, bool) {
 }
 
 // Matcher matches [Selector] values against the elements of one x/net/html
-// tree under a step budget. It caches what the structural pseudo-classes
+// tree. It caches what the structural pseudo-classes
 // read, so it must not outlive changes to the tree. It is not safe for
 // concurrent use.
 type Matcher struct {
 	m *matcher
 }
 
-// NewMatcher returns a [Matcher] that spends at most maxSteps compound
-// tests over its life; past them every match fails. lang is the document
-// language :lang() falls back to, "" for none.
-func NewMatcher(lang string, maxSteps int) *Matcher {
-	return &Matcher{m: newMatcher(lang, maxSteps, false, nil)}
+// NewMatcher returns a [Matcher]. lang is the document language :lang()
+// falls back to, "" for none.
+func NewMatcher(lang string) *Matcher {
+	return &Matcher{m: newMatcher(lang, 0, false, nil)}
 }
 
 // Match reports whether the element n matches one of the selectors of s,
@@ -89,6 +85,3 @@ func (m *Matcher) Match(s *Selector, n *html.Node) (uint32, bool) {
 	}
 	return best, ok
 }
-
-// Exhausted reports whether the matcher ran out of steps.
-func (m *Matcher) Exhausted() bool { return m.m.over }

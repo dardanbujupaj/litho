@@ -896,9 +896,7 @@ func (e *engine) noteLinks(res *Result, used map[*typeset.StructElem]bool) {
 			r := pl.rect
 			rect := typeset.Rect{X: pb.Bleed + pb.Margin[css.Left] + r.X, Y: pb.Bleed + pb.Margin[css.Top] + top + r.Y, Width: r.Width, Height: r.Height}
 			if pl.lk.comment != nil {
-				if !addComment(res.Pages[k], pl.lk, rect, used) {
-					e.warnCommentCap()
-				}
+				e.addComment(res.Pages[k], pl.lk, rect, used)
 				continue
 			}
 			l, ok := e.resolveLink(pl)

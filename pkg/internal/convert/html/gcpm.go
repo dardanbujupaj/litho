@@ -12,18 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxNamedStringBytes bounds the value of one named string: 4 KiB.
-// Anti-DoS guard, not spec-mandated: a running header shows a title, and
-// each value is laid out on every page that shows it.
-const maxNamedStringBytes = 4 << 10
-
-// maxAssignments bounds the named string assignments and running elements
-// a document records: 65,536. Anti-DoS guard, not spec-mandated: a book
-// sets a string per heading, a few hundred, and every page scans them.
-const maxAssignments = 1 << 16
 
 // assignment is one value a named string or a running element takes in
 // document order (CSS GCPM 3, 1): its name, the anchor that says where it
@@ -81,12 +70,6 @@ type counterMark struct {
 	before, after [][]int
 }
 
-// maxCounterMarks bounds the counter marks of a document: 65,536.
-// Anti-DoS guard, not spec-mandated: a mark is recorded where a counter a
-// page-margin box reads changes, once per chapter or section of a book,
-// and every page scans them.
-const maxCounterMarks = 1 << 16
-
 // gcpmID returns an anchor ID no element of the document carries.
 func (b *builder) gcpmID() string {
 	for {
@@ -98,14 +81,10 @@ func (b *builder) gcpmID() string {
 	}
 }
 
-// record adds the assignment a to list, false past [maxAssignments].
-func (b *builder) record(list *[]assignment, a assignment) bool {
-	if len(b.gcpm.strings)+len(b.gcpm.running) >= maxAssignments {
-		b.warnOnce(warn.LimitReached, warn.Omitted, "gcpm", fmt.Sprintf("more than %d named strings and running elements; the others were left out", maxAssignments))
-		return false
-	}
+// record adds the assignment a to list.
+func (b *builder) record(list *[]assignment, a assignment) {
+	b.hold(entryCost)
 	*list = append(*list, a)
-	return true
 }
 
 // runAway takes the element n, built as node and styled st, out of the
@@ -117,9 +96,7 @@ func (b *builder) runAway(n *dom.Node, node *layout.Node, st *css.Style) *layout
 	id := b.gcpmID()
 	// The empty inline box that stays has no margin of its own.
 	a := assignment{name: st.Running, id: id, node: node, lead: b.lead(n, 0), paged: b.gcpm.pagedIn(node, 0)}
-	if !b.record(&b.gcpm.running, a) {
-		return nil
-	}
+	b.record(&b.gcpm.running, a)
 	node.ID = ""
 	b.movedTarget(n, id)
 	return &layout.Node{Kind: layout.Element, Style: anonInline(st), ID: id}
@@ -140,72 +117,67 @@ func (b *builder) setStrings(n *dom.Node, node *layout.Node, st *css.Style, befo
 	lead := b.lead(n, own)
 	for _, ns := range st.StringSet {
 		v := b.contentText(n, node, ns.Items, before, after)
-		if !b.record(&b.gcpm.strings, assignment{name: ns.Name, id: node.ID, value: v, lead: lead}) {
-			return
-		}
+		b.record(&b.gcpm.strings, assignment{name: ns.Name, id: node.ID, value: v, lead: lead})
 	}
 }
 
 // contentText returns the text the content list items of string-set or
 // bookmark-label build on the element n, built as node, whose ::before and
 // ::after nodes are before and after (CSS GCPM 3, 1.1.1; CSS Generated
-// Content 3, 8.2), from the counters in scope on the element, at most
-// [maxNamedStringBytes] bytes.
+// Content 3, 8.2), from the counters in scope on the element.
 func (b *builder) contentText(n *dom.Node, node *layout.Node, items []css.ContentItem, before, after *layout.Node) string {
 	var sb strings.Builder
+	write := func(s string) {
+		if b.hold(int64(len(s))) {
+			sb.WriteString(s)
+		}
+	}
 	for _, it := range items {
 		switch it.Kind {
 		case css.ItemString:
-			sb.WriteString(it.Text)
+			write(it.Text)
 		case css.ItemAttr:
 			if v, ok := attr(n, it.Text); ok {
-				sb.WriteString(v)
+				write(v)
 			} else {
-				sb.WriteString(it.Fallback)
+				write(it.Fallback)
 			}
 		case css.ItemCounter:
 			v := 0
 			if in := b.counters.innermost(it.Text); in != nil {
 				v = in.value
 			}
-			sb.WriteString(counterText(b.counterStyles, it.Style, it.StyleName, v))
+			write(counterText(b.counterStyles, it.Style, it.StyleName, v))
 		case css.ItemCounters:
 			for i, v := range b.counters.values(it.Text) {
 				if i > 0 {
-					sb.WriteString(it.Separator)
+					write(it.Separator)
 				}
-				sb.WriteString(counterText(b.counterStyles, it.Style, it.StyleName, v))
+				write(counterText(b.counterStyles, it.Style, it.StyleName, v))
 			}
 		case css.ItemContent:
 			// content() collapses white space as white-space: normal
 			// lays it out (CSS GCPM 3, 2.1.1.1).
 			switch it.Text {
 			case "before":
-				sb.WriteString(collapse(nodeText(before)))
+				write(collapse(nodeText(before)))
 			case "after":
-				sb.WriteString(collapse(nodeText(after)))
+				write(collapse(nodeText(after)))
 			case "first-letter":
-				sb.WriteString(firstLetter(collapse(domText(n))))
+				write(firstLetter(collapse(textContent(n))))
 			case "marker":
 				if node.Marker != nil {
-					sb.WriteString(collapse(nodeText(node.Marker)))
+					write(collapse(nodeText(node.Marker)))
 				}
 			default:
-				sb.WriteString(collapse(domText(n)))
+				write(collapse(textContent(n)))
 			}
 		case css.ItemOpenQuote, css.ItemCloseQuote, css.ItemNoOpenQuote, css.ItemNoCloseQuote,
 			css.ItemImage, css.ItemLeader, css.ItemNamedString, css.ItemElement,
 			css.ItemTargetCounter, css.ItemTargetCounters, css.ItemTargetText:
 		}
-		if sb.Len() > maxNamedStringBytes {
-			break
-		}
 	}
-	v := sb.String()
-	if len(v) > maxNamedStringBytes {
-		v = strings.ToValidUTF8(v[:maxNamedStringBytes], "")
-	}
-	return v
+	return sb.String()
 }
 
 // lead returns how far below the page area's top the box of the element n
@@ -337,7 +309,7 @@ func (b *builder) trackedValues() [][]int {
 // element records what changed.
 func (b *builder) markCounters(n *dom.Node, st *css.Style, before [][]int) {
 	g := &b.gcpm
-	if len(g.marks) >= maxCounterMarks || n.Namespace != "" || st.Float != css.FloatNone ||
+	if n.Namespace != "" || st.Float != css.FloatNone ||
 		st.Position == css.Absolute || st.Position == css.Fixed || st.Running != "" || st.Footnote || st.Note != "" {
 		return
 	}
@@ -372,7 +344,17 @@ func (b *builder) markCounters(n *dom.Node, st *css.Style, before [][]int) {
 		}
 		b.ids[n] = id
 	}
+	b.hold(entryCost + valuesCost(before) + valuesCost(after))
 	g.marks = append(g.marks, counterMark{id: id, before: before, after: after})
+}
+
+// valuesCost returns what the counter values vals take.
+func valuesCost(vals [][]int) int64 {
+	n := int64(0)
+	for _, v := range vals {
+		n += 24 + 8*int64(len(v))
+	}
+	return n
 }
 
 // countersAt returns the values of the tracked counter of index i at the
@@ -403,7 +385,7 @@ func nodeText(n *layout.Node) string {
 	}
 	var sb strings.Builder
 	stack := []*layout.Node{n}
-	for len(stack) > 0 && sb.Len() <= maxNamedStringBytes {
+	for len(stack) > 0 {
 		c := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if c.Kind == layout.Text {
@@ -411,28 +393,6 @@ func nodeText(n *layout.Node) string {
 		}
 		for _, v := range slices.Backward(c.Children) {
 			stack = append(stack, v)
-		}
-	}
-	return sb.String()
-}
-
-// domText returns the text content of the element n (DOM Standard,
-// 4.4, textContent), past [maxNamedStringBytes] cut.
-func domText(n *dom.Node) string {
-	var sb strings.Builder
-	stack := []*dom.Node{n}
-	for len(stack) > 0 && sb.Len() <= maxNamedStringBytes {
-		c := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if c.Type == dom.TextNode {
-			sb.WriteString(c.Data)
-		}
-		var kids []*dom.Node
-		for k := c.FirstChild; k != nil; k = k.NextSibling {
-			kids = append(kids, k)
-		}
-		for _, kid := range slices.Backward(kids) {
-			stack = append(stack, kid)
 		}
 	}
 	return sb.String()
@@ -449,6 +409,21 @@ func firstLetter(s string) string {
 		return ""
 	}
 	return strings.TrimLeftFunc(s[pre:n], isFirstLetterSpace)
+}
+
+// firstLetterOf returns the first letter of the text of the element n
+// ([firstLetter]), kept for the references that read it again.
+func (b *builder) firstLetterOf(n *dom.Node) string {
+	if s, ok := b.letters[n]; ok {
+		return s
+	}
+	s := firstLetter(collapse(textContent(n)))
+	if b.letters == nil {
+		b.letters = map[*dom.Node]string{}
+	}
+	b.letters[n] = strings.Clone(s)
+	b.hold(entryCost)
+	return s
 }
 
 // pick returns the assignment of name in list that a page-margin box of

@@ -7,14 +7,19 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// MaxPoints caps the points of one series a reader keeps. Anti-DoS guard,
-// not spec-mandated: Excel draws at most 32,000 points a series and 4,000
-// in a two-dimensional chart, and a point costs a few path operations.
-const MaxPoints = 32_000
+// MaxPoints is the index past which a file's count or index of points is
+// no point of a series: 16,777,216. Anti-DoS guard, not spec-mandated: it
+// is sixteen whole columns of a sheet, and Excel limits a series by the
+// memory it has. It keeps the arithmetic on counts and indices small; the
+// points under it are charged to the conversion's budget before a reader
+// makes room for them.
+const MaxPoints = 1 << 24
 
-// MaxSeries caps the series of one chart a reader keeps. Anti-DoS guard,
-// not spec-mandated: Excel allows 255 series a chart.
-const MaxSeries = 255
+// MaxSeriesIndex is the index the automatic colors and markers of a series
+// stop counting at. Anti-DoS guard, not spec-mandated: it only keeps the
+// arithmetic on a file's index small, eight times the 255 series Excel
+// allows a chart.
+const MaxSeriesIndex = 2040
 
 // ValueKind says what a [Value] holds.
 type ValueKind uint8

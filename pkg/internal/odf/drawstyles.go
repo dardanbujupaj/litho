@@ -117,10 +117,11 @@ type StrokeDash struct {
 	Relative                           bool
 }
 
-// maxDashDots bounds a stroke dash's dot counts: 32. Anti-DoS guard, not
-// spec-mandated: LibreOffice's dialog offers up to 99 but its presets use
-// three at most, and each dot costs two entries of a dash array.
-const maxDashDots = 32
+// maxDashDots bounds a stroke dash's dot counts: 10,000. Anti-DoS guard,
+// not spec-mandated: each dot costs two entries of a dash array, and a dot
+// and its gap take 1.5 points at least of an absolute dash
+// ([smallestDash]), so as many run past the longest page.
+const maxDashDots = 10_000
 
 // NewDrawStyles indexes the drawing styles of p: those of styles.xml's
 // office:styles, then content.xml's, which LibreOffice never writes but a

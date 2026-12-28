@@ -24,7 +24,7 @@ func TestOfPieSecond_Splits(t *testing.T) {
 		{"none", OfPie{Split: SplitValue, SplitAt: 0}, nil},
 		{"all", OfPie{Split: SplitPosition, SplitAt: 1e300}, nil},
 	}
-	rd := &renderer{c: &Chart{}}
+	rd := &renderer{ctx: context.Background(), c: &Chart{}}
 	for _, tt := range tests {
 		got := rd.ofPieSecond(&tt.o, vals, vals.Len())
 		if len(got) != len(tt.want) {
@@ -133,20 +133,20 @@ func TestRender_OfPieSplittingNothingDrawsAPie(t *testing.T) {
 }
 
 func TestOfPieSecond_ManyCustomPointsStayLinear(t *testing.T) {
-	vals := Data{Values: make([]Value, MaxPoints), Cached: true}
+	vals := Data{Values: make([]Value, manyPoints), Cached: true}
 	o := &OfPie{Split: SplitCustom}
-	for i := range MaxPoints {
+	for i := range manyPoints {
 		vals.Values[i] = Num(1)
 		if i%2 == 0 {
 			o.Custom = append(o.Custom, i)
 		}
 	}
 	start := time.Now()
-	second := (&renderer{c: &Chart{}}).ofPieSecond(o, vals, MaxPoints)
+	second := (&renderer{ctx: context.Background(), c: &Chart{}}).ofPieSecond(o, vals, manyPoints)
 	if d := time.Since(start); d > testlimit.Duration(time.Second) {
 		t.Errorf("splitting took %v", d)
 	}
-	if len(second) != MaxPoints || !second[0] || second[1] {
+	if len(second) != manyPoints || !second[0] || second[1] {
 		t.Errorf("custom split of every other point: %v", second[:2])
 	}
 }

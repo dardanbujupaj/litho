@@ -7,21 +7,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxContentItems bounds the items of one content value: 256. Anti-DoS
-// guard, not spec-mandated: a generated label holds a few items, and each
-// one costs a counter lookup per pseudo-element.
-const maxContentItems = 256
-
-// maxCounterOps bounds the counters one counter-reset, counter-increment
-// or counter-set value names: 64. Anti-DoS guard, not spec-mandated: a
-// document scopes a handful of counters per element, and the converter
-// walks every one of them on every element that carries the value.
-const maxCounterOps = 64
-
-// maxQuoteDepth bounds the quote pairs of a quotes value: 32. Anti-DoS
-// guard, not spec-mandated: quotes nest a few levels deep.
-const maxQuoteDepth = 32
-
 // contentProp defines content (CSS Generated Content 3, 1.1).
 func contentProp() propDef {
 	return propDef{
@@ -77,7 +62,7 @@ func parseContent(v []token, c *declCtx) (any, bool) {
 			break
 		}
 	}
-	if len(items) == 0 || len(items) > maxContentItems {
+	if len(items) == 0 {
 		return nil, false
 	}
 	out := Content{Kind: ContentList, Items: make([]ContentItem, 0, len(items))}
@@ -356,9 +341,6 @@ func counterProp(name string, def int, f func(*Style) *[]CounterOp) propDef {
 						i++
 					}
 				}
-				if len(out) == maxCounterOps {
-					return nil, false
-				}
 				out = append(out, op)
 			}
 			return out, len(out) > 0
@@ -389,7 +371,7 @@ func quotesProp() propDef {
 				}
 				return nil, false
 			}
-			if len(v) == 0 || len(v)%2 != 0 || len(v) > 2*maxQuoteDepth {
+			if len(v) == 0 || len(v)%2 != 0 {
 				return nil, false
 			}
 			q := Quotes{Pairs: make([][2]string, 0, len(v)/2)}

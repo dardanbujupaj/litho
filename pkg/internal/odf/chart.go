@@ -24,11 +24,6 @@ const (
 	NSChartOOO = "http://openoffice.org/2010/chart"
 )
 
-// maxTableCells caps the cells of a chart's embedded table read.
-// Anti-DoS guard, not spec-mandated: a chart draws at most a few thousand
-// points, and a repeated row or column expands to that many cells.
-const maxTableCells = 1 << 18
-
 // chartFont is the font family LibreOffice gives chart text that names
 // none.
 const chartFont = "Liberation Sans"
@@ -328,7 +323,7 @@ func (r *chartReader) read(ch *Element) {
 	chStyle := ch.A(NSChart, "style-name")
 	r.textDefault = r.textStyle(chStyle, chart.TextStyle{Families: []string{chartFont}, Size: 10, Color: typeset.Black})
 	c.Area = chart.Frame{Fill: r.fill(chStyle, &chart.Paint{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}), Border: r.lineOf(chStyle, nil)}
-	r.table = readLocalTable(ch.Child(NSTable, "table"))
+	r.table = readLocalTable(ch.Child(NSTable, "table"), r.mem)
 	// LibreOffice names the pivot table a chart draws on its chart:chart,
 	// an extension of ODF 1.3 its converters resolve.
 	c.PivotSource = ch.A(NSLOExt, "data-pilot-source")
@@ -651,10 +646,6 @@ func (r *chartReader) plotArea(ch, pa *Element) {
 	groups := map[string]*chart.Group{}
 	var order []string
 	for i, se := range pa.All(NSChart, "series") {
-		if len(order) > 0 && len(groups[order[0]].Series) >= chart.MaxSeries {
-			r.warn(warn.LimitReached, warn.Omitted, "series past the chart's limit are not drawn")
-			break
-		}
 		sClass := strings.TrimPrefix(se.A(NSChart, "class"), "chart:")
 		if sClass == "" {
 			sClass = class
@@ -1108,7 +1099,7 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 		}
 	}
 	for _, rc := range se.All(NSChart, "regression-curve") {
-		if t, ok := r.trendline(rc.A(NSChart, "style-name")); ok && len(s.Trendlines) < maxTrendlines {
+		if t, ok := r.trendline(rc.A(NSChart, "style-name")); ok {
 			s.Trendlines = append(s.Trendlines, t)
 		}
 		if eq := rc.Child(NSChart, "equation"); eq != nil && (eq.A(NSChart, "display-equation") == "true" || eq.A(NSChart, "display-r-square") == "true") {
@@ -1116,7 +1107,7 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 		}
 	}
 	for _, ei := range se.All(NSChart, "error-indicator") {
-		if e, ok := r.errorBars(ei); ok && len(s.ErrorBars) < maxTrendlines {
+		if e, ok := r.errorBars(ei); ok {
 			s.ErrorBars = append(s.ErrorBars, e)
 		}
 	}
@@ -1200,10 +1191,6 @@ func (r *chartReader) marker(name string, kind chart.Kind) chart.Marker {
 	}
 	return m
 }
-
-// maxTrendlines caps the regression curves of one series. Anti-DoS guard,
-// not spec-mandated: LibreOffice offers one a series, Office a few.
-const maxTrendlines = 16
 
 // trendline reads the regression curve of style name (ODF 1.3 Part 3,
 // 11.15 chart:regression-curve; 20.86 chart:regression-type and the

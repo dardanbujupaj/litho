@@ -92,7 +92,7 @@ func TestParse_ReadsTheTitleOfAnEMF(t *testing.T) {
 		{"Program", 7, ""},
 		{"Program\x00Title\x00\x00", 1 << 31, ""},
 		{"", 0, ""},
-		{"P\x00" + strings.Repeat("x", maxTitleChars), maxTitleChars + 2, strings.Repeat("x", maxTitleChars-2)},
+		{"P\x00" + strings.Repeat("x", 5000), 5002, strings.Repeat("x", 5000)},
 	} {
 		if got := parseOK(t, withDescription(e, tc.description, tc.n)).Title; got != tc.want {
 			t.Errorf("%q: title %q, want %q", tc.description, got, tc.want)

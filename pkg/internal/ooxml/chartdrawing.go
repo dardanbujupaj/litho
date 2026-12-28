@@ -14,7 +14,7 @@ import (
 // presentation drawings' elements of the same names hold.
 const NSChartDrawing = "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing"
 
-// MaxChartShapes caps the anchors read from a chart's drawing part.
+// MaxChartShapes caps the anchors [ChartShapes] returns.
 // Anti-DoS guard, not spec-mandated: a chart carries a few callouts and
 // arrows.
 const MaxChartShapes = 256
@@ -32,18 +32,21 @@ type ChartShape struct {
 	Objects []*Element
 }
 
-// ChartShapes reads the anchors of a chart drawing part's root
-// (21.3.2.18 userShapes): each relSizeAnchor (21.3.2.21) placed by its
-// from and to markers, each absSizeAnchor marked. It reads at most
-// [MaxChartShapes] anchors and reports whether the root holds more.
+// ChartShapes returns the first [MaxChartShapes] of [AllChartShapes] and
+// reports whether the root holds more.
 func ChartShapes(root *Element) ([]ChartShape, bool) {
+	all := AllChartShapes(root)
+	return all[:min(len(all), MaxChartShapes)], len(all) > MaxChartShapes
+}
+
+// AllChartShapes reads the anchors of a chart drawing part's root
+// (21.3.2.18 userShapes): each relSizeAnchor (21.3.2.21) placed by its
+// from and to markers, each absSizeAnchor marked.
+func AllChartShapes(root *Element) []ChartShape {
 	var out []ChartShape
 	for _, a := range root.Kids() {
 		if a.Space != NSChartDrawing || a.Local != "relSizeAnchor" && a.Local != "absSizeAnchor" {
 			continue
-		}
-		if len(out) == MaxChartShapes {
-			return out, true
 		}
 		s := ChartShape{Absolute: a.Local == "absSizeAnchor"}
 		s.X, s.Y = chartFraction(a.Child(NSChartDrawing, "from"))
@@ -62,7 +65,7 @@ func ChartShapes(root *Element) ([]ChartShape, bool) {
 		}
 		out = append(out, s)
 	}
-	return out, false
+	return out
 }
 
 // chartFraction reads the x and y of a chart drawing's marker (21.3.2.22

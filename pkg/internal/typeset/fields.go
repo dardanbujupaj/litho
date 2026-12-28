@@ -49,8 +49,7 @@ type Field struct {
 	// underscore. Two fields of one name share one value in a reader, so
 	// the backend writes a field whose name an earlier field of another
 	// group took with a suffix, "_2", "_3" and so on; the radio buttons
-	// of one name stay one group. Empty is written as "Field". It holds
-	// at most [MaxFieldText] bytes.
+	// of one name stay one group. Empty is written as "Field".
 	Name string
 	// Description is the field's alternate name, /TU (12.7.3.1, Table
 	// 220), what a reader shows as its tooltip and a screen reader speaks
@@ -101,28 +100,24 @@ type Field struct {
 	Parent *StructElem
 }
 
-// MaxFieldText bounds the bytes of a field's [Field.Name],
-// [Field.Description], [Field.Value] and each of its [Field.Options].
-// Anti-DoS guard, not spec-mandated: ISO 32000-1, Annex C.2 bounds a
-// string at 32767 bytes, which a value written as UTF-16 takes at 16 KiB
-// of UTF-8, and no form control holds more text than a page shows.
+// MaxFieldText is how many bytes of a field's [Field.Name],
+// [Field.Description], [Field.Value] and each of its [Field.Options] a
+// converter of text documents and slides keeps. Written as UTF-16 they take
+// 32,767 bytes, the longest string of a content stream (ISO 32000-1, Annex
+// C.2); any other string may be longer, but in PDF/A (ISO 19005-2, 6.1.13).
 const MaxFieldText = 16 << 10
 
-// MaxFieldOptions bounds the [Field.Options] of one field. Anti-DoS guard,
-// not spec-mandated: Annex C.2 bounds an array at 8191 elements, and a
-// list a reader scrolls holds tens of items.
+// MaxFieldOptions is how many of the [Field.Options] of one field a converter
+// of text documents and slides keeps: the longest array of ISO 32000-1, Annex
+// C.2.
 const MaxFieldOptions = 8191
 
-// MaxFieldsPerPage bounds the fields of one page. Anti-DoS guard, not
-// spec-mandated: each field writes a widget, one or two appearance
-// streams and an entry in the page's /Annots, which Annex C.2 bounds at
-// 8191 elements with the links.
+// MaxFieldsPerPage is how many fields of one page a converter of text
+// documents and slides keeps.
 const MaxFieldsPerPage = 4096
 
-// MaxFields bounds the fields of a document, which /AcroForm /Fields lists
-// at the end. Anti-DoS guard, not spec-mandated: the list is held until
-// the file is written, a reference a field, and a long form holds a few
-// thousand fields.
+// MaxFields is how many fields of a document a converter of text documents and
+// slides keeps.
 const MaxFields = 100_000
 
 // onState returns the name of the on state of f.
@@ -153,14 +148,8 @@ func (v *validator) field(ctx context.Context, f *Field) error {
 	if !finiteRect(f.Rect) || f.Rect.Width <= 0 || f.Rect.Height <= 0 || f.Rect.Width > maxPageSize || f.Rect.Height > maxPageSize {
 		return fmt.Errorf("%w: rectangle %v", ErrInvalidField, f.Rect)
 	}
-	if len(f.Options) > MaxFieldOptions {
-		return fmt.Errorf("%w: %d options, at most %d", ErrLimitExceeded, len(f.Options), MaxFieldOptions)
-	}
 	texts := append([]string{f.Name, f.Description, f.Value, f.OnState}, f.Options...)
 	for _, s := range texts {
-		if len(s) > MaxFieldText {
-			return fmt.Errorf("%w: a text of %d bytes, at most %d", ErrLimitExceeded, len(s), MaxFieldText)
-		}
 		if !utf8.ValidString(s) {
 			return fmt.Errorf("%w: text %q is not UTF-8", ErrInvalidField, s)
 		}

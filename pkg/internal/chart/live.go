@@ -3,7 +3,6 @@ package chart
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // live returns c with the data of its series read from the cells their
@@ -87,26 +86,19 @@ func (c *Chart) nameFromCells(ref string) (string, bool) {
 	if len(vals) == 0 {
 		return "", false
 	}
-	d := Data{Values: vals[:min(len(vals), MaxPoints)]}
+	d := Data{Values: vals}
 	var b strings.Builder
-	n := 0
-	for i := 0; i < d.Len() && n < maxLabelRunes; i++ {
+	for i := range d.Len() {
 		t := d.label(i, c.Locale)
 		if t == "" {
 			continue
 		}
 		if b.Len() > 0 {
 			b.WriteByte(' ')
-			n++
 		}
 		b.WriteString(t)
-		n += utf8.RuneCountInString(t)
 	}
-	name := b.String()
-	if n > maxLabelRunes {
-		name = string([]rune(name)[:maxLabelRunes])
-	}
-	return name, true
+	return b.String(), true
 }
 
 // textAsZero returns vals with each text that is not a number read as 0
@@ -151,9 +143,6 @@ func (c *Chart) fromCells(d Data) Data {
 	vals := c.Cells(d.Ref)
 	if vals == nil {
 		return d
-	}
-	if len(vals) > MaxPoints {
-		vals = vals[:MaxPoints]
 	}
 	if c.Rules == OfficeRules {
 		vals = textAsZero(vals, d.Values)

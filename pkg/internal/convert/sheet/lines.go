@@ -127,9 +127,14 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 	}
 }
 
+// maxHiddenScan bounds how many hidden rows or columns a border looks past
+// for the row or column it shares its edge with. Anti-DoS guard, not
+// spec-mandated: past them the edge is drawn as its own cell states it.
+const maxHiddenScan = 256
+
 // nextRow returns the first row after r that is not hidden.
 func (b *pageBuilder) nextRow(r int) int {
-	for i := r + 1; i < maxRows && i <= r+maxOverflowScan; i++ {
+	for i := r + 1; i < b.g.rowEnd && i <= r+maxHiddenScan; i++ {
 		if !b.g.rowHidden(i) {
 			return i
 		}
@@ -139,7 +144,7 @@ func (b *pageBuilder) nextRow(r int) int {
 
 // nextCol returns the first column after c that is not hidden.
 func (b *pageBuilder) nextCol(c int) int {
-	for i := c + 1; i < maxColumns && i <= c+maxOverflowScan; i++ {
+	for i := c + 1; i < b.g.colEnd && i <= c+maxHiddenScan; i++ {
 		if !b.g.colHidden(i) {
 			return i
 		}

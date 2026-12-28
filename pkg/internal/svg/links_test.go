@@ -139,8 +139,9 @@ func TestLinks_KeptOnlyWhereTheyLead(t *testing.T) {
 	}
 }
 
-// TestLinks_Bounded holds that a drawing keeps at most maxLinks links.
-func TestLinks_Bounded(t *testing.T) {
+// TestLinks_KeepsEvery holds that a drawing keeps the link of every a element
+// it instantiates.
+func TestLinks_KeepsEvery(t *testing.T) {
 	t.Parallel()
 	var sb strings.Builder
 	sb.WriteString(`<svg width="100" height="100"><defs><a id="a" href="x"><rect width="1" height="1"/></a></defs><g id="g">`)
@@ -152,7 +153,7 @@ func TestLinks_Bounded(t *testing.T) {
 		sb.WriteString(`<use href="#g"/>`)
 	}
 	sb.WriteString(`</svg>`)
-	if got := linksOf(t, sb.String(), nil, 100, 100); len(got) != maxLinks {
-		t.Errorf("%d links, want %d", len(got), maxLinks)
+	if got := linksOf(t, sb.String(), nil, 100, 100); len(got) != 51*50 {
+		t.Errorf("%d links, want %d", len(got), 51*50)
 	}
 }

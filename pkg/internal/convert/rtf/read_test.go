@@ -259,7 +259,7 @@ func TestPicture_Data(t *testing.T) {
 		`{\pict\pngblip 8950\par}`,
 	} {
 		r := read(t, `{\rtf1`+src+`}`)
-		got, err := r.pkg.Read("word/media/picture1")
+		got, err := r.pkg.Read(t.Context(), "word/media/picture1")
 		if err != nil || string(got) != "\x89\x50" {
 			t.Errorf("%s: %x, %v", src, got, err)
 		}

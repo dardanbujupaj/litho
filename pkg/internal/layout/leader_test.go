@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // leaderNode returns a leader of string s in colour c, as the converter
@@ -105,6 +107,30 @@ func TestLeader_WordBreak(t *testing.T) {
 			}
 			if got := tagged.String(); got != tc.want {
 				t.Errorf("tagged text %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestLeader_LongStringIsCharged checks that the copies of a leader are
+// charged by the length of its string: a narrow string of many characters
+// fits its line as often as a short one.
+func TestLeader_LongStringIsCharged(t *testing.T) {
+	t.Parallel()
+	red2 := sty(font(2), fg(red))
+	for _, tc := range []struct {
+		name    string
+		joiners int
+		refused bool
+	}{{"short", 0, false}, {"long", 10_000, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+			defer done()
+			root := doc(el(red2, txt(red2, "X"), leaderNode("X"+strings.Repeat("\u200d", tc.joiners), blue)))
+			_, err := Layout(ctx, root, ahem(t), Options{Page: page(2000, 20)})
+			if refused := err != nil && limits.Field(err) == "MaxConvertMemoryBytes" && strings.Contains(err.Error(), "the copies of a leader"); refused != tc.refused || err != nil && !refused {
+				t.Errorf("refused %v (%v), want %v", refused, err, tc.refused)
 			}
 		})
 	}

@@ -2,6 +2,7 @@ package limits
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -184,7 +185,8 @@ func (b *Budget) Strict() bool {
 
 // CheckPicture checks a picture of w by h pixels against
 // [models.Limits.MaxImagePixels], failing with an error wrapping
-// [ErrPictureTooLarge] past it or for a side that is not positive. A
+// [ErrPictureTooLarge] past it, or [ErrPictureEmpty] for a side that is not
+// positive. A
 // picture written as it is (a JPEG) is checked and costs nothing more; a
 // decoded one is charged by [Budget.ChargePicture].
 //
@@ -194,7 +196,7 @@ func (b *Budget) Strict() bool {
 // conversion.
 func (b *Budget) CheckPicture(w, h int) error {
 	if w <= 0 || h <= 0 {
-		return fmt.Errorf("%w: a %d by %d picture", ErrPictureTooLarge, w, h)
+		return fmt.Errorf("%w: %d by %d pixels", ErrPictureEmpty, w, h)
 	}
 	if capPx := b.Limits().MaxImagePixels; int64(w)*int64(h) > capPx {
 		if b.Strict() {
@@ -203,6 +205,18 @@ func (b *Budget) CheckPicture(w, h int) error {
 		return fmt.Errorf("%w: a %d by %d picture, past %d pixels", ErrPictureTooLarge, w, h, capPx)
 	}
 	return nil
+}
+
+// RefusePicture ends the conversion for err, which wraps
+// [ErrPictureTooLarge], the pixel cap's refusal of a picture that cannot be
+// read reduced: left out, it would be missing from the output. It returns the
+// refusal, which wraps [ErrPictureLimit]. Any other error is returned as it
+// is.
+func (b *Budget) RefusePicture(err error) error {
+	if !errors.Is(err, ErrPictureTooLarge) {
+		return err
+	}
+	return b.Refuse(fmt.Errorf("%w: %w", ErrPictureLimit, err))
 }
 
 // ReducedPicturePixels returns the most pixels a picture read reduced
@@ -233,8 +247,8 @@ func (b *Budget) PictureDecodeFits(cost int64) bool {
 
 // ChargePicture checks a picture of w by h pixels of colour model m, the model
 // its header names, against [models.Limits.MaxImagePixels], failing with an
-// error wrapping [ErrPictureTooLarge] past it or for a side that is not
-// positive, and charges its decoded pixels ([PixelCost] each) before it is
+// error wrapping [ErrPictureTooLarge] past it or [ErrPictureEmpty] for a side
+// that is not positive, and charges its decoded pixels ([PixelCost] each) before it is
 // decoded. It returns what it charged, for the caller to release once the
 // decoded picture is dropped.
 func (b *Budget) ChargePicture(w, h int, m color.Model) (int64, error) {

@@ -114,8 +114,11 @@ func TestBudget_ChargePicture(t *testing.T) {
 	if _, err := b.ChargePicture(11, 10, color.NRGBAModel); !errors.Is(err, limits.ErrPictureTooLarge) || b.Err() != nil {
 		t.Errorf("past the pixel cap: %v, budget %v", err, b.Err())
 	}
-	if _, err := b.ChargePicture(0, 10, color.NRGBAModel); !errors.Is(err, limits.ErrPictureTooLarge) {
+	if _, err := b.ChargePicture(0, 10, color.NRGBAModel); !errors.Is(err, limits.ErrPictureEmpty) {
 		t.Errorf("empty: %v", err)
+	}
+	if err := b.RefusePicture(limits.ErrPictureEmpty); !errors.Is(err, limits.ErrPictureEmpty) || b.Err() != nil {
+		t.Errorf("an empty picture ends the conversion: %v, budget %v", err, b.Err())
 	}
 	if _, err := b.ChargePicture(10, 10, color.NRGBA64Model); !errors.Is(err, limits.ErrMemoryBudget) {
 		t.Errorf("deep past the budget: %v", err)

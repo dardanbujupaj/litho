@@ -51,6 +51,7 @@ func Parse(ctx context.Context, data []byte, opts Options) (*Picture, error) {
 	if err == nil {
 		err = p.fatal
 	}
+	p.dropSaved(0)
 	if err != nil {
 		return nil, err
 	}

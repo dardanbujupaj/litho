@@ -1,6 +1,7 @@
 package metafile
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"runtime"
@@ -270,28 +271,6 @@ func TestParse_Bitmap(t *testing.T) {
 	}
 }
 
-// TestParse_BitmapPastPictureCap checks that a bitmap past the
-// conversion's MaxImagePixels is left out with a warning, and what was
-// drawn before it is kept.
-func TestParse_BitmapPastPictureCap(t *testing.T) {
-	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxImagePixels: 100})
-	defer done()
-	e := newEMF(100, 100)
-	e.add(emrRectangle, int32(0), int32(0), int32(10), int32(10))
-	bmi := le(uint32(40), int32(20), int32(20), uint16(1), uint16(24), uint32(0), uint32(0), int32(0), int32(0), uint32(0), uint32(0))
-	bits := make([]byte, 60*20)
-	off := 8 + 72
-	e.add(emrStretchDIBits, int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(20), int32(20),
-		uint32(off), uint32(len(bmi)), uint32(off+len(bmi)), uint32(len(bits)), uint32(0), uint32(ropSrcCopy), int32(40), int32(30), bmi, bits)
-	pic, err := Parse(ctx, e.bytes(), Options{Fonts: ahem(t)})
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if len(paths(pic.frags)) != 1 || len(pic.Warnings()) != 1 || !strings.Contains(pic.Warnings()[0].Message, "bitmap is left out") {
-		t.Errorf("frags %v, warnings %v; want the rectangle and one warning", pic.frags, pic.Warnings())
-	}
-}
-
 // TestParse_MalformedRecordKeepsWhatCameBefore checks that a record that
 // does not fit its bytes ends the picture with a warning and keeps what
 // the records before it drew.
@@ -329,16 +308,28 @@ func TestParse_Refuses(t *testing.T) {
 	}
 }
 
-// TestParse_SaveDepthCap checks that saves past maxSaveDepth are not kept
-// and say so once.
-func TestParse_SaveDepthCap(t *testing.T) {
+// TestParse_KeepsEverySavedContext checks that every context saved is kept,
+// charged while it is, and brought back by its restore.
+func TestParse_KeepsEverySavedContext(t *testing.T) {
+	const deep = 5000
 	e := newEMF(10, 10)
-	for range maxSaveDepth + 5 {
+	for i := range deep {
+		e.add(emrSetWindowOrgEx, int32(-i), int32(0))
 		e.add(emrSaveDC)
 	}
-	pic := parseOK(t, e.bytes())
-	if len(pic.Warnings()) != 1 || !strings.Contains(pic.Warnings()[0].Message, "saved past") {
-		t.Errorf("warnings = %v", pic.Warnings())
+	e.add(emrRestoreDC, int32(-deep))
+	e.add(emrRectangle, int32(0), int32(0), int32(5), int32(5))
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
+	defer done()
+	pic, err := Parse(ctx, e.bytes(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps := paths(pic.frags); len(pic.Warnings()) != 0 || len(ps) == 0 || bounds(ps[0]).x0 > 0.5 {
+		t.Errorf("warnings %v, paths %v, want a rectangle under the first context", pic.Warnings(), ps)
+	}
+	if mem.Peak() < deep*savedCost || mem.Held() >= deep*savedCost {
+		t.Errorf("peak %d bytes and %d held, want the contexts charged while they are saved", mem.Peak(), mem.Held())
 	}
 }
 
@@ -404,7 +395,7 @@ func TestParse_WMFObjectTable(t *testing.T) {
 	}
 
 	full := &wmfBuilder{bbox: [4]int16{0, 0, 1440, 720}, inch: 1440}
-	for range maxRecords - 10 {
+	for range 1_000_000 {
 		full.add(metaCreatePalette, uint16(0x300), uint16(0))
 	}
 	data := full.bytes()
@@ -415,32 +406,50 @@ func TestParse_WMFObjectTable(t *testing.T) {
 	}
 }
 
-// TestParse_SetPixelsCountAgainstThePoints counts the squares set pixels
-// fill and the rectangles of excluding clips against [maxPoints], as
-// every other path's points: a picture of a million of either keeps what
-// the cap allows, with a warning.
-func TestParse_SetPixelsCountAgainstThePoints(t *testing.T) {
+// TestParse_ChargesSetPixelsAndClips draws the square of every pixel set,
+// past a million of them, and charges it, as it does the rectangles of
+// excluding clips.
+func TestParse_ChargesSetPixelsAndClips(t *testing.T) {
+	const n = 1_100_000
 	pixels := &wmfBuilder{bbox: [4]int16{0, 0, 1440, 720}, inch: 1440}
 	clips := &wmfBuilder{bbox: [4]int16{0, 0, 1440, 720}, inch: 1440}
-	for i := range maxRecords - 10 {
+	for i := range n {
 		pixels.add(metaSetPixel, uint32(0x0000FF), int16(i%700), int16(i%1400))
 		clips.add(metaExcludeClipRect, int16(i%700), int16(i%1400), int16(i%700+1), int16(i%1400+1))
 	}
+	if pic := parseOK(t, pixels.bytes()); len(paths(pic.frags)) != n || len(pic.Warnings()) != 0 {
+		t.Errorf("%d pixels drawn, warnings %+v, want %d and none", len(paths(pic.frags)), pic.Warnings(), n)
+	}
 	for name, w := range map[string]*wmfBuilder{"pixels": pixels, "clips": clips} {
-		pic, err := Parse(context.Background(), w.bytes(), Options{Fonts: ahem(t)})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+		ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+		_, err := Parse(ctx, w.bytes(), Options{Fonts: ahem(t)})
+		done()
+		if !errors.Is(err, limits.ErrMemoryBudget) {
+			t.Errorf("%s: %v, want the memory budget's refusal", name, err)
 		}
-		if n := len(paths(pic.frags)); n > maxPoints/pixelPoints {
-			t.Errorf("%s: %d paths, want at most %d", name, n, maxPoints/pixelPoints)
-		}
-		found := false
-		for _, w := range pic.Warnings() {
-			found = found || strings.Contains(w.Message, "points were left out")
-		}
-		if !found {
-			t.Errorf("%s: warnings %+v, want the point cap's", name, pic.Warnings())
-		}
+	}
+}
+
+// TestParse_DrawsLongTextWhole checks that a text record draws all its
+// characters.
+func TestParse_DrawsLongTextWhole(t *testing.T) {
+	const n = 20_000
+	w := &wmfBuilder{bbox: [4]int16{0, 0, 1440, 720}, inch: 1440}
+	w.add(metaCreateFontIndirect, int16(-200), int16(0), int16(0), int16(0), int16(700), []byte{0, 0, 0, 0, 0, 0, 0, 0}, []byte("Ahem\x00\x00"))
+	w.add(metaSelectObject, uint16(0))
+	w.add(metaTextOut, int16(n), bytes.Repeat([]byte("A"), n), int16(400), int16(100))
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
+	defer done()
+	pic, err := Parse(ctx, w.bytes(), Options{Fonts: ahem(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	glyphs := 0
+	for _, r := range texts(pic.frags) {
+		glyphs += len(r.Glyphs)
+	}
+	if glyphs != n || len(pic.Warnings()) != 0 || mem.Peak() < n*textCost {
+		t.Errorf("%d glyphs, warnings %v, peak %d bytes; want %d, none, and the text charged", glyphs, pic.Warnings(), mem.Peak(), n)
 	}
 }
 
@@ -645,5 +654,21 @@ func TestParse_PixelLines(t *testing.T) {
 	e.add(emrRectangle, int32(10), int32(20), int32(30), int32(40))
 	if b := bounds(paths(parseOK(t, e.bytes()).frags)[0]); !nearBox(b, box{10, 20, 30, 40}) {
 		t.Errorf("rectangle %+v", b)
+	}
+}
+
+// TestParse_ChargesALongText checks that a long text record is charged while
+// it is played, and drawn whole.
+func TestParse_ChargesALongText(t *testing.T) {
+	const n = 4 * longText
+	for _, limit := range []int64{0, n * textCost / 2} {
+		e := newEMF(100, 100)
+		e.add(emrExtTextOutW, extTextOutW(10, 30, strings.Repeat("A", n), nil)...)
+		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: limit})
+		_, err := Parse(ctx, e.bytes(), Options{})
+		if limit > 0 && !errors.Is(err, limits.ErrMemoryBudget) || limit == 0 && (err != nil || mem.Peak() < n*textCost) {
+			t.Errorf("under %d bytes: %v, a peak of %d", limit, err, mem.Peak())
+		}
+		done()
 	}
 }

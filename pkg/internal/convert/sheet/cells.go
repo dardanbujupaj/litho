@@ -15,11 +15,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxOverflowScan bounds how many columns a cell's text is followed into
-// its empty neighbours. Anti-DoS guard, not spec-mandated: a line of text
-// crosses a few dozen columns at most.
-const maxOverflowScan = 256
-
 // excelShownText is the most characters Excel shows of a cell's text
 // ("Excel specifications and limits": a cell holds 32,767 characters,
 // 1,024 of which display in the cell). Only a line that does not wrap is
@@ -34,7 +29,7 @@ const excelShownText = 1024
 
 // cutText returns the first n characters of text and of its runs.
 func cutText(text string, runs []Run, n int) (string, []Run) {
-	text = string([]rune(text)[:n])
+	text = firstRunes(text, n)
 	if len(runs) == 0 {
 		return text, nil
 	}
@@ -44,18 +39,28 @@ func cutText(text string, runs []Run, n int) (string, []Run) {
 		if left <= 0 {
 			break
 		}
-		rs := []rune(r.Text)
-		if len(rs) > left {
-			rs = rs[:left]
-		}
-		left -= len(rs)
-		out = append(out, Run{Text: string(rs), Font: r.Font})
+		r.Text = firstRunes(r.Text, left)
+		left -= utf8.RuneCountInString(r.Text)
+		out = append(out, Run{Text: r.Text, Font: r.Font})
 	}
 	return text, out
 }
 
-// maxCellText caps the characters of a cell drawn. Anti-DoS guard, not
-// spec-mandated: Excel stops at 32,767 characters a cell.
+// firstRunes returns the first n characters of s, all of them when it holds
+// no more.
+func firstRunes(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
+	}
+	return s
+}
+
+// maxCellText bounds the characters repeated to fill a cell, and those a
+// formula joins: 32,767, the most Excel holds in a cell. Anti-DoS guard as
+// much as Excel's limit.
 const maxCellText = 32767
 
 // shrinkAgainMax is how many times Calc shrinks a text by shrinkStep
@@ -128,7 +133,7 @@ const maxFormats = 4096
 // quote returns s quoted for a warning, shortened.
 func quote(s string) string {
 	if utf8.RuneCountInString(s) > 64 {
-		s = string([]rune(s)[:64]) + "…"
+		s = firstRunes(s, 64) + "…"
 	}
 	return "\"" + s + "\""
 }
@@ -295,10 +300,6 @@ func (b *pageBuilder) display(u *unit, fit bool) (display, bool) {
 		if d.hAlign == HGeneral {
 			d.hAlign = HCenter
 		}
-	}
-	if utf8.RuneCountInString(d.text) > maxCellText {
-		d.text = string([]rune(d.text)[:maxCellText])
-		d.runs, d.blanks = nil, nil
 	}
 	if b.doc.ExcelRules && !d.value && !d.wrap && utf8.RuneCountInString(d.text) > excelShownText {
 		d.text, d.runs = cutText(d.text, d.runs, excelShownText)
@@ -522,7 +523,7 @@ func stylePadding(st, def *Style) [4]float64 {
 // emptyAt reports a cell text may overflow into: no content, not part of
 // a merge.
 func (b *pageBuilder) emptyAt(r, c int) bool {
-	if c < 0 || c >= maxColumns {
+	if c < 0 || c >= b.g.colEnd {
 		return false
 	}
 	if _, ok := b.g.covered[[2]int{r, c}]; ok {
@@ -574,18 +575,20 @@ func (b *pageBuilder) textNode(rg *region, u *unit) (*layout.Node, float64, floa
 		}
 		growRight := func(n float64) {
 			c := right
-			for i := 0; n > 0 && i < maxOverflowScan && b.emptyAt(u.r, c); i, c = i+1, c+rightStep {
+			for n > 0 && b.emptyAt(u.r, c) {
 				w := g.colWidth(c)
 				cx1 += w
 				n -= w
+				c += rightStep
 			}
 		}
 		growLeft := func(n float64) {
 			c := left
-			for i := 0; n > 0 && i < maxOverflowScan && b.emptyAt(u.r, c); i, c = i+1, c+leftStep {
+			for n > 0 && b.emptyAt(u.r, c) {
 				w := g.colWidth(c)
 				cx0 -= w
 				n -= w
+				c += leftStep
 			}
 		}
 		switch d.hAlign {
@@ -601,8 +604,7 @@ func (b *pageBuilder) textNode(rg *region, u *unit) (*layout.Node, float64, floa
 	if st.Align.Horizontal == HCenterContinuous && !u.merged {
 		// Centre across this cell and the empty cells to its right that
 		// share the alignment.
-		c := u.lastC + 1
-		for i := 0; i < maxOverflowScan && b.emptyAt(u.r, c); i, c = i+1, c+1 {
+		for c := u.lastC + 1; b.emptyAt(u.r, c); c++ {
 			if s := g.style(u.r, c, g.cell(u.r, c)); s.Align.Horizontal != HCenterContinuous {
 				break
 			}

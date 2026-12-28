@@ -340,3 +340,38 @@ func TestFill_Refusals(t *testing.T) {
 		t.Errorf("budget holds %d bytes after the refusal and the release, want 0", b.Held())
 	}
 }
+
+// TestFill_LongPathsAreWhole checks that a stroke of more than 65,536 points
+// and a fill of more than 1,048,576 segments cover to their ends, and that the
+// memory budget refuses more than it holds.
+func TestFill_LongPathsAreWhole(t *testing.T) {
+	// zigzag goes back and forth over n steps, and ends in pixel (8, 1).
+	zigzag := func(n int) []typeset.PathOp {
+		ops := []typeset.PathOp{{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: 1, Y: 1}}}}
+		for i := range n {
+			ops = append(ops, typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 1 + float64(i%2), Y: 2 - float64(i%2)}}})
+		}
+		return append(ops,
+			typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 9, Y: 1}}},
+			typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 9, Y: 2}}},
+			typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: 8, Y: 2}}})
+	}
+	for name, p := range map[string]Path{
+		"stroke": {Ops: zigzag(70_000), Width: 1},
+		"fill":   {Ops: zigzag(1 << 20), Rule: NonZero},
+	} {
+		s := newSurface(t, Coverage, 10, 4)
+		if err := Fill(context.Background(), s, []Path{p}, typeset.Identity); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Pix[1*10+8]; got == 0 {
+			t.Errorf("%s: the end of the path is not covered", name)
+		}
+		ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
+		err := Fill(ctx, s, []Path{p}, typeset.Identity)
+		done()
+		if limits.Field(err) != "MaxConvertMemoryBytes" {
+			t.Errorf("%s in 4 MiB: %v, want the memory budget's refusal", name, err)
+		}
+	}
+}

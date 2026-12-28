@@ -12,6 +12,7 @@ import (
 	dom "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
+	"github.com/gotenberg/litho/internal/imagetest"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -622,66 +623,22 @@ func TestPrepare_RefusesTooDeepADocument(t *testing.T) {
 	}
 }
 
-// TestScanDocument_CapsTheElements checks the element count a document may
-// hold to the element: [MaxElements] pass, one more does not.
-func TestScanDocument_CapsTheElements(t *testing.T) {
-	t.Parallel()
-	// html, head and body come with the parser.
-	for n, want := range map[int]error{MaxElements - 3: nil, MaxElements - 2: ErrTooManyElements} {
-		doc, err := parse([]byte(strings.Repeat("<p>", n)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := scanDocument(t.Context(), doc, nil, documentURL, MaxElements); !errors.Is(err, want) {
-			t.Errorf("%d elements: %v, want %v", n+3, err, want)
-		}
-	}
-}
-
-// TestPrepare_CapsTheElements checks that a document at the element cap
-// prepares whole and that one past it is refused before anything is built,
-// at a cap lowered through the options: a document at [MaxElements] takes
-// seconds to cascade, and TestScanDocument_CapsTheElements holds that
-// count.
-func TestPrepare_CapsTheElements(t *testing.T) {
-	t.Parallel()
-	const capped = 1024
-	o, err := Options{maxElements: capped}.withDefaults()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// html, head and body come with the parser.
-	_, err = prepare(context.Background(), []byte(strings.Repeat("<p>", capped-2)), o, nil)
-	if !errors.Is(err, ErrTooManyElements) {
-		t.Fatalf("past the cap: %v", err)
-	}
-	p, err := prepare(context.Background(), []byte(strings.Repeat("<p>", capped-3)), o, nil)
-	if err != nil {
-		t.Fatalf("at the cap: %v", err)
-	}
-	if p == nil {
-		t.Fatal("at the cap: nothing prepared")
-	}
-}
-
-// TestOptions_ElementCapNeverRaisesTheCap checks that the options lower the
-// element cap and never raise it past [MaxElements].
-func TestOptions_ElementCapNeverRaisesTheCap(t *testing.T) {
-	t.Parallel()
-	for set, want := range map[int]int{0: MaxElements, 10: 10, MaxElements + 1: MaxElements, -1: MaxElements} {
-		if got := (Options{maxElements: set}).elementCap(); got != want {
-			t.Errorf("maxElements %d: cap %d, want %d", set, got, want)
-		}
-	}
-}
-
 func TestResources_CapImages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
 	r := newResources(fstest.MapFS{"huge.png": {Data: pngHeader(t, 1<<14, 1<<13)}})
-	if _, err := r.picture(ctx, rootPrefix+"huge.png"); !errors.Is(err, errTooManyPx) || warningCode(err) != warn.LimitReached {
-		t.Errorf("huge picture: %v", err)
+	if _, err := r.picture(ctx, rootPrefix+"huge.png"); warningCode(err) != warn.PictureUnreadable {
+		t.Errorf("huge picture of no pixels: %v", err)
+	}
+	// One that is not read reduced ends the conversion.
+	r = newResources(fstest.MapFS{"huge.gif": {Data: imagetest.GIFBomb()}, "huge.webp": {Data: imagetest.WebPBomb()}})
+	for _, name := range []string{"huge.gif", "huge.webp"} {
+		gctx, mem, done := limits.WithBudget(ctx, models.Limits{})
+		if _, err := r.picture(gctx, rootPrefix+name); err == nil || limits.Field(mem.Err()) != "MaxImagePixels" {
+			t.Errorf("%s: %v, budget %v, want the pixel cap's refusal", name, err, mem.Err())
+		}
+		done()
 	}
 
 	files := fstest.MapFS{}
@@ -705,32 +662,20 @@ func TestResources_CapImages(t *testing.T) {
 
 	r = newResources(nil)
 	data := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes(t, 1, 1))
-	for i := range limits.MaxConvertPictures {
+	for i := range limits.MaxConvertPictures + 1 {
 		if _, err := r.picture(ctx, fmt.Sprintf("%s#%d", data, i)); err != nil {
 			t.Fatalf("image %d: %v", i, err)
 		}
-	}
-	if _, err := r.picture(ctx, data+"#again"); !errors.Is(err, errTooManyImgs) {
-		t.Errorf("past the image cap: %v", err)
-	}
-	if _, err := r.picture(ctx, data+"#0"); err != nil {
-		t.Errorf("a decoded picture is served again past the cap: %v", err)
 	}
 }
 
 func TestResources_CapBytes(t *testing.T) {
 	t.Parallel()
 	r := newResources(zeroFS{})
-	if _, err := r.fetch(context.Background(), rootPrefix+"endless.css"); !errors.Is(err, errTooLarge) {
-		t.Errorf("endless file: %v", err)
-	}
-	r.read = maxTotalResourceBytes - 10
-	r.fsys = fstest.MapFS{"a.css": {Data: make([]byte, 11)}, "b.css": {Data: make([]byte, 1)}}
-	if _, err := r.fetch(context.Background(), rootPrefix+"a.css"); !errors.Is(err, errBudget) {
-		t.Errorf("past the budget: %v", err)
-	}
-	if _, err := r.fetch(context.Background(), rootPrefix+"b.css"); !errors.Is(err, errBudget) {
-		t.Errorf("after the budget: %v", err)
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer done()
+	if _, err := r.fetch(ctx, rootPrefix+"endless.css"); !errors.Is(err, limits.ErrMemoryBudget) || mem.Err() == nil {
+		t.Errorf("endless file: %v, budget %v", err, mem.Err())
 	}
 }
 
@@ -763,26 +708,17 @@ func TestReadResource_Caps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fsys := fstest.MapFS{"a.md": {Data: []byte("# A")}}
-	if data, err := ReadResource(ctx, fsys, "a.md", 0); err != nil || string(data) != "# A" {
+	if data, err := ReadResource(ctx, fsys, "a.md", 3); err != nil || string(data) != "# A" {
 		t.Errorf("read %q, %v", data, err)
 	}
-	if _, err := ReadResource(ctx, zeroFS{}, "endless.md", 0); !errors.Is(err, limits.ErrInputTooLarge) {
-		t.Errorf("endless file: %v", err)
+	if data, err := ReadResource(ctx, zeroFS{}, "endless.md", 1<<20); err != nil || len(data) != 1<<20+1 {
+		t.Errorf("endless file: %d bytes, %v, want one past the limit", len(data), err)
 	}
-	if _, err := ReadResource(ctx, fsys, "a.md", maxTotalResourceBytes-2); !errors.Is(err, limits.ErrInputTooLarge) {
-		t.Errorf("past the bytes read in all: %v", err)
-	}
-	if _, err := ReadResource(ctx, fsys, "b.md", 0); err == nil || errors.Is(err, limits.ErrInputTooLarge) {
+	if _, err := ReadResource(ctx, fsys, "b.md", 9); err == nil || errors.Is(err, limits.ErrInputTooLarge) {
 		t.Errorf("missing file: %v", err)
 	}
-	if _, err := ReadResource(ctx, nil, "a.md", 0); !errors.Is(err, errNoResources) {
+	if _, err := ReadResource(ctx, nil, "a.md", 9); !errors.Is(err, errNoResources) {
 		t.Errorf("no resources: %v", err)
-	}
-	// What the caller read counts in the conversion's own reads.
-	sheet := fstest.MapFS{"s.css": {Data: []byte("p{color:red}")}}
-	doc := convertDoc(t, `<link rel=stylesheet href=s.css><p>x`, Options{Resources: sheet, ResourcesRead: maxTotalResourceBytes - 4})
-	if len(doc.Warnings) != 1 || doc.Warnings[0].Code != warn.LimitReached {
-		t.Errorf("warnings %+v, want the stylesheet past the bytes read in all", doc.Warnings)
 	}
 }
 

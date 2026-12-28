@@ -50,8 +50,6 @@ const maxSVGScanTokens = 4096
 func (c *converter) svg(ctx context.Context, data []byte, fonts *text.Fonts) error {
 	doc, err := svg.Parse(ctx, data, svg.Options{Fonts: fonts, Fallback: text.FallbackChromium, Logger: c.opts.Logger})
 	switch {
-	case errors.Is(err, svg.ErrTooLarge), errors.Is(err, svg.ErrEntityDeclarations):
-		return fmt.Errorf("%w: %w", limits.ErrInputTooLarge, err)
 	case errors.Is(err, svg.ErrNotSVG), errors.Is(err, svg.ErrEntityNesting):
 		return fmt.Errorf("%w: SVG: %w", office.ErrMalformed, err)
 	case err != nil:
@@ -68,14 +66,14 @@ func (c *converter) svg(ctx context.Context, data []byte, fonts *text.Fonts) err
 	c.doc.Metadata.Title = root.title
 	var content []typeset.Fragment
 	if frags := doc.Draw(ctx, r); len(frags) > 0 {
-		if depthOf(frags) > maxSVGDepth {
-			c.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the drawing nests groups deeper than %d levels and is left out", maxSVGDepth))
-		} else {
-			content = []typeset.Fragment{&typeset.Group{Opacity: 1, Transform: typeset.Identity, Content: adopt(frags, fig)}}
+		frags, lossy := typeset.FitDepth(frags, maxSVGDepth)
+		if lossy {
+			c.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("groups of the drawing nested deeper than %d are drawn without the clip or the blending of those around them", maxSVGDepth))
 		}
+		content = []typeset.Fragment{&typeset.Group{Opacity: 1, Transform: typeset.Identity, Content: adopt(frags, fig)}}
 	}
-	// The page holds the drawing until the document is written.
-	if err := limits.BudgetFrom(ctx).Charge(typeset.ContentCost(content), "the drawing"); err != nil {
+	// The drawing is charged as it is made, for as long as the page holds it.
+	if err := limits.BudgetFrom(ctx).Err(); err != nil {
 		return err
 	}
 	for _, w := range doc.Warnings() {
@@ -213,15 +211,4 @@ func adopt(frags []typeset.Fragment, parent *typeset.StructElem) []typeset.Fragm
 		}
 	}
 	return frags
-}
-
-// depthOf returns the group nesting of frags.
-func depthOf(frags []typeset.Fragment) int {
-	d := 0
-	for _, f := range frags {
-		if g, ok := f.(*typeset.Group); ok {
-			d = max(d, 1+depthOf(g.Content))
-		}
-	}
-	return d
 }

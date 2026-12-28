@@ -22,6 +22,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/tagging"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // Exported errors for granular error handling by consumers.
@@ -1213,8 +1214,8 @@ func (e *EditError) Unwrap() error {
 // LimitError reports a limit a [Conversion] reached that a field of
 // [github.com/gotenberg/litho/pkg/models.Limits] raises. Use [errors.As] to
 // extract it: every conversion that fails on such a limit returns one. A
-// failure without one, such as a cap of the source's own format, goes away
-// with no larger limit.
+// failure without one, such as a cap of the source's own format or a field
+// already at its ceiling, goes away with no larger limit.
 //
 // It wraps the sentinel of the limit: [ErrConvertInputTooLarge],
 // [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge] or
@@ -1245,12 +1246,13 @@ func (e *LimitError) Unwrap() error {
 	return e.err
 }
 
-// limitError returns err, the error a conversion ends with, as a [LimitError]
-// when a field of the limits raises what it reports.
-func limitError(err error) error {
+// limitError returns err, the error a conversion under l ends with, as a
+// [LimitError] when a field of the limits raises what it reports, one l does
+// not hold at its ceiling.
+func limitError(err error, l models.Limits) error {
 	field := limits.Field(err)
 	var known *LimitError
-	if field == "" || errors.As(err, &known) {
+	if field == "" || limits.AtCeiling(l, field) || errors.As(err, &known) {
 		return err
 	}
 	return &LimitError{Field: field, err: err}

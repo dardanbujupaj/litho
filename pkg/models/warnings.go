@@ -60,8 +60,9 @@ const (
 	// not let the conversion read: a URL of a scheme other than http and
 	// https, a path that leaves the root of
 	// [github.com/gotenberg/litho/pkg/pdf.WithResources], or a relative URL
-	// when no resources are given. It is left out. HTML and Markdown report
-	// it.
+	// when no resources are given; or a frame a browser does not load: one
+	// past 1,000 in a document, or one whose document holds it. It is left
+	// out. HTML and Markdown report it.
 	//
 	// Its effect is [EffectOmitted] for a picture and [EffectApproximated]
 	// for a stylesheet, whose content prints without its styles.
@@ -168,8 +169,9 @@ const (
 	// source asks: an @page size past the PDF page limit, margins that
 	// leave no room, a vertical alignment, a fit to a page count, the
 	// borders of a header, a header, footer or page-margin box that does
-	// not lay out. The message says what printed instead. HTML, Markdown,
-	// DOCX, ODT, RTF, XLSX, ODS and CSV report it.
+	// not lay out, an image whose page would be smaller than a PDF page may
+	// be. The message says what printed instead. HTML, Markdown, DOCX, ODT,
+	// RTF, XLSX, ODS, CSV and images report it.
 	//
 	// Its effect is [EffectApproximated] for a page size, margins, an
 	// alignment, a fit or a decoration printed otherwise, and
@@ -201,15 +203,23 @@ const (
 	// Its effect is always [EffectApproximated].
 	WarningEncodingGuessed ConvertWarningCode = "encoding-guessed"
 	// WarningLimitReached is content past one of the caps litho sets to
-	// bound the time and memory of a conversion: elements nested too deep,
-	// too many lines, glyphs, shapes, cells, pictures or layout passes, a
-	// picture of too many pixels, a source line too long, a workbook whose
-	// blank pages carry it past the page limit. What lies past the cap is
-	// left out, cut short or drawn simpler, as the message says.
-	// Every format reports it.
+	// bound the time and memory of a conversion, drawn another way: a
+	// picture of too many pixels drawn reduced, clips and blending nested
+	// too deep drawn without the inner ones, an effect drawn at a lower
+	// resolution or left off, layout passes that stop, a source line laid
+	// out in pieces, a document written without tags. The message says
+	// what printed instead, and
+	// [github.com/gotenberg/litho/pkg/pdf.WithStrictLimits] fails the
+	// conversion for it. Content is not left out past a limit: the
+	// conversion fails, with an error naming the field of [Limits] that
+	// raises it where one does
+	// ([github.com/gotenberg/litho/pkg/pdf.LimitError]). DOCX, ODT, PPTX
+	// and ODP still leave some out, such as the shapes of a drawing past a
+	// count, and a report that lists as many warnings as it may says so
+	// with this code. Every format reports it.
 	//
-	// Its effect is [EffectOmitted] for what is left out or cut short, and
-	// [EffectApproximated] for what is drawn simpler.
+	// Its effect is [EffectApproximated], and [EffectOmitted] for what DOCX,
+	// ODT, PPTX and ODP leave out and for a report cut short.
 	WarningLimitReached ConvertWarningCode = "limit-reached"
 	// WarningScriptNotRun is a document holding scripts a browser would
 	// run: a script element whose type is JavaScript or a module, inline
@@ -239,7 +249,7 @@ type ConvertWarningEffect string
 // The effects a warning reports.
 const (
 	// EffectOmitted is content of the source missing from the PDF, in
-	// whole or in part: a picture left out, text cut at a cap, a character
+	// whole or in part: a picture left out, a character
 	// printed as a missing-glyph box, a sheet, slide or chart not printed,
 	// a header left out.
 	EffectOmitted ConvertWarningEffect = "omitted"

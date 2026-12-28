@@ -317,7 +317,7 @@ func TestMarker_OfficeFilledStrokes(t *testing.T) {
 		{"presentation", &Chart{Rules: OfficeRules, PowerPoint: true}, true},
 		{"OpenDocument", &Chart{}, false},
 	} {
-		rd := &renderer{c: tc.c}
+		rd := &renderer{ctx: context.Background(), c: tc.c}
 		rd.marker(Marker{Symbol: MarkerOfficeX, Size: 9, Fill: &Paint{Color: red}, Border: &Stroke{Color: blue, Width: 0.5}}, 50, 50)
 		want := 1
 		if tc.square {
@@ -339,7 +339,7 @@ func TestMarker_OfficeFilledStrokes(t *testing.T) {
 	}
 	c := &Chart{Rules: OfficeRules}
 	g := &Group{Kind: Line, Series: []*Series{{Marker: Marker{Symbol: MarkerOfficeStar, Size: 9, Border: &Stroke{Color: blue, Width: 0.5}}}}}
-	rd := &renderer{c: c}
+	rd := &renderer{ctx: context.Background(), c: c}
 	if m := rd.markerOf(g, g.Series[0], 0); m.Fill != nil {
 		t.Errorf("workbook star of an automatic fill: fill %+v, want none", m.Fill)
 	}

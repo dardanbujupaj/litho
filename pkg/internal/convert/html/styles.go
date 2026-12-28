@@ -2,7 +2,6 @@ package html
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -99,39 +98,27 @@ func (c *collector) dropPages(s *css.Stylesheet) {
 	}
 }
 
-// userSheet parses body, the n-th user stylesheet. It is held to the caps
-// of a resource and charged to the conversion's budget as a linked
-// stylesheet is, and left out with the same warning past them; its url()
-// values and imports resolve against the document's base, as a <style>
+// userSheet parses body, the n-th user stylesheet. It is charged to the
+// conversion's budget as a linked stylesheet is; its url() values and imports resolve against the document's base, as a <style>
 // element's do.
 func (c *collector) userSheet(ctx context.Context, n int, body string) *css.Stylesheet {
-	name := fmt.Sprintf("user stylesheet %d", n)
-	if err := c.res.admit(ctx, len(body)); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		c.warn(warningCode(err), warn.Approximated, fmt.Sprintf("the %s was left out: %v", name, err))
+	if !limits.BudgetFrom(ctx).Take(int64(len(body)), 1, "resources") {
 		return nil
 	}
 	// The query keeps its key distinct from the document's own URL and
 	// from every <style> element's.
 	key := resolveRef(c.base, fmt.Sprintf("?litho-user-style=%d", n))
-	return c.parse(ctx, []byte(body), key, "", name, false)
+	return c.parse(ctx, []byte(body), key, "", false)
 }
 
 // bandSheet parses body, the CSS of the n-th band, as [collector.userSheet]
 // parses a user stylesheet.
 func (c *collector) bandSheet(ctx context.Context, n int, body string) *css.Stylesheet {
-	name := fmt.Sprintf("CSS of band %d", n)
-	if err := c.res.admit(ctx, len(body)); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		c.warn(warningCode(err), warn.Approximated, fmt.Sprintf("the %s was left out: %v", name, err))
+	if !limits.BudgetFrom(ctx).Take(int64(len(body)), 1, "resources") {
 		return nil
 	}
 	key := resolveRef(c.base, fmt.Sprintf("?litho-band-style=%d", n))
-	return c.parse(ctx, []byte(body), key, "", name, false)
+	return c.parse(ctx, []byte(body), key, "", false)
 }
 
 // styleElement parses a <style> element whose type is CSS (HTML Standard,
@@ -146,7 +133,7 @@ func (c *collector) styleElement(ctx context.Context, n *dom.Node) *css.Styleshe
 	// document's own URL and from every other style element's.
 	key := resolveRef(c.base, fmt.Sprintf("?litho-style=%d", c.styles))
 	media, _ := attr(n, "media")
-	return c.parse(ctx, []byte(textContent(n)), key, media, "", c.quirks)
+	return c.parse(ctx, []byte(textContent(n)), key, media, c.quirks)
 }
 
 // linkElement parses the stylesheet a <link rel=stylesheet href> names
@@ -196,7 +183,7 @@ func (c *collector) linkElement(ctx context.Context, n *dom.Node) *css.Styleshee
 	}
 	// Its url() values and imports resolve against its own URL, the
 	// response's after redirects (CSS Values 4, 4.5.1).
-	s := c.parse(ctx, f.data, f.url, media, "", c.quirks)
+	s := c.parse(ctx, f.data, f.url, media, c.quirks)
 	if c.shared != nil && s != nil {
 		// The rules last as long as the parts that share them.
 		mem.Keep(mem.Passing() - before)
@@ -206,11 +193,10 @@ func (c *collector) linkElement(ctx context.Context, n *dom.Node) *css.Styleshee
 }
 
 // parse parses body, the stylesheet at u, under the media query list
-// media, "" for all, in quirks mode when quirks is set. A warning names the
-// sheet name, its URL when name is empty. A media list is applied by importing the sheet under
+// media, "" for all, in quirks mode when quirks is set. A media list is applied by importing the sheet under
 // it, so its rules carry the condition as @import gives it (CSS Cascade 4,
 // 2) and its own imports stay valid.
-func (c *collector) parse(ctx context.Context, body []byte, u, media, name string, quirks bool) *css.Stylesheet {
+func (c *collector) parse(ctx context.Context, body []byte, u, media string, quirks bool) *css.Stylesheet {
 	fetch := func(ctx context.Context, target string) ([]byte, string, error) {
 		if target == u {
 			return body, u, nil
@@ -234,17 +220,9 @@ func (c *collector) parse(ctx context.Context, body []byte, u, media, name strin
 	}
 	s, err := css.Parse(ctx, src, css.ParseOptions{BaseURL: base, Fetch: fetch, FetchCode: warningCode, Logger: c.logger, Quirks: quirks})
 	if err != nil {
-		if errors.Is(err, css.ErrTooLarge) {
-			// The rules read before the cap still apply, as a browser
-			// applies a stylesheet cut short.
-			if name == "" {
-				name = "stylesheet " + shownURL(u)
-			}
-			c.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("the %s was cut short: %v", name, displayURL(err.Error())))
-			return s
-		}
-		// The only other error is ctx's, which the conversion returns at
-		// its next check.
+		// Either ctx's error, which the conversion returns at its next
+		// check, or a sheet past a limit, which ends it.
+		limits.Stop(ctx, err)
 		return nil
 	}
 	return s

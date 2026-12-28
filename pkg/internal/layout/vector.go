@@ -15,12 +15,6 @@ import (
 // and a vector picture's share.
 const typesetGroupDepth = maxGroupDepth + 4
 
-// maxVectorNodes bounds the fragments one vector background paints over
-// all its tiles: past it fewer tiles are drawn, with a warning. Anti-DoS
-// guard, not spec-mandated: a tiled icon of a few dozen paths covers a
-// page in a few hundred tiles.
-const maxVectorNodes = 200_000
-
 // pictureParent returns the structure element the picture of the replaced
 // box b hangs from: none, an artifact, for a picture its node marks
 // decorative (Node.Decorative), else the box's element.
@@ -55,20 +49,29 @@ func (e *engine) pictureFrag(pic *Picture, r typeset.Rect, parent *typeset.Struc
 		return &typeset.Image{Rect: r, Source: pic.Source, Parent: parent}
 	}
 	frags := pic.Vector(e.ctx, r)
-	if len(frags) == 0 || depthOf(frags) > MaxVectorDepth {
+	if len(frags) == 0 {
 		return nil
 	}
-	g := &typeset.Group{Opacity: 1, Transform: typeset.Identity, Content: adopt(frags, parent, 0)}
+	frags = e.fitDepth(frags, MaxVectorDepth, "a vector picture")
+	g := &typeset.Group{Opacity: 1, Transform: typeset.Identity, Content: frags}
+	// The copies hold the fragments' structs a second time, beside the
+	// picture's own.
+	copies := adoptedCost(frags)
+	if e.charge(copies, "vector pictures"); e.err != nil {
+		return nil
+	}
 	if pic.Held != nil {
 		e.takeOver(pic.Held, typeset.FragmentCost(g))
-		// The copies hold the fragments' structs a second time, beside
-		// the picture's own.
-		e.charge(adoptedCost(g.Content), "vector pictures")
+	} else {
+		// The display list counts all the group holds.
+		e.held -= copies
+		e.mem.Release(copies)
 	}
+	g.Content = adopt(frags, parent, 0)
 	return g
 }
 
-// adoptedCost returns the bytes the copies [adopt] made of frags hold
+// adoptedCost returns the bytes the copies [adopt] makes of frags hold
 // besides what they share with the originals: each struct, groups' at
 // every depth, and its slot.
 func adoptedCost(frags []typeset.Fragment) int64 {
@@ -118,50 +121,25 @@ func adopt(frags []typeset.Fragment, parent *typeset.StructElem, depth int) []ty
 	return out
 }
 
-// depthOf returns the group nesting of frags.
-func depthOf(frags []typeset.Fragment) int {
-	d := 0
-	for _, f := range frags {
-		if g, ok := f.(*typeset.Group); ok {
-			d = max(d, 1+depthOf(g.Content))
-		}
-	}
-	return d
-}
-
-// fragNodes returns how many fragments f is, its groups' content and the
-// groups themselves counted.
-func fragNodes(f typeset.Fragment) int {
-	g, ok := f.(*typeset.Group)
-	if !ok {
-		return 1
-	}
-	n := 1
-	for _, k := range g.Content {
-		n += fragNodes(k)
-	}
-	return n
-}
-
-// fitLeaf returns f, a leaf of the paint tree under depth open groups, or
-// nil, with a warning that names it, a frame's document or a vector
-// picture, when it is a group too deep for the room the page group and
-// those groups leave in the typeset model.
+// fitLeaf returns f, a leaf of the paint tree under depth open groups, a
+// frame's document or a vector picture, within the room the page group and
+// those groups leave in the typeset model: at least three levels, since the
+// tree opens at most [maxGroupDepth] groups however deep it nests.
 func (e *engine) fitLeaf(f typeset.Fragment, depth int) typeset.Fragment {
-	g, ok := f.(*typeset.Group)
-	if !ok {
+	if _, ok := f.(*typeset.Group); !ok {
 		return f
 	}
-	inner := depthOf([]typeset.Fragment{g})
-	if 1+depth+inner <= typesetGroupDepth {
-		return f
+	return e.fitDepth([]typeset.Fragment{f}, typesetGroupDepth-1-min(depth, maxGroupDepth), "a picture or a frame's document")[0]
+}
+
+// fitDepth returns frags, the content of what, with its groups nested at most
+// room deep ([typeset.FitDepth]), with a warning when they lose something.
+func (e *engine) fitDepth(frags []typeset.Fragment, room int, what string) []typeset.Fragment {
+	out, lossy := typeset.FitDepth(frags, room)
+	if lossy {
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("%s nesting groups deeper than %d levels painted without the clip and the blend mode of the inner ones", what, room), -1)
 	}
-	if e.frameLeaves[f] {
-		e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a frame's document under groups nested deeper than %d levels was left out", typesetGroupDepth-1-inner), -1)
-		return nil
-	}
-	e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a vector picture under groups nested deeper than %d levels was left out", typesetGroupDepth-1-MaxVectorDepth), -1)
-	return nil
+	return out
 }
 
 // naturalPicture returns pic as a background or an object-fit sizes it
@@ -205,17 +183,6 @@ func naturalPicture(pic *Picture, w, h float64) *Picture {
 // scalable reports a picture drawn at any size, a vector or a gradient,
 // which may lack a natural size.
 func (p *Picture) scalable() bool { return p.Vector != nil || p.Gradient != nil }
-
-// vectorTiles trims the tiles of a vector background to the
-// [maxVectorNodes] budget, one fragment per tile counted at least.
-func (e *engine) vectorTiles(tiles []typeset.Rect, nodes int, y float64) []typeset.Rect {
-	limit := max(maxVectorNodes/max(nodes, 1), 1)
-	if len(tiles) <= limit {
-		return tiles
-	}
-	e.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a vector background repeated past %d fragments was drawn %d times", maxVectorNodes, limit), y)
-	return tiles[:limit]
-}
 
 // pictureRatio returns the natural aspect ratio of pic, 0 for none.
 func pictureRatio(pic *Picture) float64 {

@@ -626,30 +626,31 @@ func WithConvertLimits(l models.Limits) ConvertOption {
 	return convertOption(func(c *convertConfig) { c.limits = l })
 }
 
-// WithStrictLimits makes the conversion fail rather than trade a picture's
-// content or the document's tags for a limit. Without it, a PNG or JPEG past
-// [models.Limits.MaxImagePixels], or whose decoded pixels alone pass
-// [models.Limits.MaxConvertMemoryBytes], is drawn reduced, and a picture
-// past the pixel cap that cannot be read reduced is left out, each with a
-// warning of code [models.WarningLimitReached]; and a document that needs
-// more than 1,000,000 structure elements, or a spreadsheet whose structure
-// elements do not fit MaxConvertMemoryBytes, is written without tags, with
-// the same warning (see [Conversion]).
+// WithStrictLimits makes the conversion fail rather than draw content
+// another way for a limit: where the report would hold a warning of code
+// [models.WarningLimitReached], the conversion fails instead, with an error
+// wrapping [ErrConvertInputTooLarge], and nothing is written. A source that
+// reaches no limit converts to the same bytes with or without it. Without
+// it:
 //
-// Under it, a picture past MaxImagePixels fails the conversion with an
-// error wrapping [ErrConvertInputTooLarge] and [ErrImageTooLarge] that names
-// the picture's size and the limit, and a picture whose decoded pixels pass
-// MaxConvertMemoryBytes is decoded whole, so the budget refuses it with
-// [ErrConvertMemoryBudget]. A document past the structure elements fails
-// with an error wrapping [ErrConvertInputTooLarge], a spreadsheet mostly
-// before it is laid out, and a spreadsheet whose structure elements do not
-// fit the budget with [ErrConvertMemoryBudget]. Nothing is written. A source within the limits
-// converts to the same bytes with or without it.
+//   - A PNG or JPEG past [models.Limits.MaxImagePixels], or whose decoded
+//     pixels alone pass [models.Limits.MaxConvertMemoryBytes], is drawn
+//     reduced. Under it, the first fails with an error wrapping
+//     [ErrImageTooLarge] too, which names the picture's size and the limit;
+//     the second is decoded whole, so the budget refuses it with
+//     [ErrConvertMemoryBudget].
+//   - A document that needs more than 1,000,000 structure elements, or a
+//     spreadsheet whose structure elements do not fit
+//     MaxConvertMemoryBytes, is written without tags (see [Conversion]).
+//     Under it, a spreadsheet fails mostly before it is laid out, and with
+//     [ErrConvertMemoryBudget] where its elements do not fit the budget.
+//   - What passes a fixed cap is drawn simpler: clips and blending nested
+//     too deep, an effect of too many pixels, a layout that takes too many
+//     passes. No limit raises such a cap, and the error names none.
 //
-// The fixed anti-abuse caps that also warn limit-reached, such as the
-// segments of an SVG path, the records of a metafile or the depth of a
-// formula, keep warning under it. A document of more pages, cells or merged
-// files than its limits allow fails with or without it (see [Conversion]).
+// A document whose content would be missing, one of more pages than its
+// limit allows or of more content than its memory holds, fails with or
+// without it (see [Conversion]).
 func WithStrictLimits() ConvertOption {
 	return convertOption(func(c *convertConfig) { c.strictLimits = true })
 }
@@ -815,18 +816,16 @@ func WithTabWidth(columns int) TextOption {
 // [os.DirFS] follows symbolic links out of its directory, an [os.Root]'s
 // FS does not.
 //
-// A conversion reads at most 32 MiB a file and 256 MiB of files in all, and
-// decodes at most 4096 distinct images, each within
-// [models.Limits.MaxImagePixels]; a resource past a cap is left out with a
-// warning, but for a PNG or JPEG image past the pixel cap, which is drawn
-// reduced with one, and an image past it under [WithStrictLimits], which
-// fails the conversion. An image costs [models.Limits.MaxConvertMemoryBytes] 4
-// bytes a pixel (8 for 16 bits a channel) while it is decoded, then its
-// compressed samples for as long as the conversion holds it; a JPEG written
-// as it is costs its file, and a PNG or JPEG image whose pixels alone pass
-// the budget is drawn reduced, unless [WithStrictLimits] is given. A
-// document whose images the budget cannot hold fails with
-// [ErrConvertInputTooLarge].
+// What a conversion reads counts against
+// [models.Limits.MaxConvertMemoryBytes], whatever its number: the bytes of a
+// file while they are used, and an image at 4 bytes a pixel (8 for 16 bits a
+// channel) while it is decoded, then at its compressed samples for as long as
+// the conversion holds it; a JPEG written as it is costs its file. A document
+// whose files or images the budget cannot hold fails with
+// [ErrConvertMemoryBudget]. A PNG or JPEG image past
+// [models.Limits.MaxImagePixels], or whose pixels alone pass the budget, is
+// drawn reduced with a warning, unless [WithStrictLimits] is given. A document
+// loads 1,000 frames at most, as a browser does.
 func WithResources(fsys fs.FS) HTMLOption {
 	return htmlOption(func(c *convertConfig) { c.resources = fsys })
 }
@@ -842,8 +841,8 @@ func WithBaseURL(u string) HTMLOption {
 }
 
 // WithHTTPClient fetches the http and https resources a web source (see
-// [WebOption]) names, stylesheets, images and fonts, through client, each read
-// up to the caps of [WithResources]. The caller's client decides what the
+// [WebOption]) names, stylesheets, images and fonts, through client, each held
+// as [WithResources] says of a file. The caller's client decides what the
 // document may reach: its transport, its timeouts and its redirects. nil,
 // the default, leaves every such reference out with a warning. Each URL is
 // fetched once a conversion, and again when a [MemoryPool] stops the
@@ -875,13 +874,10 @@ func WithHTTPClient(client *http.Client) WebOption {
 // options refuse or give no way to read ([WithResources], [WithHTTPClient]),
 // a file that does not exist or does not read, a request that fails, an
 // answer outside 2xx, a stylesheet served as another type than text/css, a
-// data: URL that does not decode, a resource past the caps of
-// [WithResources] on what a conversion reads. Those
-// are the resources [models.WarningResourceRefused],
+// data: URL that does not decode. Those are the resources [models.WarningResourceRefused],
 // [models.WarningResourceNoNetwork], [models.WarningResourceHTTPStatus] and
-// [models.WarningResourceFailed] report, the fonts of
-// [models.WarningFontNotLoaded] whose file did not arrive, and the resources
-// of [models.WarningLimitReached] past a cap on the bytes or the requests.
+// [models.WarningResourceFailed] report, and the fonts of
+// [models.WarningFontNotLoaded] whose file did not arrive.
 //
 // A resource that arrives whole has loaded, whatever litho makes of it: a
 // picture that does not decode, in a format litho does not read or past
@@ -974,9 +970,8 @@ func WithFinishedAnimations(finished bool) WebOption {
 // select, the later one draws, and one whose HTML is empty leaves the page to
 // the document's own boxes. None, the default, draws the margins as the
 // document's style sheets do. See [models.PageBand] for what the band holds
-// and how it is laid out. Past 64 headers and footers together, a band whose
-// HTML and CSS pass 1 MiB together, or a band out of range, the conversion
-// fails with [ErrInvalidConvertOptions].
+// and how it is laid out. A band out of range fails the conversion with
+// [ErrInvalidConvertOptions].
 //
 // A book and an email number and count the pages of the whole PDF. In an
 // email the bands take the styles of [WithUserStylesheet] and none of the
@@ -1041,8 +1036,9 @@ func WithFirstPageNumber(n int) WebOption {
 // /UserUnit. It stops at 1,048,576
 // points (2^20, about 370 metres), and at 32,767 points under
 // [WithConvertVersion] "1.4", whose real numbers stop there (PDF Reference
-// 1.4, Appendix C): the content past it is left out, and the conversion
-// reports a warning. A conversion's memory limit,
+// 1.4, Appendix C): a taller source fails with [ErrConvertInputTooLarge], but
+// for a text document, whose content past it is left out with a warning. A
+// conversion's memory limit,
 // [models.Limits.MaxConvertMemoryBytes], may stop a long document first,
 // as it stops a paged one.
 //
@@ -1158,7 +1154,8 @@ func WithFractionalFontMetrics(fractional bool) WebOption {
 // IgnoreDocumentStyles. It styles every document of a book, and the block
 // and the body of every message of an email.
 //
-// A stylesheet counts against the caps of [WithResources], and a construct
+// A stylesheet counts against the memory limit as a file of [WithResources]
+// does, and a construct
 // of it the engine does not support is reported as a warning, as one of the
 // document's is.
 func WithUserStylesheet(css string) WebOption {
@@ -1195,15 +1192,13 @@ const DefaultMarkdownTemplate = `<!doctype html><html><head><meta charset="utf-8
 // a file that does not load fails the conversion with
 // [ErrConvertResourceUnavailable], whatever [WithRequiredResources] says.
 // The relative URLs inside a file resolve against the root, as the
-// template's do, not against the file's folder. A template names at most
-// 1024 files.
+// template's do, not against the file's folder.
 //
 // [models.Limits.MaxConvertInputBytes] caps the source and the files read
 // together, and caps again the Markdown the calls insert, each file or the
 // source counted at every call that inserts it: a template that calls a
 // large file a thousand times fails with [ErrConvertInputTooLarge]. The
-// files count against the 256 MiB of resources of [WithResources] as a
-// picture does.
+// files count against the memory limit as those of [WithResources] do.
 //
 // A template that does not parse, or in which no toHTML call can be
 // reached, fails the conversion with [ErrInvalidConvertOptions]: the source
@@ -1212,7 +1207,7 @@ const DefaultMarkdownTemplate = `<!doctype html><html><head><meta charset="utf-8
 // calls itself or one that is not defined, or one that expands past 2^20
 // nodes fails the same way, as does an error while executing it. Each
 // toHTML call inserts the same HTML, so a second call prints the source or
-// the file twice. A template longer than 1 MiB is refused, and one that renders past
+// the file twice. A template that renders past
 // [models.Limits.MaxConvertInputBytes]'s ceiling fails with
 // [ErrConvertInputTooLarge].
 func WithMarkdownTemplate(tmpl string) MarkdownOption {
@@ -1310,10 +1305,10 @@ func WithTrackedChanges(view models.TrackedChanges) WordProcessingOption {
 // Not written: the formatting and pictures of a comment's text. A
 // document that holds no comment converts the same under every value.
 // Each annotation costs about a kilobyte of the output and holds its text
-// in memory until the file is written. A document writes at most 10,000
-// comments, replies included, and a page at most 2,048: the rest write no
-// annotation, or print no box in the margin, with a warning that says
-// which.
+// in memory until the file is written. A text document or a presentation
+// writes at most 10,000 comments, replies included, and a page of one at most
+// 2,048: the rest write no annotation, or print no box in the margin, with a
+// warning that says which. A spreadsheet writes every comment.
 func WithComments(view models.Comments) OfficeOption {
 	return officeOption(func(c *convertConfig) { c.comments = view })
 }
@@ -1379,11 +1374,11 @@ func WithComments(view models.Comments) OfficeOption {
 // of a sheet laid out from the right prints whole, without its field,
 // with a [models.WarningFormFieldOmitted].
 //
-// A page writes at most 4,096 fields and a document 100,000. The controls
-// past them print as they show, without their fields, with a
-// [models.WarningLimitReached]. A field's name, description, value and
-// each option are cut at 16 KiB, and its options at 8,191, with the same
-// warning.
+// A page of a text document or a presentation writes at most 4,096 fields and
+// the document 100,000. The controls past them print as they show, without
+// their fields, with a [models.WarningLimitReached]. A field's name,
+// description, value and each option are cut at 16 KiB, and its options at
+// 8,191, with the same warning. A spreadsheet writes every field whole.
 //
 // A control a field does not take prints as it shows: a DOCX content
 // control around paragraphs or table rows, a picture, building block,
@@ -1515,8 +1510,8 @@ func WithBlankPages(keep bool) WordProcessingOption {
 // its page setup. The page has no header or footer, and no margins but those
 // of [WithMargins] and its one-sided forms, which make it larger. It passes
 // the 14,400 points of ISO 32000-1, Annex C.2 when the content does, as the
-// page of [WithSinglePage]: the rows and the columns past the longest single
-// page are left out, and the conversion reports a warning. With
+// page of [WithSinglePage]: a sheet longer or wider than the longest single
+// page fails with [ErrConvertInputTooLarge]. With
 // [WithPaper], [WithOrientation] or [WithFitToPages] the conversion fails
 // with [ErrInvalidConvertOptions]: the page takes its content's size.
 func WithOnePagePerSheet(one bool) SheetOption {
@@ -1815,8 +1810,9 @@ func WithHandouts(slidesPerPage int) PresentationOption {
 // whatever its format, and its pages are in the page count a band shows. The
 // files come in the order the page lists them, those of the forwarded
 // messages in their place, each under a bookmark of its name. A file stays
-// attached to the PDF, with a [models.WarningContentUnsupported], when no
-// constructor reads it, when it does not convert and when it is encrypted; so
+// attached to the PDF, with a [models.WarningContentUnsupported] that says why,
+// when no constructor reads it, when it does not convert, one that reaches a
+// limit of [WithConvertLimits] included, and when it is encrypted; so
 // does a signed PDF beside its pages, which lose the
 // signature. An email whose pages and those of its files together pass
 // [models.Limits.MaxConvertPages] fails with [ErrConvertTooManyPages], and one

@@ -65,6 +65,37 @@ func toHTML(t testing.TB, src []byte) []byte {
 	return page
 }
 
+// TestRender_NestedPastTheParser fails a source that nests deeper than the
+// parser follows: it leaves what is deeper out of its tree.
+func TestRender_NestedPastTheParser(t *testing.T) {
+	t.Parallel()
+	for name, mark := range map[string][2]string{"quotes": {"> ", ""}, "links": {"[", "](u)"}} {
+		for depth, fails := range map[int]bool{20: false, 100: true} {
+			body, _, err := render(t.Context(), []byte(strings.Repeat(mark[0], depth)+"deepest"+strings.Repeat(mark[1], depth)+"\n\nafter\n"))
+			if errors.Is(err, limits.ErrInputTooLarge) != fails || !fails && !bytes.Contains(body, []byte("deepest")) {
+				t.Errorf("%s, %d deep: %v", name, depth, err)
+			}
+		}
+	}
+	// Empty ones a few levels deep are no sign of it.
+	if _, _, err := render(t.Context(), []byte("- \n- a\n  - \n\n> \n")); err != nil {
+		t.Errorf("empty items: %v", err)
+	}
+}
+
+// TestRender_ChargesTheParsersCopies checks that nested quotes are charged
+// what the parser copies of them, a copy of the text each.
+func TestRender_ChargesTheParsersCopies(t *testing.T) {
+	t.Parallel()
+	src := []byte(strings.Repeat(strings.Repeat("> ", 50)+"word\n", 5000))
+	want := parseCost(src)
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	if _, _, err := render(ctx, src); err != nil || mem.Peak() < want || want < 10*int64(len(src)) {
+		t.Errorf("%v, a peak of %d bytes for %d of source, want %d or more", err, mem.Peak(), len(src), want)
+	}
+}
+
 func TestDefaultTemplate_WrapsTheRendererOutput(t *testing.T) {
 	t.Parallel()
 	for _, src := range samples {
@@ -91,7 +122,7 @@ func TestFirstHeading(t *testing.T) {
 		"para\n\nSetext <x> & y\n---\n":  "Setext & y",
 		"#   spaced    out   \n":         "spaced out",
 		"## [Link](u) title\n# later\n":  "Link title",
-		"# " + strings.Repeat("x", 9000): strings.Repeat("x", maxTitleBytes),
+		"# " + strings.Repeat("x", 9000): strings.Repeat("x", 9000),
 		"# caf\xc3\xa9 \xff\n":           "café �",
 	} {
 		if got := firstHeading(md.Parse([]byte(src), nil)); got != want {
@@ -346,7 +377,7 @@ func FuzzConvert(f *testing.F) {
 		}
 		_, err := Convert(context.Background(), bytes.NewReader(data), ahem(t), Options{HTML: html.Options{MaxInputBytes: 1 << 12, MaxPages: 8}})
 		if err != nil && !errors.Is(err, limits.ErrInputTooLarge) && !errors.Is(err, limits.ErrTooManyPages) &&
-			!errors.Is(err, html.ErrTooManyElements) && !errors.Is(err, html.ErrTooDeep) {
+			!errors.Is(err, html.ErrTooDeep) {
 			t.Fatalf("Convert: %v", err)
 		}
 	})

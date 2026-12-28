@@ -82,12 +82,12 @@ func newTimeAxis(ax *Axis, cats Data) *timeAxis {
 	if ax == nil || ax.Kind != DateAxis || !cats.numeric() {
 		return nil
 	}
-	t := &timeAxis{base: TimeDays, day: make([]float64, 0, min(cats.Len(), MaxPoints))}
+	t := &timeAxis{base: TimeDays, day: make([]float64, 0, cats.Len())}
 	if ax.BaseTimeUnit == TimeMonths || ax.BaseTimeUnit == TimeYears {
 		t.base = ax.BaseTimeUnit
 	}
 	lo, hi := math.Inf(1), math.Inf(-1)
-	for i := range min(cats.Len(), MaxPoints) {
+	for i := range cats.Len() {
 		v, ok := cats.number(i)
 		if !ok {
 			t.day = append(t.day, math.NaN())
@@ -194,9 +194,9 @@ func (t *timeAxis) frac(i float64, between bool) float64 {
 		return t.day[j]
 	}
 	j := math.Floor(i)
-	d := day(int(j)) // fits int: a category index under MaxPoints
+	d := day(int(j)) // fits int: a category index of a series
 	if k := i - j; k > 0 {
-		if next := day(int(j) + 1); !math.IsNaN(next) && !math.IsNaN(d) { // fits int: a category index under MaxPoints
+		if next := day(int(j) + 1); !math.IsNaN(next) && !math.IsNaN(d) { // fits int: a category index of a series
 			d += float64(k * (next - d))
 		}
 	}
@@ -556,7 +556,7 @@ func officeTimeReserve(d *dim) float64 {
 //     Calc; sc/copy-merged-number-formats.ods's axis of its own format
 //     MMM, YY keeps Oct, 13, Nov, 13 and Dec, 13.
 func calcPeriodNames(cats Data, code string, loc models.Locale) []string {
-	n := min(cats.Len(), MaxPoints)
+	n := cats.Len()
 	if n == 0 {
 		return nil
 	}

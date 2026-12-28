@@ -14,13 +14,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/formula"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/metafile"
-	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -43,10 +43,6 @@ var (
 	errOutsideRoot  = errors.New("the path leaves the resources root")
 	errNotAFile     = errors.New("the path names no regular file")
 	errBadDataURL   = errors.New("malformed data: URL")
-	errTooLarge     = fmt.Errorf("the resource is larger than %d bytes", maxResourceBytes)
-	errBudget       = fmt.Errorf("the conversion already read %d bytes of resources", maxTotalResourceBytes)
-	errTooManyImgs  = fmt.Errorf("the document holds more than %d distinct images", limits.MaxConvertPictures)
-	errTooManyPx    = errors.New("the image holds too many pixels")
 	errEmptyPicture = errors.New("the image has no pixels")
 )
 
@@ -68,9 +64,6 @@ func warningCode(err error) warn.Code {
 	switch {
 	case errors.Is(err, errNoResources), errors.Is(err, errAbsoluteURL), errors.Is(err, errOutsideRoot), errors.Is(err, errNotAFile):
 		return warn.ResourceRefused
-	case errors.Is(err, errTooLarge), errors.Is(err, errBudget), errors.Is(err, errTooManyImgs),
-		errors.Is(err, errTooManyPx), errors.Is(err, svg.ErrTooLarge), errors.Is(err, svg.ErrEntityDeclarations):
-		return warn.LimitReached
 	case errors.Is(err, image.ErrFormat):
 		// Bytes no decoder knows: a format litho does not decode.
 		return warn.PictureFormatUnsupported
@@ -135,19 +128,16 @@ type resources struct {
 	sealed func()
 }
 
-// resourceAccount counts and caches what a document and the documents of
-// its frames read, under one mutex: the bytes against
-// [maxTotalResourceBytes], the decoded pictures against
-// limits.MaxConvertPictures, the HTTP requests against
-// [maxNetworkRequests].
+// resourceAccount caches what a document and the documents of its frames
+// read, under one mutex.
 type resourceAccount struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// read is the bytes of the files read, which the conversion's budget
+	// holds.
 	read     int64
 	pictures map[string]pictureResult
-	// requests counts the HTTP requests sent; network caches their
-	// results by URL.
-	requests int
-	network  map[string]networkResult
+	// network caches the results of the HTTP requests sent by URL.
+	network map[string]networkResult
 	// reduced holds the warnings of the pictures read reduced, read once
 	// every page is laid out.
 	reduced warnSink
@@ -163,19 +153,16 @@ type pictureResult struct {
 }
 
 func newResources(fsys fs.FS) *resources {
-	return &resources{fsys: fsys, resourceAccount: newResourceAccount(0)}
+	return &resources{fsys: fsys, resourceAccount: newResourceAccount()}
 }
 
-// newResourceAccount returns an account that has read the given bytes, bounded
-// to [maxTotalResourceBytes], and decoded nothing.
-func newResourceAccount(read int64) *resourceAccount {
-	return &resourceAccount{read: min(max(read, 0), maxTotalResourceBytes), pictures: map[string]pictureResult{}, network: map[string]networkResult{}}
+// newResourceAccount returns an account that has read and decoded nothing.
+func newResourceAccount() *resourceAccount {
+	return &resourceAccount{pictures: map[string]pictureResult{}, network: map[string]networkResult{}}
 }
 
 // forFrame returns the resources of the document of a frame of r's
-// document: the same files, client and stop, and the same account, so the
-// frames read within the bounds of the conversion, with SVG pictures and
-// formulas of their own.
+// document: the same files, client and stop, and the same account, with SVG pictures and formulas of their own.
 func (r *resources) forFrame() *resources {
 	return &resources{fsys: r.fsys, client: r.client, fileOf: r.fileOf, metafiles: r.metafiles, resourceAccount: r.resourceAccount, stop: r.stop, pdf14: r.pdf14, sealed: r.sealed}
 }
@@ -251,9 +238,6 @@ func (r *resources) readFile(ctx context.Context, rel string) ([]byte, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.read >= maxTotalResourceBytes {
-		return nil, errBudget
-	}
 	if err := regular(r.fsys, rel); err != nil {
 		return nil, fmt.Errorf("opening %s: %w", warn.Shown(rel), shownErr(err))
 	}
@@ -262,16 +246,9 @@ func (r *resources) readFile(ctx context.Context, rel string) ([]byte, error) {
 		return nil, fmt.Errorf("opening %s: %w", warn.Shown(rel), shownErr(err))
 	}
 	defer f.Close() // read-only: a close error loses nothing
-	data, err := io.ReadAll(io.LimitReader(f, maxResourceBytes+1))
+	data, err := readRoom(ctx, f)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", warn.Shown(rel), shownErr(err))
-	}
-	if len(data) > maxResourceBytes {
-		return nil, errTooLarge
-	}
-	if r.read+int64(len(data)) > maxTotalResourceBytes {
-		r.read = maxTotalResourceBytes
-		return nil, errBudget
 	}
 	// A resource's bytes are held as long as what is built from them: a
 	// JPEG is written as it is, a stylesheet's rules live with the cascade.
@@ -280,6 +257,15 @@ func (r *resources) readFile(ctx context.Context, rel string) ([]byte, error) {
 	}
 	r.read += int64(len(data))
 	return data, nil
+}
+
+// readRoom reads r to its end, charging ctx's budget for the bytes while it
+// reads them: the caller charges those it keeps.
+func readRoom(ctx context.Context, r io.Reader) ([]byte, error) {
+	mem := limits.BudgetFrom(ctx)
+	data, held, err := office.Hold(ctx, mem, r, "resources", 0, 0)
+	mem.Release(held)
+	return data, err
 }
 
 // ResourcePath returns the path in [Options.Resources] that ref names, read
@@ -311,14 +297,10 @@ func ResourcePath(ref string) (string, error) {
 }
 
 // ReadResource reads the file at path, a path [ResourcePath] returned, from
-// fsys, ahead of a conversion that is given fsys as [Options.Resources]
-// and already read before bytes of it: the conversion's reads and this one
-// share [maxResourceBytes] a file and [maxTotalResourceBytes] in all, and
-// the caller passes what it read in [Options.ResourcesRead]. Past either
-// cap it fails with an error wrapping limits.ErrInputTooLarge. Its errors
-// leave path for the caller to name. It charges nothing to the
+// fsys, to its end or to one byte past limit, which the caller refuses. Its
+// errors leave path for the caller to name. It charges nothing to the
 // conversion's budget.
-func ReadResource(ctx context.Context, fsys fs.FS, path string, before int64) ([]byte, error) {
+func ReadResource(ctx context.Context, fsys fs.FS, path string, limit int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -335,17 +317,11 @@ func ReadResource(ctx context.Context, fsys fs.FS, path string, before int64) ([
 		return nil, err
 	}
 	defer f.Close() // read-only: a close error loses nothing
-	data, err := io.ReadAll(io.LimitReader(f, maxResourceBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
 		return nil, fmt.Errorf("%s: %w", pe.Op, pe.Err)
 	} else if err != nil {
 		return nil, fmt.Errorf("reading: %w", err)
-	}
-	if len(data) > maxResourceBytes {
-		return nil, fmt.Errorf("%w: %w", limits.ErrInputTooLarge, errTooLarge)
-	}
-	if before+int64(len(data)) > maxTotalResourceBytes {
-		return nil, fmt.Errorf("%w: %w", limits.ErrInputTooLarge, errBudget)
 	}
 	return data, nil
 }
@@ -363,27 +339,6 @@ func regular(fsys fs.FS, path string) error {
 	if st, err := sf.Stat(path); err == nil && !st.Mode().IsRegular() {
 		return errNotAFile
 	}
-	return nil
-}
-
-// admit counts n bytes the caller gave, a user stylesheet, as a resource
-// read: [errTooLarge] past [maxResourceBytes], [errBudget] past
-// [maxTotalResourceBytes], and charged to the conversion's budget, since
-// what is built from them lives with the cascade.
-func (r *resources) admit(ctx context.Context, n int) error {
-	if n > maxResourceBytes {
-		return errTooLarge
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.read+int64(n) > maxTotalResourceBytes {
-		r.read = maxTotalResourceBytes
-		return errBudget
-	}
-	if err := limits.BudgetFrom(ctx).ChargeUnits(int64(n), 1, "resources"); err != nil {
-		return err
-	}
-	r.read += int64(n)
 	return nil
 }
 
@@ -425,6 +380,10 @@ func decodeDataURL(u string) ([]byte, error) {
 	return []byte(data), nil
 }
 
+// pictureCost is what the memory budget is charged for a picture or a request
+// the conversion remembers, on top of its bytes.
+const pictureCost = 512
+
 // picture returns the decoded picture u names, decoding it once per URL.
 func (r *resources) picture(ctx context.Context, u string) (*layout.Picture, error) {
 	if r.sealedOut(u) {
@@ -436,13 +395,12 @@ func (r *resources) picture(ctx context.Context, u string) (*layout.Picture, err
 		r.mu.Unlock()
 		return res.pic, res.err
 	}
-	full := len(r.pictures) >= limits.MaxConvertPictures
 	r.mu.Unlock()
-	if full {
-		return nil, errTooManyImgs
-	}
 	mem := limits.BudgetFrom(ctx)
 	before, read := mem.Passing(), r.bytesRead()
+	if err := mem.ChargeUnits(1, pictureCost, "pictures"); err != nil {
+		return nil, err
+	}
 	pic, err := r.decodePicture(ctx, u)
 	if r.lasting && pic != nil && pic.Source != nil {
 		// The picture is encoded: what holds it lasts, and the file it was
@@ -531,7 +489,8 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 	// reduce reads the picture reduced, past the pixel cap or past what
 	// the budget holds decoded (imagefile.ReadReduced); a picture the
 	// budget cannot hold that cannot be read reduced is decoded as
-	// before, and the budget refuses it.
+	// before, and the budget refuses it; one past the pixel cap ends the
+	// conversion.
 	reduce := func(pastCap bool) error {
 		reduced, red, _, err := imagefile.ReadReduced(ctx, data)
 		switch {
@@ -540,8 +499,6 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 			return nil
 		case limits.Stops(err):
 			return err
-		case pastCap:
-			return fmt.Errorf("%w: %w: %w", errTooManyPx, tooLarge, err)
 		case errors.Is(err, imagefile.ErrUnreducible):
 			return nil
 		}
@@ -684,8 +641,6 @@ func (r *resources) decodeIcon(ctx context.Context, data []byte) (*layout.Pictur
 		return pic, nil
 	case limits.Stops(err):
 		return nil, err
-	case errors.Is(err, limits.ErrPictureTooLarge):
-		return nil, fmt.Errorf("%w: %w", errTooManyPx, err)
 	case errors.Is(err, imagefile.ErrMalformed), errors.Is(err, imagefile.ErrUnsupported):
 		return nil, pictureDataError{fmt.Errorf("reading the ICO image: %w", err)}
 	default:

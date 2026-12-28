@@ -310,7 +310,7 @@ func TestConvert_TableDropsRowsAMergeCovers(t *testing.T) {
 // than its Table is rebuilt for still tags the cells set as plain text, and
 // writes.
 func TestConvert_TagsPlainCellsPastTheTableCap(t *testing.T) {
-	const rows, cols = 600, 250 // more than maxPageCells
+	const rows, cols = 600, 250 // more than maxTableCells
 	sh := &Sheet{Name: "S", DefaultColumnWidth: 18, Page: a4(), Rows: []Row{
 		{Index: 0, Cells: []Cell{textCell(0, "a", nil), textCell(1, "b", nil)}},
 		{Index: rows - 1, Cells: []Cell{textCell(cols-1, "c", nil)}},
@@ -320,11 +320,12 @@ func TestConvert_TagsPlainCellsPastTheTableCap(t *testing.T) {
 	if len(out.Pages) != 1 {
 		t.Fatalf("%d pages, want 1", len(out.Pages))
 	}
+	find(t, out.Pages[0], "c")
 	if err := typeset.Write(context.Background(), out, io.Discard, typeset.Options{}); err != nil {
 		t.Error(err)
 	}
-	if rows*cols <= maxPageCells {
-		t.Errorf("the page holds %d cells, want more than %d", rows*cols, maxPageCells)
+	if rows*cols <= maxTableCells {
+		t.Errorf("the page holds %d cells, want more than %d", rows*cols, maxTableCells)
 	}
 }
 

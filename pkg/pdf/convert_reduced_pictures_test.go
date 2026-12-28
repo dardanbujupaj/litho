@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -234,8 +235,8 @@ func TestConvert_PictureTheBudgetCannotHoldIsDrawnReduced(t *testing.T) {
 }
 
 // TestConvert_InterlacedPNGPastThePixelCapSaysWhy converts an interlaced
-// PNG past a lowered MaxImagePixels: it cannot be read by rows, so it is
-// left out as before, and the warning says why.
+// PNG past a lowered MaxImagePixels: it cannot be read by rows, so the
+// conversion fails, and the error says why.
 func TestConvert_InterlacedPNGPastThePixelCapSaysWhy(t *testing.T) {
 	t.Parallel()
 	var file bytes.Buffer
@@ -246,19 +247,8 @@ func TestConvert_InterlacedPNGPastThePixelCapSaysWhy(t *testing.T) {
 	data[8+8+12] = 1 // IHDR's interlace method; the IDAT data is not read
 	binary.BigEndian.PutUint32(data[8+8+13:], crc32.ChecksumIEEE(data[8+4:8+8+13]))
 	for name, conv := range reducedPictureConversions(t, data, models.Limits{MaxImagePixels: 100}) {
-		if name == "image" {
-			continue // the picture is the document: the conversion fails
-		}
-		rep, err := conv().WriteTo(context.Background(), &bytes.Buffer{})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		said := false
-		for _, w := range rep.Warnings {
-			said = said || w.Effect == models.EffectOmitted && strings.Contains(w.Message, "interlaced")
-		}
-		if !said {
-			t.Errorf("%s: no omitted warning saying the PNG is interlaced in %+v", name, rep.Warnings)
+		if _, err := conv().WriteTo(context.Background(), &bytes.Buffer{}); !errors.Is(err, ErrImageTooLarge) || !strings.Contains(err.Error(), "interlaced") {
+			t.Errorf("%s: %v, want ErrImageTooLarge saying the PNG is interlaced", name, err)
 		}
 	}
 }

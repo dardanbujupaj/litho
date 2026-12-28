@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // TestMarkers_Vertices holds the vertices and directions SVG 2, 13.7.4
@@ -33,7 +32,7 @@ func TestMarkers_Vertices(t *testing.T) {
 	}
 	for _, tt := range tests {
 		var segs []pathSeg
-		ops, ok := parsePathSegs(tt.d, &segs)
+		ops, ok := parsePathSegs(tt.d, &segs, nil)
 		if !ok {
 			t.Fatalf("%s: parsing %q failed", tt.name, tt.d)
 		}
@@ -145,39 +144,47 @@ func TestDraw_Markers(t *testing.T) {
 	}
 }
 
-// TestMarkers_Bounded holds that markers that repeat or nest stop at their
-// caps with a warning, and that a marker reached again from its own
-// content is dropped.
-func TestMarkers_Bounded(t *testing.T) {
+// TestMarkers_DrawsEvery holds that markers that repeat or nest are all
+// drawn, and that a marker reached again from its own content is dropped.
+func TestMarkers_DrawsEvery(t *testing.T) {
 	t.Parallel()
+	const n = 25_000
 	var pts strings.Builder
-	for i := range maxMarkers + 10 {
+	for i := range n {
 		fmt.Fprintf(&pts, "%d,%d ", i%100, i/100)
 	}
-	many := `<svg width="10" height="10"><marker id="m"><rect width="1" height="1"/></marker><polyline points="` + pts.String() + `" marker-mid="url(#m)"/></svg>`
+	many := `<svg width="10" height="10"><marker id="m" overflow="visible"><rect width="1" height="1"/></marker><polyline fill="none" points="` + pts.String() + `" marker-mid="url(#m)"/></svg>`
+	const deep = 50
 	var chain strings.Builder
 	chain.WriteString(`<svg width="10" height="10">`)
-	for i := range maxMarkerChain + 2 {
-		fmt.Fprintf(&chain, `<marker id="m%d"><path d="M0 0L1 1" marker-start="url(#m%d)"/></marker>`, i, i+1)
+	for i := range deep {
+		fmt.Fprintf(&chain, `<marker id="m%d" overflow="visible"><path d="M0 0L1 1" marker-start="url(#m%d)"/></marker>`, i, i+1)
 	}
 	chain.WriteString(`<path d="M0 0L1 1" marker-start="url(#m0)"/></svg>`)
-	self := `<svg width="10" height="10"><marker id="m"><path d="M0 0L1 1L2 2" marker-mid="url(#m)"/></marker><path d="M0 0L1 1L2 2" marker-mid="url(#m)"/></svg>`
-	for name, src := range map[string]string{"many": many, "chain": chain.String()} {
-		d := parse(t, src)
-		drawDoc(t, d, 10, 10)
-		found := false
-		for _, w := range d.Warnings() {
-			found = found || w.Code == warn.LimitReached
-		}
-		if !found {
-			t.Errorf("%s: no limit warning in %+v", name, d.Warnings())
+	self := `<svg width="10" height="10"><marker id="m" overflow="visible"><path d="M0 0L1 1L2 2" marker-mid="url(#m)"/></marker><path d="M0 0L1 1L2 2" marker-mid="url(#m)"/></svg>`
+	for _, tc := range []struct {
+		name, src string
+		want      int
+	}{{"many", many, n - 2}, {"chain", chain.String(), deep + 1}, {"self", self, 2}} {
+		d := parse(t, tc.src)
+		if got := paths(d.Draw(t.Context(), typeset.Rect{Width: 10, Height: 10})); got != tc.want || len(d.Warnings()) != 0 {
+			t.Errorf("%s: %d paths drawn, warnings %+v; want %d and none", tc.name, got, d.Warnings(), tc.want)
 		}
 	}
-	d := parse(t, self)
-	drawDoc(t, d, 10, 10)
-	if ws := d.Warnings(); len(ws) != 0 {
-		t.Errorf("a marker that marks itself warned %+v", ws)
+}
+
+// paths returns how many paths frags draws.
+func paths(frags []typeset.Fragment) int {
+	n := 0
+	for _, f := range frags {
+		switch f := f.(type) {
+		case *typeset.Group:
+			n += paths(f.Content)
+		case *typeset.Path:
+			n++
+		}
 	}
+	return n
 }
 
 // p returns the point (x, y).

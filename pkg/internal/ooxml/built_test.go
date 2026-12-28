@@ -38,11 +38,11 @@ func TestBuiltPackage(t *testing.T) {
 		t.Errorf("relationship %v, %v", rel, ok)
 	}
 	for range 2 {
-		if b, err := p.Read(rel.Target); err != nil || string(b) != "data" {
+		if b, err := p.Read(ctx, rel.Target); err != nil || string(b) != "data" {
 			t.Errorf("part %q, %v", b, err)
 		}
 	}
-	if _, err := p.Read("word/none"); !errors.Is(err, ErrNoPart) {
+	if _, err := p.Read(ctx, "word/none"); !errors.Is(err, ErrNoPart) {
 		t.Errorf("a part that was not added: %v", err)
 	}
 }

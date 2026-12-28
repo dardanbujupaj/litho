@@ -14,7 +14,7 @@ import (
 )
 
 func TestRangeValues_ReadsTheNamedSheetsCells(t *testing.T) {
-	r := &reader{doc: &sheet.Document{Sheets: []*sheet.Sheet{{Name: "My sheet", Rows: []sheet.Row{
+	r := &reader{ctx: context.Background(), doc: &sheet.Document{Sheets: []*sheet.Sheet{{Name: "My sheet", Rows: []sheet.Row{
 		{Index: 1, Cells: []sheet.Cell{{Column: 1, Value: sheet.Value{Kind: sheet.Number, Number: 2.5}}}},
 		{Index: 2, Cells: []sheet.Cell{{Column: 1, Value: sheet.Value{Kind: sheet.Text, Text: "x"}}}},
 	}}}}}
@@ -41,7 +41,7 @@ func TestCellValues_ReadsCellsAsExcelDraws(t *testing.T) {
 	num := func(col int, v float64) sheet.Cell {
 		return sheet.Cell{Column: col, Value: sheet.Value{Kind: sheet.Number, Number: v}}
 	}
-	r := &reader{doc: &sheet.Document{Sheets: []*sheet.Sheet{{
+	r := &reader{ctx: context.Background(), doc: &sheet.Document{Sheets: []*sheet.Sheet{{
 		Name:    "S",
 		Columns: []sheet.Column{{First: 1, Last: 1, Hidden: true}},
 		Rows: []sheet.Row{
@@ -91,7 +91,7 @@ func TestCellValues_LeavesATableColumnsTotalsOut(t *testing.T) {
 		rows = append(rows, sheet.Row{Index: i, Cells: []sheet.Cell{{Column: 0, Value: sheet.Value{Kind: sheet.Number, Number: float64(i)}}}})
 	}
 	sh := &sheet.Sheet{Name: "S", Rows: rows}
-	r := &reader{
+	r := &reader{ctx: context.Background(),
 		doc:        &sheet.Document{Sheets: []*sheet.Sheet{sh}},
 		tableAreas: []tableArea{{name: "T", sh: sh, area: sheet.Range{FirstRow: 0, LastRow: 3, LastColumn: 1}, totals: 1}},
 	}
@@ -113,14 +113,23 @@ func TestCellValues_LeavesATableColumnsTotalsOut(t *testing.T) {
 	}
 }
 
-// TestCellValues_ReadsAtMostASeriesPoints checks that a union of areas
-// reads no more values than a series draws: 256 areas of a whole column
-// each give chart.MaxPoints values, and the union stops at the first's.
-func TestCellValues_ReadsAtMostASeriesPoints(t *testing.T) {
-	r := &reader{doc: &sheet.Document{Sheets: []*sheet.Sheet{{Name: "S"}}}}
-	ref := strings.Repeat("S!$A$1:$A$1048576,", maxAreas-1) + "S!$A$1:$A$1048576"
-	if got := r.cellValues(ref, false); len(got) != chart.MaxPoints || cap(got) > 2*chart.MaxPoints {
-		t.Errorf("%d values, capacity %d; want %d", len(got), cap(got), chart.MaxPoints)
+// TestCellValues_ReadsEveryArea checks that a union of areas reads every
+// value of each, a whole column to the last row the sheet lists, and that
+// a union the budget cannot hold refuses instead of growing.
+func TestCellValues_ReadsEveryArea(t *testing.T) {
+	const rows = 40_000
+	sh := &sheet.Sheet{Name: "S", Rows: []sheet.Row{{Index: rows - 1}}}
+	r := &reader{ctx: context.Background(), doc: &sheet.Document{Sheets: []*sheet.Sheet{sh}}}
+	ref := "S!$A$1:$A$1048576,S!$B$1:$B$50000"
+	if got := r.cellValues(ref, false); len(got) != rows+50_000 {
+		t.Errorf("%d values, want %d", len(got), rows+50_000)
+	}
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 16 << 20})
+	defer done()
+	r.ctx = ctx
+	_ = r.cellValues(strings.Repeat("S!$A$1:$A$1048575,", 255)+"S!$A$1", false)
+	if limits.Field(mem.Err()) != "MaxConvertMemoryBytes" {
+		t.Errorf("budget %v, want its refusal", mem.Err())
 	}
 }
 
@@ -132,9 +141,14 @@ func TestChartData_ReadsARangeOnceAndChargesIt(t *testing.T) {
 	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
 	defer done()
 	r := &reader{ctx: ctx}
+	sh := &sheet.Sheet{Name: "S"}
+	r.doc = &sheet.Document{Sheets: []*sheet.Sheet{sh}}
 	reads := 0
 	read := func(n int) func() []chart.Value {
-		return func() []chart.Value { reads++; return make([]chart.Value, n) }
+		return func() []chart.Value {
+			reads++
+			return sheet.ChartValues(mem, sh, sheet.Range{LastRow: n - 1})
+		}
 	}
 	k := chartRange{ref: "S!$A$1:$A$100"}
 	for range 10 {
@@ -142,13 +156,13 @@ func TestChartData_ReadsARangeOnceAndChargesIt(t *testing.T) {
 			t.Fatalf("%d values", len(got))
 		}
 	}
-	if reads != 1 || mem.Held() != 100*chartValueCost {
-		t.Errorf("%d reads, %d bytes held; want 1 and %d", reads, mem.Held(), 100*chartValueCost)
+	if reads != 1 || mem.Held() != 100*sheet.ChartValueCost {
+		t.Errorf("%d reads, %d bytes held; want 1 and %d", reads, mem.Held(), 100*sheet.ChartValueCost)
 	}
 	if got := r.chartData(chartRange{ref: "S!$A$1:$A$100", visible: true}, read(100)); len(got) != 100 || reads != 2 {
 		t.Errorf("the visible cells of the range read with the others")
 	}
-	if got := r.chartData(chartRange{ref: "S!$B:$B"}, read(chart.MaxPoints*4)); got != nil || !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
+	if got := r.chartData(chartRange{ref: "S!$B:$B"}, read(100_000)); got != nil || !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
 		t.Errorf("a range past the budget gives %d values, budget %v", len(got), mem.Err())
 	}
 }

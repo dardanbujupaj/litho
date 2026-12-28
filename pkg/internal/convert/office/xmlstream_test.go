@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // decodeAll decodes every token of in, marking each, and returns the
@@ -25,43 +26,55 @@ func decodeAll(in *TokenReader) error {
 	}
 }
 
-// TestTokenReader_CapsOneToken pins the cap on one token: a document of
-// many tokens each under it reads to its end however long it is, and one
-// token past it fails with limits.ErrInputTooLarge before the decoder holds it.
-func TestTokenReader_CapsOneToken(t *testing.T) {
+// TestTokenReader_ChargesALongToken checks that a document of many short
+// tokens reads to its end charging nothing, that a long token reads whole
+// where the memory budget has room for it and gives its charge back, and
+// that one past the budget fails before the decoder holds it.
+func TestTokenReader_ChargesALongToken(t *testing.T) {
 	t.Parallel()
-	long := "<a>" + strings.Repeat("<b>12345678</b>", 1000) + "</a>"
-	if err := decodeAll(NewTokenReader(strings.NewReader(long), 64)); err != nil {
-		t.Fatalf("many small tokens: %v", err)
-	}
-	for name, doc := range map[string]string{
-		"character data": "<a>" + strings.Repeat("x", 65) + "</a>",
-		"white space":    "<?xml version=\"1.0\"?>" + strings.Repeat(" ", 200) + "<a/>",
-		"attribute":      `<a v="` + strings.Repeat("x", 100) + `"/>`,
-		"comment":        "<a><!--" + strings.Repeat("x", 100) + "--></a>",
+	const long = 3 << 20
+	for name, tc := range map[string]struct {
+		doc  string
+		peak int64
+	}{
+		"many tokens":    {"<a>" + strings.Repeat("<b>12345678</b>", long/8) + "</a>", 0},
+		"character data": {"<a>" + strings.Repeat("x", long) + "</a>", long},
+		"white space":    {"<?xml version=\"1.0\"?>" + strings.Repeat(" ", long) + "<a/>", long},
+		"attribute":      {`<a v="` + strings.Repeat("x", long) + `"/>`, long},
+		"comment":        {"<a><!--" + strings.Repeat("x", long) + "--></a>", long},
 	} {
-		if err := decodeAll(NewTokenReader(strings.NewReader(doc), 64)); !errors.Is(err, limits.ErrInputTooLarge) {
-			t.Errorf("%s: %v, want limits.ErrInputTooLarge", name, err)
+		_, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+		if err := decodeAll(NewTokenReader(strings.NewReader(tc.doc), mem)); err != nil || mem.Held() != 0 || mem.Peak() < tc.peak || tc.peak == 0 && mem.Peak() != 0 {
+			t.Errorf("%s: %v, %d bytes held, peak %d, want at least %d", name, err, mem.Held(), mem.Peak(), tc.peak)
 		}
+		done()
+		if tc.peak == 0 {
+			continue
+		}
+		_, mem, done = limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 6 << 20})
+		if err := decodeAll(NewTokenReader(strings.NewReader(tc.doc), mem)); limits.Field(err) != "MaxConvertMemoryBytes" {
+			t.Errorf("%s under 6 MiB: %v, want the budget's refusal", name, err)
+		}
+		done()
 	}
 }
 
 // TestTokenReader_CharsetInput checks a charset reader reading the
-// TokenReader through Read: the cap still applies.
+// TokenReader through Read: a long token is charged as well.
 func TestTokenReader_CharsetInput(t *testing.T) {
 	t.Parallel()
-	in := NewTokenReader(strings.NewReader(strings.Repeat("y", 100)), 10)
-	buf := make([]byte, 64)
-	n, err := in.Read(buf)
-	if n != 10 || err != nil {
-		t.Fatalf("Read = %d, %v; want 10 bytes", n, err)
-	}
-	if _, err := in.Read(buf); !errors.Is(err, limits.ErrInputTooLarge) {
-		t.Fatalf("Read past the cap = %v", err)
+	_, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 6 << 20})
+	defer done()
+	in := NewTokenReader(strings.NewReader(strings.Repeat("y", 4<<20)), mem)
+	if n, err := io.CopyN(io.Discard, in, 3<<19); err != nil || mem.Held() == 0 {
+		t.Fatalf("read %d bytes, %v, %d held", n, err, mem.Held())
 	}
 	in.Mark()
-	if n, err := in.Read(buf); n != 10 || err != nil {
-		t.Fatalf("Read after Mark = %d, %v", n, err)
+	if mem.Held() != 0 {
+		t.Errorf("%d bytes held after Mark", mem.Held())
+	}
+	if _, err := io.Copy(io.Discard, in); limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("read past the budget = %v", err)
 	}
 }
 
@@ -90,13 +103,13 @@ func TestTokenReader_DecodesUTF16(t *testing.T) {
 	t.Parallel()
 	const doc = `<?xml version="1.0"?><a>été</a>`
 	for _, big := range []bool{false, true} {
-		got, err := io.ReadAll(NewTokenReader(strings.NewReader(string(utf16(doc, big))), 0))
+		got, err := io.ReadAll(NewTokenReader(strings.NewReader(string(utf16(doc, big))), nil))
 		if err != nil || string(got) != doc {
 			t.Errorf("big endian %t: %q, %v; want %q", big, got, err, doc)
 		}
 	}
 	for _, plain := range []string{doc, "", "<"} {
-		got, err := io.ReadAll(NewTokenReader(strings.NewReader(plain), 0))
+		got, err := io.ReadAll(NewTokenReader(strings.NewReader(plain), nil))
 		if err != nil || string(got) != plain {
 			t.Errorf("%q read as %q, %v", plain, got, err)
 		}

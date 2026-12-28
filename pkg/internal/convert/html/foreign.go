@@ -9,17 +9,11 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxForeignDepth bounds the foreign objects nested in the HTML content of
-// another foreign object, through the inline SVG drawings it holds.
-// Anti-DoS guard, not spec-mandated: each level is a layout run inside the
-// drawing of the level above, and a drawing's group nesting leaves room
-// for few. A diagram's labels nest none.
-const maxForeignDepth = 4
 
 // foreignPageHeight is the height, in points, of the page a foreign
 // object's content is laid out on: the tallest a PDF page may be (ISO
@@ -27,11 +21,9 @@ const maxForeignDepth = 4
 // box stays on the one page. The box itself keeps its height.
 const foreignPageHeight = 14400
 
-// maxForeignSizes bounds the sizes one foreign object is laid out at.
-// Anti-DoS guard, not spec-mandated: a drawing paints an object once at
-// its size, and every marker instance, use and pattern cell that repeats
-// it at that size takes the layout already made, so a drawing that asks
-// for more sizes than this repeats one object to multiply its layouts.
+// maxForeignSizes is how many of its sizes the layout of a foreign object is
+// kept at, for the marker instances, uses and pattern cells that repeat it. At
+// any other the object is laid out each time.
 const maxForeignSizes = 16
 
 // foreignSet is the foreign objects of the inline SVG drawings of one
@@ -122,18 +114,12 @@ func (b *builder) foreignObject(ctx context.Context, n *dom.Node, depth int) err
 	if st == nil {
 		return nil
 	}
-	if b.foreignDepth >= maxForeignDepth {
-		b.warnOnce(warn.LimitReached, warn.Omitted, "foreignObject depth", fmt.Sprintf("foreign objects nested deeper than %d levels were left out", maxForeignDepth))
-		return nil
-	}
 	if b.foreign == nil {
 		b.foreign = newForeignSet(b.foreignOpts, b.foreignFonts, &b.res.svg.foreign)
 	}
-	b.foreignDepth++
 	headings := len(b.headings)
 	kids, err := b.children(ctx, n, st, depth)
 	b.headings = b.headings[:headings]
-	b.foreignDepth--
 	if err != nil {
 		return err
 	}
@@ -178,10 +164,10 @@ func newForeignSet(opts layout.Options, fonts *text.Fonts, sink *warnSink) *fore
 // layOut lays the content of the foreignObject element n out in a box of
 // w by h points, the containing block of its content (SVG 2, 5.9), and
 // returns what it paints and its links in points from the box's top left,
-// nil when it nests more than room groups or does not lay out. A link to
+// nil when it does not lay out. A link to
 // a fragment keeps it, for the document around the drawing to resolve. A
 // layout that fails draws nothing, with a warning.
-func (f *foreignSet) layOut(ctx context.Context, n *dom.Node, w, h float64, room int) ([]typeset.Fragment, []typeset.Link) {
+func (f *foreignSet) layOut(ctx context.Context, n *dom.Node, w, h float64) ([]typeset.Fragment, []typeset.Link) {
 	if f == nil {
 		return nil, nil
 	}
@@ -199,31 +185,21 @@ func (f *foreignSet) layOut(ctx context.Context, n *dom.Node, w, h float64, room
 	key := [2]float64{w, h}
 	l, ok := laid[key]
 	if !ok {
-		if len(laid) >= maxForeignSizes {
-			f.sink.add(typeset.Warning{Code: warn.LimitReached, Effect: warn.Omitted, Message: fmt.Sprintf("a foreign object drawn at more than %d sizes was left out at the others", maxForeignSizes)})
-			return nil, nil
-		}
 		l = f.lay(ctx, root, w, h)
 		if ctx.Err() != nil {
 			return nil, nil
 		}
-		laid[key] = l
-	}
-	if l.content == nil {
-		return nil, nil
-	}
-	if l.depth > room {
-		f.sink.add(typeset.Warning{Code: warn.LimitReached, Effect: warn.Omitted, Message: "the content of a foreign object nested in too many groups was left out"})
-		return nil, nil
+		if len(laid) < maxForeignSizes {
+			laid[key] = l
+		}
 	}
 	return l.content, l.links
 }
 
 // foreignLayout is a foreign object's content laid out at one size: what
-// it paints, nil for nothing, its group nesting and its links.
+// it paints, nil for nothing, and its links.
 type foreignLayout struct {
 	content []typeset.Fragment
-	depth   int
 	links   []typeset.Link
 }
 
@@ -240,7 +216,7 @@ func (f *foreignSet) lay(ctx context.Context, root *layout.Node, w, h float64) f
 	res, err := layout.Part(ctx, wrapRoot(&box), f.fonts, opts)
 	defer res.Release()
 	if err != nil {
-		if ctx.Err() == nil {
+		if !limits.Stop(ctx, err) {
 			f.sink.add(typeset.Warning{Code: warningCode(err), Effect: warn.Omitted, Message: fmt.Sprintf("the content of a foreign object was left out: %v", err)})
 		}
 		return foreignLayout{}
@@ -251,19 +227,7 @@ func (f *foreignSet) lay(ctx context.Context, root *layout.Node, w, h float64) f
 	if len(res.Pages) == 0 {
 		return foreignLayout{}
 	}
-	content := res.Pages[0].Content
-	return foreignLayout{content: content, depth: depthOf(content), links: res.Pages[0].Links}
-}
-
-// depthOf returns the group nesting of frags.
-func depthOf(frags []typeset.Fragment) int {
-	d := 0
-	for _, f := range frags {
-		if g, ok := f.(*typeset.Group); ok {
-			d = max(d, 1+depthOf(g.Content))
-		}
-	}
-	return d
+	return foreignLayout{content: res.Pages[0].Content, links: res.Pages[0].Links}
 }
 
 // svgImageOptions returns the options the SVG image read from u, whose
@@ -289,7 +253,7 @@ func svgImageOptions(o Options, res *resources, u string) Options {
 	sealed.sealed = func() {
 		res.svg.foreign.add(typeset.Warning{Code: warn.ContentUnsupported, Effect: warn.Omitted, Message: "an SVG image loads nothing from outside itself: what its foreign objects name outside data: URLs was left out"})
 	}
-	o.frame = &frameDoc{url: u, base: u, links: u, res: sealed, depth: maxFrameDepth}
+	o.frame = &frameDoc{url: u, base: u, links: u, res: sealed}
 	o.UserStylesheets, o.Bands, o.OmitOutline = nil, nil, true
 	o.mode, o.shadows, o.inset, o.place = css.NoQuirks, nil, nil, nil
 	return o

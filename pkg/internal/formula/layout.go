@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // lctx is what the layout of an element receives from its parent: the
@@ -106,9 +105,8 @@ func centred(name string) bool {
 }
 
 // admit counts one more element laid out depth levels below the root,
-// checks the context and charges its box, and reports whether it is laid
-// out: past [MaxDepth] the layout fails, and past [MaxElements] it is left
-// out with a warning.
+// checks the context and charges its box, and reports whether the
+// layout goes on: past [MaxDepth] or the memory budget it fails.
 func (l *layouter) admit(depth int) bool {
 	if l.err != nil {
 		return false
@@ -118,10 +116,6 @@ func (l *layouter) admit(depth int) bool {
 		return false
 	}
 	l.elements++
-	if l.elements > MaxElements {
-		l.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("formula elements past the first %d were left out", MaxElements))
-		return false
-	}
 	if l.elements%256 == 0 {
 		if err := l.ctx.Err(); err != nil {
 			l.fail(err)

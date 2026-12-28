@@ -173,7 +173,7 @@ func TestOneRow(t *testing.T) {
 // TestTrendNumber writes a trendline label's General number at four
 // decimals at most, and a stated format as it says.
 func TestTrendNumber(t *testing.T) {
-	rd := &renderer{c: &Chart{Rules: OfficeRules}}
+	rd := &renderer{ctx: context.Background(), c: &Chart{Rules: OfficeRules}}
 	for _, tc := range []struct {
 		v      float64
 		format string

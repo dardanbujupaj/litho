@@ -3,6 +3,7 @@ package css
 import (
 	"context"
 	"math"
+	"slices"
 
 	"golang.org/x/net/html"
 
@@ -24,12 +25,6 @@ type scopeRule struct {
 	parent *scopeRule
 }
 
-// maxScopeNesting caps the @scope rules nested in one another: 8. Anti-DoS
-// guard, not spec-mandated: matching a nested rule walks the ancestors of
-// each root of its parent, a cost that multiplies with each level, and
-// real style sheets nest @scope once or twice.
-const maxScopeNesting = 8
-
 // scopeRule parses the @scope rule it (CSS Cascade 6, 2.5.1): an optional
 // (<scope-start>), an optional to (<scope-end>), and a block of rules
 // and declarations. Declarations directly in the block apply to the
@@ -41,8 +36,7 @@ func (sp *sheetParser) scopeRule(ctx context.Context, it item, base string, cond
 		c.warn(warn.CSSInvalid, warn.Approximated, "an @scope rule with an invalid prelude was ignored")
 		return
 	}
-	if sp.scopes >= maxScopeNesting {
-		c.warn(warn.LimitReached, warn.Omitted, "an @scope rule nested more than %d deep was ignored", maxScopeNesting)
+	if !sp.charge(1, ruleCost+tokenCount(it.prelude)*selectorCost) {
 		return
 	}
 	if !resolveNamespaces(r.start, sp.ns, true) || !resolveNamespaces(r.end, sp.ns, true) {
@@ -51,19 +45,18 @@ func (sp *sheetParser) scopeRule(ctx context.Context, it item, base string, cond
 	r.parent = sp.scope
 	saved := sp.scope
 	sp.scope = r
-	sp.scopes++
-	defer func() { sp.scope, sp.scopes = saved, sp.scopes-1 }()
+	defer func() { sp.scope = saved }()
 	root := scopedPrelude(nil)
-	sels, err := parseSelectorList(root, 0, false)
+	sels, err := parseSelectorList(root, false)
 	if err != nil {
 		return
 	}
 	var decls []Declaration
 	flush := func() {
-		if len(decls) == 0 || !sp.count() {
+		if len(decls) == 0 {
 			return
 		}
-		sp.sheet.rules = append(sp.sheet.rules, styleRule{selectors: sels, decls: decls, cond: cond, cont: sp.container, scope: sp.scope, layer: sp.layer})
+		sp.addRule(styleRule{selectors: sels, decls: decls, cond: cond, cont: sp.container, scope: sp.scope, layer: sp.layer})
 		decls = nil
 	}
 	var order ruleOrder
@@ -96,7 +89,7 @@ func parseScopePrelude(prelude []token, nested bool) (*scopeRule, bool) {
 		if nested {
 			list = scopedPrelude(list)
 		}
-		sels, err := parseSelectorList(list, 0, false)
+		sels, err := parseSelectorList(list, false)
 		if err != nil || hasPseudoElement(sels) {
 			return nil, false
 		}
@@ -107,7 +100,7 @@ func parseScopePrelude(prelude []token, nested bool) (*scopeRule, bool) {
 		if len(l) != 2 || !l[0].isIdent("to") || l[1].typ != tLParen {
 			return nil, false
 		}
-		sels, err := parseSelectorList(scopedPrelude(l[1].children), 0, false)
+		sels, err := parseSelectorList(scopedPrelude(l[1].children), false)
 		if err != nil || hasPseudoElement(sels) {
 			return nil, false
 		}
@@ -218,6 +211,36 @@ func (cs *computeState) scopeRoots(s *scopeRule, owner, n *html.Node) []scopeHit
 	return out
 }
 
+// scopeKey is an @scope rule of the sheet of an owner node and an element.
+type scopeKey struct {
+	rule     *scopeRule
+	owner, n *html.Node
+}
+
+// scopeKeptCost is what the memory budget is charged for the roots kept for an
+// element, on top of each root.
+const scopeKeptCost = 128
+
+// outerRoots returns the scoping roots of s, which another @scope rule nests
+// in, for n. They are kept: each ancestor of an element asks for them again at
+// each level of nesting.
+func (cs *computeState) outerRoots(s *scopeRule, owner, n *html.Node) []scopeHit {
+	key := scopeKey{s, owner, n}
+	hits, ok := cs.scopes[key]
+	if ok {
+		return hits
+	}
+	hits = cs.scopeRoots(s, owner, n)
+	if cs.m.over || !cs.mem.Take(1, scopeKeptCost+int64(len(hits))*16, "scoping roots") {
+		return nil
+	}
+	if cs.scopes == nil {
+		cs.scopes = map[scopeKey][]scopeHit{}
+	}
+	cs.scopes[key] = slices.Clip(hits)
+	return hits
+}
+
 // scopeRoot reports whether the element a is a scoping root of s: the
 // parent of the owner node for an implicit scope, else an element s's
 // start selects; nested, it lies in the scope of a root of s's parent,
@@ -227,12 +250,12 @@ func (cs *computeState) scopeRoot(s *scopeRule, owner, a *html.Node) bool {
 		if owner == nil || owner.Parent != a {
 			return false
 		}
-		return s.parent == nil || len(cs.scopeRoots(s.parent, owner, a)) > 0
+		return s.parent == nil || len(cs.outerRoots(s.parent, owner, a)) > 0
 	}
 	if s.parent == nil {
 		return cs.m.anyMatchesScoped(s.start, a, nil)
 	}
-	for _, h := range cs.scopeRoots(s.parent, owner, a) {
+	for _, h := range cs.outerRoots(s.parent, owner, a) {
 		if cs.m.anyMatchesScoped(s.start, a, h.root) {
 			return true
 		}

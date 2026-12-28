@@ -23,13 +23,6 @@ import (
 // the bound what the last layout measured answers, with a warning.
 const maxContainerLayouts = 4
 
-// maxContainers bounds the containers for size queries a document
-// measures: 4,096. Anti-DoS guard, not spec-mandated: each holds an entry
-// of the size table the cascade reads and the layout fills; past the
-// bound a container answers no size query, with a warning, as an element
-// without a box does. Real pages hold tens.
-const maxContainers = 4096
-
 // containerSizes holds the content box size in points of each container
 // for size queries the layout measured, by element.
 type containerSizes map[*dom.Node][2]float64

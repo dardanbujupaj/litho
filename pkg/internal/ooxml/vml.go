@@ -13,23 +13,25 @@ import (
 // last one winning.
 type VMLStyle map[string]string
 
-// maxVMLDeclarations caps the declarations read from one style attribute.
-// Anti-DoS guard, not spec-mandated: Word writes about twenty.
+// maxVMLDeclarations caps the names read from one style attribute.
+// Anti-DoS guard, not spec-mandated: Part 4, 14.1.2.19 names some thirty
+// properties, so the names past the cap are none of them.
 const maxVMLDeclarations = 256
 
 // ParseVMLStyle parses a VML style attribute ("position:absolute;
 // width:12pt", Part 4, 14.1.2.19).
 func ParseVMLStyle(s string) VMLStyle {
 	st := VMLStyle{}
-	for i, decl := range strings.Split(s, ";") {
-		if i >= maxVMLDeclarations {
-			break
-		}
+	for decl := range strings.SplitSeq(s, ";") {
 		name, val, ok := strings.Cut(decl, ":")
 		if !ok {
 			continue
 		}
-		st[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(val)
+		name = strings.ToLower(strings.TrimSpace(name))
+		if _, dup := st[name]; !dup && len(st) >= maxVMLDeclarations {
+			continue
+		}
+		st[name] = strings.TrimSpace(val)
 	}
 	return st
 }

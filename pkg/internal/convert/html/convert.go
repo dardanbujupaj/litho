@@ -35,10 +35,8 @@ type layoutFunc func(ctx context.Context, root *layout.Node, fonts *text.Fonts, 
 // error wrapping [limits.ErrInputTooLarge] past them; src is never closed. It
 // returns an error wrapping [typeset.ErrInvalidOptions] for opts out of range or a
 // nil fonts, [text.ErrNoFonts] when fonts indexed no face,
-// [ErrTooManyElements] for a document of more than [MaxElements] elements,
-// [ErrTooDeep] for one nested deeper than the parser follows,
-// [css.ErrTooComplex] for a cascade past its work cap,
-// [layout.ErrTooManyBoxes] for a layout past its box cap,
+// [ErrTooDeep] for a document nested deeper than the parser follows,
+// [limits.ErrMemoryBudget] for one the budget of ctx cannot hold,
 // [limits.ErrTooManyPages] when the layout needs more than o.MaxPages pages, and
 // ctx's error when ctx ends first.
 //
@@ -62,7 +60,7 @@ func convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts Options
 	defer done()
 	o.frames = newFrameSet(fonts, lay)
 	if o.account == nil {
-		o.account = newResourceAccount(o.ResourcesRead)
+		o.account = newResourceAccount()
 	}
 	out, err := convertChecked(ctx, src, fonts, o, lay)
 	if failure := resourceFailure(ctx); failure != nil {
@@ -111,11 +109,13 @@ func convertTree(ctx context.Context, doc *dom.Node, size int, fonts *text.Fonts
 	if err != nil {
 		return nil, nil, err
 	}
-	defer limits.BudgetFrom(ctx).Release(charged)
+	mem := limits.BudgetFrom(ctx)
+	defer mem.Release(charged)
 	p, res, err := prepareAndLayOut(ctx, doc, o, fonts, newPrintSetup(o), lay, nil)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer func() { mem.Release(p.held()) }()
 	if s, again := p.refit(res); again {
 		// The document is wider than its page area: lay it out again, its
 		// styles too, since the viewport the media queries and the
@@ -125,6 +125,7 @@ func convertTree(ctx context.Context, doc *dom.Node, size int, fonts *text.Fonts
 		// Positioning 1, 5.4.1.1), as Chromium's second layout does.
 		choices := res.PositionChoices
 		keep := func(p *prepared) { p.layout.PositionChoices = choices }
+		mem.Release(p.held())
 		if p, res, err = prepareAndLayOut(ctx, doc, o, fonts, s, lay, keep); err != nil {
 			return nil, nil, err
 		}
@@ -133,7 +134,11 @@ func convertTree(ctx context.Context, doc *dom.Node, size int, fonts *text.Fonts
 		return nil, nil, err
 	}
 	for n := 0; n < maxRoomLayouts && p.roomed(len(res.Pages)); n++ {
-		if p, err = p.makeRoom(ctx, doc, len(res.Pages)); err != nil {
+		last := p
+		if p, err = p.makeRoom(ctx, doc, len(res.Pages)); p != last {
+			mem.Release(last.held())
+		}
+		if err != nil {
 			return nil, nil, err
 		}
 		if res, err = layOut(ctx, lay, p); err != nil {
@@ -143,16 +148,14 @@ func convertTree(ctx context.Context, doc *dom.Node, size int, fonts *text.Fonts
 			return nil, nil, err
 		}
 	}
+	if p.singleCut(res) {
+		return nil, nil, office.SinglePageTooLarge(p.o.fittedLimit())
+	}
 	out, err := p.assemble(res)
 	if err != nil {
 		return nil, nil, err
 	}
 	out.Warnings = append(out.Warnings, o.frames.take()...)
-	if p.singleCut(res) {
-		// The content reached the tallest single page: what flowed past it
-		// is left out with the first page, as a text document's is.
-		out.Warnings = append(out.Warnings, office.SinglePageCut(p.o.fittedLimit()))
-	}
 	// A required resource that failed late in the layout ended ctx: the
 	// pages are not charged, so nothing is held for a document never
 	// returned.
@@ -358,6 +361,19 @@ type prepared struct {
 	anchors map[string]typeset.Dest
 }
 
+// held returns what building the content tree and the bands charged, which the
+// caller gives back once it drops them. p may be nil.
+func (p *prepared) held() int64 {
+	if p == nil || p.b == nil {
+		return 0
+	}
+	n := p.b.held
+	for _, s := range p.bands {
+		n += s.held
+	}
+	return n
+}
+
 // heading is an element of the content tree the outline lists (CSS
 // Generated Content 3, 8): its node, its bookmark-level, its
 // bookmark-label's text when labelled, and its bookmark-state.
@@ -373,11 +389,9 @@ type heading struct {
 // [ErrTooDeep] for elements nested deeper than the parser follows, and past
 // [models.Limits.MaxConvertDepth] when that is lower.
 func ParseTree(ctx context.Context, src string) (*dom.Node, error) {
-	doc, err := dom.Parse(strings.NewReader(src))
+	doc, err := parseWithin(ctx, src, dom.Parse)
 	if err != nil {
-		// A strings.Reader never fails, so the parser fails only on its
-		// own nesting cap.
-		return nil, fmt.Errorf("%w: %w", ErrTooDeep, err)
+		return nil, err
 	}
 	if err := checkDepth(ctx, doc); err != nil {
 		return nil, err
@@ -443,7 +457,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	case o.part != nil:
 		docURL = o.part.url()
 	}
-	scan, err := scanDocument(ctx, doc, o.shadows, docURL, o.elementCap())
+	scan, err := scanDocument(ctx, doc, o.shadows, docURL)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +475,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		if o.account != nil {
 			res.resourceAccount = o.account
 		} else {
-			res.resourceAccount = newResourceAccount(o.ResourcesRead)
+			res.resourceAccount = newResourceAccount()
 		}
 	}
 	res.svg.fonts = fonts
@@ -634,7 +648,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		return nil, err
 	}
 	b := &builder{
-		computed: computed, res: res, scan: scan, media: media,
+		mem: limits.BudgetFrom(ctx), computed: computed, res: res, scan: scan, media: media,
 		warned: map[string]bool{}, omitBackgrounds: o.OmitBackgrounds,
 		counterStyles: resolver.CounterStyles(), derivedAlt: o.DerivedAltText,
 		frames: o.frames, frameOpts: o, frameSelf: scan.docURL,
@@ -807,7 +821,7 @@ func (p *prepared) assemble(res *layout.Result) (*typeset.Document, error) {
 		}
 	}
 	if !p.o.OmitOutline {
-		doc.Outline = outline(p.headings, p.anchors)
+		doc.Outline = outline(p.b.mem, p.headings, p.anchors)
 	}
 	if len(keep) < len(res.Pages) || culled {
 		typeset.PruneStructure(doc)
@@ -885,11 +899,10 @@ type scan struct {
 	colorScheme string
 }
 
-// scanDocument walks doc once, counting its elements against maxElements,
-// [MaxElements] outside tests, and collecting the root, the metadata, the
+// scanDocument walks doc once, collecting the root, the metadata, the
 // stylesheet elements, the ids and the base URL. docURL is the document's
 // URL, see [documentBase].
-func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docURL string, maxElements int) (*scan, error) {
+func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docURL string) (*scan, error) {
 	s := &scan{ids: map[string]bool{}, defs: map[string]*dom.Node{}, resourceBase: docURL, docURL: docURL}
 	if docURL != documentURL {
 		// A document on the network resolves its links against its URL.
@@ -903,10 +916,6 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 			return true
 		}
 		elements++
-		if elements > maxElements {
-			walkErr = fmt.Errorf("%w: more than %d elements", ErrTooManyElements, maxElements)
-			return false
-		}
 		if elements%1024 == 0 {
 			if err := ctx.Err(); err != nil {
 				walkErr = err
@@ -963,21 +972,16 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 		}
 		return true
 	})
-	// The elements of the shadow trees count toward the cap; their style
-	// sheets apply in their own tree (CSS Scoping 1, 3.1).
+	// The style sheets of the shadow trees apply in their own tree (CSS
+	// Scoping 1, 3.1).
 	for r := range shadows.Roots() {
 		if walkErr != nil {
 			break
 		}
 		ts := treeSheets{root: r}
 		walk(r, func(n *dom.Node) bool {
-			if n.Type != dom.ElementNode || walkErr != nil {
-				return walkErr == nil
-			}
-			elements++
-			if elements > maxElements {
-				walkErr = fmt.Errorf("%w: more than %d elements", ErrTooManyElements, maxElements)
-				return false
+			if n.Type != dom.ElementNode {
+				return true
 			}
 			if n.Namespace == "math" {
 				s.math = true

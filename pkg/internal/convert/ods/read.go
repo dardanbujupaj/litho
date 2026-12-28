@@ -2,7 +2,6 @@ package ods
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -18,35 +17,13 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// The caps of one spreadsheet.
+// The size of a sheet.
 const (
-	// maxSheets bounds the tables read: 1,024. Anti-DoS guard, not
-	// spec-mandated: Calc's own limit is 10,000 sheets, and a real book
-	// holds a few dozen.
-	maxSheets = 1024
 	// maxColumns is the columns of a sheet, 16,384, and maxRows its rows,
 	// 1,048,576: Calc's sheet size since LibreOffice 7.4. A column or row
 	// past them is not read, as Calc drops it on import.
 	maxColumns = 16384
 	maxRows    = 1 << 20
-	// maxRowEntries bounds the rows the model lists for one document,
-	// with or without cells: 1,048,576. Anti-DoS guard, not spec-mandated:
-	// a row without cells is listed for its height alone, and a sheet's
-	// rows are at most maxRows.
-	maxRowEntries = 1 << 20
-	// maxDrawings bounds the pictures and charts one document places:
-	// 4,096. Anti-DoS guard, not spec-mandated: an illustrated report
-	// holds a few dozen.
-	maxDrawings = 4096
-	// maxBreaks bounds the manual page breaks of one sheet: 4,096.
-	// Anti-DoS guard, not spec-mandated: a repeated column or row with a
-	// break asks for one per repetition, and a printed sheet holds a few
-	// dozen pages.
-	maxBreaks = 4096
-	// maxMerges bounds the merged ranges of one document: 100,000.
-	// Anti-DoS guard, not spec-mandated: a repeated merged cell asks for
-	// one range per repetition.
-	maxMerges = 100_000
 )
 
 // The defaults of a Calc sheet, the en-US image's.
@@ -90,13 +67,9 @@ type reader struct {
 	pics       map[string]*picResult
 	// pdfErr is why the embedded PDF file decodePicture last met does not
 	// draw, which picture records with the picture.
-	pdfErr   error
-	cells    int
-	rows     int
-	merges   int
-	drawings int
-	// sparks counts the sparklines placed, against maxSparklines.
-	sparks int
+	pdfErr error
+	// drawings and sparks count the drawings and the sparklines placed.
+	drawings, sparks int
 	// names maps a named range's name, in lower case, to the cell it
 	// starts at as a link target in the book ("Sheet.A1").
 	names map[string]string
@@ -105,10 +78,8 @@ type reader struct {
 	// the file stores.
 	keepFormulas bool
 	// annotate reads each note as the comment its annotation writes
-	// (office.Options Comments); comments counts those read, against
-	// typeset.MaxComments.
+	// (office.Options Comments).
 	annotate bool
-	comments int
 	// formFields makes the sheets' form controls fields (office.Options
 	// FormFields); fields counts the controls made fields.
 	formFields bool
@@ -217,9 +188,9 @@ func (r *reader) document(body *odf.Element) *sheet.Document {
 	for _, c := range body.Children {
 		switch {
 		case c.Is(odf.NSTable, "table"):
-			if len(r.doc.Sheets) >= maxSheets {
-				r.warn("too-many-sheets", warn.LimitReached, warn.Omitted, fmt.Sprintf("sheets past %d are not read", maxSheets))
-				continue
+			if err := sheet.ChargeSheet(limits.BudgetFrom(r.ctx)); err != nil {
+				r.stop(err)
+				return nil
 			}
 			drawings, linked, pivots := r.drawings, len(r.linked), len(r.pivots)
 			if sh := r.table(c); sh != nil {
@@ -245,7 +216,7 @@ func (r *reader) document(body *odf.Element) *sheet.Document {
 		case c.Is(odf.NSTable, "database-ranges"), c.Is(odf.NSTable, "calculation-settings"):
 			// They print nothing of their own: no warning.
 		}
-		if r.err != nil {
+		if r.err != nil || r.ctx.Err() != nil {
 			return nil
 		}
 	}
@@ -281,10 +252,6 @@ func (r *reader) document(body *odf.Element) *sheet.Document {
 // past 20 decimals changes no number Calc shows.
 const maxGeneralDecimals = 20
 
-// maxNames caps the named ranges read. Anti-DoS guard, not
-// spec-mandated: a spreadsheet names a few hundred ranges at most.
-const maxNames = 4096
-
 // namedRanges reads the table:named-range elements of a
 // table:named-expressions (ODF 1.3, Part 3, 9.4.12) as link targets: the
 // first cell of each range. Named expressions and the names in formulas
@@ -294,7 +261,7 @@ func (r *reader) namedRanges(el *odf.Element) {
 		r.warn("named-expressions", warn.ContentUnsupported, warn.Approximated, "named ranges and expressions are not evaluated in formulas")
 	}
 	for _, c := range el.Children {
-		if !c.Is(odf.NSTable, "named-range") || len(r.names) >= maxNames {
+		if !c.Is(odf.NSTable, "named-range") {
 			continue
 		}
 		name := strings.ToLower(c.A(odf.NSTable, "name"))
@@ -446,9 +413,10 @@ type tableState struct {
 	// rowStyle is the default cell style of the row being read, nil for
 	// none.
 	rowStyle *sheet.Style
-	// matrices are the ranges of the array formulas read, whose cells
-	// hold the array's result.
-	matrices []sheet.Range
+	// matrixEnd is, for each column, the row after the last that the ranges
+	// of the array formulas read reach in it: their cells hold the array's
+	// result.
+	matrixEnd []int
 	// forms is the table's office:forms (ODF 1.3, Part 3, 13.2), nil for
 	// none, and formIDs its index by id, made at the first control.
 	forms   *odf.Element
@@ -525,11 +493,6 @@ type indexedTrace struct {
 	index int
 }
 
-// maxTraces caps the formula traces one sheet replays. Anti-DoS guard,
-// not spec-mandated: a sheet audited by hand records a few, each a click
-// in Calc.
-const maxTraces = 256
-
 // traceKinds maps the names of table:operation (ODF 1.3 Part 3, 19.681)
 // to the traces.
 var traceKinds = map[string]sheet.TraceKind{
@@ -544,7 +507,7 @@ var traceKinds = map[string]sheet.TraceKind{
 // Part 3, 9.3.1 and 9.3.3) applied to the cell at row, col.
 func (ts *tableState) detective(el *odf.Element, row, col int) {
 	for _, op := range el.Children {
-		if !op.Is(odf.NSTable, "operation") || len(ts.traces) >= maxTraces {
+		if !op.Is(odf.NSTable, "operation") {
 			continue
 		}
 		kind, ok := traceKinds[op.A(odf.NSTable, "name")]
@@ -674,7 +637,7 @@ func (r *reader) table(el *odf.Element) *sheet.Sheet {
 		sh.Page.RepeatColumns = ts.headerCols
 	}
 	if pr := el.A(odf.NSTable, "print-ranges"); pr != "" {
-		sh.Page.PrintAreas = parseRanges(pr)
+		sh.Page.PrintAreas = r.parseRanges(pr)
 	}
 	calcext := false
 	for _, c := range el.Children {
@@ -758,7 +721,7 @@ func (r *reader) column(ts *tableState, el *odf.Element, hidden, header bool) {
 		ts.sh.Columns = append(ts.sh.Columns, col)
 	}
 	if props.Get("fo:break-before") == "page" {
-		for i := first; i < first+n && len(ts.sh.Page.ColumnBreaks) < maxBreaks; i++ {
+		for i := first; i < first+n; i++ {
 			if i > 0 {
 				ts.sh.Page.ColumnBreaks = append(ts.sh.Page.ColumnBreaks, i)
 			}
@@ -854,6 +817,7 @@ func (r *reader) rowsOf(ts *tableState, el *odf.Element, hidden, header bool, de
 //     2 cm, whose style says nothing of an optimal height, at those
 //     heights.
 func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
+	mem := limits.BudgetFrom(r.ctx)
 	n := repeat(el, "number-rows-repeated", maxRows-ts.row)
 	styleName := el.A(odf.NSTable, "style-name")
 	props := r.styles.Resolve(odf.ScopeContent, odf.FamilyRow, styleName, odf.RowProps)
@@ -902,7 +866,10 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 	if tmpl.Hidden {
 		height = 0
 	}
-	for i := 0; brk && i < n && len(ts.sh.Page.RowBreaks) < maxBreaks; i++ {
+	if brk && !mem.Take(int64(n), breakCost, "page breaks") {
+		return
+	}
+	for i := 0; brk && i < n; i++ {
 		if start+i > 0 {
 			ts.sh.Page.RowBreaks = append(ts.sh.Page.RowBreaks, start+i)
 		}
@@ -919,7 +886,7 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 			row := tmpl
 			row.Index = start
 			ts.pending = append(ts.pending, pendingRows{row: row, n: n})
-		} else if len(ts.standard) < maxStandardRuns {
+		} else {
 			row := tmpl
 			row.Index = start
 			ts.standard = append(ts.standard, pendingRows{row: row, n: n})
@@ -933,29 +900,19 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 		ts.rowY += float64(float64(n) * height)
 		return
 	}
-	if n > (sheet.MaxCells-r.cells)/len(cells) {
-		r.stop(sheet.TooManyCells())
-		return
-	}
 	for i := range n {
-		if r.rows >= maxRowEntries {
-			r.warn("too-many-rows", warn.LimitReached, warn.Omitted, fmt.Sprintf("rows past %d are not read", maxRowEntries))
-			break
-		}
 		idx := start + i
 		r.flushPending(ts, idx)
+		if err := sheet.ChargeCells(mem, len(cells)); err != nil {
+			r.stop(err)
+			break
+		}
 		row := tmpl
 		row.Index = idx
 		row.Cells = cells
 		if i > 0 {
 			row.Cells = append([]sheet.Cell(nil), cells...)
 		}
-		if err := sheet.ChargeCells(limits.BudgetFrom(r.ctx), len(cells)); err != nil {
-			r.stop(err)
-			break
-		}
-		r.cells += len(cells)
-		r.rows++
 		ts.sh.Rows = append(ts.sh.Rows, row)
 		r.addMerges(ts, idx, merges)
 	}
@@ -963,14 +920,30 @@ func (r *reader) row(ts *tableState, el *odf.Element, hidden, header bool) {
 	ts.rowY += float64(float64(n) * height)
 }
 
-// addMerges adds the merges of the row idx, each row offset from it, up to
-// [maxMerges] in the document.
+// What a row listed without cells, a merged range and a page break cost the
+// memory budget: one element of the file may repeat each over every row of a
+// sheet.
+const (
+	bareRowCost = 128
+	mergeCost   = 128
+	breakCost   = 16
+)
+
+// listRow lists a row without cells, false once the budget refuses it.
+func (r *reader) listRow(ts *tableState, row sheet.Row) bool {
+	if !limits.BudgetFrom(r.ctx).Take(1, bareRowCost, "rows") {
+		return false
+	}
+	ts.sh.Rows = append(ts.sh.Rows, row)
+	return true
+}
+
+// addMerges adds the merges of the row idx, each row offset from it.
 func (r *reader) addMerges(ts *tableState, idx int, merges []sheet.Range) {
+	if !limits.BudgetFrom(r.ctx).Take(int64(len(merges)), mergeCost, "merged cells") {
+		return
+	}
 	for _, m := range merges {
-		if r.merges >= maxMerges {
-			return
-		}
-		r.merges++
 		ts.sh.Merges = append(ts.sh.Merges, sheet.Range{FirstRow: idx, FirstColumn: m.FirstColumn, LastRow: min(idx+m.LastRow, maxRows-1), LastColumn: m.LastColumn})
 	}
 }
@@ -1099,11 +1072,6 @@ func calcTwips(v float64) float64 {
 // (0.178in is 12.816 points for Calc's 12.8).
 const rowHeightSlack = 0.05
 
-// maxStandardRuns bounds the runs of standard rows a sheet remembers.
-// Anti-DoS guard, not spec-mandated: each run is one row element, and a
-// sheet Calc writes holds a few hundred at most.
-const maxStandardRuns = 4096
-
 // listStandardRows lists the rows of standard height before the row
 // index next that the model left out, when the sheet's default row height,
 // the height of its last row element, is another: those rows keep Calc's
@@ -1121,13 +1089,11 @@ func (r *reader) listStandardRows(ts *tableState, next int) {
 	added := false
 	for _, p := range ts.standard {
 		for i := 0; i < p.n && p.row.Index+i < next; i++ {
-			if r.rows >= maxRowEntries {
-				break
-			}
 			row := p.row
 			row.Index += i
-			r.rows++
-			ts.sh.Rows = append(ts.sh.Rows, row)
+			if !r.listRow(ts, row) {
+				return
+			}
 			added = true
 		}
 	}
@@ -1173,14 +1139,12 @@ func (r *reader) flushPending(ts *tableState, next int) {
 	for _, p := range ts.pending {
 		i := 0
 		for ; i < p.n && p.row.Index+i < next; i++ {
-			if r.rows >= maxRowEntries {
+			row := p.row
+			row.Index += i
+			if !r.listRow(ts, row) {
 				ts.pending = nil
 				return
 			}
-			row := p.row
-			row.Index += i
-			r.rows++
-			ts.sh.Rows = append(ts.sh.Rows, row)
 		}
 		if i < p.n {
 			p.row.Index += i
@@ -1191,18 +1155,20 @@ func (r *reader) flushPending(ts *tableState, next int) {
 	ts.pending = rest
 }
 
-// maxMatrices bounds the array formula ranges a sheet remembers.
-// Anti-DoS guard, not spec-mandated: a sheet holds a few array formulas.
-const maxMatrices = 1024
-
 // inMatrix reports a cell inside the range of an array formula read.
 func (ts *tableState) inMatrix(r, c int) bool {
-	for _, m := range ts.matrices {
-		if r >= m.FirstRow && r <= m.LastRow && c >= m.FirstColumn && c <= m.LastColumn {
-			return true
-		}
+	return c < len(ts.matrixEnd) && r < ts.matrixEnd[c]
+}
+
+// addMatrix keeps the range of an array formula of the cell at column col of
+// the row being read, columns wide and rows high.
+func (ts *tableState) addMatrix(col, columns, rows int) {
+	if n := col + columns - len(ts.matrixEnd); n > 0 {
+		ts.matrixEnd = append(ts.matrixEnd, make([]int, n)...)
 	}
-	return false
+	for i := col; i < col+columns; i++ {
+		ts.matrixEnd[i] = max(ts.matrixEnd[i], ts.row+rows)
+	}
 }
 
 // calcError reports the text Calc shows for an error value: #NULL!,
@@ -1261,8 +1227,8 @@ func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []shee
 			continue
 		}
 		cell, ok := r.cell(c)
-		if mc, mr := repeat(c, "number-matrix-columns-spanned", maxColumns-col), repeat(c, "number-matrix-rows-spanned", maxRows-ts.row); (mc > 1 || mr > 1) && len(ts.matrices) < maxMatrices {
-			ts.matrices = append(ts.matrices, sheet.Range{FirstRow: ts.row, FirstColumn: col, LastRow: ts.row + mr - 1, LastColumn: col + mc - 1})
+		if mc, mr := repeat(c, "number-matrix-columns-spanned", maxColumns-col), repeat(c, "number-matrix-rows-spanned", maxRows-ts.row); mc > 1 || mr > 1 {
+			ts.addMatrix(col, mc, mr)
 		}
 		if cell.Value.Kind == sheet.Number && calcError(cell.Value.Text) && (c.A(odf.NSTable, "formula") != "" || ts.inMatrix(ts.row, col)) {
 			// Calc reads the cached result of a formula, or of a cell of

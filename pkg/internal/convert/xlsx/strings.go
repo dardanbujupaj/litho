@@ -4,22 +4,26 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxCellRunes caps the characters of one cell's text. Anti-DoS guard, not
-// spec-mandated: Excel holds at most 32,767 characters in a cell.
-const maxCellRunes = 32_767
 
 // richText is a cell's text: plain, or rich with its runs.
 type richText struct {
 	text string
 	runs []sheet.Run
 }
+
+// sharedStringCost is what an entry of the shared string table costs the
+// memory budget besides its characters, and sharedRunCost each of its runs,
+// with its font.
+const (
+	sharedStringCost = 48
+	sharedRunCost    = 256
+)
 
 // readSharedStrings reads the shared string table of the workbook part
 // main (ECMA-376 Part 1, 18.4.9 sst); a missing part leaves it empty.
@@ -36,9 +40,14 @@ func (r *reader) readSharedStrings(main string) error {
 		}
 		return err
 	}
+	mem := limits.BudgetFrom(r.ctx)
 	for _, si := range root.Kids() {
 		if si.Is(nsMain, "si") {
-			r.strings = append(r.strings, r.richText(si))
+			rt := r.richText(si)
+			if !mem.Take(1, sharedStringCost+int64(len(rt.text)+len(rt.runs)*sharedRunCost), "shared strings") {
+				return mem.Err()
+			}
+			r.strings = append(r.strings, rt)
 		}
 	}
 	return nil
@@ -58,13 +67,8 @@ func (r *reader) readSharedStrings(main string) error {
 func (r *reader) richText(e *ooxml.Element) richText {
 	var rt richText
 	var b strings.Builder
-	n := 0
 	add := func(s string) string {
 		s = decodeXString(s)
-		if left := maxCellRunes - n; utf8.RuneCountInString(s) > left {
-			s = string([]rune(s)[:max(0, left)])
-		}
-		n += utf8.RuneCountInString(s)
 		b.WriteString(s)
 		return s
 	}

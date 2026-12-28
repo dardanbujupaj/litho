@@ -66,7 +66,7 @@ func parseWebkitGradient(args []token) (*gradientSpec, bool) {
 	var stops []stop
 	for _, p := range parts[stopsFrom:] {
 		t, ok := single(p)
-		if !ok || t.typ != tFunction || len(stops) >= maxGradientStops {
+		if !ok || t.typ != tFunction {
 			return nil, false
 		}
 		in := splitCommas(significant(t.children))

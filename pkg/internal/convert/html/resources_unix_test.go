@@ -34,7 +34,7 @@ func TestResources_OnlyRegularFiles(t *testing.T) {
 	for _, name := range []string{"pipe.css", "dir.css"} {
 		done := make(chan error, 2)
 		go func() {
-			_, err := ReadResource(context.Background(), fsys, name, 0)
+			_, err := ReadResource(context.Background(), fsys, name, 9)
 			done <- err
 		}()
 		go func() {

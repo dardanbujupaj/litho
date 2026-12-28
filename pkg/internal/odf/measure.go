@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/svg"
@@ -90,13 +89,9 @@ const (
 // guard, not spec-mandated: LibreOffice stops at 999.9 points.
 const maxMeasureFont = 1000
 
-// maxMeasureText caps the characters of a dimension line's text read.
-// Anti-DoS guard, not spec-mandated: the text is a number and a unit.
-const maxMeasureText = 1024
-
 // measureLineWidth is the width a dimension line's text is laid out in:
-// 65,536 points, wider than any text [maxMeasureText] bytes long, so the
-// text stays on one line.
+// 65,536 points, more than four times the largest page, so the text stays
+// on one line, whose part past the width no page would show.
 const measureLineWidth = 1 << 16
 
 // The placement of the value and the arrows, measured on Writer, Calc and
@@ -559,33 +554,27 @@ func measureString(el *Element, p Props, app MeasureApp, value string) string {
 		}
 	}
 	var sb strings.Builder
+	left := maxRunSpaces
 	for _, c := range el.Children {
 		if c.Is(NSText, "p") {
-			measureRuns(c, &sb, value, unit, 0)
+			measureRuns(c, &sb, value, unit, &left, 0)
 		}
 	}
 	return sb.String()
 }
 
-// measureRuns writes the text of el to sb as [measureString] says. It
-// stops once sb holds more than [maxMeasureText] bytes.
-func measureRuns(el *Element, sb *strings.Builder, value, unit string, depth int) {
+// measureRuns writes the text of el to sb as [measureString] says,
+// its spaces taken from left ([writeSpaces]).
+func measureRuns(el *Element, sb *strings.Builder, value, unit string, left *int, depth int) {
 	if depth > MaxDepth {
 		return
 	}
 	for _, c := range el.Children {
-		if sb.Len() > maxMeasureText {
-			return
-		}
 		switch {
 		case c.IsText():
 			sb.WriteString(c.Text)
 		case c.Is(NSText, "s"):
-			n, err := intconv.Atoi(c.A(NSText, "c"))
-			if err != nil || n < 1 {
-				n = 1
-			}
-			sb.WriteString(strings.Repeat(" ", min(n, maxMeasureText)))
+			writeSpaces(sb, c, left)
 		case c.Is(NSText, "tab"), c.Is(NSText, "line-break"):
 			sb.WriteByte(' ')
 		case c.Is(NSText, "measure"):
@@ -596,7 +585,7 @@ func measureRuns(el *Element, sb *strings.Builder, value, unit string, depth int
 				sb.WriteString(unit)
 			}
 		default:
-			measureRuns(c, sb, value, unit, depth+1)
+			measureRuns(c, sb, value, unit, left, depth+1)
 		}
 	}
 }

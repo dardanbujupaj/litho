@@ -135,10 +135,6 @@ func (p *chartReader) group(e *Element) *chart.Group {
 		if !se.Is(NSChart, "ser") {
 			continue
 		}
-		if len(g.Series) >= chart.MaxSeries {
-			p.warn(warn.LimitReached, warn.Omitted, "series past the chart's limit are not drawn")
-			break
-		}
 		s := p.series(se, g, scatterLines, lineMarkers)
 		s.Shape = barShape(childVal(se, "shape"), g.Shape)
 		g.Series = append(g.Series, s)
@@ -146,7 +142,7 @@ func (p *chartReader) group(e *Element) *chart.Group {
 		if !ok {
 			i = s.Index
 		}
-		idx = append(idx, max(0, min(i, chart.MaxSeries*8)))
+		idx = append(idx, max(0, min(i, chart.MaxSeriesIndex)))
 	}
 	// The series draw in their c:order, and take their automatic colour
 	// and marker from their c:idx (oox's SeriesConverter formats a series
@@ -199,14 +195,6 @@ func barShape(v string, def chart.BarShape) chart.BarShape {
 	}
 	return def
 }
-
-// maxTrendlines caps the trendlines of one series. Anti-DoS guard, not
-// spec-mandated: Office offers a few a series.
-const maxTrendlines = 16
-
-// maxErrorBars caps the error bars of one series. Anti-DoS guard, not
-// spec-mandated: a series has at most one set in each direction.
-const maxErrorBars = 16
 
 // trendline reads a c:trendline (ECMA-376 Part 1, 21.2.2.211), false for
 // an unknown type: its curve, and its equation and R² label (21.2.2.49
@@ -286,7 +274,7 @@ func (p *chartReader) errorBars(e *Element, g *chart.Group) (chart.ErrorBars, bo
 		b.Kind, b.Plus = chart.ErrorStdErr, 1
 	case "cust":
 		b.Kind = chart.ErrorCustom
-		b.PlusData, b.MinusData = readData(e.Child(NSChart, "plus")), readData(e.Child(NSChart, "minus"))
+		b.PlusData, b.MinusData = p.readData(e.Child(NSChart, "plus")), p.readData(e.Child(NSChart, "minus"))
 	default:
 		return b, false
 	}
@@ -330,10 +318,10 @@ func filled(g *chart.Group) bool {
 	return g.Kind == chart.Bar || g.Kind == chart.Area || g.Kind == chart.Pie || g.Kind == chart.Doughnut || g.Kind == chart.Bubble || g.Kind == chart.Surface || g.Kind == chart.Radar && g.Filled
 }
 
-// maxBands caps the band formats of a surface group. Anti-DoS guard, not
-// spec-mandated: a surface's bands are the major intervals of its value
-// axis, which Office keeps to a few dozen.
-const maxBands = 256
+// maxBands bounds the index of a band format read. Anti-DoS guard, not
+// spec-mandated: a band is an interval of the value axis, which has 500 at
+// most, so a later index names no band.
+const maxBands = 500
 
 // bands reads a surface group's band formats (ECMA-376 Part 1, 21.2.2.14
 // bandFmts): each c:bandFmt's frame at its c:idx, the bands it skips
@@ -365,12 +353,12 @@ func (p *chartReader) series(e *Element, g *chart.Group, scatterLines, lineMarke
 	if !ok {
 		order = idx
 	}
-	s.Index = max(0, min(order, chart.MaxSeries*8))
+	s.Index = max(0, min(order, chart.MaxSeriesIndex))
 	markerKey := s.Index
 	if hasIdx {
 		markerKey = max(0, idx)
 	}
-	s.Name = richText(e.Child(NSChart, "tx"))
+	s.Name = p.richText(e.Child(NSChart, "tx"))
 	s.NameRef = textOf(e.Child(NSChart, "tx").Child(NSChart, "strRef").Child(NSChart, "f"))
 	switch g.Kind {
 	case chart.Scatter, chart.Bubble:
@@ -433,7 +421,7 @@ func (p *chartReader) series(e *Element, g *chart.Group, scatterLines, lineMarke
 	}
 	s.Labels = p.labels(e.Child(NSChart, "dLbls"), g.Labels)
 	for _, dp := range e.Kids() {
-		if dp.Is(NSChart, "dPt") && len(s.Points) < chart.MaxPoints {
+		if dp.Is(NSChart, "dPt") && p.mem.Take(1, chartPointCost, "chart points") {
 			pt := p.dataPoint(dp, g, autoSize, s)
 			if pt.HasMarker && pt.Marker.Symbol == chart.MarkerAuto {
 				pt.Marker.Symbol = officeAutoSymbol(markerKey)
@@ -448,14 +436,14 @@ func (p *chartReader) series(e *Element, g *chart.Group, scatterLines, lineMarke
 	}
 	p.pointLabels(e.Child(NSChart, "dLbls"), s)
 	for _, tl := range e.Kids() {
-		if tl.Is(NSChart, "trendline") && len(s.Trendlines) < maxTrendlines {
+		if tl.Is(NSChart, "trendline") {
 			if t, ok := p.trendline(tl); ok {
 				s.Trendlines = append(s.Trendlines, t)
 			}
 		}
 	}
 	for _, eb := range e.Kids() {
-		if eb.Is(NSChart, "errBars") && len(s.ErrorBars) < maxErrorBars {
+		if eb.Is(NSChart, "errBars") {
 			if b, ok := p.errorBars(eb, g); ok {
 				s.ErrorBars = append(s.ErrorBars, b)
 			}
@@ -682,6 +670,14 @@ func (p *chartReader) labelFlags(e *Element, l *chart.Labels) {
 // pointLabels reads the c:dLbl elements of a series' c:dLbls into point
 // overrides.
 func (p *chartReader) pointLabels(e *Element, s *chart.Series) {
+	// at is the place in s.Points of the first point of each index, the
+	// one the chart reads.
+	at := make(map[int]int, len(s.Points))
+	for i, pt := range s.Points {
+		if _, ok := at[pt.Index]; !ok {
+			at[pt.Index] = i
+		}
+	}
 	for _, d := range e.Kids() {
 		if !d.Is(NSChart, "dLbl") {
 			continue
@@ -702,20 +698,19 @@ func (p *chartReader) pointLabels(e *Element, s *chart.Series) {
 				l.Style = p.textStyle(p.textProps(tp), 10, false, 1)
 			}
 			if rich := d.Child(NSChart, "tx").Child(NSChart, "rich"); rich != nil {
-				l.Custom = labelFields(rich, d)
+				l.Custom = p.labelFields(rich, d)
 				l.Style = p.textStyle(p.textProps(rich), l.Style.Size, l.Style.Bold, 1)
 			}
 		}
-		pt := s.Points
-		found := false
-		for i := range pt {
-			if pt[i].Index == idx {
-				pt[i].Labels, pt[i].HasLabels, found = l, true, true
-			}
+		if i, ok := at[idx]; ok {
+			s.Points[i].Labels, s.Points[i].HasLabels = l, true
+			continue
 		}
-		if !found && len(s.Points) < chart.MaxPoints {
-			s.Points = append(s.Points, chart.Point{Index: idx, Labels: l, HasLabels: true})
+		if !p.mem.Take(1, chartPointCost, "chart points") {
+			return
 		}
+		at[idx] = len(s.Points)
+		s.Points = append(s.Points, chart.Point{Index: idx, Labels: l, HasLabels: true})
 	}
 }
 
@@ -774,7 +769,7 @@ func (p *chartReader) data(e *Element, what string) chart.Data {
 	if e == nil {
 		return chart.Data{}
 	}
-	d := readData(e)
+	d := p.readData(e)
 	if !d.Cached && d.Ref != "" {
 		p.warn(warn.ChartNoCache, warn.Omitted, "a series' "+what+" have no cached values in the file and are drawn empty")
 	}
@@ -782,7 +777,7 @@ func (p *chartReader) data(e *Element, what string) chart.Data {
 }
 
 // readData reads the reference and cache of a data source element.
-func readData(e *Element) chart.Data {
+func (p *chartReader) readData(e *Element) chart.Data {
 	var d chart.Data
 	for _, src := range e.Kids() {
 		if src.Space != NSChart {
@@ -809,20 +804,22 @@ func readData(e *Element) chart.Data {
 		}
 		if cache != nil {
 			d.Cached = true
-			d.Values, d.Format = readCache(cache)
+			d.Values, d.Format = p.readCache(cache, d.Ref)
 		}
 		break
 	}
 	return d
 }
 
-// readCache reads a c:numCache, c:strCache or literal: c:ptCount points,
-// each c:pt at its c:idx, missing ones empty.
-func readCache(cache *Element) ([]chart.Value, string) {
+// readCache reads the c:numCache, c:strCache or literal of the range ref:
+// c:ptCount points, each c:pt at its c:idx, missing ones empty. A range
+// that runs to the end of its sheet ends at its last cached point: the
+// count of a whole column's cache is the sheet's rows.
+func (p *chartReader) readCache(cache *Element, ref string) ([]chart.Value, string) {
 	numeric := cache.Local == "numCache" || cache.Local == "numLit"
 	format := textOf(cache.Child(NSChart, "formatCode"))
 	n, ok := Int(childVal(cache, "ptCount"))
-	if !ok || n < 0 {
+	if !ok || n < 0 || toSheetEnd(ref) {
 		n = 0
 	}
 	for _, pt := range cache.Kids() {
@@ -833,6 +830,9 @@ func readCache(cache *Element) ([]chart.Value, string) {
 		}
 	}
 	n = min(n, chart.MaxPoints)
+	if !p.mem.Take(int64(n), chartValueCost, "chart data") {
+		return nil, format
+	}
 	vals := make([]chart.Value, n)
 	next := 0
 	for _, pt := range cache.Kids() {
@@ -859,6 +859,19 @@ func readCache(cache *Element) ([]chart.Value, string) {
 	return vals, format
 }
 
+// toSheetEnd reports whether the reference ref of a chart's data names
+// whole columns, "Sheet1!$A:$B", or an area that ends on a sheet's last row,
+// "Sheet1!$A$2:$A$1048576": 1,048,576, or 65,536 in a workbook of Excel
+// 2003 (ECMA-376 Part 1, 18.17.2.3).
+func toSheetEnd(ref string) bool {
+	_, last, ok := strings.Cut(ref[strings.LastIndexByte(ref, '!')+1:], ":")
+	if !ok {
+		return false
+	}
+	row := strings.TrimLeft(strings.TrimPrefix(last, "$"), "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	return row == "" || row == "$1048576" || row == "$65536"
+}
+
 // autoSeriesBorder returns the automatic outline of a filled series for
 // the chart's style (oox's spFilledSeriesLines): the light colour for
 // styles 9 to 16, the dark colour shaded to half for 33, none otherwise.
@@ -874,16 +887,12 @@ func (p *chartReader) autoSeriesBorder() *chart.Stroke {
 	return nil
 }
 
-// maxLabelFields caps the pieces of one data label's own text. Anti-DoS
-// guard, not spec-mandated: a label is a few runs and fields.
-const maxLabelFields = 256
-
 // labelFields reads a data label's own text, a c:rich (ECMA-376 Part 1,
 // 21.2.2.156): its runs as text, its fields (a:fld, 21.1.2.2.4) by type,
 // a line break between paragraphs and at a:br. A CELLREF or CELLRANGE
 // field shows its cell's cached text from the label's c15:dlblFieldTable,
 // else the field's own text.
-func labelFields(rich, dLbl *Element) []chart.LabelField {
+func (p *chartReader) labelFields(rich, dLbl *Element) []chart.LabelField {
 	cells := map[string]string{}
 	for _, ext := range dLbl.Child(NSChart, "extLst").Kids() {
 		for _, tbl := range ext.Kids() {
@@ -897,7 +906,7 @@ func labelFields(rich, dLbl *Element) []chart.LabelField {
 					case "txfldGUID":
 						id = strings.TrimSpace(k.Text)
 					case "dlblFieldTableCache":
-						if d, _ := readCache(k); len(d) > 0 {
+						if d, _ := p.readCache(k, ""); len(d) > 0 {
 							val = d[0].Text
 						}
 					}
@@ -910,9 +919,7 @@ func labelFields(rich, dLbl *Element) []chart.LabelField {
 	}
 	var out []chart.LabelField
 	add := func(f chart.LabelField) {
-		if len(out) < maxLabelFields {
-			out = append(out, f)
-		}
+		out = append(out, f)
 	}
 	first := true
 	for _, para := range rich.Kids() {
@@ -1146,7 +1153,7 @@ func (p *chartReader) ofPie(e *Element) *chart.OfPie {
 	case "cust":
 		o.Split = chart.SplitCustom
 		for _, k := range e.Child(NSChart, "custSplit").Kids() {
-			if !k.Is(NSChart, "secondPiePt") || len(o.Custom) >= chart.MaxPoints {
+			if !k.Is(NSChart, "secondPiePt") {
 				continue
 			}
 			if i, ok := Int(attrOr(k, "val")); ok && i >= 0 && i < chart.MaxPoints {

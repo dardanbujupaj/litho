@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
+	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -18,10 +19,15 @@ func TestChartData_ReadsARangeOnceAndChargesIt(t *testing.T) {
 	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
 	defer done()
 	r := &reader{ctx: ctx}
+	sh := &sheet.Sheet{Name: "S"}
+	r.doc = &sheet.Document{Sheets: []*sheet.Sheet{sh}}
+	values := func(rows int) []chart.Value {
+		return sheet.ChartValues(mem, sh, sheet.Range{LastRow: rows - 1})
+	}
 	reads := 0
 	k := chartRange{ref: "S.A1:S.A100"}
 	for range 10 {
-		got := r.chartData(k, func() []chart.Value { reads++; return make([]chart.Value, 100) })
+		got := r.chartData(k, func() []chart.Value { reads++; return values(100) })
 		if len(got) != 100 {
 			t.Fatalf("%d values", len(got))
 		}
@@ -29,13 +35,13 @@ func TestChartData_ReadsARangeOnceAndChargesIt(t *testing.T) {
 	for range 10 {
 		r.chartGrid(k, func() [][]chart.Value {
 			reads++
-			return [][]chart.Value{make([]chart.Value, 50), make([]chart.Value, 50)}
+			return [][]chart.Value{values(50), values(50)}
 		})
 	}
-	if reads != 2 || mem.Held() != 200*chartValueCost {
-		t.Errorf("%d reads, %d bytes held; want 2 and %d", reads, mem.Held(), 200*chartValueCost)
+	if reads != 2 || mem.Held() != 200*sheet.ChartValueCost {
+		t.Errorf("%d reads, %d bytes held; want 2 and %d", reads, mem.Held(), 200*sheet.ChartValueCost)
 	}
-	if got := r.chartData(chartRange{ref: "S.B1:S.B99999"}, func() []chart.Value { return make([]chart.Value, 4*chart.MaxPoints) }); got != nil || !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
+	if got := r.chartData(chartRange{ref: "S.B1:S.B99999"}, func() []chart.Value { return values(99_999) }); got != nil || !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
 		t.Errorf("a range past the budget gives %d values, budget %v", len(got), mem.Err())
 	}
 }

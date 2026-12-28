@@ -18,7 +18,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
-	budget "github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -48,7 +48,7 @@ func TestParse_Records(t *testing.T) {
 		{"empty quoted", "\"\",x", []record{{"", "x"}}},
 	}
 	for _, tt := range tests {
-		got, _, err := parse(context.Background(), tt.in, legacy)
+		got, _, _, err := parse(context.Background(), tt.in, legacy)
 		if err != nil || !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: parse(%q) = %q, %v, want %q", tt.name, tt.in, got, err, tt.want)
 		}
@@ -77,7 +77,7 @@ func TestParse_Separators(t *testing.T) {
 		{"blanks kept with a comma", []rune{','}, "a, \"b\" ,c\n", []record{{"a", "b ", "c"}}},
 	}
 	for _, tt := range tests {
-		got, _, err := parse(context.Background(), tt.in, newSeparators(tt.seps))
+		got, _, _, err := parse(context.Background(), tt.in, newSeparators(tt.seps))
 		if err != nil || !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: parse(%q) = %q, %v, want %q", tt.name, tt.in, got, err, tt.want)
 		}
@@ -184,16 +184,19 @@ func TestDetectSeparator(t *testing.T) {
 // TestParse_QuoteScanCap checks that a line of quotes that close no field is
 // read in bounded time.
 func TestParse_QuoteScanCap(t *testing.T) {
-	recs, lim, err := parse(context.Background(), strings.Repeat("\"a\"b,", 1<<17)+"\nx,\"y\"\n", newSeparators([]rune{','}))
-	if err != nil || !lim.quotes || recs[0][0] != `"a"b` || !slices.Equal(recs[1], record{"x", `"y"`}) {
-		t.Errorf("%+v, %v, last record %q", lim, err, recs[len(recs)-1])
+	recs, _, quotes, err := parse(context.Background(), strings.Repeat("\"a\"b,", 1<<17)+"\nx,\"y\"\n", newSeparators([]rune{','}))
+	if err != nil || !quotes || recs[0][0] != `"a"b` || !slices.Equal(recs[1], record{"x", `"y"`}) {
+		t.Errorf("%t, %v, last record %q", quotes, err, recs[len(recs)-1])
 	}
 }
 
-func TestParse_Caps(t *testing.T) {
-	recs, lim, err := parse(context.Background(), strings.Repeat("x,", maxColumns+5)+"\n\""+strings.Repeat("y", maxFieldBytes+10), legacy)
-	if err != nil || !lim.columns || !lim.bytes || len(recs[0]) != maxColumns || len(recs[1][0]) != maxFieldBytes {
-		t.Errorf("caps = %+v, %v, %d", lim, err, len(recs))
+// TestParse_NothingIsCut checks that a record of more fields than a
+// spreadsheet has columns and a field of many bytes are read whole.
+func TestParse_NothingIsCut(t *testing.T) {
+	const fields, size = 20_000, 100_000
+	recs, _, _, err := parse(context.Background(), strings.Repeat("x,", fields)+"\n\""+strings.Repeat("y", size)+"\"", legacy)
+	if err != nil || len(recs) != 2 || len(recs[0]) != fields+1 || len(recs[1][0]) != size {
+		t.Errorf("%d records, %v", len(recs), err)
 	}
 }
 
@@ -300,6 +303,16 @@ var (
 	fontsOnce sync.Once
 	fontsIdx  *text.Fonts
 )
+
+// committedFonts returns an index of the layout tests' font.
+func committedFonts(t testing.TB) *text.Fonts {
+	t.Helper()
+	f, err := text.NewFonts(t.Context(), nil, []string{filepath.Join("..", "..", "layout", "testdata")})
+	if err != nil || f.Len() == 0 {
+		t.Fatalf("the layout test font: %v", err)
+	}
+	return f
+}
 
 // fixtureFonts returns the pinned fixture fonts, skipping when absent.
 func fixtureFonts(t testing.TB) *text.Fonts {
@@ -430,7 +443,7 @@ func TestParity_Gotenberg(t *testing.T) {
 // its characters pay for. The fonts it draws with stay charged, once.
 func TestShape_GivesBackTheItems(t *testing.T) {
 	fonts := fixtureFonts(t)
-	ctx, mem, done := budget.WithBudget(context.Background(), models.Limits{})
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
 	defer done()
 	if _, ok := shape(ctx, fonts, "a中1あ", screenPPEM); !ok {
 		t.Fatal("the text did not shape")
@@ -454,7 +467,7 @@ func TestConvert_MixedScriptsStayWithinTheirMeasure(t *testing.T) {
 	for i := range 500 {
 		b.WriteString(strconv.Itoa(i) + strings.Repeat("a中1あ", 50) + "\n")
 	}
-	ctx, mem, done := budget.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 32 << 20})
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 32 << 20})
 	defer done()
 	if _, err := Convert(ctx, strings.NewReader(b.String()), fixtureFonts(t), office.Options{}); err != nil {
 		t.Fatalf("converting: %v (peak %d)", err, mem.Peak())
@@ -541,17 +554,51 @@ func TestRead_StatedSeparator(t *testing.T) {
 	}
 }
 
-// TestRead_FailsPastTheCells checks that a file of as many fields that hold
-// something as sheet.MaxCells reads, empty ones not counted, and that one
-// more fails it.
-func TestRead_FailsPastTheCells(t *testing.T) {
+// TestParse_ChargesTheFields checks that empty fields, of one byte each in
+// the file, are charged what they hold.
+func TestParse_ChargesTheFields(t *testing.T) {
 	t.Parallel()
-	full := strings.Repeat(strings.Repeat("1,", 10)+"\n", sheet.MaxCells/10)
-	for src, fail := range map[string]bool{full: false, full + "1": true} {
-		_, _, err := parse(t.Context(), src, newSeparators([]rune{','}))
-		if errors.Is(err, budget.ErrInputTooLarge) != fail || !fail && err != nil {
-			t.Errorf("%d bytes: %v, want failure %t", len(src), err, fail)
+	const n = 50_000
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	if _, _, err := Read(ctx, []byte(strings.Repeat(",", n)), committedFonts(t), office.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if peak := mem.Peak(); peak < n*fieldCost {
+		t.Errorf("a peak of %d bytes, want %d or more", peak, n*fieldCost)
+	}
+}
+
+// TestRead_FailsPastTheMemory checks that the records of a file fail at the
+// memory limit, which the error names, and that the fields kept as numbers
+// give their text back.
+func TestRead_FailsPastTheMemory(t *testing.T) {
+	t.Parallel()
+	src := []byte(strings.Repeat(strings.Repeat("1,", 10)+"\n", 10_000))
+	for limit, fail := range map[int64]bool{1 << 20: true, 256 << 20: false} {
+		ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: limit})
+		_, _, err := Read(ctx, src, committedFonts(t), office.Options{})
+		if fail != errors.Is(err, limits.ErrMemoryBudget) || !fail && err != nil {
+			t.Errorf("under %d bytes: %v, want failure %t", limit, err, fail)
 		}
+		if held := mem.Held(); !fail && held > 100_000*800 {
+			t.Errorf("%d bytes held", held)
+		}
+		done()
+	}
+}
+
+// TestConvert_PastASpreadsheetsColumns checks that the fields past the last
+// column of Calc's sheet print.
+func TestConvert_PastASpreadsheetsColumns(t *testing.T) {
+	t.Parallel()
+	src := "\"" + strings.Repeat("first ", 3) + "\"" + strings.Repeat(",", 16_400) + "last"
+	out, err := Convert(t.Context(), strings.NewReader(src), committedFonts(t), office.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Pages) != 2 || len(out.Warnings) != 0 {
+		t.Errorf("%d pages, warnings %v, want one of each field", len(out.Pages), out.Warnings)
 	}
 }
 

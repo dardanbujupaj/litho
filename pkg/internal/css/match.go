@@ -43,7 +43,9 @@ type matcher struct {
 	passed int
 	over   bool
 	// has holds what each :has() found for each element it was tested
-	// on: the subtree it searches is searched once.
+	// on: the subtree it searches is searched once. A search of under
+	// keptSearch steps is made again instead, so what is held grows with the
+	// work done, not with the elements times the rules; mem charges it.
 	has map[hasProbe]bool
 	// quirks matches class and ID selectors ASCII case-insensitively, as
 	// a document in quirks mode asks (Selectors 4, 6.6 and 6.7).
@@ -89,6 +91,15 @@ type hasProbe struct {
 	scope *html.Node
 }
 
+// keptSearch is how many steps a :has() searches before its answer is kept,
+// and hasProbeCost what a kept answer holds: its map entry with the map's share
+// of buckets.
+const (
+	keptSearch   = 16
+	hasProbeCost = 96
+)
+
+// newMatcher returns a matcher of at most maxSteps steps, 0 for no bound.
 func newMatcher(docLang string, maxSteps int, quirks bool, shadows *Shadows) *matcher {
 	return &matcher{info: map[*html.Node]*elemInfo{}, docLang: lower(docLang), maxSteps: maxSteps, quirks: quirks, shadows: shadows}
 }
@@ -103,7 +114,7 @@ func (m *matcher) charge(n int) bool {
 		m.check = m.steps + stepsPerCheck
 		m.over = m.ctx != nil && m.ctx.Err() != nil
 	}
-	m.over = m.over || m.steps > m.maxSteps
+	m.over = m.over || m.maxSteps > 0 && m.steps > m.maxSteps
 	return !m.over
 }
 
@@ -233,59 +244,92 @@ func (m *matcher) langOf(n *html.Node) string {
 // matches reports whether the element n matches s, ignoring a
 // pseudo-element s targets.
 func (m *matcher) matches(s *complexSel, n *html.Node) bool {
-	return m.matchFrom(s, len(s.parts)-1, n, false)
+	return m.matchFrom(s, len(s.parts)-1, n, false) == matched
 }
 
 // matchesHost reports whether host, the host of the shadow tree s comes
 // from, matches s as the featureless element it is to the selectors of
 // that tree (CSS Scoping 1, 3.1.1 and 3.2.1).
 func (m *matcher) matchesHost(s *complexSel, host *html.Node) bool {
-	return m.matchFrom(s, len(s.parts)-1, host, true)
+	return m.matchFrom(s, len(s.parts)-1, host, true) == matched
 }
+
+// outcome is how the match of the left part of a selector ended, n standing for
+// one of its compounds. A failure says which other elements it rules out, so
+// that a combinator that may try many elements stops where none can match: the
+// work then grows with the compounds times the elements around n, not with their
+// combinations.
+type outcome uint8
+
+const (
+	matched outcome = iota
+	// failsHere rules out n alone.
+	failsHere
+	// failsSiblings rules out the siblings before n too.
+	failsSiblings
+	// failsAll rules out every element that has no other ancestors than n's.
+	failsAll
+)
 
 // matchFrom matches parts[:i+1] of s right to left, n standing for
 // parts[i] (Selectors 4, 16); featureless marks n as the host of the
 // shadow tree the selector comes from.
-func (m *matcher) matchFrom(s *complexSel, i int, n *html.Node, featureless bool) bool {
+func (m *matcher) matchFrom(s *complexSel, i int, n *html.Node, featureless bool) outcome {
 	if featureless {
 		if !m.featurelessCompound(&s.parts[i], n) {
-			return false
+			return failsHere
 		}
 	} else if !m.compound(&s.parts[i], n) {
-		return false
+		return failsHere
 	}
 	if i == 0 {
-		return true
+		return matched
 	}
 	switch s.combs[i-1] {
 	case '>':
 		p, pf := m.parentOf(n, featureless)
-		return p != nil && m.matchFrom(s, i-1, p, pf)
+		if p == nil {
+			return failsAll
+		}
+		return m.matchFrom(s, i-1, p, pf).ofChild()
 	case '+':
 		if featureless {
-			return false
+			return failsHere
 		}
 		p := prevElement(n)
-		return p != nil && m.matchFrom(s, i-1, p, false)
+		if p == nil {
+			return failsHere
+		}
+		return m.matchFrom(s, i-1, p, false)
 	case '~':
 		if featureless {
-			return false
+			return failsHere
 		}
 		for p := prevElement(n); p != nil && !m.over; p = prevElement(p) {
-			if m.matchFrom(s, i-1, p, false) {
-				return true
+			if o := m.matchFrom(s, i-1, p, false); o != failsHere {
+				return o
 			}
 		}
+		return failsSiblings
 	default:
 		p, pf := m.parentOf(n, featureless)
 		for p != nil && !m.over {
-			if m.matchFrom(s, i-1, p, pf) {
-				return true
+			if o := m.matchFrom(s, i-1, p, pf); o == matched || o == failsAll {
+				return o
 			}
 			p, pf = m.parentOf(p, pf)
 		}
+		return failsAll
 	}
-	return false
+}
+
+// ofChild returns the outcome for an element whose parent's is o: its siblings
+// share the parent.
+func (o outcome) ofChild() outcome {
+	if o == failsHere {
+		return failsSiblings
+	}
+	return o
 }
 
 // parentOf returns the parent the combinators reach from n in its tree:
@@ -321,7 +365,7 @@ func (m *matcher) anyMatches(list []*complexSel, n *html.Node) bool {
 // the first three (Selectors 4, 3.6.4, featureless elements; CSS Scoping
 // 1, 3.2.1).
 func (m *matcher) featurelessCompound(c *compound, n *html.Node) bool {
-	if !m.charge(1) || !featurelessCapable(c) || !holdsHost(c, 0) {
+	if !m.charge(1) || !featurelessCapable(c) || !holdsHost(c) {
 		return false
 	}
 	for i := range c.pseudos {
@@ -360,7 +404,7 @@ func (m *matcher) featurelessCompound(c *compound, n *html.Node) bool {
 // the selectors of list.
 func (m *matcher) anyMatchesHost(list []*complexSel, n *html.Node) bool {
 	for _, s := range list {
-		if s.pseudoElement == "" && m.matchFrom(s, len(s.parts)-1, n, true) {
+		if s.pseudoElement == "" && m.matchFrom(s, len(s.parts)-1, n, true) == matched {
 			return true
 		}
 	}
@@ -395,11 +439,8 @@ func featurelessCapable(c *compound) bool {
 // holdsHost reports whether the compound c holds :host, :host(),
 // :host-context() or :scope, which an @scope rule of the host's shadow
 // tree may make the host, itself or in the last compound of an argument
-// of its :is(), :where() or :not(), depth levels down.
-func holdsHost(c *compound, depth int) bool {
-	if depth > maxSelectorNesting {
-		return false
-	}
+// of its :is(), :where() or :not(), at any depth.
+func holdsHost(c *compound) bool {
 	for i := range c.pseudos {
 		p := &c.pseudos[i]
 		switch p.kind { //nolint:exhaustive // the other pseudo-classes hold no :host
@@ -407,7 +448,7 @@ func holdsHost(c *compound, depth int) bool {
 			return true
 		case psIs, psWhere, psNot:
 			for _, s := range p.args {
-				if holdsHost(&s.parts[len(s.parts)-1], depth+1) {
+				if holdsHost(&s.parts[len(s.parts)-1]) {
 					return true
 				}
 			}
@@ -424,7 +465,7 @@ func (m *matcher) hostPseudo(p *pseudoSel, n *html.Node) bool {
 	if p.kind == psHost {
 		return p.args == nil || m.anyMatches(p.args, n)
 	}
-	for e, steps := n, 0; e != nil && steps <= maxShadowAncestors && !m.over; e, steps = m.shadowIncludingParent(e), steps+1 {
+	for e := n; e != nil && !m.over; e = m.shadowIncludingParent(e) {
 		if m.anyMatches(p.args, e) {
 			return true
 		}
@@ -440,12 +481,6 @@ func (m *matcher) shadowIncludingParent(n *html.Node) *html.Node {
 	}
 	return m.shadows.Host(n.Parent)
 }
-
-// maxShadowAncestors bounds the shadow-including ancestors
-// :host-context() walks. Anti-DoS guard, not spec-mandated: each step is
-// an element of the document, the parser's nesting cap bounds every
-// tree's depth, and the shadow roots are capped too.
-const maxShadowAncestors = 1 << 16
 
 // compound matches one compound selector.
 func (m *matcher) compound(c *compound, n *html.Node) bool {
@@ -691,7 +726,7 @@ func (m *matcher) hasMatch(p *pseudoSel, n *html.Node) bool {
 	if v, ok := m.has[k]; ok {
 		return v
 	}
-	found := false
+	found, start, seen := false, m.steps, 0
 	for _, s := range p.args {
 		if found || m.over {
 			break
@@ -700,10 +735,11 @@ func (m *matcher) hasMatch(p *pseudoSel, n *html.Node) bool {
 		var visit func(c *html.Node, depth int)
 		visit = func(c *html.Node, depth int) {
 			for ; c != nil && !found && !m.over; c = c.NextSibling {
+				seen++
 				if c.Type != html.ElementNode {
 					continue
 				}
-				if m.matchRel(s, last, c, n) {
+				if m.matchRel(s, last, c, n) == matched {
 					found = true
 					return
 				}
@@ -717,10 +753,11 @@ func (m *matcher) hasMatch(p *pseudoSel, n *html.Node) bool {
 			visit(n.FirstChild, 0)
 		default:
 			for c := n.NextSibling; c != nil && !found && !m.over; c = c.NextSibling {
+				seen++
 				if c.Type != html.ElementNode {
 					continue
 				}
-				if m.matchRel(s, last, c, n) {
+				if m.matchRel(s, last, c, n) == matched {
 					found = true
 				} else if last > 0 {
 					visit(c.FirstChild, 1)
@@ -731,6 +768,13 @@ func (m *matcher) hasMatch(p *pseudoSel, n *html.Node) bool {
 			}
 		}
 	}
+	if m.steps-start+seen < keptSearch {
+		return found
+	}
+	if !m.mem.Take(1, hasProbeCost, "what :has() found") {
+		m.over = true
+		return found
+	}
 	if m.has == nil {
 		m.has = map[hasProbe]bool{}
 	}
@@ -738,57 +782,69 @@ func (m *matcher) hasMatch(p *pseudoSel, n *html.Node) bool {
 	return found
 }
 
-// maxHasDepth bounds the depth below its anchor :has() searches.
-// Anti-DoS guard, not spec-mandated: the tree is no deeper than the
-// parser's own nesting cap allows, far beyond real documents.
-const maxHasDepth = 512
+// maxHasDepth is the deepest :has() searches below its anchor, and the text
+// that sets an auto directionality is searched: the depth no document reaches.
+const maxHasDepth = limits.MaxWalkDepth
 
 // matchRel matches parts[:i+1] of the relative selector s right to left,
 // n standing for parts[i], its leftmost compound in the relation s.lead
 // to anchor.
-func (m *matcher) matchRel(s *complexSel, i int, n, anchor *html.Node) bool {
-	if !m.compound(&s.parts[i], n) {
-		return false
+func (m *matcher) matchRel(s *complexSel, i int, n, anchor *html.Node) outcome {
+	if !m.compound(&s.parts[i], n) || i == 0 && !leads(s.lead, n, anchor) {
+		return failsHere
 	}
 	if i == 0 {
-		switch s.lead {
-		case '>':
-			return n.Parent == anchor
-		case '+':
-			return prevElement(n) == anchor
-		case '~':
-			for p := prevElement(n); p != nil; p = prevElement(p) {
-				if p == anchor {
-					return true
-				}
-			}
-			return false
+		return matched
+	}
+	switch s.combs[i-1] {
+	case '>':
+		p := parentElement(n)
+		if p == nil || p == anchor {
+			return failsAll
 		}
-		for p := n.Parent; p != nil; p = p.Parent {
+		return m.matchRel(s, i-1, p, anchor).ofChild()
+	case '+':
+		p := prevElement(n)
+		if p == nil {
+			return failsHere
+		}
+		return m.matchRel(s, i-1, p, anchor)
+	case '~':
+		for p := prevElement(n); p != nil && !m.over; p = prevElement(p) {
+			if o := m.matchRel(s, i-1, p, anchor); o != failsHere {
+				return o
+			}
+		}
+		return failsSiblings
+	default:
+		for p := parentElement(n); p != nil && p != anchor && !m.over; p = parentElement(p) {
+			if o := m.matchRel(s, i-1, p, anchor); o == matched || o == failsAll {
+				return o
+			}
+		}
+		return failsAll
+	}
+}
+
+// leads reports whether n is in the relation lead to anchor: its child, the
+// element after it, one after it, or a descendant.
+func leads(lead byte, n, anchor *html.Node) bool {
+	switch lead {
+	case '>':
+		return n.Parent == anchor
+	case '+':
+		return prevElement(n) == anchor
+	case '~':
+		for p := prevElement(n); p != nil; p = prevElement(p) {
 			if p == anchor {
 				return true
 			}
 		}
 		return false
 	}
-	switch s.combs[i-1] {
-	case '>':
-		p := parentElement(n)
-		return p != nil && p != anchor && m.matchRel(s, i-1, p, anchor)
-	case '+':
-		p := prevElement(n)
-		return p != nil && m.matchRel(s, i-1, p, anchor)
-	case '~':
-		for p := prevElement(n); p != nil && !m.over; p = prevElement(p) {
-			if m.matchRel(s, i-1, p, anchor) {
-				return true
-			}
-		}
-	default:
-		for p := parentElement(n); p != nil && p != anchor && !m.over; p = parentElement(p) {
-			if m.matchRel(s, i-1, p, anchor) {
-				return true
-			}
+	for p := n.Parent; p != nil; p = p.Parent {
+		if p == anchor {
+			return true
 		}
 	}
 	return false

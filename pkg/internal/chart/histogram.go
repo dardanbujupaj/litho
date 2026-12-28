@@ -37,7 +37,7 @@ func binned(c *Chart) *Chart {
 			ss := *s
 			var vals []float64
 			d := rd.data(s.Values)
-			for k := range min(d.Len(), MaxPoints) {
+			for k := range d.Len() {
 				if v, ok := d.number(k); ok {
 					vals = append(vals, v)
 				}
@@ -105,7 +105,9 @@ func histogram(vals []float64, b Binning) ([]string, []float64) {
 		if !numeric.Positive(width) {
 			width = hi - lo
 		}
-		count = math.Min(count, maxBins)
+		if count > maxBins {
+			count, width = maxBins, (hi-lo)/maxBins
+		}
 		start := lo
 		for range int(count) { // fits int: at most maxBins
 			bins = append(bins, bin{start, start + width})
@@ -142,10 +144,12 @@ func histogram(vals []float64, b Binning) ([]string, []float64) {
 	return labels, counts
 }
 
-// maxBins caps the bins of a histogram. Anti-DoS guard, not spec-mandated:
-// a bin is a bar and a label, and a histogram of more bars than a page has
-// points is unreadable; it matches the points a series keeps.
-const maxBins = MaxPoints
+// maxBins is the bins past which a histogram counts its values in that
+// many wider bins. Anti-DoS guard, not spec-mandated: a bin is a bar and a
+// label from a width the file states in one attribute, and a page has fewer
+// points across than that, so the bars look alike and every value is still
+// counted.
+const maxBins = 32_000
 
 // labelDigits returns the decimals a histogram's bound labels keep for
 // bins of width w: two significant digits of the width, one at least. A
@@ -219,6 +223,9 @@ func officeHistogram(vals []float64, b Binning) ([]string, []float64) {
 	// Values spread past the float range make an infinite range or
 	// width, and their quotient NaN: one bin holds them.
 	k := numeric.ClampInt(count, 1, maxBins)
+	if count > maxBins {
+		width = (end - start) / maxBins
+	}
 	digits := labelDigits(width)
 	scale := detmath.Pow(10, float64(digits))
 	bound := func(v float64) string {

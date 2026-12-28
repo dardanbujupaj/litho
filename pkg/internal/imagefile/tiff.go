@@ -69,20 +69,20 @@ func readTIFF(ctx context.Context, data []byte, o *Options, fn func(*Picture) er
 		}
 		pic, err := t.page(ctx, off, entries, o)
 		if err != nil {
-			err = fmt.Errorf("page %d: %w", i+1, err)
+			err = unreducible(ctx, fmt.Errorf("page %d: %w", i+1, err), TIFF)
 			switch {
 			case o.Skip == nil || limits.Stops(err):
 				return info, err
 			case len(unread) == i:
 				unread = append(unread, err)
 			default:
-				o.Skip(unreducible(err, TIFF))
+				o.Skip(err)
 			}
 			continue
 		}
 		if len(unread) == i {
 			for _, err := range unread {
-				o.Skip(unreducible(err, TIFF))
+				o.Skip(err)
 			}
 		}
 		if e, ok := find(entries, tagImageDescription); ok {

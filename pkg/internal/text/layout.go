@@ -25,13 +25,12 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typography/colorfont"
 )
 
-// MaxLayoutRunes bounds the characters of one [Fonts.Layout] call, counted
-// over the text of every run before white space handling. Anti-DoS guard,
-// not spec-mandated: shaping and line breaking hold a few hundred bytes per
-// character, so the bound keeps one call under a few hundred MiB, and a
-// million characters fill some 300 pages; a converter lays a document out
-// paragraph by paragraph, far below it.
-const MaxLayoutRunes = 1 << 20
+// MaxLayoutRunes is the most characters of one paragraph, or of one
+// [Fonts.Layout] call, counted over the text of every run before white space
+// handling: 16,777,215, the largest index a shaped glyph packs ([packGlyph]).
+// The memory budget refuses such a text first unless it is raised past 4 GiB:
+// its characters are charged [shapeRuneCost] or paraRuneCost bytes each.
+const MaxLayoutRunes = 1<<24 - 1
 
 // shapeRuneCost is what one character costs the conversion's memory budget
 // while a [Fonts.Layout] call shapes it: its normalized copy, the bidi and
@@ -47,10 +46,15 @@ const MaxLayoutRunes = 1 << 20
 //     character.
 const shapeRuneCost = 256
 
-// MaxLayoutRuns bounds the runs of one [Fonts.Layout] call. Anti-DoS guard,
-// not spec-mandated: every run costs a face match, and a paragraph changes
-// style a few times per sentence, not tens of thousands of times.
-const MaxLayoutRuns = 1 << 16
+// shapeRunCost is what one run costs the conversion's memory budget while a
+// [Fonts.Layout] or [Fonts.Shape] call shapes it: its resolved style, its
+// copy and the faces its characters resolve to. A call charges the runs past
+// longRuns, since those of a common paragraph weigh less than what one charge
+// costs.
+const shapeRunCost = 1024
+
+// longRuns is how many runs a call shapes before it charges the others.
+const longRuns = 1024
 
 // maxMissingGlyphs bounds [Report.MissingGlyphs]. Anti-DoS guard, not
 // spec-mandated: the report tells a caller which scripts lack a font, and a
@@ -248,8 +252,7 @@ type DefaultInstance struct {
 //
 // Layout returns [ErrInvalidWidth] for a width that is not finite and
 // positive (a width past 65536 points acts as 65536), [ErrInvalidStyle] for
-// a run whose style is out of range, [ErrTooManyRuns] past [MaxLayoutRuns],
-// [ErrTextTooLong] past [MaxLayoutRunes], [ErrNoFonts] on an empty index or
+// a run whose style is out of range, [ErrTextTooLong] past [MaxLayoutRunes], [ErrNoFonts] on an empty index or
 // one none of whose faces still loads, an error when a face's file changed
 // or vanished since [NewFonts], and ctx's error, checked per line. It never
 // truncates text.
@@ -261,9 +264,6 @@ func (f *Fonts) Layout(ctx context.Context, runs []Run, width float64, opts Opti
 		return nil, Report{}, fmt.Errorf("%w: %v", ErrInvalidWidth, width)
 	}
 	width = min(width, maxLineWidth)
-	if len(runs) > MaxLayoutRuns {
-		return nil, Report{}, fmt.Errorf("%w: %d runs, at most %d", ErrTooManyRuns, len(runs), MaxLayoutRuns)
-	}
 	total := 0
 	for _, r := range runs {
 		total += utf8.RuneCountInString(r.Text)
@@ -282,7 +282,13 @@ func (f *Fonts) Layout(ctx context.Context, runs []Run, width float64, opts Opti
 	if err := ctx.Err(); err != nil {
 		return nil, Report{}, fmt.Errorf("laying out text: %w", err)
 	}
-	st, err := newLayoutState(f, runs, limits.BudgetFrom(ctx))
+	mem := limits.BudgetFrom(ctx)
+	runCost := int64(max(len(runs)-longRuns, 0)) * shapeRunCost
+	if err := mem.Charge(runCost, "text being shaped"); err != nil {
+		return nil, Report{}, fmt.Errorf("laying out text: %w", err)
+	}
+	defer mem.Release(runCost)
+	st, err := newLayoutState(f, runs, mem)
 	if err != nil {
 		return nil, Report{}, err
 	}
@@ -1246,11 +1252,24 @@ func continuesGrapheme(r rune) bool {
 	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) || r == '\u200D' || unicode.Is(unicode.Variation_Selector, r)
 }
 
+// graphemeCut returns where a text that must be cut at limit at the latest is
+// cut: before the last of the back characters up to limit that starts a
+// grapheme, at limit within a longer grapheme. A cut that looked for its
+// start would leave one character before it, then look as far for each of
+// the grapheme's characters.
+func graphemeCut(text []rune, limit, back int) int {
+	for cut := limit; cut > limit-back; cut-- {
+		if !continuesGrapheme(text[cut]) {
+			return cut
+		}
+	}
+	return limit
+}
+
 // wrapPieces returns the ends of the pieces para is wrapped in: the whole
 // paragraph, unless a word, the text between two UAX #14 break
 // opportunities, runs past [maxWordRunes] characters. Such a word is cut
-// every [maxWordRunes] characters, before a character that starts a
-// grapheme.
+// every [maxWordRunes] characters by [graphemeCut].
 func (st *layoutState) wrapPieces(para []rune) []int {
 	var ends []int
 	st.lineSeg.Init(para)
@@ -1259,10 +1278,7 @@ func (st *layoutState) wrapPieces(para []rune) []int {
 		line := it.Line()
 		pos, end := line.Offset, line.Offset+len(line.Text)
 		for end-pos > maxWordRunes {
-			cut := pos + maxWordRunes
-			for cut > pos+1 && continuesGrapheme(para[cut]) {
-				cut--
-			}
+			cut := graphemeCut(para, pos+maxWordRunes, maxWordRunes/2)
 			ends = append(ends, cut)
 			pos = cut
 		}

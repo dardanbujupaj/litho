@@ -150,7 +150,7 @@ func TestFreezeGrids(t *testing.T) {
 		b := newBuilder(t.Context(), doc, pinnedFonts(t), office.Options{})
 		sp := b.planOf(t, 0, doc.Sheets[0])
 		g := sp.g
-		freezeGrids(sp.pages)
+		freezeGrids(t.Context(), sp.pages)
 		if n, m := len(g.colPrefix), len(g.rowPrefix); n < 7 || n > 100 || m < 5 || m > 100 {
 			t.Errorf("excel %v: %d column and %d row sums held, want those of the merge and few more", excel, n, m)
 		}
@@ -158,6 +158,22 @@ func TestFreezeGrids(t *testing.T) {
 		if got, want := g.colX(200), g.colX(100)+100*g.colWidth(150); math.Abs(got-want) > 1e-6 || len(g.colPrefix) != n {
 			t.Errorf("excel %v: column 200 at %g, want %g, with %d sums held, want %d", excel, got, want, len(g.colPrefix), n)
 		}
+	}
+}
+
+// TestFreezeGrids_FindsTheDrawings locks that a frozen grid holds the cells
+// its drawings cover, one below the rows its pages show among them.
+func TestFreezeGrids_FindsTheDrawings(t *testing.T) {
+	cells := func(freeze bool) [][]Range {
+		sh := &Sheet{Name: "S", Rows: []Row{{Index: 0, Cells: []Cell{textCell(0, "x", nil)}}}, Drawings: []Drawing{{Absolute: true, X: 900, Y: 9000, Width: 50, Height: 50}}}
+		g := newGrid(t.Context(), newDoc(sh), sh)
+		if freeze {
+			freezeGrids(t.Context(), []*pagePlan{{sp: &sheetPlan{g: g}}})
+		}
+		return g.drawn(t.Context())
+	}
+	if got, want := cells(true), cells(false); len(want) != 1 || len(want[0]) == 0 || want[0][0].FirstRow < 100 || !reflect.DeepEqual(got, want) {
+		t.Errorf("cells %v, want %v", got, want)
 	}
 }
 

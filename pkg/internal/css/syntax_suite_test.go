@@ -163,7 +163,7 @@ func normalize(t *testing.T, v any) any {
 }
 
 func oneComponentValue(src string) any {
-	p := &parser{tz: newTokenizer(src, maxTokens)}
+	p := newTextParser(src, nil)
 	for p.peekType() == tWhitespace {
 		p.next()
 	}
@@ -234,7 +234,7 @@ func colorsMatch(got, want string) bool {
 }
 
 func parseColorInput(src string) any {
-	l, _ := parseComponentValues(src)
+	l, _ := parseComponentValues(src, nil)
 	l = trimWS(l)
 	if len(l) != 1 {
 		return nil
@@ -247,7 +247,7 @@ func parseColorInput(src string) any {
 }
 
 func anbInput(src string) any {
-	l, _ := parseComponentValues(src)
+	l, _ := parseComponentValues(src, nil)
 	a, b, ok := parseAnB(l)
 	if !ok {
 		return nil
@@ -262,19 +262,19 @@ func TestCSSParsingTests_Suite(t *testing.T) {
 		t.Skipf("%s is absent: run testdata/fetch-css-parsing-tests.sh", suiteDir)
 	}
 	runners := map[string]func(string) any{
-		"component_value_list.json": func(s string) any { l, _ := parseComponentValues(s); return serializeList(l) },
+		"component_value_list.json": func(s string) any { l, _ := parseComponentValues(s, nil); return serializeList(l) },
 		"one_component_value.json":  oneComponentValue,
 		"declaration_list.json": func(s string) any {
-			return collect((&parser{tz: newTokenizer(s, maxTokens)}).declarations)
+			return collect(newTextParser(s, nil).declarations)
 		},
 		"one_declaration.json": func(s string) any { return serializeItem(parseOneDeclaration(s)) },
 		"one_rule.json":        func(s string) any { return serializeItem(parseOneRule(s)) },
 		"rule_list.json": func(s string) any {
-			p := &parser{tz: newTokenizer(s, maxTokens)}
+			p := newTextParser(s, nil)
 			return collect(func(y func(item) bool) { p.rules(false, y) })
 		},
 		"stylesheet.json": func(s string) any {
-			p := &parser{tz: newTokenizer(s, maxTokens)}
+			p := newTextParser(s, nil)
 			return collect(func(y func(item) bool) { p.rules(true, y) })
 		},
 		"An+B.json":                anbInput,
@@ -339,7 +339,7 @@ func (p *parser) peekType() tokenType {
 // parseOneDeclaration parses a declaration (CSS Syntax 3, 5.3.6): the
 // whole input is its name and value.
 func parseOneDeclaration(src string) item {
-	p := &parser{tz: newTokenizer(src, maxTokens)}
+	p := newTextParser(src, nil)
 	for p.peekType() == tWhitespace {
 		p.next()
 	}
@@ -367,7 +367,7 @@ func parseOneDeclaration(src string) item {
 
 // parseOneRule parses a rule (CSS Syntax 3, 5.3.5).
 func parseOneRule(src string) item {
-	p := &parser{tz: newTokenizer(src, maxTokens)}
+	p := newTextParser(src, nil)
 	for p.peekType() == tWhitespace {
 		p.next()
 	}

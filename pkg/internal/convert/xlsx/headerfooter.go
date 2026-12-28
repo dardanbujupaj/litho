@@ -13,18 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxHeaderRunes caps the characters of one header or footer text.
-// Anti-DoS guard, not spec-mandated: ECMA-376 sets no length, and Excel,
-// which holds 255 characters a text (MS-OI29500, 2.1.619), refuses a
-// workbook whose header is longer, so no Excel page holds one; litho
-// prints such a text whole, as the standard reads it, up to the guard.
-//
-// # Corpus evidence
-//
-//   - probe, xlsx: a header of 303 characters makes Excel for the web
-//     refuse the workbook as corrupt (XLSCorruptFile).
-const maxHeaderRunes = 4096
-
 // headerFooter reads a headerFooter element (ECMA-376 Part 1, 18.3.1.46):
 // the odd, even and first page texts, each parsed into its left, centre
 // and right parts. As LibreOffice imports it, differentOddEven and
@@ -84,11 +72,6 @@ func (r *reader) headerFooter(e *ooxml.Element, printed bool, pics map[string]*s
 	return hf
 }
 
-// maxHeaderPictures caps the shapes of a header drawing read. Anti-DoS
-// guard, not spec-mandated: a sheet's headers and footers name at most 18
-// pictures, three parts of a header and a footer for three page kinds.
-const maxHeaderPictures = 64
-
 // headerPictures reads the pictures of the sheet's header and footer
 // drawing (ECMA-376 Part 1, 18.3.1.50 legacyDrawingHF): each VML shape
 // whose id names a part (LH, CH, RH for the header's left, centre and
@@ -126,12 +109,10 @@ func (w *sheetReader) headerPictures(root *ooxml.Element) map[string]*sheet.Head
 		return nil
 	}
 	pics := map[string]*sheet.HeaderPicture{}
-	n := 0
 	for _, sp := range vml.Kids() {
-		if !sp.Is(ooxml.NSV, "shape") || n >= maxHeaderPictures {
+		if !sp.Is(ooxml.NSV, "shape") {
 			continue
 		}
-		n++
 		name := strings.ToUpper(attr(sp, "id"))
 		if !headerShapes[name] {
 			continue
@@ -228,10 +209,15 @@ type hfParser struct {
 // &O and &H (outline and shadow) and any other character after an
 // ampersand, are dropped with their character, as Office reads an
 // unknown code (MS-OI29500, 2.1.619, emptytoken). Every text span carries
-// the font it draws with; picture reports a picture code read.
+// the font it draws with; picture reports a picture code read. A text is
+// printed whole whatever its length: ECMA-376 sets none, and Excel, which
+// holds 255 characters a text (MS-OI29500, 2.1.619), refuses a workbook whose
+// header is longer.
 //
 // # Corpus evidence
 //
+//   - probe, xlsx: a header of 303 characters makes Excel for the web
+//     refuse the workbook as corrupt (XLSCorruptFile).
 //   - probe, xlsx: Excel for the web prints "&p/&n &a" as "1/2 Probe", the
 //     codes read in any case, "&bbold&b" in bold, "&Q|&O|&H|&é|&J" as
 //     "||||" and "&&&&" as "&&".
@@ -239,9 +225,6 @@ type hfParser struct {
 //     font name takes the rest of the text with it.
 func parseHeaderFooter(s string, base sheet.Font, theme *ooxml.Theme) (parts [3][]sheet.Span, picture bool) {
 	p := &hfParser{base: base, theme: theme, font: copyFont(base), part: 1}
-	if utf8.RuneCountInString(s) > maxHeaderRunes {
-		s = string([]rune(s)[:maxHeaderRunes])
-	}
 	s = decodeXString(s)
 	for i := 0; i < len(s); i++ {
 		c := s[i]

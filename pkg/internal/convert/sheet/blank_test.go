@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // islandBook returns a book of one sheet of 50 by 12.8 point cells on A4,
@@ -103,6 +104,12 @@ func TestConvert_BlankPagesPastTheLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			strict, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+			defer done()
+			mem.SetStrict()
+			if _, err := Convert(strict, doc, pinnedFonts(t), office.Options{MaxPages: tt.maxPages}); errors.Is(err, limits.ErrTooManyPages) != (tt.warning != "") {
+				t.Errorf("under strict limits: %v, want a refusal where blank pages are left out", err)
+			}
 			if got := pageTexts(out); !slices.Equal(got, tt.want) {
 				t.Errorf("pages %q, want %q", got, tt.want)
 			}
@@ -110,8 +117,8 @@ func TestConvert_BlankPagesPastTheLimit(t *testing.T) {
 			for _, w := range out.Warnings {
 				if w.Code == warn.LimitReached {
 					got = append(got, w.Message)
-					if w.Effect != warn.Omitted {
-						t.Errorf("effect %v, want omitted", w.Effect)
+					if w.Effect != warn.Approximated {
+						t.Errorf("effect %v, want approximated: no content is missing", w.Effect)
 					}
 				}
 			}

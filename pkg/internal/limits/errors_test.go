@@ -72,3 +72,34 @@ func TestField_NamesTheLimitToRaise(t *testing.T) {
 		}
 	}
 }
+
+// TestAtCeiling checks that every field is told at its ceiling, and not one
+// below it or left at its default.
+func TestAtCeiling(t *testing.T) {
+	t.Parallel()
+	for field, at := range map[string]func(less int64) models.Limits{
+		"MaxImagePixels": func(n int64) models.Limits { return models.Limits{MaxImagePixels: limits.MaxImagePixelsCeiling - n} },
+		"MaxConvertInputBytes": func(n int64) models.Limits {
+			return models.Limits{MaxConvertInputBytes: limits.MaxConvertInputBytesCeiling - n}
+		},
+		"MaxConvertPages": func(n int64) models.Limits {
+			return models.Limits{MaxConvertPages: limits.MaxConvertPagesCeiling - int(n)}
+		},
+		"MaxConvertMemoryBytes": func(n int64) models.Limits {
+			return models.Limits{MaxConvertMemoryBytes: limits.MaxConvertMemoryBytesCeiling - n}
+		},
+		"MaxConvertOutputBytes": func(n int64) models.Limits {
+			return models.Limits{MaxConvertOutputBytes: limits.MaxConvertOutputBytesCeiling - n}
+		},
+		"MaxConvertDepth": func(n int64) models.Limits {
+			return models.Limits{MaxConvertDepth: limits.MaxConvertDepthCeiling - int(n)}
+		},
+	} {
+		if !limits.AtCeiling(at(0), field) || limits.AtCeiling(at(1), field) || limits.AtCeiling(models.Limits{}, field) {
+			t.Errorf("%s: at the ceiling %t, below it %t, by default %t", field, limits.AtCeiling(at(0), field), limits.AtCeiling(at(1), field), limits.AtCeiling(models.Limits{}, field))
+		}
+	}
+	if limits.AtCeiling(models.Limits{}, "") {
+		t.Error("no field is at its ceiling")
+	}
+}

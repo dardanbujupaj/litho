@@ -7,28 +7,28 @@ import (
 
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
-)
 
-// maxPivotRecords caps the records a pivot table summarises. Anti-DoS
-// guard, not spec-mandated: a quarter of a million rows is past what a
-// printed summary is made from.
-const maxPivotRecords = 1 << 18
+	"github.com/gotenberg/litho/pkg/internal/limits"
+)
 
 // pivotRecordsPerCheck is how many source records a pivot table reads or
 // sums between two checks of the context.
 const pivotRecordsPerCheck = 4096
 
-// maxPivotFields caps the columns of a pivot table's source. Anti-DoS
-// guard, not spec-mandated: Excel's pivot cache holds 16,384 fields, a
-// real source a few dozen.
-const maxPivotFields = 1024
-
 // maxPivotSourceCells caps the values a pivot table's source is read
-// into, records times fields, empty cells included. Anti-DoS guard, not
-// spec-mandated: maxPivotRecords and maxPivotFields bound each alone, and
-// a wide range with one value far down would otherwise copy a quarter of
-// a billion values; twice [MaxCells] covers any source a workbook fills.
-const maxPivotSourceCells = 2 * MaxCells
+// into, records times fields, empty cells included, past which the output
+// the file saved prints instead ([builder.applyPivots]). Anti-DoS guard, not
+// spec-mandated: a wide range with one value far down asks for billions of
+// values, and a printed summary is made from far fewer than two million.
+const maxPivotSourceCells = 2_000_000
+
+// pivotValueCost is what one value of a pivot table's source costs the
+// conversion's memory budget while the table is computed: the value, its item
+// and its place among the items of its field.
+const pivotValueCost = 96
+
+// pivotName is what a refusal calls what a pivot table holds.
+const pivotName = "pivot tables"
 
 // pivotSource is a pivot table's source range read: the fields' names
 // and number formats, and the records.
@@ -41,6 +41,8 @@ type pivotSource struct {
 	items [][]Value
 	ids   [][]int
 	col   *collate.Collator
+	// held is what the source is charged.
+	held int64
 }
 
 // itemKey identifies a value among a field's items: Calc's cache tells
@@ -117,7 +119,8 @@ func compareItems(col *collate.Collator, a, b Value) int {
 // The rows past the last one with a value count as one record of empty
 // values, as Calc's cache appends one empty item for them. A field's
 // number format is the last one other than General among its cells with
-// a value. It returns false when the range is not on a sheet.
+// a value. It returns false when the range is not on a sheet or passes
+// [maxPivotSourceCells].
 func (b *builder) readPivotSource(p *Pivot) (*pivotSource, bool) {
 	if p.SourceSheet < 0 || p.SourceSheet >= len(b.doc.Sheets) || b.doc.Sheets[p.SourceSheet] == nil {
 		return nil, false
@@ -126,7 +129,7 @@ func (b *builder) readPivotSource(p *Pivot) (*pivotSource, bool) {
 	if rg.LastRow <= rg.FirstRow || rg.LastColumn < rg.FirstColumn {
 		return nil, false
 	}
-	nf := min(rg.LastColumn-rg.FirstColumn+1, maxPivotFields)
+	nf := rg.LastColumn - rg.FirstColumn + 1
 	g := newGrid(b.ctx, b.doc, b.doc.Sheets[p.SourceSheet])
 	// The data area ends at the last row holding a value in the range
 	// (ScDocument::ShrinkToDataArea).
@@ -146,10 +149,15 @@ func (b *builder) readPivotSource(p *Pivot) (*pivotSource, bool) {
 		// A source without a record makes no cache, and no output.
 		return nil, false
 	}
-	limit := min(maxPivotRecords, maxPivotSourceCells/nf)
-	nr := min(last-rg.FirstRow, limit)
-	tail := rg.LastRow > last
-	src := &pivotSource{names: make([]string, nf), formats: make([]string, nf), col: newCollator()}
+	nr := last - rg.FirstRow
+	if nr >= maxPivotSourceCells/nf {
+		return nil, false
+	}
+	held := int64(nr+1) * int64(nf)
+	if !limits.BudgetFrom(b.ctx).Take(held, pivotValueCost, pivotName) {
+		return nil, false // the refusal stops the conversion
+	}
+	src := &pivotSource{names: make([]string, nf), formats: make([]string, nf), col: newCollator(), held: held * pivotValueCost}
 	// The labels are made unique, case ignored, after the data layout
 	// field's "Data", a repeated one numbered from 2
 	// (dpcache.cxx, normalizeAddLabel).
@@ -204,7 +212,7 @@ func (b *builder) readPivotSource(p *Pivot) (*pivotSource, bool) {
 		}
 		src.recs = append(src.recs, rec)
 	}
-	if tail && nr < limit {
+	if rg.LastRow > last {
 		src.recs = append(src.recs, make([]Value, nf))
 	}
 	src.index()

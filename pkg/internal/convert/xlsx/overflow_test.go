@@ -199,18 +199,14 @@ func TestRead_ShapeTextOverflowDrawnByPage(t *testing.T) {
 	}
 }
 
-// TestRead_ShapeTextPastIndexKeepsToItsBox locks that text of more
-// paragraphs than an index holds ([maxIndexedParagraphs]) keeps to its
-// box: the drawing reaches nothing past it.
-func TestRead_ShapeTextPastIndexKeepsToItsBox(t *testing.T) {
+// TestRead_ShapeTextOfManyParagraphs checks that text of tens of thousands of
+// paragraphs runs past its box as a shorter one does.
+func TestRead_ShapeTextOfManyParagraphs(t *testing.T) {
 	t.Parallel()
 	body := overflowBox(`wrap="square"`, 1)
-	body = strings.Replace(body, `</xdr:txBody>`, strings.Repeat(`<a:p/>`, maxIndexedParagraphs)+`</xdr:txBody>`, 1)
+	body = strings.Replace(body, `</xdr:txBody>`, strings.Repeat(`<a:p/>`, 70_000)+`<a:p><a:r><a:t>end</a:t></a:r></a:p></xdr:txBody>`, 1)
 	d := readDrawing(t, body)
-	if d.Reach == nil {
-		return
-	}
-	if got, ok := reached(t.Context(), d, typeset.Rect{Width: 144, Height: 30}); ok {
-		t.Errorf("reach %+v, want none", got)
+	if got, ok := reached(t.Context(), d, typeset.Rect{Width: 144, Height: 30}); !ok || got.Height < 1000 {
+		t.Errorf("reach %+v, want the text's", got)
 	}
 }

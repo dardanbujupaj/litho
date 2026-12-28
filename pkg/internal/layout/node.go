@@ -54,7 +54,8 @@ type Picture struct {
 	// the picture by r alone, clips it to its content box only when
 	// object-fit moves r off that box, and tiles a background or a border
 	// image at r's size, whose fragments keep within r. Their group
-	// nesting is at most MaxVectorDepth. The engine copies a fragment
+	// nesting is best at most MaxVectorDepth: a deeper one is painted as
+	// [typeset.FitDepth] says. The engine copies a fragment
 	// before changing it, and calls Vector from its own goroutine with its
 	// context.
 	Vector func(ctx context.Context, r typeset.Rect) []typeset.Fragment
@@ -116,8 +117,9 @@ type Picture struct {
 // the content box it paints into.
 type Embedded struct {
 	// Content paints the document. Its leaves hang from the elements of
-	// Structure, or from none for an artifact; their group nesting is at
-	// most [MaxEmbedDepth].
+	// Structure, or from none for an artifact; their group nesting is best
+	// at most [MaxEmbedDepth]: a deeper one is painted as
+	// [typeset.FitDepth] says.
 	Content []typeset.Fragment
 	// Links are the document's links with a URI; a region is clipped to
 	// the viewport as the content is, and each hangs from its Link
@@ -129,16 +131,15 @@ type Embedded struct {
 	Structure *typeset.StructElem
 }
 
-// MaxEmbedDepth is the deepest group nesting an [Embedded] may hold: 10,
-// the room [MaxVectorDepth] leaves a vector picture, twice, since a frame
-// holds a page of its own with its groups. Anti-DoS guard, not
-// spec-mandated: the typeset model bounds the groups of a page, and a
-// page of frames nested a few deep keeps under it. A deeper document is
-// left out with a warning.
+// MaxEmbedDepth is the deepest group nesting an [Embedded] keeps: 10, the
+// room [MaxVectorDepth] leaves a vector picture, twice, since a frame holds a
+// page of its own with its groups. A deeper document is painted with its
+// groups set side by side ([typeset.FitDepth]), with a warning when that loses
+// a clip or a blend mode.
 const MaxEmbedDepth = 2 * MaxVectorDepth
 
-// MaxVectorDepth is the deepest group nesting a [Picture.Vector] may
-// return; the engine keeps room for it under its own groups.
+// MaxVectorDepth is the deepest group nesting a [Picture.Vector] keeps, as
+// [MaxEmbedDepth] says; the engine keeps room for it under its own groups.
 const MaxVectorDepth = 5
 
 // Node is one node of the content tree.

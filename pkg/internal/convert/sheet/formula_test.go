@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"strconv"
@@ -518,11 +519,11 @@ func TestApplyFormulas_KeepsStoredResults(t *testing.T) {
 			none: "1 formulas are not computed and print nothing, as the file stores no result for them (VLOOKUP)",
 		},
 		{
-			// Running sums, which read 18 million cells.
-			name: "past the reads", n: long, from: 4_471,
+			// Running sums, which read 18 million cells: those the file
+			// holds no result for are computed all the same.
+			name: "past the reads", n: long, from: 4_472,
 			formula: func(r int) string { return "SUM(B$1:B" + strconv.Itoa(r+1) + ")" },
-			msg:     "1529 formulas are not computed and print their stored results (more than 10000000 cells read)",
-			none:    "1529 formulas are not computed and print nothing, as the file stores no result for them (more than 10000000 cells read)",
+			msg:     "1528 formulas are not computed and print their stored results (more than 10000000 cells read)",
 		},
 	}
 	for _, tc := range tests {
@@ -557,6 +558,12 @@ func TestApplyFormulas_KeepsStoredResults(t *testing.T) {
 				want := tc.msg
 				if none {
 					want = tc.none
+				}
+				if want == "" {
+					if kept > 1 || len(b.warnings) != 0 {
+						t.Errorf("%s, %s: %d cells keep their value, warnings %+v, want none", tc.name, rules, kept, b.warnings)
+					}
+					continue
 				}
 				if len(b.warnings) != 1 || b.warnings[0].Message != want || !strings.HasPrefix(want, strconv.Itoa(kept)+" ") {
 					t.Errorf("%s, %s: %d cells keep their value, warnings %+v, want %q", tc.name, rules, kept, b.warnings, want)
@@ -775,6 +782,46 @@ func TestFormula_CellFilename(t *testing.T) {
 					t.Errorf("%s of %q, Excel %v: %+v, want %+v", tc.formula, name, excel, got, want)
 				}
 			}
+		}
+	}
+}
+
+// TestFormulaEval_SharesValues checks that a name whose value does not depend
+// on the cell that reads it, and a function of one range, are computed once
+// however many cells read them, and that a name that does depend on it is
+// computed for each.
+func TestFormulaEval_SharesValues(t *testing.T) {
+	t.Parallel()
+	const rows = 2000
+	doc := &Document{ExcelRules: true, Sheets: []*Sheet{{Name: "S"}}, Names: []DefinedName{
+		{Name: "n0_", Sheet: -1, Formula: "SUM(S!$A$1:$A$2000)"}, {Name: "beside", Sheet: -1, Formula: "S!A1"}, {Name: "here", Sheet: -1, Formula: "ROW()"},
+	}}
+	for i := 1; i <= 40; i++ {
+		doc.Names = append(doc.Names, DefinedName{Name: fmt.Sprintf("n%d_", i), Sheet: -1, Formula: fmt.Sprintf("n%d_+n%d_-n%d_", i-1, i-1, i-1)})
+	}
+	for r := range rows {
+		doc.Sheets[0].Rows = append(doc.Sheets[0].Rows, Row{Index: r, Cells: []Cell{
+			{Column: 0, Value: Value{Kind: Number, Number: 1}},
+			{Column: 1, Formula: "SUM(A$1:A$2000)", NoResult: true},
+			{Column: 2, Formula: "n40_", NoResult: true},
+			{Column: 3, Formula: "here", NoResult: true},
+		}})
+	}
+	e := newFormulaEval(t.Context(), doc)
+	for r := range rows {
+		for c, want := range []float64{1, rows, rows, float64(r + 1)} {
+			if v := e.cellValue(0, r, c, 0); v.v.Number != want {
+				t.Fatalf("the cell %d of row %d is %+v, want %v", c, r, v.v, want)
+			}
+		}
+	}
+	if e.reads > 3*rows {
+		t.Errorf("%d cells read for %d rows", e.reads, rows)
+	}
+	// A name of a relative reference reads another cell from each.
+	for r := range 3 {
+		if v, ok := e.evalAt("beside", 0, r, 3, 0, 0); !ok || v.v.Number != float64(r+1) || v.row != r+1 {
+			t.Errorf("beside read from row %d: %+v", r, v)
 		}
 	}
 }

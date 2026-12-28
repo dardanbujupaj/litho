@@ -16,9 +16,11 @@ import (
 
 // errFilterUnsupported reports a filter list the layout cannot apply, and
 // errNoFilter one that names no filter element, which applies no filter
-// (Filter Effects 1, 6).
+// (Filter Effects 1, 6). errFilterPixels reports the filters of a page past
+// the pixels they may take.
 var (
 	errFilterUnsupported = errors.New("filter not applied")
+	errFilterPixels      = errors.New("past " + effect.Caps() + " of filters")
 	errNoFilter          = errors.New("filter names no filter element")
 )
 
@@ -145,6 +147,9 @@ func (e *engine) filtered(it *ditem, frags []typeset.Fragment, band *typeset.Rec
 	case limits.Stops(err):
 		e.fail(fmt.Errorf("drawing a filter: %w", err))
 		return frags
+	case errors.Is(err, errFilterPixels):
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("an element is drawn unfiltered: %v", err), -1)
+		return frags
 	case errors.Is(err, errFilterUnsupported):
 		e.warnOnce(warn.CSSUnsupported, warn.Approximated, fmt.Sprintf("an element is drawn unfiltered: %v", err), -1)
 		return frags
@@ -254,7 +259,7 @@ func (e *engine) filterImage(fs []css.Filter, frags []typeset.Fragment, box type
 	}
 	res = cssPixelGrid(res, x1-x0, y1-y0)
 	if !pixels.Take(res) {
-		return nil, fmt.Errorf("%w: past %s of filters", errFilterUnsupported, effect.Caps())
+		return nil, errFilterPixels
 	}
 	grid := effect.Grid{X: x0, Y: y0, Scale: res.Scale}
 	ss, err := effect.Paint(e.ctx, []effect.Content{{Fragments: frags, Transform: typeset.Identity, Grid: grid, W: res.W, H: res.H}})

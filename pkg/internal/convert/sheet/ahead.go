@@ -123,7 +123,7 @@ func newPageAhead(b *builder, pages []*pagePlan) *pageAhead {
 	if eligible < 3 {
 		return nil
 	}
-	freezeGrids(pages)
+	freezeGrids(b.ctx, pages)
 	n := takePageHelpers(min(maxPageHelpers, int64(eligible-1)))
 	a := &pageAhead{
 		b: b, doc: b.doc, fonts: b.fonts, opts: b.opts, links: b.links, untagged: b.untagged, ctx: b.ctx,

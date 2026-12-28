@@ -3,7 +3,6 @@ package markdown
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -21,12 +20,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxTitleBytes caps the title taken from the first heading: 4 KiB.
-// Anti-DoS guard, not spec-mandated: a heading spanning a whole page would
-// otherwise be copied into the document information. A real heading is a
-// line.
-const maxTitleBytes = 4 << 10
 
 // Options parametrises a Markdown conversion.
 type Options struct {
@@ -97,7 +90,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	}
 	read := size
 	for _, path := range tmpl.files {
-		f, heading, err := renderFile(ctx, opts.Resources, path, read, maxBytes, read-size)
+		f, heading, err := renderFile(ctx, opts.Resources, path, read, maxBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +113,6 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	}
 	defer mem.Release(charged)
 	opts.MaxInputBytes = limits.MaxConvertInputBytesCeiling
-	opts.ResourcesRead = read - size
 	doc, err := html.Convert(ctx, bytes.NewReader(page), fonts, opts)
 	if err != nil {
 		return nil, err
@@ -145,17 +137,14 @@ func decode(ctx context.Context, data []byte) ([]byte, []typeset.Warning, error)
 
 // renderFile reads and renders the Markdown file at path of fsys, and
 // returns it with the text of its first heading. The conversion holds read
-// bytes of Markdown so far, the source's and filesRead bytes of files, and
+// bytes of Markdown so far, the source's and those of the files, and
 // reads at most maxBytes in all. The file's bytes are charged to the budget
 // while it renders; its HTML stays charged until the caller releases it.
 // A file that does not load fails with an error wrapping
-// [html.ErrResourceUnavailable], one past maxBytes or past the caps of
-// [html.ReadResource] with [limits.ErrInputTooLarge].
-func renderFile(ctx context.Context, fsys fs.FS, path string, read, maxBytes, filesRead int64) (part, string, error) {
-	data, err := html.ReadResource(ctx, fsys, path, filesRead)
+// [html.ErrResourceUnavailable], one past maxBytes with [limits.ErrInputTooLarge].
+func renderFile(ctx context.Context, fsys fs.FS, path string, read, maxBytes int64) (part, string, error) {
+	data, err := html.ReadResource(ctx, fsys, path, maxBytes-read)
 	switch {
-	case errors.Is(err, limits.ErrInputTooLarge):
-		return part{}, "", fmt.Errorf("the Markdown file %s: %w", warn.Shown(path), err)
 	case err != nil && ctx.Err() != nil:
 		return part{}, "", err
 	case err != nil:
@@ -195,9 +184,26 @@ func renderFile(ctx context.Context, fsys fs.FS, path string, read, maxBytes, fi
 //     bytes of tree a byte (TestASTNodeCostCoversANode).
 const astNodeCost = 256
 
-// maxParseNesting is how deep the Markdown parser nests blocks, past which
-// it parses no block: gomarkdown's own maxNesting.
+// maxParseNesting is how deep the Markdown parser nests blocks and what is in
+// their lines: gomarkdown's own maxNesting. What nests deeper it leaves out of
+// its tree, and the conversion fails.
 const maxParseNesting = 64
+
+// errTooDeep fails a source that nests past [maxParseNesting].
+var errTooDeep = fmt.Errorf("%w: Markdown nested more than %d levels deep", limits.ErrInputTooLarge, maxParseNesting)
+
+// cutShort reports whether the parser stopped at n for its depth: a node made
+// to hold others that holds none, as deep as the parser goes.
+func cutShort(n ast.Node) bool {
+	if n.AsLeaf() != nil || len(n.GetChildren()) > 0 {
+		return false
+	}
+	depth := 0
+	for p := n.GetParent(); p != nil && depth < maxParseNesting; p = p.GetParent() {
+		depth++
+	}
+	return depth >= maxParseNesting-1
+}
 
 // freeNesting is how deep a line of Markdown nests in quotes and lists
 // before the copies the parser makes of it are charged ([parseCost]).
@@ -272,13 +278,17 @@ func render(ctx context.Context, src []byte) (body []byte, title string, err err
 	}
 	doc := md.Parse(src, nil)
 	mem.Release(copies)
-	nodes := int64(0)
-	ast.WalkFunc(doc, func(_ ast.Node, entering bool) ast.WalkStatus {
+	nodes, deep := int64(0), false
+	ast.WalkFunc(doc, func(n ast.Node, entering bool) ast.WalkStatus {
 		if entering {
 			nodes++
+			deep = deep || cutShort(n)
 		}
 		return ast.GoToNext
 	})
+	if deep {
+		return nil, "", errTooDeep
+	}
 	if err := mem.ChargeUnits(nodes, astNodeCost, "the Markdown tree"); err != nil {
 		return nil, "", err
 	}
@@ -311,7 +321,7 @@ func firstHeading(doc ast.Node) string {
 	}
 	var b strings.Builder
 	ast.WalkFunc(heading, func(n ast.Node, entering bool) ast.WalkStatus {
-		if !entering || b.Len() >= maxTitleBytes {
+		if !entering {
 			return ast.GoToNext
 		}
 		switch n.(type) {
@@ -323,8 +333,5 @@ func firstHeading(doc ast.Node) string {
 		return ast.GoToNext
 	})
 	t := strings.ToValidUTF8(b.String(), "�")
-	if len(t) > maxTitleBytes {
-		t = strings.ToValidUTF8(t[:maxTitleBytes], "")
-	}
 	return strings.Join(strings.Fields(t), " ")
 }

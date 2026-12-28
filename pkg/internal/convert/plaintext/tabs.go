@@ -120,11 +120,6 @@ func splitForced(s string) []string {
 	return parts
 }
 
-// A piece of a source line shapes as at most one run a character, its tabs
-// and the text between them: the constant fails the build if a piece can
-// hold more runs than text.Fonts.Shape takes.
-const _ uint = text.MaxLayoutRuns - maxParagraphRunes
-
 // tabLine is a piece of a source line shaped with its tabs as objects.
 type tabLine struct {
 	p *text.Paragraph

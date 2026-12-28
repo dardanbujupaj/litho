@@ -6,18 +6,6 @@ import "github.com/gotenberg/litho/pkg/internal/limits"
 // [limits.MaxWalkDepth], which says why no document reaches it.
 const MaxDepth = limits.MaxWalkDepth
 
-// MaxElements is the most elements of one formula the layout lays out;
-// the rest is left out with a warning. Anti-DoS guard, not
-// spec-mandated: a page of formulas holds a few thousand elements, and a
-// formula is laid out apart from the page.
-const MaxElements = 50_000
-
-// MaxTableCells is the most cells of one mtable the layout lays out; the
-// rows past it are left out with a warning. Anti-DoS guard, not
-// spec-mandated: the matrices and aligned equations of real documents
-// hold tens of cells, and a table is sized by passes over every cell.
-const MaxTableCells = 10_000
-
 // MaxAssemblyGlyphs is the most glyphs one stretched operator is built
 // of (MathML Core, 5.3.1): past it the assembly stops short of its
 // target with a warning. Anti-DoS guard, not spec-mandated: a target

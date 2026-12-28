@@ -15,11 +15,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxLabelRunes caps the characters of one text of the chart laid out.
-// Anti-DoS guard, not spec-mandated: titles and labels are a line or two,
-// and a longer one is cut rather than shaped.
-const maxLabelRunes = 2048
-
 // minFontSize and maxFontSize bound the font sizes drawn, in points: the
 // text stack refuses sizes outside (0, 1000], and Office allows 1 to 400.
 const (
@@ -131,9 +126,6 @@ func (rd *renderer) measure(s string, st TextStyle, maxW float64) *block {
 	if strings.TrimSpace(s) == "" || rd.fonts == nil {
 		return nil
 	}
-	if r := []rune(s); len(r) > maxLabelRunes {
-		s = string(r[:maxLabelRunes])
-	}
 	if !numeric.Positive(maxW) {
 		maxW = 1e4
 	}
@@ -176,9 +168,6 @@ func (rd *renderer) measure(s string, st TextStyle, maxW float64) *block {
 // left out.
 func (rd *renderer) widestWord(s string, st TextStyle) float64 {
 	r := []rune(s)
-	if len(r) > maxLabelRunes {
-		r = r[:maxLabelRunes]
-	}
 	var words []string
 	if rd.office() {
 		words = officeSegments(string(r))
@@ -355,14 +344,11 @@ func (rd *renderer) stackLetters(s string, st TextStyle, maxH float64) *block {
 		return nil
 	}
 	r := []rune(s)
-	if len(r) > maxLabelRunes {
-		r = r[:maxLabelRunes]
-	}
 	ts := rd.shapeStyle(st)
 	pitch := float64(officeStackPitch * ts.Size)
-	rows := maxLabelRunes
-	if numeric.Positive(maxH) && maxH < float64(float64(maxLabelRunes)*pitch) {
-		rows = int(math.Max(1, maxH/pitch)) // fits int: under maxLabelRunes, checked above
+	rows := len(r)
+	if numeric.Positive(maxH) && maxH < float64(float64(len(r))*pitch) {
+		rows = int(math.Max(1, maxH/pitch)) // fits int: under len(r), checked above
 	}
 	var cols [][]rune
 	var col []rune

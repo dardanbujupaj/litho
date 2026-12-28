@@ -2,11 +2,15 @@ package css
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // styleOf computes one <div id=t> styled by decls, inside a 20px body.
@@ -540,5 +544,25 @@ func TestSpacing_KeepsPercentages(t *testing.T) {
 	}
 	if w := c.c.Warnings(); len(w) != 0 {
 		t.Errorf("warnings: %v", w)
+	}
+}
+
+// TestVars_AreCharged checks that the custom properties elements declare
+// pass the budget: each nested element holds its own values.
+func TestVars_AreCharged(t *testing.T) {
+	t.Parallel()
+	const elements, vars = 200, 200
+	var css strings.Builder
+	css.WriteString("div{")
+	for i := range vars {
+		fmt.Fprintf(&css, "--v%d:%d;", i, i)
+	}
+	css.WriteString("}")
+	doc := parseHTML(t, strings.Repeat("<div>", elements)+"x")
+	r := NewResolver(a4, []Sheet{{Sheet: mustParse(t, css.String()), Origin: Author}})
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: elements * vars * varEntryCost / 2})
+	defer done()
+	if _, err := r.Compute(ctx, doc, ComputeOptions{}); err == nil || !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
+		t.Errorf("%v, the budget's %v, want its refusal", err, mem.Err())
 	}
 }

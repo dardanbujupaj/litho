@@ -33,7 +33,7 @@ func attachShadows(doc *dom.Node) *css.Shadows {
 		var next *dom.Node
 		for c := n.FirstChild; c != nil; c = next {
 			next = c.NextSibling
-			if declarativeRoot(c) && validShadowHost(n) && s.Len() < maxShadowRoots {
+			if declarativeRoot(c) && validShadowHost(n) {
 				root := css.NewShadowRoot()
 				if s.Attach(n, root) {
 					n.RemoveChild(c)
@@ -56,14 +56,6 @@ func attachShadows(doc *dom.Node) *css.Shadows {
 	s.AssignSlots()
 	return &s
 }
-
-// maxShadowRoots caps the shadow roots a document attaches; a template
-// past it stays a template. Anti-DoS guard, not spec-mandated: each root
-// costs a template element, which the element cap already counts, and
-// the cap only bounds the maps the shadow trees keep. A page of
-// server-rendered components attaches one root a component, some hundreds
-// at most.
-const maxShadowRoots = 16384
 
 // declarativeRoot reports whether n is a template element whose
 // shadowrootmode is open or closed (HTML Standard, 4.12.3).

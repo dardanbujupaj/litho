@@ -12,12 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxEffectGlyphs bounds the glyphs of one run whose outlines an Office
-// text effect reads: past it the run's effects are left out, with a
-// warning. Anti-DoS guard, not spec-mandated: a run of a paragraph holds
-// a few hundred glyphs.
-const maxEffectGlyphs = 4096
-
 // textEffects paints the Office text effects of item it of line l under
 // its glyphs (css.Office.TextEffects): the bitmaps package officefx draws
 // by the rules the effects name, artifacts, the glyphs staying text above
@@ -41,12 +35,12 @@ func (p *painter) textEffects(it *lineItem, l *lineBox, page int) {
 		src.Glyphs = &glyphs
 		if fx.Shadow != nil && !numeric.PositiveFinite(fx.Shadow.Blur) {
 			// A shadow without a blur copies the glyphs, as paint.
-			if ops, _, _ := p.runOutlines(it, l, "effects"); len(ops) > 0 {
+			if ops, _, _ := p.runOutlines(it, l); len(ops) > 0 {
 				src.Paths = []effect.Path{{Ops: ops}}
 			}
 		}
 	} else {
-		ops, x0, x1 := p.runOutlines(it, l, "effects")
+		ops, x0, x1 := p.runOutlines(it, l)
 		if len(ops) == 0 {
 			return
 		}
@@ -71,7 +65,7 @@ func (p *painter) textEffects(it *lineItem, l *lineBox, page int) {
 
 // effectNotes reports what drawing a run's effects at y met: it fails
 // the layout on an error that stops it and warns on another, returning
-// false for both, and warns on the pixels the notes say were left out or
+// false for both, and warns on the effects the notes say were
 // coarsened.
 func (p *painter) effectNotes(notes officefx.Notes, err error, y float64) bool {
 	switch {
@@ -82,11 +76,8 @@ func (p *painter) effectNotes(notes officefx.Notes, err error, y float64) bool {
 		p.e.warnOnce(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("text effects are not drawn: %v", err), y)
 		return false
 	}
-	if notes.Skipped {
-		p.e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("text effects past %s are not drawn", effect.Caps()), y)
-	}
 	if notes.Reduced {
-		p.e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("text effects past %d pixels a bitmap are drawn at a lower resolution", effect.MaxPixels), y)
+		p.e.warnOnce(warn.LimitReached, warn.Approximated, "text effects past "+effect.Caps()+" are drawn at a lower resolution", y)
 	}
 	return true
 }
@@ -123,14 +114,9 @@ func (p *painter) textOverEffects(it *lineItem, l *lineBox, page int) {
 
 // runOutlines returns the glyph outlines of item it of line l in the
 // painter's coordinates and their ink's horizontal extent; none for a
-// run past maxEffectGlyphs, with a warning naming what, or for a face
-// without outlines.
-func (p *painter) runOutlines(it *lineItem, l *lineBox, what string) ([]typeset.PathOp, float64, float64) {
+// face without outlines.
+func (p *painter) runOutlines(it *lineItem, l *lineBox) ([]typeset.PathOp, float64, float64) {
 	t := it.text
-	if len(t.Glyphs) > maxEffectGlyphs {
-		p.e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("the %s of a run of more than %d glyphs are not drawn", what, maxEffectGlyphs), l.y+it.baseline)
-		return nil, 0, 0
-	}
 	f := p.outlineFace(t.Face)
 	if f == nil || f.Upem() == 0 {
 		return nil, 0, 0
@@ -142,7 +128,7 @@ func (p *painter) runOutlines(it *lineItem, l *lineBox, what string) ([]typeset.
 	for i, g := range t.Glyphs {
 		ops = appendGlyph(ops, f, g.GID, ox+float64(g.X*hs), oy+t.GlyphY(i), k, hs, t.Skew)
 	}
-	if len(ops) == 0 {
+	if len(ops) == 0 || !p.e.checkRoom(typeset.PathOpsCost(len(ops)), "the outlines of text") {
 		return nil, 0, 0
 	}
 	x0, _, x1, _ := opsBounds(ops)
@@ -180,7 +166,7 @@ func (p *painter) textPaint(it *lineItem, l *lineBox, page int, c *typeset.Text,
 	if tp == nil {
 		return false
 	}
-	ops, x0, x1 := p.runOutlines(it, l, "outlines")
+	ops, x0, x1 := p.runOutlines(it, l)
 	if len(ops) == 0 {
 		return false
 	}

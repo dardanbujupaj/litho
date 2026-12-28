@@ -360,10 +360,7 @@ func TestLayout_SentinelErrors(t *testing.T) {
 	if lines, _, err := f.Layout(ctx, one, math.MaxFloat64, Options{}); err != nil || len(lines) != 1 {
 		t.Errorf("huge width: %v, %d lines", err, len(lines))
 	}
-	if _, _, err := f.Layout(ctx, make([]Run, MaxLayoutRuns+1), 10, Options{}); !errors.Is(err, ErrTooManyRuns) {
-		t.Errorf("too many runs: %v", err)
-	}
-	long := []Run{{Text: strings.Repeat("A", MaxLayoutRunes/2), Style: style()}, {Text: strings.Repeat("B", MaxLayoutRunes/2+1), Style: style()}}
+	long := []Run{{Text: strings.Repeat("A", MaxLayoutRunes/2), Style: style()}, {Text: strings.Repeat("B", MaxLayoutRunes/2+2), Style: style()}}
 	if _, _, err := f.Layout(ctx, long, 10, Options{}); !errors.Is(err, ErrTextTooLong) {
 		t.Errorf("too long: %v", err)
 	}

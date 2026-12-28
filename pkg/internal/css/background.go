@@ -394,7 +394,7 @@ func parseBgSize(v []token, _ *declCtx) (any, bool) { return bgList(v, sizeValue
 func expandBackground(v []token, c *declCtx) ([]entry, bool) {
 	layers := splitCommas(v)
 	n := len(layers)
-	if n == 0 || n > maxBackgroundLayers {
+	if n == 0 {
 		return nil, false
 	}
 	var color any = wideInitial
@@ -529,10 +529,6 @@ func expandBackground(v []token, c *declCtx) ([]entry, bool) {
 	}, true
 }
 
-// maxImageSetOptions caps the options of one image-set(): 64. Real sets
-// list two or three densities. Anti-DoS guard, not spec-mandated.
-const maxImageSetOptions = 64
-
 // imageSetTypes are the media types an image-set() option's type() may
 // name for litho to choose it (CSS Images 4, 2.2): the raster formats
 // and SVG litho decodes.
@@ -561,7 +557,7 @@ func isImageSet(t token) bool {
 //     1x) as B, (A, B 1x) as A, and skips an option of type('image/foo').
 func imageSetChoice(t token) (token, bool) {
 	opts := splitCommas(t.children)
-	if len(opts) == 0 || len(opts) > maxImageSetOptions {
+	if len(opts) == 0 {
 		return token{}, false
 	}
 	best, bestRes, found := token{}, 0.0, false

@@ -1,16 +1,20 @@
 package svg
 
 import (
+	"fmt"
+
 	"golang.org/x/net/html"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // maxMaskChain caps the mask elements one mask's content reaches through
-// the masks of its own children. Anti-DoS guard, not spec-mandated: a
-// mask inside a mask is rare, and a reference back into the chain is an
-// error the renderer drops.
+// the masks of its own children: what nests deeper is drawn unmasked, with a
+// warning. Anti-DoS guard, not spec-mandated: each mask nests the
+// transparency groups of a page deeper, which the typeset model bounds
+// ([limits.MaxGroupDepth]), and a mask inside a mask is rare.
 const maxMaskChain = 8
 
 // mask returns the soft mask the mask element of id gives the element n,
@@ -22,12 +26,16 @@ const maxMaskChain = 8
 // mask-type is alpha. found reports an id that names a mask element and
 // is not already being drawn; a mask whose region is empty masks
 // everything out.
-func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox, depth int) (m *typeset.SoftMask, found bool) {
+func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox) (m *typeset.SoftMask, found bool) {
 	me := r.d.ids[id]
-	if me == nil || me.Data != "mask" || r.masking[me] || len(r.masking) >= maxMaskChain {
+	if me == nil || me.Data != "mask" || r.masking[me] {
 		return nil, false
 	}
-	ms := r.d.styleOf(me, 0)
+	if len(r.masking) >= maxMaskChain {
+		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("the content of masks nested deeper than %d is drawn unmasked", maxMaskChain))
+		return nil, false
+	}
+	ms := r.styleOf(me)
 	kind := typeset.MaskLuminosity
 	if ms.maskAlpha {
 		kind = typeset.MaskAlpha
@@ -37,7 +45,7 @@ func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox, depth int
 	if box != nil {
 		b = *box
 	} else {
-		b = r.bboxOf(n, st, identity, 0)
+		b = r.bboxOf(n, st, identity)
 	}
 	w, h := b.x1-b.x0, b.y1-b.y0
 	hasBox := b.ok && numeric.Positive(w) && numeric.Positive(h)
@@ -83,10 +91,11 @@ func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox, depth int
 	r.masking[me] = true
 	defer delete(r.masking, me)
 	c := &container{}
-	r.children(me, ms, sink{c: c, pending: cm, alpha: 1, ctm: cm}, depth)
+	r.children(me, ms, sink{c: c, pending: cm, alpha: 1, ctm: cm})
 	if len(c.out) == 0 {
 		return empty, true
 	}
 	clip := &typeset.Path{Ops: rectOps(x, y, rw, rh), Fill: &typeset.Fill{}}
+	r.hold(1, groupHeld(clip))
 	return &typeset.SoftMask{Kind: kind, Content: []typeset.Fragment{&typeset.Group{Clip: clip, Opacity: 1, Content: c.out}}}, true
 }

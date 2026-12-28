@@ -208,7 +208,7 @@ func (rd *renderer) pies(plot typeset.Rect) {
 	var tops []typeset.Fragment
 	for si, s := range series {
 		vals := rd.data(s.Values)
-		n := min(vals.Len(), MaxPoints)
+		n := vals.Len()
 		total := 0.0
 		for j := range n {
 			if v, ok := vals.number(j); ok {
@@ -333,7 +333,7 @@ func (rd *renderer) pies(plot typeset.Rect) {
 // first from angle start, turning by dir, each moved out by its explosion.
 func (rd *renderer) pieSlices(s *Series, start, dir float64) []pieSlice {
 	vals := rd.data(s.Values)
-	n := min(vals.Len(), MaxPoints)
+	n := vals.Len()
 	total := 0.0
 	for j := range n {
 		if v, ok := vals.number(j); ok {
@@ -1263,7 +1263,6 @@ func (rd *renderer) radar(avail typeset.Rect) {
 			}
 		}
 	}
-	x.n = min(x.n, MaxPoints)
 	for len(x.names) < x.n {
 		x.names = append(x.names, formatGeneral(float64(len(x.names)+1)))
 	}

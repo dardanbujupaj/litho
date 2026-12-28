@@ -16,22 +16,21 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// Anti-DoS caps, not spec-mandated.
+// What the pieces of a message hold once read, charged to the memory budget:
+// a part with its header, its types and its place among the files, a field of a
+// header beside its text, a byte of that text with what is decoded of it, an
+// address, and a font of a rich text.
 const (
-	// maxParts caps the parts of a source, its forwarded messages'
-	// included. A message has under a hundred.
-	maxParts = 10_000
-	// maxHeaderBytes caps the header of a message or a part. Mail servers
-	// refuse a header past a few hundred kilobytes.
-	maxHeaderBytes = 1 << 20
-	// maxWordBytes caps one encoded word of a header (RFC 2047, 2 has 75
-	// bytes, which applications pass).
-	maxWordBytes = 16 << 10
-	// maxAddresses caps the addresses of a From, To or Cc field.
-	maxAddresses = 5_000
-	// maxNameRunes caps an attachment's name, a file system's own cap.
-	maxNameRunes = 200
+	partCost    = 1024
+	fieldCost   = 96
+	headerCost  = 4
+	addressCost = 128
+	fontCost    = 64
 )
+
+// maxNameRunes caps an attachment's name: a file system's own cap. Not
+// spec-mandated.
+const maxNameRunes = 200
 
 // Options is the setup of a reader.
 type Options struct {
@@ -176,8 +175,7 @@ type reading struct {
 	// of those in memory.
 	decoded []*office.Source
 	held    int64
-	// parts counts the parts met, taken the bytes of the bodies decoded.
-	parts int
+	// taken counts the bytes of the bodies decoded.
 	taken int64
 	// streams is how many bytes the streams of a .msg file may still hold.
 	streams  int64
@@ -210,6 +208,16 @@ func (r *reading) admit(depth int) error {
 		r.failed = limits.TooDeep(limit)
 	}
 	return cmp.Or(r.failed, r.ctx.Err())
+}
+
+// hold charges count pieces of the message to the budget, cost bytes each. A
+// refusal ends the reading.
+func (r *reading) hold(count int, cost int64, what string) bool {
+	err := r.mem.ChargeUnits(int64(count), cost, what)
+	if err != nil && r.failed == nil {
+		r.failed = err
+	}
+	return err == nil
 }
 
 // takeText charges n bytes of body text to the source's cap and to the

@@ -72,11 +72,10 @@ func TestBlipColors(t *testing.T) {
 	if got := BlipColors(ctx, nil, pic, blipOf(`<a:grayscl/>`), held); got != pic {
 		t.Errorf("a blip without colour changes gave %p, want the picture itself", got)
 	}
-	// Past maxBlipColorChanges the changes are left out: the ninth
-	// replacement does not paint.
-	nine := strings.Repeat(`<a:clrRepl><a:srgbClr val="C00000"/></a:clrRepl>`, maxBlipColorChanges) + `<a:clrRepl><a:srgbClr val="0000FF"/></a:clrRepl>`
-	if got := pixels(BlipColors(ctx, nil, pic, blipOf(nine), held)); got[0] != want[0] {
-		t.Errorf("nine replacements %v, want the eighth's %v", got[0], want[0])
+	// The changes past blipPassChanges paint too, in another pass.
+	nine := strings.Repeat(`<a:clrRepl><a:srgbClr val="C00000"/></a:clrRepl>`, blipPassChanges) + `<a:clrRepl><a:srgbClr val="0000FF"/></a:clrRepl>`
+	if got := pixels(BlipColors(ctx, nil, pic, blipOf(nine), held)); got[0] != (color.NRGBA{B: 0xFF, A: 255}) {
+		t.Errorf("nine replacements %v, want the ninth's blue", got[0])
 	}
 	// A picture placed again under the same changes takes the picture the
 	// memo holds, recoloured once.

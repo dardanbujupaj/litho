@@ -1,93 +1,42 @@
 package ooxml
 
 import (
-	"errors"
+	"context"
 	"strings"
 	"testing"
 
-	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
-// nestedPackages returns a package holding the packages inner names, each
-// the minimal package with a part big.txt of 200 bytes and a part
-// many.xml of 100 elements.
-func nestedPackages(t *testing.T, inner ...string) *Package {
-	t.Helper()
-	files := minimalPackage()
+// TestOpenPart_ChargesTheNestedPackages charges the bytes of each package
+// opened from a part, and the elements of its parts, to the memory budget:
+// packages that fit it one by one are refused together.
+func TestOpenPart_ChargesTheNestedPackages(t *testing.T) {
+	t.Parallel()
 	in := minimalPackage()
-	in["big.txt"] = strings.Repeat("x", 200)
-	in["many.xml"] = "<r>" + strings.Repeat("<e/>", 99) + "</r>"
-	for _, name := range inner {
-		files[name] = string(buildZip(t, in))
-	}
-	p, err := Open(t.Context(), buildZip(t, files))
+	in["many.xml"] = "<r>" + strings.Repeat("<e/>", 20_000) + "</r>"
+	inner := string(buildZip(t, in))
+	files := minimalPackage()
+	files["inner.docx"] = inner
+	data := buildZip(t, files)
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 16 << 20})
+	defer done()
+	p, err := Open(ctx, data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p
-}
-
-// TestOpenPart_SharesTheByteAllowance refuses a nested package's part at
-// the byte where the count it shares with the package it came from passes
-// office.MaxPackageBytes.
-func TestOpenPart_SharesTheByteAllowance(t *testing.T) {
-	t.Parallel()
-	p := nestedPackages(t, "inner.docx")
-	n, err := p.OpenPart(t.Context(), "inner.docx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n.spent != p.spent {
-		t.Fatal("the nested package keeps counts of its own")
-	}
-	p.spent.read = office.MaxPackageBytes - 100
-	if _, err := n.Read("big.txt"); !errors.Is(err, limits.ErrInputTooLarge) {
-		t.Fatalf("reading 200 bytes with 100 left: %v, want ErrInputTooLarge", err)
-	}
-	if p.spent.read != office.MaxPackageBytes+1 {
-		t.Errorf("shared count %d, want the allowance plus the one byte that passed it", p.spent.read)
-	}
-}
-
-// TestOpenPart_SharesTheElementCount refuses a nested package's part once
-// the element count it shares passes MaxElements.
-func TestOpenPart_SharesTheElementCount(t *testing.T) {
-	t.Parallel()
-	p := nestedPackages(t, "inner.docx")
-	n, err := p.OpenPart(t.Context(), "inner.docx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.spent.elements = MaxElements - 50
-	if _, err := n.ParseXML(t.Context(), "many.xml", nil); !errors.Is(err, limits.ErrInputTooLarge) {
-		t.Fatalf("parsing 100 elements with 50 left: %v, want ErrInputTooLarge", err)
-	}
-}
-
-// TestOpenPart_NestedPackagesAddUp counts the reads of two nested
-// packages opened in turn, and the reads of their parts, in the one
-// count of the package they came from.
-func TestOpenPart_NestedPackagesAddUp(t *testing.T) {
-	t.Parallel()
-	p := nestedPackages(t, "a.docx", "b.docx")
-	before := p.spent.read
-	var opened int64
-	for _, name := range []string{"a.docx", "b.docx"} {
-		at := p.spent.read
-		n, err := p.OpenPart(t.Context(), name)
-		if err != nil {
-			t.Fatal(err)
+	for i := range 4 {
+		before := mem.Held()
+		n, err := p.OpenPart(ctx, "inner.docx")
+		if err == nil {
+			_, err = n.ParseXML(ctx, "many.xml", nil)
 		}
-		if _, err := n.Read("big.txt"); err != nil {
-			t.Fatal(err)
+		if i < 3 && (err != nil || mem.Held()-before < int64(len(inner))+4*elementsPerCharge*limits.XMLElementCost) {
+			t.Errorf("package %d: %v, %d bytes charged", i, err, mem.Held()-before)
 		}
-		opened += p.spent.read - at
-		if p.spent.read-at <= 200 {
-			t.Errorf("%s added %d bytes, want its own bytes and its part's 200", name, p.spent.read-at)
+		if i == 3 && limits.Field(err) != "MaxConvertMemoryBytes" {
+			t.Errorf("fourth package: %v, want the budget's refusal", err)
 		}
-	}
-	if p.spent.read-before != opened {
-		t.Errorf("count rose by %d, want %d", p.spent.read-before, opened)
 	}
 }

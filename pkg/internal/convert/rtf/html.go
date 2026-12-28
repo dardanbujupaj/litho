@@ -64,7 +64,7 @@ func HTML(ctx context.Context, src *office.Source) (string, fs.FS, []typeset.War
 	}
 	page := head.String() + w.out.text.String() + "</body></html>"
 	r.mem.Release(int64(w.out.text.Cap()))
-	return page, pictureFiles{r.pkg}, r.warnings, nil
+	return page, pictureFiles{ctx, r.pkg}, r.warnings, nil
 }
 
 // webText is the text of a page being written, charged to the memory budget
@@ -851,11 +851,14 @@ func (w *htmlWriter) cell(e *ooxml.Element, pad string, rows int) {
 
 // pictureFiles are the pictures of an RTF source, by the names of their
 // parts.
-type pictureFiles struct{ pkg *ooxml.Package }
+type pictureFiles struct {
+	ctx context.Context //nolint:containedctx // fs.FS takes none; lives for one conversion
+	pkg *ooxml.Package
+}
 
 // Open opens a picture.
 func (p pictureFiles) Open(name string) (fs.File, error) {
-	data, err := p.pkg.Read(name)
+	data, err := p.pkg.Read(p.ctx, name)
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}

@@ -97,3 +97,57 @@ func TestParse_GivesBackTheItemsOfShapedText(t *testing.T) {
 		t.Errorf("the drawing of mixed scripts holds %d bytes, %d past the same length of Latin, the items' %d kept", mixed, mixed-latin, items)
 	}
 }
+
+// TestParse_ChargesTheStyleSheet checks that the rules of a style element
+// and the declarations they give each element pass the budget rather than
+// the memory they hold.
+func TestParse_ChargesTheStyleSheet(t *testing.T) {
+	peak := func(css, body string) int64 {
+		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
+		defer done()
+		d, err := Parse(ctx, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>`+css+`</style>`+body+`</svg>`), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Draw(ctx, typeset.Rect{Width: 10, Height: 10})
+		return mem.Peak()
+	}
+	const rules = 5000
+	if got, want := peak(strings.Repeat("a{fill:red}", rules), ""), int64(rules*ruleCost); got < want {
+		t.Errorf("%d rules: a peak of %d bytes, want %d or more", rules, got, want)
+	}
+	const elements, decls = 1000, 50
+	css := "g{" + strings.Repeat("fill:red;", decls) + "}"
+	body := strings.Repeat("<g/>", elements)
+	if got, want := peak(css, body)-peak("", body), int64(elements*decls*declarationCost); got < want {
+		t.Errorf("%d declarations of %d elements: %d bytes more, want %d or more", decls, elements, got, want)
+	}
+}
+
+// TestShading_StopsAreReadOnce checks that the shapes a gradient paints share
+// the colors of its stops, read once in a rendering, and that what the
+// rendering keeps of the gradient is given back.
+func TestShading_StopsAreReadOnce(t *testing.T) {
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
+	defer done()
+	d, err := Parse(ctx, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><linearGradient id="g">`+strings.Repeat(`<stop offset=".5" stop-color="red"/>`, 200)+`</linearGradient></svg>`), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := mem.Held()
+	r := newRenderer(ctx, d, 10, 10, identity)
+	st := initialStyle(Context{})
+	a, _, _ := r.shading(paint{kind: paintURL, url: "g"}, st, bbox{x1: 5, y1: 5, ok: true})
+	held := mem.Held() - before
+	b, _, _ := r.shading(paint{kind: paintURL, url: "g"}, st, bbox{x1: 9, y1: 5, ok: true})
+	if a == nil || b == nil || &a.Stops[0] != &b.Stops[0] || len(a.Stops) != 202 || a.Transform == b.Transform {
+		t.Errorf("two shapes are painted with %+v and %+v", a, b)
+	}
+	if r.passing < 200*gradientStopCost || mem.Held()-before != held {
+		t.Errorf("the gradient is charged %d bytes, and %d more for the second shape", r.passing, mem.Held()-before-held)
+	}
+	kept := r.passing
+	if r.end(); mem.Held()-before != held-kept {
+		t.Errorf("the rendering ends with %d bytes", mem.Held()-before)
+	}
+}

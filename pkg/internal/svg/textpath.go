@@ -13,11 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxTextPathPoints caps the points the path of one textPath is flattened
-// into. Anti-DoS guard, not spec-mandated: a curve becomes at most 32
-// points, and a path text follows holds a few dozen segments.
-const maxTextPathPoints = 50_000
-
 // textPath is the path a run of characters is set along (SVG 2, 11.8):
 // the path flattened into segments, in the user space of the text
 // element, the distance along it the run starts at and the anchor that
@@ -54,14 +49,14 @@ func (r *renderer) resolveTextPath(n *html.Node, st *style) *textPath {
 	if el == nil || el.Data != "path" {
 		return nil
 	}
-	ops := r.geometry(el, r.d.styleOf(el, 0))
+	ops := r.geometry(el, r.styleOf(el))
 	if t, ok := attrOK(el, "transform"); ok {
 		if m, good := parseTransform(t); good {
 			ops = transformOps(ops, m)
 		}
 	}
 	tp := &textPath{anchor: st.anchor}
-	tp.flatten(ops)
+	tp.flatten(ops, func(n int) bool { return r.pass(n, segmentCost) })
 	if !numeric.PositiveFinite(tp.length) {
 		return nil
 	}
@@ -86,10 +81,15 @@ func (r *renderer) resolveTextPath(n *html.Node, st *style) *textPath {
 	return tp
 }
 
-// flatten turns ops into straight segments, until [maxTextPathPoints].
-func (tp *textPath) flatten(ops []typeset.PathOp) {
+// flatten turns ops into straight segments. room is asked for each
+// [chargeStep] of them, and ends the path when it refuses.
+func (tp *textPath) flatten(ops []typeset.PathOp, room func(n int) bool) {
+	full := false
 	straighten(ops, func(a, b typeset.Point, l float64) {
-		if len(tp.segs) < maxTextPathPoints {
+		if n := len(tp.segs); n > 0 && n%chargeStep == 0 {
+			full = full || !room(chargeStep)
+		}
+		if !full {
 			tp.segs = append(tp.segs, pathSegment{a: a, b: b, at: tp.length, len: l})
 			tp.length += l
 		}
@@ -167,7 +167,7 @@ type pathGlyph struct {
 // advance at its distance along the path, turned to the path's direction
 // there and moved off it by the piece's y. A glyph whose midpoint falls
 // off the path is not drawn.
-func pathGlyphs(p *piece) []pathGlyph {
+func (r *renderer) pathGlyphs(p *piece) []pathGlyph {
 	type pos struct {
 		run *typeset.Text
 		i   int
@@ -178,6 +178,9 @@ func pathGlyphs(p *piece) []pathGlyph {
 		for i, g := range t.Glyphs {
 			all = append(all, pos{run: t, i: i, x: t.Origin.X + g.X})
 		}
+	}
+	if !r.hold(len(all), pathGlyphCost) {
+		return nil
 	}
 	var out []pathGlyph
 	for k, g := range all {

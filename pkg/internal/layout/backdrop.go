@@ -207,6 +207,9 @@ func (e *engine) backdropped(it *ditem, frags []typeset.Fragment, page int) []ty
 	case limits.Stops(err):
 		e.fail(fmt.Errorf("drawing a backdrop filter: %w", err))
 		return kept
+	case errors.Is(err, errFilterPixels):
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("an element's backdrop is printed unfiltered: %v", err), -1)
+		return kept
 	case errors.Is(err, errFilterUnsupported):
 		e.warnOnce(warn.CSSUnsupported, warn.Approximated, fmt.Sprintf("an element's backdrop is printed unfiltered: %v", err), -1)
 		return kept
@@ -380,7 +383,7 @@ func (e *engine) backdropImage(bd *backdropFx, page int) (*typeset.Image, error)
 		e.filterPixels[page] = pixels
 	}
 	if !pixels.Take(res) {
-		return nil, fmt.Errorf("%w: past %s of filters", errFilterUnsupported, effect.Caps())
+		return nil, errFilterPixels
 	}
 	grid := effect.Grid{X: x0, Y: y0, Scale: res.Scale}
 	ss, err := effect.Paint(e.ctx, []effect.Content{{Fragments: inner, Transform: inv, Grid: grid, W: res.W, H: res.H}})

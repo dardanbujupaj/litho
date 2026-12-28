@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,8 +92,8 @@ func TestConvert_StrictLimitsFailAPictureTheBudgetCannotHold(t *testing.T) {
 }
 
 // TestConvert_StrictLimitsFailAnInterlacedPNGPastThePixelCap converts an
-// interlaced PNG past a lowered MaxImagePixels, which a conversion leaves
-// out by default, under WithStrictLimits: every converter fails.
+// interlaced PNG past a lowered MaxImagePixels under WithStrictLimits: every
+// converter fails.
 func TestConvert_StrictLimitsFailAnInterlacedPNGPastThePixelCap(t *testing.T) {
 	t.Parallel()
 	var file bytes.Buffer
@@ -134,5 +137,43 @@ func TestConvert_StrictLimitsKeepADocumentWithinTheLimits(t *testing.T) {
 				t.Errorf("warnings %+v without the option, %+v with", repA.Warnings, repB.Warnings)
 			}
 		})
+	}
+}
+
+// TestConvert_StrictLimitsFailWhatIsDrawnSimpler converts a page of clips
+// and blending nested past the depth a page draws under WithStrictLimits:
+// it fails where the report would warn of the limit, and writes nothing. A
+// page that reaches no limit converts, however many warnings it gives.
+func TestConvert_StrictLimitsFailWhatIsDrawnSimpler(t *testing.T) {
+	t.Parallel()
+	dir := WithConvertFontDirs(convertFontDir(t))
+	deep := strings.Repeat(`<div style="opacity:.99;overflow:hidden">`, 60) + "x"
+	report, err := FromHTML(strings.NewReader(deep), dir).WriteTo(context.Background(), io.Discard)
+	if err != nil || !slices.ContainsFunc(report.Warnings, func(w models.ConvertWarning) bool {
+		return w.Code == models.WarningLimitReached && w.Effect == models.EffectApproximated
+	}) {
+		t.Fatalf("%v, warnings %v, want a limit reached", err, report)
+	}
+	var out bytes.Buffer
+	_, err = FromHTML(strings.NewReader(deep), dir, WithStrictLimits()).WriteTo(context.Background(), &out)
+	var field *LimitError
+	if !errors.Is(err, ErrConvertInputTooLarge) || errors.As(err, &field) || !strings.Contains(err.Error(), "nested deeper") || out.Len() != 0 {
+		t.Errorf("strict: %v, %d bytes written, want the limit's message, no field and nothing written", err, out.Len())
+	}
+
+	var css strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&css, "p{no-such-%d:1}", i)
+	}
+	report, err = FromHTML(strings.NewReader("<style>"+css.String()+"</style><p>x"), dir, WithStrictLimits()).WriteTo(context.Background(), io.Discard)
+	if err != nil || len(report.Warnings) < 100 {
+		t.Errorf("300 unknown properties: %v, %d warnings, want a PDF and its report", err, len(report.Warnings))
+	}
+	var tiny bytes.Buffer
+	if err := png.Encode(&tiny, testPicture(1, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FromImage(&tiny, dir, WithStrictLimits()).WriteTo(context.Background(), io.Discard); err != nil {
+		t.Errorf("a picture of one pixel: %v", err)
 	}
 }

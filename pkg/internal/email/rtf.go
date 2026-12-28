@@ -271,7 +271,10 @@ func (x *rtfReader) word(word string, value int, number, starts, star bool) {
 	case "plain":
 		g.charset = ""
 	case "fcharset":
-		if g.fonts && len(x.fonts) < maxRTFFonts {
+		if !g.fonts {
+			break
+		}
+		if _, known := x.fonts[x.font]; known || x.hold(1, fontCost, "the fonts of a rich text") {
 			x.fonts[x.font] = fontCharset(value)
 		}
 	case "uc":
@@ -284,11 +287,6 @@ func (x *rtfReader) word(word string, value int, number, starts, star bool) {
 		}
 	}
 }
-
-// maxRTFFonts caps the fonts of a rich text whose charset is kept. Anti-DoS
-// guard, not spec-mandated: Outlook writes one for each font a message
-// names.
-const maxRTFFonts = 10_000
 
 // shows reports that the text read belongs to the document.
 func (x *rtfReader) shows() bool {

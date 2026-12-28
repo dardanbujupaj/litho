@@ -174,7 +174,7 @@ func (p *painter) background(b *box, st *css.Style, r typeset.Rect, radii [4][2]
 		if tc == nil {
 			return
 		}
-		bg.into = &ditem{group: true, fx: &groupFx{opacity: 1, clip: tc}}
+		bg.into = &ditem{group: true, fx: &groupFx{opacity: 1, clip: tc, flow: p.inFlow()}}
 		bg.addTo(nil, bg.into)
 		bg.blended(st)
 		bg.color(st, colR, colRadii)
@@ -243,7 +243,7 @@ func (bg *bgPaint) text(parent *ditem) {
 		bg.into = &ditem{group: true}
 		return
 	}
-	bg.into = &ditem{group: true, fx: &groupFx{opacity: 1, clip: bg.tc}}
+	bg.into = &ditem{group: true, fx: &groupFx{opacity: 1, clip: bg.tc, flow: bg.p.inFlow()}}
 	bg.addTo(parent, bg.into)
 }
 
@@ -378,22 +378,14 @@ func (bg *bgPaint) layer(i int, l *css.BackgroundLayer, r typeset.Rect, radii [4
 			continue
 		}
 		pic = naturalPicture(pic, sl.area.Width, sl.area.Height)
-		if pa := p.e.patternTiles(l, pic, sl.area, sl.clip); pa != nil {
+		if pa := p.e.patternTiles(l, pic, sl.area, sl.clip, r.Y); pa != nil {
 			if !p.addTiles(g, pa) {
 				return
 			}
 			continue
 		}
-		tiles := p.e.tiles(l, pic, sl.area, sl.clip, r.Y)
-		for i, t := range tiles {
-			f := p.e.pictureFrag(pic, t, nil)
-			if f == nil {
-				break
-			}
-			if i == 0 && pic.Vector != nil {
-				tiles = p.e.vectorTiles(tiles, fragNodes(f), r.Y)
-			}
-			k := &ditem{frag: f, y0: t.Y, y1: t.Y + t.Height, page: -1}
+		for _, t := range p.e.tiles(l, pic, sl.area, sl.clip, r.Y) {
+			k := &ditem{frag: t.frag, y0: t.Y, y1: t.Y + t.Height, page: -1}
 			if p.e.chargeDrawn(itemCost(k)); p.e.err != nil {
 				return
 			}
@@ -472,7 +464,7 @@ func (p *painter) attachedSlices(b *box, attach css.Attachment, area, clip types
 		// A monolithic unit draws on its page alone.
 		first, last = p.mono, p.mono
 	}
-	for k := first; k <= last && k-first < maxFixedPages; k++ {
+	for k := first; k <= last; k++ {
 		w, _ := areaOf(p.e.box(k))
 		page := typeset.Rect{Y: p.e.pageTop(k), Width: w, Height: p.e.sliceH(k)}
 		if part, ok := intersect(clip, page); ok {
@@ -481,12 +473,6 @@ func (p *painter) attachedSlices(b *box, attach css.Attachment, area, clip types
 	}
 	return out
 }
-
-// maxFixedPages caps the pages a fixed background image is repeated on
-// for one box. Anti-DoS guard, not spec-mandated: each page draws its
-// own tiles, and a box spanning more pages than this leaves the rest of
-// its background without the image.
-const maxFixedPages = 1024
 
 // transformedFrom reports whether b or one of its ancestors is
 // transformed.
@@ -507,13 +493,40 @@ func addSides(a, b [4]float64) [4]float64 {
 	return a
 }
 
+// tile is one placement of the image of a background layer and what paints it.
+type tile struct {
+	typeset.Rect
+	frag typeset.Fragment
+}
+
 // tiles returns the placements of the image pic of the background layer
 // l over the positioning area, within the painting area clip: its size (CSS
-// Backgrounds 3, 3.9), position (3.6) and repetition (3.4).
-func (e *engine) tiles(l *css.BackgroundLayer, pic *Picture, area, clip typeset.Rect, y float64) []typeset.Rect {
-	out, over := tileRects(l, pic, area, clip)
+// Backgrounds 3, 3.9), position (3.6) and repetition (3.4). Past
+// maxBackgroundTiles the image is painted through a pattern
+// ([engine.patternTiles]), one placement over the painting area, and a
+// gradient as its average colour ([gradientAverage]), its tiles being a
+// fraction of a pixel each.
+func (e *engine) tiles(l *css.BackgroundLayer, pic *Picture, area, clip typeset.Rect, y float64) []tile {
+	rects, over := tileRects(l, pic, area, clip)
+	if over && pic.Gradient != nil {
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient repeated more than %d times was painted with its average colour", maxBackgroundTiles), y)
+		c := gradientAverage(pic.Gradient, rects[0].Width, rects[0].Height)
+		return []tile{{Rect: clip, frag: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{Color: c}}}}
+	}
 	if over {
-		e.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a background repeated more than %d times was drawn once", maxBackgroundTiles), y)
+		pa := e.patternTiles(l, pic, area, clip, y)
+		if pa == nil {
+			return nil
+		}
+		return []tile{{Rect: clip, frag: pa}}
+	}
+	out := make([]tile, 0, len(rects))
+	for _, r := range rects {
+		f := e.pictureFrag(pic, r, nil)
+		if f == nil || e.err != nil {
+			break
+		}
+		out = append(out, tile{Rect: r, frag: f})
 	}
 	return out
 }

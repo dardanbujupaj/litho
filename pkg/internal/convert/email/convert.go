@@ -309,11 +309,12 @@ func (c *converter) body(ctx context.Context, m *mail.Message, top float64) (*ty
 	setup.Resources = files
 	var src string
 	var warnings []typeset.Warning
+	var charged int64
 	var err error
 	if rich := richText(m); rich != nil {
 		src, setup.Resources, warnings, err = rtfconv.HTML(ctx, office.NewSource(rich))
 	} else {
-		src, err = bodyHTML(ctx, m)
+		src, charged, err = bodyHTML(ctx, m)
 	}
 	if err != nil {
 		return nil, htmlconv.Area{}, err
@@ -325,6 +326,7 @@ func (c *converter) body(ctx context.Context, m *mail.Message, top float64) (*ty
 		setup.DefaultLang = m.Lang
 	}
 	doc, area, err := c.html(ctx, src, setup, htmlconv.Inset{Style: bodyStyle, Top: top, File: files.Path, Metafiles: true})
+	limits.BudgetFrom(ctx).Release(charged)
 	if err != nil {
 		return nil, area, fmt.Errorf("laying out the body of the message: %w", err)
 	}

@@ -14,12 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxTargetRefs bounds the cross-references a document generates: 65,536.
-// Anti-DoS guard, not spec-mandated: a table of contents holds an entry per
-// heading, a few hundred, and each layout of the document rewrites every
-// one that reads a page.
-const maxTargetRefs = 1 << 16
-
 // maxTargetLayouts bounds the layouts of a document whose cross-references
 // read the page counter: 4. Anti-DoS guard, not spec-mandated: the second
 // layout draws the page numbers the first found, and settles unless their
@@ -76,12 +70,13 @@ func readsPage(it css.ContentItem) bool {
 func (b *builder) markTarget(n *dom.Node, node, before, after *layout.Node, values [][]int) {
 	t := &b.targets
 	id, ok := attr(n, "id")
-	if !ok || id == "" || t.byID[id] != nil || len(t.byID) >= MaxElements {
+	if !ok || id == "" || t.byID[id] != nil {
 		return
 	}
 	if t.byID == nil {
 		t.byID = map[string]*targetInfo{}
 	}
+	b.hold(entryCost + valuesCost(values))
 	t.byID[id] = &targetInfo{n: n, anchor: node.ID, counters: values, before: before, after: after}
 }
 
@@ -108,12 +103,9 @@ func (b *builder) movedTarget(n *dom.Node, id string) {
 // targetNode returns the Text node, styled ps, that shows the cross-reference
 // it of generated content of the element n: its value once the document is
 // built ([builder.resolveTargets]), or once it is laid out for one that reads
-// a page. nil past [maxTargetRefs].
+// a page.
 func (b *builder) targetNode(n *dom.Node, ps *css.Style, it css.ContentItem) *layout.Node {
-	if len(b.targets.refs) >= maxTargetRefs {
-		b.warnOnce(warn.LimitReached, warn.Omitted, "targets", fmt.Sprintf("more than %d cross-references; the others were left out", maxTargetRefs))
-		return nil
-	}
+	b.hold(generatedCost)
 	u := it.Target
 	if it.TargetAttr {
 		u, _ = attr(n, it.Target)
@@ -165,9 +157,9 @@ func (b *builder) targetText(t *targetInfo, it css.ContentItem) string {
 		case "after":
 			return collapse(nodeText(t.after))
 		case "first-letter":
-			return firstLetter(collapse(domText(t.n)))
+			return b.firstLetterOf(t.n)
 		}
-		return collapse(domText(t.n))
+		return b.textOf(t.n)
 	}
 	var vals []int
 	if i := slices.Index(b.targets.use.Counters, it.Text); i >= 0 && i < len(t.counters) {

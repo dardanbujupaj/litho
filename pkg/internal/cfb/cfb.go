@@ -13,6 +13,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // Signature opens every compound file (MS-CFB, 2.2, Header Signature).
@@ -38,13 +39,11 @@ const (
 	typeRoot    = 5
 )
 
-// maxDirEntries caps the directory entries read at 65,536. An encrypted
-// Office document holds about ten (the root, EncryptionInfo,
-// EncryptedPackage, the DataSpaces storage and its four streams); a binary
-// Word or Excel file a few dozen; an Outlook message about sixty, and
-// thirty for each file it carries. Anti-DoS guard, not spec-mandated: MS-CFB,
-// 2.6 bounds the directory by the sector count alone.
-const maxDirEntries = 1 << 16
+// dirEntryCost is what a directory entry costs: a dirEntry and its name. A
+// binary Word or Excel file holds a few dozen, an Outlook message about
+// sixty, and thirty for each file it carries; MS-CFB, 2.6 bounds the
+// directory by the sector count alone.
+const dirEntryCost = 96
 
 // maxSectors caps the sectors of a file at 2^30, 512 GiB of the smallest ones.
 // An Outlook message or an Office document holds a few million at most. Anti-DoS
@@ -187,10 +186,10 @@ func Read(ctx context.Context, at io.ReaderAt, size int64) (*File, error) {
 	return f, nil
 }
 
-// TableBytes returns what the tables of f hold in memory.
+// TableBytes returns what the allocation tables of f hold in memory. The
+// directory is charged to the memory budget as it is read.
 func (f *File) TableBytes() int64 {
-	const entryBytes = 96 // a dirEntry and its name
-	return int64(4*(cap(f.fat)+cap(f.miniFAT)+cap(f.miniChain)) + entryBytes*len(f.dir))
+	return 4 * int64(cap(f.fat)+cap(f.miniFAT)+cap(f.miniChain))
 }
 
 // readAt fills b with the bytes of the file at off, zeros past its end.
@@ -310,20 +309,23 @@ func (f *File) readDirectory(ctx context.Context, first uint32) error {
 	if err != nil {
 		return fmt.Errorf("reading the directory: %w", err)
 	}
-	n := min(min(len(chain), maxDirEntries)*(f.sectorSize/dirEntryBytes), maxDirEntries) // fits int: at most 32 entries a sector
-	raw := make([]byte, n*dirEntryBytes)
-	for i, sector := range chain[:(len(raw)+f.sectorSize-1)/f.sectorSize] {
-		if err := f.readAt(raw[i*f.sectorSize:min((i+1)*f.sectorSize, len(raw))], f.sectorAt(sector)); err != nil {
-			return fmt.Errorf("reading the directory: %w", err)
-		}
-	}
-	if n == 0 {
+	if len(chain) == 0 {
 		return malformed("empty directory")
 	}
+	if err := limits.BudgetFrom(ctx).ChargeUnits(int64(len(chain)), int64(f.sectorSize/dirEntryBytes*dirEntryCost), "a compound file's directory"); err != nil {
+		return fmt.Errorf("reading the directory: %w", err)
+	}
 	le := binary.LittleEndian
-	f.dir = make([]dirEntry, n)
-	for i := range f.dir {
-		e := raw[i*dirEntryBytes : (i+1)*dirEntryBytes]
+	f.dir = make([]dirEntry, 0, len(chain)*(f.sectorSize/dirEntryBytes)) // fits int: the bytes charged for them do
+	raw := make([]byte, f.sectorSize)
+	for i := range cap(f.dir) {
+		at := i % (f.sectorSize / dirEntryBytes)
+		if at == 0 {
+			if err := f.readAt(raw, f.sectorAt(chain[i/(f.sectorSize/dirEntryBytes)])); err != nil {
+				return fmt.Errorf("reading the directory: %w", err)
+			}
+		}
+		e := raw[at*dirEntryBytes : (at+1)*dirEntryBytes]
 		// MS-CFB, 2.6.1: the name is UTF-16LE, its length in bytes counts
 		// the terminating null and is at most 64.
 		nameLen := int(le.Uint16(e[0x40:]))
@@ -342,7 +344,7 @@ func (f *File) readDirectory(ctx context.Context, first uint32) error {
 		if f.major == 3 {
 			size &= 0xFFFFFFFF
 		}
-		f.dir[i] = dirEntry{
+		f.dir = append(f.dir, dirEntry{
 			name:    string(utf16.Decode(units)),
 			objType: e[0x42],
 			left:    le.Uint32(e[0x44:]),
@@ -350,7 +352,7 @@ func (f *File) readDirectory(ctx context.Context, first uint32) error {
 			child:   le.Uint32(e[0x4C:]),
 			start:   le.Uint32(e[0x74:]),
 			size:    size,
-		}
+		})
 	}
 	if f.dir[0].objType != typeRoot {
 		return malformed("entry 0 is not the root storage")

@@ -89,7 +89,7 @@ func (d *document) altChunk(s *story, c *cond, e *ooxml.Element, depth int, out 
 		d.warn(warn.ContentUnsupported, warn.Omitted, "an imported chunk (altChunk) of "+kind+" is left out")
 		return
 	}
-	data, err := d.pkg.Read(rel.Target)
+	data, err := d.pkg.Read(d.ctx, rel.Target)
 	if err != nil {
 		if d.stop(err) {
 			return
@@ -239,7 +239,7 @@ func (d *document) chunkPackage(kind, name string) (*ooxml.Package, string, bool
 	if kind == "RTF" {
 		var data []byte
 		var warnings []typeset.Warning
-		if data, err = d.pkg.Read(name); err == nil {
+		if data, err = d.pkg.Read(d.ctx, name); err == nil {
 			// No name of the document starts so: an XML attribute has no control
 			// character.
 			pkg, warnings, err = rtf.OpenChunk(d.ctx, office.NewSource(data), "\x00rtf"+strconv.Itoa(d.wordChunks)+" ")

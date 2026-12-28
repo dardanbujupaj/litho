@@ -61,7 +61,7 @@ func (p *painter) strokeText(it *lineItem, l *lineBox, page int, c *typeset.Text
 		p.emit(it.box, true, c, top, bottom, page)
 		return true
 	}
-	ops, _, _ := p.runOutlines(it, l, "stroke")
+	ops, _, _ := p.runOutlines(it, l)
 	path := &typeset.Path{Ops: ops, Stroke: pen}
 	if first && len(ops) > 0 {
 		p.emit(it.box, true, path, top, bottom, page)

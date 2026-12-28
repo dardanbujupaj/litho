@@ -43,7 +43,7 @@ func (v colorValue) resolve(cur Color, dark bool) Color {
 		return cur
 	case v.expr != nil:
 		e := colorEnv{current: &cur, resolving: true, dark: dark}
-		if sc, ok := e.parse(*v.expr, 0); ok {
+		if sc, ok := e.parse(*v.expr); ok {
 			return sc.paint()
 		}
 	}
@@ -58,7 +58,7 @@ func (v colorValue) space(cur Color, dark bool) spaceColor {
 		return srgbColor(cur.R, cur.G, cur.B, cur.A)
 	case v.expr != nil:
 		e := colorEnv{current: &cur, resolving: true, dark: dark}
-		if sc, ok := e.parse(*v.expr, 0); ok {
+		if sc, ok := e.parse(*v.expr); ok {
 			return sc
 		}
 	}
@@ -75,7 +75,7 @@ func parseColor(t token) (colorValue, bool) {
 		return colorValue{current: true, legacy: true}, true
 	}
 	e := colorEnv{}
-	sc, ok := e.parse(t, 0)
+	sc, ok := e.parse(t)
 	if !ok {
 		return colorValue{}, false
 	}
@@ -716,11 +716,6 @@ func rgbToHWB(c vec3) vec3 {
 	return vec3{h, mn * 100, (1 - mx) * 100}
 }
 
-// maxColorDepth caps the nesting of colour functions, a color-mix() of
-// relative colours of color-mix()es: 16. Real styles nest two. Anti-DoS
-// guard, not spec-mandated: it bounds the parser's recursion.
-const maxColorDepth = 16
-
 // colorEnv parses colours: current is the element's color currentColor
 // stands for, nil while a declaration is parsed, when usedCurrent records
 // that the colour depends on it.
@@ -734,10 +729,7 @@ type colorEnv struct {
 }
 
 // parse parses a <color>.
-func (e *colorEnv) parse(t token, depth int) (spaceColor, bool) {
-	if depth > maxColorDepth {
-		return spaceColor{}, false
-	}
+func (e *colorEnv) parse(t token) (spaceColor, bool) {
 	switch t.typ { //nolint:exhaustive // the other token types are invalid here
 	case tIdent:
 		return e.keyword(lower(t.value))
@@ -747,27 +739,27 @@ func (e *colorEnv) parse(t token, depth int) (spaceColor, bool) {
 		args := t.children
 		switch lower(t.value) {
 		case "rgb", "rgba":
-			return e.rgb(args, depth)
+			return e.rgb(args)
 		case "hsl", "hsla":
-			return e.hsl(args, depth)
+			return e.hsl(args)
 		case "hwb":
-			return e.polarFunc(spaceHWB, args, depth)
+			return e.polarFunc(spaceHWB, args)
 		case "lab":
-			return e.polarFunc(spaceLab, args, depth)
+			return e.polarFunc(spaceLab, args)
 		case "lch":
-			return e.polarFunc(spaceLCH, args, depth)
+			return e.polarFunc(spaceLCH, args)
 		case "oklab":
-			return e.polarFunc(spaceOKLab, args, depth)
+			return e.polarFunc(spaceOKLab, args)
 		case "oklch":
-			return e.polarFunc(spaceOKLCh, args, depth)
+			return e.polarFunc(spaceOKLCh, args)
 		case "color":
-			return e.colorFunc(args, depth)
+			return e.colorFunc(args)
 		case "color-mix":
-			return e.mix(args, depth)
+			return e.mix(args)
 		case "light-dark":
-			return e.lightDark(args, depth)
+			return e.lightDark(args)
 		case "contrast-color":
-			return e.contrast(args, depth)
+			return e.contrast(args)
 		}
 	}
 	return spaceColor{}, false
@@ -853,7 +845,7 @@ type colorArgs struct {
 // channels and alpha, in the legacy comma syntax (CSS Color 4, 4.1.2),
 // which allows neither none nor an origin, or the modern space syntax.
 // n is the number of channels before the alpha.
-func (e *colorEnv) splitColorArgs(list []token, n int, legacyOK bool, depth int) (colorArgs, bool) {
+func (e *colorEnv) splitColorArgs(list []token, n int, legacyOK bool) (colorArgs, bool) {
 	args := significant(list)
 	var out colorArgs
 	for _, a := range args {
@@ -883,7 +875,7 @@ func (e *colorEnv) splitColorArgs(list []token, n int, legacyOK bool, depth int)
 		return out, true
 	}
 	if len(args) >= 2 && args[0].isIdent("from") {
-		o, ok := e.parse(args[1], depth+1)
+		o, ok := e.parse(args[1])
 		if !ok {
 			return colorArgs{}, false
 		}
@@ -1002,8 +994,8 @@ func finish(c spaceColor, a colorArgs, vars *channelVars) (spaceColor, bool) {
 // rgb parses rgb() and rgba() (CSS Color 4, 5.1; CSS Color 5, 4.3). The
 // legacy syntax takes three numbers or three percentages. Channels clamp
 // to [0, 255] at parsed-value time.
-func (e *colorEnv) rgb(list []token, depth int) (spaceColor, bool) {
-	a, ok := e.splitColorArgs(list, 3, true, depth)
+func (e *colorEnv) rgb(list []token) (spaceColor, bool) {
+	a, ok := e.splitColorArgs(list, 3, true)
 	if !ok {
 		return spaceColor{}, false
 	}
@@ -1028,8 +1020,8 @@ func (e *colorEnv) rgb(list []token, depth int) (spaceColor, bool) {
 // legacy syntax takes percentages for saturation and lightness. A
 // negative saturation clamps to 0 at parsed-value time; a saturation past
 // 100% is kept.
-func (e *colorEnv) hsl(list []token, depth int) (spaceColor, bool) {
-	a, ok := e.splitColorArgs(list, 3, true, depth)
+func (e *colorEnv) hsl(list []token) (spaceColor, bool) {
+	a, ok := e.splitColorArgs(list, 3, true)
 	if !ok {
 		return spaceColor{}, false
 	}
@@ -1067,8 +1059,8 @@ var polarRefs = map[colorSpace]struct {
 // polarFunc parses hwb(), lab(), lch(), oklab() and oklch(), which have
 // only the modern syntax (CSS Color 4, 8 and 9.3). Lightness clamps to
 // its range and chroma to 0 at parsed-value time.
-func (e *colorEnv) polarFunc(s colorSpace, list []token, depth int) (spaceColor, bool) {
-	a, ok := e.splitColorArgs(list, 3, false, depth)
+func (e *colorEnv) polarFunc(s colorSpace, list []token) (spaceColor, bool) {
+	a, ok := e.splitColorArgs(list, 3, false)
 	if !ok {
 		return spaceColor{}, false
 	}
@@ -1101,11 +1093,11 @@ func (e *colorEnv) polarFunc(s colorSpace, list []token, depth int) (spaceColor,
 
 // colorFunc parses color() (CSS Color 4, 10.1; CSS Color 5, 5.1): a
 // predefined space, three components with 100% as 1, unclamped.
-func (e *colorEnv) colorFunc(list []token, depth int) (spaceColor, bool) {
+func (e *colorEnv) colorFunc(list []token) (spaceColor, bool) {
 	args := significant(list)
 	var origin *spaceColor
 	if len(args) >= 2 && args[0].isIdent("from") {
-		o, ok := e.parse(args[1], depth+1)
+		o, ok := e.parse(args[1])
 		if !ok {
 			return spaceColor{}, false
 		}
@@ -1291,7 +1283,7 @@ func fixHues(a, b float64, m hueMethod) (float64, float64) {
 //
 //   - probe, html: Chromium 156 refuses color-mix(in srgb, red) and
 //     color-mix(in oklab, teal, olive, blue) (CSS.supports false).
-func (e *colorEnv) mix(list []token, depth int) (spaceColor, bool) {
+func (e *colorEnv) mix(list []token) (spaceColor, bool) {
 	parts := splitCommas(list)
 	space, method := spaceOKLab, hueShorter
 	if len(parts) == 3 {
@@ -1308,7 +1300,7 @@ func (e *colorEnv) mix(list []token, depth int) (spaceColor, bool) {
 	var pcts [2]float64
 	var given [2]bool
 	for i, p := range parts {
-		c, pct, has, ok := e.mixItem(p, depth)
+		c, pct, has, ok := e.mixItem(p)
 		if !ok {
 			return spaceColor{}, false
 		}
@@ -1338,7 +1330,7 @@ func (e *colorEnv) mix(list []token, depth int) (spaceColor, bool) {
 
 // mixItem parses one colour of color-mix() and its percentage, in either
 // order.
-func (e *colorEnv) mixItem(l []token, depth int) (c spaceColor, pct float64, hasPct, ok bool) {
+func (e *colorEnv) mixItem(l []token) (c spaceColor, pct float64, hasPct, ok bool) {
 	l = significant(l)
 	if len(l) == 0 || len(l) > 2 {
 		return spaceColor{}, 0, false, false
@@ -1356,7 +1348,7 @@ func (e *colorEnv) mixItem(l []token, depth int) (c spaceColor, pct float64, has
 		}
 		pct, hasPct = v, true
 	}
-	c, ok = e.parse(l[ci], depth+1)
+	c, ok = e.parse(l[ci])
 	return c, pct, hasPct, ok
 }
 
@@ -1385,7 +1377,7 @@ func mixPercent(t token) (float64, bool) {
 //   - probe, html: Chromium of gotenberg/gotenberg:9.4.1 prints
 //     light-dark(rgb(255,0,0), rgb(0,0,255)) blue under color-scheme:
 //     dark, on the root or on the element, and red under light dark.
-func (e *colorEnv) lightDark(list []token, depth int) (spaceColor, bool) {
+func (e *colorEnv) lightDark(list []token) (spaceColor, bool) {
 	if !e.resolving {
 		e.usedScheme = true
 	}
@@ -1399,7 +1391,7 @@ func (e *colorEnv) lightDark(list []token, depth int) (spaceColor, bool) {
 		if len(p) != 1 {
 			return spaceColor{}, false
 		}
-		c, ok := e.parse(p[0], depth+1)
+		c, ok := e.parse(p[0])
 		if !ok {
 			return spaceColor{}, false
 		}
@@ -1422,12 +1414,12 @@ func (e *colorEnv) lightDark(list []token, depth int) (spaceColor, bool) {
 //     rgb(118 118 118), rgb(255 0 0), rgb(0 160 0) and white, to white
 //     for rgb(200 0 0), rgb(0 128 0), navy and transparent, as the WCAG
 //     2.1 ratio decides.
-func (e *colorEnv) contrast(list []token, depth int) (spaceColor, bool) {
+func (e *colorEnv) contrast(list []token) (spaceColor, bool) {
 	l := significant(list)
 	if len(l) != 1 {
 		return spaceColor{}, false
 	}
-	c, ok := e.parse(l[0], depth+1)
+	c, ok := e.parse(l[0])
 	if !ok {
 		return spaceColor{}, false
 	}

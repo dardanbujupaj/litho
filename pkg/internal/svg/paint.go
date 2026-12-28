@@ -13,11 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxHrefChain caps the gradients one gradient's href chain visits.
-// Anti-DoS guard, not spec-mandated: SVG 1.1, 13.2.2 makes the chain
-// acyclic, and real documents chain one or two.
-const maxHrefChain = 16
-
 // fillOf returns the fill of a shape styled st whose bounding box is box,
 // nil for none (SVG 1.1, 11.3).
 func (r *renderer) fillOf(st *style, box bbox) *typeset.Fill {
@@ -117,23 +112,7 @@ func (r *renderer) flatPaint(p paint, st *style, box bbox, what string) (typeset
 }
 
 // middleColor returns the colour a stop list reaches at offset 0.5.
-func middleColor(stops []typeset.ColorStop) typeset.Color {
-	for i := 1; i < len(stops); i++ {
-		a, b := stops[i-1], stops[i]
-		if b.Offset >= 0.5 {
-			t := 0.5
-			if b.Offset > a.Offset {
-				t = (0.5 - a.Offset) / (b.Offset - a.Offset)
-			}
-			t = min(max(t, 0), 1)
-			return typeset.Color{
-				R: a.Color.R + float64(t*(b.Color.R-a.Color.R)), G: a.Color.G + float64(t*(b.Color.G-a.Color.G)),
-				B: a.Color.B + float64(t*(b.Color.B-a.Color.B)), A: a.Color.A + float64(t*(b.Color.A-a.Color.A)),
-			}
-		}
-	}
-	return stops[len(stops)-1].Color
-}
+func middleColor(stops []typeset.ColorStop) typeset.Color { return typeset.StopColor(stops, 0.5) }
 
 // gradientAttrs are the attributes a gradient inherits through its href
 // chain (SVG 1.1, 13.2.2 and 13.2.3).
@@ -143,12 +122,33 @@ var gradientAttrs = []string{
 }
 
 // gradient is a resolved gradient element: its own attributes merged with
-// those its href chain gives, and its stops.
+// those its href chain gives, its stop elements and the colors they give
+// ([renderer.stops]), which every shape it paints shares.
 type gradient struct {
 	el     *html.Node
 	radial bool
 	attrs  map[string]string
 	stops  []*html.Node
+	colors []typeset.ColorStop
+}
+
+// gradientOf returns the gradient a paint server reference names, resolved
+// once in a rendering however many shapes refer to it. It reports false when
+// the reference does not name a gradient.
+func (r *renderer) gradientOf(id string) (*gradient, bool) {
+	if g := r.gradients[id]; g != nil {
+		return g, true
+	}
+	g, ok := r.resolveGradient(id)
+	if !ok || !r.pass(1, gradientCost) || !r.pass(len(g.stops), gradientStopCost) {
+		return g, ok
+	}
+	g.colors = r.stops(g)
+	if r.gradients == nil {
+		r.gradients = map[string]*gradient{}
+	}
+	r.gradients[id] = g
+	return g, true
 }
 
 // resolveGradient follows a paint server reference to a gradient, merging
@@ -161,7 +161,7 @@ func (r *renderer) resolveGradient(id string) (*gradient, bool) {
 	}
 	g := &gradient{el: el, radial: el.Data == "radialGradient", attrs: map[string]string{}}
 	seen := map[*html.Node]bool{}
-	for cur := el; cur != nil && !seen[cur] && len(seen) < maxHrefChain; {
+	for cur := el; cur != nil && !seen[cur] && r.tick(1); {
 		seen[cur] = true
 		if cur.Data == "linearGradient" || cur.Data == "radialGradient" {
 			for _, k := range gradientAttrs {
@@ -181,10 +181,6 @@ func (r *renderer) resolveGradient(id string) (*gradient, bool) {
 			if g.stops == nil {
 				for c := cur.FirstChild; c != nil; c = c.NextSibling {
 					if c.Type == html.ElementNode && c.Namespace == "svg" && c.Data == "stop" {
-						if len(g.stops) >= maxGradientStops {
-							r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("gradient stops past %d were left out", maxGradientStops))
-							break
-						}
 						g.stops = append(g.stops, c)
 					}
 				}
@@ -214,14 +210,14 @@ const focalInside = 0.999
 // the reference names no gradient, with the fallback to use instead; ok
 // true with a nil shading when the gradient paints nothing.
 func (r *renderer) shading(p paint, st *style, box bbox) (*typeset.Shading, *paint, bool) {
-	g, ok := r.resolveGradient(p.url)
+	g, ok := r.gradientOf(p.url)
 	if !ok {
 		if p.url == "" {
 			r.d.warn(warn.ContentUnsupported, warn.Approximated, "a paint server outside the SVG drawing is not loaded: its fallback is painted, if it has one")
 		}
 		return nil, p.fallback, false
 	}
-	stops := r.stops(g)
+	stops := g.colors
 	if len(stops) == 0 {
 		// No stop paints nothing (SVG 1.1, 13.2.4).
 		return nil, nil, true
@@ -325,7 +321,7 @@ func (r *renderer) stops(g *gradient) []typeset.ColorStop {
 	var out []typeset.ColorStop
 	prev := 0.0
 	for _, n := range g.stops {
-		ss := r.d.styleOf(n, 0)
+		ss := r.styleOf(n)
 		off := 0.0
 		if v, ok := attrOK(n, "offset"); ok {
 			if a, good := parseAlpha(v); good {
@@ -350,6 +346,10 @@ func (r *renderer) stops(g *gradient) []typeset.ColorStop {
 	if out[len(out)-1].Offset < 1 {
 		out = append(out, typeset.ColorStop{Offset: 1, Color: out[len(out)-1].Color})
 	}
+	if len(out) > typeset.MaxShadingStops {
+		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
+		return typeset.SampleStops(out, typeset.MaxShadingStops)
+	}
 	return out
 }
 
@@ -362,18 +362,6 @@ func anyOpaque(stops []typeset.ColorStop) bool {
 	}
 	return false
 }
-
-// maxClipChain caps the clip paths one clip-path reference chains through
-// the clip-path of a clip path or of its child. Anti-DoS guard, not
-// spec-mandated: SVG 1.1, 14.3.5 forbids circular references, which this
-// also stops, and real drawings chain one or two.
-const maxClipChain = 8
-
-// maxClipRegions caps the regions one clip-path reference unites, each
-// painting the clipped content once. Anti-DoS guard, not spec-mandated:
-// a clip path of shapes that each clip themselves, or that mix clip
-// rules, holds a handful.
-const maxClipRegions = 8
 
 // clipRegion is one region of a clip path: the intersection of its paths,
 // which nest as clipping groups.
@@ -411,14 +399,18 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 	if cp == nil || cp.Data != "clipPath" {
 		return nil, false
 	}
-	if slices.Contains(seen, cp) || len(seen) >= maxClipChain {
+	if slices.Contains(seen, cp) {
 		// A reference back into the chain is an error (SVG 1.1, 14.3.5);
 		// the link is dropped and the rest of the chain clips, as resvg
 		// draws it.
 		return nil, false
 	}
+	if !r.enter() {
+		return nil, true
+	}
+	defer r.leave()
 	seen = append(seen, cp)
-	cs := r.d.styleOf(cp, 0)
+	cs := r.styleOf(cp)
 	m := identity
 	if t, ok := attrOK(cp, "transform"); ok {
 		if tm, good := parseTransform(t); good {
@@ -430,7 +422,7 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 		if box != nil {
 			b = *box
 		} else {
-			b = r.bboxOf(n, cs, identity, 0)
+			b = r.bboxOf(n, cs, identity)
 		}
 		if !b.hasArea() {
 			return nil, true
@@ -442,7 +434,13 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 		if c.Type != html.ElementNode || c.Namespace != "svg" {
 			continue
 		}
+		if r.stop() {
+			return nil, true
+		}
 		if mb, ok := r.clipChild(c, m); ok {
+			if len(mb.ops) >= chargeStep && !r.pass(len(mb.ops), 2*typeset.PathOpsCost(1)) {
+				return nil, true
+			}
 			members = append(members, mb)
 		}
 	}
@@ -478,6 +476,9 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 		}
 		for _, sr := range sub {
 			reg := clipRegion{own}
+			if !r.pass(1, clipRegionCost+typeset.ContentCost(asContent(sr))) {
+				return nil, true
+			}
 			for _, p := range sr {
 				reg = append(reg, &typeset.Path{Ops: transformOps(p.Ops, mb.m), Fill: p.Fill})
 			}
@@ -497,17 +498,25 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 			var both []clipRegion
 			for _, a := range regions {
 				for _, b := range sub {
+					if !r.pass(len(a)+len(b), clipRegionCost) {
+						return nil, true
+					}
 					both = append(both, append(slices.Clone(a), b...))
 				}
 			}
 			regions = both
 		}
 	}
-	if len(regions) > maxClipRegions {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a clip path uniting more than %d regions clips to the first %d", maxClipRegions, maxClipRegions))
-		regions = regions[:maxClipRegions]
-	}
 	return regions, false
+}
+
+// asContent returns the paths of reg as content.
+func asContent(reg clipRegion) []typeset.Fragment {
+	out := make([]typeset.Fragment, len(reg))
+	for i, p := range reg {
+		out[i] = p
+	}
+	return out
 }
 
 // clipChild returns the child c of a clip path whose transform is m as a
@@ -524,7 +533,7 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 		if !ok || t == nil || !shapes[t.Data] && t.Data != "text" {
 			return clipMember{}, false
 		}
-		us := r.d.styleOf(el, 0)
+		us := r.styleOf(el)
 		ux := r.length(el, "x", us, axisX, 0)
 		uy := r.length(el, "y", us, axisY, 0)
 		if tr, ok := attrOK(el, "transform"); ok {
@@ -538,7 +547,7 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 	if !shapes[el.Data] && el.Data != "text" {
 		return clipMember{}, false
 	}
-	es := r.d.styleOf(el, 0)
+	es := r.styleOf(el)
 	if !es.displayed {
 		return clipMember{}, false
 	}
@@ -567,12 +576,12 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 // coordinates m maps its user space to (SVG 1.1, 7.11): its outline for a
 // shape, the union of its children's for a container. Text and images
 // count by their positions alone.
-func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix, depth int) bbox {
+func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix) bbox {
 	var b bbox
-	r.bboxSteps++
-	if depth > maxDepth || r.bboxSteps > maxBBoxSteps {
+	if r.stop() || !r.enter() {
 		return b
 	}
+	defer r.leave()
 	switch {
 	case shapes[n.Data]:
 		for _, op := range transformOps(r.geometry(n, st), m) {
@@ -591,18 +600,20 @@ func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix, depth int) 
 		if n.Data == "use" {
 			id, _ := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
 			t := r.d.ids[id]
-			if t == nil || isAncestor(t, n) {
+			if t == nil || r.boxing[t] || isAncestor(t, n) {
 				return b
 			}
+			r.boxing[t] = true
+			defer delete(r.boxing, t)
 			km = mul(m, translate(r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0)))
 			if t.Data != "symbol" && t.Data != "svg" {
-				return r.childBBox(t, st, km, depth)
+				return r.childBBox(t, st, km)
 			}
 			kids = t
 		}
 		for c := kids.FirstChild; c != nil; c = c.NextSibling {
 			if c.Type == html.ElementNode && c.Namespace == "svg" {
-				cb := r.childBBox(c, st, km, depth)
+				cb := r.childBBox(c, st, km)
 				if cb.ok {
 					b.add(typeset.Point{X: cb.x0, Y: cb.y0})
 					b.add(typeset.Point{X: cb.x1, Y: cb.y1})
@@ -615,8 +626,8 @@ func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix, depth int) 
 
 // childBBox returns the bounding box of c, a child of an element styled
 // parent, under its own transform.
-func (r *renderer) childBBox(c *html.Node, parent *style, m typeset.Matrix, depth int) bbox {
-	cs := r.d.computeStyle(c, parent)
+func (r *renderer) childBBox(c *html.Node, parent *style, m typeset.Matrix) bbox {
+	cs := r.computeStyle(c, parent)
 	if !cs.displayed {
 		return bbox{}
 	}
@@ -625,7 +636,7 @@ func (r *renderer) childBBox(c *html.Node, parent *style, m typeset.Matrix, dept
 			m = mul(m, tm)
 		}
 	}
-	return r.bboxOf(c, cs, m, depth+1)
+	return r.bboxOf(c, cs, m)
 }
 
 // pointsOf returns how many points an operator of kind k uses.

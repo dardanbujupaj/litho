@@ -73,11 +73,6 @@ func (e *engine) contentBottom(rb *box, top, end float64) float64 {
 	return bottom
 }
 
-// maxSpreadBlocks bounds the blocks [engine.spreadPages] collects.
-// Anti-DoS guard, not spec-mandated: a page holds a few dozen blocks, and
-// a document past the bound keeps its pages' content at the top.
-const maxSpreadBlocks = 1 << 16
-
 // spreadPages moves the blocks of the flow rooted at rb down on each page
 // whose box asks [PageBox.SpreadContent]: block i of the page's n by i
 // times the room its content leaves over n-1. A block is a box of lines,
@@ -121,7 +116,7 @@ func (e *engine) spreadPages(rb *box) {
 			q = p
 		}
 		if p != q {
-			for k := p; k <= q && k-p < maxSpreadBlocks; k++ {
+			for k := p; k <= q; k++ {
 				cut[k] = true
 			}
 			continue
@@ -133,9 +128,6 @@ func (e *engine) spreadPages(rb *box) {
 		}
 		if !pb {
 			continue
-		}
-		if len(units) >= maxSpreadBlocks {
-			return
 		}
 		units = append(units, unit{b: b, page: p})
 	}

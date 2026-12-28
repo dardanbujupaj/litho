@@ -138,6 +138,9 @@ func (r *reading) object(s *cfb.Storage, skip int, codepage string) (*object, er
 	if err != nil {
 		return nil, err
 	}
+	if !r.hold(1, partCost+2*int64(len(b)), "the parts of the message") {
+		return nil, r.failed
+	}
 	le := binary.LittleEndian
 	for b = b[min(skip, len(b)):]; len(b) >= 16; b = b[16:] {
 		o.fixed[le.Uint32(b)] = le.Uint64(b[8:])
@@ -319,10 +322,6 @@ func (r *reading) item(s *cfb.Storage, skip, depth int) (*Message, error) {
 		if !strings.HasPrefix(name, attachmentPrefix) {
 			continue
 		}
-		if w.parts++; w.parts > maxParts {
-			w.warn(warn.LimitReached, warn.Omitted, "the message has more than %d parts: the rest is left out", maxParts)
-			break
-		}
 		a, err := r.object(s.Storage(name), partHeader, o.codepage)
 		if err != nil {
 			return nil, err
@@ -387,14 +386,9 @@ func (o *object) people(m *Message) error {
 		m.From = []Address{from}
 	}
 
-	met := 0
 	for _, name := range o.s.Storages() {
 		if !strings.HasPrefix(name, recipientPrefix) {
 			continue
-		}
-		if met++; met > maxAddresses {
-			o.warn(warn.LimitReached, warn.Omitted, "the message has more than %d recipients: the rest is left out", maxAddresses)
-			break
 		}
 		p, err := o.object(o.s.Storage(name), partHeader, o.codepage)
 		if err != nil {
@@ -455,7 +449,7 @@ func (o *object) names(id uint32) ([]Address, error) {
 	s, err := o.line(id)
 	var out []Address
 	for name := range strings.SplitSeq(s, ";") {
-		if name = strings.TrimSpace(name); name != "" && len(out) < maxAddresses {
+		if name = strings.TrimSpace(name); name != "" && o.hold(1, addressCost, "the addresses") {
 			out = append(out, Address{Name: name})
 		}
 	}

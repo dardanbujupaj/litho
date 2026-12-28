@@ -27,11 +27,6 @@ type Hierarchy struct {
 	LineWidth float64
 }
 
-// MaxLevels caps the category levels of a [Hierarchy]. Anti-DoS guard,
-// not spec-mandated: Office offers a few levels, and each costs a pass
-// over the points.
-const MaxLevels = 8
-
 // node is a parent or a leaf of a hierarchy: its name, the sum of the
 // values under it, its children in the order the data first names them,
 // the point it is for a leaf, and the top-level parent whose colour it
@@ -45,6 +40,10 @@ type node struct {
 	top      int
 }
 
+// nodeCost is what one node of a hierarchy costs the conversion's budget
+// while the chart is drawn, its place in its parent's index included.
+const nodeCost = 256
+
 // tree returns the top-level nodes of series s, a treemap or sunburst
 // series, in the order the data first names them, and the depth of its
 // deepest leaf. A point whose value is not positive is left out, as are
@@ -54,8 +53,7 @@ func (rd *renderer) tree(s *Series) ([]*node, int) {
 	cats := rd.data(s.Categories)
 	var levels []Data
 	if h := s.Hierarchy; h != nil {
-		n := min(len(h.Parents), MaxLevels)
-		for k := n - 1; k >= 0; k-- {
+		for k := len(h.Parents) - 1; k >= 0; k-- {
 			levels = append(levels, rd.data(h.Parents[k]))
 		}
 	}
@@ -76,9 +74,15 @@ func (rd *renderer) tree(s *Series) ([]*node, int) {
 			if name == "" {
 				continue
 			}
+			if at.index[name] == nil && !rd.hold(nodeCost) {
+				return nil, 0
+			}
 			at = at.child(name)
 			at.value += v
 			d++
+		}
+		if !rd.hold(nodeCost) {
+			return nil, 0
 		}
 		leaf := &node{name: cats.label(j, rd.c.Locale), value: v, point: j}
 		at.children = append(at.children, leaf)

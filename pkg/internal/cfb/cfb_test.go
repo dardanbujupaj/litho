@@ -6,10 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/rand/v2"
+	"strconv"
 	"testing"
 
 	"github.com/gotenberg/litho/internal/cfbtest"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // testRand returns a deterministic byte source.
@@ -183,5 +186,31 @@ func TestRead_Version3IgnoresHighSize(t *testing.T) {
 	}
 	if got, _, err := f.Stream(context.Background(), "A"); err != nil || string(got) != "abc" {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// TestRead_KeepsEveryEntry checks that a directory of 70,000 entries is read
+// to its last, and that the memory budget is charged for it before it is
+// held.
+func TestRead_KeepsEveryEntry(t *testing.T) {
+	entries := make([]cfbtest.Entry, 70_000)
+	for i := range entries {
+		entries[i].Name = strconv.Itoa(i)
+	}
+	entries[len(entries)-1].Data = []byte("last")
+	doc := cfbtest.Build(t, 4, entries)
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	f, err := Read(ctx, bytes.NewReader(doc), int64(len(doc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := f.Stream(ctx, "69999"); !ok || err != nil || string(got) != "last" || mem.Held() < 70_000*dirEntryCost {
+		t.Errorf("last stream %q, %t, %v; %d bytes held", got, ok, err, mem.Held())
+	}
+	ctx, _, done = limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer done()
+	if _, err := Read(ctx, bytes.NewReader(doc), int64(len(doc))); limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("under 1 MiB: %v, want the budget's refusal", err)
 	}
 }

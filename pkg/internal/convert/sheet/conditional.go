@@ -3,6 +3,7 @@ package sheet
 import (
 	"context"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,20 +11,20 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// The caps of conditional formatting. Anti-DoS guard, not spec-mandated:
-// a sheet holds a few dozen conditional formats over a few ranges each,
-// and the statistics of a format (its range's values) read at most
-// maxCondCells cells; past it, the rest of the range is left out of the
-// minimum, maximum, average, rank and duplicate counts.
+// The costs of conditional formatting to the conversion's memory budget,
+// held as long as its sheet is: a rule with its place in the order, a range,
+// a cell whose value a format's statistics hold, its text aside, and a style
+// the rules make of a cell's own.
 const (
-	maxConditionals = 1024
-	maxCondRanges   = 4096
-	maxCondCells    = 1 << 20
-	maxCondStyles   = 1 << 14
+	condRuleCost  = 80
+	condRangeCost = 80
+	condCellCost  = 96
+	condStyleCost = 768
 )
 
 // dataBarInset is the room Calc leaves between a data bar and its cell's
@@ -58,24 +59,25 @@ var positiveBar = css.Color{R: 0x63 / 255.0, G: 0x8E / 255.0, B: 0xC6 / 255.0, A
 // unprioritized is the sort key the rules without a priority start from:
 // past any priority a sheet's rules give, so that they follow them in
 // file order.
-const unprioritized = maxConditionals * 1024
+const unprioritized = int64(1) << 32
 
 // condRule is one rule of a sheet with the format it belongs to and its
 // place in the evaluation order.
 type condRule struct {
 	f    *condFormat
 	rule *Rule
-	key  int
+	key  int64
 }
 
 // condFormat is a conditional format of a sheet: its ranges, clamped to
 // the sheet, their bounding box, and the statistics of its values, read on
 // first use.
 type condFormat struct {
-	// index is the format's index in the sheet's Conditional.
+	// index is the format's index in the sheet's Conditional, and rules the
+	// places in [conditions]' rules of its rules that change a cell.
 	index  int
-	ranges []Range
-	box    Range
+	rules  []int32
+	ranges rangeSet
 	stats  *condStats
 }
 
@@ -112,8 +114,15 @@ type condStyleKey struct {
 
 // conditions is the conditional formatting of one sheet.
 type conditions struct {
-	rules  []condRule
-	styles map[condStyleKey]*Style
+	rules []condRule
+	// formats are the formats that hold a cell, byRow finds those of a row,
+	// and active are the places in rules, rising, of the rules of the row at,
+	// -1 for none yet.
+	formats []*condFormat
+	byRow   rowIndex
+	active  []int32
+	at      int
+	styles  map[condStyleKey]*Style
 	// doc and sheet place the sheet in its book, eval computes the
 	// rules' formulas, made on first use under ctx, the conversion's
 	// context: the conditions do not outlive the conversion.
@@ -121,6 +130,17 @@ type conditions struct {
 	doc   *Document
 	sheet int
 	eval  *formulaEval
+	// steps counts the rules tried on cells, for the checks of ctx, and
+	// ended is set once one met its end: no cell is tried after.
+	steps int
+	ended bool
+	// last is what the rules gave the cell tried last, which is asked for
+	// its style, its bar and its icon in turn.
+	last struct {
+		cell *Cell
+		r, c int
+		res  *condResult
+	}
 	// today is the print date's serial day, which the time period rules
 	// compare with when dated is set ([conditions.setToday]).
 	today float64
@@ -129,6 +149,10 @@ type conditions struct {
 	// under Calc's rules, zero leaving them unevaluated.
 	now time.Time
 }
+
+// condStepsPerCheck is how many rules are tried on cells between two checks
+// of the context.
+const condStepsPerCheck = 1 << 16
 
 // maxSerialDay is the last day a serial number names, 9999-12-31 (ECMA-376
 // Part 1, 18.17.4.1): a time period rule holds for no number past it.
@@ -202,43 +226,31 @@ func newConditions(ctx context.Context, doc *Document, sh *Sheet) *conditions {
 	if len(sh.Conditional) == 0 {
 		return nil
 	}
-	cs := &conditions{styles: map[condStyleKey]*Style{}, ctx: ctx, doc: doc, sheet: -1}
+	cs := &conditions{styles: map[condStyleKey]*Style{}, ctx: ctx, doc: doc, sheet: -1, at: -1}
 	for i, s := range doc.Sheets {
 		if s == sh {
 			cs.sheet = i
 		}
 	}
-	nRanges := 0
+	mem := limits.BudgetFrom(ctx)
 	for i := range sh.Conditional {
-		if i >= maxConditionals {
-			break
-		}
 		c := &sh.Conditional[i]
-		f := &condFormat{index: i, box: Range{FirstRow: maxRows, FirstColumn: maxColumns, LastRow: -1, LastColumn: -1}}
-		for _, rg := range c.Ranges {
-			if nRanges >= maxCondRanges {
-				break
-			}
-			rg = clampRange(rg)
-			if rg.LastRow < rg.FirstRow || rg.LastColumn < rg.FirstColumn {
-				continue
-			}
-			nRanges++
-			f.ranges = append(f.ranges, rg)
-			f.box.FirstRow, f.box.LastRow = min(f.box.FirstRow, rg.FirstRow), max(f.box.LastRow, rg.LastRow)
-			f.box.FirstColumn, f.box.LastColumn = min(f.box.FirstColumn, rg.FirstColumn), max(f.box.LastColumn, rg.LastColumn)
+		if !mem.Take(int64(len(c.Ranges)), condRangeCost, condFormatsName) || !mem.Take(int64(len(c.Rules)), condRuleCost, condFormatsName) {
+			return nil // the refusal stops the conversion
 		}
-		if len(f.ranges) == 0 {
+		f := &condFormat{index: i, ranges: newRangeSet(c.Ranges)}
+		if len(f.ranges.all) == 0 {
 			continue
 		}
+		cs.formats = append(cs.formats, f)
 		for j := range c.Rules {
 			r := &c.Rules[j]
 			if !evaluable(r) {
 				continue
 			}
-			key := len(cs.rules) + unprioritized
+			key := int64(len(cs.rules)) + unprioritized
 			if r.Priority > 0 {
-				key = r.Priority
+				key = int64(r.Priority)
 			}
 			cs.rules = append(cs.rules, condRule{f: f, rule: r, key: key})
 		}
@@ -247,8 +259,39 @@ func newConditions(ctx context.Context, doc *Document, sh *Sheet) *conditions {
 	if len(cs.rules) == 0 {
 		return nil
 	}
+	for i := range cs.rules {
+		r := cs.rules[i].rule
+		draws := r.Kind == RuleColorScale || r.Kind == RuleDataBar || r.Kind == RuleIconSet
+		if !draws && r.Style == nil && !r.StopIfTrue {
+			continue // the cell looks the same whether it holds or not
+		}
+		cs.rules[i].f.rules = append(cs.rules[i].f.rules, int32(i)) // fits int32: a sheet part holds fewer rules than bytes, and its bytes are within the input limit
+	}
+	cs.byRow = newRowIndex(len(cs.formats), func(i int) Range { return cs.formats[i].ranges.box })
 	return cs
 }
+
+// ofRow returns the places in rules, rising, of the rules whose format reaches
+// the row r.
+func (cs *conditions) ofRow(r int) []int32 {
+	if cs.at == r {
+		return cs.active
+	}
+	cs.at, cs.active = r, cs.active[:0]
+	formats := 0
+	cs.byRow.holding(r, func(at int) bool {
+		formats++
+		cs.active = append(cs.active, cs.formats[at].rules...)
+		return true
+	})
+	if formats > 1 {
+		slices.Sort(cs.active)
+	}
+	return cs.active
+}
+
+// condFormatsName is what a refusal calls what conditional formatting holds.
+const condFormatsName = "conditional formats"
 
 // evaluable reports a rule the builder evaluates: its operands constants,
 // its kind one of those whose operands are the cell's value.
@@ -398,19 +441,6 @@ func (cs *conditions) expressionHolds(cr *condRule, r, c int) bool {
 	return false
 }
 
-// contains reports a cell of the format's ranges.
-func (f *condFormat) contains(r, c int) bool {
-	if r < f.box.FirstRow || r > f.box.LastRow || c < f.box.FirstColumn || c > f.box.LastColumn {
-		return false
-	}
-	for _, rg := range f.ranges {
-		if r >= rg.FirstRow && r <= rg.LastRow && c >= rg.FirstColumn && c <= rg.LastColumn {
-			return true
-		}
-	}
-	return false
-}
-
 // statistics returns the values of the format's ranges, read once: the
 // cells with a value, each cell once.
 func (f *condFormat) statistics(g *grid) *condStats {
@@ -418,33 +448,26 @@ func (f *condFormat) statistics(g *grid) *condStats {
 		return f.stats
 	}
 	st := &condStats{count: map[string]int{}}
-	seen := map[[2]int]bool{}
-	read := 0
-	for _, rg := range f.ranges {
-		i := sort.SearchInts(g.rowOrder, rg.FirstRow)
-		for ; i < len(g.rowOrder) && g.rowOrder[i] <= rg.LastRow && read < maxCondCells; i++ {
-			ri := g.rowOrder[i]
-			row := g.rows[ri]
-			for k := range row.Cells {
-				cell := &row.Cells[k]
-				if cell.Column < rg.FirstColumn || cell.Column > rg.LastColumn || !hasContent(cell) {
-					continue
-				}
-				if len(f.ranges) > 1 {
-					if seen[[2]int{ri, cell.Column}] {
-						continue
-					}
-					seen[[2]int{ri, cell.Column}] = true
-				}
-				read++
-				switch cell.Value.Kind {
-				case Number, Bool:
-					st.nums = append(st.nums, cell.Value.Number)
-				case Text, Empty, Error:
-				}
-				if k, ok := valueKey(cell); ok {
-					st.count[k]++
-				}
+	mem := limits.BudgetFrom(g.ctx)
+	for i := sort.SearchInts(g.rowOrder, f.ranges.box.FirstRow); i < len(g.rowOrder) && g.rowOrder[i] <= f.ranges.box.LastRow; i++ {
+		for cell := range f.ranges.cells(g.ctx, g.rows[g.rowOrder[i]]) {
+			if !hasContent(cell) {
+				continue
+			}
+			cost := int64(condCellCost)
+			if cell.Value.Kind == Text {
+				cost += int64(len(cell.Value.Text))
+			}
+			if !mem.Take(cost, 1, condFormatsName) {
+				return st // the refusal stops the conversion
+			}
+			switch cell.Value.Kind {
+			case Number, Bool:
+				st.nums = append(st.nums, cell.Value.Number)
+			case Text, Empty, Error:
+			}
+			if k, ok := valueKey(cell); ok {
+				st.count[k]++
 			}
 		}
 	}
@@ -462,8 +485,8 @@ func (f *condFormat) statistics(g *grid) *condStats {
 		}
 		st.sd = math.Sqrt(v / float64(len(st.nums)))
 	}
-	if g.cond != nil && len(f.ranges) > 0 {
-		cs, index, first := g.cond, f.index, f.ranges[0]
+	if g.cond != nil && len(f.ranges.all) > 0 {
+		cs, index, first := g.cond, f.index, f.ranges.all[0]
 		st.formula = func(src string) (float64, bool) {
 			v, ok := cs.formula(src, nil, index, first.FirstRow, first.FirstColumn)
 			x := scalar(v)
@@ -497,11 +520,27 @@ func valueKey(cell *Cell) (string, bool) {
 // first colour scale and data bar (ScConditionalFormat::GetData,
 // ScFillInfo); a rule that holds with StopIfTrue ends the evaluation.
 func (cs *conditions) evaluate(g *grid, r, c int, cell *Cell) *condResult {
+	if l := &cs.last; cell != nil && l.cell == cell && l.r == r && l.c == c {
+		return l.res
+	}
+	res := cs.try(g, r, c, cell)
+	cs.last.cell, cs.last.r, cs.last.c, cs.last.res = cell, r, c, res
+	return res
+}
+
+// try tries the rules on the cell at (r, c), for [conditions.evaluate].
+func (cs *conditions) try(g *grid, r, c int, cell *Cell) *condResult {
 	var res condResult
 	hit := false
-	for i := range cs.rules {
+	for _, i := range cs.ofRow(r) {
+		if cs.steps++; cs.steps%condStepsPerCheck == 0 {
+			cs.ended = cs.ctx.Err() != nil
+		}
+		if cs.ended {
+			return nil // the conversion stops at its next checkpoint
+		}
 		cr := &cs.rules[i]
-		if !cr.f.contains(r, c) {
+		if !cr.f.ranges.contains(r, c) {
 			continue
 		}
 		rule := cr.rule
@@ -918,7 +957,7 @@ func (cs *conditions) overlayStyle(base *Style, res *condResult) *Style {
 	if res.hasScale {
 		st.Fill.Color, st.Fill.Gradient = res.scale, nil
 	}
-	if len(cs.styles) < maxCondStyles {
+	if limits.BudgetFrom(cs.ctx).Take(1, condStyleCost, condFormatsName) {
 		cs.styles[key] = &st
 	}
 	return &st
@@ -1188,33 +1227,12 @@ func fade(c css.Color, f float64) css.Color {
 
 // RangeNumbers returns the numbers of the cells of sh in the ranges,
 // sorted, each cell once: what a reader resolves the thresholds of a
-// colour scale or a data bar against. At most maxCondCells cells are
-// read.
-func RangeNumbers(sh *Sheet, ranges []Range) []float64 {
+// colour scale or a data bar against. ctx's end leaves the rest out.
+func RangeNumbers(ctx context.Context, sh *Sheet, ranges []Range) []float64 {
 	var out []float64
-	seen := map[[2]int]bool{}
-	read := 0
-	for _, rg := range ranges {
-		rg = clampRange(rg)
-		i := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index >= rg.FirstRow })
-		for ; i < len(sh.Rows) && sh.Rows[i].Index <= rg.LastRow && read < maxCondCells; i++ {
-			row := &sh.Rows[i]
-			for k := range row.Cells {
-				cell := &row.Cells[k]
-				if cell.Column < rg.FirstColumn || cell.Column > rg.LastColumn {
-					continue
-				}
-				if cell.Value.Kind != Number && cell.Value.Kind != Bool {
-					continue
-				}
-				key := [2]int{row.Index, cell.Column}
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				read++
-				out = append(out, cell.Value.Number)
-			}
+	for cell := range rangeCells(ctx, sh, ranges) {
+		if cell.Value.Kind == Number || cell.Value.Kind == Bool {
+			out = append(out, cell.Value.Number)
 		}
 	}
 	sort.Float64s(out)
@@ -1224,15 +1242,10 @@ func RangeNumbers(sh *Sheet, ranges []Range) []float64 {
 // RangeFormulas reports a formula to compute in a cell of sh in the ranges:
 // what a reader takes from their values waits for its result
 // ([Document.Computed]).
-func RangeFormulas(sh *Sheet, ranges []Range) bool {
-	for _, rg := range ranges {
-		i := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index >= rg.FirstRow })
-		for ; i < len(sh.Rows) && sh.Rows[i].Index <= rg.LastRow; i++ {
-			for k := range sh.Rows[i].Cells {
-				if c := &sh.Rows[i].Cells[k]; c.Formula != "" && c.Column >= rg.FirstColumn && c.Column <= rg.LastColumn {
-					return true
-				}
-			}
+func RangeFormulas(ctx context.Context, sh *Sheet, ranges []Range) bool {
+	for cell := range rangeCells(ctx, sh, ranges) {
+		if cell.Formula != "" {
+			return true
 		}
 	}
 	return false
@@ -1402,10 +1415,5 @@ const (
 // covers reports whether a conditional format of the sheet spans the cell
 // at (r, c), whether or not its rules hold there.
 func (cs *conditions) covers(r, c int) bool {
-	for i := range cs.rules {
-		if cs.rules[i].f.contains(r, c) {
-			return true
-		}
-	}
-	return false
+	return !cs.byRow.holding(r, func(at int) bool { return !cs.formats[at].ranges.contains(r, c) })
 }

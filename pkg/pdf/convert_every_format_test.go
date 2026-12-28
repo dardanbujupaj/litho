@@ -557,12 +557,12 @@ func TestConvert_SameOutcomeInEveryFormat(t *testing.T) {
 		{name: "a range within the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("1")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2; raise Limits.MaxConvertPages", field: "MaxConvertPages"},
 		{name: "a range past the page limit", n: 4, opts: []ConvertOption{most(2), WithPageRanges("2-")}, err: ErrConvertTooManyPages, message: "too many pages: more than 2; raise Limits.MaxConvertPages", field: "MaxConvertPages"},
 		{
-			name: "past the cells", err: ErrConvertInputTooLarge,
+			name: "cells past the memory budget", opts: []ConvertOption{limit(models.Limits{MaxConvertMemoryBytes: 16 << 20})}, err: ErrConvertMemoryBudget, field: "MaxConvertMemoryBytes",
 			src: func(t *testing.T, f everyFormat) []byte {
 				if f.cells == nil {
 					return nil
 				}
-				return f.cells(t, 1_000_001)
+				return f.cells(t, 100_000)
 			},
 		},
 		{
@@ -814,32 +814,19 @@ func TestConvert_SameMetadataInEveryFormat(t *testing.T) {
 
 // TestConvert_SamePictureOutcomeInEveryFormat converts a BMP picture past
 // MaxImagePixels, which no decoder reads reduced, in every format that
-// holds pictures: it is left out with a warning, or fails the conversion
-// under [WithStrictLimits]. A conversion of the picture alone fails either
-// way, with nothing else to print.
+// holds pictures: the conversion fails naming the limit that raises it, with
+// or without [WithStrictLimits].
 func TestConvert_SamePictureOutcomeInEveryFormat(t *testing.T) {
 	t.Parallel()
 	data := imagetest.BMP(image.NewGray(image.Rect(0, 0, 40, 30)), 24, 96)
 	lim := models.Limits{MaxImagePixels: 100}
-	for name, conv := range reducedPictureConversions(t, data, lim) {
-		rep, err := conv().WriteTo(t.Context(), io.Discard)
-		if name == "image" {
-			if !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) {
-				t.Errorf("%s: %v, want ErrImageTooLarge", name, err)
+	for _, opts := range [][]ConvertOption{nil, {WithStrictLimits()}} {
+		for name, conv := range reducedPictureConversions(t, data, lim, opts...) {
+			_, err := conv().WriteTo(t.Context(), io.Discard)
+			var le *LimitError
+			if !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) || !errors.As(err, &le) || le.Field != "MaxImagePixels" {
+				t.Errorf("%s, %d options: %v, want ErrImageTooLarge naming MaxImagePixels", name, len(opts), err)
 			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-		if len(rep.Warnings) != 1 || rep.Warnings[0].Code != models.WarningLimitReached || rep.Warnings[0].Effect != models.EffectOmitted {
-			t.Errorf("%s: warnings %+v, want one of %s, omitted", name, rep.Warnings, models.WarningLimitReached)
-		}
-	}
-	for name, conv := range reducedPictureConversions(t, data, lim, WithStrictLimits()) {
-		if _, err := conv().WriteTo(t.Context(), io.Discard); !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) {
-			t.Errorf("%s under strict limits: %v, want ErrImageTooLarge", name, err)
 		}
 	}
 }

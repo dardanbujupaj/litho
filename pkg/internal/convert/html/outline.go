@@ -3,9 +3,9 @@ package html
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -15,8 +15,9 @@ import (
 // headings (HTML Standard, 4.3.11, heading levels). An entry's title is
 // its bookmark-label, or, for the initial content(text), the text its
 // box draws, generated content and image alternative text included; an
-// entry that landed on no page or whose title is empty is left out.
-func outline(headings []heading, anchors map[string]typeset.Dest) []typeset.Outline {
+// entry that landed on no page or whose title is empty is left out. The titles
+// are charged to mem: nested headings each repeat the text of those inside.
+func outline(mem *limits.Budget, headings []heading, anchors map[string]typeset.Dest) []typeset.Outline {
 	type entry struct {
 		o     typeset.Outline
 		level int
@@ -30,10 +31,13 @@ func outline(headings []heading, anchors map[string]typeset.Dest) []typeset.Outl
 		}
 		title := headingTitle(h.node)
 		if h.labelled {
-			title = clipTitle(collapse(h.label))
+			title = collapse(h.label)
 		}
 		if title == "" {
 			continue
+		}
+		if !mem.Take(int64(len(title)), 1, "the outline") {
+			return nil
 		}
 		e := &entry{o: typeset.Outline{Title: title, Dest: dest, Closed: h.closed}, level: h.level}
 		for len(stack) > 0 && stack[len(stack)-1].level >= h.level {
@@ -64,12 +68,11 @@ func outline(headings []heading, anchors map[string]typeset.Dest) []typeset.Outl
 }
 
 // headingTitle returns the text a heading's subtree draws, whitespace
-// collapsed, an image standing for its alt text, at most
-// [maxOutlineTitleRunes] characters.
+// collapsed, an image standing for its alt text.
 func headingTitle(n *layout.Node) string {
 	var b strings.Builder
 	stack := []*layout.Node{n}
-	for len(stack) > 0 && b.Len() < 4*maxOutlineTitleRunes {
+	for len(stack) > 0 {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		switch cur.Kind {
@@ -85,14 +88,5 @@ func headingTitle(n *layout.Node) string {
 			}
 		}
 	}
-	return clipTitle(collapse(strings.ReplaceAll(b.String(), "\u200b", "")))
-}
-
-// clipTitle returns s cut to [maxOutlineTitleRunes] characters.
-func clipTitle(s string) string {
-	if utf8.RuneCountInString(s) > maxOutlineTitleRunes {
-		r := []rune(s)
-		s = strings.TrimSpace(string(r[:maxOutlineTitleRunes]))
-	}
-	return s
+	return collapse(strings.ReplaceAll(b.String(), "\u200b", ""))
 }

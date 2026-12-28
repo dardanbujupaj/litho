@@ -1,6 +1,7 @@
 package ooxml
 
 import (
+	"context"
 	"fmt"
 	"io"
 
@@ -32,7 +33,7 @@ func NewPackage(mem *limits.Budget) *Package {
 		defaults:  map[string]string{},
 		overrides: map[string]string{},
 		rels:      map[string][]Relationship{},
-		spent:     &spent{},
+		elements:  new(int),
 		mem:       mem,
 		built:     built{trees: map[string]builtTree{}, data: map[string]func() io.Reader{}},
 	}
@@ -40,8 +41,7 @@ func NewPackage(mem *limits.Budget) *Package {
 
 // AddTree adds the XML part name, whose element tree is root and whose
 // share of the memory budget is hold. The first parse of the part hands the
-// tree over: the package keeps none of it. It fails with
-// limits.ErrInputTooLarge past [MaxElements] for the package or
+// tree over: the package keeps none of it. It fails past
 // [models.Limits.MaxConvertDepth], as a parse does.
 func (p *Package) AddTree(name string, root *Element, hold office.TreeHold) error {
 	maxDepth := p.mem.Limits().MaxConvertDepth
@@ -57,9 +57,6 @@ func (p *Package) AddTree(name string, root *Element, hold office.TreeHold) erro
 		}
 		e := top.kids[0]
 		top.kids = top.kids[1:]
-		if p.spent.elements++; p.spent.elements > MaxElements {
-			return fmt.Errorf("%w: more than %d XML elements", limits.ErrInputTooLarge, MaxElements)
-		}
 		if len(e.Children) > 0 {
 			if len(stack) > maxDepth {
 				return limits.TooDeep(maxDepth)
@@ -90,12 +87,12 @@ func (b *built) has(name string) bool {
 }
 
 // builtPart opens the part name an [Package.AddPart] added, nil for none.
-func (p *Package) builtPart(name string) io.ReadCloser {
+func (p *Package) builtPart(ctx context.Context, name string) *partReader {
 	open := p.built.data[partKey(name)]
 	if open == nil {
 		return nil
 	}
-	return &partReader{rc: io.NopCloser(open()), p: p, name: name, limit: min(office.DefaultMaxEntryBytes, office.MaxPackageBytes-p.spent.read)}
+	return &partReader{ctx: ctx, rc: io.NopCloser(open()), p: p, name: name, limit: office.EntryRoom(p.mem)}
 }
 
 // takeTree hands over the tree of the part name, false when it was not

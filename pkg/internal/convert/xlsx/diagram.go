@@ -54,12 +54,12 @@ func (w *sheetReader) diagram(part string, data *ooxml.Element, d *sheet.Drawing
 			tree := asSheetDrawing(dg.Saved.Child(ooxml.NSDsp, "spTree"), ooxml.NSDsp, 0)
 			f.part = dg.SavedPart
 			f.fit(tree)
-			f.tree(tree, 0)
+			f.tree(tree)
 			if !slices.ContainsFunc(dg.Points, func(p *ooxml.DiagramPoint) bool { return p.CustomText }) {
 				f.fitText()
 			}
 		} else if root := dg.LayOut(emuOf(pw), emuOf(ph), r.diagramTextFits); root != nil {
-			f.laidOut(root, 0, 0, 0)
+			f.laidOut(root, 0, 0)
 		}
 		leaves = f.leaves
 	}
@@ -81,7 +81,6 @@ type diagramFrame struct {
 	part          string
 	width, height float64
 	scale, x, y   float64
-	shapes        int
 	leaves        []leaf
 }
 
@@ -167,14 +166,11 @@ func (f *diagramFrame) placed(b typeset.Rect) typeset.Rect {
 
 // tree adds the shapes of a saved drawing's shape tree or group, whose
 // offsets are the frame's own.
-func (f *diagramFrame) tree(tree *ooxml.Element, depth int) {
-	if depth > maxGroupDepth {
-		return
-	}
+func (f *diagramFrame) tree(tree *ooxml.Element) {
 	for _, k := range tree.Kids() {
 		switch {
 		case k.Is(nsXDR, "grpSp"):
-			f.tree(k, depth+1)
+			f.tree(k)
 		case k.Is(nsXDR, "sp"):
 			xfrm := k.Child(nsXDR, "spPr").Child(ooxml.NSA, "xfrm")
 			rot, _, _ := ooxml.Transform2D(xfrm)
@@ -190,10 +186,7 @@ func (f *diagramFrame) tree(tree *ooxml.Element, depth int) {
 
 // laidOut adds a laid out shape and its kids, at ox, oy EMU in the frame:
 // a group draws only its kids.
-func (f *diagramFrame) laidOut(ds *ooxml.DiagramShape, ox, oy int64, depth int) {
-	if depth > maxGroupDepth {
-		return
-	}
+func (f *diagramFrame) laidOut(ds *ooxml.DiagramShape, ox, oy int64) {
 	x, y := ox+ds.X, oy+ds.Y
 	if !ds.Group {
 		preset := ds.Preset()
@@ -203,21 +196,18 @@ func (f *diagramFrame) laidOut(ds *ooxml.DiagramShape, ox, oy int64, depth int) 
 		f.shape(ds.Element(nsXDR, preset, draws), b, rot, b, rot+float64(ds.TextRot))
 	}
 	for _, k := range ds.Kids {
-		f.laidOut(k, x, y, depth+1)
+		f.laidOut(k, x, y)
 	}
 }
 
 // shape adds the shape sp in the box b turned by rot degrees, then its
 // text in the box tb turned by trot degrees.
 func (f *diagramFrame) shape(sp *ooxml.Element, b typeset.Rect, rot float64, tb typeset.Rect, trot float64) {
-	if f.shapes++; f.shapes > ooxml.MaxDiagramShapes {
-		return
-	}
 	at := func(l *leaf, b typeset.Rect, rot float64) {
 		l.x, l.y, l.w, l.h, l.rot = b.X/f.width, b.Y/f.height, b.Width/f.width, b.Height/f.height, rot
 	}
 	first := len(f.leaves)
-	f.w.leaves(f.part, sp, 0, 0, 1, 1, 0, &f.leaves)
+	f.w.leaves(f.part, sp, 0, 0, 1, 1, &f.leaves)
 	for i := first; i < len(f.leaves); i++ {
 		at(&f.leaves[i], b, rot)
 		if l := f.leaves[i]; l.text != nil {

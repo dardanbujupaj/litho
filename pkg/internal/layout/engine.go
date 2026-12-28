@@ -113,8 +113,6 @@ type engine struct {
 
 	root    *typeset.StructElem
 	rootBox *box
-	// pageFrags counts the fragments of every page as they are assembled.
-	pageFrags []int
 	// geom is where the pages cut the flow.
 	geom geometry
 	// turn is the vertical principal writing mode of a document whose
@@ -189,6 +187,9 @@ type engine struct {
 	// shared holds the styles of the boxes the engine makes of its own
 	// and what it charged for the styles its boxes hold (share.go).
 	shared sharedStyles
+	// lineMarks indexes the comment marks of lines in the comments of their
+	// page ([engine.addComment]).
+	lineMarks map[markKey]int
 	// turned maps a style to the copy of it the boxes inside an
 	// orthogonal flow hold, its physical sides turned into the flow's
 	// (writing.go), and each copy to itself.
@@ -249,10 +250,6 @@ type engine struct {
 	// the painter hung the document's structure from it, which a second
 	// paint does not hang again ([painter.embedded]); nil for none.
 	embeds map[*typeset.StructElem]int
-	// frameLeaves holds the group each frame's document paints as
-	// ([painter.embedded]), so that a frame left out under too many groups
-	// is named as one ([engine.fitLeaf]); nil for none.
-	frameLeaves map[typeset.Fragment]bool
 	// vectorLinks holds the Link elements made for the links of each
 	// vector picture's box, so that a second paint tags its links in the
 	// same elements ([painter.vectorLinks]); nil for none.

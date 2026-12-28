@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
 	"golang.org/x/net/html"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 const selectorDoc = `<!doctype html><html lang="en"><body>
@@ -29,12 +32,12 @@ const selectorDoc = `<!doctype html><html lang="en"><body>
 // matching returns the ids of the elements sel matches, in document order.
 func matching(t *testing.T, doc *html.Node, sel string) []string {
 	t.Helper()
-	l, _ := parseComponentValues(sel)
-	list, err := parseSelectorList(trimWS(l), 0, false)
+	l, _ := parseComponentValues(sel, nil)
+	list, err := parseSelectorList(trimWS(l), false)
 	if err != nil {
 		t.Fatalf("%s: does not parse (%q)", sel, err.unsupported)
 	}
-	m := newMatcher("", maxComputeSteps, false, nil)
+	m := newMatcher("", 0, false, nil)
 	var out []string
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
@@ -116,15 +119,15 @@ func TestSelector_Matches(t *testing.T) {
 	if got := matching(t, doc, ":root"); got != nil {
 		t.Errorf(":root matched %v; the root has no id", got)
 	}
-	if html := byTag(doc, "html"); !newMatcher("", maxComputeSteps, false, nil).anyMatches(mustSelectors(t, ":root"), html) {
+	if html := byTag(doc, "html"); !newMatcher("", 0, false, nil).anyMatches(mustSelectors(t, ":root"), html) {
 		t.Errorf(":root does not match <html>")
 	}
 }
 
 func mustSelectors(t *testing.T, sel string) []*complexSel {
 	t.Helper()
-	l, _ := parseComponentValues(sel)
-	list, err := parseSelectorList(trimWS(l), 0, false)
+	l, _ := parseComponentValues(sel, nil)
+	list, err := parseSelectorList(trimWS(l), false)
 	if err != nil {
 		t.Fatalf("%s: does not parse", sel)
 	}
@@ -137,16 +140,14 @@ func TestSelector_Invalid(t *testing.T) {
 		"", "p,", ",p", "p >", "> p", "#1a", ".", "p..q", "[", "[a=]", "[a=b c]", "p:unknown",
 		":nth-child(foo)", "::before p", "::before.x", ":not(::before)", "p:has(a:has(b))", "p:has(::before)",
 		"a || b", "p::unknown", ":not()", ":lang()", ":lang(en,)", ":lang(,en)", ":lang(en,,fr)",
-		strings.Repeat(":not(", 10) + "p" + strings.Repeat(")", 10),
-		strings.Repeat("a ", 40) + "b",
 	} {
-		l, _ := parseComponentValues(sel)
-		if _, err := parseSelectorList(trimWS(l), 0, false); err == nil {
+		l, _ := parseComponentValues(sel, nil)
+		if _, err := parseSelectorList(trimWS(l), false); err == nil {
 			t.Errorf("%q parses", sel)
 		}
 	}
-	l, _ := parseComponentValues("a:heading")
-	if _, err := parseSelectorList(l, 0, false); err == nil || err.unsupported != ":heading" {
+	l, _ := parseComponentValues("a:heading", nil)
+	if _, err := parseSelectorList(l, false); err == nil || err.unsupported != ":heading" {
 		t.Errorf("a:heading error = %+v, want unsupported :heading", err)
 	}
 }
@@ -213,22 +214,107 @@ func TestSelector_ChromiumRefusals(t *testing.T) {
 	}
 }
 
-func TestMatcher_BudgetStopsBacktracking(t *testing.T) {
+// TestMatcher_DoesNotBacktrack matches chains of combinators that hold in
+// millions of ways and fail at their left end in about as many steps as
+// compounds times elements.
+func TestMatcher_DoesNotBacktrack(t *testing.T) {
 	t.Parallel()
-	deep := strings.Repeat("<div>", 200) + strings.Repeat("</div>", 200)
-	doc := parseHTML(t, deep)
-	sel := mustSelectors(t, strings.Repeat("div ", 30)+"span")
-	m := newMatcher("", 1000, false, nil)
-	var leaf *html.Node
-	for n := byTag(doc, "div"); n != nil; n = n.FirstChild {
-		if n.Type == html.ElementNode {
-			leaf = n
+	const deep, chain = 200, 30
+	doc := parseHTML(t, strings.Repeat("<div><p></p>", deep)+"<b></b>"+strings.Repeat("</div>", deep)+strings.Repeat("<i></i>", deep)+"<u></u>")
+	for sel, tag := range map[string]string{
+		"span " + strings.Repeat("div ", chain) + "b":               "b",
+		"span " + strings.Repeat("div > div ", chain) + "b":         "b",
+		"span ~ " + strings.Repeat("i ~ ", chain) + "u":             "u",
+		"body:has(> span " + strings.Repeat("div ", chain) + "b)":   "body",
+		"body:has(> span ~ " + strings.Repeat("i ~ ", chain) + "u)": "body",
+		"span " + strings.Repeat("p + div ", chain) + "b":           "b",
+	} {
+		m := newMatcher("", 0, false, nil)
+		if m.anyMatches(mustSelectors(t, sel), byTag(doc, tag)) {
+			t.Errorf("%.40s matched", sel)
+		}
+		if m.steps > 4*deep*chain {
+			t.Errorf("%.40s took %d steps", sel, m.steps)
 		}
 	}
-	m.anyMatches(sel, leaf)
-	m.anyMatches(mustSelectors(t, "span "+strings.Repeat("div ", 30)), leaf)
-	if !m.over {
-		t.Errorf("budget not exhausted after %d steps", m.steps)
+}
+
+// TestMatcher_StopsLikeTheFullSearch compares the matcher, which stops where a
+// failure rules out the elements left to try, with one that tries them all.
+func TestMatcher_StopsLikeTheFullSearch(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2))
+	tags := []string{"a", "b", "i"}
+	var full func(s *complexSel, i int, n *html.Node) bool
+	m := newMatcher("", 0, false, nil)
+	full = func(s *complexSel, i int, n *html.Node) bool {
+		if n == nil || !m.compound(&s.parts[i], n) {
+			return false
+		}
+		if i == 0 {
+			return true
+		}
+		step, once := parentElement, false
+		switch s.combs[i-1] {
+		case '>':
+			once = true
+		case '+':
+			step, once = prevElement, true
+		case '~':
+			step = prevElement
+		}
+		for p := step(n); p != nil; p = step(p) {
+			if full(s, i-1, p) {
+				return true
+			}
+			if once {
+				break
+			}
+		}
+		return false
+	}
+	hits := 0
+	for range 1000 {
+		var b strings.Builder
+		open := []string{}
+		for range 14 {
+			if len(open) > 0 && rng.IntN(2) == 0 {
+				b.WriteString("</x-" + open[len(open)-1] + ">")
+				open = open[:len(open)-1]
+				continue
+			}
+			tag := tags[rng.IntN(len(tags))]
+			b.WriteString("<x-" + tag + ">")
+			open = append(open, tag)
+		}
+		doc := parseHTML(t, b.String())
+		var sel strings.Builder
+		for i := range 2 + rng.IntN(4) {
+			if i > 0 {
+				sel.WriteString([]string{" ", " > ", " + ", " ~ "}[rng.IntN(4)])
+			}
+			sel.WriteString("x-" + tags[rng.IntN(len(tags))])
+		}
+		s := mustSelectors(t, sel.String())[0]
+		var walk func(n *html.Node)
+		walk = func(n *html.Node) {
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode {
+					want := full(s, len(s.parts)-1, c)
+					if got := m.matches(s, c); got != want {
+						t.Fatalf("%s on %s of %s: %v, want %v", sel.String(), c.Data, b.String(), got, want)
+					}
+					if want {
+						hits++
+					}
+				}
+				walk(c)
+			}
+		}
+		walk(doc)
+	}
+	if hits < 100 {
+		t.Errorf("%d matches compared, want 100 at least", hits)
 	}
 }
 
@@ -262,5 +348,33 @@ func TestCompute_OneElementStopsWithTheContext(t *testing.T) {
 	cancel()
 	if _, err := r.Compute(ctx, root, ComputeOptions{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("Compute: %v, want the context's error", err)
+	}
+}
+
+// TestSelector_HasChargesWhatItKeeps checks that the answers :has() keeps are
+// charged, and that a short search keeps none: a rule tested on an element
+// costs no memory.
+func TestSelector_HasChargesWhatItKeeps(t *testing.T) {
+	t.Parallel()
+	const elements, rules = 400, 200
+	held := func(children string) int64 {
+		var css strings.Builder
+		for i := range rules {
+			fmt.Fprintf(&css, "div:has(> .x%d) { color: red }\n", i)
+		}
+		r := NewResolver(a4, []Sheet{{Sheet: mustParse(t, css.String()), Origin: Author}})
+		ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 30})
+		defer done()
+		if _, err := r.Compute(ctx, parseHTML(t, strings.Repeat("<div>"+children+"</div>", elements)), ComputeOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		return mem.Held()
+	}
+	short, long := held("<i></i>"), held(strings.Repeat("<i></i>", 20))
+	if short > elements*rules {
+		t.Errorf("%d bytes held for short searches", short)
+	}
+	if long < elements*rules*hasProbeCost {
+		t.Errorf("%d bytes held for long searches, want at least %d", long, elements*rules*hasProbeCost)
 	}
 }

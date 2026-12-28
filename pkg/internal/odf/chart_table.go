@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
 )
 
@@ -22,11 +23,6 @@ type tableCell struct {
 	levels []string
 }
 
-// maxCategoryLevels caps the levels of a category read from a chart's
-// table. Anti-DoS guard, not spec-mandated: each level is a row of labels
-// under the axis, and a handful fill a chart's height.
-const maxCategoryLevels = 16
-
 // localTable is the table a chart embeds as its data (ODF 1.3 Part 3,
 // 11.3): the header row of series names, the header column of
 // categories, a column per series.
@@ -37,21 +33,38 @@ type localTable struct {
 	// headerRows and firstData count the header rows and the header
 	// columns, the categories.
 	headerRows, firstData int
+	// at holds the row and column of the first cell that names each range
+	// ([localTable.find]).
+	at map[string][2]int
+	// mem is charged the cells and the values read from them.
+	mem *limits.Budget
 	// numbered keeps the numeric categories numbers, which the category
 	// axis's number format then writes ([localTable.category]).
 	numbered bool
 }
 
-// readLocalTable reads a table:table, nil for none.
-func readLocalTable(t *Element) *localTable {
+// tableCellCost and tableRowCost are what one cell of a chart's table and
+// one more repetition of a row cost the conversion's budget, and
+// chartValueCost one value a series takes from the table: the value and
+// what drawing its point holds while the chart is drawn. A repetition
+// count, one attribute, asks for as many as it says.
+const (
+	tableCellCost  = 96
+	tableRowCost   = 32
+	chartValueCost = 64
+)
+
+// readLocalTable reads a table:table, nil for none, charging mem what it
+// holds: past the budget it reads no more, and the refusal stops the
+// conversion.
+func readLocalTable(t *Element, mem *limits.Budget) *localTable {
 	if t == nil {
 		return nil
 	}
-	lt := &localTable{name: t.A(NSTable, "name")}
+	lt := &localTable{name: t.A(NSTable, "name"), at: map[string][2]int{}, mem: mem}
 	if t.Child(NSTable, "table-header-columns") != nil {
 		lt.firstData = 1
 	}
-	cells := 0
 	var addRows func(parent *Element, header bool)
 	addRows = func(parent *Element, header bool) {
 		for _, row := range parent.Children {
@@ -62,12 +75,11 @@ func readLocalTable(t *Element) *localTable {
 				addRows(row, false)
 			case row.Is(NSTable, "table-row"):
 				rep := repeat(row.A(NSTable, "number-rows-repeated"))
-				line := readRow(row, &cells)
+				if !mem.Take(int64(rep), tableRowCost, "chart data") {
+					return
+				}
+				line := lt.readRow(row)
 				for range rep {
-					if cells+len(line) > maxTableCells || len(lt.rows) >= chart.MaxPoints+1 {
-						return
-					}
-					cells += len(line)
 					lt.rows = append(lt.rows, line)
 					if header {
 						lt.headerRows++
@@ -90,8 +102,8 @@ func repeat(s string) int {
 	return min(n, chart.MaxPoints)
 }
 
-// readRow reads the cells of a table:table-row.
-func readRow(row *Element, budget *int) []tableCell {
+// readRow reads the cells of a table:table-row, the next of t.
+func (t *localTable) readRow(row *Element) []tableCell {
 	var out []tableCell
 	for _, c := range row.Children {
 		if !c.Is(NSTable, "table-cell") && !c.Is(NSTable, "covered-table-cell") {
@@ -114,16 +126,16 @@ func readRow(row *Element, budget *int) []tableCell {
 			cell.desc = strings.TrimSpace(g.Child(NSSVG, "desc").TextContent())
 		}
 		for _, it := range c.Child(NSText, "list").All(NSText, "list-item") {
-			if len(cell.levels) == maxCategoryLevels {
-				break
-			}
 			cell.levels = append(cell.levels, paraText(it))
 		}
 		rep := repeat(c.A(NSTable, "number-columns-repeated"))
+		if !t.mem.Take(int64(rep), tableCellCost, "chart data") {
+			return out
+		}
+		if _, ok := t.at[cell.desc]; !ok && cell.desc != "" {
+			t.at[cell.desc] = [2]int{len(t.rows), len(out)}
+		}
 		for range rep {
-			if len(out)+*budget >= maxTableCells {
-				return out
-			}
 			out = append(out, cell)
 		}
 	}
@@ -133,17 +145,14 @@ func readRow(row *Element, budget *int) []tableCell {
 // find returns the row and column of the cell that names the range
 // addr.
 func (t *localTable) find(addr string) (int, int, bool) {
-	if addr == "" {
-		return 0, 0, false
-	}
-	for i, row := range t.rows {
-		for j, c := range row {
-			if c.desc == addr {
-				return i, j, true
-			}
-		}
-	}
-	return 0, 0, false
+	at, ok := t.at[addr]
+	return at[0], at[1], ok
+}
+
+// take charges n values a series takes from the table and reports whether
+// they fit.
+func (t *localTable) take(n int64) bool {
+	return t.mem.Take(n, chartValueCost, "chart data")
 }
 
 // own returns the row and column of the first cell of the range addr
@@ -178,7 +187,7 @@ func (t *localTable) own(addr string) (int, int, bool) {
 func (t *localTable) span(row, col int, addr string) chart.Data {
 	d := chart.Data{Cached: true}
 	cols, rows, ok := rangeShape(addr)
-	if !ok {
+	if !ok || !t.take(int64(min(rows, len(t.rows)-row))*int64(cols)) {
 		return d
 	}
 	for i := row; i < row+rows && i < len(t.rows); i++ {
@@ -199,9 +208,15 @@ func (t *localTable) span(row, col int, addr string) chart.Data {
 func (t *localTable) run(row, col int, addr string) chart.Data {
 	d := chart.Data{Cached: true}
 	if cols, rows, ok := rangeShape(addr); ok && rows == 1 && cols > 1 {
+		if !t.take(int64(min(cols, len(t.rows[row])))) {
+			return d
+		}
 		for j := col; j < col+cols && j < len(t.rows[row]); j++ {
 			d.Values = append(d.Values, t.rows[row][j].value)
 		}
+		return d
+	}
+	if !t.take(int64(len(t.rows) - row)) {
 		return d
 	}
 	for _, r := range t.rows[row:] {
@@ -225,7 +240,7 @@ func (t *localTable) headers(row, col int, addr string) (string, chart.Data) {
 			name = t.rows[row][0].value.Text
 		}
 		cats := chart.Data{Cached: true}
-		if t.headerRows > 0 {
+		if t.headerRows > 0 && t.take(int64(min(cols, len(t.rows[0])))) {
 			for j := col; j < col+cols && j < len(t.rows[0]); j++ {
 				v := t.rows[0][j].value
 				if v.Kind != chart.Number {
@@ -299,7 +314,7 @@ func (t *localTable) header(j int) string {
 // column returns the data rows of column j.
 func (t *localTable) column(j int) chart.Data {
 	d := chart.Data{Cached: true}
-	if j < 0 {
+	if j < 0 || !t.take(int64(len(t.rows))) {
 		return d
 	}
 	for _, row := range t.rows[min(t.headerRows, len(t.rows)):] {
@@ -437,6 +452,9 @@ func (t *localTable) levels(row, col, n int) [][]chart.Value {
 			return nil
 		}
 		depth = l
+	}
+	if !t.take(int64(depth) * int64(n)) {
+		return nil
 	}
 	out := make([][]chart.Value, depth)
 	for k := range out {

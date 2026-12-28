@@ -3,18 +3,12 @@ package ods
 import (
 	"context"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
-
-// maxShapeTextRunes caps the characters of one shape's text. Anti-DoS
-// guard, not spec-mandated: a shape or a text box holds a few paragraphs.
-const maxShapeTextRunes = 8192
 
 // The text of a shape whose styles set no font: Liberation Serif at 12
 // points.
@@ -96,7 +90,6 @@ func (r *reader) shapeTextOf(container *odf.Element, styleName string, p odf.Pro
 			st.pad[i] = max(v, 0)
 		}
 	}
-	n := 0
 	for _, c := range container.Children {
 		if !c.Is(odf.NSText, "p") && !c.Is(odf.NSText, "h") {
 			continue
@@ -110,11 +103,8 @@ func (r *reader) shapeTextOf(container *odf.Element, styleName string, p odf.Pro
 		case "end", "right":
 			para.shift = 1
 		}
-		r.shapeRuns(c, f, &para.runs, &n, 0)
+		r.shapeRuns(c, f, &para.runs, 0)
 		st.paras = append(st.paras, para)
-		if n > maxShapeTextRunes {
-			break
-		}
 	}
 	return st
 }
@@ -131,32 +121,21 @@ func hasSize(layers []odf.Props) bool {
 
 // shapeRuns appends the runs of the text of el in the font f to out: a
 // text:span in its own font over f (6.1.7), a text:s as its spaces
-// (6.1.3), a tab as a space, a line break as a new line. n counts the
-// characters read; reading stops past [maxShapeTextRunes].
-func (r *reader) shapeRuns(el *odf.Element, f sheet.Font, out *[]text.Run, n *int, depth int) {
+// (6.1.3), a tab as a space, a line break as a new line.
+func (r *reader) shapeRuns(el *odf.Element, f sheet.Font, out *[]text.Run, depth int) {
 	if depth > odf.MaxDepth {
 		return
 	}
 	style := runStyle(f)
 	add := func(s string) {
-		*n += utf8.RuneCountInString(s)
-		if *n <= maxShapeTextRunes {
-			*out = append(*out, text.Run{Text: s, Style: style})
-		}
+		*out = append(*out, text.Run{Text: s, Style: style})
 	}
 	for _, c := range el.Children {
-		if *n > maxShapeTextRunes {
-			return
-		}
 		switch {
 		case c.IsText():
 			add(c.Text)
 		case c.Is(odf.NSText, "s"):
-			k, err := intconv.Atoi(c.A(odf.NSText, "c"))
-			if err != nil || k < 1 {
-				k = 1
-			}
-			add(strings.Repeat(" ", min(k, maxShapeTextRunes)))
+			add(r.spaces(c))
 		case c.Is(odf.NSText, "tab"):
 			add(" ")
 		case c.Is(odf.NSText, "line-break"):
@@ -166,9 +145,9 @@ func (r *reader) shapeRuns(el *odf.Element, f sheet.Font, out *[]text.Run, n *in
 			if s := r.spanFont(f, nil, c.A(odf.NSText, "style-name")); s != nil {
 				sf = *s
 			}
-			r.shapeRuns(c, sf, out, n, depth+1)
+			r.shapeRuns(c, sf, out, depth+1)
 		default:
-			r.shapeRuns(c, f, out, n, depth+1)
+			r.shapeRuns(c, f, out, depth+1)
 		}
 	}
 }

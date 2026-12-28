@@ -13,7 +13,7 @@ import (
 // points is drawn in time linear in its labels: whether Office's layout
 // places the chart reads every label, and each label measured asks.
 func TestRender_PieLabelsInLinearTime(t *testing.T) {
-	vals := make([]Value, MaxPoints)
+	vals := make([]Value, manyPoints)
 	for i := range vals {
 		vals[i] = Num(1)
 	}

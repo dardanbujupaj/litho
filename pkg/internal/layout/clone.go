@@ -35,7 +35,7 @@ func (p *painter) pageFragments(r typeset.Rect) []typeset.Rect {
 	e := p.e
 	y0, y1 := r.Y-p.dy, r.Y+r.Height-p.dy
 	first, last := e.pageOf(y0+eps), e.pageOf(y1-eps)
-	if last <= first || last-first > maxCloneFragments {
+	if last <= first {
 		return []typeset.Rect{r}
 	}
 	out := make([]typeset.Rect, 0, last-first+1)
@@ -47,12 +47,6 @@ func (p *painter) pageFragments(r typeset.Rect) []typeset.Rect {
 	}
 	return out
 }
-
-// maxCloneFragments bounds the page fragments one cloned box paints:
-// 10,000. Anti-DoS guard, not spec-mandated: a box past it paints as one
-// sliced box, and a paragraph crossing ten thousand pages is no document
-// a reader prints.
-const maxCloneFragments = 10_000
 
 // cloneClip is the room the cloned edges of a box laid out in the column
 // set cols take: bottom at the end of each column from first on, top at

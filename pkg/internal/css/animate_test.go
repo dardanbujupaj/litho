@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -420,7 +421,7 @@ func TestEasing_Output(t *testing.T) {
 	t.Parallel()
 	parse := func(s string) Easing {
 		t.Helper()
-		v, _ := parseComponentValues(s)
+		v, _ := parseComponentValues(s, nil)
 		e, ok := parseEasing(significant(v)[0])
 		if !ok {
 			t.Fatalf("%s does not parse", s)
@@ -457,34 +458,18 @@ func TestEasing_Output(t *testing.T) {
 	}
 }
 
-// TestAnimations_StepBudget checks that the work of animations counts
-// against the cascade's step budget: a sheet that animates many
-// properties through many animations stops with ErrTooComplex once the
-// budget is spent.
-func TestAnimations_StepBudget(t *testing.T) {
+// TestAnimations_StopWithTheContext computes the styles of elements under a
+// thousand animations of many properties each, which stops when its context
+// ends.
+func TestAnimations_StopWithTheContext(t *testing.T) {
 	t.Parallel()
-	var css, names, doc strings.Builder
-	css.WriteString("@keyframes k { from {")
-	for _, p := range []string{"opacity", "width", "height", "margin-left", "margin-top", "padding-left", "left", "top", "font-size", "letter-spacing"} {
-		css.WriteString(p + ": 1px; ")
-	}
-	css.WriteString("} }\n")
-	for i := range maxListItems {
-		if i > 0 {
-			names.WriteString(", ")
-		}
-		names.WriteString("k 100s linear -50s")
-	}
-	css.WriteString("p { animation: " + names.String() + " }")
-	for range 10 {
-		doc.WriteString("<p>x</p>")
-	}
-	root := parseHTML(t, doc.String())
-	r := NewResolver(a4, []Sheet{{Sheet: mustParse(t, css.String()), Origin: Author}})
-	// Ten elements of a thousand animations interpolating ten properties
-	// each take about 10^8 steps; matching and cascading them without the
-	// animations takes about 10^4.
-	if _, err := r.Compute(context.Background(), root, ComputeOptions{maxSteps: 1 << 20}); !errors.Is(err, ErrTooComplex) {
-		t.Errorf("Compute: %v, want ErrTooComplex", err)
+	const properties = "opacity: 1px; width: 1px; height: 1px; margin-left: 1px; margin-top: 1px; left: 1px; top: 1px"
+	names := strings.TrimSuffix(strings.Repeat("k 100s linear -50s, ", 5000), ", ")
+	r := NewResolver(a4, []Sheet{{Sheet: mustParse(t, "@keyframes k { from {"+properties+"} } p { animation: "+names+" }"), Origin: Author}})
+	root := parseHTML(t, strings.Repeat("<p>x</p>", 10000))
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := r.Compute(ctx, root, ComputeOptions{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Compute: %v, want the context's end", err)
 	}
 }

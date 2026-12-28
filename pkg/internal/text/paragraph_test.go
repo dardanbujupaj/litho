@@ -417,22 +417,51 @@ func TestPackGlyph_KeepsEveryIndex(t *testing.T) {
 	}
 }
 
-func TestShape_EveryRunIndexFits(t *testing.T) {
+// TestShape_ManyRuns checks that a paragraph of more runs than 16 bits count
+// is shaped whole, each character in its run, and that the runs are charged:
+// a line by line listing in one paragraph holds tens of thousands of them.
+func TestShape_ManyRuns(t *testing.T) {
 	f := newTestFonts(t, sansFamily()...)
-	runs := make([]ParagraphRun, MaxLayoutRuns)
+	const n = 1<<16 + 10
+	runs := make([]ParagraphRun, n)
+	plain := make([]Run, n)
 	for i := range runs {
 		runs[i] = ParagraphRun{Text: "A", Style: style()}
+		plain[i] = Run{Text: "A", Style: style()}
 	}
-	runs[len(runs)-1] = ParagraphRun{Object: &Object{Width: 7}}
+	runs[n-1] = ParagraphRun{Object: &Object{Width: 7}}
 	p := shape(t, f, runs, ParagraphOptions{})
 	last := p.Len() - 1
-	if p.Len() != MaxLayoutRuns || p.RunOf(last) != MaxLayoutRuns-1 || p.Rune(last) != objectReplacement || p.Advance(last) != 7 {
+	if p.Len() != n || p.RunOf(last) != n-1 || p.RunOf(1<<16) != 1<<16 || p.Rune(last) != objectReplacement || p.Advance(last) != 7 {
 		t.Fatalf("len %d, last run %d, rune %q, advance %v", p.Len(), p.RunOf(last), p.Rune(last), p.Advance(last))
 	}
 	p.SetAdvance(last, 9)
 	p.SetAdvance(0, 9)
 	if p.Advance(last) != 9 || p.Advance(0) == 9 {
 		t.Errorf("SetAdvance moved the object to %v and the text to %v", p.Advance(last), p.Advance(0))
+	}
+	lines, _, err := f.Layout(t.Context(), plain, maxLineWidth, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn := 0
+	for _, l := range lines {
+		for _, r := range l.Runs {
+			drawn += len(r.Glyphs)
+		}
+	}
+	if drawn != n {
+		t.Errorf("Layout drew %d glyphs of %d", drawn, n)
+	}
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 24})
+	defer done()
+	if _, _, err := f.Shape(ctx, runs, ParagraphOptions{}); !errors.Is(err, limits.ErrMemoryBudget) {
+		t.Errorf("Shape under a small budget: %v", err)
+	}
+	ctx, _, done = limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 24})
+	defer done()
+	if _, _, err := f.Layout(ctx, plain, 100, Options{}); !errors.Is(err, limits.ErrMemoryBudget) {
+		t.Errorf("Layout under a small budget: %v", err)
 	}
 }
 
@@ -475,7 +504,7 @@ func TestShape_LeadingSpaceTakesItsRunsFace(t *testing.T) {
 // characters in the order shaping left them, whether those of a run follow one
 // another or not.
 func TestSplitByRun_KeepsEachRunsGlyphs(t *testing.T) {
-	p := &Paragraph{runOf: []uint16{9, 0, 0, 1, 1, 1, 2, 9}}
+	p := &Paragraph{runOf: []int32{9, 0, 0, 1, 1, 1, 2, 9}}
 	for scenario, clusters := range map[string][]int{
 		"left to right":                {1, 2, 3, 4, 5, 6},
 		"right to left":                {6, 5, 4, 3, 2, 1},

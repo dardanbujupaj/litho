@@ -129,14 +129,11 @@ type Limits struct {
 	// 8 by 8 block its file codes, so the whole picture is never held. It
 	// keeps its size on the page and is reported with a warning of code
 	// [WarningLimitReached] and effect [EffectApproximated]. A larger
-	// picture of another format, an interlaced PNG among them, is left out
-	// with a warning of the same code and effect [EffectOmitted] that says
-	// why; as the one picture of a
-	// [github.com/gotenberg/litho/pkg/pdf.FromImage] source, which holds
-	// nothing else to print, it fails the conversion. Under
-	// [github.com/gotenberg/litho/pkg/pdf.WithStrictLimits] a picture past
-	// it, of any format, fails the conversion with
-	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertInputTooLarge] instead.
+	// picture of another format, an interlaced PNG among them, fails the
+	// conversion with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertInputTooLarge], and
+	// under [github.com/gotenberg/litho/pkg/pdf.WithStrictLimits] so does
+	// one of any format.
 	// [github.com/gotenberg/litho/pkg/pdf.Writer.ConvertColors] converts a
 	// larger image a row at a time, to the bytes it converts to under a
 	// larger budget, unless it is a JPEG, JPEG 2000, JBIG2 or CCITT image,
@@ -308,7 +305,7 @@ type Limits struct {
 	// line, or 14 MiB of paragraphs of several. It holds a workbook with
 	// its tags up to about 510,000 cells read from ODS or 810,000 from XLSX,
 	// and without them up to about 670,000 from ODS, more where the file
-	// repeats cells, and 950,000 from XLSX: a spreadsheet whose tags do not
+	// repeats cells, and 1,300,000 from XLSX: a spreadsheet whose tags do not
 	// fit is written without them, with a [WarningLimitReached], unless
 	// [github.com/gotenberg/litho/pkg/pdf.WithStrictLimits] is given.
 	// [github.com/gotenberg/litho/pkg/pdf.WithConvertLogger] logs the peak
@@ -358,7 +355,8 @@ type Limits struct {
 	// another. A source past it fails with
 	// [github.com/gotenberg/litho/pkg/pdf.ErrConvertInputTooLarge], and what
 	// lies deeper is never left out. It counts every element of the XML of an
-	// Office or OpenDocument document and of an SVG drawing, so a table nested
+	// Office or OpenDocument document and of an SVG drawing, and the blocks,
+	// the imports and the custom properties of a style sheet, so a table nested
 	// in a table takes three levels and a content control two; the documents a
 	// DOCX holds in chunks count from the element that places them; and for an
 	// email, the messages forwarded in one another, the parts of a multipart

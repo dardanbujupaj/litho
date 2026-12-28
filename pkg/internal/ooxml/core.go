@@ -15,10 +15,6 @@ type CoreProperties struct {
 	Title, Creator, Subject, Keywords, Description, Language string
 }
 
-// maxPropertyRunes caps a property's length. Anti-DoS guard, not
-// spec-mandated: titles and keywords are a line or two.
-const maxPropertyRunes = 4096
-
 // CoreProperties reads the package's core properties part, the target of
 // its core-properties relationship; a missing or broken part yields none.
 // It fails only with an error that ends the conversion (see
@@ -56,11 +52,7 @@ func (p *Package) CoreProperties(ctx context.Context) (CoreProperties, error) {
 	return cp, nil
 }
 
-// property trims s, collapses its whitespace and caps its length.
+// property trims s and collapses its white space.
 func property(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > maxPropertyRunes {
-		s = string(r[:maxPropertyRunes])
-	}
-	return s
+	return strings.Join(strings.Fields(s), " ")
 }

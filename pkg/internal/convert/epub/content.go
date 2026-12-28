@@ -14,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/html"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -41,6 +42,11 @@ func parseContent(ctx context.Context, data []byte) (*dom.Node, []typeset.Warnin
 	} else if !errors.Is(err, office.ErrMalformed) {
 		return nil, nil, err
 	}
+	mem := limits.BudgetFrom(ctx)
+	if err := mem.Charge(int64(len(data)), "the source"); err != nil {
+		return nil, nil, err
+	}
+	defer mem.Release(int64(len(data)))
 	src, guessed, err := html.Decode(ctx, data)
 	if err != nil {
 		return nil, nil, err

@@ -238,13 +238,10 @@ func parseLength(s string) (length, bool) {
 }
 
 // parseLengthList parses a list of lengths separated by white space or
-// commas, at most limit of them.
-func parseLengthList(s string, limit int) ([]length, bool) {
+// commas.
+func parseLengthList(s string) ([]length, bool) {
 	var out []length
 	for f := range strings.FieldsFuncSeq(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' }) {
-		if len(out) >= limit {
-			return out, false
-		}
 		l, ok := parseLength(f)
 		if !ok {
 			return out, false

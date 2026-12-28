@@ -116,7 +116,7 @@ func TestValidateRefuses(t *testing.T) {
 		{"NaN stop", page(shaded(&Shading{To: Point{X: 1}, Stops: []ColorStop{{Color: Black}, {Offset: nan, Color: Black}, {Offset: 1, Color: Black}}})), ErrInvalidShading},
 		{"stop color", page(shaded(&Shading{To: Point{X: 1}, Stops: []ColorStop{{Color: Color{R: 2, A: 1}}, {Offset: 1, Color: Black}}})), ErrInvalidColor},
 		{"invisible shading", page(shaded(&Shading{To: Point{X: 1}, Stops: []ColorStop{{}, {Offset: 1}}})), ErrInvalidShading},
-		{"too many stops", page(shaded(&Shading{To: Point{X: 1}, Stops: make([]ColorStop, maxShadingStops+1)})), ErrLimitExceeded},
+		{"too many stops", page(shaded(&Shading{To: Point{X: 1}, Stops: make([]ColorStop, MaxShadingStops+1)})), ErrLimitExceeded},
 		{"opacity above 1", page(&Group{Opacity: 1.5}), ErrInvalidGroup},
 		{"negative opacity", page(&Group{Opacity: -0.5}), ErrInvalidGroup},
 		{"NaN opacity", page(&Group{Opacity: nan}), ErrInvalidGroup},
@@ -186,20 +186,9 @@ func TestValidateCaps(t *testing.T) {
 	for i := range pages {
 		pages[i] = pg
 	}
-	face := &Face{Key: "f"}
-	frags := make([]Fragment, maxFragmentsPerPage+1)
-	path := &Path{Ops: square()}
-	for i := range frags {
-		frags[i] = path
-	}
 	deep := &Group{}
 	for range maxGroupDepth {
 		deep = &Group{Content: []Fragment{deep}}
-	}
-	ops := make([]PathOp, maxOpsPerPath+1)
-	outline := make([]Outline, maxOutlineEntries+1)
-	for i := range outline {
-		outline[i].Dest.Page = 1
 	}
 	deepOutline := []Outline{{Dest: Dest{Page: 1}}}
 	for range maxTreeDepth {
@@ -209,25 +198,13 @@ func TestValidateCaps(t *testing.T) {
 	for range maxTreeDepth {
 		deepElem = &StructElem{Role: "Span", Kids: []*StructElem{deepElem}}
 	}
-	// Links share the fragment budget.
-	links := make([]Link, maxFragmentsPerPage)
-	for i := range links {
-		links[i].URI = "x"
-	}
 
 	for _, tc := range []struct {
 		name string
 		doc  *Document
 	}{
 		{"pages", &Document{Pages: pages}},
-		{"fragments", &Document{Pages: []*Page{{Width: 1, Height: 1, Content: frags}}}},
-		{"fragments and links", &Document{Pages: []*Page{{Width: 1, Height: 1, Content: []Fragment{path}, Links: links}}}},
-		{"nested fragments", &Document{Pages: []*Page{{Width: 1, Height: 1, Content: []Fragment{&Group{Content: frags[1:]}}}}}},
-		{"glyphs", &Document{Pages: []*Page{{Width: 1, Height: 1, Content: []Fragment{&Text{Face: face, Size: 1, Glyphs: make([]Glyph, maxGlyphsPerRun+1)}}}}}},
-		{"path ops", &Document{Pages: []*Page{{Width: 1, Height: 1, Content: []Fragment{&Path{Ops: ops}}}}}},
-		{"dash entries", &Document{Pages: []*Page{{Width: 1, Height: 1, Content: []Fragment{&Path{Ops: square(), Stroke: &Stroke{Color: Black, Dash: make([]float64, maxDashEntries+1)}}}}}}},
 		{"group depth", &Document{Pages: []*Page{{Width: 1, Height: 1, Content: []Fragment{deep}}}}},
-		{"outline entries", &Document{Pages: []*Page{pg}, Outline: outline}},
 		{"outline depth", &Document{Pages: []*Page{pg}, Outline: deepOutline}},
 		{"structure depth", &Document{Pages: []*Page{pg}, Structure: deepElem}},
 	} {

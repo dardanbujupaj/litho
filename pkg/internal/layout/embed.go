@@ -35,11 +35,7 @@ func (p *painter) embedded(b *box, box typeset.Rect) {
 	if doc == nil || len(doc.Content) == 0 {
 		return
 	}
-	if depthOf(doc.Content) > MaxEmbedDepth {
-		p.e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a frame whose document nests groups deeper than %d levels was left out", MaxEmbedDepth), box.Y)
-		return
-	}
-	content := doc.Content
+	content := p.e.fitDepth(doc.Content, MaxEmbedDepth, "a frame's document")
 	hung := !p.artifact && p.hang(b.elem, doc.Structure)
 	if !hung {
 		// A repeated table header paints copies that hang from nothing,
@@ -62,10 +58,6 @@ func (p *painter) embedded(b *box, box typeset.Rect) {
 	}
 	c := p.holder(b, false)
 	c.kids = append(c.kids, &ditem{frag: f, y0: box.Y, y1: box.Y + box.Height, page: page})
-	if p.e.frameLeaves == nil {
-		p.e.frameLeaves = map[typeset.Fragment]bool{}
-	}
-	p.e.frameLeaves[f] = true
 	if p.artifact {
 		return
 	}

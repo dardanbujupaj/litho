@@ -5,17 +5,8 @@ import (
 	"strings"
 )
 
-// maxLayers caps the cascade layers one stylesheet names, its imports
-// included: 4096. Anti-DoS guard, not spec-mandated: CSS Cascade 5, 6.4
-// sets no bound, and layered frameworks name a dozen. A layer past the cap
-// is read as unlayered.
-const maxLayers = 4096
-
-// maxLayerDepth caps the names of one layer path (a.b.c holds three): 32.
-// Anti-DoS guard, not spec-mandated: it bounds the walk of the layer tree,
-// and real sheets nest two or three deep. A deeper name makes its rule
-// invalid, and a layer nested deeper through blocks is read as unlayered.
-const maxLayerDepth = 32
+// layerCost is what a cascade layer costs the memory budget beside its path.
+const layerCost = 256
 
 // numOrigins counts the origins, each with its own layer order.
 const numOrigins = int(Author) + 1
@@ -46,7 +37,7 @@ func layerName(l []token) ([]string, bool) {
 		}
 		out = append(out, t.value)
 	}
-	if len(out) == 0 || len(l)%2 == 0 || len(out) > maxLayerDepth {
+	if len(out) == 0 || len(l)%2 == 0 {
 		return nil, false
 	}
 	return out, true
@@ -67,13 +58,11 @@ func (sp *sheetParser) childLayer(names []string) int {
 	} else {
 		path += strings.Join(names, ".")
 	}
-	if strings.Count(path, ".") >= maxLayerDepth {
-		return unlayered
-	}
 	if i, ok := sp.layerIndex[path]; ok {
 		return i
 	}
-	if len(sp.sheet.layers) >= maxLayers {
+	// Each dot adds an entry the length of the path to the layer tree.
+	if !sp.charge(int64(1+strings.Count(path, ".")), int64(layerCost+len(path))) {
 		return unlayered
 	}
 	if sp.layerIndex == nil {
@@ -158,17 +147,15 @@ func (t *layerTree) add(path string) {
 func (t *layerTree) number() int {
 	t.pos = map[string]int{}
 	n := 0
-	var walk func(p string, depth int)
-	walk = func(p string, depth int) {
-		if depth <= maxLayerDepth {
-			for _, c := range t.children[p] {
-				walk(c, depth+1)
-			}
+	var walk func(p string)
+	walk = func(p string) {
+		for _, c := range t.children[p] {
+			walk(c)
 		}
 		t.pos[p] = n
 		n++
 	}
-	walk("", 0)
+	walk("")
 	return t.pos[""]
 }
 

@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 func FuzzParse(f *testing.F) {
@@ -22,12 +24,14 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte(`<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:linearGradient id="g"><s:stop/><s:stop offset="1" stop-color="red"/></s:linearGradient><s:clipPath id="h"><s:rect width="5" height="9"/></s:clipPath><s:clipPath id="c"><s:text x="1" y="8" font-family="Ahem" font-size="8">X</s:text><s:rect width="9" height="3" clip-rule="evenodd" clip-path="url(#h)"/></s:clipPath><s:rect width="9" height="9" opacity=".5" stroke="url(#g)" clip-path="url(#c)"/><s:text y="9" stroke="blue">Y</s:text></s:svg>`))
 	fonts := ahem(f)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		d, err := Parse(context.Background(), data, Options{Fonts: fonts})
+		ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+		defer done()
+		d, err := Parse(ctx, data, Options{Fonts: fonts})
 		if err != nil {
 			return
 		}
 		_ = d.Size()
-		frags := d.Draw(context.Background(), typeset.Rect{X: 1, Y: 2, Width: 30, Height: 40})
+		frags := d.Draw(ctx, typeset.Rect{X: 1, Y: 2, Width: 30, Height: 40})
 		doc := &typeset.Document{Pages: []*typeset.Page{{Width: 50, Height: 50, Content: frags}}}
 		if err := doc.Validate(t.Context()); err != nil {
 			t.Fatalf("invalid drawing: %v", err)
@@ -44,18 +48,17 @@ func FuzzExpandEntities(f *testing.F) {
 	f.Add([]byte(valid))
 	f.Add([]byte(valid[:len(valid)/2]))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) > MaxSourceBytes {
-			return
+		_, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 16 << 20})
+		defer done()
+		out, held, err := expandEntities(mem, data)
+		if mem.Held() != held {
+			t.Fatalf("%d bytes held, %d returned", mem.Held(), held)
 		}
-		out, err := expandEntities(data)
 		if err != nil {
-			if !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrEntityNesting) && !errors.Is(err, ErrEntityDeclarations) {
+			if !errors.Is(err, limits.ErrMemoryBudget) && !errors.Is(err, ErrEntityNesting) {
 				t.Fatalf("unexpected error %v", err)
 			}
 			return
-		}
-		if len(out) > MaxSourceBytes {
-			t.Fatalf("%d bytes past the cap", len(out))
 		}
 		if _, _, ok := doctypeStart(data); !ok && !bytes.Equal(out, data) {
 			t.Fatalf("a file without an internal subset changed")
@@ -67,10 +70,7 @@ func FuzzPath(f *testing.F) {
 	f.Add("M10 20 L30 40 H5 V7 C1 2 3 4 5 6 S1 2 3 4 Q1 2 3 4 T5 6 A5 5 30 1 0 9 9 Z")
 	f.Add("m1.5.5-3e2 2 a1 1 0 01")
 	f.Fuzz(func(t *testing.T, d string) {
-		ops, _ := parsePath(d)
-		if len(ops) > maxPathSegments {
-			t.Fatalf("%d segments past the cap", len(ops))
-		}
+		ops, _ := parsePath(d, nil)
 		for _, op := range ops {
 			for _, p := range op.P {
 				if !numeric.Finite(p.X) || !numeric.Finite(p.Y) {

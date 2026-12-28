@@ -31,7 +31,7 @@ func TestBorderImage_TileSpans(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tileSpans(tt.rep, tt.start, tt.size, tt.n, tt.k)
+			got, _ := tileSpans(tt.rep, tt.start, tt.size, tt.n, tt.k, maxBackgroundTiles)
 			if len(got) != len(tt.want) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
@@ -267,22 +267,21 @@ func TestBorderImage_InlineStrip(t *testing.T) {
 	}
 }
 
-// TestBorderImage_TileCapWarnsOnce locks one warning for a border image
-// cut short at maxBackgroundTiles, whatever pieces remain to draw: the top
-// and bottom edges and the middle, rounded along a box some 5,000 widths
-// long, pass the cap at the bottom edge, before the left edge and the
-// middle.
-func TestBorderImage_TileCapWarnsOnce(t *testing.T) {
+// TestBorderImage_TilesPastTheCapAreLarger locks a border image repeated more
+// than maxBackgroundTiles times: rounded along a box some 12,000 widths long,
+// its top edge holds every tile, larger ones, up to the box's end, and one
+// warning says so.
+func TestBorderImage_TilesPastTheCapAreLarger(t *testing.T) {
 	t.Parallel()
 	slice1 := [4]css.Dimension{{Kind: css.Number, Value: 1}, {Kind: css.Number, Value: 1}, {Kind: css.Number, Value: 1}, {Kind: css.Number, Value: 1}}
 	thin := [4]css.Dimension{css.Pts(0.1), css.Pts(0.1), css.Pts(0.1), css.Pts(0.1)}
-	root := doc(el(sty(width(700), height(10), func(s *css.Style) {
+	root := doc(el(sty(width(1600), height(10), func(s *css.Style) {
 		s.BorderImage = css.BorderImage{
-			Source: "i.png", Slice: slice1, Width: thin, Fill: true,
+			Source: "i.png", Slice: slice1, Width: thin,
 			Repeat: [2]css.ImageRepeat{css.ImageRound, css.ImageStretch},
 		}
 	})))
-	res, err := Layout(context.Background(), root, ahem(t), Options{Page: page(800, 100), Image: nineLoader()})
+	res, err := Layout(context.Background(), root, ahem(t), Options{Page: page(1700, 100), Image: nineLoader()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,4 +294,30 @@ func TestBorderImage_TileCapWarnsOnce(t *testing.T) {
 	if n != 1 {
 		t.Errorf("%d warnings %q, want 1", n, warn.LimitReached)
 	}
+	// The two edges and the four corners.
+	images, right := countImages(res.Pages[0].Content)
+	if images < maxBackgroundTiles || images > 2*maxBackgroundTiles+4 || !near(right, px(1600)) {
+		t.Errorf("%d tiles up to %v, want both edges full up to %v", images, right, px(1600))
+	}
+}
+
+// countImages returns the images of frags, at every depth, and the right edge
+// of the rightmost one's clip or rectangle.
+func countImages(frags []typeset.Fragment) (n int, right float64) {
+	for _, f := range frags {
+		switch v := f.(type) {
+		case *typeset.Image:
+			n++
+			right = max(right, v.Rect.X+v.Rect.Width)
+		case *typeset.Group:
+			k, r := countImages(v.Content)
+			if v.Clip != nil {
+				_, _, x1, _ := opsBounds(v.Clip.Ops)
+				r = min(r, x1)
+			}
+			n += k
+			right = max(right, r)
+		}
+	}
+	return n, right
 }

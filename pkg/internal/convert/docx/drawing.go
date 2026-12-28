@@ -476,7 +476,7 @@ func (d *document) loadPicture(part, id string) *layout.Picture {
 		return nil
 	}
 	d.pictures[rel.Target] = nil
-	data, err := d.pkg.Read(rel.Target)
+	data, err := d.pkg.Read(d.ctx, rel.Target)
 	if err != nil {
 		if d.stop(err) {
 			return nil

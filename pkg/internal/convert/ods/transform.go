@@ -28,14 +28,9 @@ func apply(m typeset.Matrix, x, y float64) (float64, float64) {
 // translation returns the transform moving by (x, y).
 func translation(x, y float64) typeset.Matrix { return typeset.Matrix{A: 1, D: 1, E: x, F: y} }
 
-// maxTransformOps bounds the operations of one draw:transform read: 16.
-// Anti-DoS guard, not spec-mandated: Calc writes a skew, a rotation and a
-// translation at most.
-const maxTransformOps = 16
-
 // maxTransformNumber bounds the magnitude of a draw:transform number read:
 // 1e9. Anti-DoS guard, not spec-mandated: it keeps the composition of
-// [maxTransformOps] operations finite, and a sheet's coordinates stay
+// an operation finite, and a sheet's coordinates stay
 // under a million points.
 const maxTransformNumber = 1e9
 
@@ -56,10 +51,7 @@ const maxTransformNumber = 1e9
 func parseTransform(s string) (typeset.Matrix, bool) {
 	m := typeset.Identity
 	rest := strings.TrimSpace(s)
-	for n := 0; rest != ""; n++ {
-		if n >= maxTransformOps {
-			return m, false
-		}
+	for rest != "" {
 		open := strings.IndexByte(rest, '(')
 		end := strings.IndexByte(rest, ')')
 		if open <= 0 || end < open {

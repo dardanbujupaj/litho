@@ -10,7 +10,6 @@ import (
 	"path"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	dom "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -25,20 +24,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxFrameDepth bounds the frames nested in one another: 8, the outermost
-// document's frames at depth 1. Anti-DoS guard, not spec-mandated: each
-// level is a conversion run inside the layout of the document that holds
-// it, on the same goroutine stack, and its page a group of the typeset
-// model's bounded nesting (layout.MaxEmbedDepth). A real page nests
-// frames one or two deep. A frame deeper still is left out with a
-// warning, its box kept.
-const maxFrameDepth = 8
-
 // maxFrames bounds the frames whose documents one conversion lays out:
 // 1000, Blink's limit on the frames of a page (Page::kMaxNumberOfFrames).
-// Anti-DoS guard, not spec-mandated: each frame is a document parsed,
-// styled and laid out. The frames past it are left out with a warning,
-// their boxes kept.
+// The frames past it stay empty in Chromium too, and are reported.
 const maxFrames = 1000
 
 // maxFrameAncestors is how many times the URL of a frame's document may
@@ -90,11 +78,8 @@ type frameSet struct {
 	loaded map[*dom.Node]bool
 	// sources holds each document read by its URL, or why it was not.
 	sources map[string]frameSource
-	// laid holds each frame's document laid out at a viewport size, and
-	// laidBytes counts the bytes of the documents laid out, against the
-	// input cap ([Options.MaxInputBytes]).
-	laid      map[frameKey]*layout.Embedded
-	laidBytes int64
+	// laid holds each frame's document laid out at a viewport size.
+	laid map[frameKey]*layout.Embedded
 	// warnings are those of the frames and their documents, in the order
 	// met, each message once.
 	warnings []typeset.Warning
@@ -204,11 +189,10 @@ type frameRequest struct {
 // runs, as in the conversion's own document.
 //
 // A frame of no src, of an empty one, of about:blank, or of zero size
-// shows nothing. One whose document does not load, is not HTML, or passes
-// a bound ([maxFrameDepth], [maxFrames], [maxFrameAncestors], or the
-// input cap, which the documents the frames lay out share, each counted
-// as often as it is laid out) keeps its box and shows nothing, with a
-// warning.
+// shows nothing. One whose document does not load, is not HTML, or is one
+// Chromium does not load ([maxFrames], [maxFrameAncestors]) keeps its box and
+// shows nothing, with a warning. One that passes a limit of the conversion
+// ends it.
 //
 // The loading attribute changes nothing: a lazy frame loads, as Chromium
 // prints it. The sandbox attribute changes nothing either: it disables
@@ -331,6 +315,9 @@ func (b *builder) embeddedDocument(ctx context.Context, n *dom.Node, st *css.Sty
 	case got.kind == framePicture:
 		return b.embeddedPicture(ctx, n, st, u, src)
 	}
+	if b.res.sealed != nil {
+		return nil
+	}
 	return b.frameNode(n, st, req)
 }
 
@@ -390,6 +377,10 @@ func (b *builder) frameRequest(n *dom.Node) *frameRequest {
 		b.warnOnce(warn.ContentUnsupported, warn.Omitted, "iframe", "the content of <iframe> is not drawn in a header or a footer")
 		return nil
 	}
+	if b.res.sealed != nil {
+		b.warnOnce(warn.ContentUnsupported, warn.Omitted, "iframe", "the content of <iframe> is not drawn in an SVG image, as a browser draws none")
+		return nil
+	}
 	req := b.newFrameRequest(n)
 	if doc, ok := attr(n, "srcdoc"); ok && n.DataAtom == atom.Iframe {
 		req.srcdoc, req.doc, req.shown = true, doc, "a srcdoc"
@@ -443,8 +434,9 @@ func (s *frameSet) layOutFrame(ctx context.Context, req *frameRequest, w, h floa
 		s.warn(code, warn.Omitted, fmt.Sprintf("the frame %s was left out: %s", req.shown, why))
 		return nil
 	}
-	if req.depth > maxFrameDepth {
-		return left(warn.LimitReached, fmt.Sprintf("frames are nested deeper than %d", maxFrameDepth))
+	if limit := limits.BudgetFrom(ctx).Limits().MaxConvertDepth; req.depth > limit {
+		limits.Stop(ctx, limits.TooDeep(limit))
+		return nil
 	}
 	s.mu.Lock()
 	full := !s.loaded[req.n] && len(s.loaded) >= maxFrames
@@ -453,7 +445,7 @@ func (s *frameSet) layOutFrame(ctx context.Context, req *frameRequest, w, h floa
 	}
 	s.mu.Unlock()
 	if full {
-		return left(warn.LimitReached, fmt.Sprintf("the document holds more than %d frames", maxFrames))
+		return left(warn.ResourceRefused, fmt.Sprintf("a browser loads no more than %d frames", maxFrames))
 	}
 	fd := &frameDoc{url: srcdocURL, base: req.base, links: req.links, chain: req.chain, depth: req.depth, res: req.res, body: frameMargins(req.n)}
 	data := req.doc
@@ -469,7 +461,7 @@ func (s *frameSet) layOutFrame(ctx context.Context, req *frameRequest, w, h floa
 			}
 		}
 		if seen > maxFrameAncestors {
-			return left(warn.LimitReached, "it holds a document that holds it")
+			return left(warn.ResourceRefused, "it holds a document that holds it")
 		}
 		src := s.source(ctx, req)
 		if src.err != nil {
@@ -486,21 +478,12 @@ func (s *frameSet) layOutFrame(ctx context.Context, req *frameRequest, w, h floa
 		}
 	}
 	fd.chain = append(append([]string(nil), req.chain...), withoutFragment(req.self))
-	s.mu.Lock()
-	over := s.laidBytes+int64(len(data)) > req.o.MaxInputBytes
-	if !over {
-		s.laidBytes += int64(len(data))
-	}
-	s.mu.Unlock()
-	if over {
-		return left(warn.LimitReached, fmt.Sprintf("the documents of the frames pass the input cap of %d bytes", req.o.MaxInputBytes))
-	}
 	out, warns, err := s.layOutDoc(ctx, req.o, fd, data, w, h)
 	if err != nil {
-		if ctx.Err() != nil {
+		if limits.Stop(ctx, err) || ctx.Err() != nil {
 			return nil
 		}
-		return left(frameErrorCode(err), err.Error())
+		return left(warn.ResourceFailed, err.Error())
 	}
 	for _, wn := range warns {
 		s.warn(wn.Code, wn.Effect, fmt.Sprintf("in the frame %s: %s", req.shown, wn.Message))
@@ -508,20 +491,11 @@ func (s *frameSet) layOutFrame(ctx context.Context, req *frameRequest, w, h floa
 	return out
 }
 
-// maxFrameTextBytes bounds the bytes of a plain text file a frame shows:
-// 256 KiB, the first part of a longer file, with a warning. Anti-DoS guard,
-// not spec-mandated: the whole text document is laid out to show its first
-// viewport, and a page-sized frame shows a few thousand characters of
-// text, so 256 KiB covers a frame dozens of pages tall while a file of
-// 50 MB on one line is not set in full.
-const maxFrameTextBytes = 256 << 10
-
 // documentOf returns the HTML document src, the resource of the frame req
 // asks for, is shown as: an HTML document as it is; a picture in an image
 // document, an img naming it in a body without margins (HTML Standard,
 // 7.6.2), described by the frame's title when it has one; plain text in a text document, a pre
-// holding the text that wraps at the viewport's edge (7.6.3), the first
-// [maxFrameTextBytes] of it.
+// holding the text that wraps at the viewport's edge (7.6.3).
 //
 // # Corpus evidence
 //
@@ -541,30 +515,10 @@ func (s *frameSet) documentOf(req *frameRequest, src frameSource) string {
 		}
 		return `<!DOCTYPE html><html><body style="margin: 0px">` + img + `></body></html>`
 	case frameText:
-		text := src.data
-		if len(text) > maxFrameTextBytes {
-			cut := maxFrameTextBytes
-			for cut > 0 && !utf8.RuneStart(text[cut]) {
-				cut--
-			}
-			text = text[:cut]
-			s.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the frame %s shows the first %d bytes of its text", req.shown, maxFrameTextBytes))
-		}
-		return `<!DOCTYPE html><html><head></head><body><pre style="word-wrap: break-word; white-space: pre-wrap;">` + html.EscapeString(text) + `</pre></body></html>`
+		return `<!DOCTYPE html><html><head></head><body><pre style="word-wrap: break-word; white-space: pre-wrap;">` + html.EscapeString(src.data) + `</pre></body></html>`
 	case frameNone, frameHTML:
 	}
 	return src.data
-}
-
-// frameErrorCode returns the warning code of a frame's document that did
-// not lay out: past a bound of the conversion, a limit; else a failure.
-func frameErrorCode(err error) warn.Code {
-	switch {
-	case errors.Is(err, ErrTooManyElements), errors.Is(err, ErrTooDeep), errors.Is(err, css.ErrTooComplex),
-		errors.Is(err, layout.ErrTooManyBoxes), errors.Is(err, limits.ErrTooManyPages), errors.Is(err, limits.ErrInputTooLarge):
-		return warn.LimitReached
-	}
-	return warn.ResourceFailed
 }
 
 // source returns the document req's URL names, reading it once per
@@ -759,6 +713,7 @@ func (s *frameSet) layOutDoc(ctx context.Context, o Options, fd *frameDoc, data 
 	if err != nil {
 		return nil, nil, err
 	}
+	defer limits.BudgetFrom(ctx).Release(p.held())
 	out, err := p.assemble(res)
 	if err != nil {
 		return nil, nil, err

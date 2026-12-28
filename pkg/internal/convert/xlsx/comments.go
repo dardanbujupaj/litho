@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -36,29 +38,19 @@ func authorOf(authors []string, id string) string {
 
 // noteComment returns the comment a note's annotation writes, its text
 // as the note stores it and its author's name, nil for a note without
-// text or past [typeset.MaxComments]. A note has no date, no reply and no
+// text. A note has no date, no reply and no
 // resolved state (ECMA-376 Part 1, 18.7.3).
 func (r *reader) noteComment(body, author string) *typeset.Comment {
 	return r.comment(body, author, "")
 }
 
 // comment returns the comment of text body by author, dated by the
-// xsd:dateTime date, counted against [typeset.MaxComments]; nil for one
-// without text or past the cap, with a warning.
+// xsd:dateTime date, charged as a note; nil for one without text.
 func (r *reader) comment(body, author, date string) *typeset.Comment {
-	if r.comments >= typeset.MaxComments {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the workbook holds more than %d comments; the annotations of the rest are left out", typeset.MaxComments))
+	body, author = strings.ToValidUTF8(body, "\uFFFD"), strings.ToValidUTF8(author, "\uFFFD")
+	if strings.TrimSpace(body) == "" || r.stop(sheet.ChargeNote(limits.BudgetFrom(r.ctx), body)) {
 		return nil
 	}
-	body, cut := office.CommentText(body)
-	author, cutAuthor := office.CommentText(author)
-	if cut || cutAuthor {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment holds more than %d bytes of text; its annotation leaves the rest out", typeset.MaxCommentText))
-	}
-	if strings.TrimSpace(body) == "" {
-		return nil
-	}
-	r.comments++
 	c := &typeset.Comment{Author: author, Text: body}
 	c.Date, c.Zoned = office.CommentDate(date)
 	return c
@@ -94,10 +86,6 @@ func (w *sheetReader) threads() map[[2]int]*typeset.Comment {
 			continue
 		}
 		parent := byID[attr(e, "parentId")]
-		if parent != nil && len(parent.Replies) >= typeset.MaxCommentReplies {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a comment thread holds more than %d replies; the rest are left out", typeset.MaxCommentReplies))
-			continue
-		}
 		c := r.comment(textOf(e.Child(nsThreaded, "text")), people[attr(e, "personId")], attr(e, "dT"))
 		if c == nil {
 			continue

@@ -90,7 +90,7 @@ func FuzzPlan(f *testing.F) {
 		if !ok {
 			return
 		}
-		if !fits(r.W, r.H) || r.W < 1 || r.H < 1 || !(r.Scale > 0) || r.Scale > MaxScale {
+		if !fits(r.W, r.H, MaxPixels) || r.W < 1 || r.H < 1 || !(r.Scale > 0) || r.Scale > MaxScale {
 			t.Fatalf("Plan(%v, %v, %v) = %+v", sigma, w, h, r)
 		}
 	})

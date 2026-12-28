@@ -60,7 +60,7 @@ func TestPackage_Relationships(t *testing.T) {
 	if !ok || link.Target != "https://example.com/" || !link.External {
 		t.Errorf("hyperlink relationship = %+v, %v", link, ok)
 	}
-	if _, err := p.Read("word/missing.xml"); !IsMissing(err) {
+	if _, err := p.Read(t.Context(), "word/missing.xml"); !IsMissing(err) {
 		t.Errorf("Read missing = %v", err)
 	}
 	cp, err := p.CoreProperties(context.Background())
@@ -280,4 +280,54 @@ func TestParseXMLReleasable_KeepsWhatTheCallerHolds(t *testing.T) {
 	if held := mem.Held() - before; held >= kept*limits.XMLElementCost {
 		t.Errorf("the budget holds %d bytes after a release that keeps none", held)
 	}
+}
+
+// TestParseXML_PaddedPartIsReadOnce checks that a part of white space and
+// comments, stored in a thousandth of its bytes, is inflated once however often
+// the package names it, and that reading it sees its context end.
+func TestParseXML_PaddedPartIsReadOnce(t *testing.T) {
+	t.Parallel()
+	padding := "<!--" + strings.Repeat(" ", 2<<20) + "-->"
+	files := minimalPackage()
+	files["word/padded.xml"] = "<a>" + padding + "<b/></a>"
+	files["word/broken.xml"] = "<a>" + padding + "</b>"
+	p, err := Open(t.Context(), buildZip(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ParseXML(&stopsAfter{t.Context(), 20}, "word/padded.xml", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("a context that ends: %v", err)
+	}
+	first, release, err := p.ParseXMLReleasable(t.Context(), "word/padded.xml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release(0)
+	if again, err := p.ParseXML(t.Context(), "Word/padded.xml", nil); err != nil || again != first {
+		t.Errorf("the part is read again: %v", err)
+	}
+	_, err = p.ParseXML(t.Context(), "word/broken.xml", nil)
+	if _, again := p.ParseXML(t.Context(), "word/broken.xml", nil); !errors.Is(err, office.ErrMalformed) || again != err { //nolint:errorlint // the same error, not one like it
+		t.Errorf("the part that does not parse is read again: %v, then %v", err, again)
+	}
+	one, err := p.ParseXML(t.Context(), "word/document.xml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if two, err := p.ParseXML(t.Context(), "word/document.xml", nil); err != nil || one == two {
+		t.Errorf("a part of its size is kept: %v", err)
+	}
+}
+
+// stopsAfter is a context that ends once its error was asked for n times.
+type stopsAfter struct {
+	context.Context //nolint:containedctx // it is the context
+	n               int
+}
+
+func (s *stopsAfter) Err() error {
+	if s.n--; s.n < 0 {
+		return context.Canceled
+	}
+	return nil
 }

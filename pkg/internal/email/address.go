@@ -2,21 +2,15 @@ package email
 
 import (
 	"strings"
-
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // addresses returns the mailboxes of values, the values of an address field
 // (RFC 5322, 3.4). A group gives its members, or its name when it has none.
 // What does not read as an address is a name alone.
 func (r *reading) addresses(values []string) []Address {
-	var out []Address
+	out := make([]Address, 0, len(values))
 	for _, v := range values {
 		out = append(out, r.addressList(v)...)
-		if len(out) > maxAddresses {
-			r.warn(warn.LimitReached, warn.Omitted, "an address field lists more than %d addresses: the rest is left out", maxAddresses)
-			return out[:maxAddresses]
-		}
 	}
 	return out
 }
@@ -48,11 +42,15 @@ func (r *reading) addressList(s string) []Address {
 			out[n-1] = Address{Name: out[n-1].Name + ", " + a.Name, Email: a.Email}
 			return
 		}
+		if !r.hold(1, addressCost, "the addresses") {
+			return
+		}
 		out = append(out, a)
 		if members >= 0 {
 			members++
 		}
 	}
+	last := strings.LastIndex(s, "?=") + 2 // the end of the last encoded word
 	for i := 0; i < len(s); {
 		switch c := s[i]; c {
 		case '"':
@@ -95,7 +93,7 @@ func (r *reading) addressList(s string) []Address {
 			}
 			i++
 		case '=':
-			if _, _, n, ok := encodedWord(s[i:]); ok {
+			if _, _, n, ok := encodedWord(s[i:max(i, last)]); ok {
 				text.WriteString(s[i : i+n])
 				i += n
 				continue

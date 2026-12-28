@@ -58,11 +58,6 @@ var (
 	linearEasing = Easing{Kind: EasingLinear}
 )
 
-// maxLinearStops caps the control points of one linear(): 1000. Anti-DoS
-// guard, not spec-mandated: a stop costs a comparison each time a value
-// eases, and hand-written or generated curves use a few dozen.
-const maxLinearStops = 1000
-
 // parseEasing parses an <easing-function> (CSS Easing 2, 2): linear,
 // linear(), the cubic Bézier keywords, cubic-bezier(), step-start,
 // step-end and steps().
@@ -165,7 +160,7 @@ func parseSteps(args [][]token) (Easing, bool) {
 // number and up to two percentages, in any order, and canonicalizes the
 // control points.
 func parseLinear(args [][]token) (Easing, bool) {
-	if len(args) == 0 || len(args) > maxLinearStops {
+	if len(args) == 0 {
 		return Easing{}, false
 	}
 	type point struct {
@@ -203,9 +198,6 @@ func parseLinear(args [][]token) (Easing, bool) {
 		for _, in := range ins {
 			pts = append(pts, point{out: out, in: in, set: true})
 		}
-	}
-	if len(pts) > maxLinearStops {
-		return Easing{}, false
 	}
 	if !pts[0].set {
 		pts[0].in, pts[0].set = 0, true

@@ -103,13 +103,10 @@ func (e *engine) principalDirection(rb *box, root *Node) {
 }
 
 // newBox returns a box of node with style st, counting it against
-// [MaxBoxes].
+// the budget.
 func (e *engine) newBox(n *Node, st *css.Style, kind boxKind, ctx genCtx) *box {
 	e.boxes++
 	e.tick()
-	if e.boxes > MaxBoxes {
-		e.fail(fmt.Errorf("%w: more than %d", ErrTooManyBoxes, MaxBoxes))
-	}
 	e.charge(boxCost, "boxes")
 	if n != nil && n.Control != nil {
 		st = e.controlStyle(n.Control, st, ctx.lang)
@@ -592,6 +589,9 @@ func (e *engine) genInline(n *Node, st *css.Style, ctx genCtx, ordinal *int) []*
 			k.parent = cur
 			cur.kids = append(cur.kids, k)
 			continue
+		}
+		if e.err != nil {
+			break
 		}
 		cur.last = clones(st)
 		if k.host == nil {

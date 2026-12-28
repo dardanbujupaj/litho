@@ -7,20 +7,25 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestConvert_DocumentCausedErrorsAreInvalidInput locks the classification
-// of what a document's bytes cause: a paragraph past the text a shaping
-// call takes is [ErrConvertInputTooLarge], and a DOCX page side past the
+// of what a document's bytes cause: a paragraph of tens of thousands of runs
+// converts, and past the memory limit is [ErrConvertInputTooLarge], and a DOCX page side past the
 // PDF page limit keeps the default size rather than failing.
 func TestConvert_DocumentCausedErrorsAreInvalidInput(t *testing.T) {
 	t.Parallel()
 	dir := convertFontDir(t)
 
-	long := "<p>" + strings.Repeat("a", 1<<20+1)
-	_, err := FromHTML(strings.NewReader(long), WithConvertFontDirs(dir)).WriteTo(context.Background(), io.Discard)
+	long := "<p>" + strings.Repeat("a <b></b>", 1<<16+1)
+	if _, err := FromHTML(strings.NewReader(long), WithConvertFontDirs(dir)).WriteTo(context.Background(), io.Discard); err != nil {
+		t.Errorf("a paragraph of many runs: %v, want a PDF", err)
+	}
+	_, err := FromHTML(strings.NewReader(long), WithConvertFontDirs(dir), WithConvertLimits(models.Limits{MaxConvertMemoryBytes: 64 << 20})).WriteTo(context.Background(), io.Discard)
 	if !errors.Is(err, ErrConvertInputTooLarge) || !IsInvalidInput(err) {
-		t.Errorf("a paragraph past the shaping cap: %v, want ErrConvertInputTooLarge", err)
+		t.Errorf("a paragraph past the memory limit: %v, want ErrConvertInputTooLarge", err)
 	}
 
 	w := `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`

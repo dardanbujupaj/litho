@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -123,5 +124,31 @@ func TestConvert_TraceArrowGeometry(t *testing.T) {
 	}
 	if !near(tip[0]-dot[0], 64, 0.1) || !near(tip[1], dot[1], 0.01) {
 		t.Errorf("dot at %v, head's tip at %v: want the tip 64 points right of the dot", dot, tip)
+	}
+}
+
+// TestTraceState_VisitsTheCellsOfTheFile checks that a trace over a range of
+// the whole sheet follows the cells the file holds, not the 17 thousand million
+// of the range.
+func TestTraceState_VisitsTheCellsOfTheFile(t *testing.T) {
+	t.Parallel()
+	doc := traceBook()
+	doc.Sheets[0].Rows = append(doc.Sheets[0].Rows, Row{Index: 5, Cells: []Cell{{Column: 0, Formula: "of:=SUM([.A1:.XFD5])+SUM([.B7:.XFD1048576])", Value: Value{Kind: Error, Text: errDiv0}}}})
+	ts := &traceState{
+		b: newBuilder(t.Context(), doc, nil, office.Options{}), g: newPlainGrid(t.Context(), doc, doc.Sheets[0]),
+		seen: map[traceArrow]bool{}, failed: map[[2]int]bool{},
+	}
+	ts.precedents([2]int{5, 0}, 2)
+	ts.errors([2]int{5, 0})
+	want := []string{"A1:A2>D1", "A1:P5>A6", "A1:P5>A6 red", "A1>B1", "A2>B1", "B1>C1", "B7:P1048576>A6", "E1>F1 red", "E1>F1 red", "sheet>F1"}
+	got := describe(ts.arrows)
+	for i := range got {
+		got[i] = strings.ReplaceAll(got[i], string(rune('A'+maxColumns-1)), "P")
+	}
+	if got = slices.Compact(got); !slices.Equal(got, slices.Compact(want)) {
+		t.Errorf("arrows %q, want %q", got, want)
+	}
+	if ts.visits > 40 {
+		t.Errorf("%d cells visited", ts.visits)
 	}
 }

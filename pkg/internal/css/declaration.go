@@ -21,7 +21,8 @@ type Warning struct {
 	Message string
 }
 
-// warnings collects warnings, deduplicated and capped at maxWarnings.
+// warnings collects warnings, deduplicated and capped at maxWarnings, a
+// limit reached always among them.
 type warnings struct {
 	list    []Warning
 	seen    map[Warning]bool
@@ -37,7 +38,7 @@ func (w *warnings) add(x Warning) {
 	if w.seen[x] {
 		return
 	}
-	if len(w.list) >= maxWarnings {
+	if len(w.list) >= maxWarnings && x.Code != warn.LimitReached {
 		w.dropped++
 		w.lost = w.lost || x.Effect == warn.Omitted
 		return
@@ -56,7 +57,7 @@ func (w *warnings) result() []Warning {
 		if w.lost {
 			effect = warn.Omitted
 		}
-		out = append(out, Warning{Code: warn.LimitReached, Effect: effect, Message: fmt.Sprintf("%d more CSS warnings were dropped", w.dropped)})
+		out = append(out, Warning{Code: warn.CSSUnsupported, Effect: effect, Message: fmt.Sprintf("%d more CSS warnings were dropped", w.dropped)})
 	}
 	return out
 }

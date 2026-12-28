@@ -99,7 +99,7 @@ func TestLoadFailed_KeepsTheStopsApart(t *testing.T) {
 			t.Errorf("loadFailed(%v) = true", err)
 		}
 	}
-	for _, err := range []error{errNoResources, errOutsideRoot, errNoNetwork, errFileURL, errBadDataURL, errTooLarge, errBudget, errTooManyRequests, &httpStatusError{code: 500}} {
+	for _, err := range []error{errNoResources, errOutsideRoot, errNoNetwork, errFileURL, errBadDataURL, &httpStatusError{code: 500}} {
 		if !loadFailed(err) {
 			t.Errorf("loadFailed(%v) = false", err)
 		}

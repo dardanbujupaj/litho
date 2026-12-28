@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -14,20 +13,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxNetworkRequests caps the HTTP requests one conversion sends through
-// [Options.HTTPClient]: 512. Anti-DoS guard, not spec-mandated: each
-// request costs a round trip the conversion waits for, and a document
-// naming thousands of distinct URLs would otherwise hold the conversion
-// for as long as the server answers. A report page names a few dozen
-// stylesheets, fonts and pictures; a product catalogue a few hundred.
-// A URL named again is fetched once.
-const maxNetworkRequests = 512
-
 // Errors of the network resources. They end up in warning messages.
 var (
 	errNoNetwork          = errors.New("no HTTP client is given to fetch it")
 	errFileURL            = errors.New("file: URLs are never fetched")
-	errTooManyRequests    = fmt.Errorf("the conversion already sent %d HTTP requests", maxNetworkRequests)
 	errFormatUnsupported  = errors.New("the image format is not decoded")
 	errStylesheetMIMEType = errors.New("the stylesheet is not served as text/css")
 )
@@ -50,8 +39,6 @@ func networkCode(err error) (warn.Code, bool) {
 		return warn.ResourceHTTPStatus, true
 	case errors.Is(err, errFileURL):
 		return warn.ResourceRefused, true
-	case errors.Is(err, errTooManyRequests):
-		return warn.LimitReached, true
 	case errors.Is(err, errFormatUnsupported):
 		return warn.PictureFormatUnsupported, true
 	}
@@ -124,9 +111,8 @@ func (r *resources) fetchTyped(ctx context.Context, u string) (fetched, error) {
 
 // fetchNetwork fetches u, an http or https URL, through the client with
 // ctx, once per conversion: a URL named again returns what the first fetch
-// returned. The body is read up to [maxResourceBytes] and counts against
-// [maxTotalResourceBytes], as a file of the resources does; a status
-// outside 2xx is an [httpStatusError]. Redirects, cookies, headers,
+// returned. The body and the request are charged to the memory budget as long
+// as they are remembered; a status outside 2xx is an [httpStatusError]. Redirects, cookies, headers,
 // timeouts and the hosts reached are the client's.
 func (r *resources) fetchNetwork(ctx context.Context, u string) (fetched, error) {
 	if err := ctx.Err(); err != nil {
@@ -140,37 +126,29 @@ func (r *resources) fetchNetwork(ctx context.Context, u string) (fetched, error)
 		r.mu.Unlock()
 		return res.f, res.err
 	}
-	switch {
-	case r.requests >= maxNetworkRequests:
-		r.mu.Unlock()
-		return fetched{}, errTooManyRequests
-	case r.read >= maxTotalResourceBytes:
-		r.mu.Unlock()
-		return fetched{}, errBudget
-	}
-	r.requests++
 	r.mu.Unlock()
 
 	f, err := r.request(ctx, u)
+	mem, held := limits.BudgetFrom(ctx), pictureCost+int64(len(f.data))
+	if refused := mem.Err(); refused != nil {
+		return fetched{}, refused
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fetched{}, ctxErr
 	}
+	if err := mem.ChargeUnits(1, held, "resources"); err != nil {
+		return fetched{}, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err == nil {
-		if r.read+int64(len(f.data)) > maxTotalResourceBytes {
-			r.read = maxTotalResourceBytes
-			f, err = fetched{}, errBudget
-		} else {
-			r.read += int64(len(f.data))
-		}
+	if r.lasting {
+		mem.Keep(held)
 	}
 	r.network[u] = networkResult{f: f, err: err}
 	return f, err
 }
 
-// request sends one GET for u and reads its body up to
-// [maxResourceBytes].
+// request sends one GET for u and reads its body.
 func (r *resources) request(ctx context.Context, u string) (fetched, error) {
 	defer limits.Outside(ctx)()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -185,12 +163,9 @@ func (r *resources) request(ctx context.Context, u string) (fetched, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fetched{}, &httpStatusError{code: resp.StatusCode}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResourceBytes+1))
+	data, err := readRoom(ctx, resp.Body)
 	if err != nil {
 		return fetched{}, fmt.Errorf("reading the response of %s: %w", shownURL(u), shownErr(err))
-	}
-	if len(data) > maxResourceBytes {
-		return fetched{}, errTooLarge
 	}
 	f := fetched{data: data, url: u}
 	if resp.Request != nil && resp.Request.URL != nil {

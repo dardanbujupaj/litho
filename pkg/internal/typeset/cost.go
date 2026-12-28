@@ -127,6 +127,9 @@ func leafHeld(f Fragment) int64 {
 	return 0
 }
 
+// PathOpsCost returns what n construction operators hold on the heap.
+func PathOpsCost(n int) int64 { return int64(n) * pathOpCost }
+
 // pathHeld returns what the path p holds, 0 for nil.
 func pathHeld(p *Path) int64 {
 	if p == nil {

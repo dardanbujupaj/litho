@@ -2,14 +2,11 @@ package ods
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
-	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -68,28 +65,5 @@ func TestNotes_CommentsOfTheirAnnotations(t *testing.T) {
 	doc, _ = read(t, data)
 	if doc.Sheets[0].Notes[0].Comment != nil {
 		t.Error("a note carries a comment the conversion does not write")
-	}
-}
-
-// TestNotes_CommentsCapped reaches typeset.MaxComments: past it a note
-// keeps printing as its sheet asks and writes no annotation, with a
-// warning.
-func TestNotes_CommentsCapped(t *testing.T) {
-	t.Parallel()
-	var sb strings.Builder
-	cell := `<table:table-cell><office:annotation><text:p>n</text:p></office:annotation></table:table-cell>`
-	for range typeset.MaxComments / 100 {
-		sb.WriteString(`<table:table-row>` + strings.Repeat(cell, 100) + `</table:table-row>`)
-	}
-	data := flat{body: table("A", sb.String()) + table("B", `<table:table-row>`+cell+`</table:table-row>`)}.bytes()
-	doc, w, err := Read(context.Background(), data, nil, office.Options{Comments: models.CommentsAnnotations})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := doc.Sheets[1].Notes; len(n) != 1 || n[0].Comment != nil || doc.Sheets[0].Notes[typeset.MaxComments-1].Comment == nil {
-		t.Errorf("the note past the cap: %+v", n)
-	}
-	if !hasWarning(w, warn.LimitReached) {
-		t.Errorf("no warning past the cap: %v", w)
 	}
 }

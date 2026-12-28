@@ -41,8 +41,7 @@ func TestValidate_StopsOnCancel(t *testing.T) {
 	if _, err := structElems(ctx, root, MaxStructElems); !errors.Is(err, context.Canceled) {
 		t.Errorf("structElems on a cancelled context = %v, want context.Canceled", err)
 	}
-	entries := 0
-	if err := v.outline(ctx, []Outline{{Title: "a", Dest: Dest{Page: 1}}}, 1, &entries, nil); !errors.Is(err, context.Canceled) {
+	if err := v.outline(ctx, []Outline{{Title: "a", Dest: Dest{Page: 1}}}, 1, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("outline on a cancelled context = %v, want context.Canceled", err)
 	}
 }

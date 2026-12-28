@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
@@ -24,10 +23,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxShapeRunes caps the characters of one shape's text. Anti-DoS guard,
-// not spec-mandated: a text box holds a few paragraphs.
-const maxShapeRunes = 8192
 
 // The defaults of a shape's text body (ECMA-376 Part 1, 21.1.2.1.1
 // bodyPr: insets of 0.1 inch left and right and 0.05 inch top and bottom;
@@ -148,8 +143,6 @@ func (r *reader) shapeTextOf(tb, style *ooxml.Element) *shapeText {
 		}
 	}
 	lst := tb.Child(ooxml.NSA, "lstStyle")
-	n := 0
-paras:
 	for _, p := range tb.Kids() {
 		if !p.Is(ooxml.NSA, "p") {
 			continue
@@ -173,9 +166,6 @@ paras:
 			default:
 				continue
 			}
-			if n += utf8.RuneCountInString(s); n > maxShapeRunes {
-				break paras
-			}
 			rPr := k.Child(ooxml.NSA, "rPr")
 			para.runs = append(para.runs, text.Run{Text: s, Style: r.runStyle(rPr, base)})
 			paint := r.runPaint(rPr, level.Child(ooxml.NSA, "defRPr"))
@@ -191,11 +181,6 @@ paras:
 			}
 		}
 		st.paras = append(st.paras, para)
-	}
-	if len(st.paras) > maxIndexedParagraphs {
-		// Too many paragraphs to index: the text keeps to its box, laid
-		// out whole on each page that shows it.
-		st.clips = true
 	}
 	st.reach, st.banded = st.pad()
 	return st
@@ -636,7 +621,7 @@ func (st *shapeText) layout(ctx context.Context, fonts *text.Fonts, box typeset.
 			}
 		}
 		idx.at[len(st.paras)] = cursor
-		if mem := limits.BudgetFrom(ctx); len(st.paras) <= maxIndexedParagraphs && mem.Take(int64(len(idx.at)), 8, "shape text index") && mem.Take(1, textIndexCost, "shape text index") {
+		if mem := limits.BudgetFrom(ctx); mem.Take(int64(len(idx.at)), 8, "shape text index") && mem.Take(1, textIndexCost, "shape text index") {
 			st.index.put(idx)
 		}
 		laid = true
@@ -899,11 +884,8 @@ func (p runPaint) drawEffects(ctx context.Context, ol *text.Outlines, t *typeset
 		Color:  t.Color, Text: true, Size: t.Size,
 	}
 	frags, notes, err := officefx.Under(ctx, src, p.fx, pixels)
-	if notes.Skipped {
-		late.add(warn.LimitReached, warn.Omitted, fmt.Sprintf("drawing text effects past %s are not drawn", effect.Caps()))
-	}
 	if notes.Reduced {
-		late.add(warn.LimitReached, warn.Approximated, fmt.Sprintf("drawing text effects past %d pixels a bitmap are drawn at a lower resolution", effect.MaxPixels))
+		late.add(warn.LimitReached, warn.Approximated, "drawing text effects past "+effect.Caps()+" are drawn at a lower resolution")
 	}
 	switch {
 	case limits.Stops(err):

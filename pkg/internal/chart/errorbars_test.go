@@ -25,7 +25,7 @@ func TestErrorAmounts_Kinds(t *testing.T) {
 		{"std err", ErrorBars{Kind: ErrorStdErr, Plus: 1}, 2, 2 / math.Sqrt(3), 2 / math.Sqrt(3)},
 		{"variance", ErrorBars{Kind: ErrorVariance, Plus: 1}, 2, 4, 4},
 	}
-	rd := &renderer{c: &Chart{}}
+	rd := &renderer{ctx: context.Background(), c: &Chart{}}
 	same := func(a, b float64) bool { return math.IsNaN(a) && math.IsNaN(b) || math.Abs(a-b) < 1e-9 }
 	for _, tt := range tests {
 		up, down := rd.errorAmounts(tt.e, vals, seriesErrorStats(tt.e, vals), tt.j)
@@ -60,7 +60,7 @@ func TestRender_SeriesWideErrorBarsStayLinear(t *testing.T) {
 	// once per point, that is about 2e9 reads here, seconds where once
 	// per series takes milliseconds.
 	green := typeset.Color{G: 1, A: 1}
-	vals := make([]float64, MaxPoints)
+	vals := make([]float64, manyPoints)
 	for i := range vals {
 		vals[i] = float64(i % 7)
 	}
@@ -81,8 +81,8 @@ func TestRender_SeriesWideErrorBarsStayLinear(t *testing.T) {
 				n++
 			}
 		})
-		if n != 2*MaxPoints {
-			t.Errorf("got %d error bars, want %d", n, 2*MaxPoints)
+		if n != 2*manyPoints {
+			t.Errorf("got %d error bars, want %d", n, 2*manyPoints)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Render does not return within 3 seconds")
@@ -90,12 +90,12 @@ func TestRender_SeriesWideErrorBarsStayLinear(t *testing.T) {
 }
 
 // TestRender_ScatterXValuesStayLinear draws a scatter series of
-// [MaxPoints] points with error bars both ways and a trend line: whether
+// [manyPoints] points with error bars both ways and a trend line: whether
 // the x data is numeric is read once a series, where once a point is about
 // 10^9 reads in each of the axes, the series, the error bars and the trend
 // line, seconds where once a series takes milliseconds.
 func TestRender_ScatterXValuesStayLinear(t *testing.T) {
-	vals := make([]Value, MaxPoints)
+	vals := make([]Value, manyPoints)
 	for i := range vals {
 		vals[i] = Num(float64(i%97) + 1)
 	}
@@ -143,7 +143,7 @@ func TestOfficeErrorRange(t *testing.T) {
 			c.Groups[0].Grouping = PercentStacked
 		}
 		c.Groups[0].Series[0].ErrorBars = []ErrorBars{{Kind: ErrorFixed, Plus: 4, Minus: 3, Up: true, Down: true}}
-		rd := &renderer{c: c}
+		rd := &renderer{ctx: context.Background(), c: c}
 		_, ys, _ := rd.dims(c.Groups[0])
 		if len(ys) != 1 || ys[0].lo != tc.lo || ys[0].hi != tc.hi {
 			t.Errorf("rules %v, percent %v: range %v to %v, want %v to %v", tc.rules, tc.pct, ys[0].lo, ys[0].hi, tc.lo, tc.hi)

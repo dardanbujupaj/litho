@@ -54,11 +54,6 @@ const (
 	excelTurnInset    = 1.1
 )
 
-// maxTurnedLines caps the lines a turned cell sets. Anti-DoS guard, not
-// spec-mandated: a turned cell shows a few lines, and a cell's text is
-// already capped at maxCellText characters.
-const maxTurnedLines = 256
-
 // turnedLine is one line of a turned cell's text: its characters and runs
 // and its width without its ending spaces.
 type turnedLine struct {
@@ -388,9 +383,6 @@ func (b *pageBuilder) turnedLines(d *display, f font, room float64) []turnedLine
 	width := func(from, to int) float64 { return b.turnedWidth(d, f, from, to) }
 	var out []turnedLine
 	add := func(from, to int) {
-		if len(out) >= maxTurnedLines {
-			return
-		}
 		l := turnedLine{text: d.text[from:to], w: width(from, to)}
 		if len(d.runs) > 0 {
 			l.runs = sliceRuns(d.runs, from, to)
@@ -398,7 +390,7 @@ func (b *pageBuilder) turnedLines(d *display, f font, room float64) []turnedLine
 		out = append(out, l)
 	}
 	from := 0
-	for len(out) < maxTurnedLines {
+	for {
 		stop := len(d.text)
 		if i := strings.IndexByte(d.text[from:], '\n'); i >= 0 {
 			stop = from + i

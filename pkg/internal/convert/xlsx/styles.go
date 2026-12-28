@@ -15,11 +15,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxStyleRecords caps the entries of each stylesheet table (number
-// formats, fonts, fills, borders, cell formats). Anti-DoS guard, not
-// spec-mandated: Excel stops at 64,000 cell formats and 512 fonts.
-const maxStyleRecords = 1 << 16
-
 // The default font of a font record that names no face or size, and of a
 // workbook that holds no font record: Excel prints them in Calibri at 11
 // points, the face and size of its own Normal style. ECMA-376 Part 1,
@@ -191,9 +186,6 @@ func (r *reader) readStyles(main string) error {
 		}
 	}
 	for _, c := range root.Child(nsMain, "numFmts").Kids() {
-		if len(s.numFmts) >= maxStyleRecords {
-			break
-		}
 		if !c.Is(nsMain, "numFmt") {
 			continue
 		}
@@ -212,9 +204,6 @@ func (r *reader) readStyles(main string) error {
 		s.knownFonts = v == "1" || v == "true"
 	}
 	for _, c := range fonts.Kids() {
-		if len(s.fonts) >= maxStyleRecords {
-			break
-		}
 		if c.Is(nsMain, "font") {
 			f := r.font(c)
 			if len(s.fonts) > 0 && !sized(c) {
@@ -224,17 +213,11 @@ func (r *reader) readStyles(main string) error {
 		}
 	}
 	for _, c := range root.Child(nsMain, "fills").Kids() {
-		if len(s.fills) >= maxStyleRecords {
-			break
-		}
 		if c.Is(nsMain, "fill") {
 			s.fills = append(s.fills, r.fill(c))
 		}
 	}
 	for _, c := range root.Child(nsMain, "borders").Kids() {
-		if len(s.borders) >= maxStyleRecords {
-			break
-		}
 		if c.Is(nsMain, "border") {
 			s.borders = append(s.borders, r.border(c))
 		}
@@ -243,17 +226,11 @@ func (r *reader) readStyles(main string) error {
 	s.cellXfs = r.xfs(root.Child(nsMain, "cellXfs"), true)
 	dxfs := root.Child(nsMain, "dxfs").Kids()
 	for _, d := range dxfs {
-		if len(s.dxfs) >= maxStyleRecords {
-			break
-		}
 		if d.Is(nsMain, "dxf") {
 			s.dxfs = append(s.dxfs, d)
 		}
 	}
 	for _, ts := range root.Child(nsMain, "tableStyles").Kids() {
-		if len(s.tables) >= maxStyleRecords {
-			break
-		}
 		if ts.Is(nsMain, "tableStyle") && attr(ts, "pivot") != "1" {
 			s.tables[attr(ts, "name")] = r.parseTableStyle(ts, dxfs, 0)
 		}
@@ -274,9 +251,6 @@ func (r *reader) readStyles(main string) error {
 func (r *reader) xfs(table *ooxml.Element, cell bool) []xf {
 	var out []xf
 	for _, c := range table.Kids() {
-		if len(out) >= maxStyleRecords {
-			break
-		}
 		if !c.Is(nsMain, "xf") {
 			continue
 		}
@@ -630,11 +604,6 @@ func (r *reader) fill(e *ooxml.Element) sheet.Fill {
 	return sheet.Fill{}
 }
 
-// maxGradientStops caps the stops a gradient fill keeps. Anti-DoS guard,
-// not spec-mandated: Excel's dialog sets at most ten, and each stop kept
-// costs a function in the PDF.
-const maxGradientStops = 64
-
 // gradient reads a gradientFill (ECMA-376 Part 1, 18.8.24): its type,
 // degree and inner rectangle, and its stops (18.8.38), ordered by
 // position and padded so that the first sits at 0 and the last at 1; a
@@ -654,7 +623,7 @@ func (r *reader) gradient(gf *ooxml.Element) *sheet.Gradient {
 	g.Left, g.Right, g.Top, g.Bottom = frac("left"), frac("right"), frac("top"), frac("bottom")
 	g.Right, g.Bottom = max(g.Right, g.Left), max(g.Bottom, g.Top)
 	for _, s := range gf.Kids() {
-		if !s.Is(nsMain, "stop") || len(g.Stops) >= maxGradientStops {
+		if !s.Is(nsMain, "stop") {
 			continue
 		}
 		p, err := strconv.ParseFloat(attr(s, "position"), 64)

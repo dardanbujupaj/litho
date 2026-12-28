@@ -46,11 +46,6 @@ const (
 	CompositeExclude
 )
 
-// maxMaskLayers caps the layers of a mask. Anti-DoS guard, not
-// spec-mandated: a mask of more than a handful of layers is rare, and each
-// layer costs a group in the output; past the cap the value is invalid.
-const maxMaskLayers = 32
-
 var (
 	maskModes = map[string]MaskMode{"match-source": MaskMatchSource, "alpha": MaskAlpha, "luminance": MaskLuminance}
 	// maskComposites names the <compositing-operator> keywords.
@@ -132,7 +127,7 @@ type MaskClip struct {
 // maskList parses a comma-separated list of one item per layer with item.
 func maskList[T any](v []token, item func([]token) (T, bool)) ([]T, bool) {
 	parts := splitCommas(v)
-	if len(parts) == 0 || len(parts) > maxMaskLayers {
+	if len(parts) == 0 {
 		return nil, false
 	}
 	out := make([]T, len(parts))
@@ -288,7 +283,7 @@ func maskProps() map[propID]propDef {
 // value.
 func expandMask(v []token, c *declCtx) ([]entry, bool) {
 	layers := splitCommas(v)
-	if len(layers) == 0 || len(layers) > maxMaskLayers {
+	if len(layers) == 0 {
 		return nil, false
 	}
 	images := make(maskImageSpecs, len(layers))

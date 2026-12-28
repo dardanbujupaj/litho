@@ -2,6 +2,7 @@ package html
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,7 +13,9 @@ import (
 	"testing/fstest"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // testServer serves routes, each a content type and a body, counting
@@ -163,43 +166,28 @@ func TestPrepare_ReportsHTTPFailures(t *testing.T) {
 	}
 }
 
-func TestResources_NetworkCaps(t *testing.T) {
+func TestResources_NetworkIsCharged(t *testing.T) {
 	t.Parallel()
-	big := strings.Repeat("a", 1024)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/huge" {
-			// One byte past the cap is enough to refuse it.
-			_, _ = io.CopyN(w, zeroReader{}, maxResourceBytes+1)
+			_, _ = io.CopyN(w, zeroReader{}, 1<<30)
 			return
 		}
-		_, _ = io.WriteString(w, big)
+		_, _ = io.WriteString(w, "a")
 	}))
 	t.Cleanup(ts.Close)
 	ctx := context.Background()
 	r := newResources(nil)
 	r.client = ts.Client()
-	if _, err := r.fetch(ctx, ts.URL+"/huge"); warningCode(err) != warn.LimitReached {
-		t.Errorf("huge: %v", err)
-	}
-	for i := range maxNetworkRequests - 1 {
+	for i := range 300 {
 		if _, err := r.fetch(ctx, fmt.Sprintf("%s/%d", ts.URL, i)); err != nil {
 			t.Fatalf("request %d: %v", i, err)
 		}
 	}
-	_, err := r.fetch(ctx, ts.URL+"/one-more")
-	if warningCode(err) != warn.LimitReached || !strings.Contains(err.Error(), "HTTP requests") {
-		t.Errorf("request past the cap: %v", err)
-	}
-	// A URL already fetched still answers from the cache.
-	if _, err := r.fetch(ctx, ts.URL+"/0"); err != nil {
-		t.Errorf("cached URL: %v", err)
-	}
-	// The total byte budget is shared with the files.
-	r = newResources(nil)
-	r.client = ts.Client()
-	r.read = maxTotalResourceBytes - 10
-	if _, err := r.fetch(ctx, ts.URL+"/x"); warningCode(err) != warn.LimitReached {
-		t.Errorf("past the budget: %v", err)
+	mctx, mem, done := limits.WithBudget(ctx, models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer done()
+	if _, err := r.fetch(mctx, ts.URL+"/huge"); !errors.Is(err, limits.ErrMemoryBudget) || mem.Err() == nil {
+		t.Errorf("a body that never ends: %v, budget %v", err, mem.Err())
 	}
 	// A cancelled context stops the fetch.
 	cctx, cancel := context.WithCancel(ctx)

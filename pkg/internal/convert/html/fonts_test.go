@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -220,23 +221,16 @@ p { font-size: 24px }</style>
 	}
 }
 
-func TestFontFace_TooManyFaces(t *testing.T) {
+func TestFontFace_ManyFaces(t *testing.T) {
 	t.Parallel()
 	var b strings.Builder
 	b.WriteString("<style>")
-	for range maxFontFaces + 1 {
-		b.WriteString("@font-face { font-family: Web; src: url(fonts/ahem.ttf) }\n")
+	for i := range 400 {
+		fmt.Fprintf(&b, "@font-face { font-family: Web%d; src: url(fonts/ahem.ttf) }\n", i)
 	}
-	b.WriteString("</style><p style='font-family: Web'>MARKX</p>")
-	doc := convertFonts(t, b.String())
-	n := 0
-	for _, w := range doc.Warnings {
-		if w.Code == warn.FontNotLoaded && strings.Contains(w.Message, "more than") {
-			n++
-		}
-	}
-	if n != 1 {
-		t.Errorf("%d limit warnings, want 1", n)
+	b.WriteString("</style><p style='font-family: Web399'>MARKX</p>")
+	if doc := convertFonts(t, b.String()); len(doc.Warnings) > 0 || !strings.HasPrefix(faceOfText(t, doc, "MARKX").Face.Key, "font-face:") {
+		t.Errorf("the last of 400 faces did not load: %v", doc.Warnings)
 	}
 }
 

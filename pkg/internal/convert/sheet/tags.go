@@ -7,6 +7,13 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
+// maxTableCells is the cells of a page past which its Table keeps the
+// elements the layout gave it, a TR for each row that shows something,
+// instead of a regular grid. Anti-DoS guard, not spec-mandated: the grid
+// costs a page its rows times its columns, empty ones too, and an A3 page at
+// the smallest zoom shows about 200 rows by 80 columns of default cells.
+const maxTableCells = 1 << 17
+
 // tagTable rebuilds the structure of a page's Table element, the first
 // Table among root's kids, as a regular table: one TR per row the page
 // prints that holds content, the repeated rows first, and in each one
@@ -37,7 +44,7 @@ import (
 // (ISO 32000-1, 14.8.2.2.2).
 //
 // The structure the engine built stays when the page holds more than
-// [maxPageCells] cells or when the cells it tagged do not match the
+// [maxTableCells] cells or when the cells it tagged do not match the
 // layout tree, and the cells set as plain text join it row by row
 // ([pageBuilder.attachPlain]).
 func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, frags []typeset.Fragment, links []typeset.Link) {
@@ -76,7 +83,7 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 	ats = append(ats, b.plainAt...)
 	elems = append(elems, b.plainElems...)
 	rows, cols := b.printedRows(), b.printedCols()
-	if len(rows) == 0 || len(cols) == 0 || len(rows) > maxPageCells/len(cols) {
+	if len(rows) == 0 || len(cols) == 0 || len(rows) > maxTableCells/len(cols) {
 		b.attachPlain(tbl)
 		return
 	}
@@ -134,7 +141,7 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 	}
 	rows = kept
 	cellAt := map[[2]int]*typeset.StructElem{}
-	taken := make([]bool, len(rows)*len(cols)) // fits int: len(rows) <= maxPageCells/len(cols) (2^17), line 63; rows only shrink
+	taken := make([]bool, len(rows)*len(cols)) // fits int: len(rows) <= maxTableCells/len(cols) (2^17), line 63; rows only shrink
 	var placed []placedCell
 	trs := make([]*typeset.StructElem, len(rows))
 	for i := range rows {
@@ -475,7 +482,7 @@ func nearestCell(key func(r, c int) [2]int, rows, cols []int, at [2]int) [2]int 
 func (b *pageBuilder) printedRows() []int {
 	var out []int
 	add := func(bd band) {
-		for r := bd.first; r <= bd.last && len(out) < maxPageCells; r++ {
+		for r := bd.first; r <= bd.last && len(out) < maxTableCells; r++ {
 			if !b.g.rowHidden(r) {
 				out = append(out, r)
 			}
@@ -493,7 +500,7 @@ func (b *pageBuilder) printedRows() []int {
 func (b *pageBuilder) printedCols() []int {
 	var out []int
 	add := func(bd band) {
-		for c := bd.first; c <= bd.last && len(out) < maxPageCells; c++ {
+		for c := bd.first; c <= bd.last && len(out) < maxTableCells; c++ {
 			if !b.g.colHidden(c) {
 				out = append(out, c)
 			}

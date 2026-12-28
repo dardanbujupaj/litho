@@ -76,11 +76,9 @@ func (c *Computed) legendIn(n *html.Node, depth int) *html.Node {
 	return nil
 }
 
-// maxContentsDepth bounds how many nested elements of display: contents
-// the search for a rendered legend goes through. Anti-DoS guard, not
-// spec-mandated: the search runs once a fieldset, and a legend under more
-// than 32 such elements in one fieldset is no real document's.
-const maxContentsDepth = 32
+// maxContentsDepth is the deepest the search for a rendered legend goes through
+// elements of display: contents: the depth no document reaches.
+const maxContentsDepth = limits.MaxWalkDepth
 
 // Blockify returns the block-level equivalent of the display value d
 // (CSS Display 3, 2.7), d itself when it is block-level already.

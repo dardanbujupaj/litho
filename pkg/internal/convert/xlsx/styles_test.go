@@ -166,7 +166,7 @@ func TestRead_Fills(t *testing.T) {
 }
 
 // TestRead_GradientFills checks a gradient fill's type, degree, inner
-// rectangle and stops, sorted, padded to 0 and 1 and capped.
+// rectangle and stops, sorted, padded to 0 and 1, whatever their count.
 func TestRead_GradientFills(t *testing.T) {
 	t.Parallel()
 	var many strings.Builder
@@ -187,7 +187,7 @@ func TestRead_GradientFills(t *testing.T) {
 	if g == nil || !g.Path || g.Left != 0.5 || g.Right != 0.5 || g.Top != 1 || g.Bottom != 1 {
 		t.Errorf("path %+v", g)
 	}
-	if g = styleOf(t, doc, 2).Fill.Gradient; g == nil || len(g.Stops) != maxGradientStops+1 {
+	if g = styleOf(t, doc, 2).Fill.Gradient; g == nil || len(g.Stops) != 10001 {
 		t.Errorf("many stops: %d kept", len(g.Stops))
 	}
 }

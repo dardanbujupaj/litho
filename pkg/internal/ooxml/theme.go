@@ -28,11 +28,6 @@ type Theme struct {
 	FillStyles []*Element
 }
 
-// maxThemeStyles bounds the fills a theme's fill style list holds for
-// the converters. Anti-DoS guard, not spec-mandated: Office writes three,
-// and a reference past the bound draws the reference's colour.
-const maxThemeStyles = 64
-
 // FontScheme is one font collection of a theme (ECMA-376 Part 1,
 // 20.1.4.1.24 majorFont, 20.1.4.1.25 minorFont).
 type FontScheme struct {
@@ -62,7 +57,7 @@ func ParseTheme(root *Element) *Theme {
 		}
 	}
 	for _, f := range elems.Child(NSA, "fmtScheme").Child(NSA, "fillStyleLst").Kids() {
-		if f.Space == NSA && len(t.FillStyles) < maxThemeStyles {
+		if f.Space == NSA {
 			t.FillStyles = append(t.FillStyles, f)
 		}
 	}

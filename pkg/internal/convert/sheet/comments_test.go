@@ -6,7 +6,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // TestCommentMarks_AtTheCellsTopRightCorner holds where a note's
@@ -42,14 +41,13 @@ func TestCommentMarks_AtTheCellsTopRightCorner(t *testing.T) {
 	}
 }
 
-// TestCommentMarks_CappedPerPage reaches typeset.MaxCommentMarksPerPage:
-// a page whose cells hold more notes writes that many annotations, and
-// warns of the rest.
-func TestCommentMarks_CappedPerPage(t *testing.T) {
+// TestCommentMarks_ManyOnAPage checks that a page whose cells hold thousands
+// of notes writes the annotation of every one.
+func TestCommentMarks_ManyOnAPage(t *testing.T) {
 	const cols = 64
 	sh := &Sheet{Name: "S", DefaultColumnWidth: 4, DefaultRowHeight: 4}
 	sh.Page = a4()
-	n := typeset.MaxCommentMarksPerPage + 10
+	n := 2058
 	for i := range n {
 		sh.Notes = append(sh.Notes, Note{Row: i / cols, Column: i % cols, Text: "n", Comment: &typeset.Comment{Text: "n"}})
 	}
@@ -58,15 +56,11 @@ func TestCommentMarks_CappedPerPage(t *testing.T) {
 	if len(out.Pages) != 1 {
 		t.Fatalf("%d pages, want the notes' cells on one", len(out.Pages))
 	}
-	if got := len(out.Pages[0].Comments); got != typeset.MaxCommentMarksPerPage {
-		t.Errorf("%d marks, want the cap %d", got, typeset.MaxCommentMarksPerPage)
+	if got := len(out.Pages[0].Comments); got != n {
+		t.Errorf("%d marks, want %d", got, n)
 	}
-	warned := false
-	for _, w := range out.Warnings {
-		warned = warned || w.Code == warn.LimitReached
-	}
-	if !warned {
-		t.Errorf("no warning of the notes past the cap: %v", out.Warnings)
+	if len(out.Warnings) != 0 {
+		t.Errorf("warnings %v, want none", out.Warnings)
 	}
 }
 

@@ -2,9 +2,11 @@ package xlsx
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -271,6 +273,50 @@ func TestRead_HyperlinksWholeColumns(t *testing.T) {
 	doc, _ := readBytes(t, oneSheet(t, `<sheetData><row r="1048576"><c r="A1048576"><v>1</v></c></row></sheetData><hyperlinks>`+links+`</hyperlinks>`))
 	if c, _ := cellAt(doc.Sheets[0], 1048575, 0); c.Href != "#top" {
 		t.Errorf("last cell links %q, want #top", c.Href)
+	}
+}
+
+// TestRead_HyperlinksOverOneAnother checks that the last link over a cell is
+// the one it has, before the one its formula makes, whatever links cover it,
+// and that links over the same rows cost no more than one.
+func TestRead_HyperlinksOverOneAnother(t *testing.T) {
+	t.Parallel()
+	var rows, links strings.Builder
+	const n = 3000
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d"><f>HYPERLINK("https://example.com/")</f><v>1</v></c><c r="B%d"><v>1</v></c><c r="C%d"><f>HYPERLINK("https://example.com/")</f><v>1</v></c></row>`, i, i, i, i)
+	}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	want := make([][2]string, n+1)
+	for i := range 20_000 {
+		first, last := 1+rnd.IntN(n), 1+rnd.IntN(n)
+		columns := []string{"A", "B"}[:1+rnd.IntN(2)]
+		if i >= 200 {
+			first, last, columns = 100, 2900, []string{"A"}
+		} else if i%2 == 0 {
+			last = first + i%40
+		}
+		if first > last {
+			first, last = last, first
+		}
+		fmt.Fprintf(&links, `<hyperlink ref="A%d:%s%d" location="l%d"/>`, first, columns[len(columns)-1], last, i)
+		if i < 200 || i == 19_999 {
+			for r := first; r <= min(last, n); r++ {
+				for c := range columns {
+					want[r][c] = fmt.Sprintf("#l%d", i)
+				}
+			}
+		}
+	}
+	start := time.Now()
+	doc, _ := readBytes(t, oneSheet(t, `<sheetData>`+rows.String()+`</sheetData><hyperlinks>`+links.String()+`</hyperlinks>`))
+	t.Log(time.Since(start))
+	for r := 1; r <= n; r++ {
+		for c, w := range []string{cmp.Or(want[r][0], "https://example.com/"), want[r][1], "https://example.com/"} {
+			if got, _ := cellAt(doc.Sheets[0], r-1, c); got.Href != w {
+				t.Fatalf("row %d, column %d links %q, want %q", r, c, got.Href, w)
+			}
+		}
 	}
 }
 

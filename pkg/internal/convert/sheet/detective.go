@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -47,28 +48,18 @@ const (
 	traceIconTo    = 25.342
 )
 
-// The caps of the arrows a sheet's traces draw. Anti-DoS guards, not
-// spec-mandated: a sheet audited by hand shows tens of arrows, and each
-// level of a trace visits the cells the last one reached.
+// traceArrowCost and traceRefCost are the bytes an arrow and a formula's
+// reference hold, and traceCellCost those of a formula cell a trace has
+// reached, charged to the conversion's budget.
 const (
-	// maxTraceArrows caps the arrows of one sheet.
-	maxTraceArrows = 4096
-	// maxTraceVisits caps the cells the traces of one sheet visit, ranges
-	// read cell by cell included.
-	maxTraceVisits = 65536
-	// maxTraceFormulas caps the formulas a dependents trace reads, over
-	// the whole book.
-	maxTraceFormulas = 100_000
-	// maxTraceRefs caps the references read in one formula.
-	maxTraceRefs = 256
+	traceArrowCost = 256
+	traceRefCost   = 48
+	traceCellCost  = 64
 )
 
-// traceArrowCost and traceRefCost are the bytes an arrow and a formula's
-// reference hold, charged to the conversion's budget.
-const (
-	traceArrowCost = 64
-	traceRefCost   = 48
-)
+// traceVisitsPerCheck is how many cells and formulas the traces of a sheet
+// visit between two checks of the context.
+const traceVisitsPerCheck = 4096
 
 // arrowKind is what a trace arrow starts or ends at.
 type arrowKind uint8
@@ -127,6 +118,8 @@ type traceState struct {
 	visits int
 	arrows []traceArrow
 	seen   map[traceArrow]bool
+	// failed holds the cells of an error an arrow of errors starts from.
+	failed map[[2]int]bool
 }
 
 // traceArrows returns the arrows the traces of the sheet g shows draw, as
@@ -197,35 +190,46 @@ func (b *builder) traceArrows(g *grid) []traceArrow {
 			l.errs = true
 		}
 	}
-	ts := &traceState{b: b, g: g, s: s, seen: map[traceArrow]bool{}}
+	ts := &traceState{b: b, g: g, s: s, seen: map[traceArrow]bool{}, failed: map[[2]int]bool{}}
 	for _, l := range order {
 		ts.precedents(l.cell, l.prec)
 		ts.dependents(l.cell, l.deps)
 		if l.errs {
-			ts.errors(l.cell, 0)
+			ts.errors(l.cell)
 		}
 	}
 	b.traces.arrows[sh] = ts.arrows
 	return ts.arrows
 }
 
-// add records an arrow once, false when the caps are reached.
+// add records an arrow once, false when the budget does not hold it.
 func (ts *traceState) add(a traceArrow) bool {
-	if len(ts.arrows) >= maxTraceArrows || !limits.BudgetFrom(ts.b.ctx).Take(1, traceArrowCost, "trace arrows") {
+	if ts.seen[a] {
+		return true
+	}
+	if !limits.BudgetFrom(ts.b.ctx).Take(1, traceArrowCost, traceName) {
 		return false
 	}
-	if !ts.seen[a] {
-		ts.seen[a] = true
-		ts.arrows = append(ts.arrows, a)
-	}
+	ts.seen[a] = true
+	ts.arrows = append(ts.arrows, a)
 	return true
 }
 
-// visit counts a visited cell, false past maxTraceVisits.
+// visit counts a visited cell, false once the conversion stops.
 func (ts *traceState) visit() bool {
 	ts.visits++
-	return ts.visits <= maxTraceVisits
+	return ts.visits%traceVisitsPerCheck != 0 || ts.b.ctx.Err() == nil
 }
+
+// reach records the formula cell k as reached by a trace, false when the
+// budget does not hold it.
+func (ts *traceState) reach(done map[[2]int]bool, k [2]int) bool {
+	done[k] = true
+	return limits.BudgetFrom(ts.b.ctx).Take(1, traceCellCost, traceName)
+}
+
+// traceName is what a refusal calls what the traces of a sheet hold.
+const traceName = "trace arrows"
 
 // precedents draws n levels of the arrows into cell from the cells its
 // formula reads.
@@ -250,22 +254,23 @@ func (ts *traceState) precedents(cell [2]int, n int) {
 				if ref.other {
 					continue
 				}
-				for r := ref.rg.FirstRow; r <= ref.rg.LastRow; r++ {
-					for c := ref.rg.FirstColumn; c <= ref.rg.LastColumn; c++ {
-						if !ts.visit() {
-							return
-						}
-						k := [2]int{r, c}
-						if done[k] || ts.formula(r, c) == "" {
-							continue
-						}
-						done[k] = true
-						next = append(next, k)
+				for k, c := range ts.g.stored(ref.rg) {
+					if !ts.visit() {
+						return
 					}
+					if done[k] || c.Formula == "" {
+						continue
+					}
+					if !ts.reach(done, k) {
+						return
+					}
+					next = append(next, k)
 				}
 			}
 		}
-		frontier = next
+		if frontier = next; len(frontier) == 0 {
+			return
+		}
 	}
 }
 
@@ -307,48 +312,65 @@ func (ts *traceState) dependents(cell [2]int, n int) {
 						return
 					}
 					if k := [2]int{f.row, f.col}; !done[k] {
-						done[k] = true
+						if !ts.reach(done, k) {
+							return
+						}
 						next = append(next, k)
 					}
 				}
 			}
 		}
-		frontier = next
+		if frontier = next; len(frontier) == 0 {
+			return
+		}
 	}
 }
 
 // errors draws the arrows into cell from the cells of its sheet that
 // hold an error, then into those from theirs, as far as the errors go.
-func (ts *traceState) errors(cell [2]int, depth int) {
-	if depth >= maxFormulaDepth {
-		return
+func (ts *traceState) errors(cell [2]int) {
+	waiting := [][2]int{cell}
+	for len(waiting) > 0 {
+		last := len(waiting) - 1
+		at := waiting[last]
+		if waiting = waiting[:last]; !ts.errorsInto(at, &waiting) {
+			return
+		}
 	}
+}
+
+// errorsInto draws the arrows into cell from the cells it reads that hold an
+// error and adds those met for the first time to waiting, the first one last;
+// false once the conversion stops.
+func (ts *traceState) errorsInto(cell [2]int, waiting *[][2]int) bool {
+	from := len(*waiting)
 	for _, ref := range ts.refsOf(cell) {
 		if ref.other {
 			continue
 		}
-		for r := ref.rg.FirstRow; r <= ref.rg.LastRow; r++ {
-			for c := ref.rg.FirstColumn; c <= ref.rg.LastColumn; c++ {
-				if !ts.visit() {
-					return
-				}
-				if !ts.isError(r, c) {
-					continue
-				}
-				a := traceArrow{kind: cellArrow, from: Range{FirstRow: r, FirstColumn: c, LastRow: r, LastColumn: c}, to: cell, err: true}
-				if ref.rg.FirstRow != ref.rg.LastRow || ref.rg.FirstColumn != ref.rg.LastColumn {
-					a = traceArrow{kind: rangeArrow, from: ref.rg, to: cell, err: true}
-				}
-				known := ts.seen[a]
-				if !ts.add(a) {
-					return
-				}
-				if !known {
-					ts.errors([2]int{r, c}, depth+1)
-				}
+		for k, c := range ts.g.stored(ref.rg) {
+			if !ts.visit() {
+				return false
 			}
+			if c.Value.Kind != Error {
+				continue
+			}
+			a := traceArrow{kind: cellArrow, from: Range{FirstRow: k[0], FirstColumn: k[1], LastRow: k[0], LastColumn: k[1]}, to: cell, err: true}
+			if ref.rg.FirstRow != ref.rg.LastRow || ref.rg.FirstColumn != ref.rg.LastColumn {
+				a = traceArrow{kind: rangeArrow, from: ref.rg, to: cell, err: true}
+			}
+			known := ts.seen[a]
+			if !ts.add(a) {
+				return false
+			}
+			if !known || a.kind == rangeArrow && !ts.failed[k] {
+				*waiting = append(*waiting, k)
+			}
+			ts.failed[k] = true
 		}
 	}
+	slices.Reverse((*waiting)[from:])
+	return true
 }
 
 // formula returns the formula of the cell at, "" for none.
@@ -380,7 +402,7 @@ func inRange(rg Range, at [2]int) bool {
 }
 
 // tracedFormulas returns the formulas of the book with their references,
-// read once, at most maxTraceFormulas.
+// read once.
 func (b *builder) tracedFormulas() []tracedFormula {
 	if b.traces.indexed {
 		return b.traces.formulas
@@ -395,9 +417,6 @@ func (b *builder) tracedFormulas() []tracedFormula {
 				if c.Formula == "" {
 					continue
 				}
-				if len(b.traces.formulas) >= maxTraceFormulas {
-					return b.traces.formulas
-				}
 				refs := b.formulaRefs(c.Formula, s)
 				if !limits.BudgetFrom(b.ctx).Take(int64(len(refs)+1), traceRefCost, "trace references") {
 					return b.traces.formulas
@@ -411,7 +430,7 @@ func (b *builder) tracedFormulas() []tracedFormula {
 
 // formulaRefs returns the references of the formula f of a cell of sheet
 // s: the addresses between its brackets outside its strings (ODF 1.3 Part
-// 4, 5.8 and 5.4), at most maxTraceRefs; a reference to another
+// 4, 5.8 and 5.4); a reference to another
 // document, or to a sheet the book does not hold, is left out.
 func (b *builder) formulaRefs(f string, s int) []traceRef {
 	var out []traceRef
@@ -423,7 +442,7 @@ func (b *builder) formulaRefs(f string, s int) []traceRef {
 		}
 		return -1
 	}
-	for i := 0; i < len(f) && len(out) < maxTraceRefs; i++ {
+	for i := 0; i < len(f); i++ {
 		switch f[i] {
 		case '"':
 			// A string ends at a lone quotation mark; two stand for one.
@@ -475,6 +494,12 @@ func (b *pageBuilder) traceFrags(regs []*region) []typeset.Fragment {
 			}
 			return x, rg.y(g, r) + float64(h/2), true
 		}
+		// shows reports a box from (x1, y1) to (x2, y2), or the reverse, that
+		// a line along its edges or across it draws in the region.
+		shows := func(x1, y1, x2, y2 float64) bool {
+			const pad = traceHead + traceDot + traceRangeLine
+			return min(x1, x2)-pad <= rg.x0+rg.w && max(x1, x2)+pad >= rg.x0 && min(y1, y2)-pad <= rg.y0+rg.h && max(y1, y2)+pad >= rg.y0
+		}
 		for _, a := range arrows {
 			color := typeset.Color{B: 1, A: 1}
 			if a.err {
@@ -514,9 +539,12 @@ func (b *pageBuilder) traceFrags(regs []*region) []typeset.Fragment {
 				width = traceRangeLine
 				x1, y1 := rg.x(g, a.from.FirstColumn), rg.y(g, a.from.FirstRow)
 				x2, y2 := rg.x(g, a.from.LastColumn+1), rg.y(g, a.from.LastRow+1)
+				if !shows(min(x1, x2, fx, tx), min(y1, fy, ty), max(x1, x2, fx, tx), max(y2, fy, ty)) {
+					continue
+				}
 				content = append(content, &typeset.Path{Ops: rectOps(min(x1, x2), y1, max(x1, x2)-min(x1, x2), y2-y1), Stroke: &typeset.Stroke{Color: color, Width: traceBoxLine}})
 			case cellArrow:
-				if !ok || !ok2 {
+				if !ok || !ok2 || !shows(fx, fy, tx, ty) {
 					continue
 				}
 			}

@@ -262,14 +262,16 @@ func (k convertKind) name() string {
 //     converts the document.
 //   - A cap on the source: its bytes past
 //     [models.Limits.MaxConvertInputBytes], its pages past
-//     [models.Limits.MaxConvertPages] ([ErrConvertTooManyPages]), the cells
-//     of a workbook past 1,000,000, the files merged with an email past 100
+//     [models.Limits.MaxConvertPages] ([ErrConvertTooManyPages]), the files merged with an email past 100
 //     ([WithEmailAttachments]), whose rest the PDF would miss, or a
 //     structure past a cap set far above real documents, such as elements
-//     nested deeper than [models.Limits.MaxConvertDepth] or HTML elements
-//     deeper than 512, which wraps [ErrConvertInputTooLarge] with a message
-//     naming the cap. A source that is not a document of its format fails with
-//     [ErrConvertMalformed]; any bytes are a text, a CSV, an HTML or a
+//     nested deeper than [models.Limits.MaxConvertDepth], HTML elements
+//     deeper than 512, Markdown blocks deeper than 64 or a paragraph of more
+//     than 65,536 runs of one style, which wraps [ErrConvertInputTooLarge]
+//     with a message naming the cap. So does a picture past
+//     [models.Limits.MaxImagePixels] whose format cannot be read reduced,
+//     with [ErrImageTooLarge] beside it. A source that is not a document of
+//     its format fails with [ErrConvertMalformed]; any bytes are a text, a CSV, an HTML or a
 //     Markdown source, no bytes among them, which print one blank page as a
 //     document without content of any format does. An option out of range
 //     fails with [ErrInvalidConvertOptions]. [IsInvalidInput] reports each
@@ -278,20 +280,18 @@ func (k convertKind) name() string {
 //     usable font ([ErrConvertNoFonts]), the context ending. [IsInvalidInput]
 //     reports none of them.
 //
-// Where a field of [models.Limits] raises the limit reached, the error is a
-// [LimitError] that names it.
+// Where a field of [models.Limits] raises the limit reached, and is not at
+// its ceiling yet, the error is a [LimitError] that names it.
 //
-// Other caps cut what lies past them and the conversion goes on: a
-// picture past [models.Limits.MaxImagePixels], drawn reduced where its
-// format allows, else left out (under [WithStrictLimits] it fails the
-// conversion with [ErrConvertInputTooLarge] instead), the resources of an HTML
-// source past the counts of [WithResources], the rows and columns past a
-// sheet's size, the comments and
-// index entries past the counts their
-// options state, the form fields past the counts of [WithFormFields], a
-// paragraph's tab stops past 64, a CSS
-// font-family list's families past 64. Each cut is reported with a
-// warning, most as a [models.WarningLimitReached].
+// Content past a limit is not left out. Some caps draw it another way and the
+// conversion goes on, with a [models.WarningLimitReached]: a PNG or JPEG past
+// [models.Limits.MaxImagePixels] is drawn reduced, clips and blending nested
+// too deep are drawn without the inner ones, a document is written without
+// tags. Under [WithStrictLimits] each fails the conversion instead.
+//
+// DOCX, ODT, PPTX and ODP sources still lose what lies past a few counts,
+// with a warning: the comments, the index entries and the form fields past
+// those their options state, and a paragraph's tab stops past 64.
 //
 // # Not supported
 //
@@ -625,22 +625,20 @@ func wordProcessingConfig(opts []WordProcessingOption) convertConfig {
 // spreadsheet prints the pages that hold something alone, as LibreOffice
 // Calc does.
 //
-// A workbook of more than 1,000,000 cells, those a repeated row or column of
-// an OpenDocument spreadsheet stands for included, fails with
-// [ErrConvertInputTooLarge]: a PDF cut there would miss the rest. An XLSX
-// file, and each part of an OpenDocument one, holds at most 2,000,000 XML
-// elements, which fails first, with the same error, for an XLSX sheet of more
-// than about 950,000 numbers in ten columns.
-//
 // Each cell is charged to [models.Limits.MaxConvertMemoryBytes] as it is
-// read, and so are its tags. Under the default budget an XLSX workbook of
+// read, those a repeated row or column of an OpenDocument spreadsheet stands
+// for included, and so are its tags. Under the default budget an XLSX workbook of
 // more than about 810,000 short numbers in ten columns is written without
 // tags (see [Conversion]), and an OpenDocument one, whose XML is held while
 // its cells are read, of more than about 510,000. A workbook the budget does
 // not hold without them either fails with [ErrConvertMemoryBudget]: an
-// OpenDocument one of more than about 670,000 cells, unless the file repeats
-// cells or rows, which cost no XML. A sheet prints, as Excel and Calc do, at
-// most 1,048,576 rows of 16,384 columns.
+// XLSX one of more than about 1,300,000 cells, and an OpenDocument one of
+// more than about 670,000, unless the file repeats cells or rows, which cost
+// no XML. Nothing of a workbook the budget holds is
+// left out for its number or its length: every sheet, row, drawing,
+// conditional format, note and form field is read, and every character of a
+// cell. A sheet holds, as Excel's and Calc's do, 1,048,576 rows of 16,384
+// columns.
 //
 // The notes of a sheet's cells print where its page setup asks, as its
 // application prints them, and nowhere when it asks for none, the
@@ -694,14 +692,12 @@ func spreadsheetConfig(opts []SpreadsheetOption) convertConfig {
 // The sheet prints on the paper of [WithPaper], else of [WithDefaultPaper],
 // with a page footer, "Page" and the page number, and no header.
 //
-// A control character other than a tab or a line break is dropped. The sheet holds at most 1,048,576 rows of 16,384 fields,
-// Calc's sheet size, and a field at most 65,536 bytes: what lies past them
-// is left out with a [models.WarningLimitReached]. A file of more than
-// 1,000,000 fields that hold something fails with [ErrConvertInputTooLarge],
-// as a workbook does ([FromXLSX]). The default memory budget
-// holds that many short numbers and words, written without tags (see
-// [Conversion]); a file a lower budget does not hold without them either
-// fails with [ErrConvertMemoryBudget]. Any bytes convert: an empty file is a
+// A control character other than a tab or a line break is dropped. Every row,
+// every field of it and every character of a field prints, past the rows and
+// columns of a spreadsheet's sheet too. The default memory budget holds more
+// than 1,000,000 fields of short numbers and words, written without tags (see
+// [Conversion]); a file the budget does not hold without them either fails
+// with [ErrConvertMemoryBudget]. Any bytes convert: an empty file is a
 // sheet without a cell, which prints one page.
 func FromCSV(src io.Reader, opts ...CSVOption) *Conversion {
 	var cfg convertConfig
@@ -866,29 +862,28 @@ func presentationConfig(opts []PresentationOption) convertConfig {
 // A source that is no image of these formats, or whose bytes do not read as
 // its format, fails with [ErrConvertMalformed]. A source past
 // [models.Limits.MaxConvertInputBytes] fails with [ErrConvertInputTooLarge],
-// and so do a gzip-compressed file that expands past it and an SVG file past
-// 16 MiB, expanded or not. A bitmap inside a metafile past
-// [models.Limits.MaxImagePixels] is left out with a warning.
+// and so does a gzip-compressed file that expands past it. So do the bitmaps
+// of a metafile, one past [models.Limits.MaxImagePixels] or all of them past
+// four times it.
 // A PNG that is not interlaced or a JPEG past
 // [models.Limits.MaxImagePixels], or whose decoded pixels alone pass
 // [models.Limits.MaxConvertMemoryBytes], is drawn reduced at its size on the
 // page, with a [models.WarningLimitReached] warning; a picture of another
-// format past MaxImagePixels fails with [ErrConvertInputTooLarge] and
-// [ErrImageTooLarge], before any of its pixels is decoded: a document that
-// holds such a picture leaves it out and prints the rest, and here there is
-// no rest. Under [WithStrictLimits] a PNG or JPEG past
-// MaxImagePixels fails the same way, and one whose decoded pixels pass
-// the budget fails with [ErrConvertMemoryBudget]. A page of a TIFF file that
-// does not read, or past MaxImagePixels, is left out with a warning when
-// another page prints, and still counts against
+// format past MaxImagePixels, one page of a TIFF file included, fails with
+// [ErrConvertInputTooLarge] and [ErrImageTooLarge], before any of its pixels
+// is decoded, as a document that holds such a picture does. Under
+// [WithStrictLimits] a PNG or JPEG past MaxImagePixels fails the same way,
+// and one whose decoded pixels pass the budget fails with
+// [ErrConvertMemoryBudget]. A page of a TIFF file that does not read is left
+// out with a warning when another page prints, and still counts against
 // [models.Limits.MaxConvertPages]. Fonts are read for an SVG file's text alone: any other
 // file converts without one, where every other conversion fails with
 // [ErrConvertNoFonts].
-// An SVG file whose entities expand past 16 MiB, or that declares more
-// than 4,096 of them, fails with [ErrConvertInputTooLarge] before the
-// expansion is held; one whose entity references set off more than ten
-// expansions from one reference, as one that refers to itself does,
-// fails with [ErrConvertMalformed], as Chromium refuses it.
+// What an SVG file draws, and what its entities expand to, is charged to
+// [models.Limits.MaxConvertMemoryBytes] before it is held; a file whose
+// entity references set off more than ten expansions from one reference, as
+// one that refers to itself does, fails with [ErrConvertMalformed], as
+// Chromium refuses it.
 func FromImage(src io.Reader, opts ...ImageOption) *Conversion {
 	var cfg convertConfig
 	for _, o := range opts {
@@ -947,10 +942,10 @@ type convertEnv struct {
 // run converts c's source and writes the PDF to dst (see
 // [Conversion.WriteTo]).
 func (c *Conversion) run(ctx context.Context, dst io.Writer, env convertEnv) (_ *models.ConvertReport, err error) {
-	defer func() { err = limitError(err) }()
 	if c == nil {
 		return nil, fmt.Errorf("converting: nil conversion: %w", ErrNilSource)
 	}
+	defer func() { err = limitError(err, c.cfg.limits) }()
 	o := c.cfg
 	if o.logger == nil {
 		o.logger = env.logger
@@ -1168,6 +1163,13 @@ func (c *Conversion) convert(ctx context.Context, dst io.Writer, o convertConfig
 	}
 	tail := *doc
 	tail.Pages = nil
+	if o.strictLimits {
+		for _, w := range tail.Warnings {
+			if w.Code == warn.LimitReached {
+				return nil, fmt.Errorf("converting %s: %w: %s", name, ErrConvertInputTooLarge, warn.Message(w.Message))
+			}
+		}
+	}
 	if err := stream.Close(ctx, &tail, dst); err != nil {
 		if errors.Is(err, ErrInvalidConvertOptions) {
 			// A page range the laid-out document has no pages for is refused

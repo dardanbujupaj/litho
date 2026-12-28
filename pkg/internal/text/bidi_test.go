@@ -257,6 +257,28 @@ func TestBidiCut(t *testing.T) {
 	}
 }
 
+// TestGraphemeCut checks that a cut falls before a grapheme that starts near
+// it and within a grapheme longer than a piece, which is cut into as few
+// pieces as other text.
+func TestGraphemeCut(t *testing.T) {
+	t.Parallel()
+	near := []rune(strings.Repeat("x", 90) + strings.Repeat("\u0301", 30))
+	if got := graphemeCut(near, 100, 50); got != 89 {
+		t.Errorf("a mark near its letter is cut at %d, want 89", got)
+	}
+	long := []rune("a" + strings.Repeat("\u200d", 2*maxBidiRunes))
+	if got := graphemeCut(long, 100, 50); got != 100 {
+		t.Errorf("a long grapheme is cut at %d, want 100", got)
+	}
+	pieces := 0
+	for start := 0; start < len(long); pieces++ {
+		start = bidiCut(long, start, len(long))
+	}
+	if pieces != 3 {
+		t.Errorf("a grapheme of %d characters is resolved in %d pieces, want 3", len(long), pieces)
+	}
+}
+
 // TestResolveLevels_Pieces checks a right-to-left paragraph longer than
 // maxBidiRunes: Hebrew words then European digits resolve in pieces, the
 // letters at level 1 and the digits at level 2 as in one paragraph, and a

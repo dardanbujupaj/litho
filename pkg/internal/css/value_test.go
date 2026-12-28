@@ -8,7 +8,7 @@ import (
 
 // oneValue tokenizes src into its significant component values.
 func oneValue(src string) []token {
-	l, _ := parseComponentValues(src)
+	l, _ := parseComponentValues(src, nil)
 	return significant(l)
 }
 

@@ -724,20 +724,20 @@ func (rd *renderer) dims(g0 *Group) (*dim, []*dim, map[*Group]*dim) {
 					x.format = cats.Format
 				}
 				xAt := xValues(cats)
-				for i := range min(vals.Len(), MaxPoints) {
+				for i := range vals.Len() {
 					xv, ok := xAt(i)
 					if _, vok := vals.number(i); ok && vok {
 						x.lo, x.hi = math.Min(x.lo, xv), math.Max(x.hi, xv)
 					}
 				}
 				if rd.office() {
-					officeTrendRange(s, vals, cats, x, y)
+					officeTrendRange(rd.ctx, s, vals, cats, x, y)
 				}
 			} else {
-				x.n = min(max(x.n, vals.Len(), cats.Len()), MaxPoints)
+				x.n = max(x.n, vals.Len(), cats.Len())
 				if x.names == nil && cats.Len() > 0 {
 					xCats = cats
-					for i := range min(cats.Len(), MaxPoints) {
+					for i := range cats.Len() {
 						x.names = append(x.names, cats.labelAs(i, x.format, c.Locale))
 					}
 					if len(cats.Levels) > 0 && !rd.office() {
@@ -890,11 +890,7 @@ func xValues(cats Data) func(i int) (float64, bool) {
 // file held no cache.
 func (rd *renderer) data(d Data) Data {
 	if d.Values == nil && !d.Cached && d.Ref != "" && rd.c.Resolver != nil {
-		vals := rd.c.Resolver(d.Ref)
-		if len(vals) > MaxPoints {
-			vals = vals[:MaxPoints]
-		}
-		d.Values = vals
+		d.Values = rd.c.Resolver(d.Ref)
 	}
 	return d
 }
@@ -1180,7 +1176,7 @@ func (rd *renderer) placeLabels(d *dim) {
 	case d.time != nil:
 		items = d.timeItems()
 	case d.category:
-		for i := 0; i < d.n && i < len(d.names); i += max(1, d.labelSkip()) {
+		for i := 0; i < d.n && i < len(d.names); i += d.labelStride() {
 			items = append(items, item{d.names[i], d.catFrac(float64(i))})
 		}
 		if !d.vertical {
@@ -1393,6 +1389,22 @@ func (d *dim) labelSkip() int {
 	return d.ax.LabelSkip
 }
 
+// labelStride is the distance between the categories whose labels are laid
+// out: the stated skip, or as many categories as keep maxLabelsPerPoint
+// labels for each point of the axis. Labels that close print over each
+// other whatever they hold, so the ones between are thinned away without
+// being laid out (thin).
+func (d *dim) labelStride() int {
+	if s := d.labelSkip(); s > 0 {
+		return s
+	}
+	return 1 + int(float64(min(d.n, len(d.names)))/(maxLabelsPerPoint*math.Max(1, d.length())))
+}
+
+// maxLabelsPerPoint bounds the category labels laid out for each point of
+// an axis (labelStride).
+const maxLabelsPerPoint = 64
+
 // officeCut shortens the labels of d, a category axis under the plot
 // area whose labels Office turns by 45 degrees, when one of them is too
 // long for the plot area to keep officeTurnedPlot of the chart's height
@@ -1594,10 +1606,8 @@ const officeTurnedPitch = 0.79
 // (officeLabelGap) to the chart's bottom edge, where chart2 cuts by an
 // average character (truncateLabel).
 //
-// A label longer than maxLabelRunes, the most measure lays out, is cut to
-// that many runes, the ellipsis included, before the search. The search
-// bisects the start's length: at most 13 layouts a label (the whole
-// label, log2 of maxLabelRunes, and the last start when none fitted). A
+// The search bisects the start's length, so it lays out the label as many
+// times as the length halves: 17 for a full cell's 32,767 characters. A
 // turned label of one line is never shorter for a longer start, so
 // whether a start fits falls once from true to false and the bisection
 // finds the longest. A label that wraps in the measure's width may gain
@@ -1622,22 +1632,11 @@ func (rd *renderer) powerPointTruncate(s string, room float64, measure func(stri
 		return h <= room
 	}
 	r := []rune(s)
-	if len(r) <= maxLabelRunes {
-		if fits(measure(s)) {
-			return s, nil
-		}
-	} else {
-		r = r[:maxLabelRunes-1]
-	}
-	if len(r) < 2 {
+	if len(r) < 2 || fits(measure(s)) {
 		return s, nil
 	}
-	// lo fits or is the shortest start kept; hi is known not to fit, or
-	// is past the runes kept.
+	// lo fits or is the shortest start kept; hi is known not to fit.
 	lo, hi := 1, len(r)
-	if len([]rune(s)) > len(r) {
-		hi = len(r) + 1
-	}
 	var best *block
 	for lo < hi-1 {
 		mid := lo + (hi-lo)/2

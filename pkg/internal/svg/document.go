@@ -16,6 +16,7 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -28,8 +29,6 @@ import (
 var (
 	// ErrNotSVG reports a source without an svg root element.
 	ErrNotSVG = errors.New("svg: no svg root element")
-	// ErrTooLarge reports a source past the size cap.
-	ErrTooLarge = fmt.Errorf("svg: source larger than %d bytes", MaxSourceBytes)
 )
 
 // Raster is a decoded raster picture an image element draws.
@@ -85,8 +84,8 @@ type Options struct {
 	Logger *slog.Logger
 	// Foreign lays out the content of the foreignObject element n in a
 	// box of w by h points (SVG 2, 5.9): it returns the fragments that
-	// paint it in points, the origin at the box's top left, whose group
-	// nesting is at most room, nil for nothing. The drawing places them
+	// paint it in points, the origin at the box's top left, nil for
+	// nothing, their groups nested as deep as they are. The drawing places them
 	// under the element's transform and clips them to the box unless the
 	// element's overflow is visible. It is called while drawing, from
 	// any goroutine, with the context of the drawing. nil leaves every
@@ -95,7 +94,7 @@ type Options struct {
 	// Its links are regions in the same points, their URI resolved, a
 	// link to a fragment written "#name"; the drawing keeps them under the
 	// same transform and clip when Link is set, and drops them otherwise.
-	Foreign func(ctx context.Context, n *html.Node, w, h float64, room int) ([]typeset.Fragment, []typeset.Link)
+	Foreign func(ctx context.Context, n *html.Node, w, h float64) ([]typeset.Fragment, []typeset.Link)
 	// Link resolves the href of an a element as the document that shows
 	// the drawing resolves its links, "" for none: the a element then
 	// covers the bounding box of what it draws with a link to that target
@@ -122,14 +121,15 @@ type Size struct {
 type Document struct {
 	root *html.Node
 	opts Options
-	ids  map[string]*html.Node
+	// mem is the budget of the conversion that parsed the drawing, nil for
+	// none: it is charged what the drawing holds.
+	mem *limits.Budget
+	ids map[string]*html.Node
 	// rules holds the rules of the drawing's own style elements, which
-	// apply after the outer rules of [Options.Sheets]; outer counts
-	// those, and own holds the style elements of the drawing's tree,
-	// whose sheets the outer rules leave out, nil for none. Both hold at
-	// most [maxStyleRules] rules together.
+	// apply after the outer rules of [Options.Sheets]; own holds the style
+	// elements of the drawing's tree, whose sheets the outer rules leave
+	// out, nil for none.
 	rules []rule
-	outer int
 	own   map[*html.Node]bool
 	size  Size
 	// viewBox is the root's viewBox, ok false for none.
@@ -146,7 +146,7 @@ type Document struct {
 	mu       sync.Mutex
 	decls    map[*html.Node][]declaration
 	domStyle map[*html.Node]*style
-	matcher  *matcherState
+	matcher  *css.Matcher
 	cache    map[[2]float64]rendering
 	warns    []typeset.Warning
 	warned   map[string]bool
@@ -166,24 +166,22 @@ type Document struct {
 //
 // Parse charges the conversion's memory budget on ctx what the drawing's
 // tree holds for as long as the Document lives ([treeCost]), before it
-// builds the tree. It returns [ErrTooLarge] past 16 MiB, the source's or
-// its entities expanded, [ErrEntityNesting] for entity references that
-// nest past what a browser expands or in a loop, [ErrEntityDeclarations]
-// for a subset of too many declarations, [ErrNotSVG] when no svg
-// element is found, the budget's error, and ctx's error.
+// builds the tree, and what its entities expand to while it does. It
+// returns [ErrEntityNesting] for entity references that nest past what a
+// browser expands or in a loop, [ErrNotSVG] when no svg element is found,
+// the budget's error, and ctx's error.
 func Parse(ctx context.Context, data []byte, opts Options) (*Document, error) {
-	if len(data) > MaxSourceBytes {
-		return nil, ErrTooLarge
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := expandEntities(decodeXML(data))
+	mem := limits.BudgetFrom(ctx)
+	data, held, err := expandEntities(mem, decodeXML(data))
 	if err != nil {
 		return nil, err
 	}
+	defer mem.Release(held)
 	data = unprefixSVG(data)
-	if err := limits.BudgetFrom(ctx).Charge(treeCost(data), "the SVG tree"); err != nil {
+	if err := mem.Charge(treeCost(data), "the SVG tree"); err != nil {
 		return nil, err
 	}
 	doc, err := html.Parse(bytes.NewReader(data))
@@ -349,25 +347,20 @@ func findSVG(n *html.Node, depth int) *html.Node {
 // viewport growing around them.
 func newDocument(ctx context.Context, root *html.Node, opts Options, image bool) (*Document, error) {
 	d := &Document{
-		root: root, opts: opts, ids: map[string]*html.Node{}, images: map[string]*Raster{},
+		root: root, opts: opts, mem: limits.BudgetFrom(ctx), ids: map[string]*html.Node{}, images: map[string]*Raster{},
 		decls: map[*html.Node][]declaration{}, domStyle: map[*html.Node]*style{},
 		cache: map[[2]float64]rendering{}, warned: map[string]bool{},
 	}
 	var sheets []string
-	budget := limits.BudgetFrom(ctx)
-	limit := budget.Limits().MaxConvertDepth
-	count, tooDeep := 0, false
+	limit := d.mem.Limits().MaxConvertDepth
+	tooDeep := false
 	// walk indexes the descendants of n, the element depth levels deep.
 	var walk func(n *html.Node, depth int)
 	walk = func(n *html.Node, depth int) {
-		if count > maxElements {
-			return
-		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if c.Type != html.ElementNode || c.Namespace != "svg" {
 				continue
 			}
-			count++
 			if tooDeep = tooDeep || depth >= limit; tooDeep {
 				return
 			}
@@ -390,18 +383,13 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 	}
 	walk(root, 1)
 	if tooDeep {
-		return nil, budget.Refuse(limits.TooDeep(limit))
-	}
-	if count > maxElements {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the drawing holds more than %d elements; the rest were left out", maxElements))
+		return nil, d.mem.Refuse(limits.TooDeep(limit))
 	}
 	if len(opts.Sheets) > 0 {
 		if own := stylesWithin(root); len(own) > 0 {
 			d.own = own
 		}
 	}
-	d.eachOuter(func(rs []rule) { d.outer += len(rs) })
-	room := maxStyleRules - d.outer
 	var dropped func(name string)
 	if image {
 		// The at-rules of inline SVG are the HTML document's, which reads
@@ -409,14 +397,9 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 		dropped = d.droppedRule
 	}
 	for _, s := range sheets {
-		if room <= 0 {
-			break
-		}
-		rs := parseSheet(s, room, dropped)
-		d.rules = append(d.rules, rs...)
-		room -= len(rs)
+		d.rules = append(d.rules, parseSheet(d.mem, s, dropped)...)
 	}
-	d.matcher = newMatcherState()
+	d.matcher = css.NewMatcher("")
 	d.size, d.viewBox, d.par, d.disabled = rootGeometry(root)
 	d.transform = identity
 	if t, ok := attrOK(root, "transform"); ok {
@@ -559,7 +542,7 @@ func (d *Document) placed(ctx context.Context, r typeset.Rect) (rendering, types
 }
 
 // MaxGroupDepth is the deepest group nesting [Document.Draw] returns, its
-// outer group included: a caller nesting the drawing under its own groups
+// outer group included and the content [Options.Foreign] lays out aside: a caller nesting the drawing under its own groups
 // keeps the total within the typeset model's bound.
 const MaxGroupDepth = maxGroupNesting + 2
 
@@ -594,6 +577,7 @@ func (d *Document) render(ctx context.Context, w, h float64) (rendering, error) 
 		}
 	}
 	r := newRenderer(ctx, d, vw, vh, host)
+	defer r.end()
 	rd := rendering{content: r.root(), links: r.links}
 	if err := cmp.Or(r.err, ctx.Err()); err != nil {
 		return rendering{}, err
@@ -627,7 +611,7 @@ func (d *Document) warn(code warn.Code, effect warn.Effect, msg string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	k := effect.String() + "\x00" + msg
-	if d.warned[k] || len(d.warns) >= maxWarnings {
+	if d.warned[k] || len(d.warns) >= maxWarnings && code != warn.LimitReached {
 		return
 	}
 	d.warned[k] = true

@@ -90,13 +90,12 @@ func TestConvert_ClassifiesItsErrors(t *testing.T) {
 		want error
 	}{
 		{"text", []byte("plain text"), Options{}, office.ErrMalformed},
-		{"pixel bomb", imagetest.PNGBomb(), Options{}, limits.ErrInputTooLarge},
+		{"pixels its data cannot hold", imagetest.PNGBomb(), Options{}, office.ErrMalformed},
 		{"BMP past the pixel cap", imagetest.BMPBomb(), Options{}, limits.ErrImageTooLarge},
 		{"input cap", pages, Options{MaxInputBytes: 16}, limits.ErrInputTooLarge},
 		{"page cap", pages, Options{MaxPages: 1}, limits.ErrTooManyPages},
 		{"SVG entities in a ring", []byte(`<!DOCTYPE svg [<!ENTITY a "x&b;"><!ENTITY b "y&a;">]><svg><text>&a;</text></svg>`), Options{}, office.ErrMalformed},
-		{"SVG entity declarations past the cap", []byte(`<!DOCTYPE svg [` + strings.Repeat(`<!ENTITY e "">`, 5000) + `]><svg/>`), Options{}, limits.ErrInputTooLarge},
-		{"SVG entities past the source cap", []byte(`<!DOCTYPE svg [<!ENTITY b "` + strings.Repeat("x", 1<<19) + `">]><svg><text>` + strings.Repeat("&b;", 40) + `</text></svg>`), Options{}, limits.ErrInputTooLarge},
+		{"SVG entities past the memory budget", []byte(`<!DOCTYPE svg [<!ENTITY b "` + strings.Repeat("x", 1<<19) + `">]><svg><text>` + strings.Repeat("&b;", 4000) + `</text></svg>`), Options{}, limits.ErrMemoryBudget},
 	} {
 		if _, err := convert(tc.data, tc.o); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
@@ -109,8 +108,8 @@ func TestConvert_ClassifiesItsErrors(t *testing.T) {
 }
 
 // TestConvert_KeepsThePagesItCanPrint checks the pages of a TIFF file that
-// holds one past the pixel cap or one that does not read: the others print,
-// with a warning of the page left out, and strict limits refuse the first.
+// holds one that does not read: the others print, with a warning of the page
+// left out. One past the pixel cap ends the conversion.
 func TestConvert_KeepsThePagesItCanPrint(t *testing.T) {
 	t.Parallel()
 	page := imagetest.TIFFPage{Image: image.NewGray(image.Rect(0, 0, 4, 4)), Compression: imagetest.TIFFNone}
@@ -118,16 +117,16 @@ func TestConvert_KeepsThePagesItCanPrint(t *testing.T) {
 	other := page
 	other.Compression = 99
 	for _, tc := range []struct {
-		name   string
-		pages  []imagetest.TIFFPage
-		o      Options
-		want   int
-		code   warn.Code
-		strict error
+		name  string
+		pages []imagetest.TIFFPage
+		o     Options
+		want  int
+		code  warn.Code
+		err   error
 	}{
 		{"every page", []imagetest.TIFFPage{page, page}, Options{MaxPages: 2}, 2, warn.Code{}, nil},
-		{"the first page past the pixel cap", []imagetest.TIFFPage{large, page}, Options{}, 1, warn.LimitReached, limits.ErrImageTooLarge},
-		{"the last page past the pixel cap", []imagetest.TIFFPage{page, large}, Options{}, 1, warn.LimitReached, limits.ErrImageTooLarge},
+		{"the first page past the pixel cap", []imagetest.TIFFPage{large, page}, Options{}, 0, warn.Code{}, limits.ErrImageTooLarge},
+		{"the last page past the pixel cap", []imagetest.TIFFPage{page, large}, Options{}, 0, warn.Code{}, limits.ErrImageTooLarge},
 		{"every page past the pixel cap", []imagetest.TIFFPage{large, large}, Options{}, 0, warn.Code{}, limits.ErrImageTooLarge},
 		{"a page of a compression not read", []imagetest.TIFFPage{other, page}, Options{}, 1, warn.PictureUnreadable, nil},
 	} {
@@ -139,9 +138,9 @@ func TestConvert_KeepsThePagesItCanPrint(t *testing.T) {
 			}
 			doc, err := Convert(ctx, bytes.NewReader(data), nil, tc.o)
 			end()
-			if strict && tc.strict != nil || tc.want == 0 {
-				if !errors.Is(err, tc.strict) {
-					t.Errorf("%s, strict %t: %v, want %v", tc.name, strict, err, tc.strict)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) || limits.Field(err) != "MaxImagePixels" {
+					t.Errorf("%s, strict %t: %v, want %v", tc.name, strict, err, tc.err)
 				}
 				continue
 			}

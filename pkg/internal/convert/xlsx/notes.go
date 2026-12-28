@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -60,7 +61,7 @@ func (w *sheetReader) notes(root *ooxml.Element) {
 	var threads map[[2]int]*typeset.Comment
 	if r.annotate {
 		for _, a := range croot.Child(nsMain, "authors").Kids() {
-			if a.Is(nsMain, "author") && len(authors) < sheet.MaxNotes {
+			if a.Is(nsMain, "author") {
 				authors = append(authors, a.Text)
 			}
 		}
@@ -75,10 +76,6 @@ func (w *sheetReader) notes(root *ooxml.Element) {
 		if !ok {
 			continue
 		}
-		if len(w.sh.Notes) >= sheet.MaxNotes {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %q holds more than %d notes; the rest are left out", warn.Shown(w.sh.Name), sheet.MaxNotes))
-			break
-		}
 		var sb strings.Builder
 		noteText(c.Child(nsMain, "text"), &sb, 0)
 		if w.sh.Page.Notes == sheet.NotesAsDisplayed {
@@ -87,15 +84,14 @@ func (w *sheetReader) notes(root *ooxml.Element) {
 			}
 			w.noteRuns[[2]int{row, col}] = noteRuns(c.Child(nsMain, "text"))
 		}
-		text, cut := sheet.NoteText(sb.String())
-		if cut {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a note of sheet %q holds more than %d bytes; the rest is left out", warn.Shown(w.sh.Name), sheet.MaxNoteText))
+		n := sheet.Note{Row: row, Column: col, Text: sb.String()}
+		if r.stop(sheet.ChargeNote(limits.BudgetFrom(r.ctx), n.Text)) {
+			return
 		}
-		n := sheet.Note{Row: row, Column: col, Text: text}
 		if r.annotate {
 			n.Comment = threads[[2]int{row, col}]
 			if n.Comment == nil {
-				n.Comment = r.noteComment(sb.String(), authorOf(authors, attr(c, "authorId")))
+				n.Comment = r.noteComment(n.Text, authorOf(authors, attr(c, "authorId")))
 			}
 		}
 		w.sh.Notes = append(w.sh.Notes, n)
@@ -185,7 +181,7 @@ func noteRuns(e *ooxml.Element) []text.Run {
 		if b := rPr.Child(nsMain, "b"); b != nil && attr(b, "val") != "0" && attr(b, "val") != "false" {
 			st.Weight = 700
 		}
-		if t != "" && len(runs) < text.MaxLayoutRuns {
+		if t != "" {
 			runs = append(runs, text.Run{Text: t, Style: st})
 		}
 	}
@@ -234,7 +230,7 @@ const (
 func (w *sheetReader) noteBox(sp, cd *ooxml.Element, n sheet.Note) {
 	r := w.r
 	from, to, ok := clientAnchor(clientText(cd, "Anchor"))
-	if !ok || len(w.sh.Drawings)+2 > maxDrawings {
+	if !ok {
 		return
 	}
 	fill := css.Color{R: 0xFF, G: 0xFF, B: 0xE1, A: 1}

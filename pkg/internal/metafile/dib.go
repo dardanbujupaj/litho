@@ -12,7 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // errBitmap reports a device-independent bitmap that does not decode.
@@ -72,7 +71,8 @@ type pixelOps struct {
 // holds a run-length encoded bitmap of a whole MaxImagePixels, half a
 // second to decode, and a file holds as many as fit it. Bitmaps that are
 // not compressed never reach it under the default limits: 16 MiB of 1-bit
-// samples are 134 million pixels, against 400 million.
+// samples are 134 million pixels, against 400 million. Past it the
+// conversion fails, and the caller raises MaxImagePixels.
 const bitmapPictures = 4
 
 // rgb8 returns the opaque colour c, whose channels are of 8 bits
@@ -82,27 +82,25 @@ func rgb8(c typeset.Color) color.NRGBA {
 }
 
 // takePixels counts the pixels of a bitmap of w by h against
-// [bitmapPictures] and reports whether it may decode, with a warning when
-// not.
-func (p *player) takePixels(w, h int) bool {
+// [bitmapPictures], failing past it.
+func (p *player) takePixels(w, h int) error {
 	limit := limits.BudgetFrom(p.ctx).Limits().MaxImagePixels
 	if limit <= 0 {
 		limit = limits.DefaultMaxImagePixels
 	}
 	n := int64(w) * int64(h)
 	if n > bitmapPictures*limit-p.pixels {
-		p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("bitmaps past %d pixels in all were left out", bitmapPictures*limit))
-		return false
+		return fmt.Errorf("%w: the bitmaps of one picture, past %d pixels in all", limits.ErrPictureTooLarge, bitmapPictures*limit)
 	}
 	p.pixels += n
-	return true
+	return nil
 }
 
 // bitmap decodes the bitmap of a record and encodes the part of it the
 // source rectangle src selects (whole when src is nil), its pixels charged
 // to the conversion's budget and checked against its picture cap, nil
-// when src selects nothing or the picture's bitmaps pass
-// [bitmapPictures].
+// when src selects nothing. A bitmap past that cap, or past
+// [bitmapPictures] with those before it, ends the conversion.
 func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, ops pixelOps) (*typeset.ImageSource, error) {
 	d, err := dib.Parse(bmi, bits, usage)
 	if err != nil {
@@ -116,11 +114,11 @@ func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, op
 	mem := limits.BudgetFrom(p.ctx)
 	charged, err := mem.ChargePicture(d.Width, d.Height, color.NRGBAModel)
 	if err != nil {
-		return nil, err
+		return nil, mem.RefusePicture(err)
 	}
-	if !p.takePixels(d.Width, d.Height) {
+	if err := p.takePixels(d.Width, d.Height); err != nil {
 		mem.Release(charged)
-		return nil, nil
+		return nil, mem.RefusePicture(err)
 	}
 	img, err := decodeDIB(p.ctx, d, ops.alpha)
 	if err != nil {

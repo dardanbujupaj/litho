@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	dom "golang.org/x/net/html"
+
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -67,6 +69,11 @@ func (p *prepared) lateCost(pages int) int64 {
 	}
 	for _, r := range g.running {
 		cost += nodesCost(r.node, 0)
+	}
+	for _, m := range []map[*dom.Node]string{p.b.texts, p.b.letters} {
+		for _, s := range m {
+			cost += lateEntryCost + int64(len(s))
+		}
 	}
 	if p.b.targets.byID != nil {
 		tree, text := treeCost(p.b.scan.root)
@@ -187,7 +194,7 @@ func (l *Late) add(ctx context.Context, p *prepared) error {
 	}
 	if b := p.b; b != nil {
 		kept := &builder{
-			res: b.res, warned: b.warned, gcpm: b.gcpm, counterStyles: b.counterStyles,
+			mem: b.mem, texts: b.texts, letters: b.letters, res: b.res, warned: b.warned, gcpm: b.gcpm, counterStyles: b.counterStyles,
 			scan: &scan{lang: b.scan.lang, resourceBase: b.scan.resourceBase, linkBase: b.scan.linkBase, docURL: b.scan.docURL},
 		}
 		kept.targets.infos = b.targets.infos

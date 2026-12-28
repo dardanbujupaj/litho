@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // tokenType is the type of a token (CSS Syntax 3, 4). The block types
@@ -74,15 +76,31 @@ type tokenizer struct {
 	s     string
 	pos   int
 	count int
-	max   int
-	// over records that more than max tokens were asked for: the
-	// tokenizer then returns EOF.
-	over bool
+	// mem pays for the tokens read, charged tokenBatch at a time, until
+	// release gives charged back. over records that it refused them: the
+	// tokenizer then returns EOF, and the conversion fails.
+	mem     *limits.Budget
+	charged int64
+	over    bool
 }
 
-// newTokenizer tokenizes src, allowing at most maxTokens tokens.
-func newTokenizer(src string, maxTokens int) *tokenizer {
-	return &tokenizer{s: preprocess(src), max: maxTokens}
+// tokenCost is what one token of a style sheet costs the conversion's memory
+// budget while its text is parsed: the token and the room its slice grows by.
+const tokenCost = 128
+
+// tokenBatch is how many tokens are charged at once. A text of fewer, a style
+// attribute, is not charged.
+const tokenBatch = 1024
+
+// newTokenizer tokenizes src, its tokens charged to mem, nil for none.
+func newTokenizer(src string, mem *limits.Budget) *tokenizer {
+	return &tokenizer{s: preprocess(src), mem: mem}
+}
+
+// release gives back what the tokens were charged.
+func (t *tokenizer) release() {
+	t.mem.Release(t.charged)
+	t.charged = 0
 }
 
 // preprocess filters the input code points (CSS Syntax 3, 3.3): CR LF, CR
@@ -188,10 +206,12 @@ func (t *tokenizer) next() token {
 	if t.pos >= len(t.s) || t.over {
 		return token{typ: tEOF}
 	}
-	t.count++
-	if t.count > t.max {
-		t.over = true
-		return token{typ: tEOF}
+	if t.count++; t.count%tokenBatch == 0 {
+		if !t.mem.Take(tokenBatch, tokenCost, "style sheets") {
+			t.over = true
+			return token{typ: tEOF}
+		}
+		t.charged += tokenBatch * tokenCost
 	}
 	c0, c1, c2 := t.peek()
 	switch {

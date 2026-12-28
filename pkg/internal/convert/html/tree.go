@@ -16,6 +16,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -103,11 +104,9 @@ var unsupported = map[atom.Atom]bool{
 // for one [Convert] call.
 type builder struct {
 	// foreign holds the content of the foreign objects of the inline SVG
-	// drawings, nil for none; foreignDepth counts those whose content is
-	// being built; foreignOpts and foreignFonts are the document's layout
+	// drawings, nil for none; foreignOpts and foreignFonts are the document's layout
 	// options and fonts, which the content lays out with.
 	foreign      *foreignSet
-	foreignDepth int
 	foreignOpts  layout.Options
 	foreignFonts *text.Fonts
 	computed     *css.Computed
@@ -120,6 +119,10 @@ type builder struct {
 	// media is the medium a <source media> and a sizes attribute are
 	// evaluated against.
 	media css.Media
+	// mem is the conversion's memory budget, and held what the builder
+	// charged it ([builder.hold]).
+	mem  *limits.Budget
+	held int64
 
 	elements  int
 	synthetic int
@@ -143,6 +146,11 @@ type builder struct {
 	// labelIDs maps the IDs of the document to their elements, built the
 	// first time an aria-labelledby is read ([builder.labelledBy]).
 	labelIDs map[string]*dom.Node
+	// texts holds the text of the elements references name
+	// ([builder.textOf]).
+	texts map[*dom.Node]string
+	// letters holds their first letters ([builder.firstLetterOf]).
+	letters map[*dom.Node]string
 	// gcpm holds the named strings and running elements (CSS GCPM 3, 2).
 	gcpm gcpmState
 	// targets holds the cross-references and the elements they read (CSS
@@ -163,6 +171,9 @@ type builder struct {
 	// through defsMu.
 	defDocs map[*dom.Node]*svg.Document
 	defsMu  sync.Mutex
+	// picture is where the search for an img's source stopped
+	// ([builder.pictureSource]).
+	picture pictureScan
 	// containers maps the node of each container for size queries to its
 	// element, for the sizes the layout measures; nil for none.
 	containers map[*layout.Node]*dom.Node
@@ -182,20 +193,37 @@ type builder struct {
 	frameDepth int
 }
 
+// What the builder holds besides the tree of the source ([treeCost]): an
+// entry of one of its lists or maps, a generated box with its content, and a
+// counter in scope. The text it writes is charged a byte for a byte.
+const (
+	entryCost     = 128
+	generatedCost = 768
+	counterCost   = 96
+)
+
+// hold charges the conversion's budget cost bytes the content tree holds
+// besides the source's, given back once the document is laid out, and reports
+// whether it accepts them: a refusal ends the conversion.
+func (b *builder) hold(cost int64) bool {
+	if !b.mem.Take(1, cost, "the content tree") {
+		return false
+	}
+	b.held += cost
+	return true
+}
+
 // container records node, the box of the element n, when n is a container
-// for size queries, at most [maxContainers] of them.
+// for size queries.
 func (b *builder) container(node *layout.Node, n *dom.Node) {
 	if !node.Style.SizeContainer() {
-		return
-	}
-	if len(b.containers) >= maxContainers {
-		b.warnOnce(warn.LimitReached, warn.Approximated, "containers", fmt.Sprintf("a document of more than %d containers for size queries: the others answer no size query", maxContainers))
 		return
 	}
 	if b.containers == nil {
 		b.containers = map[*layout.Node]*dom.Node{}
 	}
 	b.containers[node] = n
+	b.hold(entryCost)
 }
 
 // buildRoot builds the content tree of the root element.
@@ -625,19 +653,11 @@ func listNumbering(t css.ListStyleType, ordered bool) typeset.ListNumbering {
 // document's outline tree; a deeper level nests as this one.
 const maxBookmarkLevel = 64
 
-// maxBookmarks bounds the outline entries a document makes: 65,536.
-// Anti-DoS guard, not spec-mandated: a book has a few hundred headings,
-// and each entry is an object of the PDF.
-const maxBookmarks = 1 << 16
-
 // bookmark records the element built as node, styled st, as an entry of
 // the outline (CSS Generated Content 3, 8): anchored at its ID, or at one
-// it is given. It returns the entry's index, -1 past [maxBookmarks].
+// it is given. It returns the entry's index.
 func (b *builder) bookmark(node *layout.Node, st *css.Style) int {
-	if len(b.headings) >= maxBookmarks {
-		b.warnOnce(warn.LimitReached, warn.Omitted, "bookmarks", fmt.Sprintf("more than %d outline entries; the others were left out", maxBookmarks))
-		return -1
-	}
+	b.hold(entryCost)
 	if node.ID == "" {
 		node.ID = b.syntheticID()
 	}
@@ -1241,22 +1261,14 @@ type selectRow struct {
 	n        *dom.Node
 }
 
-// maxSelectRows bounds the rows of a select litho reads: 10,000.
-// Anti-DoS guard, not spec-mandated: each is a box of a list box and a
-// label shaped to size the select, and a form lists a few hundred at most.
-const maxSelectRows = 10_000
-
 // selectRows returns the rows of the select n in tree order (HTML
 // Standard, 4.10.7, the list of options): its options and those of its
-// optgroup children, each optgroup's label heading its options; at most
-// [maxSelectRows].
+// optgroup children, each optgroup's label heading its options.
 func selectRows(n *dom.Node) []selectRow {
 	var rows []selectRow
 	add := func(o *dom.Node, grouped bool) {
-		if len(rows) < maxSelectRows {
-			_, sel := attr(o, "selected")
-			rows = append(rows, selectRow{label: optionLabel(o), grouped: grouped, selected: sel, n: o})
-		}
+		_, sel := attr(o, "selected")
+		rows = append(rows, selectRow{label: optionLabel(o), grouped: grouped, selected: sel, n: o})
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type != dom.ElementNode || c.Namespace != "" {
@@ -1266,10 +1278,8 @@ func selectRows(n *dom.Node) []selectRow {
 		case atom.Option:
 			add(c, false)
 		case atom.Optgroup:
-			if len(rows) < maxSelectRows {
-				label, _ := attr(c, "label")
-				rows = append(rows, selectRow{label: collapse(label), heading: true, n: c})
-			}
+			label, _ := attr(c, "label")
+			rows = append(rows, selectRow{label: collapse(label), heading: true, n: c})
 			for o := c.FirstChild; o != nil; o = o.NextSibling {
 				if o.Type == dom.ElementNode && o.Namespace == "" && o.DataAtom == atom.Option {
 					add(o, true)
@@ -1419,7 +1429,7 @@ func inputText(n *dom.Node) string {
 		return ""
 	case "password":
 		if value != "" {
-			return strings.Repeat("•", min(utf8.RuneCountInString(value), maxPasswordDots))
+			return strings.Repeat("•", utf8.RuneCountInString(value))
 		}
 	case "submit":
 		if !hasValue {
@@ -1435,11 +1445,6 @@ func inputText(n *dom.Node) string {
 	}
 	return value
 }
-
-// maxPasswordDots bounds the dots a password field shows: 64. Anti-DoS
-// guard, not spec-mandated: the value's length is the attacker's, and a
-// field shows a few dozen characters.
-const maxPasswordDots = 64
 
 // selectText returns the label of a <select>'s first selected option, or
 // of its first option.
@@ -1537,11 +1542,6 @@ func (b *builder) warnOnce(code warn.Code, effect warn.Effect, key, msg string) 
 	b.warnings = append(b.warnings, typeset.Warning{Code: code, Effect: effect, Message: msg})
 }
 
-// maxFigureName caps the bytes of the name a figure's Figure carries.
-// Anti-DoS guard, not spec-mandated: a caption is a sentence or two, and
-// a reader is told the first few thousand characters of a longer one.
-const maxFigureName = 4096
-
 // derivedImageAlt returns what the document states of the img element n,
 // which its author names nowhere ([builder.imageName]): the caption of the
 // figure it alone fills, a figure whose first figcaption child holds text
@@ -1573,14 +1573,5 @@ func derivedImageAlt(n *dom.Node) string {
 			return ""
 		}
 	}
-	return bounded(collapse(textContent(caption)))
-}
-
-// bounded returns s cut to [maxFigureName] bytes at a character.
-func bounded(s string) string {
-	for len(s) > maxFigureName {
-		_, size := utf8.DecodeLastRuneInString(s)
-		s = s[:len(s)-size]
-	}
-	return s
+	return collapse(textContent(caption))
 }

@@ -96,7 +96,7 @@ func (rd *renderer) ofPie(g *Group, plot, square typeset.Rect) bool {
 	o := g.OfPie
 	s := g.Series[0]
 	vals := rd.data(s.Values)
-	n := min(vals.Len(), MaxPoints)
+	n := vals.Len()
 	second := rd.ofPieSecond(o, vals, n)
 	if second == nil {
 		return false

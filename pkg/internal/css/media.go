@@ -739,7 +739,7 @@ func supportsFunction(t token, ns *namespaces) bool {
 				return false
 			}
 		}
-		sels, err := parseSelectorList(trimWS(t.children), 0, false)
+		sels, err := parseSelectorList(trimWS(t.children), false)
 		return err == nil && strictForgivingLists(t.children) && resolveNamespaces(sels, ns, true)
 	case "font-format":
 		if len(args) != 1 || args[0].typ != tIdent {
@@ -763,7 +763,7 @@ func strictForgivingLists(l []token) bool {
 		if t.typ == tFunction && i > 0 && l[i-1].typ == tColon {
 			switch lower(t.value) {
 			case "is", "where", "-webkit-any":
-				if _, err := parseSelectorList(trimWS(t.children), 0, false); err != nil {
+				if _, err := parseSelectorList(trimWS(t.children), false); err != nil {
 					return false
 				}
 			}

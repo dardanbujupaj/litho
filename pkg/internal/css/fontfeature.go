@@ -17,12 +17,6 @@ type FeatureSetting struct {
 // shaper reads it as 32 bits, and alternates are numbered far below it.
 const maxFeatureValue = 1 << 30
 
-// maxFeatureSettings caps the entries of one font-feature-settings value
-// and of the lists of font-variant-alternates. Anti-DoS guard, not
-// spec-mandated: an OpenType font registers a few dozen features, and a
-// value of more than 256 entries names the same ones again.
-const maxFeatureSettings = 256
-
 // Ligatures is font-variant-ligatures (CSS Fonts 4, 6.4) as the bits that
 // change the shaper's defaults: zero is normal.
 type Ligatures uint8
@@ -120,9 +114,6 @@ func parseFeatureSettings(v []token, _ *declCtx) (any, bool) {
 		return []FeatureSetting(nil), true
 	}
 	parts := splitCommas(v)
-	if len(parts) > maxFeatureSettings {
-		return nil, false
-	}
 	out := make([]FeatureSetting, 0, len(parts))
 	for _, part := range parts {
 		f, ok := parseFeatureSetting(significant(part))
@@ -330,9 +321,6 @@ func alternateComponent(a *Alternates, t token) bool {
 	var names []string
 	for _, p := range splitCommas(trimWS(t.children)) {
 		names = append(names, significant(p)[0].value)
-	}
-	if len(names) > maxFeatureSettings {
-		return false
 	}
 	switch lower(t.value) {
 	case "stylistic":
@@ -687,11 +675,6 @@ var featureValueBlocks = map[string]int{
 	"swash": 1, "ornaments": 1, "annotation": 1,
 }
 
-// maxFeatureValueNames caps the names one @font-feature-values rule
-// defines. Anti-DoS guard, not spec-mandated: a font has at most 99 style
-// sets and 99 character variants, and a rule names each a few times.
-const maxFeatureValueNames = 1024
-
 // parseFontFeatureValues parses an @font-feature-values rule (CSS Fonts
 // 4, 6.9): a comma list of family names, then a block of feature type
 // at-rules, each a list of declarations of a name and non-negative
@@ -717,7 +700,6 @@ func parseFontFeatureValues(prelude, block []token) []FontFeatureValues {
 		return nil
 	}
 	values := map[string]map[string][]int{}
-	names := 0
 	newListParser(block).declarations(func(it item) bool {
 		if it.kind != itemAtRule || !it.hasBlock {
 			return true
@@ -728,7 +710,7 @@ func parseFontFeatureValues(prelude, block []token) []FontFeatureValues {
 			return true
 		}
 		newListParser(it.block).declarations(func(d item) bool {
-			if d.kind != itemDeclaration || names >= maxFeatureValueNames {
+			if d.kind != itemDeclaration {
 				return true
 			}
 			n, ok := featureValueList(significant(d.value), maxValues)
@@ -739,7 +721,6 @@ func parseFontFeatureValues(prelude, block []token) []FontFeatureValues {
 				values[kind] = map[string][]int{}
 			}
 			values[kind][d.name] = n
-			names++
 			return true
 		})
 		return true
@@ -754,7 +735,7 @@ func parseFontFeatureValues(prelude, block []token) []FontFeatureValues {
 // featureValueList parses the value of a feature value declaration: one
 // or more non-negative integers, at most maxValues of them unless it is 0.
 func featureValueList(v []token, maxValues int) ([]int, bool) {
-	if len(v) == 0 || (maxValues > 0 && len(v) > maxValues) || len(v) > maxFeatureSettings {
+	if len(v) == 0 || (maxValues > 0 && len(v) > maxValues) {
 		return nil, false
 	}
 	out := make([]int, 0, len(v))

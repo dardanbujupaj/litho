@@ -2,12 +2,10 @@ package layout
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // commented returns an inline Annot element carrying c over kids.
@@ -59,41 +57,18 @@ func TestComments_LinesAndPoint(t *testing.T) {
 	}
 }
 
-// TestComments_CappedPerPage reaches typeset.MaxCommentMarksPerPage: a
-// page over more comments writes that many marks and warns of the rest,
-// as the sheets and slides do, where the page would otherwise fail to be
-// written.
-func TestComments_CappedPerPage(t *testing.T) {
+// TestComments_EveryOneOfAPageIsMarked locks a page of more comments than any
+// array of ISO 32000-1, Annex C.2 holds: each has its mark.
+func TestComments_EveryOneOfAPageIsMarked(t *testing.T) {
 	t.Parallel()
+	const n = 9000
 	var kids []*Node
-	for range typeset.MaxCommentMarksPerPage + 5 {
+	for range n {
 		kids = append(kids, commented(&typeset.Comment{Text: "c"}, txt(inlineSty(), "a ")))
 	}
-	// The warning names what the marks become: annotations, or notes in
-	// the margin when the converter prints the comments there.
-	for _, tc := range []struct {
-		margin func(PageInfo) []typeset.CommentMark
-		want   string
-	}{
-		{nil, "the annotations of the rest are left out"},
-		{func(PageInfo) []typeset.CommentMark { return nil }, "the rest print no note in the margin"},
-	} {
-		res := runWith(t, doc(el(sty(), kids...)), Options{Page: page(2000, 4000), MarginComments: tc.margin})
-		if len(res.Pages) != 1 {
-			t.Fatalf("%d pages, want 1", len(res.Pages))
-		}
-		if n := len(res.Pages[0].Comments); n != typeset.MaxCommentMarksPerPage {
-			t.Errorf("%d marks, want the cap", n)
-		}
-		warned := 0
-		for _, w := range res.Warnings {
-			if w.Code == warn.LimitReached && strings.HasSuffix(w.Message, tc.want) {
-				warned++
-			}
-		}
-		if warned != 1 {
-			t.Errorf("warnings %v past the cap, want one ending %q", res.Warnings, tc.want)
-		}
+	res := runWith(t, doc(el(sty(), kids...)), Options{Page: page(2000, 4000)})
+	if len(res.Pages) != 1 || len(res.Pages[0].Comments) != n || len(res.Warnings) != 0 {
+		t.Errorf("%d pages, %d marks, warnings %v, want 1, %d and none", len(res.Pages), len(res.Pages[0].Comments), res.Warnings, n)
 	}
 }
 

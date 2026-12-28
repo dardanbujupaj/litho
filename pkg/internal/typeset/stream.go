@@ -545,8 +545,7 @@ func (s *Stream) end(ctx context.Context, tail *Document) (func(Dest) Dest, erro
 			return nil, fmt.Errorf("page %d: %w", pl.page+1, err)
 		}
 	}
-	entries := 0
-	if err := end.outline(ctx, tail.Outline, 1, &entries, nil); err != nil {
+	if err := end.outline(ctx, tail.Outline, 1, nil); err != nil {
 		return nil, fmt.Errorf("outline: %w", err)
 	}
 	if err := checkFiles(tail.Files); err != nil {

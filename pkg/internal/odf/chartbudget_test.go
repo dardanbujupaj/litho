@@ -43,3 +43,26 @@ func TestChartFromDocument_ChargesTheStyledPoints(t *testing.T) {
 		t.Errorf("%d points, %d bytes held", n, mem.Held())
 	}
 }
+
+// TestReadLocalTable_ChargesItsRepetitions checks that the cells a chart's
+// table repeats are all kept, and charged before they are made: a row
+// repeated 40,000 times gives as many values, and one of 10 million cells
+// is refused by a budget of 64 MiB, whose peak stays under it.
+func TestReadLocalTable_ChargesItsRepetitions(t *testing.T) {
+	table := func(rows, columns string) *Element {
+		root, err := ParseXML(context.Background(), []byte(`<table:table `+chartNS+`><table:table-row table:number-rows-repeated="`+rows+`"><table:table-cell table:number-columns-repeated="`+columns+`" office:value-type="float" office:value="2"/></table:table-row></table:table>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	if d := readLocalTable(table("40000", "1"), nil).column(0); len(d.Values) != 40_000 {
+		t.Errorf("%d values, want 40000", len(d.Values))
+	}
+	_, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+	defer done()
+	readLocalTable(table("1", "10000000"), mem)
+	if limits.Field(mem.Err()) != "MaxConvertMemoryBytes" || mem.Peak() > 64<<20 {
+		t.Errorf("budget %v, peak %d, want its refusal under it", mem.Err(), mem.Peak())
+	}
+}

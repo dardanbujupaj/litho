@@ -160,7 +160,9 @@ func (r Reduction) Note(ctx context.Context, pastCap bool) string {
 //
 // It fails with an error wrapping [ErrUnreducible] for an interlaced PNG,
 // a JPEG of a coding the DC decode lacks, any other format, or a picture
-// whose rows or planes alone would not fit the budget; [ErrMalformed] for
+// whose rows or planes alone would not fit the budget, and ends the
+// conversion ([limits.Budget.RefusePicture]) when that picture is past the
+// pixel cap, since nothing else draws it; [ErrMalformed] for
 // bytes that do not read, IDAT data that could not inflate to the rows the
 // header states ([maxDeflateRatio]), or a JPEG frame that declares more
 // blocks than its data codes; the budget's refusal; and ctx's error.
@@ -176,14 +178,27 @@ func ReadReduced(ctx context.Context, data []byte) (image.Image, Reduction, int6
 		}
 		return nil, Reduction{}, 0, fmt.Errorf("%w: a picture is not read reduced", limits.ErrPictureLimit)
 	}
-	f := Sniff(data)
-	if f == PNG {
-		return reducePNG(ctx, data)
+	var img image.Image
+	var red Reduction
+	var held int64
+	var err error
+	switch f := Sniff(data); f { //nolint:exhaustive // the other formats have no reduced read
+	case PNG:
+		img, red, held, err = reducePNG(ctx, data)
+	case JPEG:
+		img, red, held, err = reduceJPEG(ctx, data)
+	default:
+		err = fmt.Errorf("%w: a %s picture is neither read by rows nor scaled by its decoder", ErrUnreducible, f)
 	}
-	if f == JPEG {
-		return reduceJPEG(ctx, data)
+	if errors.Is(err, ErrUnreducible) {
+		mem := limits.BudgetFrom(ctx)
+		if cfg, _, cerr := DecodeConfig(data); cerr == nil {
+			if tooLarge := mem.CheckPicture(cfg.Width, cfg.Height); errors.Is(tooLarge, limits.ErrPictureTooLarge) {
+				err = mem.RefusePicture(fmt.Errorf("%w: %w", tooLarge, err))
+			}
+		}
 	}
-	return nil, Reduction{}, 0, fmt.Errorf("%w: a %s picture is neither read by rows nor scaled by its decoder", ErrUnreducible, f)
+	return img, red, held, err
 }
 
 // pngLayout is what [readPNGLayout] reads of a PNG file to read its rows.
@@ -506,7 +521,7 @@ func reduceJPEG(ctx context.Context, data []byte) (image.Image, Reduction, int64
 		return nil, Reduction{}, 0, err
 	}
 	defer mem.Release(held)
-	dc, err := dct.DecodeDC(ctx, data, -1, limits.ScaleImageCap(mem.Limits(), dct.DefaultMaxSamples))
+	dc, err := dct.DecodeDC(ctx, data, -1, math.MaxInt64) // what it holds is charged above
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:

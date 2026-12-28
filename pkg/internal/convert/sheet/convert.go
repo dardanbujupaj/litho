@@ -50,9 +50,6 @@ type builder struct {
 	formats  map[string]*numfmt.Format
 	warnings []typeset.Warning
 	warned   map[string]bool
-	// fieldCount counts the form fields of the book's pages, against
-	// typeset.MaxFields.
-	fieldCount int
 	// untagged is set once the pages are written without tags: no page
 	// keeps its structure.
 	untagged bool
@@ -65,6 +62,9 @@ type builder struct {
 	traces *traceIndex
 	// links resolves the links into the book once the pages are planned.
 	links *sheetLinker
+	// vectors is what the lines and fills of the page being built are
+	// charged ([pageBuilder.chargeVectors]), given back once it is written.
+	vectors int64
 	// record, when not nil, takes the warnings of a page built ahead
 	// ([pageAhead]).
 	record *[]pageNote
@@ -240,7 +240,7 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		}
 		plans = append(plans, sp)
 		full += sp.full + int64(len(sp.notes))
-		if full > int64(limit) && !doc.ExcelRules {
+		if full > int64(limit) && (!doc.ExcelRules || limits.BudgetFrom(ctx).Strict()) {
 			return nil, limits.TooManyPages(limit)
 		}
 	}
@@ -259,7 +259,7 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		}
 	}
 	if sparse {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the book prints %d pages by Excel's rule, more than %d; the %d that hold nothing are left out", full, limit, full-held))
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("the book prints %d pages by Excel's rule, more than %d; the %d that hold nothing are left out", full, limit, full-held))
 	}
 	// Page numbers: each sheet from its first page number, else on from
 	// the previous sheet's last.
@@ -327,11 +327,6 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 		links.resolve(pg)
 		if err := b.handOver(out, pg); err != nil {
 			return nil, err
-		}
-	}
-	for _, sp := range plans {
-		if c := sp.g.cond; c != nil && c.eval != nil && c.eval.exhausted() {
-			b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %s: conditional formats past %d formula steps are not applied", quote(sp.g.sh.Name), maxFormulaCells))
 		}
 	}
 	tables := links.tables
@@ -460,7 +455,8 @@ func (b *builder) handOver(out *typeset.Document, pg *typeset.Page) error {
 		// The stream names the page it refuses.
 		return err
 	}
-	limits.BudgetFrom(b.ctx).Release(typeset.TextHeld(pg))
+	limits.BudgetFrom(b.ctx).Release(typeset.TextHeld(pg) + b.vectors)
+	b.vectors = 0
 	return nil
 }
 
@@ -566,7 +562,7 @@ func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 	if g.largeMerges > 0 {
 		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("sheet %s merges more than %d cells into one; such a merge is drawn as its first cell", quote(sh.Name), maxMergeCells))
 	}
-	g.need, g.overflowBudget = b.textNeed(g), maxOverflowCells
+	g.need = b.textNeed(g)
 	if g.cond != nil && !b.opts.PrintDate.IsZero() {
 		g.cond.setToday(b.opts.PrintDate)
 	}
@@ -623,8 +619,8 @@ func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 			// footer. The margins the caller asks for go around the cells.
 			sp.pages = sp.pages[:1]
 			limit := b.opts.FittedPageLimit()
-			if sp.cutSingle(limit) {
-				b.warnings = append(b.warnings, office.SinglePageCut(limit))
+			if sp.pastSingle(limit) {
+				return nil, fmt.Errorf("sheet %s: %w", quote(sh.Name), office.SinglePageTooLarge(limit))
 			}
 			if err := sp.growSingle(b.opts.Margins.Apply([4]float64{}), limit); err != nil {
 				return nil, err

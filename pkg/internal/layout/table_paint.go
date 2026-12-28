@@ -446,7 +446,7 @@ func (p *painter) partBackground(b, c *box, clip typeset.Rect) {
 				break
 			}
 			for _, t := range p.e.tiles(&l, pic, sl.area, sl.clip, clip.Y) {
-				g.kids = append(g.kids, &ditem{frag: &typeset.Image{Rect: t, Source: pic.Source}, y0: t.Y, y1: t.Y + t.Height, page: p.mono})
+				g.kids = append(g.kids, &ditem{frag: t.frag, y0: t.Y, y1: t.Y + t.Height, page: p.mono})
 			}
 		}
 	}

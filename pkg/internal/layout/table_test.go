@@ -7,10 +7,11 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // tableOf returns the table data of the first table in the body of root,
@@ -362,20 +363,54 @@ func TestTable_SpanCaps(t *testing.T) {
 	c := td(nil, "a")
 	c.ColSpan, c.RowSpan = 1<<30, -5
 	tm := tableOf(t, doc(table(nil, tr(nil, c))), page(100, 100))
-	if tm.nCols != maxTableColumns || tm.cells[0].cell.rowSpan != 1 {
-		t.Errorf("cols %d row span %d, want %d and 1", tm.nCols, tm.cells[0].cell.rowSpan, maxTableColumns)
+	if tm.nCols != maxSpan || tm.cells[0].cell.rowSpan != 1 {
+		t.Errorf("cols %d row span %d, want %d and 1", tm.nCols, tm.cells[0].cell.rowSpan, maxSpan)
 	}
+}
+
+// TestTable_WideAndLongKeepsEveryCell locks a table of more columns than HTML
+// lets a cell span, and one of a grid of a few million slots: every cell is
+// drawn, without a warning.
+func TestTable_WideAndLongKeepsEveryCell(t *testing.T) {
+	t.Parallel()
 	row := tr(nil)
-	for range maxTableColumns + 5 {
-		row.Children = append(row.Children, td(nil, ""))
+	for i := range 1100 {
+		row.Children = append(row.Children, td(nil, fmt.Sprint(i)))
 	}
 	res := run(t, doc(table(nil, row)), page(100, 100))
-	found := false
-	for _, w := range res.Warnings {
-		found = found || w.Code == warn.LimitReached
+	got := texts(res, 1)
+	if len(got) != 1100 || got[1099].text != "1099" || len(res.Warnings) != 0 {
+		t.Errorf("%d cells drawn, warnings %v, want 1100 and none", len(got), res.Warnings)
 	}
-	if !found {
-		t.Error("no warning for the cells past the column cap")
+}
+
+// TestTable_GridPastTheBudgetFails locks what bounds a table's grid: the
+// memory budget, before the grid is made, naming the setting that raises it.
+func TestTable_GridPastTheBudgetFails(t *testing.T) {
+	t.Parallel()
+	for name, collapse := range map[string]bool{"separate": false, "collapsed": true} {
+		rows := tbody(nil)
+		wide := td(nil, "a")
+		wide.ColSpan = maxSpan
+		rows.Children = append(rows.Children, tr(nil, wide))
+		n := 200
+		if !collapse {
+			n = 3000
+		}
+		for range n {
+			rows.Children = append(rows.Children, tr(nil, td(nil, "")))
+		}
+		root := doc(table(mods(func(s *css.Style) {
+			if collapse {
+				s.BorderCollapse = css.CollapseBorders
+			}
+		}), rows))
+		ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 30})
+		_, err := Layout(ctx, root, ahem(t), Options{Page: page(100, 100)})
+		done()
+		if limits.Field(err) != "MaxConvertMemoryBytes" || !strings.Contains(err.Error(), "a table's") {
+			t.Errorf("%s: %v, want the table refused by the memory budget", name, err)
+		}
 	}
 }
 
@@ -849,5 +884,17 @@ func TestTable_WordFloatWrapDistances(t *testing.T) {
 	}
 	if _, lines := lay(0, word); lines != 2 {
 		t.Errorf("CSS's rules in a cell as wide as the text: %d lines, want 2", lines)
+	}
+}
+
+// TestTable_CostsCoverTheirTypes holds what the memory budget is charged for a
+// column and for a slot of a table of collapsed borders to what they take.
+func TestTable_CostsCoverTheirTypes(t *testing.T) {
+	t.Parallel()
+	if n := unsafe.Sizeof(cborder{}); 2*n > collapsedSlotCost {
+		t.Errorf("two borders take %d bytes, charged %d", 2*n, collapsedSlotCost)
+	}
+	if n := unsafe.Sizeof(tableCol{}); n > tableColCost {
+		t.Errorf("a column takes %d bytes, charged %d", n, tableColCost)
 	}
 }

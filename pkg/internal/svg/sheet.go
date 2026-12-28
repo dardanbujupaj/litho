@@ -6,6 +6,7 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // rule is one style rule of a style sheet: a selector list and its
@@ -32,27 +33,27 @@ type StyleSheet struct {
 	from *html.Node
 }
 
-// ParseStyleSheet parses the style sheet src of the style element from,
-// at most the rules one drawing keeps.
-func ParseStyleSheet(src string, from *html.Node) *StyleSheet {
-	return &StyleSheet{rules: parseSheet(src, maxStyleRules, nil), from: from}
+// ParseStyleSheet parses the style sheet src of the style element from, and
+// charges mem what its rules hold.
+func ParseStyleSheet(mem *limits.Budget, src string, from *html.Node) *StyleSheet {
+	return &StyleSheet{rules: parseSheet(mem, src, nil), from: from}
 }
 
 // Len returns the number of rules of the sheet.
 func (s *StyleSheet) Len() int { return len(s.rules) }
 
 // parseSheet splits a style sheet into its style rules (CSS Syntax 3,
-// 5.3.3), at most limit of them. At-rules are dropped with their blocks:
+// 5.3.3), each charged to mem. At-rules are dropped with their blocks:
 // @media, @import and @font-face style nothing an SVG drawing needs here.
 // dropped, unless nil, is called with the lower-case name of each, @
 // included.
 // A rule whose selector the selector engine refuses is dropped (CSS Syntax
 // 3, 9).
-func parseSheet(src string, limit int, dropped func(name string)) []rule {
+func parseSheet(mem *limits.Budget, src string, dropped func(name string)) []rule {
 	src = stripComments(src)
 	var out []rule
 	i := 0
-	for i < len(src) && len(out) < limit {
+	for i < len(src) {
 		for i < len(src) && (isWSP(src[i]) || src[i] == ';') {
 			i++
 		}
@@ -92,6 +93,9 @@ func parseSheet(src string, limit int, dropped func(name string)) []rule {
 		i = end + 1
 		if at {
 			continue
+		}
+		if !mem.Take(1, ruleCost+int64(len(prelude))*compoundCost+int64(len(body))*blockCost, svgName) {
+			break
 		}
 		sel, ok := css.ParseSelector(prelude)
 		if !ok {
@@ -231,7 +235,7 @@ func styleText(n *html.Node) string {
 
 // stylesWithin returns the style elements of root's tree, of any
 // namespace, the content of its foreign objects included, as far as
-// [maxDepth] and [maxElements] reach.
+// [maxDepth] reaches.
 func stylesWithin(root *html.Node) map[*html.Node]bool {
 	type item struct {
 		n     *html.Node
@@ -239,7 +243,7 @@ func stylesWithin(root *html.Node) map[*html.Node]bool {
 	}
 	out := map[*html.Node]bool{}
 	stack := []item{{root, 0}}
-	for count := 0; len(stack) > 0 && count <= maxElements; count++ {
+	for len(stack) > 0 {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if it.n.Type == html.ElementNode && it.n.Data == "style" {
@@ -258,18 +262,11 @@ func stylesWithin(root *html.Node) map[*html.Node]bool {
 }
 
 // eachOuter calls f with the rules of each sheet of [Options.Sheets] that
-// applies to the drawing, in order, as far as [maxStyleRules] reaches.
+// applies to the drawing, in order.
 func (d *Document) eachOuter(f func([]rule)) {
-	room := maxStyleRules
 	for _, sh := range d.opts.Sheets {
-		if room <= 0 {
-			return
+		if sh != nil && !d.own[sh.from] {
+			f(sh.rules)
 		}
-		if sh == nil || d.own[sh.from] {
-			continue
-		}
-		rs := sh.rules[:min(len(sh.rules), room)]
-		f(rs)
-		room -= len(rs)
 	}
 }

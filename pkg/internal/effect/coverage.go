@@ -54,12 +54,6 @@ const maxPixelCoordinate = 1 << 20
 // longer than any page, and keep the coverage arithmetic in range.
 const maxSide = 1 << 16
 
-// maxSegments caps the line segments one call covers, curves flattened.
-// Anti-DoS guard, not spec-mandated: a million segments outline any shape
-// a document draws hundreds of times over; past the cap the remaining
-// path is left out, so a hostile path costs bounded time.
-const maxSegments = 1 << 20
-
 // maxCurveDepth caps the halvings of one cubic: at most 1024 segments a
 // curve. Anti-DoS guard, not spec-mandated: 1024 segments keep a quarter
 // circle of 4,000 pixels' radius within flatness of the curve and one of
@@ -77,10 +71,10 @@ const flatUp = 6
 // pixel of its length.
 const flatness = (one << flatUp) / 512
 
-// maxStrokeVertices caps the polyline vertices of one stroked path.
-// Anti-DoS guard, not spec-mandated: 65,536 vertices outline any stroke a
-// document draws; past the cap the rest of the path is left out.
-const maxStrokeVertices = 1 << 16
+// vertexBytes is what a vertex of a stroked path costs the budget while its
+// outline is made: its point three times over, and the direction, the normal
+// and the offset ends of its segment on one side.
+const vertexBytes = 3*16 + 4*16 + 1
 
 // bandCells is the cells of the accumulation band: rows are covered a
 // band at a time so the work memory stays at 1 MiB whatever the surface.
@@ -135,7 +129,9 @@ func Fill(ctx context.Context, s *Surface, paths []Path, tr typeset.Matrix) erro
 			if !ok {
 				continue
 			}
-			z.outline(lines, hw)
+			if z.err == nil {
+				z.outline(lines, hw)
+			}
 			rule = NonZero
 		} else if !z.fill(p.Ops, tr) {
 			continue
@@ -172,9 +168,10 @@ type rasterizer struct {
 	// lo and hi are the first and last cell each row of the band touched.
 	lo, hi []int
 	// band is the rows of a band.
-	band  int
-	total int
-	sc    scratch
+	band int
+	sc   scratch
+	// vertices is the vertices the budget was charged for.
+	vertices int
 }
 
 // halfWidth returns half the stroke width w maps to through tr, in steps.
@@ -263,10 +260,10 @@ func (z *rasterizer) fill(ops []typeset.PathOp, tr typeset.Matrix) bool {
 // edgeBytes is what one edge costs the budget.
 const edgeBytes = 40
 
-// line adds the segment from a to b, unless horizontal, past the segment
-// cap or refused by the budget, the refusal kept in z.err.
+// line adds the segment from a to b, unless horizontal or refused by the
+// budget, the refusal kept in z.err.
 func (z *rasterizer) line(a, b fx) {
-	if a.y == b.y || z.total >= maxSegments || z.err != nil {
+	if a.y == b.y || z.err != nil {
 		return
 	}
 	if len(z.edges) == cap(z.edges) {
@@ -277,7 +274,6 @@ func (z *rasterizer) line(a, b fx) {
 		}
 		z.edges = append(make([]edge, 0, n), z.edges...)
 	}
-	z.total++
 	if a.y < b.y {
 		z.edges = append(z.edges, edge{a.x, a.y, b.x, b.y, 1})
 	} else {
@@ -336,8 +332,8 @@ type polyline struct {
 	closed bool
 }
 
-// polylines flattens ops mapped by tr into polylines of at most
-// maxStrokeVertices points together; false when a point does not map.
+// polylines flattens ops mapped by tr into polylines, their points charged to
+// the budget, a refusal kept in z.err; false when a point does not map.
 func (z *rasterizer) polylines(ops []typeset.PathOp, tr typeset.Matrix) ([]polyline, bool) {
 	pts, ok := mapAll(ops, tr)
 	if !ok {
@@ -347,10 +343,17 @@ func (z *rasterizer) polylines(ops []typeset.PathOp, tr typeset.Matrix) ([]polyl
 	cur := -1
 	total := 0
 	add := func(p fx) {
-		if cur >= 0 && total < maxStrokeVertices {
-			out[cur].pts = append(out[cur].pts, p)
-			total++
+		if cur < 0 || z.err != nil {
+			return
 		}
+		if total++; total > z.vertices {
+			n := max(z.vertices, 256)
+			if z.err = z.sc.take(z.ctx, int64(n)*vertexBytes); z.err != nil {
+				return
+			}
+			z.vertices += n
+		}
+		out[cur].pts = append(out[cur].pts, p)
 	}
 	for i, op := range ops {
 		switch op.Kind {
@@ -385,19 +388,18 @@ func (z *rasterizer) polylines(ops []typeset.PathOp, tr typeset.Matrix) ([]polyl
 // point is a disc.
 func (z *rasterizer) outline(lines []polyline, hw int64) {
 	disc := discPoints(hw)
-	var ring []fx
 	for _, l := range lines {
 		pts := dedupe(l.pts)
 		n := len(pts)
 		if n == 0 {
 			continue
 		}
+		r := ring{z: z}
 		if n == 1 {
-			ring = ring[:0]
 			for _, o := range disc {
-				ring = append(ring, fx{pts[0].x + o.x, pts[0].y + o.y})
+				r.to(fx{pts[0].x + o.x, pts[0].y + o.y})
 			}
-			z.closed(ring)
+			r.close()
 			continue
 		}
 		closed := l.closed && n > 2
@@ -406,17 +408,39 @@ func (z *rasterizer) outline(lines []polyline, hw int64) {
 		}
 		back := slices.Clone(pts)
 		slices.Reverse(back)
+		r.side(pts, disc, hw, closed)
 		if closed {
-			ring = side(ring[:0], pts, disc, hw, true)
-			z.closed(ring)
-			ring = side(ring[:0], back, disc, hw, true)
-			z.closed(ring)
-			continue
+			r.close()
 		}
-		ring = side(ring[:0], pts, disc, hw, false)
-		ring = side(ring, back, disc, hw, false)
-		z.closed(ring)
+		r.side(back, disc, hw, closed)
+		r.close()
 	}
+}
+
+// ring adds the edges of a closed polygon as its points come.
+type ring struct {
+	z           *rasterizer
+	first, last fx
+	open        bool
+}
+
+// to adds the polygon's next point.
+func (r *ring) to(p fx) {
+	if !r.open {
+		r.first, r.open = p, true
+	} else {
+		r.z.line(r.last, p)
+	}
+	r.last = p
+}
+
+// close joins the last point to the first; the next point starts another
+// polygon.
+func (r *ring) close() {
+	if r.open {
+		r.z.line(r.last, r.first)
+	}
+	r.open = false
 }
 
 // normal returns the vector (dx, dy) turned a quarter toward increasing
@@ -429,11 +453,11 @@ func normal(dx, dy, hw int64) fx {
 	return fx{int64(math.Round(float64(-fdy * k))), int64(math.Round(float64(fdx * k)))} // fits int64: at most hw
 }
 
-// side appends the left side of the polyline pts, offset hw steps along
+// side adds to r the left side of the polyline pts, offset hw steps along
 // each segment's normal, walking forward, with its joins, and for an
 // open polyline the cap at its end: arcs drawn through the points of
 // disc.
-func side(ring, pts, disc []fx, hw int64, closed bool) []fx {
+func (r *ring) side(pts, disc []fx, hw int64, closed bool) {
 	n := len(pts)
 	segs := n - 1
 	if closed {
@@ -473,22 +497,28 @@ func side(ring, pts, disc []fx, hw int64, closed bool) []fx {
 		}
 	}
 	for i := range segs {
+		if i%256 == 0 && r.z.err == nil {
+			r.z.err = r.z.ctx.Err()
+		}
+		if r.z.err != nil {
+			return
+		}
 		if i > 0 || closed {
 			k := (i + segs - 1) % segs
 			switch {
 			case pivot[i]:
-				ring = append(ring, pts[i])
+				r.to(pts[i])
 			case nrm[k] != nrm[i] && cross(nrm[k], nrm[i]) <= 0:
-				ring = arc(ring, pts[i], nrm[k], nrm[i], -1, disc)
+				r.arc(pts[i], nrm[k], nrm[i], -1, disc)
 			}
 		}
-		ring = append(ring, s[i], e[i])
+		r.to(s[i])
+		r.to(e[i])
 	}
 	if !closed {
 		last := nrm[segs-1]
-		ring = arc(ring, pts[n-1], last, fx{-last.x, -last.y}, -1, disc)
+		r.arc(pts[n-1], last, fx{-last.x, -last.y}, -1, disc)
 	}
-	return ring
 }
 
 // miter returns the point where the offsets u and w of the segments
@@ -519,11 +549,11 @@ func cross(a, b fx) float64 {
 	return float64(float64(a.x)*float64(b.y)) - float64(float64(a.y)*float64(b.x))
 }
 
-// arc appends the points of the circle about c from c+u to c+w, turning
+// arc adds to r the points of the circle about c from c+u to c+w, turning
 // by dir (+1 toward increasing angle, -1 the other way), u and w of the
 // disc's radius: c+u, the disc's points strictly between, c+w.
-func arc(ring []fx, c, u, w fx, dir int64, disc []fx) []fx {
-	ring = append(ring, fx{c.x + u.x, c.y + u.y})
+func (r *ring) arc(c, u, w fx, dir int64, disc []fx) {
+	r.to(fx{c.x + u.x, c.y + u.y})
 	n := len(disc)
 	nearest := func(v fx) int {
 		k, top := 0, math.Inf(-1)
@@ -539,14 +569,14 @@ func arc(ring []fx, c, u, w fx, dir int64, disc []fx) []fx {
 	for range n + 1 {
 		d := disc[k]
 		if fd*cross(u, d) > 0 && fd*cross(d, w) > 0 {
-			ring = append(ring, fx{c.x + d.x, c.y + d.y})
+			r.to(fx{c.x + d.x, c.y + d.y})
 		}
 		if k == kw {
 			break
 		}
 		k = (k + int(dir) + n) % n // fits int: dir is 1 or -1
 	}
-	return append(ring, fx{c.x + w.x, c.y + w.y})
+	r.to(fx{c.x + w.x, c.y + w.y})
 }
 
 // dedupe returns pts without the points equal to the one before them.
@@ -558,13 +588,6 @@ func dedupe(pts []fx) []fx {
 		}
 	}
 	return out
-}
-
-// closed adds the closed polygon q's edges as they wind.
-func (z *rasterizer) closed(q []fx) {
-	for i := range q {
-		z.line(q[i], q[(i+1)%len(q)])
-	}
 }
 
 // discPoints returns the points of a regular polygon inscribed in the

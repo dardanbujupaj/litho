@@ -2,6 +2,7 @@ package css
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -92,23 +93,17 @@ func TestScope_ImplicitRoot(t *testing.T) {
 	}
 }
 
-// TestScope_Bounded drops an @scope rule nested past maxScopeNesting and
-// one whose prelude does not parse, with a warning.
-func TestScope_Bounded(t *testing.T) {
+// TestScope_InvalidPrelude drops an @scope rule whose prelude does not parse,
+// with a warning, and keeps those nested at any depth.
+func TestScope_InvalidPrelude(t *testing.T) {
 	t.Parallel()
-	src := ""
-	for range maxScopeNesting + 1 {
-		src += "@scope (div) { "
+	const deep = 40
+	s := mustParse(t, strings.Repeat("@scope (div) { ", deep)+"p { color: red }"+strings.Repeat(" }", deep)+
+		` @scope (.a) junk { p { color: red } } @scope (::before) { p { color: red } }`)
+	if len(s.rules) != 1 {
+		t.Errorf("%d rules kept, want the nested one", len(s.rules))
 	}
-	src += "p { color: red }"
-	for range maxScopeNesting + 1 {
-		src += " }"
-	}
-	s := mustParse(t, src+` @scope (.a) junk { p { color: red } } @scope (::before) { p { color: red } }`)
-	if len(s.rules) != 0 {
-		t.Errorf("%d rules kept, want none", len(s.rules))
-	}
-	if !hasWarning(s.Warnings(), warn.LimitReached, "@scope") || !hasWarning(s.Warnings(), warn.CSSInvalid, "@scope") {
-		t.Errorf("warnings %v, want the nesting cap and the invalid prelude", s.Warnings())
+	if !hasWarning(s.Warnings(), warn.CSSInvalid, "@scope") {
+		t.Errorf("warnings %v, want the invalid prelude", s.Warnings())
 	}
 }

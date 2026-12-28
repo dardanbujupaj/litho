@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 func TestParsePath_Commands(t *testing.T) {
@@ -40,7 +42,7 @@ func TestParsePath_Commands(t *testing.T) {
 		{"", nil, true},
 	}
 	for _, tt := range tests {
-		got, ok := parsePath(tt.d)
+		got, ok := parsePath(tt.d, nil)
 		if ok != tt.ok || len(got) != len(tt.want) {
 			t.Errorf("parsePath(%q) = %v, %v; want %v, %v", tt.d, got, ok, tt.want, tt.ok)
 			continue
@@ -77,7 +79,7 @@ func TestParsePath_CurvesAndArcs(t *testing.T) {
 		{"M0 10 a10 10 0 0120 0", 2, typeset.Point{X: 20, Y: 10}, 0, 20, 0, 10, 0.05},
 	}
 	for _, tt := range tests {
-		ops, ok := parsePath(tt.d)
+		ops, ok := parsePath(tt.d, nil)
 		if !ok || len(ops) != 1+tt.n {
 			t.Errorf("parsePath(%q): %d ops, ok %v, want %d", tt.d, len(ops), ok, 1+tt.n)
 			continue
@@ -179,9 +181,6 @@ func TestParse_Errors(t *testing.T) {
 	if _, err := Parse(context.Background(), []byte("<html><p>no drawing</p>"), Options{}); !errors.Is(err, ErrNotSVG) {
 		t.Errorf("no svg: %v, want ErrNotSVG", err)
 	}
-	if _, err := Parse(context.Background(), []byte(strings.Repeat(" ", MaxSourceBytes+1)), Options{}); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("too large: %v, want ErrTooLarge", err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := Parse(ctx, []byte("<svg/>"), Options{}); !errors.Is(err, context.Canceled) {
@@ -276,17 +275,23 @@ func TestDraw_UseRecursionBounded(t *testing.T) {
 		b.WriteString(`<g id="l` + strconv.Itoa(i) + `"><use href="#l` + strconv.Itoa(i-1) + `"/><use href="#l` + strconv.Itoa(i-1) + `"/></g>`)
 	}
 	b.WriteString(`<use href="#l30"/><use id="self" href="#self"/></svg>`)
-	d := parse(t, b.String())
-	if frags := d.Draw(context.Background(), typeset.Rect{Width: 10, Height: 10}); len(frags) == 0 {
-		t.Errorf("nothing drawn")
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+	defer done()
+	if _, err := Parse(ctx, []byte(b.String()), Options{}); limits.Field(err) != "MaxConvertMemoryBytes" || mem.Err() == nil {
+		t.Errorf("%v, want the memory budget's refusal", err)
 	}
-	found := false
-	for _, w := range d.Warnings() {
-		found = found || w.Code == warn.LimitReached
+	// Elements that draw nothing take time alone, which the budget bounds
+	// too.
+	ctx, mem, done = limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+	defer done()
+	if _, err := Parse(ctx, []byte(strings.Replace(b.String(), "<rect ", "<g ", 1)), Options{}); limits.Field(err) != "MaxConvertMemoryBytes" || mem.Err() == nil {
+		t.Errorf("empty elements: %v, want the memory budget's refusal", err)
 	}
-	if !found {
-		t.Errorf("no limit warning: %v", d.Warnings())
-	}
+	// A bounding box follows the same uses, and those that lead back.
+	src := `<svg width="10" height="10"><clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>` +
+		`<g id="a"><use href="#b"/><rect width="5" height="5" fill="lime"/></g><g id="b"><use href="#a"/></g><use href="#a" clip-path="url(#c)"/></svg>`
+	d := parse(t, src)
+	checkProbes(t, drawDoc(t, d, 10, 10), 40, []probe{{2, 2, lime}, {8, 8, white}})
 }
 
 func TestDraw_GroupNestingBounded(t *testing.T) {

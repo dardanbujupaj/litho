@@ -137,9 +137,8 @@ func TestParse_ChargesLongTexts(t *testing.T) {
 }
 
 // TestParseXML_StreamsThePart pins the streamed parse: a part holding a
-// comment of random letters past office.MaxXMLTokenBytes, under the part
-// cap and the inflate ratio, is refused as too large once the token passes
-// the token cap, and a part with a shorter one parses.
+// comment of random letters the memory budget has no room to decode is
+// refused, and a part with a shorter one parses.
 func TestParseXML_StreamsThePart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -147,11 +146,13 @@ func TestParseXML_StreamsThePart(t *testing.T) {
 		pad  int
 		want error
 	}{
-		{"one token past the cap", office.MaxXMLTokenBytes + 1, limits.ErrInputTooLarge},
-		{"under the cap", 1 << 20, nil},
+		{"a token past the budget", 20 << 20, limits.ErrMemoryBudget},
+		{"a token under it", 6 << 20, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+			defer done()
 			files := minimalPackage()
 			r := rand.New(rand.NewPCG(1, 2))
 			noise := make([]byte, tc.pad)
@@ -163,7 +164,7 @@ func TestParseXML_StreamsThePart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			root, err := p.ParseXML(context.Background(), "word/document.xml", nil)
+			root, err := p.ParseXML(ctx, "word/document.xml", nil)
 			if !errors.Is(err, tc.want) || (err == nil && !root.Is(NSW, "document")) {
 				t.Fatalf("ParseXML = %v, %v; want %v", root, err, tc.want)
 			}

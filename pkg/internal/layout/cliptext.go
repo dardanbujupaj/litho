@@ -1,21 +1,13 @@
 package layout
 
 import (
-	"fmt"
 	"log/slog"
 
 	gofont "github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxClipGlyphs bounds the glyphs whose outlines one background-clip:
-// text clip gathers: past it the rest are left out of the clip, with a
-// warning. Anti-DoS guard, not spec-mandated: a heading clips a few dozen
-// glyphs, a page of text a few thousand.
-const maxClipGlyphs = 20_000
 
 // maxClipDepth bounds the nesting of the boxes [painter.textClip] walks for
 // the glyphs of one clip. Recursion guard, not spec-mandated: the text a
@@ -28,10 +20,8 @@ const maxClipDepth = maxGroupDepth * 8
 // included, in the painter's coordinates; nil when b draws none.
 func (p *painter) textClip(b *box) *typeset.Path {
 	var ops []typeset.PathOp
-	glyphs := 0
-	cut := false
 	addRun := func(t *typeset.Text, x, y float64) {
-		if t == nil || t.Face == nil || cut {
+		if t == nil || t.Face == nil || p.e.err != nil {
 			return
 		}
 		f := p.outlineFace(t.Face)
@@ -44,16 +34,12 @@ func (p *painter) textClip(b *box) *typeset.Path {
 		}
 		k := t.Size / upem
 		for i, g := range t.Glyphs {
-			if glyphs == maxClipGlyphs {
-				cut = true
-				p.e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a background clipped to more than %d glyphs was clipped to the first", maxClipGlyphs), y)
-				return
-			}
-			glyphs++
 			hs := hscale(t)
 			ox, oy := x+float64(g.X*hs), y+t.GlyphY(i)
 			ops = appendGlyph(ops, f, g.GID, ox, oy, k, hs, t.Skew)
 		}
+		// Twice, for the copy of a slice that grows.
+		p.e.checkRoom(2*typeset.PathOpsCost(len(ops)), "the clip of a background to its text")
 	}
 	var walk func(c *box, dx, dy float64, depth int)
 	walk = func(c *box, dx, dy float64, depth int) {

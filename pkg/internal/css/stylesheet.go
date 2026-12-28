@@ -2,11 +2,12 @@ package css
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -20,7 +21,7 @@ type ParseOptions struct {
 	// the imported sheet's url() values and imports resolve against that
 	// URL (CSS Values 4, 4.5.1, the stylesheet's location being its
 	// response's URL). nil disables @import. It is called sequentially, in
-	// source order, at most maxImports times per Parse call.
+	// source order.
 	Fetch func(ctx context.Context, url string) (body []byte, final string, err error)
 	// FetchCode returns the code of the warning an error of Fetch is
 	// reported with, so that an import left out reads as the caller's
@@ -34,6 +35,10 @@ type ParseOptions struct {
 	// pixels and those of CSS Color 4, Appendix B a hex colour without its
 	// "#".
 	Quirks bool
+	// Mem is charged for what [ParseDeclarations] parses and ends its
+	// conversion past its limits, nil for none. [Parse] takes the budget of
+	// its context.
+	Mem *limits.Budget
 	// predefined parses the predefined counter styles, whose names no
 	// document rule may define.
 	predefined bool
@@ -120,16 +125,17 @@ type featureValuesRule struct {
 
 // sheetParser parses one stylesheet and its imports.
 type sheetParser struct {
-	opts    ParseOptions
-	log     *slog.Logger
-	sheet   *Stylesheet
-	warns   warnings
-	rules   int
-	imports int
-	// nesting is the depth of the nested style rules being parsed.
-	nesting int
-	chain   []string
-	err     error
+	opts  ParseOptions
+	log   *slog.Logger
+	sheet *Stylesheet
+	warns warnings
+	// mem pays for the rules the sheet keeps, nil for none.
+	mem *limits.Budget
+	// sel is the size of the selector list the nested rules being parsed
+	// expand their nesting selectors to.
+	sel   selectorSize
+	chain []string
+	err   error
 	// layer is the index of the cascade layer the rules being parsed
 	// belong to, unlayered outside any; layerIndex finds a layer path's
 	// index, anon counts the anonymous layers.
@@ -142,9 +148,8 @@ type sheetParser struct {
 	// ns holds the @namespace rules of the style sheet being parsed.
 	ns *namespaces
 	// scope is the @scope rule the rules being parsed sit in, nil
-	// outside any, and scopes counts the nested ones.
-	scope  *scopeRule
-	scopes int
+	// outside any.
+	scope *scopeRule
 }
 
 // ruleOrder tracks the rules that must come first in a style sheet: @import
@@ -160,30 +165,31 @@ type ruleOrder struct {
 // rule or at-rule is dropped and parsing goes on. The input is UTF-8; a
 // leading byte order mark is skipped, and @charset is ignored.
 //
-// Parse returns [ErrTooLarge] when the text, an imported text, the token
-// count, the nesting depth or the rule count passes its cap, and ctx's
-// error when it is done; the returned Stylesheet then holds the rules read
-// so far.
+// Parse returns an error wrapping [limits.ErrInputTooLarge] when the rules do
+// not fit ctx's budget or the text nests past
+// [models.Limits.MaxConvertDepth], and ctx's error when it is done; the
+// returned Stylesheet then holds the rules read so far.
 func Parse(ctx context.Context, src []byte, opts ParseOptions) (*Stylesheet, error) {
-	sp := &sheetParser{opts: opts, log: opts.Logger, sheet: &Stylesheet{}, layer: unlayered}
+	sp := &sheetParser{opts: opts, log: opts.Logger, mem: limits.BudgetFrom(ctx), sheet: &Stylesheet{}, layer: unlayered}
 	if sp.log == nil {
 		sp.log = slog.New(slog.DiscardHandler)
-	}
-	if len(src) > maxStylesheetBytes {
-		return sp.sheet, fmt.Errorf("parsing stylesheet of %d bytes: %w", len(src), ErrTooLarge)
 	}
 	if opts.BaseURL != "" {
 		sp.chain = append(sp.chain, opts.BaseURL)
 	}
 	sp.parseSheet(ctx, src, opts.BaseURL, nil, 0)
 	sp.sheet.warns = sp.warns.result()
+	if err := sp.mem.Err(); err != nil {
+		return sp.sheet, err
+	}
 	return sp.sheet, sp.err
 }
 
 // parseSheet parses one stylesheet's text into the shared result.
 func (sp *sheetParser) parseSheet(ctx context.Context, src []byte, base string, cond *mediaCond, depth int) {
 	text := strings.TrimPrefix(string(src), "\xef\xbb\xbf")
-	p := &parser{tz: newTokenizer(text, maxTokens)}
+	p := newTextParser(text, sp.mem)
+	defer p.tz.release()
 	order := ruleOrder{imports: true, namespaces: true}
 	outer := sp.ns
 	sp.ns = &namespaces{}
@@ -192,19 +198,91 @@ func (sp *sheetParser) parseSheet(ctx context.Context, src []byte, base string, 
 		sp.rule(ctx, it, base, cond, depth, &order)
 		return sp.err == nil
 	})
-	if sp.err == nil && (p.tz.over || p.deep) {
-		sp.err = fmt.Errorf("parsing stylesheet %q: %w", base, ErrTooLarge)
+	if sp.err == nil {
+		sp.err = p.err()
 	}
 }
 
-// count accounts for one more rule.
-func (sp *sheetParser) count() bool {
-	sp.rules++
-	if sp.rules > maxRules {
-		sp.err = fmt.Errorf("parsing stylesheets of more than %d rules: %w", maxRules, ErrTooLarge)
-		return false
+// What the memory budget is charged for a parsed style sheet: ruleCost for
+// each rule, selectorCost for each token of its selectors, their nesting
+// selectors expanded, declCost for each declaration, entryCost for each
+// longhand it sets and valueCost for each token of its value, and heldTokenCost for each token kept as written, those of
+// a custom property and of the rules that are no style rule.
+const (
+	ruleCost      = 384
+	selectorCost  = 128
+	declCost      = 192
+	entryCost     = 32
+	valueCost     = 48
+	heldTokenCost = 128
+	importCost    = 1024
+)
+
+// charge charges count units of cost bytes, and reports false once the budget
+// refused them, which ends the parsing.
+func (sp *sheetParser) charge(count, cost int64) bool {
+	if sp.err == nil && !sp.mem.Take(count, cost, "style rules") {
+		sp.err = sp.mem.Err()
 	}
-	return true
+	return sp.err == nil
+}
+
+// count charges one more rule, which keeps the values of block.
+func (sp *sheetParser) count(block []token) bool {
+	return sp.charge(1, ruleCost+tokenCount(block)*heldTokenCost)
+}
+
+// addRule adds the style rule r to the sheet.
+func (sp *sheetParser) addRule(r styleRule) {
+	cost := int64(ruleCost)
+	for i := range r.decls {
+		d := &r.decls[i]
+		cost += declCost + int64(len(d.entries))*entryCost + (tokenCount(d.custom)+tokenCount(d.pending))*heldTokenCost
+	}
+	if sp.charge(1, cost) {
+		sp.sheet.rules = append(sp.sheet.rules, r)
+	}
+}
+
+// tokenCount returns how many tokens l holds, those of its blocks and
+// functions included.
+func tokenCount(l []token) int64 {
+	n := int64(len(l))
+	for i := range l {
+		if len(l[i].children) > 0 {
+			n += tokenCount(l[i].children)
+		}
+	}
+	return n
+}
+
+// selectorSize is how many tokens a selector list holds and how deep they
+// nest, its nesting selectors expanded: each stands for the list of the rule
+// around it, so the tokens can double at each level of nesting.
+type selectorSize struct {
+	tokens int64
+	depth  int
+}
+
+// sizeOf returns the size of the selectors l, whose nesting selectors stand
+// for a list of size outer.
+func sizeOf(l []token, outer selectorSize) selectorSize {
+	var s selectorSize
+	for i := range l {
+		var in selectorSize
+		switch {
+		case l[i].isDelim('&'):
+			in = outer
+		case len(l[i].children) > 0:
+			in = sizeOf(l[i].children, outer)
+		default:
+			s.tokens = min(s.tokens+1, math.MaxInt32)
+			continue
+		}
+		s.tokens = min(s.tokens+2+in.tokens, math.MaxInt32)
+		s.depth = max(s.depth, in.depth+1)
+	}
+	return s
 }
 
 // flush moves c's warnings into the sheet's warnings.
@@ -251,6 +329,9 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 		sp.err = err
 		return
 	}
+	if sp.err != nil {
+		return
+	}
 	c := &declCtx{baseURL: base, userAgent: sp.opts.userAgent, quirks: sp.opts.Quirks}
 	defer sp.flush(c)
 	switch it.kind { //nolint:exhaustive // declarations and errors cannot reach the top level
@@ -259,7 +340,18 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 		if sp.scope != nil {
 			it.prelude = scopedPrelude(it.prelude)
 		}
-		sels, err := parseSelectorList(it.prelude, 0, false)
+		size := it.size
+		if size.tokens == 0 {
+			size = sizeOf(it.prelude, selectorSize{})
+		}
+		if limit := sp.mem.Limits().MaxConvertDepth; size.depth > limit {
+			sp.err = limits.TooDeep(limit)
+			return
+		}
+		if !sp.charge(size.tokens, selectorCost) {
+			return
+		}
+		sels, err := parseSelectorList(it.prelude, false)
 		if err != nil {
 			if err.unsupported != "" {
 				c.warn(warn.CSSUnsupported, warn.Approximated, "a rule with the selector %s was ignored", err.unsupported)
@@ -269,7 +361,10 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 		if !resolveNamespaces(sels, sp.ns, true) {
 			return
 		}
+		outer := sp.sel
+		sp.sel = size
 		sp.styleBlock(ctx, it.prelude, sels, it.block, base, cond, depth, c)
+		sp.sel = outer
 	case itemAtRule:
 		name := lower(it.name)
 		if name != "import" && name != "charset" && (name != "layer" || it.hasBlock) {
@@ -321,7 +416,7 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 				}
 				return
 			}
-			if !it.hasBlock || !sp.count() {
+			if !it.hasBlock || !sp.count(it.block) {
 				return
 			}
 			ctx, boxes := pageCtxDecls(it.block, c)
@@ -330,7 +425,7 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 			if !it.hasBlock {
 				return
 			}
-			if r, ok := parseCounterStyleRule(it.prelude, it.block, c, sp.opts.predefined); ok && sp.count() {
+			if r, ok := parseCounterStyleRule(it.prelude, it.block, c, sp.opts.predefined); ok && sp.count(it.block) {
 				r.cond, r.layer = cond, sp.layer
 				sp.sheet.counterStyles = append(sp.sheet.counterStyles, r)
 			}
@@ -338,7 +433,7 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 			if !it.hasBlock {
 				return
 			}
-			if f, ok := parseFontFace(it.block, c); ok && sp.count() {
+			if f, ok := parseFontFace(it.block, c); ok && sp.count(it.block) {
 				sp.sheet.faces = append(sp.sheet.faces, fontFaceRule{face: f, cond: cond, layer: sp.layer})
 			}
 		case "keyframes", "-webkit-keyframes":
@@ -347,7 +442,7 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 			if !it.hasBlock {
 				return
 			}
-			if r, ok := parseKeyframesRule(it.prelude, it.block, c); ok && sp.count() {
+			if r, ok := parseKeyframesRule(it.prelude, it.block, c); ok && sp.count(it.block) {
 				r.cond, r.layer = cond, sp.layer
 				sp.sheet.keyframes = append(sp.sheet.keyframes, r)
 			}
@@ -355,7 +450,7 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 			if !it.hasBlock {
 				return
 			}
-			if r, ok := parsePositionTryRule(it.prelude, it.block, c); ok && sp.count() {
+			if r, ok := parsePositionTryRule(it.prelude, it.block, c); ok && sp.count(it.block) {
 				r.cond, r.layer = cond, sp.layer
 				sp.sheet.positionTries = append(sp.sheet.positionTries, r)
 			}
@@ -363,21 +458,21 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 			if !it.hasBlock {
 				return
 			}
-			if r, ok := parsePropertyRule(it.prelude, it.block); ok && sp.count() {
+			if r, ok := parsePropertyRule(it.prelude, it.block); ok && sp.count(it.block) {
 				r.cond, r.layer = cond, sp.layer
 				sp.sheet.properties = append(sp.sheet.properties, r)
 			} else if !ok {
 				c.warn(warn.CSSInvalid, warn.Approximated, "an invalid @property rule was ignored")
 			}
 		case "font-palette-values":
-			if !it.hasBlock || !sp.count() {
+			if !it.hasBlock || !sp.count(it.block) {
 				return
 			}
 			if v, ok := parsePaletteValues(it.prelude, it.block); ok {
 				sp.sheet.paletteValues = append(sp.sheet.paletteValues, paletteValuesRule{values: v, cond: cond, layer: sp.layer})
 			}
 		case "font-feature-values":
-			if !it.hasBlock || !sp.count() {
+			if !it.hasBlock || !sp.count(it.block) {
 				return
 			}
 			for _, v := range parseFontFeatureValues(it.prelude, it.block) {
@@ -402,24 +497,18 @@ func (sp *sheetParser) styleBlock(ctx context.Context, prelude []token, sels []*
 	var decls []Declaration
 	first := true
 	flush := func() {
-		if len(decls) == 0 && !first || !sp.count() {
+		if len(decls) == 0 && !first {
 			return
 		}
-		sp.sheet.rules = append(sp.sheet.rules, styleRule{selectors: sels, decls: decls, cond: cond, cont: sp.container, scope: sp.scope, layer: sp.layer})
+		sp.addRule(styleRule{selectors: sels, decls: decls, cond: cond, cont: sp.container, scope: sp.scope, layer: sp.layer})
 		decls, first = nil, false
 	}
-	if sp.nesting >= maxNestingDepth {
-		sp.sheet.rules = append(sp.sheet.rules, styleRule{selectors: sels, decls: parseDeclList(block, c), cond: cond, cont: sp.container, scope: sp.scope, layer: sp.layer})
-		return
-	}
-	sp.nesting++
-	defer func() { sp.nesting-- }()
 	p := newListParser(block)
 	p.nested = true
 	p.declarations(func(n item) bool {
 		switch n.kind { //nolint:exhaustive // errors drop out
 		case itemDeclaration:
-			if d := c.declare(n.name, n.value, n.important); d.declares() {
+			if d := c.declare(n.name, n.value, n.important); d.declares() && sp.charge(tokenCount(n.value), valueCost) {
 				decls = append(decls, d)
 			}
 		case itemQualified:
@@ -442,6 +531,7 @@ func (sp *sheetParser) styleBlock(ctx context.Context, prelude []token, sels []*
 func (sp *sheetParser) nestedRule(ctx context.Context, parent []token, n item, base string, cond *mediaCond, depth int) {
 	is := []token{{typ: tColon}, {typ: tFunction, value: "is", children: trimWS(parent)}}
 	var prelude []token
+	var size selectorSize
 	for _, sel := range splitCommas(trimWS(n.prelude)) {
 		sel = trimWS(sel)
 		if len(prelude) > 0 {
@@ -454,12 +544,16 @@ func (sp *sheetParser) nestedRule(ctx context.Context, parent []token, n item, b
 			prelude = append(prelude, token{typ: tWhitespace})
 			prelude = append(prelude, sel...)
 		}
-		if len(prelude) > maxNestedPrelude {
-			return
+		in := sizeOf(sel, sp.sel)
+		if !hasNesting(sel) {
+			in.tokens += sp.sel.tokens
+			in.depth = max(in.depth, sp.sel.depth+1)
 		}
+		size.tokens = min(size.tokens+in.tokens, math.MaxInt32)
+		size.depth = max(size.depth, in.depth)
 	}
 	var order ruleOrder
-	sp.rule(ctx, item{kind: itemQualified, prelude: prelude, block: n.block}, base, cond, depth, &order)
+	sp.rule(ctx, item{kind: itemQualified, prelude: prelude, block: n.block, size: size}, base, cond, depth, &order)
 }
 
 // hasNesting reports a selector that holds the nesting selector &, at
@@ -532,12 +626,6 @@ func (sp *sheetParser) enterContainer(prelude []token, c *declCtx, parse func())
 	sp.container = saved
 }
 
-// maxNestedPrelude caps the tokens of the selector list a nested rule
-// expands to: 4096. Anti-DoS guard, not spec-mandated: each level
-// multiplies the parent's selectors by its own, and real nesting expands
-// to a few selectors.
-const maxNestedPrelude = 4096
-
 // nested parses the rule list inside a conditional group rule (CSS
 // Conditional 3, 2).
 func (sp *sheetParser) nested(ctx context.Context, block []token, base string, cond *mediaCond, depth int) {
@@ -548,7 +636,7 @@ func (sp *sheetParser) nested(ctx context.Context, block []token, base string, c
 	})
 }
 
-// parseDeclList parses the declarations of a style rule's block.
+// parseDeclList parses the declarations of a rule's block.
 func parseDeclList(block []token, c *declCtx) []Declaration {
 	var out []Declaration
 	newListParser(block).declarations(func(it item) bool {
@@ -611,11 +699,13 @@ func (sp *sheetParser) importRule(ctx context.Context, it item, base string, con
 		c.warn(warn.ResourceFailed, warn.Approximated, "the @import of %s was ignored: it imports itself", target)
 		return
 	}
-	if depth+1 > maxImportDepth || sp.imports >= maxImports {
-		c.warn(warn.LimitReached, warn.Approximated, "the @import of %s was ignored: more than %d imports or %d levels", target, maxImports, maxImportDepth)
+	if limit := sp.mem.Limits().MaxConvertDepth; depth >= limit {
+		sp.err = limits.TooDeep(limit)
 		return
 	}
-	sp.imports++
+	if !sp.charge(1, importCost) {
+		return
+	}
 	body, final, err := sp.opts.Fetch(ctx, target)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -630,10 +720,6 @@ func (sp *sheetParser) importRule(ctx context.Context, it item, base string, con
 		// An import left out loses styles, never content: the document's
 		// content prints, styled without the sheet.
 		c.warn(code, warn.Approximated, "the @import of %s failed: %v", target, err)
-		return
-	}
-	if len(body) > maxStylesheetBytes {
-		sp.err = fmt.Errorf("importing %s of %d bytes: %w", target, len(body), ErrTooLarge)
 		return
 	}
 	inner := cond
@@ -656,15 +742,12 @@ func (sp *sheetParser) importRule(ctx context.Context, it item, base string, con
 
 // ParseDeclarations parses a list of declarations, a style attribute's
 // value (CSS Style Attributes, 3). Invalid declarations are dropped; a
-// text past the stylesheet size cap yields nil, and one past the token or
-// nesting cap the declarations read before it. Warnings travel with the
-// declarations and surface in [Computed.Warnings] when they are used.
+// text the limits of opts.Mem do not hold ends its conversion. Warnings travel
+// with the declarations and surface in [Computed.Warnings] when they are used.
 func ParseDeclarations(src string, opts ParseOptions) []Declaration {
-	if len(src) > maxStylesheetBytes {
-		return nil
-	}
 	c := &declCtx{baseURL: opts.BaseURL, quirks: opts.Quirks}
-	p := &parser{tz: newTokenizer(src, maxTokens)}
+	p := newTextParser(src, opts.Mem)
+	defer p.tz.release()
 	var out []Declaration
 	var pendingWarns []Warning
 	p.declarations(func(it item) bool {
@@ -682,6 +765,10 @@ func ParseDeclarations(src string, opts ParseOptions) []Declaration {
 		out = append(out, d)
 		return true
 	})
+	if err := p.err(); err != nil {
+		_ = opts.Mem.Refuse(err) // the conversion returns it
+		return nil
+	}
 	if len(pendingWarns) > 0 {
 		if len(out) > 0 {
 			out[len(out)-1].warns = append(out[len(out)-1].warns, pendingWarns...)
@@ -696,7 +783,7 @@ func ParseDeclarations(src string, opts ParseOptions) []Declaration {
 // property: value, as an HTML attribute maps it. An invalid value yields a
 // Declaration that declares nothing.
 func Hint(property, value string) Declaration {
-	toks, _ := parseComponentValues(value)
+	toks, _ := parseComponentValues(value, nil)
 	c := &declCtx{}
 	d := c.declare(property, toks, false)
 	d.warns = c.warns

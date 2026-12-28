@@ -2,12 +2,11 @@ package sheet
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"sort"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // The square a note's annotation covers at the top corner of its cell,
@@ -29,6 +28,10 @@ const (
 	noteMarkSide  = 3.203
 	noteMarkInset = 3.175
 )
+
+// markCost is what the mark of a note costs the conversion's memory budget:
+// the mark and its structure element.
+const markCost = 256
 
 // commented returns the indexes in the sheet's notes of those that carry
 // a comment, by row then column, made once a sheet.
@@ -55,8 +58,7 @@ func (sp *sheetPlan) commented() []int {
 // cells: each a point at the cell's top corner, its right one, or its
 // left one in a sheet whose columns run from the right. A repeated row or
 // column places none, so each note is written once, on the page that
-// prints its cell. At most [typeset.MaxCommentMarksPerPage] a page, with
-// a warning past them.
+// prints its cell.
 func (b *pageBuilder) commentMarks(rg *region) []typeset.CommentMark {
 	g := b.g
 	idx := b.p.sp.commented()
@@ -74,9 +76,8 @@ func (b *pageBuilder) commentMarks(rg *region) []typeset.CommentMark {
 		if n.Column < rg.cols.first || n.Column > rg.cols.last || g.rowHidden(n.Row) || g.colHidden(n.Column) {
 			continue
 		}
-		if len(out) >= typeset.MaxCommentMarksPerPage {
-			b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a page of sheet %s holds more than %d notes; the annotations of the rest are left out", quote(g.sh.Name), typeset.MaxCommentMarksPerPage))
-			break
+		if !limits.BudgetFrom(b.ctx).Take(1, markCost, "comment marks") {
+			break // the refusal stops the conversion
 		}
 		last := n.Column
 		if m, ok := g.merges[[2]int{n.Row, n.Column}]; ok {

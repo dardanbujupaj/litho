@@ -27,7 +27,7 @@ func TestHasClass_LongListMatchesAsScan(t *testing.T) {
 	}
 	wants := []string{"Cls0", "cls0", "CLS399", "Cls399", "Cls400", "Cls", "", "Cls12 ", "Cls 12", "x"}
 	for _, quirks := range []bool{false, true} {
-		m := newMatcher("", maxComputeSteps, quirks, nil)
+		m := newMatcher("", 0, quirks, nil)
 		n := &html.Node{Type: html.ElementNode, Data: "p", Attr: []html.Attribute{{Key: "class", Val: list}}}
 		for _, w := range wants {
 			if got, want := m.hasClass(n, list, w), hasWord(list, w, quirks); got != want {
@@ -51,7 +51,7 @@ func TestHasClass_LongListSplitOnce(t *testing.T) {
 	list := b.String()
 	_, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1 << 30})
 	defer done()
-	m := newMatcher("", maxComputeSteps, false, nil)
+	m := newMatcher("", 0, false, nil)
 	m.mem = mem
 	n := &html.Node{Type: html.ElementNode, Data: "p", Attr: []html.Attribute{{Key: "class", Val: list}}}
 	for i := range classes {

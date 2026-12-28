@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -564,26 +564,58 @@ func TestRead_Malformed(t *testing.T) {
 	}
 }
 
-// TestRead_FailsPastTheCells checks that a book of as many cells as
-// sheet.MaxCells reads, repeated rows and columns counted for the cells they
-// stand for, and that one more fails it.
-func TestRead_FailsPastTheCells(t *testing.T) {
+// TestRead_ChargesTheStyledRuns checks that the runs of a cell's text in
+// fonts of their own stay charged while the workbook is laid out.
+func TestRead_ChargesTheStyledRuns(t *testing.T) {
 	t.Parallel()
-	rows := func(rows, columns int) string {
-		return fmt.Sprintf(`<table:table-row table:number-rows-repeated="%d"><table:table-cell table:number-columns-repeated="%d" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row>`, rows, columns)
+	const n = 2000
+	const auto = `<style:style style:name="b" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>`
+	body := `<table:table-row><table:table-cell><text:p>` + strings.Repeat(`x<text:span text:style-name="b">y</text:span>`, n) + `</text:p></table:table-cell></table:table-row>`
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	if _, _, err := Read(ctx, flat{auto: auto, body: table("S", body)}.bytes(), nil, office.Options{}); err != nil {
+		t.Fatal(err)
 	}
-	for name, tc := range map[string]struct {
-		body string
-		fail bool
-	}{
-		"as many":           {table("S", rows(1000, sheet.MaxCells/1000)), false},
-		"one more":          {table("S", rows(1000, sheet.MaxCells/1000)+rows(1, 1)), true},
-		"one more sheet":    {table("S", rows(1000, sheet.MaxCells/1000)) + table("T", rows(1, 1)), true},
-		"every row, column": {table("S", rows(1<<20, 16384)), true},
+	if held := mem.Held(); held < n*styledRunCost {
+		t.Errorf("%d bytes held, want %d or more", held, n*styledRunCost)
+	}
+}
+
+// TestRead_FailsPastTheMemory checks that a row the file states once and
+// repeats over the sheet, its cells, merges, breaks and height, fails the
+// conversion when the memory budget does not hold it, and reads otherwise.
+func TestRead_FailsPastTheMemory(t *testing.T) {
+	t.Parallel()
+	const auto = `<style:style style:name="tall" style:family="table-row"><style:table-row-properties style:row-height="3cm"/></style:style>` +
+		`<style:style style:name="brk" style:family="table-row"><style:table-row-properties fo:break-before="page"/></style:style>`
+	row := func(n int, attrs, cells string) string {
+		return fmt.Sprintf(`<table:table-row %s table:number-rows-repeated="%d">%s</table:table-row>`, attrs, n, cells)
+	}
+	const one = `<table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row>`
+	spaces := func(n int) string { return fmt.Sprintf(`<text:p>a<text:s text:c="%d"/>b</text:p>`, n) }
+	for name, body := range map[string]func(n int) string{
+		"cells": func(n int) string {
+			return row(n, "", `<table:table-cell table:number-columns-repeated="4" office:value-type="float" office:value="1"/>`)
+		},
+		"heights": func(n int) string { return row(8*n, `table:style-name="tall"`, `<table:table-cell/>`) + one },
+		"merges": func(n int) string {
+			return row(50, "", fmt.Sprintf(`<table:table-cell table:number-columns-repeated="%d" table:number-columns-spanned="2"/>`, n))
+		},
+		"breaks": func(n int) string { return row(50*n, `table:style-name="brk"`, `<table:table-cell/>`) },
+		"spaces": func(n int) string {
+			return `<table:table-row><table:table-cell>` + spaces(1000*n) + `</table:table-cell></table:table-row>`
+		},
+		"spaces of a note": func(n int) string {
+			return `<table:table-row><table:table-cell><office:annotation>` + spaces(1000*n) + `</office:annotation></table:table-cell></table:table-row>`
+		},
 	} {
-		_, _, err := Read(t.Context(), flat{body: tc.body}.bytes(), nil, office.Options{})
-		if errors.Is(err, limits.ErrInputTooLarge) != tc.fail || !tc.fail && err != nil {
-			t.Errorf("%s: %v, want failure %t", name, err, tc.fail)
+		for n, fail := range map[int]bool{100: false, 10_000: true} {
+			ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
+			_, _, err := Read(ctx, flat{auto: auto, body: table("S", body(n))}.bytes(), nil, office.Options{})
+			if (limits.Field(err) == "MaxConvertMemoryBytes") != fail || !fail && err != nil {
+				t.Errorf("%d times the %s: %v, want failure %t", n, name, err, fail)
+			}
+			done()
 		}
 	}
 }
@@ -679,8 +711,8 @@ func TestRead_HeaderOfManySpaces(t *testing.T) {
 		t.Fatal(res.err)
 	}
 	spans := res.doc.Sheets[0].HeaderFooter.Odd.Header[1]
-	if len(spans) != 1 || spans[0].Text != strings.Repeat(" ", min(n, maxPartText)) {
-		t.Errorf("%d spans, want one of %d spaces", len(spans), min(n, maxPartText))
+	if len(spans) != 1 || spans[0].Text != strings.Repeat(" ", n) {
+		t.Errorf("%d spans, want one of %d spaces", len(spans), n)
 	}
 }
 
@@ -709,24 +741,6 @@ func TestRead_PageNumberAdjust(t *testing.T) {
 		if s.Field != sheet.FieldPage || s.Offset != 0 {
 			t.Errorf("span %+v, want the page number with no offset", s)
 		}
-	}
-}
-
-// TestRead_HeaderTextCap locks the bound on a header part's text: spaces
-// past [maxPartText] bytes are left out.
-func TestRead_HeaderTextCap(t *testing.T) {
-	f := flat{
-		auto:   `<style:style style:name="ta1" style:family="table" style:master-page-name="Long"/>`,
-		master: `<style:master-page style:name="Long"><style:header><text:p>a` + strings.Repeat(`<text:s text:c="1024"/>`, 2000) + `</text:p></style:header></style:master-page>`,
-		body:   `<table:table table:name="S" table:style-name="ta1"/>`,
-	}
-	doc, _ := read(t, f.bytes())
-	n := 0
-	for _, s := range doc.Sheets[0].HeaderFooter.Odd.Header[1] {
-		n += len(s.Text)
-	}
-	if n == 0 || n > maxPartText {
-		t.Errorf("%d bytes of header text, want at most %d", n, maxPartText)
 	}
 }
 

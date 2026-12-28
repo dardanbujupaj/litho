@@ -21,11 +21,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxShapeGroupDepth bounds the nesting of draw:g shape groups read at
-// [limits.MaxSourceGroupDepth], which says why: [reader.drawing] walks
-// them recursively.
-const maxShapeGroupDepth = limits.MaxSourceGroupDepth
-
 // picResult is one decoded picture, nil when it is not drawn.
 type picResult struct {
 	pic *layout.Picture
@@ -43,14 +38,12 @@ type picResult struct {
 // reads them, and its table:end-cell-address, end-x and end-y anchor its
 // bottom-right corner; a picture under a draw:transform is drawn turned
 // and skewed as the transform asks. depth is the number of draw:g groups
-// around el; the content of a group nested past [maxShapeGroupDepth] is
-// left out, with a warning.
+// around el.
 func (r *reader) drawing(ts *tableState, el *odf.Element, at *sheet.Anchor, depth int) {
 	if !el.Is(odf.NSDraw, "frame") {
 		switch {
 		case el.Is(odf.NSDraw, "g"):
-			if depth >= maxShapeGroupDepth {
-				r.warn("group-depth", warn.LimitReached, warn.Omitted, fmt.Sprintf("shape groups nested past %d levels are not drawn", maxShapeGroupDepth))
+			if depth > odf.MaxDepth {
 				return
 			}
 			for _, c := range el.Children {
@@ -65,10 +58,6 @@ func (r *reader) drawing(ts *tableState, el *odf.Element, at *sheet.Anchor, dept
 		default:
 			r.warn("shapes", warn.ContentUnsupported, warn.Omitted, "drawing shapes of this kind are not drawn")
 		}
-		return
-	}
-	if r.drawings >= maxDrawings {
-		r.warn("too-many-drawings", warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures and charts past %d are not drawn", maxDrawings))
 		return
 	}
 	d := sheet.Drawing{Name: el.A(odf.NSDraw, "name"), Alt: odf.Describe(el), Decorative: r.decorative(el), Unbounded: true}
@@ -201,16 +190,10 @@ type chartRange struct {
 	visible, resolver bool
 }
 
-// chartValueCost is what one value a chart reads from the cells costs the
-// conversion's budget, as the chart reader charges the values of a
-// chart's table: the value, 32 bytes on a 64-bit platform, and what
-// drawing its point holds while the chart is drawn.
-const chartValueCost = 64
-
 // chartData returns the values read gives for the chart range k, read
-// once for every chart that names it and charged to the conversion's
-// budget at chartValueCost a value for as long as the document is
-// converted: a chart reads its series' ranges each time it is drawn and
+// once for every chart that names it, as [sheet.ChartValues] charges them
+// to the conversion's budget for as long as the document is converted: a
+// chart reads its series' ranges each time it is drawn and
 // described, so 255 series of one column of 32,000 cells would otherwise
 // hold 8 million values a time, uncharged. A range whose values the
 // budget cannot hold reads none, and the refusal stops the conversion.
@@ -219,9 +202,6 @@ func (r *reader) chartData(k chartRange, read func() []chart.Value) []chart.Valu
 		return v
 	}
 	v := read()
-	if !limits.BudgetFrom(r.ctx).Take(int64(len(v)), chartValueCost, "chart data") {
-		v = nil
-	}
 	if r.chartCells == nil {
 		r.chartCells = make(map[chartRange][]chart.Value)
 	}
@@ -236,13 +216,6 @@ func (r *reader) chartGrid(k chartRange, read func() [][]chart.Value) [][]chart.
 		return v
 	}
 	v := read()
-	var n int64
-	for _, row := range v {
-		n += int64(len(row))
-	}
-	if !limits.BudgetFrom(r.ctx).Take(n, chartValueCost, "chart data") {
-		v = nil
-	}
 	if r.chartGrids == nil {
 		r.chartGrids = make(map[chartRange][][]chart.Value)
 	}
@@ -342,7 +315,7 @@ func (r *reader) seriesFormat(ref string, visible bool) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if visible && len(sheet.ChartVisibleValues(sh, rg)) == 0 {
+	if visible && len(r.visibleValues(sh, rg)) == 0 {
 		return "", true
 	}
 	return sheet.ChartFormat(sh, &r.doc.Default, rg), true
@@ -368,12 +341,12 @@ func (r *reader) liveValues(ref string, visible bool) []chart.Value {
 		return nil
 	}
 	if visible {
-		if out := sheet.ChartVisibleValues(sh, rg); out != nil {
+		if out := sheet.ChartVisibleValues(limits.BudgetFrom(r.ctx), sh, rg); out != nil {
 			return out
 		}
 		return []chart.Value{}
 	}
-	return sheet.ChartValues(sh, rg)
+	return sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
 }
 
 // liveGrid returns the cells of the range ref of rows and columns row by
@@ -386,13 +359,8 @@ func (r *reader) liveGrid(ref string, visible bool) [][]chart.Value {
 		return nil
 	}
 	rows, cols := rg.LastRow-rg.FirstRow+1, rg.LastColumn-rg.FirstColumn+1
-	if rows > chart.MaxPoints || cols > chart.MaxPoints {
-		// A chart reads at most chart.MaxPoints cells; rows*cols stays
-		// under 2^31 below it.
-		return nil
-	}
-	vals := sheet.ChartValues(sh, rg)
-	if len(vals) != rows*cols || visible && len(sheet.ChartVisibleValues(sh, rg)) != len(vals) { // fits int: rows, cols <= chart.MaxPoints (32,000), checked at line 396
+	vals := sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
+	if int64(len(vals)) != int64(rows)*int64(cols) || visible && len(r.visibleValues(sh, rg)) != len(vals) {
 		return nil
 	}
 	out := make([][]chart.Value, rows)
@@ -400,6 +368,13 @@ func (r *reader) liveGrid(ref string, visible bool) [][]chart.Value {
 		out[i] = vals[i*cols : (i+1)*cols]
 	}
 	return out
+}
+
+// visibleValues is [sheet.ChartVisibleValues] for a caller that only
+// counts them.
+func (r *reader) visibleValues(sh *sheet.Sheet, rg sheet.Range) []chart.Value {
+	mem := limits.BudgetFrom(r.ctx)
+	return sheet.ReleaseChartValues(mem, sheet.ChartVisibleValues(mem, sh, rg))
 }
 
 // rangeValues returns the values of the cells the cell range address ref
@@ -412,7 +387,7 @@ func (r *reader) rangeValues(ref string) []chart.Value {
 	if !ok {
 		return nil
 	}
-	return sheet.ChartValues(sh, rg)
+	return sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, rg)
 }
 
 // cellRange returns the sheet and the cells a cell range address names,
@@ -738,19 +713,20 @@ func cellRef(s string) (ref, bool) {
 	return ref{row: row - 1, col: col - 1}, true
 }
 
-// maxPrintRanges bounds the print ranges of one sheet: 256. Anti-DoS
-// guard, not spec-mandated: each starts its own pages.
-const maxPrintRanges = 256
+// rangeCost is what a range of a list costs the memory budget: its text and
+// the range.
+const rangeCost = 64
 
 // parseRanges parses table:print-ranges (ODF 1.3, Part 3, 19.683), a
 // space-separated list of cell range addresses "Sheet1.A1:Sheet1.C5";
 // a single cell is a range of one cell.
-func parseRanges(v string) []sheet.Range {
+func (r *reader) parseRanges(v string) []sheet.Range {
+	fields := splitRanges(v)
+	if !limits.BudgetFrom(r.ctx).Take(int64(len(fields)), rangeCost, "cell ranges") {
+		return nil
+	}
 	var out []sheet.Range
-	for _, f := range splitRanges(v) {
-		if len(out) >= maxPrintRanges {
-			break
-		}
+	for _, f := range fields {
 		a, b, two := strings.Cut(f, ":")
 		from, ok := cellRef(a)
 		if !ok {
@@ -806,8 +782,9 @@ func (r *reader) decorative(el *odf.Element) bool {
 // reducedPicture reads the picture data reduced into pic
 // (imagefile.ReducedPicture): one past the pixel cap, which tooLarge
 // reports, or else one the memory budget cannot hold decoded. It returns
-// pic with a warning, or nil when the picture is left out with a warning
-// or stops the conversion; done is false only for a picture the budget
+// pic with a warning, or nil when the picture does not decode, with a
+// warning, or stops the conversion, as one past the pixel cap that cannot be
+// read reduced does; done is false only for a picture the budget
 // cannot hold that cannot be read reduced, which the caller decodes as
 // before, so that the budget refuses it.
 func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error) (_ *layout.Picture, done bool) {
@@ -820,8 +797,6 @@ func (r *reader) reducedPicture(pic *layout.Picture, data []byte, tooLarge error
 	case r.stop(err):
 	case tooLarge == nil && errors.Is(err, imagefile.ErrUnreducible):
 		return nil, false
-	case tooLarge != nil:
-		r.warn("picture-pixels", warn.LimitReached, warn.Omitted, fmt.Sprintf("a picture is not drawn: %v: %v", tooLarge, err))
 	default:
 		r.warn("picture-decode", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a picture does not decode: %v", err))
 	}

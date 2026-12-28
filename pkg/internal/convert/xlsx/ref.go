@@ -1,6 +1,7 @@
 package xlsx
 
 import (
+	"iter"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
@@ -113,45 +114,52 @@ func ordered(r sheet.Range) sheet.Range {
 	return r
 }
 
-// maxAreas caps the areas of one defined name. Anti-DoS guard, not
-// spec-mandated: a print area lists a handful of ranges.
-const maxAreas = 256
-
 // sheetAreas parses the formula of a defined name that lists areas
 // (_xlnm.Print_Area, _xlnm.Print_Titles: "'Sheet 1'!$A$1:$C$9,Sheet1!$1:$2";
-// ECMA-376 Part 1, 18.2.5 and 18.17.2.3), returning the sheet each area
+// ECMA-376 Part 1, 18.2.5 and 18.17.2.3), yielding the sheet each area
 // names, "" when unqualified, with the area. Parts that are not areas are
 // skipped.
-func sheetAreas(formula string) (sheets []string, areas []sheet.Range) {
-	for _, part := range sheet.SplitUnion(formula) {
-		if len(areas) >= maxAreas {
-			break
-		}
-		part = strings.TrimSpace(part)
-		part = strings.TrimPrefix(strings.TrimSuffix(part, ")"), "(")
-		name, ref := "", part
-		if i := strings.LastIndexByte(part, '!'); i >= 0 {
-			name, ref = unquoteSheet(part[:i]), part[i+1:]
-		}
-		if r, ok := rangeRef(ref); ok {
-			sheets = append(sheets, name)
-			areas = append(areas, r)
+func sheetAreas(formula string) iter.Seq2[string, sheet.Range] {
+	return func(yield func(string, sheet.Range) bool) {
+		for part := range sheet.SplitUnion(formula) {
+			if name, r, ok := sheetArea(part); ok && !yield(name, r) {
+				return
+			}
 		}
 	}
-	return sheets, areas
+}
+
+// onlyArea returns the one area formula lists, with the sheet it names, as
+// [sheetAreas] yields it; false when it lists none or several, or names no
+// sheet.
+func onlyArea(formula string) (name string, area sheet.Range, ok bool) {
+	for n, a := range sheetAreas(formula) {
+		if ok {
+			return "", sheet.Range{}, false
+		}
+		name, area, ok = n, a, true
+	}
+	return name, area, ok && name != ""
+}
+
+// sheetArea parses part, one area of the list [sheetAreas] reads.
+func sheetArea(part string) (string, sheet.Range, bool) {
+	part = strings.TrimSpace(part)
+	part = strings.TrimPrefix(strings.TrimSuffix(part, ")"), "(")
+	name, ref := "", part
+	if i := strings.LastIndexByte(part, '!'); i >= 0 {
+		name, ref = unquoteSheet(part[:i]), part[i+1:]
+	}
+	r, ok := rangeRef(ref)
+	return name, r, ok
 }
 
 // plainAreas reports a formula that lists areas alone, those of a deleted
 // range, #REF!, aside: every other formula is computed
 // ([sheet.Document.PrintNames]).
 func plainAreas(formula string) bool {
-	parts := sheet.SplitUnion(formula)
-	if len(parts) > maxAreas {
-		// sheetAreas reads the first alone.
-		return false
-	}
-	for _, part := range parts {
-		if _, areas := sheetAreas(part); len(areas) == 0 && !strings.HasSuffix(strings.TrimSpace(part), "#REF!") {
+	for part := range sheet.SplitUnion(formula) {
+		if _, _, ok := sheetArea(part); !ok && !strings.HasSuffix(strings.TrimSpace(part), "#REF!") {
 			return false
 		}
 	}

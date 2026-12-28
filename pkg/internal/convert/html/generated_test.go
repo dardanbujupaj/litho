@@ -7,7 +7,9 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 func TestGenerated_BeforeAndAfter(t *testing.T) {
@@ -175,7 +177,7 @@ func TestGenerated_Images(t *testing.T) {
 	}
 }
 
-func TestGenerated_CapsText(t *testing.T) {
+func TestGenerated_KeepsLongText(t *testing.T) {
 	t.Parallel()
 	sep := strings.Repeat("s", 1000)
 	var b strings.Builder
@@ -190,8 +192,14 @@ func TestGenerated_CapsText(t *testing.T) {
 			longest = max(longest, len(n.Text))
 		}
 	})
-	if longest > maxGeneratedBytes || !hasWarning(p.warnings, warn.LimitReached, "") {
-		t.Errorf("longest generated text %d bytes, warnings %v", longest, p.warnings)
+	if want := 2 * (99*len(sep) + 100); longest != want || len(p.warnings) > 0 {
+		t.Errorf("longest generated text %d bytes, want %d, warnings %v", longest, want, p.warnings)
+	}
+	// What each level repeats is charged.
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 8 << 20})
+	defer done()
+	if _, err := prepare(ctx, []byte(b.String()), Options{}, nil); err == nil && mem.Err() == nil {
+		t.Error("ten million bytes of generated text pass a budget of 8 MiB")
 	}
 }
 

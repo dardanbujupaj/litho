@@ -27,7 +27,7 @@ func (b *builder) imageName(n *dom.Node, own func() (name string, presentational
 	}
 	if name = b.labelledBy(n); name == "" {
 		v, _ := attr(n, "aria-label")
-		name = bounded(collapse(v))
+		name = collapse(v)
 	}
 	if name != "" {
 		return name, false
@@ -36,7 +36,7 @@ func (b *builder) imageName(n *dom.Node, own func() (name string, presentational
 		return "", true
 	}
 	name, presentational := own()
-	return bounded(collapse(name)), presentational
+	return collapse(name), presentational
 }
 
 // presentationalRole reports a role attribute whose first role WAI-ARIA
@@ -48,10 +48,6 @@ func presentationalRole(r string) bool {
 	}
 	return false
 }
-
-// maxLabelledBy bounds the IDs one aria-labelledby names that are read.
-// Anti-DoS guard, not spec-mandated: a label names an element or two.
-const maxLabelledBy = 16
 
 // labelledBy returns the text of the elements whose IDs n's
 // aria-labelledby lists, joined by a space (Accessible Name and
@@ -72,7 +68,7 @@ func (b *builder) labelledBy(n *dom.Node) string {
 			root = root.Parent
 		}
 		stack := []*dom.Node{root}
-		for len(stack) > 0 && len(b.labelIDs) < MaxElements {
+		for len(stack) > 0 {
 			c := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			if c.Type == dom.ElementNode {
@@ -85,16 +81,38 @@ func (b *builder) labelledBy(n *dom.Node) string {
 			}
 		}
 	}
-	var parts []string
-	for i, id := range ids {
-		if i == maxLabelledBy {
+	var sb strings.Builder
+	for _, id := range ids {
+		e := b.labelIDs[id]
+		if e == nil {
+			continue
+		}
+		s := b.textOf(e)
+		if s == "" {
+			continue
+		}
+		if !b.hold(int64(len(s)) + 1) {
 			break
 		}
-		if e := b.labelIDs[id]; e != nil {
-			if s := collapse(textContent(e)); s != "" {
-				parts = append(parts, s)
-			}
+		if sb.Len() > 0 {
+			sb.WriteByte(' ')
 		}
+		sb.WriteString(s)
 	}
-	return bounded(strings.Join(parts, " "))
+	return sb.String()
+}
+
+// textOf returns the text content of the element n, white space collapsed. Many
+// references may name one element, so it is kept.
+func (b *builder) textOf(n *dom.Node) string {
+	if s, ok := b.texts[n]; ok {
+		return s
+	}
+	s := collapse(textContent(n))
+	if b.texts == nil {
+		b.texts = map[*dom.Node]string{}
+	}
+	b.texts[n] = s
+	b.hold(entryCost + int64(len(s)))
+	return s
 }

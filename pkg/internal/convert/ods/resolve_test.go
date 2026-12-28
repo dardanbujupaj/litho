@@ -1,6 +1,7 @@
 package ods
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
@@ -8,7 +9,7 @@ import (
 )
 
 func TestRangeValues_ReadsTheSheetsCells(t *testing.T) {
-	r := &reader{doc: &sheet.Document{Sheets: []*sheet.Sheet{{Name: "My sheet", Rows: []sheet.Row{
+	r := &reader{ctx: context.Background(), doc: &sheet.Document{Sheets: []*sheet.Sheet{{Name: "My sheet", Rows: []sheet.Row{
 		{Index: 1, Cells: []sheet.Cell{{Column: 1, Value: sheet.Value{Kind: sheet.Number, Number: 2.5}}}},
 		{Index: 3, Cells: []sheet.Cell{{Column: 1, Value: sheet.Value{Kind: sheet.Text, Text: "x"}}, {Column: 2, Value: sheet.Value{Kind: sheet.Bool, Number: 1}}}},
 	}}}}}

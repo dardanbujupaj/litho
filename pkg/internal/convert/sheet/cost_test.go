@@ -50,8 +50,8 @@ func TestConvert_ChargesTheStructureElementsPastTheCells(t *testing.T) {
 	if sink.pages < 3 || elems < 3*cells {
 		t.Fatalf("%d pages, %d structure elements: want the text across 3 pages or more", sink.pages, elems)
 	}
-	if want := (elems-cells)*structElemCost + faceCharge(t, fonts, "Ahem"); mem.Held() != want {
-		t.Errorf("%d bytes held once the pages are handed over, want %d: %d elements past the %d cells at %d bytes, and the font", mem.Held(), want, elems-cells, cells, structElemCost)
+	if want := (elems-cells)*structElemCost + cells*overflowCost + faceCharge(t, fonts, "Ahem"); mem.Held() != want {
+		t.Errorf("%d bytes held once the pages are handed over, want %d: %d elements past the %d cells at %d bytes, the reach of each text and the font", mem.Held(), want, elems-cells, cells, structElemCost)
 	}
 }
 

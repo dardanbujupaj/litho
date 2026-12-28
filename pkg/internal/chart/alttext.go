@@ -296,7 +296,7 @@ func categoriesPhrase(c *Chart) string {
 				continue
 			}
 			cats, vals := c.data(s.Categories), c.data(s.Values)
-			n = max(n, min(max(cats.Len(), vals.Len()), MaxPoints))
+			n = max(n, cats.Len(), vals.Len())
 			if labels.Len() == 0 && cats.Len() > 0 {
 				labels = cats
 			}
@@ -354,11 +354,7 @@ func categoriesPhrase(c *Chart) string {
 // file held no cache, as [Render] reads it.
 func (c *Chart) data(d Data) Data {
 	if d.Values == nil && !d.Cached && d.Ref != "" && c.Resolver != nil {
-		vals := c.Resolver(d.Ref)
-		if len(vals) > MaxPoints {
-			vals = vals[:MaxPoints]
-		}
-		d.Values = vals
+		d.Values = c.Resolver(d.Ref)
 	}
 	return d
 }

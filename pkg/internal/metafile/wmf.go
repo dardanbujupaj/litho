@@ -8,7 +8,6 @@ import (
 	"image"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // The WMF record functions ([MS-WMF] 2.1.1.1) the reader acts on.
@@ -142,10 +141,6 @@ func (p *player) wmfRecords(recs []byte, fn func(fn uint16, r *rec) bool) {
 	for off+6 <= len(recs) && !p.done {
 		if n%100 == 0 && p.ctx.Err() != nil {
 			p.done, p.fatal = true, p.ctx.Err()
-			return
-		}
-		if n >= maxRecords {
-			p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("records past %d were left out", maxRecords))
 			return
 		}
 		n++
@@ -537,7 +532,7 @@ func (p *player) wmfTextOut(r *rec) {
 		p.skipped("WMF text")
 		return
 	}
-	s := r.bytes(2, int(p.textLength(uint32(n)))) //nolint:gosec // fits int: n is 0 to 32767, and the result at most maxTextChars
+	s := r.bytes(2, n)
 	at := 2 + n + n%2
 	q := wmfPoint(r, at)
 	if r.bad {
@@ -558,8 +553,6 @@ func (p *player) wmfExtTextOut(r *rec) {
 		// low byte is read, the high byte being chance.
 		n &= 0xFF
 	}
-	count := n
-	n = int(p.textLength(uint32(n))) // fits int: at most maxTextChars
 	at := 8
 	var rect *box
 	if opts&(etoOpaque|etoClipped) != 0 {
@@ -572,7 +565,7 @@ func (p *player) wmfExtTextOut(r *rec) {
 		return
 	}
 	var dx []float64
-	if dxAt := at + count + count%2; r.has(dxAt, 2*n) {
+	if dxAt := at + n + n%2; r.has(dxAt, 2*n) {
 		dx = make([]float64, n)
 		for i := range dx {
 			dx[i] = float64(r.i16(dxAt + 2*i))

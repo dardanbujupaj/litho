@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"fmt"
 	"slices"
 	"unicode/utf8"
 
@@ -166,14 +165,11 @@ func (e *engine) buildFirstLine(b *box, st *css.Style) *firstLine {
 	return f
 }
 
-// countBox counts a box of style st against [MaxBoxes] and the budget,
-// as [engine.newBox] does.
+// countBox counts a box of style st against the budget, as
+// [engine.newBox] does.
 func (e *engine) countBox(st *css.Style) {
 	e.boxes++
 	e.tick()
-	if e.boxes > MaxBoxes {
-		e.fail(fmt.Errorf("%w: more than %d", ErrTooManyBoxes, MaxBoxes))
-	}
 	e.charge(boxCost, "boxes")
 	e.holdStyle(st)
 }

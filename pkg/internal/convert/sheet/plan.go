@@ -663,8 +663,8 @@ func (g *grid) empty(ctx context.Context, a Range) bool {
 			return false
 		}
 	}
-	for k := range g.sh.Drawings {
-		for _, r := range g.drawingParts(ctx, &g.sh.Drawings[k]) {
+	for _, parts := range g.drawn(ctx) {
+		for _, r := range parts {
 			if r.FirstRow <= a.LastRow && r.LastRow >= a.FirstRow && r.FirstColumn <= a.LastColumn && r.LastColumn >= a.FirstColumn {
 				return false
 			}
@@ -1249,29 +1249,11 @@ func (sp *sheetPlan) singleSize() (float64, float64) {
 	return math.Max(w, 1), math.Max(h, 1)
 }
 
-// cutSingle leaves out the rows and the columns of the sheet's one page past
-// limit, the longest side of a page sized from its content, and reports
-// whether it left any out.
-func (sp *sheetPlan) cutSingle(limit float64) bool {
-	p := sp.pages[0]
-	w, h := 0.0, 0.0
-	if sp.g.sh.Page.Headings {
-		w, h = sp.g.headW, sp.g.headH
-	}
-	// last returns the last line of b that ends within the limit, the
-	// first line at least.
-	last := func(b band, size float64, of func(int) float64) int {
-		for i := b.first; i <= b.last; i++ {
-			if size += of(i); size > limit && i > b.first {
-				return i - 1
-			}
-		}
-		return b.last
-	}
-	col, row := last(p.cols, w, sp.g.layoutColWidth), last(p.rows, h, sp.g.layoutRowHeight)
-	cut := col < p.cols.last || row < p.rows.last
-	p.cols.last, p.rows.last = col, row
-	return cut
+// pastSingle reports whether the rows or the columns of the sheet's one page
+// pass limit, the longest side of a page sized from its content.
+func (sp *sheetPlan) pastSingle(limit float64) bool {
+	w, h := sp.singleSize()
+	return w > limit || h > limit
 }
 
 // growSingle sizes the sheet's one page to its content and the margins

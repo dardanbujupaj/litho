@@ -5,28 +5,19 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
-// The caps of one CSV file.
-const (
-	// maxRows is the rows read, 1,048,576, and maxColumns the fields of a
-	// row, 16,384: Calc's sheet size since LibreOffice 7.4. Calc drops
-	// what lies past them with a warning; so does the reader.
-	maxRows    = 1 << 20
-	maxColumns = 16384
-	// maxFieldBytes bounds one field's bytes: 65,536. Anti-DoS guard, not
-	// spec-mandated: an unterminated quote otherwise makes the rest of
-	// the file one field; a spreadsheet cell holds a sentence or a
-	// paragraph.
-	maxFieldBytes = 1 << 16
-	// maxQuoteScan bounds the bytes read looking for the closing quotes of
-	// fields that have none: 64 MiB, past which every quote is a
-	// character. Anti-DoS guard, not spec-mandated: each such field is read
-	// again up to its separator, so a line of many costs the square of its
-	// length; real files have a few.
-	maxQuoteScan = 64 << 20
-)
+// maxQuoteScan bounds the bytes read looking for the closing quotes of
+// fields that have none: 64 MiB, past which every quote is a character.
+// Anti-DoS guard, not spec-mandated: each such field is read again up to its
+// separator, so a line of many costs the square of its length; real files
+// have a few.
+const maxQuoteScan = 64 << 20
+
+// fieldCost is what a field of a record costs the conversion's memory budget
+// besides its characters: its string.
+const fieldCost = 16
 
 // ctxCheckRecords is how many records the reader goes through between
 // two checks of its context.
@@ -86,11 +77,6 @@ const quote = '"'
 // line's end follows, doubled quotes inside being one; a quote elsewhere
 // is a character of the field.
 type record []string
-
-// limits reports what parse dropped.
-type limits struct {
-	rows, columns, bytes, quotes bool
-}
 
 // skipBlanks returns the index of the first non-blank byte of text at or
 // after i; i itself when a space separates fields.
@@ -156,57 +142,43 @@ func (s *separators) scanQuoted(text string, q int, add func(rune)) (int, bool, 
 
 // parse splits text into records at the separators seps (RFC 4180, 2, as
 // LibreOffice reads it): the line ends are CRLF, LF or CR; a quoted field
-// may hold any of them. It fails with [sheet.TooManyCells] at the first
-// non-empty field past [sheet.MaxCells], and checks ctx every
-// [ctxCheckRecords] records.
-func parse(ctx context.Context, text string, seps *separators) ([]record, limits, error) {
+// may hold any of them. The records are charged to the budget ctx carries,
+// and ctx is checked every [ctxCheckRecords] of them. It also returns what it
+// charged, and whether the quotes passed [maxQuoteScan] and are characters
+// from there on.
+func parse(ctx context.Context, text string, seps *separators) (out []record, held int64, quotes bool, err error) {
 	var (
-		out   []record
-		lim   limits
 		cur   record
 		field strings.Builder
-		cells int
+		size  int64
 	)
+	mem := limits.BudgetFrom(ctx)
 	addRune := func(r rune) {
 		if r < 0x20 && r != '\t' && r != '\n' {
 			// A control character draws nothing in Calc's cell.
 			return
 		}
-		if field.Len()+utf8.RuneLen(r) > maxFieldBytes {
-			lim.bytes = true
-			return
-		}
 		field.WriteRune(r)
 	}
 	endField := func() {
-		if len(cur) >= maxColumns {
-			lim.columns = true
-			field.Reset()
-			return
-		}
-		s := field.String()
-		if s != "" {
-			cells++
-		}
-		cur = append(cur, s)
+		cur = append(cur, field.String())
+		size += fieldCost + int64(field.Len())
 		field.Reset()
 	}
-	endRecord := func() bool {
+	endRecord := func() error {
 		endField()
-		if len(out) >= maxRows {
-			lim.rows = true
-			return false
-		}
 		out = append(out, cur)
-		cur = nil
-		return true
+		held += size
+		err := mem.Charge(size, "fields")
+		cur, size = nil, 0
+		return err
 	}
 	i, n := 0, len(text)
 	start, unclosed, scanned := true, false, 0
-	for i < n && cells <= sheet.MaxCells {
+	for i < n {
 		if len(out)%ctxCheckRecords == 0 && start {
 			if err := ctx.Err(); err != nil {
-				return nil, lim, err
+				return nil, held, quotes, err
 			}
 		}
 		if j := seps.skipBlanks(text, i); start && !unclosed && j < n && text[j] == quote {
@@ -225,7 +197,7 @@ func parse(ctx context.Context, text string, seps *separators) ([]record, limits
 			field.Reset()
 			unclosed = eof
 			if scanned += end - j; scanned > maxQuoteScan {
-				unclosed, lim.quotes = true, true
+				unclosed, quotes = true, true
 			}
 		}
 		c := text[i]
@@ -239,8 +211,8 @@ func parse(ctx context.Context, text string, seps *separators) ([]record, limits
 			if c == '\r' && i < n && text[i] == '\n' {
 				i++
 			}
-			if !endRecord() {
-				return out, lim, nil
+			if err := endRecord(); err != nil {
+				return nil, held, quotes, err
 			}
 			start = true
 		default:
@@ -251,10 +223,7 @@ func parse(ctx context.Context, text string, seps *separators) ([]record, limits
 		}
 	}
 	if field.Len() > 0 || len(cur) > 0 || !start {
-		endRecord()
+		err = endRecord()
 	}
-	if cells > sheet.MaxCells {
-		return nil, lim, sheet.TooManyCells()
-	}
-	return out, lim, nil
+	return out, held, quotes, err
 }

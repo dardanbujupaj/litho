@@ -3,8 +3,6 @@ package css
 import (
 	"math"
 	"slices"
-
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // FilterKind is one function of a filter list (Filter Effects 1, 13.1), or
@@ -44,11 +42,6 @@ type Filter struct {
 	URL string
 }
 
-// maxFilters caps the functions of one filter list: 32. Anti-DoS guard,
-// not spec-mandated: each function is a pass over the element's bitmap,
-// and real designs chain a handful; later ones are dropped with a warning.
-const maxFilters = 32
-
 // filterSpec is one specified filter function.
 type filterSpec struct {
 	kind   FilterKind
@@ -75,7 +68,7 @@ func parseFilter(v []token, c *declCtx) (any, bool) {
 	if len(v) == 0 {
 		return nil, false
 	}
-	out := make([]filterSpec, 0, min(len(v), maxFilters))
+	out := make([]filterSpec, 0, len(v))
 	for _, t := range v {
 		var f filterSpec
 		if u, ok := parseURL(t, c.baseURL); ok {
@@ -84,10 +77,6 @@ func parseFilter(v []token, c *declCtx) (any, bool) {
 			return nil, false
 		}
 		out = append(out, f)
-	}
-	if len(out) > maxFilters {
-		c.warn(warn.CSSUnsupported, warn.Approximated, "filter: only the first %d functions are applied", maxFilters)
-		out = out[:maxFilters]
 	}
 	return out, true
 }

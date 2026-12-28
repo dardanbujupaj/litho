@@ -29,6 +29,7 @@ func (d *Document) ClipRegions(ctx context.Context, id string, w, h float64) (re
 	}
 	vw, vh := d.viewport()
 	r := newRenderer(ctx, d, vw, vh, identity)
+	defer r.end()
 	regs, empty := r.clipPath(d.root, id, &bbox{x1: w, y1: h, ok: true}, nil)
 	if empty {
 		return nil, true
@@ -58,7 +59,8 @@ func (d *Document) MaskContent(ctx context.Context, id string, w, h float64) (co
 	}
 	vw, vh := d.viewport()
 	r := newRenderer(ctx, d, vw, vh, identity)
-	m, found := r.mask(d.root, initialStyle(d.opts.Context), id, &bbox{x1: w, y1: h, ok: true}, 0)
+	defer r.end()
+	m, found := r.mask(d.root, initialStyle(d.opts.Context), id, &bbox{x1: w, y1: h, ok: true})
 	if !found {
 		return nil, false, false
 	}
@@ -163,5 +165,6 @@ func (d *Document) ShapePath(ctx context.Context, id string) (ops []typeset.Path
 	}
 	vw, vh := d.viewport()
 	r := newRenderer(ctx, d, vw, vh, identity)
-	return r.geometry(el, d.styleOf(el, 0)), true
+	defer r.end()
+	return r.geometry(el, r.styleOf(el)), true
 }

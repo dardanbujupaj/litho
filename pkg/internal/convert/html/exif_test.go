@@ -99,8 +99,8 @@ func FuzzUnsupportedFormat(f *testing.F) {
 
 // TestPrepare_DrawsTheLargestIcon checks that an ICO picture draws its
 // largest image at its pixel size, as Chromium draws it whatever size the
-// page gives it, and that an icon past the pixel cap or whose image lies
-// outside it is left out with the warning of its fault.
+// page gives it, and that an icon whose data cannot hold its pixels, or whose
+// image lies outside it, is left out with a warning.
 func TestPrepare_DrawsTheLargestIcon(t *testing.T) {
 	t.Parallel()
 	ico := imagetest.ICO(imagetest.ICOImage{Width: 16, Height: 16, Bits: 32, Data: pngBytes(t, 16, 16)}, imagetest.ICOImage{Width: 48, Height: 48, Bits: 32, Data: pngBytes(t, 48, 48)})
@@ -116,8 +116,8 @@ func TestPrepare_DrawsTheLargestIcon(t *testing.T) {
 		}
 		checkSize(t, id, pic.Source, 48, 48)
 	}
-	if !hasWarning(p.warnings, warn.LimitReached, "bomb.ico") || !hasWarning(p.warnings, warn.PictureUnreadable, "outside.ico") {
-		t.Errorf("warnings %+v, want the bomb at the cap and the other unreadable", p.warnings)
+	if !hasWarning(p.warnings, warn.PictureUnreadable, "bomb.ico") || !hasWarning(p.warnings, warn.PictureUnreadable, "outside.ico") {
+		t.Errorf("warnings %+v, want both icons unreadable", p.warnings)
 	}
 }
 

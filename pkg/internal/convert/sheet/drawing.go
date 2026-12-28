@@ -41,7 +41,10 @@ func (b *pageBuilder) drawings(regs []*region) ([]typeset.Fragment, []*typeset.S
 	var out []typeset.Fragment
 	var figs []*typeset.StructElem
 	var links []typeset.Link
-	for i := range g.sh.Drawings {
+	for i, parts := range g.drawn(b.ctx) {
+		if !reaches(parts, regs) {
+			continue
+		}
 		d := &g.sh.Drawings[i]
 		rc := g.drawingRect(d)
 		// A line along a row or a column, a shape, has no height or no

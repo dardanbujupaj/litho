@@ -16,13 +16,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxFontFaces caps the @font-face rules one conversion loads: 256. Anti-DoS
-// guard, not spec-mandated: every face costs a parse and its tables in
-// memory, and a page loads a handful of families of a few faces each; the
-// unicode-range subsets a web font service splits a family into stay well
-// below it. Rules past it are skipped with a warning.
-const maxFontFaces = 256
-
 // maxFontFaceBytes caps the program of one face, after WOFF decoding:
 // [woff.MaxSfntBytes], 64 MiB, the bound litho's font index applies to one
 // program. The file itself is bounded by the resource cap.
@@ -43,7 +36,6 @@ var (
 	errFontTech       = errors.New("tech() names a technology litho does not support")
 	errFontTooLarge   = fmt.Errorf("the decoded font is larger than %d bytes", maxFontFaceBytes)
 	errFontBudget     = fmt.Errorf("the conversion already loaded %d bytes of fonts", maxTotalFontBytes)
-	errTooManyFaces   = fmt.Errorf("the document declares more than %d font faces", maxFontFaces)
 	errNoFontSource   = errors.New("no source")
 	errUnknownProgram = errors.New("not a TrueType, OpenType, collection, WOFF or WOFF2 file")
 )
@@ -94,14 +86,10 @@ func loadFontFaces(ctx context.Context, rules []css.FontFace, res *resources, fo
 	}
 	var faces []*text.Face
 	var declared []string
-	for i, rule := range rules {
+	for _, rule := range rules {
 		declared = append(declared, rule.Family)
 		if ctx.Err() != nil {
 			break
-		}
-		if i >= maxFontFaces {
-			l.skip(rule, []string{errTooManyFaces.Error()})
-			continue
 		}
 		if fc := l.load(ctx, rule); fc != nil {
 			faces = append(faces, fc)

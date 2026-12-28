@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
@@ -36,10 +34,7 @@ func FuzzPageDecorations(f *testing.F) {
 		}
 		doc, err := Convert(context.Background(), strings.NewReader(src), testFonts(t), o)
 		if errors.Is(err, limits.ErrInputTooLarge) || errors.Is(err, limits.ErrTooManyPages) || errors.Is(err, ErrTooDeep) ||
-			errors.Is(err, ErrTooManyElements) || errors.Is(err, css.ErrTooComplex) || errors.Is(err, layout.ErrTooManyBoxes) {
-			return
-		}
-		if errors.Is(err, typeset.ErrInvalidOptions) && len(html)+len(sheetOfBand) > maxBandBytes {
+			errors.Is(err, limits.ErrMemoryBudget) {
 			return
 		}
 		if err != nil {

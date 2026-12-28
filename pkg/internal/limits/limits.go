@@ -3,6 +3,7 @@ package limits
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -413,10 +414,32 @@ func WithDefaults(l models.Limits) models.Limits {
 // an error wrapping [ErrInvalid]. A zero budget is valid: it stands for its
 // default.
 func Validate(l models.Limits) error {
-	for _, b := range []struct {
-		name           string
-		value, ceiling int64
-	}{
+	for _, b := range bounds(l) {
+		if b.value < 0 {
+			return fmt.Errorf("%w: %s is %d, below zero", ErrInvalid, b.name, b.value)
+		}
+		if b.value > b.ceiling {
+			return fmt.Errorf("%w: %s is %d, above its ceiling of %d", ErrInvalid, b.name, b.value, b.ceiling)
+		}
+	}
+	return nil
+}
+
+// AtCeiling reports whether field, the name of a field of [models.Limits], is
+// at its ceiling in l: no caller can raise it.
+func AtCeiling(l models.Limits, field string) bool {
+	return slices.ContainsFunc(bounds(WithDefaults(l)), func(b bound) bool { return b.name == field && b.value >= b.ceiling })
+}
+
+// bound is a field of [models.Limits] with its ceiling.
+type bound struct {
+	name           string
+	value, ceiling int64
+}
+
+// bounds returns the fields of l.
+func bounds(l models.Limits) []bound {
+	return []bound{
 		{"MaxStreamBytes", l.MaxStreamBytes, MaxStreamBytesCeiling},
 		{"MaxImagePixels", l.MaxImagePixels, MaxImagePixelsCeiling},
 		{"MaxEmbeddedFileBytes", l.MaxEmbeddedFileBytes, MaxEmbeddedFileBytesCeiling},
@@ -428,15 +451,7 @@ func Validate(l models.Limits) error {
 		{"MaxConvertMemoryBytes", l.MaxConvertMemoryBytes, MaxConvertMemoryBytesCeiling},
 		{"MaxConvertOutputBytes", l.MaxConvertOutputBytes, MaxConvertOutputBytesCeiling},
 		{"MaxConvertDepth", int64(l.MaxConvertDepth), MaxConvertDepthCeiling},
-	} {
-		if b.value < 0 {
-			return fmt.Errorf("%w: %s is %d, below zero", ErrInvalid, b.name, b.value)
-		}
-		if b.value > b.ceiling {
-			return fmt.Errorf("%w: %s is %d, above its ceiling of %d", ErrInvalid, b.name, b.value, b.ceiling)
-		}
 	}
-	return nil
 }
 
 // ScaleImageCap returns base, a codec's pixel or sample cap under the default

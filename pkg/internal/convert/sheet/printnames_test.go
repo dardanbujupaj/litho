@@ -144,7 +144,7 @@ func TestApplyPrintNames_Titles(t *testing.T) {
 }
 
 // TestApplyPrintNames_Bounded checks that names that each read another
-// twice stop at the reads a conversion makes, with a warning.
+// twice, and depend on the cell that reads them or are unions, stop at [maxNamedChars], with a warning.
 func TestApplyPrintNames_Bounded(t *testing.T) {
 	t.Parallel()
 	for _, op := range []string{"+", ","} {
@@ -152,7 +152,7 @@ func TestApplyPrintNames_Bounded(t *testing.T) {
 		for i := range 40 {
 			doc.Names = append(doc.Names, DefinedName{Name: fmt.Sprintf("N%d_", i), Sheet: -1, Formula: fmt.Sprintf("N%d_%sN%d_", i+1, op, i+1)})
 		}
-		doc.Names = append(doc.Names, DefinedName{Name: "N40_", Sheet: -1, Formula: "1"})
+		doc.Names = append(doc.Names, DefinedName{Name: "N40_", Sheet: -1, Formula: "A1"})
 		if op == "," {
 			doc.Names[len(doc.Names)-1].Formula = "#REF!"
 		}
@@ -162,8 +162,8 @@ func TestApplyPrintNames_Bounded(t *testing.T) {
 		if _, err := b.applyPrintNames(doc); err != nil {
 			t.Fatal(err)
 		}
-		if len(b.warnings) != 1 || !strings.Contains(b.warnings[0].Message, "it reads more than") {
-			t.Errorf("%q: warnings %+v, want one for the reads", op, b.warnings)
+		if len(b.warnings) != 1 || !strings.Contains(b.warnings[0].Message, "the names it uses are read for more than") {
+			t.Errorf("%q: warnings %+v, want one for the names", op, b.warnings)
 		}
 		t.Logf("%q: %v", op, time.Since(start))
 	}

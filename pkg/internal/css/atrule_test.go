@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 func TestMedia_Queries(t *testing.T) {
@@ -52,12 +54,12 @@ func TestMedia_Queries(t *testing.T) {
 		{"garbage(, print", false},
 	}
 	for _, tt := range tests {
-		l, _ := parseComponentValues(tt.q)
+		l, _ := parseComponentValues(tt.q, nil)
 		if got := evalMediaList(l, a4); got != tt.want {
 			t.Errorf("@media %s = %v, want %v", tt.q, got, tt.want)
 		}
 	}
-	l, _ := parseComponentValues("screen")
+	l, _ := parseComponentValues("screen", nil)
 	if !evalMediaList(l, Media{Type: "screen"}) {
 		t.Errorf("screen does not match a screen medium")
 	}
@@ -106,12 +108,12 @@ func TestMedia_UnknownIsNeitherTrueNorFalse(t *testing.T) {
 		{"not (hover: hover)", true},
 	}
 	for _, tt := range tests {
-		l, _ := parseComponentValues(tt.q)
+		l, _ := parseComponentValues(tt.q, nil)
 		if got := evalMediaList(l, a4); got != tt.want {
 			t.Errorf("@media %s = %v, want %v", tt.q, got, tt.want)
 		}
 	}
-	l, _ := parseComponentValues("not print and (unknown)")
+	l, _ := parseComponentValues("not print and (unknown)", nil)
 	if !evalMediaList(l, Media{Type: "screen"}) {
 		t.Errorf("not print and (unknown) does not match a screen medium")
 	}
@@ -210,7 +212,7 @@ func TestSupports_Conditions(t *testing.T) {
 		{"named-feature(foo)", false},
 	}
 	for _, tt := range tests {
-		l, _ := parseComponentValues(tt.c)
+		l, _ := parseComponentValues(tt.c, nil)
 		if got := evalSupports(l, nil, false); got != tt.want {
 			t.Errorf("@supports %s = %v, want %v", tt.c, got, tt.want)
 		}
@@ -342,7 +344,7 @@ func TestFontFace_Collected(t *testing.T) {
 		t.Errorf("unicode-range = %v", f.UnicodeRange)
 	}
 	for _, bad := range []string{"U+110000", "U+20-10", "U+1-2-3", "U+???????", "V+20"} {
-		l, _ := parseComponentValues(bad)
+		l, _ := parseComponentValues(bad, nil)
 		if r := parseUnicodeRanges(l); r != nil {
 			t.Errorf("unicode-range %s = %v", bad, r)
 		}
@@ -386,12 +388,12 @@ func TestImport_FetchesAndGuards(t *testing.T) {
 		t.Errorf("imported url() resolved to %q", p.BackgroundImage)
 	}
 
-	// A chain past maxImportDepth stops with a warning.
+	// A chain without end stops at the depth of the sources.
 	chain := func(_ context.Context, u string) ([]byte, string, error) {
 		return []byte(fmt.Sprintf(`@import url(%s-x.css);`, strings.TrimSuffix(u, ".css"))), "", nil
 	}
 	s, err = Parse(context.Background(), []byte(`@import url(c.css);`), ParseOptions{BaseURL: "https://e.com/", Fetch: chain})
-	if err != nil || !hasWarning(s.Warnings(), warn.LimitReached, "@import") {
+	if limits.Field(err) != "MaxConvertDepth" {
 		t.Errorf("deep chain: %v %v", err, s.Warnings())
 	}
 	// Without Fetch, imports are skipped.
@@ -440,12 +442,22 @@ func TestImport_ResolvesAgainstTheFinalURL(t *testing.T) {
 func TestParse_Caps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if _, err := Parse(ctx, make([]byte, maxStylesheetBytes+1), ParseOptions{}); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("oversize: %v", err)
-	}
-	deep := "p{a:" + strings.Repeat("(", maxNestingDepth+5) + "}"
-	if _, err := Parse(ctx, []byte(deep), ParseOptions{}); !errors.Is(err, ErrTooLarge) {
+	deep := "p{a:" + strings.Repeat("(", limits.DefaultMaxConvertDepth+5) + "}"
+	if _, err := Parse(ctx, []byte(deep), ParseOptions{}); limits.Field(err) != "MaxConvertDepth" {
 		t.Errorf("deep: %v", err)
+	}
+	for name, src := range map[string]string{
+		"rules":     strings.Repeat("a{}", 5000),
+		"tokens":    "a{b:" + strings.Repeat("1 ", 10000) + "}",
+		"nested":    "a{" + strings.Repeat("& & {", 24) + "b:c" + strings.Repeat("}", 25),
+		"selectors": strings.Repeat("a,", 10000) + "a{}",
+		"layers":    "@layer " + strings.Repeat("a.", 5000) + "a;",
+	} {
+		small, _, done := limits.WithBudget(ctx, models.Limits{MaxConvertMemoryBytes: 1 << 20})
+		if _, err := Parse(small, []byte(src), ParseOptions{}); !errors.Is(err, limits.ErrMemoryBudget) {
+			t.Errorf("%s: %v, want the budget's refusal", name, err)
+		}
+		done()
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()

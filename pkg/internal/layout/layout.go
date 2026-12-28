@@ -308,7 +308,6 @@ func pathSpan(ops []typeset.PathOp) (float64, float64, bool) {
 func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructElem]bool) []*typeset.Page {
 	n := e.pageCount(rb, d)
 	pages := make([]*typeset.Page, n)
-	e.pageFrags = make([]int, n)
 	free := map[typeset.Fragment]bool{}
 	fitH := 0.0
 	if e.opts.FitFirstPage {
@@ -360,10 +359,6 @@ func (e *engine) assemble(d *ditem, canvas, rb *box, used map[*typeset.StructEle
 		}
 		if e.opts.MarginComments != nil {
 			for _, m := range e.opts.MarginComments(info) {
-				if len(pg.Comments) >= typeset.MaxCommentMarksPerPage {
-					e.warnCommentCap()
-					break
-				}
 				m.Parent = nil
 				pg.Comments = append(pg.Comments, m)
 			}
@@ -463,6 +458,10 @@ func (e *engine) distribute(it *ditem, depth, n int, used map[*typeset.StructEle
 				// The group is rebuilt on each page it reaches.
 				e.chargeCopied(int64(len(sub)-1)*groupCopyCost, false)
 			}
+			var clips map[int][]typeset.PathOp
+			if fx := k.effects(); fx.flow && fx.clip != nil && len(sub) > 1 {
+				clips = e.clipPerPage(fx.clip.Ops)
+			}
 			for _, p := range slices.Sorted(mapKeys(sub)) {
 				frags := sub[p]
 				if depth+1 >= maxGroupDepth {
@@ -470,23 +469,27 @@ func (e *engine) distribute(it *ditem, depth, n int, used map[*typeset.StructEle
 					out[p] = append(out[p], frags...)
 					continue
 				}
-				if e.admit(p) {
-					if k.effects().backdrop != nil {
-						frags = e.backdropped(k, frags, p)
-					}
-					if fx := k.effects(); len(fx.filter) > 0 {
-						var band *typeset.Rect
-						if fx.flow {
-							band = &typeset.Rect{Y: e.pageTop(p), Height: e.sliceH(p)}
-						}
-						frags = e.filtered(k, frags, band, p)
-					}
-					g := groupOf(k, frags)
-					if depth == 0 && k.effects().transform != nil && len(sub) == 1 {
-						free[g] = true
-					}
-					out[p] = append(out[p], g)
+				if k.effects().backdrop != nil {
+					frags = e.backdropped(k, frags, p)
 				}
+				if fx := k.effects(); len(fx.filter) > 0 {
+					var band *typeset.Rect
+					if fx.flow {
+						band = &typeset.Rect{Y: e.pageTop(p), Height: e.sliceH(p)}
+					}
+					frags = e.filtered(k, frags, band, p)
+				}
+				g := groupOf(k, frags)
+				if clips != nil {
+					if len(clips[p]) == 0 {
+						continue
+					}
+					g.Clip = &typeset.Path{Ops: clips[p], Fill: g.Clip.Fill}
+				}
+				if depth == 0 && k.effects().transform != nil && len(sub) == 1 {
+					free[g] = true
+				}
+				out[p] = append(out[p], g)
 			}
 			continue
 		}
@@ -497,13 +500,7 @@ func (e *engine) distribute(it *ditem, depth, n int, used map[*typeset.StructEle
 		}
 		p0, p1 = max(p0, 0), min(p1, n-1)
 		for p := p0; p <= p1; p++ {
-			if !e.admitN(p, fragNodes(k.frag)) {
-				continue
-			}
 			f := e.fitLeaf(k.frag, depth)
-			if f == nil {
-				continue
-			}
 			if p1 > p0 {
 				f = cloneFragment(f)
 				e.chargeCopied(copyCost(f), false)
@@ -519,6 +516,27 @@ func (e *engine) distribute(it *ditem, depth, n int, used map[*typeset.StructEle
 			out[p] = append(out[p], f)
 		}
 	}
+	return out
+}
+
+// clipPerPage returns the subpaths of ops, in flow coordinates, that show on
+// each page: the clip of a background to a text of many pages is on each page
+// that of the page's own glyphs.
+func (e *engine) clipPerPage(ops []typeset.PathOp) map[int][]typeset.PathOp {
+	out := map[int][]typeset.PathOp{}
+	for i := 0; i < len(ops); {
+		j := i + 1
+		for j < len(ops) && ops[j].Kind != typeset.MoveTo {
+			j++
+		}
+		if y0, y1, ok := pathSpan(ops[i:j]); ok {
+			for p := e.pageOf(max(y0, 0)); p <= e.pageOf(max(y1-1e-3, y0, 0)); p++ {
+				out[p] = append(out[p], ops[i:j]...)
+			}
+		}
+		i = j
+	}
+	e.chargeCopied(typeset.PathOpsCost(len(ops)), false)
 	return out
 }
 
@@ -591,11 +609,6 @@ func groupTransform(it *ditem) typeset.Matrix {
 // page, to every one of the n pages of out, moved to each page's place in
 // the flow (CSS 2.1, 9.6.1). The copies after the first are artifacts.
 func (e *engine) repeat(it *ditem, depth, n int, used map[*typeset.StructElem]bool, out map[int][]typeset.Fragment) {
-	if depth+1 >= maxGroupDepth {
-		e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("opacity and clipping nested deeper than %d levels painted without the inner groups", maxGroupDepth), -1)
-		return
-	}
-	leaves := countLeaves(it)
 	from := 0
 	if it.fx != nil {
 		from = int(it.fx.from)
@@ -604,11 +617,6 @@ func (e *engine) repeat(it *ditem, depth, n int, used map[*typeset.StructElem]bo
 		if e.checkContext(); e.err != nil {
 			return
 		}
-		if e.pageFrags[p]+leaves > maxPageFragments {
-			e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a page of more than %d fragments was cut short", maxPageFragments), e.pageTop(p))
-			continue
-		}
-		e.pageFrags[p] += leaves
 		move := typeset.Matrix{A: 1, D: 1, F: e.pageTop(p)}
 		if t := it.fx.transform; t != nil {
 			// The copy moves down the engine's frame, which the turned
@@ -638,20 +646,6 @@ func (e *engine) repeat(it *ditem, depth, n int, used map[*typeset.StructElem]bo
 	}
 }
 
-// countLeaves returns the fragments of the group it, its subgroups'
-// included.
-func countLeaves(it *ditem) int {
-	n := 0
-	for _, k := range it.kids {
-		if k.group {
-			n += countLeaves(k)
-		} else {
-			n += fragNodes(k.frag)
-		}
-	}
-	return n
-}
-
 // flatten returns the fragments of the group it whatever their page, its
 // subgroups rebuilt; with artifact set, copies that hang from no structure
 // element.
@@ -676,9 +670,6 @@ func (e *engine) flatten(it *ditem, depth int, artifact bool) []typeset.Fragment
 			continue
 		}
 		f := e.fitLeaf(k.frag, depth)
-		if f == nil {
-			continue
-		}
 		if artifact {
 			f = cloneFragment(f)
 			switch v := f.(type) {
@@ -706,21 +697,6 @@ func markTree(f typeset.Fragment, used map[*typeset.StructElem]bool) {
 		return
 	}
 	markUsed(f, used)
-}
-
-// admit counts one more fragment on page p and reports whether it fits
-// [maxPageFragments].
-func (e *engine) admit(p int) bool { return e.admitN(p, 1) }
-
-// admitN counts n more fragments on page p and reports whether they fit
-// [maxPageFragments].
-func (e *engine) admitN(p, n int) bool {
-	if e.pageFrags[p]+n > maxPageFragments {
-		e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a page of more than %d fragments was cut short", maxPageFragments), e.pageTop(p))
-		return false
-	}
-	e.pageFrags[p] += n
-	return true
 }
 
 // mapKeys returns the keys of m, for sorting.
@@ -888,9 +864,7 @@ func (e *engine) pageLayer(l *css.BackgroundLayer, area, whole typeset.Rect, ble
 		// A vector picture or a gradient draws its own fragments
 		// ([Picture.Vector], [Picture.Gradient]).
 		for _, t := range e.tiles(l, pic, area, whole, -1) {
-			if f := e.pictureFrag(pic, t, nil); f != nil {
-				g.Content = append(g.Content, f)
-			}
+			g.Content = append(g.Content, t.frag)
 		}
 	}
 	if len(g.Content) == 0 {

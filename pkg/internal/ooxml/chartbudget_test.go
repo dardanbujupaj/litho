@@ -44,3 +44,54 @@ func TestParseChart_ChargesTheValuesOfItsData(t *testing.T) {
 		t.Errorf("held %d bytes, want at least %d", got, least)
 	}
 }
+
+// TestParseChart_RefusesACountBeforeItsValues checks that a count of
+// points no element backs is charged before room is made for it: one
+// c:ptCount of 16 million is refused by a budget of 64 MiB, whose peak
+// stays under it.
+func TestParseChart_RefusesACountBeforeItsValues(t *testing.T) {
+	files := minimalPackage()
+	files["word/charts/chart1.xml"] = chartXML("", "", `<c:lineChart><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="16000000"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>`)
+	pkg, err := Open(t.Context(), buildZip(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+	defer done()
+	if _, err := ParseChart(ctx, pkg, "word/charts/chart1.xml", nil); limits.Field(err) != "MaxConvertMemoryBytes" || mem.Peak() > 64<<20 {
+		t.Errorf("err = %v, peak %d, want the budget's refusal under it", err, mem.Peak())
+	}
+}
+
+// TestChartFromElement_KeepsWhatAChartHolds checks that a chart keeps every
+// series, point and trendline of its file, and that the cache of a whole
+// column ends at its last cached point.
+func TestChartFromElement_KeepsWhatAChartHolds(t *testing.T) {
+	var pts, extra, sers strings.Builder
+	for i := range 40_000 {
+		pts.WriteString(`<c:pt idx="` + strconv.Itoa(i) + `"><c:v>1</c:v></c:pt>`)
+	}
+	for range 40 {
+		extra.WriteString(`<c:trendline><c:trendlineType val="linear"/></c:trendline>`)
+	}
+	for range 299 {
+		sers.WriteString(`<c:ser><c:val><c:numLit><c:ptCount val="1"/></c:numLit></c:val></c:ser>`)
+	}
+	ser := func(ref, count string) string {
+		return `<c:ser>` + extra.String() + `<c:val><c:numRef><c:f>` + ref + `</c:f><c:numCache><c:ptCount val="` + count + `"/>` + pts.String() + `</c:numCache></c:numRef></c:val></c:ser>`
+	}
+	for _, tt := range []struct {
+		ref, count string
+		want       int
+	}{
+		{"S!$A$1:$A$50000", "50000", 50_000},
+		{"S!$A:$A", "1048576", 40_000},
+		{"S!$A$2:$A$1048576", "1048575", 40_000},
+	} {
+		c := readChart(t, chartXML("", "", `<c:lineChart>`+ser(tt.ref, tt.count)+sers.String()+`</c:lineChart>`), false)
+		g := c.Groups[0]
+		if len(g.Series) != 300 || len(g.Series[0].Values.Values) != tt.want || len(g.Series[0].Trendlines) != 40 {
+			t.Errorf("%s: %d series, %d values, %d trendlines, want 300, %d and 40", tt.ref, len(g.Series), len(g.Series[0].Values.Values), len(g.Series[0].Trendlines), tt.want)
+		}
+	}
+}

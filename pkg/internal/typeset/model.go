@@ -859,8 +859,7 @@ type PrintField struct {
 	// off. Other roles ignore it.
 	Checked CheckState
 	// Desc describes the field, as a field's alternate name does
-	// ([Field.Description]); "" leaves it out. It holds at most
-	// [MaxFieldText] bytes of UTF-8.
+	// ([Field.Description]); "" leaves it out.
 	Desc string
 }
 

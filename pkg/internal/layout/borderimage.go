@@ -49,7 +49,6 @@ func (p *painter) borderImage(b *box, st *css.Style, r typeset.Rect, bd [4]float
 		return true
 	}
 	g := &ditem{group: true}
-	tiles := 0
 	// The picture is decoded once for the nine pieces, on the first cut,
 	// and dropped with them.
 	var pixels image.Image
@@ -64,20 +63,14 @@ func (p *painter) borderImage(b *box, st *css.Style, r typeset.Rect, bd [4]float
 		}
 		return pixels
 	}
-cut:
 	for _, pc := range pieces {
 		pc.crop = p.cropSource(src.pic, pc.src, decode)
-		for _, t := range pc.tiles() {
-			if tiles == maxBackgroundTiles {
-				p.e.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a border image repeated more than %d times was cut short", maxBackgroundTiles), r.Y)
-				break cut
-			}
+		for _, t := range p.e.nineTiles(pc, r.Y) {
 			if k := p.nineTile(src, pc, t); k != nil {
 				if p.e.chargeDrawn(displayCost(k)); p.e.err != nil {
 					return true
 				}
 				g.kids = append(g.kids, k)
-				tiles++
 			}
 		}
 	}
@@ -364,66 +357,71 @@ type span struct{ at, size float64 }
 // tile over the region; repeat draws tiles of the scaled size, one
 // centred on the region; round fits a whole number of them, stretched to
 // fill; space fits as many whole ones as it can, the room left spread
-// evenly before, between and after them, and none when not one fits.
-func tileSpans(rep css.ImageRepeat, start, size, n, k float64) []span {
+// evenly before, between and after them, and none when not one fits. Tiles that
+// would pass most are made larger, which over reports.
+func tileSpans(rep css.ImageRepeat, start, size, n, k, most float64) (spans []span, over bool) {
 	if !numeric.Positive(size) || !numeric.Positive(n) {
-		return nil
+		return nil, false
 	}
 	t := float64(n * k)
 	if rep == css.ImageStretch || !numeric.PositiveFinite(t) {
-		return []span{{start, size}}
+		return []span{{start, size}}, false
 	}
-	limit := float64(maxBackgroundTiles)
+	// A repeated image takes up to two tiles more than its region holds, one
+	// cut at either end.
+	if least := size / (most - 2); t < least {
+		t, over = least, true
+	}
 	switch rep { //nolint:exhaustive // stretch is handled above
 	case css.ImageRound:
 		c := max(math.Round(size/t), 1)
-		if c > limit {
-			return nil
-		}
-		out := make([]span, 0, int(c)) // fits int: at most limit, checked above
+		out := make([]span, 0, int(c)) // fits int: at most most, from the length of a tile
 		for i := 0.0; i < c; i++ {
 			out = append(out, span{start + i*size/c, size / c})
 		}
-		return out
+		return out, over
 	case css.ImageSpace:
 		c := math.Floor(size / t)
-		if c < 1 || c > limit {
-			return nil
+		if c < 1 {
+			return nil, over
 		}
 		gap := (size - float64(c*t)) / (c + 1)
-		out := make([]span, 0, int(c)) // fits int: at most limit, checked above
+		out := make([]span, 0, int(c)) // fits int: at most most, from the length of a tile
 		for i := 0.0; i < c; i++ {
 			out = append(out, span{start + gap + float64(i*(t+gap)), t})
 		}
-		return out
+		return out, over
 	}
 	// Repeat: a tile centred on the region, then as many as cover it on
 	// either side.
 	first := start + float64((size-t)/2)
 	first -= float64(math.Ceil((first-start)/t) * t)
 	c := math.Ceil((start + size - first) / t)
-	if c > limit {
-		return nil
-	}
 	out := make([]span, 0, numeric.ClampInt(c, 0, math.MaxInt))
 	for i := 0.0; i < c; i++ {
 		out = append(out, span{first + float64(i*t), t})
 	}
-	return out
+	return out, over
 }
 
-// tiles returns the placements of the piece's image part over its
-// region.
-func (pc ninePiece) tiles() []typeset.Rect {
+// nineTiles returns the placements of the piece's image part over its
+// region. Past maxBackgroundTiles the parts are drawn larger, with a warning.
+func (e *engine) nineTiles(pc ninePiece, y float64) []typeset.Rect {
 	if !numeric.Positive(pc.src.Width) || !numeric.Positive(pc.src.Height) || !numeric.Positive(pc.dst.Width) || !numeric.Positive(pc.dst.Height) {
 		return nil
 	}
-	xs := tileSpans(pc.rep[0], pc.dst.X, pc.dst.Width, pc.src.Width, pc.sx)
-	ys := tileSpans(pc.rep[1], pc.dst.Y, pc.dst.Height, pc.src.Height, pc.sy)
+	most := float64(maxBackgroundTiles)
+	xs, xo := tileSpans(pc.rep[0], pc.dst.X, pc.dst.Width, pc.src.Width, pc.sx, most)
+	ys, yo := tileSpans(pc.rep[1], pc.dst.Y, pc.dst.Height, pc.src.Height, pc.sy, most)
 	if len(xs)*len(ys) > maxBackgroundTiles { // fits int: each tileSpans result <= maxBackgroundTiles (10,000)
-		return nil
+		most = math.Sqrt(most)
+		xs, xo = tileSpans(pc.rep[0], pc.dst.X, pc.dst.Width, pc.src.Width, pc.sx, most)
+		ys, yo = tileSpans(pc.rep[1], pc.dst.Y, pc.dst.Height, pc.src.Height, pc.sy, most)
 	}
-	out := make([]typeset.Rect, 0, len(xs)*len(ys)) // fits int: <= maxBackgroundTiles (10,000), checked at line 423
+	if xo || yo {
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("a border image repeated more than %d times was drawn with larger tiles", maxBackgroundTiles), y)
+	}
+	out := make([]typeset.Rect, 0, len(xs)*len(ys)) // fits int: <= maxBackgroundTiles (10,000), brought under it above
 	for _, y := range ys {
 		for _, x := range xs {
 			out = append(out, typeset.Rect{X: x.at, Y: y.at, Width: x.size, Height: y.size})

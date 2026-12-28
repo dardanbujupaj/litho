@@ -87,7 +87,8 @@ func (l *leaf) matrix(box typeset.Rect) (typeset.Matrix, bool) {
 // flipV, as the camera of sc shows it on the shape's front: under the map
 // m, or projected by a perspective camera, its text as projected glyph
 // outlines over invisible text, read with ol. A shape that reaches its
-// camera's viewpoint is drawn flat, turned and mirrored, with a warning
+// camera's viewpoint, or whose projection passes
+// [shape.MaxProjectedOps], is drawn flat, turned and mirrored, with a warning
 // added to late.
 func onFront(sc *shape.Scene, content []typeset.Fragment, box typeset.Rect, rot float64, flipH, flipV bool, m typeset.Matrix, ol *text.Outlines, late *lateWarnings) []typeset.Fragment {
 	if len(content) == 0 {
@@ -97,15 +98,16 @@ func onFront(sc *shape.Scene, content []typeset.Fragment, box typeset.Rect, rot 
 		return []typeset.Fragment{&typeset.Group{Transform: m, Content: content}}
 	}
 	out, err := sc.Project(content, box, rot, flipH, flipV, ol.Run)
-	switch {
-	case errors.Is(err, shape.ErrNearViewpoint):
-		late.add(warn.ContentUnsupported, warn.Approximated, "a 3-D shape reaches its perspective camera's viewpoint: it prints flat")
+	if err != nil {
+		if errors.Is(err, shape.ErrProjectionCapped) {
+			late.add(warn.LimitReached, warn.Approximated, fmt.Sprintf("a 3-D projection writes more than %d path operations: the shape prints flat", shape.MaxProjectedOps))
+		} else {
+			late.add(warn.ContentUnsupported, warn.Approximated, "a 3-D shape reaches its perspective camera's viewpoint: it prints flat")
+		}
 		if flat, ok := transform(box, rot, flipH, flipV); ok {
 			return []typeset.Fragment{&typeset.Group{Transform: flat, Content: content}}
 		}
 		return content
-	case errors.Is(err, shape.ErrProjectionCapped):
-		late.add(warn.LimitReached, warn.Omitted, fmt.Sprintf("a 3-D projection writes more than %d path operations; the rest is left out", shape.MaxProjectedOps))
 	}
 	return out
 }
@@ -139,7 +141,7 @@ func textWalls(sc *shape.Scene, txt []typeset.Fragment, box typeset.Rect, rot fl
 	}
 	ops, all := ol.Fragments(nil, txt, maxSolidGlyphs)
 	if !all {
-		late.add(warn.LimitReached, warn.Omitted, fmt.Sprintf("the 3-D extrusion of more than %d glyphs of a text is not drawn", maxSolidGlyphs))
+		late.add(warn.LimitReached, warn.Approximated, fmt.Sprintf("a text extruded in 3-D prints flat past its first %d glyphs", maxSolidGlyphs))
 	}
 	if len(ops) == 0 {
 		return shape.Solid{}

@@ -116,7 +116,7 @@ func TestPlan_Bounds(t *testing.T) {
 		if math.Abs(r.Scale-tc.scale) > 0.001 || r.W != tc.pw || r.H != tc.ph || r.Reduced != tc.reduced {
 			t.Errorf("%s: Plan = %+v, want scale %v, %d by %d, reduced %v", tc.name, r, tc.scale, tc.pw, tc.ph, tc.reduced)
 		}
-		if !fits(r.W, r.H) {
+		if !fits(r.W, r.H, MaxPixels) {
 			t.Errorf("%s: %d by %d does not fit", tc.name, r.W, r.H)
 		}
 	}
@@ -129,6 +129,13 @@ func TestPlan_Bounds(t *testing.T) {
 	}
 	if p.Take(Resolution{W: 1, H: 1}) {
 		t.Error("take past MaxPagePixels accepted")
+	}
+	want := Resolution{Scale: 4.0 / 64, W: 64, H: 64, Reduced: true}
+	if got := p.Fit(Resolution{Scale: 4, W: 4096, H: 4096}); got != want {
+		t.Errorf("Fit past MaxPagePixels = %+v, want %+v", got, want)
+	}
+	if got := new(Page).Fit(big); got != big {
+		t.Errorf("Fit = %+v, want %+v", got, big)
 	}
 }
 

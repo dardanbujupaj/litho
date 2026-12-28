@@ -166,10 +166,11 @@ func TestRead_StyleMaps(t *testing.T) {
 }
 
 // TestConditionalFormats_OperandsOfALongSheet locks that a cell operand
-// is found without walking the sheet's rows: every operand of the most
-// conditions a table reads, over a sheet of many rows, resolves within
+// is found without walking the sheet's rows: every operand of thousands of
+// conditions, over a sheet of many rows, resolves within
 // a few seconds, where a walk per operand takes minutes.
 func TestConditionalFormats_OperandsOfALongSheet(t *testing.T) {
+	const formats, rules = 1100, 70
 	sh := &sheet.Sheet{Name: "S", Rows: make([]sheet.Row, 500_000)}
 	for i := range sh.Rows {
 		sh.Rows[i].Index = i + 1
@@ -177,9 +178,9 @@ func TestConditionalFormats_OperandsOfALongSheet(t *testing.T) {
 	sh.Rows[len(sh.Rows)-1].Cells = []sheet.Cell{{Column: 1, Value: sheet.Value{Kind: sheet.Number, Number: 7}}}
 	var b strings.Builder
 	b.WriteString(`<calcext:conditional-formats ` + nsDecl + `>`)
-	for range maxCondFormats {
+	for range formats {
 		b.WriteString(`<calcext:conditional-format calcext:target-range-address="S.A1:S.A2">`)
-		for range maxCondRules {
+		for range rules {
 			// A1 is listed in no row, B500001 in the last one.
 			b.WriteString(`<calcext:condition calcext:value="between([.$A$1],[.$B$500001])"/>`)
 		}
@@ -193,18 +194,18 @@ func TestConditionalFormats_OperandsOfALongSheet(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&reader{}).conditionalFormats(sh, el)
+		(&reader{ctx: context.Background()}).conditionalFormats(sh, el)
 	}()
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the operands are not resolved within 20 s")
 	}
-	if n := len(sh.Conditional); n != maxCondFormats {
-		t.Fatalf("%d conditional formats, want %d", n, maxCondFormats)
+	if n := len(sh.Conditional); n != formats {
+		t.Fatalf("%d conditional formats, want %d", n, formats)
 	}
 	want := []sheet.Value{{Kind: sheet.Number}, {Kind: sheet.Number, Number: 7}}
-	for _, r := range sh.Conditional[maxCondFormats-1].Rules {
+	for _, r := range sh.Conditional[formats-1].Rules {
 		if len(r.Values) != 2 || r.Values[0] != want[0] || r.Values[1] != want[1] {
 			t.Fatalf("operands %+v, want %+v", r.Values, want)
 		}

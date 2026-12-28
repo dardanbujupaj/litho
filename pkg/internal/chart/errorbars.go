@@ -29,13 +29,13 @@ func seriesErrorStats(e ErrorBars, vals Data) errorStats {
 	var st errorStats
 	switch e.Kind {
 	case ErrorMargin:
-		for i := range min(vals.Len(), MaxPoints) {
+		for i := range vals.Len() {
 			if x, ok := vals.number(i); ok {
 				st.max = math.Max(st.max, math.Abs(x))
 			}
 		}
 	case ErrorStdDev, ErrorStdErr, ErrorVariance:
-		for i := range min(vals.Len(), MaxPoints) {
+		for i := range vals.Len() {
 			if x, ok := vals.number(i); ok {
 				st.n, st.sum, st.sq = st.n+1, st.sum+x, st.sq+float64(x*x)
 			}
@@ -95,6 +95,9 @@ func (rd *renderer) errorAmounts(e ErrorBars, vals Data, st errorStats, j int) (
 // points at the category or x value of each index and their value.
 func (rd *renderer) errorBars(g *Group, s *Series, x, y *dim, at func(j int) (float64, float64, bool)) {
 	for _, e := range s.ErrorBars {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		data := s.Values
 		if e.X {
 			data = s.Categories
@@ -109,7 +112,7 @@ func (rd *renderer) errorBars(g *Group, s *Series, x, y *dim, at func(j int) (fl
 			continue
 		}
 		stats := seriesErrorStats(e, data)
-		for j := range min(rd.data(s.Values).Len(), MaxPoints) {
+		for j := range rd.data(s.Values).Len() {
 			cx, cy, ok := at(j)
 			if !ok {
 				continue
@@ -235,6 +238,9 @@ func (rd *renderer) officeErrorRange(g *Group, x, y *dim) {
 		vals, cats := rd.data(s.Values), rd.data(s.Categories)
 		xAt := xValues(cats)
 		for _, e := range s.ErrorBars {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			d, data := y, vals
 			if e.X {
 				if !xy {
@@ -243,7 +249,7 @@ func (rd *renderer) officeErrorRange(g *Group, x, y *dim) {
 				d, data = x, cats
 			}
 			st := seriesErrorStats(e, data)
-			for j := range min(vals.Len(), MaxPoints) {
+			for j := range vals.Len() {
 				at, ok := 0.0, false
 				switch {
 				case !xy:

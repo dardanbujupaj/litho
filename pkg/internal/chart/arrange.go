@@ -58,7 +58,7 @@ func arranged(c *Chart) *Chart {
 // arrange returns the categories and values of a series arranged as a
 // says. A point without a number counts as 0.
 func arrange(cats, vals Data, a Arrangement) (Data, Data) {
-	n := min(max(cats.Len(), vals.Len()), MaxPoints)
+	n := max(cats.Len(), vals.Len())
 	type point struct {
 		cat Value
 		v   float64

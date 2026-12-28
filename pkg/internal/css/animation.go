@@ -204,11 +204,6 @@ func animList[T any](name string, f func(*Animations) *[]T, parse func(t []token
 	}
 }
 
-// maxListItems caps the items of a comma-separated list value: 1000.
-// Anti-DoS guard, not spec-mandated: the animations and transitions of an
-// element are computed once per item, and real pages list a few.
-const maxListItems = 1000
-
 // commaList splits a value at its commas into items of one or more
 // component values; an empty item fails it.
 func commaList(v []token) ([][]token, bool) {
@@ -218,7 +213,7 @@ func commaList(v []token) ([][]token, bool) {
 		if i < len(v) && v[i].typ != tComma {
 			continue
 		}
-		if i == start || len(out) == maxListItems {
+		if i == start {
 			return nil, false
 		}
 		out = append(out, v[start:i])

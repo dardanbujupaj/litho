@@ -85,8 +85,9 @@ type groupFx struct {
 	// isolated transparency group whatever it paints.
 	blend   typeset.BlendMode
 	isolate bool
-	// flow reports, for a filter group, that no group around it moves it,
-	// so its content is in flow coordinates.
+	// flow reports, for a filter group and for the clip of a background to
+	// its text, that no group around it moves it, so its content is in flow
+	// coordinates.
 	flow bool
 	// fixed reports the group of a fixed box: its content is in the
 	// coordinates of the first page and paints on every page (CSS 2.1,
@@ -2034,7 +2035,7 @@ func (p *painter) text(it *lineItem, l *lineBox, page int) {
 	if it.word != nil {
 		// The grid of Word's leaders starts at the sheet's left edge.
 		pb := p.e.box(page)
-		it.word.setGlyphs(&c, c.Origin.X+pb.Bleed+pb.Margin[css.Left], it.w, hscale(t))
+		it.word.setGlyphs(p.e, &c, c.Origin.X+pb.Bleed+pb.Margin[css.Left], it.w, hscale(t))
 	}
 	c.Parent = it.box.elem
 	p.own(&c, it.box)

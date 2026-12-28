@@ -142,11 +142,11 @@ func TestConvert_AssemblesMetadataWarningsAndOutline(t *testing.T) {
 	collect(doc.Outline)
 }
 
-func TestHeadingTitle_CapsItsLength(t *testing.T) {
+func TestHeadingTitle_KeepsItsLength(t *testing.T) {
 	t.Parallel()
 	n := &layout.Node{Kind: layout.Element, Children: []*layout.Node{{Kind: layout.Text, Text: strings.Repeat("word ", 1000)}}}
-	if got := []rune(headingTitle(n)); len(got) > maxOutlineTitleRunes || len(got) < maxOutlineTitleRunes-5 {
-		t.Errorf("title of %d characters", len(got))
+	if got := headingTitle(n); len(got) != 4999 {
+		t.Errorf("title of %d characters, want the 4999 of the heading", len(got))
 	}
 }
 

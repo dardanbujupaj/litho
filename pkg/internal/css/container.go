@@ -315,11 +315,6 @@ func (c cqCmp) test(a, b float64) bool {
 	return a == b
 }
 
-// maxContainerQueryNodes caps the nodes of one container query: 256.
-// Anti-DoS guard, not spec-mandated: a query is evaluated for every
-// element its rules' selectors match, and real queries hold a handful.
-const maxContainerQueryNodes = 256
-
 // parseContainerPrelude parses the prelude of an @container rule,
 // <container-condition>#, where <container-condition> = [
 // <container-name>? <container-query>? ]! (CSS Conditional 5, 5.4). It
@@ -330,7 +325,6 @@ func parseContainerPrelude(prelude []token) ([]cqCondition, bool) {
 		return nil, false
 	}
 	out := make([]cqCondition, 0, len(parts))
-	count := 0
 	for _, part := range parts {
 		l := significant(part)
 		if len(l) == 0 {
@@ -345,7 +339,7 @@ func parseContainerPrelude(prelude []token) ([]cqCondition, bool) {
 			l = l[1:]
 		}
 		if len(l) > 0 {
-			q, ok := parseCQ(l, &c, &count)
+			q, ok := parseCQ(l, &c)
 			if !ok {
 				return nil, false
 			}
@@ -358,16 +352,15 @@ func parseContainerPrelude(prelude []token) ([]cqCondition, bool) {
 
 // parseCQ parses a <container-query>: not <query-in-parens>, or
 // <query-in-parens> joined by and or by or.
-func parseCQ(l []token, c *cqCondition, count *int) (*cqNode, bool) {
-	return parseBoolean(l, count, func(t token) (*cqNode, bool) { return parseQueryInParens(t, c, count) })
+func parseCQ(l []token, c *cqCondition) (*cqNode, bool) {
+	return parseBoolean(l, func(t token) (*cqNode, bool) { return parseQueryInParens(t, c) })
 }
 
 // parseBoolean parses the boolean shape container, style and
 // scroll-state queries share: not <in>, or <in> [and <in>]*, or <in> [or
 // <in>]*, each <in> parsed by in.
-func parseBoolean(l []token, count *int, in func(token) (*cqNode, bool)) (*cqNode, bool) {
-	*count++
-	if len(l) == 0 || *count > maxContainerQueryNodes {
+func parseBoolean(l []token, in func(token) (*cqNode, bool)) (*cqNode, bool) {
+	if len(l) == 0 {
 		return nil, false
 	}
 	if l[0].isIdent("not") {
@@ -418,12 +411,12 @@ func parseBoolean(l []token, count *int, in func(token) (*cqNode, bool)) (*cqNod
 // container query or size feature, style(), scroll-state(), or any other
 // function or parenthesised block, <general-enclosed>, which is unknown
 // and selects no container.
-func parseQueryInParens(t token, c *cqCondition, count *int) (*cqNode, bool) {
+func parseQueryInParens(t token, c *cqCondition) (*cqNode, bool) {
 	switch t.typ { //nolint:exhaustive // the other token types are invalid here
 	case tLParen:
 		inner := significant(t.children)
 		if len(inner) > 0 && (inner[0].typ == tLParen || inner[0].typ == tFunction || inner[0].isIdent("not")) {
-			if n, ok := parseCQ(inner, c, count); ok {
+			if n, ok := parseCQ(inner, c); ok {
 				return n, true
 			}
 		}
@@ -433,11 +426,11 @@ func parseQueryInParens(t token, c *cqCondition, count *int) (*cqNode, bool) {
 	case tFunction:
 		switch lower(t.value) {
 		case "style":
-			if n, ok := parseStyleQuery(significant(t.children), count); ok {
+			if n, ok := parseStyleQuery(significant(t.children)); ok {
 				return n, true
 			}
 		case "scroll-state":
-			if n, ok := parseScrollStateQuery(significant(t.children), c, count); ok {
+			if n, ok := parseScrollStateQuery(significant(t.children), c); ok {
 				return n, true
 			}
 		}
@@ -619,14 +612,14 @@ func (n *cqNeeds) add(name string) {
 // parseStyleQuery parses a <style-query> (CSS Conditional 5, 5.4): one
 // feature, or parenthesised style queries and features under not, joined
 // by and, or joined by or.
-func parseStyleQuery(l []token, count *int) (*cqNode, bool) {
+func parseStyleQuery(l []token) (*cqNode, bool) {
 	if len(l) == 0 {
 		return nil, false
 	}
 	if n, ok := parseStyleFeature(l); ok {
 		return n, true
 	}
-	return parseBoolean(l, count, func(t token) (*cqNode, bool) {
+	return parseBoolean(l, func(t token) (*cqNode, bool) {
 		if t.typ != tLParen {
 			if t.typ == tFunction {
 				return &cqNode{op: cqUnknown}, true
@@ -637,7 +630,7 @@ func parseStyleQuery(l []token, count *int) (*cqNode, bool) {
 		if n, ok := parseStyleFeature(inner); ok {
 			return n, true
 		}
-		if n, ok := parseStyleQuery(inner, count); ok {
+		if n, ok := parseStyleQuery(inner); ok {
 			return n, true
 		}
 		return &cqNode{op: cqUnknown}, true
@@ -708,7 +701,7 @@ func parseStyleFeature(l []token) (*cqNode, bool) {
 var scrollStateFeatures = map[string]bool{"stuck": true, "snapped": true, "scrollable": true, "scrolled": true}
 
 // parseScrollStateQuery parses a <scroll-state-query>.
-func parseScrollStateQuery(l []token, c *cqCondition, count *int) (*cqNode, bool) {
+func parseScrollStateQuery(l []token, c *cqCondition) (*cqNode, bool) {
 	feature := func(in []token) (*cqNode, bool) {
 		if len(in) == 0 || in[0].typ != tIdent || !scrollStateFeatures[lower(in[0].value)] {
 			return nil, false
@@ -726,7 +719,7 @@ func parseScrollStateQuery(l []token, c *cqCondition, count *int) (*cqNode, bool
 	if n, ok := feature(l); ok {
 		return n, true
 	}
-	return parseBoolean(l, count, func(t token) (*cqNode, bool) {
+	return parseBoolean(l, func(t token) (*cqNode, bool) {
 		if t.typ != tLParen {
 			if t.typ == tFunction {
 				return &cqNode{op: cqUnknown}, true
@@ -737,7 +730,7 @@ func parseScrollStateQuery(l []token, c *cqCondition, count *int) (*cqNode, bool
 		if n, ok := feature(inner); ok {
 			return n, true
 		}
-		if n, ok := parseScrollStateQuery(inner, c, count); ok {
+		if n, ok := parseScrollStateQuery(inner, c); ok {
 			return n, true
 		}
 		return &cqNode{op: cqUnknown}, true

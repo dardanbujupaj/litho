@@ -36,17 +36,12 @@ func detachLegend(node, legend *layout.Node, depth int) bool {
 			node.Children = slices.Delete(node.Children, i, i+1)
 			return true
 		}
-		if k.Kind == layout.Element && k.Style != nil && k.Style.Display == css.Contents && depth < maxLegendDepth && detachLegend(k, legend, depth+1) {
+		if k.Kind == layout.Element && k.Style != nil && k.Style.Display == css.Contents && depth < maxTreeDepth && detachLegend(k, legend, depth+1) {
 			return true
 		}
 	}
 	return false
 }
-
-// maxLegendDepth bounds how deep under elements of display: contents a
-// rendered legend is looked for, as css.Computed.RenderedLegend bounds it.
-// Anti-DoS guard, not spec-mandated: real documents nest none or one.
-const maxLegendDepth = 32
 
 // fieldsetBoxes turns node, the box of a fieldset element whose children
 // are built, into the boxes of a fieldset (HTML Standard, 15.3.13): its

@@ -3,6 +3,7 @@ package sheet
 import (
 	"cmp"
 	"fmt"
+	"iter"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -13,9 +14,7 @@ import (
 // formula gives one range, a union of them, or a name of either. A name
 // whose formula is not computed prints as if it were not defined, with a
 // warning; so does, as in Excel, one whose formula gives an error. The
-// formulas read the results of the cells' own, and are charged together as
-// those of the conditional formats are ([formulaEval.evalAt]). doc is not
-// changed.
+// formulas read the results of the cells' own. doc is not changed.
 //
 // # Corpus evidence
 //
@@ -40,7 +39,7 @@ func (b *builder) applyPrintNames(doc *Document) (*Document, error) {
 			continue
 		}
 		e.why = ""
-		areas, ok := e.union(n.Formula, max(n.Sheet, 0), 0)
+		areas, ok := e.union(n.Formula, max(n.Sheet, 0), 0, new(int))
 		if e.err != nil {
 			return nil, e.err
 		}
@@ -100,40 +99,43 @@ func printNameMessage(doc *Document, n DefinedName, why string) string {
 
 // SplitUnion splits a formula at the commas outside quotes and parentheses,
 // into the parts of the union of references it is.
-func SplitUnion(s string) []string {
-	var out []string
-	depth, start, quote := 0, 0, byte(0)
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case quote != 0:
-			if c == quote {
-				quote = 0
+func SplitUnion(s string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		depth, start, quote := 0, 0, byte(0)
+		for i := 0; i < len(s); i++ {
+			switch c := s[i]; {
+			case quote != 0:
+				if c == quote {
+					quote = 0
+				}
+			case c == '\'' || c == '"':
+				quote = c
+			case c == '(':
+				depth++
+			case c == ')':
+				depth--
+			case c == ',' && depth <= 0:
+				if !yield(s[start:i]) {
+					return
+				}
+				start = i + 1
 			}
-		case c == '\'' || c == '"':
-			quote = c
-		case c == '(':
-			depth++
-		case c == ')':
-			depth--
-		case c == ',' && depth <= 0:
-			out = append(out, s[start:i])
-			start = i + 1
 		}
+		yield(s[start:])
 	}
-	return append(out, s[start:])
 }
 
 // union returns the ranges the formula f, read by the sheet s, gives: those
 // of each part of a union (ECMA-376 Part 1, 18.17.2.2, the reference
 // operator ","), in order, none for an error value. It is false when a part
 // is not computed or gives a value that is no reference.
-func (e *formulaEval) union(f string, s, depth int) ([]frange, bool) {
+func (e *formulaEval) union(f string, s, depth int, read *int) ([]frange, bool) {
 	if depth >= maxFormulaDepth {
 		e.why = fmt.Sprintf("it nests more than %d deep, or a name in it refers to itself", maxFormulaDepth)
 		return nil, false
 	}
 	var out []frange
-	for _, part := range SplitUnion(f) {
+	for part := range SplitUnion(f) {
 		part = strings.TrimSpace(part)
 		inner, ok := e.definedName(s, part)
 		if !ok && strings.HasPrefix(part, "(") {
@@ -141,17 +143,17 @@ func (e *formulaEval) union(f string, s, depth int) ([]frange, bool) {
 			inner, ok = strings.CutSuffix(part[1:], ")")
 		}
 		if ok {
-			if e.reads += readsPerName; !e.charge(inner) {
+			if !e.charge(inner, read) {
 				return nil, false
 			}
-			more, ok := e.union(inner, s, depth+1)
+			more, ok := e.union(inner, s, depth+1, read)
 			if !ok {
 				return nil, false
 			}
 			out = append(out, more...)
 			continue
 		}
-		v, ok := e.evalAt(part, s, 0, 0, 0, 0)
+		v, ok := e.evalPart(part, s, 0, 0, 0, 0, read)
 		if !ok {
 			return nil, false
 		}

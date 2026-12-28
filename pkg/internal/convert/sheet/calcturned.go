@@ -289,9 +289,6 @@ func (b *pageBuilder) calcTurnLines(d *display, f font, room, sin, cos, lineH fl
 func (b *pageBuilder) calcTurnBreak(d *display, f font, length float64) []turnedLine {
 	var out []turnedLine
 	add := func(from, to int) {
-		if len(out) >= maxTurnedLines {
-			return
-		}
 		l := turnedLine{text: d.text[from:to], w: b.turnedWidth(d, f, from, to)}
 		if len(d.runs) > 0 {
 			l.runs = sliceRuns(d.runs, from, to)
@@ -301,7 +298,7 @@ func (b *pageBuilder) calcTurnBreak(d *display, f font, length float64) []turned
 	fits := func(from, to int) bool { return b.turnedWidth(d, f, from, to) <= length }
 	var seg segmenter.Segmenter
 	from := 0
-	for len(out) < maxTurnedLines {
+	for {
 		stop := len(d.text)
 		if i := strings.IndexByte(d.text[from:], '\n'); i >= 0 {
 			stop = from + i
@@ -311,7 +308,7 @@ func (b *pageBuilder) calcTurnBreak(d *display, f font, length float64) []turned
 			return b.turnedLines(d, f, length)
 		}
 		start := from
-		for it := seg.LineIterator(); it.Next() && len(out) < maxTurnedLines; {
+		for it := seg.LineIterator(); it.Next(); {
 			ln := it.Line()
 			pFrom := from + ln.OffsetInBytes
 			pTo := pFrom + ln.LengthInBytes
@@ -319,7 +316,7 @@ func (b *pageBuilder) calcTurnBreak(d *display, f font, length float64) []turned
 				add(start, pFrom)
 				start = pFrom
 			}
-			for len(out) < maxTurnedLines && !fits(start, pTo) {
+			for long := !fits(start, pTo); long; {
 				cut := b.calcTurnCut(d, f, start, pTo, length)
 				if cut >= pTo {
 					break
@@ -338,24 +335,32 @@ func (b *pageBuilder) calcTurnBreak(d *display, f font, length float64) []turned
 }
 
 // calcTurnCut returns where a line starting at the byte from of d's text
-// ends inside a piece that runs to the byte to and does not fit length:
-// after the last grapheme that fits, one at least.
+// ends inside a piece that runs to the byte to: after the last grapheme that
+// fits length, one at least. It measures no more than twice what fits, so
+// that a long piece costs its length once and not once a line.
 func (b *pageBuilder) calcTurnCut(d *display, f font, from, to int, length float64) int {
 	var seg segmenter.Segmenter
 	if seg.InitWithString(d.text[from:to]) != nil {
 		return to
 	}
-	// The grapheme ends, then a binary search for the last that fits: the
-	// width grows with each grapheme.
+	// The grapheme ends, twice as many each time while they fit, then a
+	// binary search for the last that fits: the width grows with each
+	// grapheme.
 	var ends []int
+	lo, probe := 0, 16
 	for it := seg.GraphemeIterator(); it.Next(); {
 		g := it.Grapheme()
-		ends = append(ends, from+g.OffsetInBytes+g.LengthInBytes)
+		if ends = append(ends, from+g.OffsetInBytes+g.LengthInBytes); len(ends) == probe {
+			if b.turnedWidth(d, f, from, ends[probe-1]) > length {
+				break
+			}
+			lo, probe = probe-1, 2*probe
+		}
 	}
 	if len(ends) == 0 {
 		return to
 	}
-	lo, hi := 0, len(ends)-1
+	hi := len(ends) - 1
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
 		if b.turnedWidth(d, f, from, ends[mid]) <= length {

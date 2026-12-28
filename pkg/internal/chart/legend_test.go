@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // sizedEntries returns legend entries of the given line counts, lineH
@@ -400,5 +402,21 @@ func TestOfficeKey(t *testing.T) {
 		if math.Abs(key-tc.wantKey) > 0.005 || math.Abs(gap-tc.wantGp) > 0.005 {
 			t.Errorf("%s: key %.3f gap %.3f, want %.3f and %.3f", tc.name, key, gap, tc.wantKey, tc.wantGp)
 		}
+	}
+}
+
+// TestLegendEntries_ListsEveryPoint checks that a pie's legend lists every
+// category, and that a budget its entries do not fit refuses the drawing.
+func TestLegendEntries_ListsEveryPoint(t *testing.T) {
+	c := &Chart{Legend: &Legend{}, Groups: []*Group{{Kind: Pie, Series: []*Series{{Values: Data{Values: make([]Value, 2000), Cached: true}}}}}}
+	rd := &renderer{ctx: context.Background(), fonts: ahem(t), c: c}
+	if n := len(rd.legendEntries(TextStyle{Size: 10}, 0)); n != 2000 {
+		t.Errorf("%d entries, want 2000", n)
+	}
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer done()
+	rd.ctx, rd.drawn = ctx, &drawCharge{mem: mem}
+	if es := rd.legendEntries(TextStyle{Size: 10}, 0); es != nil || mem.Err() == nil {
+		t.Errorf("%d entries under 1 MiB, budget %v, want its refusal", len(es), mem.Err())
 	}
 }

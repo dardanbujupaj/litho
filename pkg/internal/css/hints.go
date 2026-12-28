@@ -796,7 +796,7 @@ func (h *hints) frameEdges(n *html.Node) {
 			i++
 		}
 	}
-	if i >= cols*rows { // fits int: frameTracks keeps maxFrameTracks of each
+	if int64(i) >= int64(cols)*int64(rows) {
 		return
 	}
 	col, row := i%cols, i/cols
@@ -824,11 +824,6 @@ func framesetBorder(v string) bool {
 	return v != "" && (v[0] == '1' || v[0] == 'y' || v[0] == 'Y')
 }
 
-// maxFrameTracks caps the dimensions of a frameset's cols or rows list:
-// 64. Anti-DoS guard, not spec-mandated: each is a grid track and a frame
-// a page lays out, and a frameset cuts its page in a few.
-const maxFrameTracks = 64
-
 // frameTracks returns the grid tracks of a frameset's cols or rows
 // attribute v, parsed with the rules for parsing a list of dimensions
 // (HTML Standard, 2.3.4.6), border pixels apart: one flexible track for
@@ -847,7 +842,6 @@ func frameTracks(v string) string {
 	if strings.TrimSpace(parts[len(parts)-1]) == "" {
 		parts = parts[:len(parts)-1]
 	}
-	parts = parts[:min(len(parts), maxFrameTracks)]
 	type dimension struct {
 		num  float64
 		unit byte

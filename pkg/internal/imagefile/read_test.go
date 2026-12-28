@@ -300,25 +300,28 @@ func TestRead_KeepsTheICCProfile(t *testing.T) {
 }
 
 // TestRead_RefusesPixelBombs checks that a header promising more pixels
-// than the cap is refused before a byte of it is decoded, in each format.
+// than the cap is refused before a byte of it is decoded, in each format: by
+// the cap, or as malformed in a format read reduced, whose data could not hold
+// the pixels.
 func TestRead_RefusesPixelBombs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		data []byte
+		want error
 	}{
-		{"png", imagetest.PNGBomb()},
-		{"jpeg", imagetest.JPEGBomb()},
-		{"gif", imagetest.GIFBomb()},
-		{"webp", imagetest.WebPBomb()},
-		{"bmp", imagetest.BMPBomb()},
-		{"tiff", imagetest.TIFFBomb()},
-		{"ico", imagetest.ICOBomb()},
-		{"jpeg 2000", imagetest.JPXBomb()},
+		{"png", imagetest.PNGBomb(), ErrMalformed},
+		{"jpeg", imagetest.JPEGBomb(), ErrMalformed},
+		{"gif", imagetest.GIFBomb(), limits.ErrPictureLimit},
+		{"webp", imagetest.WebPBomb(), limits.ErrPictureLimit},
+		{"bmp", imagetest.BMPBomb(), limits.ErrPictureLimit},
+		{"tiff", imagetest.TIFFBomb(), limits.ErrPictureLimit},
+		{"ico", imagetest.ICOBomb(), ErrMalformed},
+		{"jpeg 2000", imagetest.JPXBomb(), limits.ErrPictureLimit},
 	} {
 		_, _, err := readAll(t, tc.data, Options{})
-		if !errors.Is(err, limits.ErrPictureTooLarge) && !errors.Is(err, limits.ErrInputTooLarge) {
-			t.Errorf("%s: %v, want a pixel cap refusal", tc.name, err)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/effect"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 func TestTextEffects_PaintBitmapsUnderTheText(t *testing.T) {
@@ -231,15 +232,16 @@ func TestTextEffects_GroupWithTheirBox(t *testing.T) {
 
 // TestTextEffects_ShareTheCallersPixels checks that a run's effects count
 // against the pixels Options.EffectPixels holds: a count other layouts
-// have spent leaves them out, with a warning.
+// have spent draws them coarser, with a warning.
 func TestTextEffects_ShareTheCallersPixels(t *testing.T) {
 	var spent effect.Page
 	for spent.Take(effect.Resolution{W: 1 << 13, H: 1 << 13}) {
 	}
 	st := sty(func(s *css.Style) {
+		s.FontSize = 60
 		s.TextEffects = &css.OfficeEffects{Glow: &css.OfficeGlow{Color: css.Color{R: 1, A: 0.4}, Radius: 6}}
 	})
-	res := runWith(t, doc(el(st, txt(st, "ab"))), Options{Page: page(200, 100), EffectPixels: &spent})
+	res := runWith(t, doc(el(st, txt(st, "ab"))), Options{Page: page(400, 200), EffectPixels: &spent})
 	var images int
 	var walk func([]typeset.Fragment)
 	walk = func(fs []typeset.Fragment) {
@@ -253,10 +255,10 @@ func TestTextEffects_ShareTheCallersPixels(t *testing.T) {
 		}
 	}
 	walk(res.Pages[0].Content)
-	if images != 0 {
-		t.Errorf("%d effect bitmaps past the shared pixels, want none", images)
+	if images != 1 {
+		t.Errorf("%d effect bitmaps past the shared pixels, want the glow", images)
 	}
-	if len(res.Warnings) == 0 {
-		t.Error("no warning for the effects left out")
+	if !hasWarning(res, warn.LimitReached, "at a lower resolution") {
+		t.Errorf("warnings %v, want the lower resolution reported", res.Warnings)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"slices"
 	"strings"
 	"text/template/parse"
 
@@ -21,11 +20,6 @@ import (
 // is the first heading of the source.
 const DefaultTemplate = `<!doctype html><html><head><meta charset="utf-8"><title>{{ .Title }}</title></head><body>{{ toHTML }}</body></html>`
 
-// maxTemplateBytes caps the text of a template: 1 MiB. Anti-DoS guard, not
-// spec-mandated: the template is caller text parsed in memory, and a page
-// template with its stylesheet inlined is a few kilobytes.
-const maxTemplateBytes = 1 << 20
-
 // maxTemplateSteps caps the nodes one execution of a template can visit,
 // every {{ template }} call expanded: 2^20. Anti-DoS guard, not
 // spec-mandated: a template with no loop visits each node of its expansion
@@ -33,12 +27,6 @@ const maxTemplateBytes = 1 << 20
 // while writing nothing, so the bound is checked before execution. A page
 // template visits a few hundred nodes.
 const maxTemplateSteps = 1 << 20
-
-// maxTemplateFiles caps the distinct files the toHTML calls of a template
-// name: 1024. Anti-DoS guard, not spec-mandated: each is opened and
-// rendered before the template runs, and a book split into chapters names
-// a few dozen.
-const maxTemplateFiles = 1024
 
 // templateFunc is the one function a template calls.
 const templateFunc = "toHTML"
@@ -79,6 +67,7 @@ type pageTemplate struct {
 	// each once, in the order the check meets their first call: the order
 	// in which an execution taking every branch would insert them.
 	files []string
+	known map[string]bool // the paths of files
 	// paths maps a name as the template writes it to its path in files.
 	paths map[string]string
 	// in is what toHTML inserts, set before execution; inserted counts the
@@ -95,10 +84,7 @@ func parseTemplate(text string) (*pageTemplate, error) {
 	if text == "" {
 		text = DefaultTemplate
 	}
-	if len(text) > maxTemplateBytes {
-		return nil, fmt.Errorf("%w: the template is longer than %d bytes", typeset.ErrInvalidOptions, maxTemplateBytes)
-	}
-	p := &pageTemplate{paths: map[string]string{}}
+	p := &pageTemplate{paths: map[string]string{}, known: map[string]bool{}}
 	t, err := template.New("markdown").Funcs(template.FuncMap{templateFunc: p.insert}).Parse(text)
 	if err != nil {
 		return nil, fmt.Errorf("%w: parsing the template: %w", typeset.ErrInvalidOptions, err)
@@ -409,10 +395,8 @@ func (c *templateChecker) call(cmd *parse.CommandNode, piped bool) error {
 	if err != nil {
 		return fmt.Errorf("toHTML at %s names %q: %w", c.position(cmd), warn.Shown(lit.Text), err)
 	}
-	if !slices.Contains(c.p.files, path) {
-		if len(c.p.files) >= maxTemplateFiles {
-			return fmt.Errorf("%w: the template names more than %d files", errTemplateRefused, maxTemplateFiles)
-		}
+	if !c.p.known[path] {
+		c.p.known[path] = true
 		c.p.files = append(c.p.files, path)
 	}
 	c.p.paths[lit.Text] = path

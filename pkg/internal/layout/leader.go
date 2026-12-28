@@ -4,18 +4,26 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxLeaderCopies bounds the copies of its string one leader draws on a
-// line: 4096. Anti-DoS guard, not spec-mandated: a line is at most a page
-// wide, 14,400 points, and a leader string narrower than 3.5 points on
-// such a line is a pattern no reader tells apart from a shorter one; the
-// copies past the cap are left out.
-const maxLeaderCopies = 4096
+// leaderCopies returns n, how many copies of a string of chars characters a
+// leader draws on a line, once the conversion's budget has room for their
+// glyphs, which are charged with the line's: a line as wide as [maxLength]
+// holds millions of copies of a string of a small font, and a string of
+// characters that draw nothing is as long as the page makes it. It returns
+// 0 for a layout that failed.
+func (e *engine) leaderCopies(n float64, chars int) int {
+	if !(n >= 1) || !e.checkRoom(limits.TextCost(1, int64(min(n*float64(max(chars, 1)), 1<<40))), "the copies of a leader") {
+		return 0
+	}
+	return int(min(n, 1<<30)) // fits int: the budget holds the glyphs
+}
 
 // leaderInfo is the string of a leader and the width of one copy of it.
 type leaderInfo struct {
@@ -91,7 +99,7 @@ func (e *engine) leaderOf(b *box) *leaderInfo {
 func (e *engine) layoutLeader(b *box, k int, cbw float64) {
 	li := e.leaderOf(b)
 	if tb := leaderText(b); tb != nil {
-		tb.text = strings.Repeat(li.pattern, min(max(k, 0), maxLeaderCopies))
+		tb.text = strings.Repeat(li.pattern, max(k, 0))
 	}
 	b.ifc, b.measured = nil, false
 	e.layoutAtomic(b, cblock{w: cbw})
@@ -223,7 +231,8 @@ func (s *inlineState) fillLeaders(l *lineBox, indent float64) {
 func (s *inlineState) drawLeader(it *lineItem, x0, avail, end float64, ltr bool) {
 	e := s.e
 	a := it.atomic
-	pw := e.leaderOf(a).w
+	li := e.leaderOf(a)
+	pw := li.w
 	k, start := 0, x0
 	if pw > eps && avail >= pw-eps {
 		var lo, hi float64
@@ -236,9 +245,7 @@ func (s *inlineState) drawLeader(it *lineItem, x0, avail, end float64, ltr bool)
 			hi = math.Floor((x0+avail)/pw+1e-6) - 1
 			start = lo * pw
 		}
-		if n := hi - lo + 1; n >= 1 {
-			k = int(min(n, maxLeaderCopies)) // bounded by maxLeaderCopies
-		}
+		k = e.leaderCopies(hi-lo+1, utf8.RuneCountInString(li.pattern))
 	}
 	if k == 0 {
 		start = x0

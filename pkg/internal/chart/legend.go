@@ -2,14 +2,11 @@ package chart
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
-
-// maxLegendEntries caps the entries a legend draws. Anti-DoS guard, not
-// spec-mandated: a legend of more entries than this does not fit a page.
-const maxLegendEntries = 512
 
 // legendEntry is one entry of the legend: its key and its text.
 type legendEntry struct {
@@ -27,10 +24,17 @@ type legendEntry struct {
 	marker    Marker
 }
 
+// legendEntryCost is what one entry of a legend costs the conversion's
+// budget while the chart is drawn: its key, its laid-out text of a word or
+// two and the path of the key. A pie lists a category a point.
+const legendEntryCost = 1024
+
 // legendEntries returns the legend's entries in order: a series each, or
-// a category each for a group whose points vary in colour.
+// a category each for a group whose points vary in colour. Past the
+// budget it returns none, and the refusal stops the drawing.
 func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
-	var out []legendEntry
+	// front holds the entries that go before the others, the first last.
+	var out, front []legendEntry
 	hidden := map[int]bool{}
 	for _, h := range rd.c.Legend.Hidden {
 		hidden[h] = true
@@ -42,8 +46,11 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 			// A treemap or sunburst lists its top-level parents.
 			s := g.Series[0]
 			tops, _ := rd.tree(s)
+			if !rd.hold(int64(len(tops)) * legendEntryCost) {
+				return nil
+			}
 			for i, t := range tops {
-				if len(out) < maxLegendEntries && !s.NoLegend && !hidden[n] {
+				if !s.NoLegend && !hidden[n] {
 					fill := rd.hierarchyFill(s, i, len(tops))
 					out = append(out, legendEntry{label: rd.measure(t.name, st, maxW), fill: fill, border: hierarchyLine(s, fill)})
 				}
@@ -55,7 +62,7 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 			// A waterfall lists the kinds of its points.
 			for _, s := range g.Series {
 				for k, name := range waterfallNames {
-					if len(out) < maxLegendEntries && !s.NoLegend && !hidden[n] {
+					if !s.NoLegend && !hidden[n] {
 						out = append(out, legendEntry{label: rd.measure(name, st, maxW), fill: rd.waterfallFill(s, k), border: s.Border})
 					}
 					n++
@@ -68,7 +75,7 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 			levels, y := rd.surfaceBands(g)
 			nb := len(levels) - 1
 			for k := 0; k < nb; k++ {
-				if len(out) < maxLegendEntries && !hidden[n] {
+				if !hidden[n] {
 					e := legendEntry{label: rd.measure(y.tickText(levels[k])+"-"+y.tickText(levels[k+1]), st, maxW)}
 					if g.Wireframe {
 						e.fill, e.border = &Paint{None: true}, rd.bandLine(g, k, nb)
@@ -87,7 +94,10 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 		if vary {
 			s := g.Series[0]
 			cnt := max(s.Values.Len(), s.Categories.Len())
-			for j := 0; j < cnt && len(out) < maxLegendEntries; j++ {
+			for j := range cnt {
+				if !rd.hold(legendEntryCost) {
+					return nil
+				}
 				name := s.Categories.label(j, rd.c.Locale)
 				if name == "" && s.Categories.Len() == 0 {
 					name = formatGeneral(float64(j + 1))
@@ -110,13 +120,13 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 		}
 		base := n
 		for k, s := range g.Series {
-			if len(out) >= maxLegendEntries {
-				break
+			if !rd.hold(int64(1+len(s.Trendlines)) * legendEntryCost) {
+				return nil
 			}
 			if !s.NoLegend && !hidden[legendIndex(base, k, len(g.Series), swapped)] {
 				e := rd.entry(g, s, -1, s.Name, st, maxW)
 				if reverse {
-					out = append([]legendEntry{e}, out...)
+					front = append(front, e)
 				} else {
 					out = append(out, e)
 				}
@@ -124,15 +134,13 @@ func (rd *renderer) legendEntries(st TextStyle, maxW float64) []legendEntry {
 			// A series' trendlines follow it, each a line key (chart2's
 			// VSeriesPlotter::createLegendEntriesForSeries).
 			for _, t := range s.Trendlines {
-				if len(out) >= maxLegendEntries {
-					break
-				}
 				out = append(out, legendEntry{label: rd.measure(trendName(t, s, rd.office()), st, maxW), border: rd.trendStroke(g, s, t), lineKey: true, marker: Marker{Symbol: MarkerNone}})
 			}
 		}
 		n = base + len(g.Series)
 	}
-	return out
+	slices.Reverse(front)
+	return append(front, out...)
 }
 
 // legendIndex returns the index c:legendEntry names the series k of a

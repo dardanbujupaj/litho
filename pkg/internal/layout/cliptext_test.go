@@ -101,3 +101,33 @@ func TestText_TransparentStaysText(t *testing.T) {
 		}
 	}
 }
+
+// TestBackgroundClip_TextOfManyPages locks that a background clipped to a text
+// of more than 20,000 glyphs over many pages paints under every glyph, each
+// page clipping to its own.
+func TestBackgroundClip_TextOfManyPages(t *testing.T) {
+	const n = 30_000
+	root := doc(el(sty(width(40), bg(lime), clipText, transparent), txt(sty(transparent), strings.Repeat("XX ", n/2))))
+	res := run(t, root, page(40, 1000))
+	var ops int
+	var walk func([]typeset.Fragment)
+	walk = func(fs []typeset.Fragment) {
+		for _, f := range fs {
+			if g, ok := f.(*typeset.Group); ok {
+				if g.Clip != nil && len(g.Clip.Ops) > 5 {
+					ops += len(g.Clip.Ops)
+				}
+				walk(g.Content)
+			}
+		}
+	}
+	for _, pg := range res.Pages {
+		walk(pg.Content)
+	}
+	// A square of Ahem is six operations.
+	if len(res.Warnings) != 0 || ops != 6*n {
+		t.Errorf("%d pages clip to %d operations, warnings %v, want %d and none", len(res.Pages), ops, res.Warnings, 6*n)
+	}
+	last := res.Pages[len(res.Pages)-1]
+	assertPixels(t, &Result{Pages: []*typeset.Page{last}}, 1, rowsOf(strings.Repeat("G", 20)+strings.Repeat("_", 20), 1000, 0))
+}

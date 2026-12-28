@@ -387,16 +387,6 @@ func (r *reader) regions(el *odf.Element) [3][]sheet.Span {
 	return out
 }
 
-// maxSpans bounds the spans of one header or footer part: 256. Anti-DoS
-// guard, not spec-mandated: a part holds a few fields and styled words.
-const maxSpans = 256
-
-// maxPartText bounds the bytes of text one header or footer part holds:
-// [maxCellText]. Anti-DoS guard, not spec-mandated: a part holds a line or
-// two, and each text:s asks for up to [maxSpaces] spaces, so a small file
-// would otherwise ask for gigabytes.
-const maxPartText = maxCellText
-
 // spans reads the paragraphs of a header or footer part: the text, the
 // spans with their fonts (the styles.xml text styles), and the fields
 // (ODF 1.3, Part 3, 7.3 and 7.5) a header shows.
@@ -411,12 +401,7 @@ func (r *reader) spans(el *odf.Element) []sheet.Span {
 			out[n-1].Text = tail.String()
 		}
 	}
-	size := 0
 	add := func(s sheet.Span) {
-		if len(out) >= maxSpans || size+len(s.Text) > maxPartText {
-			return
-		}
-		size += len(s.Text)
 		if n := len(out); n > 0 && s.Field == sheet.FieldNone && out[n-1].Field == sheet.FieldNone && out[n-1].Font == s.Font {
 			tail.WriteString(s.Text)
 			return
@@ -437,10 +422,6 @@ func (r *reader) spans(el *odf.Element) []sheet.Span {
 			return
 		}
 		for _, c := range e.Children {
-			if len(out) >= maxSpans {
-				// Past the cap add keeps nothing.
-				return
-			}
 			if c.IsText() {
 				var b strings.Builder
 				for _, ch := range c.Text {
@@ -471,11 +452,7 @@ func (r *reader) spans(el *odf.Element) []sheet.Span {
 				}
 				walk(c, g, depth+1)
 			case "s":
-				n := 1
-				if v, err := intconv.Atoi(c.A(odf.NSText, "c")); err == nil && v > 1 {
-					n = min(v, maxSpaces)
-				}
-				add(sheet.Span{Text: strings.Repeat(" ", n), Font: f})
+				add(sheet.Span{Text: r.spaces(c), Font: f})
 			case "tab":
 				add(sheet.Span{Text: "\t", Font: f})
 			case "line-break":
@@ -507,9 +484,6 @@ func (r *reader) spans(el *odf.Element) []sheet.Span {
 		}
 	}
 	for i, p := range el.All(odf.NSText, "p") {
-		if len(out) >= maxSpans {
-			break
-		}
 		if i > 0 {
 			trimTail(&tail, collapsed)
 			add(sheet.Span{Text: "\n"})

@@ -2,28 +2,12 @@ package sheet
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
-
-// MaxCells caps the cells one workbook reads, all sheets together, with a
-// value or a visible style, repetitions expanded: 1,000,000. It is an
-// anti-DoS guard, not spec-mandated: a repeated row or cell is one element
-// of the file and can ask for a million copies, and a million cells print
-// on some twenty thousand pages, past any page cap a conversion runs with.
-// Every reader (CSV, SpreadsheetML, OpenDocument) refuses a book past it with
-// [TooManyCells]: cut there, the PDF would miss the rest of the book.
-const MaxCells = 1_000_000
-
-// TooManyCells returns the error of a book of more than [MaxCells] cells. A
-// reader returns it at the first cell past them, before any is laid out.
-func TooManyCells() error {
-	return fmt.Errorf("%w: more than %d cells", limits.ErrInputTooLarge, MaxCells)
-}
 
 // ChargeCells charges mem for n cells as they are read: the cells of the
 // model and their plan entries ([cellModelCost]), and the one structure
@@ -58,6 +42,15 @@ func ChargeCells(mem *limits.Budget, n int) error {
 	}
 	return mem.ChargeTags(int64(n), structElemCost)
 }
+
+// ChargeSheet charges mem for a sheet as it is read, beside its cells: the
+// sheet, its page setup and what its plan holds.
+func ChargeSheet(mem *limits.Budget) error {
+	return mem.Charge(sheetCost, "sheets")
+}
+
+// sheetCost is what a sheet without cells costs a conversion.
+const sheetCost = 4096
 
 // cellModelCost is what the model holds of one cell once the workbook is
 // read and its pages planned: the Cell, its share of its row, its strings

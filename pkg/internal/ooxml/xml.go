@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 
@@ -15,11 +16,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// MaxElements caps the XML elements parsed from one package, all parts
-// together. Anti-DoS guard, not spec-mandated: a five-hundred-page report
-// holds about half a million elements, and the tree costs a few hundred
-// bytes an element.
-const MaxElements = 2_000_000
+// MaxElements is no bound of its own: the memory budget charges every
+// element parsed, [limits.XMLElementCost] each, so a walk that counts its
+// steps against it visits a whole tree.
+const MaxElements = math.MaxInt
 
 // MaxDepth is the deepest level the walks of a parsed tree follow:
 // [limits.MaxWalkDepth], which says why.
@@ -151,7 +151,8 @@ func attrOr(e *Element, local string) string {
 // understood, else by its mc:Fallback (ECMA-376 Part 3, 10.2). It fails
 // with [ErrNoPart] for a missing part, office.ErrMalformed for XML that
 // does not parse or declares a document type, and limits.ErrInputTooLarge
-// past [MaxElements] for the package or [models.Limits.MaxConvertDepth].
+// past office.EntryRoom, [models.Limits.MaxConvertDepth] or the memory
+// budget.
 func (p *Package) ParseXML(ctx context.Context, name string, understood []string) (*Element, error) {
 	root, _, err := p.parseXML(ctx, name, understood)
 	return root, err
@@ -180,31 +181,49 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 		return root, hold, err
 	}
 	// The decoder reads the part as it inflates, one token at a time: no
-	// copy of the part is held, only the tree and one token of at most
-	// office.MaxXMLTokenBytes.
-	rc, err := p.open(name)
+	// copy of the part is held, only the tree and one token.
+	key := partKey(name) + "\x00" + strings.Join(understood, "\x00")
+	if kept, ok := p.padded[key]; ok {
+		return kept.root, office.TreeHold{}, kept.err
+	}
+	rc, err := p.open(ctx, name)
 	if err != nil {
 		return nil, office.TreeHold{}, err
 	}
 	defer rc.Close() //nolint:errcheck // a read-only zip entry has nothing to flush
-	root, hold, err := parse(ctx, office.NewTokenReader(rc, office.MaxXMLTokenBytes), understood, &p.spent.elements)
+	root, hold, err := parse(ctx, office.NewTokenReader(rc, limits.BudgetFrom(ctx)), understood, p.elements)
 	if err != nil {
-		return nil, office.TreeHold{}, fmt.Errorf("parsing %s: %w", name, err)
+		err = fmt.Errorf("parsing %s: %w", name, err)
+		if errors.Is(err, office.ErrMalformed) && office.PaddedPart(rc.n, nil) {
+			p.keep(key, nil, err)
+		}
+		return nil, office.TreeHold{}, err
+	}
+	if office.PaddedPart(rc.n, &hold) {
+		p.keep(key, root, nil)
+		hold = office.TreeHold{} // kept as long as the package
 	}
 	return root, hold, nil
 }
 
-// Parse parses data as [Package.ParseXML] does a part, against a budget of
-// [MaxElements] of its own. data is held whole, so a token may take all of
-// it.
+// keep keeps what the part of key was parsed into.
+func (p *Package) keep(key string, root *Element, err error) {
+	if p.padded == nil {
+		p.padded = map[string]parsedPart{}
+	}
+	p.padded[key] = parsedPart{root, err}
+}
+
+// Parse parses data as [Package.ParseXML] does a part.
 func Parse(ctx context.Context, data []byte, understood []string) (*Element, error) {
 	n := 0
-	root, _, err := parse(ctx, office.NewTokenReader(bytes.NewReader(data), int64(len(data))+1), understood, &n)
+	root, _, err := parse(ctx, office.NewTokenReader(bytes.NewReader(data), limits.BudgetFrom(ctx)), understood, &n)
 	return root, err
 }
 
 // elementsPerCharge is how many elements the parser reads between two
-// charges of the memory budget and checks of the context.
+// charges of the memory budget, and how many tokens between two checks of
+// the context.
 const elementsPerCharge = 4096
 
 // errDocType reports a document type declaration, which no OOXML part
@@ -268,6 +287,7 @@ func (f *parseFrame) blank() bool {
 // what the tree holds of the memory budget.
 func parse(ctx context.Context, in *office.TokenReader, understood []string, count *int) (*Element, office.TreeHold, error) {
 	var charged int64
+	tokens := 0
 	dec := xml.NewDecoder(in)
 	dec.Strict = true
 	dec.CharsetReader = charsetReader
@@ -288,21 +308,20 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 			return nil, office.TreeHold{}, fmt.Errorf("%w: %w", office.ErrMalformed, err)
 		}
 		in.Mark()
+		if tokens++; tokens%elementsPerCharge == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, office.TreeHold{}, err
+			}
+		}
 		switch t := tok.(type) {
 		case xml.StartElement:
 			*count++
 			strs.Element()
-			if *count > MaxElements {
-				return nil, office.TreeHold{}, fmt.Errorf("%w: more than %d XML elements", limits.ErrInputTooLarge, MaxElements)
-			}
 			if *count%elementsPerCharge == 0 {
 				if err := mem.ChargeUnits(elementsPerCharge, limits.XMLElementCost, "XML trees"); err != nil {
 					return nil, office.TreeHold{}, err
 				}
 				charged += elementsPerCharge * limits.XMLElementCost
-				if err := ctx.Err(); err != nil {
-					return nil, office.TreeHold{}, err
-				}
 			}
 			if len(stack) > maxDepth {
 				return nil, office.TreeHold{}, limits.TooDeep(maxDepth)

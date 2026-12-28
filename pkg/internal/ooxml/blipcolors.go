@@ -30,8 +30,8 @@ import (
 // when the blip asks for neither, or pic does not decode, or the budget
 // refuses the bitmap, which stops the conversion, or the recoloured
 // pictures of the conversion reach their pixels ([BlipMemo.TakePixels]).
-// Past maxBlipColorChanges changes the rest are left out; a picture memo
-// has recoloured under the same changes before is not recoloured again,
+// More than blipPassChanges changes count the picture's pixels once
+// for each as many; a picture memo has recoloured under the same changes before is not recoloured again,
 // and the conversion's end leaves the rest uncoloured.
 //
 // # Corpus evidence
@@ -61,7 +61,7 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 	}
 	var steps []func(imgcolor.NRGBA) imgcolor.NRGBA
 	for _, k := range blip.Kids() {
-		if k.Space != NSA || len(steps) >= maxBlipColorChanges {
+		if k.Space != NSA {
 			continue
 		}
 		switch k.Local {
@@ -125,8 +125,10 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 	if enc := memo.get(key); enc != nil {
 		return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 	}
-	if !memo.TakePixels(ctx, pic.Source) {
-		return pic
+	for i := 0; i < len(steps); i += blipPassChanges {
+		if !memo.TakePixels(ctx, pic.Source) {
+			return pic
+		}
 	}
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
@@ -139,17 +141,25 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 		return pic
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	recolored := func(c imgcolor.NRGBA) imgcolor.NRGBA {
+		for _, step := range steps {
+			c = step(c)
+		}
+		return c
+	}
+	// The pixel before and what it became: a picture holds runs of one color.
+	var last imgcolor.NRGBA
+	put := recolored(last)
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		if ctx.Err() != nil {
 			typeset.ReleaseImage(ctx, src)
 			return pic
 		}
 		for x := b.Min.X; x < b.Max.X; x++ {
-			c := typeset.NRGBAAt(src, x, y)
-			for _, step := range steps {
-				c = step(c)
+			if c := typeset.NRGBAAt(src, x, y); c != last {
+				last, put = c, recolored(c)
 			}
-			out.SetNRGBA(x-b.Min.X, y-b.Min.Y, c)
+			out.SetNRGBA(x-b.Min.X, y-b.Min.Y, put)
 		}
 	}
 	enc, err := typeset.EncodeImage(ctx, out)
@@ -161,12 +171,12 @@ func BlipColors(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 }
 
-// maxBlipColorChanges caps the colour changes of one blip [BlipColors]
-// applies: 8. Anti-DoS guard, not spec-mandated: ECMA-376 Part 1,
-// 20.1.8.13 blip lists its effects without a bound, each is a pass over
-// every pixel of a picture of up to 100 million, and Office's dialogs set
-// one recolouring a picture.
-const maxBlipColorChanges = 8
+// blipPassChanges is the colour changes of one blip that cost
+// [BlipColors] one pass over the picture's pixels. Anti-DoS guard, not
+// spec-mandated: ECMA-376 Part 1, 20.1.8.13 blip lists its effects without
+// a bound, each reads every pixel of a picture of up to 100 million, and
+// Office's dialogs set one recolouring a picture.
+const blipPassChanges = 8
 
 // BlipMemo remembers the pictures [BlipColors] recoloured in one
 // conversion, by their source and their changes, so that a picture a

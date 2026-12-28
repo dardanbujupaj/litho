@@ -64,9 +64,6 @@ func (rd *renderer) layoutDataTable(d *dim) *dataTable {
 			t.symW = math.Max(t.symW, lineKeyWidth)
 		}
 		for _, s := range g.Series {
-			if len(t.series) >= MaxSeries {
-				break
-			}
 			ts := tableSeries{g: g, s: s, name: rd.measure(s.Name, st, 0)}
 			t.series = append(t.series, ts)
 			if ts.name != nil {

@@ -1,6 +1,7 @@
 package ods
 
 import (
+	"context"
 	"math"
 	"sort"
 	"strconv"
@@ -16,14 +17,6 @@ import (
 // cell's calcext:value-type.
 const nsCalcExt = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"
 
-// maxCondFormats caps the conditional formats of a table, and
-// maxCondRules the rules of one. Anti-DoS guard, not spec-mandated: a
-// sheet holds a few dozen formats of a few rules each.
-const (
-	maxCondFormats = 1024
-	maxCondRules   = 64
-)
-
 // conditionalFormats reads the calcext:conditional-formats element el of
 // the table sh into sh.Conditional: each calcext:conditional-format with
 // its target ranges and, in document order, which is Calc's evaluation
@@ -35,18 +28,18 @@ const (
 // kept with its formula, which the builder does not evaluate.
 func (r *reader) conditionalFormats(sh *sheet.Sheet, el *odf.Element) {
 	for _, cf := range el.Children {
-		if len(sh.Conditional) >= maxCondFormats {
-			break
+		if r.ctx.Err() != nil {
+			return
 		}
 		if !cf.Is(nsCalcExt, "conditional-format") {
 			continue
 		}
-		ranges := parseRanges(cf.A(nsCalcExt, "target-range-address"))
+		ranges := r.parseRanges(cf.A(nsCalcExt, "target-range-address"))
 		if len(ranges) == 0 {
 			continue
 		}
 		read := func() []sheet.Rule { return r.condRules(sh, cf, ranges) }
-		rules, waits := read(), sheet.RangeFormulas(sh, ranges)
+		rules, waits := read(), sheet.RangeFormulas(r.ctx, sh, ranges)
 		if waits || refersToCell(cf) {
 			r.formulaRules = append(r.formulaRules, formulaRules{sh: sh, cond: len(sh.Conditional), read: read})
 		}
@@ -60,8 +53,8 @@ func (r *reader) conditionalFormats(sh *sheet.Sheet, el *odf.Element) {
 func (r *reader) condRules(sh *sheet.Sheet, cf *odf.Element, ranges []sheet.Range) []sheet.Rule {
 	var rules []sheet.Rule
 	for _, e := range cf.Children {
-		if len(rules) >= maxCondRules {
-			break
+		if r.ctx.Err() != nil {
+			return nil
 		}
 		if rule, ok := r.condRule(sh, e, ranges); ok {
 			rules = append(rules, rule)
@@ -142,9 +135,9 @@ func (r *reader) condRule(sh *sheet.Sheet, e *odf.Element, ranges []sheet.Range)
 				rule.Scale = append(rule.Scale, c)
 			}
 		}
-		vals, ok := thresholds(sh, entries, ranges)
+		vals, ok := thresholds(r.ctx, sh, entries, ranges)
 		if !ok || len(vals) != len(rule.Scale) {
-			return sheet.Rule{Kind: sheet.RuleExpression, Formula: "color-scale"}, numbered(sh, ranges)
+			return sheet.Rule{Kind: sheet.RuleExpression, Formula: "color-scale"}, numbered(r.ctx, sh, ranges)
 		}
 		rule.Values = vals
 		return rule, true
@@ -159,9 +152,9 @@ func (r *reader) condRule(sh *sheet.Sheet, e *odf.Element, ranges []sheet.Range)
 				entries = append(entries, k)
 			}
 		}
-		vals, ok := thresholds(sh, entries, ranges)
+		vals, ok := thresholds(r.ctx, sh, entries, ranges)
 		if !ok || len(vals) != 2 {
-			return sheet.Rule{Kind: sheet.RuleExpression, Formula: "data-bar"}, numbered(sh, ranges)
+			return sheet.Rule{Kind: sheet.RuleExpression, Formula: "data-bar"}, numbered(r.ctx, sh, ranges)
 		}
 		rule.Values = vals
 		// The axis, the lengths in percent, the gradient and the
@@ -202,9 +195,9 @@ func (r *reader) condRule(sh *sheet.Sheet, e *odf.Element, ranges []sheet.Range)
 				rule.IconsAbove = append(rule.IconsAbove, k.A(nsCalcExt, "greater-equal") == "false")
 			}
 		}
-		vals, ok := thresholds(sh, entries, ranges)
+		vals, ok := thresholds(r.ctx, sh, entries, ranges)
 		if !ok {
-			return sheet.Rule{Kind: sheet.RuleIconSet}, numbered(sh, ranges)
+			return sheet.Rule{Kind: sheet.RuleIconSet}, numbered(r.ctx, sh, ranges)
 		}
 		rule.Values = vals
 		rule.IconsOnly = e.A(nsCalcExt, "show-value") == "false"
@@ -217,8 +210,8 @@ func (r *reader) condRule(sh *sheet.Sheet, e *odf.Element, ranges []sheet.Range)
 // scale, a data bar or an icon set whose thresholds do not resolve over
 // ranges holding none paints nothing, as it paints numbers alone, and is
 // left out without a word.
-func numbered(sh *sheet.Sheet, ranges []sheet.Range) bool {
-	return len(sheet.RangeNumbers(sh, ranges)) > 0
+func numbered(ctx context.Context, sh *sheet.Sheet, ranges []sheet.Range) bool {
+	return len(sheet.RangeNumbers(ctx, sh, ranges)) > 0
 }
 
 // minBarMaxLength is the shortest a data bar's longest bar is read: 0.1
@@ -237,7 +230,7 @@ var thresholdKinds = map[string]string{
 // numbers over the range's numbers, a formula other than a number or a
 // cell of this table to "=" and its text for the builder; false for an
 // entry it cannot read.
-func thresholds(sh *sheet.Sheet, entries []*odf.Element, ranges []sheet.Range) ([]sheet.Value, bool) {
+func thresholds(ctx context.Context, sh *sheet.Sheet, entries []*odf.Element, ranges []sheet.Range) ([]sheet.Value, bool) {
 	var nums []float64
 	read := false
 	var out []sheet.Value
@@ -262,7 +255,7 @@ func thresholds(sh *sheet.Sheet, entries []*odf.Element, ranges []sheet.Range) (
 			return nil, false
 		}
 		if !read && kind != "num" {
-			nums, read = sheet.RangeNumbers(sh, ranges), true
+			nums, read = sheet.RangeNumbers(ctx, sh, ranges), true
 		}
 		t, ok := sheet.Threshold(kind, v, nums)
 		if !ok {
@@ -361,7 +354,7 @@ func (r *reader) condition(sh *sheet.Sheet, v string, ranges []sheet.Range, rel 
 		if strings.HasSuffix(name, "percent") {
 			// The share of the range's values, truncated
 			// (ScConditionEntry::IsTopNPercent).
-			n = saturatedCount(float64(len(sheet.RangeNumbers(sh, ranges))) * n / 100)
+			n = saturatedCount(float64(len(sheet.RangeNumbers(r.ctx, sh, ranges))) * n / 100)
 		}
 		rule.Values = []sheet.Value{{Kind: sheet.Number, Number: n}}
 		return rule
@@ -501,9 +494,8 @@ func operand(sh *sheet.Sheet, s string, rel *relative) (sheet.Value, bool) {
 // cellValue returns the value of the cell at row, col of sh, the empty
 // value when the sheet lists none there. It halves the rows and the
 // row's cells, which the model keeps by rising index and column
-// ([sheet.Sheet.Rows], [sheet.Row.Cells]): a table's conditions read
-// up to [maxCondFormats] times [maxCondRules] operands, and a scan of
-// every row for each would be quadratic in the document.
+// ([sheet.Sheet.Rows], [sheet.Row.Cells]): a scan of every row for each
+// operand of a table's conditions would be quadratic in the document.
 func cellValue(sh *sheet.Sheet, row, col int) sheet.Value {
 	i := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index >= row })
 	if i == len(sh.Rows) || sh.Rows[i].Index != row {
@@ -583,11 +575,6 @@ func encodeStyleName(s string) string {
 	return b.String()
 }
 
-// maxMapRanges caps the ranges the style maps of one table give their
-// conditions. Anti-DoS guard, not spec-mandated: a table holds a few
-// hundred cells of conditional styles.
-const maxMapRanges = 4096
-
 // styleMaps gives the cells of the table sh whose cell style holds
 // style:map conditions (ODF 1.3, Part 3, 16.3 style:map), the columns'
 // default cell styles and the cells' own, those conditions, as Calc reads
@@ -603,10 +590,9 @@ func (r *reader) styleMaps(sh *sheet.Sheet) {
 	var order []string
 	ranges := map[string][]sheet.Range{}
 	rules := map[string][]sheet.Rule{}
-	n := 0
 	add := func(st *sheet.Style, rg sheet.Range) {
 		name, ok := names[st]
-		if !ok || n >= maxMapRanges {
+		if !ok {
 			return
 		}
 		rs, seen := rules[name]
@@ -618,7 +604,10 @@ func (r *reader) styleMaps(sh *sheet.Sheet) {
 			}
 		}
 		if len(rs) > 0 {
-			n++
+			if l := ranges[name]; len(l) > 0 && l[len(l)-1].FirstRow == rg.FirstRow && l[len(l)-1].LastRow == rg.LastRow && l[len(l)-1].LastColumn+1 == rg.FirstColumn {
+				l[len(l)-1].LastColumn = rg.LastColumn
+				return
+			}
 			ranges[name] = append(ranges[name], rg)
 		}
 	}
@@ -635,9 +624,6 @@ func (r *reader) styleMaps(sh *sheet.Sheet) {
 		}
 	}
 	for _, name := range order {
-		if len(sh.Conditional) >= maxCondFormats {
-			break
-		}
 		r.formulaRules = append(r.formulaRules, formulaRules{sh: sh, cond: len(sh.Conditional), read: func() []sheet.Rule { return r.mapRules(sh, name) }})
 		sh.Conditional = append(sh.Conditional, sheet.Conditional{Ranges: ranges[name], Rules: rules[name]})
 	}
@@ -654,7 +640,7 @@ func (r *reader) mapRules(sh *sheet.Sheet, name string) []sheet.Rule {
 	}
 	var out []sheet.Rule
 	for _, m := range st.El.Children {
-		if !m.Is(odf.NSStyle, "map") || len(out) >= maxCondRules {
+		if !m.Is(odf.NSStyle, "map") {
 			continue
 		}
 		cond := strings.TrimSpace(m.A(odf.NSStyle, "condition"))

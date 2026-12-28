@@ -2,6 +2,9 @@ package office
 
 import (
 	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -18,24 +21,31 @@ import (
 // front.
 const MaxPackageEntries = 1 << 16
 
-// DefaultMaxEntryBytes caps one inflated entry of a package, OOXML and
-// OpenDocument alike: the bound litho puts on one decoded PDF stream, 256
-// MiB. Anti-DoS guard, not spec-mandated: the content.xml or document.xml
-// of a thousand-page document stays under 20 MiB, and a deflate stream
-// inflates up to about a thousand times its size.
-const DefaultMaxEntryBytes = limits.DefaultMaxStreamBytes
+// EntryRoom returns how many bytes one entry of a package may inflate to,
+// read whole or as it inflates: [models.Limits.MaxConvertMemoryBytes], for
+// a document's parts hold most of their bytes in what the conversion keeps
+// of them, and the bound litho puts on one decoded PDF stream without a
+// budget. A deflate stream inflates up to about a thousand times its size,
+// and the comments and white space of a part cost nothing but time.
+func EntryRoom(mem *limits.Budget) int64 {
+	if mem == nil {
+		return limits.DefaultMaxStreamBytes
+	}
+	return mem.Limits().MaxConvertMemoryBytes
+}
 
-// MaxPackageBytes caps the uncompressed bytes the reads of one package take
-// together, 512 MiB, so a zip bomb of many entries each under
-// [DefaultMaxEntryBytes] cannot exhaust memory. Anti-DoS guard, not
-// spec-mandated: two entries at the cap of one.
-const MaxPackageBytes = 2 * DefaultMaxEntryBytes
+// EntryTooLarge refuses the conversion for the package entry name, which
+// inflates past [EntryRoom].
+func EntryTooLarge(mem *limits.Budget, name string) error {
+	return mem.Refuse(fmt.Errorf("%w: inflating the package entry %s would pass the limit of %d bytes", limits.ErrMemoryBudget, warn.Shown(name), EntryRoom(mem)))
+}
 
-// ReadEntry reads rc, the package entry name of compressed bytes, whole. The
-// caps of the package bound what it inflates to and the memory budget what it
+// ReadEntry reads rc, the package entry name of compressed bytes, whole; size
+// is what its header declares, 0 for unknown, a hint alone. The bytes are
+// charged to the memory budget as they are read, which bounds what the entry
 // adds: past the bytes mem has left, or past compressed when that is more, it
-// refuses the conversion. The bytes are not charged, for the caller to charge
-// what it keeps of them.
+// refuses the conversion. The charge is given back on return, for the caller to
+// charge what it keeps of them. It returns ctx's error when ctx ends first.
 //
 // A deflate stream inflates to about 1,032 times its size at most, and a real
 // entry can come close: a drawing of one repeated record does. No ratio is
@@ -45,20 +55,93 @@ const MaxPackageBytes = 2 * DefaultMaxEntryBytes
 //
 //   - libreoffice/docx layout/tdf109137.docx: word/media/image1.emf, a
 //     drawing of 1.3 MB, is stored in 1,601 bytes.
-func ReadEntry(mem *limits.Budget, rc io.Reader, name string, compressed uint64) ([]byte, error) {
-	if mem == nil {
-		return io.ReadAll(rc)
+func ReadEntry(ctx context.Context, mem *limits.Budget, rc io.Reader, name string, compressed, size uint64) ([]byte, error) {
+	data, held, err := HoldEntry(ctx, mem, rc, name, compressed, size)
+	mem.Release(held)
+	return data, err
+}
+
+// maxDeflateRatio is the most bytes a byte of a deflate stream inflates to,
+// rounded up: a match of 258 bytes takes two bits (RFC 1951, 3.2).
+const maxDeflateRatio = 1032
+
+// HoldEntry is [ReadEntry] for a caller that keeps the bytes: their charge,
+// held, is the caller's to give back.
+func HoldEntry(ctx context.Context, mem *limits.Budget, rc io.Reader, name string, compressed, size uint64) (data []byte, held int64, err error) {
+	return Hold(ctx, mem, rc, "the package entry "+warn.Shown(name), compressed, size)
+}
+
+// Hold reads r whole as [HoldEntry] does, what naming its bytes in a refusal.
+func Hold(ctx context.Context, mem *limits.Budget, r io.Reader, what string, stored, size uint64) (data []byte, held int64, err error) {
+	defer func() {
+		if err != nil {
+			mem.Release(held)
+			data, held = nil, 0
+		}
+	}()
+	least := int64(min(stored, limits.DefaultMaxStreamBytes)) //nolint:gosec // fits int64: at most DefaultMaxStreamBytes
+	left := max(EntryRoom(mem)-mem.Held(), 0)
+	charged := left >= least
+	grow := func(n int64) error {
+		if !charged {
+			// Nothing past the bytes of the source that holds them, which are
+			// charged.
+			if n > least {
+				return mem.Refuse(fmt.Errorf("%w: holding %s would pass the limit of %d bytes", limits.ErrMemoryBudget, what, EntryRoom(mem)))
+			}
+			return nil
+		}
+		if mem == nil && n > left {
+			return fmt.Errorf("%w: %s takes more than %d bytes", limits.ErrInputTooLarge, what, left)
+		}
+		if err := mem.Charge(n-held, what); err != nil {
+			return err
+		}
+		held = n
+		return nil
 	}
-	limit := mem.Limits().MaxConvertMemoryBytes
-	room := max(limit-mem.Held(), int64(min(compressed, DefaultMaxEntryBytes))) //nolint:gosec // fits int64: at most DefaultMaxEntryBytes
-	data, err := io.ReadAll(io.LimitReader(rc, room+1))
-	if err != nil {
-		return nil, err
+	room := max(left, least)
+	n := min(int64(min(size, uint64(room))), least*maxDeflateRatio) //nolint:gosec // fits: room is at least 0, and least under 2^28
+	n = min(max(n, bytes.MinRead), room)
+	if err := grow(n); err != nil {
+		return nil, held, err
 	}
-	if int64(len(data)) > room {
-		return nil, mem.Refuse(fmt.Errorf("%w: inflating the package entry %s would pass the limit of %d bytes", limits.ErrMemoryBudget, warn.Shown(name), limit))
+	// One byte more than was declared tells the end without a larger buffer.
+	data = make([]byte, 0, n+1)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, held, err
+		}
+		k, err := r.Read(data[len(data):cap(data)])
+		data = data[:len(data)+k]
+		if errors.Is(err, io.EOF) && int64(len(data)) <= n {
+			return data, held, nil
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, held, err
+		}
+		if len(data) == cap(data) {
+			if charged && mem != nil {
+				room = EntryRoom(mem) - mem.Held() + held // others may have given back memory
+			}
+			n = min(2*n, max(room, n+1))
+			if err := grow(n); err != nil {
+				return nil, held, err
+			}
+			data = append(make([]byte, 0, n+1), data...)
+			if err != nil {
+				return data, held, nil
+			}
+		}
 	}
-	return data, nil
+}
+
+// PaddedPart reports whether a part of n inflated bytes is mostly white space,
+// comments and markup its tree, whose charge h holds, keeps nothing of. A package
+// keeps the tree of such a part, for one that names it many times would inflate
+// it as many times: a thousandth of its bytes is enough to store it.
+func PaddedPart(n int64, h *TreeHold) bool {
+	return n >= 1<<20 && (h == nil || h.held <= n/16)
 }
 
 // passedExtensions are the extensions of the parts a package conversion

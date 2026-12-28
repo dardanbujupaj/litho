@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // tablePart is a box's part in a table (CSS 2.1, 17.2).
@@ -304,7 +303,7 @@ func (td *tableData) cellAt(r, c int) *box {
 	if r < 0 || r >= len(td.rows) || c < 0 || c >= td.nCols {
 		return nil
 	}
-	i := td.grid[r*td.nCols+c] // fits int: r < len(rows) <= maxTableRows (65,534), nCols <= maxTableColumns (1000)
+	i := td.grid[r*td.nCols+c] // fits int: an index of td.grid
 	if i < 0 {
 		return nil
 	}
@@ -394,9 +393,7 @@ func partStyle(parent *css.Style, d css.Display) *css.Style {
 // parent.
 func (e *engine) anonPart(parent *box, st *css.Style, p tablePart) *box {
 	e.boxes++
-	if e.boxes > MaxBoxes {
-		e.fail(fmt.Errorf("%w: more than %d", ErrTooManyBoxes, MaxBoxes))
-	}
+	e.charge(boxCost, "boxes")
 	b := &box{
 		st: st, kind: kindBlock, anon: true, first: true, last: true, parent: parent,
 		lang: parent.lang, elem: parent.elem, link: parent.link, depth: parent.depth + 1, tpart: p,
@@ -708,7 +705,7 @@ func (e *engine) fixGroup(g *box, kids []*box) {
 }
 
 // spanOf returns a span from a node field: at least 1.
-func spanOf(v int) int { return max(v, 1) }
+func spanOf(v int) int { return min(max(v, 1), maxSpan) }
 
 // buildTable sorts the generated children raw of the table box t into
 // captions, columns and row groups, wraps loose rows and content in
@@ -813,22 +810,13 @@ func (e *engine) buildTable(w, t *box, raw []*box) {
 // placeCells lays the rows of td's groups out in the grid and places every
 // cell in the first free slot of its row, spanning the slots its spans ask
 // for: a row span stops at the end of its row group, and a span that would
-// overlap an earlier cell stops short of it.
+// overlap an earlier cell stops short of it. The slots are charged to the
+// memory budget as the cells reach them ([tableSlotCost]).
 func (e *engine) placeCells(td *tableData, head, foot *box) {
-	tooLarge := func(what string) {
-		e.warnOnce(warn.LimitReached, warn.Omitted, fmt.Sprintf("a table with more than %s: the rest left out", what), -1)
-	}
 	for _, g := range td.groups {
-		kept := g.kids[:0]
 		for _, r := range g.kids {
-			if len(td.rows) >= maxTableRows {
-				tooLarge(fmt.Sprintf("%d rows", maxTableRows))
-				continue
-			}
-			kept = append(kept, r)
 			td.rows = append(td.rows, tableRow{box: r, group: g})
 		}
-		g.kids = kept
 		if g == head {
 			td.headN = len(g.kids)
 		}
@@ -838,9 +826,9 @@ func (e *engine) placeCells(td *tableData, head, foot *box) {
 	}
 	for _, cb := range td.colBoxes {
 		add := func(col, group *box, span int) {
+			e.charge(int64(span)*tableColCost, "a table's columns")
 			for range span {
-				if len(td.cols) >= maxTableColumns {
-					tooLarge(fmt.Sprintf("%d columns", maxTableColumns))
+				if e.err != nil {
 					return
 				}
 				td.cols = append(td.cols, tableCol{col: col, group: group})
@@ -860,7 +848,6 @@ func (e *engine) placeCells(td *tableData, head, foot *box) {
 	nr := len(td.rows)
 	occ := make([][]int32, nr)
 	free := func(r, c int) bool { return c >= len(occ[r]) || occ[r][c] < 0 }
-	area := 0
 	groupEnd := make([]int, nr)
 	for i := nr - 1; i >= 0; i-- {
 		groupEnd[i] = i
@@ -870,24 +857,14 @@ func (e *engine) placeCells(td *tableData, head, foot *box) {
 	}
 	for ri, row := range td.rows {
 		col := 0
-		kept := row.box.kids[:0]
 		for _, c := range row.box.kids {
 			for !free(ri, col) {
 				col++
-			}
-			if col >= maxTableColumns {
-				tooLarge(fmt.Sprintf("%d columns", maxTableColumns))
-				continue
-			}
-			if len(td.cells) >= maxTableCells {
-				tooLarge(fmt.Sprintf("%d cells", maxTableCells))
-				continue
 			}
 			cs, rs := 1, 1
 			if c.node != nil {
 				cs, rs = spanOf(c.node.ColSpan), spanOf(c.node.RowSpan)
 			}
-			cs = min(cs, maxTableColumns-col)
 			rs = min(rs, groupEnd[ri]-ri+1)
 			for k := 1; k < cs; k++ {
 				if !free(ri, col+k) {
@@ -904,19 +881,20 @@ func (e *engine) placeCells(td *tableData, head, foot *box) {
 					}
 				}
 			}
-			if area+rs*cs > maxTableSlots { // fits int: rs <= maxTableRows (65,534), cs <= maxTableColumns (1000)
-				tooLarge(fmt.Sprintf("%d slots", maxTableSlots))
-				continue
-			}
-			area += rs * cs // fits int: rs <= maxTableRows (65,534), cs <= maxTableColumns (1000)
 			if c.elem != nil && c.node != nil && c.elem.RowSpan > rs && (c.node.Role == "TD" || c.node.Role == "TH") {
 				// The structure element counts the rows the cell covers,
 				// its span clamped to its row group (HTML Standard,
 				// 4.9.11).
 				c.elem.RowSpan = rs
 			}
-			idx := int32(len(td.cells)) //nolint:gosec // fits int32: at most maxTableCells, checked above
+			idx := int32(len(td.cells)) //nolint:gosec // fits int32: each cell is charged boxCost
 			for r := ri; r < ri+rs; r++ {
+				if n := col + cs - len(occ[r]); n > 0 {
+					e.charge(int64(n)*tableSlotCost, "a table's grid")
+				}
+				if e.tick(); e.err != nil {
+					return
+				}
 				for len(occ[r]) < col+cs {
 					occ[r] = append(occ[r], -1)
 				}
@@ -926,14 +904,13 @@ func (e *engine) placeCells(td *tableData, head, foot *box) {
 			}
 			c.cell = &cellData{row: ri, col: col, rowSpan: rs, colSpan: cs}
 			td.cells = append(td.cells, c)
-			kept = append(kept, c)
 			col += cs
 		}
-		row.box.kids = kept
 	}
-	nc := 0
+	nc, reached := 0, int64(0)
 	for _, o := range occ {
 		nc = max(nc, len(o))
+		reached += int64(len(o))
 	}
 	for i := len(td.cols) - 1; i >= nc; i-- {
 		if colTakesRoom(td.cols[i]) {
@@ -942,18 +919,25 @@ func (e *engine) placeCells(td *tableData, head, foot *box) {
 		}
 	}
 	td.cols = td.cols[:min(len(td.cols), nc)]
-	if nc > 0 && nr*nc > maxTableSlots { // fits int: nr <= maxTableRows (65,534), nc <= maxTableColumns (1000)
-		// The grid is too large: keep the rows that fit.
-		tooLarge(fmt.Sprintf("%d slots", maxTableSlots))
-		keep := maxTableSlots / nc
-		td.truncateRows(keep)
-		nr = keep
+	slots := int64(nr) * int64(nc)
+	if err := e.mem.ChargeUnits(slots-reached, tableSlotCost, "a table's grid"); err != nil {
+		e.fail(fmt.Errorf("laying out: %w", err))
+		return
+	}
+	e.held += (slots - reached) * tableSlotCost
+	if td.collapse {
+		// The borders of the last row's bottom and of the last column's end.
+		if err := e.mem.ChargeUnits(slots+int64(nr)+int64(nc), collapsedSlotCost, "a table's borders"); err != nil {
+			e.fail(fmt.Errorf("laying out: %w", err))
+			return
+		}
+		e.held += (slots + int64(nr) + int64(nc)) * collapsedSlotCost
 	}
 	td.nCols = nc
 	for len(td.cols) < nc {
 		td.cols = append(td.cols, tableCol{})
 	}
-	td.grid = make([]int32, nr*nc) // fits int: nr <= maxTableRows (65,534), nc <= maxTableColumns (1000)
+	td.grid = make([]int32, slots) // charged above
 	for i := range td.grid {
 		td.grid[i] = -1
 	}
@@ -972,41 +956,10 @@ func (e *engine) placeCells(td *tableData, head, foot *box) {
 		cd := c.cell
 		for r := cd.row; r < cd.row+cd.rowSpan && r < nr; r++ {
 			for x := cd.col; x < cd.col+cd.colSpan; x++ {
-				td.grid[r*nc+x] = int32(i) // fits int32: at most maxTableCells
+				td.grid[r*nc+x] = int32(i) // fits int32: each cell is charged boxCost
 			}
 		}
 	}
-}
-
-// truncateRows keeps the first keep rows of td and the cells that start in
-// them, their row spans cut at the last row kept.
-func (td *tableData) truncateRows(keep int) {
-	if keep >= len(td.rows) {
-		return
-	}
-	for _, r := range td.rows[keep:] {
-		r.box.kids = nil
-		g := r.group
-		kept := g.kids[:0]
-		for _, k := range g.kids {
-			if k != r.box {
-				kept = append(kept, k)
-			}
-		}
-		g.kids = kept
-	}
-	td.rows = td.rows[:keep]
-	cells := td.cells[:0]
-	for _, c := range td.cells {
-		if c.cell.row < keep {
-			c.cell.rowSpan = min(c.cell.rowSpan, keep-c.cell.row)
-			cells = append(cells, c)
-		}
-	}
-	td.cells = cells
-	// The footer rows were the last ones: they are gone.
-	td.headN = min(td.headN, keep)
-	td.footN = 0
 }
 
 // firstCol reports whether column c starts its column group.
@@ -1157,13 +1110,13 @@ func (td *tableData) resolveBorders() {
 	if nc == 0 {
 		return
 	}
-	td.hl = make([]cborder, (nr+1)*nc) // fits int: nr+1 <= 65,535 rows, nc <= maxTableColumns (1000)
+	td.hl = make([]cborder, (nr+1)*nc) // fits int: placeCells charged collapsedSlotCost for each
 	for j := 0; j <= nr; j++ {
 		for c := range nc {
 			td.hl[j*nc+c] = td.hEdge(j-1, j, c)
 		}
 	}
-	td.vl = make([]cborder, nr*(nc+1)) // fits int: nr <= maxTableRows (65,534), nc+1 <= 1001
+	td.vl = make([]cborder, nr*(nc+1)) // fits int: placeCells charged collapsedSlotCost for each
 	for r := range nr {
 		for i := 0; i <= nc; i++ {
 			td.vl[r*(nc+1)+i] = td.vEdge(r, i)

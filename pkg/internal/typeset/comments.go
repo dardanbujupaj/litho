@@ -24,7 +24,7 @@ type Comment struct {
 	Date  time.Time
 	Zoned bool
 	// Text is the comment's content as plain text, its paragraphs parted
-	// by line feeds. It holds at most [MaxCommentText] bytes of UTF-8.
+	// by line feeds. It is UTF-8.
 	Text string
 	// Resolved marks a comment its thread closed.
 	Resolved bool
@@ -34,7 +34,7 @@ type Comment struct {
 	InFrame bool
 	// Replies are the replies of the comment's thread, in the order they
 	// were written. A reply has no reply of its own: a thread is one
-	// comment and its replies. At most [MaxCommentReplies].
+	// comment and its replies.
 	Replies []*Comment
 }
 
@@ -56,34 +56,20 @@ type CommentMark struct {
 	Parent *StructElem
 }
 
-// MaxCommentText bounds the bytes of a [Comment]'s Author and Text.
-// Anti-DoS guard, not spec-mandated: ISO 32000-1, Annex C.2 bounds a
-// string at 32767 bytes, which a text written as UTF-16 reaches at 16 KiB
-// of UTF-8, and a comment holds a few sentences.
+// MaxCommentText is how many bytes of a [Comment]'s Author and Text a
+// converter of text documents and slides keeps ([MaxFieldText]).
 const MaxCommentText = 16 << 10
 
-// MaxComments bounds the comments a converter reads from one document,
-// replies included. Anti-DoS guard, not spec-mandated: each comment
-// becomes an annotation, a structure element and its text held until the
-// file is written, and a reviewed document holds tens of comments, a
-// heavily reviewed one hundreds.
+// MaxComments is how many comments of one document, replies included, a
+// converter of text documents and slides keeps.
 const MaxComments = 10_000
 
-// MaxCommentReplies bounds the replies of one [Comment]. Anti-DoS guard,
-// not spec-mandated: each reply is an annotation on its comment's first
-// page, whose /Annots Annex C.2 bounds at 8191 entries, and a thread
-// holds a few replies.
+// MaxCommentReplies is how many replies of one [Comment] a converter of text
+// documents and slides keeps.
 const MaxCommentReplies = 1000
 
-// maxCommentLines bounds the [CommentMark.Lines] of one mark. Anti-DoS
-// guard, not spec-mandated: the lines are checked and joined each time
-// the page is written, and a page holds a few hundred lines.
-const maxCommentLines = 1000
-
-// MaxCommentMarksPerPage bounds the [Page.Comments] of one page. Anti-DoS
-// guard, not spec-mandated: each mark writes an annotation in the page's
-// /Annots, which Annex C.2 bounds at 8191 entries with the links and the
-// widgets.
+// MaxCommentMarksPerPage is how many of the [Page.Comments] of one page a
+// converter of slides keeps.
 const MaxCommentMarksPerPage = 2048
 
 // commentCost is what one comment annotation held until the end of the
@@ -111,9 +97,6 @@ func (v *validator) comment(m CommentMark) error {
 	if c == nil {
 		return fmt.Errorf("%w: no comment", ErrInvalidComment)
 	}
-	if len(m.Lines) > maxCommentLines {
-		return fmt.Errorf("%w: %d lines, at most %d", ErrLimitExceeded, len(m.Lines), maxCommentLines)
-	}
 	for _, r := range m.Lines {
 		if !finiteRect(r) || r.Width <= 0 || r.Height <= 0 {
 			return fmt.Errorf("%w: line %v", ErrInvalidComment, r)
@@ -122,18 +105,12 @@ func (v *validator) comment(m CommentMark) error {
 	if m.Lines == nil && (!finiteRect(m.At) || m.At.Width <= 0 || m.At.Height <= 0) {
 		return fmt.Errorf("%w: point %v", ErrInvalidComment, m.At)
 	}
-	if len(c.Replies) > MaxCommentReplies {
-		return fmt.Errorf("%w: %d replies, at most %d", ErrLimitExceeded, len(c.Replies), MaxCommentReplies)
-	}
 	for _, r := range append([]*Comment{c}, c.Replies...) {
 		if r == nil {
 			return fmt.Errorf("%w: no reply", ErrInvalidComment)
 		}
 		if r != c && len(r.Replies) > 0 {
 			return fmt.Errorf("%w: a reply with replies", ErrInvalidComment)
-		}
-		if len(r.Text) > MaxCommentText || len(r.Author) > MaxCommentText {
-			return fmt.Errorf("%w: text past %d bytes", ErrLimitExceeded, MaxCommentText)
 		}
 		if !utf8.ValidString(r.Text) || !utf8.ValidString(r.Author) {
 			return fmt.Errorf("%w: text that is not UTF-8", ErrInvalidComment)

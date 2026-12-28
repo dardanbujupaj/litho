@@ -176,9 +176,8 @@ type Paragraph struct {
 	// extract is the text the glyphs extract as, character for character,
 	// nil when it is text ([ParagraphRun.Extract]).
 	extract []rune
-	// runOf is the run of each character: a run index fits 16 bits, since
-	// a paragraph holds at most [MaxLayoutRuns] runs.
-	runOf []uint16
+	// runOf is the run of each character.
+	runOf []int32
 	adv   []float64
 	brk   []Break
 	graph []bool
@@ -221,11 +220,6 @@ type Paragraph struct {
 	// is nil, and brk until [Paragraph.breaks].
 	ascii bool
 }
-
-// The largest run index of a [Paragraph] fits the 16 bits a character's
-// run takes: the constant fails the build if [MaxLayoutRuns] outgrows
-// them.
-const _ uint16 = MaxLayoutRuns - 1
 
 // shapedItem is one shaped piece of a paragraph, in logical order: a run of
 // one style, face and direction, or one object.
@@ -370,13 +364,10 @@ func (g *shapedGlyph) clusterLen() int { return int(g.packed >> clusterBits & cl
 // UAX #29 grapheme boundaries of the text. A variable document face draws
 // its instance as [Fonts.Layout] documents.
 //
-// It returns [ErrInvalidStyle], [ErrTooManyRuns], [ErrTextTooLong] and
+// It returns [ErrInvalidStyle], [ErrTextTooLong] and
 // [ErrNoFonts] as [Fonts.Layout] does, an error for an object whose width
 // or extent is not finite or negative width, and ctx's error.
 func (f *Fonts) Shape(ctx context.Context, runs []ParagraphRun, opts ParagraphOptions) (*Paragraph, Report, error) {
-	if len(runs) > MaxLayoutRuns {
-		return nil, Report{}, fmt.Errorf("%w: %d runs, at most %d", ErrTooManyRuns, len(runs), MaxLayoutRuns)
-	}
 	total := 0
 	fallback := -1
 	for i, r := range runs {
@@ -405,6 +396,12 @@ func (f *Fonts) Shape(ctx context.Context, runs []ParagraphRun, opts ParagraphOp
 	if err := ctx.Err(); err != nil {
 		return nil, Report{}, fmt.Errorf("shaping text: %w", err)
 	}
+	mem := limits.BudgetFrom(ctx)
+	runCost := int64(max(len(runs)-longRuns, 0)) * shapeRunCost
+	if err := mem.Charge(runCost, "text being shaped"); err != nil {
+		return nil, Report{}, err
+	}
+	defer mem.Release(runCost)
 	// Object runs take a text run's style, so matching never sees a zero
 	// style.
 	styled := make([]Run, len(runs))
@@ -417,12 +414,19 @@ func (f *Fonts) Shape(ctx context.Context, runs []ParagraphRun, opts ParagraphOp
 			}
 		}
 	}
-	st, err := newLayoutState(f, styled, limits.BudgetFrom(ctx))
+	st, err := newLayoutState(f, styled, mem)
 	if err != nil {
 		return nil, Report{}, err
 	}
 	defer st.release()
 	st.layoutRuns = limits.LayoutRuns(ctx)
+	if total >= longParagraph {
+		scratch := int64(total) * scratchRuneCost
+		if err := st.mem.Charge(scratch, "text being shaped"); err != nil {
+			return nil, Report{}, err
+		}
+		defer st.mem.Release(scratch)
+	}
 	// total is the paragraph's character count: the per-character
 	// slices, held as long as the paragraph, take no spare capacity.
 	p := &Paragraph{
@@ -430,7 +434,7 @@ func (f *Fonts) Shape(ctx context.Context, runs []ParagraphRun, opts ParagraphOp
 		layoutRuns: st.layoutRuns,
 		tally:      limits.RunTallyFrom(ctx),
 		text:       make([]rune, 0, total),
-		runOf:      make([]uint16, 0, total),
+		runOf:      make([]int32, 0, total),
 		objects:    make([]*Object, len(runs)),
 		ascii:      asciiRuns(runs, opts),
 	}
@@ -439,7 +443,7 @@ func (f *Fonts) Shape(ctx context.Context, runs []ParagraphRun, opts ParagraphOp
 		shapeText = make([]rune, 0, total)
 	}
 	for i, r := range runs {
-		run := uint16(i) //nolint:gosec // fits uint16: at most MaxLayoutRuns runs, checked above
+		run := int32(i) //nolint:gosec // fits int32: the runs in memory are far fewer
 		if r.Object != nil {
 			p.text = append(p.text, objectReplacement)
 			shapeText = append(shapeText, objectReplacement)
@@ -518,7 +522,7 @@ func (f *Fonts) Shape(ctx context.Context, runs []ParagraphRun, opts ParagraphOp
 // object breaks as (Object.BreakAs) in its place, and a no-break space in
 // place of a separator shaped as a space. It copies text only when it
 // changes a character.
-func segmentText(runs []ParagraphRun, orig, text []rune, runOf []uint16) []rune {
+func segmentText(runs []ParagraphRun, orig, text []rune, runOf []int32) []rune {
 	out := text
 	for i, r := range text {
 		if r == ' ' && isSeparator(orig[i]) {
@@ -694,6 +698,20 @@ const freeItems = 16
 //     inputs holds more than freeItems and one item for every four
 //     characters.
 const charsPerFreeItem = 4
+
+// scratchRuneCost is what one character costs the conversion's memory budget
+// while [Fonts.Shape] shapes it, beside what the paragraph keeps of it: the
+// shaper's buffer and output. A paragraph under longParagraph characters
+// holds too little for too short a time to be charged.
+//
+// # Corpus evidence
+//
+//   - probe, csv: a field of 10,000,000 characters allocates 99 bytes a
+//     character each time it is shaped, some 40 of which the paragraph keeps.
+const (
+	scratchRuneCost = 64
+	longParagraph   = 4096
+)
 
 // addItem appends it to the items of p, charging it to the budget past
 // the items the paragraph's characters pay for, and fails when the budget

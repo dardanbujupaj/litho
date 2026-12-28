@@ -99,3 +99,19 @@ func TestConvert_DeepTablesStopAtTheDeadline(t *testing.T) {
 func nestedTables(levels int, before string) string {
 	return wrapped((levels-5)/3, `<w:tbl><w:tblPr><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc>`+before, `</w:tc></w:tr></w:tbl><w:p/>`, `<w:p><w:r><w:t>page1</w:t></w:r></w:p>`)
 }
+
+// TestConvert_NamesNoLimitAtItsCeiling checks that a source nested past
+// MaxConvertDepth names the field to raise, and no field once it is at its
+// ceiling, where no caller can raise it.
+func TestConvert_NamesNoLimitAtItsCeiling(t *testing.T) {
+	t.Parallel()
+	for _, levels := range []int{limits.MaxConvertDepthCeiling - 1, limits.MaxConvertDepthCeiling} {
+		data := wordODT("", wrapped(levels, `<text:section>`, `</text:section>`, `<text:p>x</text:p>`))
+		_, err := FromODT(strings.NewReader(data), WithConvertFontDirs(convertFontDir(t)), WithConvertLimits(models.Limits{MaxConvertDepth: levels})).WriteTo(t.Context(), io.Discard)
+		var limit *LimitError
+		named := errors.As(err, &limit)
+		if !errors.Is(err, ErrConvertInputTooLarge) || named != (levels < limits.MaxConvertDepthCeiling) || named != strings.Contains(err.Error(), "raise") {
+			t.Errorf("limit %d: %v", levels, err)
+		}
+	}
+}

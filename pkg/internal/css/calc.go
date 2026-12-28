@@ -182,11 +182,6 @@ type channelVars struct {
 	vals  [4]float64
 }
 
-// maxCalcNodes caps the nodes of one calculation tree: 1024. Real values
-// hold a dozen. Anti-DoS guard, not spec-mandated: it bounds the work of
-// evaluating a tree once per element.
-const maxCalcNodes = 1024
-
 // calcParser parses one math function.
 type calcParser struct {
 	// vars are the channel keywords in scope, nil outside a relative
@@ -206,7 +201,6 @@ type calcParser struct {
 	// anchor accepts anchor() and anchorSize anchor-size(), in the
 	// properties that take them (CSS Anchor Positioning 1, 3.2 and 4.1).
 	anchor, anchorSize bool
-	nodes              int
 }
 
 // isCalc reports whether t is a math function (CSS Values 4, 10): calc(),
@@ -227,18 +221,14 @@ var calcFunctions = map[string]struct {
 	min, max int
 }{
 	"calc": {opSum, 1, 1}, "-webkit-calc": {opSum, 1, 1}, "-moz-calc": {opSum, 1, 1},
-	"min": {opMin, 1, maxCmpArgs}, "max": {opMax, 1, maxCmpArgs}, "clamp": {opClamp, 3, 3},
+	"min": {opMin, 1, math.MaxInt}, "max": {opMax, 1, math.MaxInt}, "clamp": {opClamp, 3, 3},
 	"round": {opRound, 1, 3}, "mod": {opMod, 2, 2}, "rem": {opRem, 2, 2},
 	"sin": {opSin, 1, 1}, "cos": {opCos, 1, 1}, "tan": {opTan, 1, 1},
 	"asin": {opAsin, 1, 1}, "acos": {opAcos, 1, 1}, "atan": {opAtan, 1, 1}, "atan2": {opAtan2, 2, 2},
-	"pow": {opPow, 2, 2}, "sqrt": {opSqrt, 1, 1}, "hypot": {opHypot, 1, maxCmpArgs},
+	"pow": {opPow, 2, 2}, "sqrt": {opSqrt, 1, 1}, "hypot": {opHypot, 1, math.MaxInt},
 	"log": {opLog, 1, 2}, "exp": {opExp, 1, 1},
 	"abs": {opAbs, 1, 1}, "sign": {opSign, 1, 1},
 }
-
-// maxCmpArgs caps the arguments of one min(), max() or hypot(): 32. Real
-// styles compare two or three values. Anti-DoS guard, not spec-mandated.
-const maxCmpArgs = 32
 
 // fn parses the math function t, which [isCalc] accepts.
 func (p *calcParser) fn(t *token, depth int) (*calcNode, calcType, bool) {
@@ -325,16 +315,7 @@ func (p *calcParser) fn(t *token, depth int) (*calcNode, calcType, bool) {
 	case opSign:
 		res = typeNumber
 	}
-	if !p.count() {
-		return nil, calcType{}, false
-	}
 	return &calcNode{op: def.op, strategy: strategy, kids: kids}, res, true
-}
-
-// count charges one node to the tree, false past maxCalcNodes.
-func (p *calcParser) count() bool {
-	p.nodes++
-	return p.nodes <= maxCalcNodes
 }
 
 // roundStrategyOf reads a <rounding-strategy> argument of round().
@@ -389,17 +370,11 @@ func (p *calcParser) sum(list []token, depth int) (*calcNode, calcType, bool) {
 		}
 		if neg {
 			rhs = &calcNode{op: opNeg, kids: []*calcNode{rhs}}
-			if !p.count() {
-				return nil, calcType{}, false
-			}
 		}
 		terms = append(terms, rhs)
 	}
 	if len(terms) == 1 {
 		return first, ty, true
-	}
-	if !p.count() {
-		return nil, calcType{}, false
 	}
 	return &calcNode{op: opSum, kids: terms}, ty, true
 }
@@ -429,9 +404,6 @@ func (p *calcParser) product(c *calcCursor, depth int) (*calcNode, calcType, boo
 		}
 		if div {
 			rhs = &calcNode{op: opInvert, kids: []*calcNode{rhs}}
-			if !p.count() {
-				return nil, calcType{}, false
-			}
 			ty = ty.add(rty, -1)
 		} else {
 			ty = ty.add(rty, 1)
@@ -441,9 +413,6 @@ func (p *calcParser) product(c *calcCursor, depth int) (*calcNode, calcType, boo
 	if len(factors) == 1 {
 		return first, ty, true
 	}
-	if !p.count() {
-		return nil, calcType{}, false
-	}
 	return &calcNode{op: opProduct, kids: factors}, ty, true
 }
 
@@ -452,7 +421,7 @@ func (p *calcParser) product(c *calcCursor, depth int) (*calcNode, calcType, boo
 // sum.
 func (p *calcParser) value(c *calcCursor, depth int) (*calcNode, calcType, bool) {
 	t := c.peek()
-	if t == nil || !p.count() {
+	if t == nil {
 		return nil, calcType{}, false
 	}
 	c.i++

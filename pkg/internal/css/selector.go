@@ -254,23 +254,20 @@ var simplePseudos = map[string]pseudoKind{
 // parseSelectorList parses a <selector-list> (Selectors 4, 4.1). A
 // forgiving list (:is(), :where()) drops the selectors that fail instead of
 // failing whole (Selectors 4, 4.3).
-func parseSelectorList(list []token, depth int, forgiving bool) ([]*complexSel, *selectorError) {
+func parseSelectorList(list []token, forgiving bool) ([]*complexSel, *selectorError) {
 	var out []*complexSel
 	start := 0
 	for i := 0; i <= len(list); i++ {
 		if i < len(list) && list[i].typ != tComma {
 			continue
 		}
-		s, err := parseComplex(trimWS(list[start:i]), depth)
+		s, err := parseComplex(trimWS(list[start:i]))
 		start = i + 1
 		if err != nil {
 			if !forgiving {
 				return nil, err
 			}
 			continue
-		}
-		if len(out) >= maxSelectorsPerList {
-			return nil, &selectorError{}
 		}
 		out = append(out, s)
 	}
@@ -304,14 +301,14 @@ func (c *selCursor) ws() bool {
 
 // parseComplex parses a <complex-selector> (Selectors 4, 4.1) and computes
 // its specificity.
-func parseComplex(list []token, depth int) (*complexSel, *selectorError) {
+func parseComplex(list []token) (*complexSel, *selectorError) {
 	if len(list) == 0 {
 		return nil, &selectorError{}
 	}
 	c := &selCursor{l: list}
 	s := &complexSel{}
 	for {
-		comp, pe, err := parseCompound(c, depth)
+		comp, pe, err := parseCompound(c)
 		if err != nil {
 			return nil, err
 		}
@@ -320,9 +317,6 @@ func parseComplex(list []token, depth int) (*complexSel, *selectorError) {
 		}
 		s.parts = append(s.parts, comp)
 		s.pseudoElement = pe
-		if len(s.parts) > maxCompounds {
-			return nil, &selectorError{}
-		}
 		hadWS := c.ws()
 		t := c.peek()
 		if t == nil {
@@ -390,7 +384,7 @@ func maxSpec(l []*complexSel) uint32 {
 // parseCompound parses a <compound-selector> and an optional trailing
 // pseudo-element, which only user-action pseudo-classes may follow
 // (Selectors 4, 3.6.3).
-func parseCompound(c *selCursor, depth int) (compound, string, *selectorError) {
+func parseCompound(c *selCursor) (compound, string, *selectorError) {
 	var comp compound
 	empty := true
 	if t := c.peek(); t != nil && (t.typ == tIdent || t.isDelim('*') || t.isDelim('|')) {
@@ -487,7 +481,7 @@ func parseCompound(c *selCursor, depth int) (compound, string, *selectorError) {
 				if pe != nil && pe.typ == tFunction && pseudoElement == "" && eqFold(pe.value, "slotted") {
 					// ::slotted(<compound-selector>) (CSS Scoping 1,
 					// 3.2.2).
-					arg, err := parseCompoundArg(pe.children, depth)
+					arg, err := parseCompoundArg(pe.children)
 					if err != nil {
 						return comp, "", err
 					}
@@ -567,7 +561,7 @@ func parseCompound(c *selCursor, depth int) (compound, string, *selectorError) {
 					continue
 				}
 			}
-			p, err := parsePseudo(*n, depth)
+			p, err := parsePseudo(*n)
 			if err != nil {
 				return comp, "", err
 			}
@@ -592,11 +586,8 @@ func parseCompound(c *selCursor, depth int) (compound, string, *selectorError) {
 
 // parseCompoundArg parses the argument of :host(), :host-context() and
 // ::slotted(): one compound selector, without a pseudo-element.
-func parseCompoundArg(list []token, depth int) ([]*complexSel, *selectorError) {
-	if depth >= maxSelectorNesting {
-		return nil, &selectorError{}
-	}
-	arg, err := parseComplex(trimWS(list), depth+1)
+func parseCompoundArg(list []token) ([]*complexSel, *selectorError) {
+	arg, err := parseComplex(trimWS(list))
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +680,7 @@ func parseAttr(list []token) (a attrSel, ok, sensitive bool) {
 }
 
 // parsePseudo parses a pseudo-class after its colon.
-func parsePseudo(t token, depth int) (pseudoSel, *selectorError) {
+func parsePseudo(t token) (pseudoSel, *selectorError) {
 	switch t.typ { //nolint:exhaustive // the other token types are invalid here
 	case tIdent:
 		name := lower(t.value)
@@ -699,9 +690,6 @@ func parsePseudo(t token, depth int) (pseudoSel, *selectorError) {
 		return pseudoSel{}, &selectorError{unsupported: ":" + name}
 	case tFunction:
 		name := lower(t.value)
-		if depth >= maxSelectorNesting {
-			return pseudoSel{}, &selectorError{}
-		}
 		switch name {
 		case "not", "is", "where", "-webkit-any":
 			kind := psIs
@@ -711,7 +699,7 @@ func parsePseudo(t token, depth int) (pseudoSel, *selectorError) {
 			case "where":
 				kind = psWhere
 			}
-			list, err := parseSelectorList(t.children, depth+1, kind != psNot)
+			list, err := parseSelectorList(t.children, kind != psNot)
 			if err != nil {
 				return pseudoSel{}, err
 			}
@@ -727,7 +715,7 @@ func parsePseudo(t token, depth int) (pseudoSel, *selectorError) {
 			}
 			return pseudoSel{kind: kind, args: kept}, nil
 		case "has":
-			list, err := parseRelativeList(t.children, depth+1)
+			list, err := parseRelativeList(t.children)
 			if err != nil {
 				return pseudoSel{}, err
 			}
@@ -756,7 +744,7 @@ func parsePseudo(t token, depth int) (pseudoSel, *selectorError) {
 		case "host", "host-context":
 			// :host(<compound-selector>), :host-context(<compound-selector>)
 			// (CSS Scoping 1, 3.2.1).
-			arg, err := parseCompoundArg(t.children, depth)
+			arg, err := parseCompoundArg(t.children)
 			if err != nil {
 				return pseudoSel{}, err
 			}
@@ -775,7 +763,7 @@ func parsePseudo(t token, depth int) (pseudoSel, *selectorError) {
 			if kind == psNthChild || kind == psNthLastChild {
 				for i := range args {
 					if args[i].isIdent("of") {
-						list, err := parseSelectorList(args[i+1:], depth+1, false)
+						list, err := parseSelectorList(args[i+1:], false)
 						if err != nil {
 							return pseudoSel{}, err
 						}
@@ -812,7 +800,7 @@ func parsePseudo(t token, depth int) (pseudoSel, *selectorError) {
 // (Selectors 4, 4.2 and 4.5): each selector may start with a combinator,
 // a descendant one when it has none. As Chromium parses it, the list is
 // not forgiving, and holds no :has() and no pseudo-element.
-func parseRelativeList(list []token, depth int) ([]*complexSel, *selectorError) {
+func parseRelativeList(list []token) ([]*complexSel, *selectorError) {
 	var out []*complexSel
 	for _, part := range splitCommas(list) {
 		part = trimWS(part)
@@ -821,14 +809,11 @@ func parseRelativeList(list []token, depth int) ([]*complexSel, *selectorError) 
 			lead = byte(part[0].delim) //nolint:gosec // one of >, + and ~, all ASCII
 			part = trimWS(part[1:])
 		}
-		s, err := parseComplex(part, depth)
+		s, err := parseComplex(part)
 		if err != nil {
 			return nil, err
 		}
 		if s.pseudoElement != "" || hasHas(s) {
-			return nil, &selectorError{}
-		}
-		if len(out) >= maxSelectorsPerList {
 			return nil, &selectorError{}
 		}
 		s.lead = lead

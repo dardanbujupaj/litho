@@ -292,6 +292,13 @@ func (b *builder) margins(p *pagePlan, first bool, number, total int, width, hei
 	return zoomed(frags, z, pageW, pageH)
 }
 
+// maxBandTiles caps the copies of a header's or a footer's background
+// picture, past which it is drawn with larger tiles. Anti-DoS guard, not
+// spec-mandated: a one-pixel picture tiled over the header of an A3 page
+// takes some 30,000 copies, a logo a handful, and copies past the cap are
+// smaller than a pixel of a screen.
+const maxBandTiles = 1 << 15
+
 // bandFill returns the fragments that paint fill over the box r of a
 // header or a footer, the picture clipped to it; none for a nil fill or
 // an empty box.
@@ -314,8 +321,8 @@ func bandFill(ctx context.Context, fill *BandFill, r typeset.Rect) []typeset.Fra
 	case BandOnce:
 		tiles = append(tiles, typeset.Rect{X: r.X + float64((r.Width-w)*fill.Position[0]), Y: r.Y + float64((r.Height-h)*fill.Position[1]), Width: w, Height: h})
 	case BandTile:
-		if math.Ceil(r.Width/w)*math.Ceil(r.Height/h) > maxBandTiles {
-			return out
+		for math.Ceil(r.Width/w)*math.Ceil(r.Height/h) > maxBandTiles {
+			w, h = 2*w, 2*h
 		}
 		for y := r.Y; y < r.Y+r.Height; y += h {
 			for x := r.X; x < r.X+r.Width; x += w {
@@ -334,12 +341,6 @@ func bandFill(ctx context.Context, fill *BandFill, r typeset.Rect) []typeset.Fra
 	}
 	return append(out, g)
 }
-
-// maxBandTiles caps the copies of a header's or a footer's background
-// picture. Anti-DoS guard, not spec-mandated: a one-pixel picture tiled
-// over the header of an A3 page takes some 30,000 copies, a logo a
-// handful.
-const maxBandTiles = 1 << 15
 
 // zoomed returns the header and footer fragments frags, laid out on the
 // page divided by z, drawn at z on the page pageW by pageH.

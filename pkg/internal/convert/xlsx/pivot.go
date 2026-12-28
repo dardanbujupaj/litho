@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -18,19 +19,10 @@ const (
 	relPivotRecords = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords"
 )
 
-// maxPivotTables caps the pivot tables of a workbook. Anti-DoS guard, not
-// spec-mandated: a workbook holds a handful.
-const maxPivotTables = 256
-
-// maxPivotRecords caps the records restored from a pivot cache.
-// Anti-DoS guard, not spec-mandated: the sheet builder summarises at most
-// as many.
+// maxPivotRecords is the records past which a pivot table is not computed
+// from its cache and prints the output the file saved for it. Anti-DoS guard,
+// not spec-mandated: each costs a row of a sheet no page shows.
 const maxPivotRecords = 1 << 18
-
-// maxPivotItems caps the items read for one pivot or cache field.
-// Anti-DoS guard, not spec-mandated: Excel shows at most 1,048,576 items
-// a field, a printed table a few thousand.
-const maxPivotItems = 1 << 16
 
 // pendingPivot is a pivot table read, whose source names a sheet, a
 // defined name or a table that is resolved once every sheet is read.
@@ -66,6 +58,8 @@ type pivotCache struct {
 	records string
 	dummy   int
 	rows    int
+	// saved says the cache holds more records than maxPivotRecords.
+	saved bool
 }
 
 // pivotCacheParts reads the workbook's pivotCaches (18.2.22): the part of
@@ -99,9 +93,6 @@ func (w *sheetReader) pivotTables() error {
 	for _, rel := range rels {
 		if rel.Type != relPivotTable || rel.External || !r.pkg.Has(rel.Target) {
 			continue
-		}
-		if len(r.pivots) >= maxPivotTables {
-			break
 		}
 		root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
 		if err != nil {
@@ -162,9 +153,6 @@ func (r *reader) pivotCache(name string) (*pivotCache, error) {
 		}
 	}
 	for _, f := range root.Child(nsMain, "cacheFields").Kids() {
-		if len(c.fields) >= maxPivotItems {
-			break
-		}
 		if !f.Is(nsMain, "cacheField") {
 			continue
 		}
@@ -178,9 +166,6 @@ func (r *reader) pivotCache(name string) (*pivotCache, error) {
 			}
 		}
 		for _, it := range f.Child(nsMain, "sharedItems").Kids() {
-			if len(cf.items) >= maxPivotItems {
-				break
-			}
 			cf.items = append(cf.items, r.cacheItem(it))
 		}
 		c.fields = append(c.fields, cf)
@@ -278,7 +263,7 @@ func (w *sheetReader) pivotTable(root *ooxml.Element, cache *pivotCache) (pendin
 	}
 	var defs []*ooxml.Element
 	for _, f := range root.Child(nsMain, "pivotFields").Kids() {
-		if f.Is(nsMain, "pivotField") && len(defs) < maxPivotItems {
+		if f.Is(nsMain, "pivotField") {
 			defs = append(defs, f)
 		}
 	}
@@ -505,12 +490,12 @@ func (r *reader) pivotSource(doc *sheet.Document, pp *pendingPivot) (int, sheet.
 			}
 		}
 		for _, d := range r.names[strings.ToLower(pp.srcName)] {
-			sheets, areas := sheetAreas(d.Formula)
-			if len(areas) != 1 || sheets[0] == "" {
+			name, area, ok := onlyArea(d.Formula)
+			if !ok {
 				continue
 			}
-			if i := sheetIndex(sheets[0]); i >= 0 {
-				return i, areas[0], true
+			if i := sheetIndex(name); i >= 0 {
+				return i, area, true
 			}
 		}
 		return 0, sheet.Range{}, false
@@ -547,7 +532,7 @@ func (r *reader) cacheSheet(doc *sheet.Document, pp *pendingPivot) (int, sheet.R
 	if c.dummy >= 0 {
 		return c.dummy, c.dummyRange(), true
 	}
-	if c.records == "" || pp.srcName != "" || pp.srcSheet == "" || len(c.fields) == 0 || len(doc.Sheets) >= maxSheets {
+	if c.records == "" || pp.srcName != "" || pp.srcSheet == "" || len(c.fields) == 0 || c.saved {
 		return 0, sheet.Range{}, false
 	}
 	root, err := r.pkg.ParseXML(r.ctx, c.records, understood)
@@ -560,14 +545,17 @@ func (r *reader) cacheSheet(doc *sheet.Document, pp *pendingPivot) (int, sheet.R
 	sh := &sheet.Sheet{Name: "DPCache_" + pp.srcSheet, Hidden: true}
 	r.defaultSetup(sh)
 	date := &sheet.Style{Format: cacheDateFormat}
+	mem, held := limits.BudgetFrom(r.ctx), int64(0)
 	head := sheet.Row{Index: 0}
 	for i, f := range c.fields {
 		head.Cells = append(head.Cells, sheet.Cell{Column: i, Value: sheet.Value{Kind: sheet.Text, Text: f.name}})
 	}
 	sh.Rows = append(sh.Rows, head)
 	for _, rec := range root.Kids() {
-		if len(sh.Rows) > maxPivotRecords || r.cells > sheet.MaxCells {
-			break
+		if len(sh.Rows) > maxPivotRecords {
+			c.saved = true
+			mem.Release(held)
+			return 0, sheet.Range{}, false
 		}
 		if !rec.Is(nsMain, "r") {
 			continue
@@ -596,7 +584,10 @@ func (r *reader) cacheSheet(doc *sheet.Document, pp *pendingPivot) (int, sheet.R
 				cell.Style = date
 			}
 			row.Cells = append(row.Cells, cell)
-			r.cells++
+		}
+		cost := int64(len(row.Cells)) * pivotValueCost
+		if held += cost; !mem.Take(1, cost, "the records of a pivot table") {
+			return 0, sheet.Range{}, false
 		}
 		sh.Rows = append(sh.Rows, row)
 	}
@@ -604,6 +595,10 @@ func (r *reader) cacheSheet(doc *sheet.Document, pp *pendingPivot) (int, sheet.R
 	doc.Sheets = append(doc.Sheets, sh)
 	return c.dummy, c.dummyRange(), c.rows > 1
 }
+
+// pivotValueCost is what a value of a cache's records costs the memory
+// budget: its cell on the sheet that holds them.
+const pivotValueCost = 256
 
 // dummyRange returns the range of the cache's records sheet.
 func (c *pivotCache) dummyRange() sheet.Range {

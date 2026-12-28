@@ -273,11 +273,6 @@ func formulaMath(doc *Element) *Element {
 // document (ODF 1.3, Part 3, 3.10).
 const configNS = "urn:oasis:names:tc:opendocument:xmlns:config:1.0"
 
-// maxConfigItems bounds the elements of a settings document searched
-// for one item. Anti-DoS guard, not spec-mandated: a formula's settings
-// hold about seventy items.
-const maxConfigItems = 4096
-
 // formulaConfig returns the configuration item name of a formula's
 // settings, as [ConfigItem] finds it.
 func formulaConfig(settings *Element, name string) (string, bool) {
@@ -293,7 +288,7 @@ func ConfigItem(settings *Element, name string) (string, bool) {
 		return "", false
 	}
 	stack := []*Element{settings}
-	for steps := 0; len(stack) > 0 && steps < maxConfigItems; steps++ {
+	for len(stack) > 0 {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if cur.Is(configNS, "config-item") && cur.A(configNS, "name") == name {
@@ -312,8 +307,6 @@ func ConfigItem(settings *Element, name string) (string, bool) {
 type mathReader struct {
 	warnings []typeset.Warning
 	warned   map[string]bool
-	// count is the elements made, against [formula.MaxElements].
-	count int
 }
 
 // warn records a warning once per message.
@@ -361,11 +354,6 @@ func hasPresentation(e *formula.Element) bool {
 // the others.
 func (r *mathReader) element(el *Element, depth int) *formula.Element {
 	if depth > formula.MaxDepth {
-		return nil
-	}
-	r.count++
-	if r.count > formula.MaxElements {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("formula elements past %d are not drawn", formula.MaxElements))
 		return nil
 	}
 	name := strings.ToLower(el.Name.Local)

@@ -1,14 +1,12 @@
 package svg
 
 import (
-	"fmt"
 	"math"
 
 	"golang.org/x/net/html"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // kappa is the control point distance, in radii, of the cubic Bézier that
@@ -92,7 +90,11 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 			{Kind: typeset.LineTo, P: [3]typeset.Point{{X: num("x2", axisX), Y: num("y2", axisY)}}},
 		}
 	case "polyline", "polygon":
-		v, _ := parseNumberList(attrOf(n, "points"), 2*maxPathSegments)
+		points := attrOf(n, "points")
+		if len(points) >= chargeStep && !r.pass(len(points), pointsCost) {
+			return nil
+		}
+		v, _ := parseNumberList(points, math.MaxInt)
 		if len(v) < 4 {
 			return nil
 		}
@@ -109,16 +111,14 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		}
 		return ops
 	case "path":
-		ops, ok := parsePath(r.d.geometryOf(n, "d"))
-		if !ok {
-			if len(ops) >= maxPathSegments {
-				r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a path of more than %d segments was cut short", maxPathSegments))
-			}
-		}
+		ops, _ := parsePath(r.d.geometryOf(n, "d"), r.roomForOps)
 		return trimTrailingMove(ops)
 	}
 	return nil
 }
+
+// roomForOps charges n operators of a path as it is read.
+func (r *renderer) roomForOps(n int) bool { return r.pass(n, typeset.PathOpsCost(2)) }
 
 // trimTrailingMove drops moveto operators that end the path: they draw
 // nothing and would leave an empty subpath.
@@ -185,7 +185,7 @@ func roundRect(x, y, w, h, rx, ry float64) []typeset.PathOp {
 //
 //   - resvg filters/filter/with-region-and-skew-on-intermediate-result: a
 //     rectangle of fill none whose filter floods green.
-func (r *renderer) shape(n *html.Node, st *style, s sink, depth int) {
+func (r *renderer) shape(n *html.Node, st *style, s sink) {
 	if !st.visible {
 		return
 	}
@@ -218,7 +218,7 @@ func (r *renderer) shape(n *html.Node, st *style, s sink, depth int) {
 	}
 	markers := func() {
 		if marked {
-			r.markers(n, st, s, ops, depth)
+			r.markers(n, st, s, ops)
 		}
 	}
 	fill = withAlpha(fill, s.alpha)
@@ -257,8 +257,8 @@ func (r *renderer) shape(n *html.Node, st *style, s sink, depth int) {
 	paintStroke := func() {
 		switch {
 		case strokeSh != nil:
-			if o := strokeOutline(ops, stroke); outline != nil && len(o) > 0 {
-				r.emitPaint(ps, &typeset.Path{Ops: o, Fill: outline})
+			if outline != nil {
+				r.emitStrokeOutline(ps, ops, stroke, outline)
 			}
 		case stroke != nil && len(ops) > 0:
 			r.emit(ps, &typeset.Path{Ops: ops, Stroke: stroke})

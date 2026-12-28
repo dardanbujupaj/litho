@@ -157,10 +157,6 @@ func hasText(el *odf.Element) bool {
 //   - libreoffice/ods: sc/formula-across-sheets.ods prints no line, its
 //     ends both left of the sheet's origin.
 func (r *reader) place(ts *tableState, el *odf.Element, at *sheet.Anchor, art shapeArt) {
-	if r.drawings >= maxDrawings {
-		r.warn("too-many-drawings", warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures and charts past %d are not drawn", maxDrawings))
-		return
-	}
 	b := art.bounds
 	if b.X+b.Width <= 0 || b.Y+b.Height <= 0 {
 		// A shape wholly left of or above the sheet's origin prints

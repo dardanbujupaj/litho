@@ -12,10 +12,11 @@ import (
 )
 
 // maxPatternChain caps the patterns one pattern's content reaches through
-// the fills and strokes of its own content. Anti-DoS guard, not
-// spec-mandated: a pattern painted with another pattern is rare, and a
-// reference back into the chain is a circular reference the renderer
-// drops (SVG 2, 14.3.4).
+// the fills and strokes of its own content: what is painted with a deeper
+// one is painted in one of its colours, with a warning. Anti-DoS guard, not
+// spec-mandated: each pattern nests the groups of a page deeper, which the
+// typeset model bounds ([limits.MaxGroupDepth]), and a pattern painted with
+// another pattern is rare.
 const maxPatternChain = 4
 
 // patternAttrs are the attributes a pattern inherits through its href
@@ -42,7 +43,7 @@ func (r *renderer) resolvePattern(id string) *patternSource {
 	}
 	ps := &patternSource{attrs: map[string]string{}}
 	seen := map[*html.Node]bool{}
-	for cur := el; cur != nil && cur.Data == "pattern" && !seen[cur] && len(seen) < maxHrefChain; {
+	for cur := el; cur != nil && cur.Data == "pattern" && !seen[cur] && r.tick(1); {
 		seen[cur] = true
 		for _, k := range patternAttrs {
 			if _, done := ps.attrs[k]; done {
@@ -84,9 +85,9 @@ func hasElementChild(n *html.Node) bool {
 // patternTransform. It reports false when p names no pattern element. A
 // tile of no area, or a bounding box of none for objectBoundingBox units,
 // paints nothing, and so does a pattern without content, one reached
-// again from its own content, or one whose tiles over the shape's box pass
-// [typeset.MaxTilingCells]: the fill is nil, and the shape paints the
-// reference's fallback.
+// again from its own content: the fill is nil, and the shape paints the
+// reference's fallback. One whose tiles over the shape's box pass
+// [typeset.MaxTilingCells] paints one colour ([renderer.patternColor]).
 func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, bool) {
 	ps := r.resolvePattern(p.url)
 	if ps == nil {
@@ -132,8 +133,8 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		return nil, true
 	}
 	if len(r.patterning) >= maxPatternChain {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("patterns nested deeper than %d were left out", maxPatternChain))
-		return nil, true
+		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("patterns nested deeper than %d are painted in one of their colours", maxPatternChain))
+		return r.patternColor(p, ps, st), true
 	}
 	cm := identity
 	if vb := parseViewBox(ps.attrs["viewBox"]); vb.ok {
@@ -160,19 +161,19 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 	}
 	t := &typeset.Tiling{Width: w, Height: h, XStep: w, YStep: h, Transform: tm}
 	if hasBox && !(typeset.TilingCells(t, bw, bh) <= typeset.MaxTilingCells) {
-		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a pattern repeated more than %d times over its shape paints its fallback colour", typeset.MaxTilingCells))
-		return nil, true
+		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a pattern repeated more than %d times over its shape is painted in one of its colours", typeset.MaxTilingCells))
+		return r.patternColor(p, ps, st), true
 	}
 	if r.patterning == nil {
 		r.patterning = map[*html.Node]bool{}
 	}
 	r.patterning[ps.content] = true
 	c := &container{}
-	cs := r.d.styleOf(ps.content, 0)
+	cs := r.styleOf(ps.content)
 	// The content's own groups take the room the drawing's groups leave
 	// once the cell is one more level: what nests deeper folds into
 	// colours.
-	r.children(ps.content, cs, sink{c: c, pending: cm, nest: maxGroupNesting - 1, alpha: 1, ctm: cm}, 0)
+	r.children(ps.content, cs, sink{c: c, pending: cm, nest: maxGroupNesting - 1, alpha: 1, ctm: cm})
 	delete(r.patterning, ps.content)
 	if len(c.out) == 0 {
 		return nil, true
@@ -181,6 +182,25 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 	// opacity the pattern paints at ([withAlpha], [renderer.emitPaint]).
 	t.Content = c.out
 	return &typeset.Fill{Color: typeset.Black, Tiling: t}, true
+}
+
+// patternColor returns the fill of one colour that stands for the pattern ps
+// a paint p names: the reference's fallback, else the first colour the
+// pattern's content is filled with, else black.
+func (r *renderer) patternColor(p paint, ps *patternSource, st *style) *typeset.Fill {
+	if f := r.fallbackFill(p, st); f != nil {
+		return f
+	}
+	for c := ps.content.FirstChild; c != nil && !r.stop(); c = c.NextSibling {
+		if c.Type != html.ElementNode || !shapes[c.Data] {
+			continue
+		}
+		cs := r.styleOf(c)
+		if k, ok := r.colorOf(cs.fill, cs); ok && k.A > 0 {
+			return &typeset.Fill{Color: k}
+		}
+	}
+	return &typeset.Fill{Color: typeset.Black}
 }
 
 // emitPaint adds the path p to the sink. A path a translucent pattern

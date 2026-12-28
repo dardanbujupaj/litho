@@ -117,16 +117,6 @@ type Shape struct {
 	Commands []ShapeCommand
 }
 
-// maxPolygonPoints caps the vertices of a polygon() shape. Anti-DoS guard,
-// not spec-mandated: a hand-written or generated polygon holds a few
-// hundred vertices; past the cap the value is invalid.
-const maxPolygonPoints = 10000
-
-// maxShapePathData caps the length of the data of a path() shape, in
-// bytes. Anti-DoS guard, not spec-mandated: the path data of an icon or a
-// drawn outline takes a few kilobytes.
-const maxShapePathData = 1 << 20
-
 // shapeSpec is a specified basic shape: lengths not yet computed.
 type shapeSpec struct {
 	kind    ShapeKind
@@ -390,7 +380,7 @@ func parsePolygon(args []token) (*shapeSpec, bool) {
 		}
 	}
 	parts, evenOdd, ok := fillRule(parts)
-	if !ok || len(parts) == 0 || len(parts) > maxPolygonPoints {
+	if !ok || len(parts) == 0 {
 		return nil, false
 	}
 	s := &shapeSpec{kind: ShapePolygon, evenOdd: evenOdd, round: round, points: make([][2]length, len(parts))}
@@ -411,7 +401,7 @@ func parsePolygon(args []token) (*shapeSpec, bool) {
 // then the path data as a string.
 func parsePathShape(args []token) (*shapeSpec, bool) {
 	parts, evenOdd, ok := fillRule(splitCommas(args))
-	if !ok || len(parts) != 1 || len(parts[0]) != 1 || parts[0][0].typ != tString || len(parts[0][0].value) > maxShapePathData {
+	if !ok || len(parts) != 1 || len(parts[0]) != 1 || parts[0][0].typ != tString {
 		return nil, false
 	}
 	return &shapeSpec{kind: ShapePath, evenOdd: evenOdd, path: parts[0][0].value}, true

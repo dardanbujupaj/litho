@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 
@@ -58,19 +59,13 @@ func qname(n xml.Name) string {
 	return n.Space + ":" + n.Local
 }
 
-// The caps of one parsed XML document.
+// The bounds of the walks of one parsed XML document.
 const (
-	// MaxElements bounds the elements of one XML document: 2,000,000, the
-	// cap the ooxml package sets. Anti-DoS guard on the time a parse takes,
-	// not spec-mandated: a 500-page report holds some 200,000 elements, and
-	// a sheet two a cell. What the tree holds is charged to the memory
-	// budget, [limits.XMLElementCost] for each start tag, end tag and piece
-	// of text, which refuses most large documents first.
-	MaxElements = 2_000_000
-	// MaxNodes bounds the nodes of a parsed document, its elements and its
-	// text nodes, for the walks that visit them all: a text node follows a
-	// tag, and an element has two.
-	MaxNodes = 3 * MaxElements
+	// MaxNodes is no bound of its own: the memory budget charges every
+	// start tag, end tag and piece of text parsed, [limits.XMLElementCost]
+	// each, so a walk that counts its steps against it visits a whole
+	// tree.
+	MaxNodes = math.MaxInt
 	// MaxDepth is the deepest level the walks of a parsed document follow:
 	// [limits.MaxWalkDepth], which says why.
 	MaxDepth = limits.MaxWalkDepth
@@ -174,14 +169,14 @@ const xmlChargeEvery = 4096
 // ParseXML parses the XML document data into its root element. A DOCTYPE
 // is skipped, never processed, so no entity but the five predefined ones
 // expands; a document that is not well-formed fails with
-// office.ErrMalformed, one past [MaxElements] or
-// [models.Limits.MaxConvertDepth] with limits.ErrInputTooLarge. It returns ctx's error when ctx ends first.
+// office.ErrMalformed, one past [models.Limits.MaxConvertDepth] or the
+// memory budget with limits.ErrInputTooLarge. It returns ctx's error when ctx ends first.
 func ParseXML(ctx context.Context, data []byte) (*Element, error) {
-	root, _, err := parseXML(ctx, office.NewTokenReader(bytes.NewReader(data), int64(len(data))+1))
+	root, _, err := parseXML(ctx, office.NewTokenReader(bytes.NewReader(data), limits.BudgetFrom(ctx)))
 	return root, err
 }
 
-// parseXML is [ParseXML] over in, whose cap bounds one token. It returns
+// parseXML is [ParseXML] over in. It returns
 // what the tree holds of the memory budget.
 func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.TreeHold, error) {
 	d := xml.NewDecoder(in)
@@ -193,8 +188,8 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 	var (
 		stack []*Element
 		root  *Element
-		// count counts the tokens, each charged; elements the elements.
-		count, elements int
+		// count counts the tokens, each charged.
+		count int
 		// A text node's character data is its first token's string, and
 		// once a second token comes, comments or processing instructions
 		// between them, gathered in more until an element starts or ends,
@@ -234,9 +229,6 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 		switch t := tok.(type) {
 		case xml.StartElement:
 			gather()
-			if elements++; elements > MaxElements {
-				return nil, nil, fmt.Errorf("%w: more than %d XML elements", limits.ErrInputTooLarge, MaxElements)
-			}
 			if len(stack) >= maxDepth {
 				return nil, nil, limits.TooDeep(maxDepth)
 			}

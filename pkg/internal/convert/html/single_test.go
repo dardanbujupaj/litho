@@ -2,26 +2,16 @@ package html
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// singleCutWarned reports whether doc carries the warning of content left
-// out past the bound of a single page.
-func singleCutWarned(doc *typeset.Document) bool {
-	for _, w := range doc.Warnings {
-		if w.Code == warn.LimitReached && w.Effect == warn.Omitted && strings.Contains(w.Message, "single page") {
-			return true
-		}
-	}
-	return false
-}
 
 // TestConvert_SinglePageKeepsTheLastLine holds the single page's height:
 // the document laid out at the page area's width, as it prints, so text
@@ -42,9 +32,6 @@ func TestConvert_SinglePageKeepsTheLastLine(t *testing.T) {
 	}
 	if !strings.Contains(pageText(doc.Pages[0]), "theend") {
 		t.Errorf("the last line is left out of the page %v tall", doc.Pages[0].Height)
-	}
-	if singleCutWarned(doc) {
-		t.Errorf("a warning of content past the bound: %+v", doc.Warnings)
 	}
 	paged := conv(t, b.String(), Options{MarginTop: 27.75, MarginRight: 27.75, MarginBottom: 27.75, MarginLeft: 27.75})
 	area := DefaultPageHeight - 2*27.75
@@ -211,36 +198,32 @@ func TestConvert_SinglePageMediaSeesThePaper(t *testing.T) {
 	}
 }
 
-// TestConvert_SinglePageCutWarns states the single page's bound: content
-// laid out past [Options.FittedLimit] is left out of the single page, and
-// the conversion says so, as a text document's does, while content past
+// TestConvert_SinglePageStopsAtTheTallest states the single page's bound: content
+// laid out past [Options.FittedLimit] fits no single page, and the conversion
+// fails, while content past
 // the 14,400 points of ISO 32000-1, Annex C.2, an informative limit, stays
-// whole. A forced break ends nothing, and warns of nothing.
-func TestConvert_SinglePageCutWarns(t *testing.T) {
+// whole. A forced break ends nothing.
+func TestConvert_SinglePageStopsAtTheTallest(t *testing.T) {
 	t.Parallel()
 	src := `<body style="margin:0"><div style="height:20000pt"></div><p>theend</p>`
 	whole := conv(t, src, Options{SinglePage: true, MarginTop: 10, MarginBottom: 10})
-	if len(whole.Pages) != 1 || whole.Pages[0].Height <= maxPageSide || !whole.Pages[0].Fitted || !strings.Contains(pageText(whole.Pages[0]), "theend") || singleCutWarned(whole) {
+	if len(whole.Pages) != 1 || whole.Pages[0].Height <= maxPageSide || !whole.Pages[0].Fitted || !strings.Contains(pageText(whole.Pages[0]), "theend") {
 		t.Fatalf("%d pages, the first %v tall, fitted %v; want one whole page past %v points", len(whole.Pages), whole.Pages[0].Height, whole.Pages[0].Fitted, maxPageSide)
 	}
 	// The content is laid out within the bound: below a scale of 1 the
-	// page stops at the bound times the scale.
-	for _, tc := range []struct{ scale, h float64 }{{1, 15000}, {2, 15000}, {0.5, 7500}} {
-		scale := tc.scale
-		tall := conv(t, src, Options{SinglePage: true, MarginTop: 10, MarginBottom: 10, FittedLimit: 15000, Scale: scale})
-		if len(tall.Pages) != 1 || !near6(tall.Pages[0].Height, tc.h) {
-			t.Fatalf("scale %v: %d pages, the first %v tall; want one %v tall", scale, len(tall.Pages), tall.Pages[0].Height, tc.h)
-		}
-		if strings.Contains(pageText(tall.Pages[0]), "theend") {
-			t.Errorf("scale %v: the content past the tallest page is drawn", scale)
-		}
-		if !singleCutWarned(tall) {
-			t.Errorf("scale %v: no warning of the content left out: %+v", scale, tall.Warnings)
+	// page may be as tall as the bound times the scale.
+	for _, tc := range []struct {
+		scale, limit float64
+		fails        bool
+	}{{1, 15000, true}, {2, 15000, true}, {0.5, 15000, true}, {1, 21000, false}} {
+		_, err := Convert(t.Context(), strings.NewReader(src), testFonts(t), Options{SinglePage: true, MarginTop: 10, MarginBottom: 10, FittedLimit: tc.limit, Scale: tc.scale})
+		if (err != nil) != tc.fails || err != nil && !errors.Is(err, limits.ErrInputTooLarge) {
+			t.Errorf("scale %v, a page of %v points at most: %v", tc.scale, tc.limit, err)
 		}
 	}
 	broken := conv(t, `<body style="margin:0"><p>before</p><p style="break-before:page">after</p>`, Options{SinglePage: true})
-	if singleCutWarned(broken) || !strings.Contains(pageText(broken.Pages[0]), "after") {
-		t.Errorf("a forced break warns of content past the tallest page, or loses what follows it: %+v", broken.Warnings)
+	if !strings.Contains(pageText(broken.Pages[0]), "after") {
+		t.Errorf("a forced break loses what follows it: %+v", broken.Warnings)
 	}
 }
 
@@ -356,9 +339,9 @@ func TestConvert_SinglePageGrowsSidewaysInAVerticalMode(t *testing.T) {
 		if pg := long.Pages[0]; pg.Width <= 3040 || !near6(pg.Height, DefaultPageHeight) || !strings.Contains(pageText(pg), "theend") {
 			t.Errorf("%s: long page %vx%v, want wider than 3040, the paper's height and the last line", mode, pg.Width, pg.Height)
 		}
-		cut := conv(t, `<html style="writing-mode:`+mode+`"><body style="margin:0"><div style="width:20000pt"></div><p>theend</p>`, Options{SinglePage: true, FittedLimit: 15000})
-		if pg := cut.Pages[0]; len(cut.Pages) != 1 || !near6(pg.Width, 15000) || strings.Contains(pageText(pg), "theend") || !singleCutWarned(cut) {
-			t.Errorf("%s: page %vx%v past the bound, cut warned %v; want 15000 wide, cut and warned", mode, pg.Width, pg.Height, singleCutWarned(cut))
+		_, err := Convert(t.Context(), strings.NewReader(`<html style="writing-mode:`+mode+`"><body style="margin:0"><div style="width:20000pt"></div><p>theend</p>`), testFonts(t), Options{SinglePage: true, FittedLimit: 15000})
+		if !errors.Is(err, limits.ErrInputTooLarge) {
+			t.Errorf("%s: content wider than the widest page: %v", mode, err)
 		}
 	}
 }

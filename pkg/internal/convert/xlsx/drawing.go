@@ -53,7 +53,7 @@ func (w *sheetReader) userShapes(part string, d *sheet.Drawing) *layout.Picture 
 		}
 		return nil
 	}
-	anchors, more := ooxml.ChartShapes(root)
+	anchors := ooxml.AllChartShapes(root)
 	var leaves []leaf
 	for _, a := range anchors {
 		if a.Absolute {
@@ -64,15 +64,12 @@ func (w *sheetReader) userShapes(part string, d *sheet.Drawing) *layout.Picture 
 			switch obj.Local {
 			case "sp", "grpSp", "pic", "cxnSp":
 				if o := asSheetDrawing(obj, ooxml.NSChartDrawing, 0); !hidden(o) {
-					w.leaves(part, o, a.X, a.Y, a.Width, a.Height, 0, &leaves)
+					w.leaves(part, o, a.X, a.Y, a.Width, a.Height, &leaves)
 				}
 			case "graphicFrame":
 				r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("a chart or table drawn over chart %q is left out", warn.Shown(d.Name)))
 			}
 		}
-	}
-	if more {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("chart %q holds more than %d shapes: the rest are left out", warn.Shown(d.Name), ooxml.MaxChartShapes))
 	}
 	if len(leaves) == 0 {
 		return nil
@@ -100,10 +97,6 @@ func asSheetDrawing(e *ooxml.Element, ns string, depth int) *ooxml.Element {
 	}
 	return &out
 }
-
-// maxDrawings caps the drawings of one sheet. Anti-DoS guard, not
-// spec-mandated: a dashboard holds a few dozen pictures and charts.
-const maxDrawings = 4096
 
 // maxGroupDepth caps the nesting of shape groups walked at
 // [limits.MaxSourceGroupDepth], which says why.
@@ -147,15 +140,9 @@ type chartRange struct {
 	visible, resolver bool
 }
 
-// chartValueCost is what one value a chart reads from the cells costs the
-// conversion's budget, as the chart reader charges the values of a cache:
-// the value, 32 bytes on a 64-bit platform, and what drawing its point
-// holds while the chart is drawn.
-const chartValueCost = 64
-
 // chartData returns the values read gives for the chart range k, read
-// once for every chart, and every drawing of a chart, that names it, and
-// charged to the conversion's budget at chartValueCost a value for as long
+// once for every chart, and every drawing of a chart, that names it, as
+// [sheet.ChartValues] charges them to the conversion's budget for as long
 // as the workbook is converted: a chart reads its series' ranges each time
 // it is drawn and described, on each page it crosses, so 255 series of
 // one column of 32,000 cells would otherwise hold 8 million values a time,
@@ -166,9 +153,6 @@ func (r *reader) chartData(k chartRange, read func() []chart.Value) []chart.Valu
 		return v
 	}
 	v := read()
-	if !limits.BudgetFrom(r.ctx).Take(int64(len(v)), chartValueCost, "chart data") {
-		v = nil
-	}
 	if r.chartCells == nil {
 		r.chartCells = make(map[chartRange][]chart.Value)
 	}
@@ -190,15 +174,17 @@ func (r *reader) chartData(k chartRange, read func() []chart.Value) []chart.Valu
 //   - libreoffice/xlsx: chart2/barchart_totalsrow.xlsx's first chart
 //     caches values its cells do not hold; Excel draws the cells'.
 func (r *reader) cellValues(ref string, visible bool) []chart.Value {
-	names, areas := sheetAreas(ref)
 	var out []chart.Value
-	for i, area := range areas {
+	for name, area := range sheetAreas(ref) {
+		if out == nil {
+			out = []chart.Value{}
+		}
 		if area.LastRow > area.FirstRow && area.LastColumn > area.FirstColumn {
 			return nil
 		}
 		var sh *sheet.Sheet
 		for _, cand := range r.doc.Sheets {
-			if cand.Name == names[i] && names[i] != "" {
+			if cand.Name == name && name != "" {
 				sh = cand
 				break
 			}
@@ -208,19 +194,10 @@ func (r *reader) cellValues(ref string, visible bool) []chart.Value {
 		}
 		area = r.withoutTotals(sh, area)
 		if visible {
-			out = append(out, sheet.ChartVisibleValues(sh, area)...)
+			out = append(out, sheet.ChartVisibleValues(limits.BudgetFrom(r.ctx), sh, area)...)
 		} else {
-			out = append(out, sheet.ChartValues(sh, area)...)
+			out = append(out, sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, area)...)
 		}
-		if len(out) >= chart.MaxPoints {
-			// A series draws at most chart.MaxPoints points: the areas
-			// past them are not read.
-			out = out[:chart.MaxPoints:chart.MaxPoints]
-			break
-		}
-	}
-	if out == nil && len(areas) > 0 {
-		out = []chart.Value{}
 	}
 	return out
 }
@@ -259,10 +236,9 @@ func (r *reader) withoutTotals(sh *sheet.Sheet, area sheet.Range) sheet.Range {
 // names, as [reader.rangeValues] reads the range; false when no area
 // names a sheet of the workbook.
 func (r *reader) rangeFormat(ref string) (string, bool) {
-	names, areas := sheetAreas(ref)
-	for i, area := range areas {
+	for name, area := range sheetAreas(ref) {
 		for _, sh := range r.doc.Sheets {
-			if sh.Name == names[i] && names[i] != "" {
+			if sh.Name == name && name != "" {
 				return sheet.ChartFormat(sh, &r.doc.Default, area), true
 			}
 		}
@@ -276,20 +252,14 @@ func (r *reader) rangeFormat(ref string) (string, bool) {
 // 18.17.2.3), each area as sheet.ChartValues reads it, in order; nil when
 // no area names a sheet of the workbook.
 func (r *reader) rangeValues(ref string) []chart.Value {
-	names, areas := sheetAreas(ref)
 	var out []chart.Value
-	for i, area := range areas {
+	for name, area := range sheetAreas(ref) {
 		for _, sh := range r.doc.Sheets {
-			if sh.Name != names[i] || names[i] == "" {
+			if sh.Name != name || name == "" {
 				continue
 			}
-			out = append(out, sheet.ChartValues(sh, r.withoutTotals(sh, area))...)
+			out = append(out, sheet.ChartValues(limits.BudgetFrom(r.ctx), sh, r.withoutTotals(sh, area))...)
 			break
-		}
-		if len(out) >= chart.MaxPoints {
-			// A series draws at most chart.MaxPoints points: the areas
-			// past them are not read.
-			return out[:chart.MaxPoints:chart.MaxPoints]
 		}
 	}
 	return out
@@ -314,10 +284,6 @@ func (w *sheetReader) drawing(id string) error {
 		return err
 	}
 	for _, a := range root.Kids() {
-		if len(w.sh.Drawings) >= maxDrawings {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %q holds more than %d drawings: the rest are left out", warn.Shown(w.sh.Name), maxDrawings))
-			break
-		}
 		var d sheet.Drawing
 		switch {
 		case a.Is(nsXDR, "twoCellAnchor"):
@@ -555,7 +521,7 @@ func (w *sheetReader) content(part string, a *ooxml.Element, d *sheet.Drawing) b
 			d.Alt, d.Decorative = ooxml.Describe(nv)
 			d.Href = w.drawingLink(part, nv)
 			var leaves []leaf
-			w.leaves(part, obj, 0, 0, 1, 1, 0, &leaves)
+			w.leaves(part, obj, 0, 0, 1, 1, &leaves)
 			if len(leaves) == 1 {
 				leaves[0].anchored = true
 			}
@@ -678,8 +644,9 @@ func hidden(obj *ooxml.Element) bool {
 // leaves collects the leaves of obj placed in the box (x, y, w, h), in
 // fractions of the anchor's box: a top-level object fills it, the
 // children of a group are mapped from the group's child coordinates
-// (ECMA-376 Part 1, 20.1.7.5 chOff and chExt).
-func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float64, depth int, out *[]leaf) {
+// (ECMA-376 Part 1, 20.1.7.5 chOff and chExt). The parser bounds the depth
+// of the tree it walks.
+func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float64, out *[]leaf) {
 	r := w.r
 	switch obj.Local {
 	case "pic":
@@ -697,7 +664,7 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 		blip := obj.Child(nsXDR, "blipFill").Child(ooxml.NSA, "blip")
 		pic = ooxml.BlipColors(r.ctx, &r.recolored, r.recolor(pic, blip), blip, r.blipColor)
 		if msg := r.recolored.Cut(); msg != "" {
-			r.warn(warn.LimitReached, warn.Omitted, msg)
+			r.warn(warn.LimitReached, warn.Approximated, msg)
 		}
 		if pic != nil {
 			// A picture draws in its shape's geometry, over its fill and under
@@ -739,10 +706,6 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 		}
 		*out = append(*out, l)
 	case "grpSp":
-		if depth >= maxGroupDepth {
-			r.warn(warn.LimitReached, warn.Omitted, "shape groups nested too deep are left out")
-			return
-		}
 		xfrm := obj.Child(nsXDR, "grpSpPr").Child(ooxml.NSA, "xfrm")
 		cx, cy := emuAttr(xfrm.Child(ooxml.NSA, "chOff"), "x"), emuAttr(xfrm.Child(ooxml.NSA, "chOff"), "y")
 		cw, ch := emuAttr(xfrm.Child(ooxml.NSA, "chExt"), "cx"), emuAttr(xfrm.Child(ooxml.NSA, "chExt"), "cy")
@@ -768,7 +731,7 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 			}
 			ox, oy := emuAttr(kx.Child(ooxml.NSA, "off"), "x"), emuAttr(kx.Child(ooxml.NSA, "off"), "y")
 			ew, eh := emuAttr(kx.Child(ooxml.NSA, "ext"), "cx"), emuAttr(kx.Child(ooxml.NSA, "ext"), "cy")
-			w.leaves(part, k, x+float64((ox-cx)/cw*bw), y+float64((oy-cy)/ch*bh), ew/cw*bw, eh/ch*bh, depth+1, out)
+			w.leaves(part, k, x+float64((ox-cx)/cw*bw), y+float64((oy-cy)/ch*bh), ew/cw*bw, eh/ch*bh, out)
 		}
 	}
 }
@@ -1067,12 +1030,8 @@ func (r *reader) loadPicture(part, id string) *layout.Picture {
 	if pic, ok := r.pictures[rel.Target]; ok {
 		return pic
 	}
-	if len(r.pictures) >= limits.MaxConvertPictures {
-		r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("pictures past %d are not drawn", limits.MaxConvertPictures))
-		return nil
-	}
 	r.pictures[rel.Target] = nil
-	data, err := r.pkg.Read(rel.Target)
+	data, err := r.pkg.Read(r.ctx, rel.Target)
 	if err != nil {
 		if r.stop(err) {
 			return nil

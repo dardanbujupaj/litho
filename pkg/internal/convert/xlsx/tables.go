@@ -14,10 +14,6 @@ import (
 // 12.3.21).
 const relTable = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
 
-// maxTables caps the tables of one sheet. Anti-DoS guard, not
-// spec-mandated: a sheet holds a few tables.
-const maxTables = 256
-
 // tables reads the sheet's table parts (ECMA-376 Part 1, 18.5.1.2 table):
 // a header cell the sheet leaves empty shows its column's name, as
 // LibreOffice writes the names of a database range's columns into its
@@ -32,15 +28,10 @@ const maxTables = 256
 //     and its light blue banded rows.
 func (w *sheetReader) tables(parts *ooxml.Element) error {
 	r := w.r
-	n := 0
 	for _, tp := range parts.Kids() {
-		if n >= maxTables {
-			break
-		}
 		if !tp.Is(nsMain, "tablePart") {
 			continue
 		}
-		n++
 		id, _ := tp.AttrNS(ooxml.NSR, "id")
 		rel, ok := r.pkg.RelationshipByID(w.r.ctx, w.part, id)
 		if !ok || rel.External || rel.Type != relTable || !r.pkg.Has(rel.Target) {
@@ -58,13 +49,11 @@ func (w *sheetReader) tables(parts *ooxml.Element) error {
 		if !ok {
 			continue
 		}
-		if len(r.tableAreas) < maxTables {
-			name := decodeXString(attr(root, "displayName"))
-			if name == "" {
-				name = decodeXString(attr(root, "name"))
-			}
-			r.tableAreas = append(r.tableAreas, tableArea{name: name, sh: w.sh, area: rg, totals: max(intAttr(root, "totalsRowCount", 0), 0)})
+		name := decodeXString(attr(root, "displayName"))
+		if name == "" {
+			name = decodeXString(attr(root, "name"))
 		}
+		r.tableAreas = append(r.tableAreas, tableArea{name: name, sh: w.sh, area: rg, totals: max(intAttr(root, "totalsRowCount", 0), 0)})
 		info := tableInfo{area: rg, header: intAttr(root, "headerRowCount", 1) != 0, total: intAttr(root, "totalsRowCount", 0) > 0}
 		if si := root.Child(nsMain, "tableStyleInfo"); si != nil {
 			info.firstCol, info.lastCol = boolAttr(si, "showFirstColumn"), boolAttr(si, "showLastColumn")

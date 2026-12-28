@@ -8,10 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxTransforms caps the functions of one transform list. Anti-DoS guard,
-// not spec-mandated: real transform lists hold one to three.
-const maxTransforms = 256
-
 // parseTransform parses a transform list (SVG 1.1, 7.6): matrix,
 // translate, scale, rotate, skewX and skewY, separated by white space or
 // commas, applied left to right as nested transforms. It reports false
@@ -19,13 +15,8 @@ const maxTransforms = 256
 func parseTransform(s string) (typeset.Matrix, bool) {
 	sc := scanner{s: s}
 	m := identity
-	n := 0
 	sc.skipWSP()
 	for !sc.done() {
-		n++
-		if n > maxTransforms {
-			return identity, false
-		}
 		j := sc.i
 		for j < len(sc.s) && (sc.s[j] >= 'a' && sc.s[j] <= 'z' || sc.s[j] >= 'A' && sc.s[j] <= 'Z') {
 			j++

@@ -75,9 +75,6 @@ func (r *reader) fieldControl(ts *tableState, el, fe *odf.Element, at *sheet.Anc
 	if ok {
 		r.linkedValue(ts, fe, &f)
 	}
-	if ok && formfield.Bound(&f) {
-		r.warn("form-field-limit", warn.LimitReached, warn.Omitted, formfield.CutMessage)
-	}
 	button := fe.Name.Local == "button"
 	if !ok && !button {
 		r.warn("form-controls", warn.FormWidgetOmitted, warn.Omitted, "form controls other than text, list, combo, check box, radio and push button controls are not drawn")

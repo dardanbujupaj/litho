@@ -2,13 +2,13 @@ package html
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -55,30 +55,17 @@ func TestPrepare_UserStylesheetResolvesAgainstTheDocument(t *testing.T) {
 	}
 }
 
-func TestPrepare_UserStylesheetHeldToTheResourceCaps(t *testing.T) {
+func TestPrepare_UserStylesheetIsCharged(t *testing.T) {
 	t.Parallel()
-	big := strings.Repeat(" ", maxResourceBytes+1) + "#x { color: red }"
-	p := prep(t, `<p id=x>x`, Options{UserStylesheets: []string{big, "#x { margin-top: 7px }"}})
-	if got := byID(t, p.root, "x").Style.Color; got == red {
-		t.Error("a user stylesheet past the cap applied")
+	big := strings.Repeat(" ", 2<<20) + "#x { color: red }"
+	p := prep(t, `<p id=x>x`, Options{UserStylesheets: []string{big}})
+	if got := byID(t, p.root, "x").Style.Color; got != red || len(p.warnings) > 0 {
+		t.Errorf("colour %+v after a long user stylesheet, warnings %+v", got, p.warnings)
 	}
-	if got := byID(t, p.root, "x").Style.Margin[css.Top]; got != css.Pts(5.25) {
-		t.Errorf("the next user stylesheet did not apply: margin-top %+v", got)
-	}
-	if !hasWarning(p.warnings, warn.LimitReached, "user stylesheet 1 was left out") {
-		t.Errorf("warnings %+v, want the sheet left out", p.warnings)
-	}
-
-	r := newResources(nil)
-	r.read = maxTotalResourceBytes - 4
-	if err := r.admit(context.Background(), 5); warningCode(err) != warn.LimitReached {
-		t.Errorf("admit past the total cap: %v", err)
-	}
-
-	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
 	defer done()
-	if err := newResources(nil).admit(ctx, 2<<20); err == nil || ctx.Err() == nil {
-		t.Errorf("admit past the budget: %v, context %v", err, ctx.Err())
+	if _, err := prepare(ctx, []byte(`<p id=x>x`), Options{UserStylesheets: []string{big}}, nil); err == nil || !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
+		t.Errorf("past the budget: %v, budget %v", err, mem.Err())
 	}
 }
 

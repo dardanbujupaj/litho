@@ -160,12 +160,11 @@ func TestJoinLines(t *testing.T) {
 	}
 }
 
-// TestRead_PrintNames checks that the areas a print name lists are read,
-// past the 256 a formula's other readers take, and that a formula is left to
+// TestRead_PrintNames checks that every area a print name lists is read, and that a formula is left to
 // the builder with the names it reads.
 func TestRead_PrintNames(t *testing.T) {
 	t.Parallel()
-	many := strings.TrimSuffix(strings.Repeat("S!$A$1,", maxAreas+1), ",")
+	many := strings.TrimSuffix(strings.Repeat("S!$A$1,", 300), ",")
 	for _, tc := range []struct {
 		formula         string
 		areas, computed int
@@ -175,7 +174,7 @@ func TestRead_PrintNames(t *testing.T) {
 		{"S!#REF!", 0, 0},
 		{"OFFSET(Data,0,0,2)", 0, 1},
 		{"S!$A$1:$B$2,Data", 0, 1},
-		{many, 0, 1},
+		{many, 300, 0},
 	} {
 		files := workbookFiles([]testSheet{{name: "S", xml: `<sheetData/>`}}, minimalStyles, ``,
 			`<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">`+tc.formula+`</definedName><definedName name="_xlnm.Print_Area" localSheetId="0">`+tc.formula+`</definedName><definedName name="Data">S!$A$1:$C$9</definedName></definedNames>`, nil)

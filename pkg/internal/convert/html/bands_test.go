@@ -331,7 +331,6 @@ func TestBands_InvalidOptions(t *testing.T) {
 		{Pages: models.PageRange(0, 2)},
 		{Pages: models.PageRange(3, 2)},
 		{Pages: models.NamedPages("")},
-		{HTML: strings.Repeat("x", maxBandBytes+1)},
 	} {
 		_, err := Convert(context.Background(), strings.NewReader("x"), testFonts(t), Options{Bands: []Band{b}})
 		if !errors.Is(err, typeset.ErrInvalidOptions) {

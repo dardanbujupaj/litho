@@ -45,7 +45,7 @@ func TestParseTemplate_Check(t *testing.T) {
 		"range":                 {"{{ range 3 }}{{ toHTML }}{{ end }}", "range"},
 		"recursion":             {`{{ define "r" }}{{ template "r" }}{{ end }}{{ template "r" }}{{ toHTML }}`, "calls itself"},
 		"undefined template":    {`{{ template "nope" }}{{ toHTML }}`, "not defined"},
-		"too long":              {strings.Repeat(" ", maxTemplateBytes) + "{{ toHTML }}", "longer than"},
+		"a long one":            {strings.Repeat(" ", 2<<20) + "{{ toHTML }}", ""},
 		"named file":            {`<body>{{ toHTML "README.md" }}</body>`, ""},
 		"named and source":      {`{{ toHTML }}{{ toHTML "a.md" }}`, ""},
 		"named in a folder":     {`{{ toHTML "docs/a b.md" }}`, ""},
@@ -88,11 +88,11 @@ func TestParseTemplate_Files(t *testing.T) {
 		t.Errorf("files %q, want %q", tmpl.files, want)
 	}
 	var b strings.Builder
-	for i := range maxTemplateFiles + 1 {
+	for i := range 2000 {
 		fmt.Fprintf(&b, `{{ toHTML "f%d.md" }}`, i)
 	}
-	if _, err := parseTemplate(b.String()); !errors.Is(err, typeset.ErrInvalidOptions) || !strings.Contains(err.Error(), "more than") {
-		t.Errorf("past the files cap: %v", err)
+	if tmpl, err := parseTemplate(b.String()); err != nil || len(tmpl.files) != 2000 {
+		t.Errorf("2,000 files: %v", err)
 	}
 }
 

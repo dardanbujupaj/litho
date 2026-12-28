@@ -13,35 +13,22 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxRecords caps the records a picture plays. Anti-DoS guard, not
-// spec-mandated: the previews and drawings of office documents hold some
-// tens of thousands of records, a large Visio drawing a few hundred
-// thousand, so a picture past a million is drawn up to it with a warning.
-const maxRecords = 1_000_000
-
-// pixelPoints is the points a set pixel, or a rectangle of a clip,
-// counts against [maxPoints]: the ops of the square it fills.
+// pixelPoints is the points a set pixel, or a rectangle of a clip, is
+// charged: the ops of the square it fills.
 const pixelPoints = 5
 
-// maxObjects caps the object table. Anti-DoS guard, not spec-mandated: an
-// EMF header states its table in 16 bits ([MS-EMF] 2.2.9) and a WMF
-// header too ([MS-WMF] 2.3.2.2), so no real picture needs more.
+// maxObjects is the most entries an object table has: an EMF header states
+// its table in 16 bits ([MS-EMF] 2.2.9) and a WMF header too ([MS-WMF]
+// 2.3.2.2). An object past it is malformed.
 const maxObjects = 1 << 16
-
-// maxPoints caps the points a picture's paths hold in all. Anti-DoS guard,
-// not spec-mandated: a dense chart or map preview holds some hundred
-// thousand points, and each costs its bytes in the document until it is
-// written.
-const maxPoints = 4_000_000
-
-// maxSaveDepth caps the device contexts a picture keeps saved. Anti-DoS
-// guard, not spec-mandated: GDI programs save a context around each
-// object they draw and restore it after, a few levels deep.
-const maxSaveDepth = 1024
 
 // maxWarnings caps the distinct warnings a picture records. Anti-DoS
 // guard: a picture of a million bad records says so once.
 const maxWarnings = 32
+
+// savedCost is the bytes a saved device context costs the conversion's budget
+// until it is restored or the picture ends.
+const savedCost = 384
 
 // pointCost is the bytes a path point costs the conversion's budget while
 // the document holds it: a typeset.PathOp is three points of two float64.
@@ -96,9 +83,8 @@ type player struct {
 	// open marks a figure of path started and not closed.
 	open bool
 
-	out    emitter
-	xor    xorMask
-	points int
+	out emitter
+	xor xorMask
 	// lastFill and lastStroke are the last flat fill and stroke made,
 	// which the shapes they paint share.
 	lastFill   *typeset.Fill
@@ -126,7 +112,7 @@ func newPlayer(ctx context.Context, opts Options) *player {
 
 // warn records a warning once per message.
 func (p *player) warn(code warn.Code, effect warn.Effect, msg string) {
-	if p.warned[msg] || len(p.warns) >= maxWarnings {
+	if p.warned[msg] || len(p.warns) >= maxWarnings && code != warn.LimitReached {
 		return
 	}
 	p.warned[msg] = true
@@ -215,8 +201,8 @@ func (p *player) matrix() typeset.Matrix {
 	return m
 }
 
-// devicePoints maps logical points to device units, charging them to the
-// picture's point cap; it returns nil once the cap is reached.
+// devicePoints maps logical points to device units, charging them; it returns
+// nil once the budget refuses them.
 func (p *player) devicePoints(m typeset.Matrix, pts []pt) []pt {
 	if !p.charge(len(pts)) {
 		return nil
@@ -228,20 +214,13 @@ func (p *player) devicePoints(m typeset.Matrix, pts []pt) []pt {
 	return out
 }
 
-// charge counts n more points against [maxPoints] and the conversion's
-// memory budget, reporting false past either: with a warning past the
-// cap, ending the conversion past the budget.
+// charge charges n more points to the conversion's memory budget, reporting
+// false and ending the conversion past it.
 func (p *player) charge(n int) bool {
-	if n > maxPoints-p.points {
-		p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("paths past %d points were left out", maxPoints))
-		p.done = true
-		return false
-	}
 	if b := limits.BudgetFrom(p.ctx); !b.Take(int64(n), pointCost, "metafile paths") {
 		p.done, p.fatal = true, b.Err()
 		return false
 	}
-	p.points += n
 	p.held += int64(n) * pointCost
 	return true
 }
@@ -1112,8 +1091,8 @@ func (p *player) clipPath(ops []typeset.PathOp, rule typeset.FillRule, mode uint
 
 // save pushes a copy of the device context ([MS-EMF] 2.3.11 SAVEDC).
 func (p *player) save() {
-	if len(p.saved) >= maxSaveDepth {
-		p.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("device contexts saved past %d deep are not kept", maxSaveDepth))
+	if b := limits.BudgetFrom(p.ctx); !b.Take(1, savedCost, "metafile paths") {
+		p.done, p.fatal = true, b.Err()
 		return
 	}
 	c := *p.dc
@@ -1132,7 +1111,13 @@ func (p *player) restore(n int) {
 		return
 	}
 	p.dc = p.saved[idx]
-	p.saved = p.saved[:idx]
+	p.dropSaved(idx)
+}
+
+// dropSaved drops the device contexts saved past the first n.
+func (p *player) dropSaved(n int) {
+	limits.BudgetFrom(p.ctx).Release(int64(len(p.saved)-n) * savedCost)
+	p.saved = p.saved[:n]
 }
 
 // object returns the object table entry i, nil when it lies past the
@@ -1148,7 +1133,7 @@ func (p *player) object(i uint32) *object {
 // [maxObjects].
 func (p *player) put(i uint32, o object) {
 	if i >= maxObjects {
-		p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("objects past index %d are ignored", maxObjects))
+		p.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("an object past the %d an object table holds is ignored", maxObjects))
 		return
 	}
 	for uint32(len(p.objs)) <= i { //nolint:gosec // the table holds at most maxObjects entries

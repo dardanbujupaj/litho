@@ -153,7 +153,7 @@ func TestDisplay_ListItemKeywords(t *testing.T) {
 // builds in one buffer, not by one copy per string.
 func TestContent_AltTextLinear(t *testing.T) {
 	src := `"x" /` + strings.Repeat(` "abcd"`, 4096)
-	toks, _ := parseComponentValues(src)
+	toks, _ := parseComponentValues(src, nil)
 	toks = significant(toks)
 	var alt string
 	allocs := testing.AllocsPerRun(1, func() {

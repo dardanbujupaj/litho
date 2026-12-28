@@ -69,7 +69,7 @@ type Reads struct {
 
 // NewReads returns the Reads of a conversion that read nothing.
 func NewReads() *Reads {
-	return &Reads{documents: newResourceAccount(0), bands: newResourceAccount(0)}
+	return &Reads{documents: newResourceAccount(), bands: newResourceAccount()}
 }
 
 // endDocument drops the pictures of the document laid out last: a file has a

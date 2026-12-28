@@ -7,12 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"  // registers GIF with image.Decode
-	_ "image/jpeg" // registers JPEG with image.Decode
-	_ "image/png"  // registers PNG with image.Decode
 
-	_ "golang.org/x/image/bmp"  // registers BMP with image.Decode
-	_ "golang.org/x/image/tiff" // registers TIFF with image.Decode
 	_ "golang.org/x/image/webp" // registers WebP with image.Decode
 
 	"github.com/gotenberg/litho/pkg/internal/limits"

@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/png"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,8 +49,6 @@ func TestWithRequiredResources_FailsEveryLoadThatFails(t *testing.T) {
 		"bad.ttf":  {Data: []byte("\x00\x01\x00\x00broken")},
 		"face.ttf": {Data: convertTestFont()},
 	}
-	big := requiredBigFS{name: "big.png", size: 33 << 20}
-
 	for _, tc := range []struct {
 		name string
 		src  string
@@ -81,7 +78,6 @@ func TestWithRequiredResources_FailsEveryLoadThatFails(t *testing.T) {
 		{"image of an SVG drawing", `<svg width=10 height=10><image href="gone.png" width=10 height=10 /></svg>`, []HTMLOption{WithResources(files)}, models.WarningPictureUnreadable, "gone.png", true},
 		{"font whose file does not arrive", `<style>@font-face { font-family: F; src: url(gone.ttf) } p { font-family: F }</style><p>x`, []HTMLOption{WithResources(files)}, models.WarningFontNotLoaded, "gone.ttf", true},
 		{"font no text uses", `<style>@font-face { font-family: F; src: url(gone.ttf) }</style><p>x`, []HTMLOption{WithResources(files)}, models.WarningFontNotLoaded, "gone.ttf", true},
-		{"resource past the size cap", `<img src="big.png" alt=x>`, []HTMLOption{WithResources(big)}, models.WarningLimitReached, "big.png", true},
 		{"picture that does not decode", `<img src="bad.png" alt=x>`, []HTMLOption{WithResources(files)}, models.WarningPictureUnreadable, "bad.png", false},
 		{"picture format litho does not read", `<img src="a.jp2" alt=x>`, []HTMLOption{WithResources(files)}, models.WarningPictureFormatUnsupported, "JPEG 2000", false},
 		{"picture past the pixel cap", `<img src="a.png" alt=x>`, []HTMLOption{WithResources(files), WithConvertLimits(models.Limits{MaxImagePixels: 50})}, models.WarningLimitReached, "a.png", false},
@@ -199,36 +195,4 @@ func requiredPNG(t *testing.T, w, h int) []byte {
 		t.Fatal(err)
 	}
 	return b.Bytes()
-}
-
-// requiredBigFS serves one file of size zero bytes, read as it is asked
-// for, so a test reaches the resource cap without holding the file.
-type requiredBigFS struct {
-	name string
-	size int64
-}
-
-func (f requiredBigFS) Open(name string) (fs.File, error) {
-	if name != f.name {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
-	}
-	return &requiredBigFile{name: name, left: f.size}, nil
-}
-
-// requiredBigFile is the file of [requiredBigFS].
-type requiredBigFile struct {
-	name string
-	left int64
-}
-
-func (f *requiredBigFile) Stat() (fs.FileInfo, error) { return fstest.MapFS{f.name: {}}.Stat(f.name) }
-func (*requiredBigFile) Close() error                 { return nil }
-func (f *requiredBigFile) Read(p []byte) (int, error) {
-	if f.left <= 0 {
-		return 0, io.EOF
-	}
-	n := min(int64(len(p)), f.left)
-	clear(p[:n])
-	f.left -= n
-	return int(n), nil // fits int: at most len(p)
 }

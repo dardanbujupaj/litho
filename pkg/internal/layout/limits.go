@@ -6,12 +6,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
-// MaxBoxes bounds the boxes one [Layout] call generates; past it Layout
-// fails with [ErrTooManyBoxes]. Anti-DoS guard, not spec-mandated: a box
-// costs a few hundred bytes and some layout work, and a long book generates
-// a few hundred thousand boxes at most, one per element and text run.
-const MaxBoxes = 1 << 20
-
 // boxCost is what one generated box costs the conversion's memory budget:
 // the box, 640 bytes on a 64-bit platform, and what the layout builds
 // around it, its inline formatting state. The style it holds is charged
@@ -140,23 +134,11 @@ const ctxCheckEvery = 1024
 // guard, not spec-mandated: a tagged document nests a dozen roles.
 const maxStructDepth = 200
 
-// maxLinesPerBlock bounds the line boxes of one block container: the text
-// past it is left out with a warning. Anti-DoS guard, not spec-mandated:
-// 100000 lines fill some two thousand pages, far more than one paragraph or
-// pre block of a real document.
-const maxLinesPerBlock = 100_000
-
 // maxFloats bounds the floats one block formatting context tracks at once:
 // a float past it is laid out where it stands, without excluding the
 // content beside it, with a warning. Anti-DoS guard, not spec-mandated:
 // placing a float scans the floats tracked, and pages hold a handful.
 const maxFloats = 1024
-
-// maxGlyphsPerLine bounds the glyphs one line box draws: the glyphs past it
-// are left out with a warning. Anti-DoS guard, not spec-mandated: a line of
-// text fills a page width with a few hundred glyphs, and a line that never
-// wraps runs off the page anyway.
-const maxGlyphsPerLine = 1 << 16
 
 // maxRelayouts bounds the extra layout passes of one Layout call: the
 // shrink-to-fit fitting of a box beside floats, the second pass of a float
@@ -216,31 +198,20 @@ const maxSpacing = 1000
 // the normal width.
 const maxFontStretch = 1000
 
-// maxPageFragments bounds the fragments, groups included, one page holds:
-// the rest of the page is left out with a warning. It stays below the
-// typeset model's bound of a million. Anti-DoS guard, not
-// spec-mandated: a dense page holds a few thousand.
-const maxPageFragments = 500_000
+// maxSpan bounds the columns and the rows one cell or column asks to span: a
+// larger span counts as this one. It is the bound of the HTML Standard, 4.9.11
+// (65,534 rows; 1,000 columns, which the readers of HTML clamp to), and the
+// table's own rows and columns are bounded by the memory budget alone.
+const maxSpan = 65_534
 
-// maxTableColumns bounds the columns of one table: cells and columns past
-// it are left out with a warning. It is the bound HTML puts on colspan.
-// Anti-DoS guard, not spec-mandated: a page shows a few dozen columns.
-const maxTableColumns = 1000
-
-// maxTableRows bounds the rows of one table: rows past it are left out
-// with a warning. It is the bound HTML puts on rowspan. Anti-DoS guard,
-// not spec-mandated: 65534 rows fill over a thousand pages.
-const maxTableRows = 65_534
-
-// maxTableCells bounds the cells of one table: cells past it are left out
-// with a warning. Anti-DoS guard, not spec-mandated: the largest tables of
-// real documents, reports of tens of thousands of rows, hold a few hundred
-// thousand cells, and every cell is a box counted against [MaxBoxes] too.
-const maxTableCells = 1 << 19
-
-// maxTableSlots bounds the grid of one table, rows times columns, which is
-// also the total area the cells span: the rows past it are left out with a
-// warning. The engine keeps a few words per slot for the grid and the
-// collapsed borders. Anti-DoS guard, not spec-mandated: 2^21 slots are
-// 50000 rows of 40 columns.
-const maxTableSlots = 1 << 21
+// tableSlotCost is what one slot of a table's grid, a row times a column,
+// costs the conversion's memory budget: the index of its cell as the cells are
+// placed and as the grid holds it. collapsedSlotCost is what a table of
+// collapsed borders holds beside it, the two borders of the slot, a [cborder]
+// of 56 bytes each. tableColCost is one column: its [tableCol], its measures
+// and its place.
+const (
+	tableSlotCost     = 8
+	tableColCost      = 256
+	collapsedSlotCost = 2 * 56
+)

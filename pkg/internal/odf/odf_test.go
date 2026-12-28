@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/internal/officetest"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
@@ -271,9 +274,8 @@ func TestStyles_Resolve(t *testing.T) {
 }
 
 // TestOpen_StreamsTheContent pins the streamed parse of a package entry:
-// content.xml holding a comment of random letters past
-// office.MaxXMLTokenBytes is refused as too large, and one with a shorter
-// comment opens.
+// content.xml holding a comment of random letters the memory budget has no
+// room to decode is refused, and one with a shorter comment opens.
 func TestOpen_StreamsTheContent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -281,18 +283,20 @@ func TestOpen_StreamsTheContent(t *testing.T) {
 		pad  int
 		want error
 	}{
-		{"one token past the cap", office.MaxXMLTokenBytes + 1, limits.ErrInputTooLarge},
-		{"under the cap", 1 << 20, nil},
+		{"a token past the budget", 20 << 20, limits.ErrMemoryBudget},
+		{"a token under it", 6 << 20, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+			defer done()
 			r := rand.New(rand.NewPCG(1, 2))
 			noise := make([]byte, tc.pad)
 			for i := range noise {
 				noise[i] = 'a' + byte(r.IntN(26))
 			}
 			content := `<office:document-content ` + ns + `><!--` + string(noise) + `--><office:body/></office:document-content>`
-			p, err := Open(context.Background(), zipOf(t, "mimetype", MimeText, "content.xml", content), Options{})
+			p, err := Open(ctx, zipOf(t, "mimetype", MimeText, "content.xml", content), Options{})
 			if !errors.Is(err, tc.want) || (err == nil && !p.Content.Is(NSOffice, "document-content")) {
 				t.Fatalf("Open = %v; want %v", err, tc.want)
 			}
@@ -443,4 +447,57 @@ func TestParseXML_Depth(t *testing.T) {
 			t.Errorf("%d levels: %v, want MaxConvertDepth", limit+1, err)
 		}
 	}
+}
+
+// TestPackage_ReadsEveryEncryptedEntry reads each of 300 encrypted entries,
+// the pictures of an encrypted document.
+func TestPackage_ReadsEveryEncryptedEntry(t *testing.T) {
+	files := []string{"mimetype", MimeText, "META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`, "content.xml", `<office:document-content ` + ns + `/>`}
+	for i := range 300 {
+		files = append(files, fmt.Sprintf("Pictures/%d.png", i), strconv.Itoa(i))
+	}
+	p, err := Open(t.Context(), officetest.EncryptODF(t, zipOf(t, files...), "pw", officetest.ODFOptions{}), Options{Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 300 {
+		if data, err := p.ReadFile(t.Context(), fmt.Sprintf("Pictures/%d.png", i)); err != nil || string(data) != strconv.Itoa(i) {
+			t.Fatalf("picture %d: %q, %v", i, data, err)
+		}
+	}
+}
+
+// TestParseFile_PaddedEntryIsReadOnce checks that an entry of white space and
+// comments, stored in a thousandth of its bytes, is inflated once however often
+// the document names it, and that reading it sees its context end.
+func TestParseFile_PaddedEntryIsReadOnce(t *testing.T) {
+	t.Parallel()
+	padding := "<!--" + strings.Repeat(" ", 2<<20) + "-->"
+	p, err := Open(t.Context(), zipOf(t, "mimetype", MimeText, "content.xml", minimalContent, "Object 1/content.xml", "<a>"+padding+"<b/></a>", "Object 2/content.xml", "<a>"+padding), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ParseFile(&stopsAfter{t.Context(), 20}, "Object 1/content.xml"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a context that ends: %v", err)
+	}
+	for name, malformed := range map[string]bool{"Object 1/content.xml": false, "Object 2/content.xml": true} {
+		one, err := p.ParseFile(t.Context(), name)
+		two, again := p.ParseFile(t.Context(), "./"+name)
+		if errors.Is(err, office.ErrMalformed) != malformed || one != two || again != err { //nolint:errorlint // the same error, not one like it
+			t.Errorf("%s is read again: %v, then %v", name, err, again)
+		}
+	}
+}
+
+// stopsAfter is a context that ends once its error was asked for n times.
+type stopsAfter struct {
+	context.Context //nolint:containedctx // it is the context
+	n               int
+}
+
+func (s *stopsAfter) Err() error {
+	if s.n--; s.n < 0 {
+		return context.Canceled
+	}
+	return nil
 }

@@ -136,7 +136,7 @@ type Options struct {
 	FractionalFontMetrics bool
 	// Bands are the headers and footers drawn in the top and bottom
 	// margins, in order: on a page two bands of the same margin select,
-	// the later one draws (see [Band]). At most [MaxBands].
+	// the later one draws (see [Band]).
 	Bands []Band
 	// PageCounterStart is the value of the page counter before the first
 	// page: the first page is numbered PageCounterStart + 1, 1 when zero
@@ -168,10 +168,6 @@ type Options struct {
 	// root, as the file path. nil leaves every reference out with a
 	// warning.
 	Resources fs.FS
-	// ResourcesRead is what the caller already read of Resources for this
-	// conversion through [ReadResource], counted against the bytes a
-	// conversion reads in all.
-	ResourcesRead int64
 	// MaxInputBytes caps the source, [DefaultMaxInputBytes] when zero, at
 	// most [limits.MaxConvertInputBytesCeiling].
 	MaxInputBytes int64
@@ -248,10 +244,6 @@ type Options struct {
 	// shadows holds the document's shadow trees, nil for none
 	// ([attachShadows]).
 	shadows *css.Shadows
-	// maxElements caps the elements of the document: [MaxElements] when
-	// zero, which a larger value cannot raise. A test lowers it to hold a
-	// document at the cap without cascading the full count.
-	maxElements int
 }
 
 // CountsPages reports whether the bands or the user style sheets need the page
@@ -273,15 +265,6 @@ func (o Options) CountsPages() bool {
 		lower := strings.ToLower(s)
 		return strings.Contains(lower, "@import") || strings.Contains(lower, "counter") && shows(s)
 	})
-}
-
-// elementCap returns the cap on the elements of the document: o's own when
-// it is set below [MaxElements], [MaxElements] otherwise.
-func (o Options) elementCap() int {
-	if o.maxElements > 0 && o.maxElements < MaxElements {
-		return o.maxElements
-	}
-	return MaxElements
 }
 
 // withDefaults returns o with every zero field set to its default and

@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -94,7 +95,7 @@ func readSource(ctx context.Context, in *office.Source, fonts *text.Fonts, opts 
 	r.locale = opts.Locale
 	r.data = r.data.WithLocale(opts.Locale)
 	doc := r.document(body)
-	if r.err != nil {
+	if r.err != nil || r.stop(limits.BudgetFrom(ctx).Err()) || r.stop(ctx.Err()) {
 		return nil, nil, r.err
 	}
 	return doc, r.warnings, nil

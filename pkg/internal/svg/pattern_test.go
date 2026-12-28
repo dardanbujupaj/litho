@@ -62,17 +62,17 @@ func TestDraw_Patterns(t *testing.T) {
 	}
 }
 
-// TestPatterns_TooManyCellsPaintTheFallback holds a pattern whose tiles
+// TestPatterns_TooManyCellsPaintOneColour holds a pattern whose tiles
 // over its shape pass typeset.MaxTilingCells, a valid but tiny tile that
 // would ask a viewer for 10^16 cells: the shape paints the reference's
-// fallback colour, or nothing without one, with a warning.
-func TestPatterns_TooManyCellsPaintTheFallback(t *testing.T) {
+// fallback colour, or the pattern's own without one, with a warning.
+func TestPatterns_TooManyCellsPaintOneColour(t *testing.T) {
 	t.Parallel()
 	tiny := `<pattern id="p" width="0.000001" height="0.000001" patternUnits="userSpaceOnUse"><rect width="0.0000005" height="0.0000005" fill="red"/></pattern>`
 	for _, tt := range []struct {
 		name, fill string
 		want       [3]uint8
-	}{{"fallback", "url(#p) lime", lime}, {"none", "url(#p)", white}} {
+	}{{"fallback", "url(#p) lime", lime}, {"none", "url(#p)", red}} {
 		d := parse(t, `<svg width="100" height="100">`+tiny+`<rect width="100" height="100" fill="`+tt.fill+`"/></svg>`)
 		checkProbes(t, drawDoc(t, d, 100, 100), 40, []probe{{50, 50, tt.want}})
 		found := false
@@ -86,7 +86,8 @@ func TestPatterns_TooManyCellsPaintTheFallback(t *testing.T) {
 }
 
 // TestPatterns_Bounded holds that patterns painted with patterns stop at
-// maxPatternChain with a warning, that a pattern reached again from its
+// maxPatternChain, where the pattern's own colour stands for it, with a
+// warning, that a pattern reached again from its
 // own content paints nothing there, and that a pattern text fill, which
 // litho does not draw, is reported.
 func TestPatterns_Bounded(t *testing.T) {
@@ -94,7 +95,7 @@ func TestPatterns_Bounded(t *testing.T) {
 	var chain strings.Builder
 	chain.WriteString(`<svg width="10" height="10">`)
 	for i := range maxPatternChain + 2 {
-		fmt.Fprintf(&chain, `<pattern id="p%d" width="5" height="5" patternUnits="userSpaceOnUse"><rect width="5" height="5" fill="url(#p%d)"/></pattern>`, i, i+1)
+		fmt.Fprintf(&chain, `<pattern id="p%d" width="5" height="5" patternUnits="userSpaceOnUse"><path d="M0 0H5V5H0z" fill="url(#p%d)"/><rect width="5" height="5" fill="lime" opacity="0"/></pattern>`, i, i+1)
 	}
 	chain.WriteString(`<rect width="10" height="10" fill="url(#p0)"/></svg>`)
 	self := `<svg width="10" height="10"><pattern id="p" width="5" height="5" patternUnits="userSpaceOnUse"><rect width="5" height="5" fill="url(#p)"/></pattern><rect width="10" height="10" fill="url(#p)"/></svg>`
@@ -105,7 +106,10 @@ func TestPatterns_Bounded(t *testing.T) {
 		quiet     bool
 	}{{"chain", chain.String(), warn.LimitReached, false}, {"self", self, warn.LimitReached, true}, {"text", text, warn.ContentUnsupported, false}} {
 		d := parse(t, tt.src)
-		drawDoc(t, d, 10, 10)
+		img := drawDoc(t, d, 10, 10)
+		if tt.name == "chain" {
+			checkProbes(t, img, 40, []probe{{5, 5, lime}})
+		}
 		ws := d.Warnings()
 		found := false
 		for _, w := range ws {

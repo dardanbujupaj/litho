@@ -69,7 +69,7 @@ type pivotLayout struct {
 func readPivotLines(e *ooxml.Element) []pivotLine {
 	var out []pivotLine
 	for _, i := range e.Kids() {
-		if !i.Is(nsMain, "i") || len(out) >= maxPivotItems {
+		if !i.Is(nsMain, "i") {
 			continue
 		}
 		n := 0
@@ -89,7 +89,7 @@ func readPivotLines(e *ooxml.Element) []pivotLine {
 		default:
 			l.kind = lineSubtotal
 		}
-		l.depth = min(l.depth, maxPivotItems)
+		l.depth = min(l.depth, maxColumns)
 		out = append(out, l)
 	}
 	for k := range out {

@@ -10,12 +10,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxLinks caps the link regions one rendering keeps, the a elements and
-// the links of foreign objects together; past it the rest draw without a
-// link. Anti-DoS guard, not spec-mandated: a diagram links a few dozen of
-// its nodes.
-const maxLinks = 2_000
-
 // maxLinkText caps the characters of a link's description read from the
 // text of its a element. Anti-DoS guard, not spec-mandated: ISO 14289-1,
 // 7.18.5 asks for a description, which a label of a few words gives.
@@ -29,8 +23,7 @@ type region struct {
 }
 
 // anchorOf returns the region an a element n starts, nil when the
-// drawing keeps no links, n names no target, the rendering keeps as many
-// regions as it may, or n is drawn as part of a marker, a pattern or a
+// drawing keeps no links, n names no target, or n is drawn as part of a marker, a pattern or a
 // mask, whose content is painted, not placed (SVG 2, 13.7, 14.3 and CSS
 // Masking 1, 7): no link of theirs leads anywhere.
 func (r *renderer) anchorOf(n *html.Node) *region {
@@ -38,10 +31,11 @@ func (r *renderer) anchorOf(n *html.Node) *region {
 		return nil
 	}
 	uri := r.d.opts.Link(strings.TrimSpace(href(n)))
-	if uri == "" || len(r.links) >= maxLinks {
+	if uri == "" {
 		return nil
 	}
 	g := &region{uri: uri, contents: linkText(n)}
+	r.hold(1, regionCost+int64(len(g.uri)+len(g.contents)))
 	r.links = append(r.links, g)
 	return g
 }
@@ -76,9 +70,6 @@ func (r *renderer) foreignLinks(s sink, l []typeset.Link, x, y, w, h float64, cl
 		return
 	}
 	for _, k := range l {
-		if len(r.links) >= maxLinks {
-			return
-		}
 		x0, y0 := x+float64(k.Rect.X/ptPerPx), y+float64(k.Rect.Y/ptPerPx)
 		x1, y1 := x0+float64(k.Rect.Width/ptPerPx), y0+float64(k.Rect.Height/ptPerPx)
 		if clip {
@@ -86,6 +77,9 @@ func (r *renderer) foreignLinks(s sink, l []typeset.Link, x, y, w, h float64, cl
 		}
 		if !(x1 > x0) || !(y1 > y0) || k.URI == "" {
 			continue
+		}
+		if !r.hold(1, regionCost) {
+			return
 		}
 		g := &region{uri: k.URI, contents: k.Contents}
 		r.mark(sink{ctm: s.ctm}, bbox{x0: x0, y0: y0, x1: x1, y1: y1, ok: true}, g)

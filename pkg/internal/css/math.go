@@ -253,7 +253,7 @@ func scriptLevel(v string) (string, bool) {
 // token, as a mathsize attribute must be (MathML Core, 2.1.5): the
 // font-size keywords and MathML 3's small, normal and big are not.
 func lengthPercentage(v string) bool {
-	toks, _ := parseComponentValues(v)
+	toks, _ := parseComponentValues(v, nil)
 	toks = significant(toks)
 	if len(toks) != 1 {
 		return false

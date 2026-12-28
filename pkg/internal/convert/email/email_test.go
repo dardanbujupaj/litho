@@ -9,6 +9,7 @@ import (
 
 	htmlconv "github.com/gotenberg/litho/pkg/internal/convert/html"
 	mail "github.com/gotenberg/litho/pkg/internal/email"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
@@ -43,31 +44,57 @@ func TestWriteText(t *testing.T) {
 		{"markup is text", mail.Section{Text: "<b>&"}, "<p>&lt;b&gt;&amp;</p>"},
 		{"quotes", mail.Section{Text: "x\n> a\n>> b\n> > c\n>d\ny"}, "<p>x</p><blockquote><p>a</p><blockquote><p>b\nc</p></blockquote><p>d</p></blockquote><p>y</p>"},
 		{"links", mail.Section{Text: `see (http://a.example/x_(y)), https://b.example/?a=1&b="2" xhttp://c.example http:// end`}, `<p>see (<a href="http://a.example/x_(y)">http://a.example/x_(y)</a>), <a href="https://b.example/?a=1&amp;b=">https://b.example/?a=1&amp;b=</a>&#34;2&#34; xhttp://c.example http:// end</p>`},
+		{"no links", mail.Section{Text: "xhttp://a.example http://:x)( http https://[ http://b.example)))"}, `<p>xhttp://a.example http://:x)( http https://[ <a href="http://b.example">http://b.example</a>)))</p>`},
 		{"flowed", mail.Section{Flowed: true, Text: "one \ntwo\n  three\n> q \n> r\n-- \nme"}, "<p>one two\n three</p><blockquote><p>q r</p></blockquote><p>-- \nme</p>"},
 		{"flowed, spaces deleted", mail.Section{Flowed: true, DelSp: true, Text: "on \ne"}, "<p>one</p>"},
 	} {
-		var b strings.Builder
-		n := 0
-		writeText(&b, tc.s, &n)
+		var b page
+		if err := writeText(&b, tc.s); err != nil {
+			t.Fatal(err)
+		}
 		if got := b.String(); got != tc.want {
 			t.Errorf("%s:\n%s\nwant\n%s", tc.name, got, tc.want)
 		}
 	}
 }
 
-// TestWriteText_Caps passes the caps on the elements and the quotes.
-func TestWriteText_Caps(t *testing.T) {
-	var b strings.Builder
-	n := 0
-	writeText(&b, mail.Section{Text: strings.Repeat("http://a.example\n\n", maxTextElements)}, &n)
-	if n > maxTextElements+1 || strings.Count(b.String(), "http://a.example") < maxTextElements {
-		t.Errorf("%d elements", n)
+// TestWriteLinked_OnePass reads a line of a million addresses that do not read
+// once, and one of as many brackets after an address.
+func TestWriteLinked_OnePass(t *testing.T) {
+	for _, line := range []string{strings.Repeat("http://:x", 1_000_000), "http://a.example/" + strings.Repeat(")", 1_000_000)} {
+		var b page
+		writeLinked(&b, line)
+		if b.Len() < len(line) {
+			t.Errorf("%d bytes of %d", b.Len(), len(line))
+		}
 	}
-	b.Reset()
-	n = 0
-	writeText(&b, mail.Section{Text: strings.Repeat(">", 1000) + " x"}, &n)
+}
+
+// TestWriteText_Quotes draws no more bars than leave room beside them.
+func TestWriteText_Quotes(t *testing.T) {
+	var b page
+	if err := writeText(&b, mail.Section{Text: strings.Repeat(">", 1000) + " x"}); err != nil {
+		t.Fatal(err)
+	}
 	if got := strings.Count(b.String(), "<blockquote>"); got != maxQuoteDepth {
 		t.Errorf("%d quotes", got)
+	}
+}
+
+// TestBodyHTML_ChargesItsMarkup writes a text of many paragraphs whole, and
+// fails one whose markup passes the memory limit.
+func TestBodyHTML_ChargesItsMarkup(t *testing.T) {
+	const n = 150_000
+	m := &mail.Message{Body: []mail.Section{{Text: strings.Repeat("http://a.example\n\n", n)}}}
+	src, _, err := bodyHTML(t.Context(), m)
+	if err != nil || strings.Count(src, "<p><a ") != n {
+		t.Errorf("%d links: %v", strings.Count(src, "<p><a "), err)
+	}
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 32 << 20})
+	defer done()
+	quotes := &mail.Message{Body: []mail.Section{{Text: strings.Repeat(strings.Repeat(">", maxQuoteDepth)+"x\n\n", 100_000)}}}
+	if _, _, err := bodyHTML(ctx, quotes); limits.Field(err) != "MaxConvertMemoryBytes" || mem.Held() > 32<<20 {
+		t.Errorf("quotes past the memory: %v", err)
 	}
 }
 

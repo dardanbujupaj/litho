@@ -167,8 +167,8 @@ func TestRender_OfficeBubbleSizeLabels(t *testing.T) {
 // TestValueText_OfficeGeneralElevenCharacters holds a General data label
 // value to eleven characters under OfficeRules.
 func TestValueText_OfficeGeneralElevenCharacters(t *testing.T) {
-	office := &renderer{c: &Chart{Rules: OfficeRules}}
-	lo := &renderer{c: &Chart{}}
+	office := &renderer{ctx: context.Background(), c: &Chart{Rules: OfficeRules}}
+	lo := &renderer{ctx: context.Background(), c: &Chart{}}
 	for _, tc := range []struct {
 		v          float64
 		code, want string

@@ -67,8 +67,8 @@ func (r *reader) workbook(main string, root *ooxml.Element, doc *sheet.Document,
 		if !s.Is(nsMain, "sheet") {
 			continue
 		}
-		if len(doc.Sheets) >= maxSheets {
-			return fmt.Errorf("%w: more than %d sheets", limits.ErrInputTooLarge, maxSheets)
+		if err := sheet.ChargeSheet(limits.BudgetFrom(r.ctx)); err != nil {
+			return err
 		}
 		index := len(doc.Sheets)
 		sh := &sheet.Sheet{Name: attr(s, "name")}
@@ -120,16 +120,15 @@ func (r *reader) workbook(main string, root *ooxml.Element, doc *sheet.Document,
 // its columns. An area naming another sheet than its own is skipped.
 func (r *reader) applyNames(names []sheet.DefinedName, index int, sh *sheet.Sheet) {
 	for _, n := range names {
-		sheets, areas := sheetAreas(n.Formula)
-		for i, a := range areas {
+		for name, a := range sheetAreas(n.Formula) {
 			owner := n.Sheet
-			if sheets[i] != "" {
-				if n.Sheet >= 0 && !strings.EqualFold(sheets[i], sh.Name) && n.Sheet == index {
+			if name != "" {
+				if n.Sheet >= 0 && !strings.EqualFold(name, sh.Name) && n.Sheet == index {
 					continue
 				}
 				if n.Sheet < 0 {
 					owner = -1
-					if strings.EqualFold(sheets[i], sh.Name) {
+					if strings.EqualFold(name, sh.Name) {
 						owner = index
 					}
 				}
@@ -144,16 +143,13 @@ func (r *reader) applyNames(names []sheet.DefinedName, index int, sh *sheet.Shee
 
 // printedSheets returns which of the sheet elements of sheets print under
 // opts ([sheet.Printed]), by their names and states (ECMA-376 Part 1,
-// 18.2.19: state hidden or veryHidden), past maxSheets none.
+// 18.2.19: state hidden or veryHidden).
 func printedSheets(sheets *ooxml.Element, opts office.Options) ([]bool, error) {
 	var names []string
 	var hidden []bool
 	for _, s := range sheets.Kids() {
 		if !s.Is(nsMain, "sheet") {
 			continue
-		}
-		if len(names) >= maxSheets {
-			break
 		}
 		names = append(names, attr(s, "name"))
 		state := attr(s, "state")

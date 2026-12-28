@@ -99,16 +99,28 @@ func TestUnder_SameBytesOnEveryArchitecture(t *testing.T) {
 	}
 }
 
+// TestUnder_PagePixelsSpent checks that effects past the page's pixels are
+// drawn coarser, over the same area, and say so.
 func TestUnder_PagePixelsSpent(t *testing.T) {
-	var px effect.Page
+	var px, fresh effect.Page
 	for px.Take(effect.Resolution{W: 1 << 13, H: 1 << 13}) {
 	}
 	frags, notes, err := Under(context.Background(), square(), every(), &px)
-	if err != nil || !notes.Skipped {
-		t.Errorf("notes %+v, error %v, want the effects skipped", notes, err)
+	if err != nil || !notes.Reduced {
+		t.Errorf("notes %+v, error %v, want the effects reduced", notes, err)
 	}
-	if len(frags) != 0 {
-		t.Errorf("%d fragments past the page's pixels, want none", len(frags))
+	want, _, err := Under(context.Background(), square(), every(), &fresh)
+	if err != nil || len(frags) != len(want) {
+		t.Fatalf("%d fragments past the page's pixels, want %d (%v)", len(frags), len(want), err)
+	}
+	for i := range frags {
+		got, full := frags[i].(*typeset.Image), want[i].(*typeset.Image)
+		if n := got.Source.Width * got.Source.Height; n > 1<<12 {
+			t.Errorf("effect %d takes %d pixels, want at most 4096", i, n)
+		}
+		if math.Abs(got.Rect.X-full.Rect.X) > 0.01 || math.Abs(got.Rect.Width-full.Rect.Width) > full.Rect.Width/20 {
+			t.Errorf("effect %d covers %v, want about %v", i, got.Rect, full.Rect)
+		}
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -196,13 +195,13 @@ func TestConvert_ReadsACompressedSVG(t *testing.T) {
 }
 
 // TestConvert_RefusesCompressedSVGs checks the .svgz files that fail: one
-// cut short, one past the source cap or package svg's own once expanded,
+// cut short, one past the source cap once expanded,
 // and compressed markup that is no SVG, of any size.
 func TestConvert_RefusesCompressedSVGs(t *testing.T) {
 	t.Parallel()
 	const root = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">`
 	packed := compress(t, []byte(root+"</svg>"))
-	filler := strings.Repeat(" ", svg.MaxSourceBytes)
+	filler := strings.Repeat(" ", 16<<20)
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -212,7 +211,6 @@ func TestConvert_RefusesCompressedSVGs(t *testing.T) {
 	}{
 		{"cut", packed[:len(packed)-8], Options{}, office.ErrMalformed, "gzip-compressed SVG"},
 		{"past the source cap", compress(t, []byte(root+filler[:4096]+"</svg>")), Options{MaxInputBytes: 4096}, limits.ErrInputTooLarge, "SVG exceeds"},
-		{"bomb", compress(t, []byte(root+filler)), Options{MaxInputBytes: 1 << 30}, limits.ErrInputTooLarge, "SVG exceeds 16777216 bytes"},
 		{"HTML", compress(t, []byte("<html></html>")), Options{}, office.ErrMalformed, "gzip-compressed data"},
 		{"HTML past the cap", compress(t, []byte("<html>"+filler)), Options{MaxInputBytes: 1 << 30}, office.ErrMalformed, "gzip-compressed data"},
 		{"white space", compress(t, []byte(filler)), Options{}, office.ErrMalformed, "gzip-compressed data"},

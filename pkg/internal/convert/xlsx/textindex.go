@@ -9,19 +9,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxIndexedParagraphs caps the paragraphs of a shape's text that a
-// [textIndex] holds. Anti-DoS guard, not spec-mandated: a text box holds
-// a few paragraphs, and the index costs a few bytes each for as long as
-// the conversion runs, past what [maxShapeRunes] bounds, since an empty
-// paragraph holds no character. Text of more paragraphs keeps to its box
-// ([shapeText.clips]), laid out whole on each page that shows it.
-const maxIndexedParagraphs = 1 << 16
-
 // textIndex is where the paragraphs of a shape's text sit, laid out at
 // one width: a number a paragraph, so that a page lays out only the
 // paragraphs it shows ([shapeText.layout]) and a drawing whose text runs
-// over many pages is not laid out whole on each. It holds at most
-// [maxIndexedParagraphs] paragraphs.
+// over many pages is not laid out whole on each.
 //
 // # Corpus evidence
 //

@@ -63,24 +63,18 @@ func TestFields_OnThePageThatHoldsThem(t *testing.T) {
 	}
 }
 
-// TestFields_CappedPerPage reaches typeset.MaxFieldsPerPage: a page of
-// more controls writes that many fields, and warns of the rest.
-func TestFields_CappedPerPage(t *testing.T) {
+// TestFields_ManyOnAPage checks that a page of thousands of controls writes
+// the field of every one.
+func TestFields_ManyOnAPage(t *testing.T) {
+	const controls = 4097
 	sh := &Sheet{Name: "S", DefaultColumnWidth: 50, DefaultRowHeight: 20, Rows: []Row{{Index: 0, Cells: []Cell{textCell(0, "a", nil)}}}}
 	sh.Page = a4()
-	for i := range typeset.MaxFieldsPerPage + 1 {
+	for i := range controls {
 		sh.Drawings = append(sh.Drawings, fieldDrawing(float64(i%64)*4, float64(i/64)*4, 3, 3))
 	}
 	out := convert(t, newDoc(sh), office.Options{FormFields: true})
-	if n := len(out.Pages[0].Fields); n != typeset.MaxFieldsPerPage {
-		t.Errorf("%d fields, want the cap", n)
-	}
-	warned := false
-	for _, w := range out.Warnings {
-		warned = warned || w.Code == warn.LimitReached
-	}
-	if !warned {
-		t.Error("no warning past the cap")
+	if n := len(out.Pages[0].Fields); n != controls || len(out.Warnings) != 0 {
+		t.Errorf("%d fields, want %d; warnings %v", n, controls, out.Warnings)
 	}
 }
 

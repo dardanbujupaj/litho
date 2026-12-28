@@ -1,12 +1,10 @@
 package formula
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
 	mt "github.com/gotenberg/litho/pkg/internal/typography/mathtable"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // The span bounds of the HTML Standard's algorithm for processing rows
@@ -17,11 +15,11 @@ const (
 	maxRowSpan = 65534
 )
 
-// maxTableSlots bounds the slots, rows times columns, a table's spans
-// reach. Anti-DoS guard, not spec-mandated: a span is up to 1000
-// columns and 65534 rows, and the slots are a grid in memory; real
-// matrices hold tens of slots.
-const maxTableSlots = 1 << 20
+// tableSlotCost is what one slot of a table, a row times a column its spans
+// reach, costs the conversion's memory budget while the table is laid out: the
+// mark that it is taken, and the time to set it, a span being up to 1,000
+// columns and 65,534 rows.
+const tableSlotCost = 8
 
 // tableCell is one cell of an mtable laid out.
 type tableCell struct {
@@ -49,22 +47,29 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 	slot := func(r, c int) bool {
 		return r < len(occupied) && c < len(occupied[r]) && occupied[r][c]
 	}
-	take := func(r, c int) {
+	var held int64
+	defer func() { l.mem.Release(held) }()
+	// take marks the slots of row r from column c to end, false once the
+	// budget refuses them.
+	take := func(r, c, end int) bool {
 		for len(occupied) <= r {
 			occupied = append(occupied, nil)
 		}
-		for len(occupied[r]) <= c {
-			occupied[r] = append(occupied[r], false)
+		if n := int64(end-len(occupied[r])) * tableSlotCost; n > 0 {
+			if err := l.mem.Charge(n, "a formula's table"); err != nil {
+				l.fail(err)
+				return false
+			}
+			held += n
+			occupied[r] = append(occupied[r], make([]bool, end-len(occupied[r]))...)
 		}
-		occupied[r][c] = true
+		for ; c < end; c++ {
+			occupied[r][c] = true
+		}
+		return true
 	}
 	kids, index := inFlow(e)
-	total := 0
 	for ri, r := range kids {
-		if total >= MaxTableCells {
-			l.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("formula table cells past the first %d were left out", MaxTableCells))
-			break
-		}
 		if !l.admit(depth + 1) {
 			break
 		}
@@ -77,13 +82,9 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 		}
 		col := 0
 		for ci, ce := range rowKids {
-			if total >= MaxTableCells {
-				break
-			}
 			if !l.admit(depth + 2) {
 				break
 			}
-			total++
 			for slot(ri, col) {
 				col++
 			}
@@ -102,13 +103,9 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 				cell.rowSpan = len(kids) - ri
 			}
 			cell.rowSpan = max(1, min(cell.rowSpan, len(kids)-ri))
-			if (ri+cell.rowSpan)*(col+cell.colSpan) > maxTableSlots {
-				l.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("formula table spans past %d slots were drawn as one cell", maxTableSlots))
-				cell.rowSpan, cell.colSpan = 1, 1
-			}
 			for dr := range cell.rowSpan {
-				for dc := range cell.colSpan {
-					take(ri+dr, col+dc)
+				if !take(ri+dr, col, col+cell.colSpan) {
+					return &box{}
 				}
 			}
 			col += cell.colSpan

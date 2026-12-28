@@ -1,6 +1,7 @@
 package chart
 
 import (
+	"context"
 	"math"
 	"slices"
 	"strconv"
@@ -358,12 +359,12 @@ func (rd *renderer) trendlines(g *Group, x, y *dim) {
 	var paths []typeset.Fragment
 	var labels []func()
 	for _, s := range g.Series {
-		if len(s.Trendlines) == 0 {
+		if len(s.Trendlines) == 0 || rd.ctx.Err() != nil {
 			continue
 		}
 		vals, cats := rd.data(s.Values), rd.data(s.Categories)
 		xAt := xValues(cats)
-		n := min(vals.Len(), MaxPoints)
+		n := vals.Len()
 		xs, ys := make([]float64, n), make([]float64, n)
 		for j := range n {
 			xs[j], ys[j] = math.NaN(), math.NaN()
@@ -380,6 +381,9 @@ func (rd *renderer) trendlines(g *Group, x, y *dim) {
 			}
 		}
 		for _, t := range s.Trendlines {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			st := rd.trendStroke(g, s, t).compose()
 			if st == nil {
 				continue
@@ -430,11 +434,11 @@ func (rd *renderer) trendlines(g *Group, x, y *dim) {
 //     trendline reaches 24.05 two forward, run their axis to 30 in Excel,
 //     the border rule's interval past 25; litho/pptx: chart-scatter-bubble's
 //     x values up to 8.8, a trendline 1 forward, run to 12 in PowerPoint.
-func officeTrendRange(s *Series, vals, cats Data, x, y *dim) {
+func officeTrendRange(ctx context.Context, s *Series, vals, cats Data, x, y *dim) {
 	if len(s.Trendlines) == 0 {
 		return
 	}
-	n := min(vals.Len(), MaxPoints)
+	n := vals.Len()
 	xs, ys := make([]float64, n), make([]float64, n)
 	xAt := xValues(cats)
 	for j := range n {
@@ -447,7 +451,7 @@ func officeTrendRange(s *Series, vals, cats Data, x, y *dim) {
 		}
 	}
 	for _, t := range s.Trendlines {
-		if t.Kind == TrendMovingAverage {
+		if t.Kind == TrendMovingAverage || ctx.Err() != nil {
 			continue
 		}
 		for _, p := range trendCurve(t, xs, ys) {

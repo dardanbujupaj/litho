@@ -1,6 +1,7 @@
 package ods
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func TestLiveValues(t *testing.T) {
 		{Index: 1, Hidden: true, Cells: []sheet.Cell{num(0, 2), num(1, 20)}},
 		{Index: 2, Cells: []sheet.Cell{num(0, 3), num(1, 30)}},
 	}}
-	r := &reader{doc: &sheet.Document{Sheets: []*sheet.Sheet{sh}}}
+	r := &reader{ctx: context.Background(), doc: &sheet.Document{Sheets: []*sheet.Sheet{sh}}}
 	if v := r.liveValues("S.A1:S.A3", true); len(v) != 2 || v[1].Number != 3 {
 		t.Errorf("visible values %v, want 1 and 3", v)
 	}
@@ -60,7 +61,7 @@ func TestLinkAxisFormats(t *testing.T) {
 			{Kind: chart.CategoryAxis, SourceLinked: true},
 			{Kind: chart.ValueAxis, SourceLinked: true, Format: "saved"},
 		}}
-		r := &reader{doc: &sheet.Document{Sheets: []*sheet.Sheet{sh}}}
+		r := &reader{ctx: context.Background(), doc: &sheet.Document{Sheets: []*sheet.Sheet{sh}}}
 		r.linkAxisFormats(c, true)
 		if got := c.Axes[1].Format; got != tt.want {
 			t.Errorf("hidden %v: format %q, want %q", tt.hidden, got, tt.want)
@@ -88,7 +89,7 @@ func TestLinkAxisFormats_PercentStacked(t *testing.T) {
 			{Kind: chart.CategoryAxis, SourceLinked: true},
 			{Kind: chart.ValueAxis, SourceLinked: true, Format: "0.00 %"},
 		}}
-		r := &reader{doc: &sheet.Document{Sheets: []*sheet.Sheet{sh}}}
+		r := &reader{ctx: context.Background(), doc: &sheet.Document{Sheets: []*sheet.Sheet{sh}}}
 		r.linkAxisFormats(c, true)
 		if got := c.Axes[1].Format; got != tt.want {
 			t.Errorf("grouping %v: format %q, want %q", tt.grouping, got, tt.want)

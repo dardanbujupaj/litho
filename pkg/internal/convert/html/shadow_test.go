@@ -119,20 +119,14 @@ func TestShadow_Bounded(t *testing.T) {
 	}
 }
 
-func TestShadow_CountsTowardTheElementCap(t *testing.T) {
+func TestShadow_IsCharged(t *testing.T) {
 	t.Parallel()
 	// The elements of a shadow tree are the document's, detached from its
-	// tree: the cap and the budget count them.
+	// tree: the budget counts them.
 	src := `<!DOCTYPE html><div><template shadowrootmode="open"><b></b><b></b><b></b><b></b></template></div>`
 	doc, _, shadows, err := parseDocument(context.Background(), src)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := scanDocument(t.Context(), doc, shadows, documentURL, 7); !errors.Is(err, ErrTooManyElements) {
-		t.Errorf("scan under a cap of 7: %v, want ErrTooManyElements", err)
-	}
-	if _, err := scanDocument(t.Context(), doc, shadows, documentURL, 8); err != nil {
-		t.Errorf("scan under a cap of 8: %v", err)
 	}
 	plain, _ := treeCost(doc)
 	charged, err := chargeTree(t.Context(), doc, shadows, len(src))

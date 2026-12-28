@@ -3,7 +3,10 @@ package sheet
 import (
 	"context"
 	"fmt"
+	"iter"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,9 +20,15 @@ import (
 // (ECMA-376 Part 1, 18.3.1.73 and 18.3.1.13). An index past them is
 // ignored. Anti-DoS guard as much as a format limit: every loop over rows
 // or columns is bounded by them.
+//
+// endlessSize takes the place of both for a [Document.Endless] book:
+// 16,777,216. A conversion fails long before it: that many rows of a line
+// make over 200,000 pages, more than Limits.MaxConvertPages may ask for, and
+// each cell is charged to the memory budget.
 const (
-	maxRows    = 1 << 20
-	maxColumns = 1 << 14
+	maxRows     = 1 << 20
+	maxColumns  = 1 << 14
+	endlessSize = 1 << 24
 )
 
 // maxSide is the largest column width or row height honoured, in points.
@@ -58,12 +67,16 @@ type grid struct {
 	// points ([builder.excelHeadings]).
 	headW, headH float64
 	// merges maps the top-left cell of each merge to it; covered marks
-	// every other cell of a merge.
+	// every other cell of a merge, and merged finds the merges of a row.
 	merges  map[[2]int]Range
 	covered map[[2]int][2]int
+	merged  rowIndex
 	// largeMerges counts the merges past maxMergeCells, each drawn as its
 	// top-left cell.
 	largeMerges int
+	// rowEnd and colEnd bound the rows and columns: maxRows and maxColumns,
+	// or endlessSize.
+	rowEnd, colEnd int
 	// rowOrder lists the indexes of rows with cells, rising.
 	rowOrder []int
 	// colPrefix and rowPrefix are the running sums of the printed column
@@ -83,11 +96,14 @@ type grid struct {
 	// cond is the sheet's conditional formatting, nil for none.
 	cond *conditions
 	// need measures the room a text cell needs on one line, nil for no
-	// measuring; overflowBudget counts down the cells it may measure.
-	need           func(r, c int, cell *Cell) float64
-	overflowBudget int
+	// measuring.
+	need func(r, c int, cell *Cell) float64
+	// ctx is the conversion's, which the grid does not outlive.
+	ctx context.Context
 	// overflows caches the last column each text cell reaches.
 	overflows map[[2]int]int
+	// drawnParts is the cells of each drawing ([grid.drawn]).
+	drawnParts [][]Range
 	// reached caches the box each drawing's Reach returned
 	// ([grid.paintedBox]), nil until the first.
 	reached map[*Drawing]reachedBox
@@ -106,9 +122,12 @@ func newGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 // are charged to the budget ctx carries.
 func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 	g := &grid{
-		sh: sh, doc: doc, defW: sh.DefaultColumnWidth, defH: sh.DefaultRowHeight,
+		ctx: ctx, sh: sh, doc: doc, defW: sh.DefaultColumnWidth, defH: sh.DefaultRowHeight,
 		rows: map[int]*Row{}, heights: map[int]float64{}, drops: map[int]float64{}, overflows: map[[2]int]int{}, merges: map[[2]int]Range{}, covered: map[[2]int][2]int{},
-		headW: headingWidth, headH: headingHeight,
+		headW: headingWidth, headH: headingHeight, rowEnd: maxRows, colEnd: maxColumns,
+	}
+	if doc.Endless {
+		g.rowEnd, g.colEnd = endlessSize, endlessSize
 	}
 	if !numeric.Positive(g.defW) || g.defW > maxSide {
 		g.defW = defaultColumnWidth
@@ -118,7 +137,7 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 	}
 	for i := range sh.Rows {
 		r := &sh.Rows[i]
-		if r.Index < 0 || r.Index >= maxRows {
+		if r.Index < 0 || r.Index >= g.rowEnd {
 			continue
 		}
 		if _, ok := g.rows[r.Index]; ok {
@@ -163,6 +182,8 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 			break
 		}
 	}
+	merges := slices.Collect(maps.Values(g.merges))
+	g.merged = newRowIndex(len(merges), func(i int) Range { return merges[i] })
 	return g
 }
 
@@ -359,6 +380,22 @@ func (g *grid) cell(r, c int) *Cell {
 	return nil
 }
 
+// stored returns the cells of rg the file holds, each at its row and column,
+// row by row.
+func (g *grid) stored(rg Range) iter.Seq2[[2]int, *Cell] {
+	return func(yield func([2]int, *Cell) bool) {
+		for i := sort.SearchInts(g.rowOrder, rg.FirstRow); i < len(g.rowOrder) && g.rowOrder[i] <= rg.LastRow; i++ {
+			r := g.rowOrder[i]
+			cells := g.rows[r].Cells
+			for j := sort.Search(len(cells), func(j int) bool { return cells[j].Column >= rg.FirstColumn }); j < len(cells) && cells[j].Column <= rg.LastColumn; j++ {
+				if !yield([2]int{r, cells[j].Column}, &cells[j]) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // hasContent reports a cell that shows something: a value, or its text.
 func hasContent(c *Cell) bool {
 	return c != nil && (c.Value.Kind != Empty || len(c.Runs) > 0)
@@ -517,7 +554,7 @@ func (g *grid) usedRange(ctx context.Context, single bool) (Range, bool) {
 		row := g.rows[ri]
 		for i := range row.Cells {
 			c := &row.Cells[i]
-			if c.Column < 0 || c.Column >= maxColumns {
+			if c.Column < 0 || c.Column >= g.colEnd {
 				continue
 			}
 			recordLast = max(recordLast, c.Column)

@@ -15,11 +15,12 @@ import (
 // Notes say what drawing a source's effects left out or drew coarser
 // than its rule.
 type Notes struct {
-	// Skipped reports an effect left out because the effects drawn before
-	// it hold the pixels [effect.MaxPagePixels] allows.
+	// Skipped is never set: an effect past the pixels a page or a document
+	// allows is Reduced.
 	Skipped bool
 	// Reduced reports an effect drawn at a lower resolution than its rule
-	// gives, past the pixels [effect.MaxPixels] allows a bitmap.
+	// gives: past the pixels [effect.MaxPixels] allows a bitmap, or once the
+	// effects before it hold the pixels [effect.Page] allows.
 	Reduced bool
 }
 
@@ -343,8 +344,7 @@ func coverArea(ctx context.Context, paths []effect.Path, area typeset.Rect, m ty
 
 // planArea returns the resolution and grid of an effect over b grown by pad
 // points, blurred by sigma. A zero resolution draws nothing: an empty
-// effect, or one the page's pixels refuse, which the notes say with a
-// resolution the engine's cap lowered.
+// effect. The notes say when a cap lowered it.
 func planArea(b typeset.Rect, sigma, pad float64, pixels *effect.Page) (effect.Resolution, effect.Grid, Notes) {
 	if !numeric.Finite(b.X) || !numeric.Finite(b.Y) || !(b.Width >= 0) || !(b.Height >= 0) {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
@@ -354,9 +354,7 @@ func planArea(b typeset.Rect, sigma, pad float64, pixels *effect.Page) (effect.R
 	if !ok {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
 	}
-	if !pixels.Take(res) {
-		return effect.Resolution{}, effect.Grid{}, Notes{Skipped: true}
-	}
+	res = pixels.Fit(res)
 	return res, effect.Grid{X: b.X, Y: b.Y, Scale: res.Scale}, Notes{Reduced: res.Reduced}
 }
 

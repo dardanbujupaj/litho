@@ -39,9 +39,6 @@ func parseVariationSettings(v []token, _ *declCtx) (any, bool) {
 		return []VariationSetting(nil), true
 	}
 	parts := splitCommas(v)
-	if len(parts) > maxFeatureSettings {
-		return nil, false
-	}
 	out := make([]VariationSetting, 0, len(parts))
 	for _, part := range parts {
 		p := significant(part)

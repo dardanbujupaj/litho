@@ -10,41 +10,15 @@ import "github.com/gotenberg/litho/pkg/internal/limits"
 // stream and a /Kids entry.
 const maxPages = limits.MaxConvertPagesCeiling
 
-// maxFragmentsPerPage caps the fragments of one page, nested group content
-// and links included. Anti-DoS guard, not spec-mandated. A dense page set as
-// one run per word holds a few thousand fragments, and a page of 100k glyphs
-// drawn one glyph per run still fits ten times over.
-const maxFragmentsPerPage = 1_000_000
-
 // maxPaletteEntries caps the colours of a [Text.Palette]: a CPAL palette
 // counts its entries in 16 bits (OpenType, CPAL), so no font indexes
 // past it.
 const maxPaletteEntries = 1 << 16
 
-// maxGlyphsPerRun caps the glyphs of one [Text] run. Anti-DoS guard, not
-// spec-mandated. A run is a line or a paragraph in practice; a page of 100k
-// glyphs written as a single run still fits ten times over.
-const maxGlyphsPerRun = 1_000_000
-
-// maxOpsPerPath caps the operators of one [Path] or clip. Anti-DoS guard,
-// not spec-mandated. A detailed map outline or a chart polyline holds tens
-// of thousands of segments; a million leaves room for generated art.
-const maxOpsPerPath = 1_000_000
-
-// maxDashEntries caps the dash array of one [Stroke]. Anti-DoS guard, not
-// spec-mandated: ISO 32000-1, 8.4.3.6 sets no length, and real dash patterns
-// hold two to six entries.
-const maxDashEntries = 1024
-
 // maxGroupDepth caps the nesting of [Group] fragments at
 // [limits.MaxGroupDepth], which says why. Real layouts nest a handful of
 // levels.
 const maxGroupDepth = limits.MaxGroupDepth
-
-// maxOutlineEntries caps the entries of the outline, at every level.
-// Anti-DoS guard, not spec-mandated. A 2000-page report with a heading per
-// half page holds a few thousand entries.
-const maxOutlineEntries = 100_000
 
 // MaxStructElems caps the elements of the structure tree:
 // [Document.Validate] refuses a tree with more, and a [Stream] writes its
@@ -114,14 +88,14 @@ func FittedPageLimit(v Version) float64 {
 	return maxFittedPageSize
 }
 
-// maxShadingStops caps the stops of one [Shading]. Anti-DoS guard, not
+// MaxShadingStops caps the stops of one [Shading]. Anti-DoS guard, not
 // spec-mandated: ISO 32000-1, 7.10.4 sets no bound on a stitching
 // function's subfunctions, and Write emits one per pair of stops. litho's
 // own renderer compiles at most 1024 functions for one function object, so
 // a shading of 1024 stops, 1023 segments under the stitching function,
 // still renders with it. A CSS gradient holds a handful of stops, and a
 // repeating one unrolled over its box a few hundred.
-const maxShadingStops = 1024
+const MaxShadingStops = 1024
 
 // validateCheck is how many fragments, structure elements or outline
 // entries [Document.Validate] checks between two checks of the context.

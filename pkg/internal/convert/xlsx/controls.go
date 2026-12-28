@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gotenberg/litho/pkg/internal/convert/formfield"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -24,14 +24,6 @@ const relVMLDrawing = "http://schemas.openxmlformats.org/officeDocument/2006/rel
 // nsExcelVML is the namespace of the Excel data of a VML shape (ECMA-376
 // Part 4, 14.4 x:ClientData).
 const nsExcelVML = "urn:schemas-microsoft-com:office:excel"
-
-// maxControls caps the form controls and embedded objects read from one
-// sheet. Anti-DoS guard, not spec-mandated: a form holds a few dozen.
-const maxControls = 1024
-
-// maxCaptionRunes caps the characters of a control's caption. Anti-DoS
-// guard, not spec-mandated: a caption is a short label.
-const maxCaptionRunes = 512
 
 // controlKind is a kind of form control (ECMA-376 Part 4, 14.4.2.3
 // ObjectType, ST_ObjectType).
@@ -136,7 +128,7 @@ func (w *sheetReader) controls(id string) error {
 	group := ""
 	types := map[string]*ooxml.Element{}
 	for _, sp := range root.Kids() {
-		if sp.Is(ooxml.NSV, "shapetype") && len(types) < maxControls {
+		if sp.Is(ooxml.NSV, "shapetype") {
 			types[attr(sp, "id")] = sp
 		}
 		cd := sp.Child(nsExcelVML, "ClientData")
@@ -156,10 +148,6 @@ func (w *sheetReader) controls(id string) error {
 		if !ok {
 			continue
 		}
-		if n >= maxControls || len(w.sh.Drawings) >= maxDrawings {
-			r.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("sheet %q holds more than %d form controls and embedded objects: the rest are left out", warn.Shown(w.sh.Name), maxControls))
-			break
-		}
 		n++
 		if object {
 			d := sheet.Drawing{From: r.printedAnchor(from), Name: attr(sp, "id")}
@@ -178,9 +166,6 @@ func (w *sheetReader) controls(id string) error {
 				group = fmt.Sprintf("Option Buttons %d", n)
 			}
 			d.Field = w.controlField(c, cd, n, group)
-			if d.Field != nil && formfield.Bound(&d.Field.Field) {
-				r.warn(warn.LimitReached, warn.Omitted, formfield.CutMessage)
-			}
 		}
 		w.sh.Drawings = append(w.sh.Drawings, d)
 	}
@@ -228,9 +213,6 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 		var b strings.Builder
 		collectText(tb, &b, 0)
 		c.caption = strings.Join(strings.Fields(b.String()), " ")
-		if r := []rune(c.caption); len(r) > maxCaptionRunes {
-			c.caption = string(r[:maxCaptionRunes])
-		}
 		if f := tb.Find("", "font"); f != nil {
 			if v := strings.TrimSpace(attr(f, "face")); v != "" {
 				c.family = v
@@ -266,7 +248,7 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 
 // collectText appends the character data under e.
 func collectText(e *ooxml.Element, b *strings.Builder, depth int) {
-	if depth > ooxml.MaxDepth || b.Len() > 4*maxCaptionRunes {
+	if depth > ooxml.MaxDepth {
 		return
 	}
 	b.WriteString(e.Text)
@@ -600,11 +582,6 @@ func filled(ops []typeset.PathOp, c typeset.Color) *typeset.Path {
 	return &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: c}}
 }
 
-// maxListItems bounds the items a list or a drop-down's field lists from
-// its range. Anti-DoS guard, not spec-mandated: the range is the file's
-// to choose, and a list a reader scrolls holds tens of items.
-const maxListItems = 1024
-
 // excelNames are the names Excel gives a control of each kind a field
 // takes, before its number on the sheet.
 var excelNames = map[controlKind]string{ctrlCheckbox: "Check Box", ctrlRadio: "Option Button", ctrlDrop: "Drop Down", ctrlList: "List Box"} // a read-only table of Excel's control names.
@@ -673,18 +650,27 @@ func (w *sheetReader) controlField(c *control, cd *ooxml.Element, n int, group s
 	return nil
 }
 
-// listItems returns the text of the cells of the range ref of the sheet,
-// row by row, at most [maxListItems].
+// listItems returns the text of the cells of the range ref of the sheet, row
+// by row, up to the last row that holds one: the range may name a column
+// whole. Each is charged as an option of its field.
 func (w *sheetReader) listItems(ref string) []string {
 	rg, ok := rangeRef(ref)
-	if !ok {
+	if !ok || len(w.sh.Rows) == 0 {
 		return nil
 	}
+	mem := limits.BudgetFrom(w.r.ctx)
 	var out []string
-	for row := rg.FirstRow; row <= rg.LastRow && len(out) < maxListItems; row++ {
-		for col := rg.FirstColumn; col <= rg.LastColumn && len(out) < maxListItems; col++ {
+	for row := rg.FirstRow; row <= min(rg.LastRow, w.sh.Rows[len(w.sh.Rows)-1].Index); row++ {
+		if !mem.Take(int64(rg.LastColumn-rg.FirstColumn+1), listItemCost, "the items of a list") {
+			return nil
+		}
+		for col := rg.FirstColumn; col <= rg.LastColumn; col++ {
 			out = append(out, w.cellText(row, col))
 		}
 	}
 	return out
 }
+
+// listItemCost is what an item of a list costs the memory budget besides the
+// text of its cell: its string, here and in the field.
+const listItemCost = 32

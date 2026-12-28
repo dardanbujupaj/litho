@@ -76,7 +76,7 @@ func (d *document) loadEmbeddedFace(set *office.EmbeddedFonts, fontPart string, 
 	if !ok || rel.External {
 		return fmt.Errorf("no font part for relationship %q", warn.Shown(id))
 	}
-	data, err := d.pkg.Read(rel.Target)
+	data, err := d.pkg.Read(d.ctx, rel.Target)
 	if err != nil {
 		return err
 	}

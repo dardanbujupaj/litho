@@ -36,7 +36,6 @@ type counterState struct {
 	// created lists, per open level, the names that level created, in
 	// order, so closing the level drops them.
 	created [][]string
-	live    int
 	// quoteDepth is the nesting of open-quote and close-quote (CSS
 	// Generated Content 3, 2.2), which the walk carries in document order.
 	quoteDepth int
@@ -76,7 +75,7 @@ func (c *counterState) leave(names []string) {
 			continue
 		}
 		c.byName[name] = s[:k-1]
-		c.live--
+
 		if lvl > 0 {
 			created := c.created[lvl-1]
 			for i := len(created) - 1; i >= 0; i-- {
@@ -105,7 +104,6 @@ func (c *counterState) close() {
 		s := c.byName[name]
 		if k := len(s); k > 0 && s[k-1].level == lvl {
 			c.byName[name] = s[:k-1]
-			c.live--
 		}
 	}
 	c.created = c.created[:lvl-1]
@@ -122,22 +120,17 @@ func (c *counterState) innermost(name string) *counterInst {
 
 // instantiate creates a counter named name on the current element (CSS
 // Lists 3, 4.5, instantiate a counter): it replaces an instance the
-// element or a previous sibling created. It reports false when
-// maxCounters is reached.
+// element or a previous sibling created. It reports whether it is one more.
 func (c *counterState) instantiate(name string, value int, reversed bool) bool {
 	lvl := c.level()
 	if in := c.innermost(name); in != nil && in.level == lvl {
 		in.value, in.reversed = value, reversed
-		return true
-	}
-	if c.live >= maxCounters {
 		return false
 	}
 	if c.byName == nil {
 		c.byName = map[string][]counterInst{}
 	}
 	c.byName[name] = append(c.byName[name], counterInst{value: value, reversed: reversed, level: lvl})
-	c.live++
 	c.pushed = append(c.pushed, name)
 	if lvl > 0 {
 		c.created[lvl-1] = append(c.created[lvl-1], name)
@@ -179,8 +172,8 @@ func (b *builder) applyCounters(n *dom.Node, st *css.Style) int {
 			"counter-reset, counter-increment and counter-set of the page counter on an element do not number the pages; in an @page rule they do")
 	}
 	inst := func(name string, v int, rev bool) {
-		if !c.instantiate(name, clampCounter(v), rev) {
-			b.warnOnce(warn.LimitReached, warn.Approximated, "counters", fmt.Sprintf("more than %d counters in scope; the others were left out", maxCounters))
+		if c.instantiate(name, clampCounter(v), rev) {
+			b.hold(counterCost)
 		}
 	}
 	for _, op := range st.CounterReset {
@@ -453,12 +446,11 @@ func (b *builder) namedMarker(st, ms *css.Style, v int) *layout.Node {
 func (b *builder) generate(ctx context.Context, n *dom.Node, ps *css.Style) []*layout.Node {
 	var out []*layout.Node
 	var sb strings.Builder
-	cut := false
+	b.hold(generatedCost)
 	write := func(s string) {
-		if room := maxGeneratedBytes - sb.Len(); len(s) > room {
-			s, cut = s[:max(room, 0)], true
+		if b.hold(int64(len(s))) {
+			sb.WriteString(s)
 		}
-		sb.WriteString(s)
 	}
 	// segs are the page counter items of the text being joined.
 	var segs []pagedText
@@ -475,7 +467,7 @@ func (b *builder) generate(ctx context.Context, n *dom.Node, ps *css.Style) []*l
 		segs = nil
 	}
 	paged := func(it css.ContentItem, start int, defined bool) {
-		if (it.Text == pageCounter || it.Text == pagesCounter || b.band && it.Text == lastPageCounter && !defined) && !cut {
+		if it.Text == pageCounter || it.Text == pagesCounter || b.band && it.Text == lastPageCounter && !defined {
 			segs = append(segs, pagedText{start: start, end: sb.Len(), item: it})
 		}
 	}
@@ -541,18 +533,13 @@ func (b *builder) generate(ctx context.Context, n *dom.Node, ps *css.Style) []*l
 			// string() shows the named string of the page a running
 			// element or a band is drawn on, as in a page-margin box (CSS
 			// GCPM 3, 1.1.2), and nothing in the flow.
-			if !cut {
-				segs = append(segs, pagedText{start: sb.Len(), end: sb.Len(), item: it})
-			}
+			segs = append(segs, pagedText{start: sb.Len(), end: sb.Len(), item: it})
 		case css.ItemElement, css.ItemContent:
 			// element() generates content in a page-margin box alone,
 			// content() in string-set alone (CSS GCPM 3, 1).
 		}
 	}
 	flush()
-	if cut {
-		b.warnOnce(warn.LimitReached, warn.Omitted, "text", fmt.Sprintf("generated content past %d bytes was left out", maxGeneratedBytes))
-	}
 	return out
 }
 

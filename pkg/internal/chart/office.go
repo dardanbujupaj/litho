@@ -209,7 +209,7 @@ func (rd *renderer) pieLabelled(g *Group) bool {
 		series = series[:1]
 	}
 	for _, s := range series {
-		for j := range min(rd.data(s.Values).Len(), MaxPoints) {
+		for j := range rd.data(s.Values).Len() {
 			if rd.labelsAt(g, s, j).Any() {
 				return true
 			}
@@ -270,7 +270,7 @@ func (rd *renderer) officeLabelledPie(g *Group) bool {
 	}
 	sized := false
 	for _, s := range series {
-		for j := range min(rd.data(s.Values).Len(), MaxPoints) {
+		for j := range rd.data(s.Values).Len() {
 			lb := rd.labelsAt(g, s, j)
 			if !lb.Any() || lb.Layout != nil {
 				continue
@@ -309,7 +309,7 @@ func (rd *renderer) officeInsidePie(g *Group) bool {
 	}
 	s := g.Series[0]
 	inside := false
-	for j := range min(rd.data(s.Values).Len(), MaxPoints) {
+	for j := range rd.data(s.Values).Len() {
 		lb := rd.labelsAt(g, s, j)
 		if !lb.Any() || lb.Layout != nil {
 			continue
@@ -975,11 +975,11 @@ func (rd *renderer) officeLabelCount(d *dim, st TextStyle, slot float64, unturne
 	}
 	n := min(d.n, len(d.names))
 	if !unturned || n <= 1 {
-		return 1
+		return d.labelStride()
 	}
 	room := float64(float64(n) * slot)
 	widest := 0.0
-	for i := range n {
+	for i := 0; i < n; i += d.labelStride() {
 		if b := rd.measure(d.names[i], st, 0); b == nil || b.w <= widest {
 			// A label no wider than the widest word holds no wider word.
 			continue
@@ -991,7 +991,7 @@ func (rd *renderer) officeLabelCount(d *dim, st TextStyle, slot float64, unturne
 		}
 	}
 	if widest <= 0 {
-		return 1
+		return d.labelStride()
 	}
 	k := numeric.ClampInt(math.Floor((room+0.01)/widest), 1, n)
 	return (n + k - 1) / k

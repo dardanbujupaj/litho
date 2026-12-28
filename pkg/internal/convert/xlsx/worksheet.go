@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,18 +109,13 @@ type sheetReader struct {
 	// blocksOf what they are of.
 	blocks   []float64
 	blocksOf blockKey
-	// arrays are the ranges of the array formulas read so far that reach
-	// the row being read (18.3.1.40 f, t array, ref).
-	arrays []sheet.Range
+	// arrayEnd is, for each column, the row after the last that the ranges of
+	// the array formulas read so far reach in it (18.3.1.40 f, t array, ref).
+	arrayEnd []int
 }
 
-// maxArrayFormulas caps the array formula ranges a sheet keeps while its
-// rows are read. Anti-DoS guard, not spec-mandated: a range is dropped
-// once the rows pass it, and a sheet holds a few at a time.
-const maxArrayFormulas = 1 << 12
-
 // arrayMember reports whether the cell at row and col lies in the range
-// of an array formula read before it, outside its anchor cell.
+// of an array formula read before it.
 //
 // # Corpus evidence
 //
@@ -129,26 +125,13 @@ const maxArrayFormulas = 1 << 12
 //     cells while the fixture stored them as shared strings, where Excel's
 //     own files store them as formula strings (t="str"), which print.
 func (w *sheetReader) arrayMember(row, col int) bool {
-	keep := w.arrays[:0]
-	in := false
-	for _, a := range w.arrays {
-		if a.LastRow < row {
-			continue
-		}
-		keep = append(keep, a)
-		if row >= a.FirstRow && col >= a.FirstColumn && col <= a.LastColumn && (row != a.FirstRow || col != a.FirstColumn) {
-			in = true
-		}
-	}
-	w.arrays = keep
-	return in
+	return col < len(w.arrayEnd) && row < w.arrayEnd[col]
 }
 
-// maxCachedFormulas caps the formulas with a cached result a workbook
-// recalculates. Anti-DoS guard, not spec-mandated: a million formulas
-// cover the largest workbooks LibreOffice opens in reasonable time; the
-// cells past it show their cached results.
-const maxCachedFormulas = 1_000_000
+// cachedFormulaCost is what a formula with a cached result costs the memory
+// budget besides its cell: its place among those the workbook recalculates or
+// clears ([reader.keepCachedResults]).
+const cachedFormulaCost = 64
 
 // hidesZeros reports a sheet view that leaves the cells holding the
 // number zero blank (ECMA-376 Part 1, 18.3.1.87 sheetView showZeros,
@@ -461,10 +444,6 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			if !ok {
 				continue
 			}
-			r.cells++
-			if r.cells > sheet.MaxCells {
-				return sheet.TooManyCells()
-			}
 			if err := sheet.ChargeCells(limits.BudgetFrom(r.ctx), 1); err != nil {
 				return err
 			}
@@ -543,14 +522,20 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 		cell.Style = r.style(0)
 	}
 	v := c.Child(nsMain, "v")
-	if f := c.Child(nsMain, "f"); attr(f, "t") == "array" && len(w.arrays) < maxArrayFormulas {
+	member := w.arrayMember(row.Index, col)
+	if f := c.Child(nsMain, "f"); attr(f, "t") == "array" {
 		if a, ok := rangeRef(attr(f, "ref")); ok && a.FirstRow == row.Index && a.FirstColumn == col {
-			w.arrays = append(w.arrays, a)
+			for i := len(w.arrayEnd); i <= a.LastColumn; i++ {
+				w.arrayEnd = append(w.arrayEnd, 0)
+			}
+			for i := a.FirstColumn; i <= a.LastColumn; i++ {
+				w.arrayEnd[i] = max(w.arrayEnd[i], a.LastRow+1)
+			}
 		}
 	}
 	switch t := attr(c, "t"); t {
 	case "s", "inlineStr":
-		if (v != nil || c.Child(nsMain, "is") != nil) && w.arrayMember(row.Index, col) {
+		if (v != nil || c.Child(nsMain, "is") != nil) && member {
 			// A cell of an array formula's range holds the formula's
 			// result; Excel prints one that stores a string constant
 			// there as #VALUE!.
@@ -571,8 +556,7 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 		}
 	case "str":
 		if v != nil {
-			rt := r.richTextOf(v.Text)
-			cell.Value = sheet.Value{Kind: sheet.Text, Text: rt}
+			cell.Value = sheet.Value{Kind: sheet.Text, Text: decodeXString(v.Text)}
 		}
 	case "b":
 		if v != nil {
@@ -629,10 +613,11 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 			if t := attr(c, "t"); (t == "" || t == "n") && cell.Value.Kind == sheet.Number && cell.Value.Number != 0 {
 				r.calculated = true
 			}
-			if cell.Formula != "" && len(r.cachedFormulas) < maxCachedFormulas {
+			if cell.Formula != "" {
 				if r.cachedFormulas == nil {
 					r.cachedFormulas = map[[3]int]bool{}
 				}
+				limits.BudgetFrom(r.ctx).Take(1, cachedFormulaCost, "formulas")
 				r.cachedFormulas[[3]int{w.index, row.Index, col}] = true
 			} else {
 				cell.Formula = ""
@@ -698,15 +683,6 @@ func hyperlinkFormula(f string) (string, bool) {
 	return target, target != ""
 }
 
-// richTextOf decodes the text of a formula's cached string value.
-func (r *reader) richTextOf(s string) string {
-	s = decodeXString(s)
-	if n := []rune(s); len(n) > maxCellRunes {
-		s = string(n[:maxCellRunes])
-	}
-	return s
-}
-
 // maxFormulaRunes caps the formula text kept for a cell, in characters.
 // Anti-DoS guard, not spec-mandated: Excel stops at 8,192 characters.
 const maxFormulaRunes = 8192
@@ -767,20 +743,42 @@ func isoSerial(s string) (float64, bool) {
 	return 0, false
 }
 
-// maxHyperlinkCells caps the cells one hyperlink element marks. Anti-DoS
-// guard, not spec-mandated: a link covers a cell or a merged range.
-const maxHyperlinkCells = 4096
+// hyperlinkRowsPerCheck is how many rows the sheet's hyperlinks visit between
+// two checks of the context: each may cover the sheet.
+const hyperlinkRowsPerCheck = 1 << 16
 
 // hyperlinks reads the sheet's hyperlinks (ECMA-376 Part 1, 18.3.1.47)
 // onto the cells of their range that hold a value: an external target
 // through its relationship, its location appended after a #; a location
 // alone, a place in the workbook ("Sheet2!A1"), as # and the location,
 // which the builder resolves to the page that cell prints on, as
-// LibreOffice links it.
+// LibreOffice links it. The last link over a cell is its own, before the one
+// its formula makes. The links are read from the last, and those over many rows
+// pass over the rows a later link over the same columns already gave its cells,
+// so links that lie on one another cost no more than one.
 func (w *sheetReader) hyperlinks(e *ooxml.Element) {
 	r, sh := w.r, w.sh
+	links := e.Kids()
+	if len(links) == 0 {
+		return
+	}
+	formulas := map[*sheet.Cell]string{}
+	for i := range sh.Rows {
+		for j := range sh.Rows[i].Cells {
+			if c := &sh.Rows[i].Cells[j]; c.Href != "" {
+				formulas[c], c.Href = c.Href, ""
+			}
+		}
+	}
+	defer func() {
+		for c, href := range formulas {
+			c.Href = cmp.Or(c.Href, href)
+		}
+	}()
+	given := givenRows{mem: limits.BudgetFrom(r.ctx), rows: len(sh.Rows)}
+	defer given.release()
 	visits := 0
-	for _, h := range e.Kids() {
+	for _, h := range slices.Backward(links) {
 		if !h.Is(nsMain, "hyperlink") {
 			continue
 		}
@@ -803,18 +801,89 @@ func (w *sheetReader) hyperlinks(e *ooxml.Element) {
 		if target == "" {
 			continue
 		}
-		n := 0
 		rows := sh.Rows
-		for at := sort.Search(len(rows), func(i int) bool { return rows[i].Index >= rg.FirstRow }); at < len(rows) && rows[at].Index <= rg.LastRow && n < maxHyperlinkCells; at++ {
-			if visits++; visits > maxHyperlinkRows {
+		first := sort.Search(len(rows), func(i int) bool { return rows[i].Index >= rg.FirstRow })
+		end := sort.Search(len(rows), func(i int) bool { return rows[i].Index > rg.LastRow })
+		next := given.of(rg, end-first)
+		for at := next.from(first); at < end; at = next.from(at + 1) {
+			next.give(at)
+			if visits++; visits%hyperlinkRowsPerCheck == 0 && r.ctx.Err() != nil {
 				return
 			}
 			cells := rows[at].Cells
 			for i := columnIndex(cells, rg.FirstColumn); i < len(cells) && cells[i].Column <= rg.LastColumn; i++ {
-				cells[i].Href = target
-				n++
+				if cells[i].Href == "" {
+					cells[i].Href = target
+				}
 			}
 		}
+	}
+}
+
+// givenRows holds, for the columns of each link over more than [fewRows] rows,
+// the rows whose cells have their link.
+type givenRows struct {
+	mem   *limits.Budget
+	rows  int
+	spans map[[2]int]nextRows
+}
+
+// fewRows is how many rows a link covers without looking for those that have
+// their link.
+const fewRows = 16
+
+// of returns the rows of the link over rg, which covers n of them, nil for a
+// link of few rows and once the memory of the conversion is spent.
+func (g *givenRows) of(rg sheet.Range, n int) nextRows {
+	if n <= fewRows {
+		return nil
+	}
+	k := [2]int{rg.FirstColumn, rg.LastColumn}
+	if s, ok := g.spans[k]; ok {
+		return s
+	}
+	if !g.mem.Take(int64(g.rows), rowIndexCost, "hyperlinks") {
+		return nil
+	}
+	if g.spans == nil {
+		g.spans = map[[2]int]nextRows{}
+	}
+	s := make(nextRows, g.rows)
+	g.spans[k] = s
+	return s
+}
+
+// release gives back the memory of the rows.
+func (g *givenRows) release() {
+	g.mem.Release(int64(len(g.spans)) * int64(g.rows) * rowIndexCost)
+}
+
+// rowIndexCost is what a row of [nextRows] holds.
+const rowIndexCost = 4
+
+// nextRows leads from each row that has its link towards the next one that has
+// none, by how far it lies, 0 for a row without: a union-find of the runs of
+// rows. A nil one leads from each row to itself.
+type nextRows []int32
+
+// from returns the first row at or after at that has no link.
+func (n nextRows) from(at int) int {
+	end := at
+	for end < len(n) && n[end] > 0 {
+		end += int(n[end])
+	}
+	for at < end && at < len(n) {
+		step := int(n[at])
+		n[at] = int32(end - at) //nolint:gosec // fits int32: a sheet has 1,048,576 rows
+		at += step
+	}
+	return end
+}
+
+// give records that the row at has its link.
+func (n nextRows) give(at int) {
+	if n != nil {
+		n[at] = 1
 	}
 }
 
@@ -840,7 +909,7 @@ func (w *sheetReader) namedPlace(loc string) string {
 		if d.Sheet >= 0 && d.Sheet != w.index {
 			continue
 		}
-		if sheets, areas := sheetAreas(d.Formula); len(areas) == 1 && sheets[0] != "" {
+		if _, _, ok := onlyArea(d.Formula); ok {
 			if d.Sheet == w.index {
 				return d.Formula
 			}
@@ -850,16 +919,6 @@ func (w *sheetReader) namedPlace(loc string) string {
 	return cmp.Or(found, loc)
 }
 
-// maxHyperlinkRows caps the rows a sheet's hyperlinks visit in all.
-// Anti-DoS guard, not spec-mandated: a link covers a cell or a merged
-// range, and four million rows cover Excel's 65,530 links a sheet of 64
-// rows each.
-const maxHyperlinkRows = 1 << 22
-
-// maxBreaks caps the manual page breaks of one axis. Anti-DoS guard, not
-// spec-mandated: Excel holds at most 1,026 breaks a sheet.
-const maxBreaks = 1 << 12
-
 // breaks reads a rowBreaks or colBreaks element (ECMA-376 Part 1,
 // 18.3.1.74, 18.3.1.14): the manual breaks, each the index of the row or
 // column that starts a page, rising, as LibreOffice reads them (a break
@@ -868,9 +927,6 @@ func breaks(e *ooxml.Element, limit int) []int {
 	var out []int
 	seen := map[int]bool{}
 	for _, b := range e.Kids() {
-		if len(out) >= maxBreaks {
-			break
-		}
 		if !b.Is(nsMain, "brk") {
 			continue
 		}

@@ -112,9 +112,9 @@ type Info struct {
 // that budget while they live. Read returns an error wrapping
 // [ErrMalformed] for bytes that do not read as their format,
 // [ErrUnsupported] for a variant this package does not read, one
-// wrapping limits.ErrPictureTooLarge for a picture past the pixel cap that
-// cannot be read reduced (a PNG or JPEG one is read reduced, and its
-// [Picture.Reduction] says so),
+// wrapping limits.ErrPictureLimit, which ends the conversion, for a picture
+// past the pixel cap that cannot be read reduced (a PNG or JPEG one is read
+// reduced, and its [Picture.Reduction] says so),
 // limits.ErrTooManyPages past o.MaxPictures, the budget's refusal, fn's
 // error, and ctx's error when ctx ends first. An SVG file is not read
 // here: it fails with [ErrUnsupported].
@@ -129,17 +129,17 @@ func Read(ctx context.Context, data []byte, f Format, o Options, fn func(*Pictur
 		return readJPEGFile(ctx, data, &o, fn)
 	}
 	info, err := readOther(ctx, data, f, &o, fn)
-	return info, unreducible(err, f)
+	return info, unreducible(ctx, err, f)
 }
 
-// unreducible adds to err, the pixel cap's refusal of a picture of format f
-// that is never read reduced, the reason. Any other error is returned as it
-// is.
-func unreducible(err error, f Format) error {
+// unreducible ends the conversion ([limits.Budget.RefusePicture]) for err,
+// the pixel cap's refusal of a picture of format f that is never read
+// reduced. Any other error is returned as it is.
+func unreducible(ctx context.Context, err error, f Format) error {
 	if errors.Is(err, limits.ErrPictureTooLarge) {
-		return fmt.Errorf("%w (%w: a %s picture is neither read by rows nor scaled by its decoder)", err, ErrUnreducible, f)
+		err = fmt.Errorf("%w (%w: a %s picture is neither read by rows nor scaled by its decoder)", err, ErrUnreducible, f)
 	}
-	return err
+	return limits.BudgetFrom(ctx).RefusePicture(err)
 }
 
 // readOther is [Read] for a format other than PNG and JPEG: its pictures
@@ -184,9 +184,14 @@ func decoded(ctx context.Context, w, h int, m color.Model, decode func() (image.
 }
 
 // checkSize checks a picture of w by h pixels against the pixel cap of
-// ctx's budget before anything of it is allocated.
+// ctx's budget before anything of it is allocated. One without pixels is
+// malformed.
 func checkSize(ctx context.Context, w, h int) error {
-	return limits.BudgetFrom(ctx).CheckPicture(w, h)
+	err := limits.BudgetFrom(ctx).CheckPicture(w, h)
+	if errors.Is(err, limits.ErrPictureEmpty) {
+		return fmt.Errorf("%w: %w", ErrMalformed, err)
+	}
+	return err
 }
 
 // malformed wraps err, a decoder's, in [ErrMalformed] with what was read,
@@ -202,12 +207,14 @@ func malformed(what string, err error) error {
 // it with o, giving back what the reduced picture was charged once it is
 // written. tooLarge is the pixel cap's refusal for a picture past it, nil
 // for one the budget cannot hold decoded. A picture past the cap that
-// cannot be read reduced fails with tooLarge and the reason.
+// cannot be read reduced ends the conversion.
 func reducedSource(ctx context.Context, data []byte, tooLarge error, o encodeOptions) (*Picture, error) {
 	img, red, charged, err := ReadReduced(ctx, data)
 	if err != nil {
-		if tooLarge != nil && !limits.Stops(err) {
-			return nil, fmt.Errorf("%w: %w", tooLarge, err)
+		if tooLarge != nil && errors.Is(err, ErrUnreducible) {
+			// Within the cap, and past what the decoder reads on this
+			// platform: no limit raises it.
+			err = limits.BudgetFrom(ctx).Refuse(fmt.Errorf("%w: %w: %w", limits.ErrInputTooLarge, tooLarge, err))
 		}
 		return nil, err
 	}

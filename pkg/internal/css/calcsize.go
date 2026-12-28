@@ -28,11 +28,11 @@ package css
 //     font-size and line-height.
 
 // maxCalcSizeNodes caps the nodes of a calc-size() calculation once each
-// size keyword is replaced by its basis: 1024, as [maxCalcNodes]. Nested
+// size keyword is replaced by its basis: 1024. Nested
 // bases multiply the nodes a size keyword stands for. Anti-DoS guard, not
 // spec-mandated: CSS Sizing 4, 7.2.1 lets the substitution fail past a
 // limit the user agent defines.
-const maxCalcSizeNodes = maxCalcNodes
+const maxCalcSizeNodes = 1024
 
 // isCalcSize reports a calc-size() function.
 func isCalcSize(t *token) bool {

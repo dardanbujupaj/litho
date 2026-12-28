@@ -1,6 +1,8 @@
 package xlsx
 
 import (
+	"context"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -15,14 +17,6 @@ import (
 const (
 	nsX14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
 	nsXM  = "http://schemas.microsoft.com/office/excel/2006/main"
-)
-
-// maxCondFormats caps the conditional formats of a sheet, and
-// maxCondRules the rules of one. Anti-DoS guard, not spec-mandated: a
-// sheet holds a few dozen formats of a few rules each.
-const (
-	maxCondFormats = 1024
-	maxCondRules   = 64
 )
 
 // conditionalFormats reads the sheet's conditional formats (ECMA-376
@@ -41,16 +35,14 @@ const (
 // is a threshold given by a formula.
 func (w *sheetReader) conditionalFormats(root *ooxml.Element) {
 	ext := w.dataBarExtensions(root)
-	n := 0
 	add := func(cf *ooxml.Element, ranges []sheet.Range, ns cfNames) {
-		if n >= maxCondFormats || len(ranges) == 0 {
+		if len(ranges) == 0 || w.r.ctx.Err() != nil {
 			return
 		}
-		n++
 		w.readsCell = false
 		f := formulaFormat{w: w, el: cf, ranges: ranges, ext: ext, ns: ns, cond: len(w.sh.Conditional)}
 		rules, refs := f.rules()
-		waits := sheet.RangeFormulas(w.sh, ranges)
+		waits := sheet.RangeFormulas(w.r.ctx, w.sh, ranges)
 		if waits || refs || w.readsCell {
 			w.r.formulaFormats = append(w.r.formulaFormats, f)
 		}
@@ -87,9 +79,6 @@ type formulaFormat struct {
 func (f *formulaFormat) rules() (rules []sheet.Rule, refs bool) {
 	w := f.w
 	for _, e := range f.el.Kids() {
-		if len(rules) >= maxCondRules {
-			break
-		}
 		if !e.Is(f.ns.rule, "cfRule") {
 			continue
 		}
@@ -103,9 +92,7 @@ func (f *formulaFormat) rules() (rules []sheet.Rule, refs bool) {
 		for _, op := range ops {
 			refs = true
 			op.sh, op.cond, op.rule = w.sh, f.cond, len(rules)
-			if len(w.r.pending) < maxCondFormats*maxCondRules {
-				w.r.pending = append(w.r.pending, op)
-			}
+			w.r.pending = append(w.r.pending, op)
 		}
 		rules = append(rules, rule)
 	}
@@ -262,7 +249,7 @@ func (w *sheetReader) cfRule(e *ooxml.Element, ranges []sheet.Range, ext *dataBa
 			// The top percent holds for the share of the range's values
 			// that many: the rank is that share of their count, truncated
 			// (ScConditionEntry::IsTopNPercent).
-			rank = float64(int(float64(len(sheet.RangeNumbers(w.sh, ranges))) * rank / 100))
+			rank = float64(int(float64(len(sheet.RangeNumbers(w.r.ctx, w.sh, ranges))) * rank / 100))
 		}
 		rule.Values = []sheet.Value{{Kind: sheet.Number, Number: rank}}
 	case "aboveAverage":
@@ -287,7 +274,7 @@ func (w *sheetReader) cfRule(e *ooxml.Element, ranges []sheet.Range, ext *dataBa
 		}
 		vals, ok := w.cfvos(cs, ns.rule, "val", ranges)
 		if !ok || len(vals) != len(rule.Scale) {
-			if !numbered(w.sh, ranges) {
+			if !numbered(w.r.ctx, w.sh, ranges) {
 				return rule, nil, false
 			}
 			rule.Kind, rule.Formula = sheet.RuleExpression, "colorScale"
@@ -310,7 +297,7 @@ func (w *sheetReader) cfRule(e *ooxml.Element, ranges []sheet.Range, ext *dataBa
 		}
 		vals, ok := w.cfvos(src, cfvoNS, valAttr, ranges)
 		if !ok || len(vals) != 2 {
-			if !numbered(w.sh, ranges) {
+			if !numbered(w.r.ctx, w.sh, ranges) {
 				return rule, nil, false
 			}
 			rule.Kind, rule.Formula = sheet.RuleExpression, "dataBar"
@@ -321,7 +308,7 @@ func (w *sheetReader) cfRule(e *ooxml.Element, ranges []sheet.Range, ext *dataBa
 	case "iconSet":
 		rule.Kind = sheet.RuleIconSet
 		iconSet(&rule, w, e.Child(ns.rule, "iconSet"), ns, ranges)
-		if rule.Icons == "" && !numbered(w.sh, ranges) {
+		if rule.Icons == "" && !numbered(w.r.ctx, w.sh, ranges) {
 			return rule, nil, false
 		}
 	default:
@@ -339,8 +326,8 @@ func (w *sheetReader) cfRule(e *ooxml.Element, ranges []sheet.Range, ext *dataBa
 }
 
 // numbered reports whether the ranges of sh hold a number.
-func numbered(sh *sheet.Sheet, ranges []sheet.Range) bool {
-	return len(sheet.RangeNumbers(sh, ranges)) > 0
+func numbered(ctx context.Context, sh *sheet.Sheet, ranges []sheet.Range) bool {
+	return len(sheet.RangeNumbers(ctx, sh, ranges)) > 0
 }
 
 // cellOperand reads an operand that refers to one cell: an absolute
@@ -374,6 +361,9 @@ func (r *reader) resolveOperands(doc *sheet.Document) {
 	}
 	failed := map[ruleKey]bool{}
 	for _, op := range r.pending {
+		if r.ctx.Err() != nil {
+			return
+		}
 		if op.cond >= len(op.sh.Conditional) || op.rule >= len(op.sh.Conditional[op.cond].Rules) {
 			continue
 		}
@@ -411,9 +401,10 @@ func (r *reader) cellValue(doc *sheet.Document, own *sheet.Sheet, name string, r
 			return sheet.Value{}, false
 		}
 	}
-	for _, rw := range sh.Rows {
+	at := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index >= row })
+	for _, rw := range sh.Rows[at:] {
 		if rw.Index != row {
-			continue
+			break
 		}
 		for _, c := range rw.Cells {
 			if c.Column != col {
@@ -479,7 +470,7 @@ func (w *sheetReader) cfvos(e *ooxml.Element, ns, valAttr string, ranges []sheet
 			typ = "num"
 		}
 		if !read && typ != "num" {
-			nums, read = sheet.RangeNumbers(w.sh, ranges), true
+			nums, read = sheet.RangeNumbers(w.r.ctx, w.sh, ranges), true
 		}
 		t, ok := sheet.Threshold(typ, v, nums)
 		if !ok {
@@ -510,15 +501,12 @@ func (w *sheetReader) dataBarExtensions(root *ooxml.Element) *dataBarExt {
 				continue
 			}
 			for _, cf := range cfs.Kids() {
-				if len(out.formats) >= maxCondFormats {
-					break
-				}
 				if !cf.Is(nsX14, "conditionalFormatting") {
 					continue
 				}
 				out.formats = append(out.formats, cf)
 				for _, rule := range cf.Kids() {
-					if db := rule.Child(nsX14, "dataBar"); rule.Is(nsX14, "cfRule") && db != nil && len(out.bars) < maxCondFormats {
+					if db := rule.Child(nsX14, "dataBar"); rule.Is(nsX14, "cfRule") && db != nil {
 						out.bars[attr(rule, "id")] = db
 					}
 				}

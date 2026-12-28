@@ -101,7 +101,7 @@ func TestFontSize_MonospaceQuirk(t *testing.T) {
 func TestFontFamily_QuotedGenericNamesAFamily(t *testing.T) {
 	t.Parallel()
 	for src, want := range map[string]string{`"fantasy"`: `"fantasy"`, `'Cursive'`: `"Cursive"`, `fantasy`: `fantasy`, `"Arial"`: `Arial`} {
-		v, _ := parseComponentValues(src)
+		v, _ := parseComponentValues(src, nil)
 		got, ok := parseFontFamily(significant(v), nil)
 		if l, isList := got.([]string); !ok || !isList || len(l) != 1 || l[0] != want {
 			t.Errorf("font-family: %s = %q, want %q", src, got, want)

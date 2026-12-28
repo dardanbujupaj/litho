@@ -514,16 +514,9 @@ func (e *engine) uprightLayer(l *css.BackgroundLayer, pic *Picture, sl bgSlice, 
 	area, clip := uprightRect(wm, cx, cy, sl.area), uprightRect(wm, cx, cy, sl.clip)
 	pic = naturalPicture(pic, area.Width, area.Height)
 	tiles := e.tiles(l, pic, area, clip, y)
-	var frags []typeset.Fragment
-	for i, t := range tiles {
-		f := e.pictureFrag(pic, t, nil)
-		if f == nil {
-			break
-		}
-		if i == 0 && pic.Vector != nil {
-			tiles = e.vectorTiles(tiles, fragNodes(f), y)
-		}
-		frags = append(frags, f)
+	frags := make([]typeset.Fragment, 0, len(tiles))
+	for _, t := range tiles {
+		frags = append(frags, t.frag)
 	}
 	if len(frags) == 0 {
 		return nil

@@ -46,10 +46,23 @@ func CheckedBox(el *Element) bool {
 	return el.A(NSForm, "state") == "checked"
 }
 
-// maxAnnotationSpaces bounds the spaces one text:s of an annotation
-// writes. Anti-DoS guard, not spec-mandated: text:c is an unbounded count,
-// and a comment holds a few sentences.
-const maxAnnotationSpaces = 10_000
+// maxRunSpaces bounds the spaces the text:s elements of one text written
+// whole, a comment's paragraph or a dimension line's, make in all: past
+// it each makes one, so the words are all read, closer together. Anti-DoS
+// guard, not spec-mandated: text:c is an unbounded count, and such a text
+// holds a few sentences.
+const maxRunSpaces = 10_000
+
+// writeSpaces writes the spaces of the text:s element el to sb, taking
+// those past the first from left, what [maxRunSpaces] leaves.
+func writeSpaces(sb *strings.Builder, el *Element, left *int) {
+	sb.WriteByte(' ')
+	if n, err := intconv.Atoi(el.A(NSText, "c")); err == nil && n > 1 {
+		more := min(n-1, *left)
+		sb.WriteString(strings.Repeat(" ", more))
+		*left -= more
+	}
+}
 
 // AnnotationText returns the text of an office:annotation's paragraphs
 // (ODF 1.3, Part 3, 14.1), one a line, its lists' paragraphs included: a
@@ -66,7 +79,8 @@ func AnnotationText(e *Element) string {
 			switch {
 			case k.Is(NSText, "p"), k.Is(NSText, "h"):
 				var sb strings.Builder
-				annotationRun(k, &sb, depth+1)
+				left := maxRunSpaces
+				annotationRun(k, &sb, &left, depth+1)
 				paras = append(paras, sb.String())
 			case k.Is(NSText, "list"), k.Is(NSText, "list-item"), k.Is(NSText, "list-header"):
 				walk(k, depth+1)
@@ -77,8 +91,9 @@ func AnnotationText(e *Element) string {
 	return strings.Join(paras, "\n")
 }
 
-// annotationRun writes the inline content of el to sb.
-func annotationRun(el *Element, sb *strings.Builder, depth int) {
+// annotationRun writes the inline content of el to sb, its spaces taken
+// from left ([writeSpaces]).
+func annotationRun(el *Element, sb *strings.Builder, left *int, depth int) {
 	if depth > MaxDepth {
 		return
 	}
@@ -87,17 +102,13 @@ func annotationRun(el *Element, sb *strings.Builder, depth int) {
 		case k.IsText():
 			sb.WriteString(k.Text)
 		case k.Is(NSText, "s"):
-			n := 1
-			if v, err := intconv.Atoi(k.A(NSText, "c")); err == nil && v > 1 {
-				n = min(v, maxAnnotationSpaces)
-			}
-			sb.WriteString(strings.Repeat(" ", n))
+			writeSpaces(sb, k, left)
 		case k.Is(NSText, "tab"):
 			sb.WriteByte('\t')
 		case k.Is(NSText, "line-break"):
 			sb.WriteByte('\n')
 		case k.Name.Space == NSText:
-			annotationRun(k, sb, depth+1)
+			annotationRun(k, sb, left, depth+1)
 		}
 	}
 }

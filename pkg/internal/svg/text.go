@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -47,7 +48,6 @@ type textChar struct {
 // textCtx collects the characters of one text element.
 type textCtx struct {
 	chars []textChar
-	over  bool
 	// link is the region of the a element being collected, nil for none.
 	link *region
 }
@@ -83,9 +83,6 @@ func (r *renderer) text(n *html.Node, st *style, s sink) {
 func (r *renderer) textPieces(n *html.Node, st *style) []*piece {
 	tc := &textCtx{}
 	r.collectText(n, st, nil, tc, attrNS(n, "xml", "space") == "preserve", 0, nil)
-	if tc.over {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("text past %d characters was left out", maxTextRunes))
-	}
 	collapseSpaces(tc.chars)
 	return r.layoutText(tc.chars)
 }
@@ -105,7 +102,7 @@ func (r *renderer) textOutline(n *html.Node, st *style) []typeset.PathOp {
 			continue
 		}
 		if p.path != nil {
-			for _, g := range pathGlyphs(p) {
+			for _, g := range r.pathGlyphs(p) {
 				out = append(out, transformOps(r.runOutline(g.run), g.m)...)
 			}
 			continue
@@ -139,7 +136,10 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 	for i, k := range [4]string{"x", "y", "dx", "dy"} {
 		// A textPath has no positioning attributes (SVG 2, 11.8.1).
 		if v, ok := attrOK(n, k); ok && n.Data != "textPath" {
-			pc.lists[i], _ = parseLengthList(v, maxTextRunes)
+			if len(v) >= chargeStep && !r.pass(len(v), lengthCost) {
+				return
+			}
+			pc.lists[i], _ = parseLengthList(v)
 		}
 	}
 	chain = append(chain[:len(chain):len(chain)], pc)
@@ -149,12 +149,10 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		switch {
 		case c.Type == html.TextNode:
+			if !r.pass(utf8.RuneCountInString(c.Data), textCharCost) {
+				return
+			}
 			for _, ch := range c.Data {
-				if r.runes >= maxTextRunes {
-					tc.over = true
-					return
-				}
-				r.runes++
 				switch ch {
 				case '\n', '\r':
 					if !preserve {
@@ -167,7 +165,7 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 				tc.chars = append(tc.chars, textChar{r: ch, st: st, chain: chain, keep: true, pre: preserve, path: path, link: tc.link})
 			}
 		case c.Type == html.ElementNode && c.Namespace == "svg" && (c.Data == "tspan" || c.Data == "a"):
-			cs := r.d.computeStyle(c, st)
+			cs := r.computeStyle(c, st)
 			if !cs.displayed {
 				continue
 			}
@@ -180,7 +178,7 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 			r.collectText(c, cs, chain, tc, preserve, depth+1, path)
 			tc.link = outer
 		case c.Type == html.ElementNode && c.Namespace == "svg" && c.Data == "textPath" && path == nil:
-			cs := r.d.computeStyle(c, st)
+			cs := r.computeStyle(c, st)
 			if !cs.displayed {
 				continue
 			}
@@ -284,6 +282,9 @@ func (r *renderer) layoutText(chars []textChar) []*piece {
 		c := &chars[i]
 		if !c.keep {
 			continue
+		}
+		if !r.tick(len(c.chain)) {
+			break
 		}
 		if c.path != path {
 			leave()
@@ -416,6 +417,10 @@ func (r *renderer) shapePiece(p *piece) {
 		str = strings.ToValidUTF8(str, "�")
 	}
 	para, _, err := r.d.opts.Fonts.Shape(r.ctx, []text.ParagraphRun{{Text: str, Style: textStyle(p.st, r.d.opts.Fallback)}}, text.ParagraphOptions{})
+	if limits.Stops(err) {
+		r.fail(err)
+		return
+	}
 	if err != nil {
 		r.d.warn(warn.TextNotLaidOut, warn.Omitted, fmt.Sprintf("text was left out: %v", err))
 		return
@@ -486,7 +491,7 @@ func (r *renderer) drawPiece(p *piece, s sink) {
 		}
 	}
 	if p.path != nil {
-		for _, g := range pathGlyphs(p) {
+		for _, g := range r.pathGlyphs(p) {
 			gs := s.with(g.m)
 			r.mark(gs, bbox{x0: g.run.Origin.X, y0: -p.ascent, x1: -g.run.Origin.X, y1: p.descent, ok: true}, p.link)
 			paint(*g.run, gs)
@@ -510,9 +515,7 @@ func (r *renderer) strokeRun(t *typeset.Text, stroke *typeset.Stroke, outline *t
 		return
 	}
 	if outline != nil {
-		if o := strokeOutline(ops, stroke); len(o) > 0 {
-			r.emitPaint(s, &typeset.Path{Ops: o, Fill: outline})
-		}
+		r.emitStrokeOutline(s, ops, stroke, outline)
 		return
 	}
 	r.emit(s, &typeset.Path{Ops: ops, Stroke: stroke})

@@ -99,7 +99,7 @@ func TestPositionAreaGrammar(t *testing.T) {
 		{"inline-start inline-end", PositionArea{}, false},
 		{"left top right", PositionArea{}, false},
 	} {
-		l, _ := parseComponentValues(c.value)
+		l, _ := parseComponentValues(c.value, nil)
 		got, ok := parsePositionArea(significant(l))
 		if ok != c.ok || ok && got != c.want {
 			t.Errorf("%s: %+v %v, want %+v %v", c.value, got, ok, c.want, c.ok)

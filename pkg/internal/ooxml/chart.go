@@ -112,12 +112,14 @@ func ParseChart(ctx context.Context, pkg *Package, part string, pictures Picture
 // 1, 21.2.2.208 userShapes; 21.3 the chart drawing), "" for none, for the
 // caller to draw: it reports nothing about them.
 func ParseChartShapes(ctx context.Context, pkg *Package, part string, pictures PictureLoader) (*chart.Chart, string, error) {
-	root, err := pkg.ParseXML(ctx, part, nil)
+	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
 	if err != nil {
 		return nil, "", err
 	}
+	defer release(0)
 	theme := officeTheme
-	opts := ChartOptions{MSO2007: isMSO2007(ctx, pkg)}
+	mem := limits.BudgetFrom(ctx)
+	opts := ChartOptions{MSO2007: isMSO2007(ctx, pkg), Budget: mem}
 	if main, err := pkg.MainPart(ctx); err == nil {
 		opts.Presentation = strings.HasSuffix(main, "/presentation.xml")
 		if name := pkg.RelatedPart(ctx, main, RelTheme); name != "" {
@@ -136,8 +138,8 @@ func ParseChartShapes(ctx context.Context, pkg *Package, part string, pictures P
 	if err != nil {
 		return nil, "", fmt.Errorf("reading the chart %s: %w", part, err)
 	}
-	if err := chargeChartData(ctx, c); err != nil {
-		return nil, "", err
+	if err := mem.Err(); err != nil {
+		return nil, "", fmt.Errorf("reading the chart %s: %w", part, err)
 	}
 	shapes := ""
 	if rels, err := pkg.Relationships(ctx, part); err == nil {
@@ -154,10 +156,10 @@ func ParseChartShapes(ctx context.Context, pkg *Package, part string, pictures P
 // chartValueCost is what one value of a chart's data costs the
 // conversion's budget: the value of the model, 32 bytes on a 64-bit
 // platform, and what drawing its point holds while the chart is drawn.
-// The values are charged rather than the elements that state them: a
-// cache's c:ptCount, one element, asks for as many values as it says, up
-// to chart.MaxPoints a series, and a series of a sheet's cells holds the
-// cells' values once more.
+// The values are charged rather than the elements that state them, and
+// before they are made: a cache's c:ptCount, one element, asks for as many
+// values as it says, and a series of a sheet's cells holds the cells'
+// values once more.
 //
 // # Corpus evidence
 //
@@ -167,29 +169,10 @@ func ParseChartShapes(ctx context.Context, pkg *Package, part string, pictures P
 //     bytes a value, from a 19 KB workbook.
 const chartValueCost = 64
 
-// chargeChartData charges the values of c's series, held as long as the
-// chart, to ctx's budget.
-func chargeChartData(ctx context.Context, c *chart.Chart) error {
-	var n int64
-	for _, g := range c.Groups {
-		for _, s := range g.Series {
-			n += chartDataValues(s.Categories) + chartDataValues(s.Values) + chartDataValues(s.Sizes)
-			for _, e := range s.ErrorBars {
-				n += chartDataValues(e.PlusData) + chartDataValues(e.MinusData)
-			}
-		}
-	}
-	return limits.BudgetFrom(ctx).ChargeUnits(n, chartValueCost, "chart data")
-}
-
-// chartDataValues counts the values d holds, its levels' included.
-func chartDataValues(d chart.Data) int64 {
-	n := int64(len(d.Values))
-	for _, l := range d.Levels {
-		n += int64(len(l))
-	}
-	return n
-}
+// chartPointCost is what one point a c:dPt or a c:dLbl formats costs the
+// conversion's budget beside its elements: its chart.Point, labels
+// included.
+const chartPointCost = 576
 
 // relThemeOverride is the relationship type of a chart's theme override
 // part (ECMA-376 Part 1, 14.2.9).
@@ -326,6 +309,10 @@ type ChartOptions struct {
 	// Pictures, when set, loads the picture of a picture fill by its
 	// relationship id from the chart part, nil when it cannot.
 	Pictures func(id string) *layout.Picture
+	// Budget is charged what the chart holds past its elements: the values
+	// of its caches. Its refusal is [limits.Budget.Err], which the caller
+	// reads. Nil charges nothing.
+	Budget *limits.Budget
 }
 
 // PictureLoader loads the picture the relationship id of the part names,
@@ -343,7 +330,7 @@ func ChartFromElement(root *Element, theme *Theme, opts ChartOptions) (*chart.Ch
 	if theme == nil || len(theme.Colors) == 0 {
 		theme = officeTheme
 	}
-	p := &chartReader{theme: theme, style: defaultChartStyle, c: &chart.Chart{Rules: chart.OfficeRules, PowerPoint: opts.Presentation}, mso2007: opts.MSO2007, impress: opts.Presentation, pictures: opts.Pictures}
+	p := &chartReader{theme: theme, style: defaultChartStyle, c: &chart.Chart{Rules: chart.OfficeRules, PowerPoint: opts.Presentation}, mso2007: opts.MSO2007, impress: opts.Presentation, pictures: opts.Pictures, mem: opts.Budget}
 	if v, ok := Int(childVal(root, "style")); ok && v >= 1 && v <= 48 {
 		p.style = v
 	}
@@ -364,6 +351,8 @@ type chartReader struct {
 	impress bool
 	// pictures loads a picture fill's picture (ChartOptions.Pictures).
 	pictures func(id string) *layout.Picture
+	// mem is charged what the chart holds (ChartOptions.Budget).
+	mem *limits.Budget
 	// fixedInner marks a plot area the file places without its axis
 	// labels.
 	fixedInner bool
@@ -1336,9 +1325,9 @@ func (p *chartReader) families(name string) []string {
 //     are each one a:r of an empty a:t; Excel prints none of them, and
 //     ends its plot area 20 pt over the chart's bottom edge where litho's
 //     plot area without the category axis title's room ended 20 pt lower.
-func emptyRich(tx *Element) bool {
+func (p *chartReader) emptyRich(tx *Element) bool {
 	rich := tx.Child(NSChart, "rich")
-	if rich == nil || richText(tx) != "" {
+	if rich == nil || p.richText(tx) != "" {
 		return false
 	}
 	for _, para := range rich.Kids() {
@@ -1356,7 +1345,7 @@ func emptyRich(tx *Element) bool {
 
 // richText returns the text of a c:tx holding c:rich (its paragraphs'
 // runs, a paragraph each line) or a string reference's cache.
-func richText(tx *Element) string {
+func (p *chartReader) richText(tx *Element) string {
 	if tx == nil {
 		return ""
 	}
@@ -1382,7 +1371,7 @@ func richText(tx *Element) string {
 	if v := tx.Child(NSChart, "v"); v != nil {
 		return v.Text
 	}
-	d := readData(tx)
+	d := p.readData(tx)
 	var parts []string
 	for _, v := range d.Values {
 		parts = append(parts, v.Text)
@@ -1405,10 +1394,10 @@ func (p *chartReader) readTitle(ch *Element) {
 	if t == nil && deleted {
 		return
 	}
-	if emptyRich(t.Child(NSChart, "tx")) {
+	if p.emptyRich(t.Child(NSChart, "tx")) {
 		return
 	}
-	text := richText(t.Child(NSChart, "tx"))
+	text := p.richText(t.Child(NSChart, "tx"))
 	auto := text == ""
 	if auto {
 		if len(p.c.Groups) == 1 && (len(p.c.Groups[0].Series) == 1 || p.c.Groups[0].Kind == chart.Pie) && len(p.c.Groups[0].Series) > 0 {
@@ -1606,7 +1595,7 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 		if rich := t.Child(NSChart, "tx").Child(NSChart, "rich"); rich != nil {
 			own = p.textProps(rich)
 		}
-		text := richText(t.Child(NSChart, "tx"))
+		text := p.richText(t.Child(NSChart, "tx"))
 		auto := text == ""
 		if auto {
 			text = "Axis Title"
@@ -1616,7 +1605,7 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 		// 21.1.2.1.1 bodyPr rot).
 		upright := own.hasRotation && own.rotation == 0
 		a.Title = &chart.Title{Text: text, Style: p.titleStyle(own, 10, true, 1), Frame: p.frame(t.Child(NSChart, "spPr"), chart.Frame{}), Upright: upright, Stacked: own.stacked, Auto: auto}
-		if emptyRich(t.Child(NSChart, "tx")) {
+		if p.emptyRich(t.Child(NSChart, "tx")) {
 			// An emptied axis title keeps its room (emptyRich).
 			a.Title.Text, a.Title.Auto, a.Title.Blank = "", false, true
 		}
@@ -1677,7 +1666,7 @@ func (p *chartReader) displayUnits(d *Element, a *chart.Axis) {
 	if lbl == nil || a.Title != nil {
 		return
 	}
-	text := richText(lbl.Child(NSChart, "tx"))
+	text := p.richText(lbl.Child(NSChart, "tx"))
 	if text == "" && name == "millions" {
 		text = "Millions"
 	}

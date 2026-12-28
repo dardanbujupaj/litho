@@ -104,17 +104,18 @@ func TestMeasureString(t *testing.T) {
 	}
 }
 
-// TestMeasureRuns_Cap locks the bound on a dimension line's text: a
-// paragraph of many wide text:s stops one write past [maxMeasureText].
-func TestMeasureRuns_Cap(t *testing.T) {
-	root, err := ParseXML(context.Background(), []byte(`<text:p `+ns+`>`+strings.Repeat(`<text:s text:c="1024"/>`, 1000)+`</text:p>`))
+// TestMeasureRuns_KeepsTheWords checks that a dimension line's text and a
+// comment's keep every word past the spaces they may hold, each wide
+// text:s then writing one.
+func TestMeasureRuns_KeepsTheWords(t *testing.T) {
+	root, err := ParseXML(context.Background(), []byte(`<office:annotation `+ns+`><text:p>`+strings.Repeat(`<text:s text:c="2000000000"/>word`, 1000)+`</text:p></office:annotation>`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sb strings.Builder
-	measureRuns(root, &sb, "", "", 0)
-	if n := sb.Len(); n <= maxMeasureText || n > 2*maxMeasureText {
-		t.Errorf("%d bytes of text, want past %d by one write at most", n, maxMeasureText)
+	for name, got := range map[string]string{"dimension line": measureString(root, Props{}, WriterMeasure, ""), "comment": AnnotationText(root)} {
+		if n, words := strings.Count(got, " "), strings.Count(got, "word"); words != 1000 || n != maxRunSpaces+1000 {
+			t.Errorf("%s: %d words and %d spaces, want 1000 and %d", name, words, n, maxRunSpaces+1000)
+		}
 	}
 }
 

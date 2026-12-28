@@ -134,11 +134,6 @@ type emfHeader struct {
 	title         string
 }
 
-// maxTitleChars caps the UTF-16 units of a header's description read.
-// Anti-DoS guard, not spec-mandated: a program writes its name and the
-// picture's, a few dozen characters.
-const maxTitleChars = 4096
-
 // isEMF reports whether data opens with an EMF header record.
 func isEMF(data []byte) bool {
 	return len(data) >= 44 && binary.LittleEndian.Uint32(data) == emrHeader && string(data[40:44]) == " EMF"
@@ -175,7 +170,7 @@ func readEMFHeader(data []byte) (emfHeader, error) {
 // of the program alone, or one that does not read.
 func emfTitle(hdr []byte, n, off uint32) string {
 	r := &rec{b: hdr}
-	raw := r.span(off, min(n, maxTitleChars)*2)
+	raw := r.span(off, min(n, uint32(len(hdr)))*2) //nolint:gosec // a header record is far below 4 GiB
 	units := make([]uint16, len(raw)/2)
 	for i := range units {
 		units[i] = binary.LittleEndian.Uint16(raw[2*i:])
@@ -217,10 +212,6 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 	for off+8 <= len(data) && !p.done {
 		if n%100 == 0 && p.ctx.Err() != nil {
 			return box{}, 0, 0, p.ctx.Err()
-		}
-		if n >= maxRecords {
-			p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("records past %d were left out", maxRecords))
-			break
 		}
 		n++
 		typ := binary.LittleEndian.Uint32(data[off:])
@@ -655,13 +646,20 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 	}
 }
 
-// stop reports whether err ends the picture: the context's end or a
-// budget refusal does; a bitmap that does not decode is reported and
-// skipped.
+// ends reports whether err ends the picture, and the conversion with it: the
+// context's end or a limit does.
+func (p *player) ends(err error) bool {
+	if p.ctx.Err() == nil && !limits.Stops(err) {
+		return false
+	}
+	p.done, p.fatal = true, err
+	return true
+}
+
+// stop reports whether err ends the picture ([player.ends]); a bitmap that
+// does not decode is reported and skipped.
 func (p *player) stop(err error) bool {
-	if p.ctx.Err() != nil || limits.BudgetFrom(p.ctx).Err() != nil {
-		p.done = true
-		p.fatal = err
+	if p.ends(err) {
 		return true
 	}
 	p.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a bitmap is left out: %v", err))
@@ -1007,11 +1005,18 @@ func (p *player) extTextOut(r *rec, wide bool) {
 	if r.bad {
 		return
 	}
-	n = p.textLength(n)
 	unit := uint32(1)
 	if wide {
 		unit = 2
 	}
+	if uint64(n)*uint64(unit) > uint64(len(r.b)) {
+		r.bad = true
+		return
+	}
+	if !p.passText(n) {
+		return
+	}
+	defer p.dropText(n)
 	raw := r.span(offStr, n*unit)
 	if r.bad {
 		return
@@ -1051,14 +1056,34 @@ func (p *player) extTextOut(r *rec, wide bool) {
 	p.drawText(ref, t, opts, rp)
 }
 
-// textLength returns the characters of a text record of n drawn,
-// [maxTextChars] at most, with a warning past it.
-func (p *player) textLength(n uint32) uint32 {
-	if n > maxTextChars {
-		p.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("text past %d characters a record was left out", maxTextChars))
-		return maxTextChars
+// textCost is the bytes a character of a text record costs the conversion's
+// budget while the record is played, its glyphs aside: its rune, its unit, its
+// spacing and its place.
+const textCost = 64
+
+// longText is the length from which a text record's characters are charged:
+// those of a shorter one are a few hundred kilobytes, one record at a time.
+const longText = 8192
+
+// passText charges the n characters of a text record while it is played,
+// reporting false and ending the conversion past the budget. dropText gives
+// the charge back.
+func (p *player) passText(n uint32) bool {
+	if n < longText {
+		return true
 	}
-	return n
+	if b := limits.BudgetFrom(p.ctx); !b.Take(int64(n), textCost, "metafile text") {
+		p.done, p.fatal = true, b.Err()
+		return false
+	}
+	return true
+}
+
+// dropText gives back what [player.passText] charged.
+func (p *player) dropText(n uint32) {
+	if n >= longText {
+		limits.BudgetFrom(p.ctx).Release(int64(n) * textCost)
+	}
 }
 
 // smallTextOut plays an EMR_SMALLTEXTOUT record ([MS-EMF] 2.3.5.37): a
@@ -1081,13 +1106,20 @@ func (p *player) smallTextOut(r *rec) {
 		rect = &b
 		at = 52
 	}
-	n = p.textLength(n)
+	if uint64(n) > uint64(len(r.b)) {
+		r.bad = true
+		return
+	}
+	if !p.passText(n) {
+		return
+	}
+	defer p.dropText(n)
 	var t textRun
 	if opts&smallChars != 0 {
-		raw := r.bytes(at, int(n)) // fits int: at most maxTextChars
+		raw := r.bytes(at, int(n)) // fits int: at most the record's length
 		t = byteRun(raw, p.dc.font.charset, nil)
 	} else {
-		raw := r.bytes(at, 2*int(n)) // fits int: at most maxTextChars
+		raw := r.bytes(at, 2*int(n)) // fits int: at most twice the record's length
 		s := make([]uint16, len(raw)/2)
 		for i := range s {
 			s[i] = binary.LittleEndian.Uint16(raw[2*i:])

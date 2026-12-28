@@ -58,10 +58,6 @@ var understood = []string{nsMain, ooxml.NSA, ooxml.NSR, nsXDR, ooxml.NSPic, nsCh
 //     charts_chartex that require 2015/9/8 print as charts.
 const nsChartEx1 = "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"
 
-// maxSheets caps the sheets of a workbook. Anti-DoS guard, not
-// spec-mandated: LibreOffice Calc holds at most 10,000 sheets.
-const maxSheets = 10_000
-
 // reader is one workbook's reading state.
 type reader struct {
 	// paperW and paperH are the paper of a sheet without a pageSetup.
@@ -118,7 +114,6 @@ type reader struct {
 	//     LightExt 10 and which has no knownFonts, prints its row of Normal
 	//     text at its stored default of 12.75 points.
 	normalUnserved bool
-	cells          int
 	// doc is the document being read, which the charts' series read
 	// their values from when their part holds no cache.
 	doc *sheet.Document
@@ -150,14 +145,12 @@ type reader struct {
 	tableAreas []tableArea
 	names      map[string][]sheet.DefinedName
 	// annotate reads each note as the comment its annotation writes
-	// (office.Options Comments); comments counts those read, against
-	// typeset.MaxComments; persons maps the people of the threaded
+	// (office.Options Comments); persons maps the people of the threaded
 	// comments, by id, to their names, read at the first thread.
 	annotate bool
 	// formFields makes the sheets' form controls fields (office.Options
 	// FormFields).
 	formFields   bool
-	comments     int
 	persons      map[string]string
 	workbookPart string
 	// err is the first error that ends the conversion met where a

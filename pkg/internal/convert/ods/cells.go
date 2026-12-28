@@ -9,23 +9,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-)
-
-// The caps of one cell's text.
-const (
-	// maxCellText bounds the bytes of one cell's text: 32,767, Calc's and
-	// Excel's limit on a cell's characters, read as bytes. Anti-DoS
-	// guard, not spec-mandated.
-	maxCellText = 32767
-	// maxSpaces bounds the spaces one text:s writes: 1,024. Anti-DoS
-	// guard, not spec-mandated: a cell indents its text by a few.
-	maxSpaces = 1024
-	// maxCellRuns bounds the rich text runs of one cell: 256. Anti-DoS
-	// guard, not spec-mandated: a cell styles a few words apart, and the
-	// runs past it keep their text in the last run's font.
-	maxCellRuns = 256
 )
 
 // cell reads the value, text, style and link of a table:table-cell (ODF
@@ -55,7 +41,7 @@ func (r *reader) cell(el *odf.Element) (sheet.Cell, bool) {
 	// whatever program wrote it: every formula is kept for the builder
 	// to compute (ODF 1.3 Part 3, 19.643 table:formula), under
 	// models.RecalculateAsNeeded and models.RecalculateAlways alike.
-	if f := el.A(odf.NSTable, "formula"); f != "" && len(f) <= maxFormulaLen {
+	if f := el.A(odf.NSTable, "formula"); f != "" {
 		if r.keepFormulas {
 			c.Formula = f
 		}
@@ -162,10 +148,6 @@ func hyperlinkFormula(f string) (string, bool) {
 	target := strings.TrimSpace(b.String())
 	return target, target != ""
 }
-
-// maxFormulaLen caps the formula text kept for a cell. Anti-DoS guard,
-// not spec-mandated: Calc's formulas run to a few thousand characters.
-const maxFormulaLen = 8192
 
 // visible reports a style that draws on an empty cell: a fill, a border
 // or a diagonal, which Calc prints as part of the used range.
@@ -387,7 +369,7 @@ func (r *reader) cellText(el *odf.Element, st *sheet.Style) cellText {
 // last run when the font is the same; inside a link, in the link's colour,
 // underlined.
 func (tb *textBuilder) add(s string, f *sheet.Font) {
-	if s == "" || tb.b.Len()+len(s) > maxCellText {
+	if s == "" {
 		return
 	}
 	if tb.link {
@@ -400,11 +382,34 @@ func (tb *textBuilder) add(s string, f *sheet.Font) {
 	}
 	start := tb.b.Len()
 	tb.b.WriteString(s)
-	if n := len(tb.runs); n > 0 && sameFont(tb.runs[n-1].Font, f) || n >= maxCellRuns {
+	if n := len(tb.runs); n > 0 && sameFont(tb.runs[n-1].Font, f) || f != nil && !tb.r.chargeRun() {
 		return
 	}
 	tb.runs = append(tb.runs, sheet.Run{Font: f})
 	tb.starts = append(tb.starts, start)
+}
+
+// styledRunCost is what a run of a cell's text in a font of its own costs
+// the memory budget: the run, its font and its place in the text.
+const styledRunCost = 256
+
+// chargeRun charges the budget for a run of a cell's text in a font of its
+// own, false once the budget refuses it.
+func (r *reader) chargeRun() bool {
+	return limits.BudgetFrom(r.ctx).Take(1, styledRunCost, "styled text")
+}
+
+// spaces returns the spaces a text:s writes, as many as its text:c says (ODF
+// 1.3, Part 3, 6.1.3), "" once the budget refuses them.
+func (r *reader) spaces(el *odf.Element) string {
+	n := 1
+	if v, err := intconv.Atoi(el.A(odf.NSText, "c")); err == nil && v > 1 {
+		n = v
+	}
+	if !limits.BudgetFrom(r.ctx).Take(int64(n), 1, "spaces") {
+		return ""
+	}
+	return strings.Repeat(" ", n)
 }
 
 // sameFont reports two run fonts that draw alike.
@@ -457,9 +462,8 @@ func (r *reader) scriptRuns(tc cellText, st *sheet.Style, runs []sheet.Run) []sh
 			f = *run.Font
 		}
 		for _, p := range parts[i] {
-			if len(out) >= maxCellRuns {
-				out[len(out)-1].Text += p.Text
-				continue
+			if !r.chargeRun() {
+				return runs
 			}
 			pf := scriptFont(f, p.Script)
 			out = append(out, sheet.Run{Text: p.Text, Font: &pf})
@@ -513,11 +517,7 @@ func (tb *textBuilder) inline(el *odf.Element, f *sheet.Font, depth int) {
 			tb.inline(c, f, depth+1)
 			tb.link = link
 		case c.Is(odf.NSText, "s"):
-			n := 1
-			if v, err := intconv.Atoi(c.A(odf.NSText, "c")); err == nil && v > 1 {
-				n = min(v, maxSpaces)
-			}
-			tb.add(strings.Repeat(" ", n), f)
+			tb.add(tb.r.spaces(c), f)
 			tb.space = false
 		case c.Is(odf.NSText, "tab"):
 			tb.add("\t", f)

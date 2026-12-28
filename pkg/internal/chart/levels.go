@@ -76,11 +76,17 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 	plain.Rotation = 0
 	// groups[k] are the groups of level k, outermost first.
 	groups := make([][]group, len(d.levels))
+	// starts are the categories a group of this level or an outer one
+	// starts at.
+	starts := make([]bool, n)
 	fits := true
 	for k, names := range d.levels {
 		start := 0
 		for i := 1; i <= n; i++ {
-			if i < n && names[i] == "" && !outerStarts(d.levels[:k], i) {
+			if i < n && names[i] != "" {
+				starts[i] = true
+			}
+			if i < n && !starts[i] {
 				continue
 			}
 			g := group{a: start, b: i}
@@ -148,15 +154,4 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 		}
 		off += h
 	}
-}
-
-// outerStarts reports whether a group of one of the levels outer starts
-// at category i.
-func outerStarts(outer [][]string, i int) bool {
-	for _, names := range outer {
-		if i < len(names) && names[i] != "" {
-			return true
-		}
-	}
-	return false
 }

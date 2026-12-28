@@ -10,7 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/convert/textfile"
 	"github.com/gotenberg/litho/pkg/internal/css"
-	budget "github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -21,8 +21,7 @@ import (
 // ctx ends first, and the errors office.Options documents:
 // typeset.ErrInvalidOptions for options out of range or a nil fonts,
 // text.ErrNoFonts for an index without faces, limits.ErrInputTooLarge past
-// a size cap or sheet.MaxCells and limits.ErrTooManyPages past the page
-// cap. Any bytes are a CSV file, an empty one a sheet without a cell. A CSV
+// a limit and limits.ErrTooManyPages past the page limit. Any bytes are a CSV file, an empty one a sheet without a cell. A CSV
 // file is never encrypted: opts.Password is ignored. The output depends on
 // src, fonts' index and opts alone.
 func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.Options) (*typeset.Document, error) {
@@ -126,23 +125,14 @@ func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Optio
 	default:
 		seps = []rune{detectSeparator(content)}
 	}
-	recs, lim, err := parse(ctx, content, newSeparators(seps))
+	recs, held, quotes, err := parse(ctx, content, newSeparators(seps))
 	if err != nil {
 		return nil, nil, err
 	}
 	report := func(code warn.Code, effect warn.Effect, msg string) {
 		warnings = append(warnings, typeset.Warning{Code: code, Effect: effect, Message: msg})
 	}
-	if lim.rows {
-		report(warn.LimitReached, warn.Omitted, fmt.Sprintf("rows past %d are not read", maxRows))
-	}
-	if lim.columns {
-		report(warn.LimitReached, warn.Omitted, fmt.Sprintf("fields past %d in a row are not read", maxColumns))
-	}
-	if lim.bytes {
-		report(warn.LimitReached, warn.Omitted, fmt.Sprintf("fields are cut at %d bytes", maxFieldBytes))
-	}
-	if lim.quotes {
+	if quotes {
 		report(warn.LimitReached, warn.Approximated, "quotes that enclose no field pass a limit; the fields after them keep their quotes")
 	}
 	year := fallbackYear
@@ -191,7 +181,9 @@ func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Optio
 		cols.show = lr.display
 	}
 	undated := false
-	mem := budget.BudgetFrom(ctx)
+	mem := limits.BudgetFrom(ctx)
+	// The text cells keep their fields, and the others their numbers alone.
+	numbers := held
 	for ri, rec := range recs {
 		if ri%ctxCheckRecords == 0 {
 			if err := ctx.Err(); err != nil {
@@ -213,6 +205,9 @@ func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Optio
 				d = detect(f, year)
 			}
 			c := sheet.Cell{Column: ci, Style: styleOf(d.kind), Value: cellValue(d, f)}
+			if c.Value.Kind == sheet.Text {
+				numbers -= fieldCost + int64(len(f))
+			}
 			if d.kind == kDateUS && printDate.IsZero() && (lr == nil && !hasYear(f) || lr != nil && !lr.hasYear(f)) {
 				undated = true
 			}
@@ -230,7 +225,8 @@ func Read(ctx context.Context, data []byte, fonts *text.Fonts, opts office.Optio
 		report(warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("a date without a year takes %d, not the current year", fallbackYear))
 	}
 	sh.Columns = cols.widths(ctx, fonts)
-	return &sheet.Document{Default: def, Sheets: []*sheet.Sheet{sh}}, warnings, nil
+	mem.Release(numbers)
+	return &sheet.Document{Default: def, Sheets: []*sheet.Sheet{sh}, Endless: true}, warnings, nil
 }
 
 // cellValue returns the value of the field f detected as d.

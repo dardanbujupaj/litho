@@ -38,6 +38,16 @@ func pinnedFonts(t testing.TB) *text.Fonts {
 	return fixtureFonts
 }
 
+// committedFonts returns an index of the layout tests' font.
+func committedFonts(t testing.TB) *text.Fonts {
+	t.Helper()
+	f, err := text.NewFonts(t.Context(), nil, []string{filepath.Join("..", "..", "layout", "testdata")})
+	if err != nil || f.Len() == 0 {
+		t.Fatalf("the layout test font: %v", err)
+	}
+	return f
+}
+
 // a4 is a page setup on A4 with half-inch margins and no header.
 func a4() PageSetup {
 	return PageSetup{Width: 595.28, Height: 841.89, Margin: [4]float64{36, 36, 36, 36}, Scale: 100}

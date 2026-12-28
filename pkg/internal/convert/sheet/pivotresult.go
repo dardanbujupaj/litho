@@ -7,19 +7,26 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // maxPivotEntries caps the rows or the columns of one pivot table's
-// result. Anti-DoS guard, not spec-mandated: Calc stops a result past its
-// sheet's 1,048,576 rows (SC_MINCOUNT_LIMIT), and a printed one is far
-// smaller.
+// result, past which the output the file saved prints instead
+// ([builder.applyPivots]). Anti-DoS guard, not spec-mandated: Calc stops a
+// result past its sheet's 1,048,576 rows (SC_MINCOUNT_LIMIT), and a printed
+// one is far smaller.
 const maxPivotEntries = 1 << 16
 
 // maxPivotResultCells caps the data cells of one pivot table's result,
-// rows times columns. Anti-DoS guard, not spec-mandated: a million cells
-// print on some twenty thousand pages.
+// rows times columns, past which the output the file saved prints instead.
+// Anti-DoS guard, not spec-mandated: a million cells print on some twenty
+// thousand pages.
 const maxPivotResultCells = 1 << 20
+
+// pivotCellCost is what a data cell of a pivot table's result costs the
+// conversion's memory budget: its accumulated result and its output cell.
+const pivotCellCost = 384
 
 // pivotLevel is one field of a pivot table's row or column axis.
 type pivotLevel struct {
@@ -574,9 +581,7 @@ func (g *pivotAgg) add(v Value, fn PivotFunction) {
 		g.mean += d / float64(g.count)
 		g.m2 += float64(d * (x - g.mean))
 	case PivotMedian:
-		if len(g.vals) < maxPivotRecords {
-			g.vals = append(g.vals, x)
-		}
+		g.vals = append(g.vals, x)
 	case PivotAuto, PivotCount, PivotCountNums:
 	}
 }
@@ -650,6 +655,9 @@ func (pr *pivotRun) results(rows, cols *pivotAxis) []*pivotAgg {
 			pr.overflow = true
 		}
 		return nil
+	}
+	if !limits.BudgetFrom(pr.b.ctx).Take(int64(cells), pivotCellCost, pivotName) {
+		return nil // the refusal stops the conversion
 	}
 	aggs := make([]*pivotAgg, cells)
 	for i, r := range pr.recs {

@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -96,8 +97,9 @@ func TestWithSinglePage_TextDocumentsOnOnePage(t *testing.T) {
 // sized from its content passes the 14,400 points of ISO 32000-1, Annex
 // C.2, an informative limit that ISO 32000-2 drops, and holds the whole
 // document at every version but PDF 1.4, whose real numbers stop at
-// 32,767 (PDF Reference 1.4, Appendix C): there the content past that is
-// left out, and an HTML, a Markdown, a DOCX and an ODT source report it.
+// 32,767 (PDF Reference 1.4, Appendix C): there an HTML and a Markdown
+// source fail, and a DOCX and an ODT source report the content past that,
+// left out.
 func TestWithSinglePage_TallPageIsWhole(t *testing.T) {
 	t.Parallel()
 	fonts := WithConvertFontDirs(convertFontDir(t))
@@ -149,6 +151,13 @@ func TestWithSinglePage_TallPageIsWhole(t *testing.T) {
 		for _, version := range []string{"1.7", "1.4"} {
 			var out bytes.Buffer
 			report, err := src(WithSinglePage(true), WithConvertVersion(version)).WriteTo(ctx, &out)
+			if version == "1.4" && (name == "HTML" || name == "Markdown") {
+				var le *LimitError
+				if !errors.Is(err, ErrConvertInputTooLarge) || errors.As(err, &le) || !strings.Contains(err.Error(), "32767 points") {
+					t.Errorf("%s at 1.4: err %v, want a limit no field raises, with the longest page", name, err)
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatalf("%s at %s: WriteTo: %v", name, version, err)
 			}

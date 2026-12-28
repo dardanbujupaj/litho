@@ -1,5 +1,7 @@
 package shape
 
+import "slices"
+
 // DrawingML builds a [Custom] from the strings of a DrawingML custom
 // geometry (ECMA-376 Part 1, 20.1.9.8 custGeom) or a preset definition of
 // Annex D, which has the same parts: call Guide for every adjustment
@@ -8,16 +10,17 @@ package shape
 // says a guide names a value: the latest guide of that name before it,
 // the adjustments included, then a built-in; a name that is neither
 // resolves to the first later guide of that name, as LibreOffice also
-// accepts, or to 0, recorded in [Custom].Unresolved. Past [MaxGuides],
-// [MaxPaths] or [MaxCommands] the rest is dropped. The zero value is
-// ready to use; a DrawingML is not safe for concurrent use.
+// accepts, or to 0, recorded in [Custom].Unresolved. Every part is an
+// element of the source, so the geometry holds what the source's tree does.
+// The zero value is ready to use; a DrawingML is not safe for concurrent use.
 type DrawingML struct {
-	c       Custom
-	names   []string
+	c     Custom
+	names []string
+	// at is the indexes of names each name stands at, ascending.
+	at      map[string][]int
 	fmlas   []string
 	adjusts int
 	done    bool
-	cmds    int
 }
 
 // maxUnresolvedNames caps the unresolved names a geometry records for its
@@ -27,9 +30,13 @@ const maxUnresolvedNames = 16
 // Guide adds a guide name with its formula fmla (20.1.9.11): an
 // adjustment when adjust is set, which must come before every guide.
 func (d *DrawingML) Guide(name, fmla string, adjust bool) {
-	if d.done || len(d.names) >= MaxGuides || (adjust && d.adjusts < len(d.names)) {
+	if d.done || (adjust && d.adjusts < len(d.names)) {
 		return
 	}
+	if d.at == nil {
+		d.at = map[string][]int{}
+	}
+	d.at[name] = append(d.at[name], len(d.names))
 	d.names = append(d.names, name)
 	d.fmlas = append(d.fmlas, fmla)
 	if adjust {
@@ -39,18 +46,16 @@ func (d *DrawingML) Guide(name, fmla string, adjust bool) {
 
 // resolve returns the operand name stands for, seen from guide at.
 func (d *DrawingML) resolve(name string, at int) Arg {
-	for i := min(at, len(d.names)) - 1; i >= 0; i-- {
-		if d.names[i] == name {
-			return Arg{Kind: ArgGuide, Ref: i}
-		}
+	named := d.at[name]
+	before, _ := slices.BinarySearch(named, at)
+	if before > 0 {
+		return Arg{Kind: ArgGuide, Ref: named[before-1]}
 	}
 	if b, ok := drawingMLBuiltins[name]; ok {
 		return Arg{Kind: ArgBuiltin, Ref: int(b)}
 	}
-	for i := max(at, 0); i < len(d.names); i++ {
-		if d.names[i] == name {
-			return Arg{Kind: ArgGuide, Ref: i}
-		}
+	if len(named) > 0 {
+		return Arg{Kind: ArgGuide, Ref: named[0]}
 	}
 	if len(d.c.Unresolved) < maxUnresolvedNames {
 		d.c.Unresolved = append(d.c.Unresolved, name)
@@ -98,10 +103,6 @@ func (d *DrawingML) Rect(l, t, r, b string) {
 // with its fill mode and whether it is stroked (20.1.9.15 path).
 func (d *DrawingML) Path(w, h float64, fill FillMode, stroke bool) {
 	d.finishGuides()
-	if len(d.c.Paths) >= MaxPaths {
-		d.cmds = MaxCommands
-		return
-	}
 	d.c.Paths = append(d.c.Paths, PathDef{W: w, H: h, Fill: fill, Stroke: stroke})
 }
 
@@ -109,10 +110,9 @@ func (d *DrawingML) Path(w, h float64, fill FillMode, stroke bool) {
 // and CmdCubic with their points' x and y, CmdArc with wR, hR, stAng and
 // swAng, CmdClose with none (20.1.9.15).
 func (d *DrawingML) Command(kind CmdKind, operands ...string) {
-	if len(d.c.Paths) == 0 || d.cmds >= MaxCommands {
+	if len(d.c.Paths) == 0 {
 		return
 	}
-	d.cmds++
 	args := make([]Arg, len(operands))
 	for i, s := range operands {
 		args[i] = d.operand(s)

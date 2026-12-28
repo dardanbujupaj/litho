@@ -438,8 +438,9 @@ func TestFromImage_RunsInAPipeline(t *testing.T) {
 }
 
 // TestFromImage_RefusesBombsAndBrokenFiles checks how each hostile file
-// ends: a pixel bomb with ErrConvertInputTooLarge before it is decoded, a
-// truncated file with ErrConvertMalformed, a TIFF chain that loops and an
+// ends: a pixel bomb with ErrConvertInputTooLarge before it is decoded, one
+// whose data could not hold its pixels and a truncated file with
+// ErrConvertMalformed, a TIFF chain that loops and an
 // icon entry outside the file as their readable part.
 func TestFromImage_RefusesBombsAndBrokenFiles(t *testing.T) {
 	t.Parallel()
@@ -449,13 +450,13 @@ func TestFromImage_RefusesBombsAndBrokenFiles(t *testing.T) {
 		data []byte
 		want error
 	}{
-		{"png bomb", imagetest.PNGBomb(), ErrConvertInputTooLarge},
-		{"jpeg bomb", imagetest.JPEGBomb(), ErrConvertInputTooLarge},
+		{"png bomb", imagetest.PNGBomb(), ErrConvertMalformed},
+		{"jpeg bomb", imagetest.JPEGBomb(), ErrConvertMalformed},
 		{"gif bomb", imagetest.GIFBomb(), ErrConvertInputTooLarge},
 		{"webp bomb", imagetest.WebPBomb(), ErrConvertInputTooLarge},
 		{"bmp bomb", imagetest.BMPBomb(), ErrConvertInputTooLarge},
 		{"tiff bomb", imagetest.TIFFBomb(), ErrConvertInputTooLarge},
-		{"ico bomb", imagetest.ICOBomb(), ErrConvertInputTooLarge},
+		{"ico bomb", imagetest.ICOBomb(), ErrConvertMalformed},
 		{"jpeg 2000 bomb", imagetest.JPXBomb(), ErrConvertInputTooLarge},
 		{"truncated png", encodePNG(t, testPicture(40, 40))[:100], ErrConvertMalformed},
 		{"looping tiff", imagetest.LoopingTIFF(), nil},

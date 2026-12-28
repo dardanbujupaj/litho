@@ -369,7 +369,7 @@ func TestLevelData_General(t *testing.T) {
 	t.Parallel()
 	for code, want := range map[string]string{"General": "", "Standard": "", "Estándar": "", "0.0": "0.0"} {
 		lvl := &Element{Attrs: attrList("formatCode", code)}
-		if got := levelData(lvl, true, "").Format; got != want {
+		if got := (&chartExReader{chartReader: &chartReader{}}).levelData(lvl, true, "").Format; got != want {
 			t.Errorf("%s: format %q, want %q", code, got, want)
 		}
 	}

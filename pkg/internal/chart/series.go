@@ -89,7 +89,6 @@ func (rd *renderer) stack(g *Group) stackedValues {
 	for _, s := range g.Series {
 		sv.n = max(sv.n, rd.data(s.Values).Len())
 	}
-	sv.n = min(sv.n, MaxPoints)
 	blank := math.NaN()
 	if rd.blanks(g) == BlanksZero {
 		blank = 0
@@ -168,7 +167,7 @@ func (rd *renderer) valueRange(g *Group) (float64, float64, bool) {
 			return lo, hi, false
 		}
 		vals := rd.data(g.Series[len(g.Series)-1].Values)
-		for j := range min(vals.Len(), MaxPoints) {
+		for j := range vals.Len() {
 			if v, ok := vals.number(j); ok {
 				lo, hi = math.Min(lo, v), math.Max(hi, v)
 			}
@@ -182,7 +181,7 @@ func (rd *renderer) valueRange(g *Group) (float64, float64, bool) {
 	if g.Kind == Scatter || g.Kind == Bubble {
 		for _, s := range g.Series {
 			vals := rd.data(s.Values)
-			for j := range min(vals.Len(), MaxPoints) {
+			for j := range vals.Len() {
 				if v, ok := vals.number(j); ok {
 					lo, hi = math.Min(lo, v), math.Max(hi, v)
 				}
@@ -916,7 +915,7 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 	if g.Kind == Bubble {
 		for _, s := range g.Series {
 			sz := rd.data(s.Sizes)
-			for j := range min(sz.Len(), MaxPoints) {
+			for j := range sz.Len() {
 				if v, ok := sz.number(j); ok {
 					maxSize = math.Max(maxSize, math.Abs(v))
 				}
@@ -952,7 +951,7 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 		// breaks are the indexes into pts where a line starts again after
 		// a blank point.
 		var breaks []int
-		for j := range min(vals.Len(), MaxPoints) {
+		for j := range vals.Len() {
 			yv, ok := vals.number(j)
 			if !ok {
 				switch blanks {

@@ -3,26 +3,20 @@ package sheet
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxPageCells caps the cells one page lays out. Anti-DoS guard, not
-// spec-mandated: an A3 page at the smallest zoom shows about 200 rows by
-// 80 columns of default cells, 16,000 cells.
-const maxPageCells = 1 << 17
 
 // pageBuilder builds one page.
 type pageBuilder struct {
 	*builder
-	g          *grid
-	p          *pagePlan
-	cellBudget int
+	g *grid
+	p *pagePlan
 	// fills, borderPaths and gridPaths are the page's vector content in
 	// the coordinates of its cells, under and over the text.
 	fills, borderPaths, gridPaths []typeset.Fragment
@@ -56,6 +50,9 @@ type pageBuilder struct {
 	// alike ([pageBuilder.fieldOf]).
 	marks  []typeset.CommentMark
 	fields []typeset.Field
+	// drawn is how many of the fills and lines are charged
+	// ([pageBuilder.chargeVectors]).
+	drawn int64
 }
 
 // style returns the base style of a node.
@@ -120,7 +117,6 @@ func (b *pageBuilder) layoutRegions() []*region {
 // build lays the page's cells out and returns their fragments in sheet
 // points from the top-left corner of the cells, with their links.
 func (b *pageBuilder) build() ([]typeset.Fragment, []typeset.Link, *typeset.StructElem, error) {
-	b.cellBudget = maxPageCells
 	b.cellKeys = map[*layout.Node][2]int{}
 	regs := b.layoutRegions()
 	root := b.style()
@@ -134,8 +130,9 @@ func (b *pageBuilder) build() ([]typeset.Fragment, []typeset.Link, *typeset.Stru
 	if b.g.sh.Page.Headings {
 		table.Children = append(table.Children, b.headings(regs)...)
 	}
-	if b.cellBudget <= 0 {
-		b.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a page of sheet %s holds more than %d cells; the rest are left out", quote(b.g.sh.Name), maxPageCells))
+	if err := b.ctx.Err(); err != nil {
+		// A page past the budget, or the context, stops before its layout.
+		return nil, nil, nil, err
 	}
 	height := b.layoutHeight()
 	var res *layout.Result
@@ -292,9 +289,12 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 		row.Children = append(row.Children, n)
 	}
 	draft := g.sh.Page.Draft
-	b.units(rg, func(u *unit) {
+	b.units(rg, func() bool { return b.chargeVectors(len(bs.order)) }, func(u *unit) {
 		if gr := u.st.Fill.Gradient; gr != nil && !draft {
-			b.fills = append(b.fills, gradientPaths(u.x, u.y, u.w, u.h, gr)...)
+			if n := int64(len(gr.Stops)); limits.BudgetFrom(b.ctx).Take(n, stopCost, "gradients") {
+				b.vectors += n * stopCost
+				b.fills = append(b.fills, gradientPaths(u.x, u.y, u.w, u.h, gr)...)
+			}
 		} else if c := u.st.Fill.Color; c.A > 0 && !draft {
 			ops := rectOps(u.x, u.y, u.w, u.h)
 			if b.doc.ExcelRules {
@@ -334,13 +334,8 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 			if side > 0 {
 				c = rg.cols.last + 1
 			}
-			for i := 0; i < maxOverflowScan && c >= 0 && c < maxColumns; i, c = i+1, c+side {
-				if !b.emptyAt(r, c) {
-					break
-				}
-			}
-			cell := g.cell(r, c)
-			if !hasContent(cell) || c < 0 || c >= maxColumns {
+			c, cell := b.nearest(r, c, side)
+			if cell == nil {
 				continue
 			}
 			if _, merged := g.merges[[2]int{r, c}]; merged {
@@ -370,12 +365,14 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 		b.plain = append(b.plain, plainGroup{laid: true})
 	}
 	b.borderPaths = append(b.borderPaths, bs.paths(b.excelScale())...)
+	b.chargeVectors(0)
 	// Fills and borders of a region stay in it.
 	if len(b.fills) > clipFills {
 		grp := &typeset.Group{
 			Clip:    &typeset.Path{Ops: rectOps(rg.x0, rg.y0, rg.w, rg.h), Fill: &typeset.Fill{}},
 			Opacity: 1, Transform: typeset.Identity, Content: append([]typeset.Fragment(nil), b.fills[clipFills:]...),
 		}
+		b.drawn -= int64(len(b.fills) - clipFills - 1) // one group stands for them
 		b.fills = append(b.fills[:clipFills], grp)
 	}
 	if g.sh.Page.GridLines && !draft {
@@ -385,6 +382,56 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 		node.Children = append(node.Children, rows[r])
 	}
 	return node
+}
+
+// vectorCost is what one fill or line of a page costs the conversion's
+// memory budget until the page is written: the path, its operators and its
+// paint.
+const vectorCost = 384
+
+// stopCost is what a color of a cell's gradient costs the budget until the
+// page is written, each cell holding its own list.
+const stopCost = 64
+
+// chargeVectors charges the fills and lines the page holds past those
+// already charged, more of them not drawn yet, and reports whether the
+// conversion goes on.
+func (b *pageBuilder) chargeVectors(more int) bool {
+	n := int64(len(b.fills)+len(b.borderPaths)+len(b.gridPaths)+len(b.circles)+more) - b.drawn
+	if n > 0 && limits.BudgetFrom(b.ctx).Take(n, vectorCost, "lines and fills") {
+		b.drawn += n
+		b.vectors += n * vectorCost
+	}
+	return b.ctx.Err() == nil
+}
+
+// nearest returns the first cell of row r from column c on, by steps of side,
+// that shows something, with its column: the cell whose text may overflow
+// into those before it. It is nil when a merged cell stands before it.
+func (b *pageBuilder) nearest(r, c, side int) (int, *Cell) {
+	row := b.g.rows[r]
+	if row == nil || c < 0 || c >= b.g.colEnd {
+		return c, nil
+	}
+	i := sort.Search(len(row.Cells), func(i int) bool { return row.Cells[i].Column >= c })
+	if side < 0 && (i == len(row.Cells) || row.Cells[i].Column > c) {
+		i--
+	}
+	for ; i >= 0 && i < len(row.Cells); i += side {
+		cell := &row.Cells[i]
+		if !hasContent(cell) {
+			continue
+		}
+		if len(b.g.merges) > 0 {
+			for k := c; k != cell.Column; k += side {
+				if !b.emptyAt(r, k) {
+					return k, nil
+				}
+			}
+		}
+		return cell.Column, cell
+	}
+	return c, nil
 }
 
 // grid draws the grid lines of a region: every row and column edge but
@@ -422,6 +469,9 @@ func (b *pageBuilder) grid(rg *region, spans map[int][][2]float64) {
 		if r <= rg.rows.last && g.rowHidden(r) {
 			continue
 		}
+		if !b.chargeVectors(0) {
+			return
+		}
 		y := rg.y(g, r)
 		for c := rg.cols.first; c <= rg.cols.last; c++ {
 			w := g.colWidth(c)
@@ -437,6 +487,9 @@ func (b *pageBuilder) grid(rg *region, spans map[int][][2]float64) {
 	for c := rg.cols.first; c <= rg.cols.last+1; c++ {
 		if c <= rg.cols.last && g.colHidden(c) {
 			continue
+		}
+		if !b.chargeVectors(0) {
+			return
 		}
 		x := rg.edge(g, c)
 		y := rg.y0

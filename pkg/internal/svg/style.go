@@ -264,7 +264,7 @@ func (st *style) apply(d declaration, parent *style) bool {
 			st.dashArray = nil
 			return true
 		}
-		l, ok := parseLengthList(v, maxDashes)
+		l, ok := parseLengthList(v)
 		if !ok || len(l) == 0 {
 			return false
 		}

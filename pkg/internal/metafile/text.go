@@ -21,11 +21,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxTextChars caps the characters one text record draws. Anti-DoS
-// guard, not spec-mandated: a GDI program writes a line of text a record,
-// and a record of 8,192 characters is longer than any page holds.
-const maxTextChars = 8192
-
 // maxShapeSize bounds the size text is shaped at, in points; a larger
 // text is shaped at it and scaled. Overflow guard, not spec-mandated: see
 // text.Style.Size.
@@ -259,8 +254,7 @@ func (p *player) drawText(ref pt, t textRun, opts uint32, rect *box) {
 	st := text.Style{Families: families, Weight: min(weight, 1000), Italic: f.italic, Size: size, Fallback: p.opts.Fallback, Color: d.textColor}
 	para, _, err := p.opts.Fonts.Shape(p.ctx, []text.ParagraphRun{{Text: str, Style: st}}, text.ParagraphOptions{})
 	if err != nil {
-		if p.ctx.Err() != nil {
-			p.done = true
+		if p.ends(err) {
 			return
 		}
 		p.warn(warn.TextNotLaidOut, warn.Omitted, fmt.Sprintf("text was left out: %v", err))

@@ -1,7 +1,6 @@
 package svg
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -13,17 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
-
-// maxMarkers caps the marker instances one rendering draws. Anti-DoS
-// guard, not spec-mandated: a chart marks a few thousand data points, and
-// a path of many vertices would otherwise multiply its marker's content.
-const maxMarkers = 20_000
-
-// maxMarkerChain caps the markers drawn inside the content of another
-// marker. Anti-DoS guard, not spec-mandated: a marker whose content is
-// marked again is rare, and a marker reached again from its own content
-// is a circular reference the renderer drops.
-const maxMarkerChain = 4
 
 // vertex is a place a marker is drawn at (SVG 2, 13.7.4): a point of the
 // path and the direction, in radians, a marker of orient auto takes there.
@@ -223,10 +211,13 @@ func bisect(in, out typeset.Point) float64 {
 // polygon, and the two ends of a line. Other shapes have none (SVG 2,
 // 13.7: markable elements).
 func (r *renderer) shapeVertices(n *html.Node, ops []typeset.PathOp) []vertex {
+	if len(ops) >= chargeStep && !r.pass(len(ops), markedCost) {
+		return nil
+	}
 	switch n.Data {
 	case "path":
 		var segs []pathSeg
-		ops, _ = parsePathSegs(r.d.geometryOf(n, "d"), &segs)
+		ops, _ = parsePathSegs(r.d.geometryOf(n, "d"), &segs, r.roomForOps)
 		return markerVertices(ops, segs)
 	case "line", "polyline", "polygon":
 		segs := make([]pathSeg, len(ops))
@@ -248,7 +239,7 @@ func (r *renderer) shapeVertices(n *html.Node, ops []typeset.PathOp) []vertex {
 // markers draws the markers of the shape n, styled st, at its vertices
 // (SVG 2, 13.7): marker-start at the first, marker-end at the last,
 // marker-mid at every other, in that order.
-func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp, depth int) {
+func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp) {
 	if st.markerBad != ([3]bool{}) {
 		r.d.warn(warn.ContentUnsupported, warn.Omitted, "a marker outside the SVG drawing was left out: the document it references is not loaded")
 	}
@@ -261,18 +252,18 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 	}
 	sw := st.strokeWidth.resolve(r.lc(st), axisDiag)
 	if st.markerStart != "" {
-		r.marker(st.markerStart, vs[0], true, sw, s, depth)
+		r.marker(st.markerStart, vs[0], true, sw, s)
 	}
 	if st.markerMid != "" {
 		for _, v := range vs[1 : len(vs)-1] {
 			if r.full {
 				return
 			}
-			r.marker(st.markerMid, v, false, sw, s, depth)
+			r.marker(st.markerMid, v, false, sw, s)
 		}
 	}
 	if st.markerEnd != "" {
-		r.marker(st.markerEnd, vs[len(vs)-1], false, sw, s, depth)
+		r.marker(st.markerEnd, vs[len(vs)-1], false, sw, s)
 	}
 }
 
@@ -284,17 +275,15 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 // overflow is visible. The content is styled from the marker's own
 // ancestors, not from the shape. start reports the first vertex, which
 // auto-start-reverse turns round.
-func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink, depth int) {
+func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 	me := r.d.ids[id]
 	if me == nil || me.Data != "marker" || r.marking[me] {
 		return
 	}
-	if r.markerCount >= maxMarkers || len(r.marking) >= maxMarkerChain {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("markers past %d, or nested deeper than %d, were left out", maxMarkers, maxMarkerChain))
+	if r.stop() {
 		return
 	}
-	r.markerCount++
-	ms := r.d.styleOf(me, 0)
+	ms := r.styleOf(me)
 	lc := r.lc(ms)
 	size := func(key string) float64 {
 		l, ok := parseLength(attrOf(me, key))
@@ -347,7 +336,7 @@ func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink, d
 	} else {
 		r.vw, r.vh = mw, mh
 	}
-	r.children(me, ms, inner.with(vbT), depth)
+	r.children(me, ms, inner.with(vbT))
 	r.vw, r.vh = ovw, ovh
 	delete(r.marking, me)
 	done()

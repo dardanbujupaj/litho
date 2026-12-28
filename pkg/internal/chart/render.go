@@ -468,15 +468,24 @@ func (d *drawCharge) release() {
 // adds nothing, and the refusal stops the drawing.
 func (rd *renderer) emit(fs ...typeset.Fragment) {
 	for _, f := range fs {
-		if d := rd.drawn; d != nil {
-			n := typeset.FragmentCost(f)
-			if !d.mem.Take(1, n, "chart drawing") {
-				return
-			}
-			if d.mem != nil {
-				d.held += n
-			}
+		if !rd.hold(typeset.FragmentCost(f)) {
+			return
 		}
 		rd.out = append(rd.out, f)
 	}
+}
+
+// hold charges n bytes the drawing holds beside its fragments to the
+// conversion's budget until [Render] returns, and reports whether they
+// fit; the refusal stops the drawing.
+func (rd *renderer) hold(n int64) bool {
+	d := rd.drawn
+	if d == nil || d.mem == nil {
+		return true
+	}
+	if !d.mem.Take(1, n, "chart drawing") {
+		return false
+	}
+	d.held += n
+	return true
 }

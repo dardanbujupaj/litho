@@ -15,7 +15,7 @@ func TestChartValues_ReadsTheCellsRowByRow(t *testing.T) {
 		{Index: 1, Cells: []Cell{{Column: 1, Value: Value{Kind: Number, Number: 2.5}}}},
 		{Index: 3, Cells: []Cell{{Column: 1, Value: Value{Kind: Text, Text: "x"}}, {Column: 2, Value: Value{Kind: Bool, Number: 1}}}},
 	}}
-	got := ChartValues(sh, Range{FirstRow: 1, FirstColumn: 1, LastRow: 3, LastColumn: 2})
+	got := ChartValues(nil, sh, Range{FirstRow: 1, FirstColumn: 1, LastRow: 3, LastColumn: 2})
 	want := []chart.Value{chart.Num(2.5), {}, {}, {}, {Kind: chart.Text, Text: "x"}, chart.Num(1)}
 	if len(got) != len(want) {
 		t.Fatalf("got %d values, want %d: %v", len(got), len(want), got)
@@ -103,7 +103,7 @@ func TestChartValues_PassesOverHiddenStretches(t *testing.T) {
 			start := time.Now()
 			var got []chart.Value
 			for range tc.calls {
-				got = ChartVisibleValues(tc.sh, tc.rg)
+				got = ChartVisibleValues(nil, tc.sh, tc.rg)
 			}
 			if d := time.Since(start); d > testlimit.Duration(2*time.Second) {
 				t.Fatalf("%d reads took %v", tc.calls, d)
@@ -173,7 +173,7 @@ func TestChartValues_SameAsCellByCell(t *testing.T) {
 		r0, c0 := rnd.IntN(12), rnd.IntN(12)
 		rg := Range{FirstRow: r0, FirstColumn: c0, LastRow: r0 + rnd.IntN(12-r0), LastColumn: c0 + rnd.IntN(12-c0)}
 		for _, visible := range []bool{false, true} {
-			if got, want := chartValues(sh, rg, visible), naive(sh, rg, visible); !slices.Equal(got, want) {
+			if got, want := chartValues(nil, sh, rg, visible), naive(sh, rg, visible); !slices.Equal(got, want) {
 				t.Fatalf("%+v visible %v: got %v, want %v", rg, visible, got, want)
 			}
 		}

@@ -27,24 +27,15 @@ import (
 // anti-aliasing shows.
 const strokeTolerance = 1.0 / 4000
 
-// maxOutlineFaces caps the font programs one rendering parses for glyph
-// outlines. Anti-DoS guard, not spec-mandated: a drawing's text uses one
-// or two faces, and each parse reads a whole program.
-const maxOutlineFaces = 16
-
-// maxOutlineGlyphs caps the glyph outlines one rendering converts to
-// paths. Anti-DoS guard, not spec-mandated: outlined text is a stroked
-// label or a clipping word, a few hundred glyphs at most.
-const maxOutlineGlyphs = 20_000
-
 // strokeOutline returns the outline of ops stroked with s (SVG 1.1, 11.4),
 // to be filled with the nonzero rule, in ops' coordinates, nil when the
-// stroke paints nothing or the stroker refuses it.
-func strokeOutline(ops []typeset.PathOp, s *typeset.Stroke) []typeset.PathOp {
+// stroke paints nothing. It reports false for an outline of more points than
+// the stroker makes.
+func strokeOutline(ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, bool) {
 	b := opsBBox(ops)
 	diag := detmath.Hypot(b.x1-b.x0, b.y1-b.y0) + s.Width
 	if !b.ok || !numeric.PositiveFinite(diag) {
-		return nil
+		return nil, true
 	}
 	miter := s.Miter
 	if miter == 0 {
@@ -56,9 +47,29 @@ func strokeOutline(ops []typeset.PathOp, s *typeset.Stroke) []typeset.PathOp {
 	}
 	out, err := stroke.Outline(toGeom(ops), st, geom.Identity, diag*strokeTolerance)
 	if err != nil {
-		return nil
+		return nil, !errors.Is(err, stroke.ErrTooComplex)
 	}
-	return fromGeom(out, geom.Identity)
+	return fromGeom(out, geom.Identity), true
+}
+
+// emitStrokeOutline paints the stroke s of ops with outline, a gradient or a
+// pattern, as the fill of the stroke's outline. A stroke whose outline takes
+// too many points, as one of millions of dashes does, is stroked in one
+// colour instead, with a warning.
+func (r *renderer) emitStrokeOutline(sk sink, ops []typeset.PathOp, s *typeset.Stroke, outline *typeset.Fill) {
+	o, ok := strokeOutline(ops, s)
+	if !ok {
+		r.d.warn(warn.LimitReached, warn.Approximated, "a stroke too detailed for its gradient or its pattern is drawn in one colour")
+		c := *s
+		if c.Color = outline.Color; outline.Shading != nil {
+			c.Color = middleColor(outline.Shading.Stops)
+		}
+		r.emit(sk, &typeset.Path{Ops: ops, Stroke: &c})
+		return
+	}
+	if len(o) > 0 {
+		r.emitPaint(sk, &typeset.Path{Ops: o, Fill: outline})
+	}
 }
 
 // toGeom converts typeset path operators to a render path.
@@ -169,7 +180,7 @@ func (f *outlineFont) glyph(ctx context.Context, gid int) (geom.Path, geom.Matri
 }
 
 // outlineFace returns the parsed outlines of face, parsing it on first
-// use, nil when they cannot be read or the face cap is reached.
+// use, nil when they cannot be read.
 func (r *renderer) outlineFace(face *typeset.Face) *outlineFont {
 	if face == nil {
 		return nil
@@ -177,8 +188,7 @@ func (r *renderer) outlineFace(face *typeset.Face) *outlineFont {
 	if f, ok := r.outlines[face.Key]; ok {
 		return f
 	}
-	if len(r.outlines) >= maxOutlineFaces {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("glyph outlines of more than %d faces are not drawn", maxOutlineFaces))
+	if !r.pass(len(face.Program), 1) {
 		return nil
 	}
 	f, err := parseOutlineFont(face.Program)
@@ -203,12 +213,14 @@ func (r *renderer) runOutline(t *typeset.Text) []typeset.PathOp {
 		return nil
 	}
 	var out []typeset.PathOp
+	charged := 0
 	for i, g := range t.Glyphs {
-		if r.glyphsOutlined >= maxOutlineGlyphs {
-			r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("the outlines of more than %d glyphs are not drawn", maxOutlineGlyphs))
-			return out
+		if n := len(out) - charged; n >= chargeStep {
+			if !r.pass(n, typeset.PathOpsCost(1)) {
+				return nil
+			}
+			charged += n
 		}
-		r.glyphsOutlined++
 		p, fm, err := f.glyph(r.ctx, int(g.GID))
 		if err != nil || p.Empty() {
 			continue

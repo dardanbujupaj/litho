@@ -262,8 +262,7 @@ func (cs *computeState) matchShadow(n *html.Node, x *selIndex, addAt func(selRef
 	if x != &cs.r.elems {
 		return
 	}
-	steps := 0
-	for s := sh.Slot(n); s != nil && steps < maxShadowAncestors && !m.over; s, steps = sh.Slot(s), steps+1 {
+	for s := sh.Slot(n); s != nil && !m.over; s = sh.Slot(s) {
 		scope := treeScope(s)
 		for _, ref := range cs.r.slotted {
 			if cs.r.rules[ref.rule].scope != scope {
@@ -284,7 +283,7 @@ func (cs *computeState) matchShadow(n *html.Node, x *selIndex, addAt func(selRef
 	}
 	names := strings.Fields(v)
 	host := sh.Host(treeScope(n))
-	for steps = 0; host != nil && len(names) > 0 && steps < maxShadowAncestors && !m.over; steps++ {
+	for host != nil && len(names) > 0 && !m.over {
 		outer := treeScope(host)
 		for _, ref := range cs.r.parts {
 			scope := cs.r.rules[ref.rule].scope

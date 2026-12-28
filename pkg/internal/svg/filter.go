@@ -16,19 +16,15 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxFilterPrimitives caps the primitives of one filter element. Anti-DoS
-// guard, not spec-mandated: each primitive is a pass over the filter
-// region's pixels, and real filters chain a handful.
-const maxFilterPrimitives = 64
-
-// maxTransferValues caps the values of one transfer function's table, and
 // colourMatrixValues is the count a matrix of feColorMatrix holds (Filter
-// Effects 1, 9.6). Anti-DoS guard, not spec-mandated: a table of 256
-// steps already gives every byte its own.
-const (
-	maxTransferValues  = 256
-	colourMatrixValues = 20
-)
+// Effects 1, 9.6).
+const colourMatrixValues = 20
+
+// primitivesPerPass is how many primitives of a filter count as one drawing
+// of its region against the pixels a conversion filters
+// ([effect.Page.Take]): each is a pass over them, and real filters chain a
+// handful.
+const primitivesPerPass = 64
 
 // errFilterSkipped reports a filter the renderer draws the content
 // through unfiltered: it names a primitive the effect engine has not.
@@ -96,7 +92,7 @@ func (r *renderer) filterGraph(id string, box bbox) (g *filterGraph, found bool)
 	if fe == nil || fe.Data != "filter" {
 		return nil, false
 	}
-	fs := r.d.styleOf(fe, 0)
+	fs := r.styleOf(fe)
 	g = &filterGraph{r: r, el: fe, box: box, st: fs, obb: attrOf(fe, "primitiveUnits") == "objectBoundingBox"}
 	bw, bh := box.x1-box.x0, box.y1-box.y0
 	hasBox := box.ok && numeric.Positive(bw) && numeric.Positive(bh)
@@ -129,10 +125,6 @@ func (r *renderer) filterGraph(id string, box bbox) (g *filterGraph, found bool)
 	for c := fe.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type != html.ElementNode || c.Namespace != "svg" {
 			continue
-		}
-		if len(g.prims) >= maxFilterPrimitives {
-			r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a filter of more than %d primitives is drawn with its first %d", maxFilterPrimitives, maxFilterPrimitives))
-			break
 		}
 		g.prims = append(g.prims, c)
 	}
@@ -297,7 +289,7 @@ func (g *filterGraph) run(ctx context.Context, src *effect.Surface, k, ox, oy fl
 		if !filterPrims[name] {
 			continue
 		}
-		ps := g.r.d.styleOf(p, 0)
+		ps := g.r.styleOf(p)
 		linear := !ps.sRGBFilters
 		out, rect, err := g.primitive(ctx, p, name, ps, linear, k, in, fresh)
 		if err != nil {
@@ -609,7 +601,7 @@ func transferOf(p *html.Node, name string) effect.TransferFunc {
 		}
 		return def
 	}
-	vals, ok := parseNumberList(attrOf(fn, "tableValues"), maxTransferValues)
+	vals, ok := parseNumberList(attrOf(fn, "tableValues"), math.MaxInt)
 	if !ok {
 		vals = nil
 	}
@@ -679,7 +671,7 @@ func (r *renderer) filtered(n *html.Node, st *style, id string, box *bbox, conte
 	if box != nil {
 		b = *box
 	} else {
-		b = r.bboxOf(n, st, identity, 0)
+		b = r.bboxOf(n, st, identity)
 	}
 	g, found := r.filterGraph(id, b)
 	if !found || g.empty() {
@@ -716,8 +708,10 @@ func (g *filterGraph) draw(ctx context.Context, content []typeset.Fragment, pixe
 		w, h := int(math.Ceil(float64(g.w*n)-1e-9)), int(math.Ceil(float64(g.h*n)-1e-9)) // fits int: at most res.W and res.H
 		k, res.W, res.H = n, max(w, 1), max(h, 1)
 	}
-	if !pixels.Take(res) {
-		return nil, fmt.Errorf("filters past %s", effect.Caps())
+	for range 1 + len(g.prims)/primitivesPerPass {
+		if !pixels.Take(res) {
+			return nil, fmt.Errorf("filters past %s", effect.Caps())
+		}
 	}
 	grid := effect.Grid{X: g.x, Y: g.y, Scale: k}
 	ss, err := effect.Paint(ctx, []effect.Content{{Fragments: content, Transform: identity, Grid: grid, W: res.W, H: res.H}})

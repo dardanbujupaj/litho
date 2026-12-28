@@ -16,8 +16,10 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // docText returns the text of every page of doc, the pages apart.
@@ -188,15 +190,16 @@ func TestFrame_MediaAndPages(t *testing.T) {
 	}
 }
 
-// Every bound of a frame leaves it out with a warning and converts the
-// rest of the page, within the conversion's context deadline.
+// A frame a browser would not load, or that does not load, is left out with a
+// warning and the rest of the page converts; frames nested in one another, and
+// a long text, show whole.
 func TestFrame_Bounds(t *testing.T) {
 	chain := map[string]string{}
-	for i := range 3 * maxFrameDepth {
-		chain[fmt.Sprintf("d%d.html", i)] = fmt.Sprintf(`<p>Level%d</p><iframe src="d%d.html" width=600 height=400></iframe>`, i, i+1)
+	const deep = 40
+	for i := range deep {
+		chain[fmt.Sprintf("d%d.html", i)] = fmt.Sprintf(`<body style="margin:0"><p>Level%d</p><iframe src="d%d.html" width=600 height=400 style="position:absolute;top:0;border:0"></iframe>`, i, i+1)
 	}
 	many := strings.Repeat(srcdoc("<p>x</p>", "width=2 height=2"), maxFrames+5)
-	big := frameDocs(map[string]string{"big.html": strings.Repeat("<p>long</p>", 400)})
 	tests := []struct {
 		name, src string
 		fsys      fstest.MapFS
@@ -208,24 +211,19 @@ func TestFrame_Bounds(t *testing.T) {
 		once      string
 	}{
 		{name: "itself", src: `<p>Outertext</p><iframe src="index.html"></iframe>`, fsys: frameDocs(map[string]string{"index.html": `<p>Selftext</p><iframe src="index.html"></iframe>`}),
-			code: warn.LimitReached, message: "holds a document that holds it", want: []string{"Outertext", "Selftext"}, once: "Selftext"},
+			code: warn.ResourceRefused, message: "it holds a document that holds it", want: []string{"Outertext", "Selftext"}, once: "Selftext"},
 		{name: "a cycle", src: `<iframe src="a.html" width=800 height=600></iframe>`,
 			fsys: frameDocs(map[string]string{"a.html": `<p>Atext</p><iframe src="b.html" width=700 height=500></iframe>`, "b.html": `<p>Btext</p><iframe src="a.html#x" width=600 height=400></iframe>`}),
-			code: warn.LimitReached, message: "holds a document that holds it", want: []string{"Atext", "Btext"}},
+			code: warn.ResourceRefused, message: "it holds a document that holds it", want: []string{"Atext", "Btext"}},
 		{name: "depth", src: `<iframe src="d0.html" width=600 height=400></iframe>`, fsys: frameDocs(chain),
-			code: warn.LimitReached, message: fmt.Sprintf("nested deeper than %d", maxFrameDepth), want: []string{"Level0", fmt.Sprintf("Level%d", maxFrameDepth-1)}, absent: []string{fmt.Sprintf("Level%d", maxFrameDepth)}},
-		{name: "count", src: many + "<p>Outertext</p>", code: warn.LimitReached, message: fmt.Sprintf("more than %d frames", maxFrames), want: []string{"Outertext"}},
-		{name: "size", src: `<p>Outertext</p><iframe src="big.html"></iframe>`, fsys: big, o: Options{MaxInputBytes: 1000},
-			code: warn.LimitReached, message: "pass the input cap of 1000 bytes", want: []string{"Outertext"}, absent: []string{"long"}},
-		{name: "size together", src: `<p>Outertext</p>` + strings.Repeat(`<iframe src="half.html"></iframe>`, 3), fsys: frameDocs(map[string]string{"half.html": strings.Repeat("<p>Half</p>", 30)}), o: Options{MaxInputBytes: 1000},
-			code: warn.LimitReached, message: "pass the input cap of 1000 bytes", want: []string{"Outertext", "Half"}},
+			code: warn.ResourceFailed, message: fmt.Sprintf("the frame d%d.html was left out", deep), want: []string{"Level0", fmt.Sprintf("Level%d", deep-1)}},
+		{name: "count", src: many + "<p>Outertext</p>", code: warn.ResourceRefused, message: fmt.Sprintf("no more than %d frames", maxFrames), want: []string{"Outertext"}},
 		{name: "missing", src: `<p>Outertext</p><iframe src="missing.html"></iframe>`, fsys: fstest.MapFS{},
 			code: warn.ResourceFailed, message: "the frame missing.html was left out", want: []string{"Outertext"}},
 		{name: "outside the root", src: `<iframe src="../x.html"></iframe>`, fsys: fstest.MapFS{}, code: warn.ResourceRefused, message: "the frame ../x.html was left out"},
 		{name: "a binary file", src: `<iframe src="t.txt"></iframe><p>Outertext</p>`, fsys: fstest.MapFS{"t.txt": {Data: []byte("x\x00y")}},
 			code: warn.ContentUnsupported, message: "neither an HTML document, a picture nor plain text", want: []string{"Outertext"}},
-		{name: "a long text file", src: `<iframe src="t.txt"></iframe><p>Outertext</p>`, fsys: fstest.MapFS{"t.txt": {Data: []byte("Head " + strings.Repeat("é", maxFrameTextBytes))}},
-			code: warn.LimitReached, message: fmt.Sprintf("shows the first %d bytes of its text", maxFrameTextBytes), want: []string{"Outertext", "Head"}},
+		{name: "a long text file", src: `<iframe src="t.txt"></iframe><p>Outertext</p>`, fsys: fstest.MapFS{"t.txt": {Data: []byte("Head " + strings.Repeat("e", 300<<10))}}, want: []string{"Outertext", "Head"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -240,7 +238,7 @@ func TestFrame_Bounds(t *testing.T) {
 			if err := doc.Validate(t.Context()); err != nil {
 				t.Fatalf("Validate: %v", err)
 			}
-			if !hasWarning(doc.Warnings, tt.code, tt.message) {
+			if tt.message == "" && len(doc.Warnings) > 0 || tt.message != "" && !hasWarning(doc.Warnings, tt.code, tt.message) {
 				t.Errorf("warnings %v, want %s %q", doc.Warnings, tt.code, tt.message)
 			}
 			got := docText(doc)
@@ -258,6 +256,30 @@ func TestFrame_Bounds(t *testing.T) {
 				t.Errorf("text %q holds %q %d times, want once", got, tt.once, strings.Count(got, tt.once))
 			}
 		})
+	}
+}
+
+// A frame whose document passes a limit ends the conversion, which names what
+// raises it.
+func TestFrame_StopsAtALimit(t *testing.T) {
+	chain := map[string]string{}
+	for i := range 12 {
+		chain[fmt.Sprintf("d%d.html", i)] = fmt.Sprintf(`<iframe src="d%d.html"></iframe>`, i+1)
+	}
+	for _, tt := range []struct {
+		name, src, field string
+		fsys             fstest.MapFS
+		l                models.Limits
+	}{
+		{"depth", `<iframe src="d0.html"></iframe>`, "MaxConvertDepth", frameDocs(chain), models.Limits{MaxConvertDepth: 8}},
+		{"memory", `<iframe src="big.html"></iframe>`, "MaxConvertMemoryBytes", frameDocs(map[string]string{"big.html": strings.Repeat("<p>long</p>", 40_000)}), models.Limits{MaxConvertMemoryBytes: 32 << 20}},
+	} {
+		ctx, mem, done := limits.WithBudget(t.Context(), tt.l)
+		_, err := Convert(ctx, strings.NewReader(`<!doctype html><p>Outertext</p>`+tt.src), testFonts(t), Options{Resources: tt.fsys})
+		if err == nil || limits.Field(mem.Err()) != tt.field {
+			t.Errorf("%s: %v, budget %v, want %s named", tt.name, err, mem.Err(), tt.field)
+		}
+		done()
 	}
 }
 

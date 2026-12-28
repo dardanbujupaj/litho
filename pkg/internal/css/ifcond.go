@@ -27,7 +27,8 @@ import "strings"
 //     own value, whitespace aside, style(--y) false while --y is unset;
 //     a custom property holding if() resolved where it is declared; no
 //     true branch, or an empty value, invalid.
-func (cs *computeState) ifValue(t *token, lookup func(string) ([]token, bool), budget *int, depth int) ([]token, bool) {
+func (cs *computeState) ifValue(t *token, lookup func(string) ([]token, bool), budget *int) ([]token, bool) {
+	cs.ofNode = true // a condition may ask for the element's style or container
 	for _, branch := range splitSemicolons(t.children) {
 		branch = trimWS(branch)
 		if len(branch) == 0 {
@@ -49,7 +50,7 @@ func (cs *computeState) ifValue(t *token, lookup func(string) ([]token, bool), b
 			v = triTrue
 		} else {
 			var ok bool
-			v, ok = evalCondition(cond, func(x token) (tri, bool) { return cs.ifTest(x, lookup, budget, depth) })
+			v, ok = evalCondition(cond, func(x token) (tri, bool) { return cs.ifTest(x, lookup, budget) })
 			if !ok {
 				return nil, false
 			}
@@ -61,18 +62,18 @@ func (cs *computeState) ifValue(t *token, lookup func(string) ([]token, bool), b
 		if len(value) == 0 {
 			return nil, false
 		}
-		return cs.substitute(value, lookup, budget, depth+1)
+		return cs.substitute(value, lookup, budget)
 	}
 	return nil, false
 }
 
 // ifTest evaluates one test of an if() condition, a parenthesised
 // condition included.
-func (cs *computeState) ifTest(t token, lookup func(string) ([]token, bool), budget *int, depth int) (tri, bool) {
+func (cs *computeState) ifTest(t token, lookup func(string) ([]token, bool), budget *int) (tri, bool) {
 	args := significant(t.children)
 	switch {
 	case t.typ == tLParen:
-		return evalCondition(args, func(x token) (tri, bool) { return cs.ifTest(x, lookup, budget, depth) })
+		return evalCondition(args, func(x token) (tri, bool) { return cs.ifTest(x, lookup, budget) })
 	case t.typ != tFunction:
 		return triFalse, false
 	case eqFold(t.value, "media"):
@@ -90,14 +91,14 @@ func (cs *computeState) ifTest(t token, lookup func(string) ([]token, bool), bud
 		}
 		return triOf(evalSupports(t.children, nil, false)), true
 	case eqFold(t.value, "style"):
-		return cs.styleTest(args, lookup, budget, depth), true
+		return cs.styleTest(args, lookup, budget), true
 	}
 	return triUnknown, true
 }
 
 // styleTest evaluates the argument of style() in an if() condition: a
 // custom property, its value or a condition of them.
-func (cs *computeState) styleTest(args []token, lookup func(string) ([]token, bool), budget *int, depth int) tri {
+func (cs *computeState) styleTest(args []token, lookup func(string) ([]token, bool), budget *int) tri {
 	if len(args) == 0 {
 		return triFalse
 	}
@@ -106,7 +107,7 @@ func (cs *computeState) styleTest(args []token, lookup func(string) ([]token, bo
 			if x.typ != tLParen {
 				return triFalse, false
 			}
-			return cs.styleTest(significant(x.children), lookup, budget, depth), true
+			return cs.styleTest(significant(x.children), lookup, budget), true
 		})
 		if !ok {
 			return triFalse
@@ -120,7 +121,7 @@ func (cs *computeState) styleTest(args []token, lookup func(string) ([]token, bo
 	if args[1].typ != tColon {
 		return triFalse
 	}
-	want, ok := cs.substitute(trimWS(args[2:]), lookup, budget, depth+1)
+	want, ok := cs.substitute(trimWS(args[2:]), lookup, budget)
 	return triOf(ok && set && sameTokens(significant(got), significant(want)))
 }
 

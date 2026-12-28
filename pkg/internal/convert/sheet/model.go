@@ -34,6 +34,9 @@ type Document struct {
 	// Excel's terms; the flag covers what the builder decides. The XLSX
 	// reader sets it; the OpenDocument and CSV readers leave it false.
 	ExcelRules bool
+	// Endless says a sheet goes on past the last row and column of a
+	// spreadsheet application, as the records and fields of a CSV file do.
+	Endless bool
 	// Date1904, under ExcelRules, marks a book of the 1904 date system
 	// (ECMA-376 Part 1, 18.2.28 date1904), whose negative dates and times
 	// Excel prints signed ([numfmt.Format.SignedDates]) where it fills the

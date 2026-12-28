@@ -95,20 +95,14 @@ func TestConvert_BandsInMarkdown(t *testing.T) {
 func TestConvert_BandsRefuseOptionsOutOfRange(t *testing.T) {
 	t.Parallel()
 	dir := convertFontDir(t)
-	many := make([]HTMLOption, 0, 65)
-	for range 65 {
-		many = append(many, WithHeader(models.PageBand{}))
-	}
 	for name, opts := range map[string][]HTMLOption{
 		"page range from 0":    {WithHeader(models.PageBand{Pages: models.PageRange(0, 2)})},
 		"page range backwards": {WithFooter(models.PageBand{Pages: models.FirstPage().Or(models.PageRange(4, 3))})},
 		"empty page name":      {WithHeader(models.PageBand{Pages: models.NamedPages("")})},
 		"page range to 0":      {WithHeader(models.PageBand{Pages: models.PageRange(2, 0)})},
 		"pages from 0":         {WithHeader(models.PageBand{Pages: models.PagesFrom(0)})},
-		"too many bands":       many,
 		"negative first page":  {WithFirstPageNumber(-1)},
 		"first page past 2^30": {WithFirstPageNumber(1<<30 + 1)},
-		"band past its size":   {WithHeader(models.PageBand{HTML: strings.Repeat("x", 1<<20+1)})},
 	} {
 		_, err := FromHTML(strings.NewReader("<p>x</p>"), append([]HTMLOption{WithConvertFontDirs(dir)}, opts...)...).WriteTo(context.Background(), &bytes.Buffer{})
 		if !errors.Is(err, ErrInvalidConvertOptions) {

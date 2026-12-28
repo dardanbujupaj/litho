@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // formState matches the pseudo-classes of the state of a form control as
@@ -191,10 +193,9 @@ func firstSubmit(e *html.Node, depth int) *html.Node {
 	return nil
 }
 
-// maxFormDepth bounds the depth below a form or a fieldset the form
-// states search. Anti-DoS guard, not spec-mandated: no form nests its
-// controls this deep.
-const maxFormDepth = 256
+// maxFormDepth is the deepest the form states search below a form or a
+// fieldset: the depth no document reaches.
+const maxFormDepth = limits.MaxWalkDepth
 
 // indeterminate reports an element :indeterminate matches: a radio button
 // whose group has none checked, and a progress bar without a value.

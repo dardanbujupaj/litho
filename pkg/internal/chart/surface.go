@@ -7,16 +7,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxSurfaceBands caps the bands a surface is cut into. Anti-DoS guard,
-// not spec-mandated: the bands are the major intervals of the value axis,
-// which an automatic scale keeps to ten and a stated unit could raise to
-// thousands; Office's surfaces show a handful.
-const maxSurfaceBands = 64
-
 // surfaceLevels returns the bounds of the bands of a surface drawn against
-// y: its major ticks from the axis's minimum to its maximum, at most
-// maxSurfaceBands bands; nil for an axis without a linear scale of two
-// ticks.
+// y: its major ticks from the axis's minimum to its maximum, [scale.ticks]
+// keeping them to a few hundred; nil for an axis without a linear scale of
+// two ticks.
 func surfaceLevels(y *dim) []float64 {
 	if y == nil || y.sc.log > 0 || !(y.sc.major > 0) {
 		return nil
@@ -24,9 +18,6 @@ func surfaceLevels(y *dim) []float64 {
 	ts := y.sc.ticks()
 	if len(ts) < 2 {
 		return nil
-	}
-	if len(ts) > maxSurfaceBands+1 {
-		ts = ts[:maxSurfaceBands+1]
 	}
 	return ts
 }
@@ -165,6 +156,9 @@ func (rd *renderer) surface3D(p *projection, g *Group, x, y *dim) []solid {
 	}
 	var ss []solid
 	for i := 0; i+1 < len(vals); i++ {
+		if !rd.hold(int64(x.n) * surfaceCellCost) {
+			return nil
+		}
 		for j := 0; j+1 < x.n; j++ {
 			c := [4]gridPoint{
 				{float64(j), float64(i), vals[i][j]},
@@ -188,6 +182,11 @@ func (rd *renderer) surface3D(p *projection, g *Group, x, y *dim) []solid {
 	}
 	return ss
 }
+
+// surfaceCellCost is what one cell of a surface's grid costs the
+// conversion's budget while the chart is drawn: its solid and the corners
+// its drawing keeps.
+const surfaceCellCost = 320
 
 // fillCell fills the parts of cell c in each band, a band's parts of the
 // cell's four triangles as one path, so no seam shows between them.

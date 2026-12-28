@@ -136,7 +136,7 @@ func parsePageSelector(part []token) (pageSel, string, bool) {
 				return pageSel{}, ":" + lower(t.value) + "()", false
 			}
 			n, ok := parseNth(t.children)
-			if !ok || len(s.nth) == maxPageNth {
+			if !ok {
 				return pageSel{}, "", false
 			}
 			s.nth = append(s.nth, n)
@@ -199,11 +199,6 @@ func parseNth(args []token) (nthSel, bool) {
 	a, b, ok := parseAnB(args)
 	return nthSel{a: a, b: b}, ok
 }
-
-// maxPageNth bounds the :nth() pseudo-classes of one page selector: 8.
-// Anti-DoS guard, not spec-mandated: a selector names one page pattern,
-// and every page of the document tests each.
-const maxPageNth = 8
 
 // matches reports whether the selector applies to the page sel names.
 func (s *pageSel) matches(sel PageSelector) bool {
