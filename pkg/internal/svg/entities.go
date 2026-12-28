@@ -3,6 +3,7 @@ package svg
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"strconv"
 	"unicode/utf8"
@@ -65,17 +66,19 @@ var predefinedEntities = map[string]bool{"lt": true, "gt": true, "amp": true, "a
 //
 // data is returned as it is when its prolog holds no DOCTYPE with an
 // internal subset, and when the subset does not read as XML: the HTML
-// parser then reads the file as it stands. mem is charged the declarations,
-// the text read, the document's and each replacement text expanded, which
-// bounds the time expansions take, and the text written, before the
-// result's memory is taken. held is what it still holds for the result,
-// for the caller to release once it drops it. [ErrEntityNesting] reports a
-// nesting past the cap.
-func expandEntities(mem *limits.Budget, data []byte) (out []byte, held int64, err error) {
+// parser then reads the file as it stands. ctx's budget is charged the
+// declarations, the text read, the document's and each replacement text
+// expanded, and each reference, which bounds the time expansions take, and
+// the text written, before the result's memory is taken. held is what it
+// still holds for the result, for the caller to release once it drops it.
+// [ErrEntityNesting] reports a nesting past the cap; ctx's error stops the
+// expansion.
+func expandEntities(ctx context.Context, data []byte) (out []byte, held int64, err error) {
 	start, open, ok := doctypeStart(data)
 	if !ok {
 		return data, 0, nil
 	}
+	mem := limits.BudgetFrom(ctx)
 	t := &entityTable{values: map[string][]byte{}, mem: mem}
 	defer func() { mem.Release(t.held - held) }()
 	end, ok, err := t.subset(data, open, 0)
@@ -88,11 +91,11 @@ func expandEntities(mem *limits.Budget, data []byte) (out []byte, held int64, er
 	body := data[end:]
 	// The first pass measures, the second writes into a buffer of the
 	// measured size: a refused expansion takes no memory.
-	count := &expander{t: t, written: start}
-	if err := cmp.Or(t.hold(start), count.content(body, 0)); err != nil {
+	count := &expander{ctx: ctx, t: t, written: start, due: start}
+	if err := cmp.Or(count.content(body, 0), count.settle()); err != nil {
 		return nil, 0, err
 	}
-	w := &expander{t: t, out: make([]byte, 0, count.written), write: true}
+	w := &expander{ctx: ctx, t: t, out: make([]byte, 0, count.written), write: true}
 	w.emit(data[:start])
 	if err := w.content(body, 0); err != nil {
 		return nil, 0, err
@@ -366,16 +369,48 @@ func charRef(s []byte, i int) (rune, int, bool) {
 // expander writes the text after the DOCTYPE with its entity references
 // expanded, or only measures what it would write.
 type expander struct {
-	t *entityTable
+	ctx context.Context //nolint:containedctx // lives for one expansion
+	t   *entityTable
 	// written counts the bytes written, and out receives them when write is
-	// set. The pass that only measures charges what it reads and writes.
-	written int
-	out     []byte
-	write   bool
+	// set. The pass that only measures charges what it reads and writes, due
+	// being what it has not charged yet.
+	written, due int
+	out          []byte
+	write        bool
+	// references counts the references met, to look at ctx now and then.
+	references int
 	// expansions counts the non-empty expansions the current reference
 	// in content has set off; err is the first error met.
 	expansions int
 	err        error
+}
+
+// charge adds n bytes read or written to what the measuring pass charges,
+// [chargeStep] of them at a time: a drawing may refer to entities of a few
+// bytes by the million.
+func (e *expander) charge(n int) {
+	if e.write {
+		return
+	}
+	if e.due += n; e.due >= chargeStep {
+		e.err = e.settle()
+	}
+}
+
+// settle charges what is due.
+func (e *expander) settle() error {
+	n := e.due
+	e.due = 0
+	return cmp.Or(e.err, e.t.hold(n))
+}
+
+// refer counts a reference, charged [stepCost] for the time it takes where it
+// may add nothing, and stops once ctx ends.
+func (e *expander) refer() {
+	e.charge(stepCost)
+	if e.references++; e.references%chargeStep == 0 && e.err == nil {
+		e.err = e.ctx.Err()
+	}
 }
 
 // emit writes b.
@@ -386,20 +421,15 @@ func (e *expander) emit(b []byte) {
 	e.written += len(b)
 	if e.write {
 		e.out = append(e.out, b...)
-		return
 	}
-	e.err = e.t.hold(len(b))
+	e.charge(len(b))
 }
 
 // content reads s as content (XML 1.0, 3.1) and writes it with the
 // references to declared entities expanded; depth is 0 for the document,
 // else the nesting of the replacement text s is.
 func (e *expander) content(s []byte, depth int) error {
-	if !e.write {
-		if err := e.t.hold(len(s)); err != nil {
-			return err
-		}
-	}
+	e.charge(len(s))
 	for len(s) > 0 && e.err == nil {
 		k := bytes.IndexAny(s, "<&")
 		if k < 0 {
@@ -412,6 +442,7 @@ func (e *expander) content(s []byte, depth int) error {
 			s = s[e.markup(s):]
 			continue
 		}
+		e.refer()
 		name, n, ok := refName(s, 1)
 		v, declared := e.t.values[string(name)]
 		if !ok || !declared {
@@ -490,6 +521,7 @@ func (e *expander) attribute(v []byte) {
 		}
 		e.emit(v[:k])
 		v = v[k:]
+		e.refer()
 		name, n, ok := refName(v, 1)
 		r, declared := e.t.values[string(name)]
 		if !ok || !declared {
@@ -498,12 +530,8 @@ func (e *expander) attribute(v []byte) {
 			continue
 		}
 		v = v[n:]
-		if !e.write {
-			if e.err = e.t.hold(len(r)); e.err != nil {
-				return
-			}
-		}
-		for len(r) > 0 {
+		e.charge(len(r))
+		for len(r) > 0 && e.err == nil {
 			k := bytes.IndexAny(r, `&"'`)
 			if k < 0 {
 				e.emit(r)

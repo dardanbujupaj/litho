@@ -175,7 +175,7 @@ func Parse(ctx context.Context, data []byte, opts Options) (*Document, error) {
 		return nil, err
 	}
 	mem := limits.BudgetFrom(ctx)
-	data, held, err := expandEntities(mem, decodeXML(data))
+	data, held, err := expandEntities(ctx, decodeXML(data))
 	if err != nil {
 		return nil, err
 	}

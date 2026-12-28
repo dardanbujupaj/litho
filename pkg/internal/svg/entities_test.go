@@ -92,7 +92,7 @@ func TestExpandEntities_AsChromiumShowsTheFile(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _, err := expandEntities(nil, []byte(tc.in))
+			got, _, err := expandEntities(t.Context(), []byte(tc.in))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,7 +121,7 @@ func TestExpandEntities_LeavesOtherFilesAsTheyAre(t *testing.T) {
 		`<!DOCTYPE svg "unterminated [<svg/>`,
 		`text<!DOCTYPE svg [<!ENTITY a "x">]><svg>&a;</svg>`,
 	} {
-		got, _, err := expandEntities(nil, []byte(in))
+		got, _, err := expandEntities(t.Context(), []byte(in))
 		if err != nil {
 			t.Errorf("%q: %v", in, err)
 			continue
@@ -138,7 +138,7 @@ func TestExpandEntities_LeavesOtherFilesAsTheyAre(t *testing.T) {
 // to another that refers back.
 func TestExpandEntities_RefusesNestingPastTheBrowsers(t *testing.T) {
 	ten := `<!DOCTYPE svg [<!ENTITY l0 "L"><!ENTITY l1 "&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;">]><svg>&l1;&l1;</svg>`
-	got, _, err := expandEntities(nil, []byte(ten))
+	got, _, err := expandEntities(t.Context(), []byte(ten))
 	if err != nil || string(got) != "<svg>"+strings.Repeat("L", 18)+"</svg>" {
 		t.Errorf("ten expansions: %q, %v", got, err)
 	}
@@ -147,12 +147,12 @@ func TestExpandEntities_RefusesNestingPastTheBrowsers(t *testing.T) {
 		`<!DOCTYPE svg [<!ENTITY s "x&s;">]><svg>&s;</svg>`,
 		`<!DOCTYPE svg [<!ENTITY a "x&b;"><!ENTITY b "y&a;">]><svg><text>&a;</text></svg>`,
 	} {
-		if _, _, err := expandEntities(nil, []byte(in)); !errors.Is(err, ErrEntityNesting) {
+		if _, _, err := expandEntities(t.Context(), []byte(in)); !errors.Is(err, ErrEntityNesting) {
 			t.Errorf("%q: got %v, want ErrEntityNesting", in, err)
 		}
 	}
 	// An entity that refers to itself and is never referenced is read.
-	if _, _, err := expandEntities(nil, []byte(`<!DOCTYPE svg [<!ENTITY s "&s;">]><svg/>`)); err != nil {
+	if _, _, err := expandEntities(t.Context(), []byte(`<!DOCTYPE svg [<!ENTITY s "&s;">]><svg/>`)); err != nil {
 		t.Errorf("unreferenced self-reference: %v", err)
 	}
 }
@@ -189,16 +189,16 @@ func TestExpandEntities_HostileExpansionsAreRefusedAtOnce(t *testing.T) {
 		{"ten levels of ten", laughs.String(), ErrEntityNesting},
 		{"one entity of 1 MiB referenced 10,000 times", big, limits.ErrMemoryBudget},
 		{"in attributes", bigAttr, limits.ErrMemoryBudget},
-		{"empty entities", empty, ErrEntityNesting},
+		{"empty entities", empty, limits.ErrMemoryBudget},
 		{"a million declarations", many.String(), limits.ErrMemoryBudget},
 		{"a parameter entity read a million times", pe, limits.ErrMemoryBudget},
 		{"a reference inside its own value", `<!DOCTYPE svg [<!ENTITY a "&a;&a;">]><svg>&a;</svg>`, ErrEntityNesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
-			_, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+			ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
 			defer done()
-			_, held, err := expandEntities(mem, []byte(tc.in))
+			_, held, err := expandEntities(ctx, []byte(tc.in))
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
@@ -209,6 +209,21 @@ func TestExpandEntities_HostileExpansionsAreRefusedAtOnce(t *testing.T) {
 				t.Errorf("refused after %s", d)
 			}
 		})
+	}
+}
+
+// TestExpandEntities_StopsWithItsContext checks that references to empty
+// entities, which add nothing to what is charged, stop once the context ends.
+func TestExpandEntities_StopsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, body := range map[string]string{
+		"in content":    `<svg>` + strings.Repeat("&e;", 10_000) + `</svg>`,
+		"in attributes": `<svg id="` + strings.Repeat("&e;", 10_000) + `"/>`,
+	} {
+		if _, _, err := expandEntities(ctx, []byte(`<!DOCTYPE svg [<!ENTITY e "">]>`+body)); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: got %v, want the context's error", name, err)
+		}
 	}
 }
 

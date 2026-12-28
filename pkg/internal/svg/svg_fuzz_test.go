@@ -48,9 +48,9 @@ func FuzzExpandEntities(f *testing.F) {
 	f.Add([]byte(valid))
 	f.Add([]byte(valid[:len(valid)/2]))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 16 << 20})
+		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 16 << 20})
 		defer done()
-		out, held, err := expandEntities(mem, data)
+		out, held, err := expandEntities(ctx, data)
 		if mem.Held() != held {
 			t.Fatalf("%d bytes held, %d returned", mem.Held(), held)
 		}
