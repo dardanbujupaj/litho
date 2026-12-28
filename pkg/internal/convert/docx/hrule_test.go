@@ -26,6 +26,9 @@ func TestVMLHorizontalRule(t *testing.T) {
 	if full.Style.Width != (css.Dimension{Kind: css.Percent, Value: 1}) || full.Style.Height != css.Pts(4) {
 		t.Errorf("standard line %v by %v, want the column by 4 points", full.Style.Width, full.Style.Height)
 	}
+	if !full.Picture.Rule {
+		t.Error("the line is no horizontal line to the layout")
+	}
 	if frags := full.Picture.Vector(t.Context(), typeset.Rect{Width: 100, Height: 4}); len(frags) != 3 || frags[0].(*typeset.Path).Fill.Color != (typeset.Color{R: 1, A: 1}) {
 		t.Errorf("shaded line drew %d fragments", len(frags))
 	}

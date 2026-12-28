@@ -59,7 +59,7 @@ func (d *document) vmlHorizontalRule(k *ooxml.Element, st *css.Style, w, h float
 	}
 	noShade, _ := k.AttrNS(ooxml.NSO, "hrnoshade")
 	shaded := !vmlTrue(noShade)
-	pic := &layout.Picture{Width: max(w, 1), Height: max(h, 0.1), NoNaturalWidth: w <= 0}
+	pic := &layout.Picture{Width: max(w, 1), Height: max(h, 0.1), NoNaturalWidth: w <= 0, Rule: true}
 	pic.Vector = func(_ context.Context, r typeset.Rect) []typeset.Fragment {
 		bar := func(x, y, w, h float64, c typeset.Color) typeset.Fragment {
 			return &typeset.Path{Ops: rectOps(x, y, w, h), Fill: &typeset.Fill{Color: c}}

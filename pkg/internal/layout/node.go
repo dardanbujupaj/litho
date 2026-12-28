@@ -75,6 +75,10 @@ type Picture struct {
 	// it unset the ratio is Width over Height. A raster picture leaves all
 	// three unset.
 	NoNaturalWidth, NoNaturalHeight, NoRatio bool
+	// Rule marks a horizontal line of Word (o:hr): under
+	// [css.Style.WordRules] a line that holds it is as tall as a line of its
+	// paragraph's text, whatever the compatibility mode.
+	Rule bool
 	// Gradient, when set, makes the picture a CSS gradient the engine
 	// paints over r (CSS Images 3, 3), Source and Vector being nil: an
 	// image with no natural size or ratio, which sets the three flags

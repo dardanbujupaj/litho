@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/officefx"
@@ -587,7 +588,7 @@ func (s *inlineState) naturalExtent(l *lineBox) (above, below, text float64) {
 	runs, atomics := lineContent(l, st.WriterLines)
 	switch {
 	case st.WordRules > 0:
-		if runs || atomics && st.WordRules < wordPictureStrut {
+		if runs || atomics && st.WordRules < wordPictureStrut && !holdsRule(l) {
 			above, below = 0, 0
 			textAbove, textBelow = 0, 0
 		}
@@ -1082,6 +1083,24 @@ func lineContent(l *lineBox, writer bool) (runs, atomics bool) {
 		}
 	}
 	return runs, atomics
+}
+
+// holdsRule reports whether l holds a horizontal line ([Picture.Rule]),
+// which Word sits on the baseline of a line of text, whatever the
+// compatibility mode.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 633/633495.docx, before mode 15: a 1.5 point line alone
+//     over a Times New Roman 12 point mark prints with its foot on the
+//     baseline of a line 13.8 points tall.
+//   - poi/docx document/bug57031.docx, before mode 15 too: a 2.25 point one
+//     over an Arial 10 point mark takes 11.5 points.
+func holdsRule(l *lineBox) bool {
+	return slices.ContainsFunc(l.items, func(it *lineItem) bool {
+		n := it.atomic
+		return n != nil && n.node != nil && n.node.Picture != nil && n.node.Picture.Rule
+	})
 }
 
 // lineSpaces reports whether the characters start to end of paragraph p
