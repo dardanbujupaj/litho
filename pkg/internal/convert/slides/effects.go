@@ -50,7 +50,9 @@ type silhouette struct {
 
 // silhouetteOf returns the silhouette of frags drawn under m (their
 // coordinates to the slide's): each path filled or stroked, each picture
-// its rectangle, each clipped group its clip. Text is left out: its
+// its rectangle, each clipped group its clip, or what it paints when that
+// stands inside the clip ([insideClip]), as the lines under the text of a
+// table's cell do in a clip open past the slide. Text is left out: its
 // glyphs have no outline here. Every path covers by the non-zero rule,
 // its subpaths summed by direction, as Impress's silhouettes do.
 func silhouetteOf(frags []typeset.Fragment, m typeset.Matrix) *silhouette {
@@ -105,10 +107,21 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64) 
 					t = typeset.Identity
 				}
 				if f.Clip != nil {
-					// A clipped fill, a picture or a gradient in its
-					// shape, covers its clip.
-					s.flat, s.filled = false, true
-					add(f.Clip.Ops, 0, typeset.Color{A: 1}, then(t, tr))
+					in := silhouetteLined(f.Content, then(t, tr), share)
+					if in == nil {
+						continue
+					}
+					if clip := pathBounds(f.Clip.Ops, then(t, tr)); !insideClip(in.bounds, clip) {
+						// A clipped fill, a picture or a gradient in its
+						// shape, covers its clip.
+						s.flat, s.filled = false, true
+						add(f.Clip.Ops, 0, typeset.Color{A: 1}, then(t, tr))
+						continue
+					}
+					s.flat, s.filled = s.flat && in.flat, s.filled || in.filled
+					s.paths, s.colors = append(s.paths, in.paths...), append(s.colors, in.colors...)
+					x0, y0 = min(x0, in.bounds.X), min(y0, in.bounds.Y)
+					x1, y1 = max(x1, in.bounds.X+in.bounds.Width), max(y1, in.bounds.Y+in.bounds.Height)
 					continue
 				}
 				walk(f.Content, then(t, tr))
@@ -122,6 +135,35 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64) 
 	}
 	s.bounds = typeset.Rect{X: x0, Y: y0, Width: w, Height: h}
 	return s
+}
+
+// insideClip reports whether what a clipped group paints, within in,
+// stands inside the bounds clip of its clip, short of them across or down:
+// a fill or a picture cut to a shape reaches them on all sides.
+func insideClip(in, clip typeset.Rect) bool {
+	const tol = 0.01
+	return in.X >= clip.X-tol && in.X+in.Width <= clip.X+clip.Width+tol &&
+		in.Y >= clip.Y-tol && in.Y+in.Height <= clip.Y+clip.Height+tol &&
+		(in.Width < clip.Width-tol || in.Height < clip.Height-tol)
+}
+
+// pathBounds returns the bounds of the points of ops mapped through m.
+func pathBounds(ops []typeset.PathOp, m typeset.Matrix) typeset.Rect {
+	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	for _, op := range ops {
+		n := 1
+		switch op.Kind {
+		case typeset.CurveTo:
+			n = 3
+		case typeset.ClosePath:
+			continue
+		}
+		for _, p := range op.P[:n] {
+			x, y := apply(m, p.X, p.Y)
+			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+		}
+	}
+	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // mapOps returns ops mapped through m.
@@ -1413,9 +1455,9 @@ func fadeLine(r typeset.Rect, rf *Reflection) (x0, y0, x1, y1 float64) {
 // shape paints but its text, in the coordinates toSlide maps to the
 // slide, drawn by [effect.Paint], blurred by a Gaussian of a third of the
 // blur's radius, blended with over, what the overlay paints ([overlay]),
-// where it paints, then faded by the soft edge. A blur that grows reaches its radius past the
-// shape's bounds; one that does not is cut there. It returns nil when
-// nothing is drawn.
+// where it paints, then faded by the soft edge. A blur that grows
+// reaches its radius past the shape's bounds; one that does not is cut
+// there. It returns nil when nothing is drawn.
 //
 // # Corpus evidence
 //

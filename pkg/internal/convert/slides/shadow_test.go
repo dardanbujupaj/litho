@@ -85,3 +85,39 @@ func TestCameraShadow(t *testing.T) {
 		}
 	}
 }
+
+// TestSilhouette_ClippedContent checks what a clipped group adds to a
+// silhouette: its clip under a fill that reaches it, the lines alone that
+// stand inside a clip open past the slide, and nothing for text alone.
+func TestSilhouette_ClippedContent(t *testing.T) {
+	t.Parallel()
+	open := typeset.Rect{X: 10, Y: -1000, Width: 100, Height: 2000}
+	line := typeset.Rect{X: 20, Y: 30, Width: 40, Height: 1}
+	fill := func(r typeset.Rect) typeset.Fragment {
+		return &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{}}
+	}
+	for _, tc := range []struct {
+		name    string
+		clip    typeset.Rect
+		content typeset.Fragment
+		want    *typeset.Rect
+		flat    bool
+	}{
+		{"covered", line, fill(open), &line, false},
+		{"as large", line, fill(line), &line, false},
+		{"inside", open, fill(line), &line, true},
+		{"text", open, &typeset.Text{}, nil, false},
+	} {
+		got := silhouetteOf([]typeset.Fragment{&typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(tc.clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{tc.content}}}, typeset.Identity)
+		switch {
+		case tc.want == nil:
+			if got != nil {
+				t.Errorf("%s: silhouette %+v, want none", tc.name, got.bounds)
+			}
+		case got == nil:
+			t.Errorf("%s: no silhouette", tc.name)
+		case got.bounds != *tc.want || got.flat != tc.flat || !got.filled:
+			t.Errorf("%s: silhouette %+v flat %v filled %v, want %+v flat %v", tc.name, got.bounds, got.flat, got.filled, *tc.want, tc.flat)
+		}
+	}
+}
