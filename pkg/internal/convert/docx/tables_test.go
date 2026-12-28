@@ -95,6 +95,9 @@ func TestTables(t *testing.T) {
 //     where the cell margin of 5.4 pt is narrower than half the border.
 //   - probe, docx: Word draws the left border of a floating table of
 //     Table Grid, 0.5 pt wide, from 66.3 pt on a 72 pt margin.
+//   - govdocs/docx 633/633495.docx and 275/275128.docx: Word prints the text
+//     of tables of a cell spacing of 15 twips at the 72 pt margin, before
+//     mode 15.
 func TestTables_LegacyIndent(t *testing.T) {
 	t.Parallel()
 	table := func(tblPr, rowPr string) string {
@@ -115,6 +118,7 @@ func TestTables_LegacyIndent(t *testing.T) {
 		// The border is centred on the edge: half of it lies further out.
 		{"thin border", `<w:tblInd w:w="0" w:type="dxa"/><w:tblBorders><w:left w:val="single" w:sz="4"/></w:tblBorders>`, ``, css.Pts(-defaultCellMargin - 0.25)},
 		{"border wider than twice the cell margin", `<w:tblInd w:w="0" w:type="dxa"/><w:tblBorders><w:left w:val="single" w:sz="255"/></w:tblBorders>`, ``, css.Pts(-31.875)},
+		{"spaced cells", `<w:tblCellSpacing w:w="15" w:type="dxa"/><w:tblInd w:w="0" w:type="dxa"/>`, ``, css.Pts(-defaultCellMargin - 1.5)},
 	} {
 		b := build(t, table(tc.tblPr, tc.rowPr), styled(nil))
 		if m := role(b.root, "Table")[0].Style.Margin[css.Left]; m != tc.want {

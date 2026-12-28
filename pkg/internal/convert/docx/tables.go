@@ -732,11 +732,15 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	// outdent is how far left of the first cell's text Word sets the
 	// outer side of the table's left border before Word 2013: the edge
 	// the border is centred on sits the cell's left margin out, or half
-	// the border when that is wider.
+	// the border when that is wider. The space around the first cell of a
+	// table of spaced cells is out there too.
 	outdent := firstLeft
 	if leftBorder != nil && leftBorder.Width > 0 {
 		half := float64(leftBorder.Width / 2)
 		outdent = max(firstLeft, half) + half
+	}
+	if spaced {
+		outdent += 2 * *tp.cellSpacing
 	}
 	if d.settings.compat < 15 && tp.ind != nil && d.inCell == 0 {
 		// Before Word 2013 an indent places the first cell's text, so the
