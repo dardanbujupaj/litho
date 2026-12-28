@@ -73,15 +73,19 @@ func TestCameraShadow(t *testing.T) {
 		{"Impress", EffectsImpress, 20, 50},
 	} {
 		s := &Shape{
-			Box:    typeset.Rect{X: 100, Y: 100, Width: 200, Height: 20},
-			Scene:  &shape.Scene{Camera: "orthographicFront", HasRot: true, Rev: 90},
-			Shadow: &Shadow{ScaleY: 0.25, Opacity: 1},
+			Box:   typeset.Rect{X: 100, Y: 100, Width: 200, Height: 20},
+			Scene: &shape.Scene{Camera: "orthographicFront", HasRot: true, Rev: 90},
+			// A preset shadow of two copies casts both.
+			Shadow: &Shadow{ScaleY: 0.25, Opacity: 1}, ShadowUnder: &Shadow{ScaleY: 0.25, Opacity: 1},
 		}
 		b := &builder{doc: &Document{Effects: tc.effects}}
 		turned := transformRect(shapeMatrix(s, s.Box), s.Box)
-		got := transformRect(shadowMatrix(b.cameraShadow(s, s.Box, typeset.Identity).Shadow, turned), turned)
-		if !near(got.Width, tc.width, 0.01) || !near(got.Height, tc.height, 0.01) {
-			t.Errorf("%s: shadow %.2f by %.2f, want %v by %v", tc.name, got.Width, got.Height, tc.width, tc.height)
+		cast := b.cameraShadow(s, s.Box, typeset.Identity)
+		for i, sh := range []*Shadow{cast.Shadow, cast.ShadowUnder} {
+			got := transformRect(shadowMatrix(sh, turned), turned)
+			if !near(got.Width, tc.width, 0.01) || !near(got.Height, tc.height, 0.01) {
+				t.Errorf("%s: shadow %d is %.2f by %.2f, want %v by %v", tc.name, i, got.Width, got.Height, tc.width, tc.height)
+			}
 		}
 	}
 }
@@ -141,5 +145,31 @@ func TestSilhouette_ShapedClip(t *testing.T) {
 	}}, typeset.Identity)
 	if got == nil || len(got.paths) != 1 || len(got.paths[0].Ops) != len(clip) {
 		t.Fatalf("silhouette %+v, want the pentagon", got)
+	}
+}
+
+// TestSilhouetteLined_Clips checks that a clipped group covers its clip in an
+// Impress silhouette whatever it paints there, and what it paints in a
+// PowerPoint one.
+func TestSilhouetteLined_Clips(t *testing.T) {
+	t.Parallel()
+	clip := typeset.Rect{X: 10, Y: 10, Width: 100, Height: 50}
+	line := typeset.Rect{X: 20, Y: 30, Width: 40, Height: 1}
+	for _, tc := range []struct {
+		clips   bool
+		content typeset.Fragment
+		want    *typeset.Rect
+	}{
+		{true, &typeset.Path{Ops: rectOps(line), Fill: &typeset.Fill{}}, &clip},
+		{true, &typeset.Text{}, &clip},
+		{false, &typeset.Path{Ops: rectOps(line), Fill: &typeset.Fill{}}, &line},
+		{false, &typeset.Text{}, nil},
+	} {
+		got := silhouetteLined([]typeset.Fragment{&typeset.Group{
+			Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}, Content: []typeset.Fragment{tc.content},
+		}}, typeset.Identity, 1, tc.clips)
+		if (got == nil) != (tc.want == nil) || got != nil && got.bounds != *tc.want {
+			t.Errorf("clips %v, %T: silhouette %+v, want %+v", tc.clips, tc.content, got, tc.want)
+		}
 	}
 }

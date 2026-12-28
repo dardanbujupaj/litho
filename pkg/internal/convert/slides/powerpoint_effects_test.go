@@ -348,6 +348,24 @@ func TestShape_ContentEffects(t *testing.T) {
 			t.Errorf("overlaid colour %v, want opaque red", c)
 		}
 	})
+	t.Run("fill overlay round a hole", func(t *testing.T) {
+		// Two rings drawn in one direction: the inner one is a hole.
+		at := func(k shape.CmdKind, x, y float64) shape.Cmd {
+			return shape.Cmd{Kind: k, Args: []shape.Arg{{Value: x}, {Value: y}}}
+		}
+		var cmds []shape.Cmd
+		for _, r := range [][4]float64{{0, 0, 100, 60}, {30, 20, 70, 40}} {
+			cmds = append(cmds, at(shape.CmdMove, r[0], r[1]), at(shape.CmdLine, r[2], r[1]), at(shape.CmdLine, r[2], r[3]), at(shape.CmdLine, r[0], r[3]), shape.Cmd{Kind: shape.CmdClose})
+		}
+		ring := &shape.Geometry{Custom: &shape.Custom{Paths: []shape.PathDef{{W: 100, H: 60, Cmds: cmds}}}}
+		ps, _ := effectPage(t, EffectsPowerPoint, &Shape{Box: box, Geometry: ring, Fill: blue, FillOverlay: &FillOverlay{Fill: Fill{Kind: FillSolid, Color: css.Color{R: 1, A: 1}}}})
+		if len(ps) != 1 || ps[0].img == nil {
+			t.Fatalf("%d fragments, want the shape's bitmap alone", len(ps))
+		}
+		if rim, hole := alphaAt(t, ps[0], 115, 130), alphaAt(t, ps[0], 150, 130); rim != 255 || hole != 0 {
+			t.Errorf("alpha %d on the ring and %d in its hole, want 255 and 0", rim, hole)
+		}
+	})
 	t.Run("gradient fill overlay", func(t *testing.T) {
 		white := Fill{Kind: FillSolid, Color: css.Color{R: 1, G: 1, B: 1, A: 1}}
 		over := Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{Position: 0, Color: css.Color{R: 1, A: 1}}, {Position: 1, Color: css.Color{B: 1, A: 1}}}}}

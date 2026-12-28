@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
@@ -56,12 +57,13 @@ type silhouette struct {
 // glyphs have no outline here. Every path covers by the non-zero rule,
 // its subpaths summed by direction, as Impress's silhouettes do.
 func silhouetteOf(frags []typeset.Fragment, m typeset.Matrix) *silhouette {
-	return silhouetteLined(frags, m, 1)
+	return silhouetteLined(frags, m, 1, false)
 }
 
 // silhouetteLined returns the silhouette of frags as [silhouetteOf] does,
-// each stroke at share times its width.
-func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64) *silhouette {
+// each stroke at share times its width, and with clips set each clipped group
+// covering its clip whatever it paints there, as Impress's do.
+func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64, clips bool) *silhouette {
 	s := &silhouette{flat: true}
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	add := func(ops []typeset.PathOp, width float64, c typeset.Color, tr typeset.Matrix) {
@@ -107,11 +109,11 @@ func silhouetteLined(frags []typeset.Fragment, m typeset.Matrix, share float64) 
 					t = typeset.Identity
 				}
 				if f.Clip != nil {
-					in := silhouetteLined(f.Content, then(t, tr), share)
-					if in == nil {
+					in := silhouetteLined(f.Content, then(t, tr), share, clips)
+					if in == nil && !clips {
 						continue
 					}
-					if clip := pathBounds(f.Clip.Ops, then(t, tr)); !isBox(f.Clip.Ops) || !insideClip(in.bounds, clip) {
+					if clip := pathBounds(f.Clip.Ops, then(t, tr)); clips || !isBox(f.Clip.Ops) || !insideClip(in.bounds, clip) {
 						// A clipped fill, a picture or a gradient in its
 						// shape, covers its clip.
 						s.flat, s.filled = false, true
@@ -191,6 +193,17 @@ func mapOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
 			x, y := apply(m, p.X, p.Y)
 			out[i].P[j] = typeset.Point{X: x, Y: y}
 		}
+	}
+	return out
+}
+
+// filledAsDrawn returns the silhouette's paths filled by the rule a shape's
+// geometry fills by ([shape.FillRule]), which leaves the hole of two rings
+// drawn in one direction open.
+func (s *silhouette) filledAsDrawn() []effect.Path {
+	out := slices.Clone(s.paths)
+	for i := range out {
+		out[i].Rule = effect.EvenOdd
 	}
 	return out
 }
@@ -465,7 +478,7 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 	if s.Text != nil && s.Text.ShapeGlyphs {
 		cast = append(append([]typeset.Fragment(nil), own...), text...)
 	}
-	sil := silhouetteOf(cast, toSlide)
+	sil := silhouetteLined(cast, toSlide, 1, b.doc.Effects == EffectsImpress)
 	sw, sh := b.slideSize()
 	if sil == nil {
 		if s.Shadow != nil && s.Shadow.Opacity > 0 && len(text) > 0 && !numeric.Positive(s.Shadow.Blur) && !s.Shadow.ShapeOnly {
@@ -497,7 +510,7 @@ func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box types
 	}
 	shadowSil := sil
 	if b.doc.Effects == EffectsPowerPoint && sil.filled {
-		if ss := silhouetteLined(cast, toSlide, officefx.PowerPoint.ShadowLine); ss != nil {
+		if ss := silhouetteLined(cast, toSlide, officefx.PowerPoint.ShadowLine, false); ss != nil {
 			shadowSil = ss
 		}
 	}
@@ -627,7 +640,7 @@ func shadowMatrix(sh *Shadow, bounds typeset.Rect) typeset.Matrix {
 }
 
 // cameraShadow returns s, fitted to box and drawn on the slide by m, with the
-// map of its 3-D scene's camera on its shadow, under PowerPoint's rules; s
+// map of its 3-D scene's camera on its shadows, under PowerPoint's rules; s
 // itself without a scene, a shadow or a map that inverts.
 func (b *builder) cameraShadow(s *Shape, box typeset.Rect, m typeset.Matrix) *Shape {
 	if s.Scene == nil || s.Shadow == nil || b.doc.Effects != EffectsPowerPoint {
@@ -642,10 +655,16 @@ func (b *builder) cameraShadow(s *Shape, box typeset.Rect, m typeset.Matrix) *Sh
 	if _, ok := invert(camera); !ok {
 		return s
 	}
-	sh := *s.Shadow
-	sh.camera, sh.flat = &camera, transformRect(flat, box)
+	turned := func(sh *Shadow) *Shadow {
+		if sh == nil {
+			return nil
+		}
+		t := *sh
+		t.camera, t.flat = &camera, transformRect(flat, box)
+		return &t
+	}
 	c := *s
-	c.Shadow = &sh
+	c.Shadow, c.ShadowUnder = turned(s.Shadow), turned(s.ShadowUnder)
 	return &c
 }
 
@@ -1538,7 +1557,7 @@ func (p *effectPlan) contentBitmap(ctx context.Context, own, over []typeset.Frag
 		// they do.
 		var cover *effect.Surface
 		if s.Kind != KindPicture && s.Blur == nil {
-			if cover, err = p.sil.coverage(ctx, g, typeset.Identity); err != nil {
+			if cover, err = g.Coverage(ctx, p.sil.filledAsDrawn(), typeset.Identity); err != nil {
 				return nil
 			}
 			defer cover.Release()
