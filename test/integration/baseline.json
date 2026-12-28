@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T20:25:38Z",
+  "captured_at": "2026-12-28T21:04:39Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -19071,11 +19071,11 @@
             "ooxmlexport/LinkedTextBoxes.docx": "unscored: the reference draws Candara, Candara-Bold, LucidaSansUnicode, which no fixture font draws as it does",
             "ooxmlexport/StyleRef-DE.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
             "ooxmlexport/TextFrameRotation.docx": "unscored: the reference draws Corbel-Bold, which no fixture font draws as it does",
-            "ooxmlexport/UnknownStyleInRedline.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.517, strict 1.000, outline recall 1.000",
+            "ooxmlexport/UnknownStyleInRedline.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.697, strict 1.000, outline recall 1.000",
             "ooxmlexport/calendar2.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
             "ooxmlexport/calendar3.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
             "ooxmlexport/calendar4.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
-            "ooxmlexport/calendar5.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does; pages 1 against 1, text F1 0.905, link recall 1.000, layout 0.668, strict 0.000, outline recall 1.000",
+            "ooxmlexport/calendar5.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
             "ooxmlexport/checkbox-control.docx": "unscored: the reference draws MS-Gothic, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.359, strict 1.000, outline recall 1.000",
             "ooxmlexport/custom-styles-TOC-comma.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
             "ooxmlexport/custom-styles-TOC-semicolon.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
@@ -49479,7 +49479,7 @@
             "sd/tdf113818-swivel.pptx": "unscored: the reference draws MalgunGothic, which no fixture font draws as it does",
             "sd/tdf113822underline.pptx": "unscored: the reference draws MalgunGothic, which no fixture font draws as it does",
             "sd/tdf115394-zero.pptx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.685, strict 1.000, outline recall 1.000",
-            "sd/tdf115394.pptx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does; pages 5 against 5, text F1 1.000, link recall 1.000, layout 0.355, strict 0.000, outline recall 1.000",
+            "sd/tdf115394.pptx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does; pages 5 against 5, text F1 1.000, link recall 1.000, layout 0.689, strict 1.000, outline recall 1.000",
             "sd/tdf125071.pptx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does; pages 3 against 3, text F1 1.000, link recall 1.000, layout 0.685, strict 1.000, outline recall 1.000"
           }
         },
@@ -143627,7 +143627,7 @@
             "spreadsheet/64508.xlsx": "unscored (dead end, rig): The pages draw alike; each barcode, cut at its column's edge, ends 0.78 point before the next cell's quantity in Excel's PDF, which PDF.js reads as one word, and 1.8 points before it in litho's, which litho's reader reads as two",
             "spreadsheet/DataValidationEvaluations.xlsx": "unscored: the reference draws Calibri, which no fixture font draws as it does",
             "spreadsheet/DateFormatTests.xlsx": "unscored: the reference draws LucidaSans, which no fixture font draws as it does",
-            "spreadsheet/FillWithoutColor.xlsx": "unscored: the reference draws Calibri-Light, Calibri-LightItalic, which no fixture font draws as it does; pages 12 against 12, text F1 0.972, link recall 1.000, layout 0.674, strict 1.000, outline recall 1.000",
+            "spreadsheet/FillWithoutColor.xlsx": "unscored: the reference draws Calibri-Light, Calibri-LightItalic, which no fixture font draws as it does; pages 12 against 12, text F1 0.986, link recall 1.000, layout 0.680, strict 1.000, outline recall 1.000",
             "spreadsheet/InlineString.xlsx": "unscored: the reference draws SegoeUIEmoji, which no fixture font draws as it does"
           }
         },
