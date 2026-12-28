@@ -228,6 +228,25 @@ func TestRender_CategoryLevelsWithoutRoom(t *testing.T) {
 	}
 }
 
+// TestRender_CategoryLevelsShorterThanTheValues draws a chart of more values
+// than categories, and one whose outer level is shorter than its inner one:
+// the points past the categories are numbered.
+func TestRender_CategoryLevelsShorterThanTheValues(t *testing.T) {
+	for _, rules := range []Rules{OfficeRules, LibreOfficeRules} {
+		c := levelChart([]string{"a", "b", "c", "d"}, "X", "", "Y", "")
+		c.Rules = rules
+		s := c.Groups[0].Series[0]
+		s.Values.Values = append(s.Values.Values, Num(3), Num(4))
+		s.Categories.Levels[0] = s.Categories.Levels[0][:3]
+		frags := Render(context.Background(), ahem(t), c, chartRect)
+		for _, want := range []string{"a", "d", "5", "6", "X", "Y"} {
+			if _, ok := labelAt(frags, want); !ok {
+				t.Errorf("rules %v: no label %q", rules, want)
+			}
+		}
+	}
+}
+
 // TestLevelsFromCells reads categories of several levels from the cells
 // their range names, the levels down the columns of a range of a category
 // a row, across the rows of one of a category a column, and keeps the

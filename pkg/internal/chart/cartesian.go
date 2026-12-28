@@ -854,6 +854,10 @@ func (rd *renderer) dims(g0 *Group) (*dim, []*dim, map[*Group]*dim) {
 	if !xy {
 		for len(x.names) < x.n {
 			x.names = append(x.names, formatGeneral(float64(len(x.names)+1)))
+			// A point past the categories starts no group of an outer level.
+			for k := range x.levels {
+				x.levels[k] = append(x.levels[k], "")
+			}
 		}
 		if x.n == 0 {
 			x.n = 1
