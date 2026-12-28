@@ -75,7 +75,7 @@ type Document struct {
 	RefitStored bool
 	// Recalculated, under ExcelRules, marks a book whose every formula is
 	// computed again, its cached results known to be old: the builder
-	// computes them as Excel does ([formulaEval.whole]). FormulaOffsets
+	// computes them all ([formulaEval.whole]). FormulaOffsets
 	// tells, by sheet index, row and column, how many rows and columns the
 	// relative references of a cell's Formula move, for a cell that shares
 	// the formula of another (ECMA-376 Part 1, 18.3.1.40 f, t shared), and

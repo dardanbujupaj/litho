@@ -97,6 +97,10 @@ func TestFormula_ComputedArrays(t *testing.T) {
 		{`AGGREGATE(20,6,F1:F5)`, "#VALUE!", "Err:502"},
 		{`SUBTOTAL(9,A1:A5*2)`, "refused", ""},
 		{`SUM(1:2)`, "8.5", "9.5"},
+		{`SUM(A1:C1)`, "1", "2"},
+		{`AVEDEV(A1:C2)`, "0.5", "0.444444444444"},
+		{`AND("1",1)`, "#VALUE!", "TRUE"},
+		{`G9=FALSE`, "TRUE", "FALSE"},
 	} {
 		for _, excel := range []bool{true, false} {
 			doc := arraysDoc()
@@ -109,7 +113,6 @@ func TestFormula_ComputedArrays(t *testing.T) {
 				}
 			}
 			e := newFormulaEval(t.Context(), doc)
-			e.whole = excel
 			got := "refused"
 			if v, ok := e.evalAt(formula, 0, 50, 50, 0, 0); ok {
 				got = strings.Trim(shownValue(v.v), `"`)

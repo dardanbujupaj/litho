@@ -156,7 +156,7 @@ type formulaEval struct {
 	// they read.
 	unsupported, direct map[string]bool
 	// whole computes every formula of a book whose cached results are old
-	// ([Document.Recalculated]), by Excel's rules.
+	// ([Document.Recalculated]).
 	whole bool
 	// deep is the cell a chain of formulas reached at [maxFormulaDepth]:
 	// every formula of path stops where it stands, and settle evaluates
@@ -365,7 +365,7 @@ func (e *formulaEval) evaluateLast(depth int) bool {
 		}
 		// A cell that reads a linked one shows its text alone.
 		res.link = ""
-		if e.whole && res.v.Kind == Empty {
+		if e.doc.ExcelRules && res.v.Kind == Empty {
 			// A formula that reads an empty cell is 0 in Excel.
 			res.v = Value{Kind: Number}
 		}
@@ -478,7 +478,7 @@ func (e *formulaEval) stored(g *grid, r, c int, cell *Cell) fval {
 		}
 		v.Text = sb.String()
 	}
-	if e.whole && cell.EmptyText {
+	if e.doc.ExcelRules && cell.EmptyText {
 		v = Value{Kind: Text}
 	}
 	return fval{v: v, format: g.baseStyle(r, c, cell).Format}
@@ -1680,7 +1680,7 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 			}
 			continue
 		}
-		if p.e.whole && a.row > 0 && a.v.Kind == Text {
+		if p.e.doc.ExcelRules && a.row > 0 && a.v.Kind == Text {
 			// A reference to one cell counts as one to many.
 			continue
 		}
@@ -1850,7 +1850,7 @@ func number(v Value) (float64, *Value) {
 //   - poi/xlsx: spreadsheet/FormulaEvalTestData_Copy.xlsx, saved by Excel,
 //     caches A for IF("tRue", "A", "B") and #VALUE! for AND("1",1).
 func (e *formulaEval) condition(v Value) (float64, *Value) {
-	if e.whole && v.Kind == Text {
+	if e.doc.ExcelRules && v.Kind == Text {
 		switch {
 		case strings.EqualFold(v.Text, "TRUE"):
 			return 1, nil
@@ -1893,7 +1893,7 @@ func (e *formulaEval) arith(op byte, a, b fval) fval {
 		if op == '-' {
 			y = -y
 		}
-		if r = x + y; !e.whole {
+		if r = x + y; !e.doc.ExcelRules {
 			r = approxSum(x, y)
 		}
 	case '*':
@@ -2011,7 +2011,7 @@ func compareValues(op string, a, b Value, numbers func(x, y float64) int) fval {
 //     caches TRUE for FALSE=D7, D7 empty, and FALSE for
 //     1.11111111111111=1.1111111111111.
 func (e *formulaEval) compare(op string, a, b Value) fval {
-	if !e.whole {
+	if !e.doc.ExcelRules {
 		return compareValues(op, a, b, cmpFloat)
 	}
 	if a.Kind == Empty && b.Kind == Bool {
@@ -2020,7 +2020,16 @@ func (e *formulaEval) compare(op string, a, b Value) fval {
 	if b.Kind == Empty && a.Kind == Bool {
 		b = Value{Kind: Bool}
 	}
-	return compareValues(op, a, b, func(x, y float64) int { return cmp.Compare(excelDigits(x), excelDigits(y)) })
+	return compareValues(op, a, b, compareDigits)
+}
+
+// compareDigits compares two numbers by their 15 significant digits.
+func compareDigits(x, y float64) int {
+	if x == y || math.Abs(x-y) > 2e-14*max(math.Abs(x), math.Abs(y)) {
+		// Rounding, by 5e-15 of a number at most, changes no order.
+		return cmp.Compare(x, y)
+	}
+	return cmp.Compare(excelDigits(x), excelDigits(y))
 }
 
 // excelDigits returns x to the 15 significant digits Excel holds a number in.
@@ -2128,7 +2137,7 @@ func approxSum(x, y float64) float64 {
 func (e *formulaEval) sum(nums []float64) float64 {
 	total, lost, last := 0.0, 0.0, 0.0
 	for _, n := range nums {
-		if e.whole {
+		if e.doc.ExcelRules {
 			total += n
 			continue
 		}
@@ -2451,7 +2460,7 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 		case "ABS":
 			return val(math.Abs(x))
 		case "INT":
-			if !p.e.whole {
+			if !p.e.doc.ExcelRules {
 				return val(approxFloor(x))
 			}
 			return val(math.Floor(x))
@@ -2475,12 +2484,12 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 			if y == 0 {
 				return fval{v: Value{Kind: Error, Text: errDiv0}}, true
 			}
-			if !p.e.whole {
+			if !p.e.doc.ExcelRules {
 				return val(approxSum(x, -float64(y*approxFloor(x/y))))
 			}
 			return val(x - float64(y*math.Floor(x/y)))
 		}
-		if !p.e.whole {
+		if !p.e.doc.ExcelRules {
 			return val(calcRound(x, math.Trunc(y)))
 		}
 		return val(excelRound(x, detmath.Pow(10, math.Trunc(y))))
@@ -2516,7 +2525,7 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 			x := scalar(args[i])
 			// A number and a text compare as texts, as Calc's SWITCH
 			// matches 1 with "1"; Excel's does not.
-			if !p.e.whole && (e.Kind == Text) != (x.Kind == Text) && e.Kind != Error && x.Kind != Error {
+			if !p.e.doc.ExcelRules && (e.Kind == Text) != (x.Kind == Text) && e.Kind != Error && x.Kind != Error {
 				if strings.EqualFold(textOfValue(e), textOfValue(x)) {
 					return args[i+1], true
 				}

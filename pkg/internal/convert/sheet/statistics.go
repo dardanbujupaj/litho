@@ -39,7 +39,7 @@ func (p *fparser) numbers(args []fval, of numbersOf) (nums []float64, format str
 	for _, a := range args {
 		if a.multiple() {
 			// Excel counts no logical value of an array.
-			logical := !of.texts && (p.e.whole || a.arr != nil && p.e.doc.ExcelRules)
+			logical := !of.texts && p.e.doc.ExcelRules
 			p.eachOf(a, func(v fval) bool {
 				if of.skip != nil && of.skip(v) || logical && v.v.Kind == Bool {
 					// Excel passes over the logical values of a reference
@@ -76,7 +76,7 @@ func (p *fparser) numbers(args []fval, of numbersOf) (nums []float64, format str
 			nums = append(nums, 0)
 			continue
 		}
-		if of.skip != nil && of.skip(a) || !of.texts && a.row > 0 && (v.Kind == Text || p.e.whole && v.Kind == Bool) {
+		if of.skip != nil && of.skip(a) || !of.texts && a.row > 0 && (v.Kind == Text || p.e.doc.ExcelRules && v.Kind == Bool) {
 			// So it does the logical value of a reference to one cell, and
 			// both applications its text.
 			continue
