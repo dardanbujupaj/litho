@@ -531,11 +531,14 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 			break
 		}
 		var run slides.Run
+		symbolFace := ""
 		switch {
 		case k.Is(ooxml.NSA, "r"), k.Is(ooxml.NSA, "fld"):
 			pr := k.Child(ooxml.NSA, "rPr")
 			run.Text = k.Child(ooxml.NSA, "t").Text
-			run.Style = r.runStyle(runChain(pr, pc), ts.sc)
+			rc := runChain(pr, pc)
+			run.Style = r.runStyle(rc, ts.sc)
+			symbolFace = ts.sc.theme.font(attr(rc.child("sym"), "typeface"))
 			lang := run.Style.Lang
 			if k.Local == "fld" {
 				run.Field = fieldOf(attr(k, "type"))
@@ -590,7 +593,7 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 					if pc.rtl {
 						part.Embedding = slides.EmbedRightToLeft
 					}
-					out.Runs = append(out.Runs, part)
+					out.Runs = r.appendRun(out.Runs, part, symbolFace)
 				}
 				afterRTL = pieces[len(pieces)-1].rtl
 				continue
@@ -599,7 +602,7 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 		if k.Local != "r" || run.Text != "" {
 			afterRTL = false
 		}
-		out.Runs = append(out.Runs, run)
+		out.Runs = r.appendRun(out.Runs, run, symbolFace)
 	}
 	if !hasText(out.Runs) {
 		// Impress draws no bullet on an empty paragraph.
@@ -607,6 +610,42 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 	}
 	out.Bullet = r.bullet(pc, ts)
 	return out
+}
+
+// appendRun appends run to runs, its symbol codes, U+F020 to U+F0FF, in
+// runs of their own that draw in face, the run's symbol font (ECMA-376
+// Part 1, 21.1.2.3.10 sym), before its other faces; whole when face is ""
+// or its text holds none.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 274/274496.pptx writes the arrow of "N→eN" as U+F0AE
+//     of the symbol font Symbol in a run of Arial, and one of Wingdings as
+//     U+F0E0: PowerPoint prints both arrows.
+func (r *reader) appendRun(runs []slides.Run, run slides.Run, face string) []slides.Run {
+	symbol := func(c rune) bool { return c >= 0xF020 && c <= 0xF0FF }
+	if face == "" || run.Field != slides.FieldNone || !strings.ContainsFunc(run.Text, symbol) {
+		return append(runs, run)
+	}
+	faces := slices.Concat([]string{face}, run.Style.Families)
+	for rest := run.Text; rest != ""; {
+		first, _ := utf8.DecodeRuneInString(rest)
+		part, codes := run, symbol(first)
+		end := strings.IndexFunc(rest, func(c rune) bool { return symbol(c) != codes })
+		if end < 0 {
+			end = len(rest)
+		}
+		part.Text, rest = rest[:end], rest[end:]
+		if codes {
+			part.Style.Families = faces
+			part.Style.EastAsian, part.Style.ComplexScript = 0, 0
+		}
+		if !r.model.Take(1, slides.RunSize, "text runs") {
+			break
+		}
+		runs = append(runs, part)
+	}
+	return runs
 }
 
 // runEmbedding returns the embedding PowerPoint lays a run of the

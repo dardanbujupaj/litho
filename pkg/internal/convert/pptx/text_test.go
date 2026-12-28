@@ -2055,6 +2055,26 @@ func TestText_DefaultTab(t *testing.T) {
 	}
 }
 
+// TestText_SymbolFace locks that the symbol codes of a run draw in its
+// symbol font and the rest of its text in its own (ECMA-376 Part 1,
+// 21.1.2.3.10 sym).
+func TestText_SymbolFace(t *testing.T) {
+	t.Parallel()
+	run := func(sym, text string) string {
+		return `<a:r><a:rPr><a:latin typeface="Arial"/>` + sym + `</a:rPr><a:t>` + text + `</a:t></a:r>`
+	}
+	const symbol = `<a:sym typeface="Symbol"/>`
+	doc, _ := readDeck(t, testDeck{slides: []testSlide{{tree: textBox("TB", 0, 0, 914400, 914400,
+		`<a:bodyPr/><a:p>`+run(symbol, "N\uF0AE\uF06DeN")+run(symbol, "plain")+run("", "\uF0AE")+`</a:p>`)}}})
+	var got []string
+	for _, r := range doc.Slides[0].Shapes[0].Text.Paragraphs[0].Runs {
+		got = append(got, r.Style.Families[0]+" "+r.Text)
+	}
+	if want := []string{"Arial N", "Symbol \uF0AE\uF06D", "Arial eN", "Arial plain", "Arial \uF0AE"}; !slices.Equal(got, want) {
+		t.Errorf("runs %q, want %q", got, want)
+	}
+}
+
 // TestText_OneInheritedStyle locks the text style each kind of text body
 // takes ([layer.styleFor]): the master's for titles, bodies and table
 // cells, the presentation's default for dates and text boxes, and
