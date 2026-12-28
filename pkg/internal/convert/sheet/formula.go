@@ -61,6 +61,8 @@ type fval struct {
 	// row and column plus one, which ROW and COLUMN read, and sheet its
 	// sheet; zero for any other value.
 	row, col, sheet int
+	// link is the place a call of HYPERLINK that gave the value links to.
+	link string
 }
 
 // ref returns the cells the value v is a reference to, false for a value
@@ -330,6 +332,8 @@ func (e *formulaEval) evaluateLast(depth int) bool {
 			// result in.
 			res.format = f
 		}
+		// A cell that reads a linked one shows its text alone.
+		res.link = ""
 		if e.whole && res.v.Kind == Empty {
 			// A formula that reads an empty cell is 0 in Excel.
 			res.v = Value{Kind: Number}
@@ -2198,6 +2202,28 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 			return fval{v: *err}, true
 		}
 		return boolean(x == 0)
+	case "TRUE", "FALSE":
+		if len(args) > 0 {
+			return fval{}, false
+		}
+		return boolean(fn == "TRUE")
+	case "HYPERLINK":
+		// ECMA-376 Part 1, 18.17.7, HYPERLINK: the friendly
+		// name, or the place itself without one.
+		if len(args) < 1 || len(args) > 2 {
+			return fval{}, false
+		}
+		at := scalar(args[0])
+		if at.Kind == Error {
+			return fval{v: at}, true
+		}
+		link := strings.TrimSpace(textOfValue(at))
+		if len(args) == 2 {
+			v := args[1]
+			v.link = link
+			return v, true
+		}
+		return fval{v: Value{Kind: Text, Text: textOfValue(at)}, link: link}, true
 	case "IF":
 		if len(args) < 1 || len(args) > 3 {
 			return fval{}, false

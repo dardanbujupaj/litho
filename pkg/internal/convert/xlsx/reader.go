@@ -92,6 +92,9 @@ type reader struct {
 	// shared are the cells of each shared formula, whose text one of them
 	// holds.
 	shared map[sharedFormula]*sharedCells
+	// sharedLinks are the shared formulas that call HYPERLINK, each with the
+	// cell that holds it.
+	sharedLinks map[sharedFormula]sheet.LinkFormula
 	// keptFormulas counts the formulas whose cells keep their cached
 	// results under models.RecalculateAlways ([sheetReader.recalculated]).
 	keptFormulas int

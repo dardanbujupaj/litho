@@ -371,7 +371,7 @@ func TestConvert_ConditionalDrawing(t *testing.T) {
 		{Ranges: []Range{{LastRow: 1}}, Rules: []Rule{{Kind: RuleDataBar, Bar: blue, Values: []Value{num(0), num(4)}, BarMaxLength: 1}}},
 		{Ranges: []Range{{FirstRow: 1, LastRow: 1}}, Rules: []Rule{
 			{Kind: RuleCellIs, Operator: "equal", Values: []Value{num(4)}, Style: &Style{Fill: Fill{Color: green}}},
-			{Kind: RuleExpression, Formula: "TRUE()"},
+			{Kind: RuleExpression, Formula: "CUBEVALUE()"},
 		}},
 	}
 	out := convert(t, newDoc(sh), office.Options{})

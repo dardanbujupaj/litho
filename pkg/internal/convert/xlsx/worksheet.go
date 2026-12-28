@@ -649,10 +649,16 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 		}
 	}
 	cell.NoResult = cell.Formula != "" && cell.Value.Kind == sheet.Empty && !cell.EmptyText
-	if f := c.Child(nsMain, "f"); f != nil && cell.Value.Kind != sheet.Empty {
-		if href, ok := hyperlinkFormula(f.Text); ok {
+	if f := c.Child(nsMain, "f"); f != nil {
+		shown := cell.Value.Kind != sheet.Empty
+		if href, ok := hyperlinkFormula(f.Text); ok && shown {
+			if place, in := strings.CutPrefix(href, "#"); in {
+				href = "#" + w.namedPlace(place)
+			}
 			cell.Href = href
+			shown = false
 		}
+		w.linkFormula(f, row.Index, col, shown)
 	}
 	if cell.Value.Kind == sheet.Empty && cell.Style == nil && cell.Formula == "" && !cell.EmptyText {
 		return cell, false
@@ -660,12 +666,39 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 	return cell, true
 }
 
+// linkFormula lists the formula f of the cell at row and col, when it calls
+// HYPERLINK and the cell shows something, for the builder to compute the place
+// it links to ([sheet.Document.LinkFormulas]): in an index of a book's sheets
+// each cell joins the name of a sheet to a cell of it. The cells that share a
+// formula have its text in the first alone (ECMA-376 Part 1, 18.3.1.40).
+func (w *sheetReader) linkFormula(f *ooxml.Element, row, col int, shown bool) {
+	r := w.r
+	text := strings.TrimSpace(f.Text)
+	calls := strings.Contains(text, "HYPERLINK(") && formulaFits(text)
+	l := sheet.LinkFormula{Sheet: w.index, Row: row, Column: col, Formula: text}
+	if attr(f, "t") == "shared" {
+		k := sharedFormula{sheet: w.index, index: attr(f, "si")}
+		if calls {
+			if r.sharedLinks == nil {
+				r.sharedLinks = map[sharedFormula]sheet.LinkFormula{}
+			}
+			r.sharedLinks[k] = l
+		} else if first, ok := r.sharedLinks[k]; ok && text == "" {
+			l.Formula, l.Rows, l.Columns = first.Formula, row-first.Row, col-first.Column
+			calls = true
+		}
+	}
+	if calls && shown {
+		r.doc.AddLinkFormula(limits.BudgetFrom(r.ctx), l)
+	}
+}
+
 // hyperlinkFormula returns the target of a formula that is a call of
 // HYPERLINK whose first argument, link_location, is a string literal
 // (ECMA-376 Part 1, 18.17.7.170): the cell links to it, as Excel prints
 // it. A location in the workbook, written "#Sheet2!A1", keeps its #, as a
-// hyperlink element's location reads ([sheetReader.hyperlinks]). Any other
-// formula, or a target computed by an expression, links nowhere.
+// hyperlink element's location reads ([sheetReader.hyperlinks]). It is false
+// for a target an expression computes ([sheetReader.linkFormula]).
 //
 // # Corpus evidence
 //
@@ -914,7 +947,8 @@ func (n nextRows) give(at int) {
 // namedPlace returns the place in the workbook a hyperlink's location
 // names: the area of the defined name loc, the sheet's own name before the
 // workbook's (ECMA-376 Part 1, 18.2.5 localSheetId), when it names one
-// area of a sheet; loc itself otherwise, a cell or a range of a sheet
+// area of a sheet; the cell of w's sheet that a location without a sheet
+// names ([sheet.OwnPlace]); loc itself otherwise, a cell or a range of a sheet
 // ("Sheet2!A1") or a name that names no single area, which then links
 // nowhere.
 //
@@ -927,6 +961,9 @@ func (n nextRows) give(at int) {
 func (w *sheetReader) namedPlace(loc string) string {
 	if strings.Contains(loc, "!") {
 		return loc
+	}
+	if own := sheet.OwnPlace(w.sh, "#"+loc); own != "#"+loc {
+		return own[1:]
 	}
 	found := ""
 	for _, d := range w.r.names[strings.ToLower(loc)] {

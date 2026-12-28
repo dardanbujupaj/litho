@@ -204,6 +204,9 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 	if err != nil {
 		return nil, err
 	}
+	if doc, err = b.applyLinks(doc); err != nil {
+		return nil, err
+	}
 	if doc, err = b.applyPrintNames(doc); err != nil {
 		return nil, err
 	}

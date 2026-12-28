@@ -289,9 +289,6 @@ func (r *reader) namedRanges(el *odf.Element) {
 //     "#Kameras_Ende", ranges of one cell on the first sheet, which
 //     LibreOffice exports as links to page 1.
 func (r *reader) linkNames() {
-	if len(r.names) == 0 {
-		return
-	}
 	for _, sh := range r.doc.Sheets {
 		for i := range sh.Rows {
 			for j := range sh.Rows[i].Cells {
@@ -302,6 +299,8 @@ func (r *reader) linkNames() {
 				}
 				if addr, ok := r.names[strings.ToLower(target)]; ok {
 					c.Href = "#" + addr
+				} else {
+					c.Href = sheet.OwnPlace(sh, c.Href)
 				}
 			}
 		}
@@ -1265,6 +1264,9 @@ func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []shee
 			if ok || own || named && r.overrides(ts, col+i, cell.Style) {
 				cell.Column = col + i
 				cells = append(cells, cell)
+				if f := c.A(odf.NSTable, "formula"); cell.Href == "" && strings.Contains(f, "HYPERLINK(") {
+					r.doc.AddLinkFormula(limits.BudgetFrom(r.ctx), sheet.LinkFormula{Sheet: len(r.doc.Sheets), Row: ts.row, Column: cell.Column, Formula: f})
+				}
 			}
 			if cs > 1 || rs > 1 {
 				merges = append(merges, sheet.Range{FirstColumn: col + i, LastColumn: min(col+i+cs-1, maxColumns-1), LastRow: rs - 1})

@@ -237,9 +237,9 @@ func TestRead_HyperlinksToNames(t *testing.T) {
 }
 
 // TestRead_HyperlinkFormulas links a cell whose formula calls HYPERLINK
-// with a string literal for its link_location (ECMA-376 Part 1,
-// 18.17.7.170), and leaves a computed location or another formula
-// unlinked.
+// with a string literal for its link_location (ECMA-376 Part 1, 18.17.7,
+// HYPERLINK), and lists the formulas that compute it, or call the function in
+// part of them, for the builder: a formula shared by other cells for each.
 func TestRead_HyperlinkFormulas(t *testing.T) {
 	t.Parallel()
 	cell := func(ref, f string) string {
@@ -254,13 +254,25 @@ func TestRead_HyperlinkFormulas(t *testing.T) {
 			cell("D1", `HYPERLINK(A2)`) +
 			cell("E1", `UPPER(&quot;https://example.com/&quot;)`) +
 			cell("F1", `HYPERLINK(&quot;https://example.com/q?&quot;&quot;x&quot;&quot;&quot;)`) +
-			`</row></sheetData>`,
-	}}, minimalStyles, "", "", nil)
+			cell("G1", `HYPERLINK(&quot;#Spot&quot;)`) + cell("H1", `HYPERLINK(&quot;#B7&quot;)`) +
+			`<c r="I1" t="str"><f t="shared" si="0" ref="I1:I3">IF(A1=1,&quot;&quot;,HYPERLINK(A1))</f><v>x</v></c></row>` +
+			`<row r="2"><c r="I2" t="str"><f t="shared" si="0"/><v>x</v></c></row><row r="3"><c r="I3" t="str"><f t="shared" si="0"/><v></v></c></row></sheetData>`,
+	}}, minimalStyles, "", `<definedNames><definedName name="Spot">S!$C$4</definedName></definedNames>`, nil)
 	doc, _ := readBytes(t, zipFiles(t, files))
-	for col, want := range []string{"https://example.com/a", "#S!A1", "", "", "", `https://example.com/q?"x"`} {
+	for col, want := range []string{"https://example.com/a", "#S!A1", "", "", "", `https://example.com/q?"x"`, "#S!$C$4", "#S!B7"} {
 		if c, _ := cellAt(doc.Sheets[0], 0, col); c.Href != want {
 			t.Errorf("column %d links %q, want %q", col, c.Href, want)
 		}
+	}
+	shared := `IF(A1=1,"",HYPERLINK(A1))`
+	want := []sheet.LinkFormula{
+		{Column: 2, Formula: `HYPERLINK("https://example.com/"&A2,"Label")`},
+		{Column: 3, Formula: `HYPERLINK(A2)`},
+		{Column: 8, Formula: shared},
+		{Row: 1, Column: 8, Formula: shared, Rows: 1},
+	}
+	if !slices.Equal(doc.LinkFormulas, want) {
+		t.Errorf("computed links %+v, want %+v", doc.LinkFormulas, want)
 	}
 }
 
@@ -303,7 +315,7 @@ func TestRead_HyperlinksOverOneAnother(t *testing.T) {
 		if i < 200 || i == 19_999 {
 			for r := first; r <= min(last, n); r++ {
 				for c := range columns {
-					want[r][c] = fmt.Sprintf("#l%d", i)
+					want[r][c] = fmt.Sprintf("#S!l%d", i)
 				}
 			}
 		}

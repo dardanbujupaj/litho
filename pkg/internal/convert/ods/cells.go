@@ -101,8 +101,9 @@ func soleHyperlinkArgument(f string) bool {
 // HYPERLINK whose first argument, the URI, is a string literal (ODF 1.3
 // Part 2, 6.9.2 HYPERLINK; its strings 5.4, a doubled quotation mark
 // standing for one; the "of:" namespace prefix of 19.643 table:formula):
-// the cell links to it, as Calc prints it. A target computed by an
-// expression links nowhere.
+// the cell links to it, as Calc prints it. It is false for a target an
+// expression computes, which the builder does
+// ([sheet.Document.LinkFormulas]).
 //
 // # Corpus evidence
 //

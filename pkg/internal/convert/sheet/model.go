@@ -90,6 +90,9 @@ type Document struct {
 	// the builder adds to the [PageSetup] of their sheets
 	// ([builder.applyPrintNames]).
 	Names, PrintNames []DefinedName
+	// LinkFormulas are the formulas that call HYPERLINK, whose cells the
+	// builder links to the places they compute ([builder.applyLinks]).
+	LinkFormulas []LinkFormula
 	// Computed, when not nil, is called once the builder has computed the
 	// formulas, with the book that holds their results: a reader reads
 	// there again what it takes from the cells, the rules of the

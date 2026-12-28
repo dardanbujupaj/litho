@@ -1,6 +1,7 @@
 package ods
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
@@ -61,5 +62,23 @@ func TestRead_LinkTextColour(t *testing.T) {
 	}
 	if f := c.Runs[1].Font; f == nil || f.Color != linkColor || f.Underline != sheet.Single {
 		t.Errorf("link run %+v, want #000080 underlined", f)
+	}
+}
+
+// TestRead_ComputedLinks lists the formulas that compute the place their cell
+// links to for the builder, one for each cell of a repeated one, and names the
+// sheet of a place that is a cell alone.
+func TestRead_ComputedLinks(t *testing.T) {
+	const f = `of:=HYPERLINK([.A9];"x")`
+	cell := func(attrs, f string) string {
+		return `<table:table-cell ` + attrs + ` office:value-type="string" table:formula='` + f + `'><text:p>x</text:p></table:table-cell>`
+	}
+	doc, _ := read(t, flat{body: table("Main", `<table:table-row>`+cell("", `of:=HYPERLINK("#B4";"x")`)+cell(`table:number-columns-repeated="2"`, f)+cell("", `of:=UPPER("x")`)+`</table:table-row>`)}.bytes())
+	if c := cellAt(doc.Sheets[0], 0, 0); c == nil || c.Href != "#Main!B4" {
+		t.Errorf("cell %+v, want a link to #Main!B4", c)
+	}
+	want := []sheet.LinkFormula{{Column: 1, Formula: f}, {Column: 2, Formula: f}}
+	if !slices.Equal(doc.LinkFormulas, want) {
+		t.Errorf("computed links %+v, want %+v", doc.LinkFormulas, want)
 	}
 }
