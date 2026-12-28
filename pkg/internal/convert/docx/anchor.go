@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -831,9 +832,25 @@ func pctPosition(e *ooxml.Element, name string) (float64, bool) {
 	return float64(v) / 100000, true
 }
 
+// linkBox returns the box that holds n, a drawing laid out by its own
+// placement, and links all of it to href: the caller places the box.
+func (d *document) linkBox(n *layout.Node, href string) *layout.Node {
+	office.LinkedBox(limits.BudgetFrom(d.ctx), n)
+	st := inlineOf(n.Style)
+	st.TextDecoration = 0
+	st.Display, st.Position = css.InlineBlock, css.Relative
+	st.LineHeight = css.Dimension{Kind: css.Normal}
+	st.Width, st.Height, st.ZIndex = n.Style.Width, n.Style.Height, n.Style.ZIndex
+	if n.Style.Display == css.Inline || n.Style.Display == css.InlineBlock {
+		n.Style.Display = css.Block
+	}
+	return &layout.Node{Kind: layout.Element, Style: &st, Href: href, Role: "Link", Children: []*layout.Node{n}}
+}
+
 // group builds a wpg:wgp (MS-ODRAWXML, 2.3.4.3): an inline block of w by h
 // points holding its shapes and pictures positioned by their transforms in
-// the group's child coordinates. alt describes the group, "" to read its
+// the group's child coordinates, each over its link, which lies on the one of
+// the whole drawing. alt describes the group, "" to read its
 // own non-visual properties.
 func (d *document) group(s *story, g *ooxml.Element, st *css.Style, w, h float64, alt string, depth int) *layout.Node {
 	if alt == "" {
@@ -886,16 +903,22 @@ func (d *document) group(s *story, g *ooxml.Element, st *css.Style, w, h float64
 		ch, _ := ooxml.EMU(attrOr(xfrm.Child(ooxml.NSA, "ext"), "cy"))
 		cw, ch = max(cw*sx, 0), max(ch*sy, 0)
 		var kid *layout.Node
+		var href string
 		switch {
 		case c.Is(ooxml.NSWPS, "wsp"):
+			href = d.drawingLink(s, c.Child(ooxml.NSWPS, "cNvPr"))
 			kid = d.shape(s, c, st, cw, ch, "", false, depth+1)
 		case c.Is(ooxml.NSPic, "pic"):
+			href = d.drawingLink(s, c.Child(ooxml.NSPic, "nvPicPr").Child(ooxml.NSPic, "cNvPr"))
 			kid = d.picture(s, ooxml.ParsePicture(c), st, cw, ch, "")
 		default:
 			kid = d.group(s, c, st, cw, ch, "", depth+1)
 		}
 		if kid == nil {
 			continue
+		}
+		if href != "" {
+			kid = d.linkBox(kid, href)
 		}
 		kid.Style.Position = css.Absolute
 		kid.Style.Left, kid.Style.Top = css.Pts((x-offX)*sx), css.Pts((y-offY)*sy)

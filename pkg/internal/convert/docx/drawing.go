@@ -142,6 +142,20 @@ func (d *document) drawing(s *story, c *ooxml.Element, st *css.Style, sink *inli
 		if caption, ok := d.captions[k]; ok && n.Role == "Figure" && n.Alt == "" && n.Kind == layout.Replaced {
 			n.Alt = caption
 		}
+		href := d.drawingLink(s, k.Child(ooxml.NSWP, "docPr"))
+		group := data.Child(ooxml.NSWPG, "wgp") != nil
+		if href != "" && (!inline || group) {
+			n, href = d.linkBox(n, href), ""
+			if inline {
+				// A box in the line holds the link's: the regions of links
+				// lie in the order their boxes are painted in, and a box in
+				// a line is painted after those placed inside it.
+				st := *n.Style
+				n.Style.Display, n.Style.Position = css.Block, css.Absolute
+				n.Style.Left, n.Style.Top = css.Pts(0), css.Pts(0)
+				n = &layout.Node{Kind: layout.Element, Style: &st, Children: []*layout.Node{n}}
+			}
+		}
 		if !inline {
 			d.anchor(k, n, wpt, hpt, sink)
 			sink.add(n)
@@ -149,10 +163,10 @@ func (d *document) drawing(s *story, c *ooxml.Element, st *css.Style, sink *inli
 		}
 		onBaseline(n)
 		effectExtent(n, k.Child(ooxml.NSWP, "effectExtent"))
-		if data.Child(ooxml.NSWPG, "wgp") != nil {
+		if group {
 			d.markInlineGroup(n, false)
 		}
-		if href := d.drawingLink(s, k.Child(ooxml.NSWP, "docPr")); href != "" {
+		if href != "" {
 			sink.openLink(href)
 			sink.add(n)
 			sink.closeLink()
@@ -209,15 +223,18 @@ func effectExtent(n *layout.Node, e *ooxml.Element) {
 	}
 }
 
-// drawingLink returns the target of the hyperlink an inline drawing's
-// wp:docPr carries (20.4.2.5 docPr; 20.1.2.2.23 hlinkClick, its r:id
-// naming an external relationship), "" for none.
+// drawingLink returns the target of the hyperlink the properties pr of a
+// drawing, or of a shape of a group, carry (20.4.2.5 docPr, 20.1.2.2.8 cNvPr;
+// 20.1.2.2.23 hlinkClick, its r:id naming an external relationship), "" for
+// none.
 //
 // # Corpus evidence
 //
 //   - libreoffice/docx: ooxmlimport/image-hyperlink.docx: Word writes a
 //     link annotation over an inline picture whose docPr holds an
 //     a:hlinkClick.
+//   - probe, docx: grouplinks: Word writes the link of a wps:cNvPr over its
+//     shape of a wpg:wgp.
 func (d *document) drawingLink(s *story, pr *ooxml.Element) string {
 	h := pr.Child(ooxml.NSA, "hlinkClick")
 	if h == nil {

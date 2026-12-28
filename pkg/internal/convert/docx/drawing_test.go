@@ -1081,6 +1081,69 @@ func TestDrawings_LinkedPicture(t *testing.T) {
 	}
 }
 
+// TestDrawings_LinkedShapes links the shapes of a group over the group itself,
+// in the line and out of it, each in the region its box covers.
+func TestDrawings_LinkedShapes(t *testing.T) {
+	t.Parallel()
+	const (
+		link  = `<a:hlinkClick r:id="rIdlink"/>`
+		shape = `<wps:wsp><wps:cNvPr id="9" name="o">` + link + `</wps:cNvPr><wps:spPr><a:xfrm><a:off x="635000" y="0"/><a:ext cx="635000" cy="635000"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp>`
+		place = `<wp:positionH relativeFrom="page"><wp:posOffset>1270000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>1270000</wp:posOffset></wp:positionV>`
+	)
+	group := func(outer string) string {
+		return `<wp:extent cx="1270000" cy="1270000"/><wp:wrapNone/><wp:docPr id="1" name="g">` + outer + `</wp:docPr><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">` +
+			`<wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/><a:chOff x="0" y="0"/><a:chExt cx="1270000" cy="1270000"/></a:xfrm></wpg:grpSpPr>` + shape + `</wpg:wgp></a:graphicData></a:graphic>`
+	}
+	whole, part := typeset.Rect{Width: 100, Height: 100}, typeset.Rect{X: 50, Width: 50, Height: 50}
+	for _, tc := range []struct {
+		name, drawing string
+		want          []typeset.Rect
+	}{
+		{"shape in the line", `<wp:inline>` + group("") + `</wp:inline>`, []typeset.Rect{part}},
+		{"group and shape in the line", `<wp:inline>` + group(link) + `</wp:inline>`, []typeset.Rect{whole, part}},
+		{"group and shape on the page", `<wp:anchor behindDoc="0">` + place + group(link) + `</wp:anchor>`, []typeset.Rect{whole, part}},
+		{"picture on the page", `<wp:anchor behindDoc="0">` + place + `<wp:extent cx="1270000" cy="1270000"/><wp:wrapNone/><wp:docPr id="1" name="p">` + link + `</wp:docPr>` + graphic("") + `</wp:anchor>`, []typeset.Rect{whole}},
+	} {
+		doc, err := Convert(t.Context(), bytes.NewReader(docx(t, `<w:p><w:r><w:drawing>`+tc.drawing+`</w:drawing></w:r></w:p>`, map[string]string{"word/media/a.png": pngData(t, 40, 40)})), pinnedFonts(t), office.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		links := doc.Pages[0].Links
+		if len(links) != len(tc.want) {
+			t.Errorf("%s: %d links, want %d", tc.name, len(links), len(tc.want))
+			continue
+		}
+		// The first link starts at the drawing's corner, or at its shape's.
+		x, y := links[0].Rect.X-tc.want[0].X, links[0].Rect.Y-tc.want[0].Y
+		for i, l := range links {
+			want := tc.want[i]
+			want.X, want.Y = want.X+x, want.Y+y
+			if l.URI != "https://example.com/" || math.Abs(l.Rect.X-want.X)+math.Abs(l.Rect.Y-want.Y)+math.Abs(l.Rect.Width-want.Width)+math.Abs(l.Rect.Height-want.Height) > 0.01 {
+				t.Errorf("%s: link %d %q at %+v, want %+v", tc.name, i, l.URI, l.Rect, want)
+			}
+			if l.Parent == nil || l.Parent.Role != "Link" {
+				t.Errorf("%s: link %d hangs from %+v, want a Link element", tc.name, i, l.Parent)
+			}
+		}
+	}
+}
+
+// TestDrawings_LinkedTextBox tags the text box a link of its own covers as a
+// Figure its text describes: a Link holds no paragraph.
+func TestDrawings_LinkedTextBox(t *testing.T) {
+	t.Parallel()
+	body := `<w:p><w:r><w:drawing><wp:anchor behindDoc="0"><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+		`<wp:extent cx="1270000" cy="1270000"/><wp:wrapNone/><wp:docPr id="1" name="b"><a:hlinkClick r:id="rIdlink"/></wp:docPr><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">` +
+		`<wps:wsp><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>words</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`
+	links := find(build(t, body, nil).root, func(n *layout.Node) bool { return n.Href != "" })
+	if len(links) != 1 || len(links[0].Children) != 1 {
+		t.Fatalf("%d links, want one around the box", len(links))
+	}
+	if n := links[0].Children[0]; n.Role != "Figure" || n.Alt != "words" {
+		t.Errorf("the box is a %s described by %q, want a Figure described by its text", n.Role, n.Alt)
+	}
+}
+
 // TestVMLAnchor maps the VML text anchors onto DrawingML's.
 func TestVMLAnchor(t *testing.T) {
 	t.Parallel()
