@@ -67,3 +67,22 @@ func TestRender_EveryPointOverriddenStaysLinear(t *testing.T) {
 		t.Fatal("Render does not return within 3 seconds")
 	}
 }
+
+// TestBorderOf_ShadedOutlines outlines a filled series, and each sector of a
+// pie, in half the light of its own colour.
+func TestBorderOf_ShadedOutlines(t *testing.T) {
+	c := &Chart{Rules: OfficeRules, Palette: []typeset.Color{rgb(0x4472c4), rgb(0xed7d31)}, PaletteCycleTint: true, ShadedOutlines: 0.75}
+	s := &Series{Values: Data{Values: []Value{Num(1), Num(2)}, Cached: true}}
+	pie := &Group{Kind: Pie, VaryColors: true, Series: []*Series{s}}
+	c.Groups = []*Group{pie}
+	rd := &renderer{c: c}
+	for j := range 2 {
+		b, f := rd.borderOf(pie, s, j), rd.fillOf(pie, s, j)
+		if b == nil || f == nil || math.Abs(linearLight(b.Color.R)-linearLight(f.Color.R)/2) > 1e-6 {
+			t.Errorf("point %d: outline %+v around %+v", j, b, f)
+		}
+	}
+	if b := rd.borderOf(&Group{Kind: Line, Series: []*Series{s}}, s, -1); b == nil || b.Width != 1 {
+		t.Errorf("a line takes the outline %+v", b)
+	}
+}

@@ -2,6 +2,7 @@ package chart
 
 import (
 	"math"
+	"strings"
 
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -11,6 +12,31 @@ import (
 // points long, away from the plot area.
 type levelSep struct {
 	pos, length float64
+}
+
+// stackLevels adds to names, the innermost labels of categories of several
+// levels, the labels of levels, outermost first, each under the others of the
+// first category of its group. Beside a vertical axis, where a label holds
+// one line, an ellipsis stands for them.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: an axis whose c:noMultiLvlLbl is 1 prints "North side"
+//     over "Alpha" under the first of two columns and "South side" under
+//     the second, a third level under the second, no line between the
+//     groups; "North side…" and "South side" beside bars.
+func stackLevels(names []string, levels [][]string, vertical bool) {
+	for k := len(levels) - 1; k >= 0; k-- {
+		for i := range names {
+			switch {
+			case levels[k][i] == "":
+			case !vertical:
+				names[i] += "\n" + levels[k][i]
+			case !strings.HasSuffix(names[i], "…"):
+				names[i] += "…"
+			}
+		}
+	}
 }
 
 // levelNames returns the labels of the outer levels of cats, outermost
@@ -68,7 +94,9 @@ const officeLevelPad = 0.074
 // innermost labels break between their words as those of one level do, and
 // stand upright, thinned where they overlap, when a word is wider than its
 // category; an outer label turns nothing. A group is at least a line's
-// height a category wide for its label to break in.
+// height a category wide for its label to break in. Beside a vertical axis
+// the rows are columns, their gap that of its labels: the innermost labels
+// run across the page, the outer ones up it.
 //
 // # Corpus evidence
 //
@@ -82,6 +110,10 @@ const officeLevelPad = 0.074
 //     92.54 pt for labels of five and seven lines of 12.21 pt; the label
 //     of one category breaks after two digits, 10.1 pt, of two after
 //     four, 20.3 pt.
+//   - probe, xlsx: beside bars, "Q1" to "Q3" end 9.28 pt from the axis and
+//     the lines between them 0.78 pt past their widest; "2005" and "2006",
+//     10 pt high in lines of 12.21 pt, run up a column of 22.23 pt, and
+//     "Two thousand six" breaks in two over its four categories.
 func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 	d.labels = d.labels[:0]
 	n := min(d.n, len(d.names))
@@ -99,6 +131,11 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 	}
 	plain := st
 	plain.Rotation = 0
+	outer := plain
+	if d.vertical {
+		outer.Rotation = 90
+		slot = d.inner.Width * 0.3
+	}
 	// groups[k] are the groups of level k, outermost first.
 	groups := make([][]group, len(d.levels))
 	// starts are the categories a group of this level or an outer one
@@ -130,7 +167,7 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 				} else if one := rd.measure(names[start], plain, 0); one != nil && one.w > span {
 					fits = false
 				}
-				g.b0 = rd.measure(names[start], plain, span)
+				g.b0 = rd.measure(names[start], outer, span)
 			}
 			groups[k] = append(groups[k], g)
 			start = i
@@ -147,7 +184,7 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 			fits = false
 		}
 	}
-	if office {
+	if office && !d.vertical {
 		items := make([]item, n)
 		for i := range n {
 			items[i].text = d.names[i]
@@ -157,25 +194,42 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 	if !fits && st.Rotation == 0 {
 		st.Rotation = 90
 	}
-	if st.Rotation != 0 {
+	if st.Rotation != 0 && !d.vertical {
 		for i := range n {
 			inner[i] = rd.measure(d.names[i], st, 0)
 		}
 	}
 	// down is the side of the axis the labels go: +1 below it.
 	down := -d.outside
+	// put adds the label b at pos along the axis, off from it.
+	put := func(b *block, pos, off float64) {
+		w, h := b.rotated()
+		l := tickLabel{b: b, pos: pos}
+		if d.vertical {
+			l.cx, l.cy = d.lineAt+float64(d.outside*(off+float64(w/2))), pos
+		} else {
+			l.cx, l.cy = pos, d.lineAt+float64(down*(off+float64(h/2)))
+		}
+		d.labels = append(d.labels, l)
+	}
+	// deep returns how far from the axis b reaches past its near side.
+	deep := func(b *block) float64 {
+		w, h := b.rotated()
+		if d.vertical {
+			return w
+		}
+		return h
+	}
 	row := 0.0
 	for i, b := range inner {
 		if b == nil {
 			continue
 		}
-		_, h := b.rotated()
-		row = max(row, h)
-		p := d.pixel(d.catFrac(float64(i)))
-		d.labels = append(d.labels, tickLabel{b: b, pos: p, cx: p, cy: d.lineAt + float64(down*(gap+float64(h/2)))})
+		row = max(row, deep(b))
+		put(b, d.pixel(d.catFrac(float64(i))), gap)
 	}
 	if office {
-		d.labels = thin(d.labels, false)
+		d.labels = thin(d.labels, d.vertical)
 	}
 	d.seps = d.seps[:0]
 	depth := over + row + under
@@ -187,7 +241,7 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 		h := 0.0
 		for _, g := range groups[k] {
 			if g.b0 != nil {
-				h = max(h, g.b0.h)
+				h = max(h, deep(g.b0))
 			}
 		}
 		if h == 0 || !office {
@@ -196,8 +250,7 @@ func (rd *renderer) placeLevels(d *dim, st TextStyle, gap float64) {
 		depth += over + h + under
 		for _, g := range groups[k] {
 			if g.b0 != nil {
-				p := (edge(g.a) + edge(g.b)) / 2
-				d.labels = append(d.labels, tickLabel{b: g.b0, pos: p, cx: p, cy: d.lineAt + float64(down*(off+float64(g.b0.h/2)))})
+				put(g.b0, (edge(g.a)+edge(g.b))/2, off)
 			}
 			d.seps = append(d.seps, levelSep{pos: edge(g.a), length: tick + depth})
 		}

@@ -150,8 +150,57 @@ func TestRender_CategoryLevelsOffice(t *testing.T) {
 		t.Errorf("lines %v, want 5 past a row of %.2f and 3 past two", lines, one)
 	}
 	c.Axes[0].OneLevel = true
-	if _, ok := labelAt(Render(context.Background(), ahem(t), c, chartRect), "X"); ok {
-		t.Error("an axis of one level labels its outer level")
+	frags = Render(context.Background(), ahem(t), c, chartRect)
+	a, _ = labelAt(frags, "a")
+	b, _ = labelAt(frags, "b")
+	x, ok := labelAt(frags, "X")
+	if !ok || math.Abs(x.X-a.X) > 0.01 || math.Abs(b.Y-a.Y) > 0.01 || math.Abs(x.Y-a.Y-10) > 0.01 {
+		t.Errorf("one label: X at %v, %v, want a line under a at %v", x, ok, a)
+	}
+	if lines := levelLines(frags); len(lines) != 1 || lines[math.Round(tickLength*100)/100] != 5 {
+		t.Errorf("one label: lines %v, want the tick marks alone", lines)
+	}
+}
+
+// TestRender_CategoryLevelsOfficeBeside sets Office's levels beside bars: the
+// innermost labels across the page, the outer ones up it in a column of the
+// same gaps as a row; and an ellipsis for them in one label.
+func TestRender_CategoryLevelsOfficeBeside(t *testing.T) {
+	c := levelChart([]string{"a", "b", "c", "d"}, "X", "", "Y", "")
+	c.Rules = OfficeRules
+	c.Groups[0].Horizontal = true
+	frags := Render(context.Background(), ahem(t), c, chartRect)
+	a, okA := labelAt(frags, "a")
+	b, okB := labelAt(frags, "b")
+	turned := 0
+	walk(frags, 0, func(fr typeset.Fragment, _ int) {
+		if g, ok := fr.(*typeset.Group); ok && g.Transform != (typeset.Matrix{}) {
+			turned++
+		}
+	})
+	if !okA || !okB || math.Abs(a.X-b.X) > 0.01 || a.Y <= b.Y || turned != 2 {
+		t.Errorf("a at %v, b at %v, %d turned labels, want a under b and two turned", a, b, turned)
+	}
+	ends := map[float64]int{}
+	walk(frags, 0, func(fr typeset.Fragment, _ int) {
+		if p, ok := fr.(*typeset.Path); ok && p.Stroke != nil && near(p.Stroke.Color, blue) {
+			if bb := bounds(p); bb.Height == 0 {
+				ends[math.Round(bb.Width*100)/100]++
+			}
+		}
+	})
+	// Ahem's letters are an em wide and its line an em high.
+	col := 10 + 10*officeSideLabelGap + 10*officeLevelPad
+	if one, two := math.Round(col*100)/100, math.Round(2*col*100)/100; ends[one] != 5 || ends[two] != 3 {
+		t.Errorf("lines across %v, want 5 past a column of %.2f and 3 past two", ends, one)
+	}
+	c.Axes[0].OneLevel = true
+	frags = Render(context.Background(), ahem(t), c, chartRect)
+	if _, ok := labelAt(frags, "a…"); !ok {
+		t.Error("one label: no ellipsis for the outer level of a")
+	}
+	if _, ok := labelAt(frags, "b"); !ok {
+		t.Error("one label: b does not stand alone")
 	}
 }
 

@@ -56,6 +56,10 @@ type Chart struct {
 	// series outnumber its six accent colours (ECMA-376 Part 1, 21.2.2.202
 	// style).
 	PaletteCycleTint bool
+	// ShadedOutlines, when above 0, is the width of the outline of a filled
+	// series without one, in half the light of its automatic colour, or of
+	// each point's where they vary.
+	ShadedOutlines float64
 	// Resolver, when set, supplies the values of a series whose file holds
 	// no cache, from its range reference.
 	Resolver Resolver
@@ -986,8 +990,9 @@ type Axis struct {
 	Style TextStyle
 	// Title is the axis title, nil for none.
 	Title *Title
-	// OneLevel labels categories of several levels ([Data.Levels]) with
-	// their innermost level alone.
+	// OneLevel labels each category of several levels ([Data.Levels]) with
+	// one label, of its innermost level and, under it, of each outer level
+	// whose group it starts.
 	OneLevel bool
 	// NoBreak keeps each category label on one line: a label wider than
 	// its category neither wraps nor breaks (LibreOffice's TextBreak off;

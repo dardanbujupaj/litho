@@ -527,6 +527,9 @@ func (p *chartReader) read(root *Element) {
 	c.Area = p.frame(root.Child(NSChart, "spPr"), p.autoFrame(true))
 	accents := []string{"accent1", "accent2", "accent3", "accent4", "accent5", "accent6"}
 	c.Palette, c.PaletteCycleTint = p.palette(accents), true
+	if p.style == 34 {
+		c.ShadedOutlines = themeLineWidth
+	}
 	pa := ch.Child(NSChart, "plotArea")
 	c.PlotArea = p.frame(pa.Child(NSChart, "spPr"), p.autoFrame(false))
 	if l := manualLayout(pa); l != nil && l.Width > 0 && l.Height > 0 {
@@ -1585,7 +1588,20 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 	case "none":
 		a.Labels = chart.LabelNone
 	}
-	a.MajorTicks = tickMarkOf(e, "majorTickMark", chart.TickCross)
+	// Office 2007 writes no c:majorTickMark for marks outside the plot area.
+	//
+	// # Corpus evidence
+	//
+	//   - libreoffice/xlsx: chart2/fdo54361.xlsx; openxmlsdk/xlsx:
+	//     O12_templates/EventBudget_TP10194064.xltx; openxmlsdk/pptx:
+	//     O12_templates/EdStudPres_TP10167125.potx, of Office 2007 and
+	//     without the element: Excel and PowerPoint print the marks of both
+	//     axes outside alone.
+	ticks := chart.TickCross
+	if p.mso2007 {
+		ticks = chart.TickOut
+	}
+	a.MajorTicks = tickMarkOf(e, "majorTickMark", ticks)
 	a.MinorTicks = tickMarkOf(e, "minorTickMark", chart.TickNone)
 	if g := e.Child(NSChart, "majorGridlines"); g != nil {
 		a.MajorGrid = p.lineOf(g.Child(NSChart, "spPr"), p.autoLine())
@@ -1613,7 +1629,17 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 		r := math.Mod(tp.rotation+360, 360)
 		a.Overlap = tp.hasRotation && r == 0
 		a.NoBreak = tp.hasRotation && r != 0 && (p.fixedInner || r != 90 && r != 270)
-		a.OneLevel = boolVal(e, "noMultiLvlLbl", false)
+		// Office 2007 writes no c:noMultiLvlLbl for an axis that labels
+		// every level; a later file without it labels one.
+		//
+		// # Corpus evidence
+		//
+		//   - openxmlsdk/xlsx: BloodPressureTracker_TP10073878.xltx and
+		//     RelationalPivotA2.xlsx, of Office 2007 and without the
+		//     element: Excel prints a row for each level.
+		//   - probe, xlsx: a workbook without docProps/app.xml: Excel
+		//     prints an axis without the element as one that states 1.
+		a.OneLevel = boolVal(e, "noMultiLvlLbl", !p.mso2007)
 		a.LabelSkip, a.TickSkip = skipVal(e, "tickLblSkip"), skipVal(e, "tickMarkSkip")
 	case chart.ValueAxis, chart.SeriesAxis:
 	}

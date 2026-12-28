@@ -160,6 +160,9 @@ func lined(k Kind) bool { return k == Line || k == Scatter || k == Radar }
 //     45544.xlsx fill the first sector of each of their 3-D pies, which
 //     varies its colours and has no c:dPt for that point, in the series'
 //     9999FF, as Excel prints them.
+//   - probe, xlsx: Excel's pies of eight points without a fill print 3B64AD,
+//     D26E2A to F1A78A in the six accents, and 2D4E89, 355A9D to C6CEE6 in
+//     a style of one, the shades of as many series.
 func (rd *renderer) fillOf(g *Group, s *Series, j int) *Paint {
 	if p := rd.point(s, j); p != nil && p.Fill != nil {
 		return p.Fill
@@ -174,6 +177,10 @@ func (rd *renderer) fillOf(g *Group, s *Series, j int) *Paint {
 	// A pie varies its colours over the series' fill; another kind only
 	// when the series has none (oox's SeriesConverter::createDataSeries).
 	if g.VaryColors && j >= 0 && (g.Kind == Pie || g.Kind == Doughnut || len(g.Series) == 1 && s.Fill == nil) {
+		if rd.office() {
+			// Office shades the points as it does the series.
+			return &Paint{Color: rd.c.SeriesColor(j, s.Values.Len())}
+		}
 		return &Paint{Color: rd.c.AutoColor(j, s.Values.Len())}
 	}
 	if s.Fill != nil {
@@ -190,6 +197,15 @@ func (rd *renderer) borderOf(g *Group, s *Series, j int) *Stroke {
 	}
 	if s.Border != nil {
 		return s.Border
+	}
+	if rd.c.ShadedOutlines > 0 && !lined(g.Kind) {
+		c := rd.c.SeriesColor(s.Index, rd.c.SeriesCount())
+		if g.VaryColors && j >= 0 && (g.Kind == Pie || g.Kind == Doughnut || len(g.Series) == 1) {
+			c = rd.c.SeriesColor(j, s.Values.Len())
+		}
+		half := func(v float64) float64 { return encodeLight(linearLight(v) * 0.5) }
+		c.R, c.G, c.B = half(c.R), half(c.G), half(c.B)
+		return &Stroke{Color: c, Width: rd.c.ShadedOutlines}
 	}
 	if lined(g.Kind) && (g.Kind != Radar || !g.Filled) {
 		return &Stroke{Color: rd.c.SeriesColor(s.Index, rd.c.SeriesCount()), Width: 1}

@@ -3,10 +3,12 @@ package ooxml
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1210,6 +1212,41 @@ func TestChartFromElement_TitleWithoutARun(t *testing.T) {
 	}
 }
 
+// TestChartFromElement_UnstatedTicks sets the tick marks an axis does not
+// state outside the plot area in a file of Office 2007, across the axis in
+// others.
+func TestChartFromElement_UnstatedTicks(t *testing.T) {
+	bare := regexp.MustCompile(`<c:majorTickMark[^>]*/>`).ReplaceAllString(axes, "")
+	plot := `<c:barChart><c:barDir val="col"/>` + ser(0, "A", "", "1", "2") + `<c:axId val="1"/><c:axId val="2"/></c:barChart>`
+	for mso2007, want := range map[bool]chart.TickMark{true: chart.TickOut, false: chart.TickCross} {
+		for i, a := range readChart(t, chartXML("", "", plot+bare), mso2007).Axes {
+			if a.MajorTicks != want {
+				t.Errorf("Office 2007 %v, axis %d: tick marks %v, want %v", mso2007, i, a.MajorTicks, want)
+			}
+		}
+	}
+}
+
+// TestChartFromElement_StyleOutlines outlines the filled series of chart
+// styles 34 to 40: 34 by each colour, the others by their accent.
+func TestChartFromElement_StyleOutlines(t *testing.T) {
+	plot := `<c:barChart><c:barDir val="col"/>` + ser(0, "A", "", "1", "2") + `<c:axId val="1"/><c:axId val="2"/></c:barChart>`
+	for _, tt := range []struct {
+		style  string
+		each   bool
+		border string
+	}{{"34", true, ""}, {"35", false, "2F528F"}, {"36", false, "AE5A21"}, {"40", false, "507E32"}, {"41", false, ""}, {"2", false, ""}} {
+		c := readChart(t, chartXML(`<c:style val="`+tt.style+`"/>`, "", plot+axes), false)
+		got := ""
+		if b := c.Groups[0].Series[0].Border; b != nil {
+			got = fmt.Sprintf("%02X%02X%02X", int(math.Round(b.Color.R*255)), int(math.Round(b.Color.G*255)), int(math.Round(b.Color.B*255)))
+		}
+		if got != tt.border || (c.ShadedOutlines > 0) != tt.each {
+			t.Errorf("style %s: outline %q, each %v, want %q, %v", tt.style, got, c.ShadedOutlines > 0, tt.border, tt.each)
+		}
+	}
+}
+
 // TestChartFromElement_CategoryLevels reads the levels of a
 // c:multiLvlStrRef (21.2.2.103), written innermost first, and whether the
 // axis labels them (21.2.2.114 noMultiLvlLbl).
@@ -1240,12 +1277,17 @@ func TestChartFromElement_CategoryLevels(t *testing.T) {
 	if !got.Cached || texts(got.Values) != "a,b,c,d" || len(got.Levels) != 2 || texts(got.Levels[0]) != "2026,,," || texts(got.Levels[1]) != "X,,Y," {
 		t.Errorf("categories %+v", got)
 	}
-	if c.Axes[0].OneLevel {
-		t.Error("the axis labels one level, want every one")
+	if !c.Axes[0].OneLevel {
+		t.Error("the axis draws a row for each level, want one label")
 	}
-	one := strings.Replace(axes, `</c:catAx>`, `<c:noMultiLvlLbl val="1"/></c:catAx>`, 1)
-	if !readChart(t, chartXML("", "", plot+one), false).Axes[0].OneLevel {
-		t.Error("noMultiLvlLbl: the axis labels every level, want one")
+	if readChart(t, chartXML("", "", plot+axes), true).Axes[0].OneLevel {
+		t.Error("Office 2007: the axis draws one label, want a row for each level")
+	}
+	for _, val := range []string{"0", "1"} {
+		stated := strings.Replace(axes, `</c:catAx>`, `<c:noMultiLvlLbl val="`+val+`"/></c:catAx>`, 1)
+		if got := readChart(t, chartXML("", "", plot+stated), val == "1").Axes[0].OneLevel; got != (val == "1") {
+			t.Errorf("noMultiLvlLbl %s: one label %v", val, got)
+		}
 	}
 }
 

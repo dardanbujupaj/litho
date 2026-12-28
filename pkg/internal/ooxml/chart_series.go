@@ -3,6 +3,7 @@ package ooxml
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
@@ -908,7 +909,18 @@ func toSheetEnd(ref string) bool {
 
 // autoSeriesBorder returns the automatic outline of a filled series for
 // the chart's style (oox's spFilledSeriesLines): the light colour for
-// styles 9 to 16, the dark colour shaded to half for 33, none otherwise.
+// styles 9 to 16, the dark colour shaded to half for 33, the style's accent
+// shaded to half for 35 to 40, none otherwise. Style 34 shades the colour of
+// each series or point ([chart.Chart.ShadedOutlines]).
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: Excel's columns, areas and sectors of accent 1, 4472C4,
+//     are outlined in 2F528F in style 35, of accent 2, ED7D31, in AE5A21 in
+//     style 36, of accent 6 in 507E32 in style 40, whatever the shade of
+//     their fill; styles 41 and 42 outline none.
+//   - libreoffice/xlsx: chart2/column-style.xlsx and chart2/fdo54361.xlsx,
+//     of style 36: AE5A21 around ED7D31, and the same shade of C0504D.
 func (p *chartReader) autoSeriesBorder() *chart.Stroke {
 	switch {
 	case p.style >= 9 && p.style <= 16:
@@ -916,6 +928,9 @@ func (p *chartReader) autoSeriesBorder() *chart.Stroke {
 		return &chart.Stroke{Color: toTypeset(c), Width: themeLineWidth}
 	case p.style == 33:
 		c, _ := p.theme.Color("dk1")
+		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: themeLineWidth}
+	case p.style >= 35 && p.style <= 40:
+		c, _ := p.theme.Color("accent" + strconv.Itoa(p.style-34))
 		return &chart.Stroke{Color: toTypeset(shadeColor(c, 0.5)), Width: themeLineWidth}
 	}
 	return nil

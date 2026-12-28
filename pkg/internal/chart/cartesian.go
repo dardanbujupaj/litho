@@ -760,8 +760,12 @@ func (rd *renderer) dims(g0 *Group) (*dim, []*dim, map[*Group]*dim) {
 					for i := range cats.Len() {
 						x.names = append(x.names, cats.labelAs(i, x.format, c.Locale))
 					}
-					if len(cats.Levels) > 0 && (x.ax == nil || !x.ax.OneLevel) {
+					if len(cats.Levels) > 0 {
 						x.levels = levelNames(cats, len(x.names), c.Locale)
+						if x.ax != nil && x.ax.OneLevel {
+							stackLevels(x.names, x.levels, horizontal)
+							x.levels = nil
+						}
 					}
 				}
 			}
@@ -1194,7 +1198,7 @@ func (rd *renderer) placeLabels(d *dim) {
 	if rd.faceLines || rd.officeLayout() {
 		gap = rd.officeLabelGap(d, st)
 	}
-	if len(d.levels) > 0 && d.category && !d.vertical && d.time == nil {
+	if len(d.levels) > 0 && d.category && (!d.vertical || rd.officeLayout()) && d.time == nil {
 		rd.placeLevels(d, st, gap)
 		return
 	}
@@ -1876,6 +1880,10 @@ func (rd *renderer) axisLine(d *dim, pj *projection) {
 	tick(fs, d.ax.MinorTicks, minorTickLength)
 	if pj == nil {
 		for _, sp := range d.seps {
+			if d.vertical {
+				rd.add(line(at, sp.pos, at+float64(d.outside*sp.length), sp.pos, d.ax.Line))
+				continue
+			}
 			rd.add(line(sp.pos, at, sp.pos, at-float64(d.outside*sp.length), d.ax.Line))
 		}
 	}
