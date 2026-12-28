@@ -711,6 +711,11 @@ func (d *document) resolvePara(direct *paraProps, c *cond) resolvedPara {
 //   - govdocs/rtf 573/573030.rtf: under splitPgBreakAndParaMark the text
 //     after a paragraph that ends with a page break starts one line below
 //     the top of its page.
+//   - govdocs/docx 037/037824.docx and 883/883596.docx, openxmlsdk/docx
+//     v2FxTestFiles/wordprocessing/hyperlink/632399964516872542_1.docx and
+//     libreoffice/docx ooxmlexport/tdf124637_sectionMargin.docx: a numbered
+//     paragraph that a page break or a column break opens prints its number
+//     beside its text, after the break, and nothing before it.
 func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []blockNode {
 	if len(s.stray) > 0 || p.Child(w, "br") != nil {
 		p = withLeadingBreaks(p, s.stray)
@@ -752,11 +757,19 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 	var out []blockNode
 	tocRecorded := false
 	breaksOnly := true
-	for _, seg := range segs {
+	// numbered is the piece that takes the paragraph's number, its first
+	// with a line: a break that opens the paragraph, bookmarks before it or
+	// not, moves the number with the text.
+	numbered := -1
+	for i, seg := range segs {
 		if len(seg.nodes) > 0 || seg.id != "" {
 			breaksOnly = false
 		}
+		if numbered < 0 && hasLine(seg.nodes) {
+			numbered = i
+		}
 	}
+	numbered = max(numbered, 0)
 	for i, seg := range segs {
 		if len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" {
 			if i == len(segs)-1 && (seg.column || !d.settings.splitMark) {
@@ -801,10 +814,10 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 			pst.BreakBefore = css.Page
 		}
 		s.breakNext, s.breakColumn = false, false
-		if i == 0 && rp.num != nil {
+		if i == numbered && rp.num != nil {
 			d.number(n, pst, rp, st)
 		}
-		if i == 0 {
+		if i == numbered {
 			d.recordStyleRef(s, n, rp.styleID)
 		}
 		if d.toc != nil && !tocRecorded {
@@ -859,7 +872,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 			info.frame, info.textDir = pp.framePr, pp.textDir
 		}
 		info.fromPara = holding(seg.nodes, fromPara)
-		info.breakLine = i == 0 && len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" && rp.num == nil
+		info.breakLine = i == 0 && len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" && (rp.num == nil || i != numbered)
 		if hardBreak {
 			info.before = 0
 		}

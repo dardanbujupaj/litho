@@ -118,6 +118,35 @@ func TestNumbering_Labels(t *testing.T) {
 	}
 }
 
+// TestNumbering_BreakOpeningTheParagraph numbers a paragraph that a page
+// or column break opens beside its text, after the break, and counts it.
+func TestNumbering_BreakOpeningTheParagraph(t *testing.T) {
+	t.Parallel()
+	item := func(lvl, content string) string {
+		return `<w:p><w:pPr><w:numPr><w:ilvl w:val="` + lvl + `"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r>` + content + `</w:r></w:p>`
+	}
+	for _, typ := range []string{"page", "column"} {
+		br := `<w:br w:type="` + typ + `"/>`
+		for name, tc := range map[string]struct{ body, want string }{
+			"after a bookmark":      {`<w:p><w:r><w:t>text</w:t></w:r></w:p>` + item("0", `</w:r><w:bookmarkStart w:id="1" w:name="a"/><w:bookmarkStart w:id="2" w:name="b"/><w:bookmarkEnd w:id="1"/><w:bookmarkEnd w:id="2"/><w:r>`+br+`<w:t>zero</w:t>`), "1.|zero 2.|one 2.a)|one-a 3.|two 3.a)|two-a"},
+			"after text":            {`<w:p><w:r><w:t>text</w:t></w:r></w:p>`, "1.|one 1.a)|one-a 2.|two 2.a)|two-a"},
+			"opening the story":     {"", "1.|one 1.a)|one-a 2.|two 2.a)|two-a"},
+			"after a break":         {`<w:p><w:r><w:t>text</w:t>` + br + `</w:r></w:p>`, "1.|one 1.a)|one-a 2.|two 2.a)|two-a"},
+			"after a numbered item": {item("0", `<w:t>zero</w:t>`), "1.|zero 2.|one 2.a)|one-a 3.|two 3.a)|two-a"},
+		} {
+			body := tc.body + item("0", br+`<w:t>one</w:t>`) + item("1", `<w:t>one-a</w:t>`) + item("0", br+`<w:t>two</w:t>`) + item("1", `<w:t>two-a</w:t>`)
+			b := build(t, body, map[string]string{"word/numbering.xml": listNumbering})
+			var got []string
+			for _, n := range role(b.root, "LI") {
+				got = append(got, textOf(n.Marker)+"|"+textOf(n))
+			}
+			if g := strings.Join(got, " "); g != tc.want {
+				t.Errorf("%s break, %s: items %q, want %q", typ, name, g, tc.want)
+			}
+		}
+	}
+}
+
 // TestNumbering_LabelSlots sets a label's characters in the typefaces of
 // their slots, as Word prints them: the number of decimalEnclosedCircle
 // and a bullet under hint eastAsia in the East Asian typeface, MS Mincho
