@@ -90,6 +90,8 @@ type Document struct {
 	// the builder adds to the [PageSetup] of their sheets
 	// ([builder.applyPrintNames]).
 	Names, PrintNames []DefinedName
+	// Tables are the tables the structured references of the formulas name.
+	Tables []Table
 	// LinkFormulas are the formulas that call HYPERLINK, whose cells the
 	// builder links to the places they compute ([builder.applyLinks]).
 	LinkFormulas []LinkFormula
@@ -868,6 +870,21 @@ type DefinedName struct {
 	// Formula is the formula the name stands for, its relative references
 	// written as the cell A1 reads them.
 	Formula string
+}
+
+// Table is a table of a sheet, whose cells the formulas read by the names of
+// its columns (ECMA-376 Part 1, 18.5.1.2 table, 18.17.2.4).
+type Table struct {
+	Name string
+	// Sheet is the index of the sheet that holds the table.
+	Sheet int
+	// Area is the whole table, its first row a header row when Header is set and
+	// its last Totals rows its totals.
+	Area   Range
+	Header bool
+	Totals int
+	// Columns are the names of its columns, from the first.
+	Columns []string
 }
 
 // The names of a sheet's print areas and print titles (ECMA-376 Part 1,

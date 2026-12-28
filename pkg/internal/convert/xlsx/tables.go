@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -13,6 +14,10 @@ import (
 // relTable is the relationship type of a table part (ECMA-376 Part 1,
 // 12.3.21).
 const relTable = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
+
+// tableColumnCost is what the name of a table's column costs the conversion's
+// budget beside its text: its string and its entry in the map it is found by.
+const tableColumnCost = 64
 
 // tables reads the sheet's table parts (ECMA-376 Part 1, 18.5.1.2 table):
 // a header cell the sheet leaves empty shows its column's name, as
@@ -57,6 +62,7 @@ func (w *sheetReader) tables(parts *ooxml.Element) error {
 			name = decodeXString(attr(root, "name"))
 		}
 		r.tableAreas = append(r.tableAreas, tableArea{name: name, sh: w.sh, area: rg, totals: max(intAttr(root, "totalsRowCount", 0), 0)})
+		r.doc.Tables = append(r.doc.Tables, w.formulaTable(root, name, rg))
 		info := tableInfo{area: rg, header: intAttr(root, "headerRowCount", 1) != 0, total: intAttr(root, "totalsRowCount", 0) > 0}
 		if si := root.Child(nsMain, "tableStyleInfo"); si != nil {
 			info.firstCol, info.lastCol = boolAttr(si, "showFirstColumn"), boolAttr(si, "showLastColumn")
@@ -84,6 +90,26 @@ func (w *sheetReader) tables(parts *ooxml.Element) error {
 		}
 	}
 	return nil
+}
+
+// formulaTable returns the table of root for the structured references of the
+// formulas (ECMA-376 Part 1, 18.17.2.4), with the names of its columns.
+func (w *sheetReader) formulaTable(root *ooxml.Element, name string, rg sheet.Range) sheet.Table {
+	t := sheet.Table{
+		Name: name, Sheet: w.index, Area: rg,
+		Header: intAttr(root, "headerRowCount", 1) != 0, Totals: max(intAttr(root, "totalsRowCount", 0), 0),
+	}
+	for _, c := range root.Child(nsMain, "tableColumns").Kids() {
+		if !c.Is(nsMain, "tableColumn") {
+			continue
+		}
+		column := decodeXString(attr(c, "name"))
+		if len(t.Columns) > rg.LastColumn-rg.FirstColumn || !limits.BudgetFrom(w.r.ctx).Take(1, tableColumnCost+int64(len(column)), "table columns") {
+			break
+		}
+		t.Columns = append(t.Columns, column)
+	}
+	return t
 }
 
 // tableHeaders records the cells that head the table of info: its header

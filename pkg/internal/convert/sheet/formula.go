@@ -199,6 +199,10 @@ type formulaEval struct {
 	// ([fparser.sorted]).
 	sortedOf    *array
 	sortedArray sortedNumbers
+	// tables holds the tables by name in lower case, and tableColumns the
+	// places of their columns, nil until the first is read ([fparser.table]).
+	tables       map[string]*Table
+	tableColumns map[*Table]map[string]int
 	// matched counts the characters compared with a pattern
 	// ([formulaEval.matches]).
 	matched int
@@ -849,6 +853,8 @@ func (p *fparser) primary() (fval, bool) {
 		return p.wholeRef(p.sheet)
 	case c >= '0' && c <= '9' || c == '.' && p.pos+1 < len(p.src) && p.src[p.pos+1] >= '0' && p.src[p.pos+1] <= '9':
 		return p.number()
+	case c == '[' && len(p.e.doc.Tables) > 0:
+		return p.tableRef(p.tableAround())
 	case c == '[':
 		return p.odfRef()
 	case c == '{':
@@ -959,6 +965,9 @@ func (p *fparser) name() (fval, bool) {
 		p.pos++
 		return p.cellsOrName(sheet, p.word())
 	}
+	if len(p.e.doc.Tables) > 0 && p.pos < len(p.src) && p.src[p.pos] == '[' {
+		return p.tableRef(p.e.table(word))
+	}
 	if p.eat("(") {
 		return p.call(p.e.calledFunction(word))
 	}
@@ -1018,6 +1027,9 @@ func (p *fparser) cellsOrName(s int, word string) (fval, bool) {
 			return p.defined(f)
 		}
 		return sharedValue(p.e, &p.e.named, nameKey{p.sheet, f}, 0, func() (fval, bool) { return p.defined(f) })
+	}
+	if t := p.e.table(word); t != nil {
+		return p.tableCells(t, tableRows{data: true}, 0, len(t.Columns)-1)
 	}
 	p.pos -= len(word)
 	v, ok := p.a1Ref(s)

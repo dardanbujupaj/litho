@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -429,6 +430,10 @@ func TestRead_TableHeaders(t *testing.T) {
 	}
 	if want := []sheet.Header{{Cells: sheet.Range{FirstRow: 1, LastRow: 1, LastColumn: 2}}}; !slices.Equal(sh.Headers, want) {
 		t.Errorf("headers %+v, want %+v", sh.Headers, want)
+	}
+	want := []sheet.Table{{Name: "T", Area: sheet.Range{FirstRow: 1, LastRow: 4, LastColumn: 2}, Header: true, Columns: []string{"First", "Second", "Third!"}}}
+	if !reflect.DeepEqual(doc.Tables, want) {
+		t.Errorf("tables %+v, want %+v", doc.Tables, want)
 	}
 }
 
