@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T15:43:46Z",
+  "captured_at": "2026-12-28T16:22:44Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -3278,12 +3278,12 @@
               "text_f1": 1
             },
             "523/523860.docx": {
-              "layout": 0.915,
+              "layout": 0.9544,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0.4,
+              "strict": 1,
               "text_f1": 1
             },
             "531/531177.docx": {
@@ -3404,13 +3404,13 @@
               "text_f1": 1
             },
             "633/633495.docx": {
-              "layout": 0.5516,
+              "layout": 0.7097,
               "link_recall": 0.3226,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0.0833,
-              "text_f1": 0.9734
+              "strict": 0.1667,
+              "text_f1": 0.977
             },
             "648/648893.docx": {
               "layout": 0.9576,
@@ -9776,7 +9776,7 @@
             "117/117852.rtf": "unscored: the reference draws Tahoma-Bold, which no fixture font draws as it does; pages 75 against 74, text F1 0.886, link recall 0.000, layout 0.719, strict 0.493, outline recall 0.641",
             "169/169055.rtf": "unscored: the reference draws PalatinoLinotype-Roman, Sylfaen, which no fixture font draws as it does; pages 15 against 13, text F1 0.332, link recall 1.000, layout 0.411, strict 0.000, outline recall 1.000",
             "381/381004.rtf": "unscored: the reference draws ArialUnicodeMS, which no fixture font draws as it does",
-            "504/504866.rtf": "unscored: the reference draws Garamond, which no fixture font draws as it does; pages 3 against 2, text F1 0.664, link recall 1.000, layout 0.639, strict 0.333, outline recall 1.000",
+            "504/504866.rtf": "unscored: the reference draws Garamond, which no fixture font draws as it does",
             "573/573030.rtf": "unscored: the reference draws Calibri, which no fixture font draws as it does",
             "714/714122.rtf": "unscored: the reference draws BookmanOldStyle-BoldItalic, BookmanOldStyle-Italic, which no fixture font draws as it does; pages 19 against 21, page 17 is 792.00x612.00 pt against 612.00x792.00, text F1 0.613, link recall 0.333, layout 0.426, strict 0.190, outline recall 1.000",
             "823/823959.rtf": "unscored: the reference draws BaskOldFace, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.154, strict 0.000, outline recall 1.000",
@@ -15000,7 +15000,7 @@
           },
           "score_tolerance": 0.02,
           "unscored": {
-            "214/214553.xlsx": "unscored: the reference draws ErasITC-Light, which no fixture font draws as it does; pages 7 against 6, text F1 0.502, link recall 1.000, layout 0.245, strict 0.000, outline recall 1.000",
+            "214/214553.xlsx": "unscored: the reference draws ErasITC-Light, which no fixture font draws as it does; pages 6 against 6, text F1 0.983, link recall 1.000, layout 0.557, strict 0.000, outline recall 1.000",
             "528/528206.xlsx": "unscored: the reference draws AgencyFB-Bold, which no fixture font draws as it does"
           }
         },
@@ -19086,7 +19086,7 @@
             "ooxmlexport/fdo47669.docx": "unscored: the reference draws YuMincho-Regular, which no fixture font draws as it does",
             "ooxmlexport/fdo64350.docx": "unscored (dead end, invisible): A shadowed dashed page border on a page with no other ink: Word draws it half a point inside where litho does, the same dashes at the same pitch",
             "ooxmlexport/fdo66688.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
-            "ooxmlexport/fdo66781.docx": "unscored: the reference draws FranklinGothic-Medium, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.725, strict 1.000, outline recall 1.000",
+            "ooxmlexport/fdo66781.docx": "unscored: the reference draws FranklinGothic-Medium, which no fixture font draws as it does",
             "ooxmlexport/fdo67737.docx": "unscored: the reference draws Rockwell, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.711, strict 1.000, outline recall 1.000",
             "ooxmlexport/fdo69548.docx": "unscored: the reference draws YuMincho-Regular, which no fixture font draws as it does",
             "ooxmlexport/fdo69649.docx": "unscored: the reference draws FranklinGothic-Medium, LucidaSansUnicode, which no fixture font draws as it does",
@@ -19096,7 +19096,7 @@
             "ooxmlexport/fdo77117.docx": "unscored (dead end, rig): Word fills a 0.25-point arrowed line as a polygon where litho strokes it, a pixel's width on a near-empty page",
             "ooxmlexport/fdo83057.docx": "unscored (dead end, malformed): The header holds a picture whose blip names no image: Word prints a frame reading \"The picture can't be displayed\", litho prints nothing for it",
             "ooxmlexport/n780563.docx": "unscored: the reference draws Perpetua, which no fixture font draws as it does",
-            "ooxmlexport/tdf107969.docx": "unscored: the reference draws ArialUnicodeMS, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.730, strict 1.000, outline recall 1.000",
+            "ooxmlexport/tdf107969.docx": "unscored: the reference draws ArialUnicodeMS, which no fixture font draws as it does",
             "ooxmlexport/tdf124637_sectionMargin.docx": "unscored: the reference draws Calibri-Light, which no fixture font draws as it does",
             "ooxmlexport/tdf146802.docx": "unscored: the reference draws Garamond, which no fixture font draws as it does",
             "ooxmlimport/WordArt.docx": "unscored (dead end, font): VML WordArt in Arial Black, which the reference writes as outlines, so the face check never reads the face; no fixture font draws it",
@@ -56534,7 +56534,7 @@
               "text_f1": 0.2667
             },
             "layout/forcepoint75-1.rtf": {
-              "layout": 0.0666,
+              "layout": 0.0591,
               "link_recall": 1,
               "missing_words": 321,
               "outline_recall": 1,
@@ -57317,7 +57317,7 @@
               "text_f1": 1
             },
             "rtfexport/fdo49934.rtf": {
-              "layout": 0.9635,
+              "layout": 0.9747,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -58822,7 +58822,7 @@
             "rtfexport/fdo72031.rtf": "unscored: the reference draws MS Shell Dlg 2, which no fixture font draws as it does",
             "rtfexport/fdo77996.rtf": "unscored: the reference draws MicrosoftYaHei, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.620, strict 1.000, outline recall 1.000",
             "rtfexport/fdo79384.rtf": "unscored: the reference draws ArialUnicodeMS, which no fixture font draws as it does; pages 1 against 1, text F1 0.000, link recall 1.000, layout 0.407, strict 1.000, outline recall 1.000",
-            "rtfimport/165717.rtf": "unscored: the reference draws Corbel, which no fixture font draws as it does; pages 2 against 2, text F1 1.000, link recall 1.000, layout 0.730, strict 1.000, outline recall 1.000"
+            "rtfimport/165717.rtf": "unscored: the reference draws Corbel, which no fixture font draws as it does"
           }
         },
         "targets": {
@@ -110383,7 +110383,7 @@
             "O15Conformance/WD/CommentExTest/Comments-Sample-15-12-01/Comment048.docx": "unscored: the reference draws Century, which no fixture font draws as it does",
             "O15Conformance/WD/CommentExTest/Comments-Sample-15-12-01/Comment066.docx": "unscored: the reference draws TimesNewRomanPSMT, which no fixture font draws as it does",
             "v2FxTestFiles/ForTestCase/comment.docx": "unscored: the reference draws 宋体, which no fixture font draws as it does",
-            "v2FxTestFiles/ForTestCase/endnote.docx": "unscored: the reference draws 宋体, which no fixture font draws as it does; pages 12 against 12, text F1 0.938, link recall 0.971, layout 0.749, strict 0.583, outline recall 0.949",
+            "v2FxTestFiles/ForTestCase/endnote.docx": "unscored: the reference draws 宋体, which no fixture font draws as it does; pages 12 against 12, text F1 0.938, link recall 0.971, layout 0.755, strict 0.667, outline recall 0.949",
             "v2FxTestFiles/ForTestCase/footnote.docx": "unscored: the reference draws 宋体, which no fixture font draws as it does",
             "v2FxTestFiles/bvt/complex2005_12rtm.docx": "unscored: the reference draws MT-Extra, which no fixture font draws as it does; pages 97 against 93, text F1 0.276, link recall 0.083, layout 0.199, strict 0.010, outline recall 0.000",
             "v2FxTestFiles/wordprocessing/Normalize/sym_sym.docx": "unscored (dead end, invisible): Word's PDF reads Webdings symbols (w:sym) as their Private Use codes and litho's draws the same glyphs with other text; the pages draw alike",
@@ -110397,7 +110397,7 @@
             "v2FxTestFiles/wordprocessing/O12_templates/EquityLetter_TP10199651.dotx": "unscored: the reference draws Perpetua, Perpetua-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/LetterheadEnvelope_TP10169561.dotx": "unscored: the reference draws Constantia, Corbel, Corbel-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/MH_CoverLetter_WithEnclosures_TP10169562.dotx": "unscored: the reference draws Constantia, Constantia-Bold, Constantia-Italic, which no fixture font draws as it does",
-            "v2FxTestFiles/wordprocessing/O12_templates/MH_FunctionalResume_EmphasisEd_TP10169563.dotx": "unscored: the reference draws FranklinGothic-MediumCond, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.738, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/wordprocessing/O12_templates/MH_FunctionalResume_EmphasisEd_TP10169563.dotx": "unscored: the reference draws FranklinGothic-MediumCond, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/MedianFax_TP10192743.dotx": "unscored: the reference draws TwCenMT-Bold, TwCenMT-Regular, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/MedianLetter_TP10192744.dotx": "unscored: the reference draws TwCenMT-Bold, TwCenMT-Regular, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/MeetingMinutes_TP10173185.dotx": "unscored: the reference draws FranklinGothic-MediumCond, which no fixture font draws as it does",
@@ -122991,18 +122991,18 @@
             "v2FxTestFiles/spreadsheet/O12_templates/BillingStatement_TP10073877.xltx": "unscored: the reference draws GillSansMT, GillSansMT-Bold, GillSansMT-BoldItalic, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/BloodPressureTracker_TP10073878.xltx": "unscored: the reference draws GillSansMT, GillSansMT-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/CheckRegister_TP10190983.xltx": "unscored: the reference draws AgencyFB-Reg, Corbel, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/DonutChart_TP10214150.xltx": "unscored: the reference draws TwCenMT-Bold, TwCenMT-Regular, which no fixture font draws as it does; pages 1 against 1, text F1 0.722, link recall 1.000, layout 0.418, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/DonutChart_TP10214150.xltx": "unscored: the reference draws TwCenMT-Bold, TwCenMT-Regular, which no fixture font draws as it does; pages 1 against 1, text F1 0.722, link recall 1.000, layout 0.478, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/spreadsheet/O12_templates/EmployeeTimeCard_TP10192140.xltx": "unscored: the reference draws Corbel, Corbel-Bold, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/ExpenseBudget_TP10089940.xltx": "unscored: the reference draws FranklinGothic-Book, FranklinGothic-Medium, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.705, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/ExpenseBudget_TP10089940.xltx": "unscored: the reference draws FranklinGothic-Book, FranklinGothic-Medium, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.722, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/spreadsheet/O12_templates/ExpenseReport_TP10073879.xltx": "unscored: the reference draws Constantia, Constantia-Bold, Constantia-Italic, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/GeneralLedger_TP10073880.xltx": "unscored: the reference draws BookAntiqua, BookAntiqua-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/GroceryList_TP10196260.xltx": "unscored: the reference draws AgencyFB-Reg, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/LoanAmortization_TP10073881.xltx": "unscored: the reference draws BookAntiqua, BookAntiqua-Bold, LucidaSans-Demi, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.675, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/spreadsheet/O12_templates/PersonalBudget_TP10188514.xltx": "unscored: the reference draws Corbel, Corbel-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/PortfolioAnalysis_TP10073883.xltx": "unscored: the reference draws Rockwell, Rockwell-Bold, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/Projectto-dolist_TP10077385.xltx": "unscored: the reference draws Perpetua, Perpetua-Bold, which no fixture font draws as it does; pages 2 against 1, text F1 0.492, link recall 1.000, layout 0.049, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/Projectto-dolist_TP10077385.xltx": "unscored: the reference draws Perpetua, Perpetua-Bold, which no fixture font draws as it does; pages 2 against 1, text F1 0.492, link recall 1.000, layout 0.128, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/spreadsheet/O12_templates/SimpleInvoice_TP10188486.xltx": "unscored: the reference draws Constantia, Constantia-Bold, which no fixture font draws as it does",
-            "v2FxTestFiles/spreadsheet/O12_templates/TimeSheetBi_TP10196200.xltx": "unscored: the reference draws Constantia, Constantia-Bold, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.742, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/spreadsheet/O12_templates/TimeSheetBi_TP10196200.xltx": "unscored: the reference draws Constantia, Constantia-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/TrainingSchedule_TP10193844.xltx": "unscored: the reference draws Corbel, Corbel-Bold, Corbel-Italic, which no fixture font draws as it does",
             "v2FxTestFiles/spreadsheet/O12_templates/WeeklyClassRecord_TP10193937.xltx": "unscored: the reference draws AgencyFB-Reg, FranklinGothic-Book, which no fixture font draws as it does"
           }
@@ -128794,7 +128794,7 @@
               "text_f1": 0.995
             },
             "integration/stress012.docx": {
-              "layout": 0.9333,
+              "layout": 0.9369,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
