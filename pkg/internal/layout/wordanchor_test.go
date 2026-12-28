@@ -133,6 +133,37 @@ func TestWordAnchor_NextPage(t *testing.T) {
 	}
 }
 
+// TestWordAnchor_NextPageBelow moves a paragraph whose line goes below its
+// own float of css.Office.WordAnchor to the next page with the float, the
+// line below it there: when the float would end below the page's area, and
+// when the line under it would.
+func TestWordAnchor_NextPageBelow(t *testing.T) {
+	topBottom := func(h float64) *Node { return wordFloat(css.FrameWrapNone, 0, 0, 40, h) }
+	for _, tt := range []struct {
+		name string
+		para *Node
+		want [2]string
+	}{
+		{"float past the area", wpara("d", topBottom(30)), [2]string{"a@0,8 b@0,18 c@0,28 ", "X@0,8 d@0,38 e@0,48 "}},
+		{"line past the area", wpara("d", topBottom(15)), [2]string{"a@0,8 b@0,18 c@0,28 ", "X@0,8 d@0,23 e@0,33 "}},
+		{"both fit", wpara("d", topBottom(10)), [2]string{"X@0,38 a@0,8 b@0,18 c@0,28 d@0,48 ", "e@0,8 "}},
+		{"empty, float past the area", el(sty(), topBottom(30), br(sty())), [2]string{"a@0,8 b@0,18 c@0,28 ", "X@0,8 e@0,48 "}},
+		{"empty, line past the area", el(sty(), topBottom(15), br(sty())), [2]string{"a@0,8 b@0,18 c@0,28 ", "X@0,8 e@0,33 "}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := run(t, doc(wpara("a"), wpara("b"), wpara("c"), tt.para, wpara("e")), page(100, 50))
+			if len(res.Pages) != 2 {
+				t.Fatalf("%d pages, want 2", len(res.Pages))
+			}
+			for i, want := range tt.want {
+				if got := linePlaces(res, i+1); got != want {
+					t.Errorf("page %d lines %s, want %s", i+1, got, want)
+				}
+			}
+		})
+	}
+}
+
 // TestWordAnchor_OverMargins sets a float of css.Office.WordAnchor over the
 // margins of its page, above and below its area: the lines of that page
 // keep clear of it, those at the end of the page before and at the top of

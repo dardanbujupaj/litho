@@ -787,6 +787,9 @@ type inlineState struct {
 	// reports that they moved it ([inlineState.position]).
 	tail  float64
 	moved bool
+	// turned reports that the first line starts the page its container was
+	// moved to with its Word floats ([inlineState.placeWordFloats]).
+	turned bool
 	// under is the room under the text of the line being placed that a
 	// column's trim-end lets hang past the column's end
 	// ([inlineState.columnTrim]).
@@ -1055,19 +1058,28 @@ func (s *inlineState) startCut(l, r float64) bool {
 	return l > s.cb.x+eps
 }
 
-// placeWordFloats places the floats of css.Office.WordAnchor of p, top
-// being the top of the first line of its block container.
-func (s *inlineState) placeWordFloats(p *ifcPara, top float64) {
+// placeWordFloats places the floats of css.Office.WordAnchor of p, whose
+// first line would start at top, from the top of the first line of its
+// block container, and returns where the line starts: top, or the top of
+// the next page, with the floats, when forced moves the container there
+// ([engine.pushWordFloats]).
+func (s *inlineState) placeWordFloats(p *ifcPara, top float64, forced map[int]bool) float64 {
+	at := top
 	if len(s.lines) > 0 {
-		top = s.lines[0].y
+		at = s.lines[0].y
 	}
 	for _, f := range p.floats {
 		if s.placed[f.box] || !f.box.st.WordAnchor.Set {
 			continue
 		}
+		if len(s.lines) == 0 && forced[0] && s.e.paginating() && !s.e.atPageTop(top) {
+			top = s.e.nextPage(top)
+			at, s.turned = top, true
+		}
 		s.placed[f.box] = true
-		s.e.layoutWordFloat(f.box, s.cb, s.bc, top)
+		s.e.layoutWordFloat(f.box, s.cb, s.bc, at)
 	}
+	return top
 }
 
 // layoutInline lays out the inline formatting context of b in the content
@@ -1199,17 +1211,23 @@ func (e *engine) balanceLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor flo
 
 // pushWordFloats adds the first line of b to forced when a float of
 // css.Office.WordAnchor positioned from b's paragraph would end below its
-// page's area, b's first line not starting the page, nor following its own
-// space at the page's start, and would fit the next page: Word moves the
-// paragraph, and the drawing with it, to the next page; Writer leaves
-// both where they are (css.WordAnchor.Writer). It reports whether it
-// added it.
+// page's area, or leaves the first line no room above that area's end, and
+// would fit the next page, b not starting the page, nor following its own
+// space at the page's start: Word moves the paragraph, and the drawing
+// with it, to the next page; Writer leaves both where they are
+// (css.WordAnchor.Writer). It reports whether it added it.
 //
 // # Corpus evidence
 //
 //   - litho/docx images-wrap: a 93.6 pt picture of wrapThrough at the top
 //     of a paragraph whose top lies 60 pt above the bottom margin moves
 //     to the next page with its paragraph and the heading kept with it.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/hyperlink/632399964516872542_1.docx:
+//     empty paragraphs anchor pictures of wrapTopAndBottom: one of 254.7
+//     points that would end below the bottom margin prints at the top of
+//     the next page, the text after it below it there; so do two pictures
+//     of one paragraph that would end 5 points above the margin, less than
+//     the paragraph's line takes.
 //   - govdocs/rtf 793/793514.rtf: a document of one page, by the count Word
 //     saved in it, starts with a paragraph of 10.8 points before it whose
 //     drawing ends 1.4 points past the bottom margin.
@@ -1218,7 +1236,7 @@ func (e *engine) balanceLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor flo
 //     ends 10 pt above the bottom margin prints on that page with its
 //     paragraph, reaching 33 pt into the bottom margin.
 func (e *engine) pushWordFloats(b *box, d *ifcData, forced map[int]bool) bool {
-	if forced[0] || len(b.lines) == 0 || e.atPageTop(b.lines[0].y) || e.atPageTop(b.y-b.m[css.Top]) {
+	if forced[0] || len(b.lines) == 0 {
 		return false
 	}
 	for _, p := range d.paras {
@@ -1227,8 +1245,16 @@ func (e *engine) pushWordFloats(b *box, d *ifcData, forced map[int]bool) bool {
 			if !a.Set || a.FromPage || a.Writer || !f.box.laidOut {
 				continue
 			}
-			pg := e.pageOf(f.box.anchorTop + eps)
-			if h := a.Y + f.box.borderH(); f.box.anchorTop+h > e.pageTop(pg)+e.areaH(pg)+eps && h <= e.areaH(pg+1)+eps {
+			// Where the paragraph starts, not its first line, which the
+			// drawing itself may have moved to the next page.
+			top := f.box.anchorTop
+			if e.atPageTop(top) || e.atPageTop(top-b.m[css.Top]) {
+				continue
+			}
+			pg := e.pageOf(top + eps)
+			h := a.Y + f.box.borderH()
+			past := top+h > e.pageTop(pg)+e.areaH(pg)+eps || e.pageOf(b.lines[0].y+eps) > pg
+			if past && h <= e.areaH(pg+1)+eps {
 				// The paragraph moves whole: the breaks found for its
 				// lines where it was hold no more.
 				clear(forced)
@@ -1348,13 +1374,18 @@ func (e *engine) flowLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor float6
 		if p.p == nil || p.p.Len() == 0 {
 			s.recordEmptyAnchors(p, 0, 0, &lineBox{x: cb.x, y: pendingTop(y, mc, first)})
 			own := len(bc.floats)
-			s.placeFloats(p, 0, math.MaxInt, pendingTop(y, mc, first), mc, first)
+			anchor := pendingTop(y, mc, first)
+			anchored := s.placeWordFloats(p, anchor, forced)
+			s.placeFloats(p, 0, math.MaxInt, anchor, mc, first)
 			s.staticRest(p, y, mc, first)
 			if p.forced || p.sizeless {
 				top := y
 				if first {
 					top = e.pastMargin(y, mc.strut, mc.kept)
 					mc.commitFloats(top)
+				}
+				if anchored > anchor {
+					top = anchored
 				}
 				l := &lineBox{x: cb.x, w: cb.w, h: strutH, baseline: s.rootV.above, brk: p.brk}
 				switch {
@@ -1443,13 +1474,7 @@ func (e *engine) flowLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor float6
 				mc.commitFloats(top)
 			}
 			if paraFirst {
-				at := top
-				if len(s.lines) == 0 && forced[0] && e.paginating() && !e.atPageTop(at) {
-					// The first line starts the next page: so does the
-					// paragraph the floats are positioned from.
-					at = e.nextPage(at)
-				}
-				s.placeWordFloats(lp, at)
+				top = s.placeWordFloats(lp, top, forced)
 			}
 			lettered, letterAt, letterBox := false, -1, (*box)(nil)
 			if letter := initialLetterAt(lp, pos); letter != nil && len(s.lines) == 0 && !s.placed[letter] {
@@ -1907,7 +1932,7 @@ func (s *inlineState) position(top, h float64, forced map[int]bool) float64 {
 	if !e.paginating() {
 		return top
 	}
-	if forced[len(s.lines)] && !e.atPageTop(top) {
+	if forced[len(s.lines)] && !e.atPageTop(top) && !(s.turned && len(s.lines) == 0) {
 		top = e.nextPage(top)
 	}
 	if s.root.st.BoxDecorationBreak == css.DecorationCloneAll {
