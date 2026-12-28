@@ -93,15 +93,17 @@ func TestConvert_MissingFontsByFormat(t *testing.T) {
 		`<p style="font-family: 'Unused Face'"></p>`
 	calibri := models.MissingFont{Family: "Calibri", Replacement: "Carlito", Compatible: true}
 	gill := models.MissingFont{Family: "Gill Sans MT", Replacement: "Liberation Sans"}
+	// A document of Office's draws it in the family closest to it.
+	officeGill := models.MissingFont{Family: "Gill Sans MT", Replacement: "Carlito"}
 	for _, tc := range []struct {
 		name   string
 		format testFormat
 		src    string
 		want   []models.MissingFont
 	}{
-		{"docx", formatDOCX, docx, []models.MissingFont{calibri, gill}},
+		{"docx", formatDOCX, docx, []models.MissingFont{calibri, officeGill}},
 		{"odt", formatODT, odt, []models.MissingFont{calibri, gill}},
-		{"rtf", formatRTF, `{\rtf1{\fonttbl{\f0 Calibri;}{\f1 Gill Sans MT;}{\f2 Unused Face;}}\f0 a\par\f1 b}`, []models.MissingFont{calibri, gill}},
+		{"rtf", formatRTF, `{\rtf1{\fonttbl{\f0 Calibri;}{\f1 Gill Sans MT;}{\f2 Unused Face;}}\f0 a\par\f1 b}`, []models.MissingFont{calibri, officeGill}},
 		{"ods", formatODS, ods, []models.MissingFont{calibri, gill}},
 		{"odp", formatODP, odp, []models.MissingFont{calibri, gill}},
 		{"html", formatHTML, html, []models.MissingFont{calibri, gill}},
