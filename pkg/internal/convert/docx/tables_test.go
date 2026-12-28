@@ -127,6 +127,25 @@ func TestTables_LegacyIndent(t *testing.T) {
 	}
 }
 
+// TestTables_WidowControl leaves the paragraphs of a table cell without widow
+// control before Word 2013, and those around the table with it.
+func TestTables_WidowControl(t *testing.T) {
+	t.Parallel()
+	body := `<w:p/><w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>`
+	for mode, cell := range map[string]int{"14": 1, "15": 2} {
+		settings := `<w:settings ` + nsDecl + `><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="` + mode + `"/></w:compat></w:settings>`
+		ps := role(build(t, body, styled(map[string]string{"word/settings.xml": settings})).root, "P")
+		if len(ps) != 3 {
+			t.Fatalf("mode %s: %d paragraphs", mode, len(ps))
+		}
+		for i, want := range []int{2, cell, 2} {
+			if st := ps[i].Style; st.Orphans != want || st.Widows != want {
+				t.Errorf("mode %s: paragraph %d keeps %d and %d lines, want %d", mode, i, st.Orphans, st.Widows, want)
+			}
+		}
+	}
+}
+
 // TestTables_SpacedGrid takes the cell spacing out of the grid's columns
 // before Word 2013, and adds it to them from its mode on.
 func TestTables_SpacedGrid(t *testing.T) {

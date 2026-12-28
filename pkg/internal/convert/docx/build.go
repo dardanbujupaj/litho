@@ -953,6 +953,24 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 	return out
 }
 
+// controlsWidows reports whether the paragraph of properties pp keeps its
+// first line and its last one off a page of their own (17.3.1.44
+// widowControl, on by default): before Word 2013's mode no paragraph of a
+// table cell does.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 470/470116.docx, 883/883596.docx, 380/380433.docx and
+//     259/259445.docx, of no compatibility mode, and govdocs/rtf
+//     388/388484.rtf: Word leaves one line of a paragraph of a cell at the
+//     foot or the top of a page, 470116 printing its 94 pages so.
+//   - libreoffice/docx ooxmlexport/fdo68607.docx: so it does in mode 14.
+//   - poi/docx document/bib-chernigovka.netdo.ru_download_docs_17459.docx:
+//     in mode 15 a cell's paragraph keeps two lines on each page.
+func (d *document) controlsWidows(pp paraProps) bool {
+	return (pp.widow == nil || *pp.widow) && (d.inCell == 0 || d.settings.compat >= 15)
+}
+
 // breakBlock appends to out an empty block that a page break, or a column
 // break when column is set, moves (17.18.3 ST_BrType).
 func (d *document) breakBlock(out *[]blockNode, column bool) {
@@ -1284,7 +1302,7 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 		st.BreakInside = css.InsideAvoidPage
 	}
 	st.Orphans, st.Widows = 1, 1
-	if pp.widow == nil || *pp.widow {
+	if d.controlsWidows(pp) {
 		st.Orphans, st.Widows = 2, 2
 	}
 	boxed := false
