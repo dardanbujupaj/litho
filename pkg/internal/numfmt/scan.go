@@ -101,6 +101,9 @@ type section struct {
 	color *css.Color
 	op    condOp
 	limit float64
+	// implied marks the section of the numbers the one condition of the code
+	// refuses.
+	implied bool
 	// explicitCond reports a condition the code wrote.
 	explicitCond bool
 	kind         sectionKind
@@ -333,7 +336,7 @@ func scanSection(src string) (*section, error) {
 			s.toks = append(s.toks, token{kind: tAMPM})
 			i += len("AM/PM")
 		case strings.HasPrefix(upper[i:], "A/P"):
-			s.toks = append(s.toks, token{kind: tAP})
+			s.toks = append(s.toks, token{kind: tAP, text: src[i : i+len("A/P")]})
 			i += len("A/P")
 		case (c == 'E' || c == 'e') && i+1 < len(src) && (src[i+1] == '+' || src[i+1] == '-'):
 			s.toks = append(s.toks, token{kind: tExp, text: src[i+1 : i+2]})

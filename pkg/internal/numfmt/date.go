@@ -368,10 +368,14 @@ func (s *section) date(x float64, first bool) Result {
 				b.WriteString(am)
 			}
 		case tAP:
+			mark := "a/p"
+			if s.excel {
+				mark = t.text
+			}
 			if pm {
-				b.WriteByte('p')
+				b.WriteByte(mark[2])
 			} else {
-				b.WriteByte('a')
+				b.WriteByte(mark[0])
 			}
 		case tSecFrac:
 			ds := strconv.FormatFloat(sub, 'f', min(t.n, maxSecondDigits), 64)

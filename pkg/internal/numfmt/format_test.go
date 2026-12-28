@@ -437,6 +437,14 @@ func TestFormat_Excel(t *testing.T) {
 		{"# ?/?", 0.4567, " 4/9", " 1/2"},
 		{"# ??/??", 0.4567, " 37/81", " 37/81"},
 		{"# ??/??", 1234.567, "1234 55/97", "1234 55/97"},
+		// The marks of the hours as the code writes them.
+		{"h:mm A/P", 0.25, "6:00 a", "6:00 A"},
+		{"h:mm a/P", 0.75, "6:00 p", "6:00 P"},
+		{"h:mm a/p", 0.75, "6:00 p", "6:00 p"},
+		// A number the one condition refuses is General, with its sign.
+		{`[<10]0" low"`, 5, "5 low", "5 low"},
+		{`[<10]0" low"`, 11.25, "11 low", "11.25"},
+		{`[<10]0" low";@`, 11.25, "11 low", "11.25"},
 		// The system long date and time ([excelSystemLongDate]).
 		{`[$-F800]dddd\,\ mmmm\ dd\,\ yyyy`, 40258, "Sunday, March 21, 2010", "Sunday, 21 March 2010"},
 		{"[$-x-sysdate]dddd, mmmm dd, yyyy", 40258, "Sunday, March 21, 2010", "Sunday, 21 March 2010"},
@@ -1141,4 +1149,18 @@ func TestApply_ExcelColourAloneIsGeneral(t *testing.T) {
 		{"0;-0;;@", 0, ""},
 		{";;;", 1234.5, ""},
 	})
+}
+
+// TestExcel_RefusedNegative writes a negative number the one condition of a code
+// refuses with its sign.
+func TestExcel_RefusedNegative(t *testing.T) {
+	for code, want := range map[string]string{`[=-10]0" x"`: "-11", "[>=0]0": "-11"} {
+		f, err := Parse(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.Excel().Apply(Value{Kind: Number, Number: -11}).Text; got != want {
+			t.Errorf("%s of -11 = %q, want %q", code, got, want)
+		}
+	}
 }

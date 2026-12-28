@@ -3,6 +3,7 @@ package numfmt
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -170,6 +171,9 @@ func Parse(code string) (*Format, error) {
 //     every date and time format, 0 as 01/00/1900 and 00-Jan-00,
 //     1234.567 as 1:36:29 PM (1:36:28.8); cell_values and print_errors
 //     fill narrow number cells with "#".
+//   - poi/xlsx: spreadsheet/FormatConditionTests.xlsx and
+//     DateFormatTests.xlsx, saved by Excel, hold 11 for 11 in [<10]#" Wow",
+//     -11 for -11 in [=-10]#" Wow", and 02:35:27 P for HH:MM:SS A/P.
 func (f *Format) Excel() *Format {
 	if f == nil || f.excel {
 		return f
@@ -204,6 +208,10 @@ func (f *Format) Excel() *Format {
 		}
 		c.excel = true
 		g.sections[i] = &c
+	}
+	if n := g.numberSections(); n == 1 && g.sections[0].explicitCond {
+		// A number the one condition refuses shows as General.
+		g.sections = slices.Insert(g.sections, 1, &section{kind: secGeneral, toks: []token{{kind: tGeneral}}, excel: true, implied: true})
 	}
 	return &g
 }
@@ -412,7 +420,7 @@ func (f *Format) realNegative(i int) bool {
 	if s1 != nil {
 		op2, l2 = s1.op, s1.limit
 	}
-	if s0.limit != 0 || l2 != 0 {
+	if s0.limit != 0 || l2 != 0 || i == 1 && s1 != nil && s1.implied {
 		return false
 	}
 	switch i {
@@ -482,7 +490,7 @@ func (f *Format) Apply(v Value) Result {
 	if x < 0 && f.realNegative(i) {
 		x = -x
 	}
-	r := s.number(x, i == 0)
+	r := s.number(x, i == 0 || s.implied)
 	if s.excel {
 		r.nativeDigits(s.native)
 	} else if s.natnum != 0 && s.loc != nil {
