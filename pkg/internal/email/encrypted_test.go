@@ -108,6 +108,7 @@ func TestReadMSG_Encrypted(t *testing.T) {
 	smime := []cfbtest.Entry{uni(propMessageClass, "IPM.Note.SMIME"), uni(propSubject, "Secret"), file("0", "smime.p7m", "", enveloped)}
 	pgp := []cfbtest.Entry{uni(propMessageClass, "IPM.Note"), uni(propSubject, "Secret"), file("0", "PGPMIME version identification.dat", "application/pgp-encrypted", "Version: 1"), file("1", "encrypted.asc", "application/octet-stream", testArmor)}
 	text := []cfbtest.Entry{uni(propMessageClass, "IPM.Note"), uni(propSubject, "Secret"), uni(propBody, testArmor), file("0", "a.pdf.pgp", "", "x")}
+	rich := []cfbtest.Entry{uni(propMessageClass, "IPM.Note"), uni(propSubject, "Secret"), bin(propRTFCompressed, rawRTF(`{\rtf1 `+strings.ReplaceAll(testArmor, "\n", `\par `)+"}")), file("0", "a.pdf.pgp", "", "x")}
 	for name, tc := range map[string]struct {
 		item       []cfbtest.Entry
 		kind, want string
@@ -115,6 +116,8 @@ func TestReadMSG_Encrypted(t *testing.T) {
 		"S/MIME":   {smime, encryptionSMIME, "Secret.p7m S/MIME"},
 		"PGP/MIME": {pgp, encryptionPGP, "Secret.asc OpenPGP"},
 		"PGP text": {text, encryptionPGP, "Secret.asc OpenPGP"},
+
+		"PGP text in rich text": {rich, encryptionPGP, "Secret.asc OpenPGP"},
 	} {
 		_, _, err := readMSG(context.Background(), cfbtest.Build(t, 3, append([]cfbtest.Entry{fixed(fileHeader)}, tc.item...)), Options{})
 		if !errors.Is(err, office.ErrEncrypted) || !strings.HasSuffix(err.Error(), "with "+tc.kind) {

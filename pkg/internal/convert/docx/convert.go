@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/convert/rtf"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
@@ -27,6 +29,30 @@ import (
 // limits.ErrTooManyPages past the page cap. The output depends on src,
 // fonts' index and opts alone.
 func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.Options) (*typeset.Document, error) {
+	return convertPackage(ctx, src, fonts, opts, func(ctx context.Context, in *office.Source) (*ooxml.Package, []typeset.Warning, error) {
+		// A compound file is an encrypted package (MS-OFFCRYPTO, 2.3.4.4)
+		// opened with the password.
+		pkg, err := ooxml.OpenSource(ctx, in, opts.Password, opts.MaxParsedBytes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("opening the package: %w", err)
+		}
+		return pkg, nil, nil
+	})
+}
+
+// ConvertRTF reads the RTF document src holds and lays it out as [Convert]
+// lays a DOCX file out, with the same options, warnings and errors. A source
+// that does not start as an RTF document fails with office.ErrMalformed.
+func ConvertRTF(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.Options) (*typeset.Document, error) {
+	return convertPackage(ctx, src, fonts, opts, func(ctx context.Context, in *office.Source) (*ooxml.Package, []typeset.Warning, error) {
+		return rtf.Open(ctx, in, opts.MaxParsedBytes)
+	})
+}
+
+// convertPackage is [Convert] of the package open makes of the source, with
+// the warnings open met: the parts of a DOCX file, or those a source of
+// another word processing format was read into ([ooxml.NewPackage]).
+func convertPackage(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.Options, open func(context.Context, *office.Source) (*ooxml.Package, []typeset.Warning, error)) (*typeset.Document, error) {
 	// The instances of variable fonts the conversion draws belong to it;
 	// the families resolve as Office resolves them.
 	fonts = fonts.ForConversion().WithOfficeFamilies()
@@ -50,11 +76,9 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 		return nil, err
 	}
 	defer in.Close() //nolint:errcheck // a temp file left behind is the host's to clean; the conversion's result stands
-	// A compound file is an encrypted package (MS-OFFCRYPTO, 2.3.4.4)
-	// opened with the password.
-	pkg, err := ooxml.OpenSource(ctx, in, opts.Password, opts.MaxParsedBytes)
+	pkg, warnings, err := open(ctx, in)
 	if err != nil {
-		return nil, fmt.Errorf("opening the package: %w", err)
+		return nil, err
 	}
 	d, err := load(ctx, pkg, fonts, opts)
 	if err != nil {
@@ -64,7 +88,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	if err != nil {
 		return nil, err
 	}
-	doc.Warnings = append(doc.Warnings, drawings.Take()...)
+	doc.Warnings = slices.Concat(warnings, doc.Warnings, drawings.Take())
 	return doc, nil
 }
 
@@ -148,6 +172,7 @@ func (d *document) convert() (*typeset.Document, error) {
 	}
 	lay := func() (*layout.Result, error) {
 		return layout.Layout(d.ctx, tree, d.fonts, layout.Options{
+			NoLineGap:      d.settings.noLeading,
 			Page:           first,
 			PageFor:        pg.box,
 			Placed:         pg.place,

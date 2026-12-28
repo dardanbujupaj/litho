@@ -183,6 +183,11 @@ func (e *engine) layoutWordFloat(f *box, cb cblock, bc *bfc, top float64) int {
 		f.shift(float64(2*axis)-float64(2*f.x)-f.borderW(), 0)
 	}
 	e.noPaginate--
+	if a.Frame && !a.FromPage && !frozen && e.cols == nil && e.paginating() && e.frameMoves(f, page, top) {
+		page++
+		f.anchorTop = e.pageTop(page)
+		f.shift(0, f.anchorTop+max(a.Y, 0)-f.y)
+	}
 	breaks := e.wordBreaks(f, page)
 	if breaks {
 		// A float that may break, a floating table, taller than its page
@@ -211,6 +216,21 @@ func (e *engine) layoutWordFloat(f *box, cb cblock, bc *bfc, top float64) int {
 	}
 	bc.floats = append(bc.floats, wordRect(f))
 	return len(bc.floats) - 1
+}
+
+// frameMoves reports whether the text frame f, whose paragraph's first line
+// is at top on page, goes to the next page with the text after it: one that
+// ends below the page's area and fits the next one.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 247/247738.rtf: Word prints a framed picture of 394
+//     points, whose place starts 180 points above the bottom margin, at the
+//     top of the next page, the paragraph after it below it there, and
+//     leaves the end of the page empty.
+func (e *engine) frameMoves(f *box, page int, top float64) bool {
+	h := max(f.st.WordAnchor.Y, 0) + f.borderH()
+	return top > e.pageTop(page)+eps && f.y+f.borderH() > e.pageTop(page)+e.areaH(page)+eps && h <= e.areaH(page+1)+eps
 }
 
 // wordBreaks reports whether the float f of css.Office.WordAnchor,
@@ -299,7 +319,8 @@ func (e *engine) keepsFirstRow(td *tableData) bool {
 // no higher, as Word starts the text that follows a floating table on
 // the page where the table ends, beside its last rows (ECMA-376 Part 1,
 // 17.4.58 tblpPr states no rule for a table that breaks). A float of
-// css.WordAnchor.Writer leaves the flow where it stands.
+// css.WordAnchor.Writer leaves the flow where it stands. For a text frame it
+// returns the top of the page the frame is on ([engine.frameMoves]).
 //
 // # Corpus evidence
 //
@@ -309,6 +330,9 @@ func (e *engine) keepsFirstRow(td *tableData) bool {
 //     them.
 func (e *engine) wordFloatResume(f *box) float64 {
 	a := f.st.WordAnchor
+	if a.Frame && !a.FromPage && f.laidOut && e.cols == nil && e.paginating() {
+		return e.pageTop(e.pageOf(f.anchorTop + eps))
+	}
 	if !a.Set || a.Writer || !f.laidOut || e.cols != nil || !e.wordBreaks(f, e.pageOf(f.anchorTop+eps)) {
 		return math.Inf(-1)
 	}
@@ -368,7 +392,7 @@ func wordRect(f *box) floatRect {
 	g := f.st.WrapGap
 	bw, bh := f.borderW(), f.borderH()
 	r := floatRect{
-		side: f.float, wrap: f.st.FrameWrap, word: true, writer: f.st.WordAnchor.Writer,
+		side: f.float, wrap: f.st.FrameWrap, word: true, writer: f.st.WordAnchor.Writer, frame: f.st.WordAnchor.Frame,
 		x0: f.x - g[css.Left], y0: f.y - g[css.Top],
 		x1: f.x + bw + g[css.Right], y1: f.y + bh + g[css.Bottom],
 	}
@@ -447,6 +471,11 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 				if frozen || (!added && (r.y0 < reach-eps || touch)) {
 					added = added || !frozen
 					p := e.pageOf(k.y + eps)
+					if k.pageAnchored {
+						// One in the top margin of its page lies above
+						// the page's area.
+						p = k.anchorPage
+					}
 					top := e.pageTop(p)
 					out = append(out, wrapSeed{
 						page: p, mode: r.wrap, node: k.node, shape: k.st.WrapPolygon, gap: k.st.WrapGap,
@@ -455,7 +484,12 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 					})
 				}
 			}
-			walk(k, last)
+			if k.mc == nil {
+				// The columns of a container are a formatting context of
+				// their own: their floats leave the root's content alone,
+				// the container included.
+				walk(k, last)
+			}
 			if k.float == css.FloatNone && !k.abs && k.laidOut {
 				last = k
 			}
@@ -470,7 +504,7 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 // less each such float's exclusion. It returns false when no piece does.
 func (c *bfc) split(y, h, l, r, from float64) (float64, float64, bool) {
 	var cuts [][2]float64
-	for _, f := range c.floats {
+	for _, f := range c.at(y) {
 		by, bh := f.wordBand(y, h)
 		if f.wrap != css.FrameWrapBoth || !f.overlaps(by, bh) {
 			continue
@@ -492,4 +526,31 @@ func (c *bfc) split(y, h, l, r, from float64) (float64, float64, bool) {
 		return max(at, from), r, true
 	}
 	return 0, 0, false
+}
+
+// wrapInside hands the exclusions of css.Office.WordAnchor and FrameWrap of
+// bc to the columns of d, whose lines wrap around them, and returns bc
+// without them.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 714/714122.rtf: beside a framed box in the right margin
+//     that a section of one column anchors, Word prints the two columns of
+//     the next section at their widths.
+func (d *mcolData) wrapInside(bc *bfc) *bfc {
+	word := func(f floatRect) bool { return !f.writer && (f.word || f.wrap != css.FrameWrapThrough) }
+	d.outer = nil
+	if !slices.ContainsFunc(bc.floats, word) {
+		return bc
+	}
+	left := *bc
+	left.floats = nil
+	for _, f := range bc.floats {
+		if word(f) {
+			d.outer = append(d.outer, f)
+		} else {
+			left.floats = append(left.floats, f)
+		}
+	}
+	return &left
 }

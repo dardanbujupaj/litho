@@ -958,7 +958,7 @@ var (
 	ErrConvertTooManyPages = limits.ErrTooManyPages
 
 	// ErrConvertMalformed is returned, wrapped, by a [Conversion] for a
-	// DOCX, ODT, XLSX, ODS, PPTX or ODP source that is not a document of
+	// DOCX, ODT, RTF, XLSX, ODS, PPTX or ODP source that is not a document of
 	// its format, or whose required parts are missing or unreadable, for
 	// an image source of no format [FromImage] reads or whose bytes do
 	// not read as its format, for a source of [FromEPUB] that is no book, and

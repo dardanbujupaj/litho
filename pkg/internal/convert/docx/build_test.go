@@ -119,12 +119,12 @@ func TestBlocks_StrayBreaks(t *testing.T) {
 	if got := breaks(role(b.root, "TD")[0]); got != 4 {
 		t.Errorf("the cell's paragraph opens with %d breaks, want 4", got)
 	}
-	// A page break before an empty paragraph leaves its line on the first
+	// The line of a page break before an empty paragraph hangs on the first
 	// page: the next paragraph starts the new one.
 	b = build(t, `<w:p><w:r><w:t>a</w:t></w:r></w:p><w:br w:type="page"/><w:p/><w:p><w:r><w:t>c</w:t></w:r></w:p>`, nil)
 	ps := role(b.root, "P")
-	if len(ps) != 3 || ps[1].Style.BreakBefore == css.Page || ps[2].Style.BreakBefore != css.Page {
-		t.Errorf("%d paragraphs, the empty one breaking %v, the next %v", len(ps), ps[1].Style.BreakBefore, ps[2].Style.BreakBefore)
+	if len(ps) != 2 || textOf(ps[1]) != "c" || ps[1].Style.BreakBefore != css.Page {
+		t.Errorf("%d paragraphs, want the third to start the page after the first", len(ps))
 	}
 	b = build(t, `<w:p><w:r><w:t>a</w:t></w:r></w:p><w:br w:type="page"/><w:p><w:r><w:t>c</w:t></w:r></w:p>`, nil)
 	if ps := role(b.root, "P"); len(ps) != 2 || ps[1].Style.BreakBefore != css.Page || breaks(ps[1]) != 0 {
@@ -289,8 +289,8 @@ func TestParagraphs_HiddenMarkEndsAControl(t *testing.T) {
 			t.Error("the title does not open the page after the break")
 		}
 	}
-	if len(texts) != 3 || texts[0] != "cover" || texts[2] != "title" {
-		t.Errorf("paragraphs %q, want the cover, the break's line and the title", texts)
+	if len(texts) != 2 || texts[0] != "cover" || texts[1] != "title" {
+		t.Errorf("paragraphs %q, want the cover and the title", texts)
 	}
 }
 

@@ -27,8 +27,8 @@ func TestSections_PageBoxes(t *testing.T) {
 	if len(b.secs) != 5 {
 		t.Fatalf("%d sections", len(b.secs))
 	}
-	if b.secs[1].name != b.secs[0].name || b.secs[2].name == b.secs[1].name {
-		t.Errorf("page names %q %q %q: a continuous break keeps the page only with the same size", b.secs[0].name, b.secs[1].name, b.secs[2].name)
+	if b.secs[1].host != b.secs[0] || b.secs[2].host != nil {
+		t.Errorf("hosts %p %p: a continuous break keeps the page only with the same size", b.secs[1].host, b.secs[2].host)
 	}
 	pg := b.d.newPages(b.secs)
 	box := pg.box(layout.PageInfo{Name: b.secs[0].name})
@@ -478,8 +478,8 @@ func TestSections_StrayBreaksAndEmptyFrames(t *testing.T) {
 			t.Error("a frame without properties floats")
 		}
 	}
-	want := []string{"one", "two", "three", "", "", "four"}
-	wantBreaks := []css.Break{css.BreakAuto, css.Page, css.BreakAuto, css.BreakAuto, css.Page, css.Page}
+	want := []string{"one", "two", "three", "", "four"}
+	wantBreaks := []css.Break{css.BreakAuto, css.Page, css.BreakAuto, css.Page, css.Page}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("paragraphs %q, want %q", got, want)
 	}
@@ -755,8 +755,8 @@ func TestSections_ContinuousSideMargins(t *testing.T) {
 	last := `<w:p><w:r><w:t>second</w:t></w:r></w:p><w:sectPr><w:type w:val="continuous"/>` +
 		`<w:pgMar w:left="2440" w:right="1940" w:top="1440" w:bottom="1440"/><w:cols w:equalWidth="0"><w:col w:w="2000"/></w:cols></w:sectPr>`
 	b := build(t, first+last, nil)
-	if len(b.secs) != 2 || b.secs[1].name != b.secs[0].name {
-		t.Fatalf("sections %d, want the second on the first's pages", len(b.secs))
+	if len(b.secs) != 2 || b.secs[1].host != b.secs[0] {
+		t.Fatalf("sections %d, want the second to start on the first's page", len(b.secs))
 	}
 	if got := b.secs[1].inset; got != [2]float64{50, 25} {
 		t.Errorf("inset %v, want 50 and 25 points", got)

@@ -25,6 +25,9 @@ func commentsODT() string {
 		`grew<office:annotation-end office:name="c"/> twelve`+ann("", "Alan", "Done.", ` loext:resolved="true"`)+` percent.</text:p>`)
 }
 
+// commentRTF is an RTF document with a comment on a range.
+const commentRTF = `{\rtf1 Revenue {\*\atrfstart 1}grew{\*\atrfend 1}{\*\atnid AL}{\*\atnauthor Ada}\chatn{\*\annotation{\*\atnref 1}Is this right?} twelve percent.\par}`
+
 // TestConvert_Comments checks that WithComments writes the comments of an
 // ODT source as Text annotations, with the reply and the resolved state
 // of their threads, and that without it, the default, the PDF holds none.
@@ -39,6 +42,8 @@ func TestConvert_Comments(t *testing.T) {
 	}{
 		{"annotations", FromODT(strings.NewReader(src), fonts, WithComments(models.CommentsAnnotations)), []string{"Text Is this right?", "Text Yes.", "Text Done.", "Text Completed"}},
 		{"hidden", FromODT(strings.NewReader(src), fonts, WithComments(models.CommentsHidden)), nil},
+		{"RTF annotations", FromRTF(strings.NewReader(commentRTF), fonts, WithComments(models.CommentsAnnotations)), []string{"Text Is this right?"}},
+		{"RTF hidden", FromRTF(strings.NewReader(commentRTF), fonts), nil},
 		{"default", FromODT(strings.NewReader(src), fonts), nil},
 	} {
 		ctx := context.Background()

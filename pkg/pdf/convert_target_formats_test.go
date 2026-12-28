@@ -301,6 +301,7 @@ func TestConvert_EveryFormatToEveryTarget(t *testing.T) {
 		{formatXLSX, testXLSX(t)},
 		{formatPPTX, testPPTX(t)},
 		{formatODT, targetODT(t)},
+		{formatRTF, []byte(`{\rtf1\ansi{\fonttbl{\f0 Convert Serif;}}\pard Minutes of the meeting.\par\trowd\cellx3000\cellx6000\pard\intbl a\cell b\cell\row\pard{\field{\*\fldinst HYPERLINK "https://example.com/"}{\fldrslt link}}\par}`)},
 	}
 	for _, src := range sources {
 		for _, tc := range convertTargets {

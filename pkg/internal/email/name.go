@@ -27,7 +27,7 @@ var extensions = map[string]string{
 	"image/bmp": ".bmp", "image/gif": ".gif", "image/jpeg": ".jpg", "image/pjpeg": ".jpg", "image/png": ".png",
 	"image/svg+xml": ".svg", "image/tiff": ".tif", "image/webp": ".webp",
 	"message/delivery-status": ".txt", "message/rfc822": ".eml", "text/calendar": ".ics", "text/csv": ".csv",
-	"text/html": ".html", "text/markdown": ".md", "text/plain": ".txt", "text/tab-separated-values": ".tsv", "text/rfc822-headers": ".txt",
+	"text/html": ".html", "text/markdown": ".md", "text/plain": ".txt", "text/rtf": ".rtf", "text/tab-separated-values": ".tsv", "text/rfc822-headers": ".txt",
 	"text/vcard": ".vcf", "text/x-vcard": ".vcf", "text/xml": ".xml",
 }
 

@@ -2,16 +2,20 @@ package imagefile
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/adler32"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -294,4 +298,72 @@ func withPNGMeta(pic *Picture, err error, m pngMeta) (*Picture, error) {
 	}
 	pic.XDPI, pic.YDPI, pic.Orientation = m.xdpi, m.ydpi, m.orientation
 	return pic, nil
+}
+
+// zeroWindow is the window of zeros [zeroWindowPNG] inflates with (RFC
+// 1951, 2: distances reach 32,768 bytes back).
+var zeroWindow [1 << 15]byte
+
+// zeroWindowPNG decodes the PNG file data, w by h pixels, whose deflated
+// data the decoder refused with refused, as one that copies from before its
+// own start, where its writer took the window to hold zeros. It returns
+// refused for a file that does not inflate that way either, or not to the
+// checksum its data ends with (RFC 1950, 2.2).
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 219/219892.rtf, 595/595823.rtf and 713/713826.rtf: 32
+//     pictures Word wrote, each chunk of the length and checksum it states,
+//     start their data with such a copy; read with zeros before it, each
+//     inflates to its size and its checksum.
+func zeroWindowPNG(ctx context.Context, data []byte, w, h int, refused error) (image.Image, error) {
+	var before, packed, after []byte
+	for i := 8; i+12 <= len(data); {
+		n := int64(binary.BigEndian.Uint32(data[i:]))
+		if n > int64(len(data)-i-12) {
+			break
+		}
+		end := i + 12 + int(n) // fits int: at most len(data), checked above
+		switch chunk := data[i:end]; {
+		case string(chunk[4:8]) == "IDAT":
+			packed = append(packed, chunk[8:len(chunk)-4]...)
+		case packed == nil:
+			before = append(before, chunk...)
+		default:
+			after = append(after, chunk...)
+		}
+		i = end
+	}
+	if len(packed) < 6 {
+		return nil, refused
+	}
+	// A row is at most eight bytes a pixel and its filter; the passes of
+	// an interlaced picture hold up to eight filters a row more.
+	most := int64(h) * (8*int64(w) + 9)
+	mem := limits.BudgetFrom(ctx)
+	if err := mem.Charge(most, "picture decoders"); err != nil {
+		return nil, err
+	}
+	defer mem.Release(most)
+	var out bytes.Buffer
+	z, err := zlib.NewWriterLevel(&out, zlib.BestSpeed)
+	if err != nil {
+		return nil, fmt.Errorf("deflating the PNG picture: %w", err)
+	}
+	sum := adler32.New()
+	src := bytes.NewReader(packed[2:])
+	n, err := io.Copy(io.MultiWriter(z, sum), io.LimitReader(flate.NewReaderDict(src, zeroWindow[:]), most+1))
+	if err != nil || n > most || sum.Sum32() != binary.BigEndian.Uint32(packed[len(packed)-4:]) {
+		return nil, refused
+	}
+	if err := z.Close(); err != nil {
+		return nil, fmt.Errorf("deflating the PNG picture: %w", err)
+	}
+	chunk := append([]byte("IDAT"), out.Bytes()...)
+	file := slices.Concat(data[:8], before, binary.BigEndian.AppendUint32(nil, uint32(out.Len())), chunk, binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE(chunk)), after) //nolint:gosec // G115: at most the bytes of a picture the budget holds
+	img, err := png.Decode(bytes.NewReader(file))
+	if err != nil {
+		return nil, fmt.Errorf("decoding the PNG picture: %w", err)
+	}
+	return img, nil
 }

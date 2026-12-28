@@ -159,8 +159,8 @@ type WebOption interface {
 
 // MarginOption is an option of the sources whose pages have margins:
 // [FromText], [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT],
-// [FromXLSX], [FromODS], [FromCSV], [FromEML] and [FromMSG] take it. A
-// presentation and an image have none.
+// [FromRTF], [FromXLSX], [FromODS], [FromCSV], [FromEML] and [FromMSG] take it.
+// A presentation and an image have none.
 type MarginOption interface {
 	TextOption
 	WebOption
@@ -170,16 +170,16 @@ type MarginOption interface {
 
 // SinglePageOption is an option of the sources litho can write on one page
 // sized to their content: [FromHTML], [FromMarkdown], [FromDOCX], [FromODT],
-// [FromEML] and [FromMSG] take it.
+// [FromRTF], [FromEML] and [FromMSG] take it.
 type SinglePageOption interface {
 	HTMLOption
 	WordProcessingOption
 	EmailOption
 }
 
-// WordProcessingOption tunes a conversion [FromDOCX] or [FromODT] makes.
-// Every [ConvertOption], every [MarginOption] and every [OfficeOption] is
-// one too.
+// WordProcessingOption tunes a conversion [FromDOCX], [FromODT] or [FromRTF]
+// makes. Every [ConvertOption], every [MarginOption] and every [OfficeOption]
+// is one too.
 type WordProcessingOption interface {
 	applyConvert(c *convertConfig)
 	wordProcessingOption()
@@ -208,9 +208,9 @@ type SheetOption interface {
 }
 
 // LocaleOption is an option of the sources whose values print in a
-// locale or whose encoding it may tell: [FromDOCX], [FromODT], [FromXLSX],
-// [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromText], [FromEML] and
-// [FromMSG] take it.
+// locale or whose encoding it may tell: [FromDOCX], [FromODT], [FromRTF],
+// [FromXLSX], [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromText],
+// [FromEML] and [FromMSG] take it.
 type LocaleOption interface {
 	OfficeOption
 	CSVOption
@@ -233,8 +233,8 @@ type PresentationOption interface {
 }
 
 // OfficeOption is an option of the sources that are Office packages:
-// [FromDOCX], [FromODT], [FromXLSX], [FromODS], [FromPPTX] and [FromODP]
-// take it.
+// [FromDOCX], [FromODT], [FromRTF], [FromXLSX], [FromODS], [FromPPTX] and
+// [FromODP] take it.
 type OfficeOption interface {
 	WordProcessingOption
 	SpreadsheetOption
@@ -249,9 +249,9 @@ type ImageOption interface {
 }
 
 // ConvertOption is an option every conversion takes: each of [FromText],
-// [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT], [FromXLSX],
-// [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromImage], [FromEML] and
-// [FromMSG] accepts it.
+// [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT], [FromRTF],
+// [FromXLSX], [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromImage],
+// [FromEML] and [FromMSG] accepts it.
 type ConvertOption interface {
 	MarginOption
 	OfficeOption
@@ -369,8 +369,8 @@ func (emailOption) emailOption()                    {}
 //   - [FromEPUB]: the same, and a fixed-layout page is scaled down to it.
 //   - [FromEML], [FromMSG]: the messages are laid out on the paper. They
 //     name no size: an @page size of theirs is not read.
-//   - [FromDOCX], [FromODT], [FromXLSX], [FromODS], [FromCSV]: every section
-//     or sheet is laid out again on the paper. A sheet fitted to a page
+//   - [FromDOCX], [FromODT], [FromRTF], [FromXLSX], [FromODS], [FromCSV]: every
+//     section or sheet is laid out again on the paper. A sheet fitted to a page
 //     count is fitted to the new paper.
 //   - [FromPPTX], [FromODP]: each slide, notes page and handout page is
 //     scaled down to fit the paper, never up, and centred on it. A handout
@@ -442,7 +442,7 @@ func WithPageRanges(spec string) ConvertOption {
 }
 
 // WithOutline sets whether the conversion writes a document outline: the
-// headings of an HTML or Markdown source, the paragraphs of a DOCX or ODT
+// headings of an HTML or Markdown source, the paragraphs of a DOCX, ODT or RTF
 // source whose style has an outline level, the sheets of a spreadsheet, the
 // slides of a presentation, the table of contents of a book, the messages of
 // an email and the headings of each. true is the default. A text source and an
@@ -532,7 +532,7 @@ func WithDate(t time.Time) ConvertOption {
 //     ([WithFormulaRecalculation]), which gives "[budget.xlsx]Sheet1".
 //   - ODS: the file name fields of a header or footer, and CELL("filename"),
 //     which gives "'budget.ods'#$Sheet1", as LibreOffice Calc writes it.
-//   - DOCX: the FILENAME fields that are not locked.
+//   - DOCX and RTF: the FILENAME fields that are not locked.
 //   - ODT and ODP: the file name fields that are not fixed.
 //   - CSV: the name of the sheet, "budget", which the outline shows.
 //
@@ -675,7 +675,7 @@ func WithConvertLogger(logger *slog.Logger) ConvertOption {
 // memory, and one whose pictures pass 8 MiB, compressed as the file stores
 // them, keeps the rest of them there from the moment it reads them. Both
 // count against [models.Limits.MaxConvertOutputBytes], so these files hold
-// no more than it together. A DOCX, XLSX, PPTX, ODT, ODS or ODP source past
+// no more than it together. A DOCX, XLSX, PPTX, ODT, ODS, ODP or RTF source past
 // a sixty-fourth of [models.Limits.MaxConvertMemoryBytes] is copied there
 // whole as it is read, within [models.Limits.MaxConvertOutputBytes] and 1
 // GiB, and read from there; so are an EPUB source and an email. An email
@@ -708,9 +708,10 @@ func WithConvertTempDir(dir string) ConvertOption {
 //   - [FromEML], [FromMSG]: a side no option sets is 2 cm too. An @page rule
 //     of the message is not read; an @page margin of [WithUserStylesheet]
 //     wins on its side.
-//   - [FromDOCX], [FromODT]: the margins replace those of every section or
-//     page style, a gutter included on the left. In a document of mirrored
-//     margins the left one is the inside margin, the right one the outside.
+//   - [FromDOCX], [FromODT], [FromRTF]: the margins replace those of every
+//     section or page style, a gutter included on the left. In a document of
+//     mirrored margins the left one is the inside margin, the right one the
+//     outside.
 //   - [FromXLSX], [FromODS], [FromCSV]: the margins replace those of every
 //     sheet that prints, whatever its scale. A sheet fitted to pages is
 //     fitted to the room they leave. With [WithOnePagePerSheet], the
@@ -1102,7 +1103,7 @@ func WithFirstPageNumber(n int) WebOption {
 // short or tall, over the content where the document leaves it no room,
 // and a fixed box never makes the page taller.
 //
-// # DOCX and ODT
+// # DOCX, ODT and RTF
 //
 // The page takes the first section's or master page's width and its side
 // and top margins, the last one's bottom margin, and is as tall as the
@@ -1226,8 +1227,8 @@ func WithOfficePassword(password string) OfficeOption {
 	return officeOption(func(c *convertConfig) { c.password = password })
 }
 
-// WithTrackedChanges sets how the changes a DOCX or ODT source tracks are
-// printed: [models.TrackedChangesAccepted], the default,
+// WithTrackedChanges sets how the changes a DOCX, ODT or RTF source tracks
+// are printed: [models.TrackedChangesAccepted], the default,
 // [models.TrackedChangesRejected] or [models.TrackedChangesMarked]. A source
 // that tracks no change prints the same under each. Any other value fails the
 // conversion with [ErrInvalidConvertOptions].
@@ -1242,8 +1243,8 @@ func WithTrackedChanges(view models.TrackedChanges) WordProcessingOption {
 // WithComments sets how the comments of an Office source are written:
 // [models.CommentsHidden], the default, leaves them out;
 // [models.CommentsAnnotations] writes them as annotations (ISO 32000-1,
-// 12.5.6); [models.CommentsMargin] prints those of a DOCX or ODT source
-// beside its pages. Any other value, and [models.CommentsMargin] for a
+// 12.5.6); [models.CommentsMargin] prints those of a DOCX, ODT or RTF
+// source beside its pages. Any other value, and [models.CommentsMargin] for a
 // spreadsheet or a presentation, which LibreOffice prints unchanged with
 // its comments in the margin, fails the conversion with
 // [ErrInvalidConvertOptions].
@@ -1263,7 +1264,7 @@ func WithTrackedChanges(view models.TrackedChanges) WordProcessingOption {
 //
 // Where a comment sits:
 //
-//   - DOCX and ODT: over the lines of the text it covers, one annotation
+//   - DOCX, ODT and RTF: over the lines of the text it covers, one annotation
 //     on each page that text reaches, or at its point for a comment on a
 //     point or on an empty range. Its Annot element holds the text it
 //     covers. The comments of the body, its tables, footnotes and text
@@ -1325,20 +1326,19 @@ func WithComments(view models.Comments) OfficeOption {
 // In a DOCX source, an inline content control (ECMA-376 Part 1, 17.5.2)
 // becomes a field: a plain or rich text control or a date picker a text
 // field, a drop-down list a combo box, a combo box an editable combo box,
-// an Office 2010 check box a check box; and so does a legacy form field,
-// FORMTEXT a text field, FORMDROPDOWN a combo box, FORMCHECKBOX a check
-// box. In an ODT source, a form control drawn by a draw:control (ODF 1.3,
-// Part 3, 13) becomes a field: a text, text area, formatted, date, time or
-// number field a text field, a check box a check box, the radio buttons
-// of one name one radio button group, a list box a list box, a drop-down
-// list box or a combo box a combo box. In an ODS or ODP source, a
-// draw:control of a sheet or a page becomes a field of the same kinds. In
-// an XLSX source, a form control of a sheet's legacy drawing (ECMA-376
-// Part 4, 14.4) becomes a field: a check box a check box, the option
-// buttons from one that starts a group to the next one radio button
-// group, a drop-down a combo box and a list a list box of the cells of
-// their range; its name is its caption, else Excel's ("Drop Down 4"). A
-// PPTX source's controls are ActiveX controls, which PowerPoint prints as
+// an Office 2010 check box a check box; and so does a legacy form field, of an
+// RTF source too, FORMTEXT a text field, FORMDROPDOWN a combo box, FORMCHECKBOX
+// a check box. In an ODT source, a form control drawn by a draw:control (ODF
+// 1.3, Part 3, 13) becomes a field: a text, text area, formatted, date, time or
+// number field a text field, a check box a check box, the radio buttons of one
+// name one radio button group, a list box a list box, a drop-down list box or a
+// combo box a combo box. In an ODS or ODP source, a draw:control of a sheet or
+// a page becomes a field of the same kinds. In an XLSX source, a form control
+// of a sheet's legacy drawing (ECMA-376 Part 4, 14.4) becomes a field: a check
+// box a check box, the option buttons from one that starts a group to the next
+// one radio button group, a drop-down a combo box and a list a list box of the
+// cells of their range; its name is its caption, else Excel's ("Drop Down 4").
+// A PPTX source's controls are ActiveX controls, which PowerPoint prints as
 // their picture: the option leaves a presentation unchanged.
 //
 // A field holds the value its control shows, the items of a list, and its
@@ -1415,13 +1415,13 @@ func WithComments(view models.Comments) OfficeOption {
 // reader changes, an ODT check box's or radio button's form:label, which
 // LibreOffice draws under an empty clip, and export values: the items of
 // a list are written by the text they show. The border and background of
-// a DOCX or ODT field stay on the page.
+// a DOCX, ODT or RTF field stay on the page.
 func WithFormFields(fields bool) OfficeOption {
 	return officeOption(func(c *convertConfig) { c.formFields = fields })
 }
 
-// WithUpdatedIndexes rebuilds every table of contents and index of a DOCX
-// or ODT source from the document before printing it, as Word and
+// WithUpdatedIndexes rebuilds every table of contents and index of a DOCX,
+// ODT or RTF source from the document before printing it, as Word and
 // LibreOffice do when asked to update all indexes. false, the default,
 // prints each index as the file stores it: the entries and page numbers
 // the application last wrote, which may name headings since renamed,
@@ -1435,7 +1435,7 @@ func WithFormFields(fields bool) OfficeOption {
 // hand. The text before and after the index, the headings and the PDF
 // outline are unchanged.
 //
-// In a DOCX source, a TOC field (ECMA-376 Part 1, 17.16.5.68) of the body,
+// In a DOCX or RTF source, a TOC field (ECMA-376 Part 1, 17.16.5.68) of the body,
 // inside a content control or not, is rebuilt by its switches: \o from the
 // paragraphs whose style sets an outline level in its range, \u from those
 // whose own properties set one, \t from the paragraphs of the styles it
@@ -1477,7 +1477,7 @@ func WithUpdatedIndexes(update bool) WordProcessingOption {
 	return wordProcessingOption(func(c *convertConfig) { c.updateIndexes = update })
 }
 
-// WithBlankPages sets whether a DOCX source writes the blank pages Word
+// WithBlankPages sets whether a DOCX or RTF source writes the blank pages Word
 // inserts so that a section starts on a right-hand (odd) or a left-hand
 // (even) page: a section of type oddPage or evenPage (ECMA-376 Part 1,
 // 17.6.22) where the page before it already has that parity. true, the
@@ -1502,7 +1502,7 @@ func WithUpdatedIndexes(update bool) WordProcessingOption {
 // and inserts none, as Writer prints it.
 //
 // Cost: with false the blank pages are known once the document is laid
-// out, so every page of a DOCX source is held until the file is written,
+// out, so every page of the source is held until the file is written,
 // charged to the conversion's budget, where by default each page leaves
 // memory once written.
 func WithBlankPages(keep bool) WordProcessingOption {
@@ -1598,10 +1598,10 @@ func WithRowAndColumnHeadings(show bool) SheetOption {
 // booleans, dates and times of a CSV source read under type detection and
 // the formats they take.
 //
-// In a DOCX, ODT, PPTX or ODP source that states no language of its own,
-// it is the language of the date and time fields:
+// In a DOCX, ODT, RTF, PPTX or ODP source that states no language of its
+// own, it is the language of the date and time fields:
 //
-//   - DOCX: a DATE field without a \@ picture prints the locale's short
+//   - DOCX and RTF: a DATE field without a \@ picture prints the locale's short
 //     date, a TIME field hours, minutes and seconds on a 24-hour clock, and
 //     a picture's day and month names and AM and PM are the locale's.
 //   - ODT: a text:date or text:time without a data style prints the
@@ -1620,17 +1620,17 @@ func WithRowAndColumnHeadings(show bool) SheetOption {
 // UTF-8, the language of the locale tells the Windows code page the text is
 // read in: 1251 for ru-RU, 1250 for pl-PL, Shift_JIS for ja-JP ([FromText]).
 //
-// In a text document or a presentation it changes only fields that print the conversion date ([WithDate]):
-// without it they print the result the file saved. A DOCX, ODT or ODP
-// document whose styles state a language, a run or a data style that
-// names its own, and a field's own format keep theirs. A locale of an Asian or a
-// right-to-left or Indic script (zh, ja, ko, ar, he, hi, th and the like)
-// changes nothing in a text document or a presentation, as LibreOffice
-// gives it to their text of those scripts alone. Page numbers and page
-// counts, which print in the section's numbering, the paper of a source
+// In a text document or a presentation it changes only fields that print the
+// conversion date ([WithDate]): without it they print the result the file
+// saved. A DOCX, ODT, RTF or ODP document whose styles state a language, a run
+// or a data style that names its own, and a field's own format keep theirs. A
+// locale of an Asian or a right-to-left or Indic script (zh, ja, ko, ar, he,
+// hi, th and the like) changes nothing in a text document or a presentation, as
+// LibreOffice gives it to their text of those scripts alone. Page numbers and
+// page counts, which print in the section's numbering, the paper of a source
 // that names none ([WithDefaultPaper]) and the text's declared language
-// ([WithDefaultLanguage]) do not follow it. Number fields and formulas of
-// a text document are not computed again, so they keep their saved text.
+// ([WithDefaultLanguage]) do not follow it. Number fields and formulas of a
+// text document are not computed again, so they keep their saved text.
 //
 // It never overrides what the file states: a format code's own locale
 // tag ([$-407]), an ODS data style's language and country, a currency

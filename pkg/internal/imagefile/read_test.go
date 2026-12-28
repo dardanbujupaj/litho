@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/gif"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 
@@ -556,6 +557,12 @@ func rawIndexedPNG(t *testing.T, w, h int, rows []byte, plte imagetest.PNGChunk)
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return indexedPNG(w, h, z.Bytes(), plte)
+}
+
+// indexedPNG returns a PNG file of w by h 8-bit indices, packed its zlib
+// stream, with the given PLTE chunk.
+func indexedPNG(w, h int, packed []byte, plte imagetest.PNGChunk) []byte {
 	chunk := func(typ string, data []byte) []byte {
 		c := binary.BigEndian.AppendUint32(nil, uint32(len(data))) //nolint:gosec // G115: test chunks are small
 		c = append(c, typ...)
@@ -567,6 +574,45 @@ func rawIndexedPNG(t *testing.T, w, h int, rows []byte, plte imagetest.PNGChunk)
 	ihdr = append(ihdr, 8, 3, 0, 0, 0)
 	out := append([]byte("\x89PNG\r\n\x1a\n"), chunk("IHDR", ihdr)...)
 	out = append(out, chunk(plte.Type, plte.Data)...)
-	out = append(out, chunk("IDAT", z.Bytes())...)
+	out = append(out, chunk("IDAT", packed)...)
 	return append(out, chunk("IEND", nil)...)
+}
+
+// TestDecode_PNGOfAZeroWindow reads a PNG whose data starts with a copy from
+// before its start, as from zeros, when the checksum of what it inflates to
+// is right alone.
+func TestDecode_PNGOfAZeroWindow(t *testing.T) {
+	t.Parallel()
+
+	// One fixed block (RFC 1951, 3.2.6): 72 bytes copied from one back, the
+	// 8 rows of 8 indices behind their filters, and the end of the block.
+	var packed []byte
+	bits := 0
+	write := func(code string) {
+		for _, c := range code {
+			if bits%8 == 0 {
+				packed = append(packed, 0)
+			}
+			packed[len(packed)-1] |= byte(c-'0') << (bits % 8)
+			bits++
+		}
+	}
+	write("1" + "10" + "0010101" + "1010" + "00000" + "0000000")
+	plte := imagetest.PNGChunk{Type: "PLTE", Data: []byte{10, 20, 30}}
+	stream := append([]byte{0x78, 0x9c}, packed...)
+	for name, tc := range map[string]struct {
+		sum []byte
+		ok  bool
+	}{
+		"right": {[]byte{0, 72, 0, 1}, true},
+		"wrong": {[]byte{0, 72, 0, 2}, false},
+	} {
+		img, err := Decode(t.Context(), indexedPNG(8, 8, append(slices.Clip(stream), tc.sum...), plte))
+		if (err == nil) != tc.ok {
+			t.Errorf("%s checksum: %v", name, err)
+		}
+		if err == nil && img.At(7, 7) != (color.RGBA{10, 20, 30, 255}) {
+			t.Errorf("%s checksum: pixel %v", name, img.At(7, 7))
+		}
+	}
 }

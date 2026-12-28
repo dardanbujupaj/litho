@@ -28,6 +28,7 @@ const (
 	formatEPUB     testFormat = "epub"
 	formatEML      testFormat = "eml"
 	formatMSG      testFormat = "msg"
+	formatRTF      testFormat = "rtf"
 )
 
 // fromFormat returns the conversion of src as format with opts, through the
@@ -45,6 +46,8 @@ func fromFormat(format testFormat, src io.Reader, opts ...ConvertOption) *Conver
 		return FromDOCX(src, optionsAs[WordProcessingOption](opts)...)
 	case formatODT:
 		return FromODT(src, optionsAs[WordProcessingOption](opts)...)
+	case formatRTF:
+		return FromRTF(src, optionsAs[WordProcessingOption](opts)...)
 	case formatXLSX:
 		return FromXLSX(src, optionsAs[SpreadsheetOption](opts)...)
 	case formatODS:

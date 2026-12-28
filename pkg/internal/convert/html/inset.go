@@ -41,6 +41,9 @@ type Inset struct {
 	// fetched from. A URL it names no file for is read as it is without it.
 	// nil names none.
 	File func(u string) string
+	// Metafiles draws the pictures of the document that are EMF or WMF files,
+	// as a mail application does, which a browser leaves out.
+	Metafiles bool
 	// Reads counts what the document reads with the others of the
 	// conversion, nil for a document that reads alone.
 	Reads *Reads

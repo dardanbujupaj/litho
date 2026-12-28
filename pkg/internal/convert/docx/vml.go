@@ -451,7 +451,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 		n := d.picture(s, ooxml.VMLPicture(img), st, w, h, ooxml.VMLAlt(k))
 		if n != nil && n.Picture != nil {
 			d.resolveBlip(s.part, &ss)
-			n.Picture = ooxml.Framed(n.Picture, nil, ss)
+			n.Picture = ooxml.Framed(n.Picture, nil, ss, 0)
 		}
 		if caption, ok := d.captions[k]; ok && n != nil && n.Role == "Figure" && n.Alt == "" {
 			n.Alt = caption

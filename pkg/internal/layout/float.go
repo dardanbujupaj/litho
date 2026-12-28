@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 )
@@ -19,9 +20,10 @@ type floatRect struct {
 	shape *wordShape
 	// word marks the exclusion of a float of css.Office.WordAnchor;
 	// border is its border box, left, top, right and bottom; writer
-	// marks one of css.WordAnchor.Writer.
-	word, writer bool
-	border       [4]float64
+	// marks one of css.WordAnchor.Writer, frame one of
+	// css.WordAnchor.Frame.
+	word, writer, frame bool
+	border              [4]float64
 	// overflows marks the exclusion of a float of
 	// css.Office.FloatOverflows, which [bfc.bottom] leaves out.
 	overflows bool
@@ -108,6 +110,34 @@ type bfc struct {
 	// at its end edge.
 	cols *colCtx
 	mcol *mcolData
+	// outer holds, in the column flow of a container of css.Style.WordRules,
+	// the exclusions of css.Office.WordAnchor and FrameWrap of the context
+	// around it, in the outer flow, and near the ones [bfc.at] returned
+	// last.
+	outer, near []floatRect
+}
+
+// at returns the floats a line at y may meet: those of c, and the ones of
+// c.outer moved to where the column y lies in finds them. The caller
+// changes none.
+func (c *bfc) at(y float64) []floatRect {
+	if len(c.outer) == 0 || len(c.cols.frags) == 0 {
+		return c.floats
+	}
+	f := c.cols.frags[min(c.cols.of(y+eps), len(c.cols.frags)-1)]
+	row := c.cols.rows[f.row]
+	dx, dy := -c.mcol.columnX(f.col), f.vtop-f.lead-row.top
+	c.near = append(c.near[:0], c.floats...)
+	for _, r := range c.outer {
+		if r.y0 >= row.top+f.h || r.y1 <= row.top {
+			continue
+		}
+		r.x0, r.x1, r.y0, r.y1 = r.x0+dx, r.x1+dx, r.y0+dy, r.y1+dy
+		r.border = [4]float64{r.border[0] + dx, r.border[1] + dy, r.border[2] + dx, r.border[3] + dy}
+		r.shape = nil
+		c.near = append(c.near, r)
+	}
+	return c.near
 }
 
 // overlaps reports whether f overlaps the band [y, y+h), a zero-height
@@ -156,7 +186,7 @@ func (c *bfc) bandFrom(y, h, left, right, from float64) (float64, float64) {
 // (css.Office.WordAnchor, not Writer's) or a Word header area cuts the
 // band [y, y+h).
 func (c *bfc) wordCut(y, h float64) bool {
-	for _, f := range c.floats {
+	for _, f := range c.at(y) {
 		if f.wrap == css.FrameWrapBoth && f.word && !f.writer && f.overlaps(f.wordBand(y, h)) {
 			return true
 		}
@@ -166,12 +196,8 @@ func (c *bfc) wordCut(y, h float64) bool {
 
 // hasBoth reports whether a float of css.FrameWrapBoth is among c's.
 func (c *bfc) hasBoth() bool {
-	for _, f := range c.floats {
-		if f.wrap == css.FrameWrapBoth {
-			return true
-		}
-	}
-	return false
+	both := func(f floatRect) bool { return f.wrap == css.FrameWrapBoth }
+	return slices.ContainsFunc(c.floats, both) || slices.ContainsFunc(c.outer, both)
 }
 
 // floatBand returns the left and right edges of the space beside the
@@ -203,7 +229,7 @@ func (c *bfc) floatBandFrom(y, h, left, right, from float64, lines bool) (float6
 // a float of css.FrameWrapBoth is among them, which they leave out.
 func (c *bfc) floatEdges(y, h, left, right float64, lines bool) (l, r float64, both bool) {
 	l, r = left, right
-	for _, f := range c.floats {
+	for _, f := range c.at(y) {
 		if by, bh := f.wordBand(y, h); !f.overlaps(by, bh) {
 			continue
 		}
@@ -264,7 +290,7 @@ func (c *bfc) lineNarrowed(y, h, left, right float64) bool {
 // at least.
 func (c *bfc) officeOnly(y, h float64) bool {
 	n := 0
-	for _, f := range c.floats {
+	for _, f := range c.at(y) {
 		if by, bh := f.wordBand(y, h); !f.overlaps(by, bh) {
 			continue
 		}
@@ -279,7 +305,7 @@ func (c *bfc) officeOnly(y, h float64) bool {
 // officeOver reports an exclusion of css.Office.WordAnchor, or an area
 // of [PageBox.Exclusions], that the band [y, y+h) a line takes overlaps.
 func (c *bfc) officeOver(y, h float64) bool {
-	for _, f := range c.floats {
+	for _, f := range c.at(y) {
 		if f.word && f.overlaps(f.wordBand(y, h)) {
 			return true
 		}
@@ -287,12 +313,23 @@ func (c *bfc) officeOver(y, h float64) bool {
 	return false
 }
 
+// drawingOver is officeOver of the exclusions that are no text frame
+// (css.WordAnchor.Frame).
+func (c *bfc) drawingOver(y, h float64) bool {
+	for _, f := range c.at(y) {
+		if f.word && !f.frame && f.overlaps(f.wordBand(y, h)) {
+			return true
+		}
+	}
+	return false
+}
+
 // officeStartsIn reports an exclusion of css.Office.WordAnchor, or an
-// area of [PageBox.Exclusions], that starts below the top of the band
-// [y, y+h) a line takes and overlaps it.
+// area of [PageBox.Exclusions], no text frame, that starts below the top of
+// the band [y, y+h) a line takes and overlaps it.
 func (c *bfc) officeStartsIn(y, h float64) bool {
-	for _, f := range c.floats {
-		if f.word && f.y0 > y+eps && f.overlaps(f.wordBand(y, h)) {
+	for _, f := range c.at(y) {
+		if f.word && !f.frame && f.y0 > y+eps && f.overlaps(f.wordBand(y, h)) {
 			return true
 		}
 	}
@@ -305,7 +342,7 @@ func (c *bfc) officeStartsIn(y, h float64) bool {
 // when none does.
 func (c *bfc) lineBelow(y, h float64) float64 {
 	next := c.below(y, h)
-	for _, f := range c.floats {
+	for _, f := range c.at(y) {
 		if f.area != nil && f.overlaps(y, h) && f.y1 > y+eps {
 			next = min(next, y+shapeStep)
 		}
@@ -341,7 +378,7 @@ func (c *bfc) shapeTries() int {
 // that does not fit beside them can try.
 func (c *bfc) below(y, h float64) float64 {
 	next := math.Inf(1)
-	for _, f := range c.floats {
+	for _, f := range c.at(y) {
 		by, bh := y, h
 		if f.writer {
 			by, bh = f.wordBand(y, h)
@@ -368,12 +405,7 @@ func (c *bfc) below(y, h float64) float64 {
 //     line beside the drawing (text at x 174.6, top 397.4), not the
 //     left margin at x 72.
 func (c *bfc) hasOfficeExclusion() bool {
-	for _, f := range c.floats {
-		if f.word || f.wrap != css.FrameWrapThrough {
-			return true
-		}
-	}
-	return false
+	return len(c.outer) > 0 || slices.ContainsFunc(c.floats, func(f floatRect) bool { return f.word || f.wrap != css.FrameWrapThrough })
 }
 
 // place returns where a float of margin box w by h goes in a containing

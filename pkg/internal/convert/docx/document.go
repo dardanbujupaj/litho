@@ -61,6 +61,21 @@ type settings struct {
 	// balanceSpaces is set by balanceSingleByteDoubleByteWidth with
 	// useFELayout (17.15.3.1, 17.15.3.3): [document.balancedSpaces].
 	balanceSpaces bool
+	// word97 reports the settings of the layout of Word 97 and earlier, all
+	// four of [word97Settings]: [document.halfSpaces], [fixedShrink].
+	word97 bool
+	// noLeading is noLeading (17.15.3): lines leave the line gap of their
+	// fonts out ([layout.Options.NoLineGap]).
+	noLeading bool
+	// splitMark is splitPgBreakAndParaMark (17.15.3): the mark of a
+	// paragraph that ends with a page break prints its line after it.
+	splitMark bool
+	// fillColumns is noColumnBalance (17.15.3): the columns of a section
+	// fill one after the other whatever follows it.
+	fillColumns bool
+	// wrapSpaces is wrapTrailSpaces (17.15.3): the spaces past the end of
+	// a line go to the next.
+	wrapSpaces bool
 	// cellGrid is adjustLineHeightInTable (17.15.3.1): the lines of a
 	// table cell lie on the section's line grid ([document.onGrid]).
 	cellGrid bool
@@ -540,6 +555,12 @@ func isSoft(err error) bool {
 	return err != nil && (ooxml.IsMissing(err) || isMalformed(err))
 }
 
+// word97Settings are the compatibility settings (17.15.3) that together
+// state the layout of Word 97 and earlier: the widths of single-byte and
+// double-byte characters balanced, a line that a line break ends not
+// expanded, room added for underlines and trailing spaces underlined.
+var word97Settings = [...]string{"balanceSingleByteDoubleByteWidth", "doNotExpandShiftReturn", "spaceForUL", "ulTrailSpace"}
+
 // readSettings reads the settings part's root, w:settings.
 func (d *document) readSettings(root *ooxml.Element) {
 	d.settings.math = omml.ReadSettings(root.Child(ooxml.NSM, "mathPr"))
@@ -574,6 +595,24 @@ func (d *document) readSettings(root *ooxml.Element) {
 	}
 	if b := compat.Child(w, "balanceSingleByteDoubleByteWidth"); b != nil {
 		d.settings.balanceWidth = ooxml.Toggle(b)
+	}
+	d.settings.word97 = true
+	for _, name := range word97Settings {
+		if b := compat.Child(w, name); b == nil || !ooxml.Toggle(b) {
+			d.settings.word97 = false
+		}
+	}
+	if b := compat.Child(w, "noLeading"); b != nil {
+		d.settings.noLeading = ooxml.Toggle(b)
+	}
+	if b := compat.Child(w, "splitPgBreakAndParaMark"); b != nil {
+		d.settings.splitMark = ooxml.Toggle(b)
+	}
+	if b := compat.Child(w, "noColumnBalance"); b != nil {
+		d.settings.fillColumns = ooxml.Toggle(b)
+	}
+	if b := compat.Child(w, "wrapTrailSpaces"); b != nil {
+		d.settings.wrapSpaces = ooxml.Toggle(b)
 	}
 	if b, fe := compat.Child(w, "balanceSingleByteDoubleByteWidth"), compat.Child(w, "useFELayout"); b != nil && fe != nil {
 		d.settings.balanceSpaces = ooxml.Toggle(b) && ooxml.Toggle(fe)

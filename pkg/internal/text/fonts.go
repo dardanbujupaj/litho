@@ -231,6 +231,18 @@ func (k *shapingKit) shape(in shaping.Input) shaping.Output {
 		}
 		k.plans[key] = struct{}{}
 	}
+	if run := in.Text[in.RunStart:in.RunEnd]; slices.Contains(run, nonBreakingHyphen) {
+		_, own := in.Face.NominalGlyph(nonBreakingHyphen)
+		_, hyphen := in.Face.NominalGlyph('\u2010')
+		if !own && !hyphen {
+			in.Text = slices.Clone(in.Text)
+			for i, r := range in.Text {
+				if r == nonBreakingHyphen {
+					in.Text[i] = '-'
+				}
+			}
+		}
+	}
 	out := k.shaper.Shape(in)
 	boundGlyphs(in.Face, &out)
 	return out

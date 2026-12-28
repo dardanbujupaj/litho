@@ -130,8 +130,14 @@ func (d *document) noteCall(s *story, c *ooxml.Element, st *css.Style, sink *inl
 		notes, part = d.footnotes, d.footnotesPart
 	}
 	body := notes[attrOr(c, "id")]
-	if body == nil || s.note != "" {
+	switch {
+	case body == nil:
 		return
+	case s.inNote:
+		d.warn(warn.ContentUnsupported, warn.Omitted, "a note in another note is left out")
+		return
+	case !foot && s.fields != nil:
+		d.warn(warn.ContentUnsupported, warn.Omitted, "the text of an endnote in a header or a footer is left out")
 	}
 	if d.noteBuilds[body] >= maxNoteBuilds {
 		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("references past the %dth to one note were left out", maxNoteBuilds))
@@ -147,7 +153,7 @@ func (d *document) noteCall(s *story, c *ooxml.Element, st *css.Style, sink *inl
 		mark, pn = d.noteMark(foot)
 	}
 	callID, bodyID := d.newID("nc"), d.newID("n")
-	ns := &story{part: part, note: mark, noteID: bodyID, noteBack: "#" + callID}
+	ns := &story{part: part, inNote: true, note: mark, noteID: bodyID, noteBack: "#" + callID}
 	d.nested++
 	restore := d.comments.apart()
 	content := d.finish(d.blocks(ns, nil, body, 1), false)

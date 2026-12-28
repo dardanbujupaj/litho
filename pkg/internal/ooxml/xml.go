@@ -176,6 +176,9 @@ func (p *Package) ParseXMLReleasable(ctx context.Context, name string, understoo
 // parseXML is [Package.ParseXML] returning what the tree holds of the
 // memory budget.
 func (p *Package) parseXML(ctx context.Context, name string, understood []string) (*Element, office.TreeHold, error) {
+	if root, hold, ok, err := p.takeTree(name); ok {
+		return root, hold, err
+	}
 	// The decoder reads the part as it inflates, one token at a time: no
 	// copy of the part is held, only the tree and one token of at most
 	// office.MaxXMLTokenBytes.

@@ -28,6 +28,7 @@ func TestWithSinglePage_KeepsItsHTMLCallers(t *testing.T) {
 		"HTML":     FromHTML(strings.NewReader(body), fonts, opts[0], opts[1]),
 		"Markdown": FromMarkdown(strings.NewReader("# a\n\nb"), fonts, md),
 		"DOCX":     FromDOCX(bytes.NewReader(wordDOCX(t, page)), fonts, word),
+		"RTF":      FromRTF(strings.NewReader(`{\rtf1 x\page y}`), fonts, word),
 		"ODT":      FromODT(strings.NewReader(wordODT(`<style:style style:name="B" style:family="paragraph"><style:paragraph-properties fo:break-before="page"/></style:style>`, `<text:p>x</text:p><text:p text:style-name="B">y</text:p>`)), fonts, WithSinglePage(true)),
 	} {
 		var out bytes.Buffer
@@ -60,6 +61,9 @@ func TestWithSinglePage_TextDocumentsOnOnePage(t *testing.T) {
 	}
 	auto := `<style:style style:name="B" style:family="paragraph"><style:paragraph-properties fo:break-before="page"/></style:style>`
 	for name, src := range map[string]func(...WordProcessingOption) *Conversion{
+		"RTF": func(o ...WordProcessingOption) *Conversion {
+			return FromRTF(strings.NewReader(`{\rtf1 alpha\par\page beta\par\page gamma\par\page delta\par}`), append(o, fonts)...)
+		},
 		"DOCX": func(o ...WordProcessingOption) *Conversion {
 			return FromDOCX(bytes.NewReader(wordDOCX(t, docx.String())), append(o, fonts)...)
 		},

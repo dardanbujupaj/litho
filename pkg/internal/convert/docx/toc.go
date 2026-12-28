@@ -156,7 +156,7 @@ type tocSwitches struct {
 
 // parseTOC reads the switches of the TOC instruction instr.
 func parseTOC(instr string) tocSwitches {
-	args := fieldArgs(instr)
+	args := ooxml.FieldArgs(instr)
 	var sw tocSwitches
 	value := func(i int) (string, bool) {
 		if i+1 < len(args) && !strings.HasPrefix(args[i+1], `\`) {
@@ -402,7 +402,7 @@ const maxInstrBytes = 4096
 // note reads the instruction instr into what the tables ask of the
 // paragraphs, and reports whether it is a TOC field's.
 func (t *tocs) note(instr string) bool {
-	args := fieldArgs(instr)
+	args := ooxml.FieldArgs(instr)
 	if len(args) == 0 || !strings.EqualFold(args[0], "TOC") {
 		return false
 	}
@@ -563,7 +563,7 @@ func (t *tocs) readStored(ev []fieldEvent) {
 			}
 			f := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			args := fieldArgs(f.instr.String())
+			args := ooxml.FieldArgs(f.instr.String())
 			if len(args) >= 2 && strings.EqualFold(args[0], "PAGEREF") && len(t.stored) < office.MaxIndexEntries {
 				if t.stored == nil {
 					t.stored = map[string]string{}
@@ -742,7 +742,7 @@ func (d *document) readSeqs(p *ooxml.Element, src *tocSource) {
 			}
 			f := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			args := fieldArgs(f.instr.String())
+			args := ooxml.FieldArgs(f.instr.String())
 			if len(args) == 0 {
 				continue
 			}

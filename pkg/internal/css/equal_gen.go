@@ -1895,6 +1895,9 @@ func equalTabStop(a, b *TabStop) bool {
 	if a.Leader != b.Leader {
 		return false
 	}
+	if a.Indent != b.Indent {
+		return false
+	}
 	return true
 }
 
@@ -1903,6 +1906,7 @@ func hashTabStop(h uint64, x *TabStop) uint64 {
 	h = mix(h, math.Float64bits(x.Pos))
 	h = mix(h, uint64(x.Align))
 	h = mix(h, uint64(x.Leader))
+	h = mixBool(h, x.Indent)
 	return h
 }
 
@@ -2429,9 +2433,6 @@ func equalOffice(a, b *Office) bool {
 	if a.RubyRaised != b.RubyRaised {
 		return false
 	}
-	if a.TabFromMargin != b.TabFromMargin {
-		return false
-	}
 	if uint64(math.Float32bits(a.RubyRaise)) != uint64(math.Float32bits(b.RubyRaise)) {
 		return false
 	}
@@ -2450,6 +2451,18 @@ func equalOffice(a, b *Office) bool {
 		return false
 	}
 	if a.TabOverMargin != b.TabOverMargin {
+		return false
+	}
+	if uint64(math.Float32bits(a.FixedSpaceShrink)) != uint64(math.Float32bits(b.FixedSpaceShrink)) {
+		return false
+	}
+	if math.Float64bits(a.TabOrigin) != math.Float64bits(b.TabOrigin) {
+		return false
+	}
+	if a.WrapSpaces != b.WrapSpaces {
+		return false
+	}
+	if a.ContinuesPage != b.ContinuesPage {
 		return false
 	}
 	if a.RunAlign != b.RunAlign {
@@ -2541,7 +2554,6 @@ func hashOffice(h uint64, x *Office) uint64 {
 	h = mixBool(h, x.ExactHeight)
 	h = mixBool(h, x.ExactOpenSides)
 	h = mixBool(h, x.RubyRaised)
-	h = mixBool(h, x.TabFromMargin)
 	h = mix(h, uint64(math.Float32bits(x.RubyRaise)))
 	for i1 := range x.BreakBorders {
 		h = hashBorder(h, &x.BreakBorders[i1])
@@ -2550,6 +2562,10 @@ func hashOffice(h uint64, x *Office) uint64 {
 	h = mixBool(h, x.FrameLines)
 	h = mixBool(h, x.WriterIndents)
 	h = mixBool(h, x.TabOverMargin)
+	h = mix(h, uint64(math.Float32bits(x.FixedSpaceShrink)))
+	h = mix(h, math.Float64bits(x.TabOrigin))
+	h = mixBool(h, x.WrapSpaces)
+	h = mixBool(h, x.ContinuesPage)
 	h = mix(h, uint64(x.RunAlign))
 	h = hashAbsoluteTab(h, &x.AbsoluteTab)
 	h = mixBool(h, x.HangPunctuation)
@@ -2700,9 +2716,6 @@ func hashTrackBreadth(h uint64, x *TrackBreadth) uint64 {
 
 // equalWordAnchor reports whether a and b hold equal values, field by field.
 func equalWordAnchor(a, b *WordAnchor) bool {
-	if a.Set != b.Set {
-		return false
-	}
 	if math.Float64bits(a.X) != math.Float64bits(b.X) {
 		return false
 	}
@@ -2715,6 +2728,15 @@ func equalWordAnchor(a, b *WordAnchor) bool {
 	if math.Float64bits(a.AlignY) != math.Float64bits(b.AlignY) {
 		return false
 	}
+	if math.Float64bits(a.Rise) != math.Float64bits(b.Rise) {
+		return false
+	}
+	if math.Float64bits(a.MirrorX) != math.Float64bits(b.MirrorX) {
+		return false
+	}
+	if a.Set != b.Set {
+		return false
+	}
 	if a.FromPage != b.FromPage {
 		return false
 	}
@@ -2724,7 +2746,7 @@ func equalWordAnchor(a, b *WordAnchor) bool {
 	if a.Writer != b.Writer {
 		return false
 	}
-	if math.Float64bits(a.Rise) != math.Float64bits(b.Rise) {
+	if a.Frame != b.Frame {
 		return false
 	}
 	if a.FromFirstColumn != b.FromFirstColumn {
@@ -2736,27 +2758,25 @@ func equalWordAnchor(a, b *WordAnchor) bool {
 	if a.BreakPastArea != b.BreakPastArea {
 		return false
 	}
-	if math.Float64bits(a.MirrorX) != math.Float64bits(b.MirrorX) {
-		return false
-	}
 	return true
 }
 
 // hashWordAnchor folds every field of x into h.
 func hashWordAnchor(h uint64, x *WordAnchor) uint64 {
-	h = mixBool(h, x.Set)
 	h = mix(h, math.Float64bits(x.X))
 	h = mix(h, math.Float64bits(x.Y))
 	h = mix(h, math.Float64bits(x.AlignX))
 	h = mix(h, math.Float64bits(x.AlignY))
+	h = mix(h, math.Float64bits(x.Rise))
+	h = mix(h, math.Float64bits(x.MirrorX))
+	h = mixBool(h, x.Set)
 	h = mixBool(h, x.FromPage)
 	h = mixBool(h, x.NoOverlap)
 	h = mixBool(h, x.Writer)
-	h = mix(h, math.Float64bits(x.Rise))
+	h = mixBool(h, x.Frame)
 	h = mixBool(h, x.FromFirstColumn)
 	h = mixBool(h, x.Mirror)
 	h = mixBool(h, x.BreakPastArea)
-	h = mix(h, math.Float64bits(x.MirrorX))
 	return h
 }
 

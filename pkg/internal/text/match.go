@@ -506,10 +506,7 @@ func buildRequested(families []string, region string, office bool) []string {
 			l.addGeneric(g, region)
 			continue
 		}
-		l.addWithAliases(name)
-		if office {
-			l.addOfficeStyled(name)
-		}
+		l.addNamed(name, office)
 	}
 	return l.keys
 }

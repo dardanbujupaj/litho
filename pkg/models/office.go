@@ -1,6 +1,6 @@
 package models
 
-// TrackedChanges is how the changes a DOCX or ODT source tracks are printed
+// TrackedChanges is how the changes a DOCX, ODT or RTF source tracks are printed
 // (ECMA-376 Part 1, 17.13.5; ODF 1.3 Part 3, 5.5).
 type TrackedChanges int
 

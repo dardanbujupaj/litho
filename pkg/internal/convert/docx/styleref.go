@@ -128,7 +128,7 @@ type styleRef struct {
 // parseStyleRef reads a STYLEREF instruction, false for another field.
 // The style is named by its name, as Word writes it, or by its ID.
 func parseStyleRef(instr string) (styleRef, bool) {
-	args := fieldArgs(instr)
+	args := ooxml.FieldArgs(instr)
 	if len(args) < 2 || !strings.EqualFold(args[0], "STYLEREF") {
 		return styleRef{}, false
 	}

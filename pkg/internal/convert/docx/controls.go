@@ -330,7 +330,8 @@ func legacyField(instr string, ff *ooxml.Element) (typeset.Field, bool) {
 // legacyResult starts the result of the legacy form field fl. A check
 // box, which has no result, prints as a box whatever the options say, as
 // Word prints one (see [legacyBox]), and becomes a field when the
-// conversion writes them; a text input or a drop-down that becomes a field
+// conversion writes them; a drop-down prints its chosen item, whatever
+// result it cached, as Word saves none; a text input or a drop-down that becomes a field
 // collects its result as the content of a control, which
 // [document.endLegacy] closes. It reports whether it handled the result.
 func (d *document) legacyResult(fl *field, st *css.Style, sink *inlineSink) bool {
@@ -347,13 +348,16 @@ func (d *document) legacyResult(fl *field, st *css.Style, sink *inlineSink) bool
 	on := d.fieldsOn()
 	ctl := &formfield.Control{ID: formfield.NodeID(len(d.form.controls)), Field: f}
 	if f.Kind != typeset.FieldCheckBox {
-		if !on {
-			return false
+		if on {
+			fl.control = ctl
+			d.form.open++
+			sink.openLink("")
 		}
-		fl.control = ctl
-		d.form.open++
-		sink.openLink("")
-		return true
+		if f.Kind == typeset.FieldCombo && f.Value != "" {
+			fl.computed = true
+			sink.add(&layout.Node{Kind: layout.Text, Style: st, Text: f.Value})
+		}
+		return on || fl.computed
 	}
 	n := d.legacyBox(st, f.Checked)
 	n.PrintField = formfield.Printed(&f)

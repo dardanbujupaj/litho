@@ -703,7 +703,7 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 			// A picture draws in its shape's geometry, over its fill and under
 			// its line (ECMA-376 Part 1, 20.1.2.2.35 spPr).
 			style := ooxml.ParseShapeStyle(obj.Child(nsXDR, "spPr"), nil, r.theme)
-			if framed := ooxml.Framed(ooxml.Cropped(pic, ref.Crop), ooxml.ParseGeometry(obj.Child(nsXDR, "spPr")), style); framed.Vector != nil {
+			if framed := ooxml.Framed(ooxml.Cropped(pic, ref.Crop), ooxml.ParseGeometry(obj.Child(nsXDR, "spPr")), style, 0); framed.Vector != nil {
 				pic, ref.Crop = framed, [4]float64{}
 			}
 			l := leaf{x: x, y: y, w: bw, h: bh, rot: ref.Rotation, flipH: ref.FlipH, flipV: ref.FlipV, pic: pic, crop: ref.Crop, fx: r.effectList(obj.Child(nsXDR, "spPr"), obj.Child(nsXDR, "style"))}

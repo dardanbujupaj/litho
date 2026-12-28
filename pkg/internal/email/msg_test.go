@@ -74,15 +74,18 @@ func testMSG(t testing.TB, body ...cfbtest.Entry) []byte {
 	}, body...))
 }
 
+// rawRTF returns s as the value of propRTFCompressed that holds it as it is
+// (MS-OXRTFCP, 2.1.3.1).
+func rawRTF(s string) []byte {
+	b := binary.LittleEndian.AppendUint32(nil, uint32(len(s)+12))
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(s)))
+	return append(append(b, "MELA\x00\x00\x00\x00"...), s...)
+}
+
 func TestReadMSG(t *testing.T) {
 	files := "file file.bin  4\nfile Inner.msg application/vnd.ms-outlook 54\n[Inner\ntext \"Inner body\"\n]\n"
 	html := `<p>Hi <img src="cid:pic"></p>`
 	rtf := `{\rtf1\ansi\ansicpg1251\fromhtml1 \deff0{\fonttbl{\f0\fcharset204 A;}}{\*\htmltag64 <p>}\htmlrtf {\htmlrtf0 \'cf\u1088?{\*\htmltag84 &nbsp;}{\*\mhtmltag x}{\*\htmltag <img src="cid:pic">}\htmlrtf }\htmlrtf0 {\*\htmltag72 </p>}}`
-	raw := func(s string) []byte {
-		b := binary.LittleEndian.AppendUint32(nil, uint32(len(s)+12))
-		b = binary.LittleEndian.AppendUint32(b, uint32(len(s)))
-		return append(append(b, "MELA\x00\x00\x00\x00"...), s...)
-	}
 	for _, tc := range []struct {
 		name  string
 		body  []cfbtest.Entry
@@ -90,10 +93,10 @@ func TestReadMSG(t *testing.T) {
 		codes []warn.Code
 	}{
 		{"html", []cfbtest.Entry{bin(propHTML, []byte("\xcf "+html)), uni(propBody, "plain")}, fmt.Sprintf("html %q\n", "П "+html) + files, nil},
-		{"html in rich text", []cfbtest.Entry{bin(propRTFCompressed, raw(rtf)), uni(propBody, "plain")}, fmt.Sprintf("html %q\n", `<p>Пр&nbsp;<img src="cid:pic"></p>`) + files, nil},
+		{"html in rich text", []cfbtest.Entry{bin(propRTFCompressed, rawRTF(rtf)), uni(propBody, "plain")}, fmt.Sprintf("html %q\n", `<p>Пр&nbsp;<img src="cid:pic"></p>`) + files, nil},
 		{"plain text", []cfbtest.Entry{str8(propBody, "\xcf\xf0")}, "text \"Пр\"\nfile in.png image/png 3\n" + files, nil},
-		{"rich text and plain", []cfbtest.Entry{bin(propRTFCompressed, raw(`{\rtf1\b x}`)), uni(propBody, "plain")}, "text \"plain\"\nfile in.png image/png 3\n" + files, []warn.Code{warn.ContentUnsupported}},
-		{"rich text alone", []cfbtest.Entry{bin(propRTFCompressed, raw(`{\rtf1\ansi {\fonttbl{\f0 Arial;}}{\*\generator W;}One\par\tab \'e9\{two\}}`))}, "text \"One\\r\\n\\té{two}\"\nfile in.png image/png 3\n" + files, []warn.Code{warn.ContentUnsupported}},
+		{"rich text and plain", []cfbtest.Entry{bin(propRTFCompressed, rawRTF(`{\rtf1\b x}`)), uni(propBody, "plain")}, "rtf \"{\\\\rtf1\\\\b x}\"\nfile in.png image/png 3\n" + files, nil},
+		{"empty rich text", []cfbtest.Entry{bin(propRTFCompressed, rawRTF(`{\rtf1\par}`)), uni(propBody, "plain")}, "text \"plain\"\nfile in.png image/png 3\n" + files, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, warnings, err := readMSG(context.Background(), testMSG(t, tc.body...), Options{})
@@ -238,6 +241,7 @@ func TestReadRTF(t *testing.T) {
 		{"binary past the end", `{\rtf1 a\bin99999 b}`, "a", rtfOwn},
 		{"hidden groups", `{\rtf1\fromhtml1 {\htmlrtf {\b x}\htmlrtf0 y}z}`, "yz", rtfFromHTML},
 		{"characters", `{\rtf1\fromhtml1 a\~b\par c}`, "a&nbsp;b\r\nc", rtfFromHTML},
+		{"line end after a character without a stand-in", `{\rtf1\fromhtml1 a\u8212\par b}`, "a—\r\nb", rtfFromHTML},
 		{"from text", `{\rtf1\ansi\fromtext a\line b}`, "a\r\nb", rtfFromText},
 		{"double bytes", `{\rtf1\ansicpg932 \'82\'a0}`, "あ", rtfOwn},
 		{"unbalanced", `{\rtf1 a}}}}b\`, "ab", rtfOwn},

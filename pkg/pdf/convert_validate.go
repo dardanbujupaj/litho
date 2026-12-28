@@ -141,7 +141,7 @@ func (o *convertConfig) validateMarginRoom(kind convertKind) error {
 	switch kind {
 	case kindText, kindHTML, kindMarkdown, kindEPUB, kindEML, kindMSG:
 		m[css.Top], m[css.Right], m[css.Bottom], m[css.Left] = o.pageMargins()
-	case kindDOCX, kindODT, kindXLSX, kindODS, kindCSV:
+	case kindDOCX, kindODT, kindRTF, kindXLSX, kindODS, kindCSV:
 		if !o.paperSet || o.onePagePerSheet {
 			return nil
 		}
@@ -235,7 +235,7 @@ func (o *convertConfig) validateFor(kind convertKind) error {
 		return fmt.Errorf("%w: a spreadsheet prints no comments in the margin", ErrInvalidConvertOptions)
 	case kindPPTX, kindODP:
 		return fmt.Errorf("%w: a presentation prints no comments in the margin", ErrInvalidConvertOptions)
-	case kindHTML, kindMarkdown, kindEPUB, kindText, kindDOCX, kindODT, kindCSV, kindImage, kindEML, kindMSG:
+	case kindHTML, kindMarkdown, kindEPUB, kindText, kindDOCX, kindODT, kindRTF, kindCSV, kindImage, kindEML, kindMSG:
 	}
 	return nil
 }

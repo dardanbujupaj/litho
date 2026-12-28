@@ -1,6 +1,9 @@
 package text
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // TestWithOfficeFamilies checks that under Office's names a family no face
 // answers to, ending in a weight, resolves to the face of that style of
@@ -62,5 +65,48 @@ func TestOfficeStyleKey(t *testing.T) {
 		if got := officeStyleKey(tc.family, tc.sub); got != tc.want {
 			t.Errorf("%s %s: %q, want %q", tc.family, tc.sub, got, tc.want)
 		}
+	}
+}
+
+// TestWithOfficeFamilies_WindowsFaces checks that Times, Helvetica and
+// Courier draw in the faces Windows draws them in, or their clones, before
+// their own clones, but in a face of the exact name, of the index or of the
+// document, where there is one, and that they are the families reported
+// missing.
+func TestWithOfficeFamilies_WindowsFaces(t *testing.T) {
+	t.Parallel()
+	files := []fontFile{
+		{name: "a.ttf", data: namedFace("Nimbus Roman")}, {name: "b.ttf", data: namedFace("Times New Roman")},
+		{name: "c.ttf", data: namedFace("Nimbus Sans")}, {name: "d.ttf", data: namedFace("Liberation Sans")},
+		{name: "e.ttf", data: namedFace("Courier")}, {name: "f.ttf", data: namedFace("Courier New")},
+	}
+	var subs Substitutions
+	base := newTestFonts(t, files...).Recording(&subs)
+	doc := docFace(t, namedFace("Helvetica"), "Helvetica", FaceDescriptor{})
+	embedded := base.WithFaces(NewFaceSet([]*Face{doc})).WithOfficeFamilies()
+	for _, tc := range []struct {
+		f    *Fonts
+		name string
+		want string
+	}{
+		{base, "Times", "Nimbus Roman"},
+		{base.WithOfficeFamilies(), "Times", "Times New Roman"},
+		{base.WithOfficeFamilies(), "Helvetica", "Liberation Sans"},
+		{base.WithOfficeFamilies(), "Courier", "Courier"},
+		{embedded, "Helvetica", "Helvetica"},
+		{embedded, "Times", "Times New Roman"},
+	} {
+		st := style()
+		st.Families = []string{tc.name}
+		if got := tc.f.Match(st).Family(); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	if refs := embedded.familyRefs(Style{Families: []string{"Helvetica", "Times"}}); len(refs) < 3 || refs[2].key != familyKey("Times New Roman") {
+		t.Errorf("beside a family of the document Times is tried as %+v", refs)
+	}
+	layoutRuns(t, base.WithOfficeFamilies(), run("AB", FallbackFontconfig, "Times"))
+	if got := fmt.Sprint(subs.List()); got != "[{Times Times New Roman true}]" {
+		t.Errorf("missing %s", got)
 	}
 }

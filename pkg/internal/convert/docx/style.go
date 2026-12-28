@@ -2,6 +2,7 @@ package docx
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -67,6 +68,7 @@ func (d *document) blockOf() css.Style {
 	st := css.InitialValue()
 	st.Display = css.Block
 	st.WhiteSpace = css.PreWrap
+	st.WrapSpaces = d.settings.wrapSpaces
 	st.FontFamilies = []string{defaultFamily, fallbackSerif, secondFallback[fallbackSerif]}
 	st.FontSize = defaultFontSize
 	st.TabSize = css.Pts(d.settings.defaultTab)
@@ -83,6 +85,9 @@ func (d *document) blockOf() css.Style {
 	// Word sizes a line from its runs and keeps a paragraph's widows and
 	// orphans its own way.
 	st.WordRules = max(d.settings.compat, earliestCompat)
+	if d.styles != nil && d.halfSpaces(d.styles.defRun.fonts.eastAsia) {
+		st.FixedSpaceShrink = fixedShrink
+	}
 	if d.settings.compat >= 15 {
 		// Word shrinks the spaces of justified lines in Word 2013's
 		// compatibility mode and later.
@@ -99,6 +104,24 @@ func (d *document) blockOf() css.Style {
 // earliestCompat is the compatibility mode of a document that names none:
 // Word 2007's, the earliest MS-DOCX, 2.3.4 compatibilityMode defines.
 const earliestCompat = 12
+
+// fixedShrink is the share of a space of a monospaced font Word lets a line
+// shrink to take one more word, whatever its alignment, in a document of the
+// layout of Word 97 and earlier ([document.halfSpaces]). A measurement of
+// Word.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 009/009360.rtf, 203/203815.rtf, 230/230196.rtf and 17 other
+//     documents without those four words' opposites (noultrlspc, dntblnsbdb,
+//     nospaceforul, expshrtn): of 1,059 lines of left-aligned Courier New 10
+//     points Word prints past their natural width, 1,049 need no lone space
+//     narrower than a quarter of its own width, and of the lines a word less
+//     fits in 9 would have taken it; two spaces in a row keep half an em
+//     each. No space of Times New Roman or Arial narrows. 428/428973.rtf has
+//     the four words, and narrows none, nor does 340/340397.rtf, whose
+//     default East Asian font is Times New Roman.
+const fixedShrink = 0.75
 
 // justifyShrink is the share of a space Word lets a justified line of a
 // Word 2013 document shrink to take one more word (MS-DOCX, 2.3.4
@@ -128,13 +151,8 @@ func (d *document) families(r runProps) []string {
 	var out []string
 	add := func(f string) {
 		f = strings.TrimSpace(f)
-		if f == "" {
+		if f == "" || slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, f) }) {
 			return
-		}
-		for _, o := range out {
-			if strings.EqualFold(o, f) {
-				return
-			}
 		}
 		out = append(out, f)
 	}
@@ -604,6 +622,9 @@ func (d *document) lineMetrics(st *css.Style) (float64, float64, float64) {
 			m := fc.Metrics(size)
 			if v := (m.Ascent + m.Descent + m.LineGap) / size; v > 0.5 && v < 5 {
 				f = [3]float64{m.Ascent / size, m.Descent / size, m.LineGap / size}
+				if d.settings.noLeading {
+					f[2] = 0
+				}
 			}
 		}
 	}

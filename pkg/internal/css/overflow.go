@@ -121,3 +121,9 @@ func (s *Style) ClipsY() bool {
 func (s *Style) SetClipOnly() {
 	s.Overflow, s.overflowX, s.overflowY = OverflowHidden, axisClip, axisClip
 }
+
+// SetClipY sets the box's overflow to clip from top to bottom and to
+// visible at its sides (CSS Overflow 3, 3.1).
+func (s *Style) SetClipY() {
+	s.Overflow, s.overflowX, s.overflowY = OverflowHidden, axisVisible, axisClip
+}

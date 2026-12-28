@@ -43,6 +43,7 @@ func TestConvert_OutputBound(t *testing.T) {
 		"markdown": {format: formatMarkdown, src: []byte("# Noise\n\n![noise](noise.png)\n"), what: "encoded pictures"},
 		"docx":     {format: formatDOCX, src: longDOCX(t, 60), what: "the output streams"},
 		"odt":      {format: formatODT, src: targetODT(t), what: "the output streams"},
+		"rtf":      {format: formatRTF, src: []byte(`{\rtf1` + strings.Repeat(`\fs80 Line\par `, 60) + `}`), what: "the output streams"},
 		"xlsx":     {format: formatXLSX, src: longXLSX(t, 200), what: "the output streams"},
 		"ods":      {format: formatODS, src: []byte(outputODS(40)), what: "the output streams"},
 		"csv":      {format: formatCSV, src: []byte(cells.String()), what: "the output streams"},

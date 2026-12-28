@@ -337,7 +337,7 @@ func TestPlace_ColumnOfAnIndentedParagraph(t *testing.T) {
 				t.Logf("left %v, right %v", n.Style.Left, n.Style.Right)
 			}
 		}
-		if ps := role(b.root, "P"); !ps[0].Style.TabFromMargin {
+		if ps := role(b.root, "P"); ps[0].Style.TabOrigin != -ps[0].Style.Margin[css.Left].Value {
 			t.Errorf("%s: default tab stops do not count from the margin", tc.name)
 		}
 	}

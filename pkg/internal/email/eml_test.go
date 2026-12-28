@@ -47,6 +47,8 @@ func show(m *Message) string {
 		switch {
 		case s.HTML != "":
 			fmt.Fprintf(&b, "html %q\n", strings.TrimSpace(s.HTML))
+		case s.RTF != nil:
+			fmt.Fprintf(&b, "rtf %q\n", s.RTF)
 		case s.Picture != "":
 			fmt.Fprintf(&b, "picture %s\n", s.Name)
 		default:

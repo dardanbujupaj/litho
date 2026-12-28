@@ -591,11 +591,44 @@ func (e *engine) breakLine(p *ifcPara, w []float64, start int, x0, avail float64
 			return more, true
 		}
 	}
+	if root.st.FixedSpaceShrink > 0 {
+		more := fixedShrinkBreak(p, w, start, end, x0, avail, root)
+		for from := end; more > from && more < p.p.Len() && !p.hangs(more-1); {
+			// A break inside the word, after its hyphen, takes the rest too
+			// where it fits.
+			from, more = more, fixedShrinkBreak(p, w, start, more, x0, avail, root)
+		}
+		if more > end {
+			return more, true
+		}
+	}
 	if root.st.JustifyShrink <= 0 || lineAlign(root.st, false) != css.AlignJustify {
 		return end, fits
 	}
 	return e.shrinkBreak(p, w, start, end, x0, avail, root, org), true
 }
+
+// wordFit is how far past its end Word fills a line, as a share of its
+// width, and wordFitMost the most in points: it rounds the advances of the
+// glyphs, whose sum the font's own may pass by a little for each.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 086/086816.rtf, 230/230196.rtf and eight others: Word sets
+//     78 characters of Courier New 10 points, 468.08 points wide, on a line
+//     of 468.
+//   - litho/docx paper-option-a5-portrait: Word sets text 478.495 points wide
+//     on a line of 478.395.
+//   - libreoffice/docx layout/tdf134685.docx: Word sets text 70.602 points
+//     wide on a line of 70.55.
+//   - openxmlsdk/docx MonthlyWeeklyPlanner_TP10173187.dotx: Word sets "10:00",
+//     17.36 points wide, in a cell of 17.35.
+//   - poi/docx integration/stress003.docx: Word breaks "№ п/п" in Times New
+//     Roman 12 points, 30.627 points wide, in a cell of 30.59.
+const (
+	wordFit     = 0.0008
+	wordFitMost = 0.1
+)
 
 // breakLineIn returns where the line from start breaks in avail, as
 // breakLine does without shrinking the word separators.
@@ -618,6 +651,10 @@ func (e *engine) breakLineIn(p *ifcPara, w []float64, start int, x0, avail float
 	}
 	last, over := -1, -1
 	office := root != nil && officeTabs(root.st)
+	fit := eps
+	if office && root.st.WordRules > 0 {
+		fit = min(max(fit, wordFit*avail), wordFitMost)
+	}
 	// hung is the advance the annotations of ruby columns took from the
 	// tabs before, which the next tab stops are measured past.
 	hung := 0.0
@@ -655,7 +692,10 @@ func (e *engine) breakLineIn(p *ifcPara, w []float64, start int, x0, avail float
 				return i, true
 			}
 		}
-		if x+wi > avail+eps && !p.hangs(i) && !p.hangsPunct(root, i) {
+		if office && root.st.WrapSpaces && x > avail+eps && i > start && p.hangs(i-1) && p.hangs(i) {
+			return i, true
+		}
+		if x+wi > avail+fit && !p.hangs(i) && !p.hangsPunct(root, i) {
 			if h, ok := e.autoHyphen(p, w, start, last, i, x, avail, root); ok {
 				return h, true
 			}
@@ -873,7 +913,7 @@ func (s *inlineState) belowOffice(p *ifcPara, own int, top, h float64) float64 {
 	pushTop, below := top, false
 	for range 2*len(s.bc.floats) + 2 {
 		if s.bc.officeOver(top, h) {
-			if l, r := s.band(top, h); r-l <= eps || s.pushedOn(moved) && s.pushedBelow(top, h, l, r) {
+			if l, r := s.band(top, h); r-l <= eps || s.pushedOn(moved) && s.bc.drawingOver(top, h) && s.pushedBelow(top, h, l, r) {
 				if next := s.bc.lineBelow(top, h); !math.IsInf(next, 1) {
 					if moved {
 						below = below || s.ownStartsIn(own, top, h)
@@ -960,10 +1000,13 @@ func (s *inlineState) followPush(p *ifcPara, own int, top float64) {
 // it: under Word's rules (css.Style.WordRules) it does, and keeps its
 // paragraph's space before below the exclusion when it is the
 // paragraph's first line. Beside an exclusion that cuts its end side
-// alone it stays.
+// alone it stays, and beside a text frame.
 //
 // # Corpus evidence
 //
+//   - govdocs/rtf 247/247738.rtf: Word sets the line that two frames
+//     across the whole text width push down beside a third frame at the left
+//     margin, 7 points below them.
 //   - probe, docx: a header's text box over the whole text width, 100 to
 //     160 points from the page's top, pushes the body's second line to
 //     160, where a box of wrapSquare at the left margin anchored in the
@@ -1160,7 +1203,8 @@ func (e *engine) balanceLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor flo
 
 // pushWordFloats adds the first line of b to forced when a float of
 // css.Office.WordAnchor positioned from b's paragraph would end below its
-// page's area, b's first line not starting the page: Word moves the
+// page's area, b's first line not starting the page, nor following its own
+// space at the page's start, and would fit the next page: Word moves the
 // paragraph, and the drawing with it, to the next page; Writer leaves
 // both where they are (css.WordAnchor.Writer). It reports whether it
 // added it.
@@ -1170,12 +1214,15 @@ func (e *engine) balanceLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor flo
 //   - litho/docx images-wrap: a 93.6 pt picture of wrapThrough at the top
 //     of a paragraph whose top lies 60 pt above the bottom margin moves
 //     to the next page with its paragraph and the heading kept with it.
+//   - govdocs/rtf 793/793514.rtf: a document of one page, by the count Word
+//     saved in it, starts with a paragraph of 10.8 points before it whose
+//     drawing ends 1.4 points past the bottom margin.
 //   - probe, odt: through gotenberg/gotenberg:9.4.1, a 2 cm frame of
 //     parallel wrap 1 cm below the top of a paragraph whose first line
 //     ends 10 pt above the bottom margin prints on that page with its
 //     paragraph, reaching 33 pt into the bottom margin.
 func (e *engine) pushWordFloats(b *box, d *ifcData, forced map[int]bool) bool {
-	if forced[0] || len(b.lines) == 0 || e.atPageTop(b.lines[0].y) {
+	if forced[0] || len(b.lines) == 0 || e.atPageTop(b.lines[0].y) || e.atPageTop(b.y-b.m[css.Top]) {
 		return false
 	}
 	for _, p := range d.paras {
@@ -1185,7 +1232,7 @@ func (e *engine) pushWordFloats(b *box, d *ifcData, forced map[int]bool) bool {
 				continue
 			}
 			pg := e.pageOf(f.box.anchorTop + eps)
-			if f.box.anchorTop+a.Y+f.box.borderH() > e.pageTop(pg)+e.areaH(pg)+eps {
+			if h := a.Y + f.box.borderH(); f.box.anchorTop+h > e.pageTop(pg)+e.areaH(pg)+eps && h <= e.areaH(pg+1)+eps {
 				// The paragraph moves whole: the breaks found for its
 				// lines where it was hold no more.
 				clear(forced)
@@ -1701,7 +1748,7 @@ func (s *inlineState) fitLine(p *ifcPara, w []float64, pos int, indent, top, h f
 	var l *lineBox
 	var fits bool
 	s.pushed = false
-	tries := len(bc.floats) + 1 + bc.shapeTries()
+	tries := len(bc.floats) + len(bc.outer) + 1 + bc.shapeTries()
 	if bc.hasBoth() {
 		// Each float of css.FrameWrapBoth adds a piece to try.
 		tries *= 2
@@ -1730,7 +1777,7 @@ func (s *inlineState) fitLine(p *ifcPara, w []float64, pos int, indent, top, h f
 				// below the line.
 				fits = false
 			}
-			if fits && s.pushedOn(s.pushed) && bc.officeOver(top, h) && s.pushedBelow(top, h, left, right) {
+			if fits && s.pushedOn(s.pushed) && bc.drawingOver(top, h) && s.pushedBelow(top, h, left, right) {
 				fits = false
 			}
 			if fits && s.root.st.WriterLines && end < p.p.Len() && !p.allowed(end) && !p.hyphenates(end) && bc.lineNarrowed(top, h, cb.x, cb.x+cb.w) {
@@ -1739,6 +1786,12 @@ func (s *inlineState) fitLine(p *ifcPara, w []float64, pos int, indent, top, h f
 				// (libreoffice/odt layout/ToC-in-linked-frame-on-first-page-style.fodt:
 				// 18-point headings beside two frames that leave 1 cm
 				// gaps print below them).
+				fits = false
+			}
+			if fits && s.root.st.WordRules > 0 && end < p.p.Len() && !p.allowed(end) && !p.hyphenates(end) && bc.officeOver(top, h) {
+				// Nor does Word break one beside a drawing: govdocs/rtf
+				// 714/714122.rtf prints the heading "Games" below a picture
+				// that leaves 20 points of its column.
 				fits = false
 			}
 			if fits || !bc.lineNarrowed(top, h, cb.x, cb.x+cb.w) {
@@ -3024,9 +3077,10 @@ func (s *inlineState) align(l *lineBox, indent float64, last bool) {
 		if !ltr {
 			off = 0
 		}
-	} else if free < -eps && st.JustifyShrink > 0 && s.justify(l, free) {
+	} else if free < -eps && (s.shrinkFixed(l, -free) || st.JustifyShrink > 0 && s.justify(l, free)) {
 		// A line that took more text by shrinking its word separators
-		// shrinks them to fit (css.Style.JustifyShrink).
+		// shrinks them to fit (css.Style.JustifyShrink,
+		// css.Office.FixedSpaceShrink).
 		off = indent
 		if !ltr {
 			off = 0

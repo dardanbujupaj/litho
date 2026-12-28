@@ -105,15 +105,19 @@ func (d *document) averageWidth(face string) (float64, bool) {
 //     Times New Roman 10 with the East Asian theme face SimSun, prints
 //     lines of 3, 7 and 11 leading spaces 5 points a space.
 func (d *document) balancedSpaces(props runProps, st *css.Style) (float64, bool) {
-	if !d.settings.balanceSpaces {
-		return 0, false
-	}
 	face := props.fonts.eastAsia
-	if strings.TrimSpace(face) == "" {
-		face = props.fonts.ascii
-	}
-	avg, ok := d.averageWidth(face)
-	if !ok {
+	avg := halfWidth
+	switch {
+	case d.settings.balanceSpaces:
+		if strings.TrimSpace(face) == "" {
+			face = props.fonts.ascii
+		}
+		w, ok := d.averageWidth(face)
+		if !ok {
+			return 0, false
+		}
+		avg = w
+	case !d.halfSpaces(face):
 		return 0, false
 	}
 	sp := d.textWidth(" ", st)
@@ -121,6 +125,33 @@ func (d *document) balancedSpaces(props runProps, st *css.Style) (float64, bool)
 		return 0, false
 	}
 	return float64(avg*st.FontSize) - sp, true
+}
+
+// halfSpaces reports whether Word balances the spaces of text whose East
+// Asian face is face, "" for none, against half an em: in a document of the
+// layout of Word 97 and earlier ([word97Settings]) that names no East Asian
+// face there, or one of half-width letters.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf: each space of a run of two or more prints half an em wide
+//     in Times New Roman, Arial, Calibri, Tahoma and Courier New in the 40
+//     documents of the work set that state none of noultrlspc, dntblnsbdb,
+//     nospaceforul and expshrtn, and at its own width in the 26 that state
+//     them. 391/391002.rtf and 666/666087.rtf state none, name Times New
+//     Roman the default East Asian font (stshfdbch) and widen no space.
+func (d *document) halfSpaces(face string) bool {
+	if !d.settings.word97 || d.settings.balanceSpaces {
+		return false
+	}
+	if face = strings.TrimSpace(face); face == "" {
+		return true
+	}
+	if _, latin := averageWidths[strings.ToLower(face)]; latin {
+		return false
+	}
+	avg, ok := d.averageWidth(face)
+	return ok && avg == halfWidth
 }
 
 // splitSpaceRuns returns the pieces of t: its runs of two spaces or more

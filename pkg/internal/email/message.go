@@ -108,9 +108,11 @@ func (a Address) String() string {
 
 // Section is a piece of a body.
 type Section struct {
-	// HTML is an HTML document, Text a plain text, Picture the name in the
-	// message's [Message.Files] of a picture shown in place. One is set.
+	// HTML is an HTML document, RTF a rich text, Text a plain text, Picture
+	// the name in the message's [Message.Files] of a picture shown in place.
+	// One is set. An RTF is the only section of its body.
 	HTML, Text, Picture string
+	RTF                 []byte
 	// Name is the name of the picture's file.
 	Name string
 	// Flowed marks a Text in the flowed format, whose lines ending in a

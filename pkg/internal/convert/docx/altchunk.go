@@ -15,10 +15,13 @@ import (
 	"golang.org/x/text/encoding/charmap"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/html"
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/convert/rtf"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -37,7 +40,7 @@ const (
 	maxChunkDepth = html.MaxTreeDepth
 )
 
-// maxWordChunks caps the WordprocessingML chunks a conversion imports,
+// maxWordChunks caps the WordprocessingML and RTF chunks a conversion imports,
 // those nested in a chunk included. Anti-DoS guard, not spec-mandated:
 // each opens and parses a package of its own, and a body can name one
 // part from thousands of altChunk elements; a generated document merges
@@ -49,9 +52,10 @@ const maxWordChunks = 32
 // application/xhtml+xml or text/html, or an .htm, .html or .xhtml name)
 // becomes WordprocessingML paragraphs and tables that flow in the body
 // with the document's page geometry and styles, as Word imports it; a
-// WordprocessingML document flows in the same way ([document.wordChunk]);
-// a plain text part becomes paragraphs, one a line ([textChunk]). A chunk
-// of another kind (MHTML, RTF) is left out with a warning that names it.
+// WordprocessingML or an RTF document flows in the same way
+// ([document.wordChunk]); a plain text part becomes paragraphs, one a line
+// ([textChunk]). A chunk of another kind (MHTML) is left out with a warning
+// that names it.
 //
 // The HTML becomes what Word's import makes of it: a heading h1 to h6 a
 // paragraph of the document's heading 1 to 6 style, a p or a pre one in
@@ -68,7 +72,7 @@ const maxWordChunks = 32
 //   - litho/docx: altchunks prints its HTML chunk's h2 in the document's
 //     Heading 2 style, its p in Times New Roman 12 points, its list items
 //     and table cells in Calibri 11 points (Normal), the table's cells
-//     boxed; its RTF chunk prints too, which litho leaves out.
+//     boxed.
 func (d *document) altChunk(s *story, c *cond, e *ooxml.Element, depth int, out *[]blockNode) {
 	id, _ := e.AttrNS(ooxml.NSR, "id")
 	rel, ok := d.pkg.RelationshipByID(d.ctx, s.part, id)
@@ -77,8 +81,8 @@ func (d *document) altChunk(s *story, c *cond, e *ooxml.Element, depth int, out 
 		return
 	}
 	kind := chunkKind(d.pkg.ContentType(rel.Target), rel.Target)
-	if kind == "WordprocessingML" {
-		d.wordChunk(s, c, rel.Target, depth, out)
+	if kind == "WordprocessingML" || kind == "RTF" {
+		d.wordChunk(s, c, kind, rel.Target, depth, out)
 		return
 	}
 	if kind != "HTML" && kind != "plain text" {
@@ -226,12 +230,49 @@ func (d *document) htmlChunk(data []byte) *ooxml.Element {
 	return hb.body
 }
 
-// wordChunk imports the WordprocessingML document of part name, a chunk
-// (17.17.2.1 altChunk), in place: the paragraphs and tables of its body
+// chunkPackage opens the document of part name, a chunk of kind, and returns
+// its package and its main part, false after a warning for one that does not
+// open.
+func (d *document) chunkPackage(kind, name string) (*ooxml.Package, string, bool) {
+	var pkg *ooxml.Package
+	var err error
+	if kind == "RTF" {
+		var data []byte
+		var warnings []typeset.Warning
+		if data, err = d.pkg.Read(name); err == nil {
+			// No name of the document starts so: an XML attribute has no control
+			// character.
+			pkg, warnings, err = rtf.OpenChunk(d.ctx, office.NewSource(data), "\x00rtf"+strconv.Itoa(d.wordChunks)+" ")
+		}
+		for _, w := range warnings {
+			d.warn(w.Code, w.Effect, "an imported RTF chunk: "+w.Message)
+		}
+	} else {
+		// The chunk's reads count against the document's package allowance.
+		pkg, err = d.pkg.OpenPart(d.ctx, name)
+	}
+	if err != nil {
+		if !d.stop(err) {
+			d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("an imported %s chunk does not open: %v", kind, err))
+		}
+		return nil, "", false
+	}
+	main, err := pkg.MainPart(d.ctx)
+	if err != nil || kind != "RTF" && !strings.Contains(pkg.ContentType(main), "wordprocessingml") {
+		d.warn(warn.ContentUnsupported, warn.Omitted, "an imported chunk without a WordprocessingML document is left out")
+		return nil, "", false
+	}
+	return pkg, main, true
+}
+
+// wordChunk imports the document of part name, a chunk of kind (17.17.2.1
+// altChunk), in place: the paragraphs and tables of its body
 // flow in the document's body under the document's styles and page
 // geometry, as Word merges a chunk that does not ask to keep its own
 // formatting, its pictures, links and lists read from its own package.
-// Its section properties, notes and comments are left out. Everything
+// Its notes are numbered on with the document's. Its section properties,
+// headers and footers are left out, and so are its comments, with a warning
+// where the document's are written. Everything
 // the chunk's blocks read from its package (pictures, charts, diagrams,
 // links, numbering, bound data, VML shape types) is read during the walk,
 // while the chunk's package stands in for the document's. A conversion
@@ -243,33 +284,29 @@ func (d *document) htmlChunk(data []byte) *ooxml.Element {
 //   - litho/docx: altchunks prints its DOCX chunk's heading in the
 //     document's Heading 1 style, its paragraphs and its table of Table
 //     Grid in the document's Normal, between the paragraphs around it.
-func (d *document) wordChunk(s *story, c *cond, name string, depth int, out *[]blockNode) {
+//   - litho/docx: altchunks prints its RTF chunk in the fonts, the sizes and
+//     the spacing the RTF states: Times New Roman of 11 points with 6 points
+//     after each paragraph.
+func (d *document) wordChunk(s *story, c *cond, kind, name string, depth int, out *[]blockNode) {
 	if d.wordChunks >= maxWordChunks {
-		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("imported WordprocessingML chunks past %d are left out", maxWordChunks))
+		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("imported WordprocessingML and RTF chunks past %d are left out", maxWordChunks))
 		return
 	}
 	d.wordChunks++
-	// The chunk's reads count against the document's package allowance.
-	pkg, err := d.pkg.OpenPart(d.ctx, name)
-	if err != nil {
-		if !d.stop(err) {
-			d.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("an imported WordprocessingML chunk does not open: %v", err))
-		}
-		return
-	}
-	main, err := pkg.MainPart(d.ctx)
-	if err != nil || !strings.Contains(pkg.ContentType(main), "wordprocessingml") {
-		d.warn(warn.ContentUnsupported, warn.Omitted, "an imported chunk without a WordprocessingML document is left out")
+	pkg, main, ok := d.chunkPackage(kind, name)
+	if !ok {
 		return
 	}
 	// The chunk's parts resolve against its own package: its
 	// relationships, pictures and numbering are its own.
 	keepPkg, keepMain, keepNum, keepPics := d.pkg, d.main, d.numbering, d.pictures
 	keepFoot, keepEnd, keepComments := d.footnotes, d.endnotes, d.comments
+	keepFootPart, keepEndPart := d.footnotesPart, d.endnotesPart
 	keepBound, keepTypes, keepTypeElems := d.bound, d.vmlTypes, d.vmlTypeElems
 	defer func() {
 		d.pkg, d.main, d.numbering, d.pictures = keepPkg, keepMain, keepNum, keepPics
 		d.footnotes, d.endnotes, d.comments = keepFoot, keepEnd, keepComments
+		d.footnotesPart, d.endnotesPart = keepFootPart, keepEndPart
 		// The bindings the chunk resolved count against the document's.
 		keepBound.count, keepBound.warned = d.bound.count, d.bound.warned
 		d.bound, d.vmlTypes, d.vmlTypeElems = keepBound, keepTypes, keepTypeElems
@@ -293,6 +330,12 @@ func (d *document) wordChunk(s *story, c *cond, name string, depth int, out *[]b
 		}
 	}
 	d.numbering = d.parseNumbering(numPart, numRoot)
+	if !d.chunkNotes(main) {
+		return
+	}
+	if keepComments != nil && pkg.RelatedPart(d.ctx, main, ooxml.RelComments) != "" {
+		d.warn(warn.ContentUnsupported, warn.Omitted, "the comments of an imported chunk are not written")
+	}
 	if stylesPart := pkg.RelatedPart(d.ctx, main, ooxml.RelStyles); stylesPart != "" {
 		stylesRoot, err := d.part(stylesPart)
 		if err != nil && d.stop(err) {
@@ -306,9 +349,26 @@ func (d *document) wordChunk(s *story, c *cond, name string, depth int, out *[]b
 		d.warn(warn.ContentUnsupported, warn.Omitted, "an imported chunk without a document body is left out")
 		return
 	}
-	cs := &story{part: main, fields: s.fields, note: s.note}
+	cs := &story{part: main, fields: s.fields, note: s.note, inNote: s.inNote}
 	d.blocksInto(cs, c, body, depth+1, out)
 	d.closeChunk(cs, c, body, depth, out)
+}
+
+// chunkNotes reads the notes of the chunk whose main part is main, false when
+// the conversion stops. The separators of the document's notes stay.
+func (d *document) chunkNotes(main string) bool {
+	notice, blank := d.footNotice, d.blankSeparator
+	defer func() { d.footNotice, d.blankSeparator = notice, blank }()
+	var err error
+	d.footnotesPart = d.pkg.RelatedPart(d.ctx, main, ooxml.RelFootnotes)
+	if d.footnotes, err = d.readNotes(d.footnotesPart, "footnote"); err != nil {
+		return !d.stop(err)
+	}
+	d.endnotesPart = d.pkg.RelatedPart(d.ctx, main, ooxml.RelEndnotes)
+	if d.endnotes, err = d.readNotes(d.endnotesPart, "endnote"); err != nil {
+		return !d.stop(err)
+	}
+	return true
 }
 
 // chunkStyles adds to the document's styles those of the styles part

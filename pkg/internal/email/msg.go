@@ -613,8 +613,10 @@ func (w *walker) itemBody(o *object, internet string) error {
 		return err
 	}
 	var rich richText
+	var rtf []byte
 	if len(compressed) > 0 {
-		rtf, ok := decompressRTF(compressed, w.MaxTextBytes-w.taken)
+		var ok bool
+		rtf, ok = decompressRTF(compressed, w.MaxTextBytes-w.taken)
 		if err := w.takeText(len(rtf)); err != nil {
 			return err
 		}
@@ -630,6 +632,11 @@ func (w *walker) itemBody(o *object, internet string) error {
 		return nil
 	}
 
+	if _, pgp := armored(Section{Text: rich.text}); rich.source == rtfOwn && !pgp && (rich.pictures || strings.TrimSpace(rich.text) != "") {
+		w.m.Body = []Section{{RTF: rtf}}
+		return nil
+	}
+
 	plain, err := o.text(propBody)
 	if err != nil {
 		return err
@@ -642,9 +649,6 @@ func (w *walker) itemBody(o *object, internet string) error {
 	}
 	if strings.TrimSpace(plain) == "" {
 		return nil
-	}
-	if rich.source == rtfOwn {
-		w.warn(warn.ContentUnsupported, warn.Approximated, "the message is in rich text: it prints as plain text, without its formatting")
 	}
 	w.m.Body = []Section{{Text: plain}}
 	return nil

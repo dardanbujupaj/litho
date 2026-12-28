@@ -101,6 +101,7 @@ func TestConvert_MissingFontsByFormat(t *testing.T) {
 	}{
 		{"docx", formatDOCX, docx, []models.MissingFont{calibri, gill}},
 		{"odt", formatODT, odt, []models.MissingFont{calibri, gill}},
+		{"rtf", formatRTF, `{\rtf1{\fonttbl{\f0 Calibri;}{\f1 Gill Sans MT;}{\f2 Unused Face;}}\f0 a\par\f1 b}`, []models.MissingFont{calibri, gill}},
 		{"ods", formatODS, ods, []models.MissingFont{calibri, gill}},
 		{"odp", formatODP, odp, []models.MissingFont{calibri, gill}},
 		{"html", formatHTML, html, []models.MissingFont{calibri, gill}},

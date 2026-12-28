@@ -218,6 +218,11 @@ type Limits struct {
 	// OOXML file and a flat OpenDocument file are no packages: they are
 	// read whole, and the bound is their size.
 	//
+	// For an RTF file it bounds the file but for the data of its pictures and
+	// embedded objects, within MaxConvertOutputBytes for the whole of it as
+	// for a package. Like a package, one past a sixty-fourth of
+	// MaxConvertMemoryBytes lies in a temporary file.
+	//
 	// For an email it bounds the text of the bodies, decoded, those of the
 	// messages it forwards included; its pictures and files do not count.
 	// MaxConvertOutputBytes bounds the source, to 1 GiB at most, and it is

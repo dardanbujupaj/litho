@@ -95,14 +95,14 @@ const (
 	// JPEG XL, and inside a document JPEG 2000 and CUR, inside an
 	// OpenDocument one ICO too, or an unknown one. WMF and EMF pictures are drawn. It is left out; the message names
 	// the format when known. HTML,
-	// Markdown, DOCX, ODT, XLSX, ODS, PPTX and ODP report it.
+	// Markdown, DOCX, ODT, RTF, XLSX, ODS, PPTX and ODP report it.
 	//
 	// Its effect is always [EffectOmitted].
 	WarningPictureFormatUnsupported ConvertWarningCode = "picture-format-unsupported"
 	// WarningPictureMissing is a picture whose data the file does not hold:
 	// a picture linked outside the file, which is never fetched, a part
 	// that is absent or does not read, a picture fill or bullet with no
-	// picture. It is left out. DOCX, ODT, XLSX, ODS, PPTX and ODP report it.
+	// picture. It is left out. DOCX, ODT, RTF, XLSX, ODS, PPTX and ODP report it.
 	//
 	// Its effect is always [EffectOmitted].
 	WarningPictureMissing ConvertWarningCode = "picture-missing"
@@ -116,7 +116,7 @@ const (
 	// WarningChartNoCache is a chart series whose file stores no cached
 	// values for it. It prints empty, unless the spreadsheet that holds the
 	// chart gives the values of the cells its range names. Saving the file
-	// again in its office suite stores the values. DOCX, ODT, XLSX, ODS,
+	// again in its office suite stores the values. DOCX, ODT, RTF, XLSX, ODS,
 	// PPTX and ODP report it.
 	//
 	// Its effect is always [EffectOmitted].
@@ -124,7 +124,7 @@ const (
 	// WarningPartMalformed is a part of an Office package that is missing
 	// or does not parse: a sheet, a slide, a chart, notes, a header, a
 	// theme, the styles, a formula. The part is left out, prints empty or a
-	// default stands in, as the message says. DOCX, ODT, XLSX, ODS, PPTX
+	// default stands in, as the message says. DOCX, ODT, RTF, XLSX, ODS, PPTX
 	// and ODP report it; a main part that does not parse fails the
 	// conversion with [github.com/gotenberg/litho/pkg/pdf.ErrConvertMalformed]
 	// instead.
@@ -145,13 +145,13 @@ const (
 	// [github.com/gotenberg/litho/pkg/pdf.WithFormFields] asked to become a
 	// field that prints as it shows, without one: a control that breaks across
 	// pages or shows nothing, and a sheet's control a page cuts or that is
-	// turned. DOCX, ODT, XLSX and ODS report it.
+	// turned. DOCX, ODT, RTF, XLSX and ODS report it.
 	//
 	// Its effect is always [EffectApproximated]: the control prints.
 	WarningFormFieldOmitted ConvertWarningCode = "form-field-omitted"
 	// WarningLinkUnresolved is an internal link to an anchor no element
 	// has. Its text prints, without a link; the message names the target.
-	// HTML, Markdown, DOCX and ODT report it.
+	// HTML, Markdown, DOCX, ODT and RTF report it.
 	//
 	// Its effect is always [EffectApproximated]: the text prints, and the
 	// source holds no target for the link.
@@ -169,7 +169,7 @@ const (
 	// leave no room, a vertical alignment, a fit to a page count, the
 	// borders of a header, a header, footer or page-margin box that does
 	// not lay out. The message says what printed instead. HTML, Markdown,
-	// DOCX, ODT, XLSX, ODS and CSV report it.
+	// DOCX, ODT, RTF, XLSX, ODS and CSV report it.
 	//
 	// Its effect is [EffectApproximated] for a page size, margins, an
 	// alignment, a fit or a decoration printed otherwise, and

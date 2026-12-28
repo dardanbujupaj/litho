@@ -140,8 +140,10 @@ func pageEnd(b *box) string {
 // namesDiffer reports siblings a and b meeting at a class A break point
 // whose page values differ, which forces a page break between them (CSS
 // Page 3, 4.1).
+//
+// A box of css.Office.ContinuesPage continues on a's page.
 func namesDiffer(a, b *box) bool {
-	return pageApplies(a) && pageApplies(b) && pageEnd(a) != pageStart(b)
+	return !b.st.ContinuesPage && pageApplies(a) && pageApplies(b) && pageEnd(a) != pageStart(b)
 }
 
 // mark records that the forced break before owner starts page p on a page

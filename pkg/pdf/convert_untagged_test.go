@@ -45,6 +45,7 @@ func untaggedCases(t *testing.T) []untaggedCase {
 		{"markdown", formatMarkdown, []byte("# One\n\nSome *text* and [a link](https://example.com/).\n\n" + strings.Repeat("- item\n", 90) + "\n## Two\n\nMore.\n"), 20},
 		{"docx", formatDOCX, testDOCX(t), 2},
 		{"odt", formatODT, targetODT(t), 1},
+		{"rtf", formatRTF, []byte(`{\rtf1 One{\field{\*\fldinst HYPERLINK "https://example.com/"}{\fldrslt link}}\page two}`), 1},
 		{"csv", formatCSV, []byte(csv.String()), 100},
 		{"xlsx", formatXLSX, testXLSX(t), 3},
 		{"ods", formatODS, []byte(outputODS(3)), 3},

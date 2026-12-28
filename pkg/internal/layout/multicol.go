@@ -93,6 +93,9 @@ type mcolData struct {
 	xs, ws, gaps []float64
 	// sets are the column sets and spanners in order.
 	sets []*colSet
+	// outer holds the exclusions the columns' lines keep clear of
+	// ([bfc.outer]).
+	outer []floatRect
 }
 
 // colSet is a column set of a container, or one of its spanners.
@@ -555,6 +558,9 @@ func (multicolFormatter) layout(e *engine, b *box, cb cblock, bc *bfc, cursor fl
 		d.n, d.w, d.xs, d.ws, d.gaps = len(xs), slices.Max(ws), xs, ws, gaps
 		w = d.w
 	}
+	if b.mc != nil {
+		d.outer = b.mc.outer
+	}
 	b.mc = d
 	limit := math.Inf(1)
 	if cb.hDefinite {
@@ -854,8 +860,8 @@ func (e *engine) layoutColumns(b *box, s *colSet, cb cblock, ctx *colCtx) float6
 	defer func() { e.cols, e.noPaginate = saved, savedN }()
 	ctx.of(ctx.start)
 	own := &bfc{}
-	if b.mc.xs != nil {
-		own.cols, own.mcol = ctx, b.mc
+	if b.mc.xs != nil || len(b.mc.outer) > 0 {
+		own.cols, own.mcol, own.outer = ctx, b.mc, b.mc.outer
 	}
 	mc := &marginState{kept: true}
 	var end float64
@@ -913,7 +919,14 @@ func (e *engine) layoutMonolithicAbs(kids []*box, depth int, in bool) {
 // included, as [colCtx.consumed] counts them. in reports kids inside such
 // a containing block. Under [css.Style.WriterLines] a run of sibling
 // paragraphs each avoiding a break after it, and the one it keeps with,
-// counts whole as well ([writerKeepRun]).
+// counts whole as well ([writerKeepRun]). A float of css.Office.WordAnchor
+// counts from the top of its paragraph.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 247/247738.rtf: in a balanced section of two columns, Word
+//     keeps the text of 170 points beside a framed picture of 200, placed
+//     over the second column, in the first one.
 func tallestAvoid(kids []*box, depth int, in bool) float64 {
 	t := writerKeepRun(kids)
 	for _, k := range kids {
@@ -921,6 +934,10 @@ func tallestAvoid(kids []*box, depth int, in bool) float64 {
 			break
 		}
 		if !k.laidOut || k.fixed || k.mc != nil || k.abs && (!in || k.st.Position != css.Absolute) {
+			continue
+		}
+		if a := k.st.WordAnchor; a.Set && k.float != css.FloatNone {
+			t = max(t, max(a.Y, 0)+k.borderH())
 			continue
 		}
 		if v := k.st.BreakInside; v == css.InsideAvoid || v == css.InsideAvoidColumn {

@@ -20,6 +20,9 @@ func formODT() string {
 		`</form:form></office:forms><text:p>Name: `+ctl("c1")+` Agree: `+ctl("c2")+`</text:p>`)
 }
 
+// formRTF holds a text form field and a checked check box.
+const formRTF = `{\rtf1 Name: {\field{\*\fldinst FORMTEXT {\*\formfield{\fftype0{\*\ffname name}}}}{\fldrslt Ada}} Agree: {\field{\*\fldinst FORMCHECKBOX {\*\formfield{\fftype1\ffres1{\*\ffname agree}}}}{\fldrslt }}\par}`
+
 // TestConvert_FormFields checks that WithFormFields writes the controls of
 // a DOCX and an ODT source as form fields a reader reads back, and that
 // without it a conversion holds no form.
@@ -38,6 +41,11 @@ func TestConvert_FormFields(t *testing.T) {
 			{Name: "name", Value: "Ada", Type: models.FormFieldText},
 			{Name: "agree", Value: "Yes", Type: models.FormFieldCheckbox},
 		}},
+		{"RTF", FromRTF(strings.NewReader(formRTF), fonts, WithFormFields(true)), []models.FormField{
+			{Name: "name", Value: "Ada", Type: models.FormFieldText},
+			{Name: "agree", Value: "Yes", Type: models.FormFieldCheckbox},
+		}},
+		{"RTF without the option", FromRTF(strings.NewReader(formRTF), fonts), nil},
 		{"DOCX without the option", FromDOCX(bytes.NewReader(docx), fonts), nil},
 		{"ODT without the option", FromODT(strings.NewReader(formODT()), fonts, WithFormFields(false)), nil},
 	} {

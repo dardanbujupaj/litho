@@ -368,6 +368,12 @@ func (d *document) linkPlaceholder(st *css.Style, w, h float64) *layout.Node {
 // properties carry; one its properties mark decorative is an artifact
 // (ISO 32000-1, 14.8.2.2.2). A picture described nowhere stays a Figure
 // without one: the source holds nothing to say about it.
+//
+// # Corpus evidence
+//
+//   - litho/docx images-crop-transform: Word strokes the 3 point line of an
+//     inline picture of rounded corners 1.5 points outside its extent on
+//     every side, and leaves the line of text as it is without it.
 func (d *document) picture(s *story, ref ooxml.PictureRef, st *css.Style, w, h float64, alt string) *layout.Node {
 	if alt == "" {
 		alt = ref.Descr
@@ -403,7 +409,9 @@ func (d *document) picture(s *story, ref ooxml.PictureRef, st *css.Style, w, h f
 		return nil
 	}
 	if ref.Props != nil {
-		pic = ooxml.Framed(pic, ooxml.ParseGeometry(ref.Props), ooxml.ParseShapeStyle(ref.Props, nil, d.theme))
+		// Word draws the line outside the picture, taking no room for it.
+		ss := ooxml.ParseShapeStyle(ref.Props, nil, d.theme)
+		pic = ooxml.Framed(pic, ooxml.ParseGeometry(ref.Props), ss, ss.LineWidth/2)
 	}
 	ps := d.inlineCopy(st)
 	ps.Display = css.Inline
@@ -1144,7 +1152,7 @@ func (d *document) textBox(s *story, content *ooxml.Element, w, h float64, ss oo
 	}
 	var kids []*layout.Node
 	if content != nil {
-		ts := &story{part: s.part, fields: s.fields, note: s.note}
+		ts := &story{part: s.part, fields: s.fields, note: s.note, inNote: s.inNote}
 		d.nested++
 		// The box's text lies on the box, not on the shading of the
 		// paragraph that anchors it.

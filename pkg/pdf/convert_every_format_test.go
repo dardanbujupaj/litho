@@ -141,6 +141,17 @@ var everyFormats = []everyFormat{
 		},
 	},
 	{
+		constructor: "FromRTF",
+		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatRTF, r, o...) },
+		pages: func(_ *testing.T, n int) []byte {
+			return []byte(`{\rtf1\ansi\deff0{\fonttbl{\f0 Times New Roman;}}` + repeated(n, "", `\pard\pagebb page%d\par`) + `}`)
+		},
+		empty: func(*testing.T) []byte { return []byte(`{\rtf1\ansi}`) },
+		described: func(*testing.T) []byte {
+			return []byte(`{\rtf1\ansi\deflang1031{\info{\title T}{\author A}{\subject S}{\keywords k1, k2}}x}`)
+		},
+	},
+	{
 		constructor: "FromXLSX",
 		from:        func(r io.Reader, o ...ConvertOption) *Conversion { return fromFormat(formatXLSX, r, o...) },
 		encrypt:     encryptOOXML,
@@ -792,7 +803,8 @@ func TestConvert_SameMetadataInEveryFormat(t *testing.T) {
 			}
 			m := properties(convert(f.described(t), WithDefaultLanguage("fr")))
 			for key, want := range map[string]string{"Title": "T", "Author": "A", "Subject": "S", "Keywords": "k1, k2", "Language": "de"} {
-				if m[key] != want && !slices.Contains(f.lacks, key) {
+				// RTF names a language with its region alone.
+				if m[key] != want && (key != "Language" || !strings.HasPrefix(m[key], want+"-")) && !slices.Contains(f.lacks, key) {
 					t.Errorf("%s %q, want %q", key, m[key], want)
 				}
 			}

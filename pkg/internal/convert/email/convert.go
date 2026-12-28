@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	htmlconv "github.com/gotenberg/litho/pkg/internal/convert/html"
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	rtfconv "github.com/gotenberg/litho/pkg/internal/convert/rtf"
 	mail "github.com/gotenberg/litho/pkg/internal/email"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -292,25 +294,41 @@ func (c *converter) lay(ctx context.Context, m *mail.Message, parent *typeset.St
 	return c.append(body, parent), nil
 }
 
+// richText returns the rich text the body of m is, nil for another body.
+func richText(m *mail.Message) []byte {
+	if len(m.Body) != 1 {
+		return nil
+	}
+	return m.Body[0].RTF
+}
+
 // body lays the body of m out, top points below the top of its first page.
 func (c *converter) body(ctx context.Context, m *mail.Message, top float64) (*typeset.Document, htmlconv.Area, error) {
-	src, err := bodyHTML(ctx, m)
-	if err != nil {
-		return nil, htmlconv.Area{}, err
-	}
 	setup := c.o.Page
 	files := m.Files(ctx)
 	setup.Resources = files
+	var src string
+	var warnings []typeset.Warning
+	var err error
+	if rich := richText(m); rich != nil {
+		src, setup.Resources, warnings, err = rtfconv.HTML(ctx, office.NewSource(rich))
+	} else {
+		src, err = bodyHTML(ctx, m)
+	}
+	if err != nil {
+		return nil, htmlconv.Area{}, err
+	}
 	if len(m.Body) == 1 {
 		setup.BaseURL = baseURL(m.Body[0].Base)
 	}
 	if m.Lang != "" {
 		setup.DefaultLang = m.Lang
 	}
-	doc, area, err := c.html(ctx, src, setup, htmlconv.Inset{Style: bodyStyle, Top: top, File: files.Path})
+	doc, area, err := c.html(ctx, src, setup, htmlconv.Inset{Style: bodyStyle, Top: top, File: files.Path, Metafiles: true})
 	if err != nil {
 		return nil, area, fmt.Errorf("laying out the body of the message: %w", err)
 	}
+	doc.Warnings = slices.Concat(warnings, doc.Warnings)
 	if doc.Metadata.Lang != "" && c.doc.Metadata.Lang == "" {
 		c.doc.Metadata.Lang = doc.Metadata.Lang
 	}

@@ -43,41 +43,46 @@ func (e *engine) officeStep(st *css.Style, lang string) float64 {
 // nextStop returns the stop a tab at offset at goes to in the Office container
 // root (ECMA-376 Part 1, 17.3.1.37 and 17.15.1.25; ODF 1.3 Part 3, 17.8
 // and 20.389): the first custom stop, bar stops aside, whose position lies
-// past at, else the first multiple of the default interval past both at and
-// the last custom stop, a left stop, counted from the margin box's start
-// edge under css.Office.TabFromMargin. ok is false when there is no stop: a
-// zero interval past the custom stops.
+// past at, else the first multiple of the default interval, counted from
+// css.Office.TabOrigin, past both at and the last custom stop, a left stop.
+// The stop of a hanging indent is one like the others, but in a paragraph
+// of stops of its own it takes the place of no default stop. custom
+// tells the first from the second; ok is false when there is no stop: a zero
+// interval past the custom stops.
 //
 // # Corpus evidence
 //
 //   - libreoffice/docx ooxmlexport/fdo76591.docx: in a paragraph of a left
 //     indent of 90 points and a first line of 54, Word sets the text after
 //     the third tab 324 points from the margin, nine intervals of 36.
-func (e *engine) nextStop(root *box, at float64) (css.TabStop, bool) {
-	last := 0.0
-	for _, ts := range root.st.TabStops {
-		if ts.Align == css.TabBar || !numeric.NonNegative(ts.Pos) || math.IsInf(ts.Pos, 1) {
+//   - govdocs/rtf 305/305468.rtf: "23.", a tab and "Dan Bart" in a
+//     paragraph of a hanging indent of 144 points and a stop 72 points
+//     before the margin prints the name at the default stop, 36 points from
+//     the margin; 312/312122.rtf: without a stop, such a tab goes to the
+//     indent.
+func (e *engine) nextStop(root *box, at float64) (ts css.TabStop, custom, ok bool) {
+	last, indent := root.st.TabOrigin, math.Inf(1)
+	for _, ts = range root.st.TabStops {
+		if ts.Align == css.TabBar || !(ts.Pos >= min(0, root.st.TabOrigin)) || math.IsInf(ts.Pos, 1) {
 			continue
 		}
-		if ts.Pos > at+eps {
-			return ts, true
+		switch {
+		case ts.Indent && ts.Pos > at+eps:
+			indent = ts.Pos
+		case ts.Pos > at+eps && indent < ts.Pos:
+			return css.TabStop{Pos: indent}, true, true
+		case ts.Pos > at+eps:
+			return ts, true, true
+		case !ts.Indent:
+			last = max(last, ts.Pos)
 		}
-		last = max(last, ts.Pos)
 	}
 	step := e.officeStep(root.st, root.lang)
 	if step <= eps {
-		return css.TabStop{}, false
+		return css.TabStop{Pos: indent}, true, !math.IsInf(indent, 1)
 	}
-	indent := 0.0
-	if root.st.TabFromMargin {
-		side := css.Left
-		if root.st.Direction == css.RTL {
-			side = css.Right
-		}
-		indent = root.m[side] + root.bd[side] + root.pd[side]
-	}
-	base := max(at, last) + indent
-	return css.TabStop{Pos: float64((math.Floor(base/step+eps)+1)*step) - indent}, true
+	base := max(at, last) - root.st.TabOrigin
+	return css.TabStop{Pos: min(indent, root.st.TabOrigin+float64((math.Floor(base/step+eps)+1)*step))}, false, true
 }
 
 // absoluteStop returns the stop an absolute tab abs of the block
@@ -121,7 +126,7 @@ func absoluteStop(root *box, abs css.AbsoluteTab) css.TabStop {
 // css.Office.TabOverMargin takes the tab to it.
 func (e *engine) officeTab(root *box, p *ifcPara, w []float64, i int, at, lineEnd float64) (float64, bool) {
 	abs := p.infos[p.p.RunOf(i)].box.st.AbsoluteTab
-	ts, ok := e.nextStop(root, at)
+	ts, custom, ok := e.nextStop(root, at)
 	if abs.Set {
 		ts, ok = absoluteStop(root, abs), true
 	}
@@ -176,6 +181,11 @@ func (e *engine) officeTab(root *box, p *ifcPara, w []float64, i int, at, lineEn
 		return tw, false
 	}
 	if ts.Pos > lineEnd+eps {
+		if !custom && root.st.WordRules > 0 {
+			// Word moves a tab to a default stop past the line's end to the
+			// next line.
+			return max(min(tw, lineEnd-at), 0), true
+		}
 		if root.st.TabOverMargin {
 			p.tabs[i] = tabChoice{leader: ts.Leader, past: true}
 			return tw, false

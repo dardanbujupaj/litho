@@ -62,6 +62,24 @@ func marginDOCX(t testing.TB, ps pageSetup) []byte {
 	})
 }
 
+// marginRTF is [marginDOCX] as an RTF document.
+func marginRTF(ps pageSetup) string {
+	twips := func(v float64) int { return int(math.Round(v * 20)) }
+	var b strings.Builder
+	fmt.Fprintf(&b, `{\rtf1\paperw%d\paperh%d\margt%d\margr%d\margb%d\margl%d\headery720\footery720`,
+		twips(ps.w), twips(ps.h), twips(ps.margin[0]), twips(ps.margin[1]), twips(ps.margin[2]), twips(ps.margin[3]))
+	if ps.mirrored() {
+		b.WriteString(`\margmirror`)
+	}
+	if ps.bands {
+		b.WriteString(`{\header HEAD\par}{\footer FOOT\par}`)
+	}
+	for i := range 60 {
+		fmt.Fprintf(&b, ` line%d\par`, i)
+	}
+	return b.String() + "}"
+}
+
 // mirrored reports mirrored margins, asked for by an odd page usage.
 func (ps pageSetup) mirrored() bool { return strings.Contains(ps.more, "mirrored") }
 
@@ -272,6 +290,13 @@ var marginSources = []marginSource{
 		}
 		return FromODT(strings.NewReader(marginODT(ps)), o...)
 	}},
+	{"rtf", func(t *testing.T, ps pageSetup, opts ...MarginOption) *Conversion {
+		o := []WordProcessingOption{WithConvertFontDirs(convertFontDir(t))}
+		for _, m := range opts {
+			o = append(o, m)
+		}
+		return FromRTF(strings.NewReader(marginRTF(ps)), o...)
+	}},
 	{"xlsx", func(t *testing.T, ps pageSetup, opts ...MarginOption) *Conversion {
 		return FromXLSX(bytes.NewReader(marginXLSX(t, ps, "")), sheetOptions(t, opts)...)
 	}},
@@ -378,7 +403,7 @@ func TestConvert_MarginsOfTheHeader(t *testing.T) {
 // pages, and that it takes the place of a gutter.
 func TestConvert_MarginsOfMirroredPages(t *testing.T) {
 	t.Parallel()
-	for _, src := range marginSources[:2] {
+	for _, src := range marginSources[:3] {
 		ps := letterSetup()
 		ps.more = `<!--mirrored-->`
 		if src.name == "docx" {
@@ -484,6 +509,7 @@ func TestConvert_MarginsKeepThePageLimit(t *testing.T) {
 	for name, c := range map[string]*Conversion{
 		"docx": FromDOCX(bytes.NewReader(marginDOCX(t, letterSetup())), fonts, limits, margins),
 		"odt":  FromODT(strings.NewReader(marginODT(letterSetup())), fonts, limits, margins),
+		"rtf":  FromRTF(strings.NewReader(marginRTF(letterSetup())), fonts, limits, margins),
 		"xlsx": FromXLSX(bytes.NewReader(marginXLSX(t, letterSetup(), "")), fonts, limits, margins),
 		"ods":  FromODS(strings.NewReader(marginODS(letterSetup(), "")), fonts, limits, margins),
 	} {

@@ -154,8 +154,8 @@ func TestFields(t *testing.T) {
 		{`HYPERLINK "https://x.test/" \l "frag"`, "https://x.test/#frag"},
 		{` PAGEREF _Toc1 \h `, ""},
 	} {
-		if got := hyperlinkTarget(tc.instr); got != tc.want {
-			t.Errorf("hyperlinkTarget(%q) = %q, want %q", tc.instr, got, tc.want)
+		if got := ooxml.HyperlinkTarget(tc.instr); got != tc.want {
+			t.Errorf("HyperlinkTarget(%q) = %q, want %q", tc.instr, got, tc.want)
 		}
 	}
 	fld := func(instr, result string) string {

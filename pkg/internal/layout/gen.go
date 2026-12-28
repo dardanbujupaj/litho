@@ -760,7 +760,7 @@ func anonStyle(parent *css.Style) *css.Style {
 	// The Office paragraph properties reach the anonymous block that holds
 	// a paragraph's lines, as the inherited text properties do.
 	st.TabStops = parent.TabStops
-	st.TabFromMargin = parent.TabFromMargin
+	st.TabOrigin = parent.TabOrigin
 	st.MinLineHeight = parent.MinLineHeight
 	st.LineRule = parent.LineRule
 	st.WriterLines = parent.WriterLines

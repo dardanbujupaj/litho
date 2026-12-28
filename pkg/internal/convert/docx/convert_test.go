@@ -204,3 +204,14 @@ func TestOutline_MarkerThenSpace(t *testing.T) {
 		t.Errorf("title %q, want %q", got, "1.1 Section")
 	}
 }
+
+// TestConvert_BreakOpeningTheDocument: a page break before any text leaves
+// the first page empty, one that opens a later paragraph no empty line.
+func TestConvert_BreakOpeningTheDocument(t *testing.T) {
+	const broken = `<w:p><w:r><w:br w:type="page"/><w:t>b</w:t></w:r></w:p>`
+	for body, want := range map[string]int{broken: 2, `<w:p><w:r><w:t>a</w:t></w:r></w:p>` + broken: 2} {
+		if doc := convertBytes(t, docx(t, body, nil), office.Options{}); len(doc.Pages) != want {
+			t.Errorf("%d pages, want %d: %s", len(doc.Pages), want, body)
+		}
+	}
+}

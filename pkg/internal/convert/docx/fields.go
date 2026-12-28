@@ -44,6 +44,9 @@ type field struct {
 	// field reaches its display text ([buttonText]), which prints; lead
 	// while the white space before that text is still skipped.
 	shows, lead bool
+	// style is the style of the first run of the instruction that holds
+	// text, which a value the converter computes takes.
+	style *css.Style
 }
 
 // maxButtonHead caps the instruction read to find the display text of a
@@ -233,6 +236,9 @@ func (d *document) startResult(s *story, f *field, st *css.Style, sink *inlineSi
 	}
 	if v, ok := d.computeField(s, instr, f.lang, f.locked); ok {
 		f.computed = true
+		if f.style != nil {
+			st = f.style
+		}
 		sink.add(&layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{{Kind: layout.Text, Style: st, Text: v}}})
 		return
 	}
@@ -459,12 +465,12 @@ func capWords(s string) string {
 //     A, an ASK field whose cached result is "bar", B, a REF to its
 //     bookmark and C.
 func hiddenField(instr string) bool {
-	args := fieldArgs(instr)
+	args := ooxml.FieldArgs(instr)
 	return len(args) > 0 && (strings.EqualFold(args[0], "SET") || strings.EqualFold(args[0], "ASK"))
 }
 
 // fieldLink returns the target a field's result links to, "" for none: a
-// HYPERLINK's ([hyperlinkTarget]), and the bookmark a REF, PAGEREF or
+// HYPERLINK's ([ooxml.HyperlinkTarget]), and the bookmark a REF, PAGEREF or
 // NOTEREF field with the \h switch names (17.16.5.51, 17.16.5.45 and
 // 17.16.5.43: \h inserts a hyperlink to the bookmarked text), unless the
 // field lies in a link already, a table of contents entry's.
@@ -478,10 +484,10 @@ func hiddenField(instr string) bool {
 //     reaches 1.
 //   - poi/docx document/65099: the same.
 func fieldLink(instr string, sink *inlineSink) string {
-	if href := hyperlinkTarget(instr); href != "" {
+	if href := ooxml.HyperlinkTarget(instr); href != "" {
 		return href
 	}
-	args := fieldArgs(instr)
+	args := ooxml.FieldArgs(instr)
 	if len(args) < 2 || sink.inFrame() || !slices.Contains(args[2:], `\h`) {
 		return ""
 	}
@@ -490,70 +496,6 @@ func fieldLink(instr string, sink *inlineSink) string {
 		return "#" + args[1]
 	}
 	return ""
-}
-
-// hyperlinkTarget returns the target of a HYPERLINK field instruction
-// (17.16.5.25): its URL, "#" and its bookmark for a \l switch, "" for
-// another field.
-func hyperlinkTarget(instr string) string {
-	args := fieldArgs(instr)
-	if len(args) == 0 || !strings.EqualFold(args[0], "HYPERLINK") {
-		return ""
-	}
-	var url, loc string
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case `\l`:
-			if i+1 < len(args) {
-				loc = args[i+1]
-				i++
-			}
-		case `\o`, `\t`:
-			i++
-		default:
-			if !strings.HasPrefix(args[i], `\`) && url == "" {
-				url = args[i]
-			}
-		}
-	}
-	switch {
-	case url != "" && loc != "":
-		return url + "#" + loc
-	case url != "":
-		return url
-	case loc != "":
-		return "#" + loc
-	}
-	return ""
-}
-
-// fieldArgs splits a field instruction into its arguments, a quoted one
-// unquoted (17.16.1).
-func fieldArgs(instr string) []string {
-	var out []string
-	for i := 0; i < len(instr); {
-		switch instr[i] {
-		case ' ', '\t':
-			i++
-		case '"':
-			j := strings.IndexByte(instr[i+1:], '"')
-			if j < 0 {
-				out = append(out, instr[i+1:])
-				return out
-			}
-			out = append(out, instr[i+1:i+1+j])
-			i += j + 2
-		default:
-			j := strings.IndexAny(instr[i:], " \t")
-			if j < 0 {
-				out = append(out, instr[i:])
-				return out
-			}
-			out = append(out, instr[i:i+j])
-			i += j
-		}
-	}
-	return out
 }
 
 // pageFormat maps a pgNumType fmt (17.6.12) to a number format.

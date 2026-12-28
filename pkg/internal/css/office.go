@@ -32,8 +32,9 @@ package css
 // keep every space.
 type TabStop struct {
 	// Pos is the stop's position in points from the start edge of the
-	// container's content box, the paragraph's indent. It is finite and
-	// at least 0.
+	// containing block's content box, the edge the paragraph's indent is
+	// measured from. It is finite and at least 0, or [Office.TabOrigin]
+	// where that is less.
 	Pos float64
 	// Align says what the text after the tab, up to the next tab or the
 	// end of the line, aligns on the stop.
@@ -41,6 +42,10 @@ type TabStop struct {
 	// Leader fills the room the tab leaves, from the tab's start to the
 	// stop, with the leader's character repeated.
 	Leader TabLeader
+	// Indent marks the stop a hanging indent makes in a paragraph of stops
+	// of its own: with none of them past it, the default stops before it
+	// stay.
+	Indent bool
 }
 
 // TabAlign is the alignment of a [TabStop].
@@ -435,12 +440,6 @@ type Office struct {
 	// rules. No CSS property sets it; it sits in the padding after
 	// ExactOpenSides, to keep Style in its size class.
 	RubyRaised bool
-	// TabFromMargin counts the multiples of [Style.TabSize] that follow
-	// the stops of [Style.TabStops] from the start edge of the block
-	// container's margin box, a paragraph's margin, as Word counts them
-	// (ECMA-376 Part 1, 17.15.1.25), where they otherwise count from its
-	// content box, a paragraph's indent.
-	TabFromMargin bool
 	// RubyRaise is the raise of [Office.RubyRaised] in points. It is a
 	// float32, placed in the padding after ExactOpenSides, to keep Style
 	// in its size class.
@@ -521,6 +520,25 @@ type Office struct {
 	// TabOverMargin compatibility setting. It applies to the lines of a
 	// block container.
 	TabOverMargin bool
+	// FixedSpaceShrink is the share of its width a lone space wider than
+	// half an em, a monospaced font's, may give up on a line of any alignment, 0
+	// for none: the line takes one more word when it fits once the spaces
+	// after its last tab are that much narrower, and they shrink to fit. It
+	// applies to a block container.
+	FixedSpaceShrink float32
+	// TabOrigin is where the default tab stops of a block container of
+	// [Style.TabStops] count from, in points from the start edge of its
+	// content box, and the least position of its stops: negative where the
+	// container is indented from it, as Word counts both from the margin.
+	TabOrigin float64
+	// WrapSpaces breaks a line inside a run of spaces that passes its end,
+	// which otherwise hangs there: the first space past the end hangs, and
+	// the others start the next line. It applies to a block container.
+	WrapSpaces bool
+	// ContinuesPage starts a block container on the page the one before it
+	// ends on, though its [Style.Page] names another: the pages after that
+	// one take its name.
+	ContinuesPage bool
 	// RunAlign aligns the glyph runs of each line of the block container
 	// that sets it against the line's tallest run, under
 	// [Style.WordRules] and a line rule other than [LineRuleExact] (see
@@ -688,22 +706,26 @@ type Office struct {
 // 1, 20.4.3.4 ST_RelFromH; 17.3.1.11 framePr hAnchor), where a position
 // from the column counts from its own column.
 //
+// Frame marks a text frame (17.3.1.11 framePr), which the lines another
+// float pushes down stay beside.
+//
 // Mirror sets the float, on a left-hand page, where a mirror about the
 // vertical line MirrorX, counted as X is, puts its place on a right-hand
 // page: a float aligned inside or outside (17.18.107 ST_XAlign; 20.4.3.1
 // ST_AlignH), which X and AlignX place on a right-hand page.
 type WordAnchor struct {
-	Set             bool
 	X, Y            float64
 	AlignX, AlignY  float64
+	Rise            float64
+	MirrorX         float64
+	Set             bool
 	FromPage        bool
 	NoOverlap       bool
 	Writer          bool
-	Rise            float64
+	Frame           bool
 	FromFirstColumn bool
 	Mirror          bool
 	BreakPastArea   bool
-	MirrorX         float64
 }
 
 // WrapPoint is a point of an [Office.WrapPolygon], in fractions of the

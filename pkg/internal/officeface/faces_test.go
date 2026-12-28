@@ -26,6 +26,9 @@ func TestUnderline(t *testing.T) {
 		{"Times New Roman", false, 8, word, 0.75, 0.5, true},
 		{"Times New Roman", true, 12.5, word, 1.25, 1.25, true},
 		{"Arial", true, 11, word, 1.25, 1.25, true},
+		{"Times", false, 12, word, 1.25, 0.5, true},
+		{"HELVETICA", true, 11, word, 1.25, 1.25, true},
+		{"Courier", false, 8, word, 1.75, 0.25, true},
 		{"Georgia", false, 11, word, 1.0, 0.5, true},
 		// A line thinner than the grid is one step thick.
 		{"Candara", false, 9, word, 0.5, 0.25, true},

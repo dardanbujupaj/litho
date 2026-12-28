@@ -360,6 +360,9 @@ func (d *document) place(p placement, n *layout.Node, sink *inlineSink) {
 			// An alignment in the column needs the column's width, which
 			// the section's properties give.
 			d.pending = append(d.pending, pendingAnchor{n: n, st: st, p: p})
+		case fromPageH(p.relH) && d.inMargin && d.nested == 0 && d.inCell == 0:
+			// The page of a header or footer is known.
+			st.Left = css.Pts(hPos(d.page, p) - d.page.margin[css.Left] - d.page.gutter)
 		case p.alignH == "center":
 			st.Left = css.Dimension{Kind: css.Percent, Value: 0.5}
 		case p.alignH == "right" || p.alignH == "outside":
@@ -642,7 +645,7 @@ func (a pendingAnchor) resolveWord(s *section) {
 	p, st := a.p, a.st
 	left := s.margin[css.Left] + s.gutter
 	top := math.Abs(s.margin[css.Top])
-	ax, ay, brk := st.WordAnchor.AlignX, st.WordAnchor.AlignY, st.WordAnchor.BreakPastArea
+	was := st.WordAnchor
 	switch {
 	case p.simple:
 		st.WordAnchor = css.WordAnchor{Set: true, X: p.simpleX - left, Y: p.simpleY - top, FromPage: true, NoOverlap: p.noOverlap}
@@ -651,7 +654,7 @@ func (a pendingAnchor) resolveWord(s *section) {
 	default:
 		st.WordAnchor = css.WordAnchor{Set: true, X: hPos(s, p) - left, Y: vPos(s, p) - top, FromPage: true, NoOverlap: p.noOverlap}
 	}
-	st.WordAnchor.AlignX, st.WordAnchor.AlignY, st.WordAnchor.BreakPastArea = ax, ay, brk
+	st.WordAnchor.AlignX, st.WordAnchor.AlignY, st.WordAnchor.BreakPastArea, st.WordAnchor.Frame = was.AlignX, was.AlignY, was.BreakPastArea, was.Frame
 	if !p.simple && (p.alignH == "inside" || p.alignH == "outside") {
 		// Inside is the left edge of an odd page's area and the right
 		// edge of an even one's, outside the other (17.18.107 ST_XAlign,
@@ -1096,7 +1099,7 @@ func (d *document) frame(n *layout.Node, st *css.Style, pp paraProps) {
 //     Word prints a frame of hAnchor text, xAlign left and yAlign inline
 //     where its paragraph stands, the next paragraph below it.
 func (d *document) framePlaced(f *ooxml.Element) bool {
-	if f == nil || !d.pageAnchors() && !d.bandFrame(f) || d.inCell > 0 || hasAttr(f, "dropCap") && attrOr(f, "dropCap") != "none" {
+	if f == nil || !d.pageAnchors() && !d.bandFrame(f) && !d.bandTextFrame(f) || d.inCell > 0 || dropCap(f) {
 		return false
 	}
 	switch attrOr(f, "wrap") {
@@ -1115,6 +1118,13 @@ func (d *document) framePlaced(f *ooxml.Element) bool {
 		}
 	}
 	return false
+}
+
+// dropCap reports the properties f of a frame that hold a drop cap
+// (17.18.20 ST_DropCap), nil for no frame.
+func dropCap(f *ooxml.Element) bool {
+	v := attrOr(f, "dropCap")
+	return v != "" && v != "none"
 }
 
 // inlineFrame reports a text frame of the body of properties f, no drop
@@ -1149,6 +1159,21 @@ func (d *document) bandFrame(f *ooxml.Element) bool {
 	return d.inMargin && d.nested == 0 && d.inCell == 0 && attrOr(f, "vAnchor") != "text"
 }
 
+// bandTextFrame reports a text frame of properties f in a header or footer,
+// outside its tables and text boxes, that is positioned from its paragraph
+// (17.3.1.11 vAnchor text): it is placed there, across from the page, its
+// margins or the column, and the part's text runs beside it.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 493/493602.rtf, 763/763169.rtf: Word prints a footer's
+//     page number, a frame of xAlign center from the margin at its
+//     paragraph, in the middle of the page on the line of the empty
+//     paragraph after it, the footer one line tall.
+func (d *document) bandTextFrame(f *ooxml.Element) bool {
+	return d.inMargin && d.nested == 0 && d.inCell == 0 && attrOr(f, "vAnchor") == "text"
+}
+
 // sameFrame reports two frame properties that make one frame: the same
 // attributes with the same values (17.3.1.11: consecutive paragraphs
 // with identical frame properties are one text frame).
@@ -1172,6 +1197,88 @@ type frameGroup struct {
 	members []blockNode
 }
 
+// frameBox makes the one box Word draws around the paragraphs members of a
+// text frame of style frame when borders surround them, whatever their
+// indents: the borders of the first paragraph on its sides and its top, of
+// the last at its bottom, as tall as the frame, filled with the shading the
+// paragraphs share. It takes the borders and that shading off the
+// paragraphs. It returns nil for other frames and for those of vertical
+// text, whose paragraphs draw their own.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 247/247738.rtf: Word draws one shaded box, 11144 twips
+//     tall, around a frame of at least that height whose paragraphs have the
+//     same four borders and hanging indents of 0, 86 and 90 twips, and one
+//     around a frame of an empty paragraph and an indented one.
+//     714/714122.rtf: so does it where the first paragraph has no bottom
+//     border and the last no top one.
+func (d *document) frameBox(members []blockNode, frame *css.Style) *layout.Node {
+	border := func(b blockNode, side string) *borderSpec {
+		if b.info == nil {
+			return nil
+		}
+		if v := b.info.borders[side]; v != nil && v.Style != css.BorderNone {
+			return v
+		}
+		return nil
+	}
+	first, last := members[0], members[len(members)-1]
+	edges := [4]*borderSpec{css.Top: border(first, "top"), css.Right: border(first, "right"), css.Bottom: border(last, "bottom"), css.Left: border(first, "left")}
+	if frame.WritingMode != css.HorizontalTB || slices.Contains(edges[:], nil) {
+		return nil
+	}
+	shaded := true
+	for _, m := range members {
+		l, r := border(m, "left"), border(m, "right")
+		if l == nil || r == nil || *l != *edges[css.Left] || *r != *edges[css.Right] {
+			return nil
+		}
+		shaded = shaded && m.info.shaded && m.node.Style.BackgroundColor == first.node.Style.BackgroundColor && m.node.Style.BackgroundImage == first.node.Style.BackgroundImage
+	}
+	st := d.blockOf()
+	gap := [4]float64{css.Left: boxGapLeft, css.Right: boxGapRight}
+	height := 0.0
+	for side, b := range edges {
+		st.Border[side] = singleLine3D(b.Border)
+		st.Padding[side] = css.Pts(b.space + gap[side])
+		if css.Side(side) == css.Left || css.Side(side) == css.Right {
+			st.Margin[side] = css.Pts(-b.space - b.Width - gap[side])
+		} else {
+			height += b.space + b.Width
+		}
+	}
+	strokeBorders(&st)
+	st.BoxDecorationBreak = css.DecorationCloneAll
+	switch {
+	case frame.Height.Kind == css.Points:
+		st.Height = css.Pts(max(0, frame.Height.Value-height))
+	case frame.MinHeight.Kind == css.Points:
+		st.MinHeight = css.Pts(max(0, frame.MinHeight.Value-height))
+	}
+	if shaded {
+		from := first.node.Style
+		st.BackgroundColor = from.BackgroundColor
+		if from.BackgroundImage != "" {
+			setShadePattern(&st, from.BackgroundImage)
+		}
+	}
+	for _, m := range members {
+		ms := *m.node.Style
+		for _, side := range []css.Side{css.Left, css.Right} {
+			ms.Margin[side] = css.Pts(ms.Margin[side].Value + ms.Padding[side].Value + ms.Border[side].Width)
+		}
+		ms.Border, ms.Padding = [4]css.Border{}, [4]css.Dimension{}
+		if shaded {
+			ms.BackgroundColor, ms.BackgroundImage = css.Transparent, ""
+			m.info.shaded = false
+		}
+		m.info.borders = nil
+		m.node.Style = d.share(&ms)
+	}
+	return &layout.Node{Kind: layout.Element, Style: d.share(&st)}
+}
+
 // placeFrame makes the box of the text frame of properties f (17.3.1.11)
 // and places it as Word places a drawing that wraps the text
 // ([document.placeWord]): its left edge, where its paragraphs' text
@@ -1187,7 +1294,7 @@ type frameGroup struct {
 // wide as its text, at most its column. A frame that states a height
 // turns its paragraphs as their text direction dir says (17.3.1.41
 // textDirection), and that height is then the length of their lines,
-// whatever hRule says.
+// whatever hRule says. The text past an exact height is cut there.
 //
 // # Corpus evidence
 //
@@ -1208,6 +1315,8 @@ type frameGroup struct {
 //   - libreoffice/docx layout/tdf124423.docx: a frame anchored to the
 //     text has the top of its border y below the top of the paragraph
 //     after it, its text starting at its x, the border outside.
+//   - govdocs/rtf 668/668639.rtf: Word prints nothing of the line of 12
+//     point text of a frame exactly a twip high at the page's corner.
 //   - probe, docx: Word sets the text of a frame of x 2880 and y 2880
 //     naming no anchor at 216 points across and 218 down, x and y from
 //     the margins; one of yAlign bottom naming no vAnchor ends at the
@@ -1260,6 +1369,9 @@ func (d *document) placeFrame(f *ooxml.Element, dir string) *layout.Node {
 		switch rule := attrOr(f, "hRule"); {
 		case rule == "exact":
 			st.Height = css.Pts(ht)
+			// The borders of its paragraphs reach past its sides.
+			st.SetClipY()
+			st.OverflowClipMargin = css.ClipMargin{Box: css.ClipContentTopBottom}
 			p.h = ht
 		case turned:
 			// The height of a frame of turned text is the length of
@@ -1292,6 +1404,7 @@ func (d *document) placeFrame(f *ooxml.Element, dir string) *layout.Node {
 		return n
 	}
 	d.placeWord(p, n)
+	st.WordAnchor.Frame = true
 	if p.w == 0 {
 		switch p.alignH {
 		case "center":
@@ -1307,6 +1420,13 @@ func (d *document) placeFrame(f *ooxml.Element, dir string) *layout.Node {
 		case "bottom", "outside":
 			st.WordAnchor.AlignY = 1
 		}
+	}
+	if d.inMargin {
+		// The page of a header or footer is known, and its sections' ends
+		// place the drawings of the body alone.
+		last := len(d.pending) - 1
+		d.pending[last].resolveWord(d.page)
+		d.pending = d.pending[:last]
 	}
 	return n
 }
@@ -1380,6 +1500,24 @@ func (d *document) liftFramedGroups(n *layout.Node, st *css.Style) {
 		}
 	}
 	walk(n)
+}
+
+// holdsDrawing reports whether n holds a group in its lines or a drawing
+// placed out of them, which Word prints whole whatever the exact height of
+// the text frame that holds it.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/FDO78590.docx, ooxmlexport/Tdf147485.docx
+//     and libreoffice/rtf extras__rtfimport__fdo49892.rtf: Word prints the
+//     group a frame of an exact height holds past the frame's top and bottom.
+func (d *document) holdsDrawing(n *layout.Node) bool {
+	for _, k := range n.Children {
+		if _, ok := d.inlineGroups[k]; ok || k.Style != nil && k.Style.Position == css.Absolute || d.holdsDrawing(k) {
+			return true
+		}
+	}
+	return false
 }
 
 // liftGroups raises the groups liftFramedGroups recorded by the top

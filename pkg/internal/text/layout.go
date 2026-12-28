@@ -650,7 +650,8 @@ func (st *layoutState) resolve(style int, script language.Script, r rune) *Face 
 		}
 	}
 	fc := s.primary
-	if !st.covers(fc, r) {
+	hyphen := r == nonBreakingHyphen && s.style.Fallback.rule() != FallbackChromium && st.covers(fc, '-')
+	if !hyphen && !st.covers(fc, r) {
 		if sc := language.LookupScript(r); sc != language.Common && sc != language.Inherited && sc != language.Unknown {
 			script = sc
 		}
@@ -662,17 +663,31 @@ func (st *layoutState) resolve(style int, script language.Script, r rune) *Face 
 	return fc
 }
 
+// nonBreakingHyphen is U+2011. An office application draws the hyphen-minus
+// of the text's font for it.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 403/403815.rtf: Word draws the hyphens of "7-5/8 inches"
+//     in Calibri, and the lines they are on are as tall as the others;
+//     Carlito has neither U+2011 nor U+2010.
+const nonBreakingHyphen = '\u2011'
+
 // covers reports whether the parsed font of fc maps r to a glyph. In a
 // conversion that draws no colour glyph ([Fonts.WithPlainGlyphs]), a
 // colour face covers r only where that glyph has an outline to draw it
 // with: a character that draws nothing, a space, a joiner or a selector,
-// needs none.
+// needs none. The font covers a non-breaking hyphen with its hyphen, which
+// the shaper draws for it.
 func (st *layoutState) covers(fc *Face, r rune) bool {
 	ft := st.font(fc)
 	if ft == nil {
 		return false
 	}
 	gid, ok := ft.NominalGlyph(r)
+	if r == nonBreakingHyphen && (!ok || gid == 0) {
+		gid, ok = ft.NominalGlyph('\u2010')
+	}
 	if !ok || gid == 0 {
 		return false
 	}

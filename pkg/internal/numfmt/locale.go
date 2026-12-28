@@ -265,6 +265,18 @@ func localeOfLCID(id uint64) *localeData {
 	return nil
 }
 
+// LanguageOfLCID returns the language tag of the Windows locale identifier
+// id, "" for one the table lacks.
+func LanguageOfLCID(id int) string {
+	if id <= 0 {
+		return ""
+	}
+	if d := localeOfLCID(uint64(id)); d != nil {
+		return string(d.tag)
+	}
+	return ""
+}
+
 // LCID returns the Windows locale identifier a [$-LCID] tag names loc
 // with, false for a locale the table lacks.
 func LCID(loc models.Locale) (uint64, bool) {

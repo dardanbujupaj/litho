@@ -1,6 +1,10 @@
 package text
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/gotenberg/litho/pkg/internal/officeface"
+)
 
 // officeStyleWords are the words a Windows legacy family name ends in
 // past its typographic family, lower case and without hyphens: the weight
@@ -96,13 +100,32 @@ func (l *familyList) addOfficeStyled(name string) {
 	}
 }
 
+// addNamed appends the family name, one a source names, and its
+// metric-compatible aliases; under Office's names, those of the face Windows
+// draws it in first, and the faces of its style ([familyList.addOfficeStyled]).
+// The family of the exact name wins.
+func (l *familyList) addNamed(name string, office bool) {
+	if office {
+		if w := officeface.Substitute(familyKey(name)); w != "" {
+			l.add(familyKey(name))
+			l.addWithAliases(w)
+		}
+	}
+	l.addWithAliases(name)
+	if office {
+		l.addOfficeStyled(name)
+	}
+}
+
 // WithOfficeFamilies returns an index for one conversion of an Office
 // document: it matches and lays out as f, except that a family no face
 // answers to, whose name ends in a weight or width ([officeStyleWords]),
 // resolves as Windows resolves a legacy family name: to the face of that
 // typographic family and style, a static face or a named instance of a
 // variable font, or to that style of a metric-compatible alias of the
-// family. f is not modified. On an index WithOfficeFamilies returned, and
+// family; and that Times, Helvetica and Courier, where no face answers to
+// them, resolve to Times New Roman, Arial and Courier New, or to a clone of
+// one, before a clone of their own. f is not modified. On an index WithOfficeFamilies returned, and
 // on nil, it returns f itself.
 func (f *Fonts) WithOfficeFamilies() *Fonts {
 	if f == nil || f.office {

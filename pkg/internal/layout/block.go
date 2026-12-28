@@ -915,6 +915,14 @@ func (e *engine) layoutBlock(b *box, cb cblock, bc *bfc, cursor float64, mc *mar
 		}
 		e.reach(y)
 	}
+	if b.st.ContinuesPage && mode == breakNone && e.paginating() && e.cols == nil {
+		y := max(cursor+mc.strut.sum(), 0)
+		p := e.pageOf(y)
+		if !e.atPageTop(y) {
+			p++
+		}
+		e.mark(p, pageStart(b), false, b)
+	}
 	if e.opts.PageGroups && e.paginating() && e.cols == nil && startsGroup(b) {
 		// A page group holds the pages of its box (CSS GCPM 3, 3.2).
 		e.startGroup(b, e.pageOf(max(cursor, 0)))
@@ -1148,8 +1156,14 @@ func (cblock) rtl(b *box) bool {
 // formatting context, or a replaced box, in flow with its border top at
 // top: its border box must not overlap the floats of the formatting
 // context it sits in, so it narrows beside them or moves down past them
-// (CSS 2.1, 9.5).
+// (CSS 2.1, 9.5). The columns of a container of css.Style.WordRules keep
+// their widths beside the exclusions of css.Office.WordAnchor, which their
+// lines wrap around ([mcolData.wrapInside]).
 func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
+	if isMulticol(b) && b.st.WordRules > 0 {
+		b.mc = &mcolData{}
+		bc = b.mc.wrapInside(bc)
+	}
 	left, right := cb.x, cb.x+cb.w
 	rtl := cb.rtl(b)
 	l, r := bc.band(top, 0, left, right)

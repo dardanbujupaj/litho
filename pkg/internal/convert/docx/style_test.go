@@ -2,6 +2,7 @@ package docx
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -267,7 +268,7 @@ func TestParagraphProperties(t *testing.T) {
 		{"tabs", func(s *css.Style) bool {
 			// Stops measured from the 72-point indent: the left stop before
 			// it is dropped, the hanging indent adds one at 0.
-			want := []css.TabStop{{Pos: 0}, {Pos: 78, Align: css.TabBar}, {Pos: 178, Align: css.TabRight, Leader: css.TabLeaderDots}}
+			want := []css.TabStop{{Pos: 0, Indent: true}, {Pos: 78, Align: css.TabBar}, {Pos: 178, Align: css.TabRight, Leader: css.TabLeaderDots}}
 			if len(s.TabStops) != len(want) {
 				return false
 			}
@@ -529,17 +530,17 @@ func TestParagraphSpacing_AtBreaks(t *testing.T) {
 	for _, n := range ps {
 		got = append(got, textOf(n))
 	}
-	// The paragraph that holds a page break alone keeps its empty line
-	// before the break, as LibreOffice prints it.
-	if len(ps) != 5 || got[1] != "" || ps[1].Style.BreakBefore != css.BreakAuto {
-		t.Fatalf("paragraphs %q: the page break paragraph leaves no empty line", got)
+	// The line of a paragraph that holds a page break alone hangs on the
+	// page that ends there ([breakLineHangs]).
+	if want := []string{"a", "after break", "b", "new section"}; !slices.Equal(got, want) {
+		t.Fatalf("paragraphs %q, want %q", got, want)
 	}
 	// The hard break drops the space before; the section's first page
 	// keeps what the previous paragraph's space after did not give.
-	if ps[2].Style.BreakBefore != css.Page || ps[2].Style.Margin[css.Top] != css.Pts(0) {
-		t.Errorf("after break: break %v margin %v", ps[2].Style.BreakBefore, ps[2].Style.Margin[css.Top])
+	if ps[1].Style.BreakBefore != css.Page || ps[1].Style.Margin[css.Top] != css.Pts(0) {
+		t.Errorf("after break: break %v margin %v", ps[1].Style.BreakBefore, ps[1].Style.Margin[css.Top])
 	}
-	if m := ps[4].Style.Margin[css.Top]; m != css.Pts(14) {
+	if m := ps[3].Style.Margin[css.Top]; m != css.Pts(14) {
 		t.Errorf("new section margin %v, want 14", m)
 	}
 }

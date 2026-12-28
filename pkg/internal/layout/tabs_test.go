@@ -123,7 +123,7 @@ func TestTabs_Office(t *testing.T) {
 			"the default ones from the margin",
 			[]css.TabStop{stop(25, L, none)},
 			"abc\tx\ty", 300, []func(*css.Style){func(s *css.Style) {
-				s.TabFromMargin = true
+				s.TabOrigin = -css.Pts(px(30)).Value
 				s.Margin[css.Left] = css.Pts(px(30))
 			}}, "", "a@30,8 b@40,8 c@50,8 x@80,8 y@120,8",
 		},

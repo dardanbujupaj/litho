@@ -126,6 +126,19 @@ func TestConvert_BlankPages(t *testing.T) {
 	}
 }
 
+// TestConvert_BlankPagesRTF checks that an RTF source writes the blank pages
+// a DOCX source does.
+func TestConvert_BlankPagesRTF(t *testing.T) {
+	t.Parallel()
+	fonts := WithConvertFontDirs(convertFontDir(t))
+	src := `{\rtf1 Title\par\sect\sectd\sbkodd Chapter\par}`
+	for keep, want := range map[bool]string{true: "Title||Chapter", false: "Title|Chapter"} {
+		if got, _ := pagesText(t, FromRTF(strings.NewReader(src), fonts, WithBlankPages(keep))); strings.Join(got, "|") != want {
+			t.Errorf("WithBlankPages(%v): pages %q, want %q", keep, got, want)
+		}
+	}
+}
+
 // TestConvert_BlankPagesODT locks WithBlankPages on an ODT whose
 // chapters break to an odd page: Writer breaks the page and inserts no
 // blank page, so both values write the same pages.

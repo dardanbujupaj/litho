@@ -34,12 +34,16 @@ type story struct {
 	// one, as LibreOffice imports it; breakColumn says it was a column
 	// break.
 	breakNext, breakColumn bool
+	// begun is set once the story holds a paragraph or a table.
+	begun bool
 	// stray holds the breaks met outside a run since the last paragraph,
 	// which the next paragraph opens with ([withLeadingBreaks]).
 	stray []*ooxml.Element
 	// note is the note a footnoteRef or endnoteRef run inside a note body
 	// numbers, "" outside one.
 	note string
+	// inNote says that the story is a note, or one inside a note.
+	inNote bool
 	// noteID is the anchor ID the note's footnoteRef or endnoteRef run
 	// takes, noteBack the link back to its call; noteRef records that the
 	// run was met.
@@ -92,6 +96,28 @@ type paraInfo struct {
 	textDir string
 	// shaded marks a paragraph of a shading (17.3.1.31 shd).
 	shaded bool
+	// breakLine marks the empty line of a paragraph a page break opens,
+	// before the break.
+	breakLine bool
+}
+
+// breakLineHangs reports whether the block i of bs is the line of a page
+// break alone below other text, which draws nothing and never needs a page
+// of its own: Word keeps the break on the page that ends there, however full.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 180/180466.rtf: Word breaks the page after a table that
+//     leaves 4 points of it, by a break alone in a paragraph of 13.8, and
+//     prints no blank page.
+//   - govdocs/rtf 010/010383.rtf: its page breaks, alone in paragraphs below
+//     full pages, leave the 4169 pages Word counted.
+func breakLineHangs(bs []blockNode, i int) bool {
+	b := bs[i]
+	if i == 0 || i+1 == len(bs) || b.info == nil || !b.info.breakLine || forcedBreak(b.node) || !forcedBreak(bs[i+1].node) {
+		return false
+	}
+	return bs[i-1].frame == nil && (bs[i-1].info == nil || bs[i-1].info.frame == nil)
 }
 
 // blockNode is a block-level node with the paragraph data the post-pass
@@ -151,6 +177,7 @@ func (d *document) blocksInto(s *story, c *cond, parent *ooxml.Element, depth in
 				d.addBlock(out, b)
 			}
 		case "tbl":
+			s.begun = true
 			if d.tocHere(s) && d.toc.open != nil {
 				// A table inside a table of contents' stored result goes
 				// with it.
@@ -394,9 +421,21 @@ func (d *document) finish(bs []blockNode, flowStart bool) []*layout.Node {
 	// margin.
 	prevAfter := 0.0
 	for i, b := range bs {
+		if breakLineHangs(bs, i) {
+			filled, prevAfter, joined = 0, 0, false
+			continue
+		}
 		if b.frame != nil {
 			// A frame's paragraphs start a flow of their own.
+			box := d.frameBox(b.frame.members, b.node.Style)
 			b.node.Children = d.finish(b.frame.members, true)
+			if box != nil {
+				box.Children = b.node.Children
+				b.node.Children = []*layout.Node{box}
+			}
+			if b.node.Style.ClipOnly() && d.holdsDrawing(b.node) {
+				b.node.Style.Overflow = css.OverflowVisible
+			}
 		}
 		// Consecutive list items share an L structure element (ISO
 		// 32000-1, 14.8.4.3.3), a block with no box of its own.
@@ -419,7 +458,7 @@ func (d *document) finish(bs []blockNode, flowStart bool) []*layout.Node {
 			continue
 		}
 		var prev, next *paraInfo
-		if i > 0 {
+		if i > 0 && !breakLineHangs(bs, i-1) {
 			prev = bs[i-1].info
 		}
 		if i+1 < len(bs) {
@@ -663,12 +702,17 @@ func (d *document) resolvePara(direct *paraProps, c *cond) resolvedPara {
 //
 //   - libreoffice/docx layout/fdo48718-1.docx: the paragraph of a logo
 //     positioned in front of the text keeps its empty line.
+//   - govdocs/rtf 573/573030.rtf: under splitPgBreakAndParaMark the text
+//     after a paragraph that ends with a page break starts one line below
+//     the top of its page.
 func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []blockNode {
 	if len(s.stray) > 0 || p.Child(w, "br") != nil {
 		p = withLeadingBreaks(p, s.stray)
 		s.stray = nil
 	}
 	d.holdNodes(paraNodeCost)
+	opens := !s.begun
+	s.begun = true
 	direct := d.parseParaProps(p.Child(w, "pPr"))
 	rp := d.resolvePara(direct, c)
 	d.divOf(p.Child(w, "pPr")).indent(&rp.pp)
@@ -709,16 +753,17 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 	}
 	for i, seg := range segs {
 		if len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" {
-			if i == len(segs)-1 {
+			if i == len(segs)-1 && (seg.column || !d.settings.splitMark) {
 				// A page break ending the paragraph moves the next one.
 				s.breakNext, s.breakColumn = true, seg.column
 				break
 			}
-			if i == 0 && !s.breakNext && !breaksOnly {
+			if i == 0 && !s.breakNext && !breaksOnly && !opens {
 				// Nor does a page break opening it leave an empty line,
-				// unless a break before it already moves it or the
-				// paragraph holds nothing else: then it keeps its empty
-				// line.
+				// unless a break before it already moves it, the
+				// paragraph holds nothing else or it opens the story,
+				// whose first page or column the break leaves empty: then
+				// it keeps its empty line.
 				continue
 			}
 		}
@@ -808,6 +853,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 			info.frame, info.textDir = pp.framePr, pp.textDir
 		}
 		info.fromPara = holding(seg.nodes, fromPara)
+		info.breakLine = i == 0 && len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" && rp.num == nil
 		if hardBreak {
 			info.before = 0
 		}
@@ -1211,28 +1257,32 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 	}
 	// Word measures tab stops from the margin, the layout from the
 	// paragraph's content box: a stop moves left by the start indent, and
-	// one before the content box is dropped. A hanging indent is a stop of
+	// one before the first line's start is dropped. A hanging indent is a stop of
 	// its own (17.3.1.37). The slice is never nil, so that the paragraph
 	// lays its tabs out the Office way.
 	if pp.tabsCut {
 		d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a paragraph's tab stops past %d are left out", maxTabStops))
 	}
+	// The default stops count from the margin too (17.15.1.25).
+	st.TabOrigin = -left
 	stops := make([]css.TabStop, 0, len(pp.tabs)+1)
+	first := 0.0
+	if pp.firstLine != nil {
+		first = min(first, *pp.firstLine)
+	}
 	for _, t := range pp.tabs {
 		s := t.stop
 		s.Pos -= left
-		if s.Pos < 0 {
+		if s.Pos < first {
 			continue
 		}
 		stops = append(stops, s)
 	}
 	if pp.firstLine != nil && *pp.firstLine < 0 {
-		stops = append(stops, css.TabStop{Pos: 0})
+		stops = append(stops, css.TabStop{Indent: len(pp.tabs) > 0})
 	}
 	sortStops(stops)
 	st.TabStops = stops
-	// The default stops count from the margin too (17.15.1.25).
-	st.TabFromMargin = true
 	return sv, lineMult
 }
 
@@ -1510,9 +1560,9 @@ const (
 )
 
 // nextTabStop returns the first tab stop of the paragraph style st past x,
-// both positions from its indent, on the left: a left, centre, right or
-// decimal stop of its own, else the next multiple of its default interval
-// from the margin.
+// a position from the start of its content box: a left, centre,
+// right or decimal stop of its own, else the next multiple of its default
+// interval, counted from the margin.
 func nextTabStop(st *css.Style, x float64) float64 {
 	for _, ts := range st.TabStops {
 		if ts.Align != css.TabBar && ts.Pos > x+0.01 {
@@ -1523,8 +1573,7 @@ func nextTabStop(st *css.Style, x float64) float64 {
 	if st.TabSize.Kind == css.Points && st.TabSize.Value > 0 {
 		dist = st.TabSize.Value
 	}
-	indent := st.Margin[css.Left].Value + st.Padding[css.Left].Value + st.Border[css.Left].Width
-	return float64(dist*(math.Floor((x+indent)/dist+1e-9)+1)) - indent
+	return st.TabOrigin + float64(dist*(math.Floor((x-st.TabOrigin)/dist+1e-9)+1))
 }
 
 // textWidth returns the advance of s set in the style st, 0 when it
@@ -2018,6 +2067,9 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 			continue
 		case c.Is(w, "instrText"):
 			if f := s.top(); f != nil && !f.result {
+				if f.style == nil && strings.TrimSpace(c.Text) != "" {
+					f.style = st
+				}
 				shown = f.read(c.Text)
 			}
 			if shown == "" {
@@ -2073,6 +2125,15 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 		case c.Is(w, "br"):
 			switch attrOr(c, "type") {
 			case "page", "column":
+				if d.framePlaced(rp.pp.framePr) || dropCap(rp.pp.framePr) {
+					// Word moves nothing at a break inside a text frame of
+					// the body or a drop cap (govdocs/rtf 247/247738.rtf:
+					// the first paragraph of the document, a frame that
+					// opens with a page break, prints on the first page,
+					// and so does a drop cap after a page break below the
+					// picture before it).
+					continue
+				}
 				if d.inFloating > 0 && attrOr(c, "type") == "page" {
 					// Word sets a floating table's text past a page
 					// break as if there were none.

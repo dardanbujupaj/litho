@@ -112,8 +112,9 @@ func (d *document) diagramTextFits() ooxml.DiagramTextFit {
 		words := &layout.Node{Kind: layout.Element, Style: d.blockStyle(), ID: measureWords, Children: paras()}
 		words.Style.Width = css.Dimension{Kind: css.MinContent}
 		res, err := layout.Part(d.ctx, wrap(d.blockStyle(), flow, words), d.fonts, layout.Options{
-			Page: layout.PageBox{Width: measureSide, Height: measureSide},
-			Lang: d.lang(),
+			NoLineGap: d.settings.noLeading,
+			Page:      layout.PageBox{Width: measureSide, Height: measureSide},
+			Lang:      d.lang(),
 		})
 		defer res.Release()
 		if err != nil {

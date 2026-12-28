@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"image"
 	"image/color"
@@ -53,6 +54,12 @@ func jpegPictureDOCX(t *testing.T, data []byte) []byte {
 			`</wp:inline></w:drawing></w:r></w:p></w:body></w:document>`,
 		"word/media/a.jpeg": string(data),
 	})
+}
+
+// jpegPictureRTF returns an RTF document of one paragraph holding the JPEG
+// file data as a picture.
+func jpegPictureRTF(data []byte) []byte {
+	return []byte(`{\rtf1 A photograph.\par{\pict\jpegblip\picwgoal5670\pichgoal5670 ` + hex.EncodeToString(data) + `}}`)
 }
 
 // jpegPictureODT returns an ODT of one paragraph holding the JPEG file
@@ -113,6 +120,7 @@ func TestConvert_PackageSourceCostsWhatItParses(t *testing.T) {
 	}{
 		"docx": {formatDOCX, jpegPictureDOCX(t, photo)},
 		"odt":  {formatODT, jpegPictureODT(t, photo)},
+		"rtf":  {formatRTF, jpegPictureRTF(photo)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -154,6 +162,7 @@ func TestConvert_PackageSourceInATempFileWritesTheSameBytes(t *testing.T) {
 	}{
 		"docx": {formatDOCX, jpegPictureDOCX(t, photo)},
 		"odt":  {formatODT, jpegPictureODT(t, photo)},
+		"rtf":  {formatRTF, jpegPictureRTF(photo)},
 		"xlsx": {formatXLSX, testXLSX(t)},
 		"pptx": {formatPPTX, slidesPPTX(t, 3)},
 		"ods":  {formatODS, []byte(testODS("", "", "", 2))},
@@ -186,10 +195,16 @@ func TestConvert_PackageSourceInATempFileWritesTheSameBytes(t *testing.T) {
 func TestConvert_PackageInputCapCountsWhatIsParsed(t *testing.T) {
 	t.Parallel()
 	dir := convertFontDir(t)
-	src := jpegPictureDOCX(t, noiseJPEG(t, 256, 256))
+	photo := noiseJPEG(t, 256, 256)
+	inputCapCountsWhatIsParsed(t, dir, formatDOCX, jpegPictureDOCX(t, photo))
+	inputCapCountsWhatIsParsed(t, dir, formatRTF, jpegPictureRTF(photo))
+}
+
+func inputCapCountsWhatIsParsed(t *testing.T, dir string, format testFormat, src []byte) {
+	t.Helper()
 	convert := func(l models.Limits, hold int64) ([]byte, error) {
 		var out bytes.Buffer
-		_, err := FromDOCX(bytes.NewReader(src), WithConvertFontDirs(dir), WithConvertLimits(l), withSpool(hold), WithConvertTempDir(t.TempDir())).WriteTo(context.Background(), &out)
+		_, err := fromFormat(format, bytes.NewReader(src), WithConvertFontDirs(dir), WithConvertLimits(l), withSpool(hold), WithConvertTempDir(t.TempDir())).WriteTo(context.Background(), &out)
 		return out.Bytes(), err
 	}
 	want, err := convert(models.Limits{}, -1)
@@ -203,14 +218,14 @@ func TestConvert_PackageInputCapCountsWhatIsParsed(t *testing.T) {
 	for _, hold := range []int64{-1, 1} {
 		got, err := convert(models.Limits{MaxConvertInputBytes: parsedCap}, hold)
 		if err != nil {
-			t.Errorf("hold %d, cap %d below the file's %d bytes: %v, want the document", hold, parsedCap, len(src), err)
+			t.Errorf("%s: hold %d, cap %d below the file's %d bytes: %v, want the document", format, hold, parsedCap, len(src), err)
 			continue
 		}
 		if !bytes.Equal(got, want) {
-			t.Errorf("hold %d: the bytes differ from the default cap's", hold)
+			t.Errorf("%s: hold %d: the bytes differ from the default cap's", format, hold)
 		}
-		if _, err := convert(models.Limits{MaxConvertInputBytes: 64}, hold); !errors.Is(err, ErrConvertInputTooLarge) {
-			t.Errorf("hold %d, cap below the XML: %v, want ErrConvertInputTooLarge", hold, err)
+		if _, err := convert(models.Limits{MaxConvertInputBytes: 16}, hold); !errors.Is(err, ErrConvertInputTooLarge) {
+			t.Errorf("%s: hold %d, cap below the text: %v, want ErrConvertInputTooLarge", format, hold, err)
 		}
 	}
 }

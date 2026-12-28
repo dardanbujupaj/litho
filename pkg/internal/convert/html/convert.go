@@ -478,7 +478,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	}
 	res.client = o.HTTPClient
 	if o.inset != nil {
-		res.fileOf = o.inset.File
+		res.fileOf, res.metafiles = o.inset.File, o.inset.Metafiles
 	}
 	res.stop = o.stop
 	if o.frame == nil {

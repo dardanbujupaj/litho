@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/gif"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,7 +21,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/testlimit"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestAltChunk locks ECMA-376 Part 1, 17.17.2.1 altChunk: an HTML chunk
@@ -34,10 +37,10 @@ func TestAltChunk(t *testing.T) {
 		`<table><tr><td>a</td><td>b</td></tr></table></body></html>`
 	body := `<w:p><w:r><w:t>Before.</w:t></w:r></w:p><w:altChunk r:id="rIdH"/><w:altChunk r:id="rIdR"/><w:p><w:r><w:t>After.</w:t></w:r></w:p>`
 	styles := `<w:styles ` + nsDecl + `><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:rPr><w:b/></w:rPr></w:style></w:styles>`
-	files := pkgFiles(body, map[string]string{"word/styles.xml": styles, "word/chunk.htm": html, "word/chunk.rtf": `{\rtf1 x}`})
+	files := pkgFiles(body, map[string]string{"word/styles.xml": styles, "word/chunk.htm": html, "word/chunk.mht": "MIME-Version: 1.0"})
 	files["word/_rels/document.xml.rels"] = strings.Replace(files["word/_rels/document.xml.rels"], `</Relationships>`,
 		`<Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.htm"/>`+
-			`<Relationship Id="rIdR" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.rtf"/></Relationships>`, 1)
+			`<Relationship Id="rIdR" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.mht"/></Relationships>`, 1)
 	pkg, err := ooxml.Open(t.Context(), zipFiles(t, files))
 	if err != nil {
 		t.Fatal(err)
@@ -73,12 +76,101 @@ func TestAltChunk(t *testing.T) {
 		}
 		t.Errorf("links %q, want the chunk's a element linking \"link\" to x", got)
 	}
-	rtf := false
+	mhtml := false
 	for _, w := range d.warnings {
-		rtf = rtf || strings.Contains(w.Message, "of RTF is left out")
+		mhtml = mhtml || strings.Contains(w.Message, "of MHTML is left out")
 	}
-	if !rtf {
-		t.Errorf("warnings %+v lack the RTF chunk's", d.warnings)
+	if !mhtml {
+		t.Errorf("warnings %+v lack the MHTML chunk's", d.warnings)
+	}
+}
+
+// TestAltChunk_RTF checks that an RTF chunk flows in place with the fonts,
+// sizes and spacing the RTF states, whatever the defaults and the styles of
+// the document that holds it, that two chunks keep their own styles, and
+// that one that is no RTF is left out with a warning.
+func TestAltChunk_RTF(t *testing.T) {
+	t.Parallel()
+	body := `<w:p><w:r><w:t>Before.</w:t></w:r></w:p><w:altChunk r:id="rId1"/><w:altChunk r:id="rId2"/><w:altChunk r:id="rId3"/><w:p><w:r><w:t>After.</w:t></w:r></w:p>`
+	styles := `<w:styles ` + nsDecl + `><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="60"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:before="400" w:after="600"/></w:pPr></w:pPrDefault></w:docDefaults>` +
+		`<w:style w:type="paragraph" w:default="1" w:styleId="P0"><w:name w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style></w:styles>`
+	files := pkgFiles(body, map[string]string{
+		"word/styles.xml": styles,
+		"word/1.rtf":      `{\rtf1{\fonttbl{\f0 Arial;}}{\stylesheet{\s1\sa60\fs28 head;}}\pard\plain\s1\sa60\fs28 one\par\pard\plain\fs22 two\par}`,
+		"word/2.rtf":      `{\rtf1{\stylesheet{\s1\sa100\fs18 head;}}\pard\plain\s1\sa100\fs18 three\par}`,
+		"word/3.rtf":      `no RTF`,
+	})
+	rels := ""
+	for _, n := range []string{"1", "2", "3"} {
+		rels += `<Relationship Id="rId` + n + `" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="` + n + `.rtf"/>`
+	}
+	files["word/_rels/document.xml.rels"] = strings.Replace(files["word/_rels/document.xml.rels"], `</Relationships>`, rels+`</Relationships>`, 1)
+	pkg, err := ooxml.Open(t.Context(), zipFiles(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := load(context.Background(), pkg, testFonts(t), office.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := &layout.Node{Kind: layout.Element, Style: d.blockStyle()}
+	for _, s := range d.body(d.root) {
+		root.Children = append(root.Children, d.sectionNode(s, nil))
+	}
+	var got []string
+	for _, p := range role(root, "P") {
+		runs := find(p, func(n *layout.Node) bool { return n.Kind == layout.Text && strings.TrimSpace(n.Text) != "" })
+		if len(runs) == 0 {
+			continue
+		}
+		st := runs[0].Style
+		got = append(got, fmt.Sprintf("%s size %v weight %d after %v", runs[0].Text, st.FontSize, st.FontWeight, p.Style.Margin[css.Bottom].Value))
+	}
+	want := []string{
+		"Before. size 30 weight 700 after 30",
+		"one size 14 weight 400 after 3",
+		"two size 11 weight 400 after 0",
+		"three size 9 weight 400 after 5",
+		"After. size 30 weight 700 after 30",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("paragraphs\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if len(d.warnings) != 1 || d.warnings[0].Code != warn.ContentUnsupported || !strings.Contains(d.warnings[0].Message, "imported RTF chunk does not open") {
+		t.Errorf("warnings %+v, want one for the chunk that is no RTF", d.warnings)
+	}
+}
+
+// TestAltChunk_Notes checks that the notes of a chunk print, numbered on with
+// the document's, and that its comments are left out with a warning where the
+// document's are written. A note in a note is left out with one, and so is
+// the text of an endnote in a header.
+func TestAltChunk_Notes(t *testing.T) {
+	t.Parallel()
+	const rel = `<Relationship Id="%s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s" Target="%s"/>`
+	ref := func(kind, id string) string { return `<w:r><w:` + kind + `Reference w:id="` + id + `"/></w:r>` }
+	note := func(id, body string) string {
+		return `<w:footnote w:id="` + id + `"><w:p><w:r><w:t>` + body + `</w:t></w:r>` + ref("footnote", "2") + `</w:p></w:footnote>`
+	}
+	files := pkgFiles(`<w:p>`+ref("footnote", "1")+`</w:p><w:altChunk r:id="rId1"/><w:p>`+ref("footnote", "2")+`</w:p><w:sectPr><w:headerReference w:type="default" r:id="rId3"/></w:sectPr>`, map[string]string{
+		"word/footnotes.xml": `<w:footnotes ` + nsDecl + `>` + note("1", "first") + note("2", "last") + `</w:footnotes>`,
+		"word/endnotes.xml":  `<w:endnotes ` + nsDecl + `><w:endnote w:id="1"><w:p/></w:endnote></w:endnotes>`,
+		"word/head.xml":      `<w:hdr ` + nsDecl + `><w:p>` + ref("endnote", "1") + `</w:p></w:hdr>`,
+		"word/1.rtf":         `{\rtf1\ftnbj a{\footnote chunk\u39?s}\chatn{\*\annotation c}\par}`,
+	})
+	rels := fmt.Sprintf(rel, "rId1", "aFChunk", "1.rtf") + fmt.Sprintf(rel, "rId2", "footnotes", "footnotes.xml") + fmt.Sprintf(rel, "rId3", "header", "head.xml") + fmt.Sprintf(rel, "rId4", "endnotes", "endnotes.xml")
+	files["word/_rels/document.xml.rels"] = strings.Replace(files["word/_rels/document.xml.rels"], `</Relationships>`, rels+`</Relationships>`, 1)
+	doc, err := Convert(t.Context(), bytes.NewReader(zipFiles(t, files)), testFonts(t), office.Options{Comments: models.CommentsAnnotations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := docText(doc); !strings.Contains(s, "first") || !strings.Contains(s, "chunk's") || strings.Index(s, "last") < strings.Index(s, "chunk's") {
+		t.Errorf("the page prints %q", s)
+	}
+	for _, want := range []string{"the comments of an imported chunk are not written", "a note in another note is left out", "the text of an endnote in a header or a footer is left out"} {
+		if !slices.ContainsFunc(doc.Warnings, func(w typeset.Warning) bool { return w.Message == want }) {
+			t.Errorf("no warning %q in %+v", want, doc.Warnings)
+		}
 	}
 }
 

@@ -56,6 +56,7 @@ violations, err := r.ValidatePDFAReport(ctx, models.PDFA2b)
 | HTML with its CSS, Markdown          | `FromHTML`, `FromMarkdown`         | Chromium             |
 | EPUB 2 and EPUB 3 books              | `FromEPUB`                         |                      |
 | Word, Excel, PowerPoint (OOXML)      | `FromDOCX`, `FromXLSX`, `FromPPTX` | Office for the web   |
+| Rich Text Format (RTF)               | `FromRTF`                          | Office for the web   |
 | Writer, Calc, Impress (OpenDocument) | `FromODT`, `FromODS`, `FromODP`    | LibreOffice          |
 | CSV                                  | `FromCSV`                          | LibreOffice          |
 | Plain text                           | `FromText`                         |                      |
@@ -65,7 +66,7 @@ violations, err := r.ValidatePDFAReport(ctx, models.PDFA2b)
 - The output is a tagged PDF. PDF/A and PDF/UA conformance comes from a remediation stage after the conversion.
 - Text is drawn in the fonts installed, or in those of the directories you name. Install the fonts your documents use.
 - No script runs in an HTML document.
-- The legacy `.doc`, `.xls` and `.ppt` formats and RTF are not read. An Outlook message in rich text prints as plain text.
+- The legacy `.doc`, `.xls` and `.ppt` formats are not read.
 
 ## Features
 

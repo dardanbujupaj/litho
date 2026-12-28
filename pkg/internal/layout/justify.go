@@ -829,6 +829,96 @@ func (e *engine) shrinkBreak(p *ifcPara, w []float64, start, end int, x0, avail 
 	return next
 }
 
+// fixedSpace reports whether a space of advance adv at a font size is one of
+// a monospaced font, over half an em wide.
+func fixedSpace(adv, size float64) bool { return size > 0 && adv > float64(size/2)+eps }
+
+// fixedShrinkBreak returns where the line from start breaks when its spaces
+// of monospaced fonts may shrink ([css.Office.FixedSpaceShrink]), end being
+// where it breaks at natural spacing: past the next word when the part of the
+// line past avail is within what the spaces after the last tab give up. A
+// line takes one word at most, whose last comma or full stop may pass the end
+// of the line unless the paragraph ends with it.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 230/230196.rtf: Word draws the comma of "three reports of
+//     tests, inspections," past the margin, the spaces of its line at their
+//     narrowest. 313/313778.rtf: it moves "reflectance.", the last word of
+//     its paragraph, to the next line, where the line but for the full stop
+//     fits.
+func fixedShrinkBreak(p *ifcPara, w []float64, start, end int, x0, avail float64, root *box) int {
+	n := p.p.Len()
+	next := end + 1
+	for next < n && !p.allowed(next) {
+		next++
+	}
+	if next > n || next < n && p.hyphenates(next) {
+		return end
+	}
+	last := next
+	for last > end && p.hangs(last-1) {
+		last--
+	}
+	x, room := x0, 0.0
+	for i := start; i < last; i++ {
+		x += w[i]
+		switch {
+		case p.infos[p.p.RunOf(i)].kind == runTab:
+			if i >= end {
+				return end
+			}
+			room = 0
+		case p.p.Rune(i) == ' ' && fixedSpace(w[i], p.styleAt(i).FontSize) && (i == start || p.p.Rune(i-1) != ' ') && (i+1 >= last || p.p.Rune(i+1) != ' '):
+			room += w[i]
+		}
+	}
+	if r := p.p.Rune(last - 1); room > 0 && !p.endsAt(next) && (r == ',' || r == '.') {
+		x -= w[last-1]
+	}
+	if x-avail > float64(float64(root.st.FixedSpaceShrink)*room)+eps {
+		return end
+	}
+	return next
+}
+
+// shrinkFixed narrows the lone spaces of monospaced fonts of l after its last
+// tab by over points in equal parts, and reports whether they give it up
+// ([css.Office.FixedSpaceShrink]).
+func (s *inlineState) shrinkFixed(l *lineBox, over float64) bool {
+	share := float64(s.root.st.FixedSpaceShrink)
+	if share <= 0 {
+		return false
+	}
+	cls := afterLastTab(l, lineClusters(l), s.root.st.Direction == css.RTL)
+	opp, add := make([]bool, len(cls)), make([]float64, len(cls))
+	room, last, count := 0.0, 0.0, 0
+	for k, c := range cls {
+		if !c.sep && !c.hang {
+			last = clusterWidth(c)
+		}
+		if !c.sep || c.hang || c.it.text == nil || k > 0 && cls[k-1].sep || k+1 < len(cls) && cls[k+1].sep {
+			continue
+		}
+		if adv := clusterWidth(c); fixedSpace(adv, c.it.text.Size) {
+			opp[k] = true
+			room += adv
+			count++
+		}
+	}
+	if count == 0 || over > float64(share*room)+last+eps {
+		return false
+	}
+	over = min(over, float64(share*room))
+	for k := range add {
+		if opp[k] {
+			add[k] = -over / float64(count)
+		}
+	}
+	spreadExtras(l, cls, opp, add, true)
+	return true
+}
+
 // endsAt reports whether only hanging spaces follow character i of p.
 func (p *ifcPara) endsAt(i int) bool {
 	for ; i < p.p.Len(); i++ {

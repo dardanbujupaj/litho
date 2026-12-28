@@ -137,9 +137,10 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 	st.Width = css.Pts(width)
 	n := &layout.Node{Kind: layout.Element, Style: st, ID: "\x00notice", Children: content}
 	res, err := layout.Part(d.ctx, wrap(d.blockStyle(), n), d.fonts, layout.Options{
-		Page:  layout.PageBox{Width: width, Height: measureSide},
-		Lang:  d.lang(),
-		Image: d.loadShade,
+		NoLineGap: d.settings.noLeading,
+		Page:      layout.PageBox{Width: width, Height: measureSide},
+		Lang:      d.lang(),
+		Image:     d.loadShade,
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
@@ -209,9 +210,10 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 	root := p.d.blockStyle()
 	root.Padding[css.Top] = css.Pts(measureLift)
 	res, err := layout.Part(p.d.ctx, wrap(root, n), p.d.fonts, layout.Options{
-		Page:  layout.PageBox{Width: areaW, Height: measureSide},
-		Lang:  p.d.lang(),
-		Image: p.d.loadShade,
+		NoLineGap: p.d.settings.noLeading,
+		Page:      layout.PageBox{Width: areaW, Height: measureSide},
+		Lang:      p.d.lang(),
+		Image:     p.d.loadShade,
 	})
 	defer res.Release()
 	if err != nil {
@@ -363,7 +365,12 @@ func (p *pages) box(info layout.PageInfo) layout.PageBox {
 	if !ok || info.Index < first {
 		p.firstPage[info.Name], first = info.Index, info.Index
 	}
-	return p.sectionBox(s, info.Index, s.titlePage && info.Index == first)
+	if s.host == nil {
+		return p.sectionBox(s, info.Index, s.titlePage && info.Index == first)
+	}
+	pb, sides := p.sectionBox(s, info.Index, false), p.sectionBox(s.host, info.Index, false).Margin
+	pb.Margin[css.Left], pb.Margin[css.Right] = sides[css.Left], sides[css.Right]
+	return pb
 }
 
 // singleBox returns the page box of a single page: the first section's
@@ -576,7 +583,7 @@ func (p *pages) numbering(page, total int) (*section, int) {
 		if st == 0 {
 			st = total + 1
 		}
-		if s.breakType == "continuous" && i > 0 && s.name == p.secs[i-1].name {
+		if s.host != nil {
 			st++
 		}
 		starts[i] = st
@@ -590,8 +597,13 @@ func (p *pages) numbering(page, total int) (*section, int) {
 		if i == owner {
 			first = min(first, page)
 		}
-		if s := p.secs[i].pageStart; s != nil {
-			number = *s - 1
+		if s := p.secs[i]; s.pageStart != nil {
+			number = *s.pageStart - 1
+			if s.host != nil {
+				// The page a continuous section starts on counts, though
+				// it shows the number of the section before.
+				number++
+			}
 		}
 		if i < owner {
 			next := starts[i+1]
@@ -610,12 +622,12 @@ func (p *pages) numbering(page, total int) (*section, int) {
 // assigns pages to sections: what SECTIONPAGES shows (17.16.5.53).
 func (p *pages) sectionPages(page, total int) int {
 	first, last := 1, total
-	for i, s := range p.secs {
+	for _, s := range p.secs {
 		st := s.start
 		if st == 0 {
 			st = total + 1
 		}
-		if s.breakType == "continuous" && i > 0 && s.name == p.secs[i-1].name {
+		if s.host != nil {
 			st++
 		}
 		if st <= page {
@@ -704,6 +716,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		return nil
 	}
 	res, err := layout.Part(p.d.ctx, wrap(p.d.blockStyle(), root), p.d.fonts, layout.Options{
+		NoLineGap: p.d.settings.noLeading,
 		Page:      layout.PageBox{Width: pb.Width, Height: pb.Height},
 		Lang:      p.d.lang(),
 		Image:     p.d.loadShade,

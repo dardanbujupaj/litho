@@ -19,6 +19,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/metafile"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -111,6 +112,8 @@ type resources struct {
 	client *http.Client
 	// fileOf is [Inset.File], nil for none.
 	fileOf func(u string) string
+	// metafiles is [Inset.Metafiles].
+	metafiles bool
 
 	// resourceAccount is what the document reads, which the documents of
 	// its frames share ([resources.forFrame]).
@@ -174,7 +177,7 @@ func newResourceAccount(read int64) *resourceAccount {
 // frames read within the bounds of the conversion, with SVG pictures and
 // formulas of their own.
 func (r *resources) forFrame() *resources {
-	return &resources{fsys: r.fsys, client: r.client, fileOf: r.fileOf, resourceAccount: r.resourceAccount, stop: r.stop, pdf14: r.pdf14, sealed: r.sealed}
+	return &resources{fsys: r.fsys, client: r.client, fileOf: r.fileOf, metafiles: r.metafiles, resourceAccount: r.resourceAccount, stop: r.stop, pdf14: r.pdf14, sealed: r.sealed}
 }
 
 // errSealed refuses a load an SVG image's own content asks for: an SVG
@@ -478,6 +481,9 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 	if imagefile.Sniff(data) == imagefile.ICO {
 		return r.decodeIcon(ctx, data)
 	}
+	if r.metafiles && metafile.Format(data) != "" {
+		return r.drawMetafile(ctx, u, data)
+	}
 	if name := unsupportedFormat(data, f.mediaType); name != "" {
 		return nil, fmt.Errorf("%w: %s", errFormatUnsupported, name)
 	}
@@ -596,6 +602,17 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		}
 	}
 	return r.encodePicture(ctx, pic, img, format, orient, icc, note)
+}
+
+// drawMetafile draws the EMF or WMF picture data, read from u, as a vector
+// picture.
+func (r *resources) drawMetafile(ctx context.Context, u string, data []byte) (*layout.Picture, error) {
+	mf, err := metafile.Parse(ctx, data, metafile.Options{Fonts: r.svg.fonts})
+	if err != nil {
+		return nil, pictureDataError{fmt.Errorf("drawing the %s picture: %w", metafile.Format(data), err)}
+	}
+	r.svg.images.Add(mf, metafile.Label(data, shownURL(u)))
+	return &layout.Picture{Width: max(mf.Width, minPictureSide), Height: max(mf.Height, minPictureSide), Vector: mf.Draw, Held: &mf.Held}, nil
 }
 
 // encodePicture encodes img, a decoded picture of the format named format,

@@ -48,7 +48,7 @@ func (d *document) dateField(instr, lang string) (string, bool) {
 	if d.opts.PrintDate.IsZero() {
 		return "", false
 	}
-	args := fieldArgs(instr)
+	args := ooxml.FieldArgs(instr)
 	if len(args) == 0 {
 		return "", false
 	}

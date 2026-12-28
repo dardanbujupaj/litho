@@ -2,7 +2,9 @@ package imagefile
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"  // registers GIF with image.Decode
@@ -122,6 +124,12 @@ func decode(ctx context.Context, data []byte, w, h int) (image.Image, error) {
 		img, screen, err := gifImage(mem, data, w, h)
 		mem.Release(screen)
 		return img, err
+	case PNG:
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if corrupt := flate.CorruptInputError(0); errors.As(err, &corrupt) {
+			return zeroWindowPNG(ctx, data, w, h, err)
+		}
+		return img, err
 	case BMP:
 		_, b, err := bmpConfig(data)
 		if err != nil {
@@ -130,7 +138,7 @@ func decode(ctx context.Context, data []byte, w, h int) (image.Image, error) {
 		return bmpImage(ctx, data, b)
 	case WebP:
 		return webpImage(data)
-	case Unknown, PNG, JPEG, SVG, JPEG2000, ICO:
+	case Unknown, JPEG, SVG, JPEG2000, ICO:
 		img, _, err := image.Decode(bytes.NewReader(data))
 		return img, err
 	}

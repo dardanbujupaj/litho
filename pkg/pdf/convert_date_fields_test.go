@@ -19,6 +19,7 @@ func TestConvert_DateFields(t *testing.T) {
 	odt := wordODT(`<number:date-style style:name="N1"><number:year number:style="long"/><number:text>-</number:text>`+
 		`<number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/></number:date-style>`,
 		`<text:p>on <text:date style:data-style-name="N1" text:date-value="2020-01-01">2020-01-01</text:date></text:p>`)
+	const rtf = `{\rtf1 on {\field{\*\fldinst  DATE \\@ "yyyy-MM-dd" }{\fldrslt 2020-01-01}}}`
 	date := WithDate(time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC))
 	for _, tc := range []struct {
 		name string
@@ -29,6 +30,8 @@ func TestConvert_DateFields(t *testing.T) {
 		{"DOCX with a date", FromDOCX(bytes.NewReader(docx), fonts, date), "on 2026-11-11"},
 		{"ODT without a date", FromODT(strings.NewReader(odt), fonts), "on 2020-01-01"},
 		{"ODT with a date", FromODT(strings.NewReader(odt), fonts, date), "on 2026-11-11"},
+		{"RTF without a date", FromRTF(strings.NewReader(rtf), fonts), "on 2020-01-01"},
+		{"RTF with a date", FromRTF(strings.NewReader(rtf), fonts, date), "on 2026-11-11"},
 	} {
 		if got := convertedText(t, tc.c); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)

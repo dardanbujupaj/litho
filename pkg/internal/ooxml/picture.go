@@ -237,8 +237,9 @@ func vectorPicture(doc *svg.Document) *layout.Picture {
 // fill and under the outline of ss: what the shape properties of a
 // picture (ECMA-376 Part 1, 20.1.2.2.35 spPr) or the attributes of its VML
 // shape (Part 4, 14.1.2.19) paint around it. A nil g is the picture's
-// rectangle. pic is returned as it is when they add nothing.
-func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle) *layout.Picture {
+// rectangle. The line follows the geometry of a box outset points larger on
+// every side. pic is returned as it is when they add nothing.
+func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle, outset float64) *layout.Picture {
 	plain := g == nil || g.Custom == nil && (g.Preset == "" || g.Preset == "rect")
 	if pic == nil || plain && ss.Fill == nil && ss.Gradient == nil && ss.Line == nil {
 		return pic
@@ -270,7 +271,7 @@ func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle) *layout.Pictu
 				out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: ops}, Content: content})
 			}
 		}
-		return append(out, over.Paint(g, r)...)
+		return append(out, over.Paint(g, typeset.Rect{X: r.X - outset, Y: r.Y - outset, Width: r.Width + 2*outset, Height: r.Height + 2*outset})...)
 	}}
 }
 

@@ -31,7 +31,7 @@ var secondFallback = map[string]string{fallbackSerif: "DejaVu Serif", fallbackSa
 // knownClasses classes the common Office families a font table may not
 // describe.
 var knownClasses = map[string]string{
-	"times new roman": fallbackSerif, "cambria": fallbackSerif, "georgia": fallbackSerif, "garamond": fallbackSerif,
+	"times new roman": fallbackSerif, "times": fallbackSerif, "cambria": fallbackSerif, "georgia": fallbackSerif, "garamond": fallbackSerif,
 	"book antiqua": fallbackSerif, "palatino linotype": fallbackSerif, "constantia": fallbackSerif, "century": fallbackSerif,
 	"century schoolbook": fallbackSerif, "bookman old style": fallbackSerif, "liberation serif": fallbackSerif,
 	"courier new": fallbackMono, "consolas": fallbackMono, "lucida console": fallbackMono, "courier": fallbackMono,

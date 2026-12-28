@@ -445,6 +445,50 @@ func TestFromMSG(t *testing.T) {
 	}
 }
 
+// TestFromMSG_RichText prints a message written in rich text with its
+// formatting, its list labels, its tables and its links, under the options and
+// the limits of an HTML body.
+func TestFromMSG_RichText(t *testing.T) {
+	t.Parallel()
+	fonts := WithConvertFontDirs(convertFontDir(t))
+	rich := `{\rtf1\ansi Dear {\b\fs40 Ada},\par\pard{\listtext *\tab}\ls1\li360\fi-360 item\par\pard` +
+		`\trowd\cellx2000\cellx4000\intbl one\cell two\cell\row\pard{\field{\*\fldinst HYPERLINK "https://example.com/"}{\fldrslt link}}\par}`
+	head := binary.LittleEndian.AppendUint32(nil, uint32(len(rich)+12))
+	head = binary.LittleEndian.AppendUint32(head, uint32(len(rich)))
+	src := cfbtest.Build(t, 3, []cfbtest.Entry{
+		{Name: "__properties_version1.0", Data: make([]byte, 32)},
+		{Name: "__substg1.0_0037001E", Data: []byte("Rich")},
+		{Name: "__substg1.0_1000001E", Data: []byte("the plain text")},
+		{Name: "__substg1.0_10090102", Data: append(append(head, "MELA\x00\x00\x00\x00"...), rich...)},
+	})
+	r, rep := openConverted(t, t.Context(), FromMSG(bytes.NewReader(src), fonts, WithUserStylesheet("p{margin-left:30pt!important}")))
+	text, err := r.ExtractText(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(strings.Fields(text), " "), "Rich Dear Ada, * item one two link"; got != want || len(rep.Warnings) != 0 {
+		t.Errorf("text %q, want %q; report %+v", got, want, rep)
+	}
+	glyphs, err := r.ExtractTextElements(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[float64]bool{}
+	for _, g := range glyphs {
+		sizes[g.FontSize] = true
+	}
+	if !sizes[20] {
+		t.Errorf("font sizes %v, want the 20 points of the name", sizes)
+	}
+	if links, err := r.ExtractAnnotations(t.Context(), 1); err != nil || len(links) != 1 || links[0].Subtype != "Link" {
+		t.Errorf("annotations %+v, %v; want the link", links, err)
+	}
+	small := WithConvertLimits(models.Limits{MaxConvertInputBytes: 64})
+	if _, err := FromMSG(bytes.NewReader(src), fonts, small).WriteTo(t.Context(), &bytes.Buffer{}); !errors.Is(err, ErrConvertInputTooLarge) {
+		t.Errorf("past the text limit: %v", err)
+	}
+}
+
 // TestFromEML_CentredTables places a table in a centred cell as browsers do:
 // the table is centred, and its text starts at its left.
 func TestFromEML_CentredTables(t *testing.T) {

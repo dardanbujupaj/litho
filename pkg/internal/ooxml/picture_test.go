@@ -91,12 +91,12 @@ func TestFramed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if Framed(pic, &shape.Geometry{Preset: "rect"}, ShapeStyle{}) != pic {
+	if Framed(pic, &shape.Geometry{Preset: "rect"}, ShapeStyle{}, 0) != pic {
 		t.Error("a bare picture is wrapped")
 	}
 	ss := ShapeStyle{Fill: &css.Color{R: 1, A: 1}, Line: &css.Color{A: 1}, LineWidth: 2}
 	box := typeset.Rect{Width: 100, Height: 50}
-	frags := Framed(pic, nil, ss).Vector(context.Background(), box)
+	frags := Framed(pic, nil, ss, 2).Vector(context.Background(), box)
 	if len(frags) != 3 {
 		t.Fatalf("%d fragments, want the fill, the picture and the outline", len(frags))
 	}
@@ -106,7 +106,10 @@ func TestFramed(t *testing.T) {
 	if !okF || !okI || !okL || fill.Fill == nil || fill.Stroke != nil || img.Rect != box || line.Stroke == nil || line.Fill != nil {
 		t.Errorf("fragments %#v", frags)
 	}
-	frags = Framed(pic, &shape.Geometry{Preset: "ellipse"}, ShapeStyle{}).Vector(context.Background(), box)
+	if p := line.Ops[0].P[0]; p.X != -2 || p.Y != -2 {
+		t.Errorf("the line starts at %v, want it 2 points outside the picture", p)
+	}
+	frags = Framed(pic, &shape.Geometry{Preset: "ellipse"}, ShapeStyle{}, 0).Vector(context.Background(), box)
 	if g, ok := frags[0].(*typeset.Group); len(frags) != 1 || !ok || g.Clip == nil || len(g.Content) != 1 {
 		t.Errorf("an oval picture draws %#v, want it clipped", frags)
 	}

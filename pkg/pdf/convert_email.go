@@ -40,9 +40,9 @@ const maxMergedAttachments = 100
 //     with its line breaks, its quotes barred and its URLs linked. The style
 //     sheets of the message reach neither the block nor the page setup, and
 //     nothing in it can cover the block.
-//   - The pictures the message carries for its body are drawn. Those it
-//     names on the network are left out unless [WithHTTPClient] fetches
-//     them. No script runs.
+//   - The pictures the message carries for its body are drawn, those in EMF
+//     and WMF included. Those it names on the network are left out unless
+//     [WithHTTPClient] fetches them. No script runs.
 //   - A forwarded message prints on pages of its own after the one that
 //     carries it, with its own block.
 //   - The files are attached to the PDF, or as [WithEmailAttachments] says.
@@ -97,10 +97,12 @@ func FromEML(src io.Reader, opts ...EmailOption) *Conversion {
 // FromMSG returns the conversion of src, an email Outlook saved as a .msg
 // file (MS-OXMSG). It prints as [FromEML] prints a message, with the same
 // options. The body is the HTML form the file stores, plain or within
-// rich text (MS-OXRTFEX), else its plain text; the rich text of a message
-// that has nothing else prints as plain text, with a
-// [models.WarningContentUnsupported]. It costs what [FromEML] says, within the
-// same limits, rich text counting as text of the body.
+// rich text (MS-OXRTFEX), else the rich text the message was written in, else
+// its plain text. Rich text prints as an HTML body does: its formatting,
+// lists, tables, links and pictures, not the size, the headers and the footers
+// of its pages. A drawing in it that holds neither a picture nor text is left
+// out, with a [models.WarningContentUnsupported]. It costs what [FromEML]
+// says, within the same limits, rich text counting as text of the body.
 func FromMSG(src io.Reader, opts ...EmailOption) *Conversion {
 	return newEmail(kindMSG, src, opts)
 }
@@ -170,6 +172,7 @@ var attachmentKinds = map[string]convertKind{
 	".md":   kindMarkdown,
 	".epub": kindEPUB,
 	".docx": kindDOCX, ".docm": kindDOCX, ".dotx": kindDOCX, ".dotm": kindDOCX,
+	".rtf": kindRTF,
 	".odt": kindODT, ".ott": kindODT, ".fodt": kindODT,
 	".xlsx": kindXLSX, ".xlsm": kindXLSX, ".xltx": kindXLSX, ".xltm": kindXLSX,
 	".ods": kindODS, ".ots": kindODS, ".fods": kindODS,

@@ -69,6 +69,8 @@ type Package struct {
 	// mem is the memory budget of the conversion that opened the package,
 	// nil for none.
 	mem *limits.Budget
+	// built holds the parts of a package made in memory ([NewPackage]).
+	built built
 }
 
 // spent counts the uncompressed bytes a package and the packages nested
@@ -206,7 +208,7 @@ func (p *Package) entry(name string) *zip.File {
 }
 
 // Has reports whether the package holds the part name.
-func (p *Package) Has(name string) bool { return p.entry(name) != nil }
+func (p *Package) Has(name string) bool { return p.entry(name) != nil || p.built.has(name) }
 
 // Read returns the bytes of the part name. It fails with [ErrNoPart] for a
 // part the package does not hold, with limits.ErrInputTooLarge past
@@ -219,7 +221,11 @@ func (p *Package) Read(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer rc.Close() //nolint:errcheck // a read-only zip entry has nothing to flush
-	data, err := office.ReadEntry(p.mem, rc, name, p.entry(name).CompressedSize64)
+	var compressed uint64
+	if f := p.entry(name); f != nil {
+		compressed = f.CompressedSize64
+	}
+	data, err := office.ReadEntry(p.mem, rc, name, compressed)
 	if err != nil {
 		return nil, err // partReader's errors name the part already
 	}
@@ -235,6 +241,9 @@ func (p *Package) Read(name string) ([]byte, error) {
 func (p *Package) open(name string) (io.ReadCloser, error) {
 	f := p.entry(name)
 	if f == nil {
+		if rc := p.builtPart(name); rc != nil {
+			return rc, nil
+		}
 		return nil, fmt.Errorf("%w: %s", ErrNoPart, warn.Shown(name))
 	}
 	if f.UncompressedSize64 > office.DefaultMaxEntryBytes {

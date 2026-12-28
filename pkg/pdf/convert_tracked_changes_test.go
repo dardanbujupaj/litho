@@ -49,8 +49,8 @@ func convertedText(t *testing.T, c *Conversion) string {
 	return strings.Join(strings.Fields(got), " ")
 }
 
-// TestConvert_TrackedChangesViews checks that each view of a DOCX and an
-// ODT source prints its own text: the accepted one the insertions alone,
+// TestConvert_TrackedChangesViews checks that each view of a DOCX, an
+// ODT and an RTF source prints its own text: the accepted one the insertions alone,
 // the rejected one the deletions alone, the marked one both.
 func TestConvert_TrackedChangesViews(t *testing.T) {
 	t.Parallel()
@@ -63,6 +63,7 @@ func TestConvert_TrackedChangesViews(t *testing.T) {
 		`<text:changed-region text:id="i"><text:insertion><office:change-info><dc:creator>Ada</dc:creator></office:change-info></text:insertion></text:changed-region>`+
 		`<text:changed-region text:id="d"><text:deletion><office:change-info><dc:creator>Ada</dc:creator></office:change-info><text:p>slow </text:p></text:deletion></text:changed-region>`+
 		`</text:tracked-changes><text:p>the <text:change-start text:change-id="i"/>quick <text:change-end text:change-id="i"/><text:change text:change-id="d"/>fox</text:p>`)
+	rtf := `{\rtf1{\*\revtbl{Unknown;}{Ada;}}the {\revised\revauth1 quick }{\deleted\revauthdel1 slow }fox\par}`
 	for _, tc := range []struct {
 		view models.TrackedChanges
 		want string
@@ -76,6 +77,9 @@ func TestConvert_TrackedChangesViews(t *testing.T) {
 		}
 		if got := convertedText(t, FromODT(strings.NewReader(odt), fonts, WithTrackedChanges(tc.view))); got != tc.want {
 			t.Errorf("ODT view %d: %q, want %q", tc.view, got, tc.want)
+		}
+		if got := convertedText(t, FromRTF(strings.NewReader(rtf), fonts, WithTrackedChanges(tc.view))); got != tc.want {
+			t.Errorf("RTF view %d: %q, want %q", tc.view, got, tc.want)
 		}
 	}
 	if got := convertedText(t, FromDOCX(bytes.NewReader(docx), fonts)); got != "the quick fox" {

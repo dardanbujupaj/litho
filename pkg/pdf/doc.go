@@ -33,10 +33,10 @@
 //
 // A [Conversion] makes a new, tagged PDF from another format: plain text,
 // Markdown, HTML with its CSS, the Office and OpenDocument text,
-// spreadsheet and presentation formats, CSV, EPUB books ([FromEPUB]), emails
+// spreadsheet and presentation formats, RTF, CSV, EPUB books ([FromEPUB]), emails
 // ([FromEML], [FromMSG]), and image files, Windows metafiles included
 // ([FromImage]), with no browser and no office suite. Each format prints as
-// its own application prints it: HTML as Chromium, DOCX, XLSX and
+// its own application prints it: HTML as Chromium, DOCX, RTF, XLSX and
 // PPTX as Office for the web, ODT, ODS, ODP and CSV as LibreOffice, and an
 // email under a block of its header fields. One constructor per format makes
 // it, [FromHTML] or [FromDOCX] among them, and takes the options of that
@@ -273,12 +273,12 @@
 //     [WithResources], [WithBaseURL].
 //   - [FromEPUB] takes [EPUBOption]: the [ConvertOption], [MarginOption] and
 //     [WebOption] values, and no option of its own.
-//   - [FromHTML], [FromMarkdown], [FromDOCX], [FromODT], [FromEML] and
+//   - [FromHTML], [FromMarkdown], [FromDOCX], [FromODT], [FromRTF], [FromEML] and
 //     [FromMSG] take [SinglePageOption]: [WithSinglePage].
 //   - [FromMarkdown] takes [MarkdownOption]: [WithMarkdownTemplate].
 //   - A conversion of an Office package takes [OfficeOption]:
 //     [WithOfficePassword], [WithComments], [WithFormFields].
-//   - [FromDOCX] and [FromODT] take [WordProcessingOption]:
+//   - [FromDOCX], [FromODT] and [FromRTF] take [WordProcessingOption]:
 //     [WithTrackedChanges], [WithUpdatedIndexes], [WithBlankPages].
 //   - A conversion of an Office package, a CSV file, a text or an email takes
 //     [LocaleOption]: [WithLocale].

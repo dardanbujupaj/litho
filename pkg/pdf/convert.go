@@ -39,6 +39,7 @@ const (
 	kindEPUB
 	kindDOCX
 	kindODT
+	kindRTF
 	kindXLSX
 	kindODS
 	kindCSV
@@ -64,6 +65,8 @@ func (k convertKind) name() string {
 		return "DOCX"
 	case kindODT:
 		return "ODT"
+	case kindRTF:
+		return "RTF"
 	case kindXLSX:
 		return "XLSX"
 	case kindODS:
@@ -86,9 +89,9 @@ func (k convertKind) name() string {
 
 // Conversion is one source document and how it is laid out as a PDF. A
 // constructor makes it, one per format the conversion reads: [FromText],
-// [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT], [FromXLSX],
-// [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromImage], [FromEML] and
-// [FromMSG]. Each takes the options of its format alone, so an option a format
+// [FromHTML], [FromMarkdown], [FromEPUB], [FromDOCX], [FromODT], [FromRTF],
+// [FromXLSX], [FromODS], [FromCSV], [FromPPTX], [FromODP], [FromImage],
+// [FromEML] and [FromMSG]. Each takes the options of its format alone, so an option a format
 // has no use for does not compile.
 //
 // [Conversion.WriteTo] runs it alone. [Pipeline.Convert] opens a pipeline on
@@ -104,7 +107,7 @@ func (k convertKind) name() string {
 //     what the source names; with [models.OrientationPerPage] each page
 //     keeps its orientation, and the paper turns to it.
 //  2. Without it, the source's own size applies: an @page size, each
-//     section of a DOCX or ODT source, each sheet's page setup, the slide
+//     section of a DOCX, ODT or RTF source, each sheet's page setup, the slide
 //     size of a presentation, an image's size. An XLSX sheet that names a
 //     paper other than Letter, Tabloid, Legal, Statement, Executive, A3,
 //     A4, A5, B4 (JIS) or B5 (JIS), an envelope or a postcard, prints on
@@ -164,7 +167,7 @@ func (k convertKind) name() string {
 //     [FromEPUB]).
 //   - EML and MSG: Chromium's print of the body, below a block that names
 //     the message (see [FromEML]).
-//   - DOCX, XLSX and PPTX: Microsoft Office, as Office for the web prints
+//   - DOCX, RTF, XLSX and PPTX: Microsoft Office, as Office for the web prints
 //     the document.
 //   - ODT, ODS, ODP and CSV: LibreOffice's PDF export.
 //   - Plain text: a word processor that opens the file, in Liberation Mono
@@ -221,11 +224,11 @@ func (k convertKind) name() string {
 //     fo:hyphenation-push-char-count, fo:hyphenation-ladder-count and
 //     LibreOffice's word length, capitals and last word settings), in one
 //     of the eight languages.
-//   - DOCX: no automatic hyphenation, even where the document turns it on
+//   - DOCX and RTF: no automatic hyphenation, even where the document turns it on
 //     (w:autoHyphenation), as Office for the web prints it.
 //
 // Plain text, spreadsheets and presentations are not hyphenated. A soft
-// hyphen (U+00AD) of an HTML, Markdown, DOCX or ODT source breaks its word
+// hyphen (U+00AD) of an HTML, Markdown, DOCX, ODT or RTF source breaks its word
 // with a hyphen; a text source may break a line there and draws no hyphen.
 //
 // # Memory
@@ -236,12 +239,12 @@ func (k convertKind) name() string {
 // conversions (see [WithConvertFontDirs]). A text source, a spreadsheet, a
 // presentation and an image file write each page as it is laid out, under a
 // page selection too ([WithPageRanges]); a web source (see [WebOption]) and
-// a DOCX or ODT source are laid out whole first, a book a document at a
+// a DOCX, ODT or RTF source are laid out whole first, a book a document at a
 // time and an email a message at a time. A package source (DOCX, XLSX, PPTX,
-// ODT, ODS, ODP, EPUB) or an email (EML, MSG) past a sixty-fourth of the budget
-// is read from a temporary file ([WithConvertTempDir]) and costs the budget what
-// the conversion parses of it, not the pictures and the files it writes as they
-// are.
+// ODT, ODS, ODP, EPUB), an RTF source or an email (EML, MSG) past a sixty-fourth
+// of the budget is read from a temporary file ([WithConvertTempDir]) and costs
+// the budget what the conversion parses of it, not the pictures and the files
+// it writes as they are.
 //
 // # Refusals and caps
 //
@@ -569,6 +572,17 @@ func FromDOCX(src io.Reader, opts ...WordProcessingOption) *Conversion {
 // ODT file (ODF 1.3). It is laid out and fails as [FromDOCX] describes.
 func FromODT(src io.Reader, opts ...WordProcessingOption) *Conversion {
 	return newConversion(kindODT, src, wordProcessingConfig(opts))
+}
+
+// FromRTF returns the conversion of src, a Rich Text Format document (RTF
+// 1.9.1). It is laid out and fails as [FromDOCX] describes, in the layout
+// Word gives an RTF source.
+//
+// A source that does not start as an RTF document fails with
+// [ErrConvertMalformed]. RTF has no encryption: [WithOfficePassword] sets
+// nothing.
+func FromRTF(src io.Reader, opts ...WordProcessingOption) *Conversion {
+	return newConversion(kindRTF, src, wordProcessingConfig(opts))
 }
 
 // wordProcessingConfig applies opts.
@@ -1089,7 +1103,7 @@ func (c *Conversion) convert(ctx context.Context, dst io.Writer, o convertConfig
 	case kindEPUB:
 		// A package converter reads its source itself.
 		doc, err = convertEPUB(ctx, c.src, fonts, &o, version, budget, stream)
-	case kindDOCX, kindODT, kindXLSX, kindODS, kindCSV, kindPPTX, kindODP:
+	case kindDOCX, kindODT, kindRTF, kindXLSX, kindODS, kindCSV, kindPPTX, kindODP:
 		var sink typeset.PageSink = stream
 		if o.skipsBlankPages(c.kind) {
 			// The blank pages are known once every page is laid out: the
@@ -1380,6 +1394,8 @@ func convertOffice(ctx context.Context, src io.Reader, kind convertKind, fonts *
 		conv = docx.Convert
 	case kindODT:
 		conv = odt.Convert
+	case kindRTF:
+		conv = docx.ConvertRTF
 	case kindXLSX:
 		conv = xlsx.Convert
 	case kindODS:
@@ -1485,10 +1501,10 @@ func convertImage(ctx context.Context, src io.Reader, fonts *text.Fonts, o *conv
 }
 
 // skipsBlankPages reports whether a conversion of kind leaves its blank
-// pages out ([WithBlankPages]): a DOCX source asked to. An ODT source
+// pages out ([WithBlankPages]): a DOCX or an RTF source asked to. An ODT source
 // writes no blank page.
 func (o *convertConfig) skipsBlankPages(kind convertKind) bool {
-	return o.skipBlankPages && kind == kindDOCX
+	return o.skipBlankPages && (kind == kindDOCX || kind == kindRTF)
 }
 
 // selectWrittenPages makes stream leave out the blank pages of pages

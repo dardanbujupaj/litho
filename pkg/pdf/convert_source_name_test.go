@@ -42,6 +42,9 @@ func TestConvert_SourceFileName(t *testing.T) {
 		{"docx", func(o ...ConvertOption) *Conversion {
 			return FromDOCX(bytes.NewReader(docx), optionsAs[WordProcessingOption](o)...)
 		}, "old.docx old.docx old.docx old.docx", "Q3 é.v2.x Q3 É.V2.X old.docx old.docx", false, false},
+		{"rtf", func(o ...ConvertOption) *Conversion {
+			return FromRTF(strings.NewReader(`{\rtf1{\field{\*\fldinst FILENAME }{\fldrslt old.rtf}} {\field\fldlock{\*\fldinst FILENAME }{\fldrslt old.rtf}}}`), optionsAs[WordProcessingOption](o)...)
+		}, "old.rtf old.rtf", "Q3 é.v2.x old.rtf", false, false},
 		{"odt", func(o ...ConvertOption) *Conversion {
 			return FromODT(strings.NewReader(wordODT("", names)), optionsAs[WordProcessingOption](o)...)
 		}, "old.x old fixed /home/bob/old.x", "Q3 é.v2.x Q3 é.v2 fixed /home/bob/old.x", false, false},

@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -53,10 +54,13 @@ const minPageArea = 18
 // it holds.
 type section struct {
 	index int
-	// name is the page type name of its pages: shared with the previous
-	// section for a continuous break with the same page setup, which then
-	// shares its pages.
+	// name is the page type name of its pages.
 	name string
+	// host is the section whose page it starts on after a continuous break
+	// between pages of the same size, nil for one that starts a page: its
+	// own headers, footers and top and bottom margins hold from the next
+	// page on, between the side margins of host.
+	host *section
 	// id anchors the section's first block, to find its first page.
 	id             string
 	width, height  float64
@@ -517,10 +521,16 @@ func (s *section) applyOptions(opts office.Options) {
 
 // samePage reports two sections whose pages have the same size and
 // orientation, so that a continuous break between them keeps the page
-// (17.18.77 ST_SectionMark continuous). The page and the pages that
-// follow keep the earlier section's top and bottom margins, headers and
-// footers; the later section's text keeps its own side margins
+// (17.18.77 ST_SectionMark continuous). The page keeps the earlier
+// section's top and bottom margins, headers and footers, and those that
+// follow take the later one's, whose text keeps its own side margins
 // ([sideInset]).
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 458/458144.rtf: Word ends the text of a continuous
+//     section above its own footer, three lines tall, from the page after
+//     the one it starts on, which has no footer.
 func samePage(a, b *section) bool {
 	return a.width == b.width && a.height == b.height
 }
@@ -768,6 +778,17 @@ type charGrid struct {
 	char float64
 }
 
+// inFlow reports whether bs holds a block in the flow of its section, not a
+// frame or drawing positioned on the page.
+func inFlow(bs []blockNode) bool {
+	for _, b := range bs {
+		if st := b.node.Style; st.Position != css.Absolute && st.Float == css.FloatNone {
+			return true
+		}
+	}
+	return false
+}
+
 // minGridPitch is the narrowest character pitch, in points, a character
 // grid is laid out with ([sectionCharGrid]); a charSpace that takes the pitch
 // below it leaves the characters as they are. Anti-DoS guard, not
@@ -869,9 +890,10 @@ func (d *document) body(root *ooxml.Element) []*section {
 				sp = nil
 			}
 			// An empty paragraph that only carries a section break is not
-			// laid out, as LibreOffice imports it, unless it starts the
-			// document: its section then takes a page of its own.
-			if sp == nil || !emptyParagraph(e) || closed == 0 && len(cur) == 0 {
+			// laid out, as LibreOffice imports it, unless its section holds
+			// no other line and starts a page: Word then prints the page,
+			// empty but for the frames positioned on it.
+			if sp == nil || !emptyParagraph(e) || st.breakNext || !inFlow(cur) && (closed == 0 || attrOr(sp.Child(w, "type"), "val") != "continuous") {
 				n := len(cur)
 				d.blocksInto(st, nil, &ooxml.Element{Children: []*ooxml.Element{e}}, 0, &cur)
 				if sp != nil && n > 0 && fieldCodesOnly(e) {
@@ -903,6 +925,9 @@ func (d *document) body(root *ooxml.Element) []*section {
 			// One page has one width: a section of another lays its
 			// content out in the first section's.
 			s.name = secs[0].name
+			if s.breakType == "continuous" {
+				s.host = secs[0]
+			}
 			if s.width != secs[0].width {
 				d.warn(warn.PageSetupUnsupported, warn.Approximated, fmt.Sprintf("section %d, %.1f points wide, is laid out at the %.1f points of the first section on the single page", i+1, s.width, secs[0].width))
 			}
@@ -910,19 +935,15 @@ func (d *document) body(root *ooxml.Element) []*section {
 			// A page lays its text out in one direction: a section of
 			// another starts its own page.
 			if samePage(secs[i-1], s) && secs[i-1].mode == s.mode {
-				s.name = secs[i-1].name
+				s.host = cmp.Or(secs[i-1].host, secs[i-1])
 				secs[i-1].balance = true
 			}
 		}
-		owner := s
-		for _, o := range secs[:i] {
-			if o.name == s.name {
-				owner = o
-				break
-			}
-		}
-		if owner != s && s.breakType == "continuous" {
+		owner := cmp.Or(s.host, s)
+		if s.host != nil {
 			s.inset = sideInset(owner, s)
+		} else if d.opts.SinglePage {
+			owner = secs[0]
 		}
 		// The drawings take the page of the section whose pages s
 		// shares, and the columns of s.
@@ -937,7 +958,7 @@ func (d *document) body(root *ooxml.Element) []*section {
 				d.heightAnchors = append(d.heightAnchors, ha)
 			}
 		}
-		if i > 0 && s.name != secs[i-1].name && len(s.blocks) > 0 && len(secs[i-1].blocks) > 0 {
+		if i > 0 && s.host == nil && !d.opts.SinglePage && len(s.blocks) > 0 && len(secs[i-1].blocks) > 0 {
 			first, last := s.blocks[0].info, secs[i-1].blocks[len(secs[i-1].blocks)-1].info
 			if first != nil && last != nil {
 				first.before = max(0, first.before-last.after)
@@ -1007,6 +1028,7 @@ func emptyParagraph(p *ooxml.Element) bool {
 func (d *document) sectionNode(s *section, extra []*layout.Node) *layout.Node {
 	st := d.blockStyle()
 	st.Page = s.name
+	st.ContinuesPage = s.host != nil
 	st.Margin[css.Left], st.Margin[css.Right] = css.Pts(s.inset[0]), css.Pts(s.inset[1])
 	if s.cols <= 1 && s.colWidth > 0 {
 		// A list of columns of different widths that holds one column
@@ -1019,11 +1041,12 @@ func (d *document) sectionNode(s *section, extra []*layout.Node) *layout.Node {
 		if len(s.colTracks) > 0 {
 			setColumnTracks(st, s.colTracks)
 		}
-		if !s.balance && len(extra) == 0 {
+		if (!s.balance || d.settings.fillColumns) && len(extra) == 0 {
 			// Word balances the columns of a section only where the next
-			// section continues on its page, or where the endnotes follow
-			// it; any other section fills its columns one after the
-			// other, the document's last included.
+			// section continues on its page, unless noColumnBalance says
+			// not to, or where the endnotes follow it; any other section
+			// fills its columns one after the other, the document's last
+			// included.
 			st.Columns.Fill = css.FillAuto
 		}
 		if s.rtl {

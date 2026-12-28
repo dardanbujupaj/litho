@@ -29,6 +29,7 @@ func TestConvert_SpoolKeepsTheBytes(t *testing.T) {
 		{format: formatCSV, src: "a,b,c\n1,2,3\n4,5,6\n"},
 		{format: formatDOCX, path: "libreoffice/docx/sources/ooxmlimport/n764745-alignment.docx"},
 		{format: formatODT, path: "libreoffice/odt/sources/layout/tdf119875.odt"},
+		{format: formatRTF, src: `{\rtf1\b Spooled\b0  text.\par}`},
 		{format: formatXLSX, path: "libreoffice/xlsx/sources/sc/cell-borders.xlsx"},
 		{format: formatODS, path: "libreoffice/ods/sources/sc/fdo62729.ods"},
 		{format: formatPPTX, path: "libreoffice/pptx/sources/oox/tdf163803_image_with_fill.pptx"},

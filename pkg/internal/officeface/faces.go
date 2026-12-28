@@ -1,6 +1,7 @@
 package officeface
 
 import (
+	"cmp"
 	"math"
 	"strings"
 )
@@ -140,7 +141,6 @@ var faces = [...]face{
 	{family: "calibri", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1536.0 / 2048, ulTop: 232.0 / 2048, ulThick: 134.0 / 2048, boldTop: 232.0 / 2048, boldThick: 134.0 / 2048, stTop: 512.0 / 2048, stThick: 134.0 / 2048, boldStTop: 512.0 / 2048, boldStThick: 186.0 / 2048},
 	{family: "calibri light", ascent: 1950.0 / 2048, line: 1950.0 / 2500, typo: 1536.0 / 2048, ulTop: 261.0 / 2048, ulThick: 104.0 / 2048, boldTop: 261.0 / 2048, boldThick: 104.0 / 2048},
 	{family: "arial", ascent: 1854.0 / 2048, line: 1854.0 / 2288, typo: 1491.0 / 1922, ulTop: 217.0 / 2048, ulThick: 150.0 / 2048, boldTop: 217.0 / 2048, boldThick: 215.0 / 2048, stTop: 530.0 / 2048, stThick: 102.0 / 2048, boldStTop: 530.0 / 2048, boldStThick: 102.0 / 2048},
-	{family: "helvetica", ascent: 1854.0 / 2048, line: 1854.0 / 2288, typo: 1491.0 / 1922},
 	{family: "times new roman", ascent: 1825.0 / 2048, line: 1825.0 / 2268, typo: 1420.0 / 1862, ulTop: 223.0 / 2048, ulThick: 100.0 / 2048, boldTop: 223.0 / 2048, boldThick: 195.0 / 2048, stTop: 530.0 / 2048, stThick: 102.0 / 2048, boldStTop: 530.0 / 2048, boldStThick: 102.0 / 2048},
 	{family: "aptos", ascent: 1923.0 / 2048, line: 1923.0 / 2500, typo: 1923.0 / 2500},
 	{family: "cambria", ascent: 1946.0 / 2048, line: 1946.0 / 2401, typo: 1593.0 / 2048, ulTop: 125.0 / 2048, ulThick: 116.0 / 2048, boldTop: 105.0 / 2048, boldThick: 156.0 / 2048},
@@ -184,8 +184,35 @@ var faces = [...]face{
 	{family: "新細明體", ascent: 820.0 / 1024, line: 820.0 / 1024, typo: 820.0 / 1024},
 }
 
+// substitutes are the PostScript faces Windows draws in other ones, at their
+// own metrics: Office prints them so, where a face like them, which a free
+// font set has, spaces lines wider.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 180/180466.rtf, 751/751265.rtf: Word sets lines of Times 12
+//     points 13.8 points apart, as it does Times New Roman; Nimbus Roman,
+//     which stands for Times in Gotenberg's image, sets them 14.4 apart.
+//   - govdocs/rtf 372/372528.rtf: Word draws the underlines of Times 12
+//     points where it draws those of Times New Roman.
+//   - govdocs/rtf 388/388484.rtf: the Helvetica Word embeds has the ascent,
+//     the descent and the average width of the Arial it embeds beside it.
+var substitutes = [...][2]string{{"times", "times new roman"}, {"helvetica", "arial"}, {"courier", "courier new"}}
+
+// Substitute returns the family Windows draws family in, "" for one it draws
+// as it is or does not have.
+func Substitute(family string) string {
+	for _, s := range substitutes {
+		if strings.EqualFold(s[0], family) {
+			return s[1]
+		}
+	}
+	return ""
+}
+
 // faceOf returns the entry of family in [faces], nil for none.
 func faceOf(family string) *face {
+	family = cmp.Or(Substitute(family), family)
 	for i := range faces {
 		if strings.EqualFold(faces[i].family, family) {
 			return &faces[i]

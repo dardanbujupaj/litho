@@ -443,7 +443,7 @@ func (f *Fonts) familyRefs(style Style) []familyRef {
 			continue
 		}
 		n := len(l.keys)
-		l.addWithAliases(name)
+		l.addNamed(name, f.office)
 		flush(n)
 	}
 	return refs
