@@ -1302,7 +1302,7 @@ func (r *Reader) textExtraction(page *document.Page, o extractTextOpts) (*graphi
 			}
 			for i := range elements {
 				el := &elements[i]
-				if whiteFills[i] && el.Invisible && !(config.StripHidden && el.Hidden) && !(config.StripClipped && el.IsClipped) {
+				if whiteFills[i] && el.Invisible && (!config.StripHidden || !el.Hidden) && (!config.StripClipped || !el.IsClipped) {
 					*o.whiteApart += utf8.RuneCountInString(el.Text)
 				}
 			}

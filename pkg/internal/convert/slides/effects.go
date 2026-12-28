@@ -169,12 +169,13 @@ func isBox(ops []typeset.PathOp) bool {
 func pathBounds(ops []typeset.PathOp, m typeset.Matrix) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
-		n := 1
+		n := 0
 		switch op.Kind {
+		case typeset.MoveTo, typeset.LineTo:
+			n = 1
 		case typeset.CurveTo:
 			n = 3
 		case typeset.ClosePath:
-			continue
 		}
 		for _, p := range op.P[:n] {
 			x, y := apply(m, p.X, p.Y)
