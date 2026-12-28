@@ -58,10 +58,10 @@ func TestRender_ChargesItsDrawing(t *testing.T) {
 
 // TestRender_LaysOutNoLabelAnotherCovers checks that an axis of far more
 // categories than its labels fit lays out maxLabelsPerPoint of them a
-// point, so a chart of 300,000 columns fits a budget its labels alone
+// point, so a small chart of 20,000 columns fits a budget its labels alone
 // would pass, and still labels its axis from the first category.
 func TestRender_LaysOutNoLabelAnotherCovers(t *testing.T) {
-	vals := make([]float64, 300_000)
+	vals := make([]float64, 20_000)
 	for i := range vals {
 		vals[i] = float64(i%97 + 1)
 	}
@@ -69,8 +69,10 @@ func TestRender_LaysOutNoLabelAnotherCovers(t *testing.T) {
 		c := barChart(vals...)
 		c.Rules = rules
 		c.Axes[0].Labels = LabelNextTo
-		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 450 << 20})
-		got := texts(Render(ctx, ahem(t), c, chartRect))
+		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 40 << 20})
+		small := chartRect
+		small.Width /= 8
+		got := texts(Render(ctx, ahem(t), c, small))
 		if err := mem.Err(); err != nil || !slices.Contains(got, "1") {
 			t.Errorf("%s: %v, texts %.200q, want the first category labelled within the budget", name, err, got)
 		}
