@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T17:46:02Z",
+  "captured_at": "2026-12-28T18:10:36Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -35146,13 +35146,13 @@
               "text_f1": 1
             },
             "sc/tdf134234.ods": {
-              "layout": 0.972,
+              "layout": 0.9834,
               "link_recall": 1,
-              "missing_words": 2,
+              "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 0.8889
+              "text_f1": 1
             },
             "sc/tdf134332.ods": {
               "layout": 0.9964,
@@ -122859,13 +122859,13 @@
               "text_f1": 0.9993
             },
             "v2FxTestFiles/spreadsheet/Pivot3.xlsx": {
-              "layout": 0.9338,
+              "layout": 0.9428,
               "link_recall": 1,
-              "missing_words": 22,
+              "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 0.953
+              "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/Pivot4.xlsx": {
               "layout": 0.8901,
