@@ -1989,6 +1989,22 @@ const (
 	officeLabelInsetY = 2.0
 )
 
+// officeLabelPadY is the inset of a data label's text from the top and the
+// bottom of the box that stands over a bar's end or a marker, in points; at
+// its sides the inset is officeLabelInsetX. They are the insets Office
+// writes for a label (38100 and 19050 EMUs) and takes for one without.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx and pptx: Calibri labels of 10 and 20 points outside,
+//     inside and at the base of columns and bars, and beside, over and
+//     under line points without a marker and of one of 10 points: Excel
+//     and PowerPoint set their text 5.7 to 6.1 pt beside and 4.3 to 4.5 pt
+//     over them, alike with no insets stated and with 38100 and 19050
+//     EMUs, 2.8 and 2.9 pt with insets of zero, and 12.8 and 13.0 pt with
+//     insets of 10 pt.
+const officeLabelPadY = 1.5
+
 // officeLabelShare is the widest a pie's data label grows before its text
 // wraps, as a share of the chart's width, its insets included.
 //

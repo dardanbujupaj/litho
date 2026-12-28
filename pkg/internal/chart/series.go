@@ -414,8 +414,12 @@ func (rd *renderer) barLabel(g *Group, s *Series, j int, v float64, lb Labels, r
 	case LabelCenter, LabelInsideEnd, LabelInsideBase, LabelOutsideEnd:
 	}
 	cx, cy := r.X+float64(r.Width/2), r.Y+float64(r.Height/2)
+	gapX, gapY := rd.labelGaps()
 	end := func(inside bool) {
-		d := labelSpacing
+		d := gapY
+		if horizontal {
+			d = gapX
+		}
 		if lb.Flush && !inside {
 			d = 0
 		}
@@ -455,13 +459,33 @@ func (rd *renderer) barLabel(g *Group, s *Series, j int, v float64, lb Labels, r
 		end(true)
 	case LabelInsideBase:
 		if horizontal {
-			cx = r.X + labelSpacing + float64(w/2)
+			cx = r.X + gapX + float64(w/2)
 		} else {
-			cy = r.Y + r.Height - labelSpacing - float64(h/2)
+			cy = r.Y + r.Height - gapY - float64(h/2)
 		}
 	case LabelAuto, LabelCenter, LabelAbove, LabelBelow, LabelLeft, LabelRight, LabelBestFit:
 	}
+	if lb.Layout != nil && rd.office() {
+		// The file moves the label from the place it states.
+		//
+		// # Corpus evidence
+		//
+		//   - libreoffice/pptx: chart2/CustomDataLabel_tdf115107.pptx moves
+		//     two labels outside the ends of its columns down by 0.0045 and
+		//     0.0047 of the chart's height: PowerPoint prints them that much
+		//     nearer their columns than the labels it does not move.
+		cx, cy = rd.officeLabelPlace(lb.Layout, w, h, cx, cy)
+	}
 	rd.labelFrame(b, lb, cx, cy)
+}
+
+// labelGaps returns how far a data label's text stands beside and above or
+// below the bar's end or the marker it labels.
+func (rd *renderer) labelGaps() (x, y float64) {
+	if rd.office() {
+		return labelSpacing + officeLabelInsetX, labelSpacing + officeLabelPadY
+	}
+	return labelSpacing, labelSpacing
 }
 
 // labelFrame draws a data label b centred on (cx, cy) with its frame.
@@ -783,18 +807,19 @@ func (rd *renderer) pointLabel(g *Group, s *Series, j int, v float64, lb Labels,
 		return
 	}
 	w, h := b.rotated()
-	d := labelSpacing + float64(ms/2)
+	gapX, gapY := rd.labelGaps()
+	dx, dy := gapX+float64(ms/2)+float64(w/2), gapY+float64(ms/2)+float64(h/2)
 	cx, cy := p.X, p.Y
 	switch lb.Placement {
 	case LabelCenter:
 	case LabelBelow:
-		cy += d + float64(h/2)
+		cy += dy
 	case LabelLeft:
-		cx -= d + float64(w/2)
+		cx -= dx
 	case LabelRight:
-		cx += d + float64(w/2)
+		cx += dx
 	case LabelAuto, LabelInsideEnd, LabelInsideBase, LabelOutsideEnd, LabelAbove, LabelBestFit:
-		cy -= d + float64(h/2)
+		cy -= dy
 	}
 	if lay := lb.Layout; lay != nil && rd.office() {
 		cx, cy = rd.officeLabelPlace(lay, w, h, cx, cy)
@@ -1048,7 +1073,8 @@ func (rd *renderer) scatter(g *Group, x, y *dim) []func() {
 			if g.Kind == Bubble && rd.office() && lb.Placement == LabelAuto {
 				// Office sets a bubble's label right of it (officeBubbleLabelGap).
 				lb.Placement = LabelRight
-				ms = float64(2 * (radii[k] + officeBubbleLabelGap - labelSpacing))
+				gap, _ := rd.labelGaps()
+				ms = float64(2 * (radii[k] + officeBubbleLabelGap - gap))
 			}
 			labels = append(labels, func() { rd.pointLabel(g, s, j, v, lb, p, ms) })
 		}
