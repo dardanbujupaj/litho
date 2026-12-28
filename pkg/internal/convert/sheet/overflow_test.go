@@ -1,11 +1,14 @@
 package sheet
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // TestUsedRange_Overflow locks how far a text cell extends the printed
@@ -130,5 +133,72 @@ func TestConvert_ExcelShowsTheFirst1024Characters(t *testing.T) {
 		if got != want {
 			t.Errorf("excel %v: %d characters written, want %d", excel, got, want)
 		}
+	}
+}
+
+// TestEmptyRun compares the columns text runs over at once with those found
+// one by one: the hidden columns beside c, up to one that prints, holds
+// content or is part of a merge.
+func TestEmptyRun(t *testing.T) {
+	t.Parallel()
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 300 {
+		sh := &Sheet{DefaultColumnWidth: 10, DefaultRowHeight: 10, Rows: []Row{{Index: 0}}}
+		const columns = 24
+		hidden := [columns]bool{}
+		for c := range columns {
+			if hidden[c] = rnd.IntN(5) > 0; hidden[c] || rnd.IntN(2) == 0 {
+				sh.Columns = append(sh.Columns, Column{First: c, Last: c, Width: 10, Hidden: hidden[c]})
+			}
+			switch rnd.IntN(12) {
+			case 0:
+				sh.Rows[0].Cells = append(sh.Rows[0].Cells, textCell(c, "x", nil))
+			case 1:
+				sh.Rows[0].Cells = append(sh.Rows[0].Cells, Cell{Column: c, Style: &Style{}})
+			}
+		}
+		if rnd.IntN(2) == 0 {
+			c := rnd.IntN(columns - 3)
+			sh.Merges = []Range{{FirstRow: 0, LastRow: rnd.IntN(2), FirstColumn: c, LastColumn: c + 1 + rnd.IntN(2)}}
+		}
+		b := &pageBuilder{builder: &builder{}, g: newPlainGrid(t.Context(), newDoc(sh), sh)}
+		for c := range columns {
+			for _, step := range []int{1, -1} {
+				want := c
+				for hidden[c] {
+					next := want + step
+					if next < 0 || next >= columns || !hidden[next] || !b.emptyAt(0, next) {
+						break
+					}
+					want = next
+				}
+				if got := b.g.emptyRun(0, c, step); got != want {
+					t.Fatalf("from column %d by %d: %d, want %d; hidden %v, cells %+v, merges %v", c, step, got, want, hidden, sh.Rows[0].Cells, sh.Merges)
+				}
+			}
+		}
+	}
+}
+
+// TestOverflowEnd_HiddenColumns follows rows of long text beside 16,000
+// hidden columns, which the text runs over up to the value after them, in a
+// time that does not grow with those columns.
+func TestOverflowEnd_HiddenColumns(t *testing.T) {
+	const rows, last = 3_000, 16_001
+	sh := &Sheet{Name: "S", DefaultColumnWidth: 40, DefaultRowHeight: 12}
+	sh.Columns = []Column{{First: 1, Last: last - 1, Width: 40, Hidden: true}}
+	for i := range rows {
+		sh.Rows = append(sh.Rows, Row{Index: i, Cells: []Cell{textCell(0, "long text running over", nil), {Column: last, Value: Value{Kind: Number, Number: 1}}}})
+	}
+	g := newPlainGrid(t.Context(), newDoc(sh), sh)
+	g.need = func(int, int, *Cell) float64 { return 60 }
+	start := time.Now()
+	for i := range rows {
+		if end := g.overflowEnd(i, 0, &sh.Rows[i].Cells[0]); end != last-1 {
+			t.Fatalf("row %d reaches column %d, want %d", i, end, last-1)
+		}
+	}
+	if d := time.Since(start); d > testlimit.Duration(100*time.Millisecond) {
+		t.Errorf("took %v", d)
 	}
 }

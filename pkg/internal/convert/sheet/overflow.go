@@ -129,6 +129,9 @@ func (g *grid) reach(r, c int, cell *Cell) int {
 		}
 		end++
 		missing -= g.colWidth(end)
+		if missing > epsilon {
+			end = g.emptyRun(r, end, 1)
+		}
 	}
 	return end
 }

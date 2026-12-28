@@ -579,7 +579,7 @@ func (b *pageBuilder) textNode(rg *region, u *unit) (*layout.Node, float64, floa
 				w := g.colWidth(c)
 				cx1 += w
 				n -= w
-				c += rightStep
+				c = g.emptyRun(u.r, c, rightStep) + rightStep
 			}
 		}
 		growLeft := func(n float64) {
@@ -588,7 +588,7 @@ func (b *pageBuilder) textNode(rg *region, u *unit) (*layout.Node, float64, floa
 				w := g.colWidth(c)
 				cx0 -= w
 				n -= w
-				c += leftStep
+				c = g.emptyRun(u.r, c, leftStep) + leftStep
 			}
 		}
 		switch d.hAlign {

@@ -67,10 +67,14 @@ type grid struct {
 	// points ([builder.excelHeadings]).
 	headW, headH float64
 	// merges maps the top-left cell of each merge to it; covered marks
-	// every other cell of a merge, and merged finds the merges of a row.
-	merges  map[[2]int]Range
-	covered map[[2]int][2]int
-	merged  rowIndex
+	// every other cell of a merge, and merged finds the merges of a row,
+	// as their places in mergeRanges.
+	merges      map[[2]int]Range
+	covered     map[[2]int][2]int
+	merged      rowIndex
+	mergeRanges []Range
+	// hidden are the runs of hidden columns, each its first and last, rising.
+	hidden [][2]int
 	// largeMerges counts the merges past maxMergeCells, each drawn as its
 	// top-left cell.
 	largeMerges int
@@ -135,6 +139,16 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 	if !numeric.Positive(g.defH) || g.defH > maxSide {
 		g.defH = defaultRowHeight
 	}
+	for _, c := range sh.Columns {
+		if !c.Hidden {
+			continue
+		}
+		if n := len(g.hidden); n > 0 && g.hidden[n-1][1]+1 == c.First {
+			g.hidden[n-1][1] = c.Last
+			continue
+		}
+		g.hidden = append(g.hidden, [2]int{c.First, c.Last})
+	}
 	for i := range sh.Rows {
 		r := &sh.Rows[i]
 		if r.Index < 0 || r.Index >= g.rowEnd {
@@ -182,8 +196,8 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 			break
 		}
 	}
-	merges := slices.Collect(maps.Values(g.merges))
-	g.merged = newRowIndex(len(merges), func(i int) Range { return merges[i] })
+	g.mergeRanges = slices.Collect(maps.Values(g.merges))
+	g.merged = newRowIndex(len(g.mergeRanges), func(i int) Range { return g.mergeRanges[i] })
 	return g
 }
 
@@ -233,6 +247,53 @@ func (g *grid) column(c int) *Column {
 func (g *grid) colHidden(c int) bool {
 	col := g.column(c)
 	return col != nil && col.Hidden
+}
+
+// emptyRun returns the last of the columns that follow c in the row r, going
+// by step, 1 or -1, which hide with it and hold neither content nor a part of
+// a merge; c when it prints. Text runs over them all at once, as they have no
+// width: a sheet may hide 16,000 columns beside each of its rows.
+func (g *grid) emptyRun(r, c, step int) int {
+	i := sort.Search(len(g.hidden), func(i int) bool { return g.hidden[i][1] >= c })
+	if i == len(g.hidden) || g.hidden[i][0] > c {
+		return c
+	}
+	first, last := c+1, min(g.hidden[i][1], g.colEnd-1)
+	if step < 0 {
+		first, last = max(g.hidden[i][0], 0), c-1
+	}
+	// stop ends the run before the columns from one to another.
+	stop := func(from, to int) {
+		if from > last || to < first {
+			return
+		}
+		if step < 0 {
+			first = to + 1
+		} else {
+			last = from - 1
+		}
+	}
+	g.merged.holding(r, func(at int) bool {
+		stop(g.mergeRanges[at].FirstColumn, g.mergeRanges[at].LastColumn)
+		return true
+	})
+	if row := g.rows[r]; row != nil {
+		cells := row.Cells
+		j := sort.Search(len(cells), func(j int) bool { return cells[j].Column > c })
+		if step < 0 {
+			j = sort.Search(len(cells), func(j int) bool { return cells[j].Column >= c }) - 1
+		}
+		for ; j >= 0 && j < len(cells) && cells[j].Column >= first && cells[j].Column <= last; j += step {
+			if hasContent(&cells[j]) {
+				stop(cells[j].Column, cells[j].Column)
+				break
+			}
+		}
+	}
+	if step < 0 {
+		return min(first, c)
+	}
+	return max(last, c)
 }
 
 // colWidth returns the width column c prints at, 0 when hidden: its
