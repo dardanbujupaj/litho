@@ -10,8 +10,8 @@ Govdocs1 is a corpus of a million files Digital Corpora gathered from United Sta
 | `govdocs/xls`  | 100 Excel 97 to 2003 workbooks          | Microsoft, by the `diff` feature; 5 over Excel's page limit have none |
 | `govdocs/ppt`  | 100 PowerPoint 97 to 2003 presentations | Microsoft, by the `diff` feature; 2 PowerPoint fails on have none     |
 | `govdocs/docx` | 50 Word documents                       | Microsoft, by the `diff` feature                                      |
-| `govdocs/xlsx` | 19 Excel workbooks                      | Microsoft, by the `diff` feature                                      |
-| `govdocs/pptx` | 50 PowerPoint presentations             | Microsoft, by the `diff` feature                                      |
+| `govdocs/xlsx` | 19 Excel workbooks                      | Microsoft, by the `diff` feature; 2 over Excel's page limit have none |
+| `govdocs/pptx` | 50 PowerPoint presentations             | Microsoft, by the `diff` feature; 1 PowerPoint fails on has none      |
 
 These are documents people wrote for their work, where the poi, openxmlsdk and libreoffice corpora hold test cases. The five pinned threads hold no OOXML document. litho reads none of the binary formats: `govdocs/doc`, `govdocs/xls` and `govdocs/ppt` score a convert error on every document.
 
