@@ -1062,11 +1062,25 @@ func (s *inlineState) startCut(l, r float64) bool {
 // first line would start at top, from the top of the first line of its
 // block container, and returns where the line starts: top, or the top of
 // the next page, with the floats, when forced moves the container there
-// ([engine.pushWordFloats]).
+// ([engine.pushWordFloats]). The line loses the container's space before
+// there, which the floats' offsets, counted from above it, keep; from Word
+// 2013's compatibility mode a float starts no higher than the page's area.
+//
+// # Corpus evidence
+//
+//   - libreoffice/docx ooxmlexport/tdf137655.docx: a heading of 12 points
+//     before, moved to the next page with its text box 0.05 points from its
+//     top, prints the box at the page's top margin.
+//   - probe, docx: a picture 20 points above the top of the paragraph it
+//     moves with prints at the top margin of the next page in mode 15, 20
+//     points above it in mode 12.
 func (s *inlineState) placeWordFloats(p *ifcPara, top float64, forced map[int]bool) float64 {
-	at := top
+	at, before := top, max(s.root.m[css.Top], 0)
 	if len(s.lines) > 0 {
 		at = s.lines[0].y
+		if forced[0] && s.e.paginating() && s.e.atPageTop(at) {
+			at += before
+		}
 	}
 	for _, f := range p.floats {
 		if s.placed[f.box] || !f.box.st.WordAnchor.Set {
@@ -1074,7 +1088,10 @@ func (s *inlineState) placeWordFloats(p *ifcPara, top float64, forced map[int]bo
 		}
 		if len(s.lines) == 0 && forced[0] && s.e.paginating() && !s.e.atPageTop(top) {
 			top = s.e.nextPage(top)
-			at, s.turned = top, true
+			at, s.turned = top+before, true
+			if s.root.st.WordRules >= 15 {
+				at = max(at, top-f.box.st.WordAnchor.Y)
+			}
 		}
 		s.placed[f.box] = true
 		s.e.layoutWordFloat(f.box, s.cb, s.bc, at)
@@ -1210,12 +1227,13 @@ func (e *engine) balanceLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor flo
 }
 
 // pushWordFloats adds the first line of b to forced when a float of
-// css.Office.WordAnchor positioned from b's paragraph would end below its
-// page's area, or leaves the first line no room above that area's end, and
-// would fit the next page, b not starting the page, nor following its own
-// space at the page's start: Word moves the paragraph, and the drawing
-// with it, to the next page; Writer leaves both where they are
-// (css.WordAnchor.Writer). It reports whether it added it.
+// css.Office.WordAnchor positioned from b's paragraph leaves the first line
+// no room above the end of its page's area, or, from Word 2013's
+// compatibility mode (MS-DOCX, 2.3.4 compatibilityMode 15), would end below
+// that area itself, and would fit the next page, b not starting the page,
+// nor following its own space at the page's start: Word moves the
+// paragraph, and the drawing with it, to the next page; Writer leaves both
+// where they are (css.WordAnchor.Writer). It reports whether it added it.
 //
 // # Corpus evidence
 //
@@ -1228,6 +1246,13 @@ func (e *engine) balanceLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor flo
 //     the next page, the text after it below it there; so do two pictures
 //     of one paragraph that would end 5 points above the margin, less than
 //     the paragraph's line takes.
+//   - probe, docx: a paragraph 248 points above the bottom margin anchors a
+//     picture of 300 points. Wrapped above and below, or on both sides over
+//     the whole text width, it moves to the next page with the picture in
+//     mode 12 and in mode 15, and so does one of 240 points, which leaves
+//     its line no room. Wrapped beside the line, or 40 points below its
+//     top, the paragraph moves in mode 15 and stays in mode 12, the picture
+//     reaching into the bottom margin.
 //   - govdocs/rtf 793/793514.rtf: a document of one page, by the count Word
 //     saved in it, starts with a paragraph of 10.8 points before it whose
 //     drawing ends 1.4 points past the bottom margin.
@@ -1253,7 +1278,7 @@ func (e *engine) pushWordFloats(b *box, d *ifcData, forced map[int]bool) bool {
 			}
 			pg := e.pageOf(top + eps)
 			h := a.Y + f.box.borderH()
-			past := top+h > e.pageTop(pg)+e.areaH(pg)+eps || e.pageOf(b.lines[0].y+eps) > pg
+			past := b.st.WordRules >= 15 && top+h > e.pageTop(pg)+e.areaH(pg)+eps || e.pageOf(b.lines[0].y+eps) > pg
 			if past && h <= e.areaH(pg+1)+eps {
 				// The paragraph moves whole: the breaks found for its
 				// lines where it was hold no more.
@@ -1932,7 +1957,7 @@ func (s *inlineState) position(top, h float64, forced map[int]bool) float64 {
 	if !e.paginating() {
 		return top
 	}
-	if forced[len(s.lines)] && !e.atPageTop(top) && !(s.turned && len(s.lines) == 0) {
+	if forced[len(s.lines)] && !e.atPageTop(top) && (!s.turned || len(s.lines) > 0) {
 		top = e.nextPage(top)
 	}
 	if s.root.st.BoxDecorationBreak == css.DecorationCloneAll {

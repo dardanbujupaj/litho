@@ -122,14 +122,32 @@ func TestWordAnchor_LinesBefore(t *testing.T) {
 
 // TestWordAnchor_NextPage moves a paragraph whose float of
 // css.Office.WordAnchor would end below its page's area to the next page,
-// the float with it.
+// the float with it, no higher than that page's area, under the rules of
+// Word 2013; under those before it the paragraph, whose line fits, stays.
 func TestWordAnchor_NextPage(t *testing.T) {
-	res := run(t, doc(wpara("a"), wpara("b"), wpara("c"), wpara("d", wordFloat(css.FrameWrapBoth, 60, 0, 40, 30))), page(100, 50))
-	if len(res.Pages) != 2 {
-		t.Fatalf("%d pages, want 2", len(res.Pages))
-	}
-	if got, want := linePlaces(res, 2), "X@60,8 d@0,8 "; got != want {
-		t.Errorf("page 2 lines %s, want %s; page 1 %s", got, want, linePlaces(res, 1))
+	for _, tt := range []struct {
+		name  string
+		rules int
+		y     float64
+		want  []string
+	}{
+		{"Word 2013", 15, 0, []string{"a@0,8 b@0,18 c@0,28 ", "X@60,8 d@0,8 "}},
+		{"Word 2013, float above the paragraph", 15, -3, []string{"a@0,8 b@0,18 c@0,28 ", "X@60,8 d@0,8 "}},
+		{"before Word 2013", 12, 0, []string{"X@60,28 a@0,8 b@0,18 c@0,28 d@0,38 "}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := wpara("d", wordFloat(css.FrameWrapBoth, 60, tt.y, 40, 30))
+			d.Style.WordRules = tt.rules
+			res := run(t, doc(wpara("a"), wpara("b"), wpara("c"), d), page(100, 50))
+			if len(res.Pages) != len(tt.want) {
+				t.Fatalf("%d pages, want %d", len(res.Pages), len(tt.want))
+			}
+			for i, want := range tt.want {
+				if got := linePlaces(res, i+1); got != want {
+					t.Errorf("page %d lines %s, want %s", i+1, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -159,6 +177,32 @@ func TestWordAnchor_NextPageBelow(t *testing.T) {
 				if got := linePlaces(res, i+1); got != want {
 					t.Errorf("page %d lines %s, want %s", i+1, got, want)
 				}
+			}
+		})
+	}
+}
+
+// TestWordAnchor_NextPageSpaceBefore keeps a float of css.Office.WordAnchor
+// at its place from above its paragraph's space before when both move to the
+// next page, where the paragraph's line loses that space.
+func TestWordAnchor_NextPageSpaceBefore(t *testing.T) {
+	float := func() *Node { return wordFloat(css.FrameWrapBoth, 60, -5, 40, 30) }
+	for _, tt := range []struct {
+		name string
+		d    *Node
+		want string
+	}{
+		{"on the first line", wpara("d", float()), "X@60,8 d@0,8 "},
+		{"after a line break", wpara("d", br(sty()), float()), "X@60,8 d@0,18 "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.d.Style.Margin[css.Top], tt.d.Style.WordRules = css.Pts(px(5)), 15
+			res := run(t, doc(wpara("a"), wpara("b"), wpara("c"), tt.d), page(100, 50))
+			if len(res.Pages) != 2 {
+				t.Fatalf("%d pages, want 2", len(res.Pages))
+			}
+			if got := linePlaces(res, 2); got != tt.want {
+				t.Errorf("page 2 lines %s, want %s", got, tt.want)
 			}
 		})
 	}
