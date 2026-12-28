@@ -210,6 +210,52 @@ func Substitute(family string) string {
 	return ""
 }
 
+// standIns are the families that stand in for a family Office prints with a
+// face no free font set has a clone of: of the same class, the one whose
+// letters are closest in width, so that lines break where Office breaks
+// them.
+//
+// # Corpus evidence
+//
+//   - litho, libreoffice, openxmlsdk, poi, govdocs (docx, xlsx, pptx): the
+//     references embed these faces. On the letters of English text, weighed
+//     by how often they occur, the regular and bold stand-ins are wider by:
+//     Calibri than Corbel -0.8% and -3.1%, than Candara -3.2% and -1.8%,
+//     than Tw Cen MT 2.4% and 0.0%, than Gill Sans MT 0.2% (its bold is
+//     11% wider), than Franklin Gothic Book -3.2%, Franklin Gothic Medium
+//     -5.1%, Eras Light -1.7% and Aptos Narrow 3.6% and 2.3%; Arial than
+//     Segoe UI 0.3% and 1.0%, Aptos 3.1% and 5.5%, Arial Unicode MS 0.0% and
+//     Microsoft Sans Serif 0.3%; Arial Narrow than Franklin Gothic Medium
+//     Cond 0.4%; Cambria than Constantia -1.5% and -3.0%; Times New Roman
+//     than Garamond 3.8% and 1.2%, Goudy Old Style 1.7% and 5.4%, Perpetua
+//     11.1% and 0.5%; DejaVu Serif Condensed than Rockwell 0.1% and 3.8%;
+//     Century Gothic than Poppins Light -2.2%; Noto Sans than Lucida Sans
+//     Unicode -3.4%; Noto Sans Mono than Consolas 9.1%, as every other
+//     fixed-pitch face.
+var standIns = [...][2]string{
+	{"corbel", "calibri"}, {"candara", "calibri"}, {"tw cen mt", "calibri"}, {"gill sans mt", "calibri"},
+	{"franklin gothic book", "calibri"}, {"franklin gothic medium", "calibri"}, {"eras light itc", "calibri"}, {"aptos narrow", "calibri"},
+	{"segoe ui", "arial"}, {"aptos", "arial"}, {"arial unicode ms", "arial"}, {"microsoft sans serif", "arial"},
+	{"franklin gothic medium cond", "arial narrow"},
+	{"constantia", "cambria"},
+	{"garamond", "times new roman"}, {"goudy old style", "times new roman"}, {"perpetua", "times new roman"},
+	{"rockwell", "dejavu serif condensed"},
+	{"poppins", "century gothic"},
+	{"lucida sans unicode", "noto sans"}, {"lucida sans", "noto sans"},
+	{"consolas", "noto sans mono"},
+}
+
+// StandIn returns the family that stands in for family, one of Office's
+// that no free face has the widths of, "" for a family without one.
+func StandIn(family string) string {
+	for _, s := range standIns {
+		if strings.EqualFold(s[0], family) {
+			return s[1]
+		}
+	}
+	return ""
+}
+
 // faceOf returns the entry of family in [faces], nil for none.
 func faceOf(family string) *face {
 	family = cmp.Or(Substitute(family), family)

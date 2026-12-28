@@ -102,7 +102,8 @@ func (l *familyList) addOfficeStyled(name string) {
 
 // addNamed appends the family name, one a source names, and its
 // metric-compatible aliases; under Office's names, those of the face Windows
-// draws it in first, and the faces of its style ([familyList.addOfficeStyled]).
+// draws it in first, the faces of its style ([familyList.addOfficeStyled]),
+// and at last the family that stands in for it ([officeface.StandIn]).
 // The family of the exact name wins.
 func (l *familyList) addNamed(name string, office bool) {
 	if office {
@@ -114,6 +115,9 @@ func (l *familyList) addNamed(name string, office bool) {
 	l.addWithAliases(name)
 	if office {
 		l.addOfficeStyled(name)
+		if s := officeface.StandIn(strings.Trim(strings.TrimSpace(name), `"`)); s != "" {
+			l.addWithAliases(s)
+		}
 	}
 }
 
@@ -125,7 +129,9 @@ func (l *familyList) addNamed(name string, office bool) {
 // variable font, or to that style of a metric-compatible alias of the
 // family; and that Times, Helvetica and Courier, where no face answers to
 // them, resolve to Times New Roman, Arial and Courier New, or to a clone of
-// one, before a clone of their own. f is not modified. On an index WithOfficeFamilies returned, and
+// one, before a clone of their own; and that a family of Office's without a
+// clone resolves to the free one closest to it ([officeface.StandIn]). f is not
+// modified. On an index WithOfficeFamilies returned, and
 // on nil, it returns f itself.
 func (f *Fonts) WithOfficeFamilies() *Fonts {
 	if f == nil || f.office {

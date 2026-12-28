@@ -110,3 +110,33 @@ func TestWithOfficeFamilies_WindowsFaces(t *testing.T) {
 		t.Errorf("missing %s", got)
 	}
 }
+
+// TestWithOfficeFamilies_StandIns checks that a family of Office's without a
+// clone draws in the family closest to it, or a clone of that one, before a
+// generic family or the next family of the list, and only under Office's names.
+func TestWithOfficeFamilies_StandIns(t *testing.T) {
+	t.Parallel()
+	plain := newTestFonts(t,
+		fontFile{name: "a.ttf", data: namedFace("Noto Sans")}, fontFile{name: "b.ttf", data: namedFace("Caladea")},
+		fontFile{name: "c.ttf", data: namedFace("Carlito")}, fontFile{name: "d.ttf", data: namedFace("Selawik")},
+		fontFile{name: "e.ttf", data: namedFace("Liberation Sans")})
+	office := plain.WithOfficeFamilies()
+	for _, tc := range []struct {
+		f    *Fonts
+		name string
+		want string
+	}{
+		{office, "Constantia", "Caladea"},
+		{office, "corbel", "Carlito"},
+		{office, "Segoe UI", "Selawik"},
+		{office, "Arial Unicode MS", "Liberation Sans"},
+		{office, "No Such Font", "Noto Sans"},
+		{plain, "Constantia", "Noto Sans"},
+	} {
+		st := style()
+		st.Families = []string{tc.name, "Noto Sans"}
+		if got := tc.f.Match(st).Family(); got != tc.want {
+			t.Errorf("%s draws in %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
