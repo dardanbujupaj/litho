@@ -26,6 +26,8 @@ type rig struct {
 // are LibreOffice's table of Office's rigs (oox/source/drawingml/
 // scene3dhelper.cxx), checked on PowerPoint's prints of harsh, threePt and
 // twoPt, whose faces it lights to within 2 levels a channel ([Scene.shade]).
+// The light of soft is LibreOffice's turned toward the viewer, to the front
+// PowerPoint prints.
 //
 // # Corpus evidence
 //
@@ -37,6 +39,11 @@ type rig struct {
 //     colour, its left wall and its front that plus a white highlight.
 //   - libreoffice/pptx: oox/Scene3d_lightRig_modernCamera's arrow under
 //     twoPt prints its front 0.984 of its colour.
+//   - govdocs/pptx, openxmlsdk/pptx: the faces of text under soft print
+//     0.971 of 464646 (O12_templates/BrainstrmSess_TP10167123.potx) and 0.967
+//     of 575F6D (242/242658.pptx) in softEdge, 0.984 of F8F8F8 with
+//     warmMatte's highlight (216/216691.pptx, slide 25); LibreOffice's
+//     direction gives 0.844.
 var rigs = map[string]rig{
 	"balanced":      {0.13, []light{{[3]float64{1.05, 1.05, 1.05}, [3]float64{0.5263, -0.4092, -0.7453}, true, true}, {[3]float64{1, 1, 1}, [3]float64{-0.9386, 0.3426, -0.041}, true, true}, {[3]float64{0.5, 0.5, 0.5}, [3]float64{0.0934, 0.763, 0.6396}, true, true}}},
 	"brightRoom":    {1.5, []light{{[3]float64{1, 1, 1}, [3]float64{0, -1, 0}, true, false}, {[3]float64{1, 1, 1}, [3]float64{0.8227, -0.1882, -0.5364}, false, true}, {[3]float64{-0.5, -0.5, -0.5}, [3]float64{0, 0, -1}, true, false}, {[3]float64{0.5, 0.5, 0.5}, [3]float64{0, 1, 0}, true, false}}},
@@ -60,7 +67,7 @@ var rigs = map[string]rig{
 	"legacyNormal3": {0.153, []light{{[3]float64{0.671, 0.671, 0.671}, [3]float64{0, -1, -0.2}, true, true}, {[3]float64{0.366, 0.366, 0.366}, [3]float64{0, 1, -0.2}, true, false}}},
 	"legacyNormal4": {0.153, []light{{[3]float64{0.671, 0.671, 0.671}, [3]float64{1, -1, -0.2}, true, true}, {[3]float64{0.366, 0.366, 0.366}, [3]float64{0, 1, -0.2}, true, false}}},
 	"morning":       {0, []light{{[3]float64{0.669, 0.648, 0.596}, [3]float64{0.6574, -0.7316, -0.1806}, true, true}, {[3]float64{0.459, 0.454, 0.385}, [3]float64{-0.2781, -0.4509, -0.8482}, true, false}, {[3]float64{0.9, 0.86, 0.83}, [3]float64{0.672, -0.6185, -0.4073}, true, false}, {[3]float64{0.911, 0.846, 0.728}, [3]float64{-0.1825, 0.968, 0.1722}, true, true}}},
-	"soft":          {0.3, []light{{[3]float64{0.8, 0.8, 0.8}, [3]float64{-0.6897, 0.2484, -0.6802}, true, true}}},
+	"soft":          {0.3, []light{{[3]float64{0.8, 0.8, 0.8}, [3]float64{-0.5195, 0.1871, -0.8338}, true, true}}},
 	"sunrise":       {0, []light{{[3]float64{0.667, 0.63, 0.527}, [3]float64{0.6574, -0.7316, -0.1806}, true, true}, {[3]float64{0.459, 0.459, 0.371}, [3]float64{-0.2781, -0.4509, -0.8482}, true, false}, {[3]float64{0.826, 0.712, 0.638}, [3]float64{0.672, -0.6185, -0.4073}, true, false}, {[3]float64{1.511, 1.319, 0.994}, [3]float64{-0.1825, 0.968, 0.1722}, true, false}}},
 	"sunset":        {0, []light{{[3]float64{0.672, 0.169, 0.169}, [3]float64{0.6574, -0.7316, -0.1806}, true, true}, {[3]float64{0.459, 0.448, 0.327}, [3]float64{0.0922, -0.3551, -0.9303}, true, false}, {[3]float64{0.775, 0.612, 0.502}, [3]float64{0.672, -0.6185, -0.4073}, true, false}, {[3]float64{0.761, 0.69, 0.397}, [3]float64{-0.424, 0.8891, 0.1722}, true, false}}},
 	"threePt":       {0, []light{{[3]float64{1.141, 1.141, 1.141}, [3]float64{-0.6515, -0.2693, -0.7093}, true, true}, {[3]float64{0.5, 0.5, 0.5}, [3]float64{0.8482, 0.2469, -0.4686}, true, true}, {[3]float64{1, 1, 1}, [3]float64{0.5634, -0.2812, 0.7769}, true, true}}},
@@ -260,6 +267,30 @@ func (l *lighting) shade(c typeset.Color, n [3]float64) typeset.Color {
 		ch[i] = min(1, max(0, float64(float64(k*diff[i])*ch[i])+spec[i]))
 	}
 	return typeset.Color{R: ch[0], G: ch[1], B: ch[2], A: c.A}
+}
+
+// softEdgeContrast is the share of its contrast with the front a band of a
+// glyph's bevel keeps in the material softEdge ([lighting.softShade]).
+const softEdgeContrast = 0.4
+
+// softShade returns the colour c of a band of a glyph's bevel in the material
+// softEdge whose outward normal is n: what shade gives, brought toward the
+// front's colour to softEdgeContrast of its difference.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/pptx O12_templates/BrainstrmSess_TP10167123.potx and
+//     govdocs/pptx 242/242658.pptx: the titles of the theme Concourse, 41
+//     points in 464646 and 575F6D under a bevel of 2 by 2 points and the
+//     soft rig, print a twentieth, a quarter and half of their pixels at or
+//     under 0.80, 0.90 and 0.96 of their colour; this rule gives 0.80, 0.89
+//     and 0.96, and 0.78, 0.88 and 0.95, full contrast 0.53, 0.77 and 0.91.
+//   - litho/pptx: effects-3d's softEdge ellipse keeps its bevel's full
+//     contrast, near black at its right edge: shapes are lit by shade.
+func (l *lighting) softShade(c typeset.Color, n [3]float64) typeset.Color {
+	lit, front := l.shade(c, n), l.shade(c, [3]float64{0, 0, 1})
+	mix := func(f, b float64) float64 { return f + float64(softEdgeContrast*(b-f)) }
+	return typeset.Color{R: mix(front.R, lit.R), G: mix(front.G, lit.G), B: mix(front.B, lit.B), A: c.A}
 }
 
 // Shade returns the colour c of the front of a shape fitted to box,

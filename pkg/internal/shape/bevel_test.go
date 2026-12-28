@@ -303,3 +303,34 @@ func TestScene_GlyphBevelMeetsInTheStroke(t *testing.T) {
 		t.Errorf("turned: %d bands, %d face operations, want both", len(bands), len(face))
 	}
 }
+
+// TestScene_GlyphBevelSoftEdge checks that the soft rig lights a front at
+// 0.967 of its colour, and that the bands of a glyph's bevel in softEdge keep
+// 0.4 of the contrast with it a shape's have.
+func TestScene_GlyphBevelSoftEdge(t *testing.T) {
+	t.Parallel()
+	box := typeset.Rect{Width: 100, Height: 100}
+	c := typeset.Color{R: 0.5, G: 0.5, B: 0.5, A: 1}
+	s := Scene{Camera: "orthographicFront", Rig: "soft", RigDir: "t", Material: "softEdge", Top: &Bevel{Width: 2, Height: 2}}
+	front := s.Shade(c, box, 0, false, false)
+	if math.Abs(front.R-0.967*c.R) > 0.002 {
+		t.Errorf("front lit %v, want 0.967 of %v", front.R, c.R)
+	}
+	paths := []Path{{Ops: rectOps(10, 10, 60, 60), Fill: true}}
+	darkest := func(bands []typeset.Fragment) float64 {
+		v := 1.0
+		for _, f := range bands[0].(*typeset.Group).Content {
+			v = min(v, f.(*typeset.Path).Fill.Color.R)
+		}
+		return v
+	}
+	shape, _ := s.BevelRim(paths, box, 0, false, false, c, Rim{})
+	glyph, _ := s.GlyphBevel(paths, box, 0, c)
+	if len(shape) == 0 || len(glyph) == 0 {
+		t.Fatal("no bands")
+	}
+	full, soft := front.R-darkest(shape), front.R-darkest(glyph)
+	if full <= 0.05 || math.Abs(soft-0.4*full) > 1e-6 {
+		t.Errorf("darkest band %v under the front on a glyph, %v on a shape, want 0.4 of it", soft, full)
+	}
+}

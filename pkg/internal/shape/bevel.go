@@ -310,6 +310,10 @@ func (s *Scene) bevelBands(paths []Path, box typeset.Rect, rot float64, flipH, f
 	steps := bevelSteps(w)
 	steps = max(1, min(steps, MaxBevelQuads/edges))
 	l := s.lighting(&p)
+	shade := l.shade
+	if glyphs && s.Material == "softEdge" {
+		shade = l.softShade
+	}
 	toViewer := l.toViewer
 	if p.v.legacy {
 		toViewer = transposed(l.space).apply(toViewer)
@@ -406,7 +410,7 @@ func (s *Scene) bevelBands(paths []Path, box typeset.Rect, rot float64, flipH, f
 						{Kind: typeset.LineTo, P: [3]typeset.Point{at(reach, j)}},
 						{Kind: typeset.ClosePath},
 					},
-					color: l.shade(col, face),
+					color: shade(col, face),
 				})
 			}
 		}
