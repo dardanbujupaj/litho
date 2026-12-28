@@ -38,7 +38,10 @@ type lineBox struct {
 	// table cell's container laid out by Word's rules, which may end with
 	// a space ([engine.endsCellParagraph]); cellPad is that cell's inline
 	// start and end padding.
-	mark    bool
+	mark bool
+	// ended reports a line that ends its paragraph or a forced break,
+	// not one the next line wraps from.
+	ended   bool
 	cellPad float64
 	// bars are the line-relative positions of the bar tab stops of an
 	// Office container, drawn across the line in barColor.
@@ -2317,6 +2320,7 @@ func (s *inlineState) buildLine(p *ifcPara, start, end int, left, right float64)
 	pl := p.p.LineTrimmed(start, end, trim)
 	l := &lineBox{x: left, w: right - left, hangLeft: p.p.Direction() == text.RightToLeft}
 	l.cellPad, l.mark = s.e.endsCellParagraph(s.root, p, start, end)
+	l.ended = p.p != nil && end == p.p.Len()
 	for i := hangFrom; i < trim; i++ {
 		l.hangW += p.p.Advance(i)
 	}

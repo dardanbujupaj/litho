@@ -156,9 +156,9 @@ func TestLineRule_InlinePicture(t *testing.T) {
 
 // TestWordRules_LineHeight sizes a line from its runs under
 // css.Style.WordRules, as Word sizes a WordprocessingML line: the
-// container's font counts only on an empty line and, from mode 15, on a
-// line of pictures alone, and the line's height rounds to a twentieth of
-// a point. A run's border and its space grow the line above and below.
+// container's font counts only on an empty line and on a line of pictures
+// alone ([wordMarked]), and the line's height rounds to a twentieth of a
+// point. A run's border and its space grow the line above and below.
 //
 // # Corpus evidence
 //
@@ -210,11 +210,13 @@ func TestWordRules_LineHeight(t *testing.T) {
 		// Below single spacing the border reaches past the line.
 		{"run border at 0.9 lines", []func(*css.Style){multiple(0.9)}, []*Node{el(boxed, txt(boxed, "ab")), nil, el(small, txt(small, "cd"))}, [2]float64{7.2, 16.2}},
 		{"empty line", nil, []*Node{nil, el(small, txt(small, "a"))}, [2]float64{28, 28}},
-		// A 10px picture alone on a line over a 20px mark: from mode 15
-		// the mark's line, 30px at 150%, the picture's bottom at its
-		// descent; before, the picture alone.
+		// A 10px picture alone on a line over a 20px mark: the mark's
+		// line, 30px at 150%, the picture's bottom at its descent. Before
+		// mode 15 one the next line wraps from is the picture alone.
 		{"picture", []func(*css.Style){multiple(1.5)}, []*Node{el(small, txt(small, "a")), nil, img(), nil, el(small, txt(small, "b"))}, [2]float64{8, 53}},
-		{"picture before 15", []func(*css.Style){multiple(1.5), func(s *css.Style) { s.WordRules = 14 }}, []*Node{el(small, txt(small, "a")), nil, img(), nil, el(small, txt(small, "b"))}, [2]float64{8, 33}},
+		{"picture before 15", []func(*css.Style){multiple(1.5), func(s *css.Style) { s.WordRules = 14 }}, []*Node{el(small, txt(small, "a")), nil, img(), nil, el(small, txt(small, "b"))}, [2]float64{8, 53}},
+		{"wrapping picture", []func(*css.Style){multiple(1.5)}, []*Node{img(), el(small, txt(small, "aaaaaaaaaa"))}, [2]float64{38, 38}},
+		{"wrapping picture before 15", []func(*css.Style){multiple(1.5), func(s *css.Style) { s.WordRules = 14 }}, []*Node{img(), el(small, txt(small, "aaaaaaaaaa"))}, [2]float64{18, 18}},
 		// A horizontal line keeps the mark's line before mode 15 too.
 		{"horizontal line before 15", []func(*css.Style){multiple(1.5), func(s *css.Style) { s.WordRules = 14 }}, []*Node{el(small, txt(small, "a")), nil, rule(), nil, el(small, txt(small, "b"))}, [2]float64{8, 53}},
 		// A run of 40px spaces grows neither the line it sits in nor, alone

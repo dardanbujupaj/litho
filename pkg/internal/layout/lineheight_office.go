@@ -42,7 +42,7 @@ func (s *inlineState) officeLine(l *lineBox) {
 	if st.LineRule == css.LineRuleCSS && least == 0 && st.WordRules == 0 {
 		return
 	}
-	if st.WordRules >= wordPictureStrut {
+	if wordMarked(st, l) {
 		s.dropPictures(l)
 	}
 	// The runs a textAlignment moves grow the line as a raised run does.
@@ -536,9 +536,9 @@ func oneProgram(a, b *typeset.Face) bool {
 // run's text effects add the room Word gives them
 // ([officefx.WordRunReach]), which the proportional spacing scales with
 // the glyphs'; under css.Style.WordRules
-// the strut counts only on an empty line and, from mode 15, on a line of
-// pictures alone, as Word measures a line; before mode 15 such a line is
-// its pictures' height, which a proportional spacing does not scale. Under
+// the strut counts only on an empty line and on a line of pictures alone
+// ([wordMarked]), as Word measures a line; any other such line is its
+// pictures' height, which a proportional spacing does not scale. Under
 // css.Style.WordRules a run of spaces counts for nothing, so a line of
 // spaces alone is an empty line, and the outside label of a list item's
 // first line counts above the baseline ([inlineState.wordMarkerAbove]),
@@ -588,7 +588,7 @@ func (s *inlineState) naturalExtent(l *lineBox) (above, below, text float64) {
 	runs, atomics := lineContent(l, st.WriterLines)
 	switch {
 	case st.WordRules > 0:
-		if runs || atomics && st.WordRules < wordPictureStrut && !holdsRule(l) {
+		if runs || atomics && !wordMarked(st, l) && !holdsRule(l) {
 			above, below = 0, 0
 			textAbove, textBelow = 0, 0
 		}
@@ -1034,9 +1034,31 @@ func (s *inlineState) picturesDescent(l *lineBox, below float64) float64 {
 	return below
 }
 
+// wordMarked reports a line l, one of pictures alone under Word's rules,
+// that Word sizes with its paragraph mark's font, the pictures' bottoms at
+// the font's descent: from compatibility mode 15 ([wordPictureStrut]) any
+// such line, before it one that ends its paragraph or a line break, unless it
+// holds text set in a turned box, which Word measures as text.
+//
+// # Corpus evidence
+//
+//   - probe, docx: Word for the web prints pictures 60 points tall alone in
+//     their paragraphs of Calibri 11 at 360/240, and before and after line
+//     breaks, 66.7 points apart in modes 12, 14 and 15 alike, and a picture
+//     2 points tall there as tall as a line of text; shapes as pictures.
+func wordMarked(st *css.Style, l *lineBox) bool {
+	if st.WordRules >= wordPictureStrut {
+		return true
+	}
+	return st.WordRules > 0 && l.ended && !slices.ContainsFunc(l.items, func(it *lineItem) bool {
+		a := it.atomic
+		return a != nil && a.st.WritingMode != css.HorizontalTB && !a.st.BaselineAtBottom
+	})
+}
+
 // wordPictureStrut is the first Word compatibility mode that sizes a line
-// of pictures alone with its paragraph mark's font and sits the pictures'
-// bottoms at the font's descent, a measurement of Word.
+// of pictures alone that wraps with its paragraph mark's font
+// ([wordMarked]), a measurement of Word.
 //
 // # Corpus evidence
 //
