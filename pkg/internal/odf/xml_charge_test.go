@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"runtime"
 	"strings"
 	"testing"
@@ -39,8 +40,9 @@ func TestParseXML_ReadsALargeDocument(t *testing.T) {
 }
 
 // TestParseXML_ChargeCoversTheTree holds the charge of a tree to what the
-// tree holds: no less than its live heap, and no more than half as much
-// again.
+// tree holds: no less than its live heap, and no more than half as much again.
+// A 32-bit platform is charged as a 64-bit one, whose pointers and lengths take
+// twice the bytes.
 func TestParseXML_ChargeCoversTheTree(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector's shadow memory is no measure of the heap")
@@ -85,7 +87,11 @@ func TestParseXML_ChargeCoversTheTree(t *testing.T) {
 		runtime.KeepAlive(data)
 		done()
 		t.Logf("%s: %d bytes live, %d charged, %.2f", name, held/20_000, charged/20_000, float64(held)/float64(charged))
-		if held > charged || charged > held+held/2 {
+		most := held + held/2
+		if bits.UintSize == 32 {
+			most = 2*held + held/2
+		}
+		if held > charged || charged > most {
 			t.Errorf("%s: the tree holds %d bytes, %d charged", name, held, charged)
 		}
 	}
