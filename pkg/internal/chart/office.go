@@ -512,7 +512,11 @@ func (rd *renderer) officePlot(r typeset.Rect) typeset.Rect {
 		side := rd.officeSideLegend()
 		before := rem
 		rd.legend(r, &rem)
-		if rd.placedLegendRoom() {
+		placed := rd.placedLegendRoom()
+		if placed && lg.Position != LegendLeft && lg.Position != LegendRight {
+			return rd.officeFreePlot(r)
+		}
+		if placed {
 			w := rd.officeSideLegendWidth(before) + officePad + officeSideLegendGap
 			if lg.Position == LegendLeft {
 				end := rem.X + rem.Width
@@ -1436,6 +1440,16 @@ func powerPointFlatLength(auto, line float64) float64 {
 // one label line (powerPointFlatLength).
 const powerPointFlatInset = 10.5
 
+// officeFreePlot returns the rectangle Office's automatic layout leaves the
+// plot area of r's chart and its axis labels, had the file not placed the
+// legend (placedLegendRoom).
+func (rd *renderer) officeFreePlot(r typeset.Rect) typeset.Rect {
+	c, lg := *rd.c, *rd.c.Legend
+	lg.Layout = nil
+	c.Legend = &lg
+	return rd.dryPlot(&c, r)
+}
+
 // officeAutoPlot returns the rectangle Office's automatic layout leaves
 // the plot area of r's chart and its axis labels (officePlot), though the
 // file places the plot area: the layout of a copy of the chart without
@@ -1443,8 +1457,14 @@ const powerPointFlatInset = 10.5
 func (rd *renderer) officeAutoPlot(r typeset.Rect) typeset.Rect {
 	c := *rd.c
 	c.PlotLayout = nil
+	return rd.dryPlot(&c, r)
+}
+
+// dryPlot returns the plot area of c, a changed copy of rd's chart, in r
+// (officePlot), whose drawing is dropped.
+func (rd *renderer) dryPlot(c *Chart, r typeset.Rect) typeset.Rect {
 	auto := *rd
-	auto.c = &c
+	auto.c = c
 	auto.out = nil
 	auto.laidOut = 0
 	return auto.officePlot(r)
@@ -2102,16 +2122,21 @@ func (rd *renderer) officeAcrossBox(pj *projection) bool {
 
 // placedLegendRoom reports a legend the file places beside a chart Office
 // lays out (ECMA-376 Part 1, 21.2.2.95 manualLayout in the legend,
-// 21.2.2.101 legendPos), at the right in PowerPoint and Excel, at the left
-// in PowerPoint: Office draws the legend where the file puts it, and keeps
-// the plot area and its labels clear of the legend its own layout would
-// draw on that side (officeSideLegend), as wide as its widest entry
-// (officeSideLegendWidth), however narrow or wide the placed one. Placed
-// legends at the top or bottom, Excel's at the left and Word's are not
-// measured and keep LibreOffice's distance.
+// 21.2.2.101 legendPos): Office draws the legend where the file puts it,
+// and keeps the plot area and its labels clear of the legend its own layout
+// would draw at that position (officeFreePlot), beside the plot area as
+// wide as its widest entry (officeSideLegendWidth), however small or large
+// the placed one.
 //
 // # Corpus evidence
 //
+//   - probe, xlsx: columns and their legend at the bottom, top, left, right
+//     and top right, each left to Excel, placed without a size and placed
+//     with two sizes: Excel's axes stand within 0.4 pt of one another at
+//     each position; LibreOffice's distance to the placed legend put them
+//     12 pt higher at the bottom, 29 pt lower at the top and 71 pt further
+//     right at the left. Word's axes over a legend placed at the bottom
+//     stand 29.6 pt over the chart's bottom, as over one left to it.
 //   - probe, pptx: test.pptx's legend, placed 0.808 of the chart from its
 //     left edge and 0.187 of it wide, entries in 17 pt bold Arial, beside
 //     right-angled 3-D columns in an automatic plot area: in frames 216 pt
@@ -2154,10 +2179,7 @@ func (rd *renderer) officeAcrossBox(pj *projection) bool {
 //     distance put them 6.5 to 6.9 pt right.
 func (rd *renderer) placedLegendRoom() bool {
 	lg := rd.c.Legend
-	if lg == nil || lg.Layout == nil || lg.Overlay || !rd.officeLayout() {
-		return false
-	}
-	return lg.Position == LegendRight && !rd.c.Word || lg.Position == LegendLeft && rd.c.PowerPoint
+	return lg != nil && lg.Layout != nil && !lg.Overlay && rd.officeLayout()
 }
 
 // powerPointBoxLabelHeight returns the height PowerPoint's automatic scale
