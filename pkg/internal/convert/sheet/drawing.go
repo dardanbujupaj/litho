@@ -69,12 +69,8 @@ func (b *pageBuilder) drawings(regs []*region) ([]typeset.Fragment, []*typeset.S
 			continue
 		}
 		fig := figureOf(d, b.opts.DerivedAltText, b.lang)
-		var link *typeset.StructElem
-		href := b.linkHref(d.Href)
-		if href != "" {
-			link = &typeset.StructElem{Role: "Link"}
-		}
-		drawn, linked := false, false
+		targets := b.drawingLinks(d)
+		drawn := false
 		pad := drawnPad(b.p.zoom())
 		// reach is how far past its anchors' box the drawing paints, so
 		// a region its painted box reaches prints it.
@@ -128,12 +124,14 @@ func (b *pageBuilder) drawings(regs []*region) ([]typeset.Fragment, []*typeset.S
 			if fig != nil && adopt(content, fig) {
 				drawn = true
 			}
-			if link != nil {
-				x0, y0 := max(x, rg.x0), max(y, rg.y0)
-				x1, y1 := min(x+rc.Width, rg.x0+rg.w), min(y+rc.Height, rg.y0+rg.h)
+			for k := range targets {
+				t := &targets[k]
+				tx, ty := x+float64(t.X*rc.Width), y+float64(t.Y*rc.Height)
+				x0, y0 := max(tx, rg.x0), max(ty, rg.y0)
+				x1, y1 := min(tx+float64(t.Width*rc.Width), rg.x0+rg.w), min(ty+float64(t.Height*rc.Height), rg.y0+rg.h)
 				if x1 > x0 && y1 > y0 {
-					links = append(links, typeset.Link{Rect: typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, URI: href, Parent: link, Contents: cmp.Or(d.Alt, strings.TrimPrefix(d.Href, "#"))})
-					linked = true
+					links = append(links, typeset.Link{Rect: typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, URI: t.uri, Parent: t.elem, Contents: cmp.Or(t.Alt, strings.TrimPrefix(t.Href, "#"))})
+					t.linked = true
 				}
 			}
 			if culled && len(content) == 0 {
@@ -147,17 +145,50 @@ func (b *pageBuilder) drawings(regs []*region) ([]typeset.Fragment, []*typeset.S
 				Content:   content,
 			})
 		}
-		switch {
-		case linked && drawn:
-			link.Kids = []*typeset.StructElem{fig}
-			figs = append(figs, link)
-		case linked:
-			figs = append(figs, link)
-		case drawn:
+		for k := range targets {
+			t := &targets[k]
+			if !t.linked {
+				continue
+			}
+			if t.whole && drawn {
+				t.elem.Kids = []*typeset.StructElem{fig}
+				drawn = false
+			}
+			figs = append(figs, t.elem)
+		}
+		if drawn {
 			figs = append(figs, fig)
 		}
 	}
 	return out, figs, links
+}
+
+// linkTarget is a link of a drawing as a page writes it.
+type linkTarget struct {
+	DrawingLink
+	// uri is the target laid out ([builder.linkHref]), elem the structure
+	// element of the link.
+	uri  string
+	elem *typeset.StructElem
+	// whole marks the drawing's own link, whose element holds the
+	// drawing's; linked, one that covers a part of the page.
+	whole, linked bool
+}
+
+// drawingLinks returns the links of d that lead somewhere: its own, then
+// its parts'.
+func (b *pageBuilder) drawingLinks(d *Drawing) []linkTarget {
+	var out []linkTarget
+	add := func(l DrawingLink, whole bool) {
+		if uri := b.linkHref(l.Href); uri != "" {
+			out = append(out, linkTarget{DrawingLink: l, uri: uri, elem: &typeset.StructElem{Role: "Link"}, whole: whole})
+		}
+	}
+	add(DrawingLink{Width: 1, Height: 1, Href: d.Href, Alt: d.Alt}, true)
+	for _, l := range d.Links {
+		add(l, false)
+	}
+	return out
 }
 
 // vector returns the fragments of the vector picture pic drawn into r,

@@ -3,10 +3,12 @@ package xlsx
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -102,6 +104,60 @@ func TestRead_Drawings(t *testing.T) {
 	}
 	if hasWarning(warnings, "star5 shape is drawn as its bounding box") || !hasWarning(warnings, "the chart has no chart type the reader draws") {
 		t.Errorf("warnings %v", warnings)
+	}
+}
+
+// TestRead_GroupLinks places the links of a group's members in the
+// anchor's box: a shape's over the shape, a nested group's over that group
+// without those inside it; a group with a link of its own keeps none of
+// its members'.
+func TestRead_GroupLinks(t *testing.T) {
+	t.Parallel()
+	link := func(id string) string {
+		if id == "" {
+			return ""
+		}
+		return `<a:hlinkClick r:id="` + id + `"/>`
+	}
+	xfrm := func(x, w int) string {
+		return fmt.Sprintf(`<a:off x="%d" y="0"/><a:ext cx="%d" cy="12700"/>`, x, w)
+	}
+	shape := func(x, w int, id string) string {
+		return `<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="s" descr="shape">` + link(id) + `</xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm>` + xfrm(x, w) + `</a:xfrm><a:prstGeom prst="rect"/></xdr:spPr></xdr:sp>`
+	}
+	group := func(x, w int, id, kids string) string {
+		return `<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="9" name="g">` + link(id) + `</xdr:cNvPr><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm>` + xfrm(x, w) +
+			fmt.Sprintf(`<a:chOff x="%d" y="0"/><a:chExt cx="%d" cy="12700"/>`, x, w) + `</a:xfrm></xdr:grpSpPr>` + kids + `</xdr:grpSp>`
+	}
+	anchor := func(body string) string {
+		return `<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="101600" cy="12700"/>` + body + `<xdr:clientData/></xdr:absoluteAnchor>`
+	}
+	files := workbookFiles([]testSheet{{
+		name: "S", xml: `<sheetData/><drawing r:id="rIdD"/>`,
+		rels: `<Relationship Id="rIdD" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>`,
+	}},
+		minimalStyles, "", "", map[string]string{
+			"xl/drawings/drawing1.xml": `<xdr:wsDr ` + drawingNS + `>` +
+				anchor(group(0, 101600, "", shape(0, 25400, "rA")+group(50800, 50800, "rB", shape(50800, 12700, "rA")))) +
+				anchor(group(0, 101600, "rB", shape(0, 25400, "rA"))) + `</xdr:wsDr>`,
+			"xl/drawings/_rels/drawing1.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+				`<Relationship Id="rA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://a.example/" TargetMode="External"/>` +
+				`<Relationship Id="rB" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://b.example/" TargetMode="External"/></Relationships>`,
+		})
+	doc, _ := readBytes(t, zipFiles(t, files))
+	ds := doc.Sheets[0].Drawings
+	if len(ds) != 2 {
+		t.Fatalf("%d drawings, want 2", len(ds))
+	}
+	want := []sheet.DrawingLink{
+		{Width: 0.25, Height: 1, Href: "https://a.example/", Alt: "shape"},
+		{X: 0.5, Width: 0.5, Height: 1, Href: "https://b.example/"},
+	}
+	if ds[0].Href != "" || !slices.Equal(ds[0].Links, want) {
+		t.Errorf("links of the members %q %+v, want %+v", ds[0].Href, ds[0].Links, want)
+	}
+	if ds[1].Href != "https://b.example/" || len(ds[1].Links) != 0 {
+		t.Errorf("a linked group %q %+v, want its own link alone", ds[1].Href, ds[1].Links)
 	}
 }
 

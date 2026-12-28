@@ -126,6 +126,30 @@ func TestConvert_DrawingLinks(t *testing.T) {
 	}
 }
 
+// TestConvert_DrawingPartLinks locks that the links of a drawing's parts
+// cover their parts' boxes, each in a Link of its own beside the drawing.
+func TestConvert_DrawingPartLinks(t *testing.T) {
+	sh := &Sheet{Name: "S", Drawings: []Drawing{{
+		From: Anchor{}, Width: 100, Height: 50, Name: "Group 1", Alt: "group",
+		Picture: &layout.Picture{Width: 1, Height: 1, Source: &typeset.ImageSource{Width: 1, Height: 1}},
+		Links: []DrawingLink{
+			{X: 0.5, Y: 0.2, Width: 0.5, Height: 0.4, Href: "https://example.com/", Alt: "part"},
+			{Width: 0.1, Height: 0.1, Href: "#Nowhere!A1"},
+		},
+	}}}
+	out := convert(t, excelDoc(sh), office.Options{})
+	if len(out.Pages) != 1 || len(out.Pages[0].Links) != 1 {
+		t.Fatalf("%d pages, first with %d links, want 1 and 1", len(out.Pages), len(out.Pages[0].Links))
+	}
+	l := out.Pages[0].Links[0]
+	if l.URI != "https://example.com/" || l.Contents != "part" || math.Abs(l.Rect.Width-50) > 0.5 || math.Abs(l.Rect.Height-20) > 0.5 {
+		t.Errorf("link %+v, want the part's 50 by 20 box", l)
+	}
+	if l.Parent == nil || l.Parent.Role != "Link" || len(l.Parent.Kids) != 0 {
+		t.Errorf("link parent %+v, want a Link of its own", l.Parent)
+	}
+}
+
 // TestConvert_DrawingLinkIntoTheBook locks that a drawing linked to a place
 // in the book links to the page that prints it, as a cell's link does.
 func TestConvert_DrawingLinkIntoTheBook(t *testing.T) {

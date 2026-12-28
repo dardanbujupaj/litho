@@ -3,6 +3,7 @@ package xlsx
 import (
 	"context"
 	"fmt"
+	"iter"
 	"math"
 	"slices"
 	"strings"
@@ -341,6 +342,8 @@ func printsWithSheet(a *ooxml.Element) bool {
 //     #'Another Sheet'!A1 and #'Апаче ПОИ'!A1, spreadsheet/47504.xlsx one
 //     to #Sheet1!A1: Excel writes each as a URI of the location, which no
 //     reader can follow.
+//   - govdocs/xlsx: 358/358560.xlsx and 411/411102.xlsx link a text box
+//     inside a group: Excel writes the link over that text box alone.
 func (w *sheetReader) drawingLink(part string, nv *ooxml.Element) string {
 	id, ok := nv.Child(ooxml.NSA, "hlinkClick").AttrNS(ooxml.NSR, "id")
 	if !ok {
@@ -533,6 +536,9 @@ func (w *sheetReader) content(part string, a *ooxml.Element, d *sheet.Drawing) b
 			if d.Shape {
 				d.Text = leavesText(limits.BudgetFrom(w.r.ctx), leaves)
 			}
+			if d.Href == "" {
+				w.memberLinks(part, obj, 0, 0, 1, 1, &d.Links)
+			}
 			d.Picture = w.r.composite(leaves, d)
 			return d.Picture != nil
 		}
@@ -707,6 +713,22 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 		}
 		*out = append(*out, l)
 	case "grpSp":
+		for k, box := range groupMembers(obj, typeset.Rect{X: x, Y: y, Width: bw, Height: bh}) {
+			if k.Local == "graphicFrame" {
+				r.warn(warn.ContentUnsupported, warn.Omitted, "a chart inside a shape group is left out")
+				continue
+			}
+			w.leaves(part, k, box.X, box.Y, box.Width, box.Height, out)
+		}
+	}
+}
+
+// groupMembers yields the members of the group obj that print, each with
+// its box: the group's box is given, in fractions of the anchor's, and its
+// members are mapped from its child coordinates (ECMA-376 Part 1,
+// 20.1.7.5 chOff and chExt). A chart comes without a box.
+func groupMembers(obj *ooxml.Element, box typeset.Rect) iter.Seq2[*ooxml.Element, typeset.Rect] {
+	return func(yield func(*ooxml.Element, typeset.Rect) bool) {
 		xfrm := obj.Child(nsXDR, "grpSpPr").Child(ooxml.NSA, "xfrm")
 		cx, cy := emuAttr(xfrm.Child(ooxml.NSA, "chOff"), "x"), emuAttr(xfrm.Child(ooxml.NSA, "chOff"), "y")
 		cw, ch := emuAttr(xfrm.Child(ooxml.NSA, "chExt"), "cx"), emuAttr(xfrm.Child(ooxml.NSA, "chExt"), "cy")
@@ -718,22 +740,52 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 			if k.Space != nsXDR || hidden(k) {
 				continue
 			}
+			var b typeset.Rect
 			switch k.Local {
 			case "pic", "sp", "cxnSp", "grpSp":
+				kx := xfrmOf(k)
+				if kx == nil || cw <= 0 || ch <= 0 {
+					continue
+				}
+				ox, oy := emuAttr(kx.Child(ooxml.NSA, "off"), "x"), emuAttr(kx.Child(ooxml.NSA, "off"), "y")
+				ew, eh := emuAttr(kx.Child(ooxml.NSA, "ext"), "cx"), emuAttr(kx.Child(ooxml.NSA, "ext"), "cy")
+				b = typeset.Rect{X: box.X + float64((ox-cx)/cw*box.Width), Y: box.Y + float64((oy-cy)/ch*box.Height), Width: ew / cw * box.Width, Height: eh / ch * box.Height}
 			case "graphicFrame":
-				r.warn(warn.ContentUnsupported, warn.Omitted, "a chart inside a shape group is left out")
-				continue
 			default:
 				continue
 			}
-			kx := xfrmOf(k)
-			if kx == nil || cw <= 0 || ch <= 0 {
-				continue
+			if !yield(k, b) {
+				return
 			}
-			ox, oy := emuAttr(kx.Child(ooxml.NSA, "off"), "x"), emuAttr(kx.Child(ooxml.NSA, "off"), "y")
-			ew, eh := emuAttr(kx.Child(ooxml.NSA, "ext"), "cx"), emuAttr(kx.Child(ooxml.NSA, "ext"), "cy")
-			w.leaves(part, k, x+float64((ox-cx)/cw*bw), y+float64((oy-cy)/ch*bh), ew/cw*bw, eh/ch*bh, out)
 		}
+	}
+}
+
+// memberLinks collects the links the members of the group obj carry, obj
+// placed in the box (x, y, w, h) as [sheetReader.leaves] places it. A
+// group with a link of its own is one link over its box, and the links
+// inside it are not written.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: of a group in a group, Excel writes the inner group's
+//     link over the inner group's box; of a group and a shape in it that
+//     both carry a link, the group's alone.
+func (w *sheetReader) memberLinks(part string, obj *ooxml.Element, x, y, bw, bh float64, out *[]sheet.DrawingLink) {
+	if obj.Local != "grpSp" {
+		return
+	}
+	for k, box := range groupMembers(obj, typeset.Rect{X: x, Y: y, Width: bw, Height: bh}) {
+		if k.Local == "graphicFrame" {
+			continue
+		}
+		nv := k.Find(nsXDR, "cNvPr")
+		if href := w.drawingLink(part, nv); href != "" {
+			alt, _ := ooxml.Describe(nv)
+			*out = append(*out, sheet.DrawingLink{X: box.X, Y: box.Y, Width: box.Width, Height: box.Height, Href: href, Alt: alt})
+			continue
+		}
+		w.memberLinks(part, k, box.X, box.Y, box.Width, box.Height, out)
 	}
 }
 

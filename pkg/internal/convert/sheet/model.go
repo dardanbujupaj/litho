@@ -1043,6 +1043,18 @@ const (
 	FieldRestart
 )
 
+// DrawingLink is the link a part of a drawing carries: a link annotation
+// covers the part's box on each page it prints on.
+type DrawingLink struct {
+	// X, Y, Width and Height place the part in the drawing's box, in
+	// fractions of its width and height.
+	X, Y, Width, Height float64
+	// Href is the target, as [Drawing.Href].
+	Href string
+	// Alt describes the part, "" when the source states nothing.
+	Alt string
+}
+
 // Drawing is a picture or a chart placed on a sheet (ECMA-376 Part 1,
 // 20.5.2 the spreadsheet drawing anchors; ODF 1.3 Part 3, 10.4 draw:frame
 // in a table:shapes element or a cell). Exactly one of Picture and Chart
@@ -1087,6 +1099,9 @@ type Drawing struct {
 	// place in the book as a cell's Href names it. A link annotation
 	// covers the drawing's box on each page it prints on.
 	Href string
+	// Links are the links its parts carry, the shapes, pictures and groups
+	// inside a group; none when the drawing has an Href.
+	Links []DrawingLink
 	// Decorative marks a drawing the source says carries no meaning (the
 	// decorative flag of Office 2019, adec:decorative): it is drawn as an
 	// artifact, outside the structure tree.
