@@ -745,15 +745,14 @@ func cellIs(rule *Rule, cell *Cell) bool {
 		return op == "notEqual"
 	}
 	if two {
-		lo, hi := strings.ToLower(a.Text), strings.ToLower(operandText(rule.Values[1]))
-		if lo > hi {
+		lo, hi := a.Text, operandText(rule.Values[1])
+		if compareTexts(lo, hi) > 0 {
 			lo, hi = hi, lo
 		}
-		s := strings.ToLower(str)
-		in := s >= lo && s <= hi
+		in := compareTexts(str, lo) >= 0 && compareTexts(str, hi) <= 0
 		return in == (op == "between")
 	}
-	return compare(op, strings.Compare(strings.ToLower(str), strings.ToLower(a.Text)))
+	return compare(op, compareTexts(str, a.Text))
 }
 
 // compare applies a comparison operator to the sign of a comparison.

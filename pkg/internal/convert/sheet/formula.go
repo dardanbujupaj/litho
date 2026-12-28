@@ -1796,7 +1796,7 @@ func compareValues(op string, a, b Value, numbers func(x, y float64) int) fval {
 	order := rank(a) - rank(b)
 	if order == 0 {
 		if rank(a) == 1 {
-			order = strings.Compare(strings.ToLower(a.Text), strings.ToLower(b.Text))
+			order = compareTexts(a.Text, b.Text)
 		} else {
 			order = numbers(a.Number, b.Number)
 		}
