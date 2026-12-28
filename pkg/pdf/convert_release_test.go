@@ -135,11 +135,11 @@ func TestConvert_ReadTreesLeaveTheBudget(t *testing.T) {
 	}{
 		// Every tree held, the workbooks peak at 26.6 and 30.6 MB; each
 		// tree given back once read, at 17.4 and 19.8 MB. The body held,
-		// the DOCX peaks at 23.4 MB and the ODT at 17.5 MB; given back,
-		// at 19.1 and 14.5 MB.
+		// the DOCX peaks at 23.4 MB and the ODT at 17.5 MB; given back
+		// whole, at 14.0 and 14.5 MB.
 		"xlsx sheets": {formatXLSX, bigXLSX(t), 20 << 20},
 		"ods sheets":  {formatODS, []byte(bigODS()), 22 << 20},
-		"docx body":   {formatDOCX, bigDOCX(t), 21 << 20},
+		"docx body":   {formatDOCX, bigDOCX(t), 15 << 20},
 		"odt body":    {formatODT, []byte(bigODT()), 15 << 20},
 	} {
 		t.Run(name, func(t *testing.T) {
