@@ -1017,19 +1017,34 @@ type extractTextOpts struct {
 	// keepPagination reads the text of pagination artifacts while other
 	// artifacts are left out ([withPaginationArtifacts]).
 	keepPagination bool
-	// whiteUnjudged reads white text without judging whether it shows
-	// ([withWhiteTextUnjudged]).
-	whiteUnjudged bool
+	// white is how text invisible by its white paint alone is read, and
+	// sawWhite, when not nil, is set when the page holds any
+	// ([withWhiteText]).
+	white    whiteReading
+	sawWhite *bool
 }
 
-// withWhiteTextUnjudged reads every text invisible by its white paint alone,
-// where the default extraction draws the page to tell which of it shows
-// ([Reader.revealWhiteText]). Remediation's integrity probe uses it, see
-// [probeIntegrity]. It is unexported: a caller reads what the page shows, or
-// all invisible text ([WithInvisibleText]).
-func withWhiteTextUnjudged() ExtractTextOption {
+// whiteReading is how an extraction reads the text invisible by its white
+// paint alone.
+type whiteReading uint8
+
+const (
+	// whiteJudged reads the white text that shows against what lies under it,
+	// drawing the page to tell ([Reader.revealWhiteText]).
+	whiteJudged whiteReading = iota
+	// whiteLeftOut reads none of it, whiteRead all of it, neither drawing the
+	// page.
+	whiteLeftOut
+	whiteRead
+)
+
+// withWhiteText reads white text as how says, and sets *saw when the page
+// holds any. Remediation's integrity probe uses it, see [probeIntegrityText].
+// It is unexported: a caller reads what the page shows, or all invisible text
+// ([WithInvisibleText]).
+func withWhiteText(how whiteReading, saw *bool) ExtractTextOption {
 	return func(o *extractTextOpts) {
-		o.whiteUnjudged = true
+		o.white, o.sawWhite = how, saw
 	}
 }
 
@@ -1294,15 +1309,22 @@ func (r *Reader) textExtraction(page *document.Page, o extractTextOpts) (*graphi
 	if config.StripInvisible {
 		machine.RecordWhiteFills = true
 		config.Reveal = func(ctx context.Context, elements []models.TextElement, whiteFills []bool) error {
-			if o.whiteUnjudged {
+			if o.sawWhite != nil {
+				*o.sawWhite = true
+			}
+			switch o.white {
+			case whiteLeftOut:
+				return nil
+			case whiteRead:
 				for i := range elements {
 					if whiteFills[i] {
 						elements[i].Invisible = false
 					}
 				}
 				return nil
+			default:
+				return r.revealWhiteText(ctx, page, elements, whiteFills)
 			}
-			return r.revealWhiteText(ctx, page, elements, whiteFills)
 		}
 	}
 

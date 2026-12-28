@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -45,8 +46,8 @@ func TestProbeIntegrityCountsArtifactText(t *testing.T) {
 }
 
 // TestProbeIntegrityCountsWhiteText pins that the remediation probe counts
-// white text that does not show, which it reads without drawing the page, and
-// leaves out the text of rendering mode 3.
+// white text apart, shown or not, and leaves out the text of rendering mode 3;
+// and that a judged one counts what the default extraction reads.
 func TestProbeIntegrityCountsWhiteText(t *testing.T) {
 	t.Parallel()
 
@@ -60,9 +61,72 @@ func TestProbeIntegrityCountsWhiteText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probeIntegrity: %v", err)
 	}
-	extra := snap.textLen - utf8.RuneCountInString(shown)
+	extra := snap.textLen + snap.whiteLen - utf8.RuneCountInString(shown)
 	if n := len("GHOSTED"); extra < n || extra > n+2 {
 		t.Errorf("probe counts %d characters more than the text that shows, want the %d of GHOSTED and its line break", extra, n)
+	}
+	if snap.whiteLen < len("GHOSTED") {
+		t.Errorf("%d white characters counted apart, want GHOSTED among them", snap.whiteLen)
+	}
+	judged, err := probeIntegrityText(ctx, r, probeMode{judged: true})
+	if err != nil {
+		t.Fatalf("probeIntegrityText: %v", err)
+	}
+	if n := utf8.RuneCountInString(shown); judged.textLen != n || judged.whiteLen != 0 {
+		t.Errorf("judged probe counts %d characters and %d white, want the %d that show", judged.textLen, judged.whiteLen, n)
+	}
+}
+
+// TestRemediate_KeepsWhiteTextShown checks that the aggressive clamp of
+// numbers past the PDF/A-1 limit is rolled back when it takes away the band
+// white text shows against, and when it takes a line off a page whose hidden
+// white text is most of its characters.
+func TestRemediate_KeepsWhiteTextShown(t *testing.T) {
+	t.Parallel()
+	body := "BT 0 g /F1 12 Tf 72 500 Td (BODY) Tj ET\n"
+	hidden := "BT 1 g /F1 6 Tf 72 300 Td (" + strings.Repeat("ghost ", 170) + ") Tj ET\n"
+	for name, tc := range map[string]struct {
+		content string
+		want    []string
+	}{
+		"band": {
+			"q 0.001 0 0 0.001 0 0 cm 0 0 0.5 rg 50000.5 690000.5 400000.5 30000.5 re f Q\n" +
+				"BT 1 g /F1 12 Tf 72 700 Td (HEADING) Tj ET\n" + body,
+			[]string{"HEADING", "BODY"},
+		},
+		"line": {
+			hidden + "q 0.001 0 0 0.001 0 0 cm BT 0 g /F1 12000.5 Tf 1 0 0 1 72000.5 690000.5 Tm (LINE) Tj ET Q\n" + body,
+			[]string{"LINE", "BODY"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			data := onePageTextPDF(tc.content)
+			r, err := Open(ctx, bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			w := NewWriter(r)
+			defer w.Close()
+			var out bytes.Buffer
+			if _, err := w.RemediatePDFA(ctx, models.PDFA1b, WithAggressiveFixes()); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.WriteTo(ctx, &out); err != nil {
+				t.Fatal(err)
+			}
+			got, err := openBytes(t, out.Bytes()).ExtractText(ctx, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("text %q, want %q kept", got, want)
+				}
+			}
+		})
 	}
 }
 

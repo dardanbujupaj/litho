@@ -3275,23 +3275,36 @@ func checkPageTree(ctx context.Context, doc *document.Document) error {
 // integritySnap captures the signals the post-remediation probe compares
 // against the baseline measured on the source [Reader].
 type integritySnap struct {
+	probeMode
 	pageCount int
 	// textLen counts the characters of extractable text, see
-	// [probeIntegrity].
-	textLen int
-	// pageText counts them page by page, textLen being their sum: the
-	// probe weighs a drop on each page ([evaluateRegression]).
-	pageText   []int
-	imageCount int
-	// invisible reports that textLen counts invisible text too
-	// ([WithInvisibleText]), as a remediation that flattened transparency
-	// measures it: see [Writer.remediate].
+	// [probeIntegrity], and whiteLen those of the white text left out of it
+	// when it is not judged.
+	textLen, whiteLen int
+	// pageText and pageWhite count them page by page, textLen and whiteLen
+	// being their sums: the probe weighs a drop on each page
+	// ([evaluateRegression]).
+	pageText, pageWhite []int
+	imageCount          int
+	// pageTree and pageTreeWhite count the characters of each page outside
+	// every artifact but a pagination one, see [probeIntegrityText].
+	pageTree, pageTreeWhite []int
+}
+
+// probeMode is what an integrity probe reads. Two samples compare only when
+// taken in one mode.
+type probeMode struct {
+	// invisible counts invisible text too ([WithInvisibleText]), as a
+	// remediation that flattened transparency measures it: see
+	// [Writer.remediate].
 	invisible bool
-	// tree reports that pageTree is read: the characters of each page
-	// outside every artifact but a pagination one, see
-	// [probeIntegrityText].
-	tree     bool
-	pageTree []int
+	// tree reads the text a reader of the structure is given as well.
+	tree bool
+	// judged tells the white text that shows from the one that does not, as
+	// the default extraction does, by drawing each page that holds any: the
+	// probe of a content-tier repair, which can take away what white text
+	// shows against. Without it white text is counted apart.
+	judged bool
 }
 
 // probeIntegrity samples the observable surface area of a document: its
@@ -3321,10 +3334,10 @@ type integritySnap struct {
 // such a code its value, as a /ToUnicode CMap does, weighs one character
 // against one.
 //
-// White text counts whether or not it shows against what lies under it
-// ([withWhiteTextUnjudged]): telling the two apart draws every page, the
-// largest cost of a repair of a long presentation, and the comparison needs
-// the same reading before and after.
+// White text is counted apart from the rest, shown or not: telling the two
+// apart draws every page that holds some, the largest cost of a repair of a
+// long presentation, and only a repair of the content tier can change it,
+// whose probe does ([probeMode]).
 //
 // # Corpus evidence
 //
@@ -3339,12 +3352,11 @@ type integritySnap struct {
 //     .notdef. Weighed as lost text in bytes, it rolled back all eight CMap
 //     repairs at both levels.
 func probeIntegrity(ctx context.Context, r *Reader, tree bool) (integritySnap, error) {
-	return probeIntegrityText(ctx, r, false, tree)
+	return probeIntegrityText(ctx, r, probeMode{tree: tree})
 }
 
-// probeIntegrityText is [probeIntegrity], counting invisible text too when
-// invisible is set, and, when tree is set, the text a reader of the structure
-// is given as well: the characters of each page outside every artifact but a
+// probeIntegrityText is [probeIntegrity] in mode, whose tree reads the text a
+// reader of the structure is given as well: the characters of each page outside every artifact but a
 // pagination one (/Type /Pagination, ISO 32000-1, 14.8.2.2.2), the running
 // headers, footers and page numbers auto-tagging and the content-artifact fixer
 // mark as such. Assistive technology reads the structure tree and skips
@@ -3352,40 +3364,52 @@ func probeIntegrity(ctx context.Context, r *Reader, tree bool) (integritySnap, e
 // artifact is text a reader loses, though a viewer still draws it; text it
 // moves into page furniture is what a reader of the structure skips on every
 // page by design, and is kept in the count.
-func probeIntegrityText(ctx context.Context, r *Reader, invisible, tree bool) (integritySnap, error) {
-	snap := integritySnap{invisible: invisible, tree: tree}
+func probeIntegrityText(ctx context.Context, r *Reader, mode probeMode) (integritySnap, error) {
+	snap := integritySnap{probeMode: mode}
 	pages, err := r.PageCount(ctx)
 	if err != nil {
 		return snap, fmt.Errorf("page count: %w", err)
 	}
 	snap.pageCount = pages
 	shared := r.sharedPageOperations(ctx)
+	// count returns the characters page p reads under opts, and those of its
+	// white text when that is counted apart: what a second reading with it
+	// adds, taken only of a page that holds some.
+	count := func(p int, opts ...ExtractTextOption) (text, white int) {
+		opts = append(opts, withUnvaluedMarked())
+		read := func(o ...ExtractTextOption) int {
+			s, err := r.extractText(ctx, p, shared, append(slices.Clip(opts), o...)...)
+			if err != nil {
+				return 0
+			}
+			return utf8.RuneCountInString(s)
+		}
+		switch {
+		case mode.invisible:
+			return read(WithInvisibleText()), 0
+		case mode.judged:
+			return read(), 0
+		}
+		saw := false
+		text = read(withWhiteText(whiteLeftOut, &saw))
+		if saw {
+			white = max(0, read(withWhiteText(whiteRead, nil))-text)
+		}
+		return text, white
+	}
 	for p := 1; p <= pages; p++ {
 		if err := ctx.Err(); err != nil {
 			return snap, err
 		}
-		opts := []ExtractTextOption{WithArtifacts(), withUnvaluedMarked(), withWhiteTextUnjudged()}
-		if invisible {
-			opts = append(opts, WithInvisibleText())
-		}
-		text, extractErr := r.extractText(ctx, p, shared, opts...)
-		n := 0
-		if extractErr == nil {
-			n = utf8.RuneCountInString(text)
-		}
-		snap.textLen += n
-		snap.pageText = append(snap.pageText, n)
-		if tree {
-			treeOpts := []ExtractTextOption{withPaginationArtifacts(), withUnvaluedMarked(), withWhiteTextUnjudged()}
-			if invisible {
-				treeOpts = append(treeOpts, WithInvisibleText())
-			}
-			treeText, treeErr := r.extractText(ctx, p, shared, treeOpts...)
-			n := 0
-			if treeErr == nil {
-				n = utf8.RuneCountInString(treeText)
-			}
-			snap.pageTree = append(snap.pageTree, n)
+		text, white := count(p, WithArtifacts())
+		snap.textLen += text
+		snap.whiteLen += white
+		snap.pageText = append(snap.pageText, text)
+		snap.pageWhite = append(snap.pageWhite, white)
+		if mode.tree {
+			text, white := count(p, withPaginationArtifacts())
+			snap.pageTree = append(snap.pageTree, text)
+			snap.pageTreeWhite = append(snap.pageTreeWhite, white)
 		}
 		images, imagesErr := r.ExtractImages(ctx, p)
 		if imagesErr == nil {
@@ -3825,6 +3849,16 @@ func (w *Writer) materializeNow(ctx context.Context, method string) (undo func()
 	}, nil
 }
 
+// judgesWhite reports whether the output of a run that made the repairs of
+// report is probed with its white text judged ([probeMode]), and baseline, the
+// sample it compares with, is not: the content tier repaired something, and
+// white text is not counted whole with the invisible text of a flattening. A
+// zero baseline, a source the probe could not read, stays as it is.
+func judgesWhite(report *remediation.Report, baseline integritySnap) bool {
+	return len(report.ContentFixed) > 0 && len(report.Flattened) == 0 &&
+		!baseline.invisible && !baseline.judged && baseline.pageCount > 0
+}
+
 // evaluateRegression returns a non-empty reason describing the first
 // observed regression; an empty string means the post-remediation sample
 // is within tolerance of baseline. Each field guards on a positive
@@ -3856,24 +3890,36 @@ func evaluateRegression(baseline, post integritySnap, tol models.RegressionToler
 			return fmt.Sprintf("page count grew from %d to %d", baseline.pageCount, post.pageCount)
 		}
 	}
-	if len(baseline.pageText) > 0 && len(baseline.pageText) == len(post.pageText) {
-		for i, base := range baseline.pageText {
-			minText := int(float64(base) * (1.0 - tol.MaxTextDropRatio))
-			if base > 0 && post.pageText[i] < minText {
-				return fmt.Sprintf("extracted text of page %d dropped from %d to %d characters (min %d)", i+1, base, post.pageText[i], minText)
+	// dropped returns the least of base characters the tolerance keeps, and
+	// whether post is under it.
+	dropped := func(base, post int) (int, bool) {
+		least := int(float64(base) * (1.0 - tol.MaxTextDropRatio))
+		return least, base > 0 && post < least
+	}
+	// The kinds of text are weighed each on its own: together, white text
+	// nobody sees widened the tolerance of the rest.
+	perPage := len(baseline.pageText) > 0 && len(baseline.pageText) == len(post.pageText)
+	for _, k := range []struct {
+		name                string
+		baseline, post      []int
+		baselineAll, allNow int
+	}{
+		{"extracted text", baseline.pageText, post.pageText, baseline.textLen, post.textLen},
+		{"extracted white text", baseline.pageWhite, post.pageWhite, baseline.whiteLen, post.whiteLen},
+		{"text outside artifacts", baseline.pageTree, post.pageTree, 0, 0},
+		{"white text outside artifacts", baseline.pageTreeWhite, post.pageTreeWhite, 0, 0},
+	} {
+		if !perPage {
+			if least, bad := dropped(k.baselineAll, k.allNow); bad {
+				return fmt.Sprintf("%s dropped from %d to %d characters (min %d)", k.name, k.baselineAll, k.allNow, least)
 			}
 		}
-	} else if baseline.textLen > 0 {
-		minText := int(float64(baseline.textLen) * (1.0 - tol.MaxTextDropRatio))
-		if post.textLen < minText {
-			return fmt.Sprintf("extracted text dropped from %d to %d characters (min %d)", baseline.textLen, post.textLen, minText)
+		if len(k.baseline) != len(k.post) {
+			continue
 		}
-	}
-	if len(baseline.pageTree) > 0 && len(baseline.pageTree) == len(post.pageTree) {
-		for i, base := range baseline.pageTree {
-			minText := int(float64(base) * (1.0 - tol.MaxTextDropRatio))
-			if base > 0 && post.pageTree[i] < minText {
-				return fmt.Sprintf("text outside artifacts of page %d dropped from %d to %d characters (min %d)", i+1, base, post.pageTree[i], minText)
+		for i, base := range k.baseline {
+			if least, bad := dropped(base, k.post[i]); bad {
+				return fmt.Sprintf("%s of page %d dropped from %d to %d characters (min %d)", k.name, i+1, base, k.post[i], least)
 			}
 		}
 	}
@@ -4128,8 +4174,22 @@ func (w *Writer) remediate(
 	// images whose pixels a composite now holds are no longer images of the
 	// page: the baseline counts each composite as the images it replaced.
 	// Any other loss still regresses.
+	//
+	// A content-tier repair can take away what white text shows against, a
+	// band drawn past the page's numbers or a colour, so the white text that
+	// shows is then told from the one that does not, on both sides.
+	if judgesWhite(report, baseline) {
+		judged, err := probeIntegrityText(ctx, w.reader, probeMode{tree: baseline.tree, judged: true})
+		if err := ctx.Err(); err != nil {
+			restorePreState()
+			return nil, fmt.Errorf("remediation canceled: %w", err)
+		}
+		if err == nil {
+			baseline = judged
+		}
+	}
 	if len(report.Flattened) > 0 && baseErr == nil {
-		rebased, err := probeIntegrityText(ctx, w.reader, true, baseline.tree)
+		rebased, err := probeIntegrityText(ctx, w.reader, probeMode{invisible: true, tree: baseline.tree})
 		if err := ctx.Err(); err != nil {
 			restorePreState()
 			return nil, fmt.Errorf("remediation canceled: %w", err)
@@ -4193,7 +4253,7 @@ func (w *Writer) remediate(
 		}
 		defer r2.Close()
 
-		probe, probeErr := probeIntegrityText(ctx, r2, baseline.invisible, baseline.tree)
+		probe, probeErr := probeIntegrityText(ctx, r2, baseline.probeMode)
 		if probeErr != nil {
 			doc.Logger.Debug("remediate: post probe failed", slog.Any("err", probeErr))
 			return tmpPath, nil, integritySnap{}, attemptBroken, nil
@@ -4575,10 +4635,16 @@ func (w *Writer) remediationRound(
 	// round of the PDF/A engine of a paired remediation ([WithPDFUA]) is a
 	// later round. A zero baseline, a source the probe could not read, stays
 	// as it is, as the first round leaves it.
-	unflattened := baseline
 	var rebased *integritySnap
+	if judgesWhite(rep, baseline) {
+		snap, err := probeIntegrityText(ctx, w.reader, probeMode{tree: baseline.tree, judged: true})
+		if err == nil {
+			baseline, rebased = snap, &snap
+		}
+	}
+	unflattened := baseline
 	if len(rep.Flattened) > 0 && baseline.pageCount > 0 {
-		snap, err := probeIntegrityText(ctx, w.reader, true, baseline.tree)
+		snap, err := probeIntegrityText(ctx, w.reader, probeMode{invisible: true, tree: baseline.tree})
 		if err == nil {
 			snap.imageCount = max(0, snap.imageCount-rep.FlattenedImages)
 			baseline, rebased = snap, &snap
@@ -4678,7 +4744,7 @@ func (w *Writer) writeRound(
 	}
 	defer r3.Close()
 
-	post, err := probeIntegrityText(ctx, r3, baseline.invisible, baseline.tree)
+	post, err := probeIntegrityText(ctx, r3, baseline.probeMode)
 	if err != nil {
 		temps.remove(tmpPath)
 		return "", nil, "output failed the integrity probe", nil
