@@ -174,6 +174,12 @@ type formulaEval struct {
 	named  map[nameKey]fval
 	ranged map[rangedKey]fval
 	bound  int
+	// indexes holds the index of each range a criterion was looked up in, nil
+	// for one met once, notIndexed those that are to have none, and
+	// indexedCells counts the cells of all ([formulaEval.index]).
+	indexes      map[frange]*rangeIndex
+	notIndexed   map[frange]bool
+	indexedCells int
 	// why says what stopped the last formula that did not evaluate, empty
 	// for a syntax the evaluator does not read.
 	why string
@@ -511,6 +517,9 @@ type fparser struct {
 	// placing gives a reference the place of its cells alone, unread
 	// ([fparser.refSheet]).
 	placing bool
+	// array is the element an argument of SUMPRODUCT is read for, nil where
+	// a range is read whole.
+	array *arrayElement
 	// named marks the formula of a defined name, whose relative references
 	// wrap around the edges of the sheet ([fparser.defined]).
 	named bool
@@ -668,6 +677,9 @@ func (p *fparser) joined() (fval, bool) {
 			return fval{}, false
 		}
 		a = p.reference(x.sheet, min(x.rg.FirstRow, y.rg.FirstRow), min(x.rg.FirstColumn, y.rg.FirstColumn), max(x.rg.LastRow, y.rg.LastRow), max(x.rg.LastColumn, y.rg.LastColumn))
+	}
+	if ok && p.array != nil {
+		a = p.array.of(p, a)
 	}
 	return a, ok
 }
@@ -1228,6 +1240,11 @@ func (p *fparser) call(fn string) (fval, bool) {
 		}
 		p.pos = start
 	}
+	if fn == "SUMPRODUCT" {
+		return p.sumProduct()
+	}
+	array := p.array
+	defer func() { p.array = array }()
 	var args []fval
 	// omitted marks a call with an argument that is not given, between two
 	// separators.
@@ -1238,6 +1255,9 @@ func (p *fparser) call(fn string) (fval, bool) {
 			if p.space(); p.pos < len(p.src) && strings.IndexByte(",;)", p.src[p.pos]) >= 0 {
 				omitted = true
 			} else {
+				if p.array = nil; elementwise(fn, len(args)) {
+					p.array = array
+				}
 				var ok bool
 				if v, ok = p.comparison(); !ok {
 					return v, false
@@ -1273,6 +1293,12 @@ func (p *fparser) apply(fn string, args []fval, omitted bool) (fval, bool) {
 	case "SUM", "AVERAGE", "MIN", "MAX", "COUNT":
 	case "AND", "OR":
 		return p.logical(fn, args)
+	case "COUNTIF", "COUNTIFS", "SUMIF", "SUMIFS", "AVERAGEIF", "AVERAGEIFS": //nolint:misspell // the function's name
+		v, ok := p.conditionalFunction(fn, args)
+		if !ok && p.e.why == "" {
+			p.e.why = "it calls " + fn + " with arguments litho does not read"
+		}
+		return v, ok
 	default:
 		if v, ok := p.scalarFunction(fn, args); ok {
 			return v, true
