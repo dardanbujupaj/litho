@@ -46,3 +46,22 @@ func TestOfficeAscent(t *testing.T) {
 		}
 	}
 }
+
+func TestOfficeGlyph(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		family string
+		code   rune
+		want   Glyph
+		ok     bool
+	}{
+		{"Wingdings 2", 0xF097, Glyph{Left: 0.084, Bottom: 0.168, Right: 0.470, Top: 0.554}, true},
+		{" wingdings2 ", 0x96, Glyph{Draw: 0xe467, Left: 0.084, Bottom: 0.265, Right: 0.277, Top: 0.458}, true},
+		{"Wingdings", 0x6C, Glyph{}, false},
+		{"Arial", 0x97, Glyph{}, false},
+	} {
+		if got, ok := OfficeGlyph(tc.family, tc.code); got != tc.want || ok != tc.ok {
+			t.Errorf("OfficeGlyph(%q, %#x) = %v, %v; want %v, %v", tc.family, tc.code, got, ok, tc.want, tc.ok)
+		}
+	}
+}

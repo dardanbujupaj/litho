@@ -31,7 +31,9 @@ import (
 // as tall as the size, is centred on the first line's text height. A
 // character of a symbol font drawn in another face takes, under
 // PowerPoint's rules, the advance Office's font gives it ([officeAdvance]),
-// so that the text after it starts where PowerPoint starts it.
+// so that the text after it starts where PowerPoint starts it, and the size
+// of Office's glyph ([officeGlyph]). PowerPoint draws a character upright and
+// in regular weight whatever its text.
 //
 // The bullet so sits at the larger of 0 and the smaller of the margin and
 // the margin plus the indent, and the text the indent's magnitude past the
@@ -46,6 +48,10 @@ import (
 //     positive indent set to 0 and 25.5, 36 and 25.5, 36 and 54, 18 and 10,
 //     54 and 18 points prints the bullet at the margin and the text at the
 //     margin plus the indent, to 0.01 point, in each.
+//   - govdocs/pptx: the bullets • of 180 paragraphs of bold text in nine
+//     presentations, 128/128293.pptx among them, and of 16 of italic text in
+//     five, print in the regular face of the text's family; none in a bold
+//     or an italic one.
 //   - libreoffice/pptx: sd/n83889.pptx prints its Wingdings 0xA7 bullets
 //     at 18.025 points on the baselines of their lines, 343.76 and 311.31,
 //     8.26 points wide, the text starting 8.24 points after the bullet,
@@ -86,6 +92,9 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 	if bu.Color.A > 0 {
 		rs.Color = bu.Color
 	}
+	if bu.Kind == BulletChar && !b.doc.ImpressBullets {
+		rs.Bold, rs.Italic = false, false
+	}
 	b.takeStyle()
 	b.takeNodes(2)
 	ms := b.inline(node.Style, &rs, 1)
@@ -109,13 +118,19 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 		if label == "" {
 			return
 		}
+		var shape symbolfont.Glyph
+		if !b.doc.ImpressBullets {
+			if shape = officeGlyph(char, fams); shape.Draw != 0 {
+				label = string(shape.Draw)
+			}
+		}
 		if u, ok := powerPointBullet(char, fams); ok && !b.doc.ImpressBullets {
 			txt = u
 		}
 		ms.FontFamilies = b.families(rs.Families)
 		marker.Children = []*layout.Node{{Kind: layout.Text, Style: ms, Text: label}}
 		bw = b.width(label, b.textStyle(&rs, 1))
-		rec := recoded{text: txt}
+		rec := recoded{text: txt, shape: shape}
 		if !b.doc.ImpressBullets {
 			office = true
 			if w, ok := officeAdvance(char, fams); ok {
@@ -123,6 +138,9 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 					rec.scale = w * size / bw
 				}
 				bw = w * size
+			}
+			if shape != (symbolfont.Glyph{}) && rec.scale == 0 {
+				rec.scale = 1
 			}
 		}
 		if (txt != label || rec.scale != 0) && len(b.recode) < maxRecode {
@@ -291,6 +309,18 @@ func officeAdvance(c string, fams []string) (float64, bool) {
 	return symbolfont.OfficeAdvance(fams[0], code)
 }
 
+// officeGlyph returns how Office's glyph of the character c of a bullet in
+// the families fams looks, c and fams as in [officeAdvance]; zero for one
+// drawn as it is.
+func officeGlyph(c string, fams []string) symbolfont.Glyph {
+	code, size := utf8.DecodeRuneInString(c)
+	if size == 0 || size != len(c) || len(fams) == 0 {
+		return symbolfont.Glyph{}
+	}
+	g, _ := symbolfont.OfficeGlyph(fams[0], code)
+	return g
+}
+
 // powerPointBullets maps, by family, the codes of Wingdings and Symbol to
 // the character PowerPoint writes in the text of a bullet of the code,
 // where its PDF names one; PowerPoint writes every other code of these
@@ -343,6 +373,9 @@ type recoded struct {
 	// scale, when not 0, is Office's advance of the code over the advance
 	// of the glyph drawn ([recodeLabels]).
 	scale float64
+	// shape bounds the outline Office draws for the code, zero to keep the
+	// glyph as drawn.
+	shape symbolfont.Glyph
 }
 
 // recodeLabels gives the glyphs of the bullets of frags the text their
@@ -371,7 +404,7 @@ func (b *builder) recodeLabels(frags []typeset.Fragment, recode map[string]recod
 			if v.Parent == nil || v.Parent.Role != "Lbl" {
 				break
 			}
-			scale := 0.0
+			scale, shape := 0.0, symbolfont.Glyph{}
 			for i, g := range v.Glyphs {
 				if !g.HasText() {
 					continue
@@ -383,7 +416,7 @@ func (b *builder) recodeLabels(frags []typeset.Fragment, recode map[string]recod
 							v.Parent.ActualText = r.text
 						}
 					}
-					scale = r.scale
+					scale, shape = r.scale, r.shape
 				}
 			}
 			v.MapGlyphTexts(func(s string) string {
@@ -392,7 +425,7 @@ func (b *builder) recodeLabels(frags []typeset.Fragment, recode map[string]recod
 				}
 				return s
 			})
-			if shown := b.officeGlyph(v, scale); shown != nil {
+			if shown := b.officeOutline(v, scale, shape); shown != nil {
 				if out == nil {
 					out = append(make([]typeset.Fragment, 0, len(frags)+1), frags[:k]...)
 				}
@@ -411,10 +444,11 @@ func (b *builder) recodeLabels(frags []typeset.Fragment, recode map[string]recod
 	return out
 }
 
-// officeGlyph returns the outline of the one glyph of the bullet run t,
-// an artifact, and makes t invisible text scaled across by scale, when
-// scale is positive and t can be so drawn; else nil, t unchanged.
-func (b *builder) officeGlyph(t *typeset.Text, scale float64) *typeset.Path {
+// officeOutline returns the outline of the one glyph of the bullet run t,
+// an artifact, fitted to the bounds of shape unless it is zero, and makes t
+// invisible text scaled across by scale, when scale is positive and t can be
+// so drawn; else nil, t unchanged.
+func (b *builder) officeOutline(t *typeset.Text, scale float64, shape symbolfont.Glyph) *typeset.Path {
 	if !numeric.Positive(scale) || len(t.Glyphs) != 1 || t.Invisible || t.Stroke > 0 || t.Palette != nil || t.HScale != 0 || t.Skew != 0 || !(t.Color.A > 0) {
 		return nil
 	}
@@ -424,7 +458,16 @@ func (b *builder) officeGlyph(t *typeset.Text, scale float64) *typeset.Path {
 	}
 	t.Invisible = true
 	t.HScale = min(max(scale, typeset.MinHScale), typeset.MaxHScale)
-	return &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: t.Color}}
+	drawn := &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: t.Color}}
+	if shape == (symbolfont.Glyph{}) {
+		return drawn
+	}
+	if sil := silhouetteOf([]typeset.Fragment{drawn}, typeset.Identity); sil != nil {
+		w, h := (shape.Right-shape.Left)*t.Size, (shape.Top-shape.Bottom)*t.Size
+		m := then(translate(-sil.bounds.X, -sil.bounds.Y), typeset.Matrix{A: w / sil.bounds.Width, D: h / sil.bounds.Height})
+		drawn.Ops = mapOps(ops, then(m, translate(t.Origin.X+float64(shape.Left*t.Size), t.Origin.Y-float64(shape.Top*t.Size))))
+	}
+	return drawn
 }
 
 // readable returns s, or a bullet when s holds a private-use character

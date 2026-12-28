@@ -24,6 +24,57 @@ func OfficeAdvance(family string, code rune) (float64, bool) {
 	return float64(t[code-0x20]) / 1000, true
 }
 
+// A Glyph is how a glyph of OpenSymbol is drawn to look as the one Office
+// draws for a code of its own symbol fonts.
+type Glyph struct {
+	// Draw is the OpenSymbol character to draw instead of the one [Recode]
+	// gives the code, which OpenSymbol has no glyph for; 0 for that one.
+	Draw rune
+	// Left, Bottom, Right and Top bound the outline of Office's glyph, in
+	// ems from the glyph's origin on the baseline.
+	Left, Bottom, Right, Top float64
+}
+
+// OfficeGlyph returns how to draw code of the symbol font family, given as
+// for [OfficeAdvance], as Office does, false for a code whose glyph
+// OpenSymbol draws at Office's size and place already or that is not
+// measured.
+func OfficeGlyph(family string, code rune) (Glyph, bool) {
+	if code >= 0xf020 && code <= 0xf0ff {
+		code -= 0xf000
+	}
+	g, ok := officeGlyphs[strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "")][code]
+	return g, ok
+}
+
+// officeGlyphs holds, by family and code, the glyphs of OfficeGlyph: the
+// bullets of Office's own themes and lists that OpenSymbol draws at another
+// size, another place or not at all.
+//
+// # Corpus evidence
+//
+//   - The boxes are those of the outlines in the subsets Microsoft's
+//     references of every Office corpus embed. OpenSymbol's glyph of
+//     Wingdings 2 0x97, a bullet of the themes Flow and Solstice, is 1.5
+//     times as large; it has none for 0x96, a bullet of Solstice and
+//     Concourse; it draws Wingdings 3 0x7D, the first of Concourse, a third
+//     wider and a third shorter; its Symbol bullet stands 0.07 em higher.
+//     Its glyphs of Wingdings 0x6C, 0x6E, 0x71, 0x76, 0xA7, 0xD8, 0xE0 and
+//     0xFC, the most used ones, have Office's box to 0.005 em.
+var officeGlyphs = map[string]map[rune]Glyph{
+	"wingdings2": {
+		// 0x96 is drawn as Wingdings 0x9F, a disc too.
+		0x96: {Draw: 0xe467, Left: 0.084, Bottom: 0.265, Right: 0.277, Top: 0.458},
+		0x97: {Left: 0.084, Bottom: 0.168, Right: 0.470, Top: 0.554},
+	},
+	"wingdings3": {0x7D: {Left: 0.084, Bottom: 0, Right: 0.446, Top: 0.723}},
+	"symbol": {
+		0x2D: {Left: 0.018, Bottom: 0.233, Right: 0.531, Top: 0.281},
+		0xB7: {Left: 0.052, Bottom: 0.103, Right: 0.409, Top: 0.460},
+	},
+	"webdings": {0x34: {Left: 0.375, Bottom: 0, Right: 0.688, Top: 0.625}},
+}
+
 // OfficeAscent returns the ascent, in ems, Word measures a list label of
 // the symbol font family by, from the faces Windows ships: false for a
 // family it is not measured for. A converter that draws the label in

@@ -131,6 +131,61 @@ func TestText_PowerPointBullets(t *testing.T) {
 	if !near(lbl.HScale, 0.554, 0.002) {
 		t.Errorf("bullet text scaled by %.3f, want 0.554", lbl.HScale)
 	}
+	// Office's disc is 0.386 em wide and tall, OpenSymbol's 0.578.
+	sil := silhouetteOf([]typeset.Fragment{glyph}, typeset.Identity)
+	if sil == nil || !near(sil.bounds.Width, 0.386*28, 0.05) || !near(sil.bounds.Height, 0.386*28, 0.05) {
+		t.Errorf("bullet drawn as %+v, want a disc 10.81 points wide", sil)
+	}
+}
+
+// TestText_PowerPointBulletFace checks that a character bullet of bold
+// italic text prints in the regular face under PowerPoint's rules and in
+// the text's under Impress's, and a number in the text's under both.
+func TestText_PowerPointBulletFace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		impress bool
+		bullet  Bullet
+		label   string
+		regular bool
+	}{
+		{false, Bullet{Kind: BulletChar, Char: "•"}, "•", true},
+		{true, Bullet{Kind: BulletChar, Char: "•"}, "•", false},
+		{false, Bullet{Kind: BulletNumber, Format: "arabicPeriod"}, "1.", false},
+	} {
+		st := arial(20)
+		st.Bold, st.Italic = true, true
+		p := para("One", st)
+		p.MarginLeft, p.Indent = 36, -36
+		p.Bullet = &tc.bullet
+		doc := deck(&Slide{Shapes: []*Shape{box(0, 0, 300, 300, p)}})
+		doc.ImpressBullets = tc.impress
+		pg := convert(t, doc, office.Options{}).Pages[0]
+		label, text := runOf(pg.Content, tc.label), runOf(pg.Content, "One")
+		if label == nil || text == nil {
+			t.Fatalf("%q: no label or no text", tc.label)
+		}
+		if got := label.Face != text.Face; got != tc.regular {
+			t.Errorf("Impress %v, %q: label in another face than the bold italic text: %v, want %v", tc.impress, tc.label, got, tc.regular)
+		}
+	}
+}
+
+// runOf returns the first run of frags that reads s, nil for none.
+func runOf(frags []typeset.Fragment, s string) *typeset.Text {
+	for _, f := range frags {
+		switch v := f.(type) {
+		case *typeset.Text:
+			if strings.TrimSpace(textOf(v)) == s {
+				return v
+			}
+		case *typeset.Group:
+			if t := runOf(v.Content, s); t != nil {
+				return t
+			}
+		}
+	}
+	return nil
 }
 
 // TestText_PowerPointPictureBullet checks a picture bullet under
