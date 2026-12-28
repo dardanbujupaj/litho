@@ -459,30 +459,46 @@ type deviceFace struct {
 //     height 116, 127 and 225 printer pixels apart at 10, 11 and 20
 //     points, and custom rows of 30 points 257, 254 and 257: 18, 20 and
 //     35 screen pixels a standard row.
+//   - openxmlsdk/xlsx O12_templates, saved by Excel, their Normal fonts
+//     embedded in the print: rows without a height print 124 printer pixels
+//     apart for Franklin Gothic Book 11 (ExpenseBudget_TP10089940.xltx), 126
+//     for Gill Sans MT 10 (BloodPressureTracker_TP10073878.xltx), 134 at 96%
+//     for Gill Sans MT 11 (BillingStatement_TP10073877.xltx), 113 for Perpetua
+//     11 (Projectto-dolist_TP10077385.xltx) and 77 at 68% for Tw Cen MT 11
+//     (DonutChart_TP10214150.xltx), their default rows stored as 15.75, 15,
+//     17.25, 15.75 and 14.25 points; govdocs/xlsx 214/214553.xlsx, Eras Light
+//     ITC 10, prints 76 at 73% and stores 12.75. The metrics of those faces
+//     give up to 24 printer pixels less.
 var deviceStandardRows = map[deviceFace][2]float64{
-	{"arial", 11}:           {114, 19},
-	{"liberation sans", 11}: {114, 19},
-	{"times new roman", 12}: {126, 21},
-	{"courier new", 10}:     {96, 18},
-	{"comic sans ms", 16}:   {206, 32},
-	{"aptos narrow", 10}:    {116, 18},
-	{"aptos narrow", 11}:    {127, 20},
-	{"aptos narrow", 12}:    {137, 21},
-	{"aptos narrow", 20}:    {225, 35},
-	{"simsun", 10}:          {103, 16},
-	{"simsun", 11}:          {113, 18},
-	{"simsun", 12}:          {122, 19},
-	{"simsun", 20}:          {202, 34},
-	{"宋体", 10}:              {103, 16},
-	{"宋体", 11}:              {113, 18},
-	{"宋体", 12}:              {122, 19},
-	{"宋体", 20}:              {202, 34},
-	{"malgun gothic", 11}:   {139, 22},
-	{"맑은 고딕", 11}:           {139, 22},
-	{"ms pgothic", 11}:      {102, 18},
-	{"ｍｓ ｐゴシック", 11}:        {102, 18},
-	{"ms gothic", 11}:       {102, 18},
-	{"ｍｓ ゴシック", 11}:         {102, 18},
+	{"arial", 11}:                {114, 19},
+	{"liberation sans", 11}:      {114, 19},
+	{"times new roman", 12}:      {126, 21},
+	{"courier new", 10}:          {96, 18},
+	{"comic sans ms", 16}:        {206, 32},
+	{"aptos narrow", 10}:         {116, 18},
+	{"aptos narrow", 11}:         {127, 20},
+	{"aptos narrow", 12}:         {137, 21},
+	{"aptos narrow", 20}:         {225, 35},
+	{"simsun", 10}:               {103, 16},
+	{"simsun", 11}:               {113, 18},
+	{"simsun", 12}:               {122, 19},
+	{"simsun", 20}:               {202, 34},
+	{"宋体", 10}:                   {103, 16},
+	{"宋体", 11}:                   {113, 18},
+	{"宋体", 12}:                   {122, 19},
+	{"宋体", 20}:                   {202, 34},
+	{"malgun gothic", 11}:        {139, 22},
+	{"맑은 고딕", 11}:                {139, 22},
+	{"ms pgothic", 11}:           {102, 18},
+	{"ｍｓ ｐゴシック", 11}:             {102, 18},
+	{"ms gothic", 11}:            {102, 18},
+	{"ｍｓ ゴシック", 11}:              {102, 18},
+	{"eras light itc", 10}:       {104, 17},
+	{"franklin gothic book", 11}: {124, 21},
+	{"gill sans mt", 10}:         {126, 20},
+	{"gill sans mt", 11}:         {140, 23},
+	{"perpetua", 11}:             {113, 21},
+	{"tw cen mt", 11}:            {113, 19},
 }
 
 // screenPixelsPerPoint is the screen Excel lays a sheet out on: 96 pixels
