@@ -56,6 +56,22 @@ func TestUnderline(t *testing.T) {
 	}
 }
 
+// TestStandIn locks the families that draw Office's default and most used faces
+// without a clone, whatever the case of the name, and which have one weight.
+func TestStandIn(t *testing.T) {
+	t.Parallel()
+	for family, want := range map[string]struct {
+		by      string
+		regular bool
+	}{
+		"Aptos": {"arial", false}, "Calibri Light": {"calibri", true}, "VERDANA": {"dejavu sans", false}, "Calibri": {"", false},
+	} {
+		if by, regular := StandIn(family); by != want.by || regular != want.regular {
+			t.Errorf("%s: drawn by %q, single weight %v, want %q, %v", family, by, regular, want.by, want.regular)
+		}
+	}
+}
+
 // TestStandInLine checks that every family another stands in for has a line of
 // its own, its ascent and descent, and that no other family does.
 func TestStandInLine(t *testing.T) {

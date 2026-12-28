@@ -306,7 +306,7 @@ func (r *reader) styleSheet() *ooxml.Element {
 // officeFonts are the families Office has beside those a converter's font set
 // stands in for: Word draws them, so none takes the place of another.
 var officeFonts = map[string]bool{
-	"arial black": true, "arial narrow": true, "arial rounded mt bold": true, "arial unicode ms": true, "baskerville old face": true,
+	"aptos": true, "aptos display": true, "aptos narrow": true, "calibri light": true, "arial black": true, "arial narrow": true, "arial rounded mt bold": true, "arial unicode ms": true, "baskerville old face": true,
 	"book antiqua": true, "bookman old style": true, "brush script mt": true, "candara": true, "century": true, "century gothic": true,
 	"century schoolbook": true, "comic sans ms": true, "consolas": true, "constantia": true, "corbel": true, "ebrima": true,
 	"franklin gothic book": true, "franklin gothic medium": true, "garamond": true, "georgia": true, "gill sans mt": true,

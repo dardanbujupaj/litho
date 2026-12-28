@@ -256,7 +256,8 @@ func Substitute(family string) string {
 //     11.1% and 0.5%; DejaVu Serif Condensed than Rockwell 0.1% and 3.8%;
 //     Century Gothic than Poppins Light -2.2%; Noto Sans than Lucida Sans
 //     Unicode -3.4%; DejaVu Sans Mono than Consolas 9.5%, every other
-//     fixed-pitch face 9.1% or more; P052, which Palatino Linotype takes,
+//     fixed-pitch face 9.1% or more; Calibri than Calibri Light 1.3%; DejaVu
+//     Sans than Verdana 1.0% and 0.7%; P052, which Palatino Linotype takes,
 //     than Book Antiqua 0.0% in its four styles.
 //   - govdocs/docx: 216/216688.docx sets code in Consolas, whose lines are
 //     1.17 em tall: DejaVu Sans Mono's are 1.16, Noto Sans Mono's 1.36.
@@ -281,6 +282,8 @@ var standIns = [...]struct {
 	{"aptos narrow", "calibri", false},
 	{"segoe ui", "arial", false},
 	{"aptos", "arial", false},
+	{"calibri light", "calibri", true},
+	{"verdana", "dejavu sans", false},
 	{"arial unicode ms", "arial", true},
 	{"microsoft sans serif", "arial", true},
 	{"franklin gothic medium cond", "arial narrow", true},
@@ -366,6 +369,7 @@ var digits = [...]struct {
 	{"aptos narrow", 1038, 383},
 	{"arial unicode ms", 1139, 569},
 	{"book antiqua", 1024, 512},
+	{"calibri light", 1038, 463},
 	{"candara", 1130, 444},
 	{"consolas", 1126, 1126},
 	{"constantia", 1119, 514},
@@ -381,6 +385,7 @@ var digits = [...]struct {
 	{"rockwell", 1110, 512},
 	{"segoe ui", 1104, 561},
 	{"tw cen mt", 1130, 565},
+	{"verdana", 1302, 720},
 }
 
 // StandInDigit returns the advances, in ems, of the widest digit and of the
