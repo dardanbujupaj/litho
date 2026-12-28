@@ -1017,6 +1017,20 @@ type extractTextOpts struct {
 	// keepPagination reads the text of pagination artifacts while other
 	// artifacts are left out ([withPaginationArtifacts]).
 	keepPagination bool
+	// whiteUnjudged reads white text without judging whether it shows
+	// ([withWhiteTextUnjudged]).
+	whiteUnjudged bool
+}
+
+// withWhiteTextUnjudged reads every text invisible by its white paint alone,
+// where the default extraction draws the page to tell which of it shows
+// ([Reader.revealWhiteText]). Remediation's integrity probe uses it, see
+// [probeIntegrity]. It is unexported: a caller reads what the page shows, or
+// all invisible text ([WithInvisibleText]).
+func withWhiteTextUnjudged() ExtractTextOption {
+	return func(o *extractTextOpts) {
+		o.whiteUnjudged = true
+	}
 }
 
 // withPaginationArtifacts reads the text of the artifacts whose property list
@@ -1280,6 +1294,14 @@ func (r *Reader) textExtraction(page *document.Page, o extractTextOpts) (*graphi
 	if config.StripInvisible {
 		machine.RecordWhiteFills = true
 		config.Reveal = func(ctx context.Context, elements []models.TextElement, whiteFills []bool) error {
+			if o.whiteUnjudged {
+				for i := range elements {
+					if whiteFills[i] {
+						elements[i].Invisible = false
+					}
+				}
+				return nil
+			}
 			return r.revealWhiteText(ctx, page, elements, whiteFills)
 		}
 	}

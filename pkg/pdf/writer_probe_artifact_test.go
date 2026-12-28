@@ -5,6 +5,9 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // onePageTextPDF is a Letter page drawing content in Helvetica.
@@ -38,6 +41,28 @@ func TestProbeIntegrityCountsArtifactText(t *testing.T) {
 	}
 	if snap.textLen == 0 {
 		t.Error("probe counted no text on a page whose only text is a pagination artifact")
+	}
+}
+
+// TestProbeIntegrityCountsWhiteText pins that the remediation probe counts
+// white text that does not show, which it reads without drawing the page, and
+// leaves out the text of rendering mode 3.
+func TestProbeIntegrityCountsWhiteText(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	r := openLimited(t, whiteTextPDF(), models.Limits{})
+	shown, err := r.ExtractText(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := probeIntegrity(ctx, r, false)
+	if err != nil {
+		t.Fatalf("probeIntegrity: %v", err)
+	}
+	extra := snap.textLen - utf8.RuneCountInString(shown)
+	if n := len("GHOSTED"); extra < n || extra > n+2 {
+		t.Errorf("probe counts %d characters more than the text that shows, want the %d of GHOSTED and its line break", extra, n)
 	}
 }
 

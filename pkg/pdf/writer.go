@@ -3321,6 +3321,11 @@ type integritySnap struct {
 // such a code its value, as a /ToUnicode CMap does, weighs one character
 // against one.
 //
+// White text counts whether or not it shows against what lies under it
+// ([withWhiteTextUnjudged]): telling the two apart draws every page, the
+// largest cost of a repair of a long presentation, and the comparison needs
+// the same reading before and after.
+//
 // # Corpus evidence
 //
 //   - pdfjs basicapi.pdf, bug1749563.pdf, file_pdfjs_form.pdf, issue3214.pdf,
@@ -3359,7 +3364,7 @@ func probeIntegrityText(ctx context.Context, r *Reader, invisible, tree bool) (i
 		if err := ctx.Err(); err != nil {
 			return snap, err
 		}
-		opts := []ExtractTextOption{WithArtifacts(), withUnvaluedMarked()}
+		opts := []ExtractTextOption{WithArtifacts(), withUnvaluedMarked(), withWhiteTextUnjudged()}
 		if invisible {
 			opts = append(opts, WithInvisibleText())
 		}
@@ -3371,7 +3376,7 @@ func probeIntegrityText(ctx context.Context, r *Reader, invisible, tree bool) (i
 		snap.textLen += n
 		snap.pageText = append(snap.pageText, n)
 		if tree {
-			treeOpts := []ExtractTextOption{withPaginationArtifacts(), withUnvaluedMarked()}
+			treeOpts := []ExtractTextOption{withPaginationArtifacts(), withUnvaluedMarked(), withWhiteTextUnjudged()}
 			if invisible {
 				treeOpts = append(treeOpts, WithInvisibleText())
 			}
