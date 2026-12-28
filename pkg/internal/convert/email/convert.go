@@ -325,10 +325,16 @@ func (c *converter) body(ctx context.Context, m *mail.Message, top float64) (*ty
 	if m.Lang != "" {
 		setup.DefaultLang = m.Lang
 	}
-	doc, area, err := c.html(ctx, src, setup, htmlconv.Inset{Style: bodyStyle, Top: top, File: files.Path, Metafiles: true})
+	symbols := office.NewSymbolCodes()
+	doc, area, err := c.html(ctx, src, setup, htmlconv.Inset{Style: bodyStyle, Top: top, File: files.Path, Metafiles: true, Symbols: symbols})
 	limits.BudgetFrom(ctx).Release(charged)
 	if err != nil {
 		return nil, area, fmt.Errorf("laying out the body of the message: %w", err)
+	}
+	if !symbols.Empty() {
+		for _, p := range doc.Pages {
+			symbols.Restore(p)
+		}
 	}
 	doc.Warnings = slices.Concat(warnings, doc.Warnings)
 	if doc.Metadata.Lang != "" && c.doc.Metadata.Lang == "" {

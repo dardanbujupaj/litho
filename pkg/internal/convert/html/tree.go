@@ -14,6 +14,7 @@ import (
 	dom "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -112,6 +113,10 @@ type builder struct {
 	computed     *css.Computed
 	res          *resources
 	scan         *scan
+	// symbols is [Inset.Symbols], and symbolFonts the fonts its characters
+	// are looked for in.
+	symbols     *office.SymbolCodes
+	symbolFonts *text.Fonts
 	// svgSheets holds the style elements of the document parsed for the
 	// inline SVG drawings, once for all of them, in document order; nil
 	// until the first drawing.
@@ -349,7 +354,7 @@ func (b *builder) children(ctx context.Context, n *dom.Node, st *css.Style, dept
 		switch c.Type { //nolint:exhaustive // comments, doctypes and the rest draw nothing
 		case dom.TextNode:
 			if c.Data != "" {
-				out = append(out, &layout.Node{Kind: layout.Text, Style: st, Text: c.Data})
+				out = append(out, b.text(st, c.Data)...)
 			}
 		case dom.ElementNode:
 			kids, err := b.element(ctx, c, st, depth)

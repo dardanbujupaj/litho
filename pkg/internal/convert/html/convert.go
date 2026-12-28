@@ -653,6 +653,9 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		counterStyles: resolver.CounterStyles(), derivedAlt: o.DerivedAltText,
 		frames: o.frames, frameOpts: o, frameSelf: scan.docURL,
 	}
+	if o.inset != nil {
+		b.symbols, b.symbolFonts = o.inset.Symbols, fonts
+	}
 	if o.frame != nil {
 		b.frameChain, b.frameDepth, b.frameSelf = o.frame.chain, o.frame.depth, o.frame.url
 	}

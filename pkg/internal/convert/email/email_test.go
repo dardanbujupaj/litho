@@ -3,6 +3,7 @@ package email
 import (
 	"html"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +172,36 @@ func TestBlock_NoBorder(t *testing.T) {
 	}
 	if n := rings(doc.Pages[0].Content); n != 0 {
 		t.Errorf("%d paths with a hole in the block", n)
+	}
+}
+
+// TestConvert_SymbolFonts reads the text of a body set in a symbol font as the
+// symbols of that font, the character windows-1252 has at a code as that code,
+// and keeps its spaces and every other text: no-break spaces indent the lists
+// Outlook writes.
+func TestConvert_SymbolFonts(t *testing.T) {
+	fonts, err := text.NewFonts(t.Context(), nil, []string{filepath.Join("..", "..", "layout", "testdata")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `<p><span style="font-family:Wingdings">&#xa7;<span style="font-family:serif">&#xa0;&#xa0;</span></span>&#xa7; one</p>` +
+		`<p><span style="font-family:'Wingdings',serif">&#xfc;&#xa0;&#x178; J</span></p><p style="font-family:Symbol">a&#xb7;</p>`
+	doc, err := Convert(t.Context(), &mail.Message{Subject: "s", Body: []mail.Section{{HTML: body}}}, nil, fonts, Options{Page: htmlconv.Options{MaxPages: 9}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	var walk func(*typeset.StructElem)
+	walk = func(e *typeset.StructElem) {
+		if e.ActualText != "" {
+			got = append(got, e.ActualText)
+		}
+		for _, k := range e.Kids {
+			walk(k)
+		}
+	}
+	walk(doc.Structure)
+	if want := []string{"\u25aa", "\u2713", "\u2022", "\u263a", "\u03b1\u2022"}; !slices.Equal(got, want) {
+		t.Errorf("symbols read as %q, want %q", got, want)
 	}
 }

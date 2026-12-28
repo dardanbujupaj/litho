@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -44,6 +45,11 @@ type Inset struct {
 	// Metafiles draws the pictures of the document that are EMF or WMF files,
 	// as a mail application does, which a browser leaves out.
 	Metafiles bool
+	// Symbols draws the text set in Symbol, Webdings or a Wingdings font as
+	// the symbols of that font, as a mail application does where the font is
+	// installed, and records what it draws. nil draws the letters the codes
+	// are, as a browser does.
+	Symbols *office.SymbolCodes
 	// Reads counts what the document reads with the others of the
 	// conversion, nil for a document that reads alone.
 	Reads *Reads

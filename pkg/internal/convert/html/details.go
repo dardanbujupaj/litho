@@ -111,7 +111,7 @@ func (b *builder) detailsChildren(ctx context.Context, n *dom.Node, st *css.Styl
 		switch {
 		case c == sum:
 		case c.Type == dom.TextNode && c.Data != "":
-			slot.Children = append(slot.Children, &layout.Node{Kind: layout.Text, Style: cs, Text: c.Data})
+			slot.Children = append(slot.Children, b.text(cs, c.Data)...)
 		case c.Type == dom.ElementNode:
 			kids, err := b.element(ctx, c, cs, depth)
 			if err != nil {
