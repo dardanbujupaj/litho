@@ -164,6 +164,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 			PageFor:        b.pages.pageFor,
 			MarginContent:  b.pages.marginContent,
 			MarginFront:    b.pages.marginFront,
+			MarginLinks:    b.pages.marginLinks,
 			MarginComments: marginComments,
 			Placed:         b.pages.placed,
 			CountLines:     counted,

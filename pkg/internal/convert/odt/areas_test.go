@@ -1129,3 +1129,38 @@ func TestConvert_LineBreakOptions(t *testing.T) {
 		}
 	}
 }
+
+// TestConvert_HeaderAndFooterLinks links what a header and a footer link
+// on every page they print on: an address, a place of the document, and a
+// drawing in the foreground, which paints apart from the rest.
+func TestConvert_HeaderAndFooterLinks(t *testing.T) {
+	pl := `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="1cm" fo:margin-bottom="1cm" fo:margin-left="2cm" fo:margin-right="2cm"/>` +
+		`<style:header-style><style:header-footer-properties fo:min-height="1cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="1cm"/></style:footer-style></style:page-layout>` +
+		`<style:style style:name="Fr" style:family="graphic"><style:graphic-properties style:wrap="run-through" style:run-through="foreground" style:vertical-pos="from-top" style:vertical-rel="paragraph" style:horizontal-pos="from-left" style:horizontal-rel="paragraph"/></style:style>`
+	masters := `<style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header><text:p><text:a xlink:type="simple" xlink:href="https://example.com/">Site</text:a>` +
+		`<draw:a xlink:type="simple" xlink:href="https://example.com/box"><draw:frame draw:style-name="Fr" text:anchor-type="paragraph" svg:x="8cm" svg:y="0cm" svg:width="2cm" svg:height="1cm"><draw:text-box><text:p>Box</text:p></draw:text-box></draw:frame></draw:a></text:p></style:header>` +
+		`<style:footer><text:p><text:a xlink:type="simple" xlink:href="#end">To the end</text:a></text:p></style:footer></style:master-page>`
+	auto := `<style:style style:name="PB" style:family="paragraph"><style:paragraph-properties fo:break-before="page"/></style:style>`
+	body := `<text:p>One</text:p><text:p text:style-name="PB">Two</text:p><text:p><text:bookmark text:name="end"/>End</text:p>`
+	res := convertDoc(t, doc{autoStyles: pl, masters: masters, contentAuto: auto, body: body}.pack(t), office.Options{})
+	if len(res.Pages) != 2 {
+		t.Fatalf("%d pages, want 2", len(res.Pages))
+	}
+	for i, pg := range res.Pages {
+		var got []string
+		for _, l := range pg.Links {
+			to := l.URI
+			if l.Dest != nil {
+				to = fmt.Sprint("page ", l.Dest.Page)
+			}
+			got = append(got, to)
+			if l.Parent == nil || l.Parent.Role != "Link" {
+				t.Errorf("page %d: a link hangs from %+v, want a Link element", i+1, l.Parent)
+			}
+		}
+		slices.Sort(got)
+		if want := "[https://example.com/ https://example.com/box page 2]"; fmt.Sprint(got) != want {
+			t.Errorf("page %d: links %v, want %s", i+1, got, want)
+		}
+	}
+}

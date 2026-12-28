@@ -1213,3 +1213,38 @@ func TestPages_ContinuousSectionEdges(t *testing.T) {
 		}
 	}
 }
+
+// TestConvert_HeaderAndFooterLinks links what a header and a footer link
+// on every page they print on: an address, and a place of the document.
+func TestConvert_HeaderAndFooterLinks(t *testing.T) {
+	t.Parallel()
+	body := `<w:p>` + tr("One") + `</w:p><w:p><w:bookmarkStart w:id="1" w:name="two"/><w:r><w:br w:type="page"/></w:r>` + tr("Two") + `<w:bookmarkEnd w:id="1"/></w:p>` +
+		`<w:p><w:bookmarkStart w:id="2" w:name="end"/>` + tr("End") + `<w:bookmarkEnd w:id="2"/></w:p>` +
+		`<w:sectPr><w:headerReference w:type="default" r:id="rIdheader1"/><w:footerReference w:type="default" r:id="rIdfooter1"/></w:sectPr>`
+	doc := convertBytes(t, docx(t, body, map[string]string{
+		"word/header1.xml":            `<w:hdr ` + nsDecl + `><w:p><w:hyperlink r:id="rId1">` + tr("Site") + `</w:hyperlink></w:p></w:hdr>`,
+		"word/_rels/header1.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>`,
+		"word/footer1.xml":            `<w:ftr ` + nsDecl + `><w:p><w:hyperlink w:anchor="end">` + tr("To the end") + `</w:hyperlink></w:p></w:ftr>`,
+	}), office.Options{})
+	if len(doc.Pages) != 2 {
+		t.Fatalf("%d pages, want 2", len(doc.Pages))
+	}
+	seen := map[*typeset.StructElem]bool{}
+	for i, pg := range doc.Pages {
+		if len(pg.Links) != 2 {
+			t.Fatalf("page %d: %d links, want 2", i+1, len(pg.Links))
+		}
+		if l := pg.Links[0]; l.URI != "https://example.com/" || l.Rect.Y > 72 {
+			t.Errorf("page %d: header link %+v", i+1, l)
+		}
+		if l := pg.Links[1]; l.Dest == nil || l.Dest.Page != 2 || l.Rect.Y < 700 {
+			t.Errorf("page %d: footer link %+v", i+1, l)
+		}
+		for _, l := range pg.Links {
+			if l.Parent == nil || l.Parent.Role != "Link" || seen[l.Parent] {
+				t.Errorf("page %d: a link hangs from %+v, want a Link element of its own", i+1, l.Parent)
+			}
+			seen[l.Parent] = true
+		}
+	}
+}

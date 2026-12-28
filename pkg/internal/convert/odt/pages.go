@@ -53,6 +53,11 @@ type pageFlow struct {
 	// hfComments are the comment marks of the header and footer the last
 	// marginContent call laid out, which marginComments hands over.
 	hfComments []typeset.CommentMark
+	// hfLinks are the links of the header and footer the last
+	// marginContent call laid out, which marginLinks hands over, and
+	// anchors the places of the document they lead to.
+	hfLinks []typeset.Link
+	anchors map[string]typeset.Dest
 	// hfFront collects the foreground drawings of the header and footer
 	// parts being built, and frontPaint holds what the last marginContent
 	// call painted of them, which marginFront hands over.
@@ -971,7 +976,7 @@ func wrap(n *layout.Node) *layout.Node {
 // marginContent is the layout's MarginContent: the header and footer of
 // the master page a page shows, its page fields resolved, as artifacts.
 func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Fragment {
-	f.hfComments, f.hfFront, f.frontPaint, f.hfWraps = nil, nil, nil, f.hfWraps[:0]
+	f.hfComments, f.hfLinks, f.hfFront, f.frontPaint, f.hfWraps = nil, nil, nil, nil, f.hfWraps[:0]
 	if info.Index >= len(f.entries) {
 		return nil
 	}
@@ -1028,8 +1033,9 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		rn.Children = append(rn.Children, partNode(hg, y, hfPartIDs[k], f.hfNodes(hg, e.number, count, after, part.format, info.Index+1, y, e.box.Width)))
 	}
 	opts := layout.Options{
-		Page:  layout.PageBox{Width: e.box.Width, Height: pageH},
-		Image: f.b.loadPicture, Fallback: text.FallbackLibreOffice, NoLineGap: f.b.noLineGap, CellSlackOut: true, CellLineSpacing: f.b.cellLineSpacing, CellMarginOut: f.b.cellMarginOut, PrinterMetrics: f.b.printerMetrics,
+		Page:    layout.PageBox{Width: e.box.Width, Height: pageH},
+		Targets: f.anchors,
+		Image:   f.b.loadPicture, Fallback: text.FallbackLibreOffice, NoLineGap: f.b.noLineGap, CellSlackOut: true, CellLineSpacing: f.b.cellLineSpacing, CellMarginOut: f.b.cellMarginOut, PrinterMetrics: f.b.printerMetrics,
 	}
 	front := f.hfFront
 	f.hfFront = nil
@@ -1052,6 +1058,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		f.noteGrowth(info.Index, res, [2]*hfGeom{head.header, foot.footer})
 	}
 	f.hfComments = res.Pages[0].Comments
+	f.hfLinks = layout.ArtifactLinks(res.Pages[0])
 	if len(front) > 0 {
 		// The same parts laid out again with their foreground drawings
 		// alone visible: the boxes keep their places, and the drawings
@@ -1225,6 +1232,15 @@ func setVisibility(n *layout.Node, v css.Visibility) {
 	for _, c := range n.Children {
 		setVisibility(c, v)
 	}
+}
+
+// marginLinks is the layout's MarginLinks: the links of the header and
+// footer the last marginContent call laid out, those of its foreground
+// drawings included, for the same page.
+func (f *pageFlow) marginLinks(layout.PageInfo) []typeset.Link {
+	out := f.hfLinks
+	f.hfLinks = nil
+	return out
 }
 
 // marginComments is the layout's MarginComments when the comments print

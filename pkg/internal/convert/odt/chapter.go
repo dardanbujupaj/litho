@@ -171,6 +171,7 @@ func bodyBlocks(root *layout.Node) []*layout.Node {
 
 // placed is the layout's Placed: where the body's blocks landed.
 func (f *pageFlow) placed(anchors map[string]typeset.Dest) {
+	f.anchors = anchors
 	if f.b.chapters != nil {
 		f.b.chapters.setAnchors(anchors)
 	}

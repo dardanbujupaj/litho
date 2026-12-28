@@ -620,11 +620,8 @@ func (p *prepared) measure(ctx context.Context, root *layout.Node, over ...strin
 // of what they paint, an internal one resolved against the document's
 // anchors.
 //
-// A link keeps its annotation on every page it is drawn on. Its content
-// is an artifact, and an artifact holds no structure element (ISO 32000-1,
-// 14.8.2.2.2); the annotation is tagged in a Link element of its own,
-// which holds its object reference alone, as ISO 14289-1, 7.18.1 and
-// 7.18.5 ask of every link annotation of a tagged document.
+// A link keeps its annotation on every page it is drawn on
+// ([layout.ArtifactLinks]).
 func (p *prepared) paintMargins(ctx context.Context, boxes []*marginBox, pb layout.PageBox) ([]typeset.Fragment, []typeset.Link, error) {
 	root := measureRoot()
 	for _, mb := range boxes {
@@ -670,13 +667,7 @@ func (p *prepared) paintMargins(ctx context.Context, boxes []*marginBox, pb layo
 	if len(res.Pages) == 0 {
 		return nil, nil, nil
 	}
-	links := res.Pages[0].Links
-	for i, l := range links {
-		if l.Parent != nil {
-			links[i].Parent = &typeset.StructElem{Role: "Link", Lang: l.Parent.Lang, Alt: l.Parent.Alt}
-		}
-	}
-	return artifacts(res.Pages[0].Content), links, nil
+	return artifacts(res.Pages[0].Content), layout.ArtifactLinks(res.Pages[0]), nil
 }
 
 // artifacts returns frags with no structure element: page-margin content

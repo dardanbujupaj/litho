@@ -917,3 +917,18 @@ func Part(ctx context.Context, root *Node, fonts *text.Fonts, opts Options) (*Re
 	}
 	return res, err
 }
+
+// ArtifactLinks returns the links of page, laid out by [Part] and drawn as
+// an artifact, for [Options.MarginLinks]. An artifact holds no structure
+// element (ISO 32000-1, 14.8.2.2.2), so the annotation of a link is tagged
+// in a Link element of its own, which holds its object reference alone, as
+// ISO 14289-1, 7.18.1 and 7.18.5 ask of every link annotation of a tagged
+// document.
+func ArtifactLinks(page *typeset.Page) []typeset.Link {
+	for i, l := range page.Links {
+		if l.Parent != nil {
+			page.Links[i].Parent = &typeset.StructElem{Role: "Link", Lang: l.Parent.Lang, Alt: l.Parent.Alt}
+		}
+	}
+	return page.Links
+}

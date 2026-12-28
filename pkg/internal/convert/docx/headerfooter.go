@@ -58,6 +58,11 @@ type pages struct {
 	// hfComments are the comment marks of the header and footer the last
 	// margins call laid out, which marginComments hands over.
 	hfComments []typeset.CommentMark
+	// hfLinks are the links of the header and footer the last margins call
+	// laid out, which marginLinks hands over, and anchors the places of the
+	// document they lead to.
+	hfLinks []typeset.Link
+	anchors map[string]typeset.Dest
 }
 
 // maxRunningHeadPasses caps the layouts the running heads of a document
@@ -560,6 +565,7 @@ func footnoteRule(width float64, notice *layout.FootnoteNotice, blank bool) *lay
 // place records where each section starts, and where the paragraphs
 // STYLEREF fields show landed (Placed).
 func (p *pages) place(anchors map[string]typeset.Dest) {
+	p.anchors = anchors
 	if p.d.refs != nil {
 		p.d.refs.setAnchors(anchors)
 	}
@@ -647,7 +653,7 @@ func (p *pages) sectionPages(page, total int) int {
 // default; a first or even one the sections leave undefined is empty),
 // with the page fields of the page.
 func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
-	p.hfComments = nil
+	p.hfComments, p.hfLinks = nil, nil
 	if info.Blank {
 		return nil
 	}
@@ -721,6 +727,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		Lang:      p.d.lang(),
 		Image:     p.d.loadShade,
 		CellMarks: true,
+		Targets:   p.anchors,
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
@@ -733,7 +740,21 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 	}
 	p.noteOwner(info, s)
 	p.hfComments = res.Pages[0].Comments
+	p.hfLinks = layout.ArtifactLinks(res.Pages[0])
 	return artifacts(res.Pages[0].Content)
+}
+
+// marginLinks is the layout's MarginLinks: the links of the header and
+// footer the last margins call laid out, for the same page.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 404/404064.docx: Word links the address of the header
+//     on both of its pages.
+func (p *pages) marginLinks(layout.PageInfo) []typeset.Link {
+	out := p.hfLinks
+	p.hfLinks = nil
+	return out
 }
 
 // marginComments is the layout's MarginComments when the comments print

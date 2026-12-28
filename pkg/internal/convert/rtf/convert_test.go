@@ -107,3 +107,20 @@ func FuzzConvert(f *testing.F) {
 		}
 	})
 }
+
+// TestConvert_HeaderLinks links the address a header links on every page.
+func TestConvert_HeaderLinks(t *testing.T) {
+	src := `{\rtf1\ansi{\fonttbl{\f0 Test Sans;}}{\header{\field{\*\fldinst HYPERLINK "http://a.example"}{\fldrslt site}}\par}a\page b\par}`
+	doc, err := docx.ConvertRTF(context.Background(), strings.NewReader(src), testFonts(t), office.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Pages) != 2 {
+		t.Fatalf("%d pages, want 2", len(doc.Pages))
+	}
+	for i, pg := range doc.Pages {
+		if len(pg.Links) != 1 || !strings.HasPrefix(pg.Links[0].URI, "http://a.example") {
+			t.Errorf("page %d: links %+v, want the header's", i+1, pg.Links)
+		}
+	}
+}

@@ -179,6 +179,7 @@ func (d *document) convert() (*typeset.Document, error) {
 			CountLines:     d.counted,
 			LinesPlaced:    linesPlaced,
 			MarginContent:  pg.margins,
+			MarginLinks:    pg.marginLinks,
 			MarginComments: marginComments,
 			FitFirstPage:   single,
 			FittedLimit:    fittedLimit,
