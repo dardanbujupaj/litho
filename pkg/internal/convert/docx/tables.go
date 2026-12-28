@@ -923,9 +923,9 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			if n := len(bs); n >= 2 && endsWithTableMark(c.xml) && bs[n-2].node.Role == "Table" && bs[n-1].node.Role == "P" && bs[n-1].node.ID == "" {
 				bs = bs[:n-1]
 			}
-			if len(bs) == 1 && bs[0].info != nil && bs[0].info.autoAfter {
-				// A cell's only paragraph keeps no automatic spacing.
-				bs[0].info.after = 0
+			if n := len(bs); n > 0 && bs[n-1].info != nil && bs[n-1].info.autoAfter {
+				// A cell's last paragraph keeps no automatic spacing.
+				bs[n-1].info.after = 0
 			}
 			kids := d.finish(bs, true)
 			if c.props.hideMark && markOnly(c.xml) {

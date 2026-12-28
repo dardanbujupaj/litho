@@ -258,8 +258,8 @@ func TestSpacing_NoAutomaticSpacingUnderHTMLSpacingOff(t *testing.T) {
 }
 
 // TestSpacing_AutomaticSpacingInACell leaves out the automatic spacing
-// before the first of two paragraphs of a table cell and keeps it between
-// them and after the last.
+// before the first of two paragraphs of a table cell and after the last, and
+// keeps it between them.
 func TestSpacing_AutomaticSpacingInACell(t *testing.T) {
 	t.Parallel()
 	auto := `<w:p><w:pPr><w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>`
@@ -267,7 +267,7 @@ func TestSpacing_AutomaticSpacingInACell(t *testing.T) {
 	if len(ps) != 2 {
 		t.Fatalf("%d paragraphs", len(ps))
 	}
-	for i, want := range [][2]float64{{0, 14}, {14, 14}} {
+	for i, want := range [][2]float64{{0, 14}, {14, 0}} {
 		if b, a := ps[i].Style.Margin[css.Top].Value, ps[i].Style.Margin[css.Bottom].Value; b != want[0] || a != want[1] {
 			t.Errorf("paragraph %d spaced %v before and %v after, want %v", i, b, a, want)
 		}

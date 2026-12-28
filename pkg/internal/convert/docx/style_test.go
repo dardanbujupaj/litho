@@ -322,7 +322,7 @@ func TestParagraphSpacing(t *testing.T) {
 
 // TestParagraphSpacing_Automatic checks the automatic spacing of
 // 17.3.1.33 as Word gives it: 14 points, none before the first paragraph
-// of the document or of a cell nor after the only one of a cell, none between
+// of the document or of a cell nor after the last one of a cell, none between
 // items of one list.
 func TestParagraphSpacing_Automatic(t *testing.T) {
 	t.Parallel()
