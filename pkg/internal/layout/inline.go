@@ -984,7 +984,7 @@ func (s *inlineState) followPush(p *ifcPara, own int, top float64) {
 			}
 			b.shift(0, dy)
 			b.anchorTop = top
-			*r = wordRect(b)
+			*r = e.wordRect(b)
 			break
 		}
 	}

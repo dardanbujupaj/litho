@@ -214,7 +214,7 @@ func (e *engine) layoutWordFloat(f *box, cb cblock, bc *bfc, top float64) int {
 		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d floats in one formatting context: later ones do not push content aside", maxFloats), f.y)
 		return -1
 	}
-	bc.floats = append(bc.floats, wordRect(f))
+	bc.floats = append(bc.floats, e.wordRect(f))
 	return len(bc.floats) - 1
 }
 
@@ -387,8 +387,18 @@ func (e *engine) writerArea(a css.WordAnchor, top float64) float64 {
 
 // wordRect returns the exclusion of the float f of css.Office.WordAnchor,
 // laid out: its border box grown by its wrap gap, along its contour when
-// it has one.
-func wordRect(f *box) floatRect {
+// it has one. One that stands on a page in whole keeps the text of that
+// page's area clear alone: a picture over the page's margins leaves the
+// text of the pages before and after it.
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 470/470116.docx and 883/883596.docx: their first page
+//     anchors a picture as tall as the page, 162.7 points wide at its left
+//     edge, wrapped on its right: Word prints the title and the first
+//     entries of the contents, at the top of the second page, at their
+//     places from the margin.
+func (e *engine) wordRect(f *box) floatRect {
 	g := f.st.WrapGap
 	bw, bh := f.borderW(), f.borderH()
 	r := floatRect{
@@ -398,6 +408,10 @@ func wordRect(f *box) floatRect {
 	}
 	r.shape = newWordShape(f.st.WrapPolygon, f.x, f.y, bw, bh, g)
 	r.border = [4]float64{f.x, f.y, f.x + bw, f.y + bh}
+	if f.pageAnchored && e.paginating() && e.cols == nil {
+		top := e.pageTop(f.anchorPage)
+		r.y0, r.y1 = max(r.y0, top), min(r.y1, top+e.areaH(f.anchorPage))
+	}
 	return r
 }
 
@@ -460,7 +474,7 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 		for _, k := range b.kids {
 			if k.float != css.FloatNone && k.laidOut && k.st.WordAnchor.Set && len(out) < maxFloats {
 				_, frozen := e.frozen[k.node]
-				r := wordRect(k)
+				r := e.wordRect(k)
 				reach, touch := k.anchorTop, false
 				if r.writer {
 					// A Writer frame wraps the lines before its paragraph

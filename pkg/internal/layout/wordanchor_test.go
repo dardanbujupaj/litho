@@ -133,6 +133,24 @@ func TestWordAnchor_NextPage(t *testing.T) {
 	}
 }
 
+// TestWordAnchor_OverMargins sets a float of css.Office.WordAnchor over the
+// margins of its page, above and below its area: the lines of that page
+// keep clear of it, those at the end of the page before and at the top of
+// the next one do not.
+func TestWordAnchor_OverMargins(t *testing.T) {
+	onPage := func(s *css.Style) { s.WordAnchor.FromPage = true }
+	res := run(t, doc(wpara("a"), wpara("b"), wpara("c"), wpara("d", wordFloat(css.FrameWrapBoth, 0, -10, 20, 40, onPage)), wpara("e"), wpara("f")),
+		PageBox{Width: px(100), Height: px(40), Margin: [4]float64{px(10), 0, px(10), 0}})
+	if len(res.Pages) != 3 {
+		t.Fatalf("%d pages, want 3", len(res.Pages))
+	}
+	for i, want := range []string{"a@0,18 b@0,28 ", "", "e@0,18 f@0,28 "} {
+		if got := linePlaces(res, i+1); want != "" && got != want {
+			t.Errorf("page %d lines %s, want %s", i+1, got, want)
+		}
+	}
+}
+
 // TestWordAnchor_FromColumn measures a float's offset from the column,
 // whatever the indent of its paragraph.
 func TestWordAnchor_FromColumn(t *testing.T) {
