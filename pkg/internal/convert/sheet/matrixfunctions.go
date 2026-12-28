@@ -121,6 +121,13 @@ func (p *fparser) pairFunction(fn string, args []fval) (fval, bool) {
 		meanY += ys[i]
 	}
 	meanX, meanY = meanX/n, meanY/n
+	// The mean of equal numbers may round to another: they have no variance.
+	if alike(xs) {
+		meanX = xs[0]
+	}
+	if alike(ys) {
+		meanY = ys[0]
+	}
 	var xx, yy, xy float64
 	for i := range xs {
 		x, y := xs[i]-meanX, ys[i]-meanY
@@ -155,6 +162,11 @@ func (p *fparser) pairFunction(fn string, args []fval) (fval, bool) {
 		return errorValue(errDiv0), true
 	}
 	return numberValue(out / of), true
+}
+
+// alike reports whether every number of nums is the first.
+func alike(nums []float64) bool {
+	return !slices.ContainsFunc(nums, func(n float64) bool { return n != nums[0] })
 }
 
 // product computes MMULT: the matrix product of two arrays of numbers.

@@ -283,6 +283,26 @@ func TestFormula_NameReadAsAnArray(t *testing.T) {
 	}
 }
 
+// TestFormula_EqualNumbersHaveNoVariance divides by the variance of numbers whose
+// mean, 0.10000000000000002 or so, is not theirs.
+func TestFormula_EqualNumbersHaveNoVariance(t *testing.T) {
+	t.Parallel()
+	for _, same := range []string{"0.1", "0.3", "1.1", "123.456"} {
+		constant := "{" + same + "," + same + "," + same + "}"
+		for formula, want := range map[string]string{
+			"SLOPE({1,2,4},_)": "#DIV/0!", "INTERCEPT({1,2,4},_)": "#DIV/0!", "FORECAST(1,{1,2,4},_)": "#DIV/0!", "STEYX({1,2,4},_)": "#DIV/0!",
+			"CORREL({1,2,4},_)": "#DIV/0!", "PEARSON(_,{1,2,4})": "#DIV/0!", "RSQ({1,2,4},_)": "#DIV/0!", "RSQ(_,{1,2,4})": "#DIV/0!",
+			"SLOPE(_,{1,2,4})": "0", "STEYX(_,{1,2,4})": "0", "COVAR(_,{1,2,4})": "0", "INTERCEPT(_,{1,2,4})-" + same: "0",
+		} {
+			doc := arraysDoc()
+			doc.ExcelRules = true
+			if got := computed(newFormulaEval(t.Context(), doc), strings.ReplaceAll(formula, "_", constant)); got != want {
+				t.Errorf("%s of %s = %s, want %s", formula, same, got, want)
+			}
+		}
+	}
+}
+
 // TestFormula_ArrayOverSeveralCells leaves a formula that fills several cells to
 // the warning.
 func TestFormula_ArrayOverSeveralCells(t *testing.T) {
