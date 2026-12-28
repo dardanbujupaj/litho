@@ -154,6 +154,40 @@ func TestShape_TextBevelLightsGlyphEdges(t *testing.T) {
 	}
 }
 
+// TestShape_TextBevelKeepsRegularStems checks that the bold of a face
+// without one, a stroke round its glyphs, is left out under a text bevel.
+func TestShape_TextBevelKeepsRegularStems(t *testing.T) {
+	t.Parallel()
+	st := arial(40)
+	st.Families, st.Bold = []string{"DejaVu Math TeX Gyre"}, true
+	stroke := func(bevel *shape.Bevel) float64 {
+		s := box(50, 50, 600, 120, para("Bevel", st))
+		if bevel != nil {
+			s.Text.Scene = &shape.Scene{Camera: "orthographicFront", Rig: "soft", Top: bevel}
+		}
+		w := math.NaN()
+		var walk func(frags []typeset.Fragment)
+		walk = func(frags []typeset.Fragment) {
+			for _, f := range frags {
+				switch v := f.(type) {
+				case *typeset.Text:
+					w = v.Stroke
+				case *typeset.Group:
+					walk(v.Content)
+				}
+			}
+		}
+		walk(convert(t, deck(&Slide{Shapes: []*Shape{s}}), office.Options{}).Pages[0].Content)
+		return w
+	}
+	if w := stroke(nil); !(w > 0) {
+		t.Errorf("flat text strokes %v, want its bold thickened", w)
+	}
+	if w := stroke(&shape.Bevel{Width: 2, Height: 2}); w != 0 {
+		t.Errorf("bevelled text strokes %v, want none", w)
+	}
+}
+
 // TestShape_PerspectiveProjectsFrontAndText checks that a shape under a
 // perspective camera is drawn projected: its front a path whose side
 // nearer the viewpoint prints taller than the other, the walls of its extrusion before

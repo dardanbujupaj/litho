@@ -329,7 +329,8 @@ func (b *builder) textSolid(s *Shape, txt *textResult, box typeset.Rect) shape.S
 // each run's glyphs inset step by step, each band lit by the slope of
 // the bevel's profile in the run's colour, painted over the glyphs, which
 // stay text; the glyphs' face is lit as a bevelled shape's front is, so
-// txt's runs take the colour the rig lights them in. faceClip holds the
+// txt's runs take the colour the rig lights them in, and lose the stroke
+// that thickens a face without a bold. faceClip holds the
 // outlines of the faces the bands rise to under a camera that does not
 // see the text square on, which the glyphs are clipped to. A run of no
 // colour, an invisible run and the glyphs past [maxSolidGlyphs] are left
@@ -344,6 +345,10 @@ func (b *builder) textSolid(s *Shape, txt *textResult, box typeset.Rect) shape.S
 //     toward the top left and a dark rim toward the bottom right, the
 //     face of a 7-point stem 64A7EB where a flat front of 5B9BD5 prints
 //     6DA6E2.
+//   - govdocs/pptx: the bold Lucida Sans Unicode titles of 216/216690.pptx,
+//     216/216691.pptx and 242/242658.pptx, bevelled, print stems of 0.097
+//     to 0.101 em, the font's regular 0.096; its bold text without a bevel
+//     prints with a stroke of 0.029 em or more.
 //   - openxmlsdk/pptx: v2FxTestFiles/presentation/Text_withEffects_100chars
 //     and _200chars print their gradient text under a metal relaxedInset
 //     bevel 10 points wide, wider than half its strokes, with soft light;
@@ -411,6 +416,7 @@ func (b *builder) textBevel(s *Shape, txt *textResult, box typeset.Rect) (bands 
 					faceClip = append(faceClip, face...)
 				}
 				f.Color = sc.Shade(f.Color, block, rot, false, false)
+				f.Stroke = 0
 			}
 		}
 	}
