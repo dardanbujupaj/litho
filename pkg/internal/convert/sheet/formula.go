@@ -49,8 +49,10 @@ const (
 // number format a percent literal gives the result.
 type fval struct {
 	v Value
-	// rng is set for a reference to more than one cell.
+	// rng is set for a reference to more than one cell, and arr for an array
+	// computed of them.
 	rng *frange
+	arr *array
 	// percent marks a result a percent literal took part in, which Calc
 	// shows in a percent format.
 	percent bool
@@ -76,6 +78,9 @@ func (v fval) ref() (frange, bool) {
 	}
 	return frange{}, false
 }
+
+// multiple reports whether v is a range or an array, not one value.
+func (v fval) multiple() bool { return v.rng != nil || v.arr != nil }
 
 // frange is a rectangle of cells of a sheet.
 type frange struct {
@@ -183,6 +188,17 @@ type formulaEval struct {
 	sortedRanges map[frange]*sortedNumbers
 	notIndexed   map[frange]bool
 	indexedCells int
+	// rangeArrays holds the array of each range read again as one, nil for one
+	// met once, and keptElements counts the elements of all; arrayBytes is what
+	// the arrays of the formulas being evaluated hold of the budget
+	// ([fparser.matrix]).
+	rangeArrays  map[frange]*array
+	keptElements int
+	arrayBytes   int64
+	// sortedOf is the last array sorted, and sortedArray its numbers
+	// ([fparser.sorted]).
+	sortedOf    *array
+	sortedArray sortedNumbers
 	// matched counts the characters compared with a pattern
 	// ([formulaEval.matches]).
 	matched int
@@ -223,7 +239,7 @@ func sharedValue[K comparable](e *formulaEval, values *map[K]fval, k K, least in
 	}
 	bound, steps := e.bound, e.steps
 	v, ok := compute()
-	if !ok || e.bound != bound || e.steps-steps < least || e.deep != nil || e.err != nil ||
+	if !ok || v.arr != nil || e.bound != bound || e.steps-steps < least || e.deep != nil || e.err != nil ||
 		!limits.BudgetFrom(e.ctx).Take(1, sharedValueCost+int64(len(v.v.Text)), "formula results") {
 		return v, ok
 	}
@@ -325,7 +341,9 @@ func (e *formulaEval) evaluateLast(depth int) bool {
 	g := e.grids[k[0]]
 	cell := g.cell(k[1], k[2])
 	move := e.doc.FormulaOffsets[k]
+	held := e.arrayBytes
 	res, ok := e.eval(cell.Formula, k[0], k[1], k[2], move[0], move[1], depth+1, new(int))
+	e.dropSince(held)
 	if e.deep != nil {
 		return false
 	}
@@ -473,7 +491,9 @@ func (e *formulaEval) evalPart(f string, s, r, c, dr, dc int, read *int) (fval, 
 		return fval{}, false
 	}
 	for {
+		held := e.arrayBytes
 		v, ok := e.eval(f, s, r, c, dr, dc, 0, read)
+		e.dropSince(held)
 		if e.deep == nil {
 			return v, ok
 		}
@@ -508,14 +528,32 @@ func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fva
 		cell := e.grids[s].cell(r, c)
 		p.arrays = cell != nil && cell.Array
 		p.meets = cell != nil && !cell.Array
+		p.lifts, p.whole = p.arrays, p.arrays
 	}
 	v, ok := p.comparison()
 	p.space()
 	if !ok || p.pos != len(p.src) {
 		return fval{}, false
 	}
-	p.one(&v)
-	return v, true
+	if p.one(&v) || !p.whole {
+		return v, v.arr == nil
+	}
+	return p.first(v)
+}
+
+// first returns the first element of v, the result of an array formula, which
+// its cell shows; false for the results that fill other cells too.
+func (p *fparser) first(v fval) (fval, bool) {
+	cell := p.e.grids[p.sheet].cell(p.row, p.col)
+	switch {
+	case v.arr != nil && (!cell.Spread || v.arr.rows == 1 && v.arr.columns == 1):
+		first := v.arr.at(0, 0)
+		return first, true
+	case v.rng != nil && !cell.Spread:
+		at := v.rng.rg
+		return p.reference(v.rng.sheet, at.FirstRow, at.FirstColumn, at.FirstRow, at.FirstColumn), true
+	}
+	return fval{}, false
 }
 
 // one makes v, a range where one value is read, its cell on the row or the
@@ -529,10 +567,16 @@ func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fva
 //     its schedule by names of whole columns, IF(Pay_Num<>"",Total_Pay-Int,"").
 func (p *fparser) one(v *fval) bool {
 	switch {
-	case v.rng == nil:
+	case !v.multiple():
 		return true
 	case !p.meets || p.placing:
 		return false
+	case v.arr != nil:
+		// An array gives its first element.
+		first := v.arr.at(0, 0)
+		p.e.drop(*v, first)
+		*v = first
+		return true
 	}
 	p.moved()
 	r, c := v.rng.rg.FirstRow, v.rng.rg.FirstColumn
@@ -568,9 +612,6 @@ type fparser struct {
 	// placing gives a reference the place of its cells alone, unread
 	// ([fparser.refSheet]).
 	placing bool
-	// array is the element an argument of SUMPRODUCT is read for, nil where
-	// a range is read whole.
-	array *arrayElement
 	// meets marks the formula of a cell that is no array formula, outside
 	// the arguments that take arrays, where a range is read as one of its
 	// cells ([fparser.one]).
@@ -579,6 +620,10 @@ type fparser struct {
 	// SUMPRODUCT or one of a function that reads a range whole: a function of
 	// one value gives it one result for each cell of its range.
 	arrays bool
+	// lifts computes with the arrays the ranges are, element by element, as
+	// an array formula and the arguments that are arrays do, and whole marks an
+	// array formula, all of whose functions do ([fparser.liftsArguments]).
+	lifts, whole bool
 	// named marks the formula of a defined name, whose relative references
 	// wrap around the edges of the sheet ([fparser.defined]).
 	named bool
@@ -614,10 +659,10 @@ func (p *fparser) comparison() (fval, bool) {
 	for _, op := range []string{"<>", "<=", ">=", "=", "<", ">"} {
 		if p.eat(op) {
 			b, ok := p.concat()
-			if !ok || !p.one(&a) || !p.one(&b) {
+			if !ok {
 				return b, false
 			}
-			return p.e.compare(op, scalar(a), scalar(b)), true
+			return p.binary(a, b, func(a, b fval) fval { return p.e.compare(op, a.v, b.v) })
 		}
 	}
 	return a, true
@@ -631,30 +676,33 @@ func (p *fparser) concat() (fval, bool) {
 	}
 	for p.eat("&") {
 		b, ok := p.additive()
-		if !ok || !p.one(&a) || !p.one(&b) {
+		if !ok {
 			return b, false
 		}
-		x, y := scalar(a), scalar(b)
-		if x.Kind == Error {
-			a = fval{v: x}
-			continue
+		if a, ok = p.binary(a, b, p.e.joinedText); !ok {
+			return a, false
 		}
-		if y.Kind == Error {
-			a = fval{v: y}
-			continue
-		}
-		tx, ty := p.e.text(x), p.e.text(y)
-		if len(tx)+len(ty) > maxCellText {
-			// A text past what a cell holds is an error, as Excel
-			// answers it: a chain of cells each joining the one before
-			// to itself would otherwise double its text a cell.
-			a = fval{v: Value{Kind: Error, Text: errValue}}
-			continue
-		}
-		a = fval{v: Value{Kind: Text, Text: tx + ty}}
-		p.e.worked(len(tx) + len(ty))
 	}
 	return a, true
+}
+
+// joinedText returns the text of a and of b, one after the other.
+func (e *formulaEval) joinedText(a, b fval) fval {
+	switch {
+	case a.v.Kind == Error:
+		return fval{v: a.v}
+	case b.v.Kind == Error:
+		return fval{v: b.v}
+	}
+	x, y := e.text(a.v), e.text(b.v)
+	if len(x)+len(y) > maxCellText {
+		// A text past what a cell holds is an error, as Excel answers it: a
+		// chain of cells each joining the one before to itself would
+		// otherwise double its text a cell.
+		return errorValue(errValue)
+	}
+	e.worked(len(x) + len(y))
+	return fval{v: Value{Kind: Text, Text: x + y}}
 }
 
 // additive reads + and - operations.
@@ -674,10 +722,12 @@ func (p *fparser) additive() (fval, bool) {
 			return a, true
 		}
 		b, ok := p.multiplicative()
-		if !ok || !p.one(&a) || !p.one(&b) {
+		if !ok {
 			return b, false
 		}
-		a = p.e.arith(op, a, b)
+		if a, ok = p.arith(op, a, b); !ok {
+			return a, false
+		}
 	}
 }
 
@@ -698,10 +748,12 @@ func (p *fparser) multiplicative() (fval, bool) {
 			return a, true
 		}
 		b, ok := p.power()
-		if !ok || !p.one(&a) || !p.one(&b) {
+		if !ok {
 			return b, false
 		}
-		a = p.e.arith(op, a, b)
+		if a, ok = p.arith(op, a, b); !ok {
+			return a, false
+		}
 	}
 }
 
@@ -713,10 +765,12 @@ func (p *fparser) power() (fval, bool) {
 	}
 	for p.eat("^") {
 		b, ok := p.unary()
-		if !ok || !p.one(&a) || !p.one(&b) {
+		if !ok {
 			return b, false
 		}
-		a = p.e.arith('^', a, b)
+		if a, ok = p.arith('^', a, b); !ok {
+			return a, false
+		}
 	}
 	return a, true
 }
@@ -736,9 +790,6 @@ func (p *fparser) joined() (fval, bool) {
 		}
 		a = p.reference(x.sheet, min(x.rg.FirstRow, y.rg.FirstRow), min(x.rg.FirstColumn, y.rg.FirstColumn), max(x.rg.LastRow, y.rg.LastRow), max(x.rg.LastColumn, y.rg.LastColumn))
 	}
-	if ok && p.array != nil {
-		a = p.array.of(p, a)
-	}
 	return a, ok
 }
 
@@ -747,10 +798,10 @@ func (p *fparser) unary() (fval, bool) {
 	switch {
 	case p.eat("-"):
 		v, ok := p.unary()
-		if !ok || !p.one(&v) {
+		if !ok {
 			return v, false
 		}
-		return p.e.arith('-', fval{v: Value{Kind: Number}}, v), true
+		return p.arith('-', numberValue(0), v)
 	case p.eat("+"):
 		return p.unary()
 	}
@@ -759,11 +810,10 @@ func (p *fparser) unary() (fval, bool) {
 		return v, false
 	}
 	for p.eat("%") {
-		if !p.one(&v) {
+		if v, ok = p.arith('/', v, numberValue(100)); !ok {
 			return v, false
 		}
-		v = p.e.arith('/', v, fval{v: Value{Kind: Number, Number: 100}})
-		v.percent = true
+		v.percent = v.arr == nil
 	}
 	return v, true
 }
@@ -795,21 +845,34 @@ func (p *fparser) primary() (fval, bool) {
 		return v, true
 	case c == '"':
 		return p.str()
+	case c >= '0' && c <= '9' && p.wholeRows():
+		return p.wholeRef(p.sheet)
 	case c >= '0' && c <= '9' || c == '.' && p.pos+1 < len(p.src) && p.src[p.pos+1] >= '0' && p.src[p.pos+1] <= '9':
 		return p.number()
 	case c == '[':
 		return p.odfRef()
+	case c == '{':
+		p.pos++
+		return p.constant()
 	case c == '#':
-		for _, code := range []string{"#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#NULL!"} {
-			if strings.HasPrefix(p.src[p.pos:], code) {
-				p.pos += len(code)
-				return fval{v: Value{Kind: Error, Text: code}}, true
-			}
-		}
-		return fval{}, false
+		return p.errorCode()
 	}
 	return p.name()
 }
+
+// errorCode reads an error value.
+func (p *fparser) errorCode() (fval, bool) {
+	for _, code := range errorCodes {
+		if strings.HasPrefix(p.src[p.pos:], code) {
+			p.pos += len(code)
+			return errorValue(code), true
+		}
+	}
+	return fval{}, false
+}
+
+// errorCodes are the error values, in the order ERROR.TYPE numbers them.
+var errorCodes = []string{"#NULL!", errDiv0, errValue, errRef, "#NAME?", errNum, errNA}
 
 // str reads a string literal, a doubled quote standing for one.
 func (p *fparser) str() (fval, bool) {
@@ -993,7 +1056,7 @@ func (p *fparser) defined(f string) (fval, bool) {
 	if !p.e.charge(f, p.read) {
 		return fval{}, false
 	}
-	q := &fparser{e: p.e, src: strings.TrimPrefix(strings.TrimSpace(f), "="), sheet: p.sheet, row: p.row, col: p.col, dr: p.row, dc: p.col, depth: p.depth, start: p.start, given: p.given, placing: p.placing, arrays: p.arrays, named: true, read: p.read}
+	q := &fparser{e: p.e, src: strings.TrimPrefix(strings.TrimSpace(f), "="), sheet: p.sheet, row: p.row, col: p.col, dr: p.row, dc: p.col, depth: p.depth, start: p.start, given: p.given, placing: p.placing, arrays: p.arrays, lifts: p.lifts, whole: p.whole, named: true, read: p.read}
 	v, ok := q.comparison()
 	q.space()
 	return v, ok && q.pos == len(q.src)
@@ -1152,6 +1215,17 @@ func (p *fparser) wholeRef(s int) (fval, bool) {
 		return p.reference(s, 0, first, maxRows-1, last), true
 	}
 	return p.reference(s, first, 0, last, maxColumns-1), true
+}
+
+// wholeRows reports whether the digits the input goes on with start a reference
+// to whole rows, "1:3".
+func (p *fparser) wholeRows() bool {
+	rest := strings.TrimLeft(p.src[p.pos:], "0123456789")
+	if !strings.HasPrefix(rest, ":") {
+		return false
+	}
+	rest = strings.TrimPrefix(rest[1:], "$")
+	return rest != "" && rest[0] >= '0' && rest[0] <= '9'
 }
 
 // cellRef reads one A1 cell reference, its relative parts moved by the
@@ -1320,33 +1394,31 @@ func (p *fparser) call(fn string) (fval, bool) {
 		}
 		p.pos = start
 	}
-	if fn == "SUMPRODUCT" {
-		return p.sumProduct()
-	}
-	array, meets, arrays := p.array, p.meets, p.arrays
-	defer func() { p.array, p.meets, p.arrays = array, meets, arrays }()
+	meets, arrays, lifts := p.meets, p.arrays, p.lifts
+	defer func() { p.meets, p.arrays, p.lifts = meets, arrays, lifts }()
 	var args []fval
 	// omitted marks a call with an argument that is not given, between two
-	// separators.
-	omitted := false
+	// separators, and lifted one with an argument to read element by element.
+	omitted, lifted := false, false
 	if !p.eat(")") {
 		for {
 			var v fval
 			if p.space(); p.pos < len(p.src) && strings.IndexByte(",;)", p.src[p.pos]) >= 0 {
 				omitted = true
 			} else {
-				if p.array = nil; p.e.elementwise(fn, len(args)) {
-					p.array = array
-				}
-				p.meets = meets && !takesArray(fn, len(args))
-				p.arrays = arrays || !p.e.takesOne(fn, len(args)) && fn != "IF" && fn != "ROW" && fn != "COLUMN"
+				i := len(args)
+				one := p.e.takesOne(fn, i)
+				p.lifts = lifts || p.e.takesComputed(fn, i)
+				p.meets = meets && !p.lifts && !takesArray(fn, i)
+				p.arrays = arrays || p.lifts || !one && fn != "IF" && fn != "ROW" && fn != "COLUMN"
 				var ok bool
 				if v, ok = p.comparison(); !ok {
 					return v, false
 				}
-				if p.e.takesOne(fn, len(args)) {
+				if one && !p.several(v) {
 					p.one(&v)
 				}
+				lifted = lifted || one && p.several(v)
 			}
 			args = append(args, v)
 			if p.eat(")") {
@@ -1357,10 +1429,37 @@ func (p *fparser) call(fn string) (fval, bool) {
 			}
 		}
 	}
+	p.meets, p.arrays, p.lifts = meets, arrays, lifts
+	v, ok := p.applied(fn, args, omitted, lifted)
+	for _, arg := range args {
+		p.e.drop(arg, v)
+	}
+	return v, ok
+}
+
+// applied computes the function fn of args, one of which is read element by
+// element when lifted is set.
+func (p *fparser) applied(fn string, args []fval, omitted, lifted bool) (fval, bool) {
+	if lifted && p.liftsArguments(fn) {
+		return p.lift(args, func(i int) bool { return fn == "IF" || p.e.takesOne(fn, i) }, func(args []fval) (fval, bool) { return p.apply(fn, args, omitted) })
+	}
 	if len(args) == 1 && args[0].rng != nil && !omitted {
 		return sharedValue(p.e, &p.e.ranged, rangedKey{fn, *args[0].rng}, keptSteps, func() (fval, bool) { return p.apply(fn, args, false) })
 	}
 	return p.apply(fn, args, omitted)
+}
+
+// liftsArguments reports whether the function fn of an array where it takes one
+// value gives the array of its results. IF does in the arguments of SUMPRODUCT
+// for Calc alone: Excel reads one cell of its range there.
+func (p *fparser) liftsArguments(fn string) bool {
+	switch fn {
+	case "CHOOSE", "INDEX", "OFFSET":
+		return false
+	case "IF":
+		return p.whole || !p.e.doc.ExcelRules
+	}
+	return true
 }
 
 // takesArray reports whether the argument i of the function fn is an array: a
@@ -1377,6 +1476,35 @@ func takesArray(fn string, i int) bool {
 	return false
 }
 
+// takesComputed reports whether the argument i of the function fn is an array
+// whatever cell the formula is in: what is computed of a range in it is computed
+// of each of its cells.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: LibreOffice 26.8.3.1 computes the last row in which a
+//     condition holds for LOOKUP(2,1/(A1:A5>2),D1:D5), and 4 for
+//     AGGREGATE(14,6,A1:A5/(D1:D5>2),1), in cells that hold no array formula.
+//   - libreoffice/ods: sc/tdf129681.ods holds the results of AGGREGATE over a
+//     quotient of comparisons.
+func (e *formulaEval) takesComputed(fn string, i int) bool {
+	switch fn {
+	case "SUMPRODUCT", "MMULT", "FREQUENCY", "TRANSPOSE":
+		return true
+	case "FORECAST", "FORECAST.LINEAR":
+		return i > 0
+	case "LOOKUP":
+		return i == 1 || i == 2
+	case "INDEX":
+		return i == 0 && e.doc.ExcelRules
+	case "HLOOKUP", "MATCH", "VLOOKUP":
+		return i == 1 && !e.doc.ExcelRules
+	case "AGGREGATE":
+		return i == 2
+	}
+	return pairFunctions[fn]
+}
+
 // takesOne reports whether the argument i of the function fn is one value.
 func (e *formulaEval) takesOne(fn string, i int) bool {
 	switch fn {
@@ -1384,11 +1512,19 @@ func (e *formulaEval) takesOne(fn string, i int) bool {
 		return i == 0
 	case "INDEX", "OFFSET":
 		return i > 0
-	case "ISREF", "N", "T", "XOR", "ROW", "COLUMN":
+	case "ISREF", "N", "T", "TYPE", "XOR", "ROW", "COLUMN":
 		// These read a range.
 		return false
+	case "LARGE", "SMALL", "PERCENTILE", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC":
+		return i == 1
+	case "RANK", "RANK.EQ", "RANK.AVG", "FORECAST", "FORECAST.LINEAR":
+		return i == 0
+	case "PERCENTRANK", "PERCENTRANK.INC", "PERCENTRANK.EXC":
+		return i == 1
+	case "AGGREGATE":
+		return i == 0 || i == 1
 	}
-	return lookupFunctions[fn] && i == 0 || conditionalFunctions[fn] == 0 && e.elementwise(fn, i)
+	return lookupFunctions[fn] && i == 0 || e.elementwise(fn, i)
 }
 
 // apply computes the function fn of args, omitted marking a call with an
@@ -1435,6 +1571,13 @@ func (p *fparser) apply(fn string, args []fval, omitted bool) (fval, bool) {
 		}
 		return p.e.aggregate(name, nums, format), true
 	}
+	if name := textAggregates[fn]; name != "" {
+		nums, format, failed := p.numbers(args, numbersOf{texts: true})
+		if failed != nil {
+			return fval{v: *failed}, true
+		}
+		return p.e.aggregate(name, nums, format), true
+	}
 	if _, ok := conditionalFunctions[fn]; ok {
 		v, ok := p.conditionalFunction(fn, args)
 		if !ok && p.e.deep == nil {
@@ -1442,7 +1585,7 @@ func (p *fparser) apply(fn string, args []fval, omitted bool) (fval, bool) {
 		}
 		return v, ok
 	}
-	if fn == "AND" || fn == "OR" {
+	if fn == "AND" || fn == "OR" || fn == "XOR" {
 		return p.logical(fn, args)
 	}
 	if v, ok := p.scalarFunction(fn, args); ok {
@@ -1473,8 +1616,8 @@ func (e *formulaEval) function(fn string) function {
 // functions there are: past them no other name is a function.
 const maxKeptFunctions = 1 << 10
 
-// logical computes AND or OR of args (ECMA-376 Part 1, 18.17.7, AND and
-// OR; ODF 1.3 Part 4, 6.15, AND and OR): a number or a logical value of a
+// logical computes AND, OR or XOR of args (ECMA-376 Part 1, 18.17.7, AND and
+// OR; ODF 1.3 Part 4, 6.15, AND, OR and XOR): a number or a logical value of a
 // reference counts, its text and empty cells do not; another value counts
 // as a number, text that holds none failing with #VALUE!. The first error
 // met is the result, and so is #VALUE! when nothing counts.
@@ -1493,16 +1636,19 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 	out, counted := and, false
 	take := func(n float64) {
 		counted = true
-		if and {
+		switch {
+		case and:
 			out = out && n != 0
-		} else {
+		case fn == "XOR":
+			out = out != (n != 0)
+		default:
 			out = out || n != 0
 		}
 	}
 	for _, a := range args {
-		if a.rng != nil {
+		if a.multiple() {
 			var errV *Value
-			p.e.eachCell(a.rng, p.depth, func(v fval) bool {
+			p.eachOf(a, func(v fval) bool {
 				switch v.v.Kind {
 				case Number, Bool:
 					take(v.v.Number)
@@ -1543,6 +1689,16 @@ func (p *fparser) logical(fn string, args []fval) (fval, bool) {
 		return fval{v: Value{Kind: Bool, Number: 1}}, true
 	}
 	return fval{v: Value{Kind: Bool}}, true
+}
+
+// eachOf calls fn with each cell of the range v that holds something, or with
+// each element of the array v.
+func (p *fparser) eachOf(v fval, fn func(fval) bool) {
+	if v.arr != nil {
+		v.arr.each(p.e, fn)
+		return
+	}
+	p.e.eachCell(v.rng, p.depth, fn)
 }
 
 // eachCell calls fn with the value of each cell of rg holding something and
@@ -1643,7 +1799,7 @@ func (e *formulaEval) zero(v fval) bool {
 // scalar returns the value of v, a range's first cell standing for it as
 // Calc's implicit intersection would not: an error.
 func scalar(v fval) Value {
-	if v.rng != nil {
+	if v.multiple() {
 		return Value{Kind: Error, Text: errValue}
 	}
 	return v.v
@@ -1687,6 +1843,11 @@ func (e *formulaEval) condition(v Value) (float64, *Value) {
 		return 0, &Value{Kind: Error, Text: errValue}
 	}
 	return number(v)
+}
+
+// arith is [formulaEval.arith] for operands that may be arrays.
+func (p *fparser) arith(op byte, a, b fval) (fval, bool) {
+	return p.binary(a, b, func(a, b fval) fval { return p.e.arith(op, a, b) })
 }
 
 // arith applies the arithmetic operator op to a and b. The result keeps
@@ -2195,7 +2356,7 @@ func (e *formulaEval) formatLocale() models.Locale {
 //     odd rows of T2:T17 in purple by the rule MOD(ROW($T2),2)=1.
 func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 	for i, a := range args {
-		if a.rng != nil && fn != "ROW" && fn != "COLUMN" && (fn != "IF" || i == 0) {
+		if a.multiple() && fn != "ROW" && fn != "COLUMN" && (fn != "IF" || i == 0) {
 			// A range as a scalar argument reads as an array; IF gives
 			// back the one it picks.
 			return fval{}, false
@@ -2238,6 +2399,9 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 			switch a := args[0]; {
 			case a.rng != nil:
 				rows, columns := a.rng.size()
+				if p.lifts {
+					return p.numbered(*a.rng, fn == "ROW")
+				}
 				if p.arrays && (fn == "ROW" && rows > 1 || fn == "COLUMN" && columns > 1) {
 					// It gives one number for each.
 					return fval{}, false
@@ -2252,14 +2416,6 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 		}
 		if r < 0 || c < 0 {
 			return fval{}, false
-		}
-		if el := p.array; el != nil && len(args) == 1 {
-			if fn == "ROW" && el.columns > 1 || fn == "COLUMN" && el.rows > 1 {
-				// It gives one number for a whole row, or a whole column.
-				return fval{}, false
-			}
-			// The empty rows are not alike to it.
-			el.used = max(el.used, el.rows)
 		}
 		if fn == "ROW" {
 			return val(float64(r + 1))
@@ -2410,7 +2566,7 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 
 // given returns the argument v as a result, 0 when it is not given.
 func given(v fval) fval {
-	if v.rng == nil && v.row == 0 && v.v.Kind == Empty {
+	if !v.multiple() && v.row == 0 && v.v.Kind == Empty {
 		return numberValue(0)
 	}
 	return v

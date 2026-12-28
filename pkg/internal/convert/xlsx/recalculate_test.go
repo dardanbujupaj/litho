@@ -27,13 +27,13 @@ func recalculated(t *testing.T, data []byte, mode models.Recalculation) *sheet.D
 
 // TestRead_RecalculatedFormulas checks the formulas a workbook computed again
 // keeps: those of cells that share one, each with how far its references move,
-// and none for an array and a data table, which are counted.
+// and none for an array of several cells and a data table, which are counted.
 func TestRead_RecalculatedFormulas(t *testing.T) {
 	t.Parallel()
 	ws := `<sheetData>` +
 		`<row r="1"><c r="A1"><v>2</v></c><c r="B1"><f t="shared" ref="B1:C2" si="0">A1*2</f><v>9</v></c><c r="C1"><f t="shared" si="0"/><v>9</v></c></row>` +
 		`<row r="2"><c r="A2"><v>3</v></c><c r="B2"><f t="shared" si="0"/></c><c r="C2"><f t="shared" si="7"/><v>9</v></c></row>` +
-		`<row r="3"><c r="A3"><f t="array" ref="A3">SUM(A1:A2*2)</f><v>9</v></c><c r="B3"><f t="dataTable" ref="B3" r1="A1"/><v>9</v></c></row>` +
+		`<row r="3"><c r="A3"><f t="array" ref="A3">SUM(A1:A2*2)</f><v>9</v></c><c r="C3"><f t="array" ref="C3:C4">A1:A2*2</f><v>9</v></c><c r="B3"><f t="dataTable" ref="B3" r1="A1"/><v>9</v></c></row>` +
 		`</sheetData>`
 	doc := recalculated(t, oneSheet(t, ws), models.RecalculateAlways)
 	if !doc.Recalculated || doc.KeptFormulas != 2 {
@@ -48,7 +48,8 @@ func TestRead_RecalculatedFormulas(t *testing.T) {
 		{0, 2, "A1*2", [2]int{0, 1}},
 		{1, 1, "A1*2", [2]int{1, 0}},
 		{1, 2, sharedPending, [2]int{}},
-		{2, 0, "", [2]int{}},
+		{2, 0, "SUM(A1:A2*2)", [2]int{}},
+		{2, 2, "", [2]int{}},
 		{2, 1, "", [2]int{}},
 	} {
 		c, ok := cellAt(doc.Sheets[0], tc.row, tc.col)
@@ -197,6 +198,21 @@ func TestRead_Subtotals(t *testing.T) {
 			if c, ok := cellAt(doc.Sheets[0], i, 1); !ok || c.Subtotal != want.subtotal || c.Array != want.array {
 				t.Errorf("B%d = %+v, want %+v", i+1, c, want)
 			}
+		}
+	}
+}
+
+// TestRead_ArrayFormulas marks the array formulas whose results fill more than
+// their cell: those of a range, and those with cell metadata, dynamic arrays.
+func TestRead_ArrayFormulas(t *testing.T) {
+	t.Parallel()
+	doc := recalculated(t, oneSheet(t, `<sheetData><row r="1">`+
+		`<c r="A1"><f t="array" ref="A1">SUM(B1:B2*2)</f></c><c r="B1"><f t="array" ref="B1:B2">C1:C2*2</f></c>`+
+		`<c r="C1" cm="1"><f t="array" ref="C1">D1:D2</f></c><c r="D1"><f>1+1</f></c></row></sheetData>`), models.RecalculateAsNeeded)
+	for col, want := range [][2]bool{{true, false}, {true, true}, {true, true}, {false, false}} {
+		c, ok := cellAt(doc.Sheets[0], 0, col)
+		if got := [2]bool{c.Array, c.Spread}; !ok || got != want {
+			t.Errorf("column %d: array and more cells %v, want %v", col, got, want)
 		}
 	}
 }

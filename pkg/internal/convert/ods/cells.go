@@ -54,7 +54,9 @@ func (r *reader) cell(el *odf.Element) (sheet.Cell, bool) {
 	// A cell of an empty paragraph, or of a formula kept, without a value
 	// holds an empty string to Calc ([sheet.Cell.EmptyText]).
 	c.EmptyText = c.Value.Kind == sheet.Empty && len(c.Runs) == 0 && (tc.paragraphs || c.Formula != "")
-	c.Array = el.A(odf.NSTable, "number-matrix-columns-spanned") != ""
+	columns, rows := el.A(odf.NSTable, "number-matrix-columns-spanned"), el.A(odf.NSTable, "number-matrix-rows-spanned")
+	c.Array = columns != ""
+	c.Spread = c.Array && (columns != "1" || rows != "1")
 	c.Subtotal = sheet.CallsSubtotal(c.Formula)
 	c.NoResult = c.Formula != "" && c.Value.Kind == sheet.Empty && !tc.paragraphs && el.A(odf.NSOffice, "value-type") == ""
 	return c, c.Value.Kind != sheet.Empty || visible(c.Style) || c.Formula != "" || c.EmptyText

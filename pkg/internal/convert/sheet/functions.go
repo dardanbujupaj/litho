@@ -36,7 +36,7 @@ func functionOf(fn string) function {
 	case "IFERROR", "IFNA":
 		return function{2, 2, func(a *arguments) fval {
 			v := a.list[0]
-			if v.rng != nil {
+			if v.multiple() {
 				a.refused = true
 			}
 			if v.v.Kind == Error && (fn == "IFERROR" || v.v.Text == errNA) {
@@ -46,19 +46,11 @@ func functionOf(fn string) function {
 		}}
 	case "IFS":
 		return function{2, -1, (*arguments).ifs}
-	case "XOR":
-		return function{1, -1, func(a *arguments) fval {
-			odd := false
-			for i := range a.list {
-				odd = odd != a.truth(i, false)
-			}
-			return boolValue(odd)
-		}}
 	case "NA":
 		return function{0, 0, func(*arguments) fval { return errorValue(errNA) }}
 	case "ISBLANK", "ISERR", "ISERROR", "ISLOGICAL", "ISNA", "ISNONTEXT", "ISNUMBER", "ISTEXT":
 		return function{1, 1, func(a *arguments) fval {
-			if a.list[0].rng != nil {
+			if a.list[0].multiple() {
 				a.refused = true
 			}
 			v := a.list[0].v
@@ -130,6 +122,22 @@ type arguments struct {
 	refused bool
 }
 
+// elementwise reports whether the function fn reads its argument i as one value,
+// and so element by element where it is an array. The others read their ranges
+// whole, as SUM does.
+func (e *formulaEval) elementwise(fn string, i int) bool {
+	if first, ok := conditionalFunctions[fn]; ok {
+		return i > first && (i-first)%2 == 1
+	}
+	switch fn {
+	case "ABS", "INT", "ISEVEN", "ISODD", "MOD", "ROUND", "HOUR", "MINUTE", "SECOND", "DAY", "MONTH", "YEAR", "WEEKDAY", "NOT":
+		return true
+	case "ISREF", "N", "T", "TYPE":
+		return false
+	}
+	return e.function(fn).compute != nil
+}
+
 // callFunction computes f of args, false when it does not take them.
 func (p *fparser) callFunction(f function, args []fval) (fval, bool) {
 	if len(args) < f.least || f.most >= 0 && len(args) > f.most {
@@ -167,12 +175,12 @@ func (a *arguments) fail(code string) fval {
 // given reports whether the argument i is given, and not left out between two
 // separators.
 func (a *arguments) given(i int) bool {
-	return i < len(a.list) && (a.list[i].rng != nil || a.list[i].row > 0 || a.list[i].v.Kind != Empty)
+	return i < len(a.list) && (a.list[i].multiple() || a.list[i].row > 0 || a.list[i].v.Kind != Empty)
 }
 
 // pick returns the argument i as the result of the call.
 func (a *arguments) pick(i int) fval {
-	if a.list[i].rng != nil {
+	if a.list[i].multiple() {
 		a.refused = true
 	}
 	return a.list[i]
@@ -183,7 +191,7 @@ func (a *arguments) value(i int) Value {
 	switch {
 	case i >= len(a.list):
 		return Value{}
-	case a.list[i].rng != nil:
+	case a.list[i].multiple():
 		a.refused = true
 		return Value{}
 	}

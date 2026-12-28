@@ -652,9 +652,12 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 			}
 		}
 	}
-	cell.Array = attr(c.Child(nsMain, "f"), "t") == "array"
 	cell.NoResult = cell.Formula != "" && cell.Value.Kind == sheet.Empty && !cell.EmptyText
 	if f := c.Child(nsMain, "f"); f != nil {
+		cell.Array = attr(f, "t") == "array"
+		// The results of a formula with cell metadata, a dynamic array, fill
+		// the cells they need (18.3.1.4 c, cm).
+		cell.Spread = cell.Array && (spreads(f) || attr(c, "cm") != "")
 		shown := cell.Value.Kind != sheet.Empty
 		if href, ok := hyperlinkFormula(f.Text); ok && shown {
 			if place, in := strings.CutPrefix(href, "#"); in {

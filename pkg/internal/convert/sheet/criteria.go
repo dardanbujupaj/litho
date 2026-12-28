@@ -229,7 +229,7 @@ func (p *fparser) conditionalFunction(fn string, args []fval) (fval, bool) {
 	var conds []condition
 	for i := first; i+1 < len(args) && (several || i == 0); i += 2 {
 		in := place(args[i])
-		if in == nil || args[i+1].rng != nil {
+		if in == nil || args[i+1].multiple() {
 			return fval{}, false
 		}
 		c, ok := readCriterion(args[i+1].v, p.e.doc.ExcelRules)

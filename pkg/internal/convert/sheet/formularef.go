@@ -13,6 +13,9 @@ var referenceFunctions = map[string]bool{
 	"INDIRECT": true, "OFFSET": true, "ROWS": true,
 }
 
+// takesArrays are those of [referenceFunctions] that take an array too.
+var takesArrays = map[string]bool{"COLUMNS": true, "COUNTA": true, "INDEX": true, "ROWS": true}
+
 // referenceFunction computes the function fn of [referenceFunctions] of
 // args, an omitted one empty; false for arguments it does not read.
 func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
@@ -32,7 +35,7 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		return refused()
 	}
 	for i, a := range args {
-		if a.rng != nil && p.arrays && p.e.takesOne(fn, i) {
+		if a.multiple() && p.arrays && p.e.takesOne(fn, i) || a.arr != nil && !takesArrays[fn] {
 			// It gives one result for each cell of the range.
 			return refused()
 		}
@@ -42,7 +45,7 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 	// given: at most the cells of a column either way.
 	var errV *Value
 	whole := func(i, other int) int {
-		if i >= len(args) || args[i].rng == nil && args[i].v.Kind == Empty && args[i].row == 0 {
+		if i >= len(args) || !args[i].multiple() && args[i].v.Kind == Empty && args[i].row == 0 {
 			return other
 		}
 		x, err := numberOf(args[i])
@@ -55,7 +58,11 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		return int(math.Trunc(max(-maxRows, min(maxRows, x)))) // fits int: at most maxRows either way
 	}
 	rg := at.rg
-	rows, columns := rg.LastRow-rg.FirstRow+1, rg.LastColumn-rg.FirstColumn+1
+	rows, columns := at.size()
+	list := args[0].arr
+	if list != nil {
+		rows, columns, isRef = list.rows, list.columns, true
+	}
 	switch fn {
 	case "ROWS", "COLUMNS":
 		if len(args) != 1 || !isRef {
@@ -69,8 +76,8 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		n := 0
 		for _, a := range args {
 			switch {
-			case a.rng != nil:
-				p.e.eachCell(a.rng, p.depth, func(v fval) bool {
+			case a.multiple():
+				p.eachOf(a, func(v fval) bool {
 					if p.e.holds(v) {
 						n++
 					}
@@ -131,6 +138,9 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		case r > rows || c > columns:
 			return failed(errRef)
 		}
+		if list != nil {
+			return p.part(list, r, c)
+		}
 		// 0 stands for every row, or every column.
 		if r > 0 {
 			rg.FirstRow, rg.LastRow = rg.FirstRow+r-1, rg.FirstRow+r-1
@@ -141,7 +151,7 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		return p.reference(at.sheet, rg.FirstRow, rg.FirstColumn, rg.LastRow, rg.LastColumn), true
 	}
 	// INDIRECT: its one text, an A1 reference or a name.
-	if len(args) > 2 || args[0].rng != nil || args[0].v.Kind != Text {
+	if len(args) > 2 || args[0].multiple() || args[0].v.Kind != Text {
 		return refused()
 	}
 	if len(args) == 2 {
@@ -167,6 +177,41 @@ func (p *fparser) referenceFunction(fn string, args []fval) (fval, bool) {
 		return failed(errRef)
 	}
 	return v, true
+}
+
+// part returns the element of a at the row r and the column c, from 1, 0 standing
+// for every row, or every column.
+func (p *fparser) part(a *array, r, c int) (fval, bool) {
+	if a.rows == 1 {
+		r = 1
+	}
+	if a.columns == 1 {
+		c = 1
+	}
+	switch {
+	case r > 0 && c > 0:
+		return a.at(r-1, c-1), true
+	case r == 0 && c == 0:
+		return fval{arr: a}, true
+	}
+	rows, columns, held := a.rows, a.columns, a.held()
+	if r > 0 {
+		rows, held = 1, 1
+	} else {
+		columns = 1
+	}
+	out := p.e.newArray(rows, columns, held)
+	if out == nil {
+		return fval{}, false
+	}
+	for i := range out.values {
+		if r > 0 {
+			out.values[i] = a.value(r-1, i)
+		} else {
+			out.values[i] = a.value(i, c-1)
+		}
+	}
+	return fval{arr: out}, true
 }
 
 // holds reports whether the cell v was read from holds something: an empty

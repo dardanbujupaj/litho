@@ -1,81 +1,358 @@
 package sheet
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
 
-// maxArrayElements caps the elements of the arrays one SUMPRODUCT multiplies,
-// the rows past the last one in use counting once. Anti-DoS guard, not
-// spec-mandated: each element reads the arguments again, and two short ranges,
-// one across and one down, make as many as their product.
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
+)
+
+// maxArrayElements caps the elements an array holds, the rows past the last
+// one in use counting once. Anti-DoS guard, not spec-mandated: two short
+// ranges, one across and one down, make as many as their product. A formula
+// past it is not computed.
 const maxArrayElements = 1 << 20
 
-// arrayElement is the element of its arrays an argument is read for
-// ([fparser.sumProduct]).
-type arrayElement struct {
-	row, column int
-	// rows and columns are the shape of the argument, the largest of its
-	// ranges, and used the rows of them that hold something.
-	rows, columns, used int
-	// uneven marks an argument whose ranges have shapes that do not go
-	// together.
-	uneven bool
+// arrayValueCost is what an element of an array costs the conversion's budget:
+// its [Value].
+const arrayValueCost = 32
+
+// maxKeptElements caps the elements of the arrays the ranges of one conversion
+// keep together ([fparser.matrix]).
+const maxKeptElements = 1 << 19
+
+// array is a rectangle of values: those of a range, or what a formula computes
+// of them, element by element.
+type array struct {
+	rows, columns int
+	// values are those of the first rows, row by row. The last of these rows
+	// stands for each row after it: past the last row a sheet uses all are
+	// alike.
+	values []Value
+	// from is the range the values are those of, nil for computed ones.
+	from *frange
+	// charged is what the array holds of the budget ([formulaEval.drop]), 0
+	// for one kept for the next formula.
+	charged int64
 }
 
-// of returns the value v has at the element: the cell of a range, whose one
-// row, or one column, stands for each of the others.
-func (el *arrayElement) of(p *fparser, v fval) fval {
-	if v.rng == nil {
-		return v
-	}
-	rows, columns := v.rng.size()
-	fit := func(have *int, n int) {
-		if n > 1 && *have > 1 && n != *have {
-			el.uneven = true
-		}
-		*have = max(*have, n)
-	}
-	fit(&el.rows, rows)
-	fit(&el.columns, columns)
-	r, c := el.row, el.column
-	if rows == 1 {
+// held returns how many rows a holds.
+func (a *array) held() int { return len(a.values) / a.columns }
+
+// value returns the element at the row r and the column c, which a has.
+func (a *array) value(r, c int) Value {
+	return a.values[min(r, a.held()-1)*a.columns+c]
+}
+
+// at is value for a formula, which reads the place of a cell of a range. The
+// one row, or the one column, of an array stands for each of the others.
+func (a *array) at(r, c int) fval {
+	if a.rows == 1 {
 		r = 0
-	} else if s := v.rng.sheet; s >= 0 && s < len(p.e.grids) && p.e.grids[s] != nil {
-		if order := p.e.grids[s].rowOrder; len(order) > 0 {
-			el.used = max(el.used, min(order[len(order)-1]-v.rng.rg.FirstRow+1, rows))
-		}
 	}
-	if columns == 1 {
+	if a.columns == 1 {
 		c = 0
 	}
-	if r >= rows || c >= columns {
-		return fval{}
+	v := fval{v: a.value(r, c)}
+	if a.from != nil {
+		v.row, v.col, v.sheet = a.from.rg.FirstRow+r+1, a.from.rg.FirstColumn+c+1, a.from.sheet
 	}
-	at := p.e.cellIn(v.rng, r, c, p.depth)
-	at.row, at.col, at.sheet = v.rng.rg.FirstRow+r+1, v.rng.rg.FirstColumn+c+1, v.rng.sheet
-	return at
+	return v
 }
 
-// elementwise reports whether the function fn, inside the arguments of
-// SUMPRODUCT, reads its argument i element by element. The others read their
-// ranges whole, as SUM does.
-func (e *formulaEval) elementwise(fn string, i int) bool {
-	if first, ok := conditionalFunctions[fn]; ok {
-		return i > first && (i-first)%2 == 1
+// each calls fn with each element of a, row by row, until fn returns false. The
+// rows after the last held are left out where every one holds nothing.
+func (a *array) each(e *formulaEval, fn func(v fval) bool) {
+	rows := a.rows
+	if held := a.held(); held < rows {
+		empty := true
+		for c := range a.columns {
+			empty = empty && a.value(held-1, c).Kind == Empty
+		}
+		if empty {
+			rows = held
+		}
 	}
-	switch fn {
-	case "ABS", "INT", "ISEVEN", "ISODD", "MOD", "ROUND", "HOUR", "MINUTE", "SECOND", "DAY", "MONTH", "YEAR", "WEEKDAY", "NOT", "ROW", "COLUMN":
+	for r := range rows {
+		for c := range a.columns {
+			if !e.live() || !fn(a.at(r, c)) {
+				return
+			}
+		}
+	}
+}
+
+// newArray returns an array of the given shape that holds the first rows held,
+// nil when it holds more than [maxArrayElements] or passes the budget.
+func (e *formulaEval) newArray(rows, columns, held int) *array {
+	if columns > maxArrayElements/held {
+		if e.why == "" {
+			e.why = fmt.Sprintf("it computes an array of more than %d elements", maxArrayElements)
+		}
+		return nil
+	}
+	n := int64(held) * int64(columns)
+	if !limits.BudgetFrom(e.ctx).Take(n, arrayValueCost, "formula arrays") {
+		return nil
+	}
+	a := &array{rows: rows, columns: columns, values: make([]Value, n), charged: n * arrayValueCost}
+	e.arrayBytes += a.charged
+	return a
+}
+
+// drop gives back what the array of v holds of the budget, unless it is that of
+// kept: no value reads it again.
+func (e *formulaEval) drop(v, kept fval) {
+	if v.arr == nil || v.arr == kept.arr || v.arr.charged == 0 {
+		return
+	}
+	e.arrayBytes -= v.arr.charged
+	limits.BudgetFrom(e.ctx).Release(v.arr.charged)
+	v.arr.charged = 0
+}
+
+// dropSince gives back what the arrays charged since held was the count
+// ([formulaEval.arrayBytes]) hold.
+func (e *formulaEval) dropSince(held int64) {
+	limits.BudgetFrom(e.ctx).Release(e.arrayBytes - held)
+	e.arrayBytes, e.sortedOf, e.sortedArray = held, nil, sortedNumbers{}
+}
+
+// several reports whether v is an array, or a range to read as one.
+func (p *fparser) several(v fval) bool {
+	return v.arr != nil || v.rng != nil && p.lifts
+}
+
+// matrix returns v as an array: the values of a range, the elements of an array,
+// or the one element of a value. It is nil when the evaluation stopped, and for
+// more than [maxArrayElements]. An array of a range that is read again is kept
+// for the formulas after.
+func (p *fparser) matrix(v fval) *array {
+	switch {
+	case v.arr != nil:
+		return v.arr
+	case v.rng == nil:
+		return &array{rows: 1, columns: 1, values: []Value{v.v}, from: placeOfOne(v)}
+	}
+	e := p.e
+	kept, met := e.rangeArrays[*v.rng]
+	if kept != nil {
+		return kept
+	}
+	rows, columns := v.rng.size()
+	used := 0
+	if s := v.rng.sheet; s >= 0 && s < len(e.grids) && e.grids[s] != nil {
+		if order := e.grids[s].rowOrder; len(order) > 0 {
+			used = max(0, min(order[len(order)-1]-v.rng.rg.FirstRow+1, rows))
+		}
+	}
+	a := e.newArray(rows, columns, min(used+1, rows))
+	if a == nil {
+		return nil
+	}
+	a.from = v.rng
+	bound := e.bound
+	e.eachCell(v.rng, p.depth, func(cell fval) bool {
+		if cell.row > 0 {
+			a.values[(cell.row-1-v.rng.rg.FirstRow)*columns+cell.col-1-v.rng.rg.FirstColumn] = cell.v
+		}
 		return true
-	case "ISREF", "N", "T", "XOR":
-		return false
+	})
+	if e.deep != nil || e.err != nil {
+		return nil
 	}
-	return e.function(fn).compute != nil
+	if e.rangeArrays == nil {
+		e.rangeArrays = map[frange]*array{}
+	}
+	switch {
+	case !met && len(e.rangeArrays) < maxKeptElements/keptSteps:
+		e.rangeArrays[*v.rng] = nil
+	case met && e.bound == bound && e.keptElements+len(a.values) <= maxKeptElements:
+		// It stays charged to the end of the conversion.
+		e.keptElements += len(a.values)
+		e.arrayBytes -= a.charged
+		a.charged = 0
+		e.rangeArrays[*v.rng] = a
+	}
+	return a
 }
 
-// sumProduct reads the arguments of SUMPRODUCT, its name read, and computes
-// it: the sum of the products of the elements of its arrays, each a range or a
-// computation over ranges (ECMA-376 Part 1, 18.17.7, SUMPRODUCT; ODF 1.3 Part
-// 4, SUMPRODUCT). An element that is no number counts as 0, and so does TRUE
-// under Excel's rules, where a text alone, no array, is an error. It keeps no
-// array: the arguments are read again for each element.
+// placeOfOne returns the one cell v is a reference to, nil for another value.
+func placeOfOne(v fval) *frange {
+	if at, ok := v.ref(); ok {
+		return &at
+	}
+	return nil
+}
+
+// lift calls of with each element of args, those that lifted names read element
+// by element and the others whole, and returns the array of the results. An
+// argument of one row, or of one column, gives it to each of the others. It is
+// false for shapes that do not go together, whose results the applications do
+// not agree on.
+//
+// # Corpus evidence
+//
+//   - libreoffice/xlsx: sc/forum-mso-en4-134670.xlsx, saved by Excel, holds the
+//     results of 147 array formulas over comparisons and IF, and
+//     libreoffice/ods: sc/tdf127982.ods those of 10.
+func (p *fparser) lift(args []fval, lifted func(i int) bool, of func(args []fval) (fval, bool)) (fval, bool) {
+	rows, columns, held := 1, 1, 1
+	matrices := make([]*array, len(args))
+	for i, arg := range args {
+		if !lifted(i) || !p.several(arg) {
+			continue
+		}
+		m := p.matrix(arg)
+		if m == nil || m.rows > 1 && rows > 1 && m.rows != rows || m.columns > 1 && columns > 1 && m.columns != columns {
+			return fval{}, false
+		}
+		matrices[i] = m
+		rows, columns = max(rows, m.rows), max(columns, m.columns)
+		held = max(held, m.held())
+	}
+	out := p.e.newArray(rows, columns, held)
+	if out == nil {
+		return fval{}, false
+	}
+	p.e.reads += len(out.values)
+	one := append([]fval(nil), args...)
+	for r := range held {
+		for c := range columns {
+			if !p.e.live() {
+				return fval{}, false
+			}
+			for i, m := range matrices {
+				if m != nil {
+					one[i] = m.at(r, c)
+				}
+			}
+			v, ok := of(one)
+			if !ok || v.multiple() || p.e.deep != nil {
+				return fval{}, false
+			}
+			if v.v.Kind == Empty {
+				if !p.e.doc.ExcelRules {
+					// Calc keeps an element that holds nothing.
+					return fval{}, false
+				}
+				v.v = Value{Kind: Number}
+			}
+			out.values[r*columns+c] = v.v
+		}
+	}
+	result := fval{arr: out}
+	for _, m := range matrices {
+		if m != nil {
+			p.e.drop(fval{arr: m}, result)
+		}
+	}
+	return result, true
+}
+
+// binary calls of with a and b, one value each or, where one is an array, of
+// each pair of their elements; false where a range stands for all its cells.
+func (p *fparser) binary(a, b fval, of func(a, b fval) fval) (fval, bool) {
+	if !p.several(a) && !p.one(&a) || !p.several(b) && !p.one(&b) {
+		return fval{}, false
+	}
+	if !p.several(a) && !p.several(b) {
+		return of(a, b), true
+	}
+	return p.lift([]fval{a, b}, func(int) bool { return true }, func(args []fval) (fval, bool) { return of(args[0], args[1]), true })
+}
+
+// constant reads an array constant, its brace read: "{1,2;3,4}" of Excel, whose
+// semicolon ends a row, and "{1;2|3;4}" of OpenFormula, whose bar does (ECMA-376
+// Part 1, 18.17.2.7; ODF 1.3 Part 4, 5.13).
+func (p *fparser) constant() (fval, bool) {
+	next, end := ",", ";"
+	if !p.e.doc.ExcelRules {
+		next, end = ";", "|"
+	}
+	var values []Value
+	rows, columns := 1, 0
+	for {
+		sign := 1.0
+		if p.eat("-") {
+			sign = -1
+		} else {
+			p.eat("+")
+		}
+		if p.space(); p.pos >= len(p.src) {
+			return fval{}, false
+		}
+		var v fval
+		var ok bool
+		switch c := p.src[p.pos]; {
+		case c == '"':
+			v, ok = p.str()
+		case c == '#':
+			v, ok = p.errorCode()
+		case c >= '0' && c <= '9' || c == '.':
+			v, ok = p.number()
+			v.v.Number *= sign
+		default:
+			switch word := p.word(); {
+			case strings.EqualFold(word, "TRUE"):
+				v, ok = boolValue(true), true
+			case strings.EqualFold(word, "FALSE"):
+				v, ok = boolValue(false), true
+			}
+		}
+		if !ok {
+			return fval{}, false
+		}
+		values = append(values, v.v)
+		switch {
+		case p.eat(next):
+			continue
+		case p.eat(end):
+			if columns == 0 {
+				columns = len(values)
+			}
+			if len(values) != rows*columns {
+				return fval{}, false
+			}
+			rows++
+			continue
+		case !p.eat("}"):
+			return fval{}, false
+		}
+		if columns == 0 {
+			columns = len(values)
+		}
+		return fval{arr: &array{rows: rows, columns: columns, values: values}}, len(values) == rows*columns
+	}
+}
+
+// numbered returns the numbers of the rows of at, or of its columns, as ROW and
+// COLUMN give them where a range is an array.
+func (p *fparser) numbered(at frange, down bool) (fval, bool) {
+	n, columns := at.size()
+	first := at.rg.FirstRow
+	var a *array
+	if down {
+		a = p.e.newArray(n, 1, n)
+	} else {
+		n, first = columns, at.rg.FirstColumn
+		a = p.e.newArray(1, n, 1)
+	}
+	if a == nil {
+		return fval{}, false
+	}
+	for i := range a.values {
+		a.values[i] = Value{Kind: Number, Number: float64(first + i + 1)}
+	}
+	return fval{arr: a}, true
+}
+
+// sumProduct computes SUMPRODUCT of args: the sum of the products of the
+// elements of its arrays, each a range or a computation over ranges (ECMA-376
+// Part 1, 18.17.7, SUMPRODUCT; ODF 1.3 Part 4, SUMPRODUCT). An element that is
+// no number counts as 0, and so does TRUE under Excel's rules, where a text
+// alone, no array, is an error.
 //
 // # Corpus evidence
 //
@@ -88,78 +365,56 @@ func (e *formulaEval) elementwise(fn string, i int) bool {
 //   - probe, ods: LibreOffice 26.8.3.1 computes 10 for SUMPRODUCT(ROW(A1:A4)).
 //   - poi/xlsx: spreadsheet/FormulaEvalTestData_Copy.xlsx, saved by Excel,
 //     holds #VALUE! for SUMPRODUCT(G1330:G1330,I1330:I1330), a text and 2.
-func (p *fparser) sumProduct() (fval, bool) {
-	start, outer, meets, arrays := p.pos, p.array, p.meets, p.arrays
-	el := &arrayElement{}
-	p.array, p.meets, p.arrays = el, false, true
-	defer func() { p.array, p.meets, p.arrays = outer, meets, arrays }()
-	var rows, columns int
-	even := true
-	// at computes the product of the elements at row and column.
-	at := func(row, column int) (Value, bool) {
-		if !p.e.live() {
-			return Value{}, false
-		}
-		p.pos, el.row, el.column = start, row, column
-		product := Value{Kind: Number, Number: 1}
-		for i := 0; ; i++ {
-			el.rows, el.columns = 1, 1
-			v, ok := p.comparison()
-			if !ok || el.uneven || p.e.deep != nil {
-				return Value{}, false
-			}
-			if i == 0 {
-				rows, columns = el.rows, el.columns
-			} else if el.rows != rows || el.columns != columns {
-				even = false
-			}
-			switch n := v.v; {
-			case product.Kind == Error:
-			case n.Kind == Error:
-				product = n
-			case n.Kind == Number, n.Kind == Bool && !p.e.doc.ExcelRules:
-				product.Number *= n.Number
-			case n.Kind == Text && p.e.doc.ExcelRules && el.rows == 1 && el.columns == 1:
-				product = Value{Kind: Error, Text: errValue}
-			default:
-				product.Number = 0
-			}
-			if p.eat(")") {
-				return product, true
-			}
-			if !p.eat(",") && !p.eat(";") {
-				return Value{}, false
-			}
-		}
-	}
-	if _, ok := at(0, 0); !ok {
+func (p *fparser) sumProduct(args []fval) (fval, bool) {
+	if len(args) == 0 {
 		return fval{}, false
 	}
-	if !even {
-		return fval{v: Value{Kind: Error, Text: errValue}}, true
+	excel := p.e.doc.ExcelRules
+	matrices, held := make([]*array, len(args)), 1
+	for i, arg := range args {
+		m := p.matrix(arg)
+		if m == nil {
+			return fval{}, false
+		}
+		if m.rows != 1 || m.columns != 1 {
+			held = max(held, m.held())
+		}
+		matrices[i] = m
 	}
-	// The rows past the last in use are alike: one stands for them.
-	used := min(el.used, rows)
-	if columns > maxArrayElements/(used+1) {
-		p.e.why = fmt.Sprintf("its SUMPRODUCT reads more than %d elements", maxArrayElements)
-		return fval{}, false
+	rows, columns := matrices[0].rows, matrices[0].columns
+	for _, m := range matrices {
+		if m.rows != rows || m.columns != columns {
+			return errorValue(errValue), true
+		}
 	}
 	total := 0.0
-	for r := range min(used+1, rows) {
+	for r := range held {
 		times := 1.0
-		if r == used {
-			times = float64(rows - used)
+		if r == held-1 {
+			times = float64(rows - r)
 		}
 		for c := range columns {
-			v, ok := at(r, c)
-			if !ok {
+			if !p.e.live() {
 				return fval{}, false
 			}
-			if v.Kind == Error {
-				return fval{v: v}, true
+			product := 1.0
+			for _, m := range matrices {
+				switch v := m.value(r, c); {
+				case v.Kind == Error:
+					return fval{v: v}, true
+				case v.Kind == Number, v.Kind == Bool && !excel:
+					product = float64(product * v.Number)
+				case v.Kind == Text && excel && rows == 1 && columns == 1:
+					return errorValue(errValue), true
+				default:
+					product = 0
+				}
 			}
-			total += float64(v.Number * times)
+			total += float64(product * times)
 		}
 	}
-	return fval{v: Value{Kind: Number, Number: total}}, true
+	if !numeric.Finite(total) {
+		return errorValue(errNum), true
+	}
+	return numberValue(total), true
 }

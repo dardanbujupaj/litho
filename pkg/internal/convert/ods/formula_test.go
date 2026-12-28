@@ -84,6 +84,9 @@ func TestRead_CachedErrorResults(t *testing.T) {
 			t.Errorf("column %d = %+v, want the error %s", col, c.Value, want)
 		}
 	}
+	if c := cellAt(sh, 0, 0); c == nil || !c.Array || !c.Spread {
+		t.Errorf("the array formula of two cells: %+v", c)
+	}
 	if c := cellAt(sh, 0, 4); c == nil || c.Value.Kind != sheet.Number {
 		t.Errorf("column 4 = %+v, want the number", c)
 	}
@@ -140,6 +143,9 @@ func TestRead_FormulasOfFilteredRows(t *testing.T) {
 			cell(`><table:table-cell table:formula="of:=SUM([.B1:.B2])"`+value))}.bytes())
 	for i, want := range []struct{ hidden, filtered, subtotal, array bool }{{true, true, true, false}, {true, false, false, true}, {}} {
 		row, c := doc.Sheets[0].Rows[i], cellAt(doc.Sheets[0], i, 0)
+		if c != nil && c.Spread {
+			t.Error("the array formula of one cell fills others")
+		}
 		if c == nil || row.Hidden != want.hidden || row.Filtered != want.filtered || c.Subtotal != want.subtotal || c.Array != want.array {
 			t.Errorf("row %d: hidden %v, filtered %v, cell %+v, want %+v", i+1, row.Hidden, row.Filtered, c, want)
 		}

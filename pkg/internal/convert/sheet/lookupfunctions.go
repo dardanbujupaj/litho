@@ -11,6 +11,48 @@ var lookupFunctions = map[string]bool{
 	"HLOOKUP": true, "LOOKUP": true, "MATCH": true, "VLOOKUP": true, "XLOOKUP": true, "XMATCH": true,
 }
 
+// cells are the cells a value is looked up in: those of a range, or the elements
+// of an array at the same place of a sheet of their own.
+type cells struct {
+	frange
+	arr *array
+}
+
+// cellsOf returns the cells of v, false for a value that is none.
+func cellsOf(v fval) (cells, bool) {
+	if v.arr != nil {
+		return cells{frange{rg: Range{LastRow: v.arr.rows - 1, LastColumn: v.arr.columns - 1}}, v.arr}, true
+	}
+	at, ok := v.ref()
+	return cells{frange: at}, ok
+}
+
+// cell returns the value at the row r and the column c of in.
+func (p *fparser) cell(in *cells, r, c int) fval {
+	if in.arr != nil {
+		return in.arr.at(in.rg.FirstRow+r, in.rg.FirstColumn+c)
+	}
+	return p.e.cellIn(&in.frange, r, c, p.depth)
+}
+
+// eachIn calls fn with each cell of in that holds something and its place, until
+// fn returns false.
+func (p *fparser) eachIn(in *cells, fn func(v fval) bool) {
+	if in.arr == nil {
+		p.e.eachCell(&in.frange, p.depth, fn)
+		return
+	}
+	for r := in.rg.FirstRow; r <= in.rg.LastRow; r++ {
+		for c := in.rg.FirstColumn; c <= in.rg.LastColumn; c++ {
+			v := in.arr.at(r, c)
+			v.row, v.col, v.sheet = r+1, c+1, 0
+			if !p.e.live() || !fn(v) {
+				return
+			}
+		}
+	}
+}
+
 // lookupFunction computes the function fn of [lookupFunctions] of args (ECMA-376
 // Part 1, 18.17.7; ODF 1.3 Part 4); false for arguments it does not read.
 //
@@ -26,25 +68,28 @@ func (p *fparser) lookupFunction(fn string, args []fval) (fval, bool) {
 
 // lookedUp is lookupFunction for an evaluation that did not stop.
 func (p *fparser) lookedUp(fn string, args []fval) (fval, bool) {
-	if len(args) < 2 || args[0].rng != nil {
+	if len(args) < 2 || args[0].multiple() {
 		return fval{}, false
 	}
 	x := args[0].v
 	if x.Kind == Error {
 		return fval{v: x}, true
 	}
-	in, ok := args[1].ref()
+	in, ok := cellsOf(args[1])
 	if !ok {
 		return fval{}, false
 	}
 	a := &arguments{e: p.e, list: args}
 	rows, columns := in.size()
 	// line returns the row or the column of in numbered n, from 0.
-	line := func(row bool, n int) frange {
+	line := func(row bool, n int) cells {
+		at := in
 		if row {
-			return frange{in.sheet, Range{FirstRow: in.rg.FirstRow + n, LastRow: in.rg.FirstRow + n, FirstColumn: in.rg.FirstColumn, LastColumn: in.rg.LastColumn}}
+			at.rg.FirstRow, at.rg.LastRow = in.rg.FirstRow+n, in.rg.FirstRow+n
+		} else {
+			at.rg.FirstColumn, at.rg.LastColumn = in.rg.FirstColumn+n, in.rg.FirstColumn+n
 		}
-		return frange{in.sheet, Range{FirstRow: in.rg.FirstRow, LastRow: in.rg.LastRow, FirstColumn: in.rg.FirstColumn + n, LastColumn: in.rg.FirstColumn + n}}
+		return at
 	}
 	switch fn {
 	case "VLOOKUP", "HLOOKUP":
@@ -84,7 +129,7 @@ func (p *fparser) lookedUp(fn string, args []fval) (fval, bool) {
 			if rows > 1 && columns > 1 {
 				return fval{}, false
 			}
-			if to, ok = args[2].ref(); !ok {
+			if to, ok = cellsOf(args[2]); !ok {
 				return fval{}, false
 			}
 		}
@@ -136,7 +181,7 @@ func found(at int) fval {
 // extendedLookup computes XLOOKUP and XMATCH: the first cell of in that equals
 // x, the last one when the search goes backwards, else, when the match mode
 // says so, the next smaller or larger value.
-func (p *fparser) extendedLookup(fn string, x Value, in frange, a *arguments) (fval, bool) {
+func (p *fparser) extendedLookup(fn string, x Value, in cells, a *arguments) (fval, bool) {
 	rows, columns := in.size()
 	if rows > 1 && columns > 1 {
 		return fval{}, false
@@ -165,7 +210,7 @@ func (p *fparser) extendedLookup(fn string, x Value, in frange, a *arguments) (f
 	case fn == "XMATCH":
 		return found(at), true
 	case at == 0 && len(a.list) > 3 && (a.list[3].v.Kind != Empty || a.list[3].row > 0):
-		return a.list[3], a.list[3].rng == nil
+		return a.list[3], !a.list[3].multiple()
 	case at == 0:
 		return errorValue(errNA), true
 	case len(a.list) < 3:
@@ -192,7 +237,7 @@ func (p *fparser) extendedLookup(fn string, x Value, in frange, a *arguments) (f
 
 // cellAt returns the value of the cell at the place at, from 1, of the row or
 // the column in, #N/A for the place 0; false when ok is.
-func (p *fparser) cellAt(in frange, at int, ok bool) (fval, bool) {
+func (p *fparser) cellAt(in cells, at int, ok bool) (fval, bool) {
 	if !ok {
 		return fval{}, false
 	}
@@ -203,15 +248,19 @@ func (p *fparser) cellAt(in frange, at int, ok bool) (fval, bool) {
 	if in.rg.FirstRow == in.rg.LastRow {
 		r, c = 0, at-1
 	}
+	if in.arr != nil && (in.rg.FirstRow+r > in.rg.LastRow || in.rg.FirstColumn+c > in.rg.LastColumn) {
+		// The array of the results is shorter than the one searched.
+		return errorValue(errNA), true
+	}
 	if in.rg.FirstRow+r >= maxRows || in.rg.FirstColumn+c >= maxColumns {
 		return errorValue(errRef), true
 	}
-	return p.e.cellIn(&in, r, c, p.depth), true
+	return p.cell(&in, r, c), true
 }
 
 // placeOf returns the place, from 1, of the cell of v in the row or the
 // column in.
-func placeOf(v fval, in frange) int {
+func placeOf(v fval, in cells) int {
 	return v.row - in.rg.FirstRow + v.col - 1 - in.rg.FirstColumn
 }
 
@@ -236,7 +285,7 @@ func (e *formulaEval) equals(v, x Value) bool {
 // that equals x, 0 for none, x standing for the texts it matches when wild is
 // set and it holds a wildcard. It is false for a text Calc may read as a
 // pattern. An empty value is looked up as 0.
-func (p *fparser) place(x Value, in frange, wild bool) (int, bool) {
+func (p *fparser) place(x Value, in cells, wild bool) (int, bool) {
 	if in.rg.FirstRow != in.rg.LastRow && in.rg.FirstColumn != in.rg.LastColumn {
 		return 0, true
 	}
@@ -250,15 +299,15 @@ func (p *fparser) place(x Value, in frange, wild bool) (int, bool) {
 		}
 		pattern := []rune(strings.ToLower(x.Text))
 		holds = func(v Value) bool { return v.Kind == Text && p.e.like(v.Text, pattern) }
-	} else if c := (criterion{op: "=", v: x}); c.indexed() {
-		index := p.e.index(&in, p.depth)
+	} else if c := (criterion{op: "=", v: x}); in.arr == nil && c.indexed() {
+		index := p.e.index(&in.frange, p.depth)
 		if p.e.deep != nil || p.e.err != nil {
 			return 0, false
 		}
 		if index != nil {
 			at := 0
 			p.e.eachIndexed(index, x, func(r, c int) bool {
-				if v := p.e.cellIn(&in, r, c, p.depth); p.e.deep == nil && holds(v.v) {
+				if v := p.cell(&in, r, c); p.e.deep == nil && holds(v.v) {
 					at = r + c + 1
 				}
 				return at == 0 && p.e.deep == nil
@@ -267,7 +316,7 @@ func (p *fparser) place(x Value, in frange, wild bool) (int, bool) {
 		}
 	}
 	at := 0
-	p.e.eachCell(&in, p.depth, func(v fval) bool {
+	p.eachIn(&in, func(v fval) bool {
 		if holds(v.v) {
 			at = placeOf(v, in)
 		}
@@ -279,7 +328,7 @@ func (p *fparser) place(x Value, in frange, wild bool) (int, bool) {
 // nearest returns the place, from 1, of a cell of in that equals x, or else of
 // the largest one under it when mode is -1 and of the smallest one over it when
 // it is 1, 0 for none: the first, or the last when last is set.
-func (p *fparser) nearest(x Value, in frange, mode int, last bool) (int, bool) {
+func (p *fparser) nearest(x Value, in cells, mode int, last bool) (int, bool) {
 	if x.Kind == Empty {
 		x = Value{Kind: Number}
 	}
@@ -291,7 +340,7 @@ func (p *fparser) nearest(x Value, in frange, mode int, last bool) (int, bool) {
 	}
 	at, exact := 0, false
 	var best Value
-	p.e.eachCell(&in, p.depth, func(v fval) bool {
+	p.eachIn(&in, func(v fval) bool {
 		switch {
 		case p.e.equals(v.v, x):
 			if !exact || last {
@@ -332,7 +381,7 @@ func (p *fparser) nearest(x Value, in frange, mode int, last bool) (int, bool) {
 //     finds "STRING" in the headers INTEGRAL, DOUBLE, BLANK, STRING, REF and
 //     AREA (rows), and 534 in 0, 1, 2, 534, 9999999999, -9999999999, -534, -2
 //     and -1.
-func (p *fparser) match(x Value, in frange, kind int) (int, bool) {
+func (p *fparser) match(x Value, in cells, kind int) (int, bool) {
 	if x.Kind == Empty {
 		return 0, false
 	}
@@ -341,7 +390,7 @@ func (p *fparser) match(x Value, in frange, kind int) (int, bool) {
 	}
 	if kind < 0 {
 		n, known := 0, true
-		p.e.eachCell(&in, p.depth, func(v fval) bool {
+		p.eachIn(&in, func(v fval) bool {
 			if v.v.Kind != x.Kind {
 				return true
 			}
@@ -355,14 +404,22 @@ func (p *fparser) match(x Value, in frange, kind int) (int, bool) {
 		})
 		return n, known
 	}
-	if in.sheet < 0 || in.sheet >= len(p.e.grids) || p.e.grids[in.sheet] == nil {
-		return 0, true
+	var g *grid
+	if in.arr == nil {
+		if in.sheet < 0 || in.sheet >= len(p.e.grids) || p.e.grids[in.sheet] == nil {
+			return 0, true
+		}
+		g = p.e.grids[in.sheet]
 	}
-	// places are the rows, or the columns, that hold something.
-	g := p.e.grids[in.sheet]
+	// The search goes from the place first to end, among the rows of a range
+	// that hold something, its columns, or the elements of an array.
 	down := in.rg.FirstRow != in.rg.LastRow
 	first, end := in.rg.FirstColumn, in.rg.LastColumn+1
-	if down {
+	if g == nil {
+		if down {
+			first, end = in.rg.FirstRow, in.rg.LastRow+1
+		}
+	} else if down {
 		first, end = sort.SearchInts(g.rowOrder, in.rg.FirstRow), sort.SearchInts(g.rowOrder, in.rg.LastRow+1)
 	} else if row := g.rows[in.rg.FirstRow]; row == nil || len(row.Cells) == 0 {
 		return 0, true
@@ -370,8 +427,11 @@ func (p *fparser) match(x Value, in frange, kind int) (int, bool) {
 		end = min(end, row.Cells[len(row.Cells)-1].Column+1)
 	}
 	at := func(i int) int {
-		if down {
+		switch {
+		case down && g != nil:
 			return g.rowOrder[i] - in.rg.FirstRow
+		case down:
+			return i - in.rg.FirstRow
 		}
 		return i - in.rg.FirstColumn
 	}
@@ -392,7 +452,7 @@ func (p *fparser) match(x Value, in frange, kind int) (int, bool) {
 				r, c = 0, r
 			}
 			p.e.reads++
-			v := p.e.cellIn(&in, r, c, p.depth)
+			v := p.cell(&in, r, c)
 			if p.e.deep != nil {
 				return 0, false
 			}

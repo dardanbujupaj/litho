@@ -39,14 +39,14 @@ func recalculatesOnLoad(root *ooxml.Element) bool {
 
 // recalculated returns the formula of the cell at row and col, under
 // models.RecalculateAlways, for the builder to compute, "" for one whose cell
-// keeps its cached result: an array formula and a data table, whose cells
-// hold parts of one result (18.3.1.40 f, t array and dataTable), and a
-// formula past [formulaFits]. It counts those.
+// keeps its cached result: an array formula of several cells and a data table,
+// whose cells hold parts of one result (18.3.1.40 f, t array and dataTable), and
+// a formula past [formulaFits]. It counts those.
 func (w *sheetReader) recalculated(f *ooxml.Element, row, col int) string {
 	r := w.r
 	text := strings.TrimSpace(f.Text)
 	kind := attr(f, "t")
-	if kind == "array" || kind == "dataTable" || !formulaFits(text) {
+	if kind == "array" && spreads(f) || kind == "dataTable" || !formulaFits(text) {
 		r.keptFormulas++
 		return ""
 	}
@@ -54,6 +54,13 @@ func (w *sheetReader) recalculated(f *ooxml.Element, row, col int) string {
 		return text
 	}
 	return w.shared(f, text, row, col)
+}
+
+// spreads reports whether the results of the array formula f fill more than one
+// cell (ECMA-376 Part 1, 18.3.1.40 f, ref).
+func spreads(f *ooxml.Element) bool {
+	rg, ok := rangeRef(attr(f, "ref"))
+	return ok && (rg.FirstRow != rg.LastRow || rg.FirstColumn != rg.LastColumn)
 }
 
 // shared returns the formula of the cell at row and col that shares the
