@@ -610,6 +610,9 @@ func (w *sheetReader) cell(c *ooxml.Element, col int, row *sheet.Row) (sheet.Cel
 			}
 		}
 	}
+	if vm := intAttr(c, "vm", 0); vm > 0 {
+		r.serverFormat(&cell, vm)
+	}
 	if cell.Value.Kind == sheet.Text && (cell.Style == nil || !cell.Style.Align.Wrap) {
 		joinLines(&cell)
 	}

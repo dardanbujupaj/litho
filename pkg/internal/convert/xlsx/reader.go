@@ -92,6 +92,12 @@ type reader struct {
 	// shared are the cells of each shared formula, whose text one of them
 	// holds.
 	shared map[sharedFormula]*sharedCells
+	// metadataFormats are the formats of the value metadata records
+	// ([reader.currencies]), read once metadataRead is set, and serverStyles
+	// the styles made with them.
+	metadataFormats []string
+	metadataRead    bool
+	serverStyles    map[serverStyle]*sheet.Style
 	// sharedLinks are the shared formulas that call HYPERLINK, each with the
 	// cell that holds it.
 	sharedLinks map[sharedFormula]sheet.LinkFormula
