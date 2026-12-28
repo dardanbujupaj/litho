@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T20:07:35Z",
+  "captured_at": "2026-12-28T20:25:38Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -108099,7 +108099,7 @@
             "convert_error": 0,
             "dead_end": 4,
             "dead_end_passes": 0,
-            "missing_fonts_incompatible": 40,
+            "missing_fonts_incompatible": 41,
             "pages_equal": 250,
             "reference_fonts_missing": 49,
             "reference_undrawn": 0
@@ -109663,7 +109663,7 @@
               "text_f1": 0.9806
             },
             "v2FxTestFiles/wordprocessing/bullet/bullet-complex.docx": {
-              "layout": 0.976,
+              "layout": 0.9765,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -128641,13 +128641,13 @@
               "text_f1": 1
             },
             "document/form_footnotes.docx": {
-              "layout": 0.9621,
+              "layout": 0.9619,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
               "strict": 0.6667,
-              "text_f1": 0.9777
+              "text_f1": 0.9767
             },
             "document/headerFooter.docx": {
               "layout": 0.9659,
