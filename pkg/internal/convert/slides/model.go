@@ -82,11 +82,11 @@ type Document struct {
 	// placeholders as they show, and its decorations. A page number field
 	// among them shows the handout page's number.
 	HandoutShapes []*Shape
-	// FirstNumber is the number of the first slide, the slides after it
-	// numbered on from it, hidden ones counted, on their slide number
-	// fields and notes pages (ECMA-376 Part 1, 19.2.1.26 presentation
-	// firstSlideNum); 0 numbers from 1.
-	FirstNumber int
+	// NumberOffset is added to a slide's place in the show, 1 for the
+	// first slide and hidden ones counted, to give the number its slide
+	// number fields and its notes page show: -1 numbers from 0 (ECMA-376
+	// Part 1, 19.2.1.26 presentation firstSlideNum).
+	NumberOffset int
 	// KeepHangulWords keeps a word of Hangul syllables on one line, as
 	// Impress wraps Korean at its spaces alone ([css.Office.KeepHangul]).
 	KeepHangulWords bool

@@ -286,7 +286,7 @@ func TestConvert_Fields(t *testing.T) {
 		}
 	}
 	// A first number numbers the slides on from it, hidden ones counted.
-	doc.FirstNumber = 10
+	doc.NumberOffset = 9
 	first := runs(convert(t, doc, office.Options{}).Pages[0])
 	if len(first) == 0 || first[0].text != "11" {
 		t.Errorf("first number 10: second slide numbered %+v, want 11", first)

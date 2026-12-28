@@ -234,8 +234,12 @@ func TestPresentation_Bookmarks(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("bookmarks %q, want %q", got, want)
 	}
-	if doc.FirstNumber != 10 {
-		t.Errorf("first number %d, want 10", doc.FirstNumber)
+	if doc.NumberOffset != 9 {
+		t.Errorf("number offset %d, want 9", doc.NumberOffset)
+	}
+	files["ppt/presentation.xml"] = strings.Replace(files["ppt/presentation.xml"], `firstSlideNum="10"`, `firstSlideNum="0"`, 1)
+	if doc = loadFiles(t, files); doc.NumberOffset != -1 || doc.Slides[0].Bookmark != "Slide 0: Hello" {
+		t.Errorf("numbered from 0: offset %d, bookmark %q", doc.NumberOffset, doc.Slides[0].Bookmark)
 	}
 }
 

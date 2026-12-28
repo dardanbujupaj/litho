@@ -288,10 +288,7 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 	// from the document's first number, on its slide and on its notes
 	// page alike.
 	numbers := make(map[*Slide]int, len(doc.Slides))
-	first := 1
-	if doc.FirstNumber != 0 {
-		first = doc.FirstNumber
-	}
+	first := 1 + doc.NumberOffset
 	for _, s := range doc.Slides {
 		if s == nil {
 			continue

@@ -61,7 +61,13 @@ var understood = append([]string{nsP, ooxml.NSA, ooxml.NSR, ooxml.NSPic, ooxml.N
 // maxFirstSlideNumber caps the number of the first slide. Anti-DoS guard,
 // not spec-mandated: firstSlideNum is an xsd:int (ECMA-376 Part 1,
 // 19.2.1.26), and the cap keeps every later number within an int on any
-// platform; PowerPoint takes at most 9999. A number below 1 reads as 1.
+// platform; PowerPoint takes 0 to 9999. A number below 0 reads as 0.
+//
+// # Corpus evidence
+//
+//   - govdocs/pptx: 474/474854.pptx and 543/543963.pptx number from 0:
+//     PowerPoint names their first slide "Slide 0" in the outline and
+//     prints 0 on the second's, whose first slide shows its number.
 const maxFirstSlideNumber = 1_000_000
 
 // The default slide and notes sizes when presentation.xml sets none
@@ -234,11 +240,9 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		subject = cp.Description
 	}
 	doc.Meta = typeset.Metadata{Title: cp.Title, Author: cp.Creator, Subject: subject, Keywords: cp.Keywords, Lang: cmp.Or(cp.Language, defaultTextLang(r.defaultText))}
-	first := 1
 	if n, ok := intAttr(root, "firstSlideNum"); ok {
-		first = min(max(n, 1), maxFirstSlideNumber)
+		doc.NumberOffset = min(max(n, 0), maxFirstSlideNumber) - 1
 	}
-	doc.FirstNumber = first
 	sections := sectionsOf(root)
 	prevSection := -1
 	r.slideAt = map[string]int{}
@@ -273,7 +277,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 			}
 			return nil, nil, nil, err
 		}
-		s.Bookmark = bookmark(first+len(doc.Slides), s.Title)
+		s.Bookmark = bookmark(1+doc.NumberOffset+len(doc.Slides), s.Title)
 		if sec, ok := sections[attr(id, "id")]; ok {
 			s.Section, s.SectionStart = sec.name, sec.index != prevSection
 			prevSection = sec.index
