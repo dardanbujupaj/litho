@@ -71,7 +71,7 @@ var unicodeSymbols = map[string]*[224]rune{
 }
 
 // webdingsUnicode holds the characters of Webdings ([unicodeSymbols]).
-var webdingsUnicode = [224]rune{
+var webdingsUnicode = [224]rune{ //nolint:dupl // a table of 224 characters, as the other fonts' are, not repeated code
 	0x0000, 0x1f577, 0x1f578, 0x1f572, 0x1f576, 0x1f3c6, 0x1f396, 0x1f587,
 	0x1f5e8, 0x1f5e9, 0x1f5f0, 0x1f5f1, 0x1f336, 0x1f397, 0x0000, 0x0000,
 	0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
@@ -103,7 +103,7 @@ var webdingsUnicode = [224]rune{
 }
 
 // wingdingsUnicode holds the characters of Wingdings ([unicodeSymbols]).
-var wingdingsUnicode = [224]rune{
+var wingdingsUnicode = [224]rune{ //nolint:dupl // a table of 224 characters, as the other fonts' are, not repeated code
 	0x0000, 0x0000, 0x0000, 0x2701, 0x1f453, 0x1f56d, 0x1f56e, 0x1f56f,
 	0x0000, 0x2706, 0x0000, 0x0000, 0x1f4ea, 0x1f4eb, 0x1f4ec, 0x1f4ed,
 	0x1f5c0, 0x1f5c1, 0x1f5ce, 0x1f5cf, 0x1f5d0, 0x1f5c4, 0x231b, 0x1f5ae,
@@ -135,7 +135,7 @@ var wingdingsUnicode = [224]rune{
 }
 
 // wingdings2Unicode holds the characters of Wingdings 2 ([unicodeSymbols]).
-var wingdings2Unicode = [224]rune{
+var wingdings2Unicode = [224]rune{ //nolint:dupl // a table of 224 characters, as the other fonts' are, not repeated code
 	0x0000, 0x1f58a, 0x1f58b, 0x1f58c, 0x0000, 0x0000, 0x0000, 0x1f57e,
 	0x0000, 0x1f5c5, 0x1f5c6, 0x1f5c7, 0x1f5c8, 0x1f5c9, 0x1f5ca, 0x1f5cb,
 	0x1f5cc, 0x1f5cd, 0x1f4cb, 0x1f5d1, 0x1f5d4, 0x1f5b5, 0x1f5b6, 0x1f5b7,
@@ -167,7 +167,7 @@ var wingdings2Unicode = [224]rune{
 }
 
 // wingdings3Unicode holds the characters of Wingdings 3 ([unicodeSymbols]).
-var wingdings3Unicode = [224]rune{
+var wingdings3Unicode = [224]rune{ //nolint:dupl // a table of 224 characters, as the other fonts' are, not repeated code
 	0x0000, 0x2b60, 0x2b62, 0x2b61, 0x2b63, 0x2b66, 0x2b67, 0x2b69,
 	0x2b68, 0x2b70, 0x2b72, 0x2b71, 0x2b73, 0x2b76, 0x2b78, 0x2b7b,
 	0x2b7d, 0x2b64, 0x2b65, 0x2b6a, 0x2b6c, 0x2b6b, 0x2b6d, 0x2b4d,
