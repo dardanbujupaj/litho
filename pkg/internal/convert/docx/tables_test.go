@@ -127,6 +127,32 @@ func TestTables_LegacyIndent(t *testing.T) {
 	}
 }
 
+// TestTables_SpacedGrid takes the cell spacing out of the grid's columns
+// before Word 2013, and adds it to them from its mode on.
+func TestTables_SpacedGrid(t *testing.T) {
+	t.Parallel()
+	body := `<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/><w:tblCellSpacing w:w="20" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>` +
+		`<w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid>` +
+		`<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>`
+	for _, tc := range []struct {
+		mode string
+		want [3]float64
+	}{{"14", [3]float64{47, 48, 47}}, {"15", [3]float64{50, 50, 50}}} {
+		settings := `<w:settings ` + nsDecl + `><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="` + tc.mode + `"/></w:compat></w:settings>`
+		cols := find(build(t, body, styled(map[string]string{"word/settings.xml": settings})).root, func(n *layout.Node) bool {
+			return n.Kind == layout.Element && n.Style.Display == css.TableColumn
+		})
+		if len(cols) != 3 {
+			t.Fatalf("mode %s: %d columns", tc.mode, len(cols))
+		}
+		for i, c := range cols {
+			if c.Style.Width != css.Pts(tc.want[i]) {
+				t.Errorf("mode %s: column %d is %v wide, want %v", tc.mode, i, c.Style.Width, tc.want[i])
+			}
+		}
+	}
+}
+
 // TestTables_CentredWiderThanColumn checks that a centred table wider than
 // its column reaches past both margins alike, and that a narrower one, and
 // one in a cell, keep the automatic margins.

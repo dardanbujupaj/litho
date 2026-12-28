@@ -807,6 +807,9 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 		d.placeBandTable(tbl, tp.floating, shift, width)
 	}
 	shares := gridShares(grid, *tableSt, d.settings.compat)
+	if spaced && d.settings.compat < 15 {
+		grid = spacedGrid(grid, *tp.cellSpacing)
+	}
 	for i, g := range grid {
 		cs := d.blockOf()
 		cs.Display = css.TableColumn
@@ -1105,6 +1108,36 @@ func endsWithTableMark(tc *ooxml.Element) bool {
 		prev, last = last, k
 	}
 	return last != nil && prev != nil && last.Is(w, "p") && prev.Is(w, "tbl") && emptyParagraph(last) && last.Child(w, "pPr").Child(w, "numPr") == nil
+}
+
+// spacedGrid returns the widths that the cells of a table whose cells stand
+// spacing apart (17.4.44 tblCellSpacing) take of the columns of grid before
+// Word 2013: the space around a cell comes out of its column, and that along the
+// table's sides, twice as wide, out of the first and the last one, so that
+// the table is as wide as its grid. From Word 2013's mode the spaces add to
+// the grid ([document.spaceCells]).
+//
+// # Corpus evidence
+//
+//   - govdocs/docx 633/633495.docx: under a cell spacing of 15 twips Word
+//     prints the texts of columns of 1720 and 417 twips 85.2 and 20.8 points
+//     apart, the grid's 86 less 0.75 and 20.85, and wraps a title of 223
+//     points over a grid of 230.
+//   - govdocs/docx 629/629327.docx: the columns of a table spaced alike
+//     print on its grid.
+func spacedGrid(grid []float64, spacing float64) []float64 {
+	out := make([]float64, len(grid))
+	for i, g := range grid {
+		sides := 2.0
+		if i == 0 {
+			sides++
+		}
+		if i == len(grid)-1 {
+			sides++
+		}
+		out[i] = max(g-float64(sides*spacing), 0)
+	}
+	return out
 }
 
 // gridShares returns each grid column's share of the grid's width when the
