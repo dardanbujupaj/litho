@@ -154,7 +154,7 @@ func (d *document) noteCall(s *story, c *ooxml.Element, st *css.Style, sink *inl
 	ns := &story{part: part, inNote: true, note: mark, noteID: bodyID, noteBack: "#" + callID}
 	d.nested++
 	restore := d.comments.apart()
-	content := d.finish(d.blocks(ns, nil, body, depth+noteLevels), false)
+	content := d.finish(d.blocks(ns, nil, body, depth+noteLevels), true)
 	restore()
 	d.nested--
 	noteBody := &layout.Node{Kind: layout.Element, Style: d.blockStyle(), Role: "Note", Children: content}

@@ -274,6 +274,28 @@ func TestSpacing_AutomaticSpacingInACell(t *testing.T) {
 	}
 }
 
+// TestSpacing_AutomaticSpacingOpensNoNote leaves out the automatic spacing
+// before the first of two paragraphs of a footnote.
+func TestSpacing_AutomaticSpacingOpensNoNote(t *testing.T) {
+	t.Parallel()
+	auto := `<w:p><w:pPr><w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>`
+	notes := `<w:footnotes ` + nsDecl + `><w:footnote w:id="1">` + auto + auto + `</w:footnote></w:footnotes>`
+	b := build(t, `<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>`, map[string]string{"word/footnotes.xml": notes})
+	calls := find(b.root, func(n *layout.Node) bool { return n.Footnote != nil })
+	if len(calls) != 1 {
+		t.Fatalf("%d footnote calls", len(calls))
+	}
+	ps := role(calls[0].Footnote, "P")
+	if len(ps) != 2 {
+		t.Fatalf("%d paragraphs", len(ps))
+	}
+	for i, want := range []float64{0, 14} {
+		if got := ps[i].Style.Margin[css.Top].Value; got != want {
+			t.Errorf("paragraph %d spaced %v before, want %v", i, got, want)
+		}
+	}
+}
+
 // TestParagraphs_HiddenMarkEndsAControl joins the last paragraph of a
 // content control, its mark hidden, to the paragraph after the control: a
 // page break it holds leaves no empty line on the next page.

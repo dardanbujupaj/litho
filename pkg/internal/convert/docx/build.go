@@ -382,8 +382,8 @@ const maxNesting = limits.MaxWalkDepth
 // Automatic spacing follows Word where it departs from the 14 points
 // [spacingOf] gives (17.3.1.33 leaves the amount to the application, as
 // HTML would space the paragraph): none before the first paragraph of the
-// document or of a table cell, which flowStart marks, none after the last
-// paragraph of a cell, which [document.table] leaves out, and none between
+// document, of a table cell or of a note, which flowStart marks, none after
+// the last paragraph of a cell, which [document.table] leaves out, and none between
 // two items of one list, as HTML gives a list item no margin.
 //
 // The paragraphs' styles are shared: a paragraph whose spacing or borders
@@ -404,6 +404,8 @@ const maxNesting = limits.MaxWalkDepth
 //   - poi/docx document/drawing.docx: the last of three paragraphs of a
 //     cell, spaced automatically, ends the cell at its text: the row of the
 //     next table starts there.
+//   - govdocs/docx 502/502911.docx: a footnote whose first paragraph is
+//     spaced automatically starts right under the rule above it.
 //   - poi/docx document/delins.docx: the items of one list, spaced
 //     automatically, follow each other at their line pitch, 13.75 points
 //     of Times New Roman 10; 14 points more separate the last item of a
