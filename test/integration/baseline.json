@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T19:17:21Z",
+  "captured_at": "2026-12-28T19:47:41Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -7851,7 +7851,7 @@
             "274/274496.pptx": "unscored: the reference draws ArialRoundedMTBold, which no fixture font draws as it does; pages 48 against 48, text F1 0.969, link recall 1.000, layout 0.959, strict 0.688, outline recall 0.979",
             "288/288847.pptx": "unscored: the reference draws Garamond, Garamond-Bold, which no fixture font draws as it does",
             "299/299763.pptx": "unscored: the reference draws Impact, MS-PGothic, which no fixture font draws as it does",
-            "320/320163.pptx": "unscored: the reference draws ArialUnicodeMS, Calibri, which no fixture font draws as it does; pages 27 against 27, text F1 0.953, link recall 1.000, layout 0.960, strict 0.741, outline recall 0.963",
+            "320/320163.pptx": "unscored: the reference draws ArialUnicodeMS, Calibri, which no fixture font draws as it does; pages 27 against 27, text F1 0.953, link recall 1.000, layout 0.961, strict 0.778, outline recall 0.963",
             "346/346596.pptx": "unscored: the reference draws MT-Extra, which no fixture font draws as it does",
             "358/358558.pptx": "unscored: the reference draws ArialUnicodeMS, which no fixture font draws as it does",
             "369/369956.pptx": "unscored: the reference draws ArialUnicodeMS, PalatinoLinotype-Bold, PalatinoLinotype-BoldItalic, PalatinoLinotype-Italic, PalatinoLinotype-Roman, which no fixture font draws as it does",
@@ -9159,7 +9159,7 @@
               "text_f1": 1
             },
             "247/247738.rtf": {
-              "layout": 0.7429,
+              "layout": 0.7428,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -9267,7 +9267,7 @@
               "text_f1": 0.9922
             },
             "354/354826.rtf": {
-              "layout": 0.9635,
+              "layout": 0.9634,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -16205,7 +16205,7 @@
               "text_f1": 1
             },
             "ooxmlexport/2129393649.docx": {
-              "layout": 0.9531,
+              "layout": 0.9532,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -16286,7 +16286,7 @@
               "text_f1": 1
             },
             "ooxmlexport/Cool15788_symbolContentControl.docx": {
-              "layout": 0.923,
+              "layout": 0.9256,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -18221,7 +18221,7 @@
               "text_f1": 1
             },
             "ooxmlexport/fdo78384.docx": {
-              "layout": 0.9948,
+              "layout": 0.9956,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -58172,7 +58172,7 @@
               "text_f1": 1
             },
             "rtfimport/165333.rtf": {
-              "layout": 0.9559,
+              "layout": 0.9519,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -58685,7 +58685,7 @@
               "text_f1": 1
             },
             "rtfimport/n823675.rtf": {
-              "layout": 0.7958,
+              "layout": 0.8282,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -65144,7 +65144,7 @@
               "text_f1": 1
             },
             "chart2/column-style.xlsx": {
-              "layout": 0.911,
+              "layout": 0.8765,
               "link_recall": 1,
               "missing_words": 2,
               "outline_recall": 1,
@@ -65261,7 +65261,7 @@
               "text_f1": 1
             },
             "chart2/fdo54361.xlsx": {
-              "layout": 0.9557,
+              "layout": 0.9502,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -74037,7 +74037,7 @@
               "text_f1": 1
             },
             "breaks-symbols": {
-              "layout": 0.9499,
+              "layout": 0.95,
               "link_recall": 1,
               "missing_words": 3,
               "outline_recall": 1,
@@ -109339,7 +109339,7 @@
               "text_f1": 0.9726
             },
             "v2FxTestFiles/wordprocessing/O12_templates/Fax1_TP10072673.dotx": {
-              "layout": 0.9633,
+              "layout": 0.9635,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -109420,7 +109420,7 @@
               "text_f1": 0.7052
             },
             "v2FxTestFiles/wordprocessing/O12_templates/OrielLetter_TP10192748.dotx": {
-              "layout": 0.9274,
+              "layout": 0.9272,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -110068,7 +110068,7 @@
               "text_f1": 0.9957
             },
             "v2FxTestFiles/wordprocessing/hyperlink/632399964516872542_1.docx": {
-              "layout": 0.8142,
+              "layout": 0.8144,
               "link_recall": 1,
               "missing_words": 18,
               "outline_recall": 0.8571,
@@ -122508,7 +122508,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/asSources/spreadsheet/Styles.xlsx": {
-              "layout": 0.9756,
+              "layout": 0.9782,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -122625,7 +122625,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/NoExtDataB1.xlsx": {
-              "layout": 0.9654,
+              "layout": 0.9652,
               "link_recall": 1,
               "missing_words": 4,
               "outline_recall": 1,
@@ -122697,22 +122697,22 @@
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/FitnessMen_TP10193649.xltx": {
-              "layout": 0.7942,
+              "layout": 0.8737,
               "link_recall": 1,
-              "missing_words": 7,
+              "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0,
-              "text_f1": 0.8728
+              "strict": 0.5,
+              "text_f1": 0.8885
             },
             "v2FxTestFiles/spreadsheet/O12_templates/FitnessWomen_TP10193648.xltx": {
-              "layout": 0.8014,
+              "layout": 0.8866,
               "link_recall": 1,
-              "missing_words": 14,
+              "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0,
-              "text_f1": 0.9491
+              "strict": 0.25,
+              "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/GraphPaper_TP10193274.xltx": {
               "layout": 0.9786,
@@ -122778,7 +122778,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/spreadsheet/O12_templates/StatusReportforProjectSponsors_TP10204408.xltx": {
-              "layout": 0.8816,
+              "layout": 0.8835,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -128641,7 +128641,7 @@
               "text_f1": 1
             },
             "document/form_footnotes.docx": {
-              "layout": 0.9654,
+              "layout": 0.9621,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -134272,12 +134272,12 @@
               "text_f1": 1
             },
             "slideshow/aascu.org_hbcu_leadershipsummit_cooper_.pptx": {
-              "layout": 0.9809,
+              "layout": 0.9888,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0.6875,
+              "strict": 0.8125,
               "text_f1": 0.9987
             },
             "slideshow/backgrounds.pptx": {
@@ -142095,7 +142095,7 @@
               "text_f1": 1
             },
             "spreadsheet/47813.xlsx": {
-              "layout": 0.9483,
+              "layout": 0.9668,
               "link_recall": 1,
               "missing_words": 31,
               "outline_recall": 1,
