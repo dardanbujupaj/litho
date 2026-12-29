@@ -12,8 +12,9 @@ import (
 )
 
 // rowsPerContextCheck is how many device rows run between two checks of the
-// context. A row costs at most the canvas width times (maxBoxTaps+1)² reads, so
-// 32 rows keeps cancellation prompt without a check per pixel.
+// context. A row costs at most the canvas width times (maxBoxTaps+1)² taps on
+// each of three sample grids, the image's and two masks', so 32 rows keeps
+// cancellation prompt without a check per pixel.
 const rowsPerContextCheck = 32
 
 // Params says where and how an image is painted.
@@ -75,7 +76,8 @@ func (p *Params) checkClip(dst *surface.Canvas) error {
 
 // Masks are the transparency an image's dictionary adds to its colour.
 type Masks struct {
-	// SMask is the /SMask plane ([SoftMask]), or nil.
+	// SMask is the /SMask plane ([SoftMask]), the image's own opacity in its
+	// place ([OwnAlpha]), or nil.
 	SMask *Alpha
 	// Matte is the soft mask's /Matte converted to sRGB on 0 to 1, or nil.
 	// Set it only when the colour still holds the preblended samples
@@ -93,9 +95,9 @@ type source struct {
 	stride, ch int
 }
 
-// newSource wraps img for sampling. A Gray or RGBA image, which is what the
-// decoder returns, is read in place; any other is copied once into RGBA. Only
-// colour is read: transparency comes from [Masks].
+// newSource wraps img for sampling. A Gray, RGBA or NRGBA image, which is
+// what the decoder returns, is read in place; any other is copied once into
+// RGBA. Only colour is read: transparency comes from [Masks].
 func newSource(img image.Image) source {
 	switch m := img.(type) {
 	case *image.Gray:
@@ -122,8 +124,15 @@ func (s *source) rgb(i, j int) (float32, float32, float32) {
 }
 
 // Draw paints img onto dst under p, made transparent by masks. img is the
-// decoder's reading of an image XObject (ISO 32000-1, 8.9.5). A matrix that
-// maps the unit square to a line or a point paints nothing.
+// decoder's reading of an image XObject (ISO 32000-1, 8.9.5). An img with
+// empty bounds, or a matrix that maps the unit square to a line or a point,
+// paints nothing.
+//
+// Draw returns an error wrapping [ErrBadMask] for a plane with a side that is
+// not positive or too few values, or for a Matte without three components or
+// without an SMask, and one wrapping [ErrBadClip] for a clip that does not fit
+// dst. When ctx ends it returns an error wrapping ctx's, and dst may be partly
+// painted.
 func Draw(ctx context.Context, dst *surface.Canvas, img image.Image, masks Masks, p Params) error {
 	b := img.Bounds()
 	if b.Empty() {
@@ -166,10 +175,15 @@ func Draw(ctx context.Context, dst *surface.Canvas, img image.Image, masks Masks
 	return job.run(ctx, dst, p)
 }
 
-// DrawStencil paints an image mask, given as its plane, in the fill colour r, g, b (sRGB on
-// 0 to 1) under p (ISO 32000-1, 8.9.6.2): the mask's opaque samples take the
-// colour, its transparent ones leave dst as it is. p.Interpolate is the
-// mask's /Interpolate.
+// DrawStencil paints an image mask in the fill colour r, g, b (sRGB on 0 to 1)
+// under p (ISO 32000-1, 8.9.6.2). mask is its plane ([StencilMask]): opaque
+// samples take the colour, transparent ones leave dst as it is. The mask's
+// /Interpolate is read from p.Interpolate, not from mask.
+//
+// DrawStencil returns an error wrapping [ErrBadMask] for a mask with a side
+// that is not positive or too few values, and one wrapping [ErrBadClip] for a
+// clip that does not fit dst. When ctx ends it returns an error wrapping
+// ctx's, and dst may be partly painted.
 func DrawStencil(ctx context.Context, dst *surface.Canvas, mask *Alpha, r, g, b float32, p Params) error {
 	if err := mask.valid(); err != nil {
 		return err
