@@ -105,6 +105,10 @@ func TestSynthesizedBoxNoRotate(t *testing.T) {
 	if got := box(0, -90); !rectNear(got, [4]float64{-4, 16, 20, 40}) {
 		t.Errorf("text at /Rotate -90: ink %v, want [-4 16 20 40]", got)
 	}
+	// An angle /Rotate may not state turns no page.
+	if got := box(0, 45); !rectNear(got, [4]float64{20, 16, 44, 40}) {
+		t.Errorf("text at /Rotate 45: ink %v, want [20 16 44 40]", got)
+	}
 	// A NoRotate link turns the same way about its own corner.
 	if got := box(1, 90); !rectNear(got, [4]float64{17.5, 37.5, 42.5, 52.5}) {
 		t.Errorf("NoRotate link at /Rotate 90: ink %v, want [17.5 37.5 42.5 52.5]", got)

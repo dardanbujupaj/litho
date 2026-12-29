@@ -224,10 +224,11 @@ func (ic icon) caret() {
 // noRotateBox returns box turned about pivot as a page turned by rotate
 // degrees clockwise draws a NoRotate annotation (ISO 32000-1, 12.5.3, Table
 // 165): upright on the turned page, which in default user space is the box
-// turned rotate degrees counterclockwise. rotate is a multiple of 90.
+// turned rotate degrees counterclockwise. A rotate that is no multiple of 90
+// (Table 30) turns no page, as the renderer reads it.
 func noRotateBox(box geom.Rect, pivot geom.Point, rotate int) geom.Rect {
 	rotate = ((rotate % 360) + 360) % 360
-	if rotate == 0 {
+	if rotate%90 != 0 || rotate == 0 {
 		return box
 	}
 	sin, cos := detmath.Sincos(float64(rotate) * math.Pi / 180)
