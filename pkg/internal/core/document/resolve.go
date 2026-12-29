@@ -1787,7 +1787,7 @@ func scanIndirectObjects(ctx context.Context, r io.ReaderAt, size int64) (map[in
 }
 
 // recordIndirectObjectOffsets finds every "N G obj" header inside chunk that
-// starts a line or the chunk, and records its absolute offset (baseOffset +
+// starts a line or the file, and records its absolute offset (baseOffset +
 // local index) in entries. N and G are non-negative decimal integers separated
 // by single spaces, followed by the literal "obj" keyword and a whitespace
 // character or the end of the chunk. Malformed candidates are skipped, and of
@@ -1814,6 +1814,11 @@ func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int
 		}
 		i, ok := numberBefore(chunk, gen)
 		if !ok || i > 0 && chunk[i-1] != '\n' && chunk[i-1] != '\r' {
+			continue
+		}
+		// A later chunk may start inside the object number: "7 0 obj" of
+		// "17 0 obj". The chunk before holds the header whole.
+		if i == 0 && baseOffset > 0 {
 			continue
 		}
 		objNum, _ := readDecimal(chunk, i)

@@ -117,6 +117,11 @@ func (d *Document) rebuildXRef(ctx context.Context) error {
 
 		chunk := buf[:n]
 		for m, ok := nextObjHeader(chunk, 0); ok; m, ok = nextObjHeader(chunk, m[1]) {
+			// The chunk may start inside the object number: "7 0 obj" of
+			// "17 0 obj". The chunk before holds the header whole.
+			if m[0] == 0 && filePos > 0 {
+				continue
+			}
 			absOffset := filePos + int64(m[0])
 
 			// ISO 32000-1, Annex C, Table C.1 holds an object and a
