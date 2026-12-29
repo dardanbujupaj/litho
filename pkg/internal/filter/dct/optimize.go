@@ -240,12 +240,12 @@ type seqComp struct {
 // coefficients.
 func walkSequential(ctx context.Context, data []byte, v visitor) ([32]byte, error) {
 	var sum [32]byte
-	h := sha256.New()
+	h := &digest{h: sha256.New(), buf: make([]byte, 0, digestBufferLen)}
 	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
 		return sum, fmt.Errorf("%w: no start-of-image marker", errNotOptimizable)
 	}
 	v.segment(data[:2])
-	hashBytes(h, 'S', data[:2])
+	h.bytes('S', data[:2])
 	var (
 		frame    *seqFrame
 		dc, ac   [4]*huffman
@@ -271,10 +271,10 @@ func walkSequential(ctx context.Context, data []byte, v visitor) ([32]byte, erro
 				return sum, fmt.Errorf("%w: no scan", errNotOptimizable)
 			}
 			v.segment(data[p : p+2])
-			hashBytes(h, 'S', data[p:p+2])
+			h.bytes('S', data[p:p+2])
 			v.trailer(data[p+2:])
-			hashBytes(h, 'T', data[p+2:])
-			copy(sum[:], h.Sum(nil))
+			h.bytes('T', data[p+2:])
+			h.sum(&sum)
 			return sum, nil
 		}
 		if p+4 > len(data) {
@@ -318,7 +318,7 @@ func walkSequential(ctx context.Context, data []byte, v visitor) ([32]byte, erro
 			if frame == nil {
 				return sum, fmt.Errorf("%w: scan before frame", errNotOptimizable)
 			}
-			hashBytes(h, 'S', seg)
+			h.bytes('S', seg)
 			v.segment(seg)
 			v.scan(scans, seg)
 			end, err := walkScan(ctx, data, p+2+length, frame, body, interval, &dc, &ac, v, h)
@@ -334,19 +334,61 @@ func walkSequential(ctx context.Context, data []byte, v visitor) ([32]byte, erro
 			// a reserved marker: nothing this re-coder vouches for.
 			return sum, fmt.Errorf("%w: marker 0x%02X", errNotOptimizable, m)
 		}
-		hashBytes(h, 'S', seg)
+		h.bytes('S', seg)
 		v.segment(seg)
 		p += 2 + length
 	}
 }
 
-// hashBytes adds a tagged, length-prefixed byte string to h.
-func hashBytes(h hash.Hash, tag byte, b []byte) {
-	var hdr [9]byte
-	hdr[0] = tag
-	binary.BigEndian.PutUint64(hdr[1:], uint64(len(b)))
-	h.Write(hdr[:])
-	h.Write(b)
+// digestBufferLen is how many bytes a [digest] collects before it hashes
+// them.
+const digestBufferLen = 1024
+
+// digest hashes what a walk reads with SHA-256. A walk adds a few bytes for
+// every symbol: they collect in buf, since handing each to h, an interface,
+// would allocate for it.
+type digest struct {
+	h   hash.Hash
+	buf []byte
+}
+
+// room hashes the collected bytes when buf has no place for n more.
+func (d *digest) room(n int) {
+	if len(d.buf) > cap(d.buf)-n {
+		d.flush()
+	}
+}
+
+// flush hashes the collected bytes.
+func (d *digest) flush() {
+	d.h.Write(d.buf)
+	d.buf = d.buf[:0]
+}
+
+// bytes adds a tagged, length-prefixed byte string.
+func (d *digest) bytes(tag byte, b []byte) {
+	d.room(9)
+	d.buf = binary.BigEndian.AppendUint64(append(d.buf, tag), uint64(len(b)))
+	d.flush()
+	d.h.Write(b)
+}
+
+// dc adds the quantized DC coefficient of a block.
+func (d *digest) dc(value int) {
+	d.room(9)
+	d.buf = binary.BigEndian.AppendUint64(append(d.buf, 'D'), uint64(value)) //nolint:gosec // Two's complement bits, hashed rather than read as a size.
+}
+
+// symbol adds one symbol and its additional bits.
+func (d *digest) symbol(tag, sym byte, extra uint16) {
+	d.room(4)
+	d.buf = binary.BigEndian.AppendUint16(append(d.buf, tag, sym), extra)
+}
+
+// sum writes the digest of everything added into out.
+func (d *digest) sum(out *[32]byte) {
+	d.flush()
+	d.h.Sum(out[:0])
 }
 
 // parseSeqFrame reads a sequential start-of-frame segment (T.81, B.2.2).
@@ -449,7 +491,7 @@ func walkScan(
 	interval int,
 	dc, ac *[4]*huffman,
 	v visitor,
-	h hash.Hash,
+	h *digest,
 ) (int, error) {
 	if len(hdr) < 1 {
 		return 0, fmt.Errorf("%w: scan header", errNotOptimizable)
@@ -538,7 +580,7 @@ func walkScan(
 // walkBlock walks the symbols of one block of a sequential scan (T.81,
 // F.2.2.1 and F.2.2.2), the block of the scan's component comp, whose DC
 // prediction is pred (F.2.1.3.1).
-func walkBlock(r *strictBits, dcT, acT *huffman, s seqScanComp, comp int, pred *int, v visitor, h hash.Hash) error {
+func walkBlock(r *strictBits, dcT, acT *huffman, s seqScanComp, comp int, pred *int, v visitor, h *digest) error {
 	t, err := dcT.decodeStrict(r)
 	if err != nil {
 		return err
@@ -552,10 +594,7 @@ func walkBlock(r *strictBits, dcT, acT *huffman, s seqScanComp, comp int, pred *
 	}
 	*pred += extendDC(int(t), extra)
 	v.dc(comp, s.dc, *pred)
-	var dcHash [9]byte
-	dcHash[0] = 'D'
-	binary.BigEndian.PutUint64(dcHash[1:], uint64(*pred)) //nolint:gosec // Two's complement bits, hashed rather than read as a size.
-	h.Write(dcHash[:])
+	h.dc(*pred)
 	acSlot := s.ac
 	for k := 1; k < 64; {
 		rs, err := acT.decodeStrict(r)
@@ -566,7 +605,7 @@ func walkBlock(r *strictBits, dcT, acT *huffman, s seqScanComp, comp int, pred *
 		switch {
 		case size == 0 && run == 0:
 			v.ac(acSlot, rs, 0, 0)
-			hashSymbol(h, 'A', rs, 0)
+			h.symbol('A', rs, 0)
 			return nil
 		case size == 0 && run == 15:
 			k += 16
@@ -574,7 +613,7 @@ func walkBlock(r *strictBits, dcT, acT *huffman, s seqScanComp, comp int, pred *
 				return fmt.Errorf("%w: run past the block", errNotOptimizable)
 			}
 			v.ac(acSlot, rs, 0, 0)
-			hashSymbol(h, 'A', rs, 0)
+			h.symbol('A', rs, 0)
 			continue
 		case size == 0 || size > maxACSize:
 			return fmt.Errorf("%w: AC symbol 0x%02X", errNotOptimizable, rs)
@@ -588,57 +627,52 @@ func walkBlock(r *strictBits, dcT, acT *huffman, s seqScanComp, comp int, pred *
 			return err
 		}
 		v.ac(acSlot, rs, extra, size)
-		hashSymbol(h, 'A', rs, extra)
+		h.symbol('A', rs, extra)
 		k++
 	}
 	return nil
 }
 
-// hashSymbol adds one symbol and its additional bits to h.
-func hashSymbol(h hash.Hash, tag, sym byte, extra uint16) {
-	h.Write(binary.BigEndian.AppendUint16([]byte{tag, sym}, extra))
-}
-
 // strictBits reads entropy-coded data (T.81, F.1.2.3) and fails, rather
-// than reading zeros, past the marker that ends it.
+// than reading zeros, past the marker that ends it. acc holds the bits read
+// ahead of the ones consumed, n of them, most significant first, and zeros
+// below them; pos is the next byte to read.
 type strictBits struct {
 	data []byte
 	pos  int
-	cur  byte
-	left int
+	acc  uint32
+	n    int
 }
 
-// bit reads one bit.
-func (r *strictBits) bit() (int, error) {
-	if r.left == 0 {
-		if r.pos >= len(r.data) {
-			return 0, fmt.Errorf("%w: scan data ends early", errNotOptimizable)
-		}
+// fill reads bytes ahead until acc holds more than 24 bits, stopping before
+// a marker and at the end of the data.
+func (r *strictBits) fill() {
+	for r.n <= 24 && r.pos < len(r.data) {
 		b := r.data[r.pos]
 		if b == 0xFF {
 			if r.pos+1 >= len(r.data) || r.data[r.pos+1] != 0x00 {
-				return 0, fmt.Errorf("%w: scan data ends early", errNotOptimizable)
+				return
 			}
 			r.pos += 2
 		} else {
 			r.pos++
 		}
-		r.cur, r.left = b, 8
+		r.acc |= uint32(b) << (24 - r.n)
+		r.n += 8
 	}
-	r.left--
-	return int(r.cur>>r.left) & 1, nil
 }
 
 // bits reads n bits, at most 16, most significant first.
 func (r *strictBits) bits(n int) (uint16, error) {
-	var v uint16
-	for range n {
-		b, err := r.bit()
-		if err != nil {
-			return 0, err
+	if r.n < n {
+		r.fill()
+		if r.n < n {
+			return 0, fmt.Errorf("%w: scan data ends early", errNotOptimizable)
 		}
-		v = v<<1 | uint16(b) //nolint:gosec // b is 0 or 1.
 	}
+	v := uint16(r.acc >> (32 - n)) //nolint:gosec // At most 16 bits.
+	r.acc <<= n
+	r.n -= n
 	return v, nil
 }
 
@@ -646,7 +680,11 @@ func (r *strictBits) bits(n int) (uint16, error) {
 // may precede a marker, and returns the marker's position, failing when a
 // byte of data comes first.
 func (r *strictBits) atMarker() (int, error) {
-	r.left = 0
+	// A whole byte read ahead is data no unit used.
+	if r.n >= 8 {
+		return 0, fmt.Errorf("%w: data after the last unit", errNotOptimizable)
+	}
+	r.acc, r.n = 0, 0
 	p := r.pos
 	for p+1 < len(r.data) && r.data[p] == 0xFF && r.data[p+1] == 0xFF {
 		p++
@@ -686,16 +724,26 @@ func (r *strictBits) end() (int, error) {
 
 // decodeStrict reads one value (T.81, F.2.2.3, DECODE) from a strict reader.
 func (h *huffman) decodeStrict(r *strictBits) (byte, error) {
-	code := 0
-	for l := 1; l <= maxCodeLength; l++ {
-		b, err := r.bit()
-		if err != nil {
-			return 0, err
-		}
-		code = code<<1 | b
-		if h.maxCode[l] >= 0 && code <= h.maxCode[l] {
+	if r.n < maxCodeLength {
+		r.fill()
+	}
+	if v, size := h.next(r.acc, r.n); size != 0 {
+		r.acc <<= size
+		r.n -= size
+		return v, nil
+	}
+	// The code is longer than lookBits or than the bits held, or there is
+	// none.
+	for l := 1; l <= min(maxCodeLength, r.n); l++ {
+		// A length with no code has a maxCode of -1.
+		if code := int(r.acc >> (32 - l)); code <= h.maxCode[l] { // fits int: at most 16 bits
+			r.acc <<= l
+			r.n -= l
 			return h.values[h.valPtr[l]+code-h.minCode[l]], nil
 		}
+	}
+	if r.n < maxCodeLength {
+		return 0, fmt.Errorf("%w: scan data ends early", errNotOptimizable)
 	}
 	return 0, fmt.Errorf("%w: invalid Huffman code", errNotOptimizable)
 }
