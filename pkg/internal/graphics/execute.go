@@ -643,10 +643,13 @@ func (m *Machine) UnparsedForms() []UnparsedForm {
 	return m.unparsedForms
 }
 
-func handleSaveState(_ context.Context, m *Machine, state *State, _ content.Operation) {
+func handleSaveState(_ context.Context, m *Machine, _ *State, _ content.Operation) {
 	// A shallow copy keeps the frames apart: every slice and pointer the
-	// state holds is replaced, never edited in place (see [State]).
-	m.Stack = append(m.Stack, *state)
+	// state holds is replaced, never edited in place (see [State]). An append
+	// of the current state would copy it twice, through a temporary.
+	n := len(m.Stack)
+	m.Stack = slices.Grow(m.Stack, 1)[:n+1]
+	m.Stack[n] = m.Stack[n-1]
 }
 
 func handleRestoreState(_ context.Context, m *Machine, _ *State, _ content.Operation) {

@@ -127,13 +127,14 @@ func (m *Machine) resolveColorSpace(ctx context.Context, name ast.PdfName) Color
 // is false for a Pattern space's base, which shall not itself be a Pattern
 // space (8.7.3.3); that also bounds the recursion to one level.
 func (m *Machine) describeColorSpace(ctx context.Context, obj ast.PdfObject, allowPattern bool) ColorSpace {
+	// Object keeps obj, not v: boxing v again would allocate on every cs.
 	switch v := obj.(type) {
 	case ast.PdfName:
 		cs := familyColorSpace(string(v))
 		if cs.Family == FamilyPattern && !allowPattern {
 			return ColorSpace{}
 		}
-		cs.Object = v
+		cs.Object = obj
 		return cs
 	case ast.PdfArray:
 		if len(v) == 0 {
@@ -143,7 +144,7 @@ func (m *Machine) describeColorSpace(ctx context.Context, obj ast.PdfObject, all
 		if err != nil {
 			return ColorSpace{}
 		}
-		cs := ColorSpace{Family: string(family), Object: v}
+		cs := ColorSpace{Family: string(family), Object: obj}
 		switch cs.Family {
 		case FamilyDeviceGray, FamilyCalGray, FamilyIndexed, FamilySeparation:
 			cs.Components = 1
@@ -246,15 +247,20 @@ func (m *Machine) initialColor(ctx context.Context, cs ColorSpace) Color {
 	case FamilyLab:
 		// L* ranges over [0, 100] and a*, b* over /Range, default
 		// [-100 100 -100 100] (8.6.5.4, Table 65).
-		if lo, hi, ok := m.rangeBound(ctx, cs, 0); ok && len(c.Components) == 3 {
+		rng := m.colorRange(ctx, cs)
+		if lo, hi, ok := rangeBound(rng, 0); ok && len(c.Components) == 3 {
 			c.Components[1] = clamp(0, lo, hi)
 		}
-		if lo, hi, ok := m.rangeBound(ctx, cs, 1); ok && len(c.Components) == 3 {
+		if lo, hi, ok := rangeBound(rng, 1); ok && len(c.Components) == 3 {
 			c.Components[2] = clamp(0, lo, hi)
 		}
 	case FamilyICCBased:
+		if len(c.Components) == 0 {
+			break
+		}
+		rng := m.colorRange(ctx, cs)
 		for i := range c.Components {
-			if lo, hi, ok := m.rangeBound(ctx, cs, i); ok {
+			if lo, hi, ok := rangeBound(rng, i); ok {
 				c.Components[i] = clamp(0, lo, hi)
 			}
 		}
@@ -262,32 +268,41 @@ func (m *Machine) initialColor(ctx context.Context, cs ColorSpace) Color {
 	return c
 }
 
-// rangeBound reads pair i of a Lab dictionary's or ICCBased stream's /Range.
-func (m *Machine) rangeBound(ctx context.Context, cs ColorSpace, i int) (lo, hi float64, ok bool) {
+// colorRange resolves a Lab dictionary's or ICCBased stream's /Range, nil when
+// there is none to read.
+func (m *Machine) colorRange(ctx context.Context, cs ColorSpace) ast.PdfArray {
 	def, isArray := cs.Object.(ast.PdfArray)
 	if !isArray || len(def) < 2 {
-		return 0, 0, false
+		return nil
 	}
 	var dict ast.PdfDict
 	switch cs.Family {
 	case FamilyLab:
 		d, err := document.ResolveDict(ctx, m.Doc, m.resolvable(def[1]))
 		if err != nil {
-			return 0, 0, false
+			return nil
 		}
 		dict = d
 	case FamilyICCBased:
 		s, err := document.ResolveStream(ctx, m.Doc, m.resolvable(def[1]))
 		if err != nil {
-			return 0, 0, false
+			return nil
 		}
 		dict = s.Dict
 	}
 	if dict == nil {
-		return 0, 0, false
+		return nil
 	}
 	rng, err := document.ResolveArray(ctx, m.Doc, m.resolvable(dict["Range"]))
-	if err != nil || len(rng) < 2*i+2 {
+	if err != nil {
+		return nil
+	}
+	return rng
+}
+
+// rangeBound reads pair i of a /Range array.
+func rangeBound(rng ast.PdfArray, i int) (lo, hi float64, ok bool) {
+	if len(rng) < 2*i+2 {
 		return 0, 0, false
 	}
 	lo, okLo := document.Number(rng[2*i])
@@ -314,7 +329,18 @@ func clamp(v, lo, hi float64) float64 {
 // The pattern's [Color.PatternType] is left for the caller to resolve, since
 // it needs the machine's resources.
 func colorFromOperands(current Color, operands []ast.PdfObject) Color {
+	numbers := 0
+	for _, operand := range operands {
+		if _, ok := document.Number(operand); ok {
+			numbers++
+		}
+	}
+	// Sized once, and nil when there is no number. The state keeps the slice,
+	// so each operator has its own.
 	var vals []float64
+	if numbers > 0 {
+		vals = make([]float64, 0, numbers)
+	}
 	var pattern string
 	for _, operand := range operands {
 		switch v := operand.(type) {
