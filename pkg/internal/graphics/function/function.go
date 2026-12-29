@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/graphics/postscript"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // Bounds on the untrusted sizes a function object declares.
@@ -240,7 +241,7 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 	}
 	total := 1
 	for _, s := range sizes {
-		n := int(s)
+		n := numeric.ClampInt(s, 0, maxSampleCount+1)
 		if n < 1 {
 			return fmt.Errorf("%w: /Size entry %v is not positive", ErrMalformed, s)
 		}
@@ -462,29 +463,34 @@ func (f *Function) Eval(inputs []float64) ([]float64, error) {
 }
 
 // evalSampled interpolates the sample table. Multilinear interpolation over m
-// inputs visits 2^m corners; a tint transform has one input, so the common case
-// is the two-corner line.
+// inputs visits 2^m corners; a Separation tint transform has one input, so the
+// common case is the two-corner line.
 func (f *Function) evalSampled(inputs []float64) []float64 {
 	m := len(inputs)
 	lo := make([]int, m)
 	frac := make([]float64, m)
+	// free marks the inputs with more than one grid point. A corner on the far
+	// side of any other input weighs nothing, so only the corners of free are
+	// visited: at most maxSampleCount, however many inputs /Domain declares.
+	var free uint
 	for i, x := range inputs {
 		e := interpolate(x, f.domain[2*i], f.domain[2*i+1], f.encode[2*i], f.encode[2*i+1])
 		e = clamp(e, 0, float64(f.size[i]-1))
-		lo[i] = int(math.Floor(e))
-		if lo[i] > f.size[i]-2 {
-			lo[i] = max(f.size[i]-2, 0)
-		}
+		// e is NaN when the /Encode range overflows a float64.
+		lo[i] = numeric.ClampInt(math.Floor(e), 0, max(f.size[i]-2, 0))
 		frac[i] = e - float64(lo[i])
+		if f.size[i] > 1 {
+			free |= 1 << uint(i) // at most maxInputs (32) bits
+		}
 	}
 
 	out := make([]float64, f.outputs)
-	for corner := 0; corner < 1<<m; corner++ {
+	for corner := uint(0); ; corner = (corner - free) & free {
 		weight := 1.0
 		idx := 0
 		stride := 1
 		for i := range m {
-			bit := (corner >> uint(i)) & 1
+			bit := int((corner >> uint(i)) & 1) // fits int: 0 or 1
 			pos := min(lo[i]+bit, f.size[i]-1)
 			if bit == 1 {
 				weight *= frac[i]
@@ -494,11 +500,13 @@ func (f *Function) evalSampled(inputs []float64) []float64 {
 			idx += pos * stride
 			stride *= f.size[i]
 		}
-		if weight == 0 {
-			continue
+		if weight != 0 {
+			for j := range f.outputs {
+				out[j] += float64(weight * f.samples[idx*f.outputs+j])
+			}
 		}
-		for j := range f.outputs {
-			out[j] += float64(weight * f.samples[idx*f.outputs+j])
+		if corner == free {
+			break
 		}
 	}
 
