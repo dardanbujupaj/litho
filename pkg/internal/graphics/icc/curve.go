@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // maxCurveEntries bounds a sampled curve. It is an anti-DoS guard, not
@@ -126,7 +127,12 @@ func readCurve(b []byte) (curve, int, error) {
 	return nil, 0, fmt.Errorf("%w: curve of type %q", ErrUnsupported, b[:4])
 }
 
-// clamp01 clamps x to 0 to 1.
+// clamp01 clamps x to 0 to 1, and reads a NaN as 0: a curve or a table turns
+// the value into an index, and the integer a NaN converts to depends on the
+// platform.
 func clamp01(x float64) float64 {
-	return min(max(x, 0), 1)
+	if !numeric.Positive(x) {
+		return 0
+	}
+	return min(x, 1)
 }
