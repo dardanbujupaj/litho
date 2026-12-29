@@ -477,11 +477,7 @@ func synthPoly(ctx context.Context, doc *document.Document, dict ast.PdfDict, su
 	}
 	pts := points(v)
 	if subtype == "Polygon" {
-		var p geom.Path
-		p.MoveTo(pts[0])
-		for _, pt := range pts[1:] {
-			p.LineTo(pt)
-		}
+		p := polyline(pts)
 		p.Close()
 		d.add(p, paintFillStroke)
 		return d, true
@@ -494,13 +490,10 @@ func synthPoly(ctx context.Context, doc *document.Document, dict ast.PdfDict, su
 	firstLen := detmath.Hypot(pts[1].X-pts[0].X, pts[1].Y-pts[0].Y)
 	lastLen := detmath.Hypot(pts[len(pts)-1].X-pts[len(pts)-2].X, pts[len(pts)-1].Y-pts[len(pts)-2].Y)
 	firstSize, lastSize := min(endingScale*d.width, firstLen/2), min(endingScale*d.width, lastLen/2)
-	var p geom.Path
-	p.MoveTo(first.Apply(geom.Point{X: endingShorten(startStyle, firstSize)}))
-	for _, pt := range pts[1 : len(pts)-1] {
-		p.LineTo(pt)
-	}
-	p.LineTo(last.Apply(geom.Point{X: lastLen - endingShorten(endStyle, lastSize)}))
-	d.add(p, paintStroke)
+	// The path keeps pts, and nothing below reads them: its ends move in place.
+	pts[0] = first.Apply(geom.Point{X: endingShorten(startStyle, firstSize)})
+	pts[len(pts)-1] = last.Apply(geom.Point{X: lastLen - endingShorten(endStyle, lastSize)})
+	d.add(polyline(pts), paintStroke)
 	d.ending(first, startStyle, geom.Point{}, -firstSize)
 	d.ending(last, endStyle, geom.Point{X: lastLen}, lastSize)
 	return d, true
@@ -532,13 +525,7 @@ func synthInk(ctx context.Context, doc *document.Document, dict ast.PdfDict) (dr
 		if len(v) < 2 || len(v)%2 != 0 {
 			continue
 		}
-		pts := points(v)
-		var p geom.Path
-		p.MoveTo(pts[0])
-		for _, pt := range pts[1:] {
-			p.LineTo(pt)
-		}
-		d.add(p, paintStroke)
+		d.add(polyline(points(v)), paintStroke)
 	}
 	return d, true, nil
 }
@@ -1112,6 +1099,17 @@ func points(v []float64) []geom.Point {
 		out[i] = geom.Point{X: v[2*i], Y: v[2*i+1]}
 	}
 	return out
+}
+
+// polyline returns the open path through pts, at least one, which keeps pts as
+// its points. Both its arrays are sized once, the steps with room for a Close.
+func polyline(pts []geom.Point) geom.Path {
+	ops := make([]geom.Op, len(pts), len(pts)+1)
+	ops[0] = geom.MoveTo
+	for i := 1; i < len(ops); i++ {
+		ops[i] = geom.LineTo
+	}
+	return geom.Path{Ops: ops, Pts: pts}
 }
 
 // segmentFrame returns the rotation and translation that maps (along,
