@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
 // Spool keeps the raw bytes of streams in a temp file instead of memory. A
@@ -163,7 +164,12 @@ func (b Blob) Bytes(ctx context.Context) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	buf := make([]byte, b.n) // fits int: n is the length of a slice Put was given
+	// Write bounds no blob, so one can pass int on a 32-bit platform.
+	size := intconv.Clamp(b.n)
+	if int64(size) != b.n {
+		return nil, fmt.Errorf("reading the spool file: a blob of %d bytes does not fit in memory", b.n)
+	}
+	buf := make([]byte, size)
 	if b.n == 0 {
 		return buf, nil
 	}
