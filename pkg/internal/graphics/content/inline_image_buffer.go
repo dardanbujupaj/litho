@@ -99,12 +99,13 @@ func (b *veraBuffer) moveTo(at int) {
 // guard, not spec-mandated: an object after an EI is read once for each EI
 // that white space and the object follow, which only a crafted stream does in
 // its image data, and past the bound the check reads no more than the first
-// byte of the object.
+// byte of the object. Nor does it of an object that starts past the window,
+// after a longer run of white space and comments.
 func (r *inlineImages) objectEnd(pos, q int) int {
-	if r.objectBudget <= 0 {
+	window := min(len(r.data), pos+veraObjectWindow)
+	if r.objectBudget <= 0 || q >= window {
 		return q + 1
 	}
-	window := min(len(r.data), pos+veraObjectWindow)
 	p := newParser(r.data[q:window], readOptions{}, false).WithOffsetTracking()
 	end := window
 	tok, err := p.Peek(0)
