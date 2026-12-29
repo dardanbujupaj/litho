@@ -134,7 +134,7 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 			return nil, false
 		}
 		// Equal gammas, the common case, share their powers.
-		if c > 0 && gm == gammas[c-1] {
+		if c > 0 && gm == gammas[c-1] { //nolint:gosec // c is above zero here.
 			cs.gamma[c] = cs.gamma[c-1]
 			continue
 		}

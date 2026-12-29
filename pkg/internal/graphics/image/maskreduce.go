@@ -271,8 +271,8 @@ func accumulateMaskRow(sums []uint64, row []byte, width, bpc, kx int, lut *[256]
 // a wider one is read packed, more slowly, to the same sums.
 const maxUnpackedRow = 1 << 20
 
-// unpackBuffer returns the buffer [unpackRow] unpacks rows of samples
-// samples of bpc bits into, nil for rows it leaves as they are.
+// unpackBuffer returns the buffer [unpackRow] unpacks a row into, one byte for
+// each of its samples of bpc bits, or nil for rows it leaves as they are.
 func unpackBuffer(samples int64, bpc int) []byte {
 	if bpc >= 8 || samples > maxUnpackedRow {
 		return nil
