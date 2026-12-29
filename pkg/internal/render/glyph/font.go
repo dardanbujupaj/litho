@@ -188,6 +188,9 @@ const (
 // program, and what it read of it and of the font dictionary. A file repeats a
 // font dictionary, over one program and one /CIDToGIDMap stream, for a few
 // bytes each.
+//
+// The names of the post table count whether or not they were read, for every
+// font but an embedded Type 0 one, whose codes select glyph IDs.
 func (f *Font) size() int64 {
 	n := int64(fontBytes) + 2*int64(len(f.cidToGID))
 	if f.prog == nil {
@@ -196,6 +199,9 @@ func (f *Font) size() int64 {
 	n += int64(f.prog.size())
 	if t := f.prog.sfnt(); t != nil {
 		n += cmapEntryBytes * int64(len(t.unicode)+len(t.symbol)+len(t.mac))
+		if f.kind != kindType0 || f.source != SourceEmbedded {
+			n += t.postSize()
+		}
 	}
 	return n
 }

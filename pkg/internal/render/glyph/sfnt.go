@@ -2,6 +2,7 @@ package glyph
 
 import (
 	"context"
+	"math"
 	"slices"
 	"sync"
 
@@ -139,6 +140,35 @@ func (t *sfntTables) read(ctx context.Context, st truetype.CmapSubtable, keep fu
 		return nil
 	}
 	return kept
+}
+
+const (
+	// postNameBytes is one entry of the map of [postNames]: its share of the
+	// map's slots, and a short name.
+	postNameBytes = 60
+	// standardNames is how many glyph names a post table can use without
+	// holding them, those of the standard Macintosh order (OpenType
+	// specification, post table).
+	standardNames = 258
+	// minPostName is what a post table spends on a name of its own: two bytes
+	// of index, one of length, and two of text, since single bytes tell only
+	// 256 names apart.
+	minPostName = 5
+)
+
+// postSize estimates the bytes the map of [postNames] can take, from the
+// length of the post table alone: the names are read when a glyph needs them,
+// after the cache counted the font.
+func (t *sfntTables) postSize() int64 {
+	records, err := truetype.ParseTableDirectory(t.data)
+	if err != nil {
+		return 0
+	}
+	post, err := truetype.TableData(t.data, records, "post")
+	if err != nil {
+		return 0
+	}
+	return postNameBytes * int64(min(standardNames+len(post)/minPostName, math.MaxUint16))
 }
 
 // postNames reads the glyph names of data's post table, none when it does not
