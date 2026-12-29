@@ -32,78 +32,84 @@ func floorHalf(v int) int {
 	return v >> 1
 }
 
+// lift97 is one lifting step of Equation (F-7): from every second value of w,
+// the first and last apart, it takes c times the sum of its two neighbours.
+func lift97(w []float32, c float32) {
+	for ; len(w) >= 3; w = w[2:] {
+		w[1] -= float32(c * (w[0] + w[2]))
+	}
+}
+
+// extend is 1D_EXTR (T.800, F.3.7) over e, a line between the [extension]
+// samples on each side that it fills. The line starts at index i0 and has two
+// samples or more.
+func extend[T int32 | float32](e []T, i0 int) {
+	n := len(e) - 2*extension
+	i1 := i0 + n
+	line := e[extension : extension+n]
+	for j := range extension {
+		e[j] = line[pseo(i0-extension+j, i0, i1)-i0]
+		e[extension+n+j] = line[pseo(i1+j, i0, i1)-i0]
+	}
+}
+
 // sr53 is 1D_SR with the 5-3 reversible filter (T.800, F.3.6 to F.3.8.1): it
-// reconstructs the signal of indices [i0, i0 + len(s)) in place. ext is
-// scratch space of at least len(s) + 2*extension values.
-func sr53(s []int32, i0 int, ext []int32) {
-	n := len(s)
+// reconstructs in place the signal of indices [i0, i0 + len(e) - 2*extension),
+// held in e from e[extension] on. The values on each side are scratch space.
+func sr53(e []int32, i0 int) {
+	n := len(e) - 2*extension
 	if n == 0 {
 		return
 	}
 	if n == 1 {
 		if i0&1 == 1 {
-			s[0] /= 2
+			e[extension] /= 2
 		}
 		return
 	}
-	i1 := i0 + n
-	// ext[j] holds index i0 - extension + j.
-	e := ext[:n+2*extension]
-	for j := range e {
-		e[j] = s[pseo(i0-extension+j, i0, i1)-i0]
-	}
-	at := func(i int) *int32 { return &e[i-i0+extension] }
+	extend(e, i0)
+	// e[first] holds index 2*floor(i0/2), and e[last] index 2*floor(i1/2).
+	first := extension - i0&1
+	last := first + 2*(floorHalf(i0+n)-floorHalf(i0))
 	// F-5 on the even indices, then F-6 on the odd ones.
-	for k := floorHalf(i0); k < floorHalf(i1)+1; k++ {
-		*at(2 * k) -= (*at(2*k - 1) + *at(2*k + 1) + 2) >> 2
+	for w := e[first-1 : last+2]; len(w) >= 3; w = w[2:] {
+		w[1] -= (w[0] + w[2] + 2) >> 2
 	}
-	for k := floorHalf(i0); k < floorHalf(i1); k++ {
-		*at(2*k + 1) += (*at(2 * k) + *at(2*k + 2)) >> 1
+	for w := e[first : last+1]; len(w) >= 3; w = w[2:] {
+		w[1] += (w[0] + w[2]) >> 1
 	}
-	copy(s, e[extension:extension+n])
 }
 
 // sr97 is 1D_SR with the 9-7 irreversible filter (T.800, F.3.6 to F.3.8.2):
-// it reconstructs the signal of indices [i0, i0 + len(s)) in place. ext is
-// scratch space of at least len(s) + 2*extension values.
-func sr97(s []float32, i0 int, ext []float32) {
-	n := len(s)
+// it reconstructs in place the signal of indices
+// [i0, i0 + len(e) - 2*extension), held in e from e[extension] on. The values
+// on each side are scratch space.
+func sr97(e []float32, i0 int) {
+	n := len(e) - 2*extension
 	if n == 0 {
 		return
 	}
 	if n == 1 {
 		if i0&1 == 1 {
-			s[0] /= 2
+			e[extension] /= 2
 		}
 		return
 	}
-	i1 := i0 + n
-	e := ext[:n+2*extension]
-	for j := range e {
-		e[j] = s[pseo(i0-extension+j, i0, i1)-i0]
-	}
-	at := func(i int) *float32 { return &e[i-i0+extension] }
-	h0, h1 := floorHalf(i0), floorHalf(i1)
+	extend(e, i0)
+	// e[first] holds index 2*floor(i0/2), and e[last] index 2*floor(i1/2).
+	first := extension - i0&1
+	last := first + 2*(floorHalf(i0+n)-floorHalf(i0))
 	// The six steps of Equation (F-7), each over the range F.3.8.2 gives it.
-	for k := h0 - 1; k < h1+2; k++ {
-		*at(2 * k) *= liftK
+	for j := first - 2; j <= last+2; j += 2 {
+		e[j] *= liftK
 	}
-	for k := h0 - 2; k < h1+2; k++ {
-		*at(2*k + 1) *= 1 / liftK
+	for j := first - 3; j <= last+3; j += 2 {
+		e[j] *= 1 / liftK
 	}
-	for k := h0 - 1; k < h1+2; k++ {
-		*at(2 * k) -= float32(liftDelta * (*at(2*k - 1) + *at(2*k + 1)))
-	}
-	for k := h0 - 1; k < h1+1; k++ {
-		*at(2*k + 1) -= float32(liftGamma * (*at(2 * k) + *at(2*k + 2)))
-	}
-	for k := h0; k < h1+1; k++ {
-		*at(2 * k) -= float32(liftBeta * (*at(2*k - 1) + *at(2*k + 1)))
-	}
-	for k := h0; k < h1; k++ {
-		*at(2*k + 1) -= float32(liftAlpha * (*at(2 * k) + *at(2*k + 2)))
-	}
-	copy(s, e[extension:extension+n])
+	lift97(e[first-3:last+4], liftDelta)
+	lift97(e[first-2:last+3], liftGamma)
+	lift97(e[first-1:last+2], liftBeta)
+	lift97(e[first:last+1], liftAlpha)
 }
 
 // plane holds the coefficients of one tile-component in the arrangement the
@@ -123,7 +129,9 @@ type plane struct {
 // low-pass coefficients at even coordinates and high-pass ones at odd; here
 // each row, then each column, is interleaved into scratch space, filtered by
 // 1D_SR, and written back in order, which is HOR_SR (F.3.4) then VER_SR
-// (F.3.5) on the interleaved array.
+// (F.3.5) on the interleaved array. Adjacent columns are copied out and back
+// together, a row at a time, since a column read alone misses the cache at
+// every sample.
 //
 // HOR_SR filters each row apart from the others, and VER_SR each column, so
 // workers share the rows of a pass, then its columns, each with scratch space
@@ -136,22 +144,31 @@ func reconstructLevel(ctx context.Context, p *plane, x0, y0, x1, y1, lw, lh int)
 	return reconstruct(ctx, p.floats, p.stride, x0, y0, x1-x0, y1-y0, lw, lh, sr97)
 }
 
+// columnBlock is the most columns a worker copies out of the plane at once,
+// and maxBlockValues the most values their extended lines hold together, 1 MiB:
+// columns too long for that are taken fewer at a time, down to one.
+const (
+	columnBlock    = 8
+	maxBlockValues = 1 << 18
+)
+
 // reconstruct is [reconstructLevel] over the values s of a plane of the given
 // stride, with sr the 1D_SR of the level's filter.
-func reconstruct[T int32 | float32](ctx context.Context, s []T, stride, x0, y0, w, h, lw, lh int, sr func([]T, int, []T)) error {
-	n := max(w, h)
+func reconstruct[T int32 | float32](ctx context.Context, s []T, stride, x0, y0, w, h, lw, lh int, sr func([]T, int)) error {
 	nw := workersFor(h, int64(w)*int64(h))
 	err := forEach(ctx, nw, nw, func(_, k int) error {
-		line := make([]T, n)
-		ext := make([]T, n+2*extension)
+		ext := make([]T, w+2*extension)
+		line := ext[extension : extension+w]
 		for y := share(k, h, nw); y < share(k+1, h, nw); y++ {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			row := s[y*stride : y*stride+w]
-			spread(row, line[:w], x0, lw)
-			sr(line[:w], x0, ext)
-			copy(row, line[:w])
+			for j := range line {
+				line[j] = row[deinterleaved(j, x0, lw)]
+			}
+			sr(ext, x0)
+			copy(row, line)
 		}
 		return nil
 	})
@@ -160,40 +177,44 @@ func reconstruct[T int32 | float32](ctx context.Context, s []T, stride, x0, y0, 
 	}
 	nw = workersFor(w, int64(w)*int64(h))
 	return forEach(ctx, nw, nw, func(_, k int) error {
-		line := make([]T, n)
-		ext := make([]T, n+2*extension)
-		col := make([]T, h)
-		for x := share(k, w, nw); x < share(k+1, w, nw); x++ {
+		x, end := share(k, w, nw), share(k+1, w, nw)
+		pitch := h + 2*extension // from one extended column to the next in ext
+		block := max(1, min(columnBlock, end-x, maxBlockValues/pitch))
+		ext := make([]T, block*pitch) // fits int: one pitch, or at most maxBlockValues
+		for ; x < end; x += block {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			cols := min(block, end-x)
 			for y := range h {
-				col[y] = s[y*stride+x]
+				from := deinterleaved(y, y0, lh) * stride
+				for c, v := range s[from+x : from+x+cols] {
+					ext[c*pitch+extension+y] = v
+				}
 			}
-			spread(col, line[:h], y0, lh)
-			sr(line[:h], y0, ext)
+			for c := range cols {
+				sr(ext[c*pitch:(c+1)*pitch], y0)
+			}
 			for y := range h {
-				s[y*stride+x] = line[y]
+				row := s[y*stride+x : y*stride+x+cols]
+				for c := range row {
+					row[c] = ext[c*pitch+extension+y]
+				}
 			}
 		}
 		return nil
 	})
 }
 
-// spread interleaves src, its nlow low-pass coefficients followed by its
-// high-pass ones, into dst for a signal starting at index i0: even indices
-// take low-pass coefficients in order, odd ones high-pass (F.3.3).
-func spread[T int32 | float32](src, dst []T, i0, nlow int) {
-	lo, hi := 0, nlow
-	for j := range dst {
-		if (i0+j)&1 == 0 {
-			dst[j] = src[lo]
-			lo++
-		} else {
-			dst[j] = src[hi]
-			hi++
-		}
+// deinterleaved returns where sample j of a line starting at index i0 lies
+// before 2D_INTERLEAVE (F.3.3), its nlow low-pass coefficients followed by its
+// high-pass ones: even indices take low-pass coefficients in order, odd ones
+// high-pass.
+func deinterleaved(j, i0, nlow int) int {
+	if (i0+j)&1 == 0 {
+		return j >> 1
 	}
+	return nlow + j>>1
 }
 
 // share returns where worker k of nw starts on n rows or columns, k*n/nw,
