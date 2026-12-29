@@ -620,7 +620,7 @@ func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targe
 	if checkFormat {
 		p.WithFormatChecking().WithViolationCap(limits.MaxViolationsPerRule)
 	}
-	obj, err := p.ParseObject(ctx)
+	obj, err := parseWhole(ctx, p)
 	if err != nil && checkFormat && ctx.Err() == nil && errors.Is(err, parser.ErrObjectTooLarge) {
 		// As for an uncompressed object (see [Document.parseNormalObject]):
 		// the findings recorded before the bound stand for the object, and
@@ -636,6 +636,22 @@ func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targe
 	}
 	d.recordIntegerOverflows(targetObjNum, p.IntegerOverflows)
 	return obj, p.Held(), nil
+}
+
+// parseWhole parses the object p stands at, and fails with ctx's error when ctx
+// has ended. A parse ctx ends inside a value can close the dictionary holding
+// it at the entries read so far, as it does for a damaged value, and return
+// that with no error: cached, the cut object would stand for the whole one in
+// every later resolution.
+func parseWhole(ctx context.Context, p *parser.Parser) (ast.PdfObject, error) {
+	obj, err := p.ParseObject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return obj, nil
 }
 
 // slotFor returns the header index of the object to extract. It trusts the
@@ -1964,7 +1980,7 @@ func (d *Document) parseNormalObject(ctx context.Context, ref ast.PdfIndirectRef
 		p.WithFormatChecking().WithViolationCap(limits.MaxViolationsPerRule)
 	}
 
-	obj, err := p.ParseObject(ctx)
+	obj, err := parseWhole(ctx, p)
 	if err != nil {
 		// Record the header findings even though the body did not parse. A
 		// failed parse is never cached, so every later resolution of this
