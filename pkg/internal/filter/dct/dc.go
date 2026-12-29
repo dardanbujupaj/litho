@@ -40,13 +40,17 @@ type DC struct {
 // eighth of its size in each direction. A subsampled component's block
 // covers as many pixels as it does in the full image.
 //
-// The decoder holds two bytes a block and a component for the coefficients
-// and one for the reduced planes, never the full image: maxSamples caps the
-// blocks of every component together, and a frame that declares more blocks
-// than its coded data could hold ([minBitsPerBlock]) fails with [ErrLimit]
-// before anything is allocated. A progressive frame's AC scans are skipped
-// unread. It tolerates the damage [Decode] does and fails as it does on a
-// coding it lacks.
+// The decoder holds three bytes a block of each component, two for the
+// coefficient and one for the reduced plane, beside the samples it returns,
+// and never the full image. maxSamples caps the blocks of every component
+// together. A frame past it, or one that declares more blocks than its coded
+// data could hold ([minBitsPerBlock]), fails with [ErrLimit] before anything
+// is allocated. A progressive frame's AC scans are skipped unread.
+//
+// It tolerates the damage [Decode] does, but takes no stated height: a frame
+// keeps the lines it declares. Data it cannot read fails with
+// [ErrMalformed], a coding it lacks with [ErrUnsupported], and a cancelled
+// ctx with the context's error.
 func DecodeDC(ctx context.Context, data []byte, colorTransform int, maxSamples int64) (DC, error) {
 	d := &decoder{data: data, maxSamples: maxSamples, dcOnly: true}
 	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
@@ -76,7 +80,7 @@ func (d *decoder) dcFrame() error {
 		return fmt.Errorf("%w: %dx%d image of %d blocks for %d bytes", ErrLimit, d.width, d.height, blocks, len(d.data))
 	}
 	for _, c := range d.comps {
-		c.coeffs = make([]int16, c.bw*c.bh) // fits int: at most maxSamples blocks, checked above
+		c.coeffs = make([]int16, c.bw*c.bh) // fits int: bw, bh <= 8193 (16-bit frame size / 8, padded to whole MCUs)
 	}
 	return nil
 }

@@ -106,7 +106,8 @@ var (
 	}
 )
 
-// table returns the code table of s.
+// table returns the code table of s. The table shares s.values, which must
+// not be modified.
 func (s huffSpec) table() *codeTable {
 	t := &codeTable{counts: s.counts, values: s.values}
 	t.assignCodes()

@@ -7,13 +7,15 @@ var (
 	// ErrMalformed indicates data that breaks the syntax of ITU-T T.81.
 	ErrMalformed = errors.New("malformed JPEG data")
 
-	// ErrUnsupported indicates a coding T.81 defines that this decoder does
-	// not implement: lossless, arithmetic or hierarchical coding, or samples
-	// other than 8 bits.
+	// ErrUnsupported indicates a coding this decoder does not implement:
+	// lossless, arithmetic or hierarchical coding, a second frame, samples
+	// other than 8 bits, or a component count other than 1, 3 or 4.
 	ErrUnsupported = errors.New("unsupported JPEG coding")
 
-	// ErrLimit indicates data that exceeds one of this package's anti-DoS
-	// limits.
+	// ErrLimit indicates a frame past one of this package's anti-DoS limits:
+	// more samples than the sample cap, or for [DecodeDC] more blocks; more
+	// blocks than its data holds bits, for [DecodeDC] and [NewRowDecoder];
+	// or more coefficients than an int counts.
 	ErrLimit = errors.New("JPEG data exceeds a decoding limit")
 
 	// ErrRowOrder indicates a coding [Decode] reads that does not code the
@@ -22,7 +24,8 @@ var (
 
 	// ErrInvalidInput indicates samples or options [Encode] cannot write:
 	// a component count other than 1, 3 or 4, dimensions outside the frame
-	// header's range, samples that do not fill the image, or an option out
-	// of range.
+	// header's range, samples whose length does not match the image, an
+	// option out of range, or, where int is 32 bits, an image whose padded
+	// blocks hold more coefficients of one component than an int counts.
 	ErrInvalidInput = errors.New("invalid JPEG encoder input")
 )

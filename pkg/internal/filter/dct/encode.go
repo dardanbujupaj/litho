@@ -50,10 +50,12 @@ type EncodeOptions struct {
 	// higher ones refine them, 100 quantizing every coefficient by 1. The
 	// scaling is the one the Independent JPEG Group's libjpeg defines
 	// (jcparam.c, jpeg_quality_scaling), which most encoders follow, so a
-	// quality means what it means elsewhere.
+	// quality means what it means elsewhere. There is no default: Encode
+	// refuses 0, as any value outside the range.
 	Quality int
-	// Subsampling is the chroma sampling of a three-component image. It is
-	// ignored for one or four components, which are sampled in full.
+	// Subsampling is the chroma sampling of a three-component image,
+	// [Subsample444] by default. One or four components are sampled in full
+	// whichever it names. Encode refuses a value that names neither.
 	Subsampling Subsampling
 	// OptimizeHuffman codes the image with Huffman tables built from its
 	// own symbol counts (T.81, Annex K.2) instead of the example tables of
@@ -61,7 +63,8 @@ type EncodeOptions struct {
 	// shrinks the output, typically by a few percent.
 	OptimizeHuffman bool
 	// RestartInterval is the number of MCUs between restart markers (T.81,
-	// B.2.4.4 and E.1.4), 0 for none.
+	// B.2.4.4 and E.1.4), 0 to 65535: 0, the default, writes none. Encode
+	// refuses a value outside the range.
 	RestartInterval int
 }
 
@@ -84,7 +87,14 @@ type EncodeOptions struct {
 // The luminance table quantizes grey, CMYK and the Y component, the
 // chrominance table Cb and Cr (T.81, Annex K.1), and each takes its own
 // Huffman tables likewise. The output is a function of the input and the
-// options alone.
+// options alone. Encode neither modifies nor retains samples.
+//
+// It returns an error wrapping [ErrInvalidInput] for a component count other
+// than 1, 3 or 4, a width or height outside 1 to [MaxDimension], samples
+// that are not width*height*comps bytes long, an option outside its range,
+// and, where int is 32 bits, an image whose padded blocks hold more
+// coefficients of one component than an int counts. A done ctx returns its
+// error.
 func Encode(ctx context.Context, samples []byte, width, height, comps int, opts EncodeOptions) ([]byte, error) {
 	if err := checkEncode(samples, width, height, comps, opts); err != nil {
 		return nil, err
@@ -161,7 +171,7 @@ func newEncoder(samples []byte, width, height, n int, opts EncodeOptions) *encod
 	e := &encoder{width: width, height: height, restart: opts.RestartInterval}
 	e.quant[0] = scaledQuant(&lumaQuant, opts.Quality)
 	e.quant[1] = scaledQuant(&chromaQuant, opts.Quality)
-	planes := splitPlanes(samples, width*height, n)
+	planes := splitPlanes(samples, width*height, n) // fits int: width*height <= len(samples), checked by checkEncode
 	switch n {
 	case 1:
 		e.comps = []*encComp{{h: 1, v: 1, plane: planes[0], cw: width, ch: height}}
@@ -428,7 +438,7 @@ func (e *encoder) scan(ctx context.Context, sink symbolSink) error {
 	}
 	if len(e.comps) == 1 {
 		c := e.comps[0]
-		for b := range c.bw * c.bh {
+		for b := range c.bw * c.bh { // fits int: transform formed bw*bh*64 with intconv.Mul
 			if err := startMCU(); err != nil {
 				return err
 			}

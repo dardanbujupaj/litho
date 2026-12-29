@@ -14,9 +14,10 @@ import (
 // quality it was given.
 //
 // Quality reads the marker segments up to the first scan alone, as [Check]
-// does, and fails as Check fails on them, or with [ErrMalformed] when the
-// table the first component names is not defined before the scan or holds a
-// zero quantizer (T.81, B.2.4.1 makes each quantizer at least 1).
+// does, and fails as Check fails on them under [DefaultMaxSamples], or with
+// [ErrMalformed] when the table the first component names is not defined
+// before the scan or holds a zero quantizer (T.81, B.2.4.1 makes each
+// quantizer at least 1).
 func Quality(ctx context.Context, data []byte) (int, error) {
 	d := &decoder{data: data, maxSamples: DefaultMaxSamples, checkOnly: true}
 	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {

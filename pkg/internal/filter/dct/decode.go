@@ -15,8 +15,8 @@ import (
 // DefaultMaxSamples bounds the samples of one image, over all components,
 // under the default image budget. It is an anti-DoS guard, not spec-mandated:
 // a JPEG header of a few bytes can declare 65535 x 65535 pixels, and every
-// sample costs two bytes of coefficients, a byte of reconstructed plane and a
-// byte of output, so the cap bounds the lenient decoder near 1.6 GB.
+// sample costs two bytes of coefficients and a byte of output, so the cap
+// bounds the lenient decoder near 1.2 GB.
 //
 // The cap is four samples a pixel of [limits.DefaultMaxImagePixels], the
 // most components a frame Decode reads holds (T.81, B.2.2; ISO 32000-1,
@@ -41,7 +41,7 @@ const maxComponents = 4
 // the file, and a category past 16 would read more bits than one read holds.
 const maxCategory = 16
 
-// ctxBlocks is how many blocks are decoded between checks of the context.
+// ctxBlocks is how many blocks or MCUs pass between checks of the context.
 const ctxBlocks = 4096
 
 // zigzag maps the position of a coefficient in the zig-zag sequence of
@@ -73,7 +73,7 @@ type component struct {
 	pred int64
 }
 
-// decoder holds the state of one Decode call.
+// decoder holds the state of one pass over the segments of a JPEG.
 type decoder struct {
 	data              []byte
 	width, height     int
@@ -124,6 +124,10 @@ type decoder struct {
 // is taken from a DNL marker, and a frame that declares more lines than the
 // image states, a placeholder a streaming encoder never corrected, is decoded
 // to the stated height.
+//
+// It returns the samples, the component count, the width and the height. Data
+// it cannot read fails with [ErrMalformed], a coding it lacks with
+// [ErrUnsupported], and a cancelled ctx with the context's error.
 func Decode(ctx context.Context, data []byte, colorTransform, statedHeight int, maxSamples int64) ([]byte, int, int, int, error) {
 	d := &decoder{data: data, statedHeight: statedHeight, maxSamples: maxSamples}
 	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
@@ -748,7 +752,7 @@ var idctCos = func() [8][8]float64 {
 	return t
 }()
 
-// idct dequantizes one block and returns its 64 samples, level shifted
+// idct dequantizes one block and writes its 64 samples to out, level shifted
 // back and clamped (T.81, A.3.3 and A.3.1).
 func idct(coef []int16, q *[64]int32, out *[64]byte) {
 	var f, tmp [64]float64

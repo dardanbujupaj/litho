@@ -1,10 +1,10 @@
 package dct
 
 // bitReader reads the entropy-coded data of a scan (ITU-T T.81, F.1.2.3):
-// bytes where 0xFF is followed by a stuffed 0x00, up to the marker that ends
-// the scan. Past that marker, or past the end of the data, it reads zero
-// bits and counts them in overrun, so a scan cut short can be stopped where
-// its data ran out.
+// bytes where 0xFF is followed by a stuffed 0x00, up to the next marker.
+// From that marker on, or past the end of the data, it reads zero bits and
+// counts them in overrun, so a scan cut short can be stopped where its data
+// ran out. restart moves it past a restart marker.
 type bitReader struct {
 	data []byte
 	// start is where the scan's data begins, pos the next byte to read, and
@@ -32,7 +32,7 @@ func (r *bitReader) fill() {
 			b = 0xFF
 			r.pos += 2
 		default:
-			// A marker, or 0xFF at the very end: the scan's data ends here.
+			// A marker, or 0xFF at the very end: the data ends here.
 			r.stopped = true
 		}
 		r.acc |= uint32(b) << (24 - r.n)
@@ -65,7 +65,8 @@ func (r *bitReader) bits(n int) int {
 	return v
 }
 
-// exhausted reports whether more bits were read than the scan holds.
+// exhausted reports whether more bits were read than the data holds up to
+// the next marker.
 func (r *bitReader) exhausted() bool {
 	return r.stopped && r.overrun > r.n
 }
@@ -96,9 +97,9 @@ func (r *bitReader) restart() {
 
 // nextMarker returns the position of the marker that ends the scan: the
 // first 0xFF followed by a byte that is neither a stuffed 0x00, a restart
-// marker nor fill. The search starts a little behind the read position,
-// which the read-ahead has passed; entropy-coded data holds no marker, so
-// starting early finds the same one.
+// marker nor fill, or len(data) when there is none. The search starts a
+// little behind the read position: the reader never passes such a marker,
+// so starting early finds the same one.
 func (r *bitReader) nextMarker() int {
 	for p := max(r.pos-8, r.start); p+1 < len(r.data); p++ {
 		if r.data[p] != 0xFF {

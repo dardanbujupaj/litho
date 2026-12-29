@@ -37,17 +37,19 @@ const (
 // result when it is smaller than data. It is lossless: every block codes the
 // same quantized coefficients, and with them every decoder reconstructs the
 // same samples. Only the DHT and DRI segments and the entropy-coded data
-// change; every other marker segment is kept, in its order and byte for byte,
-// and each scan is preceded by one DHT segment holding the tables it uses.
+// change, and the fill bytes before a marker go; every other marker segment is
+// kept, in its order and byte for byte, and each scan is preceded by one DHT
+// segment holding the tables it uses.
 //
 // Restart intervals are dropped: the DRI segments and the restart markers go,
 // and each DC coefficient is coded again as its difference from the previous
 // block of its component across what were interval boundaries (T.81,
 // F.1.1.5.1 resets the prediction at the start of each interval). An interval of
 // zero, or none, is the scan without restarts (B.2.4.4), so the coefficients
-// are unchanged. When a difference so derived falls outside the categories of
-// 8-bit samples (Table F.1), which only data no encoder writes reaches, the
-// restart intervals are kept and the DC differences coded as data codes them.
+// are unchanged. When dropping them gives no result, as when it is not smaller
+// or a difference so derived falls outside the categories of 8-bit samples
+// (Table F.1), which only data no encoder writes reaches, the re-coding is
+// tried again keeping them, the DC differences coded as data codes them.
 //
 // ok is false, with a nil error, when data is not re-coded: it is
 // progressive, arithmetic-coded, lossless or hierarchical, its samples are
@@ -57,7 +59,7 @@ const (
 // smaller. The error is only ever the context's.
 //
 // The result is verified before it is returned: its own walk must yield the
-// same marker segments, but for DRI, and the same quantized coefficients,
+// same marker segments, but for DHT and DRI, and the same quantized coefficients,
 // block by block, as data's, compared by digest.
 //
 // Progressive data is left as it is, though T.81, Annex G, codes it with
@@ -139,11 +141,12 @@ func notOptimizable(err error) error {
 
 // visitor receives what [walkSequential] reads. segment is every marker
 // segment but DHT, marker and length included, and the SOI and EOI markers;
-// dht is called with each DHT segment instead. scan is called with each
-// scan's ordinal before its first block, dc with each block's quantized DC
-// coefficient, the block's component given by its position in the scan
-// header, ac with each coded AC symbol and its additional bits, restart with
-// each restart marker, and endScan after a scan's last block.
+// dht is called at each DHT segment instead. scan is called with each scan's
+// ordinal and header segment before its first block, dc with each block's
+// quantized DC coefficient and its table slot, the block's component given by
+// its position in the scan header, ac with each coded AC symbol, its table
+// slot and its n additional bits, restart with each restart marker, endScan
+// after a scan's last block, and trailer with the bytes after the EOI marker.
 type visitor interface {
 	segment(seg []byte)
 	dht()
@@ -799,6 +802,12 @@ func buildScanTables(f *scanFreqs) (scanTables, error) {
 // then halved, which costs a little compression and keeps the table valid.
 const maxTreeDepth = 32
 
+// maxHalvingRounds bounds the rounds in which [optimalTable] tries, then
+// halves, the symbol counts. It is an anti-DoS guard, not spec-mandated.
+// Halving, rounding up, brings any count of symbols to one within 63 rounds,
+// and counts of one make a shallow tree, so real counts never reach the bound.
+const maxHalvingRounds = 64
+
 // optimalTable builds a Huffman table for the symbol counts freq by the
 // procedure of T.81, Annex K.2: code sizes (Figure K.1), their counts (K.2),
 // limited to 16 bits (K.3), and the values sorted by code size (K.4). A
@@ -808,7 +817,7 @@ func optimalTable(freq *[256]int64) (*codeTable, error) {
 	var counts [257]int64
 	copy(counts[:256], freq[:])
 	counts[256] = 1
-	for range 64 {
+	for range maxHalvingRounds {
 		sizes, ok := codeSizes(counts)
 		if ok {
 			return tableFromSizes(sizes)

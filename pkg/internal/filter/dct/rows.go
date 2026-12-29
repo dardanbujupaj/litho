@@ -9,7 +9,8 @@ import (
 // holding none of the image but the row under way. Only a sequential frame
 // whose one scan codes every component, what baseline encoders write, codes
 // its rows in order: a progressive frame, and one that codes its components
-// in scans of their own, need every coefficient held. It serves one Decode.
+// in scans of their own, need every coefficient held. It serves one Decode
+// and is not safe for concurrent use.
 type RowDecoder struct {
 	// Components is the frame's component count, 1, 3 or 4.
 	Components int
@@ -22,9 +23,11 @@ type RowDecoder struct {
 }
 
 // NewRowDecoder reads the headers of data. colorTransform and statedHeight
-// are what [Decode] is given. It fails with [ErrUnsupported] for a coding
-// Decode lacks, with [ErrRowOrder] for one that does not code its rows in
-// order, and with [ErrLimit] for a frame that declares more blocks than its data holds bits
+// are what [Decode] is given. The decoder keeps data, which the caller must
+// not modify while the decoder is in use. It fails with [ErrMalformed] for
+// headers it cannot read, with [ErrUnsupported] for a coding Decode lacks,
+// with [ErrRowOrder] for one that does not code its rows in order, and with
+// [ErrLimit] for a frame that declares more blocks than its data holds bits
 // ([minBitsPerBlock]). No image budget applies: a row of MCUs, at most 65535
 // by 32 pixels, bounds what the decoder holds.
 func NewRowDecoder(ctx context.Context, data []byte, colorTransform, statedHeight int) (*RowDecoder, error) {
@@ -46,9 +49,12 @@ func NewRowDecoder(ctx context.Context, data []byte, colorTransform, statedHeigh
 
 // Decode calls emit for each row of the image from the top, y its index and
 // row its pixels, Components bytes each, as Decode, the function, hands them
-// on: emit must not keep row. An error of emit ends the decode and is
-// returned. Data that is damaged or ends early leaves the rows it lacks as
-// Decode leaves them.
+// on: emit must not keep row. Data that is damaged or ends early leaves the
+// rows it lacks as Decode leaves them. It decodes the first scan alone, so
+// what follows that scan does not fail the call.
+//
+// An error of emit ends the decode and is returned. A done ctx ends it with
+// the context's error.
 func (r *RowDecoder) Decode(ctx context.Context, emit func(y int, row []byte) error) error {
 	d := r.d
 	var planes [][]byte
