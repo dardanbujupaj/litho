@@ -1,16 +1,10 @@
 package surface
 
 import (
-	"errors"
 	"fmt"
 	"image"
 	"image/color"
 )
-
-// ErrTooLarge reports a surface a constructor refuses: a side that is not
-// positive, more pixels than the budget the caller passed, or a [Plane]
-// channel count outside 1 to [MaxPlaneChannels].
-var ErrTooLarge = errors.New("surface size out of bounds")
 
 // checkSize validates width × height against maxPixels before anything is
 // allocated. The dimensions come from the page box and the requested
