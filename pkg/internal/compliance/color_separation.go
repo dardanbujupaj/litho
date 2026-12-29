@@ -212,7 +212,7 @@ func checkSeparationLinks(ctx context.Context, doc *document.Document, pages []p
 // for ISO 19005-2, 6.2.4.4 t2. veraPDF compares them as COS objects
 // (GFPDSeparation.getareTintAndAlternateConsistent calls COSObject.equals,
 // veraPDF 1.30.2), by content and through references, so a copy of a function
-// is the same function; see [streamEqualAt] for how a stream compares.
+// is the same function; see [objectComparison.stream] for how a stream compares.
 func tintTransformEqual(ctx context.Context, doc *document.Document, a, b ast.PdfObject) bool {
 	return pdfObjectEqual(ctx, doc, a, b)
 }

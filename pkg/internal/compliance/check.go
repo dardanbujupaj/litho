@@ -424,7 +424,7 @@ const maxResourceCompareDepth = 64
 // whose bytes match can still differ in what their filters decode them to, and
 // comparing their data would read every image and font of both pages. seen
 // holds the pairs of indirect objects under comparison, so a cycle answers
-// equal unless something else proves otherwise (see [pdfObjectEqualAt]), and
+// equal unless something else proves otherwise (see [pdfObjectEqual]), and
 // depth counts the levels descended, which [maxResourceCompareDepth] bounds.
 func sameResourceObject(ctx context.Context, doc *document.Document, a, b ast.PdfObject, seen map[[2]int]bool, depth int) bool {
 	if ctx.Err() != nil || depth > maxResourceCompareDepth {
