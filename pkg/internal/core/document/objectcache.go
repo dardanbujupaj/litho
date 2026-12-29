@@ -7,10 +7,10 @@ import (
 )
 
 // objectCache holds the objects [Document.resolveWith] parsed, by object
-// number, up to a count the caller gives at each insertion. Once full, an
-// insertion replaces one object, chosen by a clock: each object carries a bit
-// a lookup sets, and the hand passes over the objects in insertion order,
-// clearing the bits it finds set and replacing the first object whose bit is
+// number, up to a count and a size the caller gives at each insertion. Once
+// full, an insertion evicts objects, each chosen by a clock: each object
+// carries a bit a lookup sets, and the hand passes over their slots in turn,
+// clearing the bits it finds set and evicting the first object whose bit is
 // clear. An object read since the hand last passed it therefore stays for
 // another turn, and one nothing read leaves first.
 //
@@ -28,7 +28,8 @@ import (
 // groups resolve.
 //
 // The zero value is empty and ready. The caller holds [Document.mu]: a read
-// lock for [objectCache.lookup], the write lock for the other methods.
+// lock for [objectCache.lookup] and [objectCache.refusal], the write lock for
+// the other methods.
 //
 // # Corpus evidence
 //
@@ -57,10 +58,11 @@ type objectCache struct {
 	// read what those evicted had read of it.
 	data, read int64
 	// refused holds, by object number, the error of each object whose
-	// parse passed the bound on what one object holds: every resolution of
-	// it fails the same way, and parsing it again up to the bound each time
-	// would cost what the bound lets one parse cost, as often as the object
-	// is named. Each entry stands for an object of at least that much.
+	// resolution passed the bound on what one object holds, in its own parse
+	// or in that of the object stream holding it: every resolution of it
+	// fails the same way, and parsing up to the bound again each time would
+	// cost what the bound lets one parse cost, as often as the object is
+	// named. Only numbers the cross-reference index lists enter it.
 	refused map[int]error
 }
 

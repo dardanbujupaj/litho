@@ -15,8 +15,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// LinearizationParams holds the parameters extracted from a Linearization
-// Dictionary found in the first 1024 bytes of a linearized PDF.
+// LinearizationParams holds the parameters of a linearization dictionary, the
+// first object of a linearized PDF. [NewDocument] fills it and nothing writes
+// it afterwards, so [Document.Fork] shares it.
 type LinearizationParams struct {
 	// FileLength is the /L value: the total length of the PDF file in bytes.
 	FileLength int64
@@ -33,17 +34,19 @@ type LinearizationParams struct {
 	// NumPages is the /N value: the total number of pages in the document.
 	NumPages int
 
-	// FirstPageEndOffset is the /E value: the offset of the end of the
-	// first-page cross-reference section.
+	// FirstPageEndOffset is the /E value: the offset of the end of the first
+	// page.
 	FirstPageEndOffset int64
 
-	// FirstPageXRefOffset is the offset where the first-page xref/trailer
-	// data can be found (typically right after the linearization dict object).
+	// FirstPageXRefOffset is the /T value: despite the name, the offset of the
+	// white space before the first entry of the main cross-reference table, or
+	// of the main cross-reference stream (ISO 32000-1, Table F.1).
 	FirstPageXRefOffset int64
 }
 
 // PageOffsetEntry holds the per-page data decoded from the hint stream's
-// Page Offset Hint Table. Per ISO 32000-1, Table F.3.
+// Page Offset Hint Table. Per ISO 32000-1, Table F.3. [NewDocument] fills the
+// entries and nothing writes them afterwards, so [Document.Fork] shares them.
 type PageOffsetEntry struct {
 	// ObjCount is the number of objects in this page's group.
 	ObjCount int
@@ -52,7 +55,8 @@ type PageOffsetEntry struct {
 	PageLength int64
 
 	// ContentStreamOffset is the byte offset of the page's primary content
-	// stream (relative to the page group start).
+	// stream (relative to the page group start). It is always 0: the parser
+	// does not read the hint table's content stream arrays.
 	ContentStreamOffset int64
 }
 
@@ -61,15 +65,15 @@ type PageOffsetEntry struct {
 //
 // headerOffset is the position of the %PDF- header, which is not always 0:
 // Acrobat and litho both accept a leading prefix. Parsing from 0 reads that
-// prefix instead of the dictionary, so a linearized file was reported as not
+// prefix instead of the dictionary, so a linearized file reads as not
 // linearized.
 //
 // # Corpus evidence
 //
 //   - pdfjs issue11330.pdf: carries 27 bytes of Java serialization before its
-//     header, so parsing from 0 reported it as not linearized.
-//   - pdfjs issue11330.pdf: declares /L 129725 inside a 129752 byte file, and
-//     comparing /L against the raw size called the linearized file stale.
+//     header, so parsing from 0 reads it as not linearized.
+//   - pdfjs issue11330.pdf: declares /L 129725 inside a 129752 byte file, so
+//     comparing /L against the raw size calls the linearized file stale.
 func probeLinearization(r io.ReaderAt, fileSize, headerOffset, objectLimit int64) *LinearizationParams {
 	// The linearization dictionary is the very first indirect object in the
 	// file, right after the %PDF-X.Y header (and an optional binary comment).
@@ -93,19 +97,16 @@ func probeLinearization(r io.ReaderAt, fileSize, headerOffset, objectLimit int64
 		return nil
 	}
 
-	// Check for the /Linearized key.
 	if _, ok := linDict["Linearized"]; !ok {
 		return nil
 	}
 
 	params := &LinearizationParams{}
 
-	// /L: file length.
 	if lObj, ok := linDict["L"]; ok {
 		params.FileLength = pdfToInt64(lObj)
 	}
 
-	// /H: hint stream references [offset length].
 	if hObj, ok := linDict["H"]; ok {
 		if hArr, ok := hObj.(ast.PdfArray); ok && len(hArr) >= 2 {
 			params.HintStreamOffset = pdfToInt64(hArr[0])
@@ -113,27 +114,23 @@ func probeLinearization(r io.ReaderAt, fileSize, headerOffset, objectLimit int64
 		}
 	}
 
-	// /O: first page object number.
 	if oObj, ok := linDict["O"]; ok {
 		params.FirstPageObjNum = intconv.Clamp(pdfToInt64(oObj))
 	}
 
-	// /N: number of pages.
 	if nObj, ok := linDict["N"]; ok {
 		params.NumPages = intconv.Clamp(pdfToInt64(nObj))
 	}
 
-	// /E: end of first page section.
 	if eObj, ok := linDict["E"]; ok {
 		params.FirstPageEndOffset = pdfToInt64(eObj)
 	}
 
-	// /T: offset of the first-page xref entry (file trailer).
 	if tObj, ok := linDict["T"]; ok {
 		params.FirstPageXRefOffset = pdfToInt64(tObj)
 	}
 
-	// Validate: /L must match the actual file size. A stale linearization
+	// A stated /L must match the actual file size. A stale linearization
 	// dict left over from a re-save will have a mismatched /L, indicating
 	// the file is no longer truly linearized.
 	//
@@ -148,10 +145,12 @@ func probeLinearization(r io.ReaderAt, fileSize, headerOffset, objectLimit int64
 	return params
 }
 
-// minBytesPerPage is the fewest bytes a page can occupy in a file. Per ISO
-// 32000-1, 7.5.4 a cross-reference entry is exactly 20 bytes, and a page needs
-// at least its own entry, so the file length divided by this is a natural
-// ceiling on any page count the file states.
+// minBytesPerPage is the fewest bytes litho counts for a page when it bounds
+// the page count a file states. Anti-DoS guard, not spec-mandated. Per ISO
+// 32000-1, 7.5.4 an entry of a cross-reference table is exactly 20 bytes, and a
+// page needs at least its own entry. A cross-reference stream compresses its
+// entries, so such a file can hold more pages than this allows: it loses its
+// hint table only.
 const minBytesPerPage = 20
 
 // parseHintStream reads and decodes the primary hint stream, then extracts the
@@ -175,7 +174,6 @@ func parseHintStream(r io.ReaderAt, size int64, params *LinearizationParams, lim
 		return nil, fmt.Errorf("hint stream at offset %d is not a stream object", params.HintStreamOffset)
 	}
 
-	// Decode the stream data (may be FlateDecode compressed).
 	decoded, err := decodeHintStreamData(context.Background(), stream, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode hint stream: %w", err)
@@ -183,9 +181,8 @@ func parseHintStream(r io.ReaderAt, size int64, params *LinearizationParams, lim
 
 	// The file itself bounds the page count: a /N larger than the file could
 	// hold is not a page count, whatever the hint stream says. Refusing costs
-	// nothing, because NewDocument already drops a hint table whose stream
-	// fails to parse, so the document opens without one exactly as it does for
-	// any other malformed hint stream.
+	// the hint table alone: NewDocument drops one that fails to parse and opens
+	// the document without it.
 	if int64(params.NumPages) > size/minBytesPerPage {
 		return nil, fmt.Errorf("hint stream declares %d pages, more than a %d-byte file can hold",
 			params.NumPages, size)
@@ -197,16 +194,16 @@ func parseHintStream(r io.ReaderAt, size int64, params *LinearizationParams, lim
 // maxHintTablePages bounds the entries the Page Offset Hint Table may claim.
 // Anti-DoS guard, not spec-mandated: ISO 32000-1, Table F.3 states no ceiling,
 // but the count comes from the linearization dictionary's /N and sizes an
-// allocation directly. Measured without it, a 40-byte hint stream declaring
-// 20,000,000 pages allocated 458 MB, and a negative count panicked in make.
+// allocation directly.
 //
-// A million leaves real documents three orders of magnitude of headroom while
-// capping the table near 25 MB. It sits below [maxTrailerObjectCount] because a
-// page needs at least one object.
+// A million is far past any real document and caps the table near 25 MB. It
+// sits below [maxTrailerObjectCount] because a page needs at least one object.
 //
 // # Corpus evidence
 //
 //   - All corpora: the largest page count is 2322, with a median of 3.
+//   - probe, pdf: without the cap, a 40-byte hint stream declaring 20,000,000
+//     pages allocates 458 MB.
 const maxHintTablePages = 1 << 20
 
 // parsePageOffsetTable decodes the bit-packed Page Offset Hint Table
@@ -238,13 +235,14 @@ func parsePageOffsetTable(data []byte, numPages int) ([]PageOffsetEntry, error) 
 	if numPages < 0 || numPages > maxHintTablePages {
 		return nil, fmt.Errorf("hint stream declares %d pages, outside 0 to %d", numPages, maxHintTablePages)
 	}
-	if len(data) < 28 { // minimum header size
+	// The header takes 36 bytes: the truncation check below catches what this
+	// one lets through.
+	if len(data) < 28 {
 		return nil, fmt.Errorf("hint stream data too short (%d bytes)", len(data))
 	}
 
 	br := newBitReader(data)
 
-	// Read header fields.
 	minObjsPerPage := intconv.Clamp(br.readBits(32))
 	_ = br.readBits(32) // location of first page's objects (item 2)
 	bitsObjCountDelta := intconv.Clamp(br.readBits(16))
@@ -266,23 +264,22 @@ func parsePageOffsetTable(data []byte, numPages int) ([]PageOffsetEntry, error) 
 
 	entries := make([]PageOffsetEntry, numPages)
 
-	// Array 1: object count deltas (N entries, bitsObjCountDelta bits each).
 	for i := range numPages {
 		delta := 0
 		if bitsObjCountDelta > 0 {
 			delta = intconv.Clamp(br.readBits(bitsObjCountDelta))
 		}
-		entries[i].ObjCount = minObjsPerPage + delta
+		// Summed in int64: two 32-bit values pass a 32-bit int.
+		entries[i].ObjCount = intconv.Clamp(int64(minObjsPerPage) + int64(delta))
 	}
 
 	// Align to byte boundary before next array.
 	br.alignToByte()
 
-	// Array 2: page length deltas (N entries, bitsPageLenDelta bits each).
 	for i := range numPages {
 		delta := int64(0)
 		if bitsPageLenDelta > 0 {
-			delta = int64(br.readBits(bitsPageLenDelta)) //nolint:gosec // Bounded by bitsPageLenDelta.
+			delta = int64(br.readBits(bitsPageLenDelta)) //nolint:gosec // Only reported: a width past 63 bits wraps a length that sizes nothing.
 		}
 		entries[i].PageLength = minPageLength + delta
 	}
@@ -294,8 +291,9 @@ func parsePageOffsetTable(data []byte, numPages int) ([]PageOffsetEntry, error) 
 	return entries, nil
 }
 
-// decodeHintStreamData decodes the hint stream, handling FlateDecode, within
-// limit bytes.
+// decodeHintStreamData returns the data of an unfiltered hint stream as stored
+// and inflates a FlateDecode one to at most limit bytes. It applies the first
+// filter of an array alone, and no /DecodeParms.
 func decodeHintStreamData(ctx context.Context, stream ast.PdfStream, limit int64) ([]byte, error) {
 	filterObj, hasFilter := stream.Dict["Filter"]
 	if !hasFilter {
@@ -304,8 +302,6 @@ func decodeHintStreamData(ctx context.Context, stream ast.PdfStream, limit int64
 
 	filterName, ok := filterObj.(ast.PdfName)
 	if !ok {
-		// Could be an array of filters; for hint streams it's almost always
-		// a single FlateDecode.
 		if arr, ok := filterObj.(ast.PdfArray); ok && len(arr) > 0 {
 			if n, ok := arr[0].(ast.PdfName); ok {
 				filterName = n
@@ -314,12 +310,12 @@ func decodeHintStreamData(ctx context.Context, stream ast.PdfStream, limit int64
 	}
 
 	if filterName != "FlateDecode" {
-		return nil, fmt.Errorf("unsupported hint stream filter: %s", filterName)
+		return nil, fmt.Errorf("unsupported filter: %s", filterName)
 	}
 
 	data, err := stream.Bytes(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read hint stream data: %w", err)
+		return nil, fmt.Errorf("failed to read data: %w", err)
 	}
 	return decompressFlate(data, limit)
 }
@@ -327,7 +323,7 @@ func decodeHintStreamData(ctx context.Context, stream ast.PdfStream, limit int64
 // decompressFlate decompresses FlateDecode (zlib) data of at most limit bytes.
 // The hint stream is decoded with this zlib reader rather than through the
 // filter package, so the stream budget is applied here: ISO 32000-1, Annex F
-// puts no bound on the hint stream, and a few kilobytes of FlateDecode data
+// puts no bound on the hint stream, and a few megabytes of FlateDecode data
 // can expand into gigabytes (see limits.DefaultMaxStreamBytes). A hint table
 // costs a few bits per page and per shared object, so the budget sits orders
 // of magnitude above any hint stream a real document carries.
@@ -344,7 +340,7 @@ func decompressFlate(data []byte, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("failed to close zlib reader: %w", closeErr)
 	}
 	if int64(buf.Len()) > limit {
-		return nil, fmt.Errorf("decompressed hint stream exceeds %d bytes: %w", limit, filter.ErrDecompressionBomb)
+		return nil, fmt.Errorf("%w of %d bytes", filter.ErrDecompressionBomb, limit)
 	}
 	if copyErr != nil && copyErr != io.EOF && copyErr != io.ErrUnexpectedEOF {
 		return nil, copyErr
@@ -352,7 +348,8 @@ func decompressFlate(data []byte, limit int64) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// pdfToInt64 extracts an int64 from a PdfInt or PdfReal.
+// pdfToInt64 returns the value of a PdfInt or PdfReal, and 0 for any other
+// object.
 func pdfToInt64(obj ast.PdfObject) int64 {
 	switch v := obj.(type) {
 	case ast.PdfInt:

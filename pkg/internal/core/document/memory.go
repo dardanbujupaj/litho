@@ -23,24 +23,33 @@ const (
 	// cross-reference section, [OpeningBytes] reads. A trailer or the
 	// dictionary of a cross-reference stream takes a few hundred bytes.
 	probeBytes = 1024
+
+	// scannedObjectBytes is how many bytes of a file that states no /Size
+	// [OpeningBytes] counts one object for.
+	scannedObjectBytes = 100
+
+	// leastObjectBytes is about the least a compressed object takes, so no
+	// real file holds more than one object for each. [OpeningBytes] counts
+	// no more, whatever /Size states: an anti-DoS guard, not spec-mandated.
+	leastObjectBytes = 20
 )
 
 // OpeningBytes returns about what opening the file r of size bytes takes, for
 // a memory pool to find room for before it opens. It goes by the /Size of the
-// trailer at the end of the file and of the cross-reference stream startxref
-// names, whichever is larger. A file that states neither there is damaged, and
-// opens by a scan for its objects, whose number is not known: it counts one
-// for each 100 bytes. No file counts more than one for each 20 bytes, about the
-// least a compressed object takes, whatever it states.
+// trailer at the end of the file and of the cross-reference section startxref
+// names, whichever is larger. A file that states neither there is taken to be
+// damaged and to open by a scan for its objects, whose number is not known: it
+// counts one for each 100 bytes. No file counts more than one for each 20
+// bytes, about the least a compressed object takes, whatever it states.
 func OpeningBytes(r io.ReaderAt, size int64) int64 {
 	objects := statedSize(r, max(size-probeBytes, 0))
 	if at, err := FindStartXRef(r, size); err == nil && at >= 0 && at < size {
 		objects = max(objects, statedSize(r, at))
 	}
 	if objects == 0 {
-		objects = size / 100
+		objects = size / scannedObjectBytes
 	}
-	return min(objects, size/20) * openEntryBytes
+	return min(objects, size/leastObjectBytes) * openEntryBytes
 }
 
 // statedSize returns the last /Size in the [probeBytes] of r at offset, 0 for
@@ -66,11 +75,12 @@ func statedSize(r io.ReaderAt, offset int64) int64 {
 	}
 }
 
-// CountIn has the memory pool count returns the count of keep d for what it
-// keeps in memory: its index, the objects parsed so far, and the data of their
-// streams once read. count is given what that is now. It must be called before
-// d is used concurrently. A fork is not counted (see [Document.Fork]): the
-// operation that reads it is.
+// CountIn counts d in a memory pool for what it keeps in memory: its index,
+// the objects parsed so far, and the data of their streams once read. count is
+// given what d keeps now and returns what counts it, nil for no pool. The
+// stream data of objects parsed before the call is not counted. CountIn must
+// be called before d is used concurrently. A fork is not counted (see
+// [Document.Fork]): the operation that reads it is.
 func (d *Document) CountIn(count func(d *Document, bytes int64) *limits.Resident) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -106,7 +116,8 @@ func (d *Document) countKeptLocked() {
 	}
 	kept := d.keptLocked()
 	d.keptValues.Store(kept)
-	// Streams read before [Document.CountIn] leave without having been added.
+	// The data of streams parsed before [Document.CountIn] leaves without having
+	// been added.
 	d.resident.Set(kept + max(d.keptStreams.Load(), 0))
 }
 

@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"log/slog"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -72,6 +73,10 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 		}
 		obj, err := d.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: objNum, GenNum: entry.Generation})
 		if err != nil {
+			// The report covers the objects that read: one broken object does
+			// not fail it.
+			d.Logger.Debug("leaving an unresolved object out of the stream diagnostics",
+				slog.Int("object", objNum), slog.Any("err", err))
 			continue
 		}
 		stream, ok := obj.(ast.PdfStream)
@@ -104,15 +109,16 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 // name, not the soundness of its encoded data, and veraPDF reads the data
 // leniently too.
 //
-// The chain of each stream is decoded up to its first image codec, so the call
-// decodes the content, fonts and other streams of the document, and the
-// general filters in front of its images, but not the images themselves.
+// The chain of each stream is decoded up to its first DCTDecode, JPXDecode or
+// JBIG2Decode filter, or its first filter a plugin claims (see
+// [filter.Decoder.SalvagedFilters]), and the call does not pay for decoding
+// those.
 //
 // # Corpus evidence
 //
-//   - All corpora: the 148,245 filtered streams, cut before their image
-//     codec, decode to the bytes they decoded to before salvage was recorded,
-//     eagerly and through the streaming reader.
+//   - All corpora: recording salvage changes no decoded byte of the 148,245
+//     filtered streams, cut before their image codec, eagerly or through the
+//     streaming reader.
 //   - pdfjs, pdfcpu: 91 streams in 18 files are salvaged, all in pdfjs but
 //     one: 56 FlateDecode streams miss their zlib checksum, 16 carry a wrong
 //     one, 16 stop at a sync flush, 1 has a damaged zlib header, and 2
@@ -138,6 +144,10 @@ func (d *Document) SalvagedStreams(ctx context.Context) ([]StreamDiagnostic, err
 		}
 		obj, err := d.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: objNum, GenNum: entry.Generation})
 		if err != nil {
+			// The report covers the objects that read: one broken object does
+			// not fail it.
+			d.Logger.Debug("leaving an unresolved object out of the stream diagnostics",
+				slog.Int("object", objNum), slog.Any("err", err))
 			continue
 		}
 		stream, ok := obj.(ast.PdfStream)
@@ -162,10 +172,9 @@ func (d *Document) SalvagedStreams(ctx context.Context) ([]StreamDiagnostic, err
 
 // StreamHasUndecodableFilter reports whether the stream's /Filter chain contains
 // a filter litho cannot decode (see [Document.UndecodableFilters]), so
-// [Document.DecodeStream] would leave the bytes filter-encoded. Content-analysis
-// callers use it to skip operator parsing on such a stream, whose still-encoded
-// bytes would otherwise be misread as a run of undefined operators. A cancelled
-// ctx answers false.
+// [Document.DecodeStream] would leave the bytes filter-encoded. Parsed as
+// content, such bytes read as a run of undefined operators. A cancelled ctx
+// answers false.
 func (d *Document) StreamHasUndecodableFilter(ctx context.Context, stream ast.PdfStream) bool {
 	bad, err := d.undecodableFilters(ctx, stream)
 	return err == nil && len(bad) > 0

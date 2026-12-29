@@ -48,6 +48,10 @@ type PageTree struct {
 // A writer that gives a page /Resources of its own builds them from
 // InheritedResources, never from Resources, which can name a resource the
 // page cannot reach.
+//
+// A Page is safe for concurrent reads once built; [Page.SetBoxes] is part of
+// building it. Its dictionaries and arrays can be the objects the document
+// caches: copy one before changing it.
 type Page struct {
 	Ref              ast.PdfIndirectRef
 	Dict             ast.PdfDict
@@ -61,7 +65,7 @@ type Page struct {
 	DeclaredBleedBox ast.PdfArray      // As written; nil when absent
 	DeclaredTrimBox  ast.PdfArray      // As written; nil when absent
 	DeclaredArtBox   ast.PdfArray      // As written; nil when absent
-	Rotate           int               // Inherited; clockwise degrees (0, 90, 180, 270)
+	Rotate           int               // Inherited; clockwise degrees, as written
 	UserUnit         float64           // Non-inherited; default 1.0 (PDF 1.6+, ISO 32000-1, Table 30)
 	DPM              map[string]string // Document Part Metadata
 
@@ -193,7 +197,8 @@ func BuildPageMap(pages []*Page) map[ast.PdfIndirectRef]int {
 // to scanning the indirect-object table for a dictionary tagged
 // /Type /Catalog. Writers that emit incremental updates without
 // repeating /Root, or that corrupt the trailer, still expose a usable
-// catalog through this recovery path.
+// catalog through this recovery path. With no catalog to read, the error
+// wraps [ErrMalformedPDF].
 func ResolveCatalog(ctx context.Context, doc *Document) (*Catalog, error) {
 	rootObj, hasRoot := doc.Index.Trailer["Root"]
 	if hasRoot {
@@ -241,8 +246,9 @@ func ResolveCatalog(ctx context.Context, doc *Document) (*Catalog, error) {
 // object and returns its reference, mirroring [ResolveCatalog]'s recovery.
 // This lets a full rewrite reproduce a document whose active trailer lost
 // /Root (a damaged incremental update, or a corrupted trailer) instead of
-// aborting. Returns ok=false only when no catalog object exists at all (a
-// synthesised catalog has no source object to reference). The reference is
+// aborting. Returns ok=false when neither /Root nor the scan finds an object
+// whose /Pages resolves (a synthesised catalog has no source object to
+// reference), or when ctx ends before one is found. The reference is
 // what a full rewrite must copy so remediation catalog patches, keyed by the
 // source catalog's object number, still apply.
 func (d *Document) CatalogRef(ctx context.Context) (ast.PdfIndirectRef, bool) {
@@ -251,14 +257,12 @@ func (d *Document) CatalogRef(ctx context.Context) (ast.PdfIndirectRef, bool) {
 			return rootRef, true
 		}
 	}
-	// Prefer a /Type /Catalog with a resolvable /Pages child.
 	if ref, ok := scanForCatalogObjRef(ctx, d, func(dict ast.PdfDict) bool {
 		typeName, _ := ResolveName(ctx, d, dict["Type"]) //nolint:errcheck // a malformed /Type just means "not a catalog".
 		return typeName == "Catalog" && catalogHasPages(ctx, d, dict)
 	}); ok {
 		return ref, true
 	}
-	// Fall back to any dict with a resolvable /Pages child.
 	return scanForCatalogObjRef(ctx, d, func(dict ast.PdfDict) bool {
 		return catalogHasPages(ctx, d, dict)
 	})
@@ -289,31 +293,26 @@ func catalogHasPages(ctx context.Context, doc *Document, catalog ast.PdfDict) bo
 // table looking for a usable catalog. It tries three paths, in order of
 // confidence:
 //
-//  1. A dictionary tagged /Type /Catalog whose /Pages child resolves.
-//  2. Any dictionary whose /Pages child resolves (de-facto catalog
+//   - A dictionary tagged /Type /Catalog whose /Pages child resolves.
+//   - Any dictionary whose /Pages child resolves (de-facto catalog
 //     when /Type is missing).
-//  3. A /Type /Pages root node, in which case the function synthesises
+//   - A /Type /Pages root node, in which case the function synthesises
 //     a minimal catalog pointing at it.
 //
 // The scan is bounded by the xref size and only pays its cost on the
 // error path.
 func scanForCatalog(ctx context.Context, doc *Document) ast.PdfDict {
-	// Most confident: /Type /Catalog with a /Pages child.
 	if _, dict := scanObjects(ctx, doc, func(d ast.PdfDict) bool {
-		// Silent error: a missing or malformed /Type just means the
-		// candidate is not a catalog. Move on.
-		typeName, _ := ResolveName(ctx, doc, d["Type"]) //nolint:errcheck // see comment.
+		typeName, _ := ResolveName(ctx, doc, d["Type"]) //nolint:errcheck // a malformed /Type just means "not a catalog".
 		return typeName == "Catalog" && catalogHasPages(ctx, doc, d)
 	}); dict != nil {
 		return dict
 	}
-	// Any dict with a resolvable /Pages child.
 	if _, dict := scanObjects(ctx, doc, func(d ast.PdfDict) bool {
 		return catalogHasPages(ctx, doc, d)
 	}); dict != nil {
 		return dict
 	}
-	// Pages root with no catalog above it. Synthesise one.
 	pagesRef := findPagesRoot(ctx, doc)
 	if pagesRef != (ast.PdfIndirectRef{}) {
 		return ast.PdfDict{"Type": ast.PdfName("Catalog"), "Pages": pagesRef}
@@ -345,9 +344,9 @@ func scanForCatalog(ctx context.Context, doc *Document) ast.PdfDict {
 // mode (XRef.indexObjects), which rebuilds its index from every "N G obj"
 // header in the bytes and resolves the catalog through that index. veraPDF
 // recovers no catalog at all and reports the file. Ranging the index without
-// the augmentation saw the objects the table leaves out only when some earlier
-// lookup had missed and run it, so the same bytes recovered a catalog or
-// failed to depending on what the caller did first (CONTRIBUTING
+// the augmentation would see the objects the table leaves out only when some
+// earlier lookup had missed and run it, so the same bytes would recover a
+// catalog or not depending on what the caller did first (CONTRIBUTING
 // "Deterministic output").
 //
 // # Corpus evidence
@@ -385,6 +384,7 @@ func scanObjects(ctx context.Context, doc *Document, match func(ast.PdfDict) boo
 		ref := ast.PdfIndirectRef{ObjectNum: objNum, GenNum: entry.Generation}
 		resolved, err := doc.Resolve(ctx, ref)
 		if err != nil {
+			doc.Logger.Debug("resolving catalog recovery candidate", slog.Int("object", objNum), slog.Any("err", err))
 			continue
 		}
 		if dict, ok := resolved.(ast.PdfDict); ok && match(dict) {
@@ -400,15 +400,11 @@ func scanObjects(ctx context.Context, doc *Document, match func(ast.PdfDict) boo
 // reason [scanObjects] gives: the pick must not change from run to run.
 func findPagesRoot(ctx context.Context, doc *Document) ast.PdfIndirectRef {
 	ref, _ := scanObjects(ctx, doc, func(dict ast.PdfDict) bool {
-		// Silent error: an object without a resolvable /Type is not a
-		// Pages node and can be skipped.
-		typeName, _ := ResolveName(ctx, doc, dict["Type"]) //nolint:errcheck // see comment.
+		typeName, _ := ResolveName(ctx, doc, dict["Type"]) //nolint:errcheck // a /Type that does not resolve is not /Pages.
 		if typeName != "Pages" {
 			return false
 		}
-		// Absent or wrongly typed /Parent simply means this node has
-		// no parent recorded; treat it as root-eligible.
-		parentRef, _ := dict["Parent"].(ast.PdfIndirectRef) //nolint:errcheck // see comment.
+		parentRef, _ := dict["Parent"].(ast.PdfIndirectRef) //nolint:errcheck // an absent or wrongly typed /Parent records none: root-eligible.
 		return parentRef == (ast.PdfIndirectRef{})
 	})
 	return ref
@@ -476,6 +472,10 @@ func prunedKidReason(err error) string {
 // take a read that fails for a damaged entry, so a kid the context cut off
 // reads as a branch pruned and the list comes back short, or empty, with
 // nothing to say so.
+//
+// A kid that does not read is left out with the pages under it
+// ([ResolvePagesPruned] lists them). A catalog /Pages or a page tree root that
+// does not read is an error wrapping [ErrMalformedPDF].
 func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page, error) {
 	// ISO 32000-1, 7.7.2, Table 28 requires the catalog /Pages, the root of
 	// the page tree (7.7.3): a document without one, or whose tree cannot be
@@ -497,11 +497,6 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page
 	}
 
 	var pages []*Page
-	// Start traversal from the root. The visited map guards against
-	// cyclic page trees in damaged documents where a /Parent chain
-	// loops back to an ancestor. The recursion-depth counter catches
-	// deeply nested but non-cyclic trees that would otherwise exhaust
-	// the stack.
 	visited := make(map[int]bool)
 	done := make(map[int]bool)
 	err = traversePageTree(ctx, doc, pagesDict, ast.PdfIndirectRef{}, nil, nil, nil, nil, nil, 0, &pages, visited, done, 0)
@@ -531,7 +526,6 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page
 		if dpm, ok := dpartMap[page.Ref.ObjectNum]; ok {
 			page.DPM = dpm
 		} else {
-			// Fallback: check if the page dict has a direct /DPart reference
 			if dpartObj, ok := page.Dict["DPart"]; ok {
 				dpartDict, err := ResolveDict(ctx, doc, dpartObj)
 				if err != nil {
@@ -602,7 +596,7 @@ const MaxPageTreeDepth = maxPageTreeDepth
 //     and qpdf reports it only on the first.
 func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, nodeRef ast.PdfIndirectRef, inheritedResources, inheritedDrawResources ast.PdfDict, inheritedResourcesEntry ast.PdfObject, inheritedMediaBox, inheritedCropBox ast.PdfArray, inheritedRotate int, pages *[]*Page, visited, done map[int]bool, depth int) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("page tree traversal canceled: %w", err)
+		return err
 	}
 	if depth > maxPageTreeDepth {
 		return errPageTreeTooDeep
@@ -655,14 +649,14 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 		currentResourcesEntry = entry
 	}
 
-	// Inherit or override MediaBox
 	currentMediaBox := inheritedMediaBox
 	if mbObj, ok := node["MediaBox"]; ok {
 		mbArr, err := ResolveArray(ctx, doc, mbObj)
-		if err == nil {
-			if mbArr != nil {
-				currentMediaBox = ResolveRectangle(ctx, doc, mbArr)
-			}
+		if err != nil {
+			doc.Logger.Debug("resolving page tree /MediaBox", slog.Int("object", nodeRef.ObjectNum), slog.Any("err", err))
+		}
+		if mbArr != nil {
+			currentMediaBox = ResolveRectangle(ctx, doc, mbArr)
 		}
 	}
 
@@ -671,10 +665,11 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 	currentCropBox := inheritedCropBox
 	if cbObj, ok := node["CropBox"]; ok {
 		cbArr, err := ResolveArray(ctx, doc, cbObj)
-		if err == nil {
-			if cbArr != nil {
-				currentCropBox = ResolveRectangle(ctx, doc, cbArr)
-			}
+		if err != nil {
+			doc.Logger.Debug("resolving page tree /CropBox", slog.Int("object", nodeRef.ObjectNum), slog.Any("err", err))
+		}
+		if cbArr != nil {
+			currentCropBox = ResolveRectangle(ctx, doc, cbArr)
 		}
 	}
 
@@ -684,7 +679,9 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 	currentRotate := inheritedRotate
 	if rotObj, ok := node["Rotate"]; ok {
 		if ref, isRef := rotObj.(ast.PdfIndirectRef); isRef {
-			if resolved, err := ResolveObject(ctx, doc, ref); err == nil {
+			if resolved, err := ResolveObject(ctx, doc, ref); err != nil {
+				doc.Logger.Debug("resolving page tree /Rotate", slog.Int("object", nodeRef.ObjectNum), slog.Any("err", err))
+			} else {
 				rotObj = resolved
 			}
 		}
@@ -705,13 +702,11 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 			return fmt.Errorf("%w: pages node missing /Kids", errNotAPageTreeNode)
 		}
 
-		// Resolve once, then branch on what came back. Routing this through
-		// ResolveArray first put the tolerance below out of reach: that
-		// helper reports a non-array as an error, so a producer writing
-		// /Kids as a single reference, the very case the tolerance names,
-		// returned early and lost the entire page tree. A file whose only
-		// fault was "/Kids 3 0 R" read as zero pages in litho and one in
-		// poppler.
+		// ResolveObject, not ResolveArray: that helper reports a non-array
+		// as an error, which would put the tolerance below, for a producer
+		// writing /Kids as a single reference, out of reach and lose the
+		// whole page tree. A file whose only fault is "/Kids 3 0 R" is one
+		// page to poppler.
 		resolved, err := ResolveObject(ctx, doc, kidsObj)
 		if err != nil {
 			return fmt.Errorf("%w: %w", errKidsDoNotRead, err)
@@ -772,7 +767,7 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 			err = traversePageTree(ctx, doc, kidDict, kidRef, currentResources, currentDrawResources, currentResourcesEntry, currentMediaBox, currentCropBox, currentRotate, pages, visited, done, depth+1)
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return fmt.Errorf("traversing page tree kid: %w", err)
+					return err
 				}
 				doc.Logger.Debug("pruning damaged page tree branch",
 					slog.Int("object", kidRef.ObjectNum),
@@ -975,6 +970,7 @@ func mergeResourceDicts(ctx context.Context, doc *Document, inherited ast.PdfDic
 	}
 	nodeRes, err := ResolveDict(ctx, doc, resObj)
 	if err != nil {
+		doc.Logger.Debug("resolving page tree /Resources", slog.Any("err", err))
 		return inherited
 	}
 	if nodeRes == nil {
@@ -984,11 +980,9 @@ func mergeResourceDicts(ctx context.Context, doc *Document, inherited ast.PdfDic
 		return nodeRes
 	}
 
-	// Merge: start with a copy of inherited, overlay node entries.
 	merged := make(ast.PdfDict, len(inherited)+len(nodeRes))
 	maps.Copy(merged, inherited)
 	for k, v := range nodeRes {
-		// For sub-dicts (Font, XObject, ExtGState, etc.), merge entries.
 		inheritedSub, inheritedIsDict := inherited[k]
 		if !inheritedIsDict {
 			merged[k] = v
@@ -1010,7 +1004,6 @@ func mergeResourceDicts(ctx context.Context, doc *Document, inherited ast.PdfDic
 			merged[k] = v
 			continue
 		}
-		// Merge sub-dict: inherited entries as base, node entries override.
 		sub := make(ast.PdfDict, len(inheritedSubDict)+len(nodeSub))
 		maps.Copy(sub, inheritedSubDict)
 		maps.Copy(sub, nodeSub)
@@ -1022,8 +1015,7 @@ func mergeResourceDicts(ctx context.Context, doc *Document, inherited ast.PdfDic
 // resolveKidDict reads a page-tree kid reference as a dictionary. When
 // the object resolves to a stream instead (some writers package page
 // dicts alongside a zero-length stream payload), the stream's own dict
-// is returned. The wider type-coercion failure surfaces as an error so
-// the caller can attribute the traversal abort to the offending kid.
+// is returned. Any other object is an error wrapping errKidNotADictionary.
 //
 // Deliberate leniency: ISO 32000-1, 7.7.3.2 (Table 29) allows only page
 // objects and page tree nodes as kids, and 7.7.3.3 makes a page object "a
@@ -1061,8 +1053,10 @@ func resolveKidDict(ctx context.Context, doc *Document, kidObj ast.PdfObject) (a
 func inferPageTreeNodeType(ctx context.Context, doc *Document, node ast.PdfDict) string {
 	var typeName ast.PdfName
 	if typeObj, ok := node["Type"]; ok {
-		if typeStr, err := ResolveName(ctx, doc, typeObj); err == nil {
-			typeName = typeStr
+		var err error
+		typeName, err = ResolveName(ctx, doc, typeObj)
+		if err != nil {
+			doc.Logger.Debug("resolving page tree node /Type", slog.Any("err", err))
 		}
 	}
 	return PageTreeNodeRole(typeName, node)
@@ -1099,7 +1093,10 @@ func resolveBoxArray(ctx context.Context, doc *Document, dict ast.PdfDict, key a
 		return nil
 	}
 	arr, err := ResolveArray(ctx, doc, obj)
-	if err != nil || arr == nil {
+	if err != nil {
+		doc.Logger.Debug("resolving page boundary", slog.String("key", string(key)), slog.Any("err", err))
+	}
+	if arr == nil {
 		return nil
 	}
 	return ResolveRectangle(ctx, doc, arr)
@@ -1116,7 +1113,7 @@ func resolveBoxArray(ctx context.Context, doc *Document, dict ast.PdfDict, key a
 // A reference naming anything but a number stays a reference. A rectangle
 // holds four numbers (ISO 32000-1, 7.9.5), so the object it names reads as 0
 // either way, and a page copy writes the array back: a stream resolved into it
-// came out written inside the array, which ISO 32000-1, 7.3.8.1 forbids.
+// would be written inside the array, which ISO 32000-1, 7.3.8.1 forbids.
 //
 // The array is copied only when an element needs resolving, so the ordinary
 // rectangle keeps its backing array.

@@ -10,8 +10,8 @@ import (
 )
 
 // maxExactIntegerBox bounds the page extent written back as an integer: a
-// float64 holds every integer up to 2^53 exactly, so a width or height past it
-// is written as a real. Anti-overflow guard for the conversion, not
+// float64 holds every integer up to 2^53 exactly, so a width or height of 2^53
+// or more is written as a real. Anti-overflow guard for the conversion, not
 // spec-mandated: ISO 32000-1, Annex C.2 caps a real page at 14,400 units.
 const maxExactIntegerBox = 1 << 53
 

@@ -9,8 +9,15 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 )
 
-// ResolveDPartMap traverses the /DPartRoot tree and returns a mapping from
-// [Page] object number to the inherited Document Part Metadata (DPM).
+// ResolveDPartMap returns the Document Part Metadata (DPM) of the pages the
+// catalog's /DPartRoot tree lists, keyed by [Page] object number. A page
+// inherits the entries of its ancestors, and the nearest node wins. Only string
+// and name values are kept. Pages that one node lists share one map.
+//
+// The map is nil when the catalog has no /DPartRoot. A /DPartRoot that does not
+// resolve or is not a dictionary is an error. Below it, what does not read is
+// left out and logged at Debug. A walk that ctx ends returns the entries
+// gathered so far and no error: a caller that needs them all checks ctx.Err().
 func ResolveDPartMap(ctx context.Context, doc *Document) (map[int]map[string]string, error) {
 	catalog, err := ResolveCatalog(ctx, doc)
 	if err != nil {
@@ -19,7 +26,7 @@ func ResolveDPartMap(ctx context.Context, doc *Document) (map[int]map[string]str
 
 	dprObj, ok := catalog.Dict["DPartRoot"]
 	if !ok {
-		return nil, nil // No DPartRoot
+		return nil, nil
 	}
 
 	dprDict, err := ResolveDict(ctx, doc, dprObj)
@@ -34,16 +41,13 @@ func ResolveDPartMap(ctx context.Context, doc *Document) (map[int]map[string]str
 
 	// A DPart node may name itself or an ancestor as its kid. The cycle guard
 	// inside ResolveObject is per-resolution, so re-resolving that reference
-	// from a fresh frame succeeds every time and nothing below stops the walk:
-	// a 425-byte file whose only DPart node is its own kid recursed until the
-	// goroutine stack was exhausted, which is a fatal runtime error that the
-	// recover() at every pkg/pdf entry point cannot convert into an error.
+	// from a fresh frame succeeds every time: unguarded, the recursion exhausts
+	// the goroutine stack, a fatal runtime error that the recover() at a
+	// pkg/pdf entry point cannot convert into an error.
 	//
-	// The visited set bounds the walk to the file's distinct DPart objects, a
-	// natural bound rather than an arbitrary depth cap, and it detects the
-	// cycle instead of merely outlasting it. It holds the /K arrays written as
-	// objects of their own too: direct DPart nodes that each name their own
-	// array again close a cycle through no node's object number.
+	// The visited set walks each DPart object once. It holds the /K arrays
+	// written as objects of their own too: direct DPart nodes that each name
+	// their own array again close a cycle through no node's object number.
 	visited := make(map[int]bool)
 	if ref, ok := dprObj.(ast.PdfIndirectRef); ok {
 		visited[ref.ObjectNum] = true
@@ -101,7 +105,6 @@ func traverseDPart(ctx context.Context, doc *Document, node ast.PdfDict, inherit
 					doc.Logger.Debug("resolving DPart kid dict", slog.Any("err", err))
 				}
 				if kidDict != nil {
-					// Check if it's a Page dictionary
 					isPage := false
 					if tObj, ok := kidDict["Type"]; ok {
 						tName, err := ResolveName(ctx, doc, tObj)
@@ -118,7 +121,6 @@ func traverseDPart(ctx context.Context, doc *Document, node ast.PdfDict, inherit
 							pageDPMMap[kidRef.ObjectNum] = currentDPM
 						}
 					} else if enterDPart(visited, kidRef.ObjectNum) {
-						// It's another DPart node
 						traverseDPart(ctx, doc, kidDict, currentDPM, pageDPMMap, visited)
 					}
 				}

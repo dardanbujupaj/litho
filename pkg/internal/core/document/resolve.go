@@ -71,6 +71,7 @@ func isNullOrNil(obj ast.PdfObject) bool {
 
 // ResolveDict resolves obj and returns it as a [ast.PdfDict]. Returns (nil, error)
 // when the resolved object is a non-null type other than [ast.PdfDict].
+// A nil or null object returns (nil, nil).
 func ResolveDict(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfDict, error) {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -88,6 +89,7 @@ func ResolveDict(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pdf
 
 // ResolveArray resolves obj and returns it as a [ast.PdfArray]. Returns (nil, error)
 // when the resolved object is a non-null type other than [ast.PdfArray].
+// A nil or null object returns (nil, nil).
 func ResolveArray(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfArray, error) {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -105,6 +107,7 @@ func ResolveArray(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pd
 
 // ResolveName resolves obj and returns it as a [ast.PdfName]. Returns ("", error)
 // when the resolved object is a non-null type other than [ast.PdfName].
+// A nil or null object returns ("", nil).
 func ResolveName(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfName, error) {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -122,6 +125,7 @@ func ResolveName(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pdf
 
 // ResolveStream resolves obj and returns it as a [ast.PdfStream]. Returns (zero, error)
 // when the resolved object is a non-null type other than [ast.PdfStream].
+// A nil or null object returns (zero, nil).
 func ResolveStream(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfStream, error) {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -139,6 +143,7 @@ func ResolveStream(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.P
 
 // ResolveString resolves obj and returns it as a [ast.PdfString]. Returns ("", error)
 // when the resolved object is a non-null type other than [ast.PdfString].
+// A nil or null object returns ("", nil).
 func ResolveString(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfString, error) {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -156,6 +161,7 @@ func ResolveString(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.P
 
 // ResolveInt resolves obj and returns it as a [ast.PdfInt]. Returns (0, error)
 // when the resolved object is a non-null type other than [ast.PdfInt].
+// A nil or null object returns (0, nil).
 func ResolveInt(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfInt, error) {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -173,6 +179,7 @@ func ResolveInt(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfI
 
 // ResolveBool resolves obj and returns it as a [ast.PdfBool]. Returns (false, error)
 // when the resolved object is a non-null type other than [ast.PdfBool].
+// A nil or null object returns (false, nil).
 func ResolveBool(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.PdfBool, error) {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -191,9 +198,9 @@ func ResolveBool(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pdf
 // ResolveFontDescriptor locates the /FontDescriptor dictionary for a font.
 // For simple fonts it reads the direct /FontDescriptor key. For Type0
 // (composite) fonts it traverses /DescendantFonts[0]/FontDescriptor.
-// Returns nil if no descriptor is found.
+// Returns nil if no descriptor is found. An object that fails to resolve on the
+// way is logged at Debug and passed over.
 func ResolveFontDescriptor(ctx context.Context, doc *Document, fontDict ast.PdfDict) ast.PdfDict {
-	// Direct /FontDescriptor (simple fonts).
 	if fdObj, ok := fontDict["FontDescriptor"]; ok {
 		fdDict, err := ResolveDict(ctx, doc, fdObj)
 		if err != nil {
@@ -204,7 +211,6 @@ func ResolveFontDescriptor(ctx context.Context, doc *Document, fontDict ast.PdfD
 		}
 	}
 
-	// Type0: /DescendantFonts[0]/FontDescriptor.
 	if dfObj, ok := fontDict["DescendantFonts"]; ok {
 		dfArr, err := ResolveArray(ctx, doc, dfObj)
 		if err != nil {
@@ -258,12 +264,11 @@ const (
 // UTF-16BE BOM (0xFE 0xFF) encoding used by many PDF producers and the
 // UTF-8 BOM (0xEF 0xBB 0xBF) form added in PDF 2.0.
 //
-// DecodePdfString operates on already-decrypted string data. The parser's
-// crypto pipeline applies decryption during object resolution and now
-// propagates decryption errors instead of silently passing the ciphertext
-// through, so by the time a [ast.PdfString] reaches this function the
-// bytes are guaranteed to be cleartext (or the resolver chain has already
-// returned an error).
+// A string with no byte order mark reads as PDFDocEncoding, or as UTF-8 when it
+// is valid UTF-8 with a multi-byte sequence.
+//
+// s holds cleartext: the parser decrypts strings as it parses an object, and a
+// decryption that fails, fails the parse.
 func DecodePdfString(s ast.PdfString) string {
 	b := []byte(s)
 	if len(b) >= 2 && b[0] == utf16BEBom0 && b[1] == utf16BEBom1 {
@@ -309,7 +314,7 @@ func DecodePdfString(s ast.PdfString) string {
 	// byte is present so pdfDocEncodingUndefined can drop it: a stray
 	// 0x05 inside an otherwise-ASCII bookmark title leaks through as
 	// U+0005 otherwise. The same holds for the spacing accents Table D.2 puts
-	// at 0x18-0x1F: an otherwise-ASCII string holding one returned the raw
+	// at 0x18-0x1F: an otherwise-ASCII string holding one would return the raw
 	// control character instead of the accent.
 	needsDecode := false
 	for _, c := range b {
@@ -367,14 +372,18 @@ func DecodePdfString(s ast.PdfString) string {
 // pass through as their raw Unicode equivalents so structured strings
 // (multi-line bookmark titles, tab-aligned metadata) keep their breaks.
 //
-// 0x9F is undefined too: read as Latin-1 it gave the C1 control U+009F.
+// 0x9F is undefined too: read as Latin-1 it would give the C1 control U+009F.
 // veraPDF reads it as U+FFFD, so an Info entry holding it never equals its
 // XMP analogue, whatever the packet says.
 //
 // Deliberate leniency: 0xAD stays defined as U+00AD SOFT HYPHEN, though ISO
-// 32000-2 Table D.2 leaves it undefined. veraPDF reads it as the soft hyphen:
-// on veraPDF 1.30.0 an Info /Title "co<AD>op" equals a dc:title "co\u00ADop"
-// and differs from "coop". [EncodePdfString] never writes the byte.
+// 32000-2 Table D.2 leaves it undefined. veraPDF reads it as the soft hyphen.
+// [EncodePdfString] never writes the byte.
+//
+// # Corpus evidence
+//
+//   - probe, pdf: on veraPDF 1.30.0 an Info /Title "co<AD>op" equals a dc:title
+//     "co\u00ADop" and differs from "coop".
 func pdfDocEncodingUndefined(c byte) bool {
 	switch {
 	case c <= 0x08:
@@ -466,7 +475,7 @@ var pdfDocEncoding = map[byte]rune{
 	// ISO 32000-1, Table D.2 places EURO SIGN at 0xA0 in PDFDocEncoding, where
 	// Latin-1 has NO-BREAK SPACE. PDFDocEncoding has no no-break space: the
 	// typographic characters already occupy 0x80-0x9E, so the euro went here.
-	// Passing 0xA0 through as U+00A0 turned the euro into a space.
+	// Passing 0xA0 through as U+00A0 would turn the euro into a space.
 	0xA0: 0x20AC, // EURO SIGN
 }
 
@@ -553,13 +562,9 @@ func (o *objStmData) parser(off, end int, objectLimit int64) *parser.Parser {
 // hex string tests over every string a file writes, and a stream written in
 // an object stream, which 7.5.7 forbids, still has the keyword and /Length
 // that ISO 19005-1, 6.1.7 and ISO 19005-2/3, 6.1.7.1 judge. veraPDF judges
-// them all there. Measured with veraPDF 1.30 at PDF/A-1b and PDF/A-2b: a bad
-// hex string in a member fails 6.1.6 as it does uncompressed, whether the
-// member is the catalog, an object another references or one no object
-// references, and a stream in a member fails the keyword and /Length tests. A
-// member whose object stream cannot be read records nothing: no parse of it
-// ran, and why the stream failed may depend on the resolution that asked for
-// it.
+// them all there. A member whose object stream cannot be read records nothing:
+// no parse of it ran, and why the stream failed may depend on the resolution
+// that asked for it.
 //
 // # Corpus evidence
 //
@@ -573,6 +578,10 @@ func (o *objStmData) parser(off, end int, objectLimit int64) *parser.Parser {
 //     PDF/A-2b, the verapdf and litho files under their own profile, and
 //     validating the 666 files takes the same CPU time, 52 to 54 s either
 //     way.
+//   - probe, pdf: with veraPDF 1.30 at PDF/A-1b and PDF/A-2b, a bad hex string
+//     in a member fails 6.1.6 as it does uncompressed, whether the member is
+//     the catalog, an object another references or one no object references,
+//     and a stream in a member fails the keyword and /Length tests.
 func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targetIndex, targetObjNum int, visited map[int]bool, checkFormat bool) (ast.PdfObject, int64, error) {
 	d.mu.RLock()
 	data, cached := d.objStmCache[objStmNum]
@@ -600,11 +609,11 @@ func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targe
 
 	slot := data.slotFor(targetIndex, targetObjNum)
 	if slot < 0 {
-		return failed(fmt.Errorf("object %d not found in object stream %d (xref index %d of %d)", targetObjNum, objStmNum, targetIndex, len(data.offsets)))
+		return failed(fmt.Errorf("not listed in the stream header (xref index %d of %d)", targetIndex, len(data.offsets)))
 	}
 	targetOffset := data.offsets[slot]
 	if targetOffset < 0 || targetOffset > len(data.decoded)-data.first {
-		return failed(fmt.Errorf("invalid offset for object %d in object stream %d", targetObjNum, objStmNum))
+		return failed(errors.New("invalid offset in the stream header"))
 	}
 
 	p := data.parser(targetOffset, data.objectEnd(targetOffset), d.objectLimit())
@@ -633,8 +642,8 @@ func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targe
 // xref-declared index when it is in range and its object number matches, and
 // otherwise locates the object number in the header: a damaged xref may point a
 // compressed object at the wrong index (qpdf override-compressed-object.pdf). It
-// falls back to the in-range index when the object number is absent, preserving
-// prior behaviour for headers that omit or corrupt the number.
+// falls back to the in-range index when the object number is absent, for
+// headers that omit or corrupt the number.
 func (o *objStmData) slotFor(targetIndex, targetObjNum int) int {
 	if targetIndex >= 0 && targetIndex < len(o.objNums) && o.objNums[targetIndex] == targetObjNum {
 		return targetIndex
@@ -650,21 +659,21 @@ func (o *objStmData) slotFor(targetIndex, targetObjNum int) int {
 	return -1
 }
 
-// parseObjectStream resolves, decompresses, and parses the header of an object
-// stream once. Decompressing and re-lexing the header on every object would be
-// O(N) per object, an O(N^2) CPU-DoS on a stream packed with objects (ISO
-// 32000-1 §7.5.7). The result is cached and its decoded bytes are read-only
-// downstream (a bytes.Reader), so sharing them across concurrent resolutions is
-// safe.
+// parseObjectStream resolves, decompresses, and parses the header of the object
+// stream objStmNum. It caches nothing: a caller that reads objects one at a
+// time keeps the result ([Document.cacheObjStm]), since decompressing and lexing
+// the header again for every object would cost O(N) each, an O(N^2) CPU-DoS on
+// a stream packed with objects (ISO 32000-1, 7.5.7). The decoded bytes are only
+// read afterwards, so concurrent resolutions share them.
 func (d *Document) parseObjectStream(ctx context.Context, objStmNum int, visited map[int]bool) (*objStmData, error) {
 	objStmRef := ast.PdfIndirectRef{ObjectNum: objStmNum, GenNum: 0}
 	obj, err := d.resolveWith(ctx, objStmRef, visited)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve object stream %d: %w", objStmNum, err)
+		return nil, fmt.Errorf("resolving the object stream: %w", err)
 	}
 	stream, ok := obj.(ast.PdfStream)
 	if !ok {
-		return nil, fmt.Errorf("object %d is not a stream", objStmNum)
+		return nil, errors.New("the object stream is not a stream object")
 	}
 	return d.decodeObjectStreamHeader(ctx, objStmNum, stream)
 }
@@ -715,10 +724,11 @@ func (d *Document) decodeObjectStreamHeader(ctx context.Context, objStmNum int, 
 // parses every object it holds (ISO 32000-1, 7.5.7), but keeps no object: it
 // hands each object it parses to describe, with the error its parse failed
 // with, and then calls emit for each object the header lists, in its order,
-// with what describe returned for it. An error from emit stops the walk and is
-// returned. A caller that needs one fact of each object of a large stream
-// keeps that fact alone: the objects can parse to many times the decoded
-// bytes.
+// with what describe returned for it. An entry is passed over when its object
+// number or offset does not read or is negative, or its offset lies past the
+// decoded bytes. An error from emit stops the walk and is returned. A caller
+// that needs one fact of each object of a large stream keeps that fact alone:
+// the objects can parse to many times the decoded bytes.
 //
 // stream is read as given, not resolved through the cross-reference table, so
 // a caller can read an object stream the table no longer points at, such as
@@ -871,6 +881,12 @@ func (d *Document) cacheObjStm(objStmNum int, data *objStmData) {
 // index and parses the object from the underlying stream if it hasn't been
 // cached yet.
 //
+// A free entry resolves to [ast.PdfNull]. The error wraps [ErrObjectNotFound]
+// for a number the index does not hold, [ErrCircularRef] for an object stream
+// that holds itself, directly or through others, [ErrObjectTooLarge] for an
+// object past [limits.MaxObjectBytes], and [ErrMalformedPDF] for an
+// uncompressed object that does not parse.
+//
 // Resolve is safe for concurrent use by multiple goroutines.
 func (d *Document) Resolve(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfObject, error) {
 	return d.resolveWith(ctx, ref, nil)
@@ -919,7 +935,7 @@ func (d *Document) XRefEntryCount() int {
 // [Document.augmentXrefFromRawScan]), which rewrites the entries under d.mu,
 // and any goroutine can miss: [Document.Resolve] is safe for concurrent use, so
 // text extraction on one goroutine can run it while a validation run on another
-// sweeps the index. Ranging the map without the lock raced that write. The
+// sweeps the index. Ranging the map without the lock would race that write. The
 // iterator instead copies the entries under d.mu.RLock when the range starts
 // and yields from the copy with the lock released, so the loop body may
 // resolve objects, including the one that runs the augmentation, without
@@ -927,7 +943,7 @@ func (d *Document) XRefEntryCount() int {
 // range began.
 //
 // The order is fixed because callers emit what they find in it: ranging a Go
-// map reported the same findings in a different order from run to run
+// map would report the same findings in a different order from run to run
 // (CONTRIBUTING "Deterministic output"). The copy costs one allocation and a
 // sort of the index per range, which the index size bounds.
 func (d *Document) XRefEntries() iter.Seq2[int, xref.XRefEntry] {
@@ -1031,15 +1047,7 @@ type openedOnlyKey struct{}
 // undefined however many bodies in the file carry its number. veraPDF, which
 // reads the file's own table (veraPDF-parser Reader.getObject answers null for
 // a key the table does not contain), judges such a reference as it judges one
-// to an object the file lacks. Measured with veraPDF 1.30.2 at PDF/A-1b and
-// PDF/A-2b on fixtures whose target object sits in the body, left out of a
-// classic table whose /Size covers its number or does not: a page's
-// /Contents, a font, a text annotation, a form field, an image XObject, a
-// page's /Resources, a content stream's indirect /Length and a /FontFile2
-// each draw the violations they draw when the file does not hold the object,
-// and none of the ones they draw when the table lists it. A second page whose
-// /Kids entry is left out makes veraPDF fail to parse the file, as an absent
-// one does.
+// to an object the file lacks.
 //
 // Only the lookups made under the context read the file this way. Text
 // extraction and rendering on the same Document keep the augmentation, and
@@ -1072,6 +1080,15 @@ type openedOnlyKey struct{}
 //     scan does not read. Reading it as undefined dropped a 6.1.13 t11
 //     violation at PDF/A-2b, which the rebuilt case keeps. veraPDF does not
 //     open it ("Document doesn't contain startxref keyword").
+//   - probe, pdf: with veraPDF 1.30.2 at PDF/A-1b and PDF/A-2b on fixtures
+//     whose target object sits in the body, left out of a classic table whose
+//     /Size covers its number or does not, a page's /Contents, a font, a text
+//     annotation, a form field, an image XObject, a page's /Resources, a
+//     content stream's indirect /Length and a /FontFile2 each draw the
+//     violations they draw when the file does not hold the object, and none of
+//     the ones they draw when the table lists it. A second page whose /Kids
+//     entry is left out makes veraPDF fail to parse the file, as an absent one
+//     does.
 func OpenedObjectsOnly(ctx context.Context) context.Context {
 	if resolvesOpenedOnly(ctx) {
 		return ctx
@@ -1279,9 +1296,9 @@ type xrefAugmentation struct {
 // has read the whole file ends without completing: it discards what it found,
 // leaves the index as it stood, and returns ctx's error, and the next call runs
 // the scan again under its own ctx. Spending the Document's one run on a
-// cancelled scan left the index without the objects the table leaves out for
-// the Document's lifetime, so an allocator seeded afterwards numbered a new
-// object over one of them. A scan that fails on a read error completes as a
+// cancelled scan would leave the index without the objects the table leaves out
+// for the Document's lifetime, so an allocator seeded afterwards would number a
+// new object over one of them. A scan that fails on a read error completes as a
 // run that found nothing: the reader failed, and running the scan again at
 // every lookup that misses would read the whole file each time.
 //
@@ -1486,8 +1503,8 @@ type objectStart struct {
 //
 // The starts are built in object-number order first ([orderedByNumber]): a
 // file writes most objects in the order of their numbers, so the sort by
-// offset then meets runs already in order, where the map's random order made
-// it a full sort of every object.
+// offset then meets runs already in order, where the map's random order would
+// make it a full sort of every object.
 func declaredObjectStarts(entries map[int]xref.XRefEntry) []objectStart {
 	inUse := func(_ int, entry xref.XRefEntry) bool { return entry.Type == xref.XRefTypeNormal && !entry.Free }
 	starts, placed := orderedByNumber(entries, inUse, func(num int, entry xref.XRefEntry) objectStart {
@@ -1567,8 +1584,8 @@ func (d *Document) headerMatchesAt(offset int64, num int) bool {
 // resolution check every object after it, a cost quadratic in the object
 // count. A table that places the next object correctly needs one check, and
 // one that points a few objects astray still finds a header within the bound.
-// Past it the parse runs to the end of the file, as it did before any bound,
-// and the endobj scan to its own cap, [maxEndobjScanBytes].
+// Past it the parse runs to the end of the file, and the endobj scan to its own
+// cap, [maxEndobjScanBytes].
 //
 // # Corpus evidence
 //
@@ -1655,11 +1672,12 @@ func scanIndirectObjects(ctx context.Context, r io.ReaderAt, size int64) (map[in
 	return entries, nil
 }
 
-// recordIndirectObjectOffsets finds every "N G obj" header inside chunk
-// and records its absolute offset (baseOffset + local index) in
-// entries. N and G are non-negative decimal integers separated by
-// single spaces, followed by the literal "obj" keyword and a
-// whitespace character. Malformed candidates are skipped.
+// recordIndirectObjectOffsets finds every "N G obj" header inside chunk that
+// starts a line or the chunk, and records its absolute offset (baseOffset +
+// local index) in entries. N and G are non-negative decimal integers separated
+// by single spaces, followed by the literal "obj" keyword and a whitespace
+// character or the end of the chunk. Malformed candidates are skipped, and of
+// two headers with one number the later offset stands.
 func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int]xref.XRefEntry) {
 	i := 0
 	for i < len(chunk) {
@@ -1730,14 +1748,6 @@ func readDecimal(s []byte, pos int) (int, int) {
 // resolveWith is the internal implementation of Resolve. The visited map tracks
 // object numbers in the current call chain to detect circular references. Each
 // goroutine gets its own visited set, so there is no cross-goroutine interference.
-//
-// # Corpus evidence
-//
-//   - pdfjs issue16464.pdf: has eleven generation-1 objects. The compliance
-//     cache-warming pass resolved them at generation 0, and `remediate` wrote
-//     four of page 1's five content streams out as noise, losing the glyphs
-//     the forms they invoke would have drawn. The cipher now keys on the
-//     generation the cross-reference gives the object.
 func (d *Document) resolveWith(ctx context.Context, ref ast.PdfIndirectRef, visited map[int]bool) (ast.PdfObject, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1898,6 +1908,13 @@ func (d *Document) objectLimit() int64 {
 // the body does not parse. [Document.resolveWith] and
 // [Document.CheckObjectFormat] both parse through it, so an object's record is
 // the same whichever of the two made it.
+//
+// # Corpus evidence
+//
+//   - pdfjs issue16464.pdf: has eleven generation-1 objects. Keyed on
+//     generation 0, as a reference without one gives, the cipher has
+//     `remediate` write four of page 1's five content streams out as noise,
+//     losing the glyphs the forms they invoke draw.
 func (d *Document) parseNormalObject(ctx context.Context, ref ast.PdfIndirectRef, entry xref.XRefEntry, checkFormat bool) (ast.PdfObject, int64, error) {
 	// Verify the object header at the xref-declared offset matches the
 	// expected number. A mismatch typically means the xref table lies about
@@ -1918,8 +1935,8 @@ func (d *Document) parseNormalObject(ctx context.Context, ref ast.PdfIndirectRef
 
 	// Check the header bytes only once the offset is settled, so the check
 	// reads the same bytes the parse does. Reading the declared offset first
-	// made the result depend on whether some earlier resolution had already
-	// triggered the augmentation.
+	// would make the result depend on whether some earlier resolution had
+	// already triggered the augmentation.
 	var formatViolations []error
 	if checkFormat {
 		formatViolations = d.validateObjectHeaderFormat(entry.Offset, ref.ObjectNum)
@@ -2037,6 +2054,8 @@ func (d *Document) VisitObjectFormatViolations(ctx context.Context, objNum int, 
 		if !cached {
 			var err error
 			if data, err = d.parseObjectStream(ctx, entry.ObjStmNum, nil); err != nil {
+				d.Logger.Debug("visiting the format violations of an object failed to read its stream",
+					slog.Int("obj", objNum), slog.Int("stream_obj", entry.ObjStmNum), slog.Any("err", err))
 				return
 			}
 			d.cacheObjStm(entry.ObjStmNum, data)
@@ -2062,12 +2081,12 @@ func (d *Document) VisitObjectFormatViolations(ctx context.Context, objNum int, 
 //
 // Only a parse in compliance mode records them, and an object is parsed only
 // when a resolution misses the cache. Whatever was resolved before compliance
-// mode was turned on therefore stayed cached with nothing recorded: the catalog
+// mode was turned on therefore stays cached with nothing recorded: the catalog
 // and the root of the page tree, which [NewDocument] resolves, the objects a
 // raw-scan rebuild or a catalog scan resolves while opening, and anything a
-// caller read before validating. A validation then missed the defects the
-// parse finds in those objects, a bad hex string among them, while a
-// validation of the same bytes that parsed them first reported them.
+// caller read before validating. A validation would miss the defects the parse
+// finds in those objects, a bad hex string among them, while a validation of
+// the same bytes that parsed them first would report them.
 //
 // CheckObjectFormat parses the object's bytes again, with format checking and
 // through the parse [Document.Resolve] uses, and records what that finds. The
@@ -2112,6 +2131,7 @@ func (d *Document) CheckObjectFormat(ctx context.Context, objNum int) {
 		return
 	}
 	if err != nil {
-		d.Logger.Debug("format check of an object failed to parse it", slog.Int("obj", objNum), slog.Any("err", err))
+		d.Logger.Debug("format check of an object failed to parse it",
+			slog.Int("obj", objNum), slog.Int("stream_obj", entry.ObjStmNum), slog.Any("err", err))
 	}
 }

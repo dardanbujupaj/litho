@@ -10,35 +10,51 @@ import (
 
 // Sentinel errors for distinct document-level failure states.
 var (
-	// ErrMissingHeader indicates the file does not begin with a %PDF- header.
+	// ErrMissingHeader indicates a file with no %PDF- header (ISO 32000-1,
+	// 7.5.2) in its first [headerScanLimit] bytes. A file that states no
+	// header at all is read all the same when it ends with a startxref offset.
 	ErrMissingHeader = errors.New("not a valid PDF document (missing %PDF- header)")
 
 	// ErrMalformedPDF indicates a document whose structure litho cannot read
 	// past: no catalog to reach from the trailer (ISO 32000-1, 7.5.5 and
 	// 7.7.2), or no page tree to reach from the catalog (7.7.3), after every
 	// recovery litho attempts. A file cut short reads this way once the
-	// objects it lost are the ones the structure starts from. pkg/pdf
-	// re-exports it as pdf.ErrMalformedPDF.
+	// objects it lost are the ones the structure starts from.
+	//
+	// It also marks a damaged part of a document that opens:
+	// [Document.Resolve] wraps it for an uncompressed object that does not
+	// parse (7.3.10), and so does loading a stream whose data runs past the
+	// end of the file. Packages above the document wrap it for a structure
+	// they cannot read, such as a /Contents element that is not a stream.
+	// pkg/pdf re-exports it as pdf.ErrMalformedPDF.
 	ErrMalformedPDF = parser.ErrMalformedPDF
 
 	// ErrObjectTooLarge indicates an object whose parse would hold more than
-	// [limits.MaxObjectBytes]: resolving it fails with an error that wraps
-	// both it and ErrMalformedPDF. pkg/pdf re-exports it as
-	// pdf.ErrObjectTooLarge.
+	// [limits.MaxObjectBytes]: resolving it fails with an error that wraps it,
+	// and ErrMalformedPDF too when the object is not stored in an object
+	// stream. pkg/pdf re-exports it as pdf.ErrObjectTooLarge.
 	ErrObjectTooLarge = parser.ErrObjectTooLarge
 
-	// ErrDamagedXRef indicates the cross-reference table could not be located or parsed.
+	// ErrDamagedXRef indicates a file whose cross-reference table cannot be
+	// located or parsed, and that a rebuild from a raw scan of the file does
+	// not recover either.
 	ErrDamagedXRef = errors.New("damaged or missing cross-reference table")
 
-	// ErrCircularRef indicates an indirect reference chain loops back on itself.
+	// ErrCircularRef indicates an object stream that holds itself, directly or
+	// through others, so that reading it leads back to the object being
+	// resolved.
 	ErrCircularRef = errors.New("circular reference detected")
 
-	// ErrObjectNotFound indicates an object number referenced in the xref has no entry.
+	// ErrObjectNotFound indicates a reference to an object the cross-reference
+	// index does not hold, even after a raw scan of the file added the objects
+	// the table lacks, or that the table leaves out under
+	// [OpenedObjectsOnly].
 	ErrObjectNotFound = errors.New("object not found in xref")
 
-	// ErrNoRevision indicates the bytes before an offset do not end in a
-	// revision that can be read: no cross-reference section and trailer end
-	// them (ISO 32000-1, 7.5.6).
+	// ErrNoRevision indicates an offset at which [Document.Revision] finds no
+	// revision (ISO 32000-1, 7.5.6): one outside the file, or one whose bytes
+	// read only through a rebuild of the index from a raw scan. Bytes that not
+	// even a rebuild reads report the error of [NewDocument] instead.
 	ErrNoRevision = errors.New("no revision ends at this offset")
 
 	// ErrInternalPanic is the sentinel a recovered panic wraps. The public API
@@ -92,12 +108,13 @@ var (
 	// 7.7.3.2 makes the page tree a strict tree.
 	errPageTreeCycle = errors.New("page tree kid is its own ancestor")
 
-	// errNotAPageTreeNode marks a kid that is neither a page nor a node of
-	// pages with a /Kids entry (ISO 32000-1, 7.7.3.2, Table 29 and 7.7.3.3,
-	// Table 30).
+	// errNotAPageTreeNode marks a kid whose /Type gives no name and has the shape
+	// of neither a page nor a node of pages, or a node of pages with no /Kids
+	// entry (ISO 32000-1, 7.7.3.2, Table 29 and 7.7.3.3, Table 30).
 	errNotAPageTreeNode = errors.New("page tree kid is neither a page nor a node of pages")
 
-	// errKidsDoNotRead marks a node of pages whose /Kids is no array of
-	// kids (ISO 32000-1, 7.7.3.2, Table 29).
+	// errKidsDoNotRead marks a node of pages whose /Kids does not resolve, or
+	// is neither an array, a lone dictionary nor null (ISO 32000-1, 7.7.3.2,
+	// Table 29 makes it an array).
 	errKidsDoNotRead = errors.New("page tree node's /Kids does not read")
 )

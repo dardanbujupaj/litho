@@ -15,9 +15,10 @@ import (
 //
 // The revision is read from the last startxref before end, through the /Prev
 // chain, exactly as [NewDocument] reads a file. It reports [ErrNoRevision] when
-// that fails and only a raw-scan rebuild could read the bytes: a rebuild
-// guesses at objects, and a caller comparing revisions needs the one the bytes
-// state.
+// end is 0 or less or past the file's size, and when that read fails and only a
+// raw-scan rebuild could read the bytes: a rebuild guesses at objects, and a
+// caller comparing revisions needs the one the bytes state. Bytes that not even
+// a rebuild reads report the error of [NewDocument].
 //
 // The revision reads the same underlying file under the same budgets, logger,
 // filter plugins and CMYK profile. When it is encrypted and the empty user

@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -150,6 +151,9 @@ func (d *Document) UndefinedReferences(ctx context.Context) *UndefinedReferences
 		}
 		obj, err := d.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: objNum})
 		if err != nil {
+			// An object that does not resolve has no references to read, and
+			// the walk goes on with the others.
+			d.Logger.Debug("resolving an object for the references it names", slog.Int("object", objNum), slog.Any("err", err))
 			continue
 		}
 		note(obj)

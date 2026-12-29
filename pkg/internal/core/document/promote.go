@@ -2,7 +2,6 @@ package document
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -23,16 +22,16 @@ import (
 // and what names a page names it by one: an annotation's /P (Table 164), a
 // structure element's /Pg (Table 323), an explicit destination (12.3.2.2). A
 // writer also replaces a page it edits at its object number. A page written
-// directly in /Kids has none, so a writer edited it nowhere: a stamp left it
-// unstamped, and a page tree rebuilt from the pages' references listed it as
-// object 0, which every reader drops. Giving the page a number of its own
-// repairs the tree the way the table asks, and every edit then reaches the
-// page as it reaches any other. The root and the catalog are the same case one
-// and two levels up: ISO 32000-1, 7.7.2, Table 28 makes the catalog's /Pages
-// an indirect reference, and 7.5.5, Table 15 makes the trailer's /Root one. A
-// writer rebuilding the page tree replaces the root at its number, and one
-// editing the catalog replaces the catalog at its number, so a root or a
-// catalog with none failed every such edit.
+// directly in /Kids has none, so a writer could edit it nowhere: a stamp would
+// leave it unstamped, and a page tree rebuilt from the pages' references would
+// list it as object 0, which every reader drops. Giving the page a number of
+// its own repairs the tree the way the table asks, and every edit then reaches
+// the page as it reaches any other. The root and the catalog are the same case
+// one and two levels up: ISO 32000-1, 7.7.2, Table 28 makes the catalog's
+// /Pages an indirect reference, and 7.5.5, Table 15 makes the trailer's /Root
+// one. A writer rebuilding the page tree replaces the root at its number, and
+// one editing the catalog replaces the catalog at its number, so a root or a
+// catalog with none would fail every such edit.
 //
 // The numbers follow the highest one the file uses
 // ([Document.HighestObjectNumber]): the catalog's first, then the root's, then
@@ -69,10 +68,11 @@ func (d *Document) PromoteDirectKids(ctx context.Context) error {
 	catalog, err := ResolveCatalog(ctx, d)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("promoting the page tree's direct kids: %w", ctxErr)
+			return ctxErr
 		}
 		// A document with no catalog litho can read has no page tree to
 		// promote, and reads none either.
+		d.Logger.Debug("resolving the catalog to promote the page tree's direct kids", slog.Any("err", err))
 		d.promotedDone.Store(true)
 		return nil
 	}
@@ -90,7 +90,9 @@ func (d *Document) PromoteDirectKids(ctx context.Context) error {
 		catalogRef, rootIsDict = d.CatalogRef(ctx)
 	}
 	if !directCatalog && !rootIsDict && !rootIsRef {
-		d.promotedDone.Store(true)
+		// A ctx that ended during the lookups above can hide a catalog from
+		// them, so a later call looks again.
+		d.promotedDone.Store(ctx.Err() == nil)
 		return nil
 	}
 	p := &kidPromoter{doc: d, staged: make(map[int]ast.PdfObject), done: make(map[int]bool)}
@@ -108,7 +110,7 @@ func (d *Document) PromoteDirectKids(ctx context.Context) error {
 		p.staged[rootRef.ObjectNum] = directRoot
 		updated, changed, err := p.kids(ctx, directRoot, rootRef, 0)
 		if err != nil {
-			return fmt.Errorf("promoting the page tree's direct kids: %w", err)
+			return err
 		}
 		if changed {
 			p.staged[rootRef.ObjectNum] = updated
@@ -117,14 +119,14 @@ func (d *Document) PromoteDirectKids(ctx context.Context) error {
 		stagedCatalog["Pages"] = rootRef
 	case rootIsRef:
 		if err := p.node(ctx, root, 0); err != nil {
-			return fmt.Errorf("promoting the page tree's direct kids: %w", err)
+			return err
 		}
 	}
 	if directCatalog || rootIsDict {
 		p.staged[catalogRef.ObjectNum] = stagedCatalog
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("promoting the page tree's direct kids: %w", err)
+		return err
 	}
 	if len(p.staged) > 0 {
 		d.Logger.Debug("promoted the page tree's direct kids",
@@ -152,8 +154,9 @@ func (d *Document) writesCatalogDirectly(ctx context.Context) bool {
 }
 
 // PromotedObjects returns the objects [Document.PromoteDirectKids] staged, by
-// object number, nil when it staged none. The map is a copy; the objects are
-// the ones d resolves, which the caller must not modify.
+// object number, nil when it staged none. On a fork [Document.ForkStaged] made,
+// the map also holds the objects given there. The map is a copy; the objects
+// are the ones d resolves, which the caller must not modify.
 func (d *Document) PromotedObjects() map[int]ast.PdfObject {
 	staged := d.promoted.Load()
 	if staged == nil {
@@ -236,6 +239,7 @@ func (p *kidPromoter) node(ctx context.Context, ref ast.PdfIndirectRef, depth in
 		}
 		// The reader prunes a kid that does not resolve (see
 		// traversePageTree), and there is nothing under it to promote.
+		p.doc.Logger.Debug("resolving a page tree node to promote", slog.Int("node", ref.ObjectNum), slog.Any("err", err))
 		return nil
 	}
 	updated, changed, err := p.kids(ctx, dict, ref, depth)
@@ -271,6 +275,9 @@ func (p *kidPromoter) kids(ctx context.Context, dict ast.PdfDict, self ast.PdfIn
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, false, ctxErr
 		}
+		// The reader fails a node whose /Kids does not resolve (see
+		// traversePageTree), so there is no kid to promote.
+		p.doc.Logger.Debug("resolving page tree /Kids to promote", slog.Int("node", self.ObjectNum), slog.Any("err", err))
 		return dict, false, nil
 	}
 	kids, isArray := resolved.(ast.PdfArray)

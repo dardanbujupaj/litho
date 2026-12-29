@@ -22,14 +22,18 @@ import (
 // otherwise point near the start of a huge file and have litho allocate and
 // search all of it for every object. 16 KB is far larger than any real
 // indirect object's header and payload preamble, and the window shrinks
-// further whenever the next object's offset is nearer, so a conforming file
-// never reaches the cap.
+// further whenever the next object's offset is nearer. The endobj of an object
+// longer than the window goes unchecked.
 const maxEndobjScanBytes = 16384
 
-// FindStartXRef scans the last 1024 bytes of the PDF for the startxref
-// pointer and returns the byte offset it references.
+// startXRefTailBytes is how many bytes at the end of the file [FindStartXRef]
+// searches for the startxref keyword.
+const startXRefTailBytes = 1024
+
+// FindStartXRef scans the last [startXRefTailBytes] bytes of the PDF for the
+// startxref pointer and returns the byte offset it references.
 func FindStartXRef(r io.ReaderAt, size int64) (int64, error) {
-	bufSize := min(size, int64(1024))
+	bufSize := min(size, int64(startXRefTailBytes))
 
 	buf := make([]byte, bufSize)
 	_, err := r.ReadAt(buf, size-bufSize)
@@ -43,7 +47,6 @@ func FindStartXRef(r io.ReaderAt, size int64) (int64, error) {
 	}
 
 	sub := buf[idx+len("startxref"):]
-	// bytes.Reader actually implements io.ReaderAt
 	br := bytes.NewReader(sub)
 	lex := lexer.NewLexer(ioat.NewReader(br, int64(len(sub)), 0))
 	tok, err := lex.NextToken()
@@ -56,7 +59,7 @@ func FindStartXRef(r io.ReaderAt, size int64) (int64, error) {
 
 	offset, err := strconv.ParseInt(tok.Value, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("parsing startxref offset value %q: %w", tok.Value, err)
+		return 0, fmt.Errorf("parsing startxref offset: %w", err)
 	}
 
 	return offset, nil
@@ -114,7 +117,9 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 			if err != nil {
 				// The table's own error says why the parse stopped; a merge
 				// the context cut short adds nothing to it.
-				_ = d.mergeSection(ctx, section)
+				if mergeErr := d.mergeSection(ctx, section); mergeErr != nil {
+					d.Logger.Debug("xref section merged in part", slog.Any("err", mergeErr))
+				}
 				return fmt.Errorf("parsing xref table at offset %d: %w", currentOffset, err)
 			}
 			prev = p
@@ -140,8 +145,10 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 				if xRefStmOffset, ok := xRefStmObj.(ast.PdfInt); ok {
 					if err := d.parseHybridXRefStream(ctx, int64(xRefStmOffset), section); err != nil {
 						// As above: the stream's error says why.
-						_ = d.mergeSection(ctx, section)
-						return fmt.Errorf("hybrid /XRefStm: %w", err)
+						if mergeErr := d.mergeSection(ctx, section); mergeErr != nil {
+							d.Logger.Debug("xref section merged in part", slog.Any("err", mergeErr))
+						}
+						return err
 					}
 				}
 			}
@@ -164,7 +171,7 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 			}
 			stream, ok := obj.(ast.PdfStream)
 			if !ok {
-				return fmt.Errorf("expected xref stream, got %T", obj)
+				return fmt.Errorf("expected xref stream at offset %d, got %T", currentOffset, obj)
 			}
 			pVal, err := xref.ParseXRefStream(ctx, stream, d.xrefEntries, d.builtinFilters())
 			if err != nil {
@@ -184,7 +191,7 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 				d.trailerMergedKeys = append(d.trailerMergedKeys, mergeTrailerKeys(d.Index.Trailer, stream.Dict)...)
 			}
 		default:
-			return fmt.Errorf("unexpected token at xref offset: %v", tok.Value)
+			return fmt.Errorf("unexpected token at xref offset %d: %v", currentOffset, tok.Value)
 		}
 
 		// A revision's %%EOF follows its cross-reference section whichever
@@ -199,7 +206,7 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 }
 
 // pruneUnrepresentableEntries drops cross-reference entries whose object number
-// the file is too small to have defined.
+// [Document.objectNumberFits] refuses.
 //
 // Object numbers reach the index from three untrusted places, none of which
 // bounds them: a classic subsection header, an xref stream's /Index, and the
@@ -208,9 +215,8 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 // one in the index, so one bogus entry sends every appended object past a
 // number other readers accept.
 //
-// See [Document.objectNumberFits] for the bound and why the file size supplies
-// it. Compliance reads benefit too: an entry no file could hold was inflating
-// the object count checked against the ISO 32000-1, Annex C limits.
+// Compliance reads benefit too: such an entry would inflate the object count
+// checked against the ISO 32000-1, Annex C limits.
 //
 // # Corpus evidence
 //
@@ -225,9 +231,8 @@ func (d *Document) pruneUnrepresentableEntries() {
 			continue
 		}
 		delete(d.xrefEntries, objNum)
-		d.Logger.Debug("dropping xref entry whose object number the file cannot define",
+		d.Logger.Debug("dropping xref entry whose object number is out of range",
 			slog.Int("object_number", objNum),
-			slog.Int64("file_size", d.size),
 		)
 	}
 }
@@ -238,12 +243,12 @@ func (d *Document) pruneUnrepresentableEntries() {
 // The bound is on the number itself, not on the file's length. An object number
 // is a sparse identifier, not an index (ISO 32000-1, 7.3.10): a file may number
 // five objects 8797 to 8801 and still be 8 kB, because the count of objects and
-// the numbers they carry are independent. Bounding by byte length conflated the
-// two and dropped every such object from [Document.HighestObjectNumber], so an
-// incremental update allocated numbers already in use and wrote a /Size that
-// cut the table short.
+// the numbers they carry are independent. A bound by byte length would drop such
+// objects from [Document.HighestObjectNumber], and an incremental update would
+// then allocate numbers already in use and write a /Size that cuts the table
+// short.
 //
-// A negative number is never valid. The cap stays as an anti-DoS guard so a
+// A negative number is never valid. The cap is an anti-DoS guard so a
 // corrupt xref cannot send allocation somewhere absurd; the entry count remains
 // bounded by the file itself, since every entry costs bytes to list.
 //
@@ -281,12 +286,11 @@ func (d *Document) objectNumberFits(objNum int) bool {
 // understates the file, which broken producers do emit, simply loses to the
 // index.
 //
-// The file-size plausibility check that guards the index is deliberately NOT
-// applied to /Size here. A file cannot DEFINE an object numbered above its byte
-// count, which is why [Document.pruneUnrepresentableEntries] drops such entries,
-// but it can REFERENCE one, and every caller of this method is choosing the next
-// object number to WRITE. Rejecting such a /Size drops the estimate back to the
-// index, and the update's own objects land on top of ones the file references.
+// /Size is bounded as the index is, by [maxTrailerObjectCount] and not by the
+// file's length. A file can reference an object number past its byte count, and
+// every caller of this method is choosing the next object number to WRITE.
+// Rejecting such a /Size would drop the estimate back to the index, and the
+// update's own objects would land on top of ones the file references.
 //
 // A table and its /Size can both stop short of an object the bytes define, so
 // the raw-byte augmentation runs first ([Document.AugmentXRef]) and adds every
@@ -295,8 +299,8 @@ func (d *Document) objectNumberFits(objNum int) bool {
 // object written at its number replaces it: a font's /Widths then reads the
 // new object. The augmentation otherwise runs at the first lookup that misses
 // the index, for whichever caller makes it, so an answer read from the index
-// as it stood depended on what the caller did before, and the same bytes came
-// out with different object numbers (CONTRIBUTING "Deterministic output").
+// alone would depend on what the caller did before, and the same bytes would
+// come out with different object numbers (CONTRIBUTING "Deterministic output").
 // Running it here makes the answer a function of the bytes. It runs to
 // completion at most once per Document. A run ctx cancels leaves the index as it
 // stood, so the answer may then sit below an object the bytes define: a caller
@@ -361,9 +365,9 @@ func (d *Document) HighestObjectNumber(ctx context.Context) int {
 // A replacement written by an incremental update must carry it: an indirect
 // reference names an object by number AND generation (ISO 32000-1, 7.3.10), so
 // rewriting "3 1 obj" as "3 0 obj" leaves every "3 1 R" in the file pointing at
-// an object that no longer answers. litho could not see this in its own output
-// because its index is keyed by object number alone, which is deliberate
-// leniency on read.
+// an object that no longer answers. litho's own read does not show the fault:
+// its index is keyed by object number alone, which is deliberate leniency on
+// read.
 //
 // A free entry reports 0. Its generation is the one to use if the number is
 // ever reused (ISO 32000-1, 7.5.4), not the identity of a live object, and
@@ -410,8 +414,7 @@ const maxTrailerObjectCount = 1 << 23
 //
 // Bounded by [maxTrailerObjectCount] rather than by the file size: the caller
 // picks the next object number to write, and a file may reference an object
-// number larger than its own byte count even though it cannot define one. See
-// [Document.HighestObjectNumber].
+// number larger than its own byte count. See [Document.HighestObjectNumber].
 func (d *Document) trailerObjectCount() (int, bool) {
 	sizeObj, ok := d.Index.Trailer["Size"]
 	if !ok {
@@ -421,8 +424,6 @@ func (d *Document) trailerObjectCount() (int, bool) {
 	if !ok || size <= 0 || size > maxTrailerObjectCount {
 		return 0, false
 	}
-	// Bounded above by d.size, an int64 file size, so the conversion cannot
-	// overflow an int on any platform litho builds for.
 	return intconv.Clamp(size), true
 }
 
@@ -539,8 +540,9 @@ func isPDFWhiteSpace(c byte) bool {
 // validateObjectHeaderFormat performs raw-byte validation of an indirect object
 // header "N G obj". The spec requires: object number and generation number
 // separated by a single white-space character, generation number and obj
-// keyword separated by a single white-space character, obj preceded by EOL,
-// endobj preceded by EOL. It returns the violations found, in byte order.
+// keyword separated by a single white-space character, obj followed by EOL,
+// endobj preceded and followed by EOL. It returns the violations found, in byte
+// order.
 //
 // The findings are returned rather than recorded on the document so the
 // caller records them once for the object, whatever the parse that follows
@@ -548,7 +550,11 @@ func isPDFWhiteSpace(c byte) bool {
 func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error {
 	// Read enough bytes to cover the header: "NNNNNNNNN GGGGG obj\n" ≈ 25 bytes.
 	var buf [40]byte
-	n, _ := d.r.ReadAt(buf[:], offset)
+	// A short read, whatever cut it, is judged on the bytes it gave.
+	n, err := d.r.ReadAt(buf[:], offset)
+	if err != nil && err != io.EOF {
+		d.Logger.Debug("reading an object header", slog.Int("object_number", objNum), slog.Any("err", err))
+	}
 	if n < 5 { // need at least "N G obj"
 		return nil
 	}
@@ -559,7 +565,6 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 	// Parse: <digits> <separator> <digits> <separator> "obj" <EOL>
 	pos := 0
 
-	// Object number: digits.
 	for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
 		pos++
 	}
@@ -582,7 +587,6 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj header %d: %d white-space characters between object number and generation (must be 1)", objNum, wsCount)))
 	}
 
-	// Generation number: digits.
 	genStart := pos
 	for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
 		pos++
@@ -606,7 +610,6 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj header %d: %d white-space characters between generation and obj keyword (must be 1)", objNum, wsCount)))
 	}
 
-	// "obj" keyword.
 	if pos+3 > len(data) || string(data[pos:pos+3]) != "obj" {
 		return violations // Not a valid object header, skip.
 	}
@@ -634,10 +637,10 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 // opened ([Document.objectStarts]), so "endobj" literals embedded in a later
 // object's strings cannot be found. The raw-byte augmentation can move and add
 // entries after that, at whichever lookup first misses the index, and a window
-// taken from the live index made the verdict on an object depend on whether
-// some earlier resolution had run it: a table the augmentation repairs can
-// place an object inside the body of the one before it, and the scan of that
-// one then ended short of its own endobj until the augmentation moved the
+// taken from the live index would make the verdict on an object depend on
+// whether some earlier resolution had run it: a table the augmentation repairs
+// can place an object inside the body of the one before it, and the scan of that
+// one would end short of its own endobj until the augmentation moved the
 // entry. An offset that misses the header of the object listed there is
 // stepped over instead, as [Document.objectEnd] steps over it, and
 // [nextObjectHeader] still ends the window at the header the object really
@@ -678,8 +681,12 @@ func (d *Document) validateEndobjFormat(offset int64, objNum int) []error {
 		scanLimit = next - offset
 	}
 	buf := make([]byte, scanLimit)
-	n, _ := d.r.ReadAt(buf, offset)
-	if n < len("endobj")+4 { // too short to hold "endobj" plus its EOL marker
+	// A short read, whatever cut it, is judged on the bytes it gave.
+	n, err := d.r.ReadAt(buf, offset)
+	if err != nil && err != io.EOF {
+		d.Logger.Debug("reading an object body", slog.Int("object_number", objNum), slog.Any("err", err))
+	}
+	if n < len("endobj")+4 { // too short to hold an object and its endobj
 		return nil
 	}
 	data := buf[:n]
@@ -711,14 +718,12 @@ func (d *Document) validateEndobjFormat(offset int64, objNum int) []error {
 
 	var violations []error
 
-	// Check that endobj is preceded by EOL (LF or CR).
-	prevByte := data[endobjIdx-1] //nolint:gosec // endobjIdx >= 2 guaranteed by the check above
+	prevByte := data[endobjIdx-1] //nolint:gosec // endobjIdx >= 1, checked above
 	if prevByte != '\n' && prevByte != '\r' {
 		violations = append(violations,
 			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj %d: endobj not preceded by EOL marker (0x%02X)", objNum, prevByte)))
 	}
 
-	// Check that endobj is followed by EOL (LF or CR) or EOF.
 	afterIdx := endobjIdx + 6 // 6 = len("endobj"): step past the keyword just matched.
 	if afterIdx < len(data) {
 		afterByte := data[afterIdx]
@@ -802,29 +807,33 @@ func isObjectHeaderAt(data []byte) bool {
 	return bytes.HasPrefix(data[p:], []byte("obj"))
 }
 
+// maxXRefFormatCheckBytes bounds the window [Document.ValidateXRefTableFormat]
+// reads from the start of a table. It is an anti-DoS guard, not spec-mandated: a
+// table runs as long as the file makes it. A table of up to about 3,000 entries
+// fits the window whole. A subsection header past it goes unchecked.
+const maxXRefFormatCheckBytes = 65536
+
 // ValidateXRefTableFormat performs raw-byte validation of a traditional xref
 // table's format and returns the violations found, in byte order. It reads
 // directly from the underlying io.ReaderAt to check byte-level formatting
-// that the lenient lexer-based parser cannot detect. Called by the compliance
-// engine after ComplianceMode is set.
+// that the lenient lexer-based parser cannot detect.
 //
 // The findings belong to a table, not to an object, so they are returned to
 // the caller instead of joining the per-object record. Handing them back also
 // spares the caller from reading them back out of shared state that a
 // concurrent resolution is still writing.
 func (d *Document) ValidateXRefTableFormat(offset int64) []error {
-	// Read a generous chunk from the xref table start.
-	// Most xref tables fit in 64KB, and only the header and first few
-	// entries need validating to detect format issues.
-	const maxRead = 65536
-	buf := make([]byte, maxRead)
-	n, _ := d.r.ReadAt(buf, offset)
+	buf := make([]byte, maxXRefFormatCheckBytes)
+	// A short read, whatever cut it, is judged on the bytes it gave.
+	n, err := d.r.ReadAt(buf, offset)
+	if err != nil && err != io.EOF {
+		d.Logger.Debug("reading an xref table", slog.Int64("offset", offset), slog.Any("err", err))
+	}
 	if n < 5 { // "xref" + at least 1 byte
 		return nil
 	}
 	buf = buf[:n]
 
-	// Must start with "xref".
 	if !bytes.HasPrefix(buf, []byte("xref")) {
 		return nil
 	}
@@ -890,7 +899,6 @@ func (d *Document) ValidateXRefTableFormat(offset int64) []error {
 		// The start object number and count must be separated by a single SPACE (0x20).
 		headerStart := pos
 
-		// Read start object number (digits).
 		for pos < len(buf) && buf[pos] >= '0' && buf[pos] <= '9' {
 			pos++
 		}
@@ -898,7 +906,6 @@ func (d *Document) ValidateXRefTableFormat(offset int64) []error {
 			break // Not a digit, likely end of table or malformed.
 		}
 
-		// Must be exactly one space (0x20).
 		if pos >= len(buf) {
 			break
 		}
@@ -917,7 +924,6 @@ func (d *Document) ValidateXRefTableFormat(offset int64) []error {
 				parser.NewFormatViolation(ErrXRefSubsectionSpacing, fmt.Sprintf("compliance: xref subsection header has %d spaces between start and count (must be 1)", sepCount)))
 		}
 
-		// Read count (digits).
 		countStart := pos
 		for pos < len(buf) && buf[pos] >= '0' && buf[pos] <= '9' {
 			pos++
@@ -930,7 +936,6 @@ func (d *Document) ValidateXRefTableFormat(offset int64) []error {
 			break
 		}
 
-		// Skip EOL after header.
 		if pos < len(buf) && buf[pos] == '\r' {
 			pos++
 			if pos < len(buf) && buf[pos] == '\n' {
@@ -940,13 +945,10 @@ func (d *Document) ValidateXRefTableFormat(offset int64) []error {
 			pos++
 		}
 
-		// Skip past the entries (each is 20 bytes).
-		// Validate individual entries would be ideal but keeping it simple.
-		// the subsection header format check catches the most common violations.
-		// Each entry is 20 bytes (ISO 32000-1, 7.5.4). The count is checked
-		// against the bytes left before it is multiplied, so the product
-		// cannot wrap: from 107,374,183 entries where int is 32 bits, from
-		// 461,168,601,842,738,791 where it is 64.
+		// The entries are skipped unchecked, 20 bytes each (ISO 32000-1,
+		// 7.5.4). The count is checked against the bytes left before it is
+		// multiplied, so the product cannot wrap: from 107,374,183 entries
+		// where int is 32 bits, from 461,168,601,842,738,791 where it is 64.
 		if count > (len(buf)-pos)/20 {
 			break // Not enough data to skip all entries.
 		}

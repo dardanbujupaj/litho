@@ -33,10 +33,10 @@ import (
 // (objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache,
 // formCache, textVisCache),
 // the cross-reference entries, which a resolution that misses them rewrites
-// (see [Document.XRefEntries]), and the compliance scratch state
-// (ComplianceMode, formatViolations) are protected by internal locks. The format-violation record is keyed by object number
-// and written once per object, so concurrent resolutions of the same
-// object contribute one entry, not one per goroutine.
+// (see [Document.XRefEntries]), and the format-violation record are protected
+// by internal locks, and ComplianceMode is atomic. The record is keyed by
+// object number and written once per object, so concurrent resolutions of the
+// same object contribute one entry, not one per goroutine.
 // Concurrent read paths ([Document.Resolve], [ResolveDict], [ResolveArray], etc.)
 // run in parallel through a read-write mutex. Concurrent validation
 // runs ([pdf.Reader.ValidatePDFA] / [pdf.Reader.ValidatePDFUA] on the
@@ -45,15 +45,19 @@ import (
 // compliance-mode state.
 //
 // The [Document.Authenticate] method must be called before concurrent
-// use begins; it is part of the setup phase in [NewDocument] and
-// [pdf.Open] and is not safe to call in parallel with reads.
+// use begins: it is part of the setup phase, as in [pdf.Open], and is not
+// safe to call in parallel with reads.
 //
 // The resource budgets ([Document.Limits]) are set by [NewDocument] and
 // only read afterwards, so they need no lock.
 type Document struct {
-	r                io.ReaderAt
-	size             int64
-	Index            xref.Index
+	r    io.ReaderAt
+	size int64
+
+	// Index holds the trailer dictionaries of the cross-reference sections
+	// (see [xref.Index]).
+	Index xref.Index
+
 	openedInfo       ast.PdfObject          // the trailer's /Info as the document was opened, nil for none
 	xrefEntries      map[int]xref.XRefEntry // cross-reference entries by object number, see [Document.XRefEntries]
 	objectCache      objectCache            // parsed objects by object number, at most maxCacheSize
@@ -81,10 +85,23 @@ type Document struct {
 	xrefChanges      uint64              // times the augmentation changed the index, so a snapshot built across a change is not stored; protected by mu
 	maxCacheSize     int                 // objects objectCache holds at most
 	limits           models.Limits       // resource budgets, set by NewDocument, read-only after
-	Crypto           *crypto.Handler
-	OCConfig         *OCConfig
-	IsEncrypted      bool
-	Authenticated    bool
+
+	// Crypto is the security handler, nil when the document opens
+	// unencrypted.
+	Crypto *crypto.Handler
+
+	// OCConfig is the optional content configuration, read as the document
+	// opens. It is empty when the catalog states none.
+	OCConfig *OCConfig
+
+	// IsEncrypted is true when the trailer's /Encrypt yields an encryption
+	// dictionary.
+	IsEncrypted bool
+
+	// Authenticated is true once a password opens an encrypted document:
+	// [NewDocument] sets it when the empty user password does, and
+	// [Document.Authenticate] and [Document.AdoptSecurityHandler] set it later.
+	Authenticated bool
 
 	// Logger is the structured logger used for debug output. It is never nil;
 	// when the caller does not supply a logger, a no-op logger that discards
@@ -280,8 +297,8 @@ func (d *Document) SetComplianceMode(enabled bool) {
 // An object is parsed more than once whenever its parse fails (a failed
 // parse is never cached), whenever its cache entry is evicted, and whenever
 // two goroutines miss the cache for it at the same time, so counting per
-// parse made the reported violation set depend on scheduling. Counting per
-// object makes it a function of the input bytes.
+// parse would make the reported violation set depend on scheduling. Counting
+// per object makes it a function of the input bytes.
 //
 // Recording an empty list still marks the object as visited, so a later
 // re-parse cannot add anything either.
@@ -328,7 +345,7 @@ func (d *Document) FormatViolations() []error {
 }
 
 // ObjectFormatViolations returns the format violations recorded for object
-// objNum, in the order they were found, or nil when none were. The first
+// objNum, in the order they were found, empty when none were. The first
 // recording for an object wins (see [Document.RecordFormatViolations]), so
 // once the object has been parsed in compliance mode the list no longer
 // changes. The result is a fresh slice. ObjectFormatViolations is safe for
@@ -652,7 +669,8 @@ func (d *Document) builtinFilters() *filter.Decoder {
 // # Corpus evidence
 //
 //   - pdfjs bug1727053.pdf: writes /Filter 3 0 R for its embedded font
-//     program, which left the whole 751 KB TrueType program unreadable.
+//     program, so the whole 751 KB TrueType program is unreadable unless the
+//     reference is resolved.
 func (d *Document) resolveStreamFilterKeys(ctx context.Context, stream ast.PdfStream) ast.PdfStream {
 	stream = d.resolveFilterKeys(ctx, stream)
 	if stream.Dict == nil {
@@ -941,6 +959,7 @@ func (d *Document) resolveFilterValue(ctx context.Context, obj ast.PdfObject) (a
 		}
 		direct, err := d.Resolve(ctx, ref)
 		if err != nil {
+			d.Logger.Debug("cannot resolve indirect stream filter entry", "error", err)
 			continue
 		}
 		if out == nil {
@@ -1060,10 +1079,10 @@ func (d *Document) Limits() models.Limits {
 //     (continuing anyway)") and pikepdf all open it, which is why a headerless
 //     file that ends like a PDF is read.
 //   - pdfjs issue5909_original.pdf: its final startxref points into a
-//     superseded revision, and the rebuild left all 43 objects cached as
-//     ciphertext, so Reader.Metadata returned the encrypted bytes as the
-//     /Author and Reader.ExtractText found nothing in a document poppler
-//     reads. A full rewrite then dropped /Encrypt while copying those bytes
+//     superseded revision, and the rebuild caches all 43 objects as
+//     ciphertext. Kept, they make Reader.Metadata return the encrypted bytes
+//     as the /Author and Reader.ExtractText find nothing in a document poppler
+//     reads, and a full rewrite drops /Encrypt while copying those bytes
 //     verbatim, turning a readable file into an unreadable one and
 //     reporting success.
 //     The caches are reset once the crypto handler exists for that reason.
@@ -1155,7 +1174,10 @@ func newDocument(ctx context.Context, r io.ReaderAt, size int64, logger *slog.Lo
 	if linParams != nil {
 		doc.Linearization = linParams
 		hintEntries, err := parseHintStream(r, size, linParams, lim.MaxStreamBytes, doc.objectLimit())
-		if err == nil && len(hintEntries) > 0 {
+		switch {
+		case err != nil:
+			doc.Logger.Debug("ignoring the hint stream", slog.Any("err", err))
+		case len(hintEntries) > 0:
 			doc.HintTable = hintEntries
 		}
 	}
@@ -1209,7 +1231,9 @@ func newDocument(ctx context.Context, r io.ReaderAt, size int64, logger *slog.Lo
 			doc.trailerFormatViolations = nil
 			doc.trailerMergedKeys = nil
 			doc.trailerStream = false
-			if rebuildErr := doc.rebuildXRef(ctx); rebuildErr == nil {
+			if rebuildErr := doc.rebuildXRef(ctx); rebuildErr != nil {
+				doc.Logger.Debug("xref rebuild failed", slog.Any("err", rebuildErr))
+			} else {
 				doc.Rebuilt = true
 			}
 		}
@@ -1312,8 +1336,7 @@ func newDocument(ctx context.Context, r io.ReaderAt, size int64, logger *slog.Lo
 // # Corpus evidence
 //
 //   - pdfjs PDFBOX-4352-0.pdf: /Encrypt names an object whose body starts
-//     "E<" and does not parse. pdf.js and poppler open its one page; litho
-//     refused the file.
+//     "E<" and does not parse. pdf.js and poppler open its one page.
 func (d *Document) resolveEncryptDict(ctx context.Context) (ast.PdfDict, error) {
 	encObj, ok := d.Index.Trailer["Encrypt"]
 	if !ok {
@@ -1354,15 +1377,15 @@ func (d *Document) Authenticate(password string) error {
 		return nil
 	}
 	if err := d.Crypto.Authenticate(password); err != nil {
-		return fmt.Errorf("invalid password or unsupported encryption: %w", err)
+		return err
 	}
 	d.Authenticated = true
 	d.resetParsedObjectCaches()
 	return nil
 }
 
-// resetParsedObjectCaches drops everything parsed so far so the next resolution
-// re-reads it through the decryption function now in force.
+// resetParsedObjectCaches drops the parsed objects and object streams so the
+// next resolution re-reads them through the decryption function now in force.
 //
 // Objects cached before the crypto handler existed hold ciphertext, and nothing
 // downstream can tell the difference: a resolve is a cache hit and the encrypted
@@ -1393,7 +1416,7 @@ func (d *Document) resetParsedObjectCaches() {
 // # Corpus evidence
 //
 //   - pdfjs issue15033.pdf: the header is "%PDF-1.3%", and reading to the end
-//     of the line reported version "1.3%" where poppler reads 1.3.
+//     of the line gives version "1.3%" where poppler reads 1.3.
 //   - pdfjs issue9105_other.pdf: the header is "%PDF-1." with no complete
 //     number.
 func headerVersion(buf []byte) string {
@@ -1433,9 +1456,9 @@ func headerVersion(buf []byte) string {
 //     /1.4, and its metadata golden expects version 1.4.
 func (d *Document) initCatalogVersion(ctx context.Context) {
 	// Resolved through ResolveCatalog: per ISO 32000-1 §7.5.5 Table 15
-	// /Root shall be the catalog, and reading it raw made a file whose damaged
+	// /Root shall be the catalog, and reading it raw makes a file whose damaged
 	// incremental update points elsewhere keep its header version, so a catalog
-	// declaring /Version /2.0 was reported as 1.4.
+	// declaring /Version /2.0 is reported as 1.4.
 	resolved, err := ResolveCatalog(ctx, d)
 	if err != nil {
 		d.Logger.Debug("resolving catalog for version check", slog.Any("err", err))
@@ -1483,11 +1506,13 @@ func (d *Document) IsLinearized() bool {
 	return d.Linearization != nil
 }
 
-// ClearCaches releases the object cache, the font cache and the sorted
-// snapshot of the cross-reference index ([Document.OpenedXRefEntries]) to free
-// memory. Caches are transparently rebuilt on the next access. The
-// format-violation record is dropped with them, since re-parsing an object
-// is what records it again (see [Document.ResetFormatViolations]).
+// ClearCaches releases the object, object stream, font, CMap, font program,
+// colour transform, form content and text visibility caches, and the sorted
+// snapshot of the cross-reference index ([Document.OpenedXRefEntries]), to free
+// memory. Caches are transparently rebuilt on the next access. The records of
+// format violations and integer overflows are dropped with them, since
+// re-parsing an object is what records them again (see
+// [Document.ResetFormatViolations]).
 //
 // ClearCaches must not be called concurrently with other [Document] methods.
 func (d *Document) ClearCaches() {
@@ -1764,11 +1789,11 @@ func (d *Document) Decrypting(p *parser.Parser, objNum, genNum int) *parser.Pars
 //
 // [crypto.NewHandler] is given a dictionary and no way to resolve anything, so
 // every entry it reads must already be a value. ISO 32000-1, 7.3.10 lets any
-// object be written indirectly, and an AES document that writes /CF that way
-// left the handler unable to see a crypt filter at all: it fell back to the V2
-// default and decrypted the whole file with RC4 (Table 25). Authentication still
-// succeeded, because /O and /U do not depend on the cipher, so litho reported an
-// authenticated document and returned every string and stream as garbage.
+// object be written indirectly. Unresolved, a /CF written that way hides its
+// crypt filters from the handler: the name /StmF or /StrF gives then reads as
+// /None (Table 25), so strings and streams stay ciphertext, while
+// authentication can still succeed, because /O and /U do not depend on the
+// cipher.
 //
 // Resolving here is safe for the same reason the caller resolves /Encrypt
 // itself: the values in an encryption dictionary are never encrypted (7.6.2),

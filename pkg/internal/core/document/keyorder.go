@@ -12,9 +12,9 @@ import (
 
 // DictKeyOrder returns the keys of the dictionary object objNum holds, a
 // stream's dictionary included, in the order the file writes them. A key is
-// listed once, where it first appears, and a key written with the value null
-// is left out, since ISO 32000-1, 7.3.7 makes such an entry equivalent to an
-// absent one.
+// listed once, where it first appears with a value other than null. A key
+// written only with the value null is left out, since ISO 32000-1, 7.3.7 makes
+// such an entry equivalent to an absent one.
 //
 // A dictionary has no order of its own (ISO 32000-1, 7.3.7), and an
 // [ast.PdfDict] keeps none. A reader that stores the entries in a hash table
@@ -26,9 +26,11 @@ import (
 // uses: an uncompressed object from its cross-reference offset, one held in an
 // object stream from that stream's decoded bytes (see
 // [Document.extractFromObjectStream]). It returns nil when the index lacks the
-// object or lists it free, when the bytes at its offset do not open its
-// header, when its value is no dictionary, and when a pair of the dictionary
-// does not parse: the order of a damaged dictionary is not the file's.
+// object or lists it free, when [OpenedObjectsOnly] puts it out of reach, when
+// its object stream cannot be read or gives it no valid offset, when the bytes
+// at its offset do not open its header, when its value is no dictionary, when
+// ctx is cancelled, and when a pair of the dictionary does not parse: the order
+// of a damaged dictionary is not the file's.
 //
 // DictKeyOrder is safe for concurrent use.
 func (d *Document) DictKeyOrder(ctx context.Context, objNum int) []ast.PdfName {

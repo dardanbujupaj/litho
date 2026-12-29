@@ -17,19 +17,20 @@ import (
 // The fork starts from the index d holds when Fork runs, the entries a raw-byte
 // augmentation added or moved included. That augmentation is all that writes
 // the entries once d is open, so a fork of a document it completed on shares
-// them. The caches start empty: an object resolved through d and then edited in
-// place by a writer would otherwise be edited in d as well. Each trailer
-// dictionary is copied, keeping the aliasing between them, so a trailer that is
-// both [xref.Index] Trailer and LastTrailer in d is one dictionary in the fork
-// too. The copy is shallow: code editing a trailer replaces an entry, never an
-// object an entry holds.
+// them. The caches of parsed content start empty: an object resolved through d
+// and then edited in place by a writer would otherwise be edited in d as well.
+// Each trailer dictionary is copied, keeping the aliasing between them, so a
+// trailer that is both [xref.Index] Trailer and LastTrailer in d is one
+// dictionary in the fork too. The copy is shallow: code editing a trailer
+// replaces an entry, never an object an entry holds.
 //
 // What d fixed at construction and only reads afterwards is shared: the
 // underlying [io.ReaderAt], the security handler, which authentication
 // completed, the filter decoder, the resource budgets, the linearization
 // parameters, the optional-content configuration and the offset tables. So are
 // the objects [Document.PromoteDirectKids] staged, which the fork reads as d
-// reads them.
+// reads them, and what d has cached of [Document.UndefinedReferences] and, once
+// the augmentation completed, of [Document.StoresObjectStreams].
 //
 // Fork is safe to call concurrently with every read of d, and the fork
 // honours the same concurrency contract as d.

@@ -53,11 +53,12 @@ func ResolveNamedDest(ctx context.Context, doc *Document, name string) (ast.PdfA
 	return nil, nil
 }
 
-// maxNameTreeDepth caps the recursion depth in [searchNameTreeAt]. Anti-DoS
-// guard, not spec-mandated: PDF name trees in real documents rarely exceed a
-// handful of levels, and the cap defends against adversarial files that nest
-// /Kids deeply or introduce cycles via indirect references. A search that hits
-// the cap degrades to "not found" rather than overflowing the goroutine stack.
+// maxNameTreeDepth caps the recursion depth of a name tree search or walk.
+// Anti-DoS guard, not spec-mandated: PDF name trees in real documents rarely
+// exceed a handful of levels, and the cap defends against adversarial files
+// that nest /Kids deeply or introduce cycles via indirect references. A search
+// that hits the cap degrades to "not found", and a walk skips what lies below
+// it, rather than overflowing the goroutine stack.
 const maxNameTreeDepth = 64
 
 // searchNameTree recursively searches a name tree node for the given key.
@@ -74,8 +75,8 @@ const maxNameTreeDepth = 64
 //
 //   - pdfjs issue14864.pdf: sorts by decoded text, so its root claims a maximum
 //     of "section*.4" while the subtree holds UTF-16 keys starting 0xFE.
-//     Pruning on that discarded the whole tree at the root, and two bookmarks
-//     that every other reader resolves came back with no destination at all.
+//     Pruning on that discards the whole tree at the root, and with it the
+//     destinations of two bookmarks that every other reader resolves.
 func searchNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key string) (ast.PdfArray, error) {
 	obj, err := lookupNameTree(ctx, doc, nodeObj, key, func(v ast.PdfObject) (ast.PdfObject, error) {
 		arr, err := ResolveDestValue(ctx, doc, v)
@@ -197,6 +198,10 @@ func searchNameTreeAt(ctx context.Context, doc *Document, nodeObj ast.PdfObject,
 
 	for i := 0; i+1 < len(namesArr); i += 2 {
 		entryName := nameTreeKey(ctx, doc, namesArr[i])
+		// A canceled ctx reads an indirect key as "".
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if entryName == key {
 			return leaf(namesArr[i+1])
 		}
@@ -237,9 +242,9 @@ func ResolveDestValue(ctx context.Context, doc *Document, obj ast.PdfObject) (as
 // maxDestIndirectionDepth caps how many times [ResolveDestinationPage] follows
 // a /D entry into another destination dictionary. Anti-DoS guard, not
 // spec-mandated: a real destination reaches its array in one hop, and the
-// action form (<< /S /GoTo /D ... >>) adds at most one more. A dictionary whose
-// /D points back at itself made the walk recurse until the goroutine stack
-// overflowed, which Go cannot recover from, so a 700-byte file killed the
+// action form (<< /S /GoTo /D ... >>) adds at most one more. Uncapped, a
+// dictionary whose /D points back at itself recurses until the goroutine stack
+// overflows, which Go cannot recover from, so a 700-byte file can kill the
 // process through the public Bookmarks and Annotations calls.
 const maxDestIndirectionDepth = 8
 
@@ -263,8 +268,8 @@ func ResolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObje
 // # Corpus evidence
 //
 //   - govdocs/pdf thread_300_300865 and three other govdocs/pdf outlines: wrap the
-//     destination in a GoTo action in /Dest, and every one of their bookmarks
-//     reported no page at all until /D was followed.
+//     destination in a GoTo action in /Dest, so their bookmarks name no page
+//     unless /D is followed.
 func resolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObject, pageMap map[ast.PdfIndirectRef]int, depth int) int {
 	if depth > maxDestIndirectionDepth {
 		return 0
@@ -310,7 +315,11 @@ func resolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObje
 	}
 
 	destArr, err := ResolveNamedDest(ctx, doc, name)
-	if err != nil || destArr == nil {
+	if err != nil {
+		doc.Logger.Debug("resolving named destination", slog.Any("err", err))
+		return 0
+	}
+	if destArr == nil {
 		return 0
 	}
 	return pageFromDestArray(destArr, pageMap)
@@ -372,9 +381,8 @@ func pageFromDestArray(arr ast.PdfArray, pageMap map[ast.PdfIndirectRef]int) int
 //
 //   - pdfjs issue6204.pdf: writes its /Names array as
 //     [18 0 R 11 0 R 19 0 R 13 0 R], with the keys in objects 18 and 19.
-//     Type-switching on the unresolved value yielded the empty string for
-//     every entry, so no key ever matched and the file's links all reported
-//     no destination.
+//     Type-switching on the unresolved value loses every entry, and with them
+//     the destinations of the file's links.
 func nameTreeKey(ctx context.Context, doc *Document, obj ast.PdfObject) string {
 	resolved, err := ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -415,8 +423,9 @@ func VisitedBefore(obj ast.PdfObject, seen map[int]bool) bool {
 
 // WalkNameTree calls leaf with each key and value the name tree rooted at
 // nodeObj holds, the value unresolved, in the order the tree lists them (ISO
-// 32000-1, 7.9.6, Table 36). A key is read as [nameTreeKey] reads it, and a key
-// the tree lists twice is passed to leaf twice.
+// 32000-1, 7.9.6, Table 36). A key is its raw bytes, or "" when it does not
+// resolve to a string or a name. A key the tree lists twice is passed to leaf
+// twice.
 //
 // Each node, and each /Kids array written as an object of its own, is walked
 // once and the descent stops at [maxNameTreeDepth], as in [LookupNameTree], so
@@ -455,7 +464,12 @@ func walkNameTreeAt(ctx context.Context, doc *Document, nodeObj ast.PdfObject, l
 			return fmt.Errorf("resolving a name tree node's /Names: %w", err)
 		}
 		for i := 0; i+1 < len(names); i += 2 {
-			leaf(nameTreeKey(ctx, doc, names[i]), names[i+1])
+			key := nameTreeKey(ctx, doc, names[i])
+			// A canceled ctx reads an indirect key as "".
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			leaf(key, names[i+1])
 		}
 	}
 

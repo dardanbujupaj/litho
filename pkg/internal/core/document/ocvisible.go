@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -31,10 +32,17 @@ func OCVisible(ctx context.Context, doc *Document, oc ast.PdfObject) bool {
 		return true
 	}
 	dict, err := ResolveDict(ctx, doc, oc)
-	if err != nil || dict == nil {
+	if err != nil {
+		doc.Logger.Debug("resolving optional content", slog.Any("err", err))
+	}
+	if dict == nil {
 		return true
 	}
-	switch t, _ := ResolveName(ctx, doc, dict["Type"]); t {
+	t, err := ResolveName(ctx, doc, dict["Type"])
+	if err != nil {
+		doc.Logger.Debug("resolving optional content /Type", slog.Any("err", err))
+	}
+	switch t {
 	case "OCG":
 		return groupVisible(oc, doc.OCConfig)
 	case "OCMD":
@@ -48,31 +56,28 @@ func OCVisible(ctx context.Context, doc *Document, oc ast.PdfObject) bool {
 // ([OCVisible]), which a content walker reads when BDC marks content /OC
 // (ISO 32000-1, 8.11.3.2). An entry of another type is left out: the
 // content it marks is shown.
-//
-// # Corpus evidence
-//
-//   - pdfjs issue269_2: marks all its layers through membership
-//     dictionaries and shows two of them. Read as shown, every layer
-//     painted in litho's renderer, and the clips a redaction wraps hidden
-//     fills in changed what the stack of hidden layers composed: 610 and
-//     357 pixels outside the region on litho's rendering of the p1-quarter
-//     and p1-band redactions, none on poppler's or PDFium's.
-//   - All corpora, the 168 PDFs with /OCProperties, pages 1 to 3: 5 pages
-//     change, pdfjs issue269_2, issue12007_reduced, issue12716 page 2,
-//     visibility_expressions and pdf20 pdf20-utf8-test, each from apart
-//     from poppler 26.09.0 to matching it by the render cell's bars.
 func PropertiesOCs(ctx context.Context, doc *Document, resources ast.PdfDict) map[string]bool {
 	out := make(map[string]bool)
 	props, err := ResolveDict(ctx, doc, resources["Properties"])
-	if err != nil || props == nil {
+	if err != nil {
+		doc.Logger.Debug("resolving resource /Properties", slog.Any("err", err))
+	}
+	if props == nil {
 		return out
 	}
 	for k, v := range props {
 		dict, err := ResolveDict(ctx, doc, v)
-		if err != nil || dict == nil {
+		if err != nil {
+			doc.Logger.Debug("resolving property list", slog.String("name", string(k)), slog.Any("err", err))
+		}
+		if dict == nil {
 			continue
 		}
-		if t, _ := ResolveName(ctx, doc, dict["Type"]); t == "OCG" || t == "OCMD" {
+		t, err := ResolveName(ctx, doc, dict["Type"])
+		if err != nil {
+			doc.Logger.Debug("resolving property list /Type", slog.String("name", string(k)), slog.Any("err", err))
+		}
+		if t == "OCG" || t == "OCMD" {
 			out[string(k)] = OCVisible(ctx, doc, v)
 		}
 	}
@@ -101,6 +106,19 @@ func groupVisible(oc ast.PdfObject, cfg *OCConfig) bool {
 // membershipVisible evaluates the optional content membership dictionary
 // dict (ISO 32000-1, 8.11.2.2, Table 99). /VE, when present and valid, takes
 // precedence over /OCGs and /P.
+//
+// # Corpus evidence
+//
+//   - pdfjs issue269_2: marks all its layers through membership
+//     dictionaries and shows two of them. Read as shown, every layer
+//     painted in litho's renderer, and the clips a redaction wraps hidden
+//     fills in changed what the stack of hidden layers composed: 610 and
+//     357 pixels outside the region on litho's rendering of the p1-quarter
+//     and p1-band redactions, none on poppler's or PDFium's.
+//   - All corpora, the 168 PDFs with /OCProperties, pages 1 to 3: 5 pages
+//     change, pdfjs issue269_2, issue12007_reduced, issue12716 page 2,
+//     visibility_expressions and pdf20 pdf20-utf8-test, each from apart
+//     from poppler 26.09.0 to matching it by the render cell's bars.
 func membershipVisible(ctx context.Context, doc *Document, dict ast.PdfDict) bool {
 	if ve, ok := dict["VE"]; ok {
 		ev := veEvaluator{ctx: ctx, doc: doc, done: make(map[int]bool), open: make(map[int]bool)}
@@ -111,6 +129,7 @@ func membershipVisible(ctx context.Context, doc *Document, dict ast.PdfDict) boo
 	var states []bool
 	ocgs, err := ResolveObject(ctx, doc, dict["OCGs"])
 	if err != nil {
+		doc.Logger.Debug("resolving membership /OCGs", slog.Any("err", err))
 		return true
 	}
 	switch v := ocgs.(type) {
@@ -129,7 +148,10 @@ func membershipVisible(ctx context.Context, doc *Document, dict ast.PdfDict) boo
 	if len(states) == 0 {
 		return true
 	}
-	policy, _ := ResolveName(ctx, doc, dict["P"])
+	policy, err := ResolveName(ctx, doc, dict["P"])
+	if err != nil {
+		doc.Logger.Debug("resolving membership /P", slog.Any("err", err))
+	}
 	switch policy {
 	case "AllOn":
 		return !slices.Contains(states, false)
@@ -145,10 +167,17 @@ func membershipVisible(ctx context.Context, doc *Document, dict ast.PdfDict) boo
 // groupState returns the state of obj when it is an optional content group.
 func groupState(ctx context.Context, doc *Document, obj ast.PdfObject) (bool, bool) {
 	d, err := ResolveDict(ctx, doc, obj)
-	if err != nil || d == nil {
+	if err != nil {
+		doc.Logger.Debug("resolving optional content group", slog.Any("err", err))
+	}
+	if d == nil {
 		return false, false
 	}
-	if t, _ := ResolveName(ctx, doc, d["Type"]); t != "OCG" {
+	t, err := ResolveName(ctx, doc, d["Type"])
+	if err != nil {
+		doc.Logger.Debug("resolving optional content group /Type", slog.Any("err", err))
+	}
+	if t != "OCG" {
 		return false, false
 	}
 	return groupVisible(obj, doc.OCConfig), true
@@ -161,6 +190,8 @@ func groupState(ctx context.Context, doc *Document, obj ast.PdfObject) (bool, bo
 // each is evaluated once however often it is named, and open holds those
 // being evaluated, so one that names itself is read as malformed.
 type veEvaluator struct {
+	// ctx belongs to the one [membershipVisible] call that builds the
+	// evaluator, which does not outlive it.
 	ctx  context.Context
 	doc  *Document
 	done map[int]bool
@@ -184,6 +215,7 @@ func (e *veEvaluator) eval(obj ast.PdfObject, depth int) (bool, bool) {
 	}
 	resolved, err := ResolveObject(e.ctx, e.doc, obj)
 	if err != nil {
+		e.doc.Logger.Debug("resolving visibility expression", slog.Any("err", err))
 		return false, false
 	}
 	switch v := resolved.(type) {
@@ -210,7 +242,10 @@ func (e *veEvaluator) expression(arr ast.PdfArray, depth int) (bool, bool) {
 	if len(arr) < 2 {
 		return false, false
 	}
-	op, _ := ResolveName(e.ctx, e.doc, arr[0])
+	op, err := ResolveName(e.ctx, e.doc, arr[0])
+	if err != nil {
+		e.doc.Logger.Debug("resolving visibility expression operator", slog.Any("err", err))
+	}
 	operands := arr[1:]
 	switch op {
 	case "Not":

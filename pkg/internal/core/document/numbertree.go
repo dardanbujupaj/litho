@@ -3,16 +3,18 @@ package document
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxNumberTreeDepth caps the recursion depth in [LookupNumberTree]. Anti-DoS
-// guard, not spec-mandated: number trees in real documents are a handful of
-// levels deep, and the cap stops an adversarial file that nests /Kids deeply or
-// introduces a cycle through indirect references. A lookup that hits the cap
-// degrades to "not found" rather than overflowing the goroutine stack.
+// maxNumberTreeDepth caps the recursion depth of a number tree search or walk.
+// Anti-DoS guard, not spec-mandated: number trees in real documents are a
+// handful of levels deep, and the cap stops an adversarial file that nests /Kids
+// deeply or introduces a cycle through indirect references. A search that hits
+// the cap degrades to "not found", and a walk skips what lies below it, rather
+// than overflowing the goroutine stack.
 //
 // It is the same bound as [maxNameTreeDepth], deliberately: ISO 32000-1, 7.9.7
 // gives a number tree the same shape as the name tree of 7.9.6, so the same
@@ -28,9 +30,8 @@ const maxNumberTreeDepth = maxNameTreeDepth
 // /ParentTree, which is what this exists to reach.
 //
 // /Limits is deliberately not used to prune the walk. Producers get tree bounds
-// wrong often enough that [searchNameTree] has to retry its entire search with
-// them ignored, and a /ParentTree lookup runs once per page, so a full walk
-// costs little and cannot be defeated by a bad /Limits pair.
+// wrong often enough that [searchNameTree] retries its search with them
+// ignored, and a search that reads none cannot be defeated by a bad pair.
 func LookupNumberTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key int) (ast.PdfObject, error) {
 	return searchNumberTreeAt(ctx, doc, nodeObj, key, make(map[int]bool), 0)
 }
@@ -81,10 +82,17 @@ func searchNumberTreeAt(
 		}
 		for i := 0; i+1 < len(nums); i += 2 {
 			k, kErr := ResolveInt(ctx, doc, nums[i])
-			if kErr != nil || intconv.Clamp(k) != key {
+			// A canceled ctx fails an indirect key, which would read as a miss.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if kErr != nil {
+				doc.Logger.Debug("resolving number tree key", slog.Any("err", kErr))
 				continue
 			}
-			return nums[i+1], nil
+			if intconv.Clamp(k) == key {
+				return nums[i+1], nil
+			}
 		}
 	}
 
@@ -172,7 +180,15 @@ func walkNumberTreeAt(
 			// Table 37 keys a number tree by integer, so a null, which
 			// ResolveInt reads as 0, names no key either.
 			k, err := ResolveObject(ctx, doc, nums[i])
-			if key, ok := k.(ast.PdfInt); err == nil && ok {
+			// A canceled ctx fails an indirect key, which would drop its entry.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if err != nil {
+				doc.Logger.Debug("resolving number tree key", slog.Any("err", err))
+				continue
+			}
+			if key, ok := k.(ast.PdfInt); ok {
 				leaf(intconv.Clamp(key), nums[i+1])
 			}
 		}

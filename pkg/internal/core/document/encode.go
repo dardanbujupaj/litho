@@ -10,24 +10,19 @@ import (
 // EncodePdfString encodes s as a PDF text string.
 //
 // Per ISO 32000-1, 7.9.2.2 a text string is either PDFDocEncoding or UTF-16BE
-// with a leading byte order mark, and nothing else. Writing a Go string's raw
-// UTF-8 bytes satisfies neither: a conforming reader sees no BOM, decodes the
-// bytes as PDFDocEncoding, and renders "RIL’s" as "RILa€™s".
-// litho read its own output back correctly only because [DecodePdfString]
-// tolerates stray UTF-8, so the damage was invisible in-tool and real
-// everywhere else.
+// with a leading byte order mark, and nothing else: a Go string's raw UTF-8
+// bytes are neither.
 //
 // PDFDocEncoding is preferred when every rune is representable, because it is
 // half the size and what most producers emit. Anything else, including a rune
 // that would land on a byte Table D.2 leaves undefined, forces UTF-16BE: that
-// form can carry every rune, so falling back is never lossy. A bookmark title
-// holding U+000B took this route, and encoding it as the undefined byte 0x0B
-// had silently dropped the character on the way back in.
+// form can carry every rune, so falling back is never lossy. Each byte of s
+// that is not part of valid UTF-8 is written as U+FFFD.
 //
 // PDFDocEncoding bytes that also form UTF-8 with a multi-byte sequence take
 // UTF-16BE as well: [DecodePdfString] reads such bytes as UTF-8, for the
-// producers that write it unmarked, so "CAFÉ’S" (C9h 90h) came back from
-// litho's own output as "CAFɐS".
+// producers that write it unmarked. "CAFÉ’S" is one: its C9h 90h is the UTF-8
+// of U+0250.
 func EncodePdfString(s string) ast.PdfString {
 	if b, ok := encodePdfDocEncoding(s); ok && (!utf8.Valid(b) || utf8.RuneCount(b) == len(b)) {
 		return ast.PdfString(b)
@@ -73,8 +68,8 @@ func encodePdfDocEncoding(s string) ([]byte, bool) {
 // and has no no-break space. Nor does U+00AD SOFT HYPHEN: ISO 32000-2 Table
 // D.2 leaves 0xAD undefined, so a reader may drop the byte or read it as
 // anything, where the UTF-16BE form reads the same everywhere. Every other
-// rune is reported unrepresentable, which is the safe answer: the caller then
-// writes UTF-16BE, which can carry anything.
+// rune is reported unrepresentable, which is the safe answer:
+// [EncodePdfString] then writes UTF-16BE, which can carry anything.
 func pdfDocByte(r rune) (byte, bool) {
 	switch {
 	case r >= 0x20 && r <= 0x7E:
