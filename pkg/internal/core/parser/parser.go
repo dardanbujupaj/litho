@@ -543,6 +543,13 @@ func (p *Parser) Peek(n int) (lexer.Token, error) {
 			return lexer.Token{Type: lexer.TokenEOF}, p.err
 		}
 		tok, err := p.lex.NextToken()
+		switch {
+		case p.tokens == nil:
+			// Most objects never have more read ahead than this.
+			p.tokens = make([]lexer.Token, 0, initialTokens)
+		case len(p.tokens) == cap(p.tokens) && p.head >= p.buffered():
+			p.compact()
+		}
 		p.tokens = append(p.tokens, tok)
 		if p.trackOffsets {
 			p.ends = append(p.ends, p.lex.Reader().Position())
@@ -552,6 +559,22 @@ func (p *Parser) Peek(n int) (lexer.Token, error) {
 		}
 	}
 	return p.tokens[p.head+n], nil
+}
+
+// initialTokens is the room the token buffer starts with: an object header or a
+// reference has three tokens read ahead, and a run of numbers, which keeps two
+// read ahead, needs one more to move them to the front in place.
+const initialTokens = 4
+
+// compact moves the tokens read ahead to the front of the buffer. A run of
+// numbers never drains it, each number being read with the two that follow it,
+// so without this the buffer would grow with the length of the run.
+func (p *Parser) compact() {
+	p.tokens = p.tokens[:copy(p.tokens, p.tokens[p.head:])]
+	if p.trackOffsets {
+		p.ends = p.ends[:copy(p.ends, p.ends[p.head:])]
+	}
+	p.head = 0
 }
 
 // Consume returns the next token and advances the parser position.
@@ -1359,7 +1382,7 @@ func (p *Parser) parseStreamAfterDict(ctx context.Context, dict ast.PdfDict) (as
 	}
 
 	streamStart := reader.Position()
-	dataLen, usedLength, err := p.readStreamBody(ctx, reader, dict, streamStart)
+	dataLen, usedLength, exactLength, err := p.readStreamBody(ctx, reader, dict, streamStart)
 	if err != nil {
 		return nil, err
 	}
@@ -1381,46 +1404,16 @@ func (p *Parser) parseStreamAfterDict(ctx context.Context, dict ast.PdfDict) (as
 	//     shortens the table, fails the parse, and forces a raw-scan rebuild that
 	//     cannot recover compressed objects (the whole page tree can be lost).
 	//   - Any stream whose /Length already stops at the last data byte, which a
-	//     surviving separator proves (see [separatorPrecedesEndstream]).
+	//     surviving separator proves (see [tryFastStreamLength]).
 	//   - FlateDecode streams, whose zlib data delimits itself (see
 	//     [zlibDataFirst]).
 	trimLen := dataLen
-	exactLength := usedLength && separatorPrecedesEndstream(reader.ReaderAt(), streamStart+dataLen)
+	// Over data in memory each call to ReaderAt allocates a reader.
+	src := reader.ReaderAt()
 	if p.streamDecryptor(dict) == nil && !isXRefStream(dict) && !exactLength && !zlibDataFirst(dict) {
-		trimLen = trimStreamTail(reader.ReaderAt(), streamStart, dataLen)
+		trimLen = trimStreamTail(src, streamStart, dataLen)
 	}
-	return p.newLazyStream(dict, reader.ReaderAt(), streamStart, trimLen), nil
-}
-
-// separatorPrecedesEndstream reports whether an end-of-line marker sits at off,
-// the position just past a stream body delimited by a usable /Length.
-//
-// ISO 32000-1, 7.3.8.1 places an optional EOL marker between the stream data and
-// "endstream" and states it shall not be included in the stream length. A
-// surviving marker therefore proves /Length stopped at the last data byte, so
-// that byte is data even when it is itself a CR or LF and nothing may be trimmed.
-// Trimming a counted newline that ends a comment leaves the comment
-// unterminated, and since a comment runs to the end of the line (7.2.4) it
-// swallows whatever opens the next part of the same /Contents array.
-//
-// Absence proves nothing: a producer that folded the marker into /Length is
-// indistinguishable from one whose data simply ends in a newline, so the trim
-// still runs there.
-//
-// # Corpus evidence
-//
-//   - pdfjs annotation-as.pdf: declares /Length 27 for the content stream
-//     part "% CANON_PFINF_TYPE2_TEXTON\n" and writes the separator after it.
-//     Trimming the counted newline left the comment unterminated, so it
-//     swallowed the "q" that opened the next part of the same /Contents
-//     array. The unbalanced q/Q pair moved the rest of the page out of view,
-//     so Split produced a page whose text no reader could find.
-func separatorPrecedesEndstream(src io.ReaderAt, off int64) bool {
-	var b [1]byte
-	if _, err := src.ReadAt(b[:], off); err != nil {
-		return false
-	}
-	return b[0] == '\n' || b[0] == '\r'
+	return p.newLazyStream(dict, src, streamStart, trimLen), nil
 }
 
 // zlibDataFirst reports whether the stream's data is zlib data: the first
@@ -1520,7 +1513,8 @@ func (p *Parser) consumeStreamEOL(reader *ioat.Reader) error {
 // [Parser.parseStreamAfterDict]), and the scan runs because /Length is not
 // usable.
 //
-// The returned usedLength is true if the fast path was taken.
+// The returned usedLength is true if the fast path was taken, and separated if
+// that path also met an end-of-line marker right after the data.
 //
 // # Corpus evidence
 //
@@ -1531,28 +1525,41 @@ func (p *Parser) consumeStreamEOL(reader *ioat.Reader) error {
 //     object 12, the misspelt keyword and endobj among them.
 //   - All corpora: no other object changes, nor any file's page count, text,
 //     undecodable streams or PDF/A-2b violations.
-func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (int64, bool, error) {
-	if dataLen, ok := tryFastStreamLength(reader, dict, streamStart); ok {
-		return dataLen, true, nil
+func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (dataLen int64, usedLength, separated bool, err error) {
+	if dataLen, separated, ok := tryFastStreamLength(reader, dict, streamStart); ok {
+		return dataLen, true, separated, nil
 	}
 	// Fast path failed (missing /Length, indirect /Length, or /Length
 	// disagreed with the actual stream). Rewind to the start and scan for the
 	// endstream marker.
 	if _, err := reader.Seek(streamStart, io.SeekStart); err != nil {
-		return 0, false, fmt.Errorf("seeking back to stream start: %w", err)
+		return 0, false, false, fmt.Errorf("seeking back to stream start: %w", err)
 	}
 	if p.objectEnd > 0 {
 		reader.SetLimit(p.objectEnd)
 		defer reader.ClearLimit()
 	}
-	dataLen, err := p.scanEndstream(ctx, reader)
-	return dataLen, false, err
+	dataLen, err = p.scanEndstream(ctx, reader)
+	return dataLen, false, false, err
 }
 
 // tryFastStreamLength attempts to use a direct /Length integer to seek
 // past the stream body without scanning. Returns the byte count and true
 // on success; zero and false on any mismatch. This is the hot path for
 // well-formed documents with large streams (images, embedded files).
+//
+// separated reports that an end-of-line marker sits just past the data.
+// ISO 32000-1, 7.3.8.1 places an optional EOL marker between the stream data and
+// "endstream" and states it shall not be included in the stream length. A
+// surviving marker therefore proves /Length stopped at the last data byte, so
+// that byte is data even when it is itself a CR or LF and nothing may be trimmed.
+// Trimming a counted newline that ends a comment leaves the comment
+// unterminated, and since a comment runs to the end of the line (7.2.4) it
+// swallows whatever opens the next part of the same /Contents array.
+//
+// Absence proves nothing: a producer that folded the marker into /Length is
+// indistinguishable from one whose data simply ends in a newline, so the trim
+// still runs there.
 //
 // A /Length of 0 qualifies like any other: an empty stream's end-of-line
 // marker before "endstream" lies outside the data (ISO 32000-1, 7.3.8.1),
@@ -1567,20 +1574,26 @@ func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict a
 //     anywhere and returned the rest of the file as stream data, so each
 //     stream swallowed ~750 KB of unrelated bytes and the file grew 757 KB ->
 //     12.6 MB.
-func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (int64, bool) {
+//   - pdfjs annotation-as.pdf: declares /Length 27 for the content stream
+//     part "% CANON_PFINF_TYPE2_TEXTON\n" and writes the separator after it.
+//     Trimming the counted newline left the comment unterminated, so it
+//     swallowed the "q" that opened the next part of the same /Contents
+//     array. The unbalanced q/Q pair moved the rest of the page out of view,
+//     so Split produced a page whose text no reader could find.
+func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (dataLen int64, separated, ok bool) {
 	lengthObj, ok := dict["Length"]
 	if !ok {
-		return 0, false
+		return 0, false, false
 	}
 	lengthInt, ok := lengthObj.(ast.PdfInt)
 	if !ok || int64(lengthInt) < 0 {
-		return 0, false
+		return 0, false, false
 	}
-	dataLen := int64(lengthInt)
+	dataLen = int64(lengthInt)
 
 	// A /Length that overflows the sum wraps it negative, which Seek refuses.
 	if _, err := reader.Seek(streamStart+dataLen, io.SeekStart); err != nil {
-		return 0, false
+		return 0, false, false
 	}
 	// Verify "endstream" actually follows, past any leading CR and LF bytes.
 	verify := make([]byte, len("endstream")+2) // endstream + optional \r\n
@@ -1595,9 +1608,9 @@ func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int6
 	// intact. Rejecting a truncated keyword discards a correct /Length, and the
 	// fallback scan then returns the rest of the file as stream data.
 	if !strings.HasPrefix(verifyStr, "endstr") && !strings.HasPrefix(verifyStr, "endobj") {
-		return 0, false
+		return 0, false, false
 	}
-	return dataLen, true
+	return dataLen, len(verifyStr) < n, true
 }
 
 // scanEndstream reads from the current position until it finds the
@@ -1731,55 +1744,76 @@ func (p *Parser) newLazyStream(dict ast.PdfDict, src io.ReaderAt, offset, length
 	// through unchanged. Applying the document decryption to it would corrupt
 	// already-plaintext bytes, the pattern used to keep /Metadata readable in an
 	// encrypted file (/EncryptMetadata false). streamDecryptor knows it.
-	decryptFn := p.streamDecryptor(dict)
-	read := func(ctx context.Context) ([]byte, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		buf := make([]byte, length)
-		_, err := src.ReadAt(buf, offset)
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			// The stream's data runs past the end of the file: the file was
-			// cut inside the object (ISO 32000-1, 7.3.8.1 requires the data
-			// and endstream to follow).
-			return nil, fmt.Errorf("%w: the data of a stream at offset %d runs past the end of the file: %w", ErrMalformedPDF, offset, err)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if decryptFn != nil {
-			dec, err := decryptFn(buf)
-			if err != nil {
-				return nil, fmt.Errorf("decrypting stream data: %w", err)
-			}
-			buf = dec
-		}
-		return buf, nil
+	data := &streamData{
+		src:       src,
+		offset:    offset,
+		length:    length,
+		decryptFn: p.streamDecryptor(dict),
+		keptFn:    p.streamKept,
 	}
-	streamKept := p.streamKept
-	var (
-		once      sync.Once
-		kept      atomic.Bool
-		cached    []byte
-		cachedErr error
-	)
-	return ast.NewLazyStreamKept(dict, length, func(ctx context.Context) ([]byte, error) {
-		once.Do(func() {
-			cached, cachedErr = read(ctx)
-			kept.Store(true)
-			if streamKept != nil {
-				streamKept(length)
-			}
-		})
-		return cached, cachedErr
-	}, func(ctx context.Context) ([]byte, error) {
-		// The bytes kept already cost nothing more to hand out; bytes not
-		// read yet are read for this call alone.
-		if kept.Load() {
-			return cached, cachedErr
+	return ast.NewLazyStreamKept(dict, length, data.load, data.unkept, data.kept.Load)
+}
+
+// streamData is where the bytes of a lazy stream come from, and the ones it
+// keeps. It is one value so that a stream takes one allocation for it.
+type streamData struct {
+	src            io.ReaderAt
+	offset, length int64
+	decryptFn      DecryptFunc
+	keptFn         func(bytes int64)
+
+	once      sync.Once
+	kept      atomic.Bool
+	cached    []byte
+	cachedErr error
+}
+
+// read reads the stream's bytes and decrypts them.
+func (d *streamData) read(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, d.length)
+	_, err := d.src.ReadAt(buf, d.offset)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		// The stream's data runs past the end of the file: the file was
+		// cut inside the object (ISO 32000-1, 7.3.8.1 requires the data
+		// and endstream to follow).
+		return nil, fmt.Errorf("%w: the data of a stream at offset %d runs past the end of the file: %w", ErrMalformedPDF, d.offset, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if d.decryptFn != nil {
+		dec, err := d.decryptFn(buf)
+		if err != nil {
+			return nil, fmt.Errorf("decrypting stream data: %w", err)
 		}
-		return read(ctx)
-	}, kept.Load)
+		buf = dec
+	}
+	return buf, nil
+}
+
+// load reads the bytes on its first call and keeps what that read returned.
+func (d *streamData) load(ctx context.Context) ([]byte, error) {
+	d.once.Do(func() {
+		d.cached, d.cachedErr = d.read(ctx)
+		d.kept.Store(true)
+		if d.keptFn != nil {
+			d.keptFn(d.length)
+		}
+	})
+	return d.cached, d.cachedErr
+}
+
+// unkept returns the bytes of load and keeps none that load has not kept.
+func (d *streamData) unkept(ctx context.Context) ([]byte, error) {
+	// The bytes kept already cost nothing more to hand out; bytes not
+	// read yet are read for this call alone.
+	if d.kept.Load() {
+		return d.cached, d.cachedErr
+	}
+	return d.read(ctx)
 }
 
 // streamUsesIdentityCryptFilter reports whether the stream dictionary's /Filter
@@ -1891,6 +1925,10 @@ func (p *Parser) parseArray(ctx context.Context) (ast.PdfObject, error) {
 			}
 			continue
 		}
+		if p.elements == nil {
+			// Room for the arrays of most objects, at one allocation.
+			p.elements = make([]ast.PdfObject, 0, 4)
+		}
 		p.elements = append(p.elements, obj)
 		if err := p.charge(ast.SlotBytes); err != nil {
 			return nil, err
@@ -1953,7 +1991,8 @@ func (p *Parser) parseString(val string) (ast.PdfString, error) {
 		return ast.PdfString(val), nil
 	}
 
-	buf := p.scratch[:0]
+	// Unescaping never lengthens the text.
+	buf := slices.Grow(p.scratch[:0], len(val))
 	for i := 0; i < len(val); i++ {
 		switch {
 		case val[i] == '\\' && i+1 < len(val):
@@ -2105,6 +2144,11 @@ func (p *Parser) ParseInlineImageHeader(ctx context.Context) (ast.PdfDict, error
 			continue
 		}
 		if _, seen := dict[keyName]; !seen {
+			if p.inlineKeys == nil {
+				// An image dictionary seldom has more keys (ISO 32000-1,
+				// Table 93).
+				p.inlineKeys = make([]ast.PdfName, 0, 8)
+			}
 			p.inlineKeys = append(p.inlineKeys, keyName)
 		}
 		dict[keyName] = val
@@ -2169,14 +2213,16 @@ func (p *Parser) parseHexString(val string) (ast.PdfString, error) {
 				continue
 			}
 			nonWhiteSpace++
-			isHex := (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
-			if !isHex && !reported {
+			if !isHexDigit(r) && !reported {
 				p.recordStringViolation(fmt.Errorf("%w %q", ErrHexStringInvalidChar, r))
 				reported = true
 			}
 		}
 	}
 
+	if p.checkFormat && nonWhiteSpace%2 != 0 {
+		p.recordStringViolation(ErrHexStringOddDigits)
+	}
 	// ISO 32000-1 §7.3.4.3 permits only hex digits and whitespace in a hex
 	// string, but veraPDF and Acrobat tolerate stray non-hex bytes by
 	// ignoring them. Dropping every non-hex character (rather than failing
@@ -2184,32 +2230,36 @@ func (p *Parser) parseHexString(val string) (ast.PdfString, error) {
 	// failed decode would silently discard the value and, in a content
 	// stream, the whole operator. The stray character is still recorded as
 	// a format violation above under checkFormat.
-	val = strings.Map(func(r rune) rune {
-		isHex := (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
-		if !isHex {
-			return -1
+	//
+	// The digits are gathered in the scratch buffer and decoded in place. A
+	// byte past ASCII is part of no digit, so bytes serve as well as runes.
+	buf := slices.Grow(p.scratch[:0], len(val)+1)
+	for i := range len(val) {
+		if isHexDigit(rune(val[i])) {
+			buf = append(buf, val[i])
 		}
-		return r
-	}, val)
-
-	if p.checkFormat && nonWhiteSpace%2 != 0 {
-		p.recordStringViolation(ErrHexStringOddDigits)
 	}
-	if len(val)%2 != 0 {
-		val += "0"
+	if len(buf)%2 != 0 {
+		buf = append(buf, '0')
 	}
-	decoded, err := hex.DecodeString(val)
+	p.scratch = buf
+	n, err := hex.Decode(buf, buf)
 	if err != nil {
 		return "", err
 	}
 	if p.decryptFn != nil {
-		dec, err := p.decryptFn(decoded)
+		dec, err := p.decryptFn(append([]byte{}, buf[:n]...))
 		if err != nil {
 			return "", fmt.Errorf("decrypting hex string: %w", err)
 		}
-		decoded = dec
+		return ast.PdfString(dec), nil
 	}
-	return ast.PdfString(decoded), nil
+	return ast.PdfString(buf[:n]), nil
+}
+
+// isHexDigit reports whether r is a digit of a hexadecimal string.
+func isHexDigit(r rune) bool {
+	return (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
 }
 
 // isDecimalDigits reports whether s is an optionally signed run of decimal
