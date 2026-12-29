@@ -21,22 +21,26 @@ type boxedOperands struct {
 
 // WithBoxedOperands has the parser hand out one object for each short number,
 // name and string token it reads again and again, rather than a new one for
-// each: an [ast.PdfObject] holding a number, a name or a string is a heap
-// value the interface points at, and a content stream repeats its operands. The object
-// is the one the parser would read anyway, and is never changed, so the
-// operations sharing it read what they would read apart. Only an object read
-// with no side effect is remembered: a number or a string whose reading
-// records a format violation or an integer overflow, or decrypts, is read
-// again each time. It costs a table of
-// [boxedSlots] entries, which pays for itself on a stream, and not on one
-// object.
+// each, which saves an allocation a repeat. A token is short when its text is
+// at most [maxBoxedLen] bytes.
+//
+// The parser remembers one object in each of [boxedSlots] slots, chosen by a
+// hash of the text, so a token whose slot another text has taken is read again.
+// The table keeps the texts and objects it remembers alive as long as the
+// parser. It pays for itself on a stream, which repeats its operands, and not
+// on one object.
+//
+// A shared object is equal to the one a new read would give, and nothing
+// changes it. Only an object read with no side effect is remembered: a number
+// or a string whose reading records a format violation or an integer overflow,
+// or decrypts, is read again each time.
 func (p *Parser) WithBoxedOperands() *Parser {
 	p.boxed = new(boxedOperands)
 	return p
 }
 
-// boxedSlot returns the slot of text in p's table, or -1 when the parser
-// remembers no object for it.
+// boxedSlot returns the slot of text in p's table, or -1 when p has no table
+// or text is longer than [maxBoxedLen].
 func (p *Parser) boxedSlot(text string) int {
 	if p.boxed == nil || len(text) > maxBoxedLen {
 		return -1
@@ -59,7 +63,8 @@ func (p *Parser) rememberedObject(slot int, text string) (ast.PdfObject, bool) {
 	return p.boxed.objects[slot], true
 }
 
-// remember records obj as the object read from text at slot.
+// remember records obj as the object read from text at slot, unless slot is
+// negative, and returns obj.
 func (p *Parser) remember(slot int, text string, obj ast.PdfObject) ast.PdfObject {
 	if slot >= 0 {
 		p.boxed.texts[slot] = text

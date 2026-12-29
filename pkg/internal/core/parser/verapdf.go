@@ -26,8 +26,8 @@ import (
 //     or that the stream ends inside, as a failure;
 //   - a dictionary whose key is no name, whose last key has no value, which
 //     the stream ends inside, or which holds a ">" alone, as a failure;
-//   - a dictionary whose value is a keyword, or a ")", "{", "}" or "]", as an
-//     entry with no value, and reads on.
+//   - a dictionary whose value is such a keyword, or a ")", "{", "}" or "]",
+//     as an entry with no value, and reads on.
 //
 // So "[1 yy] TJ", "[1e2] TJ", "<</A>>", "<</A 1 xx>>" and "<<xx /A 1>>" make
 // veraPDF give up on the stream, and "<</A xx>>" does not. veraPDF reads
@@ -61,8 +61,8 @@ func (p *Parser) Abandon() {
 	p.abandon()
 }
 
-// abandon notes, under [Parser.WithVeraPDFContainers], a container veraPDF
-// cannot read.
+// abandon notes, under [Parser.WithVeraPDFContainers], that veraPDF gives up
+// on the stream p reads.
 func (p *Parser) abandon() {
 	if p.veraPDFContainers {
 		p.abandoned = true
@@ -94,9 +94,10 @@ const (
 	veraFail
 )
 
-// maxQueuedIntegers is how many integers COSParser.nextObject (veraPDF-parser
-// 1.30) holds before it hands the first one out: the three of "N G R". It
-// mirrors that reader, not a resource limit.
+// maxQueuedIntegers is the number of integers at which COSParser.nextObject
+// (veraPDF-parser 1.30) hands the first one out: a reference "N G R" opens with
+// two, so a third shows that the first begins none. It mirrors that reader, not
+// a resource limit.
 const maxQueuedIntegers = 3
 
 // veraPDFDict collects the tokens of a dictionary of a content stream as

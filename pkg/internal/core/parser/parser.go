@@ -25,9 +25,13 @@ type DecryptFunc func([]byte) ([]byte, error)
 
 // Parser handles the parsing of PDF objects from a token stream.
 //
-// Note on UnreadByte: throughout this file, UnreadByte errors on ioat.Reader
-// are intentionally discarded. Every call is preceded by a successful ReadByte,
-// which guarantees bufPos > 0 and UnreadByte cannot fail.
+// A Parser is not safe for concurrent use.
+//
+// The strings and names it returns are copies of the input. A stream reads its
+// data from the lexer's [io.ReaderAt] only when asked, so that source must stay
+// open and unchanged while the stream is in use. The stream is safe for
+// concurrent use. Once it keeps its data, it hands every caller the same slice,
+// which none may modify.
 //
 // # Corpus evidence
 //
@@ -37,13 +41,10 @@ type Parser struct {
 	lex    *lexer.Lexer
 	tokens []lexer.Token
 
-	// head is the index in tokens of the next unconsumed token.
-	//
-	// Consuming used to reslice with tokens = tokens[1:], which walks the
-	// slice header forward through the backing array and never comes back:
-	// capacity fell by one per token, so append allocated a fresh array every
-	// few tokens and the buffer was never reused. Advancing an index instead
-	// lets the drained buffer rewind to the start of the array it already has.
+	// head is the index in tokens of the next unconsumed token. Consuming
+	// advances it rather than reslicing tokens, which would walk the slice
+	// along its backing array and have append allocate a new one every few
+	// tokens: the drained buffer rewinds to the start of the array it has.
 	head int
 
 	err       error
@@ -123,7 +124,7 @@ type Parser struct {
 	// parser reads.
 	scratch []byte
 
-	// boxed remembers the number and name objects
+	// boxed remembers the number, name and string objects
 	// [Parser.WithBoxedOperands] hands out again, or is nil.
 	boxed *boxedOperands
 
@@ -208,6 +209,9 @@ func (p *Parser) tooLarge() error {
 }
 
 // WithDecryption configures the parser to apply fn to encrypted string and stream data.
+// A stream calls its decryption when its data is read, from the reading
+// goroutine, so fn and the functions [Parser.WithStreamDecryption] picks must
+// be safe for concurrent use.
 func (p *Parser) WithDecryption(fn DecryptFunc) *Parser {
 	p.decryptFn = fn
 	return p
@@ -520,7 +524,11 @@ func (p *Parser) recordStringViolation(err error) {
 	p.keepViolationErr(err)
 }
 
-// Peek returns the token n positions ahead without consuming it.
+// Peek returns the token n positions ahead without consuming it. Past the end
+// of the data it returns a [lexer.TokenEOF] and no error. A token that fails
+// to read comes back as a [lexer.TokenError], with no error either: unless the
+// data ended inside it, every later read past it returns a TokenEOF and the
+// failure.
 func (p *Parser) Peek(n int) (lexer.Token, error) {
 	for p.buffered() <= n {
 		if p.err != nil {
@@ -583,11 +591,12 @@ func (p *Parser) Consumed() int {
 // ParseObject consumes the token it fails on for nearly every malformed object:
 // a number it cannot read, such as "1e2", which has no ISO 32000-1, 7.3.3
 // syntax; a stray delimiter; a bare keyword; a string it cannot decode.
-// Consuming one more token after the failure took the next object with it, and
-// in a content stream that object is often the operator: "/F1 1e2 Tf" lost its
-// Tf, and "[(a) 1e2] TJ" lost the "]" that closes the array, which then ran on
-// through the rest of the stream. A token is consumed here only when the failed
-// call consumed none, which is what keeps a recovery loop moving forward.
+// Consuming one more token after the failure would take the next object with it,
+// and in a content stream that object is often the operator: "/F1 1e2 Tf" would
+// lose its Tf, and "[(a) 1e2] TJ" the "]" that closes the array, which would
+// then run on through the rest of the stream. A token is consumed here only
+// when the failed call consumed none, which is what keeps a recovery loop
+// moving forward.
 //
 // Neither reference reader loses the operator. PDF.js ends the number at the
 // "e" (Lexer.getNumber), drops the unknown command "e2" and keeps its operands
@@ -626,15 +635,16 @@ func (p *Parser) SkipFailedObject(mark int) error {
 // nesting limit, but the recursion is otherwise bounded by the goroutine stack
 // alone, and a stack overflow is a fatal runtime error rather than a panic, so
 // the recover boundary every pkg/pdf entry point installs cannot convert it and
-// the process dies. Measured without the guard: a dictionary nested 850,000
-// deep, a 7.3 MB file, killed the process through pdf.Open, and an object
-// header chain did the same past 1,000,000.
+// the process dies.
 //
 // The value leaves real documents about two orders of magnitude of headroom
 // while sitting far below the depth that exhausts the stack.
 //
 // # Corpus evidence
 //
+//   - probe, pdf: without the guard, a dictionary nested 850,000
+//     deep, a 7.3 MB file, killed the process through pdf.Open, and an object
+//     header chain did the same past 1,000,000.
 //   - All corpora, sampled: the deepest nesting is 156, in govdocs
 //     thread_200_200087.pdf, with a 99th percentile of 55.
 //   - All corpora: the sample reads raw file bytes and cannot see inside
@@ -643,8 +653,9 @@ func (p *Parser) SkipFailedObject(mark int) error {
 const maxParseNestingDepth = 10000
 
 // ParseObject reads the next complete PDF object from the token stream.
+// When the data holds no further token, it returns [io.EOF], unwrapped.
 // The context enables cancellation at natural checkpoints (per dict key,
-// per array element, per stream scan iteration) without adding overhead
+// per array element, every 64 KB of a stream scanned) without adding overhead
 // to the per-token lexer loop.
 //
 // Nesting is counted here rather than in the container parsers because every
@@ -695,7 +706,7 @@ func referenceNumbers(obj, gen string) (objNum, genNum int, named bool, err erro
 // the nesting count correct on every return path.
 func (p *Parser) parseObject(ctx context.Context) (ast.PdfObject, error) {
 	if p.depth > maxParseNestingDepth {
-		return nil, fmt.Errorf("object nested deeper than %d: %w", maxParseNestingDepth, errNestingTooDeep)
+		return nil, fmt.Errorf("%w: past %d levels", errNestingTooDeep, maxParseNestingDepth)
 	}
 
 	t0, err := p.Peek(0)
@@ -791,8 +802,8 @@ func (p *Parser) parseObject(ctx context.Context) (ast.PdfObject, error) {
 			// divergence. The writer re-emits a plain decimal via
 			// formatReal, so the round-trip is already compliant. Bare
 			// exponent integers ("1e2") are left to the lexer's tokenizer
-			// leniency and remain a parse error below, matching prior
-			// behaviour, to avoid shifting text extraction.
+			// leniency and remain a parse error below, to avoid shifting text
+			// extraction.
 			if strings.ContainsAny(t0.Value, "eE") {
 				if p.checkFormat {
 					p.recordNumberExponent()
@@ -806,9 +817,9 @@ func (p *Parser) parseObject(ctx context.Context) (ast.PdfObject, error) {
 			// A magnitude past the 64-bit range is still a number. ISO 32000-1,
 			// 7.3.3 caps integers at the implementation limit and permits a
 			// value beyond it to be read as a real, which is what every
-			// mainstream reader does. Failing here instead cost the enclosing
-			// dictionary every one of its keys, and silently: a catalog holding
-			// such a value came back empty, taking its /Pages with it.
+			// mainstream reader does. Failing here instead would close the
+			// enclosing dictionary with only the pairs before this value,
+			// silently losing the rest, a catalog's /Pages among them.
 			// Only a plain decimal that overflows: a bare exponent ("1e2") has
 			// no ISO 32000-1, 7.3.3 syntax at all and stays a parse error.
 			if isDecimalDigits(t0.Value) {
@@ -857,7 +868,9 @@ func (p *Parser) parseIndirectObject(ctx context.Context) (ast.PdfObject, error)
 	// An indirect object with no value (`N G obj endobj`, or truncated at EOF)
 	// is the null object per ISO 32000-1 §7.3.9; qpdf and Acrobat tolerate it.
 	// Peek before parsing so the endobj keyword is not mistaken for an
-	// unexpected value token.
+	// unexpected value token. The error is dropped here: Peek keeps it and
+	// returns it to every later read, and its TokenEOF reads this object as one
+	// with no value.
 	if t, _ := p.Peek(0); t.Type == lexer.TokenEOF || (t.Type == lexer.TokenKeyword && t.Value == "endobj") {
 		if t.Type == lexer.TokenKeyword {
 			_, _ = p.Consume() //nolint:errcheck // endobj already validated by Peek
@@ -877,7 +890,7 @@ func (p *Parser) parseIndirectObject(ctx context.Context) (ast.PdfObject, error)
 	// value "between the keywords obj and endobj". The value parsed so far is
 	// returned without its closing keyword. No file or Acrobat measurement
 	// backing the attribution is recorded.
-	t, _ := p.Peek(0) //nolint:errcheck // EOF is expected; type guard below handles it
+	t, _ := p.Peek(0) //nolint:errcheck // Peek keeps the error, and the type guard below skips its TokenEOF
 	if t.Type == lexer.TokenKeyword && t.Value == "endobj" {
 		_, _ = p.Consume() //nolint:errcheck // Token already validated by Peek
 	}
@@ -915,9 +928,9 @@ func (p *Parser) parseDict(ctx context.Context) (ast.PdfObject, error) {
 // Deliberate leniency: ISO 32000-1, 7.3.7 writes a dictionary as a sequence of
 // key-value pairs whose keys are names, and a malformed pair costs that pair
 // here rather than the dictionary. Damaged files still carry readable pairs
-// around the damage, and closing the dictionary at the first bad token threw
-// away every pair after it. A token that breaks the alternation is dropped and
-// parsing resumes at the next name that starts a pair:
+// around the damage, and closing the dictionary at the first bad token would
+// throw away every pair after it. A token that breaks the alternation is
+// dropped and parsing resumes at the next name that starts a pair:
 //
 //   - A bare keyword or a stray delimiter where a key belongs is dropped. A
 //     space inside a name leaves one (`/Arial,Unicode MS` lexes as a name and
@@ -1267,7 +1280,7 @@ func (p *Parser) parseDictValue(ctx context.Context, key ast.PdfName, deferred *
 // ISO 32000-1, 7.6.2 exempts the signature value from the document's string
 // encryption: the digest covers the file with the signature hole excised, so
 // the bytes in that hole are written as they are. Decrypting them yields noise,
-// and for AES the 16-byte initialisation vector is eaten as well, so the PKCS#7
+// and for AES the 16-byte initialization vector is eaten as well, so the PKCS#7
 // blob comes back 16 bytes short and no longer opens with a DER SEQUENCE tag.
 //
 // # Corpus evidence
@@ -1411,12 +1424,13 @@ func separatorPrecedesEndstream(src io.ReaderAt, off int64) bool {
 // into /Length or the scan for "endstream" took it in, is a byte no reader
 // decodes. The checksum is another matter: its last byte is CR or LF in one
 // stream of 128, and when no marker follows it that byte is the last one the
-// data holds. Trimming it left the checksum a byte short, and every copy litho
-// wrote carried the truncated stream: qpdf warns "input stream is complete but
-// output may still be valid" on each, where the source draws no warning.
+// data holds. Trimming it would leave the checksum a byte short, and every copy
+// litho writes would carry the truncated stream: qpdf warns "input stream is
+// complete but output may still be valid" on each, where the source draws no
+// warning.
 //
 // A /Filter litho cannot read without resolving an indirect reference answers
-// false, and the stream is trimmed as before.
+// false, and the stream is trimmed like any other.
 //
 // # Corpus evidence
 //
@@ -1493,8 +1507,8 @@ func (p *Parser) consumeStreamEOL(reader *ioat.Reader) error {
 // starts, and the stream's data then runs up to it. ISO 32000-1, 7.3.8.1 ends
 // the data at the endstream keyword and 7.3.10 ends the object at endobj, so
 // an endstream found past the next object belongs to another stream: reading
-// on to it took every object in between as this stream's data. Only /Length
-// may carry the data past the next object's start (see
+// on to it would take every object in between as this stream's data. Only
+// /Length may carry the data past the next object's start (see
 // [Parser.parseStreamAfterDict]), and the scan runs because /Length is not
 // usable.
 //
@@ -1556,11 +1570,11 @@ func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int6
 	}
 	dataLen := int64(lengthInt)
 
+	// A /Length that overflows the sum wraps it negative, which Seek refuses.
 	if _, err := reader.Seek(streamStart+dataLen, io.SeekStart); err != nil {
 		return 0, false
 	}
-	// Verify "endstream" actually follows. Tolerate an optional leading
-	// \r\n or lone \n.
+	// Verify "endstream" actually follows, past any leading CR and LF bytes.
 	verify := make([]byte, len("endstream")+2) // endstream + optional \r\n
 	n, _ := reader.Read(verify)                //nolint:errcheck // partial read is fine; we only care about the prefix
 	verifyStr := string(verify[:n])
@@ -1631,8 +1645,8 @@ func (p *Parser) scanEndstream(ctx context.Context, reader *ioat.Reader) (int64,
 	}
 }
 
-// recordStreamLengthViolations emits format-checking violations when the
-// declared /Length doesn't match the actual stream length. Called after
+// recordStreamLengthViolations emits format-checking violations when /Length
+// is missing or doesn't match the actual stream length. Called after
 // [Parser.readStreamBody] has determined the truth.
 func (p *Parser) recordStreamLengthViolations(dict ast.PdfDict, dataLen int64, usedLength bool) {
 	if !p.checkFormat {
@@ -1690,7 +1704,8 @@ func trimStreamTail(src io.ReaderAt, streamStart, dataLen int64) int64 {
 // newLazyStream builds an [ast.PdfStream] whose bytes are read (and
 // optionally decrypted) on first access. This keeps the parser's hot
 // path cheap: large image and font streams are not materialized until
-// the caller explicitly asks for them.
+// the caller explicitly asks for them. The stream keeps what its first load
+// returns, an error included.
 func (p *Parser) newLazyStream(dict ast.PdfDict, src io.ReaderAt, offset, length int64) ast.PdfStream {
 	// A stream whose /Filter names the Crypt filter with an Identity crypt-filter
 	// name is not encrypted (ISO 32000-1 §7.6.5): the Identity crypt filter
@@ -1916,7 +1931,7 @@ func (p *Parser) parseString(val string) (ast.PdfString, error) {
 		val = val[1 : len(val)-1]
 	}
 	if p.decryptFn == nil && strings.IndexByte(val, '\\') < 0 && strings.IndexByte(val, '\r') < 0 {
-		// Nothing to unescape or normalise: the string is the token's text.
+		// Nothing to unescape or normalize: the string is the token's text.
 		return ast.PdfString(val), nil
 	}
 
@@ -1967,7 +1982,7 @@ func (p *Parser) parseString(val string) (ast.PdfString, error) {
 			}
 		case val[i] == '\r':
 			// Literal end-of-line markers (CR, LF, CR LF) inside a string
-			// are normalised to a single LF per ISO 32000-2 §7.3.4.2.
+			// are normalized to a single LF per ISO 32000-2 §7.3.4.2.
 			buf = append(buf, '\n')
 			if i+1 < len(val) && val[i+1] == '\n' {
 				i++
@@ -2004,14 +2019,16 @@ func (p *Parser) ParseInlineImageHeader(ctx context.Context) (ast.PdfDict, error
 	p.skippedKey = false
 	p.inlineKeys = nil
 
-	// Parse key/value pairs until the ID keyword.
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("parsing inline image dict: %w", err)
+		}
 		tok, err := p.Peek(0)
 		if err != nil {
 			return nil, fmt.Errorf("inline image dict: %w", err)
 		}
 		if tok.Type == lexer.TokenEOF {
-			return nil, fmt.Errorf("reading the inline image dictionary: %w", ErrTruncatedInlineImageDict)
+			return nil, fmt.Errorf("%w: no ID keyword", ErrTruncatedInlineImageDict)
 		}
 		// ID marks the end of the dictionary and start of raw image data.
 		if tok.Type == lexer.TokenKeyword && tok.Value == "ID" {
@@ -2021,7 +2038,6 @@ func (p *Parser) ParseInlineImageHeader(ctx context.Context) (ast.PdfDict, error
 			break
 		}
 
-		// Expect a name token as the key.
 		if tok.Type != lexer.TokenName {
 			// Tolerate unexpected tokens by skipping them. veraPDF reads the
 			// dictionary up to the first key that is no name, which has to be
@@ -2040,14 +2056,16 @@ func (p *Parser) ParseInlineImageHeader(ctx context.Context) (ast.PdfDict, error
 			return nil, fmt.Errorf("inline image dict key consume: %w", err)
 		}
 
-		// Peek at the next token; if it's ID or another name key, this was
-		// a valueless entry (shouldn't happen per spec, but be defensive).
+		// Peek keeps its error: here its TokenEOF reads as a truncated
+		// dictionary.
 		nextTok, _ := p.Peek(0)
+		// A key that ID follows has no value. ID stays read ahead, so the check
+		// after the loop fails the header.
 		if nextTok.Type == lexer.TokenKeyword && nextTok.Value == "ID" {
 			break
 		}
 		if nextTok.Type == lexer.TokenEOF {
-			return nil, fmt.Errorf("reading the value of inline image key %q: %w", string(keyName), ErrTruncatedInlineImageDict)
+			return nil, fmt.Errorf("%w: key %q has no value", ErrTruncatedInlineImageDict, string(keyName))
 		}
 
 		// The entries between BI and ID form a dictionary (ISO 32000-1,
@@ -2091,7 +2109,8 @@ func (p *Parser) SkippedInlineImageKey() bool {
 
 // InlineImageKeys returns the keys of the dictionary the last
 // [Parser.ParseInlineImageHeader] returned, each once, in the order the
-// stream first writes them. The dictionary itself keeps no order.
+// stream first writes them. The dictionary itself keeps no order. The slice is
+// the parser's own: a later header replaces it and leaves its elements alone.
 func (p *Parser) InlineImageKeys() []ast.PdfName {
 	return p.inlineKeys
 }
