@@ -68,7 +68,9 @@ type component struct {
 	// and coeffs holds bw*bh blocks of 64 coefficients in row-major order.
 	bw, bh int
 	coeffs []int16
-	pred   int
+	// pred is the DC prediction, 64 bits wide: the differences of damaged
+	// data can add up past 32.
+	pred int64
 }
 
 // decoder holds the state of one Decode call.
@@ -332,13 +334,13 @@ func (d *decoder) frame(b []byte, progressive bool) error {
 		return d.rowFrame()
 	}
 	for _, c := range d.comps {
+		// The padded blocks of a frame the sample cap admits may pass a
+		// 32-bit int by the padding alone.
+		n, ok := intconv.Mul(c.bw, c.bh, 64)
+		if !ok {
+			return fmt.Errorf("%w: %dx%d blocks", ErrLimit, c.bw, c.bh)
+		}
 		if !d.checkOnly {
-			// The padded blocks of a frame the sample cap admits may pass
-			// a 32-bit int by the padding alone.
-			n, ok := intconv.Mul(c.bw, c.bh, 64)
-			if !ok {
-				return fmt.Errorf("%w: %dx%d blocks", ErrLimit, c.bw, c.bh)
-			}
 			c.coeffs = make([]int16, n)
 		}
 	}
@@ -583,7 +585,7 @@ func (d *decoder) baseline(r *bitReader, s scanComp, coef []int16) error {
 	if t > maxCategory {
 		return fmt.Errorf("%w: DC difference category %d", ErrMalformed, t)
 	}
-	s.c.pred += receiveExtend(r, int(t))
+	s.c.pred += int64(receiveExtend(r, int(t)))
 	coef[0] = clamp16(s.c.pred)
 	for k := 1; k < 64; {
 		rs, err := s.ac.decode(r)
@@ -602,7 +604,7 @@ func (d *decoder) baseline(r *bitReader, s scanComp, coef []int16) error {
 		if k > 63 {
 			return fmt.Errorf("%w: coefficient past the block", ErrMalformed)
 		}
-		coef[zigzag[k]] = clamp16(receiveExtend(r, size))
+		coef[zigzag[k]] = clamp16(int64(receiveExtend(r, size)))
 		k++
 	}
 	return nil
@@ -617,7 +619,7 @@ func (d *decoder) dcFirst(r *bitReader, s scanComp, coef []int16, al int) error 
 	if t > maxCategory {
 		return fmt.Errorf("%w: DC difference category %d", ErrMalformed, t)
 	}
-	s.c.pred += receiveExtend(r, int(t))
+	s.c.pred += int64(receiveExtend(r, int(t)))
 	coef[0] = clamp16(s.c.pred << al)
 	return nil
 }
@@ -649,7 +651,7 @@ func (d *decoder) acFirst(r *bitReader, s scanComp, coef []int16, ss, se, al int
 		if k > se {
 			return fmt.Errorf("%w: coefficient past the band", ErrMalformed)
 		}
-		coef[zigzag[k]] = clamp16(receiveExtend(r, size) << al)
+		coef[zigzag[k]] = clamp16(int64(receiveExtend(r, size)) << al)
 		k++
 	}
 	return nil
@@ -721,7 +723,7 @@ func (d *decoder) acRefine(r *bitReader, s scanComp, coef []int16, ss, se, al in
 
 // clamp16 narrows a coefficient to the 16 bits its storage holds. Valid data
 // never needs it: an 8-bit coefficient is at most 11 bits of magnitude.
-func clamp16(v int) int16 {
+func clamp16(v int64) int16 {
 	return int16(min(max(v, -32768), 32767)) //nolint:gosec // clamped to the int16 range.
 }
 
