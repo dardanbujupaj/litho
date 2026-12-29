@@ -262,6 +262,11 @@ func applyTIFFPredictor(data []byte, params *predictorParams) ([]byte, error) {
 		return data, nil
 	}
 
+	if params.Columns < 0 || params.Colors < 0 {
+		// The samples of such a layout fall outside its rows.
+		return nil, fmt.Errorf("%w: rows of %d columns of %d colors at %d bits", ErrUnsupportedPredictor, params.Columns, params.Colors, params.BitsPerComponent)
+	}
+
 	result := make([]byte, len(data))
 	copy(result, data)
 
