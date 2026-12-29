@@ -1290,6 +1290,10 @@ type xrefAugmentation struct {
 	done    atomic.Bool   // a run completed; set once and never cleared
 	mu      sync.Mutex    // protects running
 	running chan struct{} // closed when the run in progress ends; nil when no run is in progress
+
+	// found is what a finished scan found, kept for the next run when ctx ended
+	// before the index took it, nil otherwise. Only the run in progress uses it.
+	found map[int]xref.XRefEntry
 }
 
 // augmentXrefFromRawScan performs a single linear scan of the document
@@ -1311,12 +1315,15 @@ type xrefAugmentation struct {
 // that run ended without completing. A run whose ctx is done before the scan
 // has read the whole file ends without completing: it discards what it found,
 // leaves the index as it stood, and returns ctx's error, and the next call runs
-// the scan again under its own ctx. Spending the Document's one run on a
-// cancelled scan would leave the index without the objects the table leaves out
-// for the Document's lifetime, so an allocator seeded afterwards would number a
-// new object over one of them. A scan that fails on a read error completes as a
-// run that found nothing: the reader failed, and running the scan again at
-// every lookup that misses would read the whole file each time.
+// the scan again under its own ctx. One whose ctx is done later, while what the
+// scan found is compared with the index, leaves the index as it stood too, but
+// keeps what it found for the next run, which does not read the file again.
+// Spending the Document's one run on a cancelled scan would leave the index
+// without the objects the table leaves out for the Document's lifetime, so an
+// allocator seeded afterwards would number a new object over one of them. A
+// scan that fails on a read error completes as a run that found nothing: the
+// reader failed, and running the scan again at every lookup that misses would
+// read the whole file each time.
 //
 // The mutation loop holds d.mu so a concurrent reader, which reads the entries
 // under d.mu.RLock through [Document.XRefEntry] or [Document.XRefEntries],
@@ -1386,19 +1393,24 @@ func (d *Document) runXrefAugmentation(ctx context.Context, running chan struct{
 		close(running)
 	}()
 
-	discovered, err := scanIndirectObjects(ctx, d.r, d.size)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("scanning the file for object headers: %w", ctxErr)
+	discovered := a.found
+	if discovered == nil {
+		var err error
+		if discovered, err = scanIndirectObjects(ctx, d.r, d.size); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return fmt.Errorf("scanning the file for object headers: %w", ctxErr)
+			}
+			d.Logger.Debug("xref augmentation scan failed", slog.Any("err", err))
+			a.done.Store(true)
+			return nil
 		}
-		d.Logger.Debug("xref augmentation scan failed", slog.Any("err", err))
-		a.done.Store(true)
-		return nil
 	}
 	adds, overrides, err := d.augmentationChanges(ctx, discovered)
 	if err != nil {
+		a.found = discovered
 		return err
 	}
+	a.found = nil
 	added, overridden := len(adds), len(overrides)
 	d.mu.Lock()
 	for _, c := range adds {
