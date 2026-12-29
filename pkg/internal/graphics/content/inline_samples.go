@@ -1,9 +1,6 @@
 package content
 
-import (
-	"context"
-	"fmt"
-)
+import "context"
 
 // InlineImageSamples returns the spans of data, a content stream's decoded
 // bytes, that hold the samples of its inline images: for each image, the
@@ -22,7 +19,7 @@ func InlineImageSamples(ctx context.Context, data []byte) ([]ByteRange, error) {
 	var spans []ByteRange
 	o := readOptions{whole: true, samples: &spans}
 	if _, err := parseOperations(ctx, newParser(data, o, interns(data)), o, data, nil, nil); err != nil {
-		return nil, fmt.Errorf("reading inline images: %w", err)
+		return nil, err
 	}
 	return spans, nil
 }

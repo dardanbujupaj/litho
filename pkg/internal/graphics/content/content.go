@@ -38,10 +38,10 @@ type ByteRange struct {
 // the most.
 const contentCost = 12
 
-// parseOperations is the shared tokenization loop used by both [ParseStreamData]
-// and [ParsePageContent]. It reads tokens from the parser, collecting operands
-// and emitting operations when an operator keyword is encountered. Inline
-// images (BI/ID/EI) are detected and safely skipped. When ranges is non-nil,
+// parseOperations is the tokenization loop of every parse of this package. It
+// reads tokens from the parser, collecting operands and emitting operations
+// when an operator keyword is encountered. An inline image (BI/ID/EI) is one BI
+// operation, its data read as bytes rather than tokens. When ranges is non-nil,
 // the parser must have offset tracking enabled and each operation's byte
 // range is appended to it. When placer is non-nil, the parser must have format
 // checking enabled, and each violation it records is placed on the operation
@@ -94,8 +94,8 @@ func parseOperations(ctx context.Context, p *parser.Parser, o readOptions, data 
 		}
 
 		if tok.Type == lexer.TokenKeyword && tok.Value != "true" && tok.Value != "false" && tok.Value != "null" {
-			// Inline images: BI starts a binary image block that would
-			// crash the lexer. Consume BI and skip past ID/<data>/EI.
+			// The data between ID and EI is binary, no run of tokens: it is
+			// read past as bytes, never lexed as operands and operators.
 			if tok.Value == "BI" {
 				if _, err := p.Consume(); err != nil {
 					return nil, fmt.Errorf("failed to consume BI: %w", err)
@@ -107,7 +107,7 @@ func parseOperations(ctx context.Context, p *parser.Parser, o readOptions, data 
 				}
 				dict, idEnd, reads, err := readInlineImage(ctx, p, o, images)
 				if err != nil {
-					return nil, fmt.Errorf("inline image: %w", err)
+					return nil, err
 				}
 				if images.lost {
 					p.Abandon()
@@ -217,33 +217,30 @@ func newStreamImages(data []byte, o readOptions) *inlineImages {
 // It also returns the offset just past the image's ID keyword, where its data
 // begins.
 func readInlineImage(ctx context.Context, p *parser.Parser, o readOptions, images *inlineImages) (ast.PdfDict, int, bool, error) {
+	dict, err := p.ParseInlineImageHeader(ctx)
+	if o.commands != nil && (err != nil || p.SkippedInlineImageKey()) {
+		return nil, 0, false, ctx.Err()
+	}
+	if err != nil {
+		return nil, 0, false, err
+	}
+	idEnd := intconv.Clamp(p.Position())
+	var end int
 	switch {
 	case o.commands != nil:
-		dict, err := p.ParseInlineImageHeader(ctx)
-		if err != nil || p.SkippedInlineImageKey() {
-			return nil, 0, false, ctx.Err()
-		}
-		idEnd := intconv.Clamp(p.Position())
-		end, stops := images.pdfjsEnd(ctx, idEnd, dict)
-		if stops {
+		var stops bool
+		if end, stops = images.pdfjsEnd(ctx, idEnd, dict); stops {
 			return nil, 0, false, nil
 		}
-		return dict, idEnd, true, p.ResumeAt(int64(end))
 	case o.readsAsVeraPDF():
-		dict, err := p.ParseInlineImageHeader(ctx)
-		if err != nil {
-			return nil, 0, false, err
-		}
-		idEnd := intconv.Clamp(p.Position())
-		return dict, idEnd, true, p.ResumeAt(int64(images.resume(ctx, idEnd, dict)))
+		end = images.resume(ctx, idEnd, dict)
 	default:
-		dict, err := p.ParseInlineImageHeader(ctx)
-		if err != nil {
-			return nil, 0, false, err
-		}
-		idEnd := intconv.Clamp(p.Position())
-		return dict, idEnd, true, p.ResumeAt(int64(images.repairEnd(ctx, idEnd, dict)))
+		end = images.repairEnd(ctx, idEnd, dict)
 	}
+	if err := p.ResumeAt(int64(end)); err != nil {
+		return nil, 0, false, fmt.Errorf("inline image data: %w", err)
+	}
+	return dict, idEnd, true, nil
 }
 
 // inlineImageData returns the data of the inline image whose ID keyword ends
@@ -692,20 +689,22 @@ func ParseStreamDataWithOffsets(ctx context.Context, data []byte, opts ...Option
 	ranges := make([]ByteRange, 0, reservedOperations(len(data)))
 	ops, err := parseOperations(ctx, p, o, data, &ranges, nil)
 	if err != nil || gaveUp(p, o) {
-		// On error parseOperations returns ops=nil but ranges may hold the
-		// entries recorded before the failure; drop them so the two slices
-		// stay parallel (both nil) per the documented contract.
+		// ranges may hold the entries recorded before the failure; drop both
+		// so the two slices stay parallel.
 		return nil, nil, err
 	}
 	return ops, ranges, nil
 }
 
 // ParseStreamDataFormatChecked parses content stream data with PDF/A format
-// checking enabled. Returns [Operation] values and any hex string format
-// violations detected by the parser.
+// checking enabled. Returns [Operation] values and the format violations the
+// parser records, such as a malformed hexadecimal string. It returns no error:
+// a parse that fails still returns the violations recorded before the failure.
 func ParseStreamDataFormatChecked(ctx context.Context, data []byte) ([]Operation, []error) {
 	o := optionsOf(ctx, nil)
 	p := newParser(data, o, interns(data)).WithFormatChecking()
+	// The violations recorded up to a failure stand whatever ended the parse.
+	// [ParseStreamDataForCompliance] also returns the error.
 	ops, _ := parseOperations(ctx, p, o, data, nil, nil)
 	if gaveUp(p, o) {
 		return nil, nil
@@ -870,7 +869,10 @@ func (vp *violationPlacer) finish() []FormatViolation {
 // The concatenated content is bounded by [limits.MaxPageContentBytes] of
 // the document's budgets: ISO 32000-1, 7.7.3.3 lets a page split its content
 // across an array of streams, and the per-stream budget says nothing about
-// their sum. opts choose how it reads the streams, as for [ParseStreamData].
+// their sum. Content past it fails with [limits.ErrPageContentTooLarge]. A part
+// of /Contents that does not resolve or decode is left out ([DroppedParts]),
+// save one a strict decoder refuses ([filter.ErrSalvagedStream]). opts choose
+// how it reads the streams, as for [ParseStreamData].
 func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfObject, opts ...Option) ([]Operation, error) {
 	var streams []ast.PdfStream
 	// objects holds the object number of each of streams, 0 for one
@@ -909,6 +911,8 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 				if err != nil {
 					// Tolerate missing or unresolvable content streams:
 					// skip the bad item and continue with the rest.
+					doc.Logger.Debug("content stream unresolved; skipping",
+						slog.Any("err", err))
 					noteDroppedPart(ctx, ref.ObjectNum, err)
 					continue
 				}

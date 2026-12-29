@@ -16,9 +16,10 @@ type droppedPartsKey struct{}
 
 // DroppedParts reads the content of node, a page or form XObject, as
 // [ParsePageContent] reads it under opts, and returns the parts that read
-// leaves out, in their order, a viewer leaving them out too. Each part's
-// [models.SkippedContent.Page] is 0, for the caller to set. The error is
-// ParsePageContent's.
+// leaves out, a viewer leaving them out too: first those that do not resolve
+// or are no stream, then those whose data does not decode, each group in the
+// order /Contents lists them. Each part's [models.SkippedContent.Page] is 0,
+// for the caller to set. The error is ParsePageContent's.
 func DroppedParts(ctx context.Context, doc *document.Document, node ast.PdfObject, opts ...Option) ([]models.SkippedContent, error) {
 	var dropped []models.SkippedContent
 	if _, err := ParsePageContent(context.WithValue(ctx, droppedPartsKey{}, &dropped), doc, node, opts...); err != nil {

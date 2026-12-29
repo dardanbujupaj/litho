@@ -7,13 +7,15 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// inlineImageCheckInterval is how many bytes of inline image data
-// [inlineImages.scan] reads between two checks of its context.
+// inlineImageCheckInterval is how many positions of inline image data a scan
+// for its end visits between two checks of its context.
 const inlineImageCheckInterval = 64 * 1024
 
 // inlineImages reads the data of the inline images of one content stream as
 // veraPDF reads it (PDFStreamParser.readInlineImage and checkInlineImage,
-// veraPDF-parser 1.30), for a parse that reads the stream as veraPDF does.
+// veraPDF-parser 1.30), for a parse that reads the stream as veraPDF does. It
+// also keeps what the other readings share between the images of the stream:
+// a repair's ([inlineImages.repairEnd]) and PDF.js's ([inlineImages.pdfjsEnd]).
 //
 // ISO 32000-1, 8.9.7 gives the data no length, so a reader has to find the EI
 // that ends it. veraPDF takes the first E and I, whatever precedes them, that
@@ -73,7 +75,7 @@ const inlineImageCheckInterval = 64 * 1024
 // once more at the end of a stream 1023 bytes longer than a multiple of 513.
 //
 // The token after an EI is read once for each EI that white space follows,
-// and two guards keep the reading of a stream linear in its length. A run of
+// and guards keep the reading of a stream linear in its length. A run of
 // comments and white space that one check has skipped is not skipped again:
 // a check that meets a comment inside it meets the same token past it, whose
 // answer it takes. Stopping the check at the comment would keep it short
@@ -82,7 +84,8 @@ const inlineImageCheckInterval = 64 * 1024
 // parse take at most the length of the stream in all, an anti-DoS guard, not
 // spec-mandated: a dictionary is parsed once for each EI that white space and
 // a BI follow, which only a crafted stream does in its image data, and past
-// the bound such an EI is part of the data.
+// the bound such an EI is part of the data. A reading that follows the buffer
+// bounds the objects it reads too ([inlineImages.objectEnd]).
 //
 // # Corpus evidence
 //
@@ -176,7 +179,9 @@ func (r *inlineImages) followBuffer() {
 // resume returns the offset a parse reading the stream as veraPDF does
 // resumes at after the inline image whose ID keyword ends at idEnd, read with
 // the data length its dictionary dict states, or with the length of the last
-// image read when dict is nil, for an ID that no BI begins.
+// image read when dict is nil, for an ID that no BI begins. Once ctx is done
+// the offset may not be the one the data gives ([inlineImages.scan]): the
+// caller checks ctx.
 func (r *inlineImages) resume(ctx context.Context, idEnd int, dict ast.PdfDict) int {
 	length := r.lastLength
 	if dict != nil {
@@ -234,7 +239,8 @@ func (r *inlineImages) resume(ctx context.Context, idEnd int, dict ast.PdfDict) 
 // after the inline image whose ID keyword ends at idEnd, with dict its
 // dictionary: past the data as PDF.js ends it ([pdfjsImages.end]) or as
 // veraPDF ends the data of that image ([inlineImages.scan]), whichever runs
-// longer.
+// longer. Once ctx is done, neither the offset nor r.samples may follow from
+// the data ([inlineImages.scan], [pdfjsImages.end]): the caller checks ctx.
 //
 // A repair writes a stream back, and no byte either reader takes for image
 // data may move, or it moves the pixels a viewer paints, or the image data
@@ -287,7 +293,8 @@ func samplesSpan(data []byte, idEnd, end int) ByteRange {
 // after the inline image whose ID keyword ends at idEnd, with dict its
 // dictionary, and whether PDF.js stops reading the stream there instead
 // ([pdfjsImages.end]). The images of the stream share one reader, which keeps
-// reading them linear in the length of the stream.
+// reading them linear in the length of the stream. With ctx done the answer
+// may not be the reading of the data: the caller checks ctx.
 func (r *inlineImages) pdfjsEnd(ctx context.Context, idEnd int, dict ast.PdfDict) (int, bool) {
 	if r.pdfjs == nil {
 		r.pdfjs = newPDFJSImages(r.data)
@@ -306,14 +313,17 @@ type InlineImageEnds struct {
 }
 
 // NewInlineImageEnds returns the finder of the ends of the inline images of
-// data, a content stream's decoded bytes.
+// data, a content stream's decoded bytes. The finder reads data in place: the
+// caller leaves it unchanged while the finder is in use.
 func NewInlineImageEnds(data []byte) *InlineImageEnds {
 	return &InlineImageEnds{images: newInlineImages(data)}
 }
 
 // End returns the offset in the stream past the data of the inline image whose
 // ID keyword ends at idEnd, with dict its dictionary, where a repair reads
-// on.
+// on. A scan that finds ctx done gives up, and End then returns an offset that
+// may not be where the data ends, such as the length of the stream: the caller
+// checks ctx to tell.
 func (e *InlineImageEnds) End(ctx context.Context, idEnd int, dict ast.PdfDict) int {
 	return e.images.repairEnd(ctx, idEnd, dict)
 }
@@ -331,7 +341,9 @@ func (r *inlineImages) dataStart(idEnd int) int {
 // scan reads the data of an inline image that starts at start, with the data
 // length its dictionary states, and returns the offset just past the EI that
 // ends it, or the end of the stream when none does, and the image the check
-// of that EI read whole, or nil.
+// of that EI read whole, or nil. Once ctx is done the answer may not be where
+// the data ends: the scan gives up at the end of the stream, or a check reads
+// no BI ([inlineImages.header]). The caller checks ctx.
 func (r *inlineImages) scan(ctx context.Context, start int, length dataLength) (int, *nextImage) {
 	data := r.data
 	from := start
@@ -500,12 +512,12 @@ func (r *inlineImages) operator(q int) string {
 // and returns the image, or nil when the dictionary holds anything but
 // key/value pairs before an ID. The bytes it reads come out of the budget
 // [inlineImages] describes, and a dictionary that would run past what is
-// left of it reads as no image.
+// left of it reads as no image, as does any dictionary once ctx is done.
 func (r *inlineImages) header(ctx context.Context, q int) *nextImage {
 	if r.budget <= 0 {
 		return nil
 	}
-	end := min(len(r.data), q+r.budget)
+	end := q + min(r.budget, len(r.data)-q)
 	p := newParser(r.data[q:end], readOptions{}, false)
 	dict, err := p.ParseInlineImageHeader(ctx)
 	read := intconv.Clamp(p.Position())

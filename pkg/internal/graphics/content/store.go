@@ -5,8 +5,8 @@ import "github.com/gotenberg/litho/pkg/internal/core/ast"
 // contentBytesPerOperation is the content bytes [parseOperations] expects an
 // operation to take, from which it sizes the operations it reserves for a
 // stream. A stream that takes fewer grows the slice as append grows it, and
-// one that takes more has its slack cut off when the parse ends
-// ([operationList.finish]).
+// one that takes more has the slack past what [operationList.finish] keeps
+// cut off when the parse ends.
 //
 // # Corpus evidence
 //
@@ -18,11 +18,16 @@ const contentBytesPerOperation = 10
 // it reads any. Anti-DoS guard, not spec-mandated: the reservation follows the
 // stream's length, and a stream that is mostly inline image data or white
 // space would otherwise reserve room for operations it does not hold. 65,536
-// operations take 2.5 MiB; a stream that holds more grows the slice as it
-// reads them.
+// operations take at most 2.5 MiB; a stream that holds more grows the slice
+// as it reads them.
 const maxReservedOperations = 1 << 16
 
-// contentBytesPerOperand is the content bytes [operandStore] expects an
+// minReservedOperations is the fewest operations a parse reserves, and the
+// unused room [operationList.finish] keeps on top of a quarter of the
+// operations, so that it never copies a reservation of this size.
+const minReservedOperations = 16
+
+// contentBytesPerOperand is the content bytes [operationList] expects an
 // operand to take, from which it sizes the first block it stores operands in.
 //
 // # Corpus evidence
@@ -31,12 +36,13 @@ const maxReservedOperations = 1 << 16
 //     bytes and 70,410 operands, 7.7 bytes an operand.
 const contentBytesPerOperand = 8
 
-// minOperandBlock and maxOperandBlock bound the operands one block of
-// [operandStore] holds. Anti-DoS guard, not spec-mandated: a block is sized
-// from the stream's length before the parse reads any operand, and the upper
-// bound keeps a stream that holds few operands from reserving room for many;
-// 4,096 operands take 64 KiB. The lower bound keeps a short stream from
-// allocating a block for each operand.
+// minOperandBlock and maxOperandBlock bound the room [operationList] gives a
+// new block of operands, save one that has to take over a long operation: it
+// gets twice the operands read for it. Anti-DoS guard, not spec-mandated: the
+// first block is sized from the stream's length before the parse reads any
+// operand, and the upper bound keeps a stream that holds few operands from
+// reserving room for many; 4,096 operands take at most 64 KiB. The lower bound
+// keeps a short stream from allocating a block for each operand.
 const (
 	minOperandBlock = 8
 	maxOperandBlock = 1 << 12
@@ -58,9 +64,10 @@ const (
 const minInterningBytes = 4096
 
 // reservedOperations returns the operations a stream of n bytes is expected
-// to hold ([contentBytesPerOperation]), within [maxReservedOperations].
+// to hold ([contentBytesPerOperation]), within [minReservedOperations] and
+// [maxReservedOperations].
 func reservedOperations(n int) int {
-	return min(max(n/contentBytesPerOperation, 16), maxReservedOperations)
+	return min(max(n/contentBytesPerOperation, minReservedOperations), maxReservedOperations)
 }
 
 // operationList collects the operations of one parse and their operands.
@@ -138,10 +145,11 @@ func (l *operationList) add(operator string) *Operation {
 }
 
 // finish drops the operands no operator took and returns the operations
-// collected. Room reserved beyond a quarter of what was used is given back:
-// the operations are copied to their number, and the operands of the last
-// block to theirs, so that the operations a caller keeps hold no more room
-// than append would have left them.
+// collected. Unused room past a quarter of what was used, plus
+// [minReservedOperations] operations or [minOperandBlock] operands, is given
+// back: the operations are copied to their number, and the operands of the
+// last block to theirs, so that a caller keeps little room the stream did not
+// fill.
 func (l *operationList) finish() []Operation {
 	l.dropOperands()
 	if used := len(l.block); cap(l.block)-used > used/4+minOperandBlock {
@@ -157,7 +165,7 @@ func (l *operationList) finish() []Operation {
 		}
 		l.block = block
 	}
-	if slack := cap(l.ops) - len(l.ops); slack > len(l.ops)/4+16 {
+	if slack := cap(l.ops) - len(l.ops); slack > len(l.ops)/4+minReservedOperations {
 		return append(make([]Operation, 0, len(l.ops)), l.ops...)
 	}
 	return l.ops

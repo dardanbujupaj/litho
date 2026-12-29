@@ -11,14 +11,19 @@ import (
 // TerminatedEnd returns how much of a content stream content written after it
 // can follow and still be read as operators: all of it, unless the stream ends
 // inside a literal or hex string that never terminates, in which case it is
-// the end of the last operator, or 0 when none precedes it. Such a string runs to the end of the content
-// (ISO 32000-1, 7.3.4.2 and 7.3.4.3), and a page's /Contents streams are read
-// as one (7.8.2), so whatever a writer appends after the last byte, an EMC, a
-// restoring Q or a stamp, is read as string bytes, not as operators. The
-// bytes past the last operator paint nothing, since no operator follows them,
-// and viewers discard the unterminated token at the end of the content, so
-// content cut there renders as the whole did. A stream litho does not parse is
-// left whole.
+// the end of the last operator, or 0 when none precedes it. Such a string runs
+// to the end of the content (ISO 32000-1, 7.3.4.2 and 7.3.4.3), and a page's
+// /Contents streams are read as one (7.8.2), so whatever a writer appends after
+// the last byte, an EMC, a restoring Q or a stamp, is read as string bytes, not
+// as operators. Viewers discard the unterminated token at the end of the
+// content.
+//
+// With such a string, the operators are those [ParseStreamData] reads. In a
+// stream it reads to the end, the bytes past the last one paint nothing, so
+// content cut there renders as the whole did. It reads no operator past a stray
+// "]" ([endsReading]), so the cut then falls before the "]", and none in a
+// stream veraPDF gives up on ([gaveUp]), for which the result is 0. A stream it
+// fails to parse, ctx ending the parse included, is left whole.
 //
 // # Corpus evidence
 //
@@ -40,7 +45,7 @@ func TerminatedEnd(ctx context.Context, data []byte) int {
 	if err != nil {
 		return len(data)
 	}
-	// A stream with no operator before its dangling token paints nothing.
+	// With no operator read, nothing is kept.
 	last := 0
 	if len(ranges) > 0 {
 		last = ranges[len(ranges)-1].End
@@ -52,8 +57,8 @@ func TerminatedEnd(ctx context.Context, data []byte) int {
 }
 
 // tokensTerminate reports whether every token in b ends before b does, that
-// is, whether b holds no string the lexer reaches the end of b inside. Each
-// token consumes at least one byte, so the loop ends.
+// is, whether b holds no string the lexer refuses: one b ends inside, or one too
+// long for it. Each token consumes at least one byte, so the loop ends.
 func tokensTerminate(b []byte) bool {
 	lex := lexer.NewLexer(ioat.NewReader(bytes.NewReader(b), int64(len(b)), 0)).WithVeraPDFTokens()
 	for {

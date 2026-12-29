@@ -92,7 +92,9 @@ func newPDFJSImages(data []byte) *pdfjsImages {
 // end returns the offset a parse reading the stream as PDF.js does resumes at
 // after the inline image whose ID keyword ends at idEnd, with dict its
 // dictionary, and whether PDF.js stops reading the stream there instead
-// (Parser.makeInlineImage, src/core/parser.js).
+// (Parser.makeInlineImage, src/core/parser.js). A scan that finds ctx done
+// gives up, and end then returns the length of the stream and false: the
+// caller checks ctx to tell that answer from the reading of the data.
 //
 // ISO 32000-1, 8.9.7 gives the data no length and ends it before an EI that
 // white space precedes. PDF.js reads the data from the byte past the one that
@@ -525,8 +527,9 @@ func (lx *pdfjsLexer) regular() {
 }
 
 // number moves past a number as Lexer.getNumber reads one, and reports false
-// where it throws: a sign or a period that no digit follows, save before
-// white space, "(", "<" or the end of the window, reads as 0.
+// where it throws, at a sign or a period that no digit follows. Before white
+// space, "(", "<" or the end of the window, such a sign or period reads as 0
+// instead.
 func (lx *pdfjsLexer) number() bool {
 	b := lx.b
 	switch b[lx.i] {
