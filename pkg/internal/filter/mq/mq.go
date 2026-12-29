@@ -67,6 +67,8 @@ var qeTable = [47]state{
 // the probability estimation table and the sense MPS(CX) of the more probable
 // symbol. The zero value is the reset state of ITU-T T.88, E.3.7, index 0 with
 // MPS 0, so a slice of contexts from make is ready to use.
+//
+// A Context is not safe for concurrent use: [Decoder.Decode] writes it.
 type Context struct {
 	index uint8
 	mps   uint8
@@ -97,6 +99,9 @@ type Decoder struct {
 // NewDecoder starts decoding data, following INITDEC in ITU-T T.88, Figure
 // E.20.
 //
+// The Decoder reads data in place and never writes it. Don't change data while
+// the Decoder is in use.
+//
 // Data that ends before the decisions a caller asks for does not fail: past
 // the end the decoder reads 0xFF bytes, which BYTEIN treats as a terminating
 // marker and answers by feeding 1-bits (E.3.4). A truncated segment therefore
@@ -114,10 +119,6 @@ func NewDecoder(data []byte) *Decoder {
 // Decode returns the next decision, 0 or 1, coded in cx, and adapts cx. It
 // follows DECODE in ITU-T T.88, Figure E.15, with the conditional exchanges of
 // Figures E.16 and E.17.
-//
-// The loop in renormalisation always ends: A depends only on table entries,
-// never on the data, and every Qe is at least 1, so at most 15 shifts restore
-// A to 0x8000 or above.
 func (d *Decoder) Decode(cx *Context) int {
 	s := &qeTable[cx.index]
 	d.a -= s.qe
@@ -135,8 +136,8 @@ func (d *Decoder) Decode(cx *Context) int {
 	return bit
 }
 
-// mpsExchange is MPS_EXCHANGE, ITU-T T.88 Figure E.16. The MPS sub-interval
-// fell below the LPS one, so the MPS path decodes an LPS when A < Qe.
+// mpsExchange is MPS_EXCHANGE, ITU-T T.88 Figure E.16. When A < Qe the MPS
+// sub-interval fell below the LPS one, and the MPS path decodes an LPS.
 func (d *Decoder) mpsExchange(cx *Context, s *state) int {
 	if d.a < s.qe {
 		bit := int(1 - cx.mps)
@@ -151,7 +152,7 @@ func (d *Decoder) mpsExchange(cx *Context, s *state) int {
 	return bit
 }
 
-// lpsExchange is LPS_EXCHANGE, ITU-T T.88 Figure E.17. Both branches shrink A
+// lpsExchange is LPS_EXCHANGE, ITU-T T.88 Figure E.17. Both branches set A
 // to Qe; when A < Qe the exchange happened and the LPS path decodes an MPS.
 func (d *Decoder) lpsExchange(cx *Context, s *state) int {
 	if d.a < s.qe {
@@ -169,7 +170,9 @@ func (d *Decoder) lpsExchange(cx *Context, s *state) int {
 	return bit
 }
 
-// renormalize is RENORMD, ITU-T T.88 Figure E.18.
+// renormalize is RENORMD, ITU-T T.88 Figure E.18. The loop always ends: A is
+// not 0 on entry, being either a Qe, at least 1, or an A of 0x8000 or above
+// less a smaller Qe. At most 15 shifts restore it to 0x8000 or above.
 func (d *Decoder) renormalize() {
 	for {
 		if d.ct == 0 {
