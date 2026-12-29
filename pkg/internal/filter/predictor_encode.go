@@ -7,10 +7,10 @@ import (
 	"math"
 )
 
-// maxPredictorColors caps the Colors a predictor encode accepts. Not a DoS
-// guard: it is the largest component count a colour space has, the 32
-// colorants ISO 32000-1, Annex C.2 lets a DeviceN space hold, and a reader is
-// entitled to reject more.
+// maxPredictorColors caps the Colors [EncodePNGPredictor] and the predictor
+// writers accept. Not a DoS guard: it is the largest component count a colour
+// space has, the 32 colorants ISO 32000-1, Annex C.2 lets a DeviceN space
+// hold, and a reader is entitled to reject more.
 const maxPredictorColors = 32
 
 // EncodePNGPredictor applies PNG prediction to data, the encoding a
@@ -21,10 +21,9 @@ const maxPredictorColors = 32
 // "PNG".
 //
 // A row is columns samples of colors components of bpc bits each, padded to a
-// whole byte as Table 8 states. data must hold a whole number of rows, since a
-// partial final row is where decoders disagree: litho's decoder drops it, and
-// another reader may pad it. It returns [ErrPredictorLayout] otherwise, and for
-// a bpc, colors or columns Table 8 does not allow.
+// whole byte as Table 8 states. bpc is 1, 2, 4, 8 or 16, colors 1 to 32 and
+// columns at least 1, and data holds a whole number of rows, at least one.
+// Anything else returns an error wrapping [ErrPredictorLayout].
 //
 // The filter of each row is the one whose output has the least sum of absolute
 // values as signed bytes, the heuristic the PNG specification recommends
@@ -70,10 +69,10 @@ func predictorRowBytes(n, colors, bpc, columns int) (int, error) {
 		return 0, fmt.Errorf("%w: Columns %d", ErrPredictorLayout, columns)
 	}
 	// A row is at most n bytes, so columns is at most 8*n over colors*bpc
-	// (at most 512). The row's bytes are counted by whole bytes of eight
-	// columns: its bits, like 8*n, pass a 32-bit int for a row of 256 MiB.
+	// (at most 512). Columns are counted by eights, here and for the row's
+	// bytes: 8*n, like a row's bits, passes a 32-bit int from 256 MiB.
 	cb := colors * bpc // fits int: at most 512, checked above
-	if columns > n/cb*8+8 {
+	if (columns-1)/8 > n/cb {
 		return 0, fmt.Errorf("%w: %d columns over %d bytes", ErrPredictorLayout, columns, n)
 	}
 	rowBytes := columns/8*cb + (columns%8*cb+7)/8 // fits int: about n + 2*cb, checked above
@@ -133,7 +132,9 @@ func (p *rowPredictor) write(w io.Writer, cur, prev []byte) error {
 
 // PNGPredictorWriter predicts the bytes written to it a row at a time and
 // writes the result to another writer: the bytes [WritePNGPredictor] writes
-// for the same rows, however the writes split them. It holds two rows.
+// for the same rows, however the writes split them. It holds seven rows: the
+// current one, the previous one and one for each filter. It is not safe for
+// concurrent use.
 type PNGPredictorWriter struct {
 	w         io.Writer
 	p         *rowPredictor
@@ -153,8 +154,9 @@ func NewPNGPredictorWriter(w io.Writer, colors, bpc, columns int) (*PNGPredictor
 	if colors < 1 || colors > maxPredictorColors {
 		return nil, fmt.Errorf("%w: Colors %d", ErrPredictorLayout, colors)
 	}
-	// colors*bpc is at most 512, so a row of columns samples overflows no
-	// int once columns is held to what one row of 64 bits can count.
+	// colors*bpc is at most 512, so holding columns to 1<<62 over it keeps a
+	// row's bits within int64. The row's bytes are then held below the
+	// largest int.
 	if columns < 1 || int64(columns) > (1<<62)/int64(colors*bpc) { // fits int: colors <= 32 and bpc <= 16, checked above: <= 512
 		return nil, fmt.Errorf("%w: Columns %d", ErrPredictorLayout, columns)
 	}
@@ -203,7 +205,7 @@ func (pw *PNGPredictorWriter) Close() error {
 // predictRow writes into dst the PNG filter ft applied to cur, whose previous
 // row is prev and whose samples are bpp bytes apart, and returns the sum of
 // the absolute values of dst as signed bytes. It is the inverse of the cases
-// of applyPNGPredictor. Each filter runs a loop of its own, split where the
+// of unpredictPNGRow. Each filter runs a loop of its own, split where the
 // left neighbour starts, since this loop is the cost of the prediction.
 func predictRow(dst, cur, prev []byte, bpp int, ft byte) int {
 	n := len(cur)
@@ -271,7 +273,8 @@ func absInt8(b byte) int {
 // rows each led by their filter-type byte as [EncodePNGPredictor] writes
 // them, and writes the samples to another writer: the samples the
 // /FlateDecode filter's /Predictor 15 hands on for the same whole rows
-// (ISO 32000-1, 7.4.4.4). It holds two rows.
+// (ISO 32000-1, 7.4.4.4). It holds three rows. It is not safe for concurrent
+// use.
 type PNGUnpredictWriter struct {
 	w         io.Writer
 	bpp       int

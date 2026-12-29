@@ -16,6 +16,9 @@ import (
 // is decoded: a run that would take the output past limit fails the stream
 // with [ErrDecompressionBomb] before it is written, so the buffer never holds
 // more than limit bytes.
+//
+// Data that breaks off inside a run is refused whole: no byte is kept. Data
+// that ends between runs without the EOD byte decodes whole.
 func decodeRunLength(data []byte, limit int64) ([]byte, error) {
 	var buf bytes.Buffer
 	i := 0
@@ -26,9 +29,8 @@ func decodeRunLength(data []byte, limit int64) ([]byte, error) {
 
 		switch {
 		case n < 128:
-			// Copy next (n+1) literal bytes.
 			count := int(n) + 1
-			if i+count > len(data) {
+			if count > len(data)-i {
 				return nil, fmt.Errorf("runlength decode: need %d literal bytes at offset %d but only %d remain", count, i, len(data)-i)
 			}
 			if int64(buf.Len()+count) > limit {
@@ -38,7 +40,6 @@ func decodeRunLength(data []byte, limit int64) ([]byte, error) {
 			i += count
 
 		case n > 128:
-			// Repeat next single byte (257-n) times.
 			if i >= len(data) {
 				return nil, fmt.Errorf("runlength decode: missing repeat byte at offset %d", i)
 			}
