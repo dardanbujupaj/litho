@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"maps"
 	"math"
 	"testing"
@@ -303,6 +304,65 @@ func TestTilingDenseCells(t *testing.T) {
 				t.Errorf("report %v, want nothing skipped", report.Unsupported)
 			}
 			expect(t, img, 3, map[[2]int]rgb{{20, 20}: tc.want, {50, 50}: tc.want, {77, 31}: tc.want})
+		})
+	}
+}
+
+// TestTilingInkFarSmallerThanTheBox checks that content far smaller than a pixel
+// of the grid [renderer.inkBox] looks for it on, 256 units here, is found: each
+// cell draws as the same one whose /BBox is close around its content.
+func TestTilingInkFarSmallerThanTheBox(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		step               float64
+		resources, content string
+	}{
+		"square":         {0.02, "", "0 g 0.003 0.003 0.01 0.01 re f"},
+		"distant square": {0.02, "", "0 g 20000.003 -31000.007 0.01 0.01 re f"},
+		"hairline":       {0.5, "", "0 G 0 w 0.1 0.1 m 0.3 0.2 l S"},
+		"level hairline": {0.5, "", "0 G 0 w 0.1 0.1 m 0.3 0.1 l S"},
+		"thin fill":      {0.02, "", "0 g 0.1 0.1 0.3 0.002 re f"},
+		"glyph":          {0.5, "/Font << /F 5 0 R >>", "0 g BT /F 1 Tf 0.1 0.1 Td (A) Tj ET"},
+		"image":          {0.02, "/XObject << /I 9 0 R >>", "q 0.01 0 0 0.01 0.003 0.003 cm /I Do Q"},
+		"group":          {0.02, "/XObject << /G 10 0 R >>", "/G Do"},
+		"shading":        {0.02, "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0] /N 1 >> >> >>", "q 0.003 0.003 0.01 0.01 re W n /S sh Q"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// An image paints the pixels whose centre it covers, so its page is half a
+			// unit wide and drawn at 200 pixels to the unit.
+			media, dpi := "", 72.0
+			if name == "image" {
+				media, dpi = "/MediaBox [0 0 0.5 0.5] ", 72*200
+			}
+			render := func(box string) *image.NRGBA {
+				doc, pg := open(t, fixture{page: media + "/Resources << /Pattern << /P 8 0 R >> >>", content: "/Pattern cs /P scn 0 0 100 100 re f", objs: append(trueTypeObjs(),
+					tilePattern(fmt.Sprintf("/PaintType 1 /BBox [%s] /XStep %v /YStep %v /Resources << %s >>", box, tc.step, tc.step, tc.resources), tc.content),
+					stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "\x00"),
+					stream("/Type /XObject /Subtype /Form /BBox [-32767 -32767 32767 32767] /Group << /S /Transparency >>", "0 g 0.003 0.003 0.01 0.01 re f"),
+				)}.bytes(), models.Limits{})
+				c, report, err := Render(t.Context(), doc, pg, Options{DPI: dpi, Background: white})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(report.Unsupported) != 0 {
+					t.Errorf("report %v, want nothing left out", report.Unsupported)
+				}
+				return c.Image()
+			}
+			tight := "-100 -100 100 100"
+			if name == "distant square" {
+				tight = "19900 -31100 20100 -30900"
+			}
+			got, want := render("-32767 -32767 32767 32767"), render(tight)
+			if bytes.Count(want.Pix, []byte{255}) == len(want.Pix) {
+				t.Fatal("the pattern painted nothing")
+			}
+			for i, v := range want.Pix {
+				if d := int(v) - int(got.Pix[i]); d < -1 || d > 1 {
+					t.Fatalf("byte %d is %d, and %d under a close /BBox", i, got.Pix[i], v)
+				}
+			}
 		})
 	}
 }
