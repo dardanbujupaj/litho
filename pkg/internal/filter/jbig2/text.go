@@ -8,12 +8,13 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxTextInstances bounds the symbol instances one text region may declare.
-// It is an anti-DoS guard, not spec-mandated: SBNUMINSTANCES is a 32-bit
-// field, and past the end of its data the arithmetic decoder keeps producing
-// instances, so four bytes could demand four billion iterations. A 300 dpi
-// letter page of dense text holds about ten thousand glyphs, so this leaves a
-// hundredfold margin.
+// maxTextInstances bounds the symbol instances of one text region: the count it
+// declares, and those its strips hold, which may run past that count up to the
+// next OOB. It is an anti-DoS guard, not spec-mandated: SBNUMINSTANCES is a
+// 32-bit field, and past the end of its data the arithmetic decoder keeps
+// producing instances, so four bytes could demand four billion iterations. A
+// 300 dpi letter page of dense text holds about ten thousand glyphs, so this
+// leaves a hundredfold margin.
 const maxTextInstances = 1 << 20
 
 // Reference corners of a symbol instance, ITU-T T.88, 7.4.3.1.1.
@@ -25,7 +26,7 @@ const (
 )
 
 // textParams holds the parameters of the text region decoding procedure that
-// the arithmetic path uses, ITU-T T.88 Table 9.
+// both coding variants use, ITU-T T.88 Table 9.
 type textParams struct {
 	width, height int
 	numInstances  int64
@@ -45,15 +46,26 @@ type textParams struct {
 // 6.4.11, from one coding variant: arithmetic (SBHUFF 0) or Huffman
 // (SBHUFF 1). decodeText holds the procedure both share.
 type textSource interface {
-	// deltaT returns a strip's delta T before the SBSTRIPS multiplier (6.4.6).
+	// deltaT returns a delta T before the SBSTRIPS multiplier (6.4.6): first
+	// the one that sets the initial strip T, then one for each strip.
 	deltaT() (int64, error)
+	// firstS returns a strip's first S as a delta from the first S of the
+	// strip before.
 	firstS() (int64, error)
-	// deltaS returns ok false at the OOB that ends a strip (6.4.8).
+	// deltaS returns the delta S of each later instance of a strip, before
+	// SBDSOFFSET, or ok false at the OOB that ends the strip (6.4.8).
 	deltaS() (value int64, ok bool, err error)
+	// curT returns an instance's T within its strip (6.4.9). It is read only
+	// when SBSTRIPS is above 1.
 	curT() (int64, error)
+	// symbolID returns an instance's symbol ID, not yet checked against the
+	// symbols.
 	symbolID() (int64, error)
+	// refines reports whether an instance is refined. It is read only when
+	// SBREFINE is 1.
 	refines() (bool, error)
-	// refine decodes a symbol instance's refined bitmap (6.4.11 steps 1-7).
+	// refine decodes a refined instance's bitmap from symbol (6.4.11 steps
+	// 1-7).
 	refine(ctx context.Context, p textParams, symbol *Bitmap) (*Bitmap, error)
 	// chargeBuffer charges the region buffer and each instance drawn into it
 	// (budget.chargeBuffer).
@@ -183,7 +195,8 @@ func decodeText(ctx context.Context, p textParams, src textSource) (*Bitmap, err
 				return nil, err
 			}
 
-			// Step 3 c x.
+			// Step 3 c x: advance past the symbol now when the corner is on the
+			// near side of the strip direction.
 			switch {
 			case !p.transposed && (p.refCorner == cornerTopLeft || p.refCorner == cornerBottomLeft):
 				curS += w - 1
@@ -258,10 +271,11 @@ func (st *arithState) refine(ctx context.Context, p textParams, symbol *Bitmap) 
 	return refineSymbol(ctx, p, symbol, deltas[0], deltas[1], deltas[2], deltas[3], st)
 }
 
-// huffText is the Huffman variant: fields through the tables 7.4.3.1.6 selects,
-// symbol IDs through the table 7.4.3.1.7 sends or, inside a symbol
-// dictionary, through fixed-length codes (6.5.8.2.3), and each refinement
-// arithmetically coded in a byte-aligned block of its own (6.4.11 steps 5-7).
+// huffText is the Huffman variant: fields through the tables 7.4.3.1.6 selects
+// or, inside a symbol dictionary, those of Table 17, symbol IDs through the
+// table 7.4.3.1.7 sends or, inside a dictionary, through fixed-length codes
+// (6.5.8.2.3), and each refinement arithmetically coded in a byte-aligned block
+// of its own (6.4.11 steps 5-7).
 type huffText struct {
 	r                         *bitReader
 	fs, ds, dt                *huffTable

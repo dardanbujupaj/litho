@@ -59,6 +59,8 @@ type cursor struct {
 	err error
 }
 
+// take returns the next n bytes, sharing the memory of c.b. A negative n, or
+// one past the end, sets c.err and returns nil, as does every later call.
 func (c *cursor) take(n int) []byte {
 	if c.err != nil {
 		return nil
@@ -72,6 +74,7 @@ func (c *cursor) take(n int) []byte {
 	return v
 }
 
+// u8 reads a one-byte unsigned value, or returns 0 where take returns nil.
 func (c *cursor) u8() uint8 {
 	if v := c.take(1); v != nil {
 		return v[0]
@@ -98,6 +101,7 @@ func (c *cursor) s32() int64 {
 	return v
 }
 
+// u16 reads a two-byte unsigned value, or returns 0 where take returns nil.
 func (c *cursor) u16() uint16 {
 	if v := c.take(2); v != nil {
 		return binary.BigEndian.Uint16(v)
@@ -105,6 +109,7 @@ func (c *cursor) u16() uint16 {
 	return 0
 }
 
+// u32 reads a four-byte unsigned value, or returns 0 where take returns nil.
 func (c *cursor) u32() uint32 {
 	if v := c.take(4); v != nil {
 		return binary.BigEndian.Uint32(v)
@@ -228,7 +233,7 @@ func parseHeader(b []byte) (segment, uint32, int, error) {
 	if len(b) > c.off && b[c.off]>>5 == 7 {
 		count = c.u32() & 0x1FFFFFFF
 		// One retain bit for this segment and one per referred-to segment,
-		// rounded up to whole bytes: 4 + (R + 1)/8 bytes in all.
+		// rounded up to whole bytes: 4 + ceil((R + 1)/8) bytes in all.
 		c.take(intconv.Clamp((uint64(count) + 8) / 8))
 	} else {
 		count = uint32(c.u8() >> 5)
@@ -277,8 +282,9 @@ func parseHeader(b []byte) (segment, uint32, int, error) {
 	return seg, length, c.off, nil
 }
 
-// parseData gives seg its data part, length bytes of b at start, and returns
-// it with the offset the data part ends at.
+// parseData gives seg its data part and returns it with the offset the data
+// part ends at. The part starts at start in b and is length bytes long, unless
+// length is unknownDataLength (see parseUnknownLength).
 func parseData(seg segment, length uint32, b []byte, start int) (segment, int, error) {
 	if length == unknownDataLength {
 		return parseUnknownLength(seg, b, start)
@@ -321,7 +327,7 @@ func parseUnknownLength(seg segment, b []byte, start int) (segment, int, error) 
 		return segment{}, 0, fmt.Errorf("%w: generic region segment %d is shorter than its header", ErrMalformed, seg.number)
 	}
 	i := bytes.Index(data[header:], end)
-	if i < 0 || header+i+len(end)+4 > len(data) {
+	if i < 0 || header+i+len(end) > len(data)-4 {
 		return segment{}, 0, fmt.Errorf("%w: generic region segment %d of unknown length has no end sequence", ErrMalformed, seg.number)
 	}
 	rowsAt := header + i + len(end)

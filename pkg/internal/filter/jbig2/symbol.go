@@ -54,6 +54,8 @@ type symbolHeader struct {
 	dataStart     int
 }
 
+// parseSymbolHeader reads the symbol dictionary segment data header that
+// starts data.
 func parseSymbolHeader(data []byte) (symbolHeader, error) {
 	c := &cursor{b: data}
 	flags := c.u16()
@@ -341,6 +343,10 @@ func pickTable(sel int, choices map[int]int, userSel int, user []*huffTable, nex
 	return standardTable(n)
 }
 
+// newHuffSymbols prepares the Huffman variant of a symbol dictionary over
+// data, the bytes after its header. The tables the header selects from user are
+// taken in the order DH, DW, BMSIZE, AGGINST (7.4.2.1.6), and the aggregations
+// adapt gr and are charged to b.
 func newHuffSymbols(h symbolHeader, data []byte, user []*huffTable, gr []mq.Context, b *budget) (*huffSymbols, error) {
 	hs := &huffSymbols{r: &bitReader{data: data}, budget: b}
 	next := 0

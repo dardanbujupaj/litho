@@ -17,10 +17,10 @@ const maxPrefixLen = 32
 // No field T.88 reads directly is wider than a range line's 32 bits.
 const maxFieldBits = 32
 
-// maxTableLines bounds the lines a code table segment may define. It is an
-// anti-DoS guard, not spec-mandated: each line costs only a few bits, so a
+// maxTableLines bounds the normal lines a code table segment may define. It is
+// an anti-DoS guard, not spec-mandated: each line costs only a few bits, so a
 // megabyte table could otherwise define millions of them. The standard tables
-// have at most 21 lines, and a code table needs no more lines than it has
+// have at most 22 lines, and a code table needs no more lines than it has
 // distinct prefix codes worth sending.
 const maxTableLines = 4096
 

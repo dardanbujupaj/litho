@@ -70,9 +70,9 @@ func refineContext(p *refineParams, bm *Bitmap, x, y int) uint32 {
 	return cx
 }
 
-// refPixel reads the reference at 64-bit coordinates, which the reference
-// offsets of a text region can push past the range of int on any platform
-// before clipping; every such pixel is outside the bitmap and so 0 (6.3.5.2).
+// refPixel returns the pixel of b at (x, y), or 0 outside it (6.3.5.2). It
+// takes 64-bit coordinates, since the reference offsets a stream gives can
+// reach past the range of a 32-bit int, and narrows them only once inside b.
 func refPixel(b *Bitmap, x, y int64) uint32 {
 	if x < 0 || y < 0 || x >= int64(b.Width) || y >= int64(b.Height) {
 		return 0

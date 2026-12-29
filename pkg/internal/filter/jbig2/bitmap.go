@@ -18,17 +18,16 @@ import (
 // bitmap of one bit a pixel costs an eighth of an 8-bit image of the same
 // area: a pixel cap refuses a bi-level page eight times smaller than the
 // memory the budget grants. A bitmap may hold as many bytes as an 8-bit image
-// at the budget holds samples, 100 MB. Padding counts, so a bitmap narrower
-// than a byte pays a byte a pixel and is never admitted at more pixels than
+// at the budget holds samples, 100 MB. Padding counts: every row costs at
+// least a byte, so a bitmap one pixel wide is admitted at no more pixels than
 // the budget names.
 //
 // The bytes bound memory, not time. Decoding a coded bitmap costs time in
 // proportion to its pixels, so [Decode] charges it a unit a pixel against a
 // total of maxDecodedAreas caps, 400 million units under the default budget:
-// a coded region reaches 400 million pixels in 50 MB, and a crafted stream
-// costs the time it did when the cap counted pixels. A text or halftone
-// region is only filled and drawn into, eight pixels at once, so it is
-// charged its bytes and reaches the whole cap.
+// a coded region reaches 400 million pixels in 50 MB, and no stream has more
+// than that decoded. A text or halftone region is only filled and drawn into,
+// eight pixels at once, so it is charged its bytes and reaches the whole cap.
 //
 // A bitmap past the pixel budget is larger than the image decoder admits as
 // an image, and it refuses one before decoding. A mask past the budget is
@@ -43,23 +42,26 @@ import (
 // # Corpus evidence
 //
 //   - pdfjs issue18896.pdf: a 19926x16012 JBIG2 /Mask, 319 million pixels in
-//     39.9 MB, which a cap of 100 million pixels refused, so its image was left
-//     out where poppler draws it masked.
+//     39.9 MB, which a cap of 100 million pixels refuses, leaving out an image
+//     that poppler draws masked.
 //   - pdfjs bomb_giant.pdf: three 100000x100000 pages, 1.25 GB each, refused.
-//   - All corpora: the other 276 JBIG2 streams that decoded under the pixel
-//     cap decode to the same bytes.
+//   - All corpora: the other 276 JBIG2 streams that a cap of 100 million
+//     pixels admits decode to the same bytes under either cap.
 const DefaultMaxBitmapBytes = limits.DefaultMaxImagePixels
 
 // maxAllocBytes bounds the bytes of any bitmap [newBitmap] allocates, whatever
 // cap [Decode] was given: the bitmap cap at the ceiling of the image budget,
-// 1 GiB. Every caller checks its bitmap against the cap Decode was given
-// first, so this only keeps an allocation bounded should one caller not.
+// 1 GiB, or 512 MiB less a byte on a 32-bit platform. Every caller checks its
+// bitmap against the cap Decode was given first, so this only keeps an
+// allocation bounded should one caller not.
 const maxAllocBytes = limits.MaxImagePixelsCeiling
 
 // Bitmap is a bi-level image stored one bit per pixel, rows top to bottom,
 // each row packed most significant bit first and padded to a whole byte. A 1
 // bit is foreground: black in the typical interpretation of ITU-T T.88, 5.6
 // NOTE 1, and what MMR black decodes to (6.2.6).
+//
+// Concurrent reads are safe. A write needs the Bitmap to itself.
 type Bitmap struct {
 	Width  int
 	Height int
@@ -229,6 +231,7 @@ func (b *Bitmap) area(x, y int64, width, height int) *Bitmap {
 }
 
 // columns returns a copy of the columns x to x+width-1 of b, all its rows.
+// Columns that are not all within b are [ErrMalformed].
 func (b *Bitmap) columns(x, width int64) (*Bitmap, error) {
 	if x < 0 || width < 0 || x+width > int64(b.Width) {
 		return nil, fmt.Errorf("%w: columns %d to %d of a %d-pixel-wide bitmap", ErrMalformed, x, x+width-1, b.Width)

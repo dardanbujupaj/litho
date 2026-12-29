@@ -51,7 +51,7 @@ func decodePatternDict(ctx context.Context, seg segment, b *budget) (*patternDic
 	if count > maxPatterns {
 		return nil, fmt.Errorf("%w: pattern dictionary of %d patterns exceeds %d", ErrLimit, count, maxPatterns)
 	}
-	// Step 1: all the patterns side by side in one collective bitmap.
+	// All the patterns side by side in one collective bitmap.
 	total := count * width
 	if err := b.charge(total, height); err != nil {
 		return nil, err
@@ -102,6 +102,9 @@ type halftoneHeader struct {
 	dataStart  int
 }
 
+// parseHalftoneHeader reads the region segment information field and the
+// halftone region segment data header that start data. Its errors wrap
+// [ErrMalformed].
 func parseHalftoneHeader(data []byte) (halftoneHeader, error) {
 	info, err := parseRegionInfo(data)
 	if err != nil {
@@ -241,8 +244,8 @@ type grayParams struct {
 //
 // With arithmetic coding every plane continues the same coded data and the
 // same generic statistics. With MMR each plane is its own block ending in
-// EOFB (6.2.6: the byte count is not known here), and the next starts on the
-// following byte.
+// EOFB (6.2.6: the byte count is not known here), though one without it
+// decodes too, and the next starts on the following byte.
 func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) ([]int, error) {
 	if p.bits < 0 || p.bits > maxGrayBits {
 		return nil, fmt.Errorf("%w: %d bits per gray-scale value", ErrLimit, p.bits)

@@ -21,18 +21,18 @@ import (
 // only allocated, filled and drawn into, a text or halftone region, and each
 // symbol instance or pattern drawn, costs a byte a byte, since filling and
 // [Bitmap.combine] work eight pixels at once (budget.chargeBuffer). Under the
-// default budget the total is 400 million units, so a stream of coded regions
-// costs the time it did when the bitmap cap counted pixels, while a page-sized
-// text region over a scan pays for its bytes, not its pixels. Four page-sized
-// areas leave room for a page drawn in overlapping regions and intermediate
-// buffers, while refusing thousands of empty full-size ones.
+// default budget the total is 400 million units: a stream of coded regions is
+// held to 400 million pixels, while a page-sized text region over a scan pays
+// for its bytes, not its pixels. Four page-sized areas leave room for a page
+// drawn in overlapping regions and intermediate buffers, while refusing
+// thousands of empty full-size ones.
 //
 // # Corpus evidence
 //
 //   - pdfjs issue18896.pdf: a 19926x16012 text region, 39.9 MB, drawing 44.7
 //     million pixels of symbol instances from a dictionary of 44.3 million
-//     pixels: 408 million units when the region and its instances counted
-//     pixels, 90 million when they count bytes.
+//     pixels: 408 million units with the region and its instances counted in
+//     pixels, 90 million in bytes.
 //   - pdfjs issue17190.pdf: one 28087x19866 generic region, 558 million
 //     pixels, past the total and refused; the image decoder refuses it as an
 //     image before decoding anyway.
@@ -43,11 +43,18 @@ const maxDecodedAreas = 4
 // global segments of a JBIG2Globals stream and may be empty. maxBytes caps
 // the bytes of every bitmap the call decodes, rows padded to whole bytes, and
 // maxDecodedAreas times it the work of the call (see maxDecodedAreas);
-// [DefaultMaxBitmapBytes] is the cap of the default image budget.
+// [DefaultMaxBitmapBytes] is the cap of the default image budget, and a
+// maxBytes of 0 or less stands for it.
 //
 // The page decoded is the one named by the first page information segment in
 // data. Global segments, and segments of that page, are processed in order;
 // segments associated with any other page are skipped.
+//
+// An error the data causes wraps [ErrMalformed], [ErrUnsupported] or
+// [ErrLimit]. [ErrTooLarge], which wraps ErrLimit, reports a page, a region or
+// the patterns of a dictionary past the cap; a symbol past it is ErrMalformed.
+// Decode checks ctx before each segment and while it decodes one, and returns
+// ctx's error when it finds ctx done.
 //
 // Decode is safe for concurrent use: it keeps no state between calls.
 func Decode(ctx context.Context, data, globals []byte, maxBytes int64) (*Bitmap, error) {
@@ -136,7 +143,8 @@ func walkSegments(data, globals []byte, process func(seg segment) (ended bool, e
 }
 
 // decoder holds the state of decoding one page: the page buffer and what
-// earlier segments left for later ones to use.
+// earlier segments left for later ones to use. It is not safe for concurrent
+// use: each [Decode] call has its own.
 type decoder struct {
 	page *Bitmap
 	// heightUnknown records a page information segment whose height was
@@ -145,7 +153,7 @@ type decoder struct {
 	heightUnknown bool
 	defaultPixel  uint32
 	// stripeEnd is one past the end row of the last end of stripe segment,
-	// or 0 before the first.
+	// held to the bitmap cap, or 0 before the first.
 	stripeEnd int
 	ended     bool
 	budget    budget
@@ -173,10 +181,10 @@ type auxRegion struct {
 
 // budget holds each bitmap one Decode call decodes or draws to the bitmap
 // cap, in bytes, and counts the work of the call against maxDecodedAreas
-// times it.
+// times it. It is not safe for concurrent use: each Decode call has its own.
 type budget struct {
 	used int64
-	// bytes is the cap on one bitmap Decode was given, or 0 for
+	// bytes is the cap on one bitmap Decode was given; 0 or less stands for
 	// DefaultMaxBitmapBytes.
 	bytes int64
 }
@@ -350,8 +358,11 @@ func (d *decoder) endOfStripe(seg segment) error {
 	return nil
 }
 
-// growPage extends a page of unknown height to at least height rows, filling
-// the new rows with the default pixel value.
+// growPage extends a page of unknown height to height rows, filling the new
+// rows with the default pixel value. A page at least that tall stays as it is,
+// and one that would pass the bitmap cap is refused with [ErrTooLarge]. A page
+// of no width holds no byte, so the cap cannot refuse it: its height stops one
+// row past the cap's count.
 func (d *decoder) growPage(height int64) error {
 	if height <= int64(d.page.Height) {
 		return nil
@@ -371,8 +382,9 @@ func (d *decoder) growPage(height int64) error {
 	return nil
 }
 
-// referredSymbols concatenates the symbols the dictionaries seg refers to
-// export, in referral order (T.88, Tables 28 and 31).
+// referredSymbols returns the symbol dictionaries seg refers to, and the
+// symbols they export, concatenated, both in referral order (T.88, Tables 28
+// and 31).
 //
 // Referred-to segments that are not symbol dictionaries are skipped: a tables
 // segment matters only to the Huffman variants. A referred-to segment the data
@@ -426,9 +438,9 @@ func (d *decoder) symbolDictionary(ctx context.Context, seg segment) error {
 	return nil
 }
 
-// directRegion decodes a generic or text region segment. An intermediate one
-// becomes an auxiliary buffer (T.88, 8.2 step 5 b); an immediate one is
-// combined with the page (step 5 a).
+// directRegion decodes a generic, text or halftone region segment. An
+// intermediate one becomes an auxiliary buffer (T.88, 8.2 step 5 b); an
+// immediate one is combined with the page (step 5 a).
 func (d *decoder) directRegion(ctx context.Context, seg segment) error {
 	if d.page == nil {
 		return fmt.Errorf("%w: region before page information", ErrMalformed)

@@ -105,6 +105,8 @@ func symbolCodeLen(n int) int {
 // the decoder over its data and the contexts of every procedure it may call.
 // A symbol dictionary shares one state between its own fields and the text
 // region and refinement procedures its aggregations invoke (T.88, 6.5.8.2).
+// A caller may leave gb and iaid nil where its segment calls no procedure that
+// reads them.
 type arithState struct {
 	dec *mq.Decoder
 
