@@ -2,6 +2,7 @@ package function
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
@@ -29,11 +30,12 @@ import (
 //     PDF/A DeviceN limits. The 33-input one is the only function past
 //     maxInputs.
 const (
-	// maxSampleCount bounds the sample table of a type 0 function. /Size and
-	// /BitsPerSample both come from the file, so their product is untrusted.
-	// A tint transform samples one input, so its table is small; 1<<20 leaves
-	// room for a multi-input function while keeping the decoded table under a
-	// few megabytes. Anti-DoS, not spec-mandated.
+	// maxSampleCount bounds the points of a type 0 function's sample grid, the
+	// product of its /Size entries, which come from the file. Each point holds
+	// one value per output, so with [maxOutputs] outputs the decoded table
+	// reaches 256 MiB. A Separation tint transform samples one input, so its
+	// table is small; 1<<20 leaves room for a multi-input function. Anti-DoS,
+	// not spec-mandated.
 	maxSampleCount = 1 << 20
 
 	// maxOutputs bounds /Range, and /C0 and /C1 of a type 2 function.
@@ -117,9 +119,10 @@ type compileState struct {
 //
 // Per ISO 32000-1, 7.10 a function is a dictionary or, for types 0 and 4, a
 // stream. Types 0, 2, 3 and 4 are evaluated; any other /FunctionType returns
-// [ErrUnsupportedType]. A type 3 function compiles its subfunctions too, at
-// most [maxStitchDepth] levels deep and [maxStitchFunctions] in all, and one
-// that names itself returns [ErrStitchCycle].
+// [ErrUnsupportedType], and a malformed function object [ErrMalformed]. A type
+// 3 function compiles its subfunctions too, at most [maxStitchDepth] levels
+// deep and [maxStitchFunctions] in all: past either bound it returns
+// [ErrStitchTooLarge], and one that names itself returns [ErrStitchCycle].
 func New(ctx context.Context, doc *document.Document, obj ast.PdfObject) (*Function, error) {
 	return newAt(ctx, doc, obj, &compileState{onPath: make(map[int]bool)}, 0)
 }
@@ -168,7 +171,10 @@ func newAt(ctx context.Context, doc *document.Document, obj ast.PdfObject, st *c
 	}
 
 	f := &Function{kind: intconv.Clamp(typeNum)}
-	if f.domain, err = floats(ctx, doc, dict["Domain"]); err != nil || len(f.domain) < 2 || len(f.domain)%2 != 0 {
+	if f.domain, err = floats(ctx, doc, dict["Domain"]); err != nil {
+		return nil, fmt.Errorf("%w: /Domain: %w", ErrMalformed, err)
+	}
+	if len(f.domain) < 2 || len(f.domain)%2 != 0 {
 		return nil, fmt.Errorf("%w: /Domain is required and holds pairs", ErrMalformed)
 	}
 	if len(f.domain)/2 > maxInputs {
@@ -240,7 +246,10 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 		return fmt.Errorf("%w: a type 0 function shall be a stream", ErrMalformed)
 	}
 	sizes, err := floats(ctx, doc, dict["Size"])
-	if err != nil || len(sizes) != len(f.domain)/2 {
+	if err != nil {
+		return fmt.Errorf("%w: /Size: %w", ErrMalformed, err)
+	}
+	if len(sizes) != len(f.domain)/2 {
 		return fmt.Errorf("%w: /Size holds one entry per input", ErrMalformed)
 	}
 	total := 1
@@ -270,6 +279,7 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 		return fmt.Errorf("%w: /BitsPerSample %d is not one of 1,2,4,8,12,16,24,32", ErrMalformed, bps)
 	}
 
+	// An /Encode or /Decode that is absent or unusable takes its default.
 	if f.encode, err = floats(ctx, doc, dict["Encode"]); err != nil || len(f.encode) != 2*len(f.size) {
 		f.encode = nil
 		for _, n := range f.size {
@@ -312,6 +322,7 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 // default to [0] and [1], and /N is required.
 func (f *Function) initExponential(ctx context.Context, doc *document.Document, dict ast.PdfDict) error {
 	var err error
+	// A /C0 or /C1 that is absent or unusable takes its default.
 	if f.c0, err = floats(ctx, doc, dict["C0"]); err != nil || len(f.c0) == 0 {
 		f.c0 = []float64{0}
 	}
@@ -382,7 +393,10 @@ func (f *Function) initStitching(ctx context.Context, doc *document.Document, di
 	}
 
 	// /Bounds is required even for k = 1, where it is the empty array.
-	if f.bounds, err = floats(ctx, doc, dict["Bounds"]); err != nil || len(f.bounds) != k-1 {
+	if f.bounds, err = floats(ctx, doc, dict["Bounds"]); err != nil {
+		return fmt.Errorf("%w: /Bounds: %w", ErrMalformed, err)
+	}
+	if len(f.bounds) != k-1 {
 		return fmt.Errorf("%w: /Bounds holds %d values for %d functions", ErrMalformed, len(f.bounds), k)
 	}
 	prev := f.domain[0]
@@ -392,7 +406,10 @@ func (f *Function) initStitching(ctx context.Context, doc *document.Document, di
 		}
 		prev = b
 	}
-	if f.encode, err = floats(ctx, doc, dict["Encode"]); err != nil || len(f.encode) != 2*k {
+	if f.encode, err = floats(ctx, doc, dict["Encode"]); err != nil {
+		return fmt.Errorf("%w: /Encode: %w", ErrMalformed, err)
+	}
+	if len(f.encode) != 2*k {
 		return fmt.Errorf("%w: /Encode holds one pair per function", ErrMalformed)
 	}
 
@@ -443,7 +460,11 @@ func (f *Function) initPostScript(ctx context.Context, doc *document.Document, s
 	return nil
 }
 
-// Eval evaluates the function, returning one value per output.
+// Eval evaluates the function, returning one value per output in a new slice.
+// Each input is clamped to its /Domain pair, and each output to its /Range pair
+// when the function has one. A count of inputs other than [Function.Inputs]
+// returns [ErrInputCount], and a type 4 program that leaves too few values
+// [ErrMalformed].
 func (f *Function) Eval(inputs []float64) ([]float64, error) {
 	if len(inputs) != len(f.domain)/2 {
 		return nil, fmt.Errorf("%w: got %d, want %d", ErrInputCount, len(inputs), len(f.domain)/2)
@@ -614,10 +635,11 @@ func clamp(v, lo, hi float64) float64 {
 	return min(max(v, lo), hi)
 }
 
-// floats resolves obj as an array of numbers.
+// floats resolves obj as an array of numbers. Its errors name no sentinel: a
+// caller that reports one wraps [ErrMalformed].
 func floats(ctx context.Context, doc *document.Document, obj ast.PdfObject) ([]float64, error) {
 	if obj == nil {
-		return nil, fmt.Errorf("%w: absent", ErrMalformed)
+		return nil, errors.New("absent")
 	}
 	arr, err := document.ResolveArray(ctx, doc, obj)
 	if err != nil {
@@ -631,7 +653,7 @@ func floats(ctx context.Context, doc *document.Document, obj ast.PdfObject) ([]f
 		}
 		n, isNum := document.Number(resolved)
 		if !isNum {
-			return nil, fmt.Errorf("%w: array holds a non-number %T", ErrMalformed, resolved)
+			return nil, fmt.Errorf("array holds a non-number %T", resolved)
 		}
 		out = append(out, n)
 	}

@@ -8,8 +8,9 @@ var (
 	// does not define. Types 0, 2, 3 and 4 are all evaluated.
 	ErrUnsupportedType = errors.New("function: unsupported /FunctionType")
 
-	// ErrMalformed indicates a function object whose required entries are
-	// missing, of the wrong type, or mutually inconsistent.
+	// ErrMalformed indicates a function object whose entries are missing, of
+	// the wrong type, out of range or mutually inconsistent, or a type 4
+	// program that leaves fewer values than /Range declares.
 	ErrMalformed = errors.New("function: malformed function object")
 
 	// ErrInputCount indicates an evaluation whose input count does not match
