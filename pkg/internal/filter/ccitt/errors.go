@@ -5,7 +5,8 @@ import "errors"
 // Sentinel errors for CCITT facsimile decoding failures.
 var (
 	// ErrMalformed indicates data that breaks the coding rules of ITU-T T.4
-	// or T.6.
+	// or T.6, data with fewer rows than [DecodeBlock] asks for, or a Rows
+	// out of range.
 	ErrMalformed = errors.New("malformed CCITT facsimile data")
 
 	// ErrUnsupported indicates a coding T.4 or T.6 defines that this decoder
