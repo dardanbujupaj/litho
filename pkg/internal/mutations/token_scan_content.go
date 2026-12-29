@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -31,7 +32,7 @@ func (w *scanWalk) markPageContents(ctx context.Context, dict ast.PdfDict) {
 	}
 	switch v := contents.(type) {
 	case ast.PdfIndirectRef:
-		w.markContent(ctx, v)
+		w.markContents(ctx, ast.PdfArray{v})
 	case ast.PdfArray:
 		w.markContents(ctx, v)
 	}
@@ -83,46 +84,57 @@ func (w *scanWalk) markCharProcs(ctx context.Context, dict ast.PdfDict) {
 	}
 }
 
-// markContents records each stream reference of a /Contents array.
+// markContents records each stream reference of a /Contents array, and of the
+// arrays it names in turn. Those left to record are in a list: the file sets how
+// many follow one another, and a goroutine stack that runs out ends the
+// process, which no recover catches.
 func (w *scanWalk) markContents(ctx context.Context, arr ast.PdfArray) {
-	for _, item := range arr {
+	left := slices.Clone(arr)
+	slices.Reverse(left)
+	for len(left) > 0 {
+		item := left[len(left)-1]
+		left = left[:len(left)-1]
 		if ref, isRef := item.(ast.PdfIndirectRef); isRef {
-			w.markContent(ctx, ref)
+			for _, inner := range slices.Backward(w.markContent(ctx, ref)) {
+				left = append(left, inner)
+			}
 		}
 	}
 }
 
 // markContent records one /Contents reference, and reads the strings of a
-// stream the walk entered before it knew the stream was content.
-func (w *scanWalk) markContent(ctx context.Context, ref ast.PdfIndirectRef) {
+// stream the walk entered before it knew the stream was content. It returns the
+// array the walk entered in its place, whose items are left to record.
+func (w *scanWalk) markContent(ctx context.Context, ref ast.PdfIndirectRef) ast.PdfArray {
 	if w.contents[ref.ObjectNum] {
-		return
+		return nil
 	}
 	w.contents[ref.ObjectNum] = true
 	if !w.visited[ref.ObjectNum] {
-		return
+		return nil
 	}
 	if _, skipped := w.images[ref.ObjectNum]; skipped {
 		// Entered as an image whose data was skipped: content is read as
 		// bytes, so the data is scanned whole now, its strings included.
 		w.rescanSkippedImage(ctx, ref.ObjectNum)
-		return
+		return nil
 	}
 	obj, ok := w.resolve(ctx, ref)
 	if !ok {
-		return
+		return nil
 	}
 	switch v := obj.(type) {
 	case ast.PdfStream:
 		data, ok := w.readStream(ctx, ref.ObjectNum, v, limits.MaxPageContentBytes(w.doc.Limits()))
 		if !ok {
 			w.unreadable[ref.ObjectNum] = true
-			return
+			return nil
 		}
 		w.scanContentStrings(ctx, ref.ObjectNum, data)
 	case ast.PdfArray:
-		w.markContents(ctx, v)
+		return v
 	}
+	return nil
 }
 
 // isContentStreamDict reports whether a stream dictionary marks its data as a
