@@ -1,6 +1,6 @@
 package geom
 
-import "math"
+import "github.com/gotenberg/litho/pkg/internal/numeric"
 
 // Point is a position in some coordinate space; the caller knows which.
 type Point struct {
@@ -41,11 +41,12 @@ func (m Matrix) Det() float64 {
 	return float64(m[0]*m[3]) - float64(m[1]*m[2])
 }
 
-// Invert returns the inverse of m, and false when m is singular or holds a
-// value that is not finite.
+// Invert returns the inverse of m, and false when the determinant of m is zero
+// in float64, or when it or an entry of the inverse is not finite, as for a
+// matrix holding NaN or an infinity.
 func (m Matrix) Invert() (Matrix, bool) {
 	det := m.Det()
-	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
+	if det == 0 || !numeric.Finite(det) {
 		return Matrix{}, false
 	}
 	inv := Matrix{
@@ -57,7 +58,7 @@ func (m Matrix) Invert() (Matrix, bool) {
 		(float64(m[1]*m[4]) - float64(m[0]*m[5])) / det,
 	}
 	for _, v := range inv {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
+		if !numeric.Finite(v) {
 			return Matrix{}, false
 		}
 	}
@@ -79,12 +80,15 @@ const (
 
 // Path is a sequence of subpaths. Ops lists the steps and Pts the points
 // they consume, in order.
+//
+// A copy of a Path shares Ops and Pts with it, so an append to one may
+// overwrite what an append to the other put there.
 type Path struct {
 	Ops []Op
 	Pts []Point
 }
 
-// MoveTo starts a new subpath at p.
+// MoveTo starts a new subpath at pt.
 func (p *Path) MoveTo(pt Point) {
 	p.Ops = append(p.Ops, MoveTo)
 	p.Pts = append(p.Pts, pt)
@@ -131,7 +135,8 @@ type Rect struct {
 
 // Bounds returns the rectangle holding every point of p, control points
 // included, and false for a path with no point. A Bézier lies inside the hull
-// of its control points, so the box contains the curve.
+// of its control points, so the box contains the curve. A NaN X or Y among the
+// points makes Min and Max NaN on that axis.
 func (p Path) Bounds() (Rect, bool) {
 	if len(p.Pts) == 0 {
 		return Rect{}, false
@@ -149,7 +154,8 @@ func (p Path) Bounds() (Rect, bool) {
 // HalveCurve gives flatten the cubic Bézier curve c, or its parts in order:
 // where flatten returns false, the part is cut at the middle of its parameter
 // range and flatten gets each half instead. last says the part was halved so
-// often, times in all, that flatten must take it.
+// often, times in all, that flatten must return true for it: HalveCurve halves
+// on where it does not.
 func HalveCurve(c [4]Point, times int, flatten func(c [4]Point, last bool) bool) {
 	type part struct {
 		c      [4]Point
@@ -174,7 +180,7 @@ func middle(a, b Point) Point {
 }
 
 // MaxCurveHalvings is a bound for [HalveCurve] that no curve reaches before its
-// parts are points: each halving divides the bend of a curve by four, so 600
+// parts are straight: each halving divides the bend of a curve by four, so 600
 // bring any float64 below a pixel.
 const MaxCurveHalvings = 600
 
@@ -183,6 +189,10 @@ const MaxCurveHalvings = 600
 // every horizontal line the same signed number of times (the signed count
 // depends on the endpoints only), so the chord leaves the winding numbers
 // inside r unchanged.
+//
+// A comparison with NaN fails: a point with a NaN X is neither left nor right
+// of r, one with a NaN Y neither above nor below it. With no point, Outside
+// reports true.
 func (r Rect) Outside(pts ...Point) bool {
 	above, below, left, right := true, true, true, true
 	for _, p := range pts {
