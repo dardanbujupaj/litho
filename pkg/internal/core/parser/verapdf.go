@@ -85,10 +85,6 @@ const (
 	veraName
 	// veraObject is any other object, an array or a dictionary read whole.
 	veraObject
-	// veraClose is the ">>" that closes a dictionary.
-	veraClose
-	// veraEnd is the end of the data.
-	veraEnd
 	// veraFail is a token veraPDF's BaseParser.nextToken throws on: a ">"
 	// alone.
 	veraFail
@@ -100,18 +96,28 @@ const (
 // a resource limit.
 const maxQueuedIntegers = 3
 
-// veraPDFDict collects the tokens of a dictionary of a content stream as
-// [Parser.parseDictBody] reads them, and replays veraPDF's reading of them
-// (COSParser.getDictionary, veraPDF-parser 1.30) once the dictionary ends. The
-// two readings part after a malformed entry: [Parser.nameRunStartsWithKey] can
-// take a name for a value where veraPDF reads every token after a value as a
-// key, and veraPDF hands integers it read ahead to the values after them. A
-// nil veraPDFDict collects nothing.
+// veraPDFDict follows veraPDF's reading of a dictionary of a content stream
+// (COSParser.getDictionary and COSParser.nextObject, veraPDF-parser 1.30) as
+// [Parser.parseDictBody] reads its items, and gives the verdict once the
+// dictionary ends. The two readings part after a malformed entry:
+// [Parser.nameRunStartsWithKey] can take a name for a value where veraPDF reads
+// every token after a value as a key, and veraPDF hands integers it read ahead
+// to the values after them. A nil veraPDFDict follows nothing.
+//
+// It holds the state of that reading rather than the tokens, so a dictionary
+// costs no allocation: a content stream holds one per marked-content sequence.
 type veraPDFDict struct {
-	tokens []veraToken
+	// inValue reports that the last key read still waits for its value.
+	inValue bool
+	// integers counts the integers read ahead, and handed counts the ones
+	// set aside to hand to the next values.
+	integers, handed int
+	// gaveUp reports that veraPDF threw, or read something other than a name
+	// where a key belongs. No later token changes that.
+	gaveUp bool
 }
 
-// item notes the next item the dictionary holds: obj, or, for a token that
+// item reads the next item the dictionary holds: obj, or, for a token that
 // starts no object, nil and the token.
 func (d *veraPDFDict) item(obj ast.PdfObject, stray lexer.Token) {
 	if d == nil {
@@ -121,20 +127,66 @@ func (d *veraPDFDict) item(obj ast.PdfObject, stray lexer.Token) {
 	case nil:
 		switch {
 		case stray.Type == lexer.TokenKeyword && stray.Value == "R":
-			d.tokens = append(d.tokens, veraR)
+			d.read(veraR)
 		case stray.Type == lexer.TokenDelimiter && stray.Value == ">":
-			d.tokens = append(d.tokens, veraFail)
+			d.read(veraFail)
 		default:
-			d.tokens = append(d.tokens, veraNone)
+			d.read(veraNone)
 		}
 	case ast.PdfInt:
-		d.tokens = append(d.tokens, veraInteger)
+		d.read(veraInteger)
 	case ast.PdfIndirectRef:
-		d.tokens = append(d.tokens, veraInteger, veraInteger, veraR)
+		d.read(veraInteger)
+		d.read(veraInteger)
+		d.read(veraR)
 	case ast.PdfName:
-		d.tokens = append(d.tokens, veraName)
+		d.read(veraName)
 	default:
-		d.tokens = append(d.tokens, veraObject)
+		d.read(veraObject)
+	}
+}
+
+// read takes the next token of the dictionary, which is a key or part of a
+// value (COSParser.nextObject). Whether a value is an object or nothing does
+// not matter to the dictionary.
+func (d *veraPDFDict) read(t veraToken) {
+	switch {
+	case d.gaveUp || t == veraFail:
+		d.gaveUp = true
+		return
+	case !d.inValue:
+		d.key(t)
+		return
+	case t == veraInteger:
+		d.integers++
+		if d.integers < maxQueuedIntegers {
+			return
+		}
+		d.integers--
+	case t == veraR && d.integers == 2:
+		d.integers = 0
+	case d.integers > 0:
+		// The integers end before t: the value is the first, the others go
+		// to the values after it, and t is the next key.
+		d.handed += d.integers - 1
+		d.integers = 0
+		d.key(t)
+		return
+	}
+	d.inValue = false
+}
+
+// key takes t where veraPDF reads a key (COSParser.getName).
+func (d *veraPDFDict) key(t veraToken) {
+	switch {
+	case t != veraName:
+		d.gaveUp = true
+	case d.handed > 0:
+		// Its value is an integer read ahead: a key comes next again.
+		d.handed--
+		d.inValue = false
+	default:
+		d.inValue = true
 	}
 }
 
@@ -144,80 +196,8 @@ func (d *veraPDFDict) failed(t lexer.Token) bool {
 	if d == nil {
 		return false
 	}
-	end := veraEnd
-	if t.Type == lexer.TokenDelimiter && t.Value == ">>" {
-		end = veraClose
-	}
-	r := veraDictReader{tokens: append(d.tokens, end), readNext: true}
-	for r.name() {
-		r.value()
-	}
-	return r.fail || r.cur != veraClose
-}
-
-// veraDictReader replays COSParser.getDictionary and COSParser.nextObject
-// (veraPDF-parser 1.30) on the tokens of a dictionary, after its "<<".
-type veraDictReader struct {
-	tokens []veraToken
-	// pos is the index of the next token to read, and cur the one read last.
-	pos int
-	cur veraToken
-	// readNext is COSParser.flag: whether the next read takes a new token.
-	readNext bool
-	// integers counts the integers read ahead, and handed counts the ones
-	// set aside to hand to the next values.
-	integers, handed int
-	// fail reports a token veraPDF throws on.
-	fail bool
-}
-
-// advance reads the next token, the end of the data past the last one.
-func (r *veraDictReader) advance() {
-	r.cur = veraEnd
-	if r.pos < len(r.tokens) {
-		r.cur = r.tokens[r.pos]
-		r.pos++
-	}
-	if r.cur == veraFail {
-		r.fail = true
-	}
-}
-
-// name reads a key (COSParser.getName) and reports whether it is a name.
-func (r *veraDictReader) name() bool {
-	if r.readNext {
-		r.advance()
-	}
-	r.readNext = true
-	return !r.fail && r.cur == veraName
-}
-
-// value reads a value (COSParser.nextObject). Whether it is an object or
-// nothing does not matter to the dictionary.
-func (r *veraDictReader) value() {
-	if r.handed > 0 {
-		r.handed--
-		return
-	}
-	for !r.fail {
-		if r.readNext {
-			r.advance()
-		}
-		r.readNext = true
-		switch {
-		case r.cur == veraInteger:
-			r.integers++
-			if r.integers < maxQueuedIntegers {
-				continue
-			}
-			r.integers--
-		case r.cur == veraR && r.integers == 2:
-			r.integers = 0
-		case r.integers > 0:
-			r.handed += r.integers - 1
-			r.integers = 0
-			r.readNext = false
-		}
-		return
-	}
+	closed := t.Type == lexer.TokenDelimiter && t.Value == ">>"
+	// A ">>" closes the dictionary where a key belongs, or behind integers
+	// read ahead. Read as a value itself, it leaves nothing to close it.
+	return d.gaveUp || !closed || d.inValue && d.integers == 0
 }
