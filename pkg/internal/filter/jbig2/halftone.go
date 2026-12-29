@@ -269,7 +269,6 @@ func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) 
 		dec = mq.NewDecoder(data)
 		cx = make([]mq.Context, genericContexts(p.template))
 	}
-	var above *Bitmap
 	offset := 0
 	for j := p.bits - 1; j >= 0; j-- {
 		if err := ctx.Err(); err != nil {
@@ -291,28 +290,20 @@ func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) 
 			return nil, fmt.Errorf("gray-scale bitplane %d: %w", j, err)
 		}
 		for y := range p.height {
-			for x := range p.width {
-				i := y*p.width + x // fits int: below len(values)
-				if i%cellsPerCancelCheck == 0 {
+			line := plane.Data[y*plane.Stride : (y+1)*plane.Stride]
+			row := values[y*p.width : (y+1)*p.width] // fits int: at most len(values)
+			for x, v := range row {
+				if (y*p.width+x)%cellsPerCancelCheck == 0 { // fits int: below len(values)
 					if err := ctx.Err(); err != nil {
 						return nil, err
 					}
 				}
-				v := plane.pixel(x, y)
-				if above != nil {
-					v ^= above.pixel(x, y)
-					if v != 0 {
-						plane.setPixel(x, y, 1)
-					} else {
-						plane.setPixel(x, y, 0)
-					}
-				}
-				if v != 0 {
-					values[i] |= 1 << j
-				}
+				// Gray decoding: the bit is the plane's, inverted where the
+				// decoded bit above, already in v, is set.
+				bit := int(line[x>>3]>>(7-uint(x&7))) & 1 // fits uint: below 8
+				row[x] = v | (bit^v>>(j+1)&1)<<j
 			}
 		}
-		above = plane
 	}
 	return values, nil
 }

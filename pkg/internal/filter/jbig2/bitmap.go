@@ -133,12 +133,14 @@ func (b *Bitmap) setPixel(x, y int, v uint32) {
 
 // fill sets every pixel to v, which is 0 or 1.
 func (b *Bitmap) fill(v uint32) {
-	var fillByte byte
-	if v != 0 {
-		fillByte = 0xFF
+	// clear is far quicker than a loop, and 0 is what nearly every stream fills
+	// with.
+	if v == 0 {
+		clear(b.Data)
+		return
 	}
 	for i := range b.Data {
-		b.Data[i] = fillByte
+		b.Data[i] = 0xFF
 	}
 }
 
@@ -168,14 +170,32 @@ func (b *Bitmap) combine(src *Bitmap, x, y int64, op int) error {
 	if x0 >= x1 || y0 >= y1 {
 		return nil
 	}
+	// The destination bytes the span covers, and the pixels of the first and of
+	// the last that lie in it.
+	first, last := int(x0>>3), int((x1-1)>>3) // fits int: both below b.Stride, x1 being at most b.Width
+	head, tail := byte(0xFF>>(x0&7)), byte(0xFF<<(7-(x1-1)&7))
+	// Byte first takes its pixels from src at pixel first*8-x: sh pixels into
+	// byte i of a source row. An arithmetic shift floors a negative position to
+	// byte -1, which holds no pixel.
+	at := int64(first)*8 - x
+	i, sh := int(at>>3), uint(at&7) // fits int: at is within (-8, src.Width); fits uint: below 8
 	for dy := y0; dy < y1; dy++ {
 		srow := src.Data[(dy-y)*int64(src.Stride) : (dy-y+1)*int64(src.Stride)]
-		drow := b.Data[dy*int64(b.Stride) : (dy+1)*int64(b.Stride)]
-		for j := x0 >> 3; j <= (x1-1)>>3; j++ {
-			lo, hi := max(x0, j*8)-j*8, min(x1, j*8+8)-j*8
-			mask := byte(0xFF>>lo) & byte(0xFF<<(8-hi))
-			s := rowBits(srow, j*8-x)
-			d := drow[j]
+		drow := b.Data[dy*int64(b.Stride) : (dy+1)*int64(b.Stride)][first : last+1]
+		// The eight source pixels of a destination byte straddle two bytes, and
+		// the second of them is the first of the next.
+		var left byte
+		if i >= 0 {
+			left = srow[i]
+		}
+		for k, d := range drow {
+			var right byte
+			// One unsigned comparison: a byte past the row holds no pixel.
+			if n := i + k + 1; uint(n) < uint(len(srow)) {
+				right = srow[n]
+			}
+			s := left<<sh | right>>(8-sh)
+			left = right
 			var v byte
 			switch op {
 			case combineOr:
@@ -189,25 +209,17 @@ func (b *Bitmap) combine(src *Bitmap, x, y int64, op int) error {
 			case combineReplace:
 				v = s
 			}
-			drow[j] = d&^mask | v&mask
+			mask := byte(0xFF)
+			if k == 0 {
+				mask = head
+			}
+			if k == last-first {
+				mask &= tail
+			}
+			drow[k] = d&^mask | v&mask
 		}
 	}
 	return nil
-}
-
-// rowBits returns the eight pixels of row starting at pixel bit, most
-// significant bit first, reading pixels outside row as 0.
-func rowBits(row []byte, bit int64) byte {
-	// An arithmetic shift floors a negative bit, and its low three bits are
-	// then its offset in that byte.
-	i, sh := bit>>3, uint(bit&7) // fits uint: below 8
-	at := func(k int64) byte {
-		if k < 0 || k >= int64(len(row)) {
-			return 0
-		}
-		return row[k]
-	}
-	return at(i)<<sh | at(i+1)>>(8-sh)
 }
 
 // area returns a copy of the width x height part of b whose top left corner
@@ -215,18 +227,10 @@ func rowBits(row []byte, bit int64) byte {
 func (b *Bitmap) area(x, y int64, width, height int) *Bitmap {
 	out := &Bitmap{Width: width, Height: height, Stride: width/8 + min(width%8, 1)}
 	out.Data = make([]byte, out.Stride*height) // fits int: Stride*height <= the bitmap cap, which refinementRegion checks with bitmapExceeds before it calls area
-	// A copy of no width has no pixel, and the budget charges it no unit
-	// however tall it is, so its rows are not walked.
-	if width == 0 {
-		return out
-	}
-	for ay := range height {
-		for ax := range width {
-			if refPixel(b, x+int64(ax), y+int64(ay)) != 0 {
-				out.setPixel(ax, ay, 1)
-			}
-		}
-	}
+	// b drawn onto an empty bitmap with (x, y) at its corner. combine refuses
+	// only an unknown operator, and walks no row of a copy of no width, which
+	// the budget charges no unit however tall it is.
+	_ = out.combine(b, -x, -y, combineReplace)
 	return out
 }
 
@@ -240,18 +244,10 @@ func (b *Bitmap) columns(x, width int64) (*Bitmap, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A cut of no width has no pixel, yet may be as tall as the bitmap cap,
-	// and one height class may ask for many at no cost to the budget, so its
-	// rows are not walked.
-	if width == 0 {
-		return out, nil
-	}
-	for y := range b.Height {
-		for cx := range intconv.Clamp(width) {
-			if b.pixel(intconv.Clamp(x)+cx, y) != 0 {
-				out.setPixel(cx, y, 1)
-			}
-		}
-	}
+	// b drawn x pixels to the left of an empty bitmap. combine refuses only an
+	// unknown operator, and walks no row of a cut of no width, which may be as
+	// tall as the bitmap cap and which one height class may ask for many of at
+	// no cost to the budget.
+	_ = out.combine(b, -x, 0, combineReplace)
 	return out, nil
 }
