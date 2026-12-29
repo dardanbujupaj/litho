@@ -306,8 +306,8 @@ func copyCatalogEntries(ctx context.Context, doc *document.Document, copier *wri
 	//
 	// /DPartRoot, /Requirements and a catalog /AA are deliberately NOT here,
 	// for two different reasons. /DPartRoot is page-KEYED like the pair above:
-	// document.ResolveDPartMap returns a map from PAGE object number to that
-	// page's inherited metadata, so carrying the tree whole would describe
+	// its hierarchy lists the pages by reference (see
+	// [document.Document.PartMetadata]), so carrying it whole would describe
 	// pages the output does not have. /Requirements and /AA are page-
 	// independent but forbidden by the profiles litho targets, and litho's own
 	// remediation deletes both (ISO 19005-2/3, 6.11; part 4, 6.12), so

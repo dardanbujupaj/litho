@@ -23,13 +23,10 @@ type Page struct {
 	UserUnit float64 `json:"userUnit"`
 	// IsLandscape reports that Width is greater than Height.
 	IsLandscape bool `json:"isLandscape"`
-	// DPM aliases the reader's cached page metadata rather than copying it:
-	// the page tree is resolved once per reader and every Page handed out
-	// carries that same map. Treat it as read-only, and copy it before
-	// changing anything, since writing through it edits the reader's own
-	// state for every later caller. The rest of this struct is values, and
-	// each declared box points at an array the call allocates for this Page
-	// alone.
+	// DPM is the page's Document Part Metadata (ISO 32000-2, 14.12): the
+	// string and name entries of the document part that lists it and of the
+	// parts above, the nearest one winning. It is nil when there is none. The
+	// map is the caller's own, as is the array of each declared box.
 	DPM map[string]string `json:"dpm,omitempty"`
 	// MediaBox is the media box as the page, or the page tree node it inherits
 	// from, writes it, in default user space units before /UserUnit applies.

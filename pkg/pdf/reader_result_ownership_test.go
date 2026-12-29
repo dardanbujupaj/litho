@@ -13,14 +13,8 @@ import (
 // These readers resolve document-wide tables that the Reader caches, so
 // returning a slice or map straight out of that cache would let one caller edit
 // another's data, and would do it single-threaded, where the "not safe for
-// concurrent use" note on the models types offers no warning at all. The one
-// known exception is [models.Page.DPM], which aliases the cached page metadata
-// by design and says so on the field; it is deliberately not pinned here, so
-// that deep-copying it later is not a test failure.
-//
-// Validated against a real alias before being trusted: the same mutate-then-
-// reread probe DOES report sharing for Page.DPM, so a "fresh" verdict here
-// means the data really is copied rather than the probe being blind.
+// concurrent use" note on the models types offers no warning at all.
+// [models.Page.DPM] has its test in the document package, which builds it.
 func TestReaderResultsAreCallerOwned(t *testing.T) {
 	t.Parallel()
 

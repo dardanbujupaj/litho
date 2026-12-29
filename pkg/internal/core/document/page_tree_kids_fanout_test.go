@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
 )
 
 // objsDoc builds a document whose objects are objs, numbered from 1, with
@@ -91,11 +93,11 @@ func TestPromoteDirectKids_SharedKidsArrayFanOut(t *testing.T) {
 	}
 }
 
-// TestResolveDPartMap_SharedKArrayCycle pins that the DPart walk visits a /K
+// TestPartMetadata_SharedKArrayCycle pins that the DPart walk visits a /K
 // array written as an object of its own once: its direct DPart nodes each name
 // it again, a cycle through no node's object number that recursed until the
 // goroutine stack was exhausted.
-func TestResolveDPartMap_SharedKArrayCycle(t *testing.T) {
+func TestPartMetadata_SharedKArrayCycle(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -105,14 +107,14 @@ func TestResolveDPartMap_SharedKArrayCycle(t *testing.T) {
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
 		"[<< /Type /DPart /K 4 0 R /DPM << /A (a) >> >> << /Type /DPart /K [3 0 R] /DPM << /B (b) >> >>]",
 	)
-	got, err := ResolveDPartMap(ctx, doc)
+	got, err := doc.PartMetadata(ctx, &Page{Ref: ast.PdfIndirectRef{ObjectNum: 3}})
 	if ctx.Err() != nil {
 		t.Fatal("the walk did not end before the deadline")
 	}
 	if err != nil {
-		t.Fatalf("ResolveDPartMap: %v", err)
+		t.Fatalf("PartMetadata: %v", err)
 	}
-	if got[3]["B"] != "b" {
-		t.Errorf("page 3 carries %v, want the metadata of the DPart listing it", got[3])
+	if got["B"] != "b" {
+		t.Errorf("page 3 carries %v, want the metadata of the DPart listing it", got)
 	}
 }

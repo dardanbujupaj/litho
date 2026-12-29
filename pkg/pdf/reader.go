@@ -2144,6 +2144,11 @@ func (r *Reader) Page(ctx context.Context, pageNum int) (_ models.Page, err erro
 		return models.Page{}, err
 	}
 
+	metadata, err := r.doc.PartMetadata(ctx, p)
+	if err != nil {
+		return models.Page{}, err
+	}
+
 	// A page whose box is absent or no box a viewer uses has no renderable
 	// size. ISO 32000-1, Table 30 makes /MediaBox a required page entry, so
 	// the spec says nothing about what to report when it is missing, and
@@ -2178,7 +2183,7 @@ func (r *Reader) Page(ctx context.Context, pageNum int) (_ models.Page, err erro
 		Rotate:      p.Rotate,
 		UserUnit:    p.UserUnit,
 		IsLandscape: w > h,
-		DPM:         p.DPM,
+		DPM:         metadata,
 		MediaBox:    boxToRect(p.MediaBox),
 		CropBox:     boxToRect(p.CropBox),
 		BleedBox:    boxToRect(p.BleedBox),

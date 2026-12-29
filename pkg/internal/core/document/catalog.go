@@ -56,18 +56,17 @@ type Page struct {
 	Ref              ast.PdfIndirectRef
 	Dict             ast.PdfDict
 	Resources        ast.PdfDict
-	MediaBox         ast.PdfArray      // Inherited; as written
-	CropBox          ast.PdfArray      // Inherited; defaults to MediaBox; clamped to MediaBox
-	BleedBox         ast.PdfArray      // Non-inherited; defaults to CropBox; clamped to MediaBox
-	TrimBox          ast.PdfArray      // Non-inherited; defaults to CropBox; clamped to MediaBox
-	ArtBox           ast.PdfArray      // Non-inherited; defaults to CropBox; clamped to MediaBox
-	DeclaredCropBox  ast.PdfArray      // Inherited; as written; nil when no node declares one
-	DeclaredBleedBox ast.PdfArray      // As written; nil when absent
-	DeclaredTrimBox  ast.PdfArray      // As written; nil when absent
-	DeclaredArtBox   ast.PdfArray      // As written; nil when absent
-	Rotate           int               // Inherited; clockwise degrees, as written
-	UserUnit         float64           // Non-inherited; default 1.0 (PDF 1.6+, ISO 32000-1, Table 30)
-	DPM              map[string]string // Document Part Metadata
+	MediaBox         ast.PdfArray // Inherited; as written
+	CropBox          ast.PdfArray // Inherited; defaults to MediaBox; clamped to MediaBox
+	BleedBox         ast.PdfArray // Non-inherited; defaults to CropBox; clamped to MediaBox
+	TrimBox          ast.PdfArray // Non-inherited; defaults to CropBox; clamped to MediaBox
+	ArtBox           ast.PdfArray // Non-inherited; defaults to CropBox; clamped to MediaBox
+	DeclaredCropBox  ast.PdfArray // Inherited; as written; nil when no node declares one
+	DeclaredBleedBox ast.PdfArray // As written; nil when absent
+	DeclaredTrimBox  ast.PdfArray // As written; nil when absent
+	DeclaredArtBox   ast.PdfArray // As written; nil when absent
+	Rotate           int          // Inherited; clockwise degrees, as written
+	UserUnit         float64      // Non-inherited; default 1.0 (PDF 1.6+, ISO 32000-1, Table 30)
 
 	// InheritedResources is the nearest ancestor's /Resources entry, as
 	// written, nil when none states one.
@@ -516,25 +515,6 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page
 	doc.Logger.Debug("page tree traversed",
 		slog.Int("pages", len(pages)),
 	)
-
-	// Associate Document Parts (PDF 2.0)
-	dpartMap, err := ResolveDPartMap(ctx, doc)
-	if err != nil {
-		doc.Logger.Debug("resolving DPart map", slog.Any("err", err))
-	}
-	for _, page := range pages {
-		if dpm, ok := dpartMap[page.Ref.ObjectNum]; ok {
-			page.DPM = dpm
-		} else {
-			if dpartObj, ok := page.Dict["DPart"]; ok {
-				dpartDict, err := ResolveDict(ctx, doc, dpartObj)
-				if err != nil {
-					doc.Logger.Debug("resolving page /DPart dict", slog.Any("err", err))
-				}
-				page.DPM = withDPM(ctx, doc, dpartDict["DPM"], nil)
-			}
-		}
-	}
 
 	// See the function's comment: what a walk gathered under a context that
 	// ended is not the document's page list.

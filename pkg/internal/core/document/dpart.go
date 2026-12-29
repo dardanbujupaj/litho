@@ -2,160 +2,207 @@ package document
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
-	"maps"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 )
 
-// ResolveDPartMap returns the Document Part Metadata (DPM) of the pages the
-// catalog's /DPartRoot tree lists, keyed by [Page] object number. A page
-// inherits the entries of its ancestors, and the nearest node wins. Only string
-// and name values are kept. Pages can share a map: copy one before changing it.
+// docPart is what one node of the document part hierarchy (ISO 32000-2, 14.12)
+// adds to the metadata its pages inherit. A node without a /DPM adds nothing
+// and has no docPart: its pages and kids take their ancestor's.
+type docPart struct {
+	parent   *docPart
+	metadata map[string]string
+}
+
+// PartMetadata returns the Document Part Metadata (DPM) of page: the string
+// and name entries of the /DPM of the document part that lists it, with those
+// it inherits from the parts above, the nearest one winning. A page no part
+// lists takes the entries of the part its own /DPart names. The map is the
+// caller's own, and nil when there is no entry.
 //
-// The map is nil when the catalog has no /DPartRoot. A /DPartRoot that does not
-// resolve or is not a dictionary is an error. Below it, what does not read is
-// left out and logged at Debug. A walk that ctx ends returns the entries
-// gathered so far and no error: a caller that needs them all checks ctx.Err().
-func ResolveDPartMap(ctx context.Context, doc *Document) (map[int]map[string]string, error) {
-	catalog, err := ResolveCatalog(ctx, doc)
+// The hierarchy is walked by the first call and kept as the file states it,
+// each part with its own entries: a map for each page of all it inherits grows
+// with the square of the file, for a caller that may ask for none. A call that
+// ctx ends keeps nothing. Safe for concurrent use.
+func (d *Document) PartMetadata(ctx context.Context, page *Page) (map[string]string, error) {
+	listed := d.docParts.Load()
+	if listed == nil {
+		parts, err := d.walkDocParts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		listed = &parts
+		d.docParts.Store(listed)
+	}
+	part, ok := (*listed)[page.Ref.ObjectNum]
+	if !ok {
+		dict, err := ResolveDict(ctx, d, page.Dict["DPart"])
+		if err != nil {
+			d.Logger.Debug("resolving page /DPart dict", slog.Any("err", err))
+		}
+		part = d.docPart(ctx, dict, nil)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	var all map[string]string
+	for ; part != nil; part = part.parent {
+		for k, v := range part.metadata {
+			if _, nearer := all[k]; nearer {
+				continue
+			}
+			if all == nil {
+				all = make(map[string]string, len(part.metadata))
+			}
+			all[k] = v
+		}
+	}
+	return all, nil
+}
+
+// partKids is the kids of a document part the walk has yet to reach, and the
+// metadata they inherit.
+type partKids struct {
+	kids ast.PdfArray
+	part *docPart
+}
+
+// walkDocParts returns the document part of each page the catalog's /DPartRoot
+// hierarchy lists, by the page's object number. What does not read is left out
+// and logged at Debug. The only error is that of ctx.
+//
+// The walk holds its own stack: a file sets the depth of the hierarchy, and a
+// goroutine stack that runs out ends the process, which no recover catches. It
+// enters each node once, and each /K array written as an object of its own:
+// direct nodes that each name their own array again close a cycle through no
+// node's object number.
+func (d *Document) walkDocParts(ctx context.Context) (map[int]*docPart, error) {
+	listed := make(map[int]*docPart)
+	root, err := d.docPartRoot(ctx)
+	if err != nil {
+		d.Logger.Debug("resolving the document part hierarchy", slog.Any("err", err))
+	}
+	if root == nil {
+		return listed, ctx.Err()
+	}
+
+	visited := make(map[int]bool)
+	var stack []partKids
+	enter := func(obj ast.PdfObject, node ast.PdfDict, inherited *docPart) {
+		for node != nil && !VisitedBefore(obj, visited) {
+			inherited = d.docPart(ctx, node, inherited)
+			obj = node["K"]
+			resolved, err := ResolveObject(ctx, d, obj)
+			if err != nil {
+				d.Logger.Debug("resolving DPart /K object", slog.Any("err", err))
+			}
+			if kids, ok := resolved.(ast.PdfArray); ok {
+				if len(kids) > 0 && !VisitedBefore(obj, visited) {
+					stack = append(stack, partKids{kids: kids, part: inherited})
+				}
+				return
+			}
+			node, _ = resolved.(ast.PdfDict) //nolint:errcheck // a /K that is neither an array nor a node ends the branch.
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}
+	enter(root.obj, root.dict, nil)
+	for len(stack) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		top := &stack[len(stack)-1]
+		kid, part := top.kids[0], top.part
+		// The last kid takes its parent's place, so that a chain of single
+		// kids needs no room.
+		if top.kids = top.kids[1:]; len(top.kids) == 0 {
+			stack = stack[:len(stack)-1]
+		}
+		node, err := ResolveDict(ctx, d, kid)
+		if err != nil {
+			d.Logger.Debug("resolving DPart kid dict", slog.Any("err", err))
+		}
+		if node == nil {
+			continue
+		}
+		kind, err := ResolveName(ctx, d, node["Type"])
+		if err != nil {
+			d.Logger.Debug("resolving DPart kid type", slog.Any("err", err))
+		}
+		if kind != "Page" {
+			enter(kid, node, part)
+			continue
+		}
+		if ref, ok := kid.(ast.PdfIndirectRef); ok && ref.ObjectNum != 0 {
+			listed[ref.ObjectNum] = part
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return listed, nil
+}
+
+// partRoot is the root of the document part hierarchy, as the catalog names it
+// and resolved.
+type partRoot struct {
+	obj  ast.PdfObject
+	dict ast.PdfDict
+}
+
+// docPartRoot returns the root of the document part hierarchy, and nil for a
+// document without one.
+func (d *Document) docPartRoot(ctx context.Context) (*partRoot, error) {
+	catalog, err := ResolveCatalog(ctx, d)
 	if err != nil {
 		return nil, err
 	}
-
-	dprObj, ok := catalog.Dict["DPartRoot"]
+	obj, ok := catalog.Dict["DPartRoot"]
 	if !ok {
 		return nil, nil
 	}
-
-	dprDict, err := ResolveDict(ctx, doc, dprObj)
+	dict, err := ResolveDict(ctx, d, obj)
 	if err != nil {
 		return nil, err
 	}
-	if dprDict == nil {
-		return nil, fmt.Errorf("DPartRoot is not a dictionary")
-	}
-
-	pageDPMMap := make(map[int]map[string]string)
-
-	// A DPart node may name itself or an ancestor as its kid. The cycle guard
-	// inside ResolveObject is per-resolution, so re-resolving that reference
-	// from a fresh frame succeeds every time: unguarded, the recursion exhausts
-	// the goroutine stack, a fatal runtime error that the recover() at a
-	// pkg/pdf entry point cannot convert into an error.
-	//
-	// The visited set walks each DPart object once. It holds the /K arrays
-	// written as objects of their own too: direct DPart nodes that each name
-	// their own array again close a cycle through no node's object number.
-	visited := make(map[int]bool)
-	if ref, ok := dprObj.(ast.PdfIndirectRef); ok {
-		visited[ref.ObjectNum] = true
-	}
-	traverseDPart(ctx, doc, dprDict, make(map[string]string), pageDPMMap, visited)
-
-	return pageDPMMap, nil
-}
-
-func traverseDPart(ctx context.Context, doc *Document, node ast.PdfDict, inheritedDPM map[string]string, pageDPMMap map[int]map[string]string, visited map[int]bool) {
-	if ctx.Err() != nil {
-		return
-	}
-	currentDPM := withDPM(ctx, doc, node["DPM"], inheritedDPM)
-
-	if kObj, ok := node["K"]; ok {
-		kRes, err := ResolveObject(ctx, doc, kObj)
-		if err != nil {
-			doc.Logger.Debug("resolving DPart /K object", slog.Any("err", err))
-		}
-		if kArr, ok := kRes.(ast.PdfArray); ok {
-			// A /K array written as an object of its own is walked once, as
-			// a node is: the direct nodes it holds can each name it again as
-			// their /K, and nothing else would stop that recursion.
-			if VisitedBefore(kObj, visited) {
-				kArr = nil
-			}
-			for _, kid := range kArr {
-				var kidRef ast.PdfIndirectRef
-				if ref, ok := kid.(ast.PdfIndirectRef); ok {
-					kidRef = ref
-				}
-
-				kidDict, err := ResolveDict(ctx, doc, kid)
-				if err != nil {
-					doc.Logger.Debug("resolving DPart kid dict", slog.Any("err", err))
-				}
-				if kidDict != nil {
-					isPage := false
-					if tObj, ok := kidDict["Type"]; ok {
-						tName, err := ResolveName(ctx, doc, tObj)
-						if err != nil {
-							doc.Logger.Debug("resolving DPart kid type", slog.Any("err", err))
-						}
-						if tName == "Page" {
-							isPage = true
-						}
-					}
-
-					if isPage {
-						if kidRef.ObjectNum != 0 {
-							pageDPMMap[kidRef.ObjectNum] = currentDPM
-						}
-					} else if enterDPart(visited, kidRef.ObjectNum) {
-						traverseDPart(ctx, doc, kidDict, currentDPM, pageDPMMap, visited)
-					}
-				}
-			}
-		} else if kDict, ok := kRes.(ast.PdfDict); ok {
-			var kObjNum int
-			if ref, ok := kObj.(ast.PdfIndirectRef); ok {
-				kObjNum = ref.ObjectNum
-			}
-			if enterDPart(visited, kObjNum) {
-				traverseDPart(ctx, doc, kDict, currentDPM, pageDPMMap, visited)
-			}
-		}
-	}
-}
-
-// enterDPart reports whether the walk may descend into a node, marking it
-// visited when it may. A node with no object number is a direct dictionary:
-// direct values cannot name themselves, so they close no cycle and need no mark.
-func enterDPart(visited map[int]bool, objNum int) bool {
-	if objNum == 0 {
-		return true
-	}
-	if visited[objNum] {
-		return false
-	}
-	visited[objNum] = true
-	return true
-}
-
-// withDPM returns inherited with the string and name values of the /DPM
-// dictionary dpmObj names laid over it, in a map of its own, and inherited
-// itself when dpmObj names no dictionary.
-func withDPM(ctx context.Context, doc *Document, dpmObj ast.PdfObject, inherited map[string]string) map[string]string {
-	dict, err := ResolveDict(ctx, doc, dpmObj)
-	if err != nil {
-		doc.Logger.Debug("resolving DPart /DPM dict", slog.Any("err", err))
-	}
 	if dict == nil {
-		return inherited
+		return nil, errors.New("/DPartRoot is not a dictionary")
 	}
-	dpm := make(map[string]string, len(inherited)+len(dict))
-	maps.Copy(dpm, inherited)
+	return &partRoot{obj: obj, dict: dict}, nil
+}
+
+// docPart returns the document part node adds below inherited, and inherited
+// itself when node has no /DPM with a string or name entry.
+func (d *Document) docPart(ctx context.Context, node ast.PdfDict, inherited *docPart) *docPart {
+	dict, err := ResolveDict(ctx, d, node["DPM"])
+	if err != nil {
+		d.Logger.Debug("resolving DPart /DPM dict", slog.Any("err", err))
+	}
+	var metadata map[string]string
+	set := func(k ast.PdfName, v string) {
+		if metadata == nil {
+			metadata = make(map[string]string, len(dict))
+		}
+		metadata[string(k)] = v
+	}
 	for k, v := range dict {
-		value, err := ResolveObject(ctx, doc, v)
+		value, err := ResolveObject(ctx, d, v)
 		if err != nil {
-			doc.Logger.Debug("resolving DPM value", slog.String("key", string(k)), slog.Any("err", err))
+			d.Logger.Debug("resolving DPM value", slog.String("key", string(k)), slog.Any("err", err))
 		}
 		switch value := value.(type) {
 		case ast.PdfString:
-			dpm[string(k)] = DecodePdfString(value)
+			set(k, DecodePdfString(value))
 		case ast.PdfName:
-			dpm[string(k)] = string(value)
+			set(k, string(value))
 		}
 	}
-	return dpm
+	if metadata == nil {
+		return inherited
+	}
+	return &docPart{parent: inherited, metadata: metadata}
 }

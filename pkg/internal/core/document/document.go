@@ -262,6 +262,11 @@ type Document struct {
 	// until a promotion stages something, and never modified once stored.
 	promoted atomic.Pointer[map[int]ast.PdfObject]
 
+	// docParts holds the document part of each page the hierarchy lists, by
+	// object number, once [Document.PartMetadata] has walked it. The map is
+	// never modified once stored. Nil before.
+	docParts atomic.Pointer[map[int]*docPart]
+
 	// promotedDone records that [Document.PromoteDirectKids] ran to the end,
 	// so a later call returns at once.
 	promotedDone atomic.Bool
@@ -1392,6 +1397,7 @@ func (d *Document) Authenticate(password string) error {
 // bytes are returned as the object's value. The format-violation record is keyed
 // to those same parses, so it goes with them; whatever is re-parsed re-records.
 func (d *Document) resetParsedObjectCaches() {
+	d.docParts.Store(nil)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.objectCache = objectCache{}
@@ -1507,7 +1513,8 @@ func (d *Document) IsLinearized() bool {
 }
 
 // ClearCaches releases the object, object stream, font, CMap, font program,
-// colour transform, form content and text visibility caches, and the sorted
+// colour transform, form content, text visibility and document part caches, and
+// the sorted
 // snapshot of the cross-reference index ([Document.OpenedXRefEntries]), to free
 // memory. Caches are transparently rebuilt on the next access. The records of
 // format violations and integer overflows are dropped with them, since
@@ -1539,6 +1546,7 @@ func (d *Document) ClearCaches() {
 	d.integerOverflows = nil
 	d.openedEntries = nil
 	d.mu.Unlock()
+	d.docParts.Store(nil)
 }
 
 // CachedFontProgram returns the decoded font program for the given FontFile
