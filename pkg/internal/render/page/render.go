@@ -28,9 +28,9 @@ import (
 // page and every form XObject it paints, each painting counted as often as it
 // runs. Anti-DoS, not spec-mandated: ISO 32000-1, 8.10 lets forms paint forms
 // any number of times, so a few kilobytes of forms that each paint the next
-// twice run 2^depth times their operators, which [models.Limits.MaxFormDepth]
-// bounds only in depth. 1<<26 is a hundred times the operators of the
-// heaviest real page, 608,043 on page 1 of pdfjs issue21089.pdf.
+// twice run 2^depth times their operators, whatever [maxNesting] allows in
+// depth. 1<<26 is a hundred times the operators of the heaviest real page,
+// 608,043 on page 1 of pdfjs issue21089.pdf.
 const maxRenderOperators = 1 << 26
 
 // opsPerContextCheck is how many operators run between two checks of ctx.

@@ -30,15 +30,29 @@ func pastRenderPixels(err error) error {
 	return pastLimit("MaxRenderPixels", err)
 }
 
-// withinDepth returns nil when what, a stream painted from one at depth, may
-// run within [models.Limits.MaxFormDepth], and otherwise the error that ends the
-// render.
-func (r *renderer) withinDepth(what string, depth int) error {
-	lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth
-	if depth < lim {
+// maxNesting is how many forms, tiling patterns and Type 3 glyphs deep a render
+// draws. Anti-DoS guard, not spec-mandated: ISO 32000-1 puts no limit on
+// nesting, and each level holds the interpreter's frames on the stack, which
+// this alone protects. The work of nested content is bounded by
+// [maxRenderOperators], whatever its depth.
+//
+// It is not [models.Limits.MaxFormDepth], which says how deep the readers of a
+// document look and keeps to far fewer levels: a page draws whole at the
+// default limits.
+//
+// # Corpus evidence
+//
+//   - verapdf PDF_A-1b__veraPDF_test_suite_6-1-12-t08-pass-c.pdf: a conforming
+//     file of 33 nested forms, whose innermost form paints a rectangle.
+const maxNesting = limits.MaxFormDepthCeiling
+
+// withinNesting returns nil when what, a stream painted from one at depth, may
+// run within [maxNesting], and otherwise the error that ends the render.
+func withinNesting(what string, depth int) error {
+	if depth < maxNesting {
 		return nil
 	}
-	return pastLimit("MaxFormDepth", fmt.Errorf("%s nested deeper than %d forms, patterns and Type 3 glyphs", what, lim))
+	return fmt.Errorf("%w: %s nested deeper than %d forms, patterns and Type 3 glyphs", ErrTooLarge, what, maxNesting)
 }
 
 // pastLimit returns err, a limit field raises, as an [ErrTooLarge]: it ends the

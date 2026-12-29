@@ -227,7 +227,7 @@ func (r *renderer) formXObject(s *scope, ref ast.PdfIndirectRef, stream ast.PdfS
 		// The form paints within its box alone.
 		return nil
 	}
-	if err := r.withinDepth("form XObject", s.depth); err != nil {
+	if err := withinNesting("form XObject", s.depth); err != nil {
 		return err
 	}
 

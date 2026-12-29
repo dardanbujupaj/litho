@@ -224,15 +224,13 @@ func TestFormGuards(t *testing.T) {
 	}
 }
 
-// TestNestingDepth checks that content nested as deep as MaxFormDepth is drawn,
-// and that one level more ends the render, naming the limit: forms, tiling
+// TestNestingDepth checks that content nested maxNesting levels deep is drawn at
+// the default limits, and that one level more ends the render: forms, tiling
 // patterns and Type 3 glyphs each count one level.
 func TestNestingDepth(t *testing.T) {
 	t.Parallel()
-	// Each kind nests six levels: objects 5 to 10 paint the next, and 10 the
-	// square.
-	const levels = 6
-	nest := func(object func(next string, square bool) string) []string {
+	// Objects 5 on paint the next, and the last the square.
+	nest := func(levels int, object func(next string, square bool) string) []string {
 		var objs []string
 		for i := range levels {
 			objs = append(objs, object(fmt.Sprintf("%d 0 R", 6+i), i == levels-1))
@@ -252,39 +250,46 @@ func TestNestingDepth(t *testing.T) {
 		}
 		return stream(dict+"/Pattern << /N "+next+" >> >>", "/Pattern cs /N scn 0 0 100 100 re f")
 	}
-	var fonts []string
-	for i := range levels {
-		fonts = append(fonts, fmt.Sprintf("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] "+
-			"/CharProcs << /a %d 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] "+
-			"/Resources << /Font << /N %d 0 R >> >> >>", 5+levels+i, 6+i))
-	}
-	for i := range levels {
-		show := "100 0 d0 BT /N 100 Tf (a) Tj ET"
-		if i == levels-1 {
-			show = "100 0 d0 0 g 0 0 100 100 re f"
+	glyphs := func(levels int) []string {
+		var objs []string
+		for i := range levels {
+			objs = append(objs, fmt.Sprintf("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] "+
+				"/CharProcs << /a %d 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] "+
+				"/Resources << /Font << /N %d 0 R >> >> >>", 5+levels+i, 6+i))
 		}
-		fonts = append(fonts, stream("", show))
+		for i := range levels {
+			show := "100 0 d0 BT /N 100 Tf (a) Tj ET"
+			if i == levels-1 {
+				show = "100 0 d0 0 g 0 0 100 100 re f"
+			}
+			objs = append(objs, stream("", show))
+		}
+		return objs
 	}
-	for name, f := range map[string]fixture{
-		"forms":         {page: "/Resources << /XObject << /N 5 0 R >> >>", content: "/N Do", objs: nest(form)},
-		"patterns":      {page: "/Resources << /Pattern << /N 5 0 R >> >>", content: "/Pattern cs /N scn 0 0 100 100 re f", objs: nest(pattern)},
-		"Type 3 glyphs": {page: "/Resources << /Font << /N 5 0 R >> >>", content: "BT /N 100 Tf (a) Tj ET", objs: fonts},
+	for name, nested := range map[string]func(levels int) fixture{
+		"forms": func(levels int) fixture {
+			return fixture{page: "/Resources << /XObject << /N 5 0 R >> >>", content: "/N Do", objs: nest(levels, form)}
+		},
+		"patterns": func(levels int) fixture {
+			return fixture{page: "/Resources << /Pattern << /N 5 0 R >> >>", content: "/Pattern cs /N scn 0 0 100 100 re f", objs: nest(levels, pattern)}
+		},
+		"Type 3 glyphs": func(levels int) fixture {
+			return fixture{page: "/Resources << /Font << /N 5 0 R >> >>", content: "BT /N 100 Tf (a) Tj ET", objs: glyphs(levels)}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			doc, pg := open(t, f.bytes(), models.Limits{MaxFormDepth: levels})
-			c, report, err := Render(t.Context(), doc, pg, f.options())
-			if err != nil {
-				t.Fatal(err)
-			}
+			img, report := draw(t, nested(maxNesting))
 			if len(report.Unsupported) != 0 {
 				t.Errorf("report %v, want nothing left out", report.Unsupported)
 			}
-			expect(t, c.Image(), 0, map[[2]int]rgb{{50, 50}: black})
+			expect(t, img, 0, map[[2]int]rgb{{50, 50}: black})
 
-			doc, pg = open(t, f.bytes(), models.Limits{MaxFormDepth: levels - 1})
-			if _, _, err := Render(t.Context(), doc, pg, f.options()); !errors.Is(err, ErrTooLarge) || limits.Field(err) != "MaxFormDepth" {
-				t.Errorf("Render() = %v one level past the limit, want ErrTooLarge naming MaxFormDepth", err)
+			f := nested(maxNesting + 1)
+			doc, pg := open(t, f.bytes(), models.Limits{})
+			_, _, err := Render(t.Context(), doc, pg, f.options())
+			if !errors.Is(err, ErrTooLarge) || limits.Field(err) != "" || !strings.Contains(err.Error(), "nested deeper than 256") {
+				t.Errorf("Render() = %v one level past the bound, want ErrTooLarge telling the depth and naming no limit", err)
 			}
 		})
 	}

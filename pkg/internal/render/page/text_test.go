@@ -216,12 +216,6 @@ func TestType3RecursionIsBounded(t *testing.T) {
 	if report.Unsupported[Skipped] == 0 {
 		t.Errorf("report %v, want the glyph past the nesting cap skipped", report.Unsupported)
 	}
-	// A glyph showing itself stays the font's fault under a lower limit.
-	f := fixture{page: textPage, content: "0 g BT /F 20 Tf 10 50 Td (a) Tj ET", objs: objs}
-	doc, pg := open(t, f.bytes(), models.Limits{MaxFormDepth: 2})
-	if _, report, err := Render(t.Context(), doc, pg, f.options()); err != nil || report.Unsupported[Skipped] != 1 {
-		t.Errorf("Render() = %v, %v within 2 levels, want one skip", report.Unsupported, err)
-	}
 }
 
 // identityVObjs returns a Type 0 font in vertical writing (object 5) over the

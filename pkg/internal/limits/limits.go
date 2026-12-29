@@ -87,6 +87,7 @@ const DefaultMaxEmbeddedFileBytes = 50 << 20
 //
 // Text extraction, image listing, compliance validation and auto-tagging read
 // the same budget, so a form too deep for one of them is too deep for all.
+// Rendering does not: it draws to [MaxFormDepthCeiling].
 // Compliance also counts a tiling pattern and a Type 3 glyph description as a
 // level. Real documents nest far shallower: a form invoking a form is already
 // uncommon.
@@ -294,7 +295,8 @@ const (
 
 	// MaxFormDepthCeiling is 256, the depth guard of the page tree. Each level
 	// costs a few stack frames in every walk that reads it, which keeps the
-	// deepest walk far from the goroutine stack limit.
+	// deepest walk far from the goroutine stack limit. A render draws to this
+	// depth whatever MaxFormDepth says.
 	MaxFormDepthCeiling = 256
 
 	// MaxCachedObjectsCeiling is 8,388,607, the most indirect objects a PDF

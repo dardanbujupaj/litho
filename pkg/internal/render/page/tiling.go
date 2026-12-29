@@ -214,7 +214,7 @@ func (r *renderer) tilingFill(s *scope, cov *raster.Coverage, c graphics.Color, 
 		r.skip("tiling pattern", fmt.Errorf("pattern %d paints with itself", tp.ref.ObjectNum))
 		return nil
 	}
-	if err := r.withinDepth("tiling pattern", s.depth); err != nil {
+	if err := withinNesting("tiling pattern", s.depth); err != nil {
 		return err
 	}
 	var stencil [3]float32

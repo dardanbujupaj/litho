@@ -22,7 +22,7 @@ import (
 // guard, not spec-mandated: ISO 32000-1, 9.6.5 lets a glyph description hold any
 // content, a text object included, so a font may show itself without end. Each
 // level is usually a smaller copy, and four show what the file draws. Glyphs
-// that nest without a loop are bounded by [models.Limits.MaxFormDepth].
+// that nest without a loop are bounded by [maxNesting].
 const maxType3Loop = 4
 
 // maxGlyphMemo bounds the glyphs one render keeps resolved, so a code shown a
@@ -420,7 +420,7 @@ func unionRect(a geom.Rect, aSet bool, b geom.Rect) geom.Rect {
 // ignored, which the machine enforces (Table 113); one that opens with d0
 // paints in its own colours.
 func (r *renderer) type3Glyph(s *scope, key glyphKey, g glyph.Glyph, glyphToUser geom.Matrix) error {
-	deep := r.withinDepth("Type 3 glyph", s.depth)
+	deep := withinNesting("Type 3 glyph", s.depth)
 	if (deep != nil || len(r.type3Chain) >= maxType3Loop) && slices.Contains(r.type3Chain, key) {
 		r.skip("Type 3 glyph", errors.New("a glyph shows itself"))
 		return nil
