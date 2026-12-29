@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -31,6 +32,11 @@ func TestHugeDimensionsAreTooLarge(t *testing.T) {
 					ctx, doc, stream := maskDoc(t, dict, []byte{1, 2, 3, 4}, 0)
 					if _, err := DecodeMask(ctx, doc, "M", stream); !errors.Is(err, ErrImageTooLarge) {
 						t.Errorf("DecodeMask: %v, want ErrImageTooLarge", err)
+					}
+					if strconv.IntSize == 32 {
+						// Such an int holds each side to 2^31-1: no product
+						// wraps, and a row of 1-bit samples fits the budget.
+						return
 					}
 					if _, err := DecodeMaskAt(ctx, doc, "M", stream, 2, 2); !errors.Is(err, ErrImageTooLarge) {
 						t.Errorf("DecodeMaskAt: %v, want ErrImageTooLarge", err)
