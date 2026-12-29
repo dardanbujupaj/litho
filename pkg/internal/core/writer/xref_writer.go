@@ -1,11 +1,12 @@
 package writer
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"maps"
-	"sort"
+	"slices"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -46,23 +47,7 @@ type XRefRecord struct {
 // writes both after it. Returns the bytes written, including those of a
 // partial write that ends in an error.
 func WriteXRefTable(ctx context.Context, w io.Writer, records []XRefRecord, trailer ast.PdfDict) (written int64, err error) {
-	sort.Slice(records, func(i, j int) bool {
-		return records[i].ObjNum < records[j].ObjNum
-	})
-
-	type subsection struct {
-		start   int
-		entries []XRefRecord
-	}
-	var subs []subsection
-
-	for _, rec := range records {
-		if len(subs) == 0 || rec.ObjNum != subs[len(subs)-1].start+len(subs[len(subs)-1].entries) {
-			subs = append(subs, subsection{start: rec.ObjNum, entries: []XRefRecord{rec}})
-		} else {
-			subs[len(subs)-1].entries = append(subs[len(subs)-1].entries, rec)
-		}
-	}
+	sortRecords(records)
 
 	var total int64
 
@@ -72,16 +57,19 @@ func WriteXRefTable(ctx context.Context, w io.Writer, records []XRefRecord, trai
 		return total, err
 	}
 
-	for _, sub := range subs {
-		header := strconv.AppendInt(scratch(w), int64(sub.start), 10)
-		header = strconv.AppendInt(append(header, ' '), int64(len(sub.entries)), 10)
+	for rest := records; len(rest) > 0; {
+		sub := rest[:runLength(rest)]
+		rest = rest[len(sub):]
+
+		header := strconv.AppendInt(scratch(w), int64(sub[0].ObjNum), 10)
+		header = strconv.AppendInt(append(header, ' '), int64(len(sub)), 10)
 		n, err := w.Write(append(header, '\n'))
 		total += int64(n)
 		if err != nil {
 			return total, err
 		}
 
-		for _, entry := range sub.entries {
+		for _, entry := range sub {
 			if err := ctx.Err(); err != nil {
 				return total, fmt.Errorf("writing xref entry for object %d: %w", entry.ObjNum, err)
 			}
@@ -142,9 +130,7 @@ func WriteXRefStream(ctx context.Context, w io.Writer, records []XRefRecord, tra
 	xrefObjNum := allocator.freeNumber()
 	records = append(records, XRefRecord{ObjNum: xrefObjNum, Offset: selfOffset})
 
-	sort.Slice(records, func(i, j int) bool {
-		return records[i].ObjNum < records[j].ObjNum
-	})
+	sortRecords(records)
 
 	// Type is always 1 byte. Field 2 holds an offset for a type-1 entry and
 	// the containing stream's object number for a type-2 one; field 3 holds a
@@ -207,14 +193,9 @@ func WriteXRefStream(ctx context.Context, w io.Writer, records []XRefRecord, tra
 	}
 
 	var indexArr ast.PdfArray
-	i := 0
-	for i < len(records) {
-		start := records[i].ObjNum
-		count := 1
-		for i+count < len(records) && records[i+count].ObjNum == start+count {
-			count++
-		}
-		indexArr = append(indexArr, ast.PdfInt(start), ast.PdfInt(count))
+	for i := 0; i < len(records); {
+		count := runLength(records[i:])
+		indexArr = append(indexArr, ast.PdfInt(records[i].ObjNum), ast.PdfInt(count))
 		i += count
 	}
 
@@ -234,6 +215,22 @@ func WriteXRefStream(ctx context.Context, w io.Writer, records []XRefRecord, tra
 
 	stream := ast.NewStream(dict, compressed)
 	return SerializeIndirect(ctx, w, xrefObjNum, 0, stream)
+}
+
+// sortRecords sorts records by object number in place.
+func sortRecords(records []XRefRecord) {
+	slices.SortFunc(records, func(a, b XRefRecord) int { return cmp.Compare(a.ObjNum, b.ObjNum) })
+}
+
+// runLength returns how many records at the head of records, sorted and not
+// empty, number consecutive objects: one subsection of a cross-reference
+// (ISO 32000-1, 7.5.4 and 7.5.8.2).
+func runLength(records []XRefRecord) int {
+	n := 1
+	for n < len(records) && records[n].ObjNum == records[0].ObjNum+n {
+		n++
+	}
+	return n
 }
 
 // bytesNeeded returns the minimum number of bytes to represent val in

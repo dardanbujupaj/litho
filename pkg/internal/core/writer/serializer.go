@@ -188,16 +188,16 @@ func serializeName(w io.Writer, name ast.PdfName) (int64, error) {
 		return 0, fmt.Errorf("%w: %q", ErrNameHoldsNull, string(name))
 	}
 	buf := append(scratch(w), '/')
-	for i := 0; i < len(string(name)); i++ {
-		b := string(name)[i]
-		if needsNameEscape(b) {
-			buf = append(buf, '#')
-			buf = append(buf, hexDigit(b>>4))
-			buf = append(buf, hexDigit(b&0x0f))
-		} else {
-			buf = append(buf, b)
+	// The bytes that need no escape are appended a run at a time.
+	done := 0
+	for i := 0; i < len(name); i++ {
+		if b := name[i]; needsNameEscape(b) {
+			buf = append(buf, name[done:i]...)
+			buf = append(buf, '#', hexDigit(b>>4), hexDigit(b))
+			done = i + 1
 		}
 	}
+	buf = append(buf, name[done:]...)
 	n, err := w.Write(buf)
 	return int64(n), err
 }
@@ -225,10 +225,9 @@ func hexDigit(b byte) byte {
 // is printable ASCII, a tab, a line feed or a carriage return, hex form <...>
 // otherwise.
 func serializeString(w io.Writer, s ast.PdfString) (int64, error) {
-	data := []byte(s)
-
 	useLiteral := true
-	for _, b := range data {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
 		if b < 0x20 && b != '\n' && b != '\r' && b != '\t' {
 			useLiteral = false
 			break
@@ -240,18 +239,19 @@ func serializeString(w io.Writer, s ast.PdfString) (int64, error) {
 	}
 
 	if useLiteral {
-		return serializeLiteralString(w, data)
+		return serializeLiteralString(w, string(s))
 	}
-	return serializeHexString(w, data)
+	return serializeHexString(w, string(s))
 }
 
 // serializeLiteralString writes data as a literal string (...), with
 // parentheses, backslashes, tabs, line feeds and carriage returns escaped.
-func serializeLiteralString(w io.Writer, data []byte) (int64, error) {
-	var buf []byte
+func serializeLiteralString(w io.Writer, data string) (int64, error) {
+	// Sized for the string and its parentheses: only escapes grow it.
+	buf := slices.Grow(scratch(w), len(data)+2)
 	buf = append(buf, '(')
-	for _, b := range data {
-		switch b {
+	for i := 0; i < len(data); i++ {
+		switch b := data[i]; b {
 		case '(', ')', '\\':
 			buf = append(buf, '\\', b)
 		case '\n':
@@ -270,10 +270,11 @@ func serializeLiteralString(w io.Writer, data []byte) (int64, error) {
 }
 
 // serializeHexString writes data as a hexadecimal string <...>.
-func serializeHexString(w io.Writer, data []byte) (int64, error) {
-	buf := make([]byte, 0, 2*len(data)+2)
+func serializeHexString(w io.Writer, data string) (int64, error) {
+	buf := slices.Grow(scratch(w), 2*len(data)+2)
 	buf = append(buf, '<')
-	for _, b := range data {
+	for i := 0; i < len(data); i++ {
+		b := data[i]
 		buf = append(buf, hexDigit(b>>4), hexDigit(b&0x0f))
 	}
 	buf = append(buf, '>')
@@ -324,7 +325,12 @@ func serializeDict(ctx context.Context, w io.Writer, d ast.PdfDict) (int64, erro
 		return total, err
 	}
 
-	keys := make([]string, 0, len(d))
+	// Most dictionaries hold few keys, which are sorted on the stack.
+	var few [16]string
+	keys := few[:0]
+	if len(d) > len(few) {
+		keys = make([]string, 0, len(d))
+	}
 	for k := range d {
 		keys = append(keys, string(k))
 	}
@@ -380,12 +386,8 @@ func serializeStream(ctx context.Context, w io.Writer, s ast.PdfStream) (int64, 
 		data = []byte{}
 	}
 
-	dict := make(ast.PdfDict, len(s.Dict)+1)
-	maps.Copy(dict, s.Dict)
-	dict["Length"] = ast.PdfInt(len(data))
-
 	var total int64
-	n2, err := serializeDict(ctx, w, dict)
+	n2, err := serializeDict(ctx, w, withLength(s.Dict, int64(len(data))))
 	total += n2
 	if err != nil {
 		return total, err
@@ -408,6 +410,18 @@ func serializeStream(ctx context.Context, w io.Writer, s ast.PdfStream) (int64, 
 	return total, err
 }
 
+// withLength returns d with a /Length of size: d itself when it states that
+// already, a copy otherwise.
+func withLength(d ast.PdfDict, size int64) ast.PdfDict {
+	if n, ok := d["Length"].(ast.PdfInt); ok && int64(n) == size {
+		return d
+	}
+	dict := make(ast.PdfDict, len(d)+1)
+	maps.Copy(dict, d)
+	dict["Length"] = ast.PdfInt(size)
+	return dict
+}
+
 // serializeStreamFrom writes a PDF stream whose size raw bytes r reads, as
 // [serializeStream] writes one: they are copied from r in pieces, never
 // held whole. It fails when r reads more or fewer bytes than size.
@@ -415,12 +429,8 @@ func serializeStreamFrom(ctx context.Context, w io.Writer, d ast.PdfDict, size i
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	dict := make(ast.PdfDict, len(d)+1)
-	maps.Copy(dict, d)
-	dict["Length"] = ast.PdfInt(size)
-
 	var total int64
-	n2, err := serializeDict(ctx, w, dict)
+	n2, err := serializeDict(ctx, w, withLength(d, size))
 	total += n2
 	if err != nil {
 		return total, err

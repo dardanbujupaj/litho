@@ -290,9 +290,10 @@ func WriteRewrite(ctx context.Context, dst io.Writer, cfg RewriteConfig) error {
 	}
 	sort.Ints(objNums)
 
-	records := []XRefRecord{
-		{ObjNum: 0, Offset: 0, Generation: freeListHeadGeneration, Free: true},
-	}
+	// Room for one record an object, the head of the free list, the object
+	// streams of the made objects and the cross-reference stream.
+	records := make([]XRefRecord, 1, len(objNums)+len(cfg.Packed)+made/maxObjStmObjects+3)
+	records[0] = XRefRecord{ObjNum: 0, Offset: 0, Generation: freeListHeadGeneration, Free: true}
 
 	write := func(objNum int, obj ast.PdfObject) error {
 		records = append(records, XRefRecord{ObjNum: objNum, Offset: offset})
