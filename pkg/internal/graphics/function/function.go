@@ -70,6 +70,10 @@ const (
 	maxStitchFunctions = 1024
 )
 
+// samplesPerContextCheck is how many samples of a type 0 table are decoded
+// between two checks of the context.
+const samplesPerContextCheck = 1 << 16
+
 // Function is a compiled PDF function, ready for repeated evaluation.
 //
 // Values are safe for concurrent reads after [New] returns: evaluation writes
@@ -275,6 +279,10 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 	if f.decode, err = floats(ctx, doc, dict["Decode"]); err != nil || len(f.decode) != 2*f.outputs {
 		f.decode = append([]float64(nil), f.rng...)
 	}
+	// An entry the context ended on is unread, not unusable.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("reading /Encode and /Decode: %w", err)
+	}
 
 	data, err := doc.DecodeStream(ctx, stream)
 	if err != nil {
@@ -290,6 +298,11 @@ func (f *Function) initSampled(ctx context.Context, doc *document.Document, dict
 	maxVal := float64(uint64(1)<<uint(bps) - 1)
 	f.samples = make([]float64, want)
 	for i := range want {
+		if i%samplesPerContextCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("decoding function samples: %w", err)
+			}
+		}
 		f.samples[i] = float64(bitsAt(data, i, bps)) / maxVal
 	}
 	return nil
@@ -304,6 +317,10 @@ func (f *Function) initExponential(ctx context.Context, doc *document.Document, 
 	}
 	if f.c1, err = floats(ctx, doc, dict["C1"]); err != nil || len(f.c1) == 0 {
 		f.c1 = []float64{1}
+	}
+	// An entry the context ended on is unread, not unusable.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("reading /C0 and /C1: %w", err)
 	}
 	if len(f.c0) != len(f.c1) {
 		return fmt.Errorf("%w: /C0 has %d values and /C1 has %d", ErrMalformed, len(f.c0), len(f.c1))
