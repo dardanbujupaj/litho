@@ -29,8 +29,9 @@ type Reader struct {
 
 	// want is the size of the next fill with no limit set: it starts at
 	// [minBufSize] and doubles up to [maxBufSize] each time a fill reads at
-	// least that much.
-	want int
+	// least that much. An int32 packs with inMemory, which keeps a Reader in
+	// a smaller allocation class: each object read from a file makes one.
+	want int32
 }
 
 // minBufSize is the first fill of a [Reader] with no limit set. Most readers
@@ -120,7 +121,7 @@ func (b *Reader) fill() error {
 		return nil
 	}
 
-	size := b.want
+	size := int(b.want)
 	if b.limit < b.size {
 		// A limit says where the data ends, so reading up to it at once
 		// costs no more memory than the read needs.
@@ -139,7 +140,7 @@ func (b *Reader) fill() error {
 	b.bufPos = 0
 	b.bufLen = n
 	b.offset += int64(n)
-	if n >= b.want && b.want < maxBufSize {
+	if n >= int(b.want) && b.want < maxBufSize {
 		b.want = min(2*b.want, maxBufSize)
 	}
 
@@ -156,16 +157,26 @@ func (b *Reader) fill() error {
 
 // ReadByte implements [io.ByteReader]. At the limit it returns [io.EOF], and
 // an error of the underlying reader comes back as is.
-func (b *Reader) ReadByte() (byte, error) {
-	if b.bufPos >= b.bufLen {
-		err := b.fill()
-		if err != nil {
-			return 0, err
-		}
+//
+// The lexer reads every byte of an object or a content stream here, so it is
+// shaped to be inlined: it is at the compiler's budget, and
+// -gcflags=-m=2 tells whether a change still fits.
+func (b *Reader) ReadByte() (c byte, err error) {
+	if b.bufPos < b.bufLen || b.fillByte(&err) {
+		c = b.buf[b.bufPos]
+		b.bufPos++
 	}
-	c := b.buf[b.bufPos]
-	b.bufPos++
-	return c, nil
+	return
+}
+
+// fillByte fills the consumed buffer for [Reader.ReadByte] and reports whether
+// it holds a byte, leaving the error of the fill in err otherwise. Inlined, it
+// would put ReadByte past the budget.
+//
+//go:noinline
+func (b *Reader) fillByte(err *error) bool {
+	*err = b.fill()
+	return *err == nil
 }
 
 // UnreadByte makes the next read return the last byte again. It is safe once
