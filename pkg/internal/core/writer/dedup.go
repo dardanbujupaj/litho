@@ -1,6 +1,7 @@
 package writer
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -46,6 +47,12 @@ func DedupStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.PdfDict)
 
 	canonical := make(map[[sha256.Size]byte]int, len(nums))
 	remap := make(map[int]int)
+	// One digest and one buffer serve every stream. The buffer spares a
+	// token a write and an allocation of its own, and data past it goes to
+	// the digest as it is. It is the size [io.Copy] reads a spooled stream in.
+	h := sha256.New()
+	w := bufio.NewWriterSize(h, 32<<10)
+	var sum [sha256.Size]byte
 	for _, num := range nums {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -53,12 +60,15 @@ func DedupStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.PdfDict)
 		// Serialized straight into the digest, which holds no second copy of
 		// the data. Serialize emits dictionary keys in sorted order, so two
 		// streams differing only in key order still hash alike.
-		h := sha256.New()
-		if _, err := Serialize(ctx, h, pending[num]); err != nil {
+		h.Reset()
+		w.Reset(h)
+		if _, err := Serialize(ctx, w, pending[num]); err != nil {
 			return 0, fmt.Errorf("serializing object %d: %w", num, err)
 		}
-		var sum [sha256.Size]byte
-		copy(sum[:], h.Sum(nil))
+		if err := w.Flush(); err != nil {
+			return 0, fmt.Errorf("serializing object %d: %w", num, err)
+		}
+		h.Sum(sum[:0])
 
 		if first, seen := canonical[sum]; seen {
 			remap[num] = first
@@ -106,7 +116,7 @@ func remapRefs(obj ast.PdfObject, remap map[int]int) (ast.PdfObject, bool) {
 			// object in a full rewrite is.
 			return ast.PdfIndirectRef{ObjectNum: to, GenNum: 0}, true
 		}
-		return v, false
+		return obj, false // obj, not v: v would be boxed again
 
 	case ast.PdfArray:
 		var out ast.PdfArray
@@ -123,7 +133,7 @@ func remapRefs(obj ast.PdfObject, remap map[int]int) (ast.PdfObject, bool) {
 			}
 		}
 		if !changed {
-			return v, false
+			return obj, false
 		}
 		return out, true
 
@@ -152,11 +162,11 @@ func remapRefs(obj ast.PdfObject, remap map[int]int) (ast.PdfObject, bool) {
 		// dangling reference to an object this pass deletes.
 		rewritten, changed := remapRefs(v.Dict, remap)
 		if !changed {
-			return v, false
+			return obj, false
 		}
 		dict, ok := rewritten.(ast.PdfDict)
 		if !ok {
-			return v, false
+			return obj, false
 		}
 		// Rebuilt with the original loader rather than by reading the bytes:
 		// PdfStream keeps its payload behind an unexported lazy loader, and

@@ -33,9 +33,22 @@ type Deflater struct {
 // (compress/flate, Writer.Reset), so the bytes are the ones a new writer
 // writes.
 func (d *Deflater) Deflate(data []byte) ([]byte, error) {
+	return d.deflateParts(data, nil)
+}
+
+// deflateParts returns what [Deflater.Deflate] returns for head followed by
+// tail, for a caller that would otherwise join the two. The compressor writes
+// a block once its window is full, so where the writes are cut moves no byte.
+func (d *Deflater) deflateParts(head, tail []byte) ([]byte, error) {
 	d.buf.Reset()
-	if err := d.DeflateTo(&d.buf, bytes.NewReader(data)); err != nil {
-		return nil, err
+	d.reset(&d.buf)
+	for _, part := range [...][]byte{head, tail} {
+		if _, err := d.z.Write(part); err != nil {
+			return nil, fmt.Errorf("compressing: %w", err)
+		}
+	}
+	if err := d.z.Close(); err != nil {
+		return nil, fmt.Errorf("compressing: %w", err)
 	}
 	out := make([]byte, d.buf.Len())
 	copy(out, d.buf.Bytes())
@@ -45,11 +58,7 @@ func (d *Deflater) Deflate(data []byte) ([]byte, error) {
 // DeflateTo writes to dst the bytes [Deflater.Deflate] returns for those of
 // src, as it reads them.
 func (d *Deflater) DeflateTo(dst io.Writer, src io.Reader) error {
-	if d.z == nil {
-		d.z = zlib.NewWriter(dst)
-	} else {
-		d.z.Reset(dst)
-	}
+	d.reset(dst)
 	if _, err := io.Copy(d.z, src); err != nil {
 		return fmt.Errorf("compressing: %w", err)
 	}
@@ -57,6 +66,15 @@ func (d *Deflater) DeflateTo(dst io.Writer, src io.Reader) error {
 		return fmt.Errorf("compressing: %w", err)
 	}
 	return nil
+}
+
+// reset makes the compressor write a new stream to dst.
+func (d *Deflater) reset(dst io.Writer) {
+	if d.z == nil {
+		d.z = zlib.NewWriter(dst)
+	} else {
+		d.z.Reset(dst)
+	}
 }
 
 // Held returns the bytes d keeps between streams: [DeflaterState] once it

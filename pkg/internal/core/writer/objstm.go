@@ -28,6 +28,10 @@ const maxObjStmObjects = 200
 // still bounded.
 const maxObjStmPayload = 8 << 20
 
+// maxKeptBodies bounds the buffer [PackObjectStreams] keeps from one object
+// stream to the next. 200 ordinary objects take some tens of KiB.
+const maxKeptBodies = 1 << 20
+
 // objStmFixedOverhead is what one object stream costs beyond its compressed
 // payload: the "N 0 obj"/"endobj" wrapper, the "stream"/"endstream" keywords,
 // and a dictionary carrying /Type, /N, /First, /Length and /Filter. Measured
@@ -43,8 +47,9 @@ const objStmFixedOverhead = 110
 func directCost(objNums []int, bodiesLen int) int {
 	const wrapper = len(" 0 obj\n") + len("\nendobj\n")
 	cost := bodiesLen
+	var digits [20]byte // the longest int64, sign included
 	for _, n := range objNums {
-		cost += len(strconv.Itoa(n)) + wrapper
+		cost += len(strconv.AppendInt(digits[:0], int64(n), 10)) + wrapper
 	}
 	return cost
 }
@@ -118,13 +123,20 @@ func PackObjectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pdf
 	sort.Ints(candidates)
 
 	var placements []PackedObject
+	var b objStmBatch
 	for start := 0; start < len(candidates); {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		end := min(start+maxObjStmObjects, len(candidates))
 
-		placed, consumed, err := writeOneObjStm(ctx, alloc, pending, candidates[start:end])
+		// The next stream takes the storage of the last one, unless large
+		// objects grew it.
+		if b.bodies.Cap() > maxKeptBodies {
+			b = objStmBatch{}
+		}
+		b.reset()
+		placed, consumed, err := writeOneObjStm(ctx, alloc, pending, &b, candidates[start:end])
 		if err != nil {
 			return nil, err
 		}
@@ -134,18 +146,18 @@ func PackObjectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pdf
 	return placements, nil
 }
 
-// writeOneObjStm builds one object stream from as many of batch as fit within
-// [maxObjStmPayload], removes those objects from pending, and reports their
-// placements along with the number consumed. An object larger than the bound
-// takes a stream of its own. Objects packing would not shrink stay pending,
-// with no placement, and still count as consumed.
+// writeOneObjStm builds in b, which is empty, one object stream from as many of
+// batch as fit within [maxObjStmPayload], removes those objects from pending,
+// and reports their placements along with the number consumed. An object larger
+// than the bound takes a stream of its own. Objects packing would not shrink
+// stay pending, with no placement, and still count as consumed.
 func writeOneObjStm(
 	ctx context.Context,
 	alloc *ObjAllocator,
 	pending map[int]ast.PdfObject,
+	b *objStmBatch,
 	batch []int,
 ) (placed []PackedObject, consumed int, err error) {
-	var b objStmBatch
 	for _, objNum := range batch {
 		limit := maxObjStmPayload
 		if len(b.nums) == 0 {
@@ -270,15 +282,13 @@ func (b *objStmBatch) stream(d *Deflater) (ast.PdfStream, bool, error) {
 	// /First, so the offset is measured against the bodies alone and never
 	// against the header that precedes them.
 	const pair = len("1234567 1234567 ")
-	payload := make([]byte, 0, len(b.nums)*pair+b.bodies.Len()) // fits int: at most maxObjStmObjects pairs beside bytes already held
+	header := make([]byte, 0, len(b.nums)*pair)
 	for i, objNum := range b.nums {
-		payload = append(strconv.AppendInt(payload, int64(objNum), 10), ' ')
-		payload = append(strconv.AppendInt(payload, int64(b.starts[i]), 10), ' ')
+		header = append(strconv.AppendInt(header, int64(objNum), 10), ' ')
+		header = append(strconv.AppendInt(header, int64(b.starts[i]), 10), ' ')
 	}
-	first := len(payload)
-	payload = append(payload, b.bodies.Bytes()...)
 
-	compressed, err := d.Deflate(payload)
+	compressed, err := d.deflateParts(header, b.bodies.Bytes())
 	if err != nil {
 		return ast.PdfStream{}, false, err
 	}
@@ -293,7 +303,7 @@ func (b *objStmBatch) stream(d *Deflater) (ast.PdfStream, bool, error) {
 	return ast.NewStream(ast.PdfDict{
 		"Type":   ast.PdfName("ObjStm"),
 		"N":      ast.PdfInt(len(b.nums)),
-		"First":  ast.PdfInt(first),
+		"First":  ast.PdfInt(len(header)),
 		"Length": ast.PdfInt(len(compressed)),
 		"Filter": ast.PdfName("FlateDecode"),
 	}, compressed), true, nil
