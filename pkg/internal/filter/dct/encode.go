@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/bits"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -99,16 +100,18 @@ func Encode(ctx context.Context, samples []byte, width, height, comps int, opts 
 	if err := checkEncode(samples, width, height, comps, opts); err != nil {
 		return nil, err
 	}
-	e := newEncoder(samples, width, height, comps, opts)
-	if err := e.transform(ctx); err != nil {
+	e := newEncoder(width, height, comps, opts)
+	if err := e.transform(ctx, samples); err != nil {
 		return nil, err
 	}
-	dc, ac := e.standardTables()
+	var dc, ac [2]*codeTable
 	if opts.OptimizeHuffman {
 		var err error
 		if dc, ac, err = e.optimalTables(ctx); err != nil {
 			return nil, err
 		}
+	} else {
+		dc, ac = e.standardTables()
 	}
 	return e.write(ctx, dc, ac)
 }
@@ -142,10 +145,8 @@ type encComp struct {
 	// table is 0 for the luminance quantization and Huffman tables, 1 for
 	// the chrominance ones.
 	table int
-	// plane holds the component's samples at its own resolution, cw x ch
-	// (T.81, A.1.1).
-	plane  []byte
-	cw, ch int
+	// cw is the width of the component at its own resolution (T.81, A.1.1).
+	cw int
 	// bw and bh count the blocks a row and a column, padded to whole MCUs
 	// in an interleaved scan, and coeffs holds bw*bh quantized blocks in
 	// zig-zag order.
@@ -167,30 +168,27 @@ type encoder struct {
 	adobeTransform byte
 }
 
-func newEncoder(samples []byte, width, height, n int, opts EncodeOptions) *encoder {
+func newEncoder(width, height, n int, opts EncodeOptions) *encoder {
 	e := &encoder{width: width, height: height, restart: opts.RestartInterval}
 	e.quant[0] = scaledQuant(&lumaQuant, opts.Quality)
 	e.quant[1] = scaledQuant(&chromaQuant, opts.Quality)
-	planes := splitPlanes(samples, width*height, n) // fits int: width*height <= len(samples), checked by checkEncode
 	switch n {
 	case 1:
-		e.comps = []*encComp{{h: 1, v: 1, plane: planes[0], cw: width, ch: height}}
+		e.comps = []*encComp{{h: 1, v: 1, cw: width}}
 	case 3:
 		e.adobe, e.adobeTransform = true, 1
-		toYCbCr(planes)
 		f := 1
 		if opts.Subsampling == Subsample420 {
 			f = 2
 		}
-		e.comps = []*encComp{{h: f, v: f, plane: planes[0], cw: width, ch: height}}
-		for _, p := range planes[1:] {
-			cw, ch := ceilDiv(width, f), ceilDiv(height, f)
-			e.comps = append(e.comps, &encComp{h: 1, v: 1, table: 1, plane: downsample(p, width, height, f), cw: cw, ch: ch})
+		e.comps = []*encComp{{h: f, v: f, cw: width}}
+		for range 2 {
+			e.comps = append(e.comps, &encComp{h: 1, v: 1, table: 1, cw: ceilDiv(width, f)})
 		}
 	case 4:
 		e.adobe, e.adobeTransform = true, 0
-		for _, p := range planes {
-			e.comps = append(e.comps, &encComp{h: 1, v: 1, plane: p, cw: width, ch: height})
+		for range n {
+			e.comps = append(e.comps, &encComp{h: 1, v: 1, cw: width})
 		}
 	}
 	for _, c := range e.comps {
@@ -202,7 +200,7 @@ func newEncoder(samples []byte, width, height, n int, opts EncodeOptions) *encod
 			// A scan of one component is not interleaved: its MCU is one
 			// block, and it covers only the blocks the samples reach
 			// (T.81, A.2.2).
-			c.bw, c.bh = ceilDiv(c.cw, 8), ceilDiv(c.ch, 8)
+			c.bw, c.bh = ceilDiv(width, 8), ceilDiv(height, 8)
 		} else {
 			c.bw, c.bh = e.mcusX*c.h, e.mcusY*c.v
 		}
@@ -226,52 +224,52 @@ func scaledQuant(base *[64]int, q int) [64]int {
 	return out
 }
 
-// splitPlanes deinterleaves pixels of n components into one plane each.
-func splitPlanes(samples []byte, pixels, n int) [][]byte {
-	planes := make([][]byte, n)
-	for c := range planes {
-		planes[c] = make([]byte, pixels)
-	}
-	for i := range pixels {
-		for c := range n {
-			planes[c][i] = samples[i*n+c]
+// splitPlanes deinterleaves pixels of len(planes) components into the start
+// of each plane.
+func splitPlanes(planes [][]byte, pixels []byte) {
+	n := len(planes)
+	for c, p := range planes {
+		p = p[:len(pixels)/n]
+		for i := range p {
+			p[i] = pixels[i*n+c]
 		}
 	}
-	return planes
 }
 
-// toYCbCr converts RGB planes to YCbCr in place (ITU-T T.871, 7).
-func toYCbCr(p [][]byte) {
+// toYCbCr converts RGB pixels to the Y, Cb and Cr planes, each of which holds
+// one byte a pixel (ITU-T T.871, 7).
+func toYCbCr(ys, cbs, crs, rgb []byte) {
 	clamp := func(v float64) byte { return byte(min(max(math.Round(v), 0), 255)) }
-	for i := range p[0] {
-		r, g, b := float64(p[0][i]), float64(p[1][i]), float64(p[2][i])
-		p[0][i] = clamp(float64(0.299*r) + float64(0.587*g) + float64(0.114*b))
-		p[1][i] = clamp(float64(-0.299/1.772*r) - float64(0.587/1.772*g) + float64(0.5*b) + 128)
-		p[2][i] = clamp(float64(0.5*r) - float64(0.587/1.402*g) - float64(0.114/1.402*b) + 128)
+	cbs, crs = cbs[:len(ys)], crs[:len(ys)]
+	for i := range ys {
+		p := rgb[3*i:][:3]
+		r, g, b := float64(p[0]), float64(p[1]), float64(p[2])
+		ys[i] = clamp(float64(0.299*r) + float64(0.587*g) + float64(0.114*b))
+		cbs[i] = clamp(float64(-0.299/1.772*r) - float64(0.587/1.772*g) + float64(0.5*b) + 128)
+		crs[i] = clamp(float64(0.5*r) - float64(0.587/1.402*g) - float64(0.114/1.402*b) + 128)
 	}
 }
 
-// downsample averages f x f squares of a width x height plane, the squares
-// at the right and bottom edges over the samples they hold.
-func downsample(p []byte, width, height, f int) []byte {
-	if f == 1 {
-		return p
-	}
-	cw, ch := ceilDiv(width, f), ceilDiv(height, f)
-	out := make([]byte, cw*ch) // fits int: cw*ch <= width*height <= len(samples), checked by checkEncode
+// downsample averages the 2 x 2 squares of p, rows of width samples, into out
+// and returns the part written. A square the right or bottom edge cuts
+// repeats its last column or row, which gives the rounded average of the
+// samples it holds.
+func downsample(out, p []byte, width int) []byte {
+	height := len(p) / width
+	cw, ch := ceilDiv(width, 2), ceilDiv(height, 2)
+	out = out[:cw*ch] // fits int: cw*ch <= width*height = len(p)
 	for y := range ch {
-		for x := range cw {
-			sum, n := 0, 0
-			for dy := range f {
-				for dx := range f {
-					sx, sy := x*f+dx, y*f+dy
-					if sx < width && sy < height {
-						sum += int(p[sy*width+sx])
-						n++
-					}
-				}
-			}
-			out[y*cw+x] = byte((sum + n/2) / n) //nolint:gosec // An average of bytes.
+		top := p[2*y*width:][:width]
+		bottom := top
+		if 2*y+1 < height {
+			bottom = p[(2*y+1)*width:][:width]
+		}
+		row := out[y*cw:][:cw]
+		for x := range width / 2 {
+			row[x] = byte((uint(top[2*x]) + uint(top[2*x+1]) + uint(bottom[2*x]) + uint(bottom[2*x+1]) + 2) / 4) //nolint:gosec // An average of bytes.
+		}
+		if width%2 != 0 {
+			row[cw-1] = byte((uint(top[width-1]) + uint(bottom[width-1]) + 1) / 2) //nolint:gosec // An average of bytes.
 		}
 	}
 	return out
@@ -280,38 +278,85 @@ func downsample(p []byte, width, height, f int) []byte {
 // transform computes the quantized coefficients of every block: the
 // samples level shifted (T.81, A.3.1), the forward DCT (A.3.3) and the
 // quantization (A.3.4). A block past the samples repeats the last column and
-// row, which keeps the padding out of the visible edge's coefficients.
-func (e *encoder) transform(ctx context.Context) error {
-	var in [64]float64
-	blocks := 0
+// row, which keeps the padding out of the visible edge's coefficients. The
+// samples are converted one row of MCUs at a time.
+func (e *encoder) transform(ctx context.Context, samples []byte) error {
 	for _, c := range e.comps {
-		div := fdctDivisors(&e.quant[c.table])
 		n, ok := intconv.Mul(c.bw, c.bh, 64)
 		if !ok {
 			return fmt.Errorf("%w: %dx%d blocks", ErrInvalidInput, c.bw, c.bh)
 		}
 		c.coeffs = make([]int16, n)
-		for by := range c.bh {
-			for bx := range c.bw {
-				if blocks++; blocks%ctxBlocks == 0 {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-				}
-				for y := range 8 {
-					sy := min(by*8+y, c.ch-1)
-					row := c.plane[sy*c.cw : (sy+1)*c.cw] // fits int: sy < c.ch: sy*cw < cw*ch = len(c.plane)
-					for x := range 8 {
-						in[y*8+x] = float64(row[min(bx*8+x, c.cw-1)]) - 128
-					}
-				}
-				fdct(&in, &div, c.coeffs[(by*c.bw+bx)*64:(by*c.bw+bx+1)*64])
+	}
+	divs := [2][64]float64{fdctDivisors(&e.quant[0]), fdctDivisors(&e.quant[1])}
+	n, lines := len(e.comps), 8*e.vmax
+	// full and half hold one row of MCUs of each component, at full and at
+	// half resolution. One component is read where it lies.
+	var full [4][]byte
+	var half [4][]byte
+	if n > 1 {
+		height := min(lines, e.height)
+		for i, c := range e.comps {
+			full[i] = make([]byte, e.width*height) // fits int: at most len(samples)
+			if c.v < e.vmax {
+				half[i] = make([]byte, c.cw*ceilDiv(height, 2)) // fits int: at most width*height
 			}
 		}
-		// The plane is not read again.
-		c.plane = nil
+	}
+	var in [64]float64
+	blocks := 0
+	for my := range e.mcusY {
+		rows := min(lines, e.height-my*lines)
+		pixels := samples[my*lines*e.width*n:][:rows*e.width*n] // fits int: (my*lines+rows)*width*n <= len(samples)
+		planes := e.load(pixels, &full, &half)
+		for i, c := range e.comps {
+			plane := planes[i]
+			last := len(plane)/c.cw - 1
+			for v := range c.v {
+				by := my*c.v + v
+				for bx := range c.bw {
+					if blocks++; blocks%ctxBlocks == 0 {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+					}
+					for y := range 8 {
+						row := plane[min(v*8+y, last)*c.cw:][:c.cw]
+						for x := range 8 {
+							in[y*8+x] = float64(row[min(bx*8+x, c.cw-1)]) - 128
+						}
+					}
+					fdct(&in, &divs[c.table], c.coeffs[(by*c.bw+bx)*64:(by*c.bw+bx+1)*64]) // fits int: at most bw*bh*64
+				}
+			}
+		}
 	}
 	return nil
+}
+
+// load returns the plane of each component over pixels, whole rows of the
+// image: one component is pixels as they are, and more are split into full,
+// three of them converted to YCbCr, then downsampled into half where the
+// sampling factors ask.
+func (e *encoder) load(pixels []byte, full *[4][]byte, half *[4][]byte) (planes [4][]byte) {
+	n := len(e.comps)
+	if n == 1 {
+		planes[0] = pixels
+		return planes
+	}
+	size := len(pixels) / n
+	if n == 3 {
+		toYCbCr(full[0][:size], full[1], full[2], pixels)
+	} else {
+		splitPlanes(full[:n], pixels)
+	}
+	for i, c := range e.comps {
+		planes[i] = full[i][:size]
+		if c.v < e.vmax {
+			planes[i] = downsample(half[i], planes[i], e.width)
+		}
+	}
+	return planes
 }
 
 // The factors of the Arai-Agui-Nakajima factorisation of the 8-point DCT
@@ -477,8 +522,8 @@ func codeBlock(sink symbolSink, coef []int16, pred *int, slot int) {
 		sink.bits(extraBits(diff, s), s)
 	}
 	run := 0
-	for k := 1; k < 64; k++ {
-		v := int(coef[k])
+	for _, c := range coef[1:64] {
+		v := int(c)
 		if v == 0 {
 			run++
 			continue
@@ -499,14 +544,7 @@ func codeBlock(sink symbolSink, coef []int16, pred *int, slot int) {
 // magnitude returns the category of v, the bits of its magnitude (T.81,
 // Tables F.1 and F.2).
 func magnitude(v int) int {
-	if v < 0 {
-		v = -v
-	}
-	n := 0
-	for ; v > 0; v >>= 1 {
-		n++
-	}
-	return n
+	return bits.Len(uint(max(v, -v))) //nolint:gosec // The absolute value of a coefficient difference.
 }
 
 // extraBits returns the s bits that follow the category of v: v itself
