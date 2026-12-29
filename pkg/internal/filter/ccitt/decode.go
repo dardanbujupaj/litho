@@ -70,6 +70,11 @@ func DefaultParams() Params {
 // can then tell them from a whole image. In the first row, with no row before
 // it, the decoder refuses the data with [ErrUnsupported].
 //
+// An error wraps [ErrLimit] for Columns below 1 or above 131,072, or for rows
+// past MaxOutput bytes, whether Rows asks for them or the data holds them. It
+// wraps [ErrMalformed] for a negative Rows, or for a first row the data breaks
+// off in or garbles. A cancelled ctx returns its error.
+//
 // Decode is safe for concurrent use: it keeps no state between calls.
 func Decode(ctx context.Context, data []byte, p Params) ([]byte, error) {
 	out, _, err := decode(ctx, data, p, false, 0)
@@ -96,7 +101,9 @@ func Check(ctx context.Context, data []byte, p Params) error {
 // follows them, and reports how many whole bytes the rows and the pattern
 // occupy. It serves a block embedded in a format whose data goes on after
 // it, as JBIG2 embeds T.6 bitplanes (ITU-T T.88, 6.2.6). Data that holds
-// fewer rows, or garbles one, is an error.
+// fewer rows, or garbles one, is an error wrapping [ErrMalformed], and so is
+// Rows below 1. A row in a coding the decoder lacks is one wrapping
+// [ErrUnsupported]. The limits and ctx act as in [Decode].
 //
 // DecodeBlock is safe for concurrent use: it keeps no state between calls.
 func DecodeBlock(ctx context.Context, data []byte, p Params) ([]byte, int, error) {
@@ -107,7 +114,7 @@ func DecodeBlock(ctx context.Context, data []byte, p Params) ([]byte, int, error
 	if err != nil {
 		return nil, 0, err
 	}
-	if want := p.Rows * ((p.Columns + 7) / 8); len(out) < want { // fits int: Rows <= MaxOutput/rowBytes, checked in decode
+	if len(out)/((p.Columns+7)/8) < p.Rows {
 		return nil, 0, fmt.Errorf("%w: data ends after %d of %d rows", ErrMalformed, len(out)/((p.Columns+7)/8), p.Rows)
 	}
 	return out, used, nil
@@ -141,7 +148,7 @@ func decode(ctx context.Context, data []byte, p Params, block bool, maxRows int)
 				return nil, 0, err
 			}
 		}
-		if int64(len(out)+rowBytes) > maxOutput {
+		if int64(len(out)) > maxOutput-int64(rowBytes) {
 			return nil, 0, fmt.Errorf("%w: more than %d bytes of rows", ErrLimit, maxOutput)
 		}
 		ok, err := d.row()
@@ -169,7 +176,7 @@ func decode(ctx context.Context, data []byte, p Params, block bool, maxRows int)
 			}
 		}
 	}
-	return out, min((d.r.pos+7)/8, len(data)), nil //nolint:nilerr // A missing or damaged EOFB does not void the rows decoded before it.
+	return out, min((d.r.pos+7)/8, len(data)), nil //nolint:nilerr // A garbled row after the first ends the decoding and keeps the rows before it.
 }
 
 // decoder holds the state that runs from one row to the next.

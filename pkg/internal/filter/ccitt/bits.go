@@ -2,6 +2,11 @@ package ccitt
 
 import "fmt"
 
+// maxFillBits bounds the zero bits of an end-of-line code, fill included:
+// endOfLine takes a run this long, 128 MiB of zeros, for no end-of-line. It is
+// not spec-mandated: T.4, 4.1.2 allows fill of any length.
+const maxFillBits = 1 << 30
+
 // bitReader reads data most significant bit first.
 type bitReader struct {
 	data []byte
@@ -10,7 +15,10 @@ type bitReader struct {
 
 // bit returns the next bit, and false past the end of the data.
 func (r *bitReader) bit() (int, bool) {
-	if r.pos >= len(r.data)*8 {
+	// Testing pos+8 also ends the data where that sum overflows an int, so no
+	// position is too large to round up to a whole byte. Where int has 32
+	// bits, only the first 256 MiB less one byte of the data are read.
+	if uint((r.pos+8)>>3) > uint(len(r.data)) {
 		return 0, false
 	}
 	b := int(r.data[r.pos>>3]>>(7-r.pos&7)) & 1
@@ -27,7 +35,8 @@ func (r *bitReader) align() {
 // reports whether a one bit follows them within the data.
 func (r *bitReader) zeros(limit int) (int, bool) {
 	n := 0
-	for p := r.pos; p < len(r.data)*8 && n < limit; p++ {
+	// The data ends where bit ends it.
+	for p := r.pos; uint((p+8)>>3) <= uint(len(r.data)) && n < limit; p++ {
 		if r.data[p>>3]>>(7-p&7)&1 == 1 {
 			return n, true
 		}
@@ -37,10 +46,10 @@ func (r *bitReader) zeros(limit int) (int, bool) {
 }
 
 // endOfLine consumes an end-of-line code, eleven or more zero bits then a one
-// (T.4, 4.1.2: fill bits of any length may precede it), and reports whether
-// one was there.
+// (T.4, 4.1.2: fill bits may precede it, within maxFillBits), and reports
+// whether one was there.
 func (r *bitReader) endOfLine() bool {
-	n, one := r.zeros(1 << 30)
+	n, one := r.zeros(maxFillBits)
 	if !one || n < 11 {
 		return false
 	}
