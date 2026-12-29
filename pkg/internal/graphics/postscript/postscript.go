@@ -3,6 +3,7 @@ package postscript
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,19 +26,77 @@ const maxBlockDepth = 100
 
 // token represents a parsed element in a Type 4 PostScript program.
 type token struct {
-	kind  tokenKind
-	value string  // operator name when kind == tokenOperator
-	num   float64 // parsed value when kind == tokenNumber
-	block []token // populated when kind == tokenBlock
+	op    opcode
+	value string  // operator name, for its errors
+	num   float64 // parsed value when op == opNumber
+	block []token // populated when op == opBlock
 }
 
-type tokenKind int
+// opcode is what a token does. [Compile] resolves operator names, so that
+// running a program, once per sample or colour, compares no strings.
+type opcode uint8
 
 const (
-	tokenNumber tokenKind = iota
-	tokenOperator
-	tokenBlock // { ... }
+	opUnknown opcode = iota // an unrecognized name, which fails when executed
+	opNumber
+	opBlock // { ... }
+
+	opIf
+	opIfElse
+	opAdd
+	opSub
+	opMul
+	opDiv
+	opIdiv
+	opMod
+	opNeg
+	opAbs
+	opCeiling
+	opFloor
+	opRound
+	opTruncate
+	opSqrt
+	opSin
+	opCos
+	opAtan
+	opExp
+	opLn
+	opLog
+	opCvi
+	opCvr
+	opDup
+	opExch
+	opPop
+	opCopy
+	opIndex
+	opRoll
+	opEq
+	opNe
+	opGt
+	opGe
+	opLt
+	opLe
+	opAnd
+	opOr
+	opXor
+	opNot
+	opBitshift
+	opTrue
+	opFalse
 )
+
+// operators holds the operator names of ISO 32000-1, 7.10.5, Table 42.
+var operators = map[string]opcode{
+	"if": opIf, "ifelse": opIfElse,
+	"add": opAdd, "sub": opSub, "mul": opMul, "div": opDiv, "idiv": opIdiv, "mod": opMod,
+	"neg": opNeg, "abs": opAbs, "ceiling": opCeiling, "floor": opFloor, "round": opRound,
+	"truncate": opTruncate, "sqrt": opSqrt, "sin": opSin, "cos": opCos, "atan": opAtan,
+	"exp": opExp, "ln": opLn, "log": opLog, "cvi": opCvi, "cvr": opCvr,
+	"dup": opDup, "exch": opExch, "pop": opPop, "copy": opCopy, "index": opIndex, "roll": opRoll,
+	"eq": opEq, "ne": opNe, "gt": opGt, "ge": opGe, "lt": opLt, "le": opLe,
+	"and": opAnd, "or": opOr, "xor": opXor, "not": opNot, "bitshift": opBitshift,
+	"true": opTrue, "false": opFalse,
+}
 
 // Program is a compiled Type 4 PostScript calculator program.
 //
@@ -75,14 +134,17 @@ func (p *Program) Execute(inputs []float64) ([]float64, error) {
 		return nil, fmt.Errorf("%w: %d inputs exceed %d entries", ErrStackOverflow, len(inputs), maxStackDepth)
 	}
 
-	stack := make([]float64, 0, len(inputs)+8)
-	stack = append(stack, inputs...)
-
-	if err := execTokens(p.tokens, &stack); err != nil {
+	// Most programs stay within scratch, so the result, sized to what they
+	// leave, is their only allocation.
+	var scratch [16]float64
+	stack, err := execTokens(p.tokens, append(scratch[:0], inputs...))
+	if err != nil {
 		return nil, err
 	}
 
-	return stack, nil
+	out := make([]float64, len(stack))
+	copy(out, stack)
+	return out, nil
 }
 
 // Execute compiles and evaluates a Type 4 PostScript calculator function in
@@ -139,7 +201,7 @@ func parseTokens(s string, depth int) ([]token, string, error) {
 			if err != nil {
 				return nil, "", err
 			}
-			tokens = append(tokens, token{kind: tokenBlock, block: inner})
+			tokens = append(tokens, token{op: opBlock, block: inner})
 			s = rest
 			continue
 		}
@@ -151,11 +213,13 @@ func parseTokens(s string, depth int) ([]token, string, error) {
 		word := s[:end]
 		s = s[end:]
 
-		if v, err := strconv.ParseFloat(word, 64); err == nil {
-			tokens = append(tokens, token{kind: tokenNumber, num: v})
-		} else {
-			tokens = append(tokens, token{kind: tokenOperator, value: word})
+		tok := token{op: operators[word], value: word}
+		if tok.op == opUnknown {
+			if v, err := strconv.ParseFloat(word, 64); err == nil {
+				tok = token{op: opNumber, num: v}
+			}
 		}
+		tokens = append(tokens, tok)
 	}
 }
 
@@ -166,131 +230,148 @@ func parseTokens(s string, depth int) ([]token, string, error) {
 //   - pdfjs colorspace_atan.pdf: its tint transform compares the atan angle
 //     back to its input, and half the image came out wrong while atan
 //     answered from -180 to 180.
-func execOp(op string, stack *[]float64) error {
-	switch op {
-	case "add":
-		a, b, err := pop2(stack)
+func execOp(tok *token, stack []float64) ([]float64, error) {
+	op := tok.value
+	switch tok.op { //nolint:exhaustive // execTokens runs numbers, blocks and control flow.
+	case opAdd:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, a+b)
+		stack = rest
+		stack = append(stack, a+b)
 
-	case "sub":
-		a, b, err := pop2(stack)
+	case opSub:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, a-b)
+		stack = rest
+		stack = append(stack, a-b)
 
-	case "mul":
-		a, b, err := pop2(stack)
+	case opMul:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, a*b)
+		stack = rest
+		stack = append(stack, a*b)
 
-	case "div":
-		a, b, err := pop2(stack)
+	case opDiv:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		if b == 0 {
-			return fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
+			return nil, fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
 		}
-		*stack = append(*stack, a/b)
+		stack = append(stack, a/b)
 
-	case "idiv":
-		a, b, err := pop2(stack)
+	case opIdiv:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		// Test the truncated divisor: 0.5 is not zero, but truncates to it.
 		divisor := int64(b)
 		if divisor == 0 {
-			return fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
+			return nil, fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
 		}
-		*stack = append(*stack, float64(int64(a)/divisor))
+		stack = append(stack, float64(int64(a)/divisor))
 
-	case "mod":
-		a, b, err := pop2(stack)
+	case opMod:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		// Test the truncated divisor: 0.5 is not zero, but truncates to it.
 		divisor := int64(b)
 		if divisor == 0 {
-			return fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
+			return nil, fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
 		}
-		*stack = append(*stack, float64(int64(a)%divisor))
+		stack = append(stack, float64(int64(a)%divisor))
 
-	case "neg":
-		a, err := pop1(stack)
+	case opNeg:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, -a)
+		stack = rest
+		stack = append(stack, -a)
 
-	case "abs":
-		a, err := pop1(stack)
+	case opAbs:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, math.Abs(a))
+		stack = rest
+		stack = append(stack, math.Abs(a))
 
-	case "ceiling":
-		a, err := pop1(stack)
+	case opCeiling:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, math.Ceil(a))
+		stack = rest
+		stack = append(stack, math.Ceil(a))
 
-	case "floor":
-		a, err := pop1(stack)
+	case opFloor:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, math.Floor(a))
+		stack = rest
+		stack = append(stack, math.Floor(a))
 
-	case "round":
-		a, err := pop1(stack)
+	case opRound:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, math.Round(a))
+		stack = rest
+		stack = append(stack, math.Round(a))
 
-	case "truncate":
-		a, err := pop1(stack)
+	case opTruncate:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, math.Trunc(a))
+		stack = rest
+		stack = append(stack, math.Trunc(a))
 
-	case "sqrt":
-		a, err := pop1(stack)
+	case opSqrt:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, math.Sqrt(a))
+		stack = rest
+		stack = append(stack, math.Sqrt(a))
 
-	case "sin":
-		a, err := pop1(stack)
+	case opSin:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, detmath.Sin(a*math.Pi/180))
+		stack = rest
+		stack = append(stack, detmath.Sin(a*math.Pi/180))
 
-	case "cos":
-		a, err := pop1(stack)
+	case opCos:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, detmath.Cos(a*math.Pi/180))
+		stack = rest
+		stack = append(stack, detmath.Cos(a*math.Pi/180))
 
-	case "atan":
-		num, den, err := pop2(stack)
+	case opAtan:
+		num, den, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		// ISO 32000-1, 7.10.5 takes the operator from the PostScript Language
 		// Reference, whose atan answers in degrees from 0 to 360; math.Atan2
 		// answers from -180 to 180, so a tint transform that compares the
@@ -299,96 +380,103 @@ func execOp(op string, stack *[]float64) error {
 		if angle < 0 {
 			angle += 360
 		}
-		*stack = append(*stack, angle)
+		stack = append(stack, angle)
 
-	case "exp":
-		base, exponent, err := pop2(stack)
+	case opExp:
+		base, exponent, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, detmath.Pow(base, exponent))
+		stack = rest
+		stack = append(stack, detmath.Pow(base, exponent))
 
-	case "ln":
-		a, err := pop1(stack)
+	case opLn:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, detmath.Log(a))
+		stack = rest
+		stack = append(stack, detmath.Log(a))
 
-	case "log":
-		a, err := pop1(stack)
+	case opLog:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, detmath.Log10(a))
+		stack = rest
+		stack = append(stack, detmath.Log10(a))
 
-	case "cvi":
-		a, err := pop1(stack)
+	case opCvi:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, float64(int64(a)))
+		stack = rest
+		stack = append(stack, float64(int64(a)))
 
-	case "cvr":
+	case opCvr:
 		// In Type 4, cvr is a no-op since the stack is all floats.
-		if len(*stack) < 1 {
-			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
+		if len(stack) < 1 {
+			return nil, fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 
-	case "dup":
-		if len(*stack) < 1 {
-			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
+	case opDup:
+		if len(stack) < 1 {
+			return nil, fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
-		*stack = append(*stack, (*stack)[len(*stack)-1])
+		stack = append(stack, stack[len(stack)-1])
 
-	case "exch":
-		n := len(*stack)
+	case opExch:
+		n := len(stack)
 		if n < 2 {
-			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
+			return nil, fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
-		(*stack)[n-1], (*stack)[n-2] = (*stack)[n-2], (*stack)[n-1]
+		stack[n-1], stack[n-2] = stack[n-2], stack[n-1]
 
-	case "pop":
-		if len(*stack) < 1 {
-			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
+	case opPop:
+		if len(stack) < 1 {
+			return nil, fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
-		*stack = (*stack)[:len(*stack)-1]
+		stack = stack[:len(stack)-1]
 
-	case "copy":
-		count, err := pop1(stack)
+	case opCopy:
+		count, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		// Compare as a float before converting: a negative count would slice
 		// past the end, and int() of NaN or a huge value is not a usable
 		// count.
-		if math.IsNaN(count) || count < 0 || count > float64(len(*stack)) {
-			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
+		if math.IsNaN(count) || count < 0 || count > float64(len(stack)) {
+			return nil, fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		n := int(count)
-		*stack = append(*stack, (*stack)[len(*stack)-n:]...)
+		stack = append(stack, stack[len(stack)-n:]...)
 
-	case "index":
-		idx, err := pop1(stack)
+	case opIndex:
+		idx, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		i := int(idx)
-		if i < 0 || len(*stack) <= i {
-			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
+		if i < 0 || len(stack) <= i {
+			return nil, fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
-		*stack = append(*stack, (*stack)[len(*stack)-1-i])
+		stack = append(stack, stack[len(stack)-1-i])
 
-	case "roll":
-		a, b, err := pop2(stack)
+	case opRoll:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		n := int(a)
 		j := int(b)
-		sLen := len(*stack)
+		sLen := len(stack)
 		if n < 0 || sLen < n {
-			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
+			return nil, fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		if n == 0 {
 			break
@@ -400,206 +488,218 @@ func execOp(op string, stack *[]float64) error {
 		if j == 0 {
 			break
 		}
-		sub := (*stack)[sLen-n:]
-		rotated := make([]float64, n)
-		for i := range n {
-			rotated[i] = sub[(i+n-j)%n]
-		}
-		copy(sub, rotated)
+		// Three reversals move the top j entries under the other n-j
+		// without a second buffer.
+		sub := stack[sLen-n:]
+		slices.Reverse(sub)
+		slices.Reverse(sub[:j])
+		slices.Reverse(sub[j:])
 
-	case "eq":
-		a, b, err := pop2(stack)
+	case opEq:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, boolToFloat(a == b))
+		stack = rest
+		stack = append(stack, boolToFloat(a == b))
 
-	case "ne":
-		a, b, err := pop2(stack)
+	case opNe:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, boolToFloat(a != b))
+		stack = rest
+		stack = append(stack, boolToFloat(a != b))
 
-	case "gt":
-		a, b, err := pop2(stack)
+	case opGt:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, boolToFloat(a > b))
+		stack = rest
+		stack = append(stack, boolToFloat(a > b))
 
-	case "ge":
-		a, b, err := pop2(stack)
+	case opGe:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, boolToFloat(a >= b))
+		stack = rest
+		stack = append(stack, boolToFloat(a >= b))
 
-	case "lt":
-		a, b, err := pop2(stack)
+	case opLt:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, boolToFloat(a < b))
+		stack = rest
+		stack = append(stack, boolToFloat(a < b))
 
-	case "le":
-		a, b, err := pop2(stack)
+	case opLe:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, boolToFloat(a <= b))
+		stack = rest
+		stack = append(stack, boolToFloat(a <= b))
 
-	case "and":
-		a, b, err := pop2(stack)
+	case opAnd:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, float64(int64(a)&int64(b)))
+		stack = rest
+		stack = append(stack, float64(int64(a)&int64(b)))
 
-	case "or":
-		a, b, err := pop2(stack)
+	case opOr:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, float64(int64(a)|int64(b)))
+		stack = rest
+		stack = append(stack, float64(int64(a)|int64(b)))
 
-	case "xor":
-		a, b, err := pop2(stack)
+	case opXor:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
-		*stack = append(*stack, float64(int64(a)^int64(b)))
+		stack = rest
+		stack = append(stack, float64(int64(a)^int64(b)))
 
-	case "not":
-		a, err := pop1(stack)
+	case opNot:
+		a, rest, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		if a == 0 {
-			*stack = append(*stack, 1.0)
+			stack = append(stack, 1.0)
 		} else {
-			*stack = append(*stack, 0.0)
+			stack = append(stack, 0.0)
 		}
 
-	case "bitshift":
-		a, b, err := pop2(stack)
+	case opBitshift:
+		a, b, rest, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("op %q: %w", op, err)
+			return nil, fmt.Errorf("op %q: %w", op, err)
 		}
+		stack = rest
 		val := int64(a)
 		shift := int64(b)
 		// A shift of 64 bits or more clears val left and fills it with its
 		// sign right; capping the count first keeps it within a 32-bit uint
 		// and -shift from overflowing.
 		if shift >= 0 {
-			*stack = append(*stack, float64(val<<uint(min(shift, 64)))) //nolint:gosec // fits uint: at most 64.
+			stack = append(stack, float64(val<<uint(min(shift, 64)))) //nolint:gosec // fits uint: at most 64.
 		} else {
-			*stack = append(*stack, float64(val>>uint(-max(shift, -64)))) //nolint:gosec // fits uint: at most 64.
+			stack = append(stack, float64(val>>uint(-max(shift, -64)))) //nolint:gosec // fits uint: at most 64.
 		}
 
-	case "true":
-		*stack = append(*stack, 1.0)
+	case opTrue:
+		stack = append(stack, 1.0)
 
-	case "false":
-		*stack = append(*stack, 0.0)
+	case opFalse:
+		stack = append(stack, 0.0)
 
 	default:
-		return fmt.Errorf("%w: %s", ErrUnknownOperator, op)
+		return nil, fmt.Errorf("%w: %s", ErrUnknownOperator, op)
 	}
 
-	return nil
+	return stack, nil
 }
 
 // execTokens evaluates a token sequence, handling blocks and control flow.
-func execTokens(tokens []token, stack *[]float64) error {
-	var blocks [][]token
+func execTokens(tokens []token, stack []float64) ([]float64, error) {
+	// The two blocks an ifelse takes wait here without allocating.
+	var pending [2][]token
+	blocks := pending[:0]
 
-	for _, tok := range tokens {
-		switch tok.kind {
-		case tokenNumber:
-			*stack = append(*stack, tok.num)
+	for i := range tokens {
+		tok := &tokens[i]
+		switch tok.op { //nolint:exhaustive // execOp runs every other operator.
+		case opNumber:
+			stack = append(stack, tok.num)
 
-		case tokenBlock:
+		case opBlock:
 			blocks = append(blocks, tok.block)
 
-		case tokenOperator:
-			switch tok.value {
-			case "if":
-				if len(blocks) < 1 {
-					return fmt.Errorf("%w: 'if' requires a code block", ErrSyntax)
-				}
-				body := blocks[len(blocks)-1]
-				blocks = blocks[:len(blocks)-1]
+		case opIf:
+			if len(blocks) < 1 {
+				return nil, fmt.Errorf("%w: 'if' requires a code block", ErrSyntax)
+			}
+			body := blocks[len(blocks)-1]
+			blocks = blocks[:len(blocks)-1]
 
-				cond, err := pop1(stack)
-				if err != nil {
-					return fmt.Errorf("popping condition for 'if': %w", err)
+			cond, rest, err := pop1(stack)
+			if err != nil {
+				return nil, fmt.Errorf("popping condition for 'if': %w", err)
+			}
+			stack = rest
+			if cond != 0 {
+				if stack, err = execTokens(body, stack); err != nil {
+					return nil, fmt.Errorf("executing 'if' body: %w", err)
 				}
-				if cond != 0 {
-					if err := execTokens(body, stack); err != nil {
-						return fmt.Errorf("executing 'if' body: %w", err)
-					}
-				}
+			}
 
-			case "ifelse":
-				if len(blocks) < 2 {
-					return fmt.Errorf("%w: 'ifelse' requires two code blocks", ErrSyntax)
-				}
-				falseBody := blocks[len(blocks)-1]
-				trueBody := blocks[len(blocks)-2]
-				blocks = blocks[:len(blocks)-2]
+		case opIfElse:
+			if len(blocks) < 2 {
+				return nil, fmt.Errorf("%w: 'ifelse' requires two code blocks", ErrSyntax)
+			}
+			falseBody := blocks[len(blocks)-1]
+			trueBody := blocks[len(blocks)-2]
+			blocks = blocks[:len(blocks)-2]
 
-				cond, err := pop1(stack)
-				if err != nil {
-					return fmt.Errorf("popping condition for 'ifelse': %w", err)
+			cond, rest, err := pop1(stack)
+			if err != nil {
+				return nil, fmt.Errorf("popping condition for 'ifelse': %w", err)
+			}
+			stack = rest
+			if cond != 0 {
+				if stack, err = execTokens(trueBody, stack); err != nil {
+					return nil, fmt.Errorf("executing 'ifelse' true branch: %w", err)
 				}
-				if cond != 0 {
-					if err := execTokens(trueBody, stack); err != nil {
-						return fmt.Errorf("executing 'ifelse' true branch: %w", err)
-					}
-				} else {
-					if err := execTokens(falseBody, stack); err != nil {
-						return fmt.Errorf("executing 'ifelse' false branch: %w", err)
-					}
+			} else {
+				if stack, err = execTokens(falseBody, stack); err != nil {
+					return nil, fmt.Errorf("executing 'ifelse' false branch: %w", err)
 				}
+			}
 
-			default:
-				if err := execOp(tok.value, stack); err != nil {
-					return err
-				}
+		default:
+			var err error
+			if stack, err = execOp(tok, stack); err != nil {
+				return nil, err
 			}
 		}
 
 		// Checking after every token is enough to bound memory: the stack
 		// holds at most maxStackDepth entries going into any operator, and
 		// no single operator more than doubles it.
-		if len(*stack) > maxStackDepth {
-			return fmt.Errorf("%w: more than %d entries", ErrStackOverflow, maxStackDepth)
+		if len(stack) > maxStackDepth {
+			return nil, fmt.Errorf("%w: more than %d entries", ErrStackOverflow, maxStackDepth)
 		}
 	}
 
-	return nil
+	return stack, nil
 }
 
-func pop1(stack *[]float64) (float64, error) {
-	n := len(*stack)
+// pop1 returns the top of stack and what remains under it.
+func pop1(stack []float64) (float64, []float64, error) {
+	n := len(stack)
 	if n < 1 {
-		return 0, ErrStackUnderflow
+		return 0, nil, ErrStackUnderflow
 	}
-	v := (*stack)[n-1]
-	*stack = (*stack)[:n-1]
-	return v, nil
+	return stack[n-1], stack[:n-1], nil
 }
 
-func pop2(stack *[]float64) (float64, float64, error) {
-	n := len(*stack)
+// pop2 returns the two top entries of stack, the top one second, and what
+// remains under them.
+func pop2(stack []float64) (float64, float64, []float64, error) {
+	n := len(stack)
 	if n < 2 {
-		return 0, 0, ErrStackUnderflow
+		return 0, 0, nil, ErrStackUnderflow
 	}
-	b := (*stack)[n-1]
-	a := (*stack)[n-2]
-	*stack = (*stack)[:n-2]
-	return a, b, nil
+	return stack[n-2], stack[n-1], stack[:n-2], nil
 }
 
 func boolToFloat(b bool) float64 {
