@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -68,15 +69,9 @@ func structBookmarks(t *testing.T, objs []string) []string {
 	return titles
 }
 
-// TestGenerateFromStructTree_NonHeadingCycleTerminates pins the mutual
-// recursion: [walkStructElem] hands /K to [walkStructK], which hands any dict
-// carrying /S back to [walkStructElem].
-//
-// The element is deliberately NOT a heading. [walkStructElem] calls
-// [collectStructText] at the heading branch BEFORE it descends, so a heading
-// element with the same cycle dies inside [collectTextFromK] instead and never
-// reaches this one. Measured before the guard: frames alternating
-// [walkStructK] <-> [walkStructElem] until "fatal error: stack overflow".
+// TestGenerateFromStructTree_NonHeadingCycleTerminates pins the walk that
+// looks for headings on an element that names itself. The element is
+// deliberately NOT a heading, so [collectStructText] never reads it.
 func TestGenerateFromStructTree_NonHeadingCycleTerminates(t *testing.T) {
 	t.Parallel()
 
@@ -89,10 +84,9 @@ func TestGenerateFromStructTree_NonHeadingCycleTerminates(t *testing.T) {
 	})
 }
 
-// TestGenerateFromStructTree_HeadingCycleTerminates pins the OTHER recursion.
-// [collectTextFromK] walks nested /K to gather a heading's text and recursed
-// without a visited set of its own: measured before the guard as frames of
-// [collectTextFromK] alone, never reaching the walk above it.
+// TestGenerateFromStructTree_HeadingCycleTerminates pins the other walk:
+// [collectStructText] gathers the text of a heading that names itself, with a
+// visited set of its own.
 func TestGenerateFromStructTree_HeadingCycleTerminates(t *testing.T) {
 	t.Parallel()
 
@@ -158,4 +152,28 @@ func TestGenerateFromStructTree_SharedKidStillRead(t *testing.T) {
 			t.Errorf("heading %d = %q, want %q", i, got, "Hello")
 		}
 	}
+}
+
+// TestGenerateFromStructTree_DepthCostsNoStack pins that the depth of the
+// structure tree, which the file sets, takes no goroutine stack, in the walk
+// that looks for headings nor in the one that reads the text of the first.
+func TestGenerateFromStructTree_DepthCostsNoStack(t *testing.T) {
+	const depth = 50_000
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+		"<< /K 5 0 R >>",
+		"<< /S /H1 /Pg 3 0 R /K 6 0 R >>",
+	}
+	for range depth {
+		objs = append(objs, fmt.Sprintf("<< /S /Div /K [%d 0 R] >>", len(objs)+2))
+	}
+	objs = append(objs, "<< /S /H2 /K 0 >>")
+	testlimit.Stack(t, 8<<20, func() {
+		titles := structBookmarks(t, objs)
+		if len(titles) != 2 || titles[0] != "Hello" || titles[1] != "Hello" {
+			t.Errorf("titles = %q, want the text of the first heading and of the deepest", titles)
+		}
+	})
 }

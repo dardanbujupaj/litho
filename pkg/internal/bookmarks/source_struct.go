@@ -2,6 +2,7 @@ package bookmarks
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -64,15 +65,7 @@ func GenerateFromStructTree(
 	// Resolve RoleMap if present: non-standard type → standard type.
 	roleMap := resolveRoleMap(ctx, doc, strTree["RoleMap"])
 
-	// Walk the tree and collect heading candidates. visited marks each struct
-	// element by object number: the structure tree is a tree, so a /K entry
-	// reached twice is malformed, and without the set an element naming itself
-	// recurses until the goroutine stack is exhausted. That is a fatal runtime
-	// error, not a panic, so the recover() at Reader.GenerateBookmarks cannot
-	// convert it into an error.
-	var candidates []headingCandidate
-	walkStructElem(ctx, doc, strTree, 0, roleMap, pageRefToNum, mcidTextByPage, opts, make(map[int]bool), &candidates)
-
+	candidates := headingCandidates(ctx, doc, strTree, roleMap, pageRefToNum, mcidTextByPage, opts)
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -88,191 +81,155 @@ func GenerateFromStructTree(
 	return buildBookmarkTree(candidates, levels), nil
 }
 
-// walkStructElem recursively walks a struct element, collecting heading
-// candidates with their inferred page numbers.
-func walkStructElem(
+// structNode is a value of a /K entry a walk has yet to read, and the page its
+// marked content is on unless it names another.
+type structNode struct {
+	obj  ast.PdfObject
+	page int
+}
+
+// structNodes holds the nodes a walk of a structure tree has yet to read, the
+// next one last. The walk keeps its own stack: the file sets the depth of the
+// tree, and a goroutine stack that runs out ends the process, which no recover
+// catches.
+type structNodes struct {
+	nodes []structNode
+	// visited marks each node by object number: the structure tree is a tree,
+	// so a /K entry reached twice is malformed, and an element that names
+	// itself would never end. A direct dictionary carries no object number and
+	// cannot name itself, so it needs no mark.
+	visited map[int]bool
+}
+
+// next returns the next value of the tree in its order, resolved, and false
+// when none is left. An array is read as the values it holds.
+func (n *structNodes) next(ctx context.Context, doc *document.Document) (structNode, bool) {
+	for len(n.nodes) > 0 && ctx.Err() == nil {
+		node := n.nodes[len(n.nodes)-1]
+		n.nodes = n.nodes[:len(n.nodes)-1]
+		if document.VisitedBefore(node.obj, n.visited) {
+			continue
+		}
+		resolved, err := document.ResolveObject(ctx, doc, node.obj)
+		if err != nil {
+			continue
+		}
+		kids, isArray := resolved.(ast.PdfArray)
+		if !isArray {
+			return structNode{obj: resolved, page: node.page}, true
+		}
+		for _, kid := range slices.Backward(kids) {
+			n.nodes = append(n.nodes, structNode{obj: kid, page: node.page})
+		}
+	}
+	return structNode{}, false
+}
+
+// add puts the kids of an element before the nodes left.
+func (n *structNodes) add(kids ast.PdfObject, page int) {
+	n.nodes = append(n.nodes, structNode{obj: kids, page: page})
+}
+
+// pageOf returns the page the /Pg of a structure tree dictionary names, and
+// inherited when it names none.
+func pageOf(dict ast.PdfDict, inherited int, pageRefToNum map[ast.PdfIndirectRef]int) int {
+	if ref, ok := dict["Pg"].(ast.PdfIndirectRef); ok {
+		if num, ok := pageRefToNum[ref]; ok {
+			return num
+		}
+	}
+	return inherited
+}
+
+// headingCandidates returns the headings of the structure tree root in its
+// order, with their inferred page numbers.
+func headingCandidates(
 	ctx context.Context,
 	doc *document.Document,
-	elem ast.PdfDict,
-	currentPage int,
+	root ast.PdfDict,
 	roleMap map[string]string,
 	pageRefToNum map[ast.PdfIndirectRef]int,
 	mcidTextByPage map[int]map[int]string,
 	opts Options,
-	visited map[int]bool,
-	out *[]headingCandidate,
-) {
-	if err := ctx.Err(); err != nil {
-		return
-	}
-
-	// Inherit page reference from /Pg if present.
-	if pgObj, ok := elem["Pg"]; ok {
-		if ref, ok := pgObj.(ast.PdfIndirectRef); ok {
-			if num, ok := pageRefToNum[ref]; ok {
-				currentPage = num
-			}
+) []headingCandidate {
+	var out []headingCandidate
+	left := structNodes{visited: make(map[int]bool)}
+	left.add(root["K"], pageOf(root, 0, pageRefToNum))
+	for node, ok := left.next(ctx, doc); ok; node, ok = left.next(ctx, doc) {
+		// MCR and OBJR dictionaries have no /S and are not elements.
+		elem, isDict := node.obj.(ast.PdfDict)
+		if _, hasS := elem["S"]; !isDict || !hasS {
+			continue
 		}
-	}
+		page := pageOf(elem, node.page, pageRefToNum)
 
-	// Determine structure type, remapping non-standard via RoleMap.
-	sType := ""
-	if sObj, ok := elem["S"]; ok {
-		if name, ok := sObj.(ast.PdfName); ok {
+		// The structure type, a non-standard one remapped via RoleMap.
+		sType := ""
+		if name, ok := elem["S"].(ast.PdfName); ok {
 			sType = string(name)
 		}
-	}
-	if mapped, ok := roleMap[sType]; ok && mapped != "" {
-		sType = mapped
-	}
-
-	// Check if this is a heading.
-	if level, isHeading := headingTypes[sType]; isHeading && level <= opts.MaxDepth {
-		text := collectStructText(ctx, doc, elem, currentPage, pageRefToNum, mcidTextByPage)
-		text = normalizeTitle(text, opts.MaxTitleLength)
-		if text != "" && currentPage > 0 {
-			*out = append(*out, headingCandidate{
-				text:     text,
-				fontSize: float64(-level), // repurpose to carry level
-				pageNum:  currentPage,
-			})
+		if mapped := roleMap[sType]; mapped != "" {
+			sType = mapped
+		}
+		if level, isHeading := headingTypes[sType]; isHeading && level <= opts.MaxDepth {
+			text := collectStructText(ctx, doc, elem["K"], page, pageRefToNum, mcidTextByPage)
+			text = normalizeTitle(text, opts.MaxTitleLength)
+			if text != "" && page > 0 {
+				out = append(out, headingCandidate{
+					text:     text,
+					fontSize: float64(-level), // repurpose to carry level
+					pageNum:  page,
+				})
+			}
+		}
+		if kids, ok := elem["K"]; ok {
+			left.add(kids, page)
 		}
 	}
-
-	// Recurse into children.
-	if kObj, ok := elem["K"]; ok {
-		walkStructK(ctx, doc, kObj, currentPage, roleMap, pageRefToNum, mcidTextByPage, opts, visited, out)
-	}
+	return out
 }
 
-// walkStructK handles the /K array which may contain dicts, refs, integers
-// (MCIDs), or nested arrays.
-func walkStructK(
-	ctx context.Context,
-	doc *document.Document,
-	kObj ast.PdfObject,
-	currentPage int,
-	roleMap map[string]string,
-	pageRefToNum map[ast.PdfIndirectRef]int,
-	mcidTextByPage map[int]map[int]string,
-	opts Options,
-	visited map[int]bool,
-	out *[]headingCandidate,
-) {
-	// Every walkStructElem call below the root arrives through here, so marking
-	// the reference at this point is what ends a cycle. A direct dictionary
-	// carries no object number and cannot name itself, so it needs no mark.
-	if ref, ok := kObj.(ast.PdfIndirectRef); ok {
-		if visited[ref.ObjectNum] {
-			return
-		}
-		visited[ref.ObjectNum] = true
-	}
-
-	resolved, err := document.ResolveObject(ctx, doc, kObj)
-	if err != nil {
-		return
-	}
-
-	switch v := resolved.(type) {
-	case ast.PdfArray:
-		for _, kid := range v {
-			walkStructK(ctx, doc, kid, currentPage, roleMap, pageRefToNum, mcidTextByPage, opts, visited, out)
-		}
-	case ast.PdfDict:
-		// If it has /S, it's a struct element. Recurse.
-		if _, hasS := v["S"]; hasS {
-			walkStructElem(ctx, doc, v, currentPage, roleMap, pageRefToNum, mcidTextByPage, opts, visited, out)
-		}
-		// MCR / OBJR dicts don't have /S and aren't struct elements.
-	}
-}
-
-// collectStructText walks the subtree rooted at elem and concatenates all
-// text from referenced MCIDs.
+// collectStructText walks the subtree of the /K entry kids and concatenates
+// all text from referenced MCIDs.
 func collectStructText(
 	ctx context.Context,
 	doc *document.Document,
-	elem ast.PdfDict,
+	kids ast.PdfObject,
 	currentPage int,
 	pageRefToNum map[ast.PdfIndirectRef]int,
 	mcidTextByPage map[int]map[int]string,
 ) string {
-	// A fresh visited set per heading. Sharing the walk's would make a kid that
-	// two elements legitimately reference readable for the first heading only,
-	// which is why widgetFieldRoot keeps two sets rather than one.
 	var sb strings.Builder
-	collectTextFromK(ctx, doc, elem["K"], currentPage, pageRefToNum, mcidTextByPage, make(map[int]bool), &sb)
-	return sb.String()
-}
-
-func collectTextFromK(
-	ctx context.Context,
-	doc *document.Document,
-	kObj ast.PdfObject,
-	currentPage int,
-	pageRefToNum map[ast.PdfIndirectRef]int,
-	mcidTextByPage map[int]map[int]string,
-	visited map[int]bool,
-	sb *strings.Builder,
-) {
-	if kObj == nil {
-		return
-	}
-	// This walk is reached from walkStructElem BEFORE the descent, so a heading
-	// whose /K names itself exhausts the stack here and never reaches the
-	// walkStructElem/walkStructK cycle at all. Separate recursion, separate set.
-	if ref, ok := kObj.(ast.PdfIndirectRef); ok {
-		if visited[ref.ObjectNum] {
-			return
-		}
-		visited[ref.ObjectNum] = true
-	}
-	resolved, err := document.ResolveObject(ctx, doc, kObj)
-	if err != nil {
-		return
-	}
-
-	switch v := resolved.(type) {
-	case ast.PdfInt:
-		// Direct MCID on the current page.
-		if text, ok := mcidTextByPage[currentPage][intconv.Clamp(v)]; ok {
+	add := func(page int, mcid ast.PdfInt) {
+		if text, ok := mcidTextByPage[page][intconv.Clamp(mcid)]; ok {
 			if sb.Len() > 0 {
 				sb.WriteByte(' ')
 			}
 			sb.WriteString(text)
 		}
-	case ast.PdfDict:
-		// MCR, OBJR, or nested struct elem.
-		pg := currentPage
-		if pgObj, ok := v["Pg"]; ok {
-			if ref, ok := pgObj.(ast.PdfIndirectRef); ok {
-				if num, ok := pageRefToNum[ref]; ok {
-					pg = num
-				}
+	}
+	// A fresh visited set per heading. Sharing the walk's would make a kid that
+	// two elements legitimately reference readable for the first heading only,
+	// which is why widgetFieldRoot keeps two sets rather than one.
+	left := structNodes{visited: make(map[int]bool)}
+	left.add(kids, currentPage)
+	for node, ok := left.next(ctx, doc); ok; node, ok = left.next(ctx, doc) {
+		switch v := node.obj.(type) {
+		case ast.PdfInt:
+			// Direct MCID on the current page.
+			add(node.page, v)
+		case ast.PdfDict:
+			// MCR, OBJR, or nested struct elem.
+			page := pageOf(v, node.page, pageRefToNum)
+			if mcid, ok := v["MCID"].(ast.PdfInt); ok {
+				add(page, mcid)
 			}
-		}
-
-		if mcidObj, ok := v["MCID"]; ok {
-			if mcid, ok := mcidObj.(ast.PdfInt); ok {
-				if text, ok := mcidTextByPage[pg][intconv.Clamp(mcid)]; ok {
-					if sb.Len() > 0 {
-						sb.WriteByte(' ')
-					}
-					sb.WriteString(text)
-				}
+			if nested, ok := v["K"]; ok {
+				left.add(nested, page)
 			}
-		}
-
-		// Recurse into nested /K.
-		if subK, ok := v["K"]; ok {
-			collectTextFromK(ctx, doc, subK, pg, pageRefToNum, mcidTextByPage, visited, sb)
-		}
-	case ast.PdfArray:
-		for _, item := range v {
-			collectTextFromK(ctx, doc, item, currentPage, pageRefToNum, mcidTextByPage, visited, sb)
 		}
 	}
+	return sb.String()
 }
 
 // resolveRoleMap extracts the /RoleMap dictionary from a StructTreeRoot.
