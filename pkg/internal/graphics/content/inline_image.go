@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
@@ -332,7 +333,7 @@ func (e *InlineImageEnds) End(ctx context.Context, idEnd int, dict ast.PdfDict) 
 // keyword ends at idEnd: past the white-space byte that follows ID (ISO
 // 32000-1, 8.9.7), when one does.
 func (r *inlineImages) dataStart(idEnd int) int {
-	if idEnd < len(r.data) && isVeraPDFSpace(r.data[idEnd]) {
+	if idEnd < len(r.data) && lexer.IsWhitespace(r.data[idEnd]) {
 		return idEnd + 1
 	}
 	return idEnd
@@ -362,7 +363,7 @@ func (r *inlineImages) scan(ctx context.Context, start int, length dataLength) (
 		if (j-from)%inlineImageCheckInterval == 0 && ctx.Err() != nil {
 			return len(data), nil
 		}
-		if data[j] != 'E' || data[j+1] != 'I' || !isVeraPDFSpace(data[j+2]) {
+		if data[j] != 'E' || data[j+1] != 'I' || !lexer.IsWhitespace(data[j+2]) {
 			continue
 		}
 		c := r.check(ctx, j+2)
@@ -393,7 +394,7 @@ func (r *inlineImages) scan(ctx context.Context, start int, length dataLength) (
 func (r *inlineImages) check(ctx context.Context, pos int) eiCheck {
 	data := r.data
 	q := pos
-	for q < len(data) && isVeraPDFSpace(data[q]) {
+	for q < len(data) && lexer.IsWhitespace(data[q]) {
 		q++
 	}
 	if q == len(data) || data[q] != '%' {
@@ -407,7 +408,7 @@ func (r *inlineImages) check(ctx context.Context, pos int) eiCheck {
 	}
 	from := q
 	for q < len(data) {
-		if isVeraPDFSpace(data[q]) {
+		if lexer.IsWhitespace(data[q]) {
 			q++
 			continue
 		}
@@ -481,7 +482,7 @@ func (r *inlineImages) token(ctx context.Context, pos, q int) eiCheck {
 // null, true, false or BI.
 func (r *inlineImages) word(q int) string {
 	end := q
-	for end < len(r.data) && !isVeraPDFSpace(r.data[end]) && !isDelimiter(r.data[end]) {
+	for end < len(r.data) && !lexer.IsWhitespace(r.data[end]) && !isDelimiter(r.data[end]) {
 		end++
 	}
 	return string(r.data[q:end])
@@ -496,7 +497,7 @@ func (r *inlineImages) operator(q int) string {
 	end := q
 	for end < len(data) {
 		c := data[end]
-		if isVeraPDFSpace(c) || c == '[' || c == ']' || c == '<' || c == '(' || c == '/' || c >= '0' && c <= '9' {
+		if lexer.IsWhitespace(c) || c == '[' || c == ']' || c == '<' || c == '(' || c == '/' || c >= '0' && c <= '9' {
 			break
 		}
 		end++
@@ -547,16 +548,6 @@ func inlineDataLength(dict ast.PdfDict) dataLength {
 		return dataLength{n: int64(n), set: true}
 	}
 	return dataLength{}
-}
-
-// isVeraPDFSpace reports whether c is white space (ISO 32000-1, 7.2.2,
-// Table 1).
-func isVeraPDFSpace(c byte) bool {
-	switch c {
-	case 0, '\t', '\n', '\f', '\r', ' ':
-		return true
-	}
-	return false
 }
 
 // isDelimiter reports whether c is a delimiter (ISO 32000-1, 7.2.2, Table 2).

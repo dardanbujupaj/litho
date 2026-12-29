@@ -259,30 +259,20 @@ func inlineDataSpan(data []byte, idEnd, end int) ByteRange {
 		return ByteRange{}
 	}
 	start := idEnd
-	if start < end && isContentWhiteSpace(data[start]) {
+	if start < end && lexer.IsWhitespace(data[start]) {
 		start++
 	}
 	stop := end
-	for stop > start && isContentWhiteSpace(data[stop-1]) {
+	for stop > start && lexer.IsWhitespace(data[stop-1]) {
 		stop--
 	}
 	if stop-start >= len("EI") && string(data[stop-len("EI"):stop]) == "EI" {
 		stop -= len("EI")
-		if stop > start && isContentWhiteSpace(data[stop-1]) {
+		if stop > start && lexer.IsWhitespace(data[stop-1]) {
 			stop--
 		}
 	}
 	return ByteRange{Start: start, End: stop}
-}
-
-// isContentWhiteSpace reports whether c is white space (ISO 32000-1, 7.2.2,
-// Table 1).
-func isContentWhiteSpace(c byte) bool {
-	switch c {
-	case 0, '\t', '\n', '\f', '\r', ' ':
-		return true
-	}
-	return false
 }
 
 // endsReading reports whether tok, read where an operand or an operator

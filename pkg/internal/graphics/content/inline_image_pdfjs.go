@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 )
 
 // PDF.js reads these many bytes past an EI to tell the end of the data of an
@@ -452,7 +453,7 @@ func (lx *pdfjsLexer) skip() bool {
 			comment = c != '\n' && c != '\r'
 		case c == '%':
 			comment = true
-		case !isVeraPDFSpace(c):
+		case !lexer.IsWhitespace(c):
 			return true
 		}
 	}
@@ -521,7 +522,7 @@ func (lx *pdfjsLexer) token() (pdfjsTokenKind, []byte) {
 // regular moves past the run of bytes that are neither white space nor a
 // delimiter, which ends a name and a command.
 func (lx *pdfjsLexer) regular() {
-	for lx.i < len(lx.b) && !isVeraPDFSpace(lx.b[lx.i]) && !isDelimiter(lx.b[lx.i]) {
+	for lx.i < len(lx.b) && !lexer.IsWhitespace(lx.b[lx.i]) && !isDelimiter(lx.b[lx.i]) {
 		lx.i++
 	}
 }
