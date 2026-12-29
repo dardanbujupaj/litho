@@ -13,10 +13,11 @@ import (
 
 // Cache loads the fonts of one document once each, keyed by the object
 // number of their dictionary, so a page that selects a font a thousand times
-// parses its program once. The programs the cached fonts hold count against
-// the document's font program budget, [limits.MaxFontProgCacheBytes]:
-// a load that would pass it empties the cache first, and a font whose program
-// alone passes it is loaded for each request and never kept.
+// parses its program once. What the cached fonts hold, their programs above
+// all, counts against [limits.MaxFontProgCacheBytes], apart from the
+// document's own cache of decoded programs: a load that would pass it empties
+// the cache first, and a font that alone passes it is loaded for each request
+// and never kept.
 //
 // A Cache is safe for concurrent use.
 type Cache struct {
@@ -71,7 +72,7 @@ func (c *Cache) Font(ctx context.Context, fontObj ast.PdfObject) (*Font, error) 
 	}
 	size := int64(0)
 	if font != nil {
-		size = int64(font.size())
+		size = font.size()
 	}
 	limit := limits.MaxFontProgCacheBytes(c.doc.Limits())
 	if size > limit {

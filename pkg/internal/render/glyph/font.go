@@ -174,13 +174,30 @@ func (f *Font) WMode() int {
 	return f.metrics.WMode
 }
 
-// size is the byte length of the program the font holds, which the cache
-// budget counts.
-func (f *Font) size() int {
+// What a font holds beside its program, in bytes, for [Font.size].
+const (
+	// fontBytes is the Font itself: most of it is the 256 glyph names of a
+	// simple font's encoding.
+	fontBytes = 5 << 10
+	// cmapEntryBytes is one entry of a map of [sfntTables], its share of the
+	// map's free slots included.
+	cmapEntryBytes = 20
+)
+
+// size estimates the bytes the font holds, which the cache budget counts: its
+// program, and what it read of it and of the font dictionary. A file repeats a
+// font dictionary, over one program and one /CIDToGIDMap stream, for a few
+// bytes each.
+func (f *Font) size() int64 {
+	n := int64(fontBytes) + 2*int64(len(f.cidToGID))
 	if f.prog == nil {
-		return 0
+		return n
 	}
-	return f.prog.size()
+	n += int64(f.prog.size())
+	if t := f.prog.sfnt(); t != nil {
+		n += cmapEntryBytes * int64(len(t.unicode)+len(t.symbol)+len(t.mac))
+	}
+	return n
 }
 
 // Load reads the font dictionary fontObj, an indirect reference or a direct
