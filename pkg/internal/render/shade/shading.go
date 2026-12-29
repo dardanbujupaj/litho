@@ -2,6 +2,7 @@ package shade
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -19,7 +20,8 @@ const maxComponents = 32
 
 // rampSize is the number of samples a one-input shading function is
 // tabulated at. Evaluating the function once per pixel would cost a function
-// call, an allocation and a colour conversion per pixel; the table costs them
+// call, an allocation and a colour conversion per pixel. The table costs the
+// call and the allocation rampSize times, in [New], and the conversion
 // rampSize times per paint. Linear interpolation between samples reproduces a
 // smooth function to well under one 8-bit level, and blurs a step in a
 // stitched function over 1/1023 of the parametric span, under one pixel for
@@ -86,8 +88,15 @@ type patch struct {
 // for types 4 to 7 (ISO 32000-1, 8.7.4.5, Table 78). components resolves the
 // shading's /ColorSpace.
 //
-// A mesh's vertex data is read here, and again by each paint when it passes
-// [maxMeshValues].
+// It returns [ErrUnsupportedType] for a /ShadingType absent or outside 1 to
+// 7, and [ErrMalformed] for entries that are missing, of the wrong type or
+// mutually inconsistent. An error of components, of a /Function or of the
+// mesh stream keeps its cause.
+//
+// A mesh's vertex data is read here. One of more than [maxMeshValues] values
+// is read again by each paint: the Shading then keeps doc, which must stay
+// readable while it is painted, and the paint returns the errors of that
+// read.
 func New(ctx context.Context, doc *document.Document, obj ast.PdfObject, components ComponentsFunc) (*Shading, error) {
 	resolved, err := document.ResolveObject(ctx, doc, obj)
 	if err != nil {
@@ -151,14 +160,20 @@ func New(ctx context.Context, doc *document.Document, obj ast.PdfObject, compone
 func (s *Shading) readCommon(ctx context.Context, doc *document.Document, dict ast.PdfDict) error {
 	if bg, present := dict["Background"]; present {
 		vals, err := numbers(ctx, doc, bg)
-		if err != nil || len(vals) != s.ncomp {
+		if err != nil {
+			return fmt.Errorf("%w: /Background: %w", ErrMalformed, err)
+		}
+		if len(vals) != s.ncomp {
 			return fmt.Errorf("%w: /Background holds %d values for %d components", ErrMalformed, len(vals), s.ncomp)
 		}
 		s.background = vals
 	}
 	if box, present := dict["BBox"]; present {
 		vals, err := numbers(ctx, doc, box)
-		if err != nil || len(vals) != 4 {
+		if err != nil {
+			return fmt.Errorf("%w: /BBox: %w", ErrMalformed, err)
+		}
+		if len(vals) != 4 {
 			return fmt.Errorf("%w: /BBox is not a rectangle", ErrMalformed)
 		}
 		s.bbox = geom.Rect{
@@ -225,16 +240,22 @@ func (s *Shading) initFunctionBased(ctx context.Context, doc *document.Document,
 	s.domain = [4]float64{0, 1, 0, 1}
 	if d, present := dict["Domain"]; present {
 		vals, err := numbers(ctx, doc, d)
-		if err != nil || len(vals) != 4 {
-			return fmt.Errorf("%w: /Domain holds 4 numbers", ErrMalformed)
+		if err != nil {
+			return fmt.Errorf("%w: /Domain: %w", ErrMalformed, err)
+		}
+		if len(vals) != 4 {
+			return fmt.Errorf("%w: /Domain holds %d numbers, want 4", ErrMalformed, len(vals))
 		}
 		copy(s.domain[:], vals)
 	}
 	s.matrix = geom.Identity
 	if m, present := dict["Matrix"]; present {
 		vals, err := numbers(ctx, doc, m)
-		if err != nil || len(vals) != 6 {
-			return fmt.Errorf("%w: /Matrix holds 6 numbers", ErrMalformed)
+		if err != nil {
+			return fmt.Errorf("%w: /Matrix: %w", ErrMalformed, err)
+		}
+		if len(vals) != 6 {
+			return fmt.Errorf("%w: /Matrix holds %d numbers, want 6", ErrMalformed, len(vals))
 		}
 		copy(s.matrix[:], vals)
 	}
@@ -253,7 +274,10 @@ func (s *Shading) initGradient(ctx context.Context, doc *document.Document, dict
 		want = 6
 	}
 	vals, err := numbers(ctx, doc, dict["Coords"])
-	if err != nil || len(vals) != want {
+	if err != nil {
+		return fmt.Errorf("%w: /Coords: %w", ErrMalformed, err)
+	}
+	if len(vals) != want {
 		return fmt.Errorf("%w: /Coords holds %d numbers, want %d", ErrMalformed, len(vals), want)
 	}
 	copy(s.coords[:], vals)
@@ -264,15 +288,21 @@ func (s *Shading) initGradient(ctx context.Context, doc *document.Document, dict
 	s.t0, s.t1 = 0, 1
 	if d, present := dict["Domain"]; present {
 		dom, err := numbers(ctx, doc, d)
-		if err != nil || len(dom) != 2 {
-			return fmt.Errorf("%w: /Domain holds 2 numbers", ErrMalformed)
+		if err != nil {
+			return fmt.Errorf("%w: /Domain: %w", ErrMalformed, err)
+		}
+		if len(dom) != 2 {
+			return fmt.Errorf("%w: /Domain holds %d numbers, want 2", ErrMalformed, len(dom))
 		}
 		s.t0, s.t1 = dom[0], dom[1]
 	}
 	if e, present := dict["Extend"]; present {
 		arr, err := document.ResolveArray(ctx, doc, e)
-		if err != nil || len(arr) != 2 {
-			return fmt.Errorf("%w: /Extend holds 2 booleans", ErrMalformed)
+		if err != nil {
+			return fmt.Errorf("%w: /Extend: %w", ErrMalformed, err)
+		}
+		if len(arr) != 2 {
+			return fmt.Errorf("%w: /Extend holds %d booleans, want 2", ErrMalformed, len(arr))
 		}
 		for i, v := range arr {
 			b, err := document.ResolveBool(ctx, doc, v)
@@ -293,7 +323,7 @@ func (s *Shading) buildRamp(lo, hi float64) error {
 	for i := range rampSize {
 		in[0] = lo + (hi-lo)*float64(i)/float64(rampSize-1)
 		if err := s.evalFuncs(in, s.ramp[i*s.ncomp:(i+1)*s.ncomp]); err != nil {
-			return fmt.Errorf("tabulating shading function at t=%g: %w", in[0], err)
+			return fmt.Errorf("tabulating at t=%g: %w", in[0], err)
 		}
 	}
 	return nil
@@ -331,7 +361,7 @@ func (s *Shading) ColorSpace() ast.PdfObject { return s.cs }
 func (s *Shading) Components() int { return s.ncomp }
 
 // Background returns the /Background colour, and false when the shading
-// has none.
+// has none. The slice is the caller's.
 func (s *Shading) Background() ([]float64, bool) {
 	return append([]float64(nil), s.background...), s.background != nil
 }
@@ -340,10 +370,11 @@ func (s *Shading) Background() ([]float64, bool) {
 // none.
 func (s *Shading) BBox() (geom.Rect, bool) { return s.bbox, s.hasBBox }
 
-// numbers resolves obj as an array of numbers.
+// numbers resolves obj as an array of numbers. Its errors name no sentinel
+// of this package: the caller adds [ErrMalformed] and the entry.
 func numbers(ctx context.Context, doc *document.Document, obj ast.PdfObject) ([]float64, error) {
 	if obj == nil {
-		return nil, fmt.Errorf("%w: absent number array", ErrMalformed)
+		return nil, errors.New("absent number array")
 	}
 	arr, err := document.ResolveArray(ctx, doc, obj)
 	if err != nil {
@@ -357,7 +388,7 @@ func numbers(ctx context.Context, doc *document.Document, obj ast.PdfObject) ([]
 		}
 		n, isNum := document.Number(resolved)
 		if !isNum {
-			return nil, fmt.Errorf("%w: array holds a non-number %T", ErrMalformed, resolved)
+			return nil, fmt.Errorf("array holds a non-number %T", resolved)
 		}
 		out = append(out, n)
 	}

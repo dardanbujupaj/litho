@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
@@ -25,15 +26,17 @@ const pointBytes = 6
 
 // maxDashEntries caps the dash array of a synthesised border. Anti-DoS guard,
 // not spec-mandated: ISO 32000-1, 12.5.4 shows dash arrays of one to three
-// numbers, and poppler 26.09.0 reads at most 10.
+// numbers, and poppler 26.09.0 reads at most 10. A longer array is not usable
+// ([readDash]): a /BS dashed with one dashes [3], and a /Border with one draws
+// solid.
 const maxDashEntries = 16
 
 // maxSquiggleSteps caps the zig-zag segments of one /Squiggly quadrilateral.
 // Anti-DoS guard, not spec-mandated: the zig-zag steps 2 units, so a crafted
 // quadrilateral a billion units wide would loop a billion times; past the
-// cap the step widens. 1<<12 steps cover a line 8192 units long, wider than
-// the largest page ISO 32000-1, Annex C allows (14400 units, where a squiggle
-// that long is a texture, not a mark).
+// cap the step widens. 1<<12 steps of 2 units cover a line 8192 units long. A
+// longer one, as a page of the 14400 units ISO 32000-1, Annex C allows can
+// hold, is a texture, not a mark.
 const maxSquiggleSteps = 1 << 12
 
 // ctxCheckPoints is how many numbers [readNumbers] reads between context
@@ -377,11 +380,7 @@ func synthGeometry(ctx context.Context, doc *document.Document, dict ast.PdfDict
 	}
 	var p geom.Path
 	if subtype == "Square" {
-		p.MoveTo(box.Min)
-		p.LineTo(geom.Point{X: box.Max.X, Y: box.Min.Y})
-		p.LineTo(box.Max)
-		p.LineTo(geom.Point{X: box.Min.X, Y: box.Max.Y})
-		p.Close()
+		p = rectPath(box)
 	} else {
 		c := geom.Point{X: (box.Min.X + box.Max.X) / 2, Y: (box.Min.Y + box.Max.Y) / 2}
 		ellipse(&p, c, (box.Max.X-box.Min.X)/2, (box.Max.Y-box.Min.Y)/2)
@@ -606,12 +605,11 @@ func synthLink(ctx context.Context, doc *document.Document, dict ast.PdfDict, re
 		return d, false
 	}
 	var p geom.Path
-	p.MoveTo(rect.Min)
-	p.LineTo(geom.Point{X: rect.Max.X, Y: rect.Min.Y})
-	if !b.underline {
-		p.LineTo(rect.Max)
-		p.LineTo(geom.Point{X: rect.Min.X, Y: rect.Max.Y})
-		p.Close()
+	if b.underline {
+		p.MoveTo(rect.Min)
+		p.LineTo(geom.Point{X: rect.Max.X, Y: rect.Min.Y})
+	} else {
+		p = rectPath(rect)
 	}
 	d.add(p, paintStroke)
 	return d, true
@@ -676,8 +674,8 @@ func (d *drawing) ending(frame geom.Matrix, style ast.PdfName, tip geom.Point, s
 	case "Butt":
 		polygon(false, at(x, y+h), at(x, y-h))
 	case "Slash":
-		// A short line through the tip, 30 degrees clockwise from the
-		// perpendicular (Table 176).
+		// A short line through the tip, about 27 degrees clockwise from the
+		// perpendicular, for the 30 of Table 176.
 		off := float64(h * detmath.Cos(math.Pi/3))
 		polygon(false, at(x-off, y-h), at(x+off, y+h))
 	}
@@ -888,8 +886,8 @@ func appendPoint(c []byte, p geom.Point) []byte {
 	return appendNum(c, p.Y)
 }
 
-// appendNum writes v with at most four decimals, a hundredth of a pixel at
-// 2400 dpi.
+// appendNum writes v with at most four decimals, finer than a hundredth of a
+// pixel at 2400 dpi.
 func appendNum(c []byte, v float64) []byte {
 	return strconv.AppendFloat(c, math.Round(v*1e4)/1e4, 'f', -1, 64)
 }
@@ -984,7 +982,8 @@ func readBorder(ctx context.Context, doc *document.Document, dict ast.PdfDict) b
 }
 
 // readDash reads a dash array (ISO 32000-1, 8.4.3.6): nil, a solid line,
-// when it is not numbers, holds a negative one, or is all zeros.
+// when it is not numbers, holds more than [maxDashEntries] of them or a
+// negative one, or is all zeros.
 func readDash(ctx context.Context, doc *document.Document, obj ast.PdfObject) []float64 {
 	v, ok := readNumbers(ctx, doc, obj, maxDashEntries)
 	if !ok || len(v) == 0 {
@@ -1061,7 +1060,7 @@ func readNumber(ctx context.Context, doc *document.Document, obj ast.PdfObject, 
 		return def
 	}
 	f, ok := document.Number(r)
-	if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+	if !ok || !numeric.Finite(f) {
 		return def
 	}
 	return f
@@ -1087,7 +1086,7 @@ func readNumbers(ctx context.Context, doc *document.Document, obj ast.PdfObject,
 			return nil, false
 		}
 		f, ok := document.Number(r)
-		if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+		if !ok || !numeric.Finite(f) {
 			return nil, false
 		}
 		out[i] = f

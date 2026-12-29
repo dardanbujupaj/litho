@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
@@ -21,9 +22,11 @@ import (
 // maxPatchGrid caps the cells per patch side, and maxPatchCells the cells
 // over the whole mesh: a file can declare a patch spanning the page or
 // hundreds of thousands of patches, and the grid of each grows with the
-// square of its size. Anti-DoS, not spec-mandated: ISO 32000-1, 8.7.4.5.7
-// leaves the subdivision to the renderer. 64 cells per side is 16 pixels
-// per cell on a 1024-pixel patch; 1<<22 cells is 8 million triangles.
+// square of its size. A patch keeps at least one cell, so a mesh of more
+// than maxPatchCells patches draws one for each. Anti-DoS, not
+// spec-mandated: ISO 32000-1, 8.7.4.5.7 leaves the subdivision to the
+// renderer. 64 cells per side is 16 pixels per cell on a 1024-pixel patch;
+// 1<<22 cells is 8 million triangles.
 //
 // # Corpus evidence
 //
@@ -35,20 +38,23 @@ const (
 	maxPatchCells   = 1 << 22
 )
 
-// checkCtxPixels is how many pixels a mesh rasterises between context
-// checks. Mesh rasterisation costs the sum of its triangles' areas, which
-// a file can make large with overlapping triangles: the deadline the caller
-// sets through ctx is what bounds it.
+// checkCtxPixels is how many pixels a mesh rasterises, or scans to colour
+// one of its parts, between context checks. Mesh rasterisation costs the sum
+// of its triangles' areas, which a file can make large with overlapping
+// triangles: [meshOverdraw] bounds the pixels, and the deadline the caller
+// sets through ctx the time.
 const checkCtxPixels = 1 << 16
 
 // meshOverdraw bounds the pixels a mesh may visit while it is rasterised. A
 // triangle costs the pixels of its bounding box inside the paint area, so a file
 // can make one paint cost the area many times over with overlapping or sliver
 // triangles, and a deadline is the only other bound. The budget is
-// meshOverdraw times the pixels of the area the mesh reaches, and never less
-// than [Target.MaxVisits]; past it painting fails with [ErrTooLarge]. Anti-DoS,
-// not spec-mandated: ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8 put no bound on the
-// overlap of a mesh's primitives.
+// meshOverdraw times the pixels of the buffer's area, and never less than
+// [Target.MaxVisits]; past it painting fails with [ErrTooLarge]. The area is
+// what the mesh reaches inside the clip, or the whole clip where a background
+// is painted and for a mesh read in parts. Anti-DoS, not spec-mandated: ISO
+// 32000-1, 8.7.4.5.5 to 8.7.4.5.8 put no bound on the overlap of a mesh's
+// primitives.
 //
 // A mesh that tiles its area visits each pixel about twice, the bounding box
 // of a triangle being twice its area, and a patch mesh's cells, four pixels
@@ -142,7 +148,8 @@ const (
 // device space. /Background is ignored, as Table 78 requires of sh; /BBox
 // clips.
 //
-// A singular toDevice paints nothing.
+// A singular toDevice paints nothing. An inconsistent t returns [ErrTarget],
+// and a mesh that visits its pixels too often [ErrTooLarge].
 func (s *Shading) Paint(ctx context.Context, t Target, toDevice geom.Matrix) error {
 	return s.paint(ctx, t, toDevice, false)
 }
@@ -449,10 +456,10 @@ func (p *painter) rampAt(t float64) (r, g, b float32) {
 // meshBuffer records, per pixel of the paint area, which triangle or patch
 // covers its centre last and where: barycentric weights (a, b) of a
 // triangle's second and third vertices, or the (u, v) of a patch. Colours
-// are resolved once per pixel after every primitive is drawn, so a pixel
-// covered twice is converted and composited once. exact marks the pixels a
-// primitive covers, not only reaches ([patchSeamReach]): a reach never
-// takes a pixel from the primitive covering it.
+// are resolved after every primitive is drawn, or after each part of a mesh
+// read in parts, and a pixel covered twice is composited once. exact marks
+// the pixels a primitive covers, not only reaches ([patchSeamReach]): a reach
+// never takes a pixel from the primitive covering it.
 type meshBuffer struct {
 	area    region
 	w       int
@@ -548,6 +555,11 @@ func (p *painter) paintLong(ctx context.Context, buf *meshBuffer, r *meshReader)
 			return err
 		}
 		for i, prim := range buf.prim {
+			if i%checkCtxPixels == 0 {
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("painting shading mesh: %w", err)
+				}
+			}
 			if prim < 0 {
 				continue
 			}
@@ -607,20 +619,11 @@ func (p *painter) meshDeviceBounds() (region, bool) {
 
 // pixelSpan returns the pixels of within whose centres r can contain.
 func pixelSpan(r geom.Rect, within region) region {
-	clampTo := func(v float64, lo, hi int) int {
-		switch {
-		case math.IsNaN(v) || v < float64(lo):
-			return lo
-		case v > float64(hi):
-			return hi
-		}
-		return int(v)
-	}
 	return region{
-		x0: clampTo(math.Ceil(r.Min.X-0.5), within.x0, within.x1),
-		y0: clampTo(math.Ceil(r.Min.Y-0.5), within.y0, within.y1),
-		x1: clampTo(math.Floor(r.Max.X-0.5)+1, within.x0, within.x1),
-		y1: clampTo(math.Floor(r.Max.Y-0.5)+1, within.y0, within.y1),
+		x0: numeric.ClampInt(math.Ceil(r.Min.X-0.5), within.x0, within.x1),
+		y0: numeric.ClampInt(math.Ceil(r.Min.Y-0.5), within.y0, within.y1),
+		x1: numeric.ClampInt(math.Floor(r.Max.X-0.5)+1, within.x0, within.x1),
+		y1: numeric.ClampInt(math.Floor(r.Max.Y-0.5)+1, within.y0, within.y1),
 	}
 }
 
@@ -631,7 +634,7 @@ func pixelSpan(r geom.Rect, within region) region {
 // triangle's bounding box, grown by reach, inside the area.
 func (mb *meshBuffer) triangle(ctx context.Context, d [3]geom.Point, attr [3][2]float32, prim int32, reach float64) error {
 	area := float64((d[1].X-d[0].X)*(d[2].Y-d[0].Y)) - float64((d[2].X-d[0].X)*(d[1].Y-d[0].Y))
-	if area == 0 || math.IsNaN(area) || math.IsInf(area, 0) {
+	if area == 0 || !numeric.Finite(area) {
 		return nil
 	}
 	var path geom.Path

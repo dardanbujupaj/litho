@@ -39,8 +39,8 @@ type meshParams struct {
 	decode    []float64 // xmin xmax ymin ymax, then one pair per value
 }
 
-// mesh is the geometry of a mesh, or of the part of it a [meshReader] returns.
-// Each vertex or patch corner owns nvals values in colors.
+// mesh is the geometry of a mesh, or of the part of it a [meshReader] reads
+// into it. Each vertex or patch corner has nvals values in colors.
 type mesh struct {
 	points  []geom.Point
 	colors  []float64
@@ -48,8 +48,8 @@ type mesh struct {
 	patches []patch
 }
 
-// longMesh is a mesh of more than [maxMeshValues] values, which each paint
-// reads from its stream.
+// longMesh is a mesh that one part of [maxMeshValues] values does not end,
+// which each paint reads from its stream.
 type longMesh struct {
 	params meshParams
 	// decode returns the vertex data.
@@ -101,7 +101,10 @@ func (s *Shading) initMesh(ctx context.Context, doc *document.Document, dict ast
 	if s.funcs != nil {
 		p.nvals = 1
 	}
-	if p.decode, err = numbers(ctx, doc, dict["Decode"]); err != nil || len(p.decode) < 4+2*p.nvals {
+	if p.decode, err = numbers(ctx, doc, dict["Decode"]); err != nil {
+		return fmt.Errorf("%w: /Decode: %w", ErrMalformed, err)
+	}
+	if len(p.decode) < 4+2*p.nvals {
 		return fmt.Errorf("%w: /Decode holds %d numbers, want %d", ErrMalformed, len(p.decode), 4+2*p.nvals)
 	}
 	p.decode = p.decode[:4+2*p.nvals]
@@ -130,8 +133,9 @@ func (s *Shading) initMesh(ctx context.Context, doc *document.Document, dict ast
 	return nil
 }
 
-// readMesh reads the vertex data of a mesh shading, and keeps the mesh unless it
-// holds more than limit values.
+// readMesh reads the vertex data of a mesh shading. It keeps the mesh when the
+// first part, of at most limit values, ends it. Otherwise it sets long, and
+// reads a patch mesh to its end to count the patches.
 func (s *Shading) readMesh(ctx context.Context, data []byte, p meshParams, limit int) error {
 	r := newMeshReader(data, p, limit)
 	m := &mesh{}
@@ -327,6 +331,11 @@ func (mr *meshReader) lattice(ctx context.Context, m *mesh) error {
 	}
 	for y := range n - 1 {
 		for x := range cols - 1 {
+			if len(m.tris)%checkCtxEvery == 0 {
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("reading lattice mesh: %w", err)
+				}
+			}
 			at := int32(y*cols + x)   //nolint:gosec // a vertex of the part, at most maxMeshValues
 			below := at + int32(cols) //nolint:gosec // as above
 			m.tris = append(m.tris, [3]int32{at, at + 1, below}, [3]int32{at + 1, below + 1, below})

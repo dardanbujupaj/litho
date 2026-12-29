@@ -68,7 +68,7 @@ func (ic icon) pushPin() {
 	ic.polyline(false, [2]float64{11, 11}, [2]float64{4.5, 4.5})
 }
 
-// paperclip draws an upright paper clip: three straight runs joined by
+// paperclip draws an upright paper clip: four straight runs joined by
 // half-turns.
 func (ic icon) paperclip() {
 	var p geom.Path

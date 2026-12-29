@@ -12,11 +12,14 @@ var (
 	// /PatternType other than 2.
 	ErrUnsupportedType = errors.New("shade: unsupported shading type")
 
-	// ErrTooLarge indicates a mesh whose primitives visit more pixels than
-	// [Target.MaxVisits] allows.
+	// ErrTooLarge indicates a mesh whose primitives visit, in one paint, more
+	// pixels than both [Target.MaxVisits] and [meshOverdraw] times the pixels
+	// of the area painted.
 	ErrTooLarge = errors.New("shade: shading too large")
 
 	// ErrTarget indicates a paint target the caller built inconsistently: no
-	// canvas, no converter, or a mask whose size differs from the canvas.
+	// canvas, no converter, a [Target.ClipRect] that leaves the canvas, or a
+	// mask whose size differs from ClipRect, or from the canvas when ClipRect
+	// is empty.
 	ErrTarget = errors.New("shade: invalid paint target")
 )

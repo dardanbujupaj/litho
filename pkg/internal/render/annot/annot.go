@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
@@ -29,9 +29,10 @@ type Options struct {
 	Mode Mode
 
 	// Synthesize builds an appearance for an annotation that has no
-	// appearance stream, for the subtypes whose appearance ISO 32000-1
-	// defines from the dictionary alone (see [Appearance.Synthesized]).
-	// Without it such an annotation is skipped with [ReasonNoAppearance].
+	// appearance stream, or one that cannot be placed ([PlacesAppearance]),
+	// where [Collect] can draw it from the dictionary (see
+	// [Appearance.Synthesized]). Without it the first is skipped with
+	// [ReasonNoAppearance] and the second with [ReasonBadForm].
 	Synthesize bool
 }
 
@@ -65,8 +66,9 @@ type Appearance struct {
 	// Subtype is the annotation's /Subtype.
 	Subtype ast.PdfName
 
-	// State is the /AS name that selected Stream from a subdictionary, empty
-	// when /AP /N is a stream.
+	// State is the appearance state that selects from the /AP /N
+	// subdictionary: the /AS name, or without one the only state there is,
+	// else Off. It is empty when /AP /N is no subdictionary.
 	State ast.PdfName
 
 	// Stream is the appearance stream, a form XObject.
@@ -75,7 +77,8 @@ type Appearance struct {
 	// StreamRef is Stream's reference, zero when it is written directly.
 	StreamRef ast.PdfIndirectRef
 
-	// Resources is the stream's /Resources, nil when it has none.
+	// Resources is the stream's /Resources, nil when it has none or it does
+	// not read.
 	Resources ast.PdfDict
 
 	// PageResources reports that the stream has no /Resources entry. ISO
@@ -86,7 +89,8 @@ type Appearance struct {
 	// BBox is the form's /BBox, normalised, in form space.
 	BBox geom.Rect
 
-	// FormMatrix is the form's /Matrix, the identity when absent.
+	// FormMatrix is the form's /Matrix, the identity when it is absent or
+	// not six finite numbers.
 	FormMatrix geom.Matrix
 
 	// Rect is the annotation's /Rect, normalised, in default user space.
@@ -111,10 +115,11 @@ type Appearance struct {
 	// absent (8.11.3.3).
 	FormOC ast.PdfObject
 
-	// Synthesized reports that the file holds no appearance stream for the
-	// annotation and Stream is one [Collect] built from its dictionary, as
-	// [Options.Synthesize] asks. Stream then draws in default user space:
-	// FormMatrix and A are the identity, and BBox covers the drawing.
+	// Synthesized reports that the file holds no appearance stream that can
+	// be placed for the annotation and Stream is one [Collect] built from its
+	// dictionary, as [Options.Synthesize] asks. Stream then draws in default
+	// user space: FormMatrix and A are the identity, and BBox covers the
+	// drawing.
 	Synthesized bool
 }
 
@@ -148,10 +153,12 @@ const (
 	ReasonClosedPopup
 
 	// ReasonNoAppearance is an annotation with no normal appearance stream
-	// for its state.
+	// for its state and, under [Options.Synthesize], none [Collect] can
+	// build. Under that option a stream that cannot be placed counts as none.
 	ReasonNoAppearance
 
-	// ReasonBadForm is an appearance stream that lacks a usable /BBox.
+	// ReasonBadForm is an appearance stream that lacks a usable /BBox,
+	// without [Options.Synthesize].
 	ReasonBadForm
 )
 
@@ -442,6 +449,9 @@ func normalAppearance(ctx context.Context, doc *document.Document, dict ast.PdfD
 // neither drawn nor given a box: the annotation is read as one with no
 // appearance, which a viewer that builds field appearances builds afresh.
 //
+// A done ctx can make it report false for a stream that can be placed: check
+// ctx.Err after.
+//
 // # Corpus evidence
 //
 //   - pdfjs bug1847733.pdf: sixteen rating radio buttons whose off
@@ -492,7 +502,7 @@ func readRect(ctx context.Context, doc *document.Document, obj ast.PdfObject) (g
 	var v [4]float64
 	for i, e := range arr {
 		f, ok := document.Number(e)
-		if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+		if !ok || !numeric.Finite(f) {
 			return geom.Rect{}, false
 		}
 		v[i] = f
@@ -522,7 +532,7 @@ func readMatrix(ctx context.Context, doc *document.Document, obj ast.PdfObject) 
 			return geom.Identity
 		}
 		f, ok := document.Number(r)
-		if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+		if !ok || !numeric.Finite(f) {
 			return geom.Identity
 		}
 		m[i] = f
@@ -549,7 +559,7 @@ func algorithm81(bbox geom.Rect, formMatrix geom.Matrix, rect geom.Rect) geom.Ma
 		box.Max.X, box.Max.Y = max(box.Max.X, p.X), max(box.Max.Y, p.Y)
 	}
 	w, h := box.Max.X-box.Min.X, box.Max.Y-box.Min.Y
-	if w == 0 || h == 0 || math.IsNaN(w) || math.IsNaN(h) || math.IsInf(w, 0) || math.IsInf(h, 0) {
+	if w == 0 || h == 0 || !numeric.Finite(w) || !numeric.Finite(h) {
 		return geom.Matrix{1, 0, 0, 1, rect.Min.X, rect.Min.Y}
 	}
 	sx := (rect.Max.X - rect.Min.X) / w
@@ -564,6 +574,9 @@ func algorithm81(bbox geom.Rect, formMatrix geom.Matrix, rect geom.Rect) geom.Ma
 // invoking the form with Do, which applies the form's own /Matrix. It returns
 // false when rect or the form's /BBox is not a rectangle of four finite
 // numbers: [Collect] draws no such appearance.
+//
+// A done ctx can make it return false, or the identity in place of the form's
+// /Matrix: check ctx.Err after.
 func Placement(ctx context.Context, doc *document.Document, rect ast.PdfObject, form ast.PdfDict) (geom.Matrix, bool) {
 	r, ok := readRect(ctx, doc, rect)
 	if !ok {

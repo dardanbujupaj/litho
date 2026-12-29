@@ -20,10 +20,12 @@ import (
 // frame. A FreeText that holds text is drawn from /DA's font, which needs a
 // font: it is not synthesised.
 func synthFreeText(ctx context.Context, doc *document.Document, dict ast.PdfDict, rect geom.Rect) (drawing, bool) {
-	if contents, err := document.ResolveObject(ctx, doc, dict["Contents"]); err == nil {
-		if s, ok := contents.(ast.PdfString); ok && len(document.DecodePdfString(s)) > 0 {
-			return drawing{}, false
-		}
+	contents, err := document.ResolveObject(ctx, doc, dict["Contents"])
+	if err != nil {
+		doc.Logger.Debug("unreadable FreeText /Contents, reading it as empty", slog.Any("err", err))
+	}
+	if s, ok := contents.(ast.PdfString); ok && len(document.DecodePdfString(s)) > 0 {
+		return drawing{}, false
 	}
 	b := readBorder(ctx, doc, dict)
 	d := drawing{
@@ -60,7 +62,10 @@ func frame(d *drawing, rect geom.Rect) bool {
 // black when it sets none.
 func daColour(ctx context.Context, doc *document.Document, obj ast.PdfObject) []float64 {
 	da, err := document.ResolveString(ctx, doc, obj)
-	if err != nil || len(da) == 0 {
+	if err != nil {
+		doc.Logger.Debug("unreadable annotation /DA, reading the colour as black", slog.Any("err", err))
+	}
+	if len(da) == 0 {
 		return black
 	}
 	fields := strings.Fields(string(da))
@@ -83,6 +88,7 @@ func daColour(ctx context.Context, doc *document.Document, obj ast.PdfObject) []
 		for j := range n {
 			v, err := strconv.ParseFloat(fields[i-n+j], 64)
 			if err != nil {
+				doc.Logger.Debug("unreadable /DA colour operand, skipping its operator", slog.Any("err", err))
 				ok = false
 				break
 			}
@@ -102,7 +108,10 @@ func daColour(ctx context.Context, doc *document.Document, obj ast.PdfObject) []
 // an icon draw glyphs or a mark a font gives: they are not synthesised.
 func synthWidget(ctx context.Context, doc *document.Document, dict ast.PdfDict, rect geom.Rect) (drawing, bool) {
 	mk, err := document.ResolveDict(ctx, doc, dict["MK"])
-	if err != nil || mk == nil {
+	if err != nil {
+		doc.Logger.Debug("unreadable widget /MK, drawing no box", slog.Any("err", err))
+	}
+	if mk == nil {
 		return drawing{}, false
 	}
 	if rect.Max.X <= rect.Min.X || rect.Max.Y <= rect.Min.Y || !widgetShowsBoxAlone(ctx, doc, dict, mk) {
@@ -116,11 +125,14 @@ func synthWidget(ctx context.Context, doc *document.Document, dict ast.PdfDict, 
 // box is width by height from the origin, the box the widget dict's /MK
 // states ([widgetBox]), and inset, how far its border reaches inside the box,
 // 0 for none. The content is nil when /MK paints nothing. A generated field
-// appearance paints it under the value, as the renderer paints it for a field
-// with no appearance, so both draw one box.
+// appearance paints it under the value, as the renderer paints it for a widget
+// with no appearance whose field shows nothing else, so both draw one box.
 func WidgetBoxContent(ctx context.Context, doc *document.Document, dict ast.PdfDict, width, height float64) (content []byte, inset float64) {
 	mk, err := document.ResolveDict(ctx, doc, dict["MK"])
-	if err != nil || mk == nil || width <= 0 || height <= 0 {
+	if err != nil {
+		doc.Logger.Debug("unreadable widget /MK, painting no box", slog.Any("err", err))
+	}
+	if mk == nil || width <= 0 || height <= 0 {
 		return nil, 0
 	}
 	d, inset := widgetBox(ctx, doc, dict, mk, geom.Rect{Max: geom.Point{X: width, Y: height}})
@@ -221,7 +233,11 @@ func circleMark(ctx context.Context, doc *document.Document, dict, mk ast.PdfDic
 	if ff&buttonPush != 0 {
 		return false
 	}
-	if ca, err := document.ResolveString(ctx, doc, mk["CA"]); err == nil && len(ca) > 0 {
+	ca, err := document.ResolveString(ctx, doc, mk["CA"])
+	if err != nil {
+		doc.Logger.Debug("unreadable widget /MK /CA, reading it as absent", slog.Any("err", err))
+	}
+	if len(ca) > 0 {
 		return ca[0] == circleMarkCode
 	}
 	return ff&buttonRadio != 0
@@ -278,10 +294,11 @@ func roundWidgetBox(d drawing, b border, background []float64, rect geom.Rect) (
 // CircleMarkPath returns the path operators of the dot a check box or radio
 // button that is on shows when its mark is the circle ([circleMark]), in a
 // form whose box is width by height from the origin, and false when its mark
-// is another one. Acrobat draws that mark as a disc, not as the ZapfDingbats
-// glyph, centred on the box, its radius half of what the round box leaves
-// inside its border: the border's width, twice it for a beveled or inset one,
-// whether or not /BC strokes it. The size /DA sets plays no part.
+// is another one or the box leaves no room for the dot. Acrobat draws that
+// mark as a disc, not as the ZapfDingbats glyph, centred on the box, its radius
+// half of what the round box leaves inside its border: the border's width,
+// twice it for a beveled or inset one, whether or not /BC strokes it. The size
+// /DA sets plays no part.
 //
 // # Corpus evidence
 //
@@ -291,6 +308,8 @@ func roundWidgetBox(d drawing, b border, background []float64, rect geom.Rect) (
 func CircleMarkPath(ctx context.Context, doc *document.Document, dict ast.PdfDict, width, height float64) ([]byte, bool) {
 	mk, err := document.ResolveDict(ctx, doc, dict["MK"])
 	if err != nil {
+		// Not logged: [WidgetBoxContent], which a generated appearance runs
+		// first, logs an unreadable /MK.
 		mk = nil
 	}
 	if width <= 0 || height <= 0 || !circleMark(ctx, doc, dict, mk) {
@@ -415,7 +434,10 @@ func widgetShowsBoxAlone(ctx context.Context, doc *document.Document, dict, mk a
 			return true
 		}
 		state, err := document.ResolveName(ctx, doc, dict["AS"])
-		if err != nil || state == "" {
+		if err != nil {
+			doc.Logger.Debug("unreadable widget /AS, reading the button's /V", slog.Any("err", err))
+		}
+		if state == "" {
 			if state, err = document.ResolveName(ctx, doc, value); err != nil {
 				doc.Logger.Debug("unreadable button /V, reading the button as off", slog.Any("err", err))
 			}
@@ -435,9 +457,11 @@ func inheritedFieldEntries(ctx context.Context, doc *document.Document, dict ast
 	seen := make(map[int]bool)
 	for depth := 0; depth <= fieldname.MaxTreeDepth && node != nil; depth++ {
 		if fieldType == "" {
-			if ft, err := document.ResolveName(ctx, doc, node["FT"]); err == nil {
-				fieldType = ft
+			ft, err := document.ResolveName(ctx, doc, node["FT"])
+			if err != nil {
+				doc.Logger.Debug("unreadable field /FT, reading it as absent", slog.Any("err", err))
 			}
+			fieldType = ft
 		}
 		if v, ok := node["V"]; ok && value == nil {
 			value = v
@@ -459,6 +483,7 @@ func inheritedFieldEntries(ctx context.Context, doc *document.Document, dict ast
 func fieldShowsValue(ctx context.Context, doc *document.Document, value ast.PdfObject) bool {
 	resolved, err := document.ResolveObject(ctx, doc, value)
 	if err != nil {
+		doc.Logger.Debug("unreadable field /V, reading the field as empty", slog.Any("err", err))
 		return false
 	}
 	switch v := resolved.(type) {

@@ -105,8 +105,8 @@ func luminance(c []float64) float64 {
 	return 1
 }
 
-// icon draws the symbol of a Text annotation's icon into d, in a square of
-// noteIconSize units whose lower-left corner is origin.
+// icon draws the symbol of a Text or FileAttachment annotation's icon into d,
+// in a square of noteIconSize units whose lower-left corner is origin.
 type icon struct {
 	d      *drawing
 	origin geom.Point
