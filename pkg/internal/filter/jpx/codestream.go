@@ -160,7 +160,9 @@ type tile struct {
 	index  int
 	header header
 	// roi holds the RGN shifts of the components the tile's header gives one.
-	roi  map[int]int
+	roi map[int]int
+	// data is a slice of the parsed bytes when one tile-part holds it all:
+	// read it, never write into it.
 	data []byte
 	// packetHeaders holds the packet headers carried by PPM or PPT marker
 	// segments (T.800, A.7.4 and A.7.5), or nil when they are in data.
@@ -194,7 +196,8 @@ func segmentBody(b []byte, off int) ([]byte, int, error) {
 }
 
 // parseCodestream parses a codestream: its main header, then each tile-part
-// until the EOC marker (T.800, A.3).
+// until the EOC marker (T.800, A.3). The codestream's tiles keep slices of b,
+// which must not change while it is in use.
 func parseCodestream(b []byte) (*codestream, error) {
 	if len(b) < 4 || binary.BigEndian.Uint16(b) != 0xFF4F || binary.BigEndian.Uint16(b[2:]) != markerSIZ {
 		return nil, fmt.Errorf("%w: codestream does not start with SOC and SIZ", ErrMalformed)
@@ -806,6 +809,13 @@ func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM 
 		}
 		*ppmData = (*ppmData)[4+n:]
 	}
-	t.data = append(t.data, b[pos:end]...)
+	if len(t.data) == 0 {
+		// Left in b, not copied: a single-tile image is often one tile-part,
+		// nearly all of the codestream. Clipped, a second part copies it out
+		// rather than write over the bytes that follow.
+		t.data = slices.Clip(b[pos:end])
+	} else {
+		t.data = append(t.data, b[pos:end]...)
+	}
 	return end, nil
 }

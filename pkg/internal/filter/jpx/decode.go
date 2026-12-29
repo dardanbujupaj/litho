@@ -90,7 +90,8 @@ type Component struct {
 // Decode decodes a JP2 file, or a bare codestream, and returns its image with
 // every component's samples. maxSamples caps them as [Describe] says. It fails
 // with the errors of Describe, those of the coded data, which wrap the same
-// sentinels, or that of ctx.
+// sentinels, or that of ctx. The image keeps slices of data, as that of
+// Describe does.
 //
 // Decode is safe for concurrent use: it keeps no state between calls.
 func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) {
@@ -115,7 +116,8 @@ func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) 
 // Describe reads a JP2 file, or a bare codestream, without decoding its
 // samples. The image it returns has components whose Samples are nil, and the
 // colour specification and channels [Decode] would give; [Image.Render]
-// decodes it.
+// decodes it. The image keeps slices of data, which must not change while it
+// is in use.
 //
 // maxSamples caps the samples of the image, summed over its components, and
 // the values [Image.Render] returns; [DefaultMaxSamples] is the cap of the
