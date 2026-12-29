@@ -367,18 +367,12 @@ func (d *decoder) growPage(height int64) error {
 	if height <= int64(d.page.Height) {
 		return nil
 	}
-	limit := d.budget.byteCap()
+	limit := min(d.budget.byteCap(), maxAllocBytes)
 	height = min(height, limit+1)
 	if bitmapExceeds(int64(d.page.Width), height, limit) {
 		return fmt.Errorf("%w: bitmap of %dx%d pixels exceeds %d bytes", ErrTooLarge, d.page.Width, height, limit)
 	}
-	grown, err := newBitmap(d.page.Width, intconv.Clamp(height))
-	if err != nil {
-		return err
-	}
-	grown.fill(d.defaultPixel)
-	copy(grown.Data, d.page.Data)
-	d.page = grown
+	d.page.grow(intconv.Clamp(height), d.defaultPixel)
 	return nil
 }
 

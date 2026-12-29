@@ -144,6 +144,19 @@ func (b *Bitmap) fill(v uint32) {
 	}
 }
 
+// grow adds rows of pixels v, which is 0 or 1, until b has height of them. The
+// caller has checked the size of the grown bitmap. The rows are appended, so a
+// bitmap that grows a row at a time is not copied for each.
+func (b *Bitmap) grow(height int, v uint32) {
+	n := len(b.Data)
+	b.Data = append(b.Data, make([]byte, b.Stride*height-n)...) // fits int: at most maxAllocBytes, which the caller checks
+	b.Height = height
+	if v != 0 {
+		added := Bitmap{Data: b.Data[n:]}
+		added.fill(v)
+	}
+}
+
 // combination operators, ITU-T T.88, 7.4.1.5. The page default operator of
 // 7.4.8.5 uses the first four values.
 const (
