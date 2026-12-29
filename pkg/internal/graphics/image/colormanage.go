@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"maps"
 	"slices"
@@ -522,26 +523,36 @@ func outputIntentTransform(ctx context.Context, doc *document.Document, key, com
 // the /OutputIntents array obj whose destination profile describes
 // components components.
 func outputIntentsProfile(ctx context.Context, doc *document.Document, obj ast.PdfObject, components int, intent icc.Intent) *icc.Transform {
-	intents, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil {
-		doc.Logger.Debug("resolving /OutputIntents", slog.Any("err", err))
-		return nil
-	}
-	for _, obj := range intents {
-		dict, err := document.ResolveDict(ctx, doc, obj)
-		if err != nil || dict == nil {
-			doc.Logger.Debug("resolving output intent", slog.Any("err", err))
-			continue
-		}
-		profile, ok := dict["DestOutputProfile"]
-		if !ok {
-			continue
-		}
+	for profile := range destinationProfiles(ctx, doc, obj) {
 		if t := profileTransform(ctx, doc, profile, components, intent); t != nil {
 			return t
 		}
 	}
 	return nil
+}
+
+// destinationProfiles yields the /DestOutputProfile of each output intent of
+// the /OutputIntents array obj, in order, as the entry holds it: a reference
+// to an ICC profile stream in a well-formed file. An intent without one, or
+// that does not read, is passed over, and an obj that is no array yields none.
+func destinationProfiles(ctx context.Context, doc *document.Document, obj ast.PdfObject) iter.Seq[ast.PdfObject] {
+	return func(yield func(ast.PdfObject) bool) {
+		intents, err := document.ResolveArray(ctx, doc, obj)
+		if err != nil {
+			doc.Logger.Debug("resolving /OutputIntents", slog.Any("err", err))
+			return
+		}
+		for _, entry := range intents {
+			dict, err := document.ResolveDict(ctx, doc, entry)
+			if err != nil || dict == nil {
+				doc.Logger.Debug("resolving output intent", slog.Any("err", err))
+				continue
+			}
+			if profile, ok := dict["DestOutputProfile"]; ok && !yield(profile) {
+				return
+			}
+		}
+	}
 }
 
 // colorCacheBits sizes the table a [converter] remembers colours in: 4096
