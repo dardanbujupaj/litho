@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // emptyBoundingBox represents an uninitialized bounding box. It uses
@@ -811,7 +812,8 @@ func handleTextSpacingNextLineShow(_ context.Context, m *Machine, state *State, 
 
 func handleTextRenderingMode(_ context.Context, _ *Machine, state *State, op content.Operation) {
 	if len(op.Operands) == 1 {
-		state.Text.Tmode = int(document.Float(op.Operands[0]))
+		// Go leaves a float past int to the platform, so it is bounded first.
+		state.Text.Tmode = numeric.ClampInt(document.Float(op.Operands[0]), math.MinInt, math.MaxInt)
 	}
 }
 
