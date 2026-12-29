@@ -11,20 +11,40 @@ type tagTree struct {
 
 // tagLevel is one level of a tag tree.
 type tagLevel struct {
-	w     int
-	low   []int
-	known []bool
+	w int
+	// nodes holds one int a node: the lower bound of its value while that is
+	// open, and the complement of the value, which is negative, once known.
+	nodes []int
 }
 
-func newTagTree(w, h int) *tagTree {
-	t := &tagTree{}
-	for {
-		t.levels = append(t.levels, tagLevel{w: w, low: make([]int, w*h), known: make([]bool, w*h)}) // fits int: w*h <= maxCodeBlocks, charged by the caller, and no level is larger than the leaves
-		if w == 1 && h == 1 {
-			return t
-		}
-		w, h = (w+1)/2, (h+1)/2
+// newTagTrees returns n tag trees over w x h leaves, their levels in one array
+// and the nodes above all their leaves in another, so that a tree costs few
+// allocations however deep it is. The leaves of a tree have an array of their
+// own: with them in the shared one, some sizes round up to a larger allocation.
+// Each level is cut to its own length, so an index past it fails rather than
+// reach the next one.
+func newTagTrees(w, h, n int) []tagTree {
+	depth, above := 1, 0
+	for lw, lh := w, h; lw > 1 || lh > 1; depth++ {
+		lw, lh = (lw+1)/2, (lh+1)/2
+		above += lw * lh // fits int: the levels above add about as much as the leaves at most, and w*h <= maxCodeBlocks, charged by the caller
 	}
+	trees := make([]tagTree, n)
+	levels := make([]tagLevel, n*depth) // fits int: n is 2 at most and depth a bit count
+	upper := make([]int, n*above)       // fits int: n is 2 at most
+	for i := range trees {
+		t := &trees[i]
+		t.levels, levels = levels[:depth:depth], levels[depth:]
+		t.levels[0] = tagLevel{w: w, nodes: make([]int, w*h)} // fits int: w*h <= maxCodeBlocks, charged by the caller
+		lw, lh := w, h
+		for l := 1; l < depth; l++ {
+			lw, lh = (lw+1)/2, (lh+1)/2
+			size := lw * lh // fits int: no level is larger than the leaves
+			t.levels[l] = tagLevel{w: lw, nodes: upper[:size:size]}
+			upper = upper[size:]
+		}
+	}
+	return trees
 }
 
 // bitSource supplies the bits of a packet header.
@@ -41,25 +61,26 @@ func (t *tagTree) decode(src bitSource, x, y, threshold int) (int, bool, error) 
 	low := 0
 	for l := len(t.levels) - 1; l >= 0; l-- {
 		lv := &t.levels[l]
-		i := (y>>l)*lv.w + x>>l
-		if lv.low[i] < low {
-			lv.low[i] = low
+		n := &lv.nodes[(y>>l)*lv.w+x>>l]
+		// A known value is already at least its parent's.
+		if *n >= 0 {
+			*n = max(*n, low)
 		}
-		for !lv.known[i] && lv.low[i] < threshold {
+		for *n >= 0 && *n < threshold {
 			b, err := src.bit()
 			if err != nil {
 				return 0, false, err
 			}
 			if b == 1 {
-				lv.known[i] = true
+				*n = ^*n
 			} else {
-				lv.low[i]++
+				*n++
 			}
 		}
-		low = lv.low[i]
-		if !lv.known[i] || low >= threshold {
+		if *n >= 0 || ^*n >= threshold {
 			return 0, false, nil
 		}
+		low = ^*n
 	}
 	return low, true, nil
 }

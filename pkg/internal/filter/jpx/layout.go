@@ -258,8 +258,8 @@ func layoutPrecinct(res *resolution, r, k int, budget *blockBudget, alloc bool) 
 				lblock: 3,
 			}
 		}
-		pb.inclusion = newTagTree(pb.w, pb.h)
-		pb.zeroPlanes = newTagTree(pb.w, pb.h)
+		trees := newTagTrees(pb.w, pb.h, 2)
+		pb.inclusion, pb.zeroPlanes = &trees[0], &trees[1]
 	}
 	return nil
 }
