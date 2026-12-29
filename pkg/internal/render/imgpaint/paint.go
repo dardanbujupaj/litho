@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	"math"
 
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
@@ -348,13 +349,10 @@ func deviceBounds(m geom.Matrix, canvas image.Rectangle) (x0, y0, x1, y1 int) {
 		minX, maxX = min(minX, d.X), max(maxX, d.X)
 		minY, maxY = min(minY, d.Y), max(maxY, d.Y)
 	}
-	// Clamped in floating point first: a corner far off the canvas would
-	// overflow the conversion to int.
-	clampTo := func(v float64, lo, hi int) int {
-		return int(min(max(v, float64(lo)), float64(hi))) - lo
-	}
-	return clampTo(math.Floor(minX), canvas.Min.X, canvas.Max.X), clampTo(math.Floor(minY), canvas.Min.Y, canvas.Max.Y),
-		clampTo(math.Ceil(maxX), canvas.Min.X, canvas.Max.X), clampTo(math.Ceil(maxY), canvas.Min.Y, canvas.Max.Y)
+	minX, minY, maxX, maxY = math.Floor(minX), math.Floor(minY), math.Ceil(maxX), math.Ceil(maxY)
+	at, end := canvas.Min, canvas.Max
+	return numeric.ClampInt(minX, at.X, end.X) - at.X, numeric.ClampInt(minY, at.Y, end.Y) - at.Y,
+		numeric.ClampInt(maxX, at.X, end.X) - at.X, numeric.ClampInt(maxY, at.Y, end.Y) - at.Y
 }
 
 func clamp01(v float32) float32 {
