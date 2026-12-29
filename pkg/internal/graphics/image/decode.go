@@ -131,35 +131,30 @@ func unpackSamples(data []byte, width, height, samplesPerPixel, bpc int, scale b
 			bpc, len(data), need)
 	}
 
-	out := make([]byte, 0, size)
+	out := make([]byte, size)
 
 	if bpc == 16 {
 		// The high byte alone: this decoder and its /Decode tables are 8-bit,
 		// so the low byte has nowhere to land.
 		for y := range height {
-			row := data[y*rowBytes : (y+1)*rowBytes]
-			for i := range perRow {
-				out = append(out, row[i*2])
+			dst, row := out[y*perRow:(y+1)*perRow], data[y*rowBytes:(y+1)*rowBytes]
+			for i := range dst {
+				dst[i] = row[2*i]
 			}
 		}
 		return out, nil
 	}
 
-	maxVal := byte(1<<bpc - 1)
-	// Bit replication. 255/maxVal is exact for 1, 2 and 4 bits (255, 85, 17),
-	// so a stretched sample is the raw value repeated across the byte and the
-	// brightest sample lands on exactly 255 rather than one short of it.
-	mul := byte(255) / maxVal
-
+	mul := byte(1)
+	if scale {
+		// Bit replication. 255 over the depth's largest value is exact for 1,
+		// 2 and 4 bits (255, 85, 17), so a stretched sample is the raw value
+		// repeated across the byte and the brightest sample lands on exactly
+		// 255 rather than one short of it.
+		mul = 255 / byte(1<<bpc-1)
+	}
 	for y := range height {
-		row := data[y*rowBytes : (y+1)*rowBytes]
-		for i := range perRow {
-			v := filter.BitSample(row, i, bpc, maxVal)
-			if scale {
-				v *= mul
-			}
-			out = append(out, v)
-		}
+		filter.UnpackSamples(out[y*perRow:(y+1)*perRow], data[y*rowBytes:(y+1)*rowBytes], bpc, mul)
 	}
 	return out, nil
 }
