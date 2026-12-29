@@ -55,7 +55,7 @@ type type3ScopeCache struct {
 // glyph [resolveType3Font] left to bound here, or the glyph cannot be
 // bounded again: no resources, a font already being bounded this way below
 // (a glyph showing itself through the resources), or one more descent past
-// [maxType3InkDepth]. The bound may still be unbounded, as for a shading
+// [type3InkDepth]. The bound may still be unbounded, as for a shading
 // over a clip the description never set.
 //
 // The bound is cached per glyph and resource dictionary, so the glyphs of a
@@ -89,7 +89,7 @@ func (f *Font) type3ScopedInk(ctx context.Context, doc *document.Document, resou
 		return type3InkBounds{}, false
 	}
 	chain := type3ChainFrom(ctx)
-	if chain.scoped[f] || chain.depth+1 >= maxType3InkDepth {
+	if chain.scoped[f] || chain.depth >= type3InkDepth(doc) {
 		return type3InkBounds{}, false
 	}
 	key := type3ScopeKey{glyph: name, resources: reflect.ValueOf(resources).Pointer()}

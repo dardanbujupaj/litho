@@ -30,6 +30,17 @@ func pastRenderPixels(err error) error {
 	return pastLimit("MaxRenderPixels", err)
 }
 
+// withinDepth returns nil when what, a stream painted from one at depth, may
+// run within [models.Limits.MaxFormDepth], and otherwise the error that ends the
+// render.
+func (r *renderer) withinDepth(what string, depth int) error {
+	lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth
+	if depth < lim {
+		return nil
+	}
+	return pastLimit("MaxFormDepth", fmt.Errorf("%s nested deeper than %d forms, patterns and Type 3 glyphs", what, lim))
+}
+
 // pastLimit returns err, a limit field raises, as an [ErrTooLarge]: it ends the
 // render rather than leave out what the limit refuses.
 func pastLimit(field string, err error) error {

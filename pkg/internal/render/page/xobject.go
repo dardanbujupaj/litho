@@ -147,10 +147,6 @@ func boxPath(m geom.Matrix, box [4]float64) geom.Path {
 // Do composite the group as a whole, ca for its alpha. A soft mask's group
 // is painted with honourGroup unset, into the group its caller made.
 func (r *renderer) formXObject(s *scope, ref ast.PdfIndirectRef, stream ast.PdfStream, honourGroup bool) error {
-	if lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth; s.depth+1 > lim {
-		r.skip("form XObject", fmt.Errorf("nested deeper than %d forms", lim))
-		return nil
-	}
 	if ref.ObjectNum != 0 && slices.Contains(r.chain, ref.ObjectNum) {
 		r.skip("form XObject", fmt.Errorf("form %d paints itself", ref.ObjectNum))
 		return nil
@@ -230,6 +226,9 @@ func (r *renderer) formXObject(s *scope, ref ast.PdfIndirectRef, stream ast.PdfS
 	if !r.anyWithin(r.clipRect()) {
 		// The form paints within its box alone.
 		return nil
+	}
+	if err := r.withinDepth("form XObject", s.depth); err != nil {
+		return err
 	}
 
 	r.chain = append(r.chain, ref.ObjectNum)

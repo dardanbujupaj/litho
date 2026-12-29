@@ -147,7 +147,7 @@ type RenderReport struct {
 	ImagesOverBudget int `json:"imagesOverBudget"`
 	// Skipped counts the constructs the file damages, left out of the page
 	// as a viewer leaves them out: an image that does not decode or whose
-	// mask does not, a shading or pattern that does not compile, a form past
-	// [Limits.MaxFormDepth] or in a cycle.
+	// mask does not, a shading or pattern that does not compile, a form,
+	// pattern or Type 3 glyph that paints itself.
 	Skipped int `json:"skipped"`
 }

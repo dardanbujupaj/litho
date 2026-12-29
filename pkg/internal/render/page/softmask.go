@@ -532,7 +532,7 @@ func (r *renderer) sub(width, height int, device geom.Matrix, root *blend.Group)
 	s.clips = []*clip{newClip(width, height)}
 	s.groups = []frame{{group: root, direct: root.Direct()}}
 	s.masks = newMaskCache()
-	s.chain = slices.Clone(r.chain)
+	s.chain, s.type3Chain = slices.Clone(r.chain), slices.Clone(r.type3Chain)
 	// What a soft mask's group and a pattern's cells paint belongs to the
 	// element they shape or fill, whose kind decided whether it is drawn.
 	s.omit = 0

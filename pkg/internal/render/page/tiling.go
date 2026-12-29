@@ -13,7 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
@@ -211,13 +210,12 @@ func (r *renderer) tilingFill(s *scope, cov *raster.Coverage, c graphics.Color, 
 		r.skip("tiling pattern", err)
 		return nil
 	}
-	if lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth; s.depth+1 > lim {
-		r.skip("tiling pattern", fmt.Errorf("nested deeper than %d forms and patterns", lim))
-		return nil
-	}
 	if tp.ref.ObjectNum != 0 && slices.Contains(r.chain, tp.ref.ObjectNum) {
 		r.skip("tiling pattern", fmt.Errorf("pattern %d paints with itself", tp.ref.ObjectNum))
 		return nil
+	}
+	if err := r.withinDepth("tiling pattern", s.depth); err != nil {
+		return err
 	}
 	var stencil [3]float32
 	if tp.paintType == paintTypeUncoloured {

@@ -8,18 +8,20 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxType3InkDepth bounds how deeply bounding a Type 3 glyph descends into
+// type3InkDepth returns how deeply bounding a Type 3 glyph of doc descends into
 // the Type 3 fonts its description shows text in: a glyph showing text in a
 // Type 3 font, whose glyph shows text in another, resolves each font in turn.
-// Anti-DoS guard, not spec-mandated: ISO 32000-1, 9.6.5 sets no limit. It
-// mirrors maxType3Depth in render/page, the nesting the renderer draws, so a
+// ISO 32000-1, 9.6.5 sets no limit. It is the nesting the renderer draws, so a
 // glyph the renderer draws whole is bounded whole. A glyph nested deeper is
 // bounded by the clip it is shown under ([type3InkBounds]), which holds
 // whatever it paints.
-const maxType3InkDepth = 4
+func type3InkDepth(doc *document.Document) int {
+	return limits.WithDefaults(doc.Limits()).MaxFormDepth
+}
 
 // type3ChainKey is the context key of the [type3Chain] in force.
 type type3ChainKey struct{}
@@ -190,7 +192,7 @@ func (p type3Painter) lineParams(ctx context.Context, name ast.PdfObject, pen ty
 // and reports whether it is there, so that bounding text shown in it costs a
 // cache hit however many glyphs show it. A font named directly rather than
 // by reference has no cache entry, and a font on chain, or one more descent
-// past [maxType3InkDepth], is not resolved: either would resolve again for
+// past [type3InkDepth], is not resolved: either would resolve again for
 // every glyph that names it.
 func (p type3Painter) cachedFont(ctx context.Context, chain type3Chain, name ast.PdfObject) bool {
 	key, ok := name.(ast.PdfName)
@@ -208,7 +210,7 @@ func (p type3Painter) cachedFont(ctx context.Context, chain type3Chain, name ast
 	if _, ok := p.doc.CachedFont(ref.ObjectNum); ok {
 		return true
 	}
-	if chain.depth+1 >= maxType3InkDepth {
+	if chain.depth+1 >= type3InkDepth(p.doc) {
 		return false
 	}
 	inner := context.WithValue(ctx, type3ChainKey{}, chain.descend(ref.ObjectNum))

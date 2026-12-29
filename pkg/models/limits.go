@@ -159,7 +159,10 @@ type Limits struct {
 	// MaxFormDepth, and skip deeper ones without an error: their text is not
 	// extracted, their images are not listed and their content is not
 	// checked. Compliance counts a tiling pattern and a Type 3 glyph
-	// description as one level each, as a form. Forms that share sub-forms
+	// description as one level each, as a form.
+	// [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPage] counts them so
+	// too, and fails with [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge]
+	// on content nested deeper. Forms that share sub-forms
 	// cost work that grows with the depth, so raise it only as far as the
 	// documents need. Default 10, at most 256.
 	MaxFormDepth int `json:"maxFormDepth"`

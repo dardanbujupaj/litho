@@ -4,12 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/glyph"
 	"github.com/gotenberg/litho/pkg/internal/render/raster"
@@ -17,15 +17,13 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxType3Depth bounds how deeply Type 3 glyph descriptions nest: a glyph
-// whose description shows text in a Type 3 font, whose glyph shows text in
-// another, and so on. Anti-DoS guard, not spec-mandated: ISO 32000-1, 9.6.5
-// lets a glyph description hold any content, a text object included, so a
-// font may show itself; the nesting would only end at the operator budget,
-// each level on the stack. Real Type 3 fonts draw paths and images, and a
-// glyph showing text in another font is rare enough that a handful of levels
-// holds every one.
-const maxType3Depth = 4
+// maxType3Loop bounds how deeply a Type 3 glyph whose description shows the
+// glyph itself, directly or through others, is drawn inside itself. Anti-DoS
+// guard, not spec-mandated: ISO 32000-1, 9.6.5 lets a glyph description hold any
+// content, a text object included, so a font may show itself without end. Each
+// level is usually a smaller copy, and four show what the file draws. Glyphs
+// that nest without a loop are bounded by [models.Limits.MaxFormDepth].
+const maxType3Loop = 4
 
 // maxGlyphMemo bounds the glyphs one render keeps resolved, so a code shown a
 // thousand times is drawn from its program once. Anti-DoS guard, not
@@ -422,13 +420,13 @@ func unionRect(a geom.Rect, aSet bool, b geom.Rect) geom.Rect {
 // ignored, which the machine enforces (Table 113); one that opens with d0
 // paints in its own colours.
 func (r *renderer) type3Glyph(s *scope, key glyphKey, g glyph.Glyph, glyphToUser geom.Matrix) error {
-	if r.type3Depth >= maxType3Depth {
-		r.skip("Type 3 glyph", fmt.Errorf("nested deeper than %d Type 3 glyphs", maxType3Depth))
+	deep := r.withinDepth("Type 3 glyph", s.depth)
+	if (deep != nil || len(r.type3Chain) >= maxType3Loop) && slices.Contains(r.type3Chain, key) {
+		r.skip("Type 3 glyph", errors.New("a glyph shows itself"))
 		return nil
 	}
-	if lim := limits.WithDefaults(r.doc.Limits()).MaxFormDepth; s.depth+1 > lim {
-		r.skip("Type 3 glyph", fmt.Errorf("nested deeper than %d forms", lim))
-		return nil
+	if deep != nil {
+		return deep
 	}
 	ops, err := r.type3Ops(key, g)
 	if err != nil {
@@ -449,9 +447,9 @@ func (r *renderer) type3Glyph(s *scope, key glyphKey, g glyph.Glyph, glyphToUser
 	}
 	r.syncClips()
 	r.m.Glyph = nil
-	r.type3Depth++
+	r.type3Chain = append(r.type3Chain, key)
 	defer func() {
-		r.type3Depth--
+		r.type3Chain = r.type3Chain[:len(r.type3Chain)-1]
 		r.m.Glyph = savedGlyph
 		r.m.Stack = r.m.Stack[:savedStack]
 		if len(r.m.MarkedContent) > savedMarked {

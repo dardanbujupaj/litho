@@ -3,6 +3,7 @@ package typography
 import (
 	"bytes"
 	"context"
+	"math"
 	"strconv"
 	"testing"
 
@@ -147,5 +148,45 @@ func TestType3GlyphBoundedByTheTextItShows(t *testing.T) {
 	}
 	if b := byText["b"].InkBox; b != [4]float64{0, 0, 612, 792} {
 		t.Errorf("glyph b ink %v, want the page it may paint anywhere on", b)
+	}
+}
+
+// TestType3GlyphNestedToTheFormDepth bounds a Type 3 glyph six fonts deep by the
+// square the last one paints, where MaxFormDepth lets the renderer draw it, and
+// by the page one level past it.
+func TestType3GlyphNestedToTheFormDepth(t *testing.T) {
+	t.Parallel()
+	const levels = 6
+	body := "BT /N 10 Tf 100 400 Td (a) Tj ET"
+	src := "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+		"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /N 5 0 R >> >> /Contents 4 0 R >>\nendobj\n" +
+		"4 0 obj\n<< /Length " + strconv.Itoa(len(body)) + " >>\nstream\n" + body + "\nendstream\nendobj\n"
+	for i := range levels {
+		show := "1000 0 d0 BT /N 1000 Tf (a) Tj ET"
+		if i == levels-1 {
+			show = "1000 0 d0 0 0 500 500 re f"
+		}
+		src += strconv.Itoa(5+i) + " 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] " +
+			"/CharProcs << /a " + strconv.Itoa(5+levels+i) + " 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> " +
+			"/FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /Font << /N " + strconv.Itoa(6+i) + " 0 R >> >> >>\nendobj\n" +
+			strconv.Itoa(5+levels+i) + " 0 obj\n<< /Length " + strconv.Itoa(len(show)) + " >>\nstream\n" + show + "\nendstream\nendobj\n"
+	}
+	src += "trailer\n<< /Size " + strconv.Itoa(5+2*levels) + " /Root 1 0 R >>\n%%EOF\n"
+	for depth, want := range map[int][4]float64{levels: {100, 400, 105, 405}, levels - 1: {0, 0, 612, 792}} {
+		ctx := t.Context()
+		doc, err := document.NewDocument(ctx, bytes.NewReader([]byte(src)), int64(len(src)), nil, document.WithLimits(models.Limits{MaxFormDepth: depth}))
+		if err != nil {
+			t.Fatalf("NewDocument: %v", err)
+		}
+		elements, err := scopedType3Elements(doc)
+		if err != nil || len(elements) != 1 {
+			t.Fatalf("depth %d: %d elements, %v", depth, len(elements), err)
+		}
+		for i, v := range elements[0].InkBox {
+			if math.Abs(v-want[i]) > 0.01 {
+				t.Fatalf("depth %d: glyph ink %v, want %v", depth, elements[0].InkBox, want)
+			}
+		}
 	}
 }

@@ -118,11 +118,12 @@ type renderer struct {
 	transfers map[string]*transfer
 	// fonts loads the fonts text is shown in; glyphs and type3 keep the
 	// glyphs resolved and the Type 3 glyph descriptions parsed so far, and
-	// type3Depth counts the descriptions being run.
+	// type3Chain holds the glyphs whose descriptions are being run, outermost
+	// first.
 	fonts      *glyph.Cache
 	glyphs     map[glyphKey]glyph.Glyph
 	type3      map[glyphKey][]content.Operation
-	type3Depth int
+	type3Chain []glyphKey
 	// tiling holds the render's tiling patterns and tiles, made on first use.
 	tiling *tilingState
 	// omit is the content left out ([Options.Omit]). It is cleared where a

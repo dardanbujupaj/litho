@@ -33,7 +33,7 @@ import (
 // adjustment is off, and adjusts only a d0 glyph, which it paints on the page
 // as any other content. A d0 glyph is adjusted here too.
 func (r *renderer) adjusts() bool {
-	return !r.unadjusted && (r.type3Depth == 0 || r.m.Glyph == nil || r.m.Glyph.Colored)
+	return !r.unadjusted && (len(r.type3Chain) == 0 || r.m.Glyph == nil || r.m.Glyph.Colored)
 }
 
 // alignEpsilon is how far, in device pixels, the two ends of a segment may

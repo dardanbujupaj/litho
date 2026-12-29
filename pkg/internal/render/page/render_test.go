@@ -3,6 +3,7 @@ package page
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -220,24 +222,72 @@ func TestFormGuards(t *testing.T) {
 	if report.Unsupported[Skipped] != 1 {
 		t.Errorf("self-painting form: %v, want one skip", report.Unsupported)
 	}
-	// The form-depth budget stops a chain of forms.
-	f := fixture{
-		page:    "/Resources << /XObject << /A 5 0 R >> >>",
-		content: "/A Do",
-		objs: []string{
-			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /B 6 0 R >> >>", "/B Do"),
-			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "0 g 0 0 100 100 re f"),
-		},
+}
+
+// TestNestingDepth checks that content nested as deep as MaxFormDepth is drawn,
+// and that one level more ends the render, naming the limit: forms, tiling
+// patterns and Type 3 glyphs each count one level.
+func TestNestingDepth(t *testing.T) {
+	t.Parallel()
+	// Each kind nests six levels: objects 5 to 10 paint the next, and 10 the
+	// square.
+	const levels = 6
+	nest := func(object func(next string, square bool) string) []string {
+		var objs []string
+		for i := range levels {
+			objs = append(objs, object(fmt.Sprintf("%d 0 R", 6+i), i == levels-1))
+		}
+		return objs
 	}
-	doc, pg := open(t, f.bytes(), models.Limits{MaxFormDepth: 1})
-	c, report, err := Render(context.Background(), doc, pg, Options{DPI: 72, Background: white})
-	if err != nil {
-		t.Fatal(err)
+	form := func(next string, square bool) string {
+		if square {
+			return stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "0 g 0 0 100 100 re f")
+		}
+		return stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /N "+next+" >> >>", "/N Do")
 	}
-	if report.Unsupported[Skipped] != 1 {
-		t.Errorf("form past the depth budget: %v, want one skip", report.Unsupported)
+	pattern := func(next string, square bool) string {
+		dict := "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << "
+		if square {
+			return stream(dict+">>", "0 g 0 0 100 100 re f")
+		}
+		return stream(dict+"/Pattern << /N "+next+" >> >>", "/Pattern cs /N scn 0 0 100 100 re f")
 	}
-	expect(t, c.Image(), 0, map[[2]int]rgb{{50, 50}: paper})
+	var fonts []string
+	for i := range levels {
+		fonts = append(fonts, fmt.Sprintf("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] "+
+			"/CharProcs << /a %d 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] "+
+			"/Resources << /Font << /N %d 0 R >> >> >>", 5+levels+i, 6+i))
+	}
+	for i := range levels {
+		show := "100 0 d0 BT /N 100 Tf (a) Tj ET"
+		if i == levels-1 {
+			show = "100 0 d0 0 g 0 0 100 100 re f"
+		}
+		fonts = append(fonts, stream("", show))
+	}
+	for name, f := range map[string]fixture{
+		"forms":         {page: "/Resources << /XObject << /N 5 0 R >> >>", content: "/N Do", objs: nest(form)},
+		"patterns":      {page: "/Resources << /Pattern << /N 5 0 R >> >>", content: "/Pattern cs /N scn 0 0 100 100 re f", objs: nest(pattern)},
+		"Type 3 glyphs": {page: "/Resources << /Font << /N 5 0 R >> >>", content: "BT /N 100 Tf (a) Tj ET", objs: fonts},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, pg := open(t, f.bytes(), models.Limits{MaxFormDepth: levels})
+			c, report, err := Render(t.Context(), doc, pg, f.options())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Unsupported) != 0 {
+				t.Errorf("report %v, want nothing left out", report.Unsupported)
+			}
+			expect(t, c.Image(), 0, map[[2]int]rgb{{50, 50}: black})
+
+			doc, pg = open(t, f.bytes(), models.Limits{MaxFormDepth: levels - 1})
+			if _, _, err := Render(t.Context(), doc, pg, f.options()); !errors.Is(err, ErrTooLarge) || limits.Field(err) != "MaxFormDepth" {
+				t.Errorf("Render() = %v one level past the limit, want ErrTooLarge naming MaxFormDepth", err)
+			}
+		})
+	}
 }
 
 func TestReportsUnsupported(t *testing.T) {
