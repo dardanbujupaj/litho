@@ -520,23 +520,6 @@ func (d *Document) ValidateObjectHeaderFormat(offset int64, objNum int) []error 
 	return d.validateObjectHeaderFormat(offset, objNum)
 }
 
-// isPDFWhiteSpace reports whether c is one of the six white-space characters
-// ISO 32000-1, Table 1 defines. The object header rule (ISO 19005-2 6.1.9 t1,
-// ISO 19005-4 6.1.8 t1) asks for "a single white-space character" between the
-// object number, the generation number and the obj keyword, not for a space.
-//
-// # Corpus evidence
-//
-//   - pdfjs colors.pdf: writes every header as "3\n0\nobj", which veraPDF
-//     accepts and litho reported twice per object.
-func isPDFWhiteSpace(c byte) bool {
-	switch c {
-	case 0x00, '\t', '\n', '\f', '\r', ' ':
-		return true
-	}
-	return false
-}
-
 // validateObjectHeaderFormat performs raw-byte validation of an indirect object
 // header "N G obj". The spec requires: object number and generation number
 // separated by a single white-space character, generation number and obj
@@ -544,9 +527,18 @@ func isPDFWhiteSpace(c byte) bool {
 // endobj preceded and followed by EOL. It returns the violations found, in byte
 // order.
 //
+// The rule (ISO 19005-2, 6.1.9 t1, ISO 19005-4, 6.1.8 t1) asks for "a single
+// white-space character", any of the six [lexer.IsWhitespace] knows, not for a
+// space.
+//
 // The findings are returned rather than recorded on the document so the
 // caller records them once for the object, whatever the parse that follows
 // them does.
+//
+// # Corpus evidence
+//
+//   - pdfjs colors.pdf: writes every header as "3\n0\nobj", which veraPDF
+//     accepts.
 func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error {
 	// Read enough bytes to cover the header: "NNNNNNNNN GGGGG obj\n" ≈ 25 bytes.
 	var buf [40]byte
@@ -573,12 +565,12 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 	}
 
 	// Separator between object number and generation: one white-space character.
-	if !isPDFWhiteSpace(data[pos]) {
+	if !lexer.IsWhitespace(data[pos]) {
 		return append(violations,
 			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj header %d: object number not followed by a white-space character (0x%02X)", objNum, data[pos])))
 	}
 	wsCount := 0
-	for pos < len(data) && isPDFWhiteSpace(data[pos]) {
+	for pos < len(data) && lexer.IsWhitespace(data[pos]) {
 		wsCount++
 		pos++
 	}
@@ -596,12 +588,12 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 	}
 
 	// Separator between generation and "obj": one white-space character.
-	if !isPDFWhiteSpace(data[pos]) {
+	if !lexer.IsWhitespace(data[pos]) {
 		return append(violations,
 			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj header %d: generation not followed by a white-space character (0x%02X)", objNum, data[pos])))
 	}
 	wsCount = 0
-	for pos < len(data) && isPDFWhiteSpace(data[pos]) {
+	for pos < len(data) && lexer.IsWhitespace(data[pos]) {
 		wsCount++
 		pos++
 	}
@@ -879,11 +871,11 @@ func (d *Document) ValidateXRefTableFormat(offset int64) []error {
 		switch {
 		case buf[pos] == '\n' || buf[pos] == '\r':
 			msg = "compliance: xref keyword and subsection header separated by multiple EOL markers"
-		case isPDFWhiteSpace(buf[pos]):
+		case lexer.IsWhitespace(buf[pos]):
 			msg = "compliance: xref keyword and subsection header separated by extra whitespace"
 		}
 		violations = append(violations, parser.NewFormatViolation(ErrXRefEOLMarkers, msg))
-		for pos < len(buf) && isPDFWhiteSpace(buf[pos]) {
+		for pos < len(buf) && lexer.IsWhitespace(buf[pos]) {
 			pos++
 		}
 	}

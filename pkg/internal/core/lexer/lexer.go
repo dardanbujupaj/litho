@@ -110,6 +110,12 @@ func NewLexer(r *ioat.Reader) *Lexer {
 	return &Lexer{reader: r}
 }
 
+// IsWhitespace reports whether c is one of the six white-space characters ISO
+// 32000-1, 7.2.2, Table 1 defines, for a caller that judges raw bytes.
+func IsWhitespace(c byte) bool {
+	return isWhitespace(c)
+}
+
 func isWhitespace(c byte) bool {
 	return c == 0x00 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D || c == 0x20
 }
