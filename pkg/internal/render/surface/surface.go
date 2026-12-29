@@ -67,13 +67,43 @@ func (c *Canvas) BlendOver(x, y int, r, g, b, a float32) {
 	if x < 0 || y < 0 || x >= c.Width || y >= c.Height || a <= 0 {
 		return
 	}
+	over((*[4]float32)(c.Pix[4*(y*c.Width+x):]), r, g, b, a) // fits int: a pixel of Pix, checked above
+}
+
+// BlendRow composites the unpremultiplied colour r, g, b over a row of pixels
+// from (x, y) rightwards as [Canvas.BlendOver] does, one pixel per value of
+// cov, at alpha a times that value. A value of 0 or less leaves its pixel as
+// it is.
+func (c *Canvas) BlendRow(x, y int, cov []float32, r, g, b, a float32) {
+	if y < 0 || y >= c.Height || x >= c.Width {
+		return
+	}
+	if x < 0 {
+		cov = cov[min(-x, len(cov)):]
+		x = 0
+	}
+	cov = cov[:min(len(cov), c.Width-x)]
+	pix := c.Pix[4*(y*c.Width+x):] // fits int: a pixel of Pix, checked above
+	for i, v := range cov {
+		if v > 0 {
+			// Two tiny values can multiply to zero.
+			if v = float32(a * v); v <= 0 {
+				continue
+			}
+			over((*[4]float32)(pix[4*i:]), r, g, b, v)
+		}
+	}
+}
+
+// over composites the unpremultiplied colour r, g, b at alpha a, above 0, over
+// the premultiplied pixel p. An alpha above 1 counts as 1.
+func over(p *[4]float32, r, g, b, a float32) {
 	a = min(a, 1)
-	i := 4 * (y*c.Width + x)
 	keep := 1 - a
-	c.Pix[i] = float32(r*a) + float32(c.Pix[i]*keep)
-	c.Pix[i+1] = float32(g*a) + float32(c.Pix[i+1]*keep)
-	c.Pix[i+2] = float32(b*a) + float32(c.Pix[i+2]*keep)
-	c.Pix[i+3] = a + float32(c.Pix[i+3]*keep)
+	p[0] = float32(r*a) + float32(p[0]*keep)
+	p[1] = float32(g*a) + float32(p[1]*keep)
+	p[2] = float32(b*a) + float32(p[2]*keep)
+	p[3] = a + float32(p[3]*keep)
 }
 
 // Image returns the canvas as a non-premultiplied 8-bit image, each channel
