@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -205,6 +206,21 @@ func pagesPDF(n, lines int) []byte {
 	return buildPDF(bodies)
 }
 
+// peakContext keeps the most its pool holds at a check of the context, which
+// an extraction makes all along.
+type peakContext struct {
+	context.Context
+	pool *MemoryPool
+	peak *atomic.Int64
+}
+
+func (c peakContext) Err() error {
+	if held := c.pool.Stats().Held; held > c.peak.Load() {
+		c.peak.Store(held)
+	}
+	return c.Context.Err()
+}
+
 // TestReader_ExtractMarkdownHoldsOnePage pins that what an extraction takes
 // from the [MemoryPool] follows the largest page, not the number of pages.
 func TestReader_ExtractMarkdownHoldsOnePage(t *testing.T) {
@@ -218,26 +234,12 @@ func TestReader_ExtractMarkdownHoldsOnePage(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		stop, polled := make(chan struct{}), make(chan int64)
-		go func() {
-			var peak int64
-			for {
-				select {
-				case <-stop:
-					polled <- peak
-					return
-				default:
-					peak = max(peak, pool.Stats().Held)
-				}
-			}
-		}()
-		text, err := r.ExtractMarkdown(ctx, nil)
-		close(stop)
-		peak := <-polled
+		peak := new(atomic.Int64)
+		text, err := r.ExtractMarkdown(peakContext{ctx, pool, peak}, nil)
 		if err != nil || strings.Count(text, "line 7 of page") != pages {
 			t.Fatalf("%d pages: %d of them read, err %v", pages, strings.Count(text, "line 7 of page"), err)
 		}
-		return peak
+		return peak.Load()
 	}
 	// A page shows some 17,000 characters, about 6 MiB of glyphs, or 4 MB where
 	// a pointer takes 32 bits.
