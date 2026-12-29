@@ -176,6 +176,7 @@ type Transform struct {
 //     to within 1 level on every ICC profile behind an image compensation
 //     moves.
 func (p *Profile) NewTransform(intent Intent) (*Transform, error) {
+	p = p.readingOnce()
 	t, err := p.newTransform(intent)
 	if err != nil {
 		return nil, err
@@ -198,63 +199,28 @@ func (p *Profile) newTransform(intent Intent) (*Transform, error) {
 	if n == 0 {
 		return nil, fmt.Errorf("%w: data colour space %q", ErrUnsupported, p.Space)
 	}
-	if p.PCS != "XYZ " && p.PCS != "Lab " {
-		return nil, fmt.Errorf("%w: connection space %q", ErrUnsupported, p.PCS)
+	src, err := p.toPCS(intent & 3)
+	if err != nil {
+		return nil, err
 	}
-	t := &Transform{n: n, srgb: srgb()}
+	t := &Transform{
+		n: n, input: make([][256]float64, n), srgb: srgb(),
+		lut: src.lut, colorant: src.colorant, labGrey: src.labGrey,
+	}
 	t.identity = sync.OnceValue(t.readsAsIdentity)
 	t.neutral = sync.OnceValue(t.readsAsNeutral)
-	tag := [4]string{"A2B0", "A2B1", "A2B2", "A2B1"}[intent&3]
-	b, ok := p.tags[tag]
-	if !ok {
-		b, ok = p.tags["A2B0"]
+	curves := src.curves
+	if src.lut != nil {
+		curves = src.lut.a
 	}
-	if ok {
-		lut, err := readPipeline(b, p.PCS)
-		if err != nil {
-			return nil, err
+	for i := range t.input {
+		var c curve
+		if i < len(curves) {
+			c = curves[i]
 		}
-		if lut.in != n || lut.out != 3 {
-			return nil, fmt.Errorf("%w: table of %d inputs and %d outputs for %d components", ErrMalformed, lut.in, lut.out, n)
-		}
-		t.lut = lut
-		t.input = make([][256]float64, n)
-		for i := range n {
-			var c curve
-			if i < len(lut.a) {
-				c = lut.a[i]
-			}
-			t.input[i] = tabulate(c)
-		}
-		return t, nil
+		t.input[i] = tabulate(c)
 	}
-	switch n {
-	case 1:
-		c, err := p.curveTag("kTRC")
-		if err != nil {
-			return nil, err
-		}
-		t.input, t.labGrey = [][256]float64{tabulate(c)}, p.PCS == "Lab "
-		return t, nil
-	case 3:
-		t.input = make([][256]float64, 3)
-		for i, sig := range []string{"rTRC", "gTRC", "bTRC"} {
-			c, err := p.curveTag(sig)
-			if err != nil {
-				return nil, err
-			}
-			t.input[i] = tabulate(c)
-		}
-		for i, sig := range []string{"rXYZ", "gXYZ", "bXYZ"} {
-			xyz, ok := p.xyzTag(sig)
-			if !ok {
-				return nil, fmt.Errorf("%w: no %s colorant", ErrMalformed, sig)
-			}
-			t.colorant[i], t.colorant[3+i], t.colorant[6+i] = xyz[0], xyz[1], xyz[2]
-		}
-		return t, nil
-	}
-	return nil, fmt.Errorf("%w: a %q profile without an AToB table", ErrMalformed, p.Space)
+	return t, nil
 }
 
 // tabulate evaluates c at each byte value, scaled to 0 to 1; a nil c is the

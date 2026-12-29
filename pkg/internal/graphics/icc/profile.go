@@ -27,6 +27,9 @@ type Profile struct {
 	// Version is the major version, such as 2 or 4. [Parse] refuses 5 and later.
 	Version byte
 	tags    map[string][]byte
+	// sides is nil but in the copy one transform is built from (see
+	// [Profile.readingOnce]).
+	sides *sides
 }
 
 // iccMAXVersion is the first major version that is not ICC.1: version 5 is

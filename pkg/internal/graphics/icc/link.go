@@ -131,6 +131,7 @@ func NewLink(src, dst *Profile, opts TransformOptions) (*Link, error) {
 	if err := checkDeviceClass(dst); err != nil {
 		return nil, fmt.Errorf("reading the destination profile: %w", err)
 	}
+	src, dst = src.readingOnce(), dst.readingOnce()
 	intent := opts.Intent & 3
 	s, err := src.toPCS(intent)
 	if err != nil {
@@ -273,6 +274,7 @@ func NewPCSLink(dst *Profile, opts TransformOptions) (*Link, error) {
 	if err := checkDeviceClass(dst); err != nil {
 		return nil, fmt.Errorf("reading the destination profile: %w", err)
 	}
+	dst = dst.readingOnce()
 	intent := opts.Intent & 3
 	d, err := dst.fromPCS(intent)
 	if err != nil {
@@ -493,8 +495,37 @@ type toPCS struct {
 	lab bool
 }
 
-// toPCS builds the profile's device to PCS side for the intent.
+// sides holds the sides of a profile built so far, by rendering intent.
+type sides struct {
+	toPCS   [4]*toPCS
+	fromPCS [4]*fromPCS
+}
+
+// readingOnce returns a copy of the profile that builds each of its sides
+// once: the estimate of a black point reads the tables the conversion itself
+// reads. The copy serves the building of one [Transform] or [Link], and is not
+// safe for concurrent use.
+func (p *Profile) readingOnce() *Profile {
+	c := *p
+	c.sides = &sides{}
+	return &c
+}
+
+// toPCS returns the profile's device to PCS side for the intent.
 func (p *Profile) toPCS(intent Intent) (*toPCS, error) {
+	if p.sides == nil {
+		return p.buildToPCS(intent)
+	}
+	if s := p.sides.toPCS[intent]; s != nil {
+		return s, nil
+	}
+	s, err := p.buildToPCS(intent)
+	p.sides.toPCS[intent] = s
+	return s, err
+}
+
+// buildToPCS builds the side [Profile.toPCS] returns.
+func (p *Profile) buildToPCS(intent Intent) (*toPCS, error) {
 	n := p.Channels()
 	if n == 0 || n > maxChannels {
 		return nil, fmt.Errorf("%w: data colour space %q", ErrUnsupported, p.Space)
@@ -622,8 +653,21 @@ type fromPCS struct {
 	lab     bool
 }
 
-// fromPCS builds the profile's PCS to device side for the intent.
+// fromPCS returns the profile's PCS to device side for the intent.
 func (p *Profile) fromPCS(intent Intent) (*fromPCS, error) {
+	if p.sides == nil {
+		return p.buildFromPCS(intent)
+	}
+	if d := p.sides.fromPCS[intent]; d != nil {
+		return d, nil
+	}
+	d, err := p.buildFromPCS(intent)
+	p.sides.fromPCS[intent] = d
+	return d, err
+}
+
+// buildFromPCS builds the side [Profile.fromPCS] returns.
+func (p *Profile) buildFromPCS(intent Intent) (*fromPCS, error) {
 	n := p.Channels()
 	if n == 0 || n > maxOutputs {
 		return nil, fmt.Errorf("%w: data colour space %q", ErrUnsupported, p.Space)
