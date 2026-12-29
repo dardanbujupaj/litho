@@ -104,3 +104,15 @@ func TestPostNamesConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestCmapOfAnUndefinedUnicodeEncoding draws through a cmap whose only record
+// is of the Unicode platform, under an encoding ID the format does not define.
+func TestCmapOfAnUndefinedUnicodeEncoding(t *testing.T) {
+	t.Parallel()
+	// The post table names the glyphs, so A maps to the glyph of B to tell the
+	// cmap from it.
+	f := load(t, embedTrueType(format12Cmap([][2]uint16{{0, 7}}, [][3]uint32{{'A', 'A', 2}})), Options{})
+	if a, b := glyphOf(t, f, 'A'), glyphOf(t, f, 'B'); a.Notdef || width(t, a) != width(t, b) {
+		t.Errorf("A draws %v, want the glyph of B, %v", a.Outline, b.Outline)
+	}
+}

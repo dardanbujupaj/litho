@@ -56,7 +56,7 @@ var symbolRanges = [...]uint32{0x0000, 0xF000, 0xF100, 0xF200}
 // maxUnicodeEncoding is the highest encoding ID the Unicode platform defines
 // (OpenType specification, cmap table, platform 0). A bound of the format,
 // doing anti-DoS duty: a cmap can declare 65535 records, and each one tried
-// scans them all.
+// scans them all. Of the records past it, only the first is tried.
 const maxUnicodeEncoding = 6
 
 // readSimple reads the subtables an embedded program of a simple font has its
@@ -110,14 +110,15 @@ func (t *sfntTables) readUnicode(ctx context.Context, subtables []truetype.CmapS
 			t.unicode = t.read(ctx, st, keep)
 		}
 	}
-	var tried [maxUnicodeEncoding + 1]bool
+	// The last slot is that of every encoding the format does not define.
+	var tried [maxUnicodeEncoding + 2]bool
 	for _, st := range subtables {
 		if t.unicode != nil {
 			return
 		}
 		// Two records of one encoding read as the first of them.
-		if st.PlatformID == 0 && st.EncodingID <= maxUnicodeEncoding && !tried[st.EncodingID] {
-			tried[st.EncodingID] = true
+		if slot := min(st.EncodingID, maxUnicodeEncoding+1); st.PlatformID == 0 && !tried[slot] {
+			tried[slot] = true
 			t.unicode = t.read(ctx, st, keep)
 		}
 	}
