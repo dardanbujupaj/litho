@@ -404,13 +404,32 @@ func cidOrdering(ctx context.Context, doc *document.Document, cidFont ast.PdfDic
 	return registry + "-" + ordering
 }
 
+// stackCodes is how many codes [Font.Codes] returns without allocating, for
+// short strings such as most pieces of a TJ array.
+const stackCodes = 16
+
 // Codes splits a shown string into its character codes: one byte each for a
 // simple or Type 3 font (ISO 32000-1, 9.6.6), and by the encoding CMap's
 // codespace ranges for a Type 0 font (9.7.6.2), two bytes each under
 // Identity-H and Identity-V (9.7.5.2, Table 118). A trailing byte an Identity
 // encoding leaves alone is a code of its own, which selects .notdef.
 func (f *Font) Codes(data []byte) []Code {
-	out := make([]Code, 0, len(data))
+	// Keep this small enough to be inlined: buf then lives on the stack of a
+	// caller that does not keep the codes.
+	var buf [stackCodes]Code
+	return f.appendCodes(buf[:0], data)
+}
+
+// appendCodes appends the codes of data to the empty out, which it replaces
+// when they may not fit.
+func (f *Font) appendCodes(out []Code, data []byte) []Code {
+	most := len(data)
+	if f.kind == kindType0 && f.cids == nil {
+		most = most/2 + most%2
+	}
+	if most > cap(out) {
+		out = make([]Code, 0, most)
+	}
 	for len(data) > 0 {
 		n := 1
 		if f.kind == kindType0 {

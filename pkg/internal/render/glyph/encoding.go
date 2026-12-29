@@ -203,7 +203,10 @@ func type1Builtin(data []byte) *nameTable {
 	}
 	for _, n := range vec {
 		if n != "" {
-			return &vec
+			// A copy: the address of vec would move it to the heap on
+			// every call, the ones that return another table included.
+			t := vec
+			return &t
 		}
 	}
 	return nil

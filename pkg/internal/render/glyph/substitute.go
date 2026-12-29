@@ -427,7 +427,8 @@ func (f *Font) placeholderGlyph(code Code, g *Glyph) {
 		lo, hi = placeholderDescent, placeholderAscent
 	}
 	frame := min(placeholderFrame, float64(width/placeholderFrameShare), float64((hi-lo)/placeholderFrameShare))
-	var p geom.Path
+	// Sized for the two rectangles: a move, three lines and a close each.
+	p := geom.Path{Ops: make([]geom.Op, 0, 10), Pts: make([]geom.Point, 0, 8)}
 	rect(&p, 0, lo, width, hi, false)
 	rect(&p, frame, lo+frame, width-frame, hi-frame, true)
 	g.Outline = p
