@@ -438,6 +438,10 @@ func (f *Font) Glyph(ctx context.Context, code Code) (Glyph, error) {
 	default:
 		f.placeholderGlyph(code, &g)
 	}
+	if err := ctx.Err(); err != nil && g.Unreadable {
+		// The drawing stopped: the program may draw the glyph.
+		return Glyph{}, fmt.Errorf("resolving glyph: %w", err)
+	}
 	return g, nil
 }
 

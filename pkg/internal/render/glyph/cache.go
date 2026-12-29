@@ -62,9 +62,10 @@ func (c *Cache) Font(ctx context.Context, fontObj ast.PdfObject) (*Font, error) 
 		return entry.font, entry.err
 	}
 	font, err := Load(ctx, c.doc, fontObj, c.opts)
-	if err != nil && (ctx.Err() != nil || !errors.Is(err, ErrNotAFont)) {
-		// A cancelled load says nothing about the font, and a provider that
-		// failed may serve the next request: only a dictionary that is no
+	if ctx.Err() != nil || err != nil && !errors.Is(err, ErrNotAFont) {
+		// A cancelled load says nothing about the font, even one with no
+		// error: a part that failed to read is taken for absent. A provider
+		// that failed may serve the next request. Only a dictionary that is no
 		// font is a verdict on the font itself.
 		return font, err
 	}
