@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -23,8 +22,60 @@ import (
 // runs, for object headers and for trailer keywords.
 const rebuildChunkSize = 64 * 1024
 
-// objHeaderRe matches PDF indirect object headers like "12 0 obj".
-var objHeaderRe = regexp.MustCompile(`(\d+)\s+(\d+)\s+obj\b`)
+// nextObjHeader returns the first indirect object header, such as "12 0 obj",
+// in chunk at or after from: 0, or the end of the header before. m[0]:m[1] is
+// the header, m[2]:m[3] the object number and m[4]:m[5] the generation number.
+//
+// It matches what the regular expression (\d+)\s+(\d+)\s+obj\b matches. That
+// expression tries every byte of a file, so this searches for "obj" and reads
+// the header backwards. A walk back stops at the "j" of an earlier "obj" at the
+// latest: headers cannot overlap, and no byte is walked twice.
+func nextObjHeader(chunk []byte, from int) (m [6]int, ok bool) {
+	for {
+		i := bytes.Index(chunk[from:], []byte("obj"))
+		if i < 0 {
+			return m, false
+		}
+		at := from + i
+		from = at + len("obj")
+		// \b: no ASCII letter, digit or underscore follows.
+		if from < len(chunk) {
+			if c := chunk[from]; c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' {
+				continue
+			}
+		}
+		genEnd := spaceRunStart(chunk, at)
+		genStart := digitRunStart(chunk, genEnd)
+		numEnd := spaceRunStart(chunk, genStart)
+		numStart := digitRunStart(chunk, numEnd)
+		if numStart < numEnd && numEnd < genStart && genStart < genEnd && genEnd < at {
+			return [6]int{numStart, from, numStart, numEnd, genStart, genEnd}, true
+		}
+	}
+}
+
+// spaceRunStart returns where the run of white space that ends at end starts.
+// The set is that of the expression's \s: unlike [lexer.IsWhitespace], it
+// leaves out NUL.
+func spaceRunStart(b []byte, end int) int {
+	for end > 0 {
+		switch b[end-1] {
+		case ' ', '\t', '\n', '\f', '\r':
+			end--
+		default:
+			return end
+		}
+	}
+	return end
+}
+
+// digitRunStart returns where the run of ASCII digits that ends at end starts.
+func digitRunStart(b []byte, end int) int {
+	for end > 0 && '0' <= b[end-1] && b[end-1] <= '9' {
+		end--
+	}
+	return end
+}
 
 // rebuildXRef performs a brute-force scan of the entire file to reconstruct
 // a cross-reference table when the original xref data is damaged or missing.
@@ -65,9 +116,7 @@ func (d *Document) rebuildXRef(ctx context.Context) error {
 		}
 
 		chunk := buf[:n]
-		matches := objHeaderRe.FindAllSubmatchIndex(chunk, -1)
-		for _, m := range matches {
-			// m[0]:m[1] is the full match, m[2]:m[3] is obj num, m[4]:m[5] is gen num.
+		for m, ok := nextObjHeader(chunk, 0); ok; m, ok = nextObjHeader(chunk, m[1]) {
 			absOffset := filePos + int64(m[0])
 
 			// ISO 32000-1, Annex C, Table C.1 holds an object and a

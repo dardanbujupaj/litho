@@ -1,6 +1,7 @@
 package document
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -1707,43 +1708,31 @@ func scanIndirectObjects(ctx context.Context, r io.ReaderAt, size int64) (map[in
 // character or the end of the chunk. Malformed candidates are skipped, and of
 // two headers with one number the later offset stands.
 func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int]xref.XRefEntry) {
-	i := 0
-	for i < len(chunk) {
-		// A valid marker starts with a newline or is at the beginning
-		// of the buffer. Scan for a digit that could begin N.
-		if i > 0 && chunk[i-1] != '\n' && chunk[i-1] != '\r' {
-			i++
-			continue
+	// Every header holds "obj", which is far rarer than the start of a line:
+	// search for it, then read the header backward from there.
+	for from := 0; ; {
+		k := bytes.Index(chunk[from:], []byte("obj"))
+		if k < 0 {
+			return
 		}
-		j := i
-		objNum, advance := readDecimal(chunk, j)
-		if advance == 0 {
-			i++
-			continue
-		}
-		j += advance
-		if j >= len(chunk) || chunk[j] != ' ' {
-			i++
-			continue
-		}
-		j++
-		genNum, advance := readDecimal(chunk, j)
-		if advance == 0 {
-			i++
-			continue
-		}
-		j += advance
-		if j+4 > len(chunk) || chunk[j] != ' ' || chunk[j+1] != 'o' || chunk[j+2] != 'b' || chunk[j+3] != 'j' {
-			i++
-			continue
-		}
-		if j+4 < len(chunk) {
-			trailer := chunk[j+4]
+		k += from
+		from = k + 3
+		if k+3 < len(chunk) {
+			trailer := chunk[k+3]
 			if trailer != '\n' && trailer != '\r' && trailer != ' ' && trailer != '\t' {
-				i++
 				continue
 			}
 		}
+		gen, ok := numberBefore(chunk, k)
+		if !ok {
+			continue
+		}
+		i, ok := numberBefore(chunk, gen)
+		if !ok || i > 0 && chunk[i-1] != '\n' && chunk[i-1] != '\r' {
+			continue
+		}
+		objNum, _ := readDecimal(chunk, i)
+		genNum, _ := readDecimal(chunk, gen)
 		entry := xref.XRefEntry{
 			Type:       xref.XRefTypeNormal,
 			Offset:     baseOffset + int64(i),
@@ -1752,8 +1741,17 @@ func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int
 		if existing, ok := entries[objNum]; !ok || entry.Offset > existing.Offset {
 			entries[objNum] = entry
 		}
-		i = j + 4
 	}
+}
+
+// numberBefore returns where the decimal number starts that a single space
+// separates from b[end], and whether there is one.
+func numberBefore(b []byte, end int) (int, bool) {
+	if end < 1 || b[end-1] != ' ' {
+		return 0, false
+	}
+	start := digitRunStart(b, end-1)
+	return start, start < end-1
 }
 
 // readDecimal parses a sequence of ASCII digits starting at s[pos] and
