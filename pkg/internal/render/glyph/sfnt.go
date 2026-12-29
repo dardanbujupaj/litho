@@ -29,8 +29,8 @@ type sfntTables struct {
 	mac map[uint32]uint16
 	// post returns each post table glyph name with its glyph ID, the lowest
 	// one when two glyphs share a name. It reads the table at the first call,
-	// since few fonts have a code no cmap answers, and is safe for concurrent
-	// use.
+	// which a font whose shown codes all have a glyph in a cmap never makes,
+	// and is safe for concurrent use.
 	post func() map[string]uint16
 }
 
