@@ -111,20 +111,23 @@ func (s *Spool) file() (*os.File, error) {
 
 // Rewrite writes data in place of what old, a stream [Spool.Stream]
 // returned, holds, and returns the stream with old's dictionary that reads
-// it back: old must not be read after. It takes old's room in the file when
-// data fits it, so a file of rewritten streams does not grow.
+// it back: old must not be read during or after the call. It takes old's
+// room in the file when data fits it, so a file of rewritten streams does not
+// grow.
 func (s *Spool) Rewrite(old ast.PdfStream, data []byte) (ast.PdfStream, error) {
 	r, _ := old.Reader()
 	if sec, ok := r.(*io.SectionReader); ok && int64(len(data)) <= sec.Size() {
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if at, off, _ := sec.Outer(); s.f != nil && at == io.ReaderAt(s.f) {
+			defer s.mu.Unlock()
 			if _, err := s.f.WriteAt(data, off); err != nil {
 				return ast.PdfStream{}, fmt.Errorf("writing the spool file: %w", err)
 			}
 			b := Blob{f: s.f, off: off, n: int64(len(data))}
 			return b.Stream(old.Dict), nil
 		}
+		// Stream takes the lock itself.
+		s.mu.Unlock()
 	}
 	return s.Stream(old.Dict, data)
 }
