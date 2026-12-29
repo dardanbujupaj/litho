@@ -145,6 +145,9 @@ func reconstruct[T int32 | float32](ctx context.Context, s []T, stride, x0, y0, 
 		line := make([]T, n)
 		ext := make([]T, n+2*extension)
 		for y := share(k, h, nw); y < share(k+1, h, nw); y++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			row := s[y*stride : y*stride+w]
 			spread(row, line[:w], x0, lw)
 			sr(line[:w], x0, ext)
@@ -161,6 +164,9 @@ func reconstruct[T int32 | float32](ctx context.Context, s []T, stride, x0, y0, 
 		ext := make([]T, n+2*extension)
 		col := make([]T, h)
 		for x := share(k, w, nw); x < share(k+1, w, nw); x++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			for y := range h {
 				col[y] = s[y*stride+x]
 			}

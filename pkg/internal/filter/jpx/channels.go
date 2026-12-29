@@ -268,7 +268,7 @@ func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, 
 		if len(mine[c]) == 0 {
 			return nil
 		}
-		return img.renderTile(out, chs, mine[c], grids[c], c, tc, conv)
+		return img.renderTile(ctx, out, chs, mine[c], grids[c], c, tc, conv)
 	})
 	if err != nil {
 		return nil, err
@@ -330,7 +330,7 @@ func (img *Image) grid(c int) *componentGrid {
 
 // renderTile writes the channels mine, all of component c, for the grid
 // points whose samples tile-component tc holds.
-func (img *Image) renderTile(out []byte, chs []Channel, mine []int, g *componentGrid, c int, tc *tileComponent, conv func(int32, int, bool) byte) error {
+func (img *Image) renderTile(ctx context.Context, out []byte, chs []Channel, mine []int, g *componentGrid, c int, tc *tileComponent, conv func(int32, int, bool) byte) error {
 	comp := &img.Components[c]
 	s := comp.sampler()
 	// The grid points tc covers form a rectangle: the maps are monotonic.
@@ -340,6 +340,9 @@ func (img *Image) renderTile(out []byte, chs []Channel, mine []int, g *component
 	vb := firstAtLeast(g.rows, tc.y1-comp.y0)
 	w, n := len(g.cols), len(chs)
 	for v := va; v < vb; v++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		row := (g.rows[v] + comp.y0 - tc.y0) * tc.coeffs.stride
 		for u := ua; u < ub; u++ {
 			sample := s.sample(&tc.coeffs, row+g.cols[u]+comp.x0-tc.x0)

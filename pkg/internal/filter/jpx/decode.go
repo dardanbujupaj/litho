@@ -183,6 +183,9 @@ func (img *Image) decodeTiles(ctx context.Context, emit func(c int, tc *tileComp
 		if t == nil {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := decodeTile(ctx, img.cs, t, budget, emit); err != nil {
 			return fmt.Errorf("tile %d: %w", t.index, err)
 		}

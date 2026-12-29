@@ -86,6 +86,10 @@ func (w *progression) levels(c int) int {
 
 // run walks one progression volume (T.800, B.12.1 bounded as in B.12.2).
 func (w *progression) run(v progressionChange) error {
+	// A volume may reach no packet slot, and only a slot calls step.
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
 	switch v.order {
 	case orderLRCP:
 		for l := range v.layerEnd {
@@ -138,6 +142,10 @@ func (w *progression) run(v progressionChange) error {
 // layerLevel walks the component and precinct loops shared by the two
 // layer-major orders.
 func (w *progression) layerLevel(l, r int, v progressionChange) error {
+	// A component without a precinct here costs no step.
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
 	for c := v.compStart; c < v.compEnd; c++ {
 		if r >= w.levels(c) {
 			continue
