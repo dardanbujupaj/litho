@@ -168,9 +168,7 @@ type Snapshot struct {
 // callers must replace pending entries via [ObjAllocator.AllocAt] rather
 // than mutating AST objects in place.
 func (a *ObjAllocator) Snapshot() Snapshot {
-	pending := make(map[int]ast.PdfObject, len(a.pending))
-	maps.Copy(pending, a.pending)
-	return Snapshot{pending: pending, nextObjNum: a.nextObjNum, writes: a.writes}
+	return Snapshot{pending: maps.Clone(a.pending), nextObjNum: a.nextObjNum, writes: a.writes}
 }
 
 // Restore reverts the allocator to the state captured by snap. Any objects

@@ -55,7 +55,7 @@ func HoistDirectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pd
 	h := hoister{alloc: alloc}
 
 	pending := alloc.Pending()
-	objNums := make([]int, 0, len(pending))
+	var objNums []int // stays nil on a write with no stream to move, the common one
 	seen := 0
 	for num, obj := range pending {
 		// A full rewrite holds every object of the file, and few of them
@@ -189,7 +189,11 @@ func holdsDirectStream(obj ast.PdfObject, top bool) bool {
 }
 
 func sortedKeys(d ast.PdfDict) []ast.PdfName {
-	keys := make([]ast.PdfName, 0, len(d))
+	return appendSortedKeys(make([]ast.PdfName, 0, len(d)), d)
+}
+
+// appendSortedKeys appends the keys of d, sorted, to the empty slice keys.
+func appendSortedKeys(keys []ast.PdfName, d ast.PdfDict) []ast.PdfName {
 	for k := range d {
 		keys = append(keys, k)
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -201,13 +200,10 @@ func (c *Copier) copyDict(ctx context.Context, d ast.PdfDict) (ast.PdfDict, erro
 	// allocate new dst object numbers in traversal order; without a fixed
 	// order the dst numbering differs run-to-run, which makes byte-level
 	// diffing of full-rewrite output impossible and hides real regressions.
-	keys := make([]string, 0, len(d))
-	for k := range d {
-		keys = append(keys, string(k))
-	}
-	sort.Strings(keys)
-	for _, ks := range keys {
-		k := ast.PdfName(ks)
+	// The keys of an ordinary dictionary stay on the stack. The array is small:
+	// each level of the recursion holds one.
+	var buf [8]ast.PdfName
+	for _, k := range appendSortedKeys(buf[:0], d) {
 		copied, err := c.CopyObject(ctx, d[k])
 		if err != nil {
 			return nil, err
