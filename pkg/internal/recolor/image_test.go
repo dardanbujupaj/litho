@@ -13,6 +13,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // mean converts to one component, the mean of the source's.
@@ -480,4 +481,36 @@ func TestInlineImageOperator_WrapsDataHoldingEI(t *testing.T) {
 	if !strings.Contains(s, "/F [/ASCIIHexDecode /FlateDecode]") || !strings.Contains(s, "/DP [null <<") || !strings.Contains(s, "ID 78454979>\nEI") {
 		t.Errorf("operator = %q, want the data hex-encoded ahead of the Flate filter", s)
 	}
+}
+
+// TestConvertXObject_AlternateDepthCostsNoStack pins that the images alternates
+// name in turn, as many as the file says, are each converted once, on no stack
+// to speak of.
+func TestConvertXObject_AlternateDepthCostsNoStack(t *testing.T) {
+	const depth = 20_000
+	first := imageRef.ObjectNum
+	alternate := func(num int) ast.PdfStream {
+		return imageStream(1, 1, familyRGB, 8, []byte{255, 0, 0}, ast.PdfDict{
+			"Alternates": ast.PdfArray{ast.PdfDict{"Image": ast.PdfIndirectRef{ObjectNum: num}}},
+		})
+	}
+	p := newTestPage(1, 1, alternate(first+1))
+	for num := first + 1; num < first+depth; num++ {
+		p.objs[num] = alternate(num + 1)
+	}
+	p.objs[first+depth] = alternate(first)
+	testlimit.Stack(t, 8<<20, func() {
+		alloc, im, outcome, err := p.convert(t, deviceTarget(familyGray), fixedColors(deviceColors{tc: 1}))
+		if err != nil || outcome != ImageConverted {
+			t.Fatalf("outcome %v, %v", outcome, err)
+		}
+		if got := im.Report().Converted; got != depth+1 {
+			t.Errorf("%d images converted, want %d", got, depth+1)
+		}
+		for num := first; num <= first+depth; num++ {
+			if cs := pending(t, alloc, num).Dict["ColorSpace"]; cs != familyGray {
+				t.Fatalf("image %d is in %v", num, cs)
+			}
+		}
+	})
 }

@@ -52,12 +52,16 @@ func (p *testPage) bytes(t testing.TB) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.7\n")
 	nums := slices.Sorted(maps.Keys(p.objs))
+	var table strings.Builder
+	table.WriteString("xref\n0 1\n0000000000 65535 f \n")
 	for _, n := range nums {
+		fmt.Fprintf(&table, "%d 1\n%010d 00000 n \n", n, buf.Len())
 		if _, err := writer.SerializeIndirect(ctx, &buf, n, 0, p.objs[n]); err != nil {
 			t.Fatalf("writing object %d: %v", n, err)
 		}
 	}
-	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\n%%%%EOF\n", nums[len(nums)-1]+1)
+	at := buf.Len()
+	fmt.Fprintf(&buf, "%strailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", table.String(), nums[len(nums)-1]+1, at)
 	return buf.Bytes()
 }
 

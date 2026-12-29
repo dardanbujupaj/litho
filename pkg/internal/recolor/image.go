@@ -7,6 +7,7 @@ import (
 	"image"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -266,42 +267,64 @@ func (im *Images) ConvertXObject(ctx context.Context, ref ast.PdfIndirectRef, re
 	return im.convertRef(ctx, ref, resources, page)
 }
 
+// convertRef is [Images.ConvertXObject] under the lock. The images left to
+// convert are in a list of its own: an alternate can name alternates in turn,
+// the file sets how many follow one another, and a goroutine stack that runs
+// out ends the process, which no recover catches. An alternate that fails is
+// left as it was and logged: it fails as its own image and does not undo the
+// conversion of the one that names it.
 func (im *Images) convertRef(ctx context.Context, ref ast.PdfIndirectRef, resources, page ast.PdfDict) (ImageOutcome, error) {
-	if r, ok := im.done[ref.ObjectNum]; ok {
-		return r.outcome, r.err
+	left := []ast.PdfIndirectRef{ref}
+	var converted []int
+	for len(left) > 0 {
+		next := left[len(left)-1]
+		left = left[:len(left)-1]
+		if _, ok := im.done[next.ObjectNum]; ok {
+			continue
+		}
+		outcome, alternates, err := im.convertRefOnce(ctx, next, resources, page)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// A cancelled conversion is not an outcome of the image, nor of
+			// those that name it.
+			for _, num := range converted {
+				delete(im.done, num)
+			}
+			return ImageUnchanged, ctxErr
+		}
+		if err != nil && next != ref {
+			im.doc.Logger.Debug("recolor: leaving an alternate image as it was", slog.Any("err", err))
+		}
+		im.done[next.ObjectNum] = imageResult{outcome: outcome, err: err}
+		converted = append(converted, next.ObjectNum)
+		for _, alternate := range slices.Backward(alternates) {
+			left = append(left, alternate)
+		}
 	}
-	// Marked before the work, so an /Alternates entry naming the image
-	// itself ends here.
-	im.done[ref.ObjectNum] = imageResult{outcome: ImageUnchanged}
-	outcome, err := im.convertRefOnce(ctx, ref, resources, page)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		// A cancelled conversion is not an outcome of the image.
-		delete(im.done, ref.ObjectNum)
-		return ImageUnchanged, ctxErr
+	for _, num := range converted {
+		im.count(im.done[num].outcome, im.done[num].err)
 	}
-	im.done[ref.ObjectNum] = imageResult{outcome: outcome, err: err}
-	im.count(outcome, err)
-	return outcome, err
+	r := im.done[ref.ObjectNum]
+	return r.outcome, r.err
 }
 
-func (im *Images) convertRefOnce(ctx context.Context, ref ast.PdfIndirectRef, resources, page ast.PdfDict) (ImageOutcome, error) {
+// convertRefOnce converts the image at ref and returns its alternates.
+func (im *Images) convertRefOnce(ctx context.Context, ref ast.PdfIndirectRef, resources, page ast.PdfDict) (ImageOutcome, []ast.PdfIndirectRef, error) {
 	stream, err := im.latestStream(ctx, ref)
 	if err != nil {
-		return ImageUnchanged, fmt.Errorf("%w: image %v: %w", ErrImageNotConverted, ref, err)
+		return ImageUnchanged, nil, fmt.Errorf("%w: image %v: %w", ErrImageNotConverted, ref, err)
 	}
 	im.sources[ref.ObjectNum] = stream
 	label := ast.PdfName(fmt.Sprintf("%d %d R", ref.ObjectNum, ref.GenNum))
 	out, outcome, err := im.convertStream(ctx, label, stream, resources, page, false)
 	if err != nil {
-		return ImageUnchanged, fmt.Errorf("image %v: %w", ref, err)
+		return ImageUnchanged, nil, fmt.Errorf("image %v: %w", ref, err)
 	}
 	if outcome != ImageUnchanged {
 		if !im.alloc.AllocAt(ref.ObjectNum, out) {
-			return ImageUnchanged, fmt.Errorf("%w: image %v has no object number to write it at", ErrImageNotConverted, ref)
+			return ImageUnchanged, nil, fmt.Errorf("%w: image %v has no object number to write it at", ErrImageNotConverted, ref)
 		}
 	}
-	im.convertAlternates(ctx, out.Dict, resources, page)
-	return outcome, nil
+	return outcome, im.alternates(ctx, out.Dict), nil
 }
 
 // latestStream returns the image stream ref names, as the allocator holds it
@@ -323,28 +346,24 @@ func (im *Images) latestStream(ctx context.Context, ref ast.PdfIndirectRef) (ast
 	return s, nil
 }
 
-// convertAlternates converts the images an image's /Alternates names (ISO
-// 32000-1, 8.9.5.4, Table 91). An alternate that fails is left as it was and
-// logged: it fails as its own image and does not undo the image's
-// conversion.
-func (im *Images) convertAlternates(ctx context.Context, dict ast.PdfDict, resources, page ast.PdfDict) {
+// alternates returns the images the /Alternates of an image names (ISO
+// 32000-1, 8.9.5.4, Table 91).
+func (im *Images) alternates(ctx context.Context, dict ast.PdfDict) []ast.PdfIndirectRef {
 	arr, err := document.ResolveArray(ctx, im.doc, dict["Alternates"])
 	if err != nil {
-		return
+		return nil
 	}
+	var refs []ast.PdfIndirectRef
 	for _, entry := range arr {
 		alt, err := document.ResolveDict(ctx, im.doc, entry)
-		if err != nil || alt == nil {
+		if err != nil {
 			continue
 		}
-		ref, ok := alt["Image"].(ast.PdfIndirectRef)
-		if !ok {
-			continue
-		}
-		if _, err := im.convertRef(ctx, ref, resources, page); err != nil {
-			im.doc.Logger.Debug("recolor: leaving an alternate image as it was", slog.Any("err", err))
+		if ref, ok := alt["Image"].(ast.PdfIndirectRef); ok {
+			refs = append(refs, ref)
 		}
 	}
+	return refs
 }
 
 func (im *Images) count(outcome ImageOutcome, err error) {
