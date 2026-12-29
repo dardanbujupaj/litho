@@ -9,6 +9,18 @@ import (
 )
 
 // PdfObject is the base interface for all PDF object types.
+//
+// A nil PdfObject in an array or a dictionary is written as null, as [PdfNull]
+// is. A type switch tells the two apart, and a key holding either is still in
+// its map.
+//
+// String is for messages and keys, not PDF syntax: it escapes neither names nor
+// strings and leaves out the data of a stream. The writer package serializes
+// objects.
+//
+// Concurrent reads of an object are safe. Copies of an array, a dictionary or a
+// stream share what they hold, so don't modify one that another goroutine may
+// be reading.
 type PdfObject interface {
 	IsPdfObject()
 	String() string
@@ -61,7 +73,8 @@ func (r PdfReal) String() string {
 	return fmt.Sprintf("%g", r)
 }
 
-// PdfName represents a PDF name object, which starts with a slash in PDF files.
+// PdfName represents a PDF name object. The value holds the name itself,
+// without the leading slash and #xx escapes that spell it in a PDF file.
 type PdfName string
 
 // IsPdfObject marks PdfName as a PDF object.
@@ -72,7 +85,8 @@ func (n PdfName) String() string {
 	return fmt.Sprintf("/%s", string(n))
 }
 
-// PdfString represents a PDF string object (literal or hexadecimal).
+// PdfString represents a PDF string object. The value holds the bytes of the
+// string, not the literal or hexadecimal syntax that spells them.
 type PdfString string
 
 // IsPdfObject marks PdfString as a PDF object.
@@ -145,17 +159,17 @@ func (r PdfIndirectRef) String() string {
 	return fmt.Sprintf("%d %d R", r.ObjectNum, r.GenNum)
 }
 
-// PdfStream represents a PDF stream object. Stream data is loaded lazily:
-// the raw bytes are read through the stream's loader when [PdfStream.Bytes]
-// is called. Caching belongs to the loader, as [NewLazyStream] documents.
+// PdfStream represents a PDF stream object. Its data stays with a loader until
+// [PdfStream.Bytes] asks for it.
 //
-// PdfStream is a value type, but it is safe to copy: all copies share the same
-// loader closure, so a loader that memoises through captured variables shares
-// its cache across every copy.
+// A copy shares the dictionary and the loader, so a loader that memoizes shares
+// its cache with every copy and holds it while any of them is reachable.
+// PdfStream adds no locking: several goroutines may read a stream when the
+// functions given to its constructor allow it.
 type PdfStream struct {
 	Dict PdfDict
-	open func(context.Context) ([]byte, error) // lazy loader, returns raw (possibly encrypted) stream bytes
-	size int64                                 // raw bytes the loader returns, see [PdfStream.DataSize]
+	open func(context.Context) ([]byte, error) // lazy loader of the bytes, see [PdfStream.Bytes]
+	size int64                                 // see [PdfStream.DataSize]
 	// more holds the other ways of reading the bytes, nil for most streams:
 	// a stream is boxed in every object that holds it, and stays a word
 	// smaller without them.
@@ -174,20 +188,15 @@ type streamReads struct {
 	reader func() io.Reader
 }
 
-// NewStream creates a [PdfStream] with pre-loaded data. Use this in tests and
-// for synthetically constructed streams (e.g., object streams, encoding).
+// NewStream creates a [PdfStream] of data already in memory. The stream keeps
+// data without copying it: don't modify it afterwards.
 func NewStream(dict PdfDict, data []byte) PdfStream {
 	return PdfStream{Dict: dict, open: func(context.Context) ([]byte, error) { return data, nil }, size: int64(len(data))}
 }
 
 // NewLazyStream creates a [PdfStream] that reads its raw bytes through loader
-// on each call to [PdfStream.Bytes].
-//
-// Caching is the loader's responsibility, not this constructor's: PdfStream is
-// a value type with no place to memoise, so a loader that re-reads is called
-// again on every access. The parser's stream loader wraps its read and decrypt
-// in a sync.Once for exactly this reason, and any loader doing real I/O should
-// do the same.
+// on each call to [PdfStream.Bytes]. The stream memoizes nothing: a loader
+// that keeps nothing itself runs again on every call.
 func NewLazyStream(dict PdfDict, loader func(context.Context) ([]byte, error)) PdfStream {
 	return PdfStream{Dict: dict, open: loader}
 }
@@ -199,24 +208,22 @@ func NewLazyStreamSized(dict PdfDict, size int64, loader func(context.Context) (
 }
 
 // NewLazyStreamKept is [NewLazyStreamSized] for a loader that keeps the bytes
-// it reads, as the parser's does, and unkept, which returns the same bytes
-// and keeps none it has not kept already: what [PdfStream.UnkeptLoader]
-// returns. kept reports whether loader keeps them by now ([PdfStream.Kept]).
+// it reads. unkept returns the same bytes and keeps none that loader has not
+// kept already. kept reports whether loader has kept them.
 func NewLazyStreamKept(dict PdfDict, size int64, loader, unkept func(context.Context) ([]byte, error), kept func() bool) PdfStream {
 	return PdfStream{Dict: dict, open: loader, size: size, more: &streamReads{unkept: unkept, kept: kept}}
 }
 
-// NewLazyStreamReader is [NewLazyStreamSized] for bytes that can also be
-// read in pieces: reader returns a reader of the size bytes loader returns,
-// which [PdfStream.Reader] hands to a caller that copies them without
-// holding them whole.
+// NewLazyStreamReader is [NewLazyStreamSized] for bytes that can also be read
+// in pieces. loader returns exactly size bytes, and each call to reader returns
+// a new reader of them.
 func NewLazyStreamReader(dict PdfDict, size int64, loader func(context.Context) ([]byte, error), reader func() io.Reader) PdfStream {
 	return PdfStream{Dict: dict, open: loader, size: size, more: &streamReads{reader: reader}}
 }
 
-// Reader returns a reader of the stream's raw bytes, the [PdfStream.DataSize]
-// bytes [PdfStream.Bytes] returns, and true for a stream made by
-// [NewLazyStreamReader]; false for any other, which is read whole.
+// Reader returns a reader of the bytes [PdfStream.Bytes] returns, for a caller
+// that copies them without holding them whole. It returns false for a stream
+// not made by [NewLazyStreamReader], which is read whole.
 func (s PdfStream) Reader() (io.Reader, bool) {
 	if s.more == nil || s.more.reader == nil {
 		return nil, false
@@ -224,12 +231,10 @@ func (s PdfStream) Reader() (io.Reader, bool) {
 	return s.more.reader(), true
 }
 
-// UnkeptLoader returns a loader of the stream's raw bytes, the bytes
-// [PdfStream.Bytes] returns, that keeps none of them: for a stream whose
-// loader keeps what it reads ([NewLazyStreamKept]), a read of the data for
-// each call until the stream has kept it, and the kept bytes after. A copy
-// that loads through it holds no more than the copied stream does, however
-// long the copy lives.
+// UnkeptLoader returns a loader of the bytes [PdfStream.Bytes] returns. For a
+// stream made by [NewLazyStreamKept] it is the unkept function, so a copy that
+// loads through it holds no more than the copied stream does, however long the
+// copy lives. For any other stream it is Bytes.
 func (s PdfStream) UnkeptLoader() func(context.Context) ([]byte, error) {
 	if s.more != nil && s.more.unkept != nil {
 		return s.more.unkept
@@ -237,24 +242,23 @@ func (s PdfStream) UnkeptLoader() func(context.Context) ([]byte, error) {
 	return s.Bytes
 }
 
-// Kept reports whether the loader of a stream made by [NewLazyStreamKept] keeps
-// the stream's raw bytes by now, having read them. It is false for any other.
+// Kept reports whether the loader of a stream made by [NewLazyStreamKept] has
+// kept the stream's raw bytes. It is false for any other stream.
 func (s PdfStream) Kept() bool {
 	return s.more != nil && s.more.kept != nil && s.more.kept()
 }
 
-// DataSize returns how many raw bytes the stream holds once read: the length
-// of a stream made by [NewStream], the size given to [NewLazyStreamSized],
-// and 0 for a stream whose loader states none. A loader that memoises keeps
-// that many bytes as long as the stream, or a copy of it, is reachable.
+// DataSize returns the size of the stream's raw bytes without reading them: the
+// length of the data given to [NewStream], or the size given to a constructor
+// that takes one, which [PdfStream.Bytes] does not exceed. It returns 0 for a
+// stream made by [NewLazyStream].
 func (s PdfStream) DataSize() int64 {
 	return s.size
 }
 
 // Bytes returns the raw stream bytes (after decryption, before filter
-// decoding). A stream built by [NewLazyStream] reads through its loader on
-// every call, so whether the work is repeated depends on that loader; one
-// built by [NewStream] already holds its data.
+// decoding) and the loader's error, if any. Don't modify them: the stream may
+// hand the same slice to every caller. The zero PdfStream returns nil, nil.
 func (s PdfStream) Bytes(ctx context.Context) ([]byte, error) {
 	if s.open == nil {
 		return nil, nil
@@ -265,7 +269,8 @@ func (s PdfStream) Bytes(ctx context.Context) ([]byte, error) {
 // IsPdfObject marks PdfStream as a PDF object.
 func (PdfStream) IsPdfObject() {}
 
-// String returns the string representation of PdfStream.
+// String returns the dictionary and a placeholder for the data, which it does
+// not read.
 func (s PdfStream) String() string {
 	dictStr := s.Dict.String()
 	if s.Dict == nil {

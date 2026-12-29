@@ -13,21 +13,22 @@ const (
 	sliceBytes     = int64(unsafe.Sizeof(PdfArray(nil)))
 	referenceBytes = int64(unsafe.Sizeof(PdfIndirectRef{}))
 	// scalarBytes is the box of an integer or a real: 8 bytes, allocated
-	// with the bytes the lexer read it from, which then live as long.
+	// with the bytes the lexer read a short number from, which then live as
+	// long.
 	scalarBytes = 16
 	// unboxedInts is the count of integers from 0 an interface holds with no
 	// box: the Go runtime keeps one value of each.
 	unboxedInts = 256
-	// StreamBytes is what a parsed stream holds beside its dictionary and
-	// its data: its value and the state of its loader.
+	// StreamBytes is what a parsed stream counts for beside its dictionary
+	// and its data: its value and the state of its loader.
 	StreamBytes = 160
 )
 
-// The sizes [DictBytes] adds up: the map's header; the slots of one group,
-// which a map of at most smallDictEntries entries holds; the bytes of each
-// slot of a larger table, whose slots number a power of two the entries fill
-// at most to seven eighths; and the bytes an entry takes, on average, once the
-// map spreads over several tables of tableSlots slots.
+// The sizes [DictBytes] counts by: the map's header; the header and the one
+// group of slots that a map of at most smallDictEntries entries holds; the
+// bytes of each slot of a larger table, whose slots number a power of two the
+// entries fill at most to seven eighths; and the bytes an entry takes, on
+// average, once the map spreads over several tables of tableSlots slots.
 const (
 	mapHeaderBytes   = 48
 	smallDictBytes   = 336
@@ -39,9 +40,9 @@ const (
 
 // LeafBytes returns what a value that holds no other value keeps beside the
 // slot that holds it: a name's or a string's header and bytes, the box of a
-// number or a reference, nothing for null and the booleans. It returns 0 for
-// an array, a dictionary or a stream, whose parts [ArrayBytes], [DictBytes]
-// and [StreamBytes] count.
+// number or a reference, nothing for null, the booleans and the integers from
+// 0 to 255. It returns 0 for an array, a dictionary or a stream, whose parts
+// [ArrayBytes], [DictBytes] and [StreamBytes] count.
 //
 // These sizes, [ArrayBytes] and [DictBytes] are the one definition of what a
 // parsed value holds: the parser charges each value it builds by them, and a
