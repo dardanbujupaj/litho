@@ -316,7 +316,7 @@ func (mr *meshReader) lattice(ctx context.Context, m *mesh) error {
 		cols = min(cols, vertices/2)
 	}
 	for y := range n {
-		r.pos = 8 * size * ((mr.row+y)*p.perRow + mr.col) // fits int: a bit of data, whose bits an int counts
+		r.off, r.pos = size*((mr.row+y)*p.perRow+mr.col), 0 // fits int: at most len(data), a vertex of its whole rows
 		for x := range cols {
 			if x%checkCtxEvery == 0 {
 				if err := ctx.Err(); err != nil {
@@ -474,29 +474,37 @@ func decodeValue(raw uint64, bits int, dmin, dmax float64) float64 {
 }
 
 // bitReader reads big-endian bit fields from a byte slice, most significant
-// bit first.
+// bit first. It counts bytes, and bits within one byte alone: a 32-bit int
+// cannot count the bits of 256 MiB of data.
 type bitReader struct {
 	data []byte
-	pos  int // in bits
+	off  int // the byte the next bit lies in
+	pos  int // bits of that byte already read, under 8
 }
 
 // read returns the next n bits, n at most 32, and false when fewer remain.
 func (r *bitReader) read(n int) (uint64, bool) {
-	if n <= 0 || n > 32 || r.pos+n > 8*len(r.data) {
+	if n <= 0 || n > 32 {
 		return 0, false
 	}
 	end := r.pos + n
+	size := (end + 7) >> 3 // the bytes the bits lie in
+	if size > len(r.data)-r.off {
+		return 0, false
+	}
 	var v uint64
-	for _, b := range r.data[r.pos>>3 : (end+7)>>3] {
+	for _, b := range r.data[r.off : r.off+size] {
 		v = v<<8 | uint64(b)
 	}
-	r.pos = end
+	r.off, r.pos = r.off+end>>3, end&7
 	return v >> uint(-end&7) & (1<<uint(n) - 1), true
 }
 
 // align skips to the next byte boundary.
 func (r *bitReader) align() {
-	r.pos = (r.pos + 7) &^ 7
+	if r.pos > 0 {
+		r.off, r.pos = r.off+1, 0
+	}
 }
 
 // intEntry resolves the integer entry key of dict.

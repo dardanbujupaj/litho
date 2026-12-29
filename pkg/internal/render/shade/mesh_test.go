@@ -338,3 +338,20 @@ func TestCoonsInterior(t *testing.T) {
 		}
 	}
 }
+
+// TestBitReaderPastInt32Bits reads at the end of data whose bits a 32-bit int
+// does not count, the most a stream decodes to by default. The data is never
+// written, so it takes address space alone.
+func TestBitReaderPastInt32Bits(t *testing.T) {
+	r := bitReader{data: make([]byte, 1<<28)}
+	if _, ok := r.read(8); !ok {
+		t.Error("no bit read from 256 MiB")
+	}
+	r.off = len(r.data) - 1
+	if _, ok := r.read(8); !ok {
+		t.Error("the last byte does not read")
+	}
+	if _, ok := r.read(1); ok {
+		t.Error("a bit read past the end")
+	}
+}
