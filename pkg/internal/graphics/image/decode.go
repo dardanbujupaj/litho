@@ -1194,7 +1194,7 @@ func resolveIndexedPalette(ctx context.Context, doc *document.Document, dict ast
 	}
 
 	hival, isNum := document.Number(mustResolve(ctx, doc, arr[2]))
-	if !isNum || hival < 0 || int(hival) >= maxPaletteEntries {
+	if !isNum || hival < 0 || hival >= maxPaletteEntries {
 		return palette{}, false
 	}
 

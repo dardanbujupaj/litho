@@ -4,10 +4,12 @@ import (
 	"context"
 	"image"
 	"log/slog"
+	"math"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -235,7 +237,7 @@ func annotationIsInvisible(ctx context.Context, doc *document.Document, annotDic
 	if !isNum {
 		return false
 	}
-	return int(flags)&(annotFlagHidden|annotFlagNoView) != 0
+	return numeric.ClampInt(flags, math.MinInt, math.MaxInt)&(annotFlagHidden|annotFlagNoView) != 0
 }
 
 // normalAppearance returns the stream an annotation's /AP /N names, and the

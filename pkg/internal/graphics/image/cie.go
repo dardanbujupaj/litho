@@ -8,6 +8,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // The D65 white of sRGB and the matrix that takes XYZ relative to it to linear
@@ -153,9 +154,12 @@ func adaptToD65(white [3]float64) [9]float64 {
 }
 
 // encodeSRGB applies the sRGB transfer function of IEC 61966-2-1 to a linear
-// value, clipped to [0, 1], and scales it to a byte.
+// value, clipped to [0, 1], and scales it to a byte. A NaN reads as 0.
 func encodeSRGB(v float64) uint8 {
-	v = min(max(v, 0), 1)
+	if !numeric.Positive(v) {
+		return 0
+	}
+	v = min(v, 1)
 	if v <= 0.0031308 {
 		v *= 12.92
 	} else {
@@ -164,9 +168,13 @@ func encodeSRGB(v float64) uint8 {
 	return uint8(min(max(math.Round(v*255), 0), 255))
 }
 
-// encode returns the sRGB byte of a linear value.
+// encode returns the sRGB byte of a linear value, clipped to [0, 1]. A NaN,
+// which a matrix with an infinite entry gives, reads as 0.
 func (cs *calSpace) encode(v float64) uint8 {
-	return cs.encoded[int(float64(min(max(v, 0), 1)*linearSteps)+0.5)]
+	if !numeric.Positive(v) {
+		return cs.encoded[0]
+	}
+	return cs.encoded[int(float64(min(v, 1)*linearSteps)+0.5)]
 }
 
 // convertRGB converts one CalRGB sample, three bytes, to sRGB.
