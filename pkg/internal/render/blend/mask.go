@@ -40,14 +40,15 @@ func newTransfer(fn *function.Function) (transfer, error) {
 		if err != nil {
 			return transfer{}, fmt.Errorf("%w: at %g: %w", ErrTransfer, in[0], err)
 		}
-		t.table[i] = clamp01(float32(out[0]))
+		t.table[i] = level(float32(out[0]))
 	}
 	return t, nil
 }
 
-// apply maps v in [0, 1] through the transfer function.
+// apply maps v through the transfer function, v clamped to [0, 1] and NaN read
+// as 0.
 func (t transfer) apply(v float32) float32 {
-	v = clamp01(v)
+	v = level(v)
 	if t.table == nil {
 		return v
 	}
@@ -89,13 +90,13 @@ type Mask struct {
 // not nil and holds values in [0, 1]. The mask reads them without a copy:
 // don't change them afterwards.
 func NewMask(values *surface.Mask, origin image.Point, outside float32) *Mask {
-	return &Mask{values: values, origin: origin, outside: clamp01(outside), scale: 1}
+	return &Mask{values: values, origin: origin, outside: level(outside), scale: 1}
 }
 
 // ConstantMask returns the mask whose value is v, clamped to [0, 1], at every
 // device pixel. A mask of 0 hides everything painted through it.
 func ConstantMask(v float32) *Mask {
-	return &Mask{values: &surface.Mask{}, outside: clamp01(v), scale: 1}
+	return &Mask{values: &surface.Mask{}, outside: level(v), scale: 1}
 }
 
 // Coarse returns m read as a mask derived at 1/scale of the device

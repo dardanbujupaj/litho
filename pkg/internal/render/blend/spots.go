@@ -26,8 +26,8 @@ func SpotBit(j int) uint8 { return 1 << (4 + j) }
 // ink i/(len-1), its alternate space's colour (ISO 32000-1, 8.6.6.4).
 type SpotTable []Components
 
-// at returns the process inks of ink t0 in [0, 1], interpolated between the
-// table's entries.
+// at returns the process inks of ink t0, clamped to [0, 1] and NaN read as 0,
+// interpolated between the table's entries.
 func (t SpotTable) at(t0 float32) Components {
 	n := len(t) - 1
 	if n < 1 {
@@ -36,7 +36,7 @@ func (t SpotTable) at(t0 float32) Components {
 		}
 		return Components{}
 	}
-	f := float32(clamp01(t0) * float32(n))
+	f := float32(level(t0) * float32(n))
 	i := min(int(f), n-1)
 	w := f - float32(i)
 	var c Components

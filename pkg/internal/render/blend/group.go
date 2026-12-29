@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
@@ -683,6 +684,17 @@ func (p Params) Source(x, y int, shape, alpha float32) (fs, as float32) {
 func union(b, s float32) float32 { return b + s - float32(b*s) }
 
 func clamp01(v float32) float32 { return min(max(v, 0), 1) }
+
+// level is [clamp01] for a value that indexes a table or that a mask keeps:
+// it reads NaN, which clamp01 passes on, as 0. A function of the file can
+// give one, and Go converts it to an int the platform chooses, the most
+// negative one on amd64.
+func level(v float32) float32 {
+	if !numeric.Positive(float64(v)) {
+		return 0
+	}
+	return min(v, 1)
+}
 
 // Underlay composites the group over the opaque or partly transparent
 // colour bg, components of its blending colour space at alpha a: the medium
