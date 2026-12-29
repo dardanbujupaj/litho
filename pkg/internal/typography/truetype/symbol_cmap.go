@@ -111,53 +111,68 @@ var symbolCodeRanges = [...]uint32{0xF000, 0x0000, 0xF100, 0xF200}
 // direction the symbol resolver needs. Supports the formats symbol subtables
 // use in practice: 0 (byte table), 4 (segment mapping), and 6 (trimmed table).
 func cmapSubtableCodeToGID(ctx context.Context, sub []byte) (map[uint32]uint16, error) {
-	if len(sub) < 2 {
-		return nil, fmt.Errorf("%w: cmap subtable too short", ErrInvalidFont)
-	}
-	format := binary.BigEndian.Uint16(sub[0:2])
-	out := make(map[uint32]uint16)
+	return collectCodes(func(visit codeVisitor) error { return visitSymbolSubtable(ctx, sub, visit) })
+}
 
-	switch format {
+// codeVisitor takes a character code a cmap subtable maps and its glyph, which
+// is never 0. A subtable that maps a code twice gives it twice, and the later
+// glyph stands.
+type codeVisitor func(code uint32, gid uint16)
+
+// collectCodes returns the code → glyph-ID map of what walk visits, nil when
+// walk fails.
+func collectCodes(walk func(visit codeVisitor) error) (map[uint32]uint16, error) {
+	out := make(map[uint32]uint16)
+	if err := walk(func(code uint32, gid uint16) { out[code] = gid }); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// visitSymbolSubtable gives visit the entries of a format 0, 4 or 6 subtable.
+func visitSymbolSubtable(ctx context.Context, sub []byte, visit codeVisitor) error {
+	if len(sub) < 2 {
+		return fmt.Errorf("%w: cmap subtable too short", ErrInvalidFont)
+	}
+	switch format := binary.BigEndian.Uint16(sub[0:2]); format {
 	case 0:
 		if len(sub) < 262 { // 6-byte header + 256 GID bytes
-			return nil, fmt.Errorf("%w: format 0 data too short", ErrInvalidFont)
+			return fmt.Errorf("%w: format 0 data too short", ErrInvalidFont)
 		}
 		for code := range 256 {
 			if gid := uint16(sub[6+code]); gid != 0 {
-				out[uint32(code)] = gid
+				visit(uint32(code), gid)
 			}
 		}
 
 	case 6:
 		if len(sub) < 10 { // minimum header size
-			return nil, fmt.Errorf("%w: format 6 header too short", ErrInvalidFont)
+			return fmt.Errorf("%w: format 6 header too short", ErrInvalidFont)
 		}
 		firstCode := int(binary.BigEndian.Uint16(sub[6:8]))
 		entryCount := int(binary.BigEndian.Uint16(sub[8:10]))
 		if len(sub) < 10+entryCount*2 {
-			return nil, fmt.Errorf("%w: format 6 data truncated", ErrInvalidFont)
+			return fmt.Errorf("%w: format 6 data truncated", ErrInvalidFont)
 		}
 		for i := range entryCount {
 			if gid := binary.BigEndian.Uint16(sub[10+i*2 : 10+i*2+2]); gid != 0 {
-				out[uint32(firstCode+i)] = gid //nolint:gosec // firstCode and i derive from uint16 fields; the sum fits uint32
+				visit(uint32(firstCode+i), gid) //nolint:gosec // firstCode and i derive from uint16 fields; the sum fits uint32
 			}
 		}
 
 	case 4:
-		if err := format4CodeToGID(ctx, sub, out); err != nil {
-			return nil, err
-		}
+		return visitFormat4(ctx, sub, visit)
 
 	default:
-		return nil, fmt.Errorf("%w: unsupported symbol cmap format %d", ErrInvalidFont, format)
+		return fmt.Errorf("%w: unsupported symbol cmap format %d", ErrInvalidFont, format)
 	}
-	return out, nil
+	return nil
 }
 
-// format4CodeToGID fills out with the code → GID entries of a Format 4 subtable.
-// It mirrors [parseCmapFormat4]'s segment arithmetic but stores the native
-// code → GID direction.
-func format4CodeToGID(ctx context.Context, data []byte, out map[uint32]uint16) error {
+// visitFormat4 gives visit the entries of a Format 4 subtable. It mirrors
+// [parseCmapFormat4]'s segment arithmetic but keeps the native code → GID
+// direction.
+func visitFormat4(ctx context.Context, data []byte, visit codeVisitor) error {
 	if len(data) < 14 { // fixed header size
 		return fmt.Errorf("%w: format 4 header too short", ErrInvalidFont)
 	}
@@ -204,7 +219,7 @@ func format4CodeToGID(ctx context.Context, data []byte, out map[uint32]uint16) e
 				}
 			}
 			if gid != 0 {
-				out[code] = gid
+				visit(code, gid)
 			}
 		}
 	}

@@ -367,34 +367,44 @@ func subsetCmap(ctx context.Context, cmap []byte, newGID map[uint16]uint16) ([]b
 // decodeCmapSubtable returns the code to glyph map of a format 0, 4, 6 or 12
 // subtable, and its language field.
 func decodeCmapSubtable(ctx context.Context, sub []byte) (map[uint32]uint16, uint32, error) {
-	if len(sub) < 6 {
-		return nil, 0, fmt.Errorf("%w: cmap subtable too short", ErrInvalidFont)
+	codes, err := collectCodes(func(visit codeVisitor) error { return visitCmapSubtable(ctx, sub, visit) })
+	if err != nil {
+		return nil, 0, err
 	}
-	switch binary.BigEndian.Uint16(sub[0:2]) {
-	case 0, 4, 6:
-		codes, err := cmapSubtableCodeToGID(ctx, sub)
-		return codes, uint32(binary.BigEndian.Uint16(sub[4:6])), err
-	case 12:
-		codes, err := format12CodeToGID(ctx, sub)
-		if err != nil {
-			return nil, 0, err
-		}
+	// The language is a uint32 in format 12, whose header is 16 bytes at
+	// least, and a uint16 in the others; visitCmapSubtable checked both.
+	if binary.BigEndian.Uint16(sub[0:2]) == 12 {
 		return codes, binary.BigEndian.Uint32(sub[8:12]), nil
 	}
-	return nil, 0, fmt.Errorf("%w: cmap subtable format %d", ErrInvalidFont, binary.BigEndian.Uint16(sub[0:2]))
+	return codes, uint32(binary.BigEndian.Uint16(sub[4:6])), nil
 }
 
-// format12CodeToGID reads a format 12 subtable's groups into a code to glyph
-// map, clamped to the Unicode range as [parseCmapFormat12] clamps them.
-func format12CodeToGID(ctx context.Context, sub []byte) (map[uint32]uint16, error) {
+// visitCmapSubtable gives visit the entries of a format 0, 4, 6 or 12
+// subtable.
+func visitCmapSubtable(ctx context.Context, sub []byte, visit codeVisitor) error {
+	if len(sub) < 6 {
+		return fmt.Errorf("%w: cmap subtable too short", ErrInvalidFont)
+	}
+	switch format := binary.BigEndian.Uint16(sub[0:2]); format {
+	case 0, 4, 6:
+		return visitSymbolSubtable(ctx, sub, visit)
+	case 12:
+		return visitFormat12(ctx, sub, visit)
+	default:
+		return fmt.Errorf("%w: cmap subtable format %d", ErrInvalidFont, format)
+	}
+}
+
+// visitFormat12 gives visit the entries of a format 12 subtable's groups,
+// clamped to the Unicode range as [parseCmapFormat12] clamps them.
+func visitFormat12(ctx context.Context, sub []byte, visit codeVisitor) error {
 	if len(sub) < 16 {
-		return nil, fmt.Errorf("%w: format 12 header too short", ErrInvalidFont)
+		return fmt.Errorf("%w: format 12 header too short", ErrInvalidFont)
 	}
 	numGroups := intconv.Clamp(binary.BigEndian.Uint32(sub[12:16]))
 	if numGroups < 0 || numGroups > (len(sub)-16)/12 {
-		return nil, fmt.Errorf("%w: format 12 groups truncated", ErrInvalidFont)
+		return fmt.Errorf("%w: format 12 groups truncated", ErrInvalidFont)
 	}
-	out := make(map[uint32]uint16)
 	for i := range numGroups {
 		g := sub[16+12*i:]
 		start := binary.BigEndian.Uint32(g[0:4])
@@ -403,7 +413,7 @@ func format12CodeToGID(ctx context.Context, sub []byte) (map[uint32]uint16, erro
 		for code := start; code <= end; code++ {
 			if (code-start)%cmapCtxCheckEvery == 0 {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			gid := startGID + (code - start)
@@ -411,11 +421,11 @@ func format12CodeToGID(ctx context.Context, sub []byte) (map[uint32]uint16, erro
 				break
 			}
 			if gid != 0 {
-				out[code] = uint16(gid)
+				visit(code, uint16(gid))
 			}
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // encodeCmapSubtable writes codes as a subtable: format 0 for a Macintosh

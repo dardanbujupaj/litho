@@ -290,33 +290,42 @@ func CmapSubtables(data []byte) ([]CmapSubtable, error) {
 // [ErrTableNotFound] when the font declares no such subtable, and supports
 // formats 0, 4, 6 and 12.
 func SubtableCodeToGID(ctx context.Context, data []byte, st CmapSubtable) (map[uint32]uint16, error) {
+	return collectCodes(func(visit codeVisitor) error { return VisitSubtable(ctx, data, st, visit) })
+}
+
+// VisitSubtable gives visit each character code the cmap subtable st names maps
+// to a glyph other than 0, with the glyph's ID: what [SubtableCodeToGID] maps,
+// for a caller that needs a few of the codes. A subtable that maps a code twice
+// gives it twice, and the later glyph stands. It returns the errors
+// [SubtableCodeToGID] returns, after some of the calls to visit when ctx is
+// done during the read.
+func VisitSubtable(ctx context.Context, data []byte, st CmapSubtable, visit func(code uint32, gid uint16)) error {
 	records, err := ParseTableDirectory(data)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cmapData, err := TableData(data, records, "cmap")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sources, err := cmapRecords(cmapData)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	idx := slices.IndexFunc(sources, func(r cmapSubtableRecord) bool {
 		return r.platform == st.PlatformID && r.encoding == st.EncodingID
 	})
 	if idx < 0 {
-		return nil, fmt.Errorf("%w: no cmap record (%d,%d)", ErrTableNotFound, st.PlatformID, st.EncodingID)
+		return fmt.Errorf("%w: no cmap record (%d,%d)", ErrTableNotFound, st.PlatformID, st.EncodingID)
 	}
 	off := sources[idx].offset
 	if int64(off) >= int64(len(cmapData)) {
-		return nil, fmt.Errorf("%w: cmap subtable offset out of bounds", ErrInvalidFont)
+		return fmt.Errorf("%w: cmap subtable offset out of bounds", ErrInvalidFont)
 	}
-	codes, _, err := decodeCmapSubtable(ctx, cmapData[off:])
-	if err != nil {
-		return nil, fmt.Errorf("decoding cmap subtable (%d,%d): %w", st.PlatformID, st.EncodingID, err)
+	if err := visitCmapSubtable(ctx, cmapData[off:], visit); err != nil {
+		return fmt.Errorf("decoding cmap subtable (%d,%d): %w", st.PlatformID, st.EncodingID, err)
 	}
-	return codes, nil
+	return nil
 }
 
 // PostGlyphNames extracts glyph names from the post (PostScript) table.
