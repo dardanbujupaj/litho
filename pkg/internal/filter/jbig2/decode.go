@@ -276,7 +276,7 @@ func checkSegment(seg segment) error {
 		return checkExtension(seg)
 	}
 	// 7.3: every other value is reserved and must not be used.
-	return fmt.Errorf("%w: segment %d has the reserved type %d", ErrMalformed, seg.number, seg.kind)
+	return fmt.Errorf("%w: reserved segment type %d", ErrMalformed, seg.kind)
 }
 
 // checkExtension accepts an extension segment unless it is flagged necessary.
