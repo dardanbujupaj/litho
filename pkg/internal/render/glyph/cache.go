@@ -45,6 +45,11 @@ func NewCache(doc *document.Document, opts Options) *Cache {
 // Font returns the font fontObj, an indirect reference to a font dictionary
 // or a direct one, loaded by [Load]. A direct dictionary has no object number
 // to key on and is loaded anew.
+//
+// The error wraps [ErrNotAFont], beside a nil Font, when fontObj does not read
+// as a font dictionary. When [Options.Substitutes] or one of its candidates
+// fails, the error wraps that failure, beside a Font that draws placeholders
+// and is not cached.
 func (c *Cache) Font(ctx context.Context, fontObj ast.PdfObject) (*Font, error) {
 	ref, indirect := fontObj.(ast.PdfIndirectRef)
 	if !indirect {
@@ -88,6 +93,11 @@ func (c *Cache) Font(ctx context.Context, fontObj ast.PdfObject) (*Font, error) 
 
 // Resource returns the font a /Font resource dictionary names name, the
 // operand of a Tf operator (ISO 32000-1, 9.3.1).
+//
+// The error wraps [ErrFontNotFound] when resources hold no /Font, or a /Font
+// without name. A /Font that is no dictionary, or does not resolve, is an
+// error too. Otherwise Resource returns what [Cache.Font] returns for the
+// entry.
 func (c *Cache) Resource(ctx context.Context, resources ast.PdfDict, name string) (*Font, error) {
 	fonts, err := document.ResolveDict(ctx, c.doc, resources["Font"])
 	if err != nil {

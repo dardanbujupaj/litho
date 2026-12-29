@@ -3,7 +3,7 @@ package glyph
 import "errors"
 
 // ErrNotAFont reports an object that is no font dictionary litho can read:
-// not a dictionary, or one without a /Subtype (ISO 32000-1, 9.5).
+// not a dictionary, or one without a /Subtype name (ISO 32000-1, 9.5).
 var ErrNotAFont = errors.New("not a font dictionary")
 
 // ErrFontNotFound reports a font resource name the resource dictionary does

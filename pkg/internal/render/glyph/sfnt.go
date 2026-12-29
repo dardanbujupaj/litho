@@ -14,8 +14,6 @@ type sfntTables struct {
 	// unicode is the (3,1) Microsoft Unicode BMP subtable, or failing it
 	// the (3,10) full-repertoire or a (0,x) Unicode-platform one.
 	unicode map[uint32]uint16
-	// win31 reports that unicode is the (3,1) subtable 9.6.6.4 names.
-	win31 bool
 	// symbol is the (3,0) Microsoft Symbol subtable.
 	symbol map[uint32]uint16
 	// mac is the (1,0) Macintosh Roman subtable.
@@ -44,7 +42,7 @@ func readSfntTables(ctx context.Context, data []byte) *sfntTables {
 		for _, st := range subtables {
 			switch {
 			case st.PlatformID == 3 && st.EncodingID == 1 && t.unicode == nil:
-				t.unicode, t.win31 = read(st), true
+				t.unicode = read(st)
 			case st.PlatformID == 3 && st.EncodingID == 10 && full == nil:
 				full = read(st)
 			case st.PlatformID == 0 && platform0 == nil:
@@ -56,7 +54,6 @@ func readSfntTables(ctx context.Context, data []byte) *sfntTables {
 			}
 		}
 		if t.unicode == nil {
-			t.win31 = false
 			t.unicode = full
 			if t.unicode == nil {
 				t.unicode = platform0

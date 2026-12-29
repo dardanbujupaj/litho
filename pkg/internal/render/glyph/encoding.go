@@ -78,8 +78,6 @@ type simpleEncoding struct {
 	// stated reports an /Encoding entry that names an encoding or holds a
 	// dictionary.
 	stated bool
-	// differences reports a /Differences array.
-	differences bool
 }
 
 // resolveSimpleEncoding returns the glyph names a simple font's codes select:
@@ -118,15 +116,20 @@ func resolveSimpleEncoding(ctx context.Context, doc *document.Document, fontDict
 		}
 	case ast.PdfDict:
 		enc.stated = true
-		if bName, err := document.ResolveName(ctx, doc, v["BaseEncoding"]); err == nil && isPredefinedEncodingName(string(bName)) {
+		bName, err := document.ResolveName(ctx, doc, v["BaseEncoding"])
+		if err != nil {
+			doc.Logger.Debug("glyph: resolving /BaseEncoding", slog.Any("err", err))
+		}
+		if isPredefinedEncodingName(string(bName)) {
 			enc.names = *predefinedNames()[string(bName)]
 		} else if base != nil {
 			enc.names = *base
 		}
-		if diffs, err := document.ResolveArray(ctx, doc, v["Differences"]); err == nil && diffs != nil {
-			enc.differences = true
-			applyDifferences(ctx, doc, &enc.names, diffs)
+		diffs, err := document.ResolveArray(ctx, doc, v["Differences"])
+		if err != nil {
+			doc.Logger.Debug("glyph: resolving /Differences", slog.Any("err", err))
 		}
+		applyDifferences(ctx, doc, &enc.names, diffs)
 	default:
 		if base != nil {
 			enc.names = *base
@@ -145,15 +148,26 @@ func isPredefinedEncodingName(name string) bool {
 	return false
 }
 
-// applyDifferences writes a /Differences array over names: each integer
+// differencesPerContextCheck is how many /Differences elements
+// [applyDifferences] reads between two context checks. An array that names
+// each code once, with one integer a run, holds at most 512, so it is always
+// read whole.
+const differencesPerContextCheck = 1024
+
+// applyDifferences writes a /Differences array over names: each number
 // starts a run of codes the names after it fill in turn (ISO 32000-1,
-// 9.6.6.1). A code past 255 names nothing, and an element that is neither an
-// integer nor a name is skipped, as PDF.js skips it.
+// 9.6.6.1). A code past 255 names nothing, and an element that is neither a
+// number nor a name is skipped, as PDF.js skips it. A done ctx stops the
+// loop at its next check: the codes not reached keep the names they had.
 func applyDifferences(ctx context.Context, doc *document.Document, names *nameTable, diffs ast.PdfArray) {
 	code := -1
-	for _, el := range diffs {
+	for i, el := range diffs {
+		if i > 0 && i%differencesPerContextCheck == 0 && ctx.Err() != nil {
+			return
+		}
 		resolved, err := document.ResolveObject(ctx, doc, el)
 		if err != nil {
+			doc.Logger.Debug("glyph: resolving a /Differences element", slog.Any("err", err))
 			continue
 		}
 		switch v := resolved.(type) {
@@ -173,9 +187,9 @@ func applyDifferences(ctx context.Context, doc *document.Document, names *nameTa
 }
 
 // type1Builtin returns the built-in encoding of a Type 1 program, its
-// /Encoding vector (Adobe Type 1 Font Format, 2.3), or nil when it names a
-// predefined one litho holds no table for. A program that names
-// StandardEncoding uses Annex D's table.
+// /Encoding vector (Adobe Type 1 Font Format, 2.3), or nil when litho reads no
+// glyph name from it or it names a predefined one litho holds no table for. A
+// program that names StandardEncoding uses Annex D's table.
 func type1Builtin(data []byte) *nameTable {
 	vec := type1.ParseEncodingPS(data)
 	if vec[0] != "" && vec[0] != notdefName && vec[0] == vec[255] && vec[0] == vec[65] {
@@ -196,7 +210,8 @@ func type1Builtin(data []byte) *nameTable {
 
 // cffBuiltin returns the built-in encoding of a name-keyed CFF program (Adobe
 // Technical Note #5176, section 12): its predefined Standard or Expert
-// encoding in full, or the custom encoding it carries.
+// encoding in full, or the custom encoding it carries; nil when litho reads
+// neither.
 func cffBuiltin(data []byte) *nameTable {
 	m := cff.PredefinedEncodingNames(data)
 	if m == nil {

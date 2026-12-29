@@ -3,10 +3,10 @@ package glyph
 import (
 	"context"
 	"log/slog"
-	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
@@ -36,12 +36,17 @@ func loadType3(ctx context.Context, doc *document.Document, fontDict ast.PdfDict
 	if t.resources, err = document.ResolveDict(ctx, doc, fontDict["Resources"]); err != nil {
 		doc.Logger.Debug("glyph: resolving Type 3 /Resources", slog.Any("err", err))
 	}
-	if arr, err := document.ResolveArray(ctx, doc, fontDict["FontMatrix"]); err == nil && len(arr) == 6 {
+	arr, err := document.ResolveArray(ctx, doc, fontDict["FontMatrix"])
+	if err != nil {
+		doc.Logger.Debug("glyph: resolving Type 3 /FontMatrix", slog.Any("err", err))
+	}
+	if len(arr) == 6 {
 		var m geom.Matrix
 		valid := true
 		for i, el := range arr {
 			resolved, err := document.ResolveObject(ctx, doc, el)
 			if err != nil {
+				doc.Logger.Debug("glyph: resolving a Type 3 /FontMatrix element", slog.Any("err", err))
 				valid = false
 				break
 			}
@@ -54,7 +59,7 @@ func loadType3(ctx context.Context, doc *document.Document, fontDict ast.PdfDict
 				valid = false
 			}
 		}
-		if valid && m.Det() != 0 && !math.IsNaN(m.Det()) && !math.IsInf(m.Det(), 0) {
+		if det := m.Det(); valid && det != 0 && numeric.Finite(det) {
 			t.matrix = m
 		}
 	}
@@ -77,8 +82,11 @@ func (f *Font) type3Glyph(ctx context.Context, code Code, g *Glyph) {
 		return
 	}
 	stream, err := document.ResolveStream(ctx, t.doc, obj)
-	if err != nil || stream.Dict == nil {
+	if err != nil {
 		t.logger.Debug("glyph: resolving Type 3 glyph description", slog.String("name", name), slog.Any("err", err))
+	}
+	// A failed read and a null object both leave no dictionary.
+	if stream.Dict == nil {
 		g.Notdef = true
 		return
 	}

@@ -63,9 +63,10 @@ const (
 // gives each key its format, but producers put a bare CFF program under
 // /FontFile and an OpenType one under /FontFile2, and viewers read the bytes
 // they find, as PDF.js does (src/core/fonts.js, Font constructor, which sniffs
-// the program type). The format is read off the bytes: an sfnt version tag
-// is a TrueType or OpenType program, a CFF header a bare CFF program, and
-// anything else a Type 1 program.
+// the program type). The format is read off the bytes: a collection tag gives
+// the collection's first face, an sfnt version tag a TrueType or OpenType
+// program, a CFF header a bare CFF program, and anything else a Type 1
+// program.
 func parseProgram(ctx context.Context, data []byte) (program, error) {
 	switch {
 	case truetype.IsCollection(data):
@@ -74,7 +75,7 @@ func parseProgram(ctx context.Context, data []byte) (program, error) {
 		// (fonts.js, TrueTypeCollection), and so does litho. The face is no
 		// larger than the collection holding it.
 		faces, err := truetype.Faces(bytes.NewReader(data), int64(len(data)))
-		if err != nil || len(faces) == 0 {
+		if err != nil {
 			return nil, fmt.Errorf("%w: reading the collection: %w", ErrBadProgram, err)
 		}
 		face, err := truetype.ExtractFace(bytes.NewReader(data), int64(len(data)), faces[0], int64(len(data)))
@@ -158,7 +159,7 @@ func (p *trueTypeProgram) draw(ctx context.Context, ref glyphRef) (geom.Path, ge
 	m := p.font.FontMatrix()
 	path, err := p.font.GlyphOutline(ctx, ref.gid)
 	if err != nil {
-		return geom.Path{}, m, 0, fmt.Errorf("drawing TrueType glyph %d: %w", ref.gid, err)
+		return geom.Path{}, m, 0, err
 	}
 	return path, m, m.ApplyVector(geom.Point{X: p.font.Advance(ref.gid)}).X, nil
 }
@@ -216,7 +217,7 @@ func (p *cffProgram) draw(ctx context.Context, ref glyphRef) (geom.Path, geom.Ma
 	m := p.font.FontMatrix(ref.gid)
 	g, err := p.font.Glyph(ctx, ref.gid)
 	if err != nil {
-		return geom.Path{}, m, 0, fmt.Errorf("drawing CFF glyph %d: %w", ref.gid, err)
+		return geom.Path{}, m, 0, err
 	}
 	advance := g.Advance
 	if p.hmtx != nil {
@@ -280,7 +281,7 @@ func (p *type1Program) draw(_ context.Context, ref glyphRef) (geom.Path, geom.Ma
 	m := p.font.FontMatrix()
 	g, err := p.font.GlyphOutline(ref.name)
 	if err != nil {
-		return geom.Path{}, m, 0, fmt.Errorf("drawing Type 1 glyph %q: %w", ref.name, err)
+		return geom.Path{}, m, 0, err
 	}
 	return g.Path, m, m.ApplyVector(g.Advance).X, nil
 }
