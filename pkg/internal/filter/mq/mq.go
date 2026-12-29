@@ -108,12 +108,18 @@ type Decoder struct {
 // decodes to a definite result, and no read falls outside data.
 func NewDecoder(data []byte) *Decoder {
 	d := &Decoder{data: data}
+	d.init()
+	return d
+}
+
+// init is the rest of INITDEC. Apart from NewDecoder, it lets that function be
+// inlined, so a Decoder that doesn't outlive its caller isn't allocated.
+func (d *Decoder) init() {
 	d.c = d.byteAt(0) << 16
 	d.byteIn()
 	d.c <<= 7
 	d.ct -= 7
 	d.a = 0x8000
-	return d
 }
 
 // Decode returns the next decision, 0 or 1, coded in cx, and adapts cx. It
