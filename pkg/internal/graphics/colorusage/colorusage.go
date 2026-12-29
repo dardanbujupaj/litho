@@ -113,6 +113,11 @@ func Page(ctx context.Context, doc *document.Document, page *document.Page) ([]U
 	if err := w.annotations(ctx, page); err != nil {
 		return nil, err
 	}
+	// The walk reads a failed resolve as nothing there, so a context that
+	// ended on the way leaves a partial list behind.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return w.uses, nil
 }
 
@@ -442,6 +447,9 @@ func (w *walker) annotations(ctx context.Context, page *document.Page) error {
 		return nil //nolint:nilerr // a page whose /Annots does not resolve shows no annotation
 	}
 	for _, a := range annots {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		annot, err := document.ResolveDict(ctx, w.doc, a)
 		if err != nil || annot == nil {
 			continue
