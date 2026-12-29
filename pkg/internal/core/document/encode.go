@@ -1,6 +1,7 @@
 package document
 
 import (
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -24,7 +25,7 @@ import (
 // producers that write it unmarked. "CAFÉ’S" is one: its C9h 90h is the UTF-8
 // of U+0250.
 func EncodePdfString(s string) ast.PdfString {
-	if b, ok := encodePdfDocEncoding(s); ok && (!utf8.Valid(b) || utf8.RuneCount(b) == len(b)) {
+	if b, ok := encodePdfDocEncoding(s); ok && (!utf8.ValidString(b) || utf8.RuneCountInString(b) == len(b)) {
 		return ast.PdfString(b)
 	}
 	return ast.PdfString(encodeUTF16BE(s))
@@ -47,16 +48,29 @@ func EncodePdfDocString(s string) (ast.PdfString, bool) {
 
 // encodePdfDocEncoding renders s in PDFDocEncoding, reporting whether every
 // rune was representable.
-func encodePdfDocEncoding(s string) ([]byte, bool) {
-	out := make([]byte, 0, len(s))
+func encodePdfDocEncoding(s string) (string, bool) {
+	// The runes are checked and counted first: a string that takes the
+	// UTF-16BE form allocates nothing here, and one that does not is built at
+	// its exact size.
+	n := 0
 	for _, r := range s {
-		b, ok := pdfDocByte(r)
-		if !ok {
-			return nil, false
+		if _, ok := pdfDocByte(r); !ok {
+			return "", false
 		}
-		out = append(out, b)
+		n++
 	}
-	return out, true
+	if n == len(s) {
+		// All ASCII, so each byte is its own encoding. The clone keeps the
+		// result from holding on to a larger string that s is a slice of.
+		return strings.Clone(s), true
+	}
+	var out strings.Builder
+	out.Grow(n)
+	for _, r := range s {
+		b, _ := pdfDocByte(r)
+		out.WriteByte(b)
+	}
+	return out.String(), true
 }
 
 // pdfDocByte returns the PDFDocEncoding byte for r.
@@ -79,24 +93,38 @@ func pdfDocByte(r rune) (byte, bool) {
 	case r >= 0xA1 && r <= 0xFF && r != 0xAD:
 		return byte(r), true
 	}
-	for b, mapped := range pdfDocEncoding {
-		if mapped == r {
-			return b, true
-		}
-	}
-	return 0, false
+	b, ok := pdfDocBytes[r]
+	return b, ok
 }
+
+// pdfDocBytes is [pdfDocEncoding] reversed, for the encoder.
+var pdfDocBytes = func() map[rune]byte {
+	m := make(map[rune]byte, len(pdfDocEncoding))
+	for b, r := range pdfDocEncoding {
+		m[r] = b
+	}
+	return m
+}()
 
 // encodeUTF16BE renders s as UTF-16BE preceded by the byte order mark ISO
 // 32000-1, 7.9.2.2 requires for the form.
-func encodeUTF16BE(s string) []byte {
-	units := utf16.Encode([]rune(s))
-	out := make([]byte, 0, 2+2*len(units))
-	out = append(out, utf16BEBom0, utf16BEBom1)
-	for _, u := range units {
-		// Both halves are masked to 8 bits before the conversion, so neither
-		// can overflow a byte.
-		out = append(out, byte((u>>8)&0xFF), byte(u&0xFF))
+func encodeUTF16BE(s string) string {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
 	}
-	return out
+	var out strings.Builder
+	out.Grow(2 + 2*n)
+	out.WriteByte(utf16BEBom0)
+	out.WriteByte(utf16BEBom1)
+	var units [2]uint16
+	for _, r := range s {
+		for _, u := range utf16.AppendRune(units[:0], r) {
+			// Both halves are masked to 8 bits before the conversion, so
+			// neither can overflow a byte.
+			out.WriteByte(byte((u >> 8) & 0xFF))
+			out.WriteByte(byte(u & 0xFF))
+		}
+	}
+	return out.String()
 }

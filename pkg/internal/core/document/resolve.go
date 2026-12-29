@@ -273,11 +273,7 @@ const (
 func DecodePdfString(s ast.PdfString) string {
 	b := []byte(s)
 	if len(b) >= 2 && b[0] == utf16BEBom0 && b[1] == utf16BEBom1 {
-		u16s := make([]uint16, (len(b)-2)/2)
-		for i := range u16s {
-			u16s[i] = uint16(b[2+i*2])<<8 | uint16(b[2+i*2+1])
-		}
-		return stripLeadingBOM(string(utf16.Decode(u16s)))
+		return decodeUTF16(s[2:], 0)
 	}
 	// UTF-16LE BOM (0xFF 0xFE): little-endian byte order.
 	//
@@ -286,11 +282,7 @@ func DecodePdfString(s ast.PdfString) string {
 	// "ÿþ". A string starting with them is read as UTF-16LE instead. Which
 	// producers write it is not recorded.
 	if len(b) >= 2 && b[0] == utf16BEBom1 && b[1] == utf16BEBom0 {
-		u16s := make([]uint16, (len(b)-2)/2)
-		for i := range u16s {
-			u16s[i] = uint16(b[2+i*2+1])<<8 | uint16(b[2+i*2])
-		}
-		return stripLeadingBOM(string(utf16.Decode(u16s)))
+		return decodeUTF16(s[2:], 1)
 	}
 	// UTF-8 BOM (0xEF 0xBB 0xBF): added in PDF 2.0 for the text-string
 	// type. Strip the marker, repair any invalid UTF-8 in the payload
@@ -300,7 +292,7 @@ func DecodePdfString(s ast.PdfString) string {
 	// utf8.Valid), and trim a second leading U+FEFF rune if the
 	// producer double-wrapped the BOM.
 	if len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
-		payload := string(b[3:])
+		payload := string(s[3:])
 		if !utf8.ValidString(payload) {
 			payload = strings.ToValidUTF8(payload, "�")
 		}
@@ -325,7 +317,7 @@ func DecodePdfString(s ast.PdfString) string {
 		}
 	}
 	if !needsDecode {
-		return string(b)
+		return string(s)
 	}
 	// Non-conforming producers (especially older tooling) sometimes write
 	// metadata strings as raw UTF-8 bytes without the UTF-16BE BOM. When
@@ -341,13 +333,21 @@ func DecodePdfString(s ast.PdfString) string {
 	// bytes happen to form UTF-8, such as "Ã©" (C3h A9h), is misread as
 	// "é". Which producers write unmarked UTF-8 is not recorded.
 	if utf8.Valid(b) && utf8.RuneCount(b) < len(b) {
-		return stripLeadingBOM(string(b))
+		return stripLeadingBOM(string(s))
 	}
-	var buf strings.Builder
-	buf.Grow(len(b))
+	var stack [128]byte
+	// Half as much again holds most strings. The room is scratch: the result
+	// is a copy at its own length.
+	out := slices.Grow(stack[:0], len(b)+len(b)/2)
 	for _, c := range b {
+		// Printable ASCII, most of any string, reads as itself: it skips the
+		// map.
+		if c >= 0x20 && c < 0x7F {
+			out = append(out, c)
+			continue
+		}
 		if r, ok := pdfDocEncoding[c]; ok {
-			buf.WriteRune(r)
+			out = utf8.AppendRune(out, r)
 			continue
 		}
 		switch {
@@ -359,12 +359,32 @@ func DecodePdfString(s ast.PdfString) string {
 			// 0x05 between words should not surface as U+0005.
 		case c > 0x7F:
 			// Bytes 0xA1-0xFF: same Unicode code point as byte value.
-			buf.WriteRune(rune(c))
+			out = utf8.AppendRune(out, rune(c))
 		default:
-			buf.WriteByte(c)
+			out = append(out, c)
 		}
 	}
-	return buf.String()
+	return string(out)
+}
+
+// decodeUTF16 reads s as UTF-16 code units, the high byte of each at index
+// high of its pair: 0 for big-endian, 1 for little-endian. It reads surrogates
+// as [utf16.Decode] does, one without its pair as U+FFFD, and drops an odd
+// trailing byte.
+func decodeUTF16(s ast.PdfString, high int) string {
+	// A code unit takes at most three bytes of UTF-8.
+	var stack [128]byte
+	out := slices.Grow(stack[:0], len(s)+len(s)/2)
+	for i := 0; i+1 < len(s); i += 2 {
+		r := rune(s[i+high])<<8 | rune(s[i+1-high])
+		if utf16.IsSurrogate(r) && i+3 < len(s) {
+			if pair := utf16.DecodeRune(r, rune(s[i+2+high])<<8|rune(s[i+3-high])); pair != utf8.RuneError {
+				r, i = pair, i+2
+			}
+		}
+		out = utf8.AppendRune(out, r) // a surrogate left alone becomes U+FFFD
+	}
+	return stripLeadingBOM(string(out))
 }
 
 // pdfDocEncodingUndefined reports whether c is a byte that PDFDocEncoding
