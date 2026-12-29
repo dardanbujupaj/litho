@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // dpartCyclePDF builds a /DPartRoot node whose only kid is itself.
@@ -169,22 +170,15 @@ func TestPartMetadata_SharedNodeResolvesDeterministically(t *testing.T) {
 
 // TestPartMetadata_DepthCostsNoStack pins that the depth of the hierarchy,
 // which the file sets, takes no goroutine stack: a stack that runs out ends the
-// process. The stack in use after the walk is what a recursive one would leave
-// grown, at more than a kilobyte a level.
+// process.
 func TestPartMetadata_DepthCostsNoStack(t *testing.T) {
-	const depth = 50_000
-	var before, after runtime.MemStats
-	data := dpartChainPDF(depth)
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	metadata := metadataWithin(t, data, time.Minute)
-	runtime.ReadMemStats(&after)
-	if metadata["Leaf"] != "yes" {
-		t.Errorf("metadata = %v, want the entry of the deepest part", metadata)
-	}
-	if grown := int64(after.StackInuse) - int64(before.StackInuse); grown > 8<<20 {
-		t.Errorf("the walk of %d levels grew the stacks by %d MiB", depth, grown>>20)
-	}
+	data := dpartChainPDF(50_000)
+	testlimit.Stack(t, 8<<20, func() {
+		metadata := metadataWithin(t, data, time.Minute)
+		if metadata["Leaf"] != "yes" {
+			t.Errorf("metadata = %v, want the entry of the deepest part", metadata)
+		}
+	})
 }
 
 // TestPartMetadata_InheritedEntriesAreNotCopiedDown pins that a part keeps its
