@@ -421,6 +421,12 @@ func TestSynthesizeEmptyFreeText(t *testing.T) {
 	if strings.Contains(c, "0 1 0") {
 		t.Errorf("content %q reads /IC", c)
 	}
+	// An operand that is no number leaves the colour set before it.
+	_, c = synthOne(t, "<< /Type /Annot /Subtype /FreeText /Rect [10 10 90 50] /DA (1 0 0 rg NaN g Inf g) >>")
+	wantIn(t, c, "1 0 0 RG")
+	if strings.Contains(c, "NaN") {
+		t.Errorf("content %q writes a NaN", c)
+	}
 	// No /DA strokes black.
 	_, c = synthOne(t, "<< /Type /Annot /Subtype /FreeText /Rect [10 10 90 50] /Contents () >>")
 	wantIn(t, c, "0 G", "1 w", " S")

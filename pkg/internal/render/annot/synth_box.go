@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/fieldname"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
@@ -87,7 +88,8 @@ func daColour(ctx context.Context, doc *document.Document, obj ast.PdfObject) []
 		ok := true
 		for j := range n {
 			v, err := strconv.ParseFloat(fields[i-n+j], 64)
-			if err != nil {
+			if err != nil || !numeric.Finite(v) {
+				// ParseFloat reads NaN and Inf, which are no numbers of a PDF.
 				doc.Logger.Debug("unreadable /DA colour operand, skipping its operator", slog.Any("err", err))
 				ok = false
 				break
