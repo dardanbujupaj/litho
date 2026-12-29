@@ -50,7 +50,7 @@ func runDeviceNTrim(t *testing.T, ctx context.Context, alloc *writer.ObjAllocato
 //
 // output-intent precedes aggressive-limits and, injecting a /DefaultCMYK,
 // rewrites the /Resources at its own object number with the /ColorSpace
-// dictionary INLINED (patchResourceColorSpace), orphaning the indirect one.
+// dictionary INLINED (defaultSpacePatch), orphaning the indirect one.
 // trimDeviceNColorants read /Resources from the document, so it trimmed the
 // orphaned dictionary, counted a repair, and the output kept all nine
 // colourants.

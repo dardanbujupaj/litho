@@ -16,7 +16,7 @@ import (
 // fixOutputIntent adds an output intent, then substitutes every ICCBased space
 // that duplicates it, then injects the default colour space for the other
 // device family. The substitution is written at the indirect /ColorSpace
-// dictionary, object 4 here. patchResourceColorSpace then read that dictionary
+// dictionary, object 4 here. defaultSpacePatch then read that dictionary
 // from the document and inlined the copy, plus the default, into the
 // /Resources it rewrites, so the output pointed at a /CS0 still duplicating the
 // output intent (ISO 19005-4, 6.2.4.2 test 3) and object 4's substitution was
@@ -79,7 +79,7 @@ func TestPatchResourceColorSpace_KeepsTheDedupOutputIntentQueued(t *testing.T) {
 	}
 	if name, _ := live["CS0"].(ast.PdfName); name != "DeviceRGB" {
 		t.Errorf("/CS0 is %v in the /ColorSpace the output reads, want /DeviceRGB: "+
-			"patchResourceColorSpace copied object %d from the document and discarded the "+
+			"defaultSpacePatch copied object %d from the document and discarded the "+
 			"dedup pass's write", live["CS0"], csDictObj)
 	}
 }
@@ -130,7 +130,7 @@ func TestRecurseColorSpacePatch_KeepsTheDedupOutputIntentQueuedInAForm(t *testin
 			"test proves nothing; /ColorSpace = %v", formObj, cs)
 	}
 	if name, _ := cs["CS0"].(ast.PdfName); name != "DeviceRGB" {
-		t.Errorf("/CS0 in form %d is %v, want /DeviceRGB: recurseColorSpacePatch rebuilt the "+
+		t.Errorf("/CS0 in form %d is %v, want /DeviceRGB: defaultSpacePatch rebuilt the "+
 			"form from the document and discarded the dedup pass's write", formObj, cs["CS0"])
 	}
 }

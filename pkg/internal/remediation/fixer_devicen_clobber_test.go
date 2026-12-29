@@ -21,7 +21,7 @@ import (
 //
 // Peer and ordering are measured, not assumed. Colour-space objects are written
 // earlier by output-intent and output-intent-cleanup through
-// injectDefaultColorSpace, patchResourceColorSpace and recurseColorSpacePatch,
+// injectDefaultColorSpace and defaultSpacePatch,
 // and later-but-still-earlier by graphics, transparency and group-cs. devicen
 // follows all of them in the registry.
 //
@@ -104,7 +104,7 @@ func TestPatchPageDeviceN_KeepsAnEarlierFixersPendingColourSpaceWrite(t *testing
 // injectTestDefaultRGB runs output-intent's /DefaultRGB injection, the real
 // earlier writer of page /Resources dictionaries, and returns how many pages it
 // patched. output-intent sits ahead of devicen, sep-canon and icc-dedup in the
-// registry, and patchResourceColorSpace writes an indirect /Resources
+// registry, and defaultSpacePatch writes an indirect /Resources
 // dictionary back at its own object number with the /ColorSpace dictionary
 // inlined into it, which is what makes it the peer these tests need.
 func injectTestDefaultRGB(t *testing.T, alloc *writer.ObjAllocator, doc *document.Document) int {

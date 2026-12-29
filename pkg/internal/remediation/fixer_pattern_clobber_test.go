@@ -44,7 +44,7 @@ func inlinePatternTransparencyPDF() []byte {
 // consulted no alloc-aware helper, so an earlier fixer's edit to the same
 // pattern object was discarded.
 //
-// Peer and ordering are measured, not assumed: recurseColorSpacePatch writes
+// Peer and ordering are measured, not assumed: defaultSpacePatch writes
 // pattern objects and runs at output-intent, fixer.go:68, ahead of transparency
 // at fixer.go:107.
 //
@@ -86,7 +86,7 @@ func TestFixPatternTransparency_KeepsAPeerFixersPendingPatternWrite(t *testing.T
 			"repair never rewrites it; dict = %v", patObj, stream.Dict)
 	}
 
-	// Stand in for recurseColorSpacePatch: carry the body across untouched and
+	// Stand in for defaultSpacePatch: carry the body across untouched and
 	// add one key, the shape the pattern-writing fixers use.
 	peer := make(ast.PdfDict, len(stream.Dict)+1)
 	maps.Copy(peer, stream.Dict)

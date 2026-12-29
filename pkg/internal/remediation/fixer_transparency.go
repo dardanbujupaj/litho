@@ -251,7 +251,7 @@ func (w *opaqueWalk) done(kind resourceKind, obj ast.PdfObject, depth int) bool 
 // A tiling pattern (PatternType 1) is a STREAM whose dictionary carries
 // /Resources; a shading pattern (PatternType 2) is a plain dictionary with
 // none. Both are resolved and branched on by type, for the same reason
-// [recurseColorSpacePatch] does it.
+// [defaultSpacePatch] does it.
 //
 // walk.seen breaks reference cycles: a pattern's resources may name the pattern
 // itself, and an unguarded walk would revisit it without bound.
@@ -280,7 +280,7 @@ func fixPatternTransparency(ctx context.Context, doc *document.Document, alloc *
 		}
 
 		// Read alloc-first, the shape walkIndirectObjects uses for an object
-		// whose kind is not known in advance: recurseColorSpacePatch writes
+		// whose kind is not known in advance: defaultSpacePatch writes
 		// pattern objects from output-intent, far ahead of transparency, and
 		// rebuilding work from the stale original below would clobber that
 		// write on AllocAt. A pattern entry is a stream (PatternType 1) or a
@@ -398,7 +398,7 @@ func fixType3FontTransparency(ctx context.Context, doc *document.Document, alloc
 			fontRef = ref
 		}
 
-		// Read through the allocator. patchType3FontColorSpace writes Type 3
+		// Read through the allocator. defaultSpacePatch writes Type 3
 		// font dictionaries from output-intent, far ahead of transparency, and
 		// the document still holds the pre-repair copy, so rebuilding work from
 		// it below would discard that write. The ref/direct split is
