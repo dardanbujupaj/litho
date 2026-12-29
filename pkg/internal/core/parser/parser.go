@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -1535,8 +1536,8 @@ func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict a
 		return dataLen, true, nil
 	}
 	// Fast path failed (missing /Length, indirect /Length, or /Length
-	// disagreed with the actual stream). Rewind to the start and scan
-	// byte-by-byte for the endstream marker.
+	// disagreed with the actual stream). Rewind to the start and scan for the
+	// endstream marker.
 	if _, err := reader.Seek(streamStart, io.SeekStart); err != nil {
 		return 0, false, fmt.Errorf("seeking back to stream start: %w", err)
 	}
@@ -1599,56 +1600,66 @@ func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int6
 	return dataLen, true
 }
 
-// scanEndstream reads byte-by-byte from the current position until it
-// finds the `endstream` keyword, returning the number of stream-body
-// bytes consumed before the marker. This is the fallback used when the
+// scanEndstream reads from the current position until it finds the
+// `endstream` keyword, returning the number of stream-body bytes before the
+// marker, and leaves the reader past it. It returns every byte up to the end
+// of the data when no marker comes. This is the fallback used when the
 // /Length hint is missing or wrong.
+//
+// A byte that breaks a partial match is tried as the first of a new one, and
+// the bytes before it are not: "endstrendstream" holds no marker.
 func (p *Parser) scanEndstream(ctx context.Context, reader *ioat.Reader) (int64, error) {
-	endMarker := []byte("endstream")
+	const endMarker = "endstream"
 	matchLen := 0
 	var dataLen int64
 
-	// Check context every 64KB of scanned data: a per-byte check would
-	// dominate this hot loop, but letting a malformed stream spin without
-	// any bound is worse.
+	// Check context every 64KB of scanned data: a check for every buffer
+	// would weigh on this hot loop, but letting a malformed stream spin
+	// without any bound is worse.
 	const ctxCheckInterval = 64 * 1024
 	sinceLastCheck := 0
 
 	for {
-		c, err := reader.ReadByte()
+		data, err := reader.Buffered()
 		if err != nil {
 			if err == io.EOF {
 				// EOF mid-match: the bytes that matched so far are actually
 				// stream data, not part of the marker.
-				dataLen += int64(matchLen)
-				return dataLen, nil
+				return dataLen + int64(matchLen), nil
 			}
 			return 0, err
 		}
-		sinceLastCheck++
+		data = data[:min(len(data), ctxCheckInterval)]
+		for i := 0; i < len(data); {
+			if data[i] != endMarker[matchLen] {
+				// Match broke. Anything matched so far is stream data.
+				dataLen += int64(matchLen)
+				matchLen = 0
+				if data[i] != endMarker[0] {
+					skipped := bytes.IndexByte(data[i:], endMarker[0])
+					if skipped < 0 {
+						dataLen += int64(len(data) - i)
+						break
+					}
+					dataLen += int64(skipped)
+					i += skipped
+				}
+			}
+			i++
+			matchLen++
+			if matchLen == len(endMarker) {
+				reader.Discard(i)
+				return dataLen, nil
+			}
+		}
+		reader.Discard(len(data))
+		sinceLastCheck += len(data)
 		if sinceLastCheck >= ctxCheckInterval {
 			sinceLastCheck = 0
 			if err := ctx.Err(); err != nil {
 				return 0, fmt.Errorf("scanning for endstream: %w", err)
 			}
 		}
-		if c == endMarker[matchLen] {
-			matchLen++
-			if matchLen == len(endMarker) {
-				return dataLen, nil
-			}
-			continue
-		}
-		// Match broke. Anything matched so far is stream data.
-		if matchLen > 0 {
-			dataLen += int64(matchLen)
-			matchLen = 0
-			if c == endMarker[0] {
-				matchLen = 1
-				continue
-			}
-		}
-		dataLen++
 	}
 }
 

@@ -201,6 +201,27 @@ func (b *Reader) Read(p []byte) (n int, err error) {
 	return n, nil
 }
 
+// Buffered returns the bytes that follow the position, at least one and as many
+// as the buffer holds, filling it when none is left, and moves nothing:
+// [Reader.Discard] steps past the ones the caller has read. At the limit it
+// returns [io.EOF], and an error of the underlying reader comes back as is. The
+// slice is the Reader's own: it stays unchanged until the next call that reads,
+// and the caller must not write to it.
+func (b *Reader) Buffered() ([]byte, error) {
+	if b.bufPos >= b.bufLen {
+		if err := b.fill(); err != nil {
+			return nil, err
+		}
+	}
+	return b.buf[b.bufPos:b.bufLen], nil
+}
+
+// Discard moves the position past the next n bytes, at most as many as the last
+// [Reader.Buffered] returned: it stops at the end of the buffer for a larger n.
+func (b *Reader) Discard(n int) {
+	b.bufPos += min(n, b.bufLen-b.bufPos)
+}
+
 // Position returns the current absolute read position in the underlying
 // ReaderAt, accounting for buffered but unconsumed bytes.
 func (b *Reader) Position() int64 {
