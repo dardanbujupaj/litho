@@ -1,6 +1,7 @@
 package content
 
 import (
+	"bytes"
 	"context"
 	"math"
 
@@ -361,29 +362,42 @@ func (r *inlineImages) scan(ctx context.Context, start int, length dataLength) (
 		}
 		from = max(start, start+intconv.Clamp(length.n)-2)
 	}
-	for j := from; j+2 < len(data); j++ {
-		if (j-from)%inlineImageCheckInterval == 0 && ctx.Err() != nil {
+	// The scan goes by spans of positions an EI and its white space fit at,
+	// checks its context before each, and skips within one from EI to EI:
+	// almost every byte of image data is neither.
+	for lo := from; lo < len(data)-2; {
+		if ctx.Err() != nil {
 			return len(data), nil
 		}
-		if data[j] != 'E' || data[j+1] != 'I' || !lexer.IsWhitespace(data[j+2]) {
-			continue
-		}
-		c := r.check(ctx, j+2)
-		if b := r.buffer; b != nil {
-			b.readTo(j + 2)
-			b.readTo(r.reach)
-			// A check that read no image moves back to its EI.
-			if c.next == nil {
-				if !b.holds(j + 2) {
-					r.lost = true
-					return len(data), nil
+		hi := lo + min(inlineImageCheckInterval, len(data)-2-lo)
+		for j := lo; j < hi; j++ {
+			// The I of an EI that starts at hi-1 is at hi.
+			k := bytes.Index(data[j:hi+1], []byte("EI"))
+			if k < 0 {
+				break
+			}
+			j += k
+			if !lexer.IsWhitespace(data[j+2]) {
+				continue
+			}
+			c := r.check(ctx, j+2)
+			if b := r.buffer; b != nil {
+				b.readTo(j + 2)
+				b.readTo(r.reach)
+				// A check that read no image moves back to its EI.
+				if c.next == nil {
+					if !b.holds(j + 2) {
+						r.lost = true
+						return len(data), nil
+					}
+					b.moveTo(j + 2)
 				}
-				b.moveTo(j + 2)
+			}
+			if c.ends {
+				return j + 2, c.next
 			}
 		}
-		if c.ends {
-			return j + 2, c.next
-		}
+		lo = hi
 	}
 	if r.buffer != nil {
 		r.buffer.readTo(len(data))
@@ -449,17 +463,17 @@ func (r *inlineImages) token(ctx context.Context, pos, q int) eiCheck {
 	case c == 'n' || c == 't' || c == 'f':
 		w := r.word(q)
 		r.reach = min(q+len(w)+1, len(data))
-		switch w {
+		switch string(w) {
 		case "null", "true", "false":
 			return eiCheck{ends: true}
 		default:
-			return eiCheck{ends: IsOperator(w)}
+			return eiCheck{ends: IsOperator(string(w))}
 		}
 	case c == 'B':
 		w := r.word(q)
 		r.reach = min(q+len(w)+1, len(data))
-		if w != "BI" {
-			return eiCheck{ends: IsOperator(w)}
+		if string(w) != "BI" {
+			return eiCheck{ends: IsOperator(string(w))}
 		}
 		next := r.header(ctx, q+len(w))
 		return eiCheck{ends: next != nil, next: next}
@@ -476,25 +490,26 @@ func (r *inlineImages) token(ctx context.Context, pos, q int) eiCheck {
 	}
 	w := r.operator(q)
 	r.reach = max(r.reach, q+len(w))
-	return eiCheck{ends: w == "" || IsOperator(w)}
+	return eiCheck{ends: len(w) == 0 || IsOperator(string(w))}
 }
 
 // word returns the run of characters that starts at q up to white space or a
 // delimiter (ISO 32000-1, 7.2.2), as veraPDF reads a keyword that may be
-// null, true, false or BI.
-func (r *inlineImages) word(q int) string {
+// null, true, false or BI. The word is a slice of the data.
+func (r *inlineImages) word(q int) []byte {
 	end := q
 	for end < len(r.data) && !lexer.IsWhitespace(r.data[end]) && !isDelimiter(r.data[end]) {
 		end++
 	}
-	return string(r.data[q:end])
+	return r.data[q:end]
 }
 
 // operator returns the operator that starts at q as veraPDF reads one
 // (PDFStreamParser.nextOperator): a run up to white space, "[", "]", "<", "(",
 // "/" or a digit, save that d0 and d1 keep their digit (ISO 32000-1, 9.6.5,
-// Table 113). A run of no characters is no token at all.
-func (r *inlineImages) operator(q int) string {
+// Table 113). A run of no characters is no token at all. The operator is a
+// slice of the data.
+func (r *inlineImages) operator(q int) []byte {
 	data := r.data
 	end := q
 	for end < len(data) {
@@ -507,7 +522,7 @@ func (r *inlineImages) operator(q int) string {
 			end++
 		}
 	}
-	return string(data[q:end])
+	return data[q:end]
 }
 
 // header reads the dictionary of the inline image whose BI keyword ends at
