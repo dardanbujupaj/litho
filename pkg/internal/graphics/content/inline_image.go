@@ -2,10 +2,12 @@ package content
 
 import (
 	"context"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // inlineImageCheckInterval is how many positions of inline image data a scan
@@ -545,7 +547,8 @@ func inlineDataLength(dict ast.PdfDict) dataLength {
 	case ast.PdfInt:
 		return dataLength{n: int64(n), set: true}
 	case ast.PdfReal:
-		return dataLength{n: int64(n), set: true}
+		// Go leaves a float past int64 to the platform, so it is bounded first.
+		return dataLength{n: int64(numeric.ClampInt(float64(n), math.MinInt, math.MaxInt)), set: true}
 	}
 	return dataLength{}
 }
