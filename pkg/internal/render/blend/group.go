@@ -85,11 +85,12 @@ type Group struct {
 
 // NewPage returns the page group of a width × height page: isolated and
 // non-knockout over a transparent backdrop (ISO 32000-1, 11.4.7), blending in
-// sRGB. Its [Group.Canvas] is then composited over the medium's colour.
+// sRGB. Its [Group.Canvas] is then composited over the medium's colour. A
+// size that is not positive, or of more than maxPixels pixels, is refused with
+// [surface.ErrTooLarge].
 //
-// A page group keeps no shape plane: it is composited with the medium, never
-// into another group, so nothing reads its shape, which it takes as its
-// alpha where [Group.Into] or a soft mask asks.
+// A page group keeps no shape plane: it is composited with the medium, not
+// into another group. [Group.Into] would take its shape as its alpha.
 func NewPage(width, height int, maxPixels int64) (*Group, error) {
 	return NewPageIn(width, height, nil, maxPixels)
 }
@@ -213,7 +214,8 @@ func (g *Group) Plane() *surface.Plane { return g.color }
 
 // Components returns the colour and alpha of pixel (x, y) of the group's
 // plane, its origin at [Group.Bounds].Min: the colour as components of the
-// blending colour space, unpremultiplied, and zero where the alpha is.
+// blending colour space, unpremultiplied. Both are zero where the alpha is
+// and outside the group.
 func (g *Group) Components(x, y int) (Components, float32) {
 	if x < 0 || y < 0 || x >= g.bounds.Dx() || y >= g.bounds.Dy() {
 		return Components{}, 0
@@ -504,8 +506,7 @@ func (g *Group) paintSpots(i int, mode Mode, spot Components, fs, as, ab float32
 
 // paintRGB is [Group.paint] for a group blending in sRGB, its colour plane a
 // canvas: the same arithmetic over three fixed channels, which the compiler
-// keeps in registers, so opaque and blended painting cost what they did
-// before blending spaces existed. fs and as arrive clamped.
+// keeps in registers. fs and as arrive clamped.
 func (g *Group) paintRGB(x, y int, mode Mode, cs [3]float32, fs, as float32) {
 	i := (y-g.bounds.Min.Y)*g.bounds.Dx() + x - g.bounds.Min.X // fits int: pixel inside the group: < w*h <= MaxRenderPixels (<= MaxInt/16)
 	p := g.rgb.Pix[4*i : 4*i+4 : 4*i+4]
@@ -592,8 +593,9 @@ func (g *Group) result(i int) (c Components, f, a float32) {
 
 // Touch records that what is painted next may reach the pixels of r, device
 // pixels: outside what was touched the group holds its initial backdrop and
-// no shape, and nothing reads it. The Paint methods call it, and a caller
-// that paints on [Group.Direct]'s canvas does so itself.
+// no shape, so [Group.Into] skips those pixels and a soft mask derived from
+// the group takes its outside value there. The Paint methods call it, and a
+// caller that paints on [Group.Direct]'s canvas does so itself.
 func (g *Group) Touch(r image.Rectangle) {
 	g.touched = g.touched.Union(r.Intersect(g.bounds))
 }
@@ -663,8 +665,9 @@ type Params struct {
 }
 
 // Source returns the source shape and source alpha at device pixel (x, y) of
-// an element with the given object shape and object alpha (11.3.7.2, 11.4.8): fs = fj·fm·fk and αs = αj·(fm·qm)·(fk·qk). For an
-// elementary object both are its coverage.
+// an element with the given object shape and object alpha (11.3.7.2, 11.4.8):
+// fs = fj·fm·fk and αs = αj·(fm·qm)·(fk·qk). For an elementary object, the
+// object shape and object alpha are both its coverage.
 func (p Params) Source(x, y int, shape, alpha float32) (fs, as float32) {
 	m := float32(1)
 	if p.SoftMask != nil {

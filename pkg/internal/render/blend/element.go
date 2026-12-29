@@ -8,22 +8,22 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
-// rowsPerContextCheck is how many rows of an element raster are composited
-// between two checks of the context.
+// rowsPerContextCheck is how many rows of a raster are processed between two
+// checks of the context.
 const rowsPerContextCheck = 64
 
 // Direct returns the group's colour plane when an element painted onto it
 // with the Normal blend mode, source over, no soft mask and its constant
 // alpha folded into its coverage, ends as [Group.Paint] would leave it, and
-// nil otherwise. That holds in an isolated, non-knockout group blending in sRGB, whose
-// plane is a canvas: per ISO
-// 32000-1, 11.4.8, with b = i-1 and Normal's B(Cb, Cs) = Cs, the colour
-// becomes (1 - αs)·Ci-1 + αs·Cs whatever the shape, and αi = αgi needs no
-// plane of its own. Only the shape plane is not kept: the group then takes
-// each pixel's shape as at least its alpha, which differs from the exact
-// shape only for an element whose alpha is below its shape (a constant alpha
-// or a soft mask), and only where the group is composited into a knockout
-// group (11.4.6, the one place shape and alpha part).
+// nil otherwise. That holds in an isolated, non-knockout group blending in
+// sRGB, whose plane is a canvas: per ISO 32000-1, 11.4.8, with b = i-1 and
+// Normal's B(Cb, Cs) = Cs, the colour becomes (1 - αs)·Ci-1 + αs·Cs whatever
+// the shape, and αi = αgi needs no plane of its own. Only the shape plane is
+// not kept: the group then takes each pixel's shape as at least its alpha,
+// which differs from the exact shape only for an element whose alpha is
+// below its shape (a constant alpha or a soft mask), and only where the
+// group is composited into a knockout group (11.4.6, the one place shape and
+// alpha part).
 //
 // The plane's origin is at [Group.Bounds].Min. A caller that paints on it
 // does so before [Group.Into], as it would call Paint, and says where first
@@ -43,9 +43,12 @@ func (g *Group) Direct() *surface.Canvas {
 // (11.3.7.2). Its colour is sRGB, converted into the group's blending colour
 // space (11.3.4), without black point compensation under
 // [Params.Uncompensated]. params adds the graphics state's mode, constant
-// alpha and soft mask. An element that holds partial shape apart from partial alpha, which
-// matters only in a knockout group, is not represented: its shape is taken
-// as its alpha.
+// alpha and soft mask. An element that holds partial shape apart from
+// partial alpha, which matters only in a knockout group, is not represented:
+// its shape is taken as its alpha.
+//
+// Of [Params.Keep] it reads the [AllSpots] bits alone, and it does not read
+// [Params.Spots]: the element paints no spot ink.
 func (g *Group) PaintCanvas(ctx context.Context, src *surface.Canvas, origin image.Point, params Params) error {
 	area := image.Rect(origin.X, origin.Y, origin.X+src.Width, origin.Y+src.Height).Intersect(g.bounds)
 	g.Touch(area)
@@ -90,6 +93,9 @@ func (g *Group) PaintCanvas(ctx context.Context, src *surface.Canvas, origin ima
 // conversion (ISO 32000-1, 11.3.4), and none is made: a round trip through
 // sRGB would move a CMYK colour by what the sRGB gamut and the profile's
 // tables lose.
+//
+// Fewer planes than the group's components take, or planes of unequal sizes,
+// return [ErrPlanes], and nothing is painted.
 func (g *Group) PaintPlanes(ctx context.Context, planes []*surface.Canvas, origin image.Point, params Params) error {
 	n := g.space.channels()
 	if len(planes) == 0 || len(planes) < (n+2)/3 {
@@ -128,10 +134,14 @@ func (g *Group) PaintPlanes(ctx context.Context, planes []*surface.Canvas, origi
 }
 
 // PaintCoverage composites one element of the single colour cs, components
-// of the group's blending colour space, into g: coverage holds its shape and alpha
-// over the device rectangle rect, row by row, as a filled or stroked path's
-// anti-aliased coverage under the clip is both (ISO 32000-1, 11.3.7.2).
-// params adds the graphics state's mode, constant alpha and soft mask.
+// of the group's blending colour space, into g: coverage holds its shape and
+// alpha over the device rectangle rect, row by row, as a filled or stroked
+// path's anti-aliased coverage under the clip is both (ISO 32000-1,
+// 11.3.7.2). params adds the graphics state's mode, constant alpha and soft
+// mask.
+//
+// A coverage with fewer values than rect has pixels returns [ErrCoverage],
+// and nothing is painted.
 func (g *Group) PaintCoverage(ctx context.Context, rect image.Rectangle, coverage []float32, cs Components, params Params) error {
 	stored := g.space.store(cs)
 	if len(coverage) < rect.Dx()*rect.Dy() { // fits int: rect is a layer or coverage inside the page raster (<= MaxRenderPixels)

@@ -85,13 +85,15 @@ type Mask struct {
 }
 
 // NewMask returns the mask holding values, whose pixel (0, 0) is device
-// pixel origin, and outside everywhere else.
+// pixel origin, and outside, clamped to [0, 1], everywhere else. values is
+// not nil and holds values in [0, 1]. The mask reads them without a copy:
+// don't change them afterwards.
 func NewMask(values *surface.Mask, origin image.Point, outside float32) *Mask {
 	return &Mask{values: values, origin: origin, outside: clamp01(outside), scale: 1}
 }
 
-// ConstantMask returns the mask whose value is v at every device pixel. A
-// mask of 0 hides everything painted through it.
+// ConstantMask returns the mask whose value is v, clamped to [0, 1], at every
+// device pixel. A mask of 0 hides everything painted through it.
 func ConstantMask(v float32) *Mask {
 	return &Mask{values: &surface.Mask{}, outside: clamp01(v), scale: 1}
 }
@@ -160,7 +162,9 @@ func (m *Mask) Pixels() int64 {
 // 32000-1, 11.5.2): the group alpha αgn, the backdrop factored out, through
 // the transfer function tr (nil for /Identity). Outside the group's bounds,
 // the mask is tr(0) (11.6.5.2). Its values cover the pixels painted in the
-// group and are refused beyond maxPixels.
+// group and are refused beyond maxPixels with [surface.ErrTooLarge]. A tr
+// that is not one input to one output, or that fails to evaluate, returns
+// [ErrTransfer].
 func AlphaMask(ctx context.Context, g *Group, tr *function.Function, maxPixels int64) (*Mask, error) {
 	t, err := newTransfer(tr)
 	if err != nil {
@@ -178,13 +182,15 @@ func AlphaMask(ctx context.Context, g *Group, tr *function.Function, maxPixels i
 // colour space, then reduced to luminosity and passed through the transfer
 // function tr (nil for /Identity). Outside the group's bounds the mask is
 // tr(Y(bc)) (11.6.5.2). Its values cover the pixels painted in the group and
-// are refused beyond maxPixels.
+// are refused beyond maxPixels with [surface.ErrTooLarge]. A tr that is not
+// one input to one output, or that fails to evaluate, returns [ErrTransfer].
 //
 // A non-isolated g is built over [Opaque](bc), so its elements blend with
 // the backdrop the mask defines. The luminosity of an RGB group is the
 // DeviceRGB formula of 11.5.3, Y = 0.30 R + 0.59 G + 0.11 B, applied to the
-// sRGB blending space; a grey group's is its grey, and a CMYK group's that
-// of the colour's sRGB.
+// sRGB blending space. A CMYK group's is that of the colour's sRGB. A grey
+// group's is its grey, unless its converter reads a profile
+// ([ProfiledConverter]): it is then that of the colour's sRGB too.
 func LuminosityMask(ctx context.Context, g *Group, bc Components, tr *function.Function, maxPixels int64) (*Mask, error) {
 	t, err := newTransfer(tr)
 	if err != nil {

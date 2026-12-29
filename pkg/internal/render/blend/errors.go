@@ -13,7 +13,8 @@ var (
 	// ErrPlanes indicates component planes ([Group.PaintPlanes]) too few
 	// for the group's blending colour space, or of unequal sizes.
 	ErrPlanes = errors.New("blend: planes do not hold the group's components")
-	// ErrNotCMYK indicates a group read as CMYK ([Group.CMYK]) that does
-	// not blend in a CMYK space.
+	// ErrNotCMYK indicates a group that does not blend in a CMYK space,
+	// read as CMYK ([Group.CMYK]) or given spot colorant planes
+	// ([Group.EnableSpots]), or a non-isolated group given them.
 	ErrNotCMYK = errors.New("blend: group does not blend in CMYK")
 )

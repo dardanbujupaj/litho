@@ -26,7 +26,7 @@ func SpotBit(j int) uint8 { return 1 << (4 + j) }
 // ink i/(len-1), its alternate space's colour (ISO 32000-1, 8.6.6.4).
 type SpotTable []Components
 
-// at returns the process inks of ink t in [0, 1], interpolated between the
+// at returns the process inks of ink t0 in [0, 1], interpolated between the
 // table's entries.
 func (t SpotTable) at(t0 float32) Components {
 	n := len(t) - 1
@@ -50,7 +50,8 @@ func (t SpotTable) at(t0 float32) Components {
 // ink, which [Params.Spots] paints and [Params.Keep] leaves, refused beyond
 // maxPixels. Only an isolated group keeps them, the page group of an
 // overprint preview: a group composited into a parent passes its process
-// colour alone ([Group.Into]). A second call keeps the planes.
+// colour alone ([Group.Into]). A second call keeps the planes. A group that
+// is not an isolated CMYK one returns [ErrNotCMYK].
 func (g *Group) EnableSpots(maxPixels int64) error {
 	if g.spots != nil {
 		return nil

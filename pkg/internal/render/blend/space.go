@@ -5,8 +5,8 @@ package blend
 type Kind uint8
 
 // The blending colour space families. The renderer's elements arrive in sRGB
-// and its output leaves in sRGB, so RGB is the space a group blends in when
-// nothing names another.
+// and its output leaves in sRGB unless a render asks for CMYK, so RGB is the
+// space a group blends in when nothing names another.
 const (
 	RGB Kind = iota
 	Gray
@@ -31,8 +31,8 @@ func (k Kind) Channels() int {
 type Components [4]float32
 
 // Converter connects a blending colour space with sRGB, the space the
-// renderer's rasters and its output are in. Colours are components as
-// [Components] holds them.
+// renderer's rasters are in, and its output unless a render asks for CMYK.
+// Colours are components as [Components] holds them.
 type Converter interface {
 	// ToRGB returns the sRGB of c.
 	ToRGB(c Components) [3]float32

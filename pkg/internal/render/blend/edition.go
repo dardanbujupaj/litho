@@ -26,7 +26,7 @@ const (
 // EditionFor returns the edition a document of PDF version version, as the
 // header or the catalog's /Version gives it (ISO 32000-1, 7.5.2), follows:
 // ISO 32000-2 from version 2.0 on, ISO 32000-1 below it and for a version
-// that does not read as one.
+// whose major number does not read.
 func EditionFor(version string) Edition {
 	major, _, _ := strings.Cut(version, ".")
 	if n, err := intconv.Atoi(major); err == nil && n >= 2 {
