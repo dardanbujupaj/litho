@@ -123,24 +123,16 @@ type progressionChange struct {
 // tile's header (T.800, A.6), each nil or empty when absent.
 type header struct {
 	cod *codingDefault
-	coc []*codingStyle
+	// coc and qcc hold the COC and QCC of the components that have one. They
+	// are maps, since a codestream of a megabyte can state 65 535 tiles of
+	// 16 384 components: a slice per tile would take gigabytes.
+	coc map[int]*codingStyle
 	qcd *quantization
-	qcc []*quantization
-	// roi holds each component's RGN shift, or -1 without an RGN.
+	qcc map[int]*quantization
+	// roi holds each component's RGN shift, or -1 without an RGN, in the main
+	// header. A tile keeps its own in tile.roi.
 	roi []int
 	poc []progressionChange
-}
-
-func newHeader(components int) header {
-	h := header{
-		coc: make([]*codingStyle, components),
-		qcc: make([]*quantization, components),
-		roi: make([]int, components),
-	}
-	for i := range h.roi {
-		h.roi[i] = -1
-	}
-	return h
 }
 
 // codestream is a parsed codestream (T.800, Annex A): the image and tile
@@ -167,7 +159,9 @@ type codestream struct {
 type tile struct {
 	index  int
 	header header
-	data   []byte
+	// roi holds the RGN shifts of the components the tile's header gives one.
+	roi  map[int]int
+	data []byte
 	// packetHeaders holds the packet headers carried by PPM or PPT marker
 	// segments (T.800, A.7.4 and A.7.5), or nil when they are in data.
 	packetHeaders []byte
@@ -213,7 +207,7 @@ func parseCodestream(b []byte) (*codestream, error) {
 	if err != nil {
 		return nil, err
 	}
-	cs.main = newHeader(len(cs.components))
+	cs.main.roi = slices.Repeat([]int{-1}, len(cs.components))
 	var ppm []ppmSegment
 	for {
 		m, err := marker(b, off)
@@ -443,6 +437,9 @@ func (h *header) apply(m int, body []byte, components int) error {
 		if err != nil {
 			return fmt.Errorf("COC for component %d: %w", c, err)
 		}
+		if h.coc == nil {
+			h.coc = make(map[int]*codingStyle)
+		}
 		h.coc[c] = style
 	case markerQCD:
 		if h.qcd != nil {
@@ -465,17 +462,19 @@ func (h *header) apply(m int, body []byte, components int) error {
 		if err != nil {
 			return fmt.Errorf("QCC for component %d: %w", c, err)
 		}
+		if h.qcc == nil {
+			h.qcc = make(map[int]*quantization)
+		}
 		h.qcc[c] = q
 	case markerRGN:
-		c, rest, err := componentIndex(body, components)
+		c, shift, err := parseRGN(body, components)
 		if err != nil {
 			return err
 		}
-		// T.800, Tables A.24 to A.26: Srgn 0, implicit ROI, is the only style.
-		if c >= components || h.roi[c] >= 0 || len(rest) != 2 || rest[0] != 0 {
+		if h.roi[c] >= 0 {
 			return fmt.Errorf("%w: RGN marker segment for component %d", ErrMalformed, c)
 		}
-		h.roi[c] = int(rest[1])
+		h.roi[c] = shift
 	case markerPOC:
 		if h.poc != nil {
 			return fmt.Errorf("%w: second POC marker segment in one header", ErrMalformed)
@@ -487,6 +486,36 @@ func (h *header) apply(m int, body []byte, components int) error {
 		h.poc = poc
 	}
 	return nil
+}
+
+// applyRGN records one RGN marker segment of the tile's header.
+func (t *tile) applyRGN(body []byte, components int) error {
+	c, shift, err := parseRGN(body, components)
+	if err != nil {
+		return err
+	}
+	if _, seen := t.roi[c]; seen {
+		return fmt.Errorf("%w: RGN marker segment for component %d", ErrMalformed, c)
+	}
+	if t.roi == nil {
+		t.roi = make(map[int]int)
+	}
+	t.roi[c] = shift
+	return nil
+}
+
+// parseRGN reads an RGN marker segment (T.800, A.6.3): the component it names
+// and its ROI shift.
+func parseRGN(body []byte, components int) (c, shift int, err error) {
+	c, rest, err := componentIndex(body, components)
+	if err != nil {
+		return 0, 0, fmt.Errorf("RGN: %w", err)
+	}
+	// T.800, Tables A.24 to A.26: Srgn 0, implicit ROI, is the only style.
+	if c >= components || len(rest) != 2 || rest[0] != 0 {
+		return 0, 0, fmt.Errorf("%w: RGN marker segment for component %d", ErrMalformed, c)
+	}
+	return c, int(rest[1]), nil
 }
 
 // parseCOD reads a COD marker segment (T.800, A.6.1).
@@ -699,7 +728,7 @@ func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM 
 	t := cs.tiles[index]
 	first := t == nil
 	if first {
-		t = &tile{index: index, header: newHeader(len(cs.components))}
+		t = &tile{index: index}
 		cs.tiles[index] = t
 	}
 	t.parts++
@@ -740,7 +769,12 @@ func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM 
 			if !first {
 				return 0, fmt.Errorf("%w: marker 0x%04X in tile-part %d of tile %d", ErrMalformed, m, t.parts-1, index)
 			}
-			if err := t.header.apply(m, body, len(cs.components)); err != nil {
+			if m == markerRGN {
+				err = t.applyRGN(body, len(cs.components))
+			} else {
+				err = t.header.apply(m, body, len(cs.components))
+			}
+			if err != nil {
 				return 0, fmt.Errorf("tile %d header: %w", index, err)
 			}
 		case markerSIZ, markerCAP, markerPPM, markerSOT, markerEOC:

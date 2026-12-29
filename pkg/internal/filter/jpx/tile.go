@@ -81,8 +81,8 @@ func (cs *codestream) resolveTile(t *tile, budget *blockBudget, alloc bool) (*ti
 			tc.quant = cs.main.qcd
 		}
 		tc.roi = max(cs.main.roi[c], 0)
-		if t.header.roi[c] >= 0 {
-			tc.roi = t.header.roi[c]
+		if shift, ok := t.roi[c]; ok {
+			tc.roi = shift
 		}
 		// A.6.4: without derivation there is one step size per sub-band.
 		if need := 3*tc.style.levels + 1; tc.quant.style != quantDerived && len(tc.quant.steps) < need {
