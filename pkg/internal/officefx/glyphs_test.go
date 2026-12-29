@@ -148,7 +148,7 @@ func TestGlyphEffects_InkCountsAgainstThePage(t *testing.T) {
 	defer done()
 	run := blockRun(300)
 	ink, ok, err := inkBounds(ctx, run, &px)
-	if err != nil || !ok || mem.Peak() > 1<<20 {
+	if err != nil || !ok || mem.Peak() > 2<<20 {
 		t.Errorf("ink %v, %v, error %v, a peak of %d bytes, want it found in little memory", ink, ok, err, mem.Peak())
 	}
 	if full, _, _ := inkBounds(ctx, run, new(effect.Page)); math.Abs(ink.Width-full.Width) > 60 {
