@@ -17,18 +17,27 @@ type lzwReader struct {
 	nBits uint   // number of valid bits in the accumulator
 
 	// Dictionary. Each entry stores the prefix code and suffix byte.
-	// The full string is reconstructed by walking the prefix chain.
-	prefix [lzwMaxCode + 1]int
+	// The full string is reconstructed by walking the prefix chain. An entry's
+	// length is at most one more than the number of entries added, so it fits
+	// 16 bits, as its prefix code does.
+	prefix [lzwMaxCode + 1]uint16
 	suffix [lzwMaxCode + 1]byte
-	length [lzwMaxCode + 1]int // cached decoded length for each entry
+	first  [lzwMaxCode + 1]byte   // first byte of each entry's string
+	length [lzwMaxCode + 1]uint16 // cached decoded length for each entry
 
 	nextCode  int // next code to assign
 	codeWidth int // current code bit-width (9..12)
 
 	// Decode state.
-	prevCode int    // previous code (-1 means none)
-	buf      []byte // pending output bytes not yet consumed by Read
-	err      error
+	prevCode int // previous code (-1 means none)
+	// pending holds the output bytes not yet consumed by Read: the end of a
+	// string too long for what was left of the caller's buffer, kept in spill.
+	pending []byte
+	spill   [lzwMaxCode + 1]byte
+	// one receives the source's next byte: an array local to readCode would be
+	// allocated for every byte, the source being an interface.
+	one [1]byte
+	err error
 	// eod reports that the data ended with the EOD code, rather than where
 	// its bytes ran out.
 	eod bool
@@ -53,17 +62,18 @@ func newLZWReader(src io.Reader, earlyChange int) *lzwReader {
 		src:         src,
 		earlyChange: earlyChange,
 	}
+	// The literals are never written again: entries start at lzwFirstCode.
+	for i := range 256 {
+		r.suffix[i] = byte(i)
+		r.first[i] = byte(i)
+		r.length[i] = 1
+	}
 	r.reset()
 	return r
 }
 
-// reset re-initialises the dictionary to the 258 base entries.
+// reset empties the dictionary down to the 258 base entries.
 func (r *lzwReader) reset() {
-	for i := range 256 {
-		r.prefix[i] = lzwNoCode
-		r.suffix[i] = byte(i)
-		r.length[i] = 1
-	}
 	r.nextCode = lzwFirstCode
 	r.codeWidth = 9
 	r.prevCode = lzwNoCode
@@ -72,12 +82,11 @@ func (r *lzwReader) reset() {
 // readCode reads the next variable-width code from the MSB-first bit stream.
 func (r *lzwReader) readCode() (int, error) {
 	for r.nBits < uint(r.codeWidth) { //nolint:gosec // codeWidth is 9–12
-		var tmp [1]byte
-		_, err := r.src.Read(tmp[:])
+		_, err := r.src.Read(r.one[:])
 		if err != nil {
 			return 0, err
 		}
-		r.bits = r.bits<<8 | uint64(tmp[0])
+		r.bits = r.bits<<8 | uint64(r.one[0])
 		r.nBits += 8
 	}
 
@@ -86,17 +95,13 @@ func (r *lzwReader) readCode() (int, error) {
 	return code, nil
 }
 
-// emit reconstructs the byte string for the given code and appends it to buf.
-func (r *lzwReader) emit(code int) {
-	n := r.length[code]
-	start := len(r.buf)
-	r.buf = append(r.buf, make([]byte, n)...)
-	out := r.buf[start:]
-
+// emit writes the byte string of the given code to out, whose length is that
+// of the string.
+func (r *lzwReader) emit(out []byte, code int) {
 	c := code
-	for i := n - 1; i >= 0; i-- {
+	for i := len(out) - 1; i >= 0; i-- {
 		out[i] = r.suffix[c]
-		c = r.prefix[c]
+		c = int(r.prefix[c])
 	}
 }
 
@@ -105,82 +110,86 @@ func (r *lzwReader) addEntry(prevCode int, suffixByte byte) {
 	if r.nextCode > lzwMaxCode {
 		return
 	}
-	r.prefix[r.nextCode] = prevCode
+	r.prefix[r.nextCode] = uint16(prevCode) //nolint:gosec // a code, at most lzwMaxCode
 	r.suffix[r.nextCode] = suffixByte
+	r.first[r.nextCode] = r.first[prevCode]
 	r.length[r.nextCode] = r.length[prevCode] + 1
 	r.nextCode++
 	r.maybeWiden()
 }
 
-// firstByte returns the first byte in the string represented by code.
-func (r *lzwReader) firstByte(code int) byte {
-	for r.prefix[code] != lzwNoCode {
-		code = r.prefix[code]
-	}
-	return r.suffix[code]
-}
-
-// Read implements io.Reader.
+// Read implements io.Reader. It decodes codes until p is full or the data
+// stops. An error that follows bytes is returned by the next call.
 func (r *lzwReader) Read(p []byte) (int, error) {
-	if len(r.buf) > 0 {
-		n := copy(p, r.buf)
-		r.buf = r.buf[n:]
-		return n, nil
-	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
 
-	if r.err != nil {
-		return 0, r.err
-	}
-
-	for len(r.buf) == 0 {
-		code, err := r.readCode()
+	// With n at 0, one string is decoded even for an empty p.
+	for r.err == nil && len(r.pending) == 0 && (n == 0 || n < len(p)) {
+		code, err := r.decode()
 		if err != nil {
 			r.err = err
-			return 0, err
+			break
 		}
-
-		switch {
-		case code == lzwClearCode:
-			r.reset()
+		if code == lzwClearCode {
 			continue
-
-		case code == lzwEODCode:
-			r.err = io.EOF
-			r.eod = true
-			return 0, io.EOF
-
-		case r.prevCode == lzwNoCode:
-			// First code after init or ClearTable: must be a literal.
-			if code >= lzwFirstCode {
-				r.err = ErrLZWNonLiteralAfterClear
-				return 0, r.err
-			}
-			r.emit(code)
-			r.prevCode = code
-
-		case code < r.nextCode:
-			firstByte := r.firstByte(code)
-			r.addEntry(r.prevCode, firstByte)
-			r.emit(code)
-			r.prevCode = code
-
-		case code == r.nextCode:
-			// Special case: code not yet in dictionary.
-			// The string is prevString + prevString[0].
-			firstByte := r.firstByte(r.prevCode)
-			r.addEntry(r.prevCode, firstByte)
-			r.emit(code)
-			r.prevCode = code
-
-		default:
-			r.err = ErrLZWCodeOutOfRange
-			return 0, r.err
 		}
+		size := int(r.length[code])
+		if size <= len(p)-n {
+			r.emit(p[n:n+size], code)
+			n += size
+			continue
+		}
+		r.pending = r.spill[:size]
+		r.emit(r.pending, code)
+		c := copy(p[n:], r.pending)
+		r.pending = r.pending[c:]
+		n += c
 	}
 
-	n := copy(p, r.buf)
-	r.buf = r.buf[n:]
+	if n == 0 {
+		return 0, r.err
+	}
 	return n, nil
+}
+
+// decode reads the next code and updates the dictionary with it. It returns
+// the code whose string comes next in the output, or lzwClearCode, which has
+// none. At the EOD code it returns io.EOF.
+func (r *lzwReader) decode() (int, error) {
+	code, err := r.readCode()
+	if err != nil {
+		return 0, err
+	}
+
+	switch {
+	case code == lzwClearCode:
+		r.reset()
+		return code, nil
+
+	case code == lzwEODCode:
+		r.eod = true
+		return 0, io.EOF
+
+	case r.prevCode == lzwNoCode:
+		// First code after init or ClearTable: must be a literal.
+		if code >= lzwFirstCode {
+			return 0, ErrLZWNonLiteralAfterClear
+		}
+
+	case code < r.nextCode:
+		r.addEntry(r.prevCode, r.first[code])
+
+	case code == r.nextCode:
+		// Special case: code not yet in dictionary.
+		// The string is prevString + prevString[0].
+		r.addEntry(r.prevCode, r.first[r.prevCode])
+
+	default:
+		return 0, ErrLZWCodeOutOfRange
+	}
+	r.prevCode = code
+	return code, nil
 }
 
 // maybeWiden increases the code width, up to lzwMaxWidth bits, when nextCode
