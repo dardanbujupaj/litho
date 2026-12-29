@@ -3,6 +3,7 @@ package jbig2
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/filter/mq"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -403,6 +404,11 @@ func (d *decoder) referredSymbols(seg segment) ([]*symbolDict, []*Bitmap, error)
 	if n > maxSymbols {
 		return nil, nil, fmt.Errorf("%w: referred-to dictionaries export %d symbols, more than %d", ErrLimit, n, maxSymbols)
 	}
+	// One dictionary, the usual case, lends its symbols, which are only read:
+	// a copy for each of many regions costs their number times its size.
+	if len(dicts) == 1 {
+		return dicts, slices.Clip(dicts[0].exported), nil
+	}
 	syms := make([]*Bitmap, 0, n)
 	for _, dict := range dicts {
 		syms = append(syms, dict.exported...)
@@ -501,7 +507,11 @@ func (d *decoder) textRegion(ctx context.Context, seg segment) (*Bitmap, regionI
 	p := ts.params
 	p.width, p.height = intconv.Clamp(ts.info.width), intconv.Clamp(ts.info.height)
 	p.syms = syms
-	gr := make([]mq.Context, refineContexts(p.refTemplate))
+	// Only a refined instance reads the refinement statistics.
+	var gr []mq.Context
+	if p.refine {
+		gr = make([]mq.Context, refineContexts(p.refTemplate))
+	}
 	if ts.huffman {
 		src, err := newHuffText(ts, seg.data[ts.dataStart:], len(syms), d.referredTables(seg), gr, &d.budget)
 		if err != nil {
