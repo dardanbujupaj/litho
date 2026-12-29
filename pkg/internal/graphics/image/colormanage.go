@@ -21,8 +21,8 @@ const maxICCProfileBytes = 16 << 20
 
 // deviceCMYKKey, deviceRGBKey and deviceGrayKey key the colour cache entries
 // for the profiles the device spaces are read in, whichever of the document,
-// the caller or litho supplies them. Object numbers are positive, so they
-// cannot collide with a profile stream's.
+// the caller or litho supplies them. The keys are negative to stay apart from
+// profile streams, whose object numbers are positive in a well-formed file.
 const (
 	deviceCMYKKey = -1
 	deviceRGBKey  = -2
@@ -39,8 +39,8 @@ type colorContext struct {
 	// an annotation appearance is covered by its own resources alone
 	// (ISO 32000-2, 8.6.5.7).
 	resources ast.PdfDict
-	// page is the page dictionary, whose /OutputIntents replace the
-	// document's for that page (ISO 32000-2, 14.11.5).
+	// page is the page dictionary, whose /OutputIntents take precedence over
+	// the document's for that page (ISO 32000-2, 14.11.5).
 	page ast.PdfDict
 	// dataMask is the soft mask the image's JPEG 2000 data carries
 	// (ISO 32000-1, Table 89 /SMaskInData) when it is applied: its colour
@@ -104,6 +104,7 @@ func (cc colorContext) withDefaults(ctx context.Context, doc *document.Document,
 		}
 		family, err := document.ResolveName(ctx, doc, v[0])
 		if err != nil {
+			doc.Logger.Debug("resolving image colour space family for default colour spaces", slog.Any("err", err))
 			return dict
 		}
 		pos := map[ast.PdfName]int{"Indexed": 1, "Separation": 2, "DeviceN": 2}[family]
@@ -112,6 +113,7 @@ func (cc colorContext) withDefaults(ctx context.Context, doc *document.Document,
 		}
 		base, err := document.ResolveObject(ctx, doc, v[pos])
 		if err != nil {
+			doc.Logger.Debug("resolving base or alternate space for default colour spaces", slog.Any("err", err))
 			return dict
 		}
 		name, isName := base.(ast.PdfName)
@@ -146,6 +148,9 @@ func (cc colorContext) deviceDefault(ctx context.Context, doc *document.Document
 		return nil, false
 	}
 	spaces, err := document.ResolveDict(ctx, doc, cc.resources["ColorSpace"])
+	if err != nil {
+		doc.Logger.Debug("resolving the /ColorSpace resources for default colour spaces", slog.Any("err", err))
+	}
 	if err != nil || spaces == nil {
 		return nil, false
 	}
@@ -161,6 +166,8 @@ func (cc colorContext) deviceDefault(ctx context.Context, doc *document.Document
 	}
 	family, err := document.ResolveName(ctx, doc, arr[0])
 	if err != nil {
+		doc.Logger.Debug("resolving a default colour space's family",
+			slog.String("key", string(key)), slog.Any("err", err))
 		return nil, false
 	}
 	switch {
@@ -289,6 +296,9 @@ func denotesDevice(ctx context.Context, doc *document.Document, csObj ast.PdfObj
 			return false
 		}
 		family, err := document.ResolveName(ctx, doc, v[0])
+		if err != nil {
+			doc.Logger.Debug("resolving colour space family for output intents", slog.Any("err", err))
+		}
 		return err == nil && family == "ICCBased"
 	}
 	return false
@@ -437,7 +447,7 @@ func cmykTransform(ctx context.Context, doc *document.Document, intent icc.Inten
 // components components, are read through: the destination profile of that
 // many components among the page's output intents, else among the
 // document's. Nil, which leaves the samples as sRGB values, means neither
-// states one.
+// states a usable one, or the one found gives every colour back as it came.
 //
 // The reading mirrors [cmykTransform]'s. ISO 32000-1, 14.11.5 has an output
 // intent's /DestOutputProfile characterise the device a document was
@@ -496,9 +506,10 @@ func outputIntentTransform(ctx context.Context, doc *document.Document, key, com
 	// After a cancellation the fallback may stand in for a profile the
 	// document has, so it is not kept.
 	if ctx.Err() == nil {
-		// The entry aliases a transform the cache already counts, one the
-		// caller supplied, or the built-in one litho shares, so it adds no
-		// bytes.
+		// Stored with no size of its own. A profile's transform is counted
+		// under its profile's object where the cache takes it, and litho
+		// shares the built-in one. The one built from the caller's profile, at
+		// most one an intent, goes uncounted.
 		doc.SetCachedColorTransform(key, int(intent), t, 0)
 	}
 	return t
@@ -536,7 +547,8 @@ const colorCacheBits = 12
 
 // converter converts colours through a transform, remembering the colour last
 // converted in each slot of a small hash table. A picture repeats its
-// colours, and the lookup costs a fraction of the conversion.
+// colours, and the lookup costs a fraction of the conversion. It is not safe
+// for concurrent use.
 type converter struct {
 	t    *icc.Transform
 	keys []uint64

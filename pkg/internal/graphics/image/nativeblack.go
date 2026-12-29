@@ -40,8 +40,8 @@ const maxNativeBlackSteps = 1024
 // for four, and a DeviceN of 32 colorants (ISO 32000-1, Annex C, Table C.1)
 // would ask for 6^32. Every space that reaches the search today has at most
 // four, since [DecodeStreamNative] admits only device, CIE-based, ICC-based
-// and None-only DeviceN spaces; a wider one is refused, so blanking it fails
-// closed rather than hanging.
+// and None-only Separation or DeviceN spaces; a wider one is refused, so
+// blanking it fails closed rather than hanging.
 const maxNativeBlackComponents = 4
 
 // nativeBlackCheckEvery is how many grid points the search converts between

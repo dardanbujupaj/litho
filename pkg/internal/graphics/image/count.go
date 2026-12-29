@@ -12,7 +12,7 @@ import (
 // image XObjects resources names, and those of the forms and nested
 // resources it reaches. A caller that rewrites a page's resources compares
 // the counts before and after to know how many images the page stops
-// listing.
+// listing. A done ctx stops the walk and leaves the count short.
 func CountResourceImages(ctx context.Context, doc *document.Document, resources ast.PdfDict) int {
 	n := 0
 	walkImages(ctx, doc, resources, make(map[int]bool), 0, func(name string, _ int, stream ast.PdfStream, res ast.PdfDict) bool {

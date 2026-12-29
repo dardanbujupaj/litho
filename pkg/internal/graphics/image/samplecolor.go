@@ -13,8 +13,8 @@ import (
 
 // maxSampleColorants bounds the colorants of a DeviceN space a [SampleColor]
 // converts. ISO 32000-1, Annex C, Table C.1 makes 32 the implementation limit
-// on DeviceN colorants, so a conforming space never names more; the bound is
-// here because the count is read from the file and sizes a buffer.
+// on DeviceN colorants, so a conforming space never names more. Anti-DoS
+// guard: the count is read from the file and sizes a buffer.
 const maxSampleColorants = 32
 
 // SampleColor converts colours of one colour space to sRGB exactly as the

@@ -10,12 +10,15 @@ import (
 )
 
 // CMYKProfile returns the ICC profile DeviceCMYK colours on page are read
-// through, the one [cmykTransform] reads them through: the first CMYK
-// destination profile among the page's output intents, else among the
-// document's, else the profile the caller supplied, else litho's stock
-// printer profile, which reads as its built-in profile does and also holds
-// the tables back from the connection space ([icc.CMYKPrinterProfile]). page
-// may be nil. It returns nil only when that last profile fails to parse.
+// through: the first CMYK destination profile among the page's output intents,
+// else among the document's, else the profile the caller supplied, else
+// litho's stock printer profile, which reads as its built-in profile does and
+// also holds the tables back from the connection space
+// ([icc.CMYKPrinterProfile]). page may be nil. It returns nil only when that
+// last profile fails to parse.
+//
+// The order is that of [cmykTransform]. A profile that parses but yields no
+// transform is returned here, while cmykTransform passes over it.
 func CMYKProfile(ctx context.Context, doc *document.Document, page ast.PdfDict) *icc.Profile {
 	if p := outputIntentsCMYK(ctx, doc, page["OutputIntents"]); p != nil {
 		return p
@@ -55,6 +58,7 @@ func outputIntentsCMYK(ctx context.Context, doc *document.Document, obj ast.PdfO
 	for _, e := range intents {
 		dict, err := document.ResolveDict(ctx, doc, e)
 		if err != nil || dict == nil {
+			doc.Logger.Debug("resolving output intent", slog.Any("err", err))
 			continue
 		}
 		profile, ok := dict["DestOutputProfile"]
@@ -110,6 +114,7 @@ func OutputIntentsFamily(ctx context.Context, doc *document.Document, obj ast.Pd
 	for _, e := range intents {
 		dict, err := document.ResolveDict(ctx, doc, e)
 		if err != nil || dict == nil {
+			doc.Logger.Debug("resolving output intent", slog.Any("err", err))
 			continue
 		}
 		profile, ok := dict["DestOutputProfile"]

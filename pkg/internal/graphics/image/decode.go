@@ -33,8 +33,7 @@ const (
 	// maxBytesPerPixel is how many bytes of decoded samples a pixel may
 	// take, the RGBA worst case. The pixel budget,
 	// models.Limits.MaxImagePixels, times it caps the decoded byte stream
-	// and bounds [io.ReadAll] on the streaming decoder output. Anti-DoS, not
-	// spec-mandated.
+	// read from the filters. Anti-DoS, not spec-mandated.
 	maxBytesPerPixel = 4
 
 	// maxTintColorants bounds the colorant count of a DeviceN image.
@@ -98,8 +97,9 @@ func validateImageDimensions(width, height int, maxPixels int64) error {
 // the result under maxBytesPerPixel bytes a pixel however small the packed
 // input was. A DeviceN
 // image breaks that arithmetic: it carries one sample per colorant, up to
-// maxTintColorants, so [decodeDeviceN] bounds its own pixel count before
-// calling here rather than relying on the four-component reasoning.
+// maxTintColorants, so [decodeDeviceN] and [decodeNoneColorant] bound their own
+// sizes before calling here rather than relying on the four-component
+// reasoning.
 //
 // # Corpus evidence
 //
@@ -290,10 +290,9 @@ func tintedGrey(samples []byte, grey [256]byte, conv *converter, width, height i
 // The last filter is the one whose output the samples are: ISO 32000-1, 7.4.1
 // applies a /Filter array in order, so a JPEG wrapped in an ASCII or Flate
 // layer, [/ASCIIHexDecode /DCTDecode], hands on decoded JPEG samples. Reading
-// the first name took such an image for ASCII-encoded samples shaped as the
-// dictionary states, so a greyscale JPEG declared /DeviceRGB read one byte a
-// pixel as three and came out a third painted and the rest black, with no
-// error.
+// the first name takes such an image for ASCII-encoded samples shaped as the
+// dictionary states: a greyscale JPEG declared /DeviceRGB then reads one byte a
+// pixel as three.
 //
 // # Corpus evidence
 //
@@ -367,10 +366,8 @@ func jpegSampleSpace(decodedLen, width, height int) (string, bool) {
 // returning pixels, so answering "the array was applied" would describe pixels
 // that were never produced.
 //
-// A JPEG was excluded too, while the DCTDecode branch returned image/jpeg's
-// output without building the /Decode tables. That branch is gone: a JPEG now
-// takes the ordinary sample path, where the array is applied like any other
-// image's. An Adobe-inverted CMYK JPEG carrying /Decode [1 0 1 0 1 0 1 0]
+// A JPEG takes the ordinary sample path, where the array is applied like any
+// other image's. An Adobe-inverted CMYK JPEG carrying /Decode [1 0 1 0 1 0 1 0]
 // therefore arrives already inverted, and the entry is redundant on re-encode.
 func AppliesDecodeArray(ctx context.Context, doc *document.Document, dict ast.PdfDict) bool {
 	if _, _, indexed := indexedColorSpace(ctx, doc, dict); indexed {
@@ -485,7 +482,7 @@ const maxPaletteEntries = 256
 // name one.
 //
 // Whether a space IS indexed is a different question from whether its colour
-// table could be READ, and one flag used to answer both. Per ISO 32000-1, 8.6.6.3
+// table can be READ. Per ISO 32000-1, 8.6.6.3
 // an indexed image holds one index per pixel whatever its base is, so an indexed
 // image with an unreadable table must not be re-read in its base space: that
 // strides the samples by the base's component count and reports complete data as
@@ -506,6 +503,7 @@ func indexedColorSpace(ctx context.Context, doc *document.Document, dict ast.Pdf
 	}
 	family, err := document.ResolveObject(ctx, doc, arr[0])
 	if err != nil {
+		doc.Logger.Debug("resolving indexed color space family", slog.Any("err", err))
 		return nil, "", false
 	}
 	if name, ok := family.(ast.PdfName); !ok || name != "Indexed" {
@@ -553,6 +551,7 @@ func tintedColorSpace(ctx context.Context, doc *document.Document, dict ast.PdfD
 	}
 	family, err := document.ResolveObject(ctx, doc, arr[0])
 	if err != nil {
+		doc.Logger.Debug("resolving image colour space family", slog.Any("err", err))
 		return nil, "", 0, false
 	}
 	name, ok := family.(ast.PdfName)
@@ -835,6 +834,9 @@ func decodeDeviceN(
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	offset := 0
 	for y := range height {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for x := range width {
 			for c := range colorants {
 				tuple[c] = dec[c][unpacked[offset+c]]
@@ -1033,6 +1035,7 @@ func resolveTintAlternate(ctx context.Context, doc *document.Document, cs ast.Pd
 func unnamedAlternate(ctx context.Context, doc *document.Document, cs ast.PdfArray) (string, bool) {
 	name, err := document.ResolveName(ctx, doc, cs[2])
 	if err != nil {
+		doc.Logger.Debug("reading the alternate colour space as a name", slog.Any("err", err))
 		return "", false
 	}
 	switch name {
@@ -1042,6 +1045,7 @@ func unnamedAlternate(ctx context.Context, doc *document.Document, cs ast.PdfArr
 	}
 	tint, err := function.New(ctx, doc, cs[3])
 	if err != nil {
+		doc.Logger.Debug("reading the tint transform of an unnamed alternate", slog.Any("err", err))
 		return "", false
 	}
 	device, ok := map[int]string{1: "DeviceGray", 3: "DeviceRGB", 4: "DeviceCMYK"}[tint.Outputs()]
@@ -1152,15 +1156,14 @@ type palette struct {
 	entries int
 }
 
-// resolveIndexedPalette reports the palette of an [/Indexed base hival lookup]
-// colour space, and whether the image has one at all.
+// resolveIndexedPalette returns the palette of an image in an
+// [/Indexed base hival lookup] colour space, and reports false when the image is
+// not indexed or its table cannot be read.
 //
 // Per ISO 32000-1, 8.6.6.3 an indexed image stores one sample per pixel, and
 // that sample is an index into the table rather than a colour. Reading it as
-// though it were a colour in the base space is what [resolveColorSpace] implies
-// on its own, and the decoder then wanted three or four bytes per pixel for
-// data that holds one: every indexed image failed with "decoded data too short",
-// so no palette image could be decoded at all.
+// though it were a colour in the base space, which [resolveColorSpace] implies
+// on its own, wants three or four bytes a pixel of data that holds one.
 //
 // # Corpus evidence
 //
@@ -1233,8 +1236,8 @@ func resolveIndexedPalette(ctx context.Context, doc *document.Document, dict ast
 	}
 	// An ICCBased or DeviceCMYK base holds entries in a profiled space, which
 	// are converted once here. A short table is padded in the base space
-	// first, so its missing entries read as the base's zero, as they did
-	// before conversion.
+	// first, so its missing entries read as the base's zero, as
+	// [palette.entry] reads them in an unconverted table.
 	if conv := newConverter(colorTransform(ctx, doc, arr[1], base, comps, intent, cc)); conv != nil {
 		if len(lookup) < want {
 			padded := make([]byte, want)
@@ -1252,11 +1255,13 @@ func resolveIndexedPalette(ctx context.Context, doc *document.Document, dict ast
 	return palette{base: base, comps: comps, lookup: lookup, lab: lab, entries: int(hival) + 1}, true
 }
 
-// mustResolve resolves obj, returning it unchanged when resolution fails. The
-// callers below treat a non-numeric result as "not an indexed space" anyway.
+// mustResolve resolves obj, returning it unchanged when resolution fails: a
+// caller then finds a reference where it wants a value, and treats it as any
+// other value of the wrong type.
 func mustResolve(ctx context.Context, doc *document.Document, obj ast.PdfObject) ast.PdfObject {
 	resolved, err := document.ResolveObject(ctx, doc, obj)
 	if err != nil {
+		doc.Logger.Debug("resolving a colour space value", slog.Any("err", err))
 		return obj
 	}
 	return resolved
@@ -1525,7 +1530,11 @@ func decodeNative(ctx context.Context, doc *document.Document, name ast.PdfName,
 func nativeComponents(ctx context.Context, doc *document.Document, dict ast.PdfDict) (int, bool) {
 	// An /ImageMask that cannot be resolved counts as absent, as the decode
 	// treats it.
-	if mask, _ := document.ResolveBool(ctx, doc, dict["ImageMask"]); mask {
+	mask, err := document.ResolveBool(ctx, doc, dict["ImageMask"])
+	if err != nil {
+		doc.Logger.Debug("resolving /ImageMask", slog.Any("err", err))
+	}
+	if mask {
 		return 0, false
 	}
 	obj, ok := dict["ColorSpace"]
@@ -1578,17 +1587,18 @@ func captureNative(native *NativeSamples, data []byte, dec [][256]byte, componen
 
 // lookupImage finds the image stream DecodeImage decodes.
 func lookupImage(ctx context.Context, doc *document.Document, page *document.Page, name ast.PdfName) (ast.PdfStream, colorContext, error) {
-	if xobjDict, err := document.ResolveDict(ctx, doc, page.Resources["XObject"]); err == nil && xobjDict != nil {
-		if obj, ok := xobjDict[name]; ok {
-			stream, err := document.ResolveStream(ctx, doc, obj)
-			if err != nil {
-				return ast.PdfStream{}, colorContext{}, err
-			}
-			if stream.Dict == nil {
-				return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q is not a stream", string(name))
-			}
-			return stream, pageColorContext(page), nil
+	xobjDict, err := document.ResolveDict(ctx, doc, page.Resources["XObject"])
+	if err != nil {
+		doc.Logger.Debug("resolving the page's /XObject resources", slog.Any("err", err))
+	} else if obj, ok := xobjDict[name]; ok {
+		stream, err := document.ResolveStream(ctx, doc, obj)
+		if err != nil {
+			return ast.PdfStream{}, colorContext{}, err
 		}
+		if stream.Dict == nil {
+			return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q is not a stream", string(name))
+		}
+		return stream, pageColorContext(page), nil
 	}
 	if stream, resources, ok := findImage(ctx, doc, page, string(name)); ok {
 		return stream, colorContext{resources: resources, page: page.Dict}, nil
@@ -1626,8 +1636,9 @@ func decodeImagePixels(ctx context.Context, doc *document.Document, name ast.Pdf
 // decodeImageInto decodes the samples of an Image XObject stream. With native
 // nil it returns them as pixels. Otherwise it stops before any colour
 // conversion and fills native with the samples of a DeviceGray, DeviceRGB or
-// DeviceCMYK reading, /Decode applied, or reports errNotNative when the
-// samples do not come out that way.
+// DeviceCMYK reading, or with the tints of a space that paints nothing,
+// /Decode applied, or reports errNotNative when the samples do not come out
+// that way.
 //
 // # Corpus evidence
 //
@@ -1690,44 +1701,38 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 	// exactly one component at one bit per sample and forbids /ColorSpace, so
 	// neither an absent entry nor a wrongly present one may drive the unpacking.
 	// resolveColorSpace answers "DeviceRGB" when the entry is missing, which
-	// strides the samples three times too far, so every complete stencil
-	// failed as "decoded data too short" while one padded to the larger size
-	// decoded with its mask bits read as colour components.
+	// strides the samples three times too far.
 	//
 	// DeviceGray is the decode-side answer, not a claim about the image's colour:
 	// under the default /Decode [0 1] a 0 sample reads as painted and a 1 as
 	// unpainted, which is the bitmap an OCR engine wants. What the image REPORTS
 	// is untouched, since imageMeta reads the dictionary itself.
 	//
-	// The error is discarded deliberately: an /ImageMask that cannot be resolved
-	// is treated as absent, leaving the image decoded as its dictionary
-	// describes, which is exactly the behaviour before this branch existed.
-	isMask, _ := document.ResolveBool(ctx, doc, stream.Dict["ImageMask"])
+	// An /ImageMask that cannot be resolved counts as absent, leaving the image
+	// decoded as its dictionary describes.
+	isMask, err := document.ResolveBool(ctx, doc, stream.Dict["ImageMask"])
+	if err != nil {
+		doc.Logger.Debug("resolving /ImageMask", slog.Any("err", err))
+	}
 	if isMask {
 		colorSpace, bitsPerComp = "DeviceGray", 1
 	}
 
 	filterName := imageFilterName(ctx, doc, stream.Dict)
 
-	// Stream through filters and read all decoded bytes for pixel construction
-	// below. Streaming decompression avoids holding both compressed and
+	// Streaming decompression avoids holding both compressed and
 	// decompressed copies in memory simultaneously.
 	//
 	// The checked reader refuses a filter litho cannot decode, where the
 	// filter pipeline skips it and returns its input still encoded, so every
 	// length check below would compare codestream bytes against a sample
-	// count. A short codestream was reported as "decoded data too short",
-	// blaming the file for a decoder litho lacks. One long enough passed and
-	// was read as pixels with no error at all, giving a picture made of
-	// codestream bytes. A built-in decoder that meets a feature it lacks, a
+	// count: a short codestream fails as "decoded data too short", blaming the
+	// file for a decoder litho lacks, and one long enough is read as pixels
+	// with no error at all. A built-in decoder that meets a feature it lacks, a
 	// JPEG 2000 construct among them, is refused the same way.
 	//
-	// A JPEG comes through here too. It used to take a branch of its own that
-	// handed the stream to image/jpeg, on the premise that the filter pipeline
-	// passed DCTDecode through untouched. It does not: filter.Decodable lists
-	// DCTDecode, and the pipeline runs decodeDCT, which returns decoded samples.
-	// image/jpeg was therefore being asked to decode already-decoded bytes and
-	// reported a missing SOI marker, so no JPEG decoded at all.
+	// A JPEG comes through here too: the filter pipeline runs decodeDCT, which
+	// returns decoded samples, so nothing below may decode it a second time.
 	rc, err := doc.NewStreamReaderChecked(ctx, stream)
 	if errors.Is(err, filter.ErrUnsupportedFilter) {
 		return nil, fmt.Errorf("image %q cannot be decoded: %w", string(name), err)
@@ -1778,11 +1783,9 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		// An unreadable colour table leaves an indexed image with nothing to
 		// decode, and its samples are indices either way (ISO 32000-1, 8.6.6.3).
 		// Reading them in the base space instead strides three or four times too
-		// far, so complete data was reported as "too short for RGB image: got N,
-		// want 3N". That blames the file for a base colour space litho does not
-		// support. A /Lab base is the case that exposed it: it collapses to
-		// DeviceRGB in resolveColorSpace because no component count is known
-		// for it.
+		// far, so complete data fails as "too short for RGB image: got N, want
+		// 3N", which blames the file for a base colour space litho does not
+		// support.
 		if _, base, indexed := indexedColorSpace(ctx, doc, stream.Dict); indexed {
 			return nil, fmt.Errorf("indexed image over base color space %q has no readable color table", base)
 		}
@@ -1891,7 +1894,7 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 
 	// Data that stops short of the samples the dictionary states is read
 	// from the bytes there are, every sample it lacks zero (see
-	// [padShortSamples]): refusing it lost the whole picture for a few
+	// [padShortSamples]): refusing it loses the whole picture for a few
 	// missing bytes. Data that holds no byte at all is refused.
 	wholeRows := height
 	if filterName != "DCTDecode" {
@@ -1921,6 +1924,11 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 	if isLab {
 		img := image.NewRGBA(image.Rect(0, 0, width, height))
 		for i := range width * height {
+			if i%width == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			r, g, b := labEntryToRGB([4]byte{decodedData[3*i], decodedData[3*i+1], decodedData[3*i+2]}, lab)
 			img.SetRGBA(i%width, i/width, color.RGBA{R: r, G: g, B: b, A: 255})
 		}
@@ -1969,6 +1977,9 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		}
 		idx := 0
 		for y := range height {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			for x := range width {
 				r := dec[0][decodedData[idx]]
 				g := dec[1][decodedData[idx+1]]
@@ -2035,6 +2046,9 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		}
 		idx := 0
 		for y := range height {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			for x := range width {
 				for c := range 4 {
 					px[c] = dec[c][decodedData[idx+c]]

@@ -102,8 +102,10 @@ func (r SpaceRole) admits(family string) bool {
 // the /Alternate of every ICCBased space whose profile litho cannot use for
 // the intent ([ICCBasedUsable]) replaces it, in the positions
 // [withICCAlternates] names, and whether anything was replaced. An alternate
-// the role does not admit, or a chain past [maxICCAlternateDepth], leaves the
-// space as it is, read in the device space of its /N. cs is not modified.
+// the role does not admit leaves its ICCBased space as it is, read in the
+// device space of its /N. A chain is followed no further than
+// [maxICCAlternateDepth]: the space reached there stays as it is. cs is not
+// modified.
 //
 // The image decoder, the renderer, recolouring and flattening all substitute
 // through it, so each reads an unusable profile through the same space.
@@ -155,6 +157,7 @@ func substituteICCAlternate(ctx context.Context, doc *document.Document, obj ast
 	}
 	resolved, err := document.ResolveObject(ctx, doc, obj)
 	if err != nil {
+		doc.Logger.Debug("resolving a colour space for ICCBased /Alternate substitution", slog.Any("err", err))
 		return obj, false
 	}
 	arr, ok := resolved.(ast.PdfArray)
@@ -163,6 +166,7 @@ func substituteICCAlternate(ctx context.Context, doc *document.Document, obj ast
 	}
 	family, err := document.ResolveName(ctx, doc, arr[0])
 	if err != nil {
+		doc.Logger.Debug("resolving a colour space family for ICCBased /Alternate substitution", slog.Any("err", err))
 		return obj, false
 	}
 	switch family {
@@ -203,11 +207,19 @@ func substituteICCAlternate(ctx context.Context, doc *document.Document, obj ast
 // of 1, 3 or 4 (Table 66), which leaves the readings that guess at it alone.
 func unusableICCAlternate(ctx context.Context, doc *document.Document, arr ast.PdfArray, intent icc.Intent) (ast.PdfObject, string, bool) {
 	stream, err := document.ResolveStream(ctx, doc, arr[1])
-	if err != nil || stream.Dict == nil {
+	if err != nil {
+		doc.Logger.Debug("resolving ICCBased profile stream", slog.Any("err", err))
+		return nil, "", false
+	}
+	if stream.Dict == nil {
 		return nil, "", false
 	}
 	n, err := document.ResolveInt(ctx, doc, stream.Dict["N"])
-	if err != nil || (n != 1 && n != 3 && n != 4) {
+	if err != nil {
+		doc.Logger.Debug("resolving ICCBased /N", slog.Any("err", err))
+		return nil, "", false
+	}
+	if n != 1 && n != 3 && n != 4 {
 		return nil, "", false
 	}
 	if ICCBasedUsable(ctx, doc, arr[1], intconv.Clamp(n), intent) {

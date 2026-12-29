@@ -68,9 +68,11 @@ type calSpace struct {
 	encoded [linearSteps + 1]uint8
 }
 
-// resolveCalSpace reads a [/CalGray dict] or [/CalRGB dict] colour space, and
-// reports false for any other value, or for a dictionary that fails the
-// requirements of ISO 32000-1, Tables 63 and 64.
+// resolveCalSpace reads a [/CalGray dict] or [/CalRGB dict] colour space. It
+// reports false for any other value, for a dictionary with no usable
+// /WhitePoint, and for a /Gamma value that is not positive and finite (ISO
+// 32000-1, Tables 63 and 64). A malformed /Gamma or /Matrix reads as its
+// default.
 //
 // # Corpus evidence
 //
@@ -97,8 +99,7 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		return nil, false
 	}
 	// BlackPoint defaults to [0 0 0], which leaves the conversion as it is.
-	// Real files do not state another, so one that does is logged and
-	// ignored.
+	// litho applies no other: one is logged and ignored.
 	if black, ok := numbers(ctx, doc, dict["BlackPoint"], 3); ok && (black[0] != 0 || black[1] != 0 || black[2] != 0) {
 		doc.Logger.Debug("ignoring the /BlackPoint of a CIE-based colour space")
 	}

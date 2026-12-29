@@ -47,7 +47,8 @@ type DataSoftMask struct {
 // integer or one Table 89 does not define; an opacity channel that applies to
 // one colour only, or more than one for the whole image, which one soft mask
 // cannot hold; signed premultiplied colour channels, whose zero sits
-// elsewhere than the filter's; and an opacity grid that is not the image's.
+// elsewhere than the filter's; an opacity grid that is not the image's; and
+// data that does not read or decode.
 //
 // # Corpus evidence
 //
@@ -63,14 +64,14 @@ func ReadSMaskInData(ctx context.Context, doc *document.Document, stream ast.Pdf
 	}
 	v, err := document.ResolveInt(ctx, doc, obj)
 	if err != nil {
-		return nil, fmt.Errorf("%w: /SMaskInData: %w", ErrDataSoftMask, err)
+		return nil, fmt.Errorf("%w: %w", ErrDataSoftMask, err)
 	}
 	if v == 0 {
 		// Table 89: 0, the default, ignores the data's mask.
 		return nil, nil
 	}
 	if v != 1 && v != 2 {
-		return nil, fmt.Errorf("%w: /SMaskInData %d, which ISO 32000-1, Table 89 does not define", ErrDataSoftMask, v)
+		return nil, fmt.Errorf("%w: value %d, which ISO 32000-1, Table 89 does not define", ErrDataSoftMask, v)
 	}
 	data, _, err := doc.DecodeStreamUpTo(ctx, stream, "JPXDecode")
 	if err != nil {
@@ -123,8 +124,8 @@ func ReadSMaskInData(ctx context.Context, doc *document.Document, stream ast.Pdf
 }
 
 // Unpremultiply divides 8-bit colour samples, pixels of comps components in
-// rows, by the opacity of each pixel (ITU-T T.800, Table I.16), over the
-// first pixels pixels, or as many as samples and alpha hold. A pixel of no
+// rows, by the opacity of each pixel (ITU-T T.800, Table I.16), in place, over
+// the first pixels pixels, or as many as samples and alpha hold. A pixel of no
 // opacity has no colour, and takes zero, what it was premultiplied to.
 func Unpremultiply(samples, alpha []byte, pixels, comps int) {
 	if comps < 1 {
@@ -150,21 +151,25 @@ func Unpremultiply(samples, alpha []byte, pixels, comps int) {
 // a reader that meets both keeps the mask the dictionary names, as one
 // without /SMaskInData support does. A stencil mask paints no colour of its
 // own (8.9.6.2), so its data's opacity has nothing to apply to. A mask that
-// cannot be read is left out, and the image paints opaque, as it did before
-// any reader applied /SMaskInData.
+// cannot be read is left out, and the image paints opaque.
 func paintedDataMask(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream) *DataSoftMask {
 	dict := stream.Dict
 	if _, present := dict["SMaskInData"]; !present {
 		return nil
 	}
-	if sm, err := document.ResolveStream(ctx, doc, dict["SMask"]); err == nil && sm.Dict != nil {
+	sm, err := document.ResolveStream(ctx, doc, dict["SMask"])
+	if err != nil {
+		doc.Logger.Debug("resolving the /SMask beside /SMaskInData", slog.String("image", string(name)), slog.Any("err", err))
+	}
+	if sm.Dict != nil {
 		return nil
 	}
 	// An /ImageMask that cannot be resolved counts as absent, as the decode
-	// treats it.
+	// treats it; the decode logs the error.
 	if isMask, _ := document.ResolveBool(ctx, doc, dict["ImageMask"]); isMask {
 		return nil
 	}
+	// The decode returns to its caller what fails on the image's size.
 	width, err := resolveInt(ctx, doc, dict, "Width")
 	if err != nil {
 		return nil
@@ -186,10 +191,10 @@ func paintedDataMask(ctx context.Context, doc *document.Document, name ast.PdfNa
 }
 
 // withDataAlpha returns img, the colour of an image, with the opacity of the
-// soft mask its data carries as its alpha, straight: an *image.NRGBA. A
-// decoder that dropped the data's opacity painted the colour of fully
-// transparent pixels, black where the data premultiplies or leaves them
-// unset.
+// soft mask its data carries as its alpha, straight: an *image.NRGBA. Without
+// that opacity the colour of fully transparent pixels shows, black where the
+// data premultiplies or leaves them unset. An img of more pixels than the mask
+// holds comes back as it is.
 func withDataAlpha(img image.Image, m *DataSoftMask) image.Image {
 	b := img.Bounds()
 	if len(m.Alpha) < b.Dx()*b.Dy() { // fits int: Dx*Dy = w*h <= MaxImagePixels, validateImageDimensions in decode

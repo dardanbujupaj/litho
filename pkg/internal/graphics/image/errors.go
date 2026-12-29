@@ -21,8 +21,9 @@ var (
 
 	// ErrUnsupportedColorSpace reports a colour space [NewSampleColor] cannot
 	// convert: an unknown family, an indexed space with no readable colour
-	// table, or a tinted space whose tint transform or alternate cannot be
-	// read.
+	// table, a Lab space with no usable /WhitePoint, or a tinted space of
+	// more than 32 colorants (ISO 32000-1, Annex C, Table C.1) or whose tint
+	// transform or alternate cannot be read.
 	ErrUnsupportedColorSpace = errors.New("colour space cannot be converted")
 
 	// ErrDataSoftMask reports a soft mask in the JPEG 2000 data of a
