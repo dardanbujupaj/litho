@@ -189,7 +189,7 @@ func TestStream_UntaggingGivesBackItsCharge(t *testing.T) {
 // takes back for the fonts, once every page is written with them: the file
 // is the one untagged from its first page.
 func TestStream_UntagsWhenTheEndPassesTheBudget(t *testing.T) {
-	const tags = 1 << 20
+	const tags = 2 << 20
 	for _, v := range []typeset.Version{typeset.Version14, typeset.Version17, typeset.Version20} {
 		write := func(atEnd bool) []byte {
 			t.Helper()

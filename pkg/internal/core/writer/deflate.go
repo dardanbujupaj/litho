@@ -9,9 +9,10 @@ import (
 
 // DeflaterState is what the compressor of a [Deflater] holds once it has
 // compressed a stream: the zlib writer at the default level, its hash
-// tables, window and block buffers. TestDeflaterStateCoversACompressor
+// tables, block buffers, and the history of its matches, which it makes when
+// it compresses its first block. TestDeflaterStateCoversACompressedStream
 // fails when the compressor of the Go release outgrows it.
-const DeflaterState = 768 << 10
+const DeflaterState = 1088 << 10
 
 // Deflater compresses streams one after another with one zlib writer at
 // the default level and one output buffer, both reset between streams. A

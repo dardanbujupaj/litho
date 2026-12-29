@@ -120,15 +120,15 @@ func TestConvert_PagesLeaveTheBudgetOnceWritten(t *testing.T) {
 	// glyphs at once, and 2.8 MB of structure tree until the file is
 	// written.
 	text := strings.Repeat("words and more words on a line of text\n", 4000)
-	low := []TextOption{WithConvertFontDirs(dir), WithFontSize(12), WithConvertLimits(models.Limits{MaxConvertMemoryBytes: 4 << 20})}
+	low := []TextOption{WithConvertFontDirs(dir), WithFontSize(12), WithConvertLimits(models.Limits{MaxConvertMemoryBytes: 5 << 20})}
 	var out bytes.Buffer
 	rep, err := FromText(strings.NewReader(text), low...).WriteTo(context.Background(), &out)
 	if err != nil || rep.Pages != 77 {
-		t.Fatalf("under 4 MiB: %v, %+v, want 77 pages", err, rep)
+		t.Fatalf("under 5 MiB: %v, %+v, want 77 pages", err, rep)
 	}
 	rep, err = FromText(strings.NewReader(text), append(low, WithPageRanges("last,1"))...).WriteTo(context.Background(), &out)
 	if err != nil || rep.Pages != 2 {
-		t.Errorf("a selection of the last page and the first under 4 MiB: %v, %+v, want 2 pages", err, rep)
+		t.Errorf("a selection of the last page and the first under 5 MiB: %v, %+v, want 2 pages", err, rep)
 	}
 }
 
@@ -174,6 +174,7 @@ func TestConvert_JustOverTheBudget(t *testing.T) {
 	}
 	t.Parallel()
 	dir := convertFontDir(t)
+	// Every limit is 2 MiB: the writer's compressor alone, 1088 KiB, passes 1.
 	for name, tc := range map[string]struct {
 		format testFormat
 		limit  int64
@@ -181,29 +182,28 @@ func TestConvert_JustOverTheBudget(t *testing.T) {
 		max    int
 	}{
 		"text lines": {
-			format: formatText, limit: 1 << 20, max: 1 << 12,
+			format: formatText, limit: 2 << 20, max: 1 << 12,
 			src: func(n int) string { return strings.Repeat("words and more words on a line of text\n", n) },
 		},
 		"pptx slides": {
-			format: formatPPTX, limit: 1 << 20, max: 1 << 10,
+			format: formatPPTX, limit: 2 << 20, max: 1 << 10,
 			src: func(n int) string { return string(slidesPPTX(t, n)) },
 		},
 		"odp slides": {
-			format: formatODP, limit: 1 << 20, max: 1 << 11,
+			format: formatODP, limit: 2 << 20, max: 1 << 11,
 			src: func(n int) string { return budgetODP(n) },
 		},
 		"html paragraphs": {
-			format: formatHTML, limit: 1 << 20, max: 1 << 12,
+			format: formatHTML, limit: 2 << 20, max: 1 << 12,
 			src: func(n int) string { return strings.Repeat("<p>a paragraph of words</p>", n) },
 		},
 		"markdown items": {
-			format: formatMarkdown, limit: 1 << 20, max: 1 << 12,
+			format: formatMarkdown, limit: 2 << 20, max: 1 << 12,
 			src: func(n int) string { return strings.Repeat("- an item of words\n", n) },
 		},
 		// Each box paints 100 tiles of a gradient with a translucent stop:
 		// the display list and the soft masks the writer keeps for them
-		// are charged, not the boxes alone. Under 2 MiB: the writer's
-		// compressor, 768 KiB, and one box's soft masks pass 1 MiB.
+		// are charged, not the boxes alone.
 		"html tiled backgrounds": {
 			format: formatHTML, limit: 2 << 20, max: 1 << 10,
 			src: func(n int) string {

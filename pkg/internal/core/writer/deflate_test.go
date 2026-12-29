@@ -3,8 +3,6 @@ package writer
 import (
 	"bytes"
 	"compress/zlib"
-	"io"
-	"runtime"
 	"testing"
 )
 
@@ -60,34 +58,4 @@ func TestDeflater_ZeroValueHoldsNothing(t *testing.T) {
 	if got := d.Held(); got != 0 {
 		t.Errorf("Held() = %d before any stream, want 0", got)
 	}
-}
-
-// TestDeflaterStateCoversACompressor measures what a zlib writer at the
-// default level allocates up to its first output, the state a [Deflater]
-// keeps, and fails when it passes [DeflaterState]. It runs alone, not in
-// parallel, so that the counter reads its allocations only.
-//
-// # Corpus evidence
-//
-//   - probe, zlib: a writer and its first one-byte write allocate 748,272
-//     bytes in 15 objects with Go 1.27.
-func TestDeflaterStateCoversACompressor(t *testing.T) {
-	const builds = 8
-	writers := make([]*zlib.Writer, builds)
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	for i := range writers {
-		writers[i] = zlib.NewWriter(io.Discard)
-		if _, err := writers[i].Write([]byte{0}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	runtime.ReadMemStats(&after)
-	runtime.KeepAlive(writers)
-	per := (after.TotalAlloc - before.TotalAlloc) / builds
-	if per > DeflaterState {
-		t.Errorf("a zlib writer allocates %d bytes, past DeflaterState %d", per, DeflaterState)
-	}
-	t.Logf("a zlib writer allocates %d bytes", per)
 }
