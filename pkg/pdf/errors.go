@@ -93,14 +93,16 @@ var (
 	ErrImageNotDecodable = errors.New("image cannot be decoded")
 
 	// ErrRenderTooLarge is returned, wrapped, by [Reader.RenderPage] when the
-	// render exceeds its budget. It does so in three cases:
+	// render exceeds a budget:
 	//
 	//   - the page at the requested resolution holds more than
 	//     [github.com/gotenberg/litho/pkg/models.Limits.MaxRenderPixels] pixels;
 	//   - the clips it keeps at once hold more than eight times that;
-	//   - its content runs more operators than one render allows.
+	//   - its content runs more operators than one render allows;
+	//   - content it draws passes a limit no reading of it fits. A
+	//     [LimitError] names the field to raise.
 	//
-	// Raising MaxRenderPixels or lowering the resolution reads the first two.
+	// Raising MaxRenderPixels or lowering the resolution draws the first two.
 	ErrRenderTooLarge = page.ErrTooLarge
 
 	// ErrInvalidRenderOptions is returned, wrapped, by [Reader.RenderPage]
@@ -1211,20 +1213,22 @@ func (e *EditError) Unwrap() error {
 	return e.Err
 }
 
-// LimitError reports a limit a [Conversion] reached that a field of
+// LimitError reports a limit that a field of
 // [github.com/gotenberg/litho/pkg/models.Limits] raises. Use [errors.As] to
-// extract it: every conversion that fails on such a limit returns one. A
+// extract it: every [Conversion] that fails on such a limit returns one, and so
+// does drawing a page, for content past a limit ([Reader.RenderPage],
+// [Writer.FlattenTransparency]). A
 // failure without one, such as a cap of the source's own format or a field
 // already at its ceiling, goes away with no larger limit.
 //
 // It wraps the sentinel of the limit: [ErrConvertInputTooLarge],
-// [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge] or
-// [ErrConvertTooManyPages]. Concurrent reads of a value are safe.
+// [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge],
+// [ErrConvertTooManyPages] or [ErrRenderTooLarge]. Concurrent reads of a value are safe.
 type LimitError struct {
 	// Field is the name of the field of
 	// [github.com/gotenberg/litho/pkg/models.Limits] to raise, such as
 	// "MaxConvertPages". Its documentation gives the ceiling it can be raised
-	// to ([WithConvertLimits] sets it).
+	// to ([WithLimits] and [WithConvertLimits] set it).
 	Field string
 
 	err error
@@ -1246,7 +1250,7 @@ func (e *LimitError) Unwrap() error {
 	return e.err
 }
 
-// limitError returns err, the error a conversion under l ends with, as a
+// limitError returns err, the error an operation under l ends with, as a
 // [LimitError] when a field of the limits raises what it reports, one l does
 // not hold at its ceiling.
 func limitError(err error, l models.Limits) error {

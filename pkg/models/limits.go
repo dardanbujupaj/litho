@@ -115,10 +115,11 @@ type Limits struct {
 	// pixel of the budget, so a mask past it, which is read reduced to the
 	// size it is drawn at, still decodes.
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPage] reads an image
-	// past it reduced to about the resolution the page draws it at, but for
-	// a JPEG 2000 or progressive JPEG one, and
+	// past it reduced to about the resolution the page draws it at, and
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPageReport] counts it
-	// in [RenderReport.ReducedImages].
+	// in [RenderReport.ReducedImages]. It fails with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge] on one that
+	// cannot be read so, such as a JPEG 2000 or progressive JPEG one.
 	// [github.com/gotenberg/litho/pkg/pdf.WithMaxImageDPI] downsamples an
 	// image past it to within it a row at a time. A
 	// [github.com/gotenberg/litho/pkg/pdf.Conversion] holds each picture of

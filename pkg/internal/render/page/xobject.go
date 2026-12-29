@@ -455,7 +455,8 @@ func (r *renderer) reduceImage(name ast.PdfName, ref ast.PdfIndirectRef, stream 
 }
 
 // imageFailed returns err when it ends the render, and otherwise skips the
-// image and returns nil.
+// image and returns nil. An image or a mask past a budget ends it, naming the
+// limit: the file is sound, and the page would miss a picture without a word.
 func (r *renderer) imageFailed(err error) error {
 	if err == nil {
 		return nil
@@ -463,12 +464,13 @@ func (r *renderer) imageFailed(err error) error {
 	if fatal(err) {
 		return err
 	}
-	r.report.SkippedImages++
-	if errors.Is(err, filter.ErrImageTooLarge) || errors.Is(err, filter.ErrDecompressionBomb) {
-		r.report.count(ImageOverBudget)
-		r.doc.Logger.Debug("render: leaving out an image over budget", slog.Any("err", err))
-		return nil
+	switch {
+	case errors.Is(err, filter.ErrImageTooLarge):
+		return pastLimit("MaxImagePixels", err)
+	case errors.Is(err, filter.ErrDecompressionBomb):
+		return pastLimit("MaxStreamBytes", err)
 	}
+	r.report.SkippedImages++
 	r.skip("image", err)
 	return nil
 }

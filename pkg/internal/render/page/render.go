@@ -85,10 +85,6 @@ const (
 	// decode or whose mask does not, a shading or pattern that does not compile, a form past the
 	// form-depth budget or in a cycle. A viewer skips them too.
 	Skipped = "skipped"
-	// ImageOverBudget counts the images left out because they, or their
-	// masks, pass models.Limits.MaxImagePixels or MaxStreamBytes and have no
-	// reduced reading. A viewer with other limits draws them.
-	ImageOverBudget = "image over budget"
 )
 
 // Options configures [Render].
@@ -275,19 +271,18 @@ type Report struct {
 	// or not at all, by the keys above.
 	Unsupported map[string]int
 	// CoarseMasks counts the soft masks whose group would pass the render
-	// pixel budget, in bands too ([renderer.bandedMask]), and was rendered at a fraction of the device resolution
-	// instead: drawn with their effect, approximated within a few pixels of
-	// where the mask changes (see [renderer.maskGroup]). A mask that does not
-	// fit even so is counted in [TransparencyOverBudget].
+	// pixel budget, in bands too ([renderer.bandedMask]), and was rendered at
+	// a fraction of the device resolution instead: drawn with their effect,
+	// approximated within a few pixels of where the mask changes (see
+	// [renderer.maskGroup]). A mask that does not fit even so ends the render.
 	CoarseMasks int
 	// ReducedImages counts the images past models.Limits.MaxImagePixels, or
 	// [Options.ImagePixels], drawn from a reduced reading at about the
 	// resolution the page draws them, as their masks are. An image past the
-	// first the reading cannot reduce is counted in [ImageOverBudget].
+	// first the reading cannot reduce ends the render.
 	ReducedImages int
-	// SkippedImages counts the images, inline ones included, left out: those
-	// among what [Skipped] counts, which do not decode or whose masks do
-	// not, and those [ImageOverBudget] counts.
+	// SkippedImages counts the images, inline ones included, among what
+	// [Skipped] counts: they do not decode, or their masks do not.
 	SkippedImages int
 	// Synthesized counts the annotations drawn from an appearance litho
 	// built from the dictionary, the file holding none (ISO 32000-1, 12.5.5

@@ -584,7 +584,7 @@ func (w *Writer) flattenTransparency(ctx context.Context, o flattenOpts, reads m
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 			return nil, false, err
 		}
-		return nil, false, fmt.Errorf("%w: %w", ErrTransparencyFlatteningRefused, err)
+		return nil, false, limitError(fmt.Errorf("%w: %w", ErrTransparencyFlatteningRefused, err), doc.Limits())
 	}
 	var spaces groupSpaceOutcome
 	if !o.overprint {

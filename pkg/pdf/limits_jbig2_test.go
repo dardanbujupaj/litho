@@ -15,8 +15,8 @@ import (
 // the bitmap cap to 2000 bytes, and the pixels the codec may decode in total
 // to 8000, so the mask, past the budget in pixels, is read reduced and its
 // image drawn; a budget of 400 pixels scales the cap below the mask's bytes,
-// so the mask cannot be read and its image is left out rather than painted
-// unmasked.
+// so the mask cannot be read and the render fails, rather than paint its
+// image unmasked.
 func TestLimits_JBIG2MaskBoundedByBytes(t *testing.T) {
 	t.Parallel()
 
@@ -63,7 +63,8 @@ func TestLimits_JBIG2MaskBoundedByBytes(t *testing.T) {
 	if got := dark(2000); got == 0 || got == 52*66 {
 		t.Errorf("budget of 2000 pixels: %d dark pixels of %d, want the mask read reduced (%d whole)", got, 52*66, whole)
 	}
-	if got := dark(400); got != 0 {
-		t.Errorf("budget of 400 pixels: %d dark pixels, want the image left out", got)
-	}
+	r := openLimited(t, data, models.Limits{MaxImagePixels: 400})
+	defer r.Close()
+	_, err := drawPage(context.Background(), r, 1, WithRenderDPI(72))
+	wantLimit(t, err, "MaxImagePixels")
 }

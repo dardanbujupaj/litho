@@ -140,8 +140,8 @@ type PageReport struct {
 	Overprinted int
 	// ReducedImages counts the images past models.Limits.MaxImagePixels the
 	// composite drew from a reduced reading ([page.Report.ReducedImages]),
-	// and SkippedImages the images it left out, damaged or past the budget
-	// with no reduced reading ([page.Report.SkippedImages]). Both count over
+	// and SkippedImages the damaged images it left out
+	// ([page.Report.SkippedImages]). Both count over
 	// the whole page drawing, which the composites are cut from.
 	ReducedImages, SkippedImages int
 }
@@ -702,11 +702,11 @@ func (f *flattener) composite(ctx context.Context, pg *document.Page, a *Analysi
 		if err == nil {
 			return comp, nil
 		}
-		if !errors.Is(err, page.ErrStopped) {
+		if !errors.Is(err, page.ErrStopped) && limits.Field(err) != "MaxRenderPixels" {
 			return nil, err
 		}
 		if last {
-			return nil, fmt.Errorf("%w: the page's transparency does not fit the render pixel budget at %v dpi", ErrTooComplex, dpi)
+			return nil, limits.Raisable("MaxRenderPixels", fmt.Errorf("%w: the page's transparency does not fit the render pixel budget at %v dpi", ErrTooComplex, dpi))
 		}
 		dpi /= 2
 	}

@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -92,8 +93,8 @@ func TestRenderPage_DrawsAnImagePastTheImageBudgetReduced(t *testing.T) {
 // TestRenderPage_DrawsAJPEGPastTheImageBudgetReduced renders a
 // JPEG past a lowered MaxImagePixels. A baseline one is read by rows and looks
 // as it does under the default limits, counted in ReducedImages. A
-// progressive one, which codes no row whole, is left out and counted in
-// ImagesOverBudget.
+// progressive one, which codes no row whole, fails the render, naming the
+// limit.
 func TestRenderPage_DrawsAJPEGPastTheImageBudgetReduced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -134,14 +135,15 @@ func TestRenderPage_DrawsAJPEGPastTheImageBudgetReduced(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, rep, err := drawPageReport(ctx, openLimited(t, data, models.Limits{MaxImagePixels: side * side / 4}), 1)
+			if tc.reduced == 0 {
+				wantLimit(t, err, "MaxImagePixels")
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := (models.RenderReport{ReducedImages: tc.reduced, ImagesOverBudget: 1 - tc.reduced}); rep != want {
+			if want := (models.RenderReport{ReducedImages: tc.reduced}); rep != want {
 				t.Fatalf("report %+v, want %+v", rep, want)
-			}
-			if tc.reduced == 0 {
-				return
 			}
 			b := whole.Bounds()
 			for y := b.Min.Y; y < b.Max.Y; y++ {
@@ -159,10 +161,19 @@ func TestRenderPage_DrawsAJPEGPastTheImageBudgetReduced(t *testing.T) {
 	}
 }
 
-// TestRenderPageReport_TellsAnImageOverBudgetFromADamagedOne counts an image
-// a limit leaves out of the page in ImagesOverBudget and one that does not
-// decode in Skipped, so that a caller refuses a sound file its limits are too
-// low for and shows a damaged one as a viewer does.
+// wantLimit checks that err is a render past the limit that field raises.
+func wantLimit(t *testing.T, err error, field string) {
+	t.Helper()
+	var limit *LimitError
+	if !errors.Is(err, ErrRenderTooLarge) || !errors.As(err, &limit) || limit.Field != field {
+		t.Errorf("err = %v, want ErrRenderTooLarge naming %s", err, field)
+	}
+}
+
+// TestRenderPageReport_TellsAnImageOverBudgetFromADamagedOne fails the render
+// of an image past a limit, naming it, and counts one that does not decode in
+// Skipped, so that a caller refuses a sound file its limits are too low for and
+// shows a damaged one as a viewer does.
 func TestRenderPageReport_TellsAnImageOverBudgetFromADamagedOne(t *testing.T) {
 	t.Parallel()
 	const side = 400
@@ -175,15 +186,18 @@ func TestRenderPageReport_TellsAnImageOverBudgetFromADamagedOne(t *testing.T) {
 		data       []byte
 		mask       []byte
 		limits     models.Limits
+		field      string
 		want       models.RenderReport
 	}{
-		{"within the limits", jpeg, progressive, nil, models.Limits{}, models.RenderReport{}},
-		{"past the pixels", jpeg, progressive, nil, models.Limits{MaxImagePixels: 1000}, models.RenderReport{ImagesOverBudget: 1}},
-		{"lossless within the limits", lossless, deflated(t, make([]byte, side*side)), nil, models.Limits{}, models.RenderReport{}},
-		{"lossless past the stream bytes", lossless, deflated(t, make([]byte, side*side)), nil, models.Limits{MaxStreamBytes: side * side / 2}, models.RenderReport{ImagesOverBudget: 1}},
-		{"with a mask past the pixels", softMasked, []byte{0}, progressive, models.Limits{MaxImagePixels: 1000}, models.RenderReport{ImagesOverBudget: 1}},
-		{"damaged", jpeg, []byte("no JPEG"), nil, models.Limits{}, models.RenderReport{Skipped: 1}},
-		{"damaged under low limits", jpeg, []byte("no JPEG"), nil, models.Limits{MaxStreamBytes: side * side / 2}, models.RenderReport{Skipped: 1}},
+		{"within the limits", jpeg, progressive, nil, models.Limits{}, "", models.RenderReport{}},
+		{"at the pixels", jpeg, progressive, nil, models.Limits{MaxImagePixels: side * side}, "", models.RenderReport{}},
+		{"past the pixels", jpeg, progressive, nil, models.Limits{MaxImagePixels: side*side - 1}, "MaxImagePixels", models.RenderReport{}},
+		{"lossless within the limits", lossless, deflated(t, make([]byte, side*side)), nil, models.Limits{}, "", models.RenderReport{}},
+		{"lossless past the stream bytes", lossless, deflated(t, make([]byte, side*side)), nil, models.Limits{MaxStreamBytes: side*side - 1}, "MaxStreamBytes", models.RenderReport{}},
+		{"lossless at the stream bytes", lossless, deflated(t, make([]byte, side*side)), nil, models.Limits{MaxStreamBytes: side * side, MaxImagePixels: side * side}, "", models.RenderReport{}},
+		{"with a mask past the pixels", softMasked, []byte{0}, progressive, models.Limits{MaxImagePixels: 1000}, "MaxImagePixels", models.RenderReport{}},
+		{"damaged", jpeg, []byte("no JPEG"), nil, models.Limits{}, "", models.RenderReport{Skipped: 1}},
+		{"damaged under low limits", jpeg, []byte("no JPEG"), nil, models.Limits{MaxStreamBytes: side * side / 2}, "", models.RenderReport{Skipped: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -196,6 +210,10 @@ func TestRenderPageReport_TellsAnImageOverBudgetFromADamagedOne(t *testing.T) {
 				streamObj("/Type /XObject /Subtype /Image "+jpeg, tc.mask),
 			)
 			_, got, err := drawPageReport(context.Background(), openLimited(t, data, tc.limits), 1)
+			if tc.field != "" {
+				wantLimit(t, err, tc.field)
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -138,13 +138,12 @@ type RenderReport struct {
 	// each pixel the mean of the samples it stands for: their content is
 	// kept, coarser than the file holds it. An image the reading cannot
 	// reduce, a JPEG 2000 or progressive JPEG one, or one with a colour key
-	// mask or a matted soft mask, is left out and counted in
-	// ImagesOverBudget.
+	// mask or a matted soft mask, fails the render.
 	ReducedImages int `json:"reducedImages"`
-	// ImagesOverBudget counts the images left out of the page because they
-	// or their masks pass [Limits.MaxImagePixels] or [Limits.MaxStreamBytes]
-	// and could not be reduced. The file is sound: the page is missing a
-	// picture that higher limits draw.
+	// ImagesOverBudget is always 0: an image that passes
+	// [Limits.MaxImagePixels] or [Limits.MaxStreamBytes] and cannot be
+	// reduced fails the render, rather than leave the page without a picture
+	// that higher limits draw.
 	ImagesOverBudget int `json:"imagesOverBudget"`
 	// Skipped counts the constructs the file damages, left out of the page
 	// as a viewer leaves them out: an image that does not decode or whose
