@@ -297,7 +297,8 @@ func denotesDevice(ctx context.Context, doc *document.Document, csObj ast.PdfObj
 // profileTransform returns the transform of the ICC profile stream obj for
 // the intent, or nil when the profile cannot be read, cannot be transformed,
 // or describes other than components components. Transforms are cached per
-// profile object, failures included, so a document's images share one.
+// profile object, failures included but for a cancelled read, so a document's
+// images share one.
 func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfObject, components int, intent icc.Intent) *icc.Transform {
 	matching := func(t *icc.Transform) *icc.Transform {
 		if t == nil || t.Components() != components {
@@ -316,7 +317,8 @@ func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfOb
 	if err != nil {
 		doc.Logger.Debug("reading ICC profile", slog.Any("err", err))
 	}
-	if isRef {
+	if isRef && (t != nil || ctx.Err() == nil) {
+		// A read a cancellation cut short says nothing of the profile.
 		size := 0
 		if t != nil {
 			size = t.Size()
@@ -491,9 +493,14 @@ func outputIntentTransform(ctx context.Context, doc *document.Document, key, com
 	if t == nil {
 		t = fallback()
 	}
-	// The entry aliases a transform the cache already counts, one the caller
-	// supplied, or the built-in one litho shares, so it adds no bytes.
-	doc.SetCachedColorTransform(key, int(intent), t, 0)
+	// After a cancellation the fallback may stand in for a profile the
+	// document has, so it is not kept.
+	if ctx.Err() == nil {
+		// The entry aliases a transform the cache already counts, one the
+		// caller supplied, or the built-in one litho shares, so it adds no
+		// bytes.
+		doc.SetCachedColorTransform(key, int(intent), t, 0)
+	}
 	return t
 }
 
