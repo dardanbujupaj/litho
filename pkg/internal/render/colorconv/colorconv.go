@@ -2,7 +2,6 @@ package colorconv
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -100,10 +99,7 @@ func ForObject(ctx context.Context, doc *document.Document, obj ast.PdfObject, r
 func build(ctx context.Context, doc *document.Document, obj ast.PdfObject, resources, page ast.PdfDict, intent icc.Intent) (Converter, error) {
 	sc, err := image.NewSampleColor(ctx, doc, obj, resources, page, intent)
 	if err != nil {
-		if errors.Is(err, image.ErrUnsupportedColorSpace) {
-			return nil, fmt.Errorf("%w: %w", ErrUnsupported, err)
-		}
-		return nil, fmt.Errorf("reading colour space: %w", err)
+		return nil, err
 	}
 	if sc.PaintsNothing() {
 		return nil, ErrPaintsNothing
@@ -130,8 +126,8 @@ func isPattern(ctx context.Context, doc *document.Document, obj ast.PdfObject) b
 	return false
 }
 
-// memoBits sizes the table a converter remembers colours in: 4096 slots, a
-// few tens of kilobytes. Anti-DoS guard, not spec-mandated: the table is
+// memoBits sizes the table a converter remembers colours in: 4096 slots, 128
+// KiB on a 64-bit platform. Anti-DoS guard, not spec-mandated: the table is
 // direct-mapped and never grows, so a page of a million distinct colours
 // costs a million conversions and no memory, while the few hundred colours
 // of a real page all fit.
@@ -200,8 +196,8 @@ const maxCachedSpaces = 1024
 
 // maxKeyBytes bounds the key a [Cache] stores a space under. Anti-DoS guard,
 // not spec-mandated: a key spells out the space's definition, which for an
-// inline colour table runs to 768 bytes, and a space whose key would pass the
-// bound is not cached rather than stored at any size.
+// inline RGB colour table runs to 768 bytes, and a space whose key would pass
+// the bound is not cached rather than stored at any size.
 const maxKeyBytes = 4096
 
 // Cache keeps the converters [For] and [ForObject] build, failures included,
