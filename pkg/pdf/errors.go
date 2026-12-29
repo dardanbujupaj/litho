@@ -1217,13 +1217,14 @@ func (e *EditError) Unwrap() error {
 // [github.com/gotenberg/litho/pkg/models.Limits] raises. Use [errors.As] to
 // extract it: every [Conversion] that fails on such a limit returns one, and so
 // does drawing a page, for content past a limit ([Reader.RenderPage],
-// [Writer.FlattenTransparency]). A
-// failure without one, such as a cap of the source's own format or a field
-// already at its ceiling, goes away with no larger limit.
+// [Writer.FlattenTransparency], [Writer.Redact]). A failure without one, such
+// as a cap of the source's own format or a field already at its ceiling, goes
+// away with no larger limit.
 //
 // It wraps the sentinel of the limit: [ErrConvertInputTooLarge],
 // [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge],
-// [ErrConvertTooManyPages] or [ErrRenderTooLarge]. Concurrent reads of a value are safe.
+// [ErrConvertTooManyPages], [ErrRenderTooLarge] or [ErrPageContentTooLarge].
+// Concurrent reads of a value are safe.
 type LimitError struct {
 	// Field is the name of the field of
 	// [github.com/gotenberg/litho/pkg/models.Limits] to raise, such as

@@ -109,7 +109,10 @@ func removeRegionAnnotations(
 		}
 		drop.dicts[i] = annot
 
-		place, ok := annotZones(ctx, doc, annot, page.Rotate)
+		place, ok, err := annotZones(ctx, doc, annot, page.Rotate)
+		if err != nil {
+			return regionAnnotations{}, fmt.Errorf("%s: %w", annotLabel(entry), err)
+		}
 		if !ok {
 			return regionAnnotations{}, fmt.Errorf("%w: %s", ErrAnnotationNotPlaceable, annotLabel(entry))
 		}
@@ -638,19 +641,23 @@ func untagRegionAnnotations(ctx context.Context, alloc *writer.ObjAllocator, doc
 // and stays upright on a turned page (12.5.6.4), so rotate, the page's
 // /Rotate, places it.
 //
+// It returns false for an annotation whose /Rect does not read, which no viewer
+// places, and an error where the place is not known: that of an appearance too
+// long to synthesise ([limits.ErrPageContentTooLarge]) or of ctx.
+//
 // # Corpus evidence
 //
 //   - pdfjs annotation-line-without-appearance-empty-Rect: a Line with
 //     /Rect [0 0 0 0] and /L across the page, drawn by poppler 26.09.0 and
 //     litho's renderer through a centred-quarter region the redaction left.
-func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDict, rotate int) (annotPlace, bool) {
+func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDict, rotate int) (annotPlace, bool, error) {
 	obj, ok := annotDict["Rect"]
 	if !ok {
-		return annotPlace{}, false
+		return annotPlace{}, false, nil
 	}
 	arr, err := document.ResolveArray(ctx, doc, obj)
 	if err != nil || len(arr) != 4 {
-		return annotPlace{}, false
+		return annotPlace{}, false, ctx.Err()
 	}
 	var r [4]float64
 	for i := range r {
@@ -660,11 +667,11 @@ func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDi
 		// annotation unplaceable that every other reader places without trouble.
 		elem, err := document.ResolveObject(ctx, doc, arr[i])
 		if err != nil {
-			return annotPlace{}, false
+			return annotPlace{}, false, ctx.Err()
 		}
 		v, isNum := document.Number(elem)
 		if !isNum {
-			return annotPlace{}, false
+			return annotPlace{}, false, nil
 		}
 		r[i] = v
 	}
@@ -672,13 +679,13 @@ func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDi
 	place := annotPlace{reaches: []heuristics.Zone{rect}, sits: []heuristics.Zone{rect}}
 	ink, path, drawn, err := annot.SynthesizedBox(ctx, doc, annotDict, rotate)
 	if err != nil {
-		return annotPlace{}, false
+		return annotPlace{}, false, fmt.Errorf("placing an annotation: %w", err)
 	}
 	if drawn {
 		place.reaches = append(place.reaches, heuristics.ZoneFromRect([4]float64{ink.Min.X, ink.Min.Y, ink.Max.X, ink.Max.Y}))
 		place.sits = append(place.sits, heuristics.ZoneFromRect([4]float64{path.Min.X, path.Min.Y, path.Max.X, path.Max.Y}))
 	}
-	return place, true
+	return place, true, nil
 }
 
 // annotPlace is where an annotation sits and draws, as [annotZones] reads it.
@@ -723,14 +730,15 @@ func (p annotPlace) selection(zones []heuristics.Zone) (selected, contained bool
 // ury] in page space, selects the annotation dict on a page turned by rotate
 // without containing it: what [RedactPageRegions] refuses with
 // [ErrAnnotationStraddlesRegion] unless the annotation paints nothing. An
-// annotation whose /Rect does not read is not placed, and reports false.
-func AnnotationStraddles(ctx context.Context, doc *document.Document, dict ast.PdfDict, rotate int, regions [][4]float64) bool {
-	place, ok := annotZones(ctx, doc, dict, rotate)
-	if !ok {
-		return false
+// annotation whose /Rect does not read is not placed, and reports false. It
+// fails on one whose place is not known ([annotZones]).
+func AnnotationStraddles(ctx context.Context, doc *document.Document, dict ast.PdfDict, rotate int, regions [][4]float64) (bool, error) {
+	place, ok, err := annotZones(ctx, doc, dict, rotate)
+	if err != nil || !ok {
+		return false, err
 	}
 	selected, contained := place.selection(regionZones(regions))
-	return selected && !contained
+	return selected && !contained, nil
 }
 
 // annotLabel names an annotation for a refusal, so the same file always names

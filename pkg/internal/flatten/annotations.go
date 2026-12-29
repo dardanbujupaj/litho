@@ -357,15 +357,26 @@ func RedactionAnnotations(ctx context.Context, alloc *writer.ObjAllocator, doc *
 	f := &flattener{doc: doc}
 	straddles := make(map[int]bool)
 	inexact := make(map[int]bool)
+	var unplaced error
 	selects := func(a annot.Appearance, dict ast.PdfDict) bool {
 		inexact[a.Index] = a.Synthesized || f.annotationTransparent(ctx, dict)
-		if a.Subtype == "Widget" || !mutations.AnnotationStraddles(ctx, doc, dict, pg.Rotate, regions) {
+		if a.Subtype == "Widget" {
+			return false
+		}
+		straddling, err := mutations.AnnotationStraddles(ctx, doc, dict, pg.Rotate, regions)
+		if err != nil && unplaced == nil {
+			unplaced = err
+		}
+		if !straddling {
 			return false
 		}
 		straddles[a.Index] = true
 		return true
 	}
 	bakes, _, err := f.selectedBakes(ctx, pg, selects, &AnnotationReport{}, false, false)
+	if err == nil {
+		err = unplaced
+	}
 	if err != nil {
 		return RedactionBake{}, err
 	}

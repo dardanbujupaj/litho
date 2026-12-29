@@ -327,6 +327,38 @@ func TestLimits_PageContentFollowsTheStreamBudget(t *testing.T) {
 	}
 }
 
+// TestLimits_RedactNamesTheLimitOfALongAnnotation pins that a redaction of a page
+// whose Ink annotation is too long to draw under MaxStreamBytes names that limit,
+// rather than call the annotation one that cannot be placed: a larger limit
+// redacts the page.
+func TestLimits_RedactNamesTheLimitOfALongAnnotation(t *testing.T) {
+	t.Parallel()
+	// The list names one array of 10,000 points four times: 240,000 bytes of
+	// content or more, a quarter of what MaxStreamBytes must hold.
+	data := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [5 0 R] /Resources << >> >>",
+		streamObj("", []byte("0 0 10 10 re f")),
+		"<< /Type /Annot /Subtype /Ink /Rect [100 100 200 200] /InkList [6 0 R 6 0 R 6 0 R 6 0 R] >>",
+		"["+strings.Repeat("100 100 200 200 ", 5_000)+"]",
+	)
+	regions := []models.RedactRegion{{Page: 1, Rect: [4]float64{400, 400, 500, 500}}}
+	for name, opts := range map[string][]RedactOption{"exact": nil, "raster fallback": {WithRedactionRasterFallback()}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 4 * 240_000})).Redact(t.Context(), regions, opts...)
+			var limit *LimitError
+			if !errors.As(err, &limit) || limit.Field != "MaxStreamBytes" || !errors.Is(err, ErrPageContentTooLarge) || !errors.Is(err, ErrRedactionRefused) {
+				t.Errorf("Redact() = %v, want ErrRedactionRefused naming MaxStreamBytes", err)
+			}
+			if _, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 4 * 4_000_000})).Redact(t.Context(), regions, opts...); err != nil {
+				t.Errorf("Redact() within a larger limit = %v", err)
+			}
+		})
+	}
+}
+
 // TestLimits_PageContentTooLargeReachesTheWriter pins that a Writer operation
 // refusing a page past the page content bound says so with
 // [ErrPageContentTooLarge]: [Writer.Redact], alongside

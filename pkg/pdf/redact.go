@@ -687,7 +687,7 @@ func (w *Writer) bakeRedactedAnnotations(ctx context.Context, regions []models.R
 			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(bakeErr, ctxErr) {
 				return 0, noop, bakeErr
 			}
-			return 0, noop, fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, bakeErr)
+			return 0, noop, limitError(fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, bakeErr), doc.Limits())
 		}
 		baked += bake.Removed
 		if len(bake.Rewritten) > 0 {
@@ -1024,7 +1024,7 @@ func redactPages(
 				ctx, alloc, doc, pages[pageNum-1], byPage[pageNum], opts)
 			if redactErr != nil {
 				alloc.Restore(snap)
-				return nil, nil, fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, redactErr)
+				return nil, nil, limitError(fmt.Errorf("%w: page %d: %w", ErrRedactionRefused, pageNum, redactErr), doc.Limits())
 			}
 			mergePageRedaction(report, pageNum, pageReport)
 			blanked = appendNewObjects(blanked, pageReport.BlankedImageObjects)
@@ -1312,7 +1312,7 @@ func (w *Writer) enforceRedactions(ctx context.Context, overrides map[int]ast.Pd
 			pageReport, redactErr := mutations.RedactPageRegionsWith(
 				ctx, alloc, doc, pages[pageNum-1], byPage[pageNum], opts)
 			if redactErr != nil {
-				return nil, fmt.Errorf("%w: re-applying page %d at write time: %w", ErrRedactionRefused, pageNum, redactErr)
+				return nil, limitError(fmt.Errorf("%w: re-applying page %d at write time: %w", ErrRedactionRefused, pageNum, redactErr), doc.Limits())
 			}
 			tokens = appendNewTokens(tokens, mutations.RedactionNeedles(pageReport.RemovedText))
 		}
