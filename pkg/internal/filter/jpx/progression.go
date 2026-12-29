@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"fmt"
+	"slices"
 )
 
 // maxPacketSteps bounds the packet slots one tile's progression walks,
@@ -11,8 +12,9 @@ import (
 // read them. It is an anti-DoS guard, not spec-mandated: every packet read
 // costs at least a byte, but skipped slots cost nothing, and a POC marker
 // segment of some ten thousand volumes, each spanning every layer of every
-// precinct, would walk trillions of them. 2^26 slots take well under a
-// second.
+// precinct, would walk trillions of them. 2^26 slots take a few seconds, and
+// several times that in a position order merging a hundred thousand precinct
+// streams.
 //
 // # Corpus evidence
 //
@@ -47,6 +49,18 @@ type progression struct {
 	tx0, ty0 int
 	steps    int
 	visit    func(packetSlot) error
+	// holders lists, for each resolution level, the components that have
+	// precincts there, in ascending order, and live is walked's buffer. index
+	// builds both once a tile.
+	holders [][]int
+	live    []levelComps
+}
+
+// levelComps names the components of one progression volume that have
+// precincts at resolution level r.
+type levelComps struct {
+	r     int
+	comps []int
 }
 
 // step counts one packet slot against maxPacketSteps and checks for
@@ -86,52 +100,115 @@ func (w *progression) levels(c int) int {
 	return len(w.comps[c].resolutions)
 }
 
+// index fills holders from the tile's components.
+func (w *progression) index() {
+	levels := 0
+	for c := range w.comps {
+		levels = max(levels, w.levels(c))
+	}
+	n := len(w.comps)
+	all := make([]int, levels*n) // fits int: at most maxComponents * (maxLevels+1)
+	w.holders = make([][]int, levels)
+	for r := range w.holders {
+		w.holders[r] = all[r*n : r*n : (r+1)*n]
+	}
+	for c := range w.comps {
+		for r := range w.comps[c].resolutions {
+			if len(w.comps[c].resolutions[r].precincts) > 0 {
+				w.holders[r] = append(w.holders[r], c)
+			}
+		}
+	}
+	w.live = make([]levelComps, 0, levels)
+}
+
+// walked returns the resolution levels of volume v at which a component of v
+// has precincts, lowest first, each with those components. A volume walks
+// nothing else: the rest costs no step, so maxPacketSteps would not bound a
+// walk over the 16 384 components and 33 levels a codestream may state
+// without a precinct among them. The result holds until the next call.
+func (w *progression) walked(v progressionChange) []levelComps {
+	if w.holders == nil {
+		w.index()
+	}
+	w.live = w.live[:0]
+	for r := v.resStart; r < min(v.resEnd, len(w.holders)); r++ {
+		from, _ := slices.BinarySearch(w.holders[r], v.compStart)
+		comps := w.holders[r][from:]
+		to, _ := slices.BinarySearch(comps, v.compEnd)
+		if to > 0 {
+			w.live = append(w.live, levelComps{r: r, comps: comps[:to]})
+		}
+	}
+	return w.live
+}
+
 // run walks one progression volume (T.800, B.12.1 bounded as in B.12.2).
 func (w *progression) run(v progressionChange) error {
 	// A volume may reach no packet slot, and only a slot calls step.
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
+	live := w.walked(v)
+	// LRCP would otherwise count through its layers over no level at all.
+	if len(live) == 0 {
+		return nil
+	}
 	switch v.order {
 	case orderLRCP:
 		for l := range v.layerEnd {
-			for r := v.resStart; r < v.resEnd; r++ {
-				if err := w.layerLevel(l, r, v); err != nil {
+			for _, lv := range live {
+				if err := w.layerLevel(l, lv); err != nil {
 					return err
 				}
 			}
 		}
 	case orderRLCP:
-		for r := v.resStart; r < v.resEnd; r++ {
+		for _, lv := range live {
 			for l := range v.layerEnd {
-				if err := w.layerLevel(l, r, v); err != nil {
+				if err := w.layerLevel(l, lv); err != nil {
 					return err
 				}
 			}
 		}
 	case orderRPCL:
-		for r := v.resStart; r < v.resEnd; r++ {
+		for _, lv := range live {
 			var streams []*precinctStream
-			for c := v.compStart; c < v.compEnd; c++ {
-				streams = w.addStream(streams, c, r, c)
+			for _, c := range lv.comps {
+				streams = append(streams, w.stream(c, lv.r, c))
 			}
 			if err := w.merge(streams, v.layerEnd); err != nil {
 				return err
 			}
 		}
 	case orderPCRL:
+		// The ranks all differ, so the order the streams are collected in
+		// does not show in the walk.
 		var streams []*precinctStream
-		for c := v.compStart; c < v.compEnd; c++ {
-			for r := v.resStart; r < v.resEnd; r++ {
-				streams = w.addStream(streams, c, r, c*(maxLevels+1)+r)
+		for _, lv := range live {
+			for _, c := range lv.comps {
+				streams = append(streams, w.stream(c, lv.r, c*(maxLevels+1)+lv.r))
 			}
 		}
 		return w.merge(streams, v.layerEnd)
 	default:
-		for c := v.compStart; c < v.compEnd; c++ {
+		for {
+			// The next component is the lowest still to walk at any level.
+			c := v.compEnd
+			for _, lv := range live {
+				if len(lv.comps) > 0 {
+					c = min(c, lv.comps[0])
+				}
+			}
+			if c == v.compEnd {
+				break
+			}
 			var streams []*precinctStream
-			for r := v.resStart; r < v.resEnd; r++ {
-				streams = w.addStream(streams, c, r, r)
+			for i := range live {
+				if lv := &live[i]; len(lv.comps) > 0 && lv.comps[0] == c {
+					streams = append(streams, w.stream(c, lv.r, lv.r))
+					lv.comps = lv.comps[1:]
+				}
 			}
 			if err := w.merge(streams, v.layerEnd); err != nil {
 				return err
@@ -143,17 +220,15 @@ func (w *progression) run(v progressionChange) error {
 
 // layerLevel walks the component and precinct loops shared by the two
 // layer-major orders.
-func (w *progression) layerLevel(l, r int, v progressionChange) error {
-	// A component without a precinct here costs no step.
+func (w *progression) layerLevel(l int, lv levelComps) error {
+	// A packet's header visits every code-block of its precinct, however
+	// short it is, and step looks at the context only every 1024 slots.
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
-	for c := v.compStart; c < v.compEnd; c++ {
-		if r >= w.levels(c) {
-			continue
-		}
-		for k := range w.comps[c].resolutions[r].precincts {
-			if err := w.emit(l, r, c, k); err != nil {
+	for _, c := range lv.comps {
+		for k := range w.comps[c].resolutions[lv.r].precincts {
+			if err := w.emit(l, lv.r, c, k); err != nil {
 				return err
 			}
 		}
@@ -178,19 +253,12 @@ type precinctStream struct {
 	rank int
 }
 
-// addStream appends the precinct stream of resolution level r of component c
-// if that level exists and has precincts.
-func (w *progression) addStream(streams []*precinctStream, c, r, rank int) []*precinctStream {
-	if r >= w.levels(c) {
-		return streams
-	}
-	res := &w.comps[c].resolutions[r]
-	if len(res.precincts) == 0 {
-		return streams
-	}
-	s := &precinctStream{c: c, r: r, res: res, rank: rank}
+// stream returns the precinct stream of resolution level r of component c,
+// which has precincts.
+func (w *progression) stream(c, r, rank int) *precinctStream {
+	s := &precinctStream{c: c, r: r, res: &w.comps[c].resolutions[r], rank: rank}
 	s.locate(w.tx0, w.ty0, w.levels(c)-1-r, w.dx[c], w.dy[c])
-	return append(streams, s)
+	return s
 }
 
 // locate sets the grid point of precinct s.k, where shift is NL - r. The
