@@ -59,6 +59,9 @@ type clut struct {
 	grid []int
 	out  int
 	data []float64
+	// stride is the offset in data between neighbouring points along each
+	// input, set by setStrides.
+	stride [maxChannels]int
 	// trilinear interpolates linearly along every input, for a table over
 	// Lab. ICC.1:2010, 10.10.3 leaves the interpolation to the colour
 	// engine; tetrahedral interpolation splits each cell along its diagonal,
@@ -139,6 +142,7 @@ func readLut(b []byte, pcs string, fromPCS bool) (*pipeline, error) {
 		pos += n * width // fits int: n <= max(maxCLUTEntries 2^22 via checkShape, 65535), width <= 2
 		return v, nil
 	}
+	p.a = make([]curve, 0, p.in)
 	for range p.in {
 		s, err := read(inEntries)
 		if err != nil {
@@ -152,6 +156,8 @@ func readLut(b []byte, pcs string, fromPCS bool) (*pipeline, error) {
 		return nil, err
 	}
 	p.clut = &clut{grid: repeat(grid, p.in), out: p.out, data: data}
+	p.clut.setStrides()
+	p.b = make([]curve, 0, p.out)
 	for range p.out {
 		s, err := read(outEntries)
 		if err != nil {
@@ -224,7 +230,7 @@ func readLutABHeader(b []byte, pcs, kind string) (*pipeline, lutAB, error) {
 // readCurves reads n curves stored one after the other from off, each padded
 // to four bytes (ICC.1:2010, 10.10).
 func readCurves(b []byte, off, n int, kind string) ([]curve, error) {
-	var cs []curve
+	cs := make([]curve, 0, n)
 	for range n {
 		if off <= 0 || off >= len(b) {
 			return nil, fmt.Errorf("%w: %s curve past its tag", ErrMalformed, kind)
@@ -260,7 +266,7 @@ func readABCLUT(b []byte, off, in, out int) (*clut, error) {
 	if off > len(b)-20 {
 		return nil, fmt.Errorf("%w: CLUT header", ErrMalformed)
 	}
-	c := &clut{out: out}
+	c := &clut{grid: make([]int, 0, in), out: out}
 	points := 1
 	for i := range in {
 		g := int(b[off+i])
@@ -289,6 +295,7 @@ func readABCLUT(b []byte, off, in, out int) (*clut, error) {
 			c.data[i] = float64(b[off+20+i]) / 255
 		}
 	}
+	c.setStrides()
 	return c, nil
 }
 
@@ -432,15 +439,23 @@ func (p *pipeline) eval(v *[maxOutputs]float64) {
 	}
 }
 
+// setStrides computes c.stride from the grid, the first input varying slowest.
+func (c *clut) setStrides() {
+	s := c.out
+	for d := len(c.grid) - 1; d >= 0; d-- {
+		c.stride[d] = s
+		s *= c.grid[d] // fits int: at most len(c.data), which the readers bound by maxCLUTEntries
+	}
+}
+
 // eval replaces the normalized inputs in v by the table's outputs,
 // interpolated tetrahedrally over three inputs, and for more linearly along
 // the first between two evaluations over the rest, as LittleCMS does;
 // linearly over one or two. A trilinear table is interpolated linearly along
 // every input instead.
 func (c *clut) eval(v *[maxOutputs]float64) {
-	var in, out [maxOutputs]float64
-	in = *v
-	c.interp(in[:len(c.grid)], 0, 0, 1, &out)
+	var out [maxOutputs]float64
+	c.interp(v[:len(c.grid)], 0, 0, 1, &out)
 	*v = out
 }
 
@@ -459,20 +474,11 @@ func (c *clut) interp(in []float64, dim, base int, weight float64, out *[maxOutp
 		return
 	}
 	i, f := cell(in[dim], c.grid[dim])
-	stride := c.stride(dim)
+	stride := c.stride[dim]
 	c.interp(in, dim+1, base+i*stride, weight*(1-f), out)
 	if f > 0 {
 		c.interp(in, dim+1, base+(i+1)*stride, weight*f, out)
 	}
-}
-
-// stride returns the offset between neighbouring points along dim.
-func (c *clut) stride(dim int) int {
-	s := c.out
-	for d := dim + 1; d < len(c.grid); d++ {
-		s *= c.grid[d]
-	}
-	return s
 }
 
 // tetrahedral interpolates over the last three inputs from base.
@@ -481,27 +487,35 @@ func (c *clut) tetrahedral(in []float64, base int, weight float64, out *[maxOutp
 	x, rx := cell(in[0], c.grid[n-3])
 	y, ry := cell(in[1], c.grid[n-2])
 	z, rz := cell(in[2], c.grid[n-1])
-	sx, sy, sz := c.stride(n-3), c.stride(n-2), c.stride(n-1)
-	o := base + x*sx + y*sy + z*sz
-	at := func(dx, dy, dz, k int) float64 { return c.data[o+dx*sx+dy*sy+dz*sz+k] }
-	for k := range c.out {
-		c000, c111 := at(0, 0, 0, k), at(1, 1, 1, k)
-		var v float64
-		switch {
-		case rx >= ry && ry >= rz:
-			v = c000 + float64(rx*(at(1, 0, 0, k)-c000)) + float64(ry*(at(1, 1, 0, k)-at(1, 0, 0, k))) + float64(rz*(c111-at(1, 1, 0, k)))
-		case rx >= rz && rz >= ry:
-			v = c000 + float64(rx*(at(1, 0, 0, k)-c000)) + float64(rz*(at(1, 0, 1, k)-at(1, 0, 0, k))) + float64(ry*(c111-at(1, 0, 1, k)))
-		case rz >= rx && rx >= ry:
-			v = c000 + float64(rz*(at(0, 0, 1, k)-c000)) + float64(rx*(at(1, 0, 1, k)-at(0, 0, 1, k))) + float64(ry*(c111-at(1, 0, 1, k)))
-		case ry >= rx && rx >= rz:
-			v = c000 + float64(ry*(at(0, 1, 0, k)-c000)) + float64(rx*(at(1, 1, 0, k)-at(0, 1, 0, k))) + float64(rz*(c111-at(1, 1, 0, k)))
-		case ry >= rz && rz >= rx:
-			v = c000 + float64(ry*(at(0, 1, 0, k)-c000)) + float64(rz*(at(0, 1, 1, k)-at(0, 1, 0, k))) + float64(rx*(c111-at(0, 1, 1, k)))
-		default:
-			v = c000 + float64(rz*(at(0, 0, 1, k)-c000)) + float64(ry*(at(0, 1, 1, k)-at(0, 0, 1, k))) + float64(rx*(c111-at(0, 1, 1, k)))
-		}
-		out[k] += float64(weight * v)
+	sx, sy, sz := c.stride[n-3], c.stride[n-2], c.stride[n-1]
+	o := base + x*sx + y*sy + z*sz // fits int: a corner of the cell, inside c.data (at most maxCLUTEntries, 2^22)
+	// The tetrahedron runs from the cell's near corner to its far one by one
+	// step along each input, the largest fraction first: r1, r2 and r3 are the
+	// fractions in that order, o1 and o2 the two corners passed on the way.
+	var o1, o2 int
+	var r1, r2, r3 float64
+	switch {
+	case rx >= ry && ry >= rz:
+		o1, o2, r1, r2, r3 = sx, sx+sy, rx, ry, rz
+	case rx >= rz && rz >= ry:
+		o1, o2, r1, r2, r3 = sx, sx+sz, rx, rz, ry
+	case rz >= rx && rx >= ry:
+		o1, o2, r1, r2, r3 = sz, sx+sz, rz, rx, ry
+	case ry >= rx && rx >= rz:
+		o1, o2, r1, r2, r3 = sy, sx+sy, ry, rx, rz
+	case ry >= rz && rz >= rx:
+		o1, o2, r1, r2, r3 = sy, sy+sz, ry, rz, rx
+	default:
+		o1, o2, r1, r2, r3 = sz, sy+sz, rz, ry, rx
+	}
+	far := sx + sy + sz
+	sum := out[:c.out]
+	d0, d1 := c.data[o:][:len(sum)], c.data[o+o1:][:len(sum)]
+	d2, d3 := c.data[o+o2:][:len(sum)], c.data[o+far:][:len(sum)]
+	for k, c000 := range d0 {
+		c1, c2, c111 := d1[k], d2[k], d3[k]
+		v := c000 + float64(r1*(c1-c000)) + float64(r2*(c2-c1)) + float64(r3*(c111-c2))
+		sum[k] += float64(weight * v)
 	}
 }
 
