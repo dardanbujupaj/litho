@@ -65,9 +65,9 @@ const (
 	// whose rasters would pass the render pixel budget, drawn other than the
 	// file draws them. A group's content is painted into the enclosing
 	// group, each element through the group's blend mode, alpha and soft
-	// mask; a soft mask that does not fit even at a fraction of the device
-	// resolution hides what it masks ([Report.CoarseMasks] counts those that
-	// fit); a knockout text object paints glyph by glyph.
+	// mask; a knockout text object paints glyph by glyph; a soft mask that
+	// does not fit even at a fraction of the device resolution ends the render
+	// ([Report.CoarseMasks] counts those that fit).
 	TransparencyOverBudget = "transparency over budget"
 	// UnsupportedAnnotation counts annotations with no appearance stream
 	// (ISO 32000-1, 12.5.5) litho cannot build one for, which draw nothing:
@@ -275,7 +275,7 @@ type Report struct {
 	// or not at all, by the keys above.
 	Unsupported map[string]int
 	// CoarseMasks counts the soft masks whose group would pass the render
-	// pixel budget and was rendered at a fraction of the device resolution
+	// pixel budget, in bands too ([renderer.bandedMask]), and was rendered at a fraction of the device resolution
 	// instead: drawn with their effect, approximated within a few pixels of
 	// where the mask changes (see [renderer.maskGroup]). A mask that does not
 	// fit even so is counted in [TransparencyOverBudget].
@@ -301,6 +301,39 @@ type Report struct {
 	// there, so a caller that must see what the page paints cannot see it
 	// inside these bounds.
 	UnreadForms [][4]float64
+}
+
+// add counts in r what o counts.
+func (r *Report) add(o Report) {
+	for key, n := range o.Unsupported {
+		if r.Unsupported == nil {
+			r.Unsupported = make(map[string]int)
+		}
+		r.Unsupported[key] += n
+	}
+	r.CoarseMasks += o.CoarseMasks
+	r.ReducedImages += o.ReducedImages
+	r.SkippedImages += o.SkippedImages
+	r.Synthesized += o.Synthesized
+	r.UnreadForms = append(r.UnreadForms, o.UnreadForms...)
+}
+
+// raise makes r count at least what o counts, o being the report of another part
+// of what r reports.
+func (r *Report) raise(o Report) {
+	for key, n := range o.Unsupported {
+		if r.Unsupported == nil {
+			r.Unsupported = make(map[string]int)
+		}
+		r.Unsupported[key] = max(r.Unsupported[key], n)
+	}
+	r.CoarseMasks = max(r.CoarseMasks, o.CoarseMasks)
+	r.ReducedImages = max(r.ReducedImages, o.ReducedImages)
+	r.SkippedImages = max(r.SkippedImages, o.SkippedImages)
+	r.Synthesized = max(r.Synthesized, o.Synthesized)
+	if len(o.UnreadForms) > len(r.UnreadForms) {
+		r.UnreadForms = o.UnreadForms
+	}
 }
 
 // overBudget counts a construct in [TransparencyOverBudget], and returns

@@ -122,15 +122,14 @@ type RenderReport struct {
 	// /NeedAppearances asks the viewer to build new ones (ISO 32000-1,
 	// 12.7.2): litho builds none, so the field may show an out-of-date value.
 	StaleAppearances int `json:"staleAppearances"`
-	// TransparencyOverBudget counts the transparency groups, soft masks and
-	// knockout text objects (ISO 32000-1, 11.4, 11.6.5.2, 9.3.8) whose rasters
-	// would pass [Limits.MaxRenderPixels],
-	// drawn other than the file asks: a group's content through the group's
-	// alpha and soft mask without the group, a soft mask hiding what it masks,
-	// a knockout text object glyph by glyph.
+	// TransparencyOverBudget counts the transparency groups and knockout text
+	// objects (ISO 32000-1, 11.4, 9.3.8) whose rasters would pass
+	// [Limits.MaxRenderPixels], drawn other than the file asks: a group's
+	// content through the group's alpha and soft mask without the group, a
+	// knockout text object glyph by glyph.
 	TransparencyOverBudget int `json:"transparencyOverBudget"`
 	// CoarseMasks counts the soft masks drawn at a coarser resolution than the
-	// page to fit [Limits.MaxRenderPixels]:
+	// page, which do not fit [Limits.MaxRenderPixels] drawn in bands either:
 	// their effect is kept, approximated within a few pixels of where the mask
 	// changes.
 	CoarseMasks int `json:"coarseMasks"`

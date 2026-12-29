@@ -386,8 +386,9 @@ func (r *renderer) unitSquareRect(m geom.Matrix) image.Rectangle {
 }
 
 // offscreen counts the pixels of the rasters a render holds besides its
-// page: groups, layers, soft masks and pattern tiles.
-type offscreen struct{ live int64 }
+// page: groups, layers, soft masks and pattern tiles. banded counts the pixels
+// of the soft masks drawn in bands so far ([maxBandedShare]).
+type offscreen struct{ live, banded int64 }
 
 // reserve counts n pixels of offscreen raster against the render pixel
 // budget, refusing them past it, and returns their release.

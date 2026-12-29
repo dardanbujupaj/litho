@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"log/slog"
 	"reflect"
 	"slices"
 
@@ -12,9 +11,11 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/function"
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
 	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
+	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
 // softMaskCacheShare bounds the soft masks one render keeps for reuse: their
@@ -30,14 +31,22 @@ const softMaskCacheShare = 4
 // does not fit the render pixel budget at device resolution: one mask value
 // for a square of at most maxMaskReduction device pixels a side. A quality
 // floor, not spec-mandated nor a resource limit: past it the mask is too
-// coarse to stand for the one the file draws, and what it masks is hidden
+// coarse to stand for the one the file draws, and the render fails
 // instead. Sixteen pixels are 1.4 mm at 300 dpi, and a group needs that
 // reduction only when its planes pass 256 times what the budget has left.
 const maxMaskReduction = 16
 
-// errOverBudget reports a soft mask whose rasters would pass the render
-// pixel budget even at [maxMaskReduction], which then hides what it masks.
-var errOverBudget = errors.New("soft mask exceeds the render pixel budget")
+// maxMaskBands is the most bands one soft mask renders in, each running the
+// mask's content again, and maxBandedShare how many times the render pixel budget
+// the masks of one render draw in bands: past either a mask renders coarser
+// ([renderer.maskGroup]). They bound work, not what is drawn: ISO 32000-1,
+// 11.6.5.2 bounds neither a mask's content nor how many states install one,
+// and a page may alternate two masks too large to keep. An A4 page at 600 dpi
+// takes 7 bands under the default budget, and 22 masks of it may be drawn so.
+const (
+	maxMaskBands   = 16
+	maxBandedShare = 16
+)
 
 // maskKey names a soft mask as it renders: the dictionary the graphics
 // state installed, by identity, the CTM it was installed under and, for a /G
@@ -84,7 +93,7 @@ func (r *renderer) keepMask(key maskKey, m *blend.Mask, kept ...ast.PdfDict) {
 	c := r.masks
 	var px int64
 	if m != nil {
-		px = m.Pixels()
+		px = maskPixels(m.Pixels())
 	}
 	capacity := r.budget / softMaskCacheShare
 	if c.pixels+px > capacity {
@@ -108,10 +117,10 @@ func (r *renderer) keepMask(key maskKey, m *blend.Mask, kept ...ast.PdfDict) {
 // softMask returns the soft mask sm installs (ISO 32000-1, 11.6.5.2), nil
 // for none. A mask that does not render, its /G missing or damaged, is
 // skipped and the painting goes unmasked, as a viewer paints it. One past
-// the render pixel budget renders coarser ([renderer.maskGroup]), counted in
-// [Report.CoarseMasks]; past [maxMaskReduction] it hides what it masks,
-// rather than showing what the file masks out, counted in
-// [TransparencyOverBudget].
+// the render pixel budget renders in bands ([renderer.bandedMask]), or coarser
+// ([renderer.maskGroup]), counted in [Report.CoarseMasks]; past
+// [maxMaskReduction] the render fails, rather than hide what the mask lets
+// through or show what it masks out.
 func (r *renderer) softMask(sm *graphics.SoftMask) (*blend.Mask, error) {
 	if sm == nil {
 		return nil, nil
@@ -128,12 +137,6 @@ func (r *renderer) softMask(sm *graphics.SoftMask) (*blend.Mask, error) {
 	m, ownResources, err := r.renderSoftMask(sm)
 	switch {
 	case err == nil:
-	case errors.Is(err, errOverBudget):
-		if err := r.overBudget(); err != nil {
-			return nil, err
-		}
-		r.doc.Logger.Debug("render: hiding what a soft mask masks", slog.Any("err", err))
-		m = blend.ConstantMask(0)
 	case fatal(err):
 		return nil, err
 	default:
@@ -216,59 +219,166 @@ func (r *renderer) maskOf(sm *graphics.SoftMask, kind ast.PdfName, ref ast.PdfIn
 		// everywhere (11.6.5.2), which an empty one-pixel group does too.
 		bounds = image.Rect(0, 0, 1, 1)
 	}
-	g, release, grid, err := r.maskGroup(bounds, backdrop, attrs)
+	paint := func(g *blend.Group, grid maskGrid, report *Report) (*blend.Mask, error) {
+		return r.paintMask(maskContent{ctm: sm.CTM, luminosity: kind == "Luminosity", backdrop: bc, transfer: tr, ref: ref, stream: stream, resources: resources}, g, grid, report)
+	}
+	g, release, grid, err := r.maskGroup(bounds, backdrop, attrs, minMaskReduction, minMaskReduction)
 	if err != nil {
 		return nil, err
 	}
+	if g == nil && minMaskReduction == 1 {
+		if m, err := r.bandedMask(bounds, backdrop, attrs, paint); err != nil || m != nil {
+			return m, err
+		}
+	}
 	if g == nil {
-		return nil, errOverBudget
+		if g, release, grid, err = r.maskGroup(bounds, backdrop, attrs, minMaskReduction+1, maxMaskReduction); err != nil {
+			return nil, err
+		}
+	}
+	if g == nil {
+		if err := r.overBudget(); err != nil {
+			return nil, err
+		}
+		return nil, pastRenderPixels(fmt.Errorf("a soft mask of %d by %d pixels, %d of %d left", bounds.Dx(), bounds.Dy(), r.budget-r.offscreen.live, r.budget))
 	}
 	defer release()
-
-	scale := grid.scale
-	if scale > 1 {
+	if grid.scale > 1 {
 		if err := r.coarseMask(); err != nil {
 			return nil, err
 		}
 	}
-	s := float64(scale)
+	m, err := paint(g, grid, r.report)
+	if err != nil {
+		return nil, err
+	}
+	return m.Coarse(grid.scale, r.origin, grid.cells.Min), nil
+}
+
+// maskContent is what a soft mask's group paints and how the mask reads it.
+type maskContent struct {
+	ctm        [6]float64
+	luminosity bool
+	backdrop   blend.Components
+	transfer   *function.Function
+	ref        ast.PdfIndirectRef
+	stream     ast.PdfStream
+	resources  ast.PdfDict
+}
+
+// paintMask paints a soft mask's group into g, on the grid given, and derives
+// the mask, its (0, 0) the grid's first cell. What the content leaves out goes to
+// report.
+func (r *renderer) paintMask(c maskContent, g *blend.Group, grid maskGrid, report *Report) (*blend.Mask, error) {
+	s := float64(grid.scale)
 	device := r.pageDevice().Mul(geom.Matrix{1 / s, 0, 0, 1 / s, 0, 0})
 	device[4] -= float64(grid.cells.Min.X)
 	device[5] -= float64(grid.cells.Min.Y)
 	sub := r.sub(grid.cells.Dx(), grid.cells.Dy(), device, g)
-	sub.origin, sub.pageRect = grid.cells.Min, grid.page
-	if scale == 1 {
+	sub.origin, sub.pageRect, sub.report = grid.cells.Min, grid.page, report
+	if grid.scale == 1 && sub.origin == r.origin && sub.width == r.width && sub.height == r.height {
 		sub.masks = r.masks
 	} else {
-		// A coarse group's masks belong to its own device space, and their
-		// pixels return to the budget with it.
+		// A coarse group's masks, or a band's, belong to its own device space,
+		// and their pixels return to the budget with it.
 		defer sub.masks.empty()
 	}
-	sub.m.Current().CTM = sm.CTM
-	parent := &scope{resources: resources, depth: r.depth}
-	err = sub.formXObject(parent, ref, stream, false)
+	sub.m.Current().CTM = c.ctm
+	parent := &scope{resources: c.resources, depth: r.depth}
+	err := sub.formXObject(parent, c.ref, c.stream, false)
 	r.ops = sub.ops
 	if err != nil {
 		return nil, err
 	}
 
-	var m *blend.Mask
-	if kind == "Luminosity" {
-		if m, err = blend.LuminosityMask(r.ctx, g, bc, tr, r.budget); err != nil {
+	if c.luminosity {
+		m, err := blend.LuminosityMask(r.ctx, g, c.backdrop, c.transfer, r.budget)
+		if err != nil {
 			return nil, fmt.Errorf("deriving a luminosity mask: %w", err)
 		}
-	} else if m, err = blend.AlphaMask(r.ctx, g, tr, r.budget); err != nil {
+		return m, nil
+	}
+	m, err := blend.AlphaMask(r.ctx, g, c.transfer, r.budget)
+	if err != nil {
 		return nil, fmt.Errorf("deriving an alpha mask: %w", err)
 	}
-	return m.Coarse(scale, r.origin, grid.cells.Min), nil
+	return m, nil
+}
+
+// maskPixels returns how many pixels of raster n values of a mask take, one
+// value being one of a pixel's four.
+func maskPixels(n int64) int64 { return (n + 3) / 4 }
+
+// bandedMask renders a soft mask whose group does not fit the render pixel budget
+// at device resolution as bands of rows that each fit, keeping the values of the
+// mask alone: a quarter of a raster where the group takes three to five. It
+// returns nil, without error, past [maxMaskBands] or maxBandedShare, or when a
+// band has no room for a row.
+//
+// Half of what the budget has left is left to the groups the content paints
+// into.
+func (r *renderer) bandedMask(bounds image.Rectangle, backdrop blend.Backdrop, attrs blend.Attributes,
+	paint func(*blend.Group, maskGrid, *Report) (*blend.Mask, error),
+) (*blend.Mask, error) {
+	area := bounds.Intersect(image.Rectangle{Min: r.origin, Max: r.origin.Add(image.Pt(r.width, r.height))})
+	pixels := int64(area.Dx()) * int64(area.Dy())
+	if area.Empty() || pixels > r.budget || r.offscreen.banded+pixels > maxBandedShare*r.budget {
+		return nil, nil
+	}
+	left := r.budget - r.offscreen.live - maskPixels(pixels)
+	rows := intconv.Clamp(min(left/2/(int64(area.Dx())*(groupPlanes(attrs)+1)), int64(area.Dy())))
+	if rows < 1 || ceilDiv(area.Dy(), rows) > maxMaskBands {
+		return nil, nil
+	}
+	release, err := r.reserve(maskPixels(pixels))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	r.offscreen.banded += pixels
+	values, err := surface.NewMask(area.Dx(), area.Dy(), r.budget)
+	if err != nil {
+		return nil, pastRenderPixels(fmt.Errorf("soft mask: %w", err))
+	}
+	// Every band meets what the content leaves out: it is told once.
+	var report Report
+	outside := float32(0)
+	for y := area.Min.Y; y < area.Max.Y; y += rows {
+		cells := image.Rect(area.Min.X, y, area.Max.X, min(y+rows, area.Max.Y))
+		g, release, err := r.newGroup(cells.Sub(cells.Min), backdrop, attrs)
+		if err != nil || g == nil {
+			return nil, err
+		}
+		var band Report
+		m, err := paint(g, maskGrid{scale: 1, page: r.pageRect, cells: cells}, &band)
+		release()
+		if err != nil {
+			r.report.add(band)
+			return nil, err
+		}
+		for i := range band.UnreadForms {
+			b, by := &band.UnreadForms[i], cells.Min.Sub(r.origin)
+			b[0], b[1] = b[0]+float64(by.X), b[1]+float64(by.Y)
+			b[2], b[3] = b[2]+float64(by.X), b[3]+float64(by.Y)
+		}
+		report.raise(band)
+		outside = m.At(-1, -1)
+		for row := range cells.Dy() {
+			to := values.A[(y-area.Min.Y+row)*values.Width:][:values.Width]
+			for x := range to {
+				to[x] = m.At(x, row)
+			}
+		}
+	}
+	r.report.add(report)
+	return blend.NewMask(values, area.Min.Sub(r.origin), outside), nil
 }
 
 // maskGroup starts the group a soft mask's group paints into over bounds,
 // pixels of the whole page's grid, and returns it with the release of its
-// pixels and the grid it renders on: device resolution, when it fits the
-// render pixel budget there, and otherwise the smallest reduction up to
-// [maxMaskReduction] it fits at, its pixels then squares of scale pixels of
-// the page's grid, counted from the page's corner. It returns a nil group,
+// pixels and the grid it renders on: the smallest reduction from finest to
+// coarsest at which it fits the render pixel budget, 1 being device
+// resolution, its pixels then squares of scale pixels of the page's grid, counted from the page's corner. It returns a nil group,
 // without error, when none fits. The group holds the part of bounds the
 // render draws, and on a coarse grid one square more around it, which the
 // mask's reading between squares reaches ([blend.Mask.Coarse]): a window of
@@ -284,9 +394,9 @@ func (r *renderer) maskOf(sm *graphics.SoftMask, kind ast.PdfName, ref ast.PdfIn
 // so an edge spreads over at most 2 × scale pixels instead of one. Hiding
 // what the mask covers, or showing it unmasked, errs by that step
 // everywhere.
-func (r *renderer) maskGroup(bounds image.Rectangle, backdrop blend.Backdrop, attrs blend.Attributes) (*blend.Group, func(), maskGrid, error) {
+func (r *renderer) maskGroup(bounds image.Rectangle, backdrop blend.Backdrop, attrs blend.Attributes, finest, coarsest int) (*blend.Group, func(), maskGrid, error) {
 	drawn := image.Rectangle{Min: r.origin, Max: r.origin.Add(image.Pt(r.width, r.height))}
-	for scale := minMaskReduction; scale <= maxMaskReduction; scale++ {
+	for scale := finest; scale <= coarsest; scale++ {
 		grid := maskGrid{scale: scale, page: coarseRect(r.pageRect, scale), cells: coarseRect(drawn, scale)}
 		if scale > 1 {
 			grid.cells = grid.cells.Inset(-1).Intersect(grid.page)
@@ -303,7 +413,7 @@ func (r *renderer) maskGroup(bounds image.Rectangle, backdrop blend.Backdrop, at
 	return nil, nil, maskGrid{}, nil
 }
 
-// minMaskReduction is the finest grid [renderer.maskGroup] tries, 1 but in
+// minMaskReduction is the finest grid a soft mask renders on, 1 but in
 // tests that force a coarse mask.
 var minMaskReduction = 1
 
