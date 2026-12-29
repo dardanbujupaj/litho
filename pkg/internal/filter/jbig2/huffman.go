@@ -24,6 +24,10 @@ const maxFieldBits = 32
 // distinct prefix codes worth sending.
 const maxTableLines = 4096
 
+// errDataEnds is a value rather than built where it is returned: that keeps
+// readBit small enough to inline.
+var errDataEnds = fmt.Errorf("%w: Huffman-coded data ends early", ErrMalformed)
+
 // bitReader reads bits most significant first, as T.88 packs them (5.4.1).
 type bitReader struct {
 	data []byte
@@ -33,7 +37,7 @@ type bitReader struct {
 
 func (r *bitReader) readBit() (int, error) {
 	if r.pos >= len(r.data) {
-		return 0, fmt.Errorf("%w: Huffman-coded data ends early", ErrMalformed)
+		return 0, errDataEnds
 	}
 	b := int(r.data[r.pos]>>(7-r.bit)) & 1
 	if r.bit++; r.bit == 8 {
@@ -51,12 +55,19 @@ func (r *bitReader) readBits(n int) (int, error) {
 		return 0, fmt.Errorf("%w: field of %d bits", ErrMalformed, n)
 	}
 	var v int
-	for range n {
-		b, err := r.readBit()
-		if err != nil {
-			return 0, err
+	for want := uint(n); want > 0; { //nolint:gosec // n is 0 to maxFieldBits
+		if r.pos >= len(r.data) {
+			return 0, errDataEnds
 		}
-		v = v<<1 | b
+		// As many of the wanted bits as the current byte still holds.
+		left := 8 - r.bit
+		take := min(want, left)
+		v = v<<take | int(r.data[r.pos]>>(left-take))&(1<<take-1)
+		want -= take
+		if r.bit += take; r.bit == 8 {
+			r.bit = 0
+			r.pos++
+		}
 	}
 	return v, nil
 }
@@ -81,20 +92,21 @@ type huffLine struct {
 	oob   bool
 }
 
-// huffTable is a Huffman table with its prefix codes assigned (B.3). codes
-// maps each prefix, per length, to its line: the same value at two lengths is
-// two different codes.
+// huffTable is a Huffman table with its prefix codes assigned (B.3). The codes
+// of one length are consecutive, so none is stored: count says how many lines
+// have each length, and order lists those lines by length, in line order within
+// each. A line of length 0 has no code.
 type huffTable struct {
 	lines []huffLine
-	codes [maxPrefixLen + 1]map[uint32]int
+	order []int32
+	count [maxPrefixLen + 1]int32
 }
 
 // newHuffTable assigns prefix codes to lines by the algorithm of ITU-T T.88,
 // B.3: codes are handed out in line order within each length, each length's
 // first code following on from the previous length's last.
 func newHuffTable(lines []huffLine) (*huffTable, error) {
-	maxLen := 0
-	var count [maxPrefixLen + 1]int
+	t := &huffTable{lines: lines}
 	for _, l := range lines {
 		if l.prefLen < 0 || l.prefLen > maxPrefixLen {
 			return nil, fmt.Errorf("%w: Huffman prefix length %d", ErrMalformed, l.prefLen)
@@ -102,26 +114,27 @@ func newHuffTable(lines []huffLine) (*huffTable, error) {
 		if l.rangeLen < 0 || l.rangeLen > maxFieldBits {
 			return nil, fmt.Errorf("%w: Huffman range length %d", ErrMalformed, l.rangeLen)
 		}
-		count[l.prefLen]++
-		maxLen = max(maxLen, l.prefLen)
+		t.count[l.prefLen]++
 	}
-	t := &huffTable{lines: lines}
-	count[0] = 0
+	t.count[0] = 0
+	// next is where in order the next line of each length goes.
+	var next [maxPrefixLen + 1]int32
+	var coded int32
 	// 64 bits: the code after the last one of maxPrefixLen bits is 2^32.
 	var first int64
-	for length := 1; length <= maxLen; length++ {
-		first = (first + int64(count[length-1])) << 1
-		code := first
-		t.codes[length] = make(map[uint32]int, count[length])
-		for i, l := range lines {
-			if l.prefLen != length {
-				continue
-			}
-			if code>>length != 0 {
-				return nil, fmt.Errorf("%w: Huffman code lengths oversubscribe %d-bit codes", ErrMalformed, length)
-			}
-			t.codes[length][uint32(code)] = i //nolint:gosec // code < 1<<length, length at most 32
-			code++
+	for length := 1; length <= maxPrefixLen; length++ {
+		first = (first + int64(t.count[length-1])) << 1
+		if first+int64(t.count[length]) > 1<<length {
+			return nil, fmt.Errorf("%w: Huffman code lengths oversubscribe %d-bit codes", ErrMalformed, length)
+		}
+		next[length] = coded
+		coded += t.count[length]
+	}
+	t.order = make([]int32, coded)
+	for i, l := range lines {
+		if l.prefLen > 0 {
+			t.order[next[l.prefLen]] = int32(i) //nolint:gosec // a table has at most maxSymbols lines
+			next[l.prefLen]++
 		}
 	}
 	return t, nil
@@ -130,18 +143,24 @@ func newHuffTable(lines []huffLine) (*huffTable, error) {
 // decode reads one value with the table, ITU-T T.88 B.4, reporting OOB as ok
 // false.
 func (t *huffTable) decode(r *bitReader) (value int64, ok bool, err error) {
-	var code uint32
+	// past is how far the bits read so far lie past the first code of their
+	// length: below the length's count, they are one of its codes. at is where
+	// that length's lines start in order.
+	var past uint
+	at := 0
 	for length := 1; length <= maxPrefixLen; length++ {
 		b, err := r.readBit()
 		if err != nil {
 			return 0, false, err
 		}
-		code = code<<1 | uint32(b) //nolint:gosec // b is one bit
-		i, found := t.codes[length][code]
-		if !found {
+		past = past<<1 | uint(b) //nolint:gosec // b is one bit
+		n := int(t.count[length])
+		if past >= uint(n) { //nolint:gosec // a count is not negative
+			past -= uint(n) //nolint:gosec // a count is not negative
+			at += n
 			continue
 		}
-		l := t.lines[i]
+		l := t.lines[t.order[at+int(past)]] //nolint:gosec // fits int: past < n, an int
 		if l.oob {
 			return 0, false, nil
 		}
@@ -150,11 +169,11 @@ func (t *huffTable) decode(r *bitReader) (value int64, ok bool, err error) {
 			return 0, false, err
 		}
 		// A range line's offset is unsigned and may fill all 32 bits.
-		n := int64(uint32(off)) //nolint:gosec // off holds at most maxFieldBits, 32 bits
+		v := int64(uint32(off)) //nolint:gosec // off holds at most maxFieldBits, 32 bits
 		if l.lower {
-			return l.rangeLow - n, true, nil
+			return l.rangeLow - v, true, nil
 		}
-		return l.rangeLow + n, true, nil
+		return l.rangeLow + v, true, nil
 	}
 	return 0, false, fmt.Errorf("%w: bits match no Huffman code", ErrMalformed)
 }
