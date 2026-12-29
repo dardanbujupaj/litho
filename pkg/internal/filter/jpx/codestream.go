@@ -294,10 +294,10 @@ type SIZComponent struct {
 const sizFixedBytes = 36
 
 // ReadSIZ reads the parameters of a SIZ marker segment, the bytes after its
-// marker and Lsiz (T.800, A.5.1), without judging them. It fails when the
-// parameters are too short for Csiz or for the Csiz component entries it
-// states, and then holds the fixed fields when they are there. Bytes past the
-// last component entry are ignored.
+// marker and Lsiz (T.800, A.5.1), without judging them. It fails with an error
+// wrapping [ErrMalformed] when the parameters are too short for Csiz or for the
+// Csiz component entries it states, and then holds the fixed fields when they
+// are there. Bytes past the last component entry are ignored.
 func ReadSIZ(body []byte) (SIZ, error) {
 	if len(body) < sizFixedBytes {
 		return SIZ{}, fmt.Errorf("%w: SIZ marker segment of %d bytes", ErrMalformed, len(body))
@@ -425,7 +425,7 @@ func (h *header) apply(m int, body []byte, components int) error {
 	case markerCOC:
 		c, rest, err := componentIndex(body, components)
 		if err != nil {
-			return err
+			return fmt.Errorf("COC: %w", err)
 		}
 		if c >= components || h.coc[c] != nil {
 			return fmt.Errorf("%w: COC for component %d of %d, or a second one", ErrMalformed, c, components)
@@ -453,7 +453,7 @@ func (h *header) apply(m int, body []byte, components int) error {
 	case markerQCC:
 		c, rest, err := componentIndex(body, components)
 		if err != nil {
-			return err
+			return fmt.Errorf("QCC: %w", err)
 		}
 		if c >= components || h.qcc[c] != nil {
 			return fmt.Errorf("%w: QCC for component %d of %d, or a second one", ErrMalformed, c, components)
@@ -716,14 +716,15 @@ func (cs *codestream) parseTilePart(b []byte, off int, ppmData *[]byte, havePPM 
 	}
 	// T.800, A.4.2: Psot counts from the SOT marker to the end of the
 	// tile-part's data; 0 means the data runs to the EOC marker.
+	if length != 0 && (length < 14 || length > len(b)-off) {
+		return 0, fmt.Errorf("%w: tile-part at offset %d declares %d bytes, %d remain", ErrMalformed, off, length, len(b)-off)
+	}
 	end := off + length
 	if length == 0 {
 		end = len(b) - 2
 		if end < pos || binary.BigEndian.Uint16(b[end:]) != markerEOC {
 			return 0, fmt.Errorf("%w: last tile-part has no EOC marker after it", ErrMalformed)
 		}
-	} else if length < 14 || length > len(b)-off {
-		return 0, fmt.Errorf("%w: tile-part at offset %d declares %d bytes, %d remain", ErrMalformed, off, length, len(b)-off)
 	}
 	t := cs.tiles[index]
 	first := t == nil

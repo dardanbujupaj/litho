@@ -37,6 +37,8 @@ type packetSlot struct {
 // progression walks the packets of one tile in the order of its progression
 // volumes (T.800, B.12), handing each packet not yet read to visit.
 type progression struct {
+	// ctx is the context of the decode call the walk is built for. The walk
+	// does not outlive it.
 	ctx   context.Context
 	comps []tileComponent
 	// dx and dy hold each component's sample separation, and tx0 and ty0 the

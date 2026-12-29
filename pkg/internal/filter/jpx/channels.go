@@ -27,7 +27,8 @@ type Colour struct {
 	// Enumerated is the EnumCS of an enumerated specification, and 0
 	// otherwise.
 	Enumerated int
-	// ICC is the profile of an ICC specification, and nil otherwise.
+	// ICC is the profile of an ICC specification, and nil otherwise. It
+	// aliases the bytes the image was read from.
 	ICC []byte
 	// Lab holds the parameters of an enumerated CIELab specification, and is
 	// nil otherwise.
@@ -133,7 +134,8 @@ type Channel struct {
 // defines, or one per component without it (T.800, I.5.3.5). The Channel
 // Definition box types them; without one, every channel is a colour channel
 // and channel i carries colour i + 1 (I.5.3.6). A channel described twice
-// keeps its first description.
+// keeps its first description. A mapping or definition that names a component,
+// palette column or channel the image lacks fails with [ErrMalformed].
 func (img *Image) Channels() ([]Channel, error) {
 	h := img.header
 	var chs []Channel
@@ -180,7 +182,8 @@ func (img *Image) Channels() ([]Channel, error) {
 }
 
 // Signed reports whether the values channel ch carries are signed: its
-// palette column's when it looks one up, else its component's.
+// palette column's when it looks one up, else its component's, and false for a
+// channel the image does not hold.
 func (img *Image) Signed(ch Channel) bool {
 	if ch.Component < 0 || ch.Component >= len(img.Components) {
 		return false
@@ -246,6 +249,11 @@ func gcd(a, b int) int {
 // Render holds the samples of the tiles it decodes at once, one tile or
 // tiles of [maxTileSamplesInFlight] samples in all, where [Decode] holds
 // every component's.
+//
+// A grid past the cap [Describe] was given fails with [ErrTooLarge] before any
+// sample is decoded. Channels or data Render cannot decode fail with
+// [ErrMalformed], [ErrUnsupported] or [ErrLimit]. Cancelling ctx stops the
+// decoding with its error.
 func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, precision int, signed bool) byte) ([]byte, error) {
 	if err := img.checkChannels(chs); err != nil {
 		return nil, err

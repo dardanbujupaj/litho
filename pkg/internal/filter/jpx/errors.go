@@ -7,11 +7,13 @@ import (
 
 // Sentinel errors for JPEG 2000 decoding failures.
 var (
-	// ErrMalformed indicates data that breaks the syntax of ITU-T T.800.
+	// ErrMalformed indicates data that breaks a rule of ITU-T T.800, or a
+	// list of channels that is empty or names a component or palette column
+	// the image lacks.
 	ErrMalformed = errors.New("malformed JPEG 2000 data")
 
-	// ErrUnsupported indicates a construct T.800 defines that this decoder
-	// does not implement.
+	// ErrUnsupported indicates data this decoder does not decode: a
+	// capability beyond ITU-T T.800, or a depth or size past what it holds.
 	ErrUnsupported = errors.New("unsupported JPEG 2000 construct")
 
 	// ErrLimit indicates data that exceeds one of this package's anti-DoS

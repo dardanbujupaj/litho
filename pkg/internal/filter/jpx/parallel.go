@@ -111,11 +111,11 @@ const maxTestWorkers = 64
 // below it has run, so it is the error a serial loop stops at; work must leave
 // items independent of one another for the rest to follow.
 //
-// Per CONTRIBUTING "Goroutine lifecycle", no worker outlives the call: each
-// checks ctx before every item, the collection selects on ctx.Done() and then
-// waits for the helpers, which stop at their next item, and a worker's panic
-// is recovered into a [panicerr.Error] for that item, which carries the stack
-// for the caller holding the document logger.
+// Per CONTRIBUTING "Panics and goroutines", no worker outlives the call: each
+// checks ctx before every item, and the collection selects on ctx.Done(), then
+// waits for the helpers, which stop at their next item, and returns ctx.Err().
+// A worker's panic is recovered into a [panicerr.Error] for that item, which
+// carries the stack for the caller holding the document logger.
 func forEach(ctx context.Context, n, nw int, work func(w, i int) error) error {
 	if nw <= 1 || n <= 1 {
 		for i := range n {

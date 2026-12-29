@@ -8,11 +8,12 @@ import (
 // Check reports, from the headers of the image alone, whether [Image.Render]
 // of chs refuses it with [ErrUnsupported], and decodes no coefficient to find
 // out. err is the first error Render meets that the headers show: a construct
-// Render refuses as unsupported, or a malformed or over-budget one it fails on
-// first. Check applies the checks Render makes of chs, then, tile by tile, the
-// ones tile decoding makes of the coding parameters the main and tile-part
-// headers give: the layout they imply, the magnitude bit-planes of each
-// sub-band on the reversible path, and the component transformation.
+// Render refuses as unsupported, or one it fails on first, wrapping
+// [ErrMalformed] or [ErrLimit]. Check applies the checks Render makes of chs,
+// then, tile by tile, the ones tile decoding makes of the coding parameters
+// the main and tile-part headers give: the layout they imply, the magnitude
+// bit-planes of each sub-band on the reversible path, and the component
+// transformation. Cancelling ctx stops Check with the error of ctx.
 //
 // settled is false when Render may refuse the image where Check cannot look:
 // tier-1 decoding refuses a code-block of more than maxPlanes magnitude

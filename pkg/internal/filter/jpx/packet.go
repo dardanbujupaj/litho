@@ -238,7 +238,7 @@ func readContribution(r *headerReader, cb *codeBlock, cbStyle uint8) (contributi
 	return c, nil
 }
 
-// addPiece appends length bytes coding count passes to cb, extending its open
+// addPiece appends data, which codes count passes, to cb, extending its open
 // codeword segment or starting a new one (T.800, B.10.7.2).
 func addPiece(cb *codeBlock, data []byte, count int, cbStyle uint8) {
 	if n := len(cb.segments); n == 0 || cb.segments[n-1].closed {

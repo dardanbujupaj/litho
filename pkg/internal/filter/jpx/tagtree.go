@@ -19,7 +19,7 @@ type tagLevel struct {
 func newTagTree(w, h int) *tagTree {
 	t := &tagTree{}
 	for {
-		t.levels = append(t.levels, tagLevel{w: w, low: make([]int, w*h), known: make([]bool, w*h)}) // fits int: w, h <= 2^13 code-blocks a precinct band (ppx <= 15, cbw >= 2) (only callers layout.go:254-255)
+		t.levels = append(t.levels, tagLevel{w: w, low: make([]int, w*h), known: make([]bool, w*h)}) // fits int: w*h <= maxCodeBlocks, charged by the caller, and no level is larger than the leaves
 		if w == 1 && h == 1 {
 			return t
 		}

@@ -224,8 +224,8 @@ func (s *symbols) decide(cx *mq.Context) int {
 
 // rawBits reads the bits of a raw segment: most significant first, and only
 // seven from a byte that follows 0xFF (T.800, D.6). Past the end of the
-// segment it reads 0, so a truncated raw pass leaves the remaining
-// coefficients as they were.
+// segment it reads 0: a truncated raw pass sets no further magnitude bit, but
+// still counts its bit-plane as decoded for the coefficients it visits.
 type rawBits struct {
 	data   []byte
 	pos    int

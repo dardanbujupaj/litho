@@ -44,7 +44,8 @@ type Box struct {
 	Type uint32
 	// Offset is where the box header starts in the bytes it was read from.
 	Offset int
-	// Body is the box contents, after LBox, TBox and XLBox.
+	// Body is the box contents, after LBox, TBox and XLBox. It aliases
+	// those bytes.
 	Body []byte
 }
 
@@ -54,11 +55,10 @@ type Box struct {
 // When a box header is malformed, ReadBoxes returns the boxes before it with
 // an error wrapping [ErrMalformed], so a reader that judges the file structure
 // rather than decoding it can still look at what precedes the damage.
-//
-// The loop is bounded by len(b): every box header is at least 8 bytes and
-// each iteration consumes one.
 func ReadBoxes(b []byte) ([]Box, error) {
 	var boxes []Box
+	// The loop is bounded by len(b): every box header is at least 8 bytes and
+	// each iteration consumes one.
 	for off := 0; off < len(b); {
 		rest := b[off:]
 		if len(rest) < 8 {
@@ -112,7 +112,8 @@ type ImageHeader struct {
 const imageHeaderBytes = 14
 
 // ReadImageHeader reads the contents of an Image Header box (T.800, I.5.3.1).
-// Bytes past the 14 the box holds are ignored.
+// Bytes past the 14 the box holds are ignored, and fewer fail with
+// [ErrMalformed].
 func ReadImageHeader(body []byte) (ImageHeader, error) {
 	if len(body) < imageHeaderBytes {
 		return ImageHeader{}, fmt.Errorf("%w: Image Header box of %d bytes", ErrMalformed, len(body))
@@ -141,13 +142,14 @@ type ColourSpec struct {
 	// one, and 0 otherwise.
 	EnumCS uint32
 	// Params is what follows APPROX: EnumCS and the EP fields for method 1,
-	// the ICC profile for methods 2 and 3.
+	// the ICC profile for methods 2 and 3. It aliases the bytes read.
 	Params []byte
 }
 
 // ReadColourSpec reads the fields of a Colour Specification box (T.800,
-// I.5.3.3). It fails only on a box too short for METH, PREC and APPROX: what
-// a method requires of the rest is for the reader of that method to check.
+// I.5.3.3). It fails, with [ErrMalformed], only on a box too short for METH,
+// PREC and APPROX: what a method requires of the rest is for the reader of
+// that method to check.
 func ReadColourSpec(body []byte) (ColourSpec, error) {
 	if len(body) < 3 {
 		return ColourSpec{}, fmt.Errorf("%w: Colour Specification box of %d bytes", ErrMalformed, len(body))

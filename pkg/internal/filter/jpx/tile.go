@@ -23,7 +23,8 @@ type tileDecoder struct {
 	// pos is the offset in t.data of the next packet, and headerPos that in
 	// t.packetHeaders when the headers are carried apart from the data.
 	pos, headerPos int
-	// truncated records that t.data ended inside a packet (B.11).
+	// truncated records that t.data or t.packetHeaders ran out before the last
+	// packet was read (B.11).
 	truncated bool
 }
 
@@ -35,7 +36,8 @@ func (cs *codestream) newTileDecoder(t *tile, budget *blockBudget) (*tileDecoder
 
 // resolveTile is [codestream.newTileDecoder]. Without alloc it counts the
 // precincts and code-blocks against budget as the layout does, without
-// allocating them, for [Image.Check], which reads the coding parameters only.
+// allocating them, for [Image.Check] and [Image.tileShare], which read the
+// coding parameters only.
 func (cs *codestream) resolveTile(t *tile, budget *blockBudget, alloc bool) (*tileDecoder, error) {
 	// T.800, A.6.1: a tile-part COD overrides the main one for the whole
 	// tile, and its per-component part overrides the main COCs too.
@@ -86,7 +88,7 @@ func (cs *codestream) resolveTile(t *tile, budget *blockBudget, alloc bool) (*ti
 		}
 		// A.6.4: without derivation there is one step size per sub-band.
 		if need := 3*tc.style.levels + 1; tc.quant.style != quantDerived && len(tc.quant.steps) < need {
-			return nil, fmt.Errorf("%w: component %d of tile %d has %d quantization step sizes for %d sub-bands", ErrMalformed, c, t.index, len(tc.quant.steps), need)
+			return nil, fmt.Errorf("%w: component %d has %d quantization step sizes for %d sub-bands", ErrMalformed, c, len(tc.quant.steps), need)
 		}
 		if err := layoutComponent(tc, budget, alloc); err != nil {
 			return nil, err
@@ -163,7 +165,7 @@ func (d *tileDecoder) readPacket(s packetSlot) error {
 			return errTruncated
 		}
 		if hr.data[hr.pos] != 0xFF || hr.data[hr.pos+1] != byte(markerEPH&0xFF) {
-			return fmt.Errorf("%w: packet header of tile %d lacks the EPH marker its COD requires", ErrMalformed, d.t.index)
+			return fmt.Errorf("%w: packet header lacks the EPH marker its COD requires", ErrMalformed)
 		}
 		hr.pos += 2
 	}
@@ -190,7 +192,7 @@ func (d *tileDecoder) readPacket(s packetSlot) error {
 }
 
 // stepSize returns the quantization exponent and mantissa of sub-band b of tc
-// (T.800, A.6.4). Derived quantization scales the NLLL exponent by the
+// (T.800, A.6.4). Derived quantization offsets the NLLL exponent by the
 // sub-band's decomposition level (E-5).
 func (tc *tileComponent) stepSize(b *band) step {
 	q := tc.quant
@@ -259,7 +261,7 @@ type blockRun struct {
 // with a decoder of its own, and the planes come out as a serial decode leaves
 // them. The error is that of the first block in component, level, precinct,
 // sub-band and block order, and a level the reversible path cannot hold is
-// refused after the blocks before it, as the serial loop did.
+// refused after the blocks before it.
 func (d *tileDecoder) decodeBlocks(ctx context.Context, cs *codestream) error {
 	var runs []blockRun
 	n := 0

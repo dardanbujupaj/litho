@@ -2,12 +2,12 @@ package jpx
 
 import "fmt"
 
-// maxCodeBlocks bounds the code-blocks and precincts one Decode call lays
-// out. It is an anti-DoS guard, not spec-mandated: T.800, B.7 lets a
-// precinct exponent of 1 shrink code-blocks to a single coefficient, so a
-// short codestream can describe one code-block per sample of a huge image.
-// Four million leaves room for small code-blocks on large images while
-// refusing per-sample layouts of gigapixel ones.
+// maxCodeBlocks bounds the code-blocks and precincts one [Decode],
+// [Image.Render] or [Image.Check] call lays out. It is an anti-DoS guard, not
+// spec-mandated: T.800, B.7 lets a precinct exponent of 1 shrink code-blocks to
+// a single coefficient, so a short codestream can describe one code-block per
+// sample of a huge image. Four million leaves room for small code-blocks on
+// large images while refusing per-sample layouts of gigapixel ones.
 //
 // # Corpus evidence
 //
@@ -122,8 +122,8 @@ func ceilShift(v, s int) int {
 	return q
 }
 
-// blockBudget counts the precincts and code-blocks one Decode call lays out
-// against maxCodeBlocks.
+// blockBudget counts the precincts and code-blocks one [Decode],
+// [Image.Render] or [Image.Check] call lays out against maxCodeBlocks.
 type blockBudget struct {
 	used int
 }
@@ -249,7 +249,7 @@ func layoutPrecinct(res *resolution, r, k int, budget *blockBudget, alloc bool) 
 		}
 		pb := &p.bands[i]
 		pb.w, pb.h = w, h
-		pb.blocks = make([]codeBlock, pb.w*pb.h) // fits int: w, h <= 2^13 code-blocks a precinct band (ppx <= 15, cbw >= 2)
+		pb.blocks = make([]codeBlock, pb.w*pb.h) // fits int: w*h <= maxCodeBlocks, charged above
 		for j := range pb.blocks {
 			cx, cy := cx0+j%pb.w, cy0+j/pb.w
 			pb.blocks[j] = codeBlock{

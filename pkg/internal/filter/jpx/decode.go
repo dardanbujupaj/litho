@@ -26,19 +26,20 @@ import (
 // The JPXDecode filter renders tile by tile ([Image.Render]): the tile being
 // decoded holds four bytes of wavelet coefficients a sample, and the output one
 // byte a sample, so a single-tile image, the worst case, costs about five bytes
-// a sample. At the default budget the cap admits 400 million samples: a
-// generated 10000 x 10000 single-tile codestream of four components renders at
-// a peak of 1.9 GB of heap and 2.0 GB resident. The code-block and tag-tree
-// state of the code-blocks [maxCodeBlocks] admits, about a hundred bytes each,
-// adds at most about 0.4 GB, so one image stays under 2.5 GB. [Decode], which
-// keeps every component's samples, four bytes each, on top of the tile's,
-// takes about twice that; litho decodes through Render. A caller with less
-// memory lowers the image budget, and this cap with it.
+// a sample. At the default budget the cap admits 400 million samples, about
+// 2 GB. The code-block and tag-tree state of the code-blocks [maxCodeBlocks]
+// admits, about a hundred bytes each, adds at most about 0.4 GB, so one image
+// stays under 2.5 GB. [Decode], which keeps every component's samples, four
+// bytes each, on top of the tile's, takes about twice that; litho decodes
+// through Render. A caller with less memory lowers the image budget, and this
+// cap with it.
 //
 // # Corpus evidence
 //
 //   - All corpora: the largest image decoded, 6642x5338 in three components,
 //     holds 106 million samples.
+//   - probe, jpx: a generated 10000 x 10000 single-tile codestream of four
+//     components renders at a peak of 1.9 GB of heap and 2.0 GB resident.
 const DefaultMaxSamples = samplesPerBudgetPixel * limits.DefaultMaxImagePixels
 
 // samplesPerBudgetPixel is the samples a pixel of the image budget
@@ -55,8 +56,9 @@ const samplesPerBudgetPixel = 4
 //   - All corpora: no component is deeper than 16 bits.
 const maxSampleBits = 31
 
-// Image is a decoded JPEG 2000 image: one sample plane per codestream
-// component, with what its JP2 header says of them.
+// Image is a JPEG 2000 image: one sample plane per codestream component, with
+// what its JP2 header says of them. It is safe for concurrent use while its
+// fields are not changed.
 type Image struct {
 	Components []Component
 	// Colours holds the colour specifications of the JP2 header in the order
@@ -86,7 +88,9 @@ type Component struct {
 }
 
 // Decode decodes a JP2 file, or a bare codestream, and returns its image with
-// every component's samples. maxSamples caps them as [Describe] says.
+// every component's samples. maxSamples caps them as [Describe] says. It fails
+// with the errors of Describe, those of the coded data, which wrap the same
+// sentinels, or that of ctx.
 //
 // Decode is safe for concurrent use: it keeps no state between calls.
 func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) {
@@ -117,6 +121,9 @@ func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) 
 // the values [Image.Render] returns; [DefaultMaxSamples] is the cap of the
 // default image budget. An image past it fails with [ErrLimit] before any
 // sample is allocated.
+//
+// Malformed data fails with [ErrMalformed], and a construct this package does
+// not implement with [ErrUnsupported].
 func Describe(data []byte, maxSamples int64) (*Image, error) {
 	stream, hdr, err := readFile(data)
 	if err != nil {
@@ -209,12 +216,12 @@ const maxTileSamplesInFlight = 1 << 21
 
 // tileShare returns the tiles of the image, the code-block budget used before
 // each, and how many workers decode them at once: 1, with no tile listed, for
-// an image of one tile, of too few samples to share (see
-// [minSamplesPerWorker]), or whose tiles [maxTileSamplesInFlight] keeps in
-// turn. The budget of each tile is counted as the serial loop counts it,
-// tile by tile in order, by laying the tiles out without allocating their
-// code-blocks; an image whose layout fails there decodes serially, so that
-// it fails as it always has.
+// an image of one tile or of too few samples to share (see
+// [minSamplesPerWorker]), and 1 for one whose tiles [maxTileSamplesInFlight]
+// keeps in turn. The budget of each tile is counted as the serial loop counts
+// it, tile by tile in order, by laying the tiles out without allocating their
+// code-blocks; an image whose layout fails there decodes serially, so that it
+// fails as the serial loop does.
 func (img *Image) tileShare() (tiles []*tile, starts []int, nw int) {
 	var samples int64
 	for _, c := range img.Components {
