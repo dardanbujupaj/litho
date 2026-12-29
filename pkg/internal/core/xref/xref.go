@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/ioat"
 	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/core/parser"
 	"github.com/gotenberg/litho/pkg/internal/filter"
@@ -271,6 +272,89 @@ func ParseXRefStream(ctx context.Context, stream ast.PdfStream, indexMap map[int
 	return prev, nil
 }
 
+// entryTextBytes is the length of a table entry up to its end-of-line marker:
+// a 10-digit offset, a 5-digit generation number and the keyword n or f, with a
+// space between them (ISO 32000-1, 7.5.4).
+const entryTextBytes = 18
+
+// standardEntry reads the next entry of a table and moves r past its keyword,
+// where the lexer stands after the same entry. It returns false, and moves
+// nothing, for an entry not written as ISO 32000-1, 7.5.4 writes it, and for one
+// the buffer of r ends inside: [tokenEntry] reads those.
+func standardEntry(r *ioat.Reader) (offset int64, gen int, free, ok bool) {
+	b, err := r.Buffered()
+	if err != nil {
+		// The lexer meets the same error, and its caller reports it.
+		return 0, 0, false, false
+	}
+	// The end-of-line marker of the line before stands ahead of the entry.
+	start := 0
+	for start < len(b) && isEndOfEntry(b[start]) {
+		start++
+	}
+	if len(b)-start <= entryTextBytes {
+		return 0, 0, false, false
+	}
+	b = b[start : start+entryTextBytes+1]
+	if b[10] != ' ' || b[16] != ' ' || b[17] != 'n' && b[17] != 'f' || !isEndOfEntry(b[entryTextBytes]) {
+		return 0, 0, false, false
+	}
+	for _, c := range b[:10] {
+		if c < '0' || c > '9' {
+			return 0, 0, false, false
+		}
+		offset = offset*10 + int64(c-'0')
+	}
+	for _, c := range b[11:16] {
+		if c < '0' || c > '9' {
+			return 0, 0, false, false
+		}
+		gen = gen*10 + int(c-'0')
+	}
+	r.Discard(start + entryTextBytes)
+	return offset, gen, b[17] == 'f', true
+}
+
+// isEndOfEntry reports whether c is a character of the two-character
+// end-of-line markers that end an entry (ISO 32000-1, 7.5.4).
+func isEndOfEntry(c byte) bool {
+	return c == ' ' || c == '\r' || c == '\n'
+}
+
+// tokenEntry reads the next entry of a table as three tokens, whatever the
+// digits and the white space it is written with.
+func tokenEntry(lex *lexer.Lexer) (offset int64, gen int, free bool, err error) {
+	tokOff, err := lex.NextToken()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	tokGen, err := lex.NextToken()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	tokType, err := lex.NextToken()
+	if err != nil {
+		return 0, 0, false, err
+	}
+
+	if tokOff.Type != lexer.TokenNumber || tokGen.Type != lexer.TokenNumber || tokType.Type != lexer.TokenKeyword {
+		return 0, 0, false, fmt.Errorf("%w: invalid entry", ErrMalformedXRef)
+	}
+
+	offset, err = strconv.ParseInt(tokOff.Value, 10, 64)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("%w: invalid offset: %v", ErrMalformedXRef, err)
+	}
+	gen, err = intconv.Atoi32(tokGen.Value)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("%w: invalid generation: %v", ErrMalformedXRef, err)
+	}
+	if tokType.Value != "f" && tokType.Value != "n" {
+		return 0, 0, false, fmt.Errorf("%w: invalid entry type: %s", ErrMalformedXRef, tokType.Value)
+	}
+	return offset, gen, tokType.Value == "f", nil
+}
+
 // freeListHeadGeneration is the generation number ISO 32000-1, 7.5.4 gives the
 // head of the free list, which is always object 0.
 const freeListHeadGeneration = 65535
@@ -348,36 +432,11 @@ func ParseXRefTable(ctx context.Context, lex *lexer.Lexer, indexMap map[int]XRef
 			}
 			entryCount++
 
-			tokOff, err := lex.NextToken()
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			tokGen, err := lex.NextToken()
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			tokType, err := lex.NextToken()
-			if err != nil {
-				return nil, 0, nil, err
-			}
-
-			if tokOff.Type != lexer.TokenNumber || tokGen.Type != lexer.TokenNumber || tokType.Type != lexer.TokenKeyword {
-				return nil, 0, nil, fmt.Errorf("%w: invalid entry", ErrMalformedXRef)
-			}
-
-			offset, err := strconv.ParseInt(tokOff.Value, 10, 64)
-			if err != nil {
-				return nil, 0, nil, fmt.Errorf("%w: invalid offset: %v", ErrMalformedXRef, err)
-			}
-			gen, err := intconv.Atoi32(tokGen.Value)
-			if err != nil {
-				return nil, 0, nil, fmt.Errorf("%w: invalid generation: %v", ErrMalformedXRef, err)
-			}
-			isFree := tokType.Value == "f"
-			isNormal := tokType.Value == "n"
-
-			if !isFree && !isNormal {
-				return nil, 0, nil, fmt.Errorf("%w: invalid entry type: %s", ErrMalformedXRef, tokType.Value)
+			offset, gen, isFree, ok := standardEntry(lex.Reader())
+			if !ok {
+				if offset, gen, isFree, err = tokenEntry(lex); err != nil {
+					return nil, 0, nil, err
+				}
 			}
 
 			// ISO 32000-1, 7.5.4: the free-list head, offset 0 with
@@ -396,10 +455,10 @@ func ParseXRefTable(ctx context.Context, lex *lexer.Lexer, indexMap map[int]XRef
 					Offset:     offset,
 					Generation: gen,
 					Free:       isFree,
-					Type:       0,
+					Type:       XRefTypeNormal,
 				}
-				if isNormal {
-					entry.Type = XRefTypeNormal
+				if isFree {
+					entry.Type = XRefTypeFree
 				}
 				indexMap[startObj+i] = entry
 			}
