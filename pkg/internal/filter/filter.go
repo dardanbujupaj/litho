@@ -977,16 +977,28 @@ func decodeASCIIHex(data []byte) ([]byte, error) {
 
 // hexDigit returns the value of the hexadecimal digit c, in either case.
 func hexDigit(c byte) (byte, bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0', true
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10, true
-	}
-	return 0, false
+	v := hexValues[c]
+	return v, v != notHex
 }
+
+// notHex marks a byte of hexValues that is no hexadecimal digit.
+const notHex = 0xFF
+
+// hexValues holds the value of each hexadecimal digit, and notHex for every
+// other byte. Encoded data mixes digits and letters, so comparing ranges
+// mispredicts often, where a lookup takes no branch.
+var hexValues = func() (t [256]byte) {
+	for c := range t {
+		t[c] = notHex
+	}
+	for v, c := range []byte("0123456789abcdef") {
+		t[c] = byte(v)
+	}
+	for v, c := range []byte("ABCDEF") {
+		t[c] = 10 + byte(v)
+	}
+	return t
+}()
 
 // decodeASCII85 decodes ISO 32000-1, 7.4.3: each group of five characters
 // from ! through u is a base-85 number written as four bytes, a z standing
@@ -1024,21 +1036,32 @@ func decodeASCII85(data []byte) ([]byte, error) {
 		data = data[:idx]
 	}
 
-	out := make([]byte, 0, len(data))
+	// Five characters give at most four bytes, and a final partial group at
+	// most three: only a z, four bytes for one character, takes the output
+	// past four fifths of the data. Without one, a smaller buffer holds it
+	// all, and the caller keeps no spare fifth alive.
+	size := len(data)
+	if bytes.IndexByte(data, 'z') < 0 {
+		size = min(size, size/5*4+3)
+	}
+	out := make([]byte, 0, size)
 	var group uint32
 	// n counts the digits in group, and start is the offset of its first.
 	n, start := 0, 0
 	for i, c := range data {
-		switch {
-		case isWhiteSpace(c):
+		// Every other character of the encoding lies outside the range of the
+		// digits, so a digit passes one test.
+		if c < '!' || c > 'u' {
+			switch {
+			case isWhiteSpace(c):
+			case c == 'z' && n == 0:
+				out = append(out, 0, 0, 0, 0)
+			case c == 'z':
+				return out, fmt.Errorf("%w: z inside the group at offset %d", ErrInvalidASCII85, start)
+			default:
+				return out, fmt.Errorf("%w: byte %#02x at offset %d", ErrInvalidASCII85, c, i)
+			}
 			continue
-		case c == 'z' && n == 0:
-			out = append(out, 0, 0, 0, 0)
-			continue
-		case c == 'z':
-			return out, fmt.Errorf("%w: z inside the group at offset %d", ErrInvalidASCII85, start)
-		case c < '!' || c > 'u':
-			return out, fmt.Errorf("%w: byte %#02x at offset %d", ErrInvalidASCII85, c, i)
 		}
 		if n == 0 {
 			start = i
