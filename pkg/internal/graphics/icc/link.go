@@ -109,18 +109,9 @@ const whiteFixupLimit = float64(0xf000) / 0xffff
 // fix up, so [Profile.NewTransform], which draws for display, keeps the
 // tables' reading of white as they do.
 //
-// # Corpus evidence
-//
-//   - All corpora: of the 24 distinct CMYK profiles among the 3,936 profile
-//     streams that a link can convert to, 21 send sRGB white to some ink
-//     under the relative colorimetric intent and 7 to half a level or more,
-//     up to 15.7 levels (verapdf PDF_A-1b 6-2-3-3-t02-pass-a's output
-//     intent). litho's stock CMYK printer profile sends it 0.9 levels, so
-//     a document converted to CMYK wrote its white as 0.0035 0.0025 0.0026 0 k.
-//   - All corpora: none of the 3,936 profile streams reads its own white off
-//     sRGB white through [Profile.NewTransform] but three: two litho
-//     fixtures that tint it on purpose and pdfjs issue2856's YCC profile, in
-//     which full components are no white.
+// A nil src, a missing or superfluous dst, and a profile or table NewLink does
+// not connect fail with [ErrUnsupported], a profile that breaks ICC.1 with
+// [ErrMalformed], and a lookup table past a decoding limit with [ErrLimit].
 func NewLink(src, dst *Profile, opts TransformOptions) (*Link, error) {
 	if src == nil {
 		return nil, fmt.Errorf("%w: no source profile", ErrUnsupported)
@@ -134,10 +125,11 @@ func NewLink(src, dst *Profile, opts TransformOptions) (*Link, error) {
 	if dst == nil {
 		return nil, fmt.Errorf("%w: no destination profile", ErrUnsupported)
 	}
-	for _, p := range []*Profile{src, dst} {
-		if err := checkDeviceClass(p); err != nil {
-			return nil, err
-		}
+	if err := checkDeviceClass(src); err != nil {
+		return nil, fmt.Errorf("reading the source profile: %w", err)
+	}
+	if err := checkDeviceClass(dst); err != nil {
+		return nil, fmt.Errorf("reading the destination profile: %w", err)
 	}
 	intent := opts.Intent & 3
 	s, err := src.toPCS(intent)
@@ -191,6 +183,20 @@ func deviceWhite(space string) ([]float64, bool) {
 // send the source white to the destination's, send it too far to move, or
 // either space has no white. It runs before l.white is set, so Convert reads
 // the tables alone.
+//
+// # Corpus evidence
+//
+//   - All corpora: of the 24 distinct CMYK profiles among the 3,936 profile
+//     streams that a link can convert to, 21 send sRGB white to some ink
+//     under the relative colorimetric intent and 7 to half a level or more,
+//     up to 15.7 levels (verapdf PDF_A-1b 6-2-3-3-t02-pass-a's output
+//     intent). litho's stock CMYK printer profile sends it 0.9 levels, so
+//     without the fix-up a document converted to CMYK writes its white as
+//     0.0035 0.0025 0.0026 0 k.
+//   - All corpora: none of the 3,936 profile streams reads its own white off
+//     sRGB white through [Profile.NewTransform] but three: two litho
+//     fixtures that tint it on purpose and pdfjs issue2856's YCC profile, in
+//     which full components are no white.
 func (l *Link) fixWhite(srcSpace, dstSpace string) *whiteFixup {
 	at, ok := deviceWhite(srcSpace)
 	if !ok || len(at) != l.in {
@@ -256,12 +262,16 @@ func (f *whiteFixup) weight(in []float64) float64 {
 // maps the PCS black, XYZ 0, onto dst's black point, as for a source profile
 // on an ideal medium; the absolute colorimetric intent scales from the D50
 // white.
+//
+// A nil dst and a profile or table NewPCSLink does not connect fail with
+// [ErrUnsupported], a profile that breaks ICC.1 with [ErrMalformed], and a
+// lookup table past a decoding limit with [ErrLimit].
 func NewPCSLink(dst *Profile, opts TransformOptions) (*Link, error) {
 	if dst == nil {
 		return nil, fmt.Errorf("%w: no destination profile", ErrUnsupported)
 	}
 	if err := checkDeviceClass(dst); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading the destination profile: %w", err)
 	}
 	intent := opts.Intent & 3
 	d, err := dst.fromPCS(intent)

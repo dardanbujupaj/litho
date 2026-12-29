@@ -69,7 +69,9 @@ var v2DescriptionTags = map[string]bool{"desc": true, "dmnd": true, "dmdd": true
 // A tag of any other version 4 type, a lutAtoBType table among them, would
 // have to be resampled into another type, so ToV2 refuses the profile with
 // [ErrUnsupported] rather than write one that converts colours differently.
-// A version 2 profile comes back as it is.
+// A version 2 profile comes back as it is. A malformed profile fails with
+// [ErrMalformed], and one of a version other than 2 or 4 with
+// [ErrUnsupported].
 func ToV2(data []byte) ([]byte, error) {
 	p, err := Parse(data)
 	if err != nil {
@@ -92,19 +94,19 @@ func ToV2(data []byte) ([]byte, error) {
 		case typ == "mluc" && v2DescriptionTags[sig]:
 			text, err := mlucText(b)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("tag %q: %w", sig, err)
 			}
 			tags[sig] = textDescription(text)
 		case typ == "mluc" && sig == "cprt":
 			text, err := mlucText(b)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("tag %q: %w", sig, err)
 			}
 			tags[sig] = textType(text)
 		case typ == "para":
 			c, _, err := readCurve(b)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("tag %q: %w", sig, err)
 			}
 			tags[sig] = sampledCurve(c)
 		case v2TagTypes[typ]:
@@ -161,11 +163,11 @@ func assemble(header []byte, sigs []string, tags map[string][]byte) []byte {
 			}
 		}
 		table = append(table, sig...)
-		table = binary.BigEndian.AppendUint32(table, uint32(at))       //nolint:gosec // a sum of tag sizes bounded by the source length and the converted curves.
-		table = binary.BigEndian.AppendUint32(table, uint32(len(tag))) //nolint:gosec // a slice of the source or a converted tag of at most 128 KiB.
+		table = binary.BigEndian.AppendUint32(table, uint32(at))       //nolint:gosec // the header, the table and at most maxTags tags, a total nothing here keeps under 4 GiB.
+		table = binary.BigEndian.AppendUint32(table, uint32(len(tag))) //nolint:gosec // a source tag, a curve of at most 131,084 bytes or text of at most 1.5 source tags plus 93 bytes: fits for a source under 2 GiB, the ceiling of a decoded stream.
 	}
 	out := append(append(header, table...), body...)
-	binary.BigEndian.PutUint32(out, uint32(len(out))) //nolint:gosec // the source length plus the converted curves.
+	binary.BigEndian.PutUint32(out, uint32(len(out))) //nolint:gosec // the header, the table and the tags, a total nothing here keeps under 4 GiB.
 	return out
 }
 
@@ -185,7 +187,7 @@ func mlucText(b []byte) (string, error) {
 	}
 	pick := 0
 	for i := range intconv.Clamp(count) {
-		if string(b[16+i*intconv.Clamp(size):][:2]) == "en" {
+		if string(b[16+i*intconv.Clamp(size):][:2]) == "en" { // fits int: i < count, count*size+16 <= len(b)
 			pick = i
 			break
 		}
@@ -202,9 +204,9 @@ func mlucText(b []byte) (string, error) {
 	return string(utf16.Decode(units)), nil
 }
 
-// asciiText returns s with every character outside 7-bit ASCII replaced by a
-// question mark, the invariant description ICC.1:2001-04, 6.5.17 and 6.5.18
-// require.
+// asciiText returns s, up to its first NUL, as the 7-bit ASCII
+// ICC.1:2001-04, 6.5.17 and 6.5.18 require, with a question mark for every
+// character that is not printable ASCII.
 func asciiText(s string) []byte {
 	out := make([]byte, 0, len(s))
 	for _, r := range s {
@@ -225,11 +227,11 @@ func asciiText(s string) []byte {
 func textDescription(s string) []byte {
 	ascii := asciiText(s)
 	b := []byte("desc\x00\x00\x00\x00")
-	b = binary.BigEndian.AppendUint32(b, uint32(len(ascii)+1)) //nolint:gosec // a text tag of a parsed profile.
+	b = binary.BigEndian.AppendUint32(b, uint32(len(ascii)+1)) //nolint:gosec // at most half a record of a 32-bit length, plus the NUL.
 	b = append(append(b, ascii...), 0)
 	units := utf16.Encode([]rune(s))
 	b = binary.BigEndian.AppendUint32(b, 0)
-	b = binary.BigEndian.AppendUint32(b, uint32(len(units)+1)) //nolint:gosec // a text tag of a parsed profile.
+	b = binary.BigEndian.AppendUint32(b, uint32(len(units)+1)) //nolint:gosec // at most half a record of a 32-bit length, plus the NUL.
 	for _, u := range units {
 		b = binary.BigEndian.AppendUint16(b, u)
 	}
@@ -271,7 +273,7 @@ func sampledCurve(c curve) []byte {
 			break
 		}
 	}
-	b := binary.BigEndian.AppendUint32([]byte("curv\x00\x00\x00\x00"), uint32(len(s))) //nolint:gosec // a count of curveSampleCounts.
+	b := binary.BigEndian.AppendUint32([]byte("curv\x00\x00\x00\x00"), uint32(len(s))) //nolint:gosec // at most 1<<16, the largest of curveSampleCounts.
 	for _, v := range s {
 		b = binary.BigEndian.AppendUint16(b, uint16(math.Round(v*65535)))
 	}

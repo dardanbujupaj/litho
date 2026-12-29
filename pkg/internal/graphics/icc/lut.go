@@ -388,7 +388,7 @@ func readBtoA(b []byte, pcs string) (*pipeline, error) {
 
 // checkShape validates the channel counts and grid of a lut8 or lut16 table.
 func checkShape(in, out, grid int) error {
-	if in < 1 || in > maxChannels || out < 1 || out > 15 || grid < 2 {
+	if in < 1 || in > maxChannels || out < 1 || out > maxOutputs || grid < 2 {
 		return fmt.Errorf("%w: lookup table of %d inputs, %d outputs and %d grid points", ErrMalformed, in, out, grid)
 	}
 	points := 1
@@ -435,7 +435,8 @@ func (p *pipeline) eval(v *[maxOutputs]float64) {
 // eval replaces the normalized inputs in v by the table's outputs,
 // interpolated tetrahedrally over three inputs, and for more linearly along
 // the first between two evaluations over the rest, as LittleCMS does;
-// linearly over one or two.
+// linearly over one or two. A trilinear table is interpolated linearly along
+// every input instead.
 func (c *clut) eval(v *[maxOutputs]float64) {
 	var in, out [maxOutputs]float64
 	in = *v

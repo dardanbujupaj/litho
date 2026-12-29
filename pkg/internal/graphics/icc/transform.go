@@ -114,7 +114,7 @@ var xyzToSRGB = [9]float64{
 
 // Transform converts colours of a profile's data colour space to sRGB.
 //
-// Transform is safe for concurrent use: it keeps no state between calls.
+// Transform is safe for concurrent use by multiple goroutines.
 type Transform struct {
 	n int
 	// input tabulates the first stage for each component: the tone curve, or
@@ -140,6 +140,11 @@ type Transform struct {
 // intent, else its AToB0 table, else its matrix and tone curves (ICC.1:2010,
 // 8.4 to 8.6). An absolute colorimetric intent is rendered relative.
 //
+// It fails with [ErrUnsupported] for a data colour space, connection space or
+// table it does not transform, with [ErrMalformed] for a profile that lacks or
+// breaks what the transform reads, and with [ErrLimit] for a table past a
+// decoding limit.
+//
 // Under every intent but absolute colorimetric, the transform compensates
 // black points (ISO 18619:2015): it scales XYZ so that the profile's black
 // point lands on sRGB's black, XYZ 0, and the PCS white stays. ISO 32000-1,
@@ -164,11 +169,12 @@ type Transform struct {
 // # Corpus evidence
 //
 //   - pdfjs issue2856: its YCC image blanked by a redaction, samples 0, 128,
-//     128, drew (29, 29, 29) uncompensated; poppler and PDFium draw (0, 0, 0),
-//     as litho now does.
-//   - All corpora: of the render cell's pages, 2 move toward poppler and none
-//     away; litho matches Little CMS 2.17 with compensation to within 1 level
-//     on every ICC profile behind an image the change moves.
+//     128, draws (29, 29, 29) uncompensated and (0, 0, 0) compensated, as
+//     poppler and PDFium draw it.
+//   - All corpora: of the render cell's pages, compensation moves 2 toward
+//     poppler and none away; litho matches Little CMS 2.17 with compensation
+//     to within 1 level on every ICC profile behind an image compensation
+//     moves.
 func (p *Profile) NewTransform(intent Intent) (*Transform, error) {
 	t, err := p.newTransform(intent)
 	if err != nil {
@@ -369,7 +375,8 @@ const neutralTolerance = 1
 //     intent, so every grey ICC colour they hold keeps its one-channel
 //     reading.
 //   - litho/pdf greytint_2b.pdf: its profile's table tints the middle greys,
-//     which poppler 26.09.0, PDFium and MuPDF draw brown and litho drew grey.
+//     which poppler 26.09.0, PDFium and MuPDF draw brown and a one-channel
+//     reading draws grey.
 func (t *Transform) Neutral() bool {
 	return t.neutral()
 }
@@ -423,8 +430,9 @@ func (t *Transform) Convert(in []byte) (uint8, uint8, uint8) {
 }
 
 // Lab converts one colour, t.Components() bytes, to CIELAB relative to D50,
-// the profile connection space reading before any clipping to sRGB, so two
-// colours sRGB shows alike, out of its gamut, still differ.
+// the profile connection space reading before black point compensation and any
+// clipping to sRGB, so two colours sRGB shows alike, out of its gamut, still
+// differ.
 func (t *Transform) Lab(in []byte) (l, a, b float64) {
 	return xyzToLab(t.xyz(in))
 }
@@ -534,8 +542,7 @@ var srgb = sync.OnceValue(func() *srgbTable {
 	return s
 })
 
-// encode is encode through the table. A NaN, which clamp01 lets through,
-// reads as 0.
+// encode is encode through the table. A NaN reads as 0, as through clamp01.
 func (s *srgbTable) encode(v float64) uint8 {
 	if !numeric.Positive(v) {
 		return 0
