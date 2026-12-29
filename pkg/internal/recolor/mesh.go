@@ -15,14 +15,6 @@ import (
 // conversion adds no quantisation of its own.
 const meshComponentBits = 16
 
-// maxMeshRecords bounds the vertices and patches one mesh conversion reads.
-// Anti-DoS guard, not spec-mandated: ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8 put
-// no bound on a mesh. It matches the renderer's bound of 1<<23 values (the
-// shade package's maxMeshValues) at its smallest record, a vertex of two
-// coordinates and one colour value, so every mesh the renderer paints
-// converts.
-const maxMeshRecords = 1 << 23 / 3
-
 // meshLayout is the stream layout of a mesh shading (Tables 82 to 84).
 type meshLayout struct {
 	kind                          int
@@ -123,7 +115,7 @@ func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *sp
 	patches := 0
 	// triangle is how many vertices the current type 4 triangle holds.
 	triangle := 0
-	for n := range maxMeshRecords {
+	for n := 0; ; n++ {
 		if n%256 == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -184,7 +176,6 @@ func (s *session) copyMesh(ctx context.Context, data []byte, l meshLayout, p *sp
 		r.align()
 		w.align()
 	}
-	return w.data, nil
 }
 
 // bitReader reads big-endian bit fields, most significant bit first.

@@ -12,8 +12,8 @@ var (
 	// /PatternType other than 2.
 	ErrUnsupportedType = errors.New("shade: unsupported shading type")
 
-	// ErrTooLarge indicates a mesh whose values or patches exceed the
-	// anti-DoS bounds of [New].
+	// ErrTooLarge indicates a mesh whose primitives visit more pixels than
+	// [Target.MaxVisits] allows.
 	ErrTooLarge = errors.New("shade: shading too large")
 
 	// ErrTarget indicates a paint target the caller built inconsistently: no

@@ -1,6 +1,7 @@
 package page
 
 import (
+	"errors"
 	"fmt"
 	"image"
 
@@ -69,8 +70,8 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		if err != nil {
 			return err
 		}
-		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: rect, Opacity: op, Convert: conv}
-		return sh.Paint(r.ctx, t, v.matrix(toDevice))
+		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: rect, Opacity: op, Convert: conv, MaxVisits: r.budget}
+		return meshError(sh.Paint(r.ctx, t, v.matrix(toDevice)))
 	})
 	if err != nil {
 		if fatal(err) {
@@ -79,6 +80,15 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		r.skip("shading", err)
 	}
 	return nil
+}
+
+// meshError returns err, of a shading's painting, as one that ends the render
+// for a mesh past the pixels it may visit.
+func meshError(err error) error {
+	if errors.Is(err, shade.ErrTooLarge) {
+		return pastRenderPixels(err)
+	}
+	return err
 }
 
 // compileShading compiles a shading object, once per indirect object a
@@ -145,8 +155,8 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 			from := (y-cov.Y)*cov.Width + area.Min.X - cov.X
 			copy(mask.A[(y-area.Min.Y)*mask.Width:(y-area.Min.Y+1)*mask.Width], cov.A[from:from+area.Dx()])
 		}
-		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: area.Sub(image.Pt(v.x, v.y)), Opacity: op, Convert: conv}
-		return pat.Fill(r.ctx, t, v.matrix(s.base))
+		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: area.Sub(image.Pt(v.x, v.y)), Opacity: op, Convert: conv, MaxVisits: r.budget}
+		return meshError(pat.Fill(r.ctx, t, v.matrix(s.base)))
 	})
 	if err != nil {
 		if fatal(err) {

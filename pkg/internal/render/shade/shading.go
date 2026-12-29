@@ -64,14 +64,14 @@ type Shading struct {
 	t0, t1 float64
 	extend [2]bool
 
-	// Types 4 to 7. Each vertex or patch corner owns nvals values in
-	// colors: ncomp components, or one parametric value t under a
-	// /Function.
-	nvals   int
-	points  []geom.Point
-	colors  []float64
-	tris    [][3]int32
-	patches []patch
+	// Types 4 to 7. Each vertex or patch corner has nvals values: ncomp
+	// components, or one parametric value t under a /Function. npatches is
+	// how many patches a type 6 or 7 mesh has. mesh is the whole of it, unless
+	// long says where to read it.
+	nvals    int
+	npatches int
+	mesh     mesh
+	long     *longMesh
 }
 
 // patch is one tensor-product patch: p[4*i+j] is control point p_ij of ISO
@@ -86,8 +86,8 @@ type patch struct {
 // for types 4 to 7 (ISO 32000-1, 8.7.4.5, Table 78). components resolves the
 // shading's /ColorSpace.
 //
-// A mesh's vertex data is read here, so every bound on it applies at
-// compile time: [New] returns [ErrTooLarge] past them.
+// A mesh's vertex data is read here, and again by each paint when it passes
+// [maxMeshValues].
 func New(ctx context.Context, doc *document.Document, obj ast.PdfObject, components ComponentsFunc) (*Shading, error) {
 	resolved, err := document.ResolveObject(ctx, doc, obj)
 	if err != nil {

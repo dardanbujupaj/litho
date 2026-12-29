@@ -91,6 +91,20 @@ func TestMeshVertexColoursConvertExactly(t *testing.T) {
 	}
 }
 
+func TestMeshConvertsWhole(t *testing.T) {
+	// Each vertex takes a byte: a mesh of more vertices than the renderer holds
+	// at a time converts to its last one.
+	const vertices = 1<<23/3 + 3
+	data := make([]byte, vertices)
+	f := onePage("/Resources << /Shading << /Sh0 5 0 R >> >>", "/Sh0 sh",
+		stream("/ShadingType 5 /VerticesPerRow 3 /ColorSpace /DeviceRGB /BitsPerCoordinate 1 /BitsPerComponent 2 /BitsPerFlag 8 /Decode [0 40 0 40 0 1 0 1 0 1]", string(data)))
+	r := recolor(t, f, cmyk, naive(Options{}))
+	got := decode(t, r, ast.PdfIndirectRef{ObjectNum: 5})
+	if len(got) != 9*vertices {
+		t.Errorf("mesh data of %d bytes, want %d vertices of 9", len(got), vertices)
+	}
+}
+
 func TestPatchMeshConverts(t *testing.T) {
 	// One Coons patch (8.7.4.5.7): a flag, twelve points, four colours, then
 	// a truncated second patch the output drops.

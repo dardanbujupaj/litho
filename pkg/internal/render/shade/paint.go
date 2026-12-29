@@ -41,24 +41,20 @@ const (
 // sets through ctx is what bounds it.
 const checkCtxPixels = 1 << 16
 
-// Bounds on the pixels a mesh may visit while it is rasterised. A triangle
-// costs the pixels of its bounding box inside the paint area, so a file can
-// make one paint cost the area many times over with overlapping or sliver
+// meshOverdraw bounds the pixels a mesh may visit while it is rasterised. A
+// triangle costs the pixels of its bounding box inside the paint area, so a file
+// can make one paint cost the area many times over with overlapping or sliver
 // triangles, and a deadline is the only other bound. The budget is
 // meshOverdraw times the pixels of the area the mesh reaches, and never less
-// than minMeshWork; past it painting fails with [ErrTooLarge]. Anti-DoS, not
-// spec-mandated: ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8 put no bound on the
+// than [Target.MaxVisits]; past it painting fails with [ErrTooLarge]. Anti-DoS,
+// not spec-mandated: ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8 put no bound on the
 // overlap of a mesh's primitives.
 //
 // A mesh that tiles its area visits each pixel about twice, the bounding box
 // of a triangle being twice its area, and a patch mesh's cells, four pixels
 // a side, about the same. 256 leaves room for meshes that overlap themselves
-// a hundred times; minMeshWork, 4 million pixels, lets a mesh over a small
-// area draw slivers freely.
-const (
-	meshOverdraw = 256
-	minMeshWork  = 1 << 22
-)
+// a hundred times.
+const meshOverdraw = 256
 
 // insideTolerance widens the barycentric inside test so that a pixel centre
 // on an edge two triangles share is never missed by both through rounding.
@@ -124,6 +120,9 @@ type Target struct {
 	Opacity surface.Opacity
 	// Convert maps the shading's colour components to sRGB.
 	Convert Converter
+	// MaxVisits is how many pixels the primitives of a mesh may visit over an
+	// area too small for [meshOverdraw] times its own to allow as many.
+	MaxVisits int64
 }
 
 // Paint paints the shading as the sh operator does (ISO 32000-1, 8.7.4.2):
@@ -443,6 +442,9 @@ type meshBuffer struct {
 	a, b    []float32
 	exact   []bool
 	visited int
+	// rgb holds the colours of the pixels of prim [colored], three a pixel, nil
+	// for a mesh drawn in one part.
+	rgb []float32
 	// work is what is left of the pixels the mesh may visit (meshOverdraw).
 	work int64
 }
@@ -466,6 +468,9 @@ func (mb *meshBuffer) enclosed(x, y int) bool {
 	return false
 }
 
+// colored marks in [meshBuffer] a pixel whose colour is resolved.
+const colored = -2
+
 // paintMesh rasterises a type 4 to 7 shading. Triangles are drawn in stream
 // order and patch cells in increasing v, then u, so where the geometry
 // overlaps itself the later primitive wins, which 8.7.4.5.5 and 8.7.4.5.7
@@ -484,43 +489,93 @@ func (p *painter) paintMesh(ctx context.Context) error {
 			return nil
 		}
 	}
+	buf := p.newMeshBuffer(area)
+	if p.s.long == nil {
+		if err := p.drawMesh(ctx, buf, &p.s.mesh); err != nil {
+			return err
+		}
+		return p.resolveMesh(ctx, buf)
+	}
+	data, err := p.s.long.decode(ctx)
+	if err != nil {
+		return err
+	}
+	return p.paintLong(ctx, buf, newMeshReader(data, p.s.long.params, maxMeshValues))
+}
+
+func (p *painter) newMeshBuffer(area region) *meshBuffer {
 	w, h := area.x1-area.x0, area.y1-area.y0
 	buf := &meshBuffer{
 		area: area, w: w, prim: make([]int32, w*h), a: make([]float32, w*h), b: make([]float32, w*h), exact: make([]bool, w*h), // fits int: area within the Target canvas or clip, held to MaxRenderPixels
-		work: max(meshOverdraw*int64(w)*int64(h), minMeshWork),
+		work: max(meshOverdraw*int64(w)*int64(h), p.t.MaxVisits),
 	}
 	for i := range buf.prim {
 		buf.prim[i] = -1
 	}
+	return buf
+}
 
-	if p.s.patches != nil {
-		if err := p.drawPatches(ctx, buf); err != nil {
+// paintLong draws the parts of a mesh too large to hold, each colouring the
+// pixels it takes before the next one is read.
+func (p *painter) paintLong(ctx context.Context, buf *meshBuffer, r *meshReader) error {
+	buf.rgb = make([]float32, 3*len(buf.prim)) // fits int: three a pixel of the buffer
+	vals := make([]float64, p.s.nvals)
+	m := &mesh{}
+	for !r.done {
+		if err := r.next(ctx, m); err != nil {
 			return err
 		}
-	} else {
-		ident := [3][2]float32{{0, 0}, {1, 0}, {0, 1}}
-		for i, tri := range p.s.tris {
-			d := [3]geom.Point{
-				p.toDevice.Apply(p.s.points[tri[0]]),
-				p.toDevice.Apply(p.s.points[tri[1]]),
-				p.toDevice.Apply(p.s.points[tri[2]]),
+		if err := p.drawMesh(ctx, buf, m); err != nil {
+			return err
+		}
+		for i, prim := range buf.prim {
+			if prim < 0 {
+				continue
 			}
-			if err := buf.triangle(ctx, d, ident, int32(i), 0); err != nil { //nolint:gosec // len(tris) is bounded by maxMeshValues, which fits int32
-				return err
-			}
+			px := buf.rgb[3*i:][:3] // fits int: a pixel of the buffer
+			px[0], px[1], px[2] = p.meshColor(m, prim, float64(buf.a[i]), float64(buf.b[i]), vals)
+			buf.prim[i] = colored
 		}
 	}
 	return p.resolveMesh(ctx, buf)
 }
 
-// meshDeviceBounds returns the device pixels the mesh's geometry can reach.
+// drawMesh records the pixels the triangles or patches of m take.
+func (p *painter) drawMesh(ctx context.Context, buf *meshBuffer, m *mesh) error {
+	if len(m.patches) > 0 {
+		return p.drawPatches(ctx, buf, m)
+	}
+	ident := [3][2]float32{{0, 0}, {1, 0}, {0, 1}}
+	for i, tri := range m.tris {
+		if i%checkCtxEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("rasterising shading mesh: %w", err)
+			}
+		}
+		d := [3]geom.Point{
+			p.toDevice.Apply(m.points[tri[0]]),
+			p.toDevice.Apply(m.points[tri[1]]),
+			p.toDevice.Apply(m.points[tri[2]]),
+		}
+		if err := buf.triangle(ctx, d, ident, int32(i), 0); err != nil { //nolint:gosec // len(tris) is bounded by maxMeshValues, which fits int32
+			return err
+		}
+	}
+	return nil
+}
+
+// meshDeviceBounds returns the device pixels the mesh's geometry can reach, the
+// whole area for a mesh not held.
 func (p *painter) meshDeviceBounds() (region, bool) {
+	if p.s.long != nil {
+		return p.area, true
+	}
 	var path geom.Path
-	for _, pt := range p.s.points {
+	for _, pt := range p.s.mesh.points {
 		path.Pts = append(path.Pts, p.toDevice.Apply(pt))
 	}
-	for i := range p.s.patches {
-		for _, pt := range p.s.patches[i].p {
+	for i := range p.s.mesh.patches {
+		for _, pt := range p.s.mesh.patches[i].p {
 			path.Pts = append(path.Pts, p.toDevice.Apply(pt))
 		}
 	}
@@ -577,7 +632,7 @@ func (mb *meshBuffer) triangle(ctx context.Context, d [3]geom.Point, attr [3][2]
 	for y := span.y0; y < span.y1; y++ {
 		mb.work -= int64(span.x1 - span.x0)
 		if mb.work < 0 {
-			return fmt.Errorf("%w: the mesh visits more than %d times the pixels it paints", ErrTooLarge, meshOverdraw)
+			return fmt.Errorf("%w: the triangles of a mesh lie over one another too often", ErrTooLarge)
 		}
 		mb.visited += span.x1 - span.x0
 		if mb.visited >= checkCtxPixels {
@@ -619,15 +674,20 @@ func (mb *meshBuffer) triangle(ctx context.Context, d [3]geom.Point, attr [3][2]
 // of 8.7.4.5.8, a Coons patch having had its interior points derived; an
 // affine map commutes with it, so the control points are mapped to device
 // space first.
-func (p *painter) drawPatches(ctx context.Context, mb *meshBuffer) error {
-	perPatch := max(1, int(math.Sqrt(float64(maxPatchCells)/float64(len(p.s.patches)))))
+func (p *painter) drawPatches(ctx context.Context, mb *meshBuffer, m *mesh) error {
+	perPatch := max(1, int(math.Sqrt(float64(maxPatchCells)/float64(p.s.npatches))))
 	gridCap := min(maxPatchGrid, perPatch)
 	var grid []geom.Point
 	var uv []float32
-	for pi := range p.s.patches {
+	for pi := range m.patches {
+		if pi%checkCtxEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("rasterising shading mesh: %w", err)
+			}
+		}
 		var dp [16]geom.Point
 		var path geom.Path
-		for k, pt := range p.s.patches[pi].p {
+		for k, pt := range m.patches[pi].p {
 			dp[k] = p.toDevice.Apply(pt)
 		}
 		path.Pts = dp[:]
@@ -725,22 +785,18 @@ func (p *painter) resolveMesh(ctx context.Context, mb *meshBuffer) error {
 			}
 			i := (y-mb.area.y0)*mb.w + (x - mb.area.x0)
 			prim := mb.prim[i]
-			if prim >= 0 && !mb.exact[i] && !mb.enclosed(x, y) {
+			if prim != -1 && !mb.exact[i] && !mb.enclosed(x, y) {
 				prim = -1
 			}
-			if prim >= 0 && s.hasBBox && !p.inBBox(p.inv.Apply(geom.Point{X: float64(x) + 0.5, Y: float64(y) + 0.5})) {
+			if prim != -1 && s.hasBBox && !p.inBBox(p.inv.Apply(geom.Point{X: float64(x) + 0.5, Y: float64(y) + 0.5})) {
 				prim = -1
 			}
 			var r, g, b float32
 			switch {
+			case prim == colored:
+				r, g, b = mb.rgb[3*i], mb.rgb[3*i+1], mb.rgb[3*i+2]
 			case prim >= 0:
-				p.meshValues(prim, float64(mb.a[i]), float64(mb.b[i]), vals)
-				if s.funcs != nil {
-					r, g, b = p.rampAt(vals[0])
-				} else {
-					copy(p.comps, vals)
-					r, g, b = p.t.Convert.RGB(p.comps)
-				}
+				r, g, b = p.meshColor(&s.mesh, prim, float64(mb.a[i]), float64(mb.b[i]), vals)
 			case p.hasBG:
 				r, g, b = p.bg[0], p.bg[1], p.bg[2]
 			default:
@@ -752,24 +808,33 @@ func (p *painter) resolveMesh(ctx context.Context, mb *meshBuffer) error {
 	return nil
 }
 
-// meshValues interpolates the colour values of primitive prim at (a, b)
-// into out.
-func (p *painter) meshValues(prim int32, a, b float64, out []float64) {
-	s := p.s
-	n := s.nvals
-	if s.patches != nil {
-		c := s.patches[prim].c
+// meshColor returns the colour of primitive prim of m at (a, b), vals being
+// room for its values.
+func (p *painter) meshColor(m *mesh, prim int32, a, b float64, vals []float64) (r, g, bl float32) {
+	m.values(prim, a, b, vals)
+	if p.s.funcs != nil {
+		return p.rampAt(vals[0])
+	}
+	copy(p.comps, vals)
+	return p.t.Convert.RGB(p.comps)
+}
+
+// values interpolates the colour values of primitive prim at (a, b) into out.
+func (m *mesh) values(prim int32, a, b float64, out []float64) {
+	n := len(out)
+	if len(m.patches) > 0 {
+		c := m.patches[prim].c
 		u, v := a, b
 		w := [4]float64{(1 - u) * (1 - v), (1 - u) * v, u * v, u * (1 - v)}
 		for k := range out {
-			out[k] = float64(w[0]*s.colors[int(c[0])+k]) + float64(w[1]*s.colors[int(c[1])+k]) +
-				float64(w[2]*s.colors[int(c[2])+k]) + float64(w[3]*s.colors[int(c[3])+k])
+			out[k] = float64(w[0]*m.colors[int(c[0])+k]) + float64(w[1]*m.colors[int(c[1])+k]) +
+				float64(w[2]*m.colors[int(c[2])+k]) + float64(w[3]*m.colors[int(c[3])+k])
 		}
 		return
 	}
-	tri := s.tris[prim]
+	tri := m.tris[prim]
 	w0 := 1 - a - b
 	for k := range out {
-		out[k] = float64(w0*s.colors[int(tri[0])*n+k]) + float64(a*s.colors[int(tri[1])*n+k]) + float64(b*s.colors[int(tri[2])*n+k])
+		out[k] = float64(w0*m.colors[int(tri[0])*n+k]) + float64(a*m.colors[int(tri[1])*n+k]) + float64(b*m.colors[int(tri[2])*n+k])
 	}
 }
