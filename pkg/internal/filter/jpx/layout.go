@@ -113,7 +113,13 @@ type codewordSegment struct {
 // ceilShift returns ceil(v / 2^s). It holds for negative v too, since >>
 // rounds toward minus infinity.
 func ceilShift(v, s int) int {
-	return (v + 1<<s - 1) >> s
+	q := v >> s
+	// Compared, not rounded by adding 2^s - 1, which no 32-bit int holds at
+	// the 32 decomposition levels T.800 allows.
+	if q<<s != v {
+		q++
+	}
+	return q
 }
 
 // blockBudget counts the precincts and code-blocks one Decode call lays out

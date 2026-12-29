@@ -151,7 +151,9 @@ func newImage(cs *codestream, maxSamples int64) (*Image, error) {
 		c.x0, c.y0 = ceilDiv(cs.x0, comp.dx), ceilDiv(cs.y0, comp.dy)
 		c.Width, c.Height = ceilDiv(cs.x1, comp.dx)-c.x0, ceilDiv(cs.y1, comp.dy)-c.y0
 		w, h := int64(c.Width), int64(c.Height)
-		if w > maxSamples || h > maxSamples || total+w*h > maxSamples {
+		// Divided, not multiplied: a raised cap admits sides whose product
+		// wraps an int64.
+		if w > maxSamples || h > maxSamples || (h > 0 && w > (maxSamples-total)/h) {
 			return nil, fmt.Errorf("%w: image of more than %d samples", ErrTooLarge, maxSamples)
 		}
 		total += w * h

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
 // Markers found in the bit stream, T.800 A.8.
@@ -53,17 +55,21 @@ func (r *headerReader) bit() (int, error) {
 	return int(r.cur>>r.left) & 1, nil
 }
 
-// bits reads n bits as an unsigned number, most significant first.
+// bits reads n bits, at most maxLengthBits, as an unsigned number, most
+// significant first. It returns [math.MaxInt] for a number past it.
 func (r *headerReader) bits(n int) (int, error) {
-	v := 0
+	var v uint64
 	for range n {
 		b, err := r.bit()
 		if err != nil {
 			return 0, err
 		}
-		v = v<<1 | b
+		v <<= 1
+		if b != 0 {
+			v |= 1
+		}
 	}
-	return v, nil
+	return intconv.Clamp(v), nil
 }
 
 // align ends the header at a byte boundary. A header whose last byte is 0xFF
