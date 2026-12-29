@@ -3,8 +3,8 @@ package filter
 import "io"
 
 // lzwReader is a custom LZW decoder that supports both EarlyChange=1 (standard)
-// and EarlyChange=0 (legacy PDF) modes. Go's compress/lzw only supports
-// EarlyChange=1, which produces incorrect output for legacy PDF streams.
+// and EarlyChange=0 (legacy PDF) modes. Go's compress/lzw widens its codes only
+// as EarlyChange=0 does, so it misreads a standard stream.
 //
 // PDF LZW uses MSB-first bit packing and a literal width of 8 (codes 0–255),
 // with ClearTable=256, EOD=257, and the first user code at 258.
@@ -18,9 +18,9 @@ type lzwReader struct {
 
 	// Dictionary. Each entry stores the prefix code and suffix byte.
 	// The full string is reconstructed by walking the prefix chain.
-	prefix [4096]int
-	suffix [4096]byte
-	length [4096]int // cached decoded length for each entry
+	prefix [lzwMaxCode + 1]int
+	suffix [lzwMaxCode + 1]byte
+	length [lzwMaxCode + 1]int // cached decoded length for each entry
 
 	nextCode  int // next code to assign
 	codeWidth int // current code bit-width (9..12)
@@ -43,7 +43,11 @@ const (
 	lzwNoCode    = -1
 )
 
-// newLZWReader creates a custom LZW decoder. earlyChange must be 0 or 1.
+// newLZWReader creates a custom LZW decoder. earlyChange is the stream's
+// /EarlyChange, which is not validated: 1 widens the code one code early, 0 at
+// the width boundary, and another value moves that point as maybeWiden
+// computes it. Under a value whose point is never met, the code keeps its width.
+// No value makes Read panic.
 func newLZWReader(src io.Reader, earlyChange int) *lzwReader {
 	r := &lzwReader{
 		src:         src,
@@ -83,10 +87,8 @@ func (r *lzwReader) readCode() (int, error) {
 }
 
 // emit reconstructs the byte string for the given code and appends it to buf.
-// Returns the first byte of the emitted string.
 func (r *lzwReader) emit(code int) {
 	n := r.length[code]
-	// Grow buf to hold the new output.
 	start := len(r.buf)
 	r.buf = append(r.buf, make([]byte, n)...)
 	out := r.buf[start:]
@@ -120,7 +122,6 @@ func (r *lzwReader) firstByte(code int) byte {
 
 // Read implements io.Reader.
 func (r *lzwReader) Read(p []byte) (int, error) {
-	// Drain buffered output first.
 	if len(r.buf) > 0 {
 		n := copy(p, r.buf)
 		r.buf = r.buf[n:]
@@ -158,7 +159,6 @@ func (r *lzwReader) Read(p []byte) (int, error) {
 			r.prevCode = code
 
 		case code < r.nextCode:
-			// Code already in the dictionary.
 			firstByte := r.firstByte(code)
 			r.addEntry(r.prevCode, firstByte)
 			r.emit(code)
@@ -183,8 +183,8 @@ func (r *lzwReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// maybeWiden increases the code width once the dictionary has filled the
-// last slot of the current width. The widening point matches the encoder's
+// maybeWiden increases the code width, up to lzwMaxWidth bits, when nextCode
+// equals (1<<codeWidth) - earlyChange. The widening point matches the encoder's
 // view of the dictionary, so the bit reader stays aligned with the
 // encoder's bitstream:
 //

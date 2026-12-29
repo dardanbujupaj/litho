@@ -61,7 +61,9 @@ func CompressFlateFrom(write func(io.Writer) error, limit int) ([]byte, bool, er
 // EncodeFlateSamples compresses image samples losslessly under /FlateDecode:
 // rows of width pixels of comps components at bpc bits. It returns the
 // encoded bytes and the /DecodeParms they need, nil when none, or false when
-// every encoding passes limit bytes, a negative limit for none.
+// every encoding passes limit bytes, a negative limit for none. An error wraps
+// [ErrPredictorLayout] when the prediction is tried on a layout
+// [EncodePNGPredictor] refuses.
 //
 // The samples are compressed both as they are and through the PNG predictors
 // (ISO 32000-1, 7.4.4.4, /Predictor 15, each row's filter chosen on its own),
@@ -158,8 +160,8 @@ func EncodeFlateSamplesFrom(write, predict func(io.Writer) error, width, comps, 
 
 // PredictorParms returns the /DecodeParms of the samples [EncodeFlateSamples]
 // predicts, rows of width pixels of comps components at bpc bits under
-// /Predictor 15 (ISO 32000-1, Table 8), the entries at their defaults left
-// out.
+// /Predictor 15 (ISO 32000-1, Table 8), with /Colors and /BitsPerComponent
+// left out at their defaults.
 func PredictorParms(width, comps, bpc int) ast.PdfDict {
 	parms := ast.PdfDict{"Predictor": ast.PdfInt(15), "Columns": ast.PdfInt(width)}
 	// Table 8 defaults /Colors to 1 and /BitsPerComponent to 8.

@@ -72,8 +72,8 @@ func dctColorTransform(parms ast.PdfDict) int {
 //   - All corpora: the lenient decoder decodes 15 of the 16 JPEGs
 //     image/jpeg refuses, the 16th holding no JPEG data at all, and agrees
 //     with image/jpeg, to within 4 levels, on all 6,181 it reads.
-//   - All corpora: reading CMYK samples inverted rendered 670 images, 639
-//     of them govdocs, as their negatives against PDF.js: white paper came
+//   - All corpora: reading CMYK samples inverted renders 670 images, 639
+//     of them govdocs, as their negatives against PDF.js: white paper comes
 //     out black.
 //   - All corpora: none of the 7,557 DCTDecode streams uses a coding the
 //     decoders lack, so none is refused.

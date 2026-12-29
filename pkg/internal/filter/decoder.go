@@ -421,8 +421,7 @@ func (s soundReader) Close() error {
 // [Decoder.NewStreamReaderChecked].
 func (d *Decoder) newStreamReader(ctx context.Context, stream ast.PdfStream, strict bool) (io.ReadCloser, error) {
 	// streamFilterNames reads a null /Filter as absent, as [DecodeStream]
-	// does. This path used to reject it as an invalid type, so the same
-	// stream decoded eagerly and failed to open lazily.
+	// does, so a stream that decodes eagerly also opens lazily.
 	filters, err := streamFilterNames(stream.Dict)
 	if err != nil {
 		return nil, err
@@ -440,7 +439,8 @@ func (d *Decoder) newStreamReader(ctx context.Context, stream ast.PdfStream, str
 
 	for _, f := range filters {
 		if d.Handles(f) {
-			// Plugin path: eager decode, then wrap in a reader.
+			// A plugin returns its whole output in one slice, so a chain
+			// it claims a filter of has nothing to stream.
 			data, _, err := decodeChain(ctx, stream, d, strict)
 			if err != nil {
 				return nil, err
@@ -452,7 +452,8 @@ func (d *Decoder) newStreamReader(ctx context.Context, stream ast.PdfStream, str
 	parms := extractDecodeParms(stream.Dict, len(filters))
 	lim := d.limits()
 
-	// Fast path: single Flate or LZW filter without predictor, true streaming.
+	// Fast path: single Flate, LZW or Brotli filter without predictor, true
+	// streaming.
 	// A decoder that refuses salvaged data decodes eagerly instead, so that it
 	// refuses a stream before handing on any of its bytes.
 	if len(filters) == 1 && extractPredictorParams(parms[0]) == nil && !d.refusesSalvaged() {
@@ -509,7 +510,6 @@ func (d *Decoder) newStreamReader(ctx context.Context, stream ast.PdfStream, str
 		}
 	}
 
-	// Slow path: decode fully and wrap in a reader.
 	data, _, err := decodeChain(ctx, stream, d, strict)
 	if err != nil {
 		return nil, err
@@ -583,15 +583,19 @@ func joinNames(names []ast.PdfName) string {
 // them bytes still encoded by it.
 //
 // A plugin returns its whole output in one slice, so [collect] never sees
-// it and the stream budget bounded every built-in filter and no plugin at
-// all. The filter a document names decided whether the bomb guard applied: a
-// blank 17000x17000 JPEG 2000 image encodes to 1,204 bytes and decodes to 289
-// MB, past the same cap that refuses a FlateDecode stream of that size.
+// it: the output is held to the stream budget here. Without that check, the
+// filter a document names would decide whether the bomb guard applies.
 //
 // The bound here cannot prevent the plugin's own allocation, which has already
 // happened by the time it returns. It stops those bytes propagating and keeps
 // litho from holding a second copy, and it holds for third-party plugins that
 // know nothing of this package's limits.
+//
+// # Corpus evidence
+//
+//   - probe, pdf: a blank 17000x17000 JPEG 2000 image encodes to 1,204 bytes
+//     and decodes to 289 MB, past the stream budget that refuses a
+//     FlateDecode stream of that size.
 func (d *Decoder) applyDecodeFilter(ctx context.Context, data []byte, filterName ast.PdfName, parms, dict ast.PdfDict) ([]byte, error) {
 	lim := d.limits()
 	if p, ok := d.plugin(filterName); ok {
@@ -619,8 +623,9 @@ func (d *Decoder) applyDecodeFilter(ctx context.Context, data []byte, filterName
 }
 
 // marshalParms converts an internal ast.PdfDict to a public map[string]any
-// suitable for the plugin interface. Stream-valued entries (like JBIG2Globals)
-// are pre-decoded into []byte, by the built-in decoders under d's budgets.
+// suitable for the plugin interface. The JBIG2Globals stream of a JBIG2Decode
+// filter is decoded into []byte, by the built-in decoders under d's budgets.
+// Any other value that is not a number, boolean, name or string reads as nil.
 func (d *Decoder) marshalParms(ctx context.Context, filterName ast.PdfName, dict ast.PdfDict) (map[string]any, error) {
 	if dict == nil {
 		return nil, nil
@@ -630,7 +635,6 @@ func (d *Decoder) marshalParms(ctx context.Context, filterName ast.PdfName, dict
 	for k, v := range dict {
 		key := string(k)
 
-		// Pre-decode stream-valued parameters (e.g., JBIG2Globals).
 		if filterName == "JBIG2Decode" && key == "JBIG2Globals" {
 			if stream, ok := v.(ast.PdfStream); ok {
 				decoded, err := d.builtin().DecodeStream(ctx, stream)

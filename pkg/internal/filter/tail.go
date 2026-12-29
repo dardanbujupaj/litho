@@ -24,6 +24,9 @@ const zlibChecksumLen = 4
 // dropped, and nil means there is none, or that the filter's decoder cannot
 // tell where its data ends.
 //
+// In ASCII85Decode data only a character outside the encoding counts as damage:
+// a group the decoder rejects, such as one past 2^32 - 1, starts no tail.
+//
 // Decoding hides these bytes. ISO 32000-1, 7.4.2 and 7.4.3 end ASCIIHexDecode
 // and ASCII85Decode data at their EOD markers, 7.4.4.2 ends LZWDecode data at
 // its EOD code, 7.4.5 ends RunLengthDecode data at its EOD byte, and RFC 1950
@@ -145,7 +148,7 @@ func drained(ctx context.Context, r io.Reader, limit int64) bool {
 }
 
 // asciiTail returns what follows the eod marker of an ASCII filter's data, or
-// what follows its first character that is neither white space, eod, nor
+// the data from its first character that is neither white space, eod, nor
 // accepted by digit. Data with neither has no tail.
 func asciiTail(data []byte, eod string, digit func(byte) bool) []byte {
 	for i := range data {

@@ -24,10 +24,10 @@ type codecFrame struct {
 //
 // # Corpus evidence
 //
-//   - pdfjs issue9650.pdf: two 3307x4676 JPEG 2000 images stated 2480x3507,
-//     which read as sheared stripes.
-//   - pdfjs xobject-image.pdf, issue6413.pdf: a 1x1 JPEG stated 200x100 and a
-//     213x5 one stated 1x1, which PDF.js draws and litho refused.
+//   - pdfjs issue9650.pdf: two 3307x4676 JPEG 2000 images state 2480x3507,
+//     at which their unresampled samples shear into stripes.
+//   - pdfjs xobject-image.pdf, issue6413.pdf: a 1x1 JPEG states 200x100 and a
+//     213x5 one states 1x1, and PDF.js draws both.
 func (f codecFrame) fit(dict ast.PdfDict, maxSamples int64) []byte {
 	w, h := pdfIntOr(dict["Width"], 0), pdfIntOr(dict["Height"], 0)
 	if w <= 0 || h <= 0 || (w == f.width && h == f.height) || f.width <= 0 || f.height <= 0 {

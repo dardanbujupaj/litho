@@ -186,9 +186,10 @@ func DecodeStream(ctx context.Context, stream ast.PdfStream) ([]byte, error) {
 // was skipped, leaving the returned bytes still encoded by that filter, or
 // when a filter met damaged data and handed on only the bytes it decoded
 // before the damage (see [keepsDamagedPrefix]), so a caller must not treat
-// them as the whole decoded stream. The byte and error contract matches
-// DecodeStream (best-effort), so callers that ignore incomplete behave exactly
-// as before. [Decoder.DecodeStreamReport] tells the two cases apart.
+// them as the whole decoded stream. The byte and error contract is that of
+// DecodeStream (best-effort), so a caller that ignores incomplete gets exactly
+// what DecodeStream gives. [Decoder.DecodeStreamReport] tells the two cases
+// apart.
 func DecodeStreamChecked(ctx context.Context, stream ast.PdfStream) (data []byte, incomplete bool, err error) {
 	data, report, err := decodeChain(ctx, stream, nil, false)
 	return data, report.Incomplete(), err
@@ -235,9 +236,10 @@ func (r DecodeReport) Clean() bool {
 // consulting its plugins before the built-in decoders. A nil d consults none
 // and decodes under the default budgets, so the package-level
 // functions and a [Decoder] share one loop and treat a filter litho cannot
-// decode the same way: before, a Decoder failed the whole stream on a filter
-// no plugin claimed, where the package-level path skipped it, so registering
-// a plugin for one filter changed what every other undecodable filter did.
+// decode the same way: both skip it. A Decoder that failed the whole stream on
+// a filter no plugin claims, where the package-level path skips it, would let
+// registering a plugin for one filter change what every other undecodable
+// filter does.
 //
 // strict fails the stream on a filter decoding would skip, with the error
 // that filter's decoder returned, which wraps [ErrUnsupportedFilter]: see
@@ -250,8 +252,6 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 		return nil, report, err
 	}
 
-	// Extract per-filter DecodeParms. The value can be a single dict (applied
-	// to the single filter) or an array of dicts matching the filter array.
 	parms := extractDecodeParms(stream.Dict, len(filters))
 
 	data, err = stream.Bytes(ctx)
@@ -338,20 +338,21 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 // # Corpus evidence
 //
 //   - All corpora: 109 ASCII streams, 57 ASCIIHexDecode and 52 ASCII85Decode,
-//     meet damage after at least one digit pair or group and now hand on those
-//     bytes where they failed: 104 in pdfjs poppler-90-0-fuzzed.pdf, 3 in
+//     meet damage after at least one digit pair or group and hand on those
+//     bytes rather than fail: 104 in pdfjs poppler-90-0-fuzzed.pdf, 3 in
 //     PDFBOX-3148-2-fuzzed.pdf and 2 in poppler-395-0-fuzzed.pdf, all fuzzed.
-//     26 more meet it before anything decodes, and still fail.
-//   - All corpora: none of the 109 is an image, and no image decodes
-//     differently.
+//     26 more meet it before anything decodes, and fail.
+//   - All corpora: none of the 109 is an image, so handing their bytes on
+//     changes no image's decoding.
 //   - All corpora: 39 FlateDecode streams keep the bytes decoded before damage
-//     and are now reported incomplete where they were reported whole: 29 hold
-//     corrupt deflate data and 10 end before their final block, 6 of them in
-//     pdfjs poppler-90-0-fuzzed.pdf. Their decoded bytes are unchanged.
+//     and are reported incomplete rather than whole: 29 hold corrupt deflate
+//     data and 10 end before their final block, 6 of them in pdfjs
+//     poppler-90-0-fuzzed.pdf. Reporting them incomplete leaves their decoded
+//     bytes unchanged.
 //   - All corpora: 286 zlib streams miss all or part of their checksum and 16
-//     carry a wrong one after deflate data that ends, and are still reported
-//     whole. No LZWDecode stream holds a code its table lacks, and none of the
-//     30 BrotliDecode streams is damaged.
+//     carry a wrong one after deflate data that ends, and are reported whole.
+//     No LZWDecode stream holds a code its table lacks, and none of the 30
+//     BrotliDecode streams is damaged.
 //   - All corpora: none of the 8061 CCITTFaxDecode streams enters
 //     uncompressed mode in any row, so none is reported incomplete for it.
 func keepsDamagedPrefix(decoded []byte, err error) bool {
@@ -401,10 +402,10 @@ func streamFilterNames(dict ast.PdfDict) ([]ast.PdfName, error) {
 // A check that judges an embedded image format reads the input to that
 // format's filter, not its output: the JP2 boxes ISO 19005-2, 6.2.8.3 inspects
 // are what JPXDecode consumes. [ast.PdfStream.Bytes] returns the raw bytes,
-// which are that input only when the format filter is the whole chain, so a
-// /Filter of [/FlateDecode /JPXDecode] handed the checks a compressed buffer
-// that matched no signature and every JPEG2000 violation behind an outer
-// filter went unreported.
+// which are that input only when the format filter is the whole chain. For a
+// /Filter of [/FlateDecode /JPXDecode] they are a compressed buffer that
+// matches no signature, so a check that read them would leave every JPEG2000
+// violation behind an outer filter unreported.
 //
 // Unlike [DecodeStreamChecked], a filter before stop that cannot be decoded is
 // an error rather than a skip: its output is the only route to stop's input,
@@ -463,13 +464,15 @@ func extractDecodeParms(dict ast.PdfDict, numFilters int) []ast.PdfDict {
 
 // applyDecodeFilter applies a single decoding filter with optional DecodeParms,
 // under the budgets of lim. dict is the dictionary of the stream being
-// decoded, which JPXDecode reads (ISO 32000-1, 7.4.9); every other filter
-// reads only its parameters.
+// decoded, which JPXDecode (ISO 32000-1, 7.4.9) and DCTDecode read; every
+// other filter reads only its parameters.
 //
-// The general-purpose filters are bounded by the stream budget, the image
-// codecs by caps scaled from the pixel budget ([limits.ScaleImageCap]):
-// a DCTDecode, JPXDecode or JBIG2Decode image of four bytes a pixel is
-// entitled to more output than the stream budget holds.
+// FlateDecode, LZWDecode, CCITTFaxDecode, BrotliDecode and RunLengthDecode
+// are bounded by the stream budget, the image codecs by caps scaled from the
+// pixel budget ([limits.ScaleImageCap]): a DCTDecode, JPXDecode or JBIG2Decode
+// image of four bytes a pixel is entitled to more output than the stream
+// budget holds. The ASCII filters take no budget: they write at most four
+// bytes for each byte they read.
 func applyDecodeFilter(ctx context.Context, data []byte, filterName ast.PdfName, parms, dict ast.PdfDict, lim models.Limits) ([]byte, error) {
 	switch filterName {
 	case "FlateDecode", "Fl":
@@ -544,7 +547,7 @@ func predict(decoded []byte, err error, parms ast.PdfDict) ([]byte, error) {
 // ([DecodeReport.Salvaged]).
 //
 // When nothing decodes, the stream fails on any error, the checksum's
-// included, as compress/zlib, which read the data before, made it fail.
+// included, as compress/zlib's reader makes it fail.
 func decodeFlateDecode(ctx context.Context, data []byte, limit int64) ([]byte, error) {
 	body, framed, err := deflateData(data)
 	if err != nil {
@@ -564,11 +567,12 @@ func decodeFlateDecode(ctx context.Context, data []byte, limit int64) ([]byte, e
 	}
 
 	// Cancellation is not a damaged stream either. collect reports
-	// ctx.Err() between rounds, so a round has always been decoded by then,
-	// and keeping it would tell the caller a cancelled decode produced the
-	// bytes up to wherever cancellation landed. Tested with a context whose
-	// Err reports cancellation only after the first chunk, since one cancelled
-	// up front leaves an empty buffer and is handled correctly either way.
+	// ctx.Err() between rounds, with the bytes of the rounds before it, and
+	// keeping them would tell the caller a cancelled decode produced the
+	// bytes up to wherever cancellation landed. A context cancelled up front
+	// leaves an empty buffer, which is handled correctly without this check,
+	// so a test of it needs a context whose Err reports cancellation only
+	// after the first round.
 	if copyErr != nil && ctx.Err() != nil {
 		return nil, copyErr
 	}
@@ -655,9 +659,9 @@ func checksumDefect(decoded, trailer []byte) error {
 // emptyFlateError returns the error of FlateDecode data that decodes to
 // nothing, where copyErr is what reading its deflate data returned, framed
 // reports a zlib stream, and trailer holds the bytes after its deflate data.
-// It returns what compress/zlib, which read the data before, made of the
-// stream: nil for an empty zlib stream whose checksum is sound, and otherwise
-// the error of the deflate data or of the checksum.
+// It returns what compress/zlib's reader makes of the stream: nil for an
+// empty zlib stream whose checksum is sound, and otherwise the error of the
+// deflate data or of the checksum.
 func emptyFlateError(copyErr error, framed bool, trailer []byte) error {
 	switch {
 	case copyErr == nil && !framed:
@@ -779,10 +783,11 @@ func openFlate(data []byte) (rc io.ReadCloser, framed bool, err error) {
 // tolerantReader ends a stream where its decoder fails, once the decoder has
 // produced data, if tolerate accepts the error: the tolerance
 // decodeFlateDecode and decodeLZW apply to a whole buffer, applied to the
-// streaming path. Without it the same stream decoded through DecodeStream and
-// failed through NewStreamReader, which every image decode takes: an image
-// whose FlateDecode data stops short, or ends in a wrong checksum, failed with
-// "unexpected EOF" where PDF.js paints it.
+// streaming path. Without it the same stream would decode through
+// DecodeStream and fail through NewStreamReader, which every image decode
+// takes: an image whose FlateDecode data stops short, or ends in a wrong
+// checksum, would fail, with "unexpected EOF" or a checksum error, where
+// PDF.js paints it.
 //
 // The reader records what it forgave, as the chain records a damaged or
 // salvaged filter in its [DecodeReport]: see [tolerantReader.Salvage].
@@ -805,6 +810,9 @@ type tolerantReader struct {
 	salvage  error
 }
 
+// Read reads the next decoded bytes. Once the decoder has produced data, an
+// error tolerate accepts ends the stream with io.EOF and is recorded as its
+// salvage. Past a non-zero limit, Read fails with [ErrDecompressionBomb].
 func (t *tolerantReader) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
 	if n > 0 {
@@ -1002,7 +1010,7 @@ func hexDigit(c byte) (byte, bool) {
 //     2^32 - 1, all in fuzzed pdfjs files. The 4,452 that decode without an
 //     error decode to the bytes encoding/ascii85 gives.
 //   - pdfjs poppler-90-0-fuzzed.pdf, poppler-395-0-fuzzed.pdf: 8 of those 30
-//     decoded in full because the group wrapped. They are page content, Type 3
+//     would decode in full if the group wrapped. They are page content, Type 3
 //     glyph procedures and a CMap, all fuzzed bytes.
 //   - All corpora: a control character outside Table 1 appears in 32
 //     ASCII85Decode streams, each of which also fails on another error.
@@ -1180,7 +1188,9 @@ func NewStreamReader(ctx context.Context, stream ast.PdfStream) (io.ReadCloser, 
 	return (*Decoder)(nil).NewStreamReader(ctx, stream)
 }
 
-// ApplyEncodeFilter applies a single encoding filter to the byte slice.
+// ApplyEncodeFilter applies a single encoding filter to the byte slice:
+// FlateDecode (or Fl), ASCIIHexDecode (or AHx) or BrotliDecode. Any other name
+// fails with [ErrUnsupportedFilter].
 func ApplyEncodeFilter(data []byte, filterName ast.PdfName) ([]byte, error) {
 	switch filterName {
 	case "FlateDecode", "Fl":

@@ -9,7 +9,7 @@ import (
 // Sentinel errors for stream filter failure states.
 var (
 	// ErrUnsupportedFilter indicates the stream uses a compression or
-	// encoding filter that this library does not implement.
+	// encoding filter, or a feature of one, that litho does not implement.
 	ErrUnsupportedFilter = errors.New("unsupported filter")
 
 	// ErrDecompressionBomb is returned, wrapped in an error naming the filter
@@ -25,15 +25,19 @@ var (
 	// pkg/pdf re-exports it as pdf.ErrImageTooLarge.
 	ErrImageTooLarge = limits.ErrImageTooLarge
 
-	// ErrPredictorLayout reports that [EncodePNGPredictor] cannot predict
-	// data under the layout it was given: the layout is not one ISO 32000-1,
-	// Table 8 defines, or the data is not a whole number of its rows.
+	// ErrPredictorLayout reports a layout that [EncodePNGPredictor],
+	// [WritePNGPredictor], [PNGPredictorWriter] and [PNGUnpredictWriter] do
+	// not take, or data that does not hold whole rows of it, at least one for
+	// the two functions. They take the layouts ISO 32000-1, Table 8 defines
+	// with at most 32 colors (maxPredictorColors), and the two writer types
+	// also refuse columns too many to size a row.
 	ErrPredictorLayout = errors.New("data does not match the predictor layout")
 
 	// ErrUnsupportedPredictor indicates a predictor configuration the
 	// un-filter cannot reverse, such as a BitsPerComponent the TIFF
-	// predictor code does not handle. Returning an error prevents
-	// silently emitting corrupted samples.
+	// predictor code does not handle, a layout whose rows pass int, or a
+	// negative one. Returning an error prevents silently emitting corrupted
+	// samples.
 	ErrUnsupportedPredictor = errors.New("unsupported predictor configuration")
 
 	// ErrLZWNonLiteralAfterClear is returned when an LZW stream contains
@@ -92,7 +96,9 @@ var (
 	// decoder refuses salvaged data.
 	errSalvagedData = errors.New("salvaged data")
 
-	// The defects of data a filter salvages, which errSalvagedData wraps.
+	// The defects of data a filter salvages. The error that records one wraps
+	// it beside errSalvagedData or, from a streaming reader,
+	// [ErrSalvagedStream].
 	errZlibHeaderDamaged = errors.New("the zlib header is damaged")
 	errChecksumMissing   = errors.New("the zlib checksum is missing")
 	errChecksumCut       = errors.New("the zlib checksum is cut short")
