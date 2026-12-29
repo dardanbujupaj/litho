@@ -875,31 +875,30 @@ func (d *decoder) mcuRow(my, at int, planes [][]byte, transform bool, out []byte
 			// The row of samples that covers the pixels, as a replicating
 			// upsampler reads it.
 			src := planes[ci][y*c.v/d.vmax*c.bw*8:]
-			if n == 1 {
-				copy(row, src)
-				continue
-			}
-			// Pixel x reads sample x*c.h/d.hmax: acc is the remainder of
-			// that division, and c.h <= d.hmax carries at most one a pixel.
-			sx, acc := 0, 0
-			for i := ci; i < len(row); i += n {
-				row[i] = src[sx]
-				if acc += c.h; acc >= d.hmax {
-					acc -= d.hmax
-					sx++
-				}
-			}
+			upsampleRow(row[ci:], src, n, c.h, d.hmax)
 		}
 		convertPixels(row, n, transform)
 	}
 }
 
-// putPixel writes the n samples of one pixel, its components' samples
-// sample, at the start of out, converted as [convertPixels] converts them.
-func putPixel(out, sample []byte, transform bool) {
-	n := len(sample)
-	copy(out[:n], sample)
-	convertPixels(out[:n], n, transform)
+// upsampleRow writes one component's samples of a row of pixels to every n-th
+// byte of row: pixel x reads sample x*h/hmax of src, as a replicating
+// upsampler does. The component of an image of one has h equal to hmax.
+func upsampleRow(row, src []byte, n, h, hmax int) {
+	if n == 1 {
+		copy(row, src)
+		return
+	}
+	// acc is the remainder of x*h/hmax, and h <= hmax carries at most one a
+	// pixel.
+	sx, acc := 0, 0
+	for i := 0; i < len(row); i += n {
+		row[i] = src[sx]
+		if acc += h; acc >= hmax {
+			acc -= hmax
+			sx++
+		}
+	}
 }
 
 // convertPixels converts the pixels of row, n samples each, in place from

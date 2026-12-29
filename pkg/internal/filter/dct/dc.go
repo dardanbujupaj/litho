@@ -126,16 +126,14 @@ func (d *decoder) dcPixels(colorTransform int) ([]byte, int, int) {
 	w, h := ceilDiv(d.width, 8), ceilDiv(d.height, 8)
 	transform := d.transform(colorTransform)
 	out := make([]byte, w*h*n) // fits int: w, h <= 8192 (16-bit frame size / 8), n <= 4 checked in frame
-	sample := make([]byte, n)
 	for y := range h {
-		for x := range w {
-			for ci, c := range d.comps {
-				// The block of the component under the pixel's box, as a
-				// replicating upsampler reads it.
-				sample[ci] = planes[ci][(y*c.v/d.vmax)*c.bw+x*c.h/d.hmax]
-			}
-			putPixel(out[(y*w+x)*n:], sample, transform)
+		row := out[y*w*n : (y+1)*w*n] // fits int: below len(out)
+		for ci, c := range d.comps {
+			// The row of blocks under the pixels' boxes, as a replicating
+			// upsampler reads it.
+			upsampleRow(row[ci:], planes[ci][(y*c.v/d.vmax)*c.bw:], n, c.h, d.hmax)
 		}
+		convertPixels(row, n, transform)
 	}
 	return out, w, h
 }
