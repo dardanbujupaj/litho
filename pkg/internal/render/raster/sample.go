@@ -149,10 +149,10 @@ func (sg sampleSeg) span(row float64) sampleSpan {
 	return sp
 }
 
-// cellOf returns the cell holding x, clamped far outside any raster so the
-// conversion cannot overflow.
+// cellOf returns the cell holding x, clamped far outside any raster to a
+// bound an int holds on 32 and 64 bits, so the conversion cannot overflow.
 func cellOf(x float64) int {
-	const limit = 1 << 40
+	const limit = min(1<<40, math.MaxInt/2)
 	return int(min(max(math.Floor(x), -limit), limit))
 }
 
