@@ -6,10 +6,11 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxPrefixLen bounds the prefix code length a Huffman table line may have.
-// A code table's flags allow up to 255 bits (B.2.1: HTPS is at most 8), but
-// the longest prefix in the standard tables of B.5 is 9 bits, and 32 keeps
-// every code within an int. Longer prefixes are refused.
+// maxPrefixLen bounds the prefix code length of a Huffman table line, so that
+// a uint32 holds every code. It is an anti-DoS guard, not spec-mandated: a
+// code table's flags allow up to 255 bits (B.2.1: HTPS is at most 8), but the
+// longest prefix in the standard tables of B.5 is 9 bits. Longer prefixes are
+// refused.
 const maxPrefixLen = 32
 
 // maxFieldBits bounds the width of a value read directly from the bitstream.
@@ -42,7 +43,9 @@ func (r *bitReader) readBit() (int, error) {
 	return b, nil
 }
 
-// readBits reads n bits, n at most maxFieldBits, as an unsigned value.
+// readBits reads n bits, n at most maxFieldBits, as an unsigned value. An int
+// of 32 bits shows a 32-bit value from 2^31 up as negative: a caller that
+// reads that wide converts the result to uint32.
 func (r *bitReader) readBits(n int) (int, error) {
 	if n < 0 || n > maxFieldBits {
 		return 0, fmt.Errorf("%w: field of %d bits", ErrMalformed, n)
@@ -83,7 +86,7 @@ type huffLine struct {
 // two different codes.
 type huffTable struct {
 	lines []huffLine
-	codes [maxPrefixLen + 1]map[int]int
+	codes [maxPrefixLen + 1]map[uint32]int
 }
 
 // newHuffTable assigns prefix codes to lines by the algorithm of ITU-T T.88,
@@ -96,7 +99,7 @@ func newHuffTable(lines []huffLine) (*huffTable, error) {
 		if l.prefLen < 0 || l.prefLen > maxPrefixLen {
 			return nil, fmt.Errorf("%w: Huffman prefix length %d", ErrMalformed, l.prefLen)
 		}
-		if l.rangeLen < 0 || l.rangeLen > 32 {
+		if l.rangeLen < 0 || l.rangeLen > maxFieldBits {
 			return nil, fmt.Errorf("%w: Huffman range length %d", ErrMalformed, l.rangeLen)
 		}
 		count[l.prefLen]++
@@ -104,11 +107,12 @@ func newHuffTable(lines []huffLine) (*huffTable, error) {
 	}
 	t := &huffTable{lines: lines}
 	count[0] = 0
-	first := 0
+	// 64 bits: the code after the last one of maxPrefixLen bits is 2^32.
+	var first int64
 	for length := 1; length <= maxLen; length++ {
-		first = (first + count[length-1]) << 1
+		first = (first + int64(count[length-1])) << 1
 		code := first
-		t.codes[length] = make(map[int]int, count[length])
+		t.codes[length] = make(map[uint32]int, count[length])
 		for i, l := range lines {
 			if l.prefLen != length {
 				continue
@@ -116,7 +120,7 @@ func newHuffTable(lines []huffLine) (*huffTable, error) {
 			if code>>length != 0 {
 				return nil, fmt.Errorf("%w: Huffman code lengths oversubscribe %d-bit codes", ErrMalformed, length)
 			}
-			t.codes[length][code] = i
+			t.codes[length][uint32(code)] = i //nolint:gosec // code < 1<<length, length at most 32
 			code++
 		}
 	}
@@ -126,13 +130,13 @@ func newHuffTable(lines []huffLine) (*huffTable, error) {
 // decode reads one value with the table, ITU-T T.88 B.4, reporting OOB as ok
 // false.
 func (t *huffTable) decode(r *bitReader) (value int64, ok bool, err error) {
-	code := 0
+	var code uint32
 	for length := 1; length <= maxPrefixLen; length++ {
 		b, err := r.readBit()
 		if err != nil {
 			return 0, false, err
 		}
-		code = code<<1 | b
+		code = code<<1 | uint32(b) //nolint:gosec // b is one bit
 		i, found := t.codes[length][code]
 		if !found {
 			continue
@@ -145,10 +149,12 @@ func (t *huffTable) decode(r *bitReader) (value int64, ok bool, err error) {
 		if err != nil {
 			return 0, false, err
 		}
+		// A range line's offset is unsigned and may fill all 32 bits.
+		n := int64(uint32(off)) //nolint:gosec // off holds at most maxFieldBits, 32 bits
 		if l.lower {
-			return l.rangeLow - int64(off), true, nil
+			return l.rangeLow - n, true, nil
 		}
-		return l.rangeLow + int64(off), true, nil
+		return l.rangeLow + n, true, nil
 	}
 	return 0, false, fmt.Errorf("%w: bits match no Huffman code", ErrMalformed)
 }
@@ -394,7 +400,7 @@ func parseCodeTable(data []byte) (*huffTable, error) {
 		if err != nil {
 			return nil, err
 		}
-		if rangeLen > 32 {
+		if rangeLen > maxFieldBits {
 			return nil, fmt.Errorf("%w: code table line range length %d", ErrMalformed, rangeLen)
 		}
 		if len(lines) == maxTableLines {
