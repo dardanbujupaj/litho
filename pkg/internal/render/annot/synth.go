@@ -124,20 +124,24 @@ type border struct {
 // /Rect as the renderer draws it, and its boxes turn with it.
 //
 // It returns [limits.ErrPageContentTooLarge] for an appearance too long to
-// synthesise, whose boxes it does not know.
+// synthesise, whose boxes it does not know, and the error of a done ctx.
 func SynthesizedBox(ctx context.Context, doc *document.Document, dict ast.PdfDict, rotate int) (ink, path geom.Rect, ok bool, err error) {
 	if stream, _, _, has := normalAppearance(ctx, doc, dict); has && PlacesAppearance(ctx, doc, stream) {
 		return geom.Rect{}, geom.Rect{}, false, nil
 	}
 	rect, ok := readRect(ctx, doc, dict["Rect"])
 	if !ok {
-		return geom.Rect{}, geom.Rect{}, false, nil
+		return geom.Rect{}, geom.Rect{}, false, ctx.Err()
 	}
 	subtype, err := document.ResolveName(ctx, doc, dict["Subtype"])
 	if err != nil {
 		doc.Logger.Debug("unreadable annotation /Subtype", slog.Any("err", err))
 	}
 	d, ok, err := synthDrawing(ctx, doc, dict, subtype, rect)
+	if err == nil {
+		// An entry read after ctx is done reads as absent.
+		err = ctx.Err()
+	}
 	if err != nil || !ok {
 		return geom.Rect{}, geom.Rect{}, false, err
 	}
@@ -155,6 +159,9 @@ func SynthesizedBox(ctx context.Context, doc *document.Document, dict ast.PdfDic
 		pivot := geom.Point{X: rect.Min.X, Y: rect.Max.Y}
 		ink, path = noRotateBox(ink, pivot, rotate), noRotateBox(path, pivot, rotate)
 	}
+	if err := ctx.Err(); err != nil {
+		return geom.Rect{}, geom.Rect{}, false, err
+	}
 	return ink, path, true, nil
 }
 
@@ -165,21 +172,25 @@ func SynthesizedBox(ctx context.Context, doc *document.Document, dict ast.PdfDic
 // resources hold the transparency group as a direct stream, which a file must
 // write as an indirect object (ISO 32000-1, 7.3.8.1). It returns false when
 // dict has an appearance stream, when its /Rect does not read, or when no
-// appearance is synthesised for it, and [limits.ErrPageContentTooLarge] for one
-// too long to synthesise.
+// appearance is synthesised for it, [limits.ErrPageContentTooLarge] for one too
+// long to synthesise, and the error of a done ctx.
 func SynthesizedAppearance(ctx context.Context, doc *document.Document, dict ast.PdfDict) (Appearance, bool, error) {
 	if _, _, _, has := normalAppearance(ctx, doc, dict); has {
 		return Appearance{}, false, nil
 	}
 	rect, ok := readRect(ctx, doc, dict["Rect"])
 	if !ok {
-		return Appearance{}, false, nil
+		return Appearance{}, false, ctx.Err()
 	}
 	subtype, err := document.ResolveName(ctx, doc, dict["Subtype"])
 	if err != nil {
 		doc.Logger.Debug("unreadable annotation /Subtype", slog.Any("err", err))
 	}
 	app, ok, err := synthesize(ctx, doc, dict, subtype, rect, newContentRoom(doc))
+	if err == nil {
+		// An entry read after ctx is done reads as absent.
+		err = ctx.Err()
+	}
 	if err != nil || !ok {
 		return Appearance{}, false, err
 	}
