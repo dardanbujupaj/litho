@@ -140,11 +140,6 @@ type RenderReport struct {
 	// reduce, a JPEG 2000 or progressive JPEG one, or one with a colour key
 	// mask or a matted soft mask, fails the render.
 	ReducedImages int `json:"reducedImages"`
-	// ImagesOverBudget is always 0: an image that passes
-	// [Limits.MaxImagePixels] or [Limits.MaxStreamBytes] and cannot be
-	// reduced fails the render, rather than leave the page without a picture
-	// that higher limits draw.
-	ImagesOverBudget int `json:"imagesOverBudget"`
 	// Skipped counts the constructs the file damages, left out of the page
 	// as a viewer leaves them out: an image that does not decode or whose
 	// mask does not, a shading or pattern that does not compile, a form,
