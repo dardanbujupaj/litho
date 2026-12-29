@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 
@@ -365,6 +366,41 @@ func predictorRow(params *predictorParams) (samples, rowBytes int, err error) {
 func BitSample(row []byte, sampleIdx, bpc int, mask byte) byte {
 	byteIdx, shift := samplePos(sampleIdx, bpc)
 	return (row[byteIdx] >> shift) & mask
+}
+
+// UnpackSamples writes the first len(dst) samples of a packed row, of 1, 2 or
+// 4 bits each as bpc says, to dst, one byte a sample, each multiplied by
+// scale: 1 keeps the samples as they are, and 255 over the depth's largest
+// value stretches them to 8 bits. It reads them as [BitSample] does, several
+// times faster over a whole row. row holds at least len(dst) samples.
+func UnpackSamples(dst, row []byte, bpc int, scale byte) {
+	switch bpc {
+	case 1:
+		// Most 1-bit images are scans, whole pages of them, so their eight
+		// samples are spread at once: each byte of ones keeps the bit its
+		// sample is, then holds 1 where that bit is set.
+		for len(dst) >= 8 {
+			ones := uint64(row[0]) * 0x0101010101010101 & 0x0102040810204080
+			ones = (ones + 0x7F7F7F7F7F7F7F7F) >> 7 & 0x0101010101010101
+			binary.LittleEndian.PutUint64(dst, ones*uint64(scale))
+			dst, row = dst[8:], row[1:]
+		}
+	case 2:
+		for len(dst) >= 4 {
+			b, d := row[0], dst[:4]
+			d[0], d[1], d[2], d[3] = b>>6*scale, b>>4&3*scale, b>>2&3*scale, b&3*scale
+			dst, row = dst[4:], row[1:]
+		}
+	case 4:
+		for len(dst) >= 2 {
+			b, d := row[0], dst[:2]
+			d[0], d[1] = b>>4*scale, b&15*scale
+			dst, row = dst[2:], row[1:]
+		}
+	}
+	for i := range dst {
+		dst[i] = BitSample(row, i, bpc, byte(1<<bpc-1)) * scale
+	}
 }
 
 // setBitSample writes a sub-byte sample at the given sample index.
