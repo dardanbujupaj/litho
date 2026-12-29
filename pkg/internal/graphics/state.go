@@ -55,25 +55,18 @@ type TextState struct {
 	GStateFontSize float64
 }
 
-// Point represents a 2D coordinate.
-type Point struct {
-	X, Y float64
-}
-
-// Path represents a sequence of drawing operations.
-type Path []Point
-
 // BoundingBox represents a rectangular region.
 type BoundingBox struct {
 	MinX, MinY, MaxX, MaxY float64
 }
 
-// State represents the current graphics state.
+// State represents the current graphics state. It is not safe for concurrent
+// use.
 type State struct {
 	CTM            [6]float64 // Current Transformation Matrix
 	LineWidth      float64
 	Text           TextState
-	SkipExtraction bool        // Used for Optional Content Groups (Hidden Layers)
+	SkipExtraction bool        // Set inside a hidden optional-content layer or a stripped artifact
 	ClippingPath   BoundingBox // Simplified clipping to a bounding box for performance
 	// ClipApplied reports whether a W or W* operator has taken part in the
 	// current clipping path. [NewMachine] seeds ClippingPath with the page box,
@@ -84,8 +77,9 @@ type State struct {
 
 	// The parameters below complete the device-independent graphics state of
 	// ISO 32000-1, 8.4.1, Tables 52 and 53. Text extraction reads the line
-	// parameters among them to bound stroked text. Slices and pointers among them are never edited in place, so the
-	// shallow copy q makes keeps each frame's values apart.
+	// parameters among them to bound stroked text. Slices and pointers among
+	// them are never edited in place, so the shallow copy q makes keeps each
+	// frame's values apart.
 
 	// LineCap, LineJoin and MiterLimit are set by J, j and M or the LC, LJ
 	// and ML entries of an ExtGState (8.4.3.3 to 8.4.3.5). LineWidth above is
@@ -148,7 +142,8 @@ type MarkedContentState struct {
 	ExpansionText string // /E tag for abbreviation/acronym expansion
 }
 
-// Machine is the graphics state machine that processes content stream operations.
+// Machine is the graphics state machine that processes content stream
+// operations. It is not safe for concurrent use.
 type Machine struct {
 	Stack              []State
 	MarkedContent      []MarkedContentState
@@ -157,8 +152,6 @@ type Machine struct {
 	KeepPagination     bool // When true with StripArtifacts, text inside a pagination artifact (/Type /Pagination) is kept
 	IgnoreOCVisibility bool // When true, optional-content layer visibility does not drive SkipExtraction; the machine still records IsHiddenOC for callers that care.
 	PendingActualText  string
-	OCConfigOn         map[int]bool
-	OCConfigOff        map[int]bool
 	ActiveOCs          map[string]bool
 	CurrentPath        BoundingBox // Tracks the current active path bounds
 	Doc                *document.Document
@@ -167,8 +160,8 @@ type Machine struct {
 	// number, and the machine prefers them to the document's when it resolves
 	// an XObject. A caller reading content as earlier edits staged it sets it:
 	// a stamp queues the XObject it draws at a number the document does not
-	// define, and resolving that against the document alone counted the Do as
-	// unresolved. Nil reads the document alone.
+	// define, and resolving that against the document alone would count the Do
+	// as unresolved. Nil reads the document alone.
 	Staged map[int]ast.PdfObject
 	// Chunk is a monotonically increasing counter bumped by text
 	// operators that start or reposition a new show-text chain
@@ -181,8 +174,8 @@ type Machine struct {
 	// has no handler for. Off by default, because ignoring one is right for
 	// extraction: a page still yields its text when the machine skips a
 	// construct it does not model. It is wrong for a caller that must refuse
-	// rather than silently pass over content it cannot account for, which
-	// cannot currently tell the two apart. See [Machine.UnknownOperators].
+	// rather than silently pass over content it cannot account for. See
+	// [Machine.UnknownOperators].
 	RecordUnknownOperators bool
 	unknownOperators       map[string]int
 	// RecordImageBoxes makes the machine remember where each image XObject
@@ -307,14 +300,14 @@ type Machine struct {
 	Glyph *Type3Glyph
 }
 
-// NewMachine initializes a new graphics state machine with the default state.
-// CropBox can be passed in to set the initial clipping region.
+// NewMachine returns a [Machine] in the initial graphics state, its clipping
+// path set to cropBox, [x0 y0 x1 y1] with the corners in either order. A
+// cropBox whose x1 and y1 are both 0, as in the zero value, stands for
+// [-10000 -10000 10000 10000].
 func NewMachine(cropBox [4]float64) *Machine {
-	// If cropBox is 0,0,0,0, set it to a very large number
 	if cropBox[2] == 0 && cropBox[3] == 0 {
 		cropBox = [4]float64{-10000, -10000, 10000, 10000}
 	} else {
-		// Ensure min/max are correct
 		if cropBox[0] > cropBox[2] {
 			cropBox[0], cropBox[2] = cropBox[2], cropBox[0]
 		}
@@ -338,14 +331,13 @@ func NewMachine(cropBox [4]float64) *Machine {
 	return &Machine{
 		Stack:         []State{defaultState},
 		MarkedContent: make([]MarkedContentState, 0),
-		OCConfigOn:    make(map[int]bool),
-		OCConfigOff:   make(map[int]bool),
 		ActiveOCs:     make(map[string]bool),
 		CurrentPath:   emptyBoundingBox,
 	}
 }
 
-// Current returns a pointer to the current graphics state.
+// Current returns a pointer to the current graphics state. It is valid until
+// the stack changes, as at q and Q.
 func (m *Machine) Current() *State {
 	return &m.Stack[len(m.Stack)-1]
 }

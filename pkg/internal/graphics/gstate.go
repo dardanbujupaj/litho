@@ -2,6 +2,7 @@ package graphics
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -78,9 +79,9 @@ var colorOperators = map[string]bool{
 	"cs": true, "CS": true, "sc": true, "SC": true, "scn": true, "SCN": true,
 }
 
-// defaultGraphicsParams fills in the device-independent parameters ISO
-// 32000-1, 8.4.1, Tables 52 and 53 give the initial graphics state, beyond
-// those [NewMachine] already sets.
+// defaultGraphicsParams fills in the parameters ISO 32000-1, 8.4.1, Tables 52
+// and 53 give the initial graphics state, beyond those [NewMachine] already
+// sets.
 func defaultGraphicsParams(state *State) {
 	state.LineCap = LineCapButt
 	state.LineJoin = LineJoinMiter
@@ -223,9 +224,10 @@ func handleFlatness(_ context.Context, _ *Machine, state *State, op content.Oper
 // The device-dependent entries BG, BG2, UCR, UCR2 and HT (10.1) are not
 // modelled: the renderer this state serves targets one device space and
 // takes no device-specific generation or halftone. TR and TR2 are recorded as
-// written on [State.Transfer], which the renderer applies to its output. Font is recorded on
-// [TextState.GStateFont] rather than [TextState.Tf], which names a /Font
-// resource and drives text extraction: extraction keeps its reading.
+// written on [State.Transfer], which the renderer applies to its output. Font
+// is recorded on [TextState.GStateFont] rather than [TextState.Tf], which
+// names a /Font resource and drives text extraction: extraction keeps its
+// reading.
 func handleExtGState(ctx context.Context, m *Machine, state *State, op content.Operation) {
 	if len(op.Operands) != 1 || m.Resources == nil {
 		return
@@ -234,11 +236,20 @@ func handleExtGState(ctx context.Context, m *Machine, state *State, op content.O
 	if !ok {
 		return
 	}
+	// Best effort: a gs that reaches no dictionary changes nothing, and the
+	// rest of the content still runs. Doc is nil-checked because a direct
+	// object of the wrong type errs without one.
 	all, err := document.ResolveDict(ctx, m.Doc, m.resolvable(m.Resources["ExtGState"]))
+	if err != nil && m.Doc != nil {
+		m.Doc.Logger.Debug("resolving /ExtGState resources", slog.Any("err", err))
+	}
 	if err != nil || all == nil {
 		return
 	}
 	gs, err := document.ResolveDict(ctx, m.Doc, m.resolvable(all[name]))
+	if err != nil && m.Doc != nil {
+		m.Doc.Logger.Debug("resolving a named graphics state", slog.String("name", string(name)), slog.Any("err", err))
+	}
 	if err != nil || gs == nil {
 		return
 	}
@@ -246,30 +257,28 @@ func handleExtGState(ctx context.Context, m *Machine, state *State, op content.O
 }
 
 // applyExtGState applies the entries of one graphics state parameter
-// dictionary (ISO 32000-1, 8.4.5, Table 58). An entry of the wrong type is
-// skipped and leaves its parameter as it was.
+// dictionary (ISO 32000-1, 8.4.5, Table 58). An entry of the wrong type, or
+// one that does not resolve, is skipped and leaves its parameter as it was. A
+// BM naming no known mode selects Normal, and TR and TR2 are recorded
+// unresolved and unchecked.
 func (m *Machine) applyExtGState(ctx context.Context, state *State, gs ast.PdfDict) {
-	number := func(key ast.PdfName) (float64, bool) {
-		obj, err := document.ResolveObject(ctx, m.Doc, m.resolvable(gs[key]))
-		if err != nil {
-			return 0, false
-		}
-		return document.Number(obj)
-	}
-	boolean := func(key ast.PdfName) (bool, bool) {
-		obj, err := document.ResolveObject(ctx, m.Doc, m.resolvable(gs[key]))
-		if err != nil {
-			return false, false
-		}
-		b, ok := obj.(ast.PdfBool)
-		return bool(b), ok
-	}
 	resolved := func(key ast.PdfName) ast.PdfObject {
 		obj, err := document.ResolveObject(ctx, m.Doc, m.resolvable(gs[key]))
 		if err != nil {
+			// Best effort: one broken reference does not void the other
+			// entries. Only a reference errs, and resolvable keeps one only
+			// when Doc is set.
+			m.Doc.Logger.Debug("resolving a graphics state entry", slog.String("key", string(key)), slog.Any("err", err))
 			return nil
 		}
 		return obj
+	}
+	number := func(key ast.PdfName) (float64, bool) {
+		return document.Number(resolved(key))
+	}
+	boolean := func(key ast.PdfName) (bool, bool) {
+		b, ok := resolved(key).(ast.PdfBool)
+		return bool(b), ok
 	}
 
 	if v, ok := number("LW"); ok {
@@ -285,7 +294,12 @@ func (m *Machine) applyExtGState(ctx context.Context, state *State, gs ast.PdfDi
 		state.MiterLimit = v
 	}
 	if d, ok := resolved("D").(ast.PdfArray); ok && len(d) == 2 {
+		// Best effort: a dash array that does not resolve leaves the pattern
+		// as it was.
 		arr, err := document.ResolveArray(ctx, m.Doc, m.resolvable(d[0]))
+		if err != nil && m.Doc != nil {
+			m.Doc.Logger.Debug("resolving a graphics state dash array", slog.Any("err", err))
+		}
 		if err == nil {
 			if dash, ok := dashPattern(arr, d[1]); ok {
 				state.Dash = dash
@@ -381,6 +395,10 @@ func (m *Machine) blendMode(ctx context.Context, obj ast.PdfObject) string {
 		for _, e := range v {
 			name, err := document.ResolveName(ctx, m.Doc, m.resolvable(e))
 			if err != nil {
+				// Best effort: the elements after it may still name a mode.
+				if m.Doc != nil {
+					m.Doc.Logger.Debug("resolving a blend mode name", slog.Any("err", err))
+				}
 				continue
 			}
 			if mode, ok := standardBlendMode(name); ok {

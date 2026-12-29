@@ -41,7 +41,9 @@ type TextPaint struct {
 	// PaintsBefore counts what the machine had recorded when the glyph was
 	// painted: [Machine.PathBoxes], [Machine.ImageBoxes] and
 	// [Machine.ShadingBoxes], in that order. The marks a glyph can show
-	// against are those painted before it, the first PaintsBefore of each.
+	// against are those painted before it, the first PaintsBefore of each. In
+	// a clipping mode, 4 to 7, what is painted after the glyph can also show
+	// through its shape (ISO 32000-1, 9.3.6, Table 106).
 	PaintsBefore [3]int
 }
 
@@ -59,17 +61,22 @@ func (m *Machine) RecordTextPaint(p TextPaint) {
 
 // TextPaints returns the paint of each text element the extractor emitted,
 // parallel to the elements, in emission order. It is empty unless
-// [Machine.RecordTextPaints] was set before extraction.
+// [Machine.RecordTextPaints] was set before extraction. The slice is the
+// machine's own, not a copy.
 func (m *Machine) TextPaints() []TextPaint {
 	return m.textPaints
 }
 
 // WhiteFills returns, parallel to the text elements the extractor emitted,
 // whether it judged each invisible by its white paint alone: every paint its
-// rendering mode applies, the fill, the stroke or both, is white (ISO
-// 32000-1, 9.3.6, Table 106). That is the judgement a renderer can overturn,
-// where mode 3 paints nothing whatever lies under the glyph. It is empty
-// unless [Machine.RecordWhiteFills] was set before extraction.
+// rendering mode applies, the fill, the stroke or both, is white in a device
+// space the content stream named directly (ISO 32000-1, 8.6.8 and 9.3.6,
+// Table 106). In modes 2 and 6, a paint whose constant alpha is 0 is left out
+// when the other's is not (11.6.4.4). Modes 3 and 7 apply no paint and report
+// false. White paint is the judgement a renderer can overturn, where mode 3
+// paints nothing whatever lies under the glyph. The slice is empty unless
+// [Machine.RecordWhiteFills] was set before extraction, and is the machine's
+// own, not a copy.
 func (m *Machine) WhiteFills() []bool {
 	return m.whiteFills
 }

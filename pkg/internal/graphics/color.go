@@ -23,7 +23,8 @@ const (
 	FamilyPattern    = "Pattern"
 )
 
-// ColorSpace is a colour space as a cs or CS operator selected it.
+// ColorSpace is a colour space: one a content stream operator selected, or
+// one [DescribeColorSpace] read.
 //
 // It is immutable once set on a [State]: q copies a State shallowly, so a
 // handler replaces a ColorSpace rather than editing one in place.
@@ -41,9 +42,10 @@ type ColorSpace struct {
 	Object ast.PdfObject
 	// Components is how many numbers a colour in the space carries: 1 for
 	// Indexed and Separation, the number of colorant names for DeviceN, /N for
-	// ICCBased (8.6.5.5, 8.6.6), and 0 for a Pattern space and an unresolved
-	// one. For a Pattern space with an underlying space it is that space's
-	// count, which an uncoloured pattern's colour carries (8.7.3.3).
+	// ICCBased (8.6.5.5, 8.6.6), and 0 for a Pattern space, an unresolved one,
+	// and a DeviceN or ICCBased space whose definition gives no valid count.
+	// For a Pattern space with an underlying space it is that space's count,
+	// which an uncoloured pattern's colour carries (8.7.3.3).
 	Components int
 	// Base is the underlying colour space of a Pattern space written as
 	// [/Pattern base], the space an uncoloured tiling pattern is painted in
@@ -89,6 +91,10 @@ func deviceColor(family string, components []float64) Color {
 // (CalRGB, ICCBased, ...) can only be named through a resource (8.6.3). A
 // direct family name wins over a resource of the same name, which is how
 // 8.6.3 reads: those names "may be specified directly".
+//
+// A resource that is missing, cannot be resolved or names no family gives a
+// space with an empty Family rather than an error, since an operator has none
+// to return.
 //
 // Default colour spaces (8.6.5.6) are not substituted here: the machine
 // records what the stream selected, and the caller converting colour applies

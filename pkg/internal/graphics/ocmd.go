@@ -21,16 +21,21 @@ func OCHides(active map[string]bool, props ast.PdfObject) bool {
 	return false
 }
 
-// evaluateOCMD evaluates an inline Optional Content Membership Dictionary and
-// returns true if the content should be visible. It defaults to visible for
-// malformed dictionaries or unknown layer names.
+// evaluateOCMD reports whether an inline optional content membership
+// dictionary shows the content it marks. It applies the policy /P to the
+// names in /OCGs, one name or an array, and skips a name active does not hold.
+// A /P that is absent, not a name or unknown reads as AnyOn. It does not read
+// /VE.
+//
+// A dictionary whose /OCGs gives no name, or that has no /OCGs, is visible.
+// When active holds none of the names, AllOn and AllOff show the content, and
+// AnyOn and AnyOff hide it.
 func evaluateOCMD(active map[string]bool, dict ast.PdfDict) bool {
 	ocgsObj, ok := dict["OCGs"]
 	if !ok {
 		return true
 	}
 
-	// Collect layer names from /OCGs (single name or array).
 	var names []string
 	switch v := ocgsObj.(type) {
 	case ast.PdfName:
@@ -47,7 +52,6 @@ func evaluateOCMD(active map[string]bool, dict ast.PdfDict) bool {
 		return true
 	}
 
-	// Determine the policy; default is AnyOn.
 	policy := ast.PdfName("AnyOn")
 	if p, ok := dict["P"]; ok {
 		if pn, ok := p.(ast.PdfName); ok {

@@ -2,6 +2,7 @@ package graphics
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"slices"
 	"sort"
@@ -28,9 +29,7 @@ var emptyBoundingBox = BoundingBox{
 // [Machine.executeOp].
 type opHandler func(ctx context.Context, m *Machine, state *State, op content.Operation)
 
-// opHandlers is the dispatch table for [Machine.executeOp]. Populated in
-// init() so the map literal stays local to this file and each handler is
-// defined near its siblings.
+// opHandlers is the dispatch table for [Machine.executeOp].
 var opHandlers map[string]opHandler
 
 func init() {
@@ -115,9 +114,8 @@ func init() {
 		"EMC": handleEMC,
 		"DP":  handleDesignatedMCPoint,
 
-		// XObject invocation. Records image placement when asked and is
-		// otherwise inert, so the state every existing caller observes is
-		// unchanged.
+		// XObject invocation. Records an image placement when asked and is
+		// otherwise inert.
 		"Do": handleDoXObject,
 
 		// Inline images. The parser emits BI carrying the image dictionary and
@@ -242,8 +240,8 @@ func (m *Machine) UnknownOperators() []UnknownOperator {
 	return out
 }
 
-// ImageBox is the page-space box an image XObject paints, named by the resource
-// that invoked it.
+// ImageBox is the page-space box an image paints: an image XObject, named by
+// the resource that invoked it, or an inline image, named [InlineImageName].
 type ImageBox struct {
 	Name string
 	// ObjNum is the object number of the image XObject the Do painted, or 0
@@ -269,10 +267,11 @@ type ImageBox struct {
 	// image: the Do on the page that drew the form holding it, when
 	// FormDepth is not zero.
 	PageOp int
-	// Forms is the chain of form XObjects the image was painted through,
-	// outermost first, one [FormCall] per level of FormDepth: a copy of
-	// those forms is what a caller edits to change this placement alone.
-	// Nil when the page's own content painted the image.
+	// Forms is the chain of form XObjects an image XObject was painted
+	// through, outermost first, one [FormCall] per level of FormDepth: a copy
+	// of those forms is what a caller edits to change this placement alone.
+	// Nil when the page's own content painted the image, and for every inline
+	// image, whatever its FormDepth.
 	Forms []FormCall
 	// Clip holds the bounds of the clipping path in force at the Do or BI,
 	// as [State.ClippingPath] tracks them: the image paints nothing outside.
@@ -475,8 +474,9 @@ type ShowAdvance struct {
 
 // TextSpaceAdvance returns the operator's advance as a text-space translation
 // (tx, ty): the displacement that, applied to the matrix the glyphs started
-// in, gives the matrix they ended in. It reports false when that matrix
-// cannot be inverted.
+// in, gives the matrix they ended in. When that matrix cannot be inverted, it
+// reports true only if the text position did not move, with a zero
+// translation.
 func (a ShowAdvance) TextSpaceAdvance() (tx, ty float64, ok bool) {
 	dx := a.After[4] - a.Before[4]
 	dy := a.After[5] - a.Before[5]
@@ -1057,8 +1057,8 @@ type PathBox struct {
 
 func handlePathPaint(_ context.Context, m *Machine, state *State, _ content.Operation) {
 	// Record before the reset: this is the one moment the finished path's bounds
-	// are known, and the next line is what discards them. A paint operator with
-	// no path constructed marks nothing, so it is not a box.
+	// are known. A paint operator with no path constructed marks nothing, so it
+	// is not a box.
 	if m.RecordPathBoxes && m.CurrentPath != emptyBoundingBox {
 		m.pathBoxes = append(m.pathBoxes, PathBox{
 			MinX:      m.CurrentPath.MinX,
@@ -1120,8 +1120,7 @@ func handleBDC(ctx context.Context, m *Machine, state *State, op content.Operati
 	}
 
 	// /Artifact marks headers, footers, page numbers, and watermarks.
-	// When artifact stripping is enabled, the enclosed content is
-	// excluded from text extraction.
+	// [Machine.stripsArtifact] says when text extraction leaves it out.
 	mcState.IsArtifact = mcState.Tag == "Artifact"
 
 	if len(op.Operands) >= 2 {
@@ -1160,10 +1159,16 @@ func (m *Machine) propertyList(ctx context.Context, operand ast.PdfObject) ast.P
 		if m.Resources == nil || m.Doc == nil {
 			return nil
 		}
-		// Best-effort: an unresolvable /Properties or entry names no list,
-		// and the sequence then carries no properties, as before.
-		props, _ := document.ResolveDict(ctx, m.Doc, m.StagedObject(m.Resources["Properties"]))
-		pd, _ := document.ResolveDict(ctx, m.Doc, m.StagedObject(props[v]))
+		// Best effort: an unresolvable /Properties or entry names no list,
+		// and the sequence then carries no properties.
+		props, err := document.ResolveDict(ctx, m.Doc, m.StagedObject(m.Resources["Properties"]))
+		if err != nil {
+			m.Doc.Logger.Debug("resolving /Properties resources", slog.Any("err", err))
+		}
+		pd, err := document.ResolveDict(ctx, m.Doc, m.StagedObject(props[v]))
+		if err != nil {
+			m.Doc.Logger.Debug("resolving a named property list", slog.String("name", string(v)), slog.Any("err", err))
+		}
 		return pd
 	}
 	return nil
@@ -1295,9 +1300,8 @@ func (m *Machine) SnapshotMarkedContent() []MarkedContentState {
 // truncating to its former depth: a form that opens an /Artifact and never
 // closes it would otherwise swallow every later text run on the page, and a
 // form carrying a stray EMC would close a span the page still has open and leak
-// decoration into the text. The surrounding q/Q used to hide the first case by
-// restoring the flag along with the graphics state; deriving the flag from this
-// stack makes closing the leak here the only thing that keeps it honest.
+// decoration into the text. The q/Q around a form repairs neither: the flag
+// derives from this stack alone.
 func (m *Machine) RestoreMarkedContent(snapshot []MarkedContentState) {
 	m.MarkedContent = append(m.MarkedContent[:0:0], snapshot...)
 	syncSkipExtraction(m, m.Current())
