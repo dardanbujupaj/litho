@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -225,7 +226,7 @@ func Load(ctx context.Context, doc *document.Document, fontObj ast.PdfObject, op
 // loadSimple reads a Type 1, MMType1 or TrueType font.
 func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, opts Options) error {
 	desc := document.ResolveFontDescriptor(ctx, doc, fontDict)
-	flags := int(document.Float(desc["Flags"]))
+	flags := fontFlags(desc)
 	f.symbolic = flags&flagSymbolic != 0
 	baseFont := nameOf(ctx, doc, fontDict["BaseFont"])
 
@@ -333,7 +334,7 @@ func (f *Font) loadType0(ctx context.Context, doc *document.Document, fontDict a
 	req := models.FontRequest{
 		BaseFont: nameOf(ctx, doc, cidFont["BaseFont"]),
 		Subtype:  f.subtype,
-		Flags:    int(document.Float(desc["Flags"])),
+		Flags:    fontFlags(desc),
 		Encoding: nameOf(ctx, doc, fontDict["Encoding"]),
 		Ordering: ordering,
 	}
@@ -644,6 +645,18 @@ const (
 	flagItalic      = 1 << 6
 	flagForceBold   = 1 << 18
 )
+
+// fontFlags returns a font descriptor's /Flags, an unsigned 32-bit integer
+// (ISO 32000-1, 9.8.2), and 0 when it holds none.
+func fontFlags(desc ast.PdfDict) int {
+	v := document.Float(desc["Flags"])
+	// Go leaves the conversion of a float past the int64 range to the platform:
+	// arm64 sets every flag, amd64 none.
+	if math.IsNaN(v) || v < math.MinInt64 || v >= math.MaxInt64 {
+		return 0
+	}
+	return int(int64(v)) // fits int: a 32-bit int keeps the low 32 bits, which hold every flag
+}
 
 // hasSubsetTag reports a /BaseFont that opens with a subset tag, six
 // uppercase letters and a plus sign (ISO 32000-1, 9.6.4).

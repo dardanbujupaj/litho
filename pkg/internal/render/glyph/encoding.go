@@ -8,6 +8,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typography/cff"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
 	"github.com/gotenberg/litho/pkg/internal/typography/type1"
@@ -174,12 +175,12 @@ func applyDifferences(ctx context.Context, doc *document.Document, names *nameTa
 		case ast.PdfInt:
 			code = intconv.Clamp(v)
 		case ast.PdfReal:
-			code = int(v)
+			// Held to the range that tells a code from what is none: Go leaves
+			// the conversion of a float past the int range to the platform.
+			code = numeric.ClampInt(float64(v), -1, len(names))
 		case ast.PdfName:
 			if code >= 0 && code < len(names) {
 				names[code] = string(v)
-			}
-			if code >= 0 {
 				code++
 			}
 		}
