@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -599,8 +600,9 @@ func parseBlipFill(bf *Element) *BlipFill {
 // style s: each path the geometry fills painted with the fill, shaded
 // for a lighten or darken path (ECMA-376 Part 1, 20.1.10.37), then each
 // path it strokes drawn with the line, its dash, cap, join and
-// arrowheads (shape.Fill, shape.Stroke). A nil g is the rectangle r.
-func (s ShapeStyle) Paint(g *shape.Geometry, r typeset.Rect) []typeset.Fragment {
+// arrowheads (shape.Fill, shape.Stroke). A nil g is the rectangle r. A
+// gradient line too detailed for mem refuses it ([shape.GradientStroke]).
+func (s ShapeStyle) Paint(mem *limits.Budget, g *shape.Geometry, r typeset.Rect) []typeset.Fragment {
 	if s.Fill == nil && s.Gradient == nil && s.Line == nil && s.Blip == nil {
 		return nil
 	}
@@ -618,7 +620,7 @@ func (s ShapeStyle) Paint(g *shape.Geometry, r typeset.Rect) []typeset.Fragment 
 				Dash: dash, Head: s.Head, Tail: s.Tail, Compound: s.Compound,
 			}
 			if g := s.LineGradient; g != nil {
-				if frags := shape.GradientStroke(p.Ops, l, shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial}, r); frags != nil {
+				if frags := shape.GradientStroke(mem, p.Ops, l, shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial}, r); frags != nil {
 					strokes = append(strokes, frags...)
 					continue
 				}

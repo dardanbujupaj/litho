@@ -8,12 +8,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
-// maxOutlinePoints caps the points of the outline [Outline] holds, and with it
-// the points of the flattened path and the ends of the dashes, which give the
-// outline as many or more. Anti-DoS guard, not spec-mandated. Four million
-// points (64 MB) exceed by far what a page's densest stroke needs. [NewStream]
-// strokes without holding the outline, and has no such cap.
-const maxOutlinePoints = 1 << 22
+// pointCost is what one point of an outline takes while [Outline] makes it: the
+// point and its step with the slack of growing slices, the dash it belongs to,
+// and the operator the caller turns it into.
+const pointCost = 160
 
 // maxArcSegments caps the chords of a full turn of a round join, cap or dot.
 // Anti-DoS guard, not spec-mandated: a line width huge against the

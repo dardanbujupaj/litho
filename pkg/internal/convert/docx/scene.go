@@ -9,6 +9,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -72,9 +73,9 @@ func (d *document) solidShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeSt
 		back = typeset.Color{R: ss.Fill.R, G: ss.Fill.G, B: ss.Fill.B, A: ss.Fill.A}
 	}
 	n := d.vectorShape(st, g, ss, w, h)
-	n.Picture.Vector = func(_ context.Context, r typeset.Rect) []typeset.Fragment {
+	n.Picture.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 		lit := ss.Lit(func(c typeset.Color) typeset.Color { return sc.Shade(c, r, rot, flipH, flipV) })
-		frontFrags := lit.Paint(g, r)
+		frontFrags := lit.Paint(limits.BudgetFrom(ctx), g, r)
 		if bands := d.bevel(sc, ss, g, r, rot, flipH, flipV); len(bands) > 0 {
 			// A bevel's bands paint over the fill and under the line, in the
 			// box's coordinates through the inverse of a parallel camera's

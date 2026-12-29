@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/officefx"
 	"github.com/gotenberg/litho/pkg/internal/shape"
@@ -76,7 +77,7 @@ func reach(fonts *text.Fonts, leaves []leaf, grow float64) func(context.Context,
 		var lines []typeset.Rect
 		clip := typeset.Rect{X: rect.X - grow, Y: rect.Y - grow, Width: float64(rect.Width + 2*grow), Height: float64(rect.Height + 2*grow)}
 		for i := range leaves {
-			leaves[i].paintedInk(&b, rect, clip)
+			leaves[i].paintedInk(limits.BudgetFrom(ctx), &b, rect, clip)
 			if t, ok := leaves[i].textInk(ctx, fonts, &b, rect, clip); ok {
 				all.join(t)
 				if r, ok := t.rect(); ok {
@@ -99,13 +100,13 @@ func reach(fonts *text.Fonts, leaves []leaf, grow float64) func(context.Context,
 // paintedInk adds to b the bounds of what the leaf paints for the anchor's
 // box rect, those of a leaf not drawn whole cut to clip, its shadow
 // uncut ([reach]).
-func (l *leaf) paintedInk(b *ink, rect, clip typeset.Rect) {
+func (l *leaf) paintedInk(mem *limits.Budget, b *ink, rect, clip typeset.Rect) {
 	box := l.box(rect)
 	var content []typeset.Fragment
 	if l.pic != nil {
 		content = []typeset.Fragment{&typeset.Image{Rect: box}}
 	} else if l.geom != nil {
-		content = opaque(l.style.Paint(l.geom, box))
+		content = opaque(l.style.Paint(mem, l.geom, box))
 	}
 	if len(content) == 0 {
 		return
@@ -134,7 +135,7 @@ func (l *leaf) paintedInk(b *ink, rect, clip typeset.Rect) {
 	}
 	b.join(painted)
 	if l.fx != nil {
-		l.effectInk(b, content, box, m)
+		l.effectInk(mem, b, content, box, m)
 	}
 }
 
@@ -240,7 +241,7 @@ func glows(g *css.OfficeGlow) bool {
 //     ends 5.5 points above the break: its ink reaches 35.2 points below
 //     the second page's top margin, as a hard outer shadow moved 40
 //     points does in x61a-painted-extent.
-func (l *leaf) effectInk(b *ink, content []typeset.Fragment, box typeset.Rect, m typeset.Matrix) {
+func (l *leaf) effectInk(mem *limits.Budget, b *ink, content []typeset.Fragment, box typeset.Rect, m typeset.Matrix) {
 	fx := l.fx
 	if fx.Shadow != nil {
 		if sm, ok := officefx.ShadowMap(fx.Shadow, box); ok {
@@ -263,7 +264,7 @@ func (l *leaf) effectInk(b *ink, content []typeset.Fragment, box typeset.Rect, m
 		b.join(rf)
 	}
 	if fx.Preset != nil {
-		src := l.effectSource(box)
+		src := l.effectSource(mem, box)
 		for _, pm := range officefx.PresetMaps(src, fx.Preset) {
 			b.add(src.Content, mulMatrix(m, pm), 0)
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -738,7 +739,7 @@ func (d *document) vectorShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeS
 	ps.Width, ps.Height = css.Pts(max(w, 0.1)), css.Pts(max(h, 0.1))
 	ps.LineHeight = css.Dimension{Kind: css.Normal}
 	pic := &layout.Picture{Width: max(w, 0.1), Height: max(h, 0.1)}
-	pic.Vector = func(_ context.Context, r typeset.Rect) []typeset.Fragment {
+	pic.Vector = func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
 		// The box's least size is the layout's: a line of no height or
 		// no width is drawn level or upright.
 		if w < 0.1 {
@@ -747,7 +748,7 @@ func (d *document) vectorShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeS
 		if h < 0.1 {
 			r.Height = max(h, 0)
 		}
-		return ss.Paint(g, r)
+		return ss.Paint(limits.BudgetFrom(ctx), g, r)
 	}
 	return &layout.Node{Kind: layout.Replaced, Style: ps, Picture: pic}
 }

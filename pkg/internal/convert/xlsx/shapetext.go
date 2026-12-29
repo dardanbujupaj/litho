@@ -722,7 +722,7 @@ func (st *shapeText) drawIn(ctx context.Context, lines []placedLine, pixels *eff
 					end = l.Runs[ri+1].Origin.X
 				}
 				box := typeset.Rect{X: t.Origin.X, Y: y - l.Ascent, Width: max(end-run.Origin.X, 0), Height: l.Ascent + l.Descent}
-				out = append(out, paint.overGlyphs(&outlines, &t, box)...)
+				out = append(out, paint.overGlyphs(limits.BudgetFrom(ctx), &outlines, &t, box)...)
 			}
 		}
 	}
@@ -914,7 +914,7 @@ func (p runPaint) drawEffects(ctx context.Context, ol *text.Outlines, t *typeset
 //     its diagonal (73.88 points); two paragraphs of the run, one shading
 //     a line. The ink box made the top of the H red where Excel prints it
 //     magenta.
-func (p runPaint) overGlyphs(ol *text.Outlines, t *typeset.Text, run typeset.Rect) []typeset.Fragment {
+func (p runPaint) overGlyphs(mem *limits.Budget, ol *text.Outlines, t *typeset.Text, run typeset.Rect) []typeset.Fragment {
 	ops := ol.Run(nil, t)
 	if len(ops) == 0 {
 		return nil
@@ -933,7 +933,7 @@ func (p runPaint) overGlyphs(ol *text.Outlines, t *typeset.Text, run typeset.Rec
 	case p.grad == nil:
 		out = append(out, shape.Stroke(ops, p.line)...)
 	default:
-		out = append(out, shape.GradientStroke(ops, p.line, shape.Paint{Kind: shape.PaintGradient, Stops: p.grad.Stops, Angle: p.grad.Angle, Radial: p.grad.Radial}, box)...)
+		out = append(out, shape.GradientStroke(mem, ops, p.line, shape.Paint{Kind: shape.PaintGradient, Stops: p.grad.Stops, Angle: p.grad.Angle, Radial: p.grad.Radial}, box)...)
 	}
 	return out
 }

@@ -927,7 +927,7 @@ func (r *reader) composite(leaves []leaf, d *sheet.Drawing) *layout.Picture {
 					content = []typeset.Fragment{&typeset.Image{Rect: box, Source: pic.Source}}
 				}
 			} else {
-				content = opaque(l.lit(box).Paint(l.geom, box))
+				content = opaque(l.lit(box).Paint(limits.BudgetFrom(ctx), l.geom, box))
 				// The text sits in the geometry's text rectangle (ECMA-376
 				// Part 1, 20.1.9.22 rect), as LibreOffice lays it out; text
 				// kept upright in a turned shape keeps the outer box, and

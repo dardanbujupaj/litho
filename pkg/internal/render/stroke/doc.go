@@ -20,8 +20,9 @@
 // output holds only MoveTo, LineTo and Close steps.
 //
 // Work is linear in the number of flattened points plus the points of the
-// round joins and caps. An outline is held, so it has a most points, past which
-// [Outline] fails with [ErrTooComplex]. A [Stream] strokes any path without
+// round joins and caps. An outline is held, in the memory of the conversion that
+// makes it ([Outline]) or within the points its caller allows
+// ([OutlineWithin]). A [Stream] strokes any path without
 // holding its outline, for a caller that rasterizes it.
 //
 // Functions in this package keep no state between calls and are safe for

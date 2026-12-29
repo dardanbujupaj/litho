@@ -6,6 +6,8 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
+	"github.com/gotenberg/litho/pkg/internal/render/stroke"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -322,7 +324,10 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 		if numeric.PositiveFinite(st.Width) {
 			// The stroke's outline in the box's coordinates, projected,
 			// thickens and thins with the plane as the camera sees it.
-			line := strokeOutline(transformOps(v.Ops, m), st.Width*matrixScale(m), st.Cap, st.Join, st.Miter, scaleDash(st.Dash, matrixScale(m)), st.DashPhase*matrixScale(m))
+			line := pr.outline(transformOps(v.Ops, m), stroke.Style{
+				Width: st.Width * matrixScale(m), Cap: stroke.Cap(st.Cap), Join: stroke.Join(st.Join), MiterLimit: st.Miter,
+				Dash: scaleDash(st.Dash, matrixScale(m)), DashPhase: st.DashPhase * matrixScale(m),
+			})
 			if ops := pr.ops2(line, typeset.Identity); len(ops) > 0 {
 				out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: st.Color, Rule: typeset.NonZero}, Parent: v.Parent, Order: v.Order})
 			}
@@ -332,6 +337,21 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 		}
 	}
 	return out
+}
+
+// outline returns the outline of ops stroked with st. One of more points than
+// the projection writes caps it.
+func (pr *projection) outline(ops []typeset.PathOp, st stroke.Style) []typeset.PathOp {
+	if st.MiterLimit == 0 {
+		st.MiterLimit = stroke.DefaultMiterLimit
+	}
+	res, err := strokeOutline(ops, st, func(p geom.Path, tolerance float64) (geom.Path, error) {
+		return stroke.OutlineWithin(p, st, geom.Identity, tolerance, MaxProjectedOps)
+	})
+	if errors.Is(err, stroke.ErrTooComplex) {
+		pr.capped = true
+	}
+	return res
 }
 
 // text returns the run v, in coordinates m maps to the box's, as its
@@ -354,7 +374,7 @@ func (pr *projection) text(v *typeset.Text, m typeset.Matrix) []typeset.Fragment
 		out = append(out, p)
 	}
 	if pen := v.Outline; pen != nil && pen.Color.A > 0 && len(outline) > 0 {
-		line := strokeOutline(transformOps(outline, m), pen.Width*matrixScale(m), typeset.ButtCap, pen.Join, pen.Miter, nil, 0)
+		line := pr.outline(transformOps(outline, m), stroke.Style{Width: pen.Width * matrixScale(m), Cap: stroke.ButtCap, Join: stroke.Join(pen.Join), MiterLimit: pen.Miter})
 		if ops := pr.ops2(line, typeset.Identity); len(ops) > 0 {
 			out = append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: pen.Color, Rule: typeset.NonZero}})
 		}

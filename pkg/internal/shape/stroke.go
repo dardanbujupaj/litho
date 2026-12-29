@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/stroke"
@@ -380,9 +381,10 @@ const strokeTolerance = 1e-4
 // the width, dash, cap and join of l, painted with p over box: the
 // stroke's own outline filled with p, as a gradient line (ECMA-376 Part
 // 1, 20.1.2.2.24 ln with a gradFill) paints. Arrowheads are left out. nil
-// when the stroke paints nothing or its outline cannot be built.
-func GradientStroke(ops []typeset.PathOp, l Line, p Paint, box typeset.Rect) []typeset.Fragment {
-	res := strokeOutline(ops, l.Width, l.Cap, l.Join, stroke.DefaultMiterLimit, l.Dash, 0)
+// when the stroke paints nothing or its outline cannot be built. An outline mem
+// cannot hold refuses it ([stroke.Outline]).
+func GradientStroke(mem *limits.Budget, ops []typeset.PathOp, l Line, p Paint, box typeset.Rect) []typeset.Fragment {
+	res := StrokeOutline(mem, ops, l)
 	if len(res) == 0 {
 		return nil
 	}
@@ -403,18 +405,25 @@ func GradientStroke(ops []typeset.PathOp, l Line, p Paint, box typeset.Rect) []t
 // StrokeOutline returns the outline of ops stroked with the width, dash,
 // cap and join of l, to fill by the nonzero rule, arrowheads and compound
 // bands left out; nil when the stroke paints nothing or its outline
-// cannot be built.
-func StrokeOutline(ops []typeset.PathOp, l Line) []typeset.PathOp {
-	return strokeOutline(ops, l.Width, l.Cap, l.Join, stroke.DefaultMiterLimit, l.Dash, 0)
+// cannot be built. An outline mem cannot hold refuses it ([stroke.Outline]).
+func StrokeOutline(mem *limits.Budget, ops []typeset.PathOp, l Line) []typeset.PathOp {
+	st := stroke.Style{Width: l.Width, Cap: stroke.Cap(l.Cap), Join: stroke.Join(l.Join), MiterLimit: stroke.DefaultMiterLimit, Dash: l.Dash}
+	res, err := strokeOutline(ops, st, func(p geom.Path, tolerance float64) (geom.Path, error) {
+		return stroke.Outline(mem, p, st, geom.Identity, tolerance)
+	})
+	if err != nil {
+		// A refusal stops the conversion, which reports it.
+		return nil
+	}
+	return res
 }
 
-// strokeOutline returns the outline of ops stroked at width with the cap,
-// join, miter limit, dash and dash phase given, to fill by the nonzero
-// rule; nil when the stroke paints nothing or its outline cannot be
-// built.
-func strokeOutline(ops []typeset.PathOp, width float64, lineCap typeset.LineCap, join typeset.LineJoin, miter float64, dash []float64, phase float64) []typeset.PathOp {
-	if len(ops) == 0 || !numeric.PositiveFinite(width) {
-		return nil
+// strokeOutline returns the outline of ops stroked with st, which outline makes
+// within a tolerance, to fill by the nonzero rule; nil when the stroke paints
+// nothing.
+func strokeOutline(ops []typeset.PathOp, st stroke.Style, outline func(p geom.Path, tolerance float64) (geom.Path, error)) ([]typeset.PathOp, error) {
+	if len(ops) == 0 || !numeric.PositiveFinite(st.Width) {
+		return nil, nil
 	}
 	var path geom.Path
 	pt := func(q typeset.Point) geom.Point { return geom.Point{X: q.X, Y: q.Y} }
@@ -436,19 +445,15 @@ func strokeOutline(ops []typeset.PathOp, width float64, lineCap typeset.LineCap,
 			path.Close()
 		}
 	}
-	diag := detmath.Hypot(x1-x0, y1-y0) + width
+	diag := detmath.Hypot(x1-x0, y1-y0) + st.Width
 	if !numeric.PositiveFinite(diag) {
-		return nil
+		return nil, nil
 	}
-	if miter == 0 {
-		miter = stroke.DefaultMiterLimit
-	}
-	st := stroke.Style{Width: width, Cap: stroke.Cap(lineCap), Join: stroke.Join(join), MiterLimit: miter, Dash: dash, DashPhase: phase}
-	out, err := stroke.Outline(path, st, geom.Identity, diag*strokeTolerance)
+	out, err := outline(path, diag*strokeTolerance)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	var res []typeset.PathOp
+	res := make([]typeset.PathOp, 0, len(out.Ops))
 	i := 0
 	next := func() typeset.Point {
 		q := out.Pts[i]
@@ -477,5 +482,5 @@ walk:
 			res = append(res, typeset.PathOp{Kind: typeset.ClosePath})
 		}
 	}
-	return res
+	return res, nil
 }

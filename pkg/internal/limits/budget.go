@@ -521,6 +521,15 @@ func (b *Budget) Held() int64 {
 	return b.held.Load()
 }
 
+// Left returns the bytes the account may still hold, those of the tags it holds
+// ([Budget.ChargeTags]) not counted: the default limit for a nil b.
+func (b *Budget) Left() int64 {
+	if b == nil {
+		return DefaultMaxConvertMemoryBytes
+	}
+	return max(b.limit-b.held.Load(), 0)
+}
+
 // Peak returns the most bytes the account has held at once.
 func (b *Budget) Peak() int64 {
 	if b == nil {

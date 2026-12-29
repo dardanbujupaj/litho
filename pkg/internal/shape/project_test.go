@@ -187,6 +187,14 @@ func TestScene_ProjectRefusesTheViewpoint(t *testing.T) {
 	if !errors.Is(err, ErrProjectionCapped) || len(out) != 1 || len(out[0].(*typeset.Path).Ops) != MaxProjectedOps {
 		t.Errorf("error %v, want ErrProjectionCapped with %d operations", err, MaxProjectedOps)
 	}
+	// So does the outline of a line of too many dashes.
+	line := &typeset.Path{
+		Ops:    []typeset.PathOp{{Kind: typeset.MoveTo}, {Kind: typeset.LineTo, P: [3]typeset.Point{{X: 400}}}},
+		Stroke: &typeset.Stroke{Color: typeset.Black, Width: 1, Dash: []float64{1e-5}},
+	}
+	if _, err := (&Scene{Camera: "perspectiveFront"}).Project([]typeset.Fragment{line}, box, 0, false, false, nil); !errors.Is(err, ErrProjectionCapped) {
+		t.Errorf("a line of 20 million dashes: error %v, want ErrProjectionCapped", err)
+	}
 }
 
 // TestScene_ProjectKeepsDeepGroups projects what lies under a hundred groups.

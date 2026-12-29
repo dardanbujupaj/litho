@@ -7,6 +7,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -204,8 +205,8 @@ func fillAlpha(content []typeset.Fragment) float64 {
 
 // Outlines returns the silhouette of the path p, for [Source.Paths]: its
 // fill by its rule, then its line, whose joins, caps and dashes a shadow
-// repeats.
-func Outlines(p *typeset.Path) []effect.Path {
+// repeats. A line too detailed for mem refuses it ([shape.StrokeOutline]).
+func Outlines(mem *limits.Budget, p *typeset.Path) []effect.Path {
 	var out []effect.Path
 	if p.Fill != nil {
 		rule := effect.NonZero
@@ -215,7 +216,7 @@ func Outlines(p *typeset.Path) []effect.Path {
 		out = append(out, effect.Path{Ops: p.Ops, Rule: rule})
 	}
 	if s := p.Stroke; s != nil {
-		if ops := shape.StrokeOutline(p.Ops, shape.Line{Width: s.Width, Dash: s.Dash, Cap: s.Cap, Join: s.Join}); ops != nil {
+		if ops := shape.StrokeOutline(mem, p.Ops, shape.Line{Width: s.Width, Dash: s.Dash, Cap: s.Cap, Join: s.Join}); ops != nil {
 			return append(out, effect.Path{Ops: ops, Rule: effect.NonZero})
 		}
 		out = append(out, effect.Path{Ops: p.Ops, Width: max(s.Width, 0.1)})

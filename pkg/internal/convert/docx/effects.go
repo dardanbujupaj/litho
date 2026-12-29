@@ -56,7 +56,7 @@ func (d *document) withEffects(pic *layout.Picture, fx *css.OfficeEffects) *layo
 		if len(content) == 0 {
 			return nil
 		}
-		src := &officefx.Source{Paths: silhouette(content, r, pic.Vector == nil), Bounds: r, Content: content}
+		src := &officefx.Source{Paths: silhouette(limits.BudgetFrom(ctx), content, r, pic.Vector == nil), Bounds: r, Content: content}
 		d.effectPixels.Bind(ctx)
 		under, notes, err := officefx.Under(ctx, src, fx, &d.effectPixels)
 		d.effectFailed(notes, err)
@@ -118,7 +118,7 @@ func (d *document) effectFailed(notes officefx.Notes, err error) {
 // points: each filled path by its rule, each stroked one at its width, a
 // group's under its transform; a picture's box r when box is set, the
 // silhouette of a raster picture.
-func silhouette(frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Path {
+func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Path {
 	if box {
 		return []effect.Path{{Ops: ooxml.RectPath(r).Ops}}
 	}
@@ -128,7 +128,7 @@ func silhouette(frags []typeset.Fragment, r typeset.Rect, box bool) []effect.Pat
 		for _, f := range frags {
 			switch v := f.(type) {
 			case *typeset.Path:
-				for _, p := range officefx.Outlines(v) {
+				for _, p := range officefx.Outlines(mem, v) {
 					p.Ops = mapOps(p.Ops, m)
 					out = append(out, p)
 				}

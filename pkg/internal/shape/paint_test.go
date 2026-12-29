@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 func TestPresetDash(t *testing.T) {
@@ -244,7 +246,7 @@ func TestFill_RectGradient(t *testing.T) {
 func TestGradientStroke(t *testing.T) {
 	ops := []typeset.PathOp{{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: 0, Y: 10}}}, {Kind: typeset.LineTo, P: [3]typeset.Point{{X: 100, Y: 10}}}}
 	stops := []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 1}}, {Offset: 1, Color: typeset.Color{B: 1, A: 1}}}
-	frags := GradientStroke(ops, Line{Width: 4}, Paint{Kind: PaintGradient, Stops: stops}, typeset.Rect{Width: 100, Height: 20})
+	frags := GradientStroke(nil, ops, Line{Width: 4}, Paint{Kind: PaintGradient, Stops: stops}, typeset.Rect{Width: 100, Height: 20})
 	if len(frags) != 1 {
 		t.Fatalf("%d fragments", len(frags))
 	}
@@ -261,7 +263,7 @@ func TestGradientStroke(t *testing.T) {
 	if math.Abs(y0-8) > 1e-6 || math.Abs(y1-12) > 1e-6 {
 		t.Errorf("outline spans y %v..%v, want 8..12", y0, y1)
 	}
-	if GradientStroke(ops, Line{}, Paint{}, typeset.Rect{}) != nil {
+	if GradientStroke(nil, ops, Line{}, Paint{}, typeset.Rect{}) != nil {
 		t.Error("a line of no width painted")
 	}
 }
@@ -301,5 +303,22 @@ func TestFill_UprightPicture(t *testing.T) {
 				t.Errorf("%+v: turned back", p)
 			}
 		}
+	}
+}
+
+// TestGradientStrokeOfManyDashes checks that a gradient line of 840,000 dashes,
+// whose outline takes 4.2 million points, is painted with its gradient.
+func TestGradientStrokeOfManyDashes(t *testing.T) {
+	const dashes = 840_000
+	ops := []typeset.PathOp{{Kind: typeset.MoveTo}, {Kind: typeset.LineTo, P: [3]typeset.Point{{X: 2 * dashes}}}}
+	stops := []typeset.ColorStop{{Offset: 0, Color: typeset.Color{R: 1, A: 1}}, {Offset: 1, Color: typeset.Color{B: 1, A: 1}}}
+	_, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	frags := GradientStroke(mem, ops, Line{Width: 1, Dash: []float64{1}}, Paint{Kind: PaintGradient, Stops: stops}, typeset.Rect{Width: 2 * dashes, Height: 1})
+	if len(frags) != 1 || mem.Err() != nil {
+		t.Fatalf("%d fragments, %v", len(frags), mem.Err())
+	}
+	if n := len(frags[0].(*typeset.Path).Ops); n <= 1<<22 {
+		t.Errorf("%d operations, want more than %d", n, 1<<22)
 	}
 }

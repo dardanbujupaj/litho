@@ -99,7 +99,7 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 //     purple at the top and bottom; its 12-point ltUpDiag line, black on
 //     yellow, prints the preset's diagonal hatch along the rectangle.
 func (b *builder) paintedStroke(f *Fill, ops []typeset.PathOp, sl shape.Line) []typeset.Fragment {
-	outline := shape.StrokeOutline(ops, sl)
+	outline := shape.StrokeOutline(b.mem, ops, sl)
 	if len(outline) == 0 {
 		return nil
 	}

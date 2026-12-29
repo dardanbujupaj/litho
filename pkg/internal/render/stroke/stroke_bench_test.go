@@ -47,7 +47,7 @@ func benchOutline(b *testing.B, p geom.Path, s Style) {
 	b.Helper()
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := Outline(p, s, pageCTM, DefaultTolerance); err != nil {
+		if _, err := Outline(nil, p, s, pageCTM, DefaultTolerance); err != nil {
 			b.Fatal(err)
 		}
 	}
