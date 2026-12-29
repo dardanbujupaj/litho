@@ -1,5 +1,7 @@
 package dct
 
+import "encoding/binary"
+
 // bitReader reads the entropy-coded data of a scan (ITU-T T.81, F.1.2.3):
 // bytes where 0xFF is followed by a stuffed 0x00, up to the next marker.
 // From that marker on, or past the end of the data, it reads zero bits and
@@ -20,6 +22,20 @@ type bitReader struct {
 
 // fill tops acc up to more than 24 bits.
 func (r *bitReader) fill() {
+	// Four bytes with no 0xFF among them are data as they stand: take in one
+	// step those the loop below would take one by one. A stopped reader is at
+	// a 0xFF or at the end, so it never passes here.
+	if r.n <= 24 && r.pos <= len(r.data)-4 {
+		w := binary.BigEndian.Uint32(r.data[r.pos:])
+		// The usual test for a zero byte, on the complement of w.
+		if (^w-0x01010101)&w&0x80808080 == 0 {
+			k := (32 - r.n) >> 3
+			r.acc |= w >> (32 - 8*k) << (32 - 8*k) >> r.n
+			r.pos += k
+			r.n += 8 * k
+			return
+		}
+	}
 	for r.n <= 24 {
 		var b byte
 		switch {

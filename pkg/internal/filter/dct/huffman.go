@@ -10,6 +10,33 @@ type huffman struct {
 	minCode, maxCode [maxCodeLength + 1]int
 	valPtr           [maxCodeLength + 1]int
 	values           []byte
+	// look is nil until the first decode builds it: a file may define
+	// thousands of tables it never reads a symbol with.
+	look *lookTable
+}
+
+// lookBits is the longest code one look in a [lookTable] resolves. Nine
+// covers the frequent codes and keeps the table at 1 KiB.
+const lookBits = 9
+
+// lookTable gives, for each value of the next lookBits bits, the length of
+// the code they start with in the high byte and its value in the low one, or
+// 0 when they start no code of at most lookBits bits.
+type lookTable [1 << lookBits]uint16
+
+// buildLook fills the lookahead table from the codes of up to lookBits bits.
+func (h *huffman) buildLook() {
+	h.look = new(lookTable)
+	for l := 1; l <= lookBits; l++ {
+		for code := h.minCode[l]; code <= h.maxCode[l]; code++ {
+			// Every value that starts with the code, whatever follows it.
+			entry := uint16(l<<8) | uint16(h.values[h.valPtr[l]+code-h.minCode[l]])
+			span := h.look[code<<(lookBits-l) : (code+1)<<(lookBits-l)]
+			for i := range span {
+				span[i] = entry
+			}
+		}
+	}
 }
 
 // newHuffman builds a table from the BITS counts and HUFFVAL list of a DHT
@@ -45,10 +72,52 @@ func newHuffman(counts [16]byte, values []byte) (*huffman, error) {
 	return h, nil
 }
 
+// next returns the value of the code that acc starts with, a reader's n bits
+// read ahead with zeros below them, and the code's length, or a length of 0
+// when the code is longer than n or than lookBits, or there is none.
+func (h *huffman) next(acc uint32, n int) (byte, int) {
+	if h.look == nil {
+		h.buildLook()
+	}
+	// A code that ends within the n bits is the data's, whatever follows them.
+	e := h.look[acc>>(32-lookBits)]
+	if size := int(e >> 8); size <= n {
+		return byte(e), size //nolint:gosec // The low byte is the value.
+	}
+	return 0, 0
+}
+
 // decode reads one value (T.81, F.2.2.3, DECODE).
 func (h *huffman) decode(r *bitReader) (byte, error) {
-	code := 0
-	for l := 1; l <= maxCodeLength; l++ {
+	if v, size := h.next(r.acc, r.n); size != 0 {
+		r.acc <<= size
+		r.n -= size
+		return v, nil
+	}
+	return h.decodeLong(r)
+}
+
+// decodeLong reads a value decode did not find among the bits held: its code
+// is longer than they are, or than lookBits, or there is none.
+func (h *huffman) decodeLong(r *bitReader) (byte, error) {
+	// The code takes every bit held, up to lookBits of them.
+	k := min(r.n, lookBits)
+	code := int(r.acc >> (32 - k)) // fits int: at most lookBits bits
+	r.acc <<= k
+	r.n -= k
+	if k < lookBits {
+		// Fill only now, with no bit held, so the reader stops where reading
+		// bit by bit stops it: restart continues from there when the data
+		// holds no marker.
+		r.fill()
+		e := h.look[code<<(lookBits-k)|int(r.acc>>(32-lookBits+k))] // fits int: fewer than lookBits bits
+		if size := int(e >> 8); size != 0 {
+			r.acc <<= size - k
+			r.n -= size - k
+			return byte(e), nil //nolint:gosec // The low byte is the value.
+		}
+	}
+	for l := k + 1; l <= maxCodeLength; l++ {
 		code = code<<1 | r.bit()
 		if h.maxCode[l] >= 0 && code <= h.maxCode[l] {
 			return h.values[h.valPtr[l]+code-h.minCode[l]], nil
