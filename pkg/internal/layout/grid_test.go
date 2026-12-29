@@ -353,6 +353,81 @@ func TestGrid_RowsMoveToNextPage(t *testing.T) {
 	}
 }
 
+// TestStretchedItem_GrowsAtPageCuts locks how a container stretched to its
+// area or its line follows the rows the page cuts push down, and what comes
+// after it follows in turn.
+//
+// # Corpus evidence
+//
+//   - wpt: css-break/grid/grid-item-fragmentation-018,
+//     css-break/table/inside-flex-001 and
+//     css-break/flexbox/nested-flex-item-expansion-in-mulicol draw their
+//     references only when the container grows.
+//   - probe, html: Chromium 156 (gotenberg/gotenberg:9.12.0) grows neither
+//     the line of a grid or a column that has room left beside a taller
+//     item, nor a grid of a set height, nor one past its max-height.
+//   - probe, html: Chromium 156 keeps the height of the grid across rows and
+//     of the one in a fixed row, and prints what follows over the last row.
+func TestStretchedItem_GrowsAtPageCuts(t *testing.T) {
+	t.Parallel()
+	avoid := func(s *css.Style) { s.BreakInside = css.InsideAvoid }
+	maxH := func(v float64) func(*css.Style) { return func(s *css.Style) { s.MaxHeight = css.Pts(px(v)) } }
+	start := func(s *css.Style) { s.AlignContent = css.BoxStart }
+	// Four rows of 40px below a header of 30px, on pages of 100px: they
+	// take 160px, and 210px once the cuts push the second row down by 30px
+	// and the fourth by 20px.
+	rows := func(mods ...func(*css.Style)) *Node {
+		return el(gridBox(mods...), item(auto, 40, avoid), item(auto, 40, avoid), item(auto, 40, avoid), item(auto, 40, avoid))
+	}
+	head := func() *Node { return item(auto, 30) }
+	fill := flexF(1, 1, 0)
+	rowsTable := func() *Node {
+		var trs []*Node
+		for range 4 {
+			c := td(mods(height(40)), "")
+			trs = append(trs, tr(mods(avoid), c))
+		}
+		return table(nil, trs...)
+	}
+	tests := []struct {
+		name string
+		root *Node
+		// want is the height of the outer container.
+		want float64
+	}{
+		{"grid in a grid", el(gridBox(), head(), rows()), 240},
+		{"flex container in a grid", el(gridBox(), head(), el(flexBox(), rows(fill))), 240},
+		{"table in a grid", el(gridBox(), head(), rowsTable()), 240},
+		{"grid in a line", el(flexBox(), rows(fill, margin(30, 0, 0, 0)), item(10, 10)), 240},
+		{"grid in a column", el(flexBox(dir(css.FlexColumn)), head(), rows(fill)), 240},
+		{"grid across rows", el(gridBox(), rows(gridAt(1, 3, 1, 2), margin(30, 0, 0, 0)), item(auto, auto, gridAt(1, 2, 2, 3)), item(auto, auto, gridAt(2, 3, 2, 3))), 240},
+		{"grid in a fixed row", el(gridBox(rowsT(tpx(30), tpx(160))), head(), rows()), 240},
+		{"grid of a ratio", el(gridBox(), head(), rows(width(80), ratio(2, 1))), 240},
+		{"three deep", el(gridBox(), head(), el(gridBox(), el(gridBox(), rows()))), 240},
+
+		{"height of the item", el(gridBox(), head(), rows(height(160))), 190},
+		{"max-height of the item", el(gridBox(), head(), rows(maxH(180))), 210},
+		{"height of the line", el(flexBox(height(190)), rows(fill, margin(30, 0, 0, 0))), 190},
+		{"height of the column", el(flexBox(dir(css.FlexColumn), height(190)), head(), rows(fill)), 190},
+		{"column beside a taller item", el(gridBox(cols(tfr(1), tfr(1))), el(flexBox(dir(css.FlexColumn), margin(30, 0, 0, 0)), item(auto, 40, avoid), item(auto, 40, avoid)), item(auto, 170)), 170},
+		{"grid beside a taller item", el(gridBox(cols(tfr(1), tfr(1))), rows(start, margin(30, 0, 0, 0)), item(auto, 270)), 270},
+		{"no cut", el(gridBox(), item(auto, 10), el(gridBox(), item(auto, 40, avoid), item(auto, 40, avoid))), 90},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			body := kid(t, boxes(t, doc(tt.root, item(auto, 10)), page(100, 100)), 0)
+			outer, after := rect(kid(t, body, 0)), rect(kid(t, body, 1))
+			if outer[3] != tt.want {
+				t.Errorf("height = %v, want %v", outer[3], tt.want)
+			}
+			if after[1] < outer[1]+outer[3] {
+				t.Errorf("the block after starts at %v, above the bottom at %v", after[1], outer[1]+outer[3])
+			}
+		})
+	}
+}
+
 func TestGrid_Draw(t *testing.T) {
 	t.Parallel()
 	root := doc(el(gridBox(cols(tpx(2), tfr(1)), rowsT(tpx(2), tpx(2)), width(6), gaps(0, 0)),

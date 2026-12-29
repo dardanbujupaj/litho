@@ -951,7 +951,9 @@ func (l *gridLayout) place(top float64, colPos, rowPos []float64) float64 {
 				bottoms[it] = l.put(it, rowTop)
 			}
 		}
-		// The row grows to hold the items ending in it as laid out.
+		// The row grows to hold the items ending in it as laid out. CSS
+		// Grid 2, 13.1 keeps the size of a fixed row and of one an item
+		// spans: the rows below would print over the item's content.
 		rowBottom := top + rows[r].start + rows[r].base + shift
 		grow := 0.0
 		for _, it := range endRow[r] {
@@ -1161,8 +1163,8 @@ func (l *gridLayout) put(it *gitem, rowTop float64) float64 {
 	case k.kind == kindReplaced:
 		pl.put(k, x, y, w, h, true)
 	case hSet || stretch && dependsOnHeight(k):
-		pl.put(k, x, y, w, h, true)
-		k.h = h
+		// A height the ratio gives is not set: it grows as a stretched one.
+		k.h = h + pl.putGrowing(k, x, y, w, h)
 	default:
 		// Laid out at its content height in the containing block it was
 		// measured in, a layout off the page cuts moves into place; the

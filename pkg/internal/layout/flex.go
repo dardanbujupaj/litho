@@ -1398,6 +1398,23 @@ func (p *placement) put(k *box, x, y, w, h float64, hDef bool) float64 {
 	return h0
 }
 
+// putGrowing lays the item k out as [placement.put] does at the height h its
+// container gave it, and returns how much taller than h the page cuts make
+// its box: by the height its content reaches across the cuts past h, or past
+// the height it reaches off them when that is greater, up to its max-height
+// (CSS Fragmentation 3, 5.3). An item whose height is set does not grow.
+func (p *placement) putGrowing(k *box, x, y, w, h float64) float64 {
+	e := p.e
+	_, set := specHeight(k, k.st.Height, p.pcb)
+	if set || k.kind == kindReplaced || !e.paginating() || e.pageOf(y) == e.pageOf(y+h+vEdges(k)-metricSlack) {
+		p.put(k, x, y, w, h, true)
+		return 0
+	}
+	whole := e.measureItem(p.fd, &fitem{b: k}, w, h, true, p.pcb, x, y).h
+	grow := max(p.put(k, x, y, w, h, true)-max(whole, h), 0)
+	return max(constrainHeight(k, h+grow, p.pcb)-h, 0)
+}
+
 // rows lays out the lines of a row container top down and returns the
 // bottom of its content. A line moves to the next page when a forced
 // break precedes it or when one of its items cannot start on the page
@@ -1469,7 +1486,8 @@ func (p *placement) rowLine(ln *flexLine, lineTop float64) float64 {
 		case it.crossSet:
 			p.put(k, x, y, it.target, it.cross, true)
 		case it.stretch && (dependsOnHeight(k) || k.kind == kindReplaced):
-			p.put(k, x, y, it.target, it.cross, true)
+			own[i] = p.putGrowing(k, x, y, it.target, it.cross)
+			grow = max(grow, own[i])
 		default:
 			got := p.put(k, x, y, it.target, 0, false)
 			if it.cross+eps >= it.m.h && got > it.m.h+eps {
@@ -1545,7 +1563,11 @@ func (p *placement) columns(lines []*flexLine) float64 {
 			shift += grow
 			prev = it
 		}
-		bottom = max(bottom, p.top+p.innerMain+shift)
+		if prev != nil {
+			// The room left below the last item takes the growth first.
+			end := p.mainPhys(prev.mpos, prev.outerMain()) + prev.outerMain()
+			bottom = max(bottom, p.top+min(end, p.innerMain)+shift)
+		}
 	}
 	return bottom
 }
@@ -1555,8 +1577,8 @@ func (p *placement) columns(lines []*flexLine) float64 {
 func (p *placement) columnItem(it *fitem, x, y float64) float64 {
 	k := it.b
 	if k.kind == kindReplaced || dependsOnHeight(k) && (p.mainDef || k.tpart == partWrapper || definiteBasis(k)) {
-		p.put(k, x, y, it.cross, it.target, true)
-		k.h = it.target
+		grow := p.putGrowing(k, x, y, it.cross, it.target)
+		k.h = it.target + grow
 		if k.tpart == partWrapper && k.tdata != nil && len(k.kids) == 1 {
 			// A table without rows takes no height of its own: as the
 			// wrapper's sole content it fills the item's main size.
@@ -1564,7 +1586,7 @@ func (p *placement) columnItem(it *fitem, x, y float64) float64 {
 				t.h = max(k.h-vEdges(t), 0)
 			}
 		}
-		return 0
+		return grow
 	}
 	got := p.put(k, x, y, it.cross, 0, false)
 	ref := got
