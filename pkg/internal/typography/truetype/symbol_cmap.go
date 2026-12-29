@@ -169,9 +169,40 @@ func visitSymbolSubtable(ctx context.Context, sub []byte, visit codeVisitor) err
 	return nil
 }
 
-// visitFormat4 gives visit the entries of a Format 4 subtable. It mirrors
-// [parseCmapFormat4]'s segment arithmetic but keeps the native code → GID
-// direction.
+// codeBudget is how many codes the segments still to read of a cmap subtable
+// may cover. The segments of a format 4 subtable and the groups of a format 12
+// one are sorted and do not overlap (OpenType specification, cmap table), so
+// together they cover each Unicode code point once at most. A bound of the
+// format, doing anti-DoS duty: each segment takes a few bytes to cover them
+// all. It bounds the total alone, so a font whose segments are out of order or
+// overlap a little still reads.
+//
+// # Corpus evidence
+//
+//   - All corpora: of 9,210 distinct cmap tables, two hold format 4 segments
+//     that overlap, by three codes and by two (pdfjs issue17061.pdf and
+//     issue3025.pdf). None is out of order, and none covers more codes than
+//     Unicode has.
+type codeBudget uint32
+
+// newCodeBudget returns the budget of a whole subtable.
+func newCodeBudget() codeBudget { return maxUnicodeCodePoint + 1 }
+
+// take spends the codes from start to end, end at most the last Unicode code
+// point, and fails when fewer are left. A reversed segment covers none.
+func (b *codeBudget) take(start, end uint32) error {
+	if start > end {
+		return nil
+	}
+	n := codeBudget(end - start + 1)
+	if n > *b {
+		return fmt.Errorf("%w: the segments of a cmap subtable cover more codes than Unicode has", ErrInvalidFont)
+	}
+	*b -= n
+	return nil
+}
+
+// visitFormat4 gives visit the entries of a Format 4 subtable.
 func visitFormat4(ctx context.Context, data []byte, visit codeVisitor) error {
 	if len(data) < 14 { // fixed header size
 		return fmt.Errorf("%w: format 4 header too short", ErrInvalidFont)
@@ -186,6 +217,7 @@ func visitFormat4(ctx context.Context, data []byte, visit codeVisitor) error {
 	idDeltaOff := startCountOff + segCount*2
 	idRangeOffsetOff := idDeltaOff + segCount*2
 
+	budget := newCodeBudget()
 	for i := range segCount {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -198,6 +230,9 @@ func visitFormat4(ctx context.Context, data []byte, visit codeVisitor) error {
 		if startCode == 0xFFFF {
 			break
 		}
+		if err := budget.take(uint32(startCode), uint32(endCode)); err != nil {
+			return err
+		}
 		for code := uint32(startCode); code <= uint32(endCode); code++ {
 			if (code-uint32(startCode))%cmapCtxCheckEvery == 0 {
 				if err := ctx.Err(); err != nil {
@@ -208,6 +243,8 @@ func visitFormat4(ctx context.Context, data []byte, visit codeVisitor) error {
 			if rangeOff == 0 {
 				gid = uint16(int32(code) + int32(idDelta)) //nolint:gosec // spec: modular arithmetic
 			} else {
+				// Counted in glyph IDs from the start of the idRangeOffset
+				// array, since the offset counts from its own entry.
 				glyphIdx := int(rangeOff)/2 + intconv.Clamp(code) - int(startCode) + i
 				byteOff := idRangeOffsetOff + glyphIdx*2
 				if byteOff+2 > len(data) {

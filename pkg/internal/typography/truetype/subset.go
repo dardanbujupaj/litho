@@ -405,11 +405,15 @@ func visitFormat12(ctx context.Context, sub []byte, visit codeVisitor) error {
 	if numGroups < 0 || numGroups > (len(sub)-16)/12 {
 		return fmt.Errorf("%w: format 12 groups truncated", ErrInvalidFont)
 	}
+	budget := newCodeBudget()
 	for i := range numGroups {
 		g := sub[16+12*i:]
 		start := binary.BigEndian.Uint32(g[0:4])
 		end := min(binary.BigEndian.Uint32(g[4:8]), maxUnicodeCodePoint)
 		startGID := binary.BigEndian.Uint32(g[8:12])
+		if err := budget.take(start, end); err != nil {
+			return err
+		}
 		for code := start; code <= end; code++ {
 			if (code-start)%cmapCtxCheckEvery == 0 {
 				if err := ctx.Err(); err != nil {

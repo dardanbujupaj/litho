@@ -298,7 +298,7 @@ func SubtableCodeToGID(ctx context.Context, data []byte, st CmapSubtable) (map[u
 // for a caller that needs a few of the codes. A subtable that maps a code twice
 // gives it twice, and the later glyph stands. It returns the errors
 // [SubtableCodeToGID] returns, after some of the calls to visit when ctx is
-// done during the read.
+// done during the read or the segments cover more codes than Unicode has.
 func VisitSubtable(ctx context.Context, data []byte, st CmapSubtable, visit func(code uint32, gid uint16)) error {
 	records, err := ParseTableDirectory(data)
 	if err != nil {
@@ -464,72 +464,17 @@ func parseCmapFormat6(data []byte) (map[uint16]rune, error) {
 }
 
 // parseCmapFormat4 decodes a Format 4 "Segment mapping to delta values" subtable.
-// This maps BMP character codes (U+0000–U+FFFF) to glyph IDs.
+// This maps BMP character codes (U+0000–U+FFFF) to glyph IDs. A glyph several
+// codes share keeps the first of them.
 func parseCmapFormat4(ctx context.Context, data []byte) (map[uint16]rune, error) {
-	if len(data) < 14 {
-		return nil, fmt.Errorf("%w: format 4 header too short", ErrInvalidFont)
-	}
-
-	segCount := int(binary.BigEndian.Uint16(data[6:8])) / 2
-	headerLen := 14 + segCount*8 + 2 // +2 for reservedPad
-	if len(data) < headerLen {
-		return nil, fmt.Errorf("%w: format 4 data truncated", ErrInvalidFont)
-	}
-
-	// Arrays start after the fixed header (14 bytes).
-	endCountOff := 14
-	// +2 for reservedPad after endCount array
-	startCountOff := endCountOff + segCount*2 + 2
-	idDeltaOff := startCountOff + segCount*2
-	idRangeOffsetOff := idDeltaOff + segCount*2
-
 	result := make(map[uint16]rune)
-
-	for i := range segCount {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	if err := visitFormat4(ctx, data, func(code uint32, gid uint16) {
+		if _, exists := result[gid]; !exists {
+			result[gid] = rune(code) //nolint:gosec // BMP code point fits in int32
 		}
-		endCode := binary.BigEndian.Uint16(data[endCountOff+i*2 : endCountOff+i*2+2])
-		startCode := binary.BigEndian.Uint16(data[startCountOff+i*2 : startCountOff+i*2+2])
-		idDelta := int16(binary.BigEndian.Uint16(data[idDeltaOff+i*2 : idDeltaOff+i*2+2])) //nolint:gosec // TrueType spec: delta is signed
-		rangeOff := binary.BigEndian.Uint16(data[idRangeOffsetOff+i*2 : idRangeOffsetOff+i*2+2])
-
-		if startCode == 0xFFFF {
-			break
-		}
-
-		for code := uint32(startCode); code <= uint32(endCode); code++ {
-			if (code-uint32(startCode))%cmapCtxCheckEvery == 0 {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-			}
-			var gid uint16
-			if rangeOff == 0 {
-				gid = uint16(int32(code) + int32(idDelta)) //nolint:gosec // TrueType spec: modular arithmetic
-			} else {
-				// Index into glyphIdArray:
-				// rangeOff/2 + (code - startCode) + &idRangeOffset[i] - &idRangeOffset[0]
-				glyphIdx := int(rangeOff)/2 + intconv.Clamp(code) - int(startCode) + i
-				byteOff := idRangeOffsetOff + glyphIdx*2
-				if byteOff+2 > len(data) {
-					continue
-				}
-				gid = binary.BigEndian.Uint16(data[byteOff : byteOff+2])
-				if gid != 0 {
-					gid = uint16(int32(gid) + int32(idDelta)) //nolint:gosec // TrueType spec: modular arithmetic
-				}
-			}
-
-			if gid != 0 {
-				// Map GID → Unicode code point. Only store first mapping per GID.
-				if _, exists := result[gid]; !exists {
-					result[gid] = rune(code) //nolint:gosec // BMP code point fits in int32
-				}
-			}
-		}
+	}); err != nil {
+		return nil, err
 	}
-
 	return result, nil
 }
 
@@ -546,6 +491,7 @@ func parseCmapFormat12(ctx context.Context, data []byte) (map[uint16]rune, error
 	}
 
 	result := make(map[uint16]rune)
+	budget := newCodeBudget()
 
 	for i := range numGroups {
 		if err := ctx.Err(); err != nil {
@@ -565,6 +511,9 @@ func parseCmapFormat12(ctx context.Context, data []byte) (map[uint16]rune, error
 		}
 		if endCharCode > maxUnicodeCodePoint {
 			endCharCode = maxUnicodeCodePoint
+		}
+		if err := budget.take(startCharCode, endCharCode); err != nil {
+			return nil, err
 		}
 
 		for code := startCharCode; code <= endCharCode; code++ {
