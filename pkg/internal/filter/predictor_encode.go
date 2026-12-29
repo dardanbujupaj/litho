@@ -82,6 +82,12 @@ func predictorRowBytes(n, colors, bpc, columns int) (int, error) {
 	return rowBytes, nil
 }
 
+// predictBlock is how many bytes of a row a filter covers between two looks
+// at its score. It is at least the 64 bytes of the widest pixel,
+// maxPredictorColors at 16 bits, so only a row's first block holds bytes
+// with no left neighbour.
+const predictBlock = 256
+
 // writePNGPredicted writes the predicted rows of data, whose layout
 // predictorRowBytes checked, to w.
 func writePNGPredicted(w io.Writer, data []byte, colors, bpc, rowBytes int) error {
@@ -119,10 +125,20 @@ func newRowPredictor(colors, bpc, rowBytes int) *rowPredictor {
 // write writes to w the row cur, whose previous row is prev, through the
 // filter whose output has the least score.
 func (p *rowPredictor) write(w io.Writer, cur, prev []byte) error {
-	best, bestScore := 0, -1
+	best := 0
+	// 64 bits: the score of a row of 16 MiB passes a 32-bit int.
+	bestScore := int64(math.MaxInt64)
 	for ft := range p.candidates {
-		score := predictRow(p.candidates[ft][1:], cur, prev, p.bpp, byte(ft)) //nolint:gosec // ft ranges over the five PNG filter types.
-		if bestScore < 0 || score < bestScore {
+		dst := p.candidates[ft][1:]
+		score := int64(0)
+		// The score only grows, and ties go to the lowest type: a filter
+		// that reaches the best score is not chosen, and stops there.
+		for lo := 0; lo < len(cur) && score < bestScore; {
+			hi := lo + min(len(cur)-lo, predictBlock)
+			score += int64(predictSpan(dst, cur, prev, lo, hi, p.bpp, byte(ft))) //nolint:gosec // ft ranges over the five PNG filter types.
+			lo = hi
+		}
+		if score < bestScore {
 			best, bestScore = ft, score
 		}
 	}
@@ -202,58 +218,71 @@ func (pw *PNGPredictorWriter) Close() error {
 	return nil
 }
 
-// predictRow writes into dst the PNG filter ft applied to cur, whose previous
-// row is prev and whose samples are bpp bytes apart, and returns the sum of
-// the absolute values of dst as signed bytes. It is the inverse of the cases
-// of unpredictPNGRow. Each filter runs a loop of its own, split where the
-// left neighbour starts, since this loop is the cost of the prediction.
-func predictRow(dst, cur, prev []byte, bpp int, ft byte) int {
-	n := len(cur)
-	head := min(bpp, n)
-	dst, prev = dst[:n], prev[:n]
+// predictSpan writes into dst[lo:hi] the PNG filter ft applied to
+// cur[lo:hi], a part of the row cur whose previous row is prev and whose
+// samples are bpp bytes apart, and returns the sum of the absolute values of
+// those bytes as signed bytes. lo is 0 or at least bpp, and hi at least bpp.
+// It is the inverse of the cases of unpredictPNGRow. Each filter runs a loop
+// of its own, since this loop is the cost of the prediction, over slices of
+// one length, which need no bounds checks.
+func predictSpan(dst, cur, prev []byte, lo, hi, bpp int, ft byte) int {
+	// The bytes from head on have a left neighbour.
+	head := max(lo, bpp)
 	score := 0
 	switch ft {
 	case 0:
-		for i, c := range cur {
-			dst[i] = c
+		x := cur[lo:hi]
+		out := dst[lo:hi][:len(x)]
+		for i, c := range x {
+			out[i] = c
 			score += absInt8(c)
 		}
 	case 1:
-		for i := range head {
+		for i := lo; i < head; i++ {
 			dst[i] = cur[i]
 			score += absInt8(cur[i])
 		}
-		for i := head; i < n; i++ {
-			d := cur[i] - cur[i-bpp]
-			dst[i] = d
+		x := cur[head:hi]
+		out, left := dst[head:hi][:len(x)], cur[head-bpp:][:len(x)]
+		for i, c := range x {
+			d := c - left[i]
+			out[i] = d
 			score += absInt8(d)
 		}
 	case 2:
-		for i, c := range cur {
-			d := c - prev[i]
-			dst[i] = d
+		x := cur[lo:hi]
+		out, up := dst[lo:hi][:len(x)], prev[lo:hi][:len(x)]
+		for i, c := range x {
+			d := c - up[i]
+			out[i] = d
 			score += absInt8(d)
 		}
 	case 3:
-		for i := range head {
+		for i := lo; i < head; i++ {
 			d := cur[i] - prev[i]/2
 			dst[i] = d
 			score += absInt8(d)
 		}
-		for i := head; i < n; i++ {
-			d := cur[i] - byte((int(cur[i-bpp])+int(prev[i]))/2) //nolint:gosec // the average of two bytes is a byte.
-			dst[i] = d
+		x := cur[head:hi]
+		out, left := dst[head:hi][:len(x)], cur[head-bpp:][:len(x)]
+		up := prev[head:hi][:len(x)]
+		for i, c := range x {
+			d := c - byte((uint(left[i])+uint(up[i]))/2) //nolint:gosec // the average of two bytes is a byte.
+			out[i] = d
 			score += absInt8(d)
 		}
 	default:
-		for i := range head {
+		for i := lo; i < head; i++ {
 			d := cur[i] - paethPredictor(0, prev[i], 0)
 			dst[i] = d
 			score += absInt8(d)
 		}
-		for i := head; i < n; i++ {
-			d := cur[i] - paethPredictor(cur[i-bpp], prev[i], prev[i-bpp])
-			dst[i] = d
+		x := cur[head:hi]
+		out, left := dst[head:hi][:len(x)], cur[head-bpp:][:len(x)]
+		up, upLeft := prev[head:hi][:len(x)], prev[head-bpp:][:len(x)]
+		for i, c := range x {
+			d := c - paethPredictor(left[i], up[i], upLeft[i])
+			out[i] = d
 			score += absInt8(d)
 		}
 	}

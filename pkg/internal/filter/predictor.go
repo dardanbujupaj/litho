@@ -146,6 +146,7 @@ func applyPNGPredictor(data []byte, params *predictorParams) ([]byte, error) {
 		return nil, fmt.Errorf("%w: rows of %d columns of %d colors past the platform's int", ErrUnsupportedPredictor, params.Columns, params.Colors)
 	}
 	result := make([]byte, size)
+	// The row above the first one is all zeros.
 	prevRow := make([]byte, rowBytes)
 
 	for row := range numRows {
@@ -156,22 +157,20 @@ func applyPNGPredictor(data []byte, params *predictorParams) ([]byte, error) {
 
 		filterType := data[srcOff]
 		srcRow := data[srcOff+1:]
-		if len(srcRow) < rowBytes {
-			// Truncated final row: copy what remains.
-			srcRow = append(srcRow, make([]byte, rowBytes-len(srcRow))...)
-		}
+		// A partial final row is reversed over the samples it holds: no
+		// filter reads to the right of the sample it writes.
+		n := min(len(srcRow), rowBytes)
 
 		dstOff := row * rowBytes
-		curRow := result[dstOff : dstOff+rowBytes]
+		curRow := result[dstOff : dstOff+n]
 
-		unpredictPNGRow(curRow, srcRow[:rowBytes], prevRow, bytesPerPixel, filterType)
+		unpredictPNGRow(curRow, srcRow[:n], prevRow[:n], bytesPerPixel, filterType)
 
-		copy(prevRow, curRow)
+		prevRow = curRow
 	}
 
 	if tail > 0 {
-		// The partial row was reversed over zero padding; only the samples
-		// the data holds are output.
+		// Only the samples the data holds are output.
 		result = result[:(numRows-1)*rowBytes+tail] // fits int: numRows-1 whole rows of stride > rowBytes lie within len(data)
 	}
 	return result, nil
@@ -181,68 +180,67 @@ func applyPNGPredictor(data []byte, params *predictorParams) ([]byte, error) {
 // filter filterType, whose previous row is prevRow and whose samples are
 // bytesPerPixel bytes apart. curRow, srcRow and prevRow have the same
 // length. An unknown filter type reads as None.
+//
+// The filters that read a left neighbour run one byte of the pixel at a time
+// along the row, holding that neighbour: read back from curRow, each byte
+// waits for it to be stored, and these loops are the cost of the decoding.
+// Their index is compared unsigned, so that a step past a 32-bit int ends
+// them.
 func unpredictPNGRow(curRow, srcRow, prevRow []byte, bytesPerPixel int, filterType byte) {
-	rowBytes := len(curRow)
-	switch filterType {
-	case 0: // None
-		copy(curRow, srcRow[:rowBytes])
+	n := len(curRow)
+	srcRow, prevRow = srcRow[:n], prevRow[:n]
+	step := min(bytesPerPixel, n)
 
+	switch filterType {
 	case 1: // Sub
-		for i := range rowBytes {
+		for first := range step {
 			left := byte(0)
-			if i >= bytesPerPixel {
-				left = curRow[i-bytesPerPixel]
+			for i := first; uint(i) < uint(n); i += step {
+				left += srcRow[i]
+				curRow[i] = left
 			}
-			curRow[i] = srcRow[i] + left
 		}
 
 	case 2: // Up
-		for i := range rowBytes {
-			curRow[i] = srcRow[i] + prevRow[i]
+		for i, s := range srcRow {
+			curRow[i] = s + prevRow[i]
 		}
 
 	case 3: // Average
-		for i := range rowBytes {
-			left := 0
-			if i >= bytesPerPixel {
-				left = int(curRow[i-bytesPerPixel])
+		for first := range step {
+			left := byte(0)
+			for i := first; uint(i) < uint(n); i += step {
+				left = srcRow[i] + byte((int(left)+int(prevRow[i]))/2) //nolint:gosec // Average is always 0-255
+				curRow[i] = left
 			}
-			up := int(prevRow[i])
-			curRow[i] = srcRow[i] + byte((left+up)/2) //nolint:gosec // Average is always 0-255
 		}
 
 	case 4: // Paeth
-		for i := range rowBytes {
-			left := byte(0)
-			if i >= bytesPerPixel {
-				left = curRow[i-bytesPerPixel]
+		for first := range step {
+			left, upLeft := byte(0), byte(0)
+			for i := first; uint(i) < uint(n); i += step {
+				up := prevRow[i]
+				left = srcRow[i] + paethPredictor(left, up, upLeft)
+				curRow[i] = left
+				upLeft = up
 			}
-			up := prevRow[i]
-			upLeft := byte(0)
-			if i >= bytesPerPixel {
-				upLeft = prevRow[i-bytesPerPixel]
-			}
-			curRow[i] = srcRow[i] + paethPredictor(left, up, upLeft)
 		}
 
 	default:
-		// Unknown filter type: treat as None (best-effort).
-		copy(curRow, srcRow[:rowBytes])
+		// None, and any unknown filter type (best-effort).
+		copy(curRow, srcRow)
 	}
 }
 
-// paethPredictor implements the Paeth predictor function from the PNG spec.
+// paethPredictor implements the Paeth predictor function from the PNG spec:
+// of a, b and c, the one nearest a + b - c, ties going to a, then to b.
 func paethPredictor(a, b, c byte) byte {
-	ia := int(a)
-	ib := int(b)
-	ic := int(c)
-	p := ia + ib - ic
+	// The three distances, written without a + b - c so that the function is
+	// small enough to be inlined into the loops that call it for every byte.
+	da, db := int(b)-int(c), int(a)-int(c)
+	pa, pb, pc := abs(da), abs(db), abs(da+db)
 
-	pa := abs(p - ia)
-	pb := abs(p - ib)
-	pc := abs(p - ic)
-
-	if pa <= pb && pa <= pc {
+	if pa <= min(pb, pc) {
 		return a
 	} else if pb <= pc {
 		return b
@@ -250,12 +248,10 @@ func paethPredictor(a, b, c byte) byte {
 	return c
 }
 
-// abs returns the absolute value of an int.
+// abs returns the absolute value of an int. Written with max, it costs the
+// inliner less than a test of its sign, which paethPredictor needs.
 func abs(x int) int {
-	if x < 0 {
-		return -x
-	}
-	return x
+	return max(x, -x)
 }
 
 // applyTIFFPredictor reverses TIFF Predictor 2 (horizontal differencing).
@@ -280,8 +276,15 @@ func applyTIFFPredictor(data []byte, params *predictorParams) ([]byte, error) {
 	case 8:
 		for off := 0; off <= len(result)-rowBytes; off += rowBytes {
 			row := result[off : off+rowBytes]
-			for i := params.Colors; i < numSamples; i++ {
-				row[i] += row[i-params.Colors]
+			// One component at a time, holding the sample to the left, as
+			// unpredictPNGRow does. The unsigned comparison ends a step
+			// past a 32-bit int.
+			for first := range params.Colors {
+				left := byte(0)
+				for i := first; uint(i) < uint(len(row)); i += params.Colors {
+					left += row[i]
+					row[i] = left
+				}
 			}
 		}
 		return result, nil
