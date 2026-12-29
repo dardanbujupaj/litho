@@ -754,29 +754,75 @@ var idctCos = func() [8][8]float64 {
 
 // idct dequantizes one block and writes its 64 samples to out, level shifted
 // back and clamped (T.81, A.3.3 and A.3.1).
-func idct(coef []int16, q *[64]int32, out *[64]byte) {
-	var f, tmp [64]float64
-	for i := range 64 {
-		f[i] = float64(int32(coef[i]) * q[i])
+//
+// Every sum starts at +0, so adding a zero term leaves it bit for bit: what rows
+// of zero coefficients would add is skipped, and a row that holds its DC
+// coefficient alone needs one product.
+func idct(coef *[64]int16, q *[64]int32, out *[64]byte) {
+	var tmp [8][8]float64
+	rows := 0 // the rows of tmp from rows on are zero
+	for y := range 8 {
+		c, qr, t := (*[8]int16)(coef[y*8:]), (*[8]int32)(q[y*8:]), &tmp[y]
+		if c[1]|c[2]|c[3]|c[4]|c[5]|c[6]|c[7] == 0 {
+			if c[0] == 0 {
+				continue
+			}
+			// The DC factor is the same at every x.
+			s := float64(idctCos[0][0] * float64(int32(c[0])*qr[0]))
+			for x := range t {
+				t[x] = s
+			}
+		} else {
+			var f [8]float64
+			for u := range 8 {
+				f[u] = float64(int32(c[u]) * qr[u])
+			}
+			// The eight terms are written out, in order, because a loop
+			// over them costs far more in the hottest code of a decode.
+			for x := range 8 {
+				k := &idctCos[x]
+				s := 0.0
+				s += float64(k[0] * f[0])
+				s += float64(k[1] * f[1])
+				s += float64(k[2] * f[2])
+				s += float64(k[3] * f[3])
+				s += float64(k[4] * f[4])
+				s += float64(k[5] * f[5])
+				s += float64(k[6] * f[6])
+				s += float64(k[7] * f[7])
+				t[x] = s
+			}
+		}
+		rows = y + 1
+	}
+	if rows <= 1 {
+		// Only the first row of tmp can be non-zero, and the DC factor is
+		// the same at every y: the eight rows of out are one.
+		for x := range 8 {
+			out[x] = toByte(float64(idctCos[0][0]*tmp[0][x]) + 128)
+		}
+		for y := 1; y < 8; y++ {
+			copy(out[y*8:y*8+8], out[:8])
+		}
+		return
 	}
 	for y := range 8 {
+		var s [8]float64
+		for v := range rows {
+			k, t := idctCos[y][v], &tmp[v]
+			for x := range 8 {
+				s[x] += float64(k * t[x])
+			}
+		}
 		for x := range 8 {
-			s := 0.0
-			for u := range 8 {
-				s += float64(idctCos[x][u] * f[y*8+u])
-			}
-			tmp[y*8+x] = s
+			out[y*8+x] = toByte(s[x] + 128)
 		}
 	}
-	for x := range 8 {
-		for y := range 8 {
-			s := 0.0
-			for v := range 8 {
-				s += float64(idctCos[y][v] * tmp[v*8+x])
-			}
-			out[y*8+x] = byte(min(max(math.Round(s+128), 0), 255))
-		}
-	}
+}
+
+// toByte rounds v and clamps it to a byte.
+func toByte(v float64) byte {
+	return byte(min(max(math.Round(v), 0), 255))
 }
 
 // pixels reconstructs the samples of every component and assembles the
@@ -815,7 +861,7 @@ func (d *decoder) mcuRow(my, at int, planes [][]byte, transform bool, out []byte
 		for by := range c.v {
 			for bx := range c.bw {
 				i := ((at*c.v+by)*c.bw + bx) * 64 // fits int: below len(c.coeffs)
-				idct(c.coeffs[i:i+64], &d.quant[c.tq], &block)
+				idct((*[64]int16)(c.coeffs[i:i+64]), &d.quant[c.tq], &block)
 				for y := range 8 {
 					copy(planes[ci][(by*8+y)*stride+bx*8:], block[y*8:y*8+8])
 				}
@@ -823,38 +869,55 @@ func (d *decoder) mcuRow(my, at int, planes [][]byte, transform bool, out []byte
 		}
 	}
 	n := len(d.comps)
-	sample := make([]byte, n)
 	for y := range min(8*d.vmax, d.height-my*8*d.vmax) {
-		for x := range d.width {
-			for ci, c := range d.comps {
-				// The sample that covers the pixel, as a replicating
-				// upsampler reads it.
-				sx, sy := x*c.h/d.hmax, y*c.v/d.vmax
-				sample[ci] = planes[ci][sy*c.bw*8+sx]
+		row := out[y*d.width*n : (y+1)*d.width*n] // fits int: at most 32 x 65535 x 4
+		for ci, c := range d.comps {
+			// The row of samples that covers the pixels, as a replicating
+			// upsampler reads it.
+			src := planes[ci][y*c.v/d.vmax*c.bw*8:]
+			if n == 1 {
+				copy(row, src)
+				continue
 			}
-			putPixel(out[(y*d.width+x)*n:], sample, transform)
+			// Pixel x reads sample x*c.h/d.hmax: acc is the remainder of
+			// that division, and c.h <= d.hmax carries at most one a pixel.
+			sx, acc := 0, 0
+			for i := ci; i < len(row); i += n {
+				row[i] = src[sx]
+				if acc += c.h; acc >= d.hmax {
+					acc -= d.hmax
+					sx++
+				}
+			}
 		}
+		convertPixels(row, n, transform)
 	}
 }
 
 // putPixel writes the n samples of one pixel, its components' samples
-// sample, at the start of out, converted from YCbCr or YCCK when transform
-// says so.
+// sample, at the start of out, converted as [convertPixels] converts them.
 func putPixel(out, sample []byte, transform bool) {
 	n := len(sample)
-	switch {
-	case n >= 3 && transform:
-		rr, gg, bb := ycc(sample[0], sample[1], sample[2])
-		if n == 3 {
-			out[0], out[1], out[2] = rr, gg, bb
-		} else {
+	copy(out[:n], sample)
+	convertPixels(out[:n], n, transform)
+}
+
+// convertPixels converts the pixels of row, n samples each, in place from
+// YCbCr or YCCK when transform says so.
+func convertPixels(row []byte, n int, transform bool) {
+	if n < 3 || !transform {
+		return
+	}
+	for i := 0; i+n <= len(row); i += n {
+		p := row[i : i+3]
+		rr, gg, bb := ycc(p[0], p[1], p[2])
+		if n == 4 {
 			// YCCK: CMY are the complements of the RGB the YCC
 			// components give, and K passes through (Adobe
 			// Technical Note #5116, which ISO 32000-1, 7.4.8 follows).
-			out[0], out[1], out[2], out[3] = 255-rr, 255-gg, 255-bb, sample[3]
+			rr, gg, bb = 255-rr, 255-gg, 255-bb
 		}
-	default:
-		copy(out[:n], sample)
+		p[0], p[1], p[2] = rr, gg, bb
 	}
 }
 
@@ -877,9 +940,18 @@ func (d *decoder) transform(colorTransform int) bool {
 	return false
 }
 
+// crR, cbG, crG and cbB are the products [ycc] adds to the luma, one for each
+// chroma byte.
+var crR, cbG, crG, cbB = func() (a, b, c, d [256]float64) {
+	for i := range 256 {
+		f := float64(i) - 128
+		a[i], b[i], c[i], d[i] = float64(1.402*f), float64(0.344136*f), float64(0.714136*f), float64(1.772*f)
+	}
+	return a, b, c, d
+}()
+
 // ycc converts one YCbCr sample to RGB (JFIF, ITU-T T.871, 7).
 func ycc(y, cb, cr byte) (byte, byte, byte) {
-	fy, fcb, fcr := float64(y), float64(cb)-128, float64(cr)-128
-	clamp := func(v float64) byte { return byte(min(max(math.Round(v), 0), 255)) }
-	return clamp(fy + float64(1.402*fcr)), clamp(fy - float64(0.344136*fcb) - float64(0.714136*fcr)), clamp(fy + float64(1.772*fcb))
+	fy := float64(y)
+	return toByte(fy + crR[cr]), toByte(fy - cbG[cb] - crG[cr]), toByte(fy + cbB[cb])
 }
