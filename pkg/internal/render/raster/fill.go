@@ -26,8 +26,9 @@ const (
 )
 
 // FillTolerance is the distance, in device pixels, a flattened curve may
-// stray from the true one when filled. A tenth of a pixel keeps the area
-// error under the 8-bit quantum on any curve a page draws.
+// stray from the true one when filled. The edge of a filled curve moves by no
+// more than that, which can change a pixel it crosses by more than one step of
+// an 8-bit value.
 const FillTolerance = 0.1
 
 // subBands is the number of uniform bands each pixel row is cut into, on top
