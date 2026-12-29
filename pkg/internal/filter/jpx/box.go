@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"iter"
 )
 
 // Box types, ITU-T T.800, Table I.2. The exported ones are those a reader of
@@ -57,36 +58,66 @@ type Box struct {
 // rather than decoding it can still look at what precedes the damage.
 func ReadBoxes(b []byte) ([]Box, error) {
 	var boxes []Box
-	// The loop is bounded by len(b): every box header is at least 8 bytes and
-	// each iteration consumes one.
-	for off := 0; off < len(b); {
-		rest := b[off:]
-		if len(rest) < 8 {
-			return boxes, fmt.Errorf("%w: %d stray bytes after the last box", ErrMalformed, len(rest))
+	for box, err := range eachBox(b) {
+		if err != nil {
+			return boxes, err
 		}
-		length := uint64(binary.BigEndian.Uint32(rest))
-		kind := binary.BigEndian.Uint32(rest[4:])
-		head := uint64(8)
-		switch length {
-		case 0:
-			length = uint64(len(rest))
-		case 1:
-			if len(rest) < 16 {
-				return boxes, fmt.Errorf("%w: box at offset %d has a truncated XLBox", ErrMalformed, off)
-			}
-			length = binary.BigEndian.Uint64(rest[8:])
-			head = 16
-		}
-		// Per T.800, Table I.1, LBox 2 to 7 are reserved and any length counts
-		// the header it sits in.
-		if length < head || length > uint64(len(rest)) {
-			return boxes, fmt.Errorf("%w: box %q at offset %d declares %d bytes, %d remain", ErrMalformed, boxName(kind), off, length, len(rest))
-		}
-		whole := rest[:length]
-		boxes = append(boxes, Box{Type: kind, Offset: off, Body: whole[head:]})
-		off += len(whole)
+		boxes = append(boxes, box)
 	}
 	return boxes, nil
+}
+
+// eachBox yields the boxes of b as [ReadBoxes] splits them, and ends at a
+// malformed box header with its error. The decoder walks with it and keeps no
+// list: a stream of 8-byte boxes compresses to almost nothing, and listed, it
+// takes many times its own size.
+func eachBox(b []byte) iter.Seq2[Box, error] {
+	return func(yield func(Box, error) bool) {
+		// The loop is bounded by len(b): every box header is at least 8
+		// bytes and each iteration consumes one.
+		for off := 0; off < len(b); {
+			rest := b[off:]
+			if len(rest) < 8 {
+				yield(Box{}, fmt.Errorf("%w: %d stray bytes after the last box", ErrMalformed, len(rest)))
+				return
+			}
+			length := uint64(binary.BigEndian.Uint32(rest))
+			kind := binary.BigEndian.Uint32(rest[4:])
+			head := uint64(8)
+			switch length {
+			case 0:
+				length = uint64(len(rest))
+			case 1:
+				if len(rest) < 16 {
+					yield(Box{}, fmt.Errorf("%w: box at offset %d has a truncated XLBox", ErrMalformed, off))
+					return
+				}
+				length = binary.BigEndian.Uint64(rest[8:])
+				head = 16
+			}
+			// Per T.800, Table I.1, LBox 2 to 7 are reserved and any length
+			// counts the header it sits in.
+			if length < head || length > uint64(len(rest)) {
+				yield(Box{}, fmt.Errorf("%w: box %q at offset %d declares %d bytes, %d remain", ErrMalformed, boxName(kind), off, length, len(rest)))
+				return
+			}
+			whole := rest[:length]
+			if !yield(Box{Type: kind, Offset: off, Body: whole[head:]}, nil) {
+				return
+			}
+			off += len(whole)
+		}
+	}
+}
+
+// checkBoxes returns the error [ReadBoxes] would for b.
+func checkBoxes(b []byte) error {
+	for _, err := range eachBox(b) {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // boxName renders a box type as its four characters.
@@ -252,19 +283,25 @@ func readFile(data []byte) ([]byte, *fileHeader, error) {
 	if bytes.HasPrefix(data, codestreamStart) {
 		return data, nil, nil
 	}
-	boxes, err := ReadBoxes(data)
-	if err != nil {
+	// Every box header is checked before any box is read.
+	if err := checkBoxes(data); err != nil {
 		return nil, nil, err
 	}
-	// T.800, I.5.1: the signature box is first, 12 bytes long.
-	if len(boxes) == 0 || boxes[0].Type != boxSignature || !bytes.Equal(boxes[0].Body, signature) {
-		return nil, nil, fmt.Errorf("%w: data is neither a JP2 file nor a codestream", ErrMalformed)
-	}
 	var (
+		signed     bool
 		hdr        *fileHeader
 		codestream []byte
+		err        error
 	)
-	for _, b := range boxes[1:] {
+	for b := range eachBox(data) { //nolint:errcheck // checkBoxes has passed: no error comes.
+		// T.800, I.5.1: the signature box is first, 12 bytes long.
+		if !signed {
+			if b.Type != boxSignature || !bytes.Equal(b.Body, signature) {
+				break
+			}
+			signed = true
+			continue
+		}
 		switch b.Type {
 		case BoxHeader:
 			// T.800, I.5.3: one JP2 Header box, before the codestream.
@@ -285,6 +322,9 @@ func readFile(data []byte) ([]byte, *fileHeader, error) {
 			break
 		}
 	}
+	if !signed {
+		return nil, nil, fmt.Errorf("%w: data is neither a JP2 file nor a codestream", ErrMalformed)
+	}
 	if hdr == nil {
 		return nil, nil, fmt.Errorf("%w: no JP2 Header box before the codestream", ErrMalformed)
 	}
@@ -301,12 +341,12 @@ func readFile(data []byte) ([]byte, *fileHeader, error) {
 //   - govdocs/pdf: six streams put the Component Mapping box outside the JP2
 //     Header box. Each is an /Indexed image, and pdf.js decodes them.
 func readHeader(body []byte) (*fileHeader, error) {
-	boxes, err := ReadBoxes(body)
-	if err != nil {
+	if err := checkBoxes(body); err != nil {
 		return nil, fmt.Errorf("JP2 Header box: %w", err)
 	}
 	hdr := &fileHeader{}
-	for _, b := range boxes {
+	var err error
+	for b := range eachBox(body) { //nolint:errcheck // checkBoxes has passed: no error comes.
 		switch b.Type {
 		case BoxColour:
 			c, ok, err := readColour(b.Body)
