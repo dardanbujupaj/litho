@@ -133,7 +133,10 @@ func Decode(ctx context.Context, data []byte, colorTransform, statedHeight int, 
 	if !d.sawScan {
 		return nil, 0, 0, 0, fmt.Errorf("%w: no scan", ErrMalformed)
 	}
-	out := d.pixels(colorTransform)
+	out, err := d.pixels(ctx, colorTransform)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
 	return out, len(d.comps), d.width, d.height, nil
 }
 
@@ -772,16 +775,19 @@ func idct(coef []int16, q *[64]int32, out *[64]byte) {
 
 // pixels reconstructs the samples of every component and assembles the
 // output rows.
-func (d *decoder) pixels(colorTransform int) []byte {
+func (d *decoder) pixels(ctx context.Context, colorTransform int) ([]byte, error) {
 	n := len(d.comps)
 	transform := d.transform(colorTransform)
 	out := make([]byte, d.width*d.height*n) // fits int: w*h <= maxSamples/n, checked in frame; maxSamples = 4*MaxImagePixels <= MaxInt
 	planes := d.rowPlanes()
 	band := 8 * d.vmax * d.width * n // fits int: at most 32 x 65535 x 4
 	for my := range d.mcusY {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		d.mcuRow(my, my, planes, transform, out[my*band:min((my+1)*band, len(out))]) // fits int: my*band < len(out)
 	}
-	return out
+	return out, nil
 }
 
 // rowPlanes allocates a plane for each component of one row of MCUs.

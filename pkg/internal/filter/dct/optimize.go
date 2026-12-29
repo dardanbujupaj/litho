@@ -251,6 +251,10 @@ func walkSequential(ctx context.Context, data []byte, v visitor) ([32]byte, erro
 	)
 	p := 2
 	for {
+		// A scan may be too short to reach a check of its own.
+		if err := ctx.Err(); err != nil {
+			return sum, err
+		}
 		// Fill bytes may precede any marker (T.81, B.1.1.2).
 		for p+1 < len(data) && data[p] == 0xFF && data[p+1] == 0xFF {
 			p++
