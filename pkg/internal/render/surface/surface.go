@@ -7,8 +7,9 @@ import (
 	"image/color"
 )
 
-// ErrTooLarge reports a surface whose pixel count is not positive or exceeds
-// the budget the caller passed.
+// ErrTooLarge reports a surface a constructor refuses: a side that is not
+// positive, more pixels than the budget the caller passed, or a [Plane]
+// channel count outside 1 to [MaxPlaneChannels].
 var ErrTooLarge = errors.New("surface size out of bounds")
 
 // checkSize validates width × height against maxPixels before anything is
@@ -34,8 +35,9 @@ type Canvas struct {
 	Pix []float32
 }
 
-// NewCanvas returns a transparent canvas of width × height pixels, refusing
-// one larger than maxPixels.
+// NewCanvas returns a transparent canvas of width × height pixels. It refuses,
+// with [ErrTooLarge], a side that is not positive and more than maxPixels
+// pixels.
 func NewCanvas(width, height int, maxPixels int64) (*Canvas, error) {
 	if err := checkSize(width, height, maxPixels); err != nil {
 		return nil, err
@@ -140,8 +142,8 @@ type Mask struct {
 	A             []float32
 }
 
-// NewMask returns an all-zero mask of width × height pixels, refusing one
-// larger than maxPixels.
+// NewMask returns an all-zero mask of width × height pixels. It refuses, with
+// [ErrTooLarge], a side that is not positive and more than maxPixels pixels.
 func NewMask(width, height int, maxPixels int64) (*Mask, error) {
 	if err := checkSize(width, height, maxPixels); err != nil {
 		return nil, err

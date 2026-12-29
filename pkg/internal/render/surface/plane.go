@@ -18,8 +18,9 @@ type Plane struct {
 }
 
 // NewPlane returns a transparent plane of width × height pixels of channels
-// colour channels, refusing one larger than maxPixels or a channel count
-// outside 1 to [MaxPlaneChannels].
+// colour channels. It refuses, with [ErrTooLarge], a side that is not
+// positive, more than maxPixels pixels and a channel count outside 1 to
+// [MaxPlaneChannels].
 func NewPlane(width, height, channels int, maxPixels int64) (*Plane, error) {
 	var pool *Pool
 	return pool.NewPlane(width, height, channels, maxPixels)
