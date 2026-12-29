@@ -2,6 +2,7 @@ package page
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"log/slog"
@@ -524,7 +525,7 @@ func (r *renderer) paintPath(s *scope, operator string) error {
 		// PDF.js have it, and as [graphics.Machine] tracks it.
 		return nil
 	}
-	c, err := r.clip().withPath(s.path, s.clipRule, true, r.width, r.height, r.budget)
+	c, err := r.clip().withPath(r.ctx, s.path, s.clipRule, true, r.width, r.height, r.budget)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -544,6 +545,9 @@ func (r *renderer) fill(s *scope, rule raster.FillRule, st *graphics.State) erro
 	}
 	cov, err := r.coverage(path, rule)
 	if err != nil {
+		if fatal(err) {
+			return err
+		}
 		r.skip("fill", err)
 		return nil
 	}
@@ -568,6 +572,39 @@ func (r *renderer) glyphFill(p geom.Path, whole bool) (*raster.Coverage, error) 
 // pathCoverage is [renderer.coverage], glyph marking a glyph outline and
 // whole testing the clip pixel by pixel.
 func (r *renderer) pathCoverage(p geom.Path, rule raster.FillRule, glyph, whole bool) (*raster.Coverage, error) {
+	b, ok := p.Bounds()
+	if !ok {
+		return &raster.Coverage{}, nil
+	}
+	return r.clippedCoverage(b, whole, func(made *surface.Mask) (*raster.Coverage, error) {
+		if !glyph || rule != raster.NonZero || r.shared == nil {
+			return raster.Fill(r.ctx, p, rule, r.width, r.height, made)
+		}
+		shared, err := r.shared.fill(r.ctx, p, r.width, r.height)
+		if err != nil {
+			return nil, err
+		}
+		// The shared coverage is the path's alone; the mask multiplies a
+		// copy as [raster.Fill] multiplies its values.
+		cov := &raster.Coverage{X: shared.X, Y: shared.Y, Width: shared.Width, Height: shared.Height, A: slices.Clone(shared.A)}
+		if made != nil {
+			for y := range cov.Height {
+				row := cov.A[y*cov.Width : (y+1)*cov.Width]
+				in := made.A[(cov.Y+y)*made.Width+cov.X:]
+				for x := range row {
+					row[x] *= in[x]
+				}
+			}
+		}
+		return cov, nil
+	})
+}
+
+// clippedCoverage returns the coverage fill computes of a shape within b, in
+// device space, under the current clip. fill multiplies it by the mask it is
+// given, as [raster.Fill] does, unless that is nil. whole tests the clip pixel by
+// pixel.
+func (r *renderer) clippedCoverage(b geom.Rect, whole bool, fill func(made *surface.Mask) (*raster.Coverage, error)) (*raster.Coverage, error) {
 	c := r.clip()
 	if c.empty() {
 		return &raster.Coverage{}, nil
@@ -576,8 +613,7 @@ func (r *renderer) pathCoverage(p geom.Path, rule raster.FillRule, glyph, whole 
 	if whole {
 		rect = pixelRect(rect)
 	}
-	b, ok := p.Bounds()
-	if !ok || b.Max.X <= rect.Min.X || b.Min.X >= rect.Max.X || b.Max.Y <= rect.Min.Y || b.Min.Y >= rect.Max.Y {
+	if b.Max.X <= rect.Min.X || b.Min.X >= rect.Max.X || b.Max.Y <= rect.Min.Y || b.Min.Y >= rect.Max.Y {
 		return &raster.Coverage{}, nil
 	}
 	if !r.anyWithin(r.pixelRect(b)) {
@@ -588,41 +624,25 @@ func (r *renderer) pathCoverage(p geom.Path, rule raster.FillRule, glyph, whole 
 	if c.node != nil && c.node.values != nil && !whole {
 		made = c.node.values
 	}
-	var cov *raster.Coverage
-	if glyph && rule == raster.NonZero && r.shared != nil {
-		shared, err := r.shared.fill(p, r.width, r.height)
-		if err != nil {
-			return nil, fmt.Errorf("rasterising: %w", err)
-		}
-		// The shared coverage is the path's alone; the mask multiplies a
-		// copy as [raster.Fill] multiplies its values.
-		cov = &raster.Coverage{X: shared.X, Y: shared.Y, Width: shared.Width, Height: shared.Height, A: slices.Clone(shared.A)}
-		if made != nil {
-			for y := range cov.Height {
-				row := cov.A[y*cov.Width : (y+1)*cov.Width]
-				in := made.A[(cov.Y+y)*made.Width+cov.X:]
-				for x := range row {
-					row[x] *= in[x]
-				}
-			}
-		}
-	} else {
-		var err error
-		if cov, err = raster.Fill(p, rule, r.width, r.height, made); err != nil {
-			return nil, fmt.Errorf("rasterising: %w", err)
-		}
+	cov, err := fill(made)
+	if err != nil {
+		return nil, fmt.Errorf("rasterising: %w", err)
 	}
 	box := image.Rect(cov.X, cov.Y, cov.X+cov.Width, cov.Y+cov.Height)
 	switch {
 	case cov.Empty():
 	case whole:
-		for i, v := range c.binaryIn(box, r.width, r.height) {
+		tests, err := c.binaryIn(r.ctx, box, r.width, r.height)
+		if err != nil {
+			return nil, err
+		}
+		for i, v := range tests {
 			cov.A[i] *= v
 		}
 	case c.node != nil && made == nil:
 		// The clip's coverage over the pixels the path covers multiplies
 		// the path's, as [raster.Fill] multiplies by a mask.
-		values, err := c.node.in(box)
+		values, err := c.node.in(r.ctx, box)
 		if err != nil {
 			return nil, err
 		}
@@ -713,20 +733,70 @@ func (r *renderer) stroke(s *scope, st *graphics.State) error {
 		Dash:       st.Dash.Array,
 		DashPhase:  st.Dash.Phase,
 	}
-	outline, err := stroke.Outline(s.path.Transform(inv), style, m, 0)
-	if err != nil {
-		r.skip("stroke", err)
-		return nil
-	}
+	var adjust func(geom.Point) geom.Point
 	if r.adjusts() {
-		outline = adjustOutline(outline, s.path, style, m)
+		adjust = strokeAdjustment(s.path, style, m)
 	}
-	cov, err := r.coverage(outline, raster.NonZero)
+	cov, _, _, err := r.strokeCoverage(s.path.Transform(inv), style, m, adjust)
 	if err != nil {
+		if fatal(err) {
+			return err
+		}
 		r.skip("stroke", err)
 		return nil
 	}
 	return r.paintCoverage(s, cov, st.Stroke, st.StrokeAlpha, true)
+}
+
+// maxStrokePoints is the most points the outline of a stroke is held with; a
+// stroke of more is read as a stream, a strip of the page at a time
+// ([stroke.Stream]). It bounds memory, not what is drawn, as the segments a fill
+// is held flattened with do.
+const maxStrokePoints = 1 << 17
+
+// strokeCoverage rasterises under the current clip the stroke of the user-space
+// path p with style under the matrix m to device space, each point of its outline
+// moved by adjust unless that is nil. It returns the bounds of the outline too,
+// false when it has none.
+func (r *renderer) strokeCoverage(p geom.Path, style stroke.Style, m geom.Matrix, adjust func(geom.Point) geom.Point) (*raster.Coverage, geom.Rect, bool, error) {
+	outline, err := stroke.OutlineWithin(p, style, m, 0, maxStrokePoints)
+	if err == nil {
+		if adjust != nil {
+			for i, pt := range outline.Pts {
+				outline.Pts[i] = adjust(pt)
+			}
+		}
+		bounds, ok := outline.Bounds()
+		cov, err := r.coverage(outline, raster.NonZero)
+		return cov, bounds, ok, err
+	}
+	if !errors.Is(err, stroke.ErrTooComplex) {
+		return nil, geom.Rect{}, false, fmt.Errorf("stroking: %w", err)
+	}
+	page := geom.Rect{Max: geom.Point{X: float64(r.width), Y: float64(r.height)}}
+	st, err := stroke.NewStream(r.ctx, p, style, m, 0, page)
+	if err != nil {
+		return nil, geom.Rect{}, false, fmt.Errorf("stroking: %w", err)
+	}
+	read := st.Read
+	if adjust != nil {
+		read = func(ctx context.Context, view geom.Rect, emit func([]geom.Point)) error {
+			return st.Read(ctx, view, func(pts []geom.Point) {
+				for i, pt := range pts {
+					pts[i] = adjust(pt)
+				}
+				emit(pts)
+			})
+		}
+	}
+	bounds, ok := st.Bounds()
+	if !ok {
+		return &raster.Coverage{}, bounds, false, nil
+	}
+	cov, err := r.clippedCoverage(bounds.Grow(1), false, func(made *surface.Mask) (*raster.Coverage, error) {
+		return raster.FillStream(r.ctx, raster.Stream{Steps: st.Steps(), Read: read}, raster.NonZero, r.width, r.height, made)
+	})
+	return cov, bounds, true, err
 }
 
 // paintCoverage paints cov in colour c at constant alpha a: a solid colour,

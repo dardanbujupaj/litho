@@ -333,7 +333,7 @@ func (r *renderer) clipIn(v view, bounds image.Rectangle) (*surface.Mask, image.
 		}
 		return m, image.Rect(0, 0, 1, 1), nil
 	}
-	values, err := c.in(area, r.width, r.height, r.budget)
+	values, err := c.in(r.ctx, area, r.width, r.height, r.budget)
 	if err != nil {
 		return nil, image.Rectangle{}, err
 	}

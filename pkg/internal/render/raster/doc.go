@@ -13,11 +13,18 @@
 // the error is at most the band height, itself at most a quarter of a pixel.
 // A row is split at no more than maxRowVertexCuts edge ends, a vertex where two
 // edges meet counting twice; a band holding a vertex past them is approximate
-// within the same bound.
+// within the same bound. A row that more than maxSortedEdges edges cross has its
+// uniform bands alone.
+//
+// No path is too dense to draw. One of more than maxHeldSegments segments is not
+// held flattened: it is read again for each strip of rows ([Stream]), so the time
+// follows the edges and the rows each crosses, and the memory the path and the
+// raster the caller holds.
 //
 // Curves are flattened first, so their coverage is that of the flattened
 // polygon, which stays within [FillTolerance] of the curve unless the curve
-// would need more than maxCurveSegments segments.
+// has parts outside the raster and would need more than maxCurveSegments
+// segments: those parts are straight.
 //
 // [Shape.SampleIn] measures no area: it marks each pixel 0 or 1 by testing one
 // sample cell of it.

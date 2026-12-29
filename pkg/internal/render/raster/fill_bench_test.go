@@ -13,7 +13,7 @@ const benchW, benchH = 1275, 1650
 func BenchmarkFillPageRect(b *testing.B) {
 	p := rect(10.5, 10.5, benchW-10.5, benchH-10.5)
 	for b.Loop() {
-		if _, err := Fill(p, NonZero, benchW, benchH, nil); err != nil {
+		if _, err := Fill(b.Context(), p, NonZero, benchW, benchH, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -22,7 +22,7 @@ func BenchmarkFillPageRect(b *testing.B) {
 func BenchmarkFillPageCircle(b *testing.B) {
 	p := circle(benchW/2, benchH/2, 600)
 	for b.Loop() {
-		if _, err := Fill(p, EvenOdd, benchW, benchH, nil); err != nil {
+		if _, err := Fill(b.Context(), p, EvenOdd, benchW, benchH, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -41,7 +41,7 @@ func BenchmarkFillGlyphs(b *testing.B) {
 	}
 	for b.Loop() {
 		for _, g := range glyphs {
-			cov, err := Fill(g, NonZero, benchW, benchH, nil)
+			cov, err := Fill(b.Context(), g, NonZero, benchW, benchH, nil)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -53,7 +53,7 @@ func BenchmarkFillGlyphs(b *testing.B) {
 func BenchmarkClipPage(b *testing.B) {
 	p := circle(benchW/2, benchH/2, 600)
 	for b.Loop() {
-		if _, err := Clip(p, NonZero, nil, benchW, benchH, benchW*benchH); err != nil {
+		if _, err := Clip(b.Context(), p, NonZero, nil, benchW, benchH, benchW*benchH); err != nil {
 			b.Fatal(err)
 		}
 	}

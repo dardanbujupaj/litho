@@ -89,78 +89,36 @@ type Style struct {
 // [ErrNonFinite] for a non-finite point or matrix entry, and [ErrTooComplex]
 // when a cap is exceeded.
 func Outline(path geom.Path, s Style, ctm geom.Matrix, tolerance float64) (geom.Path, error) {
-	if !finite(s.Width) || s.Width < 0 {
-		return geom.Path{}, fmt.Errorf("line width %v: %w", s.Width, ErrInvalidStyle)
+	return OutlineWithin(path, s, ctm, tolerance, maxOutlinePoints)
+}
+
+// OutlineWithin is [Outline] with an outline of at most points points, for a
+// caller that strokes a path of more another way ([NewStream]).
+func OutlineWithin(path geom.Path, s Style, ctm geom.Matrix, tolerance float64, points int) (geom.Path, error) {
+	pn, err := newPen(path, s, ctm, tolerance)
+	if err != nil {
+		return geom.Path{}, err
 	}
-	for _, v := range ctm {
-		if !finite(v) {
-			return geom.Path{}, fmt.Errorf("transform %v: %w", ctm, ErrNonFinite)
-		}
-	}
-	for _, p := range path.Pts {
-		if !finite(p.X) || !finite(p.Y) {
-			return geom.Path{}, fmt.Errorf("path point %v: %w", p, ErrNonFinite)
-		}
-	}
-	if !finite(tolerance) || tolerance <= 0 {
-		tolerance = DefaultTolerance
-	}
-	stretch := maxStretch(ctm)
-	if !finite(stretch) {
-		return geom.Path{}, fmt.Errorf("transform %v overflows: %w", ctm, ErrNonFinite)
-	}
-	if stretch == 0 {
+	if pn.stretch == 0 {
 		// A CTM whose linear part is zero maps every stroke onto one point.
 		return geom.Path{}, nil
 	}
-	userTol := tolerance / stretch
-
-	pieces, err := flatten(path, userTol)
+	points = min(points, maxOutlinePoints)
+	pieces, err := flatten(path, pn.userTol, points)
 	if err != nil {
 		return geom.Path{}, fmt.Errorf("flattening the stroked path: %w", err)
 	}
-	if pattern, ok := newDashPattern(s.Dash, s.DashPhase); ok {
-		pieces, err = pattern.apply(pieces)
+	if pn.dashed {
+		pieces, err = pn.pattern.apply(pieces, points)
 		if err != nil {
 			return geom.Path{}, fmt.Errorf("dashing the stroked path: %w", err)
 		}
 	}
-
-	st := stroker{
-		half:  s.Width / 2,
-		cap:   s.Cap,
-		join:  s.Join,
-		limit: s.MiterLimit,
-		tol:   userTol,
-		m:     ctm,
-	}
-	if math.IsNaN(st.limit) {
-		st.limit = DefaultMiterLimit
-	}
-	// Tables 54 and 55 define styles 0 to 2 only; any other value strokes as
-	// the initial style of the graphics state (Table 52).
-	if st.cap < ButtCap || st.cap > SquareCap {
-		st.cap = ButtCap
-	}
-	if st.join < MiterJoin || st.join > BevelJoin {
-		st.join = MiterJoin
-	}
-	if s.Width == 0 {
-		// The thinnest line is one device pixel wide whatever the CTM, so the
-		// pen is applied in device space to the mapped centre line. The dash
-		// pattern has already been laid out in user space, where 8.4.3.6
-		// measures it.
-		for i := range pieces {
-			pieces[i] = pieces[i].transform(ctm)
-		}
-		st.half = hairlineWidth / 2
-		st.tol = tolerance
-		st.m = geom.Identity
-	}
+	st := pn.stroker(points)
 	for _, pc := range pieces {
-		st.piece(pc)
+		st.piece(pn.place(pc))
 		if st.over {
-			return geom.Path{}, fmt.Errorf("outline exceeds %d points: %w", maxOutlinePoints, ErrTooComplex)
+			return geom.Path{}, fmt.Errorf("outline exceeds %d points: %w", points, ErrTooComplex)
 		}
 	}
 	for _, p := range st.out.Pts {
@@ -169,6 +127,86 @@ func Outline(path geom.Path, s Style, ctm geom.Matrix, tolerance float64) (geom.
 		}
 	}
 	return st.out, nil
+}
+
+// pen is a [Style] checked and made ready under a matrix.
+type pen struct {
+	style   Style
+	ctm     geom.Matrix
+	stretch float64 // [maxStretch] of ctm
+	// tol is the flattening tolerance in device space, userTol in user space.
+	tol, userTol float64
+	pattern      dashPattern
+	dashed       bool
+}
+
+// newPen checks path, s and ctm as [Outline] says.
+func newPen(path geom.Path, s Style, ctm geom.Matrix, tolerance float64) (pen, error) {
+	if !finite(s.Width) || s.Width < 0 {
+		return pen{}, fmt.Errorf("line width %v: %w", s.Width, ErrInvalidStyle)
+	}
+	for _, v := range ctm {
+		if !finite(v) {
+			return pen{}, fmt.Errorf("transform %v: %w", ctm, ErrNonFinite)
+		}
+	}
+	for _, p := range path.Pts {
+		if !finite(p.X) || !finite(p.Y) {
+			return pen{}, fmt.Errorf("path point %v: %w", p, ErrNonFinite)
+		}
+	}
+	if !finite(tolerance) || tolerance <= 0 {
+		tolerance = DefaultTolerance
+	}
+	stretch := maxStretch(ctm)
+	if !finite(stretch) {
+		return pen{}, fmt.Errorf("transform %v overflows: %w", ctm, ErrNonFinite)
+	}
+	if math.IsNaN(s.MiterLimit) {
+		s.MiterLimit = DefaultMiterLimit
+	}
+	// Tables 54 and 55 define styles 0 to 2 only; any other value strokes as
+	// the initial style of the graphics state (Table 52).
+	if s.Cap < ButtCap || s.Cap > SquareCap {
+		s.Cap = ButtCap
+	}
+	if s.Join < MiterJoin || s.Join > BevelJoin {
+		s.Join = MiterJoin
+	}
+	pn := pen{style: s, ctm: ctm, stretch: stretch, tol: tolerance, userTol: tolerance / stretch}
+	pn.pattern, pn.dashed = newDashPattern(s.Dash, s.DashPhase)
+	return pn, nil
+}
+
+// hairline reports whether the pen draws the thinnest line, one device pixel
+// wide whatever the CTM: it is then applied in device space to the mapped centre
+// line. The dash pattern is laid out in user space all the same, where 8.4.3.6
+// measures it.
+func (pn *pen) hairline() bool { return pn.style.Width == 0 }
+
+// stroker returns the stroker of the pen, whose outline holds at most points
+// points.
+func (pn *pen) stroker(points int) stroker {
+	st := stroker{
+		half:  pn.style.Width / 2,
+		cap:   pn.style.Cap,
+		join:  pn.style.Join,
+		limit: pn.style.MiterLimit,
+		tol:   pn.userTol,
+	}
+	st.m, st.most = pn.ctm, points
+	if pn.hairline() {
+		st.half, st.tol, st.m = hairlineWidth/2, pn.tol, geom.Identity
+	}
+	return st
+}
+
+// place returns pc in the space the stroker of the pen strokes in.
+func (pn *pen) place(pc piece) piece {
+	if pn.hairline() {
+		return pc.transform(pn.ctm)
+	}
+	return pc
 }
 
 // maxStretch returns the largest factor by which the linear part of m

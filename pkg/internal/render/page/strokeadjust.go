@@ -53,9 +53,9 @@ const edgeEpsilon = 1e-7
 // rules, frames and table grids, hold a few dozen segments.
 const maxAdjustedSegments = 256
 
-// adjustOutline snaps outline, the device-space stroke of the device path p
-// with style under the matrix m from user to device space, to whole device
-// pixels, and returns it unchanged when p cannot be adjusted.
+// strokeAdjustment returns what moves each point of the device-space stroke of
+// the device path p, with style under the matrix m from user to device space, to
+// whole device pixels, nil when p cannot be adjusted.
 //
 // As poppler's Splash adjusts a stroke, each edge of a horizontal or vertical
 // segment moves to the nearest pixel boundary, the two edges of a segment at
@@ -64,20 +64,16 @@ const maxAdjustedSegments = 256
 // one row or two as its position falls, as in Splash. A path holding a curve
 // or a slanted segment is left as it is, and so is a stroke under a matrix
 // that does not map the axes onto the axes.
-func adjustOutline(outline, p geom.Path, style stroke.Style, m geom.Matrix) geom.Path {
+func strokeAdjustment(p geom.Path, style stroke.Style, m geom.Matrix) func(geom.Point) geom.Point {
 	thickX, thickY, ok := axisThickness(m, style.Width)
 	if !ok {
-		return outline
+		return nil
 	}
 	xs, ys, ok := axisEdges(p, style.Cap, thickX/2, thickY/2)
 	if !ok {
-		return outline
+		return nil
 	}
-	out := geom.Path{Ops: outline.Ops, Pts: make([]geom.Point, len(outline.Pts))}
-	for i, pt := range outline.Pts {
-		out.Pts[i] = geom.Point{X: xs.snap(pt.X), Y: ys.snap(pt.Y)}
-	}
-	return out
+	return func(pt geom.Point) geom.Point { return geom.Point{X: xs.snap(pt.X), Y: ys.snap(pt.Y)} }
 }
 
 // axisThickness returns the device thickness of a stroke of width w across a

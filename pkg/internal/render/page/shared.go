@@ -1,6 +1,7 @@
 package page
 
 import (
+	"context"
 	"encoding/binary"
 	"hash/maphash"
 	"maps"
@@ -118,7 +119,7 @@ func NewShared(maxPixels int64) *Shared {
 // rule over a raster of width × height pixels, as [raster.Fill] computes it
 // with no clip, computed once across the renders sharing s. The coverage is
 // shared: the caller copies it before changing it.
-func (s *Shared) fill(p geom.Path, width, height int) (*raster.Coverage, error) {
+func (s *Shared) fill(ctx context.Context, p geom.Path, width, height int) (*raster.Coverage, error) {
 	key := s.key(p, width, height)
 	s.mu.Lock()
 	for _, e := range s.glyphs[key] {
@@ -128,7 +129,7 @@ func (s *Shared) fill(p geom.Path, width, height int) (*raster.Coverage, error) 
 		}
 	}
 	s.mu.Unlock()
-	cov, err := raster.Fill(p, raster.NonZero, width, height, nil)
+	cov, err := raster.Fill(ctx, p, raster.NonZero, width, height, nil)
 	if err != nil {
 		return nil, err
 	}

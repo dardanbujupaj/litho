@@ -88,7 +88,7 @@ func (r *renderer) endText(s *scope) error {
 	if !t.clipped {
 		return nil
 	}
-	c, err := r.clip().withPath(t.clip, raster.NonZero, true, r.width, r.height, r.budget)
+	c, err := r.clip().withPath(r.ctx, t.clip, raster.NonZero, true, r.width, r.height, r.budget)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -343,6 +343,9 @@ func (r *renderer) paintGlyph(s *scope, st *graphics.State, key glyphKey, g glyp
 		// drawChar), cut at the exact edge.
 		cov, err := r.glyphFill(device, !strokes)
 		if err != nil {
+			if fatal(err) {
+				return err
+			}
 			r.skip("glyph", err)
 		} else if err := r.glyphCoverage(s, st, cov, st.Fill, st.FillAlpha, false); err != nil {
 			return err
@@ -383,13 +386,11 @@ func (r *renderer) strokeGlyph(s *scope, st *graphics.State, user geom.Path, toD
 		Dash:       st.Dash.Array,
 		DashPhase:  st.Dash.Phase,
 	}
-	outline, err := stroke.Outline(user, style, toDevice, 0)
+	cov, bounds, ok, err := r.strokeCoverage(user, style, toDevice, nil)
 	if err != nil {
-		r.skip("glyph stroke", err)
-		return geom.Rect{}, false, nil
-	}
-	cov, err := r.coverage(outline, raster.NonZero)
-	if err != nil {
+		if fatal(err) {
+			return geom.Rect{}, false, err
+		}
 		r.skip("glyph stroke", err)
 		return geom.Rect{}, false, nil
 	}
@@ -399,7 +400,6 @@ func (r *renderer) strokeGlyph(s *scope, st *graphics.State, user geom.Path, toD
 	if r.glyphShown == nil {
 		return geom.Rect{}, false, nil
 	}
-	bounds, ok := outline.Bounds()
 	return bounds, ok, nil
 }
 

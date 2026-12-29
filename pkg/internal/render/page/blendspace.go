@@ -862,7 +862,7 @@ func (r *renderer) clipMaskBounds() image.Rectangle {
 	if c.node.values == nil {
 		scan = scan.Intersect(c.node.bounds)
 	}
-	values, err := c.node.in(scan)
+	values, err := c.node.in(r.ctx, scan)
 	if err != nil {
 		// A clip whose coverage cannot be made bounds nothing; the
 		// element's own painting meets the error.

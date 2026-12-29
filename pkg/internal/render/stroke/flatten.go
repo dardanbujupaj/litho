@@ -14,12 +14,6 @@ import (
 // a 15000-pixel page within a tenth of a pixel, past any real page size.
 const maxCurveSegments = 4096
 
-// maxFlatPoints caps the points one path flattens into, across its subpaths.
-// Anti-DoS guard, not spec-mandated: a content stream of tens of megabytes of
-// curves would otherwise flatten into billions of points. Two million points
-// (32 MB) exceed by far the densest page art a renderer meets.
-const maxFlatPoints = 1 << 21
-
 // piece is a polyline to stroke: a flattened subpath or one dash of it.
 type piece struct {
 	pts []geom.Point
@@ -81,38 +75,27 @@ func (pc piece) transform(m geom.Matrix) piece {
 	return out.dedupe()
 }
 
-// flatten splits p into subpaths and flattens their curves to line segments
-// within tol. Lone MoveTo steps produce no piece (ISO 32000-1, 8.5.3.2
-// paints a degenerate subpath only when it is closed or holds two or more
-// coincident points).
-func flatten(p geom.Path, tol float64) ([]piece, error) {
+// steps takes the steps of a path, with those ISO 32000-1, 8.5.2.1 implies made
+// plain: every line and curve starts at the point the last step ended on.
+type steps interface {
+	// begin starts a subpath, after end when one is open.
+	begin(at geom.Point)
+	line(to geom.Point)
+	curve(c1, c2, to geom.Point)
+	// end ends the subpath, closed by h or left open.
+	end(closed bool)
+	// stop reports an error that ends the walk.
+	stop() error
+}
+
+// walk gives to the steps of p.
+func walk(p geom.Path, to steps) error {
 	var (
-		pieces  []piece
-		cur     piece
-		drawn   bool // cur holds a segment or a Close
-		started bool // cur has a start point
-		start   geom.Point
-		k       int
-		total   int
+		start      geom.Point
+		hasCurrent bool
+		started    bool // a subpath is open
+		k          int
 	)
-	flush := func() {
-		if started && drawn {
-			pc := cur.dedupe()
-			pc.degenerate = len(pc.pts) == 1
-			pieces = append(pieces, pc)
-		}
-		cur, drawn, started = piece{}, false, false
-	}
-	// beginAt starts a subpath at the current point when a segment follows a
-	// Close: per ISO 32000-1, 8.5.2.1, h leaves the current point at the
-	// start of the closed subpath, and a following l or c opens a new one
-	// there.
-	beginAt := func(pt geom.Point) {
-		cur = piece{}
-		cur.add(pt, false)
-		started = true
-	}
-	hasCurrent := false
 	for _, op := range p.Ops {
 		need := 0
 		switch op {
@@ -123,15 +106,17 @@ func flatten(p geom.Path, tol float64) ([]piece, error) {
 		case geom.Close:
 		}
 		if k+need > len(p.Pts) {
-			return nil, fmt.Errorf("path step %d wants %d points, %d left: %w", op, need, len(p.Pts)-k, ErrMalformedPath)
+			return fmt.Errorf("path step %d wants %d points, %d left: %w", op, need, len(p.Pts)-k, ErrMalformedPath)
 		}
 		switch op {
 		case geom.MoveTo:
-			flush()
+			if started {
+				to.end(false)
+			}
 			start = p.Pts[k]
-			beginAt(start)
-			hasCurrent = true
-		case geom.LineTo:
+			to.begin(start)
+			started, hasCurrent = true, true
+		case geom.LineTo, geom.CubicTo:
 			if !hasCurrent {
 				// An l or c with no current point is an error in the content
 				// stream: ISO 32000-1, 8.5.2.1 begins every path with m or re.
@@ -140,39 +125,92 @@ func flatten(p geom.Path, tol float64) ([]piece, error) {
 				break
 			}
 			if !started {
-				beginAt(start)
+				// Per ISO 32000-1, 8.5.2.1, h leaves the current point at the
+				// start of the closed subpath, and a following l or c opens a
+				// new one there.
+				to.begin(start)
+				started = true
 			}
-			cur.add(p.Pts[k], false)
-			drawn = true
-			total++
-		case geom.CubicTo:
-			if !hasCurrent {
-				break
+			if op == geom.LineTo {
+				to.line(p.Pts[k])
+			} else {
+				to.curve(p.Pts[k], p.Pts[k+1], p.Pts[k+2])
 			}
-			if !started {
-				beginAt(start)
-			}
-			n := cubicSteps(cur.pts[len(cur.pts)-1], p.Pts[k], p.Pts[k+1], p.Pts[k+2], tol)
-			total += n
-			if total > maxFlatPoints {
-				return nil, fmt.Errorf("flattened path exceeds %d points: %w", maxFlatPoints, ErrTooComplex)
-			}
-			addCubic(&cur, p.Pts[k], p.Pts[k+1], p.Pts[k+2], n)
-			drawn = true
 		case geom.Close:
 			if started {
-				cur.closed = true
-				drawn = true
-				flush()
+				to.end(true)
+				started = false
 			}
 		}
-		if total > maxFlatPoints {
-			return nil, fmt.Errorf("flattened path exceeds %d points: %w", maxFlatPoints, ErrTooComplex)
+		if err := to.stop(); err != nil {
+			return err
 		}
 		k += need
 	}
-	flush()
-	return pieces, nil
+	if started {
+		to.end(false)
+	}
+	return to.stop()
+}
+
+// pieces is the [steps] of [flatten].
+type pieces struct {
+	tol   float64
+	most  int // the points the flattened path may hold
+	out   []piece
+	cur   piece
+	drawn bool // cur holds a segment or a Close
+	total int
+}
+
+func (f *pieces) begin(at geom.Point) {
+	f.cur, f.drawn = piece{}, false
+	f.cur.add(at, false)
+}
+
+func (f *pieces) line(to geom.Point) {
+	f.cur.add(to, false)
+	f.drawn = true
+	f.total++
+}
+
+func (f *pieces) curve(c1, c2, to geom.Point) {
+	f.drawn = true
+	p0 := f.cur.pts[len(f.cur.pts)-1]
+	n := cubicSteps(p0, c1, c2, to, f.tol)
+	if f.total += n; f.stop() == nil {
+		cubicPoints(p0, c1, c2, to, n, f.cur.add)
+	}
+}
+
+func (f *pieces) end(closed bool) {
+	if closed || f.drawn {
+		f.cur.closed = closed
+		pc := f.cur.dedupe()
+		pc.degenerate = len(pc.pts) == 1
+		f.out = append(f.out, pc)
+	}
+}
+
+// stop holds the flattened points to those of the outline: each gives it two or
+// more.
+func (f *pieces) stop() error {
+	if f.total > f.most {
+		return fmt.Errorf("flattened path exceeds %d points: %w", f.most, ErrTooComplex)
+	}
+	return nil
+}
+
+// flatten splits p into subpaths and flattens their curves to line segments
+// within tol, into no more than most points. Lone MoveTo steps produce no piece
+// (ISO 32000-1, 8.5.3.2 paints a degenerate subpath only when it is closed or
+// holds two or more coincident points).
+func flatten(p geom.Path, tol float64, most int) ([]piece, error) {
+	f := pieces{tol: tol, most: most}
+	if err := walk(p, &f); err != nil {
+		return nil, err
+	}
+	return f.out, nil
 }
 
 // cubicSteps returns the number of equal parameter steps that keep the chords
@@ -191,18 +229,17 @@ func cubicSteps(p0, p1, p2, p3 geom.Point, tol float64) int {
 	return max(int(f), 1)
 }
 
-// addCubic appends n points of the cubic from the last point of pc, the
+// cubicPoints gives add n points of the cubic from p0 to end, p0 left out, the
 // interior ones marked smooth.
-func addCubic(pc *piece, c1, c2, end geom.Point, n int) {
-	p0 := pc.pts[len(pc.pts)-1]
+func cubicPoints(p0, c1, c2, end geom.Point, n int, add func(p geom.Point, smooth bool)) {
 	for i := 1; i < n; i++ {
 		t := float64(i) / float64(n)
 		u := 1 - t
 		a, b, c, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
-		pc.add(geom.Point{
+		add(geom.Point{
 			X: float64(a*p0.X) + float64(b*c1.X) + float64(c*c2.X) + float64(d*end.X),
 			Y: float64(a*p0.Y) + float64(b*c1.Y) + float64(c*c2.Y) + float64(d*end.Y),
 		}, true)
 	}
-	pc.add(end, false)
+	add(end, false)
 }

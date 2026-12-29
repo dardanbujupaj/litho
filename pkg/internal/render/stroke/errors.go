@@ -10,8 +10,8 @@ var ErrInvalidStyle = errors.New("invalid stroke style")
 // outline whose coordinates overflowed.
 var ErrNonFinite = errors.New("non-finite stroke geometry")
 
-// ErrTooComplex reports a stroke whose flattened path, dash count or outline
-// exceeds an anti-DoS cap.
+// ErrTooComplex reports a stroke whose outline takes more points than are held.
+// [NewStream] strokes it all the same.
 var ErrTooComplex = errors.New("stroke exceeds the complexity cap")
 
 // ErrMalformedPath reports a path whose steps consume more points than it

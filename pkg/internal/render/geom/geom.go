@@ -145,3 +145,56 @@ func (p Path) Bounds() (Rect, bool) {
 	}
 	return r, true
 }
+
+// HalveCurve gives flatten the cubic Bézier curve c, or its parts in order:
+// where flatten returns false, the part is cut at the middle of its parameter
+// range and flatten gets each half instead. last says the part was halved so
+// often, times in all, that flatten must take it.
+func HalveCurve(c [4]Point, times int, flatten func(c [4]Point, last bool) bool) {
+	type part struct {
+		c      [4]Point
+		halved int
+	}
+	for parts := []part{{c: c}}; len(parts) > 0; {
+		p := parts[len(parts)-1]
+		parts = parts[:len(parts)-1]
+		if flatten(p.c, p.halved >= times) {
+			continue
+		}
+		a, m, b := middle(p.c[0], p.c[1]), middle(p.c[1], p.c[2]), middle(p.c[2], p.c[3])
+		am, mb := middle(a, m), middle(m, b)
+		mid := middle(am, mb)
+		parts = append(parts, part{[4]Point{mid, mb, b, p.c[3]}, p.halved + 1}, part{[4]Point{p.c[0], a, am, mid}, p.halved + 1})
+	}
+}
+
+// middle returns the middle of a and b, finite when they are.
+func middle(a, b Point) Point {
+	return Point{X: float64(a.X/2) + float64(b.X/2), Y: float64(a.Y/2) + float64(b.Y/2)}
+}
+
+// MaxCurveHalvings is a bound for [HalveCurve] that no curve reaches before its
+// parts are points: each halving divides the bend of a curve by four, so 600
+// bring any float64 below a pixel.
+const MaxCurveHalvings = 600
+
+// Outside reports whether pts lie wholly above, below, left or right of r. A
+// curve whose control points do then covers no part of r, and its chord crosses
+// every horizontal line the same signed number of times (the signed count
+// depends on the endpoints only), so the chord leaves the winding numbers
+// inside r unchanged.
+func (r Rect) Outside(pts ...Point) bool {
+	above, below, left, right := true, true, true, true
+	for _, p := range pts {
+		above = above && p.Y <= r.Min.Y
+		below = below && p.Y >= r.Max.Y
+		left = left && p.X <= r.Min.X
+		right = right && p.X >= r.Max.X
+	}
+	return above || below || left || right
+}
+
+// Grow returns r with each side moved outward by d.
+func (r Rect) Grow(d float64) Rect {
+	return Rect{Min: Point{X: r.Min.X - d, Y: r.Min.Y - d}, Max: Point{X: r.Max.X + d, Y: r.Max.Y + d}}
+}
