@@ -37,12 +37,18 @@ func (f codecFrame) fit(dict ast.PdfDict, maxSamples int64) []byte {
 	if !ok || int64(size) > maxSamples {
 		return f.samples
 	}
-	out := make([]byte, 0, size)
+	out := make([]byte, size)
+	i := 0
 	for y := range h {
 		row := centre(y, h, f.height) * f.width * f.comps // fits int: an offset into f.samples
 		for x := range w {
 			at := row + centre(x, w, f.width)*f.comps
-			out = append(out, f.samples[at:at+f.comps]...)
+			// A pixel is a few bytes, which cost less moved one by one
+			// than by a memmove call.
+			for _, s := range f.samples[at : at+f.comps] {
+				out[i] = s
+				i++
+			}
 		}
 	}
 	return out

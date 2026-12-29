@@ -155,25 +155,35 @@ func decodeDCTFrame(ctx context.Context, data []byte, parms, dict ast.PdfDict, m
 		if !ok {
 			return codecFrame{}, fmt.Errorf("%w: DCTDecode: %dx%d RGB samples", ErrDecompressionBomb, w, h)
 		}
-		out := make([]byte, 0, size)
+		out := make([]byte, size)
+		i := 0
 		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				r, g, b, _ := m.At(x, y).RGBA()
-				out = append(out, uint8(r>>8), uint8(g>>8), uint8(b>>8)) //nolint:gosec // RGBA() returns [0,0xFFFF]; >>8 fits uint8
+			luma := m.Y[m.YOffset(bounds.Min.X, y):][:w]
+			for x, v := range luma {
+				c := m.COffset(bounds.Min.X+x, y)
+				// The 8-bit conversion gives the high byte of the 16-bit
+				// one of color.YCbCr.RGBA, for every input.
+				out[i], out[i+1], out[i+2] = color.YCbCrToRGB(v, m.Cb[c], m.Cr[c])
+				i += 3
+			}
+		}
+		return codecFrame{out, w, h, 3}, nil
+
+	case *image.RGBA:
+		// A JPEG coded as RGB. The samples are read from Pix: At boxes
+		// every pixel.
+		out := make([]byte, w*h*3) // fits int: w*h*4 <= len(m.Pix), the *image.RGBA image/jpeg allocated
+		i := 0
+		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+			for p := m.Pix[m.PixOffset(bounds.Min.X, y):][:w*4]; len(p) >= 4; p = p[4:] {
+				out[i], out[i+1], out[i+2] = p[0], p[1], p[2]
+				i += 3
 			}
 		}
 		return codecFrame{out, w, h, 3}, nil
 
 	default:
-		// Generic fallback: convert pixel-by-pixel to RGB.
-		out := make([]byte, 0, w*h*3) // fits int: image/jpeg's other type is *image.RGBA: w*h*4 = len(Pix) (Gray, YCbCr, CMYK have their own cases)
-		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				r, g, b, _ := img.At(x, y).RGBA()
-				out = append(out, uint8(r>>8), uint8(g>>8), uint8(b>>8)) //nolint:gosec // RGBA() returns [0,0xFFFF]; >>8 fits uint8
-			}
-		}
-		return codecFrame{out, w, h, 3}, nil
+		return codecFrame{}, fmt.Errorf("dct decode: image/jpeg returned %T", img)
 	}
 }
 
