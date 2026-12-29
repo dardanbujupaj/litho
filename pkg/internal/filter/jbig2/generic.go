@@ -144,6 +144,16 @@ func decodeGeneric(ctx context.Context, p genericParams, dec *mq.Decoder, cx []m
 	if err != nil {
 		return nil, err
 	}
+	// A region of no columns has no pixel, and the budget charges it no unit
+	// however tall it is, so its rows are not walked. That leaves the TPGDON
+	// decisions of dec unread: the one caller that sets tpgdon drops dec with
+	// the region.
+	if p.width == 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return bm, nil
+	}
 	runs := genericTemplates[p.template]
 	nAT := atCount(p.template)
 	sltp := sltpContext(p.template)

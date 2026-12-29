@@ -212,7 +212,12 @@ func rowBits(row []byte, bit int64) byte {
 // is (x, y). Pixels of that area outside b are 0.
 func (b *Bitmap) area(x, y int64, width, height int) *Bitmap {
 	out := &Bitmap{Width: width, Height: height, Stride: width/8 + min(width%8, 1)}
-	out.Data = make([]byte, out.Stride*height) // fits int: Stride*height <= the byte cap refinement checks before area
+	out.Data = make([]byte, out.Stride*height) // fits int: Stride*height <= the bitmap cap, which refinementRegion checks with bitmapExceeds before it calls area
+	// A copy of no width has no pixel, and the budget charges it no unit
+	// however tall it is, so its rows are not walked.
+	if width == 0 {
+		return out
+	}
 	for ay := range height {
 		for ax := range width {
 			if refPixel(b, x+int64(ax), y+int64(ay)) != 0 {
@@ -231,6 +236,12 @@ func (b *Bitmap) columns(x, width int64) (*Bitmap, error) {
 	out, err := newBitmap(intconv.Clamp(width), b.Height)
 	if err != nil {
 		return nil, err
+	}
+	// A cut of no width has no pixel, yet may be as tall as the bitmap cap,
+	// and one height class may ask for many at no cost to the budget, so its
+	// rows are not walked.
+	if width == 0 {
+		return out, nil
 	}
 	for y := range b.Height {
 		for cx := range intconv.Clamp(width) {

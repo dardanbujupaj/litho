@@ -110,6 +110,16 @@ func decodeRefinement(ctx context.Context, p refineParams, st *arithState) (*Bit
 	if err != nil {
 		return nil, err
 	}
+	// A refinement of no columns has no pixel, and the budget charges it no
+	// unit however tall it is, so its rows are not walked. That leaves the
+	// TPGRON decisions of st.dec unread: the one caller that sets tpgron drops
+	// st with the region.
+	if p.width == 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return bm, nil
+	}
 	sltp := refineSLTPContext(p.template)
 	ltp := 0
 	for y := range p.height {

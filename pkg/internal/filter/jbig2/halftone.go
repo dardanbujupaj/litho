@@ -148,6 +148,11 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 	if limit := b.byteCap(); areaExceeds(h.gridW, h.gridH, limit) {
 		return nil, regionInfo{}, fmt.Errorf("%w: halftone grid of %dx%d cells exceeds %d", ErrLimit, h.gridW, h.gridH, limit)
 	}
+	// A grid of no cells draws nothing, however far its other side reaches.
+	// The budget charges it no unit, so it is not walked.
+	if h.gridW == 0 || h.gridH == 0 {
+		return region, h.info, nil
+	}
 	pw, ph := int64(dict.patterns[0].Width), int64(dict.patterns[0].Height)
 
 	// cell returns the top left corner of grid cell (ng, mg), 6.6.5.1 step 1
