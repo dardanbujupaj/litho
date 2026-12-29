@@ -90,6 +90,11 @@ type Path struct {
 
 // MoveTo starts a new subpath at pt.
 func (p *Path) MoveTo(pt Point) {
+	if p.Pts == nil {
+		// Room for a rectangle: append alone allocates for one point, then
+		// for two, then for four.
+		p.Pts = make([]Point, 0, 4)
+	}
 	p.Ops = append(p.Ops, MoveTo)
 	p.Pts = append(p.Pts, pt)
 }
@@ -157,21 +162,33 @@ func (p Path) Bounds() (Rect, bool) {
 // often, times in all, that flatten must return true for it: HalveCurve halves
 // on where it does not.
 func HalveCurve(c [4]Point, times int, flatten func(c [4]Point, last bool) bool) {
-	type part struct {
-		c      [4]Point
-		halved int
+	if flatten(c, times <= 0) {
+		return
 	}
-	for parts := []part{{c: c}}; len(parts) > 0; {
+	// The parts still to give, the next one last: on the stack for a curve
+	// halved up to seven times.
+	var buf [8]curvePart
+	for parts := halve(buf[:0], curvePart{c: c}); len(parts) > 0; {
 		p := parts[len(parts)-1]
 		parts = parts[:len(parts)-1]
-		if flatten(p.c, p.halved >= times) {
-			continue
+		if !flatten(p.c, p.halved >= times) {
+			parts = halve(parts, p)
 		}
-		a, m, b := middle(p.c[0], p.c[1]), middle(p.c[1], p.c[2]), middle(p.c[2], p.c[3])
-		am, mb := middle(a, m), middle(m, b)
-		mid := middle(am, mb)
-		parts = append(parts, part{[4]Point{mid, mb, b, p.c[3]}, p.halved + 1}, part{[4]Point{p.c[0], a, am, mid}, p.halved + 1})
 	}
+}
+
+// curvePart is a part of a curve, and how often the curve was halved to get it.
+type curvePart struct {
+	c      [4]Point
+	halved int
+}
+
+// halve appends the two halves of p to parts, the first one last.
+func halve(parts []curvePart, p curvePart) []curvePart {
+	a, m, b := middle(p.c[0], p.c[1]), middle(p.c[1], p.c[2]), middle(p.c[2], p.c[3])
+	am, mb := middle(a, m), middle(m, b)
+	mid := middle(am, mb)
+	return append(parts, curvePart{[4]Point{mid, mb, b, p.c[3]}, p.halved + 1}, curvePart{[4]Point{p.c[0], a, am, mid}, p.halved + 1})
 }
 
 // middle returns the middle of a and b, finite when they are.
