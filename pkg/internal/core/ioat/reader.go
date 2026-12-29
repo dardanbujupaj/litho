@@ -5,10 +5,10 @@ import (
 	"io"
 )
 
-// Reader is a stateful, buffered reader built on an [io.ReaderAt]. It
-// is NOT safe for concurrent use. Each goroutine must create its own
-// Reader from the same [io.ReaderAt], which is position-independent and
-// concurrent-safe.
+// Reader is a stateful, buffered reader built on an [io.ReaderAt], or on a
+// byte slice ([NewBytesReader]). It is NOT safe for concurrent use. Each
+// goroutine must create its own Reader from the same [io.ReaderAt], which is
+// position-independent and concurrent-safe.
 type Reader struct {
 	r    io.ReaderAt
 	size int64
@@ -43,12 +43,15 @@ const minBufSize = 512
 const maxBufSize = 32768
 
 // NewReader returns a buffered [Reader] over the first size bytes of r,
-// positioned at offset. The returned Reader is not safe for concurrent use.
+// positioned at offset.
 //
 // The buffer grows with the reads: the first fill reads 512 bytes at most,
 // and each fill that reads its whole size doubles the next, up to 32 KB. A
 // fill under a limit ([Reader.SetLimit]) reads up to the limit, 32 KB at
 // most.
+//
+// The data ends at size. offset is not checked: at a negative one, r answers
+// the read, and its error comes back as is.
 func NewReader(r io.ReaderAt, size int64, offset int64) *Reader {
 	return &Reader{
 		r:      r,
@@ -61,8 +64,10 @@ func NewReader(r io.ReaderAt, size int64, offset int64) *Reader {
 
 // NewBytesReader returns a [Reader] over data, positioned at offset. It reads
 // data in place: it allocates no buffer and copies nothing, so data must not
-// change while the Reader, or a stream parsed through it, reads it. It reads
-// as [NewReader] over a [bytes.Reader] of data does.
+// change while the Reader, or a stream parsed through it, reads it. It yields
+// the bytes [NewReader] over a [bytes.Reader] of data yields, though one
+// [Reader.Read] can return more of them. A read at a negative offset returns
+// [ErrNegativeOffset].
 func NewBytesReader(data []byte, offset int64) *Reader {
 	return &Reader{
 		size:     int64(len(data)),
@@ -73,11 +78,11 @@ func NewBytesReader(data []byte, offset int64) *Reader {
 	}
 }
 
-// SetLimit ends the data at limit: a read that reaches it reports [io.EOF], as
-// though the underlying reader stopped there. A limit outside [0, size]
-// restores the size given to [NewReader], which [Reader.ClearLimit] also does.
-// Buffered bytes past a lowered limit are dropped, so the byte before the
-// current position can no longer be unread.
+// SetLimit ends the data at limit: a read at or past it returns [io.EOF], as
+// though the underlying reader stopped there. A limit below zero or past the
+// size of the data restores that size, as [Reader.ClearLimit] does. The
+// position stays. Where bytes past limit are buffered, the buffer is dropped,
+// and [Reader.UnreadByte] returns [ErrUnreadByte] until a read returns a byte.
 func (b *Reader) SetLimit(limit int64) {
 	if limit < 0 || limit > b.size {
 		limit = b.size
@@ -91,13 +96,14 @@ func (b *Reader) SetLimit(limit int64) {
 }
 
 // ClearLimit lifts a limit [Reader.SetLimit] set, so reads run on to the size
-// given to [NewReader].
+// of the data. The position and the buffer stay.
 func (b *Reader) ClearLimit() {
 	b.limit = b.size
 }
 
-// fill reads more data into the buffer from the underlying ReaderAt, never
-// past the limit.
+// fill replaces the consumed buffer with the bytes that follow, never past the
+// limit. It returns [io.EOF] there, or where the underlying reader yields no
+// byte and no error. It returns that reader's error as is.
 func (b *Reader) fill() error {
 	if b.offset >= b.limit {
 		return io.EOF
@@ -137,6 +143,8 @@ func (b *Reader) fill() error {
 		b.want = min(2*b.want, maxBufSize)
 	}
 
+	// An error that comes with bytes waits: the next fill starts past them and
+	// meets it again if it holds.
 	if n > 0 {
 		return nil
 	}
@@ -146,8 +154,8 @@ func (b *Reader) fill() error {
 	return io.EOF
 }
 
-// ReadByte reads and returns a single byte.
-// If no byte is available, returns an error.
+// ReadByte implements [io.ByteReader]. At the limit it returns [io.EOF], and
+// an error of the underlying reader comes back as is.
 func (b *Reader) ReadByte() (byte, error) {
 	if b.bufPos >= b.bufLen {
 		err := b.fill()
@@ -160,7 +168,10 @@ func (b *Reader) ReadByte() (byte, error) {
 	return c, nil
 }
 
-// UnreadByte unreads the last byte. Only one byte can be safely unread.
+// UnreadByte makes the next read return the last byte again. It is safe once
+// after a read that returned a byte. It returns [ErrUnreadByte] when the buffer
+// holds no byte to step back over, as before the first read and after a
+// [Reader.Seek].
 func (b *Reader) UnreadByte() error {
 	if b.bufPos <= 0 {
 		return ErrUnreadByte
@@ -169,7 +180,10 @@ func (b *Reader) UnreadByte() error {
 	return nil
 }
 
-// Read implements [io.Reader].
+// Read implements [io.Reader]. It copies from one fill of the buffer, so n can
+// be less than len(p) before the data ends. At the limit it returns 0 and
+// [io.EOF], and an error of the underlying reader comes back as is. An empty p
+// returns 0 and nil, even at the limit.
 func (b *Reader) Read(p []byte) (n int, err error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -202,7 +216,14 @@ func (b *Reader) ReaderAt() io.ReaderAt {
 	return b.r
 }
 
-// Seek moves the current offset. Note: this drops the current buffer.
+// Seek implements [io.Seeker], with [io.SeekEnd] counted from the limit. A
+// position past the limit is accepted, and a read there returns [io.EOF].
+//
+// It returns [ErrSeekInvalidWhence] for an unknown whence, and
+// [ErrSeekNegativePosition] for a negative position, a sum past the int64
+// range included. The position then stays. A successful Seek drops
+// the buffer, so [Reader.UnreadByte] returns [ErrUnreadByte] until a read
+// returns a byte.
 func (b *Reader) Seek(offset int64, whence int) (int64, error) {
 	var abs int64
 	switch whence {
@@ -220,7 +241,6 @@ func (b *Reader) Seek(offset int64, whence int) (int64, error) {
 		return 0, ErrSeekNegativePosition
 	}
 
-	// Invalidate buffer
 	b.offset = abs
 	b.bufPos = 0
 	b.bufLen = 0
