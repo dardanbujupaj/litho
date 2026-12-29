@@ -120,7 +120,9 @@ func (b *Reader) fill() error {
 		// costs no more memory than the read needs.
 		size = maxBufSize
 	}
-	if remaining := b.limit - b.offset; remaining < int64(size) {
+	// remaining is negative only when the difference overflows, from an offset
+	// far below zero: the underlying reader then refuses the offset.
+	if remaining := b.limit - b.offset; remaining >= 0 && remaining < int64(size) {
 		size = int(remaining) // fits int: below size, at most maxBufSize
 	}
 	if cap(b.buf) < size {
