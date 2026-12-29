@@ -95,7 +95,7 @@ func TestDecodeGrayScale_MMR(t *testing.T) {
 		for x := range 23 {
 			msb := planes[0].pixel(x, y)
 			lsb := msb ^ planes[1].pixel(x, y)
-			if want := int(msb<<1 | lsb); got[y*23+x] != want {
+			if want := uint16(msb<<1 | lsb); got[y*23+x] != want {
 				t.Fatalf("value at (%d,%d) = %d, want %d", x, y, got[y*23+x], want)
 			}
 		}

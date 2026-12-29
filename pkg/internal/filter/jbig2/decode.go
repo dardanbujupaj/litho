@@ -28,6 +28,10 @@ import (
 // drawn in overlapping regions and intermediate buffers, while refusing
 // thousands of empty full-size ones.
 //
+// What a dictionary leaves in memory beside its pixels is charged too, a unit
+// a byte (budget.chargeMemory): a symbol of no width, a symbol exported again
+// and a pattern of one pixel each take a few bits of data at most.
+//
 // # Corpus evidence
 //
 //   - pdfjs issue18896.pdf: a 19926x16012 text region, 39.9 MB, drawing 44.7
@@ -52,8 +56,8 @@ const maxDecodedAreas = 4
 // segments associated with any other page are skipped.
 //
 // An error the data causes wraps [ErrMalformed], [ErrUnsupported] or
-// [ErrLimit]. [ErrTooLarge], which wraps ErrLimit, reports a page, a region or
-// the patterns of a dictionary past the cap; a symbol past it is ErrMalformed.
+// [ErrLimit]. [ErrTooLarge], which wraps ErrLimit, reports a page, a region, a
+// symbol or the patterns of a dictionary past the cap.
 // Decode checks ctx before each segment and while it decodes one, and returns
 // ctx's error when it finds ctx done.
 //
@@ -210,6 +214,17 @@ func (b *budget) charge(width, height int64) error {
 // without decoding it, a unit a byte, under the bounds of charge.
 func (b *budget) chargeBuffer(width, height int64) error {
 	return b.add(width, height, rowBytes(width))
+}
+
+// chargeMemory counts bytes the call holds that are not the pixels of a bitmap,
+// a unit a byte, against the same total.
+func (b *budget) chargeMemory(bytes int64) error {
+	total := maxDecodedAreas * b.byteCap()
+	if bytes > total-b.used {
+		return fmt.Errorf("%w: dictionaries and regions total more than %d units of work", ErrLimit, total)
+	}
+	b.used += bytes
+	return nil
 }
 
 // add charges units x height units for a width x height bitmap.
@@ -408,6 +423,9 @@ func (d *decoder) referredSymbols(seg segment) ([]*symbolDict, []*Bitmap, error)
 	// a copy for each of many regions costs their number times its size.
 	if len(dicts) == 1 {
 		return dicts, slices.Clip(dicts[0].exported), nil
+	}
+	if err := d.budget.chargeMemory(n * pointerSize); err != nil {
+		return nil, nil, err
 	}
 	syms := make([]*Bitmap, 0, n)
 	for _, dict := range dicts {

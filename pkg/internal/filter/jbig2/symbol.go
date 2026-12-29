@@ -16,6 +16,17 @@ import (
 // new symbols together then need at most 21-bit IDs, 8 MB of IAID contexts.
 const maxSymbols = 1 << 20
 
+// pointerSize and bitmapSize are the bytes a list of bitmaps takes for each: a
+// pointer, and the [Bitmap] behind it with the smallest allocation its data
+// can be.
+const (
+	pointerSize = 8
+	bitmapSize  = 56
+)
+
+// contextSize is the bytes of an [mq.Context].
+const contextSize = 2
+
 // symbolDict is what a decoded symbol dictionary segment leaves for the
 // segments that refer to it: its exported symbols and, when its header asked
 // for them to be retained, the generic and refinement contexts it ended with
@@ -101,6 +112,11 @@ func decodeSymbolDict(ctx context.Context, seg segment, inSyms []*Bitmap, last *
 		return nil, fmt.Errorf("%w: symbol dictionary of %d new and %d exported symbols over %d input symbols exceeds %d",
 			ErrLimit, h.numNew, h.numExported, len(inSyms), maxSymbols)
 	}
+	// The list of the symbols an aggregation draws on, the list exported, and
+	// the new symbols themselves.
+	if err := b.chargeMemory((int64(len(inSyms))+h.numNew+h.numExported)*pointerSize + h.numNew*bitmapSize); err != nil {
+		return nil, err
+	}
 
 	st := &arithState{dec: mq.NewDecoder(seg.data[h.dataStart:]), budget: b}
 	// Steps 3 and 4: bitmap statistics start from the last referred-to
@@ -148,6 +164,9 @@ func decodeSymbolDict(ctx context.Context, seg segment, inSyms []*Bitmap, last *
 	}
 	dict := &symbolDict{exported: exported}
 	if h.contextRetain {
+		if err := b.chargeMemory(int64(len(st.gb)+len(st.gr)) * contextSize); err != nil {
+			return nil, err
+		}
 		dict.retained = &retainedContexts{
 			gb: st.gb, gr: st.gr,
 			template: h.template, refTemplate: h.refTemplate, refagg: h.refagg,
@@ -196,8 +215,11 @@ func decodeSymbols(ctx context.Context, h symbolHeader, inSyms []*Bitmap, st *ar
 				return nil, fmt.Errorf("%w: height classes hold more than the %d symbols declared", ErrMalformed, h.numNew)
 			}
 			width += dw
-			if width < 0 || bitmapExceeds(width, height, st.budget.byteCap()) {
+			if width < 0 {
 				return nil, fmt.Errorf("%w: symbol of %dx%d pixels", ErrMalformed, width, height)
+			}
+			if limit := st.budget.byteCap(); bitmapExceeds(width, height, limit) {
+				return nil, fmt.Errorf("%w: symbol of %dx%d pixels exceeds %d bytes", ErrTooLarge, width, height, limit)
 			}
 			bs, err := decodeSymbolBitmap(ctx, h, intconv.Clamp(width), intconv.Clamp(height), all, st)
 			if err != nil {
@@ -428,8 +450,12 @@ func decodeSymbolsHuffman(ctx context.Context, h symbolHeader, inSyms []*Bitmap,
 			}
 			width += dw
 			total += width
-			if limit := hs.budget.byteCap(); width < 0 || bitmapExceeds(width, height, limit) || bitmapExceeds(total, height, limit) {
+			if width < 0 {
 				return nil, fmt.Errorf("%w: symbol of %dx%d pixels", ErrMalformed, width, height)
+			}
+			// total is the width of the class so far, at least width.
+			if limit := hs.budget.byteCap(); bitmapExceeds(total, height, limit) {
+				return nil, fmt.Errorf("%w: symbols of %dx%d pixels exceed %d bytes", ErrTooLarge, total, height, limit)
 			}
 			if !h.refagg {
 				widths = append(widths, width)

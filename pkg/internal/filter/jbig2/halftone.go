@@ -24,6 +24,10 @@ const maxPatterns = 1 << 16
 // patterns of its dictionary.
 const maxGrayBits = 16
 
+// grayValueSize is the bytes of one value of a gray-scale image: 16 bits, as
+// many as the index of a pattern takes ([maxGrayBits]).
+const grayValueSize = 2
+
 // cellsPerCancelCheck is how many grid cells a halftone loop walks between
 // checks of its context. It counts cells, not rows, because one row may hold
 // the whole grid.
@@ -54,6 +58,9 @@ func decodePatternDict(ctx context.Context, seg segment, b *budget) (*patternDic
 	// All the patterns side by side in one collective bitmap.
 	total := count * width
 	if err := b.charge(total, height); err != nil {
+		return nil, err
+	}
+	if err := b.chargeMemory(count * (pointerSize + bitmapSize)); err != nil {
 		return nil, err
 	}
 	data := seg.data[c.off:]
@@ -164,6 +171,9 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 	if h.gridW == 0 || h.gridH == 0 {
 		return region, h.info, nil
 	}
+	if err := b.chargeMemory(h.gridW * h.gridH * grayValueSize); err != nil {
+		return nil, regionInfo{}, err
+	}
 	pw, ph := int64(dict.patterns[0].Width), int64(dict.patterns[0].Height)
 
 	// cell returns the top left corner of grid cell (ng, mg), 6.6.5.1 step 1
@@ -212,7 +222,7 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 					return nil, regionInfo{}, err
 				}
 			}
-			v := gray[i]
+			v := int(gray[i])
 			if v >= len(dict.patterns) {
 				return nil, regionInfo{}, fmt.Errorf("%w: gray-scale value %d of %d patterns", ErrMalformed, v, len(dict.patterns))
 			}
@@ -246,13 +256,13 @@ type grayParams struct {
 // same generic statistics. With MMR each plane is its own block ending in
 // EOFB (6.2.6: the byte count is not known here), though one without it
 // decodes too, and the next starts on the following byte.
-func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) ([]int, error) {
+func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) ([]uint16, error) {
 	if p.bits < 0 || p.bits > maxGrayBits {
 		return nil, fmt.Errorf("%w: %d bits per gray-scale value", ErrLimit, p.bits)
 	}
 	// A dictionary of one pattern needs zero bits: every value is 0 and no
 	// plane is coded (6.6.5 step 3, HBPP = log2 of 1).
-	values := make([]int, p.width*p.height) // fits int: gridW*gridH <= byteCap, checked by areaExceeds in decodeHalftone
+	values := make([]uint16, p.width*p.height) // fits int: gridW*gridH <= byteCap, checked by areaExceeds in decodeHalftone
 	if p.bits == 0 {
 		return values, nil
 	}
@@ -300,7 +310,7 @@ func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) 
 				}
 				// Gray decoding: the bit is the plane's, inverted where the
 				// decoded bit above, already in v, is set.
-				bit := int(line[x>>3]>>(7-uint(x&7))) & 1 // fits uint: below 8
+				bit := uint16(line[x>>3]>>(7-uint(x&7))) & 1 // fits uint: below 8
 				row[x] = v | (bit^v>>(j+1)&1)<<j
 			}
 		}
