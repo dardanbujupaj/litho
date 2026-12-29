@@ -59,13 +59,19 @@ func (s *Shape) SampleIn(box image.Rectangle) []float32 {
 	w := box.Dx()
 	// count[i] adds the winding of spans ending left of column box.Min.X+i;
 	// touched[i] marks a column a span crosses.
-	count := make([]int, w+1)
+	// A glyph's box is narrow: its counts stay on the stack.
+	var narrow [32]int
+	var count []int
+	if w < len(narrow) {
+		count = narrow[:w+1]
+	} else {
+		count = make([]int, w+1)
+	}
 	touched := make([]bool, w)
-	var (
-		active []sampleSeg
-		spans  []sampleSpan
-		next   int
-	)
+	// Few segments cross a row of most clips: they stay on the stack.
+	var few [8]sampleSeg
+	active := few[:0]
+	next := 0
 	for y := box.Min.Y; y < box.Max.Y; y++ {
 		row := float64(y * sampleScale)
 		kept := active[:0]
@@ -84,13 +90,10 @@ func (s *Shape) SampleIn(box image.Rectangle) []float32 {
 		if len(active) == 0 {
 			continue
 		}
-		spans = spans[:0]
-		for _, sg := range active {
-			spans = append(spans, sg.span(row))
-		}
 		clear(count)
 		clear(touched)
-		for _, sp := range spans {
+		for _, sg := range active {
+			sp := sg.span(row)
 			// The columns whose sample cell, at x*sampleScale, the span
 			// covers.
 			lo := ceilDiv(sp.x0, sampleScale) - box.Min.X
@@ -104,12 +107,13 @@ func (s *Shape) SampleIn(box image.Rectangle) []float32 {
 				count[min(max(from, 0), w)] += sp.count
 			}
 		}
-		at := (y - box.Min.Y) * w
+		line := out[(y-box.Min.Y)*w:][:w]
+		counts, marks := count[:len(line)], touched[:len(line)]
 		winding := 0
-		for x := range w {
-			winding += count[x]
-			if touched[x] || s.inside(winding) {
-				out[at+x] = 1
+		for x := range line {
+			winding += counts[x]
+			if marks[x] || s.inside(winding) {
+				line[x] = 1
 			}
 		}
 	}

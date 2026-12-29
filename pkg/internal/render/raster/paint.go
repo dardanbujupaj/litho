@@ -12,14 +12,8 @@ func PaintSolid(dst *surface.Canvas, cov *Coverage, r, g, b, a float32) {
 		return
 	}
 	a = min(a, 1)
-	y0, y1 := max(cov.Y, 0), min(cov.Y+cov.Height, dst.Height)
-	x0, x1 := max(cov.X, 0), min(cov.X+cov.Width, dst.Width)
-	for y := y0; y < y1; y++ {
-		row := cov.A[(y-cov.Y)*cov.Width:]
-		for x := x0; x < x1; x++ {
-			if c := row[x-cov.X]; c > 0 {
-				dst.BlendOver(x, y, r, g, b, a*c)
-			}
-		}
+	for y := max(cov.Y, 0); y < min(cov.Y+cov.Height, dst.Height); y++ {
+		at := (y - cov.Y) * cov.Width
+		dst.BlendRow(cov.X, y, cov.A[at:at+cov.Width], r, g, b, a)
 	}
 }

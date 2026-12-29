@@ -3,6 +3,7 @@ package raster
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -63,19 +64,32 @@ func (f *flattener) run(p geom.Path) error {
 	if !numeric.PositiveFinite(f.tol) {
 		return fmt.Errorf("%w: flattening tolerance %v", ErrInvalidPath, f.tol)
 	}
+	// pts holds the points of the open subpath, none when no subpath is open.
+	// The subpaths are built in turn in one buffer, on the stack for a glyph,
+	// and copied out at their length: a clip holds its polylines as long as it
+	// lasts, so they carry no spare capacity.
 	var (
-		cur      *Polyline
+		ptBuf    [64]geom.Point
+		polyBuf  [4]Polyline
 		start    geom.Point
 		hasStart bool
 		pi       int
+		err      error
 	)
+	pts, out := ptBuf[:0], polyBuf[:0]
+	end := func(closed bool) {
+		if len(pts) > 0 {
+			out = append(out, Polyline{Pts: append([]geom.Point(nil), pts...), Closed: closed})
+			pts = pts[:0]
+		}
+	}
 	// begin opens a new polyline at pt. Per ISO 32000-1, 8.5.2.1, a segment
 	// appended after h starts a new subpath at the closed one's start, and a
 	// segment with no current point (a malformed m-less path) starts at its
 	// own first point instead of failing the whole path.
 	begin := func(pt geom.Point) {
-		f.out = append(f.out, Polyline{Pts: []geom.Point{pt}})
-		cur = &f.out[len(f.out)-1]
+		end(false)
+		pts = append(pts, pt)
 	}
 	for i, op := range p.Ops {
 		need := 0
@@ -91,52 +105,54 @@ func (f *flattener) run(p geom.Path) error {
 		if pi+need > len(p.Pts) {
 			return fmt.Errorf("%w: step %d needs %d points, %d left", ErrInvalidPath, i, need, len(p.Pts)-pi)
 		}
-		pts := p.Pts[pi : pi+need]
+		args := p.Pts[pi : pi+need]
 		pi += need
-		for _, pt := range pts {
+		for _, pt := range args {
 			if !finite(pt) {
 				return fmt.Errorf("%w: coordinate (%v, %v) at step %d", ErrInvalidPath, pt.X, pt.Y, i)
 			}
 		}
 		switch op {
 		case geom.MoveTo:
-			begin(pts[0])
-			start, hasStart = pts[0], true
+			begin(args[0])
+			start, hasStart = args[0], true
 		case geom.LineTo, geom.CubicTo:
-			if cur == nil {
+			if len(pts) == 0 {
 				if hasStart {
 					begin(start)
 				} else {
-					begin(pts[0])
-					start, hasStart = pts[0], true
+					begin(args[0])
+					start, hasStart = args[0], true
 				}
 			}
 			if op == geom.LineTo {
-				if err := f.add(cur, pts[0]); err != nil {
-					return err
-				}
-				continue
+				pts, err = f.add(pts, args[0])
+			} else {
+				pts, err = f.cubic(pts, pts[len(pts)-1], args[0], args[1], args[2])
 			}
-			if err := f.cubic(cur, cur.Pts[len(cur.Pts)-1], pts[0], pts[1], pts[2]); err != nil {
+			if err != nil {
 				return err
 			}
 		case geom.Close:
-			if cur != nil {
-				cur.Closed = true
-				cur = nil
-			}
+			end(true)
 		}
 	}
+	end(false)
+	f.out = append([]Polyline(nil), out...)
 	return nil
 }
 
-func (f *flattener) add(pl *Polyline, pt geom.Point) error {
+func (f *flattener) add(pts []geom.Point, pt geom.Point) ([]geom.Point, error) {
 	f.segments++
 	if f.segments > maxFlattenSegments {
-		return fmt.Errorf("%w: more than %d segments", ErrTooComplex, maxFlattenSegments)
+		return nil, fmt.Errorf("%w: more than %d segments", ErrTooComplex, maxFlattenSegments)
 	}
-	pl.Pts = append(pl.Pts, pt)
-	return nil
+	// pts is the buffer run copies each subpath out of, so its spare capacity
+	// is never held: doubling it leaves less garbage than append's growth.
+	if len(pts) == cap(pts) {
+		pts = slices.Grow(pts, len(pts))
+	}
+	return append(pts, pt), nil
 }
 
 // cubic appends the flattening of the Bézier p0 p1 p2 p3. The segment count
@@ -144,9 +160,9 @@ func (f *flattener) add(pl *Polyline, pt geom.Point) error {
 // 3/4 · M / n² of the curve, M the larger second difference of the
 // control points, so n = ceil(sqrt(0.75 · M / tol)) meets the tolerance.
 // Uniform steps keep the output a pure function of the input.
-func (f *flattener) cubic(pl *Polyline, p0, p1, p2, p3 geom.Point) error {
+func (f *flattener) cubic(pts []geom.Point, p0, p1, p2, p3 geom.Point) ([]geom.Point, error) {
 	if f.cull != nil && hullOutside(*f.cull, p0, p1, p2, p3) {
-		return f.add(pl, p3)
+		return f.add(pts, p3)
 	}
 	// Halving the terms delays overflow. A difference that still overflows is
 	// infinite, which takes the cap below.
@@ -162,11 +178,12 @@ func (f *flattener) cubic(pl *Polyline, p0, p1, p2, p3 geom.Point) error {
 	}
 	for i := 1; i < n; i++ {
 		t := float64(i) / float64(n)
-		if err := f.add(pl, bezier(p0, p1, p2, p3, t)); err != nil {
-			return err
+		var err error
+		if pts, err = f.add(pts, bezier(p0, p1, p2, p3, t)); err != nil {
+			return nil, err
 		}
 	}
-	return f.add(pl, p3)
+	return f.add(pts, p3)
 }
 
 // bezier evaluates the cubic at t in Bernstein form, which stays finite for

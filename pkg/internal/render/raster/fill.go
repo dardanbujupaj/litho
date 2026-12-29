@@ -46,6 +46,21 @@ const subBands = 4
 // detail at low resolution nears 64.
 const maxRowVertexCuts = 64
 
+// maxRowCuts is the most band boundaries [rowCuts] gives a row.
+const maxRowCuts = subBands + 1 + maxRowVertexCuts
+
+// stackCrossings is how many active edges and crossings of a row are held on
+// the stack, enough for the rows of most glyphs; more go to the heap.
+const stackCrossings = 16
+
+// stackEdges and stackRow are how many edges of a path, and values of the two
+// row sums of its box, [Fill] holds on the stack: a rule or a simple glyph of
+// body text stays within both, and then costs neither allocation.
+const (
+	stackEdges = 64
+	stackRow   = 2*32 + 1
+)
+
 // Coverage is the anti-aliased coverage of a filled path over the pixels
 // X ≤ x < X+Width, Y ≤ y < Y+Height of a raster, rows top to bottom; pixels
 // outside that box have none. Values are in [0, 1].
@@ -101,38 +116,57 @@ type crossing struct {
 // points, and with [ErrTooComplex] on a path that flattens to more segments
 // than the rasterizer accepts.
 func Fill(path geom.Path, rule FillRule, width, height int, clip *surface.Mask) (*Coverage, error) {
+	var buf [stackEdges]edge
+	edges, err := fillEdges(buf[:0], path, rule, width, height, clip)
+	if err != nil {
+		return nil, err
+	}
+	if len(edges) == 0 {
+		return &Coverage{}, nil
+	}
+	box := edgeBounds(edges)
+	if box.Empty() {
+		return &Coverage{}, nil
+	}
+	cov := &Coverage{X: box.Min.X, Y: box.Min.Y, Width: box.Dx(), Height: box.Dy()}
+	cov.A = make([]float32, cov.Width*cov.Height) // fits int: edges clipped to the raster: <= w*h <= MaxRenderPixels (page group)
+	scan(edges, box, rule, clip, cov.A, cov.Width)
+	return cov, nil
+}
+
+// fillEdges checks the arguments of [Fill] and returns the edges of path
+// inside the raster, held in buf when it has room for them.
+func fillEdges(buf []edge, path geom.Path, rule FillRule, width, height int, clip *surface.Mask) ([]edge, error) {
 	if width <= 0 || height <= 0 || width > math.MaxInt32 || height > math.MaxInt32 {
 		return nil, fmt.Errorf("%w: raster %dx%d", ErrSizeMismatch, width, height)
 	}
 	if clip != nil && (clip.Width != width || clip.Height != height) {
 		return nil, fmt.Errorf("%w: %dx%d clip on a %dx%d raster", ErrSizeMismatch, clip.Width, clip.Height, width, height)
 	}
-	s, err := flattenShape(path, rule, width, height)
-	if err != nil {
+	s := Shape{rule: rule, width: width, height: height}
+	if err := s.flatten(path); err != nil {
 		return nil, err
 	}
-	edges := s.edgesIn(image.Rect(0, 0, width, height))
-	if len(edges) == 0 {
-		return &Coverage{}, nil
-	}
-	return scan(edges, rule, clip), nil
+	return s.edgesIn(buf, image.Rect(0, 0, width, height)), nil
 }
 
-// flattenShape flattens path into a [Shape] whose edges are not computed
-// yet.
-func flattenShape(path geom.Path, rule FillRule, width, height int) (*Shape, error) {
+// flatten checks the raster and the rule of s, and sets its polylines to
+// path flattened for that raster. It does not compute the edges of s.
+func (s *Shape) flatten(path geom.Path) error {
+	width, height, rule := s.width, s.height, s.rule
 	if width <= 0 || height <= 0 || width > math.MaxInt32 || height > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: raster %dx%d", ErrSizeMismatch, width, height)
+		return fmt.Errorf("%w: raster %dx%d", ErrSizeMismatch, width, height)
 	}
 	if rule != NonZero && rule != EvenOdd {
-		return nil, fmt.Errorf("%w: unknown fill rule %d", ErrInvalidPath, rule)
+		return fmt.Errorf("%w: unknown fill rule %d", ErrInvalidPath, rule)
 	}
 	view := geom.Rect{Max: geom.Point{X: float64(width), Y: float64(height)}}
 	f := flattener{tol: FillTolerance, cull: &view}
 	if err := f.run(path); err != nil {
-		return nil, fmt.Errorf("flattening the fill path: %w", err)
+		return fmt.Errorf("flattening the fill path: %w", err)
 	}
-	return &Shape{polys: f.out, rule: rule, width: width, height: height}, nil
+	s.polys = f.out
+	return nil
 }
 
 // Shape is a path flattened once, in device space, over a raster of width ×
@@ -164,11 +198,11 @@ type Shape struct {
 // unknown path operation or one missing its points, and with [ErrTooComplex]
 // on a path that flattens to more segments than the rasterizer accepts.
 func NewShape(path geom.Path, rule FillRule, width, height int) (*Shape, error) {
-	s, err := flattenShape(path, rule, width, height)
-	if err != nil {
+	s := &Shape{rule: rule, width: width, height: height}
+	if err := s.flatten(path); err != nil {
 		return nil, err
 	}
-	if edges := s.edgesIn(image.Rect(0, 0, width, height)); len(edges) > 0 {
+	if edges := s.edgesIn(nil, image.Rect(0, 0, width, height)); len(edges) > 0 {
 		sortEdges(edges)
 		s.sorted = edges
 		s.bounds = edgeBounds(edges)
@@ -200,14 +234,15 @@ func (s *Shape) CoverageIn(box image.Rectangle, clip []float32) []float32 {
 	}
 	edges := s.sorted
 	bx0, bx1 := s.bounds.Min.X, s.bounds.Max.X
-	acc := make([]float64, bx1-bx0)
-	diff := make([]float64, bx1-bx0+1)
+	rows := make([]float64, 2*(bx1-bx0)+1) // fits int: s.bounds is within the raster, whose page group is allocated
+	acc, diff := rows[:bx1-bx0], rows[bx1-bx0:]
 	var (
-		active []edge
-		cuts   []float64
-		cross  []crossing
-		next   int
+		activeBuf [stackCrossings]edge
+		cutsBuf   [maxRowCuts]float64
+		crossBuf  [stackCrossings]crossing
+		next      int
 	)
+	active, cuts, cross := activeBuf[:0], cutsBuf[:0], crossBuf[:0]
 	w := box.Dx()
 	for y := part.Min.Y; y < part.Max.Y; y++ {
 		top := float64(y)
@@ -228,13 +263,18 @@ func (s *Shape) CoverageIn(box image.Rectangle, clip []float32) []float32 {
 			next++
 		}
 		cuts, cross = scanRow(acc, diff, active, cuts, cross, s.rule, bx0, top, bot)
+		// The pixels left of the box add to the run alone. Most hold no end
+		// of a span, and adding their zero would change nothing.
 		var run float64
-		at := (y-box.Min.Y)*w - box.Min.X
-		for x := range part.Max.X - bx0 {
-			run += diff[x]
-			if x+bx0 < part.Min.X {
-				continue
+		skip := part.Min.X - bx0
+		for _, d := range diff[:skip] {
+			if d != 0 {
+				run += d
 			}
+		}
+		at := (y-box.Min.Y)*w - box.Min.X
+		for x := skip; x < part.Max.X-bx0; x++ {
+			run += diff[x]
 			v := float32(min(max(acc[x]+run, 0), 1))
 			if clip != nil {
 				v *= clip[at+bx0+x]
@@ -253,13 +293,17 @@ func sortEdges(edges []edge) {
 }
 
 // edgesIn returns the edges of the shape inside box, the parts left or right
-// of it pushed onto its sides (see [clipEdge]).
-func (s *Shape) edgesIn(box image.Rectangle) []edge {
+// of it pushed onto its sides (see [clipEdge]). They are held in buf when it
+// has room for them.
+func (s *Shape) edgesIn(buf []edge, box image.Rectangle) []edge {
 	view := geom.Rect{
 		Min: geom.Point{X: float64(box.Min.X), Y: float64(box.Min.Y)},
 		Max: geom.Point{X: float64(box.Max.X), Y: float64(box.Max.Y)},
 	}
-	var edges []edge
+	edges := buf
+	if n := s.edgeCount(view); n > cap(edges) {
+		edges = make([]edge, 0, n)
+	}
 	for _, pl := range s.polys {
 		n := len(pl.Pts)
 		if n < 2 {
@@ -270,6 +314,33 @@ func (s *Shape) edgesIn(box image.Rectangle) []edge {
 		}
 	}
 	return edges
+}
+
+// edgeCount estimates how many edges [Shape.edgesIn] makes of view, to size
+// them once: one per segment that reaches the rows of view, and one more per
+// side the segment crosses. Rounding in a cut at the top or bottom can add a
+// crossing the segment did not have, which append makes up for.
+func (s *Shape) edgeCount(view geom.Rect) int {
+	n := 0
+	for _, pl := range s.polys {
+		if len(pl.Pts) < 2 {
+			continue
+		}
+		a := pl.Pts[len(pl.Pts)-1]
+		for _, b := range pl.Pts {
+			if a.Y != b.Y && max(a.Y, b.Y) > view.Min.Y && min(a.Y, b.Y) < view.Max.Y {
+				n++
+				if (a.X < view.Min.X) != (b.X < view.Min.X) {
+					n++
+				}
+				if (a.X < view.Max.X) != (b.X < view.Max.X) {
+					n++
+				}
+			}
+			a = b
+		}
+	}
+	return n
 }
 
 // edgeBounds returns the pixels edges span, the box [scan] computes the
@@ -351,33 +422,32 @@ func lerp(a, b, t float64) float64 {
 	return float64(a*(1-t)) + float64(b*t)
 }
 
-// scan converts the edges, all inside the raster, into coverage.
-func scan(edges []edge, rule FillRule, clip *surface.Mask) *Coverage {
+// scan converts the edges, all inside the raster, into coverage: it writes
+// the values of box, their [edgeBounds] and not empty, into dst, row y of the
+// box at y*stride, each multiplied by clip, a mask of the raster, when it is
+// not nil. It sorts edges and then overwrites them.
+func scan(edges []edge, box image.Rectangle, rule FillRule, clip *surface.Mask, dst []float32, stride int) {
 	sortEdges(edges)
-	minX, maxX := edges[0].x0, edges[0].x0
-	maxY := edges[0].y1
-	for _, e := range edges {
-		minX = min(minX, e.x0, e.x1)
-		maxX = max(maxX, e.x0, e.x1)
-		maxY = max(maxY, e.y1)
-	}
-	bx0, bx1 := int(math.Floor(minX)), int(math.Ceil(maxX))
-	by0, by1 := int(math.Floor(edges[0].y0)), int(math.Ceil(maxY))
-	if bx1 <= bx0 || by1 <= by0 {
-		return &Coverage{}
-	}
-	cov := &Coverage{X: bx0, Y: by0, Width: bx1 - bx0, Height: by1 - by0}
-	cov.A = make([]float32, cov.Width*cov.Height) // fits int: edges clipped to the raster: <= w*h <= MaxRenderPixels (page group)
+	bx0, by0, width := box.Min.X, box.Min.Y, box.Dx()
 
-	acc := make([]float64, cov.Width)
-	diff := make([]float64, cov.Width+1)
+	var rowBuf [stackRow]float64
+	rows := rowBuf[:]
+	if n := 2*width + 1; n <= len(rowBuf) { // fits int: dst holds a row of width values
+		rows = rows[:n]
+	} else {
+		rows = make([]float64, n)
+	}
+	acc, diff := rows[:width], rows[width:]
+	// The active edges are kept in the front of edges: each one was read from
+	// there, so a write never passes next.
+	active := edges[:0]
 	var (
-		active []edge
-		cuts   []float64
-		cross  []crossing
-		next   int
+		cutsBuf  [maxRowCuts]float64
+		crossBuf [stackCrossings]crossing
+		next     int
 	)
-	for row := range cov.Height {
+	cuts, cross := cutsBuf[:0], crossBuf[:0]
+	for row := range box.Dy() {
 		top := float64(by0 + row)
 		bot := top + 1
 		kept := active[:0]
@@ -395,7 +465,7 @@ func scan(edges []edge, rule FillRule, clip *surface.Mask) *Coverage {
 		}
 		cuts, cross = scanRow(acc, diff, active, cuts, cross, rule, bx0, top, bot)
 		var run float64
-		out := cov.A[row*cov.Width : (row+1)*cov.Width]
+		out := dst[row*stride:][:width]
 		for x := range acc {
 			run += diff[x]
 			v := float32(min(max(acc[x]+run, 0), 1))
@@ -407,7 +477,6 @@ func scan(edges []edge, rule FillRule, clip *surface.Mask) *Coverage {
 		}
 		diff[len(acc)] = 0
 	}
-	return cov
 }
 
 // scanRow adds the coverage the active edges give the row [top, bot) to acc
@@ -504,7 +573,7 @@ func addSpan(acc, diff []float64, xa, xb, h float64) {
 // a path of too many segments. It fails with [surface.ErrTooLarge] when the
 // raster holds more than maxPixels pixels.
 func Clip(path geom.Path, rule FillRule, cur *surface.Mask, width, height int, maxPixels int64) (*surface.Mask, error) {
-	cov, err := Fill(path, rule, width, height, cur)
+	edges, err := fillEdges(nil, path, rule, width, height, cur)
 	if err != nil {
 		return nil, fmt.Errorf("computing the clip path: %w", err)
 	}
@@ -512,8 +581,10 @@ func Clip(path geom.Path, rule FillRule, cur *surface.Mask, width, height int, m
 	if err != nil {
 		return nil, fmt.Errorf("allocating the clip mask: %w", err)
 	}
-	for y := range cov.Height {
-		copy(m.A[(cov.Y+y)*width+cov.X:], cov.A[y*cov.Width:(y+1)*cov.Width])
+	if len(edges) > 0 {
+		if box := edgeBounds(edges); !box.Empty() {
+			scan(edges, box, rule, cur, m.A[box.Min.Y*width+box.Min.X:], width) // fits int: a pixel of m, which is allocated
+		}
 	}
 	return m, nil
 }
