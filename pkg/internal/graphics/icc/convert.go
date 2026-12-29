@@ -24,10 +24,26 @@ const v2Version = 0x02400000
 // precision of every curveType.
 var curveSampleCounts = []int{1024, 4096, 1 << 16}
 
+// sampledCurveBytes is the most a sampled curve takes: a curveType header and
+// the last of [curveSampleCounts], 16 bits each.
+const sampledCurveBytes = 12 + 2<<16
+
 // curveTolerance is the largest difference ToV2 admits between a parametric
 // curve and its sampled form, at any 16-bit input: one 16-bit code value, the
 // step of the curveType that holds it.
 const curveTolerance = 1.0 / 65535
+
+// maxV2Growth and maxV2Curves bound the tags of the profile ToV2 writes: that
+// many times the bytes of the source, and that many sampled curves beside
+// them. They are anti-DoS guards, not spec-mandated: the tags of a hostile
+// profile overlap, so that a thousand of them each span the whole of it, and a
+// parametric curve of 16 bytes is sampled to 128 KiB. In a real profile the
+// tables of the three rendering intents may share their data, and ICC.1:2010,
+// 9.2 defines four tone curves.
+const (
+	maxV2Growth = 4
+	maxV2Curves = 16
+)
 
 // v2TagTypes are the tag types ICC.1:2001-04, 6.5 defines, which a version 2
 // colour engine reads. ToV2 copies a tag of one of these types as it is.
@@ -70,8 +86,8 @@ var v2DescriptionTags = map[string]bool{"desc": true, "dmnd": true, "dmdd": true
 // have to be resampled into another type, so ToV2 refuses the profile with
 // [ErrUnsupported] rather than write one that converts colours differently.
 // A version 2 profile comes back as it is. A malformed profile fails with
-// [ErrMalformed], and one of a version other than 2 or 4 with
-// [ErrUnsupported].
+// [ErrMalformed], one of a version other than 2 or 4 with [ErrUnsupported],
+// and one whose tags would grow past a multiple of its size with [ErrLimit].
 func ToV2(data []byte) ([]byte, error) {
 	p, err := Parse(data)
 	if err != nil {
@@ -87,6 +103,10 @@ func ToV2(data []byte) ([]byte, error) {
 
 	sigs := tagOrder(data)
 	tags := make(map[string][]byte, len(sigs))
+	// The size field and the offsets of a profile are 32-bit numbers, and
+	// 1<<16 covers the header, the tag table and the padding.
+	limit := min(maxV2Growth*int64(len(data))+maxV2Curves*sampledCurveBytes, math.MaxUint32-1<<16)
+	room := limit
 	for _, sig := range sigs {
 		b := p.tags[sig]
 		typ := string(b[:4])
@@ -113,6 +133,9 @@ func ToV2(data []byte) ([]byte, error) {
 			tags[sig] = b
 		default:
 			return nil, fmt.Errorf("%w: tag %q of version 4 type %q", ErrUnsupported, sig, typ)
+		}
+		if room -= int64(len(tags[sig])); room < 0 {
+			return nil, fmt.Errorf("%w: version 2 tags of more than %d bytes", ErrLimit, limit)
 		}
 	}
 
@@ -163,11 +186,11 @@ func assemble(header []byte, sigs []string, tags map[string][]byte) []byte {
 			}
 		}
 		table = append(table, sig...)
-		table = binary.BigEndian.AppendUint32(table, uint32(at))       //nolint:gosec // the header, the table and at most maxTags tags, a total nothing here keeps under 4 GiB.
-		table = binary.BigEndian.AppendUint32(table, uint32(len(tag))) //nolint:gosec // a source tag, a curve of at most 131,084 bytes or text of at most 1.5 source tags plus 93 bytes: fits for a source under 2 GiB, the ceiling of a decoded stream.
+		table = binary.BigEndian.AppendUint32(table, uint32(at))       //nolint:gosec // under 4 GiB with the whole profile, which ToV2 bounds.
+		table = binary.BigEndian.AppendUint32(table, uint32(len(tag))) //nolint:gosec // under 4 GiB: ToV2 bounds the tags.
 	}
 	out := append(append(header, table...), body...)
-	binary.BigEndian.PutUint32(out, uint32(len(out))) //nolint:gosec // the header, the table and the tags, a total nothing here keeps under 4 GiB.
+	binary.BigEndian.PutUint32(out, uint32(len(out))) //nolint:gosec // under 4 GiB: ToV2 bounds the tags.
 	return out
 }
 
