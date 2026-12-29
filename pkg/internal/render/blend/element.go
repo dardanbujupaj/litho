@@ -59,15 +59,18 @@ func (g *Group) PaintCanvas(ctx context.Context, src *surface.Canvas, origin ima
 		lastCS Components
 		seen   bool
 	)
+	keep := params.Keep & AllSpots
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		if (y-area.Min.Y)%rowsPerContextCheck == 0 {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("compositing an element: %w", err)
 			}
 		}
-		row := src.Pix[4*(y-origin.Y)*src.Width:]
-		for x := area.Min.X; x < area.Max.X; x++ {
-			p := row[4*(x-origin.X) : 4*(x-origin.X)+4]
+		source := params.row(y)
+		at := g.index(area.Min.X, y)
+		row := src.Pix[4*((y-origin.Y)*src.Width+area.Min.X-origin.X):]
+		for j := range area.Dx() {
+			p := row[4*j : 4*j+4]
 			a := p[3]
 			if a <= 0 {
 				continue
@@ -76,8 +79,8 @@ func (g *Group) PaintCanvas(ctx context.Context, src *surface.Canvas, origin ima
 			if !seen || rgb != last {
 				lastCS, last, seen = g.space.fromRGB(rgb, params.Uncompensated), rgb, true
 			}
-			fs, as := params.Source(x, y, a, a)
-			g.paint(x, y, params.Mode, lastCS, fs, as, params.Keep&AllSpots, Components{})
+			fs, as := params.weigh(source.weight(area.Min.X+j), a, a)
+			g.paintAt(at+j, params.Mode, lastCS, fs, as, keep, Components{})
 		}
 	}
 	return nil
@@ -109,15 +112,18 @@ func (g *Group) PaintPlanes(ctx context.Context, planes []*surface.Canvas, origi
 	}
 	area := image.Rect(origin.X, origin.Y, origin.X+src.Width, origin.Y+src.Height).Intersect(g.bounds)
 	g.Touch(area)
+	keep := params.Keep & AllSpots
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		if (y-area.Min.Y)%rowsPerContextCheck == 0 {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("compositing an element: %w", err)
 			}
 		}
-		base := 4 * (y - origin.Y) * src.Width
-		for x := area.Min.X; x < area.Max.X; x++ {
-			i := base + 4*(x-origin.X)
+		source := params.row(y)
+		at := g.index(area.Min.X, y)
+		base := 4 * ((y-origin.Y)*src.Width + area.Min.X - origin.X)
+		for j := range area.Dx() {
+			i := base + 4*j
 			a := src.Pix[i+3]
 			if a <= 0 {
 				continue
@@ -126,8 +132,8 @@ func (g *Group) PaintPlanes(ctx context.Context, planes []*surface.Canvas, origi
 			for k := range n {
 				c[k] = clamp01(planes[k/3].Pix[i+k%3] / a)
 			}
-			fs, as := params.Source(x, y, a, a)
-			g.paint(x, y, params.Mode, g.space.store(c), fs, as, params.Keep&AllSpots, Components{})
+			fs, as := params.weigh(source.weight(area.Min.X+j), a, a)
+			g.paintAt(at+j, params.Mode, g.space.store(c), fs, as, keep, Components{})
 		}
 	}
 	return nil
@@ -156,14 +162,14 @@ func (g *Group) PaintCoverage(ctx context.Context, rect image.Rectangle, coverag
 				return fmt.Errorf("compositing an element: %w", err)
 			}
 		}
-		row := coverage[(y-rect.Min.Y)*w:]
-		for x := area.Min.X; x < area.Max.X; x++ {
-			c := row[x-rect.Min.X]
+		source := params.row(y)
+		at := g.index(area.Min.X, y)
+		for j, c := range coverage[(y-rect.Min.Y)*w+area.Min.X-rect.Min.X:][:area.Dx()] {
 			if c <= 0 {
 				continue
 			}
-			fs, as := params.Source(x, y, c, c)
-			g.paint(x, y, params.Mode, stored, fs, as, params.Keep, params.Spots)
+			fs, as := params.weigh(source.weight(area.Min.X+j), c, c)
+			g.paintAt(at+j, params.Mode, stored, fs, as, params.Keep, params.Spots)
 		}
 	}
 	return nil

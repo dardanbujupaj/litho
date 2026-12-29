@@ -130,6 +130,17 @@ func (m *Mask) At(x, y int) float32 {
 	return m.values.A[y*m.values.Width+x]
 }
 
+// row returns the values m holds along device row y, and the device x of the
+// first: m.At(x, y) is values[x-x0] wherever that indexes them. It returns none
+// for a coarse mask, which reads between its values, and off the mask's rows.
+func (m *Mask) row(y int) (values []float32, x0 int) {
+	y -= m.origin.Y
+	if m.scale > 1 || y < 0 || y >= m.values.Height {
+		return nil, 0
+	}
+	return m.values.A[y*m.values.Width:][:m.values.Width], m.origin.X // fits int: a row of A, checked above
+}
+
 // coarseAt returns the value of a coarse mask at device pixel (x, y): the
 // bilinear interpolation of the four values nearest the pixel's centre, the
 // nearest values along an edge, and outside past the values' extent.
@@ -171,9 +182,10 @@ func AlphaMask(ctx context.Context, g *Group, tr *function.Function, maxPixels i
 	if err != nil {
 		return nil, err
 	}
-	return deriveMask(ctx, g, maxPixels, t.apply(0), func(i int) float32 {
-		_, _, a := g.result(i)
-		return t.apply(a)
+	return deriveMask(ctx, g, maxPixels, t.apply(0), func(values []float32, i int) {
+		for j := range values {
+			values[j] = t.apply(g.alphaAt(i + j))
+		}
 	})
 }
 
@@ -198,24 +210,27 @@ func LuminosityMask(ctx context.Context, g *Group, bc Components, tr *function.F
 		return nil, err
 	}
 	b := g.space.store(bc)
-	return deriveMask(ctx, g, maxPixels, t.apply(g.space.luminosity(b)), func(i int) float32 {
-		c, _, a := g.result(i)
-		// 11.5.3: C = (1 - αg)·C0 + αg·Cg, a weighted sum that holds in the
-		// complemented form of a subtractive space too.
-		var mixed Components
-		for k := range g.n {
-			mixed[k] = float32((1-a)*b[k]) + float32(a*c[k])
+	return deriveMask(ctx, g, maxPixels, t.apply(g.space.luminosity(b)), func(values []float32, i int) {
+		for j := range values {
+			c, a := g.result(i + j)
+			// 11.5.3: C = (1 - αg)·C0 + αg·Cg, a weighted sum that holds in the
+			// complemented form of a subtractive space too.
+			var mixed Components
+			for k := range g.n {
+				mixed[k] = float32((1-a)*b[k]) + float32(a*c[k])
+			}
+			values[j] = t.apply(g.space.luminosity(mixed))
 		}
-		return t.apply(g.space.luminosity(mixed))
 	})
 }
 
-// deriveMask returns the mask holding value(i) at every pixel painted in the
-// group, i the group-local index, and outside elsewhere, which is the value
-// of a pixel nothing was painted on: a mask costs what it paints, not the
-// page its group spans. A pixel more on each side holds outside too, so a
-// coarse reading between two pixels ([Mask.Coarse]) ends on it.
-func deriveMask(ctx context.Context, g *Group, maxPixels int64, outside float32, value func(i int) float32) (*Mask, error) {
+// deriveMask returns the mask holding what fill sets at every pixel painted in
+// the group, a row at a time, values[j] that of the group-local index i+j, and
+// outside elsewhere, which is the value of a pixel nothing was painted on: a
+// mask costs what it paints, not the page its group spans. A pixel more on each
+// side holds outside too, so a coarse reading between two pixels
+// ([Mask.Coarse]) ends on it.
+func deriveMask(ctx context.Context, g *Group, maxPixels int64, outside float32, fill func(values []float32, i int)) (*Mask, error) {
 	area := g.touched.Inset(-1).Intersect(g.bounds)
 	if g.touched.Empty() {
 		area = image.Rectangle{Min: g.bounds.Min, Max: g.bounds.Min.Add(image.Pt(1, 1))}
@@ -224,17 +239,12 @@ func deriveMask(ctx context.Context, g *Group, maxPixels int64, outside float32,
 	if err != nil {
 		return nil, fmt.Errorf("allocating soft mask: %w", err)
 	}
-	w := g.bounds.Dx()
-	at := 0
+	w := area.Dx()
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("deriving soft mask: %w", err)
 		}
-		row := (y - g.bounds.Min.Y) * w
-		for x := area.Min.X; x < area.Max.X; x++ {
-			m.A[at] = value(row + x - g.bounds.Min.X)
-			at++
-		}
+		fill(m.A[(y-area.Min.Y)*w:][:w], g.index(area.Min.X, y))
 	}
 	return NewMask(m, area.Min, outside), nil
 }
