@@ -1,6 +1,9 @@
 package parser
 
-import "github.com/gotenberg/litho/pkg/internal/core/ast"
+import (
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/lexer"
+)
 
 // boxedSlots is the number of operands [Parser.WithBoxedOperands] remembers.
 // A power of two, so a token's slot is its hash masked.
@@ -45,13 +48,7 @@ func (p *Parser) boxedSlot(text string) int {
 	if p.boxed == nil || len(text) > maxBoxedLen {
 		return -1
 	}
-	// FNV-1a.
-	h := uint32(2166136261)
-	for i := 0; i < len(text); i++ {
-		h ^= uint32(text[i])
-		h *= 16777619
-	}
-	return int(h & (boxedSlots - 1)) // fits int: masked below boxedSlots
+	return int(lexer.TextHash(text) & (boxedSlots - 1)) // fits int: masked below boxedSlots
 }
 
 // rememberedObject returns the object read from text at slot, if the parser

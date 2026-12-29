@@ -29,16 +29,22 @@ func (l *Lexer) text(b []byte) string {
 	if l.interned == nil || len(b) <= 1 || len(b) > maxInternedLen {
 		return string(b)
 	}
-	// FNV-1a.
-	h := uint32(2166136261)
-	for _, c := range b {
-		h ^= uint32(c)
-		h *= 16777619
-	}
-	slot := &l.interned[h&(internSlots-1)]
+	slot := &l.interned[TextHash(b)&(internSlots-1)]
 	if *slot == string(b) {
 		return *slot
 	}
 	*slot = string(b)
 	return *slot
+}
+
+// TextHash returns the 32-bit FNV-1a hash of text, a token's text or its bytes.
+// It chooses the slot of a text in a table of remembered ones, such as the one
+// [Lexer.WithInterning] costs.
+func TextHash[T string | []byte](text T) uint32 {
+	h := uint32(2166136261)
+	for i := range len(text) {
+		h ^= uint32(text[i])
+		h *= 16777619
+	}
+	return h
 }
