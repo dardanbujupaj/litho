@@ -266,6 +266,9 @@ func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict 
 	}
 
 	if prog != nil {
+		if t := prog.sfnt(); t != nil {
+			t.readSimple(ctx, &f.enc.names)
+		}
 		f.prog, f.source = prog, SourceEmbedded
 		return nil
 	}
@@ -546,7 +549,7 @@ func (f *Font) trueTypeGlyph(t *sfntTables, b byte) (glyphRef, bool) {
 	}
 	byCode := func() (int, bool) {
 		if t.symbol != nil {
-			for _, hi := range [...]uint32{0x0000, 0xF000, 0xF100, 0xF200} {
+			for _, hi := range symbolRanges {
 				if gid, ok := t.symbol[hi|uint32(b)]; ok && gid != 0 {
 					return int(gid), true
 				}

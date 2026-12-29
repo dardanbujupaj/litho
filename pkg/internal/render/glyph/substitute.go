@@ -58,6 +58,9 @@ func (f *Font) substitute(ctx context.Context, req models.FontRequest, opts Opti
 				f.logger.Debug("glyph: substitute program does not parse", slog.String("font", r.BaseFont), slog.Any("err", err))
 				continue
 			}
+			if t := prog.sfnt(); t != nil {
+				t.readSubstitute(ctx)
+			}
 			f.prog, f.source = prog, SourceSubstitute
 			return nil
 		}

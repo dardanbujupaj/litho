@@ -82,9 +82,9 @@ func parseProgram(ctx context.Context, data []byte) (program, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: extracting the first face: %w", ErrBadProgram, err)
 		}
-		return parseSfnt(ctx, face)
+		return parseSfnt(face)
 	case truetype.IsSfnt(data):
-		return parseSfnt(ctx, data)
+		return parseSfnt(data)
 	case len(data) >= 4 && data[0] == cffMajorVersion && data[2] >= cffMinHeaderSize:
 		// The version byte and hdrSize tell a CFF header from the "%!" or
 		// the PFB segment marker 0x80 a Type 1 program opens with.
@@ -104,11 +104,11 @@ func parseProgram(ctx context.Context, data []byte) (program, error) {
 
 // parseSfnt reads a TrueType or OpenType program: the glyf outlines of a
 // TrueType program, or the CFF table of an OpenType one with CFF outlines
-// (OpenType specification, CFF table) or its CFF2 table (CFF2 table), and in
-// all cases the cmap and post tables a simple font's codes are looked up in
-// (ISO 32000-1, 9.6.6.4).
-func parseSfnt(ctx context.Context, data []byte) (program, error) {
-	tables := readSfntTables(ctx, data)
+// (OpenType specification, CFF table) or its CFF2 table (CFF2 table). The
+// program's cmap subtables are left to [sfntTables.readSimple] and
+// [sfntTables.readSubstitute].
+func parseSfnt(data []byte) (program, error) {
+	tables := newSfntTables(data)
 	if bytes.HasPrefix(data, []byte("OTTO")) {
 		table, err := truetype.CFFTable(data)
 		if errors.Is(err, truetype.ErrTableNotFound) {
@@ -138,7 +138,7 @@ type trueTypeProgram struct {
 }
 
 func (p *trueTypeProgram) byName(name string) (glyphRef, bool) {
-	if gid, ok := p.tables.post[name]; ok {
+	if gid, ok := p.tables.post()[name]; ok {
 		return p.byGID(int(gid))
 	}
 	return glyphRef{}, false
@@ -185,7 +185,7 @@ func (p *cffProgram) byName(name string) (glyphRef, bool) {
 		return glyphRef{gid: gid}, true
 	}
 	if p.tables != nil {
-		if gid, ok := p.tables.post[name]; ok {
+		if gid, ok := p.tables.post()[name]; ok {
 			return p.byGID(int(gid))
 		}
 	}
