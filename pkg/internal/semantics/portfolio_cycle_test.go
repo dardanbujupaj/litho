@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // efPDF assembles a document whose catalog names an /EmbeddedFiles tree rooted
@@ -122,4 +124,29 @@ func TestExtractEmbeddedFiles_RepeatedKidWalkedOnce(t *testing.T) {
 	if len(files) != 1 {
 		t.Errorf("files = %d, want 1: the repeated kid was descended twice", len(files))
 	}
+}
+
+// TestExtractEmbeddedFiles_DepthCostsNoStack pins that the depth of the name
+// tree, which the file sets, takes no goroutine stack, and that the walk reads
+// the deepest leaf.
+func TestExtractEmbeddedFiles_DepthCostsNoStack(t *testing.T) {
+	const depth = 50_000
+	objs := []string{efCatalog, efPages, efPage}
+	for range depth {
+		objs = append(objs, fmt.Sprintf("<< /Kids [%d 0 R] >>", len(objs)+2))
+	}
+	objs = append(objs,
+		fmt.Sprintf("<< /Names [(a.txt) << /Type /Filespec /F (a.txt) /EF << /F %d 0 R >> >>] >>", len(objs)+2),
+		"<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream",
+	)
+	doc := openBytes(t, efPDF(objs...))
+	testlimit.Stack(t, 8<<20, func() {
+		files, err := ExtractEmbeddedFiles(context.Background(), doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 1 || files[0].Name != "a.txt" {
+			t.Errorf("files = %v, want a.txt alone", files)
+		}
+	})
 }

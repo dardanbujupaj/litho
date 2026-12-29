@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -63,72 +64,55 @@ func ExtractPortfolioItems(ctx context.Context, doc *document.Document) ([]model
 //
 // seen is NOT a cycle guard, despite its name and type: it records file STREAM
 // object numbers for the caller, is keyed on a different population than the
-// nodes this walk descends, and one caller passes nil. The visited set below is
-// what ends a cycle.
-func collectEmbeddedFiles(ctx context.Context, doc *document.Document, nodeObj ast.PdfObject, files *[]models.EmbeddedFile, seen map[int]bool) error {
-	return collectEmbeddedFilesAt(ctx, doc, nodeObj, files, seen, make(map[int]bool))
-}
-
-// collectEmbeddedFilesAt walks one name-tree node. visited marks each node by
-// object number: a name tree is a strict tree, so a /Kids entry reached twice is
-// malformed, and without the set a node naming itself recurses until the
-// goroutine stack is exhausted. A stack overflow is a fatal runtime error, not a
-// panic, so the recover() at every pkg/pdf entry point cannot convert it.
-func collectEmbeddedFilesAt(ctx context.Context, doc *document.Document, nodeObj ast.PdfObject, files *[]models.EmbeddedFile, seen, visited map[int]bool) error {
-	// A direct dictionary carries no object number and cannot name itself, so
-	// it closes no cycle and needs no mark.
-	if ref, ok := nodeObj.(ast.PdfIndirectRef); ok {
-		if visited[ref.ObjectNum] {
-			return nil
+// nodes this walk descends, and one caller passes nil.
+func collectEmbeddedFiles(ctx context.Context, doc *document.Document, root ast.PdfObject, files *[]models.EmbeddedFile, seen map[int]bool) error {
+	// visited marks each node by object number, and each /Kids array written as
+	// an object of its own: a name tree is a strict tree, so a kid reached
+	// twice is malformed, and a node that names itself would never end. The walk
+	// holds its own stack, since the file sets the depth of the tree and a
+	// goroutine stack that runs out ends the process, which no recover catches.
+	visited := make(map[int]bool)
+	nodes := []ast.PdfObject{root}
+	for len(nodes) > 0 {
+		node := nodes[len(nodes)-1]
+		nodes = nodes[:len(nodes)-1]
+		if document.VisitedBefore(node, visited) {
+			continue
 		}
-		visited[ref.ObjectNum] = true
-	}
-
-	nodeDict, err := document.ResolveDict(ctx, doc, nodeObj)
-	if err != nil {
-		return err
-	}
-	if nodeDict == nil {
-		return nil
-	}
-
-	// Intermediate node: recurse into Kids. A /Kids array written as an
-	// object of its own is marked too: its direct nodes can name it again, a
-	// cycle no node mark ends.
-	if kidsObj, ok := nodeDict["Kids"]; ok {
+		dict, err := document.ResolveDict(ctx, doc, node)
+		if err != nil {
+			return err
+		}
+		kidsObj, ok := dict["Kids"]
+		if !ok {
+			if err := collectLeafFiles(ctx, doc, dict, files, seen); err != nil {
+				return err
+			}
+			continue
+		}
 		if document.VisitedBefore(kidsObj, visited) {
-			return nil
+			continue
 		}
-		kidsArr, err := document.ResolveArray(ctx, doc, kidsObj)
+		kids, err := document.ResolveArray(ctx, doc, kidsObj)
 		if err != nil {
 			return fmt.Errorf("failed to resolve /Kids: %w", err)
 		}
-		if kidsArr == nil {
-			return nil
+		for _, kid := range slices.Backward(kids) {
+			nodes = append(nodes, kid)
 		}
-		for _, kid := range kidsArr {
-			if err := collectEmbeddedFilesAt(ctx, doc, kid, files, seen, visited); err != nil {
-				return err
-			}
-		}
-		return nil
 	}
+	return nil
+}
 
-	// Leaf node: process Names array (alternating key/value pairs).
-	namesObj, ok := nodeDict["Names"]
-	if !ok {
-		return nil
-	}
-	namesArr, err := document.ResolveArray(ctx, doc, namesObj)
+// collectLeafFiles appends the files the /Names array of leaf, alternating keys
+// and values, lists (see [collectEmbeddedFiles]).
+func collectLeafFiles(ctx context.Context, doc *document.Document, leaf ast.PdfDict, files *[]models.EmbeddedFile, seen map[int]bool) error {
+	names, err := document.ResolveArray(ctx, doc, leaf["Names"])
 	if err != nil {
 		return fmt.Errorf("failed to resolve /Names array: %w", err)
 	}
-	if namesArr == nil {
-		return nil
-	}
-
-	for i := 1; i < len(namesArr); i += 2 {
-		ef, streamNum, err := extractFileSpec(ctx, doc, namesArr[i])
+	for i := 1; i < len(names); i += 2 {
+		ef, streamNum, err := extractFileSpec(ctx, doc, names[i])
 		if err != nil {
 			return err
 		}
