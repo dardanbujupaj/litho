@@ -97,8 +97,8 @@ func (cs *CommandSet) Command(run []byte) int {
 }
 
 // WithCommands makes l end a run of regular characters at a command of cs the
-// way PDF.js does, and returns l. Without it a run ends only at white space or a
-// delimiter.
+// way PDF.js does, and returns l. Without it or [Lexer.WithVeraPDFTokens] a run
+// ends only at white space or a delimiter.
 //
 // ISO 32000-1, 7.2.2 ends a token only at white space or a delimiter, and 7.8.2
 // writes an operator as such a token, so "ETBT" is one keyword by the letter of

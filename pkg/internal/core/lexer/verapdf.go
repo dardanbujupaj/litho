@@ -8,9 +8,11 @@ import (
 )
 
 // WithVeraPDFTokens makes l read a run of regular characters the way veraPDF
-// reads a content stream, and returns l. Without it a run ends only at white
-// space or a delimiter, and a run is a number when ISO 32000-1, 7.3.3 spells
-// one.
+// reads a content stream, and returns l. Without it or [Lexer.WithCommands], a
+// run ends at white space or a delimiter, save that an endobj written against a
+// number is split off it. Such a run is a number when it is one of ISO 32000-1,
+// 7.3.3, alone or followed by an exponent, and reads as 0 when it holds signs
+// and periods alone.
 //
 // ISO 32000-1, 7.2.2 ends a token only at white space or a delimiter, so "q1"
 // and "12m" are one keyword each by the letter of the spec, operators ISO
@@ -68,18 +70,19 @@ func (l *Lexer) WithVeraPDFTokens() *Lexer {
 // WithRepairTokens makes a lexer set up by [Lexer.WithVeraPDFTokens] keep the
 // token boundaries of ISO 32000-1, 7.2.2 for a run that starts with a digit, a
 // sign or a period, and returns l. Such a run is read to white space or a
-// delimiter, and is a number when ISO 32000-1, 7.3.3 spells one and a keyword
-// holding its text otherwise, "-" and ".020.594" included.
+// delimiter, and is a number when it is one of ISO 32000-1, 7.3.3, alone or
+// followed by an exponent, and a keyword holding its text otherwise, "-" and
+// ".020.594" included. An endobj written against a number is still split off it.
 //
 // It is for the readings that rewrite a stream, where the reading of veraPDF
 // departs from the one a repair has to keep. A repair removes an undefined
 // operator with the operands before it. veraPDF ends "55.8492#7136" at the
 // "#", so removing the # takes 55.8492 and leaves 7136 to the operator after
 // the run, where the run read whole goes with every digit it holds. And
-// veraPDF reads a run that spells no number as the largest value it gives one,
-// which is no value a viewer draws: PDF.js reads "-" as 0, and ".020.594" as
-// 0.02 then 0.594 (Lexer.getNumber). Kept as the keyword it is written as, the
-// run is written back as it was, or respelled as a number.
+// veraPDF reads "-" and ".020.594" as the largest value it gives a number,
+// signed, which is no value a viewer draws: PDF.js reads "-" as 0, and
+// ".020.594" as 0.02 then 0.594 (Lexer.getNumber). Kept as the keyword it is
+// written as, the run is written back as it was, or respelled as a number.
 //
 // It also ends an operator at every delimiter of ISO 32000-1, 7.2.2, Table 2.
 // veraPDF reads "T)Tj" as one undefined operator, where a viewer reads T, a

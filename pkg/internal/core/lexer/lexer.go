@@ -55,21 +55,29 @@ func (t TokenType) String() string {
 	}
 }
 
-// Token is a lexed PDF token carrying its type and raw string value.
+// Token is a lexed PDF token: its type and its text. Value depends on Type:
+//
+//   - [TokenName]: the name with its leading "/", its "#" escapes decoded.
+//   - [TokenString] and [TokenHexString]: the string as written, delimiters
+//     and escapes included.
+//   - [TokenNumber]: the number as written. Signs and periods with no digit
+//     read "0".
+//   - [TokenKeyword] and [TokenDelimiter]: the characters as written.
+//   - [TokenError]: a message.
+//   - [TokenEOF]: empty.
+//
+// [Lexer.WithVeraPDFTokens] and [Lexer.WithRepairTokens] change where a
+// keyword or a number ends and how a number reads.
 type Token struct {
 	Type  TokenType
 	Value string
 }
 
-// Lexer tokenizes a PDF byte stream.
-//
-// Note on UnreadByte: throughout this file, UnreadByte errors are intentionally
-// discarded. Every call is preceded by a successful ReadByte on the same
-// ioat.Reader, which guarantees bufPos > 0 and UnreadByte cannot fail.
+// Lexer tokenizes a PDF byte stream. It is not safe for concurrent use.
 type Lexer struct {
 	reader *ioat.Reader
 	// commands ends a run of regular characters at a command, or is nil to
-	// end it only at white space or a delimiter. See [Lexer.WithCommands].
+	// end none there. See [Lexer.WithCommands].
 	commands *CommandSet
 	// veraPDF reads tokens as veraPDF reads a content stream. See
 	// [Lexer.WithVeraPDFTokens].
@@ -141,7 +149,7 @@ func isDelimiter(c byte) bool {
 //     of the data or another NUMBER SIGN, and none sits in a name of an
 //     object body.
 //   - pdfjs issue11678.pdf: its 4 malformed escapes are each followed by a
-//     regular character, which joins the name as before.
+//     regular character, which joins the name as itself.
 func (l *Lexer) readNameEscape(buf *[]byte) (bool, error) {
 	hi, err := l.reader.ReadByte()
 	if err != nil {
@@ -210,7 +218,6 @@ func isNumber(s string) bool {
 	if i == len(s) {
 		return false
 	}
-	// Scan mantissa (optional decimal point, at least one digit).
 	hasDot := false
 	hasDigit := false
 	for ; i < len(s); i++ {
@@ -380,8 +387,8 @@ const endobjKeyword = "endobj"
 //
 //   - pdfjs issue3566.pdf: writes object 120 as "120 0 obj\n7559endobj", and
 //     that object is the /Length of the Type1C font program in object 14, so
-//     the whole stream became unreadable and the checks keyed on its extent
-//     went silent. veraPDF reads the file the same way litho now does.
+//     without the split the whole stream is unreadable and the checks keyed on
+//     its extent go silent. veraPDF reads the file the same way litho does.
 //   - All corpora: no file runs a number together with any keyword other
 //     than endobj.
 func splitNumberEndobj(val string) (string, bool) {
@@ -395,7 +402,16 @@ func splitNumberEndobj(val string) (string, bool) {
 	return num, true
 }
 
-// NextToken reads and returns the next PDF token from the input stream.
+// NextToken reads and returns the next PDF token, skipping white space and
+// comments.
+//
+// The end of the data gives a [TokenEOF] and a nil error, inside a comment
+// too. It also ends a name, a number or a keyword, returned with a nil error,
+// and a "<" or ">" that is the last byte is a delimiter. Data that ends inside
+// a literal or hex string gives a [TokenError] and [io.EOF].
+//
+// A string that runs past [maxStringAccum] bytes and a failed read also give a
+// [TokenError] with an error. That of a failed read is the reader's, or wraps it.
 //
 // A NUL byte is white space inside a name as everywhere else (ISO 32000-1,
 // 7.2.2, Table 1 and 7.3.5), so it ends the name instead of being skipped.
@@ -406,11 +422,11 @@ func splitNumberEndobj(val string) (string, bool) {
 //   - All corpora: two files carry a NUL inside a name in an object body, a
 //     content stream or a CMap. Ending the name there changes neither file's
 //     page count nor its extracted text, and every other file opens, counts
-//     its pages, extracts text and validates exactly as before.
+//     its pages, extracts text and validates the same either way.
 //   - pdfjs issue9195.pdf: its producer, Fineco Software v2.05, writes the
 //     ToUnicode CMap in UTF-16LE, so a NUL follows every character and every
 //     name reads "/\x00C\x00I\x00D...". The CMap's keywords split on the same
-//     NULs, so skipping them inside names never made the CMap readable.
+//     NULs, so skipping them inside names does not make the CMap readable.
 //   - pdfjs poppler-90-0-fuzzed.pdf: fuzzed content-stream bytes. Ending the
 //     name at the NUL exposes 28 more undefined operators under ISO 19005-2,
 //     6.2.2 t1 in a file that already fails that test 1157 times.
@@ -429,7 +445,6 @@ func (l *Lexer) NextToken() (Token, error) {
 		}
 
 		if c == '%' {
-			// Skip comment until end of line
 			for {
 				cc, err := l.reader.ReadByte()
 				if err != nil {
@@ -535,7 +550,6 @@ func (l *Lexer) NextToken() (Token, error) {
 			}
 			_ = l.reader.UnreadByte() // Guaranteed to succeed: previous ReadByte succeeded on a buffered reader.
 
-			// Hex string
 			buf := l.scratch[:0]
 			buf = append(buf, c)
 			for {
