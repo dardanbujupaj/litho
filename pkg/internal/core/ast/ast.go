@@ -2,10 +2,9 @@ package ast
 
 import (
 	"context"
-	"fmt"
 	"io"
-	"sort"
-	"strings"
+	"slices"
+	"strconv"
 )
 
 // PdfObject is the base interface for all PDF object types.
@@ -59,7 +58,7 @@ func (PdfInt) IsPdfObject() {}
 
 // String returns the string representation of PdfInt.
 func (i PdfInt) String() string {
-	return fmt.Sprintf("%d", i)
+	return strconv.FormatInt(int64(i), 10)
 }
 
 // PdfReal represents a PDF real number object.
@@ -70,7 +69,7 @@ func (PdfReal) IsPdfObject() {}
 
 // String returns the string representation of PdfReal.
 func (r PdfReal) String() string {
-	return fmt.Sprintf("%g", r)
+	return strconv.FormatFloat(float64(r), 'g', -1, 64)
 }
 
 // PdfName represents a PDF name object. The value holds the name itself,
@@ -82,7 +81,7 @@ func (PdfName) IsPdfObject() {}
 
 // String returns the string representation of PdfName.
 func (n PdfName) String() string {
-	return fmt.Sprintf("/%s", string(n))
+	return "/" + string(n)
 }
 
 // PdfString represents a PDF string object. The value holds the bytes of the
@@ -94,7 +93,7 @@ func (PdfString) IsPdfObject() {}
 
 // String returns the string representation of PdfString.
 func (s PdfString) String() string {
-	return fmt.Sprintf("(%s)", string(s))
+	return "(" + string(s) + ")"
 }
 
 // PdfArray represents a PDF array object.
@@ -105,15 +104,45 @@ func (PdfArray) IsPdfObject() {}
 
 // String returns the string representation of PdfArray.
 func (a PdfArray) String() string {
-	parts := make([]string, 0, len(a))
-	for _, obj := range a {
-		if obj == nil {
-			parts = append(parts, "null")
-		} else {
-			parts = append(parts, obj.String())
-		}
+	// Not a buffer on the stack: the recursion moves it to the heap.
+	return string(appendArray(make([]byte, 0, 64), a))
+}
+
+// appendObject appends what obj.String returns, or null for a nil obj. It
+// appends the common types in place: a string for each value an array or a
+// dictionary holds would be copied again at every level above it.
+func appendObject(b []byte, obj PdfObject) []byte {
+	switch v := obj.(type) {
+	case nil:
+		return append(b, "null"...)
+	case PdfInt:
+		return strconv.AppendInt(b, int64(v), 10)
+	case PdfReal:
+		return strconv.AppendFloat(b, float64(v), 'g', -1, 64)
+	case PdfName:
+		return append(append(b, '/'), v...)
+	case PdfString:
+		return append(append(append(b, '('), v...), ')')
+	case PdfIndirectRef:
+		return appendRef(b, v)
+	case PdfArray:
+		return appendArray(b, v)
+	case PdfDict:
+		return appendDict(b, v)
+	default:
+		return append(b, v.String()...)
 	}
-	return fmt.Sprintf("[%s]", strings.Join(parts, " "))
+}
+
+func appendArray(b []byte, a PdfArray) []byte {
+	b = append(b, '[')
+	for i, obj := range a {
+		if i > 0 {
+			b = append(b, ' ')
+		}
+		b = appendObject(b, obj)
+	}
+	return append(b, ']')
 }
 
 // PdfDict represents a PDF dictionary object.
@@ -125,24 +154,26 @@ func (PdfDict) IsPdfObject() {}
 // String returns the string representation of PdfDict with sorted keys
 // for deterministic output.
 func (d PdfDict) String() string {
-	keys := make([]string, 0, len(d))
-	for k := range d {
-		keys = append(keys, string(k))
-	}
-	sort.Strings(keys)
+	// Not a buffer on the stack: the recursion moves it to the heap.
+	return string(appendDict(make([]byte, 0, 64), d))
+}
 
-	parts := make([]string, 0, len(d))
-	for _, k := range keys {
-		v := d[PdfName(k)]
-		var valStr string
-		if v == nil {
-			valStr = "null"
-		} else {
-			valStr = v.String()
-		}
-		parts = append(parts, fmt.Sprintf("/%s %s", k, valStr))
+func appendDict(b []byte, d PdfDict) []byte {
+	keys := make([]PdfName, 0, len(d))
+	for k := range d {
+		keys = append(keys, k)
 	}
-	return fmt.Sprintf("<<%s>>", strings.Join(parts, " "))
+	slices.Sort(keys)
+
+	b = append(b, "<<"...)
+	for i, k := range keys {
+		if i > 0 {
+			b = append(b, ' ')
+		}
+		b = append(append(b, '/'), k...)
+		b = appendObject(append(b, ' '), d[k])
+	}
+	return append(b, ">>"...)
 }
 
 // PdfIndirectRef represents a PDF indirect reference object.
@@ -156,7 +187,14 @@ func (PdfIndirectRef) IsPdfObject() {}
 
 // String returns the string representation of PdfIndirectRef.
 func (r PdfIndirectRef) String() string {
-	return fmt.Sprintf("%d %d R", r.ObjectNum, r.GenNum)
+	var buf [48]byte
+	return string(appendRef(buf[:0], r))
+}
+
+func appendRef(b []byte, r PdfIndirectRef) []byte {
+	b = strconv.AppendInt(b, int64(r.ObjectNum), 10)
+	b = strconv.AppendInt(append(b, ' '), int64(r.GenNum), 10)
+	return append(b, " R"...)
 }
 
 // PdfStream represents a PDF stream object. Its data stays with a loader until
@@ -272,9 +310,5 @@ func (PdfStream) IsPdfObject() {}
 // String returns the dictionary and a placeholder for the data, which it does
 // not read.
 func (s PdfStream) String() string {
-	dictStr := s.Dict.String()
-	if s.Dict == nil {
-		dictStr = "<<>>"
-	}
-	return fmt.Sprintf("%s\nstream\n<...>\nendstream", dictStr)
+	return s.Dict.String() + "\nstream\n<...>\nendstream"
 }
