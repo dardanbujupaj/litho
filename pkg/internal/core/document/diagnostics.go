@@ -3,7 +3,6 @@ package document
 import (
 	"context"
 	"log/slog"
-	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/xref"
@@ -64,7 +63,7 @@ type StreamDiagnostic struct {
 //     behind (govdocs thread_400_400358.pdf).
 func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, error) {
 	var diags []StreamDiagnostic
-	for objNum, entry := range d.XRefEntriesSnapshot() {
+	for objNum, entry := range d.XRefEntries() {
 		if err := ctx.Err(); err != nil {
 			return diags, err
 		}
@@ -91,7 +90,6 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 			diags = append(diags, StreamDiagnostic{ObjectNum: objNum, Filters: bad})
 		}
 	}
-	sort.Slice(diags, func(i, j int) bool { return diags[i].ObjectNum < diags[j].ObjectNum })
 	return diags, nil
 }
 
@@ -135,7 +133,7 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 //     a damaged or salvaged filter.
 func (d *Document) SalvagedStreams(ctx context.Context) ([]StreamDiagnostic, error) {
 	var diags []StreamDiagnostic
-	for objNum, entry := range d.XRefEntriesSnapshot() {
+	for objNum, entry := range d.XRefEntries() {
 		if err := ctx.Err(); err != nil {
 			return diags, err
 		}
@@ -166,7 +164,6 @@ func (d *Document) SalvagedStreams(ctx context.Context) ([]StreamDiagnostic, err
 			diags = append(diags, StreamDiagnostic{ObjectNum: objNum, Filters: bad})
 		}
 	}
-	sort.Slice(diags, func(i, j int) bool { return diags[i].ObjectNum < diags[j].ObjectNum })
 	return diags, nil
 }
 

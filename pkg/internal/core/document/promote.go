@@ -118,7 +118,7 @@ func (d *Document) PromoteDirectKids(ctx context.Context) error {
 		stagedCatalog = maps.Clone(catalog.Dict)
 		stagedCatalog["Pages"] = rootRef
 	case rootIsRef:
-		if err := p.node(ctx, root, 0); err != nil {
+		if err := p.node(ctx, catalog.Dict["Pages"], root, 0); err != nil {
 			return err
 		}
 	}
@@ -133,7 +133,10 @@ func (d *Document) PromoteDirectKids(ctx context.Context) error {
 			slog.Int("objects", len(p.staged)),
 			slog.Int("first", p.first),
 		)
-		d.promoted.Store(&p.staged)
+		// A variable of its own: the address of p.staged would keep the
+		// whole walk, done included, alive as long as the Document.
+		staged := p.staged
+		d.promoted.Store(&staged)
 	}
 	if directCatalog {
 		// The trailer is d's own (see [Document.Fork]), and the entry is
@@ -226,13 +229,15 @@ func (p *kidPromoter) number(ctx context.Context) int {
 	return n
 }
 
-// node walks the node at ref, and stages it when a kid of its /Kids moved.
-func (p *kidPromoter) node(ctx context.Context, ref ast.PdfIndirectRef, depth int) error {
+// node walks the node at ref, and stages it when a kid of its /Kids moved. obj
+// is ref as the tree holds it, resolved in ref's place: boxing ref into an
+// ast.PdfObject again would allocate once per node.
+func (p *kidPromoter) node(ctx context.Context, obj ast.PdfObject, ref ast.PdfIndirectRef, depth int) error {
 	if p.done[ref.ObjectNum] {
 		return nil
 	}
 	p.done[ref.ObjectNum] = true
-	dict, err := ResolveDict(ctx, p.doc, ref)
+	dict, err := ResolveDict(ctx, p.doc, obj)
 	if err != nil || dict == nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -291,7 +296,7 @@ func (p *kidPromoter) kids(ctx context.Context, dict ast.PdfDict, self ast.PdfIn
 		// traversePageTree), is walked when it is a reference.
 		if ref, isRef := kidsObj.(ast.PdfIndirectRef); isRef {
 			if _, isDict := resolved.(ast.PdfDict); isDict {
-				return dict, false, p.node(ctx, ref, depth+1)
+				return dict, false, p.node(ctx, kidsObj, ref, depth+1)
 			}
 		}
 		return dict, false, nil
@@ -302,7 +307,7 @@ func (p *kidPromoter) kids(ctx context.Context, dict ast.PdfDict, self ast.PdfIn
 		switch k := kid.(type) {
 		case ast.PdfIndirectRef:
 			if k.ObjectNum > 0 {
-				if err := p.node(ctx, k, depth+1); err != nil {
+				if err := p.node(ctx, kid, k, depth+1); err != nil {
 					return nil, false, err
 				}
 			}

@@ -68,8 +68,11 @@ func (d *Document) recordFormatLocked(objNum int, kept []error, dropped map[erro
 		return
 	}
 	var rec objectFormat
-	for _, class := range slices.SortedFunc(maps.Keys(dropped), compareClasses) {
-		rec.dropped = append(rec.dropped, classCount{class: class, n: dropped[class]})
+	// Nearly every object drops nothing, and sorting an empty map allocates.
+	if len(dropped) > 0 {
+		for _, class := range slices.SortedFunc(maps.Keys(dropped), compareClasses) {
+			rec.dropped = append(rec.dropped, classCount{class: class, n: dropped[class]})
+		}
 	}
 	d.formatViolations[objNum] = rec
 	for pos, v := range kept {

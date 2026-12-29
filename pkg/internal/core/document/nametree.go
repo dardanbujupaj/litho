@@ -103,11 +103,13 @@ func LookupNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, k
 // handing each value whose key matches to leaf, which returns nil to keep
 // searching.
 func lookupNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key string, leaf func(ast.PdfObject) (ast.PdfObject, error)) (ast.PdfObject, error) {
-	result, err := searchNameTreeAt(ctx, doc, nodeObj, key, make(map[int]bool), 0, true, leaf)
+	seen := make(map[int]bool)
+	result, err := searchNameTreeAt(ctx, doc, nodeObj, key, seen, 0, true, leaf)
 	if err != nil || result != nil {
 		return result, err
 	}
-	return searchNameTreeAt(ctx, doc, nodeObj, key, make(map[int]bool), 0, false, leaf)
+	clear(seen) // the second search starts over, in the room the first one grew
+	return searchNameTreeAt(ctx, doc, nodeObj, key, seen, 0, false, leaf)
 }
 
 // searchNameTreeAt searches a name-tree node for key and returns what leaf
