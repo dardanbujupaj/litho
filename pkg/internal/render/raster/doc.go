@@ -3,17 +3,27 @@
 // even-odd rule (ISO 32000-1, 8.5.3.3), intersects clips (8.5.4), and paints
 // a solid colour through a coverage onto a canvas.
 //
-// Coverage is exact-area, computed per pixel row in horizontal bands. Every
-// vertex that falls inside a row splits a band, and each band adds the area
-// of the spans between its edge crossings, measured at the band's middle.
-// Between two vertices an edge is straight, so the midpoint crossing is the
-// mean crossing over the band and the area is exact: a polygon whose edges do
-// not cross one another gets its exact pixel coverage, whatever its angle.
-// Where two edges cross inside a band (a self-intersecting star), the error
-// is bounded by the band height, a fixed fraction of a pixel. Curves are
-// flattened first, so their coverage is exact for the flattened polygon,
-// which stays within a tolerance of the curve.
+// Coverage is area coverage, computed per pixel row in horizontal bands: a
+// fixed number to the row, split again at the vertices inside it. Each band
+// adds the area of the spans between its edge crossings, measured at the
+// band's middle. Between two vertices an edge is straight, so where no edges
+// cross, the area summed along a row is exact whatever the angles. One pixel's
+// share of a band is approximate where an edge crosses a side of the pixel
+// inside the band, or two edges cross inside it (a self-intersecting star);
+// the error is at most the band height, itself at most a quarter of a pixel.
+// A row is split at no more than maxRowVertexCuts edge ends, a vertex where two
+// edges meet counting twice; a band holding a vertex past them is approximate
+// within the same bound.
 //
-// Functions in this package keep no state and are safe for concurrent use on
-// distinct outputs.
+// Curves are flattened first, so their coverage is that of the flattened
+// polygon, which stays within [FillTolerance] of the curve unless the curve
+// would need more than maxCurveSegments segments.
+//
+// [Shape.SampleIn] measures no area: it marks each pixel 0 or 1 by testing one
+// sample cell of it.
+//
+// The package keeps no mutable global state. Its functions are safe for
+// concurrent use while nothing modifies their inputs, [PaintSolid] on distinct
+// canvases. A [Shape] is safe for concurrent use; a [Coverage] is plain data,
+// safe for concurrent reads while nothing writes it.
 package raster

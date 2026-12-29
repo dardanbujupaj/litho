@@ -31,17 +31,19 @@ const (
 const FillTolerance = 0.1
 
 // subBands is the number of uniform bands each pixel row is cut into, on top
-// of the cuts at vertices. Bands between vertices are exact for edges that do
-// not cross (see the package doc); this bounds the error where two edges cross
-// inside a row to a quarter of a pixel in height.
+// of the cuts at vertices. Bands between vertices give a row its exact area
+// for edges that do not cross, though not always each pixel its exact share of
+// it; this bounds the error where two edges cross inside a row to a quarter of
+// a pixel in height.
 const subBands = 4
 
 // maxRowVertexCuts caps the vertex cuts added to one pixel row. Anti-DoS
 // guard, not spec-mandated: each cut is a band that scans every active edge,
 // so thousands of vertices in one row (a crafted zigzag) would cost their
-// square. Past the cap the row falls back to the uniform bands, an
-// approximation of under a quarter pixel. A flattened circle puts at most a
-// few vertices in a row; only glyph-scale detail at low resolution nears 64.
+// square. Past the cap the remaining vertices add no cut, so only the uniform
+// bands bound the error there, an approximation of under a quarter pixel. A
+// flattened circle puts at most a few vertices in a row; only glyph-scale
+// detail at low resolution nears 64.
 const maxRowVertexCuts = 64
 
 // Coverage is the anti-aliased coverage of a filled path over the pixels
@@ -62,7 +64,8 @@ func (c *Coverage) At(x, y int) float32 {
 	return c.A[y*c.Width+x]
 }
 
-// Empty reports whether no pixel is covered.
+// Empty reports whether the box holds no pixel. A box that holds pixels may
+// still give every one of them zero coverage.
 func (c *Coverage) Empty() bool {
 	return c.Width == 0 || c.Height == 0
 }
@@ -86,9 +89,17 @@ type crossing struct {
 //
 // width and height are the size of a surface the caller allocated under its
 // pixel budget: the coverage holds at most that many values. The work is
-// O(E·R) for E edges each spanning R rows; parts of the path outside the
-// raster are clipped away before any row is scanned, so coordinates far off
-// the page cost nothing and cannot overflow.
+// O(E·R) for E edges each spanning R rows. Before any row is scanned, parts
+// of the path above or below the raster are cut away and parts left or right
+// of it are pushed onto its sides, so no row outside the raster is scanned
+// and coordinates far off the page cannot overflow.
+//
+// Fill fails with [ErrSizeMismatch] on a width or height that is not positive
+// or is above [math.MaxInt32], or on a clip of another size. It fails with
+// [ErrInvalidPath] on a rule that is neither [NonZero] nor [EvenOdd], a
+// coordinate that is not finite, an unknown path operation or one missing its
+// points, and with [ErrTooComplex] on a path that flattens to more segments
+// than the rasterizer accepts.
 func Fill(path geom.Path, rule FillRule, width, height int, clip *surface.Mask) (*Coverage, error) {
 	if width <= 0 || height <= 0 || width > math.MaxInt32 || height > math.MaxInt32 {
 		return nil, fmt.Errorf("%w: raster %dx%d", ErrSizeMismatch, width, height)
@@ -146,6 +157,12 @@ type Shape struct {
 
 // NewShape flattens path for coverage under rule over a raster of width ×
 // height pixels, as [Fill] flattens it.
+//
+// NewShape fails with [ErrSizeMismatch] on a width or height that is not
+// positive or is above [math.MaxInt32], with [ErrInvalidPath] on a rule that
+// is neither [NonZero] nor [EvenOdd], a coordinate that is not finite, an
+// unknown path operation or one missing its points, and with [ErrTooComplex]
+// on a path that flattens to more segments than the rasterizer accepts.
 func NewShape(path geom.Path, rule FillRule, width, height int) (*Shape, error) {
 	s, err := flattenShape(path, rule, width, height)
 	if err != nil {
@@ -165,13 +182,15 @@ func (s *Shape) Bounds() image.Rectangle {
 	return s.bounds
 }
 
-// CoverageIn returns the coverage of the shape over box, a part of the
-// raster, row by row, each value multiplied by the matching value of clip
-// when clip is not nil, as [Fill] multiplies by its clip mask; clip holds a
-// value per pixel of box. The values are those [Fill] computes over the whole
-// raster, bit for bit: each row of box is scanned as Fill scans it, with the
-// same edges, bands and sums, and only the pixels of box are kept. The work
-// is that of box's rows, not the raster's.
+// CoverageIn returns the coverage of the shape over box cut to the raster,
+// row by row, each value multiplied by the matching value of clip when clip
+// is not nil, as [Fill] multiplies by its clip mask. clip holds a value per
+// pixel of the cut box, in the same order: where box reaches outside the
+// raster, clip is laid out over their intersection, not over box. The values
+// are those [Fill] computes over the whole raster, bit for bit: each row of
+// the cut box is scanned as Fill scans it, with the same edges, bands and
+// sums, and only the pixels of the box are kept. The work is that of the
+// box's rows, not the raster's.
 func (s *Shape) CoverageIn(box image.Rectangle, clip []float32) []float32 {
 	box = box.Intersect(image.Rect(0, 0, s.width, s.height))
 	out := make([]float32, box.Dx()*box.Dy()) // fits int: box cut to the raster, w*h <= MaxRenderPixels (page group allocated)
@@ -479,6 +498,11 @@ func addSpan(acc, diff []float64, xa, xb, h float64) {
 // ISO 32000-1, 8.5.4) and returns the result as a new mask; cur is not
 // modified. A nil cur stands for the whole raster, the initial clip
 // (8.4.1, Table 52). The new mask counts against maxPixels.
+//
+// Clip fails as [Fill] does: with [ErrSizeMismatch] on the size of the raster
+// or of cur, [ErrInvalidPath] on the rule or the path, and [ErrTooComplex] on
+// a path of too many segments. It fails with [surface.ErrTooLarge] when the
+// raster holds more than maxPixels pixels.
 func Clip(path geom.Path, rule FillRule, cur *surface.Mask, width, height int, maxPixels int64) (*surface.Mask, error) {
 	cov, err := Fill(path, rule, width, height, cur)
 	if err != nil {

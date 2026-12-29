@@ -11,9 +11,10 @@ import (
 
 // maxFlattenSegments caps the line segments one path flattens to. Anti-DoS
 // guard, not spec-mandated: a content stream can repeat path operators
-// without limit, and every segment costs an edge (under 100 bytes) in the
-// scan converter, so the cap bounds one fill near 100 MB. A dense vector map
-// holds tens of thousands of segments per path, far below it.
+// without limit. Each segment, with the side that closes its subpath, costs at
+// most six edges of 40 bytes in the scan converter, so the cap holds the edges
+// of one path near 250 MB. A dense vector map holds tens of thousands of
+// segments per path, far below it.
 const maxFlattenSegments = 1 << 20
 
 // maxCurveSegments caps the segments one cubic flattens to. Anti-DoS guard,
@@ -21,8 +22,8 @@ const maxFlattenSegments = 1 << 20
 // size over the tolerance, so a curve with control points at 1e300 would ask
 // for an astronomic count. A curve spanning a 600 dpi page at a 0.1 pixel
 // tolerance needs about 500 segments, so real curves never reach the cap; a
-// capped curve stays a valid polygon through its control points' chords,
-// only coarser than the tolerance.
+// capped curve stays a valid polygon through points of the curve, only coarser
+// than the tolerance.
 const maxCurveSegments = 1 << 12
 
 // Polyline is one flattened subpath: the points it visits in order, and
@@ -35,10 +36,10 @@ type Polyline struct {
 
 // Flatten replaces every cubic of p by line segments that stay within
 // tolerance of the curve, in the units of p's coordinates, and returns the
-// subpaths as polylines. It fails with [ErrInvalidPath] on a coordinate that
-// is not finite, a tolerance that is not positive, or an operation missing its
-// points, and with [ErrTooComplex] when the result would exceed the segment
-// budget.
+// subpaths as polylines. It fails with [ErrInvalidPath] on an unknown
+// operation, an operation missing its points, a coordinate that is not finite,
+// or a tolerance that is not positive and finite, and with [ErrTooComplex]
+// when the result would exceed the segment budget.
 func Flatten(p geom.Path, tolerance float64) ([]Polyline, error) {
 	f := flattener{tol: tolerance}
 	if err := f.run(p); err != nil {
@@ -48,8 +49,9 @@ func Flatten(p geom.Path, tolerance float64) ([]Polyline, error) {
 }
 
 // flattener walks a path and builds its polylines. cull, when set, is the
-// raster rectangle: a cubic whose control hull lies wholly outside it
-// flattens to its chord, since it cannot cover a pixel (see cubic).
+// raster rectangle: a cubic whose control hull lies wholly above, below, left
+// or right of it flattens to its chord, since it cannot cover a pixel (see
+// [hullOutside]).
 type flattener struct {
 	tol      float64
 	cull     *geom.Rect
@@ -139,15 +141,15 @@ func (f *flattener) add(pl *Polyline, pt geom.Point) error {
 
 // cubic appends the flattening of the Bézier p0 p1 p2 p3. The segment count
 // comes from Wang's bound: n uniform steps keep the chords within
-// sqrt(3/4 · M / n²) of the curve, M the larger second difference of the
+// 3/4 · M / n² of the curve, M the larger second difference of the
 // control points, so n = ceil(sqrt(0.75 · M / tol)) meets the tolerance.
 // Uniform steps keep the output a pure function of the input.
 func (f *flattener) cubic(pl *Polyline, p0, p1, p2, p3 geom.Point) error {
 	if f.cull != nil && hullOutside(*f.cull, p0, p1, p2, p3) {
 		return f.add(pl, p3)
 	}
-	// Halved differences keep control points near the float64 limit from
-	// overflowing to infinity.
+	// Halving the terms delays overflow. A difference that still overflows is
+	// infinite, which takes the cap below.
 	dd := max(
 		detmath.Hypot(float64(p0.X/2)-p1.X+float64(p2.X/2), float64(p0.Y/2)-p1.Y+float64(p2.Y/2)),
 		detmath.Hypot(float64(p1.X/2)-p2.X+float64(p3.X/2), float64(p1.Y/2)-p2.Y+float64(p3.Y/2)),

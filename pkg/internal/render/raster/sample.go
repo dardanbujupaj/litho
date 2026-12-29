@@ -42,8 +42,9 @@ type sampleSpan struct {
 // rasterisation to the renderer.
 //
 // The segments are sorted on the first call; each call then costs a pass
-// over them, plus the segments each of box's rows crosses, plus box's
-// pixels. It is safe for concurrent use, as the Shape is.
+// over them, plus, on each of box's rows, the segments that cross it and the
+// columns of box each one covers, plus box's pixels. It is safe for
+// concurrent use, as the Shape is.
 func (s *Shape) SampleIn(box image.Rectangle) []float32 {
 	box = box.Intersect(image.Rect(0, 0, s.width, s.height))
 	out := make([]float32, box.Dx()*box.Dy()) // fits int: box cut to the raster, w*h <= MaxRenderPixels (page group allocated)
