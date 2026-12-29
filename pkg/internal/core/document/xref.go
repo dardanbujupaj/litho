@@ -152,7 +152,7 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 					}
 				}
 			}
-			if err := d.mergeSection(ctx, section); err != nil {
+			if err := d.takeSection(ctx, section); err != nil {
 				return err
 			}
 		case tok.Type == lexer.TokenNumber:
@@ -479,6 +479,19 @@ func (d *Document) parseHybridXRefStream(ctx context.Context, offset int64, sect
 	}
 
 	return nil
+}
+
+// takeSection adds section to the index as [Document.mergeSection] does, and
+// keeps the map: the caller must not use it afterwards. An index still empty
+// takes the map itself, so a file of one section, the common case, builds its
+// index once.
+func (d *Document) takeSection(ctx context.Context, section map[int]xref.XRefEntry) error {
+	// A done ctx goes to the merge, which reports it.
+	if len(d.xrefEntries) == 0 && ctx.Err() == nil {
+		d.xrefEntries = section
+		return nil
+	}
+	return d.mergeSection(ctx, section)
 }
 
 // mergeSection adds to the index the entries of section, one classic
@@ -815,7 +828,13 @@ const maxXRefFormatCheckBytes = 65536
 // spares the caller from reading them back out of shared state that a
 // concurrent resolution is still writing.
 func (d *Document) ValidateXRefTableFormat(offset int64) []error {
-	buf := make([]byte, maxXRefFormatCheckBytes)
+	// No longer than what the file holds past offset: most files are far
+	// shorter than the window.
+	window := int64(maxXRefFormatCheckBytes)
+	if left := d.size - offset; left > 0 && left < window {
+		window = left
+	}
+	buf := make([]byte, window)
 	// A short read, whatever cut it, is judged on the bytes it gave.
 	n, err := d.r.ReadAt(buf, offset)
 	if err != nil && err != io.EOF {
