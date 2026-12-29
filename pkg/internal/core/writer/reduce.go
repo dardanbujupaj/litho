@@ -371,7 +371,8 @@ func imageSpace(pending map[int]ast.PdfObject, cs ast.PdfObject) sampleSpace {
 
 // planReduction decides what becomes of one image and does it: the plan
 // when the image is replaced, else the reason it is left alone. The error is
-// only ever the context's.
+// the context's, or that of an image [Serialize] refuses, which no write of
+// the file could hold.
 func planReduction(ctx context.Context, in reduceInput) (reducePlan, string, error) {
 	s, pending := in.stream, in.pending
 	if _, external := s.Dict["F"]; external {
@@ -489,7 +490,7 @@ func planReduction(ctx context.Context, in reduceInput) (reducePlan, string, err
 	}
 	before, err := serializedSize(ctx, s)
 	if err != nil {
-		return reducePlan{}, "", ctx.Err()
+		return reducePlan{}, "", err
 	}
 	if err := plan.choose(ctx, samples, s.Dict, quality, dctSource && !downsample); err != nil {
 		return reducePlan{}, "", err
@@ -499,7 +500,7 @@ func planReduction(ctx context.Context, in reduceInput) (reducePlan, string, err
 	}
 	after, err := serializedSize(ctx, ast.NewStream(plan.dict, plan.encoded))
 	if err != nil {
-		return reducePlan{}, "", ctx.Err()
+		return reducePlan{}, "", err
 	}
 	if after >= before {
 		return reducePlan{}, keptNotSmaller, nil
