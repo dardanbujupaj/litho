@@ -50,17 +50,26 @@ type Program struct {
 // Compile parses a Type 4 program once, so a caller evaluating it many times
 // (a tint transform builds a lookup table from hundreds of samples) pays the
 // parse once.
+//
+// An unbalanced brace returns [ErrSyntax], and blocks nested more than 100
+// deep inside the outermost braces return [ErrBlockTooDeep]. An unknown
+// operator fails when executed, not here.
 func Compile(program []byte) (*Program, error) {
 	tokens, err := tokenize(string(program))
 	if err != nil {
-		return nil, fmt.Errorf("tokenizing postscript program: %w", err)
+		return nil, err
 	}
 	return &Program{tokens: tokens}, nil
 }
 
-// Execute evaluates the program. The inputs are pushed onto the stack, the
-// program is executed, and the remaining stack values are returned as
-// outputs.
+// Execute evaluates the program on a stack holding inputs, the last one on
+// top, and returns what the program leaves there, bottom first. inputs stays
+// unchanged, and the returned slice belongs to the caller.
+//
+// The stack holds 100 entries: more inputs, or a program that grows past it,
+// return [ErrStackOverflow]. The other errors are [ErrStackUnderflow],
+// [ErrDivisionByZero], [ErrUnknownOperator], and [ErrSyntax] for an if or
+// ifelse missing a block.
 func (p *Program) Execute(inputs []float64) ([]float64, error) {
 	if len(inputs) > maxStackDepth {
 		return nil, fmt.Errorf("%w: %d inputs exceed %d entries", ErrStackOverflow, len(inputs), maxStackDepth)
@@ -70,15 +79,16 @@ func (p *Program) Execute(inputs []float64) ([]float64, error) {
 	stack = append(stack, inputs...)
 
 	if err := execTokens(p.tokens, &stack); err != nil {
-		return nil, fmt.Errorf("executing postscript program: %w", err)
+		return nil, err
 	}
 
 	return stack, nil
 }
 
 // Execute compiles and evaluates a Type 4 PostScript calculator function in
-// one call. A caller evaluating the same program repeatedly should [Compile]
-// it once instead.
+// one call, with the results and errors of [Compile] and [Program.Execute]. A
+// caller evaluating the same program repeatedly should [Compile] it once
+// instead.
 func Execute(inputs []float64, program []byte) ([]float64, error) {
 	p, err := Compile(program)
 	if err != nil {
@@ -87,11 +97,10 @@ func Execute(inputs []float64, program []byte) ([]float64, error) {
 	return p.Execute(inputs)
 }
 
-// tokenize parses a PostScript Type 4 program into a flat token list.
-// The outermost { } braces (required by the spec) are stripped.
+// tokenize parses a PostScript Type 4 program into a token list. It strips the
+// outermost { } braces the spec requires, when present.
 func tokenize(src string) ([]token, error) {
 	src = strings.TrimSpace(src)
-	// Strip the outermost { } if present.
 	if len(src) >= 2 && src[0] == '{' && src[len(src)-1] == '}' {
 		src = src[1 : len(src)-1]
 	}
@@ -128,14 +137,13 @@ func parseTokens(s string, depth int) ([]token, string, error) {
 			}
 			inner, rest, err := parseTokens(s[1:], depth+1)
 			if err != nil {
-				return nil, "", fmt.Errorf("parsing nested block: %w", err)
+				return nil, "", err
 			}
 			tokens = append(tokens, token{kind: tokenBlock, block: inner})
 			s = rest
 			continue
 		}
 
-		// Read a word (number or operator name).
 		end := 0
 		for end < len(s) && s[end] != ' ' && s[end] != '\t' && s[end] != '\n' && s[end] != '\r' && s[end] != '{' && s[end] != '}' {
 			end++
@@ -158,44 +166,43 @@ func parseTokens(s string, depth int) ([]token, string, error) {
 //   - pdfjs colorspace_atan.pdf: its tint transform compares the atan angle
 //     back to its input, and half the image came out wrong while atan
 //     answered from -180 to 180.
-func execOp(op string, stack *[]float64, _ []token) error {
+func execOp(op string, stack *[]float64) error {
 	switch op {
-	// Arithmetic operators.
 	case "add":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, a+b)
 
 	case "sub":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, a-b)
 
 	case "mul":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, a*b)
 
 	case "div":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		if b == 0 {
-			return fmt.Errorf("postscript op %q: %w", op, ErrDivisionByZero)
+			return fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
 		}
 		*stack = append(*stack, a/b)
 
 	case "idiv":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		// Test the truncated divisor: 0.5 is not zero, but truncates to it.
 		divisor := int64(b)
@@ -207,7 +214,7 @@ func execOp(op string, stack *[]float64, _ []token) error {
 	case "mod":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		// Test the truncated divisor: 0.5 is not zero, but truncates to it.
 		divisor := int64(b)
@@ -219,70 +226,70 @@ func execOp(op string, stack *[]float64, _ []token) error {
 	case "neg":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, -a)
 
 	case "abs":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, math.Abs(a))
 
 	case "ceiling":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, math.Ceil(a))
 
 	case "floor":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, math.Floor(a))
 
 	case "round":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, math.Round(a))
 
 	case "truncate":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, math.Trunc(a))
 
 	case "sqrt":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, math.Sqrt(a))
 
 	case "sin":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, detmath.Sin(a*math.Pi/180))
 
 	case "cos":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, detmath.Cos(a*math.Pi/180))
 
 	case "atan":
 		num, den, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		// ISO 32000-1, 7.10.5 takes the operator from the PostScript Language
 		// Reference, whose atan answers in degrees from 0 to 360; math.Atan2
@@ -297,67 +304,66 @@ func execOp(op string, stack *[]float64, _ []token) error {
 	case "exp":
 		base, exponent, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, detmath.Pow(base, exponent))
 
 	case "ln":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, detmath.Log(a))
 
 	case "log":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, detmath.Log10(a))
 
 	case "cvi":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, float64(int64(a)))
 
 	case "cvr":
 		// In Type 4, cvr is a no-op since the stack is all floats.
 		if len(*stack) < 1 {
-			return fmt.Errorf("postscript op %q: %w", op, ErrStackUnderflow)
+			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 
-	// Stack operators.
 	case "dup":
 		if len(*stack) < 1 {
-			return fmt.Errorf("postscript op %q: %w", op, ErrStackUnderflow)
+			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		*stack = append(*stack, (*stack)[len(*stack)-1])
 
 	case "exch":
 		n := len(*stack)
 		if n < 2 {
-			return fmt.Errorf("postscript op %q: %w", op, ErrStackUnderflow)
+			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		(*stack)[n-1], (*stack)[n-2] = (*stack)[n-2], (*stack)[n-1]
 
 	case "pop":
 		if len(*stack) < 1 {
-			return fmt.Errorf("postscript op %q: %w", op, ErrStackUnderflow)
+			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		*stack = (*stack)[:len(*stack)-1]
 
 	case "copy":
 		count, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		// Compare as a float before converting: a negative count would slice
 		// past the end, and int() of NaN or a huge value is not a usable
 		// count.
 		if math.IsNaN(count) || count < 0 || count > float64(len(*stack)) {
-			return fmt.Errorf("postscript op %q: %w", op, ErrStackUnderflow)
+			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		n := int(count)
 		*stack = append(*stack, (*stack)[len(*stack)-n:]...)
@@ -365,24 +371,24 @@ func execOp(op string, stack *[]float64, _ []token) error {
 	case "index":
 		idx, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		i := int(idx)
 		if i < 0 || len(*stack) <= i {
-			return fmt.Errorf("postscript op %q: %w", op, ErrStackUnderflow)
+			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		*stack = append(*stack, (*stack)[len(*stack)-1-i])
 
 	case "roll":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		n := int(a)
 		j := int(b)
 		sLen := len(*stack)
 		if n < 0 || sLen < n {
-			return fmt.Errorf("postscript op %q: %w", op, ErrStackUnderflow)
+			return fmt.Errorf("op %q: %w", op, ErrStackUnderflow)
 		}
 		if n == 0 {
 			break
@@ -401,75 +407,73 @@ func execOp(op string, stack *[]float64, _ []token) error {
 		}
 		copy(sub, rotated)
 
-	// Comparison operators. Push 1.0 for true, 0.0 for false.
 	case "eq":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, boolToFloat(a == b))
 
 	case "ne":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, boolToFloat(a != b))
 
 	case "gt":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, boolToFloat(a > b))
 
 	case "ge":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, boolToFloat(a >= b))
 
 	case "lt":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, boolToFloat(a < b))
 
 	case "le":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, boolToFloat(a <= b))
 
-	// Boolean / bitwise operators.
 	case "and":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, float64(int64(a)&int64(b)))
 
 	case "or":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, float64(int64(a)|int64(b)))
 
 	case "xor":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		*stack = append(*stack, float64(int64(a)^int64(b)))
 
 	case "not":
 		a, err := pop1(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		if a == 0 {
 			*stack = append(*stack, 1.0)
@@ -480,7 +484,7 @@ func execOp(op string, stack *[]float64, _ []token) error {
 	case "bitshift":
 		a, b, err := pop2(stack)
 		if err != nil {
-			return fmt.Errorf("postscript op %q: %w", op, err)
+			return fmt.Errorf("op %q: %w", op, err)
 		}
 		val := int64(a)
 		shift := int64(b)
@@ -493,7 +497,6 @@ func execOp(op string, stack *[]float64, _ []token) error {
 			*stack = append(*stack, float64(val>>uint(-max(shift, -64)))) //nolint:gosec // fits uint: at most 64.
 		}
 
-	// Boolean constants.
 	case "true":
 		*stack = append(*stack, 1.0)
 
@@ -509,7 +512,6 @@ func execOp(op string, stack *[]float64, _ []token) error {
 
 // execTokens evaluates a token sequence, handling blocks and control flow.
 func execTokens(tokens []token, stack *[]float64) error {
-	// A block stack accumulates blocks for if/ifelse.
 	var blocks [][]token
 
 	for _, tok := range tokens {
@@ -562,7 +564,7 @@ func execTokens(tokens []token, stack *[]float64) error {
 				}
 
 			default:
-				if err := execOp(tok.value, stack, nil); err != nil {
+				if err := execOp(tok.value, stack); err != nil {
 					return err
 				}
 			}

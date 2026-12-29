@@ -4,11 +4,13 @@ import "errors"
 
 // Sentinel errors for PostScript Type 4 function evaluation.
 var (
-	// ErrStackUnderflow indicates the stack did not have enough operands
-	// for the requested operation.
+	// ErrStackUnderflow indicates an operator that needs more entries than
+	// the stack holds, or a negative count or index given to copy, index or
+	// roll.
 	ErrStackUnderflow = errors.New("postscript: stack underflow")
 
-	// ErrDivisionByZero indicates a division or modulo by zero.
+	// ErrDivisionByZero indicates a div by zero, or an idiv or mod whose
+	// divisor truncates to zero.
 	ErrDivisionByZero = errors.New("postscript: division by zero")
 
 	// ErrUnknownOperator indicates an unrecognized PostScript operator.
