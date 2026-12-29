@@ -113,8 +113,9 @@ func parse(data []byte) (*Profile, error) {
 	for i := range intconv.Clamp(count) {
 		e := data[132+12*i:]
 		sig := string(e[:4])
-		off, size := binary.BigEndian.Uint32(e[4:]), binary.BigEndian.Uint32(e[8:])
-		if uint64(off)+uint64(size) > uint64(len(data)) || size < 8 {
+		// 64-bit sums: a tag that ends 4 GiB into the profile ends past a uint32.
+		off, size := uint64(binary.BigEndian.Uint32(e[4:])), uint64(binary.BigEndian.Uint32(e[8:]))
+		if off+size > uint64(len(data)) || size < 8 {
 			return nil, fmt.Errorf("%w: tag %q past the profile", ErrMalformed, sig)
 		}
 		p.tags[sig] = data[off : off+size]
