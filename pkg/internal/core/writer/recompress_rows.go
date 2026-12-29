@@ -46,8 +46,10 @@ func copySamples(ctx context.Context, src sampleSource, w io.Writer) (int64, err
 // encodeByRows returns the samples src opens compressed with FlateDecode at
 // zlib's best level, after PNG prediction under layout when it is not nil:
 // the bytes [encodeCandidate] returns for the same samples held whole.
-func encodeByRows(ctx context.Context, src sampleSource, layout *predictorLayout) ([]byte, error) {
+// sizeHint is the size the data is expected to take.
+func encodeByRows(ctx context.Context, src sampleSource, layout *predictorLayout, sizeHint int64) ([]byte, error) {
 	var buf bytes.Buffer
+	buf.Grow(intconv.Clamp(sizeHint))
 	if err := compressByRows(ctx, src, layout, zlib.BestCompression, &buf); err != nil {
 		return nil, err
 	}
@@ -147,7 +149,7 @@ func planRecompressionByRows(
 		if screened < 0 || screened > before+before/screenSlack {
 			continue
 		}
-		encoded, err := encodeByRows(ctx, f.src, layout)
+		encoded, err := encodeByRows(ctx, f.src, layout, screened)
 		if err != nil {
 			return recompressionPlan{}, false, ctx.Err()
 		}
@@ -296,7 +298,9 @@ func indexSource(src sampleSource, palette *indexedPalette) sampleSource {
 		}
 		return &indexReader{
 			ReadCloser: rc, palette: palette, index: index,
-			row: make([]byte, palette.width*rgbComponents),
+			row:     make([]byte, palette.width*rgbComponents),
+			indices: make([]byte, packedRowBytes(palette.width, palette.bits)),
+			back:    make([]byte, palette.width*rgbComponents),
 		}, nil
 	}
 }
@@ -306,9 +310,10 @@ func indexSource(src sampleSource, palette *indexedPalette) sampleSource {
 type indexReader struct {
 	io.ReadCloser
 	palette *indexedPalette
-	index   map[rgbColor]byte
-	row     []byte
-	pending []byte
+	index   map[uint32]byte
+	// row, indices and back are one row's samples, its indices and what
+	// they map back to; pending is what of indices is not read yet.
+	row, indices, back, pending []byte
 }
 
 // Read reads the next indices, mapping the next row when the last is read.
@@ -322,11 +327,12 @@ func (r *indexReader) Read(p []byte) (int, error) {
 		case err != nil:
 			return 0, err
 		}
-		indices, ok := r.palette.indicesWith(r.index, r.row)
-		if !ok || !bytes.Equal(r.palette.expand(indices, 1), r.row) {
+		clear(r.indices)
+		if !r.palette.indexRow(r.indices, r.index, r.row) ||
+			!r.palette.expandRow(r.back, r.indices) || !bytes.Equal(r.back, r.row) {
 			return 0, errSamplesDiffer
 		}
-		r.pending = indices
+		r.pending = r.indices
 	}
 	k := copy(p, r.pending)
 	r.pending = r.pending[k:]

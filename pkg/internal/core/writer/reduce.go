@@ -844,28 +844,18 @@ func encodeJPEG(ctx context.Context, samples []byte, w, h, comps, quality int) (
 // and reports false when both pass limit, a negative limit for none. It
 // returns the layout the encoding used, nil for none.
 func encodeLossless(samples []byte, layout *predictorLayout, limit int) ([]byte, *predictorLayout, bool, error) {
-	predicted, err := filter.EncodePNGPredictor(samples, layout.colors, layout.bpc, layout.columns)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("predicting a reduced image: %w", err)
-	}
-	pred, okPred, err := filter.CompressFlate(predicted, limit)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("compressing a reduced image: %w", err)
-	}
-	if okPred {
-		limit = len(pred) - 1
-	}
-	plain, okPlain, err := filter.CompressFlate(samples, limit)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("compressing a reduced image: %w", err)
-	}
+	// The prediction is tried first, and a parameters cost of -1 lets it win
+	// a tie.
+	encoded, parms, ok, err := filter.EncodeFlateSamples(samples, layout.columns, layout.colors, layout.bpc, limit, -1, true)
 	switch {
-	case okPlain:
-		return plain, nil, true, nil
-	case okPred:
-		return pred, layout, true, nil
+	case err != nil:
+		return nil, nil, false, fmt.Errorf("compressing a reduced image: %w", err)
+	case !ok:
+		return nil, nil, false, nil
+	case parms == nil:
+		return encoded, nil, true, nil
 	}
-	return nil, nil, false, nil
+	return encoded, layout, true, nil
 }
 
 // redo returns a loader that redoes the plan's re-encoding from the image's

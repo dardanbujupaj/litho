@@ -3,6 +3,7 @@ package writer
 import (
 	"bytes"
 	"maps"
+	"math"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -87,7 +88,7 @@ func indexedForm(pending map[int]ast.PdfObject, dict ast.PdfDict, decoded []byte
 	}
 	form := basis.form(dict, colors, width)
 	samples, ok := form.indexed.indices(decoded)
-	if !ok || !bytes.Equal(form.indexed.expand(samples, intconv.Clamp(height)), decoded) {
+	if !ok || !form.indexed.mapsBack(samples, decoded, intconv.Clamp(height)) {
 		return sampleForm{}, false
 	}
 	form.samples = samples
@@ -291,6 +292,12 @@ func colorKeyRanges(pending map[int]ast.PdfObject, arr ast.PdfArray) ([]int64, b
 // rgbColor is one 8-bit RGB sample.
 type rgbColor [rgbComponents]byte
 
+// key returns c as one integer. A map looked up once a pixel is keyed by it,
+// which Go hashes far faster than the three bytes.
+func (c rgbColor) key() uint32 {
+	return uint32(c[0])<<16 | uint32(c[1])<<8 | uint32(c[2])
+}
+
 // distinctColors returns the distinct colours of 8-bit RGB samples, or nil
 // when there are more than [maxIndexedColors]. It stops at the first colour
 // past that, so an image of many colours costs a fraction of its pixels.
@@ -305,21 +312,21 @@ func distinctColors(decoded []byte) []rgbColor {
 // colorSet gathers the distinct colours of 8-bit RGB samples given a part at
 // a time, each part whole pixels, up to [maxIndexedColors].
 type colorSet struct {
-	seen     map[rgbColor]struct{}
-	last     rgbColor
+	seen     map[uint32]struct{}
+	last     uint32
 	haveLast bool
 }
 
 // newColorSet returns an empty [colorSet].
 func newColorSet() *colorSet {
-	return &colorSet{seen: make(map[rgbColor]struct{}, maxIndexedColors)}
+	return &colorSet{seen: make(map[uint32]struct{}, maxIndexedColors)}
 }
 
 // add adds the colours of samples, and returns false at the first colour
 // past [maxIndexedColors], which it does not add.
 func (s *colorSet) add(samples []byte) bool {
 	for i := 0; i+rgbComponents <= len(samples); i += rgbComponents {
-		c := rgbColor(samples[i : i+rgbComponents])
+		c := rgbColor(samples[i : i+rgbComponents]).key()
 		if s.haveLast && c == s.last {
 			continue
 		}
@@ -339,7 +346,7 @@ func (s *colorSet) add(samples []byte) bool {
 func (s *colorSet) colors() []rgbColor {
 	out := make([]rgbColor, 0, len(s.seen))
 	for c := range s.seen {
-		out = append(out, c)
+		out = append(out, rgbColor{byte(c >> 16), byte(c >> 8), byte(c)}) //nolint:gosec // The bytes [rgbColor.key] packed.
 	}
 	return out
 }
@@ -373,14 +380,14 @@ func (p *indexedPalette) indices(decoded []byte) ([]byte, bool) {
 
 // index returns the index of each colour of p's lookup table, or false when
 // the table holds more than [maxIndexedColors] entries.
-func (p *indexedPalette) index() (map[rgbColor]byte, bool) {
+func (p *indexedPalette) index() (map[uint32]byte, bool) {
 	if len(p.lookup) > maxIndexedColors*rgbComponents {
 		return nil, false
 	}
-	index := make(map[rgbColor]byte, len(p.lookup)/rgbComponents)
+	index := make(map[uint32]byte, len(p.lookup)/rgbComponents)
 	var next byte
 	for i := 0; i+rgbComponents <= len(p.lookup); i += rgbComponents {
-		index[rgbColor(p.lookup[i:i+rgbComponents])] = next
+		index[rgbColor(p.lookup[i:i+rgbComponents]).key()] = next
 		next++ // wraps only past the last of at most 256 entries
 	}
 	return index, true
@@ -388,7 +395,7 @@ func (p *indexedPalette) index() (map[rgbColor]byte, bool) {
 
 // indicesWith is [indexedPalette.indices] with the table's index, as
 // [indexedPalette.index] returns it.
-func (p *indexedPalette) indicesWith(index map[rgbColor]byte, decoded []byte) ([]byte, bool) {
+func (p *indexedPalette) indicesWith(index map[uint32]byte, decoded []byte) ([]byte, bool) {
 	rowSamples := p.width * rgbComponents
 	if p.width < 1 || len(decoded)%rowSamples != 0 {
 		return nil, false
@@ -397,43 +404,68 @@ func (p *indexedPalette) indicesWith(index map[rgbColor]byte, decoded []byte) ([
 	rows := len(decoded) / rowSamples
 	out := make([]byte, rows*rowBytes) // fits int: rowBytes <= width, so at most len(decoded)/3
 	for y := range rows {
-		row := out[y*rowBytes : (y+1)*rowBytes]
-		for x := range p.width {
-			at := y*rowSamples + x*rgbComponents
-			idx, ok := index[rgbColor(decoded[at:at+rgbComponents])]
-			if !ok {
-				return nil, false
-			}
-			bit := x % 8 * p.bits
-			row[x/8*p.bits+bit/8] |= idx << (8 - p.bits - bit%8)
+		if !p.indexRow(out[y*rowBytes:(y+1)*rowBytes], index, decoded[y*rowSamples:(y+1)*rowSamples]) {
+			return nil, false
 		}
 	}
 	return out, true
 }
 
-// expand returns rows of indices mapped back through p's lookup table to RGB
-// samples, as a viewer reads an Indexed image (ISO 32000-1, 8.6.6.3). An
-// index past the table maps to nothing, which makes the result differ from
-// any samples it is compared with.
-func (p *indexedPalette) expand(samples []byte, rows int) []byte {
-	rowBytes := packedRowBytes(p.width, p.bits)
-	if len(samples) != rows*rowBytes { // fits int: rows*rowBytes <= height*width <= the sample count/3, checked in int64 (rowBytes <= width).
-		return nil
-	}
-	mask := byte(1<<p.bits - 1)
-	out := make([]byte, 0, rows*p.width*rgbComponents) // fits int: rows*width*3 <= width*height*3 == sample count, checked in int64 by indexedForm
-	for y := range rows {
-		row := samples[y*rowBytes : (y+1)*rowBytes]
-		for x := range p.width {
-			bit := x % 8 * p.bits
-			at := int(row[x/8*p.bits+bit/8]>>(8-p.bits-bit%8)&mask) * rgbComponents
-			if at+rgbComponents > len(p.lookup) {
-				return nil
+// indexRow packs into row, which holds zeros, the indices of one row of RGB
+// samples, or returns false when a colour is not in index.
+func (p *indexedPalette) indexRow(row []byte, index map[uint32]byte, samples []byte) bool {
+	// Neighbouring pixels often share a colour, which is then not looked up
+	// again. No key reaches lastKey's first value: it has four bytes.
+	lastKey, idx := uint32(math.MaxUint32), byte(0)
+	for x := range p.width {
+		at := x * rgbComponents
+		if key := rgbColor(samples[at : at+rgbComponents]).key(); key != lastKey {
+			var ok bool
+			if idx, ok = index[key]; !ok {
+				return false
 			}
-			out = append(out, p.lookup[at:at+rgbComponents]...)
+			lastKey = key
+		}
+		bit := x % 8 * p.bits
+		row[x/8*p.bits+bit/8] |= idx << (8 - p.bits - bit%8)
+	}
+	return true
+}
+
+// mapsBack reports whether samples, rows of indices, map back through p's
+// lookup table to decoded, as a viewer reads an Indexed image (ISO 32000-1,
+// 8.6.6.3). It expands a row at a time, so that the proof does not hold the
+// image a second time.
+func (p *indexedPalette) mapsBack(samples, decoded []byte, rows int) bool {
+	rowBytes := packedRowBytes(p.width, p.bits)
+	rowSamples := p.width * rgbComponents
+	if len(samples) != rows*rowBytes || len(decoded) != rows*rowSamples { // fits int: at most the sample count, checked in int64 by indexedForm
+		return false
+	}
+	back := make([]byte, rowSamples)
+	for y := range rows {
+		if !p.expandRow(back, samples[y*rowBytes:(y+1)*rowBytes]) || !bytes.Equal(back, decoded[y*rowSamples:(y+1)*rowSamples]) {
+			return false
 		}
 	}
-	return out
+	return true
+}
+
+// expandRow writes into out the RGB samples of one packed row of p.width
+// indices, or returns false at an index past the table, so that such a row
+// never compares equal to the samples it stands for.
+func (p *indexedPalette) expandRow(out, row []byte) bool {
+	mask := byte(1<<p.bits - 1)
+	for x := range p.width {
+		bit := x % 8 * p.bits
+		at := int(row[x/8*p.bits+bit/8]>>(8-p.bits-bit%8)&mask) * rgbComponents
+		if at+rgbComponents > len(p.lookup) {
+			return false
+		}
+		px := out[x*rgbComponents : x*rgbComponents+rgbComponents]
+		px[0], px[1], px[2] = p.lookup[at], p.lookup[at+1], p.lookup[at+2]
+	}
+	return true
 }
 
 // packedRowBytes returns the bytes a row of width indices packs into at

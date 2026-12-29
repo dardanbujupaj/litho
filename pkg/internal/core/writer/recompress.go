@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"sort"
 
@@ -296,22 +297,33 @@ func planRecompression(
 		encoded []byte
 		dict    ast.PdfDict
 		after   int64 = -1
+		// One compressor a level serves every candidate of the image: a new
+		// one allocates [DeflaterState].
+		screener = zlib.NewWriter(nil)
+		finisher *zlib.Writer
 	)
 	for _, f := range forms {
-		layout, screened, err := screenLayouts(ctx, f)
+		layout, screened, err := screenLayouts(ctx, screener, f)
 		if err != nil {
 			return recompressionPlan{}, false, err
 		}
-		if screened < 0 || int64(screened) > before+before/screenSlack {
+		if screened < 0 || screened > before+before/screenSlack {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return recompressionPlan{}, false, err
 		}
-		enc, d, ok := encodeCandidate(f.samples, f.dict, layout, zlib.BestCompression)
+		if finisher == nil {
+			if finisher, err = zlib.NewWriterLevel(nil, zlib.BestCompression); err != nil {
+				return recompressionPlan{}, false, err
+			}
+		}
+		// The best level rarely passes the size the default one screened.
+		enc, ok := encodeThrough(finisher, f.samples, layout, screened)
 		if !ok {
 			continue
 		}
+		d := candidateDict(f.dict, layout)
 		size, err := serializedSize(ctx, ast.NewStream(d, enc))
 		if err != nil {
 			// The source serialized, and the replacement differs from it only
@@ -342,24 +354,25 @@ func planRecompression(
 }
 
 // screenLayouts returns the layout under which f's samples compress smallest
-// at zlib's default level, nil for no predictor, and that size, or -1 when no
-// layout encodes. The error is only ever the context's.
-func screenLayouts(ctx context.Context, f sampleForm) (*predictorLayout, int, error) {
+// through zw, at zlib's default level, nil for no predictor, and that size,
+// or -1 when no layout encodes. It counts the output without holding it. The
+// error is only ever the context's.
+func screenLayouts(ctx context.Context, zw *zlib.Writer, f sampleForm) (*predictorLayout, int64, error) {
 	layouts := []*predictorLayout{nil}
 	if f.layout != nil {
 		layouts = append(layouts, f.layout)
 	}
 	var (
 		best     *predictorLayout
-		screened = -1
+		screened int64 = -1
 	)
 	for _, l := range layouts {
 		if err := ctx.Err(); err != nil {
 			return nil, -1, err
 		}
-		encoded, _, ok := encodeCandidate(f.samples, f.dict, l, zlib.DefaultCompression)
-		if ok && (screened < 0 || len(encoded) < screened) {
-			best, screened = l, len(encoded)
+		var size byteCount
+		if compressSamples(zw, &size, f.samples, l) == nil && (screened < 0 || size.n < screened) {
+			best, screened = l, size.n
 		}
 	}
 	return best, screened, nil
@@ -436,7 +449,7 @@ func (p recompressionPlan) reencoder(
 			if palette != nil {
 				src = indexSource(src, palette)
 			}
-			encoded, err := encodeByRows(ctx, src, layout)
+			encoded, err := encodeByRows(ctx, src, layout, int64(want))
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return nil, ctxErr
@@ -708,26 +721,47 @@ func colorComponents(pending map[int]ast.PdfObject, cs ast.PdfObject) (int64, bo
 // predictor refuses layout, which the caller then does without: zlib does not
 // fail on a level the callers pass and a buffer that grows.
 func encodeCandidate(decoded []byte, dict ast.PdfDict, layout *predictorLayout, level int) ([]byte, ast.PdfDict, bool) {
-	data := decoded
-	if layout != nil {
-		predicted, err := filter.EncodePNGPredictor(decoded, layout.colors, layout.bpc, layout.columns)
-		if err != nil {
-			return nil, nil, false
-		}
-		data = predicted
-	}
-	var buf bytes.Buffer
-	zw, err := zlib.NewWriterLevel(&buf, level)
+	zw, err := zlib.NewWriterLevel(nil, level)
 	if err != nil {
 		return nil, nil, false
 	}
-	if _, err := zw.Write(data); err != nil {
+	encoded, ok := encodeThrough(zw, decoded, layout, 0)
+	if !ok {
 		return nil, nil, false
 	}
-	if err := zw.Close(); err != nil {
-		return nil, nil, false
+	return encoded, candidateDict(dict, layout), true
+}
+
+// encodeThrough returns the data of [encodeCandidate] as zw compresses it,
+// at its level. sizeHint is the size the data is expected to take, 0 when
+// unknown.
+func encodeThrough(zw *zlib.Writer, samples []byte, layout *predictorLayout, sizeHint int64) ([]byte, bool) {
+	var buf bytes.Buffer
+	buf.Grow(intconv.Clamp(sizeHint))
+	if err := compressSamples(zw, &buf, samples, layout); err != nil {
+		return nil, false
 	}
-	return buf.Bytes(), candidateDict(dict, layout), true
+	return buf.Bytes(), true
+}
+
+// compressSamples writes to out the samples compressed through zw, which it
+// resets first, after PNG prediction under layout when it is not nil. The
+// rows are predicted as zw takes them, so the predicted image is never held.
+// A writer reset is in the state a new one starts in (compress/flate,
+// Writer.Reset), and its output depends on the bytes alone, not on how they
+// are split.
+func compressSamples(zw *zlib.Writer, out io.Writer, samples []byte, layout *predictorLayout) error {
+	zw.Reset(out)
+	var err error
+	if layout != nil {
+		err = filter.WritePNGPredictor(zw, samples, layout.colors, layout.bpc, layout.columns)
+	} else {
+		_, err = zw.Write(samples)
+	}
+	if err != nil {
+		return err
+	}
+	return zw.Close()
 }
 
 // candidateDict returns dict with /Filter and /DecodeParms replaced to
