@@ -104,12 +104,12 @@ func parse(data []byte) (*Profile, error) {
 		Space:   string(data[16:20]),
 		PCS:     string(data[20:24]),
 		Version: data[8],
-		tags:    make(map[string][]byte),
 	}
 	count := binary.BigEndian.Uint32(data[128:])
 	if count > maxTags || 132+12*intconv.Clamp(count) > len(data) {
 		return nil, fmt.Errorf("%w: tag table of %d entries", ErrMalformed, count)
 	}
+	p.tags = make(map[string][]byte, intconv.Clamp(count))
 	for i := range intconv.Clamp(count) {
 		e := data[132+12*i:]
 		sig := string(e[:4])

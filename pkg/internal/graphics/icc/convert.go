@@ -1,6 +1,7 @@
 package icc
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -104,10 +105,13 @@ func ToV2(data []byte) ([]byte, error) {
 
 	sigs := tagOrder(data)
 	tags := make(map[string][]byte, len(sigs))
-	// The size field and the offsets of a profile are 32-bit numbers, and
-	// 1<<16 covers the header, the tag table and the padding.
-	limit := min(maxV2Growth*int64(len(data))+maxV2Curves*sampledCurveBytes, math.MaxUint32-1<<16)
+	// The profile's size and offsets are ints before they are 32-bit fields,
+	// and 1<<16 covers the header, the tag table and the padding.
+	limit := min(maxV2Growth*int64(len(data))+maxV2Curves*sampledCurveBytes, math.MaxInt32-1<<16)
 	room := limit
+	// The three tone curves of an RGB profile are commonly one curve: the loop
+	// carries the last one it sampled.
+	var last, samples []byte
 	for _, sig := range sigs {
 		b := p.tags[sig]
 		typ := string(b[:4])
@@ -125,11 +129,14 @@ func ToV2(data []byte) ([]byte, error) {
 			}
 			tags[sig] = textType(text)
 		case typ == "para":
-			c, _, err := readCurve(b)
-			if err != nil {
-				return nil, fmt.Errorf("tag %q: %w", sig, err)
+			if !bytes.Equal(b, last) {
+				c, _, err := readCurve(b)
+				if err != nil {
+					return nil, fmt.Errorf("tag %q: %w", sig, err)
+				}
+				last, samples = b, sampledCurve(c)
 			}
-			tags[sig] = sampledCurve(c)
+			tags[sig] = samples
 		case v2TagTypes[typ]:
 			tags[sig] = b
 		default:
@@ -171,27 +178,32 @@ func tagOrder(data []byte) []string {
 // four bytes (ICC.1:2001-04, 6.3), and sets the profile size field. Tags of
 // identical data share one copy, as the tag table admits (6.3).
 func assemble(header []byte, sigs []string, tags map[string][]byte) []byte {
-	table := binary.BigEndian.AppendUint32(nil, uint32(len(sigs))) //nolint:gosec // bounded by maxTags.
-	base := 128 + 4 + 12*len(sigs)
-	var body []byte
+	// The offsets come first, so that the profile is sized once.
+	size := 128 + 4 + 12*len(sigs)
+	offsets := make([]int, len(sigs))
 	written := make(map[string]int, len(sigs))
-	for _, sig := range sigs {
+	for i, sig := range sigs {
 		tag := tags[sig]
 		at, ok := written[string(tag)]
 		if !ok {
-			at = base + len(body)
+			at = size
 			written[string(tag)] = at
-			body = append(body, tag...)
-			for len(body)%4 != 0 {
-				body = append(body, 0)
-			}
+			size += (len(tag) + 3) &^ 3
 		}
-		table = append(table, sig...)
-		table = binary.BigEndian.AppendUint32(table, uint32(at))       //nolint:gosec // under 4 GiB with the whole profile, which ToV2 bounds.
-		table = binary.BigEndian.AppendUint32(table, uint32(len(tag))) //nolint:gosec // under 4 GiB: ToV2 bounds the tags.
+		offsets[i] = at
 	}
-	out := append(append(header, table...), body...)
-	binary.BigEndian.PutUint32(out, uint32(len(out))) //nolint:gosec // under 4 GiB: ToV2 bounds the tags.
+	out := make([]byte, size)
+	copy(out, header)
+	binary.BigEndian.PutUint32(out, uint32(size))            //nolint:gosec // under 2 GiB: ToV2 bounds the tags.
+	binary.BigEndian.PutUint32(out[128:], uint32(len(sigs))) //nolint:gosec // bounded by maxTags.
+	for i, sig := range sigs {
+		tag, at := tags[sig], offsets[i]
+		entry := out[132+12*i:]
+		copy(entry, sig)
+		binary.BigEndian.PutUint32(entry[4:], uint32(at))       //nolint:gosec // under 2 GiB with the whole profile, which ToV2 bounds.
+		binary.BigEndian.PutUint32(entry[8:], uint32(len(tag))) //nolint:gosec // under 2 GiB: ToV2 bounds the tags.
+		copy(out[at:], tag)
+	}
 	return out
 }
 
@@ -291,15 +303,25 @@ func sampledCurve(c curve) []byte {
 	}
 	var s sampled
 	for _, n := range curveSampleCounts {
-		s = make(sampled, n)
-		for i := range s {
-			s[i] = math.Round(clamp01(c.eval(float64(i)/float64(n-1)))*65535) / 65535
+		// The last count samples the inputs of exact, i/65535, and qualifies
+		// whatever its error, so it rounds exact in place.
+		last := n == len(exact)
+		s = exact
+		if !last {
+			s = make(sampled, n)
+			for i := range s {
+				s[i] = c.eval(float64(i) / float64(n-1))
+			}
 		}
-		if curveWithin(s, exact) {
+		for i, v := range s {
+			s[i] = math.Round(clamp01(v)*65535) / 65535
+		}
+		if last || curveWithin(s, exact) {
 			break
 		}
 	}
-	b := binary.BigEndian.AppendUint32([]byte("curv\x00\x00\x00\x00"), uint32(len(s))) //nolint:gosec // at most 1<<16, the largest of curveSampleCounts.
+	b := append(make([]byte, 0, 12+2*len(s)), "curv\x00\x00\x00\x00"...)
+	b = binary.BigEndian.AppendUint32(b, uint32(len(s))) //nolint:gosec // at most 1<<16, the largest of curveSampleCounts.
 	for _, v := range s {
 		b = binary.BigEndian.AppendUint16(b, uint16(math.Round(v*65535)))
 	}
