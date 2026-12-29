@@ -424,7 +424,13 @@ func newHuffText(ts textSegment, data []byte, numSyms int, user []*huffTable, gr
 		{&h.rdy, int(f >> 12 & 3), map[int]int{0: 14, 1: 15}, 3},
 		{&h.rsize, int(f >> 14 & 1), map[int]int{0: 1}, 1},
 	}
-	for _, pick := range picks {
+	for i, pick := range picks {
+		// Only a refined instance reads the tables from rdw on. Selection 0
+		// takes a standard table and no user table, so a region that refines
+		// nothing builds none for them; any other selection is still checked.
+		if i >= 3 && pick.sel == 0 && !ts.params.refine {
+			continue
+		}
 		t, err := pickTable(pick.sel, pick.choices, pick.userSel, user, &next)
 		if err != nil {
 			return nil, err

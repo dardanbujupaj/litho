@@ -366,16 +366,24 @@ func newHuffSymbols(h symbolHeader, data []byte, user []*huffTable, gr []mq.Cont
 	if hs.exRun, err = standardTable(1); err != nil {
 		return nil, err
 	}
-	// Table 17: the text region of an aggregation uses fixed tables.
 	hs.agg = huffText{r: hs.r, gr: gr, budget: b}
+	// Only an aggregation reads the tables of hs.agg.
+	if !h.refagg {
+		return hs, nil
+	}
+	// Table 17: the text region of an aggregation uses fixed tables. A table
+	// does not change once built, so the fields that share one share it.
+	var offsets *huffTable
 	for _, pick := range []struct {
 		dst **huffTable
 		n   int
-	}{{&hs.agg.fs, 6}, {&hs.agg.ds, 8}, {&hs.agg.dt, 11}, {&hs.agg.rdw, 15}, {&hs.agg.rdh, 15}, {&hs.agg.rdx, 15}, {&hs.agg.rdy, 15}, {&hs.agg.rsize, 1}} {
+	}{{&hs.agg.fs, 6}, {&hs.agg.ds, 8}, {&hs.agg.dt, 11}, {&offsets, 15}} {
 		if *pick.dst, err = standardTable(pick.n); err != nil {
 			return nil, err
 		}
 	}
+	hs.agg.rdw, hs.agg.rdh, hs.agg.rdx, hs.agg.rdy = offsets, offsets, offsets, offsets
+	hs.agg.rsize = hs.exRun // both Table B.1
 	return hs, nil
 }
 
@@ -390,6 +398,8 @@ func decodeSymbolsHuffman(ctx context.Context, h symbolHeader, inSyms []*Bitmap,
 	hs.agg.idLen = hs.idLen
 	decoded := func() int64 { return int64(len(all) - len(inSyms)) }
 	var height, empty int64
+	// The widths of one height class, its array kept from class to class.
+	var widths []int64
 	for decoded() < h.numNew {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -404,7 +414,7 @@ func decodeSymbolsHuffman(ctx context.Context, h symbolHeader, inSyms []*Bitmap,
 			return nil, fmt.Errorf("%w: height class height %d", ErrMalformed, height)
 		}
 		var width, total int64
-		var widths []int64
+		widths = widths[:0]
 		for {
 			dw, ok, err := hs.dw.decode(hs.r)
 			if err != nil {
