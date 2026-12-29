@@ -1,6 +1,9 @@
 package surface
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
 // maxPooledBuffers bounds the buffers a [Pool] keeps between uses. Anti-DoS
 // guard, not spec-mandated: each buffer may hold a whole page at the render
@@ -30,7 +33,7 @@ func (p *Pool) get(n int) []float32 {
 		p.mu.Lock()
 		for i, b := range p.free {
 			if len(b) == n {
-				p.free = append(p.free[:i], p.free[i+1:]...)
+				p.free = slices.Delete(p.free, i, i+1)
 				p.mu.Unlock()
 				clear(b)
 				return b
@@ -57,7 +60,9 @@ func (p *Pool) Release(buffers ...[]float32) {
 			continue
 		}
 		if len(p.free) >= maxPooledBuffers {
-			p.free = p.free[1:]
+			// Delete clears the slot it frees; slicing the first buffer off
+			// would keep it alive in the array under the slice.
+			p.free = slices.Delete(p.free, 0, 1)
 		}
 		p.free = append(p.free, b)
 	}
