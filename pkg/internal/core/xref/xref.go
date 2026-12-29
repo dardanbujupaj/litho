@@ -93,6 +93,12 @@ func decodeStreamData(ctx context.Context, stream ast.PdfStream, dec *filter.Dec
 // the previous cross-reference section (from the /Prev key), or 0 if none.
 // dec decodes the stream under the document's budgets; a nil dec decodes under
 // the defaults.
+//
+// # Corpus evidence
+//
+//   - probe, pdf: with three zero /W widths, an empty stream whose /Index is
+//     [0 5000000], walked rather than skipped, puts 5,000,000 entries into the
+//     document's live index from a 43-byte dictionary, in 573ms.
 func ParseXRefStream(ctx context.Context, stream ast.PdfStream, indexMap map[int]XRefEntry, dec *filter.Decoder) (int64, error) {
 	wObj, ok := stream.Dict["W"]
 	if !ok {
@@ -122,11 +128,6 @@ func ParseXRefStream(ctx context.Context, stream ast.PdfStream, indexMap map[int
 	// width. The entry loop slices entryData by these three values, so a crafted
 	// negative one indexes out of range: /W[0] breaks entryData[0:w0], /W[1]
 	// breaks entryData[w0:w0+w1] and /W[2] breaks entryData[w0+w1:w0+w1+w2].
-	// Bounding each width also keeps entrySize from summing to a negative, which
-	// the "stream data too short" check below cannot catch: it bounds the upper
-	// end only. maxXRefFieldWidth is an anti-DoS guard, not spec-mandated: a
-	// field wider than eight bytes cannot fit the int64 the entry is decoded
-	// into, so no real document needs one.
 	if w0 < 0 || w1 < 0 || w2 < 0 {
 		return 0, fmt.Errorf("%w: /W has a negative field width", ErrMalformedXRef)
 	}
@@ -166,10 +167,11 @@ func ParseXRefStream(ctx context.Context, stream ast.PdfStream, indexMap map[int
 
 	data, err := decodeStreamData(ctx, stream, dec)
 	if err != nil {
-		return 0, fmt.Errorf("%w: failed to decode stream: %v", ErrMalformedXRef, err)
+		return 0, fmt.Errorf("failed to decode stream: %w", err)
 	}
 
 	offset := 0
+	entryCount := 0
 	for i := 0; i < len(indexArray); i += 2 {
 		startInt, ok := indexArray[i].(ast.PdfInt)
 		if !ok {
@@ -188,10 +190,8 @@ func ParseXRefStream(ctx context.Context, stream ast.PdfStream, indexMap map[int
 		// offset 0 can never locate an object. Walking it anyway costs one map
 		// insert per declared count, and that count is file-supplied.
 		//
-		// entrySize 0 also disables the only exit below: offset never advances,
-		// so offset+entrySize > len(data) can never become true. Measured: an
-		// EMPTY stream with /Index [0 5000000] built 5,000,000 entries in 573ms
-		// from a 43-byte dictionary, straight into the document's live index.
+		// entrySize 0 also disables the bound on the walk below: offset never
+		// advances, so the data never runs short, even for an empty stream.
 		if entrySize == 0 {
 			continue
 		}
@@ -205,7 +205,14 @@ func ParseXRefStream(ctx context.Context, stream ast.PdfStream, indexMap map[int
 		}
 
 		for j := range count {
-			if offset+entrySize > len(data) {
+			if entryCount%100 == 0 {
+				if err := ctx.Err(); err != nil {
+					return 0, fmt.Errorf("parsing xref stream: %w", err)
+				}
+			}
+			entryCount++
+
+			if offset > len(data)-entrySize {
 				return 0, fmt.Errorf("%w: stream data too short", ErrMalformedXRef)
 			}
 
@@ -323,11 +330,11 @@ func ParseXRefTable(ctx context.Context, lex *lexer.Lexer, indexMap map[int]XRef
 		// past the 32-bit range is malformed on every platform.
 		startObj, err := intconv.Atoi32(tok1.Value)
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("%w: invalid start object number %q: %v", ErrMalformedXRef, tok1.Value, err)
+			return nil, 0, nil, fmt.Errorf("%w: invalid start object number: %v", ErrMalformedXRef, err)
 		}
 		count, err := intconv.Atoi32(tok2.Value)
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("%w: invalid entry count %q: %v", ErrMalformedXRef, tok2.Value, err)
+			return nil, 0, nil, fmt.Errorf("%w: invalid entry count: %v", ErrMalformedXRef, err)
 		}
 		if count > 0 && startObj > math.MaxInt32-(count-1) {
 			return nil, 0, nil, fmt.Errorf("%w: subsection %d %d ends past object number %d", ErrMalformedXRef, startObj, count, math.MaxInt32)
@@ -360,11 +367,11 @@ func ParseXRefTable(ctx context.Context, lex *lexer.Lexer, indexMap map[int]XRef
 
 			offset, err := strconv.ParseInt(tokOff.Value, 10, 64)
 			if err != nil {
-				return nil, 0, nil, fmt.Errorf("%w: invalid offset %q: %v", ErrMalformedXRef, tokOff.Value, err)
+				return nil, 0, nil, fmt.Errorf("%w: invalid offset: %v", ErrMalformedXRef, err)
 			}
 			gen, err := intconv.Atoi32(tokGen.Value)
 			if err != nil {
-				return nil, 0, nil, fmt.Errorf("%w: invalid generation %q: %v", ErrMalformedXRef, tokGen.Value, err)
+				return nil, 0, nil, fmt.Errorf("%w: invalid generation: %v", ErrMalformedXRef, err)
 			}
 			isFree := tokType.Value == "f"
 			isNormal := tokType.Value == "n"
