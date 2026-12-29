@@ -145,7 +145,12 @@ func parseOperations(ctx context.Context, p *parser.Parser, o readOptions, data 
 				if images == nil {
 					images = newStreamImages(data, o)
 				}
-				if err := p.ResumeAt(int64(images.resume(ctx, intconv.Clamp(p.Position()), nil))); err != nil {
+				end := images.resume(ctx, intconv.Clamp(p.Position()), nil)
+				// A scan ctx ended leaves an end the data does not give.
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if err := p.ResumeAt(int64(end)); err != nil {
 					return nil, fmt.Errorf("inline image data: %w", err)
 				}
 				if images.lost {
@@ -236,6 +241,10 @@ func readInlineImage(ctx context.Context, p *parser.Parser, o readOptions, image
 		end = images.resume(ctx, idEnd, dict)
 	default:
 		end = images.repairEnd(ctx, idEnd, dict)
+	}
+	// A scan ctx ended leaves an end the data does not give.
+	if err := ctx.Err(); err != nil {
+		return nil, 0, false, err
 	}
 	if err := p.ResumeAt(int64(end)); err != nil {
 		return nil, 0, false, fmt.Errorf("inline image data: %w", err)
@@ -937,8 +946,8 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 	limit := limits.MaxPageContentBytes(doc.Limits())
 	var allData []byte
 	for i, s := range streams {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		data, report, err := doc.DecodeStreamReport(ctx, s)
 		if err == nil && o.viewerChains && report.SkippedMidChain {
@@ -969,6 +978,10 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 		if int64(len(allData)) > limit {
 			return nil, fmt.Errorf("%w of %d bytes", limits.ErrPageContentTooLarge, limit)
 		}
+	}
+	// A stream ctx cut short was left out above as one that does not decode.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	doc.Logger.Debug("content stream decoded",

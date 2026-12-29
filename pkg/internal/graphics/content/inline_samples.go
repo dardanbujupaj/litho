@@ -14,7 +14,7 @@ import "context"
 // earlier one ends the data: a byte past it is an operator to one of them,
 // which a reader of the page's text may read. It returns no span for an image
 // it does not find, such as one whose BI the lexer reads as part of another
-// operator, and none at all when the parse fails.
+// operator, and none at all when the parse fails or ctx ends it.
 func InlineImageSamples(ctx context.Context, data []byte) ([]ByteRange, error) {
 	var spans []ByteRange
 	o := readOptions{whole: true, samples: &spans}
