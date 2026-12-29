@@ -197,20 +197,24 @@ func execOp(op string, stack *[]float64, _ []token) error {
 		if err != nil {
 			return fmt.Errorf("postscript op %q: %w", op, err)
 		}
-		if b == 0 {
-			return fmt.Errorf("postscript op %q: %w", op, ErrDivisionByZero)
+		// Test the truncated divisor: 0.5 is not zero, but truncates to it.
+		divisor := int64(b)
+		if divisor == 0 {
+			return fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
 		}
-		*stack = append(*stack, float64(int64(a)/int64(b)))
+		*stack = append(*stack, float64(int64(a)/divisor))
 
 	case "mod":
 		a, b, err := pop2(stack)
 		if err != nil {
 			return fmt.Errorf("postscript op %q: %w", op, err)
 		}
-		if b == 0 {
-			return fmt.Errorf("postscript op %q: %w", op, ErrDivisionByZero)
+		// Test the truncated divisor: 0.5 is not zero, but truncates to it.
+		divisor := int64(b)
+		if divisor == 0 {
+			return fmt.Errorf("op %q: %w", op, ErrDivisionByZero)
 		}
-		*stack = append(*stack, float64(int64(a)%int64(b)))
+		*stack = append(*stack, float64(int64(a)%divisor))
 
 	case "neg":
 		a, err := pop1(stack)
