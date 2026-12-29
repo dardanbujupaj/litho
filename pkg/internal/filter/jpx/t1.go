@@ -209,14 +209,16 @@ func (t *t1) resetContexts() {
 
 // symbols supplies the decisions of one codeword segment: from the MQ
 // decoder, or raw bits in the passes selective arithmetic coding bypass
-// leaves uncoded (T.800, D.6).
+// leaves uncoded (T.800, D.6). It holds both readers by value, so a segment
+// allocates nothing.
 type symbols struct {
-	mq  *mq.Decoder
-	raw *rawBits
+	bypass bool
+	mq     mq.Decoder
+	raw    rawBits
 }
 
 func (s *symbols) decide(cx *mq.Context) int {
-	if s.raw != nil {
+	if s.bypass {
 		return s.raw.bit()
 	}
 	return s.mq.Decode(cx)
@@ -269,17 +271,19 @@ func passKind(p int) int {
 
 // decode decodes the coding passes of cb, coded with planes magnitude
 // bit-planes, of which the first cb.zeroPlanes are zero (T.800, B.10.5 and
-// D.3). orient selects the significance contexts of Table D.1.
+// D.3). orient selects the significance contexts of Table D.1. A block without
+// coding passes has no coefficient to read and leaves the state unusable.
 func (t *t1) decode(cb *codeBlock, orient, planes int, cbStyle uint8) error {
+	// Most blocks of a sparse image have no pass: don't clear buffers for them.
+	if cb.passes == 0 {
+		return nil
+	}
 	t.w, t.h = cb.x1-cb.x0, cb.y1-cb.y0
 	t.stride = t.w + 2
 	n := t.w * t.h
 	t.flags = resize(t.flags, t.stride*(t.h+2))
 	t.mag = resize(t.mag, n)
 	t.nbits = resize(t.nbits, n)
-	if cb.passes == 0 {
-		return nil
-	}
 	if planes > maxPlanes {
 		return fmt.Errorf("%w: code-block of %d magnitude bit-planes", ErrUnsupported, planes)
 	}
@@ -291,23 +295,24 @@ func (t *t1) decode(cb *codeBlock, orient, planes int, cbStyle uint8) error {
 	}
 	t.resetContexts()
 	p := 0
+	var s symbols
 	for _, seg := range cb.segments {
-		s := &symbols{}
-		if cbStyle&styleBypass != 0 && seg.first >= 10 && passKind(seg.first) != passCleanup {
-			s.raw = &rawBits{data: seg.data}
+		s.bypass = cbStyle&styleBypass != 0 && seg.first >= 10 && passKind(seg.first) != passCleanup
+		if s.bypass {
+			s.raw = rawBits{data: seg.data}
 		} else {
-			s.mq = mq.NewDecoder(seg.data)
+			s.mq = *mq.NewDecoder(seg.data)
 		}
 		for range seg.passes {
 			plane := coded - 1 - (p+2)/3
 			nbits := coded - plane
 			switch passKind(p) {
 			case passSignificance:
-				t.significance(s, orient, plane, nbits, cbStyle)
+				t.significance(&s, orient, plane, nbits, cbStyle)
 			case passRefinement:
-				t.refinement(s, plane, nbits, cbStyle)
+				t.refinement(&s, plane, nbits, cbStyle)
 			default:
-				t.cleanup(s, orient, plane, nbits, cbStyle)
+				t.cleanup(&s, orient, plane, nbits, cbStyle)
 				if cbStyle&styleSegmentation != 0 {
 					v := 0
 					for range 4 {
@@ -338,15 +343,30 @@ func resize[T any](buf []T, n int) []T {
 	return buf
 }
 
-// neighbourFlags returns the flag word of the coefficient at padded index i in
-// row y, with the next stripe's neighbours cleared under vertically causal
-// context formation (T.800, D.7).
-func (t *t1) neighbourFlags(i, y int, cbStyle uint8) uint32 {
-	f := t.flags[i]
-	if cbStyle&styleCausal != 0 && y%4 == 3 {
-		f &^= below
+// causalMask returns the flags that the last row of a stripe must not see: the
+// next stripe's neighbours under vertically causal context formation (T.800,
+// D.7), and none otherwise.
+func causalMask(cbStyle uint8) uint32 {
+	if cbStyle&styleCausal != 0 {
+		return below
+	}
+	return 0
+}
+
+// neighbourFlags returns flag word f of a coefficient in row k of its stripe,
+// with the flags in hidden cleared if that is the last row.
+func neighbourFlags(f uint32, k int, hidden uint32) uint32 {
+	if k == 3 {
+		f &^= hidden
 	}
 	return f
+}
+
+// column returns the neighbourFlags of the four coefficients of a whole stripe
+// column, from padded index i down, ORed together.
+func (t *t1) column(i int, hidden uint32) uint32 {
+	f, s := t.flags, t.stride
+	return f[i] | f[i+s] | f[i+2*s] | neighbourFlags(f[i+3*s], 3, hidden)
 }
 
 // becomeSignificant marks the coefficient at padded index i significant with
@@ -375,7 +395,7 @@ func (t *t1) becomeSignificant(i int, negative bool) {
 // decodeSign decodes the sign of a newly significant coefficient (T.800,
 // D.3.2), or reads it raw in a bypassed pass (D-2).
 func (t *t1) decodeSign(s *symbols, f uint32) bool {
-	if s.raw != nil {
+	if s.bypass {
 		return s.raw.bit() == 1
 	}
 	c := signContexts[signIndex(f)]
@@ -386,21 +406,30 @@ func (t *t1) decodeSign(s *symbols, f uint32) bool {
 // (T.800, D.3.1).
 func (t *t1) significance(s *symbols, orient, plane, nbits int, cbStyle uint8) {
 	ctx := &sigContexts[sigTable(orient)]
-	for y0 := 0; y0 < t.h; y0 += 4 {
-		for x := range t.w {
-			for y := y0; y < min(y0+4, t.h); y++ {
-				i := (y+1)*t.stride + x + 1
-				f := t.neighbourFlags(i, y, cbStyle)
-				if f&flagSig != 0 || f&neighbours == 0 {
-					continue
+	flags, mag, counts := t.flags, t.mag, t.nbits
+	w, h, stride := t.w, t.h, t.stride
+	hidden := causalMask(cbStyle)
+	for y0 := 0; y0 < h; y0 += 4 {
+		rows := min(4, h-y0)
+		for x := range w {
+			i := (y0+1)*stride + x + 1
+			// A column without a significant neighbour has nothing to code.
+			if rows == 4 && t.column(i, hidden)&neighbours == 0 {
+				continue
+			}
+			j := y0*w + x
+			for k := range rows {
+				f := neighbourFlags(flags[i], k, hidden)
+				if f&flagSig == 0 && f&neighbours != 0 {
+					flags[i] |= flagVisited
+					counts[j] = nbits
+					if s.decide(&t.cx[ctx[f&neighbours]]) == 1 {
+						mag[j] |= 1 << plane
+						t.becomeSignificant(i, t.decodeSign(s, f))
+					}
 				}
-				t.flags[i] |= flagVisited
-				j := y*t.w + x
-				t.nbits[j] = nbits
-				if s.decide(&t.cx[ctx[f&neighbours]]) == 1 {
-					t.mag[j] |= 1 << plane
-					t.becomeSignificant(i, t.decodeSign(s, f))
-				}
+				i += stride
+				j += w
 			}
 		}
 	}
@@ -409,25 +438,33 @@ func (t *t1) significance(s *symbols, orient, plane, nbits int, cbStyle uint8) {
 // refinement is the magnitude refinement pass over bit-plane plane (T.800,
 // D.3.3).
 func (t *t1) refinement(s *symbols, plane, nbits int, cbStyle uint8) {
-	for y0 := 0; y0 < t.h; y0 += 4 {
-		for x := range t.w {
-			for y := y0; y < min(y0+4, t.h); y++ {
-				i := (y+1)*t.stride + x + 1
-				f := t.neighbourFlags(i, y, cbStyle)
-				if f&flagSig == 0 || f&flagVisited != 0 {
-					continue
-				}
-				label := 16
-				if f&flagRefined == 0 {
-					label = 14
-					if f&neighbours != 0 {
-						label = 15
+	flags, mag, counts := t.flags, t.mag, t.nbits
+	w, h, stride := t.w, t.h, t.stride
+	hidden := causalMask(cbStyle)
+	for y0 := 0; y0 < h; y0 += 4 {
+		rows := min(4, h-y0)
+		for x := range w {
+			i := (y0+1)*stride + x + 1
+			if rows == 4 && t.column(i, hidden)&flagSig == 0 {
+				continue
+			}
+			j := y0*w + x
+			for k := range rows {
+				f := neighbourFlags(flags[i], k, hidden)
+				if f&flagSig != 0 && f&flagVisited == 0 {
+					label := 16
+					if f&flagRefined == 0 {
+						label = 14
+						if f&neighbours != 0 {
+							label = 15
+						}
 					}
+					counts[j] = nbits
+					mag[j] |= int64(s.decide(&t.cx[label])) << plane
+					flags[i] |= flagRefined
 				}
-				j := y*t.w + x
-				t.nbits[j] = nbits
-				t.mag[j] |= int64(s.decide(&t.cx[label])) << plane
-				t.flags[i] |= flagRefined
+				i += stride
+				j += w
 			}
 		}
 	}
@@ -437,62 +474,52 @@ func (t *t1) refinement(s *symbols, plane, nbits int, cbStyle uint8) {
 // no coefficient counts as visited.
 func (t *t1) cleanup(s *symbols, orient, plane, nbits int, cbStyle uint8) {
 	ctx := &sigContexts[sigTable(orient)]
-	for y0 := 0; y0 < t.h; y0 += 4 {
-		for x := range t.w {
-			start := y0
+	flags, mag, counts := t.flags, t.mag, t.nbits
+	w, h, stride := t.w, t.h, t.stride
+	hidden := causalMask(cbStyle)
+	for y0 := 0; y0 < h; y0 += 4 {
+		rows := min(4, h-y0)
+		for x := range w {
+			i := (y0+1)*stride + x + 1
+			j := y0*w + x
+			first := 0
 			// Table D.5: a full column of four coefficients that are all left
 			// to this pass with context 0 is run-length coded.
-			if y0+4 <= t.h && t.runnable(x, y0, cbStyle) {
+			if rows == 4 && t.column(i, hidden)&(flagSig|flagVisited|neighbours) == 0 {
 				if s.decide(&t.cx[ctxRunLength]) == 0 {
-					for y := y0; y < y0+4; y++ {
-						t.nbits[y*t.w+x] = nbits
-					}
+					counts[j], counts[j+w], counts[j+2*w], counts[j+3*w] = nbits, nbits, nbits, nbits
 					continue
 				}
 				r := s.decide(&t.cx[ctxUniform]) << 1
 				r |= s.decide(&t.cx[ctxUniform])
-				for y := y0; y < y0+r; y++ {
-					t.nbits[y*t.w+x] = nbits
+				for range r {
+					counts[j] = nbits
+					i += stride
+					j += w
 				}
-				y := y0 + r
-				i := (y+1)*t.stride + x + 1
-				j := y*t.w + x
-				t.nbits[j] = nbits
-				t.mag[j] |= 1 << plane
-				t.becomeSignificant(i, t.decodeSign(s, t.neighbourFlags(i, y, cbStyle)))
-				start = y + 1
+				counts[j] = nbits
+				mag[j] |= 1 << plane
+				t.becomeSignificant(i, t.decodeSign(s, neighbourFlags(flags[i], r, hidden)))
+				first = r + 1
+				i += stride
+				j += w
 			}
-			for y := start; y < min(y0+4, t.h); y++ {
-				i := (y+1)*t.stride + x + 1
-				f := t.neighbourFlags(i, y, cbStyle)
-				if f&(flagSig|flagVisited) != 0 {
-					continue
+			for k := first; k < rows; k++ {
+				f := neighbourFlags(flags[i], k, hidden)
+				if f&(flagSig|flagVisited) == 0 {
+					counts[j] = nbits
+					if s.decide(&t.cx[ctx[f&neighbours]]) == 1 {
+						mag[j] |= 1 << plane
+						t.becomeSignificant(i, t.decodeSign(s, f))
+					}
+				} else {
+					flags[i] &^= flagVisited
 				}
-				j := y*t.w + x
-				t.nbits[j] = nbits
-				if s.decide(&t.cx[ctx[f&neighbours]]) == 1 {
-					t.mag[j] |= 1 << plane
-					t.becomeSignificant(i, t.decodeSign(s, f))
-				}
+				i += stride
+				j += w
 			}
 		}
 	}
-	for i := range t.flags {
-		t.flags[i] &^= flagVisited
-	}
-}
-
-// runnable reports whether the four coefficients of column x from row y0 are
-// all insignificant, uncoded in this bit-plane, and without significant
-// neighbours.
-func (t *t1) runnable(x, y0 int, cbStyle uint8) bool {
-	for y := y0; y < y0+4; y++ {
-		i := (y+1)*t.stride + x + 1
-		if t.neighbourFlags(i, y, cbStyle)&(flagSig|flagVisited|neighbours) != 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // coefficient returns the quantized value q of coefficient j (T.800, E-1) and
