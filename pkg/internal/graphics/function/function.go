@@ -72,6 +72,11 @@ const (
 	maxStitchFunctions = 1024
 )
 
+// stackInputs is how many inputs [Function.Eval] copies on the stack, the
+// widest /Domain in the corpora outside test fixtures. Every call zeroes that
+// room, so sizing it for [maxInputs] would slow the common one.
+const stackInputs = 8
+
 // samplesPerContextCheck is how many samples of a type 0 table are decoded
 // between two checks of the context.
 const samplesPerContextCheck = 1 << 16
@@ -469,9 +474,9 @@ func (f *Function) Eval(inputs []float64) ([]float64, error) {
 	if len(inputs) != len(f.domain)/2 {
 		return nil, fmt.Errorf("%w: got %d, want %d", ErrInputCount, len(inputs), len(f.domain)/2)
 	}
-	clamped := make([]float64, len(inputs))
+	clamped := make([]float64, 0, stackInputs)
 	for i, v := range inputs {
-		clamped[i] = clamp(v, f.domain[2*i], f.domain[2*i+1])
+		clamped = append(clamped, clamp(v, f.domain[2*i], f.domain[2*i+1]))
 	}
 
 	switch f.kind {
@@ -502,40 +507,39 @@ func (f *Function) Eval(inputs []float64) ([]float64, error) {
 
 // evalSampled interpolates the sample table. Multilinear interpolation over m
 // inputs visits 2^m corners; a Separation tint transform has one input, so the
-// common case is the two-corner line.
+// common case is the two-corner line. It overwrites inputs, which is
+// [Function.Eval]'s own copy.
 func (f *Function) evalSampled(inputs []float64) []float64 {
-	m := len(inputs)
-	lo := make([]int, m)
-	frac := make([]float64, m)
 	// free marks the inputs with more than one grid point. A corner on the far
 	// side of any other input weighs nothing, so only the corners of free are
 	// visited: at most maxSampleCount, however many inputs /Domain declares.
 	var free uint
+	// base is the table index of the grid point below the inputs.
+	base, stride := 0, 1
 	for i, x := range inputs {
 		e := interpolate(x, f.domain[2*i], f.domain[2*i+1], f.encode[2*i], f.encode[2*i+1])
 		e = clamp(e, 0, float64(f.size[i]-1))
 		// e is NaN when the /Encode range overflows a float64.
-		lo[i] = numeric.ClampInt(math.Floor(e), 0, max(f.size[i]-2, 0))
-		frac[i] = e - float64(lo[i])
+		lo := numeric.ClampInt(math.Floor(e), 0, max(f.size[i]-2, 0))
+		inputs[i] = e - float64(lo) // how far past that grid point it sits
 		if f.size[i] > 1 {
 			free |= 1 << uint(i) // at most maxInputs (32) bits
 		}
+		base += lo * stride
+		stride *= f.size[i]
 	}
 
 	out := make([]float64, f.outputs)
 	for corner := uint(0); ; corner = (corner - free) & free {
 		weight := 1.0
-		idx := 0
-		stride := 1
-		for i := range m {
-			bit := int((corner >> uint(i)) & 1) // fits int: 0 or 1
-			pos := min(lo[i]+bit, f.size[i]-1)
-			if bit == 1 {
-				weight *= frac[i]
+		idx, stride := base, 1
+		for i, t := range inputs {
+			if corner&(1<<uint(i)) != 0 {
+				weight *= t
+				idx += stride
 			} else {
-				weight *= 1 - frac[i]
+				weight *= 1 - t
 			}
-			idx += pos * stride
 			stride *= f.size[i]
 		}
 		if weight != 0 {
@@ -607,16 +611,16 @@ func (f *Function) evalExponential(x float64) []float64 {
 // with no padding, per ISO 32000-1, 7.10.2.
 func bitsAt(data []byte, i, bps int) uint64 {
 	start := i * bps // fits int: i < want <= 2^25, bps <= 32 (only caller initSampled)
+	end := start + bps
+	// At most 32 bits starting anywhere in a byte span five bytes.
 	var v uint64
-	for k := range bps {
-		bit := start + k
-		byteIdx := bit / 8
-		if byteIdx >= len(data) {
-			return v << uint(bps-k)
+	for k := start / 8; k < (end+7)/8; k++ {
+		v <<= 8
+		if k < len(data) {
+			v |= uint64(data[k])
 		}
-		v = v<<1 | uint64((data[byteIdx]>>(7-uint(bit%8)))&1)
 	}
-	return v
+	return v >> uint(-end&7) & (1<<uint(bps) - 1)
 }
 
 // interpolate maps x from [xmin, xmax] onto [ymin, ymax]. A degenerate input
