@@ -97,22 +97,31 @@ func resampleRows(ctx context.Context, w, h, c, w2, h2 int, next func() ([]byte,
 // units of it the target covers, w units in all.
 func resampleRow(row []byte, w, c, w2 int, sums []uint64) {
 	clear(sums)
-	x := int64(0)
+	// base is where the sums of the target pixel being filled start, and room
+	// the units it still takes. A source pixel is w2 units, no more than the
+	// w of a target pixel, so it ends in that target or in the next.
+	base, room := 0, w
 	for j := range w {
-		lo, hi := int64(j)*int64(w2), int64(j+1)*int64(w2)
 		px := row[j*c : (j+1)*c]
-		for lo < hi {
-			bound := (x + 1) * int64(w)
-			seg := min(hi, bound) - lo
-			weight := uint64(seg) //nolint:gosec // Positive: lo < hi and lo < bound.
-			base := x * int64(c)
-			for k, v := range px {
-				sums[base+int64(k)] += uint64(v) * weight
-			}
-			lo += seg
-			if lo == bound {
-				x++
-			}
+		first := min(w2, room)
+		addWeighted(sums[base:], px, uint64(first)) //nolint:gosec // Positive: room is, and so is w2.
+		room -= first
+		if room > 0 {
+			continue
 		}
+		base, room = base+c, w
+		if rest := w2 - first; rest > 0 {
+			addWeighted(sums[base:], px, uint64(rest)) //nolint:gosec // Positive, tested.
+			room -= rest
+		}
+	}
+}
+
+// addWeighted adds to the first len(px) sums the samples of px, each times
+// weight.
+func addWeighted(sums []uint64, px []byte, weight uint64) {
+	sums = sums[:len(px)]
+	for k, v := range px {
+		sums[k] += uint64(v) * weight
 	}
 }
