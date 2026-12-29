@@ -158,6 +158,9 @@ type renderer struct {
 	plain bool
 	// solid fills placeholder glyphs whole ([Options.SolidPlaceholders]).
 	solid bool
+	// ink, when not nil, gathers the pixels the elements may touch instead of
+	// painting them ([renderer.bounded]).
+	ink *image.Rectangle
 	// unadjusted turns stroke adjustment off ([renderer.adjusts]): set in
 	// the renderer a tiling pattern's cells run in.
 	unadjusted bool
@@ -804,7 +807,7 @@ func (r *renderer) strokeCoverage(p geom.Path, style stroke.Style, m geom.Matrix
 // effects of the graphics state. stroke says c is the stroking colour, whose
 // overprint parameter is /OP rather than /op (8.6.7).
 func (r *renderer) paintCoverage(s *scope, cov *raster.Coverage, c graphics.Color, a float64, stroke bool) error {
-	if cov == nil || cov.Empty() {
+	if cov == nil || cov.Empty() || r.bounded(coverageRect(cov)) {
 		return nil
 	}
 	if c.Space.Family == graphics.FamilyPattern {

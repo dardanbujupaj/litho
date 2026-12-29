@@ -430,5 +430,6 @@ func (r *renderer) sub(width, height int, device geom.Matrix, root *blend.Group)
 	s.within, s.shared = nil, nil
 	// Nor are the glyphs it paints on the page's raster.
 	s.glyphShown, s.omitGlyph = nil, nil
+	s.ink = nil
 	return &s
 }

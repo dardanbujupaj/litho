@@ -284,7 +284,7 @@ func (r *renderer) group(ops []content.Operation, resources ast.PdfDict, base ge
 	r.groups = append(r.groups, frame{group: g, direct: g.Direct()})
 	err = r.run(ops, resources, base, depth)
 	r.groups = r.groups[:len(r.groups)-1]
-	if err != nil || r.paintsNothing(fx) {
+	if err != nil || r.ink != nil || r.paintsNothing(fx) {
 		return err
 	}
 	mask, err := r.softMask(fx.mask)
@@ -313,7 +313,7 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	interpolate, _ := document.ResolveBool(r.ctx, r.doc, dict["Interpolate"])
 	toDevice := r.toDevice()
 	bounds := r.unitSquareRect(toDevice).Intersect(r.clipRect())
-	if bounds.Empty() || !r.anyWithin(bounds) {
+	if bounds.Empty() || !r.anyWithin(bounds) || r.bounded(bounds) {
 		return nil
 	}
 	fx := r.effectsOf(st, st.FillAlpha)

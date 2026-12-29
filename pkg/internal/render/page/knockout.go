@@ -41,7 +41,7 @@ func coverageRect(cov *raster.Coverage) image.Rectangle {
 // knocks out what lies under it by painting over it, and paints at once. A
 // glyph in a pattern colour is painted on its own, outside the knockout.
 func (r *renderer) glyphCoverage(s *scope, st *graphics.State, cov *raster.Coverage, c graphics.Color, a float64, stroke bool) error {
-	if cov == nil || cov.Empty() {
+	if cov == nil || cov.Empty() || r.bounded(coverageRect(cov)) {
 		return nil
 	}
 	fx := r.effectsOf(st, a)

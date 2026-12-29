@@ -39,7 +39,7 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		return nil
 	}
 	name, ok := op.Operands[0].(ast.PdfName)
-	if !ok {
+	if !ok || r.bounded(r.clipRect()) {
 		return nil
 	}
 	obj := r.resource(s, "Shading", name)

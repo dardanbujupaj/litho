@@ -3,6 +3,8 @@ package page
 import (
 	"errors"
 	"fmt"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // ErrTooLarge reports a render past a budget: a page whose pixels at the
@@ -20,3 +22,15 @@ var ErrStopped = fmt.Errorf("%w: render stopped where the caller asked", ErrTooL
 // a CMYK device profile that is not one ([Options.CMYKProfile]). pkg/pdf
 // re-exports it as pdf.ErrInvalidRenderOptions.
 var ErrInvalidOptions = errors.New("invalid render options")
+
+// pastRenderPixels returns the error of a raster past the render pixel budget,
+// which [models.Limits.MaxRenderPixels] raises.
+func pastRenderPixels(err error) error {
+	return pastLimit("MaxRenderPixels", err)
+}
+
+// pastLimit returns err, a limit field raises, as an [ErrTooLarge]: it ends the
+// render rather than leave out what the limit refuses.
+func pastLimit(field string, err error) error {
+	return limits.Raisable(field, fmt.Errorf("%w: %w", ErrTooLarge, err))
+}

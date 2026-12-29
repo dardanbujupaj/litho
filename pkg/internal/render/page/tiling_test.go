@@ -3,11 +3,13 @@ package page
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -234,17 +236,94 @@ func TestTilingSelfReference(t *testing.T) {
 	}
 }
 
-func TestTilingCellCap(t *testing.T) {
-	t.Parallel()
-	// A cell a thousand times its step overlaps a million cells of a tile:
-	// past maxPatternCells it is skipped, not drawn.
-	_, report := draw(t, fixture{
+// manyCells is a fixture that fills the page with a pattern whose /BBox is side
+// steps of 10 wide and high. Its content is one square per step, half
+// transparent, under a rotation m gives.
+func manyCells(side float64, m string) fixture {
+	return fixture{
 		page:    "/Resources << /Pattern << /P 5 0 R >> >>",
 		content: "/Pattern cs /P scn 0 0 100 100 re f",
-		objs:    []string{tilePattern("/PaintType 1 /BBox [0 0 100 100] /XStep 0.1 /YStep 0.1 /Resources << >>", "0 g 0 0 1 1 re f")},
-	})
-	if report.Unsupported[Skipped] != 1 {
-		t.Errorf("report %v, want one skip", report.Unsupported)
+		objs: []string{tilePattern(
+			fmt.Sprintf("/PaintType 1 /BBox [0 0 %[1]v %[1]v] /XStep 10 /YStep 10 /Matrix [%[2]s] /Resources << /ExtGState << /G << /ca 0.5 >> >> >>", 10*side, m),
+			"/G gs 1 0 0 rg 0 0 5 5 re f 0 1 0 rg 12 2 5 5 re f 0 0 1 rg 3 23 5 5 re f")},
+	}
+}
+
+func TestTilingManyCells(t *testing.T) {
+	t.Parallel()
+	// A /BBox of 100 steps a side overlaps 102 by 102 cells of a tile, which
+	// run one by one, and one of 200 passes maxCellRuns: the cells inks the
+	// same, so both draw alike.
+	for name, m := range map[string]string{
+		"upright":  "1 0 0 1 3 4",
+		"turned":   "0 1 -1 0 3 4",
+		"mirrored": "-1 0 0 1 3 4",
+		"rotated":  "0.8 0.6 -0.6 0.8 3 4",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			want, few := draw(t, manyCells(100, m))
+			got, many := draw(t, manyCells(200, m))
+			if few.Unsupported[Skipped] != 0 || many.Unsupported[Skipped] != 0 {
+				t.Fatalf("reports %v and %v, want nothing skipped", few.Unsupported, many.Unsupported)
+			}
+			if at(t, want, 50, 50) == paper && at(t, want, 53, 53) == paper {
+				t.Fatal("the pattern painted nothing")
+			}
+			for i, v := range want.Pix {
+				if d := int(v) - int(got.Pix[i]); d < -2 || d > 2 {
+					t.Fatalf("byte %d is %d with cells run once each and %d with one repeated", i, v, got.Pix[i])
+				}
+			}
+		})
+	}
+}
+
+func TestTilingDenseCells(t *testing.T) {
+	t.Parallel()
+	const page = "/Resources << /Pattern << /P 5 0 R >> >>"
+	const content = "/Pattern cs /P scn 0 0 100 100 re f"
+	for name, tc := range map[string]struct {
+		pattern string
+		want    rgb
+	}{
+		// A step of a tenth of a pixel under a /BBox a thousand steps wide.
+		"opaque": {tilePattern("/PaintType 1 /BBox [0 0 100 100] /XStep 0.1 /YStep 0.1 /Resources << >>", "0 g 0 0 1 1 re f"), rgb{0, 0, 0}},
+		// Each point lies under 100 squares of alpha 0.01, 0.366 of the paper
+		// left through.
+		"faint": {tilePattern("/PaintType 1 /BBox [0 0 100 100] /XStep 0.1 /YStep 0.1 /Resources << /ExtGState << /G << /ca 0.01 >> >> >>", "/G gs 0 g 0 0 1 1 re f"), rgb{93, 93, 93}},
+		// The /BBox some producers give a cell with no bounds of its own.
+		"wide box": {tilePattern("/PaintType 1 /BBox [-32767 -32767 32767 32767] /XStep 10 /YStep 10 /Resources << >>", "0 g 0 0 10 10 re f"), rgb{0, 0, 0}},
+		"empty":    {tilePattern("/PaintType 1 /BBox [-32767 -32767 32767 32767] /XStep 10 /YStep 10 /Resources << >>", "0 g"), paper},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			img, report := draw(t, fixture{page: page, content: content, objs: []string{tc.pattern}})
+			if report.Unsupported[Skipped] != 0 {
+				t.Errorf("report %v, want nothing skipped", report.Unsupported)
+			}
+			expect(t, img, 3, map[[2]int]rgb{{20, 20}: tc.want, {50, 50}: tc.want, {77, 31}: tc.want})
+		})
+	}
+}
+
+func TestTilingCellPastRenderPixels(t *testing.T) {
+	t.Parallel()
+	// Cells that overlap in a raster past the budget end the render, naming the
+	// limit: a page that lacks them would look whole.
+	data := fixture{
+		page:    "/Resources << /Pattern << /P 5 0 R >> >>",
+		content: "/Pattern cs /P scn 0 0 100 100 re f",
+		objs:    []string{tilePattern("/PaintType 1 /BBox [0 0 400 400] /XStep 2 /YStep 2 /Resources << >>", "0 g 0 0 400 400 re f")},
+	}.bytes()
+	doc, pg := open(t, data, models.Limits{MaxRenderPixels: 100_000})
+	_, _, err := Render(t.Context(), doc, pg, Options{DPI: 72, Background: white})
+	if !errors.Is(err, ErrTooLarge) || limits.Field(err) != "MaxRenderPixels" {
+		t.Errorf("Render() = %v, want ErrTooLarge naming MaxRenderPixels", err)
+	}
+	doc, pg = open(t, data, models.Limits{MaxRenderPixels: 400_000})
+	if _, _, err := Render(t.Context(), doc, pg, Options{DPI: 72, Background: white}); err != nil {
+		t.Errorf("Render() with a larger limit = %v", err)
 	}
 }
 

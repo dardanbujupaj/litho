@@ -393,7 +393,7 @@ type offscreen struct{ live int64 }
 // budget, refusing them past it, and returns their release.
 func (r *renderer) reserve(n int64) (func(), error) {
 	if n > r.budget-r.offscreen.live {
-		return nil, fmt.Errorf("%w: offscreen rasters of %d pixels exceed the render pixel budget", ErrTooLarge, r.offscreen.live+n)
+		return nil, pastRenderPixels(fmt.Errorf("offscreen rasters of %d pixels, more than %d", r.offscreen.live+n, r.budget))
 	}
 	r.offscreen.live += n
 	return func() { r.offscreen.live -= n }, nil
