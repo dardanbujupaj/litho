@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/png"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -346,6 +347,51 @@ func TestFromEML_MergedLimits(t *testing.T) {
 			}
 		case err == nil && rep.Pages != tc.pages:
 			t.Errorf("%s: %d pages, want %d", name, rep.Pages, tc.pages)
+		}
+	}
+}
+
+// TestFromEML_MergedFilePastALimit checks that a file past a limit fails the
+// conversion and is named, where a damaged one stays attached.
+func TestFromEML_MergedFilePastALimit(t *testing.T) {
+	t.Parallel()
+	fonts := WithConvertFontDirs(convertFontDir(t))
+	file := func(name, text string) string {
+		return emailOf("\nMessage", "Content-Type: application/octet-stream; name="+name+"\nContent-Disposition: attachment\n\n"+text)
+	}
+	var big bytes.Buffer
+	if err := png.Encode(&big, image.NewGray(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	picture := "Content-Transfer-Encoding: base64\nContent-Type: image/png; name=a.png\nContent-Disposition: attachment\n\n" + base64.StdEncoding.EncodeToString(big.Bytes())
+	for name, tc := range map[string]struct {
+		src    string
+		limits models.Limits
+		opts   []EmailOption
+		field  string
+		want   error
+	}{
+		"text":           {file("a.txt", strings.Repeat("x", 4096)), models.Limits{MaxConvertInputBytes: 1024}, nil, "MaxConvertInputBytes", ErrConvertInputTooLarge},
+		"memory":         {file("a.txt", strings.Repeat("some words of a file\n", 40_000)), models.Limits{MaxConvertMemoryBytes: 8 << 20}, nil, "MaxConvertMemoryBytes", ErrConvertMemoryBudget},
+		"strict picture": {emailOf("\nMessage", picture), models.Limits{MaxImagePixels: 1000}, []EmailOption{WithStrictLimits()}, "MaxImagePixels", ErrImageTooLarge},
+		"damaged":        {file("a.docx", "x"), models.Limits{}, nil, "", nil},
+	} {
+		opts := append([]EmailOption{fonts, WithEmailAttachments(models.EmailAttachmentsMerged), WithConvertLimits(tc.limits)}, tc.opts...)
+		var out bytes.Buffer
+		rep, err := FromEML(strings.NewReader(tc.src), opts...).WriteTo(t.Context(), &out)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+			continue
+		}
+		if tc.want == nil {
+			if len(rep.Warnings) != 1 || rep.Warnings[0].Code != models.WarningContentUnsupported {
+				t.Errorf("%s: warnings %v, want the file that stays attached", name, rep.Warnings)
+			}
+			continue
+		}
+		var limit *LimitError
+		if !errors.As(err, &limit) || limit.Field != tc.field || !strings.Contains(err.Error(), `attachment "a.`) || out.Len() != 0 {
+			t.Errorf("%s: %v with %d bytes written, want the file and %s", name, err, out.Len(), tc.field)
 		}
 	}
 }

@@ -96,6 +96,7 @@ const (
 	// EmailAttachmentsListed leaves the files out of the PDF.
 	EmailAttachmentsListed
 	// EmailAttachmentsMerged converts the files and puts their pages after
-	// the message's. A file that does not convert is attached to the PDF.
+	// the message's. A file that can't be read is attached to the PDF; one
+	// past a limit fails the conversion.
 	EmailAttachmentsMerged
 )

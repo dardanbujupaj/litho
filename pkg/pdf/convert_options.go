@@ -1798,30 +1798,30 @@ func WithHandouts(slidesPerPage int) PresentationOption {
 // ([models.EmailAttachmentsMerged]). Any other value fails the conversion
 // with [ErrInvalidConvertOptions].
 //
-// Merged, a file is read by its name's extension, else by its declared type,
-// as the constructor of its format reads it, under the options of the email
-// that its format takes; a PDF is taken as it is. The bands and the page
-// numbers alone are the messages' ([WithHeader], [WithFooter],
-// [WithFirstPageNumber]): a file keeps the headers and the numbers it has,
-// whatever its format, and its pages are in the page count a band shows. The
-// files come in the order the page lists them, those of the forwarded
-// messages in their place, each under a bookmark of its name. A file stays
-// attached to the PDF, with a [models.WarningContentUnsupported] that says why,
-// when no constructor reads it, when it does not convert, one that reaches a
-// limit of [WithConvertLimits] included, and when it is encrypted; so
-// does a signed PDF beside its pages, which lose the
-// signature. An email whose pages and those of its files together pass
-// [models.Limits.MaxConvertPages] fails with [ErrConvertTooManyPages], and one
-// of more than 100 files to convert with [ErrConvertInputTooLarge]: the PDF
-// would miss the pages of the others. They are converted one after the other, each
-// within the memory limit on its own and the last one's memory given back before
-// the next begins, from and to temporary files ([WithConvertTempDir]): the whole
-// peaks as its most expensive file does, takes the time of all of them, and is
-// one conversion to a [MemoryPool]. [WithPageRanges] selects among the pages
-// of them all. A file that lacks a resource [WithRequiredResources] asks
-// for, or passes a limit under [WithStrictLimits], fails the conversion. A
-// PDF of a later version than [WithConvertVersion] names raises the version
-// of the whole to its own.
+// Merged, a file is read by its name's extension, else by its declared type, as
+// the constructor of its format reads it, under the options of the email that
+// its format takes; a PDF is taken as it is. The bands and the page numbers
+// alone are the messages' ([WithHeader], [WithFooter], [WithFirstPageNumber]):
+// a file keeps the headers and the numbers it has, whatever its format, and its
+// pages are in the page count a band shows. The files come in the order the
+// page lists them, those of the forwarded messages in their place, each under a
+// bookmark of its name. A file stays attached to the PDF, with a
+// [models.WarningContentUnsupported] that says why, when no constructor reads
+// it, when it is damaged and when it is encrypted; so does a signed PDF beside
+// its pages, which lose the signature. A file that reaches a limit of
+// [WithConvertLimits] fails the conversion with the error of that limit, which
+// names the file: the PDF would miss its pages. So does, with
+// [ErrConvertTooManyPages], an email whose pages and those of its files
+// together pass [models.Limits.MaxConvertPages], and, with
+// [ErrConvertInputTooLarge], one of more than 100 files to convert. They are
+// converted one after the other, each within the memory limit on its own and
+// the last one's memory given back before the next begins, from and to
+// temporary files ([WithConvertTempDir]): the whole peaks as its most expensive
+// file does, takes the time of all of them, and is one conversion to a
+// [MemoryPool]. [WithPageRanges] selects among the pages of them all. A file
+// that lacks a resource [WithRequiredResources] asks for fails the conversion
+// too. A PDF of a later version than [WithConvertVersion] names raises the
+// version of the whole to its own.
 //
 // [Writer.RemediatePDFA] removes the attached files its profile forbids, and
 // names each in [models.RemediationReport.Fixed]: PDF/A-1 all of them, PDF/A-2

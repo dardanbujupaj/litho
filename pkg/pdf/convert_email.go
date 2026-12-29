@@ -279,10 +279,9 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 			if errors.Is(err, ErrConvertTooManyPages) {
 				return nil, fmt.Errorf("converting %s: %w", name, limits.TooManyPages(budget.MaxConvertPages))
 			}
-			if ctx.Err() != nil || errors.Is(err, ErrConvertNoFonts) || errors.Is(err, ErrConvertResourceUnavailable) ||
-				o.strictLimits && errors.Is(err, ErrConvertInputTooLarge) {
-				// The options ask for a failure where a resource or a limit costs
-				// the PDF some content.
+			if ctx.Err() != nil || errors.Is(err, ErrConvertNoFonts) || errors.Is(err, ErrConvertResourceUnavailable) || pastLimit(err) {
+				// The file reads: attached, it would lack the pages the caller
+				// asked for, which a larger limit makes.
 				return nil, fmt.Errorf("converting %s: attachment %q: %w", name, warn.Shown(f.name), err)
 			}
 			f.why = err.Error()
@@ -508,6 +507,12 @@ func (f *emailFile) take(ctx context.Context, o *convertConfig, maxPages int) er
 	}
 	f.pdf, f.report = f.data, &models.ConvertReport{Pages: n}
 	return nil
+}
+
+// pastLimit reports whether err is a limit other than the one on the pages.
+func pastLimit(err error) bool {
+	return errors.Is(err, ErrConvertInputTooLarge) || errors.Is(err, ErrConvertOutputTooLarge) ||
+		errors.Is(err, ErrImageTooLarge) || errors.Is(err, ErrStreamTooLarge) || errors.Is(err, ErrObjectTooLarge)
 }
 
 // addReport adds the report of the attachment name, whose pages follow, to
