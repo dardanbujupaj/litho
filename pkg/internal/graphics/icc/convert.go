@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // v2Version is the header version ToV2 writes: 2.4.0, the version of
@@ -269,11 +270,13 @@ func textType(s string) []byte {
 	return append(append([]byte("text\x00\x00\x00\x00"), asciiText(s)...), 0)
 }
 
-// xyzTag builds an XYZType of one value (ICC.1:2001-04, 6.5.26).
+// xyzTag builds an XYZType of one value (ICC.1:2001-04, 6.5.26), each number
+// held to the range of an s15Fixed16Number.
 func xyzTag(v [3]float64) []byte {
 	b := []byte("XYZ \x00\x00\x00\x00")
 	for _, c := range v {
-		b = binary.BigEndian.AppendUint32(b, uint32(int32(math.Round(c*65536)))) //nolint:gosec // an s15Fixed16Number, two's complement by definition.
+		fixed := numeric.ClampInt(math.Round(c*65536), math.MinInt32, math.MaxInt32)
+		b = binary.BigEndian.AppendUint32(b, uint32(int32(fixed))) //nolint:gosec // clamped to 32 bits above, two's complement by definition.
 	}
 	return b
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 )
 
@@ -60,5 +61,25 @@ func TestToV2KeepsSharedTags(t *testing.T) {
 	}
 	if len(out) > len(data) {
 		t.Errorf("ToV2 wrote %d bytes for a profile of %d", len(out), len(data))
+	}
+}
+
+// TestToV2ClampsDisplayWhite checks that a white past the range of an
+// s15Fixed16Number, which a chromatic adaptation close to singular gives, is
+// written as the nearest one the type holds.
+func TestToV2ClampsDisplayWhite(t *testing.T) {
+	const step = 1.0 / 65536
+	data := buildProfile("GRAY", "XYZ ", 4, map[string][]byte{
+		"wtpt": xyzType(0.9642, 1, 0.8249),
+		"chad": append([]byte("sf32\x00\x00\x00\x00"), s15Bytes(step, 0, 0, 0, -step, 0, 0, 0, 1)...),
+		"kTRC": gammaCurve(2.2),
+	})
+	out, err := ToV2(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	white, ok := mustParse(t, out).xyzTag("wtpt")
+	if want := [3]float64{math.MaxInt32 / 65536.0, math.MinInt32 / 65536.0, white[2]}; !ok || white != want {
+		t.Errorf("white is %v, want %v", white, want)
 	}
 }
