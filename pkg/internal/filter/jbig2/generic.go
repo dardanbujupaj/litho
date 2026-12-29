@@ -3,6 +3,7 @@ package jbig2
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/filter/ccitt"
 	"github.com/gotenberg/litho/pkg/internal/filter/mq"
@@ -80,6 +81,22 @@ var genericTemplates = [4][]templateRun{
 	{{-1, -3, 1}, {0, -4, -1}},              // Figure 6: 9 fixed pixels, A1
 }
 
+// nominalTemplates is each template with its adaptive pixels at their nominal
+// positions (T.88, Table 5), the ones at which decodeGeneric reads none of them
+// on its own: each continues a row of fixed pixels, so at holds the positions,
+// runs the lengthened rows, and sltp the values of Figures 8 to 11 gathered in
+// the order of runs.
+var nominalTemplates = [4]struct {
+	at   [4][2]int
+	runs []templateRun
+	sltp uint32
+}{
+	{[4][2]int{{3, -1}, {-3, -1}, {2, -2}, {-2, -2}}, []templateRun{{-2, -2, 2}, {-1, -3, 3}, {0, -4, -1}}, 0x9B25},
+	{[4][2]int{{3, -1}}, []templateRun{{-2, -1, 2}, {-1, -2, 3}, {0, -3, -1}}, 0x0795},
+	{[4][2]int{{2, -1}}, []templateRun{{-2, -1, 1}, {-1, -2, 2}, {0, -2, -1}}, 0x00E5},
+	{[4][2]int{{2, -1}}, []templateRun{{-1, -3, 2}, {0, -4, -1}}, 0x0195},
+}
+
 // sltpPixels gives, per template, the pixel values of the context T.88 uses to
 // decode SLTP (Figures 8 to 11): the fixed pixels row by row, left to right,
 // followed by A1 to A4. The AT pixels take these values wherever they have
@@ -99,11 +116,12 @@ func atCount(template int) int {
 	return 1
 }
 
-// sltpContext returns the context value used to decode SLTP for a template, in
-// the same bit order decodeGeneric gathers pixels in: fixed pixels first, row
-// by row from the top, left to right, then A1 to A4. T.88, 6.2.5.7 step 3 ii
-// leaves the gathering order to the decoder provided it is consistent, and
-// this is the one place outside the pixel loop that depends on it.
+// sltpContext returns the context value used to decode SLTP for a template
+// whose adaptive pixels have been moved, in the bit order decodeGeneric then
+// gathers pixels in: fixed pixels first, row by row from the top, left to
+// right, then A1 to A4. T.88, 6.2.5.7 step 3 ii leaves the gathering order to
+// the decoder provided it is consistent; the sltp values of nominalTemplates
+// follow the other order it uses.
 func sltpContext(template int) uint32 {
 	var cx uint32
 	for _, v := range sltpPixels[template].fixed {
@@ -129,10 +147,10 @@ func genericContexts(template int) int {
 // arithmetic coding, ITU-T T.88, 6.2.5.7, reading decisions from dec and
 // adapting cx, which must hold genericContexts(p.template) contexts.
 //
-// The fixed template pixels are kept in one shift register per template row,
-// so each pixel costs one read per row above it instead of one per template
-// pixel. Only the adaptive pixels, which may sit anywhere in the field of
-// Figure 7, are read individually.
+// The context of a pixel is the one before it shifted left, each row of the
+// template taking in one new pixel, read from a window over that row's bytes.
+// Only adaptive pixels moved off their nominal positions, which may then sit
+// anywhere in the field of Figure 7, are read individually.
 func decodeGeneric(ctx context.Context, p genericParams, dec *mq.Decoder, cx []mq.Context) (*Bitmap, error) {
 	if p.template < 0 || p.template > 3 {
 		return nil, fmt.Errorf("%w: generic region template %d", ErrMalformed, p.template)
@@ -154,15 +172,31 @@ func decodeGeneric(ctx context.Context, p genericParams, dec *mq.Decoder, cx []m
 		}
 		return bm, nil
 	}
-	runs := genericTemplates[p.template]
-	nAT := atCount(p.template)
-	sltp := sltpContext(p.template)
-
-	regs := make([]uint32, len(runs))
-	widths := make([]uint, len(runs))
-	for i, run := range runs {
-		widths[i] = uint(run.x1 - run.x0 + 1)
+	nominal := &nominalTemplates[p.template]
+	runs, adaptive := nominal.runs, p.at[:0]
+	var sltp uint32
+	if n := atCount(p.template); slices.Equal(p.at[:n], nominal.at[:n]) {
+		sltp = nominal.sltp
+	} else {
+		runs, adaptive = genericTemplates[p.template], p.at[:n]
+		sltp = sltpContext(p.template)
 	}
+
+	// Per row, indexed by its distance above the pixel: the context bit its
+	// newest pixel enters at, and that pixel's offset from the one decoded.
+	var pos [3]uint
+	var reach [3]int
+	var bits uint
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		pos[-run.dy], reach[-run.dy] = bits, run.x1
+		bits += uint(run.x1 - run.x0 + 1) // fits uint: x0 <= x1
+	}
+	// keep drops the pixel leaving each row as the context shifts.
+	keep := (uint32(1)<<bits - 1) &^ (1<<pos[0] | 1<<pos[1] | 1<<pos[2])
+	pos1, pos2 := pos[1]&31, pos[2]&31
+	// A window shifted left by align has the next pixel of its row in bit 31.
+	align1, align2 := uint(17+reach[1])&31, uint(17+reach[2])&31 // fits uint: a reach is 1 to 3
 
 	ltp := 0
 	for y := range p.height {
@@ -171,58 +205,72 @@ func decodeGeneric(ctx context.Context, p genericParams, dec *mq.Decoder, cx []m
 				return nil, err
 			}
 		}
+		line := bm.Data[y*bm.Stride : (y+1)*bm.Stride]
 		if p.tpgdon {
 			ltp ^= dec.Decode(&cx[sltp])
 			if ltp == 1 {
 				// 6.2.5.7 step 3 c: a typical row repeats the row above; the
 				// first row has none, and a pixel outside the bitmap is 0.
 				if y > 0 {
-					copy(bm.Data[y*bm.Stride:(y+1)*bm.Stride], bm.Data[(y-1)*bm.Stride:y*bm.Stride])
+					copy(line, bm.Data[(y-1)*bm.Stride:])
 				}
 				continue
 			}
 		}
 
-		for i, run := range runs {
-			regs[i] = 0
-			for dx := run.x0; dx <= run.x1; dx++ {
-				regs[i] = regs[i]<<1 | bm.pixel(dx, y+run.dy)
-			}
+		// The rows the template reaches; one above the bitmap stays nil, which
+		// byteOrZero reads as 0.
+		var row1, row2 []byte
+		if y >= 1 {
+			row1 = bm.Data[(y-1)*bm.Stride : y*bm.Stride]
 		}
-		for x := range p.width {
-			if x%pixelsPerCancelCheck == pixelsPerCancelCheck-1 {
+		if y >= 2 && len(runs) == 3 {
+			row2 = bm.Data[(y-2)*bm.Stride : (y-1)*bm.Stride]
+		}
+		window1, window2 := byteOrZero(row1, 0), byteOrZero(row2, 0)
+		context := window1>>(7-reach[1])<<pos1 | window2>>(7-reach[2])<<pos2
+		for i := range line {
+			x := 8 * i
+			// The check due inside this byte's pixels is made before them.
+			if x%pixelsPerCancelCheck == pixelsPerCancelCheck-8 && p.width-x >= 8 {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
 			}
-			var context uint32
-			for i := range runs {
-				context = context<<widths[i] | regs[i]
-			}
-			for a := range nAT {
-				context = context<<1 | bm.pixel(x+p.at[a][0], y+p.at[a][1])
-			}
-
-			var bit uint32
-			// 6.2.5.7 step 3 d i: a skipped pixel is 0 and is not decoded.
-			if (p.skip == nil || p.skip.pixel(x, y) == 0) && dec.Decode(&cx[context]) != 0 {
-				bit = 1
-				bm.setPixel(x, y, 1)
-			}
-
-			// Slide every register one pixel right. The current row's run
-			// ends at x-1, so its new rightmost pixel is the one just decoded.
-			for i, run := range runs {
-				mask := uint32(1)<<widths[i] - 1
-				next := bit
-				if run.dy != 0 {
-					next = bm.pixel(x+1+run.x1, y+run.dy)
+			window1 = window1<<8 | byteOrZero(row1, i+1)
+			window2 = window2<<8 | byteOrZero(row2, i+1)
+			next1, next2 := window1<<align1, window2<<align2
+			for j := range min(8, p.width-x) {
+				var bit uint32
+				// 6.2.5.7 step 3 d i: a skipped pixel is 0 and is not decoded.
+				if p.skip == nil || p.skip.pixel(x+j, y) == 0 {
+					full := context
+					for _, at := range adaptive {
+						full = full<<1 | bm.pixel(x+j+at[0], y+at[1])
+					}
+					// Stored at once: an adaptive pixel may be the one just
+					// decoded.
+					if dec.Decode(&cx[full]) != 0 {
+						bit = 1
+						line[i] |= 0x80 >> j
+					}
 				}
-				regs[i] = (regs[i]<<1 | next) & mask
+				context = context<<1&keep | bit | next1>>31<<pos1 | next2>>31<<pos2
+				next1 <<= 1
+				next2 <<= 1
 			}
 		}
 	}
 	return bm, nil
+}
+
+// byteOrZero returns row[i], or 0 past the end of row: a pixel outside a bitmap
+// is 0 (T.88, 6.2.5.2), as are the padding bits of its last byte.
+func byteOrZero(row []byte, i int) uint32 {
+	if i < len(row) {
+		return uint32(row[i])
+	}
+	return 0
 }
 
 // rowsPerCancelCheck is how many bitmap rows a decoding loop decodes between
