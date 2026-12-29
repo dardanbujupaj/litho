@@ -134,6 +134,10 @@ func Unpremultiply(samples, alpha []byte, pixels, comps int) {
 	n := min(pixels, len(samples)/comps, len(alpha))
 	for i := range n {
 		a := int(alpha[i])
+		if a == 255 {
+			// Full opacity divides by one: nothing changes.
+			continue
+		}
 		px := samples[i*comps : (i+1)*comps]
 		for c, s := range px {
 			if a == 0 {
@@ -202,21 +206,26 @@ func withDataAlpha(img image.Image, m *DataSoftMask) image.Image {
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	for y := range b.Dy() {
-		row := out.Pix[y*out.Stride:]
-		for x := range b.Dx() {
-			o := 4 * x
-			switch src := img.(type) {
-			case *image.RGBA:
-				i := src.PixOffset(b.Min.X+x, b.Min.Y+y)
-				row[o], row[o+1], row[o+2] = src.Pix[i], src.Pix[i+1], src.Pix[i+2]
-			case *image.Gray:
-				v := src.Pix[src.PixOffset(b.Min.X+x, b.Min.Y+y)]
+		row := out.Pix[y*out.Stride:][:4*b.Dx()]
+		switch src := img.(type) {
+		case *image.RGBA:
+			// The alpha it copies is overwritten below.
+			copy(row, src.Pix[src.PixOffset(b.Min.X, b.Min.Y+y):])
+		case *image.Gray:
+			grey := src.Pix[src.PixOffset(b.Min.X, b.Min.Y+y):][:b.Dx()]
+			for x, v := range grey {
+				o := 4 * x
 				row[o], row[o+1], row[o+2] = v, v, v
-			default:
+			}
+		default:
+			for x := range b.Dx() {
+				o := 4 * x
 				c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
 				row[o], row[o+1], row[o+2] = c.R, c.G, c.B
 			}
-			row[o+3] = m.Alpha[y*b.Dx()+x]
+		}
+		for x, a := range m.Alpha[y*b.Dx():][:b.Dx()] {
+			row[4*x+3] = a
 		}
 	}
 	return out

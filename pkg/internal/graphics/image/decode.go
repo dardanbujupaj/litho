@@ -267,17 +267,23 @@ func indexDecode(ctx context.Context, doc *document.Document, dict ast.PdfDict, 
 // 256 sample values are converted once, then the samples look their colours
 // up.
 func tintedGrey(samples []byte, grey [256]byte, conv *converter, width, height int) image.Image {
-	var table [256][3]byte
+	var table [256][4]byte
 	for s, v := range grey {
 		r, g, b := conv.convert([]byte{v})
-		table[s] = [3]byte{r, g, b}
+		table[s] = [4]byte{r, g, b, 255}
 	}
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	for i, s := range samples {
-		c, px := table[s], img.Pix[4*i:4*i+4]
-		px[0], px[1], px[2], px[3] = c[0], c[1], c[2], 255
-	}
+	paintTable(img.Pix, samples, &table)
 	return img
+}
+
+// paintTable writes to pix, four bytes a sample, the RGBA colour table holds
+// for each of samples.
+func paintTable(pix, samples []byte, table *[256][4]byte) {
+	for _, s := range samples {
+		*(*[4]byte)(pix) = table[s]
+		pix = pix[4:]
+	}
 }
 
 // imageFilterName returns the name of the last filter an image declares, or
@@ -649,8 +655,7 @@ func decodeNoneColorant(
 	if err != nil {
 		return nil, err
 	}
-	dec := buildDecodeLUTs(resolveDecodeArray(ctx, doc, dict, colorants), colorants)
-	return nil, captureNative(native, unpacked, dec, colorants, width, height)
+	return nil, captureNative(native, unpacked, resolveDecodeArray(ctx, doc, dict, colorants), colorants, width, height)
 }
 
 // decodeSeparation builds the image of a Separation colour space by mapping
@@ -720,23 +725,18 @@ func decodeSeparation(
 	// one.
 	dec := buildDecodeLUTs(resolveDecodeArray(ctx, doc, dict, 1), 1)
 
-	var lut [256]color.RGBA
+	var lut [256][4]byte
 	for s := range 256 {
 		out, err := tint.Eval([]float64{float64(dec[0][s]) / 255})
 		if err != nil {
 			return nil, fmt.Errorf("evaluating separation tint transform: %w", err)
 		}
-		lut[s] = alt.rgb(out)
+		c := alt.rgb(out)
+		lut[s] = [4]byte{c.R, c.G, c.B, c.A}
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	idx := 0
-	for y := range height {
-		for x := range width {
-			img.SetRGBA(x, y, lut[unpacked[idx]])
-			idx++
-		}
-	}
+	paintTable(img.Pix, unpacked[:width*height], &lut) // fits int: w*h <= MaxImagePixels, validateImageDimensions
 	return img, nil
 }
 
@@ -839,8 +839,8 @@ func decodeDeviceN(
 			}
 			offset += colorants
 
-			key := string(tuple)
-			rgb, seen := memo[key]
+			// Indexing by the conversion allocates no key; storing does.
+			rgb, seen := memo[string(tuple)]
 			if !seen {
 				for c := range colorants {
 					inputs[c] = float64(tuple[c]) / 255
@@ -851,7 +851,7 @@ func decodeDeviceN(
 				}
 				rgb = alt.rgb(out)
 				if len(memo) < maxTintMemo {
-					memo[key] = rgb
+					memo[string(tuple)] = rgb
 				}
 			}
 			img.SetRGBA(x, y, rgb)
@@ -1390,13 +1390,18 @@ func decodeIndexed(data []byte, width, height int, pal palette) (image.Image, er
 		return nil, fmt.Errorf("decoded data too short for indexed image: got %d, want %d", len(data), width*height)
 	}
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	idx := 0
-	for y := range height {
-		for x := range width {
-			img.SetRGBA(x, y, pal.rgb(data[idx]))
-			idx++
+	samples := data[:width*height] // fits int: w*h <= MaxImagePixels, validateImageDimensions
+	// Each index is worked out once, when a sample first names it: all 256
+	// would cost a small image more than its pixels. A worked out entry is
+	// opaque.
+	var table [256][4]byte
+	for _, i := range samples {
+		if table[i][3] == 0 {
+			c := pal.rgb(i)
+			table[i] = [4]byte{c.R, c.G, c.B, c.A}
 		}
 	}
+	paintTable(img.Pix, samples, &table)
 	return img, nil
 }
 
@@ -1566,16 +1571,23 @@ func nativeComponents(ctx context.Context, doc *document.Document, dict ast.PdfD
 	return 0, false
 }
 
-// captureNative fills native with the samples of a device reading, /Decode
-// applied.
-func captureNative(native *NativeSamples, data []byte, dec [][256]byte, components, width, height int) error {
+// captureNative fills native with the samples of a device reading, the
+// /Decode array decode applied when there is one.
+func captureNative(native *NativeSamples, data []byte, decode []float64, components, width, height int) error {
 	size, ok := intconv.Mul(width, height, components)
 	if !ok || components == 0 || len(data) < size {
 		return errNotNative
 	}
 	out := make([]byte, size)
-	for i := range out {
-		out[i] = dec[i%components][data[i]]
+	copy(out, data)
+	if decode != nil {
+		dec := buildDecodeLUTs(decode, components)
+		for c := range components {
+			lut := &dec[c]
+			for i := c; i < size; i += components {
+				out[i] = lut[out[i]]
+			}
+		}
 	}
 	*native = NativeSamples{Data: out, Components: components, Width: width, Height: height}
 	return nil
@@ -1935,7 +1947,7 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 	// lookup tables. Absent a /Decode array the tables are the identity,
 	// so output is unchanged for images that do not declare one.
 	components := imageComponents(colorSpace)
-	dec := buildDecodeLUTs(resolveDecodeArray(ctx, doc, stream.Dict, components), components)
+	decode := resolveDecodeArray(ctx, doc, stream.Dict, components)
 
 	// A CalRGB or CalGray image holds CIE-based samples, which resolveColorSpace
 	// names DeviceRGB or DeviceGray for their component count. A JPEG whose
@@ -1946,8 +1958,9 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 	}
 
 	if native != nil {
-		return nil, captureNative(native, decodedData, dec, components, width, height)
+		return nil, captureNative(native, decodedData, decode, components, width, height)
 	}
+	dec := buildDecodeLUTs(decode, components)
 
 	// An ICCBased image is read through its profile, a JPEG 2000 image with
 	// no /ColorSpace through the profile its own data carries, a DeviceCMYK
@@ -1971,15 +1984,16 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		if len(decodedData) < expectedLen {
 			return nil, fmt.Errorf("decoded data too short for RGB image: got %d, want %d", len(decodedData), expectedLen)
 		}
-		idx := 0
-		for y := range height {
+		lutR, lutG, lutB := &dec[0], &dec[1], &dec[2]
+		src, dst := decodedData, img.Pix
+		for range height {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			for x := range width {
-				r := dec[0][decodedData[idx]]
-				g := dec[1][decodedData[idx+1]]
-				b := dec[2][decodedData[idx+2]]
+			for range width {
+				in, out := src[:3:3], dst[:4:4]
+				src, dst = src[3:], dst[4:]
+				r, g, b := lutR[in[0]], lutG[in[1]], lutB[in[2]]
 				switch {
 				case conv != nil:
 					px[0], px[1], px[2] = r, g, b
@@ -1987,8 +2001,7 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 				case isCal:
 					r, g, b = cal.convertRGB(r, g, b)
 				}
-				img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
-				idx += 3
+				out[0], out[1], out[2], out[3] = r, g, b, 255
 			}
 		}
 		return img, nil
@@ -2026,8 +2039,14 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		if cap(decodedData) != expectedLen {
 			img = image.NewGray(img.Rect)
 		}
-		for i, s := range pix {
-			img.Pix[i] = grey[s]
+		out := img.Pix[:len(pix)]
+		if decode == nil && conv == nil && !isCal {
+			// Nothing maps the samples: they are the pixels as they come.
+			copy(out, pix)
+		} else {
+			for i, s := range pix {
+				out[i] = grey[s]
+			}
 		}
 		if isMask && wholeRows < height {
 			unpaintRows(img, wholeRows)
@@ -2040,26 +2059,26 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		if len(decodedData) < expectedLen {
 			return nil, fmt.Errorf("decoded data too short for CMYK image: got %d, want %d", len(decodedData), expectedLen)
 		}
-		idx := 0
-		for y := range height {
+		lutC, lutM, lutY, lutK := &dec[0], &dec[1], &dec[2], &dec[3]
+		src, dst := decodedData, img.Pix
+		for range height {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			for x := range width {
-				for c := range 4 {
-					px[c] = dec[c][decodedData[idx+c]]
-				}
-				idx += 4
+			for range width {
+				in, out := src[:4:4], dst[:4:4]
+				src, dst = src[4:], dst[4:]
+				px[0], px[1], px[2], px[3] = lutC[in[0]], lutM[in[1]], lutY[in[2]], lutK[in[3]]
 				if conv != nil {
-					r, g, b := conv.convert(px[:])
-					img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+					out[0], out[1], out[2] = conv.convert(px[:])
+					out[3] = 255
 					continue
 				}
 				c, m, yy, k := float64(px[0])/255, float64(px[1])/255, float64(px[2])/255, float64(px[3])/255
-				r := uint8((1 - c) * (1 - k) * 255)
-				g := uint8((1 - m) * (1 - k) * 255)
-				b := uint8((1 - yy) * (1 - k) * 255)
-				img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+				out[0] = uint8((1 - c) * (1 - k) * 255)
+				out[1] = uint8((1 - m) * (1 - k) * 255)
+				out[2] = uint8((1 - yy) * (1 - k) * 255)
+				out[3] = 255
 			}
 		}
 		return img, nil

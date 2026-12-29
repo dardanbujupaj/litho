@@ -161,6 +161,11 @@ func reduceMask(ctx context.Context, doc *document.Document, name ast.PdfName, s
 	out := image.NewGray(image.Rect(0, 0, rw, rh))
 	row := make([]byte, rowBytes)
 	sums := make([]uint64, rw)
+	// 1-bit rows are counted as they are, by [accumulateBits].
+	var unpacked []byte
+	if bpc != 1 {
+		unpacked = unpackBuffer(int64(width), bpc)
+	}
 	// missing is what one sample of a row the data does not hold adds: the
 	// unpainted 255 for a stencil mask, and a zero sample through /Decode
 	// otherwise (see [padShortSamples]).
@@ -193,7 +198,8 @@ func reduceMask(ctx context.Context, doc *document.Document, name ast.PdfName, s
 		}
 		// A partial last row keeps the samples it holds, the others zero.
 		clear(row[n:])
-		accumulateMaskRow(sums, row, width, bpc, kx, &lut)
+		samples, depth := unpackRow(unpacked, row, bpc)
+		accumulateMaskRow(sums, samples, width, depth, kx, &lut)
 		read++
 		if read%ky == 0 || read == height {
 			flush((read - 1) / ky)
@@ -234,31 +240,21 @@ func reduceMask(ctx context.Context, doc *document.Document, name ast.PdfName, s
 func accumulateMaskRow(sums []uint64, row []byte, width, bpc, kx int, lut *[256]byte) {
 	switch bpc {
 	case 1:
-		lo, hi := uint64(lut[0]), uint64(lut[255])
-		for i, b := range row {
-			x := i * 8
-			if x+7 < width && x/kx == (x+7)/kx {
-				// The eight samples of the byte fall in one box.
-				ones := uint64(bits.OnesCount8(b)) //nolint:gosec // a byte holds 0 to 8 ones
-				sums[x/kx] += ones*hi + (8-ones)*lo
-				continue
+		accumulateBits(sums, row, width, kx, uint64(lut[0]), uint64(lut[255]))
+	case 8, 16:
+		// The high byte alone, as unpackSamples reads a 16-bit sample. A box
+		// is summed apart, then added: a division and a stored sum a sample
+		// cost several times more.
+		step := bpc / 8
+		x := 0
+		for i := range sums {
+			end := x + min(kx, width-x)
+			var sum uint64
+			for at := x * step; at < end*step; at += step { // fits int: at most rowBytes
+				sum += uint64(lut[row[at]])
 			}
-			for j := range min(8, width-x) {
-				if b&(0x80>>j) != 0 {
-					sums[(x+j)/kx] += hi
-				} else {
-					sums[(x+j)/kx] += lo
-				}
-			}
-		}
-	case 8:
-		for x, v := range row[:width] {
-			sums[x/kx] += uint64(lut[v])
-		}
-	case 16:
-		// The high byte alone, as unpackSamples reads a 16-bit sample.
-		for x := range width {
-			sums[x/kx] += uint64(lut[row[2*x]])
+			sums[i] += sum
+			x = end
 		}
 	default:
 		maxVal := byte(1<<bpc - 1)
@@ -266,5 +262,58 @@ func accumulateMaskRow(sums []uint64, row []byte, width, bpc, kx int, lut *[256]
 		for x := range width {
 			sums[x/kx] += uint64(lut[filter.BitSample(row, x, bpc, maxVal)*mul])
 		}
+	}
+}
+
+// maxUnpackedRow is how many sub-byte samples a row may hold and still be
+// unpacked to a byte each. Anti-DoS guard, not spec-mandated: that second
+// buffer is up to eight times the packed row. 1 MiB holds a row of any scan;
+// a wider one is read packed, more slowly, to the same sums.
+const maxUnpackedRow = 1 << 20
+
+// unpackBuffer returns the buffer [unpackRow] unpacks rows of samples
+// samples of bpc bits into, nil for rows it leaves as they are.
+func unpackBuffer(samples int64, bpc int) []byte {
+	if bpc >= 8 || samples > maxUnpackedRow {
+		return nil
+	}
+	return make([]byte, samples)
+}
+
+// unpackRow returns row and bpc as they are when buf is nil, and otherwise buf
+// holding the samples of row stretched to eight bits, and 8: the accumulators
+// read a byte a sample several times faster than packed bits.
+func unpackRow(buf, row []byte, bpc int) ([]byte, int) {
+	if buf == nil {
+		return row, bpc
+	}
+	filter.UnpackSamples(buf, row, bpc, 255/byte(1<<bpc-1))
+	return buf, 8
+}
+
+// accumulateBits adds the samples of one packed row of width 1-bit samples to
+// sums, one entry per box of kx columns, a 0 counting as lo and a 1 as hi. It
+// counts the ones of a box a byte at a time, not a sample at a time: most
+// 1-bit images are scans.
+func accumulateBits(sums []uint64, row []byte, width, kx int, lo, hi uint64) {
+	x := 0
+	for i := range sums {
+		size := min(kx, width-x)
+		ones := 0
+		for end := x + size; x < end; {
+			skip := x % 8
+			if skip == 0 && end-x >= 8 {
+				for _, b := range row[x/8 : end/8] {
+					ones += bits.OnesCount8(b)
+				}
+				x = end &^ 7
+				continue
+			}
+			take := min(8-skip, end-x)
+			// The take samples of this byte that are in the box.
+			ones += bits.OnesCount8(row[x/8] << skip >> (8 - take))
+			x += take
+		}
+		sums[i] += uint64(ones)*hi + uint64(size-ones)*lo //nolint:gosec // 0 to size ones in a box of size samples
 	}
 }

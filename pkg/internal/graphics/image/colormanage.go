@@ -1,7 +1,9 @@
 package image
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"iter"
@@ -556,7 +558,9 @@ func destinationProfiles(ctx context.Context, doc *document.Document, obj ast.Pd
 }
 
 // colorCacheBits sizes the table a [converter] remembers colours in: 4096
-// slots of 11 bytes, small beside any picture worth converting.
+// slots of 8 bytes, small beside any picture worth converting. A slot holds a
+// colour's key in its low 33 bits and its sRGB from bit 40 up, so one load reads
+// both.
 const colorCacheBits = 12
 
 // converter converts colours through a transform, remembering the colour last
@@ -564,9 +568,8 @@ const colorCacheBits = 12
 // colours, and the lookup costs a fraction of the conversion. It is not safe
 // for concurrent use.
 type converter struct {
-	t    *icc.Transform
-	keys []uint64
-	rgb  [][3]uint8
+	t     *icc.Transform
+	slots *[1 << colorCacheBits]uint64
 }
 
 // newConverter returns a converter over t, or nil when t is nil.
@@ -577,25 +580,31 @@ func newConverter(t *icc.Transform) *converter {
 	return &converter{t: t}
 }
 
-// convert converts one colour of t.Components() bytes to sRGB.
+// convert converts one colour of t.Components() bytes, four at most, to sRGB.
 func (c *converter) convert(in []byte) (uint8, uint8, uint8) {
-	if c.keys == nil {
-		c.keys = make([]uint64, 1<<colorCacheBits)
-		c.rgb = make([][3]uint8, 1<<colorCacheBits)
+	if c.slots == nil {
+		c.slots = new([1 << colorCacheBits]uint64)
 	}
 	// A key packs up to four bytes, with bit 32 set so the zero slot of an
-	// empty table never matches.
+	// empty table never matches. The common lengths are read without a loop.
 	key := uint64(1) << 32
-	for i, v := range in {
-		key |= uint64(v) << (8 * i)
+	switch len(in) {
+	case 4:
+		key |= uint64(binary.LittleEndian.Uint32(in))
+	case 3:
+		v := [3]byte(in)
+		key |= uint64(v[0]) | uint64(v[1])<<8 | uint64(v[2])<<16
+	default:
+		for i, v := range in {
+			key |= uint64(v) << (8 * i)
+		}
 	}
-	slot := (key * 0x9E3779B97F4A7C15) >> (64 - colorCacheBits)
-	if c.keys[slot] == key {
-		v := c.rgb[slot]
-		return v[0], v[1], v[2]
+	s := &c.slots[(key*0x9E3779B97F4A7C15)>>(64-colorCacheBits)]
+	if e := *s; e&(1<<40-1) == key {
+		return uint8(e >> 40 & 0xff), uint8(e >> 48 & 0xff), uint8(e >> 56)
 	}
 	r, g, b := c.t.Convert(in)
-	c.keys[slot], c.rgb[slot] = key, [3]uint8{r, g, b}
+	*s = key | uint64(r)<<40 | uint64(g)<<48 | uint64(b)<<56
 	return r, g, b
 }
 
@@ -605,7 +614,14 @@ func (c *converter) convertTable(table []byte) []byte {
 	n := c.t.Components()
 	out := make([]byte, 0, len(table)/n*3)
 	for i := 0; i+n <= len(table); i += n {
-		r, g, b := c.convert(table[i : i+n])
+		// An Indexed table holds 256 entries at most, too few to pay for
+		// convert's table: only a run of one entry, as padding makes, is
+		// converted once.
+		if i > 0 && bytes.Equal(table[i:i+n], table[i-n:i]) {
+			out = append(out, out[len(out)-3:]...)
+			continue
+		}
+		r, g, b := c.t.Convert(table[i : i+n])
 		out = append(out, r, g, b)
 	}
 	return out

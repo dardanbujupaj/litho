@@ -23,7 +23,7 @@ func TestCalSpace_EncodesNaNAsBlack(t *testing.T) {
 	ctx, doc, page := managedPDF(t, "", "[/CalRGB << "+white+" >>]", "", 1, []byte{0, 0, 0})
 	wantPixels(t, ctx, doc, page, [3]int{0, 0, 0})
 
-	cs := &calSpace{}
+	cs := &calSpace{encoded: new([linearSteps + 1]uint8)}
 	cs.encoded[0], cs.encoded[linearSteps] = 7, 9
 	for _, tc := range []struct {
 		v    float64

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -42,6 +43,16 @@ var (
 // encoded value by under one level.
 const linearSteps = 4096
 
+// encodedSRGB is the sRGB byte of each step of [0, 1]. It depends on no
+// document, so it is computed once, and only read.
+var encodedSRGB = sync.OnceValue(func() *[linearSteps + 1]uint8 {
+	var table [linearSteps + 1]uint8
+	for i := range table {
+		table[i] = encodeSRGB(float64(i) / linearSteps)
+	}
+	return &table
+})
+
 // calSpace converts samples of a CalGray or CalRGB colour space to sRGB.
 //
 // ISO 32000-1, 8.6.5.2 and 8.6.5.3 define what the samples mean: a component
@@ -65,8 +76,9 @@ type calSpace struct {
 	// leaves it unset.
 	rgb [9]float64
 	// grey reports a CalGray space, whose one component is the luminance.
-	grey    bool
-	encoded [linearSteps + 1]uint8
+	grey bool
+	// encoded is the table of [encodedSRGB], which every space shares.
+	encoded *[linearSteps + 1]uint8
 }
 
 // resolveCalSpace reads a [/CalGray dict] or [/CalRGB dict] colour space. It
@@ -121,6 +133,11 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		if gm <= 0 || math.IsNaN(gm) || math.IsInf(gm, 0) {
 			return nil, false
 		}
+		// Equal gammas, the common case, share their powers.
+		if c > 0 && gm == gammas[c-1] {
+			cs.gamma[c] = cs.gamma[c-1]
+			continue
+		}
 		for s := range 256 {
 			cs.gamma[c][s] = detmath.Pow(float64(s)/255, gm)
 		}
@@ -135,9 +152,7 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		}
 		cs.rgb = mul3(xyzToLinearS, mul3(adaptToD65([3]float64(white)), m))
 	}
-	for i := range cs.encoded {
-		cs.encoded[i] = encodeSRGB(float64(i) / linearSteps)
-	}
+	cs.encoded = encodedSRGB()
 	return cs, true
 }
 

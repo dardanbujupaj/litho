@@ -3,7 +3,6 @@ package image
 import (
 	"context"
 	"image"
-	"image/color"
 	"log/slog"
 	"maps"
 
@@ -76,16 +75,26 @@ func unpreblend(ctx context.Context, doc *document.Document, name ast.PdfName, d
 		return img
 	}
 	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			a := alpha.GrayAt(x, y).Y
-			switch m := img.(type) {
-			case *image.RGBA:
-				i := m.PixOffset(x, y)
-				m.Pix[i] = unblend(m.Pix[i], mr, a)
-				m.Pix[i+1] = unblend(m.Pix[i+1], mg, a)
-				m.Pix[i+2] = unblend(m.Pix[i+2], mb, a)
-			case *image.Gray:
-				m.SetGray(x, y, color.Gray{Y: unblend(m.GrayAt(x, y).Y, mg, a)})
+		mask := alpha.Pix[alpha.PixOffset(b.Min.X, y):][:b.Dx()]
+		// A pixel of full opacity holds its colour as it is.
+		switch m := img.(type) {
+		case *image.RGBA:
+			row := m.Pix[m.PixOffset(b.Min.X, y):][:4*len(mask)]
+			for x, a := range mask {
+				if a == 255 {
+					continue
+				}
+				px := row[4*x : 4*x+3]
+				px[0] = unblend(px[0], mr, a)
+				px[1] = unblend(px[1], mg, a)
+				px[2] = unblend(px[2], mb, a)
+			}
+		case *image.Gray:
+			row := m.Pix[m.PixOffset(b.Min.X, y):][:len(mask)]
+			for x, a := range mask {
+				if a != 255 {
+					row[x] = unblend(row[x], mg, a)
+				}
 			}
 		}
 	}

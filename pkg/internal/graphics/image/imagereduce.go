@@ -132,6 +132,12 @@ func ReduceImageAt(ctx context.Context, doc *document.Document, name ast.PdfName
 			}
 		}
 	}
+	// The rows of a 1-bit grey image are counted as they are, and an Indexed
+	// image reads few samples.
+	var unpacked []byte
+	if !indexed && (bpc != 1 || n != 1) {
+		unpacked = unpackBuffer(samples*int64(n), bpc)
+	}
 	add := func(y int, row []byte) {
 		if indexed {
 			if y%ky == 0 {
@@ -141,7 +147,8 @@ func ReduceImageAt(ctx context.Context, doc *document.Document, name ast.PdfName
 				}
 			}
 		} else {
-			accumulateImageRow(sums, row, width, n, bpc, kx)
+			values, depth := unpackRow(unpacked, row, bpc)
+			accumulateImageRow(sums, values, width, n, depth, kx)
 		}
 		if (y+1)%ky == 0 || y+1 == height {
 			flush(y / ky)
@@ -255,6 +262,11 @@ func accumulateImageRow(sums []uint64, row []byte, width, n, bpc, kx int) {
 			}
 		}
 	default:
+		// Packed rows: 1-bit grey, and rows too wide to unpack.
+		if bpc == 1 && n == 1 {
+			accumulateBits(sums, row, width, kx, 0, 255)
+			return
+		}
 		maxVal := byte(1<<bpc - 1)
 		mul := byte(255) / maxVal
 		for i := range width * n {
