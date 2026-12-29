@@ -24,9 +24,8 @@ func TestDecode_CancelInsideAWideRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := &arithState{dec: mq.NewDecoder(nil), gr: make([]mq.Context, refineContexts(1)), budget: &budget{}}
 	p := refineParams{width: width, height: 1, template: 1, reference: ref}
-	if _, err := decodeRefinement(&countedContext{Context: context.Background(), n: 4}, p, st); !errors.Is(err, context.Canceled) {
+	if _, err := decodeRefinement(&countedContext{Context: context.Background(), n: 4}, p, mq.NewDecoder(nil), make([]mq.Context, refineContexts(1)), &budget{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("refinement: %v, want the context's error", err)
 	}
 }

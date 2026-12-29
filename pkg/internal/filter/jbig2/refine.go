@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/gotenberg/litho/pkg/internal/filter/mq"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
@@ -95,15 +96,16 @@ func refineSLTPContext(template int) uint32 {
 }
 
 // decodeRefinement runs the generic refinement region decoding procedure of
-// ITU-T T.88, 6.3.5.6, reading decisions from st.dec and adapting st.gr.
-func decodeRefinement(ctx context.Context, p refineParams, st *arithState) (*Bitmap, error) {
+// ITU-T T.88, 6.3.5.6, reading decisions from dec and adapting cx, which must
+// hold refineContexts(p.template) contexts, and charges its bitmap to b.
+func decodeRefinement(ctx context.Context, p refineParams, dec *mq.Decoder, cx []mq.Context, b *budget) (*Bitmap, error) {
 	if p.template != 0 && p.template != 1 {
 		return nil, fmt.Errorf("%w: refinement template %d", ErrMalformed, p.template)
 	}
-	if len(st.gr) != refineContexts(p.template) {
-		return nil, fmt.Errorf("refinement template %d needs %d contexts, got %d", p.template, refineContexts(p.template), len(st.gr))
+	if len(cx) != refineContexts(p.template) {
+		return nil, fmt.Errorf("refinement template %d needs %d contexts, got %d", p.template, refineContexts(p.template), len(cx))
 	}
-	if err := st.budget.charge(int64(p.width), int64(p.height)); err != nil {
+	if err := b.charge(int64(p.width), int64(p.height)); err != nil {
 		return nil, err
 	}
 	bm, err := newBitmap(p.width, p.height)
@@ -112,8 +114,8 @@ func decodeRefinement(ctx context.Context, p refineParams, st *arithState) (*Bit
 	}
 	// A refinement of no columns has no pixel, and the budget charges it no
 	// unit however tall it is, so its rows are not walked. That leaves the
-	// TPGRON decisions of st.dec unread: the one caller that sets tpgron drops
-	// st with the region.
+	// TPGRON decisions of dec unread: the one caller that sets tpgron drops dec
+	// with the region.
 	if p.width == 0 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -129,7 +131,7 @@ func decodeRefinement(ctx context.Context, p refineParams, st *arithState) (*Bit
 			}
 		}
 		if p.tpgron {
-			ltp ^= st.dec.Decode(&st.gr[sltp])
+			ltp ^= dec.Decode(&cx[sltp])
 		}
 		for x := range p.width {
 			if x%pixelsPerCancelCheck == pixelsPerCancelCheck-1 {
@@ -147,7 +149,7 @@ func decodeRefinement(ctx context.Context, p refineParams, st *arithState) (*Bit
 					continue
 				}
 			}
-			if st.dec.Decode(&st.gr[refineContext(&p, bm, x, y)]) != 0 {
+			if dec.Decode(&cx[refineContext(&p, bm, x, y)]) != 0 {
 				bm.setPixel(x, y, 1)
 			}
 		}

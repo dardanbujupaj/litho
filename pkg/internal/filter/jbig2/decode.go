@@ -583,12 +583,7 @@ func (d *decoder) refinementRegion(ctx context.Context, seg segment) error {
 
 	// 7.4.7.5 step 2: the statistics start reset. Table 35 aligns the
 	// reference with the region, GRREFERENCEDX and GRREFERENCEDY 0.
-	st := &arithState{
-		dec:    mq.NewDecoder(seg.data[c.off:]),
-		gr:     make([]mq.Context, refineContexts(p.template)),
-		budget: &d.budget,
-	}
-	bm, err := decodeRefinement(ctx, p, st)
+	bm, err := decodeRefinement(ctx, p, mq.NewDecoder(seg.data[c.off:]), make([]mq.Context, refineContexts(p.template)), &d.budget)
 	if err != nil {
 		return err
 	}

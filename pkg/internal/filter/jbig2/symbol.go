@@ -266,7 +266,7 @@ func decodeSymbolBitmap(ctx context.Context, h symbolHeader, width, height int, 
 			dx:        rdx,
 			dy:        rdy,
 			at:        h.refAT,
-		}, st)
+		}, st.dec, st.gr, st.budget)
 	default:
 		return nil, fmt.Errorf("%w: aggregation of %d symbol instances", ErrMalformed, instances)
 	}
@@ -538,7 +538,6 @@ func decodeSymbolBitmapHuffman(ctx context.Context, h symbolHeader, width, heigh
 		if err != nil {
 			return nil, err
 		}
-		st := &arithState{dec: mq.NewDecoder(block), gr: hs.agg.gr, budget: hs.budget}
 		return decodeRefinement(ctx, refineParams{
 			width: width, height: height,
 			template:  h.refTemplate,
@@ -546,7 +545,7 @@ func decodeSymbolBitmapHuffman(ctx context.Context, h symbolHeader, width, heigh
 			dx:        rdx,
 			dy:        rdy,
 			at:        h.refAT,
-		}, st)
+		}, mq.NewDecoder(block), hs.agg.gr, hs.budget)
 	default:
 		return nil, fmt.Errorf("%w: aggregation of %d symbol instances", ErrMalformed, instances)
 	}

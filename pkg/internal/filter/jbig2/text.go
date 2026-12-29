@@ -210,10 +210,12 @@ func decodeText(ctx context.Context, p textParams, src textSource) (*Bitmap, err
 }
 
 // refineSymbol decodes a symbol instance's refined bitmap from its refinement
-// deltas, ITU-T T.88 6.4.11 step 6 and Table 12, reading the bitmap from st.
-func refineSymbol(ctx context.Context, p textParams, symbol *Bitmap, rdw, rdh, rdx, rdy int64, st *arithState) (*Bitmap, error) {
+// deltas RDW, RDH, RDX and RDY, ITU-T T.88 6.4.11 step 6 and Table 12, reading
+// decisions from dec and adapting gr.
+func refineSymbol(ctx context.Context, p textParams, symbol *Bitmap, deltas [4]int64, dec *mq.Decoder, gr []mq.Context, b *budget) (*Bitmap, error) {
+	rdw, rdh, rdx, rdy := deltas[0], deltas[1], deltas[2], deltas[3]
 	w, h := int64(symbol.Width)+rdw, int64(symbol.Height)+rdh
-	if w < 0 || h < 0 || bitmapExceeds(w, h, st.budget.byteCap()) {
+	if w < 0 || h < 0 || bitmapExceeds(w, h, b.byteCap()) {
 		return nil, fmt.Errorf("%w: refined symbol of %dx%d pixels", ErrMalformed, w, h)
 	}
 	// Table 12 gives GRREFERENCEDX as RDWI/2 + RDXI. T.88 (2000) does not
@@ -229,7 +231,7 @@ func refineSymbol(ctx context.Context, p textParams, symbol *Bitmap, rdw, rdh, r
 		dx:        rdw>>1 + rdx,
 		dy:        rdh>>1 + rdy,
 		at:        p.refAT,
-	}, st)
+	}, dec, gr, b)
 }
 
 // The arithmetic variant: every field through its integer procedure (Annex A)
@@ -268,7 +270,7 @@ func (st *arithState) refine(ctx context.Context, p textParams, symbol *Bitmap) 
 		}
 		deltas[i] = v
 	}
-	return refineSymbol(ctx, p, symbol, deltas[0], deltas[1], deltas[2], deltas[3], st)
+	return refineSymbol(ctx, p, symbol, deltas, st.dec, st.gr, st.budget)
 }
 
 // huffText is the Huffman variant: fields through the tables 7.4.3.1.6 selects
@@ -329,8 +331,7 @@ func (h *huffText) refine(ctx context.Context, p textParams, symbol *Bitmap) (*B
 	if err != nil {
 		return nil, err
 	}
-	st := &arithState{dec: mq.NewDecoder(block), gr: h.gr, budget: h.budget}
-	return refineSymbol(ctx, p, symbol, deltas[0], deltas[1], deltas[2], deltas[3], st)
+	return refineSymbol(ctx, p, symbol, deltas, mq.NewDecoder(block), h.gr, h.budget)
 }
 
 // refinementBlock reads a refinement's data size with rsize, aligns, and
