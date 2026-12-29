@@ -2395,13 +2395,15 @@ func xmpScopedProperties(ctx context.Context, data []byte, uri string) []xmpScop
 	dec.CharsetReader = xmpPassThroughCharset
 	dec.Strict = false
 
-	// scopes holds the declarations of each open element, innermost last.
-	var scopes []map[string]string
+	// scopes holds the prefixes each open element declares, innermost element
+	// last, and bound the namespaces each prefix is declared for in them, the
+	// one in force last: the file sets how deep elements nest, so a name is not
+	// looked up element by element.
+	var scopes [][]string
+	bound := make(map[string][]string)
 	resolve := func(prefix string) string {
-		for _, scope := range slices.Backward(scopes) {
-			if u, ok := scope[prefix]; ok {
-				return u
-			}
+		if uris := bound[prefix]; len(uris) > 0 {
+			return uris[len(uris)-1]
 		}
 		return ""
 	}
@@ -2419,16 +2421,20 @@ func xmpScopedProperties(ctx context.Context, data []byte, uri string) []xmpScop
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			decl := make(map[string]string)
+			var declared []string
+			declare := func(prefix, uri string) {
+				declared = append(declared, prefix)
+				bound[prefix] = append(bound[prefix], uri)
+			}
 			for _, a := range t.Attr {
 				switch {
 				case a.Name.Space == "xmlns":
-					decl[a.Name.Local] = a.Value
+					declare(a.Name.Local, a.Value)
 				case a.Name.Space == "" && a.Name.Local == "xmlns":
-					decl[""] = a.Value
+					declare("", a.Value)
 				}
 			}
-			scopes = append(scopes, decl)
+			scopes = append(scopes, declared)
 			for _, a := range t.Attr {
 				// An unprefixed attribute is in no namespace (Namespaces in XML
 				// 1.0, 6.2), and an xmlns attribute declares one.
@@ -2455,6 +2461,9 @@ func xmpScopedProperties(ctx context.Context, data []byte, uri string) []xmpScop
 				open = nil
 			}
 			if len(scopes) > 0 {
+				for _, prefix := range scopes[len(scopes)-1] {
+					bound[prefix] = bound[prefix][:len(bound[prefix])-1]
+				}
 				scopes = scopes[:len(scopes)-1]
 			}
 		}
