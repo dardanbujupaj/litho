@@ -285,7 +285,13 @@ func (w *placementWalk) child(n pnode, key ast.PdfName) (pnode, bool) {
 	if !ok {
 		return pnode{}, false
 	}
-	got := w.deref(v, n.at.slot(string(key)))
+	// A reference is located by the object it names: deref ignores the place
+	// it is written at, which is not spelled out for it.
+	var at ploc
+	if _, isRef := v.(ast.PdfIndirectRef); !isRef {
+		at = n.at.slot(string(key))
+	}
+	got := w.deref(v, at)
 	if _, null := got.val.(ast.PdfNull); null || got.val == nil {
 		return pnode{}, false
 	}
@@ -300,7 +306,11 @@ func (w *placementWalk) elements(n pnode) []pnode {
 	}
 	out := make([]pnode, 0, len(a))
 	for i, v := range a {
-		got := w.deref(v, n.at.slot(strconv.Itoa(i)))
+		var at ploc
+		if _, isRef := v.(ast.PdfIndirectRef); !isRef {
+			at = n.at.slot(strconv.Itoa(i))
+		}
+		got := w.deref(v, at)
 		if _, null := got.val.(ast.PdfNull); null || got.val == nil {
 			continue
 		}
@@ -575,6 +585,9 @@ func (w *placementWalk) interpret(ctx context.Context, ops []content.Operation, 
 	}
 	cur := gstate{ctm: base, text: textState{tm: identity, hscale: 1}}
 	var stack []gstate
+	var num [6]float64
+	var shown gstate
+	var hasShown bool
 	for _, op := range ops {
 		w.operators++
 		if w.operators%placementCtxEvery == 0 {
@@ -595,14 +608,14 @@ func (w *placementWalk) interpret(ctx context.Context, ops []content.Operation, 
 				cur, stack = stack[n-1], stack[:n-1]
 			}
 		case "cm":
-			if v, ok := operandNumbers(op, 6); ok {
-				cur.ctm = linear{v[0], v[1], v[2], v[3]}.times(cur.ctm)
+			if operandNumbers(op, num[:]) {
+				cur.ctm = linear{num[0], num[1], num[2], num[3]}.times(cur.ctm)
 			}
 		case "BT":
 			cur.text.tm = identity
 		case "Tm":
-			if v, ok := operandNumbers(op, 6); ok {
-				cur.text.tm = linear{v[0], v[1], v[2], v[3]}
+			if operandNumbers(op, num[:]) {
+				cur.text.tm = linear{num[0], num[1], num[2], num[3]}
 			}
 		case "Tf":
 			if len(op.Operands) == 2 {
@@ -610,11 +623,17 @@ func (w *placementWalk) interpret(ctx context.Context, ops []content.Operation, 
 				cur.text.size, _ = document.Number(op.Operands[1])
 			}
 		case "Tz":
-			if v, ok := operandNumbers(op, 1); ok {
-				cur.text.hscale = v[0] / 100
+			if operandNumbers(op, num[:1]) {
+				cur.text.hscale = num[0] / 100
 			}
 		case "Tj", "TJ", "'", "\"":
-			err = w.showType3(ctx, cur.text, cur.ctm, res, hasRes, depth)
+			// Showing again in the state last shown in draws nothing more:
+			// res names the same font, and draw draws a glyph once a size.
+			// A glyph past the depth budget taints at every showing instead.
+			if !hasShown || cur != shown {
+				err = w.showType3(ctx, cur.text, cur.ctm, res, hasRes, depth)
+				shown, hasShown = cur, depth < w.lim.MaxFormDepth
+			}
 		case "Do":
 			err = w.do(ctx, op, cur.ctm, res, hasRes, depth)
 		case "gs":
@@ -632,21 +651,20 @@ func (w *placementWalk) interpret(ctx context.Context, ops []content.Operation, 
 	return nil
 }
 
-// operandNumbers returns the operands of op as n numbers, false when they
-// are not.
-func operandNumbers(op content.Operation, n int) ([]float64, bool) {
-	if len(op.Operands) != n {
-		return nil, false
+// operandNumbers fills out with the operands of op, false when they are not
+// len(out) numbers.
+func operandNumbers(op content.Operation, out []float64) bool {
+	if len(op.Operands) != len(out) {
+		return false
 	}
-	out := make([]float64, n)
-	for i, v := range op.Operands {
-		f, ok := document.Number(v)
+	for i := range out {
+		f, ok := document.Number(op.Operands[i])
 		if !ok {
-			return nil, false
+			return false
 		}
 		out[i] = f
 	}
-	return out, true
+	return true
 }
 
 // resource returns the entry name of the category of res, false when absent.
@@ -885,19 +903,15 @@ func (w *placementWalk) taint(res pnode, hasRes bool, reason unmeasuredReason, d
 // draws nothing. Any other may draw the image where the walk did not look, so
 // its size is unknown.
 func (w *placementWalk) census(ctx context.Context) error {
-	nums := make([]int, 0, len(w.pending))
-	for num := range w.pending {
-		nums = append(nums, num)
-	}
-	slices.Sort(nums)
 	w.scan(w.trailer, ploc{obj: -1}, "", false, 0)
-	for i, num := range nums {
+	i := 0
+	for num, obj := range w.pending {
 		if i%placementCtxEvery == 0 {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("finding the references to images: %w", err)
 			}
 		}
-		obj := w.pending[num]
+		i++
 		s, isStream := obj.(ast.PdfStream)
 		w.scan(obj, ploc{obj: num}, "", isStream && isImageStream(s.Dict), 0)
 		if w.out.aborted != "" {
@@ -907,9 +921,12 @@ func (w *placementWalk) census(ctx context.Context) error {
 	return nil
 }
 
-// scan checks the references v holds, written at the location given under
-// key of its container; inImage reports that v is an image, or an entry of an
-// image's dictionary.
+// scan checks the references v holds, v written under key of the container at
+// at, key "" for an object's own value; inImage reports that v is an image, or
+// an entry of an image's dictionary. The location of v is spelled out only
+// where it is needed. Every reference is judged by where it is written, so the
+// marks and the abort are the same in whatever order objects and dictionary
+// entries are read.
 func (w *placementWalk) scan(v ast.PdfObject, at ploc, key string, inImage bool, depth int) {
 	if depth > maxPlacementDirectDepth {
 		w.out.aborted = fmt.Sprintf("a value nested more than %d levels deep", maxPlacementDirectDepth)
@@ -922,8 +939,9 @@ func (w *placementWalk) scan(v ast.PdfObject, at ploc, key string, inImage bool,
 			return
 		}
 		container := ploc{obj: at.obj}
-		if i := lastSep(at.path); i >= 0 {
-			container.path = at.path[:i]
+		here := at.slot(key)
+		if i := lastSep(here.path); i >= 0 {
+			container.path = here.path[:i]
 		}
 		switch {
 		case w.xobjectDicts[container]:
@@ -939,12 +957,23 @@ func (w *placementWalk) scan(v ast.PdfObject, at ploc, key string, inImage bool,
 	case ast.PdfStream:
 		w.scan(v.Dict, at, key, inImage, depth)
 	case ast.PdfDict:
-		for _, k := range sortedKeys(v) {
-			w.scan(v[k], at.slot(string(k)), string(k), inImage && at.path == "", depth+1)
+		here := at.slot(key)
+		inImage = inImage && here.path == ""
+		for k, entry := range v {
+			w.scan(entry, here, string(k), inImage, depth+1)
 		}
 	case ast.PdfArray:
+		here := at.slot(key)
 		for i, elem := range v {
-			w.scan(elem, at.slot(strconv.Itoa(i)), strconv.Itoa(i), false, depth+1)
+			// An index names a place only for what holds other values: a
+			// reference's container is the array, and no index spells SMask,
+			// Mask or Obj.
+			var index string
+			switch elem.(type) {
+			case ast.PdfDict, ast.PdfArray, ast.PdfStream:
+				index = strconv.Itoa(i)
+			}
+			w.scan(elem, here, index, false, depth+1)
 		}
 	}
 }
