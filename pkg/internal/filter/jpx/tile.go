@@ -26,6 +26,9 @@ type tileDecoder struct {
 	// truncated records that t.data or t.packetHeaders ran out before the last
 	// packet was read (B.11).
 	truncated bool
+	// hr is readPacket's reader, kept here: the tag trees take it as a
+	// bitSource, so one local to readPacket is allocated for every packet.
+	hr headerReader
 }
 
 // newTileDecoder resolves tile t's coding parameters and lays out its
@@ -148,10 +151,11 @@ func (d *tileDecoder) readPacket(s packetSlot) error {
 		}
 		d.pos += 6
 	}
-	hr := &headerReader{data: data, pos: d.pos}
+	d.hr = headerReader{data: data, pos: d.pos}
 	if d.t.packetHeaders != nil {
-		hr = &headerReader{data: d.t.packetHeaders, pos: d.headerPos}
+		d.hr = headerReader{data: d.t.packetHeaders, pos: d.headerPos}
 	}
+	hr := &d.hr
 	cbStyle := d.comps[s.c].style.cbStyle
 	contributions, err := readPacketHeader(hr, s.p, s.layer, cbStyle)
 	if err != nil {

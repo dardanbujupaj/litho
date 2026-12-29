@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
@@ -25,6 +26,12 @@ var errTruncated = errors.New("tile data ends inside a packet")
 // longer than the 2^32 bytes a tile-part can hold.
 const maxLengthBits = 32
 
+// inlinePieces is how many contributions, and how many codeword segment pieces,
+// a [headerReader] holds without allocating: enough for 88 % of the non-empty
+// packets of real images. A longer list moves to the heap. Every packet zeroes
+// the reader, so more would cost the empty ones.
+const inlinePieces = 4
+
 // headerReader reads packet header bits (T.800, B.10.1): most significant bit
 // first, and only seven bits from a byte that follows 0xFF, whose top bit is a
 // stuffed 0.
@@ -36,6 +43,12 @@ type headerReader struct {
 	left int
 	// lastFF records that the byte loaded last was 0xFF.
 	lastFF bool
+	// pieces lists the codeword segment pieces of the packet, which its
+	// contributions share. It and the contributions start in the arrays below
+	// at every packet, so neither grows from one packet to the next.
+	pieces            [][2]int
+	pieceArray        [inlinePieces][2]int
+	contributionArray [inlinePieces]contribution
 }
 
 func (r *headerReader) bit() (int, error) {
@@ -144,13 +157,15 @@ type contribution struct {
 
 // readPacketHeader reads the header of the packet of layer from precinct p
 // (T.800, B.10) and returns what it contributes to each code-block, in the
-// order the packet body holds their data.
+// order the packet body holds their data. The result lives in r until its next
+// header.
 func readPacketHeader(r *headerReader, p *precinct, layer int, cbStyle uint8) ([]contribution, error) {
 	nonEmpty, err := r.bit()
 	if err != nil || nonEmpty == 0 {
 		return nil, err
 	}
-	var out []contribution
+	r.pieces = r.pieceArray[:0]
+	out := r.contributionArray[:0]
 	for i := range p.bands {
 		pb := &p.bands[i]
 		for j := range pb.blocks {
@@ -215,7 +230,7 @@ func readContribution(r *headerReader, cb *codeBlock, cbStyle uint8) (contributi
 		}
 		cb.lblock++
 	}
-	c := contribution{block: cb}
+	first := len(r.pieces)
 	// B.10.7.2: one length per terminated pass among those added, and one for
 	// the last pass added if it is not terminated.
 	for p, end := cb.passes, cb.passes+n; p < end; {
@@ -232,20 +247,28 @@ func readContribution(r *headerReader, cb *codeBlock, cbStyle uint8) (contributi
 		if err != nil {
 			return contribution{}, err
 		}
-		c.pieces = append(c.pieces, [2]int{length, count})
+		r.pieces = append(r.pieces, [2]int{length, count})
 		p = last + 1
 	}
-	return c, nil
+	return contribution{block: cb, pieces: slices.Clip(r.pieces[first:])}, nil
 }
 
 // addPiece appends data, which codes count passes, to cb, extending its open
-// codeword segment or starting a new one (T.800, B.10.7.2).
+// codeword segment or starting a new one (T.800, B.10.7.2). A segment keeps
+// data itself as its first piece, so the caller must not change it.
 func addPiece(cb *codeBlock, data []byte, count int, cbStyle uint8) {
 	if n := len(cb.segments); n == 0 || cb.segments[n-1].closed {
 		cb.segments = append(cb.segments, codewordSegment{first: cb.passes})
 	}
 	s := &cb.segments[len(cb.segments)-1]
-	s.data = append(s.data, data...)
+	if len(s.data) == 0 {
+		// Most segments are one piece, left in the tile's data, which the
+		// codestream holds anyway. Clipped, a second piece copies it out
+		// rather than write over the bytes that follow.
+		s.data = slices.Clip(data)
+	} else {
+		s.data = append(s.data, data...)
+	}
 	s.passes += count
 	cb.passes += count
 	s.closed = terminates(cb.passes-1, cbStyle)
