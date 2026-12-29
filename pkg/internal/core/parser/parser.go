@@ -1736,7 +1736,8 @@ func trimStreamTail(src io.ReaderAt, streamStart, dataLen int64) int64 {
 // optionally decrypted) on first access. This keeps the parser's hot
 // path cheap: large image and font streams are not materialized until
 // the caller explicitly asks for them. The stream keeps what its first load
-// returns, an error included.
+// returns, an error of the file included. A cancelled call keeps nothing: the
+// next one reads the bytes.
 func (p *Parser) newLazyStream(dict ast.PdfDict, src io.ReaderAt, offset, length int64) ast.PdfStream {
 	// A stream whose /Filter names the Crypt filter with an Identity crypt-filter
 	// name is not encrypted (ISO 32000-1 §7.6.5): the Identity crypt filter
@@ -1768,11 +1769,9 @@ type streamData struct {
 	cachedErr error
 }
 
-// read reads the stream's bytes and decrypts them.
-func (d *streamData) read(ctx context.Context) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+// read reads the stream's bytes and decrypts them. It takes no context, so
+// that what it returns depends on the file alone and can be kept.
+func (d *streamData) read() ([]byte, error) {
 	buf := make([]byte, d.length)
 	_, err := d.src.ReadAt(buf, d.offset)
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -1796,8 +1795,13 @@ func (d *streamData) read(ctx context.Context) ([]byte, error) {
 
 // load reads the bytes on its first call and keeps what that read returned.
 func (d *streamData) load(ctx context.Context) ([]byte, error) {
+	if !d.kept.Load() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	d.once.Do(func() {
-		d.cached, d.cachedErr = d.read(ctx)
+		d.cached, d.cachedErr = d.read()
 		d.kept.Store(true)
 		if d.keptFn != nil {
 			d.keptFn(d.length)
@@ -1813,7 +1817,10 @@ func (d *streamData) unkept(ctx context.Context) ([]byte, error) {
 	if d.kept.Load() {
 		return d.cached, d.cachedErr
 	}
-	return d.read(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return d.read()
 }
 
 // streamUsesIdentityCryptFilter reports whether the stream dictionary's /Filter
