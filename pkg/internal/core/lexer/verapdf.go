@@ -184,6 +184,11 @@ var (
 	veraPDFMaxReal    = strconv.FormatFloat(math.MaxFloat64, 'f', 1, 64)
 )
 
+// maxPlainNumberLen is the length up to which [veraPDFNumber] takes digits with
+// one period at most as written, without parsing them: 18 digits stay within
+// the range of a 64-bit integer and of a double.
+const maxPlainNumberLen = 18
+
 // readVeraPDFNumber reads the number that starts with first, already read,
 // under [Lexer.WithVeraPDFTokens]: first, then every digit and period up to
 // the first other character, which is left for the next token. It is the run
@@ -242,7 +247,13 @@ func veraPDFNumber(raw string) string {
 	case '+':
 		body = raw[1:]
 	}
-	if strings.IndexByte(body, '.') >= 0 {
+	periods := strings.Count(body, ".")
+	// The parser parses the number again, so one that cannot fail to parse is
+	// not parsed here.
+	if periods <= 1 && len(body) > periods && len(body) <= maxPlainNumberLen {
+		return raw
+	}
+	if periods > 0 {
 		if _, err := strconv.ParseFloat(body, 64); err != nil {
 			return sign + veraPDFMaxReal
 		}

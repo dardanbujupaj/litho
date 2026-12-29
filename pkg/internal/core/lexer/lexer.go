@@ -302,6 +302,15 @@ func isDigitlessNumber(s string) bool {
 	return true
 }
 
+// buffer returns l.scratch, emptied. It starts at 32 bytes, which holds nearly
+// every name and string, so that a lexer of one object does not grow it from 8.
+func (l *Lexer) buffer() []byte {
+	if l.scratch == nil {
+		l.scratch = make([]byte, 0, 32)
+	}
+	return l.scratch[:0]
+}
+
 func (l *Lexer) readRegular() (Token, error) {
 	// Keywords and numbers rarely run past 16 bytes, so the run is usually
 	// read without growing the buffer.
@@ -347,7 +356,12 @@ func (l *Lexer) readRegular() (Token, error) {
 		command = l.commands.has(buf)
 	}
 
-	val := l.text(buf)
+	var val string
+	if l.interned == nil {
+		val = keywordText(buf)
+	} else {
+		val = l.text(buf)
+	}
 	if isNumber(val) {
 		return Token{Type: TokenNumber, Value: val}, nil
 	}
@@ -363,6 +377,28 @@ func (l *Lexer) readRegular() (Token, error) {
 		}
 	}
 	return Token{Type: TokenKeyword, Value: val}, nil
+}
+
+// keywordText returns b as a string, with no allocation for the keywords each
+// object of a file body is made of.
+func keywordText(b []byte) string {
+	switch string(b) {
+	case "obj":
+		return "obj"
+	case endobjKeyword:
+		return endobjKeyword
+	case "stream":
+		return "stream"
+	case "endstream":
+		return "endstream"
+	case "true":
+		return "true"
+	case "false":
+		return "false"
+	case "null":
+		return "null"
+	}
+	return string(b)
 }
 
 // endobjKeyword is the keyword [splitNumberEndobj] splits off a number.
@@ -462,7 +498,7 @@ func (l *Lexer) NextToken() (Token, error) {
 
 		switch c {
 		case '/':
-			buf := l.scratch[:0]
+			buf := l.buffer()
 			buf = append(buf, c)
 			for {
 				cc, err := l.reader.ReadByte()
@@ -497,7 +533,7 @@ func (l *Lexer) NextToken() (Token, error) {
 			return Token{Type: TokenName, Value: l.text(buf)}, nil
 
 		case '(':
-			buf := l.scratch[:0]
+			buf := l.buffer()
 			buf = append(buf, c)
 			nesting := 1
 			for {
@@ -550,7 +586,7 @@ func (l *Lexer) NextToken() (Token, error) {
 			}
 			_ = l.reader.UnreadByte() // Guaranteed to succeed: previous ReadByte succeeded on a buffered reader.
 
-			buf := l.scratch[:0]
+			buf := l.buffer()
 			buf = append(buf, c)
 			for {
 				cc, err := l.reader.ReadByte()

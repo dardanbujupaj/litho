@@ -24,7 +24,9 @@ func (l *Lexer) WithInterning() *Lexer {
 // text returns b as a string: the copy the lexer remembers for those bytes,
 // under [Lexer.WithInterning], or a new one.
 func (l *Lexer) text(b []byte) string {
-	if l.interned == nil || len(b) > maxInternedLen {
+	// Go converts a single byte without allocating, so remembering one saves
+	// nothing and would evict a longer text from its slot.
+	if l.interned == nil || len(b) <= 1 || len(b) > maxInternedLen {
 		return string(b)
 	}
 	// FNV-1a.

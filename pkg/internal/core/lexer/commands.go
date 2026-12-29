@@ -6,6 +6,11 @@ package lexer
 // lexers.
 type CommandSet struct {
 	known map[string]struct{}
+	// first marks the bytes a member starts with, and single the members of
+	// one byte. The lexer looks up each prefix of a run: most runs are
+	// numbers, which no command of a content stream starts, and many commands
+	// are one byte. Both are answered without hashing.
+	first, single [256]bool
 	// maxLen is the length of the longest member. No longer run is a member,
 	// so the lexer skips the lookup past it.
 	maxLen int
@@ -25,6 +30,14 @@ func NewCommandSet(words ...string) *CommandSet {
 	for _, w := range words {
 		cs.known[w] = struct{}{}
 		cs.maxLen = max(cs.maxLen, len(w))
+		// The prefixes added below are two bytes or more and start as their
+		// word does, so the words fill both tables.
+		if w != "" {
+			cs.first[w[0]] = true
+		}
+		if len(w) == 1 {
+			cs.single[w[0]] = true
+		}
 	}
 	// The shortest member prefix of a word is always one of the words, since
 	// every prefix added here extends a shorter member, so one pass over the
@@ -45,8 +58,11 @@ func NewCommandSet(words ...string) *CommandSet {
 
 // has reports whether b is a member of cs. A nil set has no member.
 func (cs *CommandSet) has(b []byte) bool {
-	if cs == nil || len(b) > cs.maxLen {
+	if cs == nil || len(b) > cs.maxLen || len(b) > 0 && !cs.first[b[0]] {
 		return false
+	}
+	if len(b) == 1 {
+		return cs.single[b[0]]
 	}
 	_, ok := cs.known[string(b)]
 	return ok
@@ -88,10 +104,11 @@ func (cs *CommandSet) Split(run string) []string {
 func (cs *CommandSet) Command(run []byte) int {
 	command := false
 	for i := range len(run) {
-		if command && !cs.has(run[:i+1]) {
+		member := cs.has(run[:i+1])
+		if command && !member {
 			return i
 		}
-		command = cs.has(run[:i+1])
+		command = member
 	}
 	return len(run)
 }
