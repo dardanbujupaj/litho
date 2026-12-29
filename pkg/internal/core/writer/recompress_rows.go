@@ -231,7 +231,9 @@ func indexedFormByRows(
 	n, width, height int64,
 ) (rowForm, bool, error) {
 	basis, ok := indexedBasisOf(pending, dict)
-	if !ok || n != width*height*rgbComponents {
+	// n must be width x height x rgbComponents, tested by division: the sizes
+	// are the file's, and their product can overflow.
+	if !ok || n%rgbComponents != 0 || n/rgbComponents%height != 0 || n/rgbComponents/height != width {
 		return rowForm{}, false, nil
 	}
 	set := newColorSet()

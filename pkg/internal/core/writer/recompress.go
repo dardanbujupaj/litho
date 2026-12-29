@@ -631,6 +631,11 @@ func samplePredictorLayout(pending map[int]ast.PdfObject, dict ast.PdfDict, widt
 	default:
 		return nil
 	}
+	// A row must fit in the data. Testing that by division also keeps the
+	// product below from overflowing on the sizes the file states.
+	if colors < 1 || width > int64(decodedLen)*8/bpc/colors {
+		return nil
+	}
 	rowBytes := (width*colors*bpc + 7) / 8
 	if rowBytes < 1 || int64(decodedLen)/rowBytes != height || int64(decodedLen)%rowBytes != 0 {
 		return nil
