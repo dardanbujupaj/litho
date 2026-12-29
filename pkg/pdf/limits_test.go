@@ -359,6 +359,35 @@ func TestLimits_RedactNamesTheLimitOfALongAnnotation(t *testing.T) {
 	}
 }
 
+// TestLimits_RedactRefusesAPathPastMaxFormDepth pins that a redaction of a
+// region a path is painted in from a form nested past MaxFormDepth, which the
+// redaction does not read, is refused by its pixel check: the page is drawn
+// deeper than it is read.
+//
+// # Corpus evidence
+//
+//   - verapdf PDF_A-1b__veraPDF_test_suite_6-1-12-t08-pass-c.pdf: a rectangle 33
+//     forms deep, in the region.
+func TestLimits_RedactRefusesAPathPastMaxFormDepth(t *testing.T) {
+	t.Parallel()
+	const forms = 12
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> >>",
+		streamObj("", []byte("/F Do")),
+	}
+	for i := 1; i < forms; i++ {
+		objs = append(objs, streamObj(fmt.Sprintf("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /F %d 0 R >> >>", 5+i), []byte("/F Do")))
+	}
+	objs = append(objs, streamObj("/Type /XObject /Subtype /Form /BBox [0 0 612 792]", []byte("100 100 200 200 re f")))
+	_, err := NewWriter(openLimited(t, limitsPDF(objs...), models.Limits{})).
+		Redact(t.Context(), []models.RedactRegion{{Page: 1, Rect: [4]float64{150, 150, 250, 250}}})
+	if !errors.Is(err, ErrRedactionPixelCheck) {
+		t.Errorf("Redact() = %v, want ErrRedactionPixelCheck", err)
+	}
+}
+
 // TestLimits_PageContentTooLargeReachesTheWriter pins that a Writer operation
 // refusing a page past the page content bound says so with
 // [ErrPageContentTooLarge]: [Writer.Redact], alongside
