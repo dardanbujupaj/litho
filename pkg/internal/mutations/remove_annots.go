@@ -670,7 +670,11 @@ func annotZones(ctx context.Context, doc *document.Document, annotDict ast.PdfDi
 	}
 	rect := heuristics.ZoneFromRect(r)
 	place := annotPlace{reaches: []heuristics.Zone{rect}, sits: []heuristics.Zone{rect}}
-	if ink, path, drawn := annot.SynthesizedBox(ctx, doc, annotDict, rotate); drawn {
+	ink, path, drawn, err := annot.SynthesizedBox(ctx, doc, annotDict, rotate)
+	if err != nil {
+		return annotPlace{}, false
+	}
+	if drawn {
 		place.reaches = append(place.reaches, heuristics.ZoneFromRect([4]float64{ink.Min.X, ink.Min.Y, ink.Max.X, ink.Max.Y}))
 		place.sits = append(place.sits, heuristics.ZoneFromRect([4]float64{path.Min.X, path.Min.Y, path.Max.X, path.Max.Y}))
 	}

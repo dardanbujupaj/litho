@@ -205,8 +205,9 @@ var standardSubtypes = map[ast.PdfName]bool{
 
 // Collect returns, in /Annots order, the appearances a viewer draws for page
 // in the given mode, and the annotations it leaves out. It returns an error
-// only when ctx is done: an unreadable /Annots draws no annotation, as a
-// viewer would still draw the page.
+// only when ctx is done, or when the appearances it synthesises write more
+// content than a page may hold ([limits.ErrPageContentTooLarge]): an unreadable
+// /Annots draws no annotation, as a viewer would still draw the page.
 func Collect(ctx context.Context, doc *document.Document, page *document.Page, opts Options) ([]Appearance, []Skip, error) {
 	if page == nil || page.Dict == nil {
 		return nil, nil, nil
@@ -223,6 +224,7 @@ func Collect(ctx context.Context, doc *document.Document, page *document.Page, o
 	var (
 		out   []Appearance
 		skips []Skip
+		room  = newContentRoom(doc)
 	)
 	for i, elem := range annots {
 		if i%ctxCheckInterval == 0 {
@@ -230,7 +232,10 @@ func Collect(ctx context.Context, doc *document.Document, page *document.Page, o
 				return nil, nil, fmt.Errorf("collecting annotation %d: %w", i, err)
 			}
 		}
-		app, subtype, reason := collectOne(ctx, doc, elem, opts)
+		app, subtype, reason, err := collectOne(ctx, doc, elem, opts, room)
+		if err != nil {
+			return nil, nil, fmt.Errorf("collecting annotation %d: %w", i, err)
+		}
 		if reason != 0 {
 			skips = append(skips, Skip{Index: i, Subtype: subtype, Reason: reason})
 			continue
@@ -246,11 +251,11 @@ func Collect(ctx context.Context, doc *document.Document, page *document.Page, o
 
 // collectOne reads one /Annots element. A non-zero reason means it is left
 // out.
-func collectOne(ctx context.Context, doc *document.Document, elem ast.PdfObject, opts Options) (Appearance, ast.PdfName, Reason) {
+func collectOne(ctx context.Context, doc *document.Document, elem ast.PdfObject, opts Options, room *contentRoom) (Appearance, ast.PdfName, Reason, error) {
 	dict, err := document.ResolveDict(ctx, doc, elem)
 	if err != nil || dict == nil {
 		doc.Logger.Debug("annotation is not a dictionary", slog.Any("err", err))
-		return Appearance{}, "", ReasonMalformed
+		return Appearance{}, "", ReasonMalformed, nil
 	}
 	subtype, err := document.ResolveName(ctx, doc, dict["Subtype"])
 	if err != nil {
@@ -267,14 +272,14 @@ func collectOne(ctx context.Context, doc *document.Document, elem ast.PdfObject,
 		doc.Logger.Debug("unreadable annotation /F, reading it as 0", slog.Any("err", err))
 	}
 	if reason := visibility(ctx, doc, dict, subtype, flags, opts.Mode); reason != 0 {
-		return Appearance{}, subtype, reason
+		return Appearance{}, subtype, reason, nil
 	}
 
 	rect, ok := readRect(ctx, doc, dict["Rect"])
 	if !ok {
 		// /Rect is required for every annotation (ISO 32000-1, 12.5.2,
 		// Table 164): without it there is nowhere to draw.
-		return Appearance{}, subtype, ReasonMalformed
+		return Appearance{}, subtype, ReasonMalformed, nil
 	}
 
 	stream, streamRef, state, ok := normalAppearance(ctx, doc, dict)
@@ -284,17 +289,20 @@ func collectOne(ctx context.Context, doc *document.Document, elem ast.PdfObject,
 		// annotation is drawn as one with no appearance (see
 		// [PlacesAppearance]).
 		if !opts.Synthesize {
-			return Appearance{}, subtype, ReasonBadForm
+			return Appearance{}, subtype, ReasonBadForm, nil
 		}
 		ok = false
 	}
 	if !ok {
 		if !opts.Synthesize {
-			return Appearance{}, subtype, ReasonNoAppearance
+			return Appearance{}, subtype, ReasonNoAppearance, nil
 		}
-		app, ok := synthesize(ctx, doc, dict, subtype, rect)
+		app, ok, err := synthesize(ctx, doc, dict, subtype, rect, room)
+		if err != nil {
+			return Appearance{}, subtype, 0, err
+		}
 		if !ok {
-			return Appearance{}, subtype, ReasonNoAppearance
+			return Appearance{}, subtype, ReasonNoAppearance, nil
 		}
 		app.Ref = refOf(elem)
 		app.Subtype = subtype
@@ -305,7 +313,7 @@ func collectOne(ctx context.Context, doc *document.Document, elem ast.PdfObject,
 		app.NoRotate = flags&FlagNoRotate != 0 || subtype == "Text"
 		app.NoZoom = flags&FlagNoZoom != 0 || subtype == "Text"
 		app.OC = dict["OC"]
-		return app, subtype, 0
+		return app, subtype, 0, nil
 	}
 
 	// An appearance stream is run as a form XObject (12.5.5) whatever its
@@ -338,7 +346,7 @@ func collectOne(ctx context.Context, doc *document.Document, elem ast.PdfObject,
 	// An absent or null /Resources (a null entry is an absent one, 7.3.9)
 	// falls back to the page's; an unreadable one draws with none.
 	app.PageResources = res == nil && err == nil
-	return app, subtype, 0
+	return app, subtype, 0, nil
 }
 
 // visibility applies the annotation flags of ISO 32000-1, 12.5.3, Table 165,

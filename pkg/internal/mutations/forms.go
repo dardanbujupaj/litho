@@ -808,7 +808,7 @@ func flattenPageAnnotations(ctx context.Context, doc *document.Document, alloc *
 		failedWidget ast.PdfObject
 		failed       error
 	)
-	flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
+	if err := flattenPageWidgets(ctx, doc, alloc, page, tags, func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream) {
 		// Only flatten Widget annotations (form fields). Non-widget
 		// annotations (Link, Text, Highlight, ...) are preserved.
 		subtypeObj, _ := document.ResolveName(ctx, doc, annotDict["Subtype"])
@@ -860,7 +860,9 @@ func flattenPageAnnotations(ctx context.Context, doc *document.Document, alloc *
 			apStream = generated
 		}
 		return widgetBaked, apStream
-	})
+	}); err != nil {
+		return err
+	}
 	if failed == nil {
 		return nil
 	}
@@ -968,7 +970,7 @@ func flattenPageWidgets(
 	page *document.Page,
 	tags *flattenTags,
 	decide func(annotObj ast.PdfObject, annotDict ast.PdfDict) (widgetOutcome, ast.PdfStream),
-) {
+) error {
 	// Start from the latest pending version of the page dict so the edit
 	// composes correctly with any prior mutation that has already
 	// rewritten this page, its /Annots included.
@@ -976,11 +978,11 @@ func flattenPageWidgets(
 
 	annotsObj, ok := baseDict["Annots"]
 	if !ok {
-		return
+		return nil
 	}
 	annots, err := resolveArrayAllocFirst(ctx, alloc, doc, annotsObj)
 	if err != nil || annots == nil {
-		return
+		return nil //nolint:nilerr // A page whose /Annots does not read has no widget to flatten.
 	}
 
 	var (
@@ -1054,7 +1056,11 @@ func flattenPageWidgets(
 		baked++
 	}
 	if baked > 0 {
-		xobjectAdditions = append(xobjectAdditions, bakeCoveringAnnotations(ctx, doc, alloc, page, baseDict, entries)...)
+		covering, err := bakeCoveringAnnotations(ctx, doc, alloc, page, baseDict, entries)
+		if err != nil {
+			return err
+		}
+		xobjectAdditions = append(xobjectAdditions, covering...)
 	}
 
 	var (
@@ -1072,7 +1078,7 @@ func flattenPageWidgets(
 
 	// No widgets were flattenable, nothing to write.
 	if len(stampOps) == 0 && len(remainingAnnots) == len(annots) {
-		return
+		return nil
 	}
 
 	newDict := make(ast.PdfDict, len(baseDict)+1)
@@ -1111,6 +1117,7 @@ func flattenPageWidgets(
 	}
 
 	alloc.AllocAt(page.Ref.ObjectNum, newDict)
+	return nil
 }
 
 // flatEntry is one /Annots element as [flattenPageWidgets] leaves it: kept
@@ -1146,13 +1153,12 @@ type flatEntry struct {
 //   - pdfjs issue13003.pdf: a Square annotation listed second spans the text
 //     field, the radio button and the combo box listed after it; flattened,
 //     the square covered all three.
-func bakeCoveringAnnotations(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, page *document.Page, baseDict ast.PdfDict, entries []flatEntry) []stampResource {
+func bakeCoveringAnnotations(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, page *document.Page, baseDict ast.PdfDict, entries []flatEntry) ([]stampResource, error) {
 	view := *page
 	view.Dict = baseDict
 	apps, _, err := annot.Collect(ctx, doc, &view, annot.Options{Synthesize: true})
 	if err != nil {
-		doc.Logger.Debug("collecting the kept annotations during flatten", slog.Any("err", err))
-		return nil
+		return nil, fmt.Errorf("collecting the annotations over form fields: %w", err)
 	}
 	byRef := make(map[int]annot.Appearance, len(apps))
 	for _, a := range apps {
@@ -1208,7 +1214,7 @@ func bakeCoveringAnnotations(ctx context.Context, doc *document.Document, alloc 
 		doc.Logger.Warn("an annotation the form flatten keeps covered a flattened field; its appearance is drawn into the page beneath the field",
 			slog.Int("page_object", page.Ref.ObjectNum), slog.Int("annotation", a.Index), slog.String("subtype", string(a.Subtype)))
 	}
-	return additions
+	return additions, nil
 }
 
 // overlaps reports whether a and b share an area.

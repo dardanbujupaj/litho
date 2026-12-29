@@ -3,6 +3,7 @@ package remediation
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 
@@ -233,6 +234,8 @@ func fixAnnotAppearance(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 //   - A Text annotation whose /Name is none of Table 172's: poppler 26.11.0
 //     draws an icon of its own for names Acrobat adds (Check, Circle, Cross,
 //     Star, RightArrow and others), where the synthesiser draws the Note.
+//   - A drawing longer than the content of a page may be
+//     ([limits.MaxPageContentBytes]).
 //
 // A Line, PolyLine or Ink of border width 0 is drawn as a hairline, and an
 // empty /C strokes black, as poppler 26.11.0 and PDF.js draw them. Where the
@@ -272,7 +275,11 @@ func drawnAppearance(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 	default:
 		return nil, false
 	}
-	app, ok := annot.SynthesizedAppearance(ctx, doc, annotDict)
+	app, ok, err := annot.SynthesizedAppearance(ctx, doc, annotDict)
+	if err != nil {
+		doc.Logger.Debug("annotation left without an appearance", slog.Any("err", err))
+		return nil, true
+	}
 	if !ok {
 		return nil, false
 	}

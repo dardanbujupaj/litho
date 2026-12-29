@@ -19,7 +19,11 @@ func synthBox(t *testing.T, dict string, objs ...string) (geom.Rect, geom.Rect, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return SynthesizedBox(ctx, doc, d, 0)
+	ink, path, ok, err := SynthesizedBox(ctx, doc, d, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ink, path, ok
 }
 
 func rectNear(a geom.Rect, b [4]float64) bool {
@@ -80,7 +84,10 @@ func TestSynthesizedBoxNoRotate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ink, _, ok := SynthesizedBox(ctx, doc, d, rotate)
+		ink, _, ok, err := SynthesizedBox(ctx, doc, d, rotate)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !ok {
 			t.Fatalf("annotation %d: no synthesised box", i)
 		}

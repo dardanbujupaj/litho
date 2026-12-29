@@ -55,10 +55,10 @@ func onePage(pageExtra, annots string, objs ...string) []byte {
 }
 
 // firstPage opens data and returns its first page.
-func firstPage(t testing.TB, data []byte) (context.Context, *document.Document, *document.Page) {
+func firstPage(t testing.TB, data []byte, opts ...document.Option) (context.Context, *document.Document, *document.Page) {
 	t.Helper()
 	ctx := context.Background()
-	doc, err := document.NewDocument(ctx, bytes.NewReader(data), int64(len(data)), nil)
+	doc, err := document.NewDocument(ctx, bytes.NewReader(data), int64(len(data)), nil, opts...)
 	if err != nil {
 		t.Fatalf("NewDocument: %v", err)
 	}
