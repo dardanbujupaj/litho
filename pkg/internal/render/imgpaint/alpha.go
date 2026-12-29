@@ -1,9 +1,10 @@
 package imgpaint
 
 import (
+	"bytes"
 	"fmt"
 	"image"
-	"image/color"
+	"image/draw"
 
 	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -65,8 +66,9 @@ func OwnAlpha(img *image.NRGBA, interpolate bool) *Alpha {
 	out := &Alpha{Width: b.Dx(), Height: b.Dy(), A: make([]uint8, b.Dx()*b.Dy()), Interpolate: interpolate} // fits int: bounds of a decoded NRGBA in memory: 4*w*h <= len(Pix)
 	for y := range out.Height {
 		row := img.Pix[img.PixOffset(b.Min.X, b.Min.Y+y):]
-		for x := range out.Width {
-			out.A[y*out.Width+x] = row[4*x+3]
+		dst := out.A[y*out.Width:][:out.Width]
+		for x := range dst {
+			dst[x] = row[4*x+3]
 		}
 	}
 	return out
@@ -75,19 +77,23 @@ func OwnAlpha(img *image.NRGBA, interpolate bool) *Alpha {
 func greyPlane(img image.Image, interpolate, invert bool) *Alpha {
 	b := img.Bounds()
 	out := &Alpha{Width: b.Dx(), Height: b.Dy(), A: make([]uint8, b.Dx()*b.Dy()), Interpolate: interpolate} // fits int: decoded mask, w*h <= MaxImagePixels (<= MaxInt/4) via DecodeMaskAt
-	g, isGray := img.(*image.Gray)
-	for y := range out.Height {
-		for x := range out.Width {
-			var v uint8
-			if isGray {
-				v = g.Pix[g.PixOffset(b.Min.X+x, b.Min.Y+y)]
-			} else {
-				v = color.GrayModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.Gray).Y
-			}
-			if invert {
-				v = 255 - v
-			}
-			out.A[y*out.Width+x] = v
+	g, ok := img.(*image.Gray)
+	if !ok {
+		// Drawn into out.A itself: the conversion is color.GrayModel's, without
+		// the allocation per sample that calling it through img.At costs.
+		g = &image.Gray{Pix: out.A, Stride: out.Width, Rect: b}
+		draw.Draw(g, b, img, b.Min, draw.Src)
+	}
+	// Capped at its length, so a row past the end of Pix panics.
+	pix := g.Pix[:len(g.Pix):len(g.Pix)]
+	for y, dst := 0, out.A; len(dst) > 0; y, dst = y+1, dst[out.Width:] {
+		row := pix[g.PixOffset(b.Min.X, b.Min.Y+y):][:out.Width]
+		if !invert {
+			copy(dst, row)
+			continue
+		}
+		for x, v := range row {
+			dst[x] = 255 - v
 		}
 	}
 	return out
@@ -114,10 +120,7 @@ func ColorKey(data []byte, width, height, components, bpc int, ranges []int, max
 		return nil, err
 	}
 	rowBytes64 := (int64(width)*int64(components)*int64(bpc) + 7) / 8
-	out := &Alpha{Width: width, Height: height, A: make([]uint8, width*height)} // fits int: width*height <= maxPixels (MaxImagePixels), compared in int64
-	for i := range out.A {
-		out.A[i] = 255
-	}
+	out := &Alpha{Width: width, Height: height, A: bytes.Repeat([]byte{255}, width*height)} // fits int: width*height <= maxPixels (MaxImagePixels), compared in int64
 	rows := min(int64(height), int64(len(data))/rowBytes64)
 	rowBytes := intconv.Clamp(rowBytes64)
 	for y := range intconv.Clamp(rows) {
