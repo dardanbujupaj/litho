@@ -1,6 +1,9 @@
 package ccitt
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // maxFillBits bounds the zero bits of an end-of-line code, fill included:
 // endOfLine takes a run this long, 128 MiB of zeros, for no end-of-line. It is
@@ -65,22 +68,48 @@ func (r *bitReader) more() bool {
 	return one && n < 12
 }
 
-// decode reads one code of t.
-func (r *bitReader) decode(t *tree) (int, error) {
-	n := 0
-	for {
-		b, ok := r.bit()
-		if !ok {
-			return 0, fmt.Errorf("%w: data ends inside a code", ErrMalformed)
+// peek returns the next codeBits bits without reading them, and how many bits
+// from the current position on are data: at least codeBits unless the data ends
+// sooner. The bits past the data are 0.
+func (r *bitReader) peek() (uint32, int) {
+	// The data ends where bit ends it: where int has 32 bits, no byte past
+	// the last one with bit positions is read.
+	data := r.data[:min(len(r.data), math.MaxInt>>3)]
+	i, skip := r.pos>>3, r.pos&7
+	var word uint32 // the three bytes from i on, which hold skip+codeBits bits
+	have := 24 - skip
+	if i < len(data)-2 {
+		word = uint32(data[i])<<16 | uint32(data[i+1])<<8 | uint32(data[i+2])
+	} else {
+		for j := range 3 {
+			word <<= 8
+			if i+j < len(data) {
+				word |= uint32(data[i+j])
+			}
 		}
-		n = int(t.next[n][b])
-		if n < 0 {
-			return 0, fmt.Errorf("%w: invalid code at bit %d", ErrMalformed, r.pos)
-		}
-		if t.leaf[n] {
-			return int(t.value[n]), nil
-		}
+		have = max(8*(len(data)-i)-skip, 0)
 	}
+	return word >> (24 - codeBits - skip) & (1<<codeBits - 1), have
+}
+
+// decode reads one code of t. An error leaves the position after the bit that
+// failed, or at the end of the data.
+func (r *bitReader) decode(t *tree) (int, error) {
+	next, have := r.peek()
+	entry := t[slot(next)]
+	n := int(entry & 0xF)
+	if entry == 0 {
+		n = t.stray(next)
+	}
+	if n > have {
+		r.pos += have
+		return 0, fmt.Errorf("%w: data ends inside a code", ErrMalformed)
+	}
+	r.pos += n
+	if entry == 0 {
+		return 0, fmt.Errorf("%w: invalid code at bit %d", ErrMalformed, r.pos)
+	}
+	return int(entry >> 4), nil
 }
 
 // run reads one run length of the given colour: make-up codes, then the

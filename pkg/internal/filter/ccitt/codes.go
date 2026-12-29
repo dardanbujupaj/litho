@@ -83,39 +83,67 @@ var modeCodes = []code{
 	{"0000001", modeExtension},
 }
 
-// tree is a binary decoding tree over a code table: node i's children are
-// tree.next[i][0] and tree.next[i][1], and a leaf holds its value. Node 0 is
-// the root.
-type tree struct {
-	next  [][2]int32
-	value []int32
-	leaf  []bool
+// No code is longer than codeBits, and only one that starts with codeBits -
+// shortBits zeros, four of them, is longer than shortBits (T.4, Tables 2 to 4).
+const (
+	codeBits  = 13
+	shortBits = 9
+)
+
+// tree is the binary decoding tree of one or more code tables, as a table of
+// where a walk down it ends: an entry holds a code's length in its low four
+// bits and its value above them, or is 0 where no code is. The lower half is
+// found by the first shortBits bits of a code. The upper half holds the codes
+// that start with the four zeros, by the shortBits bits after those.
+type tree [2 << shortBits]uint16
+
+// slot returns where a tree holds the entry for the next codeBits bits.
+func slot(next uint32) uint32 {
+	if next < 1<<shortBits {
+		return 1<<shortBits + next
+	}
+	return next >> (codeBits - shortBits)
 }
 
 // newTree builds the decoding tree of one or more code tables.
 func newTree(tables ...[]code) *tree {
-	t := &tree{next: [][2]int32{{-1, -1}}, value: []int32{0}, leaf: []bool{false}}
+	t := new(tree)
 	for _, table := range tables {
 		for _, c := range table {
-			n := 0
-			for _, b := range c.bits {
-				bit := 0
-				if b == '1' {
-					bit = 1
+			// The code, then every way the bits after it can go.
+			first := uint32(0)
+			for i := range codeBits {
+				first <<= 1
+				if i < len(c.bits) && c.bits[i] == '1' {
+					first |= 1
 				}
-				if t.next[n][bit] < 0 {
-					t.next = append(t.next, [2]int32{-1, -1})
-					t.value = append(t.value, 0)
-					t.leaf = append(t.leaf, false)
-					t.next[n][bit] = int32(len(t.next) - 1) //nolint:gosec // a tree holds at most a few hundred nodes.
-				}
-				n = int(t.next[n][bit])
 			}
-			t.leaf[n] = true
-			t.value[n] = int32(c.value) //nolint:gosec // run lengths and modes are at most 2560.
+			step := uint32(1)
+			if first >= 1<<shortBits {
+				step = 1 << (codeBits - shortBits)
+			}
+			for next := first; next < first+1<<(codeBits-len(c.bits)); next += step {
+				t[slot(next)] = uint16(c.value<<4 | len(c.bits)) //nolint:gosec // run lengths and modes are at most 2560, codes 13 bits.
+			}
 		}
 	}
 	return t
+}
+
+// stray returns how many of the next bits, which are no code, a walk down the
+// tree reads: up to the first one that no code continues with.
+func (t *tree) stray(next uint32) int {
+	for n := 1; ; n++ {
+		size := uint32(1) << (codeBits - n)
+		first := next &^ (size - 1)
+		i := first
+		for i < first+size && t[slot(i)] == 0 {
+			i++
+		}
+		if i == first+size {
+			return n
+		}
+	}
 }
 
 // The decoding trees, built once.

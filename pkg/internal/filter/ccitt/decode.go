@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
@@ -24,6 +25,15 @@ const defaultMaxOutput = limits.DefaultMaxStreamBytes
 
 // ctxRows is how many rows are decoded between checks of the context.
 const ctxRows = 256
+
+// The room made for the output once the first row decodes, from the rows
+// [Params] asks for: at most preallocPerByte bytes for each byte of data,
+// since the file may state far more rows than it holds, and maxPrealloc in
+// all. Neither refuses anything: rows past the room grow the output.
+const (
+	preallocPerByte = 32
+	maxPrealloc     = 8 << 20
+)
 
 // Params are the CCITTFaxDecode parameters of ISO 32000-1, Table 11.
 type Params struct {
@@ -166,6 +176,15 @@ func decode(ctx context.Context, data []byte, p Params, block bool, maxRows int)
 		if !ok {
 			break
 		}
+		if out == nil && p.Rows > 0 {
+			rows := p.Rows
+			if maxRows > 0 {
+				rows = min(rows, maxRows)
+			}
+			// rows*rowBytes is within maxOutput, checked above, and the
+			// whole within maxPrealloc, so it fits int.
+			out = make([]byte, 0, min(int64(rows)*int64(rowBytes), int64(len(data))*preallocPerByte, maxPrealloc))
+		}
 		out = d.render(out)
 	}
 	if block && p.K < 0 {
@@ -224,7 +243,11 @@ func (d *decoder) row() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	d.cur = cancelPairs(d.cur, d.p.Columns)
+	// A change at the right edge is no pixel's. The changes increase, so
+	// there is one of those at most.
+	if n := len(d.cur); n > 0 && d.cur[n-1] >= d.p.Columns {
+		d.cur = d.cur[:n-1]
+	}
 	return true, nil
 }
 
@@ -239,7 +262,7 @@ func (d *decoder) row1D() error {
 		}
 		pos = min(pos+run, d.p.Columns)
 		black = !black
-		d.cur = append(d.cur, pos)
+		d.change(pos)
 	}
 	return nil
 }
@@ -247,14 +270,24 @@ func (d *decoder) row1D() error {
 // row2D decodes a row coded two-dimensionally against d.ref (T.4, 4.2 and
 // T.6, 2.2).
 func (d *decoder) row2D() error {
-	ref := append(d.ref, d.p.Columns, d.p.Columns) //nolint:gocritic // the sentinels are needed on a copy only while coding this row.
+	// The two sentinels go into d.ref itself, so that it keeps the room it
+	// grew for them: row empties it before it is filled again.
+	d.ref = append(d.ref, d.p.Columns, d.p.Columns)
+	ref := d.ref
 	a0, black := -1, false
+	// Every element of ref before i is at or left of a0, which never moves
+	// left inside a row, so each code's search goes on from the last one's:
+	// starting over costs the square of the changes of a row.
+	i := 0
 	for a0 < d.p.Columns {
 		mode, err := d.r.decode(modeTree)
 		if err != nil {
 			return err
 		}
-		b1, b2 := changes(ref, a0, black)
+		for i < len(ref)-2 && ref[i] <= a0 {
+			i++
+		}
+		b1, b2 := changes(ref, i, black)
 		switch mode {
 		case modePass:
 			a0 = b2
@@ -269,7 +302,8 @@ func (d *decoder) row2D() error {
 			}
 			a1 := min(max(a0, 0)+first, d.p.Columns)
 			a2 := min(a1+second, d.p.Columns)
-			d.cur = append(d.cur, a1, a2)
+			d.change(a1)
+			d.change(a2)
 			a0 = a2
 		case modeExtension:
 			return fmt.Errorf("%w: uncompressed mode", ErrUnsupported)
@@ -278,7 +312,7 @@ func (d *decoder) row2D() error {
 			if a1 < a0 || a1 < 0 || a1 > d.p.Columns {
 				return fmt.Errorf("%w: vertical mode reaches column %d from %d", ErrMalformed, a1, a0)
 			}
-			d.cur = append(d.cur, a1)
+			d.change(a1)
 			a0, black = a1, !black
 		}
 	}
@@ -286,7 +320,7 @@ func (d *decoder) row2D() error {
 }
 
 // verticalOffset is a1 - b1 for each vertical mode.
-var verticalOffset = map[int]int{
+var verticalOffset = [...]int{
 	modeV0: 0, modeVR1: 1, modeVR2: 2, modeVR3: 3,
 	modeVL1: -1, modeVL2: -2, modeVL3: -3,
 }
@@ -294,12 +328,9 @@ var verticalOffset = map[int]int{
 // changes returns b1, the first changing element of ref right of a0 whose
 // colour is the opposite of a0's, and b2, the next one (T.4, 4.2.1.3.1). ref
 // holds the changes to black at even indices and to white at odd ones, and
-// ends with two sentinels at the row's width.
-func changes(ref []int, a0 int, black bool) (int, int) {
-	i := 0
-	for i < len(ref)-2 && ref[i] <= a0 {
-		i++
-	}
+// ends with two sentinels at the row's width. i is the index of the first
+// element right of a0, or of the first sentinel.
+func changes(ref []int, i int, black bool) (int, int) {
 	// A change to black is the opposite of white, at an even index.
 	if (i%2 == 1) != black {
 		i++
@@ -308,22 +339,16 @@ func changes(ref []int, a0 int, black bool) (int, int) {
 	return ref[i], ref[i+1]
 }
 
-// cancelPairs removes changes that coincide in pairs, since a run of no
-// pixels changes nothing and the next row's changing elements must not see it,
-// and the changes at the right edge, which are no pixel's.
-func cancelPairs(cs []int, columns int) []int {
-	out := cs[:0]
-	for _, c := range cs {
-		if n := len(out); n > 0 && out[n-1] == c {
-			out = out[:n-1]
-			continue
-		}
-		out = append(out, c)
+// change adds the changing element at column c to d.cur. Two at one column
+// are a run of no pixels, which changes nothing and which the next row's
+// changing elements must not see, so they cancel as they come: however many
+// runs of no pixels the data codes, d.cur holds Columns+1 elements at most.
+func (d *decoder) change(c int) {
+	if n := len(d.cur); n > 0 && d.cur[n-1] == c {
+		d.cur = d.cur[:n-1]
+		return
 	}
-	for len(out) > 0 && out[len(out)-1] >= columns {
-		out = out[:len(out)-1]
-	}
-	return out
+	d.cur = append(d.cur, c)
 }
 
 // render appends the pixels of d.cur to out as one packed row. The bits past
@@ -335,21 +360,37 @@ func (d *decoder) render(out []byte) []byte {
 	if d.p.BlackIs1 {
 		white = 0
 	}
-	for range rowBytes {
-		out = append(out, white)
-	}
+	out = slices.Grow(out, rowBytes)[:start+rowBytes]
 	row := out[start:]
+	row[0] = white
+	for n := 1; n < len(row); n *= 2 {
+		copy(row[n:], row[:n])
+	}
 	for i := 0; i < len(d.cur); i += 2 {
 		to := d.p.Columns
 		if i+1 < len(d.cur) {
 			to = d.cur[i+1]
 		}
-		for x := d.cur[i]; x < to; x++ {
-			row[x>>3] ^= 0x80 >> (x & 7)
-		}
+		flip(row, d.cur[i], to)
 	}
 	if pad := d.p.Columns % 8; pad != 0 {
 		row[rowBytes-1] &= 0xFF << (8 - pad)
 	}
 	return out
+}
+
+// flip inverts the pixels from column from up to column to, which is above
+// from, the whole bytes between the ends at once.
+func flip(row []byte, from, to int) {
+	first, last := from>>3, (to-1)>>3
+	head, tail := byte(0xFF)>>(from&7), byte(0xFF)<<(7-(to-1)&7)
+	if first == last {
+		row[first] ^= head & tail
+		return
+	}
+	row[first] ^= head
+	for i := first + 1; i < last; i++ {
+		row[i] = ^row[i]
+	}
+	row[last] ^= tail
 }
