@@ -21,11 +21,10 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxMergedAttachments caps the files [models.EmailAttachmentsMerged]
-// converts: an email of more fails with [ErrConvertInputTooLarge], where the
-// PDF would miss the pages of the others. Anti-DoS guard, not spec-mandated:
-// each is a conversion under the full budgets of its own.
-const maxMergedAttachments = 100
+// mergedFileBytes is what merging holds for each file of an email, whatever its
+// pages: its document, open until the last is written, and the copy the merge
+// reads.
+const mergedFileBytes = 64 << 10
 
 // FromEML returns the conversion of src, an email in the Internet message
 // format (RFC 5322 and MIME, RFC 2045 to 2049): the .eml file a mail
@@ -192,8 +191,8 @@ type emailFile struct {
 	kind convertKind
 	// isPDF is a file that is a PDF, taken as it is.
 	isPDF bool
-	// data holds the file, and its pages once pdf is set.
-	data, pdf *os.File
+	// data is the file, and pdf its pages.
+	data, pdf *io.SectionReader
 	// why is why it does not print, "" for a file that does.
 	why string
 	// keep attaches it to the PDF beside its pages.
@@ -206,32 +205,42 @@ type notMergedError string
 
 func (e notMergedError) Error() string { return string(e) }
 
-// tempFiles are the temporary files of a merged email.
-type tempFiles struct {
-	dir    string
-	files  []*os.File
+// mailSpool holds what the steps of a merged email hand on, one after the
+// other in one temporary file: an email may carry more files than a process
+// may open.
+type mailSpool struct {
+	file   *os.File
+	size   int64
 	source *office.Source // the email
 }
 
-func (t *tempFiles) create() (*os.File, error) {
-	f, err := os.CreateTemp(t.dir, "litho-email-*")
+func newMailSpool(dir string) (*mailSpool, error) {
+	f, err := os.CreateTemp(dir, "litho-email-*")
 	if err != nil {
 		return nil, err
 	}
-	t.files = append(t.files, f)
-	return f, nil
+	return &mailSpool{file: f}, nil
 }
 
-// close closes and removes the files.
-func (t *tempFiles) close() error {
-	errs := make([]error, 0, 2*len(t.files)+1)
-	if t.source != nil {
-		errs = append(errs, t.source.Close())
+// Write appends p.
+func (s *mailSpool) Write(p []byte) (int, error) {
+	n, err := s.file.WriteAt(p, s.size)
+	s.size += int64(n)
+	return n, err
+}
+
+// since returns what was written from start on.
+func (s *mailSpool) since(start int64) *io.SectionReader {
+	return io.NewSectionReader(s.file, start, s.size-start)
+}
+
+// close closes the email, and closes and removes the file.
+func (s *mailSpool) close() error {
+	var err error
+	if s.source != nil {
+		err = s.source.Close()
 	}
-	for _, f := range t.files {
-		errs = append(errs, f.Close(), os.Remove(f.Name()))
-	}
-	return errors.Join(errs...)
+	return errors.Join(err, s.file.Close(), os.Remove(s.file.Name()))
 }
 
 // convertMerged converts an email and the files it carries, each on its own
@@ -248,9 +257,12 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 		o.logger = slog.New(slog.DiscardHandler)
 	}
 	budget := limits.WithDefaults(o.limits)
-	temps := &tempFiles{dir: o.tempDir}
+	spool, err := newMailSpool(o.tempDir)
+	if err != nil {
+		return nil, fmt.Errorf("converting %s: %w", name, err)
+	}
 	defer func() {
-		if err := temps.close(); err != nil {
+		if err := spool.close(); err != nil {
 			o.logger.Debug("convert: removing the files of an email failed", slog.Any("error", err))
 		}
 	}()
@@ -259,12 +271,12 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 	if err != nil {
 		return nil, fmt.Errorf("converting %s: %w", name, err)
 	}
-	temps.source = source
+	spool.source = source
 	o.emailSource = source
 	if pool := limits.PoolFrom(ctx); pool != nil {
 		o.lease = pool.Conversion(ctx)
 	}
-	title, files, err := c.spoolFiles(ctx, &o, budget, temps)
+	title, files, err := c.spoolFiles(ctx, &o, budget, spool)
 	if err != nil {
 		return nil, fmt.Errorf("converting %s: %w", name, err)
 	}
@@ -275,7 +287,7 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 		if f.why != "" {
 			continue
 		}
-		if err := f.convert(ctx, o, env, room, temps); err != nil {
+		if err := f.convert(ctx, o, env, room, spool); err != nil {
 			if errors.Is(err, ErrConvertTooManyPages) {
 				return nil, fmt.Errorf("converting %s: %w", name, limits.TooManyPages(budget.MaxConvertPages))
 			}
@@ -296,13 +308,10 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 	message.emailKeep = func(n int) bool { return files[n].why != "" || files[n].keep }
 	message.limits = budget
 	message.limits.MaxConvertPages = room + 1
-	first, err := temps.create()
-	if err != nil {
-		return nil, fmt.Errorf("converting %s: %w", name, err)
-	}
+	start := spool.size
 	// The reader is not read: it says that the step can start again.
 	again := io.NewSectionReader(source, 0, source.Size())
-	report, err := newConversion(c.kind, again, message).attempt(ctx, first, message, version)
+	report, err := newConversion(c.kind, again, message).attempt(ctx, spool, message, version)
 	if errors.Is(err, ErrConvertTooManyPages) {
 		// Its limit was what the files left of the email's.
 		err = fmt.Errorf("converting %s: %w", name, limits.TooManyPages(budget.MaxConvertPages))
@@ -311,7 +320,7 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 		return nil, err
 	}
 
-	parts, labels := []*os.File{first}, []string{title}
+	parts, labels := []*io.SectionReader{spool.since(start)}, []string{title}
 	for _, f := range files {
 		if f.why != "" {
 			w := emailconv.NotPrinted(f.name, true, f.why)
@@ -331,14 +340,11 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 	if err != nil {
 		return nil, fmt.Errorf("converting %s: %w", name, err)
 	}
-	whole, err := temps.create()
-	if err != nil {
-		return nil, fmt.Errorf("converting %s: %w", name, err)
-	}
-	if err := mergeFiles(ctx, parts, labels, whole, &o, version); err != nil {
+	start = spool.size
+	if err := mergeFiles(ctx, parts, labels, spool, &o, version); err != nil {
 		return nil, fmt.Errorf("converting %s: merging its attachments: %w", name, err)
 	}
-	if err := writePages(ctx, whole, pages, dst, &o, version); err != nil {
+	if err := writePages(ctx, spool.since(start), pages, dst, &o, version); err != nil {
 		return nil, fmt.Errorf("converting %s: selecting pages: %w", name, err)
 	}
 	report.Pages = len(pages)
@@ -353,7 +359,7 @@ func (c *Conversion) convertMerged(ctx context.Context, dst io.Writer, o convert
 // writePages writes the pages of the PDF f to dst, in their order: a link to
 // another page is dropped, and a bookmark on one replaced by those under it
 // ([WithPageRanges]).
-func writePages(ctx context.Context, f *os.File, pages []int, dst io.Writer, o *convertConfig, version typeset.Version) error {
+func writePages(ctx context.Context, f *io.SectionReader, pages []int, dst io.Writer, o *convertConfig, version typeset.Version) error {
 	r, err := openTemp(ctx, f, o)
 	if err != nil {
 		return err
@@ -392,7 +398,7 @@ func (o *convertConfig) forAttachment(name string, maxPages int) convertConfig {
 
 // spoolFiles reads the email in o.emailSource and writes each of its files that
 // may print to a temporary file. title is the message's.
-func (c *Conversion) spoolFiles(ctx context.Context, o *convertConfig, budget models.Limits, temps *tempFiles) (title string, files []emailFile, err error) {
+func (c *Conversion) spoolFiles(ctx context.Context, o *convertConfig, budget models.Limits, spool *mailSpool) (title string, files []emailFile, err error) {
 	ctx, mem, end := limits.WithBudget(ctx, budget)
 	defer end()
 	if o.lease != nil {
@@ -406,17 +412,7 @@ func (c *Conversion) spoolFiles(ctx context.Context, o *convertConfig, budget mo
 		return "", nil, err
 	}
 	defer func() { err = errors.Join(err, closeMail()) }()
-	attached := emailconv.Files(m)
-	merged := 0
-	for _, a := range attached {
-		if _, _, known := attachmentKind(a); known && a.Encrypted == "" {
-			merged++
-		}
-	}
-	if merged > maxMergedAttachments {
-		return "", nil, fmt.Errorf("%w: more than %d attachments to print", limits.ErrInputTooLarge, maxMergedAttachments)
-	}
-	for _, a := range attached {
+	for _, a := range emailconv.Files(m) {
 		f := emailFile{name: a.Name}
 		var known bool
 		f.kind, f.isPDF, known = attachmentKind(a)
@@ -426,19 +422,15 @@ func (c *Conversion) spoolFiles(ctx context.Context, o *convertConfig, budget mo
 		case !known:
 			f.why = "its format is not one litho converts"
 		default:
-			if f.data, err = temps.create(); err != nil {
-				return "", nil, err
-			}
 			data, err := a.Open(ctx)
 			if err != nil {
 				return "", nil, err
 			}
-			if _, err := io.Copy(f.data, data); err != nil {
+			start := spool.size
+			if _, err := io.Copy(spool, data); err != nil {
 				return "", nil, err
 			}
-			if _, err := f.data.Seek(0, io.SeekStart); err != nil {
-				return "", nil, err
-			}
+			f.data = spool.since(start)
 			// A PDF is often sent under a type or a name of no meaning.
 			head := make([]byte, len("%PDF-"))
 			if n, _ := f.data.ReadAt(head, 0); string(head[:n]) == "%PDF-" {
@@ -466,21 +458,19 @@ func attachmentKind(a email.Attachment) (kind convertKind, isPDF, known bool) {
 
 // convert makes the pages of f, at most maxPages, under the options o of
 // the email.
-func (f *emailFile) convert(ctx context.Context, o convertConfig, env convertEnv, maxPages int, temps *tempFiles) error {
+func (f *emailFile) convert(ctx context.Context, o convertConfig, env convertEnv, maxPages int, spool *mailSpool) error {
 	if maxPages <= 0 {
 		return ErrConvertTooManyPages
 	}
 	if f.isPDF {
 		return f.take(ctx, &o, maxPages)
 	}
-	pdf, err := temps.create()
+	start := spool.size
+	report, err := newConversion(f.kind, f.data, o.forAttachment(f.name, maxPages)).run(ctx, spool, env)
 	if err != nil {
 		return err
 	}
-	if f.report, err = newConversion(f.kind, f.data, o.forAttachment(f.name, maxPages)).run(ctx, pdf, env); err != nil {
-		return err
-	}
-	f.pdf = pdf
+	f.pdf, f.report = spool.since(start), report
 	return nil
 }
 
@@ -548,17 +538,18 @@ func addWarning(report *models.ConvertReport, w models.ConvertWarning) {
 }
 
 // openTemp opens the PDF f holds.
-func openTemp(ctx context.Context, f *os.File, o *convertConfig) (*Reader, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	return Open(ctx, f, info.Size(), WithLimits(o.limits), WithLogger(o.logger))
+func openTemp(ctx context.Context, f *io.SectionReader, o *convertConfig) (*Reader, error) {
+	return Open(ctx, f, f.Size(), WithLimits(o.limits), WithLogger(o.logger))
 }
 
 // mergeFiles merges the PDF files into dst, each under a bookmark of its
 // label.
-func mergeFiles(ctx context.Context, files []*os.File, labels []string, dst io.Writer, o *convertConfig, version typeset.Version) error {
+func mergeFiles(ctx context.Context, files []*io.SectionReader, labels []string, dst io.Writer, o *convertConfig, version typeset.Version) error {
+	_, mem, end := limits.WithBudget(ctx, limits.WithDefaults(o.limits))
+	defer end()
+	if err := mem.Charge(int64(len(files))*mergedFileBytes, "files to merge"); err != nil {
+		return err
+	}
 	readers := make([]*Reader, 0, len(files))
 	for _, f := range files {
 		r, err := openTemp(ctx, f, o)
@@ -574,7 +565,5 @@ func mergeFiles(ctx context.Context, files []*os.File, labels []string, dst io.W
 		bookmarks = BookmarkOptions{Handling: models.BookmarkNone}
 	}
 	opts := append(mergeOptions(o, version), WithBookmarks(bookmarks))
-	_, mem, end := limits.WithBudget(ctx, limits.WithDefaults(o.limits))
-	defer end()
 	return Merge(ctx, readers, mem.LimitOutput(dst), opts...)
 }

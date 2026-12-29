@@ -308,7 +308,7 @@ func showMarks(marks []models.Bookmark) string {
 
 // TestFromEML_MergedLimits checks that a merged email and its files share
 // the page cap, that one past it fails, whichever of them passes it, and
-// that so does one of more files than the most it prints.
+// that the pages alone bound how many files it takes.
 func TestFromEML_MergedLimits(t *testing.T) {
 	t.Parallel()
 	fonts := WithConvertFontDirs(convertFontDir(t))
@@ -317,10 +317,10 @@ func TestFromEML_MergedLimits(t *testing.T) {
 	}
 	long := "Content-Type: text/html\n\n<p style='break-after:page'>a<p style='break-after:page'>b<p>c"
 	merged := []string{"\nMessage"}
-	for i := range maxMergedAttachments {
+	for i := range 250 {
 		merged = append(merged, file(fmt.Sprintf("f%d.txt", i), "x"))
 	}
-	// The message prints the names of a hundred files on three pages.
+	// The message prints the names of the files on six pages.
 	for name, tc := range map[string]struct {
 		parts []string
 		most  int
@@ -331,9 +331,8 @@ func TestFromEML_MergedLimits(t *testing.T) {
 		"the last file past them":       {[]string{"\nMessage", file("a.txt", "one\ftwo"), file("b.txt", "one\ftwo")}, 4, 0, ErrConvertTooManyPages},
 		"no page left for a file":       {[]string{"\nMessage", file("a.txt", "one")}, 1, 0, ErrConvertTooManyPages},
 		"the message past what is left": {[]string{long, file("a.txt", "one\ftwo")}, 4, 0, ErrConvertTooManyPages},
-		"as many files":                 {merged, 0, maxMergedAttachments + 3, nil},
-		"one file more":                 {append(slices.Clone(merged), file("z.txt", "x")), 0, 0, ErrConvertInputTooLarge},
-		"one file more that is none":    {append(slices.Clone(merged), "Content-Type: application/zip; name=z.zip\n\nx"), 0, maxMergedAttachments + 3, nil},
+		"many files":                    {merged, 0, 256, nil},
+		"more files than pages":         {merged, 200, 0, ErrConvertTooManyPages},
 	} {
 		var out bytes.Buffer
 		rep, err := FromEML(strings.NewReader(emailOf(tc.parts...)), fonts,
@@ -363,6 +362,10 @@ func TestFromEML_MergedFilePastALimit(t *testing.T) {
 	if err := png.Encode(&big, image.NewGray(image.Rect(0, 0, 64, 64))); err != nil {
 		t.Fatal(err)
 	}
+	many := []string{"\nMessage"}
+	for range 400 {
+		many = append(many, "Content-Type: text/plain; name=a.txt\nContent-Disposition: attachment\n\nx")
+	}
 	picture := "Content-Transfer-Encoding: base64\nContent-Type: image/png; name=a.png\nContent-Disposition: attachment\n\n" + base64.StdEncoding.EncodeToString(big.Bytes())
 	for name, tc := range map[string]struct {
 		src    string
@@ -370,11 +373,13 @@ func TestFromEML_MergedFilePastALimit(t *testing.T) {
 		opts   []EmailOption
 		field  string
 		want   error
+		names  string
 	}{
-		"text":           {file("a.txt", strings.Repeat("x", 4096)), models.Limits{MaxConvertInputBytes: 1024}, nil, "MaxConvertInputBytes", ErrConvertInputTooLarge},
-		"memory":         {file("a.txt", strings.Repeat("some words of a file\n", 40_000)), models.Limits{MaxConvertMemoryBytes: 8 << 20}, nil, "MaxConvertMemoryBytes", ErrConvertMemoryBudget},
-		"strict picture": {emailOf("\nMessage", picture), models.Limits{MaxImagePixels: 1000}, []EmailOption{WithStrictLimits()}, "MaxImagePixels", ErrImageTooLarge},
-		"damaged":        {file("a.docx", "x"), models.Limits{}, nil, "", nil},
+		"text":           {file("a.txt", strings.Repeat("x", 4096)), models.Limits{MaxConvertInputBytes: 1024}, nil, "MaxConvertInputBytes", ErrConvertInputTooLarge, `attachment "a.txt"`},
+		"memory":         {file("a.txt", strings.Repeat("some words of a file\n", 40_000)), models.Limits{MaxConvertMemoryBytes: 8 << 20}, nil, "MaxConvertMemoryBytes", ErrConvertMemoryBudget, `attachment "a.txt"`},
+		"strict picture": {emailOf("\nMessage", picture), models.Limits{MaxImagePixels: 1000}, []EmailOption{WithStrictLimits()}, "MaxImagePixels", ErrImageTooLarge, `attachment "a.png"`},
+		"many files":     {emailOf(many...), models.Limits{MaxConvertMemoryBytes: 24 << 20}, nil, "MaxConvertMemoryBytes", ErrConvertMemoryBudget, "files to merge"},
+		"damaged":        {file("a.docx", "x"), models.Limits{}, nil, "", nil, ""},
 	} {
 		opts := append([]EmailOption{fonts, WithEmailAttachments(models.EmailAttachmentsMerged), WithConvertLimits(tc.limits)}, tc.opts...)
 		var out bytes.Buffer
@@ -390,7 +395,7 @@ func TestFromEML_MergedFilePastALimit(t *testing.T) {
 			continue
 		}
 		var limit *LimitError
-		if !errors.As(err, &limit) || limit.Field != tc.field || !strings.Contains(err.Error(), `attachment "a.`) || out.Len() != 0 {
+		if !errors.As(err, &limit) || limit.Field != tc.field || !strings.Contains(err.Error(), tc.names) || out.Len() != 0 {
 			t.Errorf("%s: %v with %d bytes written, want the file and %s", name, err, out.Len(), tc.field)
 		}
 	}

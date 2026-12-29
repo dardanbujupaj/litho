@@ -1812,16 +1812,16 @@ func WithHandouts(slidesPerPage int) PresentationOption {
 // [WithConvertLimits] fails the conversion with the error of that limit, which
 // names the file: the PDF would miss its pages. So does, with
 // [ErrConvertTooManyPages], an email whose pages and those of its files
-// together pass [models.Limits.MaxConvertPages], and, with
-// [ErrConvertInputTooLarge], one of more than 100 files to convert. They are
-// converted one after the other, each within the memory limit on its own and
-// the last one's memory given back before the next begins, from and to
-// temporary files ([WithConvertTempDir]): the whole peaks as its most expensive
-// file does, takes the time of all of them, and is one conversion to a
-// [MemoryPool]. [WithPageRanges] selects among the pages of them all. A file
-// that lacks a resource [WithRequiredResources] asks for fails the conversion
-// too. A PDF of a later version than [WithConvertVersion] names raises the
-// version of the whole to its own.
+// together pass [models.Limits.MaxConvertPages], which bounds how many files it
+// may merge. They are converted one after the other, each within the memory
+// limit on its own and the last one's memory given back before the next begins,
+// from and to temporary files ([WithConvertTempDir]): the whole peaks as its
+// most expensive file does, or as merging them does, 64 KiB a file, takes the
+// time of all of them, and is one conversion to a [MemoryPool].
+// [WithPageRanges] selects among the pages of them all. A file that lacks a
+// resource [WithRequiredResources] asks for fails the conversion too. A PDF of
+// a later version than [WithConvertVersion] names raises the version of the
+// whole to its own.
 //
 // [Writer.RemediatePDFA] removes the attached files its profile forbids, and
 // names each in [models.RemediationReport.Fixed]: PDF/A-1 all of them, PDF/A-2
