@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -35,8 +36,9 @@ import (
 // ([dct.NewRowDecoder]), whose codecs hold the whole image; a JPEG image
 // within the image budget; an image with a colour key /Mask or a soft mask with a
 // /Matte, read against the image's own samples; a colour space litho cannot
-// describe; rows past the stream budget. Short data reads as the decoder
-// reads it: a sample it lacks is zero.
+// describe; rows past the stream budget; more samples in a box than a 64-bit
+// sum holds. Short data reads as the decoder reads it: a sample it lacks is
+// zero.
 func ReduceImageAt(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cols, rows int, maxPixels int64) (ast.PdfStream, bool, error) {
 	dict := stream.Dict
 	width, err := resolveInt(ctx, doc, dict, "Width")
@@ -56,7 +58,8 @@ func ReduceImageAt(ctx context.Context, doc *document.Document, name ast.PdfName
 		return stream, false, fmt.Errorf("%w: image %q of %dx%d %s", ErrImageTooLarge, string(name), width, height, why)
 	}
 	codec := imageFilterName(ctx, doc, dict)
-	if codec == "JPXDecode" || codec == "DCTDecode" && int64(width)*int64(height) <= lim.MaxImagePixels {
+	// By division: width x height can pass int64.
+	if codec == "JPXDecode" || codec == "DCTDecode" && int64(width) <= lim.MaxImagePixels/int64(height) {
 		return refuse("is a " + codec + " image")
 	}
 	if key, err := document.ResolveObject(ctx, doc, dict["Mask"]); err == nil {
@@ -97,7 +100,10 @@ func ReduceImageAt(ctx context.Context, doc *document.Document, name ast.PdfName
 		// 8.6.6.3 no 16-bit Indexed image.
 		return refuse(fmt.Sprintf("has %d bits a component", bpc))
 	}
-	rowBytes := (int64(width)*int64(n)*int64(bpc) + 7) / 8
+	// A width past this overflows the product below, and its rows are past any
+	// stream budget: it saturates here.
+	samples := min(int64(width), math.MaxInt64/16/int64(n))
+	rowBytes := (samples*int64(n)*int64(bpc) + 7) / 8 // fits int64: bpc <= 16, checked above
 	// The stream budget bounds what one row may hold: a row past it cannot
 	// be decoded whole.
 	if rowBytes > lim.MaxStreamBytes {
@@ -106,6 +112,9 @@ func ReduceImageAt(ctx context.Context, doc *document.Document, name ast.PdfName
 	// The reduced samples stay within the stream budget too, as the samples
 	// of an image within the image budget do.
 	kx, ky := maskGrid(width, height, cols, rows, min(maxPixels, lim.MaxStreamBytes/int64(n)))
+	if int64(ky) > maxBoxSamples/int64(kx) {
+		return refuse(fmt.Sprintf("has boxes of %dx%d samples", kx, ky))
+	}
 	rw, rh := ceilDiv(width, kx), ceilDiv(height, ky)
 
 	out := make([]byte, rw*rh*n) // fits int: at most MaxStreamBytes, by the grid
@@ -113,7 +122,7 @@ func ReduceImageAt(ctx context.Context, doc *document.Document, name ast.PdfName
 	flush := func(ry int) {
 		bh := min(ky, height-ry*ky) // ry < ceil(height/ky), so 1 to ky rows (fits int: ry = y/ky, so ry*ky <= y < height)
 		for rx := range rw {
-			cn := uint64(min(kx, width-rx*kx) * bh) //nolint:gosec // at most kx x ky, positive
+			cn := uint64(min(kx, width-rx*kx)) * uint64(bh) //nolint:gosec // 1 to kx columns and 1 to ky rows, both positive
 			for k := range n {
 				i := rx*n + k
 				if !indexed {

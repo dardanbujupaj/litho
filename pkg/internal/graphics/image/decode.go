@@ -68,7 +68,8 @@ func validateImageDimensions(width, height int, maxPixels int64) error {
 	if width <= 0 || height <= 0 {
 		return fmt.Errorf("invalid image dimensions: %dx%d", width, height)
 	}
-	if int64(width)*int64(height) > maxPixels {
+	// By division: width x height can pass int64 and wrap under the budget.
+	if int64(width) > maxPixels/int64(height) {
 		return fmt.Errorf("%w: %dx%d is more than %d pixels", ErrImageTooLarge, width, height, maxPixels)
 	}
 	return nil
