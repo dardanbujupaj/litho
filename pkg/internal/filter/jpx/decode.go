@@ -295,19 +295,24 @@ func inverseMCT(cs *codestream, d *tileDecoder) error {
 	}
 	rev := d.comps[0].style.reversible
 	p0, p1, p2 := &d.comps[0].coeffs, &d.comps[1].coeffs, &d.comps[2].coeffs
+	// The three planes are cut to one length, so that the loops check no index.
 	if rev {
-		for i := range p0.ints {
-			y0, y1, y2 := p0.ints[i], p1.ints[i], p2.ints[i]
+		c0 := p0.ints
+		c1, c2 := p1.ints[:len(c0)], p2.ints[:len(c0)]
+		for i, y0 := range c0 {
+			y1, y2 := c1[i], c2[i]
 			i1 := y0 - (y2+y1)>>2
-			p0.ints[i], p1.ints[i], p2.ints[i] = y2+i1, i1, y1+i1
+			c0[i], c1[i], c2[i] = y2+i1, i1, y1+i1
 		}
 		return nil
 	}
-	for i := range p0.floats {
-		y0, y1, y2 := p0.floats[i], p1.floats[i], p2.floats[i]
-		p0.floats[i] = y0 + float32(1.402*y2)
-		p1.floats[i] = y0 - float32(0.34413*y1) - float32(0.71414*y2)
-		p2.floats[i] = y0 + float32(1.772*y1)
+	c0 := p0.floats
+	c1, c2 := p1.floats[:len(c0)], p2.floats[:len(c0)]
+	for i, y0 := range c0 {
+		y1, y2 := c1[i], c2[i]
+		c0[i] = y0 + float32(1.402*y2)
+		c1[i] = y0 - float32(0.34413*y1) - float32(0.71414*y2)
+		c2[i] = y0 + float32(1.772*y1)
 	}
 	return nil
 }
