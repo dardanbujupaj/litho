@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 )
 
@@ -38,4 +39,20 @@ func TestColorTransform_CancelledReadIsNotKept(t *testing.T) {
 			wantPixels(t, ctx, doc, page, grey25)
 		})
 	}
+}
+
+// TestColorTransform_NegativeReferenceLeavesTheDeviceSpaces pins that an
+// ICCBased space naming an object no file can hold does not stand, in the
+// document's cache, for the profile a device space is read through.
+func TestColorTransform_NegativeReferenceLeavesTheDeviceSpaces(t *testing.T) {
+	t.Parallel()
+
+	ctx, doc, page := contextPDF(t, pdfContext{resources: "/ColorSpace << /CS0 [/ICCBased -1 0 R] >>"},
+		"/DeviceCMYK", "", 1, []byte{255, 0, 0, 0})
+	spaces, err := document.ResolveDict(ctx, doc, page.Resources["ColorSpace"])
+	if err != nil {
+		t.Fatalf("ResolveDict: %v", err)
+	}
+	colorTransform(ctx, doc, spaces["CS0"], "DeviceRGB", 3, icc.RelativeColorimetric, pageColorContext(page))
+	wantPixels(t, ctx, doc, page, cyan)
 }

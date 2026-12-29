@@ -22,7 +22,7 @@ const maxICCProfileBytes = 16 << 20
 // deviceCMYKKey, deviceRGBKey and deviceGrayKey key the colour cache entries
 // for the profiles the device spaces are read in, whichever of the document,
 // the caller or litho supplies them. The keys are negative to stay apart from
-// profile streams, whose object numbers are positive in a well-formed file.
+// profile streams, which are kept by a positive object number alone.
 const (
 	deviceCMYKKey = -1
 	deviceRGBKey  = -2
@@ -316,8 +316,11 @@ func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfOb
 		}
 		return t
 	}
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
+	ref, cacheable := obj.(ast.PdfIndirectRef)
+	// A reference to an object no file can hold would be kept under the key of
+	// a device space ([deviceCMYKKey]).
+	cacheable = cacheable && ref.ObjectNum > 0
+	if cacheable {
 		if v, ok := doc.CachedColorTransform(ref.ObjectNum, int(intent)); ok {
 			t, _ := v.(*icc.Transform) // a nil entry records a profile that could not be used
 			return matching(t)
@@ -327,7 +330,7 @@ func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfOb
 	if err != nil {
 		doc.Logger.Debug("reading ICC profile", slog.Any("err", err))
 	}
-	if isRef && (t != nil || ctx.Err() == nil) {
+	if cacheable && (t != nil || ctx.Err() == nil) {
 		// A read a cancellation cut short says nothing of the profile.
 		size := 0
 		if t != nil {
