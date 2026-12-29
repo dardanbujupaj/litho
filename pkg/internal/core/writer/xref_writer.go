@@ -19,6 +19,9 @@ import (
 // containing stream and the object's position in it (ISO 32000-1, 7.5.8.3,
 // type 2). Only a cross-reference STREAM can express the packed form: a
 // traditional table has no type field, so [WriteXRefTable] cannot represent it.
+//
+// In a free entry, Offset holds the number of the next free object (ISO
+// 32000-1, 7.5.4).
 type XRefRecord struct {
 	ObjNum     int
 	Offset     int64
@@ -47,7 +50,6 @@ func WriteXRefTable(ctx context.Context, w io.Writer, records []XRefRecord, trai
 		return records[i].ObjNum < records[j].ObjNum
 	})
 
-	// Build subsections: groups of consecutive object numbers.
 	type subsection struct {
 		start   int
 		entries []XRefRecord
@@ -70,7 +72,6 @@ func WriteXRefTable(ctx context.Context, w io.Writer, records []XRefRecord, trai
 		return total, err
 	}
 
-	// Write each subsection.
 	for _, sub := range subs {
 		header := strconv.AppendInt(scratch(w), int64(sub.start), 10)
 		header = strconv.AppendInt(append(header, ' '), int64(len(sub.entries)), 10)
@@ -103,7 +104,6 @@ func WriteXRefTable(ctx context.Context, w io.Writer, records []XRefRecord, trai
 		}
 	}
 
-	// Write trailer.
 	n, err = io.WriteString(w, "trailer\n")
 	total += int64(n)
 	if err != nil {
@@ -128,7 +128,8 @@ func WriteXRefTable(ctx context.Context, w io.Writer, records []XRefRecord, trai
 // WriteXRefStream writes a PDF 1.5+ cross-reference stream to w. The stream
 // dict doubles as the trailer. Returns the total bytes written.
 // The xref stream itself takes the number the allocator's next
-// [ObjAllocator.Alloc] would hand out, and /Size is one above it.
+// [ObjAllocator.Alloc] would hand out, and /Size is one above it. It may
+// change records, which it sorts by object number.
 func WriteXRefStream(ctx context.Context, w io.Writer, records []XRefRecord, trailer ast.PdfDict, allocator *ObjAllocator, selfOffset int64) (int64, error) {
 	// The cross-reference stream is itself an indirect object and must
 	// carry an entry for its own object number (ISO 32000-1 §7.5.8.2);
@@ -145,13 +146,13 @@ func WriteXRefStream(ctx context.Context, w io.Writer, records []XRefRecord, tra
 		return records[i].ObjNum < records[j].ObjNum
 	})
 
-	// Determine field widths. Type is always 1 byte. Field 2 holds an offset
-	// for a type-1 entry and the containing stream's object number for a
-	// type-2 one; field 3 holds a generation or the index within that stream
-	// (ISO 32000-1, Table 18). Both fields are shared across entry types, so
-	// each width must cover the maximum of every value that lands in it: a
-	// width taken from offsets alone truncates a larger object-stream number,
-	// and one taken from generations alone truncates an index above 255.
+	// Type is always 1 byte. Field 2 holds an offset for a type-1 entry and
+	// the containing stream's object number for a type-2 one; field 3 holds a
+	// generation or the index within that stream (ISO 32000-1, Table 18). Both
+	// fields are shared across entry types, so each width must cover the
+	// maximum of every value that lands in it: a width taken from offsets alone
+	// truncates a larger object-stream number, and one taken from generations
+	// alone truncates an index above 255.
 	var maxField2, maxField3 int64
 	for _, rec := range records {
 		f2, f3 := rec.Offset, int64(rec.Generation)
@@ -172,7 +173,6 @@ func WriteXRefStream(ctx context.Context, w io.Writer, records []XRefRecord, tra
 		w2 = 1
 	}
 
-	// Encode entries.
 	entrySize := 1 + w1 + w2
 	size, ok := intconv.Mul(len(records), entrySize)
 	if !ok {
@@ -203,11 +203,9 @@ func WriteXRefStream(ctx context.Context, w io.Writer, records []XRefRecord, tra
 
 	compressed, err := allocator.deflate.Deflate(data)
 	if err != nil {
-		return 0, fmt.Errorf("compressing xref stream: %w", err)
+		return 0, err
 	}
 
-	// Build the xref stream dict (which doubles as the trailer).
-	// Build Index array: subsections of consecutive object numbers.
 	var indexArr ast.PdfArray
 	i := 0
 	for i < len(records) {
@@ -254,7 +252,7 @@ func bytesNeeded(val int64) int {
 // appendBigEndian appends val as a big-endian integer of exactly width bytes.
 func appendBigEndian(buf []byte, val int64, width int) []byte {
 	for i := width - 1; i >= 0; i-- {
-		buf = append(buf, byte(val>>(i*8))) //nolint:gosec // val is a PDF offset, always fits in the allocated width
+		buf = append(buf, byte(val>>(i*8))) //nolint:gosec // byte keeps one byte of val on purpose: width covers the largest value of its field
 	}
 	return buf
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 
@@ -13,10 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/models"
 )
-
-// errSamplesDiffer reports a re-encoding that does not decode to the
-// samples it encodes.
-var errSamplesDiffer = errors.New("the re-encoding decodes to other samples")
 
 // sampleSource opens the decoded samples of an image. The reader fails
 // rather than end on salvaged data, so a source read to its end without an
@@ -114,9 +109,9 @@ func planRecompressionByRows(
 		return recompressionPlan{}, false, nil
 	}
 	src := soundSource(dec, source, s.Bytes)
+
 	// Every error but the context's leaves the image as it is: damaged,
 	// salvaged or past the stream budget.
-
 	var plain byteCount
 	n, err := countCompressed(ctx, src, nil, &plain)
 	if err != nil {
@@ -254,10 +249,6 @@ func indexedFormByRows(
 		screened: -1,
 	}, true, nil
 }
-
-// errTooManyColors stops the gathering of an image's colours at the first
-// colour past those an Indexed space holds.
-var errTooManyColors = errors.New("more colours than an Indexed space holds")
 
 // eachRow calls fn with each row of rowLen bytes of the samples src opens,
 // and fails when they are not whole rows, when fn fails, or when they are

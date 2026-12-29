@@ -71,7 +71,8 @@ func (s *Spool) Put(data []byte) (Blob, error) {
 
 // Write appends what write writes to the spool's file and returns the blob
 // that reads it back, and write's error when it fails: the file then keeps
-// nothing of it. Another call waits for it.
+// nothing of it. Another call waits for it, so write must not call a method
+// of the spool.
 func (s *Spool) Write(write func(io.Writer) error) (Blob, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -134,8 +135,8 @@ func (s *Spool) Rewrite(old ast.PdfStream, data []byte) (ast.PdfStream, error) {
 }
 
 // Blob is bytes a [Spool] holds in its file. It keeps no byte in memory:
-// every read goes to the file, and fails once the spool is closed. The
-// zero Blob is empty.
+// every read goes to the file, and a read of a blob that holds bytes fails
+// once the spool is closed. The zero Blob is empty.
 type Blob struct {
 	f      *os.File
 	off, n int64
@@ -192,7 +193,10 @@ func (s *Spool) Size() int64 {
 }
 
 // Close closes and removes the spool's file, if it made one. The streams
-// and blobs it returned fail to read after it. Calling Close again does nothing.
+// and blobs it returned that hold bytes fail to read after it, and
+// [Spool.Size] keeps its value. Calling Close again does nothing. Don't write
+// to the spool after Close: the write makes a new file, which only another
+// Close removes.
 func (s *Spool) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

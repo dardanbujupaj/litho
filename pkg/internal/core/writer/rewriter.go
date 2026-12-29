@@ -14,12 +14,13 @@ import (
 
 // RewriteConfig holds the parameters for a full file rewrite.
 type RewriteConfig struct {
-	// Version is the PDF version string (e.g., "1.4", "2.0"). It is raised to
-	// minXRefStreamVersion when the output uses a cross-reference stream,
-	// which that construct requires, in the header and in the catalog
-	// /Version entry when the source carried one.
+	// Version is the PDF version string (e.g., "1.4", "2.0"), "1.4" when
+	// empty. It is raised to minXRefStreamVersion when the output uses a
+	// cross-reference stream, which that construct requires, and to the
+	// version an AES crypt filter in the trailer's /Encrypt requires, in the
+	// header and in the catalog /Version entry when the source carried one.
 	Version string
-	// Allocator holds all objects to be written.
+	// Allocator holds the objects to be written, those of Made aside.
 	Allocator *ObjAllocator
 	// Trailer is the trailer dict (/Root, /Info, /ID, etc.).
 	// /Size is set automatically. A stream written directly in it is moved
@@ -270,7 +271,6 @@ func WriteRewrite(ctx context.Context, dst io.Writer, cfg RewriteConfig) error {
 		return fmt.Errorf("writing header: %w", err)
 	}
 
-	// Serialize all pending objects in order.
 	pending := cfg.Allocator.Pending()
 	made := 0
 	for _, r := range cfg.Made {
@@ -291,7 +291,7 @@ func WriteRewrite(ctx context.Context, dst io.Writer, cfg RewriteConfig) error {
 	sort.Ints(objNums)
 
 	records := []XRefRecord{
-		{ObjNum: 0, Offset: 0, Generation: 65535, Free: true},
+		{ObjNum: 0, Offset: 0, Generation: freeListHeadGeneration, Free: true},
 	}
 
 	write := func(objNum int, obj ast.PdfObject) error {
@@ -318,7 +318,7 @@ func WriteRewrite(ctx context.Context, dst io.Writer, cfg RewriteConfig) error {
 		defer batch.reset()
 		stream, ok, err := batch.stream(&cfg.Allocator.deflate)
 		if err != nil {
-			return err
+			return fmt.Errorf("object stream: %w", err)
 		}
 		if !ok {
 			for i, objNum := range batch.nums {
@@ -396,7 +396,6 @@ func WriteRewrite(ctx context.Context, dst io.Writer, cfg RewriteConfig) error {
 		})
 	}
 
-	// Build trailer.
 	trailer := make(ast.PdfDict, len(cfg.Trailer)+1)
 	for k, v := range cfg.Trailer {
 		if k == "Prev" || k == "Size" {
@@ -413,7 +412,6 @@ func WriteRewrite(ctx context.Context, dst io.Writer, cfg RewriteConfig) error {
 	}
 	trailer["Size"] = ast.PdfInt(size)
 
-	// Write xref.
 	xrefOffset := offset
 
 	if useXRefStream {
@@ -445,5 +443,5 @@ func madeObject(ctx context.Context, made []MadeRange, num int) (ast.PdfObject, 
 			return r.Object(ctx, num-r.First)
 		}
 	}
-	return nil, fmt.Errorf("object %d is in no range", num)
+	return nil, errors.New("in no made range")
 }

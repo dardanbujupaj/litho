@@ -17,12 +17,13 @@ import (
 )
 
 // maxPlacementOperators caps the content-stream operators one
-// [measurePlacements] interprets, over every stream and every time a form,
-// pattern or glyph is drawn again at another size. Anti-DoS guard, not
-// spec-mandated: a form drawn ten times by a form drawn ten times, nested
-// ten deep, asks for ten billion; real documents interpret a few million
-// operators, each stream once a size. A walk cut short cannot tell how large
-// any image is drawn, so no image is downsampled.
+// [measurePlacements] interprets, over every stream, both readings
+// [placementWalk.draw] makes of it, and every time a form, pattern or glyph is
+// drawn again at another size. Anti-DoS guard, not spec-mandated: a form drawn
+// ten times by a form drawn ten times, nested ten deep, asks for ten billion;
+// real documents interpret a few million operators, each stream drawn once a
+// size. A walk cut short cannot tell how large any image is drawn, so no image
+// is downsampled.
 const maxPlacementOperators = 1 << 25
 
 // maxPlacementsPerImage caps the placements one image may have. Anti-DoS
@@ -50,8 +51,8 @@ const maxPlacementRefChain = 2
 // of the context.
 const placementCtxEvery = 100
 
-// pointsPerInch is the size of a default user space unit: 1/72 inch (ISO
-// 32000-1, 8.3.2.3).
+// pointsPerInch is the number of default user space units in an inch, each
+// unit 1/72 inch (ISO 32000-1, 8.3.2.3).
 const pointsPerInch = 72
 
 // linear is the part of a transformation matrix [a b c d e f] that sizes
@@ -86,7 +87,7 @@ func (m linear) finite() bool {
 
 // axisLengths returns the lengths, in inches, that m gives the unit square's
 // sides: the image's width along its first row and its height along its
-// first column (ISO 32000-1, 8.9.5: an image is drawn as the unit square
+// second row (ISO 32000-1, 8.9.5: an image is drawn as the unit square
 // under the current transformation matrix). A rotated or skewed placement
 // measures each side along its own direction.
 func (m linear) axisLengths() (float64, float64) {
@@ -183,8 +184,8 @@ func (n pnode) name(key ast.PdfName) ast.PdfName {
 	return v
 }
 
-// drawKey identifies a stream drawn under a transformation: the walk
-// interprets a stream once a size, a translation moving nothing it measures.
+// drawKey identifies a stream drawn under a transformation: the walk draws a
+// stream once a size, a translation moving nothing it measures.
 type drawKey struct {
 	stream ploc
 	res    ploc
@@ -223,9 +224,10 @@ type placementWalk struct {
 //
 // An image's size is unknown, and it is recorded as such, when a stream that
 // can draw it does not decode or parse, when it is drawn deeper than the
-// document's form depth budget or more than [maxPlacementsPerImage] times, or
-// when something other than a resource dictionary the walk read or an
-// image's mask entry refers to it.
+// document's form depth budget or more than [maxPlacementsPerImage] times,
+// when a Do the walk reads paints it under a matrix that overflows, or when
+// something other than a resource dictionary the walk read, an image's mask
+// entry or an /Obj entry refers to it.
 func measurePlacements(ctx context.Context, pending map[int]ast.PdfObject, trailer ast.PdfDict, dec *filter.Decoder, lim models.Limits) (*placements, error) {
 	w := &placementWalk{
 		pending: pending, trailer: trailer, dec: dec, lim: lim,
@@ -308,7 +310,7 @@ func (w *placementWalk) elements(n pnode) []pnode {
 }
 
 // numbers returns the numbers of an array node, false when it is not an
-// array of n numbers.
+// array of count finite numbers.
 func (w *placementWalk) numbers(n pnode, count int) ([]float64, bool) {
 	a, ok := n.val.(ast.PdfArray)
 	if !ok || len(a) != count {
@@ -345,6 +347,9 @@ func (w *placementWalk) matrixOf(n pnode) linear {
 func (w *placementWalk) pageTree(ctx context.Context, n, res pnode, hasRes bool, depth int, seen map[ploc]bool) error {
 	if w.out.aborted != "" || seen[n.at] || n.dict() == nil {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("walking the page tree: %w", err)
 	}
 	if depth > document.MaxPageTreeDepth {
 		w.out.aborted = fmt.Sprintf("a page tree deeper than %d", document.MaxPageTreeDepth)
@@ -724,9 +729,10 @@ func (w *placementWalk) softMask(ctx context.Context, op content.Operation, ctm 
 }
 
 // pattern draws the tiling pattern a colour operator selects, under its
-// matrix over the default coordinates of the stream it is a resource of,
-// base (ISO 32000-1, 8.7.3.1). Selecting a pattern paints nothing yet, but
-// the walk draws every pattern selected, which can only add placements.
+// matrix over base, the default coordinates of the stream that selects it,
+// taken as the pattern's parent content stream (ISO 32000-1, 8.7.3.1).
+// Selecting a pattern paints nothing yet, but the walk draws every pattern
+// selected, which can only add placements.
 func (w *placementWalk) pattern(ctx context.Context, op content.Operation, base linear, res pnode, hasRes bool, depth int) error {
 	if len(op.Operands) == 0 {
 		return nil
@@ -874,8 +880,10 @@ func (w *placementWalk) taint(res pnode, hasRes bool, reason unmeasuredReason, d
 
 // census checks every reference to an image: one held by an /XObject
 // dictionary the walk drew with, or by the /SMask or /Mask entry of an image
-// (ISO 32000-1, 8.9.5.1, Table 89), is a place the walk measured. Any other
-// may draw the image where the walk did not look, so its size is unknown.
+// (ISO 32000-1, 8.9.5.1, Table 89), is a place the walk measured, and one
+// under a key Obj is taken for a structure tree's object reference, which
+// draws nothing. Any other may draw the image where the walk did not look, so
+// its size is unknown.
 func (w *placementWalk) census(ctx context.Context) error {
 	nums := make([]int, 0, len(w.pending))
 	for num := range w.pending {
@@ -900,8 +908,8 @@ func (w *placementWalk) census(ctx context.Context) error {
 }
 
 // scan checks the references v holds, written at the location given under
-// key of its container; inImage reports that the container is an image's
-// dictionary.
+// key of its container; inImage reports that v is an image, or an entry of an
+// image's dictionary.
 func (w *placementWalk) scan(v ast.PdfObject, at ploc, key string, inImage bool, depth int) {
 	if depth > maxPlacementDirectDepth {
 		w.out.aborted = fmt.Sprintf("a value nested more than %d levels deep", maxPlacementDirectDepth)

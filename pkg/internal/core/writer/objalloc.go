@@ -9,7 +9,8 @@ import (
 )
 
 // ObjAllocator assigns object numbers for new and modified objects and
-// maintains a registry of pending objects to be written.
+// maintains a registry of pending objects to be written. It is not safe for
+// concurrent use.
 type ObjAllocator struct {
 	nextObjNum int
 	// skip holds the numbers [ObjAllocator.Alloc] passes over, set by
@@ -81,10 +82,10 @@ func NewDocumentAllocator(ctx context.Context, doc *document.Document) *ObjAlloc
 // Per ISO 32000-1, 7.5.4, entry zero of a cross-reference table is always the
 // head of the free list and carries generation 65535, so no object may live
 // there. A page inlined in a /Kids array has no indirect reference and resolves
-// with object number 0, and writing it back at that number emitted a "0 0 obj"
-// body plus an in-use entry for object 0. Every reader ignores it, so the
-// mutation vanished silently and the file's xref became invalid; the caller
-// learns here instead.
+// with object number 0, and writing it back at that number would emit a
+// "0 0 obj" body plus an in-use entry for object 0. Every reader ignores it, so
+// the mutation would vanish silently and the file's xref would be invalid; the
+// caller learns here instead.
 //
 // # Corpus evidence
 //
@@ -129,14 +130,16 @@ func (a *ObjAllocator) SkipUndefinedReferences(ctx context.Context, doc *documen
 }
 
 // Pending returns all registered objects as a map from object number to object.
+// The map is the allocator's own, not a copy: a change to it changes what is
+// pending.
 func (a *ObjAllocator) Pending() map[int]ast.PdfObject {
 	return a.pending
 }
 
-// NextObjNum returns one above the highest number handed out or registered,
-// the /Size value for the xref table. The next [ObjAllocator.Alloc] may hand
-// out a higher number, past those [ObjAllocator.SkipUndefinedReferences]
-// names.
+// NextObjNum returns one above the highest number handed out, registered or
+// reserved, the /Size value for the xref table. The next [ObjAllocator.Alloc]
+// may hand out a higher number, past those
+// [ObjAllocator.SkipUndefinedReferences] names.
 func (a *ObjAllocator) NextObjNum() int {
 	return a.nextObjNum
 }
@@ -163,8 +166,7 @@ type Snapshot struct {
 // later edits. The returned value is independent of subsequent Alloc/AllocAt
 // calls. Values are captured by reference: for Restore to be lossless,
 // callers must replace pending entries via [ObjAllocator.AllocAt] rather
-// than mutating AST objects in place. The in-tree fixers all construct
-// fresh replacements, so a shallow map copy is sufficient today.
+// than mutating AST objects in place.
 func (a *ObjAllocator) Snapshot() Snapshot {
 	pending := make(map[int]ast.PdfObject, len(a.pending))
 	maps.Copy(pending, a.pending)

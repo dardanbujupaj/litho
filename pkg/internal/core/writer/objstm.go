@@ -120,7 +120,7 @@ func PackObjectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pdf
 	var placements []PackedObject
 	for start := 0; start < len(candidates); {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("packing object streams: %w", err)
+			return nil, err
 		}
 		end := min(start+maxObjStmObjects, len(candidates))
 
@@ -137,7 +137,8 @@ func PackObjectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pdf
 // writeOneObjStm builds one object stream from as many of batch as fit within
 // [maxObjStmPayload], removes those objects from pending, and reports their
 // placements along with the number consumed. An object larger than the bound
-// takes a stream of its own.
+// takes a stream of its own. Objects packing would not shrink stay pending,
+// with no placement, and still count as consumed.
 func writeOneObjStm(
 	ctx context.Context,
 	alloc *ObjAllocator,
@@ -185,10 +186,6 @@ func writeOneObjStm(
 	return placed, consumed, nil
 }
 
-// errObjStmFull stops the serialization of an object that would take the
-// bodies of an [objStmBatch] past the bound [objStmBatch.add] was given.
-var errObjStmFull = errors.New("object stream full")
-
 // objStmBodies holds the serialized objects of an [objStmBatch]. It takes
 // limit bytes and refuses the write that would pass them, so an object is
 // never held whole to learn that it does not fit.
@@ -197,6 +194,7 @@ type objStmBodies struct {
 	limit int
 }
 
+// Write appends p, or fails with [errObjStmFull] when p would pass the limit.
 func (b *objStmBodies) Write(p []byte) (int, error) {
 	if len(p) > b.limit-b.Len() {
 		return 0, errObjStmFull
@@ -204,6 +202,8 @@ func (b *objStmBodies) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+// WriteString appends s, or fails with [errObjStmFull] when s would pass the
+// limit.
 func (b *objStmBodies) WriteString(s string) (int, error) {
 	if len(s) > b.limit-b.Len() {
 		return 0, errObjStmFull
@@ -222,8 +222,8 @@ type objStmBatch struct {
 }
 
 // add serializes obj, the object numbered objNum, at the end of the batch. It
-// fails with [errObjStmFull], and leaves the batch as it was, when the bodies
-// would then hold more than limit bytes.
+// fails with [errObjStmFull], and leaves the batch as it was, when obj would
+// take the bodies past limit bytes, the separator after it aside.
 func (b *objStmBatch) add(ctx context.Context, objNum int, obj ast.PdfObject, limit int) error {
 	start := b.bodies.Len()
 	b.bodies.limit = limit
@@ -280,14 +280,13 @@ func (b *objStmBatch) stream(d *Deflater) (ast.PdfStream, bool, error) {
 
 	compressed, err := d.Deflate(payload)
 	if err != nil {
-		return ast.PdfStream{}, false, fmt.Errorf("object stream: %w", err)
+		return ast.PdfStream{}, false, err
 	}
 
 	// Decline a batch that packing would not shrink. On a small batch the
 	// stream dictionary and Flate header can cost more than the
-	// "N 0 obj"/"endobj" wrappers they replace. Growth is the regression this
-	// packing exists to remove, so never-worse matters more than packing
-	// everything.
+	// "N 0 obj"/"endobj" wrappers they replace. Packing exists to shrink the
+	// file, so never-worse matters more than packing everything.
 	if len(compressed)+objStmFixedOverhead >= directCost(b.nums, b.bodies.Len()) {
 		return ast.PdfStream{}, false, nil
 	}

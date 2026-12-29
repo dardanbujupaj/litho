@@ -28,3 +28,25 @@ var ErrCompactEncrypted = errors.New("compaction of an encrypted document: compa
 // [RecompressImages] re-encodes lazily no longer re-encodes to the bytes it
 // measured, which means its source changed between the pass and the write.
 var ErrRecompressionDiverged = errors.New("a recompressed image no longer re-encodes as measured")
+
+// ErrCompressionDiverged is returned, wrapped, when a stream [CompressStreams]
+// compressed no longer compresses to the size it measured when the output is
+// serialized: its source bytes changed in between.
+var ErrCompressionDiverged = errors.New("a compressed stream no longer compresses as measured")
+
+// errSamplesDiffer reports a re-encoding that does not decode to the
+// samples it encodes.
+var errSamplesDiffer = errors.New("the re-encoding decodes to other samples")
+
+// errTooManyColors stops the gathering of an image's colours at the first
+// colour past those an Indexed space holds.
+var errTooManyColors = errors.New("more colours than an Indexed space holds")
+
+// errResampleInput reports dimensions [resampleArea] cannot take: a target
+// larger than its source or of no pixels, a source of more than
+// [maxResamplePixels] pixels, or samples that do not fill the source.
+var errResampleInput = errors.New("resampling: invalid dimensions")
+
+// errObjStmFull stops the serialization of an object that would take the
+// bodies of an [objStmBatch] past the bound [objStmBatch.add] was given.
+var errObjStmFull = errors.New("object stream full")

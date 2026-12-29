@@ -115,10 +115,10 @@ func SerializeIndirect(ctx context.Context, w io.Writer, objNum, genNum int, obj
 // formatReal formats a float64 for PDF output as the shortest decimal that
 // reads back as the same value.
 //
-// Precision 'f' with -1 is what keeps a copied value intact. A fixed six
-// decimals rounds, so an object litho merely carried across came out holding a
-// different number: a tint transform written .1000000015 was re-emitted as
-// 0.1, and the copy then disagreed with the original the file still contained
+// Precision 'f' with -1 is what keeps a copied value intact. A fixed number
+// of decimals rounds, so an object litho merely carries across would hold a
+// different number: at six decimals a tint transform written .1000000015 goes
+// out as 0.1, and the copy disagrees with the original the file still contains
 // (ISO 19005-2, 6.2.4.4 test 2 compares the PDF objects, not what they
 // compute). 'f' never emits an exponent, which a PDF real forbids
 // (ISO 32000-1, 7.3.3), and it drops trailing zeros on its own.
@@ -215,17 +215,18 @@ func needsNameEscape(b byte) bool {
 	return false
 }
 
+// hexDigit returns the uppercase hexadecimal digit of the low four bits of b.
 func hexDigit(b byte) byte {
 	const hex = "0123456789ABCDEF"
 	return hex[b&0x0f]
 }
 
-// serializeString writes a PDF string. Uses literal form (...) for printable
-// ASCII content, hex form <...> otherwise.
+// serializeString writes a PDF string. Uses literal form (...) when every byte
+// is printable ASCII, a tab, a line feed or a carriage return, hex form <...>
+// otherwise.
 func serializeString(w io.Writer, s ast.PdfString) (int64, error) {
 	data := []byte(s)
 
-	// Check if all bytes are printable ASCII (and safe for literal form).
 	useLiteral := true
 	for _, b := range data {
 		if b < 0x20 && b != '\n' && b != '\r' && b != '\t' {
@@ -244,6 +245,8 @@ func serializeString(w io.Writer, s ast.PdfString) (int64, error) {
 	return serializeHexString(w, data)
 }
 
+// serializeLiteralString writes data as a literal string (...), with
+// parentheses, backslashes, tabs, line feeds and carriage returns escaped.
 func serializeLiteralString(w io.Writer, data []byte) (int64, error) {
 	var buf []byte
 	buf = append(buf, '(')
@@ -266,6 +269,7 @@ func serializeLiteralString(w io.Writer, data []byte) (int64, error) {
 	return int64(n), err
 }
 
+// serializeHexString writes data as a hexadecimal string <...>.
 func serializeHexString(w io.Writer, data []byte) (int64, error) {
 	buf := make([]byte, 0, 2*len(data)+2)
 	buf = append(buf, '<')
@@ -376,7 +380,6 @@ func serializeStream(ctx context.Context, w io.Writer, s ast.PdfStream) (int64, 
 		data = []byte{}
 	}
 
-	// Update /Length in the dict to match actual data.
 	dict := make(ast.PdfDict, len(s.Dict)+1)
 	maps.Copy(dict, s.Dict)
 	dict["Length"] = ast.PdfInt(len(data))
@@ -433,7 +436,7 @@ func serializeStreamFrom(ctx context.Context, w io.Writer, d ast.PdfDict, size i
 	copied, err := io.Copy(w, io.LimitReader(r, size+1))
 	total += copied
 	if err != nil {
-		return total, fmt.Errorf("reading stream bytes: %w", err)
+		return total, fmt.Errorf("copying stream bytes: %w", err)
 	}
 	if copied != size {
 		return total, fmt.Errorf("reading stream bytes: %d bytes where %d were stated", copied, size)

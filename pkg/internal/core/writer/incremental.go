@@ -112,7 +112,6 @@ func WriteIncremental(ctx context.Context, dst io.Writer, cfg IncrementalConfig)
 		return fmt.Errorf("writing separator: %w", err)
 	}
 
-	// Serialize each pending object, recording byte offsets.
 	pending := cfg.Allocator.Pending()
 	objNums := make([]int, 0, len(pending))
 	for num := range pending {
@@ -157,17 +156,15 @@ func WriteIncremental(ctx context.Context, dst io.Writer, cfg IncrementalConfig)
 	// stay where the source has them, as every byte of the source does.
 	records = append(records, freedRecords(cfg.Freed)...)
 
-	// A cross-reference section must begin with the object-0 free-list head
-	// (ISO 32000-1 §7.5.4). A trailer-only incremental update (e.g. adding /ID)
-	// changes no objects, leaving records empty; without the free head the
-	// traditional path would emit a subsection-less "xref\ntrailer", which is an
-	// invalid xref table. Emit the mandatory free entry so the appended section
-	// is well-formed.
+	// A trailer-only incremental update (e.g. adding /ID) changes no objects,
+	// leaving records empty; without an entry the traditional path would emit a
+	// subsection-less "xref\ntrailer", which is an invalid xref table. The
+	// object-0 free-list head (ISO 32000-1 §7.5.4) keeps the appended section
+	// well-formed.
 	if len(records) == 0 {
 		records = append(records, XRefRecord{ObjNum: 0, Generation: freeListHeadGeneration, Free: true})
 	}
 
-	// Complete the new trailer.
 	trailer["Size"] = ast.PdfInt(cfg.Allocator.NextObjNum())
 	trailer["Prev"] = ast.PdfInt(cfg.StartXRefOffset)
 
@@ -178,11 +175,10 @@ func WriteIncremental(ctx context.Context, dst io.Writer, cfg IncrementalConfig)
 	// source trailer's /XRefStm into the section this update appends would point
 	// it at a stream belonging to an older revision, resurrecting that
 	// revision's entries for objects this update just rewrote. The appended
-	// section is a plain table with no hybrid half, so the key must be dropped.
+	// section, table or stream, has no hybrid half, so the key must be dropped.
 	// The older section keeps its own /XRefStm and stays reachable through /Prev.
 	delete(trailer, "XRefStm")
 
-	// Write xref section.
 	xrefOffset := offset
 
 	if cfg.UseXRefStream {

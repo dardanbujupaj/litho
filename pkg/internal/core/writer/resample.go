@@ -2,14 +2,13 @@ package writer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 )
 
-// errResampleInput reports dimensions [resampleArea] cannot take: a target
-// larger than its source or of no pixels, or samples that do not fill the
-// source. The pass checks them before it calls it.
-var errResampleInput = errors.New("resampling: invalid dimensions")
+// maxResamplePixels is the most pixels a source [resampleRows] takes may hold,
+// so that a sum of 255 x w x h fits 64 bits. It is an overflow guard, not
+// spec-mandated; no source within the default stream budget reaches it.
+const maxResamplePixels = 1 << 31
 
 // resampleArea averages samples, rows of w x h pixels of c components at 8
 // bits each, down to w2 x h2 pixels. Each target pixel is the mean of the
@@ -28,11 +27,10 @@ var errResampleInput = errors.New("resampling: invalid dimensions")
 // machine. Rows are read and written in order, one source row and one row
 // of sums at a time beside the output.
 //
-// w x h must be at most 2^31 pixels, which the image budget of the pass
-// keeps it under, so that a sum of 255 x w x h fits 64 bits.
+// w x h must be at most [maxResamplePixels].
 func resampleArea(ctx context.Context, samples []byte, w, h, c, w2, h2 int) ([]byte, error) {
 	if w < 1 || h < 1 || c < 1 || w2 < 1 || h2 < 1 || w2 > w || h2 > h ||
-		int64(w)*int64(h) > 1<<31 || int64(len(samples)) < int64(w)*int64(h)*int64(c) {
+		int64(w)*int64(h) > maxResamplePixels || int64(len(samples)) < int64(w)*int64(h)*int64(c) {
 		return nil, fmt.Errorf("%w: %dx%d of %d components to %dx%d from %d bytes", errResampleInput, w, h, c, w2, h2, len(samples))
 	}
 	rowBytes := w * c // fits int: at most len(samples), checked above
@@ -48,7 +46,7 @@ func resampleArea(ctx context.Context, samples []byte, w, h, c, w2, h2 int) ([]b
 // of them, each w x c samples long; an error of next ends it. It holds one
 // row of sums and the output, never the source.
 func resampleRows(ctx context.Context, w, h, c, w2, h2 int, next func() ([]byte, error)) ([]byte, error) {
-	if w < 1 || h < 1 || c < 1 || w2 < 1 || h2 < 1 || w2 > w || h2 > h || int64(w)*int64(h) > 1<<31 {
+	if w < 1 || h < 1 || c < 1 || w2 < 1 || h2 < 1 || w2 > w || h2 > h || int64(w)*int64(h) > maxResamplePixels {
 		return nil, fmt.Errorf("%w: %dx%d of %d components to %dx%d", errResampleInput, w, h, c, w2, h2)
 	}
 	out := make([]byte, 0, w2*h2*c) // fits int: w2*h2*c <= w*h*c <= MaxStreamBytes, checked by planReduction

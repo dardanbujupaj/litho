@@ -62,7 +62,7 @@ func HoistDirectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pd
 		// hold a stream to move, so the loop below has nothing to check.
 		if seen%hoistCheckInterval == 0 {
 			if err := ctx.Err(); err != nil {
-				return 0, fmt.Errorf("finding direct streams: %w", err)
+				return 0, err
 			}
 		}
 		seen++
@@ -74,7 +74,7 @@ func HoistDirectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pd
 
 	for _, num := range objNums {
 		if err := ctx.Err(); err != nil {
-			return h.moved, fmt.Errorf("hoisting direct streams of object %d: %w", num, err)
+			return h.moved, fmt.Errorf("object %d: %w", num, err)
 		}
 		obj, changed := h.object(pending[num])
 		if changed {
@@ -84,7 +84,7 @@ func HoistDirectStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.Pd
 
 	if holdsDirectStream(trailer, false) {
 		if err := ctx.Err(); err != nil {
-			return h.moved, fmt.Errorf("hoisting direct streams of the trailer: %w", err)
+			return h.moved, fmt.Errorf("trailer: %w", err)
 		}
 		for _, key := range sortedKeys(trailer) {
 			if v, changed := h.value(trailer[key]); changed {

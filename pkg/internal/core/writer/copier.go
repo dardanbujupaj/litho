@@ -14,6 +14,9 @@ import (
 
 // Copier deep-copies objects from a source document, renumbering all indirect
 // references. Streams are copied as raw bytes without decoding/re-encoding.
+//
+// A Copier is not safe for concurrent use, and neither are copiers that share
+// an [ObjAllocator].
 type Copier struct {
 	src       *document.Document
 	allocator *ObjAllocator
@@ -41,7 +44,8 @@ func NewCopier(src *document.Document, allocator *ObjAllocator) *Copier {
 // WithOverrides registers pre-patched versions of source objects. When
 // the copier is asked to copy an indirect reference whose object number
 // appears in overrides, it copies that object instead of the one
-// persisted in the source document. Returns the copier for chaining.
+// persisted in the source document. The copier keeps the map, not a copy of
+// it. Returns the copier for chaining.
 func (c *Copier) WithOverrides(overrides map[int]ast.PdfObject) *Copier {
 	c.overrides = overrides
 	return c
@@ -72,7 +76,8 @@ func (c *Copier) Override(objNum int) (ast.PdfObject, bool) {
 // Mapping exposes the src-to-dst object number map assembled during the
 // copy pass. Callers use it to translate references allocated in the
 // source namespace into the destination namespace after copy completes.
-// It holds the entries [Copier.MapTo] recorded too.
+// It holds the entries [Copier.MapTo] recorded too. It is the copier's own
+// map: don't modify it.
 func (c *Copier) Mapping() map[int]int {
 	return c.mapping
 }
@@ -97,6 +102,8 @@ func (c *Copier) StandsIn(srcObjNum int) bool {
 
 // CopyRef resolves an indirect reference from the source document, deep-copies
 // the object graph, and returns the new reference in the destination namespace.
+// An object the source cannot resolve is copied as null. CopyRef fails when
+// ctx is done.
 func (c *Copier) CopyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIndirectRef, error) {
 	if dstNum, ok := c.mapping[ref.ObjectNum]; ok {
 		return ast.PdfIndirectRef{ObjectNum: dstNum, GenNum: 0}, nil
@@ -122,15 +129,16 @@ func (c *Copier) CopyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIn
 				return dstRef, err
 			}
 			// A source object that is missing (ISO 32000-1 §7.3.10: a reference
-			// to an absent object is the null object) or unparseable (a damaged
-			// or garbage object, e.g. `7 0 obj 10P1 endobj`) is copied as null
-			// rather than aborting the whole rewrite, so the rest of the document
-			// still round-trips. The placeholder allocated above is already null.
+			// to an absent object is the null object) or that fails to resolve,
+			// such as a damaged or garbage object (`7 0 obj 10P1 endobj`), is
+			// copied as null rather than aborting the whole rewrite, so the rest
+			// of the document still round-trips. The placeholder allocated above
+			// is already null.
 			if errors.Is(err, document.ErrObjectNotFound) {
 				c.src.Logger.Debug("copier: dangling reference copied as null",
 					slog.Int("obj", ref.ObjectNum))
 			} else {
-				c.src.Logger.Debug("copier: unparseable source object copied as null",
+				c.src.Logger.Debug("copier: unresolved source object copied as null",
 					slog.Int("obj", ref.ObjectNum), slog.Any("err", err))
 			}
 			return dstRef, nil
@@ -225,8 +233,8 @@ func (c *Copier) copyStream(ctx context.Context, s ast.PdfStream) (ast.PdfStream
 //
 // The parser's loader keeps the bytes it reads for as long as the stream, or
 // a copy of it, lives, and a copy lives in the allocator until the output is
-// written: through it, a merge or a full rewrite held every copied stream's
-// data at once, its peak growing with the pages written. The copies an
+// written: through it, a merge or a full rewrite would hold every copied
+// stream's data at once, its peak growing with the pages written. The copies an
 // allocator makes keep their bytes up to the bound a source's parsed objects
 // may hold, [limits.MaxObjectCacheBytes], their data counted at the length
 // the file gives it, as that cache counts it; past it, a copy reads its bytes

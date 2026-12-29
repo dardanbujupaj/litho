@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -17,12 +18,12 @@ import (
 // /BBox is the region a viewer shows of the page, its /Matrix moves that
 // region's lower-left corner to the origin and turns it by the page's
 // /Rotate ([ViewedPageMatrix]), and its /Resources is a deep copy, through
-// copier, of the resources the page reaches ([PageResourcesEntry]). The
-// form's content is the page's, decoded ([PageContents]). Drawn under the
-// identity, the form fills [0 0 W H], W and H the page's width and height
-// as a viewer shows it. /UserUnit is not applied. This is the standard
-// transformation of n-up, stamping and watermarking, and of a PDF page a
-// converted document embeds.
+// copier, of the resources the page reaches ([PageResourcesEntry]), an empty
+// dictionary when it reaches none that reads as one. The form's content is the
+// page's, decoded ([PageContents]). Drawn under the identity, the form fills
+// [0 0 W H], W and H the page's width and height as a viewer shows it.
+// /UserUnit is not applied. This is the standard transformation of n-up,
+// stamping and watermarking, and of a PDF page a converted document embeds.
 //
 // # Corpus evidence
 //
@@ -38,9 +39,8 @@ func PageFormDict(ctx context.Context, srcDoc *document.Document, srcPage *docum
 	// clips where a viewer shows the source page: its crop box, reduced to the
 	// media box, the media box where the crop box is none a viewer uses, and
 	// US Letter where the media box is none either (see
-	// [document.Page.ViewedBox]). Showing the whole media box drew what a
-	// viewer crops away. Either is four numbers, never a reference to an
-	// object of srcDoc, which would name another object in the target.
+	// [document.Page.ViewedBox]). Either is four numbers, never a reference to
+	// an object of srcDoc, which would name another object in the target.
 	box := NormalizedBox(srcPage.ViewedBox())
 	bbox := ast.PdfArray{
 		ast.PdfReal(box[0]), ast.PdfReal(box[1]),
@@ -49,7 +49,7 @@ func PageFormDict(ctx context.Context, srcDoc *document.Document, srcPage *docum
 
 	// Copy resources into the destination allocator. Use the ones the source
 	// page reaches, which it inherits from an ancestor /Pages node when it
-	// states none (ISO 32000-1 §7.7.3.4, see [PageResourcesEntry]): the raw
+	// states none (ISO 32000-1, 7.7.3.4, see [PageResourcesEntry]): the raw
 	// page dict often omits /Resources, and a Form XObject built from an empty
 	// resource dict would render blank because the copied content stream
 	// references fonts and XObjects it no longer declares. The Reader's merged
@@ -58,7 +58,16 @@ func PageFormDict(ctx context.Context, srcDoc *document.Document, srcPage *docum
 	// require.
 	var resources ast.PdfObject = ast.PdfDict{}
 	if entry := PageResourcesEntry(srcPage.Dict, srcPage); entry != nil {
-		if d, err := document.ResolveDict(ctx, srcDoc, entry); err == nil && d != nil {
+		d, err := document.ResolveDict(ctx, srcDoc, entry)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			// Not returned: a page whose resources do not read is still
+			// drawn, with none.
+			srcDoc.Logger.Debug("page resources do not read, the form takes none", slog.Any("err", err))
+		}
+		if d != nil {
 			copied, err := copier.CopyObject(ctx, entry)
 			if err != nil {
 				return nil, fmt.Errorf("copying source resources: %w", err)
@@ -212,17 +221,17 @@ func PageContents(ctx context.Context, alloc *ObjAllocator, doc *document.Docume
 // data, with no filter: the damaged bytes never reach the output under the
 // filter they fail. A document that refuses salvaged data still fails here.
 //
-// A page within [limits.MaxPageContentBytes] gets a stream that holds its
-// content, as [PageContents] returns it. A larger page, which every reading
-// that parses its operators refuses, gets a stream that decodes and joins
-// the page's streams each time its bytes are asked for, and holds nothing
-// until then: making a form parses no operator, and the form's content is
-// one stream of the output, which the serializer holds whole while it
-// writes it, so the bound that remains is that of one decoded stream,
-// MaxStreamBytes. Each of the page's streams is decoded once here, one at a
-// time, so a stream that does not decode fails the call as it fails
-// [PageContents]. The bytes are the same either way. A page past
-// MaxStreamBytes fails with [limits.ErrPageContentTooLarge].
+// A page gets a stream that holds its content, as [PageContents] returns it,
+// except one whose /Contents array joins past [limits.MaxPageContentBytes],
+// which every reading that parses its operators refuses. Such a page gets a
+// stream that decodes and joins its streams each time its bytes are asked
+// for, and holds nothing until then: making a form parses no operator, and
+// the form's content is one stream of the output, which the serializer holds
+// whole while it writes it, so the bound that remains is that of one decoded
+// stream, MaxStreamBytes. Each of the page's streams is decoded once here,
+// one at a time, to measure the join, so what fails the page fails the call
+// and not the write. The bytes are the same either way. An array that joins
+// past MaxStreamBytes fails with [limits.ErrPageContentTooLarge].
 func PageFormContent(ctx context.Context, doc *document.Document, pageDict, dict ast.PdfDict) (ast.PdfStream, error) {
 	parts, bounded, err := pageContentParts(ctx, nil, doc, pageDict)
 	if err != nil || len(parts) == 0 {
@@ -256,12 +265,9 @@ func pageContentParts(ctx context.Context, alloc *ObjAllocator, doc *document.Do
 		return nil, false, nil
 	}
 
-	// Resolved BEFORE the switch, not inside it. Per ISO 32000-1, 7.7.3.3
-	// /Contents is "a stream or an array of streams", and either spelling may
-	// itself be written as an indirect reference. Switching on the UNRESOLVED
-	// object sent every `/Contents N 0 R` into the stream case, so a reference
-	// naming an ARRAY failed as "expected PdfStream, got ast.PdfArray" and
-	// redaction, excision and stamping all refused a legal page.
+	// Resolved before the switch: per ISO 32000-1, 7.7.3.3 /Contents is "a
+	// stream or an array of streams", and either spelling may itself be
+	// written as an indirect reference.
 	resolved, err := ResolvePending(ctx, alloc, doc, obj)
 	if errors.Is(err, document.ErrObjectNotFound) {
 		return nil, false, nil
@@ -278,7 +284,7 @@ func pageContentParts(ctx context.Context, alloc *ObjAllocator, doc *document.Do
 	case ast.PdfNull:
 		return nil, false, nil
 	default:
-		return nil, false, fmt.Errorf("unsupported /Contents type %T", obj)
+		return nil, false, fmt.Errorf("unsupported /Contents type %T", resolved)
 	}
 }
 
@@ -313,9 +319,9 @@ func joinContents(ctx context.Context, alloc *ObjAllocator, doc *document.Docume
 		case ast.PdfStream:
 			// Deliberate leniency: ISO 32000-1, 7.3.8.1 makes every stream
 			// an indirect object, but the parser reads one written inline
-			// and viewers draw it. Skipping it left what it draws out of
-			// the page as a redaction reads it: a region over that content
-			// reported success and removed nothing.
+			// and viewers draw it. Skipping it would leave what it draws out
+			// of the page as a redaction reads it: a region over that
+			// content would report success and remove nothing.
 			stream = e
 		default:
 			// A null or any other non-stream draws nothing.

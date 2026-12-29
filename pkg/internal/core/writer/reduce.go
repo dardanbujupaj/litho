@@ -79,6 +79,12 @@ const subsampleChromaBelow = 90
 // 4 bits holds, a depth [ReduceImages] leaves alone. Not a resource cap.
 const maxFlatGrays = 16
 
+// maxDeviceNColorants caps the components [imageSpace] takes from a DeviceN
+// space, a count read from the file that sizes the rows the pass holds. It is
+// an anti-DoS guard no conforming image passes: ISO 32000-1, Annex C, Table C.1
+// limits a DeviceN space to 32 colorants.
+const maxDeviceNColorants = 32
+
 // jpegMargin is the share, one part in jpegMargin, a JPEG must save over the
 // lossless encoding of the same samples to be kept: under it the loss buys
 // next to nothing, and [RecompressImages] compresses the lossless one further.
@@ -198,7 +204,7 @@ func ReduceImages(ctx context.Context, alloc *ObjAllocator, trailer ast.PdfDict,
 	var retained int64
 	for _, num := range nums {
 		if err := ctx.Err(); err != nil {
-			return stats, fmt.Errorf("reducing images: %w", err)
+			return stats, err
 		}
 		s, ok := pending[num].(ast.PdfStream)
 		if !ok {
@@ -210,7 +216,7 @@ func ReduceImages(ctx context.Context, alloc *ObjAllocator, trailer ast.PdfDict,
 		}
 		plan, kept, err := planReduction(ctx, in)
 		if err != nil {
-			return stats, fmt.Errorf("reducing image %d: %w", num, err)
+			return stats, fmt.Errorf("image %d: %w", num, err)
 		}
 		if kept != "" {
 			stats.Kept[kept]++
@@ -305,7 +311,7 @@ type reducePlan struct {
 	quality                   int
 	layout                    *predictorLayout
 	// streamed is set for an image past the image budget, whose samples
-	// are read a row at a time and never held whole.
+	// are downsampled a row at a time ([reducePlan.streamSamples]).
 	streamed bool
 }
 
@@ -357,8 +363,8 @@ func imageSpace(pending map[int]ast.PdfObject, cs ast.PdfObject) sampleSpace {
 		case "Separation":
 			return sampleSpace{comps: 1}
 		case "DeviceN":
-			if n, ok := colorComponents(pending, cs); ok && n >= 1 && n <= 32 {
-				return sampleSpace{comps: int(n)} // fits int: at most 32, checked
+			if n, ok := colorComponents(pending, cs); ok && n >= 1 && n <= maxDeviceNColorants {
+				return sampleSpace{comps: int(n)} // fits int: at most maxDeviceNColorants, checked
 			}
 		case "ICCBased":
 			if n, ok := colorComponents(pending, cs); ok && (n == 1 || n == 3 || n == 4) {
@@ -417,9 +423,9 @@ func planReduction(ctx context.Context, in reduceInput) (reducePlan, string, err
 	w, h := intconv.Clamp(width), intconv.Clamp(height)
 
 	tw, th, reason := in.target(w, h)
-	// An image past MaxImagePixels is never held decoded: it is read a row
-	// at a time into the sums of its downsampled rows, which must fit the
-	// budget themselves. One that is not downsampled is left as it is.
+	// An image past MaxImagePixels is read a row at a time into the sums of
+	// its downsampled rows, which must fit that budget themselves. One that
+	// is not downsampled is left as it is.
 	streamed := width > in.lim.MaxImagePixels/height
 	if streamed && (tw == w && th == h || int64(tw)*int64(th) > in.lim.MaxImagePixels) {
 		return reducePlan{}, keptBudget, nil
@@ -715,12 +721,13 @@ func (p reducePlan) samples(ctx context.Context, raw func(context.Context) ([]by
 
 // streamSamples is [reducePlan.samples] for a streamed plan: it reads the
 // decoded rows through the stream budget of dec one at a time into
-// [resampleRows], so the image is never held decoded. A single Flate, LZW
-// or Brotli filter without a predictor streams; other chains decode under
-// the stream budget first. The stream is read to its end past the rows, as
-// [DecodeWhole] decodes it, from a reader that fails on salvaged data as
-// DecodeWhole refuses it: a stream that ends short, fails to decode, or
-// decodes only by salvage leaves the image as it is.
+// [resampleRows]. A single Flate, LZW or Brotli filter without a predictor
+// streams, unless dec refuses salvaged data, so such an image is never held
+// decoded; any other stream is decoded whole under the stream budget first
+// ([filter.Decoder.NewSoundStreamReader]). The stream is read to its end past
+// the rows, as [DecodeWhole] decodes it, from a reader that fails on salvaged
+// data as DecodeWhole refuses it: a stream that ends short, fails to decode,
+// or decodes only by salvage leaves the image as it is.
 func (p reducePlan) streamSamples(ctx context.Context, raw func(context.Context) ([]byte, error), dec *filter.Decoder, flat *flatSamples) ([]byte, bool, error) {
 	if dec == nil {
 		dec = filter.NewDecoder(nil, models.Limits{})
@@ -732,7 +739,7 @@ func (p reducePlan) streamSamples(ctx context.Context, raw func(context.Context)
 		}
 		return nil, false, nil //nolint:nilerr // A stream that does not decode is left as it is, which is not a failed write.
 	}
-	row := make([]byte, p.width*p.comps) // at most MaxStreamBytes, checked by the plan (fits int: width*comps <= w*h*comps <= MaxStreamBytes, checked by planReduction)
+	row := make([]byte, p.width*p.comps) // fits int: width*comps <= w*h*comps <= MaxStreamBytes, checked by planReduction
 	out, err := resampleRows(ctx, p.width, p.height, p.comps, p.targetWidth, p.targetHeight, func() ([]byte, error) {
 		_, err := io.ReadFull(rc, row)
 		if err == nil {

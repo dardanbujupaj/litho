@@ -59,6 +59,8 @@ const aesV3ExtensionLevel = 3
 const MinAssociatedFilesVersion = "1.7"
 
 // AtLeastVersion returns whichever of v and floor names the later PDF version.
+// A v that is not a version number yields floor, and a floor that is not one
+// yields v.
 //
 // Exported for callers outside this package that write a construct carrying a
 // version requirement and must declare it. An incremental update cannot
@@ -106,9 +108,10 @@ func atLeastVersion(v, floor string) string {
 	return floor
 }
 
-// splitVersion parses a "major.minor" PDF version. It accepts exactly what
+// splitVersion parses a "major.minor" PDF version. It accepts the shape
 // document.isPDFVersion accepts, so a value litho reports as a document's
-// version is one this compares rather than discards.
+// version is one this compares rather than discards, unless a component passes
+// maxVersionComponent.
 func splitVersion(v string) (major, minor int, ok bool) {
 	majorStr, minorStr, found := strings.Cut(v, ".")
 	if !found {
@@ -268,7 +271,7 @@ func resolvePending(alloc *ObjAllocator, obj ast.PdfObject) (ast.PdfDict, bool) 
 // ensureADBEExtension records in the catalog the Adobe extension level that
 // legitimises AES-256 under a PDF 1.7 base version.
 //
-// Declaring 1.7 alone would misdescribe the file just as 1.4 did: /V 5 is not
+// Declaring 1.7 alone would misdescribe the file just as 1.4 would: /V 5 is not
 // a PDF 1.7 construct, it is an extension to it, and ISO 32000-1, 7.12 gives
 // /Extensions as the way a file names the extension it relies on. qpdf writes
 // the same pair.

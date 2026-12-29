@@ -40,10 +40,10 @@ type RecompressStats struct {
 	// SavedBytes is how many bytes the re-encoded objects are smaller by, as
 	// serialized.
 	SavedBytes int64
-	// Kept counts, by reason, the images left as they were because a budget
-	// or damage kept the pass from reading them; nil when there were none. An image
-	// left because no re-encoding is smaller, or because its filters do not
-	// qualify, is not counted: that is the pass's ordinary answer.
+	// Kept counts, by reason, two kinds of image left as they were: a JPEG
+	// past MaxImagePixels, and an image within it, not a JPEG, whose samples
+	// do not decode whole. It is nil when there were none. No other image is
+	// counted, a damaged one read by rows or a damaged JPEG included.
 	Kept map[string]int
 }
 
@@ -69,10 +69,10 @@ const (
 // An image whose only filter is DCTDecode keeps it: its JPEG data is re-coded
 // with Huffman tables built from its own statistics (ITU-T T.81, Annex K.2)
 // and without restart intervals, which codes the same quantized coefficients
-// in fewer bytes, so every
-// decoder reconstructs the same samples ([dct.OptimizeHuffman]). Only
-// sequential Huffman-coded JPEG qualifies; progressive data, and data that
-// does not decode exactly to its markers, is left as it is. JPXDecode,
+// in fewer bytes, so every decoder reconstructs the same samples
+// ([dct.OptimizeHuffman]). Only sequential Huffman-coded JPEG qualifies;
+// progressive data, and data that does not decode exactly to its markers, is
+// left as it is. JPXDecode,
 // JBIG2Decode and CCITTFaxDecode images, and JPEG data under another filter,
 // are left alone: each is a format of its own, and a Flate re-encoding would
 // replace it with the decoded samples, a different trade rather than a
@@ -111,9 +111,8 @@ const (
 // JPEG's re-coding depend on their input alone, so the result does too.
 //
 // The caller must not run this on an encrypted document: encryption has
-// already replaced every stream's data with ciphertext by the time a rewrite
-// reaches this point. [WriteRewrite] declines it there, as it declines the
-// other compaction passes.
+// already replaced every stream's data with ciphertext. [Compact], which runs
+// the pass, refuses such a trailer with [ErrCompactEncrypted].
 func RecompressImages(ctx context.Context, alloc *ObjAllocator, cfg ImageRecompression) (RecompressStats, error) {
 	lim := limits.WithDefaults(cfg.Limits)
 	pending := alloc.Pending()
@@ -132,7 +131,7 @@ func RecompressImages(ctx context.Context, alloc *ObjAllocator, cfg ImageRecompr
 	)
 	for _, num := range nums {
 		if err := ctx.Err(); err != nil {
-			return stats, fmt.Errorf("recompressing images: %w", err)
+			return stats, err
 		}
 		s, ok := pending[num].(ast.PdfStream)
 		if !ok {
@@ -140,7 +139,7 @@ func RecompressImages(ctx context.Context, alloc *ObjAllocator, cfg ImageRecompr
 		}
 		plan, ok, err := planRecompression(ctx, pending, s, cfg.Decoder, lim)
 		if err != nil {
-			return stats, fmt.Errorf("recompressing image %d: %w", num, err)
+			return stats, fmt.Errorf("image %d: %w", num, err)
 		}
 		if !ok {
 			if plan.kept != "" {
@@ -226,7 +225,8 @@ type predictorLayout struct {
 
 // planRecompression decodes s and returns its best lossless re-encoding, or
 // false when s does not qualify or no re-encoding is smaller. The error is
-// only ever the context's: every other failure leaves the image as it is.
+// the context's or the memory pool's refusal of the image
+// ([limits.HoldImage]): every other failure leaves the image as it is.
 func planRecompression(
 	ctx context.Context,
 	pending map[int]ast.PdfObject,
@@ -273,6 +273,8 @@ func planRecompression(
 
 	before, err := serializedSize(ctx, s)
 	if err != nil {
+		// The image stays as it is: the write serializes it again and reports
+		// what fails.
 		return recompressionPlan{}, false, ctx.Err()
 	}
 
@@ -369,9 +371,11 @@ func screenLayouts(ctx context.Context, f sampleForm) (*predictorLayout, int, er
 // keys made direct. The dictionary keeps every entry, /DecodeParms and its
 // /ColorTransform included: only the entropy coding changes, and the
 // quantized coefficients it codes do not (ISO 32000-1, 7.4.8; ITU-T T.81,
-// Annex K.2). The
-// re-coding is decoded again and compared with the source's samples before it
-// replaces them, as every other re-encoding is.
+// Annex K.2). The re-coding is decoded again and compared with the source's
+// samples before it replaces them, as every other re-encoding is.
+//
+// The error is only ever the context's. An image whose data cannot be read or
+// serialized stays as it is: the write reads it again and reports what fails.
 func planJPEG(ctx context.Context, s ast.PdfStream, source ast.PdfDict, dec *filter.Decoder) (recompressionPlan, bool, error) {
 	raw, err := s.Bytes(ctx)
 	if err != nil {
@@ -576,7 +580,7 @@ func DirectFilterKeys(pending map[int]ast.PdfObject, dict ast.PdfDict) (ast.PdfD
 
 // followPending returns obj, or the pending object it references, reporting
 // whether it followed a reference, and false when the reference names nothing
-// pending or names another reference.
+// pending, another reference or a stream.
 func followPending(pending map[int]ast.PdfObject, obj ast.PdfObject) (ast.PdfObject, bool, bool) {
 	ref, isRef := obj.(ast.PdfIndirectRef)
 	if !isRef {
@@ -698,9 +702,11 @@ func colorComponents(pending map[int]ast.PdfObject, cs ast.PdfObject) (int64, bo
 }
 
 // encodeCandidate returns decoded compressed with FlateDecode at the zlib
-// level given, after PNG prediction under layout when it is not nil, and the image
-// dictionary that describes the result: dict with /Filter and /DecodeParms
-// replaced and every other entry kept.
+// level given, after PNG prediction under layout when it is not nil, and the
+// image dictionary that describes the result: dict with /Filter and
+// /DecodeParms replaced and every other entry kept. It returns false when the
+// predictor refuses layout, which the caller then does without: zlib does not
+// fail on a level the callers pass and a buffer that grows.
 func encodeCandidate(decoded []byte, dict ast.PdfDict, layout *predictorLayout, level int) ([]byte, ast.PdfDict, bool) {
 	data := decoded
 	if layout != nil {

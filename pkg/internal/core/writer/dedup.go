@@ -11,10 +11,10 @@ import (
 )
 
 // DedupStreams merges byte-identical stream objects in the allocator, pointing
-// every reference at one survivor and dropping the rest. It reports how many
-// objects it removed.
+// every reference at one survivor and dropping the rest. It rewrites the values
+// of trailer in place and reports how many objects it removed.
 //
-// Only STREAMS are merged. A stream is pure data, so two that serialize
+// Only streams are merged. A stream is pure data, so two that serialize
 // identically are interchangeable wherever either is named. Dictionaries are
 // deliberately excluded even when identical: structure elements, form fields
 // and annotations carry identity that a reader resolves by object number, and
@@ -25,8 +25,8 @@ import (
 // per-object key from the object number (ISO 32000-1, 7.6.2), so two identical
 // plaintext streams already hold different ciphertext by the time the write
 // engine sees them, and merging them would hand a reader bytes decrypted under
-// the wrong key. [WriteRewrite] refuses when the trailer carries /Encrypt,
-// which also makes the no-op explicit rather than silent.
+// the wrong key. [Compact], which runs the pass, refuses a trailer that
+// carries /Encrypt with [ErrCompactEncrypted].
 //
 // Survivors are chosen by lowest object number so the result does not depend
 // on map iteration order, as the reproducible-output rule requires.
@@ -48,17 +48,14 @@ func DedupStreams(ctx context.Context, alloc *ObjAllocator, trailer ast.PdfDict)
 	remap := make(map[int]int)
 	for _, num := range nums {
 		if err := ctx.Err(); err != nil {
-			return 0, fmt.Errorf("hashing streams for dedup: %w", err)
+			return 0, err
 		}
-		// Serialized straight into the digest. Hashing a stream necessarily
-		// reads its bytes, since serializeStream calls Bytes, so this does
-		// not avoid loading the payload; what it avoids is a SECOND copy
-		// held only to be hashed and discarded. Serialize emits dictionary
-		// keys in sorted order, so two streams differing only in key order
-		// still hash alike.
+		// Serialized straight into the digest, which holds no second copy of
+		// the data. Serialize emits dictionary keys in sorted order, so two
+		// streams differing only in key order still hash alike.
 		h := sha256.New()
 		if _, err := Serialize(ctx, h, pending[num]); err != nil {
-			return 0, fmt.Errorf("serializing object %d for dedup: %w", num, err)
+			return 0, fmt.Errorf("serializing object %d: %w", num, err)
 		}
 		var sum [sha256.Size]byte
 		copy(sum[:], h.Sum(nil))
@@ -161,9 +158,9 @@ func remapRefs(obj ast.PdfObject, remap map[int]int) (ast.PdfObject, bool) {
 		if !ok {
 			return v, false
 		}
-		// Rebuilt with the ORIGINAL loader rather than by reading the bytes:
+		// Rebuilt with the original loader rather than by reading the bytes:
 		// PdfStream keeps its payload behind an unexported lazy loader, and
-		// s.Bytes is a method value of exactly the signature NewLazyStream
+		// v.Bytes is a method value of exactly the signature NewLazyStream
 		// takes. Materializing here instead would pull every embedded image
 		// into memory, which the resource-streaming rule forbids. Same idiom
 		// as [Copier.copyStream].

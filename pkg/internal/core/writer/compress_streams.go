@@ -2,7 +2,6 @@ package writer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"sort"
@@ -12,11 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
-
-// ErrCompressionDiverged is returned, wrapped, when a stream [CompressStreams]
-// compressed no longer compresses to the size it measured when the output is
-// serialized: its source bytes changed in between.
-var ErrCompressionDiverged = errors.New("a compressed stream no longer compresses as measured")
 
 // StreamCompression configures [CompressStreams]: the budgets that bound the
 // pass.
@@ -74,12 +68,14 @@ func CompressStreams(ctx context.Context, alloc *ObjAllocator, cfg StreamCompres
 		if err := ctx.Err(); err != nil {
 			return compressed, fmt.Errorf("compressing streams: %w", err)
 		}
-		s := pending[num].(ast.PdfStream) // fits: nums holds streams only
+		s := pending[num].(ast.PdfStream) // nums holds streams only
 		data, err := s.Bytes(ctx)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return compressed, fmt.Errorf("compressing streams: %w", ctxErr)
 			}
+			// The stream stays as it is: the write reads it again and reports
+			// what fails.
 			continue
 		}
 		if int64(len(data)) > lim.MaxStreamBytes {
