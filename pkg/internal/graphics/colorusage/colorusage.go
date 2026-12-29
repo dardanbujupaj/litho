@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
+	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -47,12 +47,22 @@ type Space struct {
 	Colorants []string
 }
 
-// key returns a string that tells two spaces apart.
-func (s *Space) key() string {
+// appendKey appends to b the text that tells two spaces apart, nothing for
+// nil.
+func (s *Space) appendKey(b []byte) []byte {
 	if s == nil {
-		return ""
+		return b
 	}
-	return fmt.Sprintf("%s/%d/%s(%s)", s.Family, s.Components, strings.Join(s.Colorants, ","), s.Alternate.key())
+	b = append(append(b, s.Family...), '/')
+	b = append(strconv.AppendInt(b, int64(s.Components), 10), '/')
+	for i, c := range s.Colorants {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, c...)
+	}
+	b = s.Alternate.appendKey(append(b, '('))
+	return append(b, ')')
 }
 
 // Use is one colour space a page's content uses, in one way: see
@@ -71,11 +81,15 @@ type walker struct {
 	doc *document.Document
 	// seen marks the streams already walked, by object number, so a form, a
 	// pattern or a glyph drawn many times is read once and a cycle ends.
-	seen     map[int]bool
-	maxDepth int
-	index    map[string]int
-	uses     []Use
-	ops      int
+	seen map[int]bool
+	// glyphsSeen marks, by object number, the Type 3 fonts whose glyph
+	// streams are all in seen: Tf selects a font all over a page, and listing
+	// its glyphs again would only find each one walked.
+	glyphsSeen map[int]bool
+	maxDepth   int
+	index      map[string]int
+	uses       []Use
+	ops        int
 }
 
 // Page returns the colour spaces page's content uses, in the order the walk
@@ -123,12 +137,19 @@ func Page(ctx context.Context, doc *document.Document, page *document.Page) ([]U
 
 // add records one use.
 func (w *walker) add(s Space, source, operator, name string, object int) {
-	k := fmt.Sprintf("%s|%s|%s|%d|%s", source, operator, name, object, s.key())
-	if i, ok := w.index[k]; ok {
+	// A page repeats a use thousands of times: the key is built on the stack
+	// and becomes a string only for a use met for the first time.
+	var buf [128]byte
+	k := append(append(buf[:0], source...), '|')
+	k = append(append(k, operator...), '|')
+	k = append(append(k, name...), '|')
+	k = append(strconv.AppendInt(k, int64(object), 10), '|')
+	k = s.appendKey(k)
+	if i, ok := w.index[string(k)]; ok {
 		w.uses[i].Count++
 		return
 	}
-	w.index[k] = len(w.uses)
+	w.index[string(k)] = len(w.uses)
 	w.uses = append(w.uses, Use{Space: s, Source: source, Operator: operator, Name: name, Object: object, Count: 1})
 }
 
@@ -149,21 +170,17 @@ func (w *walker) walk(ctx context.Context, ops []content.Operation, resources as
 	return nil
 }
 
-// deviceOperators maps the operators that select a device family and set
-// the colour at once to that family (ISO 32000-1, 8.6.8, Table 74).
-var deviceOperators = map[string]string{
-	"g": graphics.FamilyDeviceGray, "G": graphics.FamilyDeviceGray,
-	"rg": graphics.FamilyDeviceRGB, "RG": graphics.FamilyDeviceRGB,
-	"k": graphics.FamilyDeviceCMYK, "K": graphics.FamilyDeviceCMYK,
-}
-
 // operation records what one operation uses and descends into what it draws.
 func (w *walker) operation(ctx context.Context, op content.Operation, resources ast.PdfDict, object, depth int) error {
-	if family, ok := deviceOperators[op.Operator]; ok {
-		w.add(familySpace(family), SourceOperator, op.Operator, "", object)
-		return nil
-	}
 	switch op.Operator {
+	// g, rg and k select a device family and set the colour at once (ISO
+	// 32000-1, 8.6.8, Table 74).
+	case "g", "G":
+		w.add(familySpace(graphics.FamilyDeviceGray), SourceOperator, op.Operator, "", object)
+	case "rg", "RG":
+		w.add(familySpace(graphics.FamilyDeviceRGB), SourceOperator, op.Operator, "", object)
+	case "k", "K":
+		w.add(familySpace(graphics.FamilyDeviceCMYK), SourceOperator, op.Operator, "", object)
 	case "cs", "CS":
 		if len(op.Operands) != 1 {
 			return nil
@@ -411,7 +428,12 @@ func (w *walker) group(ctx context.Context, obj ast.PdfObject, owner int) {
 // type3 walks the glyph procedures of the font resource name when it is a
 // Type 3 font (ISO 32000-1, 9.6.5), whose glyphs are content streams.
 func (w *walker) type3(ctx context.Context, name ast.PdfName, resources ast.PdfDict, depth int) error {
-	font, err := document.ResolveDict(ctx, w.doc, w.resource(ctx, resources, "Font", name))
+	obj := w.resource(ctx, resources, "Font", name)
+	num := objectNum(obj)
+	if w.glyphsSeen[num] {
+		return nil
+	}
+	font, err := document.ResolveDict(ctx, w.doc, obj)
 	if err != nil || font == nil {
 		return nil //nolint:nilerr // a font that does not resolve draws no glyph content
 	}
@@ -426,14 +448,26 @@ func (w *walker) type3(ctx context.Context, name ast.PdfName, resources ast.PdfD
 	if own, err := document.ResolveDict(ctx, w.doc, font["Resources"]); err == nil && own != nil {
 		glyphResources = own
 	}
+	// Past the depth budget no glyph is walked, and a damaged file can write
+	// one as a direct stream, which is walked each time it is met.
+	markable := num > 0 && depth < w.maxDepth
 	for _, key := range slices.Sorted(maps.Keys(procs)) {
 		stream, err := document.ResolveStream(ctx, w.doc, procs[key])
 		if err != nil || stream.Dict == nil {
 			continue
 		}
+		if _, indirect := procs[key].(ast.PdfIndirectRef); !indirect {
+			markable = false
+		}
 		if err := w.stream(ctx, procs[key], stream, glyphResources, depth); err != nil {
 			return err
 		}
+	}
+	if markable {
+		if w.glyphsSeen == nil {
+			w.glyphsSeen = make(map[int]bool)
+		}
+		w.glyphsSeen[num] = true
 	}
 	return nil
 }
