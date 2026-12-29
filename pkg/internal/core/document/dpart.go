@@ -12,7 +12,7 @@ import (
 // ResolveDPartMap returns the Document Part Metadata (DPM) of the pages the
 // catalog's /DPartRoot tree lists, keyed by [Page] object number. A page
 // inherits the entries of its ancestors, and the nearest node wins. Only string
-// and name values are kept. Pages that one node lists share one map.
+// and name values are kept. Pages can share a map: copy one before changing it.
 //
 // The map is nil when the catalog has no /DPartRoot. A /DPartRoot that does not
 // resolve or is not a dictionary is an error. Below it, what does not read is
@@ -61,26 +61,7 @@ func traverseDPart(ctx context.Context, doc *Document, node ast.PdfDict, inherit
 	if ctx.Err() != nil {
 		return
 	}
-	currentDPM := make(map[string]string)
-	maps.Copy(currentDPM, inheritedDPM)
-
-	if dpmObj, ok := node["DPM"]; ok {
-		dpmDict, err := ResolveDict(ctx, doc, dpmObj)
-		if err != nil {
-			doc.Logger.Debug("resolving DPart /DPM dict", slog.Any("err", err))
-		}
-		for k, v := range dpmDict {
-			vRes, err := ResolveObject(ctx, doc, v)
-			if err != nil {
-				doc.Logger.Debug("resolving DPM value", slog.String("key", string(k)), slog.Any("err", err))
-			}
-			if vStr, ok := vRes.(ast.PdfString); ok {
-				currentDPM[string(k)] = DecodePdfString(vStr)
-			} else if vName, ok := vRes.(ast.PdfName); ok {
-				currentDPM[string(k)] = string(vName)
-			}
-		}
-	}
+	currentDPM := withDPM(ctx, doc, node["DPM"], inheritedDPM)
 
 	if kObj, ok := node["K"]; ok {
 		kRes, err := ResolveObject(ctx, doc, kObj)
@@ -149,4 +130,32 @@ func enterDPart(visited map[int]bool, objNum int) bool {
 	}
 	visited[objNum] = true
 	return true
+}
+
+// withDPM returns inherited with the string and name values of the /DPM
+// dictionary dpmObj names laid over it, in a map of its own, and inherited
+// itself when dpmObj names no dictionary.
+func withDPM(ctx context.Context, doc *Document, dpmObj ast.PdfObject, inherited map[string]string) map[string]string {
+	dict, err := ResolveDict(ctx, doc, dpmObj)
+	if err != nil {
+		doc.Logger.Debug("resolving DPart /DPM dict", slog.Any("err", err))
+	}
+	if dict == nil {
+		return inherited
+	}
+	dpm := make(map[string]string, len(inherited)+len(dict))
+	maps.Copy(dpm, inherited)
+	for k, v := range dict {
+		value, err := ResolveObject(ctx, doc, v)
+		if err != nil {
+			doc.Logger.Debug("resolving DPM value", slog.String("key", string(k)), slog.Any("err", err))
+		}
+		switch value := value.(type) {
+		case ast.PdfString:
+			dpm[string(k)] = DecodePdfString(value)
+		case ast.PdfName:
+			dpm[string(k)] = string(value)
+		}
+	}
+	return dpm
 }

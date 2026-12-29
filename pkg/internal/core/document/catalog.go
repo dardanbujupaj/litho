@@ -531,29 +531,7 @@ func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page
 				if err != nil {
 					doc.Logger.Debug("resolving page /DPart dict", slog.Any("err", err))
 				}
-				if dpartDict != nil {
-					if dpmObj, ok := dpartDict["DPM"]; ok {
-						dpmDict, err := ResolveDict(ctx, doc, dpmObj)
-						if err != nil {
-							doc.Logger.Debug("resolving page /DPM dict", slog.Any("err", err))
-						}
-						if dpmDict != nil {
-							dpm := make(map[string]string)
-							for k, v := range dpmDict {
-								vRes, err := ResolveObject(ctx, doc, v)
-								if err != nil {
-									doc.Logger.Debug("resolving DPM value", slog.String("key", string(k)), slog.Any("err", err))
-								}
-								if str, ok := vRes.(ast.PdfString); ok {
-									dpm[string(k)] = DecodePdfString(str)
-								} else if name, ok := vRes.(ast.PdfName); ok {
-									dpm[string(k)] = string(name)
-								}
-							}
-							page.DPM = dpm
-						}
-					}
-				}
+				page.DPM = withDPM(ctx, doc, dpartDict["DPM"], nil)
 			}
 		}
 	}
