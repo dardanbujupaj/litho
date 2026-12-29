@@ -20,7 +20,8 @@ import (
 // ended, read back by the robustness feature.
 type convertOneResult struct {
 	// Result is "pdf", the name of the sentinel the error wraps (see
-	// [convertSentinels]), or "error" for any other error.
+	// [convertSentinels]), or "error" for any other error. A PDF is rendered
+	// and ends "drawn" or "incomplete" (see [renderStress]).
 	Result string `json:"result"`
 	Detail string `json:"detail,omitempty"`
 	Pages  int    `json:"pages,omitempty"`
@@ -130,6 +131,10 @@ type textChecks struct {
 //     loops, where the same conversion written straight to a file peaks at
 //     249 MiB either way.
 func convertOne(ctx context.Context, src string, fonts []string, checks textChecks, fetches *atomic.Int64) convertOneResult {
+	file := filepath.Join(src, stressPathPDF)
+	if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
+		return renderStress(ctx, file)
+	}
 	source, err := loadRobustnessSource(src)
 	if err != nil {
 		return convertOneResult{Result: "error", Detail: err.Error()}

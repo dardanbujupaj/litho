@@ -194,6 +194,7 @@ func stressDocs() []stressDoc {
 		}},
 	)
 	docs = append(docs, rtfStressDocs()...)
+	docs = append(docs, pathStressDocs()...)
 	docs = append(docs, stressDoc{fmt.Sprintf("docx-%dpages", stressDocxPages), "index.docx", func(dir string) error {
 		data, err := stressDocx(stressDocxPages)
 		if err != nil {
