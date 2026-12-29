@@ -42,7 +42,7 @@ const maxMaskReduction = 16
 // ([renderer.maskGroup]). They bound work, not what is drawn: ISO 32000-1,
 // 11.6.5.2 bounds neither a mask's content nor how many states install one,
 // and a page may alternate two masks too large to keep. An A4 page at 600 dpi
-// takes 7 bands under the default budget, and 22 masks of it may be drawn so.
+// takes 9 bands under the default budget, and 22 masks of it may be drawn so.
 const (
 	maxMaskBands   = 16
 	maxBandedShare = 16
