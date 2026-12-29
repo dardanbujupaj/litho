@@ -2,7 +2,6 @@ package filter
 
 import (
 	"bytes"
-	"compress/flate"
 	"context"
 	"fmt"
 	"io"
@@ -111,14 +110,15 @@ func flateTail(ctx context.Context, data []byte, limit int64) ([]byte, error) {
 		// unread by decoding, and every byte of it is a tail.
 		return data, nil //nolint:nilerr // The stored data no decoder reads is the tail.
 	}
-	// A bytes.Reader is an io.ByteReader, so the decompressor reads from it
-	// directly, without buffering ahead, and what it leaves is what follows
-	// the deflate data.
-	src := bytes.NewReader(body)
-	if !drained(ctx, flate.NewReader(src), limit) {
+	// The decompressor's source is a bytes.Reader, an io.ByteReader, so it
+	// reads from it directly, without buffering ahead, and what it leaves is
+	// what follows the deflate data.
+	inf := takeInflater(body)
+	defer inf.release()
+	if !drained(ctx, inf.r, limit) {
 		return nil, ctx.Err()
 	}
-	rest := body[len(body)-src.Len():]
+	rest := body[len(body)-inf.src.Len():]
 	if framed {
 		rest = rest[min(zlibChecksumLen, len(rest)):]
 	}
@@ -151,13 +151,14 @@ func drained(ctx context.Context, r io.Reader, limit int64) bool {
 // the data from its first character that is neither white space, eod, nor
 // accepted by digit. Data with neither has no tail.
 func asciiTail(data []byte, eod string, digit func(byte) bool) []byte {
-	for i := range data {
-		if bytes.HasPrefix(data[i:], []byte(eod)) {
-			return data[i+len(eod):]
-		}
-		c := data[i]
+	for i, c := range data {
 		if isWhiteSpace(c) || digit(c) {
 			continue
+		}
+		// eod opens with a byte that is neither white space nor a digit, so
+		// it can only start here, where the data stops being both.
+		if bytes.HasPrefix(data[i:], []byte(eod)) {
+			return data[i+len(eod):]
 		}
 		return data[i:]
 	}
