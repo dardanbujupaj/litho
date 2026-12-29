@@ -43,8 +43,15 @@ func CompressFlate(data []byte, limit int) ([]byte, bool, error) {
 // not on how write splits them: the compressor buffers its input into
 // blocks of its own.
 func CompressFlateFrom(write func(io.Writer) error, limit int) ([]byte, bool, error) {
+	return compressFlateWith(zlib.NewWriter(nil), write, limit)
+}
+
+// compressFlateWith is [CompressFlateFrom] through w, which it resets first.
+// A writer reset is in the state a new one starts in (compress/flate,
+// Writer.Reset), so the bytes are those of a new writer.
+func compressFlateWith(w *zlib.Writer, write func(io.Writer) error, limit int) ([]byte, bool, error) {
 	out := &limitedBuffer{limit: limit}
-	w := zlib.NewWriter(out)
+	w.Reset(out)
 	err := write(w)
 	if err == nil {
 		err = w.Close()
@@ -97,8 +104,11 @@ func EncodeFlateSamples(samples []byte, width, comps, bpc, limit, parmsCost int,
 // the bytes alone, and a [PNGPredictorWriter] predicts as
 // [WritePNGPredictor] does.
 func EncodeFlateSamplesFrom(write, predict func(io.Writer) error, width, comps, bpc, limit, parmsCost int, predictFirst bool) ([]byte, ast.PdfDict, bool, error) {
+	// Both encodings go through one writer: what a writer allocates to
+	// compress dwarfs most images.
+	w := zlib.NewWriter(nil)
 	plainOf := func(limit int) ([]byte, bool, error) {
-		plain, fits, err := CompressFlateFrom(write, limit)
+		plain, fits, err := compressFlateWith(w, write, limit)
 		if err != nil {
 			return nil, false, fmt.Errorf("compressing the samples: %w", err)
 		}
@@ -107,7 +117,7 @@ func EncodeFlateSamplesFrom(write, predict func(io.Writer) error, width, comps, 
 	// The rows are predicted as the compressor takes them, so a compression
 	// that stops at its limit stops the prediction with it.
 	packedOf := func(limit int) ([]byte, bool, error) {
-		packed, fits, err := CompressFlateFrom(predict, limit)
+		packed, fits, err := compressFlateWith(w, predict, limit)
 		if err != nil {
 			return nil, false, fmt.Errorf("compressing the predicted samples: %w", err)
 		}
