@@ -272,7 +272,7 @@ func TestStreamReadsWideRowsInParts(t *testing.T) {
 	t.Parallel()
 	const h, thick = 2, 0.1
 	for _, tt := range []struct{ w, dots, reads int }{
-		{7000, 145_000, 3},
+		{7000, 170_000, 3},
 		{maxCrowdedWidth + 1, maxSortedEdges, 2},
 	} {
 		var p geom.Path
