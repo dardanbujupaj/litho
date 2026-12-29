@@ -3,10 +3,13 @@ package typography
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
@@ -151,42 +154,89 @@ func TestType3GlyphBoundedByTheTextItShows(t *testing.T) {
 	}
 }
 
-// TestType3GlyphNestedToTheFormDepth bounds a Type 3 glyph six fonts deep by the
-// square the last one paints, where MaxFormDepth lets the renderer draw it, and
-// by the page one level past it.
-func TestType3GlyphNestedToTheFormDepth(t *testing.T) {
-	t.Parallel()
-	const levels = 6
-	body := "BT /N 10 Tf 100 400 Td (a) Tj ET"
+// nestedType3 returns a page showing a Type 3 glyph levels fonts deep, whose last
+// one paints a square at (100, 400), 5 units wide. The fonts find the next in
+// resources of their own, or in the page's when scoped is set.
+func nestedType3(t *testing.T, levels int, scoped bool) *document.Document {
+	t.Helper()
+	body := "BT /F0 10 Tf 100 400 Td (a) Tj ET"
+	var fonts strings.Builder
+	for i := range levels {
+		fmt.Fprintf(&fonts, " /F%d %d 0 R", i, 5+i)
+	}
 	src := "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
 		"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
-		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /N 5 0 R >> >> /Contents 4 0 R >>\nendobj\n" +
+		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font <<" + fonts.String() + " >> >> /Contents 4 0 R >>\nendobj\n" +
 		"4 0 obj\n<< /Length " + strconv.Itoa(len(body)) + " >>\nstream\n" + body + "\nendstream\nendobj\n"
 	for i := range levels {
-		show := "1000 0 d0 BT /N 1000 Tf (a) Tj ET"
+		show := fmt.Sprintf("1000 0 d0 BT /F%d 1000 Tf (a) Tj ET", i+1)
 		if i == levels-1 {
 			show = "1000 0 d0 0 0 500 500 re f"
 		}
-		src += strconv.Itoa(5+i) + " 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] " +
-			"/CharProcs << /a " + strconv.Itoa(5+levels+i) + " 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> " +
-			"/FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /Font << /N " + strconv.Itoa(6+i) + " 0 R >> >> >>\nendobj\n" +
-			strconv.Itoa(5+levels+i) + " 0 obj\n<< /Length " + strconv.Itoa(len(show)) + " >>\nstream\n" + show + "\nendstream\nendobj\n"
+		resources := ""
+		if !scoped {
+			resources = fmt.Sprintf("/Resources << /Font << /F%d %d 0 R >> >>", i+1, 6+i)
+		}
+		src += fmt.Sprintf("%d 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] "+
+			"/CharProcs << /a %d 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] %s >>\nendobj\n"+
+			"%d 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", 5+i, 5+levels+i, resources, 5+levels+i, len(show), show)
 	}
 	src += "trailer\n<< /Size " + strconv.Itoa(5+2*levels) + " /Root 1 0 R >>\n%%EOF\n"
-	for depth, want := range map[int][4]float64{levels: {100, 400, 105, 405}, levels - 1: {0, 0, 612, 792}} {
-		ctx := t.Context()
-		doc, err := document.NewDocument(ctx, bytes.NewReader([]byte(src)), int64(len(src)), nil, document.WithLimits(models.Limits{MaxFormDepth: depth}))
-		if err != nil {
-			t.Fatalf("NewDocument: %v", err)
+	doc, err := document.NewDocument(t.Context(), bytes.NewReader([]byte(src)), int64(len(src)), nil)
+	if err != nil {
+		t.Fatalf("NewDocument: %v", err)
+	}
+	return doc
+}
+
+// wantType3Ink checks the ink of the one glyph [nestedType3] shows.
+func wantType3Ink(t *testing.T, doc *document.Document, want [4]float64) {
+	t.Helper()
+	elements, err := scopedType3Elements(doc)
+	if err != nil || len(elements) != 1 {
+		t.Fatalf("%d elements, %v", len(elements), err)
+	}
+	for i, v := range elements[0].InkBox {
+		if math.Abs(v-want[i]) > 0.01 {
+			t.Fatalf("glyph ink %v, want %v", elements[0].InkBox, want)
 		}
-		elements, err := scopedType3Elements(doc)
-		if err != nil || len(elements) != 1 {
-			t.Fatalf("depth %d: %d elements, %v", depth, len(elements), err)
+	}
+}
+
+// TestType3GlyphNestedDeep bounds a Type 3 glyph maxType3InkDepth fonts deep,
+// which the renderer draws, by the square the last one paints, and one past
+// that by the page, at the default limits.
+func TestType3GlyphNestedDeep(t *testing.T) {
+	t.Parallel()
+	for levels, want := range map[int][4]float64{maxType3InkDepth: {100, 400, 105, 405}, maxType3InkDepth + 2: {0, 0, 612, 792}} {
+		for _, scoped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d levels, scoped %t", levels, scoped), func(t *testing.T) {
+				t.Parallel()
+				wantType3Ink(t, nestedType3(t, levels, scoped), want)
+			})
 		}
-		for i, v := range elements[0].InkBox {
-			if math.Abs(v-want[i]) > 0.01 {
-				t.Fatalf("depth %d: glyph ink %v, want %v", depth, elements[0].InkBox, want)
+	}
+}
+
+// TestType3ScopeCachePastItsCap checks that a font holding maxType3ScopeEntries
+// bounds is bounded no more below another glyph, which each such glyph would
+// multiply: the page's glyph is bounded by the page.
+func TestType3ScopeCachePastItsCap(t *testing.T) {
+	t.Parallel()
+	for entries, want := range map[int][4]float64{maxType3ScopeEntries - 1: {100, 400, 105, 405}, maxType3ScopeEntries: {0, 0, 612, 792}} {
+		t.Run(strconv.Itoa(entries), func(t *testing.T) {
+			t.Parallel()
+			doc := nestedType3(t, 3, true)
+			page := ast.PdfDict{"Font": ast.PdfDict{"F1": ast.PdfIndirectRef{ObjectNum: 6}}}
+			font, _ := resolveFontFromResources(t.Context(), doc, page, "F1")
+			if font == nil || font.type3ScopeInk == nil {
+				t.Fatal("the second font has no glyph to bound where it is shown")
 			}
-		}
+			font.type3ScopeInk.entries = make(map[type3ScopeKey]type3ScopeEntry, entries)
+			for i := range entries {
+				font.type3ScopeInk.entries[type3ScopeKey{glyph: strconv.Itoa(i)}] = type3ScopeEntry{}
+			}
+			wantType3Ink(t, doc, want)
+		})
 	}
 }
