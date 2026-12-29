@@ -145,6 +145,9 @@ type Parser struct {
 	// visit receives each format violation in place of
 	// [Parser.FormatViolations] ([Parser.WithViolationVisitor]), or is nil.
 	visit func(error)
+	// stringViolations counts the violations found in strings, the visited and
+	// the dropped ones included. See [Parser.parseStringToken].
+	stringViolations int
 
 	// held is what the values the parser built hold ([Parser.Held]), and
 	// heldLimit the bound [Parser.WithObjectLimit] set on it, or 0.
@@ -515,7 +518,11 @@ func (e *EntryViolationError) Unwrap() error { return e.err }
 // as an [EntryViolationError] when the string is read inside the value of a
 // dictionary entry.
 func (p *Parser) recordStringViolation(err error) {
-	if !p.checkFormat || p.dropsViolation(err) {
+	if !p.checkFormat {
+		return
+	}
+	p.stringViolations++
+	if p.dropsViolation(err) {
 		return
 	}
 	if n := len(p.entryPath); n > 0 {
@@ -1909,7 +1916,7 @@ func (p *Parser) parseStringToken(tok lexer.Token) (ast.PdfObject, error) {
 			return obj, nil
 		}
 	}
-	recorded := len(p.FormatViolations)
+	recorded := p.stringViolations
 	var str ast.PdfString
 	var err error
 	if tok.Type == lexer.TokenString {
@@ -1920,7 +1927,7 @@ func (p *Parser) parseStringToken(tok lexer.Token) (ast.PdfObject, error) {
 	if err != nil {
 		return str, err
 	}
-	if len(p.FormatViolations) != recorded {
+	if p.stringViolations != recorded {
 		return str, nil
 	}
 	return p.remember(slot, tok.Value, str), nil
