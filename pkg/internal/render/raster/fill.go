@@ -317,7 +317,7 @@ func (s *Shape) CoverageIn(ctx context.Context, box image.Rectangle, clip []floa
 		if work, err = checkScan(ctx, work, len(active)); err != nil {
 			return nil, err
 		}
-		if len(active) > maxSortedEdges {
+		if isCrowded(len(active), len(acc)) {
 			crowded = countRow(crowded, acc, active, s.rule, bx0, top)
 		} else {
 			cuts, cross = scanRow(acc, diff, active, cuts, cross, s.rule, bx0, top)
@@ -535,7 +535,7 @@ func scan(ctx context.Context, edges []edge, box image.Rectangle, y0, y1 int, pa
 		if work, err = checkScan(ctx, work, len(active)); err != nil {
 			return err
 		}
-		if len(active) > maxSortedEdges {
+		if isCrowded(len(active), len(acc)) {
 			crowded = countRow(crowded, acc, active, rule, bx0, top)
 		} else {
 			cuts, cross = scanRow(acc, diff, active, cuts, cross, rule, bx0, top)
@@ -597,8 +597,8 @@ func checkScan(ctx context.Context, work, n int) (int, error) {
 
 // scanRow adds the coverage the active edges give the row of pixels at top to
 // acc and diff, whose index 0 is pixel bx0, band by band (see [rowCuts]), and
-// returns the cut and crossing buffers for the next row. A row of more than
-// [maxSortedEdges] is for [countRow].
+// returns the cut and crossing buffers for the next row. A crowded
+// row ([isCrowded]) is for [countRow].
 func scanRow(acc, diff []float64, active []edge, cuts []float64, cross []crossing, rule FillRule, bx0 int, top float64) ([]float64, []crossing) {
 	cuts = rowCuts(cuts[:0], active, top, top+1)
 	for i := 1; i < len(cuts); i++ {
@@ -631,9 +631,7 @@ func scanRow(acc, diff []float64, active []edge, cuts []float64, cross []crossin
 // cuts plus every edge endpoint strictly inside the row, up to
 // maxRowVertexCuts of them, sorted and deduplicated.
 func rowCuts(cuts []float64, active []edge, top, bot float64) []float64 {
-	for k := range subBands + 1 {
-		cuts = append(cuts, top+float64(float64(k)/subBands))
-	}
+	cuts = uniformCuts(cuts, top)
 	extra := 0
 	for _, e := range active {
 		for _, y := range [2]float64{e.y0, e.y1} {
@@ -646,6 +644,14 @@ func rowCuts(cuts []float64, active []edge, top, bot float64) []float64 {
 	if extra > 0 {
 		slices.Sort(cuts)
 		cuts = slices.Compact(cuts)
+	}
+	return cuts
+}
+
+// uniformCuts appends the boundaries of the uniform bands of the row at top.
+func uniformCuts(cuts []float64, top float64) []float64 {
+	for k := range subBands + 1 {
+		cuts = append(cuts, top+float64(float64(k)/subBands))
 	}
 	return cuts
 }

@@ -3,6 +3,7 @@ package raster
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"math"
 	"math/rand/v2"
@@ -173,7 +174,8 @@ func TestCrowdedRowMatchesSortedRow(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a fixed seed, for the same edges each run
 	for _, rule := range []FillRule{NonZero, EvenOdd} {
 		for range 50 {
-			crowded := newCrowdedRow(w)
+			crowded := newCrowdedRow(w, subBands)
+			crowded.cuts = uniformCuts(nil, top)
 			sorted, diff, got := make([]float64, w), make([]float64, w+1), make([]float64, w)
 			var edges []edge
 			for i := range 6 {
@@ -186,7 +188,7 @@ func TestCrowdedRowMatchesSortedRow(t *testing.T) {
 					x := bx0 + r.Float64()*w
 					e := edge{x0: x, y0: from, x1: x, y1: top + 2, dir: dir}
 					edges = append(edges, e)
-					crowded.add(&e, bx0, top)
+					crowded.add(&e, bx0)
 				}
 			}
 			scanRow(sorted, diff, edges, nil, nil, rule, bx0, top)
@@ -203,6 +205,94 @@ func TestCrowdedRowMatchesSortedRow(t *testing.T) {
 					t.Fatal("the row is not clear after it is read")
 				}
 			}
+		}
+	}
+}
+
+// addDots adds n rectangles side by side to p, from y0 to y1 and over the first share
+// of each nth of w.
+func addDots(p *geom.Path, w float64, n int, share, y0, y1 float64) {
+	pitch := w / float64(n)
+	for i := range n {
+		x := float64(i) * pitch
+		p.MoveTo(pt(x, y0))
+		p.LineTo(pt(x+pitch*share, y0))
+		p.LineTo(pt(x+pitch*share, y1))
+		p.LineTo(pt(x, y1))
+		p.Close()
+	}
+}
+
+// checkColumns checks that each column of c, a raster of height h, adds up to want, as
+// near as an 8-bit value tells.
+func checkColumns(t *testing.T, name string, c *Coverage, w, h int, want float64) {
+	t.Helper()
+	for x := range w {
+		sum := 0.0
+		for y := range h {
+			sum += float64(c.At(x, y))
+		}
+		if math.Abs(sum-want) > 1.0/255 {
+			t.Fatalf("%s, column %d: %v, want %v", name, x, sum, want)
+		}
+	}
+}
+
+// TestCrowdedRowKeepsItsCuts fills dotted hairlines a tenth of a pixel tall, of
+// more edges than a row sorts, held and read as a stream. Each is filled alone and
+// with rectangles, too thin to see, whose ends lie at more heights than a row has
+// cuts.
+func TestCrowdedRowKeepsItsCuts(t *testing.T) {
+	t.Parallel()
+	const w, h, thick, others = 100, 3, 0.1, 2 * maxRowVertexCuts
+	for i := range 19 {
+		y := 1 + float64(i)/20
+		for _, crossed := range []bool{false, true} {
+			var p geom.Path
+			if crossed {
+				for j := range others {
+					addDots(&p, w, 1, 1e-6, 1+(float64(j)+0.5)/others, 2)
+				}
+			}
+			addDots(&p, w, 3*maxSortedEdges, 0.5, y, y+thick)
+			name := fmt.Sprintf("at %v, crossed %v", y, crossed)
+			checkColumns(t, name+", held", mustFill(t, p, NonZero, w, h, nil), w, h, thick/2)
+			c, err := FillStream(t.Context(), pathStream(p), NonZero, w, h, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkColumns(t, name+", stream", c, w, h, thick/2)
+		}
+	}
+}
+
+// TestStreamReadsWideRowsInParts reads a hairline whose bands take more memory
+// than a strip may, and one in a row too wide to be crowded.
+func TestStreamReadsWideRowsInParts(t *testing.T) {
+	t.Parallel()
+	const h, thick = 2, 0.1
+	for _, tt := range []struct{ w, dots, reads int }{
+		{7000, 145_000, 3},
+		{maxCrowdedWidth + 1, maxSortedEdges, 2},
+	} {
+		var p geom.Path
+		addDots(&p, float64(tt.w), tt.dots, 0.5, 0.33, 0.33+thick)
+		s := pathStream(p)
+		reads, read := 0, s.Read
+		s.Steps = 1 // as few curves of many chords have
+		s.Read = func(ctx context.Context, box geom.Rect, use func([]geom.Point)) error {
+			reads++
+			return read(ctx, box, use)
+		}
+		c, err := FillStream(t.Context(), s, NonZero, tt.w, h, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reads != tt.reads {
+			t.Errorf("width %d: the path is read %d times, want %d", tt.w, reads, tt.reads)
+		}
+		if got, want := area(c), thick/2*float64(tt.w); math.Abs(got-want) > want/100 {
+			t.Errorf("width %d: area = %v, want %v", tt.w, got, want)
 		}
 	}
 }

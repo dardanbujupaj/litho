@@ -13,8 +13,10 @@
 // the error is at most the band height, itself at most a quarter of a pixel.
 // A row is split at no more than maxRowVertexCuts edge ends, a vertex where two
 // edges meet counting twice; a band holding a vertex past them is approximate
-// within the same bound. A row that more than maxSortedEdges edges cross has its
-// uniform bands alone.
+// within the same bound. In a row that more than
+// maxSortedEdges edges cross, the ends at one height count once, a row with more
+// heights than maxRowVertexCuts is split at those that stand out, and a crossing
+// is placed to 1/128 of a pixel.
 //
 // No path is too dense to draw. One of more than maxHeldSegments segments is not
 // held flattened: it is read again for each strip of rows ([Stream]), so the time
