@@ -60,14 +60,20 @@ func TerminatedEnd(ctx context.Context, data []byte) int {
 // is, whether b holds no string the lexer refuses: one b ends inside, or one too
 // long for it. Each token consumes at least one byte, so the loop ends.
 func tokensTerminate(b []byte) bool {
-	lex := lexer.NewLexer(ioat.NewReader(bytes.NewReader(b), int64(len(b)), 0)).WithVeraPDFTokens()
-	for {
+	// The lexer refuses only a token that starts with a "(" or a "<", so no
+	// token past the last of either is read.
+	last := max(bytes.LastIndexByte(b, '('), bytes.LastIndexByte(b, '<'))
+	r := ioat.NewBytesReader(b, 0)
+	// The tokens are dropped: interning spares a copy of each repeated one.
+	lex := lexer.NewLexer(r).WithVeraPDFTokens().WithInterning()
+	for r.Position() <= int64(last) {
 		tok, err := lex.NextToken()
 		if tok.Type == lexer.TokenError {
 			return false
 		}
 		if tok.Type == lexer.TokenEOF || err != nil {
-			return true
+			break
 		}
 	}
+	return true
 }
