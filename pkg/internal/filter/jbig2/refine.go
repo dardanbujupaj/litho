@@ -132,6 +132,11 @@ func decodeRefinement(ctx context.Context, p refineParams, st *arithState) (*Bit
 			ltp ^= st.dec.Decode(&st.gr[sltp])
 		}
 		for x := range p.width {
+			if x%pixelsPerCancelCheck == pixelsPerCancelCheck-1 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			if ltp == 1 {
 				// 6.3.5.6 step 3 d: a pixel whose 3x3 reference neighbourhood
 				// (Figure 16) is uniform takes that value undecoded.

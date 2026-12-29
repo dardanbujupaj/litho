@@ -190,6 +190,11 @@ func decodeGeneric(ctx context.Context, p genericParams, dec *mq.Decoder, cx []m
 			}
 		}
 		for x := range p.width {
+			if x%pixelsPerCancelCheck == pixelsPerCancelCheck-1 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			var context uint32
 			for i := range runs {
 				context = context<<widths[i] | regs[i]
@@ -221,10 +226,15 @@ func decodeGeneric(ctx context.Context, p genericParams, dec *mq.Decoder, cx []m
 }
 
 // rowsPerCancelCheck is how many bitmap rows a decoding loop decodes between
-// checks of its context for cancellation. A row costs at most a few hundred
-// microseconds at the widths DefaultMaxBitmapBytes allows, so 16 rows keep the
-// latency of a cancellation well under a tenth of a second.
+// checks of its context for cancellation. It bounds the pixels between two
+// checks only for narrow rows: the byte cap and the work budget bound an area,
+// so a bitmap of one row may be hundreds of millions of pixels wide.
 const rowsPerCancelCheck = 16
+
+// pixelsPerCancelCheck is how many pixels of one row a decoding loop decodes
+// between checks of its context. With rowsPerCancelCheck it keeps the pixels
+// between two checks to about a million, whatever the shape of the bitmap.
+const pixelsPerCancelCheck = 1 << 16
 
 // decodeMMR runs the generic region decoding procedure with MMR coding, ITU-T
 // T.88, 6.2.6: T.6 two-dimensional coding in which black decodes to 1. The

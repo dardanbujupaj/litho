@@ -479,6 +479,9 @@ func collectiveSymbols(ctx context.Context, widths []int64, total, height int64,
 	syms := make([]*Bitmap, len(widths))
 	var x int64
 	for i, w := range widths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if syms[i], err = collective.columns(x, w); err != nil {
 			return nil, err
 		}

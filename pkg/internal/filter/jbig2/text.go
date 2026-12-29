@@ -103,6 +103,11 @@ func decodeText(ctx context.Context, p textParams, src textSource) (*Bitmap, err
 				firstS += dfs
 				curS = firstS
 			} else {
+				// One strip may hold every instance, and one instance may cost
+				// a large symbol or a refinement, so check before each.
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				// 6.4.8: OOB ends the strip.
 				ids, ok, err := src.deltaS()
 				if err != nil {

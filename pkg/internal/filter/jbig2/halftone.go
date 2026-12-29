@@ -24,6 +24,11 @@ const maxPatterns = 1 << 16
 // patterns of its dictionary.
 const maxGrayBits = 16
 
+// cellsPerCancelCheck is how many grid cells a halftone loop walks between
+// checks of its context. It counts cells, not rows, because one row may hold
+// the whole grid.
+const cellsPerCancelCheck = 1 << 10
+
 // patternDict holds the patterns of a pattern dictionary segment.
 type patternDict struct {
 	patterns []*Bitmap
@@ -69,6 +74,9 @@ func decodePatternDict(ctx context.Context, seg segment, b *budget) (*patternDic
 	}
 	dict := &patternDict{patterns: make([]*Bitmap, count)}
 	for gray := range count {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if dict.patterns[gray], err = collective.columns(gray*width, width); err != nil {
 			return nil, err
 		}
@@ -170,6 +178,11 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 		}
 		for mg := range h.gridH {
 			for ng := range h.gridW {
+				if (mg*h.gridW+ng)%cellsPerCancelCheck == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, regionInfo{}, err
+					}
+				}
 				x, y := cell(ng, mg)
 				if x+pw <= 0 || x >= h.info.width || y+ph <= 0 || y >= h.info.height {
 					skip.setPixel(intconv.Clamp(ng), intconv.Clamp(mg), 1)
@@ -189,11 +202,14 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 
 	// 6.6.5.2: draw each cell's pattern at its grid position.
 	for mg := range h.gridH {
-		if err := ctx.Err(); err != nil {
-			return nil, regionInfo{}, err
-		}
 		for ng := range h.gridW {
-			v := gray[mg*h.gridW+ng]
+			i := mg*h.gridW + ng
+			if i%cellsPerCancelCheck == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, regionInfo{}, err
+				}
+			}
+			v := gray[i]
 			if v >= len(dict.patterns) {
 				return nil, regionInfo{}, fmt.Errorf("%w: gray-scale value %d of %d patterns", ErrMalformed, v, len(dict.patterns))
 			}
@@ -273,6 +289,12 @@ func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) 
 		}
 		for y := range p.height {
 			for x := range p.width {
+				i := y*p.width + x // fits int: below len(values)
+				if i%cellsPerCancelCheck == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+				}
 				v := plane.pixel(x, y)
 				if above != nil {
 					v ^= above.pixel(x, y)
@@ -283,7 +305,7 @@ func decodeGrayScale(ctx context.Context, p grayParams, data []byte, b *budget) 
 					}
 				}
 				if v != 0 {
-					values[y*p.width+x] |= 1 << j
+					values[i] |= 1 << j
 				}
 			}
 		}
