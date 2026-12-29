@@ -243,8 +243,10 @@ func gcd(a, b int) int {
 // its channel's component whose separation cell covers it, and conv turns that
 // sample, of the given depth and signedness, into the byte; a channel that
 // looks up a palette column hands conv the entry the sample indexes, at the
-// column's depth (I.5.3.4). conv may be called from several goroutines at
-// once, as tiles decode on several workers.
+// column's depth (I.5.3.4). conv must be a pure function of its arguments:
+// Render may call it once for a value and reuse the answer, or call it for a
+// value no sample takes. It may be called from several goroutines at once, as
+// tiles decode on several workers.
 //
 // Render holds the samples of the tiles it decodes at once, one tile or
 // tiles of [maxTileSamplesInFlight] samples in all, where [Decode] holds
@@ -261,13 +263,15 @@ func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, 
 	w, h := img.DefaultSize()
 	n := len(chs)
 	out := make([]byte, w*h*n) // fits int: w*h*n <= maxSamples (4*MaxImagePixels <= MaxInt), checkChannels
-	// The grids and channel lists are made before any tile is decoded:
-	// tiles may be emitted at once, from several workers.
+	// The grids, tables and channel lists are made before any tile is
+	// decoded: tiles may be emitted at once, from several workers.
 	grids := make([]*componentGrid, len(img.Components))
 	mine := make([][]int, len(img.Components))
+	convs := make([]converter, n)
 	for i, ch := range chs {
 		c := ch.Component
 		mine[c] = append(mine[c], i)
+		convs[i] = img.converter(ch, w*h, conv)
 		if grids[c] == nil {
 			grids[c] = img.grid(c)
 		}
@@ -276,7 +280,7 @@ func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, 
 		if len(mine[c]) == 0 {
 			return nil
 		}
-		return img.renderTile(ctx, out, chs, mine[c], grids[c], c, tc, conv)
+		return img.renderTile(ctx, out, convs, mine[c], grids[c], c, tc, conv)
 	})
 	if err != nil {
 		return nil, err
@@ -313,11 +317,37 @@ func (img *Image) checkChannels(chs []Channel) error {
 	return nil
 }
 
-// componentGrid maps the default grid onto one component: cols[u] and rows[v]
-// are the column and row of the component sample that covers grid point
-// (u, v). Both are non-decreasing.
+// componentGrid maps the default grid onto one component: grid point (u, v)
+// is covered by the component sample in column cols.sample(u) and row
+// rows.sample(v).
 type componentGrid struct {
-	cols, rows []int
+	cols, rows gridAxis
+}
+
+// gridAxis maps the n points of one side of the default grid onto the samples
+// of a component, without going back.
+type gridAxis struct {
+	n int
+	// at holds the sample of each point, and is nil when point u takes sample
+	// u: a long side then costs no memory.
+	at []int
+}
+
+// sample returns the sample that covers point u.
+func (a gridAxis) sample(u int) int {
+	if a.at == nil {
+		return u
+	}
+	return a.at[u]
+}
+
+// firstAtLeast returns the first point whose sample is at least x, or a.n.
+func (a gridAxis) firstAtLeast(x int) int {
+	if a.at == nil {
+		return min(max(x, 0), a.n)
+	}
+	i, _ := slices.BinarySearch(a.at, x)
+	return i
 }
 
 // grid returns the componentGrid of component c.
@@ -326,55 +356,121 @@ func (img *Image) grid(c int) *componentGrid {
 	m := img.gridStep()
 	w, h := img.DefaultSize()
 	gx0, gy0 := ceilDiv(img.x0, m), ceilDiv(img.y0, m)
-	g := &componentGrid{cols: make([]int, w), rows: make([]int, h)}
-	for u := range g.cols {
-		g.cols[u] = min(max((gx0+u)*m/comp.DX-comp.x0, 0), comp.Width-1)
+	g := &componentGrid{cols: gridAxis{n: w}, rows: gridAxis{n: h}}
+	// A separation of m gives every point its own sample: (gx0+u)*m/m - x0
+	// is u, as x0 is gx0 (B-1).
+	if comp.DX != m {
+		g.cols.at = make([]int, w)
+		for u := range g.cols.at {
+			g.cols.at[u] = min(max((gx0+u)*m/comp.DX-comp.x0, 0), comp.Width-1)
+		}
 	}
-	for v := range g.rows {
-		g.rows[v] = min(max((gy0+v)*m/comp.DY-comp.y0, 0), comp.Height-1)
+	if comp.DY != m {
+		g.rows.at = make([]int, h)
+		for v := range g.rows.at {
+			g.rows.at[v] = min(max((gy0+v)*m/comp.DY-comp.y0, 0), comp.Height-1)
+		}
 	}
 	return g
 }
 
+// maxTableBits is the deepest component whose conv answers [Image.Render]
+// tables: 64 KiB a channel. Deeper ones take a call for each grid point.
+const maxTableBits = 16
+
+// converter turns the samples of one channel into its bytes.
+type converter struct {
+	// column holds the palette column the samples index, and is nil for a
+	// channel that uses the samples themselves.
+	column []int64
+	// precision and signed are those of the values conv is handed: the
+	// column's or the component's.
+	precision int
+	signed    bool
+	// table[s-first] is the byte of sample s. It is nil for a channel whose
+	// samples or entries take more values than there are grid points, or than
+	// maxTableBits allows: conv is then called for each grid point.
+	table []byte
+	first int32
+}
+
+// converter returns the converter of channel ch, which checkChannels has
+// passed, over a grid of the given points. A table holds no more bytes than
+// the channel does in the output.
+func (img *Image) converter(ch Channel, points int, conv func(int32, int, bool) byte) converter {
+	comp := &img.Components[ch.Component]
+	k := converter{precision: comp.Precision, signed: comp.Signed}
+	values := 0
+	if ch.PaletteColumn >= 0 {
+		col := img.header.palette.columns[ch.PaletteColumn]
+		k = converter{column: col.values, precision: col.precision, signed: col.signed}
+		values = len(col.values)
+	} else if comp.Precision <= maxTableBits {
+		k.first = int32(comp.sampler().lo) //nolint:gosec // at most maxTableBits bits.
+		values = 1 << comp.Precision
+	}
+	if values == 0 || values > points {
+		return k
+	}
+	k.table = make([]byte, values)
+	for i := range k.table {
+		v := k.first + int32(i) //nolint:gosec // i < 1<<maxTableBits or the palette's entries.
+		if k.column != nil {
+			v = int32(k.column[i]) //nolint:gosec // col.precision <= maxSampleBits = 31.
+		}
+		k.table[i] = conv(v, k.precision, k.signed)
+	}
+	return k
+}
+
 // renderTile writes the channels mine, all of component c, for the grid
 // points whose samples tile-component tc holds.
-func (img *Image) renderTile(ctx context.Context, out []byte, chs []Channel, mine []int, g *componentGrid, c int, tc *tileComponent, conv func(int32, int, bool) byte) error {
+func (img *Image) renderTile(ctx context.Context, out []byte, convs []converter, mine []int, g *componentGrid, c int, tc *tileComponent, conv func(int32, int, bool) byte) error {
 	comp := &img.Components[c]
 	s := comp.sampler()
 	// The grid points tc covers form a rectangle: the maps are monotonic.
-	ua := firstAtLeast(g.cols, tc.x0-comp.x0)
-	ub := firstAtLeast(g.cols, tc.x1-comp.x0)
-	va := firstAtLeast(g.rows, tc.y0-comp.y0)
-	vb := firstAtLeast(g.rows, tc.y1-comp.y0)
-	w, n := len(g.cols), len(chs)
+	ua := g.cols.firstAtLeast(tc.x0 - comp.x0)
+	ub := g.cols.firstAtLeast(tc.x1 - comp.x0)
+	va := g.rows.firstAtLeast(tc.y0 - comp.y0)
+	vb := g.rows.firstAtLeast(tc.y1 - comp.y0)
+	w, n := g.cols.n, len(convs)
+	// The coefficients of a row become samples by runs of this buffer.
+	var run [512]int32
 	for v := va; v < vb; v++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		row := (g.rows[v] + comp.y0 - tc.y0) * tc.coeffs.stride
-		for u := ua; u < ub; u++ {
-			sample := s.sample(&tc.coeffs, row+g.cols[u]+comp.x0-tc.x0)
+		// Column u of the grid is coefficient row+g.cols.sample(u).
+		row := (g.rows.sample(v)+comp.y0-tc.y0)*tc.coeffs.stride + comp.x0 - tc.x0
+		for u := ua; u < ub; {
+			// The points from u to end take the samples of one run, which
+			// starts at column first of the component.
+			first := g.cols.sample(u)
+			samples := run[:min(len(run), g.cols.sample(ub-1)+1-first)]
+			s.row(samples, &tc.coeffs, row+first)
+			end := g.cols.firstAtLeast(first + len(samples))
+			// The channels of a component share its samples, so the first
+			// bad palette index is the same whichever channel meets it.
 			for _, i := range mine {
-				ch := chs[i]
-				if ch.PaletteColumn < 0 {
-					out[(v*w+u)*n+i] = conv(sample, comp.Precision, comp.Signed)
-					continue
+				k := convs[i]
+				at := (v*w+u)*n + i
+				for x := u; x < end; x, at = x+1, at+n {
+					sample := samples[g.cols.sample(x)-first]
+					if k.column != nil && (sample < 0 || int(sample) >= len(k.column)) {
+						return fmt.Errorf("%w: palette index %d of %d entries", ErrMalformed, sample, len(k.column))
+					}
+					switch {
+					case k.table != nil:
+						out[at] = k.table[sample-k.first]
+					case k.column != nil:
+						out[at] = conv(int32(k.column[sample]), k.precision, k.signed) //nolint:gosec // col.precision <= maxSampleBits = 31.
+					default:
+						out[at] = conv(sample, k.precision, k.signed)
+					}
 				}
-				p := img.header.palette
-				if sample < 0 || int(sample) >= p.entries {
-					return fmt.Errorf("%w: palette index %d of %d entries", ErrMalformed, sample, p.entries)
-				}
-				col := p.columns[ch.PaletteColumn]
-				out[(v*w+u)*n+i] = conv(int32(col.values[sample]), col.precision, col.signed) //nolint:gosec // col.precision <= maxSampleBits = 31.
 			}
+			u = end
 		}
 	}
 	return nil
-}
-
-// firstAtLeast returns the first index of the non-decreasing xs whose value is
-// at least x, or len(xs).
-func firstAtLeast(xs []int, x int) int {
-	i, _ := slices.BinarySearch(xs, x)
-	return i
 }

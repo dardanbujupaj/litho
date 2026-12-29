@@ -330,11 +330,10 @@ func checkMCT(cs *codestream, d *tileDecoder) error {
 // place writes one tile-component into the component's samples.
 func (c *Component) place(tc *tileComponent) {
 	s := c.sampler()
+	w := tc.x1 - tc.x0
 	for y := tc.y0; y < tc.y1; y++ {
-		row := (y - c.y0) * c.Width
-		for x := tc.x0; x < tc.x1; x++ {
-			c.Samples[row+x-c.x0] = s.sample(&tc.coeffs, (y-tc.y0)*tc.coeffs.stride+x-tc.x0)
-		}
+		at := (y-c.y0)*c.Width + tc.x0 - c.x0
+		s.row(c.Samples[at:at+w], &tc.coeffs, (y-tc.y0)*tc.coeffs.stride)
 	}
 }
 
@@ -352,15 +351,23 @@ func (c *Component) sampler() sampler {
 	return sampler{lo: 0, hi: int64(1)<<c.Precision - 1, shift: shift}
 }
 
-// sample returns coefficient j of p as a sample: rounded, level shifted back
-// if unsigned (T.800, G.1.2) and clipped to the component's range, the
+// row sets dst[i] to coefficient j+i of p as a sample: rounded, level shifted
+// back if unsigned (T.800, G.1.2) and clipped to the component's range, the
 // typical answer G.1.2 NOTE gives to values quantization pushed outside it.
-func (s sampler) sample(p *plane, j int) int32 {
-	var v int64
+// It takes a row at a time to choose between the planes once.
+func (s sampler) row(dst []int32, p *plane, j int) {
 	if p.ints != nil {
-		v = int64(p.ints[j])
-	} else {
-		v = int64(math.Round(float64(p.floats[j])))
+		for i, v := range p.ints[j : j+len(dst)] {
+			dst[i] = s.clip(int64(v))
+		}
+		return
 	}
+	for i, v := range p.floats[j : j+len(dst)] {
+		dst[i] = s.clip(int64(math.Round(float64(v))))
+	}
+}
+
+// clip returns the rounded coefficient v as a sample.
+func (s sampler) clip(v int64) int32 {
 	return int32(min(max(v+s.shift, s.lo), s.hi)) //nolint:gosec // the value lies in [lo, hi], within maxSampleBits.
 }
