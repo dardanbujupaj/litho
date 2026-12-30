@@ -144,7 +144,7 @@ func ChartExFromElement(root *Element, theme *Theme, opts ChartOptions, names ma
 	}
 	p := &chartReader{theme: theme, style: defaultChartStyle, c: &chart.Chart{Rules: chart.OfficeRules, Office2016: true}, impress: opts.Presentation, mem: opts.Budget}
 	p.global = p.textProps(cxChild(root, "txPr"))
-	x := &chartExReader{chartReader: p, names: names, data: map[string]*Element{}, style: newChartStyle(opts.ChartStyle, opts.ColorStyle, theme)}
+	x := &chartExReader{chartReader: p, names: names, data: map[string]*Element{}, style: newChartStyle(p.mem, opts.ChartStyle, opts.ColorStyle, theme)}
 	x.read(root)
 	return p.c, nil
 }

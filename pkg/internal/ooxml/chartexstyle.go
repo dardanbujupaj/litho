@@ -4,9 +4,11 @@ import (
 	"context"
 	"maps"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -14,15 +16,9 @@ import (
 // (MS-ODRAWXML, 2.8: cs:chartStyle and cs:colorStyle).
 const nsChartStyle = "http://schemas.microsoft.com/office/drawing/2012/chartStyle"
 
-// maxStyleColors caps the colours a colour style yields, its colours
-// times its variations. Anti-DoS guard, not spec-mandated: Office's colour
-// styles hold 6 colours and up to 10 variations; a chart never has more
-// series or points coloured apart than it can show.
-const maxStyleColors = 1024
-
-// maxStyleEntries caps the entries read from a chart style. Anti-DoS
-// guard, not spec-mandated: CT_ChartStyle names 31 entries.
-const maxStyleEntries = 64
+// styleColorCost is what a colour of a colour style costs the conversion's
+// memory: the colour, and its copy in the chart's palette.
+const styleColorCost = int64(unsafe.Sizeof(css.Color{}) + unsafe.Sizeof(typeset.Color{}))
 
 // chartStyle is the formatting a chart's chart style and colour style
 // parts give the elements the chart part leaves to them (MS-ODRAWXML,
@@ -69,13 +65,16 @@ func readChartStyles(ctx context.Context, pkg *Package, part string) (*Element, 
 // each variation's transforms applied to them, the first variation to the
 // first round of colours, as CT_ColorStyle says; its method is read as
 // cycle (MS-ODRAWXML, 2.8.4.1: an unknown method is cycle).
-func newChartStyle(style, colors *Element, theme *Theme) *chartStyle {
+//
+// The colours, as many as the style's times its variations, are charged to
+// mem. Refused, the style is nil and the caller reads the budget's error.
+func newChartStyle(mem *limits.Budget, style, colors *Element, theme *Theme) *chartStyle {
 	if style == nil {
 		return nil
 	}
 	st := &chartStyle{entries: map[string]*Element{}}
 	for _, e := range style.Kids() {
-		if e.Space == nsChartStyle && len(st.entries) < maxStyleEntries {
+		if e.Space == nsChartStyle {
 			if _, dup := st.entries[e.Local]; !dup {
 				st.entries[e.Local] = e
 			}
@@ -85,9 +84,9 @@ func newChartStyle(style, colors *Element, theme *Theme) *chartStyle {
 	var variations []*Element
 	for _, e := range colors.Kids() {
 		switch {
-		case e.Is(nsChartStyle, "variation") && len(variations) < maxStyleColors:
+		case e.Is(nsChartStyle, "variation"):
 			variations = append(variations, e)
-		case e.Space == NSA && len(base) < maxStyleColors:
+		case e.Space == NSA:
 			if c, ok := DrawingColorChoice(e, themeResolver(theme, nil)); ok {
 				base = append(base, c)
 			}
@@ -96,11 +95,11 @@ func newChartStyle(style, colors *Element, theme *Theme) *chartStyle {
 	if len(variations) == 0 {
 		variations = []*Element{{}}
 	}
+	if !mem.Take(int64(len(variations))*int64(len(base)), styleColorCost, "chart style colors") {
+		return nil
+	}
 	for _, v := range variations {
 		for _, c := range base {
-			if len(st.colors) >= maxStyleColors {
-				return st
-			}
 			st.colors = append(st.colors, transformColor(c, v))
 		}
 	}
