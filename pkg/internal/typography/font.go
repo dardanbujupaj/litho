@@ -184,7 +184,8 @@ type Font struct {
 // GlyphWidth returns the advance width (in 1/1000 text-space units) for the
 // given char code using a strict 5-step fallback chain:
 //
-//   - PDF width arrays: /Widths (simple) or /W (CID). Type 3 uses /CharProcs.
+//   - PDF width arrays: /Widths (simple) or /W (CID). A Type 3 font
+//     without /Widths takes the wx of its glyph descriptions.
 //   - CID default width: /DW from the CIDFont (defaults to 1000 per spec).
 //   - Simple font /MissingWidth from the /FontDescriptor.
 //   - TrueType binary hmtx: read advance width from the embedded font program.
@@ -235,6 +236,9 @@ type Font struct {
 //   - pdfjs issue18208.pdf: 72 Helvetica-Bold dictionaries state /Widths 0
 //     for 246 of their codes. Read at a fallback width, those glyphs ran the
 //     words together ("TorredeMonsanto") where PDF.js reads the spaces.
+//   - pdfjs issue2984.pdf: a Type 3 font of FontMatrix [1 0 0 1 0 0] states
+//     /Widths 0 for half its glyphs. Read at one em, a glyph space unit, they
+//     moved the end of a line two points right.
 //   - govdocs/pdf thread_100_100945.pdf page 2: a Univers subset states /Widths
 //     from code 48 and shows its column spaces as code 32, which its program
 //     does not hold. Read at the 1.16-em bounding box, each space pushed the
@@ -242,20 +246,22 @@ type Font struct {
 //     its missing width of 0 makes words match PDF.js on that page and on
 //     none fewer; no file moves.
 func (f *Font) GlyphWidth(charCode int) float64 {
-	// Type 3 fonts: look up glyph name via encoding, then apply FontMatrix.
+	// Type 3 fonts: widths are in glyph space, which the FontMatrix maps to text
+	// space. /Widths gives every code its advance, 0 outside /FirstChar to
+	// /LastChar (ISO 32000-1, 9.6.5, Table 112), and the wx of d0 and d1 only
+	// has to agree with it (Table 113), so wx is read where /Widths states
+	// no number.
 	if f.Type3Widths != nil && charCode >= 0 && charCode <= 255 {
+		if w, ok := f.simpleWidth(charCode); ok {
+			return w * f.FontMatrix[0] * 1000
+		}
+		if idx := charCode - f.FirstChar; f.widthStated != nil && (idx < 0 || idx >= len(f.Widths)) {
+			return 0
+		}
 		if r, ok := f.Encoding[byte(charCode)]; ok { //nolint:gosec // charCode bounds-checked above
-			glyphName := encodings.RuneToGlyph(r)
-			if w, ok := f.Type3Widths[glyphName]; ok && w > 0 {
+			if w, ok := f.Type3Widths[encodings.RuneToGlyph(r)]; ok && w > 0 {
 				return w * f.FontMatrix[0] * 1000
 			}
-		}
-		// A Type 3 /Widths entry is in glyph space (ISO 32000-1, 9.6.5,
-		// Table 112), so the FontMatrix maps it to text space as it maps
-		// the d0/d1 width above.
-		idx := charCode - f.FirstChar
-		if idx >= 0 && idx < len(f.Widths) && f.Widths[idx] > 0 {
-			return f.Widths[idx] * f.FontMatrix[0] * 1000
 		}
 		if f.MissingWidth > 0 {
 			return f.MissingWidth
@@ -1433,25 +1439,7 @@ func resolveType3Font(ctx context.Context, doc *document.Document, fontDict ast.
 		font.type3BBoxHeight = bbox[3] - bbox[1]
 	}
 
-	// Also extract /FirstChar, /LastChar, /Widths as fallback.
-	if fcObj, ok := fontDict["FirstChar"]; ok {
-		font.FirstChar = int(document.Float(fcObj))
-	}
-	if lcObj, ok := fontDict["LastChar"]; ok {
-		font.LastChar = int(document.Float(lcObj))
-	}
-	if wObj, ok := fontDict["Widths"]; ok {
-		wArr, err := document.ResolveArray(ctx, doc, wObj)
-		if err != nil {
-			doc.Logger.Debug("resolving Type3 Widths array", slog.Any("err", err))
-		}
-		if wArr != nil {
-			font.Widths = make([]float64, len(wArr))
-			for i, item := range wArr {
-				font.Widths[i] = document.Float(item)
-			}
-		}
-	}
+	resolveWidthsArray(ctx, doc, fontDict, font)
 }
 
 // resolveType0Metrics extracts CIDFont metrics from the /DescendantFonts
@@ -1574,10 +1562,9 @@ func cmapWritingMode(ctx context.Context, doc *document.Document, fontDict ast.P
 	return 0
 }
 
-// resolveSimpleFontMetrics extracts metrics for simple fonts (Type1, TrueType,
-// MMType1): /FirstChar, /LastChar, /Widths array, /MissingWidth from the
-// /FontDescriptor, and Standard 14 width fallback.
-func resolveSimpleFontMetrics(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, font *Font) {
+// resolveWidthsArray reads the /FirstChar, /LastChar and /Widths of a simple
+// font, a Type 3 one included, and which entries /Widths states as numbers.
+func resolveWidthsArray(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, font *Font) {
 	if fcObj, ok := fontDict["FirstChar"]; ok {
 		font.FirstChar = int(document.Float(fcObj))
 	}
@@ -1597,6 +1584,13 @@ func resolveSimpleFontMetrics(ctx context.Context, doc *document.Document, fontD
 			}
 		}
 	}
+}
+
+// resolveSimpleFontMetrics extracts metrics for simple fonts (Type1, TrueType,
+// MMType1): /FirstChar, /LastChar, /Widths array, /MissingWidth from the
+// /FontDescriptor, and Standard 14 width fallback.
+func resolveSimpleFontMetrics(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, font *Font) {
+	resolveWidthsArray(ctx, doc, fontDict, font)
 	// /MissingWidth from /FontDescriptor overrides the 1000 default.
 	if fdObj, ok := fontDict["FontDescriptor"]; ok {
 		fdDict, err := document.ResolveDict(ctx, doc, fdObj)
