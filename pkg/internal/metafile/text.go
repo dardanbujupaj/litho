@@ -54,7 +54,7 @@ type textRun struct {
 
 // utf16Run returns the run of the UTF-16 string s with the spacing dx.
 func utf16Run(s []uint16, dx []float64) textRun {
-	t := textRun{dx: dx}
+	t := textRun{runes: make([]rune, 0, len(s)), unit: make([]int, 0, len(s)), dx: dx}
 	for i := 0; i < len(s); {
 		r := rune(s[i])
 		n := 1
@@ -73,7 +73,7 @@ func utf16Run(s []uint16, dx []float64) textRun {
 // byteRun returns the run of the 8-bit string s in the character set of
 // the font ([MS-WMF] 2.1.1.5), with the spacing dx, an entry a byte.
 func byteRun(s []byte, charset uint8, dx []float64) textRun {
-	t := textRun{dx: dx}
+	t := textRun{runes: make([]rune, 0, len(s)), unit: make([]int, 0, len(s)), dx: dx}
 	if charset == symbolCharset {
 		for i, b := range s {
 			t.runes = append(t.runes, 0xF000+rune(b))
@@ -85,18 +85,27 @@ func byteRun(s []byte, charset uint8, dx []float64) textRun {
 	if enc == nil {
 		enc = charmap.Windows1252
 	}
+	if single, ok := enc.(*charmap.Charmap); ok {
+		for i, b := range s {
+			t.runes = append(t.runes, single.DecodeByte(b))
+			t.unit = append(t.unit, i)
+		}
+		return t
+	}
 	dec := enc.NewDecoder()
+	// buf holds a decoded character: a decoder of its own bytes makes a
+	// buffer for each.
+	var buf [16]byte
 	for i := 0; i < len(s); {
 		n := 1
 		if leadByte(charset, s[i]) && i+1 < len(s) {
 			n = 2
 		}
-		out, err := dec.Bytes(s[i : i+n])
+		dec.Reset()
+		wrote, _, err := dec.Transform(buf[:], s[i:i+n], true)
 		r := '�'
 		if err == nil {
-			if c, _ := utf8.DecodeRune(out); c != utf8.RuneError {
-				r = c
-			}
+			r, _ = utf8.DecodeRune(buf[:wrote])
 		}
 		t.runes = append(t.runes, r)
 		t.unit = append(t.unit, i)
