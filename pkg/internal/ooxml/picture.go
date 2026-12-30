@@ -114,14 +114,14 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 		svg.Collect(ctx, mf, metafile.Label(data, name))
 		return &layout.Picture{Width: max(mf.Width, minPictureSide), Height: max(mf.Height, minPictureSide), Vector: mf.Draw, Held: &mf.Held}, "", nil
 	case "ico":
-		pic, err := iconPicture(ctx, data)
+		pic, note, err := iconPicture(ctx, data)
 		if limits.Stops(err) {
 			return nil, "", fmt.Errorf("%s: %w", name, err)
 		}
 		if errors.Is(err, imagefile.ErrUnsupported) {
 			return nil, "", fmt.Errorf("%w: %w", ErrUnsupportedPicture, err)
 		}
-		return pic, "", err
+		return pic, note, err
 	case "jpeg 2000":
 		// LibreOffice and Chromium draw none.
 		return nil, "", fmt.Errorf("%w: JPEG 2000", ErrUnsupportedPicture)
@@ -203,18 +203,18 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 // against the pixel cap of ctx's memory budget before it is decoded and
 // charged to that budget while it decodes. Its samples are written as for
 // PDF 1.4, which every output version reads: 8 bits a sample, a colour
-// profile of a major version past 2 left out. It fails with Read's
-// errors.
-func iconPicture(ctx context.Context, data []byte) (*layout.Picture, error) {
-	var pic *layout.Picture
-	_, err := imagefile.Read(ctx, data, imagefile.ICO, imagefile.Options{PDF14: true}, func(p *imagefile.Picture) error {
+// profile of a major version past 2 left out. note says that the image is
+// read reduced, "" otherwise. It fails with Read's errors.
+func iconPicture(ctx context.Context, data []byte) (pic *layout.Picture, note string, err error) {
+	_, err = imagefile.Read(ctx, data, imagefile.ICO, imagefile.Options{PDF14: true}, func(p *imagefile.Picture) error {
 		pic = &layout.Picture{Width: float64(p.Width) * css.Pt, Height: float64(p.Height) * css.Pt, Source: p.Source}
+		note = p.ReductionNote
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return pic, nil
+	return pic, note, nil
 }
 
 // vectorPicture returns the layout picture of an SVG drawing at its
