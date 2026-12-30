@@ -113,6 +113,10 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 		}
 		rows = ri + 1
 	}
+	// A layout cut short has not made every row a span reaches.
+	if l.err != nil {
+		return &box{}
+	}
 	b := &box{}
 	if len(cells) == 0 {
 		return b
@@ -215,8 +219,8 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 }
 
 // spanAttr reads the span attribute name of e as the HTML Standard reads
-// colspan and rowspan: a non-negative integer, def when absent or not
-// one, at most limit.
+// colspan and rowspan: a non-negative integer at most limit, def for 0,
+// 1 when absent or not one.
 func spanAttr(e *Element, name string, def, limit int) int {
 	v, ok := e.Attr(name)
 	if !ok {

@@ -1,6 +1,8 @@
 package formula
 
 import (
+	"slices"
+
 	mt "github.com/gotenberg/litho/pkg/internal/typography/mathtable"
 )
 
@@ -367,6 +369,9 @@ func (l *layouter) attachUnderOver(e *Element, base, under, over *box, st *Style
 // element that is not valid is laid out as an mrow.
 func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
 	kids, index := inFlow(e)
+	if len(kids) == 0 {
+		return l.rowOf(e, kids, index, st, c, depth)
+	}
 	pre := -1
 	for i, k := range kids {
 		if k.Name == "mprescripts" {
@@ -380,7 +385,7 @@ func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
 	if pre >= 0 {
 		posts, pres = kids[1:pre], kids[pre+1:]
 	}
-	if len(kids) == 0 || len(posts)%2 != 0 || len(pres)%2 != 0 {
+	if len(posts)%2 != 0 || len(pres)%2 != 0 {
 		return l.rowOf(e, kids, index, st, c, depth)
 	}
 	base := l.child(e, kids[0], index[0], st, baseContext(c), depth)
@@ -406,10 +411,7 @@ func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
 		}
 	}
 	var s shifts
-	for _, p := range append(slicesConcat(prePairs, postPairs), pair{}) {
-		if p.sub == nil {
-			continue
-		}
+	for _, p := range slices.Concat(prePairs, postPairs) {
 		ps := pairShifts(f, size, st.Cramped, base, p.sub, p.sup)
 		s.sub, s.sup = max(s.sub, ps.sub), max(s.sup, ps.sup)
 	}
@@ -441,10 +443,4 @@ func (l *layouter) multiscripts(e *Element, st *Style, c lctx, depth int) *box {
 	}
 	b.inkAsc, b.inkDesc = b.asc, b.desc
 	return b
-}
-
-// slicesConcat returns the pairs of a then those of b.
-func slicesConcat[T any](a, b []T) []T {
-	out := make([]T, 0, len(a)+len(b))
-	return append(append(out, a...), b...)
 }

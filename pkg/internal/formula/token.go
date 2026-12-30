@@ -10,9 +10,11 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxLineWidth is the width a token is shaped in, wide enough that no
-// token wraps: MathML Core, 2.2.2 treats white-space as nowrap on every
-// MathML element.
+// maxLineWidth is the width a token is shaped in. MathML Core, 2.2.2
+// treats white-space as nowrap on every MathML element, but
+// [text.Fonts.Layout] lays out a line of at most 65536 points and cuts a
+// word longer than 1024 characters, and only the first line of a token
+// is drawn.
 const maxLineWidth = 1e6
 
 // token lays out the token element e, styled st, by the layout of mtext
@@ -160,7 +162,11 @@ func (l *layouter) shape(s string, st *Style) ([]text.Line, text.Report, error) 
 // else its own; ok is false when r is drawn in another face.
 func (l *layouter) mirroredGlyph(f *face, r rune, st *Style) (uint16, bool) {
 	lines, _, err := l.shape(string(r), st)
-	if err != nil || len(lines) == 0 {
+	if err != nil {
+		l.fail(fmt.Errorf("shaping a formula token: %w", err))
+		return 0, false
+	}
+	if len(lines) == 0 {
 		return 0, false
 	}
 	for _, run := range lines[0].Runs {
