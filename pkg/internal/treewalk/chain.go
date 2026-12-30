@@ -1,4 +1,3 @@
-// Package treewalk walks the trees and chains of a document's object graph.
 package treewalk
 
 import (
@@ -7,7 +6,7 @@ import (
 )
 
 // Follow follows from node a chain whose every link leads to one other, a role
-// map's names or the /D of a destination, and returns what step answers at its
+// map's names or the /P of a structure element, and returns what step answers at its
 // end, or loop when the chain comes back to a link it passed. step returns the
 // next link, or its answer with done set.
 //

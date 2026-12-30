@@ -71,3 +71,36 @@ func TestPath_String(t *testing.T) {
 		t.Errorf("String() = %q, want %q", got, want)
 	}
 }
+
+// TestFollow pins that a chain answers what its end does, that one coming back
+// to itself answers loop, that a link passed before is not stepped to again,
+// and that ctx leaves no answer behind.
+func TestFollow(t *testing.T) {
+	t.Parallel()
+	next := map[int]int{7: 8, 8: 7, 9: 8}
+	for i := range 40 {
+		next[100+i] = 101 + i
+	}
+	known, steps := make(map[int]string), 0
+	follow := func(ctx context.Context, from int) string {
+		return Follow(ctx, known, from, func(n int) (int, bool) { return n, true }, func(n int) (int, string, bool) {
+			steps++
+			to, ok := next[n]
+			return to, "end", !ok
+		}, "loop")
+	}
+	for from, want := range map[int]string{7: "loop", 9: "loop", 100: "end", 120: "end"} {
+		if got := follow(context.Background(), from); got != want {
+			t.Errorf("Follow from %d = %q, want %q", from, got, want)
+		}
+	}
+	if want := 3 + 41; steps != want {
+		t.Errorf("%d steps, want each link's one, %d", steps, want)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	clear(known)
+	if got := follow(ctx, 100); got != "loop" || len(known) > 0 {
+		t.Errorf("Follow under an ended ctx = %q and kept %v, want loop and nothing", got, known)
+	}
+}

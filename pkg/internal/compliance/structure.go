@@ -561,7 +561,7 @@ func newRoleMapChains(mapping map[ast.PdfName]ast.PdfName, profile string) *role
 // veraPDF 1.30.2 reads a circular mapping (TaggedPDFRoleMapHelper
 // .circularMappingExist).
 func (c *roleMapChains) leadsToCycle(ctx context.Context, name ast.PdfName) bool {
-	return followChain(ctx, c.cycle, name,
+	return treewalk.Follow(ctx, c.cycle, name,
 		func(n ast.PdfName) (ast.PdfName, bool) { return n, true },
 		func(n ast.PdfName) (ast.PdfName, bool, bool) {
 			c.walked++
@@ -574,7 +574,7 @@ func (c *roleMapChains) leadsToCycle(ctx context.Context, name ast.PdfName) bool
 // name itself included, "" when the chain ends or closes on a name before
 // meeting one.
 func (c *roleMapChains) firstStandard(ctx context.Context, name ast.PdfName) ast.PdfName {
-	return followChain(ctx, c.first, name,
+	return treewalk.Follow(ctx, c.first, name,
 		func(n ast.PdfName) (ast.PdfName, bool) { return n, true },
 		func(n ast.PdfName) (ast.PdfName, ast.PdfName, bool) {
 			c.walked++
@@ -1576,9 +1576,9 @@ func listNumbering(ctx context.Context, state *walkState, elem ast.PdfDict) stri
 // answers for, from elem, an element or a reference to one, up the /P chain
 // (ISO 32000-1, Table 323), or none when the chain ends first, at the structure
 // tree root, on a /P that is no dictionary or on an element already passed.
-// known keeps the answer of each element passed ([followChain]).
+// known keeps the answer of each element passed ([treewalk.Follow]).
 func climbParents[V any](ctx context.Context, doc *document.Document, known map[int]V, elem ast.PdfObject, judge func(elem ast.PdfDict) (V, bool), none V) V {
-	return followChain(ctx, known, elem,
+	return treewalk.Follow(ctx, known, elem,
 		func(obj ast.PdfObject) (int, bool) {
 			ref, ok := obj.(ast.PdfIndirectRef)
 			return ref.ObjectNum, ok

@@ -321,7 +321,7 @@ func resolveStandardRef(ctx context.Context, state *walkState, ref iso32005Ref, 
 	if *known == nil {
 		*known = make(map[roleKey]standardRef)
 	}
-	std := followChain(ctx, *known, next, iso32005Ref.roleKey,
+	std := treewalk.Follow(ctx, *known, next, iso32005Ref.roleKey,
 		func(r iso32005Ref) (iso32005Ref, standardRef, bool) {
 			if isStandard(r) {
 				return iso32005Ref{}, standardRef{r, true}, true

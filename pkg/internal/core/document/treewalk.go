@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // MaxTreeDepth is the deepest level the recursive walks of a document's trees
@@ -52,35 +53,37 @@ func IsTreeTooDeep(err error) bool {
 // under it and what to pass them. An error from visit, or the end of ctx, ends
 // the walk and is returned.
 //
-// What is left to visit is kept in a slice rather than on the goroutine stack,
-// so a tree of any depth is walked. visit keeps a node from being visited
-// twice ([VisitedBefore]), which ends a cycle and holds the work to the size
-// of the file.
+// It is [treewalk.Walk] over such lists. visit keeps a node from being visited
+// twice ([VisitedBefore]), which ends a cycle and holds the work to the size of
+// the file.
 func Descend[C any](ctx context.Context, nodes ast.PdfArray, in C, visit func(node ast.PdfObject, in C) (ast.PdfArray, C, error)) error {
-	type level struct {
+	type list struct {
 		nodes ast.PdfArray
 		in    C
 	}
-	var held [8]level
-	left := append(held[:0], level{nodes, in})
-	for len(left) > 0 {
-		top := &left[len(left)-1]
-		if len(top.nodes) == 0 {
-			left = left[:len(left)-1]
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		node := top.nodes[0]
-		top.nodes = top.nodes[1:]
-		below, down, err := visit(node, top.in)
-		if err != nil {
-			return err
-		}
-		if len(below) > 0 {
-			left = append(left, level{below, down})
+	push := func(s *treewalk.Stack[list], l list) {
+		if len(l.nodes) > 0 {
+			s.Push(l)
 		}
 	}
-	return nil
+	if len(nodes) == 0 {
+		return nil
+	}
+	var failed error
+	if treewalk.Walk(ctx, func(s *treewalk.Stack[list], l list) bool {
+		below, down, err := visit(l.nodes[0], l.in)
+		if err != nil {
+			failed = err
+			return false
+		}
+		push(s, list{below, down})
+		push(s, list{l.nodes[1:], l.in})
+		return true
+	}, list{nodes, in}) {
+		return nil
+	}
+	if failed != nil {
+		return failed
+	}
+	return ctx.Err()
 }

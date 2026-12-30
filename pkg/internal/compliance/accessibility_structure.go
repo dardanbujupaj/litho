@@ -262,7 +262,7 @@ func reachesNoStandardType(ctx context.Context, doc *document.Document, t struct
 	if !ok || next.key() == t.key() {
 		return false
 	}
-	end := followChain(ctx, ends, next,
+	end := treewalk.Follow(ctx, ends, next,
 		func(r structTypeRef) (string, bool) { return r.key(), true },
 		func(r structTypeRef) (structTypeRef, string, bool) {
 			if r.isStandard(ctx, doc) {
@@ -588,7 +588,7 @@ const (
 // absent from it ends the chain. known keeps the outcome of each type the
 // chains of a run pass through.
 func roleMapNSChainOutcome(ctx context.Context, doc *document.Document, typeName ast.PdfName, nsURI string, nsRoleMaps map[string]ast.PdfDict, known map[nsTypeKey]nsChainOutcome) nsChainOutcome {
-	return followChain(ctx, known, nsTypeKey{ns: nsURI, typ: typeName},
+	return treewalk.Follow(ctx, known, nsTypeKey{ns: nsURI, typ: typeName},
 		func(k nsTypeKey) (nsTypeKey, bool) { return k, true },
 		func(k nsTypeKey) (nsTypeKey, nsChainOutcome, bool) {
 			target, uri, mapped := roleMapNSTarget(ctx, doc, nsRoleMaps[k.ns][k.typ])
@@ -652,7 +652,7 @@ func (c *roleMapChains) reachesStandardFrom(ctx context.Context, typeName ast.Pd
 		return true
 	}
 	next, ok := c.mapping[typeName]
-	return ok && followChain(ctx, c.standard17, next,
+	return ok && treewalk.Follow(ctx, c.standard17, next,
 		func(n ast.PdfName) (ast.PdfName, bool) { return n, true },
 		func(n ast.PdfName) (ast.PdfName, bool, bool) {
 			if isStandardStructTypeInNS(n, "") {
@@ -882,7 +882,7 @@ func (r *nsRoleResolver) elementStandardType(ctx context.Context, doc *document.
 // /RoleMap (when nsURI is empty). ok is false when the chain ends on a type no
 // standard namespace defines, or never ends.
 func (r *nsRoleResolver) resolveStandardType(ctx context.Context, doc *document.Document, typeName, nsURI string) (stdType, stdNS string, ok bool) {
-	std := followChain(ctx, r.standard, nsTypeKey{ns: nsURI, typ: ast.PdfName(typeName)},
+	std := treewalk.Follow(ctx, r.standard, nsTypeKey{ns: nsURI, typ: ast.PdfName(typeName)},
 		func(k nsTypeKey) (nsTypeKey, bool) { return k, true },
 		func(k nsTypeKey) (nsTypeKey, standardTarget, bool) {
 			// A type is resolved through the mapping that governs it BEFORE it is
