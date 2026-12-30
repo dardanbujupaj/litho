@@ -21,6 +21,7 @@
 // # Not supported
 //
 // Reported as left out: pictures in the Macintosh PICT format and
-// device-dependent bitmaps, picture bullets, and embedded objects without a
-// result. Fonts embedded in the source are not read.
+// device-dependent bitmaps, and embedded objects without a result. A picture
+// bullet prints as the text of its level, without a warning. Fonts embedded
+// in the source are not read.
 package rtf

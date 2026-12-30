@@ -21,8 +21,9 @@ type field struct {
 	text string
 }
 
-// maxSymbolCode caps the instructions kept to read a SYMBOL from: past it
-// they are no SYMBOL's.
+// maxSymbolCode caps the instructions kept to read a SYMBOL from. Anti-DoS
+// guard, not spec-mandated: a SYMBOL states a code, a font and a size, far
+// under it.
 const maxSymbolCode = 256
 
 // symbolField returns the character a SYMBOL field stands for (17.16.5.64
@@ -251,8 +252,8 @@ type remarks struct {
 	comments []*ooxml.Element
 	initials string
 	writer   string
-	// spans maps the reference numbers of the ranges to the comments that
-	// close them.
+	// remark is the id the \atnref of the comment being read names, "" for
+	// none.
 	remark string
 }
 
