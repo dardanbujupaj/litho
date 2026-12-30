@@ -167,3 +167,20 @@ func TestTextBoxTrim_SlicedTrimsTheFirstFragmentAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestTextBoxTrim_ReachesALineFarBelow(t *testing.T) {
+	// The first formatted line of a block is that of its first child,
+	// however deep it is (CSS Pseudo 4, 2.1.1).
+	lh := func(s *css.Style) { s.LineHeight = css.Pts(px(30)) }
+	nest := func(depth int) float64 {
+		n := el(sty(lh), txt(sty(lh), "a"))
+		for range depth {
+			n = el(sty(lh), n)
+		}
+		root := doc(el(sty(lh, func(s *css.Style) { s.TextBoxTrim = css.TrimBoth }), n))
+		return rect(kid(t, boxes(t, root, page(200, 200)), 0, 0))[3]
+	}
+	if deep, shallow := nest(400), nest(1); deep != shallow || shallow >= 30 {
+		t.Errorf("height %v around a line 400 blocks down, want %v as around one block", deep, shallow)
+	}
+}

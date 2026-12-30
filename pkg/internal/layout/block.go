@@ -1905,7 +1905,7 @@ func avoidsBetween(a, b *box) bool {
 // Fragmentation 3, 4.1: a break between a box and its first child is the
 // break before the parent too).
 func avoidedBefore(b *box) bool {
-	for depth := 0; b != nil && b.parent != nil && depth < maxAvoidDepth; depth++ {
+	for b != nil && b.parent != nil {
 		var prev *box
 		for _, k := range b.parent.kids {
 			if k == b {
@@ -1922,11 +1922,6 @@ func avoidedBefore(b *box) bool {
 	}
 	return false
 }
-
-// maxAvoidDepth bounds the ancestors [avoidedBefore] climbs. Anti-DoS
-// guard, not spec-mandated: a break before a box that deep is decided
-// by its nearer ancestors already.
-const maxAvoidDepth = 64
 
 // straddles reports whether b's border box crosses a page cut.
 func (e *engine) straddles(b *box) bool {

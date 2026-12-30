@@ -197,7 +197,7 @@ func ratioIntrinsic(b *box, st *css.Style, pd, bd [4]float64, lo, hi float64) (f
 	}
 	fixed := st.Height
 	if fixed.Kind == css.Percent {
-		if ch, ok := styledHeight(b.parent, 0); ok && !b.abs && b.float == css.FloatNone {
+		if ch, ok := styledHeight(b.parent); ok && !b.abs && b.float == css.FloatNone {
 			fixed = css.Pts(ch * fixed.Value)
 		}
 	}
@@ -225,25 +225,21 @@ func ratioIntrinsic(b *box, st *css.Style, pd, bd [4]float64, lo, hi float64) (f
 	return lo, hi
 }
 
-// maxStyledDepth bounds the ancestors [styledHeight] climbs. Anti-DoS
-// guard, not spec-mandated: a chain of percentage heights is a few
-// levels deep, and past the bound the height counts as indefinite.
-const maxStyledDepth = 32
-
 // styledHeight returns the content height of the block container b when
 // its style alone makes it definite (CSS Sizing 3, 5.2.1, and CSS 2.1,
 // 10.5): a fixed height, or a percentage of a parent's styled height for
 // a box in flow, within its fixed minimum and maximum heights. It lets a
 // percentage height resolve while the widths are measured, before any
-// height is laid out.
+// height is laid out. It climbs as far as the percentages chain, no higher
+// than the box tree is deep ([maxTreeDepth]).
 //
 // # Corpus evidence
 //
 //   - wpt: css-sizing/aspect-ratio/intrinsic-size-006 sizes a min-content
 //     box by a grandchild of height 100% and aspect-ratio 1 under a child
 //     of height 100% of its 100px.
-func styledHeight(b *box, depth int) (float64, bool) {
-	if b == nil || depth > maxStyledDepth || b.kind != kindBlock || b.anon {
+func styledHeight(b *box) (float64, bool) {
+	if b == nil || b.kind != kindBlock || b.anon {
 		return 0, false
 	}
 	switch b.st.Display { //nolint:exhaustive // a table, flex or grid sizes its children's containing blocks itself
@@ -265,7 +261,7 @@ func styledHeight(b *box, depth int) (float64, bool) {
 	case css.Points:
 		h = content(st.Height.Value)
 	case css.Percent:
-		ph, ok := styledHeight(b.parent, depth+1)
+		ph, ok := styledHeight(b.parent)
 		if !ok || b.abs || b.float != css.FloatNone {
 			return 0, false
 		}

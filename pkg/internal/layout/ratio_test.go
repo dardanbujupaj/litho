@@ -306,3 +306,17 @@ func TestAspectRatio_ContentSuggestionWithinTransferredMaximum(t *testing.T) {
 		___
 		___`)
 }
+
+func TestAspectRatio_PercentageHeightsNestDeep(t *testing.T) {
+	// A percentage height resolves through as many percentage heights as
+	// the document nests, down from the fixed one (CSS 2.1, 10.5).
+	full := func(s *css.Style) { s.Height = css.Dimension{Kind: css.Percent, Value: 1} }
+	n := el(sty(full, ratio(1, 1)))
+	for range 100 {
+		n = el(sty(full), n)
+	}
+	rb := boxes(t, doc(el(sty(float(css.FloatLeft), height(50)), n)), page(200, 200))
+	if got := rect(kid(t, rb, 0, 0))[2]; got != 50 {
+		t.Errorf("width %v, want 50: that of the square as tall as the outer box", got)
+	}
+}
