@@ -86,7 +86,8 @@ func outline(headings []heading, anchors map[string]typeset.Dest, dest func(type
 // headingTitle returns the text a heading draws, white space collapsed,
 // the frames and drawings
 // anchored in it and the citations of its notes left out as Writer leaves
-// them out of its outline and its tables of contents.
+// them out of its outline and its tables of contents. A drop cap, which
+// floats, is the heading's first letters and stays.
 //
 // # Corpus evidence
 //
@@ -112,7 +113,7 @@ func headingTitle(n *layout.Node) string {
 		case layout.Replaced:
 			b.WriteString(cur.Alt)
 		case layout.Element:
-			if st := cur.Style; st != nil && (st.Float != css.FloatNone || st.Position == css.Absolute || st.Position == css.Fixed) {
+			if st := cur.Style; st != nil && !cur.InitialLetter && (st.Float != css.FloatNone || st.Position == css.Absolute || st.Position == css.Fixed) {
 				// A frame or a drawing anchored in the heading is no part
 				// of its text.
 				continue
