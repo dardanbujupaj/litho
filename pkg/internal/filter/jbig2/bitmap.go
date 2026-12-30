@@ -24,10 +24,10 @@ import (
 //
 // The bytes bound memory, not time. Decoding a coded bitmap costs time in
 // proportion to its pixels, so [Decode] charges it a unit a pixel against a
-// total of maxDecodedAreas caps, 400 million units under the default budget:
-// a coded region reaches 400 million pixels in 50 MB, and no stream has more
-// than that decoded. A text or halftone region is only filled and drawn into,
-// eight pixels at once, so it is charged its bytes and reaches the whole cap.
+// total of maxCodedPixels caps, 800 million units under the default budget: one
+// region at the cap, and no stream has more than that decoded. A text or
+// halftone region is only filled and drawn into, eight pixels at once, so it is
+// charged its bytes against a total of maxDecodedAreas caps.
 //
 // A bitmap past the pixel budget is larger than the image decoder admits as
 // an image, and it refuses one before decoding. A mask past the budget is

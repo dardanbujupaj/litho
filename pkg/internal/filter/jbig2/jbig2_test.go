@@ -283,28 +283,27 @@ func TestDecode_Refusals(t *testing.T) {
 	}
 }
 
-// TestDecode_ChargeBoundsTotalArea pins maxDecodedAreas: regions are charged
+// TestDecode_ChargeBoundsTotalArea pins maxCodedPixels: regions are charged
 // before they are decoded, so a stream of many full-size regions is refused
 // without decoding them.
 func TestDecode_ChargeBoundsTotalArea(t *testing.T) {
 	t.Parallel()
 
 	b := &budget{}
-	for i := range 4 {
+	for i := range 8 {
 		if err := b.charge(10_000, 10_000); err != nil {
 			t.Fatalf("region %d of a page-sized area refused: %v", i+1, err)
 		}
 	}
 	if err := b.charge(1, 1); !errors.Is(err, ErrLimit) {
-		t.Errorf("pixel past four page-sized areas: err = %v, want ErrLimit", err)
+		t.Errorf("pixel past eight page-sized areas: err = %v, want ErrLimit", err)
 	}
-	// 80,000 x 10,000 pixels hold 100 MB, within the bitmap cap, but cost
-	// the decoding time of 800 million pixels, twice the total.
-	if err := (&budget{}).charge(80_000, 10_000); !errors.Is(err, ErrLimit) {
-		t.Errorf("bitmap of 800 million pixels: err = %v, want ErrLimit", err)
+	// 80,000 x 10,000 pixels hold 100 MB, the bitmap cap.
+	if err := (&budget{}).charge(80_000, 10_000); err != nil {
+		t.Errorf("bitmap of 800 million pixels in 100 MB refused: %v", err)
 	}
-	if err := (&budget{}).charge(40_000, 10_000); err != nil {
-		t.Errorf("bitmap of 400 million pixels in 50 MB refused: %v", err)
+	if err := (&budget{}).charge(80_000, 10_001); !errors.Is(err, ErrLimit) {
+		t.Errorf("bitmap a row past 100 MB: err = %v, want ErrLimit", err)
 	}
 	if err := (&budget{}).charge(0xFFFFFFFF, 0xFFFFFFFF); !errors.Is(err, ErrLimit) {
 		t.Errorf("2^32-1 square region: err = %v, want ErrLimit", err)
@@ -367,13 +366,13 @@ func TestDecode_CapScales(t *testing.T) {
 	}
 
 	b := &budget{bytes: 100}
-	for i := range 4 {
+	for i := range 8 {
 		if err := b.charge(10, 10); err != nil {
 			t.Fatalf("area %d of 100 pixels refused: %v", i+1, err)
 		}
 	}
 	if err := b.charge(1, 1); !errors.Is(err, ErrLimit) {
-		t.Errorf("pixel past four 100-pixel areas: err = %v, want ErrLimit", err)
+		t.Errorf("pixel past eight 100-pixel areas: err = %v, want ErrLimit", err)
 	}
 	if err := (&budget{bytes: 100}).charge(81, 10); !errors.Is(err, ErrLimit) {
 		t.Errorf("110-byte bitmap under a 100-byte cap: err = %v, want ErrLimit", err)
@@ -411,8 +410,8 @@ func TestBitmapCap_CountsPaddedBytes(t *testing.T) {
 	if err := (&budget{bytes: 100}).charge(1, 101); !errors.Is(err, ErrLimit) {
 		t.Errorf("one-pixel-wide bitmap of 101 bytes: err = %v, want ErrLimit", err)
 	}
-	if b.used != 100 {
-		t.Errorf("one-pixel-wide bitmap of 100 rows counted %d pixels, want 100", b.used)
+	if b.coded != 100 {
+		t.Errorf("one-pixel-wide bitmap of 100 rows counted %d pixels, want 100", b.coded)
 	}
 }
 

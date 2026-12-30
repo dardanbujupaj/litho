@@ -121,9 +121,10 @@ type Limits struct {
 	// held to the same budget whatever its dictionary declares. JBIG2Decode,
 	// one bit a pixel, is held to its bytes: a bitmap may take a byte for each
 	// pixel of the budget, so a mask past it, which is read reduced to the
-	// size it is drawn at, still decodes, and what its segments code, draw and
-	// hold together, however many symbols and instances they state, four times
-	// that. The code-blocks of a JPEG 2000 image scale with a raised budget.
+	// size it is drawn at, still decodes. What its segments draw and hold
+	// together, however many symbols and instances they state, may take four
+	// times that, and what they code the pixels of one such bitmap, eight times
+	// the budget. The code-blocks of a JPEG 2000 image scale with a raised budget.
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPage] reads an image
 	// past it reduced to about the resolution the page draws it at, and
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.RenderPageReport] counts it

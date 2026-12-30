@@ -21,7 +21,7 @@ var (
 	// ErrTooLarge indicates data past what the caller's cap admits: a bitmap of
 	// more bytes, be it the page, a region, or one that a region or a dictionary
 	// is built from, or bitmaps, symbols and instances that together take more
-	// than maxDecodedAreas times it. A larger cap decodes it. It wraps
-	// [ErrLimit].
+	// than maxDecodedAreas or maxCodedPixels times it. A larger cap decodes it.
+	// It wraps [ErrLimit].
 	ErrTooLarge = fmt.Errorf("%w: too large", ErrLimit)
 )

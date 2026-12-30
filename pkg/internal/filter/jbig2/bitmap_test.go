@@ -79,7 +79,7 @@ func TestBitmapCombine_MatchesPixelReading(t *testing.T) {
 // TestBudget_ChargesBuffersByBytes pins that a bitmap the decoder only
 // allocates and draws into is charged its bytes, while a bitmap it decodes is
 // charged its pixels: four page-sized text regions of 800 million pixels each
-// fit the default budget, where one decoded region of that size does not.
+// fit the default budget, where a second decoded region of that size does not.
 func TestBudget_ChargesBuffersByBytes(t *testing.T) {
 	t.Parallel()
 
@@ -92,7 +92,10 @@ func TestBudget_ChargesBuffersByBytes(t *testing.T) {
 	if err := b.chargeBuffer(8, 1); err == nil {
 		t.Error("byte past four 100 MB buffers admitted")
 	}
-	if err := (&budget{}).charge(80_000, 10_000); err == nil {
-		t.Error("decoded region of 800 million pixels admitted")
+	if err := b.charge(80_000, 10_000); err != nil {
+		t.Errorf("decoded region of 800 million pixels beside the buffers refused: %v", err)
+	}
+	if err := b.charge(80_000, 10_000); err == nil {
+		t.Error("second decoded region of 800 million pixels admitted")
 	}
 }
