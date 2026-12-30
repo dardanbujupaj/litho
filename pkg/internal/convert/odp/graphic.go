@@ -329,7 +329,7 @@ func (r *reader) dashArray(d *odf.StrokeDash, width float64) []float64 {
 	if dash, ok := r.dashes[key]; ok {
 		return dash
 	}
-	if !r.model.Take(2*(d.Dots1+d.Dots2), slides.DashSize, "line dashes") {
+	if !r.model.Take(2*(d.Dots1+d.Dots2), slides.DashSize, "line dashes") { // fits int: a dash is read with 10,000 dots of each length at most
 		return nil
 	}
 	if r.dashes == nil {
