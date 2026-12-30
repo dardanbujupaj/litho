@@ -97,7 +97,7 @@ func TestFormula_Criteria(t *testing.T) {
 		{`SUMPRODUCT(1/COUNTIF(C1:C12,C1:C12))`, "3", ""},
 		{`SUMPRODUCT(IF(B1:B3>1,1,0))`, "refused", "2"},
 		{`SUMPRODUCT(1:1048576*1)`, "#VALUE!", ""},
-		{`SUMPRODUCT(TRANSPOSE(A:B)*1)`, "refused", ""},
+		{`SUMPRODUCT(TRANSPOSE(A:B)*1)`, "#VALUE!", ""},
 	} {
 		for _, excel := range []bool{true, false} {
 			doc := criteriaDoc()

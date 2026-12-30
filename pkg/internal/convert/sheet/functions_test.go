@@ -731,6 +731,18 @@ func TestFunctions_WithinTheirBounds(t *testing.T) {
 	}
 }
 
+// TestFunctions_DeepAndLong computes a formula that nests more parentheses than
+// the formulas its cells reach from one another may, directly and from another
+// cell, and one of 8,192 characters that take more bytes.
+func TestFunctions_DeepAndLong(t *testing.T) {
+	nested := strings.Repeat("(1+", 200) + "1" + strings.Repeat(")", 200)
+	doc := functionsDoc(nested, "H101+1", `LEN("`+strings.Repeat("é", 8000)+`")`, strings.Repeat("(1+", 300)+"1"+strings.Repeat(")", 300))
+	doc.ExcelRules = true
+	if got, want := computedFunctions(t, doc), []string{"201", "202", "8000", "empty"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
 // TestFunctions_NoFiniteCell reads a cell whose number is not one as an error,
 // which the functions that sort, count and convert numbers pass on.
 func TestFunctions_NoFiniteCell(t *testing.T) {

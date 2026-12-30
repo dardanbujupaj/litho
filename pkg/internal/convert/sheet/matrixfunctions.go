@@ -2,7 +2,6 @@ package sheet
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -198,16 +197,13 @@ func (p *fparser) product(args []fval) (fval, bool) {
 	if a.columns != b.rows {
 		return errorValue(errValue), true
 	}
-	// The products grow faster than the cells: past those a conversion reads
-	// the formula is not computed.
+	// The products grow faster than the cells: they count among those a
+	// conversion reads.
 	products := int64(a.held()) * int64(a.columns) * int64(b.columns)
-	if products > maxFormulaCells {
-		if p.e.why == "" {
-			p.e.why = fmt.Sprintf("it adds more than %d products", maxFormulaCells)
-		}
+	if p.e.keepsResult(products, maxFormulaCells, "products") {
 		return fval{}, false
 	}
-	p.e.reads += int(products) // fits int: at most maxFormulaCells
+	p.e.reads = int(min(int64(p.e.reads)+products, math.MaxInt32)) // fits int: capped
 	out := p.e.newArray(a.rows, b.columns, a.held())
 	if out == nil {
 		return fval{}, false

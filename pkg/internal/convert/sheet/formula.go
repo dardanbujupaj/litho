@@ -20,15 +20,19 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxFormulaLen caps the characters of a formula evaluated. Anti-DoS
-// guard, not spec-mandated: Excel stops at 8,192 characters.
+// maxFormulaLen is the longest formula evaluated, in characters: Excel's own
+// bound.
 const maxFormulaLen = 8192
 
-// maxFormulaDepth caps the nesting of a formula's operations and of the
-// formulas its references reach. Anti-DoS guard, not spec-mandated: Calc
-// stops a recursion of formula cells long before, and a written formula
-// nests a few levels.
-const maxFormulaDepth = 64
+// maxFormulaDepth caps the formulas that references reach from one another
+// before the rest is evaluated apart ([formulaEval.settle]), with what they
+// nest, and maxFormulaNesting what one formula nests. Anti-DoS guards, not
+// spec-mandated: Excel stops at 64 functions one in another, the parentheses
+// between them aside.
+const (
+	maxFormulaDepth   = 64
+	maxFormulaNesting = 256
+)
 
 // maxFormulaCells is the cells the formulas of one conversion read through
 // their ranges past which a formula whose cell holds its result in the file
@@ -562,12 +566,30 @@ func (e *formulaEval) exhausted() bool {
 	return e.reads > maxFormulaCells
 }
 
+// keepsResult reports a formula whose cell holds its result in the file, which
+// prints that one instead of being computed at the cost n, past most; what
+// says what it costs. A formula without a result is computed at any cost the
+// memory budget bears.
+func (e *formulaEval) keepsResult(n, most int64, what string) bool {
+	if n <= most || e.whole || len(e.path) == 0 {
+		return false
+	}
+	k := e.path[len(e.path)-1].k
+	if cell := e.grid(k[0]).cell(k[1], k[2]); cell == nil || cell.NoResult {
+		return false
+	}
+	if e.why == "" {
+		e.why = fmt.Sprintf("it computes more than %d %s", most, what)
+	}
+	return true
+}
+
 // eval evaluates the formula f of the cell (r, c) of sheet s, its
 // relative references moved dr rows and dc columns, false when it holds
 // what the evaluator does not compute: a function it does not know, a
 // reference it cannot resolve, a syntax it does not read.
 func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fval, bool) {
-	if len(f) > maxFormulaLen {
+	if tooLong(f) {
 		e.why = longFormula
 		return fval{}, false
 	}
@@ -880,11 +902,14 @@ func (p *fparser) unary() (fval, bool) {
 func (p *fparser) primary() (fval, bool) {
 	p.depth++
 	defer func() { p.depth-- }()
-	if p.depth > maxFormulaDepth {
-		if p.start > 1 && p.e.deep == nil {
+	if p.start > 1 && p.depth > maxFormulaDepth {
+		if p.e.deep == nil {
 			p.e.deep = &[3]int{p.sheet, p.row, p.col}
 		}
-		p.e.why = fmt.Sprintf("it nests more than %d deep, or a name in it refers to itself", maxFormulaDepth)
+		return fval{}, false
+	}
+	if p.depth > maxFormulaNesting {
+		p.e.why = fmt.Sprintf("it nests more than %d deep, or a name in it refers to itself", maxFormulaNesting)
 		return fval{}, false
 	}
 	p.space()
@@ -1137,10 +1162,15 @@ const maxNamedChars = 1 << 20
 // longFormula says why a formula past [maxFormulaLen] is not computed.
 var longFormula = fmt.Sprintf("it is longer than %d characters", maxFormulaLen)
 
-// charge adds to *read the characters of f, which a formula reads through a
+// tooLong reports a formula past [maxFormulaLen].
+func tooLong(f string) bool {
+	return len(f) > maxFormulaLen && utf8.RuneCountInString(f) > maxFormulaLen
+}
+
+// charge adds to *read the bytes of f, which a formula reads through a
 // name or INDIRECT, and reports whether the evaluation goes on.
 func (e *formulaEval) charge(f string, read *int) bool {
-	if *read += 1 + len(f); len(f) > maxFormulaLen {
+	if *read += 1 + len(f); tooLong(f) {
 		e.why = longFormula
 		return false
 	}
@@ -1846,7 +1876,7 @@ func (e *formulaEval) passed(n int) {
 // formula by the clock or the language of its user.
 func (p *fparser) stored() bool {
 	p.moved()
-	if p.e.whole || p.e.grids[p.sheet] == nil {
+	if p.e.whole || p.e.grid(p.sheet) == nil {
 		return false
 	}
 	c := p.e.grid(p.sheet).cell(p.row, p.col)

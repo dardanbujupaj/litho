@@ -2,17 +2,17 @@ package sheet
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
-// maxArrayElements caps the elements an array holds, the rows past the last
-// one in use counting once. Anti-DoS guard, not spec-mandated: two short
-// ranges, one across and one down, make as many as their product. A formula
-// past it is not computed.
+// maxArrayElements is the elements of an array, the rows past the last one in
+// use counting once, past which a formula whose cell holds its result in the
+// file prints that one ([formulaEval.keepsResult]). Anti-DoS guard, not
+// spec-mandated: two short ranges, one across and one down, make as many as
+// their product.
 const maxArrayElements = 1 << 20
 
 // arrayValueCost is what an element of an array costs the conversion's budget:
@@ -128,15 +128,12 @@ func (e *formulaEval) put(a *array, i int, v Value) bool {
 const maxSpares = 2
 
 // newArray returns an array of the given shape that holds the first rows held,
-// nil when it holds more than [maxArrayElements] or passes the budget.
+// nil when the formula keeps its result or the array passes the budget.
 func (e *formulaEval) newArray(rows, columns, held int) *array {
-	if columns > maxArrayElements/held {
-		if e.why == "" {
-			e.why = fmt.Sprintf("it computes an array of more than %d elements", maxArrayElements)
-		}
+	n := int64(held) * int64(columns)
+	if e.keepsResult(n, maxArrayElements, "elements of an array") {
 		return nil
 	}
-	n := int64(held) * int64(columns)
 	for i, values := range e.spares {
 		// A small array leaves a large one to the next.
 		if room := int64(cap(values)); room >= n && room <= 4*n+1024 {
@@ -147,9 +144,10 @@ func (e *formulaEval) newArray(rows, columns, held int) *array {
 		}
 	}
 	// The memory is cleared, which takes time a long array of few cells counts.
-	if e.worked(int(n)); !e.hold(n * arrayValueCost) { // fits int: at most maxArrayElements
+	if !e.hold(n * arrayValueCost) {
 		return nil
 	}
+	e.worked(int(n)) // fits int: the budget bears n values
 	return &array{rows: rows, columns: columns, values: make([]Value, n), charged: n * arrayValueCost}
 }
 
@@ -206,8 +204,8 @@ func (p *fparser) several(v fval) bool {
 }
 
 // matrix returns v as an array: the values of a range, the elements of an array,
-// or the one element of a value. It is nil when the evaluation stopped, and for
-// more than [maxArrayElements]. An array of a range that is read again is kept
+// or the one element of a value. It is nil when the evaluation stopped, and
+// where [formulaEval.newArray] makes none. An array of a range that is read again is kept
 // for the formulas after.
 func (p *fparser) matrix(v fval) *array {
 	switch {
