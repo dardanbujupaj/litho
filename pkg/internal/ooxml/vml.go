@@ -51,7 +51,9 @@ var vmlProperties = map[string]bool{
 // [maxVMLDeclarations] names, it takes a new one only from
 // [vmlProperties].
 func ParseVMLStyle(s string) VMLStyle {
-	st := VMLStyle{}
+	// A declaration has its colon; no VML style names more properties than
+	// vmlProperties does.
+	st := make(VMLStyle, min(strings.Count(s, ":"), len(vmlProperties)))
 	for decl := range strings.SplitSeq(s, ";") {
 		name, val, ok := strings.Cut(decl, ":")
 		if !ok {
@@ -93,8 +95,8 @@ var vmlColors = map[string]uint32{
 
 // VMLColor parses a VML colour (Part 4, 14.1.2.19 fillcolor): "#rgb",
 // "#rrggbb", "rgb(r,g,b)" of whole numbers to 255, or a colour name, an index
-// in brackets that may follow ignored. A system colour or anything else that does not parse reports
-// false.
+// in brackets that may follow ignored. A system colour or anything else that
+// does not parse reports false.
 func VMLColor(s string) (css.Color, bool) {
 	s = strings.TrimSpace(s)
 	if in, ok := strings.CutPrefix(s, "rgb("); ok {
@@ -123,7 +125,7 @@ func VMLColor(s string) (css.Color, bool) {
 		return HexColor(s)
 	}
 	if v, ok := vmlColors[strings.ToLower(s)]; ok {
-		return css.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}, true
+		return hexColor(v), true
 	}
 	return css.Color{}, false
 }
@@ -140,6 +142,9 @@ func VMLFraction(s string) (float64, bool) {
 	case strings.HasSuffix(s, "%"):
 		s, scale = s[:len(s)-1], 0.01
 	}
+	if s == "" { // an absent attribute: ParseFloat would allocate its error
+		return 0, false
+	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(v) {
 		return 0, false
@@ -153,12 +158,18 @@ func VMLFraction(s string) (float64, bool) {
 // of zero.
 func VMLPair(s string, def float64) (float64, float64) {
 	a, b, _ := strings.Cut(s, ",")
-	x, y := def, def
-	if v, err := strconv.ParseFloat(strings.TrimSpace(a), 64); err == nil && !math.IsNaN(v) {
-		x = max(-maxLength, min(maxLength, v))
+	return vmlPairValue(a, def), vmlPairValue(b, def)
+}
+
+// vmlPairValue reads one number of a [VMLPair].
+func vmlPairValue(s string, def float64) float64 {
+	s = strings.TrimSpace(s)
+	if s == "" { // an absent number: ParseFloat would allocate its error
+		return def
 	}
-	if v, err := strconv.ParseFloat(strings.TrimSpace(b), 64); err == nil && !math.IsNaN(v) {
-		y = max(-maxLength, min(maxLength, v))
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) {
+		return def
 	}
-	return x, y
+	return max(-maxLength, min(maxLength, v))
 }

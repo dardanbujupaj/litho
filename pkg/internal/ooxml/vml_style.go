@@ -333,10 +333,11 @@ func vmlGradient(fill *Element, c css.Color) *Gradient {
 	c2.A = alpha2
 	// VMLFraction reads a negative focus as 0.
 	f, _ := VMLFraction(attrOr(fill, "focus"))
-	stops := []typeset.ColorStop{{Offset: f, Color: tc(c2)}}
+	stops := make([]typeset.ColorStop, 0, 3)
 	if f > 0 {
-		stops = append([]typeset.ColorStop{{Offset: 0, Color: tc(c)}}, stops...)
+		stops = append(stops, typeset.ColorStop{Offset: 0, Color: tc(c)})
 	}
+	stops = append(stops, typeset.ColorStop{Offset: f, Color: tc(c2)})
 	if f < 1 {
 		stops = append(stops, typeset.ColorStop{Offset: 1, Color: tc(c)})
 	}
