@@ -1,6 +1,8 @@
 package metafile
 
 import (
+	"encoding/binary"
+
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -58,8 +60,8 @@ const paletteIndex = 1
 func (p *player) color(v uint32) typeset.Color {
 	if v>>24 == paletteIndex {
 		i := int(v & 0xFFFF) // fits int: 16 bits
-		if i < len(p.dc.palette) {
-			return p.dc.palette[i]
+		if 4*i+4 <= len(p.dc.palette) {
+			return colorRef(binary.LittleEndian.Uint32(p.dc.palette[4*i:]))
 		}
 		p.approximated("a colour the selected palette does not hold is drawn black")
 		return typeset.Black
@@ -163,13 +165,14 @@ type font struct {
 
 // object is one entry of the object table: a pen, a brush, a font, or
 // something else that takes a slot and draws nothing (a colour space). A
-// region keeps its rectangles, a palette its colours.
+// region keeps its rectangles, a palette its entries as [palette] reads
+// them.
 type object struct {
 	pen     *pen
 	brush   *brush
 	font    *font
 	region  []box
-	palette []typeset.Color
+	palette []byte
 	used    bool
 }
 
@@ -224,8 +227,8 @@ type dc struct {
 	brush *brush
 	font  *font
 
-	// palette is the selected palette's colours, nil for the default one.
-	palette            []typeset.Color
+	// palette is the selected palette's entries, nil for the default one.
+	palette            []byte
 	textColor, bkColor typeset.Color
 	bkMode             int
 	fillRule           typeset.FillRule

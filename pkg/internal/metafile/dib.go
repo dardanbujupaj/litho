@@ -2,6 +2,8 @@ package metafile
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -80,14 +82,13 @@ func rgb8(c typeset.Color) color.NRGBA {
 	return color.NRGBA{R: uint8(math.Round(c.R * 255)), G: uint8(math.Round(c.G * 255)), B: uint8(math.Round(c.B * 255)), A: 255}
 }
 
-// takePixels counts the pixels of a bitmap of w by h against
-// [bitmapPictures], failing past it.
-func (p *player) takePixels(w, h int) error {
+// takePixels counts n pixels of a bitmap against [bitmapPictures], failing
+// past it.
+func (p *player) takePixels(n int64) error {
 	limit := limits.BudgetFrom(p.ctx).Limits().MaxImagePixels
 	if limit <= 0 {
 		limit = limits.DefaultMaxImagePixels
 	}
-	n := int64(w) * int64(h)
 	if n > bitmapPictures*limit-p.pixels {
 		return fmt.Errorf("%w: the bitmaps of one picture, past %d pixels in all", limits.ErrPictureTooLarge, bitmapPictures*limit)
 	}
@@ -95,12 +96,77 @@ func (p *player) takePixels(w, h int) error {
 	return nil
 }
 
-// bitmap decodes the bitmap of a record and encodes the part of it the
+// bitmapKey tells the bitmaps the records of a picture draw apart: a digest
+// of the header and the samples, and all that changes what is encoded of
+// them, as [player.bitmap] takes it. An option left out is its zero value.
+type bitmapKey struct {
+	sum                     [sha256.Size]byte
+	usage, key              uint32
+	src                     image.Rectangle
+	mono                    [2]typeset.Color
+	whole, invert, alpha    bool
+	hasColorKey, monochrome bool
+}
+
+// drawnBitmap is a bitmap encoded, nil when its record selects nothing of
+// it, and the pixels it was decoded from.
+type drawnBitmap struct {
+	source *typeset.ImageSource
+	pixels int64
+}
+
+// bitmapKeyOf returns the key of a call of [player.bitmap].
+func bitmapKeyOf(bmi, bits []byte, usage uint32, src *image.Rectangle, ops pixelOps) bitmapKey {
+	k := bitmapKey{
+		usage: usage, whole: src == nil, invert: ops.invert, alpha: ops.alpha,
+		hasColorKey: ops.key != nil, monochrome: ops.mono != nil,
+	}
+	if src != nil {
+		k.src = *src
+	}
+	if ops.key != nil {
+		k.key = *ops.key
+	}
+	if ops.mono != nil {
+		k.mono = *ops.mono
+	}
+	h := sha256.New()
+	h.Write(binary.LittleEndian.AppendUint64(nil, uint64(len(bmi)))) // a hash's Write never fails
+	h.Write(bmi)
+	h.Write(bits)
+	h.Sum(k.sum[:0])
+	return k
+}
+
+// bitmap returns the bitmap of a record as [player.encodeBitmap] does,
+// decoded and encoded once however many records draw it. Each record counts
+// its pixels against [bitmapPictures], as a reader paints them each time.
+func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, ops pixelOps) (*typeset.ImageSource, error) {
+	k := bitmapKeyOf(bmi, bits, usage, src, ops)
+	if b, ok := p.bitmaps[k]; ok {
+		if err := p.takePixels(b.pixels); err != nil {
+			return nil, limits.BudgetFrom(p.ctx).RefusePicture(err)
+		}
+		return b.source, nil
+	}
+	before := p.pixels
+	img, err := p.encodeBitmap(bmi, bits, usage, src, ops)
+	if err != nil {
+		return nil, err
+	}
+	if p.bitmaps == nil {
+		p.bitmaps = map[bitmapKey]drawnBitmap{}
+	}
+	p.bitmaps[k] = drawnBitmap{source: img, pixels: p.pixels - before}
+	return img, nil
+}
+
+// encodeBitmap decodes the bitmap of a record and encodes the part of it the
 // source rectangle src selects (whole when src is nil), its pixels charged
 // to the conversion's budget and checked against its picture cap, nil
 // when src selects nothing. A bitmap past that cap, or past
 // [bitmapPictures] with those before it, ends the conversion.
-func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, ops pixelOps) (*typeset.ImageSource, error) {
+func (p *player) encodeBitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, ops pixelOps) (*typeset.ImageSource, error) {
 	d, err := dib.Parse(bmi, bits, usage)
 	if err != nil {
 		return nil, err
@@ -115,7 +181,7 @@ func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, op
 	if err != nil {
 		return nil, mem.RefusePicture(err)
 	}
-	if err := p.takePixels(d.Width, d.Height); err != nil {
+	if err := p.takePixels(int64(d.Width) * int64(d.Height)); err != nil {
 		mem.Release(charged)
 		return nil, mem.RefusePicture(err)
 	}

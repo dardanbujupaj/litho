@@ -90,6 +90,12 @@ type player struct {
 	// which the shapes they paint share.
 	lastFill   *typeset.Fill
 	lastStroke *typeset.Stroke
+	// patterns are the pattern fills made, each shared by the shapes it
+	// paints.
+	patterns map[patternKey]*typeset.Fill
+	// bitmaps are the bitmaps encoded, each shared by the records that
+	// draw it.
+	bitmaps map[bitmapKey]drawnBitmap
 	// pixels counts what the picture's bitmaps decoded ([bitmapPictures]).
 	pixels int64
 	// stroked is a run of LINETO strokes being joined into one path, nil
@@ -217,12 +223,16 @@ func (p *player) devicePoints(m typeset.Matrix, pts []pt) []pt {
 
 // charge charges n more points to the conversion's memory budget, reporting
 // false and ending the conversion past it.
-func (p *player) charge(n int) bool {
-	if b := limits.BudgetFrom(p.ctx); !b.Take(int64(n), pointCost, "metafile paths") {
+func (p *player) charge(n int) bool { return p.hold(int64(n) * pointCost) }
+
+// hold charges n more bytes the picture's fragments hold to the conversion's
+// memory budget, reporting false and ending the conversion past it.
+func (p *player) hold(n int64) bool {
+	if b := limits.BudgetFrom(p.ctx); !b.Take(1, n, "metafile paths") {
 		p.done, p.fatal = true, b.Err()
 		return false
 	}
-	p.held += int64(n) * pointCost
+	p.held += n
 	return true
 }
 
@@ -255,12 +265,7 @@ func (p *player) emit(f typeset.Fragment) {
 	if p.fatal != nil {
 		return
 	}
-	b := limits.BudgetFrom(p.ctx)
-	if !b.Take(1, fragmentCost, "metafile paths") || !b.Take(int64(groups), clipGroupCost, "metafile paths") {
-		p.done, p.fatal = true, b.Err()
-		return
-	}
-	p.held += fragmentCost + int64(groups)*clipGroupCost
+	p.hold(fragmentCost + int64(groups)*clipGroupCost)
 }
 
 // extend grows the drawn area by the device point q.
@@ -354,19 +359,60 @@ func (p *player) fill() *typeset.Fill {
 	}
 	switch b.style {
 	case bsHatched:
-		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: hatchTiling(b.hatch, b.color, p.hatchBackground())}
+		return p.hatchFill(b.hatch, b.color, p.dc.fillRule)
 	case bsPattern, bsDIBPattern, bsDIBPatternPT:
 		p.monoPattern(b)
 		if b.pattern == nil {
 			return p.flatFill(b.color)
 		}
-		w, h := float64(b.pattern.Width), float64(b.pattern.Height)
-		return &typeset.Fill{Rule: p.dc.fillRule, Tiling: &typeset.Tiling{
-			Content: []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: w, Height: h}, Source: b.pattern}},
-			Width:   w, Height: h, XStep: w, YStep: h, Transform: typeset.Identity,
-		}}
+		return p.patternFill(patternKey{rule: p.dc.fillRule, picture: b.pattern}, func() *typeset.Tiling {
+			w, h := float64(b.pattern.Width), float64(b.pattern.Height)
+			return &typeset.Tiling{
+				Content: []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: w, Height: h}, Source: b.pattern}},
+				Width:   w, Height: h, XStep: w, YStep: h, Transform: typeset.Identity,
+			}
+		})
 	}
 	return p.flatFill(b.color)
+}
+
+// patternKey tells the pattern fills of a picture apart: the bitmap picture,
+// or, when it is nil, the hatch in color over bk, nothing under it when
+// opaque is unset.
+type patternKey struct {
+	rule      typeset.FillRule
+	picture   *typeset.ImageSource
+	hatch     uint32
+	color, bk typeset.Color
+	opaque    bool
+}
+
+// hatchFill returns the fill of a hatch style in the colour c over the
+// context's background, under rule.
+func (p *player) hatchFill(style uint32, c typeset.Color, rule typeset.FillRule) *typeset.Fill {
+	bg := p.hatchBackground()
+	k := patternKey{rule: rule, hatch: style, color: c, opaque: bg != nil}
+	if bg != nil {
+		k.bk = *bg
+	}
+	return p.patternFill(k, func() *typeset.Tiling { return hatchTiling(style, c, bg) })
+}
+
+// patternFill returns the fill k names, its tiling made by tiling and charged
+// to the conversion's budget the first time.
+func (p *player) patternFill(k patternKey, tiling func() *typeset.Tiling) *typeset.Fill {
+	if f, ok := p.patterns[k]; ok {
+		return f
+	}
+	f := &typeset.Fill{Rule: k.rule, Tiling: tiling()}
+	if !p.hold(typeset.FragmentCost(&typeset.Path{Fill: f})) {
+		return f
+	}
+	if p.patterns == nil {
+		p.patterns = map[patternKey]*typeset.Fill{}
+	}
+	p.patterns[k] = f
+	return f
 }
 
 // flatFill returns the fill of the colour c: the last one returned when it
@@ -562,16 +608,13 @@ func (p *player) strokeHatch(ops []typeset.PathOp, s *typeset.Stroke) {
 	g := &typeset.Group{
 		Transform:    typeset.Identity,
 		Transparency: &typeset.TransparencyGroup{Mask: &typeset.SoftMask{Kind: typeset.MaskAlpha, Content: []typeset.Fragment{&typeset.Path{Ops: ops, Stroke: s}}}},
-		Content:      []typeset.Fragment{&typeset.Path{Ops: rectOps(b), Fill: &typeset.Fill{Tiling: hatchTiling(*pn.hatch, pn.color, p.hatchBackground())}}},
+		Content:      []typeset.Fragment{&typeset.Path{Ops: rectOps(b), Fill: p.hatchFill(*pn.hatch, pn.color, typeset.NonZero)}},
 	}
 	// The group, its mask and its pattern hold more than the path
 	// [player.emit] counts.
-	cost := typeset.FragmentCost(g)
-	if b := limits.BudgetFrom(p.ctx); !b.Take(1, cost, "metafile paths") {
-		p.done, p.fatal = true, b.Err()
+	if !p.hold(typeset.FragmentCost(g)) {
 		return
 	}
-	p.held += cost
 	p.flushStroke()
 	p.emit(g)
 }

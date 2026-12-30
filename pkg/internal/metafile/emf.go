@@ -673,21 +673,10 @@ func (p *player) stop(err error) bool {
 	return false
 }
 
-// palette reads the colours of a LogPalette whose count of entries is at
-// off ([MS-EMF] 2.2.17, [MS-WMF] 2.2.1.3): red, green, blue and a flag
-// each.
-func palette(r *rec, off int) []typeset.Color {
-	n := int(r.u16(off))
-	b := r.bytes(off+2, 4*n)
-	if b == nil {
-		return nil
-	}
-	out := make([]typeset.Color, n)
-	for i := range out {
-		out[i] = colorRef(binary.LittleEndian.Uint32(b[4*i:]))
-	}
-	return out
-}
+// palette returns the entries of a LogPalette whose count of entries is at
+// off ([MS-EMF] 2.2.17, [MS-WMF] 2.2.1.3): four bytes each, red, green, blue
+// and a flag, where the record holds them.
+func palette(r *rec, off int) []byte { return r.bytes(off+2, 4*int(r.u16(off))) }
 
 // logFontW reads a LogFontW at off ([MS-EMF] 2.2.13).
 func logFontW(r *rec, off int) *font {
@@ -807,9 +796,11 @@ func (p *player) fillRegion(typ uint32, r *rec) {
 			p.paint(&typeset.Path{Ops: ops, Stroke: &typeset.Stroke{Color: b.color, Width: 1}})
 		}
 	} else if f := p.fill(); f != nil {
-		f.Rule = typeset.NonZero
+		// The fill is shared with the shapes drawn before it.
+		region := *f
+		region.Rule = typeset.NonZero
 		p.checkROP2()
-		p.paint(&typeset.Path{Ops: ops, Fill: f})
+		p.paint(&typeset.Path{Ops: ops, Fill: &region})
 	}
 	p.dc.brush = saved
 }
