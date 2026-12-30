@@ -337,12 +337,9 @@ func faceContent(ctx context.Context, fonts *text.Fonts, el *odf.Element, f *typ
 		out = append(out, place(l, x, box.Y+float64((box.Height-l.Ascent-l.Descent)/2)+l.Ascent)...)
 	}
 	switch el.Name.Local {
-	case "text", "formatted-text", "date", "time", "number", "combobox":
+	case "text", "formatted-text", "date", "time", "number", "combobox", "textarea":
 		frame()
 		line(f.Value, ODFControlFamily, ODFControlSize, false)
-	case "textarea":
-		frame()
-		line(strings.ReplaceAll(f.Value, "\n", ""), ODFControlFamily, ODFControlSize, false)
 	case "listbox":
 		frame()
 		if el.A(odf.NSForm, "dropdown") == "true" {
@@ -383,9 +380,16 @@ func oneLine(ctx context.Context, fonts *text.Fonts, s, family string, size floa
 	return styledLine(ctx, fonts, s, text.Style{Families: []string{family}, Size: size, Weight: 400, Color: color})
 }
 
-// styledLine lays s out on one line in style; false when s is empty or
-// does not lay out.
+// styledLine lays s out on one line in style, its line breaks dropped as those
+// of a text area's value are; false when s is empty or does not lay out.
 func styledLine(ctx context.Context, fonts *text.Fonts, s string, style text.Style) (text.Line, bool) {
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\v', '\f', '\r', '\u0085', '\u2028', '\u2029':
+			return -1
+		}
+		return r
+	}, s)
 	if fonts == nil || s == "" {
 		return text.Line{}, false
 	}

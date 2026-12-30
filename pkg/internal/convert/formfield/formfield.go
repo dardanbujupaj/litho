@@ -176,11 +176,7 @@ const (
 // field's rectangle, and appends the field to the page's Fields, in the
 // order of controls. A control whose Form element it does not find, whose
 // content spans pages, or that shows nothing it can measure, stays printed
-// as it is, with no field; missed counts those. A control past
-// [typeset.MaxFieldsPerPage] fields on its page or [typeset.MaxFields] in
-// the document stays printed as it is too, as a sheet's and a slide's do,
-// rather than failing the conversion; capped counts those, for the
-// converter to warn with [CapMessage]. It fails with an error wrapping
+// as it is, with no field; missed counts those. It fails with an error wrapping
 // typeset.ErrInvalidFont when a face the controls show does not load,
 // which the PDF backend refuses too, and with ctx's error once ctx ends,
 // the fields attached so far left in place.
