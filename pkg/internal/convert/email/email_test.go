@@ -71,7 +71,8 @@ func TestWriteLinked_OnePass(t *testing.T) {
 	}
 }
 
-// TestWriteText_Quotes draws no more bars than leave room beside them.
+// TestWriteText_Quotes draws no more bars than leave room beside them, and
+// prints the marks past those.
 func TestWriteText_Quotes(t *testing.T) {
 	var b page
 	if err := writeText(&b, mail.Section{Text: strings.Repeat(">", 1000) + " x"}); err != nil {
@@ -79,6 +80,9 @@ func TestWriteText_Quotes(t *testing.T) {
 	}
 	if got := strings.Count(b.String(), "<blockquote>"); got != maxQuoteDepth {
 		t.Errorf("%d quotes", got)
+	}
+	if want := strings.Repeat("&gt;", 1000-maxQuoteDepth) + " x</p>"; !strings.Contains(b.String(), "<p>"+want) {
+		t.Error("the marks past the bars do not print")
 	}
 }
 

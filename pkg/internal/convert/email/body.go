@@ -47,7 +47,8 @@ const textStyle = `
 `
 
 // maxQuoteDepth caps the bars of a quoted text: a reply to a reply twenty
-// times over leaves little room beside them. Not spec-mandated.
+// times over leaves little room beside them. A line quoted deeper prints the
+// rest of its marks. Not spec-mandated.
 const maxQuoteDepth = 12
 
 // page is an HTML document being written, charged to the memory budget as it
@@ -160,10 +161,13 @@ func writeText(b *page, s mail.Section) error {
 		if err := b.charge(); err != nil {
 			return err
 		}
-		level(l.depth)
+		level(min(l.depth, maxQuoteDepth))
 		if strings.TrimSpace(l.text) == "" {
 			closeParagraph()
 			continue
+		}
+		if l.depth > maxQuoteDepth {
+			l.text = strings.Repeat(">", l.depth-maxQuoteDepth) + " " + l.text
 		}
 		if open {
 			b.WriteByte('\n')
@@ -243,7 +247,7 @@ func quoteOf(l string) quoteLine {
 	if depth > 0 {
 		rest = strings.TrimPrefix(rest, " ")
 	}
-	return quoteLine{min(depth, maxQuoteDepth), rest}
+	return quoteLine{depth, rest}
 }
 
 // writeLinked writes a line of text with its http and https URLs linked.
