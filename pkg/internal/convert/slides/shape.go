@@ -24,7 +24,11 @@ import (
 //   - libreoffice/pptx: oox/tdf163803_image_with_fill.pptx prints its
 //     picture's fill under it.
 func (b *builder) shape(s *Shape, m typeset.Matrix, parent *typeset.StructElem) []typeset.Fragment {
-	if s == nil || !finite(s.Box) {
+	if s == nil {
+		return nil
+	}
+	if !finite(s.Box) {
+		b.warn(warn.LimitReached, warn.Omitted, "shape "+quote(s.Name)+" has no size or lies too far from its slide and is left out")
 		return nil
 	}
 	if s.Decorative && parent != nil {

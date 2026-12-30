@@ -115,8 +115,8 @@ func group(m typeset.Matrix, frags []typeset.Fragment) []typeset.Fragment {
 	return []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: frags}}
 }
 
-// finite reports whether every side of r is a finite number, its size not
-// negative.
+// finite reports whether the position and size of r are finite numbers of
+// at most [maxCoordinate] either way, its size not negative.
 func finite(r typeset.Rect) bool {
 	for _, v := range [4]float64{r.X, r.Y, r.Width, r.Height} {
 		if !numeric.Finite(v) || math.Abs(v) > maxCoordinate {
@@ -127,6 +127,6 @@ func finite(r typeset.Rect) bool {
 }
 
 // maxCoordinate bounds the coordinates of a box drawn, in points.
-// Anti-DoS guard, not spec-mandated: ten times the largest PDF page side
-// holds every shape a slide shows, and keeps the arithmetic finite.
-const maxCoordinate = 10 * 14400
+// Anti-DoS guard, not spec-mandated: it keeps the arithmetic finite, and
+// holds every coordinate PowerPoint writes, a 32-bit count of EMU.
+const maxCoordinate = (1 << 31) / 12700.0
