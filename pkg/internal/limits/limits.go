@@ -519,6 +519,10 @@ const pageContentShare = 4
 //     pdfjs pdf.pdf: eight pages about 10; a single text stream of 540 KB
 //     5.5.
 //   - pdfjs issue21089.pdf: page 1 comes within 16% of a 32 MB bound.
+//   - All corpora: the forms one page draws, counted at each drawing, take at
+//     most 5,341,990 bytes (govdocs/pdf thread_400_400008.pdf), a twelfth of the
+//     default, and 2,670,377 (pdfjs issue14724.pdf) when only those that show
+//     text run.
 func MaxPageContentBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/pageContentShare, 1)
 }
