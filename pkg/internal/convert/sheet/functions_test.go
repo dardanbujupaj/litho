@@ -743,6 +743,16 @@ func TestFunctions_DeepAndLong(t *testing.T) {
 	}
 }
 
+// TestFunctions_SpaceAfterAReference reads a reference and a name that a space
+// follows whole.
+func TestFunctions_SpaceAfterAReference(t *testing.T) {
+	doc := functionsDoc("B5 +1", "B5  *2 - D1", "$B$5 >8", "SUM(B4:B5 )", "SUM (B1:B5) +1", "Rate +1", "S!B5 +1")
+	doc.Names = []DefinedName{{Name: "Rate", Sheet: -1, Formula: "S!$B$4"}}
+	if got, want := computedFunctions(t, doc), []string{"10", "16.5", "TRUE", "14", "20", "6", "10"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
 // TestFunctions_NoFiniteCell reads a cell whose number is not one as an error,
 // which the functions that sort, count and convert numbers pass on.
 func TestFunctions_NoFiniteCell(t *testing.T) {

@@ -1046,9 +1046,11 @@ func (p *fparser) name() (fval, bool) {
 	if len(p.e.doc.Tables) > 0 && p.pos < len(p.src) && p.src[p.pos] == '[' {
 		return p.tableRef(p.e.table(word))
 	}
+	end := p.pos
 	if p.eat("(") {
 		return p.call(p.e.calledFunction(word))
 	}
+	p.pos = end // the word is read again as a reference
 	switch strings.ToUpper(word) {
 	case "TRUE":
 		return fval{v: Value{Kind: Bool, Number: 1}}, true
