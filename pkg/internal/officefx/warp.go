@@ -253,13 +253,14 @@ func (wp *warper) laneOf(line int) *laneText {
 // prepare measures each lane's text: the ink box of an envelope's lines,
 // the glyph places of a path's.
 func (wp *warper) prepare(ctx context.Context) error {
+	var ops []typeset.PathOp
 	for _, r := range wp.runs {
 		lt := wp.laneOf(r.line)
 		if !lt.lane.Envelope() {
 			continue
 		}
 		for gi := range r.t.Glyphs {
-			ops := wp.outlines.Glyph(nil, r.t, gi)
+			ops = wp.outlines.Glyph(ops[:0], r.t, gi)
 			if len(ops) == 0 {
 				// A blank glyph has no ink, but its advance spans the line.
 				x := mapPoint(r.m, typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
@@ -465,7 +466,13 @@ func (wp *warper) text(r *warpRun) []typeset.Fragment {
 	var out []typeset.Fragment
 	t := r.t
 	if !t.Invisible && t.Color.A > 0 && lt.ink {
-		ops := wp.mapEnvelope(wp.outlines.Run(nil, t), r.m, lt)
+		// One glyph at a time: a run's outlines together could hold far more
+		// than the operations the warp stops at.
+		var ops, glyph []typeset.PathOp
+		for gi := 0; gi < len(t.Glyphs) && !wp.capped; gi++ {
+			glyph = wp.outlines.Glyph(glyph[:0], t, gi)
+			ops = wp.mapEnvelope(ops, glyph, r.m, lt)
+		}
 		if len(ops) > 0 {
 			p := &typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: t.Color, Rule: typeset.NonZero}}
 			if t.Stroke > 0 {
@@ -532,7 +539,7 @@ func (wp *warper) path(p *typeset.Path, m typeset.Matrix) *typeset.Path {
 		if !lt.ink {
 			return nil
 		}
-		q.Ops = wp.mapEnvelope(p.Ops, m, lt)
+		q.Ops = wp.mapEnvelope(nil, p.Ops, m, lt)
 	} else {
 		q.Ops = wp.mapOnPath(p.Ops, m, lt)
 	}
@@ -602,11 +609,11 @@ func (wp *warper) baselineOf(line int) float64 {
 	return 0
 }
 
-// mapEnvelope returns ops, mapped by m, moved into the lane's envelope:
+// mapEnvelope appends to out ops, mapped by m, moved into the lane's envelope:
 // each segment cut into one piece for each warpStep of the ink box's width
 // it spans, at most maxWarpPieces, and drawn as cubic Béziers whose ends
 // and control points are moved. Nil past [MaxWarpOps].
-func (wp *warper) mapEnvelope(ops []typeset.PathOp, m typeset.Matrix, lt *laneText) []typeset.PathOp {
+func (wp *warper) mapEnvelope(out, ops []typeset.PathOp, m typeset.Matrix, lt *laneText) []typeset.PathOp {
 	box := lt.box
 	toUV := func(p typeset.Point) (float64, float64) {
 		u, v := 0.5, 0.5
@@ -619,7 +626,8 @@ func (wp *warper) mapEnvelope(ops []typeset.PathOp, m typeset.Matrix, lt *laneTe
 		return u, v
 	}
 	move := func(p typeset.Point) typeset.Point { return lt.lane.Map(toUV(p)) }
-	out := make([]typeset.PathOp, 0, 2*len(ops))
+	before := len(out)
+	out = slices.Grow(out, 2*len(ops))
 	var cur, start typeset.Point
 	curve := func(p0, p1, p2, p3 typeset.Point) {
 		u0, _ := toUV(p0)
@@ -660,12 +668,12 @@ func (wp *warper) mapEnvelope(ops []typeset.PathOp, m typeset.Matrix, lt *laneTe
 			out = append(out, typeset.PathOp{Kind: typeset.ClosePath})
 			cur = start
 		}
-		if wp.ops+len(out) > MaxWarpOps {
+		if wp.ops+len(out)-before > MaxWarpOps {
 			wp.capped = true
 			return nil
 		}
 	}
-	wp.ops += len(out)
+	wp.ops += len(out) - before
 	return out
 }
 
