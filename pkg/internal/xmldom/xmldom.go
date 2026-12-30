@@ -28,8 +28,8 @@ const (
 //
 // The node keeps the attributes in no namespace, their keys in lower case on
 // an XHTML element, those of XLink under the namespace "xlink" and those of
-// OPS under [css.OPSAttributeNamespace]. A non-empty xml:lang becomes lang and
-// replaces the lang attribute. Namespace declarations and every other
+// OPS under [css.OPSAttributeNamespace]. An xml:lang becomes lang and replaces the
+// lang attribute, an empty one, which states no language, too. Namespace declarations and every other
 // attribute are left out.
 func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 	n := &dom.Node{Type: dom.ElementNode, Data: t.Name.Local, Namespace: namespaceOf(t.Name, parent)}
@@ -37,7 +37,7 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 		n.Data = strings.ToLower(n.Data)
 		n.DataAtom = atom.Lookup([]byte(n.Data))
 	}
-	lang := ""
+	lang, stated := "", false
 	// The attributes gather on the stack, so that the node takes one slice of
 	// their number. Few elements have more than the array holds.
 	var buf [8]dom.Attribute
@@ -50,7 +50,7 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 		switch a.Name.Space {
 		case nsXML, "xml":
 			if a.Name.Local == "lang" {
-				lang = v
+				lang, stated = v, true
 			}
 		case nsXLink, "xlink":
 			attrs = append(attrs, dom.Attribute{Namespace: "xlink", Key: a.Name.Local, Val: v})
@@ -61,13 +61,13 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 			if n.Namespace == "" {
 				key = strings.ToLower(key)
 			}
-			if key == "lang" && lang != "" {
+			if key == "lang" && stated {
 				continue
 			}
 			attrs = append(attrs, dom.Attribute{Key: key, Val: v})
 		}
 	}
-	if lang != "" {
+	if stated {
 		// xml:lang is the language of an XML document's element, whatever
 		// its lang attribute says (HTML Standard, 3.2.6.2).
 		attrs = append(removeAttr(attrs, "lang"), dom.Attribute{Key: "lang", Val: lang})
