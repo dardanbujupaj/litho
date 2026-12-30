@@ -12,8 +12,10 @@ import (
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // Font is a Type 1 program parsed for its glyph outlines. It keeps the
@@ -32,6 +34,17 @@ type Font struct {
 	// lenIV is the count of salt bytes before each charstring, or -1 when
 	// the charstrings are not encrypted (Adobe Type 1 Font Format, 5.3).
 	lenIV int
+	// maxOps caps the operators one glyph runs ([maxGlyphOperations]).
+	maxOps int
+}
+
+// WithLimits returns f with the operators a glyph may run scaled with the
+// stream budget of lim ([maxGlyphOperations], [limits.ScaleStreamCap]). It
+// shares the program of f, which stays as it is.
+func (f *Font) WithLimits(lim models.Limits) *Font {
+	g := *f
+	g.maxOps = intconv.Clamp(limits.ScaleStreamCap(lim, maxGlyphOperations))
+	return &g
 }
 
 // span bounds a charstring in [Font.plain], still encrypted.
@@ -94,7 +107,8 @@ const maxSubrNesting = 10
 // spec-mandated: subroutine nesting is bounded, but a subroutine may call
 // others many times, so the work of one glyph grows as a power of the
 // nesting. Real glyphs run a few hundred operators, flex and hint
-// replacement included, so 65,536 leaves two orders of magnitude.
+// replacement included, so 65,536 leaves two orders of magnitude. A raised
+// stream budget raises it in proportion ([Font.WithLimits]).
 const maxGlyphOperations = 1 << 16
 
 // ParseFont parses a Type 1 program, the bytes of a /FontFile stream (ISO
@@ -208,7 +222,8 @@ func (f *Font) HasGlyph(name string) bool {
 // needs: an operand missing or overflowing the 24-entry stack (6.1), a
 // subroutine missing or nested past 10 (6.5), a flex that does not collect
 // its seven points (8.3), a seac whose component is missing or itself a seac,
-// a division by zero, or a charstring past the operation budget.
+// a division by zero, or a charstring past the operation budget, which wraps
+// [limits.ErrStreamTooLarge] too.
 //
 // # Corpus evidence
 //
@@ -302,8 +317,8 @@ func (in *interpreter) run(cs []byte, depth int) error {
 func (in *interpreter) exec(cs []byte, depth int) error {
 	for i := 0; i < len(cs); {
 		in.ops++
-		if in.ops > maxGlyphOperations {
-			return fmt.Errorf("%w: more than %d operations", ErrMalformedCharString, maxGlyphOperations)
+		if limit := max(in.font.maxOps, maxGlyphOperations); in.ops > limit {
+			return fmt.Errorf("%w: more than %d operations: %w", ErrMalformedCharString, limit, limits.ErrStreamTooLarge)
 		}
 		b := cs[i]
 		if b > csLastOperator {

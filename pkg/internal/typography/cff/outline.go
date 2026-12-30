@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // Top DICT and Private DICT operators the outline reader takes (Adobe
@@ -47,6 +50,17 @@ type Font struct {
 	// program's CIDs to their glyphs.
 	byName map[string]int
 	byCID  map[int]int
+	// maxOps caps the operators one glyph runs ([maxCharstringOps]).
+	maxOps int
+}
+
+// WithLimits returns f with the operators a glyph may run scaled with the
+// stream budget of lim ([maxCharstringOps], [limits.ScaleStreamCap]). It
+// shares the program of f, which stays as it is.
+func (f *Font) WithLimits(lim models.Limits) *Font {
+	g := *f
+	g.maxOps = intconv.Clamp(limits.ScaleStreamCap(lim, maxCharstringOps))
+	return &g
 }
 
 // outlinePrivate is what a glyph's charstring takes from its Private DICT:
@@ -379,7 +393,7 @@ func (f *Font) GlyphOutline(ctx context.Context, gid int) (geom.Path, error) {
 // It fails on a glyph ID the font does not hold, on a charstring that breaks
 // the Type 2 limits (48 operands, 10 nested subroutine calls, 32 transient
 // array entries: Appendix B), that runs more operators than
-// [maxCharstringOps], that calls a subroutine it does not hold, or that is cut
+// [maxCharstringOps], which wraps [limits.ErrStreamTooLarge] too, that calls a subroutine it does not hold, or that is cut
 // short, and on a seac whose glyphs the charset does not name. A glyph whose
 // charstring states no width, an empty one included, advances by the Private
 // DICT's defaultWidthX (section 3.1), as the package's width readers take it.
@@ -401,7 +415,7 @@ func (f *Font) Glyph(ctx context.Context, gid int) (Glyph, error) {
 	if gid < 0 || gid >= len(f.charStrings) {
 		return Glyph{}, fmt.Errorf("%w: glyph %d of %d", ErrInvalidCharstring, gid, len(f.charStrings))
 	}
-	run := &charstringRun{font: f, budget: maxCharstringOps}
+	run := &charstringRun{font: f, budget: max(f.maxOps, maxCharstringOps)}
 	width, hasWidth, err := run.glyph(gid, geom.Point{}, false)
 	if err != nil {
 		return Glyph{}, fmt.Errorf("interpreting the charstring of glyph %d: %w", gid, err)

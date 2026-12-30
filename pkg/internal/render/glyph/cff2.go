@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/typography/cff"
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // parseCFF2Sfnt reads an OpenType program whose outlines are a CFF2 table
@@ -18,7 +19,7 @@ import (
 // # Corpus evidence
 //
 //   - litho/pdf fontcff2_2b.pdf: poppler 26.09.0 draws all five CFF2 fonts.
-func parseCFF2Sfnt(data []byte, tables *sfntTables) (program, error) {
+func parseCFF2Sfnt(data []byte, tables *sfntTables, lim models.Limits) (program, error) {
 	table, err := truetype.CFF2Table(data)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadProgram, err)
@@ -34,5 +35,5 @@ func parseCFF2Sfnt(data []byte, tables *sfntTables) (program, error) {
 	if err != nil {
 		hmtx = truetype.HMetrics{}
 	}
-	return &cffProgram{font: f, tables: tables, hmtx: &hmtx, n: len(data)}, nil
+	return &cffProgram{font: f.WithLimits(lim), tables: tables, hmtx: &hmtx, n: len(data)}, nil
 }

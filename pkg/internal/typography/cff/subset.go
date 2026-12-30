@@ -47,7 +47,8 @@ const (
 // bodies included. Anti-DoS guard, not spec-mandated: subroutines nest ten
 // deep and each may call the next many times, so a crafted program can make
 // one glyph expand exponentially, while a real glyph runs a few hundred
-// operators.
+// operators. A raised stream budget raises it in proportion for a [Font] read
+// for its outlines ([Font.WithLimits]).
 const maxCharstringOps = 1 << 16
 
 // maxEncodedGlyphs is the most glyphs a format 0 encoding assigns codes to:

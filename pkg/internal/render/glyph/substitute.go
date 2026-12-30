@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
@@ -35,7 +36,7 @@ type Candidate func(ctx context.Context) ([]byte, error)
 // substitute asks opts.Substitutes for a program to draw a font the document
 // does not embed, trying the requests [substituteRequests] lists in turn. A
 // font no candidate serves draws placeholders.
-func (f *Font) substitute(ctx context.Context, req models.FontRequest, opts Options) error {
+func (f *Font) substitute(ctx context.Context, req models.FontRequest, lim models.Limits, opts Options) error {
 	f.source = SourcePlaceholder
 	if opts.Substitutes == nil {
 		return nil
@@ -53,7 +54,7 @@ func (f *Font) substitute(ctx context.Context, req models.FontRequest, opts Opti
 			if len(data) == 0 {
 				continue
 			}
-			prog, err := parseProgram(ctx, data)
+			prog, err := parseProgram(ctx, data, lim)
 			if err != nil {
 				f.logger.Debug("glyph: substitute program does not parse", slog.String("font", r.BaseFont), slog.Any("err", err))
 				continue
@@ -206,6 +207,7 @@ func (f *Font) substituteGlyph(ctx context.Context, code Code, g *Glyph) {
 	path, m, advance, err := f.prog.draw(ctx, ref)
 	g.Matrix = m
 	if err != nil {
+		limits.Refused(ctx, err)
 		f.logger.Debug("glyph: drawing substitute glyph", slog.Any("err", err))
 		g.Unreadable = true
 		return

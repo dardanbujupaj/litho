@@ -40,7 +40,7 @@ func embeddedProgram(ctx context.Context, doc *document.Document, desc ast.PdfDi
 		if len(data) == 0 {
 			continue
 		}
-		prog, err := parseProgram(ctx, data)
+		prog, err := parseProgram(ctx, data, doc.Limits())
 		if err != nil {
 			if _, _, empty := cff.EmptyCharStrings(data); empty {
 				return data, &emptyProgram{n: len(data)}

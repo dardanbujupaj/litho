@@ -91,6 +91,8 @@ func (t Type1) Build() ([]byte, [3]int) {
 				cs = append(cs, t1Int(v)...)
 			}
 			cs = append(cs, 12, 6) // seac
+		case g.Lines > 0:
+			cs = append(append(cs, lines(g.Lines)...), 14)
 		case g.Empty:
 			cs = append(cs, 14) // endchar
 		case t.Subrs:

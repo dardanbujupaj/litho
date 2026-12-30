@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
@@ -302,7 +303,7 @@ func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict 
 		Flags:    flags,
 		Encoding: simpleEncodingName(ctx, doc, fontDict),
 	}
-	return f.substitute(ctx, req, opts)
+	return f.substitute(ctx, req, doc.Limits(), opts)
 }
 
 // implicitEncoding names the base encoding of a simple font whose program
@@ -361,7 +362,7 @@ func (f *Font) loadType0(ctx context.Context, doc *document.Document, fontDict a
 		Encoding: nameOf(ctx, doc, fontDict["Encoding"]),
 		Ordering: ordering,
 	}
-	return f.substitute(ctx, req, opts)
+	return f.substitute(ctx, req, doc.Limits(), opts)
 }
 
 // encodingCIDMap returns the code-to-CID reading of a Type 0 font's
@@ -459,7 +460,8 @@ func (f *Font) appendCodes(out []Code, data []byte) []Code {
 // Glyph resolves code to the glyph it draws. code holds at least one byte, as
 // the codes [Font.Codes] returns do. It fails only when ctx is done: a glyph
 // the program cannot draw comes back marked [Glyph.Unreadable] with an empty
-// outline.
+// outline, and one a limit refuses ends a reading that must lose nothing
+// ([limits.Refused]).
 func (f *Font) Glyph(ctx context.Context, code Code) (Glyph, error) {
 	if err := ctx.Err(); err != nil {
 		return Glyph{}, fmt.Errorf("resolving glyph: %w", err)
@@ -502,6 +504,7 @@ func (f *Font) embeddedGlyph(ctx context.Context, code Code, g *Glyph) {
 	path, m, _, err := f.prog.draw(ctx, ref)
 	g.Matrix = m
 	if err != nil {
+		limits.Refused(ctx, err)
 		f.logger.Debug("glyph: drawing embedded glyph", slog.Any("err", err))
 		g.Unreadable = true
 		return

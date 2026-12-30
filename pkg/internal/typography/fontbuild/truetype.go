@@ -34,6 +34,17 @@ type Glyph struct {
 	// accent (Type 2 charstring endchar with four arguments, Type 1 seac).
 	// TrueType programs ignore it.
 	Seac *[2]byte
+	// Lines, when above 0, is the number of rlineto operators, over operands
+	// of 0, a CFF or Type 1 glyph runs after a rmoveto, in place of its
+	// outline. TrueType programs ignore it.
+	Lines int
+}
+
+// lines returns the charstring of n [Glyph.Lines], in the operands and
+// operators Type 1 and Type 2 charstrings share.
+func lines(n int) []byte {
+	const zero, rlineto, rmoveto = 0x8B, 5, 21
+	return append([]byte{zero, zero, rmoveto}, bytes.Repeat([]byte{zero, zero, rlineto}, n)...)
 }
 
 // TrueType describes a TrueType program with glyf outlines.

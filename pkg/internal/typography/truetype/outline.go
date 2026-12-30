@@ -8,7 +8,9 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // Simple glyph flags (OpenType specification, glyf table, simple glyph
@@ -48,7 +50,8 @@ const maxComponentDepth = 16
 // level. Anti-DoS guard, not spec-mandated: a depth bound alone lets each
 // level multiply the components of the next, so a crafted font fans out
 // exponentially; maxp states maxComponentElements as a uint16 per level, and
-// no real glyph comes near this total.
+// no real glyph comes near this total. A raised stream budget raises it in
+// proportion ([Font.WithLimits]).
 const maxGlyphComponents = 1 << 12
 
 // maxGlyphPoints bounds the points of one glyph, components included. A
@@ -71,6 +74,18 @@ type Font struct {
 	hmtx        []byte
 	numHMetrics int
 	unitsPerEm  int
+	// maxComponents caps the components one glyph reads
+	// ([maxGlyphComponents]).
+	maxComponents int
+}
+
+// WithLimits returns f with the components a glyph may read scaled with the
+// stream budget of lim ([maxGlyphComponents], [limits.ScaleStreamCap]). It
+// shares the program of f, which stays as it is.
+func (f *Font) WithLimits(lim models.Limits) *Font {
+	g := *f
+	g.maxComponents = intconv.Clamp(limits.ScaleStreamCap(lim, maxGlyphComponents))
+	return &g
 }
 
 // ParseFont reads the head, maxp, loca and glyf tables of a TrueType program,
@@ -216,7 +231,8 @@ type glyphPoints struct {
 // on a glyph description cut short, on composite glyphs that nest past
 // [maxComponentDepth], that refer back to a glyph they are part of, or that
 // read more than [maxGlyphComponents] components or [maxGlyphPoints] points,
-// and on a point-matching component naming a point that does not exist.
+// and on a point-matching component naming a point that does not exist. The
+// error of the component bound wraps [limits.ErrStreamTooLarge] too.
 //
 // A negative numberOfContours other than -1 still marks a composite glyph:
 // the glyf table makes any negative count composite and only recommends -1.
@@ -240,7 +256,7 @@ type glyphPoints struct {
 //     glyphs its loca holds; FreeType refuses each whole, as this reader
 //     does, and none is drawn on the page.
 func (f *Font) GlyphOutline(ctx context.Context, gid int) (geom.Path, error) {
-	w := &glyphWalk{font: f, components: maxGlyphComponents}
+	w := &glyphWalk{font: f, components: max(f.maxComponents, maxGlyphComponents)}
 	g, err := w.points(ctx, gid, 0)
 	if err != nil {
 		return geom.Path{}, fmt.Errorf("reading the outline of glyph %d: %w", gid, err)
@@ -444,7 +460,7 @@ func (w *glyphWalk) compositePoints(ctx context.Context, g []byte, depth int) (g
 			return glyphPoints{}, err
 		}
 		if w.components--; w.components < 0 {
-			return glyphPoints{}, fmt.Errorf("%w: more than %d components", ErrInvalidFont, maxGlyphComponents)
+			return glyphPoints{}, fmt.Errorf("%w: more than %d components: %w", ErrInvalidFont, max(w.font.maxComponents, maxGlyphComponents), limits.ErrStreamTooLarge)
 		}
 		c, next, err := readComponent(g, pos)
 		if err != nil {
