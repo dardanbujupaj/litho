@@ -91,7 +91,7 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 				}
 				continue
 			}
-			if lay := b.layoutBody(cell.Text, inner.Width, inner.Height, noFit); lay != nil {
+			if lay := b.measureBody(cell.Text, inner.Width, inner.Height, noFit); lay != nil {
 				hs[r] = max(hs[r], lay.height+tb)
 				lay.drop()
 			}

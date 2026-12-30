@@ -101,6 +101,9 @@ type builder struct {
 	// effectPixels counts the pixels of the effect bitmaps of the slide
 	// being drawn.
 	effectPixels effect.Page
+	// measuring is set while a body is laid out only to be measured
+	// ([builder.measureBody]).
+	measuring bool
 	// effectBitmaps holds the effect bitmaps of the slides drawn so far.
 	effectBitmaps effectBitmaps
 	// outlines reads the glyph outlines of warped text.

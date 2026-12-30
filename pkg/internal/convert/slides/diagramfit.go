@@ -57,7 +57,7 @@ func TextFits(ctx context.Context, fonts *text.Fonts, s *Shape) bool {
 			return false
 		}
 	}
-	lay := b.layoutBody(body, w, h, noFit)
+	lay := b.measureBody(body, w, h, noFit)
 	defer lay.drop()
 	return lay != nil && lay.height <= h+fitSlack
 }

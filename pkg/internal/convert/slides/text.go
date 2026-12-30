@@ -652,7 +652,7 @@ func (b *builder) widestWrapped(body *TextBody, lay *laidBody, lw, lh float64, f
 	for i := range nb.Paragraphs {
 		nb.Paragraphs[i].Align = css.AlignLeft
 	}
-	l := b.layoutBody(&nb, lw, lh, f)
+	l := b.measureBody(&nb, lw, lh, f)
 	if l == nil {
 		return lw
 	}
@@ -873,7 +873,7 @@ func (b *builder) fitBody(body *TextBody, w, h float64) fit {
 		paras = paras[:len(paras)-1]
 	}
 	fits := func(f fit) bool {
-		lay := b.layoutBody(&TextBody{
+		lay := b.measureBody(&TextBody{
 			Paragraphs: paras, Wrap: body.Wrap, RightToLeft: body.RightToLeft, ColumnsRightToLeft: body.ColumnsRightToLeft,
 			FontLineSpacing: body.FontLineSpacing, MaxParagraphSpacing: body.MaxParagraphSpacing,
 		}, colW, h, f)
@@ -945,6 +945,15 @@ func (b *builder) warnCappedSize(body *TextBody, k float64) {
 			}
 		}
 	}
+}
+
+// measureBody is [builder.layoutBody] for a layout that is only measured: the
+// effects of its runs, which take no room, are not drawn, nor their pixels
+// taken from the slide's.
+func (b *builder) measureBody(body *TextBody, w, h float64, f fit) *laidBody {
+	b.measuring = true
+	defer func() { b.measuring = false }()
+	return b.layoutBody(body, w, h, f)
 }
 
 // layoutBody lays the body out at the origin in a box w wide and h tall
@@ -1983,7 +1992,9 @@ func (b *builder) inline(ps *css.Style, rs *RunStyle, k float64) *css.Style {
 	if rs.Highlight.A > 0 {
 		st.BackgroundColor = rs.Highlight
 	}
-	st.TextEffects = b.textEffects(rs)
+	if !b.measuring {
+		st.TextEffects = b.textEffects(rs)
+	}
 	st.TextPaint = b.textPaint(rs)
 	// PowerPoint draws emoji in Segoe UI Emoji, at its advances, and
 	// breaks no line between an emoji and an emoji or a letter.
