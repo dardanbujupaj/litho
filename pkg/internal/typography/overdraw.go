@@ -266,7 +266,7 @@ func OverdrawCopies(ctx context.Context, elements []models.TextElement) ([]int, 
 // glyph each dropped glyph copies, -1 for white space dropped between
 // copies. Both are nil when no glyph copies another.
 func overdrawCopies(ctx context.Context, elements []models.TextElement) (dropped []bool, copyOf []int, err error) {
-	piece := overdrawPieceOf(elements)
+	piece, repeat := overdrawPieceOf(elements), overdrawRepeatOf(elements)
 	// original[j] is the glyph j draws again, -1 when it draws none.
 	original := make([]int, len(elements))
 	for j := range original {
@@ -290,7 +290,7 @@ func overdrawCopies(ctx context.Context, elements []models.TextElement) (dropped
 				c := key
 				c.x, c.y = c.x+dx, c.y+dy
 				for i := seen.first(c); i >= 0; i = seen.next[i] {
-					if overdraws(elements, piece, i, j) && copiedInContext(elements, piece, i, j) {
+					if overdraws(elements, piece, i, j) && copiedInContext(elements, piece, repeat, i, j) {
 						original[j] = i
 						found = true
 						break search
@@ -407,6 +407,21 @@ func overdrawPieceOf(elements []models.TextElement) []int {
 	return piece
 }
 
+// overdrawRepeatOf numbers the runs of elements that follow one another and show
+// the same character, so [copiedInContext] tells two of one run without reading
+// those between them: a glyph a page draws thousands of times in one place
+// would cost the square of its copies.
+func overdrawRepeatOf(elements []models.TextElement) []int {
+	repeat := make([]int, len(elements))
+	for k := 1; k < len(elements); k++ {
+		repeat[k] = repeat[k-1]
+		if elements[k].Text != elements[k-1].Text {
+			repeat[k]++
+		}
+	}
+	return repeat
+}
+
 // overdrawSameLine reports b, drawn right after a, on a's line and within
 // [overdrawReach] ems of it along it, the line straight or bending along a
 // curve by under [overdrawMaxBend] from one glyph to the next.
@@ -470,16 +485,10 @@ const overdrawChain = 3
 // drawn before and after i and j are paired rank by rank while each pair is a
 // copy by the same shift, and it holds when [overdrawChain] pairs or more
 // chain so, or when the chain spans every glyph of the piece of text j
-// belongs to, a short word or a lone bullet drawn twice.
-func copiedInContext(elements []models.TextElement, piece []int, i, j int) bool {
-	run := true
-	for k := i + 1; k < j; k++ {
-		if elements[k].Text != elements[j].Text {
-			run = false
-			break
-		}
-	}
-	if run {
+// belongs to, a short word or a lone bullet drawn twice. repeat is what
+// [overdrawRepeatOf] returns.
+func copiedInContext(elements []models.TextElement, piece, repeat []int, i, j int) bool {
+	if repeat[i+1] == repeat[j] {
 		return true
 	}
 	em := math.Abs(elements[j].FontSize)
