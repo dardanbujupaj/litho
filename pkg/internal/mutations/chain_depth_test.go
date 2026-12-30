@@ -14,7 +14,12 @@ import (
 
 // deepNodes is how many nodes the documents of the depth tests nest, each in
 // the one before.
-const deepNodes = 100_000
+var deepNodes = func() int {
+	if raceEnabled {
+		return 20_000
+	}
+	return 100_000
+}()
 
 // deepDoc opens a document of one page, object 3, followed by the objects
 // before, deepNodes objects written with format, whose operand is the number of

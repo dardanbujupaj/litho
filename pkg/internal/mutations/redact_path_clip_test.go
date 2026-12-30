@@ -46,10 +46,12 @@ func clipFixture(t *testing.T, resources, body string) (*document.Document, *doc
 // subpaths in page space and the even-odd clips in force.
 type paintedObject struct {
 	subpaths [][]bezPt
-	closed   []bool
-	clips    [][][]bezPt
-	op       string
-	half     float64
+	// bounds are the boxes around the points of the subpaths.
+	bounds []cutRect
+	closed []bool
+	clips  [][][]bezPt
+	op     string
+	half   float64
 	// miterLimit is the miter limit of a miter-joined stroke, 0 for any
 	// other join.
 	miterLimit float64
@@ -142,7 +144,7 @@ func renderModel(t *testing.T, data []byte) []paintedObject {
 			}
 			if op.Operator != "n" {
 				obj := paintedObject{
-					subpaths: subs, closed: closed, op: op.Operator,
+					subpaths: subs, bounds: boundsOf(subs), closed: closed, op: op.Operator,
 					clips: append([][][]bezPt(nil), g.clips...),
 					half:  g.width / 2 * maxStretch(g.ctm),
 				}
@@ -157,6 +159,19 @@ func renderModel(t *testing.T, data []byte) []paintedObject {
 			}
 			subs, closed = nil, nil
 		}
+	}
+	return out
+}
+
+// boundsOf returns the box around the points of each of subs.
+func boundsOf(subs [][]bezPt) []cutRect {
+	out := make([]cutRect, len(subs))
+	for i, s := range subs {
+		b := cutRect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+		for _, p := range s {
+			b = cutRect{math.Min(b.x0, p.x), math.Min(b.y0, p.y), math.Max(b.x1, p.x), math.Max(b.y1, p.y)}
+		}
+		out[i] = b
 	}
 	return out
 }
@@ -217,7 +232,12 @@ func paintsWidened(objs []paintedObject, p bezPt, delta float64) bool {
 		if o.op == "f" || o.op == "F" || o.op == "f*" {
 			continue
 		}
+		// The tip of a miter lies as far from its join as the limit says.
+		reach := (o.half + delta) * math.Max(1, o.miterLimit)
 		for si, s := range o.subpaths {
+			if b := o.bounds[si]; p.x < b.x0-reach || p.x > b.x1+reach || p.y < b.y0-reach || p.y > b.y1+reach {
+				continue
+			}
 			n := len(s) - 1
 			if o.closed[si] {
 				n = len(s)

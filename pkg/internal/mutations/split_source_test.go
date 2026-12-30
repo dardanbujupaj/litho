@@ -263,7 +263,11 @@ func TestSplitSource_PlansWhatTheWholeDocumentGives(t *testing.T) {
 
 	ctx := context.Background()
 	long, dropped, repointed, fields := 0, 0, 0, 0
-	for seed := range uint64(40) {
+	seeds := uint64(40)
+	if raceEnabled {
+		seeds = 10
+	}
+	for seed := range seeds {
 		data, fixture := newSplitFixture(seed)
 		doc, src := openSplitSource(t, data)
 		index, err := src.structIndex(ctx)

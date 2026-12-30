@@ -105,7 +105,7 @@ func TestFieldValueInheritedFromAfar(t *testing.T) {
 // however deep it nests: a field it leaves writable is one the signature says is
 // not.
 func TestFieldLocks_AnyDepth(t *testing.T) {
-	const last = 4 + deepNodes
+	last := 4 + deepNodes
 	first := ast.PdfArray{ast.PdfIndirectRef{ObjectNum: 4}}
 	doc := deepDoc(t, nil, "<< /T (f) /Kids [%d 0 R] >>",
 		"<< /T (last) /FT /Sig /V << /Type /Sig /Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /All >> >>] >> >>")
@@ -131,7 +131,7 @@ func TestFieldLocks_AnyDepth(t *testing.T) {
 // TestPruneFieldKids_AnyDepth pins that a widget of a page that goes leaves its
 // field however deep the field nests.
 func TestPruneFieldKids_AnyDepth(t *testing.T) {
-	const last = 4 + deepNodes
+	last := 4 + deepNodes
 	for _, format := range []string{"<< /Kids [%d 0 R] >>", "<< /Kids [%[1]d 0 R %[1]d 0 R] >>"} {
 		doc := deepDoc(t, nil, format, "<< /Kids [2 0 R 3 0 R] >>")
 		overrides := make(map[int]ast.PdfObject)
