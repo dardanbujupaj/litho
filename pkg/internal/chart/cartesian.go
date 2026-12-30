@@ -331,8 +331,16 @@ func (d *dim) tickPositions() []float64 {
 			step = d.ax.TickSkip
 		}
 		if d.between {
+			at := func(i int) float64 { return float64(i) / float64(max(d.n, 1)) }
+			if d.ax != nil && d.ax.Reverse {
+				// The first category lies at the end.
+				for i := d.n - d.n%step; i >= 0; i -= step {
+					out = append(out, at(d.n-i))
+				}
+				return out
+			}
 			for i := 0; i <= d.n; i += step {
-				out = append(out, float64(i)/float64(max(d.n, 1)))
+				out = append(out, at(i))
 			}
 		} else {
 			for i := 0; i < d.n; i += step {
