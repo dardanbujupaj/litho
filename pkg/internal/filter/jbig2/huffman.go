@@ -17,12 +17,9 @@ const maxPrefixLen = 32
 // No field T.88 reads directly is wider than a range line's 32 bits.
 const maxFieldBits = 32
 
-// maxTableLines bounds the normal lines a code table segment may define. It is
-// an anti-DoS guard, not spec-mandated: each line costs only a few bits, so a
-// megabyte table could otherwise define millions of them. The standard tables
-// have at most 22 lines, and a code table needs no more lines than it has
-// distinct prefix codes worth sending.
-const maxTableLines = 4096
+// lineSize is the bytes a [huffTable] holds for each of its lines, of which a
+// code table codes one in a few bits.
+const lineSize = 36
 
 // errDataEnds is a value rather than built where it is returned: that keeps
 // readBit small enough to inline.
@@ -133,7 +130,7 @@ func newHuffTable(lines []huffLine) (*huffTable, error) {
 	t.order = make([]int32, coded)
 	for i, l := range lines {
 		if l.prefLen > 0 {
-			t.order[next[l.prefLen]] = int32(i) //nolint:gosec // a table has at most maxSymbols lines
+			t.order[next[l.prefLen]] = int32(i) //nolint:gosec // fits: the budget admits under 2^31 / lineSize lines
 			next[l.prefLen]++
 		}
 	}
@@ -389,8 +386,9 @@ func standardTable(n int) (*huffTable, error) {
 	return t, nil
 }
 
-// parseCodeTable decodes a code table segment's data, ITU-T T.88 B.2.
-func parseCodeTable(data []byte) (*huffTable, error) {
+// parseCodeTable decodes a code table segment's data, ITU-T T.88 B.2, whose
+// lines are charged to b.
+func parseCodeTable(data []byte, b *budget) (*huffTable, error) {
 	c := &cursor{b: data}
 	flags := c.u8()
 	low := c.s32()
@@ -422,8 +420,8 @@ func parseCodeTable(data []byte) (*huffTable, error) {
 		if rangeLen > maxFieldBits {
 			return nil, fmt.Errorf("%w: code table line range length %d", ErrMalformed, rangeLen)
 		}
-		if len(lines) == maxTableLines {
-			return nil, fmt.Errorf("%w: code table defines more than %d lines", ErrLimit, maxTableLines)
+		if err := b.chargeMemory(lineSize); err != nil {
+			return nil, err
 		}
 		lines = append(lines, huffLine{prefLen: prefLen, rangeLen: rangeLen, rangeLow: cur})
 		cur += 1 << rangeLen
@@ -455,8 +453,8 @@ const runCodes = 35
 // decodeSymbolIDTable decodes the symbol ID Huffman table of a text region,
 // ITU-T T.88 7.4.3.1.7: run code lengths, run-length coded symbol code
 // lengths, then codes assigned by B.3. Each symbol becomes a table line whose
-// value is its ID.
-func decodeSymbolIDTable(r *bitReader, numSyms int) (*huffTable, error) {
+// value is its ID. Its lines are charged to b.
+func decodeSymbolIDTable(r *bitReader, numSyms int, b *budget) (*huffTable, error) {
 	runLines := make([]huffLine, runCodes)
 	for i := range runLines {
 		n, err := r.readBits(4)
@@ -470,6 +468,9 @@ func decodeSymbolIDTable(r *bitReader, numSyms int) (*huffTable, error) {
 		return nil, err
 	}
 
+	if err := b.chargeMemory(int64(numSyms) * lineSize); err != nil {
+		return nil, err
+	}
 	lengths := make([]huffLine, 0, numSyms)
 	for len(lengths) < numSyms {
 		code, err := runTable.value(r, "symbol ID run code")

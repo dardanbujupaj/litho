@@ -68,7 +68,7 @@ func TestStandardTables(t *testing.T) {
 func TestParseCodeTable_AnnexB4Example(t *testing.T) {
 	t.Parallel()
 
-	sent, err := parseCodeTable([]byte{0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x10, 0x49, 0x23, 0x81, 0x80})
+	sent, err := parseCodeTable([]byte{0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x10, 0x49, 0x23, 0x81, 0x80}, &budget{})
 	if err != nil {
 		t.Fatalf("parseCodeTable: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestSymbolIDTable_Example1(t *testing.T) {
 		0x8B, 0x30, 0x9E, 0xB8, 0x5F, 0x1D, 0xD2, 0x83, 0x00,
 	}
 	r := &bitReader{data: data}
-	table, err := decodeSymbolIDTable(r, 32)
+	table, err := decodeSymbolIDTable(r, 32, &budget{})
 	if err != nil {
 		t.Fatalf("decodeSymbolIDTable: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestHuffText_RefinementBlockIsByteAligned(t *testing.T) {
 func TestParseCodeTable_NegativeRange(t *testing.T) {
 	t.Parallel()
 
-	table, err := parseCodeTable([]byte{0x20, 0xFF, 0xFF, 0xFF, 0xF8, 0x00, 0x00, 0x00, 0x08, 0b1_100_0_0_00})
+	table, err := parseCodeTable([]byte{0x20, 0xFF, 0xFF, 0xFF, 0xF8, 0x00, 0x00, 0x00, 0x08, 0b1_100_0_0_00}, &budget{})
 	if err != nil {
 		t.Fatalf("parseCodeTable: %v", err)
 	}

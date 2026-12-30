@@ -1,6 +1,7 @@
 package jbig2
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/filter/mq"
@@ -76,10 +77,14 @@ type iaidDecoder struct {
 	cx      []mq.Context
 }
 
-// newIAID returns an IAID decoder for codeLen-bit IDs. codeLen is bounded by
-// the caller: symbolCodeLen never exceeds the width of maxSymbols.
-func newIAID(codeLen int) *iaidDecoder {
-	return &iaidDecoder{codeLen: codeLen, cx: make([]mq.Context, 1<<(codeLen+1))}
+// newIAID returns an IAID decoder for the IDs of n symbols, whose contexts, two
+// to four a symbol, are charged to b.
+func newIAID(n int64, b *budget) (*iaidDecoder, error) {
+	codeLen := symbolCodeLen(n)
+	if err := b.chargeMemory(contextSize << (codeLen + 1)); err != nil {
+		return nil, err
+	}
+	return &iaidDecoder{codeLen: codeLen, cx: make([]mq.Context, 1<<(codeLen+1))}, nil
 }
 
 func (d *iaidDecoder) decode(dec *mq.Decoder) int64 {
@@ -93,9 +98,9 @@ func (d *iaidDecoder) decode(dec *mq.Decoder) int64 {
 // symbolCodeLen is the number of bits needed to tell n symbols apart: the
 // base-2 logarithm of n rounded up, and 0 for a single symbol (T.88, Table 31
 // and 6.5.8.2.3).
-func symbolCodeLen(n int) int {
+func symbolCodeLen(n int64) int {
 	codeLen := 0
-	for 1<<codeLen < n {
+	for int64(1)<<codeLen < n {
 		codeLen++
 	}
 	return codeLen
@@ -117,4 +122,14 @@ type arithState struct {
 	gb                           []mq.Context
 	gr                           []mq.Context
 	budget                       *budget
+}
+
+// blame returns err, what decoding st's segment ended with, as damage when it is
+// the refusal of the budget and the decisions ran on past the data: no budget
+// completes what the data does not hold.
+func (st *arithState) blame(err error) error {
+	if errors.Is(err, ErrTooLarge) && st.dec.Exhausted() {
+		return fmt.Errorf("%w: arithmetically coded data ends early: %v", ErrMalformed, err)
+	}
+	return err
 }

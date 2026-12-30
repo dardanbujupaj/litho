@@ -8,10 +8,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxPatterns bounds the patterns one pattern dictionary may define. It is an
-// anti-DoS guard, not spec-mandated: GRAYMAX is a 32-bit field, and a
-// dictionary of zero-height patterns would otherwise demand billions of them
-// at no pixel cost. 2^16 allows a full 16-bit gray scale.
+// maxPatterns bounds the patterns one pattern dictionary may define. GRAYMAX is a
+// 32-bit field, but each pattern is a shade, and one of at most 255 by 255 pixels
+// (ITU-T T.88, 7.4.4.1) has no more than 65,026 of them.
 //
 // # Corpus evidence
 //
@@ -164,7 +163,7 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 	// The grid holds a gray-scale value a cell, not a bit, so it is held to
 	// a cell per byte of the bitmap cap rather than to a bitmap's bytes.
 	if limit := b.byteCap(); areaExceeds(h.gridW, h.gridH, limit) {
-		return nil, regionInfo{}, fmt.Errorf("%w: halftone grid of %dx%d cells exceeds %d", ErrLimit, h.gridW, h.gridH, limit)
+		return nil, regionInfo{}, fmt.Errorf("%w: halftone grid of %dx%d cells exceeds %d", ErrTooLarge, h.gridW, h.gridH, limit)
 	}
 	// A grid of no cells draws nothing, however far its other side reaches.
 	// The budget charges it no unit, so it is not walked.
@@ -204,7 +203,7 @@ func decodeHalftone(ctx context.Context, seg segment, dict *patternDict, b *budg
 		}
 	}
 
-	bits := symbolCodeLen(len(dict.patterns))
+	bits := symbolCodeLen(int64(len(dict.patterns)))
 	gray, err := decodeGrayScale(ctx, grayParams{
 		width: intconv.Clamp(h.gridW), height: intconv.Clamp(h.gridH), bits: bits,
 		mmr: h.mmr, template: h.template, skip: skip,

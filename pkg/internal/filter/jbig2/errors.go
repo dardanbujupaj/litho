@@ -18,8 +18,10 @@ var (
 	// limits.
 	ErrLimit = errors.New("JBIG2 data exceeds a decoding limit")
 
-	// ErrTooLarge indicates a bitmap of more bytes than the caller's cap: the
-	// page, a region, or one that a region or a dictionary is built from. It
-	// wraps [ErrLimit].
-	ErrTooLarge = fmt.Errorf("%w: bitmap too large", ErrLimit)
+	// ErrTooLarge indicates data past what the caller's cap admits: a bitmap of
+	// more bytes, be it the page, a region, or one that a region or a dictionary
+	// is built from, or bitmaps, symbols and instances that together take more
+	// than maxDecodedAreas times it. A larger cap decodes it. It wraps
+	// [ErrLimit].
+	ErrTooLarge = fmt.Errorf("%w: too large", ErrLimit)
 )

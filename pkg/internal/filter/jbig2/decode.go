@@ -30,7 +30,10 @@ import (
 //
 // What a dictionary leaves in memory beside its pixels is charged too, a unit
 // a byte (budget.chargeMemory): a symbol of no width, a symbol exported again
-// and a pattern of one pixel each take a few bits of data at most.
+// and a pattern of one pixel each take a few bits of data at most. A symbol
+// instance costs [instanceUnits] beside the bytes it draws, and a symbol, an
+// instance or a height class is charged as it is read, not when a header declares
+// it, so the budget is the one bound on how many there are.
 //
 // # Corpus evidence
 //
@@ -42,6 +45,11 @@ import (
 //     pixels, past the total and refused; the image decoder refuses it as an
 //     image before decoding anyway.
 const maxDecodedAreas = 4
+
+// instanceUnits is what the budget counts for the coded fields of one symbol
+// instance or height class: about the binary decisions they take, each the time
+// of a pixel.
+const instanceUnits = 16
 
 // Decode decodes one page of JBIG2 data in the embedded organisation (ITU-T
 // T.88, D.3; ISO 32000-1, 7.4.7) and returns its bitmap. globals holds the
@@ -221,7 +229,7 @@ func (b *budget) chargeBuffer(width, height int64) error {
 func (b *budget) chargeMemory(bytes int64) error {
 	total := maxDecodedAreas * b.byteCap()
 	if bytes > total-b.used {
-		return fmt.Errorf("%w: dictionaries and regions total more than %d units of work", ErrLimit, total)
+		return fmt.Errorf("%w: dictionaries and regions total more than %d units of work", ErrTooLarge, total)
 	}
 	b.used += bytes
 	return nil
@@ -235,7 +243,7 @@ func (b *budget) add(width, height, units int64) error {
 	}
 	total := maxDecodedAreas * limit
 	if areaExceeds(units, height, total-b.used) {
-		return fmt.Errorf("%w: regions total more than %d units of work", ErrLimit, total)
+		return fmt.Errorf("%w: regions total more than %d units of work", ErrTooLarge, total)
 	}
 	b.used += units * height
 	return nil
@@ -416,9 +424,6 @@ func (d *decoder) referredSymbols(seg segment) ([]*symbolDict, []*Bitmap, error)
 	for _, dict := range dicts {
 		n += int64(len(dict.exported))
 	}
-	if n > maxSymbols {
-		return nil, nil, fmt.Errorf("%w: referred-to dictionaries export %d symbols, more than %d", ErrLimit, n, maxSymbols)
-	}
 	// One dictionary, the usual case, lends its symbols, which are only read:
 	// a copy for each of many regions costs their number times its size.
 	if len(dicts) == 1 {
@@ -540,12 +545,14 @@ func (d *decoder) textRegion(ctx context.Context, seg segment) (*Bitmap, regionI
 	}
 	st := &arithState{
 		dec:    mq.NewDecoder(seg.data[ts.dataStart:]),
-		iaid:   newIAID(symbolCodeLen(len(syms))),
 		gr:     gr,
 		budget: &d.budget,
 	}
+	if st.iaid, err = newIAID(int64(len(syms)), &d.budget); err != nil {
+		return nil, regionInfo{}, err
+	}
 	bm, err := decodeText(ctx, p, st)
-	return bm, ts.info, err
+	return bm, ts.info, st.blame(err)
 }
 
 // refinementRegion decodes a generic refinement region segment (T.88, 7.4.7)
@@ -644,7 +651,7 @@ func (d *decoder) patternDictionary(ctx context.Context, seg segment) error {
 // codeTable decodes a code table segment (T.88, 7.4.13 and B.2) and keeps its
 // table for the segments that refer to it.
 func (d *decoder) codeTable(seg segment) error {
-	t, err := parseCodeTable(seg.data)
+	t, err := parseCodeTable(seg.data, &d.budget)
 	if err != nil {
 		return err
 	}

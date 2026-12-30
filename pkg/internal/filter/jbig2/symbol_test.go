@@ -118,7 +118,10 @@ func TestIAID_RoundTrip(t *testing.T) {
 			enc.encode(e, id)
 		}
 		dec := mq.NewDecoder(e.flush())
-		d := newIAID(codeLen)
+		d, err := newIAID(1<<codeLen, &budget{})
+		if err != nil {
+			t.Fatal(err)
+		}
 		for want := range 1 << codeLen {
 			if got := d.decode(dec); got != int64(want) {
 				t.Errorf("code length %d: decoded %d, want %d", codeLen, got, want)
@@ -287,9 +290,13 @@ func TestDecodeText_RoundTrip(t *testing.T) {
 						t.Run(name, func(t *testing.T) {
 							t.Parallel()
 
+							iaid, err := newIAID(int64(len(p.syms)), &budget{})
+							if err != nil {
+								t.Fatal(err)
+							}
 							st := &arithState{
 								dec:    mq.NewDecoder(encodeText(p, instances)),
-								iaid:   newIAID(symbolCodeLen(len(p.syms))),
+								iaid:   iaid,
 								gr:     make([]mq.Context, refineContexts(0)),
 								budget: &budget{},
 							}

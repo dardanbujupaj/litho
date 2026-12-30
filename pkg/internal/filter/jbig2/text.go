@@ -8,15 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxTextInstances bounds the symbol instances of one text region: the count it
-// declares, and those its strips hold, which may run past that count up to the
-// next OOB. It is an anti-DoS guard, not spec-mandated: SBNUMINSTANCES is a
-// 32-bit field, and past the end of its data the arithmetic decoder keeps
-// producing instances, so four bytes could demand four billion iterations. A
-// 300 dpi letter page of dense text holds about ten thousand glyphs, so this
-// leaves a hundredfold margin.
-const maxTextInstances = 1 << 20
-
 // Reference corners of a symbol instance, ITU-T T.88, 7.4.3.1.1.
 const (
 	cornerBottomLeft = iota
@@ -67,18 +58,16 @@ type textSource interface {
 	// refine decodes a refined instance's bitmap from symbol (6.4.11 steps
 	// 1-7).
 	refine(ctx context.Context, p textParams, symbol *Bitmap) (*Bitmap, error)
-	// chargeBuffer charges the region buffer and each instance drawn into it
-	// (budget.chargeBuffer).
-	chargeBuffer(width, height int64) error
+	// charges returns the budget the region, its instances and what they draw
+	// are charged to.
+	charges() *budget
 }
 
 // decodeText runs the text region decoding procedure of ITU-T T.88, 6.4.5,
 // reading every coded field from src.
 func decodeText(ctx context.Context, p textParams, src textSource) (*Bitmap, error) {
-	if p.numInstances > maxTextInstances {
-		return nil, fmt.Errorf("%w: text region of %d symbol instances exceeds %d", ErrLimit, p.numInstances, maxTextInstances)
-	}
-	if err := src.chargeBuffer(int64(p.width), int64(p.height)); err != nil {
+	b := src.charges()
+	if err := b.chargeBuffer(int64(p.width), int64(p.height)); err != nil {
 		return nil, err
 	}
 	region, err := newBitmap(p.width, p.height)
@@ -130,8 +119,11 @@ func decodeText(ctx context.Context, p textParams, src textSource) (*Bitmap, err
 				}
 				curS += ids + p.dsOffset
 			}
-			if instances >= maxTextInstances {
-				return nil, fmt.Errorf("%w: text region strips hold more than %d symbol instances", ErrLimit, maxTextInstances)
+			if err := b.chargeMemory(instanceUnits); err != nil {
+				if instances >= p.numInstances {
+					return nil, fmt.Errorf("%w: text region strips hold %d symbol instances, its header declares %d", ErrMalformed, instances, p.numInstances)
+				}
+				return nil, err
 			}
 
 			var curT int64
@@ -188,7 +180,7 @@ func decodeText(ctx context.Context, p textParams, src textSource) (*Bitmap, err
 			// Drawing costs time in proportion to the symbol's bytes, so every
 			// instance is charged, or a million instances of one large symbol
 			// would escape the budget that bounds each region.
-			if err := src.chargeBuffer(w, h); err != nil {
+			if err := b.chargeBuffer(w, h); err != nil {
 				return nil, err
 			}
 			if err := region.combine(symbol, x, y, p.combineOp); err != nil {
@@ -257,9 +249,7 @@ func (st *arithState) refines() (bool, error) {
 	return ri != 0, err
 }
 
-func (st *arithState) chargeBuffer(width, height int64) error {
-	return st.budget.chargeBuffer(width, height)
-}
+func (st *arithState) charges() *budget { return st.budget }
 
 func (st *arithState) refine(ctx context.Context, p textParams, symbol *Bitmap) (*Bitmap, error) {
 	var deltas [4]int64
@@ -314,9 +304,7 @@ func (h *huffText) refines() (bool, error) {
 	return b != 0, err
 }
 
-func (h *huffText) chargeBuffer(width, height int64) error {
-	return h.budget.chargeBuffer(width, height)
-}
+func (h *huffText) charges() *budget { return h.budget }
 
 func (h *huffText) refine(ctx context.Context, p textParams, symbol *Bitmap) (*Bitmap, error) {
 	var deltas [4]int64
@@ -440,7 +428,7 @@ func newHuffText(ts textSegment, data []byte, numSyms int, user []*huffTable, gr
 	for strips := ts.params.strips; strips > 1; strips >>= 1 {
 		h.logStrips++
 	}
-	ids, err := decodeSymbolIDTable(h.r, numSyms)
+	ids, err := decodeSymbolIDTable(h.r, numSyms, b)
 	if err != nil {
 		return nil, err
 	}
