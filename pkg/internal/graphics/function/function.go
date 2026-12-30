@@ -65,10 +65,10 @@ const (
 	// maxStitchDepth bounds how deep type 3 functions nest inside one
 	// another. A stitching function names its subfunctions by reference, so
 	// a file can chain them without end, and each level is a Go call frame.
-	// Anti-DoS, not spec-mandated: ISO 32000-1, 7.10.4 puts no bound on
-	// nesting. A gradient stitches plain type 2 or type 0 segments, one level
-	// deep; 8 leaves room for a producer that stitches stitched ramps.
-	maxStitchDepth = 8
+	// Anti-DoS guard, not spec-mandated, on that stack alone: ISO 32000-1, 7.10.4
+	// puts no bound on nesting, each function compiles once and an evaluation
+	// takes one path through them.
+	maxStitchDepth = 256
 )
 
 // stackInputs is how many inputs [Function.Eval] copies on the stack, the

@@ -270,26 +270,28 @@ func TestMalformedStitchingFunctionsAreRefused(t *testing.T) {
 	}
 }
 
-// TestStitchingFunctionAtTheBound pins that the depth bound is inclusive: a
-// chain exactly maxStitchDepth deep compiles.
-func TestStitchingFunctionAtTheBound(t *testing.T) {
+// TestStitchingFunctionNests pins that a chain of stitches compiles however deep
+// it nests, to exactly maxStitchDepth.
+func TestStitchingFunctionNests(t *testing.T) {
 	t.Parallel()
 
-	var objs []string
-	for i := range maxStitchDepth {
-		objs = append(objs, fmt.Sprintf(
-			"<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", 4+i))
+	for _, depth := range []int{20, maxStitchDepth} {
+		var objs []string
+		for i := range depth {
+			objs = append(objs, fmt.Sprintf(
+				"<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", 4+i))
+		}
+		objs = append(objs, redGreen)
+		ctx, doc := funcPDF(t, append(append([]string(nil), stitchHead...), objs...))
+		f, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3})
+		if err != nil {
+			t.Fatalf("a %d-deep chain: New: %v", depth, err)
+		}
+		evalAll(t, f, []struct {
+			x    float64
+			want []float64
+		}{{0.5, []float64{0.5, 0.5, 0}}})
 	}
-	objs = append(objs, redGreen)
-	ctx, doc := funcPDF(t, append(append([]string(nil), stitchHead...), objs...))
-	f, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3})
-	if err != nil {
-		t.Fatalf("a %d-deep chain: New: %v", maxStitchDepth, err)
-	}
-	evalAll(t, f, []struct {
-		x    float64
-		want []float64
-	}{{0.5, []float64{0.5, 0.5, 0}}})
 }
 
 // wideStitch returns a stitch of k slots over /Domain [0 1], each naming object
@@ -305,7 +307,7 @@ func wideStitch(k, next int) string {
 
 // TestStitchingFunctionOfManyParts pins that a stitch of any count of
 // subfunctions compiles, and that one whose slots name the same stitches at
-// every level, 40^7 functions as a tree, costs its objects.
+// every level, 40^255 functions as a tree, costs its objects.
 func TestStitchingFunctionOfManyParts(t *testing.T) {
 	t.Parallel()
 	fanOut := []string{}
