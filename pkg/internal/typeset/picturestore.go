@@ -29,6 +29,7 @@ const DefaultPictureHold = 8 << 20
 // A PictureStore is safe for concurrent use. [PictureStore.Close] removes
 // its file: the sources it holds cannot be read after it.
 type PictureStore struct {
+	dir   string
 	spool *writer.Spool
 	mu    sync.Mutex
 	hold  int64
@@ -48,7 +49,7 @@ func WithPictureStore(ctx context.Context, dir string, hold int64) (context.Cont
 	if hold == 0 {
 		hold = DefaultPictureHold
 	}
-	s := &PictureStore{spool: writer.NewSpool(dir), hold: hold}
+	s := &PictureStore{dir: dir, spool: writer.NewSpool(dir), hold: hold}
 	return context.WithValue(ctx, pictureStoreKey{}, s), s
 }
 
@@ -74,7 +75,11 @@ func (s *PictureStore) Close() error {
 // document holds them until it is written, while the store's hold allows,
 // else in the store's file. Without a store they stay in memory.
 func keep(ctx context.Context, src *ImageSource) error {
-	n := int64(len(src.JPEG)) + int64(len(src.Samples)) + int64(len(src.Alpha))
+	st := src.stored
+	if st == nil {
+		st = &storedPicture{}
+	}
+	n := int64(len(src.JPEG)) + int64(len(src.Samples)) + int64(len(src.Alpha)) + st.samples.Len() + st.alpha.Len()
 	// The bytes are those the file stores: counted now, the conversion
 	// stops before it encodes the next picture.
 	if err := limits.BudgetFrom(ctx).ChargeOutput(n, "encoded pictures"); err != nil {
@@ -89,13 +94,12 @@ func keep(ctx context.Context, src *ImageSource) error {
 		}
 	}
 	s := pictureStoreFrom(ctx)
-	if s == nil || !s.spills(n) {
+	if s == nil || !s.spills(n) && src.stored == nil {
 		if err := limits.BudgetFrom(ctx).ChargeUnits(n, 1, "encoded pictures"); err != nil {
 			return fmt.Errorf("keeping the picture: %w", err)
 		}
 		return nil
 	}
-	st := &storedPicture{}
 	for _, b := range []struct {
 		data []byte
 		dst  *writer.Blob
@@ -131,6 +135,15 @@ func (s *PictureStore) spills(n int64) bool {
 // [PictureStore]'s file are: its JPEG file, or its samples and alpha.
 type storedPicture struct {
 	jpeg, samples, alpha writer.Blob
+}
+
+// pack gives s its compressed samples and alpha: the bytes in memory, and
+// the blobs a [rowDeflater] put in the store's file already.
+func (s *ImageSource) pack(samples, alpha packed) {
+	s.Samples, s.Alpha = samples.data, alpha.data
+	if samples.blob.Len() > 0 || alpha.blob.Len() > 0 {
+		s.stored = &storedPicture{samples: samples.blob, alpha: alpha.blob}
+	}
 }
 
 // IsJPEG reports whether s is a JPEG file written as it is, wherever its

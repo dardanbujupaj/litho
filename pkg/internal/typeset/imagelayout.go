@@ -149,15 +149,16 @@ func encodeLayout(ctx context.Context, width, height int, l ImageLayout, rows, a
 	if err != nil {
 		return nil, fmt.Errorf("encoding image: %w", err)
 	}
-	src := &ImageSource{Width: width, Height: height, Samples: samples, Layout: &l}
+	src := &ImageSource{Width: width, Height: height, Layout: &l}
+	var mask packed
 	if alpha != nil {
-		mask := ImageLayout{BitsPerComponent: l.AlphaBits, Components: 1}
-		a, err := deflateRows(ctx, height, sized(alpha, mask.rowBytes(width)))
+		row := ImageLayout{BitsPerComponent: l.AlphaBits, Components: 1}
+		mask, err = deflateRows(ctx, height, sized(alpha, row.rowBytes(width)))
 		if err != nil {
 			return nil, fmt.Errorf("encoding image mask: %w", err)
 		}
-		src.Alpha = a
 	}
+	src.pack(samples, mask)
 	return src, nil
 }
 

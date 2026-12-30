@@ -69,7 +69,7 @@ func encodeImage(ctx context.Context, img image.Image) (*ImageSource, error) {
 		if err != nil {
 			return nil, fmt.Errorf("encoding image: %w", err)
 		}
-		src.Samples = samples
+		src.pack(samples, packed{})
 		return src, nil
 	}
 
@@ -108,17 +108,19 @@ func encodeImage(ctx context.Context, img image.Image) (*ImageSource, error) {
 		}
 	}
 
-	var alpha bytes.Buffer
-	var az *zlib.Writer
+	var az *rowDeflater
 	if !opaque {
-		az = newZlib(&alpha)
-		defer releaseZlib(az)
+		var err error
+		if az, err = newRowDeflater(ctx); err != nil {
+			return nil, fmt.Errorf("encoding image mask: %w", err)
+		}
+		defer az.close()
 	}
 	samples, err := deflateRows(ctx, height, func(y int, put func([]byte) error) error {
 		row(y)
 		if az != nil {
-			if _, err := az.Write(alphaRow); err != nil {
-				return fmt.Errorf("compressing: %w", err)
+			if err := az.row(alphaRow); err != nil {
+				return err
 			}
 		}
 		return put(rgb)
@@ -126,13 +128,13 @@ func encodeImage(ctx context.Context, img image.Image) (*ImageSource, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encoding image: %w", err)
 	}
-	src.Samples = samples
+	var alpha packed
 	if az != nil && translucent {
-		if err := az.Close(); err != nil {
-			return nil, fmt.Errorf("encoding image mask: compressing: %w", err)
+		if alpha, err = az.finish(); err != nil {
+			return nil, fmt.Errorf("encoding image mask: %w", err)
 		}
-		src.Alpha = bytes.Clone(alpha.Bytes())
 	}
+	src.pack(samples, alpha)
 	return src, nil
 }
 
@@ -411,35 +413,6 @@ func checkPixels(width, height int) error {
 		return fmt.Errorf("%w: image of %d by %d pixels, at most %d pixels", ErrLimitExceeded, width, height, maxImagePixels)
 	}
 	return nil
-}
-
-// deflateRows compresses the rows put hands on, rows calls in all, and
-// returns the zlib stream in a slice of its own length. ctx is checked
-// once a row.
-func deflateRows(ctx context.Context, rows int, row func(y int, put func([]byte) error) error) ([]byte, error) {
-	var buf bytes.Buffer
-	z := newZlib(&buf)
-	defer releaseZlib(z)
-	put := func(p []byte) error {
-		if _, err := z.Write(p); err != nil {
-			return fmt.Errorf("compressing: %w", err)
-		}
-		return nil
-	}
-	for y := range rows {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := row(y, put); err != nil {
-			return nil, err
-		}
-	}
-	if err := z.Close(); err != nil {
-		return nil, fmt.Errorf("compressing: %w", err)
-	}
-	// The source outlives the conversion's other buffers: the clone drops
-	// the spare capacity the buffer grew.
-	return bytes.Clone(buf.Bytes()), nil
 }
 
 // inflateInto decompresses the zlib stream z into dst, which it must fill

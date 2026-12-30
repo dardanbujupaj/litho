@@ -1,13 +1,10 @@
 package typeset
 
 import (
-	"compress/zlib"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -56,31 +53,6 @@ func uriString(uri string) ast.PdfString {
 		b.WriteByte(c)
 	}
 	return ast.PdfString(b.String())
-}
-
-// zlibWriters keeps the zlib writers of the pictures [EncodeImage]
-// compresses, its samples and its alpha at once, for the next picture: a
-// writer's state weighs [writer.DeflaterState]. Pictures are encoded on the
-// goroutines of the conversions that hold them, several at a time in one
-// process, which the pool serves alike; it keeps at most a writer for each
-// picture being encoded at once, and the collector frees those it keeps
-// past two collections. A writer reset is in the state a new one starts
-// in, so it writes the same bytes. The streams of a document being written
-// go through its [docWriter]'s own [writer.Deflater] instead.
-var zlibWriters = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
-
-// newZlib returns a zlib writer at the default level writing to w.
-func newZlib(w io.Writer) *zlib.Writer {
-	z := zlibWriters.Get().(*zlib.Writer) // the pool holds *zlib.Writer alone
-	z.Reset(w)
-	return z
-}
-
-// releaseZlib returns z to the pool, pointed away from its last output so
-// the pool keeps no buffer alive.
-func releaseZlib(z *zlib.Writer) {
-	z.Reset(io.Discard)
-	zlibWriters.Put(z)
 }
 
 // precision is the number of decimals a content-stream number keeps: a
