@@ -168,9 +168,9 @@ func (p *painter) background(b *box, st *css.Style, r typeset.Rect, radii [4][2]
 			allText, anyText = allText && text, anyText || text
 		}
 	}
-	bg := bgPaint{p: p, b: b}
+	bg := bgPaint{p: p, b: b, r: r}
 	if allText && anyText {
-		tc := p.textClip(b)
+		tc := p.textClip(b, r)
 		if tc == nil {
 			return
 		}
@@ -212,8 +212,10 @@ func (p *painter) background(b *box, st *css.Style, r typeset.Rect, radii [4][2]
 // b into the group into, or into the display list when into is nil. It
 // does not outlive the call that paints them.
 type bgPaint struct {
-	p    *painter
-	b    *box
+	p *painter
+	b *box
+	// r is the border box the background paints on.
+	r    typeset.Rect
 	into *ditem
 	// blend is how each layer composites, indexed as the layers; nil
 	// when nothing blends.
@@ -237,7 +239,7 @@ func (bg *bgPaint) addTo(into, d *ditem) {
 // parent, when b draws glyphs; else at a group that paints nothing.
 func (bg *bgPaint) text(parent *ditem) {
 	if !bg.textDone {
-		bg.tc, bg.textDone = bg.p.textClip(bg.b), true
+		bg.tc, bg.textDone = bg.p.textClip(bg.b, bg.r), true
 	}
 	if bg.tc == nil {
 		bg.into = &ditem{group: true}

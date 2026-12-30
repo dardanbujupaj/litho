@@ -403,7 +403,7 @@ func (p *painter) partBackground(b, c *box, clip typeset.Rect) {
 		clipPath := &typeset.Path{Ops: rectOps(clip), Fill: &typeset.Fill{}}
 		if text {
 			if !textDone {
-				tc, textDone = p.textClip(c), true
+				tc, textDone = p.textClip(c, clip), true
 			}
 			if clipPath = tc; clipPath == nil {
 				return false

@@ -163,3 +163,34 @@ func TestGlyphFace_ReadsEachOutlineOnce(t *testing.T) {
 		t.Errorf("%d outlines and %d segments held past the limit", len(f.glyphs), f.held)
 	}
 }
+
+// TestBackgroundClip_TextOfALongInline locks that each fragment of an
+// inline box clips its background to the glyphs of the lines that reach it,
+// not to the whole text of the box, and that an inline block beside the box
+// clips nothing.
+func TestBackgroundClip_TextOfALongInline(t *testing.T) {
+	const lines = 200
+	in := inlineSty(bg(lime), clipText, transparent)
+	e, rb := engineBoxes(t, doc(el(sty(), el(in, txt(in, strings.TrimSpace(strings.Repeat("XX ", lines)))))), page(20, 5000))
+	b := kid(t, rb, 0, 0)
+	if len(b.lines) != lines {
+		t.Fatalf("%d lines, want %d", len(b.lines), lines)
+	}
+	p := &painter{e: e}
+	l := b.lines[lines/2]
+	clip := p.textClip(l.frags[0].box, typeset.Rect{X: l.x, Y: l.y, Width: l.w, Height: l.h})
+	squares := 0
+	for _, op := range clip.Ops {
+		if op.Kind == typeset.MoveTo {
+			squares++
+		}
+	}
+	if squares != 2 {
+		t.Errorf("a line of two glyphs is clipped to %d", squares)
+	}
+	ib := sty(display(css.InlineBlock), transparent, func(s *css.Style) {
+		s.Position, s.Left = css.Relative, css.Pts(px(-10))
+	})
+	root := doc(el(sty(width(30)), el(in, txt(in, "X ")), el(ib, txt(ib, "X"))))
+	assertPixels(t, run(t, root, page(30, 20)), 1, rowsOf("GGGGGGGGGG____________________", 10, 10))
+}

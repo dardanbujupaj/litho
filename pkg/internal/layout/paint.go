@@ -214,6 +214,9 @@ type painter struct {
 	// effects holds, by block container, what it holds of each such
 	// element ([painter.partsOf]).
 	effects map[*box]map[*Node]*effectParts
+	// inks holds how far the glyphs of the lines of an inline box clipped
+	// to its text reach ([painter.lineInk]).
+	inks map[*lineBox][2]float64
 	// maskRef is the inline box fragment whose mask layers are being
 	// drawn ([painter.inlineMask]), nil for a box's own boxes.
 	maskRef *maskRef
