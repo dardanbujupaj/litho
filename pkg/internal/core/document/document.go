@@ -1249,7 +1249,7 @@ func newDocument(ctx context.Context, r io.ReaderAt, size int64, logger *slog.Lo
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
-			return nil, fmt.Errorf("%w: %v (rebuild also failed: %v)", ErrDamagedXRef, err, rebuildErr)
+			return nil, fmt.Errorf("%w: %w (rebuild also failed: %w)", ErrDamagedXRef, err, rebuildErr)
 		}
 		doc.Rebuilt = true
 	}

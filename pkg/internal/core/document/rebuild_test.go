@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -181,6 +182,17 @@ func TestRebuildXRef_NoObjects(t *testing.T) {
 	}
 	if !errors.Is(err, ErrDamagedXRef) {
 		t.Errorf("expected ErrDamagedXRef, got: %v", err)
+	}
+}
+
+// TestNewDocument_KeepsWhatDamagedTheTable asserts that the error of a file
+// neither its table nor a rebuild opens keeps both causes.
+func TestNewDocument_KeepsWhatDamagedTheTable(t *testing.T) {
+	t.Parallel()
+	data := "%PDF-1.4\nxref\n0 x\nstartxref\n9\n%%EOF\n"
+	_, err := NewDocument(t.Context(), strings.NewReader(data), int64(len(data)), nil)
+	if !errors.Is(err, ErrDamagedXRef) || !errors.Is(err, xref.ErrMalformedXRef) {
+		t.Errorf("NewDocument = %v, want ErrDamagedXRef and ErrMalformedXRef", err)
 	}
 }
 

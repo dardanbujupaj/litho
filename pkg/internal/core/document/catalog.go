@@ -232,7 +232,7 @@ func ResolveCatalog(ctx context.Context, doc *Document) (*Catalog, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("failed to resolve catalog: %w", err)
 		}
-		return nil, fmt.Errorf("%w: failed to resolve catalog: %v", ErrMalformedPDF, err)
+		return nil, fmt.Errorf("%w: failed to resolve catalog: %w", ErrMalformedPDF, err)
 	}
 	if catalogDict == nil {
 		return nil, fmt.Errorf("%w: catalog is not a dictionary", ErrMalformedPDF)
