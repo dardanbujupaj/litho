@@ -492,6 +492,7 @@ func (cs *computeState) substituteDecl(d *Declaration, vars map[string][]token) 
 	cs.ofNode = false
 	budget := maxVarTokens
 	es := cs.expandDecl(d, vars, &budget)
+	cs.perNode = cs.perNode || cs.ofNode
 	held := expandedCost + int64(maxVarTokens-budget)*heldTokenCost
 	if cs.ofNode || cs.m.over || held > maxExpandedBytes {
 		return es
@@ -526,10 +527,12 @@ const (
 	maxExpandedBytes = 8 << 20
 )
 
+// mapAddress returns the address of a map, 0 for nil: while two maps are both
+// held, they are one map when their addresses are equal.
+func mapAddress(m map[string][]token) uintptr { return reflect.ValueOf(m).Pointer() }
+
 // sameMap reports whether a and b are one map, not two that are equal.
-func sameMap(a, b map[string][]token) bool {
-	return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
-}
+func sameMap(a, b map[string][]token) bool { return mapAddress(a) == mapAddress(b) }
 
 // expandDecl is [computeState.substituteDecl] for a declaration under custom
 // properties met for the first time; budget counts the tokens its value takes.

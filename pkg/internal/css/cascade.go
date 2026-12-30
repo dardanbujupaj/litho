@@ -851,6 +851,10 @@ type computeState struct {
 	expandedBytes int64
 	expandedVars  map[string][]token
 	ofNode        bool
+	// perNode reports a value of the element being cascaded that set ofNode.
+	perNode bool
+	// customs is the buffer of [computeState.customVars].
+	customs []*Declaration
 	// letterCands and lineCands hold the declarations of each
 	// ::first-letter and ::first-line, for [Computed.FirstLetter] and
 	// [Computed.FirstLine], nil for none.
@@ -1276,21 +1280,29 @@ func sortCands(cands []cand) {
 func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map[string][]token, isRoot bool, only *[numProps]bool) (*Style, map[string][]token) {
 	cs.mem.Release(cs.varBytes)
 	cs.varBytes = 0
-	inherited := parentVars
-	parentVars = cs.registeredBase(parentVars)
 	sortCands(cands)
-	cs.containerUnits = cs.sizeContainers > 0 && slices.ContainsFunc(cands, func(c cand) bool { return c.d.containerUnits || len(c.d.pending) > 0 && !c.d.foreign })
+	own := cs.customVars(cands, parentVars)
+	vars := own.vars
+	cs.containerUnits = cs.sizeContainers > 0 && slices.ContainsFunc(cands, func(c cand) bool { return c.d.containerUnits || c.reads() })
+	// read is the custom properties the style depends on. A @position-try rule
+	// may read them for declarations that do not.
+	var read map[string][]token
 	reuse := cs.reusable(cands, only)
+	if !reuse || len(cs.r.positionTries) > 0 {
+		read = vars
+		reuse = own.shared && cs.repeats(cands, only)
+	}
+	cs.perNode = false
 	var key reuseKey
 	if reuse {
-		key = cs.reuseKeyOf(cands, parentStyle, isRoot)
+		key = cs.reuseKeyOf(cands, parentStyle, isRoot, read)
 		if st := cs.reused(key, cands); st != nil {
 			for _, c := range cands {
 				for _, w := range c.d.warns {
 					cs.warns.add(w)
 				}
 			}
-			return st, parentVars
+			return st, vars
 		}
 	}
 	var winners [numProps]any
@@ -1310,8 +1322,6 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 	// imp records the longhands an !important declaration sets, which an
 	// animation does not override (CSS Cascade 4, 6.2).
 	var imp [numProps]bool
-	var customNames []string
-	custom := map[string][]token{}
 	// The flow-relative properties take their sides from the direction
 	// and the writing mode (CSS Logical Properties 1, 4).
 	flow := cascadedFlow(cands, parentStyle)
@@ -1388,10 +1398,7 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 			}
 			continue
 		case c.d.isCustom:
-			if _, seen := custom[c.d.Property]; !seen {
-				customNames = append(customNames, c.d.Property)
-			}
-			custom[c.d.Property] = c.d.custom
+			// customVars computed them.
 		case len(c.d.pending) > 0:
 			for _, id := range longhandsOf(c.d.Property) {
 				scopes(c, id)
@@ -1414,10 +1421,6 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 				winners[id] = nil
 			}
 		}
-	}
-	vars := parentVars
-	if len(customNames) > 0 {
-		vars = cs.resolveCustom(customNames, custom, parentVars, inherited)
 	}
 	expanded := map[*Declaration][]entry{}
 	pend := cs.pend[:0]
@@ -1443,15 +1446,13 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 	cs.pend = pend[:0]
 	cs.nameScope = nameScope
 	if only == nil && cs.animates(winners[pAnimationName], parentStyle) {
-		vars = cs.animate(&winners, &imp, pend, cands, parentStyle, parentVars, vars, isRoot)
+		vars = cs.animate(&winners, &imp, pend, cands, parentStyle, own.base, vars, isRoot)
 	}
 	st := cs.computeStyle(&winners, &imp, vars, parentStyle, isRoot, authorStyledBits(&styled))
 	st = cs.scopeCounterNames(st, listScope, contentScope)
-	if len(customNames) > 0 {
-		vars = cs.absolutize(vars, customNames)
-	}
-	if reuse {
-		cs.remember(key, cands, st)
+	vars = cs.absolutize(vars, own.lengths)
+	if reuse && !cs.perNode {
+		cs.remember(key, cands, read, st)
 	}
 	return st, vars
 }
