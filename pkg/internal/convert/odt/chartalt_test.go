@@ -45,3 +45,15 @@ func TestObjectAlt_ResolvesStandardOnce(t *testing.T) {
 		t.Errorf("%d paragraph styles resolved, want 1", b.resolved)
 	}
 }
+
+// A chart is read once, however many frames show it.
+func TestChartOf_ReadOnce(t *testing.T) {
+	b, obj := chartObject(t, `<chart:series/>`)
+	first, err := b.chartOf(obj)
+	if first == nil || err != nil {
+		t.Fatalf("chart %v, error %v", first, err)
+	}
+	if again, _ := b.chartOf(obj); again != first {
+		t.Error("the chart was read again")
+	}
+}

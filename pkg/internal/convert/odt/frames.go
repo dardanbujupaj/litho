@@ -2,7 +2,6 @@ package odt
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/xml"
@@ -1797,19 +1796,9 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 //     from their own tables, where their replacement pictures are
 //     StarView metafiles.
 func (b *builder) chartFrame(obj *odf.Element, g frameGeom, alt string) *layout.Node {
-	var c *chart.Chart
-	var err error
-	if inline := obj.Child(odf.NSOffice, "document"); inline != nil {
-		if inline.A(odf.NSOffice, "mimetype") != odf.MimeChart {
-			return nil
-		}
-		c, err = odf.ChartFromDocument(b.ctx, inline, inline)
-	} else {
-		dir := strings.TrimSuffix(strings.TrimPrefix(obj.A(odf.NSXLink, "href"), "./"), "/")
-		if dir == "" || strings.Contains(dir, "://") || (b.pkg.MediaType(dir+"/") != odf.MimeChart && b.pkg.MediaType(dir) != odf.MimeChart) {
-			return nil
-		}
-		c, err = odf.ParseChart(b.ctx, b.pkg, dir)
+	c, err := b.chartOf(obj)
+	if c == nil && err == nil {
+		return nil
 	}
 	if err != nil {
 		if b.stop(err) {
@@ -1835,7 +1824,7 @@ func (b *builder) chartFrame(obj *odf.Element, g frameGeom, alt string) *layout.
 	case alt != "":
 	case b.derivedAlt:
 		// The node holds no text: its language is its description's.
-		n.Alt, n.Lang = chart.AltText(c), chart.AltTextLang(cmp.Or(b.paraText("Standard").langTag(), b.defaultLang))
+		n.Alt, n.Lang = b.chartAlt(c)
 	case c.Title != nil:
 		n.Alt = strings.Join(strings.Fields(c.Title.Text), " ")
 	}
