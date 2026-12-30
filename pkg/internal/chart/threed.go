@@ -2,6 +2,7 @@ package chart
 
 import (
 	"cmp"
+	"context"
 	"math"
 	"slices"
 	"sort"
@@ -261,8 +262,8 @@ const maxDepthShare = 0.5
 // in three dimensions, nil when it draws it flat: the turned view under
 // [OfficeRules] for a view without right-angled axes, as Office gives
 // rAngAx precedence over the perspective ([MS-OI29500], ECMA-376 Part 1,
-// 21.2.2.136 perspective), the oblique view otherwise. A surface is always
-// turned, a contour being seen from straight above.
+// 21.2.2.136 perspective), the oblique view otherwise. Under [OfficeRules]
+// a surface is always turned, a contour being seen from straight above.
 func (rd *renderer) threeD(g0 *Group) *projection {
 	v := rd.c.View3D
 	surface := g0.Kind == Surface
@@ -661,6 +662,12 @@ const (
 	// area: under perspective the projection's size is not proportional
 	// to the box's, so each pass scales by what the last one missed.
 	turnPasses = 12
+	// minRowsDivisor floors the divisor that solves the height of a box of
+	// horizontal rows, whose depth follows its height (turn). Anti-degeneracy
+	// guard, not spec-mandated: the solution grows without bound as the
+	// divisor nears zero, and the floor keeps the box at most twice the
+	// height officeAutoHeight gives before its depth.
+	minRowsDivisor = 0.5
 )
 
 // turn sizes and places the box of the turned view in inner, ratio being
@@ -692,7 +699,7 @@ func (p *projection) turn(v *View3D, inner typeset.Rect, ratio float64, rows boo
 			// The categories run up the box: its depth follows its
 			// height, and the rule solves for it.
 			den := 1 - float64(float64(hw*ratio)*slant)
-			hw /= math.Max(den, 0.5)
+			hw /= math.Max(den, minRowsDivisor)
 		} else {
 			hw = float64(hw * (1 + float64(ratio*slant)))
 		}
@@ -816,8 +823,9 @@ type solid struct {
 // the farthest along the value direction. Bars, ribbons and slabs stand on
 // a grid and do not pierce one another, so a plane across one of those
 // directions parts any two of them, and a solid drawn later is never
-// behind one drawn before.
-func paintSolids(p *projection, ss []solid) {
+// behind one drawn before. ctx's error stops the drawing between two
+// solids.
+func paintSolids(ctx context.Context, p *projection, ss []solid) {
 	catK, valK := 0, 1
 	if p.horizontal {
 		catK, valK = 1, 0
@@ -833,12 +841,16 @@ func paintSolids(p *projection, ss []solid) {
 		return p.farther(a.val, b.val, valK)
 	})
 	for _, s := range ss {
+		if ctx.Err() != nil {
+			return
+		}
 		s.draw()
 	}
 }
 
-// series3D draws the three-dimensional groups of the plot against x and
-// their value dimensions, and returns their data labels.
+// series3D draws the groups of a projected plot against x and their value
+// dimensions, the flat groups first, then the solids of the
+// three-dimensional ones, and returns their data labels.
 func (rd *renderer) series3D(p *projection, x *dim, yOf map[*Group]*dim) []func() {
 	var ss []solid
 	var labels []func()
@@ -867,7 +879,7 @@ func (rd *renderer) series3D(p *projection, x *dim, yOf map[*Group]*dim) []func(
 		ss = append(ss, s...)
 		labels = append(labels, l...)
 	}
-	paintSolids(p, ss)
+	paintSolids(rd.ctx, p, ss)
 	return labels
 }
 
@@ -1543,7 +1555,7 @@ func tiltOps(ops []typeset.PathOp, cy, k float64) []typeset.PathOp {
 	return out
 }
 
-// rim returns the outline of the rim of a tilted pie's sector of centre
+// rimOps returns the outline of the rim of a tilted pie's sector of centre
 // (cx, cy) and radius r between angles a0 and a1 (counter-clockwise, y
 // up), the part of it in front, below the centre: nil when none is.
 func (t *pie3D) rimOps(cx, cy, r, a0, a1 float64) [][]typeset.PathOp {

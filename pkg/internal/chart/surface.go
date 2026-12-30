@@ -156,7 +156,7 @@ func (rd *renderer) surface3D(p *projection, g *Group, x, y *dim) []solid {
 	}
 	var ss []solid
 	for i := 0; i+1 < len(vals); i++ {
-		if !rd.hold(int64(x.n) * surfaceCellCost) {
+		if rd.ctx.Err() != nil || !rd.hold(int64(x.n)*surfaceCellCost) {
 			return nil
 		}
 		for j := 0; j+1 < x.n; j++ {
