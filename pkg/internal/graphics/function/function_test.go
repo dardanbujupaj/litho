@@ -421,3 +421,58 @@ func TestSampledFunctionPastItsBudgetIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestSampledFunctionReadsItsCornersInOrder pins that a cell of any number of
+// inputs sums to the value ISO 32000-1, 7.10.2 gives, every corner weighed on its
+// own, to the last bit: with inputs between grid points, on one, and at the end.
+func TestSampledFunctionReadsItsCornersInOrder(t *testing.T) {
+	t.Parallel()
+	for inputs := 1; inputs <= 9; inputs++ {
+		f := &Function{outputs: 1, rng: []float64{0, 1}, decode: []float64{0, 1}}
+		cells := 1
+		for i := range inputs {
+			n := 2 + i%2
+			f.domain, f.size, f.encode = append(f.domain, 0, 1), append(f.size, n), append(f.encode, 0, float64(n-1))
+			cells *= n
+		}
+		f.samples = make([]float64, cells)
+		for i := range f.samples {
+			f.samples[i] = float64(i*37%256) / 255
+		}
+		for _, on := range []int{-1, 0, inputs - 1} {
+			for _, at := range []float64{0, 1} {
+				in := make([]float64, inputs)
+				for i := range in {
+					in[i] = 0.137 + float64(i)/11
+				}
+				free := inputs
+				if on >= 0 {
+					in[on] = at
+					free--
+				}
+				want := 0.0
+				for corner := range 1 << inputs {
+					weight, idx, stride := 1.0, 0, 1
+					for i, n := range f.size {
+						e := in[i] * float64(n-1)
+						lo := min(int(e), n-2)
+						if corner&(1<<i) != 0 {
+							weight *= e - float64(lo)
+							lo++
+						} else {
+							weight *= 1 - (e - float64(lo))
+						}
+						idx, stride = idx+lo*stride, stride*n
+					}
+					want += float64(weight * f.samples[idx])
+				}
+				if points := f.GridPoints(in); points != 1<<free {
+					t.Errorf("%d inputs, %v: GridPoints = %d, want %d", inputs, in, points, 1<<free)
+				}
+				if out, err := f.Eval(in); err != nil || out[0] != min(want, 1) {
+					t.Errorf("%d inputs, %v: %v, %v, want %v", inputs, in, out, err, want)
+				}
+			}
+		}
+	}
+}

@@ -266,6 +266,17 @@ func (f *Function) Outputs() int { return f.outputs }
 // rather than by a generic arity error from two layers down.
 func (f *Function) Inputs() int { return len(f.domain) / 2 }
 
+// GridPoints returns how many grid points [Function.Eval] reads at inputs, one
+// value per input: two to the power of those a type 0 function interpolates, and
+// 1 for any other type.
+func (f *Function) GridPoints(inputs []float64) int64 {
+	if f.kind != 0 || len(inputs) != len(f.size) {
+		return 1
+	}
+	in := append(make([]float64, 0, stackInputs), inputs...)
+	return 1 << len(f.cellAt(in, make([]int64, 0, stackInputs)).t)
+}
+
 // Size returns about how many bytes f holds, the same on every platform: its
 // numbers, its samples above all, its program and its subfunctions, each
 // counted once however many slots share it.
@@ -586,51 +597,22 @@ func (f *Function) Eval(inputs []float64) ([]float64, error) {
 // common case is the two-corner line. It overwrites inputs, which is
 // [Function.Eval]'s own copy.
 func (f *Function) evalSampled(inputs []float64) []float64 {
-	// free marks the inputs with more than one grid point. A corner on the far
-	// side of any other input weighs nothing, so only the corners of free are
-	// visited: at most maxCorners scaled, however many inputs /Domain declares.
-	var free uint
-	// base is the table index of the grid point below the inputs.
-	base, stride := int64(0), int64(1)
-	for i, x := range inputs {
-		e := interpolate(x, f.domain[2*i], f.domain[2*i+1], f.encode[2*i], f.encode[2*i+1])
-		e = clamp(e, 0, float64(f.size[i]-1))
-		// e is NaN when the /Encode range overflows a float64.
-		lo := numeric.ClampInt(math.Floor(e), 0, max(f.size[i]-2, 0))
-		inputs[i] = e - float64(lo) // how far past that grid point it sits
-		if f.size[i] > 1 {
-			free |= 1 << uint(i) // at most maxInputs (32) bits
-		}
-		base += int64(lo) * stride
-		stride *= int64(f.size[i])
-	}
-
+	c := f.cellAt(inputs, make([]int64, 0, stackInputs))
 	out := make([]float64, f.outputs)
-	for corner := uint(0); ; corner = (corner - free) & free {
-		weight := 1.0
-		idx, stride := base, int64(1)
-		for i, t := range inputs {
-			if corner&(1<<uint(i)) != 0 {
-				weight *= t
-				idx += stride
-			} else {
-				weight *= 1 - t
+	if len(c.t) > smallCell {
+		f.sumLargeCell(out, c)
+	} else {
+		for corner := range uint(1) << len(c.t) {
+			weight, idx := c.weight, c.base
+			for i, t := range c.t {
+				if corner&(1<<i) != 0 {
+					weight *= t
+					idx += c.strides[i]
+				} else {
+					weight *= 1 - t
+				}
 			}
-			stride *= int64(f.size[i])
-		}
-		switch {
-		case weight == 0:
-		case f.samples == nil:
-			for j := range f.outputs {
-				out[j] += float64(weight * (float64(bitsAt(f.packed, idx*int64(f.outputs)+int64(j), f.bps)) / sampleMax(f.bps)))
-			}
-		default:
-			for j := range f.outputs {
-				out[j] += float64(weight * f.samples[int(idx)*f.outputs+j]) // fits int: a decoded table holds at most maxDecodedSamples
-			}
-		}
-		if corner == free {
-			break
+			f.addSample(out, idx, weight)
 		}
 	}
 
@@ -640,6 +622,104 @@ func (f *Function) evalSampled(inputs []float64) []float64 {
 			f.rng[2*j], f.rng[2*j+1])
 	}
 	return out
+}
+
+// cell is where in the grid of a type 0 function its inputs fall: the grid
+// points that surround them, but for the ones that weigh nothing.
+type cell struct {
+	// base is the index of the grid point below the inputs, or at an input
+	// that falls on a grid point.
+	base int64
+	// t holds how far past its grid point each input is that falls between
+	// two, above 0 and under 1, and strides how far apart in the table those
+	// two are.
+	t       []float64
+	strides []int64
+	// weight is 1, or NaN for an input that is.
+	weight float64
+}
+
+// cellAt returns the cell inputs fall in. It overwrites inputs, which c.t
+// shares, and appends to strides.
+func (f *Function) cellAt(inputs []float64, strides []int64) cell {
+	c := cell{t: inputs[:0], strides: strides, weight: 1}
+	stride := int64(1)
+	for i, x := range inputs {
+		e := interpolate(x, f.domain[2*i], f.domain[2*i+1], f.encode[2*i], f.encode[2*i+1])
+		e = clamp(e, 0, float64(f.size[i]-1))
+		// e is NaN when the /Encode range overflows a float64.
+		lo := numeric.ClampInt(math.Floor(e), 0, f.size[i]-1)
+		c.base += int64(lo) * stride
+		switch t := e - float64(lo); {
+		case t > 0:
+			c.t = append(c.t, t)
+			c.strides = append(c.strides, stride)
+		case t != 0:
+			c.weight = t
+		}
+		stride *= int64(f.size[i])
+	}
+	return c
+}
+
+// addSample adds to out, one value per output, the samples of the grid point at
+// idx times weight.
+func (f *Function) addSample(out []float64, idx int64, weight float64) {
+	if f.samples == nil {
+		for j := range out {
+			out[j] += float64(weight * (float64(bitsAt(f.packed, idx*int64(f.outputs)+int64(j), f.bps)) / sampleMax(f.bps)))
+		}
+		return
+	}
+	for j, v := range f.samples[int(idx)*f.outputs:][:len(out)] { // fits int: a decoded table holds at most maxDecodedSamples
+		out[j] += float64(weight * v)
+	}
+}
+
+// smallCell is how many inputs between grid points [Function.evalSampled] weighs
+// each corner of on its own, and tabledInputs how many of a larger cell
+// [Function.sumLargeCell] tables the corners of.
+const (
+	smallCell    = 3
+	tabledInputs = 6
+)
+
+// sumLargeCell adds the weighted samples of every corner of c to out, in the
+// order and to the values the loop of [Function.evalSampled] gives: the weights
+// and offsets of the first [tabledInputs] inputs are worked out once, for the
+// corners of the others to share.
+func (f *Function) sumLargeCell(out []float64, c cell) {
+	var weights [1 << tabledInputs]float64
+	var offsets [1 << tabledInputs]int64
+	low := min(len(c.t), tabledInputs)
+	weights[0], offsets[0] = c.weight, c.base
+	for i, t := range c.t[:low] {
+		n := 1 << i
+		for k := range n {
+			weights[n+k], offsets[n+k] = weights[k]*t, offsets[k]+c.strides[i]
+			weights[k] *= 1 - t
+		}
+	}
+	high, strides := c.t[low:], c.strides[low:]
+	for corner := range uint64(1) << len(high) {
+		offset := int64(0)
+		for i := range high {
+			if corner&(1<<i) != 0 {
+				offset += strides[i]
+			}
+		}
+		for k := range 1 << low {
+			weight := weights[k]
+			for i, t := range high {
+				if corner&(1<<i) != 0 {
+					weight *= t
+				} else {
+					weight *= 1 - t
+				}
+			}
+			f.addSample(out, offsets[k]+offset, weight)
+		}
+	}
 }
 
 // evalStitching picks the subfunction whose subdomain holds x, maps x through
