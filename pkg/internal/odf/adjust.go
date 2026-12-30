@@ -107,6 +107,8 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 	if !memo.TakePixels(ctx, pic.Source) {
 		return pic
 	}
+	// A picture that cannot be redrawn, an embedded PDF page among them, is
+	// drawn in its own colours.
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
 		return pic
@@ -119,6 +121,11 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	for y := b.Min.Y; y < b.Max.Y; y++ {
+		if ctx.Err() != nil {
+			typeset.ReleaseImage(ctx, out)
+			typeset.ReleaseImage(ctx, src)
+			return pic
+		}
 		for x := b.Min.X; x < b.Max.X; x++ {
 			c := typeset.NRGBAAt(src, x, y)
 			c.R, c.G, c.B = mapRGB(c.R, c.G, c.B)
@@ -136,7 +143,8 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 
 // Adjusted remembers the raster pictures [AdjustPicture] redrew for one
 // conversion, each under its adjustments, and counts their pixels. The
-// zero value is ready to use; a nil Adjusted remembers nothing.
+// zero value is ready to use; a nil Adjusted remembers nothing. It serves
+// one goroutine.
 type Adjusted struct {
 	done map[adjustKey]*typeset.ImageSource
 	// cut is set once a picture is drawn in its own colours past the
