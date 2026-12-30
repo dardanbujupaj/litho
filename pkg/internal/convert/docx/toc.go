@@ -333,14 +333,12 @@ type readField struct {
 func (d *document) scanTOCs(body *ooxml.Element) {
 	t := &tocs{styles: map[string]bool{}, seqs: map[string]bool{}, marks: map[string]bool{}, closed: map[*ooxml.Element]bool{}}
 	var stack []*readField
-	steps := 0
 	var visit func(e, para *ooxml.Element, depth int)
 	visit = func(e, para *ooxml.Element, depth int) {
-		if depth > ooxml.MaxDepth || steps > ooxml.MaxElements {
+		if depth > maxNesting {
 			return
 		}
 		for _, k := range e.Kids() {
-			steps++
 			switch {
 			case k.Is(w, "p"):
 				visit(k, k, depth+1)
@@ -885,15 +883,15 @@ func label(n *layout.Node) string {
 //     size and underline do not pass to the entry.
 func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 	var out []*ooxml.Element
-	// instr counts the fields whose codes are being read.
+	// fields holds, for each field open, whether its codes are being read,
+	// and coding counts those whose are.
 	var fields []bool
-	inCode := func() bool {
-		for _, code := range fields {
-			if code {
-				return true
-			}
+	coding := 0
+	endCodes := func() {
+		if fields[len(fields)-1] {
+			fields[len(fields)-1] = false
+			coding--
 		}
-		return false
 	}
 	add := func(rpr *ooxml.Element, kid *ooxml.Element) {
 		r := wEl("r", nil)
@@ -920,16 +918,18 @@ func (d *document) sourceRuns(src tocSource, sw tocSwitches) []*ooxml.Element {
 						switch attrOr(c, "fldCharType") {
 						case "begin":
 							fields = append(fields, true)
+							coding++
 						case "separate":
 							if len(fields) > 0 {
-								fields[len(fields)-1] = false
+								endCodes()
 							}
 						case "end":
 							if len(fields) > 0 {
+								endCodes()
 								fields = fields[:len(fields)-1]
 							}
 						}
-					case inCode():
+					case coding > 0:
 					case c.Is(w, "t"):
 						t := wEl("t", []xml.Attr{{Name: xml.Name{Space: xmlNS, Local: "space"}, Value: "preserve"}})
 						t.Text = c.Text
@@ -1040,6 +1040,7 @@ func (d *document) fillTOCs(secs []*section) {
 	inBody, refs := d.inBody, d.refs
 	// The entries are no running heads.
 	d.inBody, d.refs = true, nil
+	entries := make(map[*layout.Node][]blockNode, len(t.fields))
 	for _, f := range t.fields {
 		if d.err != nil {
 			break
@@ -1078,8 +1079,9 @@ func (d *document) fillTOCs(secs []*section) {
 			f.built = append(f.built, e)
 		}
 		*f.s = st
-		splice(secs, f.ph, blocks)
+		entries[f.ph] = blocks
 	}
+	splice(secs, entries)
 	d.linePitch, d.page, d.columned, d.noteSect, d.noteSects = saved.linePitch, saved.page, saved.columned, saved.noteSect, saved.noteSects
 	d.charGrid = saved.charGrid
 	d.inBody, d.refs = inBody, refs
@@ -1100,15 +1102,28 @@ func countElements(e *ooxml.Element) int64 {
 	return n
 }
 
-// splice replaces the block ph among the blocks of secs by blocks.
-func splice(secs []*section, ph *layout.Node, blocks []blockNode) {
+// splice replaces, among the blocks of secs, each block that is a key of
+// entries by the blocks entries holds for it.
+func splice(secs []*section, entries map[*layout.Node][]blockNode) {
 	for _, s := range secs {
-		for i, b := range s.blocks {
-			if b.node == ph {
-				s.blocks = append(s.blocks[:i], append(blocks, s.blocks[i+1:]...)...)
-				return
+		more, found := 0, false
+		for _, b := range s.blocks {
+			if es, ok := entries[b.node]; ok {
+				more, found = more+len(es), true
 			}
 		}
+		if !found {
+			continue
+		}
+		out := make([]blockNode, 0, len(s.blocks)+more)
+		for _, b := range s.blocks {
+			if es, ok := entries[b.node]; ok {
+				out = append(out, es...)
+			} else {
+				out = append(out, b)
+			}
+		}
+		s.blocks = out
 	}
 }
 
