@@ -42,10 +42,11 @@ func binned(c *Chart) *Chart {
 					vals = append(vals, v)
 				}
 			}
-			labels, counts := histogram(vals, *s.Bins)
+			count := histogram
 			if c.Office2016 {
-				labels, counts = officeHistogram(vals, *s.Bins)
+				count = officeHistogram
 			}
+			labels, counts := count(vals, *s.Bins)
 			ss.Categories = Data{Cached: true}
 			ss.Values = Data{Cached: true}
 			for k := range labels {
@@ -216,6 +217,10 @@ func officeHistogram(vals []float64, b Binning) ([]string, []float64) {
 	count := 1.0
 	if numeric.Positive(width) && end > start {
 		count = math.Ceil((end - start) / width)
+		if b.Width <= 0 && b.Count > 0 {
+			// The quotient of the width it gives may round past the count.
+			count = float64(b.Count)
+		}
 	}
 	if !numeric.Positive(width) {
 		width = math.Max(end-start, 1)
