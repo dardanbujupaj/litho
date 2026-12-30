@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // DefaultMaxSamples bounds the samples an image holds, summed over its
@@ -377,8 +378,9 @@ func (c *Component) sampler() sampler {
 
 // row sets dst[i] to coefficient j+i of p as a sample: rounded, level shifted
 // back if unsigned (T.800, G.1.2) and clipped to the component's range, the
-// typical answer G.1.2 NOTE gives to values quantization pushed outside it.
-// It takes a row at a time to choose between the planes once.
+// typical answer G.1.2 NOTE gives to values quantization pushed outside it. A
+// coefficient of damaged data that is not a number is the lowest sample. It
+// takes a row at a time to choose between the planes once.
 func (s sampler) row(dst []int32, p *plane, j int) {
 	if p.ints != nil {
 		for i, v := range p.ints[j : j+len(dst)] {
@@ -386,8 +388,9 @@ func (s sampler) row(dst []int32, p *plane, j int) {
 		}
 		return
 	}
+	lo, hi := int(s.lo-s.shift), int(s.hi-s.shift) // fits int: within maxSampleBits
 	for i, v := range p.floats[j : j+len(dst)] {
-		dst[i] = s.clip(int64(math.Round(float64(v))))
+		dst[i] = int32(numeric.ClampInt(math.Round(float64(v)), lo, hi) + int(s.shift)) //nolint:gosec // the value lies in [lo, hi], within maxSampleBits.
 	}
 }
 

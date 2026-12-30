@@ -3,6 +3,7 @@ package jpx
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -319,5 +320,30 @@ func TestDefaultSize(t *testing.T) {
 	}
 	if w, h := img.DefaultSize(); w != 255 || h != 255 {
 		t.Errorf("default size %dx%d, want 255x255", w, h)
+	}
+}
+
+// TestSampler_FloatsOutsideTheRange gives the sampler the coefficients damaged
+// data can leave, which Go converts to integers as the platform does: each is
+// the end of the component's range it lies past, and one that is not a number
+// the lowest sample.
+func TestSampler_FloatsOutsideTheRange(t *testing.T) {
+	t.Parallel()
+
+	inf := float32(math.Inf(1))
+	in := []float32{float32(math.NaN()), -inf, -1e30, -200, -0.5, 0.4, 126.6, 1e19, inf}
+	for _, tc := range []struct {
+		c    Component
+		want []int32
+	}{
+		{Component{Precision: 8}, []int32{0, 0, 0, 0, 127, 128, 255, 255, 255}},
+		{Component{Precision: 8, Signed: true}, []int32{-128, -128, -128, -128, -1, 0, 127, 127, 127}},
+		{Component{Precision: 31}, []int32{0, 0, 0, 1<<30 - 200, 1<<30 - 1, 1 << 30, 1<<30 + 127, math.MaxInt32, math.MaxInt32}},
+	} {
+		got := make([]int32, len(in))
+		tc.c.sampler().row(got, &plane{floats: in}, 0)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%d bits, signed %v: %v, want %v", tc.c.Precision, tc.c.Signed, got, tc.want)
+		}
 	}
 }
