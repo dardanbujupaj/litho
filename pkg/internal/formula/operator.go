@@ -8,22 +8,61 @@ import (
 	mt "github.com/gotenberg/litho/pkg/internal/typography/mathtable"
 )
 
+// formOperator keys what the attributes and the text of an mo element make of
+// it in the form its place gives it.
+type formOperator struct {
+	op   *Element
+	form form
+}
+
+// dictionaryOperator holds the properties of an operator but for its spaces,
+// and the operator dictionary's values, which give those in em.
+type dictionaryOperator struct {
+	operator
+	defaults operatorDefaults
+}
+
 // operatorOf returns the properties of the embellished operator whose
 // core operator is the mo element op, in form f unless op's form
 // attribute says otherwise (MathML Core, 3.2.4.2): the attributes on op,
 // else the operator dictionary's values for its text. With st, the
 // style of op, lspace and rspace resolve in points against op's font;
 // with nil they stay 0, for the parent that only needs the flags.
-func (l *layouter) operatorOf(op *Element, f form, st *Style) *operator {
+//
+// What op says is read once for each form: every element that embellishes an
+// operator asks for it, however long its text.
+func (l *layouter) operatorOf(op *Element, f form, st *Style) operator {
+	key := formOperator{op: op, form: f}
+	d, ok := l.operators[key]
+	if !ok {
+		d = l.readOperator(op, f)
+		if l.operators == nil {
+			l.operators = map[formOperator]dictionaryOperator{}
+		}
+		l.operators[key] = d
+	}
+	o := d.operator
+	if st != nil {
+		o.lspace = l.space(op, "lspace", d.defaults.lspace, st)
+		o.rspace = l.space(op, "rspace", d.defaults.rspace, st)
+	}
+	return o
+}
+
+// readOperator reads the properties of the mo element op in form f, its form
+// attribute's when it has one, from its attributes and the operator
+// dictionary.
+func (l *layouter) readOperator(op *Element, f form) dictionaryOperator {
+	l.look()
 	explicit := false
 	if v, ok := op.Attr("form"); ok {
 		if g, ok := parseForm(v); ok {
 			f, explicit = g, true
 		}
 	}
-	content := strings.Join(strings.Fields(op.Text), " ")
+	content := collapseSpace(op.Text)
 	d := categoryDefaults[dictionaryCategory(content, f, explicit)]
-	o := &operator{
+	o := operator{
 		form: f, stretchy: d.stretchy, symmetric: d.symmetric, largeop: d.largeop,
 		movablelimits: d.movablelimits,
 	}
@@ -41,11 +80,7 @@ func (l *layouter) operatorOf(op *Element, f form, st *Style) *operator {
 	if rs := []rune(content); len(rs) == 1 {
 		o.inline = stretchesInline(rs[0])
 	}
-	if st != nil {
-		o.lspace = l.space(op, "lspace", d.lspace, st)
-		o.rspace = l.space(op, "rspace", d.rspace, st)
-	}
-	return o
+	return dictionaryOperator{operator: o, defaults: d}
 }
 
 // space returns the lspace or rspace of op styled st: its attribute, a
@@ -75,12 +110,12 @@ func (l *layouter) mo(e *Element, st *Style, c lctx) *box {
 	op := l.operatorOf(e, c.form, st)
 	var b *box
 	if rs := []rune(strings.TrimSpace(e.Text)); len(rs) == 1 {
-		b = l.moGlyph(e, rs[0], op, st, c)
+		b = l.moGlyph(e, rs[0], &op, st, c)
 	}
 	if b == nil {
 		b = l.token(e, st)
 	}
-	b.op = op
+	b.op = &op
 	return b
 }
 

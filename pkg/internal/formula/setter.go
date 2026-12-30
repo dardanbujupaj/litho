@@ -128,6 +128,12 @@ type layouter struct {
 	// [layouter.spaceLike] found of each element.
 	cores  map[*Element]*Element
 	spaces map[*Element]bool
+	// operators keeps what [layouter.operatorOf] read of each mo element, and
+	// prescripts what [layouter.prescriptsAt] found of each mmultiscripts.
+	operators  map[formOperator]dictionaryOperator
+	prescripts map[*Element]int
+	// looked counts the elements these read before the layout reaches them.
+	looked int
 	// boxes keeps the boxes a [Measurer] laid out, nil for a layouter that
 	// lays one formula out, and kept counts those of charged they hold.
 	boxes map[*Element]measuredBox

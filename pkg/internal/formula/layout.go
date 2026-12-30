@@ -145,6 +145,13 @@ func (l *layouter) stopped() bool {
 	return l.err != nil
 }
 
+// look counts one more element read before the layout reaches it, checks the
+// context and reports whether the layout goes on.
+func (l *layouter) look() bool {
+	l.looked++
+	return l.looked%256 != 0 && l.err == nil || !l.stopped()
+}
+
 // inFlow returns the in-flow children of e with their indexes among its
 // children: all of them but those past the first of semantics and
 // maction, which the user agent stylesheet displays none (MathML Core,
@@ -191,6 +198,7 @@ func (l *layouter) core(e *Element, depth int) *Element {
 	}
 	var c *Element
 	switch {
+	case !l.look():
 	case depth > l.maxDepth:
 	case e.Name == "mo":
 		c = e
@@ -238,6 +246,7 @@ func (l *layouter) spaceLike(e *Element, depth int) bool {
 	}
 	v := false
 	switch {
+	case !l.look():
 	case depth > l.maxDepth:
 	case e.Name == "mtext" || e.Name == "mspace":
 		v = true

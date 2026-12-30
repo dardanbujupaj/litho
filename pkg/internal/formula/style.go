@@ -1,6 +1,7 @@
 package formula
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -72,7 +73,7 @@ func (l *layouter) derive(e *Element, p *Element, i int, pst *Style) *Style {
 			(p.Name == "mover" || p.Name == "munderover") && nth == 1 && p.attrIs("accent", "true"):
 			st.Cramped = true
 		case p.Name == "mmultiscripts":
-			st.Cramped = multiscriptCramped(p, i, pst.Cramped)
+			st.Cramped = l.multiscriptCramped(p, i, pst.Cramped)
 		}
 	}
 	switch e.Name {
@@ -155,15 +156,10 @@ func (l *layouter) derive(e *Element, p *Element, i int, pst *Style) *Style {
 // mmultiscripts p (MathML Core, 3.4.4): compact at an even position before
 // mprescripts and at an odd one after it, inherited at an even one after
 // it.
-func multiscriptCramped(p *Element, i int, inherited bool) bool {
+func (l *layouter) multiscriptCramped(p *Element, i int, inherited bool) bool {
 	nth := i + 1
-	after := false
-	for _, c := range p.Children[:i] {
-		if c.Name == "mprescripts" {
-			after = true
-			break
-		}
-	}
+	at := l.prescriptsAt(p)
+	after := at >= 0 && at < i
 	switch {
 	case after && nth%2 == 0:
 		return inherited
@@ -173,6 +169,20 @@ func multiscriptCramped(p *Element, i int, inherited bool) bool {
 		return true
 	}
 	return inherited
+}
+
+// prescriptsAt returns the index of the first mprescripts among the children
+// of p, -1 for none. Results are kept, since each child asks.
+func (l *layouter) prescriptsAt(p *Element) int {
+	if at, ok := l.prescripts[p]; ok {
+		return at
+	}
+	at := slices.IndexFunc(p.Children, func(c *Element) bool { return !l.look() || c.Name == "mprescripts" })
+	if l.prescripts == nil {
+		l.prescripts = map[*Element]int{}
+	}
+	l.prescripts[p] = at
+	return at
 }
 
 // depthScale returns the factor font-size: math scales the inherited font
