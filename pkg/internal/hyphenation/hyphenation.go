@@ -133,6 +133,8 @@ func (l *Language) Name() string { return l.name }
 
 // Size returns the bytes the language's patterns hold once loaded.
 func (l *Language) Size() int64 {
+	// The load writes l.others: read it after, whoever loads first.
+	l.load()
 	return int64(len(l.data)) + 256 + 8*int64(len(l.others))
 }
 
