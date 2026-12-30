@@ -412,7 +412,10 @@ func (b *builder) tracedFormulas() []tracedFormula {
 		if sh == nil {
 			continue
 		}
-		for _, row := range sh.Rows {
+		for i, row := range sh.Rows {
+			if i%rowsPerCheck == 0 && b.ctx.Err() != nil {
+				return b.traces.formulas // the caller's context ends the conversion
+			}
 			for _, c := range row.Cells {
 				if c.Formula == "" {
 					continue
