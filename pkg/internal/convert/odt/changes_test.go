@@ -2,6 +2,7 @@ package odt
 
 import (
 	"context"
+	"encoding/xml"
 	"strings"
 	"testing"
 
@@ -351,6 +352,33 @@ func TestConvert_TrackedChangesMoves(t *testing.T) {
 		}
 		if st.TextDecoration != tc.deco || st.TextDecorationStyle != tc.style || st.Color != tc.color {
 			t.Errorf("%q: decoration %v (%v) in %v; want %v (%v) in %v", tc.text, st.TextDecoration, st.TextDecorationStyle, st.Color, tc.deco, tc.style, tc.color)
+		}
+	}
+}
+
+// TestChangeMark_Open keeps the changes open in the order they opened,
+// whatever the order they close in.
+func TestChangeMark_Open(t *testing.T) {
+	t.Parallel()
+	b := &builder{changeMarks: map[string]changeMark{"a": {}, "b": {}, "c": {}}}
+	for _, step := range []struct{ mark, id, last string }{
+		{"change-start", "a", "a"},
+		{"change-start", "b", "b"},
+		{"change-start", "c", "c"},
+		{"change-end", "b", "c"},
+		{"change-end", "c", "a"},
+		{"change-start", "a", "a"},
+		{"change-end", "x", "a"},
+		{"change-end", "a", ""},
+		{"change-end", "a", ""},
+	} {
+		b.changeMark(&odf.Element{Name: xmlName(odf.NSText, step.mark), Attr: []xml.Attr{xmlAttr(odf.NSText, "change-id", step.id)}})
+		last := ""
+		if n := len(b.openChanges); n > 0 {
+			last = b.openChanges[n-1]
+		}
+		if last != step.last {
+			t.Fatalf("after %s of %s: %q is open last, want %q", step.mark, step.id, last, step.last)
 		}
 	}
 }

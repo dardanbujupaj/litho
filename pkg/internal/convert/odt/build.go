@@ -239,6 +239,9 @@ type builder struct {
 	// changes open where the builder is, innermost last.
 	changeMarks map[string]changeMark
 	openChanges []string
+	// openedAt is the place in openChanges of each change open: another
+	// id it holds is a change closed before the ones after it.
+	openedAt map[string]int
 	// date is the conversion date, which the date and time fields that
 	// are not fixed show; zero for none.
 	date time.Time
@@ -1992,9 +1995,21 @@ func (b *builder) changeMark(c *odf.Element) {
 	if _, ok := b.changeMarks[id]; !ok {
 		return
 	}
-	b.openChanges = slices.DeleteFunc(b.openChanges, func(s string) bool { return s == id })
 	if c.Name.Local == "change-start" {
+		if b.openedAt == nil {
+			b.openedAt = map[string]int{}
+		}
+		b.openedAt[id] = len(b.openChanges)
 		b.openChanges = append(b.openChanges, id)
+		return
+	}
+	delete(b.openedAt, id)
+	// The changes closed inside the one that ends go with it.
+	for n := len(b.openChanges) - 1; n >= 0; n-- {
+		if at, open := b.openedAt[b.openChanges[n]]; open && at == n {
+			break
+		}
+		b.openChanges = b.openChanges[:n]
 	}
 }
 
