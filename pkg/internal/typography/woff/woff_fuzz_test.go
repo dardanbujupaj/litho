@@ -43,7 +43,7 @@ func FuzzDecodeWOFF(f *testing.F) {
 // FuzzDecodeWOFF2 checks that the WOFF 2.0 decoder never panics, and that a
 // program it returns is an sfnt within the size cap.
 func FuzzDecodeWOFF2(f *testing.F) {
-	fuzzSeeds(f, "Ahem.woff2", "Ahem-hmtx.woff2")
+	fuzzSeeds(f, "Ahem.woff2", "Ahem-hmtx.woff2", "Ahem-overlap.woff2")
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fixLength(data)
 		out, err := decodeWOFF2(t.Context(), data)
@@ -57,7 +57,7 @@ func FuzzDecodeWOFF2(f *testing.F) {
 // panics, the decompressed bytes reaching it directly.
 func FuzzReconstructGlyf(f *testing.F) {
 	f.Add(transformedGlyf(1, 0, [7][]byte{{0, 1}, {1}, {0}, {0, 0}, nil, {0, 0, 0, 0}, nil}, 0, nil))
-	f.Add(transformedGlyf(1, 1, [7][]byte{{0xFF, 0xFF}, nil, nil, nil, {0, 0x21, 0, 0, 0, 0, 0, 0}, {0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil}, 1, []byte{0, 0, 0, 0}))
+	f.Add(transformedGlyf(1, 1, [7][]byte{{0xFF, 0xFF}, nil, nil, nil, {0, 0x21, 0, 0, 0, 0, 0, 0}, {0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil}, 1, []byte{0}))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		res, err := reconstructGlyf(data)
 		if err == nil && len(res.xMin) != res.numGlyphs {
