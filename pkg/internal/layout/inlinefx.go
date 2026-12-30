@@ -97,24 +97,169 @@ func lineHolders(scope *box) []*box {
 // inlineFrags returns the fragments of the pieces of the inline element
 // b on the lines of its block containers, in the order the lines run.
 func (p *painter) inlineFrags(b *box) []fragRect {
+	ps := p.partsOf(b)
+	if ps == nil {
+		return nil
+	}
+	out := make([]fragRect, 0, len(ps.frags))
+	for _, lf := range ps.frags {
+		l, f := lf.l, lf.f
+		ox, oy := inlineOffset(f.box)
+		r := typeset.Rect{X: l.x + f.x0 + p.dx + ox, Y: l.y + f.top + p.dy + oy, Width: f.x1 - f.x0, Height: f.bottom - f.top}
+		out = append(out, fragRect{r: r, frag: f})
+	}
+	return out
+}
+
+// effectParts is what the block container of an inline element of a group
+// effect holds of it ([inlineScope]).
+type effectParts struct {
+	// boxes are its pieces, and the block-level boxes split out of it, in
+	// tree order, the pieces inside another of them left out.
+	boxes []effectBox
+	// lines are the lines that hold content it is the innermost such
+	// element of ([effectOwner]), frags the fragments of its pieces.
+	lines []effectLine
+	frags []effectFrag
+}
+
+// effectBox is a box of [effectParts], hosted for a block-level one.
+type effectBox struct {
+	box    *box
+	hosted bool
+}
+
+// effectLine is a line of [effectParts], with the first formatted line it
+// is, nil for none.
+type effectLine struct {
+	l  *lineBox
+	fl *firstLine
+}
+
+// effectFrag is a fragment of [effectParts] and its line.
+type effectFrag struct {
+	l *lineBox
+	f *inlineFrag
+}
+
+// partsOf returns what its block container holds of the inline element of
+// b, nil without a block container. It reads the container once for all
+// the elements of group effects in it: a page of code whose comments are
+// all dimmed paints each comment from its own lines, not from every line
+// of the page.
+func (p *painter) partsOf(b *box) *effectParts {
 	scope := inlineScope(b)
 	if scope == nil {
 		return nil
 	}
-	var out []fragRect
-	for _, c := range lineHolders(scope) {
-		for _, l := range c.lines {
-			for _, f := range l.frags {
-				if f.box.node != b.node || f.box.kind != kindInline {
-					continue
-				}
-				ox, oy := inlineOffset(f.box)
-				r := typeset.Rect{X: l.x + f.x0 + p.dx + ox, Y: l.y + f.top + p.dy + oy, Width: f.x1 - f.x0, Height: f.bottom - f.top}
-				out = append(out, fragRect{r: r, frag: f})
+	parts, ok := p.effects[scope]
+	if !ok {
+		parts = p.effectsIn(scope)
+		if p.effects == nil {
+			p.effects = map[*box]map[*Node]*effectParts{}
+		}
+		p.effects[scope] = parts
+	}
+	return parts[b.node]
+}
+
+// effectsIn returns the parts of each inline element of a group effect in
+// the block container scope.
+func (p *painter) effectsIn(scope *box) map[*Node]*effectParts {
+	parts := map[*Node]*effectParts{}
+	var mark func(k *box, depth int)
+	mark = func(k *box, depth int) {
+		for _, c := range k.kids {
+			if c.kind != kindInline || depth >= maxTreeDepth {
+				continue
+			}
+			if effectInline(c) && parts[c.node] == nil {
+				parts[c.node] = &effectParts{}
+			}
+			mark(c, depth+1)
+		}
+	}
+	mark(scope, 0)
+	for _, k := range scope.kids {
+		if k.anon && k.kind == kindBlock {
+			mark(k, 0)
+		}
+	}
+	// open counts the pieces of an element around the box walked.
+	open := map[*effectParts]int{}
+	var pieces func(c *box, depth int)
+	pieces = func(c *box, depth int) {
+		if c.kind != kindInline || depth > maxTreeDepth {
+			return
+		}
+		ps := parts[c.node]
+		if ps != nil {
+			if open[ps] == 0 {
+				ps.boxes = append(ps.boxes, effectBox{box: c})
+			}
+			open[ps]++
+		}
+		for _, k := range c.kids {
+			pieces(k, depth+1)
+		}
+		if ps != nil {
+			open[ps]--
+		}
+	}
+	for _, k := range scope.kids {
+		switch {
+		case k.kind == kindInline:
+			pieces(k, 0)
+			continue
+		case k.anon && k.kind == kindBlock:
+			for _, c := range k.kids {
+				pieces(c, 0)
+			}
+		}
+		if h := effectHost(k); h != nil {
+			if ps := parts[h.node]; ps != nil {
+				ps.boxes = append(ps.boxes, effectBox{box: k, hosted: true})
 			}
 		}
 	}
-	return out
+	for _, c := range lineHolders(scope) {
+		for i, l := range c.lines {
+			var fl *firstLine
+			if i == 0 {
+				fl = p.e.firstLines[c]
+			}
+			own := func(owner *box) {
+				if owner == nil {
+					return
+				}
+				ps := parts[owner.node]
+				if ps == nil {
+					return
+				}
+				if n := len(ps.lines); n == 0 || ps.lines[n-1].l != l {
+					ps.lines = append(ps.lines, effectLine{l: l, fl: fl})
+				}
+			}
+			for _, it := range l.items {
+				if it.box == nil {
+					continue
+				}
+				own(effectOwner(it.box, fl.parentOf))
+				if fl != nil {
+					// The ruby annotations of the line go by the boxes'
+					// own parents.
+					own(effectOwner(it.box, parentBox))
+				}
+			}
+			for _, f := range l.frags {
+				own(effectOwner(f.box, fl.parentOf))
+				if ps := parts[f.box.node]; ps != nil && f.box.kind == kindInline {
+					ps.frags = append(ps.frags, effectFrag{l: l, f: f})
+				}
+			}
+		}
+	}
+	return parts
 }
 
 // fragEdges returns the borders and paddings the fragment f of an inline
@@ -258,39 +403,19 @@ type maskRef struct {
 // 6: the effect applies to the element's whole rendering, block and float
 // descendants included).
 func (p *painter) inlineUnit(b *box) {
-	scope := inlineScope(b)
-	if scope == nil {
+	ps := p.partsOf(b)
+	if ps == nil {
 		return
 	}
 	var blocks, floats, layers, hosted []*box
-	var pieces func(k *box, depth int)
-	pieces = func(k *box, depth int) {
-		for _, c := range k.kids {
-			if c.kind != kindInline || depth >= maxTreeDepth {
-				continue
-			}
-			if c.node == b.node {
-				p.collect(c, &blocks, &floats, &layers)
-				continue
-			}
-			pieces(c, depth+1)
-		}
-	}
-	holders := lineHolders(scope)
-	for _, k := range scope.kids {
-		switch {
-		case k.kind == kindInline && k.node == b.node:
-			p.collect(k, &blocks, &floats, &layers)
-		case k.kind == kindInline:
-			pieces(k, 0)
-		case k.anon && k.kind == kindBlock:
-			pieces(k, 0)
-		}
-		if k.kind != kindInline && effectHost(k) != nil && effectHost(k).node == b.node {
-			hosted = append(hosted, k)
+	for _, k := range ps.boxes {
+		if k.hosted {
+			hosted = append(hosted, k.box)
 			var bl, fl []*box
-			p.collect(k, &bl, &fl, &layers)
+			p.collect(k.box, &bl, &fl, &layers)
+			continue
 		}
+		p.collect(k.box, &blocks, &floats, &layers)
 	}
 	neg, zero, pos := p.stack(layers)
 	for _, c := range neg {
@@ -301,14 +426,8 @@ func (p *painter) inlineUnit(b *box) {
 	}
 	saved := p.only
 	p.only = b
-	for _, c := range holders {
-		for i, l := range c.lines {
-			var fl *firstLine
-			if i == 0 {
-				fl = p.e.firstLines[c]
-			}
-			p.line(l, fl)
-		}
+	for _, l := range ps.lines {
+		p.line(l.l, l.fl)
 	}
 	p.only = saved
 	for _, k := range hosted {

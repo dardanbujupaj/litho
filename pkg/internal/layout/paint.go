@@ -211,6 +211,9 @@ type painter struct {
 	// inline box, which paints it.
 	only  *box
 	leads map[*Node]*box
+	// effects holds, by block container, what it holds of each such
+	// element ([painter.partsOf]).
+	effects map[*box]map[*Node]*effectParts
 	// maskRef is the inline box fragment whose mask layers are being
 	// drawn ([painter.inlineMask]), nil for a box's own boxes.
 	maskRef *maskRef
@@ -1783,14 +1786,7 @@ func (p *painter) line(l *lineBox, fl *firstLine) {
 	// just before its first item: over the text of earlier siblings, as
 	// Blink paints them. A box with no item on the line paints first.
 	first := map[*box]int{}
-	parent := func(k *box) *box {
-		if fl != nil {
-			if q, ok := fl.parent[k]; ok {
-				return q
-			}
-		}
-		return k.parent
-	}
+	parent := fl.parentOf
 	for i, it := range l.items {
 		for k := it.box; k != nil; k = parent(k) {
 			if _, ok := first[k]; !ok {

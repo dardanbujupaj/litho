@@ -65,3 +65,32 @@ func TestInlineEffects_MaskSliced(t *testing.T) {
 		t.Errorf("first line %c, second %c: want blue, then masked", first, second)
 	}
 }
+
+// TestInlineEffects_EachPaintsFromItsOwnLines locks that the inline
+// elements of group effects in one paragraph read it once: each paints from
+// the lines that hold its content.
+func TestInlineEffects_EachPaintsFromItsOwnLines(t *testing.T) {
+	const n = 300
+	faint := inlineSty(func(s *css.Style) { s.Opacity = 0.5 })
+	kids := make([]*Node, 0, 2*n)
+	for range n {
+		kids = append(kids, el(faint, txt(faint, "a")), txt(sty(), " "))
+	}
+	e, rb := engineBoxes(t, doc(el(sty(), kids...)), page(10, 5000))
+	b := kid(t, rb, 0, 0)
+	p := &painter{e: e}
+	total := 0
+	for _, k := range b.kids {
+		if k.kind != kindInline {
+			continue
+		}
+		ps := p.partsOf(k)
+		if len(ps.boxes) != 1 || ps.boxes[0].box != k || len(ps.frags) != 1 || len(ps.lines) != 1 {
+			t.Fatalf("an element of one letter has %d pieces, %d fragments and %d lines", len(ps.boxes), len(ps.frags), len(ps.lines))
+		}
+		total++
+	}
+	if total != n || len(p.effects) != 1 {
+		t.Errorf("%d elements read %d containers, want %d and 1", total, len(p.effects), n)
+	}
+}

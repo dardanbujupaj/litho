@@ -28,6 +28,17 @@ type firstLine struct {
 	parent map[*box]*box
 }
 
+// parentOf returns the box k sits in on the first line, its parent in the
+// tree without a first line.
+func (f *firstLine) parentOf(k *box) *box {
+	if f != nil {
+		if q, ok := f.parent[k]; ok {
+			return q
+		}
+	}
+	return k.parent
+}
+
 // para returns the first paragraph as the first line shapes it.
 func (f *firstLine) para() *ifcPara { return f.d.paras[0] }
 
