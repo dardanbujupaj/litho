@@ -237,6 +237,30 @@ func TestCopiesRefuseAnObjectPastTheLimit(t *testing.T) {
 	}
 }
 
+// TestValidationReportsARefusedPieceAsNotChecked pins that validation names the
+// limit a content stream passes among the parts it did not check, and names
+// nothing for a damaged one.
+func TestValidationReportsARefusedPieceAsNotChecked(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"part of /Contents", "form"} {
+		for _, damaged := range []bool{false, true} {
+			r := openLimited(t, contentPieces[name].pdf(t, damaged), models.Limits{MaxStreamBytes: refusedStreamBytes})
+			var unchecked []models.Unchecked
+			if _, err := r.ValidatePDFA(context.Background(), models.PDFA2b, WithUncheckedReport(&unchecked)); err != nil {
+				t.Fatalf("%s: ValidatePDFA: %v", name, err)
+			}
+			named := false
+			for _, u := range unchecked {
+				named = named || u.What == "content stream past a bound of MaxStreamBytes (4096 bytes) not checked"
+			}
+			if named == damaged {
+				t.Errorf("%s, damaged %v: not checked: %+v", name, damaged, unchecked)
+			}
+			_ = r.Close()
+		}
+	}
+}
+
 // TestListImagesFailsOnADoneContext pins that a listing a done context cuts
 // short is no list.
 func TestListImagesFailsOnADoneContext(t *testing.T) {

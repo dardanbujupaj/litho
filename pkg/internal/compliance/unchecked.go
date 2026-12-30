@@ -63,6 +63,17 @@ func pageContentUnchecked(limit int64) string {
 	return fmt.Sprintf("page content past %d bytes, a quarter of MaxStreamBytes, not checked", limit)
 }
 
+// noteContentRefused records that a content stream was not checked when err, the
+// error of reading it, is a refusal under MaxStreamBytes: the stream is sound, and the
+// checks answer for it as for one that does not read. It does nothing for a
+// stream the file damages, which a viewer draws nothing of.
+func noteContentRefused(ctx context.Context, doc *document.Document, err error) {
+	if limits.Field(err) != "MaxStreamBytes" {
+		return
+	}
+	noteUnchecked(ctx, fmt.Sprintf("content stream past a bound of MaxStreamBytes (%d bytes) not checked", limits.WithDefaults(doc.Limits()).MaxStreamBytes))
+}
+
 // formUnchecked says that the forms, patterns and glyph procedures nested
 // past the document's MaxFormDepth were not checked.
 func formUnchecked(depth int) string {

@@ -246,6 +246,7 @@ func readPageContentBytes(ctx context.Context, doc *document.Document, page ast.
 
 	resolved, err := document.ResolveObject(ctx, doc, contentsObj)
 	if err != nil {
+		noteContentRefused(ctx, doc, err)
 		return nil, fmt.Errorf("resolving /Contents: %w", err)
 	}
 
@@ -272,6 +273,7 @@ func readPageContentBytes(ctx context.Context, doc *document.Document, page ast.
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
+				noteContentRefused(ctx, doc, err)
 				doc.Logger.Debug("compliance: /Contents array entry is no stream; skipping",
 					slog.Any("err", err))
 				continue
@@ -376,6 +378,9 @@ var contentFilters = map[ast.PdfName]bool{
 //   - All corpora: no other count moves at PDF/A-1b or PDF/A-2b, and no file
 //     writes a filter veraPDF does not decode before the last of a chain,
 //     which litho undecodable_2b.pdf plants.
+//
+// A stream past MaxStreamBytes is none of these: it is noted as not checked
+// in the ledger ctx carries (see [WithUncheckedLedger]).
 func decodeContentStream(ctx context.Context, doc *document.Document, s ast.PdfStream) ([]byte, bool) {
 	s, reads := veraPDFFilterChain(ctx, doc, s)
 	if !reads {
@@ -384,6 +389,7 @@ func decodeContentStream(ctx context.Context, doc *document.Document, s ast.PdfS
 	}
 	data, err := doc.DecodeStream(ctx, s)
 	if err != nil {
+		noteContentRefused(ctx, doc, err)
 		doc.Logger.Debug("compliance: content stream does not decode; reading none", slog.Any("err", err))
 		return nil, false
 	}

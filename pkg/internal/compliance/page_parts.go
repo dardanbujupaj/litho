@@ -271,6 +271,7 @@ func (p *pagePart) read(ctx context.Context, doc *document.Document, item ast.Pd
 	stream, err := document.ResolveStream(ctx, doc, item)
 	if err != nil {
 		if ctx.Err() == nil {
+			noteContentRefused(ctx, doc, err)
 			doc.Logger.Debug("compliance: /Contents array entry is no stream; skipping",
 				slog.Any("err", err))
 		}
