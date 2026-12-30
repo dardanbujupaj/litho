@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -249,6 +251,10 @@ type emptyFigures struct {
 	// the array's object number and the object number of the Figure's /Pg: a
 	// shared array's verdict is reached once per path through it otherwise.
 	directVerdicts map[[2]int]bool
+	// inlineVerdicts caches the same of a Figure whose kids are written in it,
+	// by the identity of its dictionary, while [emptyFigures.dropDirect] takes
+	// the Figures out: each one that stays has those nested in it judged again.
+	inlineVerdicts map[unsafe.Pointer]bool
 	// sdNamed marks the Figures a structure destination beside a page
 	// destination names.
 	sdNamed map[int]bool
@@ -572,7 +578,17 @@ func (f *emptyFigures) directGoes(ctx context.Context, fig ast.PdfDict, onPath m
 	}
 	ref, isRef := fig["K"].(ast.PdfIndirectRef)
 	if !isRef {
-		return f.enclosesNothing(ctx, fig, onPath)
+		// A verdict outlives no dictionary: [emptyFigures.dropDirect] holds the
+		// object they are written in for as long.
+		id := reflect.ValueOf(fig).UnsafePointer()
+		verdict, done := f.inlineVerdicts[id]
+		if !done {
+			verdict = f.enclosesNothing(ctx, fig, onPath)
+			if f.inlineVerdicts != nil {
+				f.inlineVerdicts[id] = verdict
+			}
+		}
+		return verdict
 	}
 	if onPath[ref.ObjectNum] {
 		return false
@@ -990,6 +1006,7 @@ func (f *emptyFigures) dropDirect(ctx context.Context, gone map[int]bool) int {
 			continue
 		}
 		node := resolveFromAllocOrDoc(ctx, f.alloc, f.doc, ast.PdfIndirectRef{ObjectNum: num})
+		f.inlineVerdicts = make(map[unsafe.Pointer]bool)
 		updated, n, changed := f.pruneElement(ctx, node, gone)
 		if changed {
 			dropped += n
@@ -1002,6 +1019,7 @@ func (f *emptyFigures) dropDirect(ctx context.Context, gone map[int]bool) int {
 		if !isArr {
 			continue
 		}
+		f.inlineVerdicts = make(map[unsafe.Pointer]bool)
 		kept, n, changed := f.pruneKids(ctx, arr, gone)
 		if !changed {
 			continue
@@ -1012,6 +1030,7 @@ func (f *emptyFigures) dropDirect(ctx context.Context, gone map[int]bool) int {
 		}
 		f.alloc.AllocAt(num, kept)
 	}
+	f.inlineVerdicts = nil
 	return dropped
 }
 

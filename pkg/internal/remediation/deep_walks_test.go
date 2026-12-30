@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -323,6 +324,34 @@ func TestDirectNestingIsReadWhole(t *testing.T) {
 		fig, _ := inner(pendingDict(t, alloc, 4)["K"]).(ast.PdfDict)
 		if fig["Alt"] == nil {
 			t.Error("the Figure was given no text")
+		}
+	})
+}
+
+// TestDirectFiguresAreJudgedOnce pins that Figures written directly in one
+// another cost their number to take out, though the innermost names what keeps
+// them all: each judged down to it anew costs the square.
+func TestDirectFiguresAreJudgedOnce(t *testing.T) {
+	t.Parallel()
+	const levels, elements = 4000, 40
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R /MarkInfo << /Marked true >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+	}
+	sect := "<< /Type /StructElem /S /Sect /P 4 0 R /K [" +
+		strings.Repeat("<< /S /Figure /K [", levels) + "1 0 R" + strings.Repeat("] >>", levels) + "] >>"
+	kids := ""
+	for i := range elements {
+		kids += fmt.Sprintf("%d 0 R ", 5+i)
+	}
+	objs = append(objs, "<< /Type /StructTreeRoot /K ["+kids+"] /ParentTree << /Nums [] >> >>")
+	objs = append(objs, slices.Repeat([]string{sect}, elements)...)
+	doc, alloc := newTestDoc(t, buildStructPDF(objs...))
+	withStack(t, func(ctx context.Context) {
+		fixes, err := fixEmptyFigure(ctx, alloc, doc, Options{}, nil, "PDF/UA-1")
+		if err != nil || len(fixes) > 0 {
+			t.Errorf("took out %v, %v; want every Figure kept", fixes, err)
 		}
 	})
 }
