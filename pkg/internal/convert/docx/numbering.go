@@ -7,6 +7,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/numeral"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -381,18 +382,11 @@ func formatNumber(n int, format string) string {
 			return "0" + strconv.Itoa(n)
 		}
 	case "upperRoman", "lowerRoman":
-		if n > 0 && n < 4000 {
-			var b strings.Builder
-			for _, r := range romanNumerals {
-				for n >= r.v {
-					b.WriteString(r.s)
-					n -= r.v
-				}
-			}
+		if s := numeral.Roman(n); s != "" {
 			if format == "lowerRoman" {
-				return strings.ToLower(b.String())
+				return strings.ToLower(s)
 			}
-			return b.String()
+			return s
 		}
 	case "upperLetter", "lowerLetter":
 		// Word repeats the letter: 27 is AA, 53 is AAA.
