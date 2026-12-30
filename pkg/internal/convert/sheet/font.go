@@ -506,6 +506,18 @@ type measurer struct {
 	lastReport text.Report
 	// lastCost is what last is charged ([keptRuneCost]).
 	lastCost int64
+	// shaped holds the short texts shaped before last, as a column of
+	// categories repeats them.
+	shaped map[measureKey]shapedText
+	// repeats holds, by a font's key, whether its texts are kept
+	// ([measurer.keeps]).
+	repeats map[string]bool
+}
+
+// shapedText is a text shaped and what its shaping reported.
+type shapedText struct {
+	p      *text.Paragraph
+	report text.Report
 }
 
 // styleID is what the text style of a font depends on ([font.textStyle]),
