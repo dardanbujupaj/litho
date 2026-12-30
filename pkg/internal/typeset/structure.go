@@ -68,12 +68,12 @@ type annotItem struct {
 // numbers when the tree is written.
 //
 // The marked-content sequences an element owns are not listed by element
-// while the pages are written: pageParents lists the element of each, in
-// the order the pages recorded them, and [structState.write] gathers each
-// element's from it. A page records its sequences one after the other,
-// MCID 0 up, and the pages one after the other, so that order is the
-// order of (page, MCID); an annotation records how many sequences came
-// before it, which places it among them.
+// while the pages are written: pageParents lists the element of each
+// sequence of a page's stream, and forms that of each sequence of a
+// form's, in MCID order, and [structState.write] gathers each element's
+// from them. The pages record their sequences one after the other, in
+// paint order, and an annotation records how many sequences came before
+// it, which places it among them.
 type structState struct {
 	// order lists the elements in preorder, the order they are written in,
 	// once the tree has arrived.
@@ -273,9 +273,9 @@ func (st *structState) walk(fn func(*StructElem, structItem)) {
 	}
 }
 
-// items returns the content of e in the order it was
-// recorded: its marked-content sequences, marks, with its annotations
-// placed among them.
+// items returns the content of e: its marked-content sequences, marks, in
+// the order [structState.marked] gives them, with its annotations placed
+// among them, each page's after that page's sequences.
 func (st *structState) items(e *StructElem, marks []structItem) []structItem {
 	annots := st.annots[e]
 	if len(annots) == 0 {
@@ -284,8 +284,9 @@ func (st *structState) items(e *StructElem, marks []structItem) []structItem {
 	out := make([]structItem, 0, len(marks)+len(annots))
 	k := 0
 	for _, a := range annots {
-		// A sequence recorded before the annotation comes first: it is
-		// one of the a.seq sequences of the pages before it.
+		// The sequences recorded before the annotation, of its page and
+		// the pages before, lead marks, which run page by page: a page
+		// records its annotations after its sequences.
 		for k < len(marks) && marks[k].seq < a.seq {
 			out = append(out, marks[k])
 			k++
@@ -858,8 +859,8 @@ func listNumbering(n ListNumbering, v Version) string {
 	return names[n]
 }
 
-// sortedNames returns the key and value pairs of a name tree's Names array
-// pairs in the order of their keys, byte by byte (ISO 32000-1, 7.9.6).
+// sortedNames returns pairs, the keys and values of a name tree's Names
+// array, in the order of their keys, byte by byte (ISO 32000-1, 7.9.6).
 func sortedNames(pairs ast.PdfArray) ast.PdfArray {
 	type entry struct {
 		key   string

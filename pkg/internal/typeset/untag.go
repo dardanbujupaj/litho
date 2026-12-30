@@ -164,7 +164,7 @@ func (w *docWriter) unmark(ctx context.Context, buf *bytes.Buffer, num int) erro
 	if err != nil {
 		return err
 	}
-	held, err := w.inflate(buf, data)
+	held, err := w.inflate(ctx, buf, data)
 	defer w.mem.Release(held)
 	if err != nil {
 		return err
@@ -197,7 +197,7 @@ func (w *docWriter) unmark(ctx context.Context, buf *bytes.Buffer, num int) erro
 // first, and returns what the budget holds for it, for the caller to
 // release: past [pageContentAllowance] each byte costs one, as when the
 // stream was written.
-func (w *docWriter) inflate(buf *bytes.Buffer, data []byte) (int64, error) {
+func (w *docWriter) inflate(ctx context.Context, buf *bytes.Buffer, data []byte) (int64, error) {
 	buf.Reset()
 	r, err := zlib.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -205,6 +205,9 @@ func (w *docWriter) inflate(buf *bytes.Buffer, data []byte) (int64, error) {
 	}
 	var held int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return held, err
+		}
 		_, err := io.CopyN(buf, r, pageContentAllowance)
 		if errors.Is(err, io.EOF) {
 			return held, nil
@@ -222,9 +225,10 @@ func (w *docWriter) inflate(buf *bytes.Buffer, data []byte) (int64, error) {
 }
 
 // withoutTags removes from data, a content stream [pageWriter] wrote, the
-// marked content [pageWriter.mark] opens and [pageWriter.endMark] closes:
-// the sequences with an MCID and the artifacts. The ActualText spans stay.
-// It works in place and returns what is left of data.
+// operators [pageWriter.mark] and [pageWriter.endMark] write: those that
+// open and close the sequences with an MCID and the artifacts. What the
+// sequences hold stays, as do the ActualText spans. It works in place and
+// returns what is left of data.
 //
 // The writer ends every operator with a line feed, and writes strings in
 // hexadecimal and names escaped, so a line holding a marked-content

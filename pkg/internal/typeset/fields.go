@@ -41,8 +41,8 @@ const (
 // the page alone painted.
 type Field struct {
 	Kind FieldKind
-	// Rect is the widget's rectangle in page coordinates, with a positive
-	// width and height.
+	// Rect is the widget's rectangle in page coordinates, its width and
+	// height each positive and at most 14400 points.
 	Rect Rect
 	// Name is the field's partial name (12.7.3.2). A period separates the
 	// levels of a qualified name, so one in Name is written as an
@@ -53,7 +53,8 @@ type Field struct {
 	Name string
 	// Description is the field's alternate name, /TU (12.7.3.1, Table
 	// 220), what a reader shows as its tooltip and a screen reader speaks
-	// (ISO 14289-1, 7.18.1). Empty, the name stands in.
+	// (ISO 14289-1, 7.18.1). Empty, the Alt of [Field.Parent] stands in,
+	// or the name when there is none.
 	Description string
 	// Value is the text of a text field, the selected option of a list box
 	// that selects one, or the text of a combo box, which is one of
@@ -157,10 +158,11 @@ func (v *validator) field(ctx context.Context, f *Field) error {
 			return err
 		}
 	}
-	for _, app := range [][]Fragment{f.Appearance, f.OffAppearance} {
-		if err := v.fragments(ctx, app, 0); err != nil {
-			return fmt.Errorf("appearance: %w", err)
-		}
+	if err := v.fragments(ctx, f.Appearance, 0); err != nil {
+		return fmt.Errorf("appearance: %w", err)
+	}
+	if err := v.fragments(ctx, f.OffAppearance, 0); err != nil {
+		return fmt.Errorf("off appearance: %w", err)
 	}
 	return v.parent(f.Parent)
 }
