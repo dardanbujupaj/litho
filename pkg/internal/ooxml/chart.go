@@ -486,7 +486,11 @@ func percentVal(e *Element, local string, def float64) float64 {
 
 // parseFloat parses a finite number, NaN otherwise.
 func parseFloat(s string) float64 {
-	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	s = strings.TrimSpace(s)
+	if s == "" { // an absent element or attribute: ParseFloat would allocate its error
+		return math.NaN()
+	}
+	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsInf(v, 0) {
 		return math.NaN()
 	}

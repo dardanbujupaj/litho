@@ -832,11 +832,14 @@ func (p *chartReader) readData(e *Element) chart.Data {
 // innermost first. It reports whether mc holds one.
 func (p *chartReader) readLevels(mc *Element, d *chart.Data) bool {
 	n := 0
+	// Looked up once: a search for each level is quadratic in the levels of
+	// a cache that states its count after them.
+	ptCount := mc.Child(NSChart, "ptCount")
 	for _, lvl := range mc.Kids() {
 		if !lvl.Is(NSChart, "lvl") {
 			continue
 		}
-		vals, _ := p.readCache(&Element{Space: NSChart, Local: "strCache", Children: append([]*Element{mc.Child(NSChart, "ptCount")}, lvl.Children...)}, d.Ref)
+		vals, _ := p.readCache(&Element{Space: NSChart, Local: "strCache", Children: append([]*Element{ptCount}, lvl.Children...)}, d.Ref)
 		if n++; n == 1 {
 			d.Values = vals
 		} else {

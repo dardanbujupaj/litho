@@ -439,9 +439,13 @@ func (x *chartExReader) levelData(lvl *Element, numeric bool, ref string) chart.
 		if i < 0 || int64(i) >= count {
 			continue
 		}
-		if v := parseFloat(pt.Text); numeric && !math.IsNaN(v) {
-			d.Values[i] = chart.Value{Kind: chart.Number, Number: v, Text: pt.Text}
-			continue
+		// Only a number level is parsed: a parse that fails allocates its
+		// error.
+		if numeric {
+			if v := parseFloat(pt.Text); !math.IsNaN(v) {
+				d.Values[i] = chart.Value{Kind: chart.Number, Number: v, Text: pt.Text}
+				continue
+			}
 		}
 		d.Values[i] = chart.Str(pt.Text)
 	}
