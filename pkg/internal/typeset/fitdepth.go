@@ -105,7 +105,7 @@ func (d *depthFitter) merged(g, in *Group) *Group {
 			d.lossy = true
 		}
 	}
-	c.Transform = multiply(inner, outer)
+	c.Transform = inner.Then(outer)
 	if g.Opacity > 0 && g.Opacity < 1 {
 		o := in.Opacity
 		if o == 0 {

@@ -131,8 +131,8 @@ type projection struct {
 // at returns where the point q, in coordinates m maps to the box's, lands
 // on the page.
 func (pr *projection) at(m typeset.Matrix, q typeset.Point) typeset.Point {
-	x, y := applyMatrix(m, q.X, q.Y)
-	lx, ly := pr.p.local(x, y)
+	q = m.Apply(q)
+	lx, ly := pr.p.local(q.X, q.Y)
 	px, py, _ := pr.p.place(lx, ly, pr.z)
 	return typeset.Point{X: px, Y: py}
 }
@@ -171,7 +171,7 @@ func (pr *projection) frags(frags []typeset.Fragment, m typeset.Matrix) []typese
 			if t == (typeset.Matrix{}) {
 				t = typeset.Identity
 			}
-			inner := mulMatrix(t, m)
+			inner := t.Then(m)
 			g := *v
 			g.Transform = typeset.Identity
 			g.Content = pr.frags(v.Content, inner)
@@ -209,8 +209,8 @@ func (pr *projection) reachable(ops []typeset.PathOp, m typeset.Matrix) []typese
 	for i, op := range ops {
 		out[i] = op
 		for k := range op.P {
-			x, y := applyMatrix(m, op.P[k].X, op.P[k].Y)
-			out[i].P[k] = typeset.Point{X: min(r.X+r.Width, max(r.X, x)), Y: min(r.Y+r.Height, max(r.Y, y))}
+			q := m.Apply(op.P[k])
+			out[i].P[k] = typeset.Point{X: min(r.X+r.Width, max(r.X, q.X)), Y: min(r.Y+r.Height, max(r.Y, q.Y))}
 		}
 	}
 	return out
@@ -306,12 +306,12 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 				a := pr.affineAt(m, c)
 				if f.Shading != nil {
 					sh := *f.Shading
-					sh.Transform = mulMatrix(orIdentity(sh.Transform), a)
+					sh.Transform = orIdentity(sh.Transform).Then(a)
 					f.Shading = &sh
 				}
 				if f.Tiling != nil {
 					tl := *f.Tiling
-					tl.Transform = mulMatrix(orIdentity(tl.Transform), a)
+					tl.Transform = orIdentity(tl.Transform).Then(a)
 					f.Tiling = &tl
 				}
 			}
@@ -405,8 +405,8 @@ func (pr *projection) image(v *typeset.Image, m typeset.Matrix) typeset.Fragment
 	for _, c := range [4][2]float64{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
 		q := corner(c[0], c[1])
 		got := pr.at(m, q)
-		x, y := applyMatrix(whole, q.X, q.Y)
-		strays = max(strays, detmath.Hypot(got.X-x, got.Y-y))
+		want := whole.Apply(q)
+		strays = max(strays, detmath.Hypot(got.X-want.X, got.Y-want.Y))
 	}
 	n := 1
 	if strays > meshTolerance {
@@ -442,8 +442,7 @@ func (pr *projection) image(v *typeset.Image, m typeset.Matrix) typeset.Fragment
 				if k == 0 {
 					kind = typeset.MoveTo
 				}
-				x, y := applyMatrix(inv, q.X, q.Y)
-				clip = append(clip, typeset.PathOp{Kind: kind, P: [3]typeset.Point{{X: x, Y: y}}})
+				clip = append(clip, typeset.PathOp{Kind: kind, P: [3]typeset.Point{inv.Apply(q)}})
 			}
 			clip = append(clip, typeset.PathOp{Kind: typeset.ClosePath})
 			piece := *v
@@ -480,25 +479,7 @@ func affineThrough(a, b, c, p, q, r typeset.Point) (typeset.Matrix, bool) {
 		return typeset.Matrix{}, false
 	}
 	dst := typeset.Matrix{A: q.X - p.X, B: q.Y - p.Y, C: r.X - p.X, D: r.Y - p.Y, E: p.X, F: p.Y}
-	return mulMatrix(inv, dst), true
-}
-
-// mulMatrix returns the map that applies a, then b, each product rounded
-// on its own so that every architecture computes the same matrix.
-func mulMatrix(a, b typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C),
-		B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C),
-		D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E,
-		F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
-	}
-}
-
-// applyMatrix returns m applied to (x, y).
-func applyMatrix(m typeset.Matrix, x, y float64) (float64, float64) {
-	return float64(m.A*x) + float64(m.C*y) + m.E, float64(m.B*x) + float64(m.D*y) + m.F
+	return inv.Then(dst), true
 }
 
 // invertMatrix returns the inverse of m, false when it has none.
@@ -532,7 +513,7 @@ func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
 	out := make([]typeset.PathOp, len(ops))
 	for i, op := range ops {
 		for k := range op.P {
-			op.P[k].X, op.P[k].Y = applyMatrix(m, op.P[k].X, op.P[k].Y)
+			op.P[k] = m.Apply(op.P[k])
 		}
 		out[i] = op
 	}

@@ -206,7 +206,7 @@ const maxScale = 1 << 40
 // world transform, then the page's mapping ([MS-EMF] 3.1.1.1). A
 // transform of an entry past [maxScale] is the identity.
 func (p *player) matrix() typeset.Matrix {
-	m := then(p.dc.world, p.pageToDevice())
+	m := p.dc.world.Then(p.pageToDevice())
 	if !boundedMatrix(m, maxScale) {
 		p.approximated("a transform out of range is not applied")
 		return typeset.Identity

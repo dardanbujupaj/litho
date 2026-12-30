@@ -58,7 +58,7 @@ func (p *pageWriter) measure(ctx context.Context, f Fragment) error {
 	if parent == nil {
 		return nil
 	}
-	t := multiply(Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}, p.ctm)
+	t := Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}.Then(p.ctm)
 	b := newBounds()
 	known := true
 	if v, ok := f.(*Text); ok {

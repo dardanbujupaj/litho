@@ -514,9 +514,9 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		case 1:
 			d.world = typeset.Identity
 		case 2:
-			d.world = then(m, d.world)
+			d.world = m.Then(d.world)
 		case 3:
-			d.world = then(d.world, m)
+			d.world = d.world.Then(m)
 		case 4:
 			d.world = m
 		}
@@ -967,7 +967,7 @@ func (p *player) blit(a blitArgs) {
 	// A negative extent mirrors the bitmap ([MS-EMF] 2.3.1.6): the image's
 	// unit square maps to dst corner to corner.
 	g := typeset.Matrix{A: n.w(), D: n.h(), E: n.x0, F: n.y0}
-	g = then(g, m)
+	g = g.Then(m)
 	if !finiteMatrix(g) {
 		return
 	}

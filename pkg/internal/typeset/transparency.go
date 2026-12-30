@@ -316,7 +316,7 @@ func (p *pageWriter) bounds(ctx context.Context, b *bounds, frags []Fragment, t 
 			if m == (Matrix{}) {
 				m = Identity
 			}
-			inner := multiply(m, t)
+			inner := m.Then(t)
 			gb := newBounds()
 			ok, err := p.bounds(ctx, &gb, v.Content, inner)
 			if err != nil {

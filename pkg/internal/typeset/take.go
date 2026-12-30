@@ -292,7 +292,7 @@ func (m *Measurer) add(b *bounds, frags []Fragment, t Matrix, depth int) {
 			if g == (Matrix{}) {
 				g = Identity
 			}
-			m.add(b, v.Content, multiply(g, t), depth+1)
+			m.add(b, v.Content, g.Then(t), depth+1)
 		}
 	}
 }
@@ -321,17 +321,5 @@ func (m *Measurer) text(b *bounds, v *Text, t Matrix) {
 		x := v.Origin.X + float64(g.X*hs)
 		y := v.Origin.Y + v.GlyphY(i)
 		b.box(t, x, y-ascent, x+float64(float64(w)/upem*v.Size*hs), y+descent)
-	}
-}
-
-// multiply returns the transform that applies a, then b.
-func multiply(a, b Matrix) Matrix {
-	return Matrix{
-		A: float64(a.A*b.A) + float64(a.B*b.C),
-		B: float64(a.A*b.B) + float64(a.B*b.D),
-		C: float64(a.C*b.A) + float64(a.D*b.C),
-		D: float64(a.C*b.B) + float64(a.D*b.D),
-		E: float64(a.E*b.A) + float64(a.F*b.C) + b.E,
-		F: float64(a.E*b.B) + float64(a.F*b.D) + b.F,
 	}
 }

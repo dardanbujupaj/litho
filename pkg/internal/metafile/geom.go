@@ -10,27 +10,8 @@ import (
 // pt is a point in logical or device units.
 type pt = typeset.Point
 
-// then returns the transform that applies m, then n: GDI's row-vector
-// product m·n ([MS-EMF] 2.2.28, XForm). Each product is rounded before
-// it is summed, so the result does not depend on the machine.
-func then(m, n typeset.Matrix) typeset.Matrix {
-	return typeset.Matrix{
-		A: float64(m.A*n.A) + float64(m.B*n.C),
-		B: float64(m.A*n.B) + float64(m.B*n.D),
-		C: float64(m.C*n.A) + float64(m.D*n.C),
-		D: float64(m.C*n.B) + float64(m.D*n.D),
-		E: float64(m.E*n.A) + float64(m.F*n.C) + n.E,
-		F: float64(m.E*n.B) + float64(m.F*n.D) + n.F,
-	}
-}
-
 // apply maps p through m.
-func apply(m typeset.Matrix, p pt) pt {
-	return pt{
-		X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E,
-		Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F,
-	}
-}
+func apply(m typeset.Matrix, p pt) pt { return m.Apply(p) }
 
 // vec maps the vector v through the linear part of m.
 func vec(m typeset.Matrix, v pt) pt {

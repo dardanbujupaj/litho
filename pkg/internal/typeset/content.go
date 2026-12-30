@@ -987,13 +987,13 @@ func (p *pageWriter) group(ctx context.Context, g *Group, opacity float64) error
 		// it still cannot hold under a scale of their own.
 		p.operator("cm", m.A, m.B, m.C, m.D, 0, 0)
 		p.off = Point{X: (float64(m.D*e) - float64(m.C*f)) / det, Y: (float64(m.A*f) - float64(m.B*e)) / det}
-		p.ctm = multiply(Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D)}, p.ctm)
-		p.local = multiply(Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D)}, p.local)
+		p.ctm = Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D)}.Then(p.ctm)
+		p.local = Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D)}.Then(p.local)
 	default:
 		p.operator("cm", m.A, m.B, m.C, m.D, e, f)
 		p.off = Point{}
-		p.ctm = multiply(Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D), E: round(e), F: round(f)}, p.ctm)
-		p.local = multiply(Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D), E: round(e), F: round(f)}, p.local)
+		p.ctm = Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D), E: round(e), F: round(f)}.Then(p.ctm)
+		p.local = Matrix{A: round(m.A), B: round(m.B), C: round(m.C), D: round(m.D), E: round(e), F: round(f)}.Then(p.local)
 	}
 	if g.Clip != nil {
 		if err := p.clip(ctx, g.Clip); err != nil {

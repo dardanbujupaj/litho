@@ -33,7 +33,7 @@ const patternCost = 3 << 10
 // pattern paints at the opacity of the fill (11.6.7).
 func (p *pageWriter) tilingFill(ctx context.Context, pa *Path, opacity float64) error {
 	t := pa.Fill.Tiling
-	m := multiply(multiply(tilingMatrix(t), Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}), p.local)
+	m := tilingMatrix(t).Then(Matrix{A: 1, D: 1, E: p.off.X, F: p.off.Y}).Then(p.local)
 	ref, err := p.tilingPattern(ctx, t, m)
 	if err != nil {
 		return err

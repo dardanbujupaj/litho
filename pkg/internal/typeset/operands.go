@@ -63,7 +63,7 @@ func (p *pageWriter) fitted(k float64, parent *StructElem, order int, draw func(
 	p.alpha = append(p.alpha, p.currentAlpha())
 	saved, savedLocal := p.off, p.local
 	p.off = Point{}
-	p.local = multiply(Matrix{A: k, D: k}, p.local)
+	p.local = Matrix{A: k, D: k}.Then(p.local)
 	err := draw()
 	p.off, p.local = saved, savedLocal
 	p.buf.WriteString("Q\n")
