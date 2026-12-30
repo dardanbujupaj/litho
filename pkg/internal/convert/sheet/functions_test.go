@@ -780,6 +780,19 @@ func TestFunctions_TextsThatAreNoNumbers(t *testing.T) {
 	}
 }
 
+// TestFunctions_AfterUnknownNames computes a function first called after more
+// unknown ones than the evaluator keeps.
+func TestFunctions_AfterUnknownNames(t *testing.T) {
+	formulas := make([]string, 0, maxKeptFunctions+2)
+	for i := range maxKeptFunctions + 1 {
+		formulas = append(formulas, fmt.Sprintf("MADE.UP%d(1)", i))
+	}
+	got := computedFunctions(t, functionsDoc(append(formulas, `LEN("four")`)...))
+	if last := got[len(got)-1]; last != "4" {
+		t.Errorf("LEN after %d unknown functions gives %s, want 4", len(formulas), last)
+	}
+}
+
 // TestFunctions_NoFiniteCell reads a cell whose number is not one as an error,
 // which the functions that sort, count and convert numbers pass on.
 func TestFunctions_NoFiniteCell(t *testing.T) {

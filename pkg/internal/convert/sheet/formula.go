@@ -1707,18 +1707,21 @@ func (p *fparser) apply(fn string, args []fval, omitted bool) (fval, bool) {
 // function returns what [functionOf] does, kept for the next call.
 func (e *formulaEval) function(fn string) function {
 	f, ok := e.functions[fn]
-	if !ok && len(e.functions) < maxKeptFunctions {
+	if ok {
+		return f
+	}
+	f = functionOf(fn)
+	if len(e.functions) < maxKeptFunctions {
 		if e.functions == nil {
 			e.functions = map[string]function{}
 		}
-		f = functionOf(fn)
 		e.functions[fn] = f
 	}
 	return f
 }
 
 // maxKeptFunctions caps the names [formulaEval.function] keeps, more than the
-// functions there are: past them no other name is a function.
+// functions there are: a name past them is looked up at each call.
 const maxKeptFunctions = 1 << 10
 
 // logical computes AND, OR or XOR of args (ECMA-376 Part 1, 18.17.7, AND and
