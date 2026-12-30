@@ -206,7 +206,7 @@ func (s *section) readPage(e *ooxml.Element) {
 		}
 	}
 	if m := e.Child(w, "pgMar"); m != nil {
-		for side, name := range map[css.Side]string{css.Top: "top", css.Right: "right", css.Bottom: "bottom", css.Left: "left"} {
+		for side, name := range sideNames {
 			if v, ok := ooxml.Twips(attrOr(m, name)); ok {
 				s.margin[side] = v
 			}
@@ -598,7 +598,7 @@ func (d *document) pageFrame(b *ooxml.Element, s *section) *layout.PageFrame {
 	st := css.Initial()
 	drawn, art, shadow := false, false, false
 	var space [4]float64
-	for side, name := range map[css.Side]string{css.Top: "top", css.Right: "right", css.Bottom: "bottom", css.Left: "left"} {
+	for side, name := range sideNames {
 		e := b.Child(w, name)
 		if e == nil {
 			switch name {
@@ -623,7 +623,7 @@ func (d *document) pageFrame(b *ooxml.Element, s *section) *layout.PageFrame {
 		strokeBorders(st)
 		space[side] = bs.space
 		drawn = true
-		if side == css.Right || side == css.Bottom {
+		if name == "right" || name == "bottom" {
 			v, ok := e.Attr("shadow")
 			shadow = shadow || ok && ooxml.OnOff(v, true)
 		}

@@ -1,5 +1,7 @@
 package docx
 
+import "github.com/gotenberg/litho/pkg/internal/css"
+
 // condOrder ranks the conditional formats of a table style in the order
 // Word lays them over each other, each later one over the earlier
 // (MS-OI29500, note a on 17.7.6.6): the whole table, the row bands, the
@@ -43,12 +45,13 @@ type condRegion struct {
 // row, the column bands a first column (17.7.6.5, 17.7.6.7). A corner
 // applies only where both its row and its column are on (MS-OI29500, note
 // b on 17.4.55).
-func condRegions(look tableLook, rowBand, colBand int, at condPlace) []condRegion {
+func condRegions(look tableLook, rowBand, colBand int, at condPlace) cellRegions {
 	first, last := at.row == 0, at.row == at.nrows-1
 	firstCol, lastCol := at.col == 0, at.col+at.span >= at.ncols
-	var out []condRegion
+	var out cellRegions
 	add := func(typ string, top, bottom, left, right bool) {
-		out = append(out, condRegion{typ, top, bottom, left, right})
+		out.at[out.n] = condRegion{typ, top, bottom, left, right}
+		out.n++
 	}
 	add("wholeTable", first, last, firstCol, lastCol)
 	if !look.noHBand && rowBand > 0 {
@@ -89,24 +92,92 @@ func condRegions(look tableLook, rowBand, colBand int, at condPlace) []condRegio
 	return out
 }
 
-// rowCondTypes returns, in [condOrder], the conditional formats any cell
-// of a row applies: Word sets the vAlign, tcMar and noWrap of a format on
-// whole rows, even one of a column or a corner (MS-OI29500, note a on
-// 17.7.6.8).
-func rowCondTypes(look tableLook, rowBand, colBand, row, nrows int, cells []*cellRef, ncols int) []string {
-	on := map[string]bool{}
-	for _, c := range cells {
-		if c.col >= ncols {
-			break
+// maxRegions is the most conditional formats a cell takes: the whole table, a
+// band each way, the four edges and the four corners.
+const maxRegions = 11
+
+// cellRegions are the conditional formats of a cell, in [condOrder].
+type cellRegions struct {
+	n  int
+	at [maxRegions]condRegion
+}
+
+// all returns the formats of r.
+func (r *cellRegions) all() []condRegion { return r.at[:r.n] }
+
+// tableFormat is what the style of a table gives its cells: the properties of
+// all of them, with the table's own borders and shading, and the conditional
+// formats.
+type tableFormat struct {
+	base  cellFormat
+	conds map[string]*condFormat
+	// made holds the format of the cells of each set of regions: a table has
+	// a few, however many its cells.
+	made map[cellRegions]*cellFormat
+}
+
+// cellFormat is the format a table gives a cell before the cell's row and the
+// cell itself: nothing writes to it once made.
+type cellFormat struct {
+	cell    cellProps
+	cond    cond
+	borders map[string]*borderSpec
+	shading *css.Color
+}
+
+// of returns the format of the cells of the regions r: each conditional
+// format laid over the ones before, but its vAlign, tcMar and noWrap, which
+// are the row's ([tableFormat.row]).
+func (f *tableFormat) of(r *cellRegions) *cellFormat {
+	if cf := f.made[*r]; cf != nil {
+		return cf
+	}
+	out := f.base
+	for _, region := range r.all() {
+		cf := f.conds[region.typ]
+		if cf == nil {
+			continue
 		}
-		for _, r := range condRegions(look, rowBand, colBand, condPlace{row, nrows, c.col, min(c.span, ncols-c.col), ncols}) {
+		if cf.tc != nil {
+			own := *cf.tc
+			own.borders = regionBorders(cf.tc.borders, region)
+			own.vAlign, own.margins, own.noWrap = nil, nil, nil
+			out.cell = out.cell.merge(&own)
+		}
+		out.cond.ppr = out.cond.ppr.merge(cf.ppr)
+		out.cond.rpr = out.cond.rpr.merge(cf.rpr)
+		if cf.tbl != nil {
+			out.borders = mergeBorders(out.borders, cf.tbl.borders)
+			if cf.tbl.shading != nil {
+				out.shading = cf.tbl.shading
+			}
+		}
+	}
+	if f.made == nil {
+		f.made = map[cellRegions]*cellFormat{}
+	}
+	f.made[*r] = &out
+	return &out
+}
+
+// row returns the vAlign, tcMar and noWrap the conditional formats of any
+// cell of a row give all its cells, later ones of [condOrder] over earlier
+// ones: Word sets them on whole rows, even those of a column or a corner
+// (MS-OI29500, note a on 17.7.6.8).
+func (f *tableFormat) row(cells []cellRegions) cellProps {
+	var out cellProps
+	if len(f.conds) == 0 {
+		return out
+	}
+	on := map[string]bool{}
+	for i := range cells {
+		for _, r := range cells[i].all() {
 			on[r.typ] = true
 		}
 	}
-	var out []string
 	for _, typ := range condOrder {
-		if on[typ] {
-			out = append(out, typ)
+		if cf := f.conds[typ]; on[typ] && cf != nil && cf.tc != nil {
+			out = out.merge(&cellProps{vAlign: cf.tc.vAlign, margins: cf.tc.margins, noWrap: cf.tc.noWrap})
 		}
 	}
 	return out

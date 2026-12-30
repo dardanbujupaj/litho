@@ -219,3 +219,27 @@ func countSections(secs []*section, page, total int) (owner *section, number, co
 	}
 	return secs[last], number, max(end-first+1, 1)
 }
+
+// TestTableFormat_Shared makes the format of the inner cells of a table once,
+// and gives a row the alignment any of its cells' formats set.
+func TestTableFormat_Shared(t *testing.T) {
+	t.Parallel()
+	center := "center"
+	f := tableFormat{conds: map[string]*condFormat{"firstCol": {tc: &cellProps{vAlign: &center}}}}
+	look := tableLook{firstCol: true}
+	for row := range 50 {
+		var cells []cellRegions
+		for col := range 20 {
+			cells = append(cells, condRegions(look, 0, 0, condPlace{row, 50, col, 1, 20}))
+			if cf := f.of(&cells[col]); cf.cell.vAlign != nil {
+				t.Errorf("cell %d,%d takes the alignment of its row's formats", row, col)
+			}
+		}
+		if got := f.row(cells); got.vAlign == nil || *got.vAlign != center {
+			t.Errorf("row %d: alignment %v, want its first column's", row, got.vAlign)
+		}
+	}
+	if len(f.made) != 9 {
+		t.Errorf("%d formats made, want those of the corners, the edges and the inside", len(f.made))
+	}
+}

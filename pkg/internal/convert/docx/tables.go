@@ -605,8 +605,7 @@ func rowCells(r *ooxml.Element, depth int) []*ooxml.Element {
 func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	direct := d.parseTableProps(t.Child(w, "tblPr"))
 	style := d.styles.tableStyle(direct.style)
-	tp, styleCell, conds := style.table.tbl, style.table.tc, style.table.cond
-	stylePara, styleRun := style.ppr, style.rpr
+	tp := style.table.tbl
 	styleShading := tp.shading
 	tp = tp.merge(direct)
 	tp.shading = cellsShading(&tp, direct, styleShading)
@@ -847,6 +846,11 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	if tp.colBand != nil {
 		colBand = *tp.colBand
 	}
+	format := tableFormat{
+		base:  cellFormat{cell: style.table.tc, cond: cond{ppr: style.ppr, rpr: style.rpr}, borders: tp.borders, shading: tp.shading},
+		conds: style.table.cond,
+	}
+	var regions []cellRegions
 	// open maps a grid column to the cell a vertical merge continues.
 	open := make([]*cellRef, ncols)
 	var header, body []*layout.Node
@@ -874,7 +878,11 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 		if b := min(row.props.gridBefore, ncols); b > 0 {
 			rn.Children = append(rn.Children, d.skippedCells(b))
 		}
-		rowTypes := rowCondTypes(look, rowBand, colBand, ri, nrows, row.cells, ncols)
+		regions = regions[:0]
+		for _, c := range row.cells {
+			regions = append(regions, condRegions(look, rowBand, colBand, condPlace{ri, nrows, c.col, c.span, ncols}))
+		}
+		rowFormat := format.row(regions)
 		for ci, c := range row.cells {
 			if d.err != nil || d.stop(d.ctx.Err()) {
 				return nil
@@ -886,42 +894,13 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 					continue
 				}
 			}
-			regions := condRegions(look, rowBand, colBand, condPlace{ri, nrows, c.col, span, ncols})
-			cp := styleCell
-			cc := &cond{ppr: stylePara, rpr: styleRun}
-			tblBorders := tp.borders
-			shading := tp.shading
-			for _, r := range regions {
-				cf := conds[r.typ]
-				if cf == nil {
-					continue
-				}
-				if cf.tc != nil {
-					own := *cf.tc
-					own.borders = regionBorders(cf.tc.borders, r)
-					own.vAlign, own.margins, own.noWrap = nil, nil, nil
-					cp = cp.merge(&own)
-				}
-				cc.ppr = cc.ppr.merge(cf.ppr)
-				cc.rpr = cc.rpr.merge(cf.rpr)
-				if cf.tbl != nil {
-					tblBorders = mergeBorders(tblBorders, cf.tbl.borders)
-					if cf.tbl.shading != nil {
-						shading = cf.tbl.shading
-					}
-				}
-			}
+			cf := format.of(&regions[ci])
 			// A row's table property exceptions override the table's
 			// borders for its cells (ECMA-376 Part 1, 17.4.61 tblPrEx).
-			tblBorders = mergeBorders(tblBorders, row.props.borders)
-			for _, typ := range rowTypes {
-				if cf := conds[typ]; cf != nil && cf.tc != nil {
-					cp = cp.merge(&cellProps{vAlign: cf.tc.vAlign, margins: cf.tc.margins, noWrap: cf.tc.noWrap})
-				}
-			}
-			cp = cp.merge(&c.props)
+			tblBorders := mergeBorders(cf.borders, row.props.borders)
+			cp := cf.cell.merge(&rowFormat).merge(&c.props)
 			first, last := ri == 0, ri == nrows-1
-			cv := d.cellOf(cp, cellMar, tblBorders, shading, cellPlace{first, last, c.col == 0, c.col+span >= ncols, spaced})
+			cv := d.cellOf(cp, cellMar, tblBorders, cf.shading, cellPlace{first, last, c.col == 0, c.col+span >= ncols, spaced})
 			cst := &cv
 			if ci == 0 && row.props.gridBefore > 0 {
 				cst.Border[css.Left] = css.Border{}
@@ -945,7 +924,7 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 			if cp.textDir != "" {
 				d.vertical = cellTextDirection(cp.textDir) != ""
 			}
-			bs := d.blocks(s, cc, c.xml, depth+cellLevels)
+			bs := d.blocks(s, &cf.cond, c.xml, depth+cellLevels)
 			d.vertical = vertical
 			if last && !floating && len(bs) > 0 && keptWithNext(bs[0]) {
 				keepsNext = true
@@ -1622,7 +1601,7 @@ func (d *document) cellOf(cp cellProps, tableMar map[string]float64, tb map[stri
 	st := &sv
 	st.Display = css.TableCell
 	st.LineHeight = css.Dimension{Kind: css.Normal}
-	for side, name := range map[css.Side]string{css.Top: "top", css.Right: "right", css.Bottom: "bottom", css.Left: "left"} {
+	for side, name := range sideNames {
 		v := tableMar[name]
 		if m, ok := cp.margins[name]; ok {
 			v = m
