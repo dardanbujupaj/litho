@@ -48,16 +48,16 @@ func OCVisible(ctx context.Context, doc *Document, oc ast.PdfObject) bool {
 // content groups and membership dictionaries to their visibility
 // ([OCVisible]), which a content walker reads when BDC marks content /OC
 // (ISO 32000-1, 8.11.3.2). An entry of another type is left out: the
-// content it marks is shown.
+// content it marks is shown. It returns nil for resources without /Properties.
 func PropertiesOCs(ctx context.Context, doc *Document, resources ast.PdfDict) map[string]bool {
-	out := make(map[string]bool)
 	props, err := ResolveDict(ctx, doc, resources["Properties"])
 	if err != nil {
 		doc.Logger.Debug("resolving resource /Properties", slog.Any("err", err))
 	}
-	if props == nil {
-		return out
+	if len(props) == 0 {
+		return nil
 	}
+	out := make(map[string]bool, len(props))
 	for k, v := range props {
 		dict, err := ResolveDict(ctx, doc, v)
 		if err != nil {
