@@ -39,8 +39,9 @@ const faultyFormula = "** Expression is faulty **"
 // without a formula: Writer leaves such a cell's text as it stands rather
 // than show a 0. A cell's table:formula is computed again, as Writer
 // computes it on load ([builder.tableFormula]): its one paragraph shows
-// the result in the cell's data style, else as [writerGeneral] does,
-// whatever its value type, and a formula Writer fails on shows Writer's
+// the result in the cell's data style, else, and for a style the
+// document does not hold, as [writerGeneral] does, whatever its value
+// type, and a formula Writer fails on shows Writer's
 // error text; the reference <?>, which Writer writes for a cell a deleted
 // row or column took away, is one. A formula litho does not compute
 // shows the stored value. A data style of no language formats in the
@@ -89,7 +90,7 @@ func (b *builder) cellValueText(t, c *odf.Element) (string, bool) {
 			}
 			loc := office.FieldLocale(b.locale, "")
 			style := b.cellDataStyle(c.A(odf.NSTable, "style-name"))
-			if style == "" || b.generalStyle(style) {
+			if style == "" || b.generalStyle(style) || b.data.Element(b.scope, style) == nil {
 				dec, _ := numfmt.Separators(loc)
 				return writerGeneral(r.v, dec), true
 			}
