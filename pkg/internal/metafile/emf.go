@@ -707,6 +707,10 @@ func logFontW(r *rec, off int) *font {
 	return f
 }
 
+// maxDashEntries is the most lengths the style array of a pen holds: GDI's
+// ExtCreatePen makes no pen of more.
+const maxDashEntries = 16
+
 // extCreatePen reads an EMR_EXTCREATEPEN record ([MS-EMF] 2.3.7.9).
 func (p *player) extCreatePen(r *rec) {
 	i := r.u32(8)
@@ -725,8 +729,12 @@ func (p *player) extCreatePen(r *rec) {
 	default:
 		p.approximated("a pen of a bitmap pattern is drawn in one colour")
 	}
-	if style&psStyleMask == psUserStyle && nEntries > 0 && uint64(nEntries)*4 <= uint64(len(r.b)) {
-		for k := range int(nEntries) { // fits int: at most len(r.b)/4, checked above
+	switch {
+	case style&psStyleMask != psUserStyle:
+	case nEntries > maxDashEntries:
+		p.approximated(fmt.Sprintf("a pen of more than %d dashes and gaps is drawn solid", maxDashEntries))
+	default:
+		for k := range int(nEntries) { // fits int: at most maxDashEntries
 			pn.dash = append(pn.dash, float64(r.u32(52+4*k)))
 		}
 		if r.bad {
