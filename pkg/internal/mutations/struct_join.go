@@ -379,14 +379,18 @@ func (t *structOutput) renameEntries(ctx context.Context, s *structSource, elem 
 
 // renameHeaders renames the identifiers each attribute object of an element's
 // /A lists in /Headers. /A holds one attribute object or an array of them
-// interleaved with revision numbers (ISO 32000-1, 14.7.5); one written as an
-// object of its own is renamed once, however many elements share it.
+// interleaved with revision numbers (ISO 32000-1, 14.7.5). An attribute
+// object, an array of them or a /Headers array written as an object of its own
+// is renamed once, however many elements share it.
 func (t *structOutput) renameHeaders(ctx context.Context, s *structSource, aObj ast.PdfObject, attrs map[int]bool) {
 	var objs ast.PdfArray
 	switch v := t.resolve(ctx, aObj).(type) {
 	case ast.PdfDict:
 		objs = ast.PdfArray{aObj}
 	case ast.PdfArray:
+		if document.VisitedBefore(aObj, attrs) {
+			return
+		}
 		objs = v
 	}
 	for _, obj := range objs {
@@ -406,6 +410,12 @@ func (t *structOutput) renameHeaders(ctx context.Context, s *structSource, aObj 
 		if !isArray {
 			continue
 		}
+		ref, shared := attr["Headers"].(ast.PdfIndirectRef)
+		if _, own := t.alloc.Pending()[ref.ObjectNum]; !own {
+			shared = false
+		} else if document.VisitedBefore(ref, attrs) {
+			continue
+		}
 		out := slices.Clone(headers)
 		for i, entry := range out {
 			if id, isString := t.resolve(ctx, entry).(ast.PdfString); isString {
@@ -414,6 +424,10 @@ func (t *structOutput) renameHeaders(ctx context.Context, s *structSource, aObj 
 				}
 			}
 		}
-		attr["Headers"] = out
+		if shared {
+			t.alloc.AllocAt(ref.ObjectNum, out)
+		} else {
+			attr["Headers"] = out
+		}
 	}
 }

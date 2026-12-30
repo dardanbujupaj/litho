@@ -15,8 +15,8 @@ import (
 
 // sharedArrayPDF builds a tagged document of two pages, objects 3 and 4, whose
 // n elements, objects 7 and up, sit on each in turn and lead to the array at
-// object 6: as their /Ref, or as the /ParentTree entry of one of the
-// annotations page 1 lists.
+// object 6: as their /Ref, as their attributes, as the /Headers of those, or as
+// the /ParentTree entry of one of the annotations page 1 lists.
 func sharedArrayPDF(n int, shares string) []byte {
 	var refs, nums, annots strings.Builder
 	for i := range n {
@@ -28,6 +28,10 @@ func sharedArrayPDF(n int, shares string) []byte {
 	switch shares {
 	case "ref":
 		entry, root = "/Ref 6 0 R", "/ParentTree << /Nums [0 6 0 R 1 6 0 R] >>"
+	case "attributes":
+		array, entry = strings.Repeat("<< /O /Table /Headers [(e1)] >> ", n), "/A 6 0 R"
+	case "headers":
+		array, entry = strings.Repeat("(e1) ", n), "/A << /O /Table /Headers 6 0 R >>"
 	case "parent tree":
 		root = "/ParentTree << /Nums [" + nums.String() + "] >>"
 		page = "/Annots [" + annots.String() + "]"
@@ -88,6 +92,7 @@ func TestSharedArrays_ReadOnce(t *testing.T) {
 	for _, tt := range []struct{ shares, op string }{
 		{"ref", "delete"}, {"ref", "merge"},
 		{"parent tree", "delete"}, {"parent tree", "split"}, {"parent tree", "merge"},
+		{"attributes", "merge"}, {"headers", "merge"},
 	} {
 		t.Run(tt.shares+", "+tt.op, func(t *testing.T) {
 			data := sharedArrayPDF(n, tt.shares)
@@ -162,6 +167,32 @@ func TestSharedArrays_PrunedInPlace(t *testing.T) {
 	}
 	if tree, has := dict(5)["ParentTree"].(ast.PdfDict); has && len(tree["Nums"].(ast.PdfArray)) > 0 {
 		t.Errorf("/ParentTree %v, want no key", tree)
+	}
+}
+
+// TestSharedArrays_RenamedOnce pins that the identifiers of attributes several
+// elements share are renamed once: renamed again, one takes the name another
+// identifier was given.
+func TestSharedArrays_RenamedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	doc, alloc := newMutationDoc(t, sharedArrayPDF(1, ""))
+	out := emptyStructOutput(alloc, "")
+	out.target = doc
+	s := &structSource{idRenames: map[string]string{"a": "b", "b": "c"}}
+	headers := alloc.Alloc(ast.PdfArray{ast.PdfString("a")})
+	attr := ast.PdfDict{"Headers": ast.PdfArray{ast.PdfString("a")}}
+	shared := alloc.Alloc(ast.PdfArray{attr, ast.PdfDict{"Headers": headers}, ast.PdfDict{"Headers": headers}})
+	done := make(map[int]bool)
+	for range 2 {
+		out.renameHeaders(ctx, s, shared, done)
+	}
+	want := fmt.Sprint(ast.PdfArray{ast.PdfString("b")})
+	if got := fmt.Sprint(attr["Headers"]); got != want {
+		t.Errorf("direct /Headers %s, want %s", got, want)
+	}
+	if got := fmt.Sprint(alloc.Pending()[headers.ObjectNum]); got != want {
+		t.Errorf("shared /Headers %s, want %s", got, want)
 	}
 }
 
