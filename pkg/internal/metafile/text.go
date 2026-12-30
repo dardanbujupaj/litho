@@ -88,7 +88,7 @@ func byteRun(s []byte, charset uint8, dx []float64) textRun {
 	dec := enc.NewDecoder()
 	for i := 0; i < len(s); {
 		n := 1
-		if multiByte(charset) && s[i] >= 0x80 && i+1 < len(s) {
+		if leadByte(charset, s[i]) && i+1 < len(s) {
 			n = 2
 		}
 		out, err := dec.Bytes(s[i : i+n])
@@ -105,12 +105,16 @@ func byteRun(s []byte, charset uint8, dx []float64) textRun {
 	return t
 }
 
-// multiByte reports whether a character set codes characters in one or
-// two bytes, a lead byte at 0x80 or above starting a pair.
-func multiByte(charset uint8) bool {
+// leadByte reports whether b starts a character of two bytes in a character
+// set: in Shift JIS the bytes 0xA1 to 0xDF are katakana of one byte each, in
+// the other sets of the East every byte but 0x80 and 0xFF starts a pair past
+// ASCII.
+func leadByte(charset uint8, b byte) bool {
 	switch charset {
-	case 128, 129, 130, 134, 136:
-		return true
+	case 128:
+		return b >= 0x81 && b <= 0x9F || b >= 0xE0 && b <= 0xFC
+	case 129, 130, 134, 136:
+		return b >= 0x81 && b <= 0xFE
 	}
 	return false
 }
