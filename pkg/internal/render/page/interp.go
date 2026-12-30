@@ -155,6 +155,9 @@ type renderer struct {
 	// group, and spotTables gives its process inks ([renderer.spotPaint]).
 	spots      []ast.PdfName
 	spotTables []blend.SpotTable
+	// releaseSpots gives back what those planes hold in the process's memory, nil
+	// without them.
+	releaseSpots func()
 	// noTransfer leaves every transfer function out ([Options.NoTransfer]).
 	noTransfer bool
 	// defaultBPC reads every colour under /Default black point compensation

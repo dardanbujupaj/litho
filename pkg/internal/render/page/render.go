@@ -582,6 +582,11 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		return nil, report, fmt.Errorf("%w: %w", ErrTooLarge, err)
 	}
 	r.groups = []frame{{group: root, direct: root.Direct()}}
+	defer func() {
+		if r.releaseSpots != nil {
+			r.releaseSpots()
+		}
+	}()
 	if err := r.run(ops, pg.DrawResources, g.Matrix, 0); err != nil {
 		return nil, report, err
 	}

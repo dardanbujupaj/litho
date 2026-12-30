@@ -8,6 +8,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
 )
 
@@ -258,6 +259,14 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 		}
 		tables[k] = t
 	}
+	if !g.HasSpots() {
+		_, release, err := limits.HoldImage(r.ctx, int64(g.Bounds().Dx()), int64(g.Bounds().Dy()), spotPixelBytes)
+		if err != nil {
+			// The context ended, and the render with it.
+			return in, ink, 0, false
+		}
+		r.releaseSpots = release
+	}
 	if err := g.EnableSpots(r.budget); err != nil {
 		r.doc.Logger.Debug("render: spot colorant planes", slog.Any("err", err))
 		return in, ink, 0, false
@@ -337,3 +346,7 @@ func (r *renderer) spotTable(s *scope, c graphics.Color, i, n int) (blend.SpotTa
 func (r *renderer) compositeSpots(root *blend.Group) error {
 	return root.CompositeSpots(r.ctx, r.spotTables)
 }
+
+// spotPixelBytes is what a pixel of the spot colorant planes takes: a float32 for
+// each and one for the plane's alpha.
+const spotPixelBytes = (blend.MaxSpots + 1) * 4
