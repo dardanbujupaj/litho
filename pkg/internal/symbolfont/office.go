@@ -1,7 +1,5 @@
 package symbolfont
 
-import "strings"
-
 // OfficeAdvance returns the advance, in ems, of the glyph of code in the
 // symbol font family as Microsoft Office draws it, from the fonts Windows
 // ships (Wingdings, Wingdings 2, Wingdings 3, Symbol and Webdings): code
@@ -11,17 +9,15 @@ import "strings"
 // gives the glyph this advance to set what follows it where Office sets
 // it.
 func OfficeAdvance(family string, code rune) (float64, bool) {
-	t, ok := officeAdvances[strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "")]
+	t, ok := officeAdvances[familyKey(family)]
 	if !ok {
 		return 0, false
 	}
-	if code >= 0xf020 && code <= 0xf0ff {
-		code -= 0xf000
-	}
-	if code < 0x20 || code > 0xff || t[code-0x20] == 0 {
+	c := symbolCode(code)
+	if c < 0 || t[c-0x20] == 0 {
 		return 0, false
 	}
-	return float64(t[code-0x20]) / 1000, true
+	return float64(t[c-0x20]) / 1000, true
 }
 
 // A Glyph is how a glyph of OpenSymbol is drawn to look as the one Office
@@ -40,10 +36,7 @@ type Glyph struct {
 // OpenSymbol draws at Office's size and place already or that is not
 // measured.
 func OfficeGlyph(family string, code rune) (Glyph, bool) {
-	if code >= 0xf020 && code <= 0xf0ff {
-		code -= 0xf000
-	}
-	g, ok := officeGlyphs[strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "")][code]
+	g, ok := officeGlyphs[familyKey(family)][symbolCode(code)]
 	return g, ok
 }
 
@@ -94,7 +87,7 @@ var officeGlyphs = map[string]map[rune]Glyph{
 //     A Wingdings label at the text's size, and the label's descent,
 //     add nothing.
 func OfficeLine(family string) (ascent, descent float32, ok bool) {
-	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "") {
+	switch familyKey(family) {
 	case "symbol":
 		return 1.005, 0.22, true
 	case "wingdings":

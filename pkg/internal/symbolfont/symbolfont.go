@@ -29,7 +29,7 @@ func Recode(c string, fams []string) (draw, txt string, out []string) {
 	star := false
 	var table *[224]rune
 	for _, f := range fams {
-		name := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(f)), " ", "")
+		name := familyKey(f)
 		switch name {
 		case "starsymbol", "opensymbol":
 			star = true
@@ -38,22 +38,19 @@ func Recode(c string, fams []string) (draw, txt string, out []string) {
 			table = t
 		}
 	}
-	code := r[0]
-	if code >= 0xf020 && code <= 0xf0ff {
-		code -= 0xf000
-	}
+	b := symbolCode(r[0])
 	switch {
 	case star:
 		return c, c, []string{"OpenSymbol"}
 	case table == nil:
 		return c, c, fams
-	case code >= 0x20 && code <= 0xff:
-		to := table[code-0x20]
+	case b >= 0:
+		to := table[b-0x20]
 		if to == 0 {
 			to = 0xe12c
 		}
-		return string(to), string(0xf000 + code), append([]string{"OpenSymbol"}, fams...)
-	case code < 0x20:
+		return string(to), string(0xf000 + b), append([]string{"OpenSymbol"}, fams...)
+	case r[0] < 0x20:
 		return "•", "•", []string{"OpenSymbol"}
 	}
 	return c, c, append([]string{"OpenSymbol"}, fams...)
@@ -118,7 +115,7 @@ func Draw(s, family string, rule Rule, covers func(fam string, aliases bool, r r
 		var b strings.Builder
 		clone := true
 		for _, r := range s {
-			c := code(r)
+			c := symbolCode(r)
 			if c < 0 {
 				c = r
 			}
@@ -135,7 +132,7 @@ func Draw(s, family string, rule Rule, covers func(fam string, aliases bool, r r
 	var b strings.Builder
 	recoded, others := false, false
 	for _, r := range s {
-		if code(r) < 0 {
+		if symbolCode(r) < 0 {
 			b.WriteRune(r)
 			continue
 		}
@@ -161,9 +158,9 @@ func Draw(s, family string, rule Rule, covers func(fam string, aliases bool, r r
 	return b.String(), []string{"OpenSymbol"}, true
 }
 
-// code returns the code r stands for in a symbol font, a byte from 0x20
-// to 0xFF, -1 for a character that is no code.
-func code(r rune) rune {
+// symbolCode returns the code r stands for in a symbol font, a byte from
+// 0x20 to 0xFF, -1 for a character that is no code.
+func symbolCode(r rune) rune {
 	if r >= 0xf020 && r <= 0xf0ff {
 		r -= 0xf000
 	}
@@ -171,4 +168,10 @@ func code(r rune) rune {
 		return -1
 	}
 	return r
+}
+
+// familyKey returns the name the package knows the family by: lower case,
+// trimmed and without spaces.
+func familyKey(family string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "")
 }

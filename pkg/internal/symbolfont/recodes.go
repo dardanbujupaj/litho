@@ -1,12 +1,10 @@
 package symbolfont
 
-import "strings"
-
 // Recodes reports whether family is a symbol font whose codes [Recode]
 // recodes through LibreOffice's tables (fontcvt.cxx), as opposed to
 // OpenSymbol, StarSymbol or a text font, whose characters stay.
 func Recodes(family string) bool {
-	_, ok := symbolFonts[strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "")]
+	_, ok := symbolFonts[familyKey(family)]
 	return ok
 }
 
@@ -16,15 +14,13 @@ func Recodes(family string) bool {
 // false for a family that is no symbol font [Recodes] knows, a code out of
 // that range, or a code the table leaves out.
 func Lookup(family string, code rune) (rune, bool) {
-	table, ok := symbolFonts[strings.ReplaceAll(strings.ToLower(strings.TrimSpace(family)), " ", "")]
+	table, ok := symbolFonts[familyKey(family)]
 	if !ok {
 		return 0, false
 	}
-	if code >= 0xf020 && code <= 0xf0ff {
-		code -= 0xf000
-	}
-	if code < 0x20 || code > 0xff || table[code-0x20] == 0 {
+	c := symbolCode(code)
+	if c < 0 || table[c-0x20] == 0 {
 		return 0, false
 	}
-	return table[code-0x20], true
+	return table[c-0x20], true
 }
