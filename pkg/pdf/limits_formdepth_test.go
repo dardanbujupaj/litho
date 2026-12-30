@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,7 +16,7 @@ import (
 // that chain the appearance of an annotation when annotation is set. The
 // innermost form draws the outermost again, a cycle no reader follows.
 func deepFormsPDF(forms int, annotation bool) []byte {
-	page, contents := "/Resources << /XObject << /F 5 0 R >> >>", "/F Do"
+	page, contents := "/Resources << /XObject << /F 5 0 R >> /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>", "BT /T 12 Tf 100 300 Td (Page) Tj ET /F Do"
 	if annotation {
 		page, contents = "/Annots [<< /Type /Annot /Subtype /Stamp /Rect [0 0 600 700] /F 4 /AP << /N 5 0 R >> >>]", ""
 	}
@@ -88,5 +90,51 @@ func TestLimits_TextOfAFormPastMaxFormDepth(t *testing.T) {
 				t.Errorf("at the limit: %q, %v, want DEEP once", text, err)
 			}
 		})
+	}
+}
+
+// taggedDeepForm writes the page of [deepFormsPDF] through edit, under a
+// MaxFormDepth of depth.
+func taggedDeepForm(t *testing.T, forms, depth int, edit func(ctx context.Context, w *Writer) error) error {
+	t.Helper()
+	w := NewWriter(openLimited(t, deepFormsPDF(forms, false), models.Limits{MaxFormDepth: depth}))
+	defer w.Close()
+	if err := edit(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+	return w.WriteTo(t.Context(), io.Discard)
+}
+
+// TestLimits_AutoTagOfAFormPastMaxFormDepth pins that the auto-tagging a caller
+// asks for fails on a page that draws a form past MaxFormDepth, whose words the
+// tree would lack, and that a remediation that tags the page reports the form as
+// not checked.
+func TestLimits_AutoTagOfAFormPastMaxFormDepth(t *testing.T) {
+	t.Parallel()
+	const forms = 12
+	var report *models.AutoTagReport
+	autoTag := func(_ context.Context, w *Writer) error {
+		report = w.AutoTag()
+		return nil
+	}
+	err := taggedDeepForm(t, forms, forms-1, autoTag)
+	var limit *LimitError
+	if !errors.As(err, &limit) || limit.Field != "MaxFormDepth" || !errors.Is(err, ErrPageContentTooLarge) || report.Applied {
+		t.Errorf("past the limit: %v, applied %t, want an error naming MaxFormDepth", err, report.Applied)
+	}
+	if err := taggedDeepForm(t, forms, forms, autoTag); err != nil || !report.Applied || report.Skipped != nil {
+		t.Errorf("at the limit: %v, %+v, want a tagged document", err, report)
+	}
+
+	var unchecked []models.Unchecked
+	err = taggedDeepForm(t, forms, forms-1, func(ctx context.Context, w *Writer) error {
+		report, err := w.RemediatePDFUA(ctx, models.PDFUA1)
+		if err == nil {
+			unchecked = report.Unchecked
+		}
+		return err
+	})
+	if err != nil || !slices.ContainsFunc(unchecked, func(u models.Unchecked) bool { return strings.Contains(u.What, "MaxFormDepth") }) {
+		t.Errorf("a remediation: %v, unchecked %+v, want the forms told of", err, unchecked)
 	}
 }

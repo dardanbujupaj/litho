@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/heuristics"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/typography"
 )
 
 // headingSizeRatio is the font-size multiple over body text at or above which a
@@ -48,7 +49,9 @@ type Result struct {
 // cannot be assembled, one with nothing to classify, and one of more than
 // [maxElements] elements, leaving such documents to other processors. Pages
 // whose content cannot be parsed are skipped. The error reports a failure,
-// never a skip.
+// never a skip: a page that draws a form nested past
+// [models.Limits.MaxFormDepth] is one, since the words of that form would be
+// left out of the tree, or marked as an artifact, without a sign.
 //
 // It tags the document as alloc stages it: every object it reads, the catalog
 // it judges tagged or not included, is the one alloc has queued at that number
@@ -65,11 +68,19 @@ type Result struct {
 // structure element excepted ([Layout.classify]). [emit] then numbers
 // the structure elements and queues the marked content it was handed.
 func AutoTag(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) (Result, error) {
-	return autoTag(ctx, alloc, doc, maxElements)
+	return autoTag(ctx, alloc, doc, maxElements, true)
 }
 
-// autoTag is [AutoTag] for a document of at most limit elements.
-func autoTag(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, limit int) (Result, error) {
+// AutoTagReadable is [AutoTag] for a caller that says on its own what a
+// document holds past its limits: it passes over the forms nested past
+// [models.Limits.MaxFormDepth].
+func AutoTagReadable(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) (Result, error) {
+	return autoTag(ctx, alloc, doc, maxElements, false)
+}
+
+// autoTag is [AutoTag] for a document of at most limit elements, and
+// [AutoTagReadable] when refuseDeepForms is unset.
+func autoTag(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, limit int, refuseDeepForms bool) (Result, error) {
 	tagged, err := alreadyTagged(ctx, alloc, doc)
 	if err != nil {
 		return Result{}, err
@@ -88,11 +99,15 @@ func autoTag(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Docu
 	if skip != nil {
 		return Result{Skipped: fmt.Errorf("page %d: %w", page, skip), Page: page}, nil
 	}
-	pass, err := firstPass(ctx, alloc, doc, pages)
+	m := newMarker(ctx, alloc, doc, pages)
+	var refuse *formReader
+	if refuseDeepForms {
+		refuse = m.forms
+	}
+	pass, err := firstPass(ctx, alloc, doc, pages, refuse)
 	if err != nil {
 		return Result{}, err
 	}
-	m := newMarker(ctx, alloc, doc, pages)
 	root, plans, err := pass.classify(ctx, m, limit)
 	if err == nil && !slices.ContainsFunc(root.Kids, isStructure) {
 		// Page furniture alone is no structure: a tree of no element would
@@ -190,8 +205,9 @@ func markedContentPage(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 }
 
 // firstPass reads every page once, in order, and finds the document's page
-// furniture ([furnitureScan]).
-func firstPass(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []*document.Page) (*Layout, error) {
+// furniture ([furnitureScan]). With a formReader it fails on a page that
+// draws a form nested past the form budget ([pageReading.checkFormDepth]).
+func firstPass(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []*document.Page, forms *formReader) (*Layout, error) {
 	pass := &Layout{alloc: alloc, doc: doc, pages: pages, empty: make([]bool, len(pages))}
 	scan := newFurnitureScan()
 	for pi, pg := range pages {
@@ -202,6 +218,11 @@ func firstPass(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Do
 		if err != nil {
 			pass.empty[pi] = true
 			continue
+		}
+		if forms != nil {
+			if err := reading.checkFormDepth(ctx, forms, pg); err != nil {
+				return nil, fmt.Errorf("page %d: %w", pi+1, err)
+			}
 		}
 		blocks, images, err := reading.textBlocks(ctx, alloc, doc, pg, nil)
 		pass.empty[pi] = err != nil || len(blocks) == 0 && len(images) == 0
@@ -344,7 +365,7 @@ func ReadLayout(ctx context.Context, alloc *writer.ObjAllocator, doc *document.D
 	if err != nil {
 		return nil, err
 	}
-	return firstPass(ctx, alloc, doc, pages)
+	return firstPass(ctx, alloc, doc, pages, nil)
 }
 
 // Page returns the elements [Classify] gives the page at the 0-based index pi,
@@ -1477,6 +1498,33 @@ func (r *pageReading) parse(ctx context.Context) ([]content.Operation, []content
 		r.ops, r.ranges, r.parseErr = content.ParseStreamDataWithOffsets(ctx, r.data, content.WholeStream())
 	}
 	return r.ops, r.ranges, r.parseErr
+}
+
+// checkFormDepth returns the refusal of text extraction for a page that draws a
+// form nested past [models.Limits.MaxFormDepth], and nil for any other page, one
+// whose content does not parse included. Extraction follows the forms the page
+// paints and nothing else here: it is given no other operation of the page.
+func (r *pageReading) checkFormDepth(ctx context.Context, forms *formReader, page *document.Page) error {
+	if !forms.mayNestPast(ctx, page, forms.doc.Limits().MaxFormDepth) {
+		return ctx.Err()
+	}
+	ops, _, err := r.parse(ctx)
+	if err != nil {
+		return ctx.Err()
+	}
+	var paints []content.Operation
+	for _, op := range ops {
+		if op.Operator == "Do" {
+			paints = append(paints, op)
+		}
+	}
+	machine := pageMachine(forms.alloc, page)
+	machine.RefuseDeepForms = true
+	machine.IgnoreTextOps = true
+	if _, err := typography.ExtractElements(ctx, forms.doc, machine, page, paints); limits.Field(err) == "MaxFormDepth" {
+		return err
+	}
+	return ctx.Err()
 }
 
 // textBlocks segments a page's content into per-text-object blocks (one per

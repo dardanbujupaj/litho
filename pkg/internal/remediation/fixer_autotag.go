@@ -21,7 +21,7 @@ func matchAutoTag(v compliance.Violation) bool {
 }
 
 // fixAutoTag synthesizes a real structure tree for an untagged document via
-// [tagging.AutoTag]: a StructTreeRoot with per-element structure elements and
+// [tagging.AutoTagReadable]: a StructTreeRoot with per-element structure elements and
 // per-element marked content, replacing the crude whole-page wrapper of the
 // content-tag fixer. Registered ahead of the flat mark-info, struct-tree,
 // rolemap, and content-tag fixers so they see a tagged document downstream and
@@ -31,9 +31,12 @@ func matchAutoTag(v compliance.Violation) bool {
 // failure on a malformed page would leave partial objects queued. fixAutoTag
 // snapshots the allocator and restores it on error, discarding the partial tree
 // and deferring to the flat fixers rather than aborting the whole remediation.
+//
+// It tags a document that nests forms past [models.Limits.MaxFormDepth] all the
+// same, since the report of the remediation lists them as not checked.
 func fixAutoTag(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, _ Options, _ []compliance.Violation, _ string) ([]string, error) {
 	snap := alloc.Snapshot()
-	res, err := tagging.AutoTag(ctx, alloc, doc)
+	res, err := tagging.AutoTagReadable(ctx, alloc, doc)
 	if err != nil {
 		// Auto-tagging is best-effort: on failure, roll back any partial
 		// mutations and let the flat tagging fixers handle the document. The

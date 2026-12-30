@@ -166,13 +166,14 @@ type Limits struct {
 	// text elements, tables, Markdown, contrast and generated bookmarks among
 	// them, fail when the page draws a deeper one, with
 	// [github.com/gotenberg/litho/pkg/pdf.ErrPageContentTooLarge] and an error
-	// that names this field. A redaction fails when a deeper one may draw in a
-	// region. Compliance validation reads forms down to depth MaxFormDepth and
-	// tells the caller that asks what it did not check, and auto-tagging skips
-	// deeper ones. Compliance counts a tiling pattern and a Type 3 glyph
-	// description as one level each, as a form. Forms that share sub-forms cost work that grows with
-	// the depth, so raise it only as far as the documents need. Default 10, at
-	// most 256.
+	// that names this field, and so does auto-tagging. A redaction fails when a
+	// deeper one may draw in a region. Compliance validation reads forms down to
+	// depth MaxFormDepth and tells the caller that asks what it did not check, and
+	// a remediation leaves deeper ones as they are and reports them as not
+	// checked. Compliance counts a tiling pattern and a Type 3 glyph description
+	// as one level each, as a form. Forms that share sub-forms cost work that
+	// grows with the depth, so raise it only as far as the documents need. Default
+	// 10, at most 256.
 	//
 	// Rendering and the listings of a page's images and color spaces do not
 	// read it: they take whatever the content nests, to 256 levels, past which

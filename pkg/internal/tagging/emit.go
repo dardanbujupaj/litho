@@ -14,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // maxTagDepth bounds structure-tree recursion. It is an anti-DoS guard, not
@@ -511,10 +512,10 @@ func (f *formReader) textBearingXObjects(ctx context.Context, page *document.Pag
 // Go's map order (CONTRIBUTING "Deterministic output").
 //
 // A form further below the page than the document's form budget
-// ([models.Limits.MaxFormDepth]) is not read: the reading of the page's text
-// this package tags stops at the same budget. A page form paints text when a chain of at most
-// that many forms, itself included, leads it to a form showing text. The
-// shortest chain decides, not the path a form was first reached by.
+// ([models.Limits.MaxFormDepth]) is not read: [AutoTag] fails on a page that
+// draws one, and [AutoTagReadable] passes over it. A page form paints text when a
+// chain of at most that many forms, itself included, leads it to a form showing
+// text. The shortest chain decides, not the path a form was first reached by.
 //
 // # Corpus evidence
 //
@@ -588,13 +589,13 @@ func (f *formReader) scan(ctx context.Context, xobjs ast.PdfDict) *formGraph {
 			break
 		}
 		p := queue[head]
-		shows, inner := f.read(ctx, p.entry)
-		g.nodes[p.node].showsText = shows
-		if shows || p.level == g.budget {
+		c := f.read(ctx, p.entry)
+		g.nodes[p.node].showsText = c.shows
+		if c.shows || p.level == g.budget {
 			continue
 		}
-		for _, name := range slices.Sorted(maps.Keys(inner)) {
-			child := add(inner[name], p.level+1)
+		for _, name := range slices.Sorted(maps.Keys(c.inner)) {
+			child := add(c.inner[name], p.level+1)
 			g.nodes[p.node].children = append(g.nodes[p.node].children, child)
 		}
 	}
@@ -656,8 +657,9 @@ type formReader struct {
 
 // formContent is what [readForm] returns of a form.
 type formContent struct {
-	shows bool
-	inner ast.PdfDict
+	isForm bool
+	shows  bool
+	inner  ast.PdfDict
 }
 
 func newFormReader(alloc *writer.ObjAllocator, doc *document.Document) *formReader {
@@ -665,52 +667,76 @@ func newFormReader(alloc *writer.ObjAllocator, doc *document.Document) *formRead
 }
 
 // read is [readForm] for an entry it may have read before.
-func (f *formReader) read(ctx context.Context, entry ast.PdfObject) (shows bool, inner ast.PdfDict) {
+func (f *formReader) read(ctx context.Context, entry ast.PdfObject) formContent {
 	ref, isRef := entry.(ast.PdfIndirectRef)
 	if isRef {
 		if c, done := f.done[ref.ObjectNum]; done {
-			return c.shows, c.inner
+			return c
 		}
 	}
-	shows, inner = readForm(ctx, f.alloc, f.doc, entry)
+	c := readForm(ctx, f.alloc, f.doc, entry)
 	if isRef && ctx.Err() == nil {
-		f.done[ref.ObjectNum] = formContent{shows: shows, inner: inner}
+		f.done[ref.ObjectNum] = c
 	}
-	return shows, inner
+	return c
 }
 
-// readForm reports whether the Form XObject entry shows text of its own and,
-// when it does not, returns the XObjects its resources list, which the scan
-// follows next. Anything that is not a readable Form XObject, an image among
-// them, shows no text and lists nothing. A form past a limit is sound, so it
-// may show text and is taken to (see [formGraph]).
-func readForm(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, entry ast.PdfObject) (shows bool, inner ast.PdfDict) {
+// mayNestPast reports whether more than budget forms can be reached from the
+// page's resources, without which none is drawn through more than budget. It
+// tells the pages whose forms are worth following as they are painted.
+func (f *formReader) mayNestPast(ctx context.Context, page *document.Page, budget int) bool {
+	// A dictionary of XObjects that does not read names no form, as in
+	// [formReader.textBearingXObjects].
+	xobjs, _ := stagedDict(ctx, f.alloc, f.doc, stagedResources(ctx, f.alloc, f.doc, page)["XObject"])
+	forms := 0
+	seen := make(map[int]bool)
+	return !treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfDict], xobjs ast.PdfDict) bool {
+		for _, entry := range xobjs {
+			if document.VisitedBefore(entry, seen) {
+				continue
+			}
+			c := f.read(ctx, entry)
+			if !c.isForm {
+				continue
+			}
+			if forms++; forms > budget {
+				return false
+			}
+			s.Push(c.inner)
+		}
+		return true
+	}, xobjs)
+}
+
+// readForm reports whether the Form XObject entry shows text of its own, and
+// returns the XObjects its resources list, which the scan follows next. Anything
+// that is not a readable Form XObject, an image among them, shows no text and
+// lists nothing. A form past a limit is sound, so it may show text and is taken
+// to (see [formGraph]).
+func readForm(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, entry ast.PdfObject) formContent {
 	stream, err := stagedStream(ctx, alloc, doc, entry)
 	if err != nil || stream.Dict == nil {
-		return limits.Field(err) != "", nil
+		return formContent{shows: limits.Field(err) != ""}
 	}
 	// An unreadable /Subtype names no form, so its error needs no other
 	// handling: the entry shows no text either way.
 	if subtype, _ := document.ResolveName(ctx, doc, stream.Dict["Subtype"]); subtype != "Form" {
-		return false, nil
+		return formContent{}
 	}
+	c := formContent{isForm: true}
 	body, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		doc.Logger.Debug("decoding form xobject for text scan", slog.Any("err", err))
-		return limits.Field(err) != "", nil
+		c.shows = limits.Field(err) != ""
+		return c
 	}
-	if showsText(body) {
-		return true, nil
-	}
+	c.shows = showsText(body)
 	nested, err := stagedDict(ctx, alloc, doc, stream.Dict["Resources"])
-	if err != nil || nested == nil {
-		return limits.Field(err) != "", nil
+	if err == nil && nested != nil {
+		c.inner, err = stagedDict(ctx, alloc, doc, nested["XObject"])
 	}
-	inner, err = stagedDict(ctx, alloc, doc, nested["XObject"])
-	if err != nil {
-		return limits.Field(err) != "", nil
-	}
-	return false, inner
+	c.shows = c.shows || limits.Field(err) != ""
+	return c
 }
 
 // showsText reports whether a content stream carries a text-showing operator

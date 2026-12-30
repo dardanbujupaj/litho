@@ -87,7 +87,8 @@ const DefaultMaxEmbeddedFileBytes = 50 << 20
 //
 // Text extraction, image listing, compliance validation and auto-tagging read
 // the same budget, so a form too deep for one of them is too deep for all. The
-// calls that read a page's text fail on one.
+// calls that read a page's text, and the auto-tagging a caller asks for, fail on
+// one.
 // Rendering does not: it draws to [MaxFormDepthCeiling].
 // Compliance also counts a tiling pattern and a Type 3 glyph description as a
 // level. Real documents nest far shallower: a form invoking a form is already

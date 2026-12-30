@@ -2091,6 +2091,9 @@ func (w *Writer) GenerateBookmarks(opts BookmarkGenerationOptions, mode models.B
 //   - One that would take more than 524,288 structure elements, which are
 //     5,000 dense pages ([ErrAutoTagTooManyElements]).
 //
+// It fails, with [ErrPageContentTooLarge], on a page that draws a form nested
+// deeper than [models.Limits.MaxFormDepth], whose words it does not read.
+//
 // A content stream several pages name, such as a letterhead, stays one stream
 // that they share, as long as they mark it alike.
 //

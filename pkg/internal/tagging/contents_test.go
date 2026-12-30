@@ -265,7 +265,7 @@ func TestAutoTag_LeavesADocumentOfTooManyElements(t *testing.T) {
 	run := func(limit int) (Result, int) {
 		doc := openTestDoc(t, pagesPDF(contents))
 		alloc := writer.NewDocumentAllocator(t.Context(), doc)
-		res, err := autoTag(t.Context(), alloc, doc, limit)
+		res, err := autoTag(t.Context(), alloc, doc, limit, true)
 		if err != nil {
 			t.Fatal(err)
 		}

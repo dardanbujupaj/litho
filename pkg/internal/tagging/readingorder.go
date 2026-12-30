@@ -308,13 +308,7 @@ func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 	if err != nil {
 		return nil, nil, false, false
 	}
-	x0, y0, x1, y1 := boxCorners(page.ViewedBox())
-	machine := graphics.NewMachine([4]float64{x0, y0, x1, y1})
-	machine.IgnoreOCVisibility = true
-	if alloc != nil {
-		machine.Staged = alloc.Pending()
-	}
-	elements, origins, err := typography.ExtractElementsWithOrigins(ctx, doc, machine, page, ops)
+	elements, origins, err := typography.ExtractElementsWithOrigins(ctx, doc, pageMachine(alloc, page), page, ops)
 	if err != nil {
 		doc.Logger.Debug("tagging: page text cannot be placed; keeping content order", slog.Any("err", err))
 		return nil, nil, false, false
@@ -373,6 +367,18 @@ func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 		return nil, nil, false, false
 	}
 	return boxes, gaps, 2*rtlRunes > letterRunes, true
+}
+
+// pageMachine returns the machine text extraction reads page with, as alloc
+// stages it.
+func pageMachine(alloc *writer.ObjAllocator, page *document.Page) *graphics.Machine {
+	x0, y0, x1, y1 := boxCorners(page.ViewedBox())
+	machine := graphics.NewMachine([4]float64{x0, y0, x1, y1})
+	machine.IgnoreOCVisibility = true
+	if alloc != nil {
+		machine.Staged = alloc.Pending()
+	}
+	return machine
 }
 
 // boxCorners returns the corners of a page box, lower left first, or zeros
