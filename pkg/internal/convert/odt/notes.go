@@ -148,7 +148,12 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 			break
 		}
 	}
-	bt := b.paraText(para)
+	// The note is laid out at the foot of a page or after the text, not
+	// where it is called: it takes nothing of the calling cell or paragraph
+	// background.
+	cell, inCell, backdrop := b.cellStyle, b.inCell, b.backdrop
+	b.cellStyle, b.inCell, b.backdrop = "", false, css.Color{}
+	bt, _ := b.paraStyle(para)
 	if name := cfg.A(odf.NSText, "citation-style-name"); name != "" {
 		bt = b.spanText(bt, name)
 	}
@@ -156,14 +161,12 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	b.hf = nil
 	restore := b.comments.apart()
 	b.boxed++
-	cell := b.cellStyle
-	b.cellStyle = ""
 	body := b.blocks(bodyEl, blockCtx{depth: depth, defStyle: b.notePara(cfg, class)})
-	b.cellStyle = cell
 	b.boxed--
 	restore()
 	b.hf = saved
 	prefix := b.run(label, bt)
+	b.cellStyle, b.inCell, b.backdrop = cell, inCell, backdrop
 	if pn != nil {
 		pn.texts = append(textNodes(call), textNodes(prefix)...)
 		b.notes.perPage = append(b.notes.perPage, pn)
