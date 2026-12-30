@@ -309,18 +309,27 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 	if body.Autofit == AutofitStretch && !vertical {
 		return b.stretchText(body, inner, res)
 	}
-	f := b.fitBody(body, lw, lh)
-	if g, ok := b.groupFit[body.ShrinkGroup]; ok && body.ShrinkGroup != 0 && body.Autofit == AutofitShrink {
-		f = g
+	// A body of a shrink group takes the group's fit, which [builder.groupFits]
+	// measured.
+	f, grouped := b.groupFit[body.ShrinkGroup]
+	if !grouped || body.ShrinkGroup == 0 || body.Autofit != AutofitShrink {
+		f = b.fitBody(body, lw, lh)
 	}
 	dx := 0.0
 	centred := powerPointCentresBlock(b.doc, body)
-	if body.HorizontalAnchor != HorizontalStart && (!vertical || centred || impressTurnsBlock(b.doc, body)) {
+	anchored := body.HorizontalAnchor != HorizontalStart && (!vertical || centred || impressTurnsBlock(b.doc, body))
+	// The widest line, unwrapped, places an anchored block and widens an
+	// unwrapped one.
+	natural := 0.0
+	if anchored || !body.Wrap {
+		natural = b.naturalWidth(body, f)
+	}
+	if anchored {
 		// A block of lines anchored at the centre or the end is as wide as
 		// its widest line, each line aligned in it, and sits at the
 		// rectangle's centre or end (SdrTextObj::TakeTextRect,
 		// SDRTEXTHORZADJUST_CENTER and _RIGHT).
-		if nat := b.naturalWidth(body, f) + blockSlack; nat < lw {
+		if nat := natural + blockSlack; nat < lw {
 			dx = lw - nat
 			if body.HorizontalAnchor == HorizontalCenter {
 				dx /= 2
@@ -335,13 +344,13 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		// both sides of a centred one, left of an end-aligned one
 		// (SdrObjCustomShape::TakeTextRect), and past the end of a vertical
 		// text's lines alike.
-		if nat := b.naturalWidth(body, f); nat > lw {
+		if natural > lw {
 			share := overflowShare(body)
 			if centred {
 				share = 0.5
 			}
-			dx = (lw - nat) * share
-			lw = nat
+			dx = (lw - natural) * share
+			lw = natural
 		}
 	}
 	lay := b.layoutBody(body, lw, lh, f)
