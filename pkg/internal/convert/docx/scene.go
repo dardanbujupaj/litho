@@ -117,13 +117,7 @@ func (d *document) solidShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeSt
 // bevelled returns content, a shape's painted front, with bands painted
 // over its fills and under its first stroked path ([shape.OverFace]).
 func bevelled(content, bands []typeset.Fragment, translucent bool) []typeset.Fragment {
-	i := len(content)
-	for k, c := range content {
-		if p, ok := c.(*typeset.Path); ok && p.Stroke != nil {
-			i = k
-			break
-		}
-	}
+	i := firstStroke(content)
 	return append(shape.OverFace(content[:i:i], bands, translucent), content[i:]...)
 }
 

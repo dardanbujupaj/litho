@@ -7,7 +7,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
-	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -150,19 +149,8 @@ func BlendOf(b css.OfficeBlend) effect.BlendMode {
 	return effect.Normal
 }
 
-// fills returns the filled paths of paths, the strokes left out.
-func fills(paths []effect.Path) []effect.Path {
-	var out []effect.Path
-	for _, p := range paths {
-		if !numeric.Positive(p.Width) {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // Inner returns the bitmap of the inner shadow of fx drawn over the fills
-// of src, which the caller paints under the source's lines: what lies
+// of src ([Source.Fills]), which the caller paints under the source's lines: what lies
 // outside the fills' silhouette moved against the shadow's offsets,
 // blurred by a Gaussian of a third of its radius, kept where the
 // silhouette is, in its colour ([InnerMask]). It returns nil for no inner
@@ -183,7 +171,7 @@ func Inner(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *effe
 		return nil, Notes{}, nil
 	}
 	col, ok := opaqueEnough(sh.Color)
-	paths := fills(src.Paths)
+	paths := src.Fills
 	if !ok || len(paths) == 0 {
 		return nil, Notes{}, nil
 	}

@@ -46,6 +46,9 @@ const maxSkew = 89
 type Source struct {
 	// Paths is the silhouette: the outlines of what the source paints.
 	Paths []effect.Path
+	// Fills is the outlines of the source's fills alone, its lines left out:
+	// what [Inner] draws an inner shadow in.
+	Fills []effect.Path
 	// Bounds is the box a shadow's or a reflection's alignment refers to:
 	// a shape's or a picture's box; for a run of Word's text, its ink
 	// across and its font size up from the baseline.

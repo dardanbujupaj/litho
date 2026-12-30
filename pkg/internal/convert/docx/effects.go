@@ -3,6 +3,7 @@ package docx
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/effect"
@@ -40,8 +41,10 @@ func (d *document) effectList(spPr, style *ooxml.Element) *css.OfficeEffects {
 // it paints, or its box for a raster picture, then the vector copies of
 // its preset shadow ([officefx.PresetUnder]); a blur, a fill overlay or a
 // soft edge turn it into one bitmap ([officefx.Content]); an inner shadow
-// paints over its fills and under its lines. pic itself when fx is nil.
-func (d *document) withEffects(pic *layout.Picture, fx *css.OfficeEffects) *layout.Picture {
+// paints over its fills and under its lines. fills returns the
+// shape's fills in the box, the fragments pic's content opens with, nil for a
+// pic whose whole content the shadow falls in. pic itself when fx is nil.
+func (d *document) withEffects(pic *layout.Picture, fx *css.OfficeEffects, fills func(typeset.Rect) []typeset.Fragment) *layout.Picture {
 	if fx == nil || pic == nil {
 		return pic
 	}
@@ -56,43 +59,46 @@ func (d *document) withEffects(pic *layout.Picture, fx *css.OfficeEffects) *layo
 		if len(content) == 0 {
 			return nil
 		}
-		src := &officefx.Source{Paths: silhouette(limits.BudgetFrom(ctx), content, r, pic.Vector == nil), Bounds: r, Content: content}
+		mem := limits.BudgetFrom(ctx)
+		src := &officefx.Source{Paths: silhouette(mem, content, r, pic.Vector == nil), Bounds: r, Content: content}
+		at := firstStroke(content)
+		if src.Fills = src.Paths; fills != nil && fx.InnerShadow != nil {
+			filled := fills(r)
+			// A box drawn thinner than r may have lost some of them.
+			at = min(len(filled), len(content))
+			src.Fills = silhouette(mem, filled, r, false)
+		}
 		d.effectPixels.Bind(ctx)
-		under, notes, err := officefx.Under(ctx, src, fx, &d.effectPixels)
+		out, notes, err := officefx.Under(ctx, src, fx, &d.effectPixels)
 		d.effectFailed(notes, err)
 		if fx.Preset != nil {
 			copies, _ := officefx.PresetUnder(src, fx.Preset)
-			under = append(under, copies...)
+			out = append(out, copies...)
 		}
 		inner, notes, err := officefx.Inner(ctx, src, fx, &d.effectPixels)
 		d.effectFailed(notes, err)
 		whole, notes, err := officefx.Content(ctx, src, fx, &d.effectPixels)
 		d.effectFailed(notes, err)
 		if whole != nil {
-			content = []typeset.Fragment{whole}
+			content, at = []typeset.Fragment{whole}, 1
 		}
 		if inner != nil {
-			content = overFills(content, inner)
+			content = slices.Insert(slices.Clip(content), at, inner)
 		}
-		return append(under, content...)
+		return append(out, content...)
 	}
 	return out
 }
 
-// overFills returns content with f painted over its fills and under its
-// first stroked path, the lines a shape paints after its fills.
-func overFills(content []typeset.Fragment, f typeset.Fragment) []typeset.Fragment {
-	i := len(content)
-	for k, c := range content {
+// firstStroke returns the index in content of its first stroked path, the
+// lines a shape paints after its fills, its length for none.
+func firstStroke(content []typeset.Fragment) int {
+	for i, c := range content {
 		if p, ok := c.(*typeset.Path); ok && p.Stroke != nil {
-			i = k
-			break
+			return i
 		}
 	}
-	out := make([]typeset.Fragment, 0, len(content)+1)
-	out = append(out, content[:i]...)
-	out = append(out, f)
-	return append(out, content[i:]...)
+	return len(content)
 }
 
 // effectFailed settles what drawing a drawing's effects noted and its

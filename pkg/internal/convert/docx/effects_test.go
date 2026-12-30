@@ -53,9 +53,15 @@ func firstPath(t *testing.T, doc *typeset.Document) typeset.Rect {
 // accent colour, its effect list effects.
 func shapeDoc(t *testing.T, effects string) *typeset.Document {
 	t.Helper()
+	return paintedShapeDoc(t, `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill><a:ln><a:noFill/></a:ln>`, effects)
+}
+
+// paintedShapeDoc is [shapeDoc] of a shape of 72 points whose geometry, fill
+// and line are paint.
+func paintedShapeDoc(t *testing.T, paint, effects string) *typeset.Document {
+	t.Helper()
 	sp := `<wps:wsp><wps:cNvPr id="1" name="s"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>` +
-		`<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill><a:ln><a:noFill/></a:ln>` +
-		effects + `</wps:spPr><wps:bodyPr/></wps:wsp>`
+		paint + effects + `</wps:spPr><wps:bodyPr/></wps:wsp>`
 	body := `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="s"/>` +
 		`<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">` + sp +
 		`</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
@@ -149,6 +155,52 @@ func TestShapeContentEffects(t *testing.T) {
 	b := pix.Bounds()
 	if c := pix.(*image.NRGBA).NRGBAAt(b.Dx()/2, b.Dy()/2); c != (color.NRGBA{R: 0x44, A: 255}) {
 		t.Errorf("overlaid colour %v, want blue 4472C4 multiplied by red", c)
+	}
+}
+
+// TestShapeInnerShadow_FallsInTheFills checks that an inner shadow falls in a
+// shape's fill alone: under its line, whatever draws the line, and nowhere in
+// a shape that is a line.
+func TestShapeInnerShadow_FallsInTheFills(t *testing.T) {
+	const (
+		effects = `<a:effectLst><a:innerShdw blurRad="0" dist="38100" dir="0"><a:prstClr val="black"/></a:innerShdw></a:effectLst>`
+		rect    = `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`
+		line    = `<a:prstGeom prst="line"><a:avLst/></a:prstGeom>`
+		fill    = `<a:solidFill><a:srgbClr val="4472C4"/></a:solidFill>`
+		black   = `<a:solidFill><a:srgbClr val="000000"/></a:solidFill>`
+		shades  = `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>`
+		scene   = `<a:scene3d><a:camera prst="perspectiveRelaxed"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>`
+	)
+	ln := func(paint string) string {
+		return `<a:ln w="76200">` + paint + `<a:tailEnd type="triangle"/></a:ln>`
+	}
+	for name, tc := range map[string]struct {
+		paint, scene string
+		want         int
+	}{
+		"a filled shape with a line":          {paint: rect + fill + ln(black), want: 1},
+		"a filled shape with a gradient line": {paint: rect + fill + ln(shades), want: 1},
+		"an outline":                          {paint: rect + `<a:noFill/>` + ln(black)},
+		"an outline of a gradient":            {paint: rect + `<a:noFill/>` + ln(shades)},
+		"a line":                              {paint: line + ln(black)},
+		"a line with a fill it does not use":  {paint: line + fill + ln(black)},
+		"an outline in 3-D":                   {paint: rect + `<a:noFill/>` + ln(black), scene: scene},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := paintedShapeDoc(t, tc.paint, effects+tc.scene)
+			imgs := effectImages(doc)
+			if len(imgs) != tc.want {
+				t.Fatalf("%d bitmaps, want %d", len(imgs), tc.want)
+			}
+			if tc.want == 0 {
+				return
+			}
+			// The bitmap is the fill grown by the shadow's offset, no line in it.
+			sq, r := firstPath(t, doc), imgs[0].Rect
+			if r.Width > sq.Width+2*3+1 {
+				t.Errorf("shadow over %+v, want it over the fill %+v grown by 3 points", r, sq)
+			}
+		})
 	}
 }
 

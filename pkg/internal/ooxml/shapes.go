@@ -638,11 +638,8 @@ func (s ShapeStyle) Paint(mem *limits.Budget, g *shape.Geometry, r typeset.Rect)
 		return nil
 	}
 	paths := shape.Paths(g, r)
-	var out, strokes []typeset.Fragment
+	var strokes []typeset.Fragment
 	for _, p := range paths {
-		if p.Fill {
-			out = appendOwned(out, s.fill(p.Ops, r, p.Mode))
-		}
 		if p.Stroke && s.Line != nil && s.LineWidth > 0 {
 			c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
 			dash, lc := s.dash()
@@ -659,7 +656,27 @@ func (s ShapeStyle) Paint(mem *limits.Budget, g *shape.Geometry, r typeset.Rect)
 			strokes = appendOwned(strokes, shape.Stroke(p.Ops, l))
 		}
 	}
-	return appendOwned(out, strokes)
+	return appendOwned(s.fills(paths, r), strokes)
+}
+
+// Fills returns the fragments [ShapeStyle.Paint] draws under the lines of g:
+// its fills, nil for a shape that is a line alone.
+func (s ShapeStyle) Fills(g *shape.Geometry, r typeset.Rect) []typeset.Fragment {
+	if s.Fill == nil && s.Gradient == nil && s.Blip == nil {
+		return nil
+	}
+	return s.fills(shape.Paths(g, r), r)
+}
+
+// fills returns the fills of paths, a geometry's fitted to r.
+func (s ShapeStyle) fills(paths []shape.Path, r typeset.Rect) []typeset.Fragment {
+	var out []typeset.Fragment
+	for _, p := range paths {
+		if p.Fill {
+			out = appendOwned(out, s.fill(p.Ops, r, p.Mode))
+		}
+	}
+	return out
 }
 
 // appendOwned appends frags to dst, and returns frags itself when dst holds

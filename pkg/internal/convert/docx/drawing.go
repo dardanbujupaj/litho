@@ -307,7 +307,7 @@ func (d *document) graphic(s *story, data *ooxml.Element, st *css.Style, w, h fl
 		if pic := data.Child(ooxml.NSPic, "pic"); pic != nil {
 			n := d.picture(s, ooxml.ParsePicture(pic), st, w, h, alt)
 			if n != nil {
-				n.Picture = d.withEffects(n.Picture, d.effectList(pic.Child(ooxml.NSPic, "spPr"), nil))
+				n.Picture = d.withEffects(n.Picture, d.effectList(pic.Child(ooxml.NSPic, "spPr"), nil), nil)
 			}
 			return n
 		}
@@ -563,7 +563,7 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 		// picture's, its Figure's Alt (ISO 14289-1, 7.3).
 		n := d.picture(s, ref, st, w, h, alt)
 		if n != nil {
-			n.Picture = d.withEffects(n.Picture, fx)
+			n.Picture = d.withEffects(n.Picture, fx, nil)
 		}
 		return n
 	}
@@ -581,7 +581,7 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 		if warp := ooxml.ParseTextWarp(bodyPr); warp != nil && content != nil && attrOr(tb, "id") == "" && bodyVert(attrOr(bodyPr, "vert")) == "" {
 			if n := d.warpedBox(s, sp, bodyPr, content, warp, st, ss, w, h, insets, alt, depth); n != nil {
 				d.boxText = boxText
-				n.Picture = d.withEffects(n.Picture, fx)
+				n.Picture = d.withEffects(n.Picture, fx, func(r typeset.Rect) []typeset.Fragment { return ss.Fills(ooxml.ParseGeometry(spPr), r) })
 				return n
 			}
 		}
@@ -637,12 +637,17 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 	sc := d.scene3D(spPr, sp.Child(ooxml.NSWPS, "style"))
 	if sc != nil {
 		n := d.solidShape(st, g, ss, sc, spPr, w, h, rot, fh, fv)
-		n.Picture = d.withEffects(n.Picture, fx)
+		if fx != nil && len(ss.Fills(g, typeset.Rect{Width: w, Height: h})) == 0 {
+			lines := *fx
+			lines.InnerShadow = nil // it falls in a fill
+			fx = &lines
+		}
+		n.Picture = d.withEffects(n.Picture, fx, nil)
 		setSceneTransform(n.Style, sc, w, h, rot, fh, fv)
 		return describeShape(n, alt)
 	}
 	n := d.vectorShape(st, g, ss, w, h)
-	n.Picture = d.withEffects(n.Picture, fx)
+	n.Picture = d.withEffects(n.Picture, fx, func(r typeset.Rect) []typeset.Fragment { return ss.Fills(g, r) })
 	setTransform(n.Style, rot, fh, fv)
 	return describeShape(n, alt)
 }
@@ -994,7 +999,7 @@ func (d *document) shapeTextBox(n *layout.Node, g *shape.Geometry, ss ooxml.Shap
 		}
 		bs.StrokeBorders = false
 		pic := d.vectorShape(bs, g, ss, w, h)
-		pic.Picture = d.withEffects(pic.Picture, fx)
+		pic.Picture = d.withEffects(pic.Picture, fx, func(r typeset.Rect) []typeset.Fragment { return ss.Fills(g, r) })
 		ps := pic.Style
 		ps.Position = css.Absolute
 		ps.Display = css.Block
