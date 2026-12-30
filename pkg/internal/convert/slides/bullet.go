@@ -150,10 +150,11 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 			}
 		}
 		if key := recodeKey(char, fams); txt != label || rec.scale != 0 {
-			if _, known := b.recode[key]; known || len(b.recode) < maxRecode {
-				rec.drawn = label
-				b.recode[key], marker.ActualText = rec, key
+			if !b.takeFlow(len(key), 1, "bullets") {
+				return
 			}
+			rec.drawn = label
+			b.recode[key], marker.ActualText = rec, key
 		}
 	case BulletNumber:
 		var ok bool
@@ -386,11 +387,6 @@ var powerPointBullets = map[string]map[rune]rune{
 		0xBE: '\u23af', 0xD3: '\u00a9', 0xE3: '\u00a9',
 	},
 }
-
-// maxRecode caps the recoded bullet characters a text body remembers.
-// Anti-DoS guard, not spec-mandated: a body's bullets use a few
-// characters, and a symbol font has 224.
-const maxRecode = 1024
 
 // officeAdvanceTolerance is the difference, in ems, between Office's
 // advance of a symbol font's code and the advance of the glyph drawn for
