@@ -86,6 +86,31 @@ func TestWriteText_Quotes(t *testing.T) {
 	}
 }
 
+// TestBodyHTML_KeepsTheLookOfEachPart gives each HTML document of a body of
+// several the language, the direction and the style of its own body element.
+func TestBodyHTML_KeepsTheLookOfEachPart(t *testing.T) {
+	for name, tc := range map[string]struct{ html, want string }{
+		"nothing":        {"<p>a</p>", "<div><p>a</p></div>"},
+		"style":          {`<body class="k" style="color:red"><p>a</p>`, `<div class="k" style="color:red"><p>a</p></div>`},
+		"right to left":  {`<html lang="ar" dir="rtl"><body>a`, `<div lang="ar" dir="rtl">a</div>`},
+		"body over root": {`<html lang="ar"><body lang="he">a`, `<div lang="he">a</div>`},
+		"colors":         {`<body bgcolor="#FFEEDD" text=navy style="margin:0">a`, `<div style="background-color:#FFEEDD;color:navy;margin:0">a</div>`},
+		"no hash":        {`<body bgcolor="ffeedd">a`, `<div style="background-color:#ffeedd;">a</div>`},
+		"not a color":    {`<body bgcolor="red;position:fixed" text="">a`, `<div>a</div>`},
+		"style sheets":   {`<head><title>t</title><style>p{color:red}</style></head><body><p>a</p>b`, `<div><style>p{color:red}</style><p>a</p>b</div>`},
+	} {
+		src, _, err := bodyHTML(t.Context(), &mail.Message{Body: []mail.Section{{HTML: tc.html}, {Text: "end"}}})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		_, got, _ := strings.Cut(src, "<body>")
+		if got, _, _ = strings.Cut(got, `<div class="litho-text">`); got != tc.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, tc.want)
+		}
+	}
+}
+
 // TestBodyHTML_ChargesItsMarkup writes a text of many paragraphs whole, and
 // fails one whose markup passes the memory limit.
 func TestBodyHTML_ChargesItsMarkup(t *testing.T) {
