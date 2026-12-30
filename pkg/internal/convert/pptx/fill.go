@@ -195,7 +195,7 @@ func fillRectCrop(fr *ooxml.Element) [4]float64 {
 	var in [4]float64
 	for side, name := range [4]string{css.Top: "t", css.Right: "r", css.Bottom: "b", css.Left: "l"} {
 		if v, ok := intAttr(fr, name); ok {
-			in[side] = max(-10, min(0.99, float64(v)/100000))
+			in[side] = max(-maxFillOutset, min(maxFillInset, float64(v)/100000))
 		}
 	}
 	fw, fh := 1-in[css.Left]-in[css.Right], 1-in[css.Top]-in[css.Bottom]
@@ -310,17 +310,24 @@ func pathShade(g *slides.Gradient, path, tile *ooxml.Element) {
 		}
 		for side, name := range [4]string{"l", "t", "r", "b"} {
 			if v, ok := intAttr(tile, name); ok {
-				g.Tile[side] = max(-maxTileInset, min(0.99, float64(v)/100000))
+				g.Tile[side] = max(-maxFillOutset, min(maxFillInset, float64(v)/100000))
 			}
 		}
 	}
 }
 
-// maxTileInset bounds how far past a shape's box, in shares of its size,
-// a gradient's tile rectangle reaches. Anti-DoS guard, not spec-mandated
-// (20.1.8.59 sets no bound): ten times the box keeps the shading's
-// numbers within reach of a renderer, and PowerPoint writes one box.
-const maxTileInset = 10
+// maxFillOutset bounds how far past a shape's box, in shares of its size,
+// the fill rectangle of a stretched picture and the tile rectangle of a
+// gradient reach. Anti-DoS guard, not spec-mandated (20.1.8.59 sets no
+// bound): ten times the box keeps the crop's and the shading's numbers
+// within reach of a renderer, and PowerPoint writes a tile rectangle of
+// one box.
+const maxFillOutset = 10
+
+// maxFillInset is the largest inset of those rectangles from one side of
+// the box, in shares of its size. Anti-DoS guard, not spec-mandated: an
+// inset of the whole box would leave a rectangle of no size to divide by.
+const maxFillInset = 0.99
 
 // sharedStops returns the sorted stops with those that share a position
 // reduced as PowerPoint paints them, where the clause draws a hard edge

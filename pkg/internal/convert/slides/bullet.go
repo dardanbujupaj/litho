@@ -3,6 +3,7 @@ package slides
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -21,15 +22,15 @@ import (
 // bullet makes the paragraph node a list item with the bullet or number
 // of p (ECMA-376 Part 1, 21.1.2.4; Outliner::ImpCalcBulletArea and
 // StripBullet): the bullet's size is its scale of the first run's size,
-// its colour the bullet's or the first run's. With a hanging indent the
+// its color the bullet's or the first run's. With a hanging indent the
 // bullet sits at the first line's indent and the text at the left margin,
 // pushed past the bullet when the bullet is wider than the indent; with
-// any other indent, or a centred or end-aligned paragraph, the bullet
+// any other indent, or a centered or end-aligned paragraph, the bullet
 // opens the first line. A number stands on the text's baseline, and so
 // does a character or a picture under PowerPoint's rules, which sets a
 // bullet on its paragraph's baseline, a picture at its own size
 // ([powerPointPictureBullet]); under Impress's a character or a picture,
-// as tall as the size, is centred on the first line's text height. A
+// as tall as the size, is centered on the first line's text height. A
 // character of a symbol font drawn in another face takes, under
 // PowerPoint's rules, the advance Office's font gives it ([officeAdvance]),
 // so that the text after it starts where PowerPoint starts it, and the size
@@ -131,7 +132,7 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 		ms.FontFamilies = b.families(rs.Families)
 		ts := b.textStyle(&rs, 1)
 		if slices.ContainsFunc(fams, symbolfont.Recodes) {
-			// A symbol font has no colours: its computers are no emoji.
+			// A symbol font has no colors: its computers are no emoji.
 			ms.FontVariantEmoji, ts.Settings = css.EmojiText, &text.FontSettings{Emoji: text.EmojiText}
 		}
 		marker.Children = []*layout.Node{{Kind: layout.Text, Style: ms, Text: label}}
@@ -162,7 +163,7 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 		if !ok {
 			msg := " is drawn in Arabic numbers"
 			if !isASCII(label) {
-				msg = " is approximated at " + itoa(max(number, 1))
+				msg = " is approximated at " + strconv.Itoa(max(number, 1))
 			}
 			b.warn(warn.ValueFormatUnsupported, warn.Approximated, "the number format "+quote(bu.Format)+msg)
 		}
@@ -204,8 +205,8 @@ func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb li
 	}
 	raise := 0.0
 	if symbol && !office {
-		// Centred on the first line's text height: the bullet's box, its
-		// face's ascent plus descent tall, centred on the line's natural
+		// Centered on the first line's text height: the bullet's box, its
+		// face's ascent plus descent tall, centered on the line's natural
 		// height, which sits at the bottom of the spaced line.
 		bh, bd := size, 0.0
 		if kind == BulletChar {
@@ -454,7 +455,7 @@ func bulletRecodings(root *typeset.StructElem, recode map[string]recoded) map[*t
 // its outline, an artifact, and its text is written invisible over it,
 // scaled across to that advance (ISO 32000-1, 9.3.4 and 9.3.6), so that a
 // reader sets it apart from the text after it where PowerPoint's PDF
-// does. A run drawn in a colour face, or stroked, keeps its glyph.
+// does. A run drawn in a color face, or stroked, keeps its glyph.
 func (b *builder) recodeLabels(frags []typeset.Fragment, recode map[*typeset.StructElem]recoded) []typeset.Fragment {
 	var out []typeset.Fragment
 	for k, f := range frags {
@@ -578,9 +579,9 @@ func powerPointRoundsBullet(doc *Document) bool {
 	return doc != nil && doc.Fallback != text.FallbackLibreOffice
 }
 
-// maxBulletScale caps a bullet's scale of the text size. Anti-DoS guard,
-// not spec-mandated: DrawingML allows 25% to 400% (21.1.10.29
-// ST_TextBulletSizePercent).
+// maxBulletScale is the largest scale of the text size a bullet takes, a
+// larger one counting as 1. Anti-DoS guard, not spec-mandated: DrawingML
+// allows 25% to 400% (21.1.10.29 ST_TextBulletSizePercent).
 const maxBulletScale = 4
 
 // numberFamilies returns first's faces, then those of then that first
@@ -772,14 +773,14 @@ func formatNumber(format string, n int) (string, bool) {
 		known = false
 	}
 	if !known {
-		return itoa(n) + ".", false
+		return strconv.Itoa(n) + ".", false
 	}
 	s, ok := system.write(n)
 	if strings.HasPrefix(rest, "Db") && system.prefix == "arabic" {
 		s, ok = office.Numeral(n, "decimalFullWidth")
 	}
 	if s == "" {
-		s, ok = itoa(n), false
+		s, ok = strconv.Itoa(n), false
 	}
 	return open + s + punct, ok
 }
@@ -801,7 +802,7 @@ var autonumSystems = []autonumSystem{
 	{"romanUc", func(n int) (string, bool) { return roman(n), true }},
 	{"arabic1", officeAutonumber("arabic1")},
 	{"arabic2", officeAutonumber("arabic2")},
-	{"arabic", func(n int) (string, bool) { return itoa(n), true }},
+	{"arabic", func(n int) (string, bool) { return strconv.Itoa(n), true }},
 	{"circleNumDb", officeAutonumber("circleNumDb")},
 	{"circleNumWdBlack", wingdingsNumber("circleNumWdBlack")},
 	{"circleNumWdWhite", wingdingsNumber("circleNumWdWhite")},
@@ -877,38 +878,18 @@ func wingdingsCircle(format string, n int) (rune, bool) {
 	return 0, false
 }
 
-// itoa writes n in decimal.
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	if neg {
-		b = append([]byte{'-'}, b...)
-	}
-	return string(b)
-}
-
 // letters writes n >= 1 as PowerPoint's alphabetic numbers do: a to z,
 // then aa, bb and so on, the letter repeated.
 func letters(n int, base byte) string {
 	if n < 1 {
-		return itoa(n)
+		return strconv.Itoa(n)
 	}
 	n--
 	return strings.Repeat(string(rune(base)+rune(n%26)), min(n/26+1, maxLetterRepeat))
 }
 
 // maxLetterRepeat caps the repeats of an alphabetic number's letter.
-// Anti-DoS guard, not spec-mandated: maxNumber is 1,261 repeats of z.
+// Anti-DoS guard, not spec-mandated: maxNumber takes 1,261 repeats.
 const maxLetterRepeat = 1 << 11
 
 // roman writes 1 <= n <= 3999 in Roman numerals, other numbers in
@@ -917,5 +898,5 @@ func roman(n int) string {
 	if s := numeral.Roman(n); s != "" {
 		return s
 	}
-	return itoa(n)
+	return strconv.Itoa(n)
 }

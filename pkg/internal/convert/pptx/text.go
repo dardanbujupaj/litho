@@ -45,6 +45,11 @@ const (
 	// maxStartAt is the largest buAutoNum startAt, 32767 (ECMA-376 Part 1,
 	// ST_TextBulletStartAtNum).
 	maxStartAt = 32767
+	// minBulletScale and maxBulletScale bound a bullet's size as a share
+	// of its text's, DrawingML allowing 25% to 400%
+	// (ST_TextBulletSizePercent).
+	minBulletScale = 0.25
+	maxBulletScale = 4
 )
 
 // chain is a list of property elements looked up in order, the first
@@ -1384,10 +1389,7 @@ func (r *reader) bullet(pc chain, ts *textStyles) *slides.Bullet {
 	if z := pc.first("buSzPct", "buSzPts", "buSzTx"); z != nil {
 		switch z.Local {
 		case "buSzPct":
-			b.Scale = percentAny(attr(z, "val"))
-			if b.Scale < 0.25 || b.Scale > 4 {
-				b.Scale = max(0.25, min(4, b.Scale))
-			}
+			b.Scale = max(minBulletScale, min(maxBulletScale, percentAny(attr(z, "val"))))
 		case "buSzPts":
 			n, _ := ooxml.Int(attr(z, "val"))
 			b.Points = max(0, min(float64(n)/100, maxTextSize))
