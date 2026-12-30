@@ -114,7 +114,7 @@ var xyzToSRGB = [9]float64{
 
 // Transform converts colours of a profile's data colour space to sRGB.
 //
-// Transform is safe for concurrent use: it keeps no state between calls.
+// Transform is safe for concurrent use by multiple goroutines.
 type Transform struct {
 	n int
 	// input tabulates the first stage for each component: the tone curve, or
@@ -140,6 +140,11 @@ type Transform struct {
 // intent, else its AToB0 table, else its matrix and tone curves (ICC.1:2010,
 // 8.4 to 8.6). An absolute colorimetric intent is rendered relative.
 //
+// It fails with [ErrUnsupported] for a data colour space, connection space or
+// table it does not transform, with [ErrMalformed] for a profile that lacks or
+// breaks what the transform reads, and with [ErrLimit] for a table past a
+// decoding limit.
+//
 // Under every intent but absolute colorimetric, the transform compensates
 // black points (ISO 18619:2015): it scales XYZ so that the profile's black
 // point lands on sRGB's black, XYZ 0, and the PCS white stays. ISO 32000-1,
@@ -164,12 +169,14 @@ type Transform struct {
 // # Corpus evidence
 //
 //   - pdfjs issue2856: its YCC image blanked by a redaction, samples 0, 128,
-//     128, drew (29, 29, 29) uncompensated; poppler and PDFium draw (0, 0, 0),
-//     as litho now does.
-//   - All corpora: of the render cell's pages, 2 move toward poppler and none
-//     away; litho matches Little CMS 2.17 with compensation to within 1 level
-//     on every ICC profile behind an image the change moves.
+//     128, draws (29, 29, 29) uncompensated and (0, 0, 0) compensated, as
+//     poppler and PDFium draw it.
+//   - All corpora: of the render cell's pages, compensation moves 2 toward
+//     poppler and none away; litho matches Little CMS 2.17 with compensation
+//     to within 1 level on every ICC profile behind an image compensation
+//     moves.
 func (p *Profile) NewTransform(intent Intent) (*Transform, error) {
+	p = p.readingOnce()
 	t, err := p.newTransform(intent)
 	if err != nil {
 		return nil, err
@@ -192,63 +199,28 @@ func (p *Profile) newTransform(intent Intent) (*Transform, error) {
 	if n == 0 {
 		return nil, fmt.Errorf("%w: data colour space %q", ErrUnsupported, p.Space)
 	}
-	if p.PCS != "XYZ " && p.PCS != "Lab " {
-		return nil, fmt.Errorf("%w: connection space %q", ErrUnsupported, p.PCS)
+	src, err := p.toPCS(intent & 3)
+	if err != nil {
+		return nil, err
 	}
-	t := &Transform{n: n, srgb: srgb()}
+	t := &Transform{
+		n: n, input: make([][256]float64, n), srgb: srgb(),
+		lut: src.lut, colorant: src.colorant, labGrey: src.labGrey,
+	}
 	t.identity = sync.OnceValue(t.readsAsIdentity)
 	t.neutral = sync.OnceValue(t.readsAsNeutral)
-	tag := [4]string{"A2B0", "A2B1", "A2B2", "A2B1"}[intent&3]
-	b, ok := p.tags[tag]
-	if !ok {
-		b, ok = p.tags["A2B0"]
+	curves := src.curves
+	if src.lut != nil {
+		curves = src.lut.a
 	}
-	if ok {
-		lut, err := readPipeline(b, p.PCS)
-		if err != nil {
-			return nil, err
+	for i := range t.input {
+		var c curve
+		if i < len(curves) {
+			c = curves[i]
 		}
-		if lut.in != n || lut.out != 3 {
-			return nil, fmt.Errorf("%w: table of %d inputs and %d outputs for %d components", ErrMalformed, lut.in, lut.out, n)
-		}
-		t.lut = lut
-		t.input = make([][256]float64, n)
-		for i := range n {
-			var c curve
-			if i < len(lut.a) {
-				c = lut.a[i]
-			}
-			t.input[i] = tabulate(c)
-		}
-		return t, nil
+		t.input[i] = tabulate(c)
 	}
-	switch n {
-	case 1:
-		c, err := p.curveTag("kTRC")
-		if err != nil {
-			return nil, err
-		}
-		t.input, t.labGrey = [][256]float64{tabulate(c)}, p.PCS == "Lab "
-		return t, nil
-	case 3:
-		t.input = make([][256]float64, 3)
-		for i, sig := range []string{"rTRC", "gTRC", "bTRC"} {
-			c, err := p.curveTag(sig)
-			if err != nil {
-				return nil, err
-			}
-			t.input[i] = tabulate(c)
-		}
-		for i, sig := range []string{"rXYZ", "gXYZ", "bXYZ"} {
-			xyz, ok := p.xyzTag(sig)
-			if !ok {
-				return nil, fmt.Errorf("%w: no %s colorant", ErrMalformed, sig)
-			}
-			t.colorant[i], t.colorant[3+i], t.colorant[6+i] = xyz[0], xyz[1], xyz[2]
-		}
-		return t, nil
-	}
-	return nil, fmt.Errorf("%w: a %q profile without an AToB table", ErrMalformed, p.Space)
+	return t, nil
 }
 
 // tabulate evaluates c at each byte value, scaled to 0 to 1; a nil c is the
@@ -369,7 +341,8 @@ const neutralTolerance = 1
 //     intent, so every grey ICC colour they hold keeps its one-channel
 //     reading.
 //   - litho/pdf greytint_2b.pdf: its profile's table tints the middle greys,
-//     which poppler 26.09.0, PDFium and MuPDF draw brown and litho drew grey.
+//     which poppler 26.09.0, PDFium and MuPDF draw brown and a one-channel
+//     reading draws grey.
 func (t *Transform) Neutral() bool {
 	return t.neutral()
 }
@@ -412,26 +385,28 @@ func (t *Transform) Size() int {
 
 // Convert converts one colour, t.Components() bytes, to sRGB.
 func (t *Transform) Convert(in []byte) (uint8, uint8, uint8) {
-	xyz := t.xyz(in)
+	x, y, z := t.xyz(in)
 	if sc, off := t.bpcScale, t.bpcOffset; sc != nil {
-		xyz = [3]float64{float64(sc[0]*xyz[0]) + off[0], float64(sc[1]*xyz[1]) + off[1], float64(sc[2]*xyz[2]) + off[2]}
+		x, y, z = float64(sc[0]*x)+off[0], float64(sc[1]*y)+off[1], float64(sc[2]*z)+off[2]
 	}
 	m, s := &xyzToSRGB, t.srgb
-	return s.encode(float64(m[0]*xyz[0]) + float64(m[1]*xyz[1]) + float64(m[2]*xyz[2])),
-		s.encode(float64(m[3]*xyz[0]) + float64(m[4]*xyz[1]) + float64(m[5]*xyz[2])),
-		s.encode(float64(m[6]*xyz[0]) + float64(m[7]*xyz[1]) + float64(m[8]*xyz[2]))
+	return s.encode(float64(m[0]*x) + float64(m[1]*y) + float64(m[2]*z)),
+		s.encode(float64(m[3]*x) + float64(m[4]*y) + float64(m[5]*z)),
+		s.encode(float64(m[6]*x) + float64(m[7]*y) + float64(m[8]*z))
 }
 
 // Lab converts one colour, t.Components() bytes, to CIELAB relative to D50,
-// the profile connection space reading before any clipping to sRGB, so two
-// colours sRGB shows alike, out of its gamut, still differ.
+// the profile connection space reading before black point compensation and any
+// clipping to sRGB, so two colours sRGB shows alike, out of its gamut, still
+// differ.
 func (t *Transform) Lab(in []byte) (l, a, b float64) {
-	return xyzToLab(t.xyz(in))
+	x, y, z := t.xyz(in)
+	return xyzToLab([3]float64{x, y, z})
 }
 
-// xyz converts one colour, t.Components() bytes, to XYZ relative to D50.
-func (t *Transform) xyz(in []byte) [3]float64 {
-	var xyz [3]float64
+// xyz converts one colour, t.Components() bytes, to XYZ relative to D50. It
+// returns three values, not an array, so that they stay in registers.
+func (t *Transform) xyz(in []byte) (float64, float64, float64) {
 	switch {
 	case t.lut != nil:
 		var v [maxOutputs]float64
@@ -439,22 +414,22 @@ func (t *Transform) xyz(in []byte) [3]float64 {
 			v[i] = t.input[i][in[i]]
 		}
 		t.lut.eval(&v)
-		xyz = t.lut.pcs(v[:3])
+		c := t.lut.pcs(v[:3])
+		return c[0], c[1], c[2]
 	case t.n == 1:
 		// The grey tone curve gives Y under an XYZ connection space and L*
 		// under a Lab one (ICC.1:2010, F.2).
 		y := t.input[0][in[0]]
 		if t.labGrey {
-			xyz = labToXYZ(y*100, 0, 0)
-		} else {
-			xyz = [3]float64{y * d50[0], y * d50[1], y * d50[2]}
+			c := labToXYZ(y*100, 0, 0)
+			return c[0], c[1], c[2]
 		}
+		return y * d50[0], y * d50[1], y * d50[2]
 	default:
 		r, g, b := t.input[0][in[0]], t.input[1][in[1]], t.input[2][in[2]]
 		m := &t.colorant
-		xyz = [3]float64{float64(m[0]*r) + float64(m[1]*g) + float64(m[2]*b), float64(m[3]*r) + float64(m[4]*g) + float64(m[5]*b), float64(m[6]*r) + float64(m[7]*g) + float64(m[8]*b)}
+		return float64(m[0]*r) + float64(m[1]*g) + float64(m[2]*b), float64(m[3]*r) + float64(m[4]*g) + float64(m[5]*b), float64(m[6]*r) + float64(m[7]*g) + float64(m[8]*b)
 	}
-	return xyz
 }
 
 // pcs reads the pipeline's normalized outputs in its PCS encoding and returns
@@ -534,8 +509,7 @@ var srgb = sync.OnceValue(func() *srgbTable {
 	return s
 })
 
-// encode is encode through the table. A NaN, which clamp01 lets through,
-// reads as 0.
+// encode is encode through the table. A NaN reads as 0, as through clamp01.
 func (s *srgbTable) encode(v float64) uint8 {
 	if !numeric.Positive(v) {
 		return 0

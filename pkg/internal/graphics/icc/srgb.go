@@ -5,8 +5,7 @@ import (
 	"slices"
 )
 
-// srgbProfile is a version 2.1 display profile of sRGB (IEC 61966-2-1), the
-// one remediation has embedded for its output intents and blending spaces
+// srgbProfile is a version 2.1 display profile of sRGB (IEC 61966-2-1)
 // (profiles/README.md).
 //
 //go:embed profiles/srgb.icc

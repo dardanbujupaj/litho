@@ -171,7 +171,7 @@ func TestClipNodeMatchesItsMask(t *testing.T) {
 	}{{star, raster.NonZero}, {hole, raster.EvenOdd}, {curve, raster.NonZero}}
 	for i, s := range steps {
 		var err error
-		if c, err = c.withPath(s.p, s.rule, true, w, h, budget); err != nil {
+		if c, err = c.withPath(t.Context(), s.p, s.rule, true, w, h, budget); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
@@ -181,7 +181,7 @@ func TestClipNodeMatchesItsMask(t *testing.T) {
 	boxes := []image.Rectangle{image.Rect(0, 0, 10, 10), image.Rect(20, 5, 45, 30), image.Rect(44, 0, 46, h), image.Rect(60, 30, 97, 61)}
 	parts := make([][]float32, len(boxes))
 	for i, b := range boxes {
-		v, err := c.in(b, w, h, budget)
+		v, err := c.in(t.Context(), b, w, h, budget)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ func TestClipNodeMatchesItsMask(t *testing.T) {
 	if c.node.values != nil {
 		t.Fatal("reading parts made the mask; the test reads too much")
 	}
-	full, err := c.mask1(w, h, budget)
+	full, err := c.mask1(t.Context(), w, h, budget)
 	if err != nil {
 		t.Fatal(err)
 	}

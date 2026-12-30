@@ -1,6 +1,7 @@
 package page
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"math"
@@ -220,12 +221,12 @@ func (c *clip) wholePixels() *clip {
 //     poppler (904 to 894 differing pixels) and to PDFium (603 to 597);
 //     govdocs thread_000_000583 and pdfjs issue17069 move by 5 and 3
 //     pixels, no closer to either.
-func (c *clip) binaryIn(box image.Rectangle, width, height int) []float32 {
+func (c *clip) binaryIn(ctx context.Context, box image.Rectangle, width, height int) ([]float32, error) {
 	out := rectIn(pixelRect(c.rect), nil, box, width, height)
 	if c.node == nil {
-		return out
+		return out, nil
 	}
-	return testsIn(c.node.tests, box, out)
+	return testsIn(ctx, c.node.tests, box, out)
 }
 
 // maxClipTests bounds the paths a clip keeps for its pixel test
@@ -254,7 +255,7 @@ func (c *clip) folded() *surface.Mask {
 
 // testsWith returns the tests of c's paths with shape added, folded into a
 // mask of the page past [maxClipTests].
-func (c *clip) testsWith(shape *raster.Shape, width, height int, budget int64) ([]clipTest, error) {
+func (c *clip) testsWith(ctx context.Context, shape *raster.Shape, width, height int, budget int64) ([]clipTest, error) {
 	var tests []clipTest
 	if c.node != nil {
 		tests = c.node.tests
@@ -267,7 +268,9 @@ func (c *clip) testsWith(shape *raster.Shape, width, height int, budget int64) (
 		for i := range m.A {
 			m.A[i] = 1
 		}
-		m.A = testsIn(tests, image.Rect(0, 0, width, height), m.A)
+		if m.A, err = testsIn(ctx, tests, image.Rect(0, 0, width, height), m.A); err != nil {
+			return nil, err
+		}
 		tests = []clipTest{{mask: m}}
 	}
 	return append(slices.Clip(tests), clipTest{shape: shape}), nil
@@ -275,19 +278,22 @@ func (c *clip) testsWith(shape *raster.Shape, width, height int, budget int64) (
 
 // testsIn multiplies values, over box row by row, by the pixel test of each
 // of tests, and returns values.
-func testsIn(tests []clipTest, box image.Rectangle, values []float32) []float32 {
+func testsIn(ctx context.Context, tests []clipTest, box image.Rectangle, values []float32) ([]float32, error) {
 	for _, t := range tests {
 		var in []float32
 		if t.mask != nil {
 			in = maskIn(t.mask, box)
 		} else {
-			in = t.shape.SampleIn(box)
+			var err error
+			if in, err = t.shape.SampleIn(ctx, box); err != nil {
+				return nil, fmt.Errorf("testing a clip path: %w", err)
+			}
 		}
 		for i, v := range in {
 			values[i] *= v
 		}
 	}
-	return values
+	return values, nil
 }
 
 // withPath returns c narrowed to the device-space path p filled with rule
@@ -296,24 +302,24 @@ func testsIn(tests []clipTest, box image.Rectangle, values []float32) []float32 
 // whole rows ([snapRows]), as a viewer clips to a clipping path or a form's
 // bounding box; a pattern cell keeps its exact box, so the cells of a tiling
 // meet without overlapping.
-func (c *clip) withPath(p geom.Path, rule raster.FillRule, snap bool, width, height int, budget int64) (*clip, error) {
+func (c *clip) withPath(ctx context.Context, p geom.Path, rule raster.FillRule, snap bool, width, height int, budget int64) (*clip, error) {
 	if r, ok := axisRect(p); ok {
 		if snap {
 			r = snapRows(r)
 		}
 		return c.intersectRect(r), nil
 	}
-	shape, err := raster.NewShape(p, rule, width, height)
+	shape, err := raster.NewShape(ctx, p, rule, width, height)
 	if err != nil {
 		return nil, fmt.Errorf("clipping: computing the clip path: %w", err)
 	}
 	prev := c.node
 	if prev != nil && prev.depth >= maxLazyClipDepth {
-		if err := prev.materialize(); err != nil {
+		if err := prev.materialize(ctx); err != nil {
 			return nil, err
 		}
 	}
-	tests, err := c.testsWith(shape, width, height, budget)
+	tests, err := c.testsWith(ctx, shape, width, height, budget)
 	if err != nil {
 		return nil, err
 	}
@@ -349,10 +355,10 @@ func (c *clip) whole(width, height int) bool {
 
 // mask1 returns the clip as one mask, rectangle applied, nil when it clips to
 // the whole page. It is made once per clip.
-func (c *clip) mask1(width, height int, budget int64) (*surface.Mask, error) {
+func (c *clip) mask1(ctx context.Context, width, height int, budget int64) (*surface.Mask, error) {
 	var values *surface.Mask
 	if c.node != nil {
-		if err := c.node.materialize(); err != nil {
+		if err := c.node.materialize(ctx); err != nil {
 			return nil, err
 		}
 		values = c.node.values
@@ -395,9 +401,9 @@ func rectMask(rect geom.Rect, values *surface.Mask, width, height int, budget in
 // in returns the values [clip.mask1] gives over box, a part of the page, row
 // by row, without making the mask when it is not made yet; nil when the clip
 // clips nothing.
-func (c *clip) in(box image.Rectangle, width, height int, budget int64) ([]float32, error) {
+func (c *clip) in(ctx context.Context, box image.Rectangle, width, height int, budget int64) ([]float32, error) {
 	if c.full != nil || (c.node != nil && c.node.values != nil) {
-		m, err := c.mask1(width, height, budget)
+		m, err := c.mask1(ctx, width, height, budget)
 		if err != nil || m == nil {
 			return nil, err
 		}
@@ -410,7 +416,7 @@ func (c *clip) in(box image.Rectangle, width, height int, budget int64) ([]float
 	var values []float32
 	if c.node != nil {
 		var err error
-		if values, err = c.node.in(box); err != nil {
+		if values, err = c.node.in(ctx, box); err != nil {
 			return nil, err
 		}
 	}
@@ -509,13 +515,13 @@ type clipNode struct {
 }
 
 // materialize computes the coverage over the page, once.
-func (n *clipNode) materialize() error {
+func (n *clipNode) materialize(ctx context.Context) error {
 	if n.values != nil {
 		return nil
 	}
 	var cur *surface.Mask
 	if n.prev != nil {
-		if err := n.prev.materialize(); err != nil {
+		if err := n.prev.materialize(ctx); err != nil {
 			return err
 		}
 		cur = n.prev.values
@@ -527,8 +533,11 @@ func (n *clipNode) materialize() error {
 		}
 		cur = m
 	}
-	m, err := raster.Clip(n.path, n.rule, cur, n.width, n.height, n.budget)
+	m, err := raster.Clip(ctx, n.path, n.rule, cur, n.width, n.height, n.budget)
 	if err != nil {
+		if fatal(err) {
+			return fmt.Errorf("clip mask: %w", err)
+		}
 		return fmt.Errorf("%w: clip mask: %w", ErrTooLarge, err)
 	}
 	n.values, n.prev, n.shape, n.depth = m, nil, nil, 0
@@ -536,7 +545,7 @@ func (n *clipNode) materialize() error {
 }
 
 // in returns the coverage over box, a part of the page, row by row.
-func (n *clipNode) in(box image.Rectangle) ([]float32, error) {
+func (n *clipNode) in(ctx context.Context, box image.Rectangle) ([]float32, error) {
 	if n.values != nil {
 		return maskIn(n.values, box), nil
 	}
@@ -546,10 +555,11 @@ func (n *clipNode) in(box image.Rectangle) ([]float32, error) {
 		return out, nil
 	}
 	n.work += int64(part.Dx()) * int64(part.Dy())
-	if n.work > int64(n.width)*int64(n.height) {
-		// The parts have cost the page: the page's coverage serves every
-		// element painted under the clip from here on.
-		if err := n.materialize(); err != nil {
+	if n.work > int64(n.width)*int64(n.height) || !n.shape.Held() {
+		// The parts have cost the page, or one part of a path too large to
+		// hold flattened would: the page's coverage serves every element
+		// painted under the clip from here on.
+		if err := n.materialize(ctx); err != nil {
 			return nil, err
 		}
 		return maskIn(n.values, box), nil
@@ -557,14 +567,17 @@ func (n *clipNode) in(box image.Rectangle) ([]float32, error) {
 	var pre []float32
 	if n.prev != nil {
 		var err error
-		if pre, err = n.prev.in(part); err != nil {
+		if pre, err = n.prev.in(ctx, part); err != nil {
 			return nil, err
 		}
 	}
 	if n.applyRect {
 		pre = rectIn(n.rect, pre, part, n.width, n.height)
 	}
-	values := n.shape.CoverageIn(part, pre)
+	values, err := n.shape.CoverageIn(ctx, part, pre)
+	if err != nil {
+		return nil, fmt.Errorf("computing the clip path: %w", err)
+	}
 	if part == box {
 		return values, nil
 	}

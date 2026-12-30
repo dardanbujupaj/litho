@@ -105,7 +105,7 @@ func walkOrderType3(extra string) string {
 // /Resources is one indirect dictionary, object 6. The walk patches that
 // dictionary once, at its own object number, and rewrites the object it
 // reached it through, leaving the other as it was (see
-// [recurseColorSpacePatch] and [patchType3FontColorSpace]). It met the two in
+// [defaultSpacePatch]). It met the two in
 // Go's map order, so which one was rewritten changed from run to run
 // (CONTRIBUTING "Deterministic output"). A full rewrite writes the same bytes
 // either way, the two being identical, so only the staged objects show the

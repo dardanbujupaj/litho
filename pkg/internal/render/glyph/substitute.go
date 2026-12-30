@@ -58,6 +58,9 @@ func (f *Font) substitute(ctx context.Context, req models.FontRequest, opts Opti
 				f.logger.Debug("glyph: substitute program does not parse", slog.String("font", r.BaseFont), slog.Any("err", err))
 				continue
 			}
+			if t := prog.sfnt(); t != nil {
+				t.readSubstitute(ctx)
+			}
 			f.prog, f.source = prog, SourceSubstitute
 			return nil
 		}
@@ -75,11 +78,11 @@ func (f *Font) substitute(ctx context.Context, req models.FontRequest, opts Opti
 // otherwise by the descriptor's /Flags: FixedPitch for Courier, Serif for
 // Times, any other for Helvetica, with the weight and slant the flags and the
 // name's style words give. A narrow face (Narrow, Condensed, Compressed)
-// asks for Helvetica-Narrow first, the width class the provider's
-// metric-compatible families answer. A symbolic font (9.8.2, Table 123)
-// asks for the stand-in its flags give like any other: its codes select the
-// stand-in's glyphs by the names its encoding gives them, as poppler and
-// PDFium draw it, where a placeholder would hide text both show.
+// that Helvetica stands in for asks for Helvetica-Narrow first, the width
+// class the provider's metric-compatible families answer. A symbolic font
+// (9.8.2, Table 123) asks for the stand-in its flags give like any other: its
+// codes select the stand-in's glyphs by the names its encoding gives them, as
+// poppler and PDFium draw it, where a placeholder would hide text both show.
 //
 // # Corpus evidence
 //
@@ -123,10 +126,10 @@ func substituteRequests(req models.FontRequest) []models.FontRequest {
 // the collection exists for. Poppler draws such a font with the first face
 // fontconfig offers that supports the collection's language (GlobalParams.cc,
 // getFontLang: Adobe-GB1 zh-cn, Adobe-CNS1 zh-tw, Adobe-Japan1 ja,
-// Adobe-Korea1 ko), and the corpus image ships the subset faces, so both
-// renderers draw a CJK font the file does not embed with the same face. A
-// drawing choice, not spec-mandated: the /CIDSystemInfo of ISO 32000-1,
-// 9.7.3 names the character collection, not a font to draw it with.
+// Adobe-Korea1 ko): where that face is the region's subset, listed first
+// here, Poppler and litho draw a CJK font the file does not embed with the
+// same face. A drawing choice, not spec-mandated: the /CIDSystemInfo of ISO
+// 32000-1, 9.7.3 names the character collection, not a font to draw it with.
 var cjkStandIns = map[string][]string{
 	"Adobe-Japan1": {"NotoSansJP-Regular", "NotoSansCJKjp-Regular", "SourceHanSansJP-Regular", "SourceHanSans-Regular"},
 	"Adobe-Japan2": {"NotoSansJP-Regular", "NotoSansCJKjp-Regular", "SourceHanSansJP-Regular", "SourceHanSans-Regular"},
@@ -180,16 +183,14 @@ func containsAny(s string, words ...string) bool {
 	return false
 }
 
-// substituteGlyph draws code from the substitute program: by the glyph name
-// a simple font's encoding gives it, then by the character the name, the
-// font's /ToUnicode or its collection's table stands for. A glyph whose
-// advance differs from the declared width is scaled horizontally to it, so
-// it fills the space the text position moves by (ISO 32000-1, 9.2.4). PDF.js
-// does the same for a glyph wider than its width (canvas.js, showText, the
-// remeasure branch); scaling a narrower one too keeps a substitute line as
-// long as the font's own would be. A code the substitute holds no glyph for
-// draws a placeholder, unless it selects .notdef ([Font.selectsNotdef]): it
-// then draws nothing.
+// substituteGlyph draws code with the glyph of the substitute program that
+// [Font.selectSubstitute] gives it. A glyph whose advance differs from the
+// declared width is scaled horizontally to it, so it fills the space the text
+// position moves by (ISO 32000-1, 9.2.4). PDF.js does the same for a glyph
+// wider than its width (canvas.js, showText, the remeasure branch); scaling a
+// narrower one too keeps a substitute line as long as the font's own would
+// be. A code the substitute holds no glyph for draws a placeholder, unless it
+// selects .notdef ([Font.selectsNotdef]): it then draws nothing.
 func (f *Font) substituteGlyph(ctx context.Context, code Code, g *Glyph) {
 	ref, ok := f.selectSubstitute(code)
 	if !ok {
@@ -245,8 +246,8 @@ func (f *Font) selectsNotdef(code Code) bool {
 
 // widthTolerance is the relative difference between a substitute glyph's
 // advance and the declared width below which the glyph is drawn unscaled: a
-// thousandth, half a unit of the 1000-unit glyph space widths are declared
-// in, so a metric-compatible face draws exactly as designed. A drawing
+// thousandth, half a unit of the 1000-unit glyph space for a glyph 500 units
+// wide, so a metric-compatible face draws exactly as designed. A drawing
 // threshold, not spec-mandated.
 const widthTolerance = 0.001
 
@@ -285,9 +286,10 @@ func (f *Font) selectSubstitute(code Code) (glyphRef, bool) {
 }
 
 // codeRune returns the character code stands for: the Adobe Glyph List
-// reading of the glyph name a simple font's encoding gives it, else the one
-// character text extraction's /ToUnicode, encoding or collection table give
-// it.
+// reading of name, the glyph name a simple font's encoding gives the code,
+// else what text extraction reads: the one character /ToUnicode maps the code
+// to, else a simple font's encoding table at the code or a Type 0 font's
+// [typography.Font.GIDToUnicode] at its CID. name is empty for a Type 0 font.
 func (f *Font) codeRune(code Code, name string) (rune, bool) {
 	if name != "" {
 		if r, ok := glyphRune(name); ok {
@@ -389,17 +391,20 @@ func glyphRune(name string) (rune, bool) {
 // ISO 32000-1, 9.2.4). Drawing choices, not spec-mandated: the default
 // ascent and descent of a font with no usable /FontBBox are those of the
 // standard Latin faces, and the frame is a twentieth of an em thick, thin
-// enough that a narrow glyph still shows its hollow.
+// enough that a narrow glyph still shows its hollow. In a box too narrow or
+// too flat for it, the frame takes a quarter of that side.
 const (
-	placeholderAscent  = 750
-	placeholderDescent = -250
-	placeholderFrame   = 50
+	placeholderAscent     = 750
+	placeholderDescent    = -250
+	placeholderFrame      = 50
+	placeholderFrameShare = 4
 )
 
 // placeholderGlyph draws code as a hollow box as wide as the declared width
 // and as tall as the font's bounding box: what a viewer without the font's
 // program shows instead of guessing a glyph. A code that stands for white
-// space, and one with no width, draws nothing.
+// space, a simple font's unnamed code 32 (the word space, ISO 32000-1,
+// 9.3.3) and a code with no width draw nothing.
 func (f *Font) placeholderGlyph(code Code, g *Glyph) {
 	g.Source = SourcePlaceholder
 	g.Matrix = geom.Matrix{0.001, 0, 0, 0.001, 0, 0}
@@ -421,8 +426,9 @@ func (f *Font) placeholderGlyph(code Code, g *Glyph) {
 	if hi <= lo {
 		lo, hi = placeholderDescent, placeholderAscent
 	}
-	frame := min(placeholderFrame, float64(width/4), float64((hi-lo)/4))
-	var p geom.Path
+	frame := min(placeholderFrame, float64(width/placeholderFrameShare), float64((hi-lo)/placeholderFrameShare))
+	// Sized for the two rectangles: a move, three lines and a close each.
+	p := geom.Path{Ops: make([]geom.Op, 0, 10), Pts: make([]geom.Point, 0, 8)}
 	rect(&p, 0, lo, width, hi, false)
 	rect(&p, frame, lo+frame, width-frame, hi-frame, true)
 	g.Outline = p

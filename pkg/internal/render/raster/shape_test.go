@@ -59,7 +59,7 @@ func TestShapeCoverageInMatchesFill(t *testing.T) {
 		image.Rect(0, 59, w, 61),
 	}
 	for name, s := range shapes {
-		shape, err := NewShape(s.path, s.rule, w, h)
+		shape, err := NewShape(t.Context(), s.path, s.rule, w, h)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -80,7 +80,10 @@ func TestShapeCoverageInMatchesFill(t *testing.T) {
 						}
 					}
 				}
-				got := shape.CoverageIn(in, pre)
+				got, err := shape.CoverageIn(t.Context(), in, pre)
+				if err != nil {
+					t.Fatal(err)
+				}
 				for y := in.Min.Y; y < in.Max.Y; y++ {
 					for x := in.Min.X; x < in.Max.X; x++ {
 						want := full.At(x, y)

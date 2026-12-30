@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // TestXMPScopedProperties pins [xmpScopedProperties] on the attribute and
@@ -28,6 +31,7 @@ func TestXMPScopedProperties(t *testing.T) {
 		{"another prefix", `<rdf:Description><ua:part xmlns:ua=` + uaNS + `>1</ua:part></rdf:Description>`, "ua:part=1"},
 		{"prefix bound elsewhere", `<rdf:Description xmlns:pdfuaid="http://www.aiim.org/pdfa/ns/id/"><pdfuaid:part>1</pdfuaid:part></rdf:Description>`, ""},
 		{"declaration out of scope", `<rdf:Description><a:b xmlns:pdfuaid=` + uaNS + `/><pdfuaid:part>1</pdfuaid:part></rdf:Description>`, ""},
+		{"prefix bound elsewhere inside", `<rdf:Description xmlns:p=` + uaNS + `><a:b xmlns:p="urn:other"><p:rev>1</p:rev></a:b><p:part>2</p:part></rdf:Description>`, "p:part=2"},
 		{"not found", `<rdf:Description/>`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,6 +50,21 @@ func TestXMPScopedProperties(t *testing.T) {
 		t.Parallel()
 		if got := xmpScopedProperties(context.Background(), nil, xmpPdfuaIDNamespace); len(got) != 0 {
 			t.Errorf("xmpScopedProperties() = %v, want none", got)
+		}
+	})
+
+	// Elements nest as deep as the packet says, so a name read by a walk of
+	// the elements around it makes the cost the square of their number.
+	t.Run("nesting costs linear time", func(t *testing.T) {
+		const depth = 100_000
+		packet := wrap(`<rdf:Description xmlns:pdfuaid=` + uaNS + `>` + strings.Repeat("<rdf:li>", depth) +
+			`<pdfuaid:part>1</pdfuaid:part>` + strings.Repeat("</rdf:li>", depth) + `</rdf:Description>`)
+		start := time.Now()
+		if got := xmpScopedProperties(context.Background(), packet, xmpPdfuaIDNamespace); len(got) != 1 {
+			t.Errorf("xmpScopedProperties() = %v, want one property", got)
+		}
+		if took, limit := time.Since(start), testlimit.Duration(3*time.Second); took > limit {
+			t.Errorf("%d nested elements took %v, want %v at most", depth, took, limit)
 		}
 	})
 

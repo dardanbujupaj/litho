@@ -24,6 +24,9 @@ var fontFileKeys = [...]ast.PdfName{"FontFile", "FontFile2", "FontFile3"}
 // the program holds no glyph for to the program's .notdef, never to another
 // program, and poppler and PDFium draw such a font as nothing. Compliance
 // counts the font as embedded too (ISO 19005-2, 6.2.11.4.1 t1).
+//
+// The bytes may be the document's cached buffer, shared by every caller: don't
+// write to them.
 func embeddedProgram(ctx context.Context, doc *document.Document, desc ast.PdfDict) ([]byte, program) {
 	if desc == nil {
 		return nil, nil
@@ -55,6 +58,11 @@ func embeddedProgram(ctx context.Context, doc *document.Document, desc ast.PdfDi
 // it holds at [limits.MaxFontProgCacheBytes]. A nil entry, which the
 // compliance checks record for a program whose deflate data is corrupt, is
 // decoded again: a viewer draws what the filter recovers.
+//
+// It returns nil when obj holds no stream or decoding fails. A filter that
+// meets damaged data hands on what it decoded before the damage, with no error:
+// a program cut short still draws the glyphs it holds. The bytes may be the
+// document's cached buffer, shared by every caller: don't write to them.
 func decodeProgram(ctx context.Context, doc *document.Document, obj ast.PdfObject) []byte {
 	ref, indirect := obj.(ast.PdfIndirectRef)
 	if indirect {
@@ -63,14 +71,16 @@ func decodeProgram(ctx context.Context, doc *document.Document, obj ast.PdfObjec
 		}
 	}
 	stream, err := document.ResolveStream(ctx, doc, obj)
-	if err != nil || stream.Dict == nil {
+	if err != nil {
 		doc.Logger.Debug("glyph: resolving font program stream", slog.Any("err", err))
+		return nil
+	}
+	if stream.Dict == nil {
+		doc.Logger.Debug("glyph: font program stream is absent")
 		return nil
 	}
 	data, err := doc.DecodeStream(ctx, stream)
 	if err != nil {
-		// The filter keeps what it decoded before damage; a program cut
-		// short still draws the glyphs it holds.
 		doc.Logger.Debug("glyph: decoding font program", slog.Any("err", err))
 	}
 	if indirect && len(data) > 0 {
@@ -86,8 +96,11 @@ func decodeProgram(ctx context.Context, doc *document.Document, obj ast.PdfObjec
 const maxCIDs = 1 << 16
 
 // resolveCIDToGIDMap reads a CIDFontType2 font's /CIDToGIDMap (ISO 32000-1,
-// 9.7.4.2, Table 117): nil for /Identity or an absent entry, which Table 117
-// makes the default, and the table a stream holds otherwise.
+// 9.7.4.2, Table 117): the table a stream holds, and nil, which maps each CID
+// to the glyph of the same index, for anything else: an absent entry, which
+// Table 117 makes /Identity, that name, or a value that does not resolve or is
+// no stream. A stream whose decoding fails gives an empty table, under which
+// every CID selects .notdef, and a damaged one the entries before the damage.
 func resolveCIDToGIDMap(ctx context.Context, doc *document.Document, obj ast.PdfObject) []uint16 {
 	if obj == nil {
 		return nil

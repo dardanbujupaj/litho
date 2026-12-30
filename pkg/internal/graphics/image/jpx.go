@@ -15,6 +15,12 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
+// maxChannelDepth is the deepest channel [chromaNeutral] and [jpxCIELab] read.
+// It is an arithmetic guard, not spec-mandated: it keeps 1<<p within an int64.
+// The jpx package hands on no channel past 38 bits, the most a palette column
+// holds (T.800, Table I.13).
+const maxChannelDepth = 62
+
 // jpxColour is how litho reads the colours of a JPXDecode image whose
 // dictionary has no /ColorSpace.
 type jpxColour struct {
@@ -62,7 +68,8 @@ type jpxColour struct {
 // Deliberate leniency: no device space has two components. A codestream of
 // two channels it does not label is grey with a second channel nothing
 // describes, read as DeviceGray from the first, as PDF.js and poppler 26.09.0
-// read it; refusing it lost the picture. [FitJPXSamples] drops the second.
+// read it; refusing it would lose the picture. [FitJPXSamples] drops the
+// second.
 //
 // # Corpus evidence
 //
@@ -75,11 +82,11 @@ func jpxColorSpace(ctx context.Context, doc *document.Document, stream ast.PdfSt
 	}
 	img, err := jpx.Describe(data, limits.ScaleImageCap(doc.Limits(), jpx.DefaultMaxSamples))
 	if err != nil {
-		return jpxColour{}, fmt.Errorf("reading the JPEG 2000 header: %w", err)
+		return jpxColour{}, fmt.Errorf("reading the header: %w", err)
 	}
 	channels, err := img.Channels()
 	if err != nil {
-		return jpxColour{}, fmt.Errorf("reading the JPEG 2000 channels: %w", err)
+		return jpxColour{}, fmt.Errorf("reading the channels: %w", err)
 	}
 	var colour []jpx.Channel
 	for _, ch := range channels {
@@ -135,8 +142,9 @@ func jpxColorSpace(ctx context.Context, doc *document.Document, stream ast.PdfSt
 // pixel's for the next one's, so each pixel keeps its own: a channel past the
 // space's components is dropped, as an opacity the data does not label is,
 // and a component the data lacks is zero, as [padShortSamples] reads any
-// sample. PDF.js reads both so. Data that is no whole number of channels a
-// pixel is returned as it is.
+// sample. PDF.js reads both so. Data that is empty, or no whole number of
+// channels a pixel, is returned as it is, and so is data whose size at comps
+// bytes a pixel is past int.
 //
 // # Corpus evidence
 //
@@ -168,12 +176,13 @@ func FitJPXSamples(samples []byte, pixels, comps int) []byte {
 // sample, the second and third colour channels: the middle of each channel's
 // range, 2^(p-1) of a p-bit value, scaled onto 0 to 255 as the filter scales
 // it (T.800, I.5.3.3). A signed channel stores zero as 0, which the filter
-// moves to that same middle.
+// moves to that same middle. It reports false for a channel of no depth, or
+// deeper than [maxChannelDepth].
 func chromaNeutral(img *jpx.Image, colour []jpx.Channel) ([2]float64, bool) {
 	var neutral [2]float64
 	for i, ch := range colour[1:3] {
 		p := img.Depth(ch)
-		if p < 1 || p > 62 {
+		if p < 1 || p > maxChannelDepth {
 			return neutral, false
 		}
 		top := int64(1)<<p - 1
@@ -231,7 +240,7 @@ func jpxCIELab(img *jpx.Image, colour []jpx.Channel, params jpx.LabParams) (func
 	var depths [3]int
 	for i, ch := range colour[:3] {
 		depths[i] = img.Depth(ch)
-		if depths[i] < 1 || depths[i] > 62 || img.Signed(ch) {
+		if depths[i] < 1 || depths[i] > maxChannelDepth || img.Signed(ch) {
 			return nil, false
 		}
 	}

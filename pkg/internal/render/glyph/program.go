@@ -63,9 +63,10 @@ const (
 // gives each key its format, but producers put a bare CFF program under
 // /FontFile and an OpenType one under /FontFile2, and viewers read the bytes
 // they find, as PDF.js does (src/core/fonts.js, Font constructor, which sniffs
-// the program type). The format is read off the bytes: an sfnt version tag
-// is a TrueType or OpenType program, a CFF header a bare CFF program, and
-// anything else a Type 1 program.
+// the program type). The format is read off the bytes: a collection tag gives
+// the collection's first face, an sfnt version tag a TrueType or OpenType
+// program, a CFF header a bare CFF program, and anything else a Type 1
+// program.
 func parseProgram(ctx context.Context, data []byte) (program, error) {
 	switch {
 	case truetype.IsCollection(data):
@@ -74,16 +75,16 @@ func parseProgram(ctx context.Context, data []byte) (program, error) {
 		// (fonts.js, TrueTypeCollection), and so does litho. The face is no
 		// larger than the collection holding it.
 		faces, err := truetype.Faces(bytes.NewReader(data), int64(len(data)))
-		if err != nil || len(faces) == 0 {
+		if err != nil {
 			return nil, fmt.Errorf("%w: reading the collection: %w", ErrBadProgram, err)
 		}
 		face, err := truetype.ExtractFace(bytes.NewReader(data), int64(len(data)), faces[0], int64(len(data)))
 		if err != nil {
 			return nil, fmt.Errorf("%w: extracting the first face: %w", ErrBadProgram, err)
 		}
-		return parseSfnt(ctx, face)
+		return parseSfnt(face)
 	case truetype.IsSfnt(data):
-		return parseSfnt(ctx, data)
+		return parseSfnt(data)
 	case len(data) >= 4 && data[0] == cffMajorVersion && data[2] >= cffMinHeaderSize:
 		// The version byte and hdrSize tell a CFF header from the "%!" or
 		// the PFB segment marker 0x80 a Type 1 program opens with.
@@ -103,11 +104,11 @@ func parseProgram(ctx context.Context, data []byte) (program, error) {
 
 // parseSfnt reads a TrueType or OpenType program: the glyf outlines of a
 // TrueType program, or the CFF table of an OpenType one with CFF outlines
-// (OpenType specification, CFF table) or its CFF2 table (CFF2 table), and in
-// all cases the cmap and post tables a simple font's codes are looked up in
-// (ISO 32000-1, 9.6.6.4).
-func parseSfnt(ctx context.Context, data []byte) (program, error) {
-	tables := readSfntTables(ctx, data)
+// (OpenType specification, CFF table) or its CFF2 table (CFF2 table). The
+// program's cmap subtables are left to [sfntTables.readSimple] and
+// [sfntTables.readSubstitute].
+func parseSfnt(data []byte) (program, error) {
+	tables := newSfntTables(data)
 	if bytes.HasPrefix(data, []byte("OTTO")) {
 		table, err := truetype.CFFTable(data)
 		if errors.Is(err, truetype.ErrTableNotFound) {
@@ -137,7 +138,7 @@ type trueTypeProgram struct {
 }
 
 func (p *trueTypeProgram) byName(name string) (glyphRef, bool) {
-	if gid, ok := p.tables.post[name]; ok {
+	if gid, ok := p.tables.post()[name]; ok {
 		return p.byGID(int(gid))
 	}
 	return glyphRef{}, false
@@ -158,7 +159,7 @@ func (p *trueTypeProgram) draw(ctx context.Context, ref glyphRef) (geom.Path, ge
 	m := p.font.FontMatrix()
 	path, err := p.font.GlyphOutline(ctx, ref.gid)
 	if err != nil {
-		return geom.Path{}, m, 0, fmt.Errorf("drawing TrueType glyph %d: %w", ref.gid, err)
+		return geom.Path{}, m, 0, err
 	}
 	return path, m, m.ApplyVector(geom.Point{X: p.font.Advance(ref.gid)}).X, nil
 }
@@ -184,7 +185,7 @@ func (p *cffProgram) byName(name string) (glyphRef, bool) {
 		return glyphRef{gid: gid}, true
 	}
 	if p.tables != nil {
-		if gid, ok := p.tables.post[name]; ok {
+		if gid, ok := p.tables.post()[name]; ok {
 			return p.byGID(int(gid))
 		}
 	}
@@ -216,7 +217,7 @@ func (p *cffProgram) draw(ctx context.Context, ref glyphRef) (geom.Path, geom.Ma
 	m := p.font.FontMatrix(ref.gid)
 	g, err := p.font.Glyph(ctx, ref.gid)
 	if err != nil {
-		return geom.Path{}, m, 0, fmt.Errorf("drawing CFF glyph %d: %w", ref.gid, err)
+		return geom.Path{}, m, 0, err
 	}
 	advance := g.Advance
 	if p.hmtx != nil {
@@ -280,7 +281,7 @@ func (p *type1Program) draw(_ context.Context, ref glyphRef) (geom.Path, geom.Ma
 	m := p.font.FontMatrix()
 	g, err := p.font.GlyphOutline(ref.name)
 	if err != nil {
-		return geom.Path{}, m, 0, fmt.Errorf("drawing Type 1 glyph %q: %w", ref.name, err)
+		return geom.Path{}, m, 0, err
 	}
 	return g.Path, m, m.ApplyVector(g.Advance).X, nil
 }

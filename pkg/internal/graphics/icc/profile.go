@@ -14,6 +14,8 @@ const maxTags = 1024
 
 // Profile is a parsed ICC profile (ICC.1:2010, 7): the header fields a colour
 // transform needs and the data of each tag.
+//
+// Profile is safe for concurrent use by multiple goroutines.
 type Profile struct {
 	// Class is the profile/device class signature (ICC.1:2010, 7.2.5, Table
 	// 18), such as "mntr", "prtr", "scnr" or "link".
@@ -22,30 +24,20 @@ type Profile struct {
 	// "CMYK" or "GRAY", and PCS the profile connection space, "XYZ " or "Lab ".
 	// A DeviceLink profile names its output colour space in PCS (7.2.7).
 	Space, PCS string
-	// Version is the major version, 2 or 4. [Parse] refuses 5 and later.
+	// Version is the major version, such as 2 or 4. [Parse] refuses 5 and later.
 	Version byte
 	tags    map[string][]byte
+	// sides is nil but in the copy one transform is built from (see
+	// [Profile.readingOnce]).
+	sides *sides
 }
 
 // iccMAXVersion is the first major version that is not ICC.1: version 5 is
 // ICC.2 (iccMAX, ISO 20677-1), a different profile format whose processing
 // elements and tag types an ICC.1 engine does not read.
-const iccMAXVersion = 5
-
-// Parse reads an ICC profile's header and tag table (ICC.1:2010, 7.2 and
-// 7.3). The tag data is read only when a transform is built, and it aliases
-// data, which the caller must not modify while the profile is in use.
 //
-// A profile of major version 5 or later fails with [ErrUnsupported]. ISO
-// 32000-1, 8.6.5.5, Table 67 lists the ICC.1 editions an ICCBased space
-// reads, up to version 4.2 (ICC.1:2004-10), and ISO 32000-2, 8.6.5.5 adds
-// ICC.1:2010 (ISO 15076-1, version 4.3): an ICC.2 profile is none of them,
-// so it is a profile the reader does not support, which Table 66 has fall
-// back to another space, and an output intent's profile of that version
-// characterises nothing litho can convert through. A version below 2, or 3,
-// which no ICC.1 edition carries, is read as ICC.1, as LittleCMS reads it.
-//
-// The readers disagree on version 5, so the specification decides it:
+// The readers disagree on version 5, so the specification decides it, as
+// [Parse] states:
 // LittleCMS 2.16, which poppler converts through, refuses a version past
 // 5.0.0 but reads 5.0.0 itself, qcms, which PDF.js converts through, checks
 // no version, and veraPDF 1.30.2 fails a version 5 profile in an output
@@ -58,8 +50,23 @@ const iccMAXVersion = 5
 //     litho iccbadcmyk_1b.pdf, iccbadgray_1b.pdf and iccbased_4.pdf and the
 //     veraPDF 6-2-3-t01-fail-d pair; none is embedded in a JPEG 2000 image.
 //   - litho/pdf iccbadcmyk_1b.pdf: DeviceCMYK read through the version 5 output
-//     intent painted a neutral grey; read through the built-in profile, the
+//     intent paints a neutral grey; read through the built-in profile, the
 //     page matches poppler's.
+const iccMAXVersion = 5
+
+// Parse reads an ICC profile's header and tag table (ICC.1:2010, 7.2 and
+// 7.3). The tag data is read only when a transform is built, and it aliases
+// data, which the caller must not modify while the profile is in use. A
+// header or tag table that does not read fails with [ErrMalformed].
+//
+// A profile of major version 5 or later fails with [ErrUnsupported]. ISO
+// 32000-1, 8.6.5.5, Table 67 lists the ICC.1 editions an ICCBased space
+// reads, up to version 4.2 (ICC.1:2004-10), and ISO 32000-2, 8.6.5.5 adds
+// ICC.1:2010 (ISO 15076-1, version 4.3): an ICC.2 profile is none of them,
+// so it is a profile the reader does not support, which Table 66 has fall
+// back to another space, and an output intent's profile of that version
+// characterises nothing litho can convert through. A version below 2, or 3,
+// which no ICC.1 edition carries, is read as ICC.1, as LittleCMS reads it.
 func Parse(data []byte) (*Profile, error) {
 	p, err := parse(data)
 	if err != nil {
@@ -97,17 +104,18 @@ func parse(data []byte) (*Profile, error) {
 		Space:   string(data[16:20]),
 		PCS:     string(data[20:24]),
 		Version: data[8],
-		tags:    make(map[string][]byte),
 	}
 	count := binary.BigEndian.Uint32(data[128:])
 	if count > maxTags || 132+12*intconv.Clamp(count) > len(data) {
 		return nil, fmt.Errorf("%w: tag table of %d entries", ErrMalformed, count)
 	}
+	p.tags = make(map[string][]byte, intconv.Clamp(count))
 	for i := range intconv.Clamp(count) {
 		e := data[132+12*i:]
 		sig := string(e[:4])
-		off, size := binary.BigEndian.Uint32(e[4:]), binary.BigEndian.Uint32(e[8:])
-		if uint64(off)+uint64(size) > uint64(len(data)) || size < 8 {
+		// 64-bit sums: a tag that ends 4 GiB into the profile ends past a uint32.
+		off, size := uint64(binary.BigEndian.Uint32(e[4:])), uint64(binary.BigEndian.Uint32(e[8:]))
+		if off+size > uint64(len(data)) || size < 8 {
 			return nil, fmt.Errorf("%w: tag %q past the profile", ErrMalformed, sig)
 		}
 		p.tags[sig] = data[off : off+size]
@@ -116,7 +124,7 @@ func parse(data []byte) (*Profile, error) {
 }
 
 // Components returns the number of colour components of the profile's data
-// colour space, or 0 for a space this package does not transform.
+// colour space, or 0 for a space [Profile.NewTransform] does not transform.
 func (p *Profile) Components() int {
 	switch p.Space {
 	case "GRAY":

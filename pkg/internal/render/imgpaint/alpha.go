@@ -1,9 +1,10 @@
 package imgpaint
 
 import (
+	"bytes"
 	"fmt"
 	"image"
-	"image/color"
+	"image/draw"
 
 	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -19,7 +20,8 @@ const maxColorKeyComponents = 32
 // values, rows top to bottom, 0 transparent and 255 opaque. It maps onto the
 // unit square of the image it masks whatever its dimensions (ISO 32000-1,
 // 8.9.6.3 and 11.6.5.3). Interpolate is the plane's own /Interpolate, used
-// when its grid differs from the image's.
+// when the plane is sampled on its own grid: when that grid differs from the
+// image's, and for a soft mask with a /Matte.
 type Alpha struct {
 	Width, Height int
 	A             []uint8
@@ -64,8 +66,9 @@ func OwnAlpha(img *image.NRGBA, interpolate bool) *Alpha {
 	out := &Alpha{Width: b.Dx(), Height: b.Dy(), A: make([]uint8, b.Dx()*b.Dy()), Interpolate: interpolate} // fits int: bounds of a decoded NRGBA in memory: 4*w*h <= len(Pix)
 	for y := range out.Height {
 		row := img.Pix[img.PixOffset(b.Min.X, b.Min.Y+y):]
-		for x := range out.Width {
-			out.A[y*out.Width+x] = row[4*x+3]
+		dst := out.A[y*out.Width:][:out.Width]
+		for x := range dst {
+			dst[x] = row[4*x+3]
 		}
 	}
 	return out
@@ -74,19 +77,23 @@ func OwnAlpha(img *image.NRGBA, interpolate bool) *Alpha {
 func greyPlane(img image.Image, interpolate, invert bool) *Alpha {
 	b := img.Bounds()
 	out := &Alpha{Width: b.Dx(), Height: b.Dy(), A: make([]uint8, b.Dx()*b.Dy()), Interpolate: interpolate} // fits int: decoded mask, w*h <= MaxImagePixels (<= MaxInt/4) via DecodeMaskAt
-	g, isGray := img.(*image.Gray)
-	for y := range out.Height {
-		for x := range out.Width {
-			var v uint8
-			if isGray {
-				v = g.Pix[g.PixOffset(b.Min.X+x, b.Min.Y+y)]
-			} else {
-				v = color.GrayModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.Gray).Y
-			}
-			if invert {
-				v = 255 - v
-			}
-			out.A[y*out.Width+x] = v
+	g, ok := img.(*image.Gray)
+	if !ok {
+		// Drawn into out.A itself: the conversion is color.GrayModel's, without
+		// the allocation per sample that calling it through img.At costs.
+		g = &image.Gray{Pix: out.A, Stride: out.Width, Rect: b}
+		draw.Draw(g, b, img, b.Min, draw.Src)
+	}
+	// Capped at its length, so a row past the end of Pix panics.
+	pix := g.Pix[:len(g.Pix):len(g.Pix)]
+	for y, dst := 0, out.A; len(dst) > 0; y, dst = y+1, dst[out.Width:] {
+		row := pix[g.PixOffset(b.Min.X, b.Min.Y+y):][:out.Width]
+		if !invert {
+			copy(dst, row)
+			continue
+		}
+		for x, v := range row {
+			dst[x] = 255 - v
 		}
 	}
 	return out
@@ -102,7 +109,9 @@ func greyPlane(img image.Image, interpolate, invert bool) *Alpha {
 // the ranges in the range 0 to 2^bpc − 1. An indexed image compares its
 // indices. A row data does not hold is painted, as the decoder paints short
 // data's missing rows rather than refusing them. maxPixels bounds width ×
-// height, since both come from the file.
+// height, since both come from the file. A side that is not positive, a size
+// past maxPixels, or a key [CheckColorKey] refuses is an error wrapping
+// [ErrBadMask].
 func ColorKey(data []byte, width, height, components, bpc int, ranges []int, maxPixels int64) (*Alpha, error) {
 	if width <= 0 || height <= 0 || int64(width) > maxPixels/int64(height) {
 		return nil, fmt.Errorf("%w: colour key over a %dx%d image", ErrBadMask, width, height)
@@ -111,10 +120,7 @@ func ColorKey(data []byte, width, height, components, bpc int, ranges []int, max
 		return nil, err
 	}
 	rowBytes64 := (int64(width)*int64(components)*int64(bpc) + 7) / 8
-	out := &Alpha{Width: width, Height: height, A: make([]uint8, width*height)} // fits int: width*height <= maxPixels (MaxImagePixels), checked in int64 at 111
-	for i := range out.A {
-		out.A[i] = 255
-	}
+	out := &Alpha{Width: width, Height: height, A: bytes.Repeat([]byte{255}, width*height)} // fits int: width*height <= maxPixels (MaxImagePixels), compared in int64
 	rows := min(int64(height), int64(len(data))/rowBytes64)
 	rowBytes := intconv.Clamp(rowBytes64)
 	for y := range intconv.Clamp(rows) {
@@ -124,7 +130,7 @@ func ColorKey(data []byte, width, height, components, bpc int, ranges []int, max
 }
 
 // CheckColorKey reports, wrapping [ErrBadMask], a colour key [ColorKey]
-// refuses for its ranges or its depth, whatever the image's size.
+// refuses for its component count, ranges or depth, whatever the image's size.
 func CheckColorKey(components, bpc int, ranges []int) error {
 	if components <= 0 || components > maxColorKeyComponents || len(ranges) != 2*components {
 		return fmt.Errorf("%w: %d colour-key ranges for %d components", ErrBadMask, len(ranges), components)

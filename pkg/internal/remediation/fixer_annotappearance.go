@@ -569,23 +569,28 @@ func rendersOwnValue(ctx context.Context, doc *document.Document, annotDict ast.
 // An absent, null or empty value draws nothing, so a blank appearance loses
 // nothing and the fixer may supply one.
 func hasRenderableValue(ctx context.Context, doc *document.Document, value ast.PdfObject) bool {
-	if value == nil {
-		return false
+	// An object can hold a reference alone, to itself too: the file sets how
+	// many follow one another.
+	visited := make(map[int]bool)
+	for {
+		if _, isRef := value.(ast.PdfIndirectRef); !isRef {
+			break
+		}
+		if document.VisitedBefore(value, visited) {
+			return false
+		}
+		resolved, err := document.ResolveObject(ctx, doc, value)
+		if err != nil {
+			return false
+		}
+		value = resolved
 	}
 	switch v := value.(type) {
-	case ast.PdfNull:
-		return false
 	case ast.PdfString:
 		return len(document.DecodePdfString(v)) > 0
 	case ast.PdfArray:
 		// A multi-select choice field holds its selection as an array.
 		return len(v) > 0
-	case ast.PdfIndirectRef:
-		resolved, err := doc.Resolve(ctx, v)
-		if err != nil {
-			return false
-		}
-		return hasRenderableValue(ctx, doc, resolved)
 	default:
 		return false
 	}

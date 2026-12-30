@@ -62,8 +62,17 @@ type objectCache struct {
 	// or in that of the object stream holding it: every resolution of it
 	// fails the same way, and parsing up to the bound again each time would
 	// cost what the bound lets one parse cost, as often as the object is
-	// named. Only numbers the cross-reference index lists enter it.
-	refused map[int]error
+	// named. It holds the error of each object stream the object stream it is
+	// stored in keeps from being read too (see [Document.resolveHolders]).
+	// Only numbers the cross-reference index lists enter it.
+	refused map[refusedObject]error
+}
+
+// refusedObject names an object whose resolution fails: every one, or with
+// openedOnly set those under [OpenedObjectsOnly] alone.
+type refusedObject struct {
+	num        int
+	openedOnly bool
 }
 
 // cacheSlot is one cached object and its clock bit.
@@ -92,18 +101,22 @@ func (c *objectCache) lookup(num int) (ast.PdfObject, bool) {
 }
 
 // refusal returns the error recorded for num by [objectCache.refuse], or nil.
-// The caller holds at least the read lock.
-func (c *objectCache) refusal(num int) error {
-	return c.refused[num]
+// openedOnly says that the resolution is one under [OpenedObjectsOnly]. The
+// caller holds at least the read lock.
+func (c *objectCache) refusal(num int, openedOnly bool) error {
+	if err := c.refused[refusedObject{num: num}]; err != nil || !openedOnly {
+		return err
+	}
+	return c.refused[refusedObject{num: num, openedOnly: true}]
 }
 
-// refuse records err as what resolving num answers from now on. The caller
+// refuse records err as what resolving object answers from now on. The caller
 // holds the write lock.
-func (c *objectCache) refuse(num int, err error) {
+func (c *objectCache) refuse(object refusedObject, err error) {
 	if c.refused == nil {
-		c.refused = make(map[int]error)
+		c.refused = make(map[refusedObject]error)
 	}
-	c.refused[num] = err
+	c.refused[object] = err
 }
 
 // insert caches obj for num, which the cache does not hold and which holds

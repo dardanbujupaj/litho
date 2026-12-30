@@ -12,11 +12,11 @@ const inverseBisections = 40
 
 // invertCurve returns the inverse of a tone curve, which an output transform
 // through a matrix and tone curves (ICC.1:2010, F.3) applies to each linear
-// channel. A gamma and a parametric function invert in closed form, and a
-// sampled curve, read as the piecewise linear function its samples define,
-// by a search for the segment that holds the value. A curve that neither
-// rises nor falls throughout inverts numerically, to some input that gives
-// the value.
+// channel. A positive gamma and a parametric function that
+// [invertParametric] accepts invert in closed form, and a monotonic sampled
+// curve, read as the piecewise linear function its samples define, by a
+// search for the segment that holds the value. Any other curve inverts
+// numerically (see [numericInverse]).
 func invertCurve(c curve) curve {
 	switch c := c.(type) {
 	case nil:
@@ -52,8 +52,8 @@ type parametricInverse struct {
 }
 
 // invertParametric builds the inverse of p when its power segment rises: a
-// non-zero exponent and slope, and for the linear segment of types 3 and 4 a
-// rising slope too.
+// positive exponent and, for types 1 to 4, a positive slope, and for the
+// linear segment of types 3 and 4 a rising slope too.
 func invertParametric(p parametric) (curve, bool) {
 	if p.g <= 0 || p.kind > 0 && p.a <= 0 {
 		return nil, false

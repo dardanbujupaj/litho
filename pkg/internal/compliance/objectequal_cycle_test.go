@@ -2,9 +2,11 @@ package compliance
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // TestPdfObjectEqual_SelfReferencingArrayTerminates pins that comparing an
@@ -113,4 +115,33 @@ func TestPdfObjectEqual_SharedSubtreeComparedTwice(t *testing.T) {
 		ast.PdfIndirectRef{ObjectNum: 4}, ast.PdfIndirectRef{ObjectNum: 5}) {
 		t.Error("dictionaries differing in /B reported equal: the second comparison was skipped")
 	}
+}
+
+// TestPdfObjectEqual_DepthCostsNoStack pins that the length of two chains of
+// references, which the file sets, takes no goroutine stack, and that the walk
+// compares their ends.
+func TestPdfObjectEqual_DepthCostsNoStack(t *testing.T) {
+	const depth = 50_000
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+	}
+	var firsts []ast.PdfIndirectRef
+	for _, end := range []string{"(end)", "(end)", "(other)"} {
+		firsts = append(firsts, ast.PdfIndirectRef{ObjectNum: len(objs) + 1})
+		for range depth {
+			objs = append(objs, fmt.Sprintf("<< /Next [%d 0 R] >>", len(objs)+2))
+		}
+		objs = append(objs, end)
+	}
+	doc, _ := objsDocPDF(t, objs...)
+	testlimit.Stack(t, 8<<20, func() {
+		if !pdfObjectEqual(context.Background(), doc, firsts[0], firsts[1]) {
+			t.Error("two chains of the same objects reported unequal")
+		}
+		if pdfObjectEqual(context.Background(), doc, firsts[0], firsts[2]) {
+			t.Error("two chains whose last objects differ reported equal")
+		}
+	})
 }

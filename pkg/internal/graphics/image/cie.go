@@ -4,10 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // The D65 white of sRGB and the matrix that takes XYZ relative to it to linear
@@ -41,6 +43,16 @@ var (
 // encoded value by under one level.
 const linearSteps = 4096
 
+// encodedSRGB is the sRGB byte of each step of [0, 1]. It depends on no
+// document, so it is computed once, and only read.
+var encodedSRGB = sync.OnceValue(func() *[linearSteps + 1]uint8 {
+	var table [linearSteps + 1]uint8
+	for i := range table {
+		table[i] = encodeSRGB(float64(i) / linearSteps)
+	}
+	return &table
+})
+
 // calSpace converts samples of a CalGray or CalRGB colour space to sRGB.
 //
 // ISO 32000-1, 8.6.5.2 and 8.6.5.3 define what the samples mean: a component
@@ -64,13 +76,16 @@ type calSpace struct {
 	// leaves it unset.
 	rgb [9]float64
 	// grey reports a CalGray space, whose one component is the luminance.
-	grey    bool
-	encoded [linearSteps + 1]uint8
+	grey bool
+	// encoded is the table of [encodedSRGB], which every space shares.
+	encoded *[linearSteps + 1]uint8
 }
 
-// resolveCalSpace reads a [/CalGray dict] or [/CalRGB dict] colour space, and
-// reports false for any other value, or for a dictionary that fails the
-// requirements of ISO 32000-1, Tables 63 and 64.
+// resolveCalSpace reads a [/CalGray dict] or [/CalRGB dict] colour space. It
+// reports false for any other value, for a dictionary with no usable
+// /WhitePoint, and for a /Gamma value that is not positive and finite (ISO
+// 32000-1, Tables 63 and 64). A malformed /Gamma or /Matrix reads as its
+// default.
 //
 // # Corpus evidence
 //
@@ -97,8 +112,7 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		return nil, false
 	}
 	// BlackPoint defaults to [0 0 0], which leaves the conversion as it is.
-	// Real files do not state another, so one that does is logged and
-	// ignored.
+	// litho applies no other: one is logged and ignored.
 	if black, ok := numbers(ctx, doc, dict["BlackPoint"], 3); ok && (black[0] != 0 || black[1] != 0 || black[2] != 0) {
 		doc.Logger.Debug("ignoring the /BlackPoint of a CIE-based colour space")
 	}
@@ -119,6 +133,11 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		if gm <= 0 || math.IsNaN(gm) || math.IsInf(gm, 0) {
 			return nil, false
 		}
+		// Equal gammas, the common case, share their powers.
+		if c > 0 && gm == gammas[c-1] { //nolint:gosec // c is above zero here.
+			cs.gamma[c] = cs.gamma[c-1]
+			continue
+		}
 		for s := range 256 {
 			cs.gamma[c][s] = detmath.Pow(float64(s)/255, gm)
 		}
@@ -133,9 +152,7 @@ func resolveCalSpace(ctx context.Context, doc *document.Document, obj ast.PdfObj
 		}
 		cs.rgb = mul3(xyzToLinearS, mul3(adaptToD65([3]float64(white)), m))
 	}
-	for i := range cs.encoded {
-		cs.encoded[i] = encodeSRGB(float64(i) / linearSteps)
-	}
+	cs.encoded = encodedSRGB()
 	return cs, true
 }
 
@@ -152,9 +169,12 @@ func adaptToD65(white [3]float64) [9]float64 {
 }
 
 // encodeSRGB applies the sRGB transfer function of IEC 61966-2-1 to a linear
-// value, clipped to [0, 1], and scales it to a byte.
+// value, clipped to [0, 1], and scales it to a byte. A NaN reads as 0.
 func encodeSRGB(v float64) uint8 {
-	v = min(max(v, 0), 1)
+	if !numeric.Positive(v) {
+		return 0
+	}
+	v = min(v, 1)
 	if v <= 0.0031308 {
 		v *= 12.92
 	} else {
@@ -163,9 +183,13 @@ func encodeSRGB(v float64) uint8 {
 	return uint8(min(max(math.Round(v*255), 0), 255))
 }
 
-// encode returns the sRGB byte of a linear value.
+// encode returns the sRGB byte of a linear value, clipped to [0, 1]. A NaN,
+// which a matrix with an infinite entry gives, reads as 0.
 func (cs *calSpace) encode(v float64) uint8 {
-	return cs.encoded[int(float64(min(max(v, 0), 1)*linearSteps)+0.5)]
+	if !numeric.Positive(v) {
+		return cs.encoded[0]
+	}
+	return cs.encoded[int(float64(min(v, 1)*linearSteps)+0.5)]
 }
 
 // convertRGB converts one CalRGB sample, three bytes, to sRGB.

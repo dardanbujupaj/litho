@@ -4,7 +4,8 @@ import "errors"
 
 // Sentinel errors for ICC profile failures.
 var (
-	// ErrMalformed indicates a profile that breaks the syntax of ICC.1.
+	// ErrMalformed indicates a profile that breaks ICC.1, or that lacks data a
+	// conversion reads.
 	ErrMalformed = errors.New("malformed ICC profile")
 
 	// ErrUnsupported indicates a profile construct this package does not

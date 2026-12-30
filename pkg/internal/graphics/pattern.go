@@ -2,6 +2,7 @@ package graphics
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -23,6 +24,10 @@ func (m *Machine) resolvePatternType(ctx context.Context, name string) string {
 
 	patDict, err := document.ResolveDict(ctx, m.Doc, patObj)
 	if err != nil {
+		// Best effort: the type stays unknown and the content still runs.
+		if m.Doc != nil {
+			m.Doc.Logger.Debug("resolving /Pattern resources", slog.Any("err", err))
+		}
 		return "Pattern"
 	}
 	if patDict == nil {
@@ -36,6 +41,9 @@ func (m *Machine) resolvePatternType(ctx context.Context, name string) string {
 
 	entryRes, err := document.ResolveObject(ctx, m.Doc, entryObj)
 	if err != nil {
+		// Best effort, as above. Only a reference errs, which takes a document
+		// to follow.
+		m.Doc.Logger.Debug("resolving a named pattern", slog.String("name", name), slog.Any("err", err))
 		return "Pattern"
 	}
 
@@ -60,6 +68,9 @@ func classifyPattern(ctx context.Context, doc *document.Document, dict ast.PdfDi
 
 	ptRes, err := document.ResolveObject(ctx, doc, ptObj)
 	if err != nil {
+		// Best effort: the type stays unknown and the content still runs.
+		// Only a reference errs, which takes a document to follow.
+		doc.Logger.Debug("resolving a pattern's /PatternType", slog.Any("err", err))
 		return "Pattern"
 	}
 

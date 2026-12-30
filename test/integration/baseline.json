@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-28T22:36:46Z",
+  "captured_at": "2026-12-29T20:27:53Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -102506,7 +102506,7 @@
     "litho/stress": {
       "features": {
         "robustness": {
-          "matched": 54,
+          "matched": 60,
           "mismatched": 0,
           "skipped": 0,
           "outcomes": {
@@ -102550,6 +102550,12 @@
             "odt-paragraph-styles": "pass",
             "odt-toc-ranges": "pass",
             "odt-toc-template": "pass",
+            "pdf-path-clip": "pass",
+            "pdf-path-curves": "pass",
+            "pdf-path-dashed": "pass",
+            "pdf-path-fill": "pass",
+            "pdf-path-stroke": "pass",
+            "pdf-path-tiny-dashes": "pass",
             "pptx-500slides": "pass",
             "rtf-deep-groups": "pass",
             "rtf-drawings": "pass",

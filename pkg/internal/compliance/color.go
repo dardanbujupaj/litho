@@ -262,100 +262,102 @@ func normaliseICCProfileID(data []byte) []byte {
 
 // pdfObjectEqual compares two PDF objects for structural equality,
 // resolving indirect references.
+//
+// The walk holds the pairs it has yet to compare in a list of its own: the file
+// sets how long a chain of references is, and a goroutine stack that runs out
+// ends the process, which no recover catches.
+//
+// seen marks the pairs of objects already met, so a pair that names itself ends
+// the walk. The key is the PAIR, not one operand. Keyed on a single object
+// number, a walk that had compared object 6 under one dictionary key would skip
+// it under the next and report two DIFFERING dictionaries equal: a false
+// compliance verdict rather than a hang. A pair met again adds nothing: two
+// objects already under comparison are equal unless something else proves
+// otherwise, so a cyclic but identical pair compares equal.
 func pdfObjectEqual(ctx context.Context, doc *document.Document, a, b ast.PdfObject) bool {
-	return pdfObjectEqualAt(ctx, doc, a, b, make(map[[2]int]bool))
-}
-
-// pdfObjectEqualAt is pdfObjectEqual carrying the object pairs already under
-// comparison. Both operands are resolved and then walked element-wise, and
-// ResolveObject's cycle guard is per-resolution, so an array naming itself
-// compared with itself recursed until the goroutine stack was exhausted. That
-// is a fatal runtime error no recover() converts, on the ValidatePDFA,
-// ValidatePDFUA and ValidateWTPDF paths.
-//
-// The key is the PAIR, not one operand. Keyed on a single object number, a
-// walk that had compared object 6 under one dictionary key would skip it under
-// the next and report two DIFFERING dictionaries equal: a false compliance
-// verdict rather than a hang.
-//
-// A pair seen again answers EQUAL. Two objects already under comparison are
-// equal unless something else proves otherwise, so a cyclic but identical pair
-// compares equal instead of unequal. Marks are never cleared, which is safe
-// here though not in every walk (see findAndSetField, which searches on a
-// path-dependent name): a false result short-circuits the caller before any
-// sibling branch can observe the mark.
-func pdfObjectEqualAt(ctx context.Context, doc *document.Document, a, b ast.PdfObject, seen map[[2]int]bool) bool {
-	// Mark before resolving: the references are gone once a and b are
-	// reassigned below. Only an indirect pair can close a cycle, since a direct
-	// value cannot name itself.
-	if aRef, ok := a.(ast.PdfIndirectRef); ok {
-		if bRef, ok := b.(ast.PdfIndirectRef); ok {
-			// One object is equal to itself, whatever it holds. The cases below
-			// compare no stream, so a direct tint transform naming a stream,
-			// such as a stitching function over a type 4 one, compared unequal
-			// to itself and failed ISO 19005-2, 6.2.4.4 t2 against the one
-			// Separation that holds it.
-			if aRef == bRef {
-				return true
-			}
+	seen := make(map[[2]int]bool)
+	c := objectComparison{pairs: [][2]ast.PdfObject{{a, b}}}
+	for len(c.pairs) > 0 {
+		pair := c.pairs[len(c.pairs)-1]
+		c.pairs = c.pairs[:len(c.pairs)-1]
+		aRef, aIsRef := pair[0].(ast.PdfIndirectRef)
+		bRef, bIsRef := pair[1].(ast.PdfIndirectRef)
+		if aIsRef && bIsRef {
+			// One object is equal to itself, whatever it holds: a stream whose
+			// data [boundedStreamData] refuses too.
 			key := [2]int{aRef.ObjectNum, bRef.ObjectNum}
-			if seen[key] {
-				return true
+			if aRef == bRef || seen[key] {
+				continue
 			}
 			seen[key] = true
 		}
+		a, _ := document.ResolveObject(ctx, doc, pair[0]) // Best-effort dereference for comparison; unresolvable objects compare as-is.
+		b, _ := document.ResolveObject(ctx, doc, pair[1]) // Best-effort dereference for comparison; unresolvable objects compare as-is.
+		if !c.compare(a, b) {
+			return false
+		}
 	}
+	// The data last: reading it costs the most, and most unequal streams
+	// differ before it.
+	for _, s := range c.streams {
+		dataA, okA := boundedStreamData(ctx, doc, s[0])
+		dataB, okB := boundedStreamData(ctx, doc, s[1])
+		if !okA || !okB || !bytes.Equal(dataA, dataB) {
+			return false
+		}
+	}
+	return true
+}
 
-	// Resolve indirect refs.
-	a, _ = document.ResolveObject(ctx, doc, a) // Best-effort dereference for comparison; unresolvable objects compare as-is.
-	b, _ = document.ResolveObject(ctx, doc, b) // Best-effort dereference for comparison; unresolvable objects compare as-is.
+// objectComparison holds what is left to compare of two objects: the pairs of
+// values they hold, unresolved, and the pairs of streams whose dictionaries
+// are among those.
+type objectComparison struct {
+	pairs   [][2]ast.PdfObject
+	streams [][2]ast.PdfStream
+}
 
+// compare reports whether two resolved objects may be equal, and adds what
+// they hold to c.
+func (c *objectComparison) compare(a, b ast.PdfObject) bool {
 	switch va := a.(type) {
-	case ast.PdfName:
-		vb, ok := b.(ast.PdfName)
-		return ok && va == vb
-	case ast.PdfInt:
-		vb, ok := b.(ast.PdfInt)
-		return ok && va == vb
-	case ast.PdfReal:
-		vb, ok := b.(ast.PdfReal)
-		return ok && va == vb
-	case ast.PdfString:
-		vb, ok := b.(ast.PdfString)
-		return ok && va == vb
-	case ast.PdfBool:
-		vb, ok := b.(ast.PdfBool)
-		return ok && va == vb
+	case nil:
+		return b == nil
+	case ast.PdfName, ast.PdfInt, ast.PdfReal, ast.PdfString, ast.PdfBool:
+		return a == b
 	case ast.PdfArray:
 		vb, ok := b.(ast.PdfArray)
 		if !ok || len(va) != len(vb) {
 			return false
 		}
 		for i := range va {
-			if !pdfObjectEqualAt(ctx, doc, va[i], vb[i], seen) {
-				return false
-			}
+			c.pairs = append(c.pairs, [2]ast.PdfObject{va[i], vb[i]})
 		}
 		return true
 	case ast.PdfDict:
 		vb, ok := b.(ast.PdfDict)
-		if !ok || len(va) != len(vb) {
-			return false
-		}
-		for k, valA := range va {
-			valB, exists := vb[k]
-			if !exists || !pdfObjectEqualAt(ctx, doc, valA, valB, seen) {
-				return false
-			}
-		}
-		return true
+		return ok && len(va) == len(vb) && c.entries(va, vb, nil)
 	case ast.PdfStream:
 		vb, ok := b.(ast.PdfStream)
-		return ok && streamEqualAt(ctx, doc, va, vb, seen)
-	case nil:
-		return b == nil
+		return ok && c.stream(va, vb)
 	}
 	return false
+}
+
+// entries adds the values of each key of a, but for those of skipped, beside
+// those of b, and reports whether b has them all.
+func (c *objectComparison) entries(a, b ast.PdfDict, skipped map[ast.PdfName]bool) bool {
+	for k, valA := range a {
+		if skipped[k] {
+			continue
+		}
+		valB, ok := b[k]
+		if !ok {
+			return false
+		}
+		c.pairs = append(c.pairs, [2]ast.PdfObject{valA, valB})
+	}
+	return true
 }
 
 // streamCompareSkippedKeys are the stream dictionary entries veraPDF leaves out
@@ -364,7 +366,7 @@ func pdfObjectEqualAt(ctx context.Context, doc *document.Document, a, b ast.PdfO
 // Table 5.
 var streamCompareSkippedKeys = map[ast.PdfName]bool{"Filter": true, "DecodeParms": true, "Length": true}
 
-// streamEqualAt compares two streams as veraPDF does (COSStream.equals,
+// stream compares two streams as veraPDF does (COSStream.equals,
 // veraPDF 1.30.2): every dictionary entry but [streamCompareSkippedKeys] must
 // be equal, and so must the stream data as the file writes it, before any
 // filter is undone, byte for byte. Two streams holding one program under
@@ -373,31 +375,16 @@ var streamCompareSkippedKeys = map[ast.PdfName]bool{"Filter": true, "DecodeParms
 //
 // A stream whose data exceeds the document's stream budget
 // ([document.Document.Limits]) is not read, and compares equal only to itself
-// (see [pdfObjectEqualAt]): the comparison reads each stream's data whole, and
+// (see [pdfObjectEqual]): the comparison reads each stream's data whole, and
 // a validation walk may compare one pair at every link.
-func streamEqualAt(ctx context.Context, doc *document.Document, a, b ast.PdfStream, seen map[[2]int]bool) bool {
-	countA, countB := 0, 0
-	for key, valA := range a.Dict {
-		if streamCompareSkippedKeys[key] {
-			continue
-		}
-		countA++
-		valB, ok := b.Dict[key]
-		if !ok || !pdfObjectEqualAt(ctx, doc, valA, valB, seen) {
+func (c *objectComparison) stream(a, b ast.PdfStream) bool {
+	for key := range b.Dict {
+		if _, ok := a.Dict[key]; !ok && !streamCompareSkippedKeys[key] {
 			return false
 		}
 	}
-	for key := range b.Dict {
-		if !streamCompareSkippedKeys[key] {
-			countB++
-		}
-	}
-	if countA != countB {
-		return false
-	}
-	dataA, okA := boundedStreamData(ctx, doc, a)
-	dataB, okB := boundedStreamData(ctx, doc, b)
-	return okA && okB && bytes.Equal(dataA, dataB)
+	c.streams = append(c.streams, [2]ast.PdfStream{a, b})
+	return c.entries(a.Dict, b.Dict, streamCompareSkippedKeys)
 }
 
 // boundedStreamData returns the data of stream as the file writes it, and

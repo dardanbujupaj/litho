@@ -26,8 +26,8 @@ func SpotBit(j int) uint8 { return 1 << (4 + j) }
 // ink i/(len-1), its alternate space's colour (ISO 32000-1, 8.6.6.4).
 type SpotTable []Components
 
-// at returns the process inks of ink t in [0, 1], interpolated between the
-// table's entries.
+// at returns the process inks of ink t0, clamped to [0, 1] and NaN read as 0,
+// interpolated between the table's entries.
 func (t SpotTable) at(t0 float32) Components {
 	n := len(t) - 1
 	if n < 1 {
@@ -36,7 +36,7 @@ func (t SpotTable) at(t0 float32) Components {
 		}
 		return Components{}
 	}
-	f := float32(clamp01(t0) * float32(n))
+	f := float32(level(t0) * float32(n))
 	i := min(int(f), n-1)
 	w := f - float32(i)
 	var c Components
@@ -50,7 +50,8 @@ func (t SpotTable) at(t0 float32) Components {
 // ink, which [Params.Spots] paints and [Params.Keep] leaves, refused beyond
 // maxPixels. Only an isolated group keeps them, the page group of an
 // overprint preview: a group composited into a parent passes its process
-// colour alone ([Group.Into]). A second call keeps the planes.
+// colour alone ([Group.Into]). A second call keeps the planes. A group that
+// is not an isolated CMYK one returns [ErrNotCMYK].
 func (g *Group) EnableSpots(maxPixels int64) error {
 	if g.spots != nil {
 		return nil
@@ -91,6 +92,10 @@ func (g *Group) CompositeSpots(ctx context.Context, tables []SpotTable) error {
 		for x := range w {
 			i := y*w + x
 			q := g.spots.Pix[ss*i : ss*i+MaxSpots]
+			// Most pixels hold no spot ink.
+			if [MaxSpots]float32(q) == [MaxSpots]float32{} {
+				continue
+			}
 			p := g.color.Pix[s*i : s*i+s] // fits int: i < w*h <= MaxRenderPixels (<= MaxInt/16), stride <= 5
 			a := p[n]
 			if a <= 0 {

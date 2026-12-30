@@ -129,6 +129,11 @@ func (p *Profile) sourceBlackPoint(intent Intent) [3]float64 {
 // darkestColorant converts the darkest device colour of the profile's data
 // colour space to the connection space under the intent, and keeps its
 // lightness only: the black point as the darkest colorant.
+//
+// It gives zero for an intent the profile does not state, for a data colour
+// space other than GRAY, RGB, CMYK and CMY, and for a side that fails to
+// read. That read error is dropped on purpose: the estimate is then zero, as
+// for an intent the profile does not state.
 func (p *Profile) darkestColorant(intent Intent) [3]float64 {
 	if !p.supports("A2B", intent) {
 		return [3]float64{}
@@ -159,7 +164,10 @@ func clippedBlack(l float64) [3]float64 {
 
 // roundTripper returns a function that sends CIELAB through the profile's
 // BToA side under the intent and back through its relative colorimetric
-// AToB side, reporting false when the profile lacks either side.
+// AToB side, reporting false when either side cannot be built: the profile
+// lacks it, or reading it fails. The error is dropped on purpose: both callers
+// then estimate a zero black point, as for an intent the profile does not
+// state.
 func (p *Profile) roundTripper(intent Intent) (func(l, a, b float64) [3]float64, bool) {
 	d, err := p.fromPCS(intent)
 	if err != nil {

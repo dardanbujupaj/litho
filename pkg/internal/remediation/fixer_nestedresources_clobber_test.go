@@ -100,7 +100,7 @@ func TestFixNestedResources_KeepsAPeerFixersPendingFontWrite(t *testing.T) {
 //	form resources   output-intent (68) injects /DefaultRGB into the form's
 //	                 indirect /Resources, object 5.
 //	type 3 resources the same injection reaches a Type 3 font's indirect
-//	                 /Resources through patchType3FontColorSpace.
+//	                 /Resources through defaultSpacePatch.
 //	form colour      icc-dedup (117) substitutes /CS0 in the form's indirect
 //	space            /ColorSpace, object 6.
 //

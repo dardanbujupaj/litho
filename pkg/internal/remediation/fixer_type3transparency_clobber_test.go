@@ -18,7 +18,7 @@ import (
 // number. It consulted no alloc-aware helper, so an earlier fixer's edit to the
 // same font object was discarded.
 //
-// Peer and ordering are measured, not assumed: patchType3FontColorSpace
+// Peer and ordering are measured, not assumed: defaultSpacePatch
 // (fixer_outputintent.go) writes Type 3 font dictionaries and IS alloc-aware,
 // and it runs at registry entries output-intent 68 and output-intent-cleanup
 // 70, both far ahead of transparency at 107. So transparency read that object
@@ -73,7 +73,7 @@ func TestFixType3FontTransparency_KeepsAPeerFixersPendingFontWrite(t *testing.T)
 			"or the repair never rewrites it; font = %v", fontObj, fontDict)
 	}
 
-	// Stand in for patchType3FontColorSpace: carry the dict across and add one
+	// Stand in for defaultSpacePatch: carry the dict across and add one
 	// key, the shape every dict-writing fixer uses.
 	peer := make(ast.PdfDict, len(fontDict)+1)
 	maps.Copy(peer, fontDict)

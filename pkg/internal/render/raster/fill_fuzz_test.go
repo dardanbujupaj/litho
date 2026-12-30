@@ -54,7 +54,7 @@ func FuzzFill(f *testing.F) {
 		if evenOdd {
 			rule = EvenOdd
 		}
-		c, err := Fill(pathFromBytes(data), rule, 20, 20, nil)
+		c, err := Fill(t.Context(), pathFromBytes(data), rule, 20, 20, nil)
 		if err != nil {
 			return
 		}

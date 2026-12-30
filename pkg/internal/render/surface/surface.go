@@ -1,15 +1,11 @@
 package surface
 
 import (
-	"errors"
 	"fmt"
 	"image"
-	"image/color"
-)
 
-// ErrTooLarge reports a surface whose pixel count is not positive or exceeds
-// the budget the caller passed.
-var ErrTooLarge = errors.New("surface size out of bounds")
+	"github.com/gotenberg/litho/pkg/internal/numeric"
+)
 
 // checkSize validates width × height against maxPixels before anything is
 // allocated. The dimensions come from the page box and the requested
@@ -34,8 +30,9 @@ type Canvas struct {
 	Pix []float32
 }
 
-// NewCanvas returns a transparent canvas of width × height pixels, refusing
-// one larger than maxPixels.
+// NewCanvas returns a transparent canvas of width × height pixels. It refuses,
+// with [ErrTooLarge], a side that is not positive and more than maxPixels
+// pixels.
 func NewCanvas(width, height int, maxPixels int64) (*Canvas, error) {
 	if err := checkSize(width, height, maxPixels); err != nil {
 		return nil, err
@@ -110,22 +107,30 @@ func over(p *[4]float32, r, g, b, a float32) {
 // rounded to the nearest value.
 func (c *Canvas) Image() *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, c.Width, c.Height))
-	for y := range c.Height {
-		for x := range c.Width {
-			r, g, b, a := c.At(x, y)
-			var px color.NRGBA
-			if a > 0 {
-				px = color.NRGBA{R: to8(r / a), G: to8(g / a), B: to8(b / a), A: to8(a)}
+	// Both hold the pixels in one layout, row after row.
+	dst := img.Pix
+	src := c.Pix[:len(dst)]
+	// Neighbours are often alike, blank paper above all, so the last pixel and
+	// its bytes are kept. They start as the transparent one, whose bytes are 0.
+	var last [4]float32
+	var out [4]byte
+	for i := 0; i+4 <= len(dst); i += 4 {
+		if p := [4]float32(src[i:]); p != last {
+			last, out = p, [4]byte{}
+			if r, g, b, a := p[0], p[1], p[2], p[3]; a > 0 {
+				out = [4]byte{Level8(r / a), Level8(g / a), Level8(b / a), Level8(a)}
 			}
-			img.SetNRGBA(x, y, px)
 		}
+		*(*[4]byte)(dst[i:]) = out
 	}
 	return img
 }
 
-func to8(v float32) uint8 {
+// Level8 returns v in [0, 1] rounded to the nearest of 256 levels. A value
+// outside is clamped, and NaN is 0.
+func Level8(v float32) uint8 {
 	switch {
-	case v <= 0:
+	case !numeric.Positive(float64(v)):
 		return 0
 	case v >= 1:
 		return 255
@@ -140,8 +145,8 @@ type Mask struct {
 	A             []float32
 }
 
-// NewMask returns an all-zero mask of width × height pixels, refusing one
-// larger than maxPixels.
+// NewMask returns an all-zero mask of width × height pixels. It refuses, with
+// [ErrTooLarge], a side that is not positive and more than maxPixels pixels.
 func NewMask(width, height int, maxPixels int64) (*Mask, error) {
 	if err := checkSize(width, height, maxPixels); err != nil {
 		return nil, err

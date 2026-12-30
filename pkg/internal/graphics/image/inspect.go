@@ -4,10 +4,12 @@ import (
 	"context"
 	"image"
 	"log/slog"
+	"math"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -34,10 +36,7 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 
 	var images []models.ImageMeta
 
-	// Sort the resource names before walking them. Ranging the dict directly
-	// takes Go's randomised map order, so Reader.ExtractImages answered with
-	// a different ordering on every run and any caller diffing two runs saw
-	// changes that were not there.
+	// Sorted, so the listing does not depend on Go's map order.
 	names := make([]string, 0, len(xobjDict))
 	for name := range xobjDict {
 		names = append(names, string(name))
@@ -45,6 +44,9 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 	sort.Strings(names)
 
 	for _, nameStr := range names {
+		if ctx.Err() != nil {
+			break
+		}
 		name := ast.PdfName(nameStr)
 		obj := xobjDict[name]
 		stream, err := document.ResolveStream(ctx, doc, obj)
@@ -71,7 +73,7 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 		}
 
 		colorSpace := resolveColorSpace(ctx, doc, stream.Dict)
-		bitsPerComp, _ := resolveInt(ctx, doc, stream.Dict, "BitsPerComponent")
+		bitsPerComp, _ := resolveInt(ctx, doc, stream.Dict, "BitsPerComponent") // an absent or malformed entry reads as the default
 		if bitsPerComp == 0 {
 			bitsPerComp = 8
 		}
@@ -94,8 +96,7 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 //
 // ISO 32000-1, 8.10.1 lets a page draw its content through a form XObject, and
 // producers put images there routinely. [ExtractImages] reports only the page's
-// own resources, so a caller listing a
-// page's images saw none of the nested ones.
+// own resources.
 //
 // An annotation's normal appearance is a form XObject the page draws too
 // (ISO 32000-1, 12.5.5), and its resources are its own rather than the page's.
@@ -106,13 +107,13 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 // once. An image named twice in one resource dictionary stays two entries: the
 // listing is keyed by resource name, and both names are real placements.
 //
+// The listing leaves out, without an error, what does not resolve and what
+// lies deeper than models.Limits.MaxFormDepth. A cancelled ctx cuts it short.
+//
 // # Corpus evidence
 //
-//   - All corpora: across the pdfjs and govdocs corpora, reporting only the
-//     page's own resources under-reported 583 pages.
 //   - pdfjs firefox_logo.pdf: shows a 512x543 image through an annotation
-//     appearance and nothing else, so the page listed no images at all while
-//     poppler drew one.
+//     appearance and nothing else, and poppler draws it.
 //   - All corpora: reporting only the page's own resources missed the images
 //     nested in form XObjects on 583 pages of the pdfjs and govdocs corpora.
 func ExtractImagesRecursive(ctx context.Context, doc *document.Document, page *document.Page) []models.ImageMeta {
@@ -213,7 +214,7 @@ func walkAnnotationImages(ctx context.Context, doc *document.Document, page *doc
 	return true
 }
 
-// Annotation flags that keep a viewer from drawing the annotation at all
+// Annotation flags that keep a viewer from showing the annotation on screen
 // (ISO 32000-1, Table 165): bit 2 is Hidden and bit 6 is NoView.
 const (
 	annotFlagHidden = 1 << 1
@@ -236,7 +237,7 @@ func annotationIsInvisible(ctx context.Context, doc *document.Document, annotDic
 	if !isNum {
 		return false
 	}
-	return int(flags)&(annotFlagHidden|annotFlagNoView) != 0
+	return numeric.ClampInt(flags, math.MinInt, math.MaxInt)&(annotFlagHidden|annotFlagNoView) != 0
 }
 
 // normalAppearance returns the stream an annotation's /AP /N names, and the
@@ -326,6 +327,9 @@ func walkImages(ctx context.Context, doc *document.Document, resources ast.PdfDi
 	sort.Strings(names)
 
 	for _, nameStr := range names {
+		if ctx.Err() != nil {
+			return false
+		}
 		obj := xobjDict[ast.PdfName(nameStr)]
 		stream, err := document.ResolveStream(ctx, doc, obj)
 		if err != nil || stream.Dict == nil {
@@ -348,8 +352,7 @@ func walkImages(ctx context.Context, doc *document.Document, resources ast.PdfDi
 		case "Form":
 			// Only a form is remembered. One invoked from several places holds
 			// the same images each time, while an image named twice in the same
-			// resource dictionary is two placements and stays two entries, which
-			// is what the resource-name listing has always reported.
+			// resource dictionary is two placements and stays two entries.
 			if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
 				if seen[ref.ObjectNum] {
 					continue
@@ -381,9 +384,9 @@ func walkImages(ctx context.Context, doc *document.Document, resources ast.PdfDi
 // # Corpus evidence
 //
 //   - pdfjs issue18956.pdf: shows a 728x90 image through an /ExtGState soft
-//     mask and nothing else, and listed no images at all while poppler drew it.
-//   - pdfjs issue16395.pdf: paints its images through a pattern, and listed no
-//     images at all while poppler drew them.
+//     mask and nothing else, and poppler draws it.
+//   - pdfjs issue16395.pdf: paints its images through a pattern, and poppler
+//     draws them.
 func walkNestedResourceImages(ctx context.Context, doc *document.Document, resources ast.PdfDict, seen map[int]bool, depth int, visit imageVisitor) bool {
 	for _, key := range []ast.PdfName{"Pattern", "ExtGState"} {
 		entryObj, ok := resources[key]
@@ -502,7 +505,7 @@ func usesJPXDecode(ctx context.Context, doc *document.Document, dict ast.PdfDict
 //     poppler reads as 8, and honouring it would stride the output as though
 //     it were packed 4-bit.
 func statedBitsPerComponent(ctx context.Context, doc *document.Document, dict ast.PdfDict) int {
-	bpc, _ := resolveInt(ctx, doc, dict, "BitsPerComponent")
+	bpc, _ := resolveInt(ctx, doc, dict, "BitsPerComponent") // an absent or malformed entry reads as the default
 	if bpc == 0 || usesJPXDecode(ctx, doc, dict) {
 		return 8
 	}

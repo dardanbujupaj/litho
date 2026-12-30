@@ -48,7 +48,7 @@ func area(c *Coverage) float64 {
 
 func mustFill(t *testing.T, p geom.Path, rule FillRule, w, h int, clip *surface.Mask) *Coverage {
 	t.Helper()
-	c, err := Fill(p, rule, w, h, clip)
+	c, err := Fill(t.Context(), p, rule, w, h, clip)
 	if err != nil {
 		t.Fatalf("Fill: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestFillOutsideAndPartlyOutside(t *testing.T) {
 	var p geom.Path
 	p.MoveTo(pt(-1e300, 5))
 	p.CubicTo(pt(0, -1e300), pt(0, 1e300), pt(1e300, 5))
-	if _, err := Fill(p, NonZero, 10, 10, nil); err != nil {
+	if _, err := Fill(t.Context(), p, NonZero, 10, 10, nil); err != nil {
 		t.Errorf("huge curve: %v", err)
 	}
 }
@@ -235,40 +235,32 @@ func TestFillDegenerate(t *testing.T) {
 func TestFillRejects(t *testing.T) {
 	t.Parallel()
 	nan := rect(0, 0, math.NaN(), 4)
-	if _, err := Fill(nan, NonZero, 10, 10, nil); !errors.Is(err, ErrInvalidPath) {
+	if _, err := Fill(t.Context(), nan, NonZero, 10, 10, nil); !errors.Is(err, ErrInvalidPath) {
 		t.Errorf("NaN: err = %v, want ErrInvalidPath", err)
 	}
-	if _, err := Fill(rect(0, 0, 1, 1), FillRule(9), 10, 10, nil); !errors.Is(err, ErrInvalidPath) {
+	if _, err := Fill(t.Context(), rect(0, 0, 1, 1), FillRule(9), 10, 10, nil); !errors.Is(err, ErrInvalidPath) {
 		t.Errorf("unknown rule: err = %v, want ErrInvalidPath", err)
 	}
-	if _, err := Fill(rect(0, 0, 1, 1), NonZero, 0, 10, nil); !errors.Is(err, ErrSizeMismatch) {
+	if _, err := Fill(t.Context(), rect(0, 0, 1, 1), NonZero, 0, 10, nil); !errors.Is(err, ErrSizeMismatch) {
 		t.Errorf("zero width: err = %v, want ErrSizeMismatch", err)
 	}
 	m, _ := surface.NewMask(5, 5, 25)
-	if _, err := Fill(rect(0, 0, 1, 1), NonZero, 10, 10, m); !errors.Is(err, ErrSizeMismatch) {
+	if _, err := Fill(t.Context(), rect(0, 0, 1, 1), NonZero, 10, 10, m); !errors.Is(err, ErrSizeMismatch) {
 		t.Errorf("clip size: err = %v, want ErrSizeMismatch", err)
 	}
 	short := geom.Path{Ops: []geom.Op{geom.MoveTo, geom.CubicTo}, Pts: []geom.Point{{}, {}}}
-	if _, err := Fill(short, NonZero, 10, 10, nil); !errors.Is(err, ErrInvalidPath) {
+	if _, err := Fill(t.Context(), short, NonZero, 10, 10, nil); !errors.Is(err, ErrInvalidPath) {
 		t.Errorf("missing points: err = %v, want ErrInvalidPath", err)
-	}
-	var many geom.Path
-	many.MoveTo(pt(0, 0))
-	for i := range maxFlattenSegments + 1 {
-		many.LineTo(pt(float64(i%10), float64(i%7)))
-	}
-	if _, err := Fill(many, NonZero, 10, 10, nil); !errors.Is(err, ErrTooComplex) {
-		t.Errorf("too many segments: err = %v, want ErrTooComplex", err)
 	}
 }
 
 func TestClipIntersects(t *testing.T) {
 	t.Parallel()
-	first, err := Clip(rect(0, 0, 6, 6), NonZero, nil, 10, 10, 100)
+	first, err := Clip(t.Context(), rect(0, 0, 6, 6), NonZero, nil, 10, 10, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Clip(rect(3.5, 2, 10, 10), EvenOdd, first, 10, 10, 100)
+	second, err := Clip(t.Context(), rect(3.5, 2, 10, 10), EvenOdd, first, 10, 10, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +279,7 @@ func TestClipIntersects(t *testing.T) {
 	if got := area(c); math.Abs(got-2.5*2) > 1e-6 {
 		t.Errorf("fill through clip: area = %v, want 5", got)
 	}
-	if _, err := Clip(rect(0, 0, 1, 1), NonZero, nil, 10, 10, 50); !errors.Is(err, surface.ErrTooLarge) {
+	if _, err := Clip(t.Context(), rect(0, 0, 1, 1), NonZero, nil, 10, 10, 50); !errors.Is(err, surface.ErrTooLarge) {
 		t.Errorf("over budget: err = %v, want ErrTooLarge", err)
 	}
 }
@@ -317,7 +309,7 @@ func TestFlatten(t *testing.T) {
 	p.CubicTo(pt(0, 100), pt(100, 100), pt(100, 0))
 	p.Close()
 	p.LineTo(pt(5, 5))
-	pls, err := Flatten(p, 0.1)
+	pls, err := Flatten(t.Context(), p, 0.1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +330,7 @@ func TestFlatten(t *testing.T) {
 			t.Errorf("chord %d strays %v from the curve", i, d)
 		}
 	}
-	if _, err := Flatten(p, 0); !errors.Is(err, ErrInvalidPath) {
+	if _, err := Flatten(t.Context(), p, 0); !errors.Is(err, ErrInvalidPath) {
 		t.Errorf("zero tolerance: err = %v, want ErrInvalidPath", err)
 	}
 }

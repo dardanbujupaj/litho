@@ -2,9 +2,13 @@ package raster
 
 import (
 	"cmp"
+	"context"
+	"fmt"
 	"image"
 	"math"
 	"slices"
+
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
 // sampleScale is how many cells a pixel spans along each axis in the grid
@@ -42,36 +46,45 @@ type sampleSpan struct {
 // rasterisation to the renderer.
 //
 // The segments are sorted on the first call; each call then costs a pass
-// over them, plus, on each of box's rows, the segments that cross it and the
-// columns of box each one covers, plus box's pixels. It is safe for
-// concurrent use, as the Shape is.
-func (s *Shape) SampleIn(box image.Rectangle) []float32 {
+// over them, plus, on each of box's rows, the segments that cross it, plus
+// box's pixels. The first call on a shape that is not [Shape.Held] reads its
+// path for the whole raster, and the others copy. It fails with the error of
+// ctx once it is done. It is safe for concurrent use, as the Shape is.
+func (s *Shape) SampleIn(ctx context.Context, box image.Rectangle) ([]float32, error) {
 	box = box.Intersect(image.Rect(0, 0, s.width, s.height))
 	out := make([]float32, box.Dx()*box.Dy()) // fits int: box cut to the raster, w*h <= MaxRenderPixels (page group allocated)
 	if box.Empty() {
-		return out
+		return out, nil
+	}
+	w := box.Dx()
+	if !s.Held() {
+		marks, err := s.sampleMarks(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			if marks[(box.Min.Y+i/w)*s.width+box.Min.X+i%w] {
+				out[i] = 1
+			}
+		}
+		return out, nil
 	}
 	s.samplesOnce.Do(func() { s.samples = s.sampleSegs() })
 	segs := s.samples
 	if len(segs) == 0 {
-		return out
+		return out, nil
 	}
-	w := box.Dx()
-	// count[i] adds the winding of spans ending left of column box.Min.X+i;
-	// touched[i] marks a column a span crosses.
 	// A glyph's box is narrow: its counts stay on the stack.
-	var narrow [32]int
-	var count []int
-	if w < len(narrow) {
-		count = narrow[:w+1]
-	} else {
-		count = make([]int, w+1)
+	var narrow [64]int
+	counts := narrow[:]
+	if 2*(w+1) > len(narrow) {
+		counts = make([]int, 2*(w+1)) // fits int: out holds a row of w values
 	}
-	touched := make([]bool, w)
+	line := sampleLine{x: box.Min.X, count: counts[:w+1], touched: counts[w+1:][:w+1]}
 	// Few segments cross a row of most clips: they stay on the stack.
 	var few [8]sampleSeg
 	active := few[:0]
-	next := 0
+	next, work := 0, 0
 	for y := box.Min.Y; y < box.Max.Y; y++ {
 		row := float64(y * sampleScale)
 		kept := active[:0]
@@ -90,43 +103,103 @@ func (s *Shape) SampleIn(box image.Rectangle) []float32 {
 		if len(active) == 0 {
 			continue
 		}
-		clear(count)
-		clear(touched)
+		if work += len(active); work > scanWorkPerContextCheck {
+			work = 0
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("sampling a path: %w", err)
+			}
+		}
 		for _, sg := range active {
-			sp := sg.span(row)
-			// The columns whose sample cell, at x*sampleScale, the span
-			// covers.
-			lo := ceilDiv(sp.x0, sampleScale) - box.Min.X
-			hi := floorDiv(sp.x1, sampleScale) - box.Min.X
-			for x := max(lo, 0); x <= min(hi, w-1); x++ {
-				touched[x] = true
-			}
-			if sp.count != 0 {
-				// The columns past the span see its winding.
-				from := floorDiv(sp.x1, sampleScale) + 1 - box.Min.X
-				count[min(max(from, 0), w)] += sp.count
-			}
+			line.add(sg.span(row))
 		}
-		line := out[(y-box.Min.Y)*w:][:w]
-		counts, marks := count[:len(line)], touched[:len(line)]
-		winding := 0
-		for x := range line {
-			winding += counts[x]
-			if marks[x] || s.inside(winding) {
-				line[x] = 1
-			}
-		}
+		values := out[(y-box.Min.Y)*w:][:w]
+		line.read(s.rule, func(x int) { values[x] = 1 })
 	}
-	return out
+	return out, nil
 }
 
-// inside reports whether a winding number lies inside under the shape's
-// fill rule.
-func (s *Shape) inside(winding int) bool {
-	if s.rule == EvenOdd {
-		return winding&1 != 0
+// sampleLine gathers the spans of one row of pixels, x the first of them. Both
+// slices hold a value per pixel and one more: count[i] adds the winding of the
+// spans that end left of pixel x+i, and touched[i] how many spans begin to cover
+// sample cells there, less those that end before it.
+type sampleLine struct {
+	x              int
+	count, touched []int
+}
+
+func (l *sampleLine) add(sp sampleSpan) {
+	w := len(l.count) - 1
+	// The columns whose sample cell, at x*sampleScale, the span covers.
+	lo := max(ceilDiv(sp.x0, sampleScale)-l.x, 0)
+	past := min(floorDiv(sp.x1, sampleScale)-l.x+1, w)
+	if lo < past {
+		l.touched[lo]++
+		l.touched[past]--
 	}
-	return winding != 0
+	// The columns past the span see its winding.
+	l.count[max(past, 0)] += sp.count
+}
+
+// read calls in with each pixel, counted from x, the spans added put inside
+// under rule, and clears the line.
+func (l *sampleLine) read(rule FillRule, in func(x int)) {
+	winding, touched := 0, 0
+	for x := range len(l.count) - 1 {
+		winding += l.count[x]
+		touched += l.touched[x]
+		if touched > 0 || inside(rule, winding) {
+			in(x)
+		}
+	}
+	clear(l.count)
+	clear(l.touched)
+}
+
+// sampleStripCells is how many pixels of a raster [Shape.sampleMarks] gathers
+// spans for at a time, 16 bytes each.
+const sampleStripCells = 1 << 20
+
+// sampleMarks returns, for each pixel of the raster, whether [Shape.SampleIn]
+// gives it 1, for a shape that is not held flattened.
+func (s *Shape) sampleMarks(ctx context.Context) ([]bool, error) {
+	s.marksMu.Lock()
+	defer s.marksMu.Unlock()
+	if s.marks != nil {
+		return s.marks, nil
+	}
+	marks := make([]bool, s.width*s.height) // fits int: the raster, w*h <= MaxRenderPixels (page group allocated)
+	per := s.width + 1
+	rows := min(max(sampleStripCells/per, 1), s.height)
+	counts := make([]int, 2*per*rows) // fits int: at most twice the raster and a column, or sampleStripCells
+	lines := make([]sampleLine, rows)
+	for i := range lines {
+		at := counts[2*per*i:] // fits int: within counts
+		lines[i] = sampleLine{count: at[:per], touched: at[per:][:per]}
+	}
+	stream := pathStream(s.path)
+	for y0 := 0; y0 < s.height; y0 += rows {
+		last := min(y0+rows, s.height) - 1
+		// A sample cell on the edge of the view takes a segment that only
+		// touches it: the view is a pixel wider.
+		err := stream.Read(ctx, rasterRect(-1, y0-1, s.width+1, last+1), func(pts []geom.Point) {
+			for i := 1; i < len(pts); i++ {
+				sg := newSampleSeg(pts[i-1], pts[i])
+				from := max(ceilDiv(cellOf(sg.y0), sampleScale), y0)
+				for y := from; y <= min(floorDiv(cellOf(sg.y1), sampleScale), last); y++ {
+					lines[y-y0].add(sg.span(float64(y * sampleScale)))
+				}
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		for y := y0; y <= last; y++ {
+			values := marks[y*s.width:][:s.width]
+			lines[y-y0].read(s.rule, func(x int) { values[x] = true })
+		}
+	}
+	s.marks = marks
+	return marks, nil
 }
 
 // span returns the cells sg crosses on the row of cells starting at row,
@@ -173,6 +246,14 @@ func ceilDiv(a, b int) int {
 	return -floorDiv(-a, b)
 }
 
+// newSampleSeg returns the segment from a to b, in device space.
+func newSampleSeg(a, b geom.Point) sampleSeg {
+	if a.Y > b.Y {
+		return sampleSeg{x0: b.X * sampleScale, y0: b.Y * sampleScale, x1: a.X * sampleScale, y1: a.Y * sampleScale, dir: -1}
+	}
+	return sampleSeg{x0: a.X * sampleScale, y0: a.Y * sampleScale, x1: b.X * sampleScale, y1: b.Y * sampleScale, dir: 1}
+}
+
 // sampleSegs returns the shape's segments in sample cells, sorted by their
 // top.
 func (s *Shape) sampleSegs() []sampleSeg {
@@ -183,12 +264,7 @@ func (s *Shape) sampleSegs() []sampleSeg {
 			continue
 		}
 		for i, a := range pl.Pts {
-			b := pl.Pts[(i+1)%n]
-			sg := sampleSeg{x0: a.X * sampleScale, y0: a.Y * sampleScale, x1: b.X * sampleScale, y1: b.Y * sampleScale, dir: 1}
-			if sg.y0 > sg.y1 {
-				sg = sampleSeg{x0: sg.x1, y0: sg.y1, x1: sg.x0, y1: sg.y0, dir: -1}
-			}
-			segs = append(segs, sg)
+			segs = append(segs, newSampleSeg(a, pl.Pts[(i+1)%n]))
 		}
 	}
 	slices.SortFunc(segs, func(p, q sampleSeg) int { return cmp.Compare(p.y0, q.y0) })

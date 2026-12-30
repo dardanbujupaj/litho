@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"image"
 
-	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
 // CMYK returns the group's accumulated colour as 8-bit amounts of ink, the
@@ -34,22 +34,12 @@ func (g *Group) CMYK(ctx context.Context) (*image.CMYK, error) {
 			o := out.Pix[4*i : 4*i+4]
 			// The plane holds each ink's complement premultiplied by the
 			// alpha ([Space.store]), and paper a complement of 1, so the
-			// composite's complement is p + 1 - a and its ink a - p.
+			// composite's complement is p + 1 - a and its ink a - p, an
+			// amount in [0, 1] rounded to an 8-bit level.
 			for k := range 4 {
-				o[k] = inkByte(a - p[k])
+				o[k] = surface.Level8(a - p[k])
 			}
 		}
 	}
 	return out, nil
-}
-
-// inkByte rounds an amount of ink in [0, 1] to an 8-bit level.
-func inkByte(v float32) uint8 {
-	switch {
-	case !numeric.Positive(float64(v)):
-		return 0
-	case v >= 1:
-		return 255
-	}
-	return uint8(float32(v*255) + 0.5)
 }

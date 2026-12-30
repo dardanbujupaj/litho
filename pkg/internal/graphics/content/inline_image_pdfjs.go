@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 )
 
 // PDF.js reads these many bytes past an EI to tell the end of the data of an
@@ -45,8 +46,9 @@ const pdfjsTokenCacheSize = 128
 //     from, and the last ">" of the stream, which ends ASCIIHexDecode data.
 //   - The first offset a scan for the EI that ends the data met none from, and
 //     the last EI it met ([pdfjsImages.defaultEnd]).
-//   - The tokens the checks of EI lexed ([pdfjsImages.token]), and what the
-//     last check read of them ([pdfjsWalk]).
+//   - The tokens the checks of EI past the first lexed
+//     ([pdfjsImages.token]), and what the last check read of its window
+//     ([pdfjsWalk]).
 //
 // It is not safe for concurrent use.
 //
@@ -74,8 +76,9 @@ type pdfjsImages struct {
 	// none from, or past the stream before one has, and eiLast the offset
 	// past the last EI and white-space byte that scan met, or -1.
 	eiFrom, eiLast int
-	// tokens holds the tokens the checks of EI lexed, each at the offset it
-	// starts at modulo pdfjsTokenCacheSize, or is nil before a check.
+	// tokens holds the tokens the checks of EI past the first lexed, each at
+	// the offset it starts at modulo pdfjsTokenCacheSize, or is nil before a
+	// second check.
 	tokens []pdfjsToken
 	// walk is what the last check read of its window, and spare the slice
 	// the next one records its resets in.
@@ -92,7 +95,9 @@ func newPDFJSImages(data []byte) *pdfjsImages {
 // end returns the offset a parse reading the stream as PDF.js does resumes at
 // after the inline image whose ID keyword ends at idEnd, with dict its
 // dictionary, and whether PDF.js stops reading the stream there instead
-// (Parser.makeInlineImage, src/core/parser.js).
+// (Parser.makeInlineImage, src/core/parser.js). A scan that finds ctx done
+// gives up, and end then returns the length of the stream and false: the
+// caller checks ctx to tell that answer from the reading of the data.
 //
 // ISO 32000-1, 8.9.7 gives the data no length and ends it before an EI that
 // white space precedes. PDF.js reads the data from the byte past the one that
@@ -197,10 +202,22 @@ func (r *pdfjsImages) defaultEnd(ctx context.Context, start int) (int, bool) {
 	state := 0
 	// lastEI is past the last EI and white-space byte the scan met.
 	lastEI := -1
+	// Short of limit, only an E moves a scan that stands at state 0: past
+	// eiFrom, another byte can stop it.
+	limit := min(len(data), r.eiFrom)
 scan:
 	for i := start; i < len(data); {
 		if (i-start)%inlineImageCheckInterval == 0 && ctx.Err() != nil {
 			return len(data), false
+		}
+		if state == 0 && i < limit && data[i] != 'E' {
+			// Go to the next E, no further than the next check of ctx.
+			run := min(limit-i, inlineImageCheckInterval-(i-start)%inlineImageCheckInterval)
+			if k := bytes.IndexByte(data[i:i+run], 'E'); k >= 0 {
+				run = k
+			}
+			i += run
+			continue
 		}
 		c := data[i]
 		i++
@@ -402,6 +419,11 @@ func (r *pdfjsImages) token(from, bound int) pdfjsToken {
 	if !lx.skip() {
 		return pdfjsToken{from: from, bound: bound, next: bound, kind: pdfjsEOF}
 	}
+	// The first check of a stream has no other to share tokens with, and is
+	// the only one an ordinary image makes: it keeps none.
+	if r.walk.bound == 0 {
+		return lx.read(bound)
+	}
 	if r.tokens == nil {
 		r.tokens = make([]pdfjsToken, pdfjsTokenCacheSize)
 	}
@@ -409,13 +431,20 @@ func (r *pdfjsImages) token(from, bound int) pdfjsToken {
 	if t.from == lx.i && (t.bound == bound || t.next < t.bound && t.next < bound) {
 		return *t
 	}
-	*t = pdfjsToken{from: lx.i, bound: bound}
+	*t = lx.read(bound)
+	return *t
+}
+
+// read returns the token that starts at the current byte of a window that ends
+// at bound, moving past it.
+func (lx *pdfjsLexer) read(bound int) pdfjsToken {
+	t := pdfjsToken{from: lx.i, bound: bound}
 	kind, cmd := lx.token()
 	t.next, t.kind = lx.i, kind
 	if kind == pdfjsCommand {
 		t.args, t.known = pdfjsOperands[string(cmd)]
 	}
-	return *t
+	return t
 }
 
 // pdfjsTokenKind is what [pdfjsLexer.token] read.
@@ -450,7 +479,7 @@ func (lx *pdfjsLexer) skip() bool {
 			comment = c != '\n' && c != '\r'
 		case c == '%':
 			comment = true
-		case !isVeraPDFSpace(c):
+		case !lexer.IsWhitespace(c):
 			return true
 		}
 	}
@@ -519,14 +548,15 @@ func (lx *pdfjsLexer) token() (pdfjsTokenKind, []byte) {
 // regular moves past the run of bytes that are neither white space nor a
 // delimiter, which ends a name and a command.
 func (lx *pdfjsLexer) regular() {
-	for lx.i < len(lx.b) && !isVeraPDFSpace(lx.b[lx.i]) && !isDelimiter(lx.b[lx.i]) {
+	for lx.i < len(lx.b) && !lexer.IsWhitespace(lx.b[lx.i]) && !isDelimiter(lx.b[lx.i]) {
 		lx.i++
 	}
 }
 
 // number moves past a number as Lexer.getNumber reads one, and reports false
-// where it throws: a sign or a period that no digit follows, save before
-// white space, "(", "<" or the end of the window, reads as 0.
+// where it throws, at a sign or a period that no digit follows. Before white
+// space, "(", "<" or the end of the window, such a sign or period reads as 0
+// instead.
 func (lx *pdfjsLexer) number() bool {
 	b := lx.b
 	switch b[lx.i] {
@@ -652,6 +682,18 @@ func (r *pdfjsImages) dctEnd(ctx context.Context, start int) (int, bool) {
 		if n%inlineImageCheckInterval == 0 && ctx.Err() != nil {
 			return 0, false
 		}
+		// With no offset marked, each byte other than 0xFF is one step to
+		// the byte after it: take a run of them at once, no further than the
+		// next check of ctx.
+		if r.dctDead == nil && data[i] != 0xff {
+			run := min(len(data)-i, inlineImageCheckInterval-n%inlineImageCheckInterval)
+			if k := bytes.IndexByte(data[i:i+run], 0xff); k >= 0 {
+				run = k
+			}
+			i += run
+			n += run - 1 // The loop counts one of the steps.
+			continue
+		}
 		next, eoi := pdfjsDCTStep(data, i)
 		if eoi {
 			return pdfjsSkipEI(data, next), true
@@ -756,12 +798,12 @@ func (r *pdfjsImages) hexEnd(start int) (int, bool) {
 // (Parser.findASCII85DecodeInlineStreamEnd). White space may stand inside the
 // marker, and a "~" that white space and "EI" follow ends the data too.
 func pdfjsASCII85End(data []byte, start int) (int, bool) {
-	for i := start; i < len(data); {
-		c := data[i]
-		i++
-		if c != '~' {
-			continue
+	for i := start; ; {
+		k := bytes.IndexByte(data[i:], '~')
+		if k < 0 {
+			return 0, false
 		}
+		i += k + 1
 		tilde := i
 		for i < len(data) && pdfjsWhiteSpace(data[i]) {
 			i++
@@ -773,7 +815,6 @@ func pdfjsASCII85End(data []byte, start int) (int, bool) {
 			return pdfjsSkipEI(data, i), true
 		}
 	}
-	return 0, false
 }
 
 // pdfjsWhiteSpace reports whether c is white space as isWhiteSpace of PDF.js

@@ -11,7 +11,8 @@ import (
 )
 
 // resolveInt extracts an integer from a dictionary key, delegating resolution
-// to [document.ResolveInt]. Returns an error if the key is missing or not an integer.
+// to [document.ResolveInt]. Returns an error if the key is missing or its value
+// is neither an integer nor null, which reads as 0.
 func resolveInt(ctx context.Context, doc *document.Document, dict ast.PdfDict, key ast.PdfName) (int, error) {
 	obj, ok := dict[key]
 	if !ok {
@@ -43,16 +44,16 @@ func resolveName(ctx context.Context, doc *document.Document, dict ast.PdfDict, 
 // Per ISO 32000-1, 8.6.5.5, Table 66, the stream's /N gives the number of
 // components and shall be 1, 3 or 4, matching DeviceGray, DeviceRGB and
 // DeviceCMYK; /Alternate names the space to substitute when the profile cannot
-// be used. Answering DeviceRGB for every ICCBased space mislabelled CMYK
-// images, and the answer is not cosmetic: the decoder switches on it, so a
-// four-component image was read three bytes to the pixel.
+// be used. The decoder switches on the answer, so a four-component space read
+// as DeviceRGB would be read three bytes to the pixel.
 //
-// An array that states neither keeps the old DeviceRGB answer, which is the
-// most common profile and what a caller can do least harm with.
+// An array whose /N is none of those and whose /Alternate names no device
+// space reads as DeviceRGB, which is the most common profile and what a caller
+// can do least harm with.
 //
 // # Corpus evidence
 //
-//   - pdfjs issue11052.pdf: its CMYK images were mislabelled DeviceRGB.
+//   - pdfjs issue11052.pdf: a DeviceRGB answer mislabels its CMYK images.
 func iccBasedSpace(ctx context.Context, doc *document.Document, cs ast.PdfArray) string {
 	if len(cs) < 2 {
 		return "DeviceRGB"
@@ -115,6 +116,7 @@ func resolveColorSpace(ctx context.Context, doc *document.Document, dict ast.Pdf
 
 	resolved, err := document.ResolveObject(ctx, doc, csObj)
 	if err != nil {
+		doc.Logger.Debug("resolving image color space", slog.Any("err", err))
 		return "DeviceRGB"
 	}
 
@@ -126,9 +128,9 @@ func resolveColorSpace(ctx context.Context, doc *document.Document, dict ast.Pdf
 		if len(cs) == 0 {
 			return "DeviceRGB"
 		}
-		// The first element is the color space family name.
 		familyObj, err := document.ResolveObject(ctx, doc, cs[0])
 		if err != nil {
+			doc.Logger.Debug("resolving color space family", slog.Any("err", err))
 			return "DeviceRGB"
 		}
 		family, ok := familyObj.(ast.PdfName)
@@ -144,10 +146,11 @@ func resolveColorSpace(ctx context.Context, doc *document.Document, dict ast.Pdf
 		case "CalGray":
 			return "DeviceGray"
 		case "Indexed":
-			// Second element of the array is the base color space.
 			if len(cs) >= 2 {
 				baseObj, err := document.ResolveObject(ctx, doc, cs[1])
-				if err == nil {
+				if err != nil {
+					doc.Logger.Debug("resolving indexed color space base", slog.Any("err", err))
+				} else {
 					if baseName, ok := baseObj.(ast.PdfName); ok {
 						return string(baseName)
 					}
@@ -172,7 +175,7 @@ func resolveColorSpace(ctx context.Context, doc *document.Document, dict ast.Pdf
 			}
 			return "DeviceRGB"
 		case "Separation", "DeviceN":
-			return "DeviceRGB" // Treat as RGB for non-visual extraction
+			return "DeviceRGB" // the decoder reads tints apart: see [tintedColorSpace]
 		default:
 			return string(family)
 		}

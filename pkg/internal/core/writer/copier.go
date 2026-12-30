@@ -11,6 +11,16 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
+// maxCopyDepth bounds how many references, arrays and dictionaries inside one
+// another a copy enters before it defers the objects they reference. The file
+// sets how long a chain of references is, and a goroutine stack that runs out
+// ends the process, which no recover catches. Nothing is left out past it: the
+// objects deferred are copied before the copy returns, and take later numbers
+// than a copy that entered them would give. A copy this deep holds 16 MB of
+// stack at most, and as much again when its last object nests as deep as the
+// parser reads.
+const maxCopyDepth = 1 << 14
+
 // Copier deep-copies objects from a source document, renumbering all indirect
 // references. Streams are copied as raw bytes without decoding/re-encoding.
 //
@@ -27,6 +37,17 @@ type Copier struct {
 	// stoodIn holds the source objects [Copier.MapTo] stood an output object
 	// in for, which the copier never copied.
 	stoodIn map[int]bool
+	// depth counts the references, arrays and dictionaries the copy under way
+	// is inside.
+	depth int
+	// deferred holds the objects the copy under way met at [maxCopyDepth], which
+	// it copies before it returns.
+	deferred []deferredCopy
+}
+
+// deferredCopy is a source object whose copy has its number and yet no content.
+type deferredCopy struct {
+	src, dst ast.PdfIndirectRef
 }
 
 // NewCopier creates a Copier that copies objects from src into the allocator's
@@ -104,6 +125,26 @@ func (c *Copier) StandsIn(srcObjNum int) bool {
 // An object the source cannot resolve is copied as null. CopyRef fails when
 // ctx is done.
 func (c *Copier) CopyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIndirectRef, error) {
+	dstRef, err := c.copyRef(ctx, ref)
+	return dstRef, c.finish(ctx, err)
+}
+
+// finish copies the objects the copy that returned err deferred, those they
+// defer in turn included, and returns the first error. A copy that failed
+// leaves them null, as it leaves every object it never came to.
+func (c *Copier) finish(ctx context.Context, err error) error {
+	for err == nil && len(c.deferred) > 0 {
+		o := c.deferred[0]
+		c.deferred = c.deferred[1:]
+		err = c.fill(ctx, o.src, o.dst)
+	}
+	c.deferred, c.depth = nil, 0
+	return err
+}
+
+// copyRef is [Copier.CopyRef] within a copy under way: past [maxCopyDepth] it
+// gives the copy its number and defers its content to [Copier.finish].
+func (c *Copier) copyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIndirectRef, error) {
 	if dstNum, ok := c.mapping[ref.ObjectNum]; ok {
 		return ast.PdfIndirectRef{ObjectNum: dstNum, GenNum: 0}, nil
 	}
@@ -112,6 +153,17 @@ func (c *Copier) CopyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIn
 	// circular references.
 	dstRef := c.allocator.Alloc(ast.PdfNull{}) // placeholder
 	c.mapping[ref.ObjectNum] = dstRef.ObjectNum
+	if c.depth >= maxCopyDepth {
+		c.deferred = append(c.deferred, deferredCopy{src: ref, dst: dstRef})
+		return dstRef, nil
+	}
+	return dstRef, c.fill(ctx, ref, dstRef)
+}
+
+// fill writes the copy of source object ref at dst.
+func (c *Copier) fill(ctx context.Context, ref, dst ast.PdfIndirectRef) error {
+	c.depth++
+	defer func() { c.depth-- }()
 
 	// Prefer a caller-supplied override of the source object so
 	// remediation-stage patches flow through the copier intact.
@@ -125,14 +177,14 @@ func (c *Copier) CopyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIn
 			// Cancellation and deadline errors must abort the whole rewrite;
 			// never mask them as a recovered object.
 			if ctx.Err() != nil {
-				return dstRef, err
+				return err
 			}
 			// A source object that is missing (ISO 32000-1 §7.3.10: a reference
 			// to an absent object is the null object) or that fails to resolve,
 			// such as a damaged or garbage object (`7 0 obj 10P1 endobj`), is
 			// copied as null rather than aborting the whole rewrite, so the rest
-			// of the document still round-trips. The placeholder allocated above
-			// is already null.
+			// of the document still round-trips. The placeholder at dst is
+			// already null.
 			if errors.Is(err, document.ErrObjectNotFound) {
 				c.src.Logger.Debug("copier: dangling reference copied as null",
 					slog.Int("obj", ref.ObjectNum))
@@ -140,22 +192,32 @@ func (c *Copier) CopyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIn
 				c.src.Logger.Debug("copier: unresolved source object copied as null",
 					slog.Int("obj", ref.ObjectNum), slog.Any("err", err))
 			}
-			return dstRef, nil
+			return nil
 		}
 	}
 
-	copied, err := c.CopyObject(ctx, srcObj)
+	copied, err := c.copyObject(ctx, srcObj)
 	if err != nil {
-		return dstRef, err
+		return err
 	}
 
 	// Replace the placeholder.
-	c.allocator.AllocAt(dstRef.ObjectNum, copied)
-	return dstRef, nil
+	c.allocator.AllocAt(dst.ObjectNum, copied)
+	return nil
 }
 
 // CopyObject deep-copies a PDF object, renumbering all indirect references.
 func (c *Copier) CopyObject(ctx context.Context, obj ast.PdfObject) (ast.PdfObject, error) {
+	copied, err := c.copyObject(ctx, obj)
+	if err = c.finish(ctx, err); err != nil {
+		return nil, err
+	}
+	return copied, nil
+}
+
+// copyObject is [Copier.CopyObject] within a copy under way (see
+// [Copier.copyRef]).
+func (c *Copier) copyObject(ctx context.Context, obj ast.PdfObject) (ast.PdfObject, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -166,7 +228,7 @@ func (c *Copier) CopyObject(ctx context.Context, obj ast.PdfObject) (ast.PdfObje
 	case ast.PdfNull, ast.PdfBool, ast.PdfInt, ast.PdfReal, ast.PdfName, ast.PdfString:
 		return v, nil // immutable scalars
 	case ast.PdfIndirectRef:
-		ref, err := c.CopyRef(ctx, v)
+		ref, err := c.copyRef(ctx, v)
 		if err != nil {
 			return nil, err
 		}
@@ -183,18 +245,21 @@ func (c *Copier) CopyObject(ctx context.Context, obj ast.PdfObject) (ast.PdfObje
 }
 
 func (c *Copier) copyArray(ctx context.Context, arr ast.PdfArray) (ast.PdfArray, error) {
+	c.depth++
 	result := make(ast.PdfArray, len(arr))
 	for i, elem := range arr {
-		copied, err := c.CopyObject(ctx, elem)
+		copied, err := c.copyObject(ctx, elem)
 		if err != nil {
 			return nil, err
 		}
 		result[i] = copied
 	}
+	c.depth--
 	return result, nil
 }
 
 func (c *Copier) copyDict(ctx context.Context, d ast.PdfDict) (ast.PdfDict, error) {
+	c.depth++
 	result := make(ast.PdfDict, len(d))
 	// Walk keys in a stable order. copyDict recurses into child refs that
 	// allocate new dst object numbers in traversal order; without a fixed
@@ -204,12 +269,13 @@ func (c *Copier) copyDict(ctx context.Context, d ast.PdfDict) (ast.PdfDict, erro
 	// each level of the recursion holds one.
 	var buf [8]ast.PdfName
 	for _, k := range appendSortedKeys(buf[:0], d) {
-		copied, err := c.CopyObject(ctx, d[k])
+		copied, err := c.copyObject(ctx, d[k])
 		if err != nil {
 			return nil, err
 		}
 		result[k] = copied
 	}
+	c.depth--
 	return result, nil
 }
 

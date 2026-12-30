@@ -10,11 +10,11 @@ import (
 func TestShapeSampleIn(t *testing.T) {
 	t.Parallel()
 	const w, h = 12, 8
-	s, err := NewShape(rect(2.3, 1.1, 6, 4), NonZero, w, h)
+	s, err := NewShape(t.Context(), rect(2.3, 1.1, 6, 4), NonZero, w, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := s.SampleIn(image.Rect(0, 0, w, h))
+	got := mustSample(t, s, image.Rect(0, 0, w, h))
 	// Pixel 2's sample cell, x 2 to 2.25, lies left of the edge at 2.3, and
 	// pixel 6's holds the right edge at 6: the columns in are 3 to 6. The
 	// top edge at 1.1 crosses row 1's cell and the bottom edge at 4 row 4's:
@@ -40,11 +40,11 @@ func TestShapeSampleInFillRule(t *testing.T) {
 		rule FillRule
 		hole float32
 	}{{EvenOdd, 0}, {NonZero, 1}} {
-		s, err := NewShape(ring, tt.rule, w, h)
+		s, err := NewShape(t.Context(), ring, tt.rule, w, h)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := s.SampleIn(image.Rect(0, 0, w, h))
+		got := mustSample(t, s, image.Rect(0, 0, w, h))
 		if v := got[5*w+5]; v != tt.hole {
 			t.Errorf("rule %v: hole pixel = %v, want %v", tt.rule, v, tt.hole)
 		}
@@ -62,14 +62,14 @@ func TestShapeSampleInFillRule(t *testing.T) {
 func TestShapeSampleInConcurrent(t *testing.T) {
 	t.Parallel()
 	const w, h = 64, 64
-	s, err := NewShape(circle(30, 30, 20), NonZero, w, h)
+	s, err := NewShape(t.Context(), circle(30, 30, 20), NonZero, w, h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	results := make([][]float32, 4)
 	for i := range results {
-		wg.Go(func() { results[i] = s.SampleIn(image.Rect(0, 0, w, h)) })
+		wg.Go(func() { results[i] = mustSample(t, s, image.Rect(0, 0, w, h)) })
 	}
 	wg.Wait()
 	for i := 1; i < len(results); i++ {
@@ -89,13 +89,13 @@ func TestShapeSampleInBox(t *testing.T) {
 		if name == "circle" {
 			path = circle(30.3, 20.7, 17.2)
 		}
-		s, err := NewShape(path, p, w, h)
+		s, err := NewShape(t.Context(), path, p, w, h)
 		if err != nil {
 			t.Fatal(err)
 		}
-		whole := s.SampleIn(image.Rect(0, 0, w, h))
+		whole := mustSample(t, s, image.Rect(0, 0, w, h))
 		for _, box := range []image.Rectangle{image.Rect(10, 5, 40, 30), image.Rect(47, 0, 48, h), image.Rect(60, 33, 120, 90)} {
-			part := s.SampleIn(box)
+			part := mustSample(t, s, box)
 			in := box.Intersect(image.Rect(0, 0, w, h))
 			for y := in.Min.Y; y < in.Max.Y; y++ {
 				for x := in.Min.X; x < in.Max.X; x++ {
@@ -106,4 +106,13 @@ func TestShapeSampleInBox(t *testing.T) {
 			}
 		}
 	}
+}
+
+func mustSample(t *testing.T, s *Shape, box image.Rectangle) []float32 {
+	t.Helper()
+	values, err := s.SampleIn(t.Context(), box)
+	if err != nil {
+		t.Error(err)
+	}
+	return values
 }

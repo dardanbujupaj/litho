@@ -66,7 +66,7 @@ func TestHostileDocsBuild(t *testing.T) {
 func TestRobustnessExpectationsNameFixtures(t *testing.T) {
 	t.Chdir(filepath.Join("..", "..", "..", ".."))
 
-	results := map[string]bool{"pdf": true, "any": true}
+	results := map[string]bool{"pdf": true, "drawn": true, "any": true}
 	for _, s := range convertSentinels {
 		if s.name != "panic" && s.name != "timeout" {
 			results[s.name] = true

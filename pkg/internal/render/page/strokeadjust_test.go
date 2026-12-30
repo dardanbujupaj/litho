@@ -56,7 +56,7 @@ func TestAdjustOutlineLeavesUnadjustable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := adjustOutline(outline, tt.p, style, tt.m)
+		got := adjusted(outline, tt.p, style, tt.m)
 		for i := range got.Pts {
 			if got.Pts[i] != outline.Pts[i] {
 				t.Errorf("%s: point %d moved from %v to %v", name, i, outline.Pts[i], got.Pts[i])
@@ -69,7 +69,7 @@ func TestAdjustOutlineLeavesUnadjustable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, pt := range adjustOutline(outline, line, style, geom.Identity).Pts {
+	for _, pt := range adjusted(outline, line, style, geom.Identity).Pts {
 		if pt.Y != 0 && pt.Y != 1 {
 			t.Errorf("adjusted point %v is off the rows 0 to 1", pt)
 		}
@@ -105,6 +105,16 @@ func BenchmarkAdjustOutline(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		adjustOutline(outline, grid, style, geom.Identity)
+		adjusted(outline, grid, style, geom.Identity)
 	}
+}
+
+// adjusted returns outline, the stroke of p, moved as the renderer moves it.
+func adjusted(outline, p geom.Path, style stroke.Style, m geom.Matrix) geom.Path {
+	if adjust := strokeAdjustment(p, style, m); adjust != nil {
+		for i, pt := range outline.Pts {
+			outline.Pts[i] = adjust(pt)
+		}
+	}
+	return outline
 }

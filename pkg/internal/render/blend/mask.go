@@ -40,14 +40,15 @@ func newTransfer(fn *function.Function) (transfer, error) {
 		if err != nil {
 			return transfer{}, fmt.Errorf("%w: at %g: %w", ErrTransfer, in[0], err)
 		}
-		t.table[i] = clamp01(float32(out[0]))
+		t.table[i] = level(float32(out[0]))
 	}
 	return t, nil
 }
 
-// apply maps v in [0, 1] through the transfer function.
+// apply maps v through the transfer function, v clamped to [0, 1] and NaN read
+// as 0.
 func (t transfer) apply(v float32) float32 {
-	v = clamp01(v)
+	v = level(v)
 	if t.table == nil {
 		return v
 	}
@@ -85,15 +86,17 @@ type Mask struct {
 }
 
 // NewMask returns the mask holding values, whose pixel (0, 0) is device
-// pixel origin, and outside everywhere else.
+// pixel origin, and outside, clamped to [0, 1], everywhere else. values is
+// not nil and holds values in [0, 1]. The mask reads them without a copy:
+// don't change them afterwards.
 func NewMask(values *surface.Mask, origin image.Point, outside float32) *Mask {
-	return &Mask{values: values, origin: origin, outside: clamp01(outside), scale: 1}
+	return &Mask{values: values, origin: origin, outside: level(outside), scale: 1}
 }
 
-// ConstantMask returns the mask whose value is v at every device pixel. A
-// mask of 0 hides everything painted through it.
+// ConstantMask returns the mask whose value is v, clamped to [0, 1], at every
+// device pixel. A mask of 0 hides everything painted through it.
 func ConstantMask(v float32) *Mask {
-	return &Mask{values: &surface.Mask{}, outside: clamp01(v), scale: 1}
+	return &Mask{values: &surface.Mask{}, outside: level(v), scale: 1}
 }
 
 // Coarse returns m read as a mask derived at 1/scale of the device
@@ -125,6 +128,17 @@ func (m *Mask) At(x, y int) float32 {
 		return m.outside
 	}
 	return m.values.A[y*m.values.Width+x]
+}
+
+// row returns the values m holds along device row y, and the device x of the
+// first: m.At(x, y) is values[x-x0] wherever that indexes them. It returns none
+// for a coarse mask, which reads between its values, and off the mask's rows.
+func (m *Mask) row(y int) (values []float32, x0 int) {
+	y -= m.origin.Y
+	if m.scale > 1 || y < 0 || y >= m.values.Height {
+		return nil, 0
+	}
+	return m.values.A[y*m.values.Width:][:m.values.Width], m.origin.X // fits int: a row of A, checked above
 }
 
 // coarseAt returns the value of a coarse mask at device pixel (x, y): the
@@ -160,15 +174,18 @@ func (m *Mask) Pixels() int64 {
 // 32000-1, 11.5.2): the group alpha αgn, the backdrop factored out, through
 // the transfer function tr (nil for /Identity). Outside the group's bounds,
 // the mask is tr(0) (11.6.5.2). Its values cover the pixels painted in the
-// group and are refused beyond maxPixels.
+// group and are refused beyond maxPixels with [surface.ErrTooLarge]. A tr
+// that is not one input to one output, or that fails to evaluate, returns
+// [ErrTransfer].
 func AlphaMask(ctx context.Context, g *Group, tr *function.Function, maxPixels int64) (*Mask, error) {
 	t, err := newTransfer(tr)
 	if err != nil {
 		return nil, err
 	}
-	return deriveMask(ctx, g, maxPixels, t.apply(0), func(i int) float32 {
-		_, _, a := g.result(i)
-		return t.apply(a)
+	return deriveMask(ctx, g, maxPixels, t.apply(0), func(values []float32, i int) {
+		for j := range values {
+			values[j] = t.apply(g.alphaAt(i + j))
+		}
 	})
 }
 
@@ -178,37 +195,42 @@ func AlphaMask(ctx context.Context, g *Group, tr *function.Function, maxPixels i
 // colour space, then reduced to luminosity and passed through the transfer
 // function tr (nil for /Identity). Outside the group's bounds the mask is
 // tr(Y(bc)) (11.6.5.2). Its values cover the pixels painted in the group and
-// are refused beyond maxPixels.
+// are refused beyond maxPixels with [surface.ErrTooLarge]. A tr that is not
+// one input to one output, or that fails to evaluate, returns [ErrTransfer].
 //
 // A non-isolated g is built over [Opaque](bc), so its elements blend with
 // the backdrop the mask defines. The luminosity of an RGB group is the
 // DeviceRGB formula of 11.5.3, Y = 0.30 R + 0.59 G + 0.11 B, applied to the
-// sRGB blending space; a grey group's is its grey, and a CMYK group's that
-// of the colour's sRGB.
+// sRGB blending space. A CMYK group's is that of the colour's sRGB. A grey
+// group's is its grey, unless its converter reads a profile
+// ([ProfiledConverter]): it is then that of the colour's sRGB too.
 func LuminosityMask(ctx context.Context, g *Group, bc Components, tr *function.Function, maxPixels int64) (*Mask, error) {
 	t, err := newTransfer(tr)
 	if err != nil {
 		return nil, err
 	}
 	b := g.space.store(bc)
-	return deriveMask(ctx, g, maxPixels, t.apply(g.space.luminosity(b)), func(i int) float32 {
-		c, _, a := g.result(i)
-		// 11.5.3: C = (1 - αg)·C0 + αg·Cg, a weighted sum that holds in the
-		// complemented form of a subtractive space too.
-		var mixed Components
-		for k := range g.n {
-			mixed[k] = float32((1-a)*b[k]) + float32(a*c[k])
+	return deriveMask(ctx, g, maxPixels, t.apply(g.space.luminosity(b)), func(values []float32, i int) {
+		for j := range values {
+			c, a := g.result(i + j)
+			// 11.5.3: C = (1 - αg)·C0 + αg·Cg, a weighted sum that holds in the
+			// complemented form of a subtractive space too.
+			var mixed Components
+			for k := range g.n {
+				mixed[k] = float32((1-a)*b[k]) + float32(a*c[k])
+			}
+			values[j] = t.apply(g.space.luminosity(mixed))
 		}
-		return t.apply(g.space.luminosity(mixed))
 	})
 }
 
-// deriveMask returns the mask holding value(i) at every pixel painted in the
-// group, i the group-local index, and outside elsewhere, which is the value
-// of a pixel nothing was painted on: a mask costs what it paints, not the
-// page its group spans. A pixel more on each side holds outside too, so a
-// coarse reading between two pixels ([Mask.Coarse]) ends on it.
-func deriveMask(ctx context.Context, g *Group, maxPixels int64, outside float32, value func(i int) float32) (*Mask, error) {
+// deriveMask returns the mask holding what fill sets at every pixel painted in
+// the group, a row at a time, values[j] that of the group-local index i+j, and
+// outside elsewhere, which is the value of a pixel nothing was painted on: a
+// mask costs what it paints, not the page its group spans. A pixel more on each
+// side holds outside too, so a coarse reading between two pixels
+// ([Mask.Coarse]) ends on it.
+func deriveMask(ctx context.Context, g *Group, maxPixels int64, outside float32, fill func(values []float32, i int)) (*Mask, error) {
 	area := g.touched.Inset(-1).Intersect(g.bounds)
 	if g.touched.Empty() {
 		area = image.Rectangle{Min: g.bounds.Min, Max: g.bounds.Min.Add(image.Pt(1, 1))}
@@ -217,17 +239,12 @@ func deriveMask(ctx context.Context, g *Group, maxPixels int64, outside float32,
 	if err != nil {
 		return nil, fmt.Errorf("allocating soft mask: %w", err)
 	}
-	w := g.bounds.Dx()
-	at := 0
+	w := area.Dx()
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("deriving soft mask: %w", err)
 		}
-		row := (y - g.bounds.Min.Y) * w
-		for x := area.Min.X; x < area.Max.X; x++ {
-			m.A[at] = value(row + x - g.bounds.Min.X)
-			at++
-		}
+		fill(m.A[(y-area.Min.Y)*w:][:w], g.index(area.Min.X, y))
 	}
 	return NewMask(m, area.Min, outside), nil
 }

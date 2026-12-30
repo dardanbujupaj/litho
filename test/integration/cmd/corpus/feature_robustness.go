@@ -48,7 +48,8 @@ const (
 // robustnessExpectation is how one fixture's conversion must end.
 type robustnessExpectation struct {
 	// Result is "pdf", the name of a conversion sentinel (see
-	// [convertSentinels]), or "any" for any end but a crash or a panic.
+	// [convertSentinels]), "drawn" for a PDF the corpus renders, or "any" for
+	// any end but a crash or a panic.
 	Result string `json:"result"`
 	// MaxRSSMiB overrides [robustnessMaxRSSMiB].
 	MaxRSSMiB int64 `json:"max_rss_mib,omitempty"`

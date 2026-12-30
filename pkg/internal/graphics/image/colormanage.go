@@ -1,9 +1,12 @@
 package image
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"maps"
 	"slices"
@@ -21,8 +24,8 @@ const maxICCProfileBytes = 16 << 20
 
 // deviceCMYKKey, deviceRGBKey and deviceGrayKey key the colour cache entries
 // for the profiles the device spaces are read in, whichever of the document,
-// the caller or litho supplies them. Object numbers are positive, so they
-// cannot collide with a profile stream's.
+// the caller or litho supplies them. The keys are negative to stay apart from
+// profile streams, which are kept by a positive object number alone.
 const (
 	deviceCMYKKey = -1
 	deviceRGBKey  = -2
@@ -39,8 +42,8 @@ type colorContext struct {
 	// an annotation appearance is covered by its own resources alone
 	// (ISO 32000-2, 8.6.5.7).
 	resources ast.PdfDict
-	// page is the page dictionary, whose /OutputIntents replace the
-	// document's for that page (ISO 32000-2, 14.11.5).
+	// page is the page dictionary, whose /OutputIntents take precedence over
+	// the document's for that page (ISO 32000-2, 14.11.5).
 	page ast.PdfDict
 	// dataMask is the soft mask the image's JPEG 2000 data carries
 	// (ISO 32000-1, Table 89 /SMaskInData) when it is applied: its colour
@@ -104,6 +107,7 @@ func (cc colorContext) withDefaults(ctx context.Context, doc *document.Document,
 		}
 		family, err := document.ResolveName(ctx, doc, v[0])
 		if err != nil {
+			doc.Logger.Debug("resolving image colour space family for default colour spaces", slog.Any("err", err))
 			return dict
 		}
 		pos := map[ast.PdfName]int{"Indexed": 1, "Separation": 2, "DeviceN": 2}[family]
@@ -112,6 +116,7 @@ func (cc colorContext) withDefaults(ctx context.Context, doc *document.Document,
 		}
 		base, err := document.ResolveObject(ctx, doc, v[pos])
 		if err != nil {
+			doc.Logger.Debug("resolving base or alternate space for default colour spaces", slog.Any("err", err))
 			return dict
 		}
 		name, isName := base.(ast.PdfName)
@@ -146,6 +151,9 @@ func (cc colorContext) deviceDefault(ctx context.Context, doc *document.Document
 		return nil, false
 	}
 	spaces, err := document.ResolveDict(ctx, doc, cc.resources["ColorSpace"])
+	if err != nil {
+		doc.Logger.Debug("resolving the /ColorSpace resources for default colour spaces", slog.Any("err", err))
+	}
 	if err != nil || spaces == nil {
 		return nil, false
 	}
@@ -161,6 +169,8 @@ func (cc colorContext) deviceDefault(ctx context.Context, doc *document.Document
 	}
 	family, err := document.ResolveName(ctx, doc, arr[0])
 	if err != nil {
+		doc.Logger.Debug("resolving a default colour space's family",
+			slog.String("key", string(key)), slog.Any("err", err))
 		return nil, false
 	}
 	switch {
@@ -289,6 +299,9 @@ func denotesDevice(ctx context.Context, doc *document.Document, csObj ast.PdfObj
 			return false
 		}
 		family, err := document.ResolveName(ctx, doc, v[0])
+		if err != nil {
+			doc.Logger.Debug("resolving colour space family for output intents", slog.Any("err", err))
+		}
 		return err == nil && family == "ICCBased"
 	}
 	return false
@@ -297,7 +310,8 @@ func denotesDevice(ctx context.Context, doc *document.Document, csObj ast.PdfObj
 // profileTransform returns the transform of the ICC profile stream obj for
 // the intent, or nil when the profile cannot be read, cannot be transformed,
 // or describes other than components components. Transforms are cached per
-// profile object, failures included, so a document's images share one.
+// profile object, failures included but for a cancelled read, so a document's
+// images share one.
 func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfObject, components int, intent icc.Intent) *icc.Transform {
 	matching := func(t *icc.Transform) *icc.Transform {
 		if t == nil || t.Components() != components {
@@ -305,8 +319,11 @@ func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfOb
 		}
 		return t
 	}
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
+	ref, cacheable := obj.(ast.PdfIndirectRef)
+	// A reference to an object no file can hold would be kept under the key of
+	// a device space ([deviceCMYKKey]).
+	cacheable = cacheable && ref.ObjectNum > 0
+	if cacheable {
 		if v, ok := doc.CachedColorTransform(ref.ObjectNum, int(intent)); ok {
 			t, _ := v.(*icc.Transform) // a nil entry records a profile that could not be used
 			return matching(t)
@@ -316,7 +333,8 @@ func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfOb
 	if err != nil {
 		doc.Logger.Debug("reading ICC profile", slog.Any("err", err))
 	}
-	if isRef {
+	if cacheable && (t != nil || ctx.Err() == nil) {
+		// A read a cancellation cut short says nothing of the profile.
 		size := 0
 		if t != nil {
 			size = t.Size()
@@ -435,7 +453,7 @@ func cmykTransform(ctx context.Context, doc *document.Document, intent icc.Inten
 // components components, are read through: the destination profile of that
 // many components among the page's output intents, else among the
 // document's. Nil, which leaves the samples as sRGB values, means neither
-// states one.
+// states a usable one, or the one found gives every colour back as it came.
 //
 // The reading mirrors [cmykTransform]'s. ISO 32000-1, 14.11.5 has an output
 // intent's /DestOutputProfile characterise the device a document was
@@ -491,9 +509,15 @@ func outputIntentTransform(ctx context.Context, doc *document.Document, key, com
 	if t == nil {
 		t = fallback()
 	}
-	// The entry aliases a transform the cache already counts, one the caller
-	// supplied, or the built-in one litho shares, so it adds no bytes.
-	doc.SetCachedColorTransform(key, int(intent), t, 0)
+	// After a cancellation the fallback may stand in for a profile the
+	// document has, so it is not kept.
+	if ctx.Err() == nil {
+		// Stored with no size of its own. A profile's transform is counted
+		// under its profile's object where the cache takes it, and litho
+		// shares the built-in one. The one built from the caller's profile, at
+		// most one an intent, goes uncounted.
+		doc.SetCachedColorTransform(key, int(intent), t, 0)
+	}
 	return t
 }
 
@@ -501,21 +525,7 @@ func outputIntentTransform(ctx context.Context, doc *document.Document, key, com
 // the /OutputIntents array obj whose destination profile describes
 // components components.
 func outputIntentsProfile(ctx context.Context, doc *document.Document, obj ast.PdfObject, components int, intent icc.Intent) *icc.Transform {
-	intents, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil {
-		doc.Logger.Debug("resolving /OutputIntents", slog.Any("err", err))
-		return nil
-	}
-	for _, obj := range intents {
-		dict, err := document.ResolveDict(ctx, doc, obj)
-		if err != nil || dict == nil {
-			doc.Logger.Debug("resolving output intent", slog.Any("err", err))
-			continue
-		}
-		profile, ok := dict["DestOutputProfile"]
-		if !ok {
-			continue
-		}
+	for profile := range destinationProfiles(ctx, doc, obj) {
 		if t := profileTransform(ctx, doc, profile, components, intent); t != nil {
 			return t
 		}
@@ -523,17 +533,43 @@ func outputIntentsProfile(ctx context.Context, doc *document.Document, obj ast.P
 	return nil
 }
 
+// destinationProfiles yields the /DestOutputProfile of each output intent of
+// the /OutputIntents array obj, in order, as the entry holds it: a reference
+// to an ICC profile stream in a well-formed file. An intent without one, or
+// that does not read, is passed over, and an obj that is no array yields none.
+func destinationProfiles(ctx context.Context, doc *document.Document, obj ast.PdfObject) iter.Seq[ast.PdfObject] {
+	return func(yield func(ast.PdfObject) bool) {
+		intents, err := document.ResolveArray(ctx, doc, obj)
+		if err != nil {
+			doc.Logger.Debug("resolving /OutputIntents", slog.Any("err", err))
+			return
+		}
+		for _, entry := range intents {
+			dict, err := document.ResolveDict(ctx, doc, entry)
+			if err != nil || dict == nil {
+				doc.Logger.Debug("resolving output intent", slog.Any("err", err))
+				continue
+			}
+			if profile, ok := dict["DestOutputProfile"]; ok && !yield(profile) {
+				return
+			}
+		}
+	}
+}
+
 // colorCacheBits sizes the table a [converter] remembers colours in: 4096
-// slots of 11 bytes, small beside any picture worth converting.
+// slots of 8 bytes, small beside any picture worth converting. A slot holds a
+// colour's key in its low 33 bits and its sRGB from bit 40 up, so one load reads
+// both.
 const colorCacheBits = 12
 
 // converter converts colours through a transform, remembering the colour last
 // converted in each slot of a small hash table. A picture repeats its
-// colours, and the lookup costs a fraction of the conversion.
+// colours, and the lookup costs a fraction of the conversion. It is not safe
+// for concurrent use.
 type converter struct {
-	t    *icc.Transform
-	keys []uint64
-	rgb  [][3]uint8
+	t     *icc.Transform
+	slots *[1 << colorCacheBits]uint64
 }
 
 // newConverter returns a converter over t, or nil when t is nil.
@@ -544,25 +580,31 @@ func newConverter(t *icc.Transform) *converter {
 	return &converter{t: t}
 }
 
-// convert converts one colour of t.Components() bytes to sRGB.
+// convert converts one colour of t.Components() bytes, four at most, to sRGB.
 func (c *converter) convert(in []byte) (uint8, uint8, uint8) {
-	if c.keys == nil {
-		c.keys = make([]uint64, 1<<colorCacheBits)
-		c.rgb = make([][3]uint8, 1<<colorCacheBits)
+	if c.slots == nil {
+		c.slots = new([1 << colorCacheBits]uint64)
 	}
 	// A key packs up to four bytes, with bit 32 set so the zero slot of an
-	// empty table never matches.
+	// empty table never matches. The common lengths are read without a loop.
 	key := uint64(1) << 32
-	for i, v := range in {
-		key |= uint64(v) << (8 * i)
+	switch len(in) {
+	case 4:
+		key |= uint64(binary.LittleEndian.Uint32(in))
+	case 3:
+		v := [3]byte(in)
+		key |= uint64(v[0]) | uint64(v[1])<<8 | uint64(v[2])<<16
+	default:
+		for i, v := range in {
+			key |= uint64(v) << (8 * i)
+		}
 	}
-	slot := (key * 0x9E3779B97F4A7C15) >> (64 - colorCacheBits)
-	if c.keys[slot] == key {
-		v := c.rgb[slot]
-		return v[0], v[1], v[2]
+	s := &c.slots[(key*0x9E3779B97F4A7C15)>>(64-colorCacheBits)]
+	if e := *s; e&(1<<40-1) == key {
+		return uint8(e >> 40 & 0xff), uint8(e >> 48 & 0xff), uint8(e >> 56)
 	}
 	r, g, b := c.t.Convert(in)
-	c.keys[slot], c.rgb[slot] = key, [3]uint8{r, g, b}
+	*s = key | uint64(r)<<40 | uint64(g)<<48 | uint64(b)<<56
 	return r, g, b
 }
 
@@ -572,7 +614,14 @@ func (c *converter) convertTable(table []byte) []byte {
 	n := c.t.Components()
 	out := make([]byte, 0, len(table)/n*3)
 	for i := 0; i+n <= len(table); i += n {
-		r, g, b := c.convert(table[i : i+n])
+		// An Indexed table holds 256 entries at most, too few to pay for
+		// convert's table: only a run of one entry, as padding makes, is
+		// converted once.
+		if i > 0 && bytes.Equal(table[i:i+n], table[i-n:i]) {
+			out = append(out, out[len(out)-3:]...)
+			continue
+		}
+		r, g, b := c.t.Convert(table[i : i+n])
 		out = append(out, r, g, b)
 	}
 	return out

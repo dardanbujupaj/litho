@@ -2,10 +2,9 @@ package colorconv
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
+	"strconv"
 	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -65,9 +64,24 @@ func For(ctx context.Context, doc *document.Document, space graphics.ColorSpace,
 	}
 	obj := space.Object
 	if obj == nil {
-		obj = ast.PdfName(space.Family)
+		obj = familyName(space.Family)
 	}
 	return ForObject(ctx, doc, obj, resources, opts)
+}
+
+// familyName returns family as a name object. A family named directly, as by g,
+// rg and k, leaves a space without one on every path and glyph painted in it:
+// boxing a constant allocates nothing, where boxing family would.
+func familyName(family string) ast.PdfObject {
+	switch family {
+	case graphics.FamilyDeviceGray:
+		return ast.PdfName(graphics.FamilyDeviceGray)
+	case graphics.FamilyDeviceRGB:
+		return ast.PdfName(graphics.FamilyDeviceRGB)
+	case graphics.FamilyDeviceCMYK:
+		return ast.PdfName(graphics.FamilyDeviceCMYK)
+	}
+	return ast.PdfName(family)
 }
 
 // ForObject returns the converter of the colour space object obj, a family
@@ -83,7 +97,10 @@ func ForObject(ctx context.Context, doc *document.Document, obj ast.PdfObject, r
 	}
 	bpc, _ := icc.ParseBPC(opts.BlackPointCompensation) // an unrecognised name reads as /Default
 	intent := icc.ParseIntent(opts.Intent).WithBPC(bpc)
-	key, cacheable := cacheKey(ctx, doc, obj, resources, intent)
+	// On the stack: a cache hit, one per painted glyph, then allocates nothing for
+	// a space written as a name or a reference.
+	var buf [keyBufBytes]byte
+	key, cacheable := cacheKey(ctx, doc, buf[:0], obj, resources, intent)
 	if cacheable && opts.Cache != nil {
 		if e, ok := opts.Cache.get(key); ok {
 			return e.conv, e.err
@@ -100,10 +117,7 @@ func ForObject(ctx context.Context, doc *document.Document, obj ast.PdfObject, r
 func build(ctx context.Context, doc *document.Document, obj ast.PdfObject, resources, page ast.PdfDict, intent icc.Intent) (Converter, error) {
 	sc, err := image.NewSampleColor(ctx, doc, obj, resources, page, intent)
 	if err != nil {
-		if errors.Is(err, image.ErrUnsupportedColorSpace) {
-			return nil, fmt.Errorf("%w: %w", ErrUnsupported, err)
-		}
-		return nil, fmt.Errorf("reading colour space: %w", err)
+		return nil, err
 	}
 	if sc.PaintsNothing() {
 		return nil, ErrPaintsNothing
@@ -130,8 +144,8 @@ func isPattern(ctx context.Context, doc *document.Document, obj ast.PdfObject) b
 	return false
 }
 
-// memoBits sizes the table a converter remembers colours in: 4096 slots, a
-// few tens of kilobytes. Anti-DoS guard, not spec-mandated: the table is
+// memoBits sizes the table a converter remembers colours in: 4096 slots, 128
+// KiB on a 64-bit platform. Anti-DoS guard, not spec-mandated: the table is
 // direct-mapped and never grows, so a page of a million distinct colours
 // costs a million conversions and no memory, while the few hundred colours
 // of a real page all fit.
@@ -200,9 +214,13 @@ const maxCachedSpaces = 1024
 
 // maxKeyBytes bounds the key a [Cache] stores a space under. Anti-DoS guard,
 // not spec-mandated: a key spells out the space's definition, which for an
-// inline colour table runs to 768 bytes, and a space whose key would pass the
-// bound is not cached rather than stored at any size.
+// inline RGB colour table runs to 768 bytes, and a space whose key would pass
+// the bound is not cached rather than stored at any size.
 const maxKeyBytes = 4096
+
+// keyBufBytes holds the key of a space named by a reference or a short array,
+// with three default spaces. A longer key grows on the heap.
+const keyBufBytes = 128
 
 // Cache keeps the converters [For] and [ForObject] build, failures included,
 // for one page. The zero value is ready to use, and a Cache is safe for
@@ -217,41 +235,55 @@ type cacheEntry struct {
 	err  error
 }
 
-func (c *Cache) get(key string) (cacheEntry, bool) {
+func (c *Cache) get(key []byte) (cacheEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.m[key]
+	e, ok := c.m[string(key)]
 	return e, ok
 }
 
-func (c *Cache) put(key string, e cacheEntry) {
+func (c *Cache) put(key []byte, e cacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
 		c.m = make(map[string]cacheEntry)
 	}
 	if len(c.m) < maxCachedSpaces {
-		c.m[key] = e
+		c.m[string(key)] = e
 	}
 }
 
-// cacheKey spells out what a conversion depends on: the intent, with the
-// black point compensation choice it carries, the space as
-// written, and the default colour spaces of the resources, which may stand in
-// for the space or its base. It reports false when the key passes
-// [maxKeyBytes].
-func cacheKey(ctx context.Context, doc *document.Document, obj ast.PdfObject, resources ast.PdfDict, intent icc.Intent) (string, bool) {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%d|%v", intent, obj)
+// cacheKey appends to key what a conversion depends on: the intent, with the
+// black point compensation choice it carries, the space as written, and the
+// default colour spaces of the resources, which may stand in for the space or
+// its base. It reports false when the key passes [maxKeyBytes].
+func cacheKey(ctx context.Context, doc *document.Document, key []byte, obj ast.PdfObject, resources ast.PdfDict, intent icc.Intent) ([]byte, bool) {
+	key = strconv.AppendInt(key, int64(intent), 10)
+	key = appendSpace(append(key, '|'), obj)
 	if resources != nil {
 		spaces, err := document.ResolveDict(ctx, doc, resources["ColorSpace"])
 		if err == nil && spaces != nil {
 			for _, name := range []ast.PdfName{"DefaultGray", "DefaultRGB", "DefaultCMYK"} {
 				if def, ok := spaces[name]; ok {
-					fmt.Fprintf(&sb, "|%s=%v", name, def)
+					key = append(append(key, '|'), name.String()...)
+					key = appendSpace(append(key, '='), def)
 				}
 			}
 		}
 	}
-	return sb.String(), sb.Len() <= maxKeyBytes
+	return key, len(key) <= maxKeyBytes
+}
+
+// appendSpace appends obj.String(), or <nil> for a nil obj. It names the two
+// common types so that their strings stay off the heap.
+func appendSpace(key []byte, obj ast.PdfObject) []byte {
+	switch v := obj.(type) {
+	case nil:
+		return append(key, "<nil>"...)
+	case ast.PdfName:
+		return append(key, v.String()...)
+	case ast.PdfIndirectRef:
+		return append(key, v.String()...)
+	}
+	return append(key, obj.String()...)
 }

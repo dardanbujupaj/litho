@@ -8,8 +8,8 @@ import (
 
 // The sizes [RetainedBytes] charges, in bytes, for a 64-bit Go runtime: a
 // string or slice header, an interface value, the boxed value an interface
-// holds for a scalar, and one map entry's share of its buckets beyond the key
-// and the value.
+// holds for a scalar, one map entry's share of the map's table beyond the key
+// and the value, and a map header.
 const (
 	stringHeaderBytes = 16
 	sliceHeaderBytes  = 24
@@ -22,12 +22,12 @@ const (
 // RetainedBytes estimates the bytes ops retains in memory: each operation, its
 // operator and operands, and every array, dictionary and string an operand
 // holds. It is an estimate for bounding a cache, not an exact count: it
-// ignores allocator rounding and shared backing arrays.
-//
-// It walks nested operands with an explicit stack, so an operand nested as
-// deep as the parser allows does not recurse.
+// ignores allocator rounding and the room slices keep past their length, and
+// charges a text or an operand that operations share once for each use.
 func RetainedBytes(ops []Operation) int64 {
 	n := int64(len(ops)) * (stringHeaderBytes + sliceHeaderBytes)
+	// A stack rather than recursion: an operand nests as deep as the parser
+	// allows.
 	var stack []ast.PdfObject
 	for _, op := range ops {
 		n += int64(len(op.Operator))

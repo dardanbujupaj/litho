@@ -299,5 +299,41 @@
     "max_seconds": 10,
     "require": ["Hostile marker text"],
     "why": "10,000 styles, each based on the next and the last on the first: a style states its own properties and none is followed, about 70 MiB."
+  },
+  "pdf-path-fill": {
+    "result": "drawn",
+    "max_seconds": 60,
+    "max_rss_mib": 768,
+    "why": "One path of 1,500,000 segments across a third of the page, filled: past what is held flattened the path is read again for each strip of the page, and a row counts its crossings, so the time follows them and the memory the content; about 8 seconds and 400 MiB."
+  },
+  "pdf-path-stroke": {
+    "result": "drawn",
+    "max_seconds": 60,
+    "max_rss_mib": 512,
+    "why": "One path of 1,000,000 segments, stroked: the outline is made strip by strip and never held; about 9 seconds and 230 MiB."
+  },
+  "pdf-path-dashed": {
+    "result": "drawn",
+    "max_seconds": 60,
+    "max_rss_mib": 256,
+    "why": "One path of 200,000 segments of 200 points, in dashes of a point: twenty million dashes, made strip by strip; about 6 seconds and 90 MiB."
+  },
+  "pdf-path-clip": {
+    "result": "drawn",
+    "max_seconds": 60,
+    "max_rss_mib": 768,
+    "why": "The path of pdf-path-fill as a clipping path: the page is painted inside it alone, about 10 seconds and 400 MiB."
+  },
+  "pdf-path-curves": {
+    "result": "drawn",
+    "max_seconds": 60,
+    "max_rss_mib": 256,
+    "why": "50,000 dashed curves whose control points lie 900,000 points off the page: what no view shows of a curve is measured and not drawn; about 5 seconds and 70 MiB."
+  },
+  "pdf-path-tiny-dashes": {
+    "result": "drawn",
+    "max_seconds": 10,
+    "max_rss_mib": 256,
+    "why": "A line of two trillion dashes, each a fraction of a pixel long: a pixel of the line takes one dash as long as those in it together, so it is drawn at once."
   }
 }

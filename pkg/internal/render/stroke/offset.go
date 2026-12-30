@@ -2,15 +2,17 @@ package stroke
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
-// maxOutlinePoints caps the points of one outline. Anti-DoS guard, not
-// spec-mandated: the outline grows with the flattened path, the dashes and
-// the arcs, each capped on its own, and this bounds their product. Four
-// million points (64 MB) exceed by far what a page's densest stroke needs.
+// maxOutlinePoints caps the points of the outline [Outline] holds, and with it
+// the points of the flattened path and the ends of the dashes, which give the
+// outline as many or more. Anti-DoS guard, not spec-mandated. Four million
+// points (64 MB) exceed by far what a page's densest stroke needs. [NewStream]
+// strokes without holding the outline, and has no such cap.
 const maxOutlinePoints = 1 << 22
 
 // maxArcSegments caps the chords of a full turn of a round join, cap or dot.
@@ -27,6 +29,7 @@ const minArcSegments = 4
 type builder struct {
 	m    geom.Matrix
 	out  geom.Path
+	most int // the points out may hold
 	over bool
 }
 
@@ -51,7 +54,7 @@ func (b *builder) close() {
 }
 
 func (b *builder) full() bool {
-	if len(b.out.Pts) >= maxOutlinePoints {
+	if len(b.out.Pts) >= b.most {
 		b.over = true
 	}
 	return b.over
@@ -66,6 +69,10 @@ type stroker struct {
 	join  Join
 	limit float64
 	tol   float64
+	// dirs, back, backDirs and backSmooth are the memory one open line hands to
+	// the next.
+	dirs, back, backDirs []geom.Point
+	backSmooth           []bool
 }
 
 func (s *stroker) piece(pc piece) {
@@ -83,9 +90,9 @@ func (s *stroker) piece(pc piece) {
 		s.dot(pc.pts[0], pc.tangent)
 	case pc.closed:
 		s.closed(pc.pts, pc.smooth)
-		s.closed(reversed(pc.pts, true), reversedBools(pc.smooth, true))
+		s.closed(reversed(nil, pc.pts, true), reversed(nil, pc.smooth, true))
 	default:
-		s.open(pc)
+		s.open(pc, s.cap, s.cap)
 	}
 }
 
@@ -118,15 +125,18 @@ func (s *stroker) dot(p, tangent geom.Point) {
 
 // open strokes an open polyline as one contour: the left side forward, the
 // end cap, the right side backward and the start cap.
-func (s *stroker) open(pc piece) {
-	dirs := directions(pc.pts, false)
+func (s *stroker) open(pc piece, start, end Cap) {
+	s.dirs = directions(s.dirs[:0], pc.pts, false)
+	dirs := s.dirs
 	s.moveTo(add(pc.pts[0], scale(left(dirs[0]), s.half)))
 	s.side(pc.pts, dirs, pc.smooth)
-	s.capAt(pc.pts[len(pc.pts)-1], dirs[len(dirs)-1])
-	rp := reversed(pc.pts, false)
-	rd := directions(rp, false)
-	s.side(rp, rd, reversedBools(pc.smooth, false))
-	s.capAt(rp[len(rp)-1], rd[len(rd)-1])
+	s.capAt(pc.pts[len(pc.pts)-1], dirs[len(dirs)-1], end)
+	s.back = reversed(s.back[:0], pc.pts, false)
+	s.backDirs = directions(s.backDirs[:0], s.back, false)
+	s.backSmooth = reversed(s.backSmooth[:0], pc.smooth, false)
+	rp, rd := s.back, s.backDirs
+	s.side(rp, rd, s.backSmooth)
+	s.capAt(rp[len(rp)-1], rd[len(rd)-1], start)
 	s.close()
 }
 
@@ -134,7 +144,7 @@ func (s *stroker) open(pc piece) {
 // joining at every vertex, the start included. Called once forward and once
 // on the reversed polyline, it covers both sides.
 func (s *stroker) closed(pts []geom.Point, smooth []bool) {
-	dirs := directions(pts, true)
+	dirs := directions(nil, pts, true)
 	m := len(dirs)
 	s.moveTo(add(pts[0], scale(left(dirs[0]), s.half)))
 	for i := range m {
@@ -206,11 +216,11 @@ func (s *stroker) joinAt(p, din, dout geom.Point, smooth bool) {
 	s.lineTo(end)
 }
 
-// capAt caps the end p of a segment running along d, from p + half·left(d)
-// to p − half·left(d) (ISO 32000-1, 8.4.3.3).
-func (s *stroker) capAt(p, d geom.Point) {
+// capAt caps with style the end p of a segment running along d, from
+// p + half·left(d) to p − half·left(d) (ISO 32000-1, 8.4.3.3).
+func (s *stroker) capAt(p, d geom.Point, style Cap) {
 	n := left(d)
-	switch s.cap {
+	switch style {
 	case RoundCap:
 		s.arc(p, n, -math.Pi)
 	case SquareCap:
@@ -247,42 +257,29 @@ func arcSteps(r, tol, sweep float64) int {
 	return max(int(f), 1)
 }
 
-// directions returns the unit direction of each segment of pts, closing back
-// to the first point when closed. pts holds no two consecutive equal points.
-func directions(pts []geom.Point, closed bool) []geom.Point {
+// directions appends to dirs the unit direction of each segment of pts, closing
+// back to the first point when closed. pts holds no two consecutive equal points.
+func directions(dirs, pts []geom.Point, closed bool) []geom.Point {
 	n := len(pts) - 1
 	if closed {
 		n++
 	}
-	dirs := make([]geom.Point, n)
-	for i := range dirs {
-		dirs[i] = unit(sub(pts[(i+1)%len(pts)], pts[i]))
+	dirs = slices.Grow(dirs, n)
+	for i := range n {
+		dirs = append(dirs, unit(sub(pts[(i+1)%len(pts)], pts[i])))
 	}
 	return dirs
 }
 
-// reversed returns pts in reverse order. A closed polyline keeps its first
-// point first, so its reversed loop starts where the forward one does.
-func reversed(pts []geom.Point, closed bool) []geom.Point {
-	out := make([]geom.Point, len(pts))
-	for i := range pts {
-		out[i] = pts[len(pts)-1-i]
-	}
+// reversed appends to out, which is empty, the points of a polyline or what they
+// are marked with, last to first. A closed polyline keeps its first point first,
+// so its reversed loop starts where the forward one does.
+func reversed[T any](out, v []T, closed bool) []T {
+	out = append(out, v...)
 	if closed {
-		copy(out[1:], out[:len(out)-1])
-		out[0] = pts[0]
-	}
-	return out
-}
-
-func reversedBools(v []bool, closed bool) []bool {
-	out := make([]bool, len(v))
-	for i := range v {
-		out[i] = v[len(v)-1-i]
-	}
-	if closed {
-		copy(out[1:], out[:len(out)-1])
-		out[0] = v[0]
+		slices.Reverse(out[1:])
+	} else {
+		slices.Reverse(out)
 	}
 	return out
 }

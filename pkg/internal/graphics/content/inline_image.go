@@ -1,19 +1,25 @@
 package content
 
 import (
+	"bytes"
 	"context"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
-// inlineImageCheckInterval is how many bytes of inline image data
-// [inlineImages.scan] reads between two checks of its context.
+// inlineImageCheckInterval is how many positions of inline image data a scan
+// for its end visits between two checks of its context.
 const inlineImageCheckInterval = 64 * 1024
 
 // inlineImages reads the data of the inline images of one content stream as
 // veraPDF reads it (PDFStreamParser.readInlineImage and checkInlineImage,
-// veraPDF-parser 1.30), for a parse that reads the stream as veraPDF does.
+// veraPDF-parser 1.30), for a parse that reads the stream as veraPDF does. It
+// also keeps what the other readings share between the images of the stream:
+// a repair's ([inlineImages.repairEnd]) and PDF.js's ([inlineImages.pdfjsEnd]).
 //
 // ISO 32000-1, 8.9.7 gives the data no length, so a reader has to find the EI
 // that ends it. veraPDF takes the first E and I, whatever precedes them, that
@@ -73,7 +79,7 @@ const inlineImageCheckInterval = 64 * 1024
 // once more at the end of a stream 1023 bytes longer than a multiple of 513.
 //
 // The token after an EI is read once for each EI that white space follows,
-// and two guards keep the reading of a stream linear in its length. A run of
+// and guards keep the reading of a stream linear in its length. A run of
 // comments and white space that one check has skipped is not skipped again:
 // a check that meets a comment inside it meets the same token past it, whose
 // answer it takes. Stopping the check at the comment would keep it short
@@ -82,7 +88,8 @@ const inlineImageCheckInterval = 64 * 1024
 // parse take at most the length of the stream in all, an anti-DoS guard, not
 // spec-mandated: a dictionary is parsed once for each EI that white space and
 // a BI follow, which only a crafted stream does in its image data, and past
-// the bound such an EI is part of the data.
+// the bound such an EI is part of the data. A reading that follows the buffer
+// bounds the objects it reads too ([inlineImages.objectEnd]).
 //
 // # Corpus evidence
 //
@@ -176,7 +183,9 @@ func (r *inlineImages) followBuffer() {
 // resume returns the offset a parse reading the stream as veraPDF does
 // resumes at after the inline image whose ID keyword ends at idEnd, read with
 // the data length its dictionary dict states, or with the length of the last
-// image read when dict is nil, for an ID that no BI begins.
+// image read when dict is nil, for an ID that no BI begins. Once ctx is done
+// the offset may not be the one the data gives ([inlineImages.scan]): the
+// caller checks ctx.
 func (r *inlineImages) resume(ctx context.Context, idEnd int, dict ast.PdfDict) int {
 	length := r.lastLength
 	if dict != nil {
@@ -234,7 +243,8 @@ func (r *inlineImages) resume(ctx context.Context, idEnd int, dict ast.PdfDict) 
 // after the inline image whose ID keyword ends at idEnd, with dict its
 // dictionary: past the data as PDF.js ends it ([pdfjsImages.end]) or as
 // veraPDF ends the data of that image ([inlineImages.scan]), whichever runs
-// longer.
+// longer. Once ctx is done, neither the offset nor r.samples may follow from
+// the data ([inlineImages.scan], [pdfjsImages.end]): the caller checks ctx.
 //
 // A repair writes a stream back, and no byte either reader takes for image
 // data may move, or it moves the pixels a viewer paints, or the image data
@@ -287,7 +297,8 @@ func samplesSpan(data []byte, idEnd, end int) ByteRange {
 // after the inline image whose ID keyword ends at idEnd, with dict its
 // dictionary, and whether PDF.js stops reading the stream there instead
 // ([pdfjsImages.end]). The images of the stream share one reader, which keeps
-// reading them linear in the length of the stream.
+// reading them linear in the length of the stream. With ctx done the answer
+// may not be the reading of the data: the caller checks ctx.
 func (r *inlineImages) pdfjsEnd(ctx context.Context, idEnd int, dict ast.PdfDict) (int, bool) {
 	if r.pdfjs == nil {
 		r.pdfjs = newPDFJSImages(r.data)
@@ -306,14 +317,17 @@ type InlineImageEnds struct {
 }
 
 // NewInlineImageEnds returns the finder of the ends of the inline images of
-// data, a content stream's decoded bytes.
+// data, a content stream's decoded bytes. The finder reads data in place: the
+// caller leaves it unchanged while the finder is in use.
 func NewInlineImageEnds(data []byte) *InlineImageEnds {
 	return &InlineImageEnds{images: newInlineImages(data)}
 }
 
 // End returns the offset in the stream past the data of the inline image whose
 // ID keyword ends at idEnd, with dict its dictionary, where a repair reads
-// on.
+// on. A scan that finds ctx done gives up, and End then returns an offset that
+// may not be where the data ends, such as the length of the stream: the caller
+// checks ctx to tell.
 func (e *InlineImageEnds) End(ctx context.Context, idEnd int, dict ast.PdfDict) int {
 	return e.images.repairEnd(ctx, idEnd, dict)
 }
@@ -322,7 +336,7 @@ func (e *InlineImageEnds) End(ctx context.Context, idEnd int, dict ast.PdfDict) 
 // keyword ends at idEnd: past the white-space byte that follows ID (ISO
 // 32000-1, 8.9.7), when one does.
 func (r *inlineImages) dataStart(idEnd int) int {
-	if idEnd < len(r.data) && isVeraPDFSpace(r.data[idEnd]) {
+	if idEnd < len(r.data) && lexer.IsWhitespace(r.data[idEnd]) {
 		return idEnd + 1
 	}
 	return idEnd
@@ -331,7 +345,9 @@ func (r *inlineImages) dataStart(idEnd int) int {
 // scan reads the data of an inline image that starts at start, with the data
 // length its dictionary states, and returns the offset just past the EI that
 // ends it, or the end of the stream when none does, and the image the check
-// of that EI read whole, or nil.
+// of that EI read whole, or nil. Once ctx is done the answer may not be where
+// the data ends: the scan gives up at the end of the stream, or a check reads
+// no BI ([inlineImages.header]). The caller checks ctx.
 func (r *inlineImages) scan(ctx context.Context, start int, length dataLength) (int, *nextImage) {
 	data := r.data
 	from := start
@@ -346,29 +362,42 @@ func (r *inlineImages) scan(ctx context.Context, start int, length dataLength) (
 		}
 		from = max(start, start+intconv.Clamp(length.n)-2)
 	}
-	for j := from; j+2 < len(data); j++ {
-		if (j-from)%inlineImageCheckInterval == 0 && ctx.Err() != nil {
+	// The scan goes by spans of positions an EI and its white space fit at,
+	// checks its context before each, and skips within one from EI to EI:
+	// almost every byte of image data is neither.
+	for lo := from; lo < len(data)-2; {
+		if ctx.Err() != nil {
 			return len(data), nil
 		}
-		if data[j] != 'E' || data[j+1] != 'I' || !isVeraPDFSpace(data[j+2]) {
-			continue
-		}
-		c := r.check(ctx, j+2)
-		if b := r.buffer; b != nil {
-			b.readTo(j + 2)
-			b.readTo(r.reach)
-			// A check that read no image moves back to its EI.
-			if c.next == nil {
-				if !b.holds(j + 2) {
-					r.lost = true
-					return len(data), nil
+		hi := lo + min(inlineImageCheckInterval, len(data)-2-lo)
+		for j := lo; j < hi; j++ {
+			// The I of an EI that starts at hi-1 is at hi.
+			k := bytes.Index(data[j:hi+1], []byte("EI"))
+			if k < 0 {
+				break
+			}
+			j += k
+			if !lexer.IsWhitespace(data[j+2]) {
+				continue
+			}
+			c := r.check(ctx, j+2)
+			if b := r.buffer; b != nil {
+				b.readTo(j + 2)
+				b.readTo(r.reach)
+				// A check that read no image moves back to its EI.
+				if c.next == nil {
+					if !b.holds(j + 2) {
+						r.lost = true
+						return len(data), nil
+					}
+					b.moveTo(j + 2)
 				}
-				b.moveTo(j + 2)
+			}
+			if c.ends {
+				return j + 2, c.next
 			}
 		}
-		if c.ends {
-			return j + 2, c.next
-		}
+		lo = hi
 	}
 	if r.buffer != nil {
 		r.buffer.readTo(len(data))
@@ -381,7 +410,7 @@ func (r *inlineImages) scan(ctx context.Context, start int, length dataLength) (
 func (r *inlineImages) check(ctx context.Context, pos int) eiCheck {
 	data := r.data
 	q := pos
-	for q < len(data) && isVeraPDFSpace(data[q]) {
+	for q < len(data) && lexer.IsWhitespace(data[q]) {
 		q++
 	}
 	if q == len(data) || data[q] != '%' {
@@ -395,7 +424,7 @@ func (r *inlineImages) check(ctx context.Context, pos int) eiCheck {
 	}
 	from := q
 	for q < len(data) {
-		if isVeraPDFSpace(data[q]) {
+		if lexer.IsWhitespace(data[q]) {
 			q++
 			continue
 		}
@@ -434,17 +463,17 @@ func (r *inlineImages) token(ctx context.Context, pos, q int) eiCheck {
 	case c == 'n' || c == 't' || c == 'f':
 		w := r.word(q)
 		r.reach = min(q+len(w)+1, len(data))
-		switch w {
+		switch string(w) {
 		case "null", "true", "false":
 			return eiCheck{ends: true}
 		default:
-			return eiCheck{ends: IsOperator(w)}
+			return eiCheck{ends: IsOperator(string(w))}
 		}
 	case c == 'B':
 		w := r.word(q)
 		r.reach = min(q+len(w)+1, len(data))
-		if w != "BI" {
-			return eiCheck{ends: IsOperator(w)}
+		if string(w) != "BI" {
+			return eiCheck{ends: IsOperator(string(w))}
 		}
 		next := r.header(ctx, q+len(w))
 		return eiCheck{ends: next != nil, next: next}
@@ -461,30 +490,31 @@ func (r *inlineImages) token(ctx context.Context, pos, q int) eiCheck {
 	}
 	w := r.operator(q)
 	r.reach = max(r.reach, q+len(w))
-	return eiCheck{ends: w == "" || IsOperator(w)}
+	return eiCheck{ends: len(w) == 0 || IsOperator(string(w))}
 }
 
 // word returns the run of characters that starts at q up to white space or a
 // delimiter (ISO 32000-1, 7.2.2), as veraPDF reads a keyword that may be
-// null, true, false or BI.
-func (r *inlineImages) word(q int) string {
+// null, true, false or BI. The word is a slice of the data.
+func (r *inlineImages) word(q int) []byte {
 	end := q
-	for end < len(r.data) && !isVeraPDFSpace(r.data[end]) && !isDelimiter(r.data[end]) {
+	for end < len(r.data) && !lexer.IsWhitespace(r.data[end]) && !isDelimiter(r.data[end]) {
 		end++
 	}
-	return string(r.data[q:end])
+	return r.data[q:end]
 }
 
 // operator returns the operator that starts at q as veraPDF reads one
 // (PDFStreamParser.nextOperator): a run up to white space, "[", "]", "<", "(",
 // "/" or a digit, save that d0 and d1 keep their digit (ISO 32000-1, 9.6.5,
-// Table 113). A run of no characters is no token at all.
-func (r *inlineImages) operator(q int) string {
+// Table 113). A run of no characters is no token at all. The operator is a
+// slice of the data.
+func (r *inlineImages) operator(q int) []byte {
 	data := r.data
 	end := q
 	for end < len(data) {
 		c := data[end]
-		if isVeraPDFSpace(c) || c == '[' || c == ']' || c == '<' || c == '(' || c == '/' || c >= '0' && c <= '9' {
+		if lexer.IsWhitespace(c) || c == '[' || c == ']' || c == '<' || c == '(' || c == '/' || c >= '0' && c <= '9' {
 			break
 		}
 		end++
@@ -492,7 +522,7 @@ func (r *inlineImages) operator(q int) string {
 			end++
 		}
 	}
-	return string(data[q:end])
+	return data[q:end]
 }
 
 // header reads the dictionary of the inline image whose BI keyword ends at
@@ -500,12 +530,12 @@ func (r *inlineImages) operator(q int) string {
 // and returns the image, or nil when the dictionary holds anything but
 // key/value pairs before an ID. The bytes it reads come out of the budget
 // [inlineImages] describes, and a dictionary that would run past what is
-// left of it reads as no image.
+// left of it reads as no image, as does any dictionary once ctx is done.
 func (r *inlineImages) header(ctx context.Context, q int) *nextImage {
 	if r.budget <= 0 {
 		return nil
 	}
-	end := min(len(r.data), q+r.budget)
+	end := q + min(r.budget, len(r.data)-q)
 	p := newParser(r.data[q:end], readOptions{}, false)
 	dict, err := p.ParseInlineImageHeader(ctx)
 	read := intconv.Clamp(p.Position())
@@ -532,19 +562,10 @@ func inlineDataLength(dict ast.PdfDict) dataLength {
 	case ast.PdfInt:
 		return dataLength{n: int64(n), set: true}
 	case ast.PdfReal:
-		return dataLength{n: int64(n), set: true}
+		// Go leaves a float past int64 to the platform, so it is bounded first.
+		return dataLength{n: int64(numeric.ClampInt(float64(n), math.MinInt, math.MaxInt)), set: true}
 	}
 	return dataLength{}
-}
-
-// isVeraPDFSpace reports whether c is white space (ISO 32000-1, 7.2.2,
-// Table 1).
-func isVeraPDFSpace(c byte) bool {
-	switch c {
-	case 0, '\t', '\n', '\f', '\r', ' ':
-		return true
-	}
-	return false
 }
 
 // isDelimiter reports whether c is a delimiter (ISO 32000-1, 7.2.2, Table 2).

@@ -312,7 +312,7 @@ func fixType3FontResources(ctx context.Context, alloc *writer.ObjAllocator, doc 
 
 		// Alloc-first for the reason given in fixFormXObjectResources: output-
 		// intent reaches a Type 3 font's /Resources through
-		// patchType3FontColorSpace.
+		// defaultSpacePatch.
 		own := liveDictValue(ctx, alloc, doc, fd["Resources"])
 		if own == nil {
 			continue

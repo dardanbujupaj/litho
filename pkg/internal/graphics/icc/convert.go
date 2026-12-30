@@ -1,6 +1,7 @@
 package icc
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -8,6 +9,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // v2Version is the header version ToV2 writes: 2.4.0, the version of
@@ -24,10 +26,26 @@ const v2Version = 0x02400000
 // precision of every curveType.
 var curveSampleCounts = []int{1024, 4096, 1 << 16}
 
+// sampledCurveBytes is the most a sampled curve takes: a curveType header and
+// the last of [curveSampleCounts], 16 bits each.
+const sampledCurveBytes = 12 + 2<<16
+
 // curveTolerance is the largest difference ToV2 admits between a parametric
 // curve and its sampled form, at any 16-bit input: one 16-bit code value, the
 // step of the curveType that holds it.
 const curveTolerance = 1.0 / 65535
+
+// maxV2Growth and maxV2Curves bound the tags of the profile ToV2 writes: that
+// many times the bytes of the source, and that many sampled curves beside
+// them. They are anti-DoS guards, not spec-mandated: the tags of a hostile
+// profile overlap, so that a thousand of them each span the whole of it, and a
+// parametric curve of 16 bytes is sampled to 128 KiB. In a real profile the
+// tables of the three rendering intents may share their data, and ICC.1:2010,
+// 9.2 defines four tone curves.
+const (
+	maxV2Growth = 4
+	maxV2Curves = 16
+)
 
 // v2TagTypes are the tag types ICC.1:2001-04, 6.5 defines, which a version 2
 // colour engine reads. ToV2 copies a tag of one of these types as it is.
@@ -69,7 +87,9 @@ var v2DescriptionTags = map[string]bool{"desc": true, "dmnd": true, "dmdd": true
 // A tag of any other version 4 type, a lutAtoBType table among them, would
 // have to be resampled into another type, so ToV2 refuses the profile with
 // [ErrUnsupported] rather than write one that converts colours differently.
-// A version 2 profile comes back as it is.
+// A version 2 profile comes back as it is. A malformed profile fails with
+// [ErrMalformed], one of a version other than 2 or 4 with [ErrUnsupported],
+// and one whose tags would grow past a multiple of its size with [ErrLimit].
 func ToV2(data []byte) ([]byte, error) {
 	p, err := Parse(data)
 	if err != nil {
@@ -85,6 +105,13 @@ func ToV2(data []byte) ([]byte, error) {
 
 	sigs := tagOrder(data)
 	tags := make(map[string][]byte, len(sigs))
+	// The profile's size and offsets are ints before they are 32-bit fields,
+	// and 1<<16 covers the header, the tag table and the padding.
+	limit := min(maxV2Growth*int64(len(data))+maxV2Curves*sampledCurveBytes, math.MaxInt32-1<<16)
+	room := limit
+	// The three tone curves of an RGB profile are commonly one curve: the loop
+	// carries the last one it sampled.
+	var last, samples []byte
 	for _, sig := range sigs {
 		b := p.tags[sig]
 		typ := string(b[:4])
@@ -92,25 +119,31 @@ func ToV2(data []byte) ([]byte, error) {
 		case typ == "mluc" && v2DescriptionTags[sig]:
 			text, err := mlucText(b)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("tag %q: %w", sig, err)
 			}
 			tags[sig] = textDescription(text)
 		case typ == "mluc" && sig == "cprt":
 			text, err := mlucText(b)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("tag %q: %w", sig, err)
 			}
 			tags[sig] = textType(text)
 		case typ == "para":
-			c, _, err := readCurve(b)
-			if err != nil {
-				return nil, err
+			if !bytes.Equal(b, last) {
+				c, _, err := readCurve(b)
+				if err != nil {
+					return nil, fmt.Errorf("tag %q: %w", sig, err)
+				}
+				last, samples = b, sampledCurve(c)
 			}
-			tags[sig] = sampledCurve(c)
+			tags[sig] = samples
 		case v2TagTypes[typ]:
 			tags[sig] = b
 		default:
 			return nil, fmt.Errorf("%w: tag %q of version 4 type %q", ErrUnsupported, sig, typ)
+		}
+		if room -= int64(len(tags[sig])); room < 0 {
+			return nil, fmt.Errorf("%w: version 2 tags of more than %d bytes", ErrLimit, limit)
 		}
 	}
 
@@ -145,27 +178,32 @@ func tagOrder(data []byte) []string {
 // four bytes (ICC.1:2001-04, 6.3), and sets the profile size field. Tags of
 // identical data share one copy, as the tag table admits (6.3).
 func assemble(header []byte, sigs []string, tags map[string][]byte) []byte {
-	table := binary.BigEndian.AppendUint32(nil, uint32(len(sigs))) //nolint:gosec // bounded by maxTags.
-	base := 128 + 4 + 12*len(sigs)
-	var body []byte
+	// The offsets come first, so that the profile is sized once.
+	size := 128 + 4 + 12*len(sigs)
+	offsets := make([]int, len(sigs))
 	written := make(map[string]int, len(sigs))
-	for _, sig := range sigs {
+	for i, sig := range sigs {
 		tag := tags[sig]
 		at, ok := written[string(tag)]
 		if !ok {
-			at = base + len(body)
+			at = size
 			written[string(tag)] = at
-			body = append(body, tag...)
-			for len(body)%4 != 0 {
-				body = append(body, 0)
-			}
+			size += (len(tag) + 3) &^ 3
 		}
-		table = append(table, sig...)
-		table = binary.BigEndian.AppendUint32(table, uint32(at))       //nolint:gosec // a sum of tag sizes bounded by the source length and the converted curves.
-		table = binary.BigEndian.AppendUint32(table, uint32(len(tag))) //nolint:gosec // a slice of the source or a converted tag of at most 128 KiB.
+		offsets[i] = at
 	}
-	out := append(append(header, table...), body...)
-	binary.BigEndian.PutUint32(out, uint32(len(out))) //nolint:gosec // the source length plus the converted curves.
+	out := make([]byte, size)
+	copy(out, header)
+	binary.BigEndian.PutUint32(out, uint32(size))            //nolint:gosec // under 2 GiB: ToV2 bounds the tags.
+	binary.BigEndian.PutUint32(out[128:], uint32(len(sigs))) //nolint:gosec // bounded by maxTags.
+	for i, sig := range sigs {
+		tag, at := tags[sig], offsets[i]
+		entry := out[132+12*i:]
+		copy(entry, sig)
+		binary.BigEndian.PutUint32(entry[4:], uint32(at))       //nolint:gosec // under 2 GiB with the whole profile, which ToV2 bounds.
+		binary.BigEndian.PutUint32(entry[8:], uint32(len(tag))) //nolint:gosec // under 2 GiB: ToV2 bounds the tags.
+		copy(out[at:], tag)
+	}
 	return out
 }
 
@@ -185,7 +223,7 @@ func mlucText(b []byte) (string, error) {
 	}
 	pick := 0
 	for i := range intconv.Clamp(count) {
-		if string(b[16+i*intconv.Clamp(size):][:2]) == "en" {
+		if string(b[16+i*intconv.Clamp(size):][:2]) == "en" { // fits int: i < count, count*size+16 <= len(b)
 			pick = i
 			break
 		}
@@ -202,9 +240,9 @@ func mlucText(b []byte) (string, error) {
 	return string(utf16.Decode(units)), nil
 }
 
-// asciiText returns s with every character outside 7-bit ASCII replaced by a
-// question mark, the invariant description ICC.1:2001-04, 6.5.17 and 6.5.18
-// require.
+// asciiText returns s, up to its first NUL, as the 7-bit ASCII
+// ICC.1:2001-04, 6.5.17 and 6.5.18 require, with a question mark for every
+// character that is not printable ASCII.
 func asciiText(s string) []byte {
 	out := make([]byte, 0, len(s))
 	for _, r := range s {
@@ -225,11 +263,11 @@ func asciiText(s string) []byte {
 func textDescription(s string) []byte {
 	ascii := asciiText(s)
 	b := []byte("desc\x00\x00\x00\x00")
-	b = binary.BigEndian.AppendUint32(b, uint32(len(ascii)+1)) //nolint:gosec // a text tag of a parsed profile.
+	b = binary.BigEndian.AppendUint32(b, uint32(len(ascii)+1)) //nolint:gosec // at most half a record of a 32-bit length, plus the NUL.
 	b = append(append(b, ascii...), 0)
 	units := utf16.Encode([]rune(s))
 	b = binary.BigEndian.AppendUint32(b, 0)
-	b = binary.BigEndian.AppendUint32(b, uint32(len(units)+1)) //nolint:gosec // a text tag of a parsed profile.
+	b = binary.BigEndian.AppendUint32(b, uint32(len(units)+1)) //nolint:gosec // at most half a record of a 32-bit length, plus the NUL.
 	for _, u := range units {
 		b = binary.BigEndian.AppendUint16(b, u)
 	}
@@ -244,11 +282,13 @@ func textType(s string) []byte {
 	return append(append([]byte("text\x00\x00\x00\x00"), asciiText(s)...), 0)
 }
 
-// xyzTag builds an XYZType of one value (ICC.1:2001-04, 6.5.26).
+// xyzTag builds an XYZType of one value (ICC.1:2001-04, 6.5.26), each number
+// held to the range of an s15Fixed16Number.
 func xyzTag(v [3]float64) []byte {
 	b := []byte("XYZ \x00\x00\x00\x00")
 	for _, c := range v {
-		b = binary.BigEndian.AppendUint32(b, uint32(int32(math.Round(c*65536)))) //nolint:gosec // an s15Fixed16Number, two's complement by definition.
+		fixed := numeric.ClampInt(math.Round(c*65536), math.MinInt32, math.MaxInt32)
+		b = binary.BigEndian.AppendUint32(b, uint32(int32(fixed))) //nolint:gosec // clamped to 32 bits above, two's complement by definition.
 	}
 	return b
 }
@@ -263,15 +303,25 @@ func sampledCurve(c curve) []byte {
 	}
 	var s sampled
 	for _, n := range curveSampleCounts {
-		s = make(sampled, n)
-		for i := range s {
-			s[i] = math.Round(clamp01(c.eval(float64(i)/float64(n-1)))*65535) / 65535
+		// The last count samples the inputs of exact, i/65535, and qualifies
+		// whatever its error, so it rounds exact in place.
+		last := n == len(exact)
+		s = exact
+		if !last {
+			s = make(sampled, n)
+			for i := range s {
+				s[i] = c.eval(float64(i) / float64(n-1))
+			}
 		}
-		if curveWithin(s, exact) {
+		for i, v := range s {
+			s[i] = math.Round(clamp01(v)*65535) / 65535
+		}
+		if last || curveWithin(s, exact) {
 			break
 		}
 	}
-	b := binary.BigEndian.AppendUint32([]byte("curv\x00\x00\x00\x00"), uint32(len(s))) //nolint:gosec // a count of curveSampleCounts.
+	b := append(make([]byte, 0, 12+2*len(s)), "curv\x00\x00\x00\x00"...)
+	b = binary.BigEndian.AppendUint32(b, uint32(len(s))) //nolint:gosec // at most 1<<16, the largest of curveSampleCounts.
 	for _, v := range s {
 		b = binary.BigEndian.AppendUint16(b, uint16(math.Round(v*65535)))
 	}

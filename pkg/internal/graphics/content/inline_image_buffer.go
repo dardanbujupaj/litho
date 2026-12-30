@@ -94,17 +94,18 @@ func (b *veraBuffer) moveTo(at int) {
 // that starts at q when it checks an EI (PDFStreamParser.parseNextToken): an
 // array or a dictionary to its close, a string to its end, and a name or a
 // number past the byte that ends it, which it reads and puts back. It reads
-// at most to veraObjectWindow bytes past pos, the EI, and the objects the
-// checks read take at most the length of the stream in all, an anti-DoS
+// at most to veraObjectWindow bytes past pos, the EI, and the checks read
+// objects until those read add up to the length of the stream, an anti-DoS
 // guard, not spec-mandated: an object after an EI is read once for each EI
 // that white space and the object follow, which only a crafted stream does in
 // its image data, and past the bound the check reads no more than the first
-// byte of the object.
+// byte of the object. Nor does it of an object that starts past the window,
+// after a longer run of white space and comments.
 func (r *inlineImages) objectEnd(pos, q int) int {
-	if r.objectBudget <= 0 {
+	window := min(len(r.data), pos+veraObjectWindow)
+	if r.objectBudget <= 0 || q >= window {
 		return q + 1
 	}
-	window := min(len(r.data), pos+veraObjectWindow)
 	p := newParser(r.data[q:window], readOptions{}, false).WithOffsetTracking()
 	end := window
 	tok, err := p.Peek(0)

@@ -32,9 +32,10 @@ func (p *pipeline) fromXYZ(xyz [3]float64, v *[maxOutputs]float64) {
 }
 
 // labToEncoding writes CIELAB in a connection space encoding, normalized to 0
-// to 1: L* 100 is 0xFF00 in the legacy 16-bit encoding of lut16Type
-// (ICC.1:2010, 10.8) and 0xFFFF in the version 4 encoding and the 8-bit one
-// (6.3.4.2), a* and b* 0 is 0x8000 and 0x80 alike.
+// to 1. In the legacy 16-bit encoding of lut16Type, L* 100 is 0xFF00 and a*
+// and b* 0 are 0x8000 (ICC.1:2010, 10.8). In the version 4 encoding and the
+// 8-bit one, L* 100 is 0xFFFF and 0xFF, and a* and b* 0 are 0x8080 and 0x80
+// (6.3.4.2).
 func labToEncoding(l, a, b float64, encoding int, v *[maxOutputs]float64) {
 	if encoding == pcsLab16 {
 		v[0], v[1], v[2] = l/100*65280/65535, (a+128)*256/65535, (b+128)*256/65535

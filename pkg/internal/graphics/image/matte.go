@@ -3,7 +3,6 @@ package image
 import (
 	"context"
 	"image"
-	"image/color"
 	"log/slog"
 	"maps"
 
@@ -37,7 +36,11 @@ func unpreblend(ctx context.Context, doc *document.Document, name ast.PdfName, d
 		return img
 	}
 	smask, err := document.ResolveStream(ctx, doc, smaskObj)
-	if err != nil || smask.Dict == nil {
+	if err != nil {
+		doc.Logger.Debug("resolving the soft mask to undo a matte", slog.String("image", string(name)), slog.Any("err", err))
+		return img
+	}
+	if smask.Dict == nil {
 		return img
 	}
 	matte, ok := allNumbers(ctx, doc, smask.Dict["Matte"])
@@ -54,8 +57,9 @@ func unpreblend(ctx context.Context, doc *document.Document, name ast.PdfName, d
 		return img
 	}
 	smask.Dict = matteMaskDimensions(ctx, doc, smask.Dict, img.Bounds())
-	// A soft mask holds opacity, not colour, so no default colour space or
-	// output intent applies to it.
+	// A soft mask holds opacity, not colour: the empty colorContext gives it no
+	// default colour space and no page's output intents. It is still converted
+	// through the document's Gray output intent, when it has one.
 	alphaImg, err := decodeImagePixels(ctx, doc, name+" soft mask", smask, colorContext{})
 	if err != nil {
 		doc.Logger.Debug("decoding the soft mask to undo a matte", slog.String("image", string(name)), slog.Any("err", err))
@@ -71,16 +75,26 @@ func unpreblend(ctx context.Context, doc *document.Document, name ast.PdfName, d
 		return img
 	}
 	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			a := alpha.GrayAt(x, y).Y
-			switch m := img.(type) {
-			case *image.RGBA:
-				i := m.PixOffset(x, y)
-				m.Pix[i] = unblend(m.Pix[i], mr, a)
-				m.Pix[i+1] = unblend(m.Pix[i+1], mg, a)
-				m.Pix[i+2] = unblend(m.Pix[i+2], mb, a)
-			case *image.Gray:
-				m.SetGray(x, y, color.Gray{Y: unblend(m.GrayAt(x, y).Y, mg, a)})
+		mask := alpha.Pix[alpha.PixOffset(b.Min.X, y):][:b.Dx()]
+		// A pixel of full opacity holds its colour as it is.
+		switch m := img.(type) {
+		case *image.RGBA:
+			row := m.Pix[m.PixOffset(b.Min.X, y):][:4*len(mask)]
+			for x, a := range mask {
+				if a == 255 {
+					continue
+				}
+				px := row[4*x : 4*x+3]
+				px[0] = unblend(px[0], mr, a)
+				px[1] = unblend(px[1], mg, a)
+				px[2] = unblend(px[2], mb, a)
+			}
+		case *image.Gray:
+			row := m.Pix[m.PixOffset(b.Min.X, y):][:len(mask)]
+			for x, a := range mask {
+				if a != 255 {
+					row[x] = unblend(row[x], mg, a)
+				}
 			}
 		}
 	}
@@ -137,7 +151,10 @@ func allNumbers(ctx context.Context, doc *document.Document, obj ast.PdfObject) 
 		return nil, false
 	}
 	arr, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil || len(arr) == 0 {
+	if err != nil {
+		doc.Logger.Debug("resolving an array of numbers", slog.Any("err", err))
+	}
+	if len(arr) == 0 {
 		return nil, false
 	}
 	return numbers(ctx, doc, arr, len(arr))
@@ -149,10 +166,10 @@ func allNumbers(ctx context.Context, doc *document.Document, obj ast.PdfObject) 
 //
 // Per ISO 32000-1, 11.6.5.3 a soft mask with a /Matte has the dimensions of its
 // parent image, so an entry that states none still has exactly one value it
-// can hold. Reading it as absent left the matte undone and the image dark
+// can hold. Reading it as absent leaves the matte undone and the image dark
 // where its mask is transparent. PDF.js reads such an entry the same way,
-// taking the parent's dimensions for a mask whose own are invalid. A copy is
-// returned, since the dictionary belongs to the document.
+// taking the parent's dimensions for a mask whose own are invalid. The entries
+// are set on a copy, since dict belongs to the document.
 //
 // # Corpus evidence
 //
@@ -181,7 +198,8 @@ func matteMaskDimensions(ctx context.Context, doc *document.Document, dict ast.P
 // width x height pixels as the decoder reads it: a mask carrying a /Matte
 // takes a /Width or /Height that is no positive integer from its image, as
 // [DecodeImage] takes it to undo the matte (ISO 32000-1, 11.6.5.3). A painter
-// masking the image then reads the mask the decoder unmatted it with.
+// masking the image then reads the mask the decoder unmatted it with. It never
+// writes into dict.
 func SoftMaskDict(ctx context.Context, doc *document.Document, dict ast.PdfDict, width, height int) ast.PdfDict {
 	if _, ok := allNumbers(ctx, doc, dict["Matte"]); !ok {
 		return dict

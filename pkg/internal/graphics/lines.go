@@ -1,16 +1,18 @@
 package graphics
 
 import (
-	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
 type pathPoint struct{ x, y float64 }
 
-// ExtractLines processes content stream [content.Operation] values and returns
-// all stroked line segments in absolute page coordinates. It tracks the CTM so
-// that lines inside transformed Form XObjects are correctly mapped.
+// ExtractLines returns the straight line segments the content strokes, in
+// absolute page coordinates, in content order. It returns no segment for a
+// curve, which also leaves the current point where it was: a line or a close
+// after a curve starts from the point before it. It ignores an "l" with no
+// current point. It does not descend into form XObjects.
 func ExtractLines(ops []content.Operation) []models.Line {
 	var (
 		ctm      = newCTMTracker()
@@ -49,23 +51,23 @@ func ExtractLines(ops []content.Operation) []models.Line {
 		switch op.Operator {
 		case "q", "Q", "cm":
 			ctm.apply(op)
-		case "m": // moveto
+		case "m":
 			if len(op.Operands) == 2 {
-				x, y := operandNumber(op.Operands[0]), operandNumber(op.Operands[1])
+				x, y := document.Float(op.Operands[0]), document.Float(op.Operands[1])
 				curPt = pathPoint{x, y}
 				subStart = curPt
 				hasCurPt = true
 			}
-		case "l": // lineto
+		case "l":
 			if len(op.Operands) == 2 && hasCurPt {
-				x, y := operandNumber(op.Operands[0]), operandNumber(op.Operands[1])
+				x, y := document.Float(op.Operands[0]), document.Float(op.Operands[1])
 				addSeg(curPt.x, curPt.y, x, y)
 				curPt = pathPoint{x, y}
 			}
-		case "re": // rectangle → 4 line segments
+		case "re":
 			if len(op.Operands) == 4 {
-				x, y := operandNumber(op.Operands[0]), operandNumber(op.Operands[1])
-				w, h := operandNumber(op.Operands[2]), operandNumber(op.Operands[3])
+				x, y := document.Float(op.Operands[0]), document.Float(op.Operands[1])
+				w, h := document.Float(op.Operands[2]), document.Float(op.Operands[3])
 				addSeg(x, y, x+w, y)
 				addSeg(x+w, y, x+w, y+h)
 				addSeg(x+w, y+h, x, y+h)
@@ -74,21 +76,21 @@ func ExtractLines(ops []content.Operation) []models.Line {
 				subStart = curPt
 				hasCurPt = true
 			}
-		case "h": // close subpath
+		case "h":
 			closePath()
-		case "S": // stroke
+		case "S":
 			emitStroked()
-		case "s": // close and stroke
+		case "s":
 			closePath()
 			emitStroked()
-		case "B", "B*": // fill and stroke
+		case "B", "B*":
 			emitStroked()
-		case "b", "b*": // close, fill, and stroke
+		case "b", "b*":
 			closePath()
 			emitStroked()
 		case "f", "F", "f*": // fill only, no visible stroked lines
 			discardPath()
-		case "n": // end path without painting
+		case "n":
 			discardPath()
 		}
 	}
@@ -124,12 +126,12 @@ func ExtractFilledBoxes(ops []content.Operation) [][4]float64 {
 			ctm.apply(op)
 		case "m", "l", "c", "v", "y":
 			for i := 0; i+1 < len(op.Operands); i += 2 {
-				add(operandNumber(op.Operands[i]), operandNumber(op.Operands[i+1]))
+				add(document.Float(op.Operands[i]), document.Float(op.Operands[i+1]))
 			}
 		case "re":
 			if len(op.Operands) == 4 {
-				x, y := operandNumber(op.Operands[0]), operandNumber(op.Operands[1])
-				w, h := operandNumber(op.Operands[2]), operandNumber(op.Operands[3])
+				x, y := document.Float(op.Operands[0]), document.Float(op.Operands[1])
+				w, h := document.Float(op.Operands[2]), document.Float(op.Operands[3])
 				add(x, y)
 				add(x+w, y)
 				add(x+w, y+h)
@@ -174,9 +176,9 @@ func (t *ctmTracker) apply(op content.Operation) {
 		}
 	case "cm":
 		if len(op.Operands) == 6 {
-			a, b := operandNumber(op.Operands[0]), operandNumber(op.Operands[1])
-			c, d := operandNumber(op.Operands[2]), operandNumber(op.Operands[3])
-			e, f := operandNumber(op.Operands[4]), operandNumber(op.Operands[5])
+			a, b := document.Float(op.Operands[0]), document.Float(op.Operands[1])
+			c, d := document.Float(op.Operands[2]), document.Float(op.Operands[3])
+			e, f := document.Float(op.Operands[4]), document.Float(op.Operands[5])
 			old := t.m
 			t.m = [6]float64{
 				float64(a*old[0]) + float64(b*old[2]),
@@ -188,15 +190,4 @@ func (t *ctmTracker) apply(op content.Operation) {
 			}
 		}
 	}
-}
-
-// operandNumber reads a numeric operand, or 0 for any other object.
-func operandNumber(obj ast.PdfObject) float64 {
-	switch v := obj.(type) {
-	case ast.PdfReal:
-		return float64(v)
-	case ast.PdfInt:
-		return float64(v)
-	}
-	return 0
 }

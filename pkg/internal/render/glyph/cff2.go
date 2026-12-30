@@ -13,8 +13,11 @@ import (
 //
 // ISO 32000-2, 9.9, Table 126 lets /FontFile3 /OpenType carry such a program.
 // veraPDF does not count a CFF2 table as the CFF program a Type 1 or
-// CIDFontType0 font embeds, and compliance follows it, but a viewer draws it:
-// poppler 26.09.0 draws all five CFF2 fonts of litho fontcff2_2b.pdf.
+// CIDFontType0 font embeds, and compliance follows it, but a viewer draws it.
+//
+// # Corpus evidence
+//
+//   - litho/pdf fontcff2_2b.pdf: poppler 26.09.0 draws all five CFF2 fonts.
 func parseCFF2Sfnt(data []byte, tables *sfntTables) (program, error) {
 	table, err := truetype.CFF2Table(data)
 	if err != nil {

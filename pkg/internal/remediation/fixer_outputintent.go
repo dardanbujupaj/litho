@@ -1111,7 +1111,7 @@ func injectDefaultColorSpace(ctx context.Context, alloc *writer.ObjAllocator, do
 	var pages []annotPageEntry
 	collectPageRefs(ctx, alloc, doc, pagesObj, &pages, make(map[int]bool))
 
-	visited := make(map[int]bool)
+	patch := defaultSpacePatch{alloc: alloc, doc: doc, key: key, csArr: csArr, visited: make(map[int]bool)}
 	count := 0
 	for i, pe := range pages {
 		if ctx.Err() != nil {
@@ -1137,7 +1137,7 @@ func injectDefaultColorSpace(ctx context.Context, alloc *writer.ObjAllocator, do
 			}
 			continue
 		}
-		patched := patchResourceColorSpace(ctx, alloc, doc, node.dict["Resources"], key, csArr, visited)
+		patched := patch.resources(ctx, node.dict["Resources"])
 		if patched.changed {
 			newPage := make(ast.PdfDict, len(pe.dict)+1)
 			maps.Copy(newPage, pe.dict)
@@ -1147,33 +1147,107 @@ func injectDefaultColorSpace(ctx context.Context, alloc *writer.ObjAllocator, do
 			}
 		}
 	}
+	if changed, err := patch.finish(ctx); err != nil {
+		return count, err
+	} else if changed && count == 0 {
+		count = 1
+	}
 	return count, nil
 }
 
-// patchResult is the return shape of patchResourceColorSpace: the updated
+// maxDefaultSpaceDepth bounds how many forms, patterns and Type 3 fonts inside
+// one another a [defaultSpacePatch] enters before it defers the next one. The
+// file sets how deep they nest, and a goroutine stack that runs out ends the
+// process, which no recover catches. Nothing is left out past it: each is
+// written at its own number, so the ones deferred are patched after the rest.
+const maxDefaultSpaceDepth = 2048
+
+// defaultSpacePatch defines the default colour space key, which csArr builds,
+// in every /Resources it reaches.
+type defaultSpacePatch struct {
+	alloc *writer.ObjAllocator
+	doc   *document.Document
+	key   ast.PdfName
+	csArr func() ast.PdfArray
+	// visited marks each object the patch has reached, by number.
+	visited map[int]bool
+	// depth counts the forms, patterns and fonts the patch is inside.
+	depth int
+	// deferred holds the ones met at [maxDefaultSpaceDepth].
+	deferred []deferredEntry
+}
+
+// deferredEntry is an object to patch, which the name sub-dict of a /Resources
+// lists.
+type deferredEntry struct {
+	ref  ast.PdfIndirectRef
+	name ast.PdfName
+}
+
+// entry patches the object at ref, listed in the name resource sub-dict, unless
+// it was reached before, and reports whether it changed. Past
+// [maxDefaultSpaceDepth] it leaves the object to [defaultSpacePatch.finish].
+func (p *defaultSpacePatch) entry(ctx context.Context, ref ast.PdfIndirectRef, name ast.PdfName) bool {
+	if ref.ObjectNum == 0 || p.visited[ref.ObjectNum] {
+		return false
+	}
+	p.visited[ref.ObjectNum] = true
+	if p.depth >= maxDefaultSpaceDepth {
+		p.deferred = append(p.deferred, deferredEntry{ref: ref, name: name})
+		return false
+	}
+	return p.enter(ctx, ref, name)
+}
+
+// enter patches the object at ref and those inside it.
+func (p *defaultSpacePatch) enter(ctx context.Context, ref ast.PdfIndirectRef, name ast.PdfName) bool {
+	p.depth++
+	defer func() { p.depth-- }()
+	if name == "Font" {
+		return p.type3Font(ctx, ref)
+	}
+	return p.object(ctx, ref, name)
+}
+
+// finish patches the objects deferred, those they defer in turn included, and
+// reports whether any changed.
+func (p *defaultSpacePatch) finish(ctx context.Context) (bool, error) {
+	changed := false
+	for len(p.deferred) > 0 {
+		if err := ctx.Err(); err != nil {
+			return changed, err
+		}
+		e := p.deferred[0]
+		p.deferred = p.deferred[1:]
+		changed = p.enter(ctx, e.ref, e.name) || changed
+	}
+	return changed, nil
+}
+
+// patchResult is the return shape of [defaultSpacePatch.resources]: the updated
 // resource dict (inline or indirect) and whether anything changed.
 type patchResult struct {
 	value   ast.PdfObject
 	changed bool
 }
 
-// patchResourceColorSpace ensures the given /Resources object defines
-// `key` inside its ColorSpace dict and recurses into every Form XObject
-// and Pattern referenced by XObject/Pattern entries. Returns the value
-// to assign back to the parent (unchanged when nothing needed patching).
-func patchResourceColorSpace(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, resources ast.PdfObject, key ast.PdfName, csArr func() ast.PdfArray, visited map[int]bool) patchResult {
+// resources ensures the given /Resources object defines the space inside its
+// ColorSpace dict and enters every Form XObject, Pattern and Type 3 font it
+// references. Returns the value to assign back to the parent (unchanged when
+// nothing needed patching).
+func (p *defaultSpacePatch) resources(ctx context.Context, resources ast.PdfObject) patchResult {
 	var resDict ast.PdfDict
 	var resRef ast.PdfIndirectRef
 	if ref, ok := resources.(ast.PdfIndirectRef); ok {
 		resRef = ref
-		if visited[ref.ObjectNum] {
+		if p.visited[ref.ObjectNum] {
 			return patchResult{value: resources}
 		}
-		visited[ref.ObjectNum] = true
-		resDict = resolveFromAllocOrDoc(ctx, alloc, doc, ref)
+		p.visited[ref.ObjectNum] = true
+		resDict = resolveFromAllocOrDoc(ctx, p.alloc, p.doc, ref)
 	}
 	if resDict == nil {
-		if d, err := document.ResolveDict(ctx, doc, resources); err == nil {
+		if d, err := document.ResolveDict(ctx, p.doc, resources); err == nil {
 			resDict = d
 		}
 	}
@@ -1191,99 +1265,89 @@ func patchResourceColorSpace(ctx context.Context, alloc *writer.ObjAllocator, do
 	// version would restore the duplicated ICCBased space and orphan that
 	// write. An unreadable /ColorSpace resource yields a nil map, handled by the
 	// nil check below.
-	csMap := liveDictValue(ctx, alloc, doc, resDict["ColorSpace"])
-	if csMap == nil || csMap[key] == nil {
+	csMap := liveDictValue(ctx, p.alloc, p.doc, resDict["ColorSpace"])
+	if csMap == nil || csMap[p.key] == nil {
 		base := csMap
 		if base == nil {
 			base = ast.PdfDict{}
 		}
 		newCS := make(ast.PdfDict, len(base)+1)
 		maps.Copy(newCS, base)
-		newCS[key] = csArr()
+		newCS[p.key] = p.csArr()
 		newRes["ColorSpace"] = newCS
 		changed = true
 	}
 
-	changedDown := recurseColorSpacePatch(ctx, alloc, doc, newRes, "XObject", key, csArr, visited)
-	changedDown = recurseColorSpacePatch(ctx, alloc, doc, newRes, "Pattern", key, csArr, visited) || changedDown
-	changedDown = patchType3FontColorSpace(ctx, alloc, doc, newRes, key, csArr, visited) || changedDown
-	if changedDown {
-		changed = true
-	}
+	changed = p.entries(ctx, newRes, "XObject") || changed
+	changed = p.entries(ctx, newRes, "Pattern") || changed
+	changed = p.type3Fonts(ctx, newRes) || changed
 
 	if !changed {
 		return patchResult{value: resources}
 	}
 	if resRef.ObjectNum > 0 {
-		alloc.AllocAt(resRef.ObjectNum, newRes)
+		p.alloc.AllocAt(resRef.ObjectNum, newRes)
 		return patchResult{value: resRef, changed: true}
 	}
 	return patchResult{value: newRes, changed: true}
 }
 
-// patchType3FontColorSpace ensures every Type 3 font in the /Font resource
-// sub-dict defines `key` in its own /Resources ColorSpace, creating the
-// Resources dict when absent. CharProcs are a sub-scope like Form XObjects:
+// type3Fonts ensures every Type 3 font in the /Font resource sub-dict defines
+// the space in its own /Resources ColorSpace, creating the Resources dict when
+// absent. CharProcs are a sub-scope like Form XObjects:
 // a page-level DefaultCS never covers their operators (ISO 32000-2
 // §8.6.5.7), so the Default must live on the font's own /Resources to
 // take effect inside the glyph descriptions.
-func patchType3FontColorSpace(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, newRes ast.PdfDict, key ast.PdfName, csArr func() ast.PdfArray, visited map[int]bool) bool {
+func (p *defaultSpacePatch) type3Fonts(ctx context.Context, newRes ast.PdfDict) bool {
 	fontObj, ok := newRes["Font"]
 	if !ok {
 		return false
 	}
-	fontDict, err := document.ResolveDict(ctx, doc, fontObj)
+	fontDict, err := document.ResolveDict(ctx, p.doc, fontObj)
 	if err != nil || fontDict == nil {
 		return false
 	}
 	changed := false
 	// Sorted: the walk marks what it visits, so the order decides which font
 	// reaches a shared /Resources first and is rewritten (see
-	// [recurseColorSpacePatch]).
+	// [defaultSpacePatch.entries]).
 	for _, name := range slices.Sorted(maps.Keys(fontDict)) {
-		ref, isRef := fontDict[name].(ast.PdfIndirectRef)
-		if !isRef || ref.ObjectNum == 0 {
-			continue
+		if ref, isRef := fontDict[name].(ast.PdfIndirectRef); isRef {
+			changed = p.entry(ctx, ref, "Font") || changed
 		}
-		if visited[ref.ObjectNum] {
-			continue
-		}
-		visited[ref.ObjectNum] = true
-
-		fd := resolveFromAllocOrDoc(ctx, alloc, doc, ref)
-		if fd == nil {
-			continue
-		}
-		if subtype, _ := document.ResolveName(ctx, doc, fd["Subtype"]); subtype != "Type3" {
-			continue
-		}
-
-		resObj, hasRes := fd["Resources"]
-		if !hasRes {
-			newFont := make(ast.PdfDict, len(fd)+1)
-			maps.Copy(newFont, fd)
-			newFont["Resources"] = ast.PdfDict{"ColorSpace": ast.PdfDict{key: csArr()}}
-			alloc.AllocAt(ref.ObjectNum, newFont)
-			changed = true
-			continue
-		}
-		patched := patchResourceColorSpace(ctx, alloc, doc, resObj, key, csArr, visited)
-		if !patched.changed {
-			continue
-		}
-		newFont := make(ast.PdfDict, len(fd)+1)
-		maps.Copy(newFont, fd)
-		newFont["Resources"] = patched.value
-		alloc.AllocAt(ref.ObjectNum, newFont)
-		changed = true
 	}
 	return changed
 }
 
-// recurseColorSpacePatch walks a named resource sub-dict (XObject or
-// Pattern) and updates each entry that carries its own /Resources, and the
-// shading of each shading pattern, which carries none (see
-// [patchShadingPatternSpace]).
+// type3Font patches the font at ref when it is a Type 3 font (see
+// [defaultSpacePatch.type3Fonts]).
+func (p *defaultSpacePatch) type3Font(ctx context.Context, ref ast.PdfIndirectRef) bool {
+	fd := resolveFromAllocOrDoc(ctx, p.alloc, p.doc, ref)
+	if fd == nil {
+		return false
+	}
+	if subtype, _ := document.ResolveName(ctx, p.doc, fd["Subtype"]); subtype != "Type3" {
+		return false
+	}
+
+	newFont := make(ast.PdfDict, len(fd)+1)
+	maps.Copy(newFont, fd)
+	if resObj, hasRes := fd["Resources"]; hasRes {
+		patched := p.resources(ctx, resObj)
+		if !patched.changed {
+			return false
+		}
+		newFont["Resources"] = patched.value
+	} else {
+		newFont["Resources"] = ast.PdfDict{"ColorSpace": ast.PdfDict{p.key: p.csArr()}}
+	}
+	p.alloc.AllocAt(ref.ObjectNum, newFont)
+	return true
+}
+
+// entries walks a named resource sub-dict (XObject or Pattern) and updates each
+// entry that carries its own /Resources, and the shading of each shading
+// pattern, which carries none (see [patchShadingPatternSpace]).
 //
 // The entries are walked in sorted name order. visited marks each object the
 // walk reaches, so of two entries sharing one indirect /Resources only the
@@ -1296,12 +1360,12 @@ func patchType3FontColorSpace(ctx context.Context, alloc *writer.ObjAllocator, d
 //   - litho/pdf fontcopies_2b.pdf: page 15 draws /X1 and /X2, two identical forms
 //     sharing /Resources 67 0 R, and a PDF/A-1b remediation rewrote form 48
 //     instead of form 47 in 7 of 40 runs.
-func recurseColorSpacePatch(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, newRes ast.PdfDict, name ast.PdfName, key ast.PdfName, csArr func() ast.PdfArray, visited map[int]bool) bool {
+func (p *defaultSpacePatch) entries(ctx context.Context, newRes ast.PdfDict, name ast.PdfName) bool {
 	subObj, ok := newRes[name]
 	if !ok {
 		return false
 	}
-	subDict := liveDictValue(ctx, alloc, doc, subObj)
+	subDict := liveDictValue(ctx, p.alloc, p.doc, subObj)
 	if subDict == nil {
 		return false
 	}
@@ -1313,7 +1377,7 @@ func recurseColorSpacePatch(ctx context.Context, alloc *writer.ObjAllocator, doc
 			// A shading pattern written directly into /Pattern is rewritten
 			// in the copy of the sub-dictionary below.
 			if pattern, ok := subDict[entryName].(ast.PdfDict); ok {
-				if newPattern, _ := patchShadingPatternSpace(ctx, alloc, doc, pattern, key, csArr, visited); newPattern != nil {
+				if newPattern, _ := patchShadingPatternSpace(ctx, p.alloc, p.doc, pattern, p.key, p.csArr, p.visited); newPattern != nil {
 					if directPatterns == nil {
 						directPatterns = make(ast.PdfDict, len(subDict))
 						maps.Copy(directPatterns, subDict)
@@ -1323,88 +1387,87 @@ func recurseColorSpacePatch(ctx context.Context, alloc *writer.ObjAllocator, doc
 			}
 			continue
 		}
-		if !isRef || ref.ObjectNum == 0 {
-			continue
-		}
-		if visited[ref.ObjectNum] {
-			continue
-		}
-		visited[ref.ObjectNum] = true
-
-		// Resolve the raw object: XObject Form and TilingPattern entries
-		// are streams, ShadingPattern entries are dicts, so pre-resolve
-		// and branch on type. Read alloc-first: fixOutputIntent's dedup pass
-		// has already rewritten a form whose inline /ColorSpace duplicated the
-		// new intent, and the rebuilt object is written back at ref below, so
-		// the document's copy would restore the duplicate.
-		rawObj, pending := alloc.Pending()[ref.ObjectNum]
-		if !pending {
-			resolved, err := doc.Resolve(ctx, ref)
-			if err != nil || resolved == nil {
-				continue
-			}
-			rawObj = resolved
-		}
-		if stream, isStream := rawObj.(ast.PdfStream); isStream {
-			resObj, hasRes := stream.Dict["Resources"]
-			if !hasRes {
-				continue
-			}
-			patched := patchResourceColorSpace(ctx, alloc, doc, resObj, key, csArr, visited)
-			if !patched.changed {
-				continue
-			}
-			newDict := make(ast.PdfDict, len(stream.Dict)+1)
-			maps.Copy(newDict, stream.Dict)
-			newDict["Resources"] = patched.value
-			raw, err := stream.Bytes(ctx)
-			if err != nil {
-				// Form XObject body unreadable: skip the Resources
-				// patch rather than rewriting the stream with empty
-				// content. The validator will keep flagging the
-				// underlying issue, but at least the appearance stream
-				// stays intact.
-				doc.Logger.Debug("remediation: skipping Form XObject Resources rewrite, body read failed",
-					slog.Int("obj", ref.ObjectNum), slog.Any("err", err))
-				continue
-			}
-			alloc.AllocAt(ref.ObjectNum, ast.NewStream(newDict, raw))
-			changed = true
-			continue
-		}
-		if target, ok := rawObj.(ast.PdfDict); ok {
-			if name == "Pattern" {
-				newPattern, wrote := patchShadingPatternSpace(ctx, alloc, doc, target, key, csArr, visited)
-				if newPattern != nil {
-					alloc.AllocAt(ref.ObjectNum, newPattern)
-				}
-				if wrote {
-					changed = true
-					continue
-				}
-			}
-			resObj, hasRes := target["Resources"]
-			if !hasRes {
-				continue
-			}
-			patched := patchResourceColorSpace(ctx, alloc, doc, resObj, key, csArr, visited)
-			if !patched.changed {
-				continue
-			}
-			newTarget := make(ast.PdfDict, len(target)+1)
-			maps.Copy(newTarget, target)
-			newTarget["Resources"] = patched.value
-			alloc.AllocAt(ref.ObjectNum, newTarget)
-			changed = true
+		if isRef {
+			changed = p.entry(ctx, ref, name) || changed
 		}
 	}
 	if directPatterns != nil {
 		if subRef, ok := subObj.(ast.PdfIndirectRef); ok && subRef.ObjectNum > 0 {
-			alloc.AllocAt(subRef.ObjectNum, directPatterns)
+			p.alloc.AllocAt(subRef.ObjectNum, directPatterns)
 		} else {
 			newRes[name] = directPatterns
 		}
 		changed = true
 	}
 	return changed
+}
+
+// object patches the form or the pattern at ref, an entry of the name resource
+// sub-dict.
+func (p *defaultSpacePatch) object(ctx context.Context, ref ast.PdfIndirectRef, name ast.PdfName) bool {
+	// Resolve the raw object: XObject Form and TilingPattern entries
+	// are streams, ShadingPattern entries are dicts, so pre-resolve
+	// and branch on type. Read alloc-first: fixOutputIntent's dedup pass
+	// has already rewritten a form whose inline /ColorSpace duplicated the
+	// new intent, and the rebuilt object is written back at ref below, so
+	// the document's copy would restore the duplicate.
+	rawObj, pending := p.alloc.Pending()[ref.ObjectNum]
+	if !pending {
+		resolved, err := p.doc.Resolve(ctx, ref)
+		if err != nil || resolved == nil {
+			return false
+		}
+		rawObj = resolved
+	}
+	if stream, isStream := rawObj.(ast.PdfStream); isStream {
+		resObj, hasRes := stream.Dict["Resources"]
+		if !hasRes {
+			return false
+		}
+		patched := p.resources(ctx, resObj)
+		if !patched.changed {
+			return false
+		}
+		newDict := make(ast.PdfDict, len(stream.Dict)+1)
+		maps.Copy(newDict, stream.Dict)
+		newDict["Resources"] = patched.value
+		raw, err := stream.Bytes(ctx)
+		if err != nil {
+			// Form XObject body unreadable: skip the Resources
+			// patch rather than rewriting the stream with empty
+			// content. The validator will keep flagging the
+			// underlying issue, but at least the appearance stream
+			// stays intact.
+			p.doc.Logger.Debug("remediation: skipping Form XObject Resources rewrite, body read failed",
+				slog.Int("obj", ref.ObjectNum), slog.Any("err", err))
+			return false
+		}
+		p.alloc.AllocAt(ref.ObjectNum, ast.NewStream(newDict, raw))
+		return true
+	}
+	if target, ok := rawObj.(ast.PdfDict); ok {
+		if name == "Pattern" {
+			newPattern, wrote := patchShadingPatternSpace(ctx, p.alloc, p.doc, target, p.key, p.csArr, p.visited)
+			if newPattern != nil {
+				p.alloc.AllocAt(ref.ObjectNum, newPattern)
+			}
+			if wrote {
+				return true
+			}
+		}
+		resObj, hasRes := target["Resources"]
+		if !hasRes {
+			return false
+		}
+		patched := p.resources(ctx, resObj)
+		if !patched.changed {
+			return false
+		}
+		newTarget := make(ast.PdfDict, len(target)+1)
+		maps.Copy(newTarget, target)
+		newTarget["Resources"] = patched.value
+		p.alloc.AllocAt(ref.ObjectNum, newTarget)
+		return true
+	}
+	return false
 }

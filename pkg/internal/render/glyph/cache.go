@@ -13,10 +13,11 @@ import (
 
 // Cache loads the fonts of one document once each, keyed by the object
 // number of their dictionary, so a page that selects a font a thousand times
-// parses its program once. The programs the cached fonts hold count against
-// the document's font program budget, [limits.MaxFontProgCacheBytes]:
-// a load that would pass it empties the cache first, and a font whose program
-// alone passes it is loaded for each request and never kept.
+// parses its program once. What the cached fonts hold, their programs above
+// all, counts against [limits.MaxFontProgCacheBytes], apart from the
+// document's own cache of decoded programs: a load that would pass it empties
+// the cache first, and a font that alone passes it is loaded for each request
+// and never kept.
 //
 // A Cache is safe for concurrent use.
 type Cache struct {
@@ -45,6 +46,11 @@ func NewCache(doc *document.Document, opts Options) *Cache {
 // Font returns the font fontObj, an indirect reference to a font dictionary
 // or a direct one, loaded by [Load]. A direct dictionary has no object number
 // to key on and is loaded anew.
+//
+// The error wraps [ErrNotAFont], beside a nil Font, when fontObj does not read
+// as a font dictionary. When [Options.Substitutes] or one of its candidates
+// fails, the error wraps that failure, beside a Font that draws placeholders
+// and is not cached.
 func (c *Cache) Font(ctx context.Context, fontObj ast.PdfObject) (*Font, error) {
 	ref, indirect := fontObj.(ast.PdfIndirectRef)
 	if !indirect {
@@ -57,15 +63,16 @@ func (c *Cache) Font(ctx context.Context, fontObj ast.PdfObject) (*Font, error) 
 		return entry.font, entry.err
 	}
 	font, err := Load(ctx, c.doc, fontObj, c.opts)
-	if err != nil && (ctx.Err() != nil || !errors.Is(err, ErrNotAFont)) {
-		// A cancelled load says nothing about the font, and a provider that
-		// failed may serve the next request: only a dictionary that is no
+	if ctx.Err() != nil || err != nil && !errors.Is(err, ErrNotAFont) {
+		// A cancelled load says nothing about the font, even one with no
+		// error: a part that failed to read is taken for absent. A provider
+		// that failed may serve the next request. Only a dictionary that is no
 		// font is a verdict on the font itself.
 		return font, err
 	}
 	size := int64(0)
 	if font != nil {
-		size = int64(font.size())
+		size = font.size()
 	}
 	limit := limits.MaxFontProgCacheBytes(c.doc.Limits())
 	if size > limit {
@@ -88,6 +95,11 @@ func (c *Cache) Font(ctx context.Context, fontObj ast.PdfObject) (*Font, error) 
 
 // Resource returns the font a /Font resource dictionary names name, the
 // operand of a Tf operator (ISO 32000-1, 9.3.1).
+//
+// The error wraps [ErrFontNotFound] when resources hold no /Font, or a /Font
+// without name. A /Font that is no dictionary, or does not resolve, is an
+// error too. Otherwise Resource returns what [Cache.Font] returns for the
+// entry.
 func (c *Cache) Resource(ctx context.Context, resources ast.PdfDict, name string) (*Font, error) {
 	fonts, err := document.ResolveDict(ctx, c.doc, resources["Font"])
 	if err != nil {

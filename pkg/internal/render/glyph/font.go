@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -85,15 +86,16 @@ type Glyph struct {
 	V  geom.Point
 	// Source says where the outline comes from.
 	Source Source
-	// Notdef reports a code that selects no glyph of the font: Outline is
-	// then the program's .notdef glyph (9.6.6.3, 9.7.6.3), or empty when it
-	// holds none, and a Type 3 code names no glyph description.
+	// Notdef reports a code that selects no glyph of the font. Outline is
+	// then the embedded program's .notdef glyph (9.6.6.3, 9.7.6.3), empty
+	// when it holds none or the font draws with a substitute. In a Type 3
+	// font, the code has no glyph description that can be read.
 	Notdef bool
 	// Unreadable reports a glyph whose outline the program could not
 	// draw; Outline is then empty.
 	Unreadable bool
 	// CharProc is the glyph description of a Type 3 glyph, nil for any
-	// other font or when the code names none.
+	// other font or when the code has none that can be read.
 	CharProc *ast.PdfStream
 	// Resources are the resources a Type 3 glyph description runs with,
 	// the font's /Resources; nil when the font states none, in which case
@@ -129,8 +131,8 @@ type Font struct {
 	// Simple fonts.
 	enc      simpleEncoding
 	symbolic bool
-	// nameRoute reports a TrueType font whose codes 9.6.6.4 maps through
-	// glyph names; see [Font.trueTypeGlyph].
+	// nameRoute reports a simple font whose codes a TrueType or OpenType
+	// program looks up by glyph name first; see [Font.trueTypeGlyph].
 	nameRoute bool
 
 	// Type 0 fonts. cids is nil for Identity-H and Identity-V, whose
@@ -166,19 +168,42 @@ func (f *Font) Source() Source {
 	return f.source
 }
 
-// WMode returns the font's writing mode: 0 horizontal, 1 vertical (ISO
-// 32000-1, 9.7.4.3).
+// WMode returns the font's writing mode: 1 is vertical, any other value
+// horizontal (ISO 32000-1, 9.7.4.3).
 func (f *Font) WMode() int {
 	return f.metrics.WMode
 }
 
-// size is the byte length of the program the font holds, which the cache
-// budget counts.
-func (f *Font) size() int {
+// What a font holds beside its program, in bytes, for [Font.size].
+const (
+	// fontBytes is the Font itself: most of it is the 256 glyph names of a
+	// simple font's encoding.
+	fontBytes = 5 << 10
+	// cmapEntryBytes is one entry of a map of [sfntTables], its share of the
+	// map's free slots included.
+	cmapEntryBytes = 20
+)
+
+// size estimates the bytes the font holds, which the cache budget counts: its
+// program, and what it read of it and of the font dictionary. A file repeats a
+// font dictionary, over one program and one /CIDToGIDMap stream, for a few
+// bytes each.
+//
+// The names of the post table count whether or not they were read, for every
+// font but an embedded Type 0 one, whose codes select glyph IDs.
+func (f *Font) size() int64 {
+	n := int64(fontBytes) + 2*int64(len(f.cidToGID))
 	if f.prog == nil {
-		return 0
+		return n
 	}
-	return f.prog.size()
+	n += int64(f.prog.size())
+	if t := f.prog.sfnt(); t != nil {
+		n += cmapEntryBytes * int64(len(t.unicode)+len(t.symbol)+len(t.mac))
+		if f.kind != kindType0 || f.source != SourceEmbedded {
+			n += t.postSize()
+		}
+	}
+	return n
 }
 
 // Load reads the font dictionary fontObj, an indirect reference or a direct
@@ -186,6 +211,11 @@ func (f *Font) size() int {
 // [typography.ResolveFontObject], shared with text extraction through the
 // document's font cache; its embedded program is decoded through the
 // document's font program cache.
+//
+// The Font is nil and the error wraps [ErrNotAFont] when fontObj does not
+// read as a font dictionary, a read that ctx cut short included. When
+// [Options.Substitutes] or one of its candidates fails, the error wraps that
+// failure and the returned Font draws placeholders.
 func Load(ctx context.Context, doc *document.Document, fontObj ast.PdfObject, opts Options) (*Font, error) {
 	fontDict, err := document.ResolveDict(ctx, doc, fontObj)
 	if err != nil {
@@ -219,7 +249,7 @@ func Load(ctx context.Context, doc *document.Document, fontObj ast.PdfObject, op
 // loadSimple reads a Type 1, MMType1 or TrueType font.
 func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, opts Options) error {
 	desc := document.ResolveFontDescriptor(ctx, doc, fontDict)
-	flags := int(document.Float(desc["Flags"]))
+	flags := fontFlags(desc)
 	f.symbolic = flags&flagSymbolic != 0
 	baseFont := nameOf(ctx, doc, fontDict["BaseFont"])
 
@@ -229,6 +259,8 @@ func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict 
 	case *type1Program:
 		builtin = type1Builtin(data)
 	case *cffProgram:
+		// Data with no CFF table of its own gives no built-in encoding: a
+		// CFF2 program, which has none, or a collection.
 		if p.tables == nil {
 			builtin = cffBuiltin(data)
 		} else if table, err := truetype.CFFTable(data); err == nil {
@@ -258,6 +290,9 @@ func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict 
 	}
 
 	if prog != nil {
+		if t := prog.sfnt(); t != nil {
+			t.readSimple(ctx, &f.enc.names)
+		}
 		f.prog, f.source = prog, SourceEmbedded
 		return nil
 	}
@@ -276,7 +311,8 @@ func (f *Font) loadSimple(ctx context.Context, doc *document.Document, fontDict 
 // takes WinAnsiEncoding instead: its program has no glyph-name encoding to
 // fall back on, and PDF.js gives it WinAnsi (evaluator.js,
 // extractDataStructures), as litho's text extraction does. A symbolic
-// font's built-in encoding is its program's, so it gets none here.
+// font's built-in encoding is its program's, so an embedded one gets none
+// here.
 func implicitEncoding(subtype string, symbolic, embedded bool) string {
 	switch {
 	case subtype == "TrueType" && !symbolic:
@@ -321,7 +357,7 @@ func (f *Font) loadType0(ctx context.Context, doc *document.Document, fontDict a
 	req := models.FontRequest{
 		BaseFont: nameOf(ctx, doc, cidFont["BaseFont"]),
 		Subtype:  f.subtype,
-		Flags:    int(document.Float(desc["Flags"])),
+		Flags:    fontFlags(desc),
 		Encoding: nameOf(ctx, doc, fontDict["Encoding"]),
 		Ordering: ordering,
 	}
@@ -360,7 +396,10 @@ func encodingCIDMap(ctx context.Context, doc *document.Document, fontDict ast.Pd
 // Registry and Ordering joined by a hyphen (ISO 32000-1, 9.7.3).
 func cidOrdering(ctx context.Context, doc *document.Document, cidFont ast.PdfDict) string {
 	info, err := document.ResolveDict(ctx, doc, cidFont["CIDSystemInfo"])
-	if err != nil || info == nil {
+	if err != nil {
+		doc.Logger.Debug("glyph: resolving /CIDSystemInfo", slog.Any("err", err))
+	}
+	if info == nil {
 		return ""
 	}
 	registry := stringOf(ctx, doc, info["Registry"])
@@ -371,13 +410,32 @@ func cidOrdering(ctx context.Context, doc *document.Document, cidFont ast.PdfDic
 	return registry + "-" + ordering
 }
 
+// stackCodes is how many codes [Font.Codes] returns without allocating, for
+// short strings such as most pieces of a TJ array.
+const stackCodes = 16
+
 // Codes splits a shown string into its character codes: one byte each for a
 // simple or Type 3 font (ISO 32000-1, 9.6.6), and by the encoding CMap's
 // codespace ranges for a Type 0 font (9.7.6.2), two bytes each under
 // Identity-H and Identity-V (9.7.5.2, Table 118). A trailing byte an Identity
 // encoding leaves alone is a code of its own, which selects .notdef.
 func (f *Font) Codes(data []byte) []Code {
-	out := make([]Code, 0, len(data))
+	// Keep this small enough to be inlined: buf then lives on the stack of a
+	// caller that does not keep the codes.
+	var buf [stackCodes]Code
+	return f.appendCodes(buf[:0], data)
+}
+
+// appendCodes appends the codes of data to the empty out, which it replaces
+// when they may not fit.
+func (f *Font) appendCodes(out []Code, data []byte) []Code {
+	most := len(data)
+	if f.kind == kindType0 && f.cids == nil {
+		most = most/2 + most%2
+	}
+	if most > cap(out) {
+		out = make([]Code, 0, most)
+	}
 	for len(data) > 0 {
 		n := 1
 		if f.kind == kindType0 {
@@ -398,9 +456,10 @@ func (f *Font) Codes(data []byte) []Code {
 	return out
 }
 
-// Glyph resolves code to the glyph it draws. It fails only when ctx is done:
-// a glyph the program cannot draw comes back marked [Glyph.Unreadable] with
-// an empty outline.
+// Glyph resolves code to the glyph it draws. code holds at least one byte, as
+// the codes [Font.Codes] returns do. It fails only when ctx is done: a glyph
+// the program cannot draw comes back marked [Glyph.Unreadable] with an empty
+// outline.
 func (f *Font) Glyph(ctx context.Context, code Code) (Glyph, error) {
 	if err := ctx.Err(); err != nil {
 		return Glyph{}, fmt.Errorf("resolving glyph: %w", err)
@@ -420,6 +479,10 @@ func (f *Font) Glyph(ctx context.Context, code Code) (Glyph, error) {
 		f.substituteGlyph(ctx, code, &g)
 	default:
 		f.placeholderGlyph(code, &g)
+	}
+	if err := ctx.Err(); err != nil && g.Unreadable {
+		// The drawing stopped: the program may draw the glyph.
+		return Glyph{}, fmt.Errorf("resolving glyph: %w", err)
 	}
 	return g, nil
 }
@@ -500,14 +563,14 @@ func (f *Font) cidGlyph(cid int) (glyphRef, bool) {
 }
 
 // trueTypeGlyph selects the glyph of a simple font's TrueType or OpenType
-// program for code b by the routes of ISO 32000-1, 9.6.6.4. A font whose
-// Symbolic flag is clear and that names an encoding or sets the Nonsymbolic
-// flag takes the glyph name's route: the name's character in the (3,1) cmap,
-// or its Mac OS Roman code in the (1,0) cmap. Any other takes the code's
-// route: the
-// (3,0) cmap at the code in each of the ranges 0x0000, 0xF000, 0xF100 and
-// 0xF200, then the (1,0) cmap. Either route that finds nothing falls to the
-// other, then to the post table's name for the code, and a program without a
+// program for code b by the routes of ISO 32000-1, 9.6.6.4. A font of another
+// subtype, and a TrueType font whose Symbolic flag is clear and that names an
+// encoding or sets the Nonsymbolic flag, takes the glyph name's route: the
+// name's character in the (3,1) cmap, or its Mac OS Roman code in the (1,0)
+// cmap. Any other takes the code's route: the (3,0) cmap at the code in each
+// of the ranges 0x0000, 0xF000, 0xF100 and 0xF200, then the (1,0) cmap. Either
+// route that finds nothing falls to the other, then to the post table's name
+// for the code, then to the code in the Unicode cmap, and a program without a
 // cmap takes the code as its glyph ID; this lenience is PDF.js's (fonts.js,
 // getCharCodeToGlyphIdMap), which draws the producers whose fonts break
 // 9.6.6.4's preconditions.
@@ -533,7 +596,7 @@ func (f *Font) trueTypeGlyph(t *sfntTables, b byte) (glyphRef, bool) {
 	}
 	byCode := func() (int, bool) {
 		if t.symbol != nil {
-			for _, hi := range [...]uint32{0x0000, 0xF000, 0xF100, 0xF200} {
+			for _, hi := range symbolRanges {
 				if gid, ok := t.symbol[hi|uint32(b)]; ok && gid != 0 {
 					return int(gid), true
 				}
@@ -580,6 +643,7 @@ func nameOf(ctx context.Context, doc *document.Document, obj ast.PdfObject) stri
 	}
 	n, err := document.ResolveName(ctx, doc, obj)
 	if err != nil {
+		doc.Logger.Debug("glyph: resolving a name", slog.Any("err", err))
 		return ""
 	}
 	return string(n)
@@ -589,6 +653,7 @@ func nameOf(ctx context.Context, doc *document.Document, obj ast.PdfObject) stri
 func stringOf(ctx context.Context, doc *document.Document, obj ast.PdfObject) string {
 	resolved, err := document.ResolveObject(ctx, doc, obj)
 	if err != nil {
+		doc.Logger.Debug("glyph: resolving a string", slog.Any("err", err))
 		return ""
 	}
 	switch v := resolved.(type) {
@@ -605,6 +670,7 @@ func stringOf(ctx context.Context, doc *document.Document, obj ast.PdfObject) st
 func simpleEncodingName(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) string {
 	resolved, err := document.ResolveObject(ctx, doc, fontDict["Encoding"])
 	if err != nil {
+		// Not logged: [resolveSimpleEncoding] logs this entry's failure.
 		return ""
 	}
 	switch v := resolved.(type) {
@@ -625,6 +691,18 @@ const (
 	flagItalic      = 1 << 6
 	flagForceBold   = 1 << 18
 )
+
+// fontFlags returns a font descriptor's /Flags, an unsigned 32-bit integer
+// (ISO 32000-1, 9.8.2), and 0 when it holds none.
+func fontFlags(desc ast.PdfDict) int {
+	v := document.Float(desc["Flags"])
+	// Go leaves the conversion of a float past the int64 range to the platform:
+	// arm64 sets every flag, amd64 none.
+	if math.IsNaN(v) || v < math.MinInt64 || v >= math.MaxInt64 {
+		return 0
+	}
+	return int(int64(v)) // fits int: a 32-bit int keeps the low 32 bits, which hold every flag
+}
 
 // hasSubsetTag reports a /BaseFont that opens with a subset tag, six
 // uppercase letters and a plus sign (ISO 32000-1, 9.6.4).

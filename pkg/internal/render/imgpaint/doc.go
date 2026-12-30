@@ -40,7 +40,9 @@
 // A mask plane on the image's own grid is folded into the colour taps, so the
 // colour is interpolated premultiplied by it and a masked sample's colour
 // never bleeds into its neighbours. A plane with other dimensions is sampled
-// on its own grid, with its own /Interpolate.
+// on its own grid, with its own /Interpolate. So is a soft mask with a
+// /Matte, whatever its dimensions: the preblending is undone with its value
+// after filtering (ISO 32000-1, 11.6.5.3).
 //
 // Poppler 26.09.0 agrees to within one 8-bit level on crafted images drawn at
 // 1:1, 2:1 and 3:1, upscaled 8x, rotated, flipped, and through each kind of

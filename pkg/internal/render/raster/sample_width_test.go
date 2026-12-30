@@ -22,9 +22,9 @@ func TestSampleInReachesFarRightOnEveryWidth(t *testing.T) {
 
 func sampleOf(t *testing.T, p geom.Path, w, h int, box image.Rectangle) []float32 {
 	t.Helper()
-	s, err := NewShape(p, NonZero, w, h)
+	s, err := NewShape(t.Context(), p, NonZero, w, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s.SampleIn(box)
+	return mustSample(t, s, box)
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
@@ -85,11 +86,12 @@ type Group struct {
 
 // NewPage returns the page group of a width × height page: isolated and
 // non-knockout over a transparent backdrop (ISO 32000-1, 11.4.7), blending in
-// sRGB. Its [Group.Canvas] is then composited over the medium's colour.
+// sRGB. Its [Group.Canvas] is then composited over the medium's colour. A
+// size that is not positive, or of more than maxPixels pixels, is refused with
+// [surface.ErrTooLarge].
 //
-// A page group keeps no shape plane: it is composited with the medium, never
-// into another group, so nothing reads its shape, which it takes as its
-// alpha where [Group.Into] or a soft mask asks.
+// A page group keeps no shape plane: it is composited with the medium, not
+// into another group. [Group.Into] would take its shape as its alpha.
 func NewPage(width, height int, maxPixels int64) (*Group, error) {
 	return NewPageIn(width, height, nil, maxPixels)
 }
@@ -213,7 +215,8 @@ func (g *Group) Plane() *surface.Plane { return g.color }
 
 // Components returns the colour and alpha of pixel (x, y) of the group's
 // plane, its origin at [Group.Bounds].Min: the colour as components of the
-// blending colour space, unpremultiplied, and zero where the alpha is.
+// blending colour space, unpremultiplied. Both are zero where the alpha is
+// and outside the group.
 func (g *Group) Components(x, y int) (Components, float32) {
 	if x < 0 || y < 0 || x >= g.bounds.Dx() || y >= g.bounds.Dy() {
 		return Components{}, 0
@@ -223,11 +226,16 @@ func (g *Group) Components(x, y int) (Components, float32) {
 	if a <= 0 {
 		return Components{}, 0
 	}
-	var c Components
-	for k := range g.n {
+	return g.space.load(unpremultiply(p, g.n, a)), a
+}
+
+// unpremultiply returns the n colour channels of the premultiplied pixel p,
+// whose alpha a is positive, divided by it and clamped to [0, 1].
+func unpremultiply(p []float32, n int, a float32) (c Components) {
+	for k := range n {
 		c[k] = clamp01(p[k] / a)
 	}
-	return g.space.load(c), a
+	return c
 }
 
 // ComponentsRow sets out[i] to the colour [Group.Components] returns for
@@ -248,10 +256,7 @@ func (g *Group) ComponentsRow(x0, y int, out []Components) {
 			out[i] = Components{}
 			continue
 		}
-		var c Components
-		for k := range g.n {
-			c[k] = clamp01(p[k] / a)
-		}
+		c := unpremultiply(p, g.n, a)
 		if cmyk {
 			// [Space.load], inlined.
 			c = Components{1 - c[0], 1 - c[1], 1 - c[2], 1 - c[3]}
@@ -293,10 +298,7 @@ func (g *Group) RGB(ctx context.Context, maxPixels int64) (*surface.Canvas, erro
 			}
 			// A page repeats its colours pixel after pixel, so the last
 			// conversion is kept.
-			var c Components
-			for k := range g.n {
-				c[k] = clamp01(p[k] / a)
-			}
+			c := unpremultiply(p, g.n, a)
 			if !seen || c != last {
 				lastRGB, last, seen = g.space.toRGB(c), c, true
 			}
@@ -340,10 +342,7 @@ func (r *RGBReader) At(x, y int) (red, green, blue, alpha float32) {
 	if a <= 0 {
 		return 0, 0, 0, 0
 	}
-	var c Components
-	for k := range g.n {
-		c[k] = clamp01(p[k] / a)
-	}
+	c := unpremultiply(p, g.n, a)
 	if !r.seen || c != r.last {
 		r.lastRGB, r.last, r.seen = g.space.toRGB(c), c, true
 	}
@@ -381,17 +380,22 @@ func (r *RGBReader) Alpha(x, y int) float32 {
 // a second element would. Pixels outside the group are ignored.
 func (g *Group) Paint(x, y int, mode Mode, cs Components, fs, as float32) {
 	g.Touch(image.Rect(x, y, x+1, y+1))
-	g.paint(x, y, mode, g.space.store(cs), fs, as, 0, Components{})
-}
-
-// paint is [Group.Paint] for a colour already stored as the group holds it,
-// leaving the components keep has bits for as the backdrop holds them
-// ([Params.Keep]), and painting spot the ink of each spot colorant plane
-// ([Params.Spots]) when the group keeps them.
-func (g *Group) paint(x, y int, mode Mode, cs Components, fs, as float32, keep uint8, spot Components) {
 	if x < g.bounds.Min.X || y < g.bounds.Min.Y || x >= g.bounds.Max.X || y >= g.bounds.Max.Y {
 		return
 	}
+	g.paintAt(g.index(x, y), mode, g.space.store(cs), fs, as, 0, Components{})
+}
+
+// index returns the local index of device pixel (x, y), inside the group.
+func (g *Group) index(x, y int) int {
+	return (y-g.bounds.Min.Y)*g.bounds.Dx() + x - g.bounds.Min.X // fits int: pixel inside the group: < w*h <= MaxRenderPixels (<= MaxInt/16)
+}
+
+// paintAt is [Group.Paint] at local index i, a pixel inside the group, for a
+// colour already stored as the group holds it, leaving the components keep has
+// bits for as the backdrop holds them ([Params.Keep]), and painting spot the
+// ink of each spot colorant plane ([Params.Spots]) when the group keeps them.
+func (g *Group) paintAt(i int, mode Mode, cs Components, fs, as float32, keep uint8, spot Components) {
 	fs = clamp01(fs)
 	if fs <= 0 {
 		// A zero source shape leaves every variable of 11.4.8 unchanged.
@@ -400,11 +404,10 @@ func (g *Group) paint(x, y int, mode Mode, cs Components, fs, as float32, keep u
 	// An alpha cannot exceed its shape: alpha is shape times opacity.
 	as = min(clamp01(as), fs)
 	if g.rgb != nil {
-		g.paintRGB(x, y, mode, [3]float32{cs[0], cs[1], cs[2]}, fs, as)
+		g.paintRGB(i, mode, [3]float32{cs[0], cs[1], cs[2]}, fs, as)
 		return
 	}
 	n, s := g.n, g.stride
-	i := (y-g.bounds.Min.Y)*g.bounds.Dx() + x - g.bounds.Min.X
 	p := g.color.Pix[s*i : s*i+s : s*i+s] // fits int: i < w*h <= MaxRenderPixels (<= MaxInt/16), stride <= 5
 
 	// Per 11.4.8, b is 0 in a knockout group and i-1 otherwise: the element
@@ -470,7 +473,7 @@ func (g *Group) paint(x, y int, mode Mode, cs Components, fs, as float32, keep u
 }
 
 // paintSpots composites the spot colorant inks spot of an element into the
-// spot planes at local index i, by the formulas [Group.paint] applies to the
+// spot planes at local index i, by the formulas [Group.paintAt] applies to the
 // process colorants, ab the alpha of the backdrop. A spot plane holds ink,
 // not its complement, as a group holds CMYK ([Space.store]): 11.4's weighted
 // sums give the same result either way, and a plane allocated after painting
@@ -478,7 +481,7 @@ func (g *Group) paint(x, y int, mode Mode, cs Components, fs, as float32, keep u
 // mode blends each spot colorant on its own, as the subtractive rule of
 // 11.3.5 blends a CMYK component, and a non-separable one, defined on the
 // process colour as a whole, blends spot colorants as Normal. A component
-// keep has the bit for overprints (11.7.4.3), as in [Group.paint]. Spot
+// keep has the bit for overprints (11.7.4.3), as in [Group.paintAt]. Spot
 // planes belong to an isolated group alone ([Group.EnableSpots]): a
 // knockout group's backdrop holds no spot ink.
 func (g *Group) paintSpots(i int, mode Mode, spot Components, fs, as, ab float32, keep uint8) {
@@ -502,12 +505,10 @@ func (g *Group) paintSpots(i int, mode Mode, spot Components, fs, as, ab float32
 	}
 }
 
-// paintRGB is [Group.paint] for a group blending in sRGB, its colour plane a
+// paintRGB is [Group.paintAt] for a group blending in sRGB, its colour plane a
 // canvas: the same arithmetic over three fixed channels, which the compiler
-// keeps in registers, so opaque and blended painting cost what they did
-// before blending spaces existed. fs and as arrive clamped.
-func (g *Group) paintRGB(x, y int, mode Mode, cs [3]float32, fs, as float32) {
-	i := (y-g.bounds.Min.Y)*g.bounds.Dx() + x - g.bounds.Min.X // fits int: pixel inside the group: < w*h <= MaxRenderPixels (<= MaxInt/16)
+// keeps in registers. fs and as arrive clamped.
+func (g *Group) paintRGB(i int, mode Mode, cs [3]float32, fs, as float32) {
 	p := g.rgb.Pix[4*i : 4*i+4 : 4*i+4]
 
 	var b [4]float32
@@ -550,26 +551,37 @@ func (g *Group) paintRGB(x, y int, mode Mode, cs [3]float32, fs, as float32) {
 	}
 }
 
-// result returns the group compositing function's results at local index i
-// (11.4.8, Result): the colour C with the backdrop factored out, stored as
-// the group holds it, the shape f and the alpha α.
-func (g *Group) result(i int) (c Components, f, a float32) {
-	n, s := g.n, g.stride
-	p := g.color.Pix[s*i : s*i+s] // fits int: i < w*h <= MaxRenderPixels (<= MaxInt/16), stride <= 5
-	a = p[n]
+// alphaAt returns the group alpha α at local index i (11.4.8, Result).
+func (g *Group) alphaAt(i int) float32 {
+	if g.alpha != nil {
+		return g.alpha.A[i]
+	}
+	return g.color.Pix[g.stride*i+g.n] // fits int: i < w*h <= MaxRenderPixels (<= MaxInt/16), stride <= 5
+}
+
+// shapeAt returns the group shape f at local index i (11.4.8, Result).
+func (g *Group) shapeAt(i int) float32 {
+	var f float32
 	if g.shape != nil {
 		f = g.shape.A[i]
-	}
-	if g.alpha != nil {
-		a = g.alpha.A[i]
 	}
 	if g.direct || g.shape == nil {
 		// What was painted straight onto the colour plane covered at least
 		// its alpha.
-		f = max(f, a)
+		f = max(f, g.alphaAt(i))
 	}
+	return f
+}
+
+// result returns the group compositing function's colour and alpha at local
+// index i (11.4.8, Result): the colour C with the backdrop factored out,
+// stored as the group holds it, and the alpha α.
+func (g *Group) result(i int) (c Components, a float32) {
+	n, s := g.n, g.stride
+	p := g.color.Pix[s*i : s*i+s] // fits int: i < w*h <= MaxRenderPixels (<= MaxInt/16), stride <= 5
+	a = g.alphaAt(i)
 	if a <= 0 {
-		return c, f, a
+		return c, a
 	}
 	// αn = Union(α0, αgn) >= αgn > 0.
 	an := p[n]
@@ -587,13 +599,14 @@ func (g *Group) result(i int) (c Components, f, a float32) {
 			}
 		}
 	}
-	return c, f, a
+	return c, a
 }
 
 // Touch records that what is painted next may reach the pixels of r, device
 // pixels: outside what was touched the group holds its initial backdrop and
-// no shape, and nothing reads it. The Paint methods call it, and a caller
-// that paints on [Group.Direct]'s canvas does so itself.
+// no shape, so [Group.Into] skips those pixels and a soft mask derived from
+// the group takes its outside value there. The Paint methods call it, and a
+// caller that paints on [Group.Direct]'s canvas does so itself.
 func (g *Group) Touch(r image.Rectangle) {
 	g.touched = g.touched.Union(r.Intersect(g.bounds))
 }
@@ -610,23 +623,25 @@ func (g *Group) Into(ctx context.Context, parent *Group, params Params) error {
 	// it is.
 	area := g.touched.Intersect(parent.bounds)
 	parent.Touch(area)
-	w := g.bounds.Dx()
 	same := g.space.Same(parent.space)
+	keep := params.Keep & AllSpots
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("compositing group: %w", err)
 		}
-		row := (y - g.bounds.Min.Y) * w
-		for x := area.Min.X; x < area.Max.X; x++ {
-			c, f, a := g.result(row + x - g.bounds.Min.X)
+		source := params.row(y)
+		from, to := g.index(area.Min.X, y), parent.index(area.Min.X, y)
+		for j := range area.Dx() {
+			f := g.shapeAt(from + j)
 			if f <= 0 {
 				continue
 			}
+			c, a := g.result(from + j)
 			if !same {
 				c = convert(c, g.space, parent.space, params.Uncompensated)
 			}
-			fs, as := params.Source(x, y, f, a)
-			parent.paint(x, y, params.Mode, c, fs, as, params.Keep&AllSpots, Components{})
+			fs, as := params.weigh(source.weight(area.Min.X+j), f, a)
+			parent.paintAt(to+j, params.Mode, c, fs, as, keep, Components{})
 		}
 	}
 	return nil
@@ -663,23 +678,76 @@ type Params struct {
 }
 
 // Source returns the source shape and source alpha at device pixel (x, y) of
-// an element with the given object shape and object alpha (11.3.7.2, 11.4.8): fs = fj·fm·fk and αs = αj·(fm·qm)·(fk·qk). For an
-// elementary object both are its coverage.
+// an element with the given object shape and object alpha (11.3.7.2, 11.4.8):
+// fs = fj·fm·fk and αs = αj·(fm·qm)·(fk·qk). For an elementary object, the
+// object shape and object alpha are both its coverage.
 func (p Params) Source(x, y int, shape, alpha float32) (fs, as float32) {
 	m := float32(1)
 	if p.SoftMask != nil {
 		m = p.SoftMask.At(x, y)
 	}
-	k := m * p.Opacity.Alpha()
+	return p.weigh(m*p.Opacity.Alpha(), shape, alpha)
+}
+
+// weigh returns the source shape and alpha of an object under k, the product
+// of the mask's value and the constant alpha there ([Params.Source]).
+func (p *Params) weigh(k, shape, alpha float32) (fs, as float32) {
 	if p.AlphaIsShape {
 		return shape * k, alpha * k
 	}
 	return shape, alpha * k
 }
 
+// rowSource is [Params.Source] along one row of device pixels, what does not
+// change along the row read once.
+type rowSource struct {
+	mask *Mask
+	// values are the mask's along the row, the first at device x0 ([Mask.row]).
+	values  []float32
+	x0, y   int
+	opacity float32
+}
+
+// row returns [Params.Source] along device row y.
+func (p *Params) row(y int) rowSource {
+	r := rowSource{mask: p.SoftMask, y: y, opacity: p.Opacity.Alpha()}
+	if r.mask != nil {
+		r.values, r.x0 = r.mask.row(y)
+	}
+	return r
+}
+
+// weight returns the product of the mask's value and the constant alpha at
+// device pixel x of the row, for [Params.weigh].
+func (r *rowSource) weight(x int) float32 {
+	if r.mask == nil {
+		return r.opacity
+	}
+	return r.maskAt(x) * r.opacity
+}
+
+// maskAt is [Mask.At] at device pixel x of the row.
+func (r *rowSource) maskAt(x int) float32 {
+	if j := x - r.x0; uint(j) < uint(len(r.values)) {
+		return r.values[j]
+	}
+	return r.mask.At(x, r.y)
+}
+
 func union(b, s float32) float32 { return b + s - float32(b*s) }
 
 func clamp01(v float32) float32 { return min(max(v, 0), 1) }
+
+// level is [clamp01] for a value that indexes a table or that a mask keeps:
+// it reads NaN, which clamp01 passes on, as 0. A function of the file can
+// give one, and Go converts it to an int the platform chooses, the most
+// negative one on amd64.
+func level(v float32) float32 {
+	if !numeric.Positive(float64(v)) {
+		return 0
+	}
+	return min(v, 1)
+}
 
 // Underlay composites the group over the opaque or partly transparent
 // colour bg, components of its blending colour space at alpha a: the medium

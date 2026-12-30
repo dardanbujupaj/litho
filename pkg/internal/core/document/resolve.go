@@ -704,7 +704,11 @@ func (o *objStmData) slotFor(targetIndex, targetObjNum int) int {
 // read afterwards, so concurrent resolutions share them.
 func (d *Document) parseObjectStream(ctx context.Context, objStmNum int, visited map[int]bool) (*objStmData, error) {
 	objStmRef := ast.PdfIndirectRef{ObjectNum: objStmNum, GenNum: 0}
-	obj, err := d.resolveWith(ctx, objStmRef, visited)
+	err := d.resolveHolders(ctx, objStmNum, visited)
+	var obj ast.PdfObject
+	if err == nil {
+		obj, err = d.resolveWith(ctx, objStmRef, visited)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("resolving the object stream: %w", err)
 	}
@@ -713,6 +717,65 @@ func (d *Document) parseObjectStream(ctx context.Context, objStmNum int, visited
 		return nil, errors.New("the object stream is not a stream object")
 	}
 	return d.decodeObjectStreamHeader(ctx, objStmNum, stream)
+}
+
+// resolveHolders resolves the object stream the object stream objStmNum is
+// stored in, the one that one is stored in, and so on, the outermost first, so
+// that resolving each finds the next in the cache. ISO 32000-1, 7.5.7 stores no
+// stream in an object stream, but the cross-reference index can say so of as
+// many as it has entries: resolved from the innermost, each inside the
+// resolution of the one before, they would take a goroutine stack that deep,
+// and one that runs out ends the process, which no recover catches.
+//
+// When one cannot be read, neither can those stored in it, and the cache keeps
+// that answer for each: every object of a long chain would otherwise walk the
+// rest of it.
+func (d *Document) resolveHolders(ctx context.Context, objStmNum int, visited map[int]bool) error {
+	openedOnly := resolvesOpenedOnly(ctx)
+	d.mu.RLock()
+	changes := d.xrefChanges
+	d.mu.RUnlock()
+	chain := []int{objStmNum}
+	var met map[int]bool
+	err := ctx.Err()
+	for err == nil {
+		num := chain[len(chain)-1]
+		d.mu.RLock()
+		entry, listed := d.xrefEntries[num]
+		_, cached := d.objectCache.lookup(num)
+		settled := cached || d.objectCache.refusal(num, openedOnly) != nil
+		d.mu.RUnlock()
+		if !listed || settled || entry.Free || entry.Type != xref.XRefTypeCompressed {
+			break
+		}
+		if met == nil {
+			met = map[int]bool{objStmNum: true}
+		}
+		if holder := entry.ObjStmNum; met[holder] || visited[holder] {
+			err = fmt.Errorf("%w: object %d", ErrCircularRef, holder)
+		} else {
+			met[holder] = true
+			chain = append(chain, holder)
+			err = ctx.Err()
+		}
+	}
+	for err == nil && len(chain) > 1 {
+		last := len(chain) - 1
+		if _, err = d.resolveWith(ctx, ast.PdfIndirectRef{ObjectNum: chain[last]}, visited); err == nil {
+			chain = chain[:last]
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		d.mu.Lock()
+		// An index that changed on the way may store them elsewhere now.
+		if d.xrefChanges == changes {
+			for _, num := range chain {
+				d.objectCache.refuse(refusedObject{num: num, openedOnly: openedOnly}, err)
+			}
+		}
+		d.mu.Unlock()
+	}
+	return err
 }
 
 // decodeObjectStreamHeader decompresses the object stream objStmNum and parses
@@ -1452,6 +1515,8 @@ func (d *Document) runXrefAugmentation(ctx context.Context, running chan struct{
 	if changed {
 		d.openedEntries = nil
 		d.xrefChanges++
+		// What failed to resolve may now have an entry that reads.
+		d.objectCache.refused = nil
 	}
 	d.mu.Unlock()
 	a.done.Store(true)
@@ -1722,7 +1787,7 @@ func scanIndirectObjects(ctx context.Context, r io.ReaderAt, size int64) (map[in
 }
 
 // recordIndirectObjectOffsets finds every "N G obj" header inside chunk that
-// starts a line or the chunk, and records its absolute offset (baseOffset +
+// starts a line or the file, and records its absolute offset (baseOffset +
 // local index) in entries. N and G are non-negative decimal integers separated
 // by single spaces, followed by the literal "obj" keyword and a whitespace
 // character or the end of the chunk. Malformed candidates are skipped, and of
@@ -1749,6 +1814,11 @@ func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int
 		}
 		i, ok := numberBefore(chunk, gen)
 		if !ok || i > 0 && chunk[i-1] != '\n' && chunk[i-1] != '\r' {
+			continue
+		}
+		// A later chunk may start inside the object number: "7 0 obj" of
+		// "17 0 obj". The chunk before holds the header whole.
+		if i == 0 && baseOffset > 0 {
 			continue
 		}
 		objNum, _ := readDecimal(chunk, i)
@@ -1829,7 +1899,7 @@ func (d *Document) resolveWith(ctx context.Context, ref ast.PdfIndirectRef, visi
 		}
 		return obj, nil
 	}
-	if err := d.objectCache.refusal(ref.ObjectNum); err != nil {
+	if err := d.objectCache.refusal(ref.ObjectNum, openedOnly); err != nil {
 		d.mu.RUnlock()
 		return nil, err
 	}
@@ -1932,7 +2002,7 @@ func (d *Document) resolveWith(ctx context.Context, ref ast.PdfIndirectRef, visi
 func (d *Document) refuseTooLarge(ctx context.Context, objNum int, err error) error {
 	if errors.Is(err, parser.ErrObjectTooLarge) && ctx.Err() == nil {
 		d.mu.Lock()
-		d.objectCache.refuse(objNum, err)
+		d.objectCache.refuse(refusedObject{num: objNum}, err)
 		d.mu.Unlock()
 	}
 	return err

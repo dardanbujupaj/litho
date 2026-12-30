@@ -41,7 +41,7 @@ func (r *renderer) patternStencil(s *scope, mask *imgpaint.Alpha, p imgpaint.Par
 	if err != nil {
 		return fmt.Errorf("%w: image mask raster: %w", ErrTooLarge, err)
 	}
-	clip, err := r.clip().in(area, r.width, r.height, r.budget)
+	clip, err := r.clip().in(r.ctx, area, r.width, r.height, r.budget)
 	if err != nil {
 		return err
 	}

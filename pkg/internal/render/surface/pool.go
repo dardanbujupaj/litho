@@ -1,6 +1,9 @@
 package surface
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
 // maxPooledBuffers bounds the buffers a [Pool] keeps between uses. Anti-DoS
 // guard, not spec-mandated: each buffer may hold a whole page at the render
@@ -30,7 +33,7 @@ func (p *Pool) get(n int) []float32 {
 		p.mu.Lock()
 		for i, b := range p.free {
 			if len(b) == n {
-				p.free = append(p.free[:i], p.free[i+1:]...)
+				p.free = slices.Delete(p.free, i, i+1)
 				p.mu.Unlock()
 				clear(b)
 				return b
@@ -45,7 +48,9 @@ func (p *Pool) get(n int) []float32 {
 
 // Release hands the pixels of rasters the caller no longer reads to the
 // pool. Nothing may read or write them afterwards: the next raster made on
-// the pool may hold them.
+// the pool may hold them. The pool keeps at most maxPooledBuffers buffers: a
+// further one takes the place of the one released longest ago. An empty buffer
+// is not kept, and a nil pool keeps none.
 func (p *Pool) Release(buffers ...[]float32) {
 	if p == nil {
 		return
@@ -57,14 +62,17 @@ func (p *Pool) Release(buffers ...[]float32) {
 			continue
 		}
 		if len(p.free) >= maxPooledBuffers {
-			p.free = p.free[1:]
+			// Delete clears the slot it frees; slicing the first buffer off
+			// would keep it alive in the array under the slice.
+			p.free = slices.Delete(p.free, 0, 1)
 		}
 		p.free = append(p.free, b)
 	}
 }
 
 // NewPlane returns the plane [NewPlane] makes, its pixels taken from the pool
-// when it holds a buffer of their size. A nil pool allocates them.
+// when it holds a buffer of their size. When it holds none, it allocates them
+// and lets go of every buffer it holds. A nil pool allocates them.
 func (p *Pool) NewPlane(width, height, channels int, maxPixels int64) (*Plane, error) {
 	plane, err := newPlaneHeader(width, height, channels, maxPixels)
 	if err != nil {

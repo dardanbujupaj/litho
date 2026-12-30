@@ -10,12 +10,15 @@ import (
 )
 
 // CMYKProfile returns the ICC profile DeviceCMYK colours on page are read
-// through, the one [cmykTransform] reads them through: the first CMYK
-// destination profile among the page's output intents, else among the
-// document's, else the profile the caller supplied, else litho's stock
-// printer profile, which reads as its built-in profile does and also holds
-// the tables back from the connection space ([icc.CMYKPrinterProfile]). page
-// may be nil. It returns nil only when that last profile fails to parse.
+// through: the first CMYK destination profile among the page's output intents,
+// else among the document's, else the profile the caller supplied, else
+// litho's stock printer profile, which reads as its built-in profile does and
+// also holds the tables back from the connection space
+// ([icc.CMYKPrinterProfile]). page may be nil. It returns nil only when that
+// last profile fails to parse.
+//
+// The order is that of [cmykTransform]. A profile that parses but yields no
+// transform is returned here, while cmykTransform passes over it.
 func CMYKProfile(ctx context.Context, doc *document.Document, page ast.PdfDict) *icc.Profile {
 	if p := outputIntentsCMYK(ctx, doc, page["OutputIntents"]); p != nil {
 		return p
@@ -44,23 +47,7 @@ func CMYKProfile(ctx context.Context, doc *document.Document, page ast.PdfDict) 
 // intent of the /OutputIntents array obj that describes four components, or
 // nil when none does.
 func outputIntentsCMYK(ctx context.Context, doc *document.Document, obj ast.PdfObject) *icc.Profile {
-	if obj == nil {
-		return nil
-	}
-	intents, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil {
-		doc.Logger.Debug("resolving /OutputIntents", slog.Any("err", err))
-		return nil
-	}
-	for _, e := range intents {
-		dict, err := document.ResolveDict(ctx, doc, e)
-		if err != nil || dict == nil {
-			continue
-		}
-		profile, ok := dict["DestOutputProfile"]
-		if !ok {
-			continue
-		}
+	for profile := range destinationProfiles(ctx, doc, obj) {
 		p, err := readProfile(ctx, doc, profile)
 		if err != nil {
 			doc.Logger.Debug("reading an output intent's profile", slog.Any("err", err))
@@ -99,23 +86,7 @@ func ICCBasedProfile(ctx context.Context, doc *document.Document, csObj ast.PdfO
 // destination profile, or one that does not read, is passed over. It returns
 // "" when no intent has such a profile, or obj is no array.
 func OutputIntentsFamily(ctx context.Context, doc *document.Document, obj ast.PdfObject) string {
-	if obj == nil {
-		return ""
-	}
-	intents, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil {
-		doc.Logger.Debug("resolving /OutputIntents", slog.Any("err", err))
-		return ""
-	}
-	for _, e := range intents {
-		dict, err := document.ResolveDict(ctx, doc, e)
-		if err != nil || dict == nil {
-			continue
-		}
-		profile, ok := dict["DestOutputProfile"]
-		if !ok {
-			continue
-		}
+	for profile := range destinationProfiles(ctx, doc, obj) {
 		p, err := readProfile(ctx, doc, profile)
 		if err != nil {
 			doc.Logger.Debug("reading an output intent's profile", slog.Any("err", err))

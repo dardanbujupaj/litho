@@ -1,6 +1,6 @@
 package geom
 
-import "math"
+import "github.com/gotenberg/litho/pkg/internal/numeric"
 
 // Point is a position in some coordinate space; the caller knows which.
 type Point struct {
@@ -41,11 +41,12 @@ func (m Matrix) Det() float64 {
 	return float64(m[0]*m[3]) - float64(m[1]*m[2])
 }
 
-// Invert returns the inverse of m, and false when m is singular or holds a
-// value that is not finite.
+// Invert returns the inverse of m, and false when the determinant of m is zero
+// in float64, or when it or an entry of the inverse is not finite, as for a
+// matrix holding NaN or an infinity.
 func (m Matrix) Invert() (Matrix, bool) {
 	det := m.Det()
-	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
+	if det == 0 || !numeric.Finite(det) {
 		return Matrix{}, false
 	}
 	inv := Matrix{
@@ -57,7 +58,7 @@ func (m Matrix) Invert() (Matrix, bool) {
 		(float64(m[1]*m[4]) - float64(m[0]*m[5])) / det,
 	}
 	for _, v := range inv {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
+		if !numeric.Finite(v) {
 			return Matrix{}, false
 		}
 	}
@@ -79,13 +80,21 @@ const (
 
 // Path is a sequence of subpaths. Ops lists the steps and Pts the points
 // they consume, in order.
+//
+// A copy of a Path shares Ops and Pts with it, so an append to one may
+// overwrite what an append to the other put there.
 type Path struct {
 	Ops []Op
 	Pts []Point
 }
 
-// MoveTo starts a new subpath at p.
+// MoveTo starts a new subpath at pt.
 func (p *Path) MoveTo(pt Point) {
+	if p.Pts == nil {
+		// Room for a rectangle: append alone allocates for one point, then
+		// for two, then for four.
+		p.Pts = make([]Point, 0, 4)
+	}
 	p.Ops = append(p.Ops, MoveTo)
 	p.Pts = append(p.Pts, pt)
 }
@@ -131,7 +140,8 @@ type Rect struct {
 
 // Bounds returns the rectangle holding every point of p, control points
 // included, and false for a path with no point. A Bézier lies inside the hull
-// of its control points, so the box contains the curve.
+// of its control points, so the box contains the curve. A NaN X or Y among the
+// points makes Min and Max NaN on that axis.
 func (p Path) Bounds() (Rect, bool) {
 	if len(p.Pts) == 0 {
 		return Rect{}, false
@@ -144,4 +154,74 @@ func (p Path) Bounds() (Rect, bool) {
 		r.Max.Y = max(r.Max.Y, pt.Y)
 	}
 	return r, true
+}
+
+// HalveCurve gives flatten the cubic Bézier curve c, or its parts in order:
+// where flatten returns false, the part is cut at the middle of its parameter
+// range and flatten gets each half instead. last says the part was halved so
+// often, times in all, that flatten must return true for it: HalveCurve halves
+// on where it does not.
+func HalveCurve(c [4]Point, times int, flatten func(c [4]Point, last bool) bool) {
+	if flatten(c, times <= 0) {
+		return
+	}
+	// The parts still to give, the next one last: on the stack for a curve
+	// halved up to seven times.
+	var buf [8]curvePart
+	for parts := halve(buf[:0], curvePart{c: c}); len(parts) > 0; {
+		p := parts[len(parts)-1]
+		parts = parts[:len(parts)-1]
+		if !flatten(p.c, p.halved >= times) {
+			parts = halve(parts, p)
+		}
+	}
+}
+
+// curvePart is a part of a curve, and how often the curve was halved to get it.
+type curvePart struct {
+	c      [4]Point
+	halved int
+}
+
+// halve appends the two halves of p to parts, the first one last.
+func halve(parts []curvePart, p curvePart) []curvePart {
+	a, m, b := middle(p.c[0], p.c[1]), middle(p.c[1], p.c[2]), middle(p.c[2], p.c[3])
+	am, mb := middle(a, m), middle(m, b)
+	mid := middle(am, mb)
+	return append(parts, curvePart{[4]Point{mid, mb, b, p.c[3]}, p.halved + 1}, curvePart{[4]Point{p.c[0], a, am, mid}, p.halved + 1})
+}
+
+// middle returns the middle of a and b, finite when they are.
+func middle(a, b Point) Point {
+	return Point{X: float64(a.X/2) + float64(b.X/2), Y: float64(a.Y/2) + float64(b.Y/2)}
+}
+
+// MaxCurveHalvings is a bound for [HalveCurve] that no curve reaches before its
+// parts are straight: each halving divides the bend of a curve by four, so 600
+// bring any float64 below a pixel.
+const MaxCurveHalvings = 600
+
+// Outside reports whether pts lie wholly above, below, left or right of r. A
+// curve whose control points do then covers no part of r, and its chord crosses
+// every horizontal line the same signed number of times (the signed count
+// depends on the endpoints only), so the chord leaves the winding numbers
+// inside r unchanged.
+//
+// A comparison with NaN fails: a point with a NaN X is neither left nor right
+// of r, one with a NaN Y neither above nor below it. With no point, Outside
+// reports true.
+func (r Rect) Outside(pts ...Point) bool {
+	above, below, left, right := true, true, true, true
+	for _, p := range pts {
+		above = above && p.Y <= r.Min.Y
+		below = below && p.Y >= r.Max.Y
+		left = left && p.X <= r.Min.X
+		right = right && p.X >= r.Max.X
+	}
+	return above || below || left || right
+}
+
+// Grow returns r with each side moved outward by d.
+func (r Rect) Grow(d float64) Rect {
+	return Rect{Min: Point{X: r.Min.X - d, Y: r.Min.Y - d}, Max: Point{X: r.Max.X + d, Y: r.Max.Y + d}}
 }

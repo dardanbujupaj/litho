@@ -7,13 +7,15 @@ import (
 	"image/draw"
 	"math"
 
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
 // rowsPerContextCheck is how many device rows run between two checks of the
-// context. A row costs at most the canvas width times (maxBoxTaps+1)² reads, so
-// 32 rows keeps cancellation prompt without a check per pixel.
+// context. A row costs at most the canvas width times (maxBoxTaps+1)² taps on
+// each of three sample grids, the image's and two masks', so 32 rows keeps
+// cancellation prompt without a check per pixel.
 const rowsPerContextCheck = 32
 
 // Params says where and how an image is painted.
@@ -43,19 +45,14 @@ type Params struct {
 	ClipRect image.Rectangle
 }
 
-// clipAt returns the clip's coverage of canvas pixel (x, y), 1 without a
-// clip.
-func (p *Params) clipAt(x, y int) float32 {
-	if p.Clip == nil {
-		return 1
+// clipRow returns the clip's coverage of the canvas pixels [x0, x1) of row y,
+// all of them inside ClipRect where it is set.
+func (p *Params) clipRow(y, x0, x1 int) []float32 {
+	at := y*p.Clip.Width + x0 // fits int: a pixel of the clip, whose size checkClip matched to the canvas
+	if !p.ClipRect.Empty() {
+		at = (y-p.ClipRect.Min.Y)*p.Clip.Width + x0 - p.ClipRect.Min.X // fits int: a pixel of the clip
 	}
-	if p.ClipRect.Empty() {
-		return p.Clip.A[y*p.Clip.Width+x]
-	}
-	if !(image.Point{X: x, Y: y}).In(p.ClipRect) {
-		return 0
-	}
-	return p.Clip.A[(y-p.ClipRect.Min.Y)*p.Clip.Width+x-p.ClipRect.Min.X]
+	return p.Clip.A[at : at+x1-x0]
 }
 
 // checkClip reports a clip that does not fit the canvas dst.
@@ -75,7 +72,8 @@ func (p *Params) checkClip(dst *surface.Canvas) error {
 
 // Masks are the transparency an image's dictionary adds to its colour.
 type Masks struct {
-	// SMask is the /SMask plane ([SoftMask]), or nil.
+	// SMask is the /SMask plane ([SoftMask]), the image's own opacity in its
+	// place ([OwnAlpha]), or nil.
 	SMask *Alpha
 	// Matte is the soft mask's /Matte converted to sRGB on 0 to 1, or nil.
 	// Set it only when the colour still holds the preblended samples
@@ -93,9 +91,9 @@ type source struct {
 	stride, ch int
 }
 
-// newSource wraps img for sampling. A Gray or RGBA image, which is what the
-// decoder returns, is read in place; any other is copied once into RGBA. Only
-// colour is read: transparency comes from [Masks].
+// newSource wraps img for sampling. A Gray, RGBA or NRGBA image, which is
+// what the decoder returns, is read in place; any other is copied once into
+// RGBA. Only colour is read: transparency comes from [Masks].
 func newSource(img image.Image) source {
 	switch m := img.(type) {
 	case *image.Gray:
@@ -122,8 +120,15 @@ func (s *source) rgb(i, j int) (float32, float32, float32) {
 }
 
 // Draw paints img onto dst under p, made transparent by masks. img is the
-// decoder's reading of an image XObject (ISO 32000-1, 8.9.5). A matrix that
-// maps the unit square to a line or a point paints nothing.
+// decoder's reading of an image XObject (ISO 32000-1, 8.9.5). An img with
+// empty bounds, or a matrix that maps the unit square to a line or a point,
+// paints nothing.
+//
+// Draw returns an error wrapping [ErrBadMask] for a plane with a side that is
+// not positive or too few values, or for a Matte without three components or
+// without an SMask, and one wrapping [ErrBadClip] for a clip that does not fit
+// dst. When ctx ends it returns an error wrapping ctx's, and dst may be partly
+// painted.
 func Draw(ctx context.Context, dst *surface.Canvas, img image.Image, masks Masks, p Params) error {
 	b := img.Bounds()
 	if b.Empty() {
@@ -166,10 +171,15 @@ func Draw(ctx context.Context, dst *surface.Canvas, img image.Image, masks Masks
 	return job.run(ctx, dst, p)
 }
 
-// DrawStencil paints an image mask, given as its plane, in the fill colour r, g, b (sRGB on
-// 0 to 1) under p (ISO 32000-1, 8.9.6.2): the mask's opaque samples take the
-// colour, its transparent ones leave dst as it is. p.Interpolate is the
-// mask's /Interpolate.
+// DrawStencil paints an image mask in the fill colour r, g, b (sRGB on 0 to 1)
+// under p (ISO 32000-1, 8.9.6.2). mask is its plane ([StencilMask]): opaque
+// samples take the colour, transparent ones leave dst as it is. The mask's
+// /Interpolate is read from p.Interpolate, not from mask.
+//
+// DrawStencil returns an error wrapping [ErrBadMask] for a mask with a side
+// that is not positive or too few values, and one wrapping [ErrBadClip] for a
+// clip that does not fit dst. When ctx ends it returns an error wrapping
+// ctx's, and dst may be partly painted.
 func DrawStencil(ctx context.Context, dst *surface.Canvas, mask *Alpha, r, g, b float32, p Params) error {
 	if err := mask.valid(); err != nil {
 		return err
@@ -228,6 +238,15 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 	for k, plane := range j.separate {
 		sep[k] = newGrid(plane.Width, plane.Height, eux, euy, plane.Interpolate)
 	}
+	// An upright matrix, which almost every image has, turns neither axis into
+	// the other: the taps along the width are then the same at every row, and
+	// those along the height at every column.
+	n := x1 - x0
+	tabled := inv[1] == 0 && inv[2] == 0 && y1-y0 > 1 && n <= maxTabledColumns && n*(y1-y0) >= minTabledPixels // fits int: at most the canvas's pixels
+	var cols colTaps
+	if tabled {
+		cols = tableColumns(inv, x0+p.Origin.X, n, y0+p.Origin.Y, &img, sep)
+	}
 
 	var xt, yt axisTaps
 	for y := y0; y < y1; y++ {
@@ -237,26 +256,44 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 			}
 		}
 		cy := float64(y+p.Origin.Y) + 0.5
-		for x := x0; x < x1; x++ {
-			cx := float64(x+p.Origin.X) + 0.5
-			u := float64(inv[0]*cx) + float64(inv[2]*cy) + inv[4]
-			v := float64(inv[1]*cx) + float64(inv[3]*cy) + inv[5]
-			// Image space covers [0, w) × [0, h) samples, so the unit square
-			// is half open: u in [0, 1), v in (0, 1].
-			if u < 0 || u >= 1 || v <= 0 || v > 1 || math.IsNaN(u) || math.IsNaN(v) {
+		if tabled {
+			_, v := unitPoint(inv, float64(x0+p.Origin.X)+0.5, cy)
+			if !downImage(v) {
 				continue
 			}
+			img.row(v, &yt)
+			for k := range sep {
+				sep[k].row(v, &cols.down[k])
+			}
+		}
+		var clipRow []float32
+		if p.Clip != nil {
+			clipRow = p.clipRow(y, x0, x1)
+		}
+		for col := range n {
 			clip := float32(1)
-			if p.Clip != nil {
-				if clip = p.clipAt(x, y); clip <= 0 {
+			if clipRow != nil {
+				if clip = clipRow[col]; clip <= 0 {
 					continue
 				}
 			}
 
-			img.taps(u, v, &xt, &yt)
+			var u, v float64
+			var across, down []tap
+			if tabled {
+				// A column outside the image has no taps and paints nothing.
+				across, down = cols.at(0, col), yt.t[:yt.n]
+			} else {
+				u, v = unitPoint(inv, float64(x0+col+p.Origin.X)+0.5, cy)
+				if !acrossImage(u) || !downImage(v) {
+					continue
+				}
+				img.taps(u, v, &xt, &yt)
+				across, down = xt.t[:xt.n], yt.t[:yt.n]
+			}
 			var pr, pg, pb, a float32
-			for _, ty := range yt.t[:yt.n] {
-				for _, tx := range xt.t[:xt.n] {
+			for _, ty := range down {
+				for _, tx := range across {
 					w := ty.w * tx.w
 					for _, plane := range j.folded {
 						w *= plane.at(tx.i, ty.i)
@@ -285,7 +322,14 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 
 			total := a * constAlpha * clip
 			for k := range sep {
-				s := sampleAlpha(&sep[k], j.separate[k], u, v, &xt, &yt)
+				var across, down []tap
+				if tabled {
+					across, down = cols.at(1+k, col), cols.down[k].t[:cols.down[k].n]
+				} else {
+					sep[k].taps(u, v, &xt, &yt)
+					across, down = xt.t[:xt.n], yt.t[:yt.n]
+				}
+				s := sampleAlpha(j.separate[k], across, down)
 				if j.matted && k == j.matteIndex && s > 0 {
 					// ISO 32000-1, 11.6.5.3: c' = m + α(c − m), so c = m + (c' − m)/α.
 					// Filtering c' and α separately and dividing after keeps the
@@ -300,7 +344,7 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 				continue
 			}
 			total = min(total, 1)
-			i := 4 * (y*dst.Width + x)
+			i := 4 * (y*dst.Width + x0 + col)
 			keep := 1 - total
 			dst.Pix[i] = float32(clamp01(r)*total) + float32(dst.Pix[i]*keep)
 			dst.Pix[i+1] = float32(clamp01(g)*total) + float32(dst.Pix[i+1]*keep)
@@ -311,12 +355,11 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 	return nil
 }
 
-// sampleAlpha filters plane, laid on g, at (u, v).
-func sampleAlpha(g *grid, plane *Alpha, u, v float64, xt, yt *axisTaps) float32 {
-	g.taps(u, v, xt, yt)
+// sampleAlpha filters plane with the taps of one device pixel.
+func sampleAlpha(plane *Alpha, across, down []tap) float32 {
 	var s float32
-	for _, ty := range yt.t[:yt.n] {
-		for _, tx := range xt.t[:xt.n] {
+	for _, ty := range down {
+		for _, tx := range across {
 			s += float32(ty.w * tx.w * plane.at(tx.i, ty.i))
 		}
 	}
@@ -334,13 +377,10 @@ func deviceBounds(m geom.Matrix, canvas image.Rectangle) (x0, y0, x1, y1 int) {
 		minX, maxX = min(minX, d.X), max(maxX, d.X)
 		minY, maxY = min(minY, d.Y), max(maxY, d.Y)
 	}
-	// Clamped in floating point first: a corner far off the canvas would
-	// overflow the conversion to int.
-	clampTo := func(v float64, lo, hi int) int {
-		return int(min(max(v, float64(lo)), float64(hi))) - lo
-	}
-	return clampTo(math.Floor(minX), canvas.Min.X, canvas.Max.X), clampTo(math.Floor(minY), canvas.Min.Y, canvas.Max.Y),
-		clampTo(math.Ceil(maxX), canvas.Min.X, canvas.Max.X), clampTo(math.Ceil(maxY), canvas.Min.Y, canvas.Max.Y)
+	minX, minY, maxX, maxY = math.Floor(minX), math.Floor(minY), math.Ceil(maxX), math.Ceil(maxY)
+	at, end := canvas.Min, canvas.Max
+	return numeric.ClampInt(minX, at.X, end.X) - at.X, numeric.ClampInt(minY, at.Y, end.Y) - at.Y,
+		numeric.ClampInt(maxX, at.X, end.X) - at.X, numeric.ClampInt(maxY, at.Y, end.Y) - at.Y
 }
 
 func clamp01(v float32) float32 {

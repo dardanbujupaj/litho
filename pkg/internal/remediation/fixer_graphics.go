@@ -688,6 +688,8 @@ func normalizeHalftone(ctx context.Context, doc *document.Document, htObj ast.Pd
 	return newDict, true
 }
 
+// fixXObjects repairs the XObjects resources names, and those inside them,
+// recursively (see [fixResourcesGraphics]).
 func fixXObjects(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, resources ast.PdfDict, visited map[int]bool, depth int) ([]string, error) {
 	xobjObj, ok := resources["XObject"]
 	if !ok {
@@ -704,147 +706,176 @@ func fixXObjects(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 
 	// Sorted, for the reason given in fixExtGStates.
 	for _, name := range slices.Sorted(maps.Keys(xobjDict)) {
-		entryObj := xobjDict[name]
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		ref, ok := entryObj.(ast.PdfIndirectRef)
+		ref, ok := xobjDict[name].(ast.PdfIndirectRef)
 		if !ok {
 			continue
 		}
-
-		if visited[ref.ObjectNum] {
-			continue
+		landed, err := fixXObject(ctx, alloc, doc, name, ref, visited, depth)
+		if err != nil {
+			return nil, err
 		}
-		visited[ref.ObjectNum] = true
-
-		// Resolve from allocator first, then from document.
-		var xobjStream ast.PdfStream
-		if obj, ok := alloc.Pending()[ref.ObjectNum]; ok {
-			if s, ok := obj.(ast.PdfStream); ok {
-				xobjStream = s
-			}
-		}
-		if xobjStream.Dict == nil {
-			resolved, err := document.ResolveStream(ctx, doc, ref)
-			if err != nil {
-				continue
-			}
-			xobjStream = resolved
-		}
-		if xobjStream.Dict == nil {
-			continue
-		}
-
-		subtype, _ := xobjStream.Dict["Subtype"].(ast.PdfName)
-		modified := false
-		newDict := make(ast.PdfDict, len(xobjStream.Dict))
-		maps.Copy(newDict, xobjStream.Dict)
-		// The repairs to this object, reported once its write lands.
-		var objNotes []string
-
-		if subtype == "Image" {
-			// Remove /Alternates (6.2.8 / 6.2.7.1).
-			if _, ok := newDict["Alternates"]; ok {
-				delete(newDict, "Alternates")
-				modified = true
-				objNotes = append(objNotes, fmt.Sprintf("removed /Alternates from image %s", string(name)))
-			}
-
-			// Remove /OPI: forbidden on image XObjects in every PDF/A part
-			// (ISO 19005-1 §6.2.4, ISO 19005-2/3 §6.2.8, ISO 19005-4 §6.2.7.1).
-			// OPI is pre-press workflow metadata with no rendering effect, so
-			// dropping it preserves the image. The form branch already does this.
-			if _, ok := newDict["OPI"]; ok {
-				delete(newDict, "OPI")
-				modified = true
-				objNotes = append(objNotes, fmt.Sprintf("removed /OPI from image %s", string(name)))
-			}
-
-			// Set /Interpolate to false (6.2.4).
-			if interpObj, ok := newDict["Interpolate"]; ok {
-				if b, ok := interpObj.(ast.PdfBool); ok && bool(b) {
-					newDict["Interpolate"] = ast.PdfBool(false)
-					modified = true
-					objNotes = append(objNotes, fmt.Sprintf("set /Interpolate to false in image %s", string(name)))
-				}
-			}
-
-			// Fix invalid image rendering intent (6.2.6), mirroring the
-			// ExtGState /RI repair above.
-			if intentObj, ok := newDict["Intent"]; ok {
-				if intentName, ok := intentObj.(ast.PdfName); ok && !validRenderingIntents[intentName] {
-					newDict["Intent"] = ast.PdfName("RelativeColorimetric")
-					modified = true
-					objNotes = append(objNotes, fmt.Sprintf("replaced invalid rendering intent %q in image %s", string(intentName), string(name)))
-				}
-			}
-
-			// A soft-mask (/SMask) or explicit-mask (/Mask) image is itself an
-			// image XObject subject to the same repairs, but it is referenced
-			// from the image dict rather than a Resources/XObject tree, so the
-			// page walk never reaches it. veraPDF flags e.g. Interpolate==true on
-			// an SMask (ISO 19005-2 §6.2.4). Recurse by wrapping each mask ref as
-			// a one-entry XObject resource; /Mask may be a colour-key array, which
-			// the indirect-reference assertion skips.
-			for _, key := range []ast.PdfName{"SMask", "Mask"} {
-				maskRef, ok := xobjStream.Dict[key].(ast.PdfIndirectRef)
-				if !ok {
-					continue
-				}
-				maskNotes, err := fixXObjects(ctx, alloc, doc, ast.PdfDict{
-					"XObject": ast.PdfDict{key: maskRef},
-				}, visited, depth)
-				if err != nil {
-					return nil, err
-				}
-				notes = append(notes, maskNotes...)
-			}
-		}
-
-		if subtype == "PS" {
-			// PDF/A-1 §6.2.7 and PDF/A-2+ §6.2.9.3 forbid PostScript XObjects.
-			// Convert to an empty Form XObject so existing Do references still
-			// resolve to a valid no-op.
-			newDict["Subtype"] = ast.PdfName("Form")
-			newDict["FormType"] = ast.PdfInt(1)
-			if _, hasBBox := newDict["BBox"]; !hasBBox {
-				newDict["BBox"] = ast.PdfArray{ast.PdfReal(0), ast.PdfReal(0), ast.PdfReal(1), ast.PdfReal(1)}
-			}
-			for _, k := range []ast.PdfName{"Level1", "PS", "OPI", "Ref"} {
-				delete(newDict, k)
-			}
-			// The body is replaced by an empty one, so the filter chain that
-			// described the PostScript payload no longer applies: an empty
-			// stream still declaring /Filter is one a reader decodes into an
-			// error rather than the intended no-op (ISO 32000-1, 7.3.8.2).
-			for _, k := range []ast.PdfName{"Filter", "DecodeParms"} {
-				delete(newDict, k)
-			}
-			alloc.AllocAt(ref.ObjectNum, ast.NewStream(newDict, nil))
-			notes = append(notes, fmt.Sprintf("replaced PostScript XObject %s with empty Form", string(name)))
-			continue
-		}
-
-		if subtype == "Form" {
-			landed, pending, formModified, err := repairFormDict(ctx, alloc, doc, name, newDict, visited, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			notes = append(notes, landed...)
-			if formModified {
-				modified = true
-				objNotes = append(objNotes, pending...)
-			}
-		}
-
-		if modified && writeXObjectDict(ctx, alloc, doc, name, ref, xobjStream, newDict) {
-			notes = append(notes, objNotes...)
-		}
+		notes = append(notes, landed...)
 	}
 
 	return notes, nil
+}
+
+// imageRepair is an image XObject under repair.
+type imageRepair struct {
+	name   ast.PdfName
+	ref    ast.PdfIndirectRef
+	stream ast.PdfStream
+	// dict is the dictionary the repaired image takes.
+	dict ast.PdfDict
+	// notes describes the repairs dict holds, reported once its write lands.
+	notes []string
+	// masks holds the keys of the mask images left to repair.
+	masks []ast.PdfName
+}
+
+// fixXObject repairs the XObject at ref, which its resources or an image name
+// name, unless visited holds it, and describes the repairs written.
+//
+// A soft-mask (/SMask) or explicit-mask (/Mask) image is itself an image
+// XObject subject to the same repairs, but it is referenced from the image dict
+// rather than a Resources/XObject tree. veraPDF flags e.g. Interpolate==true on
+// an SMask (ISO 19005-2 §6.2.4). Each is repaired before the image that names
+// it is written. A mask can name a mask in turn, and the file sets how many
+// follow one another, so the images under repair are in a list: a goroutine
+// stack that runs out ends the process, which no recover catches.
+func fixXObject(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name ast.PdfName, ref ast.PdfIndirectRef, visited map[int]bool, depth int) ([]string, error) {
+	var notes []string
+	var images []imageRepair
+	for entered := true; entered; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if stream := unvisitedXObject(ctx, alloc, doc, ref, visited); stream.Dict != nil {
+			if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype == "Image" {
+				images = append(images, repairImageDict(name, ref, stream))
+			} else {
+				landed, err := fixOtherXObject(ctx, alloc, doc, name, ref, stream, visited, depth)
+				if err != nil {
+					return nil, err
+				}
+				notes = append(notes, landed...)
+			}
+		}
+
+		entered = false
+		for !entered && len(images) > 0 {
+			image := &images[len(images)-1]
+			if len(image.masks) > 0 {
+				name = image.masks[0]
+				image.masks = image.masks[1:]
+				// /Mask may be a colour-key array, which is no image.
+				ref, entered = image.stream.Dict[name].(ast.PdfIndirectRef)
+				continue
+			}
+			if len(image.notes) > 0 && writeXObjectDict(ctx, alloc, doc, image.name, image.ref, image.stream, image.dict) {
+				notes = append(notes, image.notes...)
+			}
+			images = images[:len(images)-1]
+		}
+	}
+	return notes, nil
+}
+
+// unvisitedXObject marks the XObject at ref visited and returns it, from the
+// allocator first, then from the document. It returns no dictionary for one
+// visited before and for what is no stream.
+func unvisitedXObject(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, ref ast.PdfIndirectRef, visited map[int]bool) ast.PdfStream {
+	if visited[ref.ObjectNum] {
+		return ast.PdfStream{}
+	}
+	visited[ref.ObjectNum] = true
+	if s, ok := alloc.Pending()[ref.ObjectNum].(ast.PdfStream); ok && s.Dict != nil {
+		return s
+	}
+	s, err := document.ResolveStream(ctx, doc, ref)
+	if err != nil {
+		return ast.PdfStream{}
+	}
+	return s
+}
+
+// repairImageDict returns the repair of the image stream at ref, whose masks
+// are left to repair.
+func repairImageDict(name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStream) imageRepair {
+	image := imageRepair{name: name, ref: ref, stream: stream, dict: maps.Clone(stream.Dict), masks: []ast.PdfName{"SMask", "Mask"}}
+
+	// Remove /Alternates (6.2.8 / 6.2.7.1).
+	if _, ok := image.dict["Alternates"]; ok {
+		delete(image.dict, "Alternates")
+		image.notes = append(image.notes, fmt.Sprintf("removed /Alternates from image %s", string(image.name)))
+	}
+
+	// Remove /OPI: forbidden on image XObjects in every PDF/A part
+	// (ISO 19005-1 §6.2.4, ISO 19005-2/3 §6.2.8, ISO 19005-4 §6.2.7.1).
+	// OPI is pre-press workflow metadata with no rendering effect, so
+	// dropping it preserves the image. The form branch already does this.
+	if _, ok := image.dict["OPI"]; ok {
+		delete(image.dict, "OPI")
+		image.notes = append(image.notes, fmt.Sprintf("removed /OPI from image %s", string(image.name)))
+	}
+
+	// Set /Interpolate to false (6.2.4).
+	if interpObj, ok := image.dict["Interpolate"]; ok {
+		if b, ok := interpObj.(ast.PdfBool); ok && bool(b) {
+			image.dict["Interpolate"] = ast.PdfBool(false)
+			image.notes = append(image.notes, fmt.Sprintf("set /Interpolate to false in image %s", string(image.name)))
+		}
+	}
+
+	// Fix invalid image rendering intent (6.2.6), mirroring the
+	// ExtGState /RI repair above.
+	if intentObj, ok := image.dict["Intent"]; ok {
+		if intentName, ok := intentObj.(ast.PdfName); ok && !validRenderingIntents[intentName] {
+			image.dict["Intent"] = ast.PdfName("RelativeColorimetric")
+			image.notes = append(image.notes, fmt.Sprintf("replaced invalid rendering intent %q in image %s", string(intentName), string(image.name)))
+		}
+	}
+	return image
+}
+
+// fixOtherXObject repairs the XObject stream at ref, which is no image, and
+// describes the repairs written.
+func fixOtherXObject(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name ast.PdfName, ref ast.PdfIndirectRef, stream ast.PdfStream, visited map[int]bool, depth int) ([]string, error) {
+	newDict := maps.Clone(stream.Dict)
+	switch subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype {
+	case "PS":
+		// PDF/A-1 §6.2.7 and PDF/A-2+ §6.2.9.3 forbid PostScript XObjects.
+		// Convert to an empty Form XObject so existing Do references still
+		// resolve to a valid no-op.
+		newDict["Subtype"] = ast.PdfName("Form")
+		newDict["FormType"] = ast.PdfInt(1)
+		if _, hasBBox := newDict["BBox"]; !hasBBox {
+			newDict["BBox"] = ast.PdfArray{ast.PdfReal(0), ast.PdfReal(0), ast.PdfReal(1), ast.PdfReal(1)}
+		}
+		for _, k := range []ast.PdfName{"Level1", "PS", "OPI", "Ref"} {
+			delete(newDict, k)
+		}
+		// The body is replaced by an empty one, so the filter chain that
+		// described the PostScript payload no longer applies: an empty
+		// stream still declaring /Filter is one a reader decodes into an
+		// error rather than the intended no-op (ISO 32000-1, 7.3.8.2).
+		for _, k := range []ast.PdfName{"Filter", "DecodeParms"} {
+			delete(newDict, k)
+		}
+		alloc.AllocAt(ref.ObjectNum, ast.NewStream(newDict, nil))
+		return []string{fmt.Sprintf("replaced PostScript XObject %s with empty Form", string(name))}, nil
+
+	case "Form":
+		landed, pending, modified, err := repairFormDict(ctx, alloc, doc, name, newDict, visited, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		if modified && writeXObjectDict(ctx, alloc, doc, name, ref, stream, newDict) {
+			landed = append(landed, pending...)
+		}
+		return landed, nil
+	}
+	return nil, nil
 }
 
 // repairFormDict removes from work, the working copy of the dictionary of the
