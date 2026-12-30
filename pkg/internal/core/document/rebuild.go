@@ -136,13 +136,16 @@ type rebuildScan struct {
 	headers []int64
 	// trailers holds the offset just past every "trailer" keyword.
 	trailers []int64
-	// eofs holds the offset of every "%%EOF" marker.
+	// eofs holds the offset just past every "%%EOF" marker.
 	eofs []int64
+	// blanks holds where the white space before a header starts, by the offset
+	// of the header, for those [Document.headerPointedAt] looked at.
+	blanks map[int64]int64
 }
 
 // scanForRebuild reads the whole file once for a rebuild.
 func (d *Document) scanForRebuild(ctx context.Context) (*rebuildScan, error) {
-	found := &rebuildScan{entries: make(map[int]xref.XRefEntry)}
+	found := &rebuildScan{entries: make(map[int]xref.XRefEntry), blanks: make(map[int64]int64)}
 	err := scanFile(ctx, d.r, d.size, func(c scanChunk) int {
 		found.trailers = appendKeywordEnds(found.trailers, c, trailerKeyword)
 		found.eofs = appendKeywordEnds(found.eofs, c, eofKeyword)
@@ -345,8 +348,12 @@ func (d *Document) recoverTrailer(ctx context.Context, found *rebuildScan) (ast.
 // trailerViaStartXRef tries the startxref pointer before each %%EOF marker
 // eofs lists the end of, last first, and returns the first trailer one leads to:
 // the dictionary of a cross-reference stream, or the one that follows a table.
-// It returns nil when none does. tried holds the offsets already parsed, which
-// it neither parses again nor returns.
+// It returns nil when none does.
+//
+// A pointer counts for the object header or the trailer keyword it leads to, and
+// tried holds the offsets of those already parsed, which it neither parses
+// again nor returns. What two of them start does not overlap, so any number of
+// pointers parses each once.
 func (d *Document) trailerViaStartXRef(ctx context.Context, found *rebuildScan, eofs []int64, tried map[int64]struct{}) ast.PdfDict {
 	for _, end := range slices.Backward(eofs) {
 		if ctx.Err() != nil {
@@ -362,6 +369,8 @@ func (d *Document) trailerViaStartXRef(ctx context.Context, found *rebuildScan, 
 				continue
 			}
 			at = found.trailers[i]
+		} else if at, ok = d.headerPointedAt(ctx, found, at); !ok {
+			continue
 		}
 		if _, seen := tried[at]; seen {
 			continue
@@ -379,6 +388,48 @@ func (d *Document) trailerViaStartXRef(ctx context.Context, found *rebuildScan, 
 		}
 	}
 	return nil
+}
+
+// headerPointedAt returns the offset of the object header at offset, or behind
+// the white space there, and false when anything else stands before the next
+// header of the file. It measures the white space before a header once.
+//
+// # Corpus evidence
+//
+//   - pdfjs bug1770750.pdf: the startxref offset is that of the line end
+//     before a cross-reference stream.
+func (d *Document) headerPointedAt(ctx context.Context, found *rebuildScan, offset int64) (int64, bool) {
+	i, _ := slices.BinarySearch(found.headers, offset)
+	if i == len(found.headers) {
+		return 0, false
+	}
+	header := found.headers[i]
+	blank, known := found.blanks[header]
+	if !known {
+		blank = d.blankRunStart(ctx, header)
+		found.blanks[header] = blank
+	}
+	return header, offset >= blank
+}
+
+// blankRunStart returns where the run of white space that ends at end starts, or
+// where the bytes before it do not read or ctx is done.
+func (d *Document) blankRunStart(ctx context.Context, end int64) int64 {
+	var buf [512]byte
+	for end > 0 && ctx.Err() == nil {
+		b := buf[:min(end, int64(len(buf)))]
+		if n, err := d.r.ReadAt(b, end-int64(len(b))); n < len(b) {
+			d.Logger.Debug("reading before an object header", slog.Int64("offset", end), slog.Any("err", err))
+			return end
+		}
+		for i := len(b); i > 0; i-- {
+			if !lexer.IsWhitespace(b[i-1]) {
+				return end - int64(len(b)-i)
+			}
+		}
+		end -= int64(len(b))
+	}
+	return end
 }
 
 // pointedXRef returns the offset the startxref keyword before the %%EOF marker

@@ -176,6 +176,10 @@ func TestRebuild_FindsTheTrailerPastALongTable(t *testing.T) {
 			objects + "9 0 obj\n<< /Type /XRef /Mark 3 >>\nstream\nendstream\nendobj\n" + pointer + strings.Repeat("%", 2*recoveryTailBytes),
 			3,
 		},
+		"stream behind white space": {
+			objects + strings.Repeat(" ", 2000) + "9 0 obj\n<< /Type /XRef /Mark 4 >>\nstream\nendstream\nendobj\n" + pointer,
+			4,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -211,6 +215,59 @@ func TestRebuild_ReadsEachTrailerOnce(t *testing.T) {
 	}
 	if data.bytes > 20*int64(b.Len()) {
 		t.Errorf("the rebuild read %d bytes of a file of %d", data.bytes, b.Len())
+	}
+}
+
+// TestRebuild_ReadsWhatPointersShareOnce asserts that startxref pointers to as
+// many bytes of one object, of the white space before it or of what precedes
+// that, and pointers to one table, read the file a bounded number of times, and
+// that a cancelled context reads nothing for them.
+func TestRebuild_ReadsWhatPointersShareOnce(t *testing.T) {
+	t.Parallel()
+
+	const (
+		pointers = 1000
+		filler   = 200_000
+	)
+	for name, body := range map[string]string{
+		"inside an object":      "1 0 obj\n" + strings.Repeat("(", pointers) + strings.Repeat("1 ", filler/2),
+		"white space before it": "%" + strings.Repeat(" ", filler) + "\n1 0 obj\n[" + strings.Repeat("1 ", filler/2),
+		"before white space":    strings.Repeat("x", pointers) + strings.Repeat(" ", filler) + "1 0 obj\n[",
+		"one table": "1 0 obj\n<<>>\nendobj" + strings.Repeat(" ", pointers) + "xref\n0 0\ntrailer\n[" +
+			strings.Repeat("1 ", filler/2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var b strings.Builder
+			b.WriteString("%PDF-1.4\n" + body + "\n")
+			start := len("%PDF-1.4\n")
+			if name == "one table" {
+				start = strings.Index(b.String(), " xref") - pointers + 10
+			}
+			for i := range pointers {
+				fmt.Fprintf(&b, "startxref %d\n%%%%EOF\n", start+i)
+			}
+			data := &countingReader{ReaderAt: strings.NewReader(b.String())}
+			doc := &Document{r: data, size: int64(b.Len()), Logger: NopLogger()}
+			if err := doc.rebuildXRef(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if data.bytes > 10*int64(b.Len()) {
+				t.Errorf("the rebuild read %d bytes of a file of %d", data.bytes, b.Len())
+			}
+
+			found, err := doc.scanForRebuild(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			data.bytes = 0
+			doc.trailerViaStartXRef(ctx, found, found.eofs, make(map[int64]struct{}))
+			if data.bytes != 0 {
+				t.Errorf("a cancelled context read %d bytes", data.bytes)
+			}
+		})
 	}
 }
 
