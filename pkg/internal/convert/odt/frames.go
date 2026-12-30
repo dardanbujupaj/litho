@@ -455,9 +455,8 @@ func (b *builder) frameBox(g frameGeom) *css.Style {
 // draw:fill none included, in the page's background. A picture's frame
 // keeps no fill. ODF 1.3, Part 3,
 // 20.175 and 20.106 leave such a frame transparent; the fill is Writer's.
-// A gradient, hatch or bitmap fill, which litho does not paint on a
-// frame, keeps no page colour under it, nor does a page filled with
-// one, which the frame shows through.
+// A gradient, hatch or bitmap fill keeps no page colour under it, nor does
+// a page filled with one, which the frame shows through.
 //
 // # Corpus evidence
 //

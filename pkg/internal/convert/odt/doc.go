@@ -67,10 +67,10 @@
 // # Single page
 //
 // office.Options.SinglePage lays the document out on one page as tall as
-// its content, at most office.Options.FittedPageLimit, past the 14,400
-// points of ISO 32000-1, Annex C.2 when the content is taller, the content
-// past it left out
-// with a warning: the first page's width, side and top margins, and the
+// its content, past the 14,400 points of ISO 32000-1, Annex C.2 when the
+// content is taller, and fails with office.SinglePageTooLarge when it passes
+// office.Options.FittedPageLimit: the first page's width, side and top
+// margins, and the
 // bottom margin of the master page a page after the first of the last
 // master page use shows. No break ends the page; the columns of every
 // page layout and section balance; a master page of another width lays
@@ -83,9 +83,9 @@
 //
 // # What is not
 //
-// WMF, EMF and SVM pictures, the tables of drawing shapes, other custom
-// shape geometries and comments are not drawn, each with a warning where
-// the document holds one. A drop cap in vertical text keeps its
+// SVM pictures, the custom shape geometries the shape engine does not know,
+// 3D scenes and embedded objects without a replacement picture are not
+// drawn, each with a warning where the document holds one. A drop cap in vertical text keeps its
 // letters in line, with a warning. Line numbers are drawn left or
 // right of the body's lines; the lines of text frames are not counted, nor
 // a separator printed between numbers. Ruby
