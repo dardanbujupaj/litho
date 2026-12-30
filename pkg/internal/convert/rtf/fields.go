@@ -15,6 +15,8 @@ type field struct {
 	// code is set while its instructions are read, result once its result
 	// started.
 	code, result bool
+	// shown is set once the result holds text.
+	shown bool
 	// text is the start of the instructions.
 	text string
 }
@@ -25,10 +27,11 @@ const maxSymbolCode = 256
 
 // symbolField returns the character a SYMBOL field stands for (17.16.5.64
 // SYMBOL), nil for another field: Word draws it from the instructions, and
-// the field states no result.
+// the field states no result. It is nil too where a result shows text, which
+// stands for the character.
 func (r *reader) symbolField(f *field) *ooxml.Element {
 	args := strings.Fields(f.text)
-	if len(args) < 2 || !strings.EqualFold(args[0], "SYMBOL") {
+	if f.shown || len(args) < 2 || !strings.EqualFold(args[0], "SYMBOL") {
 		return nil
 	}
 	code, err := strconv.ParseUint(args[1], 0, 16)

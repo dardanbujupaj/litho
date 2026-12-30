@@ -97,9 +97,12 @@ func (r *reader) finish(after bool) {
 // addText adds text to the open paragraph. A tab and a line's end, which a
 // source may write as \'09, \'0d and \'0a, are what \tab and \par are.
 func (r *reader) addText(s string) {
-	if n := len(r.fields); n > 0 && r.fields[n-1].code {
-		if f := r.fields[n-1]; len(f.text)+len(s) <= maxSymbolCode {
+	if n := len(r.fields); n > 0 {
+		switch f := r.fields[n-1]; {
+		case f.code && len(f.text)+len(s) <= maxSymbolCode:
 			f.text += s
+		case f.result && strings.TrimSpace(s) != "":
+			f.shown = true
 		}
 	}
 	for s != "" {
