@@ -150,7 +150,7 @@ func TestPicturesGiveWay(t *testing.T) {
 	kept := func(n int) bool {
 		key := pictureKey{}
 		key.ref.ObjectNum = n
-		_, ok := r.pictures.get(key)
+		_, ok := r.pictures.Get(key)
 		return ok
 	}
 	keep := func(n, samples int) {
@@ -169,15 +169,15 @@ func TestPicturesGiveWay(t *testing.T) {
 		t.Fatal("the picture used longest ago did not make room")
 	}
 	release, err := r.reserve(budget - 6000/canvasPixelBytes)
-	if err != nil || kept(2) || !kept(4) || r.pictures.held != 5000 {
-		t.Fatalf("a raster left %d bytes of pictures, %v, want the one it leaves room for", r.pictures.held, err)
+	if err != nil || kept(2) || !kept(4) || r.pictures.Held() != 5000 {
+		t.Fatalf("a raster left %d bytes of pictures, %v, want the one it leaves room for", r.pictures.Held(), err)
 	}
 	keep(5, 7000)
 	if kept(5) {
 		t.Error("a picture took the room of a raster")
 	}
 	release()
-	if _, err := r.reserve(budget); err != nil || r.pictures.held != 0 {
-		t.Errorf("a raster of the whole budget left %d bytes of pictures, %v", r.pictures.held, err)
+	if _, err := r.reserve(budget); err != nil || r.pictures.Held() != 0 {
+		t.Errorf("a raster of the whole budget left %d bytes of pictures, %v", r.pictures.Held(), err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/imgpaint"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -75,7 +76,7 @@ const pictureEntryBytes = 1 << 10
 // back as they need it ([renderer.reserve]): no raster is refused or made coarser
 // for a picture.
 type pictureCache struct {
-	recent[pictureKey, *picture]
+	recent.Cache[pictureKey, *picture]
 	// painted holds the images painted so far. One is kept from its second
 	// painting on: most are painted once, and keeping them would hold every
 	// image of the page.
@@ -105,8 +106,7 @@ func (r *renderer) keepPicture(key pictureKey, p *picture) {
 	}
 	room := min(r.pictures.limit, (r.budget-r.offscreen.live)*canvasPixelBytes)
 	if n := p.bytes(); n <= room {
-		r.pictures.put(key, p, n)
-		r.pictures.shrink(room, 1)
+		r.pictures.Put(key, p, n, room)
 	}
 }
 
@@ -151,7 +151,7 @@ func (r *renderer) maskPicture(name ast.PdfName, ref ast.PdfIndirectRef, stream 
 	if r.pastPixels(stream.Dict, limits.WithDefaults(r.doc.Limits()).MaxImagePixels) {
 		key.cols, key.rows = cols, rows
 	}
-	if p, ok := r.pictures.get(key); ok {
+	if p, ok := r.pictures.Get(key); ok {
 		r.work.spent += p.work
 		return p.masks.Mask, nil
 	}

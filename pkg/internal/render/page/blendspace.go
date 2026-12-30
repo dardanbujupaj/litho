@@ -14,8 +14,10 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/function"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
 	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
@@ -26,12 +28,14 @@ import (
 // flat-coloured page all fit.
 const fromRGBMemoBits = 12
 
-// maxBlendSpaces bounds the blending colour spaces, the tint transforms and
-// the [renderer.readsAlike] answers one render keeps. Anti-DoS guard, not
-// spec-mandated: a page names a handful of group spaces and spot colours, and
-// past the bound a space, a transform or an answer is worked out again on
-// each use.
-const maxBlendSpaces = 1024
+// blendConverterBytes is what a [blendConverter] holds beside its links: the 20
+// bytes a slot of its table takes.
+const blendConverterBytes = 20 << fromRGBMemoBits
+
+// maxAlikeAnswers bounds the [renderer.readsAlike] answers one render keeps.
+// Anti-DoS guard, not spec-mandated: a page names a handful of colour spaces, and
+// past the bound an answer is worked out again on each use.
+const maxAlikeAnswers = 1024
 
 // blendConverter connects a grey or CMYK blending colour space with sRGB.
 // To sRGB it reads the space as [colorconv] reads a colour in it, so a
@@ -120,6 +124,17 @@ func (c *blendConverter) FromRGBUncompensated(rgb [3]float32) blend.Components {
 	return c.convert(c.off, rgb, uncompensatedKey)
 }
 
+// size returns about how many bytes c holds beside its converter to sRGB: its
+// table of colours, and its links, whose tables unpack each byte of the profile
+// to 8 at most.
+func (c *blendConverter) size() int64 {
+	n := int64(blendConverterBytes)
+	if c.dst != nil {
+		n += 8 * c.dst.Size()
+	}
+	return n
+}
+
 // convert converts rgb through link, remembering the result under a key with
 // the bits of tag set.
 func (c *blendConverter) convert(link *icc.Link, rgb [3]float32, tag uint32) blend.Components {
@@ -179,7 +194,7 @@ func (r *renderer) groupSpace(cs ast.PdfObject, resources ast.PdfDict) *blend.Sp
 		// from the alternate named on its own.
 		key = resolved.String()
 	}
-	if sp, ok := r.spaces[key]; ok {
+	if sp, ok := r.spaces.Get(key); ok {
 		return sp
 	}
 	to, err := colorconv.ForObject(r.ctx, r.doc, cs, resources, colorconv.Options{Page: r.page.Dict, Cache: r.colorCache})
@@ -189,10 +204,11 @@ func (r *renderer) groupSpace(cs ast.PdfObject, resources ast.PdfDict) *blend.Sp
 	}
 	conv := &blendConverter{kind: kind, to: to, formula: blend.NewSpace(kind, key, nil)}
 	conv.link, conv.src, conv.dst = r.linkFromRGB(read, kind)
-	sp := blend.NewSpace(kind, key, conv)
-	if len(r.spaces) < maxBlendSpaces {
-		r.spaces[key] = sp
+	if conv.dst != nil {
+		r.work.pixels(conv.dst.Size()/8, costFill)
 	}
+	sp := blend.NewSpace(kind, key, conv)
+	r.spaces.Put(key, sp, int64(len(key))+conv.size(), r.colorCache.Limit)
 	return sp
 }
 
@@ -535,7 +551,7 @@ const maxAlikeComponents = 4
 // intent and under relative colorimetric, sampled at [alikeSteps] values per
 // component. A space it cannot read, or of more than [maxAlikeComponents],
 // reports false. Answers are kept per render by the space's definition and the
-// intent, up to [maxBlendSpaces].
+// intent, up to [maxAlikeAnswers].
 func (r *renderer) readsAlike(s *scope, space graphics.ColorSpace, intent icc.Intent) bool {
 	key := fmt.Sprintf("%s|%v|%d", space.Family, space.Object, intent)
 	if v, ok := r.alike[key]; ok {
@@ -545,7 +561,7 @@ func (r *renderer) readsAlike(s *scope, space graphics.ColorSpace, intent icc.In
 	if r.alike == nil {
 		r.alike = make(map[string]bool)
 	}
-	if len(r.alike) < maxBlendSpaces {
+	if len(r.alike) < maxAlikeAnswers {
 		r.alike[key] = alike
 	}
 	return alike
@@ -658,7 +674,7 @@ func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream,
 		return nil
 	}
 	key.inks = sp.Kind().Channels()
-	if p, ok := r.pictures.get(key); ok {
+	if p, ok := r.pictures.Get(key); ok {
 		return p.planes
 	}
 	planes := r.nativePlanes(s, name, stream, key.inks, width, height)
@@ -763,15 +779,18 @@ func (r *renderer) tintIn(c graphics.Color, family string, n int) (blend.Compone
 		return blend.Components{}, false
 	}
 	key := arr.String()
-	fn, ok := r.tints[key]
+	fn, ok := r.tints.Get(key)
 	if !ok {
 		fn, err = function.New(r.ctx, r.doc, arr[3])
 		if err != nil || fn.Outputs() != n {
 			fn = nil
 		}
-		if len(r.tints) < maxBlendSpaces {
-			r.tints[key] = fn
+		n := int64(len(key)) + colorEntryBytes
+		if fn != nil {
+			n += fn.Size()
+			r.work.pixels(fn.Size()/8, costFill)
 		}
+		r.tints.Put(key, fn, n, r.colorCache.Limit)
 	}
 	if fn == nil {
 		return blend.Components{}, false
@@ -846,15 +865,18 @@ func (r *renderer) pageSpace(cs ast.PdfObject, resources ast.PdfDict, force bool
 // group blends in sRGB. Only the page's resources are scanned: the page group
 // is not drawn.
 func PageBlendSpace(ctx context.Context, doc *document.Document, pg *document.Page) ast.PdfObject {
+	spent := newWork(maxRenderOperators, limits.WithDefaults(doc.Limits()).MaxRenderPixels)
 	r := &renderer{
 		ctx:         ctx,
 		doc:         doc,
 		page:        pg,
+		work:        spent,
 		report:      &Report{},
 		normalForms: make(map[int]bool),
 		opaqueForms: make(map[int]bool),
-		spaces:      make(map[string]*blend.Space),
-		colorCache:  &colorconv.Cache{},
+		spaces:      &recent.Cache[string, *blend.Space]{},
+		tints:       &recent.Cache[string, *function.Function]{},
+		colorCache:  newColorCache(doc.Limits(), spent),
 	}
 	_, cs, _ := r.groupAttrs(pg.Dict)
 	if r.pageSpace(cs, pg.DrawResources, false) == nil {

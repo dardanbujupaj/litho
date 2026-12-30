@@ -1,7 +1,9 @@
 package colorconv
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -12,6 +14,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	"github.com/gotenberg/litho/pkg/internal/graphics/image"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 )
 
 // Converter converts the components of a colour in one colour space to sRGB
@@ -99,30 +103,38 @@ func ForObject(ctx context.Context, doc *document.Document, obj ast.PdfObject, r
 	intent := icc.ParseIntent(opts.Intent).WithBPC(bpc)
 	// On the stack: a cache hit, one per painted glyph, then allocates nothing for
 	// a space written as a name or a reference.
-	var buf [keyBufBytes]byte
-	key, cacheable := cacheKey(ctx, doc, buf[:0], obj, resources, intent)
-	if cacheable && opts.Cache != nil {
+	var buf [maxWrittenKey]byte
+	var key []byte
+	if opts.Cache != nil {
+		key = cacheKey(ctx, doc, buf[:0], obj, resources, intent)
 		if e, ok := opts.Cache.get(key); ok {
 			return e.conv, e.err
 		}
 	}
-	conv, err := build(ctx, doc, obj, resources, opts.Page, intent)
-	if cacheable && opts.Cache != nil && ctx.Err() == nil {
-		opts.Cache.put(key, cacheEntry{conv: conv, err: err})
+	conv, size, err := build(ctx, doc, obj, resources, opts.Page, intent)
+	if opts.Cache == nil {
+		return conv, err
+	}
+	if opts.Cache.Built != nil {
+		opts.Cache.Built(size)
+	}
+	if ctx.Err() == nil {
+		opts.Cache.put(key, cacheEntry{conv: conv, err: err}, size)
 	}
 	return conv, err
 }
 
-// build reads the space through the image decoder's colour reading.
-func build(ctx context.Context, doc *document.Document, obj ast.PdfObject, resources, page ast.PdfDict, intent icc.Intent) (Converter, error) {
+// build reads the space through the image decoder's colour reading, and returns
+// with the converter about how many bytes it holds beside its table of colours.
+func build(ctx context.Context, doc *document.Document, obj ast.PdfObject, resources, page ast.PdfDict, intent icc.Intent) (Converter, int64, error) {
 	sc, err := image.NewSampleColor(ctx, doc, obj, resources, page, intent)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if sc.PaintsNothing() {
-		return nil, ErrPaintsNothing
+		return nil, 0, ErrPaintsNothing
 	}
-	return newConverter(doc.Logger, sc), nil
+	return newConverter(doc.Logger, sc), sc.Size(), nil
 }
 
 // isPattern reports a Pattern space, named or as an array.
@@ -150,6 +162,10 @@ func isPattern(ctx context.Context, doc *document.Document, obj ast.PdfObject) b
 // costs a million conversions and no memory, while the few hundred colours
 // of a real page all fit.
 const memoBits = 12
+
+// memoBytes is what the table takes, a slot and its key: a [Cache] counts it for
+// each space, though one that converts no colour never makes it.
+const memoBytes = (32 + 8) << memoBits
 
 // memoSlot is one remembered colour: the quantised samples and their sRGB.
 type memoSlot struct {
@@ -207,27 +223,29 @@ func (c *converter) RGB(components []float64) (r, g, b float32) {
 	return slot.r, slot.g, slot.b
 }
 
-// maxCachedSpaces bounds the converters a [Cache] keeps. Anti-DoS guard, not
-// spec-mandated: a real page selects a handful of colour spaces, and past the
-// bound a space is simply read again on each selection.
-const maxCachedSpaces = 1024
+// DefaultCacheBytes is the [Cache.Limit] of a cache that sets none, a quarter of
+// the default [models.Limits.MaxStreamBytes].
+const DefaultCacheBytes = limits.DefaultMaxStreamBytes / 4
 
-// maxKeyBytes bounds the key a [Cache] stores a space under. Anti-DoS guard,
-// not spec-mandated: a key spells out the space's definition, which for an
-// inline RGB colour table runs to 768 bytes, and a space whose key would pass
-// the bound is not cached rather than stored at any size.
-const maxKeyBytes = 4096
-
-// keyBufBytes holds the key of a space named by a reference or a short array,
-// with three default spaces. A longer key grows on the heap.
-const keyBufBytes = 128
+// entryBytes is what a kept space counts besides its converter: its key and the
+// cache's own bookkeeping.
+const entryBytes = 1 << 10
 
 // Cache keeps the converters [For] and [ForObject] build, failures included,
 // for one page. The zero value is ready to use, and a Cache is safe for
 // concurrent use.
 type Cache struct {
-	mu sync.Mutex
-	m  map[string]cacheEntry
+	// Limit is about how many bytes the converters kept hold in all, 0 for
+	// [DefaultCacheBytes]. Those used longest ago give way, and are built again at
+	// their next use, which costs time, never another colour.
+	Limit int64
+	// Built, when not nil, is told about how many bytes each space the cache does
+	// not hold was read from, so that its caller counts reading spaces that take
+	// each other's place.
+	Built func(bytes int64)
+
+	mu     sync.Mutex
+	recent recent.Cache[string, cacheEntry]
 }
 
 type cacheEntry struct {
@@ -238,26 +256,32 @@ type cacheEntry struct {
 func (c *Cache) get(key []byte) (cacheEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.m[string(key)]
-	return e, ok
+	return recent.GetWritten(&c.recent, key)
 }
 
-func (c *Cache) put(key []byte, e cacheEntry) {
+// put keeps e, which holds size bytes, under key, unless another call kept the
+// same space meanwhile.
+func (c *Cache) put(key []byte, e cacheEntry, size int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.m == nil {
-		c.m = make(map[string]cacheEntry)
+	if _, ok := recent.GetWritten(&c.recent, key); ok {
+		return
 	}
-	if len(c.m) < maxCachedSpaces {
-		c.m[string(key)] = e
-	}
+	c.recent.Put(string(key), e, entryBytes+memoBytes+size, cmp.Or(c.Limit, DefaultCacheBytes))
 }
+
+// maxWrittenKey is the longest key a space is kept under as [cacheKey] writes it:
+// that of a space named by a reference or a short array, with three default
+// spaces, fits. A longer one, as that of a space written out with its colour
+// table, is kept under its SHA-256 digest.
+const maxWrittenKey = 128
 
 // cacheKey appends to key what a conversion depends on: the intent, with the
 // black point compensation choice it carries, the space as written, and the
 // default colour spaces of the resources, which may stand in for the space or
-// its base. It reports false when the key passes [maxKeyBytes].
-func cacheKey(ctx context.Context, doc *document.Document, key []byte, obj ast.PdfObject, resources ast.PdfDict, intent icc.Intent) ([]byte, bool) {
+// its base. It returns the digest of what passes [maxWrittenKey], after a byte no
+// intent begins with.
+func cacheKey(ctx context.Context, doc *document.Document, key []byte, obj ast.PdfObject, resources ast.PdfDict, intent icc.Intent) []byte {
 	key = strconv.AppendInt(key, int64(intent), 10)
 	key = appendSpace(append(key, '|'), obj)
 	if resources != nil {
@@ -271,7 +295,11 @@ func cacheKey(ctx context.Context, doc *document.Document, key []byte, obj ast.P
 			}
 		}
 	}
-	return key, len(key) <= maxKeyBytes
+	if len(key) > maxWrittenKey {
+		digest := sha256.Sum256(key)
+		return append(append(key[:0], '#'), digest[:]...)
+	}
+	return key
 }
 
 // appendSpace appends obj.String(), or <nil> for a nil obj. It names the two

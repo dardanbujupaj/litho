@@ -387,7 +387,7 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 		maxPixels = min(maxPixels, r.imagePixels)
 	}
 	key, spaces := r.pictureKey(s, ref, dict, cols, rows, maxPixels)
-	pic, kept := r.pictures.get(key)
+	pic, kept := r.pictures.Get(key)
 	before := r.work.spent
 	if kept {
 		r.work.spent += pic.work

@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/render/raster"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 	"github.com/gotenberg/litho/pkg/internal/render/shade"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 	"github.com/gotenberg/litho/pkg/models"
@@ -121,7 +122,7 @@ func (c compiledShading) size() int64 {
 // shadingCache keeps the shadings one render used last, and the errors of those
 // that do not compile, limit bytes of them in all or the last one alone.
 type shadingCache struct {
-	recent[shadingKey, compiledShading]
+	recent.Cache[shadingKey, compiledShading]
 	limit int64
 }
 
@@ -132,8 +133,7 @@ func newShadingCache(limit int64) *shadingCache {
 // put keeps sh, which the cache does not hold, under key in place of those used
 // longest ago.
 func (c *shadingCache) put(key shadingKey, sh compiledShading) {
-	c.recent.put(key, sh, sh.size())
-	c.shrink(c.limit, 1)
+	c.Put(key, sh, sh.size(), c.limit)
 }
 
 // compileShading compiles the shading obj, pattern being the shading pattern that
@@ -149,7 +149,7 @@ func (r *renderer) compileShading(obj, pattern ast.PdfObject) (*shade.Shading, e
 		key = shadingKey{ref: ref, pattern: true}
 	}
 	if kept {
-		if c, ok := r.shadings.get(key); ok {
+		if c, ok := r.shadings.Get(key); ok {
 			return c.shading, c.err
 		}
 	}

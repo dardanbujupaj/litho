@@ -406,7 +406,7 @@ func (r *renderer) reserve(n int64) (func(), error) {
 		return nil, pastRenderPixels(fmt.Errorf("offscreen rasters of %d pixels, more than %d", r.offscreen.live+n, r.budget))
 	}
 	r.offscreen.live += n
-	r.pictures.shrink((r.budget-r.offscreen.live)*canvasPixelBytes, 0)
+	r.pictures.Shrink((r.budget - r.offscreen.live) * canvasPixelBytes)
 	r.work.pixels(n, costClear)
 	return func() { r.offscreen.live -= n }, nil
 }

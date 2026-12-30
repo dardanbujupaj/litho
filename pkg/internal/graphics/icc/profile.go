@@ -32,6 +32,16 @@ type Profile struct {
 	sides *sides
 }
 
+// Size returns how many bytes the tags of the profile take, a value two tags
+// share counted for each.
+func (p *Profile) Size() int64 {
+	var n int64
+	for _, data := range p.tags {
+		n += int64(len(data))
+	}
+	return n
+}
+
 // iccMAXVersion is the first major version that is not ICC.1: version 5 is
 // ICC.2 (iccMAX, ISO 20677-1), a different profile format whose processing
 // elements and tag types an ICC.1 engine does not read.

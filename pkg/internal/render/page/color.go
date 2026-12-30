@@ -7,8 +7,31 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
+	"github.com/gotenberg/litho/pkg/models"
 )
+
+// colorCacheShare divides the stream budget into the bytes of the colour
+// converters one render keeps, and as much again of its blending colour spaces and
+// of its tint transforms: 64 MiB each under the default. Anti-DoS guard, not
+// spec-mandated: a sampled tint transform or a profile that compresses well holds
+// megabytes, and a page names any number of them. The ones used longest ago are
+// read again at their next use. A quarter, as compiled shadings have
+// ([limits.MaxShadingCacheBytes]), keeps five hundred converters.
+const colorCacheShare = 4
+
+// colorEntryBytes is what a kept tint transform counts besides what it holds.
+const colorEntryBytes = 1 << 10
+
+// newColorCache returns the cache of a render's colour converters within l,
+// which counts the spaces it reads in w.
+func newColorCache(l models.Limits, w *work) *colorconv.Cache {
+	return &colorconv.Cache{
+		Limit: limits.WithDefaults(l).MaxStreamBytes / colorCacheShare,
+		Built: func(bytes int64) { w.pixels(bytes/8, costFill) },
+	}
+}
 
 // fallbackConverter paints black, the initial colour of the graphics state
 // (ISO 32000-1, 8.4.1, Table 52), a colour whose space cannot be converted:

@@ -17,9 +17,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/render/annot"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
-	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/glyph"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -492,6 +492,7 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	}
 	m := graphics.NewMachine([4]float64{})
 	m.Doc = doc
+	spent := newWork(cmp.Or(opts.operators, maxRenderOperators), budget)
 	r := &renderer{
 		ctx:         ctx,
 		doc:         doc,
@@ -508,16 +509,16 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		clips:       []*clip{newClip(g.Width, g.Height)},
 		edition:     blend.EditionFor(doc.Version),
 		offscreen:   &offscreen{},
-		work:        newWork(cmp.Or(opts.operators, maxRenderOperators), budget),
+		work:        spent,
 		masks:       newMaskCache(),
 		normalForms: make(map[int]bool),
 		opaqueForms: make(map[int]bool),
-		spaces:      make(map[string]*blend.Space),
-		tints:       make(map[string]*function.Function),
+		spaces:      &recent.Cache[string, *blend.Space]{},
+		tints:       &recent.Cache[string, *function.Function]{},
 		shadings:    newShadingCache(limits.MaxShadingCacheBytes(doc.Limits())),
 		pictures:    newPictureCache(doc.Limits()),
 		fonts:       glyph.NewCache(doc, glyph.Options{Substitutes: opts.Fonts}),
-		colorCache:  &colorconv.Cache{},
+		colorCache:  newColorCache(doc.Limits(), spent),
 		glyphs:      make(map[glyphKey]glyph.Glyph),
 		type3:       make(map[glyphKey][]content.Operation),
 		omit:        opts.Omit,

@@ -18,6 +18,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/glyph"
 	"github.com/gotenberg/litho/pkg/internal/render/raster"
+	"github.com/gotenberg/litho/pkg/internal/render/recent"
 	"github.com/gotenberg/litho/pkg/internal/render/stroke"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 	"github.com/gotenberg/litho/pkg/models"
@@ -99,9 +100,10 @@ type renderer struct {
 	lastMask maskBounds
 	// spaces keeps the blending colour spaces of groups, and tints the tint
 	// transforms of colours composited in them, by their definitions
-	// ([renderer.groupSpace], [renderer.tintIn]).
-	spaces map[string]*blend.Space
-	tints  map[string]*function.Function
+	// ([renderer.groupSpace], [renderer.tintIn]), each within the limit of
+	// colorCache.
+	spaces *recent.Cache[string, *blend.Space]
+	tints  *recent.Cache[string, *function.Function]
 	// alike keeps whether a colour space reads alike under a rendering
 	// intent and relative colorimetric ([renderer.readsAlike]), built on
 	// first use.
