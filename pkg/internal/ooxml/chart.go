@@ -126,6 +126,10 @@ func ParseChart(ctx context.Context, pkg *Package, part string, pictures Picture
 //   - libreoffice/pptx: sd/chart_pt_color_bg1.pptx, a chart on such a slide
 //     whose c:clrMapOvr maps bg1 to lt1, prints its point of bg1 light.
 func ParseChartShapes(ctx context.Context, pkg *Package, part string, theme *Theme, pictures PictureLoader) (*chart.Chart, string, error) {
+	key, under := chartKey{part: partKey(part), pictures: pictures != nil}, theme
+	if c, shapes, ok := pkg.charts.find(key, under); ok {
+		return c, shapes, ctx.Err()
+	}
 	root, release, err := pkg.ParseXMLReleasable(ctx, part, []string{nsChart14})
 	if err != nil {
 		return nil, "", err
@@ -162,7 +166,7 @@ func ParseChartShapes(ctx context.Context, pkg *Package, part string, theme *The
 			}
 		}
 	}
-	return c, shapes, nil
+	return pkg.charts.keep(key, under, c, shapes), shapes, nil
 }
 
 // chartValueCost is what one value of a chart's data costs the
@@ -193,6 +197,18 @@ const relThemeOverride = "http://schemas.openxmlformats.org/officeDocument/2006/
 // documentTheme returns the theme of the main part, Office's own when it has
 // none that reads.
 func documentTheme(ctx context.Context, pkg *Package, main string) *Theme {
+	if pkg.charts.theme != nil {
+		return pkg.charts.theme
+	}
+	t := readTheme(ctx, pkg, main)
+	if ctx.Err() == nil {
+		pkg.charts.theme = t
+	}
+	return t
+}
+
+// readTheme is [documentTheme] read from its part.
+func readTheme(ctx context.Context, pkg *Package, main string) *Theme {
 	if name := pkg.RelatedPart(ctx, main, RelTheme); name != "" {
 		if root, err := pkg.ParseXML(ctx, name, nil); err == nil {
 			if t := ParseTheme(root); len(t.Colors) > 0 {
@@ -257,6 +273,18 @@ const relExtendedProperties = "http://schemas.openxmlformats.org/officeDocument/
 // LibreOffice read such files with Office 2007's defaults (oox's
 // XmlFilterBase::isMSO2007Document).
 func isMSO2007(ctx context.Context, pkg *Package) bool {
+	if pkg.charts.mso2007 != nil {
+		return *pkg.charts.mso2007
+	}
+	is := readMSO2007(ctx, pkg)
+	if ctx.Err() == nil {
+		pkg.charts.mso2007 = &is
+	}
+	return is
+}
+
+// readMSO2007 is [isMSO2007] read from the package's parts.
+func readMSO2007(ctx context.Context, pkg *Package) bool {
 	name := pkg.RelatedPart(ctx, "", relExtendedProperties)
 	if name == "" {
 		return false

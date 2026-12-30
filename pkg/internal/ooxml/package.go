@@ -77,6 +77,7 @@ type Package struct {
 	// padded holds what each padded part was parsed into, by [partKey] and the
 	// namespaces understood ([office.PaddedPart]).
 	padded map[string]parsedPart
+	charts chartMemo
 }
 
 // parsedPart is what a part was parsed into.

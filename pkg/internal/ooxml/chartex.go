@@ -70,6 +70,10 @@ const chartExLineWidth = 18 * 72.0 / 2540
 // with [limits.Budget.Err]. ctx's error stops it. theme is as for
 // [ParseChartShapes].
 func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) (*chart.Chart, error) {
+	key, under := chartKey{part: partKey(part), ex: true}, theme
+	if c, _, ok := pkg.charts.find(key, under); ok {
+		return c, ctx.Err()
+	}
 	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
 	if err != nil {
 		return nil, err
@@ -83,12 +87,7 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) 
 		if theme == nil {
 			theme = documentTheme(ctx, pkg, main)
 		}
-		if wb, release, err := pkg.ParseXMLReleasable(ctx, main, nil); err == nil {
-			if wb.Is(nsSpreadsheet, "workbook") {
-				names = definedNames(wb)
-			}
-			release(0)
-		}
+		names = workbookNames(ctx, pkg, main)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -105,7 +104,25 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) 
 	if err := mem.Err(); err != nil {
 		return nil, fmt.Errorf("reading the chart %s: %w", part, err)
 	}
-	return c, nil
+	return pkg.charts.keep(key, under, c, ""), nil
+}
+
+// workbookNames returns the defined names of the package's main part, read
+// once, nil for one that is no workbook.
+func workbookNames(ctx context.Context, pkg *Package, main string) map[string]string {
+	if pkg.charts.named {
+		return pkg.charts.names
+	}
+	wb, release, err := pkg.ParseXMLReleasable(ctx, main, nil)
+	if err != nil {
+		return nil
+	}
+	defer release(0)
+	pkg.charts.named = true
+	if wb.Is(nsSpreadsheet, "workbook") {
+		pkg.charts.names = definedNames(wb)
+	}
+	return pkg.charts.names
 }
 
 // definedNames returns the workbook-wide defined names of a workbook
