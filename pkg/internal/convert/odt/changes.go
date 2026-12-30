@@ -40,6 +40,10 @@ type change struct {
 	// spliced is set once the content is put back: a mark repeated
 	// with the same id does not put it back twice.
 	spliced bool
+	// inserted is set for a deletion of text a change inserted, which
+	// LibreOffice writes as a text:insertion beside the text:deletion of
+	// one region: the text was not there before the changes.
+	inserted bool
 }
 
 // changeMark is how the marked view draws the text of a change: its kind
@@ -153,6 +157,7 @@ func (c *changes) readRegions(tc *odf.Element) {
 			default:
 				continue
 			}
+			ch.inserted = ch.kind == changeDeletion && r.Child(odf.NSText, "insertion") != nil
 			ch.author = strings.TrimSpace(k.Child(odf.NSOffice, "change-info").Child(odf.NSDC, "creator").TextContent())
 			c.regions[id] = ch
 			break
@@ -399,7 +404,8 @@ func (c *changes) cut(start, end *odf.Element) {
 
 // spliceAll puts back the text of every deletion at its text:change mark
 // (5.5.7), between a change-start and a change-end of the deletion's id
-// when wrap is set, for the marked view to draw.
+// when wrap is set, for the marked view to draw. Without wrap, for the
+// rejected view, a deletion of inserted text stays out.
 func (c *changes) spliceAll(ctx context.Context, wrap bool) error {
 	for n, m := range c.order {
 		if n%changeCheckEvery == 0 {
@@ -412,7 +418,7 @@ func (c *changes) spliceAll(ctx context.Context, wrap bool) error {
 		}
 		id := m.A(odf.NSText, "change-id")
 		ch := c.regions[id]
-		if ch.kind != changeDeletion || ch.spliced || !c.attached(m) {
+		if ch.kind != changeDeletion || ch.spliced || ch.inserted && !wrap || !c.attached(m) {
 			continue
 		}
 		ch.spliced = true

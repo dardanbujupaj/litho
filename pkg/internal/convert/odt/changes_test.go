@@ -393,3 +393,17 @@ func TestConvert_ReferenceBeforeACut(t *testing.T) {
 		t.Errorf("%q, want %q", got, want)
 	}
 }
+
+// Text one change inserted and another deleted was not there before them:
+// the rejected view leaves it out and the marked one shows it.
+func TestConvert_InsertedThenDeleted(t *testing.T) {
+	t.Parallel()
+	body := `<text:tracked-changes><text:changed-region text:id="c1"><text:deletion><office:change-info><dc:creator>B</dc:creator></office:change-info><text:p>gone</text:p></text:deletion>` +
+		`<text:insertion><office:change-info><dc:creator>A</dc:creator></office:change-info></text:insertion></text:changed-region></text:tracked-changes>` +
+		`<text:p>x<text:change text:change-id="c1"/>y</text:p>`
+	for view, want := range map[models.TrackedChanges]string{models.TrackedChangesRejected: "xy", models.TrackedChangesMarked: "xgoney"} {
+		if got := docText(convertDoc(t, doc{body: body}.flat(), office.Options{TrackedChanges: view})); got != want {
+			t.Errorf("view %v: %q, want %q", view, got, want)
+		}
+	}
+}
