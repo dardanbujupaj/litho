@@ -41,7 +41,10 @@ func TestCollectRootFields_NamesOnlySurvivingRoots(t *testing.T) {
 		widgetPage(alloc, kidB, lone),
 	}
 
-	got := collectRootFields(alloc, kept, true)
+	got, err := collectRootFields(alloc, kept, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 {
 		t.Fatalf("/Fields = %v, want the shared root and the lone widget", got)
 	}
@@ -73,7 +76,7 @@ func TestRootFieldOf_StopsOnACycle(t *testing.T) {
 
 	done := make(chan bool, 1)
 	go func() {
-		_, ok := rootFieldOf(alloc, a)
+		_, ok, _ := rootFieldOf(alloc, a)
 		done <- ok
 	}()
 	if ok := <-done; ok {
@@ -190,7 +193,10 @@ func TestCollectRootFields_DropsSignedSignatureFields(t *testing.T) {
 	text := alloc.Alloc(ast.PdfDict{"FT": ast.PdfName("Tx"), "T": ast.PdfString("name")})
 	textWidget := alloc.Alloc(ast.PdfDict{"Subtype": ast.PdfName("Widget"), "Parent": text})
 
-	got := collectRootFields(alloc, []ast.PdfObject{widgetPage(alloc, sigWidget, blankWidget, textWidget)}, true)
+	got, err := collectRootFields(alloc, []ast.PdfObject{widgetPage(alloc, sigWidget, blankWidget, textWidget)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := ast.PdfArray{blank, text}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("/Fields = %v, want the unsigned signature field and the text field %v", got, want)

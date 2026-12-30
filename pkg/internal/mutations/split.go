@@ -158,7 +158,9 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 			catalogDict2["AcroForm"] = form.dict
 		}
 		srcs := []acroFormSource{{Doc: doc, Catalog: catalogDict2, Copier: copier}}
-		rebuildAcroForm(ctx, alloc, pageRefs, srcs, catalogDict)
+		if err := rebuildAcroForm(ctx, alloc, pageRefs, srcs, catalogDict); err != nil {
+			return err
+		}
 		if err := rebuildEmbeddedFiles(ctx, alloc, srcs, catalogDict); err != nil {
 			return err
 		}

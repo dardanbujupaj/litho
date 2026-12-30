@@ -3,24 +3,22 @@ package pdf
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/fieldname"
 )
 
 // prunedPageMarker is drawn only by page 1, the page these tests remove, so
 // finding it in the output means a prune left a reference that kept the page.
 const prunedPageMarker = "PRUNEDPAGEMARKER"
 
-// Each bound is unexported in mutations, so a literal past it is the only way to
-// express "deeper than this prune walks" from the public package:
-// maxFieldParentDepth is 32.
-const (
-	pastFieldBound = 40
-)
-
 // deepChain nests a tree far deeper than any producer.
 const deepChain = 5000
+
+// deepFields nests the fields as deep as a write reads them: past it the write
+// fails with [ErrFormTooLarge], since a signature may lie below.
+const deepFields = fieldname.MaxTreeDepth
 
 // prunePDF builds a two-page document where page 1 owns the marker content and
 // page 2 owns different content, so the marker cannot be kept alive legitimately
@@ -166,25 +164,17 @@ func TestDeletePages_DeepDestNameTree(t *testing.T) {
 	assertPageGone(t, prunePDF(0, deepChain, 0))
 }
 
-// TestDeletePages_DeepFieldTreeRefused pins the field tree, whose bound is 32
-// rather than 64. A widget left in its field's /Kids names the deleted page in
-// /P, which is enough to carry that page into the output.
-func TestDeletePages_DeepFieldTreeRefused(t *testing.T) {
+// TestDeletePages_DeepFieldTree pins that the field tree is pruned to the
+// deepest level a write reads. A widget left in its field's /Kids names the
+// deleted page in /P, which is enough to carry that page into the output.
+func TestDeletePages_DeepFieldTree(t *testing.T) {
 	t.Parallel()
 
-	out, err := deleteFirstOf(t, prunePDF(0, 0, pastFieldBound))
-	if !errors.Is(err, ErrPageDeletionIncomplete) {
-		t.Fatalf("WriteTo error = %v, want ErrPageDeletionIncomplete", err)
-	}
-	if out.Len() != 0 {
-		t.Errorf("wrote %d bytes; a refused deletion must write nothing", out.Len())
-	}
+	assertPageGone(t, prunePDF(0, 0, deepFields))
 }
 
-// TestDeletePages_ShallowStructuresStillDelete is the control that keeps the
-// refusals from being blanket. A guard that refused every document would
-// satisfy all of them while breaking deletion entirely, so an ordinary document
-// carrying all three structures must still delete and must lose the page.
+// TestDeletePages_ShallowStructuresStillDelete is the ordinary document carrying
+// all three structures: it must delete, lose the page and keep the other.
 func TestDeletePages_ShallowStructuresStillDelete(t *testing.T) {
 	t.Parallel()
 
@@ -207,35 +197,13 @@ func TestDeletePages_ShallowStructuresStillDelete(t *testing.T) {
 	}
 }
 
-// TestDeletePages_AtTheBoundStillDeletes pins that the refusal starts past the
-// bound rather than at it, so the guard does not cost a document the prune can
-// still walk to the bottom.
-func TestDeletePages_AtTheBoundStillDeletes(t *testing.T) {
-	t.Parallel()
-
-	// 32 is maxFieldParentDepth.
-	out, err := deleteFirstOf(t, prunePDF(64, 64, 32))
-	if err != nil {
-		t.Fatalf("WriteTo: %v, want success: these structures sit inside their bounds", err)
-	}
-	if bytes.Contains(out.Bytes(), []byte(prunedPageMarker)) {
-		t.Error("the deleted page's content survives in the output")
-	}
-}
-
-// TestSplit_DeepFieldTreeStillSplits pins a deliberate decision, not an
-// oversight: split reads the same field walk through fieldKidOverrides and
-// discards its truncation flag.
-//
-// Split copies outward from the pages it keeps, so an unextracted page is not
-// reachable from the copied root however deep the field tree runs. Measured
-// across chain depths well past the bound, split never carried the excluded
-// page, so refusing here would break documents split handles correctly today.
+// TestSplit_DeepFieldTreeStillSplits pins that a split of a page that shows no
+// field is not refused for a deep field tree, and leaves the other page out.
 func TestSplit_DeepFieldTreeStillSplits(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	data := prunePDF(0, 0, pastFieldBound)
+	data := prunePDF(0, 0, deepFields)
 	r, err := Open(ctx, bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -251,15 +219,13 @@ func TestSplit_DeepFieldTreeStillSplits(t *testing.T) {
 	}
 }
 
-// TestInsertPages_DeepFieldTreeStillInserts pins the same decision for insert,
-// the third caller of fieldKidOverrides. Insert copies only the selected source
-// pages, so an unselected one is unreachable from what it copies.
+// TestInsertPages_DeepFieldTreeStillInserts pins the same of an insertion.
 func TestInsertPages_DeepFieldTreeStillInserts(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	target := prunePDF(0, 0, 3)
-	source := prunePDF(0, 0, pastFieldBound)
+	source := prunePDF(0, 0, deepFields)
 
 	r, err := Open(ctx, bytes.NewReader(target), int64(len(target)))
 	if err != nil {

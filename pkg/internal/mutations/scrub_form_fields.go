@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/fieldname"
 )
 
 // fieldValueKeys are the field entries holding the text a widget shows: /V is
@@ -100,7 +101,10 @@ func scrubPageWidgets(
 			continue
 		}
 
-		owner, ownerRef, addressable := fieldValueOwner(ctx, doc, annotRef, annot)
+		owner, ownerRef, addressable, err := fieldValueOwner(ctx, doc, annotRef, annot)
+		if err != nil {
+			return fmt.Errorf("the value behind widget %d: %w", annotRef.ObjectNum, err)
+		}
 		if owner == nil {
 			continue
 		}
@@ -142,27 +146,29 @@ func scrubPageWidgets(
 // accident: that one answers what the value IS and discards the dictionary it
 // came from, while clearing the value needs the dictionary itself and the
 // object number to write it back to. Resolving a /Parent throws the reference
-// away, so the walk carries it alongside.
+// away, so the walk carries it alongside. A widget whose field nests past
+// [fieldname.MaxTreeDepth] is an error ([errFieldTooDeep]): the text to remove
+// may stay behind in the value above.
 func fieldValueOwner(
 	ctx context.Context,
 	doc *document.Document,
 	annotRef ast.PdfIndirectRef,
 	annotDict ast.PdfDict,
-) (ast.PdfDict, ast.PdfIndirectRef, bool) {
+) (ast.PdfDict, ast.PdfIndirectRef, bool, error) {
 	dict := annotDict
 	ref := annotRef
 	addressable := true
 	seen := make(map[int]bool)
 
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
+	for range fieldname.MaxTreeDepth + 1 {
 		for _, key := range fieldValueKeys {
 			if _, ok := dict[key]; ok {
-				return dict, ref, addressable
+				return dict, ref, addressable, nil
 			}
 		}
 		parentObj, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
 		if !ok {
-			return nil, ast.PdfIndirectRef{}, false
+			return nil, ast.PdfIndirectRef{}, false, nil
 		}
 		// Reassigned per hop, never latched: the flag describes the dictionary
 		// about to be examined, not a link the walk passed through. A direct
@@ -179,7 +185,7 @@ func fieldValueOwner(
 		}
 		dict = parent
 	}
-	return nil, ast.PdfIndirectRef{}, false
+	return nil, ast.PdfIndirectRef{}, false, errFieldTooDeep
 }
 
 // fieldValueQuotes reports whether the field's stored value or default value

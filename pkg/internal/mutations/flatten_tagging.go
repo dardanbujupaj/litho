@@ -794,19 +794,12 @@ func fieldRole(ctx context.Context, doc *document.Document, alloc *writer.ObjAll
 // inheritedFieldFlags reads /Ff from the widget or the nearest ancestor that
 // states it (ISO 32000-1, 12.7.3.1).
 func inheritedFieldFlags(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict) int {
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if flags, ok := intEntry(ctx, doc, dict["Ff"]); ok {
-			return flags
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
-	}
-	return 0
+	flags := 0
+	climbField(ctx, doc, alloc, annotDict, func(dict ast.PdfDict) (found bool) {
+		flags, found = intEntry(ctx, doc, dict["Ff"])
+		return found
+	})
+	return flags
 }
 
 // withPrintFieldRole returns the element's /A with a PrintField attribute

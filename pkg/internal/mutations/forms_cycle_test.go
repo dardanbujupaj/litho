@@ -69,10 +69,8 @@ func TestWidgetFieldIdentity_CycleDoesNotFabricateAQualifiedName(t *testing.T) {
 }
 
 // TestFieldValueOwner_CycleRefuses pins the contract rather than catching a
-// regression: a cycle with no value on it refused before the visited set was
-// added too, by exhausting maxFieldAncestorDepth instead of detecting the loop.
-// The result is the same and only the work differs, so this test would not have
-// failed against the unguarded walk.
+// regression: the value one hop up is read whether the loop is detected or the
+// climb runs its bound out.
 func TestFieldValueOwner_CycleRefuses(t *testing.T) {
 	ctx, doc := cyclicFieldParentDoc(t)
 
@@ -83,7 +81,10 @@ func TestFieldValueOwner_CycleRefuses(t *testing.T) {
 	}
 
 	// The widget states no value key of its own, so the walk has to climb.
-	owner, _, addressable := fieldValueOwner(ctx, doc, annotRef, annot)
+	owner, _, addressable, err := fieldValueOwner(ctx, doc, annotRef, annot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if owner == nil {
 		t.Fatal("no owner found for a field that states /V one hop up")
 	}

@@ -219,7 +219,11 @@ func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Docume
 		// signature, those widgets fall outside the form it defines (ISO
 		// 32000-1, 12.7.1), so their fields are listed first, as an insertion
 		// lists them ([mergeInsertedFields]).
-		fields = targetRootFields(ctx, alloc, doc, signedPageRefs(ctx, alloc, doc))
+		listed, err := targetRootFields(ctx, alloc, doc, signedPageRefs(ctx, alloc, doc))
+		if err != nil {
+			return fmt.Errorf("listing the fields of the pages: %w", err)
+		}
+		fields = listed
 	}
 	existing, err := signatureField(ctx, alloc, doc, fields, info.Field)
 	if err != nil {

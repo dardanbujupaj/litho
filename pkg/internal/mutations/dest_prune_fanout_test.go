@@ -12,8 +12,7 @@ import (
 
 // doubledFieldKidsLen is deep enough that an unguarded walk cannot finish: each
 // field names its single child twice, so a walk without a visited set follows
-// 2^(n-1) paths. It stays inside maxFieldParentDepth, so the depth bound never
-// fires.
+// 2^(n-1) paths.
 const doubledFieldKidsLen = 30
 
 // doubledFieldKidsPDF builds a two-page form whose every field lists the same
@@ -66,11 +65,10 @@ func doubledFieldKidsPDF() []byte {
 // TestDeletePages_DoubledFieldKidsStayLinear pins that deleting a page from a
 // document whose form field tree fans out cannot force exponential work.
 //
-// The field walk descends /Kids under maxFieldParentDepth, and a depth bound
-// counts levels rather than paths, so a field naming one child twice costs
-// 2^29 while nesting only 30 deep. The output is the same either way, since a
-// repeat visit recomputes identical overrides under the same object numbers,
-// so only the running time can show the difference.
+// A field naming one child twice doubles the paths at each level, 2^29 of them
+// 30 deep. The output is the same either way, since a repeat visit recomputes
+// identical overrides under the same object numbers, so only the running time
+// can show the difference.
 func TestDeletePages_DoubledFieldKidsStayLinear(t *testing.T) {
 	t.Parallel()
 

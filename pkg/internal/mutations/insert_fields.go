@@ -77,7 +77,10 @@ func mergeInsertedFields(
 	for i, ref := range copiedRefs {
 		pageRefs[i] = ref
 	}
-	roots := collectRootFields(alloc, pageRefs, true)
+	roots, err := collectRootFields(alloc, pageRefs, true)
+	if err != nil {
+		return fmt.Errorf("listing the inserted fields: %w", err)
+	}
 	if len(roots) == 0 {
 		return nil
 	}
@@ -111,7 +114,9 @@ func mergeInsertedFields(
 		// already present, and a reader asks nothing of them. Once /Fields
 		// names the copies, those widgets would fall outside the form it now
 		// defines, so their fields are listed first.
-		existing = targetRootFields(ctx, alloc, doc, targetPages)
+		if existing, err = targetRootFields(ctx, alloc, doc, targetPages); err != nil {
+			return fmt.Errorf("listing the fields of the pages: %w", err)
+		}
 	}
 
 	fields := make(ast.PdfArray, 0, len(existing)+len(roots))
@@ -143,12 +148,12 @@ func mergeInsertedFields(
 // targetRootFields returns the root field of every widget the target's pages
 // present, in page and /Annots order, without duplicates. The pages and their
 // fields are read from alloc first, as earlier stages staged them.
-func targetRootFields(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []ast.PdfIndirectRef) ast.PdfArray {
+func targetRootFields(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []ast.PdfIndirectRef) (ast.PdfArray, error) {
 	seen := make(map[int]bool)
 	var out ast.PdfArray
 	for _, pageRef := range pages {
 		if ctx.Err() != nil {
-			return out
+			return out, nil // The write checks ctx.
 		}
 		page, err := resolveDictAllocFirst(ctx, alloc, doc, pageRef)
 		if err != nil || page == nil {
@@ -163,7 +168,10 @@ func targetRootFields(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 			if !isRef {
 				continue
 			}
-			root, ok := rootFieldAllocFirst(ctx, alloc, doc, annotRef)
+			root, ok, err := rootFieldAllocFirst(ctx, alloc, doc, annotRef)
+			if err != nil {
+				return nil, err
+			}
 			if !ok || seen[root.ObjectNum] {
 				continue
 			}
@@ -171,16 +179,16 @@ func targetRootFields(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 			out = append(out, root)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // rootFieldAllocFirst is [rootFieldOf] for objects that may live in the
 // document as well as in alloc: it walks a widget's /Parent chain to the field
 // that has no parent, reporting whether the annotation presents a field at all.
-func rootFieldAllocFirst(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, annotRef ast.PdfIndirectRef) (ast.PdfIndirectRef, bool) {
+func rootFieldAllocFirst(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, annotRef ast.PdfIndirectRef) (ast.PdfIndirectRef, bool, error) {
 	dict, err := resolveDictAllocFirst(ctx, alloc, doc, annotRef)
 	if err != nil || dict == nil {
-		return ast.PdfIndirectRef{}, false
+		return ast.PdfIndirectRef{}, false, nil //nolint:nilerr // An unresolvable annotation is null (ISO 32000-1, 7.3.10).
 	}
 	return fieldRootOf(fieldChain(ctx, doc, alloc, annotRef, dict))
 }

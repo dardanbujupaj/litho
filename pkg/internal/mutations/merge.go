@@ -161,7 +161,9 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 
 	// Re-attach the interactive form, naming every field that kept a widget
 	// across all the sources.
-	rebuildAcroForm(ctx, alloc, allPageRefs, formSources, catalogDict)
+	if err := rebuildAcroForm(ctx, alloc, allPageRefs, formSources, catalogDict); err != nil {
+		return err
+	}
 	if err := rebuildEmbeddedFiles(ctx, alloc, formSources, catalogDict); err != nil {
 		return err
 	}

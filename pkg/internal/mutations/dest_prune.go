@@ -217,23 +217,23 @@ func fieldKidOverrides(
 	doc *document.Document,
 	catalogDict ast.PdfDict,
 	droppedAnnots map[int]bool,
-) (map[int]ast.PdfObject, bool) {
+) map[int]ast.PdfObject {
 	overrides := make(map[int]ast.PdfObject)
 	if len(droppedAnnots) == 0 {
-		return overrides, false
+		return overrides
 	}
 	acroForm, err := resolveDictAllocFirst(ctx, alloc, doc, catalogDict["AcroForm"])
 	if err != nil || acroForm == nil {
-		return overrides, false
+		return overrides
 	}
 	fields, err := resolveArrayAllocFirst(ctx, alloc, doc, acroForm["Fields"])
 	if err != nil {
-		return overrides, false
+		return overrides
 	}
 
 	kept := make(ast.PdfArray, 0, len(fields))
 	rootsChanged := false
-	truncated := false
+	visited := make(map[int]bool)
 	for _, entry := range fields {
 		if ref, isRef := entry.(ast.PdfIndirectRef); isRef && droppedAnnots[ref.ObjectNum] {
 			// A field merged with its only widget (ISO 32000-1, 12.5.6.19):
@@ -241,9 +241,7 @@ func fieldKidOverrides(
 			rootsChanged = true
 			continue
 		}
-		if pruneFieldKids(ctx, alloc, doc, entry, droppedAnnots, overrides, 0) {
-			truncated = true
-		}
+		pruneFieldKids(ctx, alloc, doc, entry, droppedAnnots, overrides, visited)
 		kept = append(kept, entry)
 	}
 	if rootsChanged {
@@ -254,11 +252,15 @@ func fieldKidOverrides(
 			overrides[ref.ObjectNum] = newForm
 		}
 	}
-	return overrides, truncated
+	return overrides
 }
 
-// pruneFieldKids filters one field's /Kids and recurses into the survivors,
-// reporting whether the walk stopped at its depth bound with kids unread.
+// pruneFieldKids filters the /Kids of the field at fieldObj and of the fields
+// below it, into overrides. Each field is read once: a second reading records
+// the same entries under the same object numbers.
+//
+// Every field here is an indirect object: a direct one has no object number to
+// write an override for.
 func pruneFieldKids(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
@@ -266,89 +268,45 @@ func pruneFieldKids(
 	fieldObj ast.PdfObject,
 	droppedAnnots map[int]bool,
 	overrides map[int]ast.PdfObject,
-	depth int,
-) bool {
-	truncated := false
-	pruneFieldKidsAt(ctx, alloc, doc, fieldObj, droppedAnnots, overrides, make(map[int]bool), depth, &truncated)
-	return truncated
-}
-
-// pruneFieldKidsAt is [pruneFieldKids] carrying the fields already walked.
-//
-// visited bounds a crafted field tree. The walk fans out over /Kids, so the
-// depth bound caps the work at branch^depth rather than at depth: a field whose
-// /Kids names the same child twice costs 2^32 while nesting only 32 deep.
-// Refusing the repeat cannot change the answer, because a second visit
-// recomputes the identical entries in overrides under the same object numbers,
-// so this is a limit rather than a repair.
-//
-// Every field here is an indirect object already, since a direct one is
-// rejected below: it has no object number to write an override for.
-//
-// The bound reads maxFieldParentDepth, which is named for the /Parent ASCENT
-// in acroform_split_merge.go, while this walk descends /Kids. That is a name
-// mismatch, not a wrong limit: a field tree is a handful of levels deep either
-// way (ISO 32000-1, 12.7.3), and 32 sits far above it. See that file's note for
-// the measurement and for the rest of the family, which carries the same
-// confusion under three different names.
-func pruneFieldKidsAt(
-	ctx context.Context,
-	alloc *writer.ObjAllocator,
-	doc *document.Document,
-	fieldObj ast.PdfObject,
-	droppedAnnots map[int]bool,
-	overrides map[int]ast.PdfObject,
 	visited map[int]bool,
-	depth int,
-	truncated *bool,
 ) {
-	// Stopping here leaves the widgets below still listed in their field's
-	// /Kids, and each names its page in /P, so the deleted page stays reachable.
-	if depth > maxFieldParentDepth {
-		*truncated = true
-		return
-	}
-	ref, isRef := fieldObj.(ast.PdfIndirectRef)
-	if !isRef {
-		return
-	}
-	if visited[ref.ObjectNum] {
-		return
-	}
-	visited[ref.ObjectNum] = true
-	field, err := resolveDictAllocFirst(ctx, alloc, doc, fieldObj)
-	if err != nil || field == nil {
-		return
-	}
-	kidsObj, hasKids := field["Kids"]
-	if !hasKids {
-		return
-	}
-	kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
-	if err != nil {
-		return
-	}
-
-	kept := make(ast.PdfArray, 0, len(kids))
-	for _, kid := range kids {
-		if kidRef, kidIsRef := kid.(ast.PdfIndirectRef); kidIsRef && droppedAnnots[kidRef.ObjectNum] {
-			continue
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, ast.PdfArray{fieldObj}, struct{}{}, func(obj ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		ref, isRef := obj.(ast.PdfIndirectRef)
+		if !isRef || document.VisitedBefore(ref, visited) {
+			return nil, down, nil
 		}
-		pruneFieldKidsAt(ctx, alloc, doc, kid, droppedAnnots, overrides, visited, depth+1, truncated)
-		kept = append(kept, kid)
-	}
-	if len(kept) == len(kids) {
-		return
-	}
+		field, err := resolveDictAllocFirst(ctx, alloc, doc, ref)
+		if err != nil || field == nil {
+			return nil, down, nil //nolint:nilerr // An unresolvable field is null (ISO 32000-1, 7.3.10).
+		}
+		kidsObj, hasKids := field["Kids"]
+		if !hasKids {
+			return nil, down, nil
+		}
+		kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
+		if err != nil {
+			return nil, down, nil //nolint:nilerr // An unresolvable /Kids is null (ISO 32000-1, 7.3.10).
+		}
 
-	if arrRef, arrIsRef := kidsObj.(ast.PdfIndirectRef); arrIsRef {
-		overrides[arrRef.ObjectNum] = kept
-		return
-	}
-	newField := make(ast.PdfDict, len(field))
-	maps.Copy(newField, field)
-	newField["Kids"] = kept
-	overrides[ref.ObjectNum] = newField
+		kept := make(ast.PdfArray, 0, len(kids))
+		for _, kid := range kids {
+			if kidRef, kidIsRef := kid.(ast.PdfIndirectRef); !kidIsRef || !droppedAnnots[kidRef.ObjectNum] {
+				kept = append(kept, kid)
+			}
+		}
+		if len(kept) == len(kids) {
+			return kept, down, nil
+		}
+		if arrRef, arrIsRef := kidsObj.(ast.PdfIndirectRef); arrIsRef {
+			overrides[arrRef.ObjectNum] = kept
+			return kept, down, nil
+		}
+		newField := maps.Clone(field)
+		newField["Kids"] = kept
+		overrides[ref.ObjectNum] = newField
+		return kept, down, nil
+	})
 }
 
 // pageDestOverrides returns pre-patched source objects for [writer.Copier], so

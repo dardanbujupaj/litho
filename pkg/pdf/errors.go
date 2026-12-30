@@ -540,9 +540,8 @@ var (
 	ErrInvalidRedactOptions = errors.New("invalid redaction options")
 
 	// ErrPageDeletionIncomplete is returned by [Writer.WriteTo] when
-	// [Writer.DeletePages] could not walk one of the document's reference
-	// structures to the bottom, because it nests deeper than that prune's depth
-	// bound.
+	// [Writer.DeletePages] could not walk the document's structure tree to the
+	// bottom, because it nests deeper than 16,384 levels.
 	//
 	// Deleting a page means unhooking every reference that reaches it:
 	//
@@ -557,8 +556,8 @@ var (
 	// bytes. That is worse than refusing for a caller deleting a page to remove
 	// what is on it. Nothing is written.
 	//
-	// Real documents nest a few dozen levels in any of these structures, so
-	// none of them reaches this.
+	// The other structures are walked to the bottom whatever their depth. Real
+	// structure trees nest a few dozen levels, so none of them reaches this.
 	ErrPageDeletionIncomplete = errors.New("page deletion incomplete: a prune stopped at its depth bound, so the deleted page would survive in the output")
 
 	// ErrAutoTagAlreadyTagged is what

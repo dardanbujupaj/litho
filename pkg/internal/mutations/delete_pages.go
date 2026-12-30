@@ -222,8 +222,7 @@ func rebuildPageTree(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		// too. Delete reuses the source object numbers in place, which is
 		// exactly what fieldKidOverrides is keyed by.
 		dropped := droppedPageAnnots(ctx, alloc, doc, allPages, removed)
-		fieldOverrides, fieldsTruncated := fieldKidOverrides(ctx, alloc, doc, catalogDict, dropped)
-		for objNum, patched := range fieldOverrides {
+		for objNum, patched := range fieldKidOverrides(ctx, alloc, doc, catalogDict, dropped) {
 			alloc.AllocAt(objNum, patched)
 		}
 
@@ -241,7 +240,7 @@ func rebuildPageTree(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("pruning references to the removed pages: %w", err)
 		}
-		if destsTruncated || fieldsTruncated || outlineTruncated || webTruncated {
+		if destsTruncated || outlineTruncated || webTruncated {
 			return fmt.Errorf("pruning references to the removed pages: %w", ErrPagePruneIncomplete)
 		}
 	}

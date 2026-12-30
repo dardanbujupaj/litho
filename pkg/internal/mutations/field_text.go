@@ -309,19 +309,15 @@ func inheritedIntEntry(ctx context.Context, doc *document.Document, alloc *write
 // inheritedEntry returns the entry key of the widget annotDict or of the
 // nearest ancestor field that states it (ISO 32000-1, 12.7.3.1).
 func inheritedEntry(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict, key ast.PdfName) (ast.PdfObject, bool) {
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if v, ok := dict[key]; ok {
-			return v, true
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
-	}
-	return nil, false
+	var (
+		value ast.PdfObject
+		found bool
+	)
+	climbField(ctx, doc, alloc, annotDict, func(dict ast.PdfDict) bool {
+		value, found = dict[key]
+		return found
+	})
+	return value, found
 }
 
 // winAnsiFieldFont returns the font that draws a value WinAnsiEncoding

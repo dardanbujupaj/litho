@@ -103,18 +103,17 @@ func refuseLockedField(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 // one for every /Lock it honours ([lockFields]).
 //
 // The walk visits each indirect field and /Kids array once
-// ([document.VisitedBefore]) and stops at [maxLockDepth] levels. It builds no
-// field name: each lock keeps the place of its field's ([fieldname.Path]). A
-// signature dictionary several fields hold as their /V records one lock, read
-// once and returned for the first of them, which is the one a refusal names,
-// and so does a /Fields list several signature dictionaries share under one
-// action: read again at each field, a long list cost its length per field, and
-// as much again for each lock [refuseLockedField] tries.
+// ([document.VisitedBefore]). It builds no field name: each lock keeps the
+// place of its field's ([fieldname.Path]). A signature dictionary several
+// fields hold as their /V records one lock, read once and returned for the
+// first of them, which is the one a refusal names, and so does a /Fields list
+// several signature dictionaries share under one action: read again at each
+// field, a long list cost its length per field, and as much again for each lock
+// [refuseLockedField] tries.
 func signatureLocks(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, fields ast.PdfArray) ([]signatureLock, error) {
 	type node struct {
 		obj    ast.PdfObject
 		prefix *fieldname.Path
-		depth  int
 	}
 	partials := fieldname.NewPartials(ctx, doc)
 	values := make(map[int]bool)
@@ -156,9 +155,6 @@ func signatureLocks(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 				}
 			}
 		}
-		if top.depth >= maxLockDepth {
-			continue
-		}
 		kidsObj, ok := field["Kids"]
 		if !ok || document.VisitedBefore(kidsObj, visited) {
 			continue
@@ -168,7 +164,7 @@ func signatureLocks(ctx context.Context, alloc *writer.ObjAllocator, doc *docume
 			continue
 		}
 		for _, kid := range slices.Backward(kids) {
-			stack = append(stack, node{obj: kid, prefix: name, depth: top.depth + 1})
+			stack = append(stack, node{obj: kid, prefix: name})
 		}
 	}
 	return locks, nil

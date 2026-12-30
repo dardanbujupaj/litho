@@ -833,6 +833,12 @@ func flattenPageAnnotations(ctx context.Context, doc *document.Document, alloc *
 		// regeneration without an /AP. A button's stored appearances are
 		// its states, which /AS selects, and stay.
 		apStream, ok := resolveWidgetAppearance(ctx, doc, alloc, annotDict)
+		if (!ok || regenerated) && fieldChain(ctx, doc, alloc, annotObj, annotDict).Deep {
+			// The value may lie past the bound, and the widget would leave
+			// without it.
+			failedWidget, failed = annotObj, errFieldTooDeep
+			return widgetKept, ast.PdfStream{}
+		}
 		if !ok || (regenerated && appearanceIsStale(ctx, doc, alloc, annotDict, apStream)) {
 			generated, built, err := generatedWidgetAppearance(ctx, doc, alloc, catalogDict, annotDict, inheritedDA, fonts)
 			if err != nil {
@@ -1485,20 +1491,7 @@ func withoutSpace(s string) string {
 // so both may live on an ancestor.
 func fieldHoldsText(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict) bool {
 	fieldType := fieldChain(ctx, doc, alloc, nil, annotDict).Type
-	dict := annotDict
-	var value ast.PdfObject
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if v, ok := dict["V"]; ok {
-			value = v
-			break
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
-	}
+	value, _ := inheritedEntry(ctx, doc, alloc, annotDict, "V")
 	if fieldType != "Tx" && fieldType != "Ch" {
 		return false
 	}
@@ -1513,20 +1506,30 @@ const (
 	fallbackZapfName = "LithoZaDb"
 )
 
-// maxFieldAncestorDepth bounds the walk up a field's /Parent chain. This is an
-// anti-DoS guard, not a spec limit: ISO 32000-1, 12.7.3.1 puts no depth on the
-// field tree, while a crafted file can chain parents indefinitely.
-//
-// A second name in this package for one walk, beside maxFieldParentDepth (32)
-// in acroform_split_merge.go, which carries the measurement; the climb that
-// reads a widget's field, [fieldname.Climb], reads [fieldname.MaxTreeDepth].
-// Cross-referenced rather than merged: real chains stay far shallower than
-// either value, so no document tells them apart.
-//
-// # Corpus evidence
-//
-//   - All corpora: the deepest real /Parent chain is 7.
-const maxFieldAncestorDepth = 32
+// errFieldTooDeep reports a widget whose field nests past
+// [fieldname.MaxTreeDepth]: what it inherits from the fields above is unknown.
+var errFieldTooDeep = fmt.Errorf("%w: a widget's field tree climbs past %d levels", fieldname.ErrFormTooLarge, fieldname.MaxTreeDepth)
+
+// climbField calls read on the widget annotDict and on each field above it,
+// the nearest first, until read reports it found what it looks for: most
+// entries of a field are inheritable (ISO 32000-1, 12.7.3.1). It climbs as far
+// as [fieldname.Climb] does, objects read from alloc first. A chain past that
+// is [fieldname.Chain.Deep], which a caller that would lose something of the
+// field asks first.
+func climbField(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict, read func(ast.PdfDict) bool) {
+	dict := annotDict
+	seen := make(map[int]bool)
+	for range fieldname.MaxTreeDepth + 1 {
+		if read(dict) {
+			return
+		}
+		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
+		if !ok {
+			return
+		}
+		dict = parent
+	}
+}
 
 // widgetDrawsNothing reports whether a widget that stores no appearance, and
 // that litho could not draw one for, would show nothing on the page anyway.
@@ -1817,32 +1820,21 @@ func choiceDisplayText(ctx context.Context, doc *document.Document, alloc *write
 	if fieldType != "Ch" {
 		return value
 	}
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if optObj, ok := dict["Opt"]; ok {
-			opts, err := document.ResolveArray(ctx, doc, optObj)
-			if err != nil {
-				return value
-			}
-			for _, o := range opts {
-				pair, err := document.ResolveArray(ctx, doc, o)
-				if err != nil || len(pair) < 2 {
-					continue
-				}
-				export, ok1 := pair[0].(ast.PdfString)
-				display, ok2 := pair[1].(ast.PdfString)
-				if ok1 && ok2 && document.DecodePdfString(export) == value {
-					return document.DecodePdfString(display)
-				}
-			}
-			return value
+	optObj, _ := inheritedEntry(ctx, doc, alloc, annotDict, "Opt")
+	opts, err := document.ResolveArray(ctx, doc, optObj)
+	if err != nil {
+		return value
+	}
+	for _, o := range opts {
+		pair, err := document.ResolveArray(ctx, doc, o)
+		if err != nil || len(pair) < 2 {
+			continue
 		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
+		export, ok1 := pair[0].(ast.PdfString)
+		display, ok2 := pair[1].(ast.PdfString)
+		if ok1 && ok2 && document.DecodePdfString(export) == value {
+			return document.DecodePdfString(display)
 		}
-		dict = parent
 	}
 	return value
 }
@@ -1851,21 +1843,13 @@ func choiceDisplayText(ctx context.Context, doc *document.Document, alloc *write
 // ancestor that states them (ISO 32000-1, 12.7.3.1).
 func inheritedFieldTypeAndValue(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict) (ast.PdfName, ast.PdfObject) {
 	fieldType := fieldChain(ctx, doc, alloc, nil, annotDict).Type
-	var value ast.PdfObject
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if v, ok := dict["V"]; ok {
-			if resolved, err := document.ResolveObject(ctx, doc, v); err == nil {
-				value = resolved
-			}
-			break
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
+	v, ok := inheritedEntry(ctx, doc, alloc, annotDict, "V")
+	if !ok {
+		return fieldType, nil
+	}
+	value, err := document.ResolveObject(ctx, doc, v)
+	if err != nil {
+		return fieldType, nil
 	}
 	return fieldType, value
 }
@@ -1943,17 +1927,17 @@ func valueFont(ctx context.Context, doc *document.Document, alloc *writer.ObjAll
 // (ISO 32000-1, 12.7.3.3), or else the form's, inheritedDA. A field shown by
 // several widgets states it once, on the field.
 func widgetDefaultAppearance(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict, inheritedDA ast.PdfObject) string {
-	dict := annotDict
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldAncestorDepth && dict != nil; depth++ {
-		if s, err := document.ResolveString(ctx, doc, dict["DA"]); err == nil && s != "" {
-			return document.DecodePdfString(s)
+	da := ""
+	climbField(ctx, doc, alloc, annotDict, func(dict ast.PdfDict) bool {
+		s, err := document.ResolveString(ctx, doc, dict["DA"])
+		if err != nil || s == "" {
+			return false
 		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
+		da = document.DecodePdfString(s)
+		return true
+	})
+	if da != "" {
+		return da
 	}
 	if s, ok := inheritedDA.(ast.PdfString); ok {
 		return document.DecodePdfString(s)
