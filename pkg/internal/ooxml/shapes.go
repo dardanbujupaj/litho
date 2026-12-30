@@ -246,7 +246,7 @@ func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
 		fillSet = true
 	}
 	ln := spPr.Child(NSA, "ln")
-	themeLn, ph := themeLine(style, theme)
+	themeLn, ph, phOK := themeLine(style, theme)
 	lns := []*Element{ln, themeLn}
 	s.LineWidth = 0.75
 	for _, l := range lns {
@@ -284,9 +284,9 @@ func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
 		// colour for any other fill or none.
 		switch fill := lineFill(themeLn); {
 		case fill == nil || fill.Local == "gradFill" || fill.Local == "pattFill":
-			s.Line = ph
+			s.Line = phOf(ph, phOK)
 		case fill.Local == "solidFill":
-			if c, ok := DrawingColor(fill, themeResolver(theme, ph)); ok {
+			if c, ok := DrawingColor(fill, themeResolver(theme, phOf(ph, phOK))); ok {
 				s.Line = &c
 			}
 		}
@@ -334,7 +334,9 @@ func (s *ShapeStyle) themeFill(ref *Element, theme *Theme) {
 			s.Fill = &css.Color{R: first.R, G: first.G, B: first.B, A: first.A}
 		}
 	case ok:
-		s.Fill = &ph
+		// A copy, so that ph stays off the heap in the cases above.
+		c := ph
+		s.Fill = &c
 	}
 }
 
@@ -349,7 +351,7 @@ func phOf(c css.Color, ok bool) *css.Color {
 // themeLine returns the theme line style a shape's style reference names
 // (ECMA-376 Part 1, 20.1.4.2.19 lnRef, idx 1 or more into 20.1.4.1.21
 // lnStyleLst) and the reference's colour, which phClr stands for in it;
-// nil when it names none.
+// false when it names none.
 //
 // # Corpus evidence
 //
@@ -366,16 +368,14 @@ func phOf(c css.Color, ok bool) *css.Color {
 //     tdf135828_Shape_Rect.xlsx and two more, litho/xlsx
 //     groups_connectors and shapes_textboxes, poi/xlsx 50299.xlsx: Excel
 //     prints the theme's width and join likewise.
-func themeLine(style *Element, theme *Theme) (*Element, *css.Color) {
+func themeLine(style *Element, theme *Theme) (*Element, css.Color, bool) {
 	ref := style.Child(NSA, "lnRef")
 	idx, ok := Int(attrOr(ref, "idx"))
 	if !ok || theme == nil || idx < 1 || idx > len(theme.LineStyles) {
-		return nil, nil
+		return nil, css.Color{}, false
 	}
-	if c, ok := SchemeColor(ref, theme); ok {
-		return theme.LineStyles[idx-1], &c
-	}
-	return theme.LineStyles[idx-1], nil
+	c, ok := SchemeColor(ref, theme)
+	return theme.LineStyles[idx-1], c, ok
 }
 
 // lineFill returns the fill of a line (20.1.2.2.24 ln: noFill, solidFill,
@@ -525,7 +525,8 @@ func parseGradientStops(g *Element, theme *Theme) *Gradient {
 // its direction.
 func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient {
 	out := &Gradient{}
-	for _, gs := range g.Child(NSA, "gsLst").Kids() {
+	kids := g.Child(NSA, "gsLst").Kids()
+	for i, gs := range kids {
 		if !gs.Is(NSA, "gs") {
 			continue
 		}
@@ -536,6 +537,9 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 		pos, err := strconv.ParseFloat(attrOr(gs, "pos"), 64)
 		if err != nil || math.IsNaN(pos) {
 			pos = 0
+		}
+		if out.Stops == nil {
+			out.Stops = make([]typeset.ColorStop, 0, len(kids)-i)
 		}
 		out.Stops = append(out.Stops, typeset.ColorStop{Offset: pos / 100000, Color: typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A}})
 	}
@@ -622,7 +626,7 @@ func (s ShapeStyle) Paint(mem *limits.Budget, g *shape.Geometry, r typeset.Rect)
 	var out, strokes []typeset.Fragment
 	for _, p := range paths {
 		if p.Fill {
-			out = append(out, s.fill(p.Ops, r, p.Mode)...)
+			out = appendOwned(out, s.fill(p.Ops, r, p.Mode))
 		}
 		if p.Stroke && s.Line != nil && s.LineWidth > 0 {
 			c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
@@ -633,14 +637,23 @@ func (s ShapeStyle) Paint(mem *limits.Budget, g *shape.Geometry, r typeset.Rect)
 			}
 			if g := s.LineGradient; g != nil {
 				if frags := shape.GradientStroke(mem, p.Ops, l, shape.Paint{Kind: shape.PaintGradient, Stops: g.Stops, Angle: g.Angle, Radial: g.Radial}, r); frags != nil {
-					strokes = append(strokes, frags...)
+					strokes = appendOwned(strokes, frags)
 					continue
 				}
 			}
-			strokes = append(strokes, shape.Stroke(p.Ops, l)...)
+			strokes = appendOwned(strokes, shape.Stroke(p.Ops, l))
 		}
 	}
-	return append(out, strokes...)
+	return appendOwned(out, strokes)
+}
+
+// appendOwned appends frags to dst, and returns frags itself when dst holds
+// nothing: each fill and stroke returns a slice of its own.
+func appendOwned(dst, frags []typeset.Fragment) []typeset.Fragment {
+	if len(dst) == 0 && len(frags) > 0 {
+		return frags
+	}
+	return append(dst, frags...)
 }
 
 // PaintOps returns the fragments that fill the outline ops, fitted to r,
@@ -651,7 +664,7 @@ func (s ShapeStyle) PaintOps(ops []typeset.PathOp, r typeset.Rect) []typeset.Fra
 	if s.Line != nil && s.LineWidth > 0 {
 		c := typeset.Color{R: s.Line.R, G: s.Line.G, B: s.Line.B, A: s.Line.A}
 		dash, lc := s.dash()
-		out = append(out, shape.Stroke(ops, shape.Line{Width: s.LineWidth, Color: c, Cap: lc, Join: s.Join, Dash: dash, Compound: s.Compound})...)
+		out = appendOwned(out, shape.Stroke(ops, shape.Line{Width: s.LineWidth, Color: c, Cap: lc, Join: s.Join, Dash: dash, Compound: s.Compound}))
 	}
 	return out
 }
@@ -743,9 +756,14 @@ func (s ShapeStyle) paint(m shape.FillMode) shape.Paint {
 		return p
 	}
 	if s.Gradient != nil {
-		stops := make([]typeset.ColorStop, len(s.Gradient.Stops))
-		for i, st := range s.Gradient.Stops {
-			stops[i] = typeset.ColorStop{Offset: st.Offset, Color: shape.Shade(st.Color, m)}
+		// shape.Fill draws a copy of the stops: an unshaded path passes the
+		// style's own.
+		stops := s.Gradient.Stops
+		if m != shape.FillNorm {
+			stops = make([]typeset.ColorStop, len(s.Gradient.Stops))
+			for i, st := range s.Gradient.Stops {
+				stops[i] = typeset.ColorStop{Offset: st.Offset, Color: shape.Shade(st.Color, m)}
+			}
 		}
 		return shape.Paint{Kind: shape.PaintGradient, Stops: stops, Angle: s.Gradient.Angle, Radial: s.Gradient.Radial, Rect: s.Gradient.Rect, Off: s.Gradient.Off}
 	}

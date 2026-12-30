@@ -41,6 +41,12 @@ const rampDepth = 8
 // one takes.
 const rampPieces = 32
 
+// rampK is 1/(σ√2) for [rampWeight], and rampEdge erf(1/(2σ√2)), which
+// every weight is normalised by.
+const rampK = 1 / (rampSigma * math.Sqrt2)
+
+var rampEdge = detmath.Erf(0.5 * rampK)
+
 // Ramp returns stops that paint a DrawingML gradient as Office blends it,
 // for a renderer that blends straight between neighbouring stops: the
 // stops sorted by position and clamped to [0, 1]; for a gradient of two
@@ -51,10 +57,13 @@ const rampPieces = 32
 // Office blends those two stops on a power curve of [rampGamma], its
 // weight eased along the run by [rampWeight].
 func Ramp(stops []RampStop) []RampStop {
-	s := make([]RampStop, 0, len(stops)+rampPieces)
-	for _, st := range stops {
-		st.Pos = clamp01(st.Pos)
-		s = append(s, st)
+	return ramp(append(make([]RampStop, 0, len(stops)+rampPieces), stops...))
+}
+
+// ramp is [Ramp] in the caller's own s, which it changes and may return.
+func ramp(s []RampStop) []RampStop {
+	for i := range s {
+		s[i].Pos = clamp01(s[i].Pos)
 	}
 	slices.SortStableFunc(s, func(a, b RampStop) int {
 		switch {
@@ -68,8 +77,8 @@ func Ramp(stops []RampStop) []RampStop {
 	if !blendsEased(s) || sameRGB(s[0].Color, s[1].Color) {
 		return s
 	}
-	a, b := s[0], s[1]
-	return append(rampRun(s[:1], a, b, 0, 1, rampDepth), b)
+	r, b := newRampBlend(s[0], s[1]), s[1]
+	return append(rampRun(s[:1], &r, 0, 1, r.color(0), r.color(0.5), r.color(1), rampDepth), b)
 }
 
 // blendsEased reports whether Office blends the gradient of the
@@ -110,15 +119,21 @@ func blendsEased(s []RampStop) bool {
 }
 
 // rampRun appends to out the stops strictly inside the part [t0, t1] of
-// the run from a to b, halving it while the straight line between its ends
-// strays from Office's blend by more than rampTolerance at a quarter, half
-// or three quarters of the part, at most depth times.
-func rampRun(out []RampStop, a, b RampStop, t0, t1 float64, depth int) []RampStop {
-	c0, c1 := rampColor(a, b, t0), rampColor(a, b, t1)
+// the run r, halving it while the straight line between its ends strays
+// from Office's blend by more than rampTolerance at a quarter, half or
+// three quarters of the part, at most depth times. c0, cm and c1 are the
+// blend at the start, the middle and the end of the part: a half takes its
+// three from this part's samples, which samples each place once.
+func rampRun(out []RampStop, r *rampBlend, t0, t1 float64, c0, cm, c1 css.Color, depth int) []RampStop {
+	if depth == 0 {
+		return out
+	}
+	// The parts are halves of halves of [0, 1]: their places are exact.
+	q1 := r.color(t0 + float64((t1-t0)*0.25))
+	q3 := r.color(t0 + float64((t1-t0)*0.75))
 	far := false
-	for _, f := range [...]float64{0.25, 0.5, 0.75} {
-		t := t0 + float64((t1-t0)*f)
-		c := rampColor(a, b, t)
+	for i, c := range [...]css.Color{q1, cm, q3} {
+		f := float64(i+1) * 0.25
 		for _, d := range [...]float64{
 			c.R - (c0.R + float64((c1.R-c0.R)*f)),
 			c.G - (c0.G + float64((c1.G-c0.G)*f)),
@@ -129,13 +144,13 @@ func rampRun(out []RampStop, a, b RampStop, t0, t1 float64, depth int) []RampSto
 			}
 		}
 	}
-	if !far || depth == 0 {
+	if !far {
 		return out
 	}
 	tm := (t0 + t1) / 2
-	out = rampRun(out, a, b, t0, tm, depth-1)
-	out = append(out, RampStop{Pos: a.Pos + float64((b.Pos-a.Pos)*tm), Color: rampColor(a, b, tm)})
-	return rampRun(out, a, b, tm, t1, depth-1)
+	out = rampRun(out, r, t0, tm, c0, q1, cm, depth-1)
+	out = append(out, RampStop{Pos: r.a.Pos + float64((r.b.Pos-r.a.Pos)*tm), Color: cm})
+	return rampRun(out, r, tm, t1, cm, q3, c1, depth-1)
 }
 
 // rampColor returns Office's colour at t in [0, 1] along the run from a to
@@ -167,15 +182,35 @@ func rampRun(out []RampStop, a, b RampStop, t0, t1 float64, depth int) []RampSto
 //     within 8 at their last samples before 0. The sRGB curve under t^1.6
 //     is up to 17 levels away. Word and Excel blend as PowerPoint does.
 func rampColor(a, b RampStop, t float64) css.Color {
+	r := newRampBlend(a, b)
+	return r.color(t)
+}
+
+// rampBlend is the run from a to b, with their red, green and blue raised
+// to [rampGamma] once for all its samples.
+type rampBlend struct {
+	a, b   RampStop
+	pa, pb [3]float64
+}
+
+func newRampBlend(a, b RampStop) rampBlend {
+	raise := func(c css.Color) [3]float64 {
+		return [3]float64{detmath.Pow(clamp01(c.R), rampGamma), detmath.Pow(clamp01(c.G), rampGamma), detmath.Pow(clamp01(c.B), rampGamma)}
+	}
+	return rampBlend{a: a, b: b, pa: raise(a.Color), pb: raise(b.Color)}
+}
+
+// color is [rampColor] of the run.
+func (r *rampBlend) color(t float64) css.Color {
 	w := rampWeight(t)
-	mix := func(x, y float64) float64 {
-		return detmath.Pow(float64(detmath.Pow(clamp01(x), rampGamma)*(1-w))+float64(detmath.Pow(clamp01(y), rampGamma)*w), 1/rampGamma)
+	mix := func(i int) float64 {
+		return detmath.Pow(float64(r.pa[i]*(1-w))+float64(r.pb[i]*w), 1/rampGamma)
 	}
 	return css.Color{
-		R: mix(a.Color.R, b.Color.R),
-		G: mix(a.Color.G, b.Color.G),
-		B: mix(a.Color.B, b.Color.B),
-		A: a.Color.A + float64((b.Color.A-a.Color.A)*t),
+		R: mix(0),
+		G: mix(1),
+		B: mix(2),
+		A: r.a.Color.A + float64((r.b.Color.A-r.a.Color.A)*t),
 	}
 }
 
@@ -193,9 +228,7 @@ func rampWeight(t float64) float64 {
 	}
 	// Φ((t - 1/2) / σ) = (1 + erf((t - 1/2) / (σ√2))) / 2, normalised by
 	// Φ(±1/(2σ)).
-	k := 1 / (rampSigma * math.Sqrt2)
-	edge := detmath.Erf(0.5 * k)
-	return 0.5 + float64(detmath.Erf((t-0.5)*k)/edge*0.5)
+	return 0.5 + float64(detmath.Erf((t-0.5)*rampK)/rampEdge*0.5)
 }
 
 // sameRGB reports whether a and b have the same colour, alpha aside.
@@ -206,11 +239,11 @@ func sameRGB(a, b css.Color) bool {
 // rampStops returns typeset stops that paint a gradient as Office blends
 // them ([Ramp]).
 func rampStops(stops []typeset.ColorStop) []typeset.ColorStop {
-	in := make([]RampStop, len(stops))
+	in := make([]RampStop, len(stops), len(stops)+rampPieces)
 	for i, st := range stops {
 		in[i] = RampStop{Pos: st.Offset, Color: css.Color{R: st.Color.R, G: st.Color.G, B: st.Color.B, A: st.Color.A}}
 	}
-	out := Ramp(in)
+	out := ramp(in)
 	res := make([]typeset.ColorStop, len(out))
 	for i, st := range out {
 		res[i] = typeset.ColorStop{Offset: st.Pos, Color: typeset.Color{R: st.Color.R, G: st.Color.G, B: st.Color.B, A: st.Color.A}}
@@ -221,11 +254,11 @@ func rampStops(stops []typeset.ColorStop) []typeset.ColorStop {
 // rampTextStops returns the stops of a text fill that paint it as Word
 // blends them ([Ramp]).
 func rampTextStops(stops []css.OfficeStop) []css.OfficeStop {
-	in := make([]RampStop, len(stops))
+	in := make([]RampStop, len(stops), len(stops)+rampPieces)
 	for i, st := range stops {
 		in[i] = RampStop{Pos: st.Pos, Color: st.Color}
 	}
-	out := Ramp(in)
+	out := ramp(in)
 	res := make([]css.OfficeStop, len(out))
 	for i, st := range out {
 		res[i] = css.OfficeStop{Pos: st.Pos, Color: st.Color}
