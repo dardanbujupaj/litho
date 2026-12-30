@@ -94,17 +94,16 @@ type nsLoopRedirect struct {
 //     that nothing maps further. Both tools keep reporting t3 and t1 there, by
 //     design: sending the entry to Div cleared both, and invented the meaning.
 func repairNamespaceRoleLoops(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, stRef ast.PdfIndirectRef, stDict ast.PdfDict) ([]string, ast.PdfDict) {
-	var elems []structNode
-	visited := map[int]bool{stRef.ObjectNum: true}
-	walkStructElemsWhere(ctx, alloc, doc, stDict["K"], func(ast.PdfDict) bool { return true }, visited, 0, &elems)
+	elems := structElemsWhere(ctx, alloc, doc, stRef, stDict, func(ast.PdfDict) bool { return true })
 
+	var chains compliance.NamespaceRoleReader
 	drops := make(map[nsRoleEntry]bool)
 	redirects := make(map[nsRoleEntry]nsLoopRedirect)
 	for _, elem := range elems {
 		if ctx.Err() != nil {
 			return nil, nil
 		}
-		ret, ok := compliance.NamespaceRoleLoop(ctx, doc, elem.dict)
+		ret, ok := chains.Loop(ctx, doc, elem.dict)
 		if !ok {
 			continue
 		}

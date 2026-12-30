@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/cff"
 	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
@@ -1229,14 +1230,6 @@ func streamSite(ctx context.Context, doc *document.Document, ref, rawRes ast.Pdf
 	return site
 }
 
-// maxAppearanceStateFonts bounds how many sub-appearances a single /AP entry's
-// state subdictionary is walked for fonts. This is an anti-DoS guard, not
-// spec-mandated: an appearance state dictionary names one stream per widget
-// state, which is a handful in any real document, so 256 is far above any
-// legitimate count while still capping a crafted dictionary with thousands of
-// states.
-const maxAppearanceStateFonts = 256
-
 // checkAnnotationAppearanceFonts checks fonts used for rendering inside a page's
 // annotation appearance streams. veraPDF reaches these fonts through the
 // appearance content stream and applies the same §6.2.11 font rules it applies
@@ -1273,16 +1266,17 @@ func checkAnnotationAppearanceFonts(ctx context.Context, doc *document.Document,
 			if !ok {
 				continue
 			}
-			results = append(results, checkAppearanceStreamFonts(ctx, doc, apObj, treeRoot, pageNum, profile, judged, visited, 0)...)
+			for _, streamObj := range appearanceStreamObjects(ctx, doc, apObj) {
+				results = append(results, checkAppearanceStreamFonts(ctx, doc, streamObj, treeRoot, pageNum, profile, judged, visited)...)
+			}
 		}
 	}
 	return results
 }
 
-// checkAppearanceStreamFonts resolves one appearance entry (a stream, or a state
-// subdictionary of streams) and checks the subset glyph coverage of every font
-// the stream actually uses for rendering. visited guards against parsing the
-// same appearance stream twice.
+// checkAppearanceStreamFonts resolves one appearance stream and checks the
+// subset glyph coverage of every font it actually uses for rendering. visited
+// guards against parsing the same appearance stream twice.
 //
 // # Corpus evidence
 //
@@ -1291,23 +1285,10 @@ func checkAnnotationAppearanceFonts(ctx context.Context, doc *document.Document,
 //     reached only through a Form XObject the appearance invokes.
 //   - pdfjs issue17069.pdf: shows both routes at once, one font named by the
 //     appearance itself and one only by the form it invokes.
-func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apObj ast.PdfObject, treeRoot ast.PdfDict, pageNum int, profile string, judged *fontJudgements, visited map[int]bool, stateCount int) []Violation {
+func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apObj ast.PdfObject, treeRoot ast.PdfDict, pageNum int, profile string, judged *fontJudgements, visited map[int]bool) []Violation {
 	stream, err := document.ResolveStream(ctx, doc, apObj)
-	if err != nil {
-		// A state subdictionary: each value is an appearance stream.
-		subDict, err := document.ResolveDict(ctx, doc, apObj)
-		if err != nil || subDict == nil {
-			return nil
-		}
-		var results []Violation
-		for _, stateName := range sortedNames(subDict) {
-			if stateCount >= maxAppearanceStateFonts {
-				break
-			}
-			stateCount++
-			results = append(results, checkAppearanceStreamFonts(ctx, doc, subDict[stateName], treeRoot, pageNum, profile, judged, visited, stateCount)...)
-		}
-		return results
+	if err != nil || ctx.Err() != nil {
+		return nil
 	}
 
 	if ref, ok := apObj.(ast.PdfIndirectRef); ok {
@@ -1719,7 +1700,7 @@ func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document
 
 	// Over-exemption is an under-report, never a false positive.
 	conservative := func() []Violation {
-		if (treeRoot != nil && structTreeHasActualText(ctx, doc, treeRoot, 0)) || hasContentActualText {
+		if (treeRoot != nil && structTreeHasActualText(ctx, doc, treeRoot)) || hasContentActualText {
 			return nil
 		}
 		return failf(rule, "font %s on page %d: ToUnicode maps to PUA without ActualText", fontName, pageNum)
@@ -1821,22 +1802,7 @@ func mcidActualTextCoverage(ctx context.Context, doc *document.Document, treeRoo
 	if treeRoot == nil {
 		return out
 	}
-	spObj, ok := page["StructParents"]
-	if !ok {
-		return out
-	}
-	key, err := document.ResolveInt(ctx, doc, spObj)
-	if err != nil {
-		return out
-	}
-	ptDict, err := document.ResolveDict(ctx, doc, treeRoot["ParentTree"])
-	if err != nil || ptDict == nil {
-		return out
-	}
-	arr, err := document.ResolveArray(ctx, doc, numberTreeLookupObj(ctx, doc, ptDict, intconv.Clamp(key), 0, make(map[int]bool)))
-	if err != nil {
-		return out
-	}
+	arr, _ := parentTreeEntries(ctx, doc, treeRoot["ParentTree"], page)
 	for mcid, elemRef := range arr {
 		elem, derr := document.ResolveDict(ctx, doc, elemRef)
 		if derr != nil || elem == nil {
@@ -1966,7 +1932,10 @@ func toUnicodeBasedView(ctx context.Context, doc *document.Document, fontDict as
 	if _, entry := stream.Dict["UseCMap"]; !entry && parsed.UseCMap() == "" {
 		return tuData, nil
 	}
-	return tuData, resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed)
+	if based = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); based == nil {
+		return nil, nil
+	}
+	return tuData, based
 }
 
 // mappingPUACodes returns the value of every source code of a /ToUnicode
@@ -2040,70 +2009,43 @@ func sliceAnyTrue(b []bool) bool {
 	return false
 }
 
-// structTreeHasActualText recursively checks if any structure element has /ActualText.
-func structTreeHasActualText(ctx context.Context, doc *document.Document, node ast.PdfDict, depth int) bool {
-	return structTreeHasActualTextAt(ctx, doc, node, make(map[int]bool), depth)
-}
-
-// structTreeHasActualTextAt is [structTreeHasActualText] carrying the elements
-// already examined.
+// structTreeHasActualText reports whether node, the structure tree root, or a
+// dictionary its /K tree holds has an /ActualText. seen bounds a crafted /K
+// graph, whose elements can each name the same child twice, or their own /K
+// array again.
 //
-// visited bounds a crafted /K graph, holding each element and each /K array
-// written as an object of its own the search has read: direct elements can
-// each name their own /K array again. This walk fans out over every kid, so
-// [maxStructAttrSearchDepth] caps the work at branch^depth rather than at
-// depth: an element whose /K names the same child twice costs 2^30 visits while
-// sitting entirely inside the bound. The answer cannot change, since the
-// question is only whether some element carries /ActualText, so this is a limit
-// rather than a repair.
-//
-// Reaching this search at all takes some doing, which is why no fan-out
-// fixture covered it before. The call sits inside the conservative() closure
-// of [checkStreamPUAWithoutActualText], and that closure runs on only three
-// branches. A font whose /ToUnicode maps into a private use area is necessary
-// but NOT sufficient: an Identity-H encoding splits its codes successfully and
-// takes the precise per-MCID path instead, never calling the closure. An
-// encoding naming a CMap litho cannot load leaves [type0CodeSplitter] nil, and
-// that is what routes a document here.
-func structTreeHasActualTextAt(ctx context.Context, doc *document.Document, node ast.PdfDict, visited map[int]bool, depth int) bool {
-	if depth > maxStructAttrSearchDepth || ctx.Err() != nil {
-		return false
-	}
-	if _, ok := node["ActualText"]; ok {
-		return true
-	}
-	kObj := node["K"]
-	if kObj == nil {
-		return false
-	}
-	if arr, _ := document.ResolveArray(ctx, doc, kObj); len(arr) > 0 {
-		if document.VisitedBefore(kObj, visited) {
-			return false
+// Reaching this search at all takes some doing. The call sits inside the
+// conservative() closure of [checkStreamPUAWithoutActualText], and that closure
+// runs on only three branches. A font whose /ToUnicode maps into a private use
+// area is necessary but NOT sufficient: an Identity-H encoding splits its codes
+// successfully and takes the precise per-MCID path instead, never calling the
+// closure. An encoding naming a CMap litho cannot load leaves [type0CodeSplitter]
+// nil, and that is what routes a document here.
+func structTreeHasActualText(ctx context.Context, doc *document.Document, node ast.PdfDict) bool {
+	seen := make(map[int]bool)
+	found := false
+	treewalk.Walk(ctx, func(s *treewalk.Stack[structStep], step structStep) bool {
+		if document.VisitedBefore(step.obj, seen) {
+			return true
 		}
-		for _, kid := range arr {
-			if ref, isRef := kid.(ast.PdfIndirectRef); isRef {
-				if visited[ref.ObjectNum] {
-					continue
+		if !step.inArray {
+			if arr, _ := document.ResolveArray(ctx, doc, step.obj); len(arr) > 0 {
+				for _, kid := range arr {
+					s.Push(structStep{obj: kid, inArray: true})
 				}
-				visited[ref.ObjectNum] = true
-			}
-			kidDict, _ := document.ResolveDict(ctx, doc, kid)
-			if kidDict != nil && structTreeHasActualTextAt(ctx, doc, kidDict, visited, depth+1) {
 				return true
 			}
 		}
-		return false
-	}
-	if ref, isRef := kObj.(ast.PdfIndirectRef); isRef {
-		if visited[ref.ObjectNum] {
+		d, _ := document.ResolveDict(ctx, doc, step.obj)
+		if _, found = d["ActualText"]; found {
 			return false
 		}
-		visited[ref.ObjectNum] = true
-	}
-	if kidDict, _ := document.ResolveDict(ctx, doc, kObj); kidDict != nil {
-		return structTreeHasActualTextAt(ctx, doc, kidDict, visited, depth+1)
-	}
-	return false
+		if kids := d["K"]; kids != nil {
+			s.Push(structStep{obj: kids})
+		}
+		return true
+	}, structStep{obj: node})
+	return found
 }
 
 // checkType0Font validates composite font properties including CIDSystemInfo

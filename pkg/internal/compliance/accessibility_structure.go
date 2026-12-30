@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // standardNamespaceURIs lists the namespace URIs that are "standard" per
@@ -87,7 +88,7 @@ func checkNamespaceRoleMapping(ctx context.Context, doc *document.Document, cata
 		}
 	}
 
-	walkNSCheck(ctx, doc, treeRoot, defaultNSURI, nsByURI, newRoleMapChains(classicRoleMap, profile), &results, make(map[int]bool), 0)
+	walkNSCheck(ctx, doc, treeRoot, defaultNSURI, nsByURI, newRoleMapChains(classicRoleMap, profile), &results)
 	return results
 }
 
@@ -111,7 +112,8 @@ func checkNamespaceRoleMapping(ctx context.Context, doc *document.Document, cata
 func checkRemappedStandardTypes(ctx context.Context, doc *document.Document, treeRoot ast.PdfDict, roleMap map[ast.PdfName]ast.PdfName) []Violation {
 	results := newViolationSink(ctx)
 	memo := make(map[string]bool)
-	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, _ string) {
+	ends := make(map[string]string)
+	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, _ *treewalk.Path) {
 		sType, _ := document.ResolveName(ctx, doc, elem["S"])
 		if sType == "" {
 			return
@@ -123,7 +125,7 @@ func checkRemappedStandardTypes(ctx context.Context, doc *document.Document, tre
 		key := t.key()
 		remapped, seen := memo[key]
 		if !seen {
-			remapped = reachesNoStandardType(ctx, doc, t, roleMap)
+			remapped = reachesNoStandardType(ctx, doc, t, roleMap, ends)
 			memo[key] = remapped
 		}
 		if remapped {
@@ -252,26 +254,25 @@ func roleMapNSTargetType(ctx context.Context, doc *document.Document, value ast.
 // standard type t ends on no standard type: every hop lands on a type no
 // standard namespace defines until the chain stops or closes on a type
 // already visited. A type with no mapping, or whose first hop is already
-// visited, keeps its own standard type and does not count. A chain longer than
-// maxRoleMapNSDepth gets no verdict and does not count either, so the cap can
-// hide a remap but never invent one.
-func reachesNoStandardType(ctx context.Context, doc *document.Document, t structTypeRef, roleMap map[ast.PdfName]ast.PdfName) bool {
-	visited := map[string]bool{t.key(): true}
-	cur, ok := t.equivalent(ctx, doc, roleMap)
-	if !ok || visited[cur.key()] {
+// visited, keeps its own standard type and does not count. ends keeps, for the
+// types the chains of a run pass through, the key of the first standard type
+// each leads to, "" for none.
+func reachesNoStandardType(ctx context.Context, doc *document.Document, t structTypeRef, roleMap map[ast.PdfName]ast.PdfName, ends map[string]string) bool {
+	next, ok := t.equivalent(ctx, doc, roleMap)
+	if !ok || next.key() == t.key() {
 		return false
 	}
-	for range maxRoleMapNSDepth {
-		if cur.isStandard(ctx, doc) {
-			return false
-		}
-		visited[cur.key()] = true
-		cur, ok = cur.equivalent(ctx, doc, roleMap)
-		if !ok || visited[cur.key()] {
-			return true
-		}
-	}
-	return false
+	end := followChain(ctx, ends, next,
+		func(r structTypeRef) (string, bool) { return r.key(), true },
+		func(r structTypeRef) (structTypeRef, string, bool) {
+			if r.isStandard(ctx, doc) {
+				return structTypeRef{}, r.key(), true
+			}
+			next, ok := r.equivalent(ctx, doc, roleMap)
+			return next, "", !ok
+		}, "")
+	// A chain back to t closes on a type already visited.
+	return ctx.Err() == nil && (end == "" || end == t.key())
 }
 
 // namespaceRoleLoop follows the namespace role mapping of t, one /RoleMapNS hop
@@ -287,11 +288,11 @@ func reachesNoStandardType(ctx context.Context, doc *document.Document, t struct
 // alone: a type in no namespace, or in the PDF 1.7 namespace without a
 // /RoleMapNS, has no equivalent here, since the legacy /RoleMap is read by
 // [roleMapChains.leadsToCycle]. A chain that revisits a type without such an arrival,
-// or that ends, is neither. A chain longer than maxRoleMapNSDepth gets no
-// verdict, so the cap can hide a cycle but never invent one.
-func namespaceRoleLoop(ctx context.Context, doc *document.Document, t structTypeRef) (circular, sameNS bool) {
-	c := namespaceRoleChain(ctx, doc, t)
-	return c.circular, c.sameNS
+// or that ends, is neither. steps bounds what the chains of a run cost
+// together; a chain it cuts short is not judged, and known is false.
+func namespaceRoleLoop(ctx context.Context, doc *document.Document, t structTypeRef, steps *deepSteps) (circular, sameNS, known bool) {
+	c := namespaceRoleChain(ctx, doc, t, steps)
+	return c.circular, c.sameNS, !c.cut
 }
 
 // nsRoleChain is the namespace role mapping of one type as
@@ -300,16 +301,17 @@ func namespaceRoleLoop(ctx context.Context, doc *document.Document, t structType
 // that arrives back in a namespace the chain had left, and returnFrom the
 // index of the type that last left it; both are zero when no type does. cycle
 // reports whether the walk stopped on a type it had visited, so the chain
-// never ends.
+// never ends, and cut whether it stopped before the chain did.
 type nsRoleChain struct {
 	hops                    []structTypeRef
 	firstReturn, returnFrom int
 	circular, sameNS, cycle bool
+	cut                     bool
 }
 
 // namespaceRoleChain walks the chain [namespaceRoleLoop] judges, keeping the
 // types it passes so a repair can name the entry that closes the loop.
-func namespaceRoleChain(ctx context.Context, doc *document.Document, t structTypeRef) nsRoleChain {
+func namespaceRoleChain(ctx context.Context, doc *document.Document, t structTypeRef, steps *deepSteps) nsRoleChain {
 	c := nsRoleChain{hops: []structTypeRef{t}}
 	visited := map[string]bool{t.key(): true}
 	// left holds, per namespace URI, the index in c.hops of the type the
@@ -317,8 +319,9 @@ func namespaceRoleChain(ctx context.Context, doc *document.Document, t structTyp
 	left := make(map[string]int)
 	prev := t
 	cur, ok := prev.equivalent(ctx, doc, nil)
-	for range maxRoleMapNSDepth {
-		if !ok {
+	for n := 0; ok; n++ {
+		if ctx.Err() != nil || !steps.allow(ctx, n, "namespace role maps chained") {
+			c.cut = true
 			return c
 		}
 		if uri, has := prev.uri(ctx, doc); has {
@@ -349,7 +352,7 @@ func namespaceRoleChain(ctx context.Context, doc *document.Document, t structTyp
 }
 
 // NamespaceRoleHop is one structure type along a /RoleMapNS chain, as
-// [NamespaceRoleLoop] reports it.
+// [NamespaceRoleReader.Loop] reports it.
 type NamespaceRoleHop struct {
 	// Name is the type name.
 	Name ast.PdfName
@@ -365,7 +368,8 @@ type NamespaceRoleHop struct {
 }
 
 // NamespaceRoleReturn is the first return of a /RoleMapNS chain to a namespace
-// it has left, as [NamespaceRoleLoop] reports it.
+// it has left, as [NamespaceRoleReader.Loop] reports
+// it.
 type NamespaceRoleReturn struct {
 	// Hops runs from the element's own type to the first type that comes
 	// back.
@@ -385,16 +389,23 @@ type NamespaceRoleReturn struct {
 	Resolves ast.PdfName
 }
 
-// NamespaceRoleLoop reads the /RoleMapNS chain of elem's type as ISO 14289-2,
-// 8.2.4 t2 and t3 judge it ([checkCircularRoleMappings]), so a remediation
-// fixer repairs exactly the elements this validator reports. ok is false when
-// the chain never comes back to a namespace it has left.
-func NamespaceRoleLoop(ctx context.Context, doc *document.Document, elem ast.PdfDict) (NamespaceRoleReturn, bool) {
+// NamespaceRoleReader reads the /RoleMapNS chains of the elements of one
+// structure tree as ISO 14289-2, 8.2.4 t2 and t3 judge them
+// ([checkCircularRoleMappings]), so a remediation fixer repairs exactly the
+// elements this validator reports. The zero value is ready to use; it belongs
+// to one goroutine.
+type NamespaceRoleReader struct {
+	steps deepSteps
+}
+
+// Loop reads the chain of elem's type. ok is false when the chain never comes
+// back to a namespace it has left.
+func (n *NamespaceRoleReader) Loop(ctx context.Context, doc *document.Document, elem ast.PdfDict) (NamespaceRoleReturn, bool) {
 	sType, _ := document.ResolveName(ctx, doc, elem["S"])
 	if sType == "" {
 		return NamespaceRoleReturn{}, false
 	}
-	c := namespaceRoleChain(ctx, doc, newStructTypeRef(ctx, doc, sType, elem["NS"]))
+	c := namespaceRoleChain(ctx, doc, newStructTypeRef(ctx, doc, sType, elem["NS"]), &n.steps)
 	if c.firstReturn == 0 {
 		return NamespaceRoleReturn{}, false
 	}
@@ -417,7 +428,7 @@ func NamespaceRoleLoop(ctx context.Context, doc *document.Document, elem ast.Pdf
 // root's legacy /RoleMap. Such a type IS mapped per ISO 32000-2 §14.8.4, even
 // when the mapping is circular or same-namespace; those defects are reported by
 // §8.2.4 t02/t03, so the type must not also trip the unmapped-type rule t01.
-// roleMapChainReachesStandard alone does not cover circular chains, which never
+// [roleMapChains.reachesStandardFrom] alone does not cover circular chains, which never
 // reach a standard type yet are still "mapped".
 func typeInLegacyRoleMap(roleMap map[ast.PdfName]ast.PdfName, typeName ast.PdfName) bool {
 	_, ok := roleMap[typeName]
@@ -458,19 +469,18 @@ func legacyRoleMapGoverns(nsURI string, nsRoleMaps map[string]ast.PdfDict) bool 
 // ([legacyRoleMapGoverns]), and then either lead it to a standard type or name
 // it at all, since a circular entry is still a mapping that t2 reports
 // ([typeInLegacyRoleMap]).
-func legacyRoleMapMaps(roleMap map[ast.PdfName]ast.PdfName, typeName ast.PdfName, nsURI string, nsRoleMaps map[string]ast.PdfDict) bool {
+func legacyRoleMapMaps(ctx context.Context, chains *roleMapChains, typeName ast.PdfName, nsURI string, nsRoleMaps map[string]ast.PdfDict) bool {
 	if !legacyRoleMapGoverns(nsURI, nsRoleMaps) {
 		return false
 	}
-	return roleMapChainReachesStandard(roleMap, typeName, nsURI) || typeInLegacyRoleMap(roleMap, typeName)
+	return chains.reachesStandardFrom(ctx, typeName, nsURI) || typeInLegacyRoleMap(chains.mapping, typeName)
 }
 
 // UngovernedRoleReader reads the structure types that the structure tree root's
 // legacy /RoleMap maps but does not govern, as ISO 14289-2 §8.2.4 t1 judges
 // them, so a remediation fixer repairs exactly the elements this validator
 // reports. Build it with [NewUngovernedRoleReader] from one structure tree
-// root. It performs no mutation after construction, so it is safe for
-// concurrent use.
+// root. It keeps the chains it followed. Not safe for concurrent use.
 type UngovernedRoleReader struct {
 	r *nsRoleResolver
 }
@@ -562,9 +572,6 @@ const (
 	nsChainStandard
 	// nsChainCircular: the chain revisits a (namespace, type) pair.
 	nsChainCircular
-	// nsChainDepth: the chain is longer than [maxRoleMapNSDepth] and gets no
-	// verdict.
-	nsChainDepth
 )
 
 // roleMapNSChainOutcome follows the /RoleMapNS chain starting at typeName in
@@ -578,44 +585,21 @@ const (
 // element §8.2.4 t2 reports ([elementInCircularMapping]).
 //
 // nsRoleMaps holds only namespaces that declare a /RoleMapNS, so a namespace
-// absent from it ends the chain. Exhausting [maxRoleMapNSDepth] gets no
-// verdict: a chain that long is pathological, and treating it as unmapped
-// would report t1 on input the depth guard, not the document, cut short.
-func roleMapNSChainOutcome(ctx context.Context, doc *document.Document, typeName ast.PdfName, nsURI string, nsRoleMaps map[string]ast.PdfDict) nsChainOutcome {
-	curType, curNS := typeName, nsURI
-	visited := map[nsTypeKey]bool{{ns: curNS, typ: curType}: true}
-
-	for range maxRoleMapNSDepth {
-		rmns, ok := nsRoleMaps[curNS]
-		if !ok {
-			return nsChainUnmapped
-		}
-		mappingObj, ok := rmns[curType]
-		if !ok {
-			return nsChainUnmapped
-		}
-		arr, _ := document.ResolveArray(ctx, doc, mappingObj)
-		if len(arr) < 2 {
-			return nsChainUnmapped
-		}
-		targetType, _ := document.ResolveName(ctx, doc, arr[0])
-		targetNSDict, _ := document.ResolveDict(ctx, doc, arr[1])
-		if targetType == "" || targetNSDict == nil {
-			return nsChainUnmapped
-		}
-		targetURI, _ := document.ResolveString(ctx, doc, targetNSDict["NS"])
-		if standardNamespaceURIs[string(targetURI)] {
-			return nsChainStandard
-		}
-
-		key := nsTypeKey{ns: string(targetURI), typ: targetType}
-		if visited[key] {
-			return nsChainCircular
-		}
-		visited[key] = true
-		curType, curNS = targetType, string(targetURI)
-	}
-	return nsChainDepth
+// absent from it ends the chain. known keeps the outcome of each type the
+// chains of a run pass through.
+func roleMapNSChainOutcome(ctx context.Context, doc *document.Document, typeName ast.PdfName, nsURI string, nsRoleMaps map[string]ast.PdfDict, known map[nsTypeKey]nsChainOutcome) nsChainOutcome {
+	return followChain(ctx, known, nsTypeKey{ns: nsURI, typ: typeName},
+		func(k nsTypeKey) (nsTypeKey, bool) { return k, true },
+		func(k nsTypeKey) (nsTypeKey, nsChainOutcome, bool) {
+			target, uri, mapped := roleMapNSTarget(ctx, doc, nsRoleMaps[k.ns][k.typ])
+			switch {
+			case !mapped:
+				return nsTypeKey{}, nsChainUnmapped, true
+			case standardNamespaceURIs[uri]:
+				return nsTypeKey{}, nsChainStandard, true
+			}
+			return nsTypeKey{ns: uri, typ: ast.PdfName(target)}, nsChainUnmapped, false
+		}, nsChainCircular)
 }
 
 // nsChainLeavesUnmapped reports whether a /RoleMapNS chain outcome leaves an
@@ -629,8 +613,9 @@ func nsChainLeavesUnmapped(ctx context.Context, doc *document.Document, outcome 
 	case nsChainUnmapped:
 		return true
 	case nsChainCircular:
-		return !elementInCircularMapping(ctx, doc, elem, chains)
-	case nsChainStandard, nsChainDepth:
+		circular, known := elementInCircularMapping(ctx, doc, elem, chains)
+		return known && !circular
+	case nsChainStandard:
 	}
 	return false
 }
@@ -639,21 +624,22 @@ func nsChainLeavesUnmapped(ctx context.Context, doc *document.Document, outcome 
 // its type name closes a cycle in the legacy /RoleMap
 // ([roleMapChains.leadsToCycle], the map's chains walked once for every
 // element) or its namespace chain returns to the type it left a namespace
-// from ([namespaceRoleLoop]).
-func elementInCircularMapping(ctx context.Context, doc *document.Document, elem ast.PdfDict, chains *roleMapChains) bool {
+// from ([namespaceRoleLoop]). known is false when that chain was not read to
+// its end.
+func elementInCircularMapping(ctx context.Context, doc *document.Document, elem ast.PdfDict, chains *roleMapChains) (circular, known bool) {
 	sType, _ := document.ResolveName(ctx, doc, elem["S"])
 	if sType == "" {
-		return false
+		return false, true
 	}
-	if chains.leadsToCycle(sType) {
-		return true
+	if chains.leadsToCycle(ctx, sType) {
+		return true, true
 	}
-	circular, _ := namespaceRoleLoop(ctx, doc, newStructTypeRef(ctx, doc, sType, elem["NS"]))
-	return circular
+	circular, _, known = namespaceRoleLoop(ctx, doc, newStructTypeRef(ctx, doc, sType, elem["NS"]), &chains.steps)
+	return circular, known
 }
 
-// roleMapChainReachesStandard reports whether typeName, declared in namespace
-// nsURI, resolves to a standard structure type by following the legacy /RoleMap
+// reachesStandardFrom reports whether typeName, declared in namespace nsURI,
+// resolves to a standard structure type by following the legacy /RoleMap
 // chain. Used as the §8.2.4 t1 escape for a non-standard type name role-mapped
 // to a standard one.
 //
@@ -661,36 +647,56 @@ func elementInCircularMapping(ctx context.Context, doc *document.Document, elem 
 // is standard only in the namespace that defines it (ISO 32000-2:2020, 14.8.6).
 // A legacy /RoleMap value is a bare name that belongs to no namespace, so every
 // later link is judged against the PDF 1.7 vocabulary.
-func roleMapChainReachesStandard(roleMap map[ast.PdfName]ast.PdfName, typeName ast.PdfName, nsURI string) bool {
-	seen := make(map[ast.PdfName]bool)
-	cur, curNS := typeName, nsURI
-	for range maxStructTreeDepth {
-		if isStandardStructTypeInNS(cur, curNS) {
-			return true
-		}
-		if seen[cur] {
-			return false
-		}
-		seen[cur] = true
-		next, ok := roleMap[cur]
-		if !ok {
-			return false
-		}
-		cur, curNS = next, ""
+func (c *roleMapChains) reachesStandardFrom(ctx context.Context, typeName ast.PdfName, nsURI string) bool {
+	if isStandardStructTypeInNS(typeName, nsURI) {
+		return true
 	}
-	return false
+	next, ok := c.mapping[typeName]
+	return ok && followChain(ctx, c.standard17, next,
+		func(n ast.PdfName) (ast.PdfName, bool) { return n, true },
+		func(n ast.PdfName) (ast.PdfName, bool, bool) {
+			if isStandardStructTypeInNS(n, "") {
+				return "", true, true
+			}
+			next, ok := c.mapping[n]
+			return next, false, !ok
+		}, false)
 }
 
-// walkNSCheck recursively walks structure elements and checks namespace
-// membership. visited tracks the object numbers of /K children already
-// walked: a crafted /K cycle would otherwise recurse forever, and stack
-// exhaustion is not recoverable in Go. The depth cap bounds inline-dict
-// nesting, which carries no object numbers for the visited set.
-func walkNSCheck(ctx context.Context, doc *document.Document, node ast.PdfDict, defaultNSURI string, nsRoleMaps map[string]ast.PdfDict, chains *roleMapChains, results *[]Violation, visited map[int]bool, depth int) {
-	if ctx.Err() != nil || depth > maxStructTreeDepth {
-		return
-	}
+// walkNSCheck checks the namespace membership of each structure element below
+// treeRoot. An element, and a /K array written as an object of its own, is
+// read once, which ends a /K cycle and a fan-out.
+func walkNSCheck(ctx context.Context, doc *document.Document, treeRoot ast.PdfDict, defaultNSURI string, nsRoleMaps map[string]ast.PdfDict, chains *roleMapChains, results *[]Violation) {
+	visited := make(map[int]bool)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[structStep], step structStep) bool {
+		if !step.inArray {
+			if arr, _ := document.ResolveArray(ctx, doc, step.obj); len(arr) > 0 {
+				if !document.VisitedBefore(step.obj, visited) {
+					for _, kid := range arr {
+						s.Push(structStep{obj: kid, inArray: true})
+					}
+				}
+				return true
+			}
+		}
+		if document.VisitedBefore(step.obj, visited) {
+			return true
+		}
+		elem, err := document.ResolveDict(ctx, doc, step.obj)
+		if err != nil || elem == nil || !inKnownNamespace(ctx, doc, elem, defaultNSURI, nsRoleMaps, chains, results) {
+			return true
+		}
+		if kids := elem["K"]; kids != nil {
+			s.Push(structStep{obj: kids})
+		}
+		return true
+	}, structStep{obj: treeRoot["K"]})
+}
 
+// inKnownNamespace states the ISO 14289-2, 8.2.4 t1 violation of one structure
+// element, and reports whether the elements below it are to be read: one whose
+// type is mapped to no standard type answers for them.
+func inKnownNamespace(ctx context.Context, doc *document.Document, node ast.PdfDict, defaultNSURI string, nsRoleMaps map[string]ast.PdfDict, chains *roleMapChains, results *[]Violation) bool {
 	sType, _ := document.ResolveName(ctx, doc, node["S"])
 	if sType != "" {
 		// Determine the element's namespace URI. declaredNSURI holds only what
@@ -726,13 +732,13 @@ func walkNSCheck(ctx context.Context, doc *document.Document, node ast.PdfDict, 
 			// contrast, is excluded when t02 reports the element, which is how
 			// veraPDF reads it ([nsChainLeavesUnmapped]). The standard-namespace
 			// branch below reads the same way.
-			outcome := roleMapNSChainOutcome(ctx, doc, sType, elemNSURI, nsRoleMaps)
+			outcome := roleMapNSChainOutcome(ctx, doc, sType, elemNSURI, nsRoleMaps, chains.nsOutcomes)
 			if nsChainLeavesUnmapped(ctx, doc, outcome, node, chains) &&
-				!legacyRoleMapMaps(chains.mapping, sType, declaredNSURI, nsRoleMaps) {
+				!legacyRoleMapMaps(ctx, chains, sType, declaredNSURI, nsRoleMaps) {
 				*results = append(*results, failf(Rule_14289_2_8_2_4_t01,
 					"structure type %s in namespace %q is not mapped to a standard namespace",
 					sType, elemNSURI)...)
-				return // One violation is enough per document.
+				return false
 			}
 		} else if elemNSURI != "" && standardNamespaceURIs[elemNSURI] && !isStandardStructTypeInNS(sType, declaredNSURI) {
 			// A type declared in a standard namespace but whose name is not a
@@ -749,16 +755,16 @@ func walkNSCheck(ctx context.Context, doc *document.Document, node ast.PdfDict, 
 			// FENote fails in the PDF 1.7 one.
 			// t01 fires when the type does not reach a standard type; an element
 			// t02 reports is excluded.
-			outcome := roleMapNSChainOutcome(ctx, doc, sType, elemNSURI, nsRoleMaps)
+			outcome := roleMapNSChainOutcome(ctx, doc, sType, elemNSURI, nsRoleMaps, chains.nsOutcomes)
 			if nsChainLeavesUnmapped(ctx, doc, outcome, node, chains) &&
-				!legacyRoleMapMaps(chains.mapping, sType, declaredNSURI, nsRoleMaps) {
+				!legacyRoleMapMaps(ctx, chains, sType, declaredNSURI, nsRoleMaps) {
 				*results = append(*results, failf(Rule_14289_2_8_2_4_t01,
 					"structure type %s in standard namespace %q is not a standard type and is not role-mapped",
 					sType, elemNSURI)...)
-				return // One violation is enough per document.
+				return false
 			}
 		}
-	} else if depth > 0 && isStructElemDict(ctx, doc, node) {
+	} else if isStructElemDict(ctx, doc, node) {
 		// An element whose /S is missing, null or no name has no structure type
 		// (ISO 32000-1, Table 323 makes /S required), so it maps to no standard
 		// type: veraPDF's SENonStandard reports ISO 14289-2, 8.2.4 t1 for each.
@@ -767,52 +773,14 @@ func walkNSCheck(ctx context.Context, doc *document.Document, node ast.PdfDict, 
 			"structure element has no structure type")...)
 	}
 
-	kObj := node["K"]
-	if kObj == nil {
-		return
-	}
-	if arr, _ := document.ResolveArray(ctx, doc, kObj); len(arr) > 0 {
-		// A /K array written as an object of its own is walked once, as an
-		// element is: its direct elements can each name it again as their /K.
-		if document.VisitedBefore(kObj, visited) {
-			return
-		}
-		for _, kid := range arr {
-			walkNSCheckChild(ctx, doc, kid, defaultNSURI, nsRoleMaps, chains, results, visited, depth)
-		}
-	} else {
-		walkNSCheckChild(ctx, doc, kObj, defaultNSURI, nsRoleMaps, chains, results, visited, depth)
-	}
+	return true
 }
-
-// walkNSCheckChild resolves one /K child and recurses into it, skipping
-// references already walked.
-func walkNSCheckChild(ctx context.Context, doc *document.Document, kid ast.PdfObject, defaultNSURI string, nsRoleMaps map[string]ast.PdfDict, chains *roleMapChains, results *[]Violation, visited map[int]bool, depth int) {
-	if ref, ok := kid.(ast.PdfIndirectRef); ok {
-		if visited[ref.ObjectNum] {
-			return
-		}
-		visited[ref.ObjectNum] = true
-	}
-	d, err := document.ResolveDict(ctx, doc, kid)
-	if err != nil || d == nil {
-		return
-	}
-	walkNSCheck(ctx, doc, d, defaultNSURI, nsRoleMaps, chains, results, visited, depth+1)
-}
-
-// maxRoleMapNSDepth bounds the namespace role-map (/RoleMapNS) and legacy
-// /RoleMap chain length during type resolution. It is an anti-DoS guard against
-// a crafted cyclic or pathologically long mapping chain, not a spec limit; real
-// documents resolve in one or two hops. Resolution also tracks visited
-// (namespace, type) pairs, so this is a belt-and-suspenders cap.
-const maxRoleMapNSDepth = 32
 
 // nsRoleResolver resolves a structure element's type to its effective standard
 // structure type, following PDF 2.0 namespace role mapping (ISO 32000-2 §14.7.4
 // /RoleMapNS) and the legacy /RoleMap. Build it once per document from the
-// structure tree root with [newNSRoleResolver]; it performs no mutation and is
-// safe to reuse across a single validation run.
+// structure tree root with [newNSRoleResolver]. It keeps what it has resolved,
+// so it belongs to one goroutine.
 type nsRoleResolver struct {
 	// defaultNSURI is the namespace inherited by elements without an explicit
 	// /NS, taken from the first entry of the tree root /Namespaces array.
@@ -821,11 +789,27 @@ type nsRoleResolver struct {
 	rmnsByURI map[string]ast.PdfDict
 	// classicRole is the tree root legacy /RoleMap (non-namespaced mapping).
 	classicRole map[ast.PdfName]ast.PdfName
+	// standard keeps the standard type each type the resolver met leads to.
+	standard map[nsTypeKey]standardTarget
+	// underArtifact keeps, by object number, whether a structure element or
+	// one above it is an Artifact ([structElemUnderArtifact]).
+	underArtifact map[int]bool
+}
+
+// standardTarget is the standard type a role map chain leads to; ok is false
+// when it leads to none.
+type standardTarget struct {
+	nsTypeKey
+	ok bool
 }
 
 // newNSRoleResolver builds a resolver from a structure tree root.
 func newNSRoleResolver(ctx context.Context, doc *document.Document, treeRoot ast.PdfDict) *nsRoleResolver {
-	r := &nsRoleResolver{rmnsByURI: make(map[string]ast.PdfDict)}
+	r := &nsRoleResolver{
+		rmnsByURI:     make(map[string]ast.PdfDict),
+		standard:      make(map[nsTypeKey]standardTarget),
+		underArtifact: make(map[int]bool),
+	}
 
 	nsArr, _ := document.ResolveArray(ctx, doc, treeRoot["Namespaces"])
 	for _, nsObj := range nsArr {
@@ -895,45 +879,37 @@ func (r *nsRoleResolver) elementStandardType(ctx context.Context, doc *document.
 
 // resolveStandardType resolves (typeName, nsURI) to its effective standard type
 // and standard namespace by following /RoleMapNS (namespaced) or the legacy
-// /RoleMap (when nsURI is empty). ok is false if no standard namespace is
-// reached within [maxRoleMapNSDepth] hops or a cycle is detected.
+// /RoleMap (when nsURI is empty). ok is false when the chain ends on a type no
+// standard namespace defines, or never ends.
 func (r *nsRoleResolver) resolveStandardType(ctx context.Context, doc *document.Document, typeName, nsURI string) (stdType, stdNS string, ok bool) {
-	visited := make(map[nsTypeKey]bool)
-	for range maxRoleMapNSDepth {
-		key := nsTypeKey{ns: nsURI, typ: ast.PdfName(typeName)}
-		if visited[key] {
-			return "", "", false
-		}
-		visited[key] = true
-
-		// A type is resolved through the mapping that governs it BEFORE it is
-		// accepted as standard: a standard type that IS remapped no longer denotes
-		// that standard type (ISO 32000-2:2020, 14.8.6). Accepting the standard
-		// name first reported ISO 14289-2 8.2.5.2 t2 (a Document in the wrong
-		// namespace) where veraPDF reports t1 (the root holds no Document at all),
-		// and disagreed with iso32005Resolve, which already resolves in this
-		// order for the ISO/TS 32005 matrix.
-		//
-		// A type that maps to itself has no applicable mapping and stands for
-		// itself; 8.2.4 t2 reports the circular entry separately.
-		if next, nextNS, mapped := r.equivalentType(ctx, doc, typeName, nsURI); mapped &&
-			(next != typeName || nextNS != nsURI) {
-			typeName, nsURI = next, nextNS
-			continue
-		}
-
-		// Landing in a standard namespace is not enough: each standard namespace
-		// defines its own vocabulary (ISO 32000-2:2020, 14.8.6), so a name that
-		// namespace does not define resolves to no standard type at all.
-		if standardNamespaceURIs[nsURI] && isStandardStructTypeInNS(ast.PdfName(typeName), nsURI) {
-			return typeName, nsURI, true
-		}
-		if nsURI == "" && isStandardStructTypeInNS(ast.PdfName(typeName), "") {
-			return typeName, "", true
-		}
+	std := followChain(ctx, r.standard, nsTypeKey{ns: nsURI, typ: ast.PdfName(typeName)},
+		func(k nsTypeKey) (nsTypeKey, bool) { return k, true },
+		func(k nsTypeKey) (nsTypeKey, standardTarget, bool) {
+			// A type is resolved through the mapping that governs it BEFORE it is
+			// accepted as standard: a standard type that IS remapped no longer denotes
+			// that standard type (ISO 32000-2:2020, 14.8.6). Accepting the standard
+			// name first reported ISO 14289-2 8.2.5.2 t2 (a Document in the wrong
+			// namespace) where veraPDF reports t1 (the root holds no Document at all),
+			// and disagreed with iso32005Resolve, which already resolves in this
+			// order for the ISO/TS 32005 matrix.
+			//
+			// A type that maps to itself has no applicable mapping and stands for
+			// itself; 8.2.4 t2 reports the circular entry separately.
+			if next, nextNS, mapped := r.equivalentType(ctx, doc, string(k.typ), k.ns); mapped {
+				if to := (nsTypeKey{ns: nextNS, typ: ast.PdfName(next)}); to != k {
+					return to, standardTarget{}, false
+				}
+			}
+			// Landing in a standard namespace is not enough: each standard namespace
+			// defines its own vocabulary (ISO 32000-2:2020, 14.8.6), so a name that
+			// namespace does not define resolves to no standard type at all.
+			standard := (k.ns == "" || standardNamespaceURIs[k.ns]) && isStandardStructTypeInNS(k.typ, k.ns)
+			return nsTypeKey{}, standardTarget{nsTypeKey: k, ok: standard}, true
+		}, standardTarget{})
+	if !std.ok {
 		return "", "", false
 	}
-	return "", "", false
+	return string(std.typ), std.ns, true
 }
 
 // equivalentType returns the role-map target of one structure type, mirroring
@@ -1033,60 +1009,29 @@ type significantChild struct {
 // [iso32005PassThroughTypes]: a Part, Div, or NonStruct contributes its own
 // children instead of itself, recursively, because ISO 32000-2:2020, 14.8.4.4
 // defines the three as pure grouping wrappers whose descendants carry the
-// structural meaning. Nesting is bounded by [maxISO32005PassThroughDepth] and
-// by the visited set, which holds each wrapper and each /K array written as an
-// object of its own, so a cyclic or fan-out-heavy wrapper chain cannot make
-// the walk diverge.
+// structural meaning. [lookThrough] reads them.
 //
 // Content items are skipped: per ISO 32000-2:2020, Table 355 a structure
 // element dictionary either omits /Type or sets it to StructElem, while the
 // marked-content and object references of Tables 356 and 357 carry /MCR and
 // /OBJR.
-func (r *nsRoleResolver) significantChildren(ctx context.Context, doc *document.Document, node ast.PdfDict, depth int) []significantChild {
-	return r.significantChildrenAt(ctx, doc, node, depth, make(map[int]bool))
-}
-
-// significantChildrenAt is [nsRoleResolver.significantChildren] carrying the
-// object numbers of the wrappers and /K arrays already expanded.
-func (r *nsRoleResolver) significantChildrenAt(ctx context.Context, doc *document.Document, node ast.PdfDict, depth int, visited map[int]bool) []significantChild {
-	if ctx.Err() != nil || depth > maxISO32005PassThroughDepth {
-		return nil
-	}
-	kObj, ok := node["K"]
-	if !ok {
-		return nil
-	}
-	items, err := document.ResolveArray(ctx, doc, kObj)
-	if err != nil {
-		items = ast.PdfArray{kObj}
-	} else if document.VisitedBefore(kObj, visited) {
-		// A /K array written as an object of its own is expanded once: the
-		// direct wrappers it holds can each name it again as their /K.
-		return nil
-	}
-
+func (r *nsRoleResolver) significantChildren(ctx context.Context, doc *document.Document, node ast.PdfDict) []significantChild {
 	var out []significantChild
-	for _, item := range items {
-		d, derr := document.ResolveDict(ctx, doc, item)
-		if derr != nil || d == nil {
-			continue
+	lookThrough(ctx, doc, node, nil, func(item ast.PdfObject) ast.PdfDict {
+		d, ok := item.(ast.PdfDict)
+		if !ok {
+			return nil
 		}
 		if typeName, _ := document.ResolveName(ctx, doc, d["Type"]); typeName != "" && typeName != "StructElem" {
-			continue
+			return nil
 		}
 		stdType, stdNS, _ := r.elementStandardType(ctx, doc, d)
-		if !iso32005PassThroughTypes[stdType] {
-			out = append(out, significantChild{stdType: stdType, stdNS: stdNS})
-			continue
+		if iso32005PassThroughTypes[stdType] {
+			return d
 		}
-		if ref, isRef := item.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				continue
-			}
-			visited[ref.ObjectNum] = true
-		}
-		out = append(out, r.significantChildrenAt(ctx, doc, d, depth+1, visited)...)
-	}
+		out = append(out, significantChild{stdType: stdType, stdNS: stdNS})
+		return nil
+	})
 	return out
 }
 
@@ -1113,7 +1058,7 @@ func checkPDFUA2NamespaceStructTypes(ctx context.Context, doc *document.Document
 	r := newNSRoleResolver(ctx, doc, treeRoot)
 
 	results := newViolationSink(ctx)
-	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, _ string) {
+	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, _ *treewalk.Path) {
 		stdType, stdNS, ok := r.elementStandardType(ctx, doc, elem)
 		if !ok {
 			return
@@ -1174,32 +1119,24 @@ type feNoteRefGraph struct {
 func collectFENoteRefGraph(ctx context.Context, doc *document.Document, r *nsRoleResolver, treeRoot ast.PdfDict) feNoteRefGraph {
 	graph := feNoteRefGraph{refs: make(map[int]map[int]bool)}
 	seen := make(map[int]bool)
-
-	var visit func(obj ast.PdfObject, depth int)
-	visit = func(obj ast.PdfObject, depth int) {
-		if ctx.Err() != nil || depth > maxStructTreeWalkDepth {
-			return
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		// An array written as an object of its own is walked once, as an
+		// element is: one that names itself, or whose direct kids name it,
+		// would fan out 2^depth.
+		if document.VisitedBefore(obj, seen) {
+			return true
 		}
 		if arr, err := document.ResolveArray(ctx, doc, obj); err == nil {
-			// An array written as an object of its own is walked once: one
-			// that names itself, or whose direct kids name it, would fan out
-			// 2^depth.
-			if document.VisitedBefore(obj, seen) {
-				return
-			}
-			for _, kid := range arr {
-				visit(kid, depth+1)
-			}
-			return
+			s.Push(arr...)
+			return true
 		}
 		ref, isRef := obj.(ast.PdfIndirectRef)
-		if !isRef || seen[ref.ObjectNum] {
-			return
+		if !isRef {
+			return true
 		}
-		seen[ref.ObjectNum] = true
 		elem, err := document.ResolveDict(ctx, doc, obj)
 		if err != nil || elem == nil {
-			return
+			return true
 		}
 		targets := make(map[int]bool)
 		if refArr, err := document.ResolveArray(ctx, doc, elem["Ref"]); err == nil {
@@ -1214,11 +1151,10 @@ func collectFENoteRefGraph(ctx context.Context, doc *document.Document, r *nsRol
 			graph.feNotes = append(graph.feNotes, ref.ObjectNum)
 		}
 		if kids, hasKids := elem["K"]; hasKids {
-			visit(kids, depth+1)
+			s.Push(kids)
 		}
-	}
-
-	visit(treeRoot["K"], 0)
+		return true
+	}, treeRoot["K"])
 	return graph
 }
 

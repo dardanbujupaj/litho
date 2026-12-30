@@ -9,6 +9,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // checkGraphicsGroup validates ExtGState, halftones, rendering intent, and
@@ -449,20 +450,20 @@ func checkHalftone(ctx context.Context, doc *document.Document, gs ast.PdfDict, 
 	}
 	h := halftoneJudge{doc: doc, part: part, judged: judged, where: fmt.Sprintf(format, args...)}
 	_, indirect := htObj.(ast.PdfIndirectRef)
-	h.judge(ctx, htObj, halftoneComponent{}, !indirect, 0)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[halftoneListed], at halftoneListed) bool {
+		// A component written as an object of its own is judged once.
+		if at.listed && objectJudgedOnce(at.obj, judged) {
+			return true
+		}
+		h.judge(ctx, s, at)
+		return true
+	}, halftoneListed{obj: htObj, repeat: !indirect})
 	results := h.once
 	for range times {
 		results = append(results, h.each...)
 	}
 	return results
 }
-
-// maxHalftoneNesting caps how deep [halftoneJudge] follows type 5 halftones
-// named as components of type 5 halftones. Anti-DoS guard, not spec-mandated:
-// ISO 32000-1, 10.5.5.6, Table 131 lets a type 5 halftone hold halftones of
-// types 1, 6, 10 and 16 alone, so a conforming file nests none, and a cycle
-// of indirect halftones already ends at the judged set.
-const maxHalftoneNesting = 8
 
 // halftoneCMYKColorants are the colorant names under which a type 5 halftone
 // component may not carry a /TransferFunction: the four process colorants of a
@@ -531,19 +532,22 @@ type halftoneJudge struct {
 	once, each []Violation
 }
 
-// halftoneComponent names the colorant a type 5 halftone lists a halftone
-// under. The zero value is the halftone a graphics state names, which has
-// none.
-type halftoneComponent struct {
+// halftoneListed is a halftone and what it is judged as.
+type halftoneListed struct {
+	obj ast.PdfObject
+	// colorant is the one a type 5 halftone lists the halftone under. The
+	// halftone a graphics state names, for which listed is unset, has none.
 	colorant ast.PdfName
 	listed   bool
+	// repeat reports that the halftone has no object of its own and is judged
+	// at every gs setting the state (see [checkHalftone]).
+	repeat bool
 }
 
-// judge judges the halftone obj holds, listed under component, and the
-// components of a type 5 halftone in turn. repeat reports that the halftone
-// has no object of its own and is judged at every gs setting the state (see
-// [checkHalftone]).
-func (h *halftoneJudge) judge(ctx context.Context, obj ast.PdfObject, component halftoneComponent, repeat bool, nesting int) {
+// judge judges the halftone at, and pushes the components of a type 5 halftone
+// to be judged in turn.
+func (h *halftoneJudge) judge(ctx context.Context, s *treewalk.Stack[halftoneListed], at halftoneListed) {
+	obj := at.obj
 	resolved, err := document.ResolveObject(ctx, h.doc, obj)
 	if err != nil {
 		return
@@ -563,11 +567,11 @@ func (h *halftoneJudge) judge(ctx context.Context, obj ast.PdfObject, component 
 	}
 	add := func(rule Rule, detail string) {
 		where := h.where
-		if component.listed {
-			where += ", halftone component " + string(component.colorant)
+		if at.listed {
+			where += ", halftone component " + string(at.colorant)
 		}
 		v := failf(rule, "%s%s", where, detail)
-		if repeat {
+		if at.repeat {
 			h.each = append(h.each, v...)
 		} else {
 			h.once = append(h.once, v...)
@@ -581,9 +585,9 @@ func (h *halftoneJudge) judge(ctx context.Context, obj ast.PdfObject, component 
 	if (isName && named != "Default") || (dict != nil && nonNullKeyPresent(ctx, h.doc, dict, "HalftoneName")) {
 		add(halftoneNameRule(h.part), ", HalftoneName")
 	}
-	if component.colorant != "Default" {
+	if at.colorant != "Default" {
 		hasTF := dict != nil && nonNullKeyPresent(ctx, h.doc, dict, "TransferFunction")
-		switch process := !component.listed || halftoneCMYKColorants[component.colorant]; {
+		switch process := !at.listed || halftoneCMYKColorants[at.colorant]; {
 		case process && hasTF:
 			add(halftoneTransferRule(h.part), ", TransferFunction")
 		case !process && !hasTF:
@@ -591,25 +595,12 @@ func (h *halftoneJudge) judge(ctx context.Context, obj ast.PdfObject, component 
 		}
 	}
 
-	if !typed || htType != 5 || dict == nil || nesting >= maxHalftoneNesting {
+	if !typed || htType != 5 || dict == nil {
 		return
 	}
-	components := halftoneComponents(ctx, h.doc, obj, dict)
-	for _, key := range slices.Backward(components) {
-		if ctx.Err() != nil {
-			return
-		}
-
-		sub := dict[key]
-		listed := halftoneComponent{colorant: key, listed: true}
-		if _, indirect := sub.(ast.PdfIndirectRef); indirect {
-			if objectJudgedOnce(sub, h.judged) {
-				continue
-			}
-			h.judge(ctx, sub, listed, false, nesting+1)
-			continue
-		}
-		h.judge(ctx, sub, listed, repeat, nesting+1)
+	for _, key := range slices.Backward(halftoneComponents(ctx, h.doc, obj, dict)) {
+		_, indirect := dict[key].(ast.PdfIndirectRef)
+		s.Push(halftoneListed{obj: dict[key], colorant: key, listed: true, repeat: at.repeat && !indirect})
 	}
 }
 

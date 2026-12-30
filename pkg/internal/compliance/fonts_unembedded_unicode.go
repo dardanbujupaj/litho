@@ -12,27 +12,31 @@ import (
 // toUnicodeMappedCodes returns the codes the /ToUnicode CMap of a simple font
 // maps, by integer value ([sourceCodeValues]), or nil when the font has none,
 // or one litho cannot read as a CMap: veraPDF then finds no value in it and
-// falls back to the glyph name for every code.
-func toUnicodeMappedCodes(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) map[int]bool {
+// falls back to the glyph name for every code. read is false when the CMaps it
+// builds on were not read whole, which leaves what it maps unknown.
+func toUnicodeMappedCodes(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) (mapped map[int]bool, read bool) {
 	if !hasToUnicode(ctx, doc, fontDict) {
-		return nil
+		return nil, true
 	}
 	tuObj := fontDict["ToUnicode"]
 	stream, err := document.ResolveStream(ctx, doc, tuObj)
 	if err != nil || stream.Dict == nil {
-		return nil
+		return nil, true
 	}
 	data, err := doc.DecodeStream(ctx, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: failed to decode ToUnicode CMap", "error", err)
-		return nil
+		return nil, true
 	}
 	parsed, err := cmap.Parse(ctx, data)
 	if err != nil || parsed == nil {
 		doc.Logger.Debug("compliance: fonts: failed to parse ToUnicode CMap", "error", err)
-		return nil
+		return nil, true
 	}
-	return cmapSourceCodeValues(resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed))
+	if parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); parsed == nil {
+		return nil, false
+	}
+	return cmapSourceCodeValues(parsed), true
 }
 
 // simpleEncoding is the encoding veraPDF names the character codes of a simple

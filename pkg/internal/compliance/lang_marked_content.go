@@ -124,11 +124,7 @@ func (w *contentLangWalk) annotations(ctx context.Context, page, pageRes ast.Pdf
 			continue
 		}
 		for _, key := range []ast.PdfName{"N", "R", "D"} {
-			states := appearanceStreamObjects(ctx, w.doc, apDict[key])
-			if len(states) > maxAppearanceStateFonts {
-				states = states[:maxAppearanceStateFonts]
-			}
-			for _, apObj := range states {
+			for _, apObj := range appearanceStreamObjects(ctx, w.doc, apDict[key]) {
 				w.form(ctx, apObj, pageRes, pageNum, " in annotation appearance", 0, true)
 			}
 		}

@@ -80,7 +80,7 @@ func TestWalkOutlineStructDest_NextCycleTerminates(t *testing.T) {
 	}
 
 	var results []Violation
-	walkOutlineStructDest(context.Background(), doc, outlines["First"], &results, 0, make(map[int]bool), make(map[int]bool))
+	walkOutlineStructDest(context.Background(), doc, outlines["First"], &results, make(map[int]bool))
 }
 
 func TestWalkNSCheck_KCycleTerminates(t *testing.T) {
@@ -99,7 +99,7 @@ func TestWalkNSCheck_KCycleTerminates(t *testing.T) {
 	}
 
 	var results []Violation
-	walkNSCheck(context.Background(), doc, elem, "", nil, newRoleMapChains(nil, "PDF/UA-2"), &results, make(map[int]bool), 0)
+	walkNSCheck(context.Background(), doc, elem, "", nil, newRoleMapChains(nil, "PDF/UA-2"), &results)
 }
 
 // TestUA1Header pins the PDF/UA-1 header rule (PDFUA-1.xml 6.1 t1): the

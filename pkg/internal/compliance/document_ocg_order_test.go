@@ -122,25 +122,22 @@ func ocgOrderViolations(t *testing.T, ctx context.Context, order string, extra .
 	return checkOCGOrderCompleteness(ctx, doc, catalog, 2)
 }
 
-// TestCheckOCGOrderCompleteness_DeepNestingDoesNotFabricate pins that nesting
-// /Order past [maxOCGOrderDepth] does not fail a file that lists every OCG.
-//
-// The bound stopped the collection and the completeness loop then read every
-// OCG it had not reached as unreferenced. Measured on a file naming both OCGs
-// at every level: 20 levels reported nothing, 21 reported "OCG object 4 not
-// referenced in Order array", and so did 40. ISO 19005-2 §6.9 t3 asks what the
-// file contains, so an anti-DoS cap must not answer it.
+// TestCheckOCGOrderCompleteness_DeepNestingDoesNotFabricate pins that /Order is
+// read whole however deep it nests: a file that lists every OCG passes, and
+// one that leaves an OCG out fails (ISO 19005-2 §6.9 t3).
 func TestCheckOCGOrderCompleteness_DeepNestingDoesNotFabricate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// Either side of the bound, and far past it.
-	nestings := []int{maxOCGOrderDepth, maxOCGOrderDepth + 1, maxOCGOrderDepth * 3}
-	for _, nest := range nestings {
+	for _, nest := range []int{20, 21, 1000} {
 		order := strings.Repeat("[", nest) + "4 0 R 5 0 R" + strings.Repeat("]", nest)
 		if got := ocgOrderViolations(t, ctx, order); len(got) > 0 {
 			t.Errorf("/Order nested %d levels: violations = %d, want 0, both OCGs are listed (%v)",
 				nest, len(got), got)
+		}
+		order = strings.Repeat("[", nest) + "4 0 R" + strings.Repeat("]", nest)
+		if got := ocgOrderViolations(t, ctx, order); len(got) != 1 {
+			t.Errorf("/Order nested %d levels: violations = %d, want 1, object 5 is not listed", nest, len(got))
 		}
 	}
 }

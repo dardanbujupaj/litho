@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // structNode pairs a structure element with its indirect reference.
@@ -65,49 +66,62 @@ func collectStructElems(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 		return nil, nil
 	}
 
+	return structElemsWhere(ctx, alloc, doc, stRef, stDict, func(elem ast.PdfDict) bool {
+		return structType(ctx, doc, elem) == role
+	}), nil
+}
+
+// structElemsWhere returns, in document order, every indirect element match
+// accepts of the structure tree the root stDict at stRef heads. An inline
+// element is walked into but never gathered, since it has no object number to
+// rewrite in place. Each element is read once, so a tree that comes back to
+// one ends there.
+func structElemsWhere(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, stRef ast.PdfIndirectRef, stDict ast.PdfDict, match func(ast.PdfDict) bool) []structNode {
 	var out []structNode
 	visited := map[int]bool{stRef.ObjectNum: true}
-	walkStructElems(ctx, alloc, doc, stDict["K"], role, visited, 0, &out)
-	return out, nil
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		switch v := obj.(type) {
+		case ast.PdfArray:
+			s.Push(v...)
+		case ast.PdfIndirectRef:
+			if v.ObjectNum == 0 || document.VisitedBefore(v, visited) {
+				return true
+			}
+			elem := resolveFromAllocOrDoc(ctx, alloc, doc, v)
+			if elem == nil {
+				return true
+			}
+			if match(elem) {
+				out = append(out, structNode{ref: v, dict: elem})
+			}
+			s.Push(elem["K"])
+		case ast.PdfDict:
+			s.Push(v["K"])
+		}
+		return true
+	}, stDict["K"])
+	return out
 }
 
-// walkStructElems recursively gathers role-matching elements from kObj. A
-// visited set breaks reference cycles and the depth bound caps a pathological
-// tree.
-func walkStructElems(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, kObj ast.PdfObject, role ast.PdfName, visited map[int]bool, depth int, out *[]structNode) {
-	walkStructElemsWhere(ctx, alloc, doc, kObj, func(elem ast.PdfDict) bool {
-		return structType(ctx, doc, elem) == role
-	}, visited, depth, out)
-}
-
-// walkStructElemsWhere is [walkStructElems] gathering every indirect element
-// match accepts. An inline element is walked into but never gathered, since it
-// has no object number to rewrite in place.
-func walkStructElemsWhere(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, kObj ast.PdfObject, match func(ast.PdfDict) bool, visited map[int]bool, depth int, out *[]structNode) {
-	if depth > compliance.MaxStructTreeWalkDepth || ctx.Err() != nil {
-		return
+// indirectStructKids returns the references the /K value kObj lists, one
+// entry or an array of them (ISO 32000-1, 14.7.2, Table 323), and nil for an
+// array written as an object of its own that visited holds already: every
+// element can name the same one.
+func indirectStructKids(ctx context.Context, doc *document.Document, kObj ast.PdfObject, visited map[int]bool) []ast.PdfIndirectRef {
+	arr, err := document.ResolveArray(ctx, doc, kObj)
+	switch {
+	case err != nil:
+		arr = ast.PdfArray{kObj}
+	case document.VisitedBefore(kObj, visited):
+		return nil
 	}
-	switch v := kObj.(type) {
-	case ast.PdfArray:
-		for _, item := range v {
-			walkStructElemsWhere(ctx, alloc, doc, item, match, visited, depth, out)
+	var refs []ast.PdfIndirectRef
+	for _, item := range arr {
+		if ref, isRef := item.(ast.PdfIndirectRef); isRef && ref.ObjectNum != 0 {
+			refs = append(refs, ref)
 		}
-	case ast.PdfIndirectRef:
-		if v.ObjectNum == 0 || visited[v.ObjectNum] {
-			return
-		}
-		visited[v.ObjectNum] = true
-		elem := resolveFromAllocOrDoc(ctx, alloc, doc, v)
-		if elem == nil {
-			return
-		}
-		if match(elem) {
-			*out = append(*out, structNode{ref: v, dict: elem})
-		}
-		walkStructElemsWhere(ctx, alloc, doc, elem["K"], match, visited, depth+1, out)
-	case ast.PdfDict:
-		walkStructElemsWhere(ctx, alloc, doc, v["K"], match, visited, depth+1, out)
 	}
+	return refs
 }
 
 // childWrapper repairs one structure element in place, returning the number of

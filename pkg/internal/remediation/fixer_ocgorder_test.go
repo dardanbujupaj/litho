@@ -2,6 +2,7 @@ package remediation
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,13 +137,12 @@ func TestFixCatalogCleanup_KeepsOrderWithoutTheViolation(t *testing.T) {
 	}
 }
 
-// TestFixCatalogCleanup_LeavesAnUnreadableOrderAlone pins that the repair adds
-// only what the check reports missing. An /Order nested past the read bound is
-// one the check abstains on, so the repair must not append to it either.
-func TestFixCatalogCleanup_LeavesAnUnreadableOrderAlone(t *testing.T) {
+// TestFixCatalogCleanup_ReadsADeepOrderWhole pins that the repair adds only
+// what the check reports missing: the OCG listed 1,000 arrays deep is there.
+func TestFixCatalogCleanup_ReadsADeepOrderWhole(t *testing.T) {
 	t.Parallel()
 
-	deep := strings.Repeat("[", 3*25) + "4 0 R" + strings.Repeat("]", 3*25)
+	deep := strings.Repeat("[", 1000) + "4 0 R" + strings.Repeat("]", 1000)
 	doc, alloc := newTestDoc(t, assemblePDF([]string{
 		"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /Name (D) /Order " + deep + " >> >> >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -155,10 +155,8 @@ func TestFixCatalogCleanup_LeavesAnUnreadableOrderAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixCatalogCleanup: %v", err)
 	}
-	for _, d := range descs {
-		if strings.Contains(d, "/Order") {
-			t.Errorf("appended to an /Order the check cannot read whole: %q", d)
-		}
+	if want := "added 1 OCG(s) missing from /Order of OCG default config (D)"; !slices.Contains(descs, want) {
+		t.Errorf("fixes = %q, want %q", descs, want)
 	}
 }
 

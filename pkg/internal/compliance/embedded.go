@@ -13,6 +13,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -342,9 +343,9 @@ func fileSpecsAt(ctx context.Context, doc *document.Document, objNum int, obj as
 	// A stream is never a file specification, but its dictionary can hold
 	// one inline, as a reference XObject's /Ref does.
 	if stream, ok := obj.(ast.PdfStream); ok {
-		return directFileSpecsIn(ctx, doc, stream.Dict, objNum, "", 0)
+		return directFileSpecsIn(ctx, doc, stream.Dict, objNum, nil)
 	}
-	specs := directFileSpecsIn(ctx, doc, obj, objNum, "", 0)
+	specs := directFileSpecsIn(ctx, doc, obj, objNum, nil)
 
 	dict, ok := obj.(ast.PdfDict)
 	if !ok || dict == nil {
@@ -396,7 +397,7 @@ func collectNameTreeFileSpecs(ctx context.Context, doc *document.Document, catal
 	}
 
 	refs := make(map[int]bool)
-	collectNameTreeSpecRefs(ctx, doc, efObj, refs, make(map[int]bool), 0)
+	collectNameTreeSpecRefs(ctx, doc, efObj, refs)
 
 	// The tree walk fills a map, whose iteration order Go randomises, so the
 	// object numbers are ordered before resolving: the caller sorts the whole
@@ -424,23 +425,13 @@ func collectNameTreeFileSpecs(ctx context.Context, doc *document.Document, catal
 	return specs
 }
 
-// maxInlineFileSpecDepth bounds the descent into the direct values of one
-// object while looking for file specifications written inline. Indirect values
-// are visited by the outer sweep, so this recursion only walks the direct
-// values of a single object and cannot cycle. This is an anti-DoS guard, not
-// spec-mandated: a real object nests a handful of levels, the deepest observed
-// being a Rendition action reaching its media clip's filespec at /A/R/C/D of
-// an annotation, and an inline annotation adds two levels above it, so 16
-// leaves genuine documents untouched while capping a crafted one.
-const maxInlineFileSpecDepth = 16
-
 // directFileSpecsIn returns every /Type /Filespec dictionary written directly
 // inside obj, the value of the indirect object container, at any depth below
-// its top. An object reaches a filespec by more routes than an annotation's
-// /FS: a Screen annotation's Rendition action holds its media clip's data at
-// /A/R/C/D (ISO 32000-1 §13.2.3), an /AF array lists associated files (ISO
-// 32000-2, 14.13), and PDF/A-1 §6.1.11 t1 forbids the /EF key on a file
-// specification wherever it sits.
+// its top, which the parser bounds. An object reaches a filespec by more
+// routes than an annotation's /FS: a Screen annotation's Rendition action
+// holds its media clip's data at /A/R/C/D (ISO 32000-1 §13.2.3), an /AF array
+// lists associated files (ISO 32000-2, 14.13), and PDF/A-1 §6.1.11 t1 forbids
+// the /EF key on a file specification wherever it sits.
 //
 // Indirect values are skipped: the caller's sweep over the cross-reference table
 // already visits those, and following them here would report the same
@@ -451,34 +442,30 @@ const maxInlineFileSpecDepth = 16
 //   - verapdf: five test-suite files embed a video through a Rendition
 //     action's media clip, and veraPDF reports every one; litho saw only /FS
 //     and passed them.
-func directFileSpecsIn(ctx context.Context, doc *document.Document, obj ast.PdfObject, container int, path string, depth int) []fileSpecEntry {
-	if depth > maxInlineFileSpecDepth {
-		return nil
-	}
-
+func directFileSpecsIn(ctx context.Context, doc *document.Document, obj ast.PdfObject, container int, path *treewalk.Path) []fileSpecEntry {
 	var specs []fileSpecEntry
 	switch v := obj.(type) {
 	case ast.PdfDict:
 		if ctx.Err() != nil {
 			return nil
 		}
-		if typeName, _ := document.ResolveName(ctx, doc, v["Type"]); typeName == "Filespec" && path != "" {
+		if typeName, _ := document.ResolveName(ctx, doc, v["Type"]); typeName == "Filespec" && path != nil {
 			specs = append(specs, fileSpecEntry{
 				dict:      v,
 				hasEF:     knownKey(v, "EF"),
 				container: container,
-				path:      path,
+				path:      path.String(),
 			})
 		}
 		for _, key := range sortedNames(v) {
-			specs = append(specs, directFileSpecsIn(ctx, doc, v[key], container, path+"/"+string(key), depth+1)...)
+			specs = append(specs, directFileSpecsIn(ctx, doc, v[key], container, path.Key("/", string(key)))...)
 		}
 	case ast.PdfArray:
 		if ctx.Err() != nil {
 			return nil
 		}
 		for i, item := range v {
-			specs = append(specs, directFileSpecsIn(ctx, doc, item, container, fmt.Sprintf("%s[%d]", path, i), depth+1)...)
+			specs = append(specs, directFileSpecsIn(ctx, doc, item, container, path.Index(i))...)
 		}
 	}
 	return specs
@@ -643,7 +630,7 @@ func checkCatalogAF(ctx context.Context, doc *document.Document, catalog ast.Pdf
 	// via a struct element's /AF therefore counts as associated, otherwise an
 	// accessible embedded file (e.g. a heading's /AF) would be a false positive.
 	if structRoot, err := document.ResolveDict(ctx, doc, catalog["StructTreeRoot"]); err == nil && structRoot != nil {
-		walkStructureElements(ctx, doc, structRoot, func(elem ast.PdfDict, _ string) {
+		walkStructureElements(ctx, doc, structRoot, func(elem ast.PdfDict, _ *treewalk.Path) {
 			collectAFRefs(ctx, doc, elem["AF"], afRefs)
 		})
 	}

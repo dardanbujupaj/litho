@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchStructParent matches the PDF/UA structure-element /P (parent) presence
@@ -56,63 +57,45 @@ func fixStructParent(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		return nil, nil
 	}
 
-	visited := make(map[int]bool)
+	type listed struct{ ref, parent ast.PdfIndirectRef }
+	visited := map[int]bool{stRef.ObjectNum: true}
 	added := 0
-	if err := setParentRefs(ctx, alloc, doc, stRef, stDict["K"], visited, 0, &added); err != nil {
+	push := func(s *treewalk.Stack[listed], parent ast.PdfIndirectRef, kObj ast.PdfObject) {
+		for _, ref := range indirectStructKids(ctx, doc, kObj, visited) {
+			if ref.ObjectNum != stRef.ObjectNum {
+				s.Push(listed{ref: ref, parent: parent})
+			}
+		}
+	}
+	treewalk.Walk(ctx, func(s *treewalk.Stack[listed], at listed) bool {
+		if at.ref == stRef {
+			push(s, stRef, stDict["K"])
+			return true
+		}
+		if document.VisitedBefore(at.ref, visited) {
+			return true
+		}
+		child := resolveFromAllocOrDoc(ctx, alloc, doc, at.ref)
+		if child == nil {
+			return true
+		}
+		if _, hasS := child["S"]; !hasS {
+			return true // Marked-content ref, object ref, or MCID: not a structure element.
+		}
+		if _, hasP := child["P"]; !hasP {
+			patched := maps.Clone(child)
+			patched["P"] = at.parent
+			alloc.AllocAt(at.ref.ObjectNum, patched)
+			added++
+		}
+		push(s, at.ref, child["K"])
+		return true
+	}, listed{ref: stRef, parent: stRef})
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if added == 0 {
 		return nil, nil
 	}
 	return []string{fmt.Sprintf("added /P parent entry to %d structure element(s)", added)}, nil
-}
-
-// setParentRefs walks the /K children of a node whose indirect reference is
-// parentRef, setting /P = parentRef on every child structure element that lacks
-// one, then recurses into that child. visited guards against reference cycles and
-// depth bounds the recursion as an anti-DoS guard; see [maxStructTreeDepth].
-func setParentRefs(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, parentRef ast.PdfIndirectRef, kObj ast.PdfObject, visited map[int]bool, depth int, added *int) error {
-	if kObj == nil || depth > maxStructTreeDepth {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	arr, err := document.ResolveArray(ctx, doc, kObj)
-	if err != nil {
-		arr = ast.PdfArray{kObj} // /K may be a single child rather than an array.
-	}
-
-	for _, item := range arr {
-		ref, isIndirect := item.(ast.PdfIndirectRef)
-		if !isIndirect || ref.ObjectNum == 0 {
-			continue // Inline children cannot be queued for replacement by object number.
-		}
-		if visited[ref.ObjectNum] {
-			continue
-		}
-		visited[ref.ObjectNum] = true
-
-		child := resolveFromAllocOrDoc(ctx, alloc, doc, ref)
-		if child == nil {
-			continue
-		}
-		if _, hasS := child["S"]; !hasS {
-			continue // Marked-content ref, object ref, or MCID: not a structure element.
-		}
-
-		if _, hasP := child["P"]; !hasP {
-			patched := make(ast.PdfDict, len(child)+1)
-			maps.Copy(patched, child)
-			patched["P"] = parentRef
-			alloc.AllocAt(ref.ObjectNum, patched)
-			*added++
-			child = patched
-		}
-		if err := setParentRefs(ctx, alloc, doc, ref, child["K"], visited, depth+1, added); err != nil {
-			return err
-		}
-	}
-	return nil
 }

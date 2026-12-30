@@ -1032,29 +1032,19 @@ func (j *fontJudgements) claimAnnotationReads(ctx context.Context, doc *document
 		}
 		for _, key := range []ast.PdfName{"N", "R", "D"} {
 			if apObj, ok := apDict[key]; ok {
-				j.claimAppearanceReads(ctx, doc, apObj, pageNum, visited, modes, 0)
+				for _, streamObj := range appearanceStreamObjects(ctx, doc, apObj) {
+					j.claimAppearanceReads(ctx, doc, streamObj, pageNum, visited, modes)
+				}
 			}
 		}
 	}
 }
 
 // claimAppearanceReads is [fontJudgements.claimAnnotationReads] for one
-// appearance entry, a stream or a state subdictionary of streams, walked as
-// [checkAppearanceStreamFonts] walks it.
-func (j *fontJudgements) claimAppearanceReads(ctx context.Context, doc *document.Document, apObj ast.PdfObject, pageNum int, visited map[int]bool, modes map[string]int, stateCount int) {
+// appearance stream, walked as [checkAppearanceStreamFonts] walks it.
+func (j *fontJudgements) claimAppearanceReads(ctx context.Context, doc *document.Document, apObj ast.PdfObject, pageNum int, visited map[int]bool, modes map[string]int) {
 	stream, err := document.ResolveStream(ctx, doc, apObj)
-	if err != nil {
-		subDict, err := document.ResolveDict(ctx, doc, apObj)
-		if err != nil || subDict == nil {
-			return
-		}
-		for _, stateName := range sortedNames(subDict) {
-			if stateCount >= maxAppearanceStateFonts {
-				break
-			}
-			stateCount++
-			j.claimAppearanceReads(ctx, doc, subDict[stateName], pageNum, visited, modes, stateCount)
-		}
+	if err != nil || ctx.Err() != nil {
 		return
 	}
 	if ref, ok := apObj.(ast.PdfIndirectRef); ok {

@@ -1104,6 +1104,7 @@ func GroupHasBlendingSpace(ctx context.Context, doc *document.Document, group as
 		}
 		return false
 	}
+	noteColorSpaceNesting(ctx)
 	return false
 }
 

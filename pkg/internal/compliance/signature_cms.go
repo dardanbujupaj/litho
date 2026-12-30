@@ -17,6 +17,10 @@ const maxCMSBlobSize = 1 << 20
 // errCMSUnparseable reports a /Contents blob that is not CMS SignedData.
 var errCMSUnparseable = errors.New("signature /Contents is not CMS SignedData")
 
+// errCMSPastLimit reports a signature blob past [maxCMSBlobSize] or
+// [ber.MaxDepth], which is not read.
+var errCMSPastLimit = errors.New("CMS SignedData exceeds a limit")
+
 // cmsContentInfo is the outer wrapper of RFC 5652, §3: the content is tagged
 // [0] EXPLICIT, so the SignedData sits inside RawValue.Bytes.
 type cmsContentInfo struct {
@@ -62,7 +66,10 @@ type cmsSignatureInfo struct {
 //     holds.
 func parseCMSSignature(blob []byte) (cmsSignatureInfo, error) {
 	var info cmsSignatureInfo
-	if len(blob) == 0 || len(blob) > maxCMSBlobSize {
+	if len(blob) > maxCMSBlobSize {
+		return info, errCMSPastLimit
+	}
+	if len(blob) == 0 {
 		return info, errCMSUnparseable
 	}
 
@@ -70,6 +77,9 @@ func parseCMSSignature(blob []byte) (cmsSignatureInfo, error) {
 	// that encoding/asn1 rejects, while veraPDF reads them. Rewrite the
 	// lengths before decoding.
 	der, _, err := ber.ToDER(blob)
+	if errors.Is(err, ber.ErrLimit) {
+		return info, errCMSPastLimit
+	}
 	if err != nil {
 		return info, errCMSUnparseable
 	}

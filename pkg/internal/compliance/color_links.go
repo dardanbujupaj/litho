@@ -3,6 +3,7 @@ package compliance
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -16,8 +17,14 @@ import (
 // guard, not spec-mandated: ISO 32000-1, 8.6.6 nests at most an /Indexed base
 // over a DeviceN whose /Colorants hold Separations over an alternate, four
 // levels, so eight leaves every conformant space whole while a crafted chain
-// of direct arrays stops.
+// of direct arrays stops. A space past the bound is noted unchecked.
 const maxColorSpaceNesting = 8
+
+// noteColorSpaceNesting records that the color spaces held past
+// [maxColorSpaceNesting] were not checked.
+func noteColorSpaceNesting(ctx context.Context) {
+	noteUnchecked(ctx, fmt.Sprintf("color spaces nested more than %d levels deep not checked", maxColorSpaceNesting))
+}
 
 // maxColorSpaceNameLinks bounds how many /ColorSpace entry names one link's
 // walk of a colour space follows (see [colorLinkWalk.judgeFamilyName]). Two
@@ -968,7 +975,11 @@ func (w *colorLinkWalk) judgeSpaceUnder(ctx context.Context, obj ast.PdfObject, 
 //     19005-2, 6.2.4.3 t4 8311 times, where litho judged the object once and
 //     failed them 8310 times.
 func (w *colorLinkWalk) judgeSpaceAs(ctx context.Context, obj ast.PdfObject, s *linkStream, defaults defaultCS, unknown bool, nesting int, mode overprintMode) {
-	if obj == nil || nesting > maxColorSpaceNesting || ctx.Err() != nil {
+	if obj == nil || ctx.Err() != nil {
+		return
+	}
+	if nesting > maxColorSpaceNesting {
+		noteColorSpaceNesting(ctx)
 		return
 	}
 	if nesting == 0 {
@@ -1105,8 +1116,7 @@ func (w *colorLinkWalk) judgeSpaceAs(ctx context.Context, obj ast.PdfObject, s *
 //     nothing.
 //   - A name that reaches itself again, [/Indexed /CS1 ...] as /CS1 or /CS1
 //     naming itself, is a cycle veraPDF never finishes reading: it runs out
-//     of time, heap or stack. litho reads it as a space it cannot read, as it
-//     reads a name past [maxColorSpaceNameLinks].
+//     of time, heap or stack. litho reads it as a space it cannot read.
 //
 // # Corpus evidence
 //
@@ -1122,8 +1132,12 @@ func (w *colorLinkWalk) judgeFamilyName(ctx context.Context, name string, s *lin
 		}
 	case name == "Pattern":
 	case defaults.colorSpaces[ast.PdfName(name)] != nil:
-		if w.naming[name] || w.nameLinks >= maxColorSpaceNameLinks {
+		if w.naming[name] {
 			unreadable()
+			return
+		}
+		if w.nameLinks >= maxColorSpaceNameLinks {
+			noteUnchecked(ctx, fmt.Sprintf("color spaces reached through more than %d names not checked", maxColorSpaceNameLinks))
 			return
 		}
 		w.naming[name] = true
@@ -1138,10 +1152,11 @@ func (w *colorLinkWalk) judgeFamilyName(ctx context.Context, name string, s *lin
 // resolveColorSpaceName returns the object obj reads as when it is the name of
 // an entry of the /ColorSpace dictionary colorSpaces, following a chain of
 // such names as veraPDF does (see [colorLinkWalk.judgeFamilyName]), and obj
-// itself when it is no such name. A chain longer than [maxColorSpaceNesting],
-// which a cycle of names is, returns nil.
+// itself when it is no such name. A cycle of names returns nil, and so does a
+// chain longer than [maxColorSpaceNesting], which is noted unchecked.
 func resolveColorSpaceName(ctx context.Context, doc *document.Document, obj ast.PdfObject, colorSpaces ast.PdfDict) ast.PdfObject {
-	for range maxColorSpaceNesting {
+	var names [maxColorSpaceNesting]ast.PdfName
+	for i := range names {
 		name, err := document.ResolveName(ctx, doc, obj)
 		if err != nil || name == "Pattern" || deviceFamily(string(name)) == string(name) {
 			return obj
@@ -1150,8 +1165,13 @@ func resolveColorSpaceName(ctx context.Context, doc *document.Document, obj ast.
 		if !ok {
 			return obj
 		}
+		if slices.Contains(names[:i], name) {
+			return nil
+		}
+		names[i] = name
 		obj = entry
 	}
+	noteColorSpaceNesting(ctx)
 	return nil
 }
 

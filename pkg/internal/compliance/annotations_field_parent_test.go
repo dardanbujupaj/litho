@@ -61,7 +61,7 @@ func TestResolveFieldType_ClimbsPastAnIntermediateField(t *testing.T) {
 		"<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [0 0 10 10] >>",
 	}, 6)
 
-	if ft := resolveFieldType(ctx, doc, widget); ft != "Btn" {
+	if ft, _ := resolveFieldType(ctx, doc, widget); ft != "Btn" {
 		t.Errorf("resolveFieldType = %q, want Btn from the root field two hops up", ft)
 	}
 }
@@ -81,7 +81,7 @@ func TestResolveFieldType_StopsOnACycle(t *testing.T) {
 		"<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [0 0 10 10] >>",
 	}, 5)
 
-	if ft := resolveFieldType(ctx, doc, widget); ft != "" {
+	if ft, _ := resolveFieldType(ctx, doc, widget); ft != "" {
 		t.Errorf("resolveFieldType = %q, want empty: no field in the cycle states /FT", ft)
 	}
 }

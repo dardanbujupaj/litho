@@ -51,17 +51,16 @@ func parentTreeDepthDoc(t *testing.T, ctx context.Context, chain, numsKey int, e
 	return doc, catalog
 }
 
-// TestStructureTreeLangCoverage_DeepParentTreeDoesNotFabricate pins the second
-// rule the same truncated read manufactured. markedContentHasMCID answered "no
-// owner" for content whose owner sat past the bound, so the scan counted the
-// text as belonging to no structure element and reported ISO 14289-1 §7.2 t34,
-// "text outside the structure tree", for a file that tags and localises it.
+// TestStructureTreeLangCoverage_DeepParentTreeDoesNotFabricate pins that text
+// whose owner sits deep in the ParentTree is judged by that owner: a read that
+// stopped short would count it as belonging to no structure element and report
+// ISO 14289-1 §7.2 t34, "text outside the structure tree", for a file that
+// tags and localises it.
 func TestStructureTreeLangCoverage_DeepParentTreeDoesNotFabricate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	chains := []int{maxEFNameTreeDepth, maxEFNameTreeDepth + 2, maxEFNameTreeDepth * 4}
-	for _, chain := range chains {
+	for _, chain := range []int{66, 1000} {
 		doc, catalog := parentTreeDepthDoc(t, ctx, chain, 0, "en-US")
 		got := checkStructureTreeLangCoverage(ctx, doc, catalog,
 			langRequiredRule("PDF/UA-1"), langValidRule("PDF/UA-1"))
@@ -72,10 +71,9 @@ func TestStructureTreeLangCoverage_DeepParentTreeDoesNotFabricate(t *testing.T) 
 	}
 }
 
-// TestStructureTreeLangCoverage_UndeterminedTextStillFires is the control for
-// that abstention. With the tree read whole and no /Lang anywhere, the text
-// genuinely has no determinable language and §7.2 t34 must still fire, so
-// counting truncated content as owned cannot silence the rule outright.
+// TestStructureTreeLangCoverage_UndeterminedTextStillFires is the control:
+// with no /Lang anywhere, the text genuinely has no determinable language and
+// §7.2 t34 must fire.
 func TestStructureTreeLangCoverage_UndeterminedTextStillFires(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

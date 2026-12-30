@@ -1310,7 +1310,11 @@ func checkToUnicode(ctx context.Context, doc *document.Document, fontDict ast.Pd
 	// [unembeddedUnicodeFaults]. The exemptions below reason about programs
 	// litho cannot read, and stand where the shown codes are unknown.
 	if subtype, unembedded := unembeddedSimpleFont(ctx, doc, fontDict); unembedded && usage != nil && len(usage.charCodes) > 0 {
-		return unembeddedUnicodeFaults(ctx, doc, fontDict, subtype, fontName, pageNum, profile, rule, Rule{}, usage, toUnicodeMappedCodes(ctx, doc, fontDict))
+		mapped, read := toUnicodeMappedCodes(ctx, doc, fontDict)
+		if !read {
+			return nil
+		}
+		return unembeddedUnicodeFaults(ctx, doc, fontDict, subtype, fontName, pageNum, profile, rule, Rule{}, usage, mapped)
 	}
 
 	// A PDF/A-1 Type 1 glyph named only by the ZapfDingbats glyph list has no
@@ -1526,7 +1530,10 @@ func pdfa1DingbatsNamedCodes(ctx context.Context, doc *document.Document, fontDi
 	if len(enc) == 0 {
 		return nil
 	}
-	mapped := toUnicodeMappedCodes(ctx, doc, fontDict)
+	mapped, read := toUnicodeMappedCodes(ctx, doc, fontDict)
+	if !read {
+		return nil
+	}
 	var out []outsideCode
 	dingbatsOnly := false
 	for _, c := range sortedByteKeys(usage.charCodes) {
@@ -2124,7 +2131,8 @@ func toUnicodeMapsNothing(ctx context.Context, doc *document.Document, tuObj ast
 	if err != nil || parsed == nil || parsed.Malformed() {
 		return true
 	}
-	return len(resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed).Mapping) == 0
+	parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed)
+	return parsed != nil && len(parsed.Mapping) == 0
 }
 
 // checkToUnicodeCMapValues validates that a readable /ToUnicode CMap does not
@@ -2223,7 +2231,9 @@ func toUnicodeValueFaults(ctx context.Context, doc *document.Document, fontDict 
 
 	parsed, err := cmap.Parse(ctx, data)
 	if err == nil && parsed != nil {
-		parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed)
+		if parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); parsed == nil {
+			return nil
+		}
 	}
 	if err != nil || parsed == nil || len(parsed.Mapping) == 0 {
 		// Unparseable CMap: fall back to the destination-only byte scan

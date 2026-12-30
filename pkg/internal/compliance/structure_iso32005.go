@@ -9,6 +9,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // ISO/TS 32005 Table 5 inclusion checks for PDF/UA-2. Table 5 is
@@ -107,14 +108,62 @@ var iso32005PassThroughTypes = map[string]bool{
 	"NonStruct": true, "Div": true, "Part": true,
 }
 
-// maxISO32005PassThroughDepth bounds how far the Table 5 kid lookup descends
-// through pass-through wrappers. Anti-DoS guard, not spec-mandated: the lookup
-// runs once per element, so an unbounded chain of nested Div elements would
-// make the structure walk quadratic. Real documents stack grouping wrappers a
-// handful of levels deep, so 32 leaves ample headroom. Beyond the cap the
-// wrapper contributes no kid keys, which cannot raise a kid count and so
-// cannot manufacture a violation.
-const maxISO32005PassThroughDepth = 32
+// kidStep is one entry of a /K [lookThrough] has still to read, below depth
+// wrappers.
+type kidStep struct {
+	obj     ast.PdfObject
+	inArray bool
+	depth   int
+}
+
+// lookThrough calls kid with each entry of elem's /K, resolved, in order. kid
+// returns the entry when it is a wrapper to look through, one of
+// [iso32005PassThroughTypes], whose own entries then come in its place, and nil
+// otherwise. Each wrapper, and each /K array written as an object of its own,
+// is expanded once: a wrapper listed twice, or direct wrappers that each name
+// their own /K array again, would otherwise fan out 2^depth. A structure tree
+// is a strict tree (ISO 32000-1, 14.7.2), so no well-formed one lists a wrapper
+// twice.
+//
+// The wrappers below one element that is no wrapper are read for no other, so
+// a walk that looks through every such element reads each once. A walk that
+// looks through the wrappers themselves reads a chain of them once for each,
+// and passes steps to bound that; lookThrough returns false when steps, or
+// ctx, stopped it short.
+func lookThrough(ctx context.Context, doc *document.Document, elem ast.PdfDict, steps *deepSteps, kid func(item ast.PdfObject) ast.PdfDict) bool {
+	kObj, ok := elem["K"]
+	if !ok {
+		return true
+	}
+	expanded := make(map[int]bool)
+	return treewalk.Walk(ctx, func(s *treewalk.Stack[kidStep], at kidStep) bool {
+		if !at.inArray {
+			if items, err := document.ResolveArray(ctx, doc, at.obj); err == nil {
+				if !document.VisitedBefore(at.obj, expanded) {
+					for _, item := range items {
+						s.Push(kidStep{obj: item, inArray: true, depth: at.depth})
+					}
+				}
+				return true
+			}
+		}
+		if steps != nil && !steps.allow(ctx, at.depth, "Div, Part and NonStruct structure elements nested") {
+			return false
+		}
+		item, err := document.ResolveObject(ctx, doc, at.obj)
+		if err != nil || item == nil {
+			return true
+		}
+		wrapper := kid(item)
+		if wrapper == nil || document.VisitedBefore(at.obj, expanded) {
+			return true
+		}
+		if kids, ok := wrapper["K"]; ok {
+			s.Push(kidStep{obj: kids, depth: at.depth + 1})
+		}
+		return true
+	}, kidStep{obj: kObj})
+}
 
 // Lazily built indexes over the generated table.
 var (
@@ -143,11 +192,6 @@ func iso32005BuildIndexes() {
 	}
 }
 
-// maxRoleMapHops bounds RoleMap chain resolution. Anti-livelock guard,
-// not spec-mandated: real role maps chain once or twice, and the RoleMap
-// cycle rule is checked separately, so eight hops is generous.
-const maxRoleMapHops = 8
-
 // iso32005NSPDF17 is the PDF 1.7 standard structure namespace URI
 // (ISO 32000-2:2020, 14.8.6). It is the one explicit namespace whose
 // elements still resolve through the structure tree root's legacy /RoleMap.
@@ -155,11 +199,48 @@ const iso32005NSPDF17 = "http://iso.org/pdf/ssn"
 
 // iso32005Ref is a structure type together with the namespace it was
 // declared in. ns is the resolved /NS dictionary and is nil for a legacy
-// element that carries no /NS entry; uri caches the namespace's /NS string.
+// element that carries no /NS entry; nsNum is its object number, 0 for a
+// direct one; uri caches the namespace's /NS string.
 type iso32005Ref struct {
-	name ast.PdfName
-	ns   ast.PdfDict
-	uri  string
+	name  ast.PdfName
+	ns    ast.PdfDict
+	nsNum int
+	uri   string
+}
+
+// roleKey names a type together with the role map that governs it, for the
+// answers [walkState.standardRefs] keeps: two namespace dictionaries can state
+// one /NS and map its types apart.
+type roleKey struct {
+	nsTypeKey
+	// nsNum is the object number of the namespace, and rmNum, for a direct
+	// one, that of its /RoleMapNS.
+	nsNum, rmNum int
+}
+
+// roleKey returns the key of r. keyed is false for a namespace with a
+// /RoleMapNS that are both direct objects: nothing else names them.
+func (r iso32005Ref) roleKey() (k roleKey, keyed bool) {
+	k = roleKey{nsTypeKey: r.visitKey(), nsNum: r.nsNum}
+	if r.ns == nil || r.nsNum != 0 {
+		return k, true
+	}
+	switch rm := r.ns["RoleMapNS"].(type) {
+	case nil:
+		k.rmNum = -1
+	case ast.PdfIndirectRef:
+		k.rmNum = rm.ObjectNum
+	default:
+		return k, false
+	}
+	return k, true
+}
+
+// standardRef is the standard type a role map chain leads to; ok is false when
+// it leads to none.
+type standardRef struct {
+	iso32005Ref
+	ok bool
 }
 
 // iso32005Key resolves an element's structure type to its ISO/TS 32005
@@ -186,6 +267,9 @@ func iso32005RefOf(ctx context.Context, state *walkState, elem ast.PdfDict, type
 		return ref
 	}
 	ref.ns = ns
+	if r, isRef := nsObj.(ast.PdfIndirectRef); isRef {
+		ref.nsNum = r.ObjectNum
+	}
 	if uri, uerr := document.ResolveString(ctx, state.doc, ns["NS"]); uerr == nil {
 		ref.uri = string(uri)
 	}
@@ -211,33 +295,45 @@ func iso32005Resolve(ctx context.Context, state *walkState, ref iso32005Ref) str
 // in the namespace that defines it, rather than its Table 5 key. ok is false
 // when the type stands for no standard type.
 func iso32005ResolveRef(ctx context.Context, state *walkState, ref iso32005Ref) (iso32005Ref, bool) {
-	return resolveStandardRef(ctx, state, ref, func(r iso32005Ref) bool { return iso32005StandardKey(r) != "" })
+	return resolveStandardRef(ctx, state, ref, false)
 }
 
 // resolveStandardRef walks the role map from ref as [iso32005Resolve] does,
-// stopping at the first type isStandard accepts. The Table 5 lookups accept
-// only the types of the two PDF namespaces, while [standsForMathML] also
-// accepts the MathML namespace, whose every type is standard
-// (ISO 32000-2:2020, 14.8.6).
-func resolveStandardRef(ctx context.Context, state *walkState, ref iso32005Ref, isStandard func(iso32005Ref) bool) (iso32005Ref, bool) {
-	visited := map[nsTypeKey]bool{ref.visitKey(): true}
-
+// stopping at the first standard type. The Table 5 lookups accept only the
+// types of the two PDF namespaces, while [standsForMathML] sets mathML to accept
+// the MathML namespace too, whose every type is standard (ISO 32000-2:2020,
+// 14.8.6).
+func resolveStandardRef(ctx context.Context, state *walkState, ref iso32005Ref, mathML bool) (iso32005Ref, bool) {
+	isStandard := func(r iso32005Ref) bool {
+		if mathML {
+			return isStandardStructTypeInNS(r.name, r.uri)
+		}
+		return iso32005StandardKey(r) != ""
+	}
 	next, ok := iso32005Equivalent(ctx, state, ref)
-	if !ok || visited[next.visitKey()] {
+	if !ok || next.visitKey() == ref.visitKey() {
 		return ref, isStandard(ref)
 	}
-	for range maxRoleMapHops {
-		if isStandard(next) {
-			return next, true
-		}
-		visited[next.visitKey()] = true
-		after, aok := iso32005Equivalent(ctx, state, next)
-		if !aok || visited[after.visitKey()] {
-			return iso32005Ref{}, false
-		}
-		next = after
+	known := &state.standardRefs
+	if mathML {
+		known = &state.mathMLRefs
 	}
-	return iso32005Ref{}, false
+	if *known == nil {
+		*known = make(map[roleKey]standardRef)
+	}
+	std := followChain(ctx, *known, next, iso32005Ref.roleKey,
+		func(r iso32005Ref) (iso32005Ref, standardRef, bool) {
+			if isStandard(r) {
+				return iso32005Ref{}, standardRef{r, true}, true
+			}
+			next, ok := iso32005Equivalent(ctx, state, r)
+			return next, standardRef{}, !ok
+		}, standardRef{})
+	// A chain back to ref closes on a type already visited.
+	if !std.ok || std.visitKey() == ref.visitKey() {
+		return iso32005Ref{}, false
+	}
+	return std.iso32005Ref, true
 }
 
 // iso32005StandardName returns the standard structure type an element stands
@@ -293,6 +389,9 @@ func iso32005RoleMapNSTarget(ctx context.Context, state *walkState, entry ast.Pd
 			return iso32005Ref{}, false
 		}
 		out := iso32005Ref{name: name, ns: ns}
+		if r, isRef := arr[1].(ast.PdfIndirectRef); isRef {
+			out.nsNum = r.ObjectNum
+		}
 		if uri, uerr := document.ResolveString(ctx, state.doc, ns["NS"]); uerr == nil {
 			out.uri = string(uri)
 		}
@@ -341,64 +440,38 @@ func iso32005StandardKey(ref iso32005Ref) string {
 //   - verapdf PDF_UA-1__7.18.4-t01-fail-a: a Document whose only kid is an
 //     OBJR, the golden shape of the Document-content rule.
 func iso32005Kids(ctx context.Context, state *walkState, elem ast.PdfDict) (kidKeys []string, hasContent bool) {
-	return iso32005KidsAt(ctx, state, elem, 0, make(map[int]bool))
+	kidKeys, hasContent, _ = iso32005KidsWithin(ctx, state, elem, nil)
+	return kidKeys, hasContent
 }
 
-// iso32005KidsAt is [iso32005Kids] carrying the pass-through nesting depth,
-// and in expanded the object numbers of the wrappers and /K arrays it has
-// expanded. Each is expanded once: a wrapper listed twice, or direct wrappers
-// that each name their own /K array again, would otherwise fan out
-// 2^[maxISO32005PassThroughDepth]. A structure tree is a strict tree (ISO
-// 32000-1, 14.7.2), so no well-formed one lists a wrapper twice.
-func iso32005KidsAt(ctx context.Context, state *walkState, elem ast.PdfDict, depth int, expanded map[int]bool) (kidKeys []string, hasContent bool) {
-	if ctx.Err() != nil {
-		return nil, false
-	}
-	kObj, ok := elem["K"]
-	if !ok {
-		return nil, false
-	}
-	items, err := document.ResolveArray(ctx, state.doc, kObj)
-	if err != nil {
-		items = ast.PdfArray{kObj}
-	} else if document.VisitedBefore(kObj, expanded) {
-		return nil, false
-	}
-	for _, item := range items {
-		resolved, rerr := document.ResolveObject(ctx, state.doc, item)
-		if rerr != nil || resolved == nil {
-			continue
-		}
-		switch v := resolved.(type) {
+// iso32005KidsWithin is [iso32005Kids] for a check that judges the wrappers
+// themselves, bounded by steps ([lookThrough]). whole is false when it did not
+// read every kid.
+func iso32005KidsWithin(ctx context.Context, state *walkState, elem ast.PdfDict, steps *deepSteps) (kidKeys []string, hasContent, whole bool) {
+	whole = lookThrough(ctx, state.doc, elem, steps, func(item ast.PdfObject) ast.PdfDict {
+		switch v := item.(type) {
 		case ast.PdfInt:
 			hasContent = true
 		case ast.PdfDict:
-			typeName, _ := document.ResolveName(ctx, state.doc, v["Type"])
-			switch typeName {
+			switch typeName, _ := document.ResolveName(ctx, state.doc, v["Type"]); typeName {
 			case "MCR", "OBJR":
 				hasContent = true
-			default:
-				s, serr := document.ResolveName(ctx, state.doc, v["S"])
-				if serr != nil || s == "" {
-					continue
-				}
-				key := iso32005Key(ctx, state, v, s)
-				switch {
-				case key == "":
-				case iso32005PassThroughTypes[key]:
-					if depth >= maxISO32005PassThroughDepth || document.VisitedBefore(item, expanded) {
-						continue
-					}
-					nested, nestedContent := iso32005KidsAt(ctx, state, v, depth+1, expanded)
-					kidKeys = append(kidKeys, nested...)
-					hasContent = hasContent || nestedContent
-				default:
-					kidKeys = append(kidKeys, key)
-				}
+				return nil
+			}
+			s, serr := document.ResolveName(ctx, state.doc, v["S"])
+			if serr != nil || s == "" {
+				return nil
+			}
+			switch key := iso32005Key(ctx, state, v, s); {
+			case iso32005PassThroughTypes[key]:
+				return v
+			case key != "":
+				kidKeys = append(kidKeys, key)
 			}
 		}
-	}
-	return kidKeys, hasContent
+		return nil
+	})
+	return kidKeys, hasContent, whole
 }
 
 // validateISO32005 evaluates the Table 5 entries for one element of the
@@ -502,7 +575,7 @@ func iso32005ContentCarrier(ctx context.Context, state *walkState, elem ast.PdfD
 		if serr != nil || s == "" || !iso32005PassThroughTypes[iso32005Key(ctx, state, v, s)] {
 			continue
 		}
-		if _, has := iso32005KidsAt(ctx, state, v, 1, make(map[int]bool)); !has {
+		if _, has := iso32005Kids(ctx, state, v); !has {
 			continue
 		}
 		name := string(s)

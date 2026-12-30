@@ -409,8 +409,9 @@ func checkAnnotAppearance(ctx context.Context, doc *document.Document, annot ast
 
 	// Determine the field type for Widget annotations.
 	var ft ast.PdfName
+	ftRead := true
 	if isWidget {
-		ft = resolveFieldType(ctx, doc, annot)
+		ft, ftRead = resolveFieldType(ctx, doc, annot)
 	}
 
 	// An /AP that resolves to no dictionary names no appearance at all, so the
@@ -495,6 +496,9 @@ func checkAnnotAppearance(ctx context.Context, doc *document.Document, annot ast
 	// type. Both apply only when the appearance dict contains just /N: a dict
 	// carrying extra keys is already reported by test 2, and BOTH veraPDF tests
 	// open with an "AP != N" escape that passes such a dict.
+	if !ftRead {
+		return results
+	}
 	results = append(results, checkNValueType(ctx, doc, nObj, isWidget, ft, part, loc, entries == 1)...)
 
 	return results
@@ -553,11 +557,17 @@ func isZeroRect(ctx context.Context, doc *document.Document, annot ast.PdfDict) 
 
 // resolveFieldType resolves the /FT key for a Widget annotation: its own or
 // its nearest ancestor's (ISO 32000-1, 12.7.3.1), read as every walk of the
-// form reads it ([fieldname.Climb]).
-func resolveFieldType(ctx context.Context, doc *document.Document, annot ast.PdfDict) ast.PdfName {
-	return fieldname.Climb(nil, annot,
+// form reads it ([fieldname.Climb]). It returns false, and notes the widget
+// unchecked, when the type may lie past the levels a climb reads.
+func resolveFieldType(ctx context.Context, doc *document.Document, annot ast.PdfDict) (ast.PdfName, bool) {
+	chain := fieldname.Climb(nil, annot,
 		func(obj ast.PdfObject) (ast.PdfDict, error) { return document.ResolveDict(ctx, doc, obj) },
-		func(obj ast.PdfObject) (ast.PdfName, error) { return document.ResolveName(ctx, doc, obj) }).Type
+		func(obj ast.PdfObject) (ast.PdfName, error) { return document.ResolveName(ctx, doc, obj) })
+	if chain.Deep && !chain.Field() {
+		noteUnchecked(ctx, fmt.Sprintf("appearances of widgets more than %d fields deep not checked", fieldname.MaxTreeDepth))
+		return "", false
+	}
+	return chain.Type, true
 }
 
 // checkNValueType validates the type of the /N value in the appearance dictionary.

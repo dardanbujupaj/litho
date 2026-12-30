@@ -98,12 +98,6 @@ func WTPDFDeclarationURI(profile string) string {
 // declaration into a packet.
 const WTPDFDeclarationNamespace = wtpdfDeclarationNamespace
 
-// maxWTPDFDeclarations bounds how many pdfd:conformsTo entries are read
-// from one XMP packet. This is an anti-DoS guard, not a spec limit: a
-// crafted packet can repeat the property indefinitely, while a real one
-// carries one entry per conformance level it claims.
-const maxWTPDFDeclarations = 64
-
 // wtpdfDeclarations returns the conformance URIs the PDF Declarations of the
 // XMP packet state: the pdfd:conformsTo field of every item of the top-level
 // pdfd:declarations array. WTPDF 1.0, 6.1.2 and 6.1.3 require the URI as the
@@ -135,9 +129,6 @@ func wtpdfDeclarations(xmpData []byte) []string {
 		}
 		for _, item := range prop.Children {
 			for _, field := range item.Children {
-				if len(out) >= maxWTPDFDeclarations {
-					return out
-				}
 				if field.NS == wtpdfDeclarationNamespace && field.Name == "conformsTo" {
 					out = append(out, strings.TrimSpace(field.Value))
 				}

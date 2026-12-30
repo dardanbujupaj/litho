@@ -207,7 +207,7 @@ func TestCheckNamespaceRoleMapping_RoleMapNSChain(t *testing.T) {
 	})
 }
 
-// TestRoleMapChainReachesStandard pins [roleMapChainReachesStandard] on direct,
+// TestRoleMapChainReachesStandard pins [reachesStandardFrom] on direct,
 // chained, dead-end and circular legacy /RoleMap chains, judging each link
 // against the vocabulary of the namespace it belongs to.
 func TestRoleMapChainReachesStandard(t *testing.T) {
@@ -239,8 +239,9 @@ func TestRoleMapChainReachesStandard(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := roleMapChainReachesStandard(tc.roleMap, tc.typ, tc.ns); got != tc.want {
-				t.Errorf("roleMapChainReachesStandard(%v, %q, %q) = %v, want %v", tc.roleMap, tc.typ, tc.ns, got, tc.want)
+			chains := newRoleMapChains(tc.roleMap, "PDF/UA-2")
+			if got := chains.reachesStandardFrom(t.Context(), tc.typ, tc.ns); got != tc.want {
+				t.Errorf("reachesStandardFrom(%v, %q, %q) = %v, want %v", tc.roleMap, tc.typ, tc.ns, got, tc.want)
 			}
 		})
 	}

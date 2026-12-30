@@ -187,6 +187,8 @@ type contentMarkingWalk struct {
 	walked     map[formMarkingKey]markingFindings
 	onChain    map[int]bool
 	counted    map[int]bool
+	// reachesRoot is the document's, see [structElemReachesRoot].
+	reachesRoot map[int]bool
 }
 
 // contentMarkingCheck returns the page check that validates PDF/UA-1 §7.1:
@@ -267,7 +269,7 @@ func contentMarkingCheck(ctx context.Context, doc *document.Document, catalog as
 	// veraPDF judges it too.
 	structTree, _ := document.ResolveDict(ctx, doc, catalog["StructTreeRoot"])
 
-	counted := make(map[int]bool)
+	counted, reachesRoot := make(map[int]bool), make(map[int]bool)
 	untaggedRule := Rule_14289_1_7_1_t03
 	if profile == "PDF/UA-2" {
 		untaggedRule = Rule_14289_2_8_2_2_t01
@@ -298,6 +300,8 @@ func contentMarkingCheck(ctx context.Context, doc *document.Document, catalog as
 			walked:     make(map[formMarkingKey]markingFindings),
 			onChain:    make(map[int]bool),
 			counted:    counted,
+
+			reachesRoot: reachesRoot,
 		}
 		props := &markedContentProps{doc: doc, page: page, resources: pageRes}
 		found := w.stream(ctx, ops, page, pageRes, props, nil, 0, firstContentVisit(counted, page["Contents"]))
@@ -431,7 +435,7 @@ func (w *contentMarkingWalk) mcidOwners(ctx context.Context, holder ast.PdfDict)
 	if w.structTree == nil {
 		return nil, true
 	}
-	return parentTreeMCIDReach(ctx, w.doc, w.structTree, holder)
+	return parentTreeMCIDReach(ctx, w.doc, w.structTree, holder, w.reachesRoot)
 }
 
 // do judges the XObject a Do draws under the innermost open level, around. A
@@ -569,7 +573,7 @@ func (w *contentMarkingWalk) structParentLevel(ctx context.Context, form ast.Pdf
 	elem, complete := structParentEntry(ctx, w.doc, w.structTree, form)
 	switch {
 	case elem != nil && !isNullObject(elem):
-		if structElemReachesRoot(ctx, w.doc, elem) {
+		if structElemReachesRoot(ctx, w.doc, elem, w.reachesRoot) {
 			return markLevel{owner: ownerReaches}, true
 		}
 		return markLevel{owner: ownerDetached}, true

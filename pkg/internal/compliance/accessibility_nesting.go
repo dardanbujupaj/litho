@@ -5,7 +5,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // checkAnnotationNesting validates PDF/UA-1 §7.18.x annotation nesting rules:
@@ -153,7 +153,7 @@ func checkPDFUA1FormRole(ctx context.Context, doc *document.Document, catalog as
 	// (GFSEFactory.createTypedStructElem), so a name mapped to Form is a Form and
 	// a Form the role map remaps is not. Measured against veraPDF with both.
 	typeState := &walkState{doc: doc, roleMap: buildRoleMapIndex(ctx, doc, treeRoot), classMap: structClassMap(ctx, doc, treeRoot)}
-	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path string) {
+	walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path *treewalk.Path) {
 		typeName, _ := document.ResolveName(ctx, doc, elem["S"])
 		if iso32005Key(ctx, typeState, elem, typeName) != "Form" {
 			return
@@ -161,8 +161,8 @@ func checkPDFUA1FormRole(ctx context.Context, doc *document.Document, catalog as
 		if formHasPrintFieldRole(ctx, typeState, elem) || formHasOneInteractiveChild(ctx, doc, elem) {
 			return
 		}
-		results.add(fail(Rule_14289_1_7_18_4_t02,
-			"Form element at "+path+" omits a Role attribute and does not have exactly one widget child")...)
+		results.addf(Rule_14289_1_7_18_4_t02,
+			"Form element at %s omits a Role attribute and does not have exactly one widget child", path)
 	})
 	return results.violations()
 }
@@ -211,67 +211,6 @@ func annotStructParentTypes(ctx context.Context, state *walkState, treeRoot, ann
 		return "", ""
 	}
 	return typeName, string(iso32005StandardName(ctx, state, elem, typeName))
-}
-
-// numberTreeLookupObj resolves a key in a number tree to its raw value object.
-// It mirrors [numberTreeLookup] but returns the value as-is rather than forcing
-// an array, because an annotation /StructParent entry references a single
-// structure element. Depth is capped by [maxEFNameTreeDepth]. A caller that
-// must tell an absent key from a read the cap stopped uses [numberTreeValue].
-func numberTreeLookupObj(ctx context.Context, doc *document.Document, node ast.PdfDict, key, depth int, seen map[int]bool) ast.PdfObject {
-	v, _ := numberTreeValue(ctx, doc, node, key, depth, seen)
-	return v
-}
-
-// numberTreeValue is [numberTreeLookupObj] reporting whether it read the tree
-// whole: a nil value means the key is absent only when complete is true, as
-// for [numberTreeLookup].
-func numberTreeValue(ctx context.Context, doc *document.Document, node ast.PdfDict, key, depth int, seen map[int]bool) (value ast.PdfObject, complete bool) {
-	if depth > maxEFNameTreeDepth || ctx.Err() != nil {
-		return nil, false
-	}
-	if numsObj, ok := node["Nums"]; ok {
-		nums, err := document.ResolveArray(ctx, doc, numsObj)
-		if err == nil {
-			for i := 0; i+1 < len(nums); i += 2 {
-				k, kerr := document.ResolveInt(ctx, doc, nums[i])
-				if kerr != nil || intconv.Clamp(k) != key {
-					continue
-				}
-				return nums[i+1], true
-			}
-		}
-	}
-	// A kid that stopped early leaves the whole lookup incomplete: the key may
-	// sit in the part that went unread.
-	complete = true
-	// A /Kids array written as an object of its own is read once, as a node
-	// is: its direct nodes can each name it again ([document.VisitedBefore]).
-	if kidsObj, ok := node["Kids"]; ok && !document.VisitedBefore(kidsObj, seen) {
-		kids, err := document.ResolveArray(ctx, doc, kidsObj)
-		if err == nil {
-			for _, kid := range kids {
-				if ref, ok := kid.(ast.PdfIndirectRef); ok {
-					if seen[ref.ObjectNum] {
-						continue
-					}
-					seen[ref.ObjectNum] = true
-				}
-				kd, kerr := document.ResolveDict(ctx, doc, kid)
-				if kerr != nil || kd == nil {
-					continue
-				}
-				v, kidComplete := numberTreeValue(ctx, doc, kd, key, depth+1, seen)
-				if v != nil {
-					return v, kidComplete
-				}
-				if !kidComplete {
-					complete = false
-				}
-			}
-		}
-	}
-	return nil, complete
 }
 
 // checkPDFUA2AnnotStructNesting validates PDF/UA-2 annotation-in-structure
@@ -400,20 +339,11 @@ func annotStructScope(ctx context.Context, doc *document.Document, treeRoot ast.
 // annotation; ISO 14289-2, 8.9 exempts artifacts from the structure
 // requirements.
 func structElemUnderArtifact(ctx context.Context, doc *document.Document, r *nsRoleResolver, elem ast.PdfDict) bool {
-	for range maxStructTreeWalkDepth {
-		if elem == nil || ctx.Err() != nil {
-			return false
-		}
-		if stdType, _, ok := r.elementStandardType(ctx, doc, elem); ok && stdType == "Artifact" {
-			return true
-		}
-		parent, err := document.ResolveDict(ctx, doc, elem["P"])
-		if err != nil {
-			return false
-		}
-		elem = parent
-	}
-	return false
+	return climbParents(ctx, doc, r.underArtifact, elem, func(cur ast.PdfDict) (artifact, ok bool) {
+		stdType, _, ok := r.elementStandardType(ctx, doc, cur)
+		ok = ok && stdType == "Artifact"
+		return ok, ok
+	}, false)
 }
 
 // LoadRoleMap loads the /RoleMap dictionary from the structure tree root. It is

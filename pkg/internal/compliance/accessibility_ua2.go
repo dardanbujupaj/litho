@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // checkPDFUA2FormStructure validates:
@@ -26,7 +27,7 @@ func checkPDFUA2FormStructure(ctx context.Context, doc *document.Document, catal
 	treeRoot, err := document.ResolveDict(ctx, doc, catalog["StructTreeRoot"])
 	typeState := &walkState{doc: doc, roleMap: buildRoleMapIndex(ctx, doc, treeRoot)}
 	if err == nil && treeRoot != nil {
-		walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path string) {
+		walkStructureElements(ctx, doc, treeRoot, func(elem ast.PdfDict, path *treewalk.Path) {
 			typeName, _ := document.ResolveName(ctx, doc, elem["S"])
 			if iso32005Key(ctx, typeState, elem, typeName) != "Form" {
 				return
@@ -315,7 +316,7 @@ func checkStructureDestinations(ctx context.Context, doc *document.Document, cat
 	if ok {
 		outlines, _ := document.ResolveDict(ctx, doc, outlinesObj)
 		if outlines != nil {
-			walkOutlineStructDest(ctx, doc, outlines["First"], &results, 0, make(map[int]bool), judged)
+			walkOutlineStructDest(ctx, doc, outlines["First"], &results, judged)
 		}
 	}
 
@@ -333,7 +334,7 @@ func checkStructureDestinations(ctx context.Context, doc *document.Document, cat
 		// A dictionary is the action itself (ISO 32000-1, 7.7.2, Table 28), and
 		// anything else a destination.
 		if oaDict, _ := document.ResolveDict(ctx, doc, oaObj); oaDict != nil {
-			results = append(results, goToTreeViolations(ctx, doc, oaObj, "OpenAction", 0, judged)...)
+			results = append(results, goToTreeViolations(ctx, doc, oaObj, "OpenAction", judged)...)
 		} else if !isStructureDestination(ctx, doc, oaObj) {
 			results = append(results, fail(Rule_14289_2_8_8_t01,
 				"OpenAction destination is not a structure destination")...)
@@ -347,7 +348,7 @@ func checkStructureDestinations(ctx context.Context, doc *document.Document, cat
 	if aa, err := document.ResolveDict(ctx, doc, catalog["AA"]); err == nil && aa != nil {
 		for _, key := range catalogAATriggers {
 			if v, ok := aa[key]; ok {
-				results = append(results, goToTreeViolations(ctx, doc, v, "catalog additional-action", 0, judged)...)
+				results = append(results, goToTreeViolations(ctx, doc, v, "catalog additional-action", judged)...)
 			}
 		}
 	}
@@ -368,7 +369,7 @@ func checkStructureDestinations(ctx context.Context, doc *document.Document, cat
 		// Page /AA additional-actions (the /O open and /C close triggers) can
 		// carry a GoTo whose destination must also be a structure destination.
 		for _, actObj := range pageActionObjects(ctx, doc, page) {
-			results = append(results, goToTreeViolations(ctx, doc, actObj, "page additional-action", 0, judged)...)
+			results = append(results, goToTreeViolations(ctx, doc, actObj, "page additional-action", judged)...)
 		}
 
 		for _, pa := range judgedPageAnnotations(ctx, doc, &pages[pageIdx], pageIdx, annotsSeen) {
@@ -382,7 +383,7 @@ func checkStructureDestinations(ctx context.Context, doc *document.Document, cat
 				}
 			}
 			for _, actObj := range actionObjects(ctx, doc, annot) {
-				results = append(results, goToTreeViolations(ctx, doc, actObj, "annotation", 0, judged)...)
+				results = append(results, goToTreeViolations(ctx, doc, actObj, "annotation", judged)...)
 			}
 		}
 	}
@@ -425,30 +426,13 @@ func actionObjects(ctx context.Context, doc *document.Document, dict ast.PdfDict
 	return out
 }
 
-// walkOutlineStructDest checks one outline level's destinations, walking
-// siblings iteratively via /Next and recursing into children via /First.
-// visited tracks resolved item object numbers across the whole walk: a
-// crafted /Next or /First cycle would otherwise recurse forever, and stack
-// exhaustion is not recoverable in Go. judged is the run's set of action
-// objects already judged (see [goToTreeViolations]).
-func walkOutlineStructDest(ctx context.Context, doc *document.Document, obj ast.PdfObject, results *[]Violation, depth int, visited, judged map[int]bool) {
-	if depth > maxActionChainDepth {
-		return
-	}
-	for obj != nil {
-		if ctx.Err() != nil {
-			return
-		}
-		if ref, ok := obj.(ast.PdfIndirectRef); ok {
-			if visited[ref.ObjectNum] {
-				return
-			}
-			visited[ref.ObjectNum] = true
-		}
-
-		item, err := document.ResolveDict(ctx, doc, obj)
-		if err != nil || item == nil {
-			return
+// walkOutlineStructDest checks the destinations of the outline whose /First is
+// first. judged is the run's set of action objects already judged (see
+// [goToTreeViolations]).
+func walkOutlineStructDest(ctx context.Context, doc *document.Document, first ast.PdfObject, results *[]Violation, judged map[int]bool) {
+	walkOutlineItems(ctx, doc, first, func(item ast.PdfDict, stream bool) bool {
+		if stream {
+			return false
 		}
 
 		// Check /Dest on outline item (t01). A /Dest written as null is absent
@@ -461,14 +445,10 @@ func walkOutlineStructDest(ctx context.Context, doc *document.Document, obj ast.
 		}
 
 		if aObj, hasA := item["A"]; hasA {
-			*results = append(*results, goToTreeViolations(ctx, doc, aObj, "Outline", 0, judged)...)
+			*results = append(*results, goToTreeViolations(ctx, doc, aObj, "Outline", judged)...)
 		}
-
-		// Recurse into children; siblings continue the loop.
-		walkOutlineStructDest(ctx, doc, item["First"], results, depth+1, visited, judged)
-
-		obj = item["Next"]
-	}
+		return true
+	})
 }
 
 // goToTreeViolations judges the GoTo actions of the action tree obj heads,
@@ -480,44 +460,22 @@ func walkOutlineStructDest(ctx context.Context, doc *document.Document, obj ast.
 // PDAction of its own and judges each PDGoToAction among them, measured.
 //
 // judged is the run's set of the indirect objects walked (see
-// [objectJudgedOnce]): veraPDF judges an action object once, whichever site
+// [walkActionTree]): veraPDF judges an action object once, whichever site
 // reaches it first, so an action two sites share, or a /Next that loops back,
-// adds no finding. A /Next array written as an object of its own is walked
-// once too, although veraPDF judges the direct actions it holds wherever it
-// is reached. Deliberate divergence, an anti-DoS guard: each of its direct
-// actions can name it again in its own /Next, and walking it anew wherever it
-// is reached fans out 2^depth up to [maxActionChainDepth].
-func goToTreeViolations(ctx context.Context, doc *document.Document, obj ast.PdfObject, site string, depth int, judged map[int]bool) []Violation {
-	if ctx.Err() != nil || depth > maxActionChainDepth || objectJudgedOnce(obj, judged) {
-		return nil
-	}
-	act, err := document.ResolveDict(ctx, doc, obj)
-	if err != nil || act == nil {
-		return nil
-	}
-	var results []Violation
-	if s, _ := document.ResolveName(ctx, doc, act["S"]); s == "GoTo" && !goToHasStructDest(ctx, doc, act) {
-		msg := site + " GoTo destination is not a structure destination"
-		if depth > 0 {
-			msg = site + " GoTo destination, run through /Next, is not a structure destination"
+// adds no finding.
+func goToTreeViolations(ctx context.Context, doc *document.Document, obj ast.PdfObject, site string, judged map[int]bool) []Violation {
+	results := newViolationSink(ctx)
+	first := true
+	walkActionTree(ctx, doc, obj, site, judged, func(act ast.PdfDict, _ *treewalk.Path) {
+		through := ", run through /Next,"
+		if first {
+			first, through = false, ""
 		}
-		results = append(results, fail(Rule_14289_2_8_8_t02, msg)...)
-	}
-	nextObj, ok := act["Next"]
-	if !ok {
-		return results
-	}
-	next := ast.PdfArray{nextObj}
-	if arr, err := document.ResolveArray(ctx, doc, nextObj); err == nil {
-		if objectJudgedOnce(nextObj, judged) {
-			return results
+		if s, _ := document.ResolveName(ctx, doc, act["S"]); s == "GoTo" && !goToHasStructDest(ctx, doc, act) {
+			results.addf(Rule_14289_2_8_8_t02, "%s GoTo destination%s is not a structure destination", site, through)
 		}
-		next = arr
-	}
-	for _, item := range next {
-		results = append(results, goToTreeViolations(ctx, doc, item, site, depth+1, judged)...)
-	}
-	return results
+	})
+	return results.violations()
 }
 
 // goToHasStructDest reports whether a GoTo action dict satisfies the PDF/UA-2

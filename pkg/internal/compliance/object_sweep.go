@@ -170,8 +170,8 @@ func (s *objectSweep) visit(ctx context.Context, objNum int, entry xref.XRefEntr
 	if s.wantFileSpecs {
 		s.fileSpecs = append(s.fileSpecs, fileSpecsAt(ctx, s.doc, objNum, obj)...)
 	}
-	if s.wantMetadata && len(s.metadata) < maxXMPMetadataStreams {
-		xmpCollectMetadataRefs(obj, s.metadataCatalog, s.metadataSeen, &s.metadata, 0)
+	if s.wantMetadata && len(s.metadata) <= maxXMPMetadataStreams {
+		xmpCollectMetadataRefs(obj, s.metadataCatalog, s.metadataSeen, &s.metadata)
 	}
 	if s.structure != nil {
 		s.structure.visit(ctx, s.doc, objNum, entry, obj)

@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // defaultFigureAlt is the placeholder written into a Figure that lacks alternate
@@ -100,20 +101,25 @@ func fixFigureAlt(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 
 	w := &figureAltWriter{
 		alloc:   alloc,
-		doc:     doc,
-		roleMap: compliance.LoadRoleMap(ctx, doc, stDict),
-		profile: profile,
+		figures: compliance.NewFigureReader(doc, compliance.LoadRoleMap(ctx, doc, stDict), profile),
 		// /Alt is a text string (ISO 32000-1, 14.9.3). The caller supplies it
 		// through WithFigureAltText, so it may hold anything.
 		alt:     document.EncodePdfString(altText),
 		resolve: mutations.AllocResolver(ctx, alloc, doc),
-		visited: map[int]bool{stRef.ObjectNum: true},
+		visited: make(map[int]bool),
 	}
-	if k, changed := w.kids(ctx, stDict["K"], 0); changed {
-		newRoot := maps.Clone(stDict)
-		newRoot["K"] = k
-		alloc.AllocAt(stRef.ObjectNum, newRoot)
-	}
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfIndirectRef], ref ast.PdfIndirectRef) bool {
+		if ref == stRef && !document.VisitedBefore(ref, w.visited) {
+			if k, changed := w.kids(ctx, s, stDict["K"]); changed {
+				newRoot := maps.Clone(stDict)
+				newRoot["K"] = k
+				alloc.AllocAt(stRef.ObjectNum, newRoot)
+			}
+			return true
+		}
+		w.object(ctx, s, ref)
+		return true
+	}, stRef)
 	if w.count == 0 {
 		return nil, nil
 	}
@@ -130,9 +136,7 @@ func fixFigureAlt(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 // safe for concurrent use.
 type figureAltWriter struct {
 	alloc   *writer.ObjAllocator
-	doc     *document.Document
-	roleMap map[ast.PdfName]ast.PdfName
-	profile string
+	figures *compliance.FigureReader
 	alt     ast.PdfObject
 	resolve func(ast.PdfObject) ast.PdfObject
 	// visited marks the elements, and the /K arrays written as objects of
@@ -143,48 +147,48 @@ type figureAltWriter struct {
 	count   int
 }
 
-// kids returns the /K value kObj with alternate text written into each Figure
-// it holds that lacks it, and whether kObj changed. ISO 32000-1, 14.7.2, Table
-// 323 lets a /K hold an element directly, and such an element has no object
-// number to rewrite, so it changes in the value holding it: an element or a /K
-// array written as an object of its own is rewritten at its number, and a
-// reference to it comes back unchanged. The walk stops at
-// [compliance.MaxStructTreeWalkDepth], the depth validation walks to.
-func (w *figureAltWriter) kids(ctx context.Context, kObj ast.PdfObject, depth int) (ast.PdfObject, bool) {
-	if depth > compliance.MaxStructTreeWalkDepth || ctx.Err() != nil {
-		return kObj, false
+// object writes alternate text into the Figures of the object ref names, an
+// element or a /K array, that lack it, and pushes the
+// objects it lists. ISO 32000-1, 14.7.2, Table 323 lets a /K hold an element
+// directly, and such an element has no object number to rewrite, so it changes
+// in the object holding it.
+func (w *figureAltWriter) object(ctx context.Context, s *treewalk.Stack[ast.PdfIndirectRef], ref ast.PdfIndirectRef) {
+	if ref.ObjectNum <= 0 || document.VisitedBefore(ref, w.visited) {
+		return
 	}
+	switch obj := w.resolve(ref).(type) {
+	case ast.PdfArray:
+		if out, changed := w.array(ctx, s, obj); changed {
+			w.alloc.AllocAt(ref.ObjectNum, out)
+		}
+	case ast.PdfDict:
+		if out, changed := w.element(ctx, s, obj); changed {
+			w.alloc.AllocAt(ref.ObjectNum, out)
+		}
+	}
+}
+
+// kids returns the /K value kObj with alternate text written into each Figure
+// written directly in it that lacks it, and whether kObj changed. It pushes
+// the objects kObj names.
+func (w *figureAltWriter) kids(ctx context.Context, s *treewalk.Stack[ast.PdfIndirectRef], kObj ast.PdfObject) (ast.PdfObject, bool) {
 	switch v := kObj.(type) {
 	case ast.PdfIndirectRef:
-		if v.ObjectNum <= 0 || w.visited[v.ObjectNum] {
-			return kObj, false
-		}
-		w.visited[v.ObjectNum] = true
-		switch obj := w.resolve(v).(type) {
-		case ast.PdfArray:
-			if out, changed := w.array(ctx, obj, depth); changed {
-				w.alloc.AllocAt(v.ObjectNum, out)
-			}
-		case ast.PdfDict:
-			if out, changed := w.element(ctx, obj, depth); changed {
-				w.alloc.AllocAt(v.ObjectNum, out)
-			}
-		}
-		return kObj, false
+		s.Push(v)
 	case ast.PdfArray:
-		return w.array(ctx, v, depth)
+		return w.array(ctx, s, v)
 	case ast.PdfDict:
-		return w.element(ctx, v, depth)
+		return w.element(ctx, s, v)
 	}
 	return kObj, false
 }
 
 // array returns the entries of a /K array, each passed through
 // [figureAltWriter.kids], and whether one changed.
-func (w *figureAltWriter) array(ctx context.Context, arr ast.PdfArray, depth int) (ast.PdfArray, bool) {
+func (w *figureAltWriter) array(ctx context.Context, s *treewalk.Stack[ast.PdfIndirectRef], arr ast.PdfArray) (ast.PdfArray, bool) {
 	var out ast.PdfArray
 	for i, item := range arr {
-		if updated, changed := w.kids(ctx, item, depth); changed {
+		if updated, changed := w.kids(ctx, s, item); changed {
 			if out == nil {
 				out = slices.Clone(arr)
 			}
@@ -201,17 +205,17 @@ func (w *figureAltWriter) array(ctx context.Context, arr ast.PdfArray, depth int
 // Figure lacking it, and with its /K passed through [figureAltWriter.kids], and
 // whether either changed. A marked-content or object reference is no element
 // (ISO 32000-1, Tables 324 and 325) and comes back unchanged.
-func (w *figureAltWriter) element(ctx context.Context, elem ast.PdfDict, depth int) (ast.PdfDict, bool) {
+func (w *figureAltWriter) element(ctx context.Context, s *treewalk.Stack[ast.PdfIndirectRef], elem ast.PdfDict) (ast.PdfDict, bool) {
 	if !isStructElement(elem) {
 		return elem, false
 	}
 	var out ast.PdfDict
-	if compliance.FigureNeedsAltText(ctx, w.doc, elem, w.roleMap, w.profile) {
+	if w.figures.NeedsAltText(ctx, elem) {
 		out = maps.Clone(elem)
 		out["Alt"] = w.alt
 		w.count++
 	}
-	if k, changed := w.kids(ctx, elem["K"], depth+1); changed {
+	if k, changed := w.kids(ctx, s, elem["K"]); changed {
 		if out == nil {
 			out = maps.Clone(elem)
 		}

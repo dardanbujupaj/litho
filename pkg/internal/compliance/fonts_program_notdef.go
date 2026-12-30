@@ -64,7 +64,10 @@ func programNotdefCodes(ctx context.Context, doc *document.Document, fontDict as
 		return nil
 	}
 	enc := simpleEncoding{table: type1EncodingTable(ctx, doc, fontDict), differences: fontDifferencesNames(ctx, doc, fontDict)}
-	mapped := toUnicodeMappedCodes(ctx, doc, fontDict)
+	mapped, read := toUnicodeMappedCodes(ctx, doc, fontDict)
+	if !read {
+		return nil
+	}
 	var out map[byte]bool
 	for _, code := range sortedByteKeys(usage.charCodes) {
 		if mapped[int(code)] {

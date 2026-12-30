@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // maxDerivedHeadingLevel is the deepest level the heading repair writes. ISO
@@ -150,7 +151,10 @@ func fixHeadingLevel(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 	}
 
 	w := headingWalk{alloc: alloc, doc: doc, legacy: legacy, visited: map[int]bool{stRef.ObjectNum: true}}
-	w.walk(ctx, stDict["K"], headingPlace{topLevel: true, divisions: true}, 0)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[headingKids], at headingKids) bool {
+		w.kids(ctx, s, at)
+		return true
+	}, headingKids{k: stDict["K"], place: headingPlace{topLevel: true, divisions: true}})
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("walking the structure tree for H headings: %w", err)
 	}
@@ -214,13 +218,17 @@ type headingWalk struct {
 	unreachable bool
 }
 
-// walk visits the structure elements kObj lists. visited marks the elements
-// and the indirect /K arrays walked, so a cycle or a repeated kid is visited
-// once.
-func (w *headingWalk) walk(ctx context.Context, kObj ast.PdfObject, place headingPlace, depth int) {
-	if depth > compliance.MaxStructTreeWalkDepth || ctx.Err() != nil {
-		return
-	}
+// headingKids is a /K value and where the walk stands above what it lists.
+type headingKids struct {
+	k     ast.PdfObject
+	place headingPlace
+}
+
+// kids reads the structure elements at lists, and pushes the /K of each.
+// visited marks the elements and the indirect /K arrays walked, so a cycle or
+// a repeated kid is visited once.
+func (w *headingWalk) kids(ctx context.Context, s *treewalk.Stack[headingKids], at headingKids) {
+	kObj, place := at.k, at.place
 	if _, indirect := kObj.(ast.PdfIndirectRef); indirect {
 		if _, err := document.ResolveArray(ctx, w.doc, kObj); err == nil && document.VisitedBefore(kObj, w.visited) {
 			return
@@ -292,7 +300,7 @@ func (w *headingWalk) walk(ctx context.Context, kObj ast.PdfObject, place headin
 				w.standardUngoverned(ctx, k.dict, "Art")
 			inner.depth++
 		}
-		w.walk(ctx, k.dict["K"], inner, depth+1)
+		s.Push(headingKids{k: k.dict["K"], place: inner})
 	}
 }
 

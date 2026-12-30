@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // allowedActionsPart1 is the §6.6.1 t1 action-type whitelist for PDF/A-1: the
@@ -134,29 +135,6 @@ var allowedAAKeys = map[ast.PdfName]bool{
 func PermittedPart4AAKey(key ast.PdfName) bool {
 	return allowedAAKeys[key]
 }
-
-// maxActionChainDepth bounds how deep [walkActionChain] follows the /Next tree
-// of one action (ISO 32000-1, 12.6.2, Table 193), which it walks recursively.
-// Anti-DoS guard, not spec-mandated: the spec puts no length on a chain, and a
-// crafted one of direct dictionaries nested thousands deep would otherwise grow
-// the goroutine stack with it. Fan-out needs no cap of its own: the run judges
-// each action object, and each /Next array written as an object of its own,
-// once ([objectJudgedOnce]), so a /Next array that repeats an action, or a
-// chain that loops back on itself, adds no work, and the direct dictionaries a
-// chain can hold are bounded by the file's size. Action chains
-// in real documents are a few actions long, so 200 leaves ample headroom.
-//
-// The outline and form-field walks reuse the value as their own depth bound,
-// and so does [goToTreeViolations], which follows the same /Next tree for ISO
-// 14289-2, 8.8. Remediation's action-chain splice and its structure
-// destination walk descend as deep (its maxActionChainDepth), so they reach
-// every action these walks judge.
-//
-// # Corpus evidence
-//
-//   - All corpora: 5 files hold an action with /Next.
-//   - pdfjs bug1737260.pdf: holds the longest chain, 6 actions.
-const maxActionChainDepth = 200
 
 // checkActionGroup validates action restrictions for PDF/A (§6.6.1, §6.6.2,
 // §6.6.3, §6.4.1). For PDF/UA profiles this check is not applicable.
@@ -344,22 +322,49 @@ func walkAATriggers(ctx context.Context, doc *document.Document, aaDict ast.PdfD
 	return results
 }
 
-// judgeAction judges the action obj holds, and every action its /Next tree
-// reaches, for a forbidden type, unless an action object was judged already
-// under another parent. A value that is not a dictionary, such as a
-// destination array under /OpenAction, holds no action.
+// judgeAction checks the action obj holds, and every action its /Next tree
+// reaches ([walkActionTree]), for a forbidden type or an invalid named action,
+// unless an action object was judged already under another parent. Every action
+// in the tree is one the document performs: ISO 19005-1 6.6.1 and ISO
+// 19005-2/3 6.5.1 restrict each of them, and veraPDF links every /Next entry
+// that is a dictionary as a PDAction of its own.
+//
+// # Corpus evidence
+//
+//   - All corpora: 5 files hold an action with /Next, and pdfjs bug1737260.pdf
+//     the longest chain, 6 actions.
+//   - pdfjs issue20914.pdf: 503 outline items hold a GoTo action whose /Next
+//     is a JavaScript action. veraPDF reports all 503 under ISO 19005-1 6.6.1
+//     test 1 and ISO 19005-2 6.5.1 test 1, and litho reported none while the
+//     outline walk judged the first action alone.
+//   - All corpora: no action this walk reaches has a /S that is absent or no
+//     name, so judging one as a type outside the whitelist moves no finding
+//     at PDF/A-1b or PDF/A-2b, veraPDF files at their own profile.
 func judgeAction(ctx context.Context, doc *document.Document, obj ast.PdfObject, profile string, part int, location string, judged map[int]bool) []Violation {
 	if judged == nil {
 		judged = make(map[int]bool)
 	}
-	if objectJudgedOnce(obj, judged) {
-		return nil
-	}
-	action, err := document.ResolveDict(ctx, doc, obj)
-	if err != nil || action == nil {
-		return nil
-	}
-	return walkActionChain(ctx, doc, action, profile, part, location, 0, judged)
+	results := newViolationSink(ctx)
+	walkActionTree(ctx, doc, obj, location, judged, func(action ast.PdfDict, at *treewalk.Path) {
+		// Check the action type (/S). ISO 32000-1, Table 193 requires /S, a name,
+		// and the test of ISO 19005-1 6.6.1 t1, ISO 19005-2/3 6.5.1 t1 and ISO
+		// 19005-4 6.6.1 t1 permits the types its whitelist names, so an action whose
+		// /S is absent, null, a string or the empty name is of no permitted type.
+		// resolveActionType answers "" for all of them, which no whitelist holds.
+		actionType := resolveActionType(ctx, doc, action)
+		if isForbiddenAction(actionType, profile) {
+			results.addAtPath(forbiddenActionTypeRule(part), []any{nameEntryValue(action, "S")}, at, true, "%s at %s", actionTypeLabel(actionType), at)
+		}
+
+		// Check named actions (§6.6.1 test 2).
+		if actionType == "Named" {
+			actionName, _ := document.ResolveName(ctx, doc, action["N"])
+			if actionName != "" && !AllowedNamedActions[actionName] {
+				results.addf(namedActionRule(part), "%s at %s", actionName, at)
+			}
+		}
+	})
+	return results.violations()
 }
 
 // checkAnnotationActions checks /A and /AA entries on all annotations across
@@ -520,102 +525,9 @@ func objectJudgedOnce(obj ast.PdfObject, judged map[int]bool) bool {
 	return false
 }
 
-// walkActionChain recursively checks an action dict and its /Next chain for
-// forbidden action types and invalid named actions. ISO 32000-1, 12.6.2, Table
-// 193 lets /Next hold one action dictionary or an array of them, performed
-// after this one, so the actions form a tree and every action in it is an
-// action the document performs: ISO 19005-1 6.6.1 and ISO 19005-2/3 6.5.1
-// restrict each of them, and veraPDF links every /Next entry that is a
-// dictionary as a PDAction of its own. judged records the object numbers of
-// the actions, and of the /Next arrays, already walked in this run (see
-// [objectJudgedOnce]): a crafted /Next cycle would otherwise recurse to the
-// depth cap, and a /Next array that lists the same action repeatedly would fan
-// out 2^depth (a denial of service). Only an indirect object can be reached
-// twice, so a direct action is always walked, but an array written as an
-// object of its own can hold direct actions that each name it again: walked
-// anew wherever it is reached, it too fans out 2^depth. veraPDF judges the
-// direct actions of such an array wherever it is reached; litho walks it
-// once, a deliberate divergence and an anti-DoS guard, as
-// [goToTreeViolations] does.
-//
-// # Corpus evidence
-//
-//   - pdfjs issue20914.pdf: 503 outline items hold a GoTo action whose /Next
-//     is a JavaScript action. veraPDF reports all 503 under ISO 19005-1 6.6.1
-//     test 1 and ISO 19005-2 6.5.1 test 1, and litho reported none while the
-//     outline walk judged the first action alone.
-//   - All corpora: no action this walk reaches has a /S that is absent or no
-//     name, so judging one as a type outside the whitelist moves no finding
-//     at PDF/A-1b or PDF/A-2b, veraPDF files at their own profile.
-func walkActionChain(ctx context.Context, doc *document.Document, action ast.PdfDict, profile string, part int, location string, depth int, judged map[int]bool) []Violation {
-	if ctx.Err() != nil || depth > maxActionChainDepth {
-		return nil
-	}
-
-	var results []Violation
-
-	// Check the action type (/S). ISO 32000-1, Table 193 requires /S, a name,
-	// and the test of ISO 19005-1 6.6.1 t1, ISO 19005-2/3 6.5.1 t1 and ISO
-	// 19005-4 6.6.1 t1 permits the types its whitelist names, so an action whose
-	// /S is absent, null, a string or the empty name is of no permitted type.
-	// resolveActionType answers "" for all of them, which no whitelist holds.
-	actionType := resolveActionType(ctx, doc, action)
-	if isForbiddenAction(actionType, profile) {
-		rule := forbiddenActionTypeRule(part)
-		results = append(results, locatedAt(withValues(failf(rule, "%s at %s", actionTypeLabel(actionType), location), nameEntryValue(action, "S")), location)...)
-	}
-
-	// Check named actions (§6.6.1 test 2).
-	if actionType == "Named" {
-		actionName, _ := document.ResolveName(ctx, doc, action["N"])
-		if actionName != "" && !AllowedNamedActions[actionName] {
-			rule := namedActionRule(part)
-			results = append(results, failf(rule, "%s at %s", actionName, location)...)
-		}
-	}
-
-	// Walk /Next chain.
-	nextObj, ok := action["Next"]
-	if !ok {
-		return results
-	}
-
-	// Recurse into one /Next action, skipping any action object already walked
-	// so a cyclic or repeated /Next cannot loop forever or fan out.
-	walkNext := func(obj ast.PdfObject, loc string) {
-		if objectJudgedOnce(obj, judged) {
-			return
-		}
-		d, err := document.ResolveDict(ctx, doc, obj)
-		if err != nil || d == nil {
-			return
-		}
-		results = append(results, walkActionChain(ctx, doc, d, profile, part, loc, depth+1, judged)...)
-	}
-
-	// /Next can be a single action dict or an array of action dicts. An array
-	// written as an object of its own is walked once a run, like an action
-	// object: its direct actions can each name it again in their own /Next.
-	if nextArr, err := document.ResolveArray(ctx, doc, nextObj); err == nil {
-		if objectJudgedOnce(nextObj, judged) {
-			return results
-		}
-		for i, item := range nextArr {
-			if ctx.Err() != nil {
-				return results
-			}
-			walkNext(item, fmt.Sprintf("%s /Next[%d]", location, i))
-		}
-	} else {
-		walkNext(nextObj, location+" /Next")
-	}
-
-	return results
-}
-
 // resolveActionType returns the action type the /S of action names, or "" when
 // /S is absent or names no type: null, a string, any other object that is not
-// a name, or the empty name. [walkActionChain] judges "" as a type outside every
+// a name, or the empty name. [judgeAction] judges "" as a type outside every
 // whitelist, as veraPDF does, so a /S that does not resolve is a verdict rather
 // than a check left undone.
 func resolveActionType(ctx context.Context, doc *document.Document, action ast.PdfDict) ast.PdfName {
@@ -749,42 +661,12 @@ func checkOutlineActions(ctx context.Context, doc *document.Document, catalog as
 	}
 
 	var results []Violation
-	walkOutlineItems(ctx, doc, outlines["First"], profile, part, &results, 0, make(map[int]bool), judged)
-	return results
-}
-
-// walkOutlineItems checks one outline level for forbidden actions, walking
-// siblings iteratively via /Next and recursing into children via /First.
-// visited tracks resolved item object numbers across the whole walk: outline
-// items form a linked list, and a crafted /Next or /First cycle would
-// otherwise recurse forever. Stack exhaustion is not recoverable in Go, so
-// the cycle must be broken here, not at the pkg/pdf recover boundary. judged
-// is the run's set of action objects already judged ([objectJudgedOnce]).
-func walkOutlineItems(ctx context.Context, doc *document.Document, itemObj ast.PdfObject, profile string, part int, results *[]Violation, depth int, visited, judged map[int]bool) {
-	if depth > maxActionChainDepth {
-		return
-	}
-	for itemObj != nil {
-		if ctx.Err() != nil {
-			return
-		}
-		if ref, ok := itemObj.(ast.PdfIndirectRef); ok {
-			if visited[ref.ObjectNum] {
-				return
-			}
-			visited[ref.ObjectNum] = true
-		}
-
-		item, err := document.ResolveDict(ctx, doc, itemObj)
-		if err != nil || item == nil {
-			return
-		}
-
+	walkOutlineItems(ctx, doc, outlines["First"], func(item ast.PdfDict, stream bool) bool {
 		// Verify this looks like an outline item (has /Title or /Parent).
 		_, hasTitle := item["Title"]
 		_, hasParent := item["Parent"]
-		if !hasTitle && !hasParent {
-			return
+		if stream || !hasTitle && !hasParent {
+			return false
 		}
 
 		// The action-type whitelist of ISO 19005-1 6.6.1 and ISO 19005-2/3
@@ -792,16 +674,13 @@ func walkOutlineItems(ctx context.Context, doc *document.Document, itemObj ast.P
 		// outlines no exemption, and the /Next tree is walked as for any other
 		// action site. veraPDF links any dictionary under an outline item's /A
 		// as a PDAction (PDOutlineItem.getAction), so the walk does not ask
-		// for an /S first; walkActionChain judges only a present /S.
+		// for an /S first.
 		if aObj, hasA := item["A"]; hasA {
-			*results = append(*results, judgeAction(ctx, doc, aObj, profile, part, "outline item", judged)...)
+			results = append(results, judgeAction(ctx, doc, aObj, profile, part, "outline item", judged)...)
 		}
-
-		// Recurse into children; siblings continue the loop.
-		walkOutlineItems(ctx, doc, item["First"], profile, part, results, depth+1, visited, judged)
-
-		itemObj = item["Next"]
-	}
+		return true
+	})
+	return results
 }
 
 // checkFormFieldActions walks the AcroForm /Fields array and checks form field
@@ -826,36 +705,26 @@ func checkFormFieldActions(ctx context.Context, doc *document.Document, catalog 
 	}
 
 	var results []Violation
-	walkFormFields(ctx, doc, fields, profile, part, &results, 0, make(map[int]bool), judged, true)
+	walkFormFields(ctx, doc, fields, profile, part, &results, judged)
 	return results
 }
 
-// walkFormFields recursively checks form field dicts for forbidden actions. seen
-// processes each field object, and each /Kids array written as an object of its
-// own, once, so a shared or cyclic /Kids tree (a node whose children list the
-// same object repeatedly, or direct kids that each name their own /Kids array
-// again) cannot force exponential work.
-// listedByField says whether fields is the /Fields array or a form field's
-// /Kids, the only lists veraPDF draws form fields from.
-func walkFormFields(ctx context.Context, doc *document.Document, fields ast.PdfArray, profile string, part int, results *[]Violation, depth int, seen, judged map[int]bool, listedByField bool) {
-	if depth > maxActionChainDepth {
-		return
-	}
-	for i, fieldObj := range fields {
-		if ctx.Err() != nil {
-			return
-		}
-		if ref, ok := fieldObj.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
-		}
-		field, err := document.ResolveDict(ctx, doc, fieldObj)
-		if err != nil || field == nil {
-			continue
-		}
-		loc := fmt.Sprintf("form field %d", i)
+// fieldLister says what lists a dictionary of the field tree: the /Fields array
+// or a form field's /Kids, the only lists veraPDF draws form fields from, or
+// the /Kids of a dictionary that is no form field.
+type fieldLister int
+
+const (
+	inFields fieldLister = iota
+	inField
+	inOther
+)
+
+// walkFormFields checks the form field dicts of a field tree for forbidden
+// actions.
+func walkFormFields(ctx context.Context, doc *document.Document, fields ast.PdfArray, profile string, part int, results *[]Violation, judged map[int]bool) {
+	walkFieldTree(ctx, doc, fields, inFields, func(node fieldNode[fieldLister]) fieldLister {
+		loc := fmt.Sprintf("form field %d", node.index)
 
 		// §6.4.1 t2 judges veraPDF's form fields: every dictionary the /AcroForm
 		// /Fields array lists, and below a field only the /Kids that carry a
@@ -865,14 +734,14 @@ func walkFormFields(ctx context.Context, doc *document.Document, fields ast.PdfA
 		// one whose /T is null (7.3.7), is judged by t1 as an annotation only.
 		// Measured on each, and on a top-level widget with neither /T nor /FT,
 		// which is a field.
-		isField := listedByField && (depth == 0 || knownKey(field, "T"))
+		isField := node.state == inFields || node.state == inField && knownKey(node.field, "T")
 
 		// §6.6.2 t2 (PDF/A-1) / §6.4.1 t2 (PDF/A-2/3): a form field dictionary
 		// shall not contain an /AA additional-actions entry. The prohibition
 		// is on the key itself, so a non-null /AA is the violation, independent
 		// of the actions it holds. veraPDF's containsAA is a knownKey test, and
 		// ISO 32000-1, 7.3.7 makes a null entry absent, measured.
-		if isField && knownKey(field, "AA") {
+		if isField && knownKey(node.field, "AA") {
 			if rule := fieldAARule(part); rule != (Rule{}) {
 				*results = append(*results, failf(rule, "%s contains forbidden /AA entry", loc)...)
 			}
@@ -885,21 +754,15 @@ func walkFormFields(ctx context.Context, doc *document.Document, fields ast.PdfA
 		// action twice, and judged a non-annotation field's action veraPDF never
 		// reaches. Measured.
 		if isField {
-			if aaDict, err := document.ResolveDict(ctx, doc, field["AA"]); err == nil && aaDict != nil {
+			if aaDict, err := document.ResolveDict(ctx, doc, node.field["AA"]); err == nil && aaDict != nil {
 				*results = append(*results, walkAATriggers(ctx, doc, aaDict, fieldAATriggers, profile, part, loc, judged)...)
 			}
 		}
-
-		// Recurse into /Kids. A /Kids array written as an object of its own is
-		// walked once, as a field object is: its direct kids can each name it
-		// again as their /Kids ([document.VisitedBefore]).
-		if kidsObj, hasKids := field["Kids"]; hasKids && !document.VisitedBefore(kidsObj, seen) {
-			kids, err := document.ResolveArray(ctx, doc, kidsObj)
-			if err == nil {
-				walkFormFields(ctx, doc, kids, profile, part, results, depth+1, seen, judged, isField)
-			}
+		if isField {
+			return inField
 		}
-	}
+		return inOther
+	})
 }
 
 // fieldAARule selects the "form field shall not contain /AA" rule by PDF/A

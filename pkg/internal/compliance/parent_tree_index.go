@@ -7,86 +7,98 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
-// numberTreeIndex is every value of a number tree, read once, answering for
-// each key what [numberTreeValue] answers from the tree's root: the value of
-// the first entry with that key a depth-first read meets, a node's /Nums
-// before its /Kids, and for a key no entry holds whether the read was whole.
-//
-// A lookup of one key reads the tree from the root until it meets the key, so
-// the checks that look up the /StructParent of every annotation read the
-// structure parent tree once an annotation: on a file of 64,000 annotations
-// that was 17 million object lookups and a gigabyte allocated for the visited
-// sets. A lookup that meets its key has read exactly the nodes the whole read
-// reads before that entry, with the same visited set, so the first entry of
-// each key the whole read meets is the one the lookup returns, and a key the
-// whole read never meets is one a lookup reads the whole tree for, stopping
-// where the whole read stops.
-type numberTreeIndex struct {
-	values   map[int]ast.PdfObject
-	complete bool
-
-	// unread is set when an entry holds no value, where a lookup of its key
-	// stops reading its node; the index then answers nothing, and each lookup
-	// reads the tree itself.
-	unread bool
-}
-
-// read reads node, a number tree node at depth, into the index, as
-// [numberTreeValue] reads it, and reports whether it read the node whole.
-func (x *numberTreeIndex) read(ctx context.Context, doc *document.Document, node ast.PdfDict, depth int, seen map[int]bool) bool {
-	if depth > maxEFNameTreeDepth || ctx.Err() != nil {
-		return false
-	}
-	if numsObj, ok := node["Nums"]; ok {
-		nums, err := document.ResolveArray(ctx, doc, numsObj)
-		if err == nil {
+// walkNumberTree calls entry with each key and value of the number tree whose
+// root is node, the value unresolved, until entry returns false: a node's /Nums
+// before its /Kids, in the order the tree lists them (ISO 32000-1, 7.9.7, Table
+// 37). A key past the int range is clamped, and an entry with no integer key or
+// no value is passed over. Each node, and each /Kids array written as an object
+// of its own, whose direct nodes can each name it again, is read once. It
+// returns false when entry did, or when ctx ended the walk.
+func walkNumberTree(ctx context.Context, doc *document.Document, node ast.PdfDict, entry func(key int, value ast.PdfObject) bool) bool {
+	seen := make(map[int]bool)
+	return treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		if document.VisitedBefore(obj, seen) {
+			return true
+		}
+		node, err := document.ResolveDict(ctx, doc, obj)
+		if err != nil || node == nil {
+			return true
+		}
+		if nums, err := document.ResolveArray(ctx, doc, node["Nums"]); err == nil {
 			for i := 0; i+1 < len(nums); i += 2 {
-				k, kerr := document.ResolveInt(ctx, doc, nums[i])
-				if kerr != nil {
+				k, err := document.ResolveInt(ctx, doc, nums[i])
+				if err != nil || nums[i+1] == nil {
 					continue
 				}
-				if nums[i+1] == nil {
-					x.unread = true
-					continue
-				}
-				if key := intconv.Clamp(k); x.values[key] == nil {
-					x.values[key] = nums[i+1]
+				if !entry(intconv.Clamp(k), nums[i+1]) {
+					return false
 				}
 			}
 		}
-	}
-	complete := true
-	if kidsObj, ok := node["Kids"]; ok && !document.VisitedBefore(kidsObj, seen) {
-		kids, err := document.ResolveArray(ctx, doc, kidsObj)
-		if err == nil {
-			for _, kid := range kids {
-				if ref, ok := kid.(ast.PdfIndirectRef); ok {
-					if seen[ref.ObjectNum] {
-						continue
-					}
-					seen[ref.ObjectNum] = true
-				}
-				kd, kerr := document.ResolveDict(ctx, doc, kid)
-				if kerr != nil || kd == nil {
-					continue
-				}
-				if !x.read(ctx, doc, kd, depth+1, seen) {
-					complete = false
-				}
+		if kids := node["Kids"]; kids != nil && !document.VisitedBefore(kids, seen) {
+			if arr, err := document.ResolveArray(ctx, doc, kids); err == nil {
+				s.Push(arr...)
 			}
 		}
-	}
-	return complete
+		return true
+	}, ast.PdfObject(node))
 }
 
-// value returns what [numberTreeValue] returns for key from the tree's root.
-func (x *numberTreeIndex) value(key int) (ast.PdfObject, bool) {
-	if v := x.values[key]; v != nil {
-		return v, true
+// numberTreeValues reads the values of the number tree whose root is node, the
+// first one of each key [walkNumberTree] meets, which is the one a lookup of
+// the key returns. It returns nil when ctx ended the read.
+func numberTreeValues(ctx context.Context, doc *document.Document, node ast.PdfDict) map[int]ast.PdfObject {
+	values := make(map[int]ast.PdfObject)
+	if !walkNumberTree(ctx, doc, node, func(key int, value ast.PdfObject) bool {
+		if values[key] == nil {
+			values[key] = value
+		}
+		return true
+	}) {
+		return nil
 	}
-	return nil, x.complete
+	return values
+}
+
+// parentTreeValue returns the value the structure parent tree, written as
+// tree, holds for key (ISO 32000-1, 14.7.4.4), unresolved, or nil when it holds
+// none. complete is false when ctx ended the read, and then a nil value is no
+// evidence the file maps nothing. A validation run reads a tree once for every
+// key ([parentTreeValues]): a lookup reads it from its root, and on a file of
+// 64,000 annotations one for each was 17 million object lookups.
+func parentTreeValue(ctx context.Context, doc *document.Document, tree ast.PdfObject, key int) (value ast.PdfObject, complete bool) {
+	root, err := document.ResolveDict(ctx, doc, tree)
+	if err != nil || root == nil {
+		return nil, true
+	}
+	if values := parentTreeValues(ctx, doc, tree, root); values != nil {
+		return values[key], true
+	}
+	complete = walkNumberTree(ctx, doc, root, func(k int, v ast.PdfObject) bool {
+		if k == key {
+			value = v
+		}
+		return k != key
+	})
+	return value, complete || value != nil
+}
+
+// parentTreeEntries is [parentTreeValue] for the entry of a page or a form
+// XObject, holder, whose /StructParents names an array indexed by
+// marked-content identifier. A holder that names none has none, which is an
+// answer: nothing owns its marked content.
+func parentTreeEntries(ctx context.Context, doc *document.Document, tree ast.PdfObject, holder ast.PdfDict) (entries ast.PdfArray, complete bool) {
+	raw, ok := holder["StructParents"]
+	key, err := document.ResolveInt(ctx, doc, raw)
+	if !ok || err != nil {
+		return nil, true
+	}
+	value, complete := parentTreeValue(ctx, doc, tree, intconv.Clamp(key))
+	entries, _ = document.ResolveArray(ctx, doc, value) // A value that is no array maps nothing.
+	return entries, complete
 }
 
 // parentTreeIndexes holds the structure parent trees a validation run has
@@ -101,8 +113,8 @@ type parentTreeIndexes struct {
 
 // parentTreeEntry is one tree of [parentTreeIndexes], read at most once.
 type parentTreeEntry struct {
-	once  sync.Once
-	index *numberTreeIndex // nil when the read did not end: ctx was done
+	once   sync.Once
+	values map[int]ast.PdfObject // nil when the read did not end: ctx was done
 }
 
 // parentTreeIndexesKey is the context key a validation run hands its
@@ -115,12 +127,11 @@ func withParentTreeIndexes(ctx context.Context, doc *document.Document) context.
 	return context.WithValue(ctx, parentTreeIndexesKey{}, &parentTreeIndexes{doc: doc, trees: make(map[int]*parentTreeEntry)})
 }
 
-// parentTreeIndexOf returns the index of the number tree whose root is the
+// parentTreeValues returns the values of the number tree whose root is the
 // indirect object ref and resolves to root, read on the first call of the
 // validation run ctx carries, or nil when ctx carries no run of doc, root is
-// written directly, the read did not end, or the tree holds an entry with no
-// value.
-func parentTreeIndexOf(ctx context.Context, doc *document.Document, ref ast.PdfObject, root ast.PdfDict) *numberTreeIndex {
+// written directly or the read did not end.
+func parentTreeValues(ctx context.Context, doc *document.Document, ref ast.PdfObject, root ast.PdfDict) map[int]ast.PdfObject {
 	set, _ := ctx.Value(parentTreeIndexesKey{}).(*parentTreeIndexes)
 	r, ok := ref.(ast.PdfIndirectRef)
 	if set == nil || set.doc != doc || !ok {
@@ -133,12 +144,6 @@ func parentTreeIndexOf(ctx context.Context, doc *document.Document, ref ast.PdfO
 		set.trees[r.ObjectNum] = entry
 	}
 	set.mu.Unlock()
-	entry.once.Do(func() {
-		x := &numberTreeIndex{values: make(map[int]ast.PdfObject)}
-		x.complete = x.read(ctx, doc, root, 0, make(map[int]bool))
-		if ctx.Err() == nil && !x.unread {
-			entry.index = x
-		}
-	})
-	return entry.index
+	entry.once.Do(func() { entry.values = numberTreeValues(ctx, doc, root) })
+	return entry.values
 }

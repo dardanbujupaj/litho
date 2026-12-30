@@ -418,15 +418,6 @@ func xmpLoadMetadata(ctx context.Context, doc *document.Document, catalog ast.Pd
 // packets covers even a per-page-XMP book.
 const maxXMPMetadataStreams = 4096
 
-// maxXMPContainerDepth bounds the descent into a container object's direct
-// (non-reference) values while looking for /Metadata keys. Indirect objects
-// are visited by the outer scan, so this recursion only ever walks the
-// direct value tree of a single object, which cannot cycle. This is an
-// anti-DoS guard, not spec-mandated: a real dictionary nests a handful of
-// levels, so 32 leaves genuine documents untouched while capping the work a
-// deeply nested crafted object can force.
-const maxXMPContainerDepth = 32
-
 // xmpCheckOtherPackets applies the packet-level XMP tests to every metadata
 // stream in the file other than the document catalog's. ISO 19005-4 §6.7.2.1
 // and ISO 19005-2/3 §6.6.2.1 scope those tests to "all content of all XMP
@@ -549,6 +540,10 @@ func xmpCollectMetadataStreams(ctx context.Context, doc *document.Document, cata
 	// The object sweep reads every object once for every check that judges
 	// every object ([objectSweep]).
 	metaNums := sweptMetadataStreams(ctx, doc, catalogMetadataNum(catalog))
+	if len(metaNums) > maxXMPMetadataStreams {
+		noteUnchecked(ctx, fmt.Sprintf("metadata streams past the first %d not checked", maxXMPMetadataStreams))
+		metaNums = metaNums[:maxXMPMetadataStreams]
+	}
 	slices.Sort(metaNums)
 	return metaNums
 }
@@ -557,9 +552,10 @@ func xmpCollectMetadataStreams(ctx context.Context, doc *document.Document, cata
 // reference, and of those of the direct dictionaries nested inside it, to
 // metaNums. Indirect references other than the /Metadata value itself are not
 // followed: the caller already visits every indirect object, so the descent
-// stays inside one object's direct value tree and terminates.
-func xmpCollectMetadataRefs(obj ast.PdfObject, catalogMetaNum int, seen map[int]bool, metaNums *[]int, depth int) {
-	if depth > maxXMPContainerDepth || len(*metaNums) >= maxXMPMetadataStreams {
+// stays inside one object's direct value tree, whose depth the parser bounds.
+// It stops once metaNums holds one stream more than [maxXMPMetadataStreams].
+func xmpCollectMetadataRefs(obj ast.PdfObject, catalogMetaNum int, seen map[int]bool, metaNums *[]int) {
+	if len(*metaNums) > maxXMPMetadataStreams {
 		return
 	}
 
@@ -571,7 +567,7 @@ func xmpCollectMetadataRefs(obj ast.PdfObject, catalogMetaNum int, seen map[int]
 		dict = v.Dict
 	case ast.PdfArray:
 		for _, elem := range v {
-			xmpCollectMetadataRefs(elem, catalogMetaNum, seen, metaNums, depth+1)
+			xmpCollectMetadataRefs(elem, catalogMetaNum, seen, metaNums)
 		}
 		return
 	default:
@@ -590,7 +586,7 @@ func xmpCollectMetadataRefs(obj ast.PdfObject, catalogMetaNum int, seen map[int]
 		if key == "Metadata" {
 			continue
 		}
-		xmpCollectMetadataRefs(dict[key], catalogMetaNum, seen, metaNums, depth+1)
+		xmpCollectMetadataRefs(dict[key], catalogMetaNum, seen, metaNums)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -15,7 +16,7 @@ import (
 // structure tree root, object 4, lists its kids in object 5: an array of two
 // direct Div elements that each name object 5 again as their /K, beside a P
 // element, object 6. Walked anew wherever it is reached, the array fans out
-// 2^depth up to the walk's depth cap.
+// 2^depth.
 var sharedKArrayObjs = []string{
 	"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /Lang (en) /StructTreeRoot 4 0 R >>",
 	"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -86,10 +87,10 @@ func TestStructWalks_SharedKArrayFanOut(t *testing.T) {
 		run  func(ctx context.Context, doc *document.Document, root ast.PdfDict)
 	}{
 		{"walkStructureElements", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
-			walkStructureElements(ctx, doc, root, func(ast.PdfDict, string) {})
+			walkStructureElements(ctx, doc, root, func(ast.PdfDict, *treewalk.Path) {})
 		}},
 		{"walkStructureElementsWithLang", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
-			walkStructureElementsWithLang(ctx, doc, root, false, func(ast.PdfDict, string, int, bool) {})
+			walkStructureElementsWithLang(ctx, doc, root, false, func(ast.PdfDict, *treewalk.Path, int, bool) {})
 		}},
 		{"walkStructureTree PDF/UA-1", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
 			var results []Violation
@@ -101,23 +102,22 @@ func TestStructWalks_SharedKArrayFanOut(t *testing.T) {
 		}},
 		{"walkNSCheck", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
 			var results []Violation
-			walkNSCheck(ctx, doc, root, defaultStandardNamespaceURI, nil, newRoleMapChains(nil, "PDF/UA-2"), &results, make(map[int]bool), 0)
+			walkNSCheck(ctx, doc, root, defaultStandardNamespaceURI, nil, newRoleMapChains(nil, "PDF/UA-2"), &results)
 		}},
 		{"significantChildren", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
-			newNSRoleResolver(ctx, doc, root).significantChildren(ctx, doc, root, 0)
+			newNSRoleResolver(ctx, doc, root).significantChildren(ctx, doc, root)
 		}},
 		{"collectFENoteRefGraph", selfKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
 			collectFENoteRefGraph(ctx, doc, newNSRoleResolver(ctx, doc, root), root)
 		}},
 		{"structElemContainsRef", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
-			structElemContainsRef(ctx, doc, ast.PdfDict{"K": root["K"]}, 0, make(map[int]bool))
+			structElemContainsRef(ctx, doc, ast.PdfDict{"K": root["K"]}, make(map[int]bool))
 		}},
 		{"structTreeHasActualText", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
-			structTreeHasActualText(ctx, doc, root, 0)
+			structTreeHasActualText(ctx, doc, root)
 		}},
-		{"structValueWalk", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
-			w := structValueWalk{doc: doc, seen: make(map[int]bool)}
-			w.children(ctx, propertyListSite{}, root, 0)
+		{"structElementValues", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
+			structElementValues(ctx, doc, propertyListSite{}, root)
 		}},
 		{"iso32005Kids", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
 			var results []Violation
@@ -137,11 +137,11 @@ func TestStructWalks_SharedKArrayFanOut(t *testing.T) {
 		}},
 		{"listContainsLabels", sharedKArrayObjs, func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
 			var results []Violation
-			listContainsLabels(ctx, structWalkState(ctx, doc, root, string(models.PDFUA1), &results), root, 0)
+			listContainsLabels(ctx, structWalkState(ctx, doc, root, string(models.PDFUA1), &results), root)
 		}},
 		{"listContainsLabels Div chain", divChainObjs(40), func(ctx context.Context, doc *document.Document, root ast.PdfDict) {
 			var results []Violation
-			listContainsLabels(ctx, structWalkState(ctx, doc, root, string(models.PDFUA1), &results), root, 0)
+			listContainsLabels(ctx, structWalkState(ctx, doc, root, string(models.PDFUA1), &results), root)
 		}},
 	}
 	for _, tt := range tests {
@@ -168,7 +168,7 @@ func TestStructWalks_SharedKArrayReachesElements(t *testing.T) {
 	doc, _ := objsDocPDF(t, sharedKArrayObjs...)
 	root := structRoot(t, doc)
 	var types []ast.PdfName
-	walkStructureElements(ctx, doc, root, func(elem ast.PdfDict, _ string) {
+	walkStructureElements(ctx, doc, root, func(elem ast.PdfDict, _ *treewalk.Path) {
 		s, _ := elem["S"].(ast.PdfName)
 		types = append(types, s)
 	})

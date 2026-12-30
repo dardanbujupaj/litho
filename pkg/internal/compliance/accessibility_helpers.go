@@ -2,12 +2,12 @@ package compliance
 
 import (
 	"context"
-	"fmt"
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -72,88 +72,82 @@ func annotAltRule(profile string) Rule {
 	return Rule_14289_1_7_18_1_t02
 }
 
-// maxStructTreeWalkDepth is an alias for maxStructTreeDepth (structure.go).
-// Both limit structure tree recursion to the same depth.
-const maxStructTreeWalkDepth = maxStructTreeDepth
+// structNode is a structure element as [walkStructTree] reaches it.
+type structNode[S any] struct {
+	elem ast.PdfDict
+	// path reads as "root[0]/Sect[2]/P", one step an element.
+	path *treewalk.Path
+	// objNum is the element's object number, or 0 when a direct /K entry
+	// embeds it inline and nothing else can name it.
+	objNum int
+	// state is what visiting the element's parent returned.
+	state S
+}
 
-// walkStructureElements recursively walks the structure tree, calling fn for
-// each structure element dict encountered.
-func walkStructureElements(ctx context.Context, doc *document.Document, root ast.PdfDict, fn func(elem ast.PdfDict, path string)) {
-	kidsObj, ok := root["K"]
+// structKids is a value of a walk of the structure tree still to read: a /K
+// entry, or an entry of the array one holds.
+type structKids[S any] struct {
+	obj  ast.PdfObject
+	path *treewalk.Path
+	// index is the entry's place in its array, or -1 for a /K entry itself.
+	index int
+	state S
+}
+
+// walkStructTree calls visit with each structure element below root, in
+// document order, and hands what it returns to the element's kids. An element
+// is read once: the structure tree is a strict tree (ISO 32000-1, 14.7.2), so
+// one reached twice is malformed, and read again wherever it is reached a /K
+// tree whose every node lists the same child twice would fan out 2^depth (a
+// denial of service). So is each /K array written as an object of its own: the
+// direct elements such an array holds can each name it again.
+func walkStructTree[S any](ctx context.Context, doc *document.Document, root ast.PdfDict, state S, visit func(node structNode[S]) S) {
+	kids, ok := root["K"]
 	if !ok {
 		return
 	}
-	walkStructKids(ctx, doc, kidsObj, "root", make(map[int]bool), 0, fn)
-}
-
-// walkStructKids walks a /K value (one element or an array). seen visits each
-// structure element once: the structure tree is a strict tree (ISO 32000-1
-// §14.7.2), so a node reached twice is malformed, and without the guard a
-// crafted /K tree whose every node lists the same child twice fans out 2^depth
-// (a denial of service). seen holds each /K array written as an object of its
-// own as well: the direct elements such an array holds can each name it again,
-// and walked anew wherever it is reached it fans out 2^depth up to the depth
-// cap.
-func walkStructKids(ctx context.Context, doc *document.Document, obj ast.PdfObject, path string, seen map[int]bool, depth int, fn func(elem ast.PdfDict, path string)) {
-	if ctx.Err() != nil || depth > maxStructTreeWalkDepth {
-		return
-	}
-
-	// /K can be a single element or an array.
-	arr, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil {
-		// Try as a single dict (structure element).
-		if ref, ok := obj.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				return
+	seen := make(map[int]bool)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[structKids[S]], at structKids[S]) bool {
+		// /K can be a single element or an array.
+		if at.index < 0 {
+			if arr, err := document.ResolveArray(ctx, doc, at.obj); err == nil {
+				if !document.VisitedBefore(at.obj, seen) {
+					for i, kid := range arr {
+						s.Push(structKids[S]{obj: kid, path: at.path, index: i, state: at.state})
+					}
+				}
+				return true
 			}
-			seen[ref.ObjectNum] = true
 		}
-		dict, err := document.ResolveDict(ctx, doc, obj)
-		if err != nil || dict == nil {
-			return
+		if document.VisitedBefore(at.obj, seen) {
+			return true
 		}
-		visitStructElem(ctx, doc, dict, path, seen, depth, fn)
-		return
-	}
-	// A /K array written as an object of its own is walked once, as an
-	// element is: its direct elements can each name it again as their /K.
-	if document.VisitedBefore(obj, seen) {
-		return
-	}
-
-	for i, kid := range arr {
-		if ctx.Err() != nil {
-			return
+		elem, err := document.ResolveDict(ctx, doc, at.obj)
+		// Only structure elements are visited (isStructElemDict), whether or
+		// not they carry the /S their type needs.
+		if err != nil || elem == nil || !isStructElemDict(ctx, doc, elem) {
+			return true
 		}
-		if ref, ok := kid.(ast.PdfIndirectRef); ok {
-			if seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
-		}
-		kidDict, err := document.ResolveDict(ctx, doc, kid)
-		if err != nil || kidDict == nil {
-			continue
-		}
-		childPath := fmt.Sprintf("%s[%d]", path, i)
-		visitStructElem(ctx, doc, kidDict, childPath, seen, depth, fn)
-	}
-}
-
-func visitStructElem(ctx context.Context, doc *document.Document, elem ast.PdfDict, path string, seen map[int]bool, depth int, fn func(elem ast.PdfDict, path string)) {
-	// Only visit structure elements (isStructElemDict), whether or not they
-	// carry the /S their type needs.
-	if isStructElemDict(ctx, doc, elem) {
 		typeName, _ := document.ResolveName(ctx, doc, elem["S"])
-		elemPath := fmt.Sprintf("%s/%s", path, string(typeName))
-		fn(elem, elemPath)
-
-		// Recurse into children.
-		if kidsObj, ok := elem["K"]; ok {
-			walkStructKids(ctx, doc, kidsObj, elemPath, seen, depth+1, fn)
+		node := structNode[S]{elem: elem, path: at.path.IndexKey(at.index, "/", string(typeName)), state: at.state}
+		if ref, ok := at.obj.(ast.PdfIndirectRef); ok {
+			node.objNum = ref.ObjectNum
 		}
-	}
+		below := visit(node)
+		if kids, ok := elem["K"]; ok {
+			s.Push(structKids[S]{obj: kids, path: node.path, index: -1, state: below})
+		}
+		return true
+	}, structKids[S]{obj: kids, path: treewalk.Root("root"), index: -1, state: state})
+}
+
+// walkStructureElements calls fn for each structure element below root, as
+// [walkStructTree] reaches it.
+func walkStructureElements(ctx context.Context, doc *document.Document, root ast.PdfDict, fn func(elem ast.PdfDict, path *treewalk.Path)) {
+	walkStructTree(ctx, doc, root, struct{}{}, func(node structNode[struct{}]) struct{} {
+		fn(node.elem, node.path)
+		return struct{}{}
+	})
 }
 
 // isStructElemDict reports whether a /K kid dictionary is a structure element
