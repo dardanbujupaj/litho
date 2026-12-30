@@ -148,16 +148,20 @@ func (g *grid) extendPrint(last, firstRow, lastRow int) int {
 		if row.Hidden {
 			continue
 		}
-		for k := range row.Cells {
-			cell := &row.Cells[k]
-			if cell.Column > last {
-				break
-			}
-			if cell.Column < 0 || g.colHidden(cell.Column) || cell.Value.Kind != Text {
-				continue
-			}
-			end = max(end, g.overflowEnd(ri, cell.Column, cell))
+		// The text of a cell stops at the next one that holds something, so
+		// only that of the last such cell may run past the column last.
+		k := sort.Search(len(row.Cells), func(k int) bool { return row.Cells[k].Column > last }) - 1
+		for k >= 0 && !hasContent(&row.Cells[k]) {
+			k--
 		}
+		if k < 0 {
+			continue
+		}
+		cell := &row.Cells[k]
+		if cell.Column < 0 || g.colHidden(cell.Column) || cell.Value.Kind != Text {
+			continue
+		}
+		end = max(end, g.overflowEnd(ri, cell.Column, cell))
 	}
 	return end
 }
