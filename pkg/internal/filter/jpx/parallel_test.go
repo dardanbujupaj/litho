@@ -285,7 +285,7 @@ func TestTileShare_StartsEachTileAtTheSerialBudget(t *testing.T) {
 	if nw < 2 {
 		return
 	}
-	budget := &blockBudget{limit: maxCodeBlocks}
+	budget := &blockBudget{limit: maxCodeBlocks, tileSkips: maxSkips}
 	for i, tl := range img.cs.tiles {
 		if tiles[i] != tl || starts[i] != budget.used {
 			t.Fatalf("tile %d starts at %d, want tile %d at %d", tiles[i].index, starts[i], tl.index, budget.used)

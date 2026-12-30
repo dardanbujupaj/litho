@@ -6,13 +6,14 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxCodeBlocks bounds the code-blocks and precincts one [Decode],
-// [Image.Render] or [Image.Check] call lays out for an image capped at
+// maxCodeBlocks bounds the tile-components, resolution levels, precincts and
+// code-blocks one [Decode], [Image.Render] or [Image.Check] call lays out for an
+// image capped at
 // [DefaultMaxSamples] or under; a larger cap raises it in proportion
 // ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: T.800,
 // B.7 lets a precinct exponent of 1 shrink code-blocks to a single coefficient,
-// so a short codestream can describe one code-block per sample of a huge image.
-// Four million leaves room for small code-blocks on large images while refusing
+// so a short codestream can describe one code-block per sample of a huge image,
+// and a megabyte can describe 65 535 tiles of 16 384 components each. Four million leaves room for small code-blocks on large images while refusing
 // per-sample layouts of gigapixel ones.
 //
 // # Corpus evidence
@@ -40,7 +41,8 @@ type tileComponent struct {
 	// then as samples once inverseTransform has run.
 	coeffs plane
 	// roi is the RGN shift, 0 without an RGN marker segment.
-	roi         int
+	roi int
+	// resolutions is empty for a tile-component of no sample.
 	resolutions []resolution
 }
 
@@ -55,6 +57,10 @@ type resolution struct {
 	pw, ph    int
 	bands     []band
 	precincts []precinct
+	// layers counts the packets read so far of each of the precincts, which
+	// T.800, B.12.2 needs to skip packets a progression volume repeats. They
+	// share it: a volume bounds layers, levels and components, never precincts.
+	layers int
 }
 
 // band is one sub-band of a resolution level (T.800, B.5 and B.7).
@@ -75,12 +81,9 @@ type band struct {
 }
 
 // precinct is one precinct of a resolution level: its code-blocks in each
-// sub-band and how many of its packets have been read.
+// sub-band.
 type precinct struct {
 	bands []precinctBand
-	// layers counts the packets of this precinct read so far, which T.800,
-	// B.12.2 needs to skip packets a progression volume repeats.
-	layers int
 }
 
 // precinctBand holds the code-blocks of one sub-band inside one precinct, in
@@ -128,41 +131,53 @@ func ceilShift(v, s int) int {
 	return q
 }
 
-// blockBudget counts the precincts and code-blocks one [Decode],
+// blockBudget counts what [maxCodeBlocks] bounds of the layout of one [Decode],
 // [Image.Render] or [Image.Check] call lays out against limit.
 type blockBudget struct {
 	used, limit int
+	// tileSkips is each tile's share of [maxSkips].
+	tileSkips int
 }
 
-// newBlockBudget returns the budget of a call that has laid out used of the
-// image's precincts and code-blocks: maxCodeBlocks, times the cap of the image
-// over [DefaultMaxSamples] where that is more.
+// newBlockBudget returns the budget of a call whose layout has used that much of
+// it: maxCodeBlocks, times the cap of the image over [DefaultMaxSamples] where
+// that is more, and maxSkips the same way.
 func (img *Image) newBlockBudget(used int) *blockBudget {
-	limit := maxCodeBlocks
+	limit, skips := maxCodeBlocks, maxSkips
 	if img.maxSamples > DefaultMaxSamples {
 		limit = intconv.Clamp(img.maxSamples / (DefaultMaxSamples / maxCodeBlocks))
+		skips = intconv.Clamp(img.maxSamples / (DefaultMaxSamples / maxSkips))
 	}
-	return &blockBudget{used: used, limit: limit}
+	return &blockBudget{used: used, limit: limit, tileSkips: max(skips/len(img.cs.tiles), minTileSkips)}
 }
 
 // charge counts a w x h grid, refusing it before w*h can overflow: w is
 // held to the limit first, and h to what is left of it over w.
 func (b *blockBudget) charge(w, h int) error {
 	if w > b.limit || h > b.limit || (w > 0 && h > (b.limit-b.used)/w) {
-		return fmt.Errorf("%w: more than %d precincts and code-blocks", ErrTooLarge, b.limit)
+		return fmt.Errorf("%w: more than %d tile-components, levels, precincts and code-blocks", ErrTooLarge, b.limit)
 	}
 	b.used += w * h // fits int: at most limit, checked above
 	return nil
 }
 
 // layoutComponent splits one tile-component into resolution levels, sub-bands,
-// precincts and code-blocks, counting code-blocks and precincts against
-// budget. Without alloc it lays out the resolution levels and sub-bands and
-// counts the precincts and code-blocks, but allocates none of them.
+// precincts and code-blocks, counting it, its levels, precincts and code-blocks
+// against budget. Without alloc it lays out the resolution levels and sub-bands
+// and counts the precincts and code-blocks, but allocates none of them. A
+// tile-component of no sample, which the sample cap does not count, has nothing
+// to lay out.
 func layoutComponent(tc *tileComponent, budget *blockBudget, alloc bool) error {
 	s := tc.style
 	nl := s.levels
+	if tc.x1 <= tc.x0 || tc.y1 <= tc.y0 {
+		return budget.charge(1, 1)
+	}
+	if err := budget.charge(1, 1+nl+1); err != nil {
+		return err
+	}
 	tc.resolutions = make([]resolution, nl+1)
+	bands := make([]band, 1+3*nl)
 	for r := range tc.resolutions {
 		res := &tc.resolutions[r]
 		// B-14.
@@ -180,10 +195,12 @@ func layoutComponent(tc *tileComponent, budget *blockBudget, alloc bool) error {
 		// a sub-band above level 0 is half that in the resolution level.
 		cbw, cbh := min(s.cbw, res.ppx), min(s.cbh, res.ppy)
 		if r == 0 {
-			res.bands = []band{{orient: bandLL, level: nl}}
+			res.bands = bands[:1:1]
+			res.bands[0] = band{orient: bandLL, level: nl}
 		} else {
 			cbw, cbh = min(s.cbw, res.ppx-1), min(s.cbh, res.ppy-1)
-			res.bands = []band{{orient: bandHL}, {orient: bandLH}, {orient: bandHH}}
+			res.bands = bands[3*r-2 : 3*r+1 : 3*r+1]
+			res.bands[0].orient, res.bands[1].orient, res.bands[2].orient = bandHL, bandLH, bandHH
 		}
 		for i := range res.bands {
 			b := &res.bands[i]

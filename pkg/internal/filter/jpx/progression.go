@@ -7,19 +7,23 @@ import (
 	"slices"
 )
 
-// maxPacketSteps bounds the packet slots one tile's progression walks,
-// including the slots it skips because an earlier progression volume already
-// read them. It is an anti-DoS guard, not spec-mandated: every packet read
-// costs at least a byte, but skipped slots cost nothing, and a POC marker
-// segment of some ten thousand volumes, each spanning every layer of every
-// precinct, would walk trillions of them. 2^26 slots take a few seconds, and
-// several times that in a position order merging a hundred thousand precinct
-// streams.
+// maxSkips bounds the components of resolution levels the progressions of an
+// image capped at [DefaultMaxSamples] or under pass over because an earlier
+// volume read their packets already, each tile taking an equal share of it and
+// at least minTileSkips; a larger cap raises it in proportion
+// ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: every packet
+// read costs at least a byte of data, but what is passed over costs none, and a
+// POC marker segment of some seven thousand volumes over 16 384 components,
+// which the tiles share, would pass over trillions. 2^26 take under a second.
 //
 // # Corpus evidence
 //
-//   - All corpora: the busiest tile reads about 5 000 packets.
-const maxPacketSteps = 1 << 26
+//   - All corpora: no tile passes over more than 34 of them, the count a
+//     volume starts from at 33 levels ([progression.walked]).
+const (
+	maxSkips     = 1 << 26
+	minTileSkips = 1 << 12
+)
 
 // Progression orders, T.800 Table A.16.
 const (
@@ -47,52 +51,50 @@ type progression struct {
 	// tile's origin on the reference grid, for the position orders.
 	dx, dy   []int
 	tx0, ty0 int
-	steps    int
 	visit    func(packetSlot) error
+	// steps counts the packets read and the components passed over, to look at
+	// ctx now and then, and skips the latter alone, against maxSkips.
+	steps, skips, maxSkips int
 	// holders lists, for each resolution level, the components that have
-	// precincts there, in ascending order, and live is walked's buffer. index
-	// builds both once a tile.
+	// precincts there, in ascending order. live is walked's buffer, and unread
+	// the one its components are listed in. index builds them once a tile.
 	holders [][]int
 	live    []levelComps
+	unread  []int
 }
 
 // levelComps names the components of one progression volume that have
-// precincts at resolution level r.
+// packets to read at resolution level r, and the first layer one of them lacks.
 type levelComps struct {
 	r     int
 	comps []int
+	layer int
 }
 
-// step counts one packet slot against maxPacketSteps and checks for
-// cancellation now and then.
+// step counts one packet or component and checks for cancellation now and
+// then.
 func (w *progression) step() error {
-	w.steps++
-	if w.steps > maxPacketSteps {
-		return fmt.Errorf("%w: progression walks more than %d packet slots", ErrLimit, maxPacketSteps)
-	}
-	if w.steps%1024 == 0 {
+	if w.steps++; w.steps%1024 == 0 {
 		return w.ctx.Err()
 	}
 	return nil
 }
 
-// emit reads the packet of layer from precinct k of resolution level r of
-// component c if it is the precinct's next packet. A progression volume
-// restarts its layer loop at 0, and T.800, B.12.2 says the packets it already
-// covered are not repeated.
-func (w *progression) emit(layer, r, c, k int) error {
+// skip counts n components or levels a volume passes over against maxSkips.
+func (w *progression) skip(n int) error {
+	if w.skips += n; w.skips > w.maxSkips {
+		return fmt.Errorf("%w: progression volumes repeat more than %d components", ErrTooLarge, w.maxSkips)
+	}
+	return w.step()
+}
+
+// read reads the packet of layer from precinct k of resolution level r of
+// component c.
+func (w *progression) read(layer, r, c, k int) error {
 	if err := w.step(); err != nil {
 		return err
 	}
-	p := &w.comps[c].resolutions[r].precincts[k]
-	if layer != p.layers {
-		return nil
-	}
-	if err := w.visit(packetSlot{layer: layer, r: r, c: c, p: p}); err != nil {
-		return err
-	}
-	p.layers++
-	return nil
+	return w.visit(packetSlot{layer: layer, r: r, c: c, p: &w.comps[c].resolutions[r].precincts[k]})
 }
 
 // levels returns the number of resolution levels of component c.
@@ -120,43 +122,62 @@ func (w *progression) index() {
 		}
 	}
 	w.live = make([]levelComps, 0, levels)
+	w.unread = make([]int, 0, len(all))
 }
 
 // walked returns the resolution levels of volume v at which a component of v
-// has precincts, lowest first, each with those components. A volume walks
-// nothing else: the rest costs no step, so maxPacketSteps would not bound a
-// walk over the 16 384 components and 33 levels a codestream may state
-// without a precinct among them. The result holds until the next call.
-func (w *progression) walked(v progressionChange) []levelComps {
+// has packets to read, lowest first, each with those components. T.800, B.12.2
+// says the packets an earlier volume covered are not repeated, and a volume
+// covers the same layers of every precinct of a component at a level, so what
+// it returns gives the volume at least one packet each. The result holds until
+// the next call.
+func (w *progression) walked(v progressionChange) ([]levelComps, error) {
 	if w.holders == nil {
 		w.index()
 	}
-	w.live = w.live[:0]
-	for r := v.resStart; r < min(v.resEnd, len(w.holders)); r++ {
+	w.live, w.unread = w.live[:0], w.unread[:0]
+	to := min(v.resEnd, len(w.holders))
+	if err := w.skip(1 + max(to-v.resStart, 0)); err != nil {
+		return nil, err
+	}
+	for r := v.resStart; r < to; r++ {
 		from, _ := slices.BinarySearch(w.holders[r], v.compStart)
-		comps := w.holders[r][from:]
-		to, _ := slices.BinarySearch(comps, v.compEnd)
-		if to > 0 {
-			w.live = append(w.live, levelComps{r: r, comps: comps[:to]})
+		first := len(w.unread)
+		layer := v.layerEnd
+		for _, c := range w.holders[r][from:] {
+			if c >= v.compEnd {
+				break
+			}
+			read := w.comps[c].resolutions[r].layers
+			if read >= v.layerEnd {
+				if err := w.skip(1); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			layer = min(layer, read)
+			w.unread = append(w.unread, c)
+		}
+		if comps := w.unread[first:]; len(comps) > 0 {
+			w.live = append(w.live, levelComps{r: r, comps: comps, layer: layer})
 		}
 	}
-	return w.live
+	return w.live, nil
 }
 
 // run walks one progression volume (T.800, B.12.1 bounded as in B.12.2).
 func (w *progression) run(v progressionChange) error {
-	// A volume may reach no packet slot, and only a slot calls step.
-	if err := w.ctx.Err(); err != nil {
+	live, err := w.walked(v)
+	if err != nil {
 		return err
-	}
-	live := w.walked(v)
-	// LRCP would otherwise count through its layers over no level at all.
-	if len(live) == 0 {
-		return nil
 	}
 	switch v.order {
 	case orderLRCP:
-		for l := range v.layerEnd {
+		first := v.layerEnd
+		for _, lv := range live {
+			first = min(first, lv.layer)
+		}
+		for l := first; l < v.layerEnd; l++ {
 			for _, lv := range live {
 				if err := w.layerLevel(l, lv); err != nil {
 					return err
@@ -165,7 +186,7 @@ func (w *progression) run(v progressionChange) error {
 		}
 	case orderRLCP:
 		for _, lv := range live {
-			for l := range v.layerEnd {
+			for l := lv.layer; l < v.layerEnd; l++ {
 				if err := w.layerLevel(l, lv); err != nil {
 					return err
 				}
@@ -219,7 +240,7 @@ func (w *progression) run(v progressionChange) error {
 }
 
 // layerLevel walks the component and precinct loops shared by the two
-// layer-major orders.
+// layer-major orders, which reach the layers of a component in order.
 func (w *progression) layerLevel(l int, lv levelComps) error {
 	// A packet's header visits every code-block of its precinct, however
 	// short it is, and step looks at the context only every 1024 slots.
@@ -227,11 +248,19 @@ func (w *progression) layerLevel(l int, lv levelComps) error {
 		return err
 	}
 	for _, c := range lv.comps {
-		for k := range w.comps[c].resolutions[lv.r].precincts {
-			if err := w.emit(l, lv.r, c, k); err != nil {
+		res := &w.comps[c].resolutions[lv.r]
+		if res.layers > l {
+			if err := w.skip(1); err != nil {
+				return err
+			}
+			continue
+		}
+		for k := range res.precincts {
+			if err := w.read(l, lv.r, c, k); err != nil {
 				return err
 			}
 		}
+		res.layers = l + 1
 	}
 	return nil
 }
@@ -303,7 +332,8 @@ func (h *streamHeap) Pop() any {
 }
 
 // merge walks the precincts of streams in the order the position loops reach
-// them, reading each precinct's layers below layerEnd.
+// them, reading each precinct's layers below layerEnd not read yet, of which
+// there is at least one.
 //
 // Walking the loops of T.800, B.12.1 literally visits every grid point of the
 // tile, which for a tile of 2^32 x 2^32 points never ends. Only the grid
@@ -314,19 +344,15 @@ func (w *progression) merge(streams []*precinctStream, layerEnd int) error {
 	h := streamHeap(streams)
 	heap.Init(&h)
 	for h.Len() > 0 {
-		// Counted here too, so a volume whose layers were all read already
-		// still pays for the precincts it walks.
-		if err := w.step(); err != nil {
-			return err
-		}
 		s := h[0]
-		for l := s.res.precincts[s.k].layers; l < layerEnd; l++ {
-			if err := w.emit(l, s.r, s.c, s.k); err != nil {
+		for l := s.res.layers; l < layerEnd; l++ {
+			if err := w.read(l, s.r, s.c, s.k); err != nil {
 				return err
 			}
 		}
 		s.k++
 		if s.k == len(s.res.precincts) {
+			s.res.layers = layerEnd
 			heap.Pop(&h)
 			continue
 		}
