@@ -1,6 +1,7 @@
 package truetype
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"fmt"
@@ -17,7 +18,7 @@ const collectionTag = "ttcf"
 // Anti-DoS guard, not spec-mandated: the TTC header counts its faces in a
 // uint32, and the largest collections in use, the pan-CJK families, hold a few
 // dozen faces, so a count past this bound is no collection a font directory
-// holds.
+// holds. [FirstFace] reads the first face of one of any count.
 const maxCollectionFaces = 1024
 
 // maxSfntTables bounds the table directory [ReadInfoAt] and [ExtractFace]
@@ -43,6 +44,17 @@ const maxFaceBytes = 1 << 31
 // header).
 func IsCollection(data []byte) bool {
 	return len(data) >= 4 && string(data[:4]) == collectionTag
+}
+
+// FirstFace returns the program of the first face of the TrueType or OpenType
+// Collection data (ISO/IEC 14496-22: TTC header), however many it holds, as
+// [ExtractFace] assembles it.
+func FirstFace(data []byte) ([]byte, error) {
+	if !IsCollection(data) || len(data) < 16 || binary.BigEndian.Uint32(data[8:12]) == 0 {
+		return nil, fmt.Errorf("%w: no collection of a face", ErrInvalidFont)
+	}
+	size := int64(len(data))
+	return ExtractFace(bytes.NewReader(data), size, int64(binary.BigEndian.Uint32(data[12:16])), size)
 }
 
 // Faces returns the offset of the table directory of each face r holds: one

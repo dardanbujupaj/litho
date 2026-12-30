@@ -62,3 +62,15 @@ func TestAGlyphPastItsBoundEndsTheReading(t *testing.T) {
 		})
 	}
 }
+
+// TestACollectionOfAnyCountDrawsItsFirstFace pins that an embedded collection
+// draws its first face however many it holds.
+func TestACollectionOfAnyCountDrawsItsFirstFace(t *testing.T) {
+	t.Parallel()
+	program := fontbuild.TrueType{PostScriptName: "T", Family: "T", Subfamily: "Regular", Glyphs: glyphs}.Build()
+	collection := fontbuild.Collection(slices.Repeat([][]byte{program}, 1025)...)
+	f := load(t, cidTrueType(collection, ast.PdfName("Identity")), Options{})
+	if g := glyphOf(t, f, 0, 1); f.Source() != SourceEmbedded || width(t, g) != width(t, glyphOf(t, load(t, cidTrueType(program, ast.PdfName("Identity")), Options{}), 0, 1)) {
+		t.Errorf("source %v, want the first face", f.Source())
+	}
+}

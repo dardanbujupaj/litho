@@ -75,11 +75,7 @@ func parseProgram(ctx context.Context, data []byte, lim models.Limits) (program,
 		// producers embed a whole .ttc; PDF.js draws its first face
 		// (fonts.js, TrueTypeCollection), and so does litho. The face is no
 		// larger than the collection holding it.
-		faces, err := truetype.Faces(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return nil, fmt.Errorf("%w: reading the collection: %w", ErrBadProgram, err)
-		}
-		face, err := truetype.ExtractFace(bytes.NewReader(data), int64(len(data)), faces[0], int64(len(data)))
+		face, err := truetype.FirstFace(data)
 		if err != nil {
 			return nil, fmt.Errorf("%w: extracting the first face: %w", ErrBadProgram, err)
 		}
