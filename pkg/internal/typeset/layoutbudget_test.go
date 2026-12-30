@@ -87,3 +87,28 @@ func TestWrite_ChargesTheJPXFileItReadsBack(t *testing.T) {
 		t.Errorf("a peak of %d bytes, less than the %d of the file read back", peak, len(data))
 	}
 }
+
+// TestWrite_ChargesAnICCProfile checks a profile the writer keeps to tell the
+// next picture's from it is charged once, however many pictures have it.
+func TestWrite_ChargesAnICCProfile(t *testing.T) {
+	t.Parallel()
+	profile := append(imagetest.ICCProfile("RGB ", 2), make([]byte, 3<<20)...)
+	var content []typeset.Fragment
+	for range 4 {
+		src, err := typeset.EncodeLayout(context.Background(), 1, 1, typeset.ImageLayout{BitsPerComponent: 8, Components: 3, ICC: bytes.Clone(profile)},
+			rowsOf(make([]byte, 3), 3), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		content = append(content, &typeset.Image{Rect: typeset.Rect{Width: 5, Height: 5}, Source: src})
+	}
+	ctx, budget, done := limits.WithBudget(context.Background(), models.Limits{})
+	defer done()
+	doc := &typeset.Document{Pages: []*typeset.Page{{Width: 10, Height: 10, Content: content}}}
+	if err := typeset.Write(ctx, doc, io.Discard, typeset.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if peak, n := budget.Peak(), int64(len(profile)); peak < n || peak > 2*n {
+		t.Errorf("a peak of %d bytes for one profile of %d", peak, n)
+	}
+}

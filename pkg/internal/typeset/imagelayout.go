@@ -479,10 +479,14 @@ func deviceSpace(n int) ast.PdfName {
 // iccProfile returns the ICC profile stream of profile, n components
 // (ISO 32000-1, 8.6.5.5, Table 66), writing it on first use.
 func (w *docWriter) iccProfile(profile []byte, n int) (ast.PdfIndirectRef, error) {
-	key := string(profile)
-	if ref, ok := w.profiles[key]; ok {
+	if ref, ok := w.profiles[string(profile)]; ok {
 		return ref, nil
 	}
+	// The map keeps the profile as its key until the file is written.
+	if err := w.mem.ChargeUnits(int64(len(profile)), 1, "ICC profiles"); err != nil {
+		return ast.PdfIndirectRef{}, err
+	}
+	w.charged += int64(len(profile))
 	stream, err := w.flateStream(ast.PdfDict{"N": ast.PdfInt(n), "Alternate": deviceSpace(n)}, profile)
 	if err != nil {
 		return ast.PdfIndirectRef{}, err
@@ -492,7 +496,7 @@ func (w *docWriter) iccProfile(profile []byte, n int) (ast.PdfIndirectRef, error
 	if w.profiles == nil {
 		w.profiles = make(map[string]ast.PdfIndirectRef)
 	}
-	w.profiles[key] = ref
+	w.profiles[string(profile)] = ref
 	return ref, nil
 }
 
