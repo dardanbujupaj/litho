@@ -1356,10 +1356,23 @@ func resolveLabParams(ctx context.Context, doc *document.Document, obj ast.PdfOb
 //     thread_300_300253.pdf: the 5 Lab images of the corpora, direct or
 //     indexed, now lie 7 to 10 levels from PDF.js's approximation.
 func labEntryToRGB(e [4]byte, p labParams) (uint8, uint8, uint8) {
-	decode := func(v byte, lo, hi float64) float64 {
-		return lo + float64(v)*(hi-lo)/255
+	return labSampleToRGB([3]byte(e[:3]), p.defaultDecode(), p)
+}
+
+// defaultDecode returns the /Decode array of an image in p that states none
+// (ISO 32000-1, 8.9.5.2, Table 90).
+func (p labParams) defaultDecode() [6]float64 {
+	return [6]float64{0, 100, p.aMin, p.aMax, p.bMin, p.bMax}
+}
+
+// labSampleToRGB is [labEntryToRGB] for a sample whose components dec maps to the
+// values of the space, a minimum and a maximum for each.
+func labSampleToRGB(s [3]byte, dec [6]float64, p labParams) (uint8, uint8, uint8) {
+	value := func(c int) float64 {
+		lo, hi := dec[2*c], dec[2*c+1]
+		return lo + float64(s[c])*(hi-lo)/255
 	}
-	return labValuesToRGB(decode(e[0], 0, 100), decode(e[1], p.aMin, p.aMax), decode(e[2], p.bMin, p.bMax), p)
+	return labValuesToRGB(value(0), value(1), value(2), p)
 }
 
 // labValuesToRGB converts the L*, a* and b* values of a colour in a Lab space
@@ -1945,6 +1958,10 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 		return img, nil
 	}
 	if isLab {
+		dec := lab.defaultDecode()
+		if stated := resolveDecodeArray(ctx, doc, stream.Dict, 3); stated != nil {
+			dec = [6]float64(stated)
+		}
 		img := image.NewRGBA(image.Rect(0, 0, width, height))
 		for i := range width * height {
 			if i%width == 0 {
@@ -1952,7 +1969,7 @@ func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfNa
 					return nil, err
 				}
 			}
-			r, g, b := labEntryToRGB([4]byte{decodedData[3*i], decodedData[3*i+1], decodedData[3*i+2]}, lab)
+			r, g, b := labSampleToRGB([3]byte(decodedData[3*i:]), dec, lab)
 			img.SetRGBA(i%width, i/width, color.RGBA{R: r, G: g, B: b, A: 255})
 		}
 		return img, nil
