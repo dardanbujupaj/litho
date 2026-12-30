@@ -3,6 +3,7 @@ package typography
 import (
 	"context"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -553,8 +554,10 @@ func type3PaintBounds(ctx context.Context, p type3Painter, ops []content.Operati
 // extractor in glyph space, and returns the ink box of each glyph it shows,
 // by the index in ops of the operator that showed it, against the fonts p's
 // resources name, all of them in the font cache ([type3Painter.cachedFont]).
-// A glyph a form XObject shows is the form's, which the walk bounds by its
-// box. It returns false when the extraction fails.
+// It leaves out the forms the description paints, which the walk bounds by their
+// boxes: a form names fonts of its own, which nothing checked against the
+// [type3Chain], and one that names the font being bounded would resolve it
+// without end. It returns false when the extraction fails.
 //
 // The machine's clip starts unbounded, so a nested Type 3 glyph that paints
 // past every box reports a box that is not finite ([clippedInkBox]).
@@ -564,12 +567,20 @@ func type3PaintBounds(ctx context.Context, p type3Painter, ops []content.Operati
 // bounded with the initial one. It also returns each such stroke, in glyph
 // space, by the index in ops of the operator that showed its glyph
 // ([type3Lift]), in the order the glyphs are shown, for the caller to add
-// to the description's own [type3Pen]. A glyph a form XObject shows hands up
-// none: the form's box bounds it. It returns false as well when the strokes
-// pass [maxType3LiftedStrokes].
+// to the description's own [type3Pen]. It returns false as well when the
+// strokes pass [maxType3LiftedStrokes].
 func type3TextBoxes(ctx context.Context, p type3Painter, ops []content.Operation) (map[int][][4]float64, []type3LiftedStroke, bool) {
 	machine := graphics.NewMachine([4]float64{math.Inf(-1), math.Inf(-1), math.Inf(1), math.Inf(1)})
 	machine.IgnoreOCVisibility = true
+	isDo := func(op content.Operation) bool { return op.Operator == "Do" }
+	if slices.ContainsFunc(ops, isDo) {
+		ops = slices.Clone(ops)
+		for i := range ops {
+			if isDo(ops[i]) {
+				ops[i] = content.Operation{} // keeps the indices of the operators after it
+			}
+		}
+	}
 	var elements []models.TextElement
 	var origins []int
 	lift := &type3Lift{}
@@ -582,14 +593,14 @@ func type3TextBoxes(ctx context.Context, p type3Painter, ops []content.Operation
 	}
 	boxes := make(map[int][][4]float64)
 	for k, el := range elements {
-		if k >= len(origins) || origins[k] < 0 {
+		if k >= len(origins) {
 			continue
 		}
 		boxes[origins[k]] = append(boxes[origins[k]], el.InkBox)
 	}
 	var lifted []type3LiftedStroke
 	for _, l := range lift.strokes {
-		if l.at >= len(origins) || origins[l.at] < 0 {
+		if l.at >= len(origins) {
 			continue
 		}
 		lifted = append(lifted, type3LiftedStroke{at: origins[l.at], stroke: l.stroke})
