@@ -29,7 +29,7 @@ import (
 // down, its lines wrapped at marginTextWidth and clipped marginMetaRoom
 // above the box's bottom, with "..." where text is cut; the author and the
 // date, in Liberation Sans at marginMetaSize, marginMetaInset from the
-// box's left edge, on baselines marginAuthorBaseline and
+// box's left edge, each on one line cut at marginMetaWidth, on baselines marginAuthorBaseline and
 // marginDateBaseline above its bottom. A dashed line in the author's dark
 // colour runs from a mark under the end of the commented text along the
 // line to marginElbow left of the column, then to the box's top-left
@@ -78,6 +78,7 @@ const (
 	marginMetaRoom       = 15.21
 	marginMetaSize       = 6
 	marginMetaInset      = 1.7
+	marginMetaWidth      = 82.65
 	marginAuthorBaseline = 9.8
 	marginDateBaseline   = 3.05
 	marginElbow          = 14.5
@@ -515,7 +516,10 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		if err != nil || len(ls) == 0 {
 			return err
 		}
-		clip := typeset.Rect{X: x + marginMetaInset, Y: n.top + boxH - base - 5.4, Width: 82.65, Height: 6.7}
+		if len(ls) > 1 || ls[0].Width > marginMetaWidth {
+			m.warn(warn.ContentUnsupported, warn.Omitted, "the author of a comment past the width of its box is not shown")
+		}
+		clip := typeset.Rect{X: x + marginMetaInset, Y: n.top + boxH - base - 5.4, Width: marginMetaWidth, Height: 6.7}
 		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(clip)}, Content: place(ls[0], x+marginMetaInset, n.top+boxH-base)})
 		return nil
 	}
