@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -22,13 +23,7 @@ func colorOf(c css.Color) typeset.Color {
 
 // rectOps returns the path of the rectangle x, y, w, h.
 func rectOps(x, y, w, h float64) []typeset.PathOp {
-	return []typeset.PathOp{
-		{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: x, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x + w, Y: y + h}}},
-		{Kind: typeset.LineTo, P: [3]typeset.Point{{X: x, Y: y + h}}},
-		{Kind: typeset.ClosePath},
-	}
+	return shape.RectOps(typeset.Rect{X: x, Y: y, Width: w, Height: h})
 }
 
 // lineOps returns the path of the segment from (x1, y1) to (x2, y2).
