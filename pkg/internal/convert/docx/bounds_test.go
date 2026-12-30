@@ -2,10 +2,12 @@ package docx
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -55,6 +57,18 @@ func TestFieldCase_Empty(t *testing.T) {
 	for _, sw := range []string{"FirstCap", "Caps", "Upper", "Lower"} {
 		if got := fieldCase("", []string{"STYLEREF", `\*`, sw}); got != "" {
 			t.Errorf("%s of an empty result: %q", sw, got)
+		}
+	}
+}
+
+// TestParaStyle_LineMultiple keeps a proportional line spacing up to the most
+// lines Word sets.
+func TestParaStyle_LineMultiple(t *testing.T) {
+	t.Parallel()
+	for line, want := range map[int]float64{2 * 240: 2, 12 * 240: 12, maxLineMultiple * 240: maxLineMultiple, 1 << 20: maxLineMultiple} {
+		b := build(t, `<w:p><w:pPr><w:spacing w:line="`+strconv.Itoa(line)+`" w:lineRule="auto"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`, nil)
+		if got := role(b.root, "P")[0].Style.LineHeight; got != (css.Dimension{Kind: css.Number, Value: want}) {
+			t.Errorf("line %d: line height %+v, want %v lines", line, got, want)
 		}
 	}
 }

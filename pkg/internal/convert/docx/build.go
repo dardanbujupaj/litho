@@ -1178,6 +1178,11 @@ func hasLine(nodes []*layout.Node) bool {
 	return false
 }
 
+// maxLineMultiple is the most single lines a proportional line spacing
+// (17.3.1.33 line, lineRule auto) counts, Word's own: 31,680 240ths of a
+// line ([MS-DOC], LSPD, dyaLine).
+const maxLineMultiple = 132
+
 // paraStyle returns the style of a paragraph block from its resolved
 // properties and the run properties of its mark, and the proportional line
 // spacing its runs scale (0 for none). In a right-to-left paragraph
@@ -1221,7 +1226,7 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 		default:
 			// 240ths of a line (17.18.48, ST_LineSpacingRule auto).
 			if m := *pp.line / 240; m > 0 && math.Abs(m-1) > 0.001 {
-				lineMult = min(m, 10)
+				lineMult = min(m, maxLineMultiple)
 				rule = css.LineRuleMultiple
 			}
 		}
