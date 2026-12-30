@@ -79,7 +79,7 @@ func LoadDiagram(ctx context.Context, pkg *Package, part string, data *Element, 
 func recolorFonts(e, color *Element) *Element {
 	out := e
 	for i, k := range e.Children {
-		c := k
+		var c *Element
 		if k.Is(NSA, "fontRef") {
 			ref := *k
 			ref.Children = []*Element{color}

@@ -22,7 +22,7 @@ type RampStop struct {
 const rampSigma = 0.25
 
 // rampGamma is the exponent of the power curve Office blends the two
-// stops of a run on ([rampColor]).
+// stops of a run on ([rampBlend.color]).
 const rampGamma = 2.2
 
 // rampTolerance is the distance, in a component's [0, 1] range, between
@@ -82,7 +82,7 @@ func ramp(s []RampStop) []RampStop {
 }
 
 // blendsEased reports whether Office blends the gradient of the
-// sorted stops s on its power curve, eased ([rampColor]): one of two opaque
+// sorted stops s on its power curve, eased ([rampBlend.color]): one of two opaque
 // stops, at 0 and at 1. Between the neighbouring stops of any other
 // gradient it blends the sRGB components straight, as a PDF shading does.
 //
@@ -153,8 +153,22 @@ func rampRun(out []RampStop, r *rampBlend, t0, t1 float64, c0, cm, c1 css.Color,
 	return rampRun(out, r, tm, t1, cm, q3, c1, depth-1)
 }
 
-// rampColor returns Office's colour at t in [0, 1] along the run from a to
-// b: each component raised to [rampGamma], blended by [rampWeight] at t
+// rampBlend is the run from a to b, with their red, green and blue raised
+// to [rampGamma] once for all its samples.
+type rampBlend struct {
+	a, b   RampStop
+	pa, pb [3]float64
+}
+
+func newRampBlend(a, b RampStop) rampBlend {
+	raise := func(c css.Color) [3]float64 {
+		return [3]float64{detmath.Pow(clamp01(c.R), rampGamma), detmath.Pow(clamp01(c.G), rampGamma), detmath.Pow(clamp01(c.B), rampGamma)}
+	}
+	return rampBlend{a: a, b: b, pa: raise(a.Color), pb: raise(b.Color)}
+}
+
+// color returns Office's colour at t in [0, 1] along the run from r.a to
+// r.b: each component raised to [rampGamma], blended by [rampWeight] at t
 // and raised back, alpha straight by t. Office holds the blend on the
 // power curve in steps of 1/1023, which puts the samples of a channel
 // near 0 on 0, 11, 15, 18 and so on; litho blends it smooth, which parts
@@ -181,26 +195,6 @@ func rampRun(out []RampStop, r *rampBlend, t0, t1 float64, c0, cm, c1 css.Color,
 //     level, of 2 within 2; smooth, 30 within a level, 3 within 3, and 6
 //     within 8 at their last samples before 0. The sRGB curve under t^1.6
 //     is up to 17 levels away. Word and Excel blend as PowerPoint does.
-func rampColor(a, b RampStop, t float64) css.Color {
-	r := newRampBlend(a, b)
-	return r.color(t)
-}
-
-// rampBlend is the run from a to b, with their red, green and blue raised
-// to [rampGamma] once for all its samples.
-type rampBlend struct {
-	a, b   RampStop
-	pa, pb [3]float64
-}
-
-func newRampBlend(a, b RampStop) rampBlend {
-	raise := func(c css.Color) [3]float64 {
-		return [3]float64{detmath.Pow(clamp01(c.R), rampGamma), detmath.Pow(clamp01(c.G), rampGamma), detmath.Pow(clamp01(c.B), rampGamma)}
-	}
-	return rampBlend{a: a, b: b, pa: raise(a.Color), pb: raise(b.Color)}
-}
-
-// color is [rampColor] of the run.
 func (r *rampBlend) color(t float64) css.Color {
 	w := rampWeight(t)
 	mix := func(i int) float64 {
