@@ -359,7 +359,7 @@ func (r *reader) runStyle(pr *ooxml.Element, base text.Style) text.Style {
 //   - openxmlsdk/xlsx: O14ISOStrict/Graphics/3DRotation-O12-XL-OartTextEffects
 //     prints in Excel fifteen WordArt runs filled at a 15 % tint of
 //     accent 6 inside their 2.5 pt gradient line, dark orange at the
-//     bottom and light at the top; litho drew the near-white fill alone.
+//     bottom and light at the top.
 func (r *reader) runPaint(pr, def *ooxml.Element) runPaint {
 	var p runPaint
 	for _, e := range [2]*ooxml.Element{pr, def} {

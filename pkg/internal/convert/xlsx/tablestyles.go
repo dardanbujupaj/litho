@@ -100,6 +100,10 @@ func (r *reader) readDxf(e *ooxml.Element) *dxf {
 	return d
 }
 
+// maxStripeSize is the most rows or columns a stripe of a table style
+// spans: a larger size is cut to it.
+const maxStripeSize = 9
+
 // parseTableStyle reads a tableStyle element against the differential
 // formats dxfs, whose ids it names from base (1 in the presets of the
 // standard's annex, 0 in a workbook).
@@ -110,7 +114,7 @@ func (r *reader) parseTableStyle(ts *ooxml.Element, dxfs []*ooxml.Element, base 
 			continue
 		}
 		typ := attr(el, "type")
-		size := max(1, min(intAttr(el, "size", 1), 9))
+		size := max(1, min(intAttr(el, "size", 1), maxStripeSize))
 		switch typ {
 		case "firstRowStripe":
 			out.rowStripe[0] = size
@@ -142,6 +146,8 @@ func (r *reader) tableStyleNamed(name string) *tableStyle {
 	}
 	root, err := ooxml.Parse(r.ctx, []byte(`<s xmlns="`+nsMain+`">`+xml+`</s>`), nil)
 	if err != nil {
+		// The presets parse: only the end of the conversion fails one.
+		r.stop(err)
 		return nil
 	}
 	var ts *tableStyle

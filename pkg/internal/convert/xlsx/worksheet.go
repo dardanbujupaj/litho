@@ -120,9 +120,9 @@ type sheetReader struct {
 //
 //   - poi/xlsx spreadsheet/66365.xlsx: B2, in the range B1:B2 of the
 //     array formula {=A1:A2} and stored as the shared string "Bob",
-//     prints as #VALUE!; so did litho/xlsx dynamic_arrays's spilled text
-//     cells while the fixture stored them as shared strings, where Excel's
-//     own files store them as formula strings (t="str"), which print.
+//     prints as #VALUE!, and so do the spilled text cells of litho/xlsx
+//     dynamic_arrays stored as shared strings; Excel's own files store
+//     them as formula strings (t="str"), which print.
 func (w *sheetReader) arrayMember(row, col int) bool {
 	return col < len(w.arrayEnd) && row < w.arrayEnd[col]
 }
@@ -1025,10 +1025,9 @@ func (n nextRows) give(at int) {
 //
 // # Corpus evidence
 //
-//   - litho/xlsx: hyperlinks links B8 to MyAnchor, a name of Target!$B$5,
-//     which printed without a link; Excel writes the link as the URI
-//     MyAnchor, which no reader can follow, and following it in Excel
-//     selects Target!B5.
+//   - litho/xlsx: hyperlinks links B8 to MyAnchor, a name of Target!$B$5;
+//     Excel writes the link as the URI MyAnchor, which no reader can
+//     follow, and following it in Excel selects Target!B5.
 func (w *sheetReader) namedPlace(loc string) string {
 	if strings.Contains(loc, "!") {
 		return loc

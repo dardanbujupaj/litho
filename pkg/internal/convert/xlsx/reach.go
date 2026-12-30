@@ -38,10 +38,9 @@ import (
 //   - probe, xlsx: x62a-painted-extent-rest prints one page for a
 //     rectangle of 200 by 20 points turned 45 degrees whose anchor, the
 //     20 by 200 box a quarter turn stores, ends 10 points past the break
-//     and whose turned outline ends 12.2 points above it (litho printed a
-//     second, empty page), and one page for an ellipse of 200 by 60
-//     turned 30 degrees whose curve ends 9.7 points above the break and
-//     whose turned box ends 10 points past it.
+//     and whose turned outline ends 12.2 points above it, and one page
+//     for an ellipse of 200 by 60 turned 30 degrees whose curve ends 9.7
+//     points above the break and whose turned box ends 10 points past it.
 //   - probe, xlsx: x61a-painted-extent prints on a second page what a
 //     rectangle with a 1-point outline, anchored about 5 points above a
 //     page break, paints past it, to the edge of its geometry: below the
@@ -49,8 +48,8 @@ import (
 //     degrees, 80.5 turned 60, 57.5 under the isometricOffAxis1Right
 //     camera, 89.2 over a hard shadow moved 40 points down, 60.8 inside a
 //     24-point outline; turned 30 beside a column break, 7.1 points into
-//     the next column, and on the first page down to 359.2 (litho cut it
-//     at the last row's bottom, 330).
+//     the next column, and on the first page down to 359.2, past the last
+//     row's bottom at 330.
 //   - openxmlsdk/xlsx: O14ISOStrict/Graphics/3D_Rotation_Parallel prints
 //     a second page holding 5.5 points of a picture under an isometric
 //     camera whose anchor ends above the break, and the projected corner

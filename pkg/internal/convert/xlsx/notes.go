@@ -164,6 +164,11 @@ const (
 	noteSize   = 9
 )
 
+// noteSizeBound is the size in points a note's run stays under: a size at
+// or past it is not read, and the run takes [noteSize]. Anti-DoS guard,
+// not spec-mandated: Excel stops at 409 points.
+const noteSizeBound = 410
+
 // noteRuns returns the runs of a note's rich text e (18.7.7 text, 18.4.4
 // r with its rPr): each run's text in its face, size, weight and colour,
 // Tahoma 9 points by default, black.
@@ -175,7 +180,7 @@ func (r *reader) noteRuns(e *ooxml.Element) []text.Run {
 			st.Families = []string{attr(f, "val")}
 		}
 		if sz := rPr.Child(nsMain, "sz"); sz != nil {
-			if v, err := strconv.ParseFloat(attr(sz, "val"), 64); err == nil && v > 0 && v < 410 {
+			if v, err := strconv.ParseFloat(attr(sz, "val"), 64); err == nil && v > 0 && v < noteSizeBound {
 				st.Size = v
 			}
 		}
