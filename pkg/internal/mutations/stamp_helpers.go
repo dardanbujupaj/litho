@@ -91,7 +91,7 @@ func stampPagesInRange(pages []*document.Page, pageNums []int) error {
 // contentOps must be a self-contained sequence of operators, typically
 // wrapped in q/Q to avoid leaking graphics state into the host page. It is
 // marked as an /Artifact here, so callers pass the bare drawing operators.
-func applyStampToPages(
+func (r *EditRun) applyStampToPages(
 	ctx context.Context,
 	doc *document.Document,
 	alloc *writer.ObjAllocator,
@@ -123,7 +123,7 @@ func applyStampToPages(
 	// and the extractor's artifact stripping does the same.
 	contentOps = "/Artifact BMC " + contentOps + " EMC"
 
-	plan := planStampSharing(ctx, alloc, pages, pageNums, contentOps, place)
+	plan := planStampSharing(ctx, alloc, pages, r.contents.of(ctx, alloc, pages), pageNums, contentOps, place)
 
 	// A page drawing its stamp through a dispatch form holds the stamp in the
 	// form, so a call stamping only such pages allocates no stamp stream that
@@ -223,6 +223,11 @@ func applyStampToPages(
 			)
 		}
 	}
+	rewritten := dispatcher.unstamped
+	for _, pageNum := range pageNums {
+		rewritten = append(rewritten, pageNum-1)
+	}
+	r.contents.rewritten(alloc, rewritten)
 	return nil
 }
 

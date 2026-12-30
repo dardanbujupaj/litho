@@ -1900,8 +1900,7 @@ func (r *Reader) ExtractAnnotations(ctx context.Context, pageNum int) (_ []model
 		return nil, fmt.Errorf("%w: the document has %d pages", ErrInvalidPageNumber, len(pages))
 	}
 
-	pageMap := document.BuildPageMap(pages)
-	return annotation.ExtractAnnotations(ctx, r.doc, pages[pageNum-1], pageMap)
+	return annotation.ExtractAnnotations(ctx, r.doc, pages[pageNum-1], r.pageMap(pages))
 }
 
 // IsLinearized reports whether the document is linearized (optimised
@@ -2599,6 +2598,8 @@ type resolvedPages struct {
 	pages  []*document.Page
 	pruned []models.UnreadablePage
 	err    error
+	// pageMap is [document.BuildPageMap] of pages, built when first asked for.
+	pageMap func() map[ast.PdfIndirectRef]int
 }
 
 // resolvePages retrieves the catalog and resolves all pages. The result of
@@ -2627,8 +2628,18 @@ func (r *Reader) resolvePages(ctx context.Context) ([]*document.Page, error) {
 	if found.err != nil && ctx.Err() != nil {
 		return nil, found.err
 	}
+	found.pageMap = sync.OnceValue(func() map[ast.PdfIndirectRef]int { return document.BuildPageMap(found.pages) })
 	r.pages.Store(&found)
 	return found.pages, found.err
+}
+
+// pageMap returns [document.BuildPageMap] of pages, which resolvePages
+// returned, for reading only: the calls that read one page each share it.
+func (r *Reader) pageMap(pages []*document.Page) map[ast.PdfIndirectRef]int {
+	if found := r.pages.Load(); found != nil {
+		return found.pageMap()
+	}
+	return document.BuildPageMap(pages)
 }
 
 // resolvePage resolves the page tree and returns the page at the given

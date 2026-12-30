@@ -164,7 +164,7 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 	// (see [mergeOptionalContent], which then replaces the entry with one
 	// covering every source).
 	if copiers[0] != nil {
-		copyCatalogEntries(ctx, sources[0].Doc, copiers[0], catalogDict)
+		copyCatalogEntries(ctx, sources[0].Doc, newSourceCatalog(ctx, sources[0].Doc).dict, copiers[0], catalogDict)
 	}
 	if declared {
 		catalogDict["Lang"] = langString
@@ -331,8 +331,8 @@ func mergedLang(ctx context.Context, sources []MergeSource) (ast.PdfString, stri
 //
 // A merge carries the catalog entries of its first source and the pages of
 // every source, and a page insertion keeps the target's catalog (see
-// [EditRun.InsertPages]). litho reads the entry in both directions, as pdf.js does
-// (see document.initCatalogVersion), so a first source whose catalog said
+// [EditRun.InsertPages]). litho reads the entry in both directions, as pdf.js
+// does (see document.initCatalogVersion), so a first source whose catalog said
 // /1.4 made the merge with a PDF 2.0 source read as 1.4 under a %PDF-2.0
 // header. ISO 32000-1, 7.7.2 (Table 28) lets the entry raise a document's
 // version, never lower it, and pages taken from a later source need that

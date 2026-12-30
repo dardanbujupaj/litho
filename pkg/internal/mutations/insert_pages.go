@@ -46,6 +46,10 @@ func (r *EditRun) InsertPages(
 		return fmt.Errorf("inserting at position %d: %w (positions run 0 to %d)", pos, ErrInvalidPageNumber, len(targetPages))
 	}
 
+	// The insertion may bring fields into the form, and rewrites pages.
+	r.fields.forget()
+	r.contents.forget()
+
 	// Determine which source pages to insert, and where each stands in the
 	// source.
 	pagesToInsert := srcPages

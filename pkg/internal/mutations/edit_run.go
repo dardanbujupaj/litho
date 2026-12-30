@@ -18,8 +18,9 @@ import (
 //
 // What the run copied from another document stays in it too, for the edits that
 // copy from that document again: the pages stamped with, and the pages
-// inserted. The page labels and the structure tree the insertions change are
-// written once, by Settle, like the fonts.
+// inserted. So do the images stamped, and what finding a field or the pages
+// sharing their content read of the document. The page labels and the structure
+// tree the insertions change are written once, by Settle, like the fonts.
 //
 // A run serves one document and one allocator, on one goroutine, and is
 // dropped with them. Applying the same edits again takes a new run.
@@ -31,6 +32,10 @@ type EditRun struct {
 	inserted map[*document.Document]*insertSource
 	// images holds the images the edits stamped.
 	images map[stampImage]stampImageObject
+	// fields is what the edits read of the form to find the fields they set.
+	fields fieldIndex
+	// contents lists the pages of each /Contents object the stamps found.
+	contents pagesOfContents
 	// tree is the page tree and the structure tree the insertions hold open,
 	// nil when none does.
 	tree *insertedTree
@@ -50,9 +55,10 @@ func NewEditRun() *EditRun {
 // Settle, each subset to every glyph the run has drawn, at the numbers the
 // edit that drew with it first left for it.
 //
-// It forgets the copies made of other documents, the images and the trees. An edit that
-// runs after it may change either in place, and an object it changed is no
-// longer the copy a later edit asks for.
+// It forgets the copies made of other documents, the images, the trees, and
+// what it read of the fields and the pages. An edit that runs after it may
+// change any of them in place, and an object it changed is no longer the one a
+// later edit asks for.
 func (r *EditRun) Settle(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
 	if r.tree != nil {
 		if err := r.tree.write(ctx, alloc, doc); err != nil {
@@ -63,5 +69,7 @@ func (r *EditRun) Settle(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 	clear(r.stamped)
 	clear(r.inserted)
 	clear(r.images)
+	r.fields.forget()
+	r.contents.forget()
 	return r.fonts.write(ctx, alloc, doc)
 }

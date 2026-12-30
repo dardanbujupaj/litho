@@ -79,7 +79,7 @@ func (r *Reader) ExtractMarkdown(ctx context.Context, pages []int, opts ...Extra
 	}
 	defer release()
 
-	pageMap := document.BuildPageMap(all)
+	pageMap := r.pageMap(all)
 	read := make([]markdown.Page, len(selected))
 	for i, num := range selected {
 		read[i] = markdown.Page{Page: all[num-1], Index: num - 1}

@@ -194,7 +194,7 @@ func (r *EditRun) StampImage(
 		})
 	}
 
-	return applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
+	return r.applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
 }
 
 // buildJPEGXObject wraps JPEG bytes as an Image XObject stream. The bytes

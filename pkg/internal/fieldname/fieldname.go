@@ -193,6 +193,14 @@ func (p *Path) Child(partial string) *Path {
 	return &Path{parent: p, partial: partial}
 }
 
+// Partial returns the last partial name of the name at p, "" at the root.
+func (p *Path) Partial() string {
+	if p == nil {
+		return ""
+	}
+	return p.partial
+}
+
 // Size returns the length of the fully qualified name at p.
 func (p *Path) Size() int {
 	n := 0

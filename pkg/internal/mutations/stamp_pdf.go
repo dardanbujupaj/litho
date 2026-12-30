@@ -157,7 +157,7 @@ func (r *EditRun) StampPDF(
 		})
 	}
 
-	return applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
+	return r.applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
 }
 
 // pageToFormXObject converts a PDF page into a Form XObject stream in the

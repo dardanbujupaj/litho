@@ -137,7 +137,11 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	}
 
 	// Copy catalog-level entries that should survive split.
-	copyCatalogEntries(ctx, doc, copier, catalogDict)
+	srcCatalog, err := src.sourceCatalog(ctx)
+	if err != nil {
+		return err
+	}
+	copyCatalogEntries(ctx, doc, srcCatalog.dict, copier, catalogDict)
 	sourceLabels, err := src.pageLabels(ctx)
 	if err != nil {
 		return err
@@ -151,8 +155,7 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	if err != nil {
 		return err
 	}
-	srcCatalogRef, hasSrcCatalog := CatalogRef(ctx, doc)
-	if catalogDict2, err := document.ResolveDict(ctx, doc, srcCatalogRef); hasSrcCatalog && err == nil && catalogDict2 != nil {
+	if catalogDict2 := srcCatalog.stated; catalogDict2 != nil {
 		if form.dict != nil {
 			// The form is read already, and its /Fields can be as long as the
 			// document.
@@ -257,25 +260,14 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 }
 
 // copyCatalogEntries copies select catalog-level entries that should survive
-// a split operation (ViewerPreferences, PageLayout, PageMode, Lang, MarkInfo).
+// a split operation (ViewerPreferences, PageLayout, PageMode, Lang, MarkInfo)
+// from catalogDict, the catalog of doc, to dst.
 //
 // # Corpus evidence
 //
 //   - All corpora: split lost /SpiderInfo on 4 of 4 files carrying it, and
 //     merge lost it too, while rotate keeps it because rotate edits in place.
-func copyCatalogEntries(ctx context.Context, doc *document.Document, copier *writer.Copier, dst ast.PdfDict) {
-	catalogRef, ok := CatalogRef(ctx, doc)
-	if !ok {
-		return
-	}
-	catalogDict, err := CatalogDict(ctx, doc, catalogRef)
-	if err != nil {
-		doc.Logger.Debug("resolving catalog for entry copy failed",
-			slog.Any("err", err),
-		)
-		return
-	}
-
+func copyCatalogEntries(ctx context.Context, doc *document.Document, catalogDict ast.PdfDict, copier *writer.Copier, dst ast.PdfDict) {
 	// Page-INDEPENDENT catalog entries only. Each of these describes the
 	// document rather than a particular page, so carrying it into a subset or a
 	// concatenation cannot leave it pointing at a page that is no longer there.

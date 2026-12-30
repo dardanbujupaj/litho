@@ -69,10 +69,10 @@ func (run *EditRun) SetFormField(ctx context.Context, alloc *writer.ObjAllocator
 
 // SetFormFieldValues finds a list box by name and sets its selections, which
 // /V holds as an array of text strings and /I as their positions in /Opt (ISO
-// 32000-1, Table 231), as [EditRun.SetFormField] finds and sets a field. The field
-// must allow several selections (Table 230), unless values holds one, which
-// any field takes as [EditRun.SetFormField] does. A value outside the field's options
-// returns [ErrFormFieldValue].
+// 32000-1, Table 231), as [EditRun.SetFormField] finds and sets a field. The
+// field must allow several selections (Table 230), unless values holds one,
+// which any field takes as [EditRun.SetFormField] does. A value outside the
+// field's options returns [ErrFormFieldValue].
 func (run *EditRun) SetFormFieldValues(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, values []string, opts FieldOptions) error {
 	if len(values) == 0 {
 		return fmt.Errorf("%w: no value for field %q", ErrFormFieldValue, name)
@@ -80,7 +80,8 @@ func (run *EditRun) SetFormFieldValues(ctx context.Context, alloc *writer.ObjAll
 	return run.setField(ctx, alloc, doc, name, fieldValue{values: values, list: true}, opts)
 }
 
-// setField is [EditRun.SetFormField] and [EditRun.SetFormFieldValues], writing val.
+// setField is [EditRun.SetFormField] and [EditRun.SetFormFieldValues], writing
+// val.
 func (run *EditRun) setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, val fieldValue, opts FieldOptions) error {
 	catalogRef, ok := CatalogRef(ctx, doc)
 	if !ok {
@@ -117,7 +118,7 @@ func (run *EditRun) setField(ctx context.Context, alloc *writer.ObjAllocator, do
 	}
 	found, cut := false, false
 	if len(fieldsArr) > 0 {
-		found, cut, err = findAndSetField(ctx, doc, alloc, fieldsArr, name, val, look)
+		found, cut, err = findAndSetField(ctx, doc, alloc, &run.fields, fieldsArr, name, val, look)
 		if err != nil {
 			return err
 		}
@@ -126,7 +127,7 @@ func (run *EditRun) setField(ctx context.Context, alloc *writer.ObjAllocator, do
 	// Not in the form: the field may exist only as a page widget.
 	var registered ast.PdfIndirectRef
 	if !found {
-		ref, ok, widgetCut, err := setPageWidgetField(ctx, alloc, doc, name, val, look)
+		ref, ok, widgetCut, err := setPageWidgetField(ctx, alloc, doc, &run.fields, name, val, look)
 		if err != nil {
 			return err
 		}
@@ -160,6 +161,7 @@ func (run *EditRun) setField(ctx context.Context, alloc *writer.ObjAllocator, do
 		newFields = append(newFields, fieldsArr...)
 		newFields = append(newFields, registered)
 		newAcroForm["Fields"] = newFields
+		run.fields.register(ctx, doc, alloc, fieldsArr, newFields)
 	} else if _, ok := newAcroForm["Fields"]; !ok {
 		newAcroForm["Fields"] = fieldsArr
 	}
@@ -193,70 +195,56 @@ func setPageWidgetField(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
+	fields *fieldIndex,
 	name string,
 	val fieldValue,
 	look *fieldAppearances,
 ) (ast.PdfIndirectRef, bool, bool, error) {
-	catalog, err := document.ResolveCatalog(ctx, doc)
+	widgets, err := fields.fieldWidgets(ctx, doc, alloc, name)
 	if err != nil {
-		return ast.PdfIndirectRef{}, false, false, nil //nolint:nilerr // No catalog holds no widget, and the caller reports the field as not found.
+		return ast.PdfIndirectRef{}, false, false, err
 	}
-	pages, err := document.ResolvePages(ctx, doc, catalog)
-	if err != nil {
-		return ast.PdfIndirectRef{}, false, false, nil //nolint:nilerr // No page tree holds no widget, and the caller reports the field as not found.
-	}
-	// Widgets of one field share its ancestors: each field's partial name is
-	// decoded and compared with the target once, and no widget's name is
-	// built.
-	target, places := fieldname.NewTargets(name).Match(), newWidgetPlaces(ctx, alloc, doc)
+	// Widgets of one field share its ancestors: each ancestor's name is
+	// compared with the target once, and no widget's name is built.
+	target, partials := fieldname.NewTargets(name).Match(), fieldname.NewPartials(ctx, doc)
 	cut := false
 
-	for _, page := range pages {
+	for _, w := range widgets {
 		if err := ctx.Err(); err != nil {
 			return ast.PdfIndirectRef{}, false, false, fmt.Errorf("setting form field canceled: %w", err)
 		}
-		annotsObj, ok := latestPageDict(alloc, page)["Annots"]
+		if !target.Equal(w.place) {
+			continue
+		}
+		fieldObj, fieldDict, entries, qualified, ok := widgetFieldIdentity(ctx, doc, alloc, partials, w.annot)
+		if !ok || !target.Equal(qualified) {
+			// The whole chain names the target, and the identity read
+			// only its first nodes.
+			cut = cut || parentChainLonger(ctx, alloc, doc, w.annot, fieldname.MaxTreeDepth+1)
+			continue
+		}
+		ref, isRef := fieldObj.(ast.PdfIndirectRef)
+		if !isRef {
+			// An inline field has no object number to address, so the value
+			// would be dropped rather than written.
+			continue
+		}
+
+		if err := checkFieldValue(ctx, doc, alloc, fieldDict, name, entries, val); err != nil {
+			return ast.PdfIndirectRef{}, false, false, err
+		}
+		if err := writeFieldValue(ctx, doc, alloc, ref, fieldDict, name, entries, val, look); err != nil {
+			return ast.PdfIndirectRef{}, false, false, err
+		}
+
+		// ISO 32000-1, 12.7.2: /Fields lists the document's ROOT fields.
+		// Registering the named node instead would rename a nested field,
+		// since a viewer qualifies names from the root down.
+		rootRef, ok := rootFieldRef(ctx, alloc, doc, w.annot)
 		if !ok {
-			continue
+			rootRef = ref
 		}
-		annotsArr, err := resolveArrayAllocFirst(ctx, alloc, doc, annotsObj)
-		if err != nil {
-			continue
-		}
-		for _, annotObj := range annotsArr {
-			if !target.Equal(places.of(annotObj)) {
-				continue
-			}
-			fieldObj, fieldDict, entries, qualified, ok := widgetFieldIdentity(ctx, doc, alloc, places.partials, annotObj)
-			if !ok || !target.Equal(qualified) {
-				// The whole chain names the target, and the identity read
-				// only its first nodes.
-				cut = cut || parentChainLonger(ctx, alloc, doc, annotObj, fieldname.MaxTreeDepth+1)
-				continue
-			}
-			ref, isRef := fieldObj.(ast.PdfIndirectRef)
-			if !isRef {
-				// An inline field has no object number to address, so the value
-				// would be dropped rather than written.
-				continue
-			}
-
-			if err := checkFieldValue(ctx, doc, alloc, fieldDict, name, entries, val); err != nil {
-				return ast.PdfIndirectRef{}, false, false, err
-			}
-			if err := writeFieldValue(ctx, doc, alloc, ref, fieldDict, name, entries, val, look); err != nil {
-				return ast.PdfIndirectRef{}, false, false, err
-			}
-
-			// ISO 32000-1, 12.7.2: /Fields lists the document's ROOT fields.
-			// Registering the named node instead would rename a nested field,
-			// since a viewer qualifies names from the root down.
-			rootRef, ok := rootFieldRef(ctx, alloc, doc, annotObj)
-			if !ok {
-				rootRef = ref
-			}
-			return rootRef, true, false, nil
-		}
+		return rootRef, true, false, nil
 	}
 	return ast.PdfIndirectRef{}, false, cut, nil
 }
@@ -449,8 +437,9 @@ func widgetFieldIdentity(ctx context.Context, doc *document.Document, alloc *wri
 //   - pdfjs issue15096.pdf: two sibling radio groups named Group1, one
 //     showing Choice1 and the other Choice2; setting Choice1 was refused, and
 //     setting Choice2 left the other group's /V stale.
-func findAndSetField(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, fields ast.PdfArray, targetName string, val fieldValue, look *fieldAppearances) (bool, bool, error) {
+func findAndSetField(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, index *fieldIndex, fields ast.PdfArray, targetName string, val fieldValue, look *fieldAppearances) (bool, bool, error) {
 	fs := &fieldSearch{
+		index:    index,
 		target:   fieldname.NewTargets(targetName),
 		name:     targetName,
 		names:    fieldname.NewPartials(ctx, doc),
@@ -504,6 +493,8 @@ type fieldSearchKey struct {
 
 // fieldSearch carries the state of one [findAndSetField] search.
 type fieldSearch struct {
+	// index finds the fields of an array the target's name may lead to.
+	index *fieldIndex
 	// target is the name searched for, spelled name, and names decodes the
 	// partial names the search compares with it.
 	target fieldname.Targets
@@ -585,12 +576,30 @@ func (fs *fieldSearch) leave(obj ast.PdfObject) {
 // field whose name does not begin the target's is not descended: fields that
 // give a shared child distinct names reach only the names the target begins
 // with. The names are compared with the target as the search descends
-// ([fieldname.Targets]), and none is built: a kid's name repeats its parent's, so
-// building each made bytes of the parent's length at every kid. The descent
-// reads [fieldname.MaxTreeDepth], the depth the listing of the form reads, so
-// a field Reader.FormFields lists is one it finds. A field below it lies under
-// a parent whose name begins the target's, so passing over it sets fs.cut.
+// ([fieldname.Targets]), the fields of an array whose partial name cannot lead
+// to the target are not read ([fieldIndex]), and none is built: a kid's name
+// repeats its parent's, so building each made bytes of the parent's length at
+// every kid. The descent reads [fieldname.MaxTreeDepth], the depth the listing
+// of the form reads, so a field Reader.FormFields lists is one it finds. A
+// field below it lies under a parent whose name begins the target's, so passing
+// over it sets fs.cut.
 func findFieldAt(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, fields ast.PdfArray, parentName fieldname.Cursor, parent fieldEntries, fs *fieldSearch, depth int) error {
+	// Past the depth bound any field at all sets fs.cut, whatever its name.
+	if len(fields) > 0 && depth <= fieldname.MaxTreeDepth {
+		list, err := fs.index.list(ctx, doc, alloc, fields)
+		if err != nil {
+			return err
+		}
+		rest := fs.name[parentName.Len():]
+		if parentName.Len() > 0 {
+			rest = strings.TrimPrefix(rest, ".")
+		}
+		at := list.names.named(leadingPieces(rest))
+		fields = make(ast.PdfArray, len(at))
+		for i, n := range at {
+			fields[i] = list.fields[n]
+		}
+	}
 	for _, fieldObj := range fields {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("searching the form fields: %w", err)

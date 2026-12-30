@@ -54,9 +54,9 @@ type TextStampOptions struct {
 
 // CheckStandardFontText returns [ErrTextNotEncodable], wrapped, when a
 // standard font cannot draw text: one of its characters lies outside
-// WinAnsiEncoding (ISO 32000-1, Annex D.2), the encoding [EditRun.StampText] writes a
-// standard font's text in. It reads text alone, so a caller checks a stamp
-// before it is applied.
+// WinAnsiEncoding (ISO 32000-1, Annex D.2), the encoding [EditRun.StampText]
+// writes a standard font's text in. It reads text alone, so a caller checks a
+// stamp before it is applied.
 func CheckStandardFontText(text string) error {
 	if _, ok := winAnsiEncode(text); !ok {
 		return fmt.Errorf("%w: %q", ErrTextNotEncodable, text)
@@ -230,5 +230,5 @@ func (run *EditRun) StampText(
 		})
 	}
 
-	return applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
+	return run.applyStampToPages(ctx, doc, alloc, pages, pageNums, resources, ops.String(), place)
 }

@@ -3,6 +3,7 @@ package mutations
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -32,6 +33,7 @@ type SplitSource struct {
 	// names answers the named destinations the links of the pages name.
 	names *destNames
 
+	catalog    sourceMemo[sourceCatalog]
 	annotPages sourceMemo[map[int][]int]
 	structure  sourceMemo[*structIndex]
 	form       sourceMemo[*formIndex]
@@ -114,6 +116,43 @@ func (s *SplitSource) annotationPages(ctx context.Context) (map[int][]int, error
 		}
 		return out
 	})
+}
+
+// sourceCatalog is the catalog of a document whose pages go to another one.
+type sourceCatalog struct {
+	// stated is the dictionary at the reference [CatalogRef] chose, nil when
+	// there is none.
+	stated ast.PdfDict
+	// dict is what [CatalogDict] reads there, nil when it reads none.
+	dict ast.PdfDict
+}
+
+// newSourceCatalog reads the catalog of doc.
+func newSourceCatalog(ctx context.Context, doc *document.Document) sourceCatalog {
+	ref, ok := CatalogRef(ctx, doc)
+	if !ok {
+		return sourceCatalog{}
+	}
+	var catalog sourceCatalog
+	if stated, err := document.ResolveDict(ctx, doc, ref); err == nil {
+		catalog.stated = stated
+	}
+	dict, err := CatalogDict(ctx, doc, ref)
+	if err != nil {
+		doc.Logger.Debug("resolving catalog for entry copy failed",
+			slog.Any("err", err),
+		)
+		return catalog
+	}
+	catalog.dict = dict
+	return catalog
+}
+
+// sourceCatalog returns the source's catalog. It can hold a form as long as the
+// document, and telling it from another object reads the root of the page tree,
+// whose /Kids can be as long.
+func (s *SplitSource) sourceCatalog(ctx context.Context) (sourceCatalog, error) {
+	return s.catalog.get(ctx, func() sourceCatalog { return newSourceCatalog(ctx, s.doc.Fork()) })
 }
 
 // mediaBoxes returns the page sizes a page with no media box can take (see
