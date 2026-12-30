@@ -183,13 +183,14 @@ func (l *Lexer) control(t *Token) (bool, error) {
 	if end < len(b) && b[end] == '-' {
 		end++
 	}
+	digits := end
 	for end < len(b) && end <= n+maxDigits && b[end] >= '0' && b[end] <= '9' {
 		end++
 	}
-	if v, err := intconv.Atoi32(string(b[n:end])); err == nil {
-		t.Number, t.Value = true, v
-	} else if end > n && b[end-1] == '-' {
+	if end == digits {
 		end = n // a hyphen after a word is text
+	} else if v, err := intconv.Atoi32(string(b[n:end])); err == nil {
+		t.Number, t.Value = true, v
 	}
 	if end < len(b) && b[end] == ' ' {
 		end++

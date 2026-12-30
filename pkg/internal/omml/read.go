@@ -319,12 +319,19 @@ func (s *segmenter) add(e *formula.Element) {
 	s.segs[len(s.segs)-1] = append(s.segs[len(s.segs)-1], e)
 }
 
+// rowRoom is the elements a row first has room for: most arguments hold a
+// token or a few.
+const rowRoom = 4
+
 // row maps the content of parent, an m:oMath or an argument, to its
 // elements, depth objects deep. With seg, the content is also cut into
 // segments at its alignment marks; without it, the marks are dropped.
 func (b *reader) row(parent *ooxml.Element, depth int, seg *segmenter) []*formula.Element {
 	var out []*formula.Element
 	emit := func(e *formula.Element) {
+		if out == nil {
+			out = make([]*formula.Element, 0, rowRoom)
+		}
 		out = append(out, e)
 		if seg != nil {
 			seg.add(e)
