@@ -200,3 +200,20 @@ func TestSinglePage_WidthsWarnedOnce(t *testing.T) {
 		t.Errorf("warnings %+v, want one of the master page Right", one.Warnings)
 	}
 }
+
+// TestSinglePage_TallHeader draws the header and the footer of a single page
+// taller than the 14,400 points of ISO 32000-1, Annex C.2.
+func TestSinglePage_TallHeader(t *testing.T) {
+	t.Parallel()
+	pl := `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm"/>` +
+		`<style:header-style><style:header-footer-properties fo:min-height="1cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="1cm"/></style:footer-style></style:page-layout>`
+	masters := `<style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header><text:p>Head</text:p></style:header><style:footer><text:p>Foot</text:p></style:footer></style:master-page>`
+	d := doc{autoStyles: pl, masters: masters, body: strings.Repeat(`<text:p>line</text:p>`, 1500)}
+	res := convertDoc(t, d.pack(t), office.Options{SinglePage: true})
+	if len(res.Pages) != 1 || res.Pages[0].Height <= office.MaxPageSide {
+		t.Fatalf("%d pages, the first %v points tall, want one past %d", len(res.Pages), res.Pages[0].Height, office.MaxPageSide)
+	}
+	if got := pageText(res.Pages[0]); !strings.Contains(got, "Head") || !strings.Contains(got, "Foot") {
+		t.Error("the page lacks its header or its footer")
+	}
+}

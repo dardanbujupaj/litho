@@ -1056,6 +1056,8 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		Page:    layout.PageBox{Width: e.box.Width, Height: pageH},
 		Targets: f.anchors,
 		Image:   f.b.loadPicture, Fallback: text.FallbackLibreOffice, NoLineGap: f.b.noLineGap, CellSlackOut: true, CellLineSpacing: f.b.cellLineSpacing, CellMarginOut: f.b.cellMarginOut, PrinterMetrics: f.b.printerMetrics,
+		// A single page may be taller than the pages a file is cut into.
+		FittedLimit: pageH,
 	}
 	front := f.hfFront
 	f.hfFront = nil
