@@ -152,8 +152,8 @@ func targetRootFields(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 	seen := make(map[int]bool)
 	var out ast.PdfArray
 	for _, pageRef := range pages {
-		if ctx.Err() != nil {
-			return out, nil // The write checks ctx.
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		page, err := resolveDictAllocFirst(ctx, alloc, doc, pageRef)
 		if err != nil || page == nil {
