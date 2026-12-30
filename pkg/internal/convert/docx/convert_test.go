@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 func TestConvert_Errors(t *testing.T) {
@@ -213,5 +214,49 @@ func TestConvert_BreakOpeningTheDocument(t *testing.T) {
 		if doc := convertBytes(t, docx(t, body, nil), office.Options{}); len(doc.Pages) != want {
 			t.Errorf("%d pages, want %d: %s", len(doc.Pages), want, body)
 		}
+	}
+}
+
+// TestConvert_PartsThatDoNotParse prints the text of a document whose
+// secondary parts do not parse, with one warning for each, and that of a chunk
+// likewise.
+func TestConvert_PartsThatDoNotParse(t *testing.T) {
+	t.Parallel()
+	broken := map[string]string{}
+	want := map[string]warn.Effect{}
+	for _, p := range []struct {
+		file, name string
+		effect     warn.Effect
+	}{
+		{"theme/theme1", "the theme part", warn.Approximated},
+		{"settings", "the settings part", warn.Approximated},
+		{"webSettings", "the web settings part", warn.Approximated},
+		{"styles", "the styles part", warn.Approximated},
+		{"numbering", "the numbering part", warn.Omitted},
+		{"fontTable", "the font table part", warn.Approximated},
+	} {
+		broken["word/"+p.file+".xml"] = `<w:broken`
+		want[p.name] = p.effect
+	}
+	want["the styles part of an imported chunk"] = warn.Approximated
+	want["the numbering part of an imported chunk"] = warn.Omitted
+	chunk := docx(t, `<w:p><w:r><w:t>chunk</w:t></w:r></w:p>`, map[string]string{"word/styles.xml": `<w:broken`, "word/numbering.xml": `<w:broken`})
+	files := pkgFiles(`<w:p><w:r><w:t>text</w:t></w:r></w:p><w:altChunk r:id="rIdchunk"/>`, broken)
+	files["word/chunk.docx"] = string(chunk)
+	const rels = "word/_rels/document.xml.rels"
+	files[rels] = strings.Replace(files[rels], `</Relationships>`, `<Relationship Id="rIdchunk" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.docx"/></Relationships>`, 1)
+	doc := convertBytes(t, zipFiles(t, files), office.Options{})
+	if got := docText(doc); got != "text\nchunk" {
+		t.Errorf("text %q", got)
+	}
+	for _, w := range doc.Warnings {
+		name, _, _ := strings.Cut(w.Message, " does not parse; ")
+		if effect, ok := want[name]; !ok || w.Code != warn.PartMalformed || w.Effect != effect {
+			t.Errorf("warning %+v", w)
+		}
+		delete(want, name)
+	}
+	if len(want) > 0 {
+		t.Errorf("no warning for %v in %+v", want, doc.Warnings)
 	}
 }

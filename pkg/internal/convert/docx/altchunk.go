@@ -338,12 +338,9 @@ func (d *document) wordChunk(s *story, c *cond, kind, name string, depth int, ou
 		}
 		return
 	}
-	var numRoot *ooxml.Element
-	numPart := pkg.RelatedPart(d.ctx, main, ooxml.RelNumbering)
-	if numPart != "" {
-		if numRoot, err = d.part(numPart); err != nil && d.stop(err) {
-			return
-		}
+	numPart, numRoot, err := d.relatedPart(ooxml.RelNumbering, "the numbering part of an imported chunk", warn.Omitted, lostNumbering)
+	if d.stop(err) {
+		return
 	}
 	d.numbering = d.parseNumbering(numPart, numRoot)
 	if !d.chunkNotes(main) {
@@ -352,13 +349,11 @@ func (d *document) wordChunk(s *story, c *cond, kind, name string, depth int, ou
 	if keepComments != nil && pkg.RelatedPart(d.ctx, main, ooxml.RelComments) != "" {
 		d.warn(warn.ContentUnsupported, warn.Omitted, "the comments of an imported chunk are not written")
 	}
-	if stylesPart := pkg.RelatedPart(d.ctx, main, ooxml.RelStyles); stylesPart != "" {
-		stylesRoot, err := d.part(stylesPart)
-		if err != nil && d.stop(err) {
-			return
-		}
-		d.chunkStyles(stylesRoot)
+	_, stylesRoot, err := d.relatedPart(ooxml.RelStyles, "the styles part of an imported chunk", warn.Approximated, lostStyles)
+	if d.stop(err) {
+		return
 	}
+	d.chunkStyles(stylesRoot)
 	oneBody(root)
 	body := root.Child(w, "body")
 	if !root.Is(w, "document") || body == nil {
