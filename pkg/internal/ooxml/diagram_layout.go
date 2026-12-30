@@ -1284,17 +1284,42 @@ func (e *engine) nodeCount(a *DiagramAtom, p *DiagramPoint) int {
 // maxDepth returns the length of the longest parOf chain below a data
 // point. Points whose parents run in a circle count those met before it
 // closes.
+//
+// It walks the points in a loop, not by recursion: a chain is as long as the
+// data model has connections.
 func (e *engine) maxDepth(id string) int {
-	if n, ok := e.d.below[id]; ok {
+	below := e.d.below
+	if n, ok := below[id]; ok {
 		return n
 	}
-	e.d.below[id] = 0
-	n := 0
-	for _, c := range e.d.kids[id] {
-		n = max(n, e.maxDepth(c.Dest)+1)
+	type frame struct {
+		id      string
+		next, n int // the next connection to follow, the longest chain so far
 	}
-	e.d.below[id] = n
-	return n
+	below[id] = 0
+	stack := []frame{{id: id}}
+	for {
+		f := &stack[len(stack)-1]
+		if kids := e.d.kids[f.id]; f.next < len(kids) {
+			kid := kids[f.next].Dest
+			n, ok := below[kid]
+			if !ok {
+				// Met again, the kid counts 0 while its own chains are
+				// walked, then its length.
+				below[kid] = 0
+				stack = append(stack, frame{id: kid})
+				continue
+			}
+			f.n = max(f.n, n+1)
+			f.next++
+			continue
+		}
+		n := f.n
+		below[f.id] = n
+		if stack = stack[:len(stack)-1]; len(stack) == 0 {
+			return n
+		}
+	}
 }
 
 // sortByZOrder orders a shape's kids by their z-order offsets (21.4.2.23

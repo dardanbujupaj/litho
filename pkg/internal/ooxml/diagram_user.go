@@ -1,6 +1,9 @@
 package ooxml
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // userVars returns the user-defined variables (21.4.7.21 ST_ConstraintType
 // userA to userZ) that the constraints of the layout nodes above a node
@@ -8,7 +11,9 @@ import "strings"
 // length of the first shape laid out under a name (refFor des,
 // refForName), or of a spacing those constraints set the same way. A
 // variable resolves against the shapes laid out so far, so a node that
-// follows the one it measures reads that node's final length.
+// follows the one it measures reads that node's final length. A shape not
+// laid out yet gives the size an earlier layout drew; with no earlier
+// layout the variable does not resolve, and the diagram is laid out again.
 //
 // # Corpus evidence
 //
@@ -23,7 +28,7 @@ func (e *engine) userVars(cons []DiagramConstraint) map[string]int64 {
 		if !strings.HasPrefix(c.Type, "user") || c.For != "des" || c.ForName != "" {
 			continue
 		}
-		if v, ok := r.value(c, 0); ok {
+		if v, ok := r.value(c); ok {
 			if out == nil {
 				out = map[string]int64{}
 			}
@@ -54,36 +59,40 @@ type desRefs struct {
 // another such constraint of the type it refers to.
 func (e *engine) desValue(cons []DiagramConstraint, c DiagramConstraint) (int64, bool) {
 	r := desRefs{e: e, cons: cons}
-	return r.value(c, 0)
+	return r.value(c)
 }
 
-// value is [engine.desValue] at depth constraints down a chain.
-func (r *desRefs) value(c DiagramConstraint, depth int) (int64, bool) {
-	e := r.e
-	// More steps than there are types to refer to go round in a circle.
-	if depth > len(r.last) || c.RefFor != "des" || e.step() {
-		return 0, false
+// value is [engine.desValue] for one constraint. It follows the chain of
+// types in a loop, not by recursion: a chain is as long as the layout node
+// has constraints.
+func (r *desRefs) value(c DiagramConstraint) (int64, bool) {
+	var chain []float64 // the factors of the constraints that refer to another
+	for {
+		// More steps than there are types to refer to go round in a circle.
+		if len(chain) > len(r.last) || c.RefFor != "des" || r.e.step() {
+			return 0, false
+		}
+		if c.RefType == "w" || c.RefType == "h" {
+			break
+		}
+		i, ok := r.next(c.RefType)
+		if !ok {
+			return 0, false
+		}
+		chain = append(chain, c.Factor)
+		c = r.cons[i]
 	}
-	switch c.RefType {
-	case "w", "h":
-		if c.RefForName == "" {
-			return 0, false
-		}
-		var size [2]int64
-		if s := r.shape(c.RefForName); s != nil {
-			size = [2]int64{s.W, s.H}
-		} else if k, ok := e.known[c.RefForName]; ok {
-			size = k
-		} else {
-			e.pending = e.known == nil
-			return 0, false
-		}
-		v := size[0]
-		if c.RefType == "h" {
-			v = size[1]
-		}
-		return trunc(float64(v) * c.Factor), true
-	case "none", "":
+	v, ok := r.length(c)
+	for _, factor := range slices.Backward(chain) {
+		v = trunc(float64(v) * factor)
+	}
+	return v, ok
+}
+
+// next returns the index of the constraint that sets the type typ for the
+// descendants, false for none.
+func (r *desRefs) next(typ string) (int, bool) {
+	if typ == "none" || typ == "" {
 		return 0, false
 	}
 	if r.last == nil {
@@ -94,13 +103,29 @@ func (r *desRefs) value(c DiagramConstraint, depth int) (int64, bool) {
 			}
 		}
 	}
-	i, ok := r.last[c.RefType]
-	if !ok {
+	i, ok := r.last[typ]
+	return i, ok
+}
+
+// length returns the length c gives as a factor of the width or the height
+// of the shape it names, false for one no layout has drawn.
+func (r *desRefs) length(c DiagramConstraint) (int64, bool) {
+	e := r.e
+	if c.RefForName == "" {
 		return 0, false
 	}
-	v, ok := r.value(r.cons[i], depth+1)
-	if !ok {
+	var size [2]int64
+	if s := r.shape(c.RefForName); s != nil {
+		size = [2]int64{s.W, s.H}
+	} else if k, ok := e.known[c.RefForName]; ok {
+		size = k
+	} else {
+		e.pending = e.known == nil
 		return 0, false
+	}
+	v := size[0]
+	if c.RefType == "h" {
+		v = size[1]
 	}
 	return trunc(float64(v) * c.Factor), true
 }
