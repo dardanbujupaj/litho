@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 
@@ -1340,11 +1341,17 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 	// declaration needs them.
 	var belowUser, belowAuthor *[numProps]any
 	reverts := slices.ContainsFunc(cands, func(c cand) bool { return c.d.revert })
-	// below holds the state of the cascade at the start of each rank and
-	// layer, which a revert-layer rolls back to; kept only when a
-	// declaration needs it.
-	var below []layerState
-	revertsLayer := slices.ContainsFunc(cands, func(c cand) bool { return c.d.revertLayer })
+	// writes holds the values each longhand took, for a revert-layer to roll
+	// back to; kept only when a declaration needs them.
+	var writes [][]layerWrite
+	if slices.ContainsFunc(cands, func(c cand) bool { return c.d.revertLayer }) {
+		writes = make([][]layerWrite, numProps)
+	}
+	wrote := func(i int, id propID) {
+		if writes != nil {
+			writes[id] = append(writes[id], layerWrite{at: i, value: winners[id], imp: imp[id]})
+		}
+	}
 	// styled holds, for each longhand of [authorStyledProps], whether its
 	// winning declaration is an author's or a user's.
 	var styled [numProps]bool
@@ -1357,9 +1364,6 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 		for _, w := range c.d.warns {
 			cs.warns.add(w)
 		}
-		if revertsLayer && (i == 0 || c.rank != cands[i-1].rank || c.layer != cands[i-1].layer) {
-			below = append(below, layerState{rank: c.rank, layer: c.layer, winners: winners, imp: imp})
-		}
 		if reverts && belowAuthor == nil && c.rank >= rank(User, false) {
 			snap := winners
 			if belowUser == nil {
@@ -1371,10 +1375,12 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 		}
 		switch {
 		case c.d.revertLayer:
-			s := stateBelow(below, c)
+			at := cs.belowLayer(cands, &c)
 			for _, e := range c.d.entries {
 				id := side(c.d, e.id)
-				winners[id], imp[id] = s.winners[id], s.imp[id]
+				w := before(writes[id], at)
+				winners[id], imp[id] = w.value, w.imp
+				wrote(i, id)
 			}
 			continue
 		case c.d.revert:
@@ -1395,6 +1401,7 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 				} else {
 					winners[id] = e.v
 				}
+				wrote(i, id)
 			}
 			continue
 		case c.d.isCustom:
@@ -1402,16 +1409,18 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 		case len(c.d.pending) > 0:
 			for _, id := range longhandsOf(c.d.Property) {
 				scopes(c, id)
-				winners[side(c.d, id)] = pendingRef{c.d}
-				imp[side(c.d, id)] = c.d.Important
-				written(c, side(c.d, id))
+				to := side(c.d, id)
+				winners[to], imp[to] = pendingRef{c.d}, c.d.Important
+				written(c, to)
+				wrote(i, to)
 			}
 		default:
 			for _, e := range c.d.entries {
 				scopes(c, e.id)
-				winners[side(c.d, e.id)] = e.v
-				imp[side(c.d, e.id)] = c.d.Important
-				written(c, side(c.d, e.id))
+				to := side(c.d, e.id)
+				winners[to], imp[to] = e.v, c.d.Important
+				written(c, to)
+				wrote(i, to)
 			}
 		}
 	}
@@ -1487,33 +1496,42 @@ func sortedByLayer[T any](xs []T, pos []int) []T {
 	return xs
 }
 
-// layerState is the cascade's winners and their importance at the start
-// of one rank and cascade layer.
-type layerState struct {
-	rank, layer int
-	winners     [numProps]any
-	imp         [numProps]bool
+// layerWrite is a value a longhand took in the cascade, from the declaration at
+// index at, and whether that declaration is important.
+type layerWrite struct {
+	at    int
+	value any
+	imp   bool
 }
 
-// stateBelow returns the state a revert-layer declaration c rolls back to
-// (CSS Cascade 5, 7.3.5): the cascade as if no rule of c's layer had been
-// given. below holds the states at the start of each rank and layer up to
-// c's, in cascade order. An important declaration of a layer also drops
-// everything between the normal and the important declarations of its
-// layer, so it rolls back to the start of the layer's normal
-// declarations; one of a style attribute rolls back over the style
-// attribute alone.
-func stateBelow(below []layerState, c cand) *layerState {
+// belowLayer returns the index of the first of cands, in cascade order, that a
+// revert-layer declaration c rolls back (CSS Cascade 5, 7.3.5): the cascade is
+// then as if no rule of c's layer had been given. An important declaration of a
+// layer also drops everything between the normal and the important declarations
+// of its layer, so it rolls back to the start of the layer's normal
+// declarations; one of a style attribute rolls back over the style attribute
+// alone.
+func (cs *computeState) belowLayer(cands []cand, c *cand) int {
 	r, l := c.rank, c.layer
 	if c.d.Important && l != attachedRank {
 		r, l = rank(originOf(r), false), -l
 	}
-	for i := range below {
-		if s := &below[i]; s.rank > r || s.rank == r && s.layer >= l {
-			return s
-		}
+	rolled := func(x cand) bool { return x.rank > r || x.rank == r && x.layer >= l }
+	if cs.opts.Shadows != nil {
+		// The trees of a rank each have their layers.
+		return slices.IndexFunc(cands, rolled)
 	}
-	return &below[len(below)-1]
+	return sort.Search(len(cands), func(i int) bool { return rolled(cands[i]) })
+}
+
+// before returns the last of writes, in cascade order, that a declaration
+// before the index at made, the zero value for none.
+func before(writes []layerWrite, at int) layerWrite {
+	i := sort.Search(len(writes), func(i int) bool { return writes[i].at >= at })
+	if i == 0 {
+		return layerWrite{}
+	}
+	return writes[i-1]
 }
 
 // linearClasses is how many distinct classes of an element match tells
