@@ -67,6 +67,12 @@ func excelDBNum(level uint8, lcid uint16) (numeral.CJK, bool) {
 	return numeral.CJK{}, false
 }
 
+// maxDBNumDigits caps the digits of a whole part written in East Asian
+// numerals, so that [section.dbnumGeneral] holds each half in an int of
+// 32 bits. Anti-DoS guard, not spec-mandated: General shows a whole number
+// of at most [excelGeneralChars] digits.
+const maxDBNumDigits = 12
+
 // dbnumGeneral writes g, a General number of Excel's without its sign and
 // with "." for its decimal point, in the numerals of the section's
 // [DBNum] tag: its whole part counted, zero as the set's zero, its
@@ -81,7 +87,7 @@ func (s *section) dbnumGeneral(g string) string {
 		return g
 	}
 	ip, fp, _ := strings.Cut(g, ".")
-	if !allDigits(ip) || !allDigits(fp) || len(ip) > 12 {
+	if !allDigits(ip) || !allDigits(fp) || len(ip) > maxDBNumDigits {
 		return g
 	}
 	// The upper digits count the hundred millions, the lower eight the

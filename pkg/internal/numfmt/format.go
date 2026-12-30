@@ -174,6 +174,9 @@ func Parse(code string) (*Format, error) {
 //   - poi/xlsx: spreadsheet/FormatConditionTests.xlsx and
 //     DateFormatTests.xlsx, saved by Excel, hold 11 for 11 in [<10]#" Wow",
 //     -11 for -11 in [=-10]#" Wow", and 02:35:27 P for HH:MM:SS A/P.
+//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5 and 0 in
+//     [Red][<=100];[Blue][>100] as 1234.5, -1234.5 and 0, and nothing for
+//     0 in 0;-0;;@.
 func (f *Format) Excel() *Format {
 	if f == nil || f.excel {
 		return f
@@ -197,12 +200,6 @@ func (f *Format) Excel() *Format {
 		if !c.empty && len(c.toks) == 0 {
 			// A section of a colour or a condition alone shows the number
 			// as General. One the code left blank shows nothing.
-			//
-			// # Corpus evidence
-			//
-			//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5
-			//     and 0 in [Red][<=100];[Blue][>100] as 1234.5, -1234.5
-			//     and 0, and nothing for 0 in 0;-0;;@.
 			c.kind = secGeneral
 			c.toks = []token{{kind: tGeneral}}
 		}
@@ -538,6 +535,16 @@ func (r *Result) setFill(tk token, at int) {
 
 // number formats the number x by s; first reports the first section, the
 // only one that writes a negative number's sign (ImpGetNumberOutput).
+//
+// # Corpus evidence
+//
+//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5 and 0 in
+//     "@*." and in "Value: "@ as 1234.5, -1234.5 and 0, at the cell's left,
+//     and the text "text" as "text...." and "Value: text".
+//   - litho/xlsx numfmt_custom: Excel prints -1234.5 in
+//     [<0.5]"low";[>100]"high";0.00 as -low.
+//   - probe, ods: LibreOffice prints 1234.5 in the text styles "Value: "@
+//     and @ with a fill of "." as 1234.5 at the cell's left.
 func (s *section) number(x float64, first bool) Result {
 	if s.empty {
 		return Result{Numeric: true}
@@ -555,16 +562,6 @@ func (s *section) number(x float64, first bool) Result {
 		// A number in a text section shows in the standard format, with
 		// the decimal separator of the section's locale, without the
 		// section's literals and fill.
-		//
-		// # Corpus evidence
-		//
-		//   - litho/xlsx numfmt_custom: Excel prints 1234.5, -1234.5 and 0
-		//     in "@*." and in "Value: "@ as 1234.5, -1234.5 and 0, at the
-		//     cell's left, and the text "text" as "text...." and
-		//     "Value: text".
-		//   - probe, ods: LibreOffice prints 1234.5 in the text styles
-		//     "Value: "@ and @ with a fill of "." as 1234.5 at the cell's
-		//     left.
 		g := generalString(x)
 		if s.loc != nil {
 			g = strings.Replace(g, ".", s.loc.decimal, 1)
@@ -576,11 +573,6 @@ func (s *section) number(x float64, first bool) Result {
 	if s.excel && first && x < 0 {
 		// Excel writes the sign of a negative number the first section
 		// shows before its literals.
-		//
-		// # Corpus evidence
-		//
-		//   - litho/xlsx numfmt_custom: Excel prints -1234.5 in
-		//     [<0.5]"low";[>100]"high";0.00 as -low.
 		r.Text = "-" + r.Text
 		r.FillAt += len("-")
 	}

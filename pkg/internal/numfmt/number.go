@@ -23,8 +23,8 @@ const maxDecimalPlaces = 64
 
 // maxPercentSigns caps the percent signs that each scale a number by 100,
 // and maxScalingCommas the commas that each divide it by 1,000.
-// Anti-DoS guard, not spec-mandated: a code writes one or two, and more
-// only drive the number to infinity or zero.
+// Anti-DoS guard, not spec-mandated: a code writes one or two. A percent
+// sign past its cap still shows and no longer scales.
 const (
 	maxPercentSigns  = 4
 	maxScalingCommas = 8
@@ -136,6 +136,11 @@ func (s *section) analyse() mantissa {
 
 // fixed formats x by a section of digit placeholders, in scientific
 // notation when it has an exponent.
+//
+// # Corpus evidence
+//
+//   - litho/xlsx numfmt_custom: Excel prints 0 in ##0.0E+0 as 000.0E+0,
+//     and 1234.5 as 1.2E+3.
 func (s *section) fixed(x float64, first bool) Result {
 	neg := x < 0 && first
 	x = math.Abs(x)
@@ -182,11 +187,6 @@ func (s *section) fixed(x float64, first bool) Result {
 	if s.excel && m.exp < len(s.toks) && x == 0 {
 		// Excel shows a zero in scientific notation with a 0 at every
 		// integer placeholder, a "#" as well.
-		//
-		// # Corpus evidence
-		//
-		//   - litho/xlsx numfmt_custom: Excel prints 0 in ##0.0E+0 as
-		//     000.0E+0, and 1234.5 as 1.2E+3.
 		ip = strings.Repeat("0", m.intDigits)
 	}
 	if neg && strings.Trim(ip+dp, "0") == "" {
@@ -479,6 +479,7 @@ scan:
 	var big string
 	switch {
 	case fixedDen != "":
+		// A denominator of 0, or past an int64, counts as 1.
 		d, err := strconv.ParseInt(fixedDen, 10, 64)
 		if err != nil || d <= 0 {
 			d = 1
@@ -567,6 +568,11 @@ scan:
 	return r
 }
 
+// maxTerm ends a continued fraction at a term past it: a first term that
+// large leaves the value rounded to a whole number, and a later one is
+// past every denominator [maxDenominatorDigits] allows. Not a DoS guard.
+const maxTerm = 1e12
+
 // maxExactInteger is 2^53, past which a float holds no fraction and not
 // every integer: a fraction's numerator from there is the float's digits.
 const maxExactInteger = 1 << 53
@@ -596,7 +602,7 @@ func approximate(x float64, maxDen int64, excel bool) (int64, int64) {
 	bestErr := math.Abs(x - float64(bestP))
 	for range maxConvergents {
 		a := math.Floor(v)
-		if a > 1e12 {
+		if a > maxTerm {
 			break
 		}
 		ai := int64(a)

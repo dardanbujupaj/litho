@@ -27,8 +27,8 @@ const excelLastDay = 2958465
 const maxSerialDays = 1e7
 
 // maxSecondDigits caps the digits of a fraction of a second shown: a
-// nanosecond. Anti-DoS guard, not spec-mandated: a double holds a time of
-// day to about ten microseconds.
+// nanosecond. Anti-DoS guard, not spec-mandated: the serial number of a
+// date of this century holds its time of day to about a microsecond.
 const maxSecondDigits = 9
 
 // maxElapsedDigits caps the width an elapsed time keyword ([hh], [mm],

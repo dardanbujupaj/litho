@@ -18,7 +18,7 @@ var ErrSyntax = errors.New("malformed number format code")
 
 // maxCodeBytes caps a format code. Anti-DoS guard, not spec-mandated:
 // ECMA-376 Part 1, 18.8.31 gives no limit, Excel stops at 255 characters,
-// and the longest built-in code is under 60.
+// and the longest built-in code of any locale is under 100 bytes.
 const maxCodeBytes = 1024
 
 // maxSections is the most sections a code holds: positive, negative,
