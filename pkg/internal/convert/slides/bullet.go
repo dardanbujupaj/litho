@@ -798,8 +798,8 @@ type autonumSystem struct {
 var autonumSystems = []autonumSystem{
 	{"alphaLc", func(n int) (string, bool) { return letters(n, 'a'), true }},
 	{"alphaUc", func(n int) (string, bool) { return letters(n, 'A'), true }},
-	{"romanLc", func(n int) (string, bool) { return strings.ToLower(roman(n)), true }},
-	{"romanUc", func(n int) (string, bool) { return roman(n), true }},
+	{"romanLc", func(n int) (string, bool) { s, ok := roman(n); return strings.ToLower(s), ok }},
+	{"romanUc", roman},
 	{"arabic1", officeAutonumber("arabic1")},
 	{"arabic2", officeAutonumber("arabic2")},
 	{"arabic", func(n int) (string, bool) { return strconv.Itoa(n), true }},
@@ -892,11 +892,11 @@ func letters(n int, base byte) string {
 // Anti-DoS guard, not spec-mandated: maxNumber takes 1,261 repeats.
 const maxLetterRepeat = 1 << 11
 
-// roman writes 1 <= n <= 3999 in Roman numerals, other numbers in
-// decimal.
-func roman(n int) string {
+// roman writes n in Roman numerals, in decimal and false for a number they
+// have no signs for.
+func roman(n int) (string, bool) {
 	if s := numeral.Roman(n); s != "" {
-		return s
+		return s, true
 	}
-	return strconv.Itoa(n)
+	return strconv.Itoa(n), false
 }
