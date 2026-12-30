@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -1074,6 +1075,34 @@ func TestParaLead(t *testing.T) {
 	for i, l := range got {
 		if !near(l.y, want[i], 0.06) {
 			t.Errorf("%s baseline %.2f, want %.2f", l.text, l.y, want[i])
+		}
+	}
+}
+
+// A linked frame holding text of its own keeps it: the chain ends before
+// the frame.
+func TestScanChains_FilledFrameKeepsItsText(t *testing.T) {
+	frame := func(name, next, x, body string) string {
+		attr := ""
+		if next != "" {
+			attr = ` draw:chain-next-name="` + next + `"`
+		}
+		return `<draw:frame draw:name="` + name + `" text:anchor-type="paragraph" svg:x="` + x + `" svg:y="1cm" svg:width="4cm" svg:height="3cm"><draw:text-box` + attr + `>` + body + `</draw:text-box></draw:frame>`
+	}
+	for name, tc := range map[string]struct {
+		frames string
+		want   map[string]chainLink
+	}{
+		"second": {frame("A", "B", "1cm", "<text:p>HEAD</text:p>") + frame("B", "", "8cm", "<text:p>OWN</text:p>"), map[string]chainLink{}},
+		"third": {frame("A", "B", "1cm", "<text:p>HEAD</text:p>") + frame("B", "C", "8cm", "<text:p/>") + frame("C", "", "14cm", "<text:p>OWN</text:p>"),
+			map[string]chainLink{"A": {"A", 0}, "B": {"A", 1}}},
+	} {
+		d := doc{body: `<text:p>` + tc.frames + `</text:p>`}
+		if got := scanChains(odfBody(newTestBuilder(t, d))); !maps.Equal(got, tc.want) {
+			t.Errorf("%s: chains %v, want %v", name, got, tc.want)
+		}
+		if got := docText(convertDoc(t, d.pack(t), office.Options{})); !strings.Contains(got, "OWN") {
+			t.Errorf("%s: text %q, want the linked frame's own", name, got)
 		}
 	}
 }
