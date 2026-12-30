@@ -7,9 +7,12 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/effect"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // floatShape is the float area of a float with shape-outside (CSS Shapes
@@ -98,7 +101,8 @@ const maxShapeCells = 1 << 22
 // an image, grown by the margin m: the pixels whose alpha is over
 // shape-image-threshold, the image filling the content box as a replaced
 // element's would (CSS Shapes 1, 4). The area is read a CSS pixel row at
-// a time, as Chromium reads it. nil when the image does not load.
+// a time, as Chromium reads it. A vector picture is drawn at a pixel a CSS
+// pixel to be read. nil when the image does not load.
 func (e *engine) imageShape(f *box, so *css.ShapeOutside, m float64) *floatShape {
 	x0 := f.m[css.Left] + f.bd[css.Left] + f.pd[css.Left]
 	y0 := f.m[css.Top] + f.bd[css.Top] + f.pd[css.Top]
@@ -189,12 +193,51 @@ func (e *engine) readShape(k shapeKey, y float64) []shapeRow {
 			return rows
 		}
 	}
-	// A picture without an alpha channel is opaque all over, and so counts
-	// a vector picture, whose coverage the engine does not read.
+	if pic.Vector != nil {
+		s, err := e.vectorShape(pic, k, cols, n)
+		switch {
+		case err == nil && s != nil:
+			for r := range n {
+				read(r, func(x float64) float64 {
+					c := numeric.ClampInt(x/colW, 0, cols-1)
+					return float64(s.Pix[4*(r*cols+c)+3]) / 255
+				})
+			}
+			s.Release()
+			return rows
+		case limits.Stops(err):
+			e.fail(fmt.Errorf("drawing the shape of a picture: %w", err))
+			return nil
+		}
+		reason := "its view is a part of the picture"
+		if err != nil {
+			reason = err.Error()
+		}
+		e.warnOnce(warn.ContentUnsupported, warn.Approximated, "text keeps clear of the whole box of a vector picture of shape-outside: "+reason, y)
+	}
+	// A picture without an alpha channel is opaque all over.
 	for r := range n {
 		read(r, func(float64) float64 { return 1 })
 	}
 	return rows
+}
+
+// vectorShape draws the vector picture pic over the box of k at cols by n
+// pixels, nil for one shown through a view.
+func (e *engine) vectorShape(pic *Picture, k shapeKey, cols, n int) (*effect.Surface, error) {
+	if pic.view != nil {
+		return nil, nil
+	}
+	frags := pic.Vector(e.ctx, typeset.Rect{Width: k.w, Height: k.h})
+	// The pixels are square: a grid coarser than one a CSS pixel in one
+	// direction is as coarse in the other.
+	scale := min(float64(cols)/k.w, float64(n)/k.h)
+	at := typeset.Matrix{A: float64(cols) / k.w / scale, D: float64(n) / k.h / scale}
+	ss, err := effect.Paint(e.ctx, []effect.Content{{Fragments: frags, Transform: at, Grid: effect.Grid{Scale: scale}, W: cols, H: n}})
+	if err != nil {
+		return nil, err
+	}
+	return ss[0], nil
 }
 
 // fillAlpha returns the opacity of the fill at x, y: its colour's, or
