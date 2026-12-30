@@ -92,3 +92,47 @@ func TestDestinationChains_AnyDepth(t *testing.T) {
 		}
 	})
 }
+
+// TestWalkOutline_AnyDepth pins that the walk that prunes and scrubs an outline
+// reaches the item under a chain of any depth, and each item once.
+func TestWalkOutline_AnyDepth(t *testing.T) {
+	for _, format := range []string{
+		"<< /First %d 0 R >>",
+		"<< /First %[1]d 0 R /Next %[1]d 0 R >>",
+		"<< /Next %d 0 R >>",
+	} {
+		atAnyDepth(t, func(ctx context.Context) {
+			doc := deepDoc(t, nil, format, "<< /Title (deep) >>")
+			items := 0
+			err := walkOutline(ctx, nil, doc, ast.PdfDict{"First": ast.PdfIndirectRef{ObjectNum: 4}}, func(ast.PdfIndirectRef, ast.PdfDict) error {
+				items++
+				return nil
+			})
+			if err != nil || items != deepNodes+1 {
+				t.Errorf("%s: visited %d items, %v; want %d", format, items, err, deepNodes+1)
+			}
+		})
+	}
+}
+
+// TestScrubOutlineTitles_AnyDepth pins that a title quoting a removed text is
+// emptied however deep its item nests: one passed over stays readable in the
+// output.
+func TestScrubOutlineTitles_AnyDepth(t *testing.T) {
+	const depth = 1000
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+	}
+	for range depth {
+		objs = append(objs, fmt.Sprintf("<< /First %d 0 R >>", len(objs)+2))
+	}
+	objs = append(objs, "<< /Title (the SECRET plan) >>")
+	doc, alloc := newMutationDoc(t, rawPDF(objs))
+
+	scrubbed, err := ScrubOutlineTitles(context.Background(), alloc, doc, []string{"SECRET"})
+	if err != nil || len(scrubbed) != 1 || scrubbed[0] != len(objs) {
+		t.Errorf("scrubbed %v, %v; want object %d", scrubbed, err, len(objs))
+	}
+}

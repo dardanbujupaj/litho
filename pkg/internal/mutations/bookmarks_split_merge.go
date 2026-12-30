@@ -138,7 +138,7 @@ func resolveMergeBookmarks(
 		switch cfg.Handling {
 		case models.BookmarkUpdate:
 			existing, err := sourceOutline(ctx, src.Doc, src.Pages, i)
-			if limits.Field(err) != "" {
+			if outlineRefused(err) {
 				return nil, err
 			}
 			if err != nil {
@@ -164,7 +164,7 @@ func resolveMergeBookmarks(
 
 		case models.BookmarkMixed:
 			existing, err := sourceOutline(ctx, src.Doc, src.Pages, i)
-			if limits.Field(err) != "" {
+			if outlineRefused(err) {
 				return nil, err
 			}
 			if err != nil {

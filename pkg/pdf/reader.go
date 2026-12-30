@@ -1475,6 +1475,10 @@ func (r *Reader) DeclaredPDFAPart(ctx context.Context) (_ int, err error) {
 }
 
 // Bookmarks extracts the hierarchical outline (table of contents) from the document.
+//
+// It returns [ErrMalformedPDF] for an outline whose items nest deeper than
+// 16,384 levels, rather than the items above that alone. [Split] and [Merge]
+// refuse to carry such an outline for the same reason.
 func (r *Reader) Bookmarks(ctx context.Context) (_ []models.Bookmark, err error) {
 	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.Bookmarks", &err)

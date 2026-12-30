@@ -11,12 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
-// maxOutlineDepth caps the outline walk in [pruneOutlineItems]. Anti-DoS guard,
-// not spec-mandated: a real outline nests a handful of levels, and a crafted
-// /First or /Next cycle must not hang the writer. The walk also tracks visited
-// items, so this bounds nesting rather than repetition.
-const maxOutlineDepth = 64
-
 // unselectedPages returns the object numbers of the source pages an operation
 // does not take.
 //
@@ -551,10 +545,10 @@ func (n *destNames) lookup(ctx context.Context, name string) ast.PdfArray {
 //
 // The item itself stays. Its /Dest and /A are both optional (ISO 32000-1, Table
 // 153), so a bookmark that keeps its title and its place in the tree is valid,
-// while unlinking it would mean repairing /First, /Last, /Next, /Prev and /Count
-// around the hole. The destination has to go regardless: it reaches the deleted
-// page, which is enough to write that page into the output.
-// It reports whether the walk stopped at its depth bound with items unread.
+// while unlinking it would mean repairing /First, /Last, /Next, /Prev and
+// /Count around the hole. The destination has to go regardless: it reaches the
+// deleted page, which is enough to write that page into the output. It reports
+// whether ctx ended the walk with items unread.
 //
 // The outline is read as earlier stages staged it, from alloc first: an
 // outline edit queues a new tree at new object numbers, and walking the
@@ -575,41 +569,7 @@ func pruneOutlineDestinations(
 	if err != nil || root == nil {
 		return false
 	}
-	visited := make(map[int]bool)
-	truncated := false
-	pruneOutlineItems(ctx, alloc, doc, root["First"], removed, visited, 0, &truncated)
-	return truncated
-}
-
-// pruneOutlineItems walks one sibling chain and recurses into each item's
-// children.
-func pruneOutlineItems(
-	ctx context.Context,
-	alloc *writer.ObjAllocator,
-	doc *document.Document,
-	itemObj ast.PdfObject,
-	removed map[int]bool,
-	visited map[int]bool,
-	depth int,
-	truncated *bool,
-) {
-	// Stopping here leaves the items below holding /Dest and /A that name the
-	// deleted page, which is enough to write that page into the output.
-	if depth > maxOutlineDepth {
-		*truncated = true
-		return
-	}
-	for current := itemObj; current != nil; {
-		ref, isRef := current.(ast.PdfIndirectRef)
-		if !isRef || visited[ref.ObjectNum] {
-			return
-		}
-		visited[ref.ObjectNum] = true
-
-		item, err := resolveDictAllocFirst(ctx, alloc, doc, current)
-		if err != nil || item == nil {
-			return
-		}
+	err = walkOutline(ctx, alloc, doc, root, func(ref ast.PdfIndirectRef, item ast.PdfDict) error {
 		if outlineTargetsRemoved(ctx, alloc, doc, item, removed) {
 			newItem := make(ast.PdfDict, len(item))
 			maps.Copy(newItem, item)
@@ -617,9 +577,9 @@ func pruneOutlineItems(
 			delete(newItem, "A")
 			alloc.AllocAt(ref.ObjectNum, newItem)
 		}
-		pruneOutlineItems(ctx, alloc, doc, item["First"], removed, visited, depth+1, truncated)
-		current = item["Next"]
-	}
+		return nil
+	})
+	return err != nil
 }
 
 // outlineTargetsRemoved reports whether an outline item's destination, given

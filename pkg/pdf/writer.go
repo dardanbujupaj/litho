@@ -2032,12 +2032,12 @@ func (w *Writer) GenerateBookmarks(opts BookmarkGenerationOptions, mode models.B
 			case models.BookmarkPrepend, models.BookmarkAppend:
 				// The outline an earlier edit queued is the existing one, and
 				// reading the Reader's instead wrote over it.
-				existing, staged := mutations.StagedBookmarks(ctx, alloc, doc, resolvedPages)
+				existing, staged, err := mutations.StagedBookmarks(ctx, alloc, doc, resolvedPages)
 				if !staged {
 					existing, err = w.reader.Bookmarks(ctx)
 					existing = renumberBookmarks(existing, readerPages, resolvedPages)
 				}
-				if limits.Field(err) != "" {
+				if limits.Field(err) != "" || document.IsTreeTooDeep(err) {
 					return fmt.Errorf("reading the bookmarks to keep: %w", err)
 				}
 				if err == nil && len(existing) > 0 {

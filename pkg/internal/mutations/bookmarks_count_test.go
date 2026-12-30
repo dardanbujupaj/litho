@@ -105,26 +105,3 @@ func TestWriteOutline_RootCountCountsEveryVisibleItem(t *testing.T) {
 		t.Errorf("root /Count = %d, want 5: every visible item at all levels", got)
 	}
 }
-
-// TestVisibleOutlineCount_FlatListCountsItsLength pins that a flat list keeps
-// counting as its own length: the recursive count has to generalise the old
-// behaviour, not replace it.
-func TestVisibleOutlineCount_FlatListCountsItsLength(t *testing.T) {
-	flat := []OutlineItem{
-		{Title: "one", PageNumber: 1},
-		{Title: "two", PageNumber: 1},
-		{Title: "three", PageNumber: 1},
-	}
-	if got := visibleOutlineCount(flat); got != len(flat) {
-		t.Errorf("visibleOutlineCount(flat) = %d, want %d", got, len(flat))
-	}
-	if got := visibleOutlineCount(nil); got != 0 {
-		t.Errorf("visibleOutlineCount(nil) = %d, want 0", got)
-	}
-}
-
-func TestVisibleOutlineCount_CountsEveryLevel(t *testing.T) {
-	if got := visibleOutlineCount(outlineItems(countFixtureTree())); got != 5 {
-		t.Errorf("visibleOutlineCount = %d, want 5 (A, A1, A1a, A2, B)", got)
-	}
-}

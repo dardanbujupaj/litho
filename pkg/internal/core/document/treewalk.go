@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -24,8 +25,25 @@ const MaxTreeDepth = 1 << 14
 
 // TreeTooDeep returns the error of a tree nested past [MaxTreeDepth]. tree
 // names it, as "the outline".
-func TreeTooDeep(tree string) error {
-	return fmt.Errorf("%w: %s nests deeper than %d levels", ErrMalformedPDF, tree, MaxTreeDepth)
+func TreeTooDeep(tree string) error { return treeTooDeepError(tree) }
+
+// treeTooDeepError is the error of [TreeTooDeep], the name of the tree.
+type treeTooDeepError string
+
+// Error says what nests too deep.
+func (e treeTooDeepError) Error() string {
+	return fmt.Sprintf("%v: %s nests deeper than %d levels", ErrMalformedPDF, string(e), MaxTreeDepth)
+}
+
+// Unwrap returns [ErrMalformedPDF].
+func (e treeTooDeepError) Unwrap() error { return ErrMalformedPDF }
+
+// IsTreeTooDeep reports whether err is one of [TreeTooDeep]. A caller that
+// passes over what the file damages asks it first: the tree is sound, and
+// leaving it out would lose it without a word.
+func IsTreeTooDeep(err error) bool {
+	var tooDeep treeTooDeepError
+	return errors.As(err, &tooDeep)
 }
 
 // Descend walks a tree from the nodes of a list, each node before the ones

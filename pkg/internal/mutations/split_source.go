@@ -9,7 +9,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -168,7 +167,7 @@ func (s *SplitSource) outlineOn(ctx context.Context, pages map[int]bool, policy 
 	if err != nil {
 		return nil, false, err
 	}
-	if limits.Field(read.err) != "" {
+	if outlineRefused(read.err) {
 		return nil, false, read.err // a damaged outline is none; this one is sound
 	}
 	list := read.list

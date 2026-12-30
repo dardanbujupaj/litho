@@ -14,9 +14,8 @@ const prunedPageMarker = "PRUNEDPAGEMARKER"
 
 // Each bound is unexported in mutations, so a literal past it is the only way to
 // express "deeper than this prune walks" from the public package:
-// maxOutlineDepth is 64, maxFieldParentDepth is 32.
+// maxFieldParentDepth is 32.
 const (
-	pastOutlineBound = 70
 	pastFieldBound   = 40
 )
 
@@ -149,20 +148,13 @@ func assertPageGone(t *testing.T, data []byte) {
 	}
 }
 
-// TestDeletePages_DeepOutlineRefused pins that an outline nesting past its bound
-// stops the deletion. An item below the bound keeps the /Dest and /A that name
-// the deleted page, and the rewrite copies whatever the catalog reaches, so the
-// page and its content would ship inside a document reporting one fewer page.
-func TestDeletePages_DeepOutlineRefused(t *testing.T) {
+// TestDeletePages_DeepOutline pins that the outline is pruned however deep it
+// nests: an item that keeps the /Dest and /A naming the deleted page carries it,
+// and its content, into the output.
+func TestDeletePages_DeepOutline(t *testing.T) {
 	t.Parallel()
 
-	out, err := deleteFirstOf(t, prunePDF(pastOutlineBound, 0, 0))
-	if !errors.Is(err, ErrPageDeletionIncomplete) {
-		t.Fatalf("WriteTo error = %v, want ErrPageDeletionIncomplete", err)
-	}
-	if out.Len() != 0 {
-		t.Errorf("wrote %d bytes; a refused deletion must write nothing", out.Len())
-	}
+	assertPageGone(t, prunePDF(deepChain, 0, 0))
 }
 
 // TestDeletePages_DeepDestNameTree pins that the named destinations are pruned
@@ -221,7 +213,7 @@ func TestDeletePages_ShallowStructuresStillDelete(t *testing.T) {
 func TestDeletePages_AtTheBoundStillDeletes(t *testing.T) {
 	t.Parallel()
 
-	// 64 is maxOutlineDepth; 32 is maxFieldParentDepth.
+	// 32 is maxFieldParentDepth.
 	out, err := deleteFirstOf(t, prunePDF(64, 64, 32))
 	if err != nil {
 		t.Fatalf("WriteTo: %v, want success: these structures sit inside their bounds", err)
