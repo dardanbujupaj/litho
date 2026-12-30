@@ -98,7 +98,7 @@ func FuzzCommandSetSplit(f *testing.F) {
 			return
 		}
 		for i := range len(run) {
-			if isWhitespace(run[i]) || isDelimiter(run[i]) {
+			if isWhitespace(run[i]) || IsDelimiter(run[i]) {
 				return
 			}
 		}

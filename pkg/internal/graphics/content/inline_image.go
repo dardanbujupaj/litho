@@ -498,7 +498,7 @@ func (r *inlineImages) token(ctx context.Context, pos, q int) eiCheck {
 // null, true, false or BI. The word is a slice of the data.
 func (r *inlineImages) word(q int) []byte {
 	end := q
-	for end < len(r.data) && !lexer.IsWhitespace(r.data[end]) && !isDelimiter(r.data[end]) {
+	for end < len(r.data) && !lexer.IsWhitespace(r.data[end]) && !lexer.IsDelimiter(r.data[end]) {
 		end++
 	}
 	return r.data[q:end]
@@ -566,13 +566,4 @@ func inlineDataLength(dict ast.PdfDict) dataLength {
 		return dataLength{n: int64(numeric.ClampInt(float64(n), math.MinInt, math.MaxInt)), set: true}
 	}
 	return dataLength{}
-}
-
-// isDelimiter reports whether c is a delimiter (ISO 32000-1, 7.2.2, Table 2).
-func isDelimiter(c byte) bool {
-	switch c {
-	case '(', ')', '<', '>', '[', ']', '{', '}', '/', '%':
-		return true
-	}
-	return false
 }

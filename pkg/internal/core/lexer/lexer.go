@@ -134,7 +134,9 @@ func isWhitespace(c byte) bool {
 	return c == 0x00 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D || c == 0x20
 }
 
-func isDelimiter(c byte) bool {
+// IsDelimiter reports whether c is one of the ten delimiter characters of ISO
+// 32000-1, 7.2.2, Table 2.
+func IsDelimiter(c byte) bool {
 	return c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%'
 }
 
@@ -179,7 +181,7 @@ func (l *Lexer) readNameEscape(buf *[]byte) (bool, error) {
 		}
 		return true, fmt.Errorf("reading name escape: %w", err)
 	}
-	if isWhitespace(hi) || isDelimiter(hi) {
+	if isWhitespace(hi) || IsDelimiter(hi) {
 		_ = l.reader.UnreadByte() // Guaranteed to succeed: previous ReadByte succeeded on a buffered reader.
 		*buf = append(*buf, '#')
 		return true, nil
@@ -206,7 +208,7 @@ func (l *Lexer) readNameEscape(buf *[]byte) (bool, error) {
 	}
 	*buf = append(*buf, '#')
 	*buf = append(*buf, hi)
-	if isWhitespace(lo) || isDelimiter(lo) {
+	if isWhitespace(lo) || IsDelimiter(lo) {
 		_ = l.reader.UnreadByte() // Guaranteed to succeed: previous ReadByte succeeded on a buffered reader.
 		return true, nil
 	}
@@ -363,7 +365,7 @@ func (l *Lexer) readRegular() (Token, error) {
 			_ = l.reader.UnreadByte() // Guaranteed to succeed: previous ReadByte succeeded on a buffered reader.
 			break
 		}
-		if isWhitespace(c) || isDelimiter(c) && (!runsOn || !runsOnThrough(c)) {
+		if isWhitespace(c) || IsDelimiter(c) && (!runsOn || !runsOnThrough(c)) {
 			_ = l.reader.UnreadByte() // Guaranteed to succeed: previous ReadByte succeeded on a buffered reader.
 			break
 		}
@@ -534,7 +536,7 @@ func (l *Lexer) NextToken() (Token, error) {
 				// (8-bit values) except null" and ends it at white space, so
 				// a NUL ends the name like any other white space: "/Ty\x00pe"
 				// is the name Ty followed by the keyword pe.
-				if isWhitespace(cc) || isDelimiter(cc) {
+				if isWhitespace(cc) || IsDelimiter(cc) {
 					_ = l.reader.UnreadByte() // Guaranteed to succeed: previous ReadByte succeeded on a buffered reader.
 					break
 				}
