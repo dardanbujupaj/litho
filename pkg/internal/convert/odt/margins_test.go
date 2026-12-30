@@ -6,6 +6,8 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // TestMargins_Caller checks where the body and the border of a page of a
@@ -77,6 +79,58 @@ func TestMargins_NumbersOfTheirOwn(t *testing.T) {
 			if l != "a" && !strings.HasPrefix(l, "1.") {
 				t.Errorf("page %d: line %q, want it numbered 1.", i, l)
 			}
+		}
+	}
+}
+
+// TestMargins_Shared lays out once the header and footer that show nothing
+// of the page, gives each page links of its own, and lays out anew those
+// that show its number.
+func TestMargins_Shared(t *testing.T) {
+	t.Parallel()
+	const link = `<text:p><text:a xlink:href="https://example.com/">Site</text:a></text:p>`
+	box := func(content string) string {
+		return `<text:p><draw:frame text:anchor-type="paragraph" svg:width="3cm" svg:height="1cm"><draw:text-box><text:p>` + content + `</text:p></draw:text-box></draw:frame></text:p>`
+	}
+	for name, tc := range map[string]struct {
+		footer string
+		shared bool
+	}{
+		"text":         {`<text:p>Static</text:p>`, true},
+		"drawing":      {box("Static"), true},
+		"number":       {`<text:p><text:page-number/></text:p>`, false},
+		"count":        {`<text:p><text:page-count/></text:p>`, false},
+		"continuation": {`<text:p><text:page-continuation text:select-page="next" text:string-value="more"/></text:p>`, false},
+		"text box":     {box("<text:page-number/>"), false},
+	} {
+		b := newTestBuilder(t, headedDoc(link, tc.footer, 1))
+		b.pages.start("Standard", 0)
+		var content, front [4]typeset.Fragment
+		var links [4]typeset.Link
+		for i := range content {
+			b.pages.pageFor(layout.PageInfo{Index: i})
+		}
+		for i := range content {
+			c := b.pages.marginContent(layout.PageInfo{Index: i}, 4)
+			fr := b.pages.marginFront(layout.PageInfo{Index: i})
+			l := b.pages.marginLinks(layout.PageInfo{Index: i})
+			if len(c) == 0 || len(l) != 1 || (len(fr) > 0) != strings.Contains(tc.footer, "draw:frame") {
+				t.Fatalf("%s: page %d: %d fragments, %d over the body, %d links", name, i, len(c), len(fr), len(l))
+			}
+			content[i], links[i] = c[0], l[0]
+			if len(fr) > 0 {
+				front[i] = fr[0]
+			}
+		}
+		// The pages between are the first and a right one.
+		if shared := content[1] == content[3]; shared != tc.shared {
+			t.Errorf("%s: margins shared %v, want %v", name, shared, tc.shared)
+		}
+		if front[1] != nil && (front[1] == front[3]) != tc.shared {
+			t.Errorf("%s: drawings shared %v, want %v", name, front[1] == front[3], tc.shared)
+		}
+		if p := links[1].Parent; p == nil || p == links[3].Parent {
+			t.Errorf("%s: the links of two pages share the element %v", name, p)
 		}
 	}
 }

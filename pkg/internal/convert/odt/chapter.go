@@ -172,6 +172,7 @@ func bodyBlocks(root *layout.Node) []*layout.Node {
 // placed is the layout's Placed: where the body's blocks landed.
 func (f *pageFlow) placed(anchors map[string]typeset.Dest) {
 	f.anchors = anchors
+	f.shared.Reset()
 	if f.b.chapters != nil {
 		f.b.chapters.setAnchors(anchors)
 	}
@@ -198,6 +199,7 @@ func (b *builder) chapterField(c *odf.Element, t textState, out *[]*layout.Node,
 		b.inline(c, t, out, ws, depth)
 		return
 	}
+	b.hf.read = true
 	level := 1
 	if v, err := intconv.Atoi(c.A(odf.NSText, "outline-level")); err == nil && v >= 1 {
 		level = min(v, odf.MaxListLevels)

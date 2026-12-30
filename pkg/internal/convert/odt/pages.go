@@ -69,6 +69,11 @@ type pageFlow struct {
 	// hfWraps collects the drawings of the header and footer parts being
 	// built that the body's text wraps around ([pageFlow.hfExclusions]).
 	hfWraps []hfWrap
+	// hfRead is set once a field of the header and footer parts being built
+	// shows something of the page, and shared holds the margins laid out
+	// that the pages after may show again.
+	hfRead bool
+	shared office.SharedMargins[marginsKey]
 	// chains holds the master pages that follow each master page
 	// ([pageFlow.masterAt]).
 	chains    map[*odf.MasterPage]*masterChain
@@ -923,6 +928,7 @@ func (f *pageFlow) hfNodes(g *hfGeom, number, pages, after int, format string, p
 	b.backdrop = savedBack
 	b.lists, b.headings, b.sources = lists, b.headings[:heads], b.sources[:sources]
 	restore()
+	f.hfRead = f.hfRead || b.hf.read
 	f.hfFront = append(f.hfFront, b.hf.front...)
 	f.hfWraps = append(f.hfWraps, b.hf.wraps...)
 	b.hf, b.scope = saved, savedScope
@@ -975,6 +981,14 @@ func wrap(n *layout.Node) *layout.Node {
 	return &layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{n}}
 }
 
+// marginsKey names what the margins of a page show when no field of its
+// header and footer shows something of the page: the geometries the two
+// parts come from, the size of the page and how tall its footer grew.
+type marginsKey struct {
+	head, foot                 *pageGeom
+	width, height, footerGrown float64
+}
+
 // marginContent is the layout's MarginContent: the header and footer of
 // the master page a page shows, its page fields resolved, as artifacts.
 func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Fragment {
@@ -1011,10 +1025,18 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	if head.header == nil && foot.footer == nil && len(numbers) == 0 {
 		return nil
 	}
+	grown := f.grown[info.Index]
+	parts := [2]*hfGeom{head.header, foot.footer}
+	key := marginsKey{head: head, foot: foot, width: e.box.Width, height: pageH, footerGrown: grown[1]}
+	if m := f.shared.Get(key); m != nil && len(numbers) == 0 {
+		f.noteGrowth(info.Index, m.Heights, parts)
+		f.hfLinks, f.frontPaint = m.PageLinks(), m.Front
+		return m.Content
+	}
+	f.hfRead = false
 	root := baseStyle()
 	root.Display = css.Block
 	rn := &layout.Node{Kind: layout.Element, Style: root, Children: numbers}
-	grown := f.grown[info.Index]
 	for k, part := range []struct {
 		hg     *hfGeom
 		y      float64
@@ -1052,11 +1074,15 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		f.b.stop(err)
 		return nil
 	}
-	if f.b.chapters != nil && !f.opts.SinglePage {
-		f.noteGrowth(info.Index, res, [2]*hfGeom{head.header, foot.footer})
+	m := &office.LaidMargins{Links: res.Pages[0].Links}
+	for k, id := range hfPartIDs {
+		if r, ok := res.Extents[id]; ok {
+			m.Heights[k] = max(r.Height-res.TrailingSlack[id], 0)
+		}
 	}
+	f.noteGrowth(info.Index, m.Heights, parts)
 	f.hfComments = res.Pages[0].Comments
-	f.hfLinks = layout.ArtifactLinks(res.Pages[0])
+	f.hfLinks = m.PageLinks()
 	if len(front) > 0 {
 		// The same parts laid out again with their foreground drawings
 		// alone visible: the boxes keep their places, and the drawings
@@ -1070,10 +1096,15 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		if err != nil || len(fr.Pages) == 0 {
 			f.b.stop(err)
 		} else {
-			f.frontPaint = artifacts(fr.Pages[0].Content)
+			m.Front = artifacts(fr.Pages[0].Content)
+			f.frontPaint = m.Front
 		}
 	}
-	return artifacts(res.Pages[0].Content)
+	m.Content = artifacts(res.Pages[0].Content)
+	if !f.hfRead && len(numbers) == 0 && len(f.hfComments) == 0 {
+		f.shared.Keep(key, m)
+	}
+	return m.Content
 }
 
 // partNode returns the box of the header or footer hg whose content is
@@ -1260,18 +1291,20 @@ var hfPartIDs = [2]string{"odt-hf-head", "odt-hf-foot"}
 const hfSlack = 0.01
 
 // noteGrowth records in seen the heights of the header and footer parts,
-// laid out for the page of 0-based index, that their chapter fields made
-// taller than measured.
-func (f *pageFlow) noteGrowth(index int, res *layout.Result, parts [2]*hfGeom) {
+// whose content laid out as tall as heights for the page of 0-based index,
+// that their chapter fields made taller than measured.
+func (f *pageFlow) noteGrowth(index int, heights [2]float64, parts [2]*hfGeom) {
+	if f.b.chapters == nil || f.opts.SinglePage {
+		return
+	}
 	var h [2]float64
 	grew := false
 	for k, g := range parts {
-		r, ok := res.Extents[hfPartIDs[k]]
-		if g == nil || !ok {
+		if g == nil {
 			continue
 		}
 		_, down := g.edges()
-		h[k] = max(r.Height-res.TrailingSlack[hfPartIDs[k]], 0) + down
+		h[k] = heights[k] + down
 		if h[k] > g.h+hfSlack {
 			grew = true
 		}

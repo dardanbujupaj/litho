@@ -314,6 +314,9 @@ type hfFields struct {
 	// shows ([builder.chapterField]).
 	page   int
 	footer bool
+	// read reports a field that shows something of the page: the part is
+	// laid out again for every page.
+	read bool
 	// front collects the part's drawings Writer paints in the
 	// foreground ([builder.place]), and wraps those the body's text
 	// wraps around ([pageFlow.hfExclusions]).
@@ -2019,6 +2022,7 @@ func (b *builder) pageField(c *odf.Element, t textState, out *[]*layout.Node, ws
 		b.inline(c, t, out, ws, depth)
 		return
 	}
+	b.hf.read = true
 	step := 0
 	switch c.A(odf.NSText, "select-page") {
 	case "next":
