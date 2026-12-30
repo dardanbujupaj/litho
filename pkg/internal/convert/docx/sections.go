@@ -208,6 +208,11 @@ func (s *section) readPage(e *ooxml.Element) {
 	if m := e.Child(w, "pgMar"); m != nil {
 		for side, name := range sideNames {
 			if v, ok := ooxml.Twips(attrOr(m, name)); ok {
+				if css.Side(side) == css.Left || css.Side(side) == css.Right {
+					// Unsigned, where a negative top or bottom margin is
+					// an exact distance.
+					v = max(0, v)
+				}
 				s.margin[side] = v
 			}
 		}
