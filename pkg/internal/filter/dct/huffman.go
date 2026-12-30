@@ -106,9 +106,8 @@ func (h *huffman) decodeLong(r *bitReader) (byte, error) {
 	r.acc <<= k
 	r.n -= k
 	if k < lookBits {
-		// Fill only now, with no bit held, so the reader stops where reading
-		// bit by bit stops it: restart continues from there when the data
-		// holds no marker.
+		// Fill only now, with no bit held, so the reader counts the bits past
+		// the end of its data as reading bit by bit counts them.
 		r.fill()
 		e := h.look[code<<(lookBits-k)|int(r.acc>>(32-lookBits+k))] // fits int: fewer than lookBits bits
 		if size := int(e >> 8); size != 0 {

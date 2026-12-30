@@ -6,6 +6,7 @@
 //
 // It tolerates damage that other readers render through, where a strict
 // decoder refuses the whole image: scan data that is damaged or ends early,
+// which [DecodeChecked] reports and which resumes at the next restart marker,
 // stray bytes between marker segments, a component identifier repeated in
 // the frame, a height given by a DNL marker, and a frame that declares more
 // lines than the image states.

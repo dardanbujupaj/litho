@@ -241,7 +241,7 @@ type seqComp struct {
 func walkSequential(ctx context.Context, data []byte, v visitor) ([32]byte, error) {
 	var sum [32]byte
 	h := &digest{h: sha256.New(), buf: make([]byte, 0, digestBufferLen)}
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+	if !hasStart(data) {
 		return sum, fmt.Errorf("%w: no start-of-image marker", errNotOptimizable)
 	}
 	v.segment(data[:2])

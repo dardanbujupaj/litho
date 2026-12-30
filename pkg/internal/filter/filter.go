@@ -349,9 +349,9 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 // nothing to tell it from a whole image. In the first row nothing decoded
 // before it, and the decoder refuses the data as a feature it lacks.
 //
-// A JPXDecode image whose tiles lack some of their coded data keeps the samples
-// that data gives, at the image's whole size, and so does a JBIG2Decode image
-// whose JBIG2Globals stream is damaged ([jbig2Globals]).
+// A DCTDecode or JPXDecode image that lacks some of its coded data keeps the
+// samples the rest gives, at the image's whole size, and so does a JBIG2Decode
+// image whose JBIG2Globals stream is damaged ([jbig2Globals]).
 //
 // Every other filter either keeps a damaged stream's output itself or fails.
 //

@@ -290,6 +290,10 @@ func (d *Decoder) DecodeStreamUpTo(ctx context.Context, stream ast.PdfStream, st
 // fails with [dct.ErrRowOrder] when the coding does not hold the rows in
 // order, and with [ErrUnsupportedFilter] when it is one litho lacks and when a
 // plugin claims the filter, whose reading of the data is not litho's.
+//
+// The decoder reads an image that lacks part of its coded data without a word,
+// unless d refuses salvaged data ([Decoder.RefuseSalvaged]): it then fails with
+// [dct.ErrPartial] after the last row.
 func (d *Decoder) DCTRows(ctx context.Context, stream ast.PdfStream) (*dct.RowDecoder, error) {
 	filters, err := streamFilterNames(stream.Dict)
 	if err != nil {
@@ -310,6 +314,7 @@ func (d *Decoder) DCTRows(ctx context.Context, stream ast.PdfStream) (*dct.RowDe
 	case err != nil:
 		return nil, fmt.Errorf("dct decode: %w", err)
 	}
+	rows.RefusePartial = d.refusesSalvaged()
 	return rows, nil
 }
 

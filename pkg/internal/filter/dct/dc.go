@@ -47,20 +47,14 @@ type DC struct {
 // data could hold ([minBitsPerBlock]), fails with [ErrLimit] before anything
 // is allocated. A progressive frame's AC scans are skipped unread.
 //
-// It tolerates the damage [Decode] does, but takes no stated height: a frame
+// It tolerates the damage [Decode] does, as silently, but takes no stated height: a frame
 // keeps the lines it declares. Data it cannot read fails with
 // [ErrMalformed], a coding it lacks with [ErrUnsupported], and a cancelled
 // ctx with the context's error.
 func DecodeDC(ctx context.Context, data []byte, colorTransform int, maxSamples int64) (DC, error) {
 	d := &decoder{data: data, maxSamples: maxSamples, dcOnly: true}
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-		return DC{}, fmt.Errorf("%w: no start-of-image marker", ErrMalformed)
-	}
-	if err := d.decodeSegments(ctx); err != nil {
+	if err := d.decodeImage(ctx); err != nil {
 		return DC{}, err
-	}
-	if !d.sawScan {
-		return DC{}, fmt.Errorf("%w: no scan", ErrMalformed)
 	}
 	if err := ctx.Err(); err != nil {
 		return DC{}, err

@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"image"
+	"image/jpeg"
 	"io"
 	"slices"
 	"testing"
@@ -398,6 +400,7 @@ func TestDecodeStreamReport_PartialImages(t *testing.T) {
 		data   []byte
 	}{
 		{"JPXDecode", cutJPX(t)},
+		{"DCTDecode", cutJPEG(t)},
 	} {
 		dict := ast.PdfDict{"Filter": tc.filter, "Width": ast.PdfInt(40), "Height": ast.PdfInt(24)}
 		stream := ast.NewStream(dict, tc.data)
@@ -413,6 +416,20 @@ func TestDecodeStreamReport_PartialImages(t *testing.T) {
 			t.Errorf("%s: a decoder that refuses salvaged data returned %v", tc.filter, err)
 		}
 	}
+}
+
+// cutJPEG returns a grey JPEG of 40 by 24 pixels cut inside its scan.
+func cutJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, 40, 24))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * i / 7)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()[:buf.Len()*4/5]
 }
 
 // cutJPX returns the codestream of T.800, J.10 with its one tile-part cut
