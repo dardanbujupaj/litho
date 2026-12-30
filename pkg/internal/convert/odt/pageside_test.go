@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/layout"
 )
 
 // sidedDoc returns a document of master pages Standard (all pages),
@@ -108,5 +109,26 @@ func TestConvert_OddPageBreakInsertsNoBlankPage(t *testing.T) {
 				t.Errorf("%s: page %d text %q lacks %q, or is blank", brk, i+1, text, w)
 			}
 		}
+	}
+}
+
+// TestPageFlow_BlanksCounted counts the blank pages before each page once,
+// a page laid out again on the other side included.
+func TestPageFlow_BlanksCounted(t *testing.T) {
+	b := newTestBuilder(t, sidedDoc(""))
+	f := b.pages
+	right, left := f.start("Right", 0).name, f.start("Left", 0).name
+	for i, name := range []string{right, right, left, left} {
+		f.pageFor(layout.PageInfo{Index: i, Name: name})
+	}
+	want := []int{0, 1, 1, 2}
+	for i, w := range want {
+		if got := f.entries[i].blanks; got != w {
+			t.Errorf("page %d: %d blank pages before it, want %d", i, got, w)
+		}
+	}
+	f.pageFor(layout.PageInfo{Index: 1, Name: left})
+	if got := f.entries[1].blanks; got != 0 || len(f.entries) != 2 {
+		t.Errorf("page 1 laid out again on the left: %d blank pages before it and %d pages, want 0 and 2", got, len(f.entries))
 	}
 }

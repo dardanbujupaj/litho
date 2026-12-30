@@ -45,6 +45,9 @@ type pageEntry struct {
 	geom   *pageGeom
 	left   bool
 	first  bool
+	// blanks counts the blank pages Writer inserts before this page and
+	// before the pages before it.
+	blanks int
 }
 
 // pageFlow is the master pages of the body and the pages laid out on
@@ -75,8 +78,6 @@ type pageFlow struct {
 	byName    map[string]*instance
 	entries   []pageEntry
 	geoms     map[string]*pageGeom
-	// blanks marks the pages before which Writer inserts a blank page.
-	blanks map[int]bool
 	// building counts the geometries being built: a frame of a header
 	// that asks for its page's geometry gets one without the header and
 	// footer, which are what is being measured.
@@ -184,14 +185,13 @@ type pageGeom struct {
 
 // newPageFlow returns the page flow of the document's master pages.
 func newPageFlow(b *builder, opts office.Options) *pageFlow {
-	return &pageFlow{b: b, opts: opts, byName: map[string]*instance{}, geoms: map[string]*pageGeom{}, blanks: map[int]bool{}}
+	return &pageFlow{b: b, opts: opts, byName: map[string]*instance{}, geoms: map[string]*pageGeom{}}
 }
 
 // reset forgets the pages a layout laid out, for another layout of the
 // same document.
 func (f *pageFlow) reset() {
 	f.entries = nil
-	f.blanks = map[int]bool{}
 	for _, inst := range f.instances {
 		inst.first, inst.seen = 0, false
 	}
@@ -298,11 +298,6 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 		inst.first, inst.seen = info.Index, true
 	}
 	offset := info.Index - inst.first
-	for i := range f.blanks {
-		if i > info.Index {
-			delete(f.blanks, i)
-		}
-	}
 	mp := f.masterAt(inst.master, offset)
 	restart := 0
 	if offset == 0 {
@@ -313,10 +308,12 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 		prev = &f.entries[info.Index-1]
 	}
 	number, left, blank := f.pageSide(prev, f.pageUsage(mp), restart)
+	blanks := 0
+	if prev != nil {
+		blanks = prev.blanks
+	}
 	if blank {
-		f.blanks[info.Index] = true
-	} else {
-		delete(f.blanks, info.Index)
+		blanks++
 	}
 	// A page is the first of its master page when the page before it
 	// shows another: the first page of an instance, or one that
@@ -344,7 +341,7 @@ func (f *pageFlow) pageFor(info layout.PageInfo) layout.PageBox {
 	for len(f.entries) <= info.Index {
 		f.entries = append(f.entries, pageEntry{})
 	}
-	f.entries[info.Index] = pageEntry{inst: inst, master: mp, number: number, box: box, geom: g, left: left, first: first}
+	f.entries[info.Index] = pageEntry{inst: inst, master: mp, number: number, box: box, geom: g, left: left, first: first, blanks: blanks}
 	f.entries = f.entries[:info.Index+1]
 	return box
 }
@@ -997,16 +994,12 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	pageH := e.box.Height
 	// A blank page counts when the page it precedes is printed: the
 	// layout may ask for a page it then leaves out, an empty last one.
-	count := pages
-	after := pages - 1 - info.Index
-	for i := range f.blanks {
-		if i < pages {
-			count++
-			if i > info.Index {
-				after++
-			}
-		}
+	blanks := e.blanks
+	if last := min(pages, len(f.entries)) - 1; last >= 0 {
+		blanks = f.entries[last].blanks
 	}
+	count := pages + blanks
+	after := pages - 1 - info.Index + blanks - e.blanks
 	if f.opts.SinglePage {
 		head, foot, _ = f.singleParts()
 		count, after = 1, 0
