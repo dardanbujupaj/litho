@@ -368,7 +368,7 @@ func (p *prepared) held() int64 {
 	if p == nil || p.b == nil {
 		return 0
 	}
-	n := p.b.held
+	n := p.b.held + p.pages.held
 	for _, s := range p.bands {
 		n += s.held
 	}

@@ -54,7 +54,7 @@ const (
 func (p *prepared) lateCost(pages int) int64 {
 	cost := latePartCost + int64(pages)*latePageCost
 	for _, e := range p.pages.cache {
-		cost += lateEntryCost + int64(len(e.style.MarginBoxes))*lateStyleCost
+		cost += e.cost()
 	}
 	if p.b == nil {
 		return cost

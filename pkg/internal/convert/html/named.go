@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -31,6 +32,17 @@ type pageEntry struct {
 	style css.PageStyle
 }
 
+// cost returns what e is charged.
+func (e *pageEntry) cost() int64 {
+	cost := int64(lateEntryCost)
+	for _, st := range e.style.MarginBoxes {
+		if st != nil {
+			cost += lateStyleCost
+		}
+	}
+	return cost
+}
+
 // pageSetup resolves the page boxes and page styles of a document whose
 // pages differ by name, blankness or page-margin boxes, as the layout
 // discovers its pages. Each key is resolved once.
@@ -47,6 +59,8 @@ type pageSetup struct {
 	cache    map[pageKey]*pageEntry
 	seen     map[string]bool
 	warnings []typeset.Warning
+	// held is what the entries of cache are charged.
+	held int64
 	// nth reports :nth() rules, whose pages each key holds by index;
 	// groups those that count in page groups, whose pages each key holds
 	// by group.
@@ -118,6 +132,12 @@ func (s *pageSetup) entry(info layout.PageInfo) *pageEntry {
 		return s.stopped(err)
 	}
 	e := &pageEntry{box: b, style: style}
+	// Under an :nth() rule every page has an entry of its own.
+	mem, cost := limits.BudgetFrom(s.ctx), e.cost()
+	if !mem.Take(1, cost, "the page styles") {
+		return s.stopped(mem.Err())
+	}
+	s.held += cost
 	s.cache[k] = e
 	return e
 }
