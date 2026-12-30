@@ -64,28 +64,31 @@ func (r *reader) textBody(container *odf.Element, ss *shapeStyle, pc *pageCtx) *
 // the shape's fill, else the slide's background, else white; a gradient
 // stands for its first stop.
 func (r *reader) backdrop(ss *shapeStyle, pc *pageCtx) css.Color {
-	white := css.Color{R: 1, G: 1, B: 1, A: 1}
-	of := func(f slides.Fill) (css.Color, bool) {
-		switch f.Kind {
-		case slides.FillSolid:
-			return f.Color, f.Color.A > 0
-		case slides.FillGradient:
-			if f.Gradient != nil && len(f.Gradient.Stops) > 0 {
-				return f.Gradient.Stops[0].Color, true
-			}
-		case slides.FillPattern:
-			return f.Background, f.Background.A > 0
-		case slides.FillNone, slides.FillPicture:
+	if c, ok := oneColor(r.fill(ss.graphic, "solid")); ok {
+		return c
+	}
+	if c, ok := oneColor(pc.background); ok {
+		return c
+	}
+	return css.Color{R: 1, G: 1, B: 1, A: 1}
+}
+
+// oneColor returns the color that stands for the fill f behind a text: a
+// solid fill's, a gradient's first stop, a pattern's background; false for a
+// picture, a transparent color or none.
+func oneColor(f slides.Fill) (css.Color, bool) {
+	switch f.Kind {
+	case slides.FillSolid:
+		return f.Color, f.Color.A > 0
+	case slides.FillGradient:
+		if f.Gradient != nil && len(f.Gradient.Stops) > 0 {
+			return f.Gradient.Stops[0].Color, true
 		}
-		return css.Color{}, false
+	case slides.FillPattern:
+		return f.Background, f.Background.A > 0
+	case slides.FillNone, slides.FillPicture:
 	}
-	if c, ok := of(r.fill(ss.graphic, "solid")); ok {
-		return c
-	}
-	if c, ok := of(pc.background); ok {
-		return c
-	}
-	return white
+	return css.Color{}, false
 }
 
 // listCtx is where a paragraph sits in lists: the list style in force,

@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
@@ -74,6 +77,9 @@ type reader struct {
 	// ([reader.template]).
 	placeholders map[*odf.MasterPage]map[string]typeset.Rect
 	templates    map[string]*odf.Element
+	// masters holds the shapes of the master pages read so far
+	// ([reader.masterShapes]).
+	masters map[masterKey][]*slides.Shape
 	// tabs holds the positions each style:tab-stops read lists.
 	tabs map[*odf.Element][]float64
 	// dashes holds the dash arrays made so far ([reader.dashArray]).
@@ -497,9 +503,10 @@ func (r *reader) slide(pg *odf.Element, n int) *slides.Slide {
 	pc := &pageCtx{scope: odf.ScopeContent, mp: mp, background: s.Background, number: n}
 	pc.decls(r, pg, dp)
 	if mp != nil && dp.Get("presentation:background-objects-visible") != "false" {
-		mc := *pc
-		mc.scope, mc.master = odf.ScopeStyles, true
-		s.Shapes = r.shapeList(mp.El.Children, &mc, 0)
+		shared := r.masterShapes(pc)
+		if r.model.Take(len(shared), int64(unsafe.Sizeof(shared[0])), "shapes") {
+			s.Shapes = slices.Clone(shared)
+		}
 	}
 	r.pageForms, r.pageFields = nil, nil
 	if forms := pg.Child(odf.NSOffice, "forms"); forms != nil {
@@ -516,6 +523,41 @@ func (r *reader) slide(pg *odf.Element, n int) *slides.Slide {
 		s.HasNotes = hasElements(notes)
 	}
 	return s
+}
+
+// masterKey names the shapes of a master page as a slide shows them: the page
+// and what its shapes take of the slide, the color an automatic text color
+// is chosen against ([oneColor]), its declarations and its display flags but
+// the header's, which no slide shows.
+type masterKey struct {
+	mp                               *odf.MasterPage
+	behind                           css.Color
+	colored                          bool
+	footer, header                   string
+	showFooter, showDate, showNumber bool
+	date                             *odf.Element
+}
+
+// masterShapes returns the shapes of the master page of the slide pc that
+// show on it, read once for the slides that show them alike, which share
+// them: no reader writes to them afterwards.
+func (r *reader) masterShapes(pc *pageCtx) []*slides.Shape {
+	key := masterKey{
+		mp: pc.mp, footer: pc.footer, header: pc.header, date: pc.date,
+		showFooter: pc.showFooter, showDate: pc.showDate, showNumber: pc.showNumber,
+	}
+	key.behind, key.colored = oneColor(pc.background)
+	if shapes, ok := r.masters[key]; ok {
+		return shapes
+	}
+	mc := *pc
+	mc.scope, mc.master = odf.ScopeStyles, true
+	shapes := r.shapeList(pc.mp.El.Children, &mc, 0)
+	if r.masters == nil {
+		r.masters = map[masterKey][]*slides.Shape{}
+	}
+	r.masters[key] = shapes
+	return shapes
 }
 
 // hasElements reports an element holding an element: a page's notes
