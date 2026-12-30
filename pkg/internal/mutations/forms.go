@@ -157,11 +157,7 @@ func (run *EditRun) setField(ctx context.Context, alloc *writer.ObjAllocator, do
 	}
 	if registered.ObjectNum > 0 {
 		// Register the previously unlisted field so the form describes it.
-		newFields := make(ast.PdfArray, 0, len(fieldsArr)+1)
-		newFields = append(newFields, fieldsArr...)
-		newFields = append(newFields, registered)
-		newAcroForm["Fields"] = newFields
-		run.fields.register(ctx, doc, alloc, fieldsArr, newFields)
+		newAcroForm["Fields"] = run.fields.register(ctx, doc, alloc, fieldsArr, registered)
 	} else if _, ok := newAcroForm["Fields"]; !ok {
 		newAcroForm["Fields"] = fieldsArr
 	}

@@ -102,6 +102,9 @@ func trailingPieces(name string) iter.Seq[string] {
 type fieldList struct {
 	fields ast.PdfArray
 	names  nameIndex
+	// grown is set when [fieldIndex.register] built the array, which nothing
+	// else adds to.
+	grown bool
 }
 
 // placedWidget is a widget annotation of a page and the place of the name of
@@ -165,23 +168,26 @@ func (l *fieldList) add(ctx context.Context, doc *document.Document, alloc *writ
 	l.names.add(partial)
 }
 
-// register makes the index of fields that of grown, which holds one field
-// more, its last.
-func (x *fieldIndex) register(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, fields, grown ast.PdfArray) {
-	if len(fields) == 0 {
-		return
+// register returns fields with the root field added at its end, and makes the
+// index of fields that of the result. It leaves fields as it is, which the
+// document may hold.
+func (x *fieldIndex) register(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, fields ast.PdfArray, root ast.PdfIndirectRef) ast.PdfArray {
+	var list *fieldList
+	if len(fields) > 0 {
+		list = x.lists[&fields[0]]
 	}
-	list := x.lists[&fields[0]]
+	if list == nil || !list.grown {
+		// A clone has its own room to grow.
+		fields = slices.Clone(fields)
+	}
 	if list == nil {
-		return
+		return append(fields, root)
 	}
-	delete(x.lists, &fields[0])
-	if ctx.Err() != nil {
-		return
-	}
-	list.fields = grown
-	list.add(ctx, doc, alloc, fieldname.NewPartials(ctx, doc), grown[len(grown)-1])
-	x.lists[&grown[0]] = list
+	delete(x.lists, &list.fields[0])
+	list.fields, list.grown = append(fields, root), true
+	list.add(ctx, doc, alloc, fieldname.NewPartials(ctx, doc), root)
+	x.lists[&list.fields[0]] = list
+	return list.fields
 }
 
 // fieldWidgets returns the annotations of the pages whose field may be named

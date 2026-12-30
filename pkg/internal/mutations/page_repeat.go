@@ -214,9 +214,7 @@ func shareRepeatedPages(ctx context.Context, copies *sourceCopies, copier *write
 			roots = roots[1:]
 		}
 		for _, root := range roots {
-			for _, ref := range referencesIn(root) {
-				walk.visit(ref.ObjectNum, page.Ref.ObjectNum)
-			}
+			walk.follow(root, page.Ref.ObjectNum)
 		}
 	}
 	return copies.share(ctx, copier, walk, own)
@@ -227,6 +225,8 @@ func shareRepeatedPages(ctx context.Context, copies *sourceCopies, copier *write
 type shareWalk struct {
 	nodes map[int]*shareNode
 	queue []int
+	// refs is the buffer of [shareWalk.follow].
+	refs []int
 }
 
 func newShareWalk() *shareWalk { return &shareWalk{nodes: make(map[int]*shareNode)} }
@@ -241,6 +241,17 @@ func (w *shareWalk) visit(num, parent int) {
 	}
 	if parent > 0 {
 		node.parents = append(node.parents, parent)
+	}
+}
+
+// follow adds the objects value names, value being source object parent's, 0
+// for none.
+func (w *shareWalk) follow(value ast.PdfObject, parent int) {
+	w.refs = appendRefs(w.refs[:0], value)
+	for _, num := range w.refs {
+		if num > 0 {
+			w.visit(num, parent)
+		}
 	}
 }
 
@@ -290,9 +301,7 @@ func (s *sourceCopies) share(ctx context.Context, copier *writer.Copier, walk *s
 			node.owned = true
 			continue
 		}
-		for _, ref := range referencesIn(value) {
-			walk.visit(ref.ObjectNum, num)
-		}
+		walk.follow(value, num)
 	}
 
 	var owned []int
@@ -334,32 +343,6 @@ func objectDict(obj ast.PdfObject) ast.PdfDict {
 		return v.Dict
 	}
 	return nil
-}
-
-// referencesIn returns the indirect references obj holds, in its direct
-// arrays and dictionaries, a stream's dictionary included.
-func referencesIn(obj ast.PdfObject) []ast.PdfIndirectRef {
-	var refs []ast.PdfIndirectRef
-	stack := []ast.PdfObject{obj}
-	for len(stack) > 0 {
-		top := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		switch v := top.(type) {
-		case ast.PdfIndirectRef:
-			if v.ObjectNum > 0 {
-				refs = append(refs, v)
-			}
-		case ast.PdfArray:
-			stack = append(stack, v...)
-		case ast.PdfDict:
-			for _, key := range slices.Sorted(maps.Keys(v)) {
-				stack = append(stack, v[key])
-			}
-		case ast.PdfStream:
-			stack = append(stack, v.Dict)
-		}
-	}
-	return refs
 }
 
 // isPageTreeObject reports whether dict is a page or a page tree node by its

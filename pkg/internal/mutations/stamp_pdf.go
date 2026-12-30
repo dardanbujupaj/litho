@@ -67,9 +67,7 @@ func (s *stampSource) form(ctx context.Context, alloc *writer.ObjAllocator, page
 	copier := writer.NewCopier(s.copies.doc, alloc)
 	if !s.copies.empty() {
 		walk := newShareWalk()
-		for _, ref := range referencesIn(writer.PageResourcesEntry(page.Dict, page)) {
-			walk.visit(ref.ObjectNum, 0)
-		}
+		walk.follow(writer.PageResourcesEntry(page.Dict, page), 0)
 		if err := s.copies.share(ctx, copier, walk, nil); err != nil {
 			return ast.PdfIndirectRef{}, err
 		}
