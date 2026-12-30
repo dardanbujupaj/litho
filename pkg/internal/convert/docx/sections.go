@@ -848,15 +848,16 @@ func (d *document) body(root *ooxml.Element) []*section {
 		prev = s
 	}
 	d.inBody = true
-	if body != nil && d.opts.DerivedAltText {
-		d.markCaptions(mergeDeleted(body.Kids()))
-	}
 	if body != nil {
+		kids := mergeDeleted(body.Kids())
+		if d.opts.DerivedAltText {
+			d.markCaptions(kids)
+		}
 		// Each paragraph lays its lines on the document grid of the
 		// section it belongs to, whose sectPr closes the section after it.
 		var grids []float64
 		var sects []*ooxml.Element
-		for _, e := range mergeDeleted(body.Kids()) {
+		for _, e := range kids {
 			if sp := e.Child(w, "pPr").Child(w, "sectPr"); sp != nil && e.Is(w, "p") {
 				grids = append(grids, linePitch(sp))
 				sects = append(sects, sp)
@@ -879,7 +880,6 @@ func (d *document) body(root *ooxml.Element) []*section {
 			}
 		}
 		next()
-		kids := mergeDeleted(body.Kids())
 		for _, e := range kids {
 			if d.ctx.Err() != nil {
 				break

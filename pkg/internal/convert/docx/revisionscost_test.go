@@ -1,9 +1,11 @@
 package docx
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
 
 // TestRevisions_DeletedMath reads the revision mark a math run holds beside
@@ -42,5 +44,28 @@ func TestRevisions_DeletedMath(t *testing.T) {
 				t.Errorf("%s, view %d: equation %q, want %q", tc.name, view, got, tc.want[i])
 			}
 		}
+	}
+}
+
+// TestMergeDeleted_ManyMarks joins many paragraphs in one list: what it
+// allocates follows them, not their square.
+func TestMergeDeleted_ManyMarks(t *testing.T) {
+	const n = 20000
+	run := &ooxml.Element{Space: w, Local: "r"}
+	mark := &ooxml.Element{Space: w, Local: "pPr", Children: []*ooxml.Element{{Space: w, Local: "rPr", Children: []*ooxml.Element{{Space: w, Local: "del"}}}}}
+	kids := make([]*ooxml.Element, 0, n+1)
+	for range n {
+		kids = append(kids, &ooxml.Element{Space: w, Local: "p", Children: []*ooxml.Element{mark, run}})
+	}
+	kids = append(kids, &ooxml.Element{Space: w, Local: "p", Children: []*ooxml.Element{run}})
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	out := mergeDeleted(kids)
+	runtime.ReadMemStats(&after)
+	if len(out) != 1 || len(out[0].Children) != n+1 {
+		t.Fatalf("%d paragraphs, the first of %d children, want one of %d", len(out), len(out[0].Children), n+1)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+		t.Errorf("joining %d paragraphs allocates %d bytes, want at most 16 MiB", n, got)
 	}
 }

@@ -74,7 +74,7 @@ func mergeDeleted(kids []*ooxml.Element) []*ooxml.Element {
 	kids = liftDeleted(kids)
 	merged := false
 	for i, k := range kids {
-		if j := nextParagraph(kids, i); markDeleted(k) && !sectionMark(k) && j > 0 && !sectionMark(kids[j]) {
+		if joinedTo(kids, i, k) > 0 {
 			merged = true
 			break
 		}
@@ -94,33 +94,48 @@ func mergeDeleted(kids []*ooxml.Element) []*ooxml.Element {
 			}
 			continue
 		}
-		for markDeleted(p) && !sectionMark(p) {
-			j := nextParagraph(kids, i)
-			if j < 0 || sectionMark(kids[j]) {
-				break
-			}
-			next := kids[j]
-			joined := &ooxml.Element{Space: next.Space, Local: next.Local, Attrs: next.Attrs}
-			if ppr := next.Child(w, "pPr"); ppr != nil {
-				joined.Children = append(joined.Children, ppr)
-			}
-			for _, c := range p.Children {
-				if !c.Is(w, "pPr") {
-					joined.Children = append(joined.Children, c)
-				}
-			}
+		// content is that of the paragraphs joined to p, the last of them,
+		// in one list however many there are.
+		var content []*ooxml.Element
+		for j := joinedTo(kids, i, p); j > 0; j = joinedTo(kids, i, p) {
 			// The range marks between the two paragraphs fall between
 			// their contents.
-			joined.Children = append(joined.Children, kids[i+1:j]...)
-			for _, c := range next.Children {
-				if !c.Is(w, "pPr") {
-					joined.Children = append(joined.Children, c)
-				}
+			content = append(withContent(content, p), kids[i+1:j]...)
+			p, i = kids[j], j
+		}
+		if content != nil {
+			joined := &ooxml.Element{Space: p.Space, Local: p.Local, Attrs: p.Attrs}
+			if ppr := p.Child(w, "pPr"); ppr != nil {
+				joined.Children = append(joined.Children, ppr)
 			}
+			joined.Children = withContent(append(joined.Children, content...), p)
 			p = joined
-			i = j
 		}
 		out = append(out, p)
+	}
+	return out
+}
+
+// joinedTo returns the index of the paragraph p, kids[i], is joined to
+// ([mergeDeleted]), -1 for none.
+func joinedTo(kids []*ooxml.Element, i int, p *ooxml.Element) int {
+	if !markDeleted(p) || sectionMark(p) {
+		return -1
+	}
+	j := nextParagraph(kids, i)
+	if j < 0 || sectionMark(kids[j]) {
+		return -1
+	}
+	return j
+}
+
+// withContent appends to out the children of the paragraph p but its
+// properties.
+func withContent(out []*ooxml.Element, p *ooxml.Element) []*ooxml.Element {
+	for _, c := range p.Children {
+		if !c.Is(w, "pPr") {
+			out = append(out, c)
+		}
 	}
 	return out
 }
