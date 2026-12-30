@@ -47,6 +47,7 @@ var knownClasses = map[string]string{
 func (d *document) readFontTable(root *ooxml.Element) {
 	d.fontClass = map[string]string{}
 	d.fontAlt = map[string]string{}
+	clear(d.familyLists)
 	maps.Copy(d.fontClass, knownClasses)
 	for _, f := range root.Kids() {
 		if !f.Is(w, "font") {

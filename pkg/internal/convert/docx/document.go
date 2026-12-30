@@ -222,6 +222,9 @@ type document struct {
 	// lineFactors caches the ascent, descent and line gap of a font, as
 	// factors of its size.
 	lineFactors map[string][3]float64
+	// familyLists holds the font family lists of the runs, by their typefaces
+	// ([document.families]).
+	familyLists map[fontSpec][]string
 	// fontClass maps a lower-cased family to its fallback face.
 	fontClass map[string]string
 	// fontAlt maps a lower-cased family to the alternate name its font

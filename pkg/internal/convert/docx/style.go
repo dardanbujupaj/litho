@@ -17,6 +17,9 @@ import (
 // 17.7.5.1 leaves the default to the application).
 const defaultFamily = "Times New Roman"
 
+// defaultFamilies is the font family list of such text, never written.
+var defaultFamilies = []string{defaultFamily, fallbackSerif, secondFallback[fallbackSerif]}
+
 // defaultFontSize is the font size of text whose properties set none, 10
 // points (ECMA-376 Part 1, 17.3.2.38: sz absent is 20 half-points).
 const defaultFontSize = 10
@@ -72,7 +75,7 @@ func (d *document) blockOf() css.Style {
 	st.Display = css.Block
 	st.WhiteSpace = css.PreWrap
 	st.WrapSpaces = d.settings.wrapSpaces
-	st.FontFamilies = []string{defaultFamily, fallbackSerif, secondFallback[fallbackSerif]}
+	st.FontFamilies = defaultFamilies
 	st.FontSize = defaultFontSize
 	st.TabSize = css.Pts(d.settings.defaultTab)
 	st.OverflowWrap = css.BreakWord
@@ -150,7 +153,30 @@ const justifyShrink = 0.22
 //   - libreoffice/docx ooxmlexport/fdo73550.docx: Segoe UI, a roman face
 //     in the font table, prints in a serif where its East Asian Calibri is
 //     installed.
+//
+// The list is made once for the runs of the same typefaces, which share it.
 func (d *document) families(r runProps) []string {
+	key := r.fonts
+	key.hint = ""
+	if out, ok := d.familyLists[key]; ok {
+		return out
+	}
+	out := d.familyList(r.fonts)
+	d.holdNodes(familyListCost)
+	if d.familyLists == nil {
+		d.familyLists = map[fontSpec][]string{}
+	}
+	d.familyLists[key] = out
+	return out
+}
+
+// familyListCost is what a list [document.families] keeps holds: its key, up
+// to eight names and the map's room for them. It is charged with the styles
+// that share the list.
+const familyListCost = 512
+
+// familyList makes the list of [document.families] for the typefaces f.
+func (d *document) familyList(f fontSpec) []string {
 	var out []string
 	add := func(f string) {
 		f = strings.TrimSpace(f)
@@ -159,15 +185,15 @@ func (d *document) families(r runProps) []string {
 		}
 		out = append(out, f)
 	}
-	add(r.fonts.ascii)
-	add(r.fonts.hAnsi)
+	add(f.ascii)
+	add(f.hAnsi)
 	if len(out) > 0 {
 		for _, f := range d.fallbackFor(out[0]) {
 			add(f)
 		}
 	}
-	add(r.fonts.eastAsia)
-	add(r.fonts.cs)
+	add(f.eastAsia)
+	add(f.cs)
 	if len(out) == 0 {
 		add(defaultFamily)
 	}
@@ -178,7 +204,8 @@ func (d *document) families(r runProps) []string {
 		// The alternate name is the source's own, before any stand-in.
 		out[0] = d.fonts.OwnFacesFirst([]string{out[0], alt})[0]
 	}
-	return out
+	// No append of a caller writes past the list its runs share.
+	return slices.Clip(out)
 }
 
 // runLigatures is the font-variant-ligatures of every run: no common

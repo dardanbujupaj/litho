@@ -23,6 +23,13 @@ func BenchmarkTree_StyledTable(b *testing.B) {
 		strings.Repeat(`<w:gridCol w:w="1000"/>`, 8)+`</w:tblGrid>`+strings.Repeat(row, 500)+`</w:tbl>`, map[string]string{"word/styles.xml": stylesPart(style)})
 }
 
+// BenchmarkTree_Text builds the tree of 2000 paragraphs of four runs, of one
+// typeface.
+func BenchmarkTree_Text(b *testing.B) {
+	run := `<w:r><w:rPr><w:rFonts w:ascii="Test Sans" w:hAnsi="Test Sans" w:eastAsia="Test Sans" w:cs="Test Sans"/><w:b/></w:rPr><w:t xml:space="preserve">a few words </w:t></w:r>`
+	benchTree(b, strings.Repeat(`<w:p>`+strings.Repeat(run, 4)+`</w:p>`, 2000), nil)
+}
+
 // BenchmarkMargins_StaticHeader lays out the margins of 200 pages whose
 // header reads nothing of the page.
 func BenchmarkMargins_StaticHeader(b *testing.B) {
