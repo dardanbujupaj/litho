@@ -408,18 +408,6 @@ func (d *document) tocHere(s *story) bool {
 	return d.toc != nil && !d.toc.filling && d.inBody && s.part == d.main && d.nested == 0 && s.fields == nil && s.note == ""
 }
 
-// idByName returns the id of the paragraph style named name, case
-// ignored, the lowest id when several are, "" for none.
-func (s *styleSheet) idByName(name string) string {
-	best := ""
-	for id, st := range s.byID {
-		if st.typ == "paragraph" && strings.EqualFold(st.name, name) && (best == "" || id < best) {
-			best = id
-		}
-	}
-	return best
-}
-
 // tocBlock reads the body paragraph p when it belongs to a TOC field's
 // stored result, and reports whether it took the paragraph: the
 // paragraph a table starts in leaves the text before the field and the
@@ -1207,7 +1195,7 @@ func (d *document) entryParagraph(f *tocField, it tocItem) (*ooxml.Element, bool
 		style = "table of figures"
 	}
 	ppr := wEl("pPr", nil)
-	id := d.styles.idByName(style)
+	id := d.styles.paragraphStyleNamed(style)
 	sp := d.styles.paraStyle(id)
 	var right, left bool
 	for _, t := range sp.tabs {

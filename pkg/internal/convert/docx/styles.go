@@ -84,8 +84,14 @@ type styleSheet struct {
 	// merged along their chains, by id, charged to mem; nil until one is
 	// asked for, and again once styles are added.
 	merged map[string]*mergedStyle
-	mem    *limits.Budget
+	// named holds the ids [styleSheet.styleByName] found; nil until one is
+	// asked for, and again once styles are added.
+	named map[styleName]string
+	mem   *limits.Budget
 }
+
+// styleName is the name and the type a style is looked up by.
+type styleName struct{ name, typ string }
 
 // mergedStyle is the properties of a style merged along its chain.
 type mergedStyle struct {
@@ -145,7 +151,7 @@ func (s *styleSheet) add(st *style) bool {
 		return false
 	}
 	s.byID[st.id] = st
-	s.headings, s.merged = nil, nil
+	s.headings, s.merged, s.named = nil, nil, nil
 	return true
 }
 
@@ -214,13 +220,7 @@ func (s *styleSheet) merge(id string) *mergedStyle {
 // paragraphStyleNamed returns the id of the paragraph style named name,
 // case ignored, the least id of several, "" for none.
 func (s *styleSheet) paragraphStyleNamed(name string) string {
-	found := ""
-	for id, st := range s.byID {
-		if st.typ == "paragraph" && strings.EqualFold(st.name, name) && (found == "" || id < found) {
-			found = id
-		}
-	}
-	return found
+	return s.styleByName(name, "paragraph")
 }
 
 // headingStyle returns the id of the paragraph style named "heading n",
@@ -457,14 +457,23 @@ func (s *styleSheet) charStyle(id string) runProps {
 }
 
 // styleByName returns the ID of the style of type typ whose name is name,
-// compared without case, "" for none: the first in ID order.
+// compared without case, "" for none: the first in ID order. Each name is
+// looked for once, however many pages or entries ask for it.
 func (s *styleSheet) styleByName(name, typ string) string {
+	key := styleName{name, typ}
+	if id, ok := s.named[key]; ok {
+		return id
+	}
 	best := ""
 	for id, st := range s.byID {
 		if st.typ == typ && strings.EqualFold(st.name, name) && (best == "" || id < best) {
 			best = id
 		}
 	}
+	if s.named == nil {
+		s.named = map[styleName]string{}
+	}
+	s.named[key] = best
 	return best
 }
 
