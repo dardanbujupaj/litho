@@ -63,6 +63,9 @@ type pages struct {
 	// document they lead to.
 	hfLinks []typeset.Link
 	anchors map[string]typeset.Dest
+	// starts is where the sections start, nil until a page asks for its
+	// number and again once the sections are placed ([pages.sectionStarts]).
+	starts *sectionStarts
 }
 
 // maxRunningHeadPasses caps the layouts the running heads of a document
@@ -574,81 +577,12 @@ func (p *pages) place(anchors map[string]typeset.Dest) {
 	if p.d.refs != nil {
 		p.d.refs.setAnchors(anchors)
 	}
+	p.starts = nil
 	for _, s := range p.secs {
 		if d, ok := anchors[s.id]; ok {
 			s.start = d.Page
 		}
 	}
-}
-
-// numbering returns the section owning page (1-based) and the page's
-// number: a section owns the pages from the
-// page it starts on, a continuous section from the next one; a section
-// numbers its pages from its pgNumType start, else on from the previous
-// section (17.6.12).
-func (p *pages) numbering(page, total int) (*section, int) {
-	owner := 0
-	starts := make([]int, len(p.secs))
-	for i, s := range p.secs {
-		st := s.start
-		if st == 0 {
-			st = total + 1
-		}
-		if s.host != nil {
-			st++
-		}
-		starts[i] = st
-		if st <= page {
-			owner = i
-		}
-	}
-	number := 0
-	for i := 0; i <= owner; i++ {
-		first := starts[i]
-		if i == owner {
-			first = min(first, page)
-		}
-		if s := p.secs[i]; s.pageStart != nil {
-			number = *s.pageStart - 1
-			if s.host != nil {
-				// The page a continuous section starts on counts, though
-				// it shows the number of the section before.
-				number++
-			}
-		}
-		if i < owner {
-			next := starts[i+1]
-			if next > first {
-				number += next - first
-			}
-			continue
-		}
-		number += page - first + 1
-	}
-	return p.secs[owner], number
-}
-
-// sectionPages returns the count of the pages of the section that owns
-// page (1-based) in a document of total pages, as [pages.numbering]
-// assigns pages to sections: what SECTIONPAGES shows (17.16.5.53).
-func (p *pages) sectionPages(page, total int) int {
-	first, last := 1, total
-	for _, s := range p.secs {
-		st := s.start
-		if st == 0 {
-			st = total + 1
-		}
-		if s.host != nil {
-			st++
-		}
-		if st <= page {
-			first = st
-		} else {
-			last = min(last, st-1)
-			break
-		}
-	}
-	return max(last-first+1, 1)
 }
 
 // margins returns what the margins of a page show (MarginContent): its

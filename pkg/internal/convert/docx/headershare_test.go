@@ -2,6 +2,8 @@ package docx
 
 import (
 	"context"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,4 +75,85 @@ func TestContent_Charged(t *testing.T) {
 		}
 		done()
 	}
+}
+
+// TestSectionStarts numbers the pages of sections as counting them one after
+// the other does.
+func TestSectionStarts(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 500 {
+		total := 1 + rng.IntN(12)
+		var secs []*section
+		var starts []int
+		for i := range 1 + rng.IntN(6) {
+			start := 1 + rng.IntN(total)
+			if i > 0 {
+				start = min(starts[i-1]+rng.IntN(3), total)
+			}
+			starts = append(starts, start)
+			s := &section{index: i, start: start}
+			if rng.IntN(6) == 0 {
+				s.start = 0
+			}
+			if i > 0 && rng.IntN(3) == 0 {
+				s.host = secs[i-1]
+			}
+			if rng.IntN(3) == 0 {
+				s.pageStart = new(rng.IntN(20))
+			}
+			secs = append(secs, s)
+		}
+		p := &pages{secs: secs}
+		for page := 1; page <= total; page++ {
+			s, number := p.numbering(page, total)
+			wantS, wantN, wantCount := countSections(secs, page, total)
+			if s != wantS || number != wantN || p.sectionPages(page, total) != wantCount {
+				t.Fatalf("page %d of %d: section %d, number %d, %d pages; want %d, %d, %d", page, total, slices.Index(secs, s), number, p.sectionPages(page, total), slices.Index(secs, wantS), wantN, wantCount)
+			}
+		}
+	}
+}
+
+// countSections returns the section of page in a document of total pages,
+// the page's number and the section's page count, walking the sections.
+func countSections(secs []*section, page, total int) (owner *section, number, count int) {
+	start := func(s *section) int {
+		st := s.start
+		if st == 0 {
+			st = total + 1
+		}
+		if s.host != nil {
+			st++
+		}
+		return st
+	}
+	last := 0
+	for i, s := range secs {
+		if start(s) <= page {
+			last = i
+		}
+	}
+	for i, s := range secs[:last+1] {
+		if s.pageStart != nil {
+			number = *s.pageStart - 1
+			if s.host != nil {
+				number++
+			}
+		}
+		if i < last {
+			number += max(start(secs[i+1])-start(s), 0)
+		} else {
+			number += page - min(start(s), page) + 1
+		}
+	}
+	first, end := 1, total
+	for _, s := range secs {
+		if start(s) > page {
+			end = min(end, start(s)-1)
+			break
+		}
+		first = start(s)
+	}
+	return secs[last], number, max(end-first+1, 1)
 }
