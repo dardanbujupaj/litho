@@ -5,31 +5,43 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"testing"
 
+	"github.com/gotenberg/litho/internal/imagetest"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestFlattenTransparency_ReportsTheImagesReduced pins the image
 // counts of a flattened page: a 100 by 100 grey image under constant alpha
 // 0.5, which flattening composites, read under an image budget of 2,500
-// pixels is drawn reduced when its samples are raw and refuses the
-// flattening when it is a JPEG, which no reading reduces; under the default
-// budget it is neither.
+// pixels is drawn reduced when its samples are raw, Flate or those of a baseline
+// JPEG, and refuses the flattening when it is a JPEG of no rows, which no
+// reading reduces; under the default budget it is neither. A soft mask past the
+// budget is read reduced too, and its image drawn. The refusal of the reading at
+// full size does not end the flattening ([limits.Whole]): each is read again.
 func TestFlattenTransparency_ReportsTheImagesReduced(t *testing.T) {
 	t.Parallel()
 	gray := bytes.Repeat([]byte{0x80}, 100*100)
 	raw := fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length %d >>\nstream\n%s\nendstream", len(gray), gray)
+	grayImage := func(dict string, data []byte) string {
+		return streamObj("/Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 "+dict, data)
+	}
+	baseline := imagetest.JPEG(image.NewGray(image.Rect(0, 0, 100, 100)), imagetest.JPEGOptions{Components: 1})
 	jpeg := "<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Length 4 >>\nstream\n\xff\xd8\xff\xd9\nendstream"
 	for _, tc := range []struct {
 		name    string
-		image   string
+		object  string
 		lim     models.Limits
 		reduced int
 		refused bool
 	}{
 		{"a raw image past the budget", raw, models.Limits{MaxImagePixels: 2500}, 1, false},
-		{"a JPEG past the budget", jpeg, models.Limits{MaxImagePixels: 2500}, 0, true},
+		{"a Flate image past the budget", grayImage("/Filter /FlateDecode", deflated(t, gray)), models.Limits{MaxImagePixels: 2500}, 1, false},
+		{"a Flate image with a predictor past the budget", grayImage("/Filter /FlateDecode /DecodeParms << /Predictor 2 /Columns 100 >>", deflated(t, gray)), models.Limits{MaxImagePixels: 2500}, 1, false},
+		{"a baseline JPEG past the budget", grayImage("/Filter /DCTDecode", baseline), models.Limits{MaxImagePixels: 2500}, 1, false},
+		{"a soft mask past the budget", streamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R", gray[:1]), models.Limits{MaxImagePixels: 2500}, 0, false},
+		{"a JPEG of no rows past the budget", jpeg, models.Limits{MaxImagePixels: 2500}, 0, true},
 		{"a raw image within the budget", raw, models.Limits{}, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,7 +52,8 @@ func TestFlattenTransparency_ReportsTheImagesReduced(t *testing.T) {
 				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
 				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ExtGState << /A << /ca 0.5 /CA 0.5 >> >> /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>",
 				"<< /Length 37 >>\nstream\n/A gs q 100 0 0 100 50 50 cm /Im Do Q\nendstream",
-				tc.image,
+				tc.object,
+				raw, // the soft mask of the image that names one
 			})
 			r, err := Open(ctx, bytes.NewReader(data), int64(len(data)), WithLimits(tc.lim))
 			if err != nil {

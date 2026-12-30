@@ -69,6 +69,11 @@ var contentPieces = map[string]contentPiece{
 		content: "BT /F 50 Tf 10 10 Td (A) Tj ET",
 		body:    "no font",
 	},
+	"ToUnicode CMap": {
+		page:    "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 5 0 R >> >>",
+		content: "BT /F 50 Tf 10 10 Td (A) Tj ET", text: true,
+		body: "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00500069006500630065> endbfchar",
+	},
 	"colour table": {
 		page: "/ColorSpace << /I [/Indexed /DeviceRGB 1 5 0 R] >>", content: "/I cs 1 scn 0 0 100 100 re f",
 		body: "abcdef",
