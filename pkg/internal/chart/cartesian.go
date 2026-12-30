@@ -1736,7 +1736,7 @@ func truncateLabel(s string, w, excess float64) string {
 		return s
 	}
 	avg := w / float64(len(r))
-	remove := int(math.Max(-1, excess/avg)) + 1
+	remove := numeric.ClampInt(excess/avg, -1, len(r)) + 1
 	if remove <= 0 {
 		return s
 	}

@@ -234,3 +234,16 @@ func TestRender_UpDownBarsOnADateAxis(t *testing.T) {
 		t.Errorf("a bar %v wide over a day of %v", a.Width, b.X-a.X)
 	}
 }
+
+// TestArc_IsBounded checks that an arc over an angle that is not finite is a
+// handful of curves, not one without end.
+func TestArc_IsBounded(t *testing.T) {
+	for _, end := range []float64{math.Inf(1), math.Inf(-1), math.NaN(), 1e300} {
+		if ops := arc(nil, 0, 0, 1, 0, end); len(ops) > maxArcPieces {
+			t.Errorf("an arc to %v of %d curves", end, len(ops))
+		}
+	}
+	if ops := arc(nil, 0, 0, 1, 0, 2*math.Pi); len(ops) != 4 {
+		t.Errorf("a circle of %d curves, want 4", len(ops))
+	}
+}

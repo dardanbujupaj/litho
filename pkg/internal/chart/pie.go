@@ -26,12 +26,16 @@ const (
 	maxHoleSize = 90
 )
 
+// maxArcPieces is the most cubics of an arc: those of two turns, twice what
+// a chart draws. Anti-DoS guard, not spec-mandated: an angle that is not
+// finite would ask for pieces without end.
+const maxArcPieces = 8
+
 // arc appends to ops the circular arc of centre (cx, cy) and radius r from
 // angle a0 to a1, in radians counter-clockwise from the x axis with y up,
-// as cubic Béziers of at most a quarter turn each.
+// as cubic Béziers of at most a quarter turn each up to maxArcPieces of them.
 func arc(ops []typeset.PathOp, cx, cy, r, a0, a1 float64) []typeset.PathOp {
-	n := int(math.Ceil(math.Abs(a1-a0) / (math.Pi / 2)))
-	n = max(n, 1)
+	n := numeric.ClampInt(math.Ceil(math.Abs(a1-a0)/(math.Pi/2)), 1, maxArcPieces)
 	step := (a1 - a0) / float64(n)
 	k := 4.0 / 3 * detmath.Tan(step/4)
 	at := func(a float64) typeset.Point {
