@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/matrix"
@@ -60,9 +61,15 @@ func staticBlock(a *box, cb cblock, y float64) {
 // line when content precedes it on the line, at its top otherwise (CSS
 // Position 3, 4.1).
 func (s *inlineState) staticLine(p *ifcPara, start, end int, l *lineBox) {
-	for _, a := range p.abs {
-		if s.placed[a.box] || (a.pos >= end && end < p.n) {
-			continue
+	abs := p.abs
+	if end < p.n {
+		abs = abs[:len(abs)-len(posFrom(abs, end))]
+	}
+	for _, a := range slices.Backward(abs) {
+		s.steps++
+		if s.placed[a.box] {
+			// The lines before placed it and the ones before it.
+			break
 		}
 		s.placed[a.box] = true
 		rtl := s.root.st.Direction == css.RTL

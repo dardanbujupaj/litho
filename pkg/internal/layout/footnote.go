@@ -668,14 +668,17 @@ func (e *engine) noteLine(p *ifcPara, start, end int, l *lineBox) {
 	if f == nil || !e.paginating() {
 		return
 	}
-	for _, o := range p.opens {
+	for _, o := range posFrom(p.opens, start) {
+		if o.pos > end {
+			break
+		}
 		call := o.box
 		if c, ok := e.cloneOf[call]; ok {
 			// The copy of a call on a first formatted line places the
 			// call's body.
 			call = c
 		}
-		if call.fnBody == nil || o.pos < start || o.pos >= end && (o.pos != end || end != p.n) {
+		if call.fnBody == nil || o.pos == end && (o.pos != end || end != p.n) {
 			continue
 		}
 		if e.cols != nil {

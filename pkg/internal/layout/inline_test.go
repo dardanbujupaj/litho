@@ -910,3 +910,33 @@ func TestAnchor_OnItsLinePage(t *testing.T) {
 		t.Errorf("anchor %+v, %v; want page 2", d, ok)
 	}
 }
+
+// TestInline_EachLineVisitsItsOwnFloatsAndPositionedBoxes places the floats
+// and the absolutely positioned boxes of a paragraph that anchors one of
+// each a character, laid out a character a line: each line visits its own,
+// whose place it sets.
+func TestInline_EachLineVisitsItsOwnFloatsAndPositionedBoxes(t *testing.T) {
+	const n = 4_000
+	e := newEngine(t.Context(), ahem(t), Options{Page: page(100, 100)}, px(100), px(100))
+	st := &css.Style{Width: css.Pts(1), Height: css.Pts(1)}
+	root := &box{st: st, kind: kindBlock}
+	p := &ifcPara{n: n}
+	for i := range n {
+		p.floats = append(p.floats, posBox{pos: i, box: &box{st: st, kind: kindBlock, parent: root, float: css.FloatLeft}})
+		p.abs = append(p.abs, posBox{pos: i, box: &box{st: st, kind: kindBlock, parent: root, abs: true}})
+	}
+	s := &inlineState{e: e, root: root, bc: &bfc{}, cb: cblock{w: 1}, placed: map[*box]bool{}}
+	for i := range n {
+		s.placeFloats(p, i, i, float64(i), nil, false)
+		s.staticLine(p, i, i+1, &lineBox{y: float64(i), h: 1})
+	}
+	if s.steps > 4*n {
+		t.Errorf("%d lines visited %d boxes, want at most %d", n, s.steps, 4*n)
+	}
+	if a := p.abs[n/2].box; a.sy != n/2 {
+		t.Errorf("the positioned box of line %d is at %v", n/2, a.sy)
+	}
+	if len(s.placed) != 2*n {
+		t.Errorf("%d boxes placed, want %d", len(s.placed), 2*n)
+	}
+}

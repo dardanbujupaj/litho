@@ -797,8 +797,9 @@ type inlineState struct {
 	// column's trim-end lets hang past the column's end
 	// ([inlineState.columnTrim]).
 	under float64
-	// steps counts the inline boxes the lines visit to anchor the empty
-	// ones: the work a paragraph's lines cost, which tests bound.
+	// steps counts the boxes the lines visit of those anchored in their
+	// paragraph: the inline boxes that open there, its floats and its
+	// absolutely positioned boxes.
 	steps int
 	// placed holds the floats already placed.
 	placed map[*box]bool
@@ -1510,13 +1511,13 @@ func (e *engine) flowLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor float6
 				// A paragraph that starts with an initial letter goes below
 				// the initial letters before it (CSS Inline 3, 4.9.2).
 				top = max(top, bc.clearInitial())
-				for _, f := range lp.floats {
+				for _, f := range posFrom(lp.floats, pos) {
 					// The floats before the letter in the source are placed
 					// first, as their line would place them.
 					if f.box == letter {
 						break
 					}
-					if f.pos == pos && !s.placed[f.box] {
+					if !s.placed[f.box] {
 						s.placed[f.box] = true
 						e.layoutFloat(f.box, cb, bc, top)
 					}
@@ -1695,8 +1696,11 @@ func letterBlock(b *box, cb cblock, indent float64) cblock {
 // initialLetterAt returns the initial letter anchored at character pos
 // of p, nil for none.
 func initialLetterAt(p *ifcPara, pos int) *box {
-	for _, f := range p.floats {
-		if f.pos == pos && f.box.initial {
+	for _, f := range posFrom(p.floats, pos) {
+		if f.pos != pos {
+			break
+		}
+		if f.box.initial {
 			return f.box
 		}
 	}
@@ -2066,8 +2070,12 @@ func (s *inlineState) cutSlack(l *lineBox, top float64) {
 // [from, to] at or below top, recording them in mc when margins are
 // pending.
 func (s *inlineState) placeFloats(p *ifcPara, from, to int, top float64, mc *marginState, pending bool) {
-	for _, f := range p.floats {
-		if f.pos < from || f.pos > to || s.placed[f.box] {
+	for _, f := range posFrom(p.floats, from) {
+		if f.pos > to {
+			break
+		}
+		s.steps++
+		if s.placed[f.box] {
 			continue
 		}
 		s.placed[f.box] = true
@@ -2103,9 +2111,13 @@ func (s *inlineState) placeFloats(p *ifcPara, from, to int, top float64, mc *mar
 //     floats two empty grids from the middle of a full line.
 func (s *inlineState) placeFloatsBeside(p *ifcPara, start, end int, l *lineBox, top float64) bool {
 	refit := false
-	for _, f := range p.floats {
+	for _, f := range posFrom(p.floats, start+1) {
 		// A float at the paragraph's end belongs to its last line too.
-		if f.pos <= start || f.pos > end || f.pos == end && end < p.p.Len() || s.placed[f.box] {
+		if f.pos > end || f.pos == end && end < p.p.Len() {
+			break
+		}
+		s.steps++
+		if s.placed[f.box] {
 			continue
 		}
 		resolveEdges(f.box, s.cb.w)
@@ -2647,10 +2659,11 @@ func (s *inlineState) emptyStruts(p *ifcPara, start, end int) {
 	if end < p.p.Len() {
 		last = end - 1
 	}
-	// The collector appends p.opens in position order.
-	i, _ := slices.BinarySearchFunc(p.opens, start, func(o posBox, pos int) int { return o.pos - pos })
-	for ; i < len(p.opens) && p.opens[i].pos <= last; i++ {
-		s.vboxOf(p.opens[i].box)
+	for _, o := range posFrom(p.opens, start) {
+		if o.pos > last {
+			break
+		}
+		s.vboxOf(o.box)
 	}
 }
 
@@ -3262,10 +3275,10 @@ func (s *inlineState) anchor(b *box, x, y float64) {
 // by position, so a paragraph of many lines and boxes costs each line the
 // boxes it holds, not every box of the paragraph.
 func (s *inlineState) recordEmptyAnchors(p *ifcPara, start, end int, l *lineBox) {
-	// The collector appends p.opens in position order.
-	i, _ := slices.BinarySearchFunc(p.opens, start, func(o posBox, pos int) int { return o.pos - pos })
-	for ; i < len(p.opens) && p.opens[i].pos <= end; i++ {
-		o := p.opens[i]
+	for _, o := range posFrom(p.opens, start) {
+		if o.pos > end {
+			break
+		}
 		b := o.box
 		s.steps++
 		if b.id == "" && b.st.Position == css.Static || b.anchorSet || o.pos == end && end < p.n {
