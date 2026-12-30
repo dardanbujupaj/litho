@@ -82,6 +82,7 @@ var forkFields = map[string]string{
 	"promotedDone":            "copied",
 	"undefinedRefs":           "shared",
 	"docParts":                "fresh",
+	"visibility":              "fresh",
 }
 
 // TestForkDecidesEveryField pins that [forkFields] names every field of

@@ -267,6 +267,10 @@ type Document struct {
 	// never modified once stored. Nil before.
 	docParts atomic.Pointer[map[int]*docPart]
 
+	// visibility keeps the state of the membership dictionaries and of the
+	// visibility expressions evaluated.
+	visibility visibilityStates
+
 	// promotedDone records that [Document.PromoteDirectKids] ran to the end,
 	// so a later call returns at once.
 	promotedDone atomic.Bool
@@ -1543,13 +1547,12 @@ func (d *Document) IsLinearized() bool {
 }
 
 // ClearCaches releases the object, object stream, font, CMap, font program,
-// colour transform, form content, text visibility and document part caches, and
-// the sorted
-// snapshot of the cross-reference index ([Document.OpenedXRefEntries]), to free
-// memory. Caches are transparently rebuilt on the next access. The records of
-// format violations and integer overflows are dropped with them, since
-// re-parsing an object is what records them again (see
-// [Document.ResetFormatViolations]).
+// colour transform, form content, text visibility,
+// optional content state and document part caches, and the sorted snapshot of
+// the cross-reference index ([Document.OpenedXRefEntries]), to free memory.
+// Caches are transparently rebuilt on the next access. The records of format
+// violations and integer overflows are dropped with them, since re-parsing an
+// object is what records them again (see [Document.ResetFormatViolations]).
 //
 // ClearCaches must not be called concurrently with other [Document] methods.
 func (d *Document) ClearCaches() {
@@ -1577,6 +1580,7 @@ func (d *Document) ClearCaches() {
 	d.openedEntries = nil
 	d.mu.Unlock()
 	d.docParts.Store(nil)
+	d.visibility = visibilityStates{}
 }
 
 // CachedFontProgram returns the decoded font program for the given FontFile

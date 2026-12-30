@@ -4,17 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 )
-
-// maxVisibilityExpressionDepth caps the nesting of an optional content
-// membership dictionary's /VE that [OCVisible] evaluates. Anti-DoS guard, not
-// spec-mandated: ISO 32000-1, 8.11.2.2 sets no bound on the nesting, and a
-// file controls it, while each level costs a Go stack frame. Real
-// expressions nest a few levels; past 64 the expression is read as malformed
-// and the dictionary falls back to its /OCGs and /P.
-const maxVisibilityExpressionDepth = 64
 
 // OCVisible reports whether optional content oc, the value of an /OC entry
 // or of a /Properties entry that marked content tags /OC, is shown under the
@@ -46,7 +39,7 @@ func OCVisible(ctx context.Context, doc *Document, oc ast.PdfObject) bool {
 	case "OCG":
 		return groupVisible(oc, doc.OCConfig)
 	case "OCMD":
-		return membershipVisible(ctx, doc, dict)
+		return doc.visibility.membership(ctx, doc, oc, dict)
 	}
 	return true
 }
@@ -103,9 +96,39 @@ func groupVisible(oc ast.PdfObject, cfg *OCConfig) bool {
 	return cfg.BaseState != "OFF"
 }
 
+// visibilityStates keeps the state of each membership dictionary and of each
+// visibility expression a document writes as an object of its own, by object
+// number: every form XObject and annotation of a file can name the same one, as
+// long as they are many. The zero value is ready, and it is safe for concurrent
+// use.
+type visibilityStates struct {
+	mu          sync.Mutex
+	members     map[int]bool
+	expressions map[int]veValue
+}
+
+// membership is [membershipVisible] of dict, which oc names or is.
+func (s *visibilityStates) membership(ctx context.Context, doc *Document, oc ast.PdfObject, dict ast.PdfDict) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.members == nil {
+		s.members, s.expressions = make(map[int]bool), make(map[int]veValue)
+	}
+	ref, isRef := oc.(ast.PdfIndirectRef)
+	if visible, known := s.members[ref.ObjectNum]; isRef && known {
+		return visible
+	}
+	visible := membershipVisible(ctx, doc, dict)
+	if isRef && ctx.Err() == nil {
+		s.members[ref.ObjectNum] = visible
+	}
+	return visible
+}
+
 // membershipVisible evaluates the optional content membership dictionary
 // dict (ISO 32000-1, 8.11.2.2, Table 99). /VE, when present and valid, takes
-// precedence over /OCGs and /P.
+// precedence over /OCGs and /P. The caller holds the lock of
+// [Document.visibility].
 //
 // # Corpus evidence
 //
@@ -121,8 +144,8 @@ func groupVisible(oc ast.PdfObject, cfg *OCConfig) bool {
 //     from poppler 26.09.0 to matching it by the render cell's bars.
 func membershipVisible(ctx context.Context, doc *Document, dict ast.PdfDict) bool {
 	if ve, ok := dict["VE"]; ok {
-		ev := veEvaluator{ctx: ctx, doc: doc, done: make(map[int]bool), open: make(map[int]bool)}
-		if visible, valid := ev.eval(ve, 0); valid {
+		ev := veEvaluator{ctx: ctx, doc: doc, done: doc.visibility.expressions, open: make(map[int]bool)}
+		if visible, valid := ev.eval(ve); valid {
 			return visible
 		}
 	}
@@ -183,6 +206,20 @@ func groupState(ctx context.Context, doc *Document, obj ast.PdfObject) (bool, bo
 	return groupVisible(obj, doc.OCConfig), true
 }
 
+// veExpression is a visibility expression being evaluated: its operator, the
+// operands left to evaluate, the value of those before them, and the object
+// number of the array, 0 when it is written directly in another.
+type veExpression struct {
+	op       ast.PdfName
+	operands ast.PdfArray
+	value    bool
+	num      int
+}
+
+// veValue is the value of a visibility expression, valid false when it is
+// malformed.
+type veValue struct{ value, valid bool }
+
 // veEvaluator evaluates a visibility expression (ISO 32000-1, 8.11.2.2,
 // Table 99, /VE): an array whose first element is /And, /Or or /Not and
 // whose operands are optional content groups or expressions. An expression
@@ -194,80 +231,115 @@ type veEvaluator struct {
 	// evaluator, which does not outlive it.
 	ctx  context.Context
 	doc  *Document
-	done map[int]bool
+	done map[int]veValue
 	open map[int]bool
 }
 
-// eval returns the value of the expression or operand obj, and false as its
-// second result when obj is malformed.
-func (e *veEvaluator) eval(obj ast.PdfObject, depth int) (bool, bool) {
-	if depth > maxVisibilityExpressionDepth || e.ctx.Err() != nil {
-		return false, false
+// eval returns the value of the expression obj, and false as its second result
+// when it, or an operand at any depth of it, is malformed. The expressions
+// around the one being read are kept in a slice rather than on the goroutine
+// stack: the file sets how deep they nest.
+func (e *veEvaluator) eval(obj ast.PdfObject) (bool, bool) {
+	var around []veExpression
+	for {
+		value, inner, valid := e.operand(obj)
+		if !valid {
+			// The expressions around a malformed one are malformed with it.
+			if e.ctx.Err() == nil {
+				for _, x := range around {
+					e.keep(x.num, veValue{})
+				}
+			}
+			return false, false
+		}
+		if inner.op != "" {
+			around = append(around, inner)
+		}
+		for {
+			if len(around) == 0 {
+				return value, true
+			}
+			top := &around[len(around)-1]
+			if inner.op == "" {
+				top.take(value)
+			}
+			inner.op = ""
+			if len(top.operands) > 0 {
+				obj, top.operands = top.operands[0], top.operands[1:]
+				break
+			}
+			value = top.value
+			delete(e.open, top.num)
+			e.keep(top.num, veValue{value, true})
+			around = around[:len(around)-1]
+		}
+	}
+}
+
+// keep records the value of the expression num, 0 for one that is no object of
+// its own.
+func (e *veEvaluator) keep(num int, v veValue) {
+	if num != 0 {
+		e.done[num] = v
+	}
+}
+
+// take combines the value of the next operand of x with those before it.
+func (x *veExpression) take(value bool) {
+	switch x.op {
+	case "Not":
+		x.value = !value
+	case "And":
+		x.value = x.value && value
+	case "Or":
+		x.value = x.value || value
+	}
+}
+
+// operand returns the value of the expression or operand obj when it is a
+// group or an expression evaluated before, and otherwise the expression to
+// evaluate. valid is false when obj is malformed.
+func (e *veEvaluator) operand(obj ast.PdfObject) (value bool, inner veExpression, valid bool) {
+	if e.ctx.Err() != nil {
+		return false, inner, false
 	}
 	ref, isRef := obj.(ast.PdfIndirectRef)
 	if isRef {
 		if v, ok := e.done[ref.ObjectNum]; ok {
-			return v, true
+			return v.value, inner, v.valid
 		}
 		if e.open[ref.ObjectNum] {
-			return false, false
+			return false, inner, false
 		}
 	}
 	resolved, err := ResolveObject(e.ctx, e.doc, obj)
 	if err != nil {
 		e.doc.Logger.Debug("resolving visibility expression", slog.Any("err", err))
-		return false, false
+		return false, inner, false
 	}
-	switch v := resolved.(type) {
-	case ast.PdfDict:
-		return groupState(e.ctx, e.doc, obj)
-	case ast.PdfArray:
-		if isRef {
-			e.open[ref.ObjectNum] = true
-		}
-		value, valid := e.expression(v, depth)
-		if isRef {
-			delete(e.open, ref.ObjectNum)
-			if valid {
-				e.done[ref.ObjectNum] = value
-			}
-		}
-		return value, valid
+	if _, isDict := resolved.(ast.PdfDict); isDict {
+		value, valid = groupState(e.ctx, e.doc, obj)
+		return value, inner, valid
 	}
-	return false, false
-}
-
-// expression evaluates the array arr, [op operand ...].
-func (e *veEvaluator) expression(arr ast.PdfArray, depth int) (bool, bool) {
+	arr, _ := resolved.(ast.PdfArray)
 	if len(arr) < 2 {
-		return false, false
+		return false, inner, false
 	}
 	op, err := ResolveName(e.ctx, e.doc, arr[0])
 	if err != nil {
 		e.doc.Logger.Debug("resolving visibility expression operator", slog.Any("err", err))
 	}
-	operands := arr[1:]
 	switch op {
 	case "Not":
-		if len(operands) != 1 {
-			return false, false
+		if len(arr) != 2 {
+			return false, inner, false
 		}
-		v, ok := e.eval(operands[0], depth+1)
-		return !v, ok
 	case "And", "Or":
-		result := op == "And"
-		for _, operand := range operands {
-			v, ok := e.eval(operand, depth+1)
-			if !ok {
-				return false, false
-			}
-			if op == "And" {
-				result = result && v
-			} else {
-				result = result || v
-			}
-		}
-		return result, true
+	default:
+		return false, inner, false
 	}
-	return false, false
+	if isRef {
+		e.open[ref.ObjectNum] = true
+	}
+	return false, veExpression{op: op, operands: arr[1:], value: op == "And", num: ref.ObjectNum}, true
 }
