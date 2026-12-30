@@ -72,6 +72,27 @@ func newHuffman(counts [16]byte, values []byte) (*huffman, error) {
 	return h, nil
 }
 
+// nextTable reads the first table of the body b of a DHT segment (T.81,
+// B.2.4.2), whose class, 0 for DC and 1 for AC, has slots tables. It returns
+// the class, the slot, the table, which keeps the values in b, and the rest of
+// b.
+func nextTable(b []byte, slots int) (class, slot int, h *huffman, rest []byte, err error) {
+	if len(b) < 17 {
+		return 0, 0, nil, nil, fmt.Errorf("%w: Huffman table of %d bytes", ErrMalformed, len(b))
+	}
+	class, slot = int(b[0]>>4), int(b[0]&15)
+	counts := [16]byte(b[1:17])
+	total := 0
+	for _, c := range counts {
+		total += int(c)
+	}
+	if class > 1 || slot >= slots || len(b) < 17+total {
+		return 0, 0, nil, nil, fmt.Errorf("%w: Huffman table %d/%d", ErrMalformed, class, slot)
+	}
+	h, err = newHuffman(counts, b[17:17+total])
+	return class, slot, h, b[17+total:], err
+}
+
 // next returns the value of the code that acc starts with, a reader's n bits
 // read ahead with zeros below them, and the code's length, or a length of 0
 // when the code is longer than n or than lookBits, or there is none.

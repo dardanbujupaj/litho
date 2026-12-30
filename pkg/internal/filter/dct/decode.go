@@ -422,29 +422,20 @@ func (d *decoder) quantTables(b []byte) error {
 	return nil
 }
 
-// huffmanTables reads a DHT segment (T.81, B.2.4.2).
+// huffmanTables reads a DHT segment (T.81, B.2.4.2), passing over bytes too
+// few for a table at its end.
 func (d *decoder) huffmanTables(b []byte) error {
 	for len(b) >= 17 {
-		tc, th := b[0]>>4, int(b[0]&15)
-		var counts [16]byte
-		copy(counts[:], b[1:17])
-		total := 0
-		for _, c := range counts {
-			total += int(c)
-		}
-		if tc > 1 || th > 3 || len(b) < 17+total {
-			return fmt.Errorf("%w: Huffman table %d/%d", ErrMalformed, tc, th)
-		}
-		h, err := newHuffman(counts, b[17:17+total])
+		class, slot, h, rest, err := nextTable(b, len(d.dc))
 		if err != nil {
 			return err
 		}
-		if tc == 0 {
-			d.dc[th] = h
+		if class == 0 {
+			d.dc[slot] = h
 		} else {
-			d.ac[th] = h
+			d.ac[slot] = h
 		}
-		b = b[17+total:]
+		b = rest
 	}
 	return nil
 }
