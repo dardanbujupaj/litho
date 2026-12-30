@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -334,5 +335,59 @@ func TestSetCachedFormContent_FollowsTheStreamBudget(t *testing.T) {
 	def.SetCachedFormContent(1, variant, "f1", bound+1)
 	if got := cached(def, 1); len(got) != 1 {
 		t.Errorf("the default budget did not cache %d bytes of content", bound+1)
+	}
+}
+
+// TestCMapCache_BoundedByTheStreamBudget holds the parsed CMaps a document keeps
+// to [limits.MaxCMapCacheBytes] of its budgets: one past the bound is not
+// kept, the one that would pass it empties the cache first, and a fork reads
+// none of them.
+func TestCMapCache_BoundedByTheStreamBudget(t *testing.T) {
+	t.Parallel()
+
+	data := limitsDocBytes(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [] /Count 0 >>",
+	)
+	const bound, variant = 100, CMapVariantText
+	doc, err := NewDocument(context.Background(), bytes.NewReader(data), int64(len(data)), nil,
+		WithLimits(models.Limits{MaxStreamBytes: 4 * bound}))
+	if err != nil {
+		t.Fatalf("NewDocument: %v", err)
+	}
+	held := func(d *Document) []int {
+		var nums []int
+		for n := 1; n <= 4; n++ {
+			if _, ok := d.CachedCMap(n, variant); ok {
+				nums = append(nums, n)
+			}
+		}
+		return nums
+	}
+
+	for _, step := range []struct {
+		objNum int
+		size   int64
+		want   []int
+	}{
+		{1, bound + 1, nil},
+		{2, bound - 1, []int{2}},
+		{3, 1, []int{2, 3}},
+		{4, 1, []int{4}},
+	} {
+		doc.SetCachedCMap(step.objNum, variant, "cmap", step.size)
+		if got := held(doc); !slices.Equal(got, step.want) {
+			t.Errorf("after storing CMap %d of %d bytes: cache holds %v, want %v", step.objNum, step.size, got, step.want)
+		}
+	}
+	if _, ok := doc.CachedCMap(4, CMapVariantValidation); ok {
+		t.Error("the validation variant of CMap 4 read the one text extraction stored")
+	}
+	if got := held(doc.Fork()); got != nil {
+		t.Errorf("a fork holds the CMaps %v of its parent, want none", got)
+	}
+	doc.ClearCaches()
+	if got := held(doc); got != nil {
+		t.Errorf("ClearCaches left the CMaps %v cached", got)
 	}
 }

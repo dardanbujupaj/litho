@@ -667,6 +667,28 @@ func MaxFormCacheBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/formCacheShare, 1)
 }
 
+// cmapCacheShare divides the stream budget into the CMap cache bound:
+// [MaxCMapCacheBytes] is MaxStreamBytes over it. That function says why the
+// cache gets a quarter.
+const cmapCacheShare = 4
+
+// MaxCMapCacheBytes returns the bound on the parsed /ToUnicode CMaps a document
+// keeps cached, counted in the bytes their mappings retain: a quarter of
+// MaxStreamBytes and never below 1, so 64 MiB under the default budget. It is
+// an anti-DoS guard, not spec-mandated: a CMap (ISO 32000-1, 9.10.3) of a few
+// bytes maps up to 65536 codes, so a crafted file can hold many small streams
+// that parse to megabytes each, and the cache empties rather than grows
+// without bound. A CMap larger than the bound is not cached and is parsed
+// again at each use, which costs time, never a wrong answer.
+//
+// It moves with MaxStreamBytes, which bounds each program a CMap is parsed
+// from, and takes a quarter of it, as the form content cache does. A CMap
+// mapping every two-byte code to one character counts about 5 MB, so the
+// default holds several of the largest and thousands of ordinary ones.
+func MaxCMapCacheBytes(l models.Limits) int64 {
+	return max(WithDefaults(l).MaxStreamBytes/cmapCacheShare, 1)
+}
+
 // shadingCacheShare divides the stream budget into the compiled shading cache
 // bound: [MaxShadingCacheBytes] is MaxStreamBytes over it. That function says
 // why the cache gets a quarter.

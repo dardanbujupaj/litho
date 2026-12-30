@@ -29,6 +29,7 @@ var forkFields = map[string]string{
 	"objectCache":             "fresh",
 	"fontCache":               "fresh",
 	"cmapCache":               "fresh",
+	"cmapCacheBytes":          "fresh",
 	"objStmCache":             "fresh",
 	"objStmCacheBytes":        "fresh",
 	"resident":                "fresh",

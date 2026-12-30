@@ -884,7 +884,7 @@ func ResolveToUnicode(ctx context.Context, doc *document.Document, fontDict ast.
 	if !isRef {
 		return parseToUnicode(ctx, doc, tuObj)
 	}
-	if cached, hit := doc.CachedCMap(ref.ObjectNum); hit {
+	if cached, hit := doc.CachedCMap(ref.ObjectNum, document.CMapVariantText); hit {
 		if c, ok := cached.(*cmap.CMap); ok {
 			return c
 		}
@@ -899,7 +899,7 @@ func ResolveToUnicode(ctx context.Context, doc *document.Document, fontDict ast.
 func parseAndCacheToUnicode(ctx context.Context, doc *document.Document, tuObj ast.PdfObject, objNum int) *cmap.CMap {
 	c := parseToUnicode(ctx, doc, tuObj)
 	if c != nil && ctx.Err() == nil {
-		doc.SetCachedCMap(objNum, c)
+		doc.SetCachedCMap(objNum, document.CMapVariantText, c, c.RetainedBytes())
 	}
 	return c
 }

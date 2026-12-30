@@ -555,20 +555,13 @@ func applyTJKerning(machine *graphics.Machine, currentFont *Font, numVal float64
 	state.Text.Tm[5] += float64(adjustment * state.Text.Tm[1])
 }
 
-// Variants of a form's parsed content in the document's form cache (see
-// [document.Document.CachedFormContent]): text extraction reads forms with
-// [content.SplitGluedOperators], whole or not as the context says.
-const (
-	formOpsVariantText = iota
-	formOpsVariantTextWhole
-)
-
-// formOpsVariant returns the variant a parse under ctx is.
+// formOpsVariant returns the variant of the document's form cache a parse under
+// ctx is.
 func formOpsVariant(ctx context.Context) int {
 	if content.ReadsWholeStreams(ctx) {
-		return formOpsVariantTextWhole
+		return document.FormVariantTextWhole
 	}
-	return formOpsVariantText
+	return document.FormVariantText
 }
 
 // parsedForm is the parsed content of a form XObject.

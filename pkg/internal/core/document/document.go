@@ -62,7 +62,8 @@ type Document struct {
 	xrefEntries      map[int]xref.XRefEntry // cross-reference entries by object number, see [Document.XRefEntries]
 	objectCache      objectCache            // parsed objects by object number, at most maxCacheSize
 	fontCache        map[int]any
-	cmapCache        map[int]any         // parsed CMap by ToUnicode stream object number
+	cmapCache        map[[2]int]any      // parsed CMap by ToUnicode stream object number and parse variant
+	cmapCacheBytes   int64               // bytes retained by cmapCache, bounded by limits.MaxCMapCacheBytes
 	objStmCache      map[int]*objStmData // parsed object streams by ObjStm object number
 	resident         *limits.Resident    // what a memory pool counts the document for, nil without one, see [Document.CountIn]
 	keptValues       atomic.Int64        // the part of resident that is no stream's data
@@ -1205,7 +1206,6 @@ func newDocument(ctx context.Context, r io.ReaderAt, size int64, logger *slog.Lo
 		size:         size,
 		xrefEntries:  make(map[int]xref.XRefEntry),
 		fontCache:    make(map[int]any),
-		cmapCache:    make(map[int]any),
 		maxCacheSize: lim.MaxCachedObjects,
 		limits:       lim,
 		Filters:      filter.NewDecoder(nil, lim),
@@ -1570,7 +1570,8 @@ func (d *Document) ClearCaches() {
 	d.mu.Lock()
 	d.objectCache = objectCache{}
 	d.fontCache = make(map[int]any)
-	d.cmapCache = make(map[int]any)
+	d.cmapCache = nil
+	d.cmapCacheBytes = 0
 	d.objStmCache = nil
 	d.objStmCacheBytes = 0
 	if d.resident != nil {
@@ -1675,6 +1676,19 @@ func (d *Document) SetCachedColorTransform(objNum, intent int, t any, size int) 
 	d.colorCacheBytes += size
 }
 
+// Parse variants of the form cache ([Document.CachedFormContent]). The readers
+// of a form split its tokens, bound it and report a damaged one differently,
+// and each keeps what it read under its own number. A variant named Whole
+// holds what the reader takes from streams it must decode in full.
+const (
+	FormVariantText = iota
+	FormVariantTextWhole
+	FormVariantValidation
+	FormVariantValidationWhole
+	FormVariantColors
+	FormVariantColorsWhole
+)
+
 // CachedFormContent returns the parsed content cached for the form XObject
 // with the given object number, parsed as variant names.
 //
@@ -1776,22 +1790,49 @@ func (d *Document) SetCachedTextVisibility(pageObjNum int, v any, size int64) {
 	d.textVisBytes += size
 }
 
-// CachedCMap returns a previously cached parsed CMap for the given stream
-// object number. Returns nil, false if not cached.
-func (d *Document) CachedCMap(objNum int) (any, bool) {
+// Parse variants of the CMap cache ([Document.CachedCMap]). Text extraction
+// merges the base CMap a program builds on into it, parses under the document's
+// budgets and keeps no empty mapping; validation judges the program as it
+// stands.
+const (
+	CMapVariantText = iota
+	CMapVariantValidation
+)
+
+// CachedCMap returns the CMap cached for the stream with the given object
+// number, parsed as variant names.
+//
+// The value is shared by every caller, so callers must treat it as read-only.
+func (d *Document) CachedCMap(objNum, variant int) (any, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	c, ok := d.cmapCache[objNum]
+	c, ok := d.cmapCache[[2]int{objNum, variant}]
 	return c, ok
 }
 
-// SetCachedCMap stores a parsed CMap keyed by its stream object number.
-func (d *Document) SetCachedCMap(objNum int, cm any) {
+// SetCachedCMap stores the CMap parsed from the stream with the given object
+// number, parsed as variant names and retaining size bytes, bounding the total
+// at [limits.MaxCMapCacheBytes] of the document's budgets with an evict-all
+// policy. The variant is the caller's: two readers that take one program
+// differently store under distinct variants. A CMap larger than the bound is
+// not cached, so it cannot force repeated evictions.
+func (d *Document) SetCachedCMap(objNum, variant int, c any, size int64) {
+	limit := limits.MaxCMapCacheBytes(d.Limits())
+	if size > limit {
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.cmapCache[objNum]; !ok {
-		d.cmapCache[objNum] = cm
+	key := [2]int{objNum, variant}
+	if _, ok := d.cmapCache[key]; ok {
+		return
 	}
+	if d.cmapCache == nil || d.cmapCacheBytes+size > limit {
+		d.cmapCache = make(map[[2]int]any)
+		d.cmapCacheBytes = 0
+	}
+	d.cmapCache[key] = c
+	d.cmapCacheBytes += size
 }
 
 // CachedFont returns a previously cached font for the given object number.

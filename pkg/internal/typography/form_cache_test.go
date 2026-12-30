@@ -59,10 +59,10 @@ func TestFormContentCache(t *testing.T) {
 	if got := formCacheText(ctx, t, doc, nil); got != "Z" {
 		t.Fatalf("first extraction = %q, want %q", got, "Z")
 	}
-	if _, ok := doc.CachedFormContent(7, formOpsVariantText); !ok {
+	if _, ok := doc.CachedFormContent(7, document.FormVariantText); !ok {
 		t.Fatalf("form 7 was not cached by the first extraction")
 	}
-	if _, ok := doc.CachedFormContent(7, formOpsVariantTextWhole); ok {
+	if _, ok := doc.CachedFormContent(7, document.FormVariantTextWhole); ok {
 		t.Errorf("a default extraction cached the whole-stream variant")
 	}
 	if got := formCacheText(ctx, t, doc, nil); got != "Z" {
@@ -72,7 +72,7 @@ func TestFormContentCache(t *testing.T) {
 	if got := formCacheText(content.WithWholeStreams(ctx), t, doc, nil); got != "Z" {
 		t.Errorf("whole-stream extraction = %q, want %q", got, "Z")
 	}
-	if _, ok := doc.CachedFormContent(7, formOpsVariantTextWhole); !ok {
+	if _, ok := doc.CachedFormContent(7, document.FormVariantTextWhole); !ok {
 		t.Errorf("a whole-stream extraction did not cache its own variant")
 	}
 

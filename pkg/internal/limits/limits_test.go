@@ -75,12 +75,9 @@ func TestScaleImageCap_MovesWithTheBudget(t *testing.T) {
 
 // TestDerivedBounds_FollowTheStreamBudget pins the page content bound, the
 // object-stream cache bound, the font-program cache bound, the
-// colour-transform cache bound and the form content cache bound to the stream
-// budget: at the default budget each equals the constant it replaced, 64 MiB,
-// 256 MiB, 64 MiB and 64 MiB, the form content bound 64 MiB as the
-// colour-transform bound is, and a raised or lowered budget moves all five,
-// the page, font-program, colour-transform and form content bounds as a
-// quarter of it and never below 1.
+// colour-transform cache bound, the form content cache bound and the CMap cache
+// bound to the stream budget: the object-stream bound is the whole budget, and
+// each other bound is a quarter of it and never below 1.
 func TestDerivedBounds_FollowTheStreamBudget(t *testing.T) {
 	t.Parallel()
 
@@ -110,6 +107,9 @@ func TestDerivedBounds_FollowTheStreamBudget(t *testing.T) {
 		}
 		if got := limits.MaxFormCacheBytes(tc.l); got != tc.colorCache {
 			t.Errorf("%s: MaxFormCacheBytes() = %d, want %d", tc.name, got, tc.colorCache)
+		}
+		if got := limits.MaxCMapCacheBytes(tc.l); got != tc.colorCache {
+			t.Errorf("%s: MaxCMapCacheBytes() = %d, want %d", tc.name, got, tc.colorCache)
 		}
 	}
 }

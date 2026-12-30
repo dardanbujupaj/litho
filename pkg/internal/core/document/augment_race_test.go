@@ -53,7 +53,6 @@ func TestResolve_ConcurrentAugmentation_NoRace(t *testing.T) {
 			Trailer: ast.PdfDict{"Size": ast.PdfInt(5), "Root": ast.PdfIndirectRef{ObjectNum: 1}},
 		},
 		fontCache: make(map[int]any),
-		cmapCache: make(map[int]any),
 		Logger:    slog.New(slog.DiscardHandler),
 	}
 
