@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // defaultMarkerWidth is the width of a line end whose style names a
@@ -152,19 +153,25 @@ func (b *builder) lineOf(c *odf.Element, g frameGeom) lineDrawing {
 // marker returns the outline of the line end named by draw:marker-<end>
 // at the point at, the line leaving the marker in the unit direction out
 // (pointing away from the line), and how far back along the line the
-// stroke stops; ok is false when the end has no marker.
+// stroke stops; ok is false when the end has no marker, or one that draws
+// nothing, which is reported.
 func (b *builder) marker(p odf.Props, end string, at, out typeset.Point) ([]typeset.PathOp, float64, bool) {
 	name := p.Get("draw:marker-" + end)
 	if name == "" {
 		return nil, 0, false
 	}
 	m := b.draws().Markers[name]
-	if m == nil || !(m.ViewBox[2] > 0) || !(m.ViewBox[3] > 0) {
+	var ops []typeset.PathOp
+	whole := false
+	if m != nil && m.ViewBox[2] > 0 && m.ViewBox[3] > 0 {
+		ops, whole = svg.PathData(m.D)
+	}
+	if len(ops) == 0 {
+		b.warn("line-marker", warn.PartMalformed, warn.Omitted, "a line end whose marker the document does not define, or that has no outline, is not drawn")
 		return nil, 0, false
 	}
-	ops, _ := svg.PathData(m.D)
-	if len(ops) == 0 {
-		return nil, 0, false
+	if !whole {
+		b.warn("line-marker", warn.PartMalformed, warn.Approximated, "a line end is drawn up to the first error in its marker's outline")
 	}
 	w, ok := odf.Length(p.Get("draw:marker-" + end + "-width"))
 	if !ok || !numeric.PositiveFinite(w) {

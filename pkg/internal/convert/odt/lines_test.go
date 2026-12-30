@@ -3,6 +3,7 @@ package odt
 import (
 	"encoding/xml"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -222,6 +223,36 @@ func TestRunThroughFromColumn(t *testing.T) {
 		}
 		if !near(left, tc.want*cm, 0.05) {
 			t.Errorf("%s: rectangle from x %.2f, want %.2f", tc.rel, left, tc.want*cm)
+		}
+	}
+}
+
+// A line end or a dash the line is drawn without is reported.
+func TestLineDrawing_Reported(t *testing.T) {
+	marker := func(name, d string) string {
+		return `<draw:marker draw:name="` + name + `" svg:viewBox="0 0 10 10" svg:d="` + d + `"/>`
+	}
+	style := func(name, props string) string {
+		return `<style:style style:name="` + name + `" style:family="graphic"><style:graphic-properties ` + props + `/></style:style>`
+	}
+	d := doc{
+		styles: marker("whole", "M5 0L10 10H0Z") + marker("part", "M5 0L10 10 x") + marker("empty", ""),
+		contentAuto: style("whole", `draw:marker-start="whole"`) + style("part", `draw:marker-start="part"`) +
+			style("empty", `draw:marker-end="empty"`) + style("gone", `draw:marker-end="gone"`),
+		body: `<text:p><draw:line text:anchor-type="as-char" svg:x1="0cm" svg:y1="0cm" svg:x2="3cm" svg:y2="0cm"/></text:p>`,
+	}
+	undrawn := "a line end whose marker the document does not define, or that has no outline, is not drawn"
+	for name, want := range map[string][]string{
+		"whole": nil,
+		"part":  {"a line end is drawn up to the first error in its marker's outline"},
+		"empty": {undrawn},
+		"gone":  {undrawn},
+	} {
+		b := newTestBuilder(t, d)
+		line := odfBody(b).Child(odf.NSText, "p").Child(odf.NSDraw, "line")
+		b.lineDrawing(line, b.graphicProps(name))
+		if got := warnedMessages(b); !slices.Equal(got, want) {
+			t.Errorf("%s: warnings %q, want %q", name, got, want)
 		}
 	}
 }
