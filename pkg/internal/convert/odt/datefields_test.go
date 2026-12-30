@@ -70,3 +70,22 @@ func TestAdjusted_TimePastDuration(t *testing.T) {
 		t.Errorf("-PT2000000H gives %v, want %v", got, want)
 	}
 }
+
+// TestConvert_DatesFarFromToday shows dates more than 292 years from 1899
+// as they are written, in a table cell and in a fixed field.
+func TestConvert_DatesFarFromToday(t *testing.T) {
+	t.Parallel()
+	auto := `<number:date-style style:name="N1"><number:year number:style="long"/><number:text>-</number:text><number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/></number:date-style>` +
+		`<style:style style:name="ce1" style:family="table-cell" style:data-style-name="N1"/>`
+	for _, date := range []string{"9999-12-31", "2500-01-01", "1500-01-01"} {
+		for name, body := range map[string]string{
+			"cell":  `<table:table><table:table-row><table:table-cell table:style-name="ce1" office:value-type="date" office:date-value="` + date + `"><text:p>saved</text:p></table:table-cell></table:table-row></table:table>`,
+			"field": `<text:p><text:date style:data-style-name="N1" text:fixed="true" text:date-value="` + date + `">saved</text:date></text:p>`,
+		} {
+			got := docText(convertDoc(t, doc{contentAuto: auto, body: body}.flat(), office.Options{}))
+			if got != date {
+				t.Errorf("%s of %s: %q", name, date, got)
+			}
+		}
+	}
+}

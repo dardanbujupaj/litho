@@ -273,10 +273,22 @@ func dateSerial(s string) (float64, bool) {
 	s = strings.TrimSuffix(strings.TrimSpace(s), "Z")
 	for _, l := range []string{"2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02"} {
 		if t, err := time.Parse(l, s); err == nil {
-			return t.Sub(nullDate).Hours() / 24, true
+			return daysSince(t), true
 		}
 	}
 	return 0, false
+}
+
+// daysSince returns the days from [nullDate] to t. It counts them from
+// the seconds: [time.Time.Sub] saturates past the 292 years a
+// time.Duration holds.
+func daysSince(t time.Time) float64 {
+	secs := t.Unix() - nullDate.Unix()
+	nanos := int64(t.Nanosecond())
+	if secs < 0 && nanos > 0 {
+		secs, nanos = secs+1, nanos-int64(time.Second)
+	}
+	return (float64(secs/3600) + float64(secs%3600*int64(time.Second)+nanos)/float64(time.Hour)) / 24
 }
 
 // valueParagraph returns the cell c with its paragraphs replaced by one
