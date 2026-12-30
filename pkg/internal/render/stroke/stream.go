@@ -506,10 +506,16 @@ func (d *drawing) lay(a, b geom.Point, smooth bool) {
 	d.u += l
 	t0, t1, ok := d.abreast(g, d.near, d.corners)
 	x, to := &d.dash, drawnDash{d}
-	if !d.laid || t0 > 0 || !ok {
+	lost := ok && x.lost(g.u+t1)
+	if !d.laid || t0 > 0 || !ok || lost {
 		d.flush(ButtCap)
 		d.run.pts = d.run.pts[:0]
 		if d.laid = false; !ok {
+			return
+		}
+		if lost {
+			// Where its dashes lie cannot be told: the line shows solid.
+			d.bar(a, b)
 			return
 		}
 		d.dasher.enter(x.at(g.u + t0))

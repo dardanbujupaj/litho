@@ -43,7 +43,9 @@ func newDashPattern(arr []float64, phase float64) (dashPattern, bool) {
 	lengths := append([]float64(nil), arr...)
 	if len(lengths)%2 == 1 {
 		lengths = append(lengths, arr...)
-		total *= 2
+		if total *= 2; !finite(total) {
+			return dashPattern{}, false
+		}
 	}
 	if !finite(phase) {
 		phase = 0
@@ -271,6 +273,15 @@ func (x *dashIndex) turns(u float64) (n, in float64) {
 	total := x.ends[len(x.ends)-1]
 	in = math.Mod(u, total)
 	return math.Round((u - in) / total), in
+}
+
+// lost reports whether the pattern is too short to be laid at length u of a
+// line: a float64 near u may be off by more than an element, and by the whole
+// pattern in one turn of it, so its dashes have no place, and laying them one
+// after the other may get nowhere.
+func (x *dashIndex) lost(u float64) bool {
+	spacing := math.Nextafter(u, math.Inf(1)) - u
+	return float64(spacing*float64(len(x.ends))) > x.ends[len(x.ends)-1]
 }
 
 // passed returns how many elements the pattern has passed at length u.
