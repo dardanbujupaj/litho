@@ -13,10 +13,38 @@ import (
 // last one winning.
 type VMLStyle map[string]string
 
-// maxVMLDeclarations caps the names read from one style attribute.
-// Anti-DoS guard, not spec-mandated: Part 4, 14.1.2.19 names some thirty
-// properties, so the names past the cap are none of them.
+// maxVMLDeclarations caps the names read from one style attribute that
+// [vmlProperties] does not hold. Anti-DoS guard, not spec-mandated: no
+// converter reads them, and a list of names a few bytes long would take
+// many times its size as a map.
 const maxVMLDeclarations = 256
+
+// vmlProperties are the properties of a style attribute that VML names
+// (Part 4, 14.1.2.19 style: a shape's, then a text box's, then a text
+// path's) and those Office writes beside them. They are read whatever stands
+// before them.
+var vmlProperties = map[string]bool{
+	"display": true, "flip": true, "height": true, "left": true,
+	"margin-bottom": true, "margin-left": true, "margin-right": true, "margin-top": true,
+	"mso-height-percent": true, "mso-height-relative": true, "mso-left-percent": true,
+	"mso-position-horizontal": true, "mso-position-horizontal-relative": true,
+	"mso-position-vertical": true, "mso-position-vertical-relative": true,
+	"mso-top-percent": true, "mso-width-percent": true, "mso-width-relative": true,
+	"mso-wrap-distance-bottom": true, "mso-wrap-distance-left": true,
+	"mso-wrap-distance-right": true, "mso-wrap-distance-top": true,
+	"mso-wrap-edited": true, "mso-wrap-style": true, "position": true, "rotation": true,
+	"top": true, "visibility": true, "width": true, "z-index": true,
+
+	"direction": true, "layout-flow": true, "mso-direction-alt": true,
+	"mso-fit-shape-to-text": true, "mso-fit-text-to-shape": true, "mso-layout-flow-alt": true,
+	"mso-next-textbox": true, "mso-rotate": true, "mso-text-scale": true, "v-text-anchor": true,
+
+	"font": true, "font-family": true, "font-size": true, "font-style": true,
+	"font-variant": true, "font-weight": true, "letter-spacing": true, "mso-text-shadow": true,
+	"text-decoration": true, "v-rotate-letters": true, "v-same-letter-heights": true,
+	"v-text-align": true, "v-text-kern": true, "v-text-reverse": true, "v-text-spacing": true,
+	"v-text-spacing-mode": true,
+}
 
 // ParseVMLStyle parses a VML style attribute ("position:absolute;
 // width:12pt", Part 4, 14.1.2.19).
@@ -28,7 +56,7 @@ func ParseVMLStyle(s string) VMLStyle {
 			continue
 		}
 		name = strings.ToLower(strings.TrimSpace(name))
-		if _, dup := st[name]; !dup && len(st) >= maxVMLDeclarations {
+		if _, dup := st[name]; !dup && len(st) >= maxVMLDeclarations && !vmlProperties[name] {
 			continue
 		}
 		st[name] = strings.TrimSpace(val)
