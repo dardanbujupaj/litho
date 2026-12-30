@@ -224,6 +224,10 @@ type revisions struct {
 //     view keeps every paragraph.
 //   - A table row inserted (17.13.5.17) or deleted (17.13.5.12) goes in
 //     the view that drops it.
+//   - A run of an equation (22.1.2.87 m:r) whose properties mark it deleted
+//     or inserted goes in the view that drops it, and so does a math object
+//     whose control character's do (22.1.2.23 ctrlPr) once no run is left
+//     in it.
 //   - The marked view draws an insertion's runs underlined and a
 //     deletion's struck through, in their author's colour.
 //
@@ -255,7 +259,16 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 	markChanged := false
 	for _, k := range el.Children {
 		if k.Space != w {
-			r.resolve(k, depth+1)
+			dropped := r.dropsMath(k)
+			if !dropped || !k.Is(ooxml.NSM, "r") {
+				r.resolve(k, depth+1)
+				// An object goes with the last of its runs.
+				dropped = dropped && k.Find(ooxml.NSM, "r") == nil
+			}
+			if dropped {
+				changed = true
+				continue
+			}
 			kids = append(kids, k)
 			continue
 		}
@@ -321,6 +334,28 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 	if changed {
 		el.Children = kids
 	}
+}
+
+// dropsMath reports a run of an equation that holds the revision mark the
+// view drops, or a math object whose control character's properties do: a
+// w:del for the accepted view, a w:ins for the rejected one. A run's mark
+// stands beside the text it covers, where that of other text holds it.
+func (r *revisions) dropsMath(e *ooxml.Element) bool {
+	if e.Space != ooxml.NSM {
+		return false
+	}
+	marks := e
+	if e.Local != "r" {
+		marks = e.Child(ooxml.NSM, e.Local+"Pr").Child(ooxml.NSM, "ctrlPr")
+	}
+	switch r.view {
+	case models.TrackedChangesAccepted:
+		return marks.Child(w, "del") != nil
+	case models.TrackedChangesRejected:
+		return marks.Child(w, "ins") != nil
+	case models.TrackedChangesMarked:
+	}
+	return false
 }
 
 // paragraphMark leaves in the run properties of p's mark a w:del when the
