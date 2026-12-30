@@ -141,7 +141,7 @@ func (r *reader) effectList(chain []*ooxml.Element, style *ooxml.Element, fc *fi
 		case "prstShdw":
 			near, far, ok := presetShadow(e, s, color)
 			if !ok {
-				r.warn(warn.ContentUnsupported, warn.Approximated, "the preset shadow "+attr(e, "prst")+" is not drawn")
+				r.warn(warn.ContentUnsupported, warn.Approximated, "the preset shadow "+warn.Shown(attr(e, "prst"))+" is not drawn")
 				break
 			}
 			s.Shadow, s.ShadowUnder = near, far
@@ -303,7 +303,7 @@ func (r *reader) textEffects(lst *ooxml.Element, sc scope) *css.OfficeEffects {
 				fx.InnerShadow = &css.OfficeShadow{Color: c, Blur: g.blur, Dist: g.dist, Dir: g.dir}
 			}
 		default:
-			r.warn(warn.ContentUnsupported, warn.Approximated, "the "+e.Local+" effect of text is not drawn")
+			r.warn(warn.ContentUnsupported, warn.Approximated, "the "+warn.Shown(e.Local)+" effect of text is not drawn")
 		}
 	}
 	if fx.Shadow == nil && fx.Glow == nil && fx.Reflection == nil && fx.InnerShadow == nil {
