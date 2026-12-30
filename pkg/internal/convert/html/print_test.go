@@ -244,6 +244,41 @@ func TestConvert_ShrinksWideContentToFit(t *testing.T) {
 	}
 }
 
+// TestConvert_ShrinksPagesOfSeveralSizes locks the scale of a document whose
+// named pages differ in size: the largest ratio of what a page holds to that
+// page's own area, for every page, and no shrink for the line break a source
+// leaves between two pages.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 156 prints these documents at 1, 1, 1 and 0.8.
+func TestConvert_ShrinksPagesOfSeveralSizes(t *testing.T) {
+	t.Parallel()
+	const (
+		head  = `<style>@page a { size: 600pt 800pt; margin: 0 } @page b { size: 300pt 400pt; margin: 0 } body { margin: 0 } div { break-after: page }</style><body>`
+		large = `<div style="page:a;width:600pt;height:800pt"></div>`
+		small = `<div style="page:b;width:300pt;height:400pt"></div>`
+	)
+	for _, tt := range []struct {
+		name, body string
+		a          float64
+	}{
+		{"together", large + small, 1},
+		{"a line break between", large + "\n" + small, 1},
+		{"line breaks, the small page first", small + "\n" + large + "\n" + small, 1},
+		{"wider than its own page", large + "\n" + `<div style="page:b;width:375pt;height:400pt"></div>`, 0.8},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			for i, pg := range conv(t, head+tt.body, Options{PreferCSSPageSize: true}).Pages {
+				if m := placementOf(pg); !near6(m.A, tt.a) || !near6(m.D, tt.a) {
+					t.Errorf("page %d: placement %+v, want a scale of %v", i+1, m, tt.a)
+				}
+			}
+		})
+	}
+}
+
 func TestConvert_OmitOutline(t *testing.T) {
 	t.Parallel()
 	if doc := conv(t, `<h1>A</h1><h2>B</h2>`, Options{OmitOutline: true}); len(doc.Outline) != 0 {

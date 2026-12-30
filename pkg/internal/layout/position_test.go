@@ -541,7 +541,7 @@ func TestTransform_OverflowAtThePaintedBox(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		h, want float64
-	}{{1, 9}, {0, 6}} {
+	}{{1, 9}, {0, 0}} {
 		res := run(t, doc(moved(tt.h)), page(6, 2))
 		if !near(res.ContentWidth, px(tt.want)) {
 			t.Errorf("height %v: content width %v, want %v", tt.h, res.ContentWidth, px(tt.want))

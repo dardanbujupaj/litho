@@ -839,12 +839,12 @@ type Result struct {
 	// ContentWidth is the right edge of the flow's scrollable overflow,
 	// in points from the left edge of the first page's area (CSS Overflow
 	// 3, 2.2): the border boxes and line contents of every box where its
-	// relative offsets and transforms put them, an empty border box
-	// moved by them adding nothing, those inside a box that clips its
-	// overflow left out, what a page of another width holds scaled to the
-	// first page's area width. It is at
-	// least zero and exceeds the area's width when content overflows its
-	// page, which a converter shrinks to fit as browsers print.
+	// relative offsets and transforms put them, a border box without area
+	// adding nothing unless content overflows it, those inside a box that
+	// clips its overflow left out, what a page of another width holds
+	// scaled to the first page's area width. It is at least zero and
+	// exceeds the area's width when content overflows its page, which a
+	// converter shrinks to fit as browsers print.
 	ContentWidth float64
 	// PositionChoices holds the position option each anchored box took,
 	// 0 for its base styles and i for the i-th entry of its
