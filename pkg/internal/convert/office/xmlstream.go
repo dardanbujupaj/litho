@@ -44,6 +44,11 @@ type TokenReader struct {
 	// since counts the bytes of the token being read, and room those
 	// charged for: held bytes of the budget, and freeTokenBytes.
 	since, room, held int64
+	// win is what r has buffered and the decoder may take before the
+	// budget is asked again: ReadByte returns win[next:] without a call
+	// into r, which still holds the next bytes returned.
+	win  []byte
+	next int
 	// sniffed marks the byte order mark looked for, on the first read.
 	sniffed bool
 }
@@ -90,19 +95,42 @@ func (t *TokenReader) sniff() {
 // ReadByte returns the next byte, failing with the memory budget's error
 // when it refuses the token.
 func (t *TokenReader) ReadByte() (byte, error) {
+	if t.next >= len(t.win) {
+		if err := t.fill(); err != nil {
+			return 0, err // the decoder reports io.EOF as the end of the part: wrapping would hide it
+		}
+	}
+	b := t.win[t.next]
+	t.next++
+	t.since++
+	return b, nil
+}
+
+// fill makes room for the next byte and takes a new window, never longer
+// than the room left, nor than freeTokenBytes, the room a [TokenReader.Mark]
+// may leave.
+func (t *TokenReader) fill() error {
 	if !t.sniffed {
 		t.sniff()
 	}
+	t.drop()
 	if t.since >= t.room {
 		if err := t.grow(); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	b, err := t.r.ReadByte()
-	if err == nil {
-		t.since++
+	if _, err := t.r.Peek(1); err != nil {
+		return err
 	}
-	return b, err // the decoder reports io.EOF as the end of the part: wrapping would hide it
+	t.win, _ = t.r.Peek(int(min(int64(t.r.Buffered()), t.room-t.since, freeTokenBytes))) // fits int: at most Buffered; buffered, so it cannot fail
+	return nil
+}
+
+// drop discards from r the bytes ReadByte returned, and the window with
+// them.
+func (t *TokenReader) drop() {
+	_, _ = t.r.Discard(t.next) // buffered: cannot fail
+	t.win, t.next = nil, 0
 }
 
 // Read reads into p, failing with the memory budget's error when it
@@ -111,6 +139,7 @@ func (t *TokenReader) Read(p []byte) (int, error) {
 	if !t.sniffed {
 		t.sniff()
 	}
+	t.drop()
 	if t.since >= t.room {
 		if err := t.grow(); err != nil {
 			return 0, err
