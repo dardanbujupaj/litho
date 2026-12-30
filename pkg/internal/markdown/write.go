@@ -184,6 +184,8 @@ type writer struct {
 	visits [][]visit
 	// left holds, per page, the blocks of the text none asked for.
 	left [][]block
+	// nesting counts the quotes and the lists being rendered.
+	nesting int
 }
 
 func newWriter(ctx context.Context, pages int, opts Options) *writer {
@@ -232,8 +234,22 @@ func isBlock(n *node) bool {
 
 // holdsBlock reports whether a descendant of n is a block.
 func holdsBlock(n *node) bool {
-	return slices.ContainsFunc(n.kids, func(k *node) bool { return isBlock(k) || holdsBlock(k) })
+	if n.holds == holdUnread {
+		n.holds = holdsNone
+		if slices.ContainsFunc(n.kids, func(k *node) bool { return isBlock(k) || holdsBlock(k) }) {
+			n.holds = holdsSome
+		}
+	}
+	return n.holds == holdsSome
 }
+
+// maxMarkNesting is how many quotes and lists, and how many inline marks, open
+// one inside another. Anti-DoS guard, not spec-mandated: each adds a prefix to
+// every line it holds, or a pair of delimiters around the text, so the output
+// grows with the text times the nesting. One nested past it is written as what
+// it holds, without its mark: no text is left out, and Markdown readers stop
+// near a hundred.
+const maxMarkNesting = 200
 
 // blocks renders n.
 func (w *writer) blocks(n *node) blocksFunc {
@@ -252,7 +268,7 @@ func (w *writer) blocks(n *node) blocksFunc {
 		return noBlocks
 	case paragraphRoles[n.role] && !holdsBlock(n):
 		return w.textBlock(n, "")
-	case n.role == "L":
+	case n.role == "L" && w.nesting < maxMarkNesting:
 		return w.list(n)
 	case n.role == "Table":
 		return w.table(n)
@@ -261,8 +277,10 @@ func (w *writer) blocks(n *node) blocksFunc {
 		return func() []block {
 			return []block{{text: "![" + escapeInline(collapse(n.alt)) + "]()", page: firstPage(n)}}
 		}
-	case n.role == "BlockQuote":
+	case n.role == "BlockQuote" && w.nesting < maxMarkNesting:
+		w.nesting++
 		quoted := w.container(n)
+		w.nesting--
 		return func() []block {
 			blocks := quoted()
 			for i := range blocks {
@@ -332,6 +350,8 @@ type listItem struct {
 
 // list renders an L element (ISO 32000-1, 14.8.4.3.3).
 func (w *writer) list(n *node) blocksFunc {
+	w.nesting++
+	defer func() { w.nesting-- }()
 	// part is what one kid of the list holds.
 	type part struct {
 		nested bool
@@ -341,7 +361,7 @@ func (w *writer) list(n *node) blocksFunc {
 	parts := make([]part, 0, len(n.kids))
 	for _, kid := range n.kids {
 		if kid.role == "L" {
-			parts = append(parts, part{nested: true, blocks: w.list(kid)})
+			parts = append(parts, part{nested: true, blocks: w.blocks(kid)})
 			continue
 		}
 		var it part

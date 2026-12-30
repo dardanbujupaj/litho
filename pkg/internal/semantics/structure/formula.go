@@ -2,6 +2,7 @@ package structure
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -50,84 +51,120 @@ func ExtractFormulas(ctx context.Context, doc *document.Document) ([]models.Form
 		pageMap = document.BuildPageMap(pages)
 	}
 
-	var formulas []models.FormulaElement
-	findFormulas(ctx, doc, pageMap, kObj, make(map[int]bool), 0, &formulas)
+	return findFormulas(ctx, doc, pageMap, kObj)
+}
 
-	if len(formulas) == 0 {
-		return nil, nil
+// maxNestedFormulas caps how many /Formula elements hold one another. Anti-DoS
+// guard, not spec-mandated: each reports the marked content of everything below
+// it, so the content of the innermost is listed once for each. A real formula
+// holds no other.
+const maxNestedFormulas = 200
+
+// findFormulas returns the /Formula elements of the structure tree below kObj,
+// a /K value, that carry MathML or hold marked content, in reading order. Each
+// object is walked once, elements and /K arrays written as objects of their own
+// alike: a structure tree is a strict tree (ISO 32000-1, 14.7.2). Formulas
+// nested past [maxNestedFormulas] are an error.
+func findFormulas(ctx context.Context, doc *document.Document, pageMap map[ast.PdfIndirectRef]int, kObj ast.PdfObject) ([]models.FormulaElement, error) {
+	w := formulaWalk{doc: doc, pageMap: pageMap, visited: make(map[int]bool)}
+	if err := document.Descend(ctx, ast.PdfArray{kObj}, holder{}, func(obj ast.PdfObject, in holder) (ast.PdfArray, holder, error) {
+		return w.visit(ctx, obj, in)
+	}); err != nil {
+		return nil, err
+	}
+	var formulas []models.FormulaElement
+	for _, f := range w.found {
+		if f.MathML != "" || len(f.Content) > 0 {
+			formulas = append(formulas, f.FormulaElement)
+		}
 	}
 	return formulas, nil
 }
 
-// maxFormulaTreeDepth caps the structure tree walks of this file. Anti-DoS
-// guard, not spec-mandated: a real structure tree nests a few dozen levels at
-// most. It matches compliance.MaxStructTreeWalkDepth, the depth validation
-// walks the same tree to.
-const maxFormulaTreeDepth = 200
-
-// findFormulas recursively searches the structure tree below obj, a /K value,
-// for /Formula elements. visited holds the objects already walked, elements
-// and /K arrays written as objects of their own alike: a structure tree is a
-// strict tree (ISO 32000-1, 14.7.2), and without it an element naming itself
-// recursed until the goroutine stack was exhausted, and direct elements that
-// each name their own /K array again fanned out 2^depth.
-func findFormulas(ctx context.Context, doc *document.Document, pageMap map[ast.PdfIndirectRef]int, obj ast.PdfObject, visited map[int]bool, depth int, formulas *[]models.FormulaElement) {
-	if depth > maxFormulaTreeDepth || ctx.Err() != nil || document.VisitedBefore(obj, visited) {
-		return
-	}
-	resolved, err := resolve(ctx, doc, obj)
-	if err != nil {
-		return
-	}
-	switch v := resolved.(type) {
-	case ast.PdfArray:
-		for _, kid := range v {
-			findFormulas(ctx, doc, pageMap, kid, visited, depth+1, formulas)
-		}
-	case ast.PdfDict:
-		// Check if this is a /Formula structure element.
-		if sObj, ok := v["S"]; ok {
-			sRes, _ := resolve(ctx, doc, sObj) // Best-effort: an unreadable /S names no Formula.
-			if sName, ok := sRes.(ast.PdfName); ok && sName == "Formula" {
-				fe := extractFormulaElement(ctx, doc, pageMap, obj, v)
-				if fe != nil {
-					*formulas = append(*formulas, *fe)
-				}
-			}
-		}
-
-		// Recurse into children.
-		if kObj, ok := v["K"]; ok {
-			findFormulas(ctx, doc, pageMap, kObj, visited, depth+1, formulas)
-		}
-	}
+// formulaWalk reads the formulas of a structure tree and gathers the marked
+// content each holds.
+type formulaWalk struct {
+	doc     *document.Document
+	pageMap map[ast.PdfIndirectRef]int
+	visited map[int]bool
+	found   []*openFormula
 }
 
-// extractFormulaElement extracts the MathML and the marked content of a
-// /Formula struct elem, dict, written as obj.
-func extractFormulaElement(ctx context.Context, doc *document.Document, pageMap map[ast.PdfIndirectRef]int, obj ast.PdfObject, dict ast.PdfDict) *models.FormulaElement {
-	mathml := extractMathMLFromAF(ctx, doc, dict)
+// holder is what an item of the tree sits in: the structure element's /Pg, and
+// the innermost formula, nil when none does.
+type holder struct {
+	pg      ast.PdfObject
+	formula *openFormula
+}
 
-	// The element itself counts as walked, so a /K naming it back adds its
-	// content once.
-	var content []models.MarkedContentRef
-	if kObj, ok := dict["K"]; ok {
-		visited := make(map[int]bool)
-		if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-			visited[ref.ObjectNum] = true
+// openFormula is a formula the walk found, the one that holds it, and how many
+// do.
+type openFormula struct {
+	models.FormulaElement
+	outer *openFormula
+	depth int
+}
+
+// visit reads obj, an item of a /K that in holds, and returns what obj holds in
+// turn. Per ISO 32000-1, Table 323 an integer in /K is an MCID on the element's
+// /Pg page, and per Table 324 a marked-content reference names its own /Pg or
+// else takes the element's. A nested structure element is read against its own
+// /Pg alone: the spec gives an element without one no page, so its integer
+// MCIDs report page 0 rather than an ancestor's guess. A reference into another
+// stream than the page's content (/Stm, Table 324) is left out, since its MCID
+// does not number the page's marked content.
+func (w *formulaWalk) visit(ctx context.Context, obj ast.PdfObject, in holder) (ast.PdfArray, holder, error) {
+	if document.VisitedBefore(obj, w.visited) {
+		return nil, in, nil
+	}
+	resolved, err := resolve(ctx, w.doc, obj)
+	if err != nil {
+		return nil, in, nil //nolint:nilerr // An unresolvable kid is null (ISO 32000-1, 7.3.10).
+	}
+	switch v := resolved.(type) {
+	case ast.PdfInt:
+		w.add(in.formula, in.pg, intconv.Clamp(v))
+	case ast.PdfArray:
+		return v, in, nil
+	case ast.PdfDict:
+		role, _ := resolve(ctx, w.doc, v["S"]) // Best-effort: an unreadable /S names no Formula.
+		if name, _ := role.(ast.PdfName); name == "Formula" {
+			f := &openFormula{outer: in.formula}
+			if f.outer != nil {
+				f.depth = f.outer.depth + 1
+			}
+			if f.depth >= maxNestedFormulas {
+				return nil, in, fmt.Errorf("%w: /Formula elements nest deeper than %d levels", document.ErrMalformedPDF, maxNestedFormulas)
+			}
+			f.MathML = extractMathMLFromAF(ctx, w.doc, v)
+			w.found = append(w.found, f)
+			in.formula = f
 		}
-		c := contentCollector{doc: doc, pageMap: pageMap, visited: visited}
-		c.collect(ctx, kObj, dict["Pg"], 0)
-		content = c.refs
+		if mcidObj, ok := v["MCID"]; ok {
+			if _, inStream := v["Stm"]; inStream {
+				return nil, in, nil
+			}
+			mcidRes, _ := resolve(ctx, w.doc, mcidObj) // Best-effort: an unreadable /MCID names no content.
+			if mcid, ok := mcidRes.(ast.PdfInt); ok {
+				own := in.pg
+				if mcrPg, has := v["Pg"]; has {
+					own = mcrPg
+				}
+				w.add(in.formula, own, intconv.Clamp(mcid))
+			}
+			return nil, in, nil
+		}
+		return ast.PdfArray{v["K"]}, holder{pg: v["Pg"], formula: in.formula}, nil
 	}
+	return nil, in, nil
+}
 
-	if mathml == "" && len(content) == 0 {
-		return nil
-	}
-
-	return &models.FormulaElement{
-		MathML:  mathml,
-		Content: content,
+// add records mcid, on the page pg names, in f and each formula that holds it:
+// page 0 when pg is absent or names no page of the page tree.
+func (w *formulaWalk) add(f *openFormula, pg ast.PdfObject, mcid int) {
+	ref, _ := pg.(ast.PdfIndirectRef) // Tables 323 and 324 require /Pg to be indirect; a direct one names no page.
+	for ; f != nil; f = f.outer {
+		f.Content = append(f.Content, models.MarkedContentRef{Page: w.pageMap[ref], MCID: mcid})
 	}
 }
 
@@ -229,65 +266,4 @@ func extractMathMLFromAF(ctx context.Context, doc *document.Document, dict ast.P
 	}
 
 	return ""
-}
-
-// contentCollector gathers the marked content below a structure element,
-// each MCID with the page that holds it, walking each object once as
-// [findFormulas] does.
-type contentCollector struct {
-	doc     *document.Document
-	pageMap map[ast.PdfIndirectRef]int
-	visited map[int]bool
-	refs    []models.MarkedContentRef
-}
-
-// collect adds the marked content of obj, a /K value, whose structure element
-// names pg as its /Pg. Per ISO 32000-1, Table 323 an integer in /K is an MCID
-// on the element's /Pg page, and per Table 324 a marked-content reference
-// names its own /Pg or else takes the element's. A nested structure element
-// is read against its own /Pg alone: the spec gives an element without one no
-// page, so its integer MCIDs report page 0 rather than an ancestor's guess. A
-// reference into another stream than the page's content (/Stm, Table 324) is
-// left out, since its MCID does not number the page's marked content.
-func (c *contentCollector) collect(ctx context.Context, obj, pg ast.PdfObject, depth int) {
-	if depth > maxFormulaTreeDepth || ctx.Err() != nil || document.VisitedBefore(obj, c.visited) {
-		return
-	}
-	resolved, err := resolve(ctx, c.doc, obj)
-	if err != nil {
-		return
-	}
-	switch v := resolved.(type) {
-	case ast.PdfInt:
-		c.add(pg, intconv.Clamp(v))
-	case ast.PdfArray:
-		for _, item := range v {
-			c.collect(ctx, item, pg, depth+1)
-		}
-	case ast.PdfDict:
-		if mcidObj, ok := v["MCID"]; ok {
-			if _, inStream := v["Stm"]; inStream {
-				return
-			}
-			mcidRes, _ := resolve(ctx, c.doc, mcidObj) // Best-effort: an unreadable /MCID names no content.
-			if mcid, ok := mcidRes.(ast.PdfInt); ok {
-				own := pg
-				if mcrPg, has := v["Pg"]; has {
-					own = mcrPg
-				}
-				c.add(own, intconv.Clamp(mcid))
-			}
-			return
-		}
-		if kObj, ok := v["K"]; ok {
-			c.collect(ctx, kObj, v["Pg"], depth+1)
-		}
-	}
-}
-
-// add records mcid on the page pg names, page 0 when pg is absent or names
-// no page of the page tree.
-func (c *contentCollector) add(pg ast.PdfObject, mcid int) {
-	ref, _ := pg.(ast.PdfIndirectRef) // Tables 323 and 324 require /Pg to be indirect; a direct one names no page.
-	c.refs = append(c.refs, models.MarkedContentRef{Page: c.pageMap[ref], MCID: mcid})
 }
