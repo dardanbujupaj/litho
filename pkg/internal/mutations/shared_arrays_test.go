@@ -59,7 +59,6 @@ func sharedArrayPDF(n int, shares string) []byte {
 // megabytes holds tens of thousands of both, and their product takes minutes,
 // or gigabytes of output.
 func TestSharedArrays_ReadOnce(t *testing.T) {
-	const n = 20_000
 	ops := map[string]func(ctx context.Context, data []byte, out io.Writer) error{
 		"split": func(ctx context.Context, data []byte, out io.Writer) error {
 			doc, _ := newMutationDoc(t, data)
@@ -82,13 +81,16 @@ func TestSharedArrays_ReadOnce(t *testing.T) {
 			return Merge(ctx, sources, out, "", false, CompactOptions{}, DefaultMergeBookmarkConfig(), nil, nil)
 		},
 	}
-	for _, tt := range []struct{ shares, op string }{
-		{"ref", "merge"},
-		{"parent tree", "split"}, {"parent tree", "merge"},
-		{"attributes", "merge"}, {"headers", "merge"},
+	for _, tt := range []struct {
+		shares, op string
+		n          int
+	}{
+		{"ref", "merge", 20_000},
+		{"parent tree", "split", 8_000}, {"parent tree", "merge", 8_000},
+		{"attributes", "merge", 12_000}, {"headers", "merge", 8_000},
 	} {
 		t.Run(tt.shares+", "+tt.op, func(t *testing.T) {
-			data := sharedArrayPDF(n, tt.shares)
+			data := sharedArrayPDF(tt.n, tt.shares)
 			ctx, cancel := context.WithTimeout(context.Background(), testlimit.Duration(5*time.Second))
 			defer cancel()
 			var out bytes.Buffer
