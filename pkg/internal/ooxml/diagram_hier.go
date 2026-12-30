@@ -1,6 +1,9 @@
 package ooxml
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // hierRect is a box of a hierarchy, in EMU at the sizes its constraints
 // give, before the tree is fitted to its frame.
@@ -290,7 +293,7 @@ func (t *hierTree) assistants(c *DiagramShape) bool {
 //     descendant).
 func (e *engine) hierTree(a *DiagramAtom, s *DiagramShape, cons []DiagramConstraint) bool {
 	own, _ := e.own(s.atom, s.pt)
-	t := &hierTree{e: e, cons: append(append([]DiagramConstraint(nil), cons...), own...), w: float64(s.W), h: float64(s.H), memo: map[string]float64{}, busy: map[string]bool{}}
+	t := &hierTree{e: e, cons: slices.Concat(cons, own), w: float64(s.W), h: float64(s.H), memo: map[string]float64{}, busy: map[string]bool{}}
 	if align := t.firstAlign(a, s); align != "" {
 		t.across = align[0] == 'l' || align[0] == 'r'
 		t.mirror = align[0] == 'r'

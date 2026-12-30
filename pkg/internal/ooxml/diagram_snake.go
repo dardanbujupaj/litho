@@ -2,7 +2,6 @@ package ooxml
 
 import (
 	"math"
-	"slices"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -269,7 +268,7 @@ func (e *engine) overhang(k *DiagramShape, cons []DiagramConstraint, cw, ch floa
 		return 1, 1
 	}
 	own, _ := e.own(k.atom, k.pt)
-	kc := slices.Clone(cons)
+	kc := append(make([]DiagramConstraint, 0, len(cons)+len(own)), cons...)
 	for _, c := range own {
 		kc = parseConstraint(c, kc)
 	}

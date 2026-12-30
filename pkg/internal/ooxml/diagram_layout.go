@@ -169,7 +169,10 @@ const (
 // (oox/source/drawingml/diagram).
 type engine struct {
 	*layoutWork
-	d       *Diagram
+	d *Diagram
+	// maxNest is [models.Limits.MaxConvertDepth], read once a layout:
+	// the limits are a large struct to copy at every atom.
+	maxNest int
 	presShp map[*DiagramPoint]*DiagramShape
 	// shpPres maps a shape to the earliest presentation point laid out
 	// with it, ptIndex a point to its place in the data model.
@@ -190,8 +193,11 @@ type engine struct {
 	// fontUsed is the size, by font size key, the lengths a layout sized
 	// from a font size were sized at.
 	fontUsed map[string]float64
-	// lists caches the constraints and rules of a layout node for a point.
+	// lists caches the constraints and rules of a layout node for a point,
+	// cons is where [engine.own] gathers the constraints before it knows
+	// how many there are.
 	lists    map[nodePoint]nodeLists
+	cons     []DiagramConstraint
 	root     *DiagramShape
 	rootAtom *DiagramAtom
 	// kidsByName holds [engine.presKids], nil until it is first read.
@@ -486,7 +492,7 @@ const pointCost = 256
 func (d *Diagram) layOutOnce(work *layoutWork, w, h int64, fit DiagramTextFit, caps map[string]float64, known map[string][2]int64) (*DiagramShape, map[string]float64, map[string]float64, *engine) {
 	rootPt := d.root()
 	root := &DiagramShape{Group: true, W: w, H: h}
-	e := &engine{layoutWork: work, repeating: map[nodePoint]bool{}, siblings: map[[2]string]siblingPlaces{}, d: d, presShp: map[*DiagramPoint]*DiagramShape{}, shpPres: map[*DiagramShape]*DiagramPoint{}, ptIndex: map[*DiagramPoint]int{}, tmpls: map[*DiagramAtom]*shapeTemplate{}, children: map[[2]string]bool{}, fontCaps: maps.Clone(caps), fontUsed: map[string]float64{}, lists: map[nodePoint]nodeLists{}, root: root, rootAtom: d.Layout, hierDone: map[*DiagramShape]bool{}, known: known}
+	e := &engine{layoutWork: work, maxNest: work.mem.Limits().MaxConvertDepth, repeating: map[nodePoint]bool{}, siblings: map[[2]string]siblingPlaces{}, d: d, presShp: map[*DiagramPoint]*DiagramShape{}, shpPres: map[*DiagramShape]*DiagramPoint{}, ptIndex: map[*DiagramPoint]int{}, tmpls: map[*DiagramAtom]*shapeTemplate{}, children: map[[2]string]bool{}, fontCaps: maps.Clone(caps), fontUsed: map[string]float64{}, lists: map[nodePoint]nodeLists{}, root: root, rootAtom: d.Layout, hierDone: map[*DiagramShape]bool{}, known: known}
 	defer func() {
 		// The next layout, or the caller's copy of this one, takes its place.
 		work.mem.Release(work.held)
@@ -591,9 +597,9 @@ func (w *walker) visit(a *DiagramAtom) {
 	if w.e.step() {
 		return
 	}
-	if limit := w.e.mem.Limits().MaxConvertDepth; w.depth >= atomsPerLevel*limit {
+	if w.depth >= atomsPerLevel*w.e.maxNest {
 		w.e.spent = true
-		_ = w.e.mem.Refuse(limits.TooDeep(limit)) // the conversion ends with it
+		_ = w.e.mem.Refuse(limits.TooDeep(w.e.maxNest)) // the conversion ends with it
 		return
 	}
 	w.depth++
@@ -1067,7 +1073,7 @@ func (e *engine) decide(a *DiagramAtom, p *DiagramPoint) bool {
 			hb := p.HierBranch
 			if hb == "" {
 				hb = "std"
-				if par := e.d.byID[e.navigate("presParOf", p.ModelID, false)]; par != nil && par.HierBranch != "" {
+				if par := e.d.byID[e.d.presParent[p.ModelID]]; par != nil && par.HierBranch != "" {
 					hb = par.HierBranch
 				}
 			}
@@ -1108,7 +1114,7 @@ func (e *engine) decide(a *DiagramAtom, p *DiagramPoint) bool {
 //     centred in the levels either way.
 func (e *engine) position(a *DiagramAtom, p *DiagramPoint) (int, int) {
 	id := p.PresAssocID
-	parent := e.navigate("parOf", id, false)
+	parent := e.d.parent[id]
 	if parent == "" {
 		return 0, 0
 	}
@@ -1137,8 +1143,8 @@ func (e *engine) places(parent, typ string) siblingPlaces {
 	out := siblingPlaces{at: map[string]int{}}
 	for _, c := range sibs {
 		t := "node"
-		if dp := e.d.byID[c.Dest]; dp != nil {
-			t = dp.Type
+		if c.dest != nil {
+			t = c.dest.Type
 		}
 		switch typ {
 		case "", "all":
@@ -1174,7 +1180,7 @@ func (e *engine) dir(p *DiagramPoint) string {
 		if p.DirSet {
 			return p.Dir
 		}
-		p = e.d.byID[e.navigate("presParOf", p.ModelID, false)]
+		p = e.d.byID[e.d.presParent[p.ModelID]]
 	}
 	return "norm"
 }
@@ -1236,12 +1242,6 @@ func toInt32(s string) int {
 	return intconv.Clamp(n)
 }
 
-// navigate follows the first connection of a type from a point, source
-// to destination or back; "" for none.
-func (e *engine) navigate(typ, from string, forward bool) string {
-	return e.d.links[linkEnd{typ, from, forward}]
-}
-
 // nodeCount counts the children of a presentation point's data point
 // (of its first child for the axis "ch ch") of the if's point type
 // (21.4.2.11 ptType: node, asst, nonAsst or all).
@@ -1255,7 +1255,12 @@ func (e *engine) navigate(typ, from string, forward bool) string {
 func (e *engine) nodeCount(a *DiagramAtom, p *DiagramPoint) int {
 	id := p.PresAssocID
 	if len(a.Iter.Axis) == 2 && a.Iter.Axis[0] == "ch" && a.Iter.Axis[1] == "ch" {
-		id = e.navigate("parOf", id, true)
+		// To its first child, "" for none.
+		kids := e.d.kids[id]
+		id = ""
+		if len(kids) > 0 {
+			id = kids[0].Dest
+		}
 	}
 	if id == "" {
 		return 0
@@ -1266,8 +1271,8 @@ func (e *engine) nodeCount(a *DiagramAtom, p *DiagramPoint) int {
 			break
 		}
 		typ := "node"
-		if dp := e.d.byID[c.Dest]; dp != nil {
-			typ = dp.Type
+		if c.dest != nil {
+			typ = c.dest.Type
 		}
 		switch a.Iter.PtType {
 		case "node", "asst":

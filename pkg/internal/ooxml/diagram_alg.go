@@ -409,8 +409,8 @@ func (r *compositeRun) lay(place bool) {
 			// The offsets move an edge, a centre or a length the others set
 			// (21.4.7.21 ST_ConstraintType lOff, rOff, tOff, bOff, ctrXOff,
 			// ctrYOff, wOff, hOff).
-			for _, o := range sortedKeys(p) {
-				v := p[o]
+			// Integer sums: the order of the offsets does not matter.
+			for o, v := range p {
 				switch o {
 				case "lOff":
 					x, w, rw = x+v, w-v, rw-v
@@ -446,12 +446,12 @@ func (r *compositeRun) lay(place bool) {
 			y, h = yOff, bh
 		}
 		boxes[i] = box{x, y, w, h}
-		for _, prop := range sortedKeys(props[k.Name]) {
+		for prop, v := range props[k.Name] {
 			if strings.HasPrefix(prop, "user") {
 				if users[i] == nil {
 					users[i] = map[string]int64{}
 				}
-				users[i][prop] = props[k.Name][prop]
+				users[i][prop] = v
 			}
 		}
 		vmin = min(vmin, y-yOff)
@@ -1058,7 +1058,7 @@ func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrain
 		}
 	}
 	own, _ := e.own(a.Node, s.pt)
-	typed := e.byPointType(append(slices.Clone(cons), own...), s)
+	typed := e.byPointType(slices.Concat(cons, own), s)
 	// A length that a node above or a point type's constraint sets from the
 	// kid's own other length is a ratio, taken once the layout has sized
 	// the kid.
@@ -1116,6 +1116,7 @@ func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrain
 	if len(shrink) > 0 {
 		deps := map[string]bool{}
 		depFactor := map[string]float64{}
+		all := slices.Concat(cons, typed)
 		for _, k := range s.Kids {
 			if shrink[k.Name] || count <= 1 {
 				continue
@@ -1123,7 +1124,7 @@ func (e *engine) linear(a *DiagramAtom, s *DiagramShape, cons []DiagramConstrain
 			count--
 			isDep := false
 			factor := 0.0
-			for _, c := range append(slices.Clone(cons), typed...) {
+			for _, c := range all {
 				if c.ForName != k.Name {
 					continue
 				}
@@ -1347,7 +1348,7 @@ func (e *engine) compositeExtent(k *DiagramShape, cons []DiagramConstraint, hori
 		return 0, false
 	}
 	own, _ := e.own(k.atom, k.pt)
-	kc := slices.Clone(cons)
+	kc := append(make([]DiagramConstraint, 0, len(cons)+len(own)), cons...)
 	for _, c := range own {
 		kc = parseConstraint(c, kc)
 	}
@@ -1465,15 +1466,17 @@ func (e *engine) ownRatio(k *DiagramShape, props layoutProps, typed []DiagramCon
 		return w, h
 	}
 	own, _ := e.own(k.atom, k.pt)
-	for _, c := range append(slices.Clone(typed), own...) {
-		self := c.For == "self" || c.For == "none" || c.For == "" || ((c.For == "ch" || c.For == "des") && c.ForName == k.Name)
-		if !self || (c.ForName != "" && c.ForName != k.Name) || c.Type != to || c.RefType != from || (c.RefForName != "" && c.RefForName != k.Name) || !setsLength(c) || !numeric.Finite(c.Factor) {
-			continue
+	for _, list := range [2][]DiagramConstraint{typed, own} {
+		for _, c := range list {
+			self := c.For == "self" || c.For == "none" || c.For == "" || ((c.For == "ch" || c.For == "des") && c.ForName == k.Name)
+			if !self || (c.ForName != "" && c.ForName != k.Name) || c.Type != to || c.RefType != from || (c.RefForName != "" && c.RefForName != k.Name) || !setsLength(c) || !numeric.Finite(c.Factor) {
+				continue
+			}
+			if horizontal {
+				return w, min(trunc(float64(float64(w)*c.Factor)), s.H)
+			}
+			return min(trunc(float64(float64(h)*c.Factor)), s.W), h
 		}
-		if horizontal {
-			return w, min(trunc(float64(float64(w)*c.Factor)), s.H)
-		}
-		return min(trunc(float64(float64(h)*c.Factor)), s.W), h
 	}
 	return w, h
 }

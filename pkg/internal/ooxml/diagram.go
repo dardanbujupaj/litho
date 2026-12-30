@@ -56,13 +56,13 @@ type Diagram struct {
 	byID      map[string]*DiagramPoint
 	presNames map[string][]*DiagramPoint
 	presOf    map[string][]presItem
-	// kids are the parOf connections by their source, in document order,
-	// links the first connection of each type by one of its ends, and
-	// below the depth of the data tree under each point asked for
-	// ([engine.maxDepth]).
-	kids  map[string][]DiagramConnection
-	links map[linkEnd]string
-	below map[string]int
+	// kids are the parOf connections by their source, in document order;
+	// parent and presParent the source of the first parOf and presParOf
+	// connection to each point; below the depth of the data tree under each
+	// point asked for ([engine.maxDepth]).
+	kids               map[string][]DiagramConnection
+	parent, presParent map[string]string
+	below              map[string]int
 	// keepPlace leaves the shapes where the algorithms put them, without
 	// the drawing centred in the frame ([centreDrawing]): the tests of one
 	// algorithm read its own placement.
@@ -108,6 +108,11 @@ type DiagramConnection struct {
 	// SrcOrd and DestOrd order the connection among the source's and the
 	// destination's.
 	SrcOrd, DestOrd int
+
+	// dest is the point Dest names, nil for none, on the connections of
+	// [Diagram.kids]: counting a point's children by type looks no point
+	// up.
+	dest *DiagramPoint
 }
 
 // DiagramStyle is the quick style of one style label: the style matrix
@@ -242,13 +247,6 @@ type IteratorAttr struct {
 	Cnt           int
 	HideLastTrans bool
 	St, Step      int
-}
-
-// linkEnd is one end of a connection of a type: its source, forward set, or
-// its destination.
-type linkEnd struct {
-	typ, id string
-	forward bool
 }
 
 // presItem is a data point a presentation point presents (a presOf
@@ -607,7 +605,7 @@ func (d *Diagram) index() {
 	d.byID = map[string]*DiagramPoint{}
 	d.presNames = map[string][]*DiagramPoint{}
 	d.presOf = map[string][]presItem{}
-	d.kids, d.links, d.below = map[string][]DiagramConnection{}, map[linkEnd]string{}, map[string]int{}
+	d.kids, d.parent, d.presParent, d.below = map[string][]DiagramConnection{}, map[string]string{}, map[string]string{}, map[string]int{}
 	for _, p := range d.Points {
 		if _, ok := d.byID[p.ModelID]; !ok {
 			d.byID[p.ModelID] = p
@@ -617,13 +615,20 @@ func (d *Diagram) index() {
 		}
 	}
 	for _, c := range d.Connections {
-		if c.Type == "parOf" {
-			d.kids[c.Src] = append(d.kids[c.Src], c)
+		var up map[string]string
+		switch c.Type {
+		case "parOf":
+			k := c
+			k.dest = d.byID[c.Dest]
+			d.kids[c.Src] = append(d.kids[c.Src], k)
+			up = d.parent
+		case "presParOf":
+			up = d.presParent
+		default:
+			continue
 		}
-		for end, other := range map[linkEnd]string{{c.Type, c.Src, true}: c.Dest, {c.Type, c.Dest, false}: c.Src} {
-			if _, ok := d.links[end]; !ok {
-				d.links[end] = other
-			}
+		if _, ok := up[c.Dest]; !ok {
+			up[c.Dest] = c.Src
 		}
 	}
 	byOrd := map[string]map[int]string{}
