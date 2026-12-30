@@ -536,7 +536,19 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 
 	media := css.Media{Type: o.Media, Features: o.MediaFeatures}
 	media.Width, media.Height = paperArea(o)
-	resolver := css.NewResolver(media, sheets)
+	computeOpts := css.ComputeOptions{Hints: frameHints(rootHints(scan), scan, o.frame), Lang: scan.lang, BaseURL: scan.resourceBase, ContainerSize: setup.containers.size, PositionOption: setup.options.option, Mode: o.mode, Shadows: o.shadows}
+	if o.AnimationsAtEnd {
+		computeOpts.AnimationTime = css.AnimationsAtEnd
+	}
+	// The @page rules read the custom properties of the root element, which
+	// the media rules may set: each resolver computes them.
+	newResolver := func() (*css.Resolver, error) {
+		return css.NewResolver(media, sheets).ForRoot(ctx, scan.root, computeOpts)
+	}
+	resolver, err := newResolver()
+	if err != nil {
+		return nil, fmt.Errorf("computing the page styles: %w", err)
+	}
 	// The direction that decides whether the first page is a left or a
 	// right one is not known before the cascade: the viewport takes a
 	// left-to-right document's.
@@ -561,7 +573,9 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	if w != media.Width || h != media.Height || vw != w || vh != h {
 		media.Width, media.Height = w, h
 		media.ViewportWidth, media.ViewportHeight = vw, vh
-		resolver = css.NewResolver(media, sheets)
+		if resolver, err = newResolver(); err != nil {
+			return nil, fmt.Errorf("computing the page styles: %w", err)
+		}
 	}
 
 	faceSet, fontWarns := loadFontFaces(ctx, resolver.FontFaces(), res, fonts, o.Logger, c.shared)
@@ -572,10 +586,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 			res.formulas.BrowserRules = true
 		}
 	}
-	computeOpts := css.ComputeOptions{Hints: frameHints(rootHints(scan), scan, o.frame), Lang: scan.lang, BaseURL: scan.resourceBase, FontUnits: fontUnits(ctx, fonts, scan.math), ContainerSize: setup.containers.size, PositionOption: setup.options.option, Mode: o.mode, Shadows: o.shadows}
-	if o.AnimationsAtEnd {
-		computeOpts.AnimationTime = css.AnimationsAtEnd
-	}
+	computeOpts.FontUnits = fontUnits(ctx, fonts, scan.math)
 	computed, err := resolver.Compute(ctx, doc, computeOpts)
 	if err != nil {
 		return nil, fmt.Errorf("computing styles: %w", err)
@@ -600,7 +611,9 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		}
 		if nw, nh := areaOf(setup.pagedBox(named)); nw != vw || nh != vh {
 			media.ViewportWidth, media.ViewportHeight = nw, nh
-			resolver = css.NewResolver(media, sheets)
+			if resolver, err = newResolver(); err != nil {
+				return nil, fmt.Errorf("computing the page styles: %w", err)
+			}
 			if computed, err = resolver.Compute(ctx, doc, computeOpts); err != nil {
 				return nil, fmt.Errorf("computing styles: %w", err)
 			}

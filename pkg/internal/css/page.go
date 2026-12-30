@@ -87,6 +87,9 @@ type pageDecl struct {
 	areaW, areaH *Dimension
 	// turn is the page-orientation descriptor (CSS Page 3, 7.3).
 	turn *PageTurn
+	// pending is a descriptor whose value holds var(), attr() or env(),
+	// which [Resolver.ForRoot] substitutes: it sets nothing until then.
+	pending *Declaration
 }
 
 // parsePageSelectors parses a page selector list (CSS Page 3, 4.1); an
@@ -329,80 +332,60 @@ func parsePageSize(v []token) (pageSize, bool) {
 func pageDecls(block []token, c *declCtx) []pageDecl {
 	var out []pageDecl
 	newListParser(block).declarations(func(it item) bool {
-		if it.kind != itemDeclaration {
+		name := lower(it.name)
+		if it.kind != itemDeclaration || !pageDescriptor(name) {
 			return true
 		}
-		name := lower(it.name)
-		switch name {
-		case "size":
-			s, ok := parsePageSize(significant(it.value))
-			if !ok {
-				c.warn(warn.CSSInvalid, warn.Approximated, "invalid value for @page size was ignored")
-				return true
-			}
-			out = append(out, pageDecl{important: it.important, size: &s})
-		case "margin", "margin-top", "margin-right", "margin-bottom", "margin-left":
-			if containsVar(it.value) {
-				c.warn(warn.CSSUnsupported, warn.Approximated, "@page %s: var() is not supported in page descriptors", name)
-				return true
-			}
-			e, ok := c.expand(name, it.value)
-			if !ok {
-				c.warn(warn.CSSInvalid, warn.Approximated, "invalid value for @page %s was ignored", name)
-				return true
-			}
-			out = append(out, pageDecl{important: it.important, margins: e})
-		case "width", "height":
-			d, ok := pageAreaSide(significant(it.value))
-			if !ok {
-				c.warn(warn.CSSInvalid, warn.Approximated, "invalid value for @page %s was ignored", name)
-				return true
-			}
-			pd := pageDecl{important: it.important, areaW: &d}
-			if name == "height" {
-				pd.areaW, pd.areaH = nil, &d
-			}
-			out = append(out, pd)
-		case "page-orientation":
-			t, ok := pageTurns[keywordOf(significant(it.value))]
-			if !ok {
-				c.warn(warn.CSSInvalid, warn.Approximated, "invalid value for @page %s was ignored", name)
-				return true
-			}
-			out = append(out, pageDecl{important: it.important, turn: &t})
-		case "bleed", "marks":
-			d, ok := pageMarkDecl(name, significant(it.value))
-			if !ok {
-				c.warn(warn.CSSInvalid, warn.Approximated, "invalid value for @page %s was ignored", name)
-				return true
-			}
-			d.important = it.important
-			out = append(out, d)
-		case "background", "background-color", "background-image", "background-repeat",
-			"background-position", "background-position-x", "background-position-y",
-			"background-size", "background-origin", "background-clip", "background-attachment":
-			// CSS Page 3 gives the page box the background properties.
-			if containsVar(it.value) {
-				c.warn(warn.CSSUnsupported, warn.Approximated, "@page %s: var() is not supported in page descriptors", name)
-				return true
-			}
-			e, ok := c.expand(name, it.value)
-			if !ok {
-				c.warn(warn.CSSInvalid, warn.Approximated, "invalid value for @page %s was ignored", name)
-				return true
-			}
-			out = append(out, pageDecl{important: it.important, background: e})
+		if (containsVar(it.value) || containsSubstitution(it.value)) && declarationValue(it.value) {
+			// CSS Variables 1, 3: a value holding var() is read once
+			// substituted.
+			out = append(out, pageDecl{important: it.important, pending: &Declaration{Property: name, pending: it.value, base: c.baseURL, quirks: c.quirks}})
+			return true
 		}
+		d, ok := parsePageDescriptor(name, it.value, c)
+		if !ok {
+			c.warn(warn.CSSInvalid, warn.Approximated, "invalid value for @page %s was ignored", name)
+			return true
+		}
+		d.important = it.important
+		out = append(out, d)
 		return true
 	})
 	return out
 }
 
+// parsePageDescriptor parses the value v of the page box descriptor name
+// ([pageDescriptor]).
+func parsePageDescriptor(name string, v []token, c *declCtx) (pageDecl, bool) {
+	switch name {
+	case "size":
+		s, ok := parsePageSize(significant(v))
+		return pageDecl{size: &s}, ok
+	case "margin", "margin-top", "margin-right", "margin-bottom", "margin-left":
+		e, ok := c.expand(name, v)
+		return pageDecl{margins: e}, ok
+	case "width":
+		d, ok := pageAreaSide(significant(v))
+		return pageDecl{areaW: &d}, ok
+	case "height":
+		d, ok := pageAreaSide(significant(v))
+		return pageDecl{areaH: &d}, ok
+	case "page-orientation":
+		t, ok := pageTurns[keywordOf(significant(v))]
+		return pageDecl{turn: &t}, ok
+	case "bleed", "marks":
+		return pageMarkDecl(name, significant(v))
+	}
+	// CSS Page 3 gives the page box the background properties.
+	e, ok := c.expand(name, v)
+	return pageDecl{background: e}, ok
+}
+
 // Page returns the computed style of the page sel names: the @page rules
 // that match it cascaded by origin, importance, page selector specificity
 // and order (CSS Page 3, 4.2 and 3.3). Margin percentages stay Percent of
-// the page size; em units resolve against medium, 16px. ctx's error stops
-// it.
+// the page size; em units resolve against medium, 16px. A value holding
+// var() sets nothing before [Resolver.ForRoot]. ctx's error stops it.
 func (r *Resolver) Page(ctx context.Context, sel PageSelector) (PageStyle, error) {
 	type cand struct {
 		d     *pageDecl

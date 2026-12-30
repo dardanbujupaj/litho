@@ -93,7 +93,8 @@
 // element's page property puts it on pages of that name, with a
 // forced break where the name changes (CSS Page 3, 4.1); each page takes
 // the size and margins of its named rules, and the content after such a
-// break is laid out at that page's width.
+// break is laid out at that page's width. var() in an @page rule or in a
+// margin box reads the custom properties of the root element.
 //
 // An @page width or height sizes the page area, the page box following
 // with its margins, and the viewport units resolve against the page area

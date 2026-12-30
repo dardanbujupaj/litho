@@ -129,6 +129,7 @@ func FuzzCompute(f *testing.F) {
 	f.Add([]byte("<span id=a>x</span>\x00#a { position: absolute; z-index: 2; transform: scale(2) translateX(1em); transform-origin: 1px 2px 3px }"))
 	f.Add([]byte("<p id=a>x<b>y</b></p>\x00#a { -webkit-text-stroke: thick; paint-order: stroke; offset: auto inset(1px round 2px) margin-box 50% } b { offset-distance: calc(1px * sign(-0)); -webkit-text-stroke-color: currentcolor; field-sizing: content }"))
 	f.Add([]byte("<p id=a>x</p>\x00#a { width: min(100%, round(10em, 3vi)); margin: mod(5%, 3%) calc(1px / 0); font-size: clamp(1rem, 2cap, 3ric) }"))
+	f.Add([]byte("<html style='--m: 1cm; --c: var(--d); --d: var(--c)'>\x00@page { size: var(--s, a5); margin: var(--m) var(--c, 2px); background: var(--c); @top-left { content: var(--m) counter(page); color: var(--c) } }"))
 	f.Add([]byte(fuzzAnchorDoc + "\x00" + fuzzAnchorCSS))
 	f.Add([]byte(fuzzAnchorDoc + "\x00" + fuzzAnchorCSS[:len(fuzzAnchorCSS)/2]))
 	f.Add([]byte("<html><frameset id=a cols='1*,2*' rows=50%,* border=9 bordercolor=red><frame><frameset cols=x frameborder=no><frame></frameset><frame><frame><frame></frameset>\x00frame { box-shadow: none }"))
@@ -142,9 +143,13 @@ func FuzzCompute(f *testing.F) {
 		}
 		s, _ := Parse(context.Background(), sheet, ParseOptions{})
 		r := NewResolver(a4, []Sheet{{Sheet: HTMLUserAgent(), Origin: UserAgent}, {Sheet: s, Origin: Author}})
-		c, err := r.Compute(context.Background(), root, ComputeOptions{Hints: HTMLHints, Lang: "en"})
+		opts := ComputeOptions{Hints: HTMLHints, Lang: "en"}
+		c, err := r.Compute(context.Background(), root, opts)
 		if err != nil {
 			return
+		}
+		if pages, err := r.ForRoot(context.Background(), byTag(root, "html"), opts); err == nil {
+			_, _ = pages.Page(context.Background(), PageSelector{})
 		}
 		var walk func(n *html.Node)
 		walk = func(n *html.Node) {
