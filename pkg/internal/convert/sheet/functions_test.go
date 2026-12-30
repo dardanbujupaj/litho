@@ -3,6 +3,7 @@ package sheet
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -707,13 +708,62 @@ func TestFunctions_SortedLookup(t *testing.T) {
 // TestFunctions_LongTexts refuses the texts past what a cell holds before it
 // makes them.
 func TestFunctions_LongTexts(t *testing.T) {
-	doc := functionsDoc(`REPT("ab",16383)`, `REPT("ab",16384)`, `SUBSTITUTE(H101,"a",H101)`, `CONCATENATE(H101,H101)`, `TEXTJOIN(H101,TRUE,A1:A14)`, `TEXTJOIN("",FALSE,A1:XFD1048576)`, `LEN(H101)`)
+	doc := functionsDoc(`REPT("ab",16383)`, `REPT("ab",16384)`, `SUBSTITUTE(H101,"a",H101)`, `CONCATENATE(H101,H101)`, `TEXTJOIN(H101,TRUE,A1:A14)`, `TEXTJOIN(",",FALSE,A1:XFD1048576)`, `LEN(H101)`)
 	doc.ExcelRules = true
 	got := computedFunctions(t, doc)
 	want := []string{strconv.Quote(strings.Repeat("ab", 16383)), errValue, errValue, errValue, errValue, errValue, "32766"}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("formula %d = %.40s, want %.40s", i, got[i], want[i])
+		}
+	}
+}
+
+// TestFunctions_WithinTheirBounds computes what no bound of the application
+// stands against: a text of few characters joined from many empty cells, a
+// criterion of 255 characters that take more bytes, and a number rounded past
+// its digits.
+func TestFunctions_WithinTheirBounds(t *testing.T) {
+	doc := functionsDoc(`TEXTJOIN("",FALSE,C1:C1048576)`, `COUNTIF(A1:A14,REPT("é",255))`, `COUNTIF(A1:A14,REPT("é",256))`, "ROUND(1234,-400)", "FIXED(1234,-400)")
+	doc.ExcelRules = true
+	if got, want := computedFunctions(t, doc), []string{`"onetwodeuxfivekeykey2"`, "0", "empty", "0", `"0"`}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
+// TestFunctions_NoFiniteCell reads a cell whose number is not one as an error,
+// which the functions that sort, count and convert numbers pass on.
+func TestFunctions_NoFiniteCell(t *testing.T) {
+	formulas := []string{
+		"LARGE(I201:I203,1)", "MODE(I201:I203)", "AGGREGATE(14,4,I201:I203,1)", "DEC2BIN(I201)", "PERCENTRANK(I201:I203,1)", `FIND("a","aa",I201)`,
+		"IRR()", "NPV()",
+	}
+	doc := functionsDoc(formulas...)
+	doc.ExcelRules = true
+	for i, n := range []float64{math.NaN(), 1, 1} {
+		doc.Sheets[0].Rows = append(doc.Sheets[0].Rows, Row{Index: 200 + i, Cells: []Cell{numCell(8, n, nil)}})
+	}
+	e := newFormulaEval(t.Context(), doc)
+	for i, f := range formulas {
+		v, _ := e.compute([3]int{0, 100 + i, 7})
+		want := errNum
+		if i > 5 {
+			want = "empty"
+		}
+		if got := shownValue(v.v); got != want {
+			t.Errorf("%s = %s, want %s", f, got, want)
+		}
+	}
+}
+
+// TestFunctions_CountsWhatTheyRead counts the empty cells a join walks and the
+// ranges a conditional function reads for each cell.
+func TestFunctions_CountsWhatTheyRead(t *testing.T) {
+	doc := functionsDoc(`TEXTJOIN(",",FALSE,Z1:Z100000)`, "COUNTIFS("+strings.Repeat("D1:D7,\">0\",", 99)+"D1:D7,\">0\")")
+	for i, least := range []int{100_000, 700} {
+		e := newFormulaEval(t.Context(), doc)
+		if e.compute([3]int{0, 100 + i, 7}); e.steps < least {
+			t.Errorf("formula %d counted %d steps, want %d", i, e.steps, least)
 		}
 	}
 }

@@ -689,7 +689,7 @@ func (p *fparser) joinTexts(fn string, args []fval) (fval, bool) {
 	size := 0
 	// add adds a text, and reports whether a cell still holds them all.
 	add := func(s string) bool {
-		if s != "" || blanks {
+		if s != "" || blanks && sep != "" {
 			parts = append(parts, s)
 			size += len(s) + len(sep)
 		}
@@ -718,7 +718,7 @@ func (p *fparser) joinTexts(fn string, args []fval) (fval, bool) {
 		// those between are empty.
 		next, fits := int64(0), true
 		fill := func(to int64) {
-			for ; blanks && fits && next < to; next++ {
+			for ; blanks && sep != "" && fits && next < to && p.e.live(); next++ {
 				fits = add("")
 			}
 		}

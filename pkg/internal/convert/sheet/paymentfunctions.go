@@ -8,13 +8,15 @@ import (
 )
 
 // maxRateSteps caps the steps that look for a rate, RATE's and IRR's: past
-// them the search has not found one.
+// them the search has not found one. Anti-DoS guard: a search that does not
+// converge would never end, and Newton's method near a rate takes a few steps.
 const maxRateSteps = 100
 
-// paymentFunctionOf returns the function of a loan or an annuity fn names, one
-// without compute for another name (ODF 1.3 Part 4, 6.12): a rate for a
-// period, the number of periods, the payment of each, the value now and the
-// value at the end, and whether the payments come first in their period.
+// paymentFunctionOf returns the function of a loan or an annuity fn names, or
+// SLN, one without compute for another name (ODF 1.3 Part 4, 6.12). Those of a
+// loan take a rate for a period, the number of periods, the payment of each,
+// the value now and the value at the end, and whether the payments come first
+// in their period.
 //
 // # Corpus evidence
 //
@@ -155,6 +157,9 @@ func root(rate float64, value func(rate float64) float64) (float64, bool) {
 // that makes those of its first argument worth nothing now; false for
 // arguments it does not read.
 func (p *fparser) flow(fn string, args []fval) (fval, bool) {
+	if len(args) == 0 {
+		return fval{}, false
+	}
 	a := &arguments{e: p.e, list: args}
 	rate, amounts := 0.1, args[:1]
 	if fn == "NPV" {

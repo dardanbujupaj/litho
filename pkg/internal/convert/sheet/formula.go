@@ -487,6 +487,10 @@ func (e *formulaEval) stored(g *grid, r, c int, cell *Cell) fval {
 	if e.doc.ExcelRules && cell.EmptyText {
 		v = Value{Kind: Text}
 	}
+	if v.Kind == Number && !numeric.Finite(v.Number) {
+		// No cell holds one, and the functions count on finite numbers.
+		v = Value{Kind: Error, Text: errNum}
+	}
 	return fval{v: v, format: g.baseStyle(r, c, cell).Format}
 }
 
@@ -2086,15 +2090,18 @@ func excelDigits(x float64) float64 {
 // ROUND does: x counts in the 15 significant digits Excel holds a number in
 // (ECMA-376 Part 1, 18.17.7, ROUND), so that 2.675, whose nearest double is
 // lower, rounds to 2.68. x is its own result where the product passes what a
-// number holds.
+// number holds, and 0 where the multiple does.
 //
 // # Corpus evidence
 //
 //   - poi/xlsx: spreadsheet/56315.xlsx, saved by Excel, caches 0.1 for
 //     ROUND(A1,1), A1 caching 4.9999999999999975E-2.
 func excelRound(x, f float64) float64 {
+	if f == 0 {
+		return 0
+	}
 	n := float64(x * f)
-	if !numeric.Finite(n) || f == 0 {
+	if !numeric.Finite(n) {
 		return x
 	}
 	return math.Round(excelDigits(n)) / f

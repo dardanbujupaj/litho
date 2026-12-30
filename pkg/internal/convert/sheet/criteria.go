@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxCriterionLen is the longest criterion Excel compares, in characters:
@@ -40,7 +41,7 @@ func readCriterion(v Value, excel bool) (criterion, bool) {
 		return criterion{op: "=", v: v, typed: excel}, true
 	case Text:
 	}
-	if len(v.Text) > maxCriterionLen {
+	if len(v.Text) > maxCriterionLen && utf8.RuneCountInString(v.Text) > maxCriterionLen {
 		return criterion{}, false
 	}
 	c, rest := criterion{op: "="}, v.Text
@@ -338,6 +339,9 @@ func (r *frange) size() (rows, columns int) {
 // ranges of conds answer them all.
 func (p *fparser) answers(conds []condition, r, c int) bool {
 	for i := range conds {
+		if !p.e.live() {
+			return false
+		}
 		v := p.e.cellIn(conds[i].in, r, c, p.depth)
 		if p.e.deep != nil || !conds[i].match(p.e, v.v) {
 			return false
