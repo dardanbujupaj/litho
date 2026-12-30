@@ -221,3 +221,23 @@ func TestCheckFormat_RecordKeepsTheFirstOfEachClass(t *testing.T) {
 		}
 	}
 }
+
+// TestResolve_LongStringReads asserts that the bound of a string is the
+// object's own, not a fixed one no field of models.Limits raises: 12 MB of
+// signature padding or raw data in one string is sound.
+func TestResolve_LongStringReads(t *testing.T) {
+	t.Parallel()
+	body := "<< /Contents <" + strings.Repeat("00", 6<<20) + "> >>"
+	data := limitsDocBytes("<< /Type /Catalog /Pages 3 0 R >>", body, "<< /Type /Pages /Kids [] /Count 0 >>")
+	doc, err := NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := doc.Resolve(t.Context(), ast.PdfIndirectRef{ObjectNum: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(obj.(ast.PdfDict)["Contents"].(ast.PdfString)); got != 6<<20 {
+		t.Errorf("the string holds %d bytes, want %d", got, 6<<20)
+	}
+}

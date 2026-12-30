@@ -3,17 +3,13 @@ package lexer
 import (
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ioat"
+	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
-
-// maxStringAccum is the maximum number of bytes the lexer accumulates for a
-// single string literal or hex string token. Malformed PDFs can contain
-// unterminated strings that would otherwise cause the lexer to scan the
-// entire file into memory. Anti-DoS guard, not spec-mandated: 10 MB is well
-// above any legitimate string size.
-const maxStringAccum = 10 << 20 // 10 MB
 
 // TokenType represents the category of a lexed PDF token.
 type TokenType int
@@ -95,6 +91,8 @@ type Lexer struct {
 	// scratch holds the bytes of the name, string or hex string being read.
 	// The token takes a copy, so one buffer serves every token of the lexer.
 	scratch []byte
+	// maxString is the bound [Lexer.WithStringLimit] sets on a string.
+	maxString int
 	// interned holds the texts [Lexer.WithInterning] remembers, or is nil.
 	interned *[internSlots]string
 }
@@ -104,9 +102,26 @@ func (l *Lexer) Reader() *ioat.Reader {
 	return l.reader
 }
 
-// NewLexer creates a new Lexer that tokenizes the PDF byte stream from r.
+// NewLexer creates a new Lexer that tokenizes the PDF byte stream from r. A
+// token is held whole in memory: a lexer over a file takes a bound on its
+// strings from [Lexer.WithStringLimit].
 func NewLexer(r *ioat.Reader) *Lexer {
-	return &Lexer{reader: r}
+	return &Lexer{reader: r, maxString: math.MaxInt}
+}
+
+// WithStringLimit bounds a literal or hex string at limit bytes as written,
+// delimiters and escapes included. [Lexer.NextToken] fails at a longer one with
+// [limits.ErrObjectTooLarge], which models.Limits.MaxStreamBytes raises. A
+// limit of zero or less bounds nothing.
+//
+// It is an anti-DoS guard, not spec-mandated: a string that is never closed
+// runs to the end of the file, and would be read into memory whole.
+func (l *Lexer) WithStringLimit(limit int64) *Lexer {
+	l.maxString = math.MaxInt
+	if limit > 0 {
+		l.maxString = intconv.Clamp(limit)
+	}
+	return l
 }
 
 // IsWhitespace reports whether c is one of the six white-space characters ISO
@@ -451,8 +466,9 @@ func splitNumberEndobj(val string) (string, bool) {
 // and a "<" or ">" that is the last byte is a delimiter. Data that ends inside
 // a literal or hex string gives a [TokenError] and [io.EOF].
 //
-// A string that runs past [maxStringAccum] bytes and a failed read also give a
-// [TokenError] with an error. That of a failed read is the reader's, or wraps it.
+// A string past the bound of [Lexer.WithStringLimit] and a failed read also
+// give a [TokenError] with an error. That of a failed read is the reader's, or
+// wraps it.
 //
 // A NUL byte is white space inside a name as everywhere else (ISO 32000-1,
 // 7.2.2, Table 1 and 7.3.5), so it ends the name instead of being skipped.
@@ -547,8 +563,8 @@ func (l *Lexer) NextToken() (Token, error) {
 					return Token{Type: TokenError, Value: "unexpected EOF in string literal"}, err
 				}
 				buf = append(buf, cc)
-				if len(buf) > maxStringAccum {
-					return Token{Type: TokenError, Value: "string literal exceeds maximum size"}, fmt.Errorf("string literal exceeds %d bytes", maxStringAccum)
+				if len(buf) > l.maxString {
+					return l.stringTooLong()
 				}
 				if cc == '\\' {
 					nextC, err := l.reader.ReadByte()
@@ -602,8 +618,8 @@ func (l *Lexer) NextToken() (Token, error) {
 				if cc == '>' {
 					break
 				}
-				if len(buf) > maxStringAccum {
-					return Token{Type: TokenError, Value: "hex string exceeds maximum size"}, fmt.Errorf("hex string exceeds %d bytes", maxStringAccum)
+				if len(buf) > l.maxString {
+					return l.stringTooLong()
 				}
 			}
 			l.scratch = buf
@@ -644,4 +660,11 @@ func (l *Lexer) NextToken() (Token, error) {
 			return l.readRegular()
 		}
 	}
+}
+
+// stringTooLong returns what [Lexer.NextToken] gives for a string past the
+// bound of [Lexer.WithStringLimit].
+func (l *Lexer) stringTooLong() (Token, error) {
+	err := fmt.Errorf("%w: a string of more than %d bytes", limits.ErrObjectTooLarge, l.maxString)
+	return Token{Type: TokenError, Value: err.Error()}, err
 }

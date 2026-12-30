@@ -175,11 +175,13 @@ func NewParser(lex *lexer.Lexer) *Parser {
 // the charge that passes the limit fails with [ErrObjectTooLarge], and so
 // does the object being read: no dictionary or array keeps the entries read
 // before it. The memory is never taken past the limit by more than the value
-// whose charge crosses it, which the lexer bounds for a string. A stream's
-// data is not charged: the lazy stream reads it when asked. A limit of zero
-// or less bounds nothing and charges nothing.
+// whose charge crosses it: the lexer refuses a string written in more bytes
+// than limit ([lexer.Lexer.WithStringLimit]). A stream's data is not charged:
+// the lazy stream reads it when asked. A limit of zero or less bounds nothing
+// and charges nothing.
 func (p *Parser) WithObjectLimit(limit int64) *Parser {
 	p.heldLimit = limit
+	p.lex.WithStringLimit(limit)
 	return p
 }
 

@@ -93,7 +93,7 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 		}
 		visited[currentOffset] = struct{}{}
 
-		lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, currentOffset))
+		lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, currentOffset)).WithStringLimit(d.objectLimit())
 		tok, err := lex.NextToken()
 		if err != nil {
 			return fmt.Errorf("reading token at xref offset %d: %w", currentOffset, err)
@@ -103,7 +103,7 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 		switch {
 		case tok.Type == lexer.TokenKeyword && tok.Value == "xref":
 			d.XRefTableOffsets = append(d.XRefTableOffsets, currentOffset)
-			lex = lexer.NewLexer(ioat.NewReader(d.r, d.size, currentOffset))
+			lex = lexer.NewLexer(ioat.NewReader(d.r, d.size, currentOffset)).WithStringLimit(d.objectLimit())
 			// The section's entries are read into a map of their own and
 			// merged under the entries of newer sections once read: a
 			// number a newer section defines keeps that definition (ISO

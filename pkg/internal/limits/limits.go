@@ -727,8 +727,9 @@ const minObjectBytes = 16 << 20
 // bound on the syntax would either refuse dense objects that hold little or
 // let tiny dictionaries hold several times more. Under the default budget a
 // flat array may hold 2,097,151 references (24 MB of syntax), or 190,110
-// dictionaries <</A 1>> (1.5 MB); one string is bounded by the lexer at 10
-// MB. A stream's data is not charged: its loader reads it when asked. An
+// dictionaries <</A 1>> (1.5 MB), and one string takes at most the bound as
+// written, two bytes a byte in hexadecimal. A stream's data is not charged: its
+// loader reads it when asked. An
 // object an object stream stores is charged the same way, so a small file
 // that inflates to a large object meets the same bound.
 //
