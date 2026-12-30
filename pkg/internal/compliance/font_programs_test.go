@@ -21,7 +21,7 @@ import (
 // sharedProgramFonts returns two TrueType fonts, the objects 2 and 3 of the
 // document, that embed the Ahem program, object 4, under
 // encodings that send code 65 to different glyphs, and the program's bytes.
-func sharedProgramFonts(t *testing.T, opts ...document.Option) (*document.Document, []ast.PdfDict, []byte) {
+func sharedProgramFonts(t testing.TB, opts ...document.Option) (*document.Document, []ast.PdfDict, []byte) {
 	t.Helper()
 	ttf, err := os.ReadFile("../layout/testdata/Ahem.ttf")
 	if err != nil {

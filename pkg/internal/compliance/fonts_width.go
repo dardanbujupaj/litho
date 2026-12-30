@@ -103,15 +103,22 @@ type codeGlyphs struct {
 	// program holds the codes the program's own cmap maps. Every font that
 	// embeds the program shares it ([fontProgram]), so it is never written to.
 	program map[uint16]uint16
-	// named holds the codes the font's encoding decides, which stand before
-	// the program's.
-	named map[uint16]uint16
+	// named holds the glyph of each code decided marks: those the font's
+	// encoding decides, which stand before the program's. A simple font's codes
+	// are single bytes (ISO 32000-1, 9.6.1).
+	named   [256]uint16
+	decided [256]bool
+}
+
+// name makes the font's encoding send code to the glyph gid.
+func (g *codeGlyphs) name(code byte, gid uint16) {
+	g.named[code], g.decided[code] = gid, true
 }
 
 // gid returns the glyph index code selects, and false for a code nothing maps.
 func (g *codeGlyphs) gid(code uint16) (uint16, bool) {
-	if gid, ok := g.named[code]; ok {
-		return gid, true
+	if int(code) < len(g.decided) && g.decided[code] {
+		return g.named[code], true
 	}
 	gid, ok := g.program[code]
 	return gid, ok
@@ -120,13 +127,13 @@ func (g *codeGlyphs) gid(code uint16) (uint16, bool) {
 // all yields every code that selects a glyph with the index of that glyph, in
 // no order.
 func (g *codeGlyphs) all(yield func(code, gid uint16) bool) {
-	for code, gid := range g.named {
-		if !yield(code, gid) {
+	for code, decided := range g.decided {
+		if decided && !yield(uint16(code), g.named[code]) { //nolint:gosec // G115: code indexes an array of 256.
 			return
 		}
 	}
 	for code, gid := range g.program {
-		if _, decided := g.named[code]; !decided && !yield(code, gid) {
+		if decided := int(code) < len(g.decided) && g.decided[code]; !decided && !yield(code, gid) {
 			return
 		}
 	}
@@ -310,7 +317,7 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 				// Falling back to the program's built-in name for the code resolves
 				// the glyph the font author intended (mirrors [checkType1FontWidths]).
 				builtin := program.cffEncodingNames(ctx)
-				glyphs = &codeGlyphs{named: make(map[uint16]uint16, len(enc))}
+				glyphs = &codeGlyphs{}
 				for code, name := range enc {
 					if name == "" {
 						continue
@@ -321,7 +328,7 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 					// (CFFType1FontProgram.getWidth) while holding the glyph
 					// present.
 					if name == ".notdef" {
-						glyphs.named[uint16(code)] = 0
+						glyphs.name(code, 0)
 						if notdefNamed == nil {
 							notdefNamed = make(map[byte]bool)
 						}
@@ -335,12 +342,12 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 						}
 					}
 					if ok {
-						glyphs.named[uint16(code)] = gid
+						glyphs.name(code, gid)
 					} else {
 						// Glyph name absent from both the PDF /Encoding's charset
 						// and the program's built-in encoding → GID 0 (.notdef).
 						// Include it so width comparison can detect the mismatch.
-						glyphs.named[uint16(code)] = 0
+						glyphs.name(code, 0)
 					}
 				}
 			}
@@ -360,7 +367,6 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 		// cmap value rather than forcing .notdef.
 		enc := resolveSimpleFontEncoding(ctx, doc, fontDict)
 		if len(enc) > 0 {
-			glyphs.named = make(map[uint16]uint16, len(enc))
 			nameToGID := program.glyphNamed(ctx)
 			for code, name := range enc {
 				if name == ".notdef" || name == "" {
@@ -368,12 +374,12 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 				}
 				if r, ok := encodings.GlyphToRuneFull(name); ok && r >= 0 && r <= 0xFFFF {
 					if gid, ok := charCodeToGID[uint16(r)]; ok {
-						glyphs.named[uint16(code)] = gid
+						glyphs.name(code, gid)
 						continue
 					}
 				}
 				if gid, ok := nameToGID[name]; ok {
-					glyphs.named[uint16(code)] = gid
+					glyphs.name(code, gid)
 				}
 			}
 			// The same clause makes the name the only route to a glyph, so a code
@@ -475,9 +481,9 @@ func emptyCFFGlyphs(ctx context.Context, doc *document.Document, fontDict ast.Pd
 	if cffSubsetName(fontBaseFont(ctx, doc, fontDict)) {
 		advance = simpleFontMissingWidth(ctx, doc, fontDict) * float64(unitsPerEm) / 1000
 	}
-	codeToGID := &codeGlyphs{named: make(map[uint16]uint16, 256)}
-	for code := range uint16(256) {
-		codeToGID.named[code] = 0
+	codeToGID := &codeGlyphs{}
+	for code := range codeToGID.decided {
+		codeToGID.decided[code] = true // each to GID 0
 	}
 	var notdefNamed map[byte]bool
 	for code, name := range resolveSimpleFontEncoding(ctx, doc, fontDict) {
@@ -1979,8 +1985,9 @@ func checkType0PerGlyphToUnicode(ctx context.Context, doc *document.Document, fo
 	}
 
 	faults := newGlyphFaults(rule)
+	var b []byte
 	for _, s := range usage.rawStrings {
-		b := []byte(s)
+		b = append(b[:0], s...) // one buffer for every string: nothing below keeps it
 		for off := 0; off < len(b); {
 			consumed, _, ok := tu.Map(b[off:])
 			if consumed <= 0 {
