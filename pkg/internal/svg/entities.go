@@ -404,10 +404,13 @@ func (e *expander) settle() error {
 	return cmp.Or(e.err, e.t.hold(n))
 }
 
-// refer counts a reference, charged [stepCost] for the time it takes where it
+// referenceCost is what a reference to an entity is charged.
+const referenceCost = 64
+
+// refer counts a reference, charged [referenceCost] for the time it takes where it
 // may add nothing, and stops once ctx ends.
 func (e *expander) refer() {
-	e.charge(stepCost)
+	e.charge(referenceCost)
 	if e.references++; e.references%chargeStep == 0 && e.err == nil {
 		e.err = e.ctx.Err()
 	}

@@ -135,7 +135,9 @@ type Document struct {
 	// paints it. disabled marks a root that draws nothing.
 	rootStyle *style
 	disabled  bool
-	images    map[string]*Raster
+	// drawn is set once the drawing was drawn at its default size.
+	drawn  bool
+	images map[string]*Raster
 
 	mu     sync.Mutex
 	cache  map[[2]float64]rendering
@@ -394,6 +396,7 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 	if _, err := d.render(ctx, w, h); err != nil {
 		return nil, err
 	}
+	d.drawn = true
 	return d, nil
 }
 

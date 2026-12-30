@@ -72,7 +72,9 @@ type renderer struct {
 	// looked at the context, and passing what the budget holds until the
 	// rendering ends.
 	depth, count, ticks int
-	passing             int64
+	// settled is how many of count [renderer.settleVisits] settled.
+	settled int64
+	passing int64
 	// outlines holds the glyph outlines of each face by key, nil for a
 	// face whose outlines cannot be read.
 	outlines map[string]*outlineFont
@@ -159,7 +161,7 @@ func (r *renderer) root() []typeset.Fragment {
 // context is done, or the budget refused what the drawing holds.
 func (r *renderer) stop() bool {
 	if r.count++; r.count%256 == 0 {
-		r.pass(256, stepCost)
+		r.full = !r.settleVisits() || r.ctx.Err() != nil
 	}
 	return r.full
 }

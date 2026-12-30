@@ -32,8 +32,11 @@ type Page struct {
 	// its FontSize aside.
 	Units css.Units
 
-	mu     sync.Mutex
-	styles map[*html.Node]*style
+	mu sync.Mutex
+	// visited counts the elements the drawings visited, and paid is how
+	// many the source pays for ([Page.visit]), 0 until it is asked for.
+	visited, paid int64
+	styles        map[*html.Node]*style
 	// recent holds the values the elements met last share ([Page.shared]),
 	// and around what the last drawings inherit.
 	recent [recentValues]sharedValues
