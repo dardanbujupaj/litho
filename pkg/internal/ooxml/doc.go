@@ -11,9 +11,10 @@
 //
 // # Safety
 //
-// A package is untrusted input. [Open] caps the number of zip entries and
-// what one entry inflates to, and [OpenSource] can also cap the compressed
-// bytes of the parts a conversion parses. [Package.ParseXML] reads a part
+// A package is untrusted input. [Open] charges the memory budget for the
+// zip entries of a package of many and caps what one entry inflates to, and
+// [OpenSource] can also cap the compressed bytes of the parts a conversion
+// parses. [Package.ParseXML] reads a part
 // as it inflates, one token at a time, holding no copy of it. It charges
 // the memory budget for a long token and for the elements and text of the
 // tree, and refuses a part nested deeper than

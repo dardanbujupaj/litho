@@ -1,6 +1,6 @@
 // Package office holds what the Office document converters share: the
 // [Options] they take, the errors they return, the caps their package
-// readers hold a zip archive to ([MaxPackageEntries], [EntryRoom],
+// readers hold a zip archive to ([OpenZip], [EntryRoom],
 // [ReadEntry]), the numeral systems of Office's list numbering
 // ([Numeral], [Autonumber]) and the comments printed in the margin
 // ([MarginNotes]). A converter reads its document model, builds a

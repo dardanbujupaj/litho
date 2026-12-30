@@ -13,12 +13,60 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// MaxPackageEntries caps the entries of a package at 65,536, OOXML and
-// OpenDocument alike. A DOCX or ODT holds a few dozen, one with many images
-// a few hundred. Anti-DoS guard, not spec-mandated: APPNOTE.TXT allows 2^64
-// in ZIP64, and every entry costs a central directory record read up
-// front.
+// MaxPackageEntries caps the entries of an OpenDocument package at 65,536. A
+// document holds a few dozen, one with many images a few hundred. Anti-DoS
+// guard, not spec-mandated: APPNOTE.TXT allows 2^64 in ZIP64, and every
+// entry costs a central directory record read up front.
 const MaxPackageEntries = 1 << 16
+
+const (
+	// directoryByteCost is what the reader and a package's tables hold of a
+	// byte of the central directory: about 250 bytes for an entry, whose
+	// record takes at least 47 (APPNOTE.TXT, 4.3.12).
+	directoryByteCost = 6
+	// freeDirectory is the bytes of a central directory that are not charged:
+	// those of about a thousand entries, more than a document holds.
+	freeDirectory = 1 << 16
+)
+
+// OpenZip reads the central directory of the zip archive src holds, whose
+// entries take memory before any of them is read: past [freeDirectory] bytes
+// they are charged to mem as they are read, until the conversion ends. It
+// fails with [ErrMalformed] for what is no zip archive, and with mem's refusal.
+func OpenZip(mem *limits.Budget, src io.ReaderAt, size int64) (*zip.Reader, error) {
+	dir := &directoryReader{src: src, mem: mem, free: freeDirectory}
+	zr, err := zip.NewReader(dir, size)
+	if limits.Stops(err) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: not a zip package: %w", ErrMalformed, err)
+	}
+	dir.open = true
+	return zr, nil
+}
+
+// directoryReader is the archive [OpenZip] opens. Once open, the entries of
+// the archive are read through it, at no charge.
+type directoryReader struct {
+	src  io.ReaderAt
+	mem  *limits.Budget
+	free int
+	open bool
+}
+
+func (d *directoryReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := d.src.ReadAt(p, off)
+	if d.open {
+		return n, err
+	}
+	charged := max(n-d.free, 0)
+	d.free = max(d.free-n, 0)
+	if refused := d.mem.ChargeUnits(int64(charged), directoryByteCost, "the entries of a package"); refused != nil {
+		return 0, refused
+	}
+	return n, err
+}
 
 // EntryRoom returns how many bytes one entry of a package may inflate to,
 // read whole or as it inflates: [models.Limits.MaxConvertMemoryBytes], for

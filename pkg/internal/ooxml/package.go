@@ -110,9 +110,8 @@ type Relationship struct {
 // Open opens the package data holds. It fails with office.ErrEncrypted
 // for a compound file, an encrypted package that needs a password first,
 // with office.ErrMalformed for anything else that is not a zip archive,
-// names one part twice or holds no content types, and with limits.ErrInputTooLarge past
-// office.MaxPackageEntries. The content types are parsed under ctx and its
-// memory budget.
+// names one part twice or holds no content types. Its entries and its content
+// types are read under ctx and its memory budget.
 func Open(ctx context.Context, data []byte) (*Package, error) {
 	return open(ctx, office.NewSource(data), new(int), 0)
 }
@@ -162,12 +161,10 @@ func open(ctx context.Context, src *office.Source, elements *int, maxParsed int6
 	if bytes.HasPrefix(src.Head(len(cfbSignature)), cfbSignature) {
 		return nil, fmt.Errorf("%w: a compound file, not a zip package", office.ErrEncrypted)
 	}
-	zr, err := zip.NewReader(src, src.Size())
+	mem := limits.BudgetFrom(ctx)
+	zr, err := office.OpenZip(mem, src, src.Size())
 	if err != nil {
-		return nil, fmt.Errorf("%w: not a zip package: %w", office.ErrMalformed, err)
-	}
-	if len(zr.File) > office.MaxPackageEntries {
-		return nil, fmt.Errorf("%w: %d zip entries, more than %d", limits.ErrInputTooLarge, len(zr.File), office.MaxPackageEntries)
+		return nil, err
 	}
 	if err := office.CheckParsedBytes(zr.File, maxParsed); err != nil {
 		return nil, err
@@ -178,7 +175,7 @@ func open(ctx context.Context, src *office.Source, elements *int, maxParsed int6
 		overrides: map[string]string{},
 		rels:      map[string][]Relationship{},
 		elements:  elements,
-		mem:       limits.BudgetFrom(ctx),
+		mem:       mem,
 	}
 	for _, f := range zr.File {
 		name := partKey(f.Name)

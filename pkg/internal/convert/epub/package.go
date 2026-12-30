@@ -75,17 +75,15 @@ type obfuscation struct {
 // that has none, opens in every reading system. maxParsed caps the
 // compressed bytes of the parts a conversion parses, zero for no cap.
 func openPackage(ctx context.Context, src *office.Source, maxParsed int64) (*bookPackage, error) {
-	zr, err := zip.NewReader(src, src.Size())
+	mem := limits.BudgetFrom(ctx)
+	zr, err := office.OpenZip(mem, src, src.Size())
 	if err != nil {
-		return nil, fmt.Errorf("%w: reading the zip archive: %w", office.ErrMalformed, err)
-	}
-	if len(zr.File) > office.MaxPackageEntries {
-		return nil, fmt.Errorf("%w: more than %d package entries", limits.ErrInputTooLarge, office.MaxPackageEntries)
+		return nil, err
 	}
 	if err := office.CheckParsedBytes(zr.File, maxParsed); err != nil {
 		return nil, err
 	}
-	p := &bookPackage{ctx: ctx, mem: limits.BudgetFrom(ctx), files: make(map[string]*zip.File, len(zr.File)), folded: make(map[string]string, len(zr.File)), keys: map[string]obfuscation{}}
+	p := &bookPackage{ctx: ctx, mem: mem, files: make(map[string]*zip.File, len(zr.File)), folded: make(map[string]string, len(zr.File)), keys: map[string]obfuscation{}}
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
