@@ -269,15 +269,17 @@ func (r *reader) xfs(table *ooxml.Element, cell bool) []xf {
 // takes the first format, as LibreOffice does.
 func (r *reader) style(i int) *sheet.Style {
 	s := r.styles
+	// A style the workbook lacks is its first one, or none.
+	if i < 0 || i >= len(s.cellXfs) {
+		i = min(len(s.cellXfs), 1) - 1
+	}
 	if st, ok := s.resolved[i]; ok {
 		return st
 	}
 	var x xf
 	switch {
-	case i >= 0 && i < len(s.cellXfs):
+	case i >= 0:
 		x = s.cellXfs[i]
-	case len(s.cellXfs) > 0:
-		x = s.cellXfs[0]
 	default:
 		x = xf{numFmt: -1, font: -1, fill: -1, border: -1, styleXf: s.normalXf}
 	}

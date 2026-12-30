@@ -2,8 +2,6 @@ package xlsx
 
 import (
 	"fmt"
-	"slices"
-	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -136,12 +134,8 @@ func (w *sheetReader) row(row int) *sheet.Row {
 	if at, ok := w.rowAt[row]; ok {
 		return &sh.Rows[at]
 	}
-	at := sort.Search(len(sh.Rows), func(i int) bool { return sh.Rows[i].Index > row })
-	sh.Rows = slices.Insert(sh.Rows, at, sheet.Row{Index: row})
-	for i := at; i < len(sh.Rows); i++ {
-		w.rowAt[sh.Rows[i].Index] = i
-	}
-	return &sh.Rows[at]
+	w.addRows([]sheet.Row{{Index: row}})
+	return &sh.Rows[w.rowAt[row]]
 }
 
 // setEmptyText gives the cell at row and col the text s when it holds no

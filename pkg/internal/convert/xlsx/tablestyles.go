@@ -214,23 +214,34 @@ func (w *sheetReader) eachAreaCell(area sheet.Range, apply func(cell *sheet.Cell
 	mem := limits.BudgetFrom(w.r.ctx)
 	added := 0
 	stopRow, stopCol := area.LastRow+1, area.FirstColumn
-fill:
-	for row := area.FirstRow; row <= area.LastRow; row++ {
-		for col := area.FirstColumn; col <= area.LastColumn; col++ {
-			if added >= maxTableCells {
-				stopRow, stopCol = row, col
-				w.r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a table of sheet %q styles more than %d empty cells; the rest of them print without its style", warn.Shown(w.sh.Name), maxTableCells))
-				break fill
+	// The rows the sheet lacks join it together: one inserted on its own
+	// moves all those below it.
+	var fresh []sheet.Row
+	for row := area.FirstRow; row <= area.LastRow && stopRow > area.LastRow; row++ {
+		end, unstyled := area.FirstColumn, 0
+		if added < maxTableCells {
+			var rw *sheet.Row
+			if at, ok := w.rowAt[row]; ok {
+				rw = &w.sh.Rows[at]
+			} else {
+				fresh = append(fresh, sheet.Row{Index: row})
+				rw = &fresh[len(fresh)-1]
 			}
-			cell := w.cellRef(row, col)
-			if cell.Style == nil {
-				if added++; w.r.stop(sheet.ChargeCells(mem, 1)) {
-					return
-				}
+			end, unstyled = fillCells(rw, area.FirstColumn, area.LastColumn, maxTableCells-added)
+			if w.r.stop(sheet.ChargeCells(mem, unstyled)) {
+				return
 			}
-			apply(cell, row, col)
+			for i := columnIndex(rw.Cells, area.FirstColumn); i < len(rw.Cells) && rw.Cells[i].Column < end; i++ {
+				apply(&rw.Cells[i], row, rw.Cells[i].Column)
+			}
+		}
+		added += unstyled
+		if end <= area.LastColumn {
+			stopRow, stopCol = row, end
+			w.r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a table of sheet %q styles more than %d empty cells; the rest of them print without its style", warn.Shown(w.sh.Name), maxTableCells))
 		}
 	}
+	w.addRows(fresh)
 	rows := w.sh.Rows
 	for i := sort.Search(len(rows), func(i int) bool { return rows[i].Index >= stopRow }); i < len(rows) && rows[i].Index <= area.LastRow; i++ {
 		row := rows[i].Index
@@ -242,6 +253,60 @@ fill:
 			}
 			apply(&cells[j], row, col)
 		}
+	}
+}
+
+// fillCells adds the cells rw lacks from column first to last, until room of
+// them have no style of their own. It returns the column it stopped at, the
+// one past last when it reached it, and the cells without a style before it.
+func fillCells(rw *sheet.Row, first, last, room int) (end, unstyled int) {
+	from := columnIndex(rw.Cells, first)
+	to, missing := from, 0
+	for end = first; end <= last && unstyled < room; end++ {
+		switch {
+		case to == len(rw.Cells) || rw.Cells[to].Column != end:
+			missing++
+			unstyled++
+		case rw.Cells[to].Style == nil:
+			unstyled++
+			to++
+		default:
+			to++
+		}
+	}
+	if missing == 0 {
+		return end, unstyled
+	}
+	cells := append(make([]sheet.Cell, 0, len(rw.Cells)+missing), rw.Cells[:from]...)
+	for col := first; col < end; col++ {
+		if from < to && rw.Cells[from].Column == col {
+			cells = append(cells, rw.Cells[from])
+			from++
+		} else {
+			cells = append(cells, sheet.Cell{Column: col})
+		}
+	}
+	rw.Cells = append(cells, rw.Cells[to:]...)
+	return end, unstyled
+}
+
+// addRows adds rows, sorted by their index, to those of the sheet, which has
+// none of them.
+func (w *sheetReader) addRows(rows []sheet.Row) {
+	if len(rows) == 0 {
+		return
+	}
+	old := w.sh.Rows
+	merged := make([]sheet.Row, 0, len(old)+len(rows))
+	for _, row := range rows {
+		at := sort.Search(len(old), func(i int) bool { return old[i].Index > row.Index })
+		merged = append(append(merged, old[:at]...), row)
+		old = old[at:]
+	}
+	merged = append(merged, old...)
+	w.sh.Rows = merged
+	for i := range w.sh.Rows {
+		w.rowAt[w.sh.Rows[i].Index] = i
 	}
 }
 
@@ -462,10 +527,14 @@ func (w *sheetReader) styleAt(c *sheet.Cell, row, col int) *sheet.Style {
 	if at, ok := w.rowAt[row]; ok && w.sh.Rows[at].Style != nil {
 		return w.sh.Rows[at].Style
 	}
-	for _, cc := range w.sh.Columns {
-		if col >= cc.First && col <= cc.Last {
-			return cc.Style
-		}
+	return w.columnStyle(col)
+}
+
+// columnStyle returns the style of the column col, nil for none.
+func (w *sheetReader) columnStyle(col int) *sheet.Style {
+	cols := w.sh.Columns
+	if i := sort.Search(len(cols), func(i int) bool { return cols[i].Last >= col }); i < len(cols) && cols[i].First <= col {
+		return cols[i].Style
 	}
 	return nil
 }

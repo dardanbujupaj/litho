@@ -820,12 +820,7 @@ func (w *sheetReader) dateShift(st *sheet.Style, row *sheet.Row, col int) float6
 		st = row.Style
 	}
 	if st == nil {
-		for _, c := range w.sh.Columns {
-			if col >= c.First && col <= c.Last {
-				st = c.Style
-				break
-			}
-		}
+		st = w.columnStyle(col)
 	}
 	if st != nil && isDateFormat(st.Format) {
 		return date1904Shift
