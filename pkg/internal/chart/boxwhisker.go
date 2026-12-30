@@ -137,7 +137,7 @@ func boxed(c *Chart) *Chart {
 	return &cc
 }
 
-// sampled returns copies of the box and whisker series series with their
+// sampled returns copies of series, those of box and whisker charts, with their
 // samples kept by category. The series of a group share its categories, in
 // the order they first appear down the rows of all of them, so that a
 // category one series holds no value of keeps its place in it.
