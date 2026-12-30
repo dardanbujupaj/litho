@@ -247,8 +247,9 @@ func (c *bfc) crowded(y float64) bool {
 }
 
 // at returns the floats a line over the band [y, y+h) may meet, none that
-// ends at y ([floatRect.overlaps]): those of c, and the ones of c.outer moved to where the column y lies in finds them.
-// The caller changes none, and is done with them before it asks again.
+// ends at y ([floatRect.overlaps]): those of c, and the ones of c.outer
+// moved to where the column y lies in finds them. The caller changes none, and
+// is done with them before it asks again.
 func (c *bfc) at(y, h float64) []floatRect {
 	outer := len(c.outer) > 0 && len(c.cols.frags) > 0
 	if !outer && len(c.chunks) <= 1 {

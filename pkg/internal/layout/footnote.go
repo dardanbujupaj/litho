@@ -678,7 +678,7 @@ func (e *engine) noteLine(p *ifcPara, start, end int, l *lineBox) {
 			// call's body.
 			call = c
 		}
-		if call.fnBody == nil || o.pos == end && (o.pos != end || end != p.n) {
+		if call.fnBody == nil || o.pos == end && end != p.n {
 			continue
 		}
 		if e.cols != nil {
