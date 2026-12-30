@@ -2,6 +2,7 @@ package ooxml
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -196,10 +197,10 @@ type DiagramAdjust struct {
 	Val float64
 }
 
-// maxDiagramAdjusts caps the adjust values read for one layout shape.
-// Anti-DoS guard, not spec-mandated: the preset geometries take at most
-// eight adjust values (ECMA-376 Part 1, Annex D), so sixteen keeps every
-// one a real definition states.
+// maxDiagramAdjusts caps the index of the adjust values read for one layout
+// shape, each held once. Anti-DoS guard, not spec-mandated: the preset
+// geometries take at most eight adjust values (ECMA-376 Part 1, Annex D), so
+// a higher index names none.
 const maxDiagramAdjusts = 16
 
 // DiagramConstraint is a constraint of a layout node (21.4.2.6 constr).
@@ -416,14 +417,18 @@ func (d *Diagram) parseAtom(el *Element, parent, node *DiagramAtom) *DiagramAtom
 			s.Rot = parseDouble(attrOr(k, "rot"), 0)
 			s.ZOrderOff, _ = Int(attrOr(k, "zOrderOff"))
 			for _, adj := range k.Child(NSDgm, "adjLst").Kids() {
-				if !adj.Is(NSDgm, "adj") || len(s.Adjust) >= maxDiagramAdjusts {
+				if !adj.Is(NSDgm, "adj") {
 					continue
 				}
 				idx, ok := Int(attrOr(adj, "idx"))
 				val := parseDouble(attrOr(adj, "val"), math.NaN())
-				if ok && idx >= 1 && idx <= maxDiagramAdjusts && numeric.Finite(val) {
-					s.Adjust = append(s.Adjust, DiagramAdjust{Idx: idx, Val: val})
+				if !ok || idx < 1 || idx > maxDiagramAdjusts || !numeric.Finite(val) {
+					continue
 				}
+				// The last value of an index stands, as the last guide of a
+				// name does in an avLst.
+				s.Adjust = slices.DeleteFunc(s.Adjust, func(a DiagramAdjust) bool { return a.Idx == idx })
+				s.Adjust = append(s.Adjust, DiagramAdjust{Idx: idx, Val: val})
 			}
 			add(s)
 		case "alg":
