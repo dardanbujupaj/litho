@@ -208,7 +208,10 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 }
 
 // pruneUnrepresentableEntries drops cross-reference entries whose object number
-// [Document.objectNumberFits] refuses.
+// [objectNumberFits] refuses, and those numbered past [maxTrailerObjectCount]
+// that the bytes do not bear out: an uncompressed object whose offset does not
+// lead to its header, and a compressed one in an object stream the file does
+// not have. An object the bytes hold is kept whatever its number.
 //
 // Object numbers reach the index from three untrusted places, none of which
 // bounds them: a classic subsection header, an xref stream's /Index, and the
@@ -228,8 +231,15 @@ func (d *Document) parseXRefChain(ctx context.Context) error {
 //     qpdf refuses outright, turning a file both poppler and pikepdf accept
 //     into one pikepdf rejects.
 func (d *Document) pruneUnrepresentableEntries() {
-	for objNum := range d.xrefEntries {
-		if d.objectNumberFits(objNum) {
+	holds := func(objNum int, entry xref.XRefEntry) bool {
+		return entry.Type == xref.XRefTypeNormal && objectHeaderMatches(d.r, entry.Offset, objNum)
+	}
+	for objNum, entry := range d.xrefEntries {
+		if objNum >= 0 && objNum <= maxTrailerObjectCount {
+			continue
+		}
+		if objectNumberFits(objNum) && (holds(objNum, entry) ||
+			entry.Type == xref.XRefTypeCompressed && holds(entry.ObjStmNum, d.xrefEntries[entry.ObjStmNum])) {
 			continue
 		}
 		delete(d.xrefEntries, objNum)
@@ -239,8 +249,10 @@ func (d *Document) pruneUnrepresentableEntries() {
 	}
 }
 
-// objectNumberFits reports whether an object number is one a file could
-// plausibly define, bounding it with [maxTrailerObjectCount].
+// objectNumberFits reports whether an object number leaves room above it for
+// the numbers an edit adds, which a cross-reference table must still hold in
+// 32 bits, as [xref.ParseXRefTable] and other readers do. This is a bound of
+// the format: an object past it cannot be edited around.
 //
 // The bound is on the number itself, not on the file's length. An object number
 // is a sparse identifier, not an index (ISO 32000-1, 7.3.10): a file may number
@@ -250,9 +262,8 @@ func (d *Document) pruneUnrepresentableEntries() {
 // then allocate numbers already in use and write a /Size that cuts the table
 // short.
 //
-// A negative number is never valid. The cap is an anti-DoS guard so a
-// corrupt xref cannot send allocation somewhere absurd; the entry count remains
-// bounded by the file itself, since every entry costs bytes to list.
+// A negative number is never valid. The entry count remains bounded by the file
+// itself, since every entry costs bytes to list.
 //
 // # Corpus evidence
 //
@@ -263,11 +274,8 @@ func (d *Document) pruneUnrepresentableEntries() {
 //     past the end of the table. poppler read the file before litho touched it
 //     and afterwards reported "Catalog dictionary does not contain a valid
 //     Pages entry".
-func (d *Document) objectNumberFits(objNum int) bool {
-	if objNum < 0 {
-		return false
-	}
-	return objNum <= maxTrailerObjectCount
+func objectNumberFits(objNum int) bool {
+	return objNum >= 0 && objNum <= math.MaxInt32-maxTrailerObjectCount
 }
 
 // HighestObjectNumber returns the highest object number the file uses. A writer
@@ -288,8 +296,7 @@ func (d *Document) objectNumberFits(objNum int) bool {
 // understates the file, which broken producers do emit, simply loses to the
 // index.
 //
-// /Size is bounded as the index is, by [maxTrailerObjectCount] and not by the
-// file's length. A file can reference an object number past its byte count, and
+// /Size is bounded by [maxTrailerObjectCount] and not by the file's length. A file can reference an object number past its byte count, and
 // every caller of this method is choosing the next object number to WRITE.
 // Rejecting such a /Size would drop the estimate back to the index, and the
 // update's own objects would land on top of ones the file references.
@@ -348,7 +355,7 @@ func (d *Document) HighestObjectNumber(ctx context.Context) int {
 	// For the same reason the number is bounded here as well as in the prune.
 	d.mu.RLock()
 	for objNum := range d.xrefEntries {
-		if objNum > highest && d.objectNumberFits(objNum) {
+		if objNum > highest && objectNumberFits(objNum) {
 			highest = objNum
 		}
 	}
@@ -401,11 +408,12 @@ func (d *Document) DefinesObject(objNum int) bool {
 }
 
 // maxTrailerObjectCount bounds how far a trailer /Size may push the next object
-// number litho allocates. This is an anti-DoS guard, not a spec limit: /Size is
-// file-derived and so untrusted, and a corrupt one must not send object numbers
-// somewhere absurd. 2^23 is orders of magnitude above the object count of any
-// real document while still leaving room above any number a file could
-// plausibly reference.
+// number litho allocates, and is the object number past which the index is not
+// believed without the bytes ([Document.pruneUnrepresentableEntries]). It is a
+// bound of the format, not of what litho reads: ISO 32000-1, Table C.1 gives
+// 8,388,607 as the most indirect objects of a file. /Size is file-derived and so
+// untrusted, and a corrupt one must not send object numbers somewhere absurd.
+// No object is lost to it: one numbered higher counts by its own bytes.
 //
 // # Corpus evidence
 //

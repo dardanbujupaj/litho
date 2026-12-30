@@ -194,7 +194,8 @@ func parseHintStream(r io.ReaderAt, size int64, params *LinearizationParams, lim
 // maxHintTablePages bounds the entries the Page Offset Hint Table may claim.
 // Anti-DoS guard, not spec-mandated: ISO 32000-1, Table F.3 states no ceiling,
 // but the count comes from the linearization dictionary's /N and sizes an
-// allocation directly.
+// allocation directly. No content is lost to it: the table only tells a viewer
+// which bytes to ask a server for first, and the document opens without it.
 //
 // A million is far past any real document and caps the table near 25 MB. It
 // sits below [maxTrailerObjectCount] because a page needs at least one object.
