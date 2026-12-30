@@ -52,8 +52,8 @@ func TestShapeRendering_KeepsTheStatedStroke(t *testing.T) {
 			t.Errorf("%s: warnings %+v, want none", v, d.Warnings())
 		}
 	}
-	var st style
-	if st.apply(css.SVGDeclaration{Property: "shape-rendering", Value: "sharp"}, &style{}) {
+	st := &style{values: &values{}}
+	if st.apply(css.SVGDeclaration{Property: "shape-rendering", Value: "sharp"}, st) {
 		t.Errorf("an unknown shape-rendering value was accepted")
 	}
 }

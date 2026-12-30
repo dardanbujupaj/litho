@@ -15,10 +15,10 @@ import (
 // declaration gives is a length, a number of user units or auto, and for d
 // the path data of a path().
 func geometryOf(n *html.Node, st *style, key string) string {
-	if st == nil || st.node != n || !css.SVGGeometry(n.Data, key) {
+	if st == nil || st.geometry == nil || st.node != n || !css.SVGGeometry(n.Data, key) {
 		return attrOf(n, key)
 	}
-	for _, dc := range slices.Backward(st.decls) {
+	for _, dc := range slices.Backward(st.geometry) {
 		switch dc.Property {
 		case "all":
 			return ""

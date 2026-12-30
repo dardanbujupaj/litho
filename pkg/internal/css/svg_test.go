@@ -3,6 +3,7 @@ package css
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestSVGStyles_CascadeAsHTML(t *testing.T) {
 		"an unknown one":          {"rect{margin:1px}", "", "margin", ""},
 	} {
 		s, ids := svgDoc(context.Background(), t, tt.sheet, `<svg><g><rect id="e" `+tt.elem+`/></g></svg>`)
-		if got := last(s.Declarations(context.Background(), ids["e"], nil), tt.prop); got != tt.want {
+		if got := last(s.Declarations(context.Background(), ids["e"], nil, nil), tt.prop); got != tt.want {
 			t.Errorf("%s: %s is %q, want %q", name, tt.prop, got, tt.want)
 		}
 	}
@@ -94,10 +95,10 @@ func TestSVGStyles_UseTakesTheVariablesOfTheUse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, ids := svgDoc(ctx, t, ".in{--c:red} .in #e{fill:var(--c)} #u{--c:blue}", `<svg class="in"><g id="g"><rect id="e"/></g></svg><svg><use id="u"/></svg>`)
-	if got := last(s.Declarations(ctx, ids["e"], nil), "fill"); got != "red" {
+	if got := last(s.Declarations(ctx, ids["e"], nil, nil), "fill"); got != "red" {
 		t.Errorf("in the document fill is %q, want red", got)
 	}
-	if got := last(s.Declarations(ctx, ids["e"], s.Vars(ids["u"]).Under(ids["g"]).Under(ids["e"])), "fill"); got != "blue" {
+	if got := last(s.Declarations(ctx, ids["e"], s.Vars(ids["u"]).Under(ids["g"]).Under(ids["e"]), nil), "fill"); got != "blue" {
 		t.Errorf("under the use fill is %q, want blue", got)
 	}
 }
@@ -107,7 +108,7 @@ func TestSVGStyles_UseTakesTheVariablesOfTheUse(t *testing.T) {
 func TestSVGStyles_HostsDeclareSVGAlone(t *testing.T) {
 	t.Parallel()
 	s, ids := svgDoc(context.Background(), t, "div{fill:blue;opacity:.5;color:red}", `<div id="d"><svg/></div>`)
-	d := s.Declarations(context.Background(), ids["d"], nil)
+	d := s.Declarations(context.Background(), ids["d"], nil, nil)
 	if len(d.Declarations) != 1 || d.Declarations[0].Property != "fill" {
 		t.Errorf("a div declares %+v, want fill alone", d.Declarations)
 	}
@@ -133,7 +134,7 @@ func TestSVGStyles_BoundsTheText(t *testing.T) {
 	b.WriteString("--ok:blue} rect{fill:var(--vn);stroke:var(--ok)}")
 	s, ids := svgDoc(ctx, t, b.String(), `<svg><rect id="e"/></svg>`)
 	before := mem.Held()
-	d := s.Declarations(ctx, ids["e"], nil)
+	d := s.Declarations(ctx, ids["e"], nil, nil)
 	if got := last(d, "fill"); got != "unset" {
 		t.Errorf("fill is a text of %d bytes, want unset", len(got))
 	}
@@ -223,5 +224,55 @@ func TestSVGAttributes_AreKnownProperties(t *testing.T) {
 		for _, w := range s.Warnings() {
 			t.Errorf("%s: %s", n, w.Message)
 		}
+	}
+}
+
+// TestSVGStyles_AttributesAlone checks that an element no rule can match
+// declares what it does where a rule that matches nothing is tested on it.
+func TestSVGStyles_AttributesAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, attrs := range []string{
+		"", `fill="red" stroke="blue"`, `fill="red" x="1" width="2"`, `fill="inherit"`, `fill="revert" stroke="red"`, `width="inherit"`,
+		`fill="env(no, red)"`, `class="a b" id="e2" fill="red"`, `style="fill:red" fill="blue"`, `transform="scale(2)" margin="1"`,
+	} {
+		body := `<svg><rect ` + attrs + `/><rect id="e" ` + attrs + `/></svg>`
+		alone, ids := svgDoc(ctx, t, ".c{fill:lime} :root{fill:lime;--c:red}", body)
+		got := alone.Declarations(ctx, ids["e"], nil, nil)
+		tested, ids := svgDoc(ctx, t, ".c{fill:lime} [no]{fill:lime}", body)
+		want := tested.Declarations(ctx, ids["e"], nil, nil)
+		plain := func(d SVGDeclaration) bool { return d.Geometry && !want.Geometry }
+		if g, w := slices.DeleteFunc(got.Declarations, plain), slices.DeleteFunc(want.Declarations, plain); !slices.Equal(g, w) || got.Geometry != want.Geometry {
+			t.Errorf("%s: %+v, geometry %v, want %+v, geometry %v", attrs, g, got.Geometry, w, want.Geometry)
+		}
+	}
+	s, ids := svgDoc(ctx, t, ".c{fill:lime} :root{fill:lime}", `<svg><rect id="e" fill="red"/><rect id="f" class="C c"/></svg>`)
+	if _, ok := s.attributesAlone(ids["e"], nil); !ok {
+		t.Error("a rect no rule names is matched against them")
+	}
+	if _, ok := s.attributesAlone(ids["f"], nil); ok {
+		t.Error("a rect a rule names is not matched against it")
+	}
+}
+
+// TestSVGVars_SharedByElements checks that elements that declare no custom
+// property take those of the element above that does, and that a property
+// registered as not inherited still stops at each of them.
+func TestSVGVars_SharedByElements(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const body = `<svg id="s"><g id="g"><g id="h"><rect id="e"/></g></g></svg>`
+	s, ids := svgDoc(ctx, t, "#g{--c:red} rect{fill:var(--c)}", body)
+	if s.Vars(ids["e"]) != s.Vars(ids["g"]) || s.Vars(ids["g"]) == s.Vars(ids["s"]) {
+		t.Error("the custom properties of an element are not those of the nearest one that declares some")
+	}
+	s, ids = svgDoc(ctx, t, "@property --c{syntax:'*';inherits:false;initial-value:blue} #g{--c:red} g,rect{fill:var(--c)}", body)
+	for id, want := range map[string]string{"g": "red", "h": "blue", "e": "blue"} {
+		if got := last(s.Declarations(ctx, ids[id], nil, nil), "fill"); got != want {
+			t.Errorf("fill of %s is %q, want %s", id, got, want)
+		}
+	}
+	if s.Vars(ids["e"]) != s.Vars(ids["h"]) {
+		t.Error("two elements under one that declares none do not share")
 	}
 }

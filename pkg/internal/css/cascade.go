@@ -141,6 +141,9 @@ type selRef struct {
 type selIndex struct {
 	byID, byClass, byTag map[string][]selRef
 	universal            []selRef
+	// broad reports a universal selector that can match another element
+	// than the root of the document.
+	broad bool
 	// pseudo reports an index of the selectors of a pseudo-element.
 	pseudo bool
 }
@@ -400,6 +403,7 @@ func (x *selIndex) add(ref selRef) {
 		put(&x.byTag, last.tag)
 	default:
 		x.universal = append(x.universal, ref)
+		x.broad = x.broad || !slices.ContainsFunc(last.pseudos, func(p pseudoSel) bool { return p.kind == psRoot })
 	}
 }
 

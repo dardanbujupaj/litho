@@ -3,6 +3,7 @@ package svg
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -33,6 +34,10 @@ type Page struct {
 
 	mu     sync.Mutex
 	styles map[*html.Node]*style
+	// recent holds the values the elements met last share ([Page.shared]),
+	// and around what the last drawings inherit.
+	recent [recentValues]sharedValues
+	around [recentInherited]inherited
 }
 
 // ownPage returns the page of a drawing that is a document of its own, styled
@@ -170,45 +175,77 @@ func (d *Document) computeStyle(ctx context.Context, n *html.Node, parent *style
 	return d.styled(ctx, n, parent, vars, false)
 }
 
+// declarationBuffers hold the declarations of the elements being styled, 16
+// at the most without another allocation: most have fewer.
+var declarationBuffers = sync.Pool{New: func() any {
+	b := make([]css.SVGDeclaration, 16)
+	return &b
+}}
+
 // styled returns the style of n inheriting from parent, with the custom
 // properties vars, nil for those of the document. root reports the svg
 // element of a drawing of an HTML document.
 func (d *Document) styled(ctx context.Context, n *html.Node, parent *style, vars *css.SVGVars, root bool) (*style, int64) {
-	res := d.page.Styles.Declarations(ctx, n, vars)
-	st := parent.inherit()
-	st.node, st.vars, st.units = n, vars, &d.page.Units
-	if lang, ok := langAttr(n); ok {
-		st.lang = lang
-	}
+	buf := declarationBuffers.Get().(*[]css.SVGDeclaration) //nolint:forcetypeassert,errcheck // the pool holds nothing else
+	defer func() {
+		clear(*buf)
+		declarationBuffers.Put(buf)
+	}()
+	res := d.page.Styles.Declarations(ctx, n, vars, (*buf)[:0])
 	list := res.Declarations
 	if root {
 		list = ownDeclarations(list)
 	}
-	st.decls = list
+	st := &style{node: n, vars: vars}
+	if res.Geometry {
+		st.geometry = slices.DeleteFunc(slices.Clone(list), func(dc css.SVGDeclaration) bool { return !dc.Geometry && dc.Property != "all" })
+	}
+	key := d.page.shared(n, parent.values, list)
+	st.values = key.values
+	shared, plain := st.values != nil, true
+	if !shared {
+		st.values = parent.inherit()
+		st.units = &d.page.Units
+		if lang, ok := langAttr(n); ok {
+			st.lang = lang
+		}
+	}
+	warned := func(code warn.Code, effect warn.Effect, msg string) {
+		plain = false
+		d.warn(code, effect, msg)
+	}
 	for _, dc := range list {
+		if shared && !ofElement(dc) {
+			continue
+		}
 		if len(dc.Value) > chargeStep {
 			// A list the style keeps, as a dash array's.
 			d.hold(int64(len(dc.Value)) * lengthCost)
 		}
 		switch {
 		case dc.Property == "font":
-			d.warn(warn.CSSUnsupported, warn.Approximated, "the font shorthand is not read on an SVG element: its longhands are")
+			warned(warn.CSSUnsupported, warn.Approximated, "the font shorthand is not read on an SVG element: its longhands are")
 		case textProperties[dc.Property]:
 			if textElements[n.Data] && !css.WideKeyword(dc.Value) && !plainText[strings.ToLower(strings.TrimSpace(dc.Value))] {
-				d.warn(warn.CSSUnsupported, warn.Approximated, fmt.Sprintf("property %q is not drawn on an SVG element", dc.Property))
+				warned(warn.CSSUnsupported, warn.Approximated, fmt.Sprintf("property %q is not drawn on an SVG element", dc.Property))
 			}
 		case st.apply(dc, parent):
 		case dc.Substituted:
-			d.warn(warn.CSSInvalid, warn.Approximated, fmt.Sprintf("a var() value for %q is invalid after substitution; the property computes as unset", dc.Property))
+			warned(warn.CSSInvalid, warn.Approximated, fmt.Sprintf("a var() value for %q is invalid after substitution; the property computes as unset", dc.Property))
 			st.apply(css.SVGDeclaration{Property: dc.Property, Value: "unset"}, parent)
 		case dc.Property == "clip-path" && strings.HasSuffix(dc.Value, ")"):
-			d.warn(warn.CSSUnsupported, warn.Approximated, "a clip-path shape is not drawn on an SVG element; the content is drawn unclipped")
+			warned(warn.CSSUnsupported, warn.Approximated, "a clip-path shape is not drawn on an SVG element; the content is drawn unclipped")
 		}
 	}
 	for _, w := range res.Warnings {
 		d.warn(w.Code, w.Effect, w.Message)
 	}
-	st.settle()
+	if !shared {
+		st.settle()
+		if plain {
+			d.page.share(key, st.values, list)
+		}
+	}
 	return st, res.Held
 }
 
@@ -269,14 +306,11 @@ func (d *Document) styleOf(ctx context.Context, n *html.Node) *style {
 	case n.Namespace == "svg" && up != nil && up.Namespace == "svg":
 		st, held = d.styled(ctx, n, d.styleOf(ctx, up), nil, false)
 	case n.Namespace == "svg" && inline:
-		var parent *style
+		var around *values
 		if up != nil {
-			parent = d.styleOf(ctx, up).inherit()
-		} else {
-			parent = initialStyle(Context{})
+			around = d.styleOf(ctx, up).values
 		}
-		parent.embed(p.Context(n))
-		st, held = d.styled(ctx, n, parent, nil, true)
+		st, held = d.styled(ctx, n, &style{values: p.inheritedBy(around, p.Context(n))}, nil, true)
 	case n.Namespace == "svg":
 		st, held = d.styled(ctx, n, initialStyle(d.opts.Context), nil, false)
 	default:
@@ -289,7 +323,8 @@ func (d *Document) styleOf(ctx context.Context, n *html.Node) *style {
 			cost = styleEntryCost
 			break
 		}
-		around := *st
+		values := *st.values
+		around := style{values: &values, transforms: st.transforms, node: st.node, vars: st.vars}
 		if inline {
 			around.fontSize = p.Context(n).FontSize
 		}

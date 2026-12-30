@@ -42,9 +42,27 @@ const (
 	anchorEnd
 )
 
-// style is the computed style of an element: the properties of SVG 1.1,
-// Appendix N the renderer draws with.
+// style is the computed style of an element.
 type style struct {
+	// values are immutable once the style is computed: elements share them
+	// ([Page.shared]).
+	*values
+	// transforms are the transform properties, nil for none, not
+	// inherited.
+	transforms *transforms
+	// node is the element styled, geometry its declarations where they and
+	// not its attributes give its geometry properties, and vars its custom
+	// properties where they are not those it takes in the document: under a
+	// use element.
+	node     *html.Node
+	geometry []css.SVGDeclaration
+	vars     *css.SVGVars
+}
+
+// values are the computed values of an element: the properties of SVG 1.1,
+// Appendix N the renderer draws with, but for those few elements have in
+// common, their transforms and their geometry.
+type values struct {
 	fill          paint
 	fillOpacity   float64
 	fillRule      typeset.FillRule
@@ -122,16 +140,6 @@ type style struct {
 	// 13.6), not inherited.
 	nonScalingStroke bool
 
-	// transforms are the transform properties, nil for none, not
-	// inherited.
-	transforms *transforms
-
-	// node is the element styled, decls its declarations, which hold its
-	// geometry properties, and vars its custom properties where they are
-	// not those it takes in the document: under a use element.
-	node  *html.Node
-	decls []css.SVGDeclaration
-	vars  *css.SVGVars
 	// units is what the units of CSS resolve against in the document, nil
 	// for the defaults.
 	units *css.Units
@@ -140,7 +148,7 @@ type style struct {
 // initialStyle returns the initial values (SVG 1.1, Appendix N), with
 // color and the font properties from the embedding context.
 func initialStyle(ctx Context) *style {
-	st := &style{
+	st := &style{values: &values{
 		fill:          paint{kind: paintColor, color: typeset.Black},
 		fillOpacity:   1,
 		stroke:        paint{kind: paintNone},
@@ -160,7 +168,7 @@ func initialStyle(ctx Context) *style {
 		lang:          ctx.Lang,
 		fontSize:      16,
 		weight:        400,
-	}
+	}}
 	if ctx.Color != (typeset.Color{}) {
 		st.color = ctx.Color
 	}
@@ -176,7 +184,7 @@ func initialStyle(ctx Context) *style {
 
 // embed gives st, the style of an element around an svg element of an HTML
 // document, what the svg element inherits from its own style.
-func (st *style) embed(ctx Context) {
+func (st *values) embed(ctx Context) {
 	c := initialStyle(ctx)
 	st.color, st.families, st.fontSize, st.weight = c.color, c.families, c.fontSize, c.weight
 	st.italic, st.visible, st.lang = c.italic, c.visible, c.lang
@@ -214,7 +222,7 @@ func (st *style) settle() {
 // inherit returns the style an element starts from: its parent's
 // inherited properties, the initial values of the others (SVG 1.1,
 // Appendix N lists which inherit).
-func (p *style) inherit() *style {
+func (p *values) inherit() *values {
 	st := *p
 	st.opacity = 1
 	st.displayed = true
@@ -227,7 +235,6 @@ func (p *style) inherit() *style {
 	st.blend, st.plusLighter, st.isolate = typeset.BlendNormal, false, false
 	st.background = typeset.Color{}
 	st.nonScalingStroke = false
-	st.transforms, st.decls = nil, nil
 	return &st
 }
 
@@ -246,7 +253,7 @@ func (st *style) apply(d css.SVGDeclaration, parent *style) bool {
 		case strings.EqualFold(v, "initial"):
 			parent = initialStyle(Context{})
 		default:
-			parent = parent.inherit()
+			parent = &style{values: parent.inherit()}
 		}
 		st.copyFrom(d.Property, parent)
 		return true
@@ -575,19 +582,11 @@ func (st *style) apply(d css.SVGDeclaration, parent *style) bool {
 	case "transform", "transform-origin", "transform-box", "translate", "rotate", "scale":
 		return st.applyTransform(d)
 	}
-	if css.SVGGeometry(st.element(), d.Property) {
+	if d.Geometry {
 		_, ok := geometryValue(d)
 		return ok
 	}
 	return true
-}
-
-// element returns the name of the element st styles.
-func (st *style) element() string {
-	if st.node == nil {
-		return ""
-	}
-	return st.node.Data
 }
 
 // parseStrokeLength parses a length of a stroke property, which takes a
@@ -604,9 +603,9 @@ func parseStrokeLength(v string) (length, bool) {
 func (st *style) copyFrom(prop string, parent *style) {
 	switch prop {
 	case "all":
-		c := *parent
-		c.lang, c.node, c.decls, c.vars, c.units = st.lang, st.node, st.decls, st.vars, st.units
-		*st = c
+		c := *parent.values
+		c.lang, c.units = st.lang, st.units
+		*st.values, st.transforms = c, parent.transforms
 	case "display":
 		st.displayed = parent.displayed
 	case "background-color":
