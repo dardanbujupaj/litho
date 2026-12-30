@@ -582,7 +582,7 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		root, err = blend.NewPageOn(opts.Pool, g.Width, g.Height, space, budget)
 	}
 	if err != nil {
-		return nil, report, fmt.Errorf("%w: %w", ErrTooLarge, err)
+		return nil, report, pastRenderPixels(err)
 	}
 	r.groups = []frame{{group: root, direct: root.Direct()}}
 	defer func() {

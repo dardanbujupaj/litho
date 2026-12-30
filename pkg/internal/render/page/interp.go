@@ -437,7 +437,7 @@ func (r *renderer) setClip(c *clip) error {
 		live += cl.owns(parent)
 	}
 	if int64(live)*int64(r.width)*int64(r.height) > r.clipLimit {
-		return fmt.Errorf("%w: %d live clip masks exceed %d times the render pixel budget", ErrTooLarge, live, clipBudgetShare)
+		return pastRenderPixels(fmt.Errorf("%d live clip masks exceed %d times the render pixel budget", live, clipBudgetShare))
 	}
 	return nil
 }

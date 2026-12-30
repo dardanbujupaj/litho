@@ -490,7 +490,7 @@ func renderImage(ctx context.Context, doc *document.Document, pg *document.Page,
 		}
 	}
 	if err != nil {
-		return report, err
+		return report, limitError(err, doc.Limits())
 	}
 	defer limits.Outside(ctx)()
 	return report, use(img)
