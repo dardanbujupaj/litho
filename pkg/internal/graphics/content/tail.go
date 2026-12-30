@@ -18,12 +18,11 @@ import (
 // as operators. Viewers discard the unterminated token at the end of the
 // content.
 //
-// With such a string, the operators are those [ParseStreamData] reads. In a
-// stream it reads to the end, the bytes past the last one paint nothing, so
-// content cut there renders as the whole did. It reads no operator past a stray
-// "]" ([endsReading]), so the cut then falls before the "]", and none in a
-// stream veraPDF gives up on ([gaveUp]), for which the result is 0. A stream it
-// fails to parse, ctx ending the parse included, is left whole.
+// The operators are those [WholeStream] reads, past what ends the reading of a
+// validator: a cut at the last one a validator reads would drop what a viewer
+// draws after it. The bytes past the last operator paint nothing, so content cut
+// there renders as the whole did. A stream that does not parse, ctx ending the
+// parse included, is left whole.
 //
 // # Corpus evidence
 //
@@ -41,7 +40,7 @@ func TerminatedEnd(ctx context.Context, data []byte) int {
 	if tokensTerminate(data) {
 		return len(data)
 	}
-	_, ranges, err := ParseStreamDataWithOffsets(ctx, data)
+	_, ranges, err := ParseStreamDataWithOffsets(ctx, data, WholeStream())
 	if err != nil {
 		return len(data)
 	}
@@ -57,8 +56,8 @@ func TerminatedEnd(ctx context.Context, data []byte) int {
 }
 
 // tokensTerminate reports whether every token in b ends before b does, that
-// is, whether b holds no string the lexer refuses: one b ends inside, or one too
-// long for it. Each token consumes at least one byte, so the loop ends.
+// is, whether b ends inside no string. Each token consumes at least one byte, so
+// the loop ends.
 func tokensTerminate(b []byte) bool {
 	// The lexer refuses only a token that starts with a "(" or a "<", so no
 	// token past the last of either is read.
