@@ -257,7 +257,8 @@ func (a *pageAhead) build(hb *builder, s *aheadPage, p *pagePlan) {
 	ctx, mem, done := limits.BudgetFrom(a.ctx).Part(a.ctx, a.limit)
 	defer done()
 	var warns []pageNote
-	hb.ctx, hb.m.ctx, hb.record, hb.symbols = ctx, limits.WithLayoutRuns(ctx), &warns, office.NewSymbolCodes()
+	hb.m.startPage(ctx)
+	hb.ctx, hb.record, hb.symbols = ctx, &warns, office.NewSymbolCodes()
 	pb := &pageBuilder{builder: hb, g: p.sp.g, p: p}
 	frags, links, st, err := pb.build()
 	if err != nil || !hb.symbols.Empty() || len(pb.fields) > 0 {

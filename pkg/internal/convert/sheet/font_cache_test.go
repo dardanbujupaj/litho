@@ -55,3 +55,23 @@ func TestMeasurer_GivesBackWhatItShapes(t *testing.T) {
 		t.Errorf("measuring the text left %d bytes charged past the fonts' %d", held-faces, faces)
 	}
 }
+
+// TestMeasurer_StartPage gives nothing back to a page's budget for the long
+// text measured on the page before, which that page's holds.
+func TestMeasurer_StartPage(t *testing.T) {
+	first, _, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	m := newMeasurer(first, pinnedFonts(t), "")
+	f := font{families: []string{"Liberation Sans"}, size: 10}
+	m.para(f, strings.Repeat("ab ", longText))
+	if m.lastCost == 0 {
+		t.Fatal("the long text is not charged")
+	}
+	second, mem, done := limits.WithBudget(t.Context(), models.Limits{})
+	defer done()
+	m.startPage(second)
+	m.para(f, "short")
+	if held := mem.Held(); held < 0 {
+		t.Errorf("the page's budget holds %d bytes, want 0 at least", held)
+	}
+}

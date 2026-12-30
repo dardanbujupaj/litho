@@ -585,6 +585,13 @@ func newMeasurer(ctx context.Context, fonts *text.Fonts, lang string) *measurer 
 	return &measurer{ctx: limits.WithLayoutRuns(ctx), fonts: fonts, quiet: fonts.Unrecorded(), lang: lang, cache: map[measureKey]float64{}, lineCache: map[lineKey]float64{}, keys: map[fontID]string{}, prints: map[string]*printTable{}}
 }
 
+// startPage makes m measure under ctx, whose budget is a page's own: the text
+// kept from the page before is charged to that page's.
+func (m *measurer) startPage(ctx context.Context) {
+	m.ctx = limits.WithLayoutRuns(ctx)
+	m.last, m.lastCost = nil, 0
+}
+
 // key returns f.key(), written once for each font.
 func (m *measurer) key(f font) string {
 	id := fontID{n: len(f.families), size: f.size, bold: f.bold, italic: f.italic, script: f.script != Baseline, excel: f.excel, zoom: f.zoom}
