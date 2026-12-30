@@ -414,7 +414,7 @@ func sameFont(a, b *sheet.Font) bool {
 		return a == b
 	}
 	return a.Size == b.Size && a.Bold == b.Bold && a.Italic == b.Italic && a.Underline == b.Underline &&
-		a.Strike == b.Strike && a.Color == b.Color && a.Script == b.Script && strings.Join(a.Families, ",") == strings.Join(b.Families, ",") &&
+		a.Strike == b.Strike && a.Color == b.Color && a.Script == b.Script && slices.Equal(a.Families, b.Families) &&
 		a.Asian == b.Asian && a.Complex == b.Complex
 }
 

@@ -345,12 +345,22 @@ func relativeReference(f string) bool {
 //     "#Kameras_Ende", ranges of one cell on the first sheet, which
 //     LibreOffice exports as links to page 1.
 func (r *reader) linkNames() {
+	// sheets says of each target whether it names a sheet of the book.
+	sheets := map[string]bool{}
 	for _, sh := range r.doc.Sheets {
 		for i := range sh.Rows {
 			for j := range sh.Rows[i].Cells {
 				c := &sh.Rows[i].Cells[j]
 				target, ok := strings.CutPrefix(c.Href, "#")
-				if !ok || r.sheetNamed(target) {
+				if !ok {
+					continue
+				}
+				named, seen := sheets[target]
+				if !seen {
+					named = r.sheetNamed(target)
+					sheets[target] = named
+				}
+				if named {
 					continue
 				}
 				if addr, ok := r.names[strings.ToLower(target)]; ok {
