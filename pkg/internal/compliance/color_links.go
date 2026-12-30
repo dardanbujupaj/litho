@@ -556,16 +556,16 @@ func (w *colorLinkWalk) walkAppearance(ctx context.Context, obj ast.PdfObject, p
 		w.doc.Logger.Debug("compliance.color: cannot resolve appearance stream", "object", ref.ObjectNum, "error", err)
 		return
 	}
-	w.walkForm(ctx, stream, page, initialState, 0)
+	w.walkForm(ctx, ref, stream, page, initialState, 0)
 }
 
-// walkForm walks the content of a form XObject or an appearance stream parent
-// reaches, from the state entry gives it, then judges its transparency group
+// walkForm walks the content of stream, a form XObject or an appearance obj
+// holds and parent reaches, from the state entry gives it, then judges its transparency group
 // in the space parent blends in. Under PDF/A-4 an isolated group's blending
 // space covers the stream's own device families (see
 // [formGroupICCColorSpace]). depth is the level of parent below its root
 // content stream.
-func (w *colorLinkWalk) walkForm(ctx context.Context, stream ast.PdfStream, parent *linkStream, entry func(*linkStream) csPaintState, depth int) {
+func (w *colorLinkWalk) walkForm(ctx context.Context, obj ast.PdfObject, stream ast.PdfStream, parent *linkStream, entry func(*linkStream) csPaintState, depth int) {
 	res, err := document.ResolveDict(ctx, w.doc, stream.Dict["Resources"])
 	if err != nil {
 		w.doc.Logger.Debug("compliance.color: cannot resolve form resources", "error", err)
@@ -575,7 +575,7 @@ func (w *colorLinkWalk) walkForm(ctx context.Context, stream ast.PdfStream, pare
 	if w.part == 4 {
 		s.blendCover = formGroupICCColorSpace(ctx, w.doc, stream)
 	}
-	if ops, ok := w.parse(ctx, stream); ok {
+	if ops, ok := w.parse(ctx, obj, stream); ok {
 		w.walkStream(ctx, ops, s, entry(s), depth+1)
 	}
 	site := *s
@@ -611,19 +611,18 @@ func (w *colorLinkWalk) judgeGroup(ctx context.Context, dict ast.PdfDict, s *lin
 	w.judgeSpace(ctx, csObj, s, s.defaults, false, 0)
 }
 
-// parse decodes and parses stream, logging why it cannot. A stream veraPDF
+// parse decodes and parses stream, which obj holds, logging why it cannot. A stream veraPDF
 // reads no operator from reads as none ([decodeContentStream]).
-func (w *colorLinkWalk) parse(ctx context.Context, stream ast.PdfStream) ([]content.Operation, bool) {
-	data, reads := decodeContentStream(ctx, w.doc, stream)
+func (w *colorLinkWalk) parse(ctx context.Context, obj ast.PdfObject, stream ast.PdfStream) ([]content.Operation, bool) {
+	reading, reads, err := readContentStream(ctx, w.doc, obj, stream)
 	if !reads {
 		return nil, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		w.doc.Logger.Debug("compliance.color: cannot parse content stream", "error", err)
 		return nil, false
 	}
-	return ops, true
+	return reading.ops, true
 }
 
 // walkStream walks the operations of s from the state entry. depth is the
@@ -1249,7 +1248,7 @@ func (w *colorLinkWalk) paintXObject(ctx context.Context, obj ast.PdfObject, st 
 		if formTooDeep(ctx, w.doc, depth+1) {
 			return
 		}
-		w.walkForm(ctx, stream, s, func(*linkStream) csPaintState { return st }, depth)
+		w.walkForm(ctx, ref, stream, s, func(*linkStream) csPaintState { return st }, depth)
 	}
 }
 
@@ -1343,7 +1342,7 @@ func (w *colorLinkWalk) judgePattern(ctx context.Context, obj ast.PdfObject, s *
 	}
 	res, _ := document.ResolveDict(ctx, w.doc, stream.Dict["Resources"]) // Best-effort: no /Resources defines nothing.
 	cell := w.newStream(ctx, res, s)
-	if ops, ok := w.parse(ctx, stream); ok {
+	if ops, ok := w.parse(ctx, obj, stream); ok {
 		w.walkStream(ctx, ops, cell, w.cellEntry(ctx, s), depth+1)
 	}
 }
@@ -1393,7 +1392,7 @@ func (w *colorLinkWalk) walkType3(ctx context.Context, obj ast.PdfObject, st csP
 			w.doc.Logger.Debug("compliance.color: cannot resolve glyph description", "glyph", name, "error", err)
 			continue
 		}
-		ops, ok := w.parse(ctx, stream)
+		ops, ok := w.parse(ctx, procObj, stream)
 		if !ok {
 			continue
 		}

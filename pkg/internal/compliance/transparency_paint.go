@@ -263,11 +263,10 @@ func (w *paintTransparency) streamTransparent(ctx context.Context, obj ast.PdfOb
 		return paintResult{}
 	}
 	var ops []content.Operation
-	if data, reads := decodeContentStream(ctx, w.doc, stream); reads {
-		var err error
-		if ops, err = content.ParseStreamData(ctx, data); err != nil {
-			w.doc.Logger.Debug("compliance.transparency: cannot parse drawn stream", "error", err)
-		}
+	if reading, reads, err := readContentStream(ctx, w.doc, obj, stream); err != nil {
+		w.doc.Logger.Debug("compliance.transparency: cannot parse drawn stream", "error", err)
+	} else if reads {
+		ops = reading.ops
 	}
 	w.open[id] = true
 	r := w.streamOps(ctx, ops, scope, entry, depth)

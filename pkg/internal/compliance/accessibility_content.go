@@ -529,8 +529,7 @@ func (w *contentMarkingWalk) form(ctx context.Context, stream ast.PdfStream, obj
 	var found markingFindings
 	// veraPDF reads no operator from a form it cannot decode
 	// ([decodeContentStream]).
-	if data, reads := decodeContentStream(ctx, w.doc, stream); reads {
-		ops, err := content.ParseStreamData(ctx, data)
+	if reading, reads, err := readContentStream(ctx, w.doc, ast.PdfIndirectRef{ObjectNum: objNum}, stream); reads {
 		if err != nil {
 			w.doc.Logger.Debug("compliance.accessibility: cannot parse Form XObject content stream", "error", err)
 		} else {
@@ -548,7 +547,7 @@ func (w *contentMarkingWalk) form(ctx context.Context, stream ast.PdfStream, obj
 			// the stream that draws it.
 			own, _ := document.ResolveDict(ctx, w.doc, stream.Dict["Resources"])
 			props := &markedContentProps{doc: w.doc, page: stream.Dict, resources: own, pageResources: w.pageRes}
-			found = w.stream(ctx, ops, stream.Dict, appearanceResources(ctx, w.doc, own, parentRes), props, outer, depth, count)
+			found = w.stream(ctx, reading.ops, stream.Dict, appearanceResources(ctx, w.doc, own, parentRes), props, outer, depth, count)
 		}
 	}
 	if objNum != 0 {

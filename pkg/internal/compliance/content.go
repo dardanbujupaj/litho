@@ -1,10 +1,12 @@
 package compliance
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
 	"maps"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -394,6 +396,59 @@ func decodeContentStream(ctx context.Context, doc *document.Document, s ast.PdfS
 		return nil, false
 	}
 	return data, true
+}
+
+// streamReading is what a content stream a page or another stream draws reads
+// as: a form XObject, an appearance, a tiling pattern's cell or a Type 3 glyph
+// procedure. Every check that walks the stream shares one reading, so none
+// changes it.
+type streamReading struct {
+	ops []content.Operation
+	// actualText says that the decoded content holds the key /ActualText
+	// anywhere, in marked content or not.
+	actualText bool
+}
+
+// streamReadingBytes is what a [streamReading] takes beside its operations.
+const streamReadingBytes = int64(unsafe.Sizeof(streamReading{}))
+
+// readContentStream decodes and parses stream, the content stream obj resolves
+// to, as [decodeContentStream] and [content.ParseStreamData] read it. reads is
+// false for a stream veraPDF reads no operator from; err reports content that
+// does not parse.
+//
+// The walks of a run enter one form from several checks and from every page
+// that draws it, so a stream obj references is read once for the document,
+// through its form cache. Only a whole reading is kept: a stream that fails is
+// read again at each use, which notes it again where the first reading did
+// ([WithUncheckedLedger]).
+func readContentStream(ctx context.Context, doc *document.Document, obj ast.PdfObject, stream ast.PdfStream) (r *streamReading, reads bool, err error) {
+	ref, _ := obj.(ast.PdfIndirectRef)
+	indirect := ref.ObjectNum != 0 // object 0 is always free (ISO 32000-1, 7.5.4)
+	variant := document.FormVariantValidation
+	if content.ReadsWholeStreams(ctx) {
+		variant = document.FormVariantValidationWhole
+	}
+	if indirect {
+		if cached, ok := doc.CachedFormContent(ref.ObjectNum, variant); ok {
+			if r, ok := cached.(*streamReading); ok {
+				return r, true, nil
+			}
+		}
+	}
+	data, reads := decodeContentStream(ctx, doc, stream)
+	if !reads {
+		return nil, false, nil
+	}
+	ops, err := content.ParseStreamData(ctx, data)
+	if err != nil {
+		return nil, true, err
+	}
+	r = &streamReading{ops: ops, actualText: bytes.Contains(data, []byte("/ActualText"))}
+	if indirect {
+		doc.SetCachedFormContent(ref.ObjectNum, variant, r, content.RetainedBytes(ops)+streamReadingBytes)
+	}
+	return r, true, nil
 }
 
 // veraPDFFilterChain returns s with the filters of its chain that veraPDF

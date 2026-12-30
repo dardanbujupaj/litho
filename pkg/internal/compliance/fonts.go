@@ -688,7 +688,7 @@ func checkFormXObjectFonts(ctx context.Context, doc *document.Document, ops []co
 		site.real = parent.real
 		site.cellsOff = parent.cellsOff
 		results = append(results, checkResourceFonts(ctx, doc, form.res, form.ops, site, pageNum, profile, judged)...)
-		results = append(results, checkFormPUA(ctx, doc, form.res, judged.pageRes, form.ops, form.data, form.dict, treeRoot, pageNum, profile)...)
+		results = append(results, checkFormPUA(ctx, doc, form.res, judged.pageRes, form.streamReading, form.dict, treeRoot, pageNum, profile)...)
 		results = append(results, checkDrawnStreamFonts(ctx, doc, form.ops, form.res, site, treeRoot, pageNum, profile, judged, visited, depth+1)...)
 	}
 	return results
@@ -730,14 +730,13 @@ func checkDrawnStreamFonts(ctx context.Context, doc *document.Document, ops []co
 }
 
 // fontForm is a Form XObject a Do operator draws, with what the font walks
-// read from it: the object that holds it, its dictionary and resources, and its
-// decoded content with the operators parsed from it.
+// read from it: the object that holds it, its dictionary and resources, and what
+// its content reads as.
 type fontForm struct {
 	ref  ast.PdfObject
 	dict ast.PdfDict
 	res  ast.PdfDict
-	data []byte
-	ops  []content.Operation
+	streamReading
 }
 
 // resolveFontForm returns the Form XObject the operator op draws from the
@@ -772,16 +771,15 @@ func resolveFontForm(ctx context.Context, doc *document.Document, xobjDict ast.P
 	if xobjRes == nil {
 		return fontForm{}, false
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, xobjRef, stream)
 	if !reads {
 		return fontForm{}, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse Form XObject", "page", pageNum, "error", err)
 		return fontForm{}, false
 	}
-	return fontForm{ref: xobjRef, dict: stream.Dict, res: xobjRes, data: data, ops: ops}, true
+	return fontForm{ref: xobjRef, dict: stream.Dict, res: xobjRes, streamReading: *reading}, true
 }
 
 // checkPatternFonts checks fonts used for rendering inside the tiling patterns a
@@ -935,16 +933,15 @@ func resolveFontPattern(ctx context.Context, doc *document.Document, patternRef 
 	if res == nil {
 		return fontForm{}, false
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, patternRef, stream)
 	if !reads {
 		return fontForm{}, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse tiling pattern", "page", pageNum, "error", err)
 		return fontForm{}, false
 	}
-	return fontForm{ref: patternRef, dict: stream.Dict, res: res, data: data, ops: ops}, true
+	return fontForm{ref: patternRef, dict: stream.Dict, res: res, streamReading: *reading}, true
 }
 
 // checkType3CharProcFonts checks fonts used for rendering inside the glyph
@@ -1088,17 +1085,16 @@ func parseType3Proc(ctx context.Context, doc *document.Document, procRef ast.Pdf
 	if err != nil {
 		return nil, false
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, procRef, stream)
 	if !reads {
 		return nil, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse Type3 CharProc",
 			"page", pageNum, "glyph", glyphName, "error", err)
 		return nil, false
 	}
-	return ops, true
+	return reading.ops, true
 }
 
 // type3ProcSite returns the [showSite] of the glyph procedure procRef of the
@@ -1307,17 +1303,16 @@ func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apO
 	// before that test is what reaches those, and the walk below judges them.
 	fontDict, _ := document.ResolveDict(ctx, doc, res["Font"])
 
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, apObj, stream)
 	if !reads {
 		return nil
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse appearance stream", "page", pageNum, "error", err)
 		return nil
 	}
 	site := streamSite(ctx, doc, apObj, stream.Dict["Resources"], res)
-	usage := collectFontUsageAt(ops, site)
+	usage := collectFontUsageAt(reading.ops, site)
 	if usage == nil {
 		return nil
 	}
@@ -1329,7 +1324,7 @@ func checkAppearanceStreamFonts(ctx context.Context, doc *document.Document, apO
 	// scanAnnotationAppearanceCS). checkDrawnStreamFonts carries the Do
 	// gating, the depth cap and the visited set, so a shared form is walked
 	// once.
-	results := checkDrawnStreamFonts(ctx, doc, ops, res, site, treeRoot, pageNum, profile, judged, visited, 0)
+	results := checkDrawnStreamFonts(ctx, doc, reading.ops, res, site, treeRoot, pageNum, profile, judged, visited, 0)
 
 	for _, fontName := range sortedNames(fontDict) {
 		fontUsage := usage[string(fontName)]
@@ -1599,12 +1594,23 @@ func checkPUAWithoutActualText(ctx context.Context, doc *document.Document, font
 	// The page's content is read only for a font that maps a code to the
 	// Private Use Area: a composed page's is joined for the read
 	// ([resolvePageContentBytes]), once a font that shows one.
-	contentData := func() []byte {
+	pageContent := func() puaContent {
 		data, _ := resolvePageContentBytes(ctx, doc, page)
-		return data
+		return puaContent{
+			actualText: bytes.Contains(data, []byte("/ActualText")),
+			parse:      func() ([]content.Operation, error) { return parsePageContent(ctx, data) },
+		}
 	}
 	return checkStreamPUAWithoutActualText(ctx, doc, fontDict, fontName, pageNum, profile, treeRoot,
-		contentData, page, &markedContentProps{doc: doc, page: page, resources: res})
+		pageContent, page, &markedContentProps{doc: doc, page: page, resources: res})
+}
+
+// puaContent is the content stream [checkStreamPUAWithoutActualText] walks:
+// whether its bytes hold the key /ActualText, and its operations, parsed when
+// the check needs them.
+type puaContent struct {
+	actualText bool
+	parse      func() ([]content.Operation, error)
 }
 
 // checkFormPUA runs the PUA check over the fonts a Form XObject's own content
@@ -1612,12 +1618,15 @@ func checkPUAWithoutActualText(ctx context.Context, doc *document.Document, font
 // page shows it can still show an uncovered PUA glyph inside the form. res
 // is the form's resources and pageRes those of the page it is drawn on, which
 // name a property list the form's leave out.
-func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.PdfDict, ops []content.Operation, data []byte, form, treeRoot ast.PdfDict, pageNum int, profile string) []Violation {
+func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.PdfDict, reading streamReading, form, treeRoot ast.PdfDict, pageNum int, profile string) []Violation {
 	if puaActualTextRule(profile).Specification == "" {
 		return nil
 	}
 	fontDict, _ := document.ResolveDict(ctx, doc, res["Font"])
-	usage := collectFontUsage(ops)
+	usage := collectFontUsage(reading.ops)
+	formContent := func() puaContent {
+		return puaContent{actualText: reading.actualText, parse: func() ([]content.Operation, error) { return reading.ops, nil }}
+	}
 	props := &markedContentProps{doc: doc, page: form, resources: res, pageResources: pageRes}
 	var results []Violation
 	for _, fontName := range sortedNames(fontDict) {
@@ -1629,7 +1638,7 @@ func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.
 			continue
 		}
 		results = append(results, checkStreamPUAWithoutActualText(ctx, doc, font, string(fontName), pageNum, profile,
-			treeRoot, func() []byte { return data }, form, props)...)
+			treeRoot, formContent, form, props)...)
 	}
 	return results
 }
@@ -1666,7 +1675,7 @@ func checkFormPUA(ctx context.Context, doc *document.Document, res, pageRes ast.
 //   - All corpora: no other file moves at those three profiles. pdfjs
 //     issue5010.pdf, the one other file whose /ToUnicode builds on another
 //     CMap, names Adobe-Korea1-UCS2, which maps no Private Use value.
-func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, fontName string, pageNum int, profile string, treeRoot ast.PdfDict, readContent func() []byte, holder ast.PdfDict, props *markedContentProps) []Violation {
+func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, fontName string, pageNum int, profile string, treeRoot ast.PdfDict, readContent func() puaContent, holder ast.PdfDict, props *markedContentProps) []Violation {
 	rule := puaActualTextRule(profile)
 	if rule.Specification == "" {
 		return nil
@@ -1695,12 +1704,11 @@ func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document
 		return nil
 	}
 
-	contentData := readContent()
-	hasContentActualText := len(contentData) > 0 && bytes.Contains(contentData, []byte("/ActualText"))
+	stream := readContent()
 
 	// Over-exemption is an under-report, never a false positive.
 	conservative := func() []Violation {
-		if (treeRoot != nil && structTreeHasActualText(ctx, doc, treeRoot)) || hasContentActualText {
+		if (treeRoot != nil && structTreeHasActualText(ctx, doc, treeRoot)) || stream.actualText {
 			return nil
 		}
 		return failf(rule, "font %s on page %d: ToUnicode maps to PUA without ActualText", fontName, pageNum)
@@ -1717,7 +1725,7 @@ func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document
 	if len(puaCodes) == 0 {
 		return conservative()
 	}
-	ops, perr := parsePageContent(ctx, contentData)
+	ops, perr := stream.parse()
 	if perr != nil {
 		return conservative()
 	}

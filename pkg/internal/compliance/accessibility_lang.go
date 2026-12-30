@@ -385,11 +385,10 @@ func (s *spanLangScan) form(ctx context.Context, op content.Operation, res ast.P
 	if subtype, _ := document.ResolveName(ctx, s.doc, stream.Dict["Subtype"]); subtype != "Form" {
 		return nil
 	}
-	data, reads := decodeContentStream(ctx, s.doc, stream)
+	reading, reads, err := readContentStream(ctx, s.doc, xobjects[name], stream)
 	if !reads {
 		return nil
 	}
-	formOps, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		s.doc.Logger.Debug("compliance.accessibility: cannot parse Form XObject content stream", "error", err)
 		return nil
@@ -400,7 +399,7 @@ func (s *spanLangScan) form(ctx context.Context, op content.Operation, res ast.P
 	if err != nil || subRes == nil {
 		subRes = res
 	}
-	return s.ops(ctx, formOps, stream.Dict, subRes, covered, depth+1)
+	return s.ops(ctx, reading.ops, stream.Dict, subRes, covered, depth+1)
 }
 
 // spanPropLangViolations reports §7.2 t30/t31/t32 for a marked-content sequence
@@ -1277,11 +1276,10 @@ func (s *textLangScan) form(ctx context.Context, op content.Operation, res ast.P
 	}
 	// A stream veraPDF reads no operator from shows no text
 	// ([decodeContentStream]).
-	data, reads := decodeContentStream(ctx, s.doc, stream)
+	reading, reads, err := readContentStream(ctx, s.doc, xobjects[name], stream)
 	if !reads {
 		return none
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		s.doc.Logger.Debug("compliance.accessibility: cannot parse Form XObject content stream", "error", err)
 		return undeterminedText{shows: true}
@@ -1294,7 +1292,7 @@ func (s *textLangScan) form(ctx context.Context, op content.Operation, res ast.P
 		subRes = res
 	}
 	props := &markedContentProps{doc: s.doc, page: stream.Dict, pageResources: outer.pageRes(ctx), parentTree: outer.parentTree}
-	return s.ops(ctx, ops, props, subRes, covered, depth+1, count)
+	return s.ops(ctx, reading.ops, props, subRes, covered, depth+1, count)
 }
 
 // walkStructureElementsWithLang is like walkStructureElements but tracks /Lang

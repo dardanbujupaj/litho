@@ -10,7 +10,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
-	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/cff"
@@ -1315,20 +1314,19 @@ func type3ProcWidth(ctx context.Context, doc *document.Document, charProcs ast.P
 	if err != nil {
 		return 0, false
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, charProcs[ast.PdfName(name)], stream)
 	if !reads {
 		return 0, false
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: cannot parse CharProc stream", "error", err)
 		return 0, false
 	}
-	if len(ops) == 0 {
+	if len(reading.ops) == 0 {
 		return 0, false
 	}
 	// d0: wx wy d0. d1: wx wy llx lly urx ury d1.
-	op := ops[0]
+	op := reading.ops[0]
 	if (op.Operator != "d0" || len(op.Operands) != 2) && (op.Operator != "d1" || len(op.Operands) != 6) {
 		return 0, false
 	}

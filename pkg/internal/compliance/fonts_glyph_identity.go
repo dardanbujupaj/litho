@@ -1057,17 +1057,16 @@ func (j *fontJudgements) claimAppearanceReads(ctx context.Context, doc *document
 	if res == nil {
 		return
 	}
-	data, reads := decodeContentStream(ctx, doc, stream)
+	reading, reads, err := readContentStream(ctx, doc, apObj, stream)
 	if !reads {
 		return
 	}
-	ops, err := content.ParseStreamData(ctx, data)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: cannot parse appearance stream", "page", pageNum, "error", err)
 		return
 	}
 	walk := claimWalk{pageNum: pageNum, visited: visited, forms: formsReadWhereDrawn, type3: make(map[int]*type3Procs), type3Modes: modes}
-	j.claimStreamReads(ctx, doc, walk, ops, res, streamSite(ctx, doc, apObj, stream.Dict["Resources"], res), paintState{}, 0, false)
+	j.claimStreamReads(ctx, doc, walk, reading.ops, res, streamSite(ctx, doc, apObj, stream.Dict["Resources"], res), paintState{}, 0, false)
 }
 
 // showsString reports whether the operand of a text-showing operator holds a
