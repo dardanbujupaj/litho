@@ -74,9 +74,12 @@ type Package struct {
 	mem *limits.Budget
 	// built holds the parts of a package made in memory ([NewPackage]).
 	built built
-	// padded holds what each padded part was parsed into, by [partKey] and the
-	// namespaces understood ([office.PaddedPart]).
-	padded map[string]parsedPart
+	// kept holds what each part that is not parsed again was parsed into, by
+	// [treeKey]: a padded one ([office.PaddedPart]), a malformed one, and one
+	// [Package.ParseXML] was asked for twice. asked holds those it was asked
+	// for once.
+	kept   map[string]parsedPart
+	asked  map[string]bool
 	charts chartMemo
 }
 

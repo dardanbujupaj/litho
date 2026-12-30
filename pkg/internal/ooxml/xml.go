@@ -153,11 +153,34 @@ func attrOr(e *Element, local string) string {
 // with [ErrNoPart] for a missing part, office.ErrMalformed for XML that
 // does not parse or declares a document type, and limits.ErrInputTooLarge
 // past office.EntryRoom, [models.Limits.MaxConvertDepth] or the memory
-// budget. A later parse with the same understood returns the same tree for a
-// part [office.PaddedPart] reports, and the same error for a malformed part.
+// budget. From its second parse with the same understood on, or its first for
+// a part [office.PaddedPart] reports, a part returns the same tree, which the
+// caller does not change, and a malformed part the same error.
 func (p *Package) ParseXML(ctx context.Context, name string, understood []string) (*Element, error) {
+	key := treeKey(name, understood)
+	if kept, ok := p.kept[key]; ok {
+		return kept.root, kept.err
+	}
 	root, _, err := p.parseXML(ctx, name, understood)
+	switch {
+	case err != nil:
+	case p.asked[key]:
+		// The document names the part from many places: the budget holds the
+		// charge of each of its trees until the conversion ends.
+		p.keep(key, root, nil)
+	default:
+		if p.asked == nil {
+			p.asked = map[string]bool{}
+		}
+		p.asked[key] = true
+	}
 	return root, err
+}
+
+// treeKey is what tells apart the trees of a package's parts: the part name
+// and the namespaces understood.
+func treeKey(name string, understood []string) string {
+	return partKey(name) + "\x00" + strings.Join(understood, "\x00")
 }
 
 // ParseXMLReleasable is [Package.ParseXML] for a caller that drops the
@@ -182,8 +205,8 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 	if root, hold, ok, err := p.takeTree(name); ok {
 		return root, hold, err
 	}
-	key := partKey(name) + "\x00" + strings.Join(understood, "\x00")
-	if kept, ok := p.padded[key]; ok {
+	key := treeKey(name, understood)
+	if kept, ok := p.kept[key]; ok {
 		return kept.root, office.TreeHold{}, kept.err
 	}
 	// The decoder reads the part as it inflates, one token at a time: no
@@ -213,10 +236,10 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 
 // keep keeps what the part of key was parsed into.
 func (p *Package) keep(key string, root *Element, err error) {
-	if p.padded == nil {
-		p.padded = map[string]parsedPart{}
+	if p.kept == nil {
+		p.kept = map[string]parsedPart{}
 	}
-	p.padded[key] = parsedPart{root, err}
+	p.kept[key] = parsedPart{root, err}
 }
 
 // Parse parses data as [Package.ParseXML] does a part.

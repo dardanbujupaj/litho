@@ -3,6 +3,7 @@ package ooxml
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // LoadedDiagram is a SmartArt diagram as its parts hold it: its data
@@ -61,7 +62,7 @@ func LoadDiagram(ctx context.Context, pkg *Package, part string, data *Element, 
 	for _, id := range out.Drawings {
 		if root, target := parse(id, "drawing"); root.Find(NSDsp, "sp") != nil {
 			if cd := out.Colors["node0"]; cd != nil && len(cd.TextFill) > 0 {
-				recolorFonts(root, cd.TextFill[len(cd.TextFill)-1])
+				root = recolorFonts(root, cd.TextFill[len(cd.TextFill)-1])
 			}
 			out.Saved, out.SavedPart = root, target
 			break
@@ -70,17 +71,33 @@ func LoadDiagram(ctx context.Context, pkg *Package, part string, data *Element, 
 	return out
 }
 
-// recolorFonts gives every font reference (20.1.4.2.10 fontRef) of the
-// saved drawing under e the colour color. The parser holds the tree to
-// [models.Limits.MaxConvertDepth] levels, which bounds the walk.
-func recolorFonts(e, color *Element) {
-	for _, k := range e.Kids() {
+// recolorFonts returns e with the colour color given to every font reference
+// (20.1.4.2.10 fontRef) of the saved drawing under it, e itself when it holds
+// none. The elements above one are copied: other diagrams may share the tree.
+// The parser holds the tree to [models.Limits.MaxConvertDepth] levels, which
+// bounds the walk.
+func recolorFonts(e, color *Element) *Element {
+	out := e
+	for i, k := range e.Children {
+		c := k
 		if k.Is(NSA, "fontRef") {
-			k.Children = []*Element{color}
+			ref := *k
+			ref.Children = []*Element{color}
+			c = &ref
+		} else {
+			c = recolorFonts(k, color)
+		}
+		if c == k {
 			continue
 		}
-		recolorFonts(k, color)
+		if out == e {
+			own := *e
+			own.Children = slices.Clone(e.Children)
+			out = &own
+		}
+		out.Children[i] = c
 	}
+	return out
 }
 
 // Backdrop returns the background and the outline the data model gives
