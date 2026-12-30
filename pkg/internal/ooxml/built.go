@@ -58,7 +58,7 @@ func (p *Package) AddTree(name string, root *Element, hold office.TreeHold) erro
 		e := top.kids[0]
 		top.kids = top.kids[1:]
 		if len(e.Children) > 0 {
-			if len(stack) > maxDepth {
+			if len(stack) >= maxDepth {
 				return limits.TooDeep(maxDepth)
 			}
 			stack = append(stack, level{e.Children})
