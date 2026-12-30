@@ -1,6 +1,7 @@
 package slides
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -60,24 +61,24 @@ import (
 //     where its margin and indent are both 0.
 func (b *builder) bullet(node *layout.Node, p *Paragraph, first *RunStyle, lb lineBox, runLines bool, f fit, number int, indent, shift float64) {
 	bu := p.Bullet
-	rel := bu.Scale
-	if !numeric.Positive(rel) || rel > maxBulletScale {
-		rel = 1
+	rel, points := bulletSize(bu)
+	if points < bu.Points || rel < bu.Scale && points == 0 {
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a bullet larger than %d points or %d times its text was laid out at that size", maxFontSize, maxBulletScale))
 	}
 	size := min(max(first.Size, 0), maxFontSize)
 	if size == 0 {
 		size = defaultFontSize
 	}
-	pts := bu.Points > 0 && bu.Points <= maxFontSize
+	pts := points > 0
 	switch {
 	case powerPointRoundsBullet(b.doc) && f.font != 1:
 		if pts {
-			size = scaledSize(bu.Points, f.font)
+			size = scaledSize(points, f.font)
 		} else {
 			size = scaledSize(size, f.font) * rel
 		}
 	case pts:
-		size = bu.Points * f.font
+		size = points * f.font
 	default:
 		size *= rel * f.font
 	}
@@ -579,8 +580,21 @@ func powerPointRoundsBullet(doc *Document) bool {
 	return doc != nil && doc.Fallback != text.FallbackLibreOffice
 }
 
-// maxBulletScale is the largest scale of the text size a bullet takes, a
-// larger one counting as 1. Anti-DoS guard, not spec-mandated: DrawingML
+// bulletSize returns the size of the bullet bu: its scale of the text's size,
+// [maxBulletScale] at most, 1 when it states none, and its size in points,
+// [maxFontSize] at most, 0 when it states none.
+func bulletSize(bu *Bullet) (scale, points float64) {
+	scale = 1
+	if numeric.Positive(bu.Scale) {
+		scale = min(bu.Scale, maxBulletScale)
+	}
+	if bu.Points > 0 {
+		points = min(bu.Points, maxFontSize)
+	}
+	return scale, points
+}
+
+// maxBulletScale is the largest scale of the text size a bullet takes. Anti-DoS guard, not spec-mandated: DrawingML
 // allows 25% to 400% (21.1.10.29 ST_TextBulletSizePercent).
 const maxBulletScale = 4
 

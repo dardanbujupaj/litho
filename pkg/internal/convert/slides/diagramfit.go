@@ -6,7 +6,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/text"
 )
@@ -74,17 +73,14 @@ func (b *builder) bulletOverhang(p *Paragraph) float64 {
 		return 0
 	}
 	first := p.Runs[0].Style
-	rel := bu.Scale
-	if !numeric.Positive(rel) || rel > maxBulletScale {
-		rel = 1
-	}
+	rel, points := bulletSize(bu)
 	size := min(max(first.Size, 0), maxFontSize)
 	if size == 0 {
 		size = defaultFontSize
 	}
 	size *= rel
-	if bu.Points > 0 && bu.Points <= maxFontSize {
-		size = bu.Points
+	if points > 0 {
+		size = points
 	}
 	size = max(size, 1)
 	rs := first
