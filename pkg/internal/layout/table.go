@@ -698,23 +698,57 @@ func autoWidths(cm []colMeasure, avail float64) []float64 {
 	return out
 }
 
+// fixedColumn is what the fixed layout knows of one column: the width a
+// length sets, or the share of the columns' width a percentage sets, with
+// the edges the column takes beside it.
+type fixedColumn struct {
+	kind       fixedColumnKind
+	pct, edges float64
+}
+
+// fixedColumnKind is what sizes a column of the fixed layout.
+type fixedColumnKind uint8
+
+const (
+	columnAuto fixedColumnKind = iota
+	columnLength
+	columnPercent
+)
+
 // fixedWidths returns the column widths of the fixed layout of td with
 // content columns' width avail, the spacing taken off (CSS 2.1, 17.5.2.1):
-// a column's width, else
-// the width of the first row's cell in it divided over the columns it
-// spans; the other columns share what is left equally, and when every
-// column sets its width the excess spreads in proportion. A cell width
-// that is a calc() holding a percentage counts as auto.
+// a column's width, else the width of the first row's cell in it divided
+// over the columns it spans; a cell of one column raises its column's
+// percentage. A cell width that is a calc() holding a percentage counts as auto, and a
+// percentage padding of a cell as 0.
+//
+// A length is the least its column takes: lengths past avail widen the
+// table. A percentage is a share of avail, beside which a cell of the
+// content box model that spans one column takes its edges, and never
+// widens the table: percentages past 100% in all are scaled down to it,
+// and the percentage columns share in proportion the room the lengths
+// leave when they ask for more. What is left goes to the columns without
+// a width equally, else to those of a length in proportion, else to those
+// of a percentage.
 //
 // # Corpus evidence
 //
 //   - wpt: css-values/calc-width-table-fixed-1: Chromium 156's screenshot
 //     draws a first-row cell of width calc(50% + 1px) in a 500px fixed
 //     table exactly as one of width auto.
+//   - probe, html: Chromium 159 lays out in a fixed table of 500px, its
+//     cells with 46px of edges: four cells of 25% 125px wide each; one of
+//     30% and two of no width 196px and 152px; 60% and 80%, 219.8px and
+//     280.2px; 100px and 60%, 146px and 346px beside a cell of no width,
+//     which gets none of the 500px where 300px and 60% take 346px and
+//     154px; 100px and 25% alone, 329px and 171px; 30% over two columns
+//     and 40%, 189.4px and 310.6px; a col of 20% over a cell of 30%,
+//     196px, and over one of 150px, 100px. Under box-sizing: border-box a
+//     percentage takes no edges, and 0% no width.
 func (e *engine) fixedWidths(td *tableData, avail float64) []float64 {
 	nc := td.nCols
 	w := make([]float64, nc)
-	set := make([]bool, nc)
+	cols := make([]fixedColumn, nc)
 	for i, col := range td.cols {
 		for _, b := range []*box{col.group, col.col} {
 			if b == nil {
@@ -722,56 +756,91 @@ func (e *engine) fixedWidths(td *tableData, avail float64) []float64 {
 			}
 			switch b.st.Width.Kind {
 			case css.Points:
-				w[i], set[i] = max(clamp(b.st.Width.Value), 0), true
+				w[i], cols[i] = max(clamp(b.st.Width.Value), 0), fixedColumn{kind: columnLength}
 			case css.Percent:
-				w[i], set[i] = max(resolve(b.st.Width, avail), 0), true
+				w[i], cols[i] = 0, fixedColumn{kind: columnPercent, pct: max(clamp(b.st.Width.Value), 0)}
 			case css.Auto, css.None, css.Normal, css.Number, css.FlexContent, css.MinContent, css.MaxContent, css.FitContent, css.FitContentOf, css.Stretch, css.Calc:
 			}
 		}
 	}
 	for _, c := range td.cells {
 		cd := c.cell
-		if cd.row != 0 || c.st.Width.Kind == css.Auto || c.st.Width.Kind == css.Calc {
+		if cd.row != 0 || !c.st.Width.IsLength() || c.st.Width.Kind == css.Calc {
 			// A width mixing a length and a percentage sizes its column
 			// as auto, as Chromium lays it out, where CSS Tables 3,
 			// 3.9.3.1 counts it as two columns.
 			continue
 		}
-		td.cellEdges(c, avail)
-		cw, ok := specWidth(c, c.st.Width, avail)
-		if !ok {
-			continue
-		}
-		cw += hEdges(c)
-		hs, _ := td.spacing()
-		share := max(cw-float64(float64(cd.colSpan-1)*hs), 0) / float64(cd.colSpan)
-		for x := cd.col; x < cd.col+cd.colSpan; x++ {
-			if !set[x] {
-				w[x], set[x] = share, true
+		td.cellEdges(c, 0)
+		n := float64(cd.colSpan)
+		share, set := 0.0, fixedColumn{kind: columnLength}
+		if c.st.Width.Kind == css.Percent {
+			set = fixedColumn{kind: columnPercent, pct: max(clamp(c.st.Width.Value), 0) / n}
+			if cd.colSpan == 1 && c.st.BoxSizing != css.BorderBox {
+				set.edges = hEdges(c)
 			}
-		}
-	}
-	sum, unset := 0.0, 0
-	for i := range w {
-		if set[i] {
-			sum += w[i]
 		} else {
-			unset++
+			cw, _ := specWidth(c, c.st.Width, avail)
+			hs, _ := td.spacing()
+			share = max(cw+hEdges(c)-float64((n-1)*hs), 0) / n
 		}
-	}
-	rest := avail - sum
-	switch {
-	case unset > 0:
-		for i := range w {
-			if !set[i] {
-				w[i] = max(rest, 0) / float64(unset)
+		for x := cd.col; x < cd.col+cd.colSpan; x++ {
+			if k := cols[x]; k.kind == columnAuto || k.kind == columnPercent && cd.colSpan == 1 && set.pct > k.pct {
+				w[x], cols[x] = share, set
 			}
 		}
-	case rest > eps && sum > 0:
-		for i := range w {
-			w[i] += rest * w[i] / sum
+	}
+	pct := 0.0
+	for _, c := range cols {
+		pct += c.pct
+	}
+	over := 1.0
+	if pct > 1+eps {
+		over = 1 / pct
+	}
+	var sum [columnPercent + 1]float64
+	autos := 0
+	for i, c := range cols {
+		if c.kind == columnPercent {
+			w[i] = float64(c.pct*over*avail) + c.edges
 		}
-	case rest > eps && nc > 0:
+		sum[c.kind] += w[i]
+		if c.kind == columnAuto {
+			autos++
+		}
+	}
+	room := max(avail-sum[columnLength], 0)
+	if sum[columnPercent] > room+eps {
+		for i, c := range cols {
+			if c.kind == columnPercent {
+				w[i] *= room / sum[columnPercent]
+			}
+		}
+		return w
+	}
+	rest := avail - sum[columnLength] - sum[columnPercent]
+	take := columnPercent
+	switch {
+	case autos > 0:
+		take = columnAuto
+	case sum[columnLength] > 0:
+		take = columnLength
+	}
+	switch {
+	case rest <= eps:
+	case take == columnAuto:
+		for i, c := range cols {
+			if c.kind == columnAuto {
+				w[i] = rest / float64(autos)
+			}
+		}
+	case sum[take] > 0:
+		for i, c := range cols {
+			if c.kind == take {
+				w[i] += rest * w[i] / sum[take]
+			}
+		}
+	default:
 		for i := range w {
 			w[i] += rest / float64(nc)
 		}
