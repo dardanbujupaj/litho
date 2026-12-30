@@ -550,10 +550,9 @@ func (b *builder) placedLink(link *layout.Node) *layout.Node {
 		delete(b.topFrames, k)
 		b.topFrames[link] = true
 	}
-	for i := range b.heightFrames {
-		if b.heightFrames[i].n == k {
-			b.heightFrames[i].n = link
-		}
+	if n := len(b.heightFrames) - 1; n >= 0 && b.heightFrames[n].n == k {
+		// k was placed last, after the drawings it holds.
+		b.heightFrames[n].n = link
 	}
 	return link
 }
