@@ -875,6 +875,20 @@ func (r *Reader) fork() *Reader {
 	}
 }
 
+// readerForks holds the fork an operation reads each of its source Readers
+// through ([Reader.fork]), one for a Reader it is given several times.
+type readerForks map[*Reader]*Reader
+
+// of returns the fork of r, which it makes the first time.
+func (f readerForks) of(r *Reader) *Reader {
+	fork := f[r]
+	if fork == nil {
+		fork = r.fork()
+		f[r] = fork
+	}
+	return fork
+}
+
 // keptEncryption returns the security handler an output written from r's
 // document alone keeps: its own when the document is encrypted, the one of
 // the encrypted document a [Pipeline] wrote it from otherwise, nil when there

@@ -57,7 +57,10 @@ type structOutput struct {
 	container     ast.PdfIndirectRef
 	containerKids ast.PdfArray
 	hosted        bool
-	roleMap       ast.PdfDict
+	// documents are the root's kids of type Document, and unread the kids the
+	// root took since they were read (see [structOutput.resume]).
+	documents, unread ast.PdfArray
+	roleMap           ast.PdfDict
 	// types are the structure types the output's elements with no namespace
 	// use, which a /RoleMap entry would remap.
 	types       map[ast.PdfName]bool
@@ -170,6 +173,7 @@ func newTargetStructOutput(ctx context.Context, alloc *writer.ObjAllocator, doc 
 		t.idNames[id] = true
 	}
 	t.kids = structKidList(ctx, alloc, doc, root["K"])
+	t.unread = t.kids
 	if ref := rootDocument(ctx, alloc, doc, root); ref.ObjectNum != 0 {
 		if elem, err := resolveDictAllocFirst(ctx, alloc, doc, ref); err == nil && elem != nil {
 			t.container = ref
@@ -382,6 +386,7 @@ func (t *structOutput) add(ctx context.Context, s *structSource, pageRefs []ast.
 	if !t.hosted {
 		t.hosted = true
 		t.kids = copied
+		t.unread = copied
 		if s.document.ObjectNum != 0 {
 			if dst, copiedDoc := s.copier.Mapping()[s.document.ObjectNum]; copiedDoc {
 				t.container = ast.PdfIndirectRef{ObjectNum: dst}
@@ -394,8 +399,28 @@ func (t *structOutput) add(ctx context.Context, s *structSource, pageRefs []ast.
 		t.containerKids = insertKids(t.containerKids, copied, at)
 	} else {
 		t.kids = insertKids(t.kids, copied, at)
+		t.unread = append(t.unread, copied...)
 	}
 	return nil
+}
+
+// resume readies the tree for another insertion into doc: its elements join
+// the root's only Document element, wherever an earlier insertion put it, and
+// the root when it holds none or several, as they do in a tree read from the
+// document (see [newTargetStructOutput]).
+func (t *structOutput) resume(ctx context.Context, doc *document.Document) {
+	t.target = doc
+	t.documents = append(t.documents, rootDocuments(ctx, t.alloc, doc, ast.PdfDict{"K": t.unread, "RoleMap": t.roleMap})...)
+	t.unread = nil
+	container := onlyDocument(t.documents)
+	if container == t.container {
+		return
+	}
+	t.writeContainer(ctx)
+	t.container, t.containerKids = container, nil
+	if container.ObjectNum != 0 {
+		t.containerKids = t.kidList(ctx, t.resolveDict(ctx, container)["K"])
+	}
 }
 
 // parentLang returns the natural language the top-level elements of s inherit
@@ -494,22 +519,30 @@ func (t *structOutput) finish(ctx context.Context) (ast.PdfIndirectRef, error) {
 		stripStructKeys(t.alloc, u.copier, u.pages)
 	}
 
-	if t.container.ObjectNum != 0 {
-		if elem := t.resolveDict(ctx, t.container); elem != nil {
-			// A /K written as an array object of its own is rewritten in
-			// place, so no object is left behind that nothing names.
-			if arrayRef, isRef := elem["K"].(ast.PdfIndirectRef); isRef && len(t.containerKids) > 0 {
-				if _, isArray := t.resolve(ctx, arrayRef).(ast.PdfArray); isArray {
-					t.alloc.AllocAt(arrayRef.ObjectNum, t.containerKids)
-					return t.writeRoot(ctx)
-				}
-			}
-			updated := maps.Clone(elem)
-			setOrDelete(updated, "K", kidsValue(t.containerKids))
-			t.alloc.AllocAt(t.container.ObjectNum, updated)
+	t.writeContainer(ctx)
+	return t.writeRoot(ctx)
+}
+
+// writeContainer writes the kids of [structOutput.container] to it.
+func (t *structOutput) writeContainer(ctx context.Context) {
+	if t.container.ObjectNum == 0 {
+		return
+	}
+	elem := t.resolveDict(ctx, t.container)
+	if elem == nil {
+		return
+	}
+	// A /K written as an array object of its own is rewritten in place, so no
+	// object is left behind that nothing names.
+	if arrayRef, isRef := elem["K"].(ast.PdfIndirectRef); isRef && len(t.containerKids) > 0 {
+		if _, isArray := t.resolve(ctx, arrayRef).(ast.PdfArray); isArray {
+			t.alloc.AllocAt(arrayRef.ObjectNum, t.containerKids)
+			return
 		}
 	}
-	return t.writeRoot(ctx)
+	updated := maps.Clone(elem)
+	setOrDelete(updated, "K", kidsValue(t.containerKids))
+	t.alloc.AllocAt(t.container.ObjectNum, updated)
 }
 
 // writeRoot writes the tree's root at [structOutput.rootRef] and returns it.

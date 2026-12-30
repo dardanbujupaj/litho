@@ -33,3 +33,10 @@ func SetFormFieldValues(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 		return r.SetFormFieldValues(ctx, alloc, doc, name, values, opts)
 	})
 }
+
+// InsertPages is [EditRun.InsertPages] alone in its run.
+func InsertPages(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, targetPages []*document.Page, pos int, srcDoc *document.Document, srcPages []*document.Page, sourcePageNums []int) error {
+	return applyAlone(ctx, alloc, doc, func(r *EditRun) error {
+		return r.InsertPages(ctx, alloc, doc, targetPages, pos, srcDoc, srcPages, sourcePageNums)
+	})
+}

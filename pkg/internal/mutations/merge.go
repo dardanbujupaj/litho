@@ -13,7 +13,8 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// MergeSource represents one input document for a merge operation.
+// MergeSource represents one input document for a merge operation. Sources
+// naming one Doc are listings of one document, with the same Pages.
 type MergeSource struct {
 	Doc   *document.Document
 	Pages []*document.Page
@@ -28,6 +29,11 @@ type MergeSource struct {
 // parameter existed. Encryption is a property of the output alone: each
 // source is decrypted as it resolves, so sources under different passwords
 // merge into one file under the single key derived here.
+//
+// A document listed more than once is copied for each listing, so that each has
+// pages, annotations, fields and structure elements of its own. A later
+// listing names the fonts, images, forms and other objects no page owns that the
+// first one copied (see [shareRepeatedPages]).
 //
 // A page that neither states nor inherits a media box a viewer uses gets the
 // first size of the sources' pages, the one most pages have first, taken in
@@ -60,6 +66,8 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 	// reusing it is what keeps a catalog entry and a page pointing at the same
 	// output object (see [mergeOptionalContent]).
 	copiers := make([]*writer.Copier, len(sources))
+	// The copies of the first listing of each document.
+	listed := make(map[*document.Document]*sourceCopies)
 
 	// The structure trees of the tagged sources, joined into one (see
 	// [structOutput]), each source's, and the pages of the untagged ones.
@@ -88,6 +96,14 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 		}
 		if len(overrides) > 0 {
 			copier.WithOverrides(overrides)
+		}
+		if copies := listed[src.Doc]; copies != nil {
+			if err := shareRepeatedPages(ctx, copies, copier, src.Pages, nil); err != nil {
+				return fmt.Errorf("merging source %d: %w", srcIdx, err)
+			}
+		} else {
+			listed[src.Doc] = newSourceCopies(src.Doc)
+			listed[src.Doc].record(copier)
 		}
 		if structs != nil {
 			if tree == nil {
@@ -348,7 +364,9 @@ func raiseMergedCatalogVersion(catalog ast.PdfDict, floor string) bool {
 // were drawn.
 //
 // Each source's groups are copied through the copier that already carried that
-// source's pages, so the configuration and the pages name the same objects.
+// source's pages, so the configuration and the pages name the same objects. A
+// later listing of a document draws the groups the first one copied (see
+// [shareRepeatedPages]), which are listed once.
 //
 // Visibility is normalised rather than copied. A source using /BaseState /OFF
 // hides everything it does not list in /ON (Table 101), which cannot be
@@ -376,6 +394,7 @@ func raiseMergedCatalogVersion(catalog ast.PdfDict, floor string) bool {
 func mergeOptionalContent(ctx context.Context, sources []MergeSource, copiers []*writer.Copier, dst ast.PdfDict) {
 	var ocgs, off ast.PdfArray
 	var name ast.PdfString
+	listed := make(map[*document.Document]bool)
 
 	for i, src := range sources {
 		if err := ctx.Err(); err != nil {
@@ -385,6 +404,8 @@ func mergeOptionalContent(ctx context.Context, sources []MergeSource, copiers []
 		if copier == nil {
 			continue
 		}
+		again := listed[src.Doc]
+		listed[src.Doc] = true
 		catalogRef, ok := CatalogRef(ctx, src.Doc)
 		if !ok {
 			continue
@@ -407,6 +428,11 @@ func mergeOptionalContent(ctx context.Context, sources []MergeSource, copiers []
 		}
 
 		for _, group := range groups {
+			if ref, isRef := group.(ast.PdfIndirectRef); isRef && again {
+				if _, drawn := copier.Mapping()[ref.ObjectNum]; !drawn || copier.StandsIn(ref.ObjectNum) {
+					continue
+				}
+			}
 			copied, err := copier.CopyObject(ctx, group)
 			if err != nil {
 				src.Doc.Logger.Debug("copying an optional content group for merge failed",

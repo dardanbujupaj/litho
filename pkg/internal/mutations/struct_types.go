@@ -25,20 +25,31 @@ const (
 // root holds one describes its content as that document's, which is where the
 // output puts what the source carries (see [structOutput.add]).
 func rootDocument(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, root ast.PdfDict) ast.PdfIndirectRef {
-	var found ast.PdfIndirectRef
+	return onlyDocument(rootDocuments(ctx, alloc, doc, root))
+}
+
+// rootDocuments returns the root's kids of standard type Document.
+func rootDocuments(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, root ast.PdfDict) ast.PdfArray {
+	var found ast.PdfArray
 	documents := make(map[structType]bool)
 	for _, kid := range structKidList(ctx, alloc, doc, root["K"]) {
 		elem, err := resolveDictAllocFirst(ctx, alloc, doc, kid)
 		if err != nil || elem == nil || !isDocumentElement(ctx, alloc, doc, root, elem, documents) {
 			continue
 		}
-		ref, isRef := kid.(ast.PdfIndirectRef)
-		if !isRef || found.ObjectNum != 0 {
-			return ast.PdfIndirectRef{}
-		}
-		found = ref
+		found = append(found, kid)
 	}
 	return found
+}
+
+// onlyDocument returns the reference documents holds, zero when it holds none,
+// several, or an element written directly.
+func onlyDocument(documents ast.PdfArray) ast.PdfIndirectRef {
+	if len(documents) != 1 {
+		return ast.PdfIndirectRef{}
+	}
+	ref, _ := documents[0].(ast.PdfIndirectRef)
+	return ref
 }
 
 // structType is a structure type: its name, and the URI and the object number

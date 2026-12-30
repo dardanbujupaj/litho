@@ -62,6 +62,7 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	pageRefs := make([]ast.PdfObject, len(pages))
 	placed := make([]ast.PdfIndirectRef, len(pages))
 	firstCopies := make(map[int]ast.PdfIndirectRef)
+	copies := newSourceCopies(doc)
 	var copier *writer.Copier
 	var tree *structOutput
 	var untagged []untaggedCopy
@@ -71,7 +72,7 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	var firstStructs *structSource
 	for rank, indices := range pageRanks(selected) {
 		rankPages := pagesAt(selected, indices)
-		overrides, late, structs, err := src.copyPlan(ctx, doc, rankPages, kept)
+		overrides, late, structs, err := src.copyPlan(ctx, doc, rankPages, kept, bakeTagged)
 		if err != nil {
 			return err
 		}
@@ -81,8 +82,9 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 		}
 		if rank == 0 {
 			copier = c
+			copies.record(c)
 			firstStructs = structs
-		} else if err := shareRepeatedPages(ctx, doc, copier, c, rankPages, firstCopies); err != nil {
+		} else if err := shareRepeatedPages(ctx, copies, c, rankPages, firstCopies); err != nil {
 			return err
 		}
 		if structs != nil {

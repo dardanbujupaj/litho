@@ -16,18 +16,48 @@ import (
 // the edits name are null. An edit that may read a font has to find it
 // written, so Settle runs before it, and once after the last edit.
 //
+// What the run copied from another document stays in it too, for the edits that
+// copy from that document again: the pages stamped with, and the pages
+// inserted. The page labels and the structure tree the insertions change are
+// written once, by Settle, like the fonts.
+//
 // A run serves one document and one allocator, on one goroutine, and is
 // dropped with them. Applying the same edits again takes a new run.
 type EditRun struct {
 	fonts fontStore
+	// stamped and inserted hold what the edits copied from each document, those
+	// StampPDF draws pages of and those InsertPages takes pages from.
+	stamped  map[*document.Document]*stampSource
+	inserted map[*document.Document]*insertSource
+	// tree is the page tree and the structure tree the insertions hold open,
+	// nil when none does.
+	tree *insertedTree
 }
 
 // NewEditRun returns a run that holds nothing.
-func NewEditRun() *EditRun { return &EditRun{} }
+func NewEditRun() *EditRun {
+	return &EditRun{
+		stamped:  make(map[*document.Document]*stampSource),
+		inserted: make(map[*document.Document]*insertSource),
+	}
+}
 
-// Settle writes what the run holds open: the fonts drawn with since the last
+// Settle writes what the run holds open: the page labels and the structure
+// tree the insertions changed, and the fonts drawn with since the last
 // Settle, each subset to every glyph the run has drawn, at the numbers the
 // edit that drew with it first left for it.
+//
+// It forgets the copies made of other documents, and the trees. An edit that
+// runs after it may change either in place, and an object it changed is no
+// longer the copy a later edit asks for.
 func (r *EditRun) Settle(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+	if r.tree != nil {
+		if err := r.tree.write(ctx, alloc, doc); err != nil {
+			return err
+		}
+		r.tree = nil
+	}
+	clear(r.stamped)
+	clear(r.inserted)
 	return r.fonts.write(ctx, alloc, doc)
 }

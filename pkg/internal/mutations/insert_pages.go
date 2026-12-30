@@ -24,10 +24,15 @@ import (
 // [mergeInsertedFields]), and the target's catalog /Version is raised to the
 // version the source reads as (see [raiseMergedCatalogVersion]). The rewrite
 // raises the header (see [FullRewriteConfig.PageSources]). Every page keeps
-// the label it displayed (see [insertPageLabels]), and the inserted optional
+// the label it displayed (see [insertedTree.insert]), and the inserted optional
 // content stays drawn or hidden as its source configured it (see
 // [insertOptionalContent]).
-func InsertPages(
+//
+// The insertions of a run write what the pages of one source share once: a
+// later one names the fonts, images, forms and other objects an earlier one
+// copied, where the source holds one object, and copies anew what one page owns
+// (see [shareRepeatedPages]).
+func (r *EditRun) InsertPages(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
@@ -40,11 +45,6 @@ func InsertPages(
 	if pos < 0 || pos > len(targetPages) {
 		return fmt.Errorf("inserting at position %d: %w (positions run 0 to %d)", pos, ErrInvalidPageNumber, len(targetPages))
 	}
-	// A copied page with no media box a viewer uses is sized from the pages of
-	// both documents, as the source reads it. The caller's default page size
-	// is the write's, which runs later: a page no size of the two documents
-	// holds is left to it (see [document.MediaBoxDefault.DerivedOnly]).
-	media := &document.MediaBoxDefault{Docs: []*document.Document{doc, srcDoc}, DerivedOnly: true}
 
 	// Determine which source pages to insert, and where each stands in the
 	// source.
@@ -79,57 +79,31 @@ func InsertPages(
 	if catalogDict == nil {
 		return fmt.Errorf("resolving catalog dict")
 	}
+	first := r.tree == nil
+	tree, err := r.insertedTree(ctx, alloc, doc, catalogRef, targetPages)
+	if err != nil {
+		return err
+	}
+	if !first && tree.structs != nil {
+		tree.structs.resume(ctx, doc)
+	}
+	src := r.insertSource(doc, srcDoc, srcPages)
 
 	// The inserted pages carry their structure into the target's tree, or into
 	// a tree of their own when the target has none (see [structOutput]). A
 	// target whose tree cannot be extended whole keeps it as it is, and the
 	// pages join it untagged.
-	target, targetUsable, err := newTargetStructOutput(ctx, alloc, doc, catalogRef)
-	if err != nil {
-		return fmt.Errorf("reading the target's structure tree: %w", err)
-	}
-	targetTagged := target != nil || !targetUsable
 	marking := bakeUnmarked
 	switch {
-	case targetUsable && hasStructTree(ctx, srcDoc):
+	case tree.extendable && hasStructTree(ctx, srcDoc):
 		marking = bakeTagged
-	case targetTagged, compliance.ClaimsAccessibility(ctx, doc, catalogDict):
+	case tree.tagged, compliance.ClaimsAccessibility(ctx, doc, catalogDict):
 		// No structure element of the target encloses a copied widget (see
 		// [untaggedTags] for a target with no structure tree).
 		marking = bakeArtifacts
 	}
 
-	pagesObj, ok := catalogDict["Pages"]
-	if !ok {
-		return fmt.Errorf("catalog missing /Pages")
-	}
-	pagesRef, ok := pagesObj.(ast.PdfIndirectRef)
-	if !ok {
-		return fmt.Errorf("/Pages is not an indirect reference")
-	}
-
-	// The document's pages are the ones an earlier deletion or insertion
-	// staged, when one did (see [stagedPageKids]); pos still names a place
-	// among the Reader's pages. The inserted pages go before the first of the
-	// Reader's pages from pos on that the document still holds, and after its
-	// last page when there is none.
-	current, at := make([]ast.PdfIndirectRef, len(targetPages)), pos
-	for i, page := range targetPages {
-		current[i] = page.Ref
-	}
-	if staged, ok := stagedPageKids(ctx, alloc, doc); ok {
-		current, at = staged, len(staged)
-		stagedAt := make(map[int]int, len(staged))
-		for i, ref := range staged {
-			stagedAt[ref.ObjectNum] = i
-		}
-		for _, page := range targetPages[pos:] {
-			if i, held := stagedAt[page.Ref.ObjectNum]; held {
-				at = i
-				break
-			}
-		}
-	}
+	current, at := tree.pages, tree.place(targetPages, pos)
 
 	// Copy source page objects into the target allocator. copyPageForOutput
 	// carries the Resources, MediaBox, CropBox and Rotate the source pages
@@ -138,33 +112,36 @@ func InsertPages(
 	// for each naming, each later round by a copier of its own (see
 	// [pageRanks] and [shareRepeatedPages]), with elements of its own in the
 	// structure tree.
-	removed := numbersIn(unselectedPages(srcPages, pagesToInsert))
+	kept := pageObjectNums(pagesToInsert)
 	copiedRefs := make([]ast.PdfIndirectRef, len(pagesToInsert))
 	firstCopies := make(map[int]ast.PdfIndirectRef)
 	var copier *writer.Copier
 	var untagged []untaggedCopy
-	newTree, carried := false, false
+	newTree := false
 	for rank, indices := range pageRanks(pagesToInsert) {
 		rankPages := pagesAt(pagesToInsert, indices)
-		overrides, structs, err := pageCopyPlan(ctx, srcDoc, srcPages, rankPages, removed, marking)
+		overrides, late, structs, err := src.copyPlan(ctx, rankPages, kept, marking)
 		if err != nil {
 			return err
 		}
-		c := writer.NewCopier(srcDoc, alloc)
+		c := writer.NewCopier(srcDoc, alloc).WithLateOverrides(late)
 		if len(overrides) > 0 {
 			c.WithOverrides(overrides)
 		}
+		if !src.copies.empty() {
+			if err := shareRepeatedPages(ctx, src.copies, c, rankPages, firstCopies); err != nil {
+				return err
+			}
+		}
 		if rank == 0 {
 			copier = c
-		} else if err := shareRepeatedPages(ctx, srcDoc, copier, c, rankPages, firstCopies); err != nil {
-			return err
 		}
 		if structs != nil {
-			if target == nil {
+			if tree.structs == nil {
 				_, lang := catalogLang(ctx, alloc, doc, catalogDict)
-				target, newTree = newStructOutput(alloc, lang), true
+				tree.structs, tree.tagged, newTree = newStructOutput(alloc, lang), true, true
 			}
-			target.expect(structs, c)
+			tree.structs.expect(structs, c)
 		}
 
 		copied := make([]ast.PdfIndirectRef, 0, len(indices))
@@ -172,7 +149,7 @@ func InsertPages(
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("inserting pages canceled: %w", err)
 			}
-			ref, err := copyPageForOutput(ctx, c, alloc, srcDoc, pagesToInsert[i], media)
+			ref, err := copyPageForOutput(ctx, c, alloc, srcDoc, pagesToInsert[i], src.media)
 			if err != nil {
 				return fmt.Errorf("copying source page %d: %w", i+1, err)
 			}
@@ -181,6 +158,11 @@ func InsertPages(
 			if rank == 0 && pagesToInsert[i].Ref.ObjectNum > 0 {
 				firstCopies[pagesToInsert[i].Ref.ObjectNum] = ref
 			}
+		}
+		if rank == 0 {
+			// A later round follows the references to the pages of this call to
+			// their first copies, so only the first round's copies are shared.
+			src.copies.record(c)
 		}
 		if structs == nil {
 			untagged = append(untagged, untaggedCopy{copier: c, pages: copied})
@@ -191,62 +173,28 @@ func InsertPages(
 		// the elements an earlier one put there.
 		place := -1
 		if !newTree {
-			place = target.insertionIndex(ctx, structs, current, at)
+			place = tree.structs.insertionIndex(ctx, structs, current, at)
 		}
-		if err := target.add(ctx, structs, copied, place); err != nil {
+		if err := tree.structs.add(ctx, structs, copied, place); err != nil {
 			return fmt.Errorf("carrying the inserted pages' structure: %w", err)
 		}
-		carried = true
+		tree.carried = true
 	}
 
-	// Build new /Kids: pages [0..at) + inserted + pages [at..).
-	kids := make(ast.PdfArray, 0, len(current)+len(copiedRefs))
-	for _, ref := range current[:at] {
-		kids = append(kids, ref)
-	}
-	for _, ref := range copiedRefs {
-		kids = append(kids, ref)
-	}
-	for _, ref := range current[at:] {
-		kids = append(kids, ref)
-	}
-
-	// Replace the /Pages dict with a flat tree.
-	alloc.AllocAt(pagesRef.ObjectNum, ast.PdfDict{
-		"Type":  ast.PdfName("Pages"),
-		"Kids":  kids,
-		"Count": ast.PdfInt(len(kids)),
-	})
-
-	// Update /Parent on all pages (existing and inserted) to point to the
-	// pages node. A page an earlier insertion staged already names it.
-	readerPages := make(map[int]*document.Page, len(targetPages))
-	for _, page := range targetPages {
-		readerPages[page.Ref.ObjectNum] = page
-	}
-	for _, ref := range current {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("inserting pages canceled: %w", err)
+	if first {
+		// Update /Parent on the pages the document held to point to the pages
+		// node, which the insertions of a run leave as they find it.
+		if err := adoptPages(ctx, alloc, doc, tree, targetPages); err != nil {
+			return err
 		}
-		page, ok := readerPages[ref.ObjectNum]
-		if !ok {
-			continue
-		}
-		base := latestPageDict(alloc, page)
-		newDict := make(ast.PdfDict, len(base)+4)
-		maps.Copy(newDict, base)
-		newDict["Parent"] = pagesRef
-		materializeInheritedAttrs(ctx, alloc, doc, newDict, page)
-		alloc.AllocAt(page.Ref.ObjectNum, newDict)
 	}
-
 	for _, ref := range copiedRefs {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("inserting pages canceled: %w", err)
 		}
 		if obj, ok := alloc.Pending()[ref.ObjectNum]; ok {
 			if pageDict, ok := obj.(ast.PdfDict); ok {
-				pageDict["Parent"] = pagesRef
+				pageDict["Parent"] = tree.pagesRef
 			}
 		}
 	}
@@ -254,9 +202,20 @@ func InsertPages(
 	if err := mergeInsertedFields(ctx, alloc, doc, catalogRef, current, srcDoc, copier, copiedRefs); err != nil {
 		return fmt.Errorf("adding the inserted pages' form fields: %w", err)
 	}
-	if err := insertPageLabels(ctx, alloc, doc, catalogRef, current, at, copiedRefs, srcDoc, len(srcPages), srcIndices); err != nil {
+	labels, err := src.document.pageLabels(ctx)
+	if err != nil {
 		return err
 	}
+
+	// Replace the /Pages dict with a flat tree: pages [0..at) + inserted +
+	// pages [at..).
+	tree.insert(copiedRefs, at, labels, srcIndices)
+	alloc.AllocAt(tree.pagesRef.ObjectNum, ast.PdfDict{
+		"Type":  ast.PdfName("Pages"),
+		"Kids":  tree.kids,
+		"Count": ast.PdfInt(len(tree.kids)),
+	})
+
 	if err := insertOptionalContent(ctx, alloc, doc, catalogRef, srcDoc, copier); err != nil {
 		return fmt.Errorf("adding the inserted pages' optional content: %w", err)
 	}
@@ -271,33 +230,45 @@ func InsertPages(
 		}
 	}
 
-	switch {
-	case carried:
-		// Last, after every copy from the source, whose content may name
-		// structure keys the tree has to carry or, from a round copied
-		// without its structure, drop.
-		for _, u := range untagged {
-			target.untag(u.copier, u.pages)
-		}
-		rootRef, err := target.finish(ctx)
-		if err != nil {
-			return fmt.Errorf("carrying the inserted pages' structure: %w", err)
-		}
-		catalog, err := LiveCatalogDict(ctx, alloc, doc, catalogRef)
-		if err != nil {
-			return fmt.Errorf("naming the structure tree in the catalog: %w", err)
-		}
-		if current, _ := catalog["StructTreeRoot"].(ast.PdfIndirectRef); current != rootRef {
-			updated := maps.Clone(catalog)
-			updated["StructTreeRoot"] = rootRef
-			alloc.AllocAt(catalogRef.ObjectNum, updated)
-		}
-	case targetTagged:
-		// The inserted content joins a tagged document without its structure,
-		// so its keys index none of the target's /ParentTree entries.
-		for _, u := range untagged {
+	for _, u := range untagged {
+		switch {
+		case tree.structs != nil:
+			// The tree drops the keys last, after every copy from the source,
+			// whose content may name structure keys the tree has to carry or,
+			// from a round copied without its structure, drop.
+			tree.structs.untag(u.copier, u.pages)
+		case tree.tagged:
+			// The inserted content joins a tagged document without its
+			// structure, so its keys index none of the target's /ParentTree
+			// entries.
 			stripStructKeys(alloc, u.copier, u.pages)
 		}
+	}
+	return nil
+}
+
+// adoptPages has each page tree lists that the document held name the pages
+// node as its /Parent, with the attributes it inherited from the nodes the flat
+// tree drops. A page an earlier insertion staged already names it.
+func adoptPages(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, tree *insertedTree, targetPages []*document.Page) error {
+	readerPages := make(map[int]*document.Page, len(targetPages))
+	for _, page := range targetPages {
+		readerPages[page.Ref.ObjectNum] = page
+	}
+	for _, ref := range tree.pages {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("inserting pages canceled: %w", err)
+		}
+		page, ok := readerPages[ref.ObjectNum]
+		if !ok {
+			continue
+		}
+		base := latestPageDict(alloc, page)
+		newDict := make(ast.PdfDict, len(base)+4)
+		maps.Copy(newDict, base)
+		newDict["Parent"] = tree.pagesRef
+		materializeInheritedAttrs(ctx, alloc, doc, newDict, page)
+		alloc.AllocAt(page.Ref.ObjectNum, newDict)
 	}
 	return nil
 }

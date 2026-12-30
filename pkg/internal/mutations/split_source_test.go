@@ -294,7 +294,7 @@ func TestSplitSource_PlansWhatTheWholeDocumentGives(t *testing.T) {
 				pages = src.pages[:1]
 			}
 			kept := pageObjectNums(pages)
-			_, late, got, err := src.copyPlan(ctx, doc.Fork(), pages, kept)
+			_, late, got, err := src.copyPlan(ctx, doc.Fork(), pages, kept, bakeTagged)
 			if err != nil {
 				t.Fatalf("seed %d: copyPlan: %v", seed, err)
 			}

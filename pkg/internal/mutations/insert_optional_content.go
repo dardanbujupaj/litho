@@ -20,7 +20,8 @@ import (
 // configuration says. The inserted groups joined neither, so a layer the
 // source hid was drawn, as it was in a merge before [mergeOptionalContent].
 // A group copier copied is one the inserted content draws, and only those
-// join.
+// join. One an earlier insertion of the source copied, which copier names (see
+// [shareRepeatedPages]), joined then.
 //
 // Each group joins the target's configurations, the default one and every one
 // /Configs lists (Table 100): the end of /Order, which ISO 19005-2, 6.9 asks
@@ -57,7 +58,7 @@ func insertOptionalContent(ctx context.Context, alloc *writer.ObjAllocator, doc 
 			continue
 		}
 		dst, copied := copier.Mapping()[ref.ObjectNum]
-		if !copied || seen[dst] {
+		if !copied || seen[dst] || copier.StandsIn(ref.ObjectNum) {
 			continue
 		}
 		seen[dst] = true

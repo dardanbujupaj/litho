@@ -12,7 +12,8 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// SplitSource is a document [Split] takes pages from, with what a split reads
+// SplitSource is a document [Split] or [EditRun.InsertPages] takes pages from,
+// with what a split reads
 // of the whole document: its structure tree, its form, its outline, its named
 // destinations, its page labels and its page sizes. Each is read once, by the
 // first split that needs it, and indexed by page. A split then reads what
@@ -225,18 +226,19 @@ func (l *outlineList) on(pages map[int]bool) []OutlineItem {
 }
 
 // copyPlan is [pageCopyPlan] for a split of the source, read as doc, that
-// takes pages, kept holding the object numbers of every page of the output.
+// takes pages, or for an insertion of them, kept holding the object numbers of
+// every page of the output.
 // The overrides of the objects the copy may never reach, a form field and a
 // structure element of the pages left out, are not in the map: late gives
 // them as the copier comes to each.
 //
 // Drawing a signed signature into its page adds to the structure tree and to
 // the form, so the pages of a signed one are planned from the whole document.
-func (s *SplitSource) copyPlan(ctx context.Context, doc *document.Document, pages []*document.Page, kept map[int]bool) (overrides map[int]ast.PdfObject, late func(int) (ast.PdfObject, bool), structs *structSource, err error) {
+func (s *SplitSource) copyPlan(ctx context.Context, doc *document.Document, pages []*document.Page, kept map[int]bool, marking bakeMarking) (overrides map[int]ast.PdfObject, late func(int) (ast.PdfObject, bool), structs *structSource, err error) {
 	values := NewSignatureValues(ctx, nil, doc)
 	for _, page := range pages {
 		if page.Ref.ObjectNum != 0 && presentsSignedSignature(ctx, doc, values, page) {
-			overrides, structs, err = pageCopyPlan(ctx, doc, s.pages, pages, s.leftOut(kept), bakeTagged)
+			overrides, structs, err = pageCopyPlan(ctx, doc, s.pages, pages, s.leftOut(kept), marking)
 			return overrides, nil, structs, err
 		}
 	}
@@ -256,13 +258,14 @@ func (s *SplitSource) copyPlan(ctx context.Context, doc *document.Document, page
 			overrides[num] = field
 		}
 	}
-	structure, err := s.structIndex(ctx)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	structs, overrides, err = newStructSource(ctx, doc, overrides, pages, structure)
-	if err != nil {
-		return nil, nil, nil, err
+	if marking == bakeTagged {
+		structure, err := s.structIndex(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if structs, overrides, err = newStructSource(ctx, doc, overrides, pages, structure); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	late = func(num int) (ast.PdfObject, bool) {
 		if structs != nil {

@@ -163,11 +163,17 @@ func (w *Writer) DroppedSignatures() []models.DroppedSignature {
 }
 
 // droppedSignaturesOf returns the signatures of docs, in order, each listed
-// once: what an output built from them drops, with the error of a document
+// once, and a document listed again read once: what an output built from them
+// drops, with the error of a document
 // whose list could not be made whole (see [mutations.SignedSignatures]).
 func droppedSignaturesOf(ctx context.Context, docs ...*document.Document) droppedRecord {
 	var found droppedRecord
+	read := make(map[*document.Document]bool, len(docs))
 	for _, doc := range docs {
+		if read[doc] {
+			continue
+		}
+		read[doc] = true
 		sigs, seen, err := mutations.SignedSignatures(ctx, doc)
 		if err != nil && found.err == nil {
 			found.err = err

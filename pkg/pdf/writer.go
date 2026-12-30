@@ -1226,10 +1226,13 @@ type Writer struct {
 	// [Writer.refuseDroppingForeignEncryption]). A remediation's rebase keeps
 	// it: the pages it copied are in the file it rebased on.
 	foreignEncrypted []string
-	encryptCfg       *models.EncryptConfig
-	decrypt          bool
-	forceRewrite     bool
-	trailerDirty     bool
+	// insertSources holds the copy of each Reader the queued insertions take
+	// pages from.
+	insertSources readerForks
+	encryptCfg    *models.EncryptConfig
+	decrypt       bool
+	forceRewrite  bool
+	trailerDirty  bool
 	// encryptBy names the call that asked for encryptCfg, "Writer.Encrypt" or
 	// the WithEncryption given to NewWriter, for the refusal of a remediation
 	// that forbids it.
@@ -1944,12 +1947,17 @@ func (w *Writer) InsertPages(pos int, source *Reader, sourcePages ...int) error 
 	// The pages are copied from a copy of source's document, as Split and
 	// Merge copy theirs, so a page source writes directly in /Kids is
 	// numbered there (see [Writer.promotePageTree]) and never in source.
-	source = source.fork()
+	// Insertions of one source share its copy, and what the output holds of it
+	// once (see [mutations.EditRun.InsertPages]).
+	if w.insertSources == nil {
+		w.insertSources = make(readerForks)
+	}
+	source = w.insertSources.of(source)
 	w.forceRewrite = true
 	w.takesFrom("InsertPages", source)
 	w.queue("InsertPages", mutation{
 		pageSource: source.doc,
-		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			targetPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving target pages: %w", err)
@@ -1961,7 +1969,7 @@ func (w *Writer) InsertPages(pos int, source *Reader, sourcePages ...int) error 
 			if err != nil {
 				return fmt.Errorf("resolving source pages: %w", err)
 			}
-			return mutations.InsertPages(ctx, alloc, doc, targetPages, pos, source.doc, srcPages, sourcePages)
+			return run.InsertPages(ctx, alloc, doc, targetPages, pos, source.doc, srcPages, sourcePages)
 		},
 	})
 	return nil
@@ -2493,7 +2501,7 @@ func (w *Writer) StampPDF(stamp PDFStamp, pages ...int) error {
 	}
 	w.takesFrom("StampPDF", stamp.Source)
 	w.queue("StampPDF", mutation{
-		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
@@ -2502,7 +2510,7 @@ func (w *Writer) StampPDF(stamp PDFStamp, pages ...int) error {
 			if err != nil {
 				return fmt.Errorf("resolving stamp source pages: %w", err)
 			}
-			return mutations.StampPDF(ctx, alloc, doc, resolvedPages, mutations.PDFStampOptions{
+			return run.StampPDF(ctx, alloc, doc, resolvedPages, mutations.PDFStampOptions{
 				SourceDoc:   stamp.Source.doc,
 				SourcePages: srcPages,
 				Page:        stamp.Page,
@@ -5917,7 +5925,11 @@ func Split(ctx context.Context, src *Reader, pages []int, dst io.Writer, opts ..
 //
 // Merge reads a copy of each source's document, as [Split] does, so the
 // sources are left as they were and other goroutines may read them
-// meanwhile. One Reader may appear more than once in sources.
+// meanwhile.
+//
+// One Reader may appear more than once in sources. Each listing has pages,
+// annotations and form fields of its own, and the fonts, images and other
+// objects its pages share are written once for all the listings.
 func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteOption) (err error) {
 	var lg *slog.Logger
 	if len(sources) > 0 {
@@ -5950,11 +5962,12 @@ func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteO
 	}
 	defer release()
 	// The merge reads a copy of each source's document, for the reason Split
-	// does. A Reader passed twice is copied twice, and each copy reads it
-	// alone.
+	// does, one of a Reader passed twice: the listings share what the output
+	// holds of it once (see [mutations.Merge]).
 	forks := make([]*Reader, len(sources))
+	held := make(readerForks)
 	for i, src := range sources {
-		forks[i] = src.fork()
+		forks[i] = held.of(src)
 		if err := refuseWithoutKey(src.doc); err != nil {
 			return fmt.Errorf("source %d: %w", i, err)
 		}

@@ -430,41 +430,6 @@ func relabelPages(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 	return nil
 }
 
-// insertPageLabels rewrites the /PageLabels of doc after an insertion put
-// copied, the copies of the pages of srcDoc at the 0-based srcIndices of its
-// srcCount pages, at index at of the pages current listed. Each page keeps the
-// label it displayed in its document, the pages of a document stating no
-// labels showing their page numbers in it, unless neither states any.
-func insertPageLabels(
-	ctx context.Context,
-	alloc *writer.ObjAllocator,
-	doc *document.Document,
-	catalogRef ast.PdfIndirectRef,
-	current []ast.PdfIndirectRef,
-	at int,
-	copied []ast.PdfIndirectRef,
-	srcDoc *document.Document,
-	srcCount int,
-	srcIndices []int,
-) error {
-	byPage, targetStated, err := livePageLabels(ctx, alloc, doc, catalogRef, current)
-	if err != nil {
-		return err
-	}
-	source := documentPageLabels(ctx, srcDoc, srcCount)
-	refs := make([]ast.PdfIndirectRef, 0, len(current)+len(copied))
-	refs = append(refs, current[:at]...)
-	refs = append(refs, copied...)
-	refs = append(refs, current[at:]...)
-	labels := heldPageLabels(refs, func(i int) pageLabel {
-		if i >= at && i < at+len(copied) {
-			return source.at(srcIndices[i-at])
-		}
-		return byPage[refs[i].ObjectNum]
-	})
-	return relabelPages(ctx, alloc, doc, catalogRef, labels, targetStated || source.stated)
-}
-
 // keepPageLabels rewrites the /PageLabels of doc after a deletion kept, of the
 // pages current listed, the pages kept lists. Each keeps the label it
 // displayed.

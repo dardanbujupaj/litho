@@ -39,10 +39,55 @@ type PDFStampOptions struct {
 	Rotation float64
 }
 
+// stampSource is what the PDF stamps of a run hold of a document they draw
+// pages of: the copies of its objects, and the form drawing each page.
+type stampSource struct {
+	copies *sourceCopies
+	forms  map[*document.Page]ast.PdfIndirectRef
+}
+
+// stampSource returns what the run holds of doc.
+func (r *EditRun) stampSource(doc *document.Document) *stampSource {
+	src := r.stamped[doc]
+	if src == nil {
+		src = &stampSource{copies: newSourceCopies(doc), forms: make(map[*document.Page]ast.PdfIndirectRef)}
+		r.stamped[doc] = src
+	}
+	return src
+}
+
+// form returns the form XObject drawing page (see [pageToFormXObject]), written
+// by the first stamp that draws the page. A form takes the resources an earlier
+// one brought in, but for what one place owns: a form XObject carrying
+// /StructParents is referenced once (ISO 14289-1, 7.20).
+func (s *stampSource) form(ctx context.Context, alloc *writer.ObjAllocator, page *document.Page) (ast.PdfIndirectRef, error) {
+	if ref, drawn := s.forms[page]; drawn {
+		return ref, nil
+	}
+	copier := writer.NewCopier(s.copies.doc, alloc)
+	if !s.copies.empty() {
+		walk := newShareWalk()
+		for _, ref := range referencesIn(writer.PageResourcesEntry(page.Dict, page)) {
+			walk.visit(ref.ObjectNum, 0)
+		}
+		if err := s.copies.share(ctx, copier, walk, nil); err != nil {
+			return ast.PdfIndirectRef{}, err
+		}
+	}
+	ref, err := pageToFormXObject(ctx, s.copies.doc, page, copier, alloc)
+	if err != nil {
+		return ast.PdfIndirectRef{}, err
+	}
+	s.copies.record(copier)
+	s.forms[page] = ref
+	return ref, nil
+}
+
 // StampPDF draws a page from another PDF document as a stamp on each
 // selected target page. The stamp page is converted to a Form XObject via
-// [pageToFormXObject] and then referenced just like an image stamp.
-func StampPDF(
+// [pageToFormXObject] and then referenced just like an image stamp. The stamps
+// of a run share the forms and what the forms draw with (see [stampSource]).
+func (r *EditRun) StampPDF(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
@@ -74,8 +119,7 @@ func StampPDF(
 	}
 
 	srcPage := opts.SourcePages[pageIdx]
-	copier := writer.NewCopier(opts.SourceDoc, alloc)
-	formRef, err := pageToFormXObject(ctx, opts.SourceDoc, srcPage, copier, alloc)
+	formRef, err := r.stampSource(opts.SourceDoc).form(ctx, alloc, srcPage)
 	if err != nil {
 		return fmt.Errorf("converting source page to form xobject: %w", err)
 	}
