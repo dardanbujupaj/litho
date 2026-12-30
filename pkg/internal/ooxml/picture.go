@@ -24,6 +24,11 @@ import (
 // layout refuses a picture without a positive size.
 const minPictureSide = 1e-3
 
+// svgSniffBytes is how much of the start of a picture [PictureFormat]
+// searches for an <svg tag or an XML declaration, for a file
+// [imagefile.Sniff] does not tell.
+const svgSniffBytes = 1024
+
 // PictureFormat names the format of picture data from its signature:
 // "png", "jpeg", "gif", "bmp", "tiff", "ico", "jpeg 2000", "svg", "emf",
 // "wmf", or "" when unknown.
@@ -33,7 +38,9 @@ func PictureFormat(data []byte) string {
 		return "ico"
 	case imagefile.JPEG2000:
 		return "jpeg 2000"
-	case imagefile.Unknown, imagefile.PNG, imagefile.JPEG, imagefile.GIF, imagefile.WebP, imagefile.BMP, imagefile.TIFF, imagefile.SVG:
+	case imagefile.SVG:
+		return "svg"
+	case imagefile.Unknown, imagefile.PNG, imagefile.JPEG, imagefile.GIF, imagefile.WebP, imagefile.BMP, imagefile.TIFF:
 	}
 	switch {
 	case bytes.HasPrefix(data, []byte("\x89PNG")):
