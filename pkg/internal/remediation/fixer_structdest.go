@@ -237,7 +237,7 @@ func (p *structElemPicker) structDest(ctx context.Context, dest ast.PdfObject) (
 	case ast.PdfArray:
 		arr = v
 	case ast.PdfName, ast.PdfString:
-		if mutations.DestStructDest(ctx, p.doc, v) != nil {
+		if document.ResolveStructDest(ctx, p.doc, v) != nil {
 			return nil, nil, false
 		}
 		arr, err = document.ResolveNamedDest(ctx, p.doc, namedDestKey(v))

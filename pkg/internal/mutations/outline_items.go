@@ -35,7 +35,7 @@ type OutlineItem struct {
 	// closed is true when the item's /Count is negative: a viewer shows it
 	// closed.
 	closed bool
-	// action is the item's /A when it is an action [carriedAction] carries,
+	// action is the item's /A when it is an action [carriedActions] carries,
 	// unresolved, in the source's objects.
 	action ast.PdfObject
 	// se is the structure element the item's /SE names, in the source's
@@ -66,10 +66,11 @@ func outlineItems(bookmarks []models.Bookmark) []OutlineItem {
 // following the structure destination shows (ISO 32000-2, 12.3.2.3).
 func sourceOutline(ctx context.Context, doc *document.Document, pages []*document.Page, source int) ([]OutlineItem, error) {
 	pageMap := document.BuildPageMap(pages)
+	actions := &carriedActions{doc: doc, known: make(map[int]bool)}
 	return semantics.ResolveOutlineItems(ctx, doc, func(b models.Bookmark, item ast.PdfDict, children []OutlineItem) OutlineItem {
 		out := OutlineItem{Title: b.Title, PageNumber: b.PageNumber, Children: children, source: source}
 		out.structDest = itemStructDest(ctx, doc, item)
-		readItemAttributes(ctx, doc, item, &out)
+		readItemAttributes(ctx, doc, item, actions, &out)
 		if out.PageNumber == 0 && out.structDest != nil {
 			resolve := func(obj ast.PdfObject) ast.PdfObject {
 				resolved, err := document.ResolveObject(ctx, doc, obj)
@@ -104,7 +105,7 @@ func sourceOutline(ctx context.Context, doc *document.Document, pages []*documen
 //   - pdfjs outlines_for_editor.pdf: "External URL", "Remote PDF link" and
 //     "Next Page action" lost their URI, GoToR and Named actions in a merge,
 //     and a split of every page dropped them.
-func readItemAttributes(ctx context.Context, doc *document.Document, item ast.PdfDict, out *OutlineItem) {
+func readItemAttributes(ctx context.Context, doc *document.Document, item ast.PdfDict, actions *carriedActions, out *OutlineItem) {
 	if c, err := document.ResolveArray(ctx, doc, item["C"]); err == nil && len(c) == 3 {
 		color := make(ast.PdfArray, 0, 3)
 		for _, v := range c {
@@ -139,14 +140,14 @@ func readItemAttributes(ctx context.Context, doc *document.Document, item ast.Pd
 		}
 		kind, _ := document.ResolveName(ctx, doc, action["S"])
 		if kind != "GoTo" {
-			if carriedAction(ctx, doc, action) {
+			if actions.carried(ctx, action) {
 				out.action = item["A"]
 			}
 			return
 		}
 		dest = action["D"]
 	}
-	if arr := itemDestArray(ctx, doc, dest, 0); len(arr) > 1 {
+	if arr := itemDestArray(ctx, doc, dest); len(arr) > 1 {
 		out.view = destView(ctx, doc, arr[1:])
 	}
 }
@@ -155,11 +156,11 @@ func readItemAttributes(ctx context.Context, doc *document.Document, item ast.Pd
 // destination is or names (ISO 32000-1, 12.3.2.2), or nil: a name or a string
 // stands for the destination [document.ResolveNamedDest] finds for it, and a
 // dictionary for its /D.
-func itemDestArray(ctx context.Context, doc *document.Document, dest ast.PdfObject, depth int) ast.PdfArray {
-	if depth > maxDestChainDepth || dest == nil {
+func itemDestArray(ctx context.Context, doc *document.Document, dest ast.PdfObject) ast.PdfArray {
+	if dest == nil {
 		return nil
 	}
-	resolved, err := document.ResolveObject(ctx, doc, dest)
+	resolved, err := document.ResolveDestination(ctx, doc, dest)
 	if err != nil {
 		return nil
 	}
@@ -170,8 +171,6 @@ func itemDestArray(ctx context.Context, doc *document.Document, dest ast.PdfObje
 	case ast.PdfString:
 		arr, _ := document.ResolveNamedDest(ctx, doc, string(v))
 		return arr
-	case ast.PdfDict:
-		return itemDestArray(ctx, doc, v["D"], depth+1)
 	case ast.PdfArray:
 		return v
 	}
@@ -206,57 +205,124 @@ func destView(ctx context.Context, doc *document.Document, params ast.PdfArray) 
 	return out
 }
 
-// carriedAction reports whether an outline item's action is one a split or a
-// merge writes into its output as the source holds it: one that names nothing
-// in the document but files, scripts, sounds and optional content groups, so
-// that a copy of it does not drag source pages, annotations, fields or threads
-// into the output (ISO 32000-1, 12.6.4, Table 198). The optional content
-// groups a SetOCGState action names are the ones the output's
-// /OCProperties carries, copied by the same copier. A GoTo action is rewritten
-// instead, at its page in the output. Launch and JavaScript actions are
-// carried as a full rewrite of the document carries them. A chained /Next is
-// carried only when every action of the chain qualifies.
-func carriedAction(ctx context.Context, doc *document.Document, action ast.PdfDict) bool {
-	return carriedActionAt(ctx, doc, action, 0)
+// carriedActions tells which actions of a document its outline items carry. It
+// keeps the answer for each action an item leads to: every item of an outline
+// can chain to the same actions, as many as there are items.
+type carriedActions struct {
+	doc *document.Document
+	// known holds the answer for each action, and each /Next array, written as
+	// an object of its own, by object number.
+	known map[int]bool
 }
 
-// carriedActionAt is [carriedAction] for an action depth links down a /Next
-// chain.
-func carriedActionAt(ctx context.Context, doc *document.Document, action ast.PdfDict, depth int) bool {
-	if depth > maxDestChainDepth || action == nil {
-		return false
+// carried reports whether an outline item's action is one a split or a merge
+// writes into its output as the source holds it: one that names nothing in the
+// document but files, scripts, sounds and optional content groups, so that a
+// copy of it does not drag source pages, annotations, fields or threads into
+// the output (ISO 32000-1, 12.6.4, Table 198). The optional content groups a
+// SetOCGState action names are the ones the output's /OCProperties carries,
+// copied by the same copier. A GoTo action is rewritten instead, at its page in
+// the output. Launch and JavaScript actions are carried as a full rewrite of
+// the document carries them. A chained /Next is carried only when every action
+// of the chain qualifies.
+func (c *carriedActions) carried(ctx context.Context, action ast.PdfDict) bool {
+	// node is an action, or a /Next array, this call reads: refused once it or
+	// one after it is not carried, which above, the nodes leading to it, are then
+	// too.
+	type node struct {
+		num     int
+		refused bool
+		above   []int
 	}
-	kind, _ := document.ResolveName(ctx, doc, action["S"])
-	switch kind {
-	case "URI", "GoToR", "GoToE", "Launch", "Named", "JavaScript", "SetOCGState", "Trans", "Sound", "ImportData":
-	case "SubmitForm", "ResetForm":
-		if _, names := action["Fields"]; names {
-			return false
+	var nodes []node
+	placed := make(map[int]int)
+	err := document.Descend(ctx, ast.PdfArray{action}, -1, func(obj ast.PdfObject, above int) (ast.PdfArray, int, error) {
+		n := node{above: []int{above}}
+		if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
+			if carried, known := c.known[ref.ObjectNum]; known {
+				nodes[above].refused = nodes[above].refused || !carried
+				return nil, 0, nil
+			}
+			if at, read := placed[ref.ObjectNum]; read {
+				nodes[at].above = append(nodes[at].above, above)
+				return nil, 0, nil
+			}
+			n.num = ref.ObjectNum
+			placed[n.num] = len(nodes)
 		}
-	default:
-		return false
-	}
-	next, hasNext := action["Next"]
-	if !hasNext {
-		return true
-	}
-	resolved, err := document.ResolveObject(ctx, doc, next)
+		var next ast.PdfArray
+		next, n.refused = c.next(ctx, obj)
+		nodes = append(nodes, n)
+		return next, len(nodes) - 1, ctx.Err()
+	})
 	if err != nil {
 		return false
 	}
-	switch v := resolved.(type) {
-	case ast.PdfDict:
-		return carriedActionAt(ctx, doc, v, depth+1)
-	case ast.PdfArray:
-		for _, elem := range v {
-			d, err := document.ResolveDict(ctx, doc, elem)
-			if err != nil || !carriedActionAt(ctx, doc, d, depth+1) {
-				return false
+
+	var refused []int
+	for at := range nodes {
+		if nodes[at].refused {
+			refused = append(refused, at)
+		}
+	}
+	for len(refused) > 0 {
+		at := refused[len(refused)-1]
+		refused = refused[:len(refused)-1]
+		for _, above := range nodes[at].above {
+			if above >= 0 && !nodes[above].refused {
+				nodes[above].refused = true
+				refused = append(refused, above)
 			}
 		}
+	}
+	for _, n := range nodes {
+		if n.num != 0 {
+			c.known[n.num] = !n.refused
+		}
+	}
+	return !nodes[0].refused
+}
+
+// next returns what follows obj, an action or a /Next array: the actions of the
+// array, or what the action's /Next names. refused reports that obj is neither,
+// or an action that is not carried itself.
+func (c *carriedActions) next(ctx context.Context, obj ast.PdfObject) (_ ast.PdfArray, refused bool) {
+	resolved, err := document.ResolveObject(ctx, c.doc, obj)
+	if err != nil {
+		return nil, true
+	}
+	switch v := resolved.(type) {
+	case ast.PdfArray:
+		for _, action := range v {
+			resolved, err := document.ResolveObject(ctx, c.doc, action)
+			if _, isDict := resolved.(ast.PdfDict); err != nil || !isDict {
+				return nil, true
+			}
+		}
+		return v, false
+	case ast.PdfDict:
+		if !carriedKind(ctx, c.doc, v) {
+			return nil, true
+		}
+		next, err := document.ResolveObject(ctx, c.doc, v["Next"])
+		if err != nil || isNullEntry(next) {
+			return nil, err != nil
+		}
+		return ast.PdfArray{v["Next"]}, false
+	}
+	return nil, true
+}
+
+// carriedKind reports whether action, its /Next aside, is one [carriedActions]
+// carries.
+func carriedKind(ctx context.Context, doc *document.Document, action ast.PdfDict) bool {
+	kind, _ := document.ResolveName(ctx, doc, action["S"])
+	switch kind {
+	case "URI", "GoToR", "GoToE", "Launch", "Named", "JavaScript", "SetOCGState", "Trans", "Sound", "ImportData":
 		return true
-	case ast.PdfNull:
-		return true
+	case "SubmitForm", "ResetForm":
+		_, names := action["Fields"]
+		return !names
 	}
 	return false
 }
@@ -265,7 +331,7 @@ func carriedActionAt(ctx context.Context, doc *document.Document, action ast.Pdf
 // nil. A GoTo action's /SD is the one a reader supporting structure
 // destinations follows in preference to its /D (ISO 32000-2, 12.6.4.2, Table
 // 202). Otherwise the item's destination, its /Dest or its action's /D, is one
-// when it is a structure destination itself (see [destStructDest]).
+// when it is a structure destination itself (see [document.ResolveStructDest]).
 func itemStructDest(ctx context.Context, doc *document.Document, item ast.PdfDict) ast.PdfArray {
 	dest, hasDest := item["Dest"]
 	if !hasDest {
@@ -276,115 +342,12 @@ func itemStructDest(ctx context.Context, doc *document.Document, item ast.PdfDic
 		if s, _ := document.ResolveName(ctx, doc, action["S"]); s != "GoTo" {
 			return nil
 		}
-		if sd := structDestArray(ctx, doc, action["SD"]); sd != nil {
+		if sd := document.StructDestArray(ctx, doc, action["SD"]); sd != nil {
 			return sd
 		}
 		dest = action["D"]
 	}
-	return destStructDest(ctx, doc, dest, 0)
-}
-
-// DestStructDest returns the structure destination dest is or names, read as
-// [destStructDest] reads it, or nil when it is none.
-func DestStructDest(ctx context.Context, doc *document.Document, dest ast.PdfObject) ast.PdfArray {
-	return destStructDest(ctx, doc, dest, 0)
-}
-
-// destStructDest returns the structure destination dest is, or nil: an array
-// whose first element is a structure element (ISO 32000-2, 12.3.2.3), or a
-// dictionary carrying one under /SD, a form a named destination's value takes
-// (12.3.2). A name or a string stands for the value it names. A dictionary
-// with no /SD is read through its /D, as a GoTo action some producers write
-// in /Dest is, and as [document.ResolveDestinationPage] reads one.
-func destStructDest(ctx context.Context, doc *document.Document, dest ast.PdfObject, depth int) ast.PdfArray {
-	if depth > maxDestChainDepth || dest == nil {
-		return nil
-	}
-	resolved, err := document.ResolveObject(ctx, doc, dest)
-	if err != nil {
-		return nil
-	}
-	switch v := resolved.(type) {
-	case ast.PdfName, ast.PdfString:
-		return destStructDest(ctx, doc, namedDestination(ctx, doc, v), depth+1)
-	case ast.PdfDict:
-		if sd := structDestArray(ctx, doc, v["SD"]); sd != nil {
-			return sd
-		}
-		return destStructDest(ctx, doc, v["D"], depth+1)
-	case ast.PdfArray:
-		return structDestArray(ctx, doc, v)
-	}
-	return nil
-}
-
-// namedDestination returns the value a named destination maps to, unresolved,
-// or nil. A string names an entry of the /Dests name tree of the catalog's
-// /Names, and a name an entry of the catalog's /Dests dictionary (ISO 32000-1,
-// 12.3.2.3), each keyed by its bytes.
-func namedDestination(ctx context.Context, doc *document.Document, name ast.PdfObject) ast.PdfObject {
-	catalog, err := document.ResolveCatalog(ctx, doc)
-	if err != nil || catalog == nil {
-		return nil
-	}
-	switch v := name.(type) {
-	case ast.PdfName:
-		dests, err := document.ResolveDict(ctx, doc, catalog.Dict["Dests"])
-		if err != nil || dests == nil {
-			return nil
-		}
-		return dests[v]
-	case ast.PdfString:
-		names, err := document.ResolveDict(ctx, doc, catalog.Dict["Names"])
-		if err != nil || names == nil {
-			return nil
-		}
-		value, err := document.LookupNameTree(ctx, doc, names["Dests"], string(v))
-		if err != nil {
-			doc.Logger.Debug("outline: looking up a named destination failed", "error", err)
-			return nil
-		}
-		return value
-	}
-	return nil
-}
-
-// structDestArray returns obj as a structure destination: an array whose first
-// element is a reference to a structure element, the dictionary carrying /S
-// (ISO 32000-1, 14.7.2, Table 323), and whose other elements are the view
-// parameters of an explicit destination (ISO 32000-1, 12.3.2.2, Table 151),
-// read to the numbers, names and nulls they are. It returns nil for anything
-// else, a page destination included.
-func structDestArray(ctx context.Context, doc *document.Document, obj ast.PdfObject) ast.PdfArray {
-	arr, err := document.ResolveArray(ctx, doc, obj)
-	if err != nil || len(arr) == 0 {
-		return nil
-	}
-	ref, isRef := arr[0].(ast.PdfIndirectRef)
-	if !isRef {
-		return nil
-	}
-	elem, err := document.ResolveDict(ctx, doc, ref)
-	if err != nil || elem == nil {
-		return nil
-	}
-	if s, err := document.ResolveName(ctx, doc, elem["S"]); err != nil || s == "" {
-		return nil
-	}
-	out := ast.PdfArray{ref}
-	for _, param := range arr[1:] {
-		value, err := document.ResolveObject(ctx, doc, param)
-		if err != nil {
-			return nil
-		}
-		switch value.(type) {
-		case ast.PdfName, ast.PdfInt, ast.PdfReal, ast.PdfNull:
-			out = append(out, value)
-		default:
-			return nil
-		}
-	}
-	return out
+	return document.ResolveStructDest(ctx, doc, dest)
 }
 
 // outlineTargets decides the structure destination each item of an outline

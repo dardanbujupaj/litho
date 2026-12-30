@@ -83,6 +83,7 @@ var forkFields = map[string]string{
 	"undefinedRefs":           "shared",
 	"docParts":                "fresh",
 	"trees":                   "fresh",
+	"destinations":            "fresh",
 	"visibility":              "fresh",
 }
 

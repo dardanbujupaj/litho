@@ -17,12 +17,6 @@ import (
 // items, so this bounds nesting rather than repetition.
 const maxOutlineDepth = 64
 
-// maxDestChainDepth caps how far [destTargetsRemoved] follows a destination
-// through indirect references and /D indirection. Anti-DoS guard, not
-// spec-mandated: ISO 32000-1, 12.3.2.2 allows one level of each, so 8 leaves
-// ample room while bounding a reference cycle.
-const maxDestChainDepth = 8
-
 // unselectedPages returns the object numbers of the source pages an operation
 // does not take.
 //
@@ -58,45 +52,37 @@ func numbersIn(nums map[int]bool) func(int) bool {
 //
 //   - All corpora, 5163 files: one file uses the integer page-number form of
 //     an explicit destination, which is why it is left alone.
-func destTargetsRemoved(ctx context.Context, doc *document.Document, dest ast.PdfObject, removed func(int) bool, depth int) bool {
-	if depth > maxDestChainDepth || dest == nil {
+func destTargetsRemoved(ctx context.Context, doc *document.Document, dest ast.PdfObject, removed func(int) bool) bool {
+	if dest == nil {
 		return false
 	}
-	switch d := dest.(type) {
-	case ast.PdfIndirectRef:
-		obj, err := document.ResolveObject(ctx, doc, d)
-		if err != nil {
-			return false
-		}
-		return destTargetsRemoved(ctx, doc, obj, removed, depth+1)
-	case ast.PdfDict:
-		return destTargetsRemoved(ctx, doc, d["D"], removed, depth+1)
-	case ast.PdfArray:
-		if len(d) == 0 {
-			return false
-		}
-		// ISO 32000-1, 12.3.2.2: the first element of an explicit destination is
-		// an indirect reference to the page, and the reference follows the page
-		// object, so a destination that survives keeps naming what it named.
-		//
-		// The integer form names a zero-based page number, and the reader
-		// accepts it for this document too (see
-		// [document.ResolveDestinationPage]) because producers write it that
-		// way. It cannot be checked here: this pass knows which page objects
-		// went, not which index each one held, so an integer destination is
-		// left alone. It is rare enough to leave alone and the page it names is
-		// still a page; remapping the index would need the original page order
-		// threaded through every caller of this pass.
-		ref, isRef := d[0].(ast.PdfIndirectRef)
-		return isRef && removed(ref.ObjectNum)
+	resolved, err := document.ResolveDestination(ctx, doc, dest)
+	if err != nil {
+		return false
 	}
-	return false
+	arr, _ := resolved.(ast.PdfArray)
+	if len(arr) == 0 {
+		return false
+	}
+	// ISO 32000-1, 12.3.2.2: the first element of an explicit destination is an
+	// indirect reference to the page, and the reference follows the page object,
+	// so a destination that survives keeps naming what it named.
+	//
+	// The integer form names a zero-based page number, and the reader accepts it
+	// for this document too (see [document.ResolveDestinationPage]) because
+	// producers write it that way. It cannot be checked here: this pass knows
+	// which page objects went, not which index each one held, so an integer
+	// destination is left alone. It is rare enough to leave alone and the page it
+	// names is still a page; remapping the index would need the original page
+	// order threaded through every caller of this pass.
+	ref, isRef := arr[0].(ast.PdfIndirectRef)
+	return isRef && removed(ref.ObjectNum)
 }
 
 // annotTargetsRemoved reports whether an annotation's destination, given either
 // directly as /Dest or through a /GoTo action, names a removed page.
 func annotTargetsRemoved(ctx context.Context, doc *document.Document, annot ast.PdfDict, removed func(int) bool) bool {
-	if destTargetsRemoved(ctx, doc, annot["Dest"], removed, 0) {
+	if destTargetsRemoved(ctx, doc, annot["Dest"], removed) {
 		return true
 	}
 	action, err := document.ResolveDict(ctx, doc, annot["A"])
@@ -106,7 +92,7 @@ func annotTargetsRemoved(ctx context.Context, doc *document.Document, annot ast.
 	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
 		return false
 	}
-	return destTargetsRemoved(ctx, doc, action["D"], removed, 0)
+	return destTargetsRemoved(ctx, doc, action["D"], removed)
 }
 
 // pruneLinkAnnots clears the destinations on a kept page that name a removed
@@ -640,7 +626,7 @@ func pruneOutlineItems(
 // either as /Dest or through a /GoTo action read from alloc first, names a
 // removed page.
 func outlineTargetsRemoved(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, item ast.PdfDict, removed map[int]bool) bool {
-	if destTargetsRemoved(ctx, doc, item["Dest"], numbersIn(removed), 0) {
+	if destTargetsRemoved(ctx, doc, item["Dest"], numbersIn(removed)) {
 		return true
 	}
 	action, err := resolveDictAllocFirst(ctx, alloc, doc, item["A"])
@@ -650,7 +636,7 @@ func outlineTargetsRemoved(ctx context.Context, alloc *writer.ObjAllocator, doc 
 	if subtype, _ := action["S"].(ast.PdfName); subtype != "GoTo" {
 		return false
 	}
-	return destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed), 0)
+	return destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed))
 }
 
 // pruneDestsDict filters the catalog's /Dests dictionary, the PDF 1.1 form of
@@ -658,7 +644,7 @@ func outlineTargetsRemoved(ctx context.Context, alloc *writer.ObjAllocator, doc 
 func pruneDestsDict(ctx context.Context, doc *document.Document, dests ast.PdfDict, removed map[int]bool) (ast.PdfDict, bool) {
 	kept := make(ast.PdfDict, len(dests))
 	for name, dest := range dests {
-		if destTargetsRemoved(ctx, doc, dest, numbersIn(removed), 0) {
+		if destTargetsRemoved(ctx, doc, dest, numbersIn(removed)) {
 			continue
 		}
 		kept[name] = dest
@@ -748,11 +734,11 @@ func pruneCatalogDestinations(
 	// page it opens the file on a page that is not there, and the reference keeps
 	// that page in the output.
 	if openAction, hasOpen := catalogDict["OpenAction"]; hasOpen {
-		targets := destTargetsRemoved(ctx, doc, openAction, numbersIn(removed), 0)
+		targets := destTargetsRemoved(ctx, doc, openAction, numbersIn(removed))
 		if !targets {
 			if action, err := resolveDictAllocFirst(ctx, alloc, doc, openAction); err == nil && action != nil {
 				if subtype, _ := action["S"].(ast.PdfName); subtype == "GoTo" {
-					targets = destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed), 0)
+					targets = destTargetsRemoved(ctx, doc, action["D"], numbersIn(removed))
 				}
 			}
 		}
@@ -780,7 +766,7 @@ func pruneCatalogDestinations(
 			if destsRoot, hasDestsRoot := names["Dests"]; hasDestsRoot {
 				newRoot, dropped, destsTruncated := pruneDestNameTree(ctx, alloc, doc, destsRoot,
 					dropWhen(func(value ast.PdfObject) bool {
-						return destTargetsRemoved(ctx, doc, value, numbersIn(removed), 0)
+						return destTargetsRemoved(ctx, doc, value, numbersIn(removed))
 					}))
 				if destsTruncated {
 					truncated = true

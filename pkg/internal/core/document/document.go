@@ -267,8 +267,10 @@ type Document struct {
 	// never modified once stored. Nil before.
 	docParts atomic.Pointer[map[int]*docPart]
 
-	// trees indexes the name and number trees the lookups read over and over.
-	trees treeIndexes
+	// trees indexes the name and number trees the lookups read over and over,
+	// and destinations what the long chains of destinations lead to.
+	trees        treeIndexes
+	destinations destinationEnds
 
 	// visibility keeps the state of the membership dictionaries and of the
 	// visibility expressions evaluated.
@@ -1550,7 +1552,7 @@ func (d *Document) IsLinearized() bool {
 }
 
 // ClearCaches releases the object, object stream, font, CMap, font program,
-// colour transform, form content, text visibility, tree index,
+// colour transform, form content, text visibility, tree index, destination,
 // optional content state and document part caches, and the sorted snapshot of
 // the cross-reference index ([Document.OpenedXRefEntries]), to free memory.
 // Caches are transparently rebuilt on the next access. The records of format
@@ -1584,6 +1586,7 @@ func (d *Document) ClearCaches() {
 	d.mu.Unlock()
 	d.docParts.Store(nil)
 	d.trees = treeIndexes{}
+	d.destinations = destinationEnds{}
 	d.visibility = visibilityStates{}
 }
 

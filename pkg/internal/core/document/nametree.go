@@ -235,60 +235,14 @@ func ResolveDestValue(ctx context.Context, doc *Document, obj ast.PdfObject) (as
 //
 // pageMap maps page object references to 1-based page numbers; build it with
 // [BuildPageMap].
-func ResolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObject, pageMap map[ast.PdfIndirectRef]int) int {
-	return resolveDestinationPage(ctx, doc, dest, pageMap)
-}
-
-// ResolveDestination resolves dest to the array, name or string it is, reading
-// objects through resolve and a dictionary through its /D, or returns nil. A
-// dictionary in /Dest is malformed: ISO 32000-1, Table 153 allows an array, a
-// name or a byte string there, and an action belongs in /A. Real producers
-// write the action anyway, wrapping the destination in << /Type /Action /S
-// /GoTo /D [...] >>, and every other reader follows it. /D holds the
-// destination in both the action form and the plain << /D ... >> form.
-//
-// A dictionary reached twice, whose /D leads back to it, holds no destination.
-func ResolveDestination(dest ast.PdfObject, resolve func(ast.PdfObject) (ast.PdfObject, error)) (ast.PdfObject, error) {
-	var seen map[int]bool
-	for {
-		resolved, err := resolve(dest)
-		if err != nil {
-			return nil, err
-		}
-		dict, isDict := resolved.(ast.PdfDict)
-		if !isDict {
-			return resolved, nil
-		}
-		if _, isRef := dest.(ast.PdfIndirectRef); isRef {
-			if seen == nil {
-				seen = make(map[int]bool)
-			}
-			if VisitedBefore(dest, seen) {
-				return nil, nil
-			}
-		}
-		inner, ok := dict["D"]
-		if !ok {
-			return nil, nil
-		}
-		dest = inner
-	}
-}
-
-// resolveDestinationPage resolves dest as [ResolveDestinationPage] describes.
 //
 // # Corpus evidence
 //
 //   - govdocs/pdf thread_300_300865 and three other govdocs/pdf outlines: wrap the
 //     destination in a GoTo action in /Dest, so their bookmarks name no page
 //     unless /D is followed.
-func resolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObject, pageMap map[ast.PdfIndirectRef]int) int {
-	resolved, err := ResolveDestination(dest, func(obj ast.PdfObject) (ast.PdfObject, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return ResolveObject(ctx, doc, obj)
-	})
+func ResolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObject, pageMap map[ast.PdfIndirectRef]int) int {
+	resolved, err := ResolveDestination(ctx, doc, dest)
 	if err != nil {
 		doc.Logger.Debug("resolving destination object", slog.Any("err", err))
 		return 0
