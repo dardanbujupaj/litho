@@ -51,7 +51,7 @@ func sigFieldViolations(t *testing.T, data []byte) []Violation {
 		t.Fatalf("resolve field: %v", err)
 	}
 	var results []Violation
-	checkSignatureByteRange(ctx, doc, field, 2, &results, make(signatureChecks))
+	checkSignatureByteRange(ctx, doc, field, "Sig", 2, &results, make(signatureChecks))
 	// These fixtures carry a placeholder /Contents rather than real CMS
 	// SignedData, so the §6.4.3 t2 and t3 checks legitimately answer for it.
 	// This helper is about the /ByteRange rule, so keep only t1.
@@ -124,7 +124,7 @@ func TestCheckSignatureByteRange(t *testing.T) {
 			t.Fatalf("NewDocument: %v", err)
 		}
 		var results []Violation
-		checkSignatureByteRange(ctx, doc, ast.PdfDict{"FT": ast.PdfName("Tx")}, 2, &results, make(signatureChecks))
+		checkSignatureByteRange(ctx, doc, ast.PdfDict{"FT": ast.PdfName("Tx")}, "Tx", 2, &results, make(signatureChecks))
 		if len(results) != 0 {
 			t.Errorf("expected no violation for a non-/Sig field, got %v", results)
 		}
@@ -149,7 +149,7 @@ func TestCheckSignatureByteRangeJudgesASharedSignatureOnce(t *testing.T) {
 
 	var once, twice []Violation
 	checked := make(signatureChecks)
-	checkSignatureByteRange(ctx, doc, field, 2, &once, checked)
+	checkSignatureByteRange(ctx, doc, field, "Sig", 2, &once, checked)
 	if len(once) == 0 {
 		t.Fatal("a wrong /ByteRange and a placeholder /Contents report nothing")
 	}
@@ -157,7 +157,7 @@ func TestCheckSignatureByteRangeJudgesASharedSignatureOnce(t *testing.T) {
 	// second judgment of the dictionary would not report it.
 	marker := Violation{Context: "marker"}
 	checked[4] = append(checked[4], marker)
-	checkSignatureByteRange(ctx, doc, field, 2, &twice, checked)
+	checkSignatureByteRange(ctx, doc, field, "Sig", 2, &twice, checked)
 	if len(twice) != len(once)+1 || twice[len(twice)-1].Context != marker.Context {
 		t.Errorf("the second field reports %d violations, want the first field's %d and the marker", len(twice), len(once))
 	}

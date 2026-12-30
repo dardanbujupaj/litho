@@ -17,12 +17,19 @@ func byteRangePDF(byteRange string) []byte {
 		sig += "/ByteRange " + byteRange + " "
 	}
 	sig += ">>"
+	return signedFieldPDF("4 0 R", "/FT /Sig /T (Sig1)", sig, "null")
+}
+
+// signedFieldPDF builds a one-page document whose form lists fields, with the
+// signed field as object 4, stating entries, and other as object 6.
+func signedFieldPDF(fields, entries, sig, other string) []byte {
 	return cyclePDF(
-		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields ["+fields+"] >> >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
-		"<< /FT /Sig /T (Sig1) /V 5 0 R /Rect [0 0 0 0] /Subtype /Widget /Type /Annot >>",
+		"<< "+entries+" /V 5 0 R /Rect [0 0 0 0] /Subtype /Widget /Type /Annot >>",
 		sig,
+		other,
 	)
 }
 
@@ -57,6 +64,14 @@ func TestSignatureByteRange(t *testing.T) {
 	}
 	if vs := run(bad, models.PDFA1b); len(vs) != 0 {
 		t.Errorf("part 1 has no 6.4.3 t1 rule, got %v", vs)
+	}
+
+	// A field takes the type of the field above when it states none (ISO
+	// 32000-1, 12.7.3.1, Table 220); veraPDF 1.30 reports this file.
+	const sig = "<< /Type /Sig /Filter /Adobe.PPKLite /Contents <00> /ByteRange [0 1022 4862 6654] >>"
+	inherited := signedFieldPDF("6 0 R", "/T (a) /Parent 6 0 R", sig, "<< /T (p) /FT /Sig /Kids [4 0 R] >>")
+	if vs := run(inherited, models.PDFA2b); len(vs) != 1 {
+		t.Errorf("signature of an inherited /FT: %v, want one violation", vs)
 	}
 
 	none := byteRangePDF("")

@@ -139,9 +139,10 @@ const (
 //
 // The tests of 6.4.3 judge the signature dictionary, so fields that hold one
 // dictionary as their /V report the same violations, found once (checked):
-// found again at each field, they cost a scan of the file per field.
-func checkSignatureByteRange(ctx context.Context, doc *document.Document, field ast.PdfDict, part int, results *[]Violation, checked signatureChecks) {
-	ft, _ := document.ResolveName(ctx, doc, field["FT"])
+// found again at each field, they cost a scan of the file per field. ft is the
+// type of the field, its own or inherited (ISO 32000-1, 12.7.3.1, Table 220),
+// as veraPDF reads it; /V is the field's own, which is what veraPDF judges.
+func checkSignatureByteRange(ctx context.Context, doc *document.Document, field ast.PdfDict, ft ast.PdfName, part int, results *[]Violation, checked signatureChecks) {
 	if ft != "Sig" {
 		return
 	}
@@ -419,7 +420,11 @@ func isPdfWhitespaceByte(b byte) bool {
 // page /Annots scan does not judge again the widget annotations judged here.
 func checkFormFields(ctx context.Context, doc *document.Document, fields ast.PdfArray, part int, results *[]Violation, covered, pageAnnotObjs map[int]bool) {
 	signatures := make(signatureChecks)
-	walkFieldTree(ctx, doc, fields, struct{}{}, func(node fieldNode[struct{}]) struct{} {
+	walkFieldTree(ctx, doc, fields, "", func(node fieldNode[ast.PdfName]) ast.PdfName {
+		ft := node.state
+		if own, err := document.ResolveName(ctx, doc, node.field["FT"]); err == nil && own != "" {
+			ft = own
+		}
 		if node.objNum != 0 {
 			covered[node.objNum] = true
 		}
@@ -431,13 +436,13 @@ func checkFormFields(ctx context.Context, doc *document.Document, fields ast.Pdf
 
 		// §6.4.3 t1 (parts 2/3): signature ByteRange coverage.
 		if part == 2 || part == 3 {
-			checkSignatureByteRange(ctx, doc, node.field, part, results, signatures)
+			checkSignatureByteRange(ctx, doc, node.field, ft, part, results, signatures)
 		}
 
 		// PDF/UA: form field tooltips, handled by checkFormFieldTU in
 		// accessibility.go (which also checks for Alt on enclosing structure
 		// elements as an alternative to /TU).
-		return struct{}{}
+		return ft
 	})
 }
 
