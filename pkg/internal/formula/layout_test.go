@@ -172,6 +172,28 @@ func TestDerive_ScriptSizes(t *testing.T) {
 	}
 }
 
+// TestDerive_NestedScriptLevelsStaySettable draws a token under script levels
+// that would each divide or multiply its size by three billion, at a size text
+// can be set at.
+func TestDerive_NestedScriptLevelsStaySettable(t *testing.T) {
+	s := dejavu(t)
+	for _, level := range []string{"-64", "+64"} {
+		e := el("mrow", tok("mi", "x"), el("mfrac", tok("mn", "1"), tok("mn", "2")))
+		for range 100 {
+			e = attrs(el("mstyle", e), "scriptlevel", level)
+		}
+		b := lay(t, s, el("math", e), mathStyle("DejaVu Math TeX Gyre", 10))
+		if countGlyphs(b) != 3 || !(b.Width > 0 && b.Width < 10*maxSize) || !(b.Ascent > 0 && b.Ascent < 10*maxSize) {
+			t.Errorf("scriptlevel %s nested: %d glyphs, %g wide and %g high", level, countGlyphs(b), b.Width, b.Ascent)
+		}
+		for _, f := range b.Draw(0, 0) {
+			if r, ok := f.(*typeset.Text); ok && !(r.Size > 0 && r.Size <= maxSize) {
+				t.Errorf("scriptlevel %s nested: text of size %g", level, r.Size)
+			}
+		}
+	}
+}
+
 // TestUnderOver_UpperLimit places the limit over a large operator in
 // display style UpperLimitGapMin above its ink, and as a superscript in
 // compact style, where ∑ has movablelimits (MathML Core, 3.4.2.1 and
