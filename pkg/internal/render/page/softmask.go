@@ -531,6 +531,7 @@ func (r *renderer) backdropColor(obj, cs ast.PdfObject, resources ast.PdfDict, s
 // and caches but its own soft masks, which belong to its device space.
 func (r *renderer) sub(width, height int, device geom.Matrix, root *blend.Group) *renderer {
 	s := *r
+	s.nested = true
 	s.width, s.height, s.device = width, height, device
 	s.origin, s.pageRect = image.Point{}, image.Rect(0, 0, width, height)
 	s.m = graphics.NewMachine([4]float64{})

@@ -148,6 +148,9 @@ type renderer struct {
 	// drawn for the device ([Options.CMYK]) or to preview overprinting
 	// ([renderer.nativeUnder]).
 	deviceInks bool
+	// nested marks a renderer of [renderer.sub], whose first group is not the
+	// page's.
+	nested bool
 	// spots names the colorant of each spot colorant plane of the page
 	// group, and spotTables gives its process inks ([renderer.spotPaint]).
 	spots      []ast.PdfName

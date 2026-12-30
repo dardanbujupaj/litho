@@ -212,7 +212,7 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 	}
 	g := r.top().group
 	sp := g.Space()
-	if len(r.groups) != 1 || sp.Kind() != blend.CMYK || sp.Key() != graphics.FamilyDeviceCMYK {
+	if r.nested || len(r.groups) != 1 || sp.Kind() != blend.CMYK || sp.Key() != graphics.FamilyDeviceCMYK {
 		return in, ink, 0, false
 	}
 	if r.currentTransfer() != nil || r.hasDefault(s, "DefaultCMYK") {
