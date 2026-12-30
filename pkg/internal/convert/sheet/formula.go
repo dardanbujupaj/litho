@@ -872,17 +872,16 @@ func (p *fparser) joined() (fval, bool) {
 	return a, ok
 }
 
-// unary reads a sign, then a postfix percent.
+// unary reads signs, however many, then a value and its postfix percents. Two
+// minus signs cancel, but still make a number of the value.
 func (p *fparser) unary() (fval, bool) {
-	switch {
-	case p.eat("-"):
-		v, ok := p.unary()
-		if !ok {
-			return v, false
+	minus := 0
+	for {
+		if p.eat("-") {
+			minus++
+		} else if !p.eat("+") {
+			break
 		}
-		return p.arith('-', numberValue(0), v)
-	case p.eat("+"):
-		return p.unary()
 	}
 	v, ok := p.joined()
 	if !ok {
@@ -893,6 +892,14 @@ func (p *fparser) unary() (fval, bool) {
 			return v, false
 		}
 		v.percent = v.arr == nil
+	}
+	if minus > 2 {
+		minus = 2 - minus%2
+	}
+	for range minus {
+		if v, ok = p.arith('-', numberValue(0), v); !ok {
+			return v, false
+		}
 	}
 	return v, true
 }

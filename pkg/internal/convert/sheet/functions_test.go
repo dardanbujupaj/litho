@@ -753,6 +753,24 @@ func TestFunctions_SpaceAfterAReference(t *testing.T) {
 	}
 }
 
+// TestFunctions_Signs reads any run of signs, and of names that each hold one,
+// on a stack that does not grow with them.
+func TestFunctions_Signs(t *testing.T) {
+	const names = 100
+	run := strings.Repeat("-", 8000)
+	doc := functionsDoc("-B5", "--B5", "-+-+-B5", "--A11", "+A1", "--A1", "2^--2", "--5%", run+"B5", "N0")
+	for i := range names {
+		next := "S!$B$5"
+		if i < names-1 {
+			next = fmt.Sprintf("N%d", i+1)
+		}
+		doc.Names = append(doc.Names, DefinedName{Name: fmt.Sprintf("N%d", i), Sheet: -1, Formula: run + next})
+	}
+	if got, want := computedFunctions(t, doc), []string{"-9", "9", "-9", "10", `"apple"`, "#VALUE!", "4", "0.05", "9", "9"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
 // TestFunctions_NoFiniteCell reads a cell whose number is not one as an error,
 // which the functions that sort, count and convert numbers pass on.
 func TestFunctions_NoFiniteCell(t *testing.T) {
