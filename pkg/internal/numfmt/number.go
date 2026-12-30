@@ -611,7 +611,7 @@ func approximate(x float64, maxDen int64, excel bool) (int64, int64) {
 	if x > 1 {
 		// The numerator stays within an int64. A float64 that large holds
 		// no finer fraction.
-		maxDen = min(maxDen, int64((1<<62)/x)) // fits int64: under 2^62, x > 1
+		maxDen = int64(min(float64(maxDen), (1<<62)/x)) // fits int64: at most maxDen, exact in a float64
 	}
 	p0, q0, p1, q1 := int64(0), int64(1), int64(1), int64(0)
 	v := x
