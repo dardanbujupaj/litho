@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchSignatureStrip matches the signed-revision ByteRange coverage
@@ -18,10 +19,6 @@ import (
 func matchSignatureStrip(v compliance.Violation) bool {
 	return v.Rule == compliance.Rule_19005_2_6_4_3_t01 || v.Rule == compliance.Rule_19005_3_6_4_3_t01
 }
-
-// maxSigFieldWalk bounds the form-field walk. Anti-DoS guard, not
-// spec-mandated: real forms hold far fewer fields.
-const maxSigFieldWalk = 10000
 
 // fixSignatureStrip removes the /V signature value from signed
 // signature fields. The field and its widget stay, so page layout is
@@ -51,36 +48,28 @@ func fixSignatureStrip(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 
 	count := 0
 	seen := make(map[int]bool)
-	var walk func(ast.PdfArray)
-	walk = func(arr ast.PdfArray) {
-		for _, fObj := range arr {
-			if ctx.Err() != nil || len(seen) > maxSigFieldWalk {
-				return
-			}
-			ref, isRef := fObj.(ast.PdfIndirectRef)
-			if !isRef || seen[ref.ObjectNum] {
-				continue
-			}
-			seen[ref.ObjectNum] = true
-			field := resolveFromAllocOrDoc(ctx, alloc, doc, ref)
-			if field == nil {
-				continue
-			}
-			if ft, _ := document.ResolveName(ctx, doc, field["FT"]); ft == "Sig" {
-				if _, hasV := field["V"]; hasV {
-					newField := make(ast.PdfDict, len(field))
-					maps.Copy(newField, field)
-					delete(newField, "V")
-					alloc.AllocAt(ref.ObjectNum, newField)
-					count++
-				}
-			}
-			if kids, err := document.ResolveArray(ctx, doc, field["Kids"]); err == nil {
-				walk(kids)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		ref, isRef := obj.(ast.PdfIndirectRef)
+		if !isRef || document.VisitedBefore(ref, seen) {
+			return true
+		}
+		field := resolveFromAllocOrDoc(ctx, alloc, doc, ref)
+		if field == nil {
+			return true
+		}
+		if ft, _ := document.ResolveName(ctx, doc, field["FT"]); ft == "Sig" {
+			if _, hasV := field["V"]; hasV {
+				newField := maps.Clone(field)
+				delete(newField, "V")
+				alloc.AllocAt(ref.ObjectNum, newField)
+				count++
 			}
 		}
-	}
-	walk(fields)
+		if kids, err := document.ResolveArray(ctx, doc, field["Kids"]); err == nil && !document.VisitedBefore(field["Kids"], seen) {
+			s.Push(kids...)
+		}
+		return true
+	}, fields...)
 
 	if count == 0 {
 		return nil, nil

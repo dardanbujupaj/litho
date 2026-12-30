@@ -499,17 +499,26 @@ func allocateBlankForm(alloc *writer.ObjAllocator, bbox ast.PdfArray) ast.PdfInd
 	return alloc.Alloc(ast.NewStream(formDict, nil))
 }
 
-// maxFieldParentDepth bounds the walk up a form field's /Parent chain. This is
-// an anti-DoS guard, not a spec limit: ISO 32000-1, 12.7.3.1 puts no depth on
-// the field tree, but a crafted file can chain parents indefinitely and a real
-// form nests a handful at most.
-//
-// It bounds the reads of a field's inherited /Ff and /V; the field type, which
-// decides what field a widget presents, is read by [fieldname.Climb] at
-// [fieldname.MaxTreeDepth]. See mutations/acroform_split_merge.go for the
-// measurement that makes the difference unreachable, and
-// [document.ResolveFieldParent] for the visited set that ends a cyclic chain.
-const maxFieldParentDepth = 32
+// climbField calls visit with the annotation annot and then with each field up
+// its /Parent chain (ISO 32000-1, 12.7.3.1), until visit returns true, the
+// chain ends or it comes back to a field passed. It returns false when the
+// chain goes on past [fieldname.MaxTreeDepth] fields, the bound of every climb
+// of the form ([fieldname.Climb]): what visit looked for may lie further up.
+func climbField(ctx context.Context, doc *document.Document, annot ast.PdfDict, visit func(dict ast.PdfDict) bool) bool {
+	dict := annot
+	seen := make(map[int]bool)
+	for hops := 0; !visit(dict); hops++ {
+		_, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
+		if !ok {
+			return true
+		}
+		if hops == fieldname.MaxTreeDepth {
+			return false
+		}
+		dict = parent
+	}
+	return true
+}
 
 // rendersOwnValue reports whether a viewer would draw this annotation from text
 // it already carries rather than from a stored appearance.
@@ -541,33 +550,27 @@ func rendersOwnValue(ctx context.Context, doc *document.Document, annotDict ast.
 		return false
 	}
 
-	dict := annotDict
 	var fieldType ast.PdfName
 	var value ast.PdfObject
-	seen := make(map[int]bool)
-	for depth := 0; depth < maxFieldParentDepth && dict != nil; depth++ {
+	whole := climbField(ctx, doc, annotDict, func(dict ast.PdfDict) bool {
 		if fieldType == "" {
-			if ft, err := document.ResolveName(ctx, doc, dict["FT"]); err == nil && ft != "" {
-				fieldType = ft
-			}
+			fieldType, _ = document.ResolveName(ctx, doc, dict["FT"])
 		}
 		if value == nil {
-			if v, ok := dict["V"]; ok {
-				value = v
-			}
+			value = dict["V"]
 		}
-		if fieldType != "" && value != nil {
-			break
-		}
-		_, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
-		if !ok {
-			break
-		}
-		dict = parent
+		return fieldType != "" && value != nil
+	})
+	if !whole && fieldType == "" {
+		return true // As below.
 	}
-
 	if fieldType != "Tx" && fieldType != "Ch" {
 		return false
+	}
+	if !whole {
+		// A field past the levels read may hold a value: a blank appearance
+		// would erase it, so the violation stays.
+		return true
 	}
 	return hasRenderableValue(ctx, doc, value)
 }

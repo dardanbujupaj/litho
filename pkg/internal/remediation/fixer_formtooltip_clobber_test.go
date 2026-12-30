@@ -14,7 +14,7 @@ import (
 // Under PDF/UA-1 an untagged form trips both repairs on the same object:
 // ISO 14289-1, 7.18.4 test 1 wants the widget inside a Form element, which
 // annot-nesting supplies by giving it a /StructParent, and 7.18.1 test 3 wants
-// a /TU on its field, which form-tooltip adds. walkFormTooltipFields read the
+// a /TU on its field, which form-tooltip adds. addFormTooltips read the
 // field with document.ResolveDict and wrote it back whole, so the widget went
 // out without the /StructParent that links it to its new Form element, and the
 // element's object reference pointed at an annotation that no longer pointed
@@ -52,7 +52,7 @@ func TestFixFormTooltip_KeepsTheNestingFixersPendingWidgetWrite(t *testing.T) {
 			"below proves nothing", tu)
 	}
 	if _, has := got["StructParent"]; !has {
-		t.Errorf("/StructParent is gone: walkFormTooltipFields rebuilt the widget from the "+
+		t.Errorf("/StructParent is gone: addFormTooltips rebuilt the widget from the "+
 			"document and discarded annot-nesting's write; widget = %v", got)
 	}
 }

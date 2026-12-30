@@ -8,12 +8,12 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 )
 
-// TestWalkFormTooltipFields_SharedKidsArrayFanOut pins that the tooltip fixer
+// TestAddFormTooltips_SharedKidsArrayFanOut pins that the tooltip fixer
 // reads a /Kids array written as an object of its own once: its direct fields
 // each name it again as their /Kids, and read anew wherever it is reached the
 // walk recursed with no bound. The indirect field beside the repeat is still
 // patched.
-func TestWalkFormTooltipFields_SharedKidsArrayFanOut(t *testing.T) {
+func TestAddFormTooltips_SharedKidsArrayFanOut(t *testing.T) {
 	t.Parallel()
 	data := buildStructPDF(
 		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
@@ -27,8 +27,7 @@ func TestWalkFormTooltipFields_SharedKidsArrayFanOut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	count := 0
-	walkFormTooltipFields(ctx, alloc, doc, nil, ast.PdfArray{ast.PdfIndirectRef{ObjectNum: 5}}, &count, make(map[int]bool), 0)
+	count := addFormTooltips(ctx, alloc, doc, nil, ast.PdfArray{ast.PdfIndirectRef{ObjectNum: 5}})
 	if ctx.Err() != nil {
 		t.Fatal("the walk did not end before the deadline")
 	}
