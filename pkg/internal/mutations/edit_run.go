@@ -29,6 +29,8 @@ type EditRun struct {
 	// StampPDF draws pages of and those InsertPages takes pages from.
 	stamped  map[*document.Document]*stampSource
 	inserted map[*document.Document]*insertSource
+	// images holds the images the edits stamped.
+	images map[stampImage]stampImageObject
 	// tree is the page tree and the structure tree the insertions hold open,
 	// nil when none does.
 	tree *insertedTree
@@ -39,6 +41,7 @@ func NewEditRun() *EditRun {
 	return &EditRun{
 		stamped:  make(map[*document.Document]*stampSource),
 		inserted: make(map[*document.Document]*insertSource),
+		images:   make(map[stampImage]stampImageObject),
 	}
 }
 
@@ -47,7 +50,7 @@ func NewEditRun() *EditRun {
 // Settle, each subset to every glyph the run has drawn, at the numbers the
 // edit that drew with it first left for it.
 //
-// It forgets the copies made of other documents, and the trees. An edit that
+// It forgets the copies made of other documents, the images and the trees. An edit that
 // runs after it may change either in place, and an object it changed is no
 // longer the copy a later edit asks for.
 func (r *EditRun) Settle(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
@@ -59,5 +62,6 @@ func (r *EditRun) Settle(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 	}
 	clear(r.stamped)
 	clear(r.inserted)
+	clear(r.images)
 	return r.fonts.write(ctx, alloc, doc)
 }

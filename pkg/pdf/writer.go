@@ -2434,12 +2434,12 @@ func (w *Writer) StampImage(stamp ImageStamp, pages ...int) error {
 		return err
 	}
 	w.queue("StampImage", mutation{
-		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
 			}
-			return mutations.StampImage(ctx, alloc, doc, resolvedPages, mutations.ImageStampOptions{
+			return run.StampImage(ctx, alloc, doc, resolvedPages, mutations.ImageStampOptions{
 				Data:     stamp.Data,
 				MimeType: stamp.MimeType,
 				X:        stamp.X,

@@ -1233,15 +1233,8 @@ func NewStreamReader(ctx context.Context, stream ast.PdfStream) (io.ReadCloser, 
 func ApplyEncodeFilter(data []byte, filterName ast.PdfName) ([]byte, error) {
 	switch filterName {
 	case "FlateDecode", "Fl":
-		var buf bytes.Buffer
-		w := zlib.NewWriter(&buf)
-		if _, err := w.Write(data); err != nil {
-			return nil, err
-		}
-		if err := w.Close(); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		compressed, _, err := CompressFlate(data, -1)
+		return compressed, err
 
 	case "ASCIIHexDecode", "AHx":
 		encoded := hex.EncodeToString(data)

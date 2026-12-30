@@ -40,3 +40,8 @@ func InsertPages(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 		return r.InsertPages(ctx, alloc, doc, targetPages, pos, srcDoc, srcPages, sourcePageNums)
 	})
 }
+
+// StampImage is [EditRun.StampImage] alone in its run.
+func StampImage(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []*document.Page, opts ImageStampOptions, pageNums []int) error {
+	return applyAlone(ctx, alloc, doc, func(r *EditRun) error { return r.StampImage(ctx, alloc, doc, pages, opts, pageNums) })
+}

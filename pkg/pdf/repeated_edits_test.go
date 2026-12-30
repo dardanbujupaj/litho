@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io/fs"
 	"slices"
 	"strings"
@@ -421,6 +424,56 @@ func TestWriter_InsertionsOfARunReadAsOneByOne(t *testing.T) {
 				t.Errorf("target %d, page deleted %t: the outputs differ: %d and %d bytes", i, deletes, len(together), len(oneByOne))
 			}
 		}
+	}
+}
+
+// TestWriter_RepeatedStampsShareAnImage pins that the stamps of one write that
+// draw one image embed it once, with its soft mask, and that another image is
+// another object.
+func TestWriter_RepeatedStampsShareAnImage(t *testing.T) {
+	t.Parallel()
+	encode := func(alpha uint8) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+		img.Set(1, 1, color.NRGBA{R: 200, A: alpha})
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	first, second := encode(10), encode(20)
+	out := writeQueued(t, threePagePDF(), func(w *Writer) {
+		for i, data := range [][]byte{first, second, first, bytes.Clone(first)} {
+			// Each stamp keeps its own size.
+			if err := w.StampImage(ImageStamp{Data: data, MimeType: "image/png", X: 10, Y: 10, Width: float64(21 + i)}, i%3+1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if n := bytes.Count(out, []byte("/Subtype /Image")); n != 4 {
+		t.Errorf("the output holds %d images, want two and their masks", n)
+	}
+	r := openBytes(t, out)
+	defer r.Close()
+	var widths []string
+	for i := range 3 {
+		page, err := r.resolvePage(t.Context(), i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ops, release, err := r.readPage(t.Context(), page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range ops {
+			if op.Operator == "cm" {
+				widths = append(widths, fmt.Sprint(document.Float(op.Operands[0])))
+			}
+		}
+		release()
+	}
+	if want := []string{"21", "24", "22", "23"}; !slices.Equal(widths, want) {
+		t.Errorf("the stamps are %v wide, want %v", widths, want)
 	}
 }
 
