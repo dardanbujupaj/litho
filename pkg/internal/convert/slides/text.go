@@ -1786,8 +1786,17 @@ func (b *builder) faceMetrics(ts text.Style) text.Metrics {
 // faceAndMetrics returns the metrics of the face ts matches at its size
 // and the face, nil when none matches.
 func (b *builder) faceAndMetrics(ts text.Style) (text.Metrics, *text.Face) {
-	k := fmt.Sprintf("%s|%d|%v|%g", strings.Join(ts.Families, ","), ts.Weight, ts.Italic, ts.Size)
-	if e, ok := b.metrics[k]; ok {
+	// The key is written on the stack: a run asks for its metrics several
+	// times at each scale a fit tries.
+	var buf [128]byte
+	k := buf[:0]
+	for _, f := range ts.Families {
+		k = append(append(k, f...), ',')
+	}
+	k = append(append(append(k, '|'), ts.Lang...), '|')
+	k = append(strconv.AppendBool(strconv.AppendInt(k, int64(ts.Weight), 10), ts.Italic), '|')
+	k = strconv.AppendFloat(k, ts.Size, 'g', -1, 64)
+	if e, ok := b.metrics[string(k)]; ok {
 		return e.m, e.fc
 	}
 	m := text.Metrics{Ascent: ts.Size * 0.9, Descent: ts.Size * 0.2}
@@ -1798,7 +1807,7 @@ func (b *builder) faceAndMetrics(ts text.Style) (text.Metrics, *text.Face) {
 		}
 	}
 	if len(b.metrics) < maxMetrics {
-		b.metrics[k] = faceEntry{m: m, fc: fc}
+		b.metrics[string(k)] = faceEntry{m: m, fc: fc}
 	}
 	return m, fc
 }
