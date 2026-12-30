@@ -5,6 +5,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // verticalCellHeight returns the height the vertical text body of a
@@ -117,7 +118,13 @@ func (b *builder) table(s *Shape, parent *typeset.StructElem) []typeset.Fragment
 		tbl.Kids = append(tbl.Kids, tr)
 		for c := range min(len(row.Cells), len(cols)) {
 			cell := &row.Cells[c]
-			if cell.Covered || spanned[r*len(cols)+c] != 0 {
+			if cell.Covered {
+				continue
+			}
+			if spanned[r*len(cols)+c] != 0 {
+				if cell.Text != nil && len(cell.Text.Paragraphs) > 0 {
+					b.warn(warn.PartMalformed, warn.Omitted, "the text of a table cell that another one spans is left out")
+				}
 				continue
 			}
 			c1 := min(c+max(cell.ColSpan, 1), len(cols))
