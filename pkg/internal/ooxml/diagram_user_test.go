@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
@@ -241,5 +242,43 @@ func TestDiagramCompositeKeepsATiedKidRound(t *testing.T) {
 	got := strings.Join(boxes(d.LayOut(t.Context(), 1000, 300, nil)), "; ")
 	if want := "background rect 0,0 1000x300; circle ellipse 0,0 300x300; bar rect 150,0 850x300"; got != want {
 		t.Errorf("boxes\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestSortByZOrder_LargeOffsets reads offsets as large as a file writes and
+// moves shapes by them: past the first or the last of its siblings and no
+// further, on a platform of 32-bit integers as on one of 64.
+func TestSortByZOrder_LargeOffsets(t *testing.T) {
+	for _, tc := range []struct {
+		off    string
+		offset int   // a z-order offset, held to 32 bits
+		value  int64 // an integer a condition compares, as wide as an int is
+	}{
+		{"2147483646", 1<<31 - 2, 1<<31 - 2},
+		{"2147483647", 1<<31 - 1, 1<<31 - 1},
+		{"-2147483648", -1 << 31, -1 << 31},
+		{"4294967297", 1<<31 - 1, 1<<32 + 1},
+		{"-4294967297", -1 << 31, -1<<32 - 1},
+	} {
+		off, ok := Int(tc.off)
+		if !ok || off != tc.offset {
+			t.Errorf("offset %s read as %d, want %d", tc.off, off, tc.offset)
+		}
+		if got := toInt32(tc.off); got != intconv.Clamp(tc.value) {
+			t.Errorf("integer %s read as %d, want %d", tc.off, got, intconv.Clamp(tc.value))
+		}
+		root := &DiagramShape{Name: "root", Kids: []*DiagramShape{{Name: "a"}, {Name: "b", zoff: off}, {Name: "c"}, {Name: "d", zoff: off}, {Name: "e"}}}
+		sortByZOrder(root, true)
+		got := ""
+		for _, k := range root.Kids {
+			got += k.Name
+		}
+		want := "acebd"
+		if off < 0 {
+			want = "dbace"
+		}
+		if got != want {
+			t.Errorf("offset %s orders %s, want %s", tc.off, got, want)
+		}
 	}
 }
