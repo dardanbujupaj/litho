@@ -2,6 +2,7 @@ package ods
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -831,8 +832,12 @@ func (r *reader) rowsOf(ts *tableState, el *odf.Element, hidden, header bool, de
 	if depth > odf.MaxDepth {
 		return
 	}
-	for _, c := range el.Children {
-		if !r.tick() || ts.row >= maxRows {
+	for i, c := range el.Children {
+		if !r.tick() {
+			return
+		}
+		if ts.row >= maxRows {
+			r.pastSheet(ts, el.Children[i:])
 			return
 		}
 		switch {
@@ -844,6 +849,18 @@ func (r *reader) rowsOf(ts *tableState, el *odf.Element, hidden, header bool, de
 			r.rowsOf(ts, c, hidden, true, depth+1)
 		case c.Is(odf.NSTable, "table-row-group"):
 			r.rowsOf(ts, c, hidden || c.A(odf.NSTable, "display") == "false", header, depth+1)
+		}
+	}
+}
+
+// pastSheet warns of the text the rows or cells els show past the last row or
+// the last column of a sheet, which hold no place in it; most hold none, a
+// file filling its sheets to their ends with repeated empty ones.
+func (r *reader) pastSheet(ts *tableState, els []*odf.Element) {
+	for _, el := range els {
+		if strings.TrimSpace(el.TextContent()) != "" {
+			r.warn("past-sheet", warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the cells of sheet %q past row %d or column XFD, the last of a sheet, are left out", warn.Shown(ts.sh.Name), maxRows))
+			return
 		}
 	}
 }
@@ -1268,8 +1285,12 @@ func (r *reader) rowCells(ts *tableState, el *odf.Element) ([]sheet.Cell, []shee
 	var merges []sheet.Range
 	var frames []frameAt
 	col := 0
-	for _, c := range el.Children {
-		if !r.tick() || col >= maxColumns {
+	for i, c := range el.Children {
+		if !r.tick() {
+			break
+		}
+		if col >= maxColumns {
+			r.pastSheet(ts, el.Children[i:])
 			break
 		}
 		covered := c.Is(odf.NSTable, "covered-table-cell")
