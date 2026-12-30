@@ -151,6 +151,7 @@ func convertTree(ctx context.Context, doc *dom.Node, size int, fonts *text.Fonts
 	if p.singleCut(res) {
 		return nil, nil, office.SinglePageTooLarge(p.o.fittedLimit())
 	}
+	p.warnCut(res)
 	out, err := p.assemble(res)
 	if err != nil {
 		return nil, nil, err

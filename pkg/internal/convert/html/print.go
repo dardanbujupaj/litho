@@ -141,6 +141,15 @@ func (p *prepared) refit(res *layout.Result) (printSetup, bool) {
 	return s, true
 }
 
+// warnCut records content of the last layout res that lies past the right edge
+// of its page, where the shrink of [maxShrink] ends or none is asked for.
+func (p *prepared) warnCut(res *layout.Result) {
+	b := p.setup.layoutBox(p.first)
+	if res.ContentWidth > b.Width-b.Margin[css.Left]+b.Bleed+shrinkSlack {
+		p.warnings = append(p.warnings, typeset.Warning{Code: warn.PageSetupUnsupported, Effect: warn.Omitted, Message: "content wider than the page is cut at its right edge"})
+	}
+}
+
 // placement is where a laid out page lands on its sheet: scaled by s,
 // moved by ox and oy, on a sheet of w by h points.
 type placement struct {
