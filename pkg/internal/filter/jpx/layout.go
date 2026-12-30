@@ -90,10 +90,9 @@ type precinct struct {
 // raster order, with the tag trees that code their inclusion and zero
 // bit-planes (T.800, B.10.2, B.10.4 and B.10.5).
 type precinctBand struct {
-	w, h       int
-	blocks     []codeBlock
-	inclusion  *tagTree
-	zeroPlanes *tagTree
+	w, h                  int
+	blocks                []codeBlock
+	inclusion, zeroPlanes tagTree
 }
 
 // codeBlock is one code-block: its rectangle in sub-band coordinates and the
@@ -292,8 +291,8 @@ func layoutPrecinct(res *resolution, r, k int, budget *blockBudget, alloc bool) 
 				lblock: 3,
 			}
 		}
-		trees := newTagTrees(pb.w, pb.h, 2)
-		pb.inclusion, pb.zeroPlanes = &trees[0], &trees[1]
+		trees := newTagTrees(pb.w, pb.h)
+		pb.inclusion, pb.zeroPlanes = trees[0], trees[1]
 	}
 	return nil
 }

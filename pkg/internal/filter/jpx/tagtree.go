@@ -17,21 +17,21 @@ type tagLevel struct {
 	nodes []int
 }
 
-// newTagTrees returns n tag trees over w x h leaves, their levels in one array
+// newTagTrees returns two tag trees over w x h leaves, their levels in one array
 // and the nodes above all their leaves in another, so that a tree costs few
 // allocations however deep it is. The leaves of a tree have an array of their
 // own: with them in the shared one, some sizes round up to a larger allocation.
 // Each level is cut to its own length, so an index past it fails rather than
 // reach the next one.
-func newTagTrees(w, h, n int) []tagTree {
+func newTagTrees(w, h int) [2]tagTree {
 	depth, above := 1, 0
 	for lw, lh := w, h; lw > 1 || lh > 1; depth++ {
 		lw, lh = (lw+1)/2, (lh+1)/2
 		above += lw * lh // fits int: the levels above add about as much as the leaves at most, and w*h <= maxCodeBlocks, charged by the caller
 	}
-	trees := make([]tagTree, n)
-	levels := make([]tagLevel, n*depth) // fits int: n is 2 at most and depth a bit count
-	upper := make([]int, n*above)       // fits int: n is 2 at most
+	var trees [2]tagTree
+	levels := make([]tagLevel, len(trees)*depth) // fits int: depth is a bit count
+	upper := make([]int, len(trees)*above)       // fits int: above is about w*h at most
 	for i := range trees {
 		t := &trees[i]
 		t.levels, levels = levels[:depth:depth], levels[depth:]
