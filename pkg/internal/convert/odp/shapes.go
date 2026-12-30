@@ -79,8 +79,11 @@ func (r *reader) shape(el *odf.Element, pc *pageCtx, depth int, href string) []*
 		r.warn("3d-scene", warn.ContentUnsupported, warn.Omitted, "3D scenes other than one sphere are not drawn")
 		return nil
 	case el.Is(odf.NSOffice, "annotation"), el.Is(odf.NSOfficeOOO, "annotation"):
-		if !r.annotate {
+		switch {
+		case !r.annotate:
 			r.warn("comments", warn.ContentUnsupported, warn.Omitted, "comments are not printed")
+		case pc.master || depth > 0:
+			r.warn("comments", warn.ContentUnsupported, warn.Omitted, "comments of a master page or in a group are not written")
 		}
 		return nil
 	case el.Is(odf.NSDraw, "control"):
