@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
@@ -66,10 +67,11 @@ type DiagramShape struct {
 	Anchor  string
 	TextRot int
 
-	tmpl         *shapeTemplate
-	sub          string
-	zorder, zoff int
-	vcount       int64
+	tmpl   *shapeTemplate
+	sub    string
+	zorder int64
+	zoff   int
+	vcount int64
 	// atom is the layout node the shape lays out, parent the shape of the
 	// enclosing layout node, pt the presentation point; nil for none.
 	atom   *DiagramAtom
@@ -1206,6 +1208,11 @@ func compareInts(op string, a, b int) bool {
 	return false
 }
 
+// maxFunctionVal is the value past which [toInt32] reads no further digit.
+// Anti-overflow guard, not spec-mandated: a val that large compares alike
+// with every count, depth and position of a diagram.
+const maxFunctionVal = 1 << 30
+
 // toInt32 parses the leading integer of s, 0 for none, as
 // OUString::toInt32 does.
 func toInt32(s string) int {
@@ -1215,14 +1222,15 @@ func toInt32(s string) int {
 		neg = s[0] == '-'
 		s = s[1:]
 	}
-	n := 0
-	for i := 0; i < len(s) && s[i] >= '0' && s[i] <= '9' && n < 1<<30; i++ {
-		n = n*10 + int(s[i]-'0')
+	// The last digit read may pass a 32-bit int.
+	var n int64
+	for i := 0; i < len(s) && s[i] >= '0' && s[i] <= '9' && n < maxFunctionVal; i++ {
+		n = n*10 + int64(s[i]-'0')
 	}
 	if neg {
-		return -n
+		n = -n
 	}
-	return n
+	return intconv.Clamp(n)
 }
 
 // navigate follows the first connection of a type from a point, source
@@ -1305,19 +1313,20 @@ func sortByZOrder(s *DiagramShape, root bool) {
 	// moves holds at i what the place of every kid from i on moves by.
 	moves := make([]int, len(k)+1)
 	for i := range k {
-		k[i].zorder = i
+		// 64 bits: an offset is as large as an int32 holds.
+		k[i].zorder = int64(i)
 		off := k[i].zoff
 		k[i].zoff = 0
 		switch {
 		case off > 0:
-			k[i].zorder += off
+			k[i].zorder += int64(off)
 			moves[i+1]--
 			moves[min(int64(i)+1+int64(off), int64(len(k)))]++
 		case off < 0:
 			// A negative offset moves the kid under the ones before it.
 			k[i].sink = !root && off+i < 0
 			off = max(off, -i)
-			k[i].zorder += off
+			k[i].zorder += int64(off)
 			moves[i+off]++
 			moves[i]--
 		}
@@ -1325,7 +1334,7 @@ func sortByZOrder(s *DiagramShape, root bool) {
 	by := 0
 	for i := range k {
 		by += moves[i]
-		k[i].zorder += by
+		k[i].zorder += int64(by)
 	}
 	sort.SliceStable(k, func(a, b int) bool { return k[a].zorder < k[b].zorder })
 	for _, c := range k {
