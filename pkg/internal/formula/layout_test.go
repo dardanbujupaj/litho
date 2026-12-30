@@ -350,6 +350,34 @@ func TestTable_SpansPastTheBudgetFail(t *testing.T) {
 	}
 }
 
+// TestTable_RefusedUnderASpan fails a table whose budget runs out among the
+// rows, under a cell that spans rows the layout never reaches.
+func TestTable_RefusedUnderASpan(t *testing.T) {
+	s := dejavu(t)
+	table := el("mtable", el("mtr", attrs(el("mtd", tok("mi", "x")), "rowspan", "0")))
+	for range 60_000 {
+		table.Children = append(table.Children, el("mtr"))
+	}
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 24 << 20})
+	defer done()
+	if _, err := s.Layout(ctx, el("math", table), mathStyle("DejaVu Math TeX Gyre", 10)); limits.Field(err) != "MaxConvertMemoryBytes" {
+		t.Errorf("Layout = %v, want the memory budget's refusal", err)
+	}
+}
+
+// TestMultiscripts_WithoutABase lays an mmultiscripts that has no base, or
+// whose first child is mprescripts, out as an mrow (MathML Core, 3.4.3).
+func TestMultiscripts_WithoutABase(t *testing.T) {
+	s := dejavu(t)
+	st := mathStyle("DejaVu Math TeX Gyre", 10)
+	if b := lay(t, s, el("math", el("mmultiscripts")), st); b.Width != 0 || countGlyphs(b) != 0 {
+		t.Errorf("an empty mmultiscripts is %g wide and draws %d glyphs", b.Width, countGlyphs(b))
+	}
+	if b := lay(t, s, el("math", el("mmultiscripts", el("mprescripts"), tok("mi", "x"), tok("mi", "y"))), st); countGlyphs(b) != 2 {
+		t.Errorf("an mmultiscripts of prescripts alone draws %d glyphs, want 2", countGlyphs(b))
+	}
+}
+
 // TestBrowserRules_ScriptFallbacks shifts scripts on a font without a
 // MATH table, Liberation Serif, by Chromium's fallbacks under
 // BrowserRules, by those of MathML Core, 5.1 without.
