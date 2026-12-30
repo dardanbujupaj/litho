@@ -188,16 +188,20 @@ func (r *chartReader) warn(code warn.Code, effect warn.Effect, msg string) {
 	}
 }
 
-// maxChartStyleChain bounds the parent chain of a chart style. Anti-DoS
-// guard, not spec-mandated: chart styles are automatic and rarely have a
-// parent.
-const maxChartStyleChain = 16
-
 // prop returns the attribute ns:local of the property element kind
 // ("chart-properties", "graphic-properties", "text-properties") of the
-// chart style name, following its parents, and whether it is set.
+// chart style name, following its parents, and whether it is set. A chain
+// of more than [models.Limits.MaxConvertDepth] styles fails the conversion;
+// one that comes back to a style of its own ends there.
 func (r *chartReader) prop(name, kind, ns, local string) (string, bool) {
-	for range maxChartStyleChain {
+	limit := r.mem.Limits().MaxConvertDepth
+	for start, n := name, 0; ; n++ {
+		if n > limit {
+			if !r.cyclic(start) {
+				_ = r.mem.Refuse(limits.TooDeep(limit)) // ChartFromDocument returns it
+			}
+			return "", false
+		}
 		st := r.styles[name]
 		if st == nil {
 			return "", false
@@ -210,7 +214,20 @@ func (r *chartReader) prop(name, kind, ns, local string) (string, bool) {
 			return "", false
 		}
 	}
-	return "", false
+}
+
+// cyclic reports a parent chain of the chart style name that comes back to
+// one of its styles.
+func (r *chartReader) cyclic(name string) bool {
+	seen := map[string]bool{}
+	for name != "" && r.styles[name] != nil {
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+		name = r.styles[name].A(NSStyle, "parent-style-name")
+	}
+	return false
 }
 
 // propOr returns a property or def.
