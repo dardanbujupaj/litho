@@ -339,7 +339,11 @@ func (p *Package) readContentTypes(ctx context.Context) error {
 // memory budget. Once it parses, later calls return the same list, which
 // the caller must not modify.
 func (p *Package) Relationships(ctx context.Context, source string) ([]Relationship, error) {
-	key := partKey(source)
+	return p.relationships(ctx, source, partKey(source))
+}
+
+// relationships is [Package.Relationships] of source, whose [partKey] is key.
+func (p *Package) relationships(ctx context.Context, source, key string) ([]Relationship, error) {
 	if rels, ok := p.rels[key]; ok {
 		return rels, nil
 	}
@@ -353,7 +357,17 @@ func (p *Package) Relationships(ctx context.Context, source string) ([]Relations
 	if err != nil {
 		return nil, err
 	}
+	// Counted first: the list is kept as long as the package, at its size.
+	n := 0
+	for _, c := range root.Children {
+		if c.Local == "Relationship" {
+			n++
+		}
+	}
 	var rels []Relationship
+	if n > 0 {
+		rels = make([]Relationship, 0, n)
+	}
 	for _, c := range root.Children {
 		if c.Local != "Relationship" {
 			continue
@@ -395,23 +409,21 @@ func ResolveTarget(source, target string) string {
 	if i := strings.IndexAny(target, "#?"); i >= 0 {
 		target = target[:i]
 	}
-	var joined string
-	if strings.HasPrefix(target, "/") {
-		joined = target
-	} else {
-		joined = path.Join("/"+path.Dir(strings.TrimPrefix(source, "/")), target)
+	if !strings.HasPrefix(target, "/") {
+		target = "/" + path.Dir(strings.TrimPrefix(source, "/")) + "/" + target
 	}
-	return strings.TrimPrefix(path.Clean(joined), "/")
+	return strings.TrimPrefix(path.Clean(target), "/")
 }
 
 // RelationshipByID returns the relationship of source with the id, false
 // when there is none or [Package.Relationships] fails.
 func (p *Package) RelationshipByID(ctx context.Context, source, id string) (Relationship, bool) {
-	rels, err := p.Relationships(ctx, source)
+	key := partKey(source)
+	rels, err := p.relationships(ctx, source, key)
 	if err != nil {
 		return Relationship{}, false
 	}
-	i, ok := p.indexOf(source, rels).byID[id]
+	i, ok := p.indexOf(key, rels).byID[id]
 	if !ok {
 		return Relationship{}, false
 	}
@@ -425,9 +437,9 @@ type relIndex struct {
 	byType map[string]string
 }
 
-// indexOf returns the index of rels, the relationships of source, made once.
-func (p *Package) indexOf(source string, rels []Relationship) *relIndex {
-	key := partKey(source)
+// indexOf returns the index of rels, the relationships of the part of key,
+// made once.
+func (p *Package) indexOf(key string, rels []Relationship) *relIndex {
 	if x, ok := p.relIndex[key]; ok {
 		return x
 	}
@@ -451,11 +463,12 @@ func (p *Package) indexOf(source string, rels []Relationship) *relIndex {
 // of type relType that the package holds, "" for none or when
 // [Package.Relationships] fails.
 func (p *Package) RelatedPart(ctx context.Context, source, relType string) string {
-	rels, err := p.Relationships(ctx, source)
+	key := partKey(source)
+	rels, err := p.relationships(ctx, source, key)
 	if err != nil {
 		return ""
 	}
-	return p.indexOf(source, rels).byType[relType]
+	return p.indexOf(key, rels).byType[relType]
 }
 
 // MainPart returns the package's main part, the target of its
