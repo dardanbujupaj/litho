@@ -189,3 +189,14 @@ func TestSinglePage_FootnoteLinksOnThePage(t *testing.T) {
 		}
 	}
 }
+
+// TestSinglePage_WidthsWarnedOnce warns once of a master page of another
+// width, however often the document comes back to it.
+func TestSinglePage_WidthsWarnedOnce(t *testing.T) {
+	d := sidedDoc(strings.Repeat(`<text:p text:style-name="S">a</text:p><text:p text:style-name="R">b</text:p>`, 3))
+	d.autoStyles = strings.Replace(d.autoStyles, `style:page-usage="right"><style:page-layout-properties fo:page-width="21cm"`, `style:page-usage="right"><style:page-layout-properties fo:page-width="18cm"`, 1)
+	one := convertDoc(t, d.pack(t), office.Options{SinglePage: true})
+	if len(one.Warnings) != 1 || !strings.Contains(one.Warnings[0].Message, `"Right"`) {
+		t.Errorf("warnings %+v, want one of the master page Right", one.Warnings)
+	}
+}

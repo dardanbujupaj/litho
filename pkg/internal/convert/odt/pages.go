@@ -456,7 +456,7 @@ func (f *pageFlow) singleBox(index int) layout.PageBox {
 	return box
 }
 
-// warnWidths reports each master page use whose page is not as wide as
+// warnWidths reports each master page used whose page is not as wide as
 // the first's: a single page has one width, the first's, and lays the
 // content of every use out in it.
 func (f *pageFlow) warnWidths() {
@@ -464,13 +464,13 @@ func (f *pageFlow) warnWidths() {
 		return
 	}
 	w := f.geom(f.instances[0].master, false, true).box.Width
-	for i, inst := range f.instances[1:] {
+	for _, inst := range f.instances[1:] {
 		if g := f.geom(inst.master, false, true); g.box.Width != w {
 			name := "the default master page"
 			if inst.master != nil {
 				name = "master page " + strconv.Quote(inst.master.Name)
 			}
-			f.b.warnEach("single-page-width", strconv.Itoa(i+1), warn.PageSetupUnsupported, warn.Approximated,
+			f.b.warnEach("single-page-width", name, warn.PageSetupUnsupported, warn.Approximated,
 				fmt.Sprintf("%s, %.1f points wide, is laid out at the %.1f points of the first page on the single page", name, g.box.Width, w))
 		}
 	}
