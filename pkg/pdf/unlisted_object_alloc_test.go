@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -57,7 +58,7 @@ func TestEditsKeepObjectsTheTableLeavesOut(t *testing.T) {
 		{
 			name: "sign",
 			edit: func(_ context.Context, w *Writer) error {
-				w.Sign(&mockSigner{})
+				w.Sign(&mockSigner{}, WithSigningTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)))
 				return nil
 			},
 		},
