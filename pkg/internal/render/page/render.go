@@ -413,12 +413,12 @@ type Result struct {
 
 // Canvas returns the page in sRGB, the page group over the background: the
 // group's own canvas when it blends in sRGB, otherwise its colours
-// converted on the first call, a canvas the size of the page held to the
-// render pixel budget. Painting the group afterwards does not reach a
-// converted canvas.
+// converted on the first call. A CMYK group takes the room of the canvas and
+// becomes it, so read its inks first ([Result.CMYK]); a grey one stays beside a
+// canvas held to the render pixel budget.
 func (res *Result) Canvas(ctx context.Context) (*surface.Canvas, error) {
 	if res.canvas == nil {
-		c, err := res.Group.RGB(ctx, res.budget)
+		c, err := res.Group.TakeRGB(ctx, res.budget)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrTooLarge, err)
 		}
