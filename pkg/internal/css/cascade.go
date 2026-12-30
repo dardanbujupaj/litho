@@ -230,6 +230,13 @@ func NewResolver(media Media, sheets []Sheet) *Resolver {
 	var palettes []layeredPalette
 	var facePos []int
 	lay := orderLayers(sheets)
+	rules := 0
+	for _, sh := range sheets {
+		if sh.Sheet != nil {
+			rules += len(sh.Sheet.rules)
+		}
+	}
+	r.rules = make([]resolvedRule, 0, rules)
 	for si, sh := range sheets {
 		if sh.Sheet == nil {
 			continue
