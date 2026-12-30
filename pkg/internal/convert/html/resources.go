@@ -658,7 +658,13 @@ func dctModel(m color.Model) bool {
 // else by its content as [imagefile.Sniff] tells it, as every route
 // tells an SVG picture.
 func isSVG(u string, data []byte) bool {
-	lu := strings.ToLower(u)
+	// A data: URL with no slash after its scheme has no path, and carries its
+	// payload after the first comma: the payload is not folded.
+	head := u
+	if len(u) > 5 && u[5] != '/' && strings.EqualFold(u[:5], "data:") {
+		head, _, _ = strings.Cut(u, ",")
+	}
+	lu := strings.ToLower(head)
 	if strings.HasPrefix(lu, "data:image/svg") {
 		return true
 	}
