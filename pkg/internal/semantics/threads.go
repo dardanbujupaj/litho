@@ -21,7 +21,10 @@ type Thread struct {
 	Beads []Bead
 }
 
-// ResolveThreads extracts article threads from the document.
+// ResolveThreads extracts article threads from the document. A bead belongs to
+// one article (ISO 32000-1, 12.4.3), so one a damaged file names from a second
+// article stays in the first, and ends the second there: every article of a file
+// could otherwise read the same beads again.
 func ResolveThreads(ctx context.Context, doc *document.Document) ([]Thread, error) {
 	// Resolved through document.ResolveCatalog so a damaged /Root that names a
 	// non-catalog (ISO 32000-1, 7.5.5, Table 15 requires it to be the catalog)
@@ -57,8 +60,12 @@ func ResolveThreads(ctx context.Context, doc *document.Document) ([]Thread, erro
 	}
 
 	var result []Thread
+	visited := make(map[int]bool)
 
 	for _, tRefObj := range threadsArr {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var tDict ast.PdfDict
 		if ref, ok := tRefObj.(ast.PdfIndirectRef); ok {
 			res, err := doc.Resolve(ctx, ref)
@@ -108,13 +115,7 @@ func ResolveThreads(ctx context.Context, doc *document.Document) ([]Thread, erro
 			}
 
 			// Follow the linked list
-			visited := make(map[int]bool)
-			for currentBeadRef.ObjectNum != 0 {
-				if visited[currentBeadRef.ObjectNum] {
-					break // Prevent infinite loops
-				}
-				visited[currentBeadRef.ObjectNum] = true
-
+			for currentBeadRef.ObjectNum != 0 && !document.VisitedBefore(currentBeadRef, visited) {
 				res, err := doc.Resolve(ctx, currentBeadRef)
 				if err != nil {
 					break
