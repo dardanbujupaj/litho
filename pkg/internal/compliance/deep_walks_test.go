@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -68,7 +69,7 @@ func (d deepTree) build(levels int, doubled bool) []byte {
 func judge(t *testing.T, data []byte, profile string) ([]string, []models.Unchecked) {
 	t.Helper()
 	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testlimit.Duration(60*time.Second))
 	defer cancel()
 	ctx, entries := WithUncheckedLedger(ctx)
 	doc, err := document.NewDocument(ctx, bytes.NewReader(data), int64(len(data)), nil)

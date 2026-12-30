@@ -12,6 +12,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -951,7 +952,7 @@ func TestTable_ManyColumns(t *testing.T) {
 	root := doc(table(mods(func(s *css.Style) {
 		s.BorderCollapse, s.WordRules, s.TableLayout = css.CollapseBorders, 1, css.TableFixed
 	}), append(cols, tr(nil, cells...))...))
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testlimit.Duration(15*time.Second))
 	defer cancel()
 	if _, err := Layout(ctx, root, ahem(t), Options{Page: page(1000, 1000)}); err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/fieldname"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
@@ -69,11 +70,11 @@ func (d deepTree) build(levels int, doubled bool) ([]byte, int) {
 
 // withStack runs walk with goroutine stacks held to 64 MB, past which the
 // runtime ends the process, and fails the test when walk is not done in twenty
-// seconds: a walk of a chain costs its length.
+// seconds ([testlimit.Duration]): a walk of a chain costs its length.
 func withStack(t *testing.T, walk func(ctx context.Context)) {
 	t.Helper()
 	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testlimit.Duration(20*time.Second))
 	defer cancel()
 	walk(ctx)
 	if ctx.Err() != nil {
