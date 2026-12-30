@@ -871,7 +871,10 @@ func TestDecodeCCITTFax_Group3(t *testing.T) {
 			t.Errorf("%s: %08b, want 11100111 twice", tc.name, got)
 		}
 	}
-	if _, err := decodeCCITTFax(context.Background(), nil, ast.PdfDict{"Columns": ast.PdfInt(1 << 30)}, limits.DefaultMaxStreamBytes); !errors.Is(err, ErrDecompressionBomb) {
-		t.Errorf("a width past the cap: %v, want %v", err, ErrDecompressionBomb)
+	if _, err := decodeCCITTFax(context.Background(), nil, ast.PdfDict{"Columns": ast.PdfInt(1 << 30)}, 1<<20); !errors.Is(err, ErrDecompressionBomb) {
+		t.Errorf("a row past the stream budget: %v, want %v", err, ErrDecompressionBomb)
+	}
+	if _, err := decodeCCITTFax(context.Background(), nil, ast.PdfDict{"Columns": ast.PdfInt(0)}, 1<<20); err == nil || errors.Is(err, ErrDecompressionBomb) {
+		t.Errorf("/Columns 0: %v, want malformed data and no budget to raise", err)
 	}
 }

@@ -9,12 +9,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
-// maxColumns bounds the width of a row. It is an anti-DoS guard, not
-// spec-mandated: Columns comes from the file, and every row costs Columns/8
-// bytes of output and a reference line of up to Columns changes. A 1200 dpi
-// scan of an A0 sheet is under 40,000 pixels wide.
-const maxColumns = 1 << 17
-
 // defaultMaxOutput bounds the bytes one Decode call returns when [Params]
 // leaves MaxOutput zero. It is an anti-DoS guard, not spec-mandated: a few
 // bytes of two-dimensional coding describe a whole white row, so a small
@@ -80,10 +74,10 @@ func DefaultParams() Params {
 // can then tell them from a whole image. In the first row, with no row before
 // it, the decoder refuses the data with [ErrUnsupported].
 //
-// An error wraps [ErrLimit] for Columns below 1 or above 131,072, or for rows
-// past MaxOutput bytes, whether Rows asks for them or the data holds them. It
-// wraps [ErrMalformed] for a negative Rows, or for a first row the data breaks
-// off in or garbles. A cancelled ctx returns its error.
+// An error wraps [ErrLimit] for rows past MaxOutput bytes, whether Columns and
+// Rows ask for them or the data holds them. It wraps [ErrMalformed] for
+// Columns below 1, a negative Rows, or a first row the data breaks off in or
+// garbles. A cancelled ctx returns its error.
 //
 // Decode is safe for concurrent use: it keeps no state between calls.
 func Decode(ctx context.Context, data []byte, p Params) ([]byte, error) {
@@ -124,10 +118,15 @@ func DecodeBlock(ctx context.Context, data []byte, p Params) ([]byte, int, error
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(out)/((p.Columns+7)/8) < p.Rows {
-		return nil, 0, fmt.Errorf("%w: data ends after %d of %d rows", ErrMalformed, len(out)/((p.Columns+7)/8), p.Rows)
+	if rows := len(out) / p.rowBytes(); rows < p.Rows {
+		return nil, 0, fmt.Errorf("%w: data ends after %d of %d rows", ErrMalformed, rows, p.Rows)
 	}
 	return out, used, nil
+}
+
+// rowBytes returns the bytes one row packs into. Columns is above 0.
+func (p Params) rowBytes() int {
+	return (p.Columns-1)/8 + 1
 }
 
 // decode decodes rows as [Decode] and [DecodeBlock] describe, and reports
@@ -136,8 +135,8 @@ func DecodeBlock(ctx context.Context, data []byte, p Params) ([]byte, int, error
 // consumed. maxRows, when above 0, stops the decoding after that many rows,
 // for [Check].
 func decode(ctx context.Context, data []byte, p Params, block bool, maxRows int) ([]byte, int, error) {
-	if p.Columns < 1 || p.Columns > maxColumns {
-		return nil, 0, fmt.Errorf("%w: %d columns", ErrLimit, p.Columns)
+	if p.Columns < 1 {
+		return nil, 0, fmt.Errorf("%w: %d columns", ErrMalformed, p.Columns)
 	}
 	if p.Rows < 0 {
 		return nil, 0, fmt.Errorf("%w: %d rows", ErrMalformed, p.Rows)
@@ -146,8 +145,8 @@ func decode(ctx context.Context, data []byte, p Params, block bool, maxRows int)
 	if maxOutput <= 0 {
 		maxOutput = defaultMaxOutput
 	}
-	rowBytes := (p.Columns + 7) / 8
-	if int64(p.Rows) > maxOutput/int64(rowBytes) {
+	rowBytes := p.rowBytes()
+	if int64(max(p.Rows, 1)) > maxOutput/int64(rowBytes) {
 		return nil, 0, fmt.Errorf("%w: %d rows of %d columns", ErrLimit, p.Rows, p.Columns)
 	}
 	d := &decoder{r: bitReader{data: data}, p: p}
@@ -256,11 +255,11 @@ func (d *decoder) row() (bool, error) {
 func (d *decoder) row1D() error {
 	pos, black := 0, false
 	for pos < d.p.Columns {
-		run, err := d.r.run(black)
+		run, err := d.r.run(black, d.p.Columns-pos)
 		if err != nil {
 			return err
 		}
-		pos = min(pos+run, d.p.Columns)
+		pos += run // fits int: at most Columns
 		black = !black
 		d.change(pos)
 	}
@@ -292,19 +291,15 @@ func (d *decoder) row2D() error {
 		case modePass:
 			a0 = b2
 		case modeHorizontal:
-			first, err := d.r.run(black)
-			if err != nil {
-				return err
+			a0 = max(a0, 0)
+			for _, colour := range [2]bool{black, !black} {
+				run, err := d.r.run(colour, d.p.Columns-a0)
+				if err != nil {
+					return err
+				}
+				a0 += run // fits int: at most Columns
+				d.change(a0)
 			}
-			second, err := d.r.run(!black)
-			if err != nil {
-				return err
-			}
-			a1 := min(max(a0, 0)+first, d.p.Columns)
-			a2 := min(a1+second, d.p.Columns)
-			d.change(a1)
-			d.change(a2)
-			a0 = a2
 		case modeExtension:
 			return fmt.Errorf("%w: uncompressed mode", ErrUnsupported)
 		default:
@@ -354,7 +349,7 @@ func (d *decoder) change(c int) {
 // render appends the pixels of d.cur to out as one packed row. The bits past
 // the last column are 0.
 func (d *decoder) render(out []byte) []byte {
-	rowBytes := (d.p.Columns + 7) / 8
+	rowBytes := d.p.rowBytes()
 	start := len(out)
 	white := byte(0xFF)
 	if d.p.BlackIs1 {

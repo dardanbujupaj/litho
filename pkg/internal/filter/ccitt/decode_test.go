@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -128,15 +129,32 @@ func TestDecode_UncompressedModeAfterTheFirstRow(t *testing.T) {
 	}
 }
 
-// TestDecode_Limits refuses a width outside what a row may hold before
-// decoding anything.
+// TestDecode_Limits refuses rows past the output budget before decoding
+// anything, with the error of a limit, and a size no image has with the error
+// of malformed data. A row as wide as the budget holds decodes.
 func TestDecode_Limits(t *testing.T) {
 	t.Parallel()
 
-	for _, p := range []Params{{Columns: 0}, {Columns: maxColumns + 1}, {Columns: 8, Rows: defaultMaxOutput + 1}, {Columns: 8, Rows: 2, MaxOutput: 1}} {
-		if _, err := Decode(context.Background(), nil, p); !errors.Is(err, ErrLimit) {
-			t.Errorf("%+v: %v, want %v", p, err, ErrLimit)
+	const wide = 1 << 20
+	for _, tc := range []struct {
+		p    Params
+		want error
+	}{
+		{Params{Columns: 0}, ErrMalformed},
+		{Params{Columns: -1}, ErrMalformed},
+		{Params{Columns: 8, Rows: -1}, ErrMalformed},
+		{Params{Columns: math.MaxInt, MaxOutput: 1 << 20}, ErrLimit},
+		{Params{Columns: 8 * wide, MaxOutput: wide - 1}, ErrLimit},
+		{Params{Columns: 8, Rows: defaultMaxOutput + 1}, ErrLimit},
+		{Params{Columns: 8, Rows: 2, MaxOutput: 1}, ErrLimit},
+	} {
+		if _, err := Decode(context.Background(), nil, tc.p); !errors.Is(err, tc.want) {
+			t.Errorf("%+v: %v, want %v", tc.p, err, tc.want)
 		}
+	}
+	white := bytes.Repeat([]byte{0xFF}, wide)
+	if out, err := Decode(context.Background(), bitsOf(rowV0), Params{K: -1, Columns: 8 * wide, Rows: 1, MaxOutput: wide}); err != nil || !bytes.Equal(out, white) {
+		t.Errorf("a row of %d columns: %d bytes, %v; want a white row", 8*wide, len(out), err)
 	}
 }
 
