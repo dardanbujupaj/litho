@@ -711,6 +711,8 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		Image:     p.d.loadShade,
 		CellMarks: true,
 		Targets:   p.anchors,
+		// A single page may be taller than the pages a file is cut into.
+		FittedLimit: pb.Height,
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
