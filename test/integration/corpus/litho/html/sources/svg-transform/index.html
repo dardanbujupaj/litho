@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CSS transforms in SVG</title>
+<style>
+  body { font: 11px "DejaVu Sans", sans-serif; margin: 2px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 13px; margin: 12px 0 6px; }
+  .cells { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cells > div { width: 108px; }
+  .cells > div > svg, .host svg { display: block; width: 90px; height: 50px; outline: 1px solid #ccc; }
+</style>
+</head>
+<body>
+<h1>CSS transforms in SVG</h1>
+<p>A gray outline shows where each shape is without its transform.</p>
+<h2>A rectangle</h2>
+<div class="cells">
+  <div>rotate()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotate(20deg)"/></svg></div>
+  <div>origin center
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotate(30deg); transform-origin: center"/></svg></div>
+  <div>origin 45px 22px
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotate(30deg); transform-origin: 45px 22px"/></svg></div>
+  <div>origin top right
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotate(-20deg); transform-origin: right top; transform-box: fill-box"/></svg></div>
+  <div>fill-box
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotate(30deg); transform-origin: center; transform-box: fill-box"/></svg></div>
+  <div>stroke-box
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotate(30deg); transform-origin: 0 0; transform-box: stroke-box; stroke: orange; stroke-width: 6"/></svg></div>
+  <div>translate() percent
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: translate(20%, 25%)"/></svg></div>
+  <div>of the fill box
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: translate(50%, 50%); transform-box: fill-box"/></svg></div>
+  <div>translate() em
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: translate(10px, 1em)"/></svg></div>
+  <div>scale() percent
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: scale(140%); transform-origin: center; transform-box: fill-box"/></svg></div>
+  <div>skew()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: skewX(20deg); transform-origin: center; transform-box: fill-box"/></svg></div>
+  <div>matrix()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: matrix(1, .3, -.3, 1, 8, -8)"/></svg></div>
+  <div>list of functions
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: translate(10px, 5px) rotate(15deg) scale(.8)"/></svg></div>
+  <div>attribute
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" transform="rotate(20)"/></svg></div>
+  <div>attribute and origin
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" transform="rotate(30)" style="transform-origin: center"/></svg></div>
+  <div>origin attribute
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" transform="rotate(30)" transform-origin="45 22"/></svg></div>
+  <div>over the attribute
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" transform="rotate(30)" style="transform: translate(5px, 5px)"/></svg></div>
+  <div>none
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" transform="rotate(30)" style="transform: none"/></svg></div>
+  <div>not valid
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" transform="translate(10)" style="transform: rotate(30)"/></svg></div>
+  <div>translate
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="translate: 10px 5px"/></svg></div>
+  <div>rotate
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="rotate: 30deg; transform-origin: center; transform-box: fill-box"/></svg></div>
+  <div>scale
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="scale: 1.4; transform-origin: center; transform-box: fill-box"/></svg></div>
+  <div>all of them
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" transform="translate(10 10)" style="translate: 5px; rotate: 20deg; scale: .7"/></svg></div>
+  <div>translate3d()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: translate3d(10px, 5px, 9px)"/></svg></div>
+  <div>rotateY()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotateY(60deg); transform-origin: center; transform-box: fill-box"/></svg></div>
+  <div>var() angle
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="30" y="15" width="30" height="15" fill="none" stroke="#bbb"/><rect x="30" y="15" width="30" height="15" fill="teal" style="--turn: 30deg; transform: rotate(var(--turn)); transform-origin: center; transform-box: fill-box"/></svg></div>
+</div>
+<h2>Other elements</h2>
+<div class="cells">
+  <div>group
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g fill="teal" style="transform: rotate(20deg); transform-origin: center; transform-box: fill-box"><rect x="15" y="15" width="30" height="15"/><rect x="55" y="25" width="15" height="15"/></g></svg></div>
+  <div>nested svg
+    <svg aria-hidden="true" viewBox="0 0 90 50"><svg x="20" y="8" width="45" height="30" style="transform: rotate(15deg)"><rect width="45" height="30" fill="teal"/></svg></svg></div>
+  <div>element of a use
+    <svg aria-hidden="true" viewBox="0 0 90 50"><defs><rect id="turned" width="30" height="15" fill="teal" style="transform: rotate(20deg)"/></defs><use href="#turned" x="30" y="10"/></svg></div>
+  <div>text
+    <svg aria-hidden="true" viewBox="0 0 90 50"><text x="20" y="30" style="transform: rotate(-15deg); transform-origin: 20px 30px">Turned</text></svg></div>
+  <div>clip path child
+    <svg aria-hidden="true" viewBox="0 0 90 50"><clipPath id="moved"><rect x="10" y="10" width="30" height="20" style="transform: translate(20px, 5px)"/></clipPath><rect width="90" height="50" fill="teal" clip-path="url(#moved)"/></svg></div>
+  <div>clip path
+    <svg aria-hidden="true" viewBox="0 0 90 50"><clipPath id="all-moved" style="transform: translate(20px, 5px)"><rect x="10" y="10" width="30" height="20"/></clipPath><rect width="90" height="50" fill="teal" clip-path="url(#all-moved)"/></svg></div>
+  <div>gradient
+    <svg aria-hidden="true" viewBox="0 0 90 50"><linearGradient id="down" style="transform: rotate(90deg)"><stop stop-color="teal"/><stop offset="1" stop-color="orange"/></linearGradient><rect width="90" height="50" fill="url(#down)"/></svg></div>
+  <div>shifted viewBox
+    <svg aria-hidden="true" viewBox="-15 -10 90 50"><rect x="30" y="15" width="30" height="15" fill="teal" style="transform: rotate(20deg); transform-origin: 50% 50%"/></svg></div>
+  <div>viewBox at half scale
+    <svg aria-hidden="true" viewBox="0 0 180 100"><rect x="30" y="15" width="60" height="30" fill="teal" style="transform: translate(30%, 0)"/></svg></div>
+  <div>svg element
+    <svg aria-hidden="true" viewBox="0 0 90 50" style="transform: rotate(8deg)"><rect x="30" y="15" width="30" height="15" fill="teal"/></svg></div>
+</div>
+</body>
+</html>

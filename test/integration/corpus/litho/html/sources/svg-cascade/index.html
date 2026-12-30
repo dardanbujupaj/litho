@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Style sheets and inline SVG</title>
+<style>
+  body { font: 11px "DejaVu Sans", sans-serif; margin: 2px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 13px; margin: 12px 0 6px; }
+  .cells { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cells > div { width: 108px; }
+  .cells > div > svg, .host svg { display: block; width: 90px; height: 50px; outline: 1px solid #ccc; }
+
+  :root { --brand: teal; --thick: 4; --alias: var(--brand); }
+  .rule { fill: var(--alias); }
+  .fallback { fill: var(--missing, purple); }
+  .unset { fill: crimson; fill: var(--missing); }
+  .wrong { fill: crimson; fill: var(--thick); }
+  @media print { .medium { fill: teal; } }
+  @media screen { .medium { fill: crimson; } }
+  @media (min-width: 1px) { .wide { fill: teal; } }
+  @layer low, high;
+  @layer high { .layered { fill: teal; } .loose { fill: crimson; } }
+  @layer low { .layered { fill: crimson; } }
+  .loose { fill: teal; }
+  @supports (display: grid) { .supported { fill: teal; } }
+  @supports (display: nothing) { .supported { fill: crimson; } }
+  .outer { fill: crimson; & .inner { fill: teal; } & > circle { fill: purple; } }
+  .host { fill: teal; stroke: navy; stroke-width: 3px; --brand: orange; }
+  .forced { fill: teal !important; }
+  .back { fill: crimson; fill: revert; }
+  @layer low { .under { fill: teal; } }
+  .first { fill: initial; }
+  .none { fill: unset; }
+  @property --own { syntax: "<color>"; inherits: false; initial-value: teal; }
+  .registered { fill: var(--own); }
+  .bars rect:nth-child(odd) { fill: teal; }
+  .bars rect:nth-child(even) { fill: orange; }
+  .bars rect:not([data-last]) + rect[data-last] { fill: purple; }
+</style>
+</head>
+<body>
+<h1>Style sheets and inline SVG</h1>
+<p>A cell that shows crimson takes a declaration that another one overrides.</p>
+<h2>The cascade</h2>
+<div class="cells">
+  <div>var() in a rule
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="rule" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>var() with a fallback
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="fallback" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>no value: unset
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g fill="teal"><rect class="unset" x="10" y="10" width="50" height="30"/></g></svg></div>
+  <div>wrong value: unset
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g fill="teal"><rect class="wrong" x="10" y="10" width="50" height="30"/></g></svg></div>
+  <div>var() in a style
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect style="fill: var(--brand)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>var() in an attribute
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="var(--brand)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>var() as a width
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect fill="none" stroke="teal" stroke-width="var(--thick)" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>@media print
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="medium" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>@media min-width
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="wide" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>@layer order
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="layered" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>unlayered wins
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="loose" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>@supports
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="supported" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>nesting
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g class="outer"><rect class="inner" x="10" y="10" width="30" height="30"/><circle cx="65" cy="25" r="12"/></g></svg></div>
+  <div>of a div around it
+    <div class="host"><svg aria-hidden="true" viewBox="0 0 90 50"><rect x="10" y="10" width="30" height="30"/><rect class="rule" x="50" y="10" width="30" height="30"/></svg></div></div>
+  <div>!important
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="forced" style="fill: crimson" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>revert
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g fill="teal"><rect class="back" fill="crimson" x="10" y="10" width="50" height="30"/></g></svg></div>
+  <div>revert-layer
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect class="under" style="fill: revert-layer" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>initial
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g fill="crimson"><rect class="first" x="10" y="10" width="50" height="30"/></g></svg></div>
+  <div>unset
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g fill="teal"><rect class="none" fill="crimson" x="10" y="10" width="50" height="30"/></g></svg></div>
+  <div>@property
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g style="--own: crimson"><rect class="registered" x="10" y="10" width="50" height="30"/></g></svg></div>
+  <div>attr()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect data-paint="teal" style="fill: attr(data-paint type(&lt;color>))" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>structural selectors
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g class="bars"><rect x="10" y="20" width="10" height="20"/><rect x="25" y="10" width="10" height="30"/><rect x="40" y="15" width="10" height="25"/><rect data-last x="55" y="5" width="10" height="35"/></g></svg></div>
+  <div>modern colors
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect style="fill: color-mix(in srgb, teal 50%, white); stroke: rgb(0 128 128 / 60%); stroke-width: 6" x="10" y="10" width="50" height="30"/></svg></div>
+  <div>own style element
+    <svg aria-hidden="true" viewBox="0 0 90 50"><style media="screen">.own { fill: crimson; }</style><style media="print">.own { fill: teal; }</style><rect class="own" x="10" y="10" width="50" height="30"/></svg></div>
+</div>
+<h2>Lengths and numbers</h2>
+<div class="cells">
+  <div>calc() width
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect style="x: 10px; y: 10px; width: calc(50% - 5px); height: calc(10px * 3)" fill="teal"/></svg></div>
+  <div>calc() radius
+    <svg aria-hidden="true" viewBox="0 0 90 50"><circle cx="45" cy="25" style="r: calc(10px + 5px)" fill="teal"/></svg></div>
+  <div>rem
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="10" y="10" height="30" style="width: 3rem" fill="teal"/></svg></div>
+  <div>viewport width
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="10" y="10" height="30" style="width: 5vw" fill="teal"/></svg></div>
+  <div>min()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="10" y="10" height="30" style="width: min(40px, 80%)" fill="teal"/></svg></div>
+  <div>stroke width
+    <svg aria-hidden="true" viewBox="0 0 90 50"><path d="M10 25h60" style="stroke: teal; stroke-width: calc(4px + 5%)"/></svg></div>
+  <div>opacity
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="10" y="10" width="50" height="30" fill="teal" style="fill-opacity: calc(1 / 2)"/></svg></div>
+  <div>dashes
+    <svg aria-hidden="true" viewBox="0 0 90 50"><path d="M10 25h60" style="stroke: teal; stroke-width: 5; stroke-dasharray: calc(5px + 3px) 4px"/></svg></div>
+  <div>path by var()
+    <svg aria-hidden="true" viewBox="0 0 90 50"><path style="--shape: path('M10 10h50v30z'); d: var(--shape)" fill="teal"/></svg></div>
+  <div>rem attribute
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect x="10" y="10" width="3rem" height="30" fill="teal"/></svg></div>
+  <div>text size
+    <svg aria-hidden="true" viewBox="0 0 90 50"><text x="10" y="35" style="font-size: calc(12px * 2)">Ab</text></svg></div>
+  <div>inherited em
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g style="stroke-width: .3em; font-size: 20px"><path d="M10 25h60" stroke="teal" style="font-size: 10px"/></g></svg></div>
+</div>
+</body>
+</html>

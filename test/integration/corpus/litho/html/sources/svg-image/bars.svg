@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="90" height="50" viewBox="0 0 90 50">
+  <style>
+    :root { --ink: teal; }
+    .own { fill: var(--ink); }
+    .page { fill: var(--page, teal); }
+    @media (min-width: 60px) { .wide { fill: teal; } }
+    @media (max-width: 59px) { .wide { fill: orange; } }
+    @media (min-width: 150px) { .wide { fill: purple; } }
+    @layer a, b;
+    @layer b { .layer { fill: teal; } }
+    @layer a { .layer { fill: crimson; } }
+    @supports (fill: teal) { .supports { fill: teal; } }
+    .move { transform: translate(0, 10px); }
+    .nest { > rect { fill: teal; } }
+  </style>
+  <rect class="own" x="5" y="5" width="8" height="25"/>
+  <rect class="page" x="17" y="5" width="8" height="25"/>
+  <rect class="wide" x="29" y="5" width="8" height="25"/>
+  <rect class="layer" x="41" y="5" width="8" height="25"/>
+  <rect class="supports" x="53" y="5" width="8" height="25"/>
+  <rect class="own move" x="65" y="5" width="8" height="25"/>
+  <g class="nest"><rect x="77" y="5" width="8" height="25"/></g>
+  <path d="M5 45h80" stroke="var(--ink)" stroke-width="calc(1px + 1px)"/>
+</svg>

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Icon sprites</title>
+<style>
+  body { font: 11px "DejaVu Sans", sans-serif; margin: 2px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 13px; margin: 12px 0 6px; }
+  .cells { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cells > div { width: 108px; }
+  .cells > div > svg, .host svg { display: block; width: 90px; height: 50px; outline: 1px solid #ccc; }
+
+  .sprite { position: absolute; width: 0; height: 0; }
+  .icon { width: 24px !important; height: 24px !important; fill: currentColor; outline: none !important; }
+  .line .icon { display: inline-block; vertical-align: middle; }
+  .danger { color: crimson; }
+  .calm { color: teal; }
+  .two { fill: teal; --second: orange; }
+  .second { fill: var(--second, #999); }
+  .shelf .leaf { fill: teal; }
+  .elsewhere .leaf { fill: crimson; }
+</style>
+</head>
+<body>
+<h1>Icon sprites</h1>
+<svg style="display: none">
+  <symbol id="check" viewBox="0 0 16 16"><path d="M2 8l4 4 8-9-2-2-6 7-2-2z"/></symbol>
+  <symbol id="cross" viewBox="0 0 16 16"><path d="M3 1l5 5 5-5 2 2-5 5 5 5-2 2-5-5-5 5-2-2 5-5-5-5z"/></symbol>
+  <symbol id="disc" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/><circle class="second" cx="8" cy="8" r="3"/></symbol>
+  <g id="tree" class="shelf"><path class="leaf" d="M20 5l15 25h-30z"/><path d="M17 30h6v12h-6z"/></g>
+  <g fill="crimson"><rect id="plain" x="10" y="10" width="50" height="30"/></g>
+</svg>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="star" viewBox="0 0 16 16"><path d="M8 1l2 5h5l-4 3 2 6-5-4-5 4 2-6-4-3h5z"/></symbol>
+  <symbol id="badge" viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="#ddd"/><use href="#star" x="6" y="6" width="20" height="20"/></symbol>
+</svg>
+<p class="line"><svg class="icon" aria-hidden="true"><use href="#check"/></svg> Checked, <span class="calm"><svg class="icon" aria-hidden="true"><use href="#check"/></svg> in the color of its text</span>, <span class="danger"><svg class="icon" aria-hidden="true"><use href="#cross"/></svg> refused</span>, <svg class="icon calm" aria-hidden="true"><use href="#star"/></svg> starred, <svg class="icon" aria-hidden="true"><use xlink:href="#star"/></svg> by <code>xlink:href</code>.</p>
+<h2>One use at a time</h2>
+<div class="cells">
+  <div>size of the use
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#star" x="5" y="5" width="40" height="40"/><use href="#star" x="55" y="15" width="20" height="20"/></svg></div>
+  <div>fill of the use
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#check" x="20" width="50" height="50" fill="teal"/></svg></div>
+  <div>variable of the use
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#disc" x="0" y="5" width="40" height="40" class="two"/><use href="#disc" x="45" y="5" width="40" height="40" fill="teal"/></svg></div>
+  <div>use of a use
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#badge" x="20" width="50" height="50" fill="orange"/></svg></div>
+  <div>rules of its own tree
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g class="elsewhere"><use href="#tree" x="20"/></g></svg></div>
+  <div>not of its parent
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g fill="teal"><use href="#plain"/></g></svg></div>
+  <div>transform and use
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#star" width="30" height="30" fill="teal" transform="rotate(20 45 25) translate(30 10)"/></svg></div>
+  <div>style over the use
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#plain" style="--second: teal; opacity: .4"/></svg></div>
+  <div>id used twice
+    <svg aria-hidden="true" viewBox="0 0 90 50"><rect id="twice" x="10" y="10" width="50" height="30" fill="teal"/></svg></div>
+  <div>the first one
+    <svg aria-hidden="true" viewBox="0 0 90 50"><circle id="twice" cx="35" cy="25" r="12" fill="crimson"/><use href="#twice" x="20" fill="teal"/></svg></div>
+  <div>one that comes later
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#later"/></svg></div>
+  <div>and here it is
+    <svg aria-hidden="true" viewBox="0 0 90 50"><g id="later"><path d="M10 40l25-30 25 30z" fill="teal"/></g></svg></div>
+  <div>a whole drawing
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#whole" width="60" height="40"/></svg></div>
+  <div>used by the last
+    <svg id="whole" aria-hidden="true" viewBox="0 0 90 50"><path d="M5 45h80" stroke="teal" stroke-width="4"/><circle cx="45" cy="22" r="15" fill="orange"/></svg></div>
+  <div>of no element
+    <svg aria-hidden="true" viewBox="0 0 90 50"><use href="#nowhere"/><path d="M10 25h60" stroke="teal" stroke-width="4"/></svg></div>
+</div>
+<h2>In a list</h2>
+<ul>
+  <li class="line"><svg class="icon calm" aria-hidden="true"><use href="#check"/></svg> Step 1</li>
+  <li class="line"><svg class="icon calm" aria-hidden="true"><use href="#check"/></svg> Step 2</li>
+  <li class="line"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Step 3</li>
+  <li class="line"><svg class="icon danger" aria-hidden="true"><use href="#cross"/></svg> Step 4</li>
+</ul>
+</body>
+</html>
