@@ -77,8 +77,8 @@ func (e *Element) Attr(local string) (string, bool) {
 	if e == nil {
 		return "", false
 	}
-	for _, a := range e.Attrs {
-		if a.Name.Local == local && (a.Name.Space == "" || a.Name.Space == e.Space) {
+	for i := range e.Attrs {
+		if a := &e.Attrs[i]; a.Name.Local == local && (a.Name.Space == "" || a.Name.Space == e.Space) {
 			return a.Value, true
 		}
 	}
@@ -91,8 +91,8 @@ func (e *Element) AttrNS(space, local string) (string, bool) {
 	if e == nil {
 		return "", false
 	}
-	for _, a := range e.Attrs {
-		if a.Name.Local == local && a.Name.Space == space {
+	for i := range e.Attrs {
+		if a := &e.Attrs[i]; a.Name.Local == local && a.Name.Space == space {
 			return a.Value, true
 		}
 	}
@@ -251,6 +251,8 @@ type parseFrame struct {
 	more    []byte
 	split   bool
 	counted int
+	// first is where el's children start among those of the open elements.
+	first int
 }
 
 // scope is the namespaces an element declares, by prefix, in those of the
@@ -297,8 +299,12 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 	mem := limits.BudgetFrom(ctx)
 	maxDepth := mem.Limits().MaxConvertDepth
 	strs := office.NewTextCharge(mem)
-	doc := &Element{}
-	stack := []parseFrame{{el: doc, ns: &scope{uris: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace"}}}}
+	// The first frame stands for the document, which holds the root.
+	stack := []parseFrame{{ns: &scope{uris: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace"}}}}
+	// kids holds the children of the open elements, those of each after
+	// those of the ones around it, so an element takes its own when it ends,
+	// in one slice of their number.
+	var kids []*Element
 	for {
 		tok, err := dec.RawToken()
 		if errors.Is(err, io.EOF) {
@@ -346,6 +352,12 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 				}
 			}
 			el := &Element{Space: resolvePrefix(ns, t.Name.Space, true), Local: t.Name.Local}
+			// The decoder makes a slice for each tag and drops it, so an
+			// element that declares no namespace filters that one in place.
+			// One that does copies what it keeps, not to hold the rest.
+			if ns == parent.ns && len(t.Attr) > 0 {
+				el.Attrs = t.Attr[:0]
+			}
 			for _, a := range t.Attr {
 				if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
 					continue
@@ -364,11 +376,11 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 				}
 				el.Attrs = append(el.Attrs, xml.Attr{Name: xml.Name{Local: requiresURIs}, Value: strings.Join(uris, " ")})
 			}
-			if len(parent.el.Children) == 0 && parent.blank() {
-				*parent = parseFrame{el: parent.el, ns: parent.ns, raw: parent.raw}
+			if len(kids) == parent.first && parent.blank() {
+				*parent = parseFrame{el: parent.el, ns: parent.ns, raw: parent.raw, first: parent.first}
 			}
-			parent.el.Children = append(parent.el.Children, el)
-			stack = append(stack, parseFrame{el: el, ns: ns, raw: t.Name})
+			kids = append(kids, el)
+			stack = append(stack, parseFrame{el: el, ns: ns, raw: t.Name, first: len(kids)})
 		case xml.EndElement:
 			if len(stack) <= 1 {
 				return nil, office.TreeHold{}, fmt.Errorf("%w: unbalanced end element", office.ErrMalformed)
@@ -385,15 +397,18 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 			if top.split {
 				el.Text = string(top.more)
 			}
+			if len(kids) > top.first {
+				el.Children = slices.Clone(kids[top.first:])
+				kids = kids[:top.first]
+			}
 			stack = stack[:len(stack)-1]
 			if el.Is(NSMC, "AlternateContent") {
-				parent := stack[len(stack)-1].el
-				parent.Children = parent.Children[:len(parent.Children)-1]
-				parent.Children = append(parent.Children, chooseAlternate(el, understood)...)
+				// el is the last child of its parent so far.
+				kids = append(kids[:len(kids)-1], chooseAlternate(el, understood)...)
 			}
 		case xml.CharData:
 			cur := &stack[len(stack)-1]
-			if len(cur.el.Children) > 0 && len(bytes.TrimSpace(t)) == 0 {
+			if len(kids) > cur.first && len(bytes.TrimSpace(t)) == 0 {
 				continue
 			}
 			switch {
@@ -423,8 +438,8 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 	if err := strs.Settle(); err != nil {
 		return nil, office.TreeHold{}, err
 	}
-	if len(doc.Children) > 0 {
-		return doc.Children[0], strs.Hold(charged + strs.Charged()), nil
+	if len(kids) > 0 {
+		return kids[0], strs.Hold(charged + strs.Charged()), nil
 	}
 	return nil, office.TreeHold{}, fmt.Errorf("%w: no root element", office.ErrMalformed)
 }
