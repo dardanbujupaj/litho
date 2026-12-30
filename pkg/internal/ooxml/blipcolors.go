@@ -193,10 +193,8 @@ func recolored(ctx context.Context, memo *BlipMemo, pic *layout.Picture, changes
 	if enc := memo.get(key); enc != nil {
 		return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 	}
-	for i := 0; i < len(steps); i += blipPassChanges {
-		if !memo.TakePixels(ctx, pic.Source) {
-			return pic
-		}
+	if !memo.takePasses(ctx, pic.Source, len(steps)) {
+		return pic
 	}
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
@@ -239,8 +237,20 @@ func recolored(ctx context.Context, memo *BlipMemo, pic *layout.Picture, changes
 	return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 }
 
-// blipPassChanges is the colour changes of one blip that cost
-// [BlipColors] one pass over the picture's pixels. Anti-DoS guard, not
+// takePasses counts the pixels of src once for each blipPassChanges of the
+// changes that read them, and reports whether [BlipMemo.TakePixels] left
+// room for them all.
+func (m *BlipMemo) takePasses(ctx context.Context, src *typeset.ImageSource, changes int) bool {
+	for i := 0; i < changes; i += blipPassChanges {
+		if !m.TakePixels(ctx, src) {
+			return false
+		}
+	}
+	return true
+}
+
+// blipPassChanges is the colour changes or effects of one blip that cost
+// one pass over the picture's pixels. Anti-DoS guard, not
 // spec-mandated: ECMA-376 Part 1, 20.1.8.13 blip lists its effects without
 // a bound, each reads every pixel of a picture of up to 100 million, and
 // Office's dialogs set one recolouring a picture.

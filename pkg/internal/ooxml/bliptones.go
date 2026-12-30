@@ -150,7 +150,7 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 	if enc := memo.get(key); enc != nil {
 		return &layout.Picture{Width: pic.Width, Height: pic.Height, NoRatio: pic.NoRatio, Source: enc}
 	}
-	if !memo.TakePixels(ctx, pic.Source) {
+	if !memo.takePasses(ctx, pic.Source, len(steps)) {
 		return pic
 	}
 	src, err := pic.Source.Decode(ctx)
