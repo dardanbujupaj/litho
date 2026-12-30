@@ -127,6 +127,8 @@ func Compose(ctx context.Context, width, height float64, placements []Placement,
 			nameLimit(&err, pl.Source)
 		}
 	}()
+	ctx, end := document.WholeCopy(ctx)
+	defer end(&err)
 	cfg := writeOpts{}
 	for _, o := range opts {
 		o(&cfg)

@@ -209,7 +209,8 @@ func WithEncryption(cfg models.EncryptConfig) WriteOption {
 // [Writer.RemoveEncryption], and applies to [Writer.WriteTo], [Split],
 // [Merge], [Compose] and [Pipeline.WriteTo]. [WithEncryption] or
 // [Writer.Encrypt], given with it, overrides it. On an unencrypted source it
-// changes nothing.
+// changes nothing. A stream that cannot be decrypted fails the write with
+// [ErrMalformedPDF].
 //
 // Without it, [Writer.WriteTo] and [Split] keep an encrypted source's
 // encryption, and [Merge] and [Compose] of an encrypted source return
@@ -4206,14 +4207,16 @@ func (w *Writer) remediate(
 	// every branch except the happy path, where tmpPath is kept as
 	// w.preSerializedPath. A temp file that cannot be written leaves no file
 	// and comes back as unverified, wrapping ErrRemediationUnverified, and so
-	// does an output a limit refuses to write, as that refusal.
+	// does an output a limit refuses to write, as that refusal, and one that
+	// needs a stream of the source that cannot be decrypted, as that failure:
+	// no fix broke it, and no rollback writes it.
 	serializeAndProbe := func() (tmpPath string, residuals []error, post integritySnap, outcome attemptResult, unverified error) {
 		// writeTempFile serializes through writeToInternal: this is a probe
 		// write to a temp file, not the caller's final output, so it must not
 		// trip the single-use guard nor the sign/full-rewrite check
 		// (remediation may set forceRewrite legitimately).
 		tmpPath, writeErr := w.writeTempFile(ctx, w, "litho-remediate-*.pdf")
-		if errors.Is(writeErr, ErrRemediationUnverified) || limits.Field(writeErr) != "" {
+		if errors.Is(writeErr, ErrRemediationUnverified) || limits.Field(writeErr) != "" || errors.Is(writeErr, crypto.ErrUndecryptable) {
 			return "", nil, integritySnap{}, attemptBroken, writeErr
 		}
 		if writeErr != nil {
@@ -5568,6 +5571,8 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 	}
 
 	if cfg.fullRewrite || w.forceRewrite {
+		ctx, end := document.WholeCopy(ctx)
+		defer end(&err)
 		// A full rewrite drops every signature of the documents it copies,
 		// the Writer's and those its insertions took pages from (see
 		// [mutations.BakeSignaturesForRewrite], [Writer.InsertPages]): decide
@@ -5797,6 +5802,8 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 func Split(ctx context.Context, src *Reader, pages []int, dst io.Writer, opts ...WriteOption) (err error) {
 	defer recoverToError(src.logger(), "pdf.Split", &err)
 	defer nameLimit(&err, src)
+	ctx, end := document.WholeCopy(ctx)
+	defer end(&err)
 	cfg := writeOpts{}
 	for _, o := range opts {
 		o(&cfg)
@@ -5901,6 +5908,8 @@ func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteO
 	}
 	defer recoverToError(lg, "pdf.Merge", &err)
 	defer nameLimit(&err, sources...)
+	ctx, end := document.WholeCopy(ctx)
+	defer end(&err)
 	cfg := writeOpts{}
 	for _, o := range opts {
 		o(&cfg)

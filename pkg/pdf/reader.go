@@ -1863,9 +1863,13 @@ func (r *Reader) IsTagged(ctx context.Context) (_ bool, err error) {
 // name tree plus the files carried by FileAttachment annotations, which readers
 // list alongside them. Each item includes the original filename, MIME type, and
 // a lazy Open accessor. Callers can recursively pass embedded PDFs back into
-// [Open]. A file reached from both places is returned once.
+// [Open]. A file reached from both places is returned once. A stream that cannot
+// be decrypted fails with [ErrMalformedPDF]: the call when it holds objects the
+// list is read from, and Open when it is the file.
 func (r *Reader) EmbeddedFiles(ctx context.Context) (_ []models.EmbeddedFile, err error) {
 	defer recoverToError(r.logger(), "Reader.EmbeddedFiles", &err)
+	ctx, end := document.WholeCopy(ctx)
+	defer end(&err)
 	return semantics.ExtractEmbeddedFiles(ctx, r.doc)
 }
 
@@ -2515,7 +2519,9 @@ func (r *Reader) SalvagedStreams(ctx context.Context) (_ []models.StreamDiagnost
 // them. The pages below them are missing from [Reader.PageCount], [Merge] and
 // [Split], and from every page-numbered read. Returns an empty slice when the
 // whole tree reads. A kid too large to read under the reader's limits is sound
-// and left out of nothing: it fails this call and those, with a [LimitError].
+// and left out of nothing: it fails this call and those, with a [LimitError]. A
+// kid in a stream that cannot be decrypted is listed, and fails [Merge] and
+// [Split] ([ErrMalformedPDF]).
 //
 // The walk is the one every page read shares, run once. The slice is the
 // caller's. Safe for concurrent use.

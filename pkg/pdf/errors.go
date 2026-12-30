@@ -46,6 +46,16 @@ var (
 	// message reads "not a valid PDF document: <reason>". [Open] and
 	// [OpenFile] return it when no catalog is found; a method that needs the
 	// pages returns it when no page tree is.
+	//
+	// It is also returned, wrapped with the object number, for a stream of an
+	// encrypted document that the key does not decrypt, its data being no
+	// ciphertext (7.6.2). A write that copies the document in full fails on
+	// one, and so do [Split], [Merge], [Compose], [Reader.EmbeddedFiles] and
+	// the opening of a file it lists, rather than pass the encrypted bytes for
+	// content or leave out the pages the stream holds. [Reader.ExtractText],
+	// [Reader.RenderPage] and the validations go on without the stream, as
+	// they do without one damaged otherwise. A /Metadata stream stored in the
+	// clear is read as it is stored.
 	ErrMalformedPDF = document.ErrMalformedPDF
 
 	// ErrInternalPanic is returned when an unexpected panic was recovered

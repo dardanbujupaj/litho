@@ -317,3 +317,40 @@ func TestParseStream_EncryptedEmptyStreamReadsEmpty(t *testing.T) {
 		}
 	}
 }
+
+// TestParseStream_EncipheredStreamLength pins what the decryption of a stream
+// is given: the data a direct /Length measures and the end-of-line bytes after
+// it apart, or every byte before "endstream" when the /Length is a reference,
+// so that one a byte short takes no byte of the data away.
+func TestParseStream_EncipheredStreamLength(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, length, stored, data, eol string }{
+		{name: "a direct length", length: "5", stored: "Hello\r\n", data: "Hello", eol: "\r\n"},
+		{name: "a direct length one byte short", length: "4", stored: "Hello\r\n", data: "Hello\r\n"},
+		{name: "a reference", length: "9 0 R", stored: "Hello\r\n", data: "Hello\r\n"},
+		{name: "a reference, no end of line after data that ends as one", length: "9 0 R", stored: "Hello\n", data: "Hello\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var data, eol string
+			p := newParser("<< /Length " + tc.length + " >>\nstream\n" + tc.stored + "endstream").
+				WithStreamDecryption(func(ast.PdfDict) StreamDecryptFunc {
+					return func(stored []byte, n int) ([]byte, error) {
+						data, eol = string(stored[:n]), string(stored[n:])
+						return stored, nil
+					}
+				})
+			obj, err := p.ParseObject(context.Background())
+			if err != nil {
+				t.Fatalf("ParseObject: %v", err)
+			}
+			if _, err := obj.(ast.PdfStream).Bytes(context.Background()); err != nil {
+				t.Fatalf("Bytes: %v", err)
+			}
+			if data != tc.data || eol != tc.eol {
+				t.Errorf("data %q, end of line %q, want %q, %q", data, eol, tc.data, tc.eol)
+			}
+		})
+	}
+}

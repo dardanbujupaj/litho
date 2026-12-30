@@ -47,7 +47,7 @@ func TestLazyStreamReadsTheSourceOnce(t *testing.T) {
 
 	src := &countingReaderAt{data: []byte("stream payload bytes")}
 	p := &Parser{}
-	s := p.newLazyStream(ast.PdfDict{}, src, 0, int64(len(src.data)))
+	s := p.newLazyStream(ast.PdfDict{}, src, 0, int64(len(src.data)), 0, nil)
 
 	ctx := context.Background()
 	for i := range 5 {
@@ -72,7 +72,7 @@ func TestLazyStreamCachesTheReadError(t *testing.T) {
 
 	src := &countingReaderAt{data: nil} // every ReadAt returns io.EOF
 	p := &Parser{}
-	s := p.newLazyStream(ast.PdfDict{}, src, 0, 8)
+	s := p.newLazyStream(ast.PdfDict{}, src, 0, 8, 0, nil)
 
 	ctx := context.Background()
 	first, err := s.Bytes(ctx)
@@ -97,7 +97,7 @@ func TestLazyStreamIsSafeForConcurrentReaders(t *testing.T) {
 
 	src := &countingReaderAt{data: []byte("shared payload")}
 	p := &Parser{}
-	s := p.newLazyStream(ast.PdfDict{}, src, 0, int64(len(src.data)))
+	s := p.newLazyStream(ast.PdfDict{}, src, 0, int64(len(src.data)), 0, nil)
 
 	var wg sync.WaitGroup
 	for range 16 {
@@ -123,7 +123,7 @@ func TestLazyStreamUnkeptLoaderKeepsNothing(t *testing.T) {
 
 	src := &countingReaderAt{data: []byte("copied payload")}
 	p := &Parser{}
-	s := p.newLazyStream(ast.PdfDict{}, src, 0, int64(len(src.data)))
+	s := p.newLazyStream(ast.PdfDict{}, src, 0, int64(len(src.data)), 0, nil)
 	unkept := s.UnkeptLoader()
 
 	ctx := context.Background()

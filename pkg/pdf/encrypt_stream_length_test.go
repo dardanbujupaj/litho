@@ -193,7 +193,8 @@ func readLayout(data []byte) (v layoutView) {
 // it: left there, they made litho hand the ciphertext on as if it were the
 // content, and write it so in a file no longer encrypted.
 //
-// Data that itself ends in CR or LF keeps every byte.
+// Data that itself ends in CR or LF keeps every byte, a /Length that stops
+// before those bytes included.
 //
 // # Corpus evidence
 //
@@ -214,6 +215,8 @@ func TestEncrypt_AESStreamEndsAtItsLastBlock(t *testing.T) {
 	}{
 		{name: "right", length: off(0)},
 		{name: "too short", length: off(-17)},
+		{name: "one byte too short", length: off(-1)},
+		{name: "two bytes too short", length: off(-2)},
 		{name: "one byte too long", length: off(1)},
 		{name: "two bytes too long", length: off(2)},
 		{name: "past the file", length: off(1 << 30)},
@@ -227,8 +230,12 @@ func TestEncrypt_AESStreamEndsAtItsLastBlock(t *testing.T) {
 			t.Run(algName+"/"+l.name, func(t *testing.T) {
 				t.Parallel()
 				for _, marker := range []string{"\n", "\r\n", "\r", ""} {
-					for _, tail := range []string{"", "\n", "\r"} {
+					for _, tail := range []string{"", "\n", "\r", "\r\n"} {
 						for _, stream := range []string{"page", "objects", "file", "xmp"} {
+							// One ciphertext in 65,536 ends so.
+							if tail == "\r\n" && (l.name != "two bytes too short" || alg != models.EncryptAES128 || marker != "\n" || stream != "page") {
+								continue
+							}
 							data := encryptedLayout{alg: alg, stream: stream, length: l.length, indirect: l.indirect, marker: marker, tail: tail}.build(t)
 							if got := readLayout(data); got != want {
 								t.Errorf("%s stream, marker %q, data ending in %q: read %+v, want %+v", stream, marker, tail, got, want)

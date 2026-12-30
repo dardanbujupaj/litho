@@ -7,6 +7,10 @@ var (
 	// ErrInvalidPassword indicates the supplied password does not decrypt the document.
 	ErrInvalidPassword = errors.New("invalid PDF password")
 
+	// ErrUndecryptable indicates a stream whose data the document's key does
+	// not decrypt: no cipher of the encryption dictionary wrote it.
+	ErrUndecryptable = errors.New("cannot be decrypted")
+
 	// ErrUnsupportedEncryption indicates the encryption dictionary uses an
 	// algorithm or revision that this library does not implement.
 	ErrUnsupportedEncryption = errors.New("unsupported encryption dictionary")

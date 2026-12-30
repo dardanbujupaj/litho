@@ -1828,13 +1828,26 @@ func (d *Document) ReadFileBytes(ctx context.Context, offset int64, length int64
 // with /StrF, each stream as its class or own crypt filter asks (see
 // [crypto.Handler.StreamMethod]). A document that is not encrypted leaves p as
 // it is. It returns p.
+//
+// The data of a stream the key does not decrypt fails to read, with an error
+// that wraps [ErrMalformedPDF] and names the object.
 func (d *Document) Decrypting(p *parser.Parser, objNum, genNum int) *parser.Parser {
 	h := d.Crypto
 	if h == nil {
 		return p
 	}
-	return p.WithDecryption(h.DecryptFunc(objNum, genNum)).WithStreamDecryption(func(dict ast.PdfDict) parser.DecryptFunc {
-		return h.StreamDecryptFunc(objNum, genNum, dict)
+	return p.WithDecryption(h.DecryptFunc(objNum, genNum)).WithStreamFailures(lostToCopy).WithStreamDecryption(func(dict ast.PdfDict) parser.StreamDecryptFunc {
+		decrypt := h.StreamDecryptFunc(objNum, genNum, dict)
+		if decrypt == nil {
+			return nil
+		}
+		return func(stored []byte, n int) ([]byte, error) {
+			data, err := decrypt(stored, n)
+			if errors.Is(err, crypto.ErrUndecryptable) {
+				err = fmt.Errorf("%w: the stream of object %d %w", ErrMalformedPDF, objNum, err)
+			}
+			return data, err
+		}
 	})
 }
 

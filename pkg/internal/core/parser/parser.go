@@ -24,6 +24,12 @@ import (
 // DecryptFunc is a callback used to decrypt raw string or stream data during parsing.
 type DecryptFunc func([]byte) ([]byte, error)
 
+// StreamDecryptFunc is a callback used to decrypt the data of a stream. The
+// first n bytes of stored are the data as /Length or the scan for "endstream"
+// measured it, and the others are the CR and LF bytes found between it and
+// "endstream". It may overwrite stored.
+type StreamDecryptFunc func(stored []byte, n int) ([]byte, error)
+
 // Parser handles the parsing of PDF objects from a token stream.
 //
 // A Parser is not safe for concurrent use.
@@ -52,7 +58,10 @@ type Parser struct {
 	decryptFn DecryptFunc
 	// streamDecrypt, when set, picks the decryption of each stream from its
 	// dictionary in place of decryptFn (see [Parser.WithStreamDecryption]).
-	streamDecrypt func(ast.PdfDict) DecryptFunc
+	streamDecrypt func(ast.PdfDict) StreamDecryptFunc
+	// streamFailed, when set, is told of each read of an enciphered stream
+	// that fails (see [Parser.WithStreamFailures]).
+	streamFailed func(context.Context, error)
 	// streamKept, when set, is told what each stream keeps (see
 	// [Parser.WithStreamsKept]).
 	streamKept func(bytes int64)
@@ -226,21 +235,30 @@ func (p *Parser) WithDecryption(fn DecryptFunc) *Parser {
 // handler deciphers streams by class and by crypt filter (ISO 32000-1,
 // 7.6.5), where strings take one method. Strings keep the function
 // [Parser.WithDecryption] gave.
-func (p *Parser) WithStreamDecryption(pick func(ast.PdfDict) DecryptFunc) *Parser {
+func (p *Parser) WithStreamDecryption(pick func(ast.PdfDict) StreamDecryptFunc) *Parser {
 	p.streamDecrypt = pick
+	return p
+}
+
+// WithStreamFailures has failed told of each read of an enciphered stream's data
+// that fails, with the context of that read and its error, whether or not the
+// caller that asked for the data goes on without it. Several goroutines may call
+// it at once.
+func (p *Parser) WithStreamFailures(failed func(context.Context, error)) *Parser {
+	p.streamFailed = failed
 	return p
 }
 
 // streamDecryptor returns the decryption of a stream whose dictionary is
 // dict, nil when its data is stored in the clear.
-func (p *Parser) streamDecryptor(dict ast.PdfDict) DecryptFunc {
+func (p *Parser) streamDecryptor(dict ast.PdfDict) StreamDecryptFunc {
 	if p.streamDecrypt != nil {
 		return p.streamDecrypt(dict)
 	}
 	if p.decryptFn == nil || streamUsesIdentityCryptFilter(dict) {
 		return nil
 	}
-	return p.decryptFn
+	return func(stored []byte, n int) ([]byte, error) { return p.decryptFn(stored[:n]) }
 }
 
 // WithFormatChecking enables PDF format violation collection during
@@ -1382,7 +1400,8 @@ func (p *Parser) parseStreamAfterDict(ctx context.Context, dict ast.PdfDict) (as
 	}
 
 	streamStart := reader.Position()
-	dataLen, usedLength, exactLength, err := p.readStreamBody(ctx, reader, dict, streamStart)
+	decrypt := p.streamDecryptor(dict)
+	dataLen, eol, usedLength, err := p.readStreamBody(ctx, reader, dict, streamStart)
 	if err != nil {
 		return nil, err
 	}
@@ -1398,8 +1417,9 @@ func (p *Parser) parseStreamAfterDict(ctx context.Context, dict ast.PdfDict) (as
 	//     random ciphertext; dropping a CR/LF makes it non-block-aligned so AES
 	//     decryption bails and still-encrypted bytes reach the filter
 	//     (~1/256-per-stream IV-dependent content loss). An end-of-line marker
-	//     the scan took in, or /Length counted, stays: the decryption drops it,
-	//     where the cipher tells it from data.
+	//     the scan took in, or /Length counted, stays, and the end-of-line
+	//     bytes past the data go to the decryption beside it, where the cipher
+	//     tells them from data.
 	//   - Cross-reference streams (ISO 32000-1 §7.5.8): /Length is the exact
 	//     entry-table size and the EOL before "endstream" is a separator outside
 	//     the data (§7.3.8.1). A real trailing 0x0A/0x0D field byte trimmed here
@@ -1412,10 +1432,10 @@ func (p *Parser) parseStreamAfterDict(ctx context.Context, dict ast.PdfDict) (as
 	trimLen := dataLen
 	// Over data in memory each call to ReaderAt allocates a reader.
 	src := reader.ReaderAt()
-	if p.streamDecryptor(dict) == nil && !isXRefStream(dict) && !exactLength && !zlibDataFirst(dict) {
+	if decrypt == nil && !isXRefStream(dict) && eol == 0 && !zlibDataFirst(dict) {
 		trimLen = trimStreamTail(src, streamStart, dataLen)
 	}
-	return p.newLazyStream(dict, src, streamStart, trimLen), nil
+	return p.newLazyStream(dict, src, streamStart, trimLen, eol, decrypt), nil
 }
 
 // zlibDataFirst reports whether the stream's data is zlib data: the first
@@ -1506,6 +1526,12 @@ func (p *Parser) consumeStreamEOL(reader *ioat.Reader) error {
 // it. It first tries a fast path using /Length; if /Length is missing or
 // doesn't point at `endstream`, it falls back to a byte scan.
 //
+// A /Length written as an indirect reference is not read: the scan finds the
+// data without it. What the scan takes in past the data is the end-of-line
+// marker, which an AES stream is cut of (see [StreamDecryptFunc]). An RC4
+// stream keeps it: nothing tells the marker from data there, and a reference
+// that is a byte short would lose a byte of the data in its place.
+//
 // The scan stops at the end [Parser.WithObjectEnd] set, where the next object
 // starts, and the stream's data then runs up to it. ISO 32000-1, 7.3.8.1 ends
 // the data at the endstream keyword and 7.3.10 ends the object at endobj, so
@@ -1515,8 +1541,8 @@ func (p *Parser) consumeStreamEOL(reader *ioat.Reader) error {
 // [Parser.parseStreamAfterDict]), and the scan runs because /Length is not
 // usable.
 //
-// The returned usedLength is true if the fast path was taken, and separated if
-// that path also met an end-of-line marker right after the data.
+// The returned usedLength is true if the fast path was taken, and eol counts the
+// end-of-line bytes that path met right after the data.
 //
 // # Corpus evidence
 //
@@ -1527,22 +1553,26 @@ func (p *Parser) consumeStreamEOL(reader *ioat.Reader) error {
 //     object 12, the misspelt keyword and endobj among them.
 //   - All corpora: no other object changes, nor any file's page count, text,
 //     undecodable streams or PDF/A-2b violations.
-func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (dataLen int64, usedLength, separated bool, err error) {
-	if dataLen, separated, ok := tryFastStreamLength(reader, dict, streamStart); ok {
-		return dataLen, true, separated, nil
+//   - pdfjs issue1419.pdf, RC4: the references of four of its 327 streams are
+//     one or two bytes short of data that ends in CR or LF. Read, they cost
+//     two JPEG images the end of their last marker, and poppler drew white
+//     lines across the picture they are part of.
+func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (dataLen, eol int64, usedLength bool, err error) {
+	if dataLen, eol, ok := tryFastStreamLength(reader, dict, streamStart); ok {
+		return dataLen, eol, true, nil
 	}
 	// Fast path failed (missing /Length, indirect /Length, or /Length
 	// disagreed with the actual stream). Rewind to the start and scan for the
 	// endstream marker.
 	if _, err := reader.Seek(streamStart, io.SeekStart); err != nil {
-		return 0, false, false, fmt.Errorf("seeking back to stream start: %w", err)
+		return 0, 0, false, fmt.Errorf("seeking back to stream start: %w", err)
 	}
 	if p.objectEnd > 0 {
 		reader.SetLimit(p.objectEnd)
 		defer reader.ClearLimit()
 	}
 	dataLen, err = p.scanEndstream(ctx, reader)
-	return dataLen, false, false, err
+	return dataLen, 0, false, err
 }
 
 // tryFastStreamLength attempts to use a direct /Length integer to seek
@@ -1550,7 +1580,7 @@ func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict a
 // on success; zero and false on any mismatch. This is the hot path for
 // well-formed documents with large streams (images, embedded files).
 //
-// separated reports that an end-of-line marker sits just past the data.
+// eol counts the CR and LF bytes just past the data.
 // ISO 32000-1, 7.3.8.1 places an optional EOL marker between the stream data and
 // "endstream" and states it shall not be included in the stream length. A
 // surviving marker therefore proves /Length stopped at the last data byte, so
@@ -1565,8 +1595,8 @@ func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict a
 //
 // A /Length of 0 qualifies like any other: an empty stream's end-of-line
 // marker before "endstream" lies outside the data (ISO 32000-1, 7.3.8.1),
-// and the scan would count it, which an encrypted stream, never trimmed,
-// then decrypts into bytes that are not there.
+// and the scan would count it, which an RC4 stream, never trimmed, then
+// decrypts into bytes that are not there.
 //
 // # Corpus evidence
 //
@@ -1582,20 +1612,16 @@ func (p *Parser) readStreamBody(ctx context.Context, reader *ioat.Reader, dict a
 //     swallowed the "q" that opened the next part of the same /Contents
 //     array. The unbalanced q/Q pair moved the rest of the page out of view,
 //     so Split produced a page whose text no reader could find.
-func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (dataLen int64, separated, ok bool) {
-	lengthObj, ok := dict["Length"]
-	if !ok {
-		return 0, false, false
-	}
-	lengthInt, ok := lengthObj.(ast.PdfInt)
+func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int64) (dataLen, eol int64, ok bool) {
+	lengthInt, ok := dict["Length"].(ast.PdfInt)
 	if !ok || int64(lengthInt) < 0 {
-		return 0, false, false
+		return 0, 0, false
 	}
 	dataLen = int64(lengthInt)
 
 	// A /Length that overflows the sum wraps it negative, which Seek refuses.
 	if _, err := reader.Seek(streamStart+dataLen, io.SeekStart); err != nil {
-		return 0, false, false
+		return 0, 0, false
 	}
 	// Verify "endstream" actually follows, past any leading CR and LF bytes.
 	verify := make([]byte, len("endstream")+2) // endstream + optional \r\n
@@ -1610,9 +1636,9 @@ func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int6
 	// intact. Rejecting a truncated keyword discards a correct /Length, and the
 	// fallback scan then returns the rest of the file as stream data.
 	if !strings.HasPrefix(verifyStr, "endstr") && !strings.HasPrefix(verifyStr, "endobj") {
-		return 0, false, false
+		return 0, 0, false
 	}
-	return dataLen, len(verifyStr) < n, true
+	return dataLen, int64(n - len(verifyStr)), true
 }
 
 // scanEndstream reads from the current position until it finds the
@@ -1740,19 +1766,23 @@ func trimStreamTail(src io.ReaderAt, streamStart, dataLen int64) int64 {
 // the caller explicitly asks for them. The stream keeps what its first load
 // returns, an error of the file included. A cancelled call keeps nothing: the
 // next one reads the bytes.
-func (p *Parser) newLazyStream(dict ast.PdfDict, src io.ReaderAt, offset, length int64) ast.PdfStream {
+func (p *Parser) newLazyStream(dict ast.PdfDict, src io.ReaderAt, offset, length, eol int64, decrypt StreamDecryptFunc) ast.PdfStream {
 	// A stream whose /Filter names the Crypt filter with an Identity crypt-filter
 	// name is not encrypted (ISO 32000-1 §7.6.5): the Identity crypt filter
 	// overrides the document's default stream crypt filter and passes the data
 	// through unchanged. Applying the document decryption to it would corrupt
 	// already-plaintext bytes, the pattern used to keep /Metadata readable in an
-	// encrypted file (/EncryptMetadata false). streamDecryptor knows it.
+	// encrypted file (/EncryptMetadata false). decrypt is nil for it.
 	data := &streamData{
 		src:       src,
 		offset:    offset,
 		length:    length,
-		decryptFn: p.streamDecryptor(dict),
+		eol:       eol,
+		decryptFn: decrypt,
 		keptFn:    p.streamKept,
+	}
+	if decrypt != nil {
+		data.failedFn = p.streamFailed
 	}
 	return ast.NewLazyStreamKept(dict, length, data.load, data.unkept, data.kept.Load)
 }
@@ -1762,8 +1792,10 @@ func (p *Parser) newLazyStream(dict ast.PdfDict, src io.ReaderAt, offset, length
 type streamData struct {
 	src            io.ReaderAt
 	offset, length int64
-	decryptFn      DecryptFunc
+	eol            int64 // the end-of-line bytes past length, for decryptFn
+	decryptFn      StreamDecryptFunc
 	keptFn         func(bytes int64)
+	failedFn       func(context.Context, error)
 
 	once      sync.Once
 	kept      atomic.Bool
@@ -1774,7 +1806,11 @@ type streamData struct {
 // read reads the stream's bytes and decrypts them. It takes no context, so
 // that what it returns depends on the file alone and can be kept.
 func (d *streamData) read() ([]byte, error) {
-	buf := make([]byte, d.length)
+	size := d.length
+	if d.decryptFn != nil {
+		size += d.eol
+	}
+	buf := make([]byte, size)
 	_, err := d.src.ReadAt(buf, d.offset)
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		// The stream's data runs past the end of the file: the file was
@@ -1786,7 +1822,7 @@ func (d *streamData) read() ([]byte, error) {
 		return nil, err
 	}
 	if d.decryptFn != nil {
-		dec, err := d.decryptFn(buf)
+		dec, err := d.decryptFn(buf, int(d.length)) // fits int: the length of buf, or less
 		if err != nil {
 			return nil, fmt.Errorf("decrypting stream data: %w", err)
 		}
@@ -1809,7 +1845,16 @@ func (d *streamData) load(ctx context.Context) ([]byte, error) {
 			d.keptFn(d.length)
 		}
 	})
-	return d.cached, d.cachedErr
+	return d.cached, d.failed(ctx, d.cachedErr)
+}
+
+// failed tells failedFn of err, the outcome of a read under ctx, unless it is
+// nil, and returns it.
+func (d *streamData) failed(ctx context.Context, err error) error {
+	if err != nil && d.failedFn != nil {
+		d.failedFn(ctx, err)
+	}
+	return err
 }
 
 // unkept returns the bytes of load and keeps none that load has not kept.
@@ -1817,12 +1862,13 @@ func (d *streamData) unkept(ctx context.Context) ([]byte, error) {
 	// The bytes kept already cost nothing more to hand out; bytes not
 	// read yet are read for this call alone.
 	if d.kept.Load() {
-		return d.cached, d.cachedErr
+		return d.cached, d.failed(ctx, d.cachedErr)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return d.read()
+	data, err := d.read()
+	return data, d.failed(ctx, err)
 }
 
 // streamUsesIdentityCryptFilter reports whether the stream dictionary's /Filter
