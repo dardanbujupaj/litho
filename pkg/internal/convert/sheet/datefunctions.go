@@ -10,6 +10,15 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
+// maxDatePart caps the size of the year, the month and the day of a date, and
+// maxDateMonths the months EDATE and EOMONTH move by: past them the result is an
+// error. Anti-DoS guard, not spec-mandated: it keeps the date arithmetic within
+// an int, and no date a document means lies 10,000 years away.
+const (
+	maxDatePart   = 1_000_000
+	maxDateMonths = 10_000 * 12
+)
+
 // dateFunctionOf returns the function of dates fn names, one without compute
 // for another name. DAY, MONTH, YEAR and WEEKDAY are [fparser.dateFunction]'s.
 //
@@ -51,7 +60,7 @@ func dateFunctionOf(fn string) function {
 		return function{2, 2, func(a *arguments) fval {
 			y, m, d := a.date(0)
 			months := a.whole(1, 0)
-			if math.Abs(months) > 12*10000 {
+			if math.Abs(months) > maxDateMonths {
 				return a.fail(errNum)
 			}
 			m += time.Month(int(months)) // fits int: checked above
@@ -105,7 +114,7 @@ func (a *arguments) date(i int) (int, time.Month, int) {
 // day returns the serial number of a date, whose month and day may lie past
 // their year and month.
 func (a *arguments) day(y, m, d float64) fval {
-	if max(math.Abs(y), math.Abs(m), math.Abs(d)) > 1e6 {
+	if max(math.Abs(y), math.Abs(m), math.Abs(d)) > maxDatePart {
 		return a.fail(errNum)
 	}
 	n := float64((time.Date(int(y), time.Month(int(m)), 1, 0, 0, 0, 0, time.UTC).Unix()-nullDate.Unix())/86400) + d - 1 // fit int: checked above
