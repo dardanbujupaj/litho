@@ -6,8 +6,6 @@ import (
 	"iter"
 	"math"
 	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -748,16 +746,26 @@ const columnsStop = 30
 //   - libreoffice/ods: sc/tdf133327.ods, rows filled across 261 columns without a
 //     value, prints column A alone.
 func (g *grid) attrColumns(dataLast, attrLast int) int {
-	keys := map[*Style]string{}
-	key := func(st *Style) string {
-		k, ok := keys[st]
+	// A visible format is known by the number of its key.
+	numbers, formats := map[string]int{}, map[*Style]int{}
+	format := func(st *Style) int {
+		n, ok := formats[st]
 		if !ok {
-			k = fmt.Sprint(st.Fill.Color, st.Border, st.Diagonal, st.DiagonalUp, st.DiagonalDown)
-			keys[st] = k
+			k := fmt.Sprint(st.Fill.Color, st.Border, st.Diagonal, st.DiagonalUp, st.DiagonalDown)
+			if n, ok = numbers[k]; !ok {
+				n = len(numbers)
+				numbers[k] = n
+			}
+			formats[st] = n
 		}
-		return k
+		return n
 	}
-	sig := make([]strings.Builder, attrLast-dataLast)
+	// A column is known by the number of the list of its formatted rows, 0
+	// for none: a list is the one before its last row, that row and its
+	// format, so that columns formatted alike share theirs.
+	type list struct{ before, row, format int }
+	lists := map[list]int{}
+	columns := make([]int, attrLast-dataLast)
 	for _, ri := range g.rowOrder {
 		row := g.rows[ri]
 		for i := range row.Cells {
@@ -765,14 +773,17 @@ func (g *grid) attrColumns(dataLast, attrLast int) int {
 			if c.Column <= dataLast || c.Column > attrLast || hasContent(c) || !visible(c.Style) {
 				continue
 			}
-			b := &sig[c.Column-dataLast-1]
-			b.WriteString(strconv.Itoa(ri))
-			b.WriteByte(':')
-			b.WriteString(key(c.Style))
-			b.WriteByte(';')
+			at := &columns[c.Column-dataLast-1]
+			k := list{*at, ri, format(c.Style)}
+			n, ok := lists[k]
+			if !ok {
+				n = len(lists) + 1
+				lists[k] = n
+			}
+			*at = n
 		}
 	}
-	at := func(c int) string { return sig[c-dataLast-1].String() }
+	at := func(c int) int { return columns[c-dataLast-1] }
 	for start := dataLast + 1; start < attrLast; {
 		end := start
 		for end < attrLast && at(start) == at(end+1) {
@@ -780,7 +791,7 @@ func (g *grid) attrColumns(dataLast, attrLast int) int {
 		}
 		if end+1-start >= columnsStop {
 			last := start - 1
-			for last > dataLast && at(last) == "" {
+			for last > dataLast && at(last) == 0 {
 				last--
 			}
 			return max(last, 0)
