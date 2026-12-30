@@ -153,7 +153,9 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 			}
 		case f.Child(NSW14, "gradFill") != nil:
 			g := f.Child(NSW14, "gradFill")
-			for _, gs := range g.Child(NSW14, "gsLst").Kids() {
+			stops := g.Child(NSW14, "gsLst").Kids()
+			p.Gradient = make([]css.OfficeStop, 0, min(len(stops), maxTextStops))
+			for _, gs := range stops {
 				if !gs.Is(NSW14, "gs") {
 					continue
 				}
@@ -203,7 +205,8 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 	if !set {
 		return nil, solid
 	}
-	return &p, solid
+	// &p would move p to the heap in every run, painted or not.
+	return new(p), solid
 }
 
 // maxTextStops is the stops past which a run's gradient fill is drawn with
