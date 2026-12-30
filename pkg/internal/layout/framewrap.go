@@ -47,11 +47,16 @@ type wrapSeed struct {
 	band, writer bool
 }
 
+// wrapSeedCost is what one area of [PageBox.Exclusions] costs the
+// conversion's memory budget on each page it is on: its [wrapSeed], which
+// this pass finds and the next one starts from, and its [floatRect].
+const wrapSeedCost = 512
+
 // collectWraps returns the rectangles the wrapped boxes of the tree rooted
 // at b took, in tree order.
 func (e *engine) collectWraps(b *box, out []wrapSeed) []wrapSeed {
 	for _, k := range b.kids {
-		if k.abs && k.laidOut && k.pageAnchored && k.st.FrameWrap != css.FrameWrapThrough && len(out) < maxFloats {
+		if k.abs && k.laidOut && k.pageAnchored && k.st.FrameWrap != css.FrameWrapThrough {
 			g := k.st.WrapGap
 			top := e.pageTop(k.anchorPage)
 			s := wrapSeed{
@@ -88,9 +93,10 @@ func (e *engine) bandWraps(rb *box, out []wrapSeed) []wrapSeed {
 			continue
 		}
 		for _, x := range *pb.Exclusions {
-			if len(out) >= maxFloats {
+			if e.err != nil {
 				return out
 			}
+			e.charge(wrapSeedCost, "areas text wraps around")
 			s := wrapSeed{
 				page: p, mode: x.Wrap, band: true, writer: x.Writer,
 				x0: x.X - pb.Margin[css.Left], y0: max(x.Y-pb.Margin[css.Top], 0),

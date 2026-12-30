@@ -472,7 +472,7 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 	walk = func(b, before *box) {
 		var last *box
 		for _, k := range b.kids {
-			if k.float != css.FloatNone && k.laidOut && k.st.WordAnchor.Set && len(out) < maxFloats {
+			if k.float != css.FloatNone && k.laidOut && k.st.WordAnchor.Set {
 				_, frozen := e.frozen[k.node]
 				r := e.wordRect(k)
 				reach, touch := k.anchorTop, false

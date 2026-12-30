@@ -278,3 +278,28 @@ func TestFrameWrap_PushedEmptyLineFloat(t *testing.T) {
 		})
 	}
 }
+
+// TestFrameWrap_ThousandsOfPageExclusions keeps the lines of the last page
+// clear of its areas, whatever the number of the areas before them.
+func TestFrameWrap_ThousandsOfPageExclusions(t *testing.T) {
+	pb := page(100, 60)
+	pb.Margin = [4]float64{px(10), 0, 0, px(10)}
+	areas := make([]PageExclusion, 0, maxFloats+2)
+	for range maxFloats {
+		areas = append(areas, PageExclusion{X: px(200), Y: px(40), Width: px(1), Height: px(1), Wrap: css.FrameWrapBoth})
+	}
+	areas = append(areas,
+		PageExclusion{X: px(10), Y: px(20), Width: px(40), Height: px(10), Wrap: css.FrameWrapBoth},
+		PageExclusion{X: 0, Y: px(40), Width: px(100), Height: px(10), Wrap: css.FrameWrapBoth})
+	pb.Exclusions = &areas
+	paras := make([]*Node, 0, 6)
+	for _, s := range []string{"a", "b", "c", "d", "e", "f"} {
+		paras = append(paras, wpara(s))
+	}
+	res := run(t, doc(paras...), pb)
+	for n, want := range map[int]string{1: "a@10,18 b@50,28 c@10,38 d@10,58 ", 2: "e@10,18 f@50,28 "} {
+		if got := linePlaces(res, n); got != want {
+			t.Errorf("page %d lines %s, want %s", n, got, want)
+		}
+	}
+}
