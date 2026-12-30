@@ -47,6 +47,9 @@ type block struct {
 	style TextStyle
 	// lineH is the height of each line.
 	lineH []float64
+	// again marks lines that another block may hold too: the runs drawn
+	// from them take glyphs of their own.
+	again bool
 	// shown, when not nil, is the part of the page that shows: a line
 	// whose box does not reach it is not drawn.
 	shown *typeset.Rect
@@ -134,14 +137,11 @@ func (rd *renderer) measure(s string, st TextStyle, maxW float64) *block {
 		maxW = unboundedWidth
 	}
 	ts := rd.shapeStyle(st)
-	if rd.office() && maxW < unboundedWidth && officeJoins(s) {
-		s = rd.officeLines(s, ts, maxW)
-	}
-	lines, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: s, Style: ts}}, maxW, text.Options{Whitespace: text.Preserve})
-	if err != nil || len(lines) == 0 {
+	lines, again := rd.layLines(s, ts, maxW)
+	if len(lines) == 0 {
 		return nil
 	}
-	b := &block{lines: lines, style: st, shown: rd.shown, grid: rd.underlineGrid()}
+	b := &block{lines: lines, again: again, style: st, shown: rd.shown, grid: rd.underlineGrid()}
 	b.style.Size = ts.Size
 	if rd.shown != nil {
 		b.hang = make([]float64, len(lines))
@@ -164,6 +164,58 @@ func (rd *renderer) measure(s string, st TextStyle, maxW float64) *block {
 		b.h += h
 	}
 	return b
+}
+
+// laidText is what the lines of a text depend on, the rules of the chart
+// aside ([renderer.layLines]).
+type laidText struct {
+	s string
+	// family is the first of the style's families of families, a list no
+	// one changes: two lists of the same names only lay a text out twice.
+	family    *string
+	families  int
+	size      float64
+	weight    int
+	italic    bool
+	noKerning bool
+	color     typeset.Color
+	maxW      float64
+}
+
+// maxLaidTexts and maxLaidLen bound what [renderer.layLines] keeps, in
+// texts and in the bytes of one. They set the memory it takes, not what is
+// drawn: a text it does not keep is laid out again.
+const (
+	maxLaidTexts = 1024
+	maxLaidLen   = 64
+)
+
+// layLines returns the lines of s in ts no wider than maxW, none when the
+// text stack cannot lay it out, and whether an earlier call returned them:
+// the layout of an axis asks for its labels several times at one width,
+// and data labels repeat their values.
+func (rd *renderer) layLines(s string, ts text.Style, maxW float64) (lines []text.Line, again bool) {
+	key := laidText{s: s, families: len(ts.Families), size: ts.Size, weight: ts.Weight, italic: ts.Italic, noKerning: ts.NoKerning, color: ts.Color, maxW: maxW}
+	if len(ts.Families) > 0 {
+		key.family = &ts.Families[0]
+	}
+	if kept, ok := rd.laid[key]; ok {
+		return kept, true
+	}
+	if rd.office() && maxW < unboundedWidth && officeJoins(s) {
+		s = rd.officeLines(s, ts, maxW)
+	}
+	lines, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: s, Style: ts}}, maxW, text.Options{Whitespace: text.Preserve})
+	if err != nil {
+		return nil, false
+	}
+	if len(key.s) <= maxLaidLen {
+		if rd.laid == nil || len(rd.laid) >= maxLaidTexts {
+			rd.laid = map[laidText][]text.Line{}
+		}
+		rd.laid[key] = lines
+	}
+	return lines, false
 }
 
 // widestWord returns the advance in st of the widest word of s: the widest
@@ -480,6 +532,9 @@ func (b *block) draw(cx, cy float64, al align) []typeset.Fragment {
 		for _, run := range l.Runs {
 			t := *run
 			t.Origin = typeset.Point{X: x0 + dx + run.Origin.X, Y: base}
+			if b.again {
+				t.CloneGlyphs()
+			}
 			out = append(out, &t)
 		}
 		if b.style.Underline && numeric.Positive(l.Width) {
@@ -629,6 +684,8 @@ type renderer struct {
 	// PowerPoint's label lines (powerPointLabelLine) while placeLabels
 	// lays them out.
 	labelLines bool
+	// laid keeps the lines of the texts laid out ([renderer.layLines]).
+	laid map[laidText][]text.Line
 	// points indexes each series' point overrides by point index.
 	points map[*Series]map[int]*Point
 	// resolved keeps what [Chart.Resolver] returned for each range, stacks
