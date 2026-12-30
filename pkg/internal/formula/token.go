@@ -2,7 +2,8 @@ package formula
 
 import (
 	"fmt"
-	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	gofont "github.com/go-text/typesetting/font"
 
@@ -21,10 +22,10 @@ const maxLineWidth = 1e6
 // (MathML Core, 3.2.1.1), its text transformed by text-transform:
 // math-auto first (4.2).
 func (l *layouter) token(e *Element, st *Style) *box {
-	s := strings.Join(strings.Fields(e.Text), " ")
+	s := collapseSpace(e.Text)
 	if st.MathAuto {
-		if rs := []rune(s); len(rs) == 1 {
-			if r, ok := ItalicForm(rs[0]); ok {
+		if c, ok := oneRune(s); ok {
+			if r, ok := ItalicForm(c); ok {
 				if st.FontVariants {
 					it := *st
 					it.Italic = true
@@ -42,6 +43,12 @@ func (l *layouter) token(e *Element, st *Style) *box {
 		l.faceOf(st).fontBoxed(b, st.Size, 0)
 	}
 	return b
+}
+
+// oneRune returns the character of s when it holds one alone.
+func oneRune(s string) (rune, bool) {
+	r, n := utf8.DecodeRuneInString(s)
+	return r, n > 0 && n == len(s)
 }
 
 // textBox shapes s in st and returns its box: its advance, and its ink
@@ -131,6 +138,7 @@ func (l *layouter) textBox(s string, st *Style) *box {
 	if st.Hidden {
 		return b
 	}
+	b.items = make([]item, 0, len(line.Runs))
 	for _, run := range line.Runs {
 		b.items = append(b.items, item{x: run.Origin.X, y: run.Origin.Y, run: run})
 	}
@@ -141,10 +149,30 @@ func (l *layouter) textBox(s string, st *Style) *box {
 // no width that sets the direction of the paragraph it starts.
 const rlm = "\u200f"
 
+// longToken is how many bytes of text a token holds before it is shaped whole,
+// white space or not: [text.Fonts.Layout] reads a line again at each of its
+// break opportunities, so a token of n words would cost n squared.
+const longToken = 4096
+
 // shape lays s out in st on one line: in a right-to-left paragraph, the
 // mark that makes it one left out of the glyphs, when st is right to
 // left.
+//
+// A word, what most tokens hold, is shaped whole, which draws the same glyphs
+// for a third of the memory. A word with a character no font covers goes
+// through [text.Fonts.Layout], which gives a missing glyph at its end no room.
 func (l *layouter) shape(s string, st *Style) ([]text.Line, text.Report, error) {
+	if long := len(s) > longToken; long || !st.RTL && isWord(s) {
+		line, rep, err := l.shapeWhole(s, st)
+		if err != nil {
+			return nil, rep, err
+		}
+		lines := []text.Line{line}
+		if long || len(rep.MissingGlyphs)+len(rep.MissingEmoji) == 0 {
+			return lines, rep, nil
+		}
+		l.releaseRuns(lines)
+	}
 	run := text.Run{Text: s, Style: textStyle(st)}
 	if st.RTL {
 		run.Text = rlm + s
@@ -155,7 +183,7 @@ func (l *layouter) shape(s string, st *Style) ([]text.Line, text.Report, error) 
 	}
 	if len(lines) > 1 {
 		l.releaseRuns(lines)
-		line, err := l.shapeWhole(s, st)
+		line, rep, err := l.shapeWhole(s, st)
 		if err != nil {
 			return nil, rep, err
 		}
@@ -171,23 +199,34 @@ func (l *layouter) shape(s string, st *Style) ([]text.Line, text.Report, error) 
 	return lines, rep, nil
 }
 
+// isWord reports whether every character of s is one a font draws: no white
+// space, no control and no format character.
+func isWord(s string) bool {
+	for _, r := range s {
+		if !unicode.IsGraphic(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
 // shapeWhole lays s out in st on one line however long it is, by a shaping
 // that breaks no line: the lines of [text.Fonts.Layout] set end to end would
 // miss the spaces that hang at each break, and the kerning across it.
-func (l *layouter) shapeWhole(s string, st *Style) (text.Line, error) {
+func (l *layouter) shapeWhole(s string, st *Style) (text.Line, text.Report, error) {
 	dir := text.DirectionAuto
 	if st.RTL {
 		dir = text.RightToLeft
 	}
-	p, _, err := l.s.fonts.Shape(l.ctx, []text.ParagraphRun{{Text: s, Style: textStyle(st)}}, text.ParagraphOptions{Direction: dir})
+	p, rep, err := l.s.fonts.Shape(l.ctx, []text.ParagraphRun{{Text: s, Style: textStyle(st)}}, text.ParagraphOptions{Direction: dir})
 	if err != nil {
-		return text.Line{}, err
+		return text.Line{}, rep, err
 	}
 	defer p.Release()
 	whole := p.Line(0, p.Len(), false)
 	// A line has no error to return: the budget holds its refusal.
 	if err := l.mem.Err(); err != nil {
-		return text.Line{}, err
+		return text.Line{}, rep, err
 	}
 	line := text.Line{Width: whole.Width}
 	for _, sp := range whole.Spans {
@@ -195,7 +234,7 @@ func (l *layouter) shapeWhole(s string, st *Style) (text.Line, error) {
 			line.Runs = append(line.Runs, sp.Text)
 		}
 	}
-	return line, nil
+	return line, rep, nil
 }
 
 // releaseRuns gives back what the text stack charged for the runs of lines,

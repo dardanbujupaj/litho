@@ -3,6 +3,7 @@ package formula
 import (
 	"context"
 	"strings"
+	"unicode"
 
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/treewalk"
@@ -200,8 +201,7 @@ func AltTextJoining(root *Element, join func(prev, next *Element) bool) string {
 			prev = e
 		default:
 			prev = nil
-			kids, _ := inFlow(e)
-			s.Push(kids...)
+			s.Push(inFlow(e)...)
 			s.Push(nil)
 		}
 		return true
@@ -211,7 +211,12 @@ func AltTextJoining(root *Element, join func(prev, next *Element) bool) string {
 
 // collapseSpace returns s with each run of white space one space, none at its
 // ends.
-func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+func collapseSpace(s string) string {
+	if strings.IndexFunc(s, unicode.IsSpace) < 0 {
+		return s
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
 
 // isToken reports the token elements, whose content is text (MathML
 // Core, 3.2).

@@ -2,11 +2,13 @@ package formula
 
 import (
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -93,5 +95,33 @@ func TestToken_LongTextDrawnWhole(t *testing.T) {
 				t.Errorf("holds %d bytes, want %d", held, want)
 			}
 		})
+	}
+}
+
+// TestShape_AWordShapedWholeIsItsLine draws a word shaped whole as the line the
+// text stack lays it out on: the same glyphs of the same faces at the same
+// places.
+func TestShape_AWordShapedWholeIsItsLine(t *testing.T) {
+	s := dejavu(t)
+	l := newLayouter(t.Context(), s)
+	words := []string{"sin", "fi", "f(x)", "1,234.5", "∑", "𝑥", "≠", "x\u0338", "אב", "a∘ב", "Ա", "\U0001d538𝑥"}
+	for r := '!'; r <= '~'; r++ {
+		words = append(words, string(r), string(r)+"A"+string(r))
+	}
+	for _, family := range []string{"DejaVu Math TeX Gyre", "DejaVu Serif"} {
+		st := mathStyle(family, 10.3)
+		for _, w := range words {
+			lines, _, err := s.fonts.Layout(t.Context(), []text.Run{{Text: w, Style: textStyle(&st)}}, maxLineWidth, text.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, _, err := l.shapeWhole(w, &st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(lines) != 1 || lines[0].Width != whole.Width || !reflect.DeepEqual(lines[0].Runs, whole.Runs) {
+				t.Errorf("%q in %s: %g wide in %d runs whole, %g in %d by lines", w, family, whole.Width, len(whole.Runs), lines[0].Width, len(lines[0].Runs))
+			}
+		}
 	}
 }

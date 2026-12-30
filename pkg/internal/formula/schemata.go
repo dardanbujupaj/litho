@@ -45,16 +45,16 @@ func (l *layouter) nonPercent(e *Element, name string, st *Style) float64 {
 // or a stack when the line thickness is zero. Without two in-flow
 // children it is laid out as an mrow.
 func (l *layouter) mfrac(e *Element, st *Style, c lctx, depth int) *box {
-	kids, index := inFlow(e)
+	kids := inFlow(e)
 	if len(kids) != 2 {
-		return l.rowOf(e, kids, index, st, c, depth)
+		return l.rowOf(e, kids, st, c, depth)
 	}
 	nc := c
 	if !c.stretch {
 		nc = lctx{form: c.form}
 	}
-	num := l.child(e, kids[0], index[0], st, nc, depth)
-	den := l.child(e, kids[1], index[1], st, lctx{}, depth)
+	num := l.child(e, kids[0], 0, st, nc, depth)
+	den := l.child(e, kids[1], 1, st, lctx{}, depth)
 	f := l.faceOf(st)
 	size := st.Size
 	thickness := f.constant(mt.FractionRuleThickness, size)
@@ -178,12 +178,12 @@ func (l *layouter) msqrt(e *Element, st *Style, c lctx, depth int) *box {
 // line-ascent in the other. The base follows the index and the kern
 // after it, as the inline size 3.3.3.3 gives counts that kern.
 func (l *layouter) mroot(e *Element, st *Style, c lctx, depth int) *box {
-	kids, index := inFlow(e)
+	kids := inFlow(e)
 	if len(kids) != 2 {
-		return l.rowOf(e, kids, index, st, c, depth)
+		return l.rowOf(e, kids, st, c, depth)
 	}
-	base := l.child(e, kids[0], index[0], st, lctx{}, depth)
-	idx := l.child(e, kids[1], index[1], st, lctx{}, depth)
+	base := l.child(e, kids[0], 0, st, lctx{}, depth)
+	idx := l.child(e, kids[1], 1, st, lctx{}, depth)
 	rb := l.sqrtBox(base, st)
 	f := l.faceOf(st)
 	before := max(0, f.constant(mt.RadicalKernBeforeDegree, st.Size))

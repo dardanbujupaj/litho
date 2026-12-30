@@ -58,16 +58,16 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 		held += n
 		return true
 	}
-	kids, index := inFlow(e)
+	kids := inFlow(e)
 	for ri, r := range kids {
 		if !l.admit(depth + 1) {
 			break
 		}
-		rst := l.childStyle(r, e, index[ri], st)
-		rowKids, rowIndex := []*Element{r}, []int{index[ri]}
+		rst := l.childStyle(r, e, ri, st)
+		rowKids, first := []*Element{r}, ri
 		parent, pst := e, st
 		if r.Name == "mtr" {
-			rowKids, rowIndex = inFlow(r)
+			rowKids, first = inFlow(r), 0
 			parent, pst = r, rst
 		}
 		col := 0
@@ -76,7 +76,7 @@ func (l *layouter) mtable(e *Element, st *Style, depth int) *box {
 				break
 			}
 			col = taken.free(int32(ri), col) //nolint:gosec // fits int32: the elements in memory are far fewer
-			cst := l.childStyle(ce, parent, rowIndex[ci], pst)
+			cst := l.childStyle(ce, parent, first+ci, pst)
 			cell := tableCell{st: cst, row: ri, col: col, rowSpan: 1, colSpan: 1, mtd: ce.Name == "mtd"}
 			if cell.mtd {
 				cell.colSpan = spanAttr(ce, "columnspan", 1, maxColSpan)

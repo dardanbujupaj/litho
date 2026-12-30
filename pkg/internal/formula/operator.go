@@ -77,8 +77,8 @@ func (l *layouter) readOperator(op *Element, f form) dictionaryOperator {
 			*b.v = false
 		}
 	}
-	if rs := []rune(content); len(rs) == 1 {
-		o.inline = stretchesInline(rs[0])
+	if r, ok := oneRune(content); ok {
+		o.inline = stretchesInline(r)
 	}
 	return dictionaryOperator{operator: o, defaults: d}
 }
@@ -109,8 +109,8 @@ func (l *layouter) space(op *Element, name string, em float64, st *Style) float6
 func (l *layouter) mo(e *Element, st *Style, c lctx) *box {
 	op := l.operatorOf(e, c.form, st)
 	var b *box
-	if rs := []rune(strings.TrimSpace(e.Text)); len(rs) == 1 {
-		b = l.moGlyph(e, rs[0], &op, st, c)
+	if r, ok := oneRune(strings.TrimSpace(e.Text)); ok {
+		b = l.moGlyph(e, r, &op, st, c)
 	}
 	if b == nil {
 		b = l.token(e, st)
