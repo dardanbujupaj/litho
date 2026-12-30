@@ -109,9 +109,8 @@ func parseFontScheme(e *Element) FontScheme {
 // SchemeColor returns the colour a colour container element holds (a
 // scheme entry such as a:dk1, or a fill's colour choice): its a:srgbClr,
 // a:sysClr's system colour, a:hslClr, a:scrgbClr, a:schemeClr resolved in
-// theme, or a:prstClr of black, white, red, green, blue or yellow, with its
-// colour transforms applied as [DrawingColorChoice] applies them (ECMA-376
-// Part 1, 20.1.2.3). The first child that names a colour wins; false when
+// theme, or a:prstClr's preset ([PresetColor]), with its colour transforms
+// applied as [DrawingColorChoice] applies them (ECMA-376 Part 1, 20.1.2.3). The first child that names a colour wins; false when
 // none does or e is nil. A nil theme resolves no schemeClr.
 //
 // # Corpus evidence
@@ -139,7 +138,7 @@ func SchemeColor(e *Element, theme *Theme) (css.Color, bool) {
 				col, ok = theme.Color(attrOr(c, "val"))
 			}
 		case c.Is(NSA, "prstClr"):
-			col, ok = presetColor(attrOr(c, "val"))
+			col, ok = PresetColor(attrOr(c, "val"))
 		}
 		if ok {
 			return wholeLevels(transformColor(col, c)), true
@@ -149,7 +148,8 @@ func SchemeColor(e *Element, theme *Theme) (css.Color, bool) {
 }
 
 // presetColor returns the few preset colours (ECMA-376 Part 1,
-// 20.1.10.47) documents use for shapes.
+// 20.1.10.47) most documents use, without the cost of a CSS colour's parse:
+// [PresetColor] reads the others.
 func presetColor(name string) (css.Color, bool) {
 	switch name {
 	case "black":

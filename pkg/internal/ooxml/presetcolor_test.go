@@ -18,3 +18,16 @@ func TestPresetColorSpelledOut(t *testing.T) {
 		}
 	}
 }
+
+// TestSchemeColorOfEveryPreset resolves preset colours in a colour container,
+// as a gradient stop or a theme entry holds them.
+func TestSchemeColorOfEveryPreset(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"red", "orange", "dkSlateGray", "mediumPurple"} {
+		want, _ := PresetColor(name)
+		got, ok := SchemeColor(mustParse(t, `<a:gs xmlns:a="`+NSA+`"><a:prstClr val="`+name+`"/></a:gs>`), nil)
+		if !ok || got != want {
+			t.Errorf("%s = %v, %v; want %v", name, got, ok, want)
+		}
+	}
+}
