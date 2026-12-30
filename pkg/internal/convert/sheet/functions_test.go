@@ -771,6 +771,15 @@ func TestFunctions_Signs(t *testing.T) {
 	}
 }
 
+// TestFunctions_TextsThatAreNoNumbers keeps from arithmetic the texts Go alone
+// reads as numbers.
+func TestFunctions_TextsThatAreNoNumbers(t *testing.T) {
+	doc := functionsDoc(`"nan"+1`, `"inf"+1`, `"-Infinity"+1`, `"0x1p4"+1`, `" 1.5e1 "+1`)
+	if got, want := computedFunctions(t, doc), []string{"#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "16"}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+}
+
 // TestFunctions_NoFiniteCell reads a cell whose number is not one as an error,
 // which the functions that sort, count and convert numbers pass on.
 func TestFunctions_NoFiniteCell(t *testing.T) {

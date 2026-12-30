@@ -82,7 +82,8 @@ func readCriterion(v Value, excel bool) (criterion, bool) {
 	return c, true
 }
 
-// typedNumber returns the number the text s types, in decimal digits.
+// typedNumber returns the number the text s types, in decimal digits: the
+// names of infinity and of what is no number stay texts.
 func typedNumber(s string) (float64, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" || strings.Trim(s, "0123456789+-.eE") != "" || !strings.ContainsAny(s, "0123456789") {

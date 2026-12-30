@@ -1926,7 +1926,7 @@ func number(v Value) (float64, *Value) {
 	case Empty:
 		return 0, nil
 	case Text:
-		if n, err := strconv.ParseFloat(strings.TrimSpace(v.Text), 64); err == nil {
+		if n, ok := typedNumber(v.Text); ok {
 			return n, nil
 		}
 		return 0, &Value{Kind: Error, Text: errValue}
