@@ -302,11 +302,11 @@ func (r *reader) tableCell(c *odf.Element, tmpl string, pc *pageCtx) slides.Tabl
 	ss := &shapeStyle{scope: pc.scope, graphic: p, text: r.styleLayers(pc.scope, odf.FamilyGraphic, "")}
 	if tmpl != "" {
 		for _, st := range r.styles.Chain(odf.ScopeStyles, odf.FamilyCell, tmpl) {
-			ss.text = append(ss.text, layerOf(st))
+			ss.text = append(ss.text, r.layerOf(st))
 		}
 	}
 	for _, st := range r.styles.Chain(pc.scope, odf.FamilyCell, c.A(odf.NSTable, "style-name")) {
-		ss.text = append(ss.text, layerOf(st))
+		ss.text = append(ss.text, r.layerOf(st))
 	}
 	if hasParagraphs(c) {
 		out.Text = r.textBody(c, ss, pc)

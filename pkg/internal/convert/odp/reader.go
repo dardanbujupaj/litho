@@ -81,6 +81,11 @@ type reader struct {
 	// masters holds the shapes of the master pages read so far
 	// ([reader.masterShapes]).
 	masters map[masterKey][]*slides.Shape
+	// styleProps holds the properties of the styles read so far
+	// ([reader.layerOf]), and base those of the default one
+	// ([reader.baseLayer]).
+	styleProps map[*odf.Style]layer
+	base       *layer
 	// tabs holds the positions each style:tab-stops read lists.
 	tabs map[*odf.Element][]float64
 	// dashes holds the dash arrays made so far ([reader.dashArray]).
