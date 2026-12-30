@@ -194,8 +194,9 @@ func (d *Decoder) UndecodableFilters(ctx context.Context, stream ast.PdfStream) 
 // Damaged or Salvaged. It decodes the chain up to its first image codec,
 // DCTDecode, JPXDecode or JBIG2Decode, or its first filter a plugin claims,
 // and no further: decoding one would cost the call the image's decoding, so an
-// image that lacks part of its data is found only by decoding it. A filter that fails or that litho cannot decode ends the walk, and
-// the filters before it are listed.
+// image that lacks part of its data is found only by decoding it. A filter that
+// fails or that litho cannot decode ends the walk, and the filters before it
+// are listed.
 //
 // The error is only ever the context's.
 func (d *Decoder) SalvagedFilters(ctx context.Context, stream ast.PdfStream) ([]ast.PdfName, error) {
