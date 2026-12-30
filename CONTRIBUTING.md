@@ -145,6 +145,18 @@ litho works inside one envelope, `models.Limits`, and takes the cheapest path th
 - **Some limits have a ceiling.** A cap that protects the process, such as a nesting depth or a decompression size, can be raised only as far as the process stays safe. Its godoc gives the ceiling and the reason. See [Untrusted input](#untrusted-input).
 - **Measure it.** A fallback comes with a test that lowers its limit through the public API, and with the budget peak before and after (`make corpus-cost`).
 
+### Micro-optimizations
+
+Work on the cost as a whole first (see [Cost and fallbacks](#cost-and-fallbacks)): no faster loop makes up for work done twice. Then look at the code that runs per byte, glyph, cell or object. Its callers tell you which code that is; the rest is not worth an edit.
+
+- **What is worth it.** Allocations in a hot loop, a buffer that grows where its size is known, conversions between `string` and `[]byte`, work a loop repeats and could carry, a map where a `switch` or an array does, a closure or an interface that escapes, a scan that can stop early.
+- **Benchmark before and after**, on realistic input: `go test -run '^$' -bench <name> -benchmem -count 6`. Allocations and bytes are exact, times are not: claim a time only when before and after don't overlap over alternating runs. Keep an edit that saves allocations, or at least 5% of the time of a hot path. Undo the others.
+- **Nothing else changes.** Same bytes out, same errors, same verdicts, same charge to the memory budget, since the charge decides the path a document takes. Every bound, overflow check and context check stays.
+- **Floating point keeps its order.** Another order or grouping of the same operations rounds differently. The `float64(a * b)` around a product keeps arm64 from fusing it with a sum: keep it, and write new products the same way. `TestPackages_FuseNoMultiplyAdd` enforces it.
+- **Hold no more memory.** A small slice of a large buffer keeps all of it alive. A new cache has a byte limit, is charged to the budget and says when it is released.
+- **Never copy code to make it faster** (see [Shared logic](#shared-logic)). When a call per item costs too much, the function that owns the logic takes a whole row or slice, and every caller uses it.
+- **It stays as easy to read.** `unsafe` measures sizes for the memory budget (`unsafe.Sizeof`); it never makes code faster. A trick needs a gain that pays for it and a comment that says why it is there.
+
 ### Panics and goroutines
 
 - Internal code never panics and never calls `recover()`. Every exported `pkg/pdf` entry point that processes document bytes installs a top-level `recover()` that logs the panic at Error and returns a wrapped sentinel.
@@ -245,6 +257,7 @@ Stage specific files. Never `git add -A` or `git add .`.
 - [ ] I/O and recursive functions take and check `context.Context`.
 - [ ] Concurrency contract documented and honored under `-race`.
 - [ ] No eager materialization of binary resources.
+- [ ] An optimization has its benchmark, before and after, in the pull request, and changes no output.
 - [ ] File-derived sizes bounded before allocation; caps are named consts; new byte decoders have a fuzz target.
 - [ ] Verdicts, accept/reject decisions and hardcoded tables cite their clause.
 - [ ] `make fmt && make lint && make lint-unparam && make prettify && make lint-prettier` pass with zero warnings.
