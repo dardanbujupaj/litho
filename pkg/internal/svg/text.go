@@ -65,8 +65,14 @@ func (r *renderer) text(n *html.Node, st *style, s sink) {
 		return
 	}
 	pieces := r.textPieces(n, st)
-	if st.clipPath != "" || st.grouped() {
-		box := r.textBBox(pieces, identity)
+	grouped := st.clipPath != "" || st.grouped()
+	// The box of the whole element is the one the paint servers of its
+	// tspans resolve in too (SVG 1.1, 7.11).
+	var box bbox
+	if grouped || slices.ContainsFunc(pieces, func(p *piece) bool { return p.st.fill.kind == paintURL || p.st.stroke.kind == paintURL }) {
+		box = r.textBBox(pieces, identity)
+	}
+	if grouped {
 		inner, done := r.open(s, n, st, &box)
 		defer done()
 		s = inner
@@ -77,7 +83,7 @@ func (r *renderer) text(n *html.Node, st *style, s sink) {
 		return
 	}
 	for _, p := range pieces {
-		r.drawPiece(p, s)
+		r.drawPiece(p, box, s)
 	}
 }
 
@@ -500,15 +506,13 @@ func (r *renderer) shapePiece(p *piece) {
 // 1.1, 10.10), each run stroked first under a paint-order that asks for
 // it (SVG 2, 13.8). A stroke of the fill's colour and opacity, solid, strokes
 // the glyph runs themselves, which keeps the text one object; any other
-// stroke, a gradient's included, strokes the glyphs' outlines as paths.
-func (r *renderer) drawPiece(p *piece, s sink) {
+// stroke, a gradient's included, strokes the glyphs' outlines as paths. box
+// is the bounding box of the text element, read for a paint server alone.
+func (r *renderer) drawPiece(p *piece, box bbox, s sink) {
 	st := p.st
 	if !st.visible || len(p.runs) == 0 {
 		return
 	}
-	box := bbox{}
-	box.add(typeset.Point{X: p.x, Y: p.y - st.fontSize})
-	box.add(typeset.Point{X: p.x + p.width, Y: p.y + float64(st.fontSize/4)})
 	fill, ok := r.flatPaint(st.fill, st, box, "text fill")
 	if st.fill.kind == paintNone {
 		ok = false
