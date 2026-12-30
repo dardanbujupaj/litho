@@ -467,7 +467,7 @@ func (d *Decoder) newStreamReader(ctx context.Context, stream ast.PdfStream, str
 			if err != nil {
 				return nil, err
 			}
-			t := &tolerantReader{r: r, c: r, filter: filters[0], limit: lim.MaxStreamBytes, tolerate: func(error) bool { return true }}
+			t := &tolerantReader{r: r, c: r, filter: filters[0], limit: lim.MaxStreamBytes}
 			if !framed {
 				t.endDefect = func() error { return errZlibHeaderDamaged }
 			}
@@ -485,10 +485,9 @@ func (d *Decoder) newStreamReader(ctx context.Context, stream ast.PdfStream, str
 			}
 			lr := newLZWReader(bytes.NewReader(raw), earlyChange)
 			return &tolerantReader{
-				r:        lr,
-				filter:   filters[0],
-				limit:    lim.MaxStreamBytes,
-				tolerate: func(err error) bool { return err == io.ErrUnexpectedEOF },
+				r:      lr,
+				filter: filters[0],
+				limit:  lim.MaxStreamBytes,
 				endDefect: func() error {
 					if lr.eod {
 						return nil
@@ -502,10 +501,9 @@ func (d *Decoder) newStreamReader(ctx context.Context, stream ast.PdfStream, str
 				return nil, err
 			}
 			return &tolerantReader{
-				r:        brotli.NewReader(bytes.NewReader(raw)),
-				filter:   filters[0],
-				limit:    lim.MaxStreamBytes,
-				tolerate: func(error) bool { return false },
+				r:      brotli.NewReader(bytes.NewReader(raw)),
+				filter: filters[0],
+				limit:  lim.MaxStreamBytes,
 			}, nil
 		}
 	}

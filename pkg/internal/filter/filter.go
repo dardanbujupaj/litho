@@ -797,20 +797,18 @@ func openFlate(data []byte) (rc io.ReadCloser, framed bool, err error) {
 }
 
 // tolerantReader ends a stream where its decoder fails, once the decoder has
-// produced data, if tolerate accepts the error: the tolerance
-// decodeFlateDecode and decodeLZW apply to a whole buffer, applied to the
-// streaming path. Without it the same stream would decode through
-// DecodeStream and fail through NewStreamReader, which every image decode
-// takes: an image whose FlateDecode data stops short, or ends in a wrong
-// checksum, would fail, with "unexpected EOF" or a checksum error, where
-// PDF.js paints it.
+// produced data: the tolerance decodeFlateDecode, decodeLZW and decodeBrotli
+// apply to a whole buffer, applied to the streaming path. Without it the same
+// stream would decode through DecodeStream and fail through NewStreamReader,
+// which every image decode takes: an image whose FlateDecode data stops short,
+// or ends in a wrong checksum, would fail, with "unexpected EOF" or a checksum
+// error, where PDF.js paints it.
 //
 // The reader records what it forgave, as the chain records a damaged or
 // salvaged filter in its [DecodeReport]: see [tolerantReader.Salvage].
 type tolerantReader struct {
-	r        io.Reader
-	c        io.Closer
-	tolerate func(error) bool
+	r io.Reader
+	c io.Closer
 	// endDefect, when set, returns the defect of data the decoder read to its
 	// end without an error, or nil when its end is sound. It runs once the
 	// decoder produced data.
@@ -819,16 +817,16 @@ type tolerantReader struct {
 	filter ast.PdfName
 	// limit bounds the decoded bytes the reader hands on, the stream budget
 	// (models.Limits.MaxStreamBytes). Past it, Read fails with
-	// [ErrDecompressionBomb], which no tolerate forgives. Zero sets no bound.
+	// [ErrDecompressionBomb], which is not forgiven. Zero sets no bound.
 	limit    int64
 	read     int64
 	produced bool
 	salvage  error
 }
 
-// Read reads the next decoded bytes. Once the decoder has produced data, an
-// error tolerate accepts ends the stream with io.EOF and is recorded as its
-// salvage. Past a non-zero limit, Read fails with [ErrDecompressionBomb].
+// Read reads the next decoded bytes. Once the decoder has produced data, its
+// error ends the stream with io.EOF and is recorded as its salvage. Past a
+// non-zero limit, Read fails with [ErrDecompressionBomb].
 func (t *tolerantReader) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
 	if n > 0 {
@@ -846,7 +844,7 @@ func (t *tolerantReader) Read(p []byte) (int, error) {
 			t.note(defect)
 		}
 	}
-	if err != nil && err != io.EOF && t.produced && t.tolerate(err) {
+	if err != nil && err != io.EOF && t.produced {
 		t.note(err)
 		return n, io.EOF
 	}
@@ -860,7 +858,7 @@ func (t *tolerantReader) Close() error {
 		return nil
 	}
 	if err := t.c.Close(); err != nil {
-		if !t.produced || !t.tolerate(err) {
+		if !t.produced {
 			return err
 		}
 		t.note(err)
