@@ -1382,7 +1382,8 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 	// lays its tabs out the Office way.
 	// The default stops count from the margin too (17.15.1.25).
 	st.TabOrigin = -left
-	stops := make([]css.TabStop, 0, len(pp.tabs)+1)
+	hanging := pp.firstLine != nil && *pp.firstLine < 0
+	stops := make([]css.TabStop, 0, len(pp.tabs)+boolInt(hanging))
 	first := 0.0
 	if pp.firstLine != nil {
 		first = min(first, *pp.firstLine)
@@ -1395,7 +1396,7 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 		}
 		stops = append(stops, s)
 	}
-	if pp.firstLine != nil && *pp.firstLine < 0 {
+	if hanging {
 		stops = append(stops, css.TabStop{Indent: len(pp.tabs) > 0})
 	}
 	stops, err := d.tabStops.Sort(d.mem, stops)
@@ -2296,14 +2297,22 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 	flush := func() {
 		flushAs(func(tn *layout.Node) { office.SymbolNode(tn, d.fonts, symbolfont.RuleWord, d.symbols) })
 	}
-	emit := func() {
+	// place adds what the run shows so far to the line; emit goes on with a
+	// box of its own for the rest.
+	place := func() bool {
 		flush()
-		if len(el.Children) > 0 {
-			if charStyle != "" {
-				d.recordRunRef(s, el, charStyle, sink)
-			}
-			sink.markRun(el, props, ps)
-			sink.add(el)
+		if len(el.Children) == 0 {
+			return false
+		}
+		if charStyle != "" {
+			d.recordRunRef(s, el, charStyle, sink)
+		}
+		sink.markRun(el, props, ps)
+		sink.add(el)
+		return true
+	}
+	emit := func() {
+		if place() {
 			el = &layout.Node{Kind: layout.Element, Style: st}
 		}
 	}
@@ -2508,7 +2517,7 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 		flush()
 		st = spread
 	}
-	emit()
+	place()
 }
 
 // runPropsOf returns the properties of the run r in a paragraph of the
