@@ -39,21 +39,22 @@ func (w *sheetReader) tables(parts *ooxml.Element) error {
 			continue
 		}
 		id, _ := tp.AttrNS(ooxml.NSR, "id")
-		rel, ok := r.pkg.RelationshipByID(w.r.ctx, w.part, id)
-		if !ok || rel.External || rel.Type != relTable || read[rel.Target] || !r.pkg.Has(rel.Target) {
+		part := r.partOf(w.part, id, relTable, fmt.Sprintf("a table of sheet %q whose part is missing is left out: its cells print without its style", warn.Shown(w.sh.Name)))
+		if part == "" || read[part] {
 			continue
 		}
-		read[rel.Target] = true
-		root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+		read[part] = true
+		root, err := r.pkg.ParseXML(r.ctx, part, understood)
 		if err != nil {
 			if isMalformed(err) {
-				r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("table %s does not parse: %v", warn.Shown(rel.Target), err))
+				r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("table %s does not parse: %v", warn.Shown(part), err))
 				continue
 			}
 			return err
 		}
 		rg, ok := rangeRef(attr(root, "ref"))
 		if !ok {
+			r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("table %s names no range of cells", warn.Shown(part)))
 			continue
 		}
 		w.filter(root.Child(nsMain, "autoFilter"))

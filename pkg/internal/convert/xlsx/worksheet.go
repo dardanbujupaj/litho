@@ -1035,11 +1035,11 @@ func (r *reader) chartsheet(name string, sh *sheet.Sheet) error {
 		}
 		return err
 	}
-	w := &sheetReader{r: r, part: name, sh: sh, rowAt: map[int]int{}}
+	w := &sheetReader{r: r, part: name, sh: sh, rowAt: map[int]int{}, printed: true}
 	r.defaultSetup(sh)
 	w.pageSetup(root)
 	if hf := root.Child(nsMain, "headerFooter"); hf != nil {
-		sh.HeaderFooter = r.headerFooter(hf, true, nil)
+		sh.HeaderFooter = r.headerFooter(hf, true, w.headerPictures(root))
 	}
 	if d := root.Child(nsMain, "drawing"); d != nil {
 		id, _ := d.AttrNS(ooxml.NSR, "id")

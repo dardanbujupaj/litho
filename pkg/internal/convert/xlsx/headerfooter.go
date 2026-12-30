@@ -97,11 +97,11 @@ func (w *sheetReader) headerPictures(root *ooxml.Element) map[string]*sheet.Head
 		return nil
 	}
 	id, _ := d.AttrNS(ooxml.NSR, "id")
-	rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id)
-	if !ok || rel.External || rel.Type != relVMLDrawing || !r.pkg.Has(rel.Target) {
+	part := r.partOf(w.part, id, relVMLDrawing, fmt.Sprintf("the header drawing of sheet %q is left out: its part is missing", warn.Shown(w.sh.Name)))
+	if part == "" {
 		return nil
 	}
-	vml, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+	vml, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
 		if !r.stop(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the header drawing of sheet %q does not parse: %v", warn.Shown(w.sh.Name), err))
@@ -127,7 +127,7 @@ func (w *sheetReader) headerPictures(root *ooxml.Element) map[string]*sheet.Head
 		if !okW || !okH || !numeric.Positive(wPt) || !numeric.Positive(hPt) {
 			continue
 		}
-		pic := r.loadPicture(rel.Target, relID)
+		pic := r.loadPicture(part, relID)
 		if pic == nil {
 			continue
 		}

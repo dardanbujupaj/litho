@@ -277,17 +277,21 @@ func (r *reader) rangeValues(ref string) []chart.Value {
 // controls of the legacy VML drawing are read by [sheetReader.controls].
 func (w *sheetReader) drawing(id string) error {
 	r := w.r
-	rel, ok := r.pkg.RelationshipByID(w.r.ctx, w.part, id)
-	if !ok || rel.External || rel.Type != relDrawing || !r.pkg.Has(rel.Target) {
+	part := r.partOf(w.part, id, relDrawing, fmt.Sprintf("the drawings of sheet %q are left out: their part is missing", warn.Shown(w.sh.Name)))
+	if part == "" {
 		return nil
 	}
-	root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
 		if isMalformed(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the drawings of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
 			return nil
 		}
 		return err
+	}
+	if !root.Is(nsXDR, "wsDr") {
+		r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the drawings of sheet %q are left out: their part holds none", warn.Shown(w.sh.Name)))
+		return nil
 	}
 	for _, a := range root.Kids() {
 		var d sheet.Drawing
@@ -312,7 +316,7 @@ func (w *sheetReader) drawing(id string) error {
 		if !printsWithSheet(a) {
 			continue
 		}
-		if w.content(rel.Target, a, &d) {
+		if w.content(part, a, &d) {
 			w.sh.Drawings = append(w.sh.Drawings, d)
 		}
 	}
@@ -353,7 +357,7 @@ func (w *sheetReader) drawingLink(part string, nv *ooxml.Element) string {
 	if !ok {
 		return ""
 	}
-	rel, ok := w.r.pkg.RelationshipByID(w.r.ctx, part, id)
+	rel, ok := w.r.relationship(part, id)
 	switch {
 	case !ok:
 		return ""
@@ -470,16 +474,16 @@ func (w *sheetReader) chartFrame(part string, data *ooxml.Element, name string) 
 		ns = ooxml.NSChartEx
 	}
 	id, _ := data.Child(ns, "chart").AttrNS(ooxml.NSR, "id")
-	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
-	if !ok || rel.External || !r.pkg.Has(rel.Target) {
+	target := r.partOf(part, id, "", "a chart whose part is missing is left out")
+	if target == "" {
 		return nil, ""
 	}
 	if ns == nsC {
-		return r.chartShapes(rel.Target)
+		return r.chartShapes(target)
 	}
 	// An Office 2016 chart (MS-ODRAWXML, 2.24.3 cx:chart): Excel caches no
 	// data for it, so the chart reads its ranges through the workbook.
-	c, err := ooxml.ParseChartEx(r.ctx, r.pkg, rel.Target, nil)
+	c, err := ooxml.ParseChartEx(r.ctx, r.pkg, target, nil)
 	if err != nil {
 		if !r.stop(err) {
 			r.warn(warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("the Office 2016 chart %q is left out: %v", warn.Shown(name), err))
@@ -1117,11 +1121,13 @@ func transform(box typeset.Rect, rot float64, flipH, flipV bool) (typeset.Matrix
 // loadPicture decodes the picture the relationship id of part names, once
 // per target, nil with a warning when it cannot be drawn.
 func (r *reader) loadPicture(part, id string) *layout.Picture {
-	rel, ok := r.pkg.RelationshipByID(r.ctx, part, id)
-	if !ok || rel.External {
-		if ok {
-			r.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
-		}
+	rel, ok := r.relationship(part, id)
+	switch {
+	case !ok:
+		r.warn(warn.PictureMissing, warn.Omitted, "a picture whose part is missing is left out")
+		return nil
+	case rel.External:
+		r.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
 		return nil
 	}
 	if pic, ok := r.pictures[rel.Target]; ok {

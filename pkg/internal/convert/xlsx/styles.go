@@ -161,7 +161,7 @@ func (r *reader) readStyles(main string) error {
 		s.palette[i] = rgb(v)
 	}
 	r.styles = s
-	name := r.pkg.RelatedPart(r.ctx, main, relStyles)
+	name := r.related(main, relStyles, "the styles part", warn.Approximated, "its styles are left out")
 	if name == "" {
 		return nil
 	}

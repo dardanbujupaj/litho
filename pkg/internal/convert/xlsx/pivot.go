@@ -24,6 +24,10 @@ const (
 // not spec-mandated: each costs a row of a sheet no page shows.
 const maxPivotRecords = 1 << 18
 
+// pivotRecordsPerCheck is how many records of a pivot cache are read between
+// two looks at the context.
+const pivotRecordsPerCheck = 1 << 12
+
 // pendingPivot is a pivot table read, whose source names a sheet, a
 // defined name or a table that is resolved once every sheet is read.
 type pendingPivot struct {
@@ -58,8 +62,9 @@ type pivotCache struct {
 	records string
 	dummy   int
 	rows    int
-	// saved says the cache holds more records than maxPivotRecords.
-	saved bool
+	// saved says the cache holds more records than maxPivotRecords, unread
+	// that they do not parse.
+	saved, unread bool
 }
 
 // pivotCacheParts reads the workbook's pivotCaches (18.2.22): the part of
@@ -71,8 +76,9 @@ func (r *reader) pivotCacheParts(main string, root *ooxml.Element) map[int]strin
 			continue
 		}
 		id, _ := c.AttrNS(ooxml.NSR, "id")
-		rel, ok := r.pkg.RelationshipByID(r.ctx, main, id)
+		rel, ok := r.relationship(main, id)
 		if !ok || rel.External || !r.pkg.Has(rel.Target) {
+			// The pivot tables over it say it is missing.
 			continue
 		}
 		out[intAttr(c, "cacheId", -1)] = rel.Target
@@ -88,10 +94,14 @@ func (r *reader) pivotCacheParts(main string, root *ooxml.Element) map[int]strin
 // saved for it.
 func (w *sheetReader) pivotTables() error {
 	r := w.r
-	// A worksheet without relationships relates to no pivot table.
-	rels, _ := r.pkg.Relationships(w.r.ctx, w.part)
-	for _, rel := range rels {
-		if rel.Type != relPivotTable || rel.External || !r.pkg.Has(rel.Target) {
+	read := map[string]bool{}
+	for _, rel := range r.relationships(w.part) {
+		if rel.Type != relPivotTable || rel.External || read[rel.Target] {
+			continue
+		}
+		read[rel.Target] = true
+		if !r.pkg.Has(rel.Target) {
+			r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("pivot table %s is missing: its cells print without its style", warn.Shown(rel.Target)))
 			continue
 		}
 		root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
@@ -103,6 +113,7 @@ func (w *sheetReader) pivotTables() error {
 			return err
 		}
 		if !root.Is(nsMain, "pivotTableDefinition") {
+			r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("pivot table %s holds no pivot table definition", warn.Shown(rel.Target)))
 			continue
 		}
 		if w.printed {
@@ -110,7 +121,8 @@ func (w *sheetReader) pivotTables() error {
 		}
 		cachePart := r.pivotCaches[intAttr(root, "cacheId", -1)]
 		if cachePart == "" {
-			cachePart = r.pkg.RelatedPart(w.r.ctx, rel.Target, relPivotCache)
+			r.relationships(rel.Target)
+			cachePart = r.pkg.RelatedPart(r.ctx, rel.Target, relPivotCache)
 		}
 		cache, err := r.pivotCache(cachePart)
 		if err != nil {
@@ -123,13 +135,14 @@ func (w *sheetReader) pivotTables() error {
 	return nil
 }
 
-// pivotCache reads the cache definition part name, nil when it does not
-// parse.
+// pivotCache reads the cache definition part name, nil with a warning when it
+// is missing or does not parse.
 func (r *reader) pivotCache(name string) (*pivotCache, error) {
 	if c, ok := r.caches[name]; ok {
 		return c, nil
 	}
 	if name == "" || !r.pkg.Has(name) {
+		r.warn(warn.PartMalformed, warn.Approximated, "a pivot table whose cache is missing prints its output as the file saved it")
 		return nil, nil
 	}
 	root, err := r.pkg.ParseXML(r.ctx, name, understood)
@@ -141,6 +154,7 @@ func (r *reader) pivotCache(name string) (*pivotCache, error) {
 		}
 		return nil, err
 	}
+	r.relationships(name)
 	c := &pivotCache{records: r.pkg.RelatedPart(r.ctx, name, relPivotRecords), dummy: -1}
 	if src := root.Child(nsMain, "cacheSource"); src != nil {
 		c.worksheet = attr(src, "type") == "worksheet"
@@ -268,6 +282,8 @@ func (w *sheetReader) pivotTable(root *ooxml.Element, cache *pivotCache) (pendin
 		}
 	}
 	unsupported := ""
+	// read holds the fields read, whose items several axes may name.
+	read := map[int]*sheet.PivotField{}
 	field := func(x int) (sheet.PivotField, bool) {
 		if x == -2 {
 			return sheet.PivotField{Field: sheet.PivotDataLayout}, true
@@ -276,9 +292,14 @@ func (w *sheetReader) pivotTable(root *ooxml.Element, cache *pivotCache) (pendin
 			unsupported = "a grouped or calculated field"
 			return sheet.PivotField{}, false
 		}
-		pf := pivotField(defs[x], dbIndex[x], cache.fields[x].items)
-		pf.Name = cache.fields[x].name
-		return pf, true
+		pf := read[x]
+		if pf == nil {
+			f := pivotField(defs[x], dbIndex[x], cache.fields[x].items)
+			f.Name = cache.fields[x].name
+			pf = &f
+			read[x] = pf
+		}
+		return *pf, true
 	}
 	for _, axis := range []struct {
 		name string
@@ -293,6 +314,7 @@ func (w *sheetReader) pivotTable(root *ooxml.Element, cache *pivotCache) (pendin
 			}
 		}
 	}
+	selects := map[[2]int]*sheet.Value{}
 	for _, f := range root.Child(nsMain, "pageFields").Kids() {
 		if !f.Is(nsMain, "pageField") {
 			continue
@@ -302,7 +324,13 @@ func (w *sheetReader) pivotTable(root *ooxml.Element, cache *pivotCache) (pendin
 		if !ok || pf.Field == sheet.PivotDataLayout {
 			continue
 		}
-		pf.Selected = pageSelection(defs[x], intAttr(f, "item", -1), cache.fields[x].items)
+		at := [2]int{x, intAttr(f, "item", -1)}
+		selected, ok := selects[at]
+		if !ok {
+			selected = pageSelection(defs[x], at[1], cache.fields[x].items)
+			selects[at] = selected
+		}
+		pf.Selected = selected
 		p.Pages = append(p.Pages, pf)
 	}
 	for _, d := range root.Child(nsMain, "dataFields").Kids() {
@@ -453,7 +481,14 @@ func (r *reader) resolvePivots(doc *sheet.Document) {
 	for _, pp := range r.pivots {
 		idx, rg, ok := r.pivotSource(doc, &pp)
 		if !ok {
-			r.warn(warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("pivot table %q: its source is not a range of the workbook, its output prints as the file saved it", warn.Shown(pp.pivot.Name)))
+			code, why := warn.ContentUnsupported, "its source is not a range of the workbook"
+			switch {
+			case pp.cache.saved:
+				code, why = warn.LimitReached, fmt.Sprintf("its cache holds more than %d records", maxPivotRecords)
+			case pp.cache.unread:
+				code, why = warn.PartMalformed, "the records of its cache do not parse"
+			}
+			r.warn(code, warn.Approximated, fmt.Sprintf("pivot table %q: %s, its output prints as the file saved it", warn.Shown(pp.pivot.Name), why))
 			continue
 		}
 		p := pp.pivot
@@ -532,14 +567,12 @@ func (r *reader) cacheSheet(doc *sheet.Document, pp *pendingPivot) (int, sheet.R
 	if c.dummy >= 0 {
 		return c.dummy, c.dummyRange(), true
 	}
-	if c.records == "" || pp.srcName != "" || pp.srcSheet == "" || len(c.fields) == 0 || c.saved {
+	if c.records == "" || pp.srcName != "" || pp.srcSheet == "" || len(c.fields) == 0 || c.saved || c.unread {
 		return 0, sheet.Range{}, false
 	}
 	root, err := r.pkg.ParseXML(r.ctx, c.records, understood)
 	if err != nil {
-		// Records that do not parse leave the cache sheet out: a pivot
-		// table needs none to print.
-		r.stop(err)
+		c.unread = !r.stop(err)
 		return 0, sheet.Range{}, false
 	}
 	sh := &sheet.Sheet{Name: "DPCache_" + pp.srcSheet, Hidden: true}
@@ -551,7 +584,10 @@ func (r *reader) cacheSheet(doc *sheet.Document, pp *pendingPivot) (int, sheet.R
 		head.Cells = append(head.Cells, sheet.Cell{Column: i, Value: sheet.Value{Kind: sheet.Text, Text: f.name}})
 	}
 	sh.Rows = append(sh.Rows, head)
-	for _, rec := range root.Kids() {
+	for i, rec := range root.Kids() {
+		if i%pivotRecordsPerCheck == 0 && r.stop(r.ctx.Err()) {
+			return 0, sheet.Range{}, false
+		}
 		if len(sh.Rows) > maxPivotRecords {
 			c.saved = true
 			mem.Release(held)

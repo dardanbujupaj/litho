@@ -44,17 +44,15 @@ func (w *sheetReader) notes(root *ooxml.Element) {
 	if !w.printed || (w.sh.Page.Notes == sheet.NotesNone && !r.annotate) {
 		return
 	}
-	part := r.pkg.RelatedPart(r.ctx, w.part, ooxml.RelComments)
+	part := r.related(w.part, ooxml.RelComments, fmt.Sprintf("the comments part of sheet %q", warn.Shown(w.sh.Name)), warn.Omitted, "its notes are left out")
 	if part == "" {
 		return
 	}
 	croot, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
-		if isMalformed(err) {
+		if !r.stop(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the notes of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
-			return
 		}
-		r.stop(err)
 		return
 	}
 	var authors []string
@@ -123,12 +121,15 @@ func noteText(e *ooxml.Element, sb *strings.Builder, depth int) {
 // visibility): the notes a sheet printed as displayed shows.
 func (w *sheetReader) shownNotes(id string) {
 	r := w.r
-	rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id)
-	if !ok || rel.External || rel.Type != relVMLDrawing || !r.pkg.Has(rel.Target) {
+	part := w.legacyDrawing(id)
+	if part == "" {
 		return
 	}
-	root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
+		if !r.stop(err) {
+			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the boxes of the notes of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
+		}
 		return
 	}
 	at := make(map[[2]int]int, len(w.sh.Notes))

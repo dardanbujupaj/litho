@@ -110,11 +110,11 @@ const (
 // [sheetReader.notes] reads it.
 func (w *sheetReader) controls(id string) error {
 	r := w.r
-	rel, ok := r.pkg.RelationshipByID(r.ctx, w.part, id)
-	if !ok || rel.External || rel.Type != relVMLDrawing || !r.pkg.Has(rel.Target) {
+	part := w.legacyDrawing(id)
+	if part == "" {
 		return nil
 	}
-	root, err := r.pkg.ParseXML(r.ctx, rel.Target, understood)
+	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
 		if isMalformed(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the form controls and embedded objects of sheet %q do not parse: %v", warn.Shown(w.sh.Name), err))
@@ -153,7 +153,7 @@ func (w *sheetReader) controls(id string) error {
 			d := sheet.Drawing{From: r.printedAnchor(from), Name: attr(sp, "id")}
 			to = r.printedAnchor(to)
 			d.To = &to
-			if w.object(rel.Target, sp, types[strings.TrimPrefix(attr(sp, "type"), "#")], &d) {
+			if w.object(part, sp, types[strings.TrimPrefix(attr(sp, "type"), "#")], &d) {
 				w.sh.Drawings = append(w.sh.Drawings, d)
 			}
 			continue
@@ -170,6 +170,14 @@ func (w *sheetReader) controls(id string) error {
 		w.sh.Drawings = append(w.sh.Drawings, d)
 	}
 	return nil
+}
+
+// legacyDrawing returns the part of the sheet's legacy VML drawing, which
+// holds its form controls, its embedded objects and the boxes of its notes
+// (ECMA-376 Part 1, 18.3.1.49 legacyDrawing), "" with a warning when it is
+// missing.
+func (w *sheetReader) legacyDrawing(id string) string {
+	return w.r.partOf(w.part, id, relVMLDrawing, fmt.Sprintf("the form controls, embedded objects and note boxes of sheet %q are left out: their part is missing", warn.Shown(w.sh.Name)))
 }
 
 // clientText returns the trimmed text of the x:ClientData child local,
