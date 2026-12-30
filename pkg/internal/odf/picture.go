@@ -13,17 +13,17 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// ErrExternalPicture reports a picture linked outside the package, which
-// a converter does not fetch.
+// ErrExternalPicture reports a picture or a font linked outside the
+// package, which a converter does not fetch.
 var ErrExternalPicture = errors.New("odf: the picture is linked outside the package")
 
 // PictureBytes returns the bytes of the picture a draw:image holds (ODF
 // 1.3, Part 3, 10.4.4): the package entry its xlink:href names, else its
 // office:binary-data child in base64 (10.4.5), which a flat document uses.
-// It fails with [ErrExternalPicture] for an href with a scheme, an error
-// [IsNotExist] reports for an entry the package does not hold, the
-// errors of [Package.ReadFile], and office.ErrMalformed for base64 that
-// does not decode or a draw:image with neither.
+// It fails with [ErrExternalPicture] for an href that holds "://" or is a
+// data: URI, an error [IsNotExist] reports for an entry the package does
+// not hold, the errors of [Package.ReadFile], and office.ErrMalformed for
+// base64 that does not decode or a draw:image with neither.
 func (p *Package) PictureBytes(ctx context.Context, img *Element) ([]byte, error) {
 	return p.embeddedBytes(ctx, img, "picture")
 }
@@ -40,16 +40,15 @@ func PictureLabel(href string) string {
 // FontBytes returns the font program an svg:font-face-uri embeds (ODF
 // 1.3, Part 3, 16.23): the package entry its xlink:href names, else its
 // office:binary-data child in base64, which a flat document uses. It
-// fails as [Package.PictureBytes] does, [ErrExternalPicture] for an href
-// with a scheme.
+// fails as [Package.PictureBytes] does.
 func (p *Package) FontBytes(ctx context.Context, uri *Element) ([]byte, error) {
 	return p.embeddedBytes(ctx, uri, "font")
 }
 
 // embeddedBytes returns the bytes el holds, a picture or a font, what,
 // by its xlink:href or its office:binary-data child.
-func (p *Package) embeddedBytes(ctx context.Context, img *Element, what string) ([]byte, error) {
-	if href := img.A(NSXLink, "href"); href != "" {
+func (p *Package) embeddedBytes(ctx context.Context, el *Element, what string) ([]byte, error) {
+	if href := el.A(NSXLink, "href"); href != "" {
 		if strings.Contains(href, "://") || strings.HasPrefix(href, "data:") {
 			return nil, ErrExternalPicture
 		}
@@ -58,7 +57,7 @@ func (p *Package) embeddedBytes(ctx context.Context, img *Element, what string) 
 		}
 		return p.ReadFile(ctx, href)
 	}
-	bin := img.Child(NSOffice, "binary-data")
+	bin := el.Child(NSOffice, "binary-data")
 	if bin == nil {
 		return nil, fmt.Errorf("%w: a %s with neither an href nor binary data", office.ErrMalformed, what)
 	}

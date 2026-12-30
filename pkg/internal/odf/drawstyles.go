@@ -58,7 +58,7 @@ type Gradient struct {
 	Border float64
 	// Stops are LibreOffice's loext:gradient-stop children, a gradient of
 	// more than two colours by svg:offset, nil when the gradient has
-	// none; they replace Start and End when set.
+	// fewer than two; they replace Start and End when set.
 	Stops []GradientStop
 }
 
@@ -86,7 +86,6 @@ type Hatch struct {
 	// (19.134); Rotation draw:rotation in degrees, counterclockwise
 	// (19.209), read without a unit as tenths of a degree in every
 	// document, as LibreOffice reads it.
-
 	Color    Color
 	Distance float64
 	Rotation float64
@@ -123,9 +122,10 @@ type StrokeDash struct {
 // ([smallestDash]), so as many run past the longest page.
 const maxDashDots = 10_000
 
-// NewDrawStyles indexes the drawing styles of p: those of styles.xml's
-// office:styles, then content.xml's, which LibreOffice never writes but a
-// flat document's one tree holds.
+// NewDrawStyles indexes the drawing styles of p: those of the
+// office:styles and office:automatic-styles of styles.xml, then of
+// content.xml, where LibreOffice never writes any; a flat document's one
+// tree is read once.
 func NewDrawStyles(p *Package) *DrawStyles {
 	d := &DrawStyles{
 		Gradients: map[string]*Gradient{}, Opacities: map[string]*Gradient{}, Hatches: map[string]*Hatch{},
@@ -144,7 +144,8 @@ func NewDrawStyles(p *Package) *DrawStyles {
 	return d
 }
 
-// add records the drawing styles of an office:styles element.
+// add records the drawing styles of an office:styles or
+// office:automatic-styles element.
 func (d *DrawStyles) add(sec *Element) {
 	if sec == nil {
 		return

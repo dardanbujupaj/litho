@@ -19,9 +19,9 @@ var unitPoints = map[string]float64{
 
 // Length parses an ODF length, a signed number and a unit (ODF 1.3, Part
 // 3, 18.3.18, length): its value in points and whether it parsed. A
-// number without a unit, the ODF 1.0 producers' habit, reads as
-// centimetres would be a guess and is refused, but for zero, which is
-// zero in every unit; values past [maxLength] are refused.
+// number without a unit, the ODF 1.0 producers' habit, is refused, since
+// reading it as centimetres would be a guess, but for zero, which is zero
+// in every unit; values past [maxLength] are refused.
 //
 // # Corpus evidence
 //

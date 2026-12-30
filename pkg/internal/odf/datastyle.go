@@ -297,9 +297,8 @@ func (d *DataStyles) sectionCode(el *Element) string {
 			return code
 		}
 	}
-	// Minutes follow hours or precede seconds in a code; an isolated
-	// minutes element of a time style is written as minutes by its
-	// context alone, as Excel reads "mm" after "h".
+	// The first hours element of a time style that does not truncate on
+	// overflow counts the elapsed hours, written in brackets.
 	elapsed := el.A(NSNumber, "truncate-on-overflow") == "false"
 	for _, c := range el.Children {
 		if c.IsText() || c.Name.Space != NSNumber && !c.Is(NSLOExt, "fill-character") {
@@ -361,6 +360,8 @@ func (d *DataStyles) sectionCode(el *Element) string {
 			}
 			b.WriteString(h)
 		case "minutes":
+			// A code has no mark of its own for minutes: "m" and "mm" read
+			// as minutes after hours or before seconds.
 			b.WriteString(pick(long, "mm", "m"))
 		case "seconds":
 			b.WriteString(pick(long, "ss", "s"))
