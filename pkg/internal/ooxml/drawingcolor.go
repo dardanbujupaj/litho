@@ -102,11 +102,7 @@ const levelSlack = 1e-6
 
 // pct returns c's ST_Percentage attribute name as a fraction, 100,000 for 1.
 func pct(c *Element, name string) float64 {
-	s := attrOr(c, name)
-	if s == "" {
-		return 0 // gamma, gray, inv and comp have no val: Int would allocate its error
-	}
-	v, _ := Int(s)
+	v, _ := Int(attrOr(c, name))
 	return float64(v) / 100000
 }
 

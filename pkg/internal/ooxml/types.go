@@ -34,13 +34,18 @@ func Measure(s string, unit float64) (float64, bool) {
 		return 0, false
 	}
 	scale := unit
-	for _, u := range []struct {
-		suffix string
-		pt     float64
-	}{{"mm", 72 / 25.4}, {"cm", 72 / 2.54}, {"in", 72}, {"pt", 1}, {"pc", 12}, {"pi", 12}} {
-		if num, ok := strings.CutSuffix(s, u.suffix); ok {
-			s, scale = num, u.pt
-			break
+	if n := len(s) - 2; n >= 0 { // every unit is two bytes long
+		switch s[n:] {
+		case "mm":
+			s, scale = s[:n], 72/25.4
+		case "cm":
+			s, scale = s[:n], 72/2.54
+		case "in":
+			s, scale = s[:n], 72
+		case "pt":
+			s, scale = s[:n], 1
+		case "pc", "pi":
+			s, scale = s[:n], 12
 		}
 	}
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
@@ -60,7 +65,11 @@ func EMU(s string) (float64, bool) { return Measure(s, EMUPt) }
 // Int parses a decimal number, truncated toward zero and clamped to the
 // range of an int32, and whether it parsed.
 func Int(s string) (int, bool) {
-	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	s = strings.TrimSpace(s)
+	if s == "" { // an absent attribute: ParseFloat would allocate its error
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(v) {
 		return 0, false
 	}
@@ -144,7 +153,11 @@ func wordLevels(c css.Color) css.Color {
 // HexByte parses a two-digit hexadecimal byte ("BF") into a fraction of
 // 255, and whether it parsed.
 func HexByte(s string) (float64, bool) {
-	v, err := strconv.ParseUint(strings.TrimSpace(s), 16, 8)
+	s = strings.TrimSpace(s)
+	if s == "" { // an absent attribute: ParseUint would allocate its error
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s, 16, 8)
 	if err != nil {
 		return 0, false
 	}
