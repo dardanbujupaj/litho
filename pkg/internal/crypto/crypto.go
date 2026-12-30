@@ -8,6 +8,7 @@ import (
 	"crypto/rc4" //nolint:gosec // Required for PDF standard encryption
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/subtle"
 	"fmt"
 	"maps"
 	"slices"
@@ -693,7 +694,7 @@ func (h *Handler) objKeyBase() []byte {
 // object, under the method of /StrF. Under Identity the closure returns its
 // argument.
 func (h *Handler) DecryptFunc(objNum, genNum int) func([]byte) ([]byte, error) {
-	if fn := h.decryptFunc(h.strMethod, objNum, genNum); fn != nil {
+	if fn := h.decryptFunc(h.strMethod, objNum, genNum, nil); fn != nil {
 		return fn
 	}
 	return func(data []byte) ([]byte, error) { return data, nil }
@@ -704,8 +705,15 @@ func (h *Handler) DecryptFunc(objNum, genNum int) func([]byte) ([]byte, error) {
 // stored in the clear (see [Handler.StreamMethod]). In a document opened
 // without the password its embedded files need, the closure returns
 // [ErrInvalidPassword], never the ciphertext.
+//
+// The closure takes the data as the parser measured it: under AES the
+// end-of-line marker before "endstream" may follow it (see [cutEndOfLine]).
 func (h *Handler) StreamDecryptFunc(objNum, genNum int, dict ast.PdfDict) func([]byte) ([]byte, error) {
-	fn := h.decryptFunc(h.StreamMethod(dict), objNum, genNum)
+	cut := cutEndOfLine
+	if dict["Type"] == ast.PdfName("Metadata") {
+		cut = cutPaddedEndOfLine
+	}
+	fn := h.decryptFunc(h.StreamMethod(dict), objNum, genNum, cut)
 	if fn != nil && !h.Authenticated && h.openWithoutKey {
 		return func([]byte) ([]byte, error) { return nil, ErrInvalidPassword }
 	}
@@ -809,8 +817,9 @@ func (h *Handler) orDefault(method string) string {
 }
 
 // decryptFunc returns the closure that decrypts data of object objNum under
-// method, nil when method leaves data as it is.
-func (h *Handler) decryptFunc(method string, objNum, genNum int) func([]byte) ([]byte, error) {
+// method, nil when method leaves data as it is. cut, unless nil, takes the key
+// and the data and returns the data an AES cipher is to read.
+func (h *Handler) decryptFunc(method string, objNum, genNum int, cut func(key, data []byte) []byte) func([]byte) ([]byte, error) {
 	method = h.orDefault(method)
 	if !enciphers(method) {
 		return nil
@@ -821,6 +830,9 @@ func (h *Handler) decryptFunc(method string, objNum, genNum int) func([]byte) ([
 		}
 		key, aes := h.cipherKey(method, objNum, genNum)
 		if aes {
+			if cut != nil {
+				data = cut(key, data)
+			}
 			return aesDecrypt(key, data)
 		}
 		c, err := rc4.NewCipher(key) //nolint:gosec // RC4 required by PDF spec
@@ -903,4 +915,63 @@ func aesDecrypt(key, data []byte) ([]byte, error) {
 		}
 	}
 	return ciphertext, nil
+}
+
+// cutEndOfLine returns the data of an AES stream without the CR and LF bytes
+// that follow its last whole block.
+//
+// The end-of-line marker before "endstream" is no part of the data (ISO
+// 32000-1, 7.3.8.1), but a stream whose /Length is wrong, missing or an
+// indirect reference is measured up to that keyword, and a producer may count
+// the marker in /Length. AES data is whole blocks (7.6.2), so what lies past
+// the last one is not data, and a ciphertext that itself ends in CR or LF
+// keeps every byte. Data that is an initialization vector alone, or nothing,
+// reads as empty with the marker as it does without it.
+//
+// The padding has no say: [aesDecrypt] reads a stream whose padding breaks
+// 7.6.2, so the marker must not decide whether it is read.
+//
+// # Corpus evidence
+//
+//   - pdfjs bug1782186.pdf (password Hello): its content stream gives /Length
+//     as a reference, 512 bytes of AES-128 data followed by CR LF. The 514
+//     bytes measured came back enciphered and the page drew nothing.
+//   - All corpora, the 121 encrypted files read: the only other AES stream that
+//     leaves a partial block is a /Metadata packet (see [aesDecrypt]).
+func cutEndOfLine(_, data []byte) []byte {
+	whole := len(data) - len(data)%aes.BlockSize
+	if len(bytes.Trim(data[whole:], "\r\n")) > 0 {
+		return data
+	}
+	return data[:whole]
+}
+
+// cutPaddedEndOfLine is [cutEndOfLine] for a /Type /Metadata stream, which
+// producers also store in the clear in a file that says it is encrypted (see
+// [aesDecrypt]). A packet in the clear that closes with an end of line looks
+// the same, so the marker is cut only after blocks that end in the padding ISO
+// 32000-1, 7.6.2 requires. Other data is returned as it is.
+func cutPaddedEndOfLine(key, data []byte) []byte {
+	whole := cutEndOfLine(key, data)
+	if len(whole) == len(data) || !endsInPadding(key, whole) {
+		return data
+	}
+	return whole
+}
+
+// endsInPadding reports whether data, whole blocks, is an initialization
+// vector and a ciphertext whose last block deciphers under key to one that
+// ends in PKCS#7 padding.
+func endsInPadding(key, data []byte) bool {
+	block, err := aes.NewCipher(key)
+	if err != nil || len(data) < 2*aes.BlockSize {
+		return false
+	}
+	last := len(data) - aes.BlockSize
+	var plain [aes.BlockSize]byte
+	block.Decrypt(plain[:], data[last:])
+	subtle.XORBytes(plain[:], plain[:], data[last-aes.BlockSize:last])
+	pad := int(plain[aes.BlockSize-1])
+	return pad > 0 && pad <= aes.BlockSize &&
+		bytes.Count(plain[aes.BlockSize-pad:], plain[aes.BlockSize-1:]) == pad
 }

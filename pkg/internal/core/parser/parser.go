@@ -1397,7 +1397,9 @@ func (p *Parser) parseStreamAfterDict(ctx context.Context, dict ast.PdfDict) (as
 	//   - Encrypted streams: /Length counts IV+ciphertext, the last byte is
 	//     random ciphertext; dropping a CR/LF makes it non-block-aligned so AES
 	//     decryption bails and still-encrypted bytes reach the filter
-	//     (~1/256-per-stream IV-dependent content loss).
+	//     (~1/256-per-stream IV-dependent content loss). An end-of-line marker
+	//     the scan took in, or /Length counted, stays: the decryption drops it,
+	//     where the cipher tells it from data.
 	//   - Cross-reference streams (ISO 32000-1 §7.5.8): /Length is the exact
 	//     entry-table size and the EOL before "endstream" is a separator outside
 	//     the data (§7.3.8.1). A real trailing 0x0A/0x0D field byte trimmed here
