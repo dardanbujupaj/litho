@@ -1221,9 +1221,15 @@ func sameFrame(a, b *ooxml.Element) bool {
 	if a == nil || b == nil || len(a.Attrs) != len(b.Attrs) {
 		return false
 	}
+	if slices.Equal(a.Attrs, b.Attrs) {
+		return true
+	}
+	values := make(map[string]string, len(b.Attrs))
+	for _, x := range b.Attrs {
+		values[x.Name.Local] = x.Value
+	}
 	for _, x := range a.Attrs {
-		v, ok := b.Attr(x.Name.Local)
-		if !ok || v != x.Value {
+		if v, ok := values[x.Name.Local]; !ok || v != x.Value {
 			return false
 		}
 	}
@@ -1566,6 +1572,9 @@ func (d *document) holdsDrawing(n *layout.Node) bool {
 // size keeping its room in the line.
 func (d *document) liftGroups(s *section) {
 	top := css.Pts(-math.Abs(s.margin[css.Top]))
+	// rooms holds, by parent, the box that keeps the room of each group
+	// taken out of the line.
+	rooms := map[*layout.Node]map[*layout.Node]*layout.Node{}
 	for _, g := range d.liftedGroups {
 		st := *g.n.Style
 		if !g.vml {
@@ -1577,9 +1586,20 @@ func (d *document) liftGroups(s *section) {
 		// Out of the line, the group is a block (CSS 2.1, 9.7).
 		st.Position, st.Display, st.Left, st.Top = css.Absolute, css.Block, css.Pts(0), top
 		g.n.Style = d.share(&st)
-		if i := slices.Index(g.parent.Children, g.n); i >= 0 {
-			g.parent.Children = slices.Insert(g.parent.Children, i, room)
+		if rooms[g.parent] == nil {
+			rooms[g.parent] = map[*layout.Node]*layout.Node{}
 		}
+		rooms[g.parent][g.n] = room
+	}
+	for parent, before := range rooms {
+		kids := make([]*layout.Node, 0, len(parent.Children)+len(before))
+		for _, k := range parent.Children {
+			if room := before[k]; room != nil {
+				kids = append(kids, room)
+			}
+			kids = append(kids, k)
+		}
+		parent.Children = kids
 	}
 	d.liftedGroups = nil
 }

@@ -835,6 +835,13 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		}
 	}
 	numbered = max(numbered, 0)
+	var placed map[*layout.Node]bool
+	if len(fromPara) > 0 {
+		placed = make(map[*layout.Node]bool, len(fromPara))
+		for _, n := range fromPara {
+			placed[n] = true
+		}
+	}
 	for i, seg := range segs {
 		// opened marks the text of a paragraph a break opens.
 		opened := i > 0 && i == numbered
@@ -938,7 +945,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		if d.framePlaced(pp.framePr) {
 			info.frame, info.textDir = pp.framePr, pp.textDir
 		}
-		info.fromPara = holding(seg.nodes, fromPara)
+		info.fromPara = holding(seg.nodes, placed)
 		info.breakLine = i == 0 && len(segs) > 1 && len(seg.nodes) == 0 && seg.id == "" && (rp.num == nil || i != numbered)
 		info.opening, info.opened = i < numbered, opened
 		if hardBreak && !opened {
@@ -1028,7 +1035,7 @@ func (d *document) measureFromTop(ns []*layout.Node, before float64) {
 }
 
 // holding returns the nodes of set found in the trees ns.
-func holding(ns, set []*layout.Node) []*layout.Node {
+func holding(ns []*layout.Node, set map[*layout.Node]bool) []*layout.Node {
 	if len(set) == 0 {
 		return nil
 	}
@@ -1037,7 +1044,7 @@ func holding(ns, set []*layout.Node) []*layout.Node {
 	for len(stack) > 0 && len(out) < len(set) {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if slices.Contains(set, n) {
+		if set[n] {
 			out = append(out, n)
 			continue
 		}
