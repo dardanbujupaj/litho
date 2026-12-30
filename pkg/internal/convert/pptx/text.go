@@ -221,6 +221,7 @@ func (r *reader) textBody(c *shapeCtx, sc []*ooxml.Element, p placeholder, ref *
 		sc, base = sc[:1], r.defaultText
 	}
 	ts := &textStyles{extra: fontRefLevel(ref), base: base, sc: c.sc, part: c.part, owners: map[*ooxml.Element]string{}}
+	ts.sc.group = c.group
 	if ts.base != nil {
 		ts.owners[ts.base] = r.partOf(ts.base, c.part)
 	}
@@ -1139,6 +1140,8 @@ func (r *reader) runStyle(c chain, sc scope) slides.RunStyle {
 			// Text of no fill paints nothing: a transparent colour, which
 			// the zero colour, black, is not.
 			s.Color = css.Color{R: 1, G: 1, B: 1}
+		case "grpFill":
+			s.Color = r.groupColor(sc)
 		}
 	} else if col, ok := sc.resolver(nil)("tx1"); ok {
 		s.Color = col
@@ -1261,15 +1264,16 @@ func (r *reader) runPaint(c chain, sc scope) *css.OfficeTextPaint {
 		// Text of no fill and no line prints nothing, no text either: its
 		// transparent colour paints it so (see [reader.runStyle]).
 		p.NoFill = true
-	case fill.Local == "pattFill":
-		if f, ok := r.fillChoice(&fillCtx{sc: sc}, fill); ok && f.Kind == slides.FillPattern {
+	case fill.Local == "blipFill":
+		r.warn(warn.ContentUnsupported, warn.Approximated, pictureInText)
+	case fill.Local == "pattFill", fill.Local == "gradFill", fill.Local == "grpFill":
+		f, _ := r.fillChoice(&fillCtx{sc: sc, group: sc.group}, fill)
+		switch f.Kind {
+		case slides.FillPattern:
 			p.Pattern, p.PatternColor, p.PatternBackground = f.Pattern, f.Color, f.Background
 			set = true
-		}
-	case fill.Local == "blipFill":
-		r.warn(warn.ContentUnsupported, warn.Approximated, "a picture filling text is drawn in the text's colour")
-	case fill.Local == "gradFill":
-		if g := r.gradient(&fillCtx{sc: sc}, fill); g != nil {
+		case slides.FillGradient:
+			g := f.Gradient
 			p.Angle, p.Radial = g.Angle, g.Radial
 			stops := g.Blend
 			if stops == nil {
@@ -1279,6 +1283,9 @@ func (r *reader) runPaint(c chain, sc scope) *css.OfficeTextPaint {
 				p.Gradient = append(p.Gradient, css.OfficeStop{Pos: st.Position, Color: st.Color})
 			}
 			set = true
+		case slides.FillPicture:
+			r.warn(warn.ContentUnsupported, warn.Approximated, pictureInText)
+		case slides.FillNone, slides.FillSolid:
 		}
 	}
 	var srcs []lineSource
@@ -1300,6 +1307,29 @@ func (r *reader) runPaint(c chain, sc scope) *css.OfficeTextPaint {
 		return nil
 	}
 	return &p
+}
+
+// pictureInText warns of a run whose own fill or whose group's is a picture.
+const pictureInText = "a picture filling text is drawn in the text's colour"
+
+// groupColor returns the color of a run filled as the group of its shape is
+// (ECMA-376 Part 1, 20.1.8.35 grpFill), sc its scope: that of a solid fill,
+// the first of a gradient or a pattern, which [reader.runPaint] draws over it,
+// and the text color for a picture, or with a warning for a group without a
+// fill.
+func (r *reader) groupColor(sc scope) css.Color {
+	// The zero color, for a theme without a text color, prints black.
+	col, _ := sc.resolver(nil)("tx1")
+	g := sc.group
+	switch {
+	case g == nil || g.Kind == slides.FillNone:
+		r.warn(warn.ContentUnsupported, warn.Approximated, "text filled as its group is drawn in the text's colour: the group has no fill")
+	case g.Kind == slides.FillSolid, g.Kind == slides.FillPattern:
+		return g.Color
+	case g.Kind == slides.FillGradient && len(g.Gradient.Stops) > 0:
+		return g.Gradient.Stops[0].Color
+	}
+	return col
 }
 
 // runLinePixel is a pixel at 100 pixels an inch, in points: PowerPoint

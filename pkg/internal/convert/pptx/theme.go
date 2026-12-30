@@ -5,6 +5,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -117,6 +118,9 @@ func readColorMap(e *ooxml.Element, base colorMap) colorMap {
 type scope struct {
 	theme *theme
 	cmap  colorMap
+	// group is the fill of the group a text's shape is in, which a run of
+	// grpFill takes; nil off a group and for anything but a text.
+	group *slides.Fill
 }
 
 // resolver returns the scheme resolver of the scope, with phClr standing
