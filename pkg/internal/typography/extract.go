@@ -14,7 +14,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/limits"
-	"github.com/gotenberg/litho/pkg/internal/semantics"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -1376,7 +1375,7 @@ type ShownText struct {
 	fonts []runFont
 	// beads are the article thread beads on the page, when they cover every
 	// glyph (see [beadsCoverAllElements]).
-	beads []semantics.Bead
+	beads []document.Bead
 }
 
 // Text assembles every glyph into the string [ExtractText] returns.
@@ -1483,15 +1482,7 @@ func ExtractShownText(ctx context.Context, doc *document.Document, machine *grap
 
 	shown := ShownText{Elements: elements, PageOps: pageOps, fonts: runFonts}
 
-	var pageBeads []semantics.Bead
-	allThreads, _ := semantics.ResolveThreads(ctx, doc) // Non-fatal: proceed without thread reordering on error.
-	for _, thread := range allThreads {
-		for _, bead := range thread.Beads {
-			if bead.PageRef.ObjectNum == page.Ref.ObjectNum && bead.PageRef.GenNum == page.Ref.GenNum {
-				pageBeads = append(pageBeads, bead)
-			}
-		}
-	}
+	pageBeads := doc.PageBeads(ctx, page)
 
 	// Article threads are a viewer-navigation construct intended for
 	// click-through reading, not for text extraction. Honour them as a
@@ -1511,7 +1502,7 @@ func ExtractShownText(ctx context.Context, doc *document.Document, machine *grap
 // beadsCoverAllElements reports whether every element in elements
 // falls inside at least one bead's rectangle. Used as the gate on
 // thread-driven reading-order reconstruction.
-func beadsCoverAllElements(elements []models.TextElement, beads []semantics.Bead) bool {
+func beadsCoverAllElements(elements []models.TextElement, beads []document.Bead) bool {
 	if len(beads) == 0 || len(elements) == 0 {
 		return false
 	}
@@ -1523,7 +1514,7 @@ func beadsCoverAllElements(elements []models.TextElement, beads []semantics.Bead
 	return true
 }
 
-func elementInsideAnyBead(el models.TextElement, beads []semantics.Bead) bool {
+func elementInsideAnyBead(el models.TextElement, beads []document.Bead) bool {
 	for _, bead := range beads {
 		if beadContains(bead, el) {
 			return true

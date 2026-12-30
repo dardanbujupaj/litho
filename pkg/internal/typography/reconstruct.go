@@ -8,8 +8,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
-	"github.com/gotenberg/litho/pkg/internal/semantics"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -18,7 +18,7 @@ import (
 // for maximum fidelity to the original document layout. When beads are provided,
 // it reads the text of each bead in turn, in thread order
 // ([reconstructWithBeads]).
-func ReconstructText(ctx context.Context, elements []models.TextElement, beads []semantics.Bead) string {
+func ReconstructText(ctx context.Context, elements []models.TextElement, beads []document.Bead) string {
 	return reconstructText(ctx, elements, nil, beads)
 }
 
@@ -86,7 +86,7 @@ func ReconstructText(ctx context.Context, elements []models.TextElement, beads [
 //     not move. On issue14928.pdf it reads "ap rès" as PDF.js does: a
 //     soft hyphen earlier on the line moves the text after it back by its
 //     advance, until the Td that sets "rès" where the page shows it.
-func reconstructText(ctx context.Context, elements []models.TextElement, fonts []runFont, beads []semantics.Bead) string {
+func reconstructText(ctx context.Context, elements []models.TextElement, fonts []runFont, beads []document.Bead) string {
 	if len(elements) == 0 {
 		return ""
 	}
@@ -1685,7 +1685,7 @@ func stringHasRTL(s string) bool {
 //     PDF.js, which reads no beads, breaks the line at each. Reading the
 //     text inside a bead in content order makes words match PDF.js on that
 //     file and on none fewer; facturx, pdf20, pdfcpu and pdfjs do not move.
-func reconstructWithBeads(ctx context.Context, elements []models.TextElement, fonts []runFont, beads []semantics.Bead) string {
+func reconstructWithBeads(ctx context.Context, elements []models.TextElement, fonts []runFont, beads []document.Bead) string {
 	if len(fonts) != len(elements) {
 		fonts = nil
 	}
@@ -1729,7 +1729,7 @@ func reconstructWithBeads(ctx context.Context, elements []models.TextElement, fo
 
 // beadContains reports whether the origin of el lies in the rectangle of
 // bead, whichever corners the rectangle names.
-func beadContains(bead semantics.Bead, el models.TextElement) bool {
+func beadContains(bead document.Bead, el models.TextElement) bool {
 	minX, maxX := min(bead.Rect[0], bead.Rect[2]), max(bead.Rect[0], bead.Rect[2])
 	minY, maxY := min(bead.Rect[1], bead.Rect[3]), max(bead.Rect[1], bead.Rect[3])
 	return el.X >= minX && el.X <= maxX && el.Y >= minY && el.Y <= maxY

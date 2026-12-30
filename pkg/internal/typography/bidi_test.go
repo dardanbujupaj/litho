@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gotenberg/litho/pkg/internal/semantics"
+	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -347,7 +347,7 @@ func TestReconstructText_SoftHyphenAcrossLines(t *testing.T) {
 }
 
 // Keeps the semantics import in use: these tests pass no beads.
-var _ = []semantics.Bead{}
+var _ = []document.Bead{}
 
 // bidiElems builds one element per text at the given X positions, each
 // narrower than the step between them.

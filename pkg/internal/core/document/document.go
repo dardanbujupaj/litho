@@ -267,6 +267,10 @@ type Document struct {
 	// never modified once stored. Nil before.
 	docParts atomic.Pointer[map[int]*docPart]
 
+	// beads holds the article beads of each page once [Document.PageBeads] has
+	// read them. The map is never modified once stored. Nil before.
+	beads atomic.Pointer[map[ast.PdfIndirectRef][]Bead]
+
 	// trees indexes the name and number trees the lookups read over and over,
 	// and destinations what the long chains of destinations lead to.
 	trees        treeIndexes
@@ -1437,6 +1441,7 @@ func (d *Document) Authenticate(password string) error {
 // to those same parses, so it goes with them; whatever is re-parsed re-records.
 func (d *Document) resetParsedObjectCaches() {
 	d.docParts.Store(nil)
+	d.beads.Store(nil)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.objectCache = objectCache{}
@@ -1553,7 +1558,7 @@ func (d *Document) IsLinearized() bool {
 
 // ClearCaches releases the object, object stream, font, CMap, font program,
 // colour transform, form content, text visibility, tree index, destination,
-// optional content state and document part caches, and the sorted snapshot of
+// optional content state, document part and article bead caches, and the sorted snapshot of
 // the cross-reference index ([Document.OpenedXRefEntries]), to free memory.
 // Caches are transparently rebuilt on the next access. The records of format
 // violations and integer overflows are dropped with them, since re-parsing an
@@ -1585,6 +1590,7 @@ func (d *Document) ClearCaches() {
 	d.openedEntries = nil
 	d.mu.Unlock()
 	d.docParts.Store(nil)
+	d.beads.Store(nil)
 	d.trees = treeIndexes{}
 	d.destinations = destinationEnds{}
 	d.visibility = visibilityStates{}
