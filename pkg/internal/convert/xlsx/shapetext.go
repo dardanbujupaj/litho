@@ -689,17 +689,17 @@ func (st *shapeText) drawIn(ctx context.Context, lines []placedLine, pixels *eff
 	// whose effects are drawn from them.
 	var outlines text.Outlines
 	effects := true
-	// cursor is how far into its paragraph's text the underlined runs are
-	// read, by paragraph.
-	var cursor []int
+	// under reads the underlined runs of the paragraph at index of.
+	var under *underlineReader
+	of := -1
 	for _, pl := range lines {
 		l := pl.line
 		x, y := pl.x, pl.y
 		if p := &st.paras[pl.para]; p.under != nil {
-			if cursor == nil {
-				cursor = make([]int, len(st.paras))
+			if of != pl.para {
+				under, of = &underlineReader{p: p, src: p.text()}, pl.para
 			}
-			out = append(out, p.underlines(&l, x, y, &cursor[pl.para])...)
+			out = append(out, under.underlines(&l, x, y)...)
 		}
 		for ri, run := range l.Runs {
 			if run.Color.A <= 0 {
@@ -767,15 +767,53 @@ func shapeUnderline(style text.Style, size float64) (gap, thick float64) {
 	return float64(shapeUnderlineGap * size), float64(shapeUnderlineThickness * size)
 }
 
+// underlineReader finds the underlined runs of a paragraph under the glyphs
+// of its lines, in order. The laid-out runs carry no source run, so each
+// glyph's characters are found in the paragraph's text from those of the
+// glyph before it on.
+type underlineReader struct {
+	p   *shapePara
+	src string
+	// at is how far into src the glyphs are found, run the source run there,
+	// which starts at the byte start.
+	at, run, start int
+	// absent holds the characters src has no more of from at on.
+	absent map[string]bool
+}
+
+// next returns the index of the source run of the next glyph, whose
+// characters are text, when that run is underlined, -1 when it is not, and
+// false for characters the paragraph holds no more of.
+func (u *underlineReader) next(text string) (int, bool) {
+	if u.absent[text] {
+		return 0, false
+	}
+	i := strings.Index(u.src[u.at:], text)
+	if i < 0 {
+		if u.absent == nil {
+			u.absent = map[string]bool{}
+		}
+		u.absent[text] = true
+		return 0, false
+	}
+	pos := u.at + i
+	u.at = pos + len(text)
+	for u.run < len(u.p.runs) && u.start+len(u.p.runs[u.run].Text) <= pos {
+		u.start += len(u.p.runs[u.run].Text)
+		u.run++
+	}
+	if u.run < len(u.p.under) && u.p.under[u.run] {
+		return u.run, true
+	}
+	return -1, true
+}
+
 // underlines returns the single underlines of the line l of the paragraph,
 // set from x on the baseline y: a bar under each stretch of glyphs of
 // underlined runs, from a glyph's origin to the next one's, the line's
 // hanging spaces left out, where Excel draws the run's ([shapeUnderline]).
-// The laid-out runs carry no source run, so each glyph's characters are
-// found in the paragraph's text from cursor on, which it moves past them.
-func (p *shapePara) underlines(l *text.Line, x, y float64, cursor *int) []typeset.Fragment {
+func (u *underlineReader) underlines(l *text.Line, x, y float64) []typeset.Fragment {
 	var out []typeset.Fragment
-	src := p.text()
 	for ri, t := range l.Runs {
 		end := l.Width
 		if ri+1 < len(l.Runs) {
@@ -784,7 +822,7 @@ func (p *shapePara) underlines(l *text.Line, x, y float64, cursor *int) []typese
 		under, from := -1, 0.0
 		flush := func(to float64) {
 			if under >= 0 && to > from {
-				gap, thick := shapeUnderline(p.runs[under].Style, t.Size)
+				gap, thick := shapeUnderline(u.p.runs[under].Style, t.Size)
 				out = append(out, &typeset.Path{
 					Ops:  rectOps(typeset.Rect{X: x + from, Y: y + gap, Width: to - from, Height: thick}),
 					Fill: &typeset.Fill{Color: t.Color},
@@ -797,15 +835,9 @@ func (p *shapePara) underlines(l *text.Line, x, y float64, cursor *int) []typese
 				continue
 			}
 			at := t.Origin.X + g.X
-			u := under
-			if i := strings.Index(src[*cursor:], text); i >= 0 {
-				pos := *cursor + i
-				*cursor = pos + len(text)
-				u = p.underAt(pos)
-			}
-			if u != under {
+			if run, ok := u.next(text); ok && run != under {
 				flush(min(at, end))
-				under, from = u, at
+				under, from = run, at
 			}
 		}
 		flush(end)
@@ -820,22 +852,6 @@ func (p *shapePara) text() string {
 		b.WriteString(r.Text)
 	}
 	return b.String()
-}
-
-// underAt returns the index of the run holding the byte pos of the
-// paragraph's text when that run is underlined, -1 when it is not.
-func (p *shapePara) underAt(pos int) int {
-	n := 0
-	for i, r := range p.runs {
-		n += len(r.Text)
-		if pos < n {
-			if i < len(p.under) && p.under[i] {
-				return i
-			}
-			return -1
-		}
-	}
-	return -1
 }
 
 // paintOf returns the paint of the source run a laid-out run t of the
