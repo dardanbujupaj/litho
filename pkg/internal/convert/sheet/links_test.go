@@ -3,6 +3,7 @@ package sheet
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -177,5 +178,28 @@ func TestConvert_LinkNowhereUntagged(t *testing.T) {
 	}
 	if links != 0 || figures != 1 {
 		t.Errorf("%d Link and %d Figure elements, want none and the picture", links, figures)
+	}
+}
+
+// TestSheetTarget reads the names of sheets a link quotes, their own quotes
+// doubled, and those it does not.
+func TestSheetTarget(t *testing.T) {
+	names := []string{"Data", "Bob's", "It''s", "a.b"}
+	for _, tc := range []struct {
+		target          string
+		sheet, row, col int
+		cell            bool
+	}{
+		{"Data!B3", 0, 2, 1, true},
+		{"'Data'.$B$3", 0, 2, 1, true},
+		{"'Bob''s'!A1", 1, 0, 0, true},
+		{"'Bob''s'", 1, 0, 0, false},
+		{"'It''''s'!C2", 2, 1, 2, true},
+		{"a.b", 3, 0, 0, false},
+	} {
+		s, r, c, cell, ok := sheetTarget(func(n string) int { return slices.Index(names, n) }, tc.target)
+		if !ok || s != tc.sheet || r != tc.row || c != tc.col || cell != tc.cell {
+			t.Errorf("%s leads to sheet %d, row %d, column %d, cell %t, %t", tc.target, s, r, c, cell, ok)
+		}
 	}
 }

@@ -44,17 +44,25 @@ func (b *builder) linkHref(href string) string {
 	return h
 }
 
-// sheetTarget reads a link target in the book: a sheet's name, quoted or
-// not, then optionally "!" (a workbook's) or "." (an OpenDocument's) and
-// an A1 cell, its "$" signs ignored (ECMA-376 Part 1, 18.3.1.47 location;
-// ODF 1.3 Part 3, 19.910 xlink:href). It returns the index sheetIndex
-// gives the sheet's name, the cell, whether a cell is named, and false
-// when no sheet has that name.
+// sheetTarget reads a link target in the book: a sheet's name, quoted with
+// its own quotes doubled, or not, then optionally "!" (a workbook's) or "."
+// (an OpenDocument's) and an A1 cell, its "$" signs ignored (ECMA-376 Part
+// 1, 18.3.1.47 location; ODF 1.3 Part 3, 19.910 xlink:href). It returns the
+// index sheetIndex gives the sheet's name, the cell, whether a cell is
+// named, and false when no sheet has that name.
 func sheetTarget(sheetIndex func(string) int, target string) (sheet, row, col int, cell, ok bool) {
 	name, ref := target, ""
-	if strings.HasPrefix(target, "'") {
-		if end := strings.Index(target[1:], "'"); end >= 0 {
-			name, ref = target[1:end+1], strings.TrimLeft(target[end+2:], "!.")
+	if quoted, ok := strings.CutPrefix(target, "'"); ok {
+		for end := 0; end < len(quoted); end++ {
+			if quoted[end] != '\'' {
+				continue
+			}
+			if end+1 < len(quoted) && quoted[end+1] == '\'' {
+				end++
+				continue
+			}
+			name, ref = strings.ReplaceAll(quoted[:end], "''", "'"), strings.TrimLeft(quoted[end+1:], "!.")
+			break
 		}
 	} else if i := strings.LastIndexAny(target, "!."); i >= 0 {
 		name, ref = target[:i], target[i+1:]
