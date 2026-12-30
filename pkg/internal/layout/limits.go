@@ -139,10 +139,11 @@ const maxFloats = 1024
 // boxes that each avoid breaks would otherwise double the work per level.
 const maxRelayouts = 10_000
 
-// maxFitPasses bounds the attempts to fit one block formatting context root
-// beside floats (CSS 2.1, 9.5) before it is placed below them. Anti-DoS
-// guard, not spec-mandated: each attempt moves past one float, and a page
-// rarely holds more than a few beside each other.
+// maxFitPasses bounds the attempts to fit one line or one block formatting
+// context root beside floats (CSS 2.1, 9.5) before the root is placed below
+// all of them. Anti-DoS guard, not spec-mandated: each attempt lays the
+// content out again, and past the first ones, which find how narrow it
+// gets, only a box whose height depends on its width takes more than a few.
 const maxFitPasses = 16
 
 // maxFragmentationPasses bounds the passes one inline formatting context

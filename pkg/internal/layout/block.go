@@ -1161,7 +1161,7 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 	left, right := cb.x, cb.x+cb.w
 	rtl := cb.rtl(b)
 	l, r := bc.band(top, 0, left, right)
-	for pass := range maxFitPasses {
+	for pass := 0; ; pass++ {
 		resolveEdges(b, cb.w)
 		// The sizing keywords resolve in the space the margin box is laid
 		// out in, a stretch fit included (CSS Sizing 4, 6.1).
@@ -1190,7 +1190,7 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 			return
 		}
 		l2, r2 := bc.band(top, h, left, right)
-		if fitsBeside(b, l2, r2, left, right) || pass == maxFitPasses-1 {
+		if fitsBeside(b, l2, r2, left, right) {
 			return
 		}
 		if (l2 > l+eps || r2 < r-eps) && !bc.crossed(top, h, left, right) {
@@ -1211,7 +1211,21 @@ func (e *engine) layoutBFCRoot(b *box, cb cblock, bc *bfc, top float64) {
 			return
 		}
 		top = next
+		if pass >= maxFitPasses {
+			top = max(top, bc.clearTo(css.ClearBoth))
+		}
 		l, r = bc.band(top, 0, left, right)
+		// A box wider than the space it was laid out in takes no less in
+		// a narrower one: it passes the floats that leave it less room
+		// without a layout beside each.
+		for w := b.borderW(); w > r-l+eps && w > hi-lo+eps && bc.narrowed(top, 0, left, right); {
+			next := bc.below(top, 0)
+			if math.IsInf(next, 1) {
+				break
+			}
+			top = next
+			l, r = bc.band(top, 0, left, right)
+		}
 	}
 }
 
