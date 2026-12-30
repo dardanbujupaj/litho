@@ -325,6 +325,9 @@ func (m *MarginNotes) Page(index int, pg *typeset.Page) error {
 	if shrink := placeNotes(notes, h); shrink < 1 {
 		m.warn(warn.ContentUnsupported, warn.Approximated, "comments that do not fit their page's column print in smaller boxes")
 	}
+	if last := notes[len(notes)-1]; last.top >= h {
+		m.warn(warn.ContentUnsupported, warn.Omitted, "comments past the end of their page's column are not shown")
+	}
 	for _, n := range notes {
 		if err := m.ctx.Err(); err != nil {
 			return err
@@ -493,7 +496,12 @@ func (m *MarginNotes) box(n *note, x, boxH float64) ([]typeset.Fragment, error) 
 		out = append(out, &typeset.Group{Opacity: 1, Clip: &typeset.Path{Ops: rectOps(textRoom)}, Content: txt})
 	}
 	if cut {
-		if dots, err := m.lines("...", m.face, float64(m.size*marginScale), marginBoxWidth); err == nil && len(dots) > 0 {
+		m.warn(warn.ContentUnsupported, warn.Omitted, "the text of a comment past the lines its box holds is not shown")
+		dots, err := m.lines("...", m.face, float64(m.size*marginScale), marginBoxWidth)
+		if err != nil {
+			return nil, err
+		}
+		if len(dots) > 0 {
 			out = append(out, place(dots[0], x+marginEllipsisX, textRoom.Y+textRoom.Height+2.79)...)
 		}
 	}
