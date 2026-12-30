@@ -132,8 +132,9 @@ type Target struct {
 	MaxVisits int64
 	// Visited, when not nil, gains the work a paint takes past reading the
 	// clip at each pixel, in pixels visited by the primitives of a mesh: those,
-	// [colorVisits] for each pixel coloured and [functionVisits] for each a
-	// function-based shading evaluates its function at.
+	// one for each value of a mesh it draws and one for each it reads again
+	// ([New]), [colorVisits] for each pixel coloured and [functionVisits] for
+	// each a function-based shading evaluates its function at.
 	Visited *int64
 }
 
@@ -555,6 +556,7 @@ func (p *painter) newMeshBuffer(area region) *meshBuffer {
 // paintLong draws the parts of a mesh too large to hold, each colouring the
 // pixels it takes before the next one is read.
 func (p *painter) paintLong(ctx context.Context, buf *meshBuffer, r *meshReader) error {
+	defer func() { p.visited += r.values }()
 	buf.rgb = make([]float32, 3*len(buf.prim)) // fits int: three a pixel of the buffer
 	vals := make([]float64, p.s.nvals)
 	m := &mesh{}
@@ -584,6 +586,7 @@ func (p *painter) paintLong(ctx context.Context, buf *meshBuffer, r *meshReader)
 
 // drawMesh records the pixels the triangles or patches of m take.
 func (p *painter) drawMesh(ctx context.Context, buf *meshBuffer, m *mesh) error {
+	p.visited += m.size()
 	if len(m.patches) > 0 {
 		return p.drawPatches(ctx, buf, m)
 	}
@@ -866,7 +869,7 @@ func (p *painter) resolveMesh(ctx context.Context, mb *meshBuffer) error {
 // room for its values.
 func (p *painter) meshColor(m *mesh, prim int32, a, b float64, vals []float64) (r, g, bl float32) {
 	m.values(prim, a, b, vals)
-	if p.s.funcs != nil {
+	if p.s.ramp != nil {
 		return p.rampAt(vals[0])
 	}
 	copy(p.comps, vals)

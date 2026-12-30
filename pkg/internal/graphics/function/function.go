@@ -228,6 +228,20 @@ func (f *Function) Outputs() int { return f.outputs }
 // rather than by a generic arity error from two layers down.
 func (f *Function) Inputs() int { return len(f.domain) / 2 }
 
+// Size returns about how many bytes f holds, the same on every platform: its
+// numbers, its samples above all, its program and its subfunctions.
+func (f *Function) Size() int64 {
+	numbers := len(f.domain) + len(f.rng) + len(f.size) + len(f.encode) + len(f.decode) + len(f.samples) + len(f.c0) + len(f.c1) + len(f.bounds)
+	n := int64(numbers) * 8
+	if f.program != nil {
+		n += f.program.Size()
+	}
+	for _, part := range f.parts {
+		n += part.Size()
+	}
+	return n
+}
+
 // initSampled reads the sample table of a type 0 function.
 //
 // Per ISO 32000-1, 7.10.2 the samples are packed most significant bit first

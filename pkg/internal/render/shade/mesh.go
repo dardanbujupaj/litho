@@ -49,6 +49,11 @@ type mesh struct {
 	patches []patch
 }
 
+// size returns how many values m holds, as [maxMeshValues] counts them.
+func (m *mesh) size() int64 {
+	return 2*int64(len(m.points)) + int64(len(m.colors)) + patchValues*int64(len(m.patches))
+}
+
 // longMesh is a mesh that one part of [maxMeshValues] values does not end,
 // which each paint reads from its stream.
 type longMesh struct {
@@ -143,6 +148,7 @@ func (s *Shading) readMesh(ctx context.Context, data []byte, p meshParams, limit
 	if err := r.next(ctx, m); err != nil {
 		return err
 	}
+	defer func() { s.read += r.values }()
 	s.npatches = len(m.patches)
 	if r.done {
 		s.mesh = mesh{points: fit(m.points), colors: fit(m.colors), tris: fit(m.tris), patches: m.patches}
@@ -184,6 +190,8 @@ type meshReader struct {
 	limit int
 	// done is set once the mesh has ended.
 	done bool
+	// values is how many values the parts read so far hold.
+	values int64
 
 	// tri holds the vertices of the triangle being read, or read last, of a
 	// type 4 mesh, triColors their values.
@@ -206,6 +214,7 @@ func newMeshReader(data []byte, p meshParams, limit int) *meshReader {
 // next reads the next part of the mesh into m, in place of what it holds.
 func (mr *meshReader) next(ctx context.Context, m *mesh) error {
 	m.points, m.colors, m.tris, m.patches = m.points[:0], m.colors[:0], m.tris[:0], m.patches[:0]
+	defer func() { mr.values += m.size() }()
 	switch mr.p.kind {
 	case 4:
 		return mr.freeForm(ctx, m)

@@ -20,7 +20,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/glyph"
-	"github.com/gotenberg/litho/pkg/internal/render/shade"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -509,8 +508,7 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		opaqueForms: make(map[int]bool),
 		spaces:      make(map[string]*blend.Space),
 		tints:       make(map[string]*function.Function),
-		shadings:    make(map[ast.PdfIndirectRef]*shade.Shading),
-		patterns:    make(map[ast.PdfIndirectRef]*shade.Pattern),
+		shadings:    newShadingCache(limits.MaxShadingCacheBytes(doc.Limits())),
 		fonts:       glyph.NewCache(doc, glyph.Options{Substitutes: opts.Fonts}),
 		colorCache:  &colorconv.Cache{},
 		glyphs:      make(map[glyphKey]glyph.Glyph),

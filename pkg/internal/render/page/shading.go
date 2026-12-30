@@ -1,6 +1,7 @@
 package page
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"image"
@@ -48,7 +49,7 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		r.skip("shading", fmt.Errorf("no /Shading resource %s", name))
 		return nil
 	}
-	sh, err := r.compileShading(obj)
+	sh, err := r.compileShading(obj, nil)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -93,23 +94,92 @@ func meshError(err error) error {
 	return err
 }
 
-// compileShading compiles a shading object, once per indirect object a
-// render paints.
-func (r *renderer) compileShading(obj ast.PdfObject) (*shade.Shading, error) {
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
-		if sh, ok := r.shadings[ref]; ok {
-			return sh, nil
+// shadingCacheEntryBytes is what an entry of a [shadingCache] counts besides
+// what its shading holds: the shading itself, its key and its place.
+const shadingCacheEntryBytes = 1 << 10
+
+// shadingKey names a compiled shading: the shading object, or the pattern that
+// states it in its own dictionary.
+type shadingKey struct {
+	ref     ast.PdfIndirectRef
+	pattern bool
+}
+
+// compiledShading is the outcome of compiling the shading key names.
+type compiledShading struct {
+	key     shadingKey
+	shading *shade.Shading
+	err     error
+}
+
+// size returns what c counts in a [shadingCache].
+func (c compiledShading) size() int64 {
+	if c.shading == nil {
+		return shadingCacheEntryBytes
+	}
+	return shadingCacheEntryBytes + c.shading.Size()
+}
+
+// shadingCache keeps the shadings one render used last, and the errors of those
+// that do not compile, limit bytes of them in all or the last one alone.
+type shadingCache struct {
+	entries map[shadingKey]*list.Element
+	// recent holds a compiledShading for each entry, the last used first.
+	recent      list.List
+	held, limit int64
+}
+
+func newShadingCache(limit int64) *shadingCache {
+	return &shadingCache{entries: make(map[shadingKey]*list.Element), limit: limit}
+}
+
+// get returns what is kept for key.
+func (c *shadingCache) get(key shadingKey) (compiledShading, bool) {
+	e, ok := c.entries[key]
+	if !ok {
+		return compiledShading{}, false
+	}
+	c.recent.MoveToFront(e)
+	return e.Value.(compiledShading), true //nolint:errcheck,forcetypeassert // recent holds nothing else
+}
+
+// put keeps sh, which the cache does not hold, in place of those used longest ago.
+func (c *shadingCache) put(sh compiledShading) {
+	c.entries[sh.key] = c.recent.PushFront(sh)
+	c.held += sh.size()
+	for c.held > c.limit && c.recent.Len() > 1 {
+		old := c.recent.Remove(c.recent.Back()).(compiledShading) //nolint:errcheck,forcetypeassert // as in get
+		delete(c.entries, old.key)
+		c.held -= old.size()
+	}
+}
+
+// compileShading compiles the shading obj, pattern being the shading pattern that
+// names it, nil without one. A shading of an object of its own, or of its
+// pattern's, is compiled again only once others took its place ([shadingCache]).
+// The numbers it is read from count in the work of the render.
+func (r *renderer) compileShading(obj, pattern ast.PdfObject) (*shade.Shading, error) {
+	ref, kept := obj.(ast.PdfIndirectRef)
+	key := shadingKey{ref: ref}
+	if !kept {
+		ref, kept = pattern.(ast.PdfIndirectRef)
+		key = shadingKey{ref: ref, pattern: true}
+	}
+	if kept {
+		if c, ok := r.shadings.get(key); ok {
+			return c.shading, c.err
 		}
 	}
 	sh, err := shade.New(r.ctx, r.doc, obj, r.components)
 	if err != nil {
-		return nil, fmt.Errorf("compiling shading: %w", err)
+		err = fmt.Errorf("compiling shading: %w", err)
+	} else {
+		r.work.pixels(sh.Read(), costFill)
 	}
-	if isRef {
-		r.shadings[ref] = sh
+	if kept {
+		r.shadings.put(compiledShading{key: key, shading: sh, err: err})
 	}
-	return sh, nil
+	return sh, err
 }
 
 // patternFill paints cov with the pattern colour c (ISO 32000-1, 8.7.3.1). A
@@ -172,15 +242,9 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 	return nil
 }
 
-// compilePattern compiles a shading pattern, once per indirect object a
-// render paints, and returns nil for a tiling pattern.
+// compilePattern compiles a shading pattern, its shading as [renderer.compileShading]
+// does, and returns nil for a tiling pattern.
 func (r *renderer) compilePattern(obj ast.PdfObject) (*shade.Pattern, error) {
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
-		if pat, ok := r.patterns[ref]; ok {
-			return pat, nil
-		}
-	}
 	resolved, err := document.ResolveObject(r.ctx, r.doc, obj)
 	if err != nil {
 		return nil, fmt.Errorf("resolving pattern: %w", err)
@@ -205,12 +269,17 @@ func (r *renderer) compilePattern(obj ast.PdfObject) (*shade.Pattern, error) {
 	default:
 		return nil, fmt.Errorf("/PatternType %d is neither 1 nor 2", kind)
 	}
-	pat, err := shade.NewPattern(r.ctx, r.doc, obj, r.components)
+	shading, present := dict["Shading"]
+	if !present {
+		return nil, errors.New("a shading pattern has no /Shading")
+	}
+	sh, err := r.compileShading(shading, obj)
 	if err != nil {
 		return nil, fmt.Errorf("compiling pattern: %w", err)
 	}
-	if isRef {
-		r.patterns[ref] = pat
+	pat, err := shade.NewPatternOf(r.ctx, r.doc, dict, sh)
+	if err != nil {
+		return nil, fmt.Errorf("compiling pattern: %w", err)
 	}
 	return pat, nil
 }

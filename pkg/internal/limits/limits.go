@@ -647,6 +647,28 @@ func MaxFormCacheBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/formCacheShare, 1)
 }
 
+// shadingCacheShare divides the stream budget into the compiled shading cache
+// bound: [MaxShadingCacheBytes] is MaxStreamBytes over it. That function says
+// why the cache gets a quarter.
+const shadingCacheShare = 4
+
+// MaxShadingCacheBytes returns the bound on the compiled shadings one render
+// keeps, counted in the bytes they hold: a quarter of MaxStreamBytes and never
+// below 1, so 64 MiB under the default budget. It is an anti-DoS guard, not
+// spec-mandated: vertex data that compresses well makes meshes of a hundred
+// megabytes each (ISO 32000-1, 8.7.4.5.5 to 8.7.4.5.8), so the shadings not used
+// lately make room. The last one used stays, whatever it holds. A shading that
+// made room is compiled again at its next use, which costs time, never a wrong
+// answer.
+//
+// It moves with MaxStreamBytes, which bounds the vertex data each mesh is
+// compiled from. It is a quarter of the budget, as the form content cache is.
+// The ramp of a gradient takes 24 KiB in an RGB space, so the default holds
+// 2,700 of them.
+func MaxShadingCacheBytes(l models.Limits) int64 {
+	return max(WithDefaults(l).MaxStreamBytes/shadingCacheShare, 1)
+}
+
 // textVisibilityCacheShare divides the stream budget into the text visibility
 // cache bound: [MaxTextVisibilityCacheBytes] is MaxStreamBytes over it.
 // That function says why the cache gets a sixty-fourth.

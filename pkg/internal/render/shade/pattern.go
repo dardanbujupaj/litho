@@ -51,6 +51,12 @@ func NewPattern(ctx context.Context, doc *document.Document, obj ast.PdfObject, 
 	if err != nil {
 		return nil, err
 	}
+	return NewPatternOf(ctx, doc, dict, sh)
+}
+
+// NewPatternOf is [NewPattern] for a caller that has compiled sh, the /Shading
+// of the shading pattern dict.
+func NewPatternOf(ctx context.Context, doc *document.Document, dict ast.PdfDict, sh *Shading) (*Pattern, error) {
 	pat := &Pattern{shading: sh, matrix: geom.Identity, extGState: dict["ExtGState"]}
 	if m, present := dict["Matrix"]; present {
 		vals, err := numbers(ctx, doc, m)

@@ -48,7 +48,8 @@ type Shading struct {
 	hasBBox    bool
 
 	// funcs is the /Function entry: one function with ncomp outputs, or
-	// ncomp functions of one output each. Nil for a mesh without one.
+	// ncomp functions of one output each. Nil for a mesh without one, and once
+	// ramp tabulates them.
 	funcs []*function.Function
 
 	// ramp tabulates a one-input function at rampSize points over
@@ -74,6 +75,9 @@ type Shading struct {
 	npatches int
 	mesh     mesh
 	long     *longMesh
+
+	// read is what [Shading.Read] returns.
+	read int64
 }
 
 // patch is one tensor-product patch: p[4*i+j] is control point p_ij of ISO
@@ -205,6 +209,7 @@ func (s *Shading) readCommon(ctx context.Context, doc *document.Document, dict a
 				return fmt.Errorf("%w: shading function %d yields %d values, want 1", ErrMalformed, i, f.Outputs())
 			}
 			s.funcs = append(s.funcs, f)
+			s.read += f.Size() / 8
 		}
 	} else {
 		f, err := function.New(ctx, doc, fn)
@@ -215,6 +220,7 @@ func (s *Shading) readCommon(ctx context.Context, doc *document.Document, dict a
 			return fmt.Errorf("%w: shading function yields %d values for %d components", ErrMalformed, f.Outputs(), s.ncomp)
 		}
 		s.funcs = []*function.Function{f}
+		s.read += f.Size() / 8
 	}
 	// Per Table 79 a type 1 function takes two inputs (x, y); every other
 	// type feeds one parametric value t (Tables 80, 81, 82, 84).
@@ -315,7 +321,8 @@ func (s *Shading) initGradient(ctx context.Context, doc *document.Document, dict
 	return s.buildRamp(s.t0, s.t1)
 }
 
-// buildRamp tabulates the shading's one-input function over [lo, hi].
+// buildRamp tabulates the shading's one-input function over [lo, hi], and lets
+// go of it: its samples can take far more than the ramp.
 func (s *Shading) buildRamp(lo, hi float64) error {
 	s.rampLo, s.rampHi = lo, hi
 	s.ramp = make([]float64, rampSize*s.ncomp)
@@ -326,6 +333,7 @@ func (s *Shading) buildRamp(lo, hi float64) error {
 			return fmt.Errorf("tabulating at t=%g: %w", in[0], err)
 		}
 	}
+	s.funcs = nil
 	return nil
 }
 
@@ -355,6 +363,22 @@ func (s *Shading) Type() int { return s.kind }
 // ColorSpace returns the /ColorSpace entry as the file wrote it; the
 // components [Shading.Paint] passes to a [Converter] are in this space.
 func (s *Shading) ColorSpace() ast.PdfObject { return s.cs }
+
+// Size returns about how many bytes s holds, the same on every platform.
+func (s *Shading) Size() int64 {
+	const point, triangle, corner = 16, 12, 16 // corner: the offsets of a patch's colours
+	n := 8*int64(len(s.background)+len(s.ramp)+len(s.mesh.colors)) +
+		point*int64(len(s.mesh.points)) + triangle*int64(len(s.mesh.tris)) + (16*point+corner)*int64(len(s.mesh.patches))
+	for _, f := range s.funcs {
+		n += f.Size()
+	}
+	return n
+}
+
+// Read returns how many numbers [New] read for s from its functions and its
+// vertex data. Each takes about as long as a pixel that a mesh visits
+// ([Target.Visited]).
+func (s *Shading) Read() int64 { return s.read }
 
 // Components returns the number of colour components of the shading's
 // colour space.

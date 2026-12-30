@@ -121,6 +121,21 @@ func Compile(program []byte) (*Program, error) {
 	return &Program{tokens: tokens}, nil
 }
 
+// tokenBytes is what a [token] takes on a 64-bit platform.
+const tokenBytes = 56
+
+// Size returns about how many bytes p holds, the same on every platform.
+func (p *Program) Size() int64 { return tokensSize(p.tokens) }
+
+// tokensSize returns what [Program.Size] counts for tokens and their blocks.
+func tokensSize(tokens []token) int64 {
+	n := int64(len(tokens)) * tokenBytes
+	for i := range tokens {
+		n += int64(len(tokens[i].value)) + tokensSize(tokens[i].block)
+	}
+	return n
+}
+
 // Execute evaluates the program on a stack holding inputs, the last one on
 // top, and returns what the program leaves there, bottom first. inputs stays
 // unchanged, and the returned slice belongs to the caller.

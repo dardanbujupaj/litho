@@ -18,7 +18,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/glyph"
 	"github.com/gotenberg/litho/pkg/internal/render/raster"
-	"github.com/gotenberg/litho/pkg/internal/render/shade"
 	"github.com/gotenberg/litho/pkg/internal/render/stroke"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 	"github.com/gotenberg/litho/pkg/models"
@@ -104,8 +103,8 @@ type renderer struct {
 	// with the page's names it lacks ([renderer.withPageNames]).
 	mergedResources map[ast.PdfIndirectRef]ast.PdfDict
 
-	shadings map[ast.PdfIndirectRef]*shade.Shading
-	patterns map[ast.PdfIndirectRef]*shade.Pattern
+	// shadings keeps the shadings compiled so far.
+	shadings *shadingCache
 	// forms keeps the content of the form XObjects parsed so far
 	// ([renderer.formContent]), unless [Options.Shared] keeps it.
 	forms *formCache
