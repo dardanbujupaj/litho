@@ -270,10 +270,21 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 	if depth == 0 && r.view == models.TrackedChangesMarked {
 		r.findMoves(el)
 	}
+	// kids is what el holds in the view, once it holds anything else.
 	var kids []*ooxml.Element
 	changed := false
+	change := func(before int) {
+		if !changed {
+			changed, kids = true, slices.Clone(el.Children[:before])
+		}
+	}
+	keep := func(k ...*ooxml.Element) {
+		if changed {
+			kids = append(kids, k...)
+		}
+	}
 	markChanged := false
-	for _, k := range el.Children {
+	for i, k := range el.Children {
 		if k.Space != w {
 			dropped := r.dropsMath(k)
 			if !dropped || !k.Is(ooxml.NSM, "r") {
@@ -282,15 +293,15 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 				dropped = dropped && k.Find(ooxml.NSM, "r") == nil
 			}
 			if dropped {
-				changed = true
+				change(i)
 				continue
 			}
-			kids = append(kids, k)
+			keep(k)
 			continue
 		}
 		switch k.Local {
 		case "ins", "moveTo":
-			changed = true
+			change(i)
 			if r.view == models.TrackedChangesRejected {
 				continue
 			}
@@ -302,9 +313,9 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 				}
 				r.mark(k, attrOr(k, "author"), kind, depth+1)
 			}
-			kids = append(kids, k.Children...)
+			keep(k.Children...)
 		case "del", "moveFrom":
-			changed = true
+			change(i)
 			if r.view == models.TrackedChangesAccepted {
 				continue
 			}
@@ -317,18 +328,18 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 				}
 				r.mark(k, attrOr(k, "author"), kind, depth+1)
 			}
-			kids = append(kids, k.Children...)
+			keep(k.Children...)
 		case "tr":
 			if t := k.Child(w, "trPr"); r.view == models.TrackedChangesAccepted && t.Child(w, "del") != nil ||
 				r.view == models.TrackedChangesRejected && t.Child(w, "ins") != nil {
-				changed = true
+				change(i)
 				continue
 			}
 			r.resolve(k, depth+1)
 			if r.view == models.TrackedChangesMarked {
 				r.rowGround(k)
 			}
-			kids = append(kids, k)
+			keep(k)
 		case "p":
 			if markChanged {
 				r.markStart[k] = true
@@ -341,10 +352,10 @@ func (r *revisions) resolve(el *ooxml.Element, depth int) {
 			if r.view == models.TrackedChangesMarked {
 				r.markAttributes(k, k.Child(w, "pPr").Child(w, "pPrChange"), depth+1)
 			}
-			kids = append(kids, k)
+			keep(k)
 		default:
 			r.resolve(k, depth+1)
-			kids = append(kids, k)
+			keep(k)
 		}
 	}
 	if changed {
