@@ -196,8 +196,8 @@ func TestShape_Fills(t *testing.T) {
 }
 
 // TestShape_TiledFillRule checks a tile rule: the cell scaled, placed by
-// the rule's alignment and offsets; and that a fill past shape.MaxTileCells is
-// stretched with a warning.
+// the rule's alignment and offsets; and that a fill past shape.MaxTileCells
+// repeats a larger tile with a warning.
 func TestShape_TiledFillRule(t *testing.T) {
 	b := &builder{warned: map[string]bool{}}
 	box := typeset.Rect{X: 10, Y: 20, Width: 200, Height: 100}
@@ -221,12 +221,11 @@ func TestShape_TiledFillRule(t *testing.T) {
 	if al.Width != 8 || al.Transform.E != 202 || al.Transform.F != 66 {
 		t.Errorf("aligned %+v, want the first tile at the right middle (202, 66)", al)
 	}
-	tiny := b.fill(&Fill{Kind: FillPicture, Tile: true, TileRule: &TileRule{ScaleX: 0.001, ScaleY: 0.001}, Picture: pic}, box, ops, shape.FillNorm)
-	if img, ok := tiny[0].(*typeset.Group).Content[0].(*typeset.Image); !ok || img.Rect != box {
-		t.Errorf("tiles past the cap %+v, want the picture stretched", tiny[0].(*typeset.Group).Content)
+	if tiny := tiling(&TileRule{ScaleX: 0.001, ScaleY: 0.001}); tiny.Width != 0.256 || tiny.Height != 0.256 || tiny.Transform.E != 10 || tiny.Transform.F != 20 {
+		t.Errorf("tiles past the cap %+v, want one 0.256 by 0.256 cell at (10, 20)", tiny)
 	}
 	if len(b.warnings) != 1 {
-		t.Errorf("warnings %v, want the stretched tiles'", b.warnings)
+		t.Errorf("warnings %v, want the larger tiles'", b.warnings)
 	}
 }
 

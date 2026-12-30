@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -543,7 +544,7 @@ func (t tiling) plain() bool {
 	return (t.ref == "" || t.ref == "top-left") && t.refX == 0 && t.refY == 0 && t.offset == 0 && t.size.relW == 0 && t.size.relH == 0
 }
 
-// tile returns the size of one tile over area.
+// tile returns the size of one tile over area as the document gives it.
 func (t tiling) tile(area typeset.Rect) (w, h float64) {
 	w, h = t.size.w, t.size.h
 	if t.size.relW > 0 {
@@ -561,11 +562,16 @@ func tilesOver(area typeset.Rect, w, h float64) float64 {
 	return (area.Width/w + 2) * (area.Height/h + 2)
 }
 
-// stretched reports whether the picture of t draws one copy stretched over
-// area: its tiles have no size, or are more than [shape.MaxTileCells].
+// stretched reports whether the picture of t draws its tiles over area larger
+// than the document sizes them ([shape.TileSize]), or, tiles without a size,
+// one copy over the whole area.
 func (t tiling) stretched(area typeset.Rect) bool {
 	w, h := t.tile(area)
-	return w <= 0 || h <= 0 || tilesOver(area, w, h) > shape.MaxTileCells
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		return true
+	}
+	_, _, grown := shape.TileSize(area, w, h)
+	return grown
 }
 
 // picture returns a picture that, stretched over an area as the model
@@ -581,10 +587,10 @@ func (t tiling) picture(pic *layout.Picture) *layout.Picture {
 			}
 			return []typeset.Fragment{&typeset.Image{Rect: at, Source: src.Source}}
 		}
-		if t.stretched(area) {
-			// Tiles too small to show are the picture stretched.
+		if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
 			return draw(area)
 		}
+		w, h, _ = shape.TileSize(area, w, h)
 		// The tile aligned with the reference point, then moved.
 		x0, y0 := area.X+float64((area.Width-w)/2), area.Y+float64((area.Height-h)/2)
 		if strings.Contains(t.ref, "left") || t.ref == "" {

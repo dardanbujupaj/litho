@@ -325,8 +325,8 @@ func TestParseShapeStyle_PictureFillRect(t *testing.T) {
 // TestShapeStylePaint_VectorPicture fills a shape with a vector picture as
 // with a raster one (20.1.8.14 blipFill): over the fill rectangle, clipped
 // to the shape, over the colour under it and faded; repeated at its size
-// when it tiles, a pattern's cell when it takes many tiles, and stretched when
-// it would take more than a page shows.
+// when it tiles, a pattern's cell when it takes many tiles, and larger when it
+// would take more of them than a page shows.
 func TestShapeStylePaint_VectorPicture(t *testing.T) {
 	t.Parallel()
 	var drawn []typeset.Rect
@@ -357,8 +357,8 @@ func TestShapeStylePaint_VectorPicture(t *testing.T) {
 	if paint(BlipFill{Tile: true, ScaleX: 0.01, ScaleY: 0.01}); len(drawn) != 1 || drawn[0] != (typeset.Rect{Width: 0.1, Height: 0.05}) {
 		t.Errorf("tiles %v, want one, the cell of a pattern", drawn)
 	}
-	if paint(BlipFill{Tile: true, ScaleX: 0.0001, ScaleY: 0.0001}); len(drawn) != 1 || drawn[0] != box {
-		t.Errorf("%d tiles, want the picture stretched over the shape", len(drawn))
+	if paint(BlipFill{Tile: true, ScaleX: 0.0001, ScaleY: 0.0001}); len(drawn) != 1 || drawn[0] != (typeset.Rect{Width: 0.032, Height: 0.016}) {
+		t.Errorf("tiles %v, want one of 0.032 by 0.016 points, the cell of a pattern", drawn)
 	}
 	if frags := paint(BlipFill{ScaleX: 1, ScaleY: 1, Fade: 1}); len(frags) != 0 {
 		t.Errorf("a picture faded whole paints %d fragments", len(frags))

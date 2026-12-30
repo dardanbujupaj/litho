@@ -126,8 +126,8 @@ func circleRadial(frags []typeset.Fragment, box typeset.Rect, tile [4]float64) {
 // (ISO 32000-1, 8.7.3.1) the reader repeats over the box: the picture at
 // its natural size times the rule's scales, the first tile aligned in
 // the box and moved by the rule's offsets (ECMA-376 Part 1, 20.1.8.58
-// tile). A fill whose cells over the box pass [shape.MaxTileCells] is
-// stretched, with a warning.
+// tile). A fill whose cells over the box pass [shape.MaxTileCells] repeats a
+// larger tile ([shape.TileSize]), with a warning.
 //
 // # Corpus evidence
 //
@@ -140,9 +140,9 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 		return nil
 	}
 	if f.Stretched != nil && f.Stretched(box) {
-		b.warn(warn.LimitReached, warn.Approximated, stretchedMessage)
+		b.warn(warn.LimitReached, warn.Approximated, largerTilesMessage)
 	}
-	if !f.Tile || !numeric.Positive(pic.Width) || !numeric.Positive(pic.Height) {
+	if !f.Tile {
 		return b.picture(pic, box)
 	}
 	rule := TileRule{ScaleX: 1, ScaleY: 1}
@@ -150,9 +150,13 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 		rule = *f.TileRule
 	}
 	w, h := float64(pic.Width*rule.ScaleX), float64(pic.Height*rule.ScaleY)
-	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) || math.Ceil(box.Width/w)*math.Ceil(box.Height/h) > shape.MaxTileCells {
-		b.warn(warn.LimitReached, warn.Approximated, stretchedMessage)
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		b.warn(warn.ContentUnsupported, warn.Approximated, "a tiled picture fill whose tile has no size is stretched instead")
 		return b.picture(pic, box)
+	}
+	w, h, grown := shape.TileSize(box, w, h)
+	if grown {
+		b.warn(warn.LimitReached, warn.Approximated, largerTilesMessage)
 	}
 	content := b.picture(pic, typeset.Rect{Width: w, Height: h})
 	if f := b.tiling(box, rule, w, h, content); f != nil {
@@ -161,8 +165,9 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 	return b.picture(pic, box)
 }
 
-// stretchedMessage warns of a tiled picture fill drawn as one picture.
-const stretchedMessage = "a tiled picture fill needs too many copies and is stretched instead"
+// largerTilesMessage warns of a tiled picture fill drawn in larger tiles than
+// the document's.
+const largerTilesMessage = "a tiled picture fill needs too many copies and is drawn in larger tiles"
 
 // tiling returns the path filling box with a tiling pattern of one cell
 // of w by h drawn by content, its first tile placed by rule's alignment

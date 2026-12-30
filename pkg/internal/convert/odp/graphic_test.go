@@ -269,7 +269,7 @@ func TestTiling_Placement(t *testing.T) {
 
 // TestTiling_Pattern tiles an area with more tiles than are drawn one by one:
 // they are one pattern, of a cell of two rows where every other one is
-// shifted, and tiles too small to show are the picture stretched.
+// shifted, and tiles too small to show are drawn larger.
 func TestTiling_Pattern(t *testing.T) {
 	area := typeset.Rect{Width: 1000, Height: 1000}
 	src := &layout.Picture{Width: 1, Height: 1, Source: &typeset.ImageSource{}}
@@ -296,7 +296,7 @@ func TestTiling_Pattern(t *testing.T) {
 		t.Errorf("stretched: %v and %v, want the tiny tiles alone", tiny.stretched(area), whole.stretched(area))
 	}
 	frags := tiny.picture(src).Vector(t.Context(), area)
-	if im, ok := frags[0].(*typeset.Image); !ok || im.Rect != area {
-		t.Errorf("tiles of a thousandth of a point are drawn as %#v, want the picture over the area", frags)
+	if p, ok := frags[0].(*typeset.Path); !ok || p.Fill.Tiling == nil || p.Fill.Tiling.Width != 1.024 || p.Fill.Tiling.Height != 2.048 {
+		t.Errorf("tiles of a thousandth of a point are drawn as %#v, want two rows of 1.024 point ones repeated", frags)
 	}
 }

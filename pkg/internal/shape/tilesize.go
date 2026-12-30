@@ -1,0 +1,18 @@
+package shape
+
+import (
+	"math"
+
+	"github.com/gotenberg/litho/pkg/internal/typeset"
+)
+
+// TileSize returns the size at which tiles of w by h points, both positive
+// and finite, repeat over the finite area in at most [MaxTileCells] cells: w
+// by h, or, with grown set, both doubled as often as it takes. Tiles that small
+// show no texture at any size, so larger ones keep the colors of the area.
+func TileSize(area typeset.Rect, w, h float64) (tw, th float64, grown bool) {
+	for math.Ceil(area.Width/w)*math.Ceil(area.Height/h) > MaxTileCells {
+		w, h, grown = 2*w, 2*h, true
+	}
+	return w, h, grown
+}

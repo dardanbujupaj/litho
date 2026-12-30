@@ -458,8 +458,9 @@ type Fill struct {
 	// says otherwise.
 	Tile bool
 	// Stretched, set on a Picture that draws its own tiles, reports whether
-	// it draws one stretched copy over an area instead, the tiles being
-	// more than [shape.MaxTileCells].
+	// it draws them over an area otherwise than the document sizes them:
+	// larger, the tiles being more than [shape.MaxTileCells]
+	// ([shape.TileSize]), or as one copy, for tiles without a size.
 	Stretched func(area typeset.Rect) bool
 	// TileRule scales and places the tiles of a Tile fill
 	// (ECMA-376 Part 1, 20.1.8.58 tile); nil for natural-size tiles from

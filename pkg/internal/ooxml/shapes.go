@@ -125,8 +125,9 @@ const maxVectorTiles = 64
 
 // drawn returns the vector picture fill b of the path ops of a shape fitted to
 // r: the picture over the fill rectangle (20.1.8.30 fillRect), or repeated
-// at its size from the top left (20.1.8.58 tile), clipped to the path,
-// over the colour under it.
+// at its size, or a larger one that fits [shape.MaxTileCells]
+// ([shape.TileSize]), from the top left (20.1.8.58 tile), clipped to the
+// path, over the color under it.
 func (b *BlipFill) drawn(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode) []typeset.Fragment {
 	var out []typeset.Fragment
 	if u := b.Under; u.A > 0 {
@@ -141,8 +142,12 @@ func (b *BlipFill) drawn(ops []typeset.PathOp, r typeset.Rect, m shape.FillMode)
 	}
 	var content []typeset.Fragment
 	w, h := b.Width*b.ScaleX, b.Height*b.ScaleY
+	tiles := b.Tile && numeric.PositiveFinite(w) && numeric.PositiveFinite(h)
+	if tiles {
+		w, h, _ = shape.TileSize(r, w, h)
+	}
 	cols, rows := math.Ceil(r.Width/w), math.Ceil(r.Height/h)
-	switch tiles := b.Tile && numeric.PositiveFinite(w) && numeric.PositiveFinite(h) && cols*rows <= shape.MaxTileCells; {
+	switch {
 	case tiles && cols*rows > maxVectorTiles:
 		content = []typeset.Fragment{shape.Tiled(r, typeset.Rect{X: r.X, Y: r.Y, Width: w, Height: h}, b.Draw(typeset.Rect{Width: w, Height: h}))}
 	case tiles:
