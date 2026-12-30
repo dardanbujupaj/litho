@@ -277,6 +277,40 @@ func TestListImagesFailsOnADoneContext(t *testing.T) {
 	}
 }
 
+// TestRemediationKeepsARefusedPiece pins that a repair writes back no page
+// content short of a stream past MaxStreamBytes: the output, read under the
+// default limits, still shows the text of that stream.
+func TestRemediationKeepsARefusedPiece(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, repair := range map[string]func(w *Writer) error{
+		"RemediatePDFA": func(w *Writer) error {
+			_, err := w.RemediatePDFA(ctx, models.PDFA2a)
+			return err
+		},
+		"RemediatePDFUA": func(w *Writer) error {
+			_, err := w.RemediatePDFUA(ctx, models.PDFUA1)
+			return err
+		},
+	} {
+		data := contentPieces["part of /Contents"].pdf(t, false)
+		w := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: refusedStreamBytes}))
+		if err := repair(w); err != nil {
+			t.Logf("%s: %v", name, err)
+		}
+		var out bytes.Buffer
+		if err := w.WriteTo(ctx, &out); err != nil {
+			t.Fatalf("%s: WriteTo: %v", name, err)
+		}
+		_ = w.Close()
+		r := openLimited(t, out.Bytes(), models.Limits{})
+		if text, err := r.ExtractText(ctx, 1, WithArtifacts()); err != nil || !strings.Contains(text, "Piece") {
+			t.Errorf("%s: ExtractText of the output = %q, %v; want the text of the refused stream", name, text, err)
+		}
+		_ = r.Close()
+	}
+}
+
 // TestFlattenTransparencyRefusesAPieceItCannotRead pins that transparency
 // inside a form past MaxStreamBytes is not reported as none.
 func TestFlattenTransparencyRefusesAPieceItCannotRead(t *testing.T) {

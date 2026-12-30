@@ -831,6 +831,9 @@ func pageContentParts(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 	case ast.PdfArray:
 		for _, item := range v {
 			s, err := stagedStream(ctx, alloc, doc, item)
+			if limits.Field(err) != "" {
+				return nil, nil, err
+			}
 			if err != nil || s.Dict == nil {
 				continue
 			}
@@ -845,6 +848,9 @@ func pageContentParts(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 	var parts []contentPart
 	for i, s := range streams {
 		data, err := doc.DecodeStream(ctx, s)
+		if limits.Field(err) != "" {
+			return nil, nil, err
+		}
 		if err != nil {
 			// A page may split content across streams and leave one
 			// truncated; skip it and assemble the rest, matching
