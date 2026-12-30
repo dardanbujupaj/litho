@@ -785,12 +785,12 @@ func (r *renderer) tintIn(c graphics.Color, family string, n int) (blend.Compone
 		if err != nil || fn.Outputs() != n {
 			fn = nil
 		}
-		n := int64(len(key)) + colorEntryBytes
+		held := int64(len(key)) + colorEntryBytes
 		if fn != nil {
-			n += fn.Size()
+			held += fn.Size()
 			r.work.pixels(fn.Size()/8, costFill)
 		}
-		r.tints.Put(key, fn, n, r.colorCache.Limit)
+		r.tints.Put(key, fn, held, r.colorCache.Limit)
 	}
 	if fn == nil {
 		return blend.Components{}, false
