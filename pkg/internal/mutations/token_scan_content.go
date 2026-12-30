@@ -3,6 +3,7 @@ package mutations
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -159,10 +160,12 @@ func isContentStreamDict(dict ast.PdfDict) bool {
 // (ISO 32000-1, 7.3.4), and a TJ array splits a run between strings with
 // kerning between them (9.4.3), so "<534543524554> Tj" and "[(SEC) -20 (RET)]
 // TJ" both draw SECRET while neither holds those bytes. Each string operand is
-// compared after the parser decodes it, a TJ array's strings are compared
+// compared after the parser decodes it, an array's strings are compared
 // joined, and a string inside a dictionary operand, a marked-content
 // property list's /ActualText among them (14.9.4), is compared as a text
-// string.
+// string. The strings are read without the operators ([writtenStrings]): a
+// viewer draws the text of a stream whose damage ends a content parse, so a copy
+// there is a copy, while one that holds none stops no redaction.
 //
 // The bytes are compared as they are. A font whose encoding maps them to other
 // characters draws other text, which this does not decode: the scan is a check
@@ -176,16 +179,17 @@ func isContentStreamDict(dict ast.PdfDict) bool {
 //     addressee (govdocs thread_000_000316.pdf, thread_100_100666.pdf,
 //     pdfjs issue11532.pdf among them).
 func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []byte) {
-	ops, err := content.ParseStreamData(ctx, data)
+	runs, _ := w.outsideSamples(ctx, objNum, data)
+	if w.err != nil {
+		return
+	}
+	ops, err := content.ParseStreamData(ctx, writtenStrings(runs))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			w.err = ctxErr
 			return
 		}
-		// The byte comparison of scanStreamData already read the stream, and
-		// a stream the parser cannot read has no operands to compare.
-		w.doc.Logger.Debug("token scan: content stream could not be parsed",
-			slog.Int("object", objNum), slog.Any("err", err))
+		w.unread(objNum, fmt.Errorf("reading its strings: %w", err))
 		return
 	}
 	for _, op := range ops {
@@ -258,32 +262,45 @@ func (w *scanWalk) scanOperand(objNum int, operand ast.PdfObject) {
 //     ("600600" in pdfjs bug1077808.pdf, "asa" and "ofa" in
 //     issue10614.pdf) and still refuse over copies a text operator draws.
 func (w *scanWalk) matchContentBytes(ctx context.Context, objNum int, stream ast.PdfStream, data []byte) {
-	if w.readAsData[objNum] || !bytes.Contains(data, []byte("BI")) || !bytes.Contains(data, []byte("ID")) {
+	if w.readAsData[objNum] {
 		w.matchBytes(objNum, data, "stream")
 		return
+	}
+	runs, skipped := w.outsideSamples(ctx, objNum, data)
+	if skipped {
+		w.inlineSkipped[objNum] = stream
+	}
+	for _, run := range runs {
+		w.matchBytes(objNum, run, "stream")
+	}
+}
+
+// outsideSamples returns the runs of data, the decoded bytes of a content
+// stream, around the samples of its inline images, and whether it holds any.
+func (w *scanWalk) outsideSamples(ctx context.Context, objNum int, data []byte) ([][]byte, bool) {
+	if !bytes.Contains(data, []byte("BI")) || !bytes.Contains(data, []byte("ID")) {
+		return [][]byte{data}, false
 	}
 	spans, err := content.InlineImageSamples(ctx, data)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			w.err = ctxErr
-			return
+			return nil, false
 		}
 		w.doc.Logger.Debug("token scan: inline images could not be read",
 			slog.Int("object", objNum), slog.Any("err", err))
 		spans = nil
 	}
-	if len(spans) > 0 {
-		w.inlineSkipped[objNum] = stream
-	}
+	var runs [][]byte
 	from := 0
 	for _, span := range spans {
 		if span.Start < from || span.End > len(data) {
 			continue
 		}
-		w.matchBytes(objNum, data[from:span.Start], "stream")
+		runs = append(runs, data[from:span.Start])
 		from = span.End
 	}
-	w.matchBytes(objNum, data[from:], "stream")
+	return append(runs, data[from:]), len(spans) > 0
 }
 
 // matchText records a hit in objNum's stream for each token text contains.
