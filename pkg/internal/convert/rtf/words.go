@@ -432,8 +432,10 @@ func (r *reader) charWord(w string, v int, on bool) bool {
 	case "expndtw":
 		c.spacing = clamp16(v)
 	case "expnd":
-		if c.spacing == 0 {
-			c.spacing = clamp16(5 * int(clamp16(v))) // quarters of a point
+		// In quarters of a point. An \expndtw within the same quarter states
+		// it finer, and stays.
+		if q := clamp16(v); c.spacing/5 != q {
+			c.spacing = clamp16(5 * int(q))
 		}
 	case "charscalex":
 		c.scale = clamp16(max(1, min(v, 600)))
