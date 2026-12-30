@@ -318,7 +318,11 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 			return nil
 		}
 		pic = ooxml.VMLRecolored(r.ctx, &r.recolored, r.pictureOf(part, ref), sp.Child(ooxml.NSPV, "recolorinfo"), c.sc.resolver(nil))
-		pic = ooxml.Framed(ooxml.Cropped(pic, ref.Crop), nil, ooxml.VMLShapeStyle(sp, typ), 0)
+		ss := ooxml.VMLShapeStyle(sp, typ)
+		if ss.SampledStops() {
+			r.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
+		}
+		pic = ooxml.Framed(ooxml.Cropped(pic, ref.Crop), nil, ss, 0)
 		if s.Alt == "" {
 			s.Alt = ooxml.VMLAlt(sp)
 		}

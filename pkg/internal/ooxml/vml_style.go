@@ -324,6 +324,7 @@ func vmlGradient(fill *Element, c css.Color) *Gradient {
 	}
 	tc := func(c css.Color) typeset.Color { return typeset.Color{R: c.R, G: c.G, B: c.B, A: c.A} }
 	if g.Stops = vmlStops(attrOr(fill, "colors"), c.A, alpha2); len(g.Stops) >= 2 {
+		g.Stops, g.Sampled = shadingStops(g.Stops)
 		return g
 	}
 	c2 := css.Color{R: 1, G: 1, B: 1}

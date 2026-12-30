@@ -1,7 +1,6 @@
 package pptx
 
 import (
-	"fmt"
 	"math"
 	"sort"
 
@@ -233,7 +232,7 @@ func (r *reader) gradient(fc *fillCtx, k *ooxml.Element) *slides.Gradient {
 	}
 	sort.SliceStable(g.Stops, func(i, j int) bool { return g.Stops[i].Position < g.Stops[j].Position })
 	if len(g.Stops) > typeset.MaxShadingStops {
-		r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops))
+		r.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
 		g.Stops = sampledStops(g.Stops)
 	}
 	if !r.model.Take(len(g.Stops), slides.StopSize, "gradient stops") {

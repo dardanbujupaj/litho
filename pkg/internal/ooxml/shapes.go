@@ -3,6 +3,7 @@ package ooxml
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -64,8 +65,8 @@ type Gradient struct {
 	Radial bool
 	Rect   bool
 	Off    [2]float64
-	// Sampled reports more stops than [maxGradientStops]: Stops holds that
-	// many of the gradient's colours.
+	// Sampled reports more stops than a shading holds: Stops holds as many
+	// of the gradient's colours ([shadingStops]).
 	Sampled bool
 }
 
@@ -485,11 +486,28 @@ func arrowhead(e *Element) shape.Arrowhead {
 	return a
 }
 
-// maxGradientStops is the stops past which a gradient is drawn with that
-// many of its colours, evenly apart. Anti-DoS guard, not spec-mandated:
-// Office's gradient editor offers ten, a shading holds
-// [typeset.MaxShadingStops], and the gradient still spans the shape.
-const maxGradientStops = 256
+// shadingStops returns stops as they are, or in place of more than the
+// [typeset.MaxShadingStops] a shading holds as many of the colours they
+// reach, evenly apart, and true.
+func shadingStops(stops []typeset.ColorStop) ([]typeset.ColorStop, bool) {
+	if len(stops) <= typeset.MaxShadingStops {
+		return stops, false
+	}
+	slices.SortStableFunc(stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
+	return typeset.SampleStops(stops, typeset.MaxShadingStops), true
+}
+
+// SampledStops reports whether s is painted, filled or stroked, with a
+// gradient of more stops than a shading holds ([Gradient.Sampled]).
+func (s ShapeStyle) SampledStops() bool {
+	return s.Gradient != nil && s.Gradient.Sampled || s.LineGradient != nil && s.LineGradient.Sampled
+}
+
+// SampledStopsMessage is the warning for a gradient of more stops than a
+// shading holds.
+func SampledStopsMessage() string {
+	return fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colours", typeset.MaxShadingStops)
+}
 
 // parseGradient reads a gradient fill (20.1.8.33 gradFill): its stops
 // (20.1.8.36 gs, pos in 1/1000 of a percent), blended as Office blends
@@ -546,10 +564,7 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 	if len(out.Stops) == 0 {
 		return nil
 	}
-	if len(out.Stops) > maxGradientStops {
-		slices.SortStableFunc(out.Stops, func(a, b typeset.ColorStop) int { return cmp.Compare(a.Offset, b.Offset) })
-		out.Stops, out.Sampled = typeset.SampleStops(out.Stops, maxGradientStops), true
-	}
+	out.Stops, out.Sampled = shadingStops(out.Stops)
 	if lin := g.Child(NSA, "lin"); lin != nil {
 		if v, err := strconv.ParseFloat(attrOr(lin, "ang"), 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
 			out.Angle = v / 60000

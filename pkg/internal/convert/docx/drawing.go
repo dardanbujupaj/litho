@@ -429,7 +429,7 @@ func (d *document) picture(s *story, ref ooxml.PictureRef, st *css.Style, w, h f
 	}
 	if ref.Props != nil {
 		// Word draws the line outside the picture, taking no room for it.
-		ss := ooxml.ParseShapeStyle(ref.Props, nil, d.theme)
+		ss := d.shapeStyle(ref.Props, nil)
 		pic = ooxml.Framed(pic, ooxml.ParseGeometry(ref.Props), ss, ss.LineWidth/2)
 	}
 	ps := d.inlineCopy(st)
@@ -556,7 +556,7 @@ func (d *document) shape(s *story, sp *ooxml.Element, st *css.Style, w, h float6
 		}
 	}
 	spPr := sp.Child(ooxml.NSWPS, "spPr")
-	ss := ooxml.ParseShapeStyle(spPr, sp.Child(ooxml.NSWPS, "style"), d.theme)
+	ss := d.shapeStyle(spPr, sp.Child(ooxml.NSWPS, "style"))
 	fx := d.effectList(spPr, sp.Child(ooxml.NSWPS, "style"))
 	if ref := ooxml.ParsePicture(sp); ref.Embed != "" && spPr.Child(ooxml.NSA, "blipFill") != nil && pictureShape(spPr, ss) {
 		// The picture is the shape: the shape's description is the
@@ -655,6 +655,27 @@ func describeShape(n *layout.Node, alt string) *layout.Node {
 		n.Role, n.Alt = "Figure", alt
 	}
 	return n
+}
+
+// shapeStyle returns the style of a DrawingML shape's properties spPr and
+// style reference ref ([ooxml.ParseShapeStyle]), warning of a gradient of
+// more stops than are drawn.
+func (d *document) shapeStyle(spPr, ref *ooxml.Element) ooxml.ShapeStyle {
+	return d.checkStops(ooxml.ParseShapeStyle(spPr, ref, d.theme))
+}
+
+// vmlShapeStyle is [document.shapeStyle] for a VML shape k of type typ
+// ([ooxml.VMLShapeStyle]).
+func (d *document) vmlShapeStyle(k, typ *ooxml.Element) ooxml.ShapeStyle {
+	return d.checkStops(ooxml.VMLShapeStyle(k, typ))
+}
+
+// checkStops returns ss, warning of the stops it left out.
+func (d *document) checkStops(ss ooxml.ShapeStyle) ooxml.ShapeStyle {
+	if ss.SampledStops() {
+		d.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
+	}
+	return ss
 }
 
 // paintsBehind reports whether ss has an outline a box's border cannot

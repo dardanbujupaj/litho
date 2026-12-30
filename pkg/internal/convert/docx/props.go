@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // w is the WordprocessingML namespace, which every element and attribute
@@ -307,7 +308,10 @@ func (d *document) parseRunProps(e *ooxml.Element) *runProps {
 	}
 	fx := ooxml.ParseTextEffects(e, d.theme).Effects
 	r.glow, r.textShadow, r.reflection = fx.Glow, fx.Shadow, fx.Reflection
-	r.textPaint, r.textSolid = ooxml.ParseTextPaint(e, d.theme)
+	var sampled bool
+	if r.textPaint, r.textSolid, sampled = ooxml.ParseTextPaint(e, d.theme); sampled {
+		d.warn(warn.LimitReached, warn.Approximated, ooxml.SampledStopsMessage())
+	}
 	return r
 }
 

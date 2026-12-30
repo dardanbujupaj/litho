@@ -396,7 +396,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 		setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
 		return n
 	}
-	ss := ooxml.VMLShapeStyle(k, d.vmlTypeOf(k))
+	ss := d.vmlShapeStyle(k, d.vmlTypeOf(k))
 	if ls := attrOr((ooxml.VMLInherit{Shape: k, Type: d.vmlTypeOf(k)}).Child("stroke"), "linestyle"); ls != "" && ls != "single" && ss.Line != nil {
 		d.warn(warn.ContentUnsupported, warn.Approximated, "a VML line of several strokes is drawn as one")
 	}

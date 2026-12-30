@@ -1093,7 +1093,7 @@ func (p *chartReader) fill(spPr *Element) (*chart.Paint, bool) {
 				return nil, true
 			}
 			if g.Sampled {
-				p.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a gradient of more than %d stops is drawn with as many of its colors", maxGradientStops))
+				p.warn(warn.LimitReached, warn.Approximated, SampledStopsMessage())
 			}
 			return &chart.Paint{
 				Color: g.Stops[len(g.Stops)/2].Color,

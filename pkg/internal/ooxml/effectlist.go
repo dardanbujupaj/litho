@@ -126,9 +126,10 @@ func ParseTextEffects(rPr *Element, theme *Theme) EffectList {
 // w14:textOutline (2.6.1.30), a line of its width w in its solid colour,
 // or in that of the first stop its gradient lists. paint is nil unless the
 // glyphs are unfilled, outlined or filled with a gradient of two stops or
-// more; solid is nil unless the fill is a solid colour that resolves. A
-// path gradient is read as linear, top to bottom.
-func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, solid *css.Color) {
+// more; solid is nil unless the fill is a solid colour that resolves; sampled
+// reports a gradient of more stops than a shading holds, which paint holds as
+// many of the colours of. A path gradient is read as linear, top to bottom.
+func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, solid *css.Color, sampled bool) {
 	resolve := themeResolver(theme, nil)
 	color := func(e *Element) (css.Color, bool) {
 		for _, c := range e.Kids() {
@@ -154,7 +155,7 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 		case f.Child(NSW14, "gradFill") != nil:
 			g := f.Child(NSW14, "gradFill")
 			stops := g.Child(NSW14, "gsLst").Kids()
-			p.Gradient = make([]css.OfficeStop, 0, min(len(stops), maxTextStops))
+			p.Gradient = make([]css.OfficeStop, 0, len(stops))
 			for _, gs := range stops {
 				if !gs.Is(NSW14, "gs") {
 					continue
@@ -168,7 +169,7 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 				p.Gradient = append(p.Gradient, css.OfficeStop{Pos: min(max(float64(n)/100000, 0), 1), Color: c})
 			}
 			slices.SortStableFunc(p.Gradient, func(a, b css.OfficeStop) int { return cmp.Compare(a.Pos, b.Pos) })
-			p.Gradient = sampleTextStops(p.Gradient)
+			p.Gradient, sampled = textShadingStops(p.Gradient)
 			p.Angle = 90
 			if ang, ok := g.Child(NSW14, "lin").AttrNS(NSW14, "ang"); ok {
 				if n, ok := Int(ang); ok {
@@ -203,32 +204,27 @@ func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, sol
 		}
 	}
 	if !set {
-		return nil, solid
+		return nil, solid, false
 	}
 	// &p would move p to the heap in every run, painted or not.
-	return new(p), solid
+	return new(p), solid, sampled
 }
 
-// maxTextStops is the stops past which a run's gradient fill is drawn with
-// that many of its colors, evenly apart. Anti-DoS guard, not spec-mandated:
-// Word's dialog makes at most ten stops, and the gradient still spans the text.
-const maxTextStops = 64
-
-// sampleTextStops returns stops, in order, or [maxTextStops] of the colors they
-// span.
-func sampleTextStops(stops []css.OfficeStop) []css.OfficeStop {
-	if len(stops) <= maxTextStops {
-		return stops
+// textShadingStops is [shadingStops] for the stops of a run's gradient fill.
+func textShadingStops(stops []css.OfficeStop) ([]css.OfficeStop, bool) {
+	if len(stops) <= typeset.MaxShadingStops {
+		return stops, false
 	}
 	all := make([]typeset.ColorStop, len(stops))
 	for i, s := range stops {
 		all[i] = typeset.ColorStop{Offset: s.Pos, Color: typeset.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	out := make([]css.OfficeStop, 0, maxTextStops)
-	for _, s := range typeset.SampleStops(all, maxTextStops) {
-		out = append(out, css.OfficeStop{Pos: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}})
+	all, _ = shadingStops(all)
+	out := make([]css.OfficeStop, len(all))
+	for i, s := range all {
+		out[i] = css.OfficeStop{Pos: s.Offset, Color: css.Color{R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}}
 	}
-	return out
+	return out, true
 }
 
 // w14Color returns a w14 colour choice as the DrawingML one it mirrors,
