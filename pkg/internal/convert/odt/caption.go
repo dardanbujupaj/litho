@@ -61,6 +61,9 @@ func (b *builder) captionOf(box *odf.Element) (*odf.Element, string) {
 				if c.Child(odf.NSDraw, "image") != nil {
 					frame = c
 				}
+			case c.Is(odf.NSDraw, "a"):
+				// A link around a frame is no frame of its own.
+				walk(c, depth+1)
 			case c.Name.Space == odf.NSDraw:
 				frames++
 			case c.Is(odf.NSText, "s"), c.Is(odf.NSText, "tab"), c.Is(odf.NSText, "line-break"):
