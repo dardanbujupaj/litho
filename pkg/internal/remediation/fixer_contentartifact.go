@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // fixContentArtifact repairs the tagged pages whose author left part of what
@@ -382,7 +383,7 @@ func scanUnmarkedContent(ctx context.Context, doc *document.Document, data []byt
 		case "sh", "BI":
 			extend(i, i, runGraphics)
 		case "Do":
-			if formMarksContent(ctx, doc, res, op, 0, map[int]bool{}) {
+			if formMarksContent(ctx, doc, res, op) {
 				runOpen = false
 				continue
 			}
@@ -493,71 +494,73 @@ func drawsForm(ctx context.Context, doc *document.Document, res ast.PdfDict, op 
 	return subtype == "Form"
 }
 
-// maxArtifactFormDepth bounds how deep [formMarksContent] reads forms that
-// draw forms. A form past it reads as marking content, and is left unwrapped.
-const maxArtifactFormDepth = 16
+// drawnForm is a Do op and the resources its name resolves in, holder being
+// the object number of the form that states them, 0 for the page.
+type drawnForm struct {
+	op     content.Operation
+	res    ast.PdfDict
+	holder int
+}
 
 // formMarksContent reports whether the Do op draws a form XObject that opens
 // marked content, in its own content or in a form it draws. An image, or a
 // name res does not resolve, marks nothing. A form it cannot read reads as
 // marking content, so that no artifact is put around content that may be
 // tagged.
-func formMarksContent(ctx context.Context, doc *document.Document, res ast.PdfDict, op content.Operation, depth int, onChain map[int]bool) bool {
-	if res == nil || len(op.Operands) < 1 {
-		return false
-	}
-	name, ok := op.Operands[0].(ast.PdfName)
-	if !ok {
-		return false
-	}
-	xobjects, _ := document.ResolveDict(ctx, doc, res["XObject"])
-	if xobjects == nil {
-		return false
-	}
-	obj, ok := xobjects[name]
-	if !ok {
-		return false
-	}
-	stream, err := document.ResolveStream(ctx, doc, obj)
-	if err != nil || stream.Dict == nil {
-		return false
-	}
-	if subtype, _ := document.ResolveName(ctx, doc, stream.Dict["Subtype"]); subtype != "Form" {
-		return false
-	}
-	if depth >= maxArtifactFormDepth {
-		return true
-	}
-	if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-		if onChain[ref.ObjectNum] {
-			return false
-		}
-		onChain[ref.ObjectNum] = true
-		defer delete(onChain, ref.ObjectNum)
-	}
-	data, err := doc.DecodeContent(ctx, stream)
-	if err != nil {
-		return true
-	}
-	ops, err := content.ParseStreamData(ctx, data, content.ForRepair())
-	if err != nil {
-		return true
-	}
+func formMarksContent(ctx context.Context, doc *document.Document, res ast.PdfDict, op content.Operation) bool {
 	// A form with no /Resources of its own resolves the names it uses in the
-	// resources of the stream that draws it.
-	formRes, _ := document.ResolveDict(ctx, doc, stream.Dict["Resources"])
-	if formRes == nil {
-		formRes = res
-	}
-	for _, inner := range ops {
-		switch inner.Operator {
-		case "BMC", "BDC":
+	// resources of the stream that draws it, so it is read once per holder.
+	type reading struct{ form, holder int }
+	seen := make(map[reading]bool)
+	return !treewalk.Walk(ctx, func(s *treewalk.Stack[drawnForm], at drawnForm) bool {
+		if at.res == nil || len(at.op.Operands) < 1 {
 			return true
-		case "Do":
-			if formMarksContent(ctx, doc, formRes, inner, depth+1, onChain) {
+		}
+		name, ok := at.op.Operands[0].(ast.PdfName)
+		if !ok {
+			return true
+		}
+		xobjects, _ := document.ResolveDict(ctx, doc, at.res["XObject"])
+		obj, ok := xobjects[name]
+		if !ok {
+			return true
+		}
+		stream, err := document.ResolveStream(ctx, doc, obj)
+		if err != nil || stream.Dict == nil {
+			return true
+		}
+		if subtype, _ := document.ResolveName(ctx, doc, stream.Dict["Subtype"]); subtype != "Form" {
+			return true
+		}
+		ref, isRef := obj.(ast.PdfIndirectRef)
+		formRes, _ := document.ResolveDict(ctx, doc, stream.Dict["Resources"])
+		holder := ref.ObjectNum
+		if formRes == nil {
+			formRes, holder = at.res, at.holder
+		}
+		if isRef {
+			key := reading{form: ref.ObjectNum, holder: holder}
+			if seen[key] {
 				return true
 			}
+			seen[key] = true
 		}
-	}
-	return false
+		data, err := doc.DecodeContent(ctx, stream)
+		if err != nil {
+			return false
+		}
+		ops, err := content.ParseStreamData(ctx, data, content.ForRepair())
+		if err != nil {
+			return false
+		}
+		for _, inner := range ops {
+			switch inner.Operator {
+			case "BMC", "BDC":
+				return false
+			case "Do":
+				s.Push(drawnForm{op: inner, res: formRes, holder: holder})
+			}
+		}
+		return true
+	}, drawnForm{op: op, res: res})
 }

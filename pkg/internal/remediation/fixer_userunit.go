@@ -19,12 +19,6 @@ import (
 // and a box past 14,400 units by more than that is left unrepaired.
 const maxUserUnitShift = 16
 
-// maxDestDepth bounds the direct dictionaries and arrays [scaleDests]
-// descends through inside one object. Anti-DoS guard, not spec-mandated: a
-// destination sits one or two levels deep (an outline item's /A, a name
-// tree's leaf array), and a forged nest cannot exhaust the stack.
-const maxDestDepth = 32
-
 // pageBoxKeys are the page boundaries of ISO 32000-1, 14.11.2, Table 30.
 var pageBoxKeys = []ast.PdfName{"MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox"}
 
@@ -382,7 +376,7 @@ func scaleUserUnitRefs(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 	}
 	return walkIndirectObjects(ctx, alloc, doc,
 		func(d ast.PdfDict) (ast.PdfDict, bool) {
-			nd, changed := scaleDests(d, byNum, 0)
+			nd, changed := scaleDests(d, byNum)
 			out, _ := nd.(ast.PdfDict)
 			if attrs, ok := scaleStructAttrs(out, byNum, only); ok {
 				return attrs, true
@@ -390,7 +384,7 @@ func scaleUserUnitRefs(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 			return out, changed
 		},
 		func(a ast.PdfArray) (ast.PdfArray, bool) {
-			na, changed := scaleDests(a, byNum, 0)
+			na, changed := scaleDests(a, byNum)
 			out, _ := na.(ast.PdfArray)
 			return out, changed
 		})
@@ -401,10 +395,7 @@ func scaleUserUnitRefs(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 // arrays, and whether it changed anything. A destination is an array whose
 // first element is the page and second the kind of Table 151; /XYZ zoom
 // and a null coordinate are kept.
-func scaleDests(obj ast.PdfObject, byNum map[int]float64, depth int) (ast.PdfObject, bool) {
-	if depth > maxDestDepth {
-		return obj, false
-	}
+func scaleDests(obj ast.PdfObject, byNum map[int]float64) (ast.PdfObject, bool) {
 	switch v := obj.(type) {
 	case ast.PdfArray:
 		if k, ok := destScale(v, byNum); ok {
@@ -412,7 +403,7 @@ func scaleDests(obj ast.PdfObject, byNum map[int]float64, depth int) (ast.PdfObj
 		}
 		var out ast.PdfArray
 		for i, e := range v {
-			ne, changed := scaleDests(e, byNum, depth+1)
+			ne, changed := scaleDests(e, byNum)
 			if !changed {
 				continue
 			}
@@ -428,7 +419,7 @@ func scaleDests(obj ast.PdfObject, byNum map[int]float64, depth int) (ast.PdfObj
 	case ast.PdfDict:
 		var out ast.PdfDict
 		for key, e := range v {
-			ne, changed := scaleDests(e, byNum, depth+1)
+			ne, changed := scaleDests(e, byNum)
 			if !changed {
 				continue
 			}

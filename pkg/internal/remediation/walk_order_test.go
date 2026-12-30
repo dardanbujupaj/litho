@@ -159,19 +159,15 @@ func TestInjectDefaultColorSpace_SharedResourcesIndependentOfOrder(t *testing.T)
 	}
 }
 
-// TestFixResourceTransparency_DepthBoundIndependentOfOrder pins which path
-// repairs an object reachable by two when one of them reaches the depth
-// bound.
+// TestFixResourceTransparency_DeferredPathIndependentOfOrder pins that an
+// object two paths reach is repaired when one of them ends where the walk
+// defers what it finds.
 //
 // The walked dictionary names the target twice over: /A names it, and /Z
 // names a head whose resources open a chain of nine forms, the last naming
 // the target at depth [maxTransparencyResourceDepth]. The target's own
-// resources carry a /CA 0.5 graphics state. visited marks the target at the
-// first path that reaches it, and the path through /Z stops there, at the
-// bound, without repairing it (see [fixXObjectTransparency]). The walks met
-// /A and /Z in Go's map order, so the target was repaired in some runs and
-// left in others (CONTRIBUTING "Deterministic output").
-func TestFixResourceTransparency_DepthBoundIndependentOfOrder(t *testing.T) {
+// resources carry a /CA 0.5 graphics state.
+func TestFixResourceTransparency_DeferredPathIndependentOfOrder(t *testing.T) {
 	t.Parallel()
 
 	const gs = "/ExtGState << /GS << /CA 0.5 >> >>"

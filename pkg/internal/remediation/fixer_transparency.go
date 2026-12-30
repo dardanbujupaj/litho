@@ -121,7 +121,7 @@ func opaqueEntries(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 	// discard the first repair. Appearance streams are shared between
 	// annotations, and one form can be declared by several pages.
 	walk.seen = make(map[int]bool)
-	walk.dicts = make(map[resourceKey]int)
+	walk.dicts = make(map[resourceKey]bool)
 
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -145,7 +145,7 @@ func opaqueEntries(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 		// written into the ancestor holding them, which every page
 		// inheriting them draws with.
 		ownResources := statesResources(pageDict)
-		if holder, ok := resourcesHolder(ctx, alloc, doc, pe); ok && (ownResources || !walk.done(pageNode, holder.ref, 0)) {
+		if holder, ok := resourcesHolder(ctx, alloc, doc, pe); ok && (ownResources || !walk.done(pageNode, holder.ref)) {
 			owner := workPage
 			if !ownResources {
 				owner = maps.Clone(holder.dict)
@@ -181,7 +181,10 @@ func opaqueEntries(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 			totalFixed += fixAnnotationTransparency(ctx, doc, alloc, annotsObj, walk)
 		}
 	}
-
+	totalFixed += walk.finish(ctx, doc, alloc)
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	return totalFixed, nil
 }
 
@@ -198,9 +201,12 @@ type opaqueWalk struct {
 	// only, when not nil, holds the objects the walk need reach: the rest
 	// hold nothing to change.
 	only map[int]bool
-	// dicts holds the least depth the walk reached each resource dictionary
-	// at: pages share one that names every form of a file.
-	dicts map[resourceKey]int
+	// dicts holds the resource dictionaries the walk reached: pages share one
+	// that names every form of a file.
+	dicts map[resourceKey]bool
+	// deferred holds the resource dictionaries met past
+	// [maxTransparencyResourceDepth].
+	deferred []ast.PdfDict
 	// glyphs, when not nil, composites the images Type 3 glyphs draw over
 	// white where the walk would drop their soft mask, and composited counts
 	// them.
@@ -219,9 +225,9 @@ func (w *opaqueWalk) skip(num int) bool {
 }
 
 // done reports whether the walk has nothing to do in the resource dictionary
-// obj, of the given kind, at depth, and marks it as walked there. A dictionary
+// obj, of the given kind, and marks it as walked. A dictionary
 // written directly is walked with the object that holds it.
-func (w *opaqueWalk) done(kind resourceKind, obj ast.PdfObject, depth int) bool {
+func (w *opaqueWalk) done(kind resourceKind, obj ast.PdfObject) bool {
 	ref, ok := obj.(ast.PdfIndirectRef)
 	if !ok || ref.ObjectNum <= 0 {
 		return false
@@ -230,14 +236,27 @@ func (w *opaqueWalk) done(kind resourceKind, obj ast.PdfObject, depth int) bool 
 		return true
 	}
 	key := resourceKey{kind: kind, num: ref.ObjectNum}
-	if least, ok := w.dicts[key]; ok && least <= depth {
+	if w.dicts[key] {
 		return true
 	}
 	if w.dicts == nil {
-		w.dicts = make(map[resourceKey]int)
+		w.dicts = make(map[resourceKey]bool)
 	}
-	w.dicts[key] = depth
+	w.dicts[key] = true
 	return false
+}
+
+// finish repairs what the resource dictionaries deferred name, those they
+// defer in turn included, and returns how many properties it changed.
+func (w *opaqueWalk) finish(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator) int {
+	fixed := 0
+	for len(w.deferred) > 0 && ctx.Err() == nil {
+		last := len(w.deferred) - 1
+		res := w.deferred[last]
+		w.deferred = w.deferred[:last]
+		fixed += fixNamedTransparency(ctx, doc, alloc, res, w, 0)
+	}
+	return fixed
 }
 
 // fixPatternTransparency fixes transparency in the resources of every pattern a
@@ -256,12 +275,12 @@ func (w *opaqueWalk) done(kind resourceKind, obj ast.PdfObject, depth int) bool 
 // walk.seen breaks reference cycles: a pattern's resources may name the pattern
 // itself, and an unguarded walk would revisit it without bound.
 func fixPatternTransparency(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, resources ast.PdfDict, walk *opaqueWalk, depth int) int {
-	if resources == nil || depth > maxTransparencyResourceDepth {
+	if resources == nil {
 		return 0
 	}
 
 	patObj, ok := resources["Pattern"]
-	if !ok || walk.done(patternsNode, patObj, depth) {
+	if !ok || walk.done(patternsNode, patObj) {
 		return 0
 	}
 	patDict, err := document.ResolveDict(ctx, doc, patObj)
@@ -377,7 +396,7 @@ func fixPatternTransparency(ctx context.Context, doc *document.Document, alloc *
 //     three /CharProcs streams hold one each, so repairing only the font leaves
 //     three behind, which veraPDF reports and litho does not.
 func fixType3FontTransparency(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, resources ast.PdfDict, walk *opaqueWalk, depth int) int {
-	if resources == nil || depth > maxTransparencyResourceDepth || walk.done(fontsNode, resources["Font"], depth) {
+	if resources == nil || walk.done(fontsNode, resources["Font"]) {
 		return 0
 	}
 
@@ -445,12 +464,11 @@ func fixType3FontTransparency(ctx context.Context, doc *document.Document, alloc
 	return fixed
 }
 
-// maxTransparencyResourceDepth caps recursion through nested resource
-// dictionaries. Anti-DoS guard, not spec-mandated: a crafted file can nest Form
-// XObjects arbitrarily and each level costs a resolve plus a dictionary copy.
-// Ten is far beyond any real document while keeping the work bounded. It does
-// not replace the walk.seen set: a depth bound survives a cycle without ever
-// detecting it.
+// maxTransparencyResourceDepth is how many resource dictionaries inside one
+// another the walk enters before it defers what the next one names. The file
+// sets how deep they nest, and a goroutine stack that runs out ends the
+// process, which no recover catches. Nothing is left out past it: each object
+// deferred is written at its own number, after the rest ([opaqueWalk.finish]).
 //
 // # Corpus evidence
 //
@@ -478,16 +496,25 @@ const maxTransparencyResourceDepth = 10
 //     form, in a form nested inside a form, and in a form a Type 3 font
 //     declares.
 func fixResourceTransparency(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, res ast.PdfDict, owner ast.PdfDict, walk *opaqueWalk, depth int) (int, int, bool) {
-	if res == nil || depth > maxTransparencyResourceDepth || walk.done(resourcesNodeKind, owner["Resources"], depth) {
+	if res == nil || walk.done(resourcesNodeKind, owner["Resources"]) {
 		return 0, 0, false
 	}
 
 	fixed, pending, dirty := fixExtGStateDict(ctx, doc, alloc, res, owner, walk)
-	fixed += fixXObjectTransparency(ctx, doc, alloc, res, walk, depth)
-	fixed += fixPatternTransparency(ctx, doc, alloc, res, walk, depth)
-	fixed += fixType3FontTransparency(ctx, doc, alloc, res, walk, depth)
+	if depth >= maxTransparencyResourceDepth {
+		walk.deferred = append(walk.deferred, res)
+		return fixed, pending, dirty
+	}
+	return fixed + fixNamedTransparency(ctx, doc, alloc, res, walk, depth), pending, dirty
+}
 
-	return fixed, pending, dirty
+// fixNamedTransparency repairs the transparency of the XObjects, patterns and
+// Type 3 fonts the resource dictionary res names, each written at its own
+// object number, and returns how many properties it changed.
+func fixNamedTransparency(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, res ast.PdfDict, walk *opaqueWalk, depth int) int {
+	return fixXObjectTransparency(ctx, doc, alloc, res, walk, depth) +
+		fixPatternTransparency(ctx, doc, alloc, res, walk, depth) +
+		fixType3FontTransparency(ctx, doc, alloc, res, walk, depth)
 }
 
 // fixType3CharProcTransparency fixes transparency in the resources of every
@@ -509,10 +536,6 @@ func fixResourceTransparency(ctx context.Context, doc *document.Document, alloc 
 //   - All corpora: no carrier exercises a transparency group on a glyph
 //     procedure, so the unit tests are its only evidence.
 func fixType3CharProcTransparency(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, fontDict ast.PdfDict, walk *opaqueWalk, depth int) int {
-	if depth > maxTransparencyResourceDepth {
-		return 0
-	}
-
 	charProcs, err := document.ResolveDict(ctx, doc, fontDict["CharProcs"])
 	if err != nil || charProcs == nil {
 		return 0
@@ -773,17 +796,16 @@ func fixExtGStateDict(ctx context.Context, doc *document.Document, alloc *writer
 //
 // The XObjects are walked in sorted name order, as every walk sharing walk.seen
 // is. walk.seen marks what the walk reaches, so an object reached by two paths
-// is repaired from the first, and [maxTransparencyResourceDepth] can stop
-// that path where the other would not have stopped. Walked in Go's map order,
-// which path came first changed from run to run (CONTRIBUTING "Deterministic
-// output").
+// is repaired from the first, and the objects a repair adds are numbered in the
+// order of the walk. Go's map order changes both from run to run (CONTRIBUTING
+// "Deterministic output").
 func fixXObjectTransparency(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, resources ast.PdfDict, walk *opaqueWalk, depth int) int {
-	if resources == nil || depth > maxTransparencyResourceDepth {
+	if resources == nil {
 		return 0
 	}
 
 	xoObj, ok := resources["XObject"]
-	if !ok || walk.done(xobjectsNode, xoObj, depth) {
+	if !ok || walk.done(xobjectsNode, xoObj) {
 		return 0
 	}
 

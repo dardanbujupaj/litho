@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ioat"
 	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // maxRenameAttempts bounds the rounds [fixNameUTF8] takes to settle the
@@ -24,13 +25,6 @@ import (
 // second round settles a real document. The last round withdraws every rename
 // of a resource key, which no dictionary can refuse.
 const maxRenameAttempts = 3
-
-// maxContentsHops bounds the references followed from a page's /Contents to
-// the streams it holds. Anti-DoS guard, not spec-mandated: ISO 32000-1, 7.7.3.3
-// makes /Contents a stream or an array of streams, and an earlier fixer may
-// queue a reference to a new stream at the object an array stood at
-// ([replaceContentStream]), so real documents take three hops at most.
-const maxContentsHops = 8
 
 // isNameLengthViolation reports whether v is a violation of the 127-byte cap
 // on names (ISO 19005-1, 6.1.12 t4; ISO 19005-2/4, 6.1.13 t4), the one that
@@ -85,7 +79,7 @@ func scanObjects(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 		if stream, ok := obj.(ast.PdfStream); ok && (isFormXObject(ctx, doc, stream.Dict) || isTilingPattern(ctx, doc, stream.Dict)) {
 			s.streams[objNum] = true
 		}
-		s.scan(ctx, alloc, doc, obj, 0)
+		s.scan(ctx, alloc, doc, obj)
 	})
 	if err != nil {
 		return nil, err
@@ -97,16 +91,16 @@ func scanObjects(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 // followed only for the one hop that reaches a resource category, a glyph
 // procedure dictionary, an appearance dictionary or a default-appearance
 // string, so the walk terminates without cycle tracking.
-func (s *objectScan) scan(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject, depth int) {
-	if depth > maxResourceScanDepth || ctx.Err() != nil {
+func (s *objectScan) scan(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) {
+	if ctx.Err() != nil {
 		return
 	}
 	switch v := obj.(type) {
 	case ast.PdfStream:
-		s.scan(ctx, alloc, doc, v.Dict, depth+1)
+		s.scan(ctx, alloc, doc, v.Dict)
 	case ast.PdfArray:
 		for _, elem := range v {
-			s.scan(ctx, alloc, doc, elem, depth+1)
+			s.scan(ctx, alloc, doc, elem)
 		}
 	case ast.PdfDict:
 		for k, val := range v {
@@ -125,7 +119,7 @@ func (s *objectScan) scan(ctx context.Context, alloc *writer.ObjAllocator, doc *
 			case "AP":
 				s.appearances(ctx, alloc, doc, val)
 			}
-			s.scan(ctx, alloc, doc, val, depth+1)
+			s.scan(ctx, alloc, doc, val)
 		}
 	}
 }
@@ -305,7 +299,7 @@ func planContentNames(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		pageContentParts(ctx, alloc, doc, livePageDict(ctx, alloc, doc, page)["Contents"], 0, streams)
+		pageContentParts(ctx, alloc, doc, livePageDict(ctx, alloc, doc, page)["Contents"], streams)
 	}
 
 	taken := make(map[ast.PdfName]bool, len(scan.pinned)+len(scan.names))
@@ -428,35 +422,34 @@ func (p *contentNamePlan) withdraw(refused map[string]bool, all bool) {
 // pageContentParts records the object numbers of the streams a page's
 // /Contents holds, reading every object alloc-first: an earlier fixer may have
 // queued a new stream, or a reference to one, at the object a part stood at.
-func pageContentParts(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject, hops int, out map[int]bool) {
-	if hops > maxContentsHops || ctx.Err() != nil {
-		return
-	}
-	switch v := obj.(type) {
-	case ast.PdfIndirectRef:
-		if v.ObjectNum <= 0 {
-			return
-		}
-		live, pending := alloc.Pending()[v.ObjectNum]
-		if !pending {
-			resolved, err := doc.Resolve(ctx, v)
-			if err != nil {
-				doc.Logger.Debug("remediation: cannot resolve a page's content", slog.Int("obj", v.ObjectNum), slog.Any("err", err))
-				return
+func pageContentParts(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, contents ast.PdfObject, out map[int]bool) {
+	seen := make(map[int]bool)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		switch v := obj.(type) {
+		case ast.PdfIndirectRef:
+			if v.ObjectNum <= 0 || document.VisitedBefore(v, seen) {
+				return true
 			}
-			live = resolved
+			live, pending := alloc.Pending()[v.ObjectNum]
+			if !pending {
+				resolved, err := doc.Resolve(ctx, v)
+				if err != nil {
+					doc.Logger.Debug("remediation: cannot resolve a page's content", slog.Int("obj", v.ObjectNum), slog.Any("err", err))
+					return true
+				}
+				live = resolved
+			}
+			switch l := live.(type) {
+			case ast.PdfStream:
+				out[v.ObjectNum] = true
+			case ast.PdfArray, ast.PdfIndirectRef:
+				s.Push(l)
+			}
+		case ast.PdfArray:
+			s.Push(v...)
 		}
-		switch l := live.(type) {
-		case ast.PdfStream:
-			out[v.ObjectNum] = true
-		case ast.PdfArray, ast.PdfIndirectRef:
-			pageContentParts(ctx, alloc, doc, l, hops+1, out)
-		}
-	case ast.PdfArray:
-		for _, elem := range v {
-			pageContentParts(ctx, alloc, doc, elem, hops+1, out)
-		}
-	}
+		return true
+	}, contents)
 }
 
 // contentRenameTally counts what [renameContentStreams] changed.
