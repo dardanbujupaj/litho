@@ -270,6 +270,12 @@ func (ni *numInstance) levelOf(ilvl int) *level {
 //     v2FxTestFiles/wordprocessing/mixed_features/MSDN_-_EULA.docx: the
 //     first item of a level that a deeper item passed over prints 2 and b.
 func (ni *numInstance) next(ilvl int) (string, int) {
+	ni.advance(ilvl)
+	return ni.label(ilvl), ni.abs.counters[ilvl]
+}
+
+// advance counts the next paragraph of instance ni at level ilvl.
+func (ni *numInstance) advance(ilvl int) {
 	a := ni.abs
 	for higher := range ilvl {
 		if !a.used[higher] {
@@ -284,7 +290,6 @@ func (ni *numInstance) next(ilvl int) (string, int) {
 		}
 		a.used[deeper] = false
 	}
-	return ni.label(ilvl), a.counters[ilvl]
 }
 
 // count moves the counter of level ilvl to its next number, its first when

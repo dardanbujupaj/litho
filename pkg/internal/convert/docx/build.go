@@ -787,7 +787,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		// counts it all the same, as Word leaves such items to start a
 		// list at the number it continues.
 		if rp.num != nil {
-			rp.num.next(rp.ilvl)
+			rp.num.advance(rp.ilvl)
 		}
 		return nil
 	}
