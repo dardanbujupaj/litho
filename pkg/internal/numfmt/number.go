@@ -99,22 +99,26 @@ func (s *section) analyse() mantissa {
 			m.percent++
 		}
 	}
+	// The outermost placeholders decide every comma's role, found once: a
+	// scan per comma costs the square of the code's length at each value.
+	first, last, lastInt := m.exp, -1, -1
+	for i := 0; i < m.exp; i++ {
+		if s.toks[i].kind == tDigit {
+			first, last = min(first, i), i
+			if i < m.dot {
+				lastInt = i
+			}
+		}
+	}
 	for i := 0; i < m.exp; i++ {
 		if s.toks[i].kind != tComma {
 			continue
 		}
-		before, after := false, false
-		for j := 0; j < i; j++ {
-			before = before || s.toks[j].kind == tDigit
-		}
+		before, after := first < i, last > i
 		// Excel divides by a comma that ends the placeholders before the
 		// point as well, but not a number in scientific notation.
-		end := m.exp
 		if s.excel && i < m.dot {
-			end = min(end, m.dot)
-		}
-		for j := i + 1; j < end; j++ {
-			after = after || s.toks[j].kind == tDigit
+			after = lastInt > i
 		}
 		switch {
 		case before && after && i < m.dot:
