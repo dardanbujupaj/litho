@@ -39,6 +39,17 @@ type treeHold struct {
 	held int64
 }
 
+// holdPart charges the nodes and the styles of a header, a footer or a notice
+// built after the document's tree is released, until the function it returns
+// is called: before the part is laid out.
+func (d *document) holdPart() (release func()) {
+	if d.tree != nil {
+		return func() {}
+	}
+	d.tree = &treeHold{mem: d.mem}
+	return d.releaseTree
+}
+
 // releaseTree gives back what the tree held and stops charging it.
 func (d *document) releaseTree() {
 	if d.tree == nil {

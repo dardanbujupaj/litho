@@ -132,7 +132,9 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 	d := p.d
 	ns := &story{part: d.footnotesPart}
 	d.nested++
+	release := d.holdPart()
 	content := d.finish(d.blocks(ns, nil, d.footNotice, 1), false)
+	release()
 	d.nested--
 	if !showsText(content, 0) {
 		return nil
@@ -187,7 +189,9 @@ func (p *pages) content(sec *section, part string, v *fieldValues) (*layout.Node
 	p.d.inMargin, p.d.marginAnchors, p.d.page = true, nil, sec
 	// No comment range of the body reaches into the part.
 	restore := p.d.comments.apart()
+	release := p.d.holdPart()
 	n.Children = p.d.finish(p.d.blocks(s, nil, r, 1), false)
+	release()
 	restore()
 	p.d.restoreCounts()
 	anchors := p.d.marginAnchors

@@ -1,10 +1,14 @@
 package docx
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // headed returns a body of n pages whose section shows the header and the
@@ -32,5 +36,41 @@ func TestMargins_NumberedHeader(t *testing.T) {
 		if got := pageText(pg); !strings.Contains(got, "1)") {
 			t.Errorf("page %d prints %q, want the header's item numbered 1)", i+1, got)
 		}
+	}
+}
+
+// TestContent_Charged refuses the grid of a header's table past the memory
+// budget, and gives back what a header it builds held.
+func TestContent_Charged(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		cells int
+		want  string
+	}{"small": {1, ""}, "wide": {4000, "MaxConvertMemoryBytes"}} {
+		ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 64 << 20})
+		pkg, err := ooxml.Open(ctx, docx(t, headed(1), map[string]string{
+			"word/header1.xml": `<w:hdr ` + nsDecl + `><w:tbl><w:tr>` + strings.Repeat(`<w:tc><w:tcPr><w:gridSpan w:val="1000"/></w:tcPr><w:p/></w:tc>`, tc.cells) + `</w:tr></w:tbl><w:p/></w:hdr>`,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := load(ctx, pkg, testFonts(t), office.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		secs := d.body(d.root)
+		d.releaseTree()
+		p := &pages{d: d, secs: secs}
+		part := secs[0].headers["default"]
+		p.content(secs[0], part, &fieldValues{})
+		held := mem.Held()
+		p.content(secs[0], part, &fieldValues{})
+		if got := limits.Field(d.err); got != tc.want {
+			t.Errorf("%s: %v, want the field %q", name, d.err, tc.want)
+		}
+		if now := mem.Held(); now != held {
+			t.Errorf("%s: %d bytes held after a page more, %d before", name, now, held)
+		}
+		done()
 	}
 }
