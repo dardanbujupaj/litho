@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -12,13 +13,13 @@ import (
 // colX returns the x of column c's left edge from the sheet's origin, in
 // printed points ([grid.colWidth]), hidden columns taking no room.
 func (g *grid) colX(c int) float64 {
-	return runningSum(g.sums(&g.colPrefix), g.colWidth, c, g.colEnd)
+	return g.runningSum(&g.colPrefix, g.colWidth, c, g.colEnd)
 }
 
 // rowY returns the y of row r's top edge from the sheet's origin, in
 // printed points ([grid.rowHeight]), hidden rows taking no room.
 func (g *grid) rowY(r int) float64 {
-	return runningSum(g.sums(&g.rowPrefix), g.rowHeight, r, g.rowEnd)
+	return g.runningSum(&g.rowPrefix, g.rowHeight, r, g.rowEnd)
 }
 
 // mirrored reports a sheet whose columns run from the right edge of its
@@ -72,7 +73,7 @@ func (g *grid) layoutColX(c int) float64 {
 	if g.doc.ExcelRules {
 		return g.colX(c)
 	}
-	return runningSum(g.sums(&g.layoutColPrefix), g.layoutColWidth, c, g.colEnd)
+	return g.runningSum(&g.layoutColPrefix, g.layoutColWidth, c, g.colEnd)
 }
 
 // layoutRowY is [grid.layoutColX] for row r's top edge.
@@ -80,17 +81,7 @@ func (g *grid) layoutRowY(r int) float64 {
 	if g.doc.ExcelRules {
 		return g.rowY(r)
 	}
-	return runningSum(g.sums(&g.layoutRowPrefix), g.layoutRowHeight, r, g.rowEnd)
-}
-
-// sums returns the running sums runningSum extends: prefix, or once the grid is
-// frozen a copy of its header, whose extension stays with the caller.
-func (g *grid) sums(prefix *[]float64) *[]float64 {
-	if !g.frozen {
-		return prefix
-	}
-	p := (*prefix)[:len(*prefix):len(*prefix)]
-	return &p
+	return g.runningSum(&g.layoutRowPrefix, g.layoutRowHeight, r, g.rowEnd)
 }
 
 // freeze fills the running sums the pages of the sheet read, to the end of
@@ -124,31 +115,64 @@ func freezeGrids(ctx context.Context, pages []*pagePlan) {
 	}
 }
 
-// runningSum returns the running sum of height over the rows, or of the widths
-// over the columns, before r, extending *prefix up to r, end at most: a sheet
-// holds the sums of the columns it reaches, not of all a sheet may have, so a
-// workbook of many small sheets holds a few sums each.
-func runningSum(prefix *[]float64, height func(int) float64, r, end int) float64 {
+// sumCost is what one row or column costs the conversion's budget in the
+// running sums. A drawing at the end of a sheet takes those of every row before
+// it, though the file stores none, and a workbook may hold any number of such
+// sheets. Those of as many rows as the file stores and freeSums more cost less
+// than the sheet itself.
+const (
+	sumCost  = 8
+	freeSums = 256
+)
+
+// runningSum returns the running sum of size over the rows or the columns
+// before r, end at most, extending *prefix up to it: a sheet holds the sums of
+// the columns it reaches, not of all a sheet may have, so a workbook of many
+// small sheets holds a few sums each. Once the grid is frozen the sums past the
+// running ones are taken aside.
+func (g *grid) runningSum(prefix *[]float64, size func(int) float64, r, end int) float64 {
 	r = min(max(r, 0), end)
 	p := *prefix
 	if r < len(p) {
 		return p[r]
 	}
-	if len(p) <= r {
-		// One allocation reaches a far row: append's growth would copy the
-		// sums once per doubling on the way.
-		p = slices.Grow(p, r+1-len(p))
+	if g.frozen {
+		n := len(p)
+		if n == 0 {
+			n, p = 1, []float64{0}
+		}
+		sum := p[n-1]
+		for ; n <= r; n++ {
+			sum += size(n - 1)
+		}
+		return sum
 	}
+	if !limits.BudgetFrom(g.ctx).Take(int64(max(r+1-max(len(p), len(g.rows)+freeSums), 0)), sumCost, "row positions") {
+		return 0 // the refusal stops the conversion
+	}
+	// One allocation reaches a far row: append's growth would copy the
+	// sums once per doubling on the way.
+	p = slices.Grow(p, r+1-len(p))
 	for len(p) <= r {
 		n := len(p)
 		if n == 0 {
 			p = append(p, 0)
 			continue
 		}
-		p = append(p, p[n-1]+height(n-1))
+		p = append(p, p[n-1]+size(n-1))
 	}
 	*prefix = p
 	return p[r]
+}
+
+// spanAt returns the row or the column whose span holds v, a distance from the
+// sheet's origin in layout coordinates, by the running sums p.
+func spanAt(p []float64, v float64) int {
+	i := sort.SearchFloat64s(p, v)
+	if i > 0 && (i >= len(p) || p[i] > v) {
+		i--
+	}
+	return i
 }
 
 // colAt returns the column whose span holds x, from the sheet's origin in
@@ -159,27 +183,21 @@ func (g *grid) colAt(x float64) int {
 	if g.doc.ExcelRules {
 		p = g.colPrefix
 	}
-	i := sort.SearchFloat64s(p, x)
-	if i > 0 && (i >= len(p) || p[i] > x) {
-		i--
-	}
-	return min(i, maxColumns-1)
+	return min(spanAt(p, x), maxColumns-1)
 }
 
 // rowAt returns the row whose span holds y, from the sheet's origin in
-// layout coordinates ([grid.layoutRowY]), looking no further than limit.
-func (g *grid) rowAt(y float64, limit int) int {
-	g.layoutRowY(limit + 1)
+// layout coordinates ([grid.layoutRowY]), or the last of the sheet.
+func (g *grid) rowAt(y float64) int {
+	// The sums double until they pass y, for a cost that follows the row.
+	for n := 64; g.layoutRowY(n) <= y && n < maxRows; {
+		n = min(2*n, maxRows)
+	}
 	p := g.layoutRowPrefix
 	if g.doc.ExcelRules {
 		p = g.rowPrefix
 	}
-	p = p[:limit+2]
-	i := sort.SearchFloat64s(p, y)
-	if i > 0 && (i >= len(p) || p[i] > y) {
-		i--
-	}
-	return min(i, limit)
+	return min(spanAt(p, y), maxRows-1)
 }
 
 // anchorPoint returns the sheet position of an anchor: its cell's corner
@@ -265,7 +283,7 @@ func (g *grid) drawingCells(ctx context.Context, d *Drawing) (Range, bool) {
 	if painted {
 		rc = p
 	}
-	return g.boxCells(d, rc, painted), true
+	return g.boxCells(rc), true
 }
 
 // drawn returns the cells of each drawing of the sheet ([grid.drawingParts]),
@@ -316,36 +334,19 @@ func (g *grid) drawingParts(ctx context.Context, d *Drawing) []Range {
 	}
 	out := make([]Range, 0, len(parts))
 	for _, p := range parts {
-		out = append(out, g.boxCells(d, p, true))
+		out = append(out, g.boxCells(p))
 	}
 	return out
 }
 
-// boxCells returns the cells a drawing's box rc covers, its painted box
-// when painted ([grid.drawingCells]).
-func (g *grid) boxCells(d *Drawing, rc typeset.Rect, painted bool) Range {
-	var limit int
-	switch {
-	case painted && !d.Absolute:
-		limit = min(max(d.From.Row, 0)+maxDrawingRows, maxRows-1)
-	case d.Absolute:
-		// A bottom edge past the sheet, infinite or not a number looks
-		// down to the last row: converting it to int would overflow.
-		limit = maxRows - 1
-		if bottom := rc.Y + rc.Height; bottom < maxRows-2 {
-			limit = int(bottom) + 1 // fits int: below maxRows, checked above
-		}
-	case d.To != nil:
-		limit = min(max(d.To.Row, 0)+1, maxRows-1)
-	default:
-		limit = min(max(d.From.Row, 0)+maxDrawingRows, maxRows-1)
-	}
-	r := Range{FirstRow: g.rowAt(rc.Y, limit), FirstColumn: g.colAt(rc.X)}
+// boxCells returns the cells a drawing's box rc covers ([grid.drawingCells]).
+func (g *grid) boxCells(rc typeset.Rect) Range {
+	r := Range{FirstRow: g.rowAt(rc.Y), FirstColumn: g.colAt(rc.X)}
 	end := -1e-6
 	if g.doc.ExcelRules {
 		end = 1e-6
 	}
-	r.LastRow = g.rowAt(rc.Y+rc.Height+end, limit)
+	r.LastRow = g.rowAt(rc.Y + rc.Height + end)
 	r.LastColumn = g.colAt(rc.X + rc.Width + end)
 	r.LastRow = max(r.LastRow, r.FirstRow)
 	r.LastColumn = max(r.LastColumn, r.FirstColumn)
@@ -373,12 +374,12 @@ func (g *grid) paintedBox(ctx context.Context, d *Drawing, rc typeset.Rect) (typ
 	var parts []typeset.Rect
 	var out typeset.Rect
 	for _, p := range d.Reach(ctx, rc) {
-		if !numeric.Finite(p.X) || !numeric.Finite(p.Y) {
+		if !numeric.Finite(p.X+p.Width) || !numeric.Finite(p.Y+p.Height) {
 			parts = nil
 			break
 		}
-		x, y := min(max(p.X, 0), maxSide), min(max(p.Y, 0), maxSide)
-		p = typeset.Rect{X: x, Y: y, Width: clampSide(p.X + p.Width - x), Height: clampSide(p.Y + p.Height - y)}
+		x, y := max(p.X, 0), max(p.Y, 0)
+		p = typeset.Rect{X: x, Y: y, Width: max(p.X+p.Width-x, 0), Height: max(p.Y+p.Height-y, 0)}
 		if len(parts) == 0 {
 			out = p
 		} else {
@@ -415,9 +416,3 @@ type reachedBox struct {
 	box, out typeset.Rect
 	parts    []typeset.Rect
 }
-
-// maxDrawingRows bounds how many rows below its anchor a one-cell
-// anchored drawing's extent is looked for. Anti-DoS guard, not
-// spec-mandated: a drawing of maxSide points covers at most that many rows
-// of one point.
-const maxDrawingRows = maxSide

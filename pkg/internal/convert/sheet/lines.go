@@ -102,7 +102,7 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 		}
 		x1, x2 := rg.edge(g, c), rg.edge(g, c+1)
 		bs.add(edgeKey{at: u.r, along: c}, st.Border[css.Top], x1, u.y, x2, u.y)
-		next := b.nextRow(u.lastR)
+		next := b.g.nextRow(u.lastR)
 		bs.add(edgeKey{at: next, along: c}, st.Border[css.Bottom], x1, u.y+u.h, x2, u.y+u.h)
 	}
 	for r := u.r; r <= u.lastR; r++ {
@@ -114,7 +114,7 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 		// columns, swapped when they run from the right.
 		x0, x1 := rg.edge(g, u.c), rg.edge(g, u.lastC+1)
 		bs.add(edgeKey{vertical: true, at: u.c, along: r}, st.Border[css.Left], x0, y1, x0, y2)
-		next := b.nextCol(u.lastC)
+		next := b.g.nextCol(u.lastC)
 		bs.add(edgeKey{vertical: true, at: next, along: r}, st.Border[css.Right], x1, y1, x1, y2)
 	}
 	if (st.DiagonalUp || st.DiagonalDown) && st.Diagonal.Line != LineNone {
@@ -125,31 +125,6 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 			b.borderPaths = append(b.borderPaths, linePaths(st.Diagonal, u.x, u.y+u.h, u.x+u.w, u.y, false, b.excelScale())...)
 		}
 	}
-}
-
-// maxHiddenScan bounds how many hidden rows or columns a border looks past
-// for the row or column it shares its edge with. Anti-DoS guard, not
-// spec-mandated: past them the edge is drawn as its own cell states it.
-const maxHiddenScan = 256
-
-// nextRow returns the first row after r that is not hidden.
-func (b *pageBuilder) nextRow(r int) int {
-	for i := r + 1; i < b.g.rowEnd && i <= r+maxHiddenScan; i++ {
-		if !b.g.rowHidden(i) {
-			return i
-		}
-	}
-	return r + 1
-}
-
-// nextCol returns the first column after c that is not hidden.
-func (b *pageBuilder) nextCol(c int) int {
-	for i := c + 1; i < b.g.colEnd && i <= c+maxHiddenScan; i++ {
-		if !b.g.colHidden(i) {
-			return i
-		}
-	}
-	return c + 1
 }
 
 // paths returns the border lines, in edge order, in the bands Excel fills

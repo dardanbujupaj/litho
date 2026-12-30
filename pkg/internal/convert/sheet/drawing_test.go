@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"testing"
@@ -9,7 +10,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // TestConvert_SplitChartText locks the text of a chart that crosses a page
@@ -464,5 +467,47 @@ func TestDrawingCells_Reach(t *testing.T) {
 		if r, ok := g.drawingCells(t.Context(), &sh.Drawings[0]); !ok || r.LastRow != 16 {
 			t.Errorf("fitted %t: cells %+v %t, want last row 16", fit, r, ok)
 		}
+	}
+}
+
+// TestDrawingCells_FarDown finds the cells of a drawing wherever it lies on
+// its sheet and whatever the rows it stands over: turned below row 2,500, and
+// over rows that take no room.
+func TestDrawingCells_FarDown(t *testing.T) {
+	reach := func(_ context.Context, box typeset.Rect) []typeset.Rect {
+		return []typeset.Rect{{X: box.X, Y: box.Y, Width: box.Width, Height: box.Height + 20}}
+	}
+	for _, tc := range []struct {
+		name        string
+		d           Drawing
+		hidden      bool
+		first, last int
+	}{
+		{"turned", Drawing{From: Anchor{Row: 2500}, To: &Anchor{Row: 2505, Column: 1}, Shape: true, Reach: reach}, false, 2500, 2506},
+		{"hidden rows", Drawing{Width: 40, Height: 30}, true, 0, 20000},
+	} {
+		sh := &Sheet{Name: "S", Page: a4(), DefaultRowHeight: 15, Drawings: []Drawing{tc.d}}
+		if tc.hidden {
+			sh.UnlistedRowsHidden = true
+			sh.Rows = []Row{{Index: 0, Height: 15}, {Index: 20000, Height: 20}}
+		}
+		doc := newDoc(sh)
+		doc.ExcelRules = true
+		g := newGrid(t.Context(), doc, sh)
+		if r, ok := g.drawingCells(t.Context(), &sh.Drawings[0]); !ok || r.FirstRow != tc.first || r.LastRow != tc.last {
+			t.Errorf("%s: cells %+v %t, want rows %d to %d", tc.name, r, ok, tc.first, tc.last)
+		}
+	}
+}
+
+// TestDrawingCells_ChargesTheRowsAbove charges the positions of the rows above
+// a drawing the file anchors at the end of its sheet.
+func TestDrawingCells_ChargesTheRowsAbove(t *testing.T) {
+	ctx, mem, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 4 << 20})
+	defer done()
+	sh := &Sheet{Name: "S", Page: a4(), Drawings: []Drawing{{From: Anchor{Row: maxRows - 1}, Width: 10, Height: 10}}}
+	newGrid(ctx, newDoc(sh), sh).drawingCells(ctx, &sh.Drawings[0])
+	if !errors.Is(mem.Err(), limits.ErrMemoryBudget) {
+		t.Errorf("budget %v, want its refusal", mem.Err())
 	}
 }

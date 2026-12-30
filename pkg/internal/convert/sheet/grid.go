@@ -71,8 +71,9 @@ type grid struct {
 	mergeRanges []Range
 	covers      mergeIndex
 	merged      rowIndex
-	// hidden are the runs of hidden columns, each its first and last, rising.
-	hidden [][2]int
+	// hidden and hiddenRows are the runs of hidden columns and rows, each its
+	// first and last, rising.
+	hidden, hiddenRows [][2]int
 	// largeMerges counts the merges past maxMergeCells, each cut to the
 	// cells the sheet shows ([grid.indexMerges]).
 	largeMerges int
@@ -138,15 +139,12 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 		g.defH = defaultRowHeight
 	}
 	for _, c := range sh.Columns {
-		if !c.Hidden {
-			continue
+		if c.Hidden {
+			g.hidden = joinRun(g.hidden, c.First, c.Last)
 		}
-		if n := len(g.hidden); n > 0 && g.hidden[n-1][1]+1 == c.First {
-			g.hidden[n-1][1] = c.Last
-			continue
-		}
-		g.hidden = append(g.hidden, [2]int{c.First, c.Last})
 	}
+	// next is the row after the last one listed.
+	next := 0
 	for i := range sh.Rows {
 		r := &sh.Rows[i]
 		if r.Index < 0 || r.Index >= g.rowEnd {
@@ -159,11 +157,46 @@ func newPlainGrid(ctx context.Context, doc *Document, sh *Sheet) *grid {
 		if len(r.Cells) > 0 {
 			g.rowOrder = append(g.rowOrder, r.Index)
 		}
+		if sh.UnlistedRowsHidden && next < r.Index {
+			g.hiddenRows = joinRun(g.hiddenRows, next, r.Index-1)
+		}
+		if next = r.Index + 1; r.Hidden {
+			g.hiddenRows = joinRun(g.hiddenRows, r.Index, r.Index)
+		}
+	}
+	if sh.UnlistedRowsHidden && next < g.rowEnd {
+		g.hiddenRows = joinRun(g.hiddenRows, next, g.rowEnd-1)
 	}
 	sort.Ints(g.rowOrder)
 	g.indexMerges(ctx)
 	return g
 }
+
+// joinRun adds the rows or columns from first to last to runs, which they
+// follow, as part of the last run when they touch it.
+func joinRun(runs [][2]int, first, last int) [][2]int {
+	if n := len(runs); n > 0 && runs[n-1][1]+1 == first {
+		runs[n-1][1] = last
+		return runs
+	}
+	return append(runs, [2]int{first, last})
+}
+
+// nextShown returns the first row or column after i that none of runs hides, i
+// + 1 when they hide all those before end.
+func nextShown(runs [][2]int, i, end int) int {
+	at := sort.Search(len(runs), func(k int) bool { return runs[k][1] > i })
+	if at < len(runs) && runs[at][0] <= i+1 && runs[at][1]+1 < end {
+		return runs[at][1] + 1
+	}
+	return i + 1
+}
+
+// nextRow returns the first row after r that prints.
+func (g *grid) nextRow(r int) int { return nextShown(g.hiddenRows, r, g.rowEnd) }
+
+// nextCol returns the first column after c that prints.
+func (g *grid) nextCol(c int) int { return nextShown(g.hidden, c, g.colEnd) }
 
 // indexMerges finds the merges of the sheet, those of one cell left out. One
 // of more than maxMergeCells cells is cut to the last row and the last column
