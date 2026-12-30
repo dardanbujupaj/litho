@@ -1278,6 +1278,7 @@ func (r *Reader) textExtraction(page *document.Page, o extractTextOpts) (*graphi
 	// /OCProperties visibility flags. Visibility belongs in the viewer's
 	// viewport; callers asking for textual content should get it without
 	// having to pre-configure OCs.
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.MarkUnvaluedText = o.markUnvalued
 	machine.KeepPagination = o.keepPagination
@@ -1730,6 +1731,7 @@ func (r *Reader) ExtractTables(ctx context.Context, pageNum int) (_ []models.Tab
 
 	// Extract text elements via the graphics state machine.
 	machine := graphics.NewMachine(boxToRect(targetPage.CropBox))
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.RecordWhiteFills = true
 	elements, err := typography.ExtractElements(ctx, r.doc, machine, targetPage, ops)
@@ -2223,6 +2225,7 @@ func (r *Reader) ExtractTextElements(ctx context.Context, pageNum int) (_ []mode
 	defer release()
 
 	machine := graphics.NewMachine(boxToRect(targetPage.CropBox))
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.RecordWhiteFills = true
 	elements, err := typography.ExtractElements(ctx, r.doc, machine, targetPage, ops)

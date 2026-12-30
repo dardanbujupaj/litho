@@ -2,6 +2,7 @@ package typography
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -679,9 +680,17 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 
 	// A form nested past the document's form budget
 	// (limits.DefaultMaxFormDepth by default) is not entered, which guards
-	// against nesting no visited set ends. The machine is told, as below.
+	// against nesting no visited set ends. The extraction fails when the
+	// machine asks for it, and the machine is told otherwise, as below.
 	tooDeep := depth >= doc.Limits().MaxFormDepth
 	var formOps []content.Operation
+	if tooDeep && machine.RefuseDeepForms {
+		err := limits.Raisable("MaxFormDepth", fmt.Errorf("%w: form %d is nested deeper than MaxFormDepth (%d)", limits.ErrPageContentTooLarge, objNum, doc.Limits().MaxFormDepth))
+		// An annotation's appearance that does not read is passed over, and this
+		// one is sound.
+		limits.Refused(ctx, err)
+		return err
+	}
 	if tooDeep {
 		doc.Logger.Debug("form XObject nested deeper than MaxFormDepth; skipping it",
 			slog.Int("object", objNum), slog.Int("depth", depth+1))

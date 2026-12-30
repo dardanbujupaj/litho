@@ -31,6 +31,7 @@ const ocrDPI = 300
 // operations again, so a caller asks only of a page that shows no text.
 func (r *Reader) drawnPictures(ctx context.Context, pg *document.Page, ops []content.Operation) ([]graphics.ImageBox, error) {
 	machine := graphics.NewMachine(boxToRect(pg.ViewedBox()))
+	machine.RefuseDeepForms = true
 	machine.IgnoreTextOps = true
 	machine.RecordImageBoxes = true
 	if _, err := typography.ExtractElements(ctx, r.doc, machine, pg, ops); err != nil {

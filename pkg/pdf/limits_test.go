@@ -640,7 +640,7 @@ func nestedFormsPDF() []byte {
 
 // TestLimits_FormDepth pins [models.Limits.MaxFormDepth] for text extraction:
 // what /Fm3, three forms down, shows is read under a budget of 3 and the default,
-// and skipped under a budget of 2. The image listing reads it under each.
+// and fails the call under a budget of 2. The image listing reads it under each.
 func TestLimits_FormDepth(t *testing.T) {
 	t.Parallel()
 
@@ -652,7 +652,7 @@ func TestLimits_FormDepth(t *testing.T) {
 	}{{0, true}, {3, true}, {2, false}, {1, false}} {
 		r := openLimited(t, data, models.Limits{MaxFormDepth: tc.depth})
 		text, err := r.ExtractText(ctx, 1)
-		if err != nil && !errors.Is(err, ErrRequiresOCR) {
+		if tc.reads != (err == nil) || !tc.reads && !errors.Is(err, ErrPageContentTooLarge) {
 			t.Fatalf("depth %d: ExtractText: %v", tc.depth, err)
 		}
 		if got := strings.Contains(text, "Deep"); got != tc.reads {

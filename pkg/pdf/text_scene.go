@@ -86,6 +86,7 @@ func (r *Reader) readScene(ctx context.Context, pg *document.Page) (*textScene, 
 	}
 	defer release()
 	machine := graphics.NewMachine(boxToRect(pg.CropBox))
+	machine.RefuseDeepForms = true
 	machine.IgnoreOCVisibility = true
 	machine.RecordWhiteFills = true
 	machine.RecordTextPaints = true

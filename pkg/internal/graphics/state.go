@@ -170,6 +170,11 @@ type Machine struct {
 	// reconstruction can treat them as one logical text run and
 	// suppress gap-based space insertion inside that run.
 	Chunk int
+	// RefuseDeepForms has the text extraction the machine runs fail on a form
+	// nested past [models.Limits.MaxFormDepth], for a caller whose answer is the
+	// text or the glyphs themselves. Unset, such a form is told of by
+	// [Machine.UnparsedForms].
+	RefuseDeepForms bool
 	// RecordUnknownOperators makes the machine remember every operator it
 	// has no handler for. Off by default, because ignoring one is right for
 	// extraction: a page still yields its text when the machine skips a

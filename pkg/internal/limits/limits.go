@@ -86,7 +86,8 @@ const DefaultMaxEmbeddedFileBytes = 50 << 20
 // set of its own, since a depth bound survives a cycle without detecting it.
 //
 // Text extraction, image listing, compliance validation and auto-tagging read
-// the same budget, so a form too deep for one of them is too deep for all.
+// the same budget, so a form too deep for one of them is too deep for all. The
+// calls that read a page's text fail on one.
 // Rendering does not: it draws to [MaxFormDepthCeiling].
 // Compliance also counts a tiling pattern and a Type 3 glyph description as a
 // level. Real documents nest far shallower: a form invoking a form is already
@@ -102,8 +103,9 @@ const DefaultMaxEmbeddedFileBytes = 50 << 20
 //     depth 4, so image listing, which read 16 levels, lists the same images
 //     under this budget.
 //   - verapdf PDF_A-1b__veraPDF_test_suite_6-1-12-t08-pass-c.pdf: the only
-//     file the cap cuts short, a chain of 33 forms whose innermost form paints
-//     a rectangle and no text. Its sibling pass-a.pdf nests 9 deep.
+//     file past the cap, a chain of 33 forms whose innermost form paints a
+//     rectangle and no text: reading its text fails, and 33 reads it. Its
+//     sibling pass-a.pdf nests 9 deep.
 const DefaultMaxFormDepth = 10
 
 // DefaultMaxCachedObjects is the number of parsed objects a document keeps,

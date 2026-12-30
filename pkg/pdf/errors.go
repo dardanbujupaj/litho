@@ -1005,7 +1005,10 @@ var (
 	// than a quarter of
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes]: by
 	// [Reader.ExtractText] and the other calls that read a page's operators,
-	// and by [Writer.Redact] alongside [ErrRedactionRefused]. Validation
+	// and by [Writer.Redact] alongside [ErrRedactionRefused]. The calls that
+	// read the text of a page return it too when the page draws a form nested
+	// deeper than
+	// [github.com/gotenberg/litho/pkg/models.Limits.MaxFormDepth]. Validation
 	// answers for such a page as for a damaged one instead, and reports it as
 	// not checked ([WithUncheckedReport]); remediation leaves it as it is.
 	// [Writer.WriteTo] for a [Writer.StampPDF], and [Compose], return it for

@@ -162,12 +162,15 @@ type Limits struct {
 
 	// MaxFormDepth bounds how many form XObjects nest below the page: a form the
 	// page paints directly, or an annotation's appearance, is at depth 1, and a
-	// form that form paints at depth 2. Text extraction, compliance validation and
-	// auto-tagging read forms down to depth MaxFormDepth, and skip deeper ones
-	// without an error: their text is not extracted and their content is not
-	// checked. A redaction fails when a deeper one may draw in a region.
-	// Compliance counts a tiling pattern and a Type 3 glyph description as one
-	// level each, as a form. Forms that share sub-forms cost work that grows with
+	// form that form paints at depth 2. The calls that read a page's text, its
+	// text elements, tables, Markdown, contrast and generated bookmarks among
+	// them, fail when the page draws a deeper one, with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrPageContentTooLarge] and an error
+	// that names this field. A redaction fails when a deeper one may draw in a
+	// region. Compliance validation reads forms down to depth MaxFormDepth and
+	// tells the caller that asks what it did not check, and auto-tagging skips
+	// deeper ones. Compliance counts a tiling pattern and a Type 3 glyph
+	// description as one level each, as a form. Forms that share sub-forms cost work that grows with
 	// the depth, so raise it only as far as the documents need. Default 10, at
 	// most 256.
 	//

@@ -511,9 +511,8 @@ func (f *formReader) textBearingXObjects(ctx context.Context, page *document.Pag
 // Go's map order (CONTRIBUTING "Deterministic output").
 //
 // A form further below the page than the document's form budget
-// ([models.Limits.MaxFormDepth]) is not read: text extraction reads the same
-// budget, so a form deep enough to escape this scan carries no text the
-// extractor would reach either. A page form paints text when a chain of at most
+// ([models.Limits.MaxFormDepth]) is not read: the reading of the page's text
+// this package tags stops at the same budget. A page form paints text when a chain of at most
 // that many forms, itself included, leads it to a form showing text. The
 // shortest chain decides, not the path a form was first reached by.
 //
