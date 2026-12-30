@@ -467,7 +467,7 @@ func TestApplyColumnTracks_FillsTheEngineTracks(t *testing.T) {
 
 func TestApplyWritingMode_TurnsTheBox(t *testing.T) {
 	t.Parallel()
-	for mode, want := range map[string]css.WritingMode{"bt-lr": css.SidewaysLR, "tb-rl": css.VerticalRL, "lr-tb": css.HorizontalTB, "": css.HorizontalTB} {
+	for mode, want := range map[string]css.WritingMode{"bt-lr": css.SidewaysLR, "tb-rl": css.VerticalRL, "tb": css.VerticalRL, "lr-tb": css.HorizontalTB, "": css.HorizontalTB} {
 		st := css.Initial()
 		applyWritingMode(st, mode)
 		if st.WritingMode != want {

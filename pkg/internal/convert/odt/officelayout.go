@@ -37,13 +37,13 @@ func applyColumnTracks(st *css.Style, tracks []columnTrack, start, end float64) 
 
 // applyWritingMode turns the content of the frame or table cell styled st
 // whose style:writing-mode is mode (ODF 1.3, Part 3, 20.394): bt-lr reads
-// bottom to top, tb-rl top to bottom, a quarter turn of horizontal lines.
-// Any other value keeps the horizontal lines.
+// bottom to top, tb-rl and tb top to bottom, a quarter turn of horizontal
+// lines. Any other value keeps the horizontal lines.
 func applyWritingMode(st *css.Style, mode string) {
 	switch mode {
 	case "bt-lr":
 		st.WritingMode = css.SidewaysLR
-	case "tb-rl":
+	case "tb-rl", "tb":
 		st.WritingMode = css.VerticalRL
 	}
 }
