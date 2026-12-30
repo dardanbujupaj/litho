@@ -824,6 +824,10 @@ type computeState struct {
 	// scopes keeps the roots of the @scope rules others nest in, by element
 	// ([computeState.outerRoots]).
 	scopes map[scopeKey][]scopeHit
+	// roots are the scoping roots of scopeOf, the @scope rule and the element
+	// matched last: the rules of one block are tested one after the other.
+	roots   []scopeHit
+	scopeOf scopeKey
 	// styles shares the computed styles of the tree: the elements of one
 	// class, and the many that inherit alike, hold one style.
 	styles *Styles
