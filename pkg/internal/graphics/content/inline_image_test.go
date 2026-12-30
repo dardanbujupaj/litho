@@ -252,3 +252,38 @@ func TestIsUndefined(t *testing.T) {
 		}
 	}
 }
+
+// TestInlineImageKeyWithNoValue asserts that a key ID follows costs a whole
+// reading that key alone, and that the readings that follow a reader stop where
+// theirs does: veraPDF reads nothing of the stream, PDF.js what comes before
+// the image.
+func TestInlineImageKeyWithNoValue(t *testing.T) {
+	t.Parallel()
+
+	const data = "q BI /W 1 /H 1 /BPC 8 /CS /G /I ID x EI Q"
+	for _, tc := range []struct {
+		name string
+		opts []Option
+		want []string
+	}{
+		{"whole", []Option{WholeStream()}, []string{"q", "BI", "Q"}},
+		{"repair", []Option{ForRepair()}, []string{"q", "BI", "Q"}},
+		{"veraPDF", nil, nil},
+		{"PDF.js", []Option{SplitGluedOperators()}, []string{"q"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ops, err := ParseStreamData(t.Context(), []byte(data), tc.opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, op := range ops {
+				got = append(got, op.Operator)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("operators = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

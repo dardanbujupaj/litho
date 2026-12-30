@@ -122,8 +122,7 @@ type Parser struct {
 	veraPDFContainers bool
 	abandoned         bool
 
-	// skippedKey reports that the last [Parser.ParseInlineImageHeader] skipped
-	// a token that stood where a key of the dictionary stands.
+	// skippedKey is what [Parser.SkippedInlineImageKey] reports.
 	skippedKey bool
 	// inlineKeys holds the keys the last [Parser.ParseInlineImageHeader]
 	// kept, in the order the stream writes them.
@@ -2175,13 +2174,17 @@ func (p *Parser) ParseInlineImageHeader(ctx context.Context) (ast.PdfDict, error
 			return nil, fmt.Errorf("inline image dict key consume: %w", err)
 		}
 
-		// Peek keeps its error: here its TokenEOF reads as a truncated
-		// dictionary.
-		nextTok, _ := p.Peek(0)
-		// A key that ID follows has no value. ID stays read ahead, so the check
-		// after the loop fails the header.
+		nextTok, err := p.Peek(0)
+		if err != nil {
+			return nil, fmt.Errorf("inline image dict value for %q: %w", string(keyName), err)
+		}
+		// A key that ID follows has no value: the key goes, and ID ends the
+		// dictionary, so the pairs before it and the image stay. veraPDF and
+		// PDF.js take ID as the value, and read the image data as keys.
 		if nextTok.Type == lexer.TokenKeyword && nextTok.Value == "ID" {
-			break
+			p.abandon()
+			p.skippedKey = true
+			continue
 		}
 		if nextTok.Type == lexer.TokenEOF {
 			return nil, fmt.Errorf("%w: key %q has no value", ErrTruncatedInlineImageDict, string(keyName))
@@ -2226,7 +2229,8 @@ func (p *Parser) ParseInlineImageHeader(ctx context.Context) (ast.PdfDict, error
 
 // SkippedInlineImageKey reports whether the last
 // [Parser.ParseInlineImageHeader] skipped a token that stood where a key of the
-// dictionary stands, which ISO 32000-1, 8.9.7 requires to be a name.
+// dictionary stands, which ISO 32000-1, 8.9.7 requires to be a name, or a key
+// that ID follows in place of its value.
 func (p *Parser) SkippedInlineImageKey() bool {
 	return p.skippedKey
 }
