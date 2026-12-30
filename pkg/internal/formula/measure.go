@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"unsafe"
-
-	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // Measurer measures parts of one formula that hold one another: an element
@@ -33,7 +31,9 @@ const measuredCost = int64(unsafe.Sizeof(Style{})+unsafe.Sizeof(measuredBox{})) 
 // Measurer returns a measurer of the parts of one formula, whose boxes count
 // against ctx's memory budget until [Measurer.Close].
 func (s *Setter) Measurer(ctx context.Context) *Measurer {
-	return &Measurer{l: &layouter{ctx: ctx, s: s, mem: limits.BudgetFrom(ctx), boxes: map[*Element]measuredBox{}}}
+	l := newLayouter(ctx, s)
+	l.boxes = map[*Element]measuredBox{}
+	return &Measurer{l: l}
 }
 
 // Measure lays root out as [Setter.Layout] does and returns its size alone: a

@@ -1,9 +1,11 @@
 package formula
 
 import (
+	"context"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -175,39 +177,41 @@ func AltTextJoining(root *Element, join func(prev, next *Element) bool) string {
 		return ""
 	}
 	if v, ok := root.Attr("alttext"); ok && strings.TrimSpace(v) != "" {
-		return strings.Join(strings.Fields(v), " ")
+		return collapseSpace(v)
 	}
-	var words []string
+	var out strings.Builder
 	var prev *Element
-	var walk func(e *Element, depth int)
-	walk = func(e *Element, depth int) {
-		if depth > MaxDepth || e.Name == "mphantom" {
-			return
-		}
-		if isToken(e.Name) {
-			if t := strings.Join(strings.Fields(e.Text), " "); t != "" {
-				if join != nil && prev != nil && len(words) > 0 && join(prev, e) {
-					words[len(words)-1] += t
-				} else {
-					words = append(words, t)
-				}
-				prev = e
-			}
-			return
-		}
-		// Any other element, a space among them, parts two words.
-		prev = nil
-		for i, c := range e.Children {
-			if i > 0 && (e.Name == "semantics" || e.Name == "maction") {
+	// A nil element ends one that is no token: such an element, a space among
+	// them, parts two words.
+	treewalk.Walk(context.Background(), func(s *treewalk.Stack[*Element], e *Element) bool {
+		switch {
+		case e == nil:
+			prev = nil
+		case e.Name == "mphantom":
+		case isToken(e.Name):
+			t := collapseSpace(e.Text)
+			if t == "" {
 				break
 			}
-			walk(c, depth+1)
+			if out.Len() > 0 && (join == nil || prev == nil || !join(prev, e)) {
+				out.WriteByte(' ')
+			}
+			out.WriteString(t)
+			prev = e
+		default:
+			prev = nil
+			kids, _ := inFlow(e)
+			s.Push(kids...)
+			s.Push(nil)
 		}
-		prev = nil
-	}
-	walk(root, 0)
-	return strings.Join(words, " ")
+		return true
+	}, root)
+	return out.String()
 }
+
+// collapseSpace returns s with each run of white space one space, none at its
+// ends.
+func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // isToken reports the token elements, whose content is text (MathML
 // Core, 3.2).

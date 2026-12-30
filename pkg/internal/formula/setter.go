@@ -86,8 +86,9 @@ func (b *Box) Draw(x, y float64) []typeset.Fragment {
 // box depends on the tree, st, the setter's fonts and
 // [Setter.BrowserRules] alone. A nil root gives an empty box. It returns
 // ctx's error when ctx ends first, an error when the fonts hold no face
-// at all, one wrapping [limits.ErrInputTooLarge] past [MaxDepth] and one
-// wrapping [limits.ErrMemoryBudget] past the memory budget ctx carries.
+// at all, one wrapping [limits.ErrInputTooLarge] for elements nested deeper
+// than four times the [models.Limits.MaxConvertDepth] of the budget ctx
+// carries and one wrapping [limits.ErrMemoryBudget] past its memory.
 func (s *Setter) Layout(ctx context.Context, root *Element, st Style) (*Box, error) {
 	if root == nil {
 		return &Box{}, nil
@@ -98,7 +99,7 @@ func (s *Setter) Layout(ctx context.Context, root *Element, st Style) (*Box, err
 	if st.Size <= 0 {
 		return nil, fmt.Errorf("laying out a formula at size %g: %w", st.Size, errInvalidStyle)
 	}
-	l := &layouter{ctx: ctx, s: s, mem: limits.BudgetFrom(ctx)}
+	l := newLayouter(ctx, s)
 	b := l.layoutRoot(root, &st)
 	if l.err != nil {
 		return nil, l.err
@@ -112,10 +113,12 @@ var errInvalidStyle = errors.New("invalid formula style")
 // layouter lays one formula out. It does not outlive the [Setter.Layout]
 // call that makes it, whose context it holds.
 type layouter struct {
-	ctx      context.Context
-	s        *Setter
-	mem      *limits.Budget
-	err      error
+	ctx context.Context
+	s   *Setter
+	mem *limits.Budget
+	err error
+	// maxDepth is the deepest nesting it follows ([depthLimit]).
+	maxDepth int
 	warnings []typeset.Warning
 	warned   map[string]bool
 	// elements counts the elements laid out, charged those the budget
@@ -129,6 +132,12 @@ type layouter struct {
 	// lays one formula out, and kept counts those of charged they hold.
 	boxes map[*Element]measuredBox
 	kept  int
+}
+
+// newLayouter returns a layouter of s under ctx and the budget it carries.
+func newLayouter(ctx context.Context, s *Setter) *layouter {
+	mem := limits.BudgetFrom(ctx)
+	return &layouter{ctx: ctx, s: s, mem: mem, maxDepth: depthLimit(mem)}
 }
 
 // warn records a warning once per message.

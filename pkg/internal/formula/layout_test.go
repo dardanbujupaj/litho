@@ -1,6 +1,7 @@
 package formula
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -293,6 +294,8 @@ func TestTable_CentredOnTheAxis(t *testing.T) {
 func TestLayout_LargeFormulas(t *testing.T) {
 	s := dejavu(t)
 	st := mathStyle("DejaVu Math TeX Gyre", 10)
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertDepth: limits.MaxConvertDepthCeiling})
+	defer done()
 	x := func() *Element { return tok("mi", "x") }
 	for name, nest := range map[string]func(e *Element) *Element{
 		"mrow":       func(e *Element) *Element { return el("mrow", e) },
@@ -309,7 +312,10 @@ func TestLayout_LargeFormulas(t *testing.T) {
 		for range limits.MaxConvertDepthCeiling {
 			deep = nest(deep)
 		}
-		b := lay(t, s, el("math", deep), st)
+		b, err := s.Layout(ctx, el("math", deep), st)
+		if err != nil {
+			t.Fatalf("%s nested %d deep: %v", name, limits.MaxConvertDepthCeiling, err)
+		}
 		if b.Width == 0 {
 			t.Errorf("%s nested %d deep: nothing laid out", name, limits.MaxConvertDepthCeiling)
 		}
@@ -327,6 +333,36 @@ func TestLayout_LargeFormulas(t *testing.T) {
 	b := lay(t, s, el("math", tall), st)
 	if got := countGlyphs(b); got != 5100 || len(b.Warnings) != 0 {
 		t.Errorf("a table of 10,200 cells draws %d glyphs, warnings %v", got, b.Warnings)
+	}
+}
+
+// TestLayout_DepthFollowsTheLimit follows four elements of a formula for each
+// level MaxConvertDepth allows a source, names that field past them, and reads
+// in the description every token the layout takes, however deep.
+func TestLayout_DepthFollowsTheLimit(t *testing.T) {
+	s := dejavu(t)
+	st := mathStyle("DejaVu Math TeX Gyre", 10)
+	nested := func(levels int) *Element {
+		e := tok("mi", "x")
+		for range levels {
+			e = el("mrow", e)
+		}
+		return e
+	}
+	for _, limit := range []int{10, limits.DefaultMaxConvertDepth} {
+		ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertDepth: limit})
+		root := nested(4 * limit)
+		if b, err := s.Layout(ctx, root, st); err != nil || countGlyphs(b) != 1 {
+			t.Errorf("MaxConvertDepth %d: %v for %d levels, want the token drawn", limit, err, 4*limit)
+		}
+		_, err := s.Layout(ctx, el("mrow", root), st)
+		if limits.Field(err) != "MaxConvertDepth" || !errors.Is(err, limits.ErrInputTooLarge) {
+			t.Errorf("MaxConvertDepth %d: %v past %d levels, want that field named", limit, err, 4*limit)
+		}
+		done()
+	}
+	if got := AltText(nested(2 * MaxDepth)); got != "x" {
+		t.Errorf("AltText = %q under %d levels, want x", got, 2*MaxDepth)
 	}
 }
 

@@ -113,13 +113,13 @@ func centred(name string) bool {
 
 // admit counts one more element laid out depth levels below the root,
 // checks the context and charges its box, and reports whether the
-// layout goes on: past [MaxDepth] or the memory budget it fails.
+// layout goes on: past [depthLimit] or the memory budget it fails.
 func (l *layouter) admit(depth int) bool {
 	if l.err != nil {
 		return false
 	}
-	if depth > MaxDepth {
-		l.fail(fmt.Errorf("%w: a formula nested deeper than %d", limits.ErrInputTooLarge, MaxDepth))
+	if depth > l.maxDepth {
+		l.fail(limits.Raisable("MaxConvertDepth", fmt.Errorf("%w: elements of a formula nested deeper than %d", limits.ErrInputTooLarge, l.maxDepth)))
 		return false
 	}
 	l.elements++
@@ -183,7 +183,7 @@ func (l *layouter) core(e *Element, depth int) *Element {
 	}
 	var c *Element
 	switch {
-	case depth > MaxDepth:
+	case depth > l.maxDepth:
 	case e.Name == "mo":
 		c = e
 	case isScripted(e.Name) || e.Name == "mfrac":
@@ -230,7 +230,7 @@ func (l *layouter) spaceLike(e *Element, depth int) bool {
 	}
 	v := false
 	switch {
-	case depth > MaxDepth:
+	case depth > l.maxDepth:
 	case e.Name == "mtext" || e.Name == "mspace":
 		v = true
 	case isGrouping(e.Name) || e.Name == "mpadded":
