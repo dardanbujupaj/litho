@@ -1285,10 +1285,10 @@ func (h *hfFields) pagePlace(st *css.Style, g frameGeom) bool {
 	return true
 }
 
-// maxZIndex bounds the draw:z-index read: 1,048,575. Anti-DoS guard, not
-// spec-mandated: it keeps the stack levels of the background and of the
-// foreground apart in an int, and no document holds a million drawings.
-const maxZIndex = 1<<20 - 1
+// maxZIndex bounds the draw:z-index read: the most Writer holds, a signed
+// 32-bit integer. It keeps the stack levels of the background and of the
+// foreground apart in an int.
+const maxZIndex = math.MaxInt32
 
 // stackLevel returns the stack level of a positioned frame or shape of
 // geometry g: its draw:z-index (ODF 1.3, Part 3, 19.225), the later in

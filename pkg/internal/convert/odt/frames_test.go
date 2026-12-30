@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -935,5 +936,21 @@ func TestShape_Refused(t *testing.T) {
 	b.ctx = ctx
 	if n := b.shapeBody(c, b.geometry(c)); n != nil || !errors.Is(b.err, context.Canceled) {
 		t.Errorf("node %v, error %v: want the context's", n, b.err)
+	}
+}
+
+// TestGeometry_StackLevel orders the drawings by the whole of their
+// draw:z-index, up to the most a signed 32-bit integer holds.
+func TestGeometry_StackLevel(t *testing.T) {
+	t.Parallel()
+	level := func(z string) int {
+		b := newTestBuilder(t, doc{body: `<text:p><draw:rect draw:z-index="` + z + `"/></text:p>`})
+		return stackLevel(b.geometry(odfBody(b).Children[0].Children[0]))
+	}
+	if low, high := level("251658240"), level("251658241"); low >= high {
+		t.Errorf("levels %d and %d, want the second higher", low, high)
+	}
+	if got := level("2147483648"); got != math.MaxInt32 {
+		t.Errorf("level %d past the bound, want %d", got, math.MaxInt32)
 	}
 }
