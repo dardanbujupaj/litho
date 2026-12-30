@@ -13,7 +13,7 @@ import (
 
 // checkFontLimit checks that a page of one font fails to draw, and to give its
 // text where text is set, with an error naming MaxStreamBytes under the default
-// limits, the second time as the first, and does both under eight times the
+// limits, the second time as the first, and does both under four times the
 // budget. font is the dictionary, object 5, and others the objects from 6 on.
 func checkFontLimit(t *testing.T, content, font string, text bool, others ...string) {
 	t.Helper()
@@ -38,7 +38,7 @@ func checkFontLimit(t *testing.T, content, font string, text bool, others ...str
 	}
 	low := openLimited(t, data, models.Limits{})
 	defer low.Close()
-	raised := openLimited(t, data, models.Limits{MaxStreamBytes: 8 * limits.DefaultMaxStreamBytes})
+	raised := openLimited(t, data, models.Limits{MaxStreamBytes: 4 * limits.DefaultMaxStreamBytes})
 	defer raised.Close()
 	for what, call := range calls {
 		checkNamesStreamBytes(t, what, call(low))
