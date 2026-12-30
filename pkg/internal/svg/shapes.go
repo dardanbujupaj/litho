@@ -217,9 +217,12 @@ func (r *renderer) shape(n *html.Node, st *style, s sink) {
 	if s.alpha <= 0 {
 		return
 	}
+	// The markers stand on the shape as it is, whatever drawing its stroke
+	// does to ops.
+	vertices := ops
 	markers := func() {
 		if marked {
-			r.markers(n, st, s, ops)
+			r.markers(n, st, s, vertices)
 		}
 	}
 	fill = withAlpha(fill, s.alpha)
