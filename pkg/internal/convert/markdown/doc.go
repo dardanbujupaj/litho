@@ -18,9 +18,9 @@
 // superscripts and subscripts are off. The tables are GitHub's: a header
 // row, a delimiter row whose colons align the columns (align="left",
 // "center" or "right" on every cell, a presentational hint of the HTML
-// table layout), body rows padded or cut to the header's cells, "\|" for
-// a pipe inside a cell; a header cell is a th, so the table is tagged
-// Table, TR, TH and TD.
+// table layout), body rows padded or cut to the header's cells, the rows cut
+// counted in a warning, "\|" for a pipe inside a cell; a header cell is a th,
+// so the table is tagged Table, TR, TH and TD.
 //
 // This is the call Gotenberg's Chromium Markdown route makes, on its
 // files, before it sanitises the HTML (see Raw HTML below): the same

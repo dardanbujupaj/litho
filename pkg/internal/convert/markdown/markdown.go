@@ -13,8 +13,10 @@ import (
 	md "github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/ast"
 	mdhtml "github.com/gomarkdown/markdown/html"
+	"github.com/gomarkdown/markdown/parser"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/html"
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -63,28 +65,27 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	if err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(src, maxBytes+1))
+	data, err := office.ReadAll(ctx, src, maxBytes)
 	if err != nil {
-		return nil, fmt.Errorf("reading the source: %w", err)
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, limits.SourceTooLong(maxBytes)
+		return nil, err
 	}
 	size := int64(len(data))
-	data, guessed, err := decode(ctx, data)
+	data, warnings, err := decode(ctx, data)
 	if err != nil {
 		return nil, err
 	}
-	body, title, err := render(ctx, data)
+	main, err := render(ctx, data)
 	if err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, main.warnings()...)
+	title := main.title
 	mem := limits.BudgetFrom(ctx)
 	// The rendered HTML is garbage once the template wrote it into page.
-	held := int64(len(body))
+	held := int64(len(main.body))
 	defer func() { mem.Release(held) }()
 	in := inserts{
-		source: part{html: template.HTML(body), size: size}, //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
+		source: part{html: template.HTML(main.body), size: size}, //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
 		files:  make(map[string]part, len(tmpl.files)),
 		max:    maxBytes,
 	}
@@ -94,9 +95,9 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 		if err != nil {
 			return nil, err
 		}
-		for _, w := range f.guessed {
+		for _, w := range f.warnings {
 			w.Message = fmt.Sprintf("the Markdown file %s: %s", warn.Shown(path), w.Message)
-			guessed = append(guessed, w)
+			warnings = append(warnings, w)
 		}
 		held += int64(len(f.html))
 		read += f.size
@@ -117,7 +118,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, o Options) (
 	if err != nil {
 		return nil, err
 	}
-	doc.Warnings = append(guessed, doc.Warnings...)
+	doc.Warnings = append(warnings, doc.Warnings...)
 	return doc, nil
 }
 
@@ -163,11 +164,11 @@ func renderFile(ctx context.Context, fsys fs.FS, path string, read, maxBytes int
 	if err != nil {
 		return part{}, "", err
 	}
-	body, heading, err := render(ctx, data)
+	out, err := render(ctx, data)
 	if err != nil {
 		return part{}, "", err
 	}
-	return part{html: template.HTML(body), size: size, guessed: guessed}, heading, nil //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
+	return part{html: template.HTML(out.body), size: size, warnings: append(guessed, out.warnings()...)}, out.title, nil //nolint:gosec // the rendered Markdown is the document itself; litho runs no script
 }
 
 // astNodeCost is what one node of the parsed Markdown tree costs the
@@ -264,19 +265,42 @@ func parseCost(src []byte) int64 {
 	return cost
 }
 
+// rendered is what a Markdown document renders to.
+type rendered struct {
+	// body is the HTML, title the text of the first heading.
+	body  []byte
+	title string
+	// cut counts the table rows that lose cells ([cutRows]).
+	cut cutRows
+}
+
+// warnings returns the warnings of the rendering.
+func (r *rendered) warnings() []typeset.Warning {
+	if r.cut == 0 {
+		return nil
+	}
+	return []typeset.Warning{{
+		Code: warn.ContentUnsupported, Effect: warn.Omitted,
+		Message: fmt.Sprintf("the cells past the columns of their table were left out of %d table rows, as Markdown says: write \\| for a pipe inside a cell", r.cut),
+	}}
+}
+
 // render returns the HTML the Markdown src renders to, the renderer's
 // output at its defaults, and the text of its first heading. It charges
 // the conversion's budget what the parser copies of deeply nested content
 // while it parses ([parseCost]), the parsed tree while it renders it
 // ([astNodeCost]), then the rendered body, which the caller releases once
 // it drops the body.
-func render(ctx context.Context, src []byte) (body []byte, title string, err error) {
+func render(ctx context.Context, src []byte) (rendered, error) {
 	mem := limits.BudgetFrom(ctx)
 	copies := parseCost(src)
 	if err := mem.Charge(copies, "the Markdown parser's copies"); err != nil {
-		return nil, "", err
+		return rendered{}, err
 	}
-	doc := md.Parse(src, nil)
+	var out rendered
+	p := parser.New()
+	p.Opts.ParserHook = out.cut.block
+	doc := md.Parse(src, p)
 	mem.Release(copies)
 	nodes, deep := int64(0), false
 	ast.WalkFunc(doc, func(n ast.Node, entering bool) ast.WalkStatus {
@@ -287,10 +311,10 @@ func render(ctx context.Context, src []byte) (body []byte, title string, err err
 		return ast.GoToNext
 	})
 	if deep {
-		return nil, "", errTooDeep
+		return rendered{}, errTooDeep
 	}
 	if err := mem.ChargeUnits(nodes, astNodeCost, "the Markdown tree"); err != nil {
-		return nil, "", err
+		return rendered{}, err
 	}
 	defer mem.Release(nodes * astNodeCost)
 	// The renderer markdown.ToHTML(src, nil, nil) builds.
@@ -298,11 +322,12 @@ func render(ctx context.Context, src []byte) (body []byte, title string, err err
 	if root, ok := doc.(*ast.Document); ok && root.CommonMark {
 		opts.Flags = mdhtml.UseXHTML
 	}
-	body = md.Render(doc, mdhtml.NewRenderer(opts))
-	if err := mem.Charge(int64(len(body)), "rendered Markdown"); err != nil {
-		return nil, "", err
+	out.body = md.Render(doc, mdhtml.NewRenderer(opts))
+	if err := mem.Charge(int64(len(out.body)), "rendered Markdown"); err != nil {
+		return rendered{}, err
 	}
-	return body, firstHeading(doc), nil
+	out.title = firstHeading(doc)
+	return out, nil
 }
 
 // firstHeading returns the text of the document's first heading, its
