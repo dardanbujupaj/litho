@@ -175,34 +175,50 @@ func textArea(t *typeset.Text, m typeset.Matrix) (area, bool) {
 // which hold the curves (a Bézier lies in the hull of its control points),
 // grown by pad in its own coordinates.
 func opsArea(ops []typeset.PathOp, m typeset.Matrix, pad float64) (area, bool) {
-	var pts []typeset.Point
-	for _, op := range ops {
+	b := noArea
+	for i := range ops {
+		op := &ops[i]
 		switch op.Kind {
 		case typeset.MoveTo, typeset.LineTo:
-			pts = append(pts, op.P[0])
+			b.add(op.P[0])
 		case typeset.CurveTo:
-			pts = append(pts, op.P[:]...)
+			for _, p := range op.P {
+				b.add(p)
+			}
 		case typeset.ClosePath:
 		}
 	}
-	return pointsArea(pts, m, pad)
+	return b.placed(m, pad)
 }
 
 // pointsArea returns the page-space bounds of pts grown by pad, each
 // corner of the grown box mapped through m, false for no point or a value
 // that is not finite.
 func pointsArea(pts []typeset.Point, m typeset.Matrix, pad float64) (area, bool) {
-	if len(pts) == 0 {
+	b := noArea
+	for _, p := range pts {
+		b.add(p)
+	}
+	return b.placed(m, pad)
+}
+
+// noArea is the area of no point, which [area.add] grows.
+var noArea = area{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+
+// add grows a to hold p.
+func (a *area) add(p typeset.Point) {
+	a.x0, a.x1 = min(a.x0, p.X), max(a.x1, p.X)
+	a.y0, a.y1 = min(a.y0, p.Y), max(a.y1, p.Y)
+}
+
+// placed returns the bounds on the page of a grown by pad and drawn under
+// m, and false for the area of no point or one that is not finite.
+func (a area) placed(m typeset.Matrix, pad float64) (area, bool) {
+	if a == noArea {
 		return area{}, false
 	}
-	x0, x1 := math.Inf(1), math.Inf(-1)
-	y0, y1 := math.Inf(1), math.Inf(-1)
-	for _, p := range pts {
-		x0, x1 = min(x0, p.X), max(x1, p.X)
-		y0, y1 = min(y0, p.Y), max(y1, p.Y)
-	}
-	x0, y0, x1, y1 = x0-pad, y0-pad, x1+pad, y1+pad
-	b := area{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	x0, y0, x1, y1 := a.x0-pad, a.y0-pad, a.x1+pad, a.y1+pad
+	b := noArea
 	for _, c := range [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}} {
 		x := float64(m.A*c[0]) + float64(m.C*c[1]) + m.E
 		y := float64(m.B*c[0]) + float64(m.D*c[1]) + m.F
