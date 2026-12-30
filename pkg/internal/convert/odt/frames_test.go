@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -920,5 +921,19 @@ func TestFrame_WithoutReplacement(t *testing.T) {
 		if got := docText(d); got != "ab" {
 			t.Errorf("%s: text %q, want ab", tc.body, got)
 		}
+	}
+}
+
+// TestShape_Refused ends the conversion at a shape the memory budget or
+// the caller's context refuses, where the shape would be missing.
+func TestShape_Refused(t *testing.T) {
+	t.Parallel()
+	b := newTestBuilder(t, doc{body: `<text:p><draw:polygon svg:width="2cm" svg:height="2cm" svg:viewBox="0 0 2 2" draw:points="0,0 2,0 2,2"/></text:p>`})
+	c := odfBody(b).Children[0].Children[0]
+	ctx, cancel := context.WithCancel(b.ctx)
+	cancel()
+	b.ctx = ctx
+	if n := b.shapeBody(c, b.geometry(c)); n != nil || !errors.Is(b.err, context.Canceled) {
+		t.Errorf("node %v, error %v: want the context's", n, b.err)
 	}
 }

@@ -2210,8 +2210,8 @@ func xmlEscape(s string) string {
 }
 
 // shape builds a drawing shape through [shapeSVG], or its bounding box
-// with a warning for one it does not draw; its text, when it has
-// paragraphs, is left out with a warning.
+// with a warning for one it does not draw, its text laid over it
+// ([builder.withText]).
 //
 // A shape that shows text is a Div holding its paragraphs, as a text box
 // is ([builder.textBox]), its drawing a Figure when its source describes
@@ -2472,21 +2472,21 @@ func (b *builder) shapeBody(c *odf.Element, g frameGeom) *layout.Node {
 		}
 		return b.shapeNode(c, measurePicture(m))
 	}
-	src := shapeSVG(c, g)
-	if src == "" {
-		b.warnEach("shape-box", c.Name.Local, warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("the shape %s is drawn as its empty box", warn.Shown(c.Name.Local)))
-		st := b.frameBox(g)
-		st.Display = css.InlineBlock
-		return b.node(&layout.Node{Kind: layout.Element, Style: st})
-	}
-	doc, err := svg.Parse(b.ctx, []byte(src), svg.Options{})
-	if err != nil {
+	if src := shapeSVG(c, g); src != "" {
+		doc, err := svg.Parse(b.ctx, []byte(src), svg.Options{})
+		if err == nil {
+			return b.shapeNode(c, &layout.Picture{Width: math.Max(g.w, 1), Height: math.Max(g.h, 1), Vector: doc.Draw})
+		}
 		// The SVG is the converter's own, its path data and viewBox the
-		// document's: one that does not parse draws nothing.
-		return nil
+		// document's: one that does not parse draws its box.
+		if b.stop(err) {
+			return nil
+		}
 	}
-	pic := &layout.Picture{Width: math.Max(g.w, 1), Height: math.Max(g.h, 1), Vector: doc.Draw}
-	return b.shapeNode(c, pic)
+	b.warnEach("shape-box", c.Name.Local, warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("the shape %s is drawn as its empty box", warn.Shown(c.Name.Local)))
+	st := b.frameBox(g)
+	st.Display = css.InlineBlock
+	return b.node(&layout.Node{Kind: layout.Element, Style: st})
 }
 
 // shapeNode returns the replaced node drawing a shape's picture.
