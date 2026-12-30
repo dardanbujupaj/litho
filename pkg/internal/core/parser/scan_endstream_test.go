@@ -3,6 +3,7 @@ package parser
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -70,4 +71,23 @@ func (f failAfter) ReadAt(p []byte, off int64) (int, error) {
 		return n, f.err
 	}
 	return n, nil
+}
+
+// TestScanFindsEndstreamAfterItsOwnStart asserts that data ending in the first
+// bytes of the keyword does not hide the keyword after it: read past, the
+// stream took the rest of the file as data.
+func TestScanFindsEndstreamAfterItsOwnStart(t *testing.T) {
+	for n := 1; n <= len("endstrea"); n++ {
+		for _, repeat := range []int{1, 2} {
+			body := strings.Repeat("endstream"[:n], repeat)
+			obj := parseOne(t, "1 0 obj << >> stream\n"+body+"endstream endobj 2 0 obj << >> stream\nX\nendstream endobj")
+			got, err := obj.(ast.PdfStream).Bytes(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != body {
+				t.Errorf("data %q reads as %q", body, got)
+			}
+		}
+	}
 }

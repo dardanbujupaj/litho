@@ -1647,8 +1647,10 @@ func tryFastStreamLength(reader *ioat.Reader, dict ast.PdfDict, streamStart int6
 // of the data when no marker comes. This is the fallback used when the
 // /Length hint is missing or wrong.
 //
-// A byte that breaks a partial match is tried as the first of a new one, and
-// the bytes before it are not: "endstrendstream" holds no marker.
+// A byte that breaks a partial match is tried as the next of a shorter one:
+// data ending in "endstr" leaves "endstrendstream", whose keyword starts at the
+// last byte that matched. Seven bytes in is the one length where the keyword's
+// first byte comes again.
 func (p *Parser) scanEndstream(ctx context.Context, reader *ioat.Reader) (int64, error) {
 	const endMarker = "endstream"
 	matchLen := 0
@@ -1673,6 +1675,11 @@ func (p *Parser) scanEndstream(ctx context.Context, reader *ioat.Reader) (int64,
 		data = data[:min(len(data), ctxCheckInterval)]
 		for i := 0; i < len(data); {
 			if data[i] != endMarker[matchLen] {
+				if matchLen == len("endstre") {
+					dataLen += int64(len("endstr"))
+					matchLen = len("e")
+					continue
+				}
 				// Match broke. Anything matched so far is stream data.
 				dataLen += int64(matchLen)
 				matchLen = 0
