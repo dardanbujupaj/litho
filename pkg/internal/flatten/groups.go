@@ -8,7 +8,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
-	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // keptForms readies the XObjects of a page whose operations ops are edited
@@ -78,8 +77,8 @@ func (f *flattener) keptForms(ctx context.Context, ops []content.Operation, edit
 // dictionary holds, used or not. The copy is a new object, its
 // content the original's bytes: an annotation appearance may still paint the
 // original under a constant alpha, where the group does change how it
-// composites. A form deeper than the form-depth budget, which the renderer
-// skips, is returned as it is.
+// composites. A form deeper than [maxFormDepth], which no page the run renders
+// holds, is returned as it is.
 //
 // # Corpus evidence
 //
@@ -96,7 +95,7 @@ func (f *flattener) ungroup(ctx context.Context, obj ast.PdfObject, stream ast.P
 		// A form that paints itself is left as it is where it recurses.
 		f.ungrouped[ref.ObjectNum] = obj
 	}
-	if depth > limits.WithDefaults(f.doc.Limits()).MaxFormDepth {
+	if depth > maxFormDepth {
 		return obj, nil
 	}
 	dict := maps.Clone(stream.Dict)

@@ -228,10 +228,14 @@ type scanner struct {
 	// coloured holds what [scanner.colouredGlyphs] found, by the object
 	// number of the font.
 	coloured map[int]bool
-	// maxDepth is the document's form-depth budget: a form nested deeper is
-	// skipped by the renderer, so it paints nothing here either.
-	maxDepth int
 }
+
+// maxFormDepth is how many forms and tiling patterns deep the run reads: as deep
+// as the renderer draws, whatever [models.Limits.MaxFormDepth] says of text
+// extraction, or what a deeper one paints would stay transparent, or lose its
+// text to an image, without a word. The scan takes one past it to paint with
+// transparency, so the page is rendered, which fails and says why.
+const maxFormDepth = limits.MaxFormDepthCeiling
 
 func newScanner(doc *document.Document, pageResources ast.PdfDict) *scanner {
 	return &scanner{
@@ -240,7 +244,6 @@ func newScanner(doc *document.Document, pageResources ast.PdfDict) *scanner {
 		forms:         make(map[int]contentInfo),
 		patterns:      make(map[int]bool),
 		coloured:      make(map[int]bool),
-		maxDepth:      limits.WithDefaults(doc.Limits()).MaxFormDepth,
 	}
 }
 
@@ -276,8 +279,9 @@ func (s *scanner) form(ctx context.Context, obj ast.PdfObject, stream ast.PdfStr
 		}
 		chain = append(chain, ref.ObjectNum)
 	}
-	if depth > s.maxDepth {
-		return contentInfo{}
+	if depth > maxFormDepth {
+		_, bbox := formGeometry(ctx, s.doc, stream.Dict)
+		return contentInfo{transparent: true, bounds: bbox}
 	}
 	resources, err := document.ResolveDict(ctx, s.doc, stream.Dict["Resources"])
 	if err != nil || resources == nil {
@@ -318,8 +322,8 @@ func (s *scanner) tiling(ctx context.Context, obj ast.PdfObject, stream ast.PdfS
 		}
 		chain = append(chain, ref.ObjectNum)
 	}
-	if depth > s.maxDepth {
-		return false
+	if depth > maxFormDepth {
+		return true
 	}
 	resources, err := document.ResolveDict(ctx, s.doc, stream.Dict["Resources"])
 	if err != nil {
