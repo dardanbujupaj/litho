@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // kept holds what a measurement built, so the collector leaves it alone.
@@ -35,6 +36,9 @@ func heapOf(count int, build func() any) int64 {
 // layout of its maps shows here. It is not parallel: it reads the heap of the
 // process.
 func TestValueBytesAgainstTheHeap(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("the sizes are those of 8-byte pointers")
+	}
 	names := make([]PdfName, 1<<17)
 	for i := range names {
 		names[i] = PdfName(strconv.Itoa(i))

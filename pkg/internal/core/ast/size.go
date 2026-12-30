@@ -49,10 +49,12 @@ const (
 // These sizes, [ArrayBytes] and [DictBytes] are the one definition of what a
 // parsed value holds: the parser charges each value it builds by them, and a
 // document's object cache counts what it keeps by them. They are what the Go
-// runtime allocates, within a tenth of the live heap, but for a number, which
-// can take half of what is counted, and for a dictionary of about 896, 1792 or
-// any further doubling of entries: the tables of such a map double one after
-// the other, and it holds from 0.7 to 1.6 times what is counted.
+// runtime allocates where a pointer takes 8 bytes, within a tenth of the live
+// heap, but for a number, which can take half of what is counted, and for a
+// dictionary of about 896, 1792 or any further doubling of entries: the tables
+// of such a map double one after the other, and it holds from 0.7 to 1.6 times
+// what is counted. Where a pointer takes 4 bytes, a dictionary takes about half
+// of what is counted.
 func LeafBytes(o PdfObject) int64 {
 	switch v := o.(type) {
 	case PdfInt:
