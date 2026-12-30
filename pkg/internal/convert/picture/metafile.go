@@ -65,10 +65,10 @@ const compressedHeadBytes = 512
 
 // compressed expands the gzip-compressed picture data, an .emz or a .wmz
 // file as Office writes it or an .svgz one (SVG 1.1, 1.2), of one member or
-// several (RFC 1952, 2.2), and returns its bytes, which it charges to the conversion's budget and the caller
-// releases. Data that expands to anything else, or does not expand, returns
-// nil. The expansion is held to the source cap, as the file it holds would
-// be.
+// several (RFC 1952, 2.2), and returns its bytes, which it charges to the
+// conversion's budget and the caller releases. Data that expands to anything
+// else, or does not expand, returns nil. The expansion is held to the source
+// cap, as the file it holds would be.
 func (c *converter) compressed(ctx context.Context, data []byte) ([]byte, error) {
 	src := bytes.NewReader(data)
 	first, err := gzip.NewReader(src)
