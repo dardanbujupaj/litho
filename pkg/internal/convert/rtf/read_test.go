@@ -266,3 +266,17 @@ func TestPicture_Data(t *testing.T) {
 		}
 	}
 }
+
+// TestRead_NotePictures checks that the picture of a note is related to the
+// part the note ends in.
+func TestRead_NotePictures(t *testing.T) {
+	for _, tc := range []struct{ src, part string }{
+		{`{\footnote{\pict\pngblip 8950}}`, "word/endnotes.xml"},
+		{`\ftnbj{\footnote{\pict\pngblip 8950}}`, "word/footnotes.xml"},
+	} {
+		r := read(t, `{\rtf1 a`+tc.src+`}`)
+		if rels, err := r.pkg.Relationships(t.Context(), tc.part); err != nil || len(rels) != 1 {
+			t.Errorf("%s: %d relationships of %s, %v", tc.src, len(rels), tc.part, err)
+		}
+	}
+}

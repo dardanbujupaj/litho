@@ -220,6 +220,10 @@ func (r *reader) openNote() {
 	holder.noteRef = false
 	props := r.group().char
 	s := &story{part: "word/footnotes.xml", charge: &r.other, kind: noteStory}
+	// Pictures are related to the part the note ends in; \ftnalt changes it.
+	if !r.doc.pageNotes {
+		s.part = "word/endnotes.xml"
+	}
 	r.push(s, func(blocks []*ooxml.Element) {
 		i, name := 0, "footnote"
 		if s.endnote || !r.doc.pageNotes {

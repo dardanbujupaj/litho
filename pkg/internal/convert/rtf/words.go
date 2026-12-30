@@ -327,6 +327,9 @@ func (r *reader) flowWord(w string, v int) bool {
 		}
 	case "ftnalt":
 		r.story.endnote = true
+		if r.story.kind == noteStory {
+			r.story.part = "word/endnotes.xml"
+		}
 	case "chftnsep", "chftnsepc", "chatn":
 	default:
 		return false
