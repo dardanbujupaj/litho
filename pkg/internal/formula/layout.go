@@ -25,7 +25,8 @@ func (c lctx) constrained() lctx { return lctx{form: c.form} }
 
 // boxCost is what one element's box and the items it holds are charged
 // against the conversion's memory budget. Not measured to the byte: a box
-// is about 130 bytes, its items 64 each, and an element holds a few.
+// is about 100 bytes, its items about 50 each, and an element holds a
+// few.
 const boxCost = 512
 
 // layoutRoot lays the formula root out, styled st, as an mrow whose

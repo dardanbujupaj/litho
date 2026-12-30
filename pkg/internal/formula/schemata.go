@@ -115,7 +115,8 @@ func (l *layouter) mfrac(e *Element, st *Style, c lctx, depth int) *box {
 // radical returns the surd of a radical over a base of ink height
 // baseInk, styled st (MathML Core, 3.3.3.1): the glyph of U+221A SQUARE
 // ROOT stretched to the rule thickness, the gap and that height, or the
-// glyph as it is when the font cannot stretch it.
+// glyph as it is when the font cannot stretch it. With it come the gap,
+// the rule thickness and the extra ascender.
 func (l *layouter) radical(st *Style, baseInk float64) (*box, float64, float64, float64) {
 	f := l.faceOf(st)
 	size := st.Size

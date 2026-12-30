@@ -71,7 +71,8 @@ type Box struct {
 
 // Draw returns the fragments of the formula drawn with the left end of
 // its baseline at x, y in the caller's coordinates, y downward. Each call
-// returns new fragments the caller may change.
+// returns new fragments the caller may change, but for the glyphs of
+// their text runs, which every call shares.
 func (b *Box) Draw(x, y float64) []typeset.Fragment {
 	if b == nil || b.root == nil {
 		return nil
@@ -82,9 +83,11 @@ func (b *Box) Draw(x, y float64) []typeset.Fragment {
 }
 
 // Layout lays root out, its style being st when root.Style is nil. The
-// box depends on the tree, st and the setter's fonts alone. It returns
-// ctx's error when ctx ends first, and an error when the fonts hold no
-// face at all.
+// box depends on the tree, st, the setter's fonts and
+// [Setter.BrowserRules] alone. A nil root gives an empty box. It returns
+// ctx's error when ctx ends first, an error when the fonts hold no face
+// at all, one wrapping [limits.ErrInputTooLarge] past [MaxDepth] and one
+// wrapping [limits.ErrMemoryBudget] past the memory budget ctx carries.
 func (s *Setter) Layout(ctx context.Context, root *Element, st Style) (*Box, error) {
 	if root == nil {
 		return &Box{}, nil
@@ -177,7 +180,7 @@ func textStyle(st *Style) text.Style {
 }
 
 // maxSize is the largest font size text is shaped at, the bound of
-// [text.Style.Size].
+// [text.Style.Size], and the largest a mathsize sets.
 const maxSize = 1000
 
 // faceOf returns the first available font of st, nil when none loads.
@@ -233,6 +236,10 @@ func (l *layouter) loadFace(tf *text.Face) *face {
 	f.xHeight = f.upem / 2
 	records, err := truetype.ParseTableDirectory(ts.Program)
 	if err != nil {
+		// The face keeps the metrics of a font that records none.
+		if l.s.logger != nil {
+			l.s.logger.Debug("formula: unreadable table directory", slog.String("face", ts.Key), slog.Any("error", err))
+		}
 		return f
 	}
 	if os2, err := truetype.TableData(ts.Program, records, "OS/2"); err == nil {

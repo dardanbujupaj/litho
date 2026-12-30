@@ -16,17 +16,18 @@ type Element struct {
 	// Name is the element's local name in lowercase: math, mrow, mi, mn,
 	// mo, mtext, ms, mspace, mfrac, msqrt, mroot, msub, msup, msubsup,
 	// munder, mover, munderover, mmultiscripts, mprescripts, mtable, mtr,
-	// mtd, mpadded, mphantom, mstyle, merror, semantics or maction. A name
-	// outside that list is laid out as an mrow, as MathML Core, 4.1 lays
-	// out an unknown MathML element.
+	// mtd, mpadded, mphantom, mstyle, merror, semantics, maction,
+	// menclose, annotation or annotation-xml. A name outside that list is
+	// laid out as an mrow, as MathML Core, 4.1 lays out an unknown MathML
+	// element.
 	Name string
 	// Attrs are the element's attributes in source order, their names in
 	// lowercase. Values are as the source writes them: the layout trims
 	// and compares them as MathML Core says of each.
 	Attrs []Attr
-	// Text is the text of a token element (mi, mn, mo, mtext, ms), its
-	// white space collapsed by the layout as CSS white-space: normal
-	// does. Other elements ignore it.
+	// Text is the text of a token element (mi, mn, mo, mtext, ms) or of an
+	// annotation or annotation-xml, its white space collapsed by the
+	// layout as CSS white-space: normal does. Other elements ignore it.
 	Text string
 	// Children are the element's children in source order.
 	Children []*Element

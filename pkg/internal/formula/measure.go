@@ -12,6 +12,9 @@ import (
 // Measurer measures parts of one formula that hold one another: an element
 // it has laid out keeps its box, so the parts around it cost what they add.
 // An element must not change once a part that holds it is measured.
+//
+// A Measurer is not safe for concurrent use, and it lays out with its
+// [Setter], which is not either.
 type Measurer struct{ l *layouter }
 
 // measuredBox is the box of an element laid out in style st under c, own the

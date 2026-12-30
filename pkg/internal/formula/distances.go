@@ -14,7 +14,8 @@ import (
 // operator keeps its glyph's ink; the gaps of limits, under
 // and over scripts and stretched stacks are 0, the scripts' boxes
 // touching their base's; and the fields below place what remains. A
-// field of 0 keeps the rule of MathML Core.
+// field of 0 keeps the rule of MathML Core, SuperscriptRaise and
+// SubscriptDrop only when both are 0.
 type Distances struct {
 	// SuperscriptRaise is the height of a superscript's baseline above
 	// its base's, for a base no taller than its font's ascent; a taller

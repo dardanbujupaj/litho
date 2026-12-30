@@ -69,8 +69,8 @@ func (l *layouter) parseLength(v string, st *Style) (length, bool) {
 const maxLength = 1e7
 
 // sizeAttr returns the font size a mathsize attribute v sets on an element
-// whose parent is styled pst, a percentage of pst's font size, 0 when v
-// is not valid (MathML Core, 2.1.5).
+// whose parent is styled pst, a percentage of pst's font size, at most
+// [maxSize], 0 when v is not valid (MathML Core, 2.1.5).
 func (l *layouter) sizeAttr(v string, pst *Style) float64 {
 	n, ok := l.parseLength(v, pst)
 	if !ok {

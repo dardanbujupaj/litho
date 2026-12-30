@@ -31,8 +31,8 @@ type box struct {
 	items []item
 }
 
-// item is one thing a box holds: a child box, a glyph run or a filled
-// rectangle, placed by its offset from the box's left baseline point, y
+// item is one thing a box holds: a child box, a glyph run, a filled
+// rectangle or a stroked path, placed by its offset from the box's left baseline point, y
 // downward.
 type item struct {
 	x, y  float64
