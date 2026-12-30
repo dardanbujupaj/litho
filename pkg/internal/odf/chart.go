@@ -45,7 +45,8 @@ const chartFont = "Liberation Sans"
 //
 // It fails with an error [IsNotExist] reports when the object has no
 // content.xml, office.ErrMalformed when it holds no chart, and wraps the
-// errors of [Package.ReadFile] and [ParseXML].
+// errors of [Package.ReadFile] and [ParseXML]. A styles.xml that does not
+// parse is reported, and the chart takes the defaults.
 func ParseChart(ctx context.Context, pkg *Package, dir string) (*chart.Chart, error) {
 	dir = strings.TrimSuffix(cleanName(dir), "/")
 	kept, asked := pkg.chart(dir)
@@ -63,8 +64,9 @@ func ParseChart(ctx context.Context, pkg *Package, dir string) (*chart.Chart, er
 	defer hold.Keep(0)
 	// A chart reads without its styles document as LibreOffice's defaults.
 	styles, stylesHold, err := pkg.parseFile(ctx, path.Join(dir, "styles.xml"))
+	unread := err != nil && !IsNotExist(err)
 	switch {
-	case limits.Stops(err):
+	case unread && limits.Stops(err):
 		return nil, fmt.Errorf("parsing the chart %s: %w", warn.Shown(dir), err)
 	case err != nil:
 		styles = nil
@@ -74,6 +76,9 @@ func ParseChart(ctx context.Context, pkg *Package, dir string) (*chart.Chart, er
 	c, err := ChartFromDocument(ctx, content, styles)
 	if err != nil {
 		return nil, err
+	}
+	if unread {
+		c.Warnings = append(c.Warnings, typeset.Warning{Code: warn.PartMalformed, Effect: warn.Approximated, Message: "a chart's styles do not parse; its text and its data take their default styles"})
 	}
 	if !asked {
 		pkg.keepChart(dir, nil)

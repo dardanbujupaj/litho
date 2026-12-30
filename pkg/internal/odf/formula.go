@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/formula"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
@@ -188,6 +189,7 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 		return nil, nil
 	}
 	var math, settings *Element
+	r := &mathReader{}
 	if m := obj.Child(NSMathML, "math"); m != nil {
 		math = m
 	} else if doc := obj.Child(NSOffice, "document"); doc != nil {
@@ -211,7 +213,7 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 		}
 		content, err := pkg.ParseFile(ctx, path.Join(dir, "content.xml"))
 		if err != nil {
-			return nil, fmt.Errorf("reading the formula %s: %w", dir, err)
+			return nil, fmt.Errorf("reading the formula %s: %w", warn.Shown(dir), err)
 		}
 		math = formulaMath(content)
 		if math == nil {
@@ -220,10 +222,16 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 			}
 			return nil, nil
 		}
-		if s, err := pkg.ParseFile(ctx, path.Join(dir, "settings.xml")); err == nil {
-			// A formula reads without its settings, missing or not, at
-			// LibreOffice Math's defaults.
+		// A formula reads without its settings, at LibreOffice Math's
+		// defaults.
+		switch s, err := pkg.ParseFile(ctx, path.Join(dir, "settings.xml")); {
+		case err == nil:
 			settings = s
+		case IsNotExist(err):
+		case limits.Stops(err):
+			return nil, fmt.Errorf("reading the formula %s: %w", warn.Shown(dir), err)
+		default:
+			r.warn(warn.PartMalformed, warn.Approximated, "a formula's settings do not parse; it takes the default fonts and size")
 		}
 	}
 	if math == nil {
@@ -249,7 +257,6 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 		}
 	}
 	f.view = readView(settings)
-	r := &mathReader{}
 	f.Root = r.presentation(math)
 	f.Warnings = r.warnings
 	return f, nil
