@@ -420,7 +420,10 @@ func (res *Result) Canvas(ctx context.Context) (*surface.Canvas, error) {
 	if res.canvas == nil {
 		c, err := res.Group.TakeRGB(ctx, res.budget)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrTooLarge, err)
+			if errors.Is(err, surface.ErrTooLarge) {
+				err = pastRenderPixels(err)
+			}
+			return nil, err
 		}
 		res.canvas = c
 	}
