@@ -271,7 +271,7 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 			a.resolve(s)
 		}
 	}
-	clearBand(anchors, s.width)
+	p.d.clearBand(anchors, s.width)
 	var areas []layout.PageExclusion
 	for _, a := range anchors {
 		if r, ok := res.Extents[a.n.ID]; ok && a.area {
@@ -294,21 +294,28 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 //     of allowOverlap 0, 453 and 454 points wide, at 99.75 and 92.6
 //     points from the page's top, Word prints the second 156.5 points
 //     down, under the first, which ends at 156.
-func clearBand(anchors []pendingAnchor, width float64) {
+func (d *document) clearBand(anchors []pendingAnchor, width float64) {
 	placed := func(a pendingAnchor) bool {
 		return a.area && a.page && !a.inPart && a.p.h > 0 && a.st.Left.Kind == css.Points && a.st.Top.Kind == css.Points
 	}
-	for i, a := range anchors {
-		if !placed(a) || !a.p.noOverlap {
+	// before holds the drawings placed so far.
+	var before []pendingAnchor
+	for _, a := range anchors {
+		if !placed(a) {
 			continue
 		}
+		before = append(before, a)
+		if !a.p.noOverlap {
+			continue
+		}
+		others := before[:len(before)-1]
 		x, y, x0 := a.st.Left.Value, a.st.Top.Value, a.st.Left.Value
-		for range i + 1 {
+		for range before {
+			if d.stop(d.ctx.Err()) {
+				return
+			}
 			moved := false
-			for _, b := range anchors[:i] {
-				if !placed(b) {
-					continue
-				}
+			for _, b := range others {
 				bx, by := b.st.Left.Value, b.st.Top.Value
 				if x < bx+b.p.w && x+a.p.w > bx && y < by+b.p.h && y+a.p.h > by {
 					if bx+b.p.w+a.p.w <= width {
@@ -684,7 +691,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		for _, a := range anchors {
 			a.resolve(&geo)
 		}
-		clearBand(anchors, geo.width)
+		p.d.clearBand(anchors, geo.width)
 		for _, a := range anchors {
 			// The page is the drawing's containing block, whichever
 			// paragraph of the part anchors it.
