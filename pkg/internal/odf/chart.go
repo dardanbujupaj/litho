@@ -39,25 +39,71 @@ const chartFont = "Liberation Sans"
 // [warn.ChartNoCache]. What the styles leave unset takes LibreOffice's chart
 // defaults: Liberation Sans text, its twelve series colours.
 //
+// A chart the document names again is read twice at most: the calls after the
+// first return copies that share what [chart.Chart.Share] says, for the caller
+// to set the fields of.
+//
 // It fails with an error [IsNotExist] reports when the object has no
 // content.xml, office.ErrMalformed when it holds no chart, and wraps the
 // errors of [Package.ReadFile] and [ParseXML].
 func ParseChart(ctx context.Context, pkg *Package, dir string) (*chart.Chart, error) {
 	dir = strings.TrimSuffix(cleanName(dir), "/")
-	content, err := pkg.ParseFile(ctx, path.Join(dir, "content.xml"))
+	kept, asked := pkg.chart(dir)
+	if kept != nil {
+		return kept.Share(), nil
+	}
+	content, hold, err := pkg.parseFile(ctx, path.Join(dir, "content.xml"))
 	if IsNotExist(err) {
 		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parsing the chart %s: %w", dir, err)
+		return nil, fmt.Errorf("parsing the chart %s: %w", warn.Shown(dir), err)
 	}
-	// A chart reads without its styles document, missing or not, as
-	// LibreOffice's defaults.
-	var styles *Element
-	if s, err := pkg.ParseFile(ctx, path.Join(dir, "styles.xml")); err == nil {
-		styles = s
+	// The chart keeps strings of the trees, none of their elements.
+	defer hold.Keep(0)
+	// A chart reads without its styles document as LibreOffice's defaults.
+	styles, stylesHold, err := pkg.parseFile(ctx, path.Join(dir, "styles.xml"))
+	switch {
+	case limits.Stops(err):
+		return nil, fmt.Errorf("parsing the chart %s: %w", warn.Shown(dir), err)
+	case err != nil:
+		styles = nil
+	default:
+		defer stylesHold.Keep(0)
 	}
-	return ChartFromDocument(ctx, content, styles)
+	c, err := ChartFromDocument(ctx, content, styles)
+	if err != nil {
+		return nil, err
+	}
+	if !asked {
+		pkg.keepChart(dir, nil)
+		return c, nil
+	}
+	pkg.keepChart(dir, c)
+	return c.Share(), nil
+}
+
+// chart returns the chart kept for the directory dir, nil for none, and
+// whether [ParseChart] was asked for it before. A chart its document names
+// once is not kept: it would stay in memory for nothing.
+func (p *Package) chart(dir string) (c *chart.Chart, asked bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, asked = p.charts[dir]
+	return c, asked
+}
+
+// keepChart keeps c, or that it was asked for when c is nil, for the
+// directory dir.
+func (p *Package) keepChart(dir string, c *chart.Chart) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.charts == nil {
+		p.charts = map[string]*chart.Chart{}
+	}
+	if p.charts[dir] == nil {
+		p.charts[dir] = c
+	}
 }
 
 // ChartFromDocument reads a chart from its parsed content document, an

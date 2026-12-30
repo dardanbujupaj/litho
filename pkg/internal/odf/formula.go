@@ -132,15 +132,15 @@ type Formulas struct {
 	laid   map[*Formula]*FittedFormula
 }
 
-// Read returns the formula obj holds as [ReadFormula] does, the one read
-// at the first reference to the formula object obj names.
+// Read returns the formula obj holds as [ReadFormula] does, what the first
+// reference to the object obj names gave.
 func (fs *Formulas) Read(ctx context.Context, pkg *Package, obj *Element) (*Formula, error) {
 	k := formulaObject(obj)
 	if f, ok := fs.read[k]; ok && k != "" {
 		return f, nil
 	}
 	f, err := ReadFormula(ctx, pkg, obj)
-	if err == nil && f != nil && k != "" {
+	if err == nil && k != "" {
 		if fs.read == nil {
 			fs.read = map[string]*Formula{}
 		}

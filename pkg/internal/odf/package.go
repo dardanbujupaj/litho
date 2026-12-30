@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/offcrypto"
@@ -120,8 +121,14 @@ type Package struct {
 	enc      map[string]*EncryptionData
 	password string
 	mu       sync.Mutex
-	// padded holds what each padded entry was parsed into ([office.PaddedPart]).
-	padded map[string]parsedEntry
+	// parsed holds what each entry that is not parsed again was parsed into:
+	// a padded one ([office.PaddedPart]) and a malformed one.
+	parsed map[string]parsedEntry
+	// charts holds the charts [ParseChart] was asked for twice, by their
+	// directory, and those it was asked for once, nil.
+	charts map[string]*chart.Chart
+	// mediaTypes holds the media types of Manifest, by the entry's name.
+	mediaTypes map[string]string
 }
 
 // parsedEntry is what an entry was parsed into.
@@ -202,7 +209,7 @@ func openZip(ctx context.Context, src *office.Source, opts Options, outer bool) 
 	if err := office.CheckParsedBytes(zr.File, opts.MaxParsed); err != nil {
 		return nil, err
 	}
-	p := &Package{files: make(map[string]*zip.File, len(zr.File)), enc: map[string]*EncryptionData{}, password: password}
+	p := &Package{files: make(map[string]*zip.File, len(zr.File)), enc: map[string]*EncryptionData{}, mediaTypes: map[string]string{}, password: password}
 	for _, f := range zr.File {
 		name := strings.TrimPrefix(path.Clean("/"+f.Name), "/")
 		if _, dup := p.files[name]; !dup {
@@ -327,7 +334,7 @@ func (p *Package) ParseFile(ctx context.Context, name string) (*Element, error) 
 func (p *Package) parseFile(ctx context.Context, name string) (*Element, *office.TreeHold, error) {
 	name = cleanName(name)
 	p.mu.Lock()
-	kept, ok := p.padded[name]
+	kept, ok := p.parsed[name]
 	p.mu.Unlock()
 	if ok {
 		return kept.root, new(office.TreeHold), kept.err
@@ -358,7 +365,10 @@ func (p *Package) parseFile(ctx context.Context, name string) (*Element, *office
 	el, hold, err := parseXML(ctx, in)
 	if err != nil {
 		err = fmt.Errorf("parsing %s: %w", warn.Shown(name), err)
-		if errors.Is(err, office.ErrMalformed) && office.PaddedPart(read(), nil) {
+		// Kept whatever the entry's size: a document that names a malformed
+		// object many times asks for it again each time. A cancellation says
+		// nothing about the entry.
+		if errors.Is(err, office.ErrMalformed) && ctx.Err() == nil {
 			p.keep(name, nil, err)
 		}
 		return nil, nil, err
@@ -374,10 +384,10 @@ func (p *Package) parseFile(ctx context.Context, name string) (*Element, *office
 func (p *Package) keep(name string, root *Element, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.padded == nil {
-		p.padded = map[string]parsedEntry{}
+	if p.parsed == nil {
+		p.parsed = map[string]parsedEntry{}
 	}
-	p.padded[name] = parsedEntry{root, err}
+	p.parsed[name] = parsedEntry{root, err}
 }
 
 // errNoEntry reports a package entry that does not exist.
@@ -505,6 +515,10 @@ func (p *Package) parseManifest(ctx context.Context, data []byte) error {
 			p.MimeType = e.MediaType
 		}
 		p.Manifest = append(p.Manifest, e)
+		name := cleanName(e.FullPath)
+		if _, listed := p.mediaTypes[name]; !listed {
+			p.mediaTypes[name] = e.MediaType
+		}
 	}
 	return nil
 }

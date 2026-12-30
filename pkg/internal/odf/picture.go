@@ -96,13 +96,7 @@ func IsPDF(data []byte) bool {
 // embedded object's directory, "Object 1/", is listed with its document's
 // media type, application/vnd.oasis.opendocument.chart for a chart.
 func (p *Package) MediaType(name string) string {
-	name = cleanName(name)
-	for _, e := range p.Manifest {
-		if cleanName(e.FullPath) == name {
-			return e.MediaType
-		}
-	}
-	return ""
+	return p.mediaTypes[cleanName(name)]
 }
 
 // MimeChart is the media type of an OpenDocument chart (ODF 1.3, Part 3,

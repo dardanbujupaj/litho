@@ -1,6 +1,8 @@
 package chart
 
 import (
+	"slices"
+
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
@@ -133,6 +135,22 @@ type Chart struct {
 	// legend at least [pivotLegendWidth] and [pivotLegendHeight] of the
 	// chart. Only LibreOffice's rules read it.
 	FieldButtons *FieldButtons
+}
+
+// Share returns a copy of c for a caller that sets the fields of a chart and
+// of its axes. All the rest, its groups and their series above all, is shared
+// with c, and neither the caller nor this package changes it.
+func (c *Chart) Share() *Chart {
+	out := *c
+	out.Warnings = slices.Clip(out.Warnings)
+	out.Axes = make([]*Axis, len(c.Axes))
+	for i, a := range c.Axes {
+		if a != nil {
+			b := *a
+			out.Axes[i] = &b
+		}
+	}
+	return &out
 }
 
 // FieldButtons are the field buttons LibreOffice draws on a chart drawn
