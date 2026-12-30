@@ -131,3 +131,14 @@ func TestBackgroundClip_TextOfManyPages(t *testing.T) {
 	last := res.Pages[len(res.Pages)-1]
 	assertPixels(t, &Result{Pages: []*typeset.Page{last}}, 1, rowsOf(strings.Repeat("G", 20)+strings.Repeat("_", 20), 1000, 0))
 }
+
+func TestBackgroundClip_TextFarBelow(t *testing.T) {
+	// The background shows under the text of every descendant, however
+	// deep.
+	n := txt(sty(transparent), "X")
+	for range 300 {
+		n = el(sty(transparent), n)
+	}
+	root := doc(el(sty(width(30), bg(lime), clipText, transparent), n))
+	assertPixels(t, run(t, root, page(30, 20)), 1, rowsOf("GGGGGGGGGG____________________", 10, 10))
+}

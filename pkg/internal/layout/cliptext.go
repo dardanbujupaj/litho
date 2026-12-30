@@ -9,11 +9,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// maxClipDepth bounds the nesting of the boxes [painter.textClip] walks for
-// the glyphs of one clip. Recursion guard, not spec-mandated: the text a
-// box clips its background to sits a few boxes below it.
-const maxClipDepth = maxGroupDepth * 8
-
 // textClip returns the clip of background-clip: text for the box b (CSS
 // Backgrounds 4, 2.4): the outlines of the glyphs b and its in-flow
 // descendants draw, inline blocks and relatively positioned boxes
@@ -41,9 +36,10 @@ func (p *painter) textClip(b *box) *typeset.Path {
 		// Twice, for the copy of a slice that grows.
 		p.e.checkRoom(2*typeset.PathOpsCost(len(ops)), "the clip of a background to its text")
 	}
-	var walk func(c *box, dx, dy float64, depth int)
-	walk = func(c *box, dx, dy float64, depth int) {
-		if depth > maxClipDepth || c.hidden && c.kind != kindBlock {
+	// As deep as the box tree, which [maxTreeDepth] bounds.
+	var walk func(c *box, dx, dy float64)
+	walk = func(c *box, dx, dy float64) {
+		if c.hidden && c.kind != kindBlock {
 			return
 		}
 		for _, l := range c.lines {
@@ -54,7 +50,7 @@ func (p *painter) textClip(b *box) *typeset.Path {
 				ox, oy := inlineOffset(it.box.parent)
 				if it.atomic != nil {
 					ax, ay := offset(it.atomic)
-					walk(it.atomic, dx+ox+ax, dy+oy+ay, depth+1)
+					walk(it.atomic, dx+ox+ax, dy+oy+ay)
 					continue
 				}
 				if it.text == nil || b.kind == kindInline && !descends(it.box, b) || it.box.hidden {
@@ -74,7 +70,7 @@ func (p *painter) textClip(b *box) *typeset.Path {
 				continue
 			}
 			kx, ky := offset(k)
-			walk(k, dx+kx, dy+ky, depth+1)
+			walk(k, dx+kx, dy+ky)
 		}
 	}
 	root := b
@@ -89,7 +85,7 @@ func (p *painter) textClip(b *box) *typeset.Path {
 			return nil
 		}
 	}
-	walk(root, p.dx, p.dy, 0)
+	walk(root, p.dx, p.dy)
 	if len(ops) == 0 {
 		return nil
 	}
