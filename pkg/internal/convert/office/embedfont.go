@@ -16,7 +16,7 @@ import (
 // font declaration) is its reader's; the set of faces, their charge and the
 // refusal of a program whose licence forbids embedding are format-neutral
 // and live here, in the package every Office and OpenDocument converter
-// imports, which no package reader needs and none imports.
+// imports.
 
 // Font weights of an embedded face (ISO/IEC 14496-22, OS/2 table,
 // usWeightClass): the regular and the bold face.

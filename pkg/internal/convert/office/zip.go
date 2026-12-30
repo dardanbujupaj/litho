@@ -136,12 +136,21 @@ func Hold(ctx context.Context, mem *limits.Budget, r io.Reader, what string, sto
 	}
 }
 
+// minPaddedPart and paddedShare bound what [PaddedPart] reports: a part of at
+// least minPaddedPart inflated bytes whose tree is charged at most one byte in
+// paddedShare of them.
+const (
+	minPaddedPart = 1 << 20
+	paddedShare   = 16
+)
+
 // PaddedPart reports whether a part of n inflated bytes is mostly white space,
 // comments and markup its tree, whose charge h holds, keeps nothing of. A package
 // keeps the tree of such a part, for one that names it many times would inflate
-// it as many times: a thousandth of its bytes is enough to store it.
+// it as many times: a thousandth of its bytes is enough to store it. A nil h is
+// a part that left no tree.
 func PaddedPart(n int64, h *TreeHold) bool {
-	return n >= 1<<20 && (h == nil || h.held <= n/16)
+	return n >= minPaddedPart && (h == nil || h.held <= n/paddedShare)
 }
 
 // passedExtensions are the extensions of the parts a package conversion

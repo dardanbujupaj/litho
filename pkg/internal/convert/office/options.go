@@ -72,7 +72,7 @@ type Options struct {
 	GridLines, Headings *bool
 	// Password opens an encrypted document (MS-OFFCRYPTO for OOXML; ODF
 	// 1.3 Part 2, 3.4 for OpenDocument). Empty refuses an encrypted document
-	// with ErrEncrypted; so does a wrong password.
+	// with [ErrEncrypted]; so does a wrong password.
 	Password string
 	// OmitOutline leaves the document outline out; otherwise the headings
 	// (the outline levels of the paragraph styles) become it, or the sheets
@@ -111,14 +111,14 @@ type Options struct {
 	Comments models.Comments
 	// Sheets, when not nil, are the names of the sheets of a spreadsheet
 	// that print, matched exactly, in book order, hidden ones included; a
-	// name the book has no sheet for fails with typeset.ErrInvalidOptions. The
+	// name the book has no sheet for fails with [typeset.ErrInvalidOptions]. The
 	// caller sets at most one of Sheets and SheetNumbers. Other documents
 	// ignore both.
 	Sheets []string
 	// SheetNumbers, when not nil, are the 1-based positions in the book of
 	// the sheets that print, hidden sheets counted, in book order, hidden
 	// ones included; a number the book has no sheet for fails with
-	// typeset.ErrInvalidOptions.
+	// [typeset.ErrInvalidOptions].
 	SheetNumbers []int
 	// HiddenSheets prints the sheets a spreadsheet hides too; off, the
 	// default, they are left out. Other documents ignore it.
@@ -146,7 +146,9 @@ type Options struct {
 	Locale models.Locale
 	// Handouts, when positive, prints a presentation as handout pages in
 	// place of its slide pages, that many slides a page: 1, 2, 3, 4, 6 or
-	// 9. Zero, the default, prints the slides. Other documents ignore it.
+	// 9. Zero, the default, prints the slides. A presentation fails with
+	// [typeset.ErrInvalidOptions] for any other value, and for a count
+	// beside notes pages. Other documents ignore it.
 	Handouts int
 	// HiddenSlides prints the slides a presentation hides from its show
 	// too; off, the default, they are left out, as Impress prints a show.
@@ -295,6 +297,8 @@ func (o Options) Paper(w, h float64) (float64, float64) {
 
 // Validate reports the first option out of range, wrapped in
 // [typeset.ErrInvalidOptions], nil when every option is in range.
+// It leaves Handouts to the presentation converters and DefaultLang to
+// the caller.
 func (o Options) Validate() error {
 	for _, p := range []struct {
 		name string

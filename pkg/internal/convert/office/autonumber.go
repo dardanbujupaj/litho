@@ -13,8 +13,9 @@ import (
 // 21.1.10.62 ST_TextAutonumberScheme: "ea1Chs" for ea1ChsPeriod and
 // ea1ChsPlain), as PowerPoint prints it, without the scheme's
 // punctuation. It reports whether PowerPoint's print settles n's form:
-// false for a system it does not hold, "" then, and for a number whose
-// form rests on no print, written as the system's rule goes on.
+// false and "" for a system it does not hold or n below 1, and false for
+// a number whose form rests on no print, written as the system's rule goes
+// on.
 //
 // The East Asian systems, whose forms past 9 the clause names as types
 // it does not define ("TypeA", "TypeC"):

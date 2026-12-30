@@ -86,10 +86,11 @@ func ShownText(mem *limits.Budget, nodes []*layout.Node) string {
 	return out.sb.String()
 }
 
-// LinkedBox makes n, a box a hyperlink holds, a Figure described by the
-// text it shows, charged against mem, when it is a Div of that text: a Link holds inline content
-// alone, never a paragraph (ISO 32000-2, 14.8.4.4.2; ISO 32005, Table 5),
-// and the link stays on the whole box as drawn.
+// LinkedBox makes n, a box a hyperlink holds, a Figure when it is a Div:
+// a Link holds inline content alone, never a paragraph (ISO 32000-2,
+// 14.8.4.4.2; ISO 32005, Table 5), and the link stays on the whole box as
+// drawn. The Figure keeps the Alt of n, and without one is described by
+// the text it shows, charged against mem.
 func LinkedBox(mem *limits.Budget, n *layout.Node) {
 	if n.Role != "Div" {
 		return
@@ -137,9 +138,9 @@ func Caption(mem *limits.Budget, parts ...string) string {
 // can caption a picture: any name but those an application gives the
 // captions of other things, a table, an equation or text (Word's labels
 // Table and Equation, LibreOffice's Table and Text), compared without
-// case. A Word SEQ field (ECMA-376 Part 1, 17.16.5, SEQ) and an
-// OpenDocument text:sequence (ODF 1.3 Part 3, 7.4.13) name their sequence
-// so.
+// case and surrounding white space. An empty name captions none. A Word
+// SEQ field (ECMA-376 Part 1, 17.16.5, SEQ) and an OpenDocument
+// text:sequence (ODF 1.3 Part 3, 7.4.13) name their sequence so.
 func FigureSequence(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "table", "equation", "text":

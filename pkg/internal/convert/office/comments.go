@@ -12,10 +12,14 @@ import (
 const CommentCost = 512
 
 // MaxOpenComments is how many comment ranges open at once wrap the content
-// they cover: content under several ranges is nested once per range, and
-// the most the documents of the corpora open at once is 38, a sample of
-// every kind of comment. A range opening past it is marked at its start, as a
-// comment on a point, so every comment is kept.
+// they cover: content under several ranges is nested once per range. A range
+// opening past it is marked at its start, as a comment on a point, so every
+// comment is kept. Anti-DoS guard, not spec-mandated.
+//
+// # Corpus evidence
+//
+//   - All corpora: the most comment ranges a document opens at once is 38, in a
+//     sample of every kind of comment.
 const MaxOpenComments = 128
 
 // OpenCommentsMessage is the warning of ranges past [MaxOpenComments].

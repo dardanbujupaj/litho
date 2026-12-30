@@ -132,8 +132,10 @@ func rgb(r, g, b uint8) typeset.Color {
 // MarginNotes prints the comments of a text document's pages beside them,
 // as Writer prints a document with its comments in the margin: [Page]
 // rewrites each page laid out with its comment marks. A MarginNotes
-// serves one conversion and does not outlive it.
+// serves one conversion and does not outlive it. It is not safe for
+// concurrent use.
 type MarginNotes struct {
+	// ctx is the conversion's, which the MarginNotes does not outlive.
 	ctx   context.Context
 	fonts *text.Fonts
 	// face and size are the face and size a comment's text is set in
@@ -249,12 +251,12 @@ type note struct {
 }
 
 // Page rewrites pg, laid out with its comment marks, as Writer prints it
-// with its comments in the margin: its content, links, fields and
-// boxes scaled by marginScale from its left edge and centred on its
-// height, each comment a box of real text in the column right of it,
-// tagged as a Note under the structure element of the text it covers,
-// which becomes a Span; the marks are dropped, as no annotation is
-// written. A comment's box prints on the page index of its last mark
+// with its comments in the margin: its content, links and fields
+// scaled by marginScale from its left edge and centred on its height,
+// its trim and bleed boxes dropped, each comment a box of real text in
+// the column right of it, tagged as a Note under the structure element of
+// the text it covers, which becomes a Span; the marks are dropped, as no
+// annotation is written. A comment's box prints on the page index of its last mark
 // ([MarginNotes.Prepare]); its other pages shade its text. It fails with
 // ctx's error or a text layout's.
 func (m *MarginNotes) Page(index int, pg *typeset.Page) error {

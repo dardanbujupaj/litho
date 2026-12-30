@@ -111,10 +111,11 @@ func alphabetic(n int, set []string, repeat bool) string {
 	return strings.Repeat(set[i], times)
 }
 
-// maxLetterRepeat bounds the repetitions of an alphabetic label: 30.
-// Anti-DoS guard, not spec-mandated: a list item's number comes from the
-// document, and a label thirty letters long already numbers past the
-// eight hundredth item of the shortest set used for lists.
+// maxLetterRepeat bounds how often an alphabetic number repeats a letter,
+// in hebrew2 the ת before its letter: past it [Numeral] writes decimal
+// digits. Not spec-mandated: 30 is where Word ends its Latin letters, 780
+// being 30 times z, and every alphabet [Numeral] repeats ends there too.
+// It also keeps a label short whatever number the document states.
 const maxLetterRepeat = 30
 
 // hebrewNumeral writes 1 to 9999 in hebrew1 (17.18.59): the thousands
@@ -156,7 +157,8 @@ func hebrewNumeral(n int) string {
 }
 
 // hebrewAlphabet writes n in hebrew2 (17.18.59): the nth of the 22
-// letters, followed by ת once for each pass through them.
+// letters, followed by ת once for each pass through them; "" for n below 1
+// or past [maxLetterRepeat] passes.
 func hebrewAlphabet(n int) string {
 	if n < 1 || (n-1)/len(hebrewLetters) > maxLetterRepeat {
 		return ""
