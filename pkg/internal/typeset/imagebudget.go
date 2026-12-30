@@ -58,7 +58,7 @@ func DecoderScratch(data []byte, w, h int, m color.Model) int64 {
 	case len(data) > 28 && string(data[:8]) == pngSignature && string(data[12:16]) == "IHDR" && data[28] == 1:
 		// IHDR's interlace method, at its last byte (PNG 3rd edition,
 		// 11.2.1): 1 is Adam7.
-		return int64(w) * int64((h+1)/2) * limits.PixelCost(m)
+		return int64(w) * ((int64(h) + 1) / 2) * limits.PixelCost(m)
 	case len(data) > 2 && data[0] == 0xFF && data[1] == 0xD8:
 		return jpegScratch(bytes.NewReader(data))
 	}

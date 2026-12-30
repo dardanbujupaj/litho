@@ -79,6 +79,9 @@ func (w *docWriter) drawLate(ctx context.Context, l *Late, index int) ([]Fragmen
 func (w *docWriter) writeLate(ctx context.Context) error {
 	w.lateForms = nil
 	for i, form := range w.lateOrder {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("writing page %d: %w", form.index+1, err)
+		}
 		// What draws it goes with the last page that needs it.
 		w.lateOrder[i] = nil
 		content, err := w.drawLate(ctx, form.late, form.index)

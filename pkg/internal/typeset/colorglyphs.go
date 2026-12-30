@@ -189,7 +189,7 @@ func (c *colorFace) set(palette []Color, invisible, plain bool) *type3Set {
 	return s
 }
 
-// code returns the Type 3 code drawing glyph gid of a run at size points
+// colorCode returns the Type 3 code drawing glyph gid of a run at size points
 // standing for text, and reports false when the glyph is to be written
 // through the Type 0 font: a glyph without colour data in a program with
 // outlines.
@@ -419,8 +419,12 @@ func (w *docWriter) layersProc(ctx context.Context, c *colorFace, s *type3Set, g
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		path, ok := c.outline(ctx, l.GID)
-		if !ok {
+		path, err := c.outline(ctx, l.GID)
+		if err != nil {
+			w.logger.Debug("text font: layer of a colour glyph not drawn", slog.Int("gid", int(gid)), slog.Int("layer", int(l.GID)), slog.Any("error", err))
+			continue
+		}
+		if path.Empty() {
 			continue
 		}
 		var col Color
@@ -483,27 +487,21 @@ func paletteColors(in []colorfont.Color) []Color {
 	return out
 }
 
-// outline returns the outline of glyph gid in font units, reporting false
-// for a glyph without one or a program whose outlines do not parse.
-func (c *colorFace) outline(ctx context.Context, gid uint16) (geom.Path, bool) {
+// outline returns the outline of glyph gid in font units, an empty path for
+// a glyph without one, and an error for a program or a glyph whose outlines
+// do not parse.
+func (c *colorFace) outline(ctx context.Context, gid uint16) (geom.Path, error) {
 	if !c.parsed {
 		c.parsed = true
 		c.ttf, c.cffFont, c.outlineErr = parseOutlines(c.program)
 	}
 	if c.outlineErr != nil {
-		return geom.Path{}, false
+		return geom.Path{}, c.outlineErr
 	}
-	var path geom.Path
-	var err error
 	if c.ttf != nil {
-		path, err = c.ttf.GlyphOutline(ctx, int(gid))
-	} else {
-		path, err = c.cffFont.GlyphOutline(ctx, int(gid))
+		return c.ttf.GlyphOutline(ctx, int(gid))
 	}
-	if err != nil || path.Empty() {
-		return geom.Path{}, false
-	}
-	return path, true
+	return c.cffFont.GlyphOutline(ctx, int(gid))
 }
 
 // parseOutlines parses the outlines of program: its CFF table when it has

@@ -16,15 +16,17 @@ import (
 // package's caps. It returns nil or the first fault found, wrapping one of
 // the package's sentinel errors: [ErrNoPages], [ErrInvalidPage],
 // [ErrInvalidFragment], [ErrInvalidText], [ErrInvalidImage],
-// [ErrInvalidPath], [ErrInvalidShading], [ErrInvalidGroup], [ErrInvalidLink], [ErrInvalidField], [ErrInvalidDest],
-// [ErrInvalidColor], [ErrDetachedElement], [ErrInvalidElement],
-// [ErrNotATree] or [ErrLimitExceeded].
+// [ErrInvalidPath], [ErrInvalidShading], [ErrInvalidGroup],
+// [ErrInvalidLink], [ErrInvalidField], [ErrInvalidComment],
+// [ErrInvalidDest], [ErrInvalidColor], [ErrDetachedElement],
+// [ErrInvalidElement], [ErrNotATree], [ErrInvalidFile] or
+// [ErrLimitExceeded].
 //
 // Validate reads d and never mutates it. It reads the header of each JPEG
-// and the size of each picture, decompresses no samples, and loads no font: a face whose program
-// does not load fails [Write], not Validate. ctx's error stops it, checked
-// per page and every [validateCheck] fragments, elements or outline
-// entries.
+// and the size of each picture, decompresses no samples, and loads no font:
+// a face whose program does not load fails [Write], not Validate. ctx's
+// error stops it, checked per page and every [validateCheck] fragments,
+// elements or outline entries.
 func (d *Document) Validate(ctx context.Context) error {
 	return d.validate(ctx, "", MaxStructElems, false)
 }
@@ -86,9 +88,11 @@ type validator struct {
 	// images is every source already checked, so a shared source is
 	// decoded once.
 	images map[*ImageSource]bool
-	// steps counts the fragments checked, for the context checks.
+	// steps counts the fragments and outline entries checked, for the
+	// context checks.
 	steps int
-	// masks counts the soft masks whose content is being checked.
+	// masks counts the soft masks and tiling patterns whose content is
+	// being checked.
 	masks int
 }
 
@@ -576,10 +580,9 @@ func (v *validator) dest(d Dest) error {
 	return nil
 }
 
-// outline checks entries and their kids. path holds
-// the Kids slices on the way down, so an entry whose kids alias an
-// ancestor's slice, a cycle Go values can build, is caught before the walk
-// loops.
+// outline checks entries and their kids. path holds the entries above
+// them, fewer than [maxTreeDepth], so an entry that is its own descendant,
+// a cycle Go values can build, is refused before the walk loops.
 func (v *validator) outline(ctx context.Context, entries []Outline, depth int, path []*Outline) error {
 	if len(entries) == 0 {
 		return nil
@@ -591,6 +594,12 @@ func (v *validator) outline(ctx context.Context, entries []Outline, depth int, p
 		return err
 	}
 	for i := range entries {
+		v.steps++
+		if v.steps%validateCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		e := &entries[i]
 		if slices.Contains(path, e) {
 			return fmt.Errorf("%w: outline entry %q contains itself", ErrNotATree, e.Title)

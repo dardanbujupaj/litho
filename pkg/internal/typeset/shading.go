@@ -399,10 +399,10 @@ func (p *pageWriter) shadingName(ref ast.PdfIndirectRef) string {
 //     writer once the page is written, 87 of them in the content stream.
 const maskCost = 2560
 
-// maskForm writes the transparency group of a luminosity soft mask that
-// paints the grey shading alpha over bbox (ISO 32000-1, 11.6.5.2: the group
-// is a form XObject with a /Group of subtype /Transparency, here in
-// DeviceGray, 11.6.6) and returns its reference. Outside bbox the mask's
+// maskForm writes a luminosity soft mask that paints the grey shading alpha
+// over bbox and returns the reference of its soft mask dictionary (ISO
+// 32000-1, 11.6.5.2: its group is a form XObject with a /Group of subtype
+// /Transparency, here in DeviceGray, 11.6.6). Outside bbox the mask's
 // backdrop, black by default, masks everything out; bbox covers the clip.
 func (w *docWriter) maskForm(alpha ast.PdfIndirectRef, bbox [4]float64) ast.PdfIndirectRef {
 	form := ast.NewStream(ast.PdfDict{

@@ -69,8 +69,9 @@ var (
 	// ErrInvalidElement is returned for a structure element that is nil, or
 	// whose role is empty or holds a NUL byte.
 	ErrInvalidElement = errors.New("invalid structure element")
-	// ErrNotATree is returned for a structure tree or an outline that
-	// reaches one of its nodes twice, through a cycle or a shared node.
+	// ErrNotATree is returned for a structure tree that reaches one of its
+	// nodes twice, through a cycle or a shared node, and for an outline entry
+	// that is its own descendant.
 	ErrNotATree = errors.New("structure or outline is not a tree")
 	// ErrInvalidFile is returned for a file of [Document.Files] without a
 	// name or content, or of the name of another.

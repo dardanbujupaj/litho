@@ -16,7 +16,7 @@ import (
 const realLimit = 32767
 
 // maxFitShift bounds the power of two [fitScale] divides by: 2^30 leaves
-// every coordinate under about 3.5e13 points, 12 thousand kilometres,
+// every coordinate under about 3.5e13 points, 12 million kilometres,
 // within [realLimit], and writes the scale as an integer PDF 1.4 holds
 // (Table C.1 bounds integers at 2^31 - 1). A larger coordinate is written
 // as it is.
@@ -187,8 +187,9 @@ func pathExtent(pa *Path, off Point) float64 {
 }
 
 // scaledPath returns a copy of pa moved by off and scaled by 1/k: its
-// points, its line width and dash pattern, and its shading: the matrix of
-// one with a transform, the coordinates of one without.
+// points, its line width and dash pattern, the matrix of its tiling
+// pattern, and its shading: the matrix of one with a transform, the
+// coordinates of one without.
 func scaledPath(pa *Path, off Point, k float64) *Path {
 	c := *pa
 	c.Ops = scaledOps(pa.Ops, off, k)

@@ -251,12 +251,12 @@ func (s *ImageSource) decode(ctx context.Context) (image.Image, error) {
 		img := image.NewGray(rect)
 		var err error
 		if s.predicted {
-			err = unfilter(s.samplesReader(), s.Height, s.Width, 1, func(y int, row []byte) error {
+			err = unfilter(ctx, s.samplesReader(), s.Height, s.Width, 1, func(y int, row []byte) error {
 				copy(img.Pix[y*img.Stride:], row) // fits int: y < Height: < 4*W*H <= 4*maxImagePixels, checkPixels
 				return nil
 			})
 		} else {
-			err = inflateInto(s.samplesReader(), img.Pix)
+			err = inflateInto(ctx, s.samplesReader(), img.Pix)
 		}
 		if err != nil {
 			return nil, err
@@ -265,9 +265,9 @@ func (s *ImageSource) decode(ctx context.Context) (image.Image, error) {
 	}
 	img := image.NewNRGBA(rect)
 	if l := s.Layout; l != nil && l.cmyk() {
-		return img, decodeCMYK(s, img)
+		return img, decodeCMYK(ctx, s, img)
 	} else if l != nil {
-		return img, decodeIndexed(s, l, img)
+		return img, decodeIndexed(ctx, s, l, img)
 	}
 	// The samples are read a row at a time into the picture, which is
 	// the memory charged for the decode: a scratch copy of every sample
@@ -282,32 +282,41 @@ func (s *ImageSource) decode(ctx context.Context) (image.Image, error) {
 	}
 	var err error
 	if s.predicted {
-		err = unfilter(s.samplesReader(), s.Height, 3*s.Width, 3, rgb)
+		err = unfilter(ctx, s.samplesReader(), s.Height, 3*s.Width, 3, rgb)
 	} else {
-		err = inflateRows(s.samplesReader(), s.Height, 3*s.Width, rgb)
+		err = inflateRows(ctx, s.samplesReader(), s.Height, 3*s.Width, rgb)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if s.hasAlpha() {
-		err := inflateRows(s.alphaReader(), s.Height, s.Width, func(y int, row []byte) error {
-			pix := img.Pix[y*img.Stride:] // fits int: y < Height: < 4*W*H <= 4*maxImagePixels, checkPixels
-			for x, a := range row {
-				pix[4*x+3] = a
-			}
-			return nil
-		})
-		if err != nil {
+		if err := inflateAlpha(ctx, s, img); err != nil {
 			return nil, err
 		}
 	}
 	return img, nil
 }
 
+// inflateAlpha reads the 8-bit alpha of s into img.
+func inflateAlpha(ctx context.Context, s *ImageSource, img *image.NRGBA) error {
+	return inflateRows(ctx, s.alphaReader(), s.Height, s.Width, func(y int, row []byte) error {
+		pix := img.Pix[y*img.Stride:] // fits int: y < Height: < 4*W*H <= 4*maxImagePixels, checkPixels
+		for x, a := range row {
+			pix[4*x+3] = a
+		}
+		return nil
+	})
+}
+
+// imageRowsPerCheck is how many rows of a picture a loop takes between two
+// checks of the context.
+const imageRowsPerCheck = 64
+
 // inflateRows decompresses the zlib stream z, the given rows of stride bytes,
 // handing each row to use in one buffer of its own, which use may not
-// keep; the stream must hold exactly those rows.
-func inflateRows(z io.Reader, rows, stride int, use func(y int, row []byte) error) error {
+// keep; the stream must hold exactly those rows. It returns ctx's error,
+// wrapped, when ctx ends first.
+func inflateRows(ctx context.Context, z io.Reader, rows, stride int, use func(y int, row []byte) error) error {
 	r, err := zlib.NewReader(z)
 	if err != nil {
 		return fmt.Errorf("%w: samples: %w", ErrInvalidImage, err)
@@ -315,6 +324,11 @@ func inflateRows(z io.Reader, rows, stride int, use func(y int, row []byte) erro
 	defer r.Close() // Close reports nothing a read did not
 	row := make([]byte, stride)
 	for y := range rows {
+		if y%imageRowsPerCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("reading image samples: %w", err)
+			}
+		}
 		if _, err := io.ReadFull(r, row); err != nil {
 			return fmt.Errorf("%w: samples: %w", ErrInvalidImage, err)
 		}
@@ -331,7 +345,7 @@ func inflateRows(z io.Reader, rows, stride int, use func(y int, row []byte) erro
 
 // decodeIndexed decodes the samples of s, indices into the palette of its
 // layout l, and the 8-bit alpha beside them, into img.
-func decodeIndexed(s *ImageSource, l *ImageLayout, img *image.NRGBA) error {
+func decodeIndexed(ctx context.Context, s *ImageSource, l *ImageLayout, img *image.NRGBA) error {
 	if !l.indexed() {
 		return fmt.Errorf("%w: a layout of %d components of %d bits is written, not decoded", ErrInvalidImage, l.Components, l.BitsPerComponent)
 	}
@@ -355,20 +369,14 @@ func decodeIndexed(s *ImageSource, l *ImageLayout, img *image.NRGBA) error {
 	}
 	var err error
 	if s.predicted {
-		err = unfilter(s.samplesReader(), s.Height, stride, 1, row)
+		err = unfilter(ctx, s.samplesReader(), s.Height, stride, 1, row)
 	} else {
-		err = inflateRows(s.samplesReader(), s.Height, stride, row)
+		err = inflateRows(ctx, s.samplesReader(), s.Height, stride, row)
 	}
 	if err != nil || l.AlphaBits == 0 || !s.hasAlpha() {
 		return err
 	}
-	return inflateRows(s.alphaReader(), s.Height, s.Width, func(y int, row []byte) error {
-		pix := img.Pix[y*img.Stride:] // fits int: y < Height: < 4*W*H <= 4*maxImagePixels, checkPixels
-		for x, a := range row {
-			pix[4*x+3] = a
-		}
-		return nil
-	})
+	return inflateAlpha(ctx, s, img)
 }
 
 // cmyk reports whether l lays out opaque 8-bit CMYK samples, which
@@ -384,8 +392,8 @@ func (l *ImageLayout) adobe() bool {
 }
 
 // decodeCMYK decodes the CMYK samples of s ([ImageLayout.cmyk]) into img.
-func decodeCMYK(s *ImageSource, img *image.NRGBA) error {
-	return inflateRows(s.samplesReader(), s.Height, int(s.Layout.rowBytes(s.Width)), func(y int, row []byte) error { // fits int: at most 4*maxImagePixels, checkPixels
+func decodeCMYK(ctx context.Context, s *ImageSource, img *image.NRGBA) error {
+	return inflateRows(ctx, s.samplesReader(), s.Height, int(s.Layout.rowBytes(s.Width)), func(y int, row []byte) error { // fits int: at most 4*maxImagePixels, checkPixels
 		pix := img.Pix[y*img.Stride:] // fits int: y < Height: < 4*W*H <= 4*maxImagePixels, checkPixels
 		for x := 0; x < len(row); x += 4 {
 			pix[x], pix[x+1], pix[x+2] = color.CMYKToRGB(row[x], row[x+1], row[x+2], row[x+3])
@@ -415,16 +423,31 @@ func checkPixels(width, height int) error {
 	return nil
 }
 
+// inflateBytesPerCheck is how many bytes [inflateInto] reads between two
+// checks of the context.
+const inflateBytesPerCheck = 1 << 20
+
 // inflateInto decompresses the zlib stream z into dst, which it must fill
-// exactly.
-func inflateInto(z io.Reader, dst []byte) error {
+// exactly. It returns ctx's error, wrapped, when ctx ends first.
+func inflateInto(ctx context.Context, z io.Reader, dst []byte) error {
 	r, err := zlib.NewReader(z)
 	if err != nil {
 		return fmt.Errorf("%w: samples: %w", ErrInvalidImage, err)
 	}
 	defer r.Close() // Close reports nothing a read did not
-	if _, err := io.ReadFull(r, dst); err != nil {
-		return fmt.Errorf("%w: samples: %w", ErrInvalidImage, err)
+	for off := 0; off < len(dst); off += inflateBytesPerCheck {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("reading image samples: %w", err)
+		}
+		// off+inflateBytesPerCheck fits int: off < len(dst) <= maxImagePixels.
+		if _, err := io.ReadFull(r, dst[off:min(off+inflateBytesPerCheck, len(dst))]); err != nil {
+			// A stream that ends between two reads is as short as one
+			// that ends inside a read.
+			if err == io.EOF && off > 0 {
+				err = io.ErrUnexpectedEOF
+			}
+			return fmt.Errorf("%w: samples: %w", ErrInvalidImage, err)
+		}
 	}
 	var one [1]byte
 	if n, _ := r.Read(one[:]); n > 0 { // only the count matters: a byte past the size is the fault

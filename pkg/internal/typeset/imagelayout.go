@@ -179,10 +179,14 @@ func PackSamples(row, values []byte, bits int) {
 }
 
 // maxRGBPaletted is the most pixels of a paletted picture [EncodeImage]
-// writes as RGB samples, whose palette would cost more than the samples it
-// saves: of the 91 paletted GIF, PNG and BMP pictures of the conversion
-// corpora, the 35 that grew written as indices, by at most 116 bytes, hold
-// at most this many pixels.
+// writes as RGB samples: on a picture that small, the palette would cost
+// more than the samples it saves.
+//
+// # Corpus evidence
+//
+//   - All corpora: of the 91 paletted GIF, PNG and BMP pictures of the
+//     conversion corpora, the 35 that grew written as indices, by at most
+//     116 bytes, hold at most this many pixels.
 const maxRGBPaletted = 32 * 32
 
 // encodePaletted writes p as an Indexed image (ISO 32000-1, 8.6.6.3) over
@@ -200,6 +204,11 @@ func encodePaletted(ctx context.Context, p *image.Paletted) (*ImageSource, error
 	w, h := b.Dx(), b.Dy()
 	var used [maxPaletteColors]bool
 	for y := range h {
+		if y%imageRowsPerCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("encoding image: %w", err)
+			}
+		}
 		off := p.PixOffset(b.Min.X, b.Min.Y+y)
 		for _, v := range p.Pix[off : off+w] {
 			used[v] = true

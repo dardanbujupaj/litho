@@ -97,8 +97,11 @@ func pngImage(ctx context.Context, data, icc []byte, fewest bool) (*ImageSource,
 		bits = f.depth
 	}
 	top, ok, err := checkScanlines(ctx, &chunkReader{chunks: slices.Clone(f.chunks)}, f.width, f.height, stride, bits)
-	if err != nil || !ok {
-		return nil, false, err
+	if err != nil {
+		return nil, false, fmt.Errorf("checking the PNG scanlines: %w", err)
+	}
+	if !ok {
+		return nil, false, nil
 	}
 	if fewest && f.palette != nil {
 		n := max(len(f.palette)/3, top+1)
@@ -124,7 +127,7 @@ func pngImage(ctx context.Context, data, icc []byte, fewest bool) (*ImageSource,
 		src.Layout, src.Gray = &l, false
 	}
 	if err := keep(ctx, src); err != nil {
-		return nil, false, fmt.Errorf("keeping the PNG picture: %w", err)
+		return nil, false, err
 	}
 	return src, true, nil
 }
@@ -404,17 +407,19 @@ func predictorParms(width, colors, bpc int) ast.PdfDict {
 // UnfilterPNG is [unfilter] for a reader of a PNG file's scanlines outside
 // this package: it inflates the zlib stream z of rows PNG-filtered
 // scanlines of stride bytes and hands each, filters undone, to use, which
-// may not keep it.
+// may not keep it. It takes no context: use ends the read by returning an
+// error.
 func UnfilterPNG(z io.Reader, rows, stride, bpp int, use func(y int, row []byte) error) error {
-	return unfilter(z, rows, stride, bpp, use)
+	return unfilter(context.Background(), z, rows, stride, bpp, use)
 }
 
 // unfilter inflates the zlib stream z of rows PNG-filtered scanlines of
 // stride bytes, bpp bytes a pixel for the filters (PNG 3rd edition, 9.2 to
 // 9.4), and hands each row, filters undone, to use, in two rows of its own:
 // use may not keep the row. It returns an error wrapping [ErrInvalidImage]
-// for a stream that is not that, and use's error.
-func unfilter(z io.Reader, rows, stride, bpp int, use func(y int, row []byte) error) error {
+// for a stream that is not that, one wrapping ctx's error when ctx ends
+// first, and use's error.
+func unfilter(ctx context.Context, z io.Reader, rows, stride, bpp int, use func(y int, row []byte) error) error {
 	r, err := zlib.NewReader(z)
 	if err != nil {
 		return fmt.Errorf("%w: samples: %w", ErrInvalidImage, err)
@@ -423,6 +428,11 @@ func unfilter(z io.Reader, rows, stride, bpp int, use func(y int, row []byte) er
 	cur, prev := make([]byte, stride), make([]byte, stride)
 	var ft [1]byte
 	for y := range rows {
+		if y%imageRowsPerCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("reading image samples: %w", err)
+			}
+		}
 		if _, err := io.ReadFull(r, ft[:]); err != nil {
 			return fmt.Errorf("%w: samples: %w", ErrInvalidImage, err)
 		}
