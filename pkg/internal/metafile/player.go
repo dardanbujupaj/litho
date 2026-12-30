@@ -239,6 +239,20 @@ func (p *player) hold(n int64) bool {
 	return true
 }
 
+// canceled reports whether the context ended, which ends the picture and the
+// conversion. The loops over the items of one record call it with the item's
+// index i, and it looks at the context every 1024.
+func (p *player) canceled(i int) bool {
+	if i%1024 != 0 {
+		return false
+	}
+	err := p.ctx.Err()
+	if err != nil {
+		p.done, p.fatal = true, err
+	}
+	return err != nil
+}
+
 // fragmentCost is the bytes a fragment of the picture costs the
 // conversion's budget while the document holds it, its points aside: the
 // path, its fill or stroke, and its slot in the content that holds it.
@@ -692,7 +706,10 @@ func (p *player) polyline(pts []pt, closed bool) {
 func (p *player) polyPolygon(polys [][]pt, closed bool) {
 	m := p.matrix()
 	var ops []typeset.PathOp
-	for _, poly := range polys {
+	for i, poly := range polys {
+		if p.canceled(i) {
+			return
+		}
 		d := p.devicePoints(m, poly)
 		if d == nil {
 			return

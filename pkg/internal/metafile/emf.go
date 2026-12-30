@@ -795,7 +795,10 @@ func (p *player) fillRegion(typ uint32, r *rec) {
 	saved := p.dc.brush
 	p.dc.brush = b
 	var ops []typeset.PathOp
-	for _, rc := range rects {
+	for i, rc := range rects {
+		if p.canceled(i) {
+			break
+		}
 		ops = append(ops, p.boxPath(rc)...)
 	}
 	if typ == emrFrameRgn {
@@ -1175,6 +1178,9 @@ func (p *player) gradientFill(r *rec) {
 		p.approximated("a triangle of a gradient is drawn in one colour")
 	}
 	for i := range int(nt) { // fits int: at most len(r.b)/12, checked above
+		if p.canceled(i) {
+			return
+		}
 		if mode == 2 {
 			o := base + 12*i
 			a, b, c := r.u32(o), r.u32(o+4), r.u32(o+8)
