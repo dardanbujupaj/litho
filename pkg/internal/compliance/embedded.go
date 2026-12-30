@@ -458,17 +458,33 @@ func directFileSpecsIn(ctx context.Context, doc *document.Document, obj ast.PdfO
 			})
 		}
 		for _, key := range sortedNames(v) {
-			specs = append(specs, directFileSpecsIn(ctx, doc, v[key], container, path.Key("/", string(key)))...)
+			if value := v[key]; HoldsObjects(value) {
+				specs = append(specs, directFileSpecsIn(ctx, doc, value, container, path.Key("/", string(key)))...)
+			}
 		}
 	case ast.PdfArray:
 		if ctx.Err() != nil {
 			return nil
 		}
 		for i, item := range v {
-			specs = append(specs, directFileSpecsIn(ctx, doc, item, container, path.Index(i))...)
+			if HoldsObjects(item) {
+				specs = append(specs, directFileSpecsIn(ctx, doc, item, container, path.Index(i))...)
+			}
 		}
 	}
 	return specs
+}
+
+// HoldsObjects reports whether obj is an array or a dictionary, which holds
+// other objects. A walk of the values of an object asks it before it spells the
+// path of one: an array can hold millions of strings, and a path for each costs
+// more than they do.
+func HoldsObjects(obj ast.PdfObject) bool {
+	switch obj.(type) {
+	case ast.PdfArray, ast.PdfDict:
+		return true
+	}
+	return false
 }
 
 // checkFileSpecFUF validates that a file specification dict contains both /F and /UF keys.

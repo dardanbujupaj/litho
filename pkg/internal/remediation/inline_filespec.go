@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/gotenberg/litho/pkg/internal/compliance"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
@@ -66,6 +67,9 @@ func rewriteInlineValue(ctx context.Context, doc *document.Document, obj ast.Pdf
 		}
 		var rebuilt ast.PdfArray
 		for i, item := range v {
+			if !compliance.HoldsObjects(item) {
+				continue
+			}
 			nv, changed := rewriteInlineValue(ctx, doc, item, container, path.Index(i), repair)
 			if !changed {
 				continue
@@ -85,6 +89,9 @@ func rewriteInlineValue(ctx context.Context, doc *document.Document, obj ast.Pdf
 		}
 		var rebuilt ast.PdfDict
 		for _, key := range sortedDictKeys(v) {
+			if !compliance.HoldsObjects(v[key]) {
+				continue
+			}
 			nv, changed := rewriteInlineValue(ctx, doc, v[key], container, path.Key("/", string(key)), repair)
 			if !changed {
 				continue
