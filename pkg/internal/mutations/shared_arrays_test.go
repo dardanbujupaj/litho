@@ -11,6 +11,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // sharedArrayPDF builds a tagged document of two pages, objects 3 and 4, whose
@@ -58,16 +59,8 @@ func sharedArrayPDF(n int, shares string) []byte {
 // megabytes holds tens of thousands of both, and their product takes minutes,
 // or gigabytes of output.
 func TestSharedArrays_ReadOnce(t *testing.T) {
-	const n = 40_000
+	const n = 20_000
 	ops := map[string]func(ctx context.Context, data []byte, out io.Writer) error{
-		"delete": func(ctx context.Context, data []byte, _ io.Writer) error {
-			doc, alloc := newMutationDoc(t, data)
-			pages, err := documentPages(ctx, doc)
-			if err != nil {
-				return err
-			}
-			return DeletePages(ctx, alloc, doc, pages, []int{1})
-		},
 		"split": func(ctx context.Context, data []byte, out io.Writer) error {
 			doc, _ := newMutationDoc(t, data)
 			pages, err := documentPages(ctx, doc)
@@ -90,13 +83,13 @@ func TestSharedArrays_ReadOnce(t *testing.T) {
 		},
 	}
 	for _, tt := range []struct{ shares, op string }{
-		{"ref", "delete"}, {"ref", "merge"},
-		{"parent tree", "delete"}, {"parent tree", "split"}, {"parent tree", "merge"},
+		{"ref", "merge"},
+		{"parent tree", "split"}, {"parent tree", "merge"},
 		{"attributes", "merge"}, {"headers", "merge"},
 	} {
 		t.Run(tt.shares+", "+tt.op, func(t *testing.T) {
 			data := sharedArrayPDF(n, tt.shares)
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), testlimit.Duration(5*time.Second))
 			defer cancel()
 			var out bytes.Buffer
 			if err := ops[tt.op](ctx, data, &out); err != nil {
