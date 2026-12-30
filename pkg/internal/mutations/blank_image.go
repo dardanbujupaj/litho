@@ -249,7 +249,7 @@ func blankImage(
 	source := stream
 	var dataMask *pdfimage.DataSoftMask
 	if !isStencil {
-		smask, err := blankSoftMask(ctx, alloc, doc, page, box, zones, stream.Dict)
+		smask, err := blankSoftMask(ctx, alloc, doc, box, zones, stream.Dict)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -412,11 +412,12 @@ func blankImage(
 // was redacted whole. A covered sample made opaque paints the blank whole.
 // The mask is written anew rather than edited in place, as another picture
 // may share it; its /Matte stays, since an opaque sample needs no un-matting.
+// Its other samples are written as they were: they are opacity, which
+// [pdfimage.DecodeMask] reads through no profile.
 func blankSoftMask(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
-	page *document.Page,
 	box graphics.ImageBox,
 	zones []heuristics.Zone,
 	dict ast.PdfDict,
@@ -438,7 +439,7 @@ func blankSoftMask(
 		return nil, fmt.Errorf("%w: %q: its soft mask carries a /Decode the decode does not apply",
 			ErrImageCarriesSampleEntries, box.Name)
 	}
-	img, err := pdfimage.DecodeStreamSamples(ctx, doc, page, ast.PdfName(box.Name+" /SMask"), mask)
+	img, err := pdfimage.DecodeMask(ctx, doc, ast.PdfName(box.Name+" /SMask"), mask)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %q: soft mask: %w", ErrImageNotDecodable, box.Name, err)
 	}
