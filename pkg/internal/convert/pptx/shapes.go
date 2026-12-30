@@ -262,9 +262,9 @@ func (r *reader) jump(part string, h *ooxml.Element) int {
 		_, to, _ := strings.Cut(action, "jump=")
 		switch to {
 		case "nextslide":
-			n = r.cur + 1
+			n, r.ofSlide = r.cur+1, true
 		case "previousslide":
-			n = r.cur - 1
+			n, r.ofSlide = r.cur-1, true
 		case "firstslide":
 			n = 1
 		case "lastslide":
@@ -339,7 +339,7 @@ func (r *reader) autoShape(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	if boolAttr(el, "useBgFill", false) && c.bg != nil {
 		// A shape filled with the background of a slide without one is
 		// white, as the slide prints.
-		s.Fill = *c.bg
+		s.Fill, r.ofSlide = *c.bg, true
 		if s.Fill.Kind == slides.FillNone {
 			s.Fill = slides.Fill{Kind: slides.FillSolid, Color: css.Color{R: 1, G: 1, B: 1, A: 1}}
 		}

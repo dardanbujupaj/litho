@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/slides"
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -34,19 +35,16 @@ func (r *reader) slide(n int, part string) (*slides.Slide, error) {
 		return nil, err
 	}
 	sl := newLayer(part, root, lay)
-	// A slide with masterClrMapping takes its layout's mapping, the
-	// layout's override when it has one, as Impress applies it.
-	sl.sc = scope{theme: lay.sc.theme, cmap: overrideColorMap(root, lay.sc.cmap)}
+	sl.inheritColors()
 	s := &slides.Slide{Hidden: !boolAttr(root, "show", true)}
 	s.Background = r.background(sl)
-	m := lay.masterOf()
 	if sl.showMasterSp {
 		if lay.showMasterSp {
-			if err := r.shapeList(&s.Shapes, &shapeCtx{layer: m, sc: sl.sc, ns: nsP, part: m.part, master: true, bg: &s.Background}, m.tree); err != nil {
+			if err := r.shapesUnder(s, sl, lay.masterOf()); err != nil {
 				return nil, err
 			}
 		}
-		if err := r.shapeList(&s.Shapes, &shapeCtx{layer: lay, sc: sl.sc, ns: nsP, part: lay.part, master: true, bg: &s.Background}, lay.tree); err != nil {
+		if err := r.shapesUnder(s, sl, lay); err != nil {
 			return nil, err
 		}
 	}
@@ -70,6 +68,38 @@ func (r *reader) slide(n int, part string) (*slides.Slide, error) {
 	}
 	s.Notes, s.HasNotes = notes, has
 	return s, nil
+}
+
+// underKey names the shapes of the master or layout sheet in the color
+// mapping of the layer colors.
+type underKey struct{ sheet, colors *layer }
+
+// shapesUnder adds to s the shapes of sheet, the master or the layout of the
+// slide sl, which print under its own. The slides that take them in the same
+// colors share them, read once, unless one of them takes something of the
+// slide itself: its background ([shapeCtx] bg) or its place in the show
+// ([reader.jump]). No reader writes to them afterwards. Each slide is charged
+// a reference to each, shared or not.
+func (r *reader) shapesUnder(s *slides.Slide, sl, sheet *layer) error {
+	key := underKey{sheet: sheet, colors: sl.colors}
+	shapes, ok := r.under[key]
+	if !ok {
+		r.ofSlide = false
+		c := &shapeCtx{layer: sheet, sc: sl.sc, ns: nsP, part: sheet.part, master: true, bg: &s.Background}
+		if err := r.shapeList(&shapes, c, sheet.tree); err != nil {
+			return err
+		}
+		if !r.ofSlide {
+			r.under[key] = shapes
+		}
+	}
+	// The references grow as the slides times the sheet's shapes, more than
+	// the source holds.
+	if !r.model.Take(len(shapes), int64(unsafe.Sizeof((*slides.Shape)(nil))), "shapes") {
+		return r.mem.Err()
+	}
+	s.Shapes = append(s.Shapes, shapes...)
+	return nil
 }
 
 // slideWarnings reports what the slide holds that a printout leaves out:

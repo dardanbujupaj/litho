@@ -94,6 +94,13 @@ type reader struct {
 	// themes the themes.
 	layers map[string]*layer
 	themes map[string]*theme
+	// under holds the shapes of the masters and layouts read so far, as the
+	// slides that take them in the same colors share them
+	// ([reader.shapesUnder]); ofSlide is set once a shape read takes
+	// something of the slide being read, its background or its place in the
+	// show.
+	under   map[underKey][]*slides.Shape
+	ofSlide bool
 	// tableStyles are the presentation's table styles by ID (ECMA-376
 	// Part 1, 20.1.4.2.27 tblStyleLst).
 	tableStyles map[string]*ooxml.Element
@@ -206,7 +213,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 	}
 	r := &reader{
 		ctx: ctx, mem: limits.BudgetFrom(ctx), model: slides.NewMeter(limits.BudgetFrom(ctx)), pkg: pkg, fonts: fonts, main: main,
-		layers: map[string]*layer{}, themes: map[string]*theme{},
+		layers: map[string]*layer{}, themes: map[string]*theme{}, under: map[underKey][]*slides.Shape{},
 		pictures: map[string]*layout.Picture{}, warned: map[string]bool{}, owner: map[*ooxml.Element]string{},
 		annotate: opts.Comments == models.CommentsAnnotations,
 		locale:   opts.Locale, printDate: opts.PrintDate,

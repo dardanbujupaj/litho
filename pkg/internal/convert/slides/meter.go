@@ -24,8 +24,9 @@ const (
 )
 
 // Meter charges the model a reader makes to the memory budget. The model
-// may be far larger than its source: a master's shapes are read again for
-// every slide, and a table's cells may be repeated by a count.
+// may be far larger than its source: a table's cells may be repeated by a
+// count, and a master's shapes are read again for every slide that shows them
+// its own way.
 type Meter struct {
 	mem  *limits.Budget
 	held int64
