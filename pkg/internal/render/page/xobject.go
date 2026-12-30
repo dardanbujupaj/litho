@@ -12,7 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
-	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
@@ -489,21 +488,11 @@ func (r *renderer) reduceImage(name ast.PdfName, ref ast.PdfIndirectRef, stream 
 	return reduced, ok, err
 }
 
-// imageFailed returns err when it ends the render, and otherwise skips the
-// image and returns nil. An image or a mask past a budget ends it, naming the
-// limit: the file is sound, and the page would miss a picture without a word.
+// imageFailed returns err when it ends the render, as an image or a mask past a
+// limit does ([pastDecoding]), and otherwise skips the image and returns nil.
 func (r *renderer) imageFailed(err error) error {
-	if err == nil {
-		return nil
-	}
-	if fatal(err) {
+	if err = pastDecoding(err); err == nil || fatal(err) {
 		return err
-	}
-	switch {
-	case errors.Is(err, filter.ErrImageTooLarge):
-		return pastLimit("MaxImagePixels", err)
-	case errors.Is(err, filter.ErrDecompressionBomb):
-		return pastLimit("MaxStreamBytes", err)
 	}
 	r.report.SkippedImages++
 	r.skip("image", err)

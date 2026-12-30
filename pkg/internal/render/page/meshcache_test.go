@@ -18,13 +18,17 @@ import (
 // the lower left half of the square at (x, y), 50 units a side, and of n
 // vertices that paint nothing.
 func meshObject(x, y byte, n int) string {
-	var data bytes.Buffer
-	w := zlib.NewWriter(&data)
-	_, _ = w.Write([]byte{0, x, y, 0, 0, x + 50, y, 0, 0, x, y + 50, 0}) // a write into a buffer
-	_, _ = w.Write(make([]byte, 4*n))
+	return deflated("/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 255 0 255 0 1]",
+		append([]byte{0, x, y, 0, 0, x + 50, y, 0, 0, x, y + 50, 0}, make([]byte, 4*n)...))
+}
+
+// deflated is [stream] with its data compressed.
+func deflated(dict string, data []byte) string {
+	var out bytes.Buffer
+	w := zlib.NewWriter(&out)
+	_, _ = w.Write(data) // a write into a buffer
 	_ = w.Close()
-	return stream("/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 "+
-		"/Decode [0 255 0 255 0 1] /Filter /FlateDecode", data.String())
+	return stream(dict+" /Filter /FlateDecode", out.String())
 }
 
 // meshes is a page of n meshes, objects 5 onwards, that the shading resources
@@ -119,5 +123,39 @@ func TestDamagedShadingCountsEachUse(t *testing.T) {
 	f.objs = []string{"<< /ShadingType 2 /ColorSpace /DeviceGray >>"}
 	if _, report := draw(t, f); report.Unsupported[Skipped] != 3 {
 		t.Errorf("skipped %v, want 3", report.Unsupported)
+	}
+}
+
+// TestShadingPastStreamBytes draws a shading whose vertex data or function
+// samples pass MaxStreamBytes: the render ends, naming the limit, in place of a
+// page without it, and draws once the limit is raised.
+func TestShadingPastStreamBytes(t *testing.T) {
+	t.Parallel()
+	const samples = 50_000
+	page := "/Resources << /Shading << /S0 5 0 R >> /Pattern << /P0 << /PatternType 2 /Shading 5 0 R >> >> >>"
+	axial := []string{
+		"<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Function 6 0 R >>",
+		deflated(fmt.Sprintf("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [%d] /BitsPerSample 8", samples), make([]byte, samples)),
+	}
+	for name, f := range map[string]fixture{
+		"shading":  {page: page, content: "/S0 sh", objs: []string{meshObject(0, 0, samples/4)}},
+		"pattern":  {page: page, content: "/Pattern cs /P0 scn 0 0 100 100 re f", objs: []string{meshObject(0, 0, samples/4)}},
+		"function": {page: page, content: "/S0 sh", objs: axial},
+	} {
+		for limit, fails := range map[int64]bool{samples - 1: true, 2 * samples: false} {
+			doc, pg := open(t, f.bytes(), models.Limits{MaxStreamBytes: limit})
+			c, _, err := Render(t.Context(), doc, pg, f.options())
+			if fails {
+				if !errors.Is(err, ErrTooLarge) || limits.Field(err) != "MaxStreamBytes" {
+					t.Errorf("%s within %d bytes: %v, want ErrTooLarge naming MaxStreamBytes", name, limit, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s within %d bytes: %v", name, limit, err)
+				continue
+			}
+			expect(t, c.Image(), 0, map[[2]int]rgb{{10, 90}: {0, 0, 0}})
+		}
 	}
 }

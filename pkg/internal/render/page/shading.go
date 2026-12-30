@@ -157,7 +157,8 @@ func (c *shadingCache) put(sh compiledShading) {
 // compileShading compiles the shading obj, pattern being the shading pattern that
 // names it, nil without one. A shading of an object of its own, or of its
 // pattern's, is compiled again only once others took its place ([shadingCache]).
-// The numbers it is read from count in the work of the render.
+// The numbers it is read from count in the work of the render, which one past a
+// limit ends.
 func (r *renderer) compileShading(obj, pattern ast.PdfObject) (*shade.Shading, error) {
 	ref, kept := obj.(ast.PdfIndirectRef)
 	key := shadingKey{ref: ref}
@@ -172,7 +173,7 @@ func (r *renderer) compileShading(obj, pattern ast.PdfObject) (*shade.Shading, e
 	}
 	sh, err := shade.New(r.ctx, r.doc, obj, r.components)
 	if err != nil {
-		err = fmt.Errorf("compiling shading: %w", err)
+		err = pastDecoding(fmt.Errorf("compiling shading: %w", err))
 	} else {
 		r.work.pixels(sh.Read(), costFill)
 	}

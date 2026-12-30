@@ -51,7 +51,9 @@ type Limits struct {
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.DecodeImage], an image's
 	// Decode function and the Open function of an image or an embedded file
 	// return that error, and a stream litho reads for its own use, such as a
-	// content stream, is skipped as a damaged one would be. The image codecs,
+	// content stream, is skipped as a damaged one would be. The image, mask
+	// or shading of a page past it ends the drawing of the page with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge]. The image codecs,
 	// DCTDecode, JPXDecode and JBIG2Decode, are bounded by MaxImagePixels
 	// instead. An Open function streams a single FlateDecode, LZWDecode or
 	// BrotliDecode filter without holding its output, and a read past the
