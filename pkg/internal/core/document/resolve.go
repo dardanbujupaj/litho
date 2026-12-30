@@ -628,16 +628,9 @@ func (o *objStmData) parser(off, end int, objectLimit int64) *parser.Parser {
 //     the catalog, an object another references or one no object references,
 //     and a stream in a member fails the keyword and /Length tests.
 func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targetIndex, targetObjNum int, visited map[int]bool, checkFormat bool) (ast.PdfObject, int64, error) {
-	d.mu.RLock()
-	data, cached := d.objStmCache[objStmNum]
-	d.mu.RUnlock()
-	if !cached {
-		var err error
-		data, err = d.parseObjectStream(ctx, objStmNum, visited)
-		if err != nil {
-			return nil, 0, err
-		}
-		d.cacheObjStm(objStmNum, data)
+	data, err := d.objectStream(ctx, objStmNum, visited)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	// A member the stream's bytes do not hold records an empty list, as an
@@ -652,16 +645,10 @@ func (d *Document) extractFromObjectStream(ctx context.Context, objStmNum, targe
 		return nil, 0, err
 	}
 
-	slot := data.slotFor(targetIndex, targetObjNum)
-	if slot < 0 {
-		return failed(fmt.Errorf("not listed in the stream header (xref index %d of %d)", targetIndex, len(data.offsets)))
+	p, err := data.memberParser(targetIndex, targetObjNum, d.objectLimit())
+	if err != nil {
+		return failed(err)
 	}
-	targetOffset := data.offsets[slot]
-	if targetOffset < 0 || targetOffset > len(data.decoded)-data.first {
-		return failed(errors.New("invalid offset in the stream header"))
-	}
-
-	p := data.parser(targetOffset, data.objectEnd(targetOffset), d.objectLimit())
 	if checkFormat {
 		p.WithFormatChecking().WithViolationCap(limits.MaxViolationsPerRule)
 	}
@@ -704,9 +691,42 @@ func (o *objStmData) slotFor(targetIndex, targetObjNum int) int {
 	return -1
 }
 
+// memberParser returns a parser over object objNum of the stream, which the
+// cross-reference table places at index ([objStmData.slotFor]), within its own
+// bytes ([objStmData.parser]). It fails when the header does not list the object
+// or gives it an offset past the decoded bytes.
+func (o *objStmData) memberParser(index, objNum int, objectLimit int64) (*parser.Parser, error) {
+	slot := o.slotFor(index, objNum)
+	if slot < 0 {
+		return nil, fmt.Errorf("not listed in the stream header (xref index %d of %d)", index, len(o.offsets))
+	}
+	off := o.offsets[slot]
+	if off < 0 || off > len(o.decoded)-o.first {
+		return nil, errors.New("invalid offset in the stream header")
+	}
+	return o.parser(off, o.objectEnd(off), objectLimit), nil
+}
+
+// objectStream returns the object stream objStmNum, from the cache or read
+// into it ([Document.parseObjectStream]).
+func (d *Document) objectStream(ctx context.Context, objStmNum int, visited map[int]bool) (*objStmData, error) {
+	d.mu.RLock()
+	data, cached := d.objStmCache[objStmNum]
+	d.mu.RUnlock()
+	if cached {
+		return data, nil
+	}
+	data, err := d.parseObjectStream(ctx, objStmNum, visited)
+	if err != nil {
+		return nil, err
+	}
+	d.cacheObjStm(objStmNum, data)
+	return data, nil
+}
+
 // parseObjectStream resolves, decompresses, and parses the header of the object
 // stream objStmNum. It caches nothing: a caller that reads objects one at a
-// time keeps the result ([Document.cacheObjStm]), since decompressing and lexing
+// time keeps the result ([Document.objectStream]), since decompressing and lexing
 // the header again for every object would cost O(N) each, an O(N^2) CPU-DoS on
 // a stream packed with objects (ISO 32000-1, 7.5.7). The decoded bytes are only
 // read afterwards, so concurrent resolutions share them.
@@ -2156,23 +2176,15 @@ func (d *Document) VisitObjectFormatViolations(ctx context.Context, objNum int, 
 			d.Decrypting(p, objNum, entry.Generation)
 		}
 	case xref.XRefTypeCompressed:
-		d.mu.RLock()
-		data, cached := d.objStmCache[entry.ObjStmNum]
-		d.mu.RUnlock()
-		if !cached {
-			var err error
-			if data, err = d.parseObjectStream(ctx, entry.ObjStmNum, nil); err != nil {
-				d.Logger.Debug("visiting the format violations of an object failed to read its stream",
-					slog.Int("obj", objNum), slog.Int("stream_obj", entry.ObjStmNum), slog.Any("err", err))
-				return
-			}
-			d.cacheObjStm(entry.ObjStmNum, data)
+		data, err := d.objectStream(ctx, entry.ObjStmNum, nil)
+		if err == nil {
+			p, err = data.memberParser(entry.ObjStmIndex, objNum, d.objectLimit())
 		}
-		slot := data.slotFor(entry.ObjStmIndex, objNum)
-		if slot < 0 || data.offsets[slot] < 0 || data.offsets[slot] > len(data.decoded)-data.first {
+		if err != nil {
+			d.Logger.Debug("visiting the format violations of an object failed to read its stream",
+				slog.Int("obj", objNum), slog.Int("stream_obj", entry.ObjStmNum), slog.Any("err", err))
 			return
 		}
-		p = data.parser(data.offsets[slot], data.objectEnd(data.offsets[slot]), d.objectLimit())
 	default:
 		return
 	}

@@ -69,9 +69,9 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 
 // diagnoseStreams returns the filters that reported names for each in-use
 // stream object of the document, by object number, less the streams it names
-// none for. An object the file damages is left out. One past
-// the bound [models.Limits.MaxStreamBytes] raises is sound and may be a stream to report, so it
-// ends the call with its error.
+// none for. An object the file damages is left out. One past the bound
+// [models.Limits.MaxStreamBytes] raises is sound and may be a stream to report,
+// so it ends the call with its error.
 func (d *Document) diagnoseStreams(ctx context.Context, reported func(context.Context, ast.PdfStream) ([]string, error)) ([]StreamDiagnostic, error) {
 	var diags []StreamDiagnostic
 	for objNum, entry := range d.XRefEntries() {
