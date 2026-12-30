@@ -760,9 +760,9 @@ func (b *builder) rowFill(row *odf.Element) (css.Color, bool) {
 	return css.Color{}, false
 }
 
-// maxMoveText bounds the characters of a change's text the marked view
-// compares to find moved text, 4,096, and maxMoveBytes the characters of
-// all of them, 1 MiB. Anti-DoS guard, not spec-mandated: the texts are
+// maxMoveText bounds the bytes of a change's text the marked view
+// compares to find moved text, 4,096, and maxMoveBytes the bytes of all
+// of them, 1 MiB. Anti-DoS guard, not spec-mandated: the texts are
 // copied to be compared, and a moved sentence or paragraph is far
 // shorter; a longer change, and every change past the total, is drawn as
 // an insertion or a deletion.
@@ -882,7 +882,8 @@ func (c *changes) moves() map[string]bool {
 }
 
 // flatText returns the characters of el, a text:s standing for its
-// spaces, at most a few past [maxMoveText].
+// spaces. Past [maxMoveText] bytes it reads no further node, so the
+// result passes it by one node's text at most.
 func flatText(el *odf.Element, depth int) string {
 	var b strings.Builder
 	var walk func(el *odf.Element, depth int)
