@@ -106,6 +106,30 @@ func TestDrawPlacement(t *testing.T) {
 	}
 }
 
+// TestDrawEdgeOnAPixelCenter pins that an image whose edges fall on pixel centers
+// paints the same pixels when the rounding of its matrix moves them either way:
+// the ones centered on its left and top edges, not those on its right and bottom.
+func TestDrawEdgeOnAPixelCenter(t *testing.T) {
+	img := greyImage(1, 1, 0)
+	for _, size := range []float64{4, 20} { // under and over minTabledPixels
+		for _, by := range []float64{0, 1e-12, -1e-12} {
+			c := newCanvas(t, 32, 32)
+			if err := Draw(context.Background(), c, img, Masks{}, with(opaque, upright(2.5+by, 2.5+by, size, size))); err != nil {
+				t.Fatal(err)
+			}
+			end := 2 + int(size)
+			for _, at := range []int{1, 2, end - 1, end} {
+				want := [4]int{}
+				if at >= 2 && at < end {
+					want[3] = 255
+				}
+				wantPixel(t, c, at, 5, want)
+				wantPixel(t, c, 5, at, want)
+			}
+		}
+	}
+}
+
 func TestDrawUpscaleNearest(t *testing.T) {
 	img := greyImage(2, 2, 0, 255, 255, 0)
 	c := newCanvas(t, 8, 8)

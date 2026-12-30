@@ -273,7 +273,7 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 		cy := float64(y+p.Origin.Y) + 0.5
 		if tabled {
 			_, v := unitPoint(inv, float64(x0+p.Origin.X)+0.5, cy)
-			if !downImage(v) {
+			if !downImage(v, float64(euy*edgeTolerance)) {
 				continue
 			}
 			img.row(v, &yt)
@@ -300,7 +300,7 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 				across, down = cols.at(0, col), yt.t[:yt.n]
 			} else {
 				u, v = unitPoint(inv, float64(x0+col+p.Origin.X)+0.5, cy)
-				if !acrossImage(u) || !downImage(v) {
+				if !acrossImage(u, float64(eux*edgeTolerance)) || !downImage(v, float64(euy*edgeTolerance)) {
 					continue
 				}
 				img.taps(u, v, &xt, &yt)

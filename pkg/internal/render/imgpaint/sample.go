@@ -123,7 +123,7 @@ func tableColumns(inv geom.Matrix, left, n, top int, img *grid, sep []grid) colT
 		}
 		for col := range n {
 			u, _ := unitPoint(inv, float64(left+col)+0.5, cy)
-			if acrossImage(u) {
+			if acrossImage(u, float64(math.Abs(inv[0])*edgeTolerance)) {
 				g.column(u, &xt)
 				c.t = append(c.t, xt.t[:xt.n]...)
 			}
@@ -144,12 +144,19 @@ func unitPoint(inv geom.Matrix, cx, cy float64) (u, v float64) {
 	return float64(inv[0]*cx) + float64(inv[2]*cy) + inv[4], float64(inv[1]*cx) + float64(inv[3]*cy) + inv[5]
 }
 
-// Image space covers [0, w) × [0, h) samples, so the unit square is half open:
-// acrossImage holds u to [0, 1) and downImage holds v to (0, 1]. Neither holds
-// a NaN.
-func acrossImage(u float64) bool { return u >= 0 && u < 1 }
+// edgeTolerance is how far, in device pixels, the edge of an image may lie from a
+// pixel center and still count as on it. The rounding of a matrix moves an edge
+// by far less, so an image whose edge falls on a center paints the same pixels
+// however its position was reached, a glyph after a TJ number and one after the
+// glyphs the number stands for alike.
+const edgeTolerance = 1e-6
 
-func downImage(v float64) bool { return v > 0 && v <= 1 }
+// Image space covers [0, w) × [0, h) samples, so the unit square is half open:
+// acrossImage holds u to [0, 1) and downImage holds v to (0, 1], both edges moved
+// by tol, [edgeTolerance] in the units of the square. Neither holds a NaN.
+func acrossImage(u, tol float64) bool { return u >= -tol && u < 1-tol }
+
+func downImage(v, tol float64) bool { return v > tol && v <= 1+tol }
 
 // taps fills xt and yt with the taps of the device pixel whose centre maps to
 // (u, v) in the unit square. Image space puts sample row 0 at the top of the
