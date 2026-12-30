@@ -31,7 +31,8 @@
 //     copies of the content in one colour, scaled and skewed about a point
 //     of the bounds by the preset's rule ([PresetCopies], [PresetUnder]).
 //
-// A run of text takes the outer shadow, the glow and the reflection.
+// A run of text takes the outer shadow, the glow and the reflection, and on
+// PowerPoint's rules the inner shadow, over its glyphs ([Over]).
 // PowerPoint draws them from its glyphs as they paint, by its rules for a
 // shape's; Word from their outlines, by its rules for a shape's at
 // lengths scaled by the run's font size, the shadow cast by the glyphs

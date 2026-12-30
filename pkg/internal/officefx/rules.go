@@ -137,7 +137,7 @@ func rulesOf(r css.OfficeRules) *Rules {
 	return &Word
 }
 
-// GlowSize returns the deviation of the blur of a glow of radius r and
+// GlowSize returns the deviation of the blur of a glow of radius rad and
 // how far it grows the silhouette, in points: a Gaussian of a sixth of
 // the radius after a growth of GlowGrow of it.
 func (r *Rules) GlowSize(rad float64) (sigma, morph float64) {

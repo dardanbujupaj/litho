@@ -27,7 +27,8 @@ type Grid struct {
 // largest resolution at most the rule's at which morph is a whole number
 // of pixels: [effect.Dilate] and [effect.Erode] move by whole pixels, and
 // a rounded distance would move the edge by up to half a pixel. It
-// returns false for an area too small to draw.
+// returns false for a box with a coordinate that is not finite, or a side
+// that is not positive or is past 1,048,576 points.
 func PlanGrid(box typeset.Rect, sigma, morph float64) (g Grid, reduced, ok bool) {
 	if !usable(box) {
 		return Grid{}, false, false

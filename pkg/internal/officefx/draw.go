@@ -13,12 +13,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// Notes say what drawing a source's effects left out or drew coarser
-// than its rule.
+// Notes say what drawing a source's effects drew coarser than its rule.
 type Notes struct {
-	// Skipped is never set: an effect past the pixels a page or a document
-	// allows is Reduced.
-	Skipped bool
 	// Reduced reports an effect drawn at a lower resolution than its rule
 	// gives: past the pixels [effect.MaxPixels] allows a bitmap, or once the
 	// effects before it hold the pixels [effect.Page] allows.
@@ -27,7 +23,7 @@ type Notes struct {
 
 // join returns n with what o notes too.
 func (n Notes) join(o Notes) Notes {
-	return Notes{Skipped: n.Skipped || o.Skipped, Reduced: n.Reduced || o.Reduced}
+	return Notes{Reduced: n.Reduced || o.Reduced}
 }
 
 // MaxRadius caps a blur, glow, soft edge or reflection radius and a
@@ -51,10 +47,13 @@ type Source struct {
 	// Paths is the silhouette: the outlines of what the source paints.
 	Paths []effect.Path
 	// Bounds is the box a shadow's or a reflection's alignment refers to:
-	// a shape's or a picture's box, a run's ink.
+	// a shape's or a picture's box; for a run of Word's text, its ink
+	// across and its font size up from the baseline.
 	Bounds typeset.Rect
-	// Content is what a reflection or a soft edge shows, drawn by
-	// [effect.Paint]; nil shows the silhouette in Color.
+	// Content is what the source paints: a reflection and the bitmap of
+	// [Content] draw it ([effect.Paint]), and the shadows of [Under] and
+	// [Inner] take its alpha. With nil, a reflection shows the silhouette
+	// in Color and [Content] returns nothing.
 	Content []typeset.Fragment
 	// Color fills the silhouette a reflection shows when Content is nil.
 	Color typeset.Color
@@ -65,17 +64,19 @@ type Source struct {
 	Size float64
 	// Glyphs is the run of text, placed on the page in its colour, that
 	// PowerPoint's rules draw a run's effects from ([glyphEffects]); nil
-	// for a shape or a picture. Paths then holds the glyphs' outlines, or
-	// nothing for a face without them.
+	// for a shape or a picture. Paths then holds the glyphs' outlines,
+	// which a shadow without a blur fills, or nothing, and that shadow
+	// copies the glyphs' text.
 	Glyphs *typeset.Text
 }
 
 // Under returns the bitmaps of fx drawn under src, in paint order: the
 // reflection, then the outer shadow, then the glow. Each is an
-// [typeset.Image] with a nil parent, an artifact. pixels counts the
-// pixels of the page's effects; an effect that would pass its cap is left
-// out, which the notes say, once the others are drawn. The error is the
-// engine's: the budget's refusal, ctx's end; it returns no bitmap with
+// [typeset.Image] with a nil parent, an artifact, except the shadow without
+// a blur of a run on PowerPoint's rules, a [typeset.Group] that copies the
+// glyphs. pixels counts the pixels of the page's effects; an effect past
+// its caps is drawn at a lower resolution, which the notes say. The error
+// is the engine's: the budget's refusal, ctx's end; it returns no bitmap with
 // one. A run of text on PowerPoint's rules ([css.OfficePowerPoint]) is
 // drawn from src.Glyphs ([glyphEffects]), a run of Word's text by
 // [wordRun], any other source from its paths.
@@ -342,8 +343,8 @@ func reflect(ctx context.Context, src *Source, r *css.OfficeReflection, m typese
 
 // cover returns a coverage surface of paths mapped by m, over area mapped
 // by m and grown by pad points, at the resolution of a blur of sigma; nil
-// when they cover nothing or the page's pixels refuse it, which the notes
-// say.
+// when there is no area to draw. The notes say when a cap lowered the
+// resolution.
 func cover(ctx context.Context, paths []effect.Path, area typeset.Rect, m typeset.Matrix, sigma, pad float64, pixels *effect.Page) (*effect.Surface, Notes, error) {
 	return coverArea(ctx, paths, mapRect(area, m), m, sigma, pad, pixels)
 }
@@ -370,7 +371,8 @@ func coverArea(ctx context.Context, paths []effect.Path, area typeset.Rect, m ty
 
 // planArea returns the resolution and grid of an effect over b grown by pad
 // points, blurred by sigma. A zero resolution draws nothing: an empty
-// effect. The notes say when a cap lowered it.
+// effect, or one [effect.Plan] refuses. The notes say when a cap lowered
+// it.
 func planArea(b typeset.Rect, sigma, pad float64, pixels *effect.Page) (effect.Resolution, effect.Grid, Notes) {
 	if !numeric.Finite(b.X) || !numeric.Finite(b.Y) || !(b.Width >= 0) || !(b.Height >= 0) {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
