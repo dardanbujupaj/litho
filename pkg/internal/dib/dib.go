@@ -262,7 +262,8 @@ func (d *Bitmap) index(row []byte, x int) uint8 {
 // alpha reads a 32-bit pixel's alpha as one its colours are multiplied by,
 // as a metafile's EMR_ALPHABLEND asks: under the header's alpha mask, else
 // in the fourth byte, where no colour mask reaches it. Otherwise the
-// header's alpha mask alone gives an alpha, straight.
+// header's alpha mask alone gives an alpha, straight. A header's masks
+// count under BI_BITFIELDS alone, when a colour mask is set.
 //
 // An alpha of 0 in every pixel is one the writer left unset, and the bitmap
 // is opaque. The exception is a bitmap of alpha set whose colours are 0 as
@@ -442,9 +443,9 @@ func channel(v, m uint32) uint8 {
 	}
 	x := v & m
 	if bits >= 8 {
-		return uint8(x >> (bits - 8)) //nolint:gosec // at most 8 bits after the shift
+		return uint8(x >> (bits - 8)) //nolint:gosec // 8 bits after the shift under a contiguous mask; of another the low 8 are kept
 	}
-	return uint8(x * 255 / (1<<bits - 1)) //nolint:gosec // at most 255
+	return uint8(x * 255 / (1<<bits - 1)) //nolint:gosec // at most 255 under a contiguous mask; of another the low 8 bits are kept
 }
 
 // runs walks the runs of a run-length encoded bitmap ([MS-WMF] 3.1.6),

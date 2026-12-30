@@ -266,8 +266,9 @@ func (p *player) unsizedInch(frame box) float64 {
 	return max(pixelsPerInch, max(frame.w(), frame.h())/maxUnsizedInches)
 }
 
-// firstWindow returns the window the records set before they draw, an
-// empty box when they set none.
+// firstWindow returns the window of the first SETWINDOWEXT record, at the
+// origin the records set before it, an empty box when no record sets one or
+// its extent is zero on a side.
 func (p *player) firstWindow(recs []byte) box {
 	var org, ext pt
 	var hasExt bool

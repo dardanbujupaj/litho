@@ -2,7 +2,6 @@ package metafile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,9 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
-
-// errBitmap reports a device-independent bitmap that does not decode.
-var errBitmap = errors.New("bitmap does not decode")
 
 // decodeDIB returns the pixels of d as [dib.Bitmap.Decode] does, and those
 // of the JPEG or PNG picture it embeds. Its caller has charged ctx's budget
@@ -47,6 +43,9 @@ func decodeDIB(ctx context.Context, d *dib.Bitmap, alpha bool) (*image.NRGBA, er
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, d.Width, d.Height))
 	for y := range d.Height {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for x := range d.Width {
 			out.Set(x, y, img.At(b.Min.X+x, b.Min.Y+y))
 		}
@@ -144,6 +143,10 @@ func (p *player) bitmap(bmi, bits []byte, usage uint32, src *image.Rectangle, op
 		s := sub.(*image.NRGBA) //nolint:forcetypeassert // decode and SubImage of an *image.NRGBA return one
 		b := s.Bounds()
 		for y := b.Min.Y; y < b.Max.Y; y++ {
+			if err := p.ctx.Err(); err != nil {
+				typeset.ReleaseImage(p.ctx, sub)
+				return nil, err
+			}
 			row := s.Pix[s.PixOffset(b.Min.X, y) : s.PixOffset(b.Max.X-1, y)+4]
 			for i := 0; i < len(row); i += 4 {
 				if ops.key != nil && uint32(row[i])|uint32(row[i+1])<<8|uint32(row[i+2])<<16 == *ops.key {

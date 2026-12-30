@@ -29,8 +29,9 @@ type Picture struct {
 
 // Parse plays the EMF or WMF data into a [Picture]. It fails with an
 // error wrapping [ErrUnknownFormat] for data of neither format, one
-// wrapping [ErrMalformed] for a header that does not read, and with the
-// context's error or the conversion's budget refusal when either ends it.
+// wrapping [ErrMalformed] for a header that does not read or a picture of
+// no area, and with the context's error or the conversion's budget refusal
+// when either ends it.
 // A record that does not read ends the picture there, with a warning.
 // Bitmaps are charged to the conversion's memory budget and checked
 // against its picture cap as other pictures are.

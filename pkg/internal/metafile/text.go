@@ -167,6 +167,9 @@ func (p *player) checkWidth(f *font, st text.Style, unit float64) {
 	f.widthChecked = true
 	para, _, err := p.opts.Fonts.Shape(p.ctx, []text.ParagraphRun{{Text: letters, Style: st}}, text.ParagraphOptions{})
 	if err != nil {
+		// The check only warns. drawText has shaped with the same fonts, so
+		// what fails here is the context's end or a budget refusal, which
+		// both stick and end the conversion.
 		return
 	}
 	defer para.Release()

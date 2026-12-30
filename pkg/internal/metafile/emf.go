@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/dib"
+	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -126,6 +127,12 @@ const emfPlusSignature = 0x2B464D45
 // carrying the same picture ([MS-EMFPLUS] 2.3.3.3).
 const emfPlusHeader = 0x4001
 
+// objectHint bounds the object table preallocated from a header's handle
+// count. Anti-DoS guard, not spec-mandated: a header states up to 65,535
+// handles whatever its records fill. The table grows past it, up to
+// [maxObjects], so no picture loses an object to it.
+const objectHint = 1024
+
 // emfHeader is what a picture's EMF header states ([MS-EMF] 2.3.4.2).
 type emfHeader struct {
 	bounds, frame box
@@ -170,7 +177,7 @@ func readEMFHeader(data []byte) (emfHeader, error) {
 // of the program alone, or one that does not read.
 func emfTitle(hdr []byte, n, off uint32) string {
 	r := &rec{b: hdr}
-	raw := r.span(off, min(n, uint32(len(hdr)))*2) //nolint:gosec // a header record is far below 4 GiB
+	raw := r.span(off, min(n, uint32(len(hdr)))*2) //nolint:gosec // hdr is as long as a 32-bit size field states
 	units := make([]uint16, len(raw)/2)
 	for i := range units {
 		units[i] = binary.LittleEndian.Uint16(raw[2*i:])
@@ -205,7 +212,7 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 	h = frame.h() / p.pxPerMM.Y * 72 / 25.4
 	p.title = hd.title
 	p.device, p.mm = hd.device, hd.mm
-	p.objs = make([]object, 0, min(hd.handles, 1024))
+	p.objs = make([]object, 0, min(hd.handles, objectHint))
 
 	off, n := 0, 0
 	plus, plusOnly, dual := false, true, true
@@ -217,7 +224,7 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 		typ := binary.LittleEndian.Uint32(data[off:])
 		size := binary.LittleEndian.Uint32(data[off+4:])
 		if size < 8 || size%4 != 0 || uint64(size) > uint64(len(data)-off) {
-			p.malformed(fmt.Sprintf("EMF record %d of", typ))
+			p.malformed(fmt.Sprintf("EMF record %d of %d bytes", typ, size))
 			break
 		}
 		r := &rec{b: data[off : off+int(size)]} // fits int: at most len(data)-off, checked above
@@ -703,6 +710,7 @@ func logFontW(r *rec, off int) *font {
 		name = append(name, c)
 	}
 	f.face = string(utf16Run(name, nil).runes)
+	// A font record cut short keeps the fields it holds, the rest zero.
 	r.bad = false
 	if f.weight < 0 || f.weight > 1000 {
 		f.weight = 400
@@ -733,6 +741,7 @@ func (p *player) extCreatePen(r *rec) {
 			pn.dash = append(pn.dash, float64(r.u32(52+4*k)))
 		}
 		if r.bad {
+			// A dash array cut short leaves the pen solid.
 			r.bad = false
 			pn.dash = nil
 		}
@@ -841,7 +850,7 @@ func (p *player) emfBitmap(typ uint32, r *rec) {
 			scx, scy = r.i32(100), r.i32(104)
 		}
 		dst = box{float64(x), float64(y), float64(x) + float64(cx), float64(y) + float64(cy)}
-		src = image.Rect(int(sx), int(sy), int(sx)+int(scx), int(sy)+int(scy))
+		src = image.Rect(int(sx), int(sy), intconv.Clamp(int64(sx)+int64(scx)), intconv.Clamp(int64(sy)+int64(scy)))
 		switch typ {
 		case emrAlphaBlend:
 			// The BLENDFUNCTION sits where the raster operation does: its
@@ -864,14 +873,14 @@ func (p *player) emfBitmap(typ uint32, r *rec) {
 		usage, rop = r.u32(64), r.u32(68)
 		cx, cy := r.i32(72), r.i32(76)
 		dst = box{float64(x), float64(y), float64(x) + float64(cx), float64(y) + float64(cy)}
-		src = image.Rect(int(sx), int(sy), int(sx)+int(scx), int(sy)+int(scy))
+		src = image.Rect(int(sx), int(sy), intconv.Clamp(int64(sx)+int64(scx)), intconv.Clamp(int64(sy)+int64(scy)))
 	case emrSetDIBitsToDevice:
 		x, y := r.i32(24), r.i32(28)
 		sx, sy, scx, scy := r.i32(32), r.i32(36), r.i32(40), r.i32(44)
 		bmi, bits = r.span(r.u32(48), r.u32(52)), r.span(r.u32(56), r.u32(60))
 		usage, rop = r.u32(64), ropSrcCopy
 		dst = box{float64(x), float64(y), float64(x) + float64(scx), float64(y) + float64(scy)}
-		src = image.Rect(int(sx), int(sy), int(sx)+int(scx), int(sy)+int(scy))
+		src = image.Rect(int(sx), int(sy), intconv.Clamp(int64(sx)+int64(scx)), intconv.Clamp(int64(sy)+int64(scy)))
 	}
 	if r.bad || opacity == 0 {
 		return
@@ -936,7 +945,7 @@ func (p *player) blit(a blitArgs) {
 		sr = &src
 		if a.bottomUp {
 			if d, err := dib.Parse(bmi, bits, usage); err == nil && !d.TopDown {
-				s := image.Rect(src.Min.X, d.Height-src.Max.Y, src.Max.X, d.Height-src.Min.Y)
+				s := image.Rect(src.Min.X, intconv.Clamp(int64(d.Height)-int64(src.Max.Y)), src.Max.X, intconv.Clamp(int64(d.Height)-int64(src.Min.Y)))
 				sr = &s
 			}
 		}
@@ -1027,7 +1036,13 @@ func (p *player) extTextOut(r *rec, wide bool) {
 		if opts&etoPDY != 0 {
 			step = 8
 		}
-		if b := r.span(offDx, n*step); b != nil {
+		// An array longer than the record is not read, and its size is not
+		// formed in 32 bits, where it can wrap.
+		var b []byte
+		if uint64(n)*uint64(step) <= uint64(len(r.b)) {
+			b = r.span(offDx, n*step)
+		}
+		if b != nil {
 			dx = make([]float64, n)
 			for i := range dx {
 				if step == 8 && binary.LittleEndian.Uint32(b[uint32(i)*step+4:]) != 0 { //nolint:gosec // i < n, the array holds n*step bytes
@@ -1036,6 +1051,7 @@ func (p *player) extTextOut(r *rec, wide bool) {
 				dx[i] = float64(int32(binary.LittleEndian.Uint32(b[uint32(i)*step:]))) //nolint:gosec // a signed spacing; i < n, the array holds n*step bytes
 			}
 		} else {
+			// Without its spacing array the text takes the shaped advances.
 			r.bad = false
 		}
 	}

@@ -23,13 +23,15 @@
 // EMF records, each with a warning.
 //
 // Every length, count and offset a record states is checked against the
-// bytes present; record counts, the object table, path points, the saved
-// contexts, bitmap pixels and text lengths are capped. A malformed record
-// ends the picture with a warning, keeping what was drawn before it; a
-// malformed text record alone is left out.
+// bytes present. The object table, bitmap pixels and the length of a text
+// are capped; path points, fragments, saved contexts and long texts are
+// charged to the conversion's memory budget. A malformed record ends the
+// picture with a warning, keeping what was drawn before it. Some are left
+// out alone: a text record, a WMF region or polygon of a negative count,
+// and a gradient's shape whose vertex is not there.
 //
 // A record that is not drawn, or not as it asks, leaves a warning. The
-// exception is a bitmap combined with what lies beneath it by AND, OR or
-// XOR, which a blend mode stands for: the two agree where either is black
-// or white, and are close elsewhere.
+// exception is a bitmap or pattern combined with what lies beneath it by
+// AND, OR or XOR, which a blend mode stands for: the two agree where
+// either is black or white, and are close elsewhere.
 package metafile

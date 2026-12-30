@@ -22,8 +22,9 @@ const pixelPoints = 5
 // 2.3.2.2). An object past it is malformed.
 const maxObjects = 1 << 16
 
-// maxWarnings caps the distinct warnings a picture records. Anti-DoS
-// guard: a picture of a million bad records says so once.
+// maxWarnings caps the distinct warnings a picture records, and drops those
+// past it. Anti-DoS guard, not spec-mandated: some messages quote a value of
+// the file, such as a raster operation, which a file can vary at will.
 const maxWarnings = 32
 
 // savedCost is the bytes a saved device context costs the conversion's budget
@@ -122,7 +123,7 @@ func (p *player) warn(code warn.Code, effect warn.Effect, msg string) {
 // malformed ends the picture at a record that does not read, keeping what
 // was drawn before it.
 func (p *player) malformed(what string) {
-	p.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a malformed %s record ends the picture; what follows it is left out", what))
+	p.warn(warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("a malformed %s ends the picture; what follows it is left out", what))
 	p.done = true
 }
 
@@ -272,8 +273,8 @@ func (p *player) extend(q pt) {
 }
 
 // stroke returns the stroke the selected pen paints in device units under
-// the logical-to-device transform m, nil for a null pen: the last one
-// returned when it paints alike, as [player.flatFill].
+// the logical-to-device transform m, nil for a null pen or under [r2Nop]:
+// the last one returned when it paints alike, as [player.flatFill].
 func (p *player) stroke(m typeset.Matrix) *typeset.Stroke {
 	pn := p.dc.pen
 	if pn == nil || pn.style&psStyleMask == psNull || p.dc.rop2 == r2Nop {
@@ -341,7 +342,8 @@ func usableDash(d []float64) bool {
 	return false
 }
 
-// fill returns the fill the selected brush paints, nil for a null brush.
+// fill returns the fill the selected brush paints, nil for a null brush or
+// under [r2Nop].
 func (p *player) fill() *typeset.Fill {
 	b := p.dc.brush
 	if b == nil || p.dc.rop2 == r2Nop {
@@ -639,7 +641,8 @@ func (p *player) polyline(pts []pt, closed bool) {
 	p.emitShape(polyOps(d, closed), closed)
 }
 
-// polyPolygon draws polygons that fill as one shape under the fill rule.
+// polyPolygon draws polys as one path: polygons that fill as one shape under
+// the fill rule, or, when closed is not set, polylines stroked unfilled.
 func (p *player) polyPolygon(polys [][]pt, closed bool) {
 	m := p.matrix()
 	var ops []typeset.PathOp
@@ -649,11 +652,6 @@ func (p *player) polyPolygon(polys [][]pt, closed bool) {
 			return
 		}
 		ops = append(ops, polyOps(d, closed)...)
-	}
-	if !closed && !p.inPath {
-		// The polylines of a POLYPOLYLINE stroke one by one, unfilled.
-		p.emitShape(ops, false)
-		return
 	}
 	p.emitShape(ops, closed)
 }
@@ -1022,6 +1020,10 @@ func rectsOps(rects []box) []typeset.PathOp {
 	return ops
 }
 
+// excludeReach is how far from the origin, in device units, the area kept
+// around excluded rectangles reaches: what lies farther is clipped away.
+const excludeReach = 1e7
+
 // intersectClip narrows the clip to the union of rects, or, when exclude
 // is set, to what lies outside it.
 func (p *player) intersectClip(rects []box, exclude bool) {
@@ -1046,7 +1048,7 @@ func (p *player) intersectClip(rects []box, exclude bool) {
 		}
 		next.rect = &r
 	case exclude:
-		big := box{-1e7, -1e7, 1e7, 1e7}
+		big := box{-excludeReach, -excludeReach, excludeReach, excludeReach}
 		ops := rectOps(big)
 		ops = append(ops, rectsOps(rects)...)
 		next.path = &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
