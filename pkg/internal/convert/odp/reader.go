@@ -76,6 +76,8 @@ type reader struct {
 	templates    map[string]*odf.Element
 	// tabs holds the positions each style:tab-stops read lists.
 	tabs map[*odf.Element][]float64
+	// dashes holds the dash arrays made so far ([reader.dashArray]).
+	dashes map[dashKey][]float64
 	// layers maps a draw:layer name to its draw:display (ODF 1.3, Part 3,
 	// 10.2.3 and 19.153): always, screen, printer or none.
 	layers map[string]string

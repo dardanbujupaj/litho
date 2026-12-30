@@ -18,6 +18,7 @@ const (
 	CellSize      = int64(unsafe.Sizeof(TableCell{}))
 	StopSize      = int64(unsafe.Sizeof(Stop{}))
 	TabStopSize   = int64(unsafe.Sizeof(float64(0)))
+	DashSize      = int64(unsafe.Sizeof(float64(0)))
 	CommentSize   = int64(unsafe.Sizeof(Comment{}) + unsafe.Sizeof(typeset.Comment{}))
 	FieldSize     = int64(unsafe.Sizeof(FormField{}))
 )

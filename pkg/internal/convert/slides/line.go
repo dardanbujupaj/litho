@@ -61,7 +61,7 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 			sum += d
 		}
 		if ok && sum > 0 {
-			sl.Dash = append([]float64(nil), l.Dash...)
+			sl.Dash = l.Dash
 		}
 	}
 	if l.Paint != nil && !l.Hairline && sl.Compound == shape.CompoundSingle && sl.Head.Kind == shape.ArrowNone && sl.Tail.Kind == shape.ArrowNone {

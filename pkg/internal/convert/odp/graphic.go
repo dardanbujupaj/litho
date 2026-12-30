@@ -167,6 +167,11 @@ func (r *reader) gradient(g *odf.Gradient, alpha float64) *slides.Gradient {
 	}
 	b := g.Border
 	out := &slides.Gradient{CenterX: 0.5, CenterY: 0.5}
+	// Every shape of the style holds its own copy, twice the stops for an
+	// axial one. A refusal stops the conversion, which reports it.
+	if !r.model.Take(2*len(stops), slides.StopSize, "gradient stops") {
+		return out
+	}
 	switch g.Style {
 	case "axial":
 		// Half the axis from an edge (the end) to the middle (the start).
@@ -282,7 +287,7 @@ func (r *reader) line(p odf.Props) slides.Line {
 	}
 	if stroke == "dash" {
 		if d := r.draw.Dashes[p.Get("draw:stroke-dash")]; d != nil {
-			ln.Dash = d.DashArray(w)
+			ln.Dash = r.dashArray(d, w)
 			if d.Style == "round" {
 				ln.Cap = slides.CapRound
 			}
@@ -308,6 +313,30 @@ func (r *reader) line(p odf.Props) slides.Line {
 	ln.Head = r.arrow(p, "start", ln.Width)
 	ln.Tail = r.arrow(p, "end", ln.Width)
 	return ln
+}
+
+// dashKey names the dash array of a stroke dash for a line width.
+type dashKey struct {
+	dash  *odf.StrokeDash
+	width float64
+}
+
+// dashArray returns the dash array of d for a line width wide, made once for
+// the lines that share it, which only read it. A refusal of its bytes stops
+// the conversion, which reports it.
+func (r *reader) dashArray(d *odf.StrokeDash, width float64) []float64 {
+	key := dashKey{dash: d, width: width}
+	if dash, ok := r.dashes[key]; ok {
+		return dash
+	}
+	if !r.model.Take(2*(d.Dots1+d.Dots2), slides.DashSize, "line dashes") {
+		return nil
+	}
+	if r.dashes == nil {
+		r.dashes = map[dashKey][]float64{}
+	}
+	r.dashes[key] = d.DashArray(width)
+	return r.dashes[key]
 }
 
 // arrow reads a line end, draw:marker-start or draw:marker-end with its
