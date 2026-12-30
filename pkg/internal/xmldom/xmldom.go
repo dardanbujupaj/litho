@@ -1,5 +1,3 @@
-// Package xmldom builds the nodes of an HTML tree from the tokens of an XML
-// decoder, for the documents an HTML parser would misread or refuse.
 package xmldom
 
 import (
@@ -12,7 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 )
 
-// The namespaces of the elements a document draws.
+// The XML namespaces of the elements and attributes [Element] reads.
 const (
 	NSSVG    = "http://www.w3.org/2000/svg"
 	NSMathML = "http://www.w3.org/1998/Math/MathML"
@@ -25,7 +23,14 @@ const (
 
 // Element returns the node of the start tag t inside parent, its name and
 // namespace those an HTML parser gives an XHTML, SVG or MathML element; any
-// other element keeps its local name and its namespace.
+// other element keeps its local name and its namespace. parent must not be
+// nil, and the node is not appended to it.
+//
+// The node keeps the attributes in no namespace, their keys in lower case on
+// an XHTML element, those of XLink under the namespace "xlink" and those of
+// OPS under [css.OPSAttributeNamespace]. A non-empty xml:lang becomes lang and
+// replaces the lang attribute. Namespace declarations and every other
+// attribute are left out.
 func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 	n := &dom.Node{Type: dom.ElementNode, Data: t.Name.Local, Namespace: namespaceOf(t.Name, parent)}
 	if n.Namespace == "" {
@@ -66,7 +71,8 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 	return n
 }
 
-// removeAttr returns attrs without the attribute key.
+// removeAttr returns attrs without the attribute key of no namespace. It
+// filters attrs in place.
 func removeAttr(attrs []dom.Attribute, key string) []dom.Attribute {
 	out := attrs[:0]
 	for _, a := range attrs {
