@@ -67,10 +67,12 @@ func (d *Document) initOCConfig(ctx context.Context) {
 
 	// BaseState determines the default state before applying ON/OFF arrays
 	baseState := "ON"
-	if bsObj, ok := dDict["BaseState"]; ok {
-		if bsName, ok := bsObj.(ast.PdfName); ok {
-			baseState = string(bsName)
-		}
+	name, err := ResolveName(ctx, d, dDict["BaseState"])
+	if err != nil {
+		d.Logger.Debug("resolving the BaseState of the OC default config", slog.Any("err", err))
+	}
+	if name != "" {
+		baseState = string(name)
 	}
 
 	if onObj, ok := dDict["ON"]; ok {

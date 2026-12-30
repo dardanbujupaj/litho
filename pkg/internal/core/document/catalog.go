@@ -746,7 +746,11 @@ func traversePageTree(ctx context.Context, doc *Document, node ast.PdfDict, node
 		// inch).
 		userUnit := 1.0
 		if uuObj, ok := node["UserUnit"]; ok {
-			if v := Float(uuObj); v > 0 {
+			unit, err := ResolveObject(ctx, doc, uuObj)
+			if err != nil {
+				doc.Logger.Debug("resolving a page's UserUnit", slog.Int("object", nodeRef.ObjectNum), slog.Any("err", err))
+			}
+			if v := Float(unit); v > 0 {
 				userUnit = v
 			}
 		}
