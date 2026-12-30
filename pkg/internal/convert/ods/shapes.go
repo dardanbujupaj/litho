@@ -355,15 +355,7 @@ func (r *reader) shapeHatch(p odf.Props) hatchArt {
 	col := typeset.Color{R: float64(h.Color.R) / 255, G: float64(h.Color.G) / 255, B: float64(h.Color.B) / 255, A: alpha}
 	style := office.ParseHatchStyle(h.Style)
 	return func(ops []typeset.PathOp, box typeset.Rect) []typeset.Fragment {
-		lines := office.HatchLines(style, h.Distance, h.Rotation, box)
-		if lines == nil {
-			return nil
-		}
-		return []typeset.Fragment{&typeset.Group{
-			Transform: typeset.Identity, Opacity: 1,
-			Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{}},
-			Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: col, Width: office.HatchLineWidth}}},
-		}}
+		return office.Hatch(limits.BudgetFrom(r.ctx), style, h.Distance, h.Rotation, col, ops, box)
 	}
 }
 

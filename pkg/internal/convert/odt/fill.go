@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -109,9 +110,8 @@ func (b *builder) hatchFill(st *css.Style, p odf.Props, alpha float64) {
 }
 
 // hatchPicture returns the vector picture of a [hatchURL], nil for any
-// other URL or a hatch the document lacks: the hatch's lines over the
-// rectangle it is drawn into, clipped to it, in Writer's spacing
-// ([writerHatchScale]).
+// other URL or a hatch the document lacks: the hatch over the rectangle it is
+// drawn into, in Writer's spacing ([writerHatchScale]).
 func (b *builder) hatchPicture(u string) *layout.Picture {
 	rest, ok := strings.CutPrefix(u, "hatch:")
 	if !ok {
@@ -127,16 +127,8 @@ func (b *builder) hatchPicture(u string) *layout.Picture {
 	style := office.ParseHatchStyle(h.Style)
 	return &layout.Picture{
 		Width: 1, Height: 1, NoNaturalWidth: true, NoNaturalHeight: true, NoRatio: true,
-		Vector: func(_ context.Context, r typeset.Rect) []typeset.Fragment {
-			lines := office.HatchLines(style, h.Distance*writerHatchScale, h.Rotation, r)
-			if lines == nil {
-				return nil
-			}
-			return []typeset.Fragment{&typeset.Group{
-				Transform: typeset.Identity, Opacity: 1,
-				Clip:    &typeset.Path{Ops: rectOps(r), Fill: &typeset.Fill{}},
-				Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: col, Width: office.HatchLineWidth}}},
-			}}
+		Vector: func(ctx context.Context, r typeset.Rect) []typeset.Fragment {
+			return office.Hatch(limits.BudgetFrom(ctx), style, h.Distance*writerHatchScale, h.Rotation, col, rectOps(r), r)
 		},
 	}
 }

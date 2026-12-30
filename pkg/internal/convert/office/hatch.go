@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -36,19 +37,16 @@ func ParseHatchStyle(v string) HatchStyle {
 // LibreOffice strokes them with, 0.1 point in its PDF.
 const HatchLineWidth = 0.1
 
-// MaxHatchLines caps the lines of one hatch. Anti-DoS guard, not
-// spec-mandated: a hatch of LibreOffice's densest preset, 0.25 mm apart,
-// over an A3 page takes about 4,000 lines.
-const MaxHatchLines = 1 << 14
-
-// HatchLines returns the lines of a hatch over r (ODF 1.3, Part 3, 16.42.5
-// draw:hatch): sets of parallel lines distance points apart, the first
-// set at angle degrees counter-clockwise from the horizontal, every set
-// through r's top-left corner, as LibreOffice lays a hatch on the area it
-// fills. A double hatch adds a set at a right angle, a triple one also a
-// set 45 degrees clockwise of the first. Each line spans r's diagonal
-// both ways, for a clip to cut. It returns nil for a hatch without
-// spacing, an area that is not finite or more than [MaxHatchLines] lines.
+// Hatch returns the art of a hatch in the color col over the area ops
+// encloses within r (ODF 1.3, Part 3, 16.42.5 draw:hatch): sets of parallel
+// lines distance points apart, clipped to the area, the first set at angle
+// degrees counter-clockwise from the horizontal, every set through r's
+// top-left corner, as LibreOffice lays a hatch on the area it fills. A double
+// hatch adds a set at a right angle, a triple one also a set 45 degrees
+// clockwise of the first. Lines no further apart than they are wide leave
+// nothing of the area bare, which is painted whole. It returns nil for a hatch
+// without spacing, an area that is not finite and lines mem cannot hold, which
+// refuses them.
 //
 // # Corpus evidence
 //
@@ -56,37 +54,67 @@ const MaxHatchLines = 1 << 14
 //     hatch of a page and of a frame in 0.1-point lines through the
 //     area's top-left corner; draw:rotation 30 degrees of a triple hatch
 //     prints sets at 30, 120 and 165 degrees.
-func HatchLines(style HatchStyle, distance, angle float64, r typeset.Rect) []typeset.PathOp {
+func Hatch(mem *limits.Budget, style HatchStyle, distance, angle float64, col typeset.Color, ops []typeset.PathOp, r typeset.Rect) []typeset.Fragment {
 	if !numeric.PositiveFinite(distance) || !numeric.Finite(r.X) || !numeric.Finite(r.Y) || !numeric.Finite(r.Width) || !numeric.Finite(r.Height) {
 		return nil
 	}
-	angles := []float64{angle}
-	switch style {
-	case HatchDouble:
-		angles = append(angles, angle+90)
-	case HatchTriple:
-		angles = append(angles, angle+90, angle-45)
-	case HatchSingle:
+	if distance <= HatchLineWidth {
+		return []typeset.Fragment{&typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: col}}}
 	}
+	lines := hatchLines(mem, style, distance, angle, r)
+	if lines == nil {
+		return nil
+	}
+	return []typeset.Fragment{&typeset.Group{
+		Transform: typeset.Identity, Opacity: 1,
+		Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{}},
+		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &typeset.Stroke{Color: col, Width: HatchLineWidth}}},
+	}}
+}
+
+// hatchLines returns the lines of a [Hatch] over r, each spanning r's
+// diagonal both ways, for a clip to cut. mem is charged for them while they
+// are built: the page they go to is charged for them then.
+func hatchLines(mem *limits.Budget, style HatchStyle, distance, angle float64, r typeset.Rect) []typeset.PathOp {
 	cx, cy := r.X+float64(r.Width/2), r.Y+float64(r.Height/2)
 	reach := float64(detmath.Hypot(r.Width, r.Height) / 2)
-	var ops []typeset.PathOp
-	for _, a := range angles {
-		// With y down, a counter-clockwise angle runs up the page.
-		s, c := detmath.Sincos(a * math.Pi / 180)
-		dx, dy := c, -s
-		nx, ny := s, c
+	// A set has the angle whose sine and cosine are s and c, and lines lo to
+	// hi, at o plus so many distances along its normal.
+	type set struct{ s, c, o, lo, hi float64 }
+	sets := [3]set{{s: angle}}
+	n := 1
+	switch style {
+	case HatchDouble:
+		sets[1].s, n = angle+90, 2
+	case HatchTriple:
+		sets[1].s, sets[2].s, n = angle+90, angle-45, 3
+	case HatchSingle:
+	}
+	count := 0.0
+	for i := range sets[:n] {
+		s, c := detmath.Sincos(sets[i].s * math.Pi / 180)
 		// The lines pass through the top-left corner: the offsets along
 		// the normal of the lines that cross the area.
-		o := float64((r.X-cx)*nx) + float64((r.Y-cy)*ny)
-		lo := math.Ceil((-reach - o) / distance)
-		hi := math.Floor((reach - o) / distance)
-		if !numeric.Finite(hi-lo) || hi-lo+1 > MaxHatchLines || float64(len(ops)/2)+hi-lo+1 > MaxHatchLines {
-			return nil
-		}
-		for k := lo; k <= hi; k++ {
-			off := o + float64(k*distance)
-			px, py := cx+float64(off*nx), cy+float64(off*ny)
+		o := float64((r.X-cx)*s) + float64((r.Y-cy)*c)
+		sets[i] = set{s: s, c: c, o: o, lo: math.Ceil((-reach - o) / distance), hi: math.Floor((reach - o) / distance)}
+		count += sets[i].hi - sets[i].lo + 1
+	}
+	if !numeric.PositiveFinite(count) {
+		return nil
+	}
+	cost := typeset.PathOpsCost(2)
+	held := int64(min(count, 1<<53)) // fits int64
+	if !mem.Take(held, cost, "the lines of a hatch") {
+		return nil
+	}
+	defer mem.Release(held * cost)
+	ops := make([]typeset.PathOp, 0, 2*held)
+	for _, t := range sets[:n] {
+		// With y down, a counter-clockwise angle runs up the page.
+		dx, dy := t.c, -t.s
+		for k := t.lo; k <= t.hi; k++ {
+			off := t.o + float64(k*distance)
+			px, py := cx+float64(off*t.s), cy+float64(off*t.c)
 			ops = append(ops,
 				typeset.PathOp{Kind: typeset.MoveTo, P: [3]typeset.Point{{X: px - float64(reach*dx), Y: py - float64(reach*dy)}}},
 				typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{{X: px + float64(reach*dx), Y: py + float64(reach*dy)}}})
