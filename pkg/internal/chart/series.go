@@ -863,7 +863,7 @@ func (rd *renderer) pointLeader(p typeset.Point, lx, ly, w float64, lb Labels) {
 			ux, uy := dx/n, dy/n
 			bx, by := p.X+float64(ux*size), p.Y+float64(uy*size)
 			half := size / 2
-			tri := polyline([]typeset.Point{p, {X: bx - float64(uy*half), Y: by + float64(ux*half)}, {X: bx + float64(uy*half), Y: by - float64(ux*half)}}, true)
+			tri := polygon(p, typeset.Point{X: bx - float64(uy*half), Y: by + float64(ux*half)}, typeset.Point{X: bx + float64(uy*half), Y: by - float64(ux*half)})
 			rd.emit(&typeset.Path{Ops: tri, Fill: &typeset.Fill{Color: st.Color}})
 			start = typeset.Point{X: bx, Y: by}
 		}
