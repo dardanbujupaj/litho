@@ -41,9 +41,9 @@ func (d *document) effectList(spPr, style *ooxml.Element) *css.OfficeEffects {
 // it paints, or its box for a raster picture, then the vector copies of
 // its preset shadow ([officefx.PresetUnder]); a blur, a fill overlay or a
 // soft edge turn it into one bitmap ([officefx.Content]); an inner shadow
-// paints over its fills and under its lines. fills returns the
-// shape's fills in the box, the fragments pic's content opens with, nil for a
-// pic whose whole content the shadow falls in. pic itself when fx is nil.
+// paints over its fills and under its lines. fills returns the shape's fills
+// in the box, which pic's content opens with, nil for a pic whose whole
+// content the shadow falls in. withEffects returns pic itself when fx is nil.
 func (d *document) withEffects(pic *layout.Picture, fx *css.OfficeEffects, fills func(typeset.Rect) []typeset.Fragment) *layout.Picture {
 	if fx == nil || pic == nil {
 		return pic
