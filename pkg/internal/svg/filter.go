@@ -666,14 +666,8 @@ func convertSpace(ctx context.Context, s *effect.Surface, from, to bool) error {
 //     element whose filter names no element, as SVG 1.1 has it;
 //     on-an-empty-group-1: it floods the region of a filter on an empty
 //     group.
-func (r *renderer) filtered(n *html.Node, st *style, id string, box *bbox, content []typeset.Fragment) []typeset.Fragment {
-	var b bbox
-	if box != nil {
-		b = *box
-	} else {
-		b = r.bboxOf(n, st, identity)
-	}
-	g, found := r.filterGraph(id, b)
+func (r *renderer) filtered(id string, box bbox, content []typeset.Fragment) []typeset.Fragment {
+	g, found := r.filterGraph(id, box)
 	if !found || g.empty() {
 		return nil
 	}

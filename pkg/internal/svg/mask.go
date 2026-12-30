@@ -17,16 +17,15 @@ import (
 // ([limits.MaxGroupDepth]), and a mask inside a mask is rare.
 const maxMaskChain = 8
 
-// mask returns the soft mask the mask element of id gives the element n,
-// styled st, whose bounding box is box, computed when nil, in n's user
-// space (CSS Masking 1, 7.1; SVG 1.1, 14.4): the content of the mask
+// mask returns the soft mask the mask element of id gives an element whose
+// bounding box is what box returns, in its user space (CSS Masking 1, 7.1; SVG 1.1, 14.4): the content of the mask
 // element clipped to its region, x, y, width and height in maskUnits,
 // objectBoundingBox by default at -10%, -10%, 120% and 120%; its content
 // in maskContentUnits, userSpaceOnUse by default; by luminance unless its
 // mask-type is alpha. found reports an id that names a mask element and
 // is not already being drawn; a mask whose region is empty masks
 // everything out.
-func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox) (m *typeset.SoftMask, found bool) {
+func (r *renderer) mask(id string, box func() bbox) (m *typeset.SoftMask, found bool) {
 	me := r.d.server(id)
 	if me == nil || me.Data != "mask" || r.masking[me] {
 		return nil, false
@@ -41,11 +40,11 @@ func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox) (m *types
 		kind = typeset.MaskAlpha
 	}
 	empty := &typeset.SoftMask{Kind: kind}
+	bboxRegion := attrOf(me, "maskUnits") != "userSpaceOnUse"
+	bboxContent := attrOf(me, "maskContentUnits") == "objectBoundingBox"
 	var b bbox
-	if box != nil {
-		b = *box
-	} else {
-		b = r.bboxOf(n, st, identity)
+	if bboxRegion || bboxContent {
+		b = box()
 	}
 	w, h := b.x1-b.x0, b.y1-b.y0
 	hasBox := b.ok && numeric.Positive(w) && numeric.Positive(h)
@@ -54,7 +53,7 @@ func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox) (m *types
 		if _, set := attrOK(me, k); !set || !ok {
 			l, _ = parseLength(def)
 		}
-		if attrOf(me, "maskUnits") == "userSpaceOnUse" {
+		if !bboxRegion {
 			return l.resolve(r.lc(ms), a)
 		}
 		v := l.v
@@ -66,7 +65,6 @@ func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox) (m *types
 		}
 		return b.y0 + float64(v*h)
 	}
-	bboxRegion := attrOf(me, "maskUnits") != "userSpaceOnUse"
 	if bboxRegion && !hasBox {
 		return empty, true
 	}
@@ -79,7 +77,7 @@ func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox) (m *types
 		return empty, true
 	}
 	cm := identity
-	if attrOf(me, "maskContentUnits") == "objectBoundingBox" {
+	if bboxContent {
 		if !hasBox {
 			return empty, true
 		}

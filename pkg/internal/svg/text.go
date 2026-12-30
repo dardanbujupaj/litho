@@ -63,8 +63,10 @@ func (r *renderer) text(n *html.Node, st *style, s sink) {
 		r.d.warn(warn.TextNotLaidOut, warn.Omitted, "text is not drawn: no fonts are available")
 		return
 	}
+	pieces := r.textPieces(n, st)
 	if st.clipPath != "" || st.grouped() {
-		inner, done := r.open(s, n, st, nil)
+		box := r.textBBox(pieces, identity)
+		inner, done := r.open(s, n, st, &box)
 		defer done()
 		s = inner
 	} else {
@@ -73,9 +75,37 @@ func (r *renderer) text(n *html.Node, st *style, s sink) {
 	if s.alpha <= 0 {
 		return
 	}
-	for _, p := range r.textPieces(n, st) {
+	for _, p := range pieces {
 		r.drawPiece(p, s)
 	}
+}
+
+// measureText is [renderer.textPieces] for a text that is measured, not
+// drawn: it starts no link and warns of no missing font.
+func (r *renderer) measureText(n *html.Node, st *style) []*piece {
+	if r.d.opts.Fonts == nil {
+		return nil
+	}
+	links := len(r.links)
+	defer func() { r.links = r.links[:links] }()
+	return r.textPieces(n, st)
+}
+
+// textBBox returns the bounding box, in the coordinates m maps their user
+// space to, of the cells of the characters of pieces: their advances by the
+// ascent and descent of their fonts (SVG 2, 8.10).
+func (r *renderer) textBBox(pieces []*piece, m typeset.Matrix) bbox {
+	var b bbox
+	for _, p := range pieces {
+		if p.path == nil {
+			b.addRect(m, p.x, p.y-p.ascent, p.width, p.ascent+p.descent)
+			continue
+		}
+		for _, g := range r.pathGlyphs(p) {
+			b.addRect(mul(m, g.m), g.run.Origin.X, -p.ascent, -2*g.run.Origin.X, p.ascent+p.descent)
+		}
+	}
+	return b
 }
 
 // textPieces collects, positions and shapes the characters of the text

@@ -229,13 +229,8 @@ func (r *renderer) element(n *html.Node, parent *style, s sink) {
 		r.use(n, st, s)
 	case name == "switch":
 		inner, done := r.open(s, n, st, nil)
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			// A foreign object that cannot be drawn fails, so that the
-			// fallback after it draws (SVG 2, 5.7.1 and 5.9).
-			if c.Type == html.ElementNode && c.Namespace == "svg" && passes(c) && (c.Data != "foreignObject" || r.d.opts.Foreign != nil) {
-				r.element(c, st, inner)
-				break
-			}
+		if c := r.switched(n); c != nil {
+			r.element(c, st, inner)
 		}
 		done()
 	case name == "a":
@@ -262,6 +257,18 @@ func (r *renderer) element(n *html.Node, parent *style, s sink) {
 	case name == "foreignObject":
 		r.foreign(n, st, s)
 	}
+}
+
+// switched returns the child the switch element n draws, the first that
+// passes, nil for none. A foreign object that cannot be drawn fails, so that
+// the fallback after it draws (SVG 2, 5.7.1 and 5.9).
+func (r *renderer) switched(n *html.Node) *html.Node {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Namespace == "svg" && passes(c) && (c.Data != "foreignObject" || r.d.opts.Foreign != nil) {
+			return c
+		}
+	}
+	return nil
 }
 
 // unsupportedProps warns of the properties of st the renderer does not
@@ -322,14 +329,25 @@ func passes(n *html.Node) bool {
 // opacity, its clip-path, its mask, its blend mode and its isolation, and
 // returns the sink of its content and the function that closes the group.
 // Without any of them it opens nothing. The bounding box, for an
-// objectBoundingBox clip or mask, comes from box when given, else from
-// the element's geometry.
+// objectBoundingBox clip or mask or a filter, comes from box when given,
+// else from the element's geometry, read once, where one of them asks it.
 func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func()) {
 	op := st.opacity
+	if op >= 1 && st.clipPath == "" && !st.grouped() {
+		return s, func() {}
+	}
+	known := box
+	boxOf := func() bbox {
+		if known == nil {
+			b := r.bboxOf(n, st, identity)
+			known = &b
+		}
+		return *known
+	}
 	var regions []clipRegion
 	if st.clipPath != "" {
 		var empty bool
-		regions, empty = r.clipPath(n, st.clipPath, box, nil)
+		regions, empty = r.clipPath(st.clipPath, boxOf, nil)
 		if empty {
 			// An empty clip path clips everything away (SVG 1.1, 14.3.5).
 			op = 0
@@ -337,7 +355,7 @@ func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func(
 	}
 	fx := effects{blend: st.blend, isolate: st.isolate}
 	if st.mask != "" && op > 0 {
-		m, found := r.mask(n, st, st.mask, box)
+		m, found := r.mask(st.mask, boxOf)
 		switch {
 		case !found:
 			// CSS Masking 1, 6.1 makes a mask that names no mask element
@@ -387,7 +405,7 @@ func (r *renderer) open(s sink, n *html.Node, st *style, box *bbox) (sink, func(
 		outer, closeOuter := inner, done
 		inner = sink{c: fc, pending: identity, nest: outer.nest, alpha: outer.alpha, ctm: outer.ctm}
 		done = func() {
-			outer.c.out = append(outer.c.out, r.filtered(n, st, id, box, fc.out)...)
+			outer.c.out = append(outer.c.out, r.filtered(id, boxOf(), fc.out)...)
 			outer.c.last = nil
 			closeOuter()
 		}

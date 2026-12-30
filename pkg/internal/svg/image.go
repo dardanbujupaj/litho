@@ -11,44 +11,59 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// image draws an image element styled st (SVG 1.1, 5.7): the raster
-// picture its href names, through [Options.Image], fitted into x, y,
-// width and height by preserveAspectRatio. A missing width or height is
-// the picture's own (SVG 2, 5.4.6, auto), the other one keeping its
-// ratio. A sliced picture is clipped to the rectangle.
-func (r *renderer) image(n *html.Node, st *style, s sink) {
-	if !st.visible {
-		return
+// placedImage is the picture of an image element, nil when it cannot be
+// drawn, and the box the element places it in, in its user space.
+type placedImage struct {
+	pic        *Raster
+	x, y, w, h float64
+}
+
+// placeImage returns the picture the href of the image element n, styled st,
+// names, through [Options.Image], and its box: a missing width or height is
+// the picture's own (SVG 2, 5.4.6, auto), the other one keeping its ratio.
+// It reports false for a box without area.
+func (r *renderer) placeImage(n *html.Node, st *style) (placedImage, bool) {
+	var pic *Raster
+	if ref := strings.TrimSpace(href(n)); ref != "" {
+		pic = r.raster(ref)
 	}
-	ref := strings.TrimSpace(href(n))
-	if ref == "" {
-		return
-	}
-	pic := r.raster(ref)
-	if pic == nil {
-		return
-	}
-	x, y := r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0)
 	wl, wok := parseCSSLength(geometryOf(n, st, "width"))
 	hl, hok := parseCSSLength(geometryOf(n, st, "height"))
-	w, h := pic.Width, pic.Height
+	var w, h float64
 	switch {
 	case wok && hok:
 		w, h = wl.resolve(r.lc(st), axisX), hl.resolve(r.lc(st), axisY)
+	case pic == nil:
 	case wok:
 		w = wl.resolve(r.lc(st), axisX)
 		h = w * pic.Height / pic.Width
 	case hok:
 		h = hl.resolve(r.lc(st), axisY)
 		w = h * pic.Width / pic.Height
+	default:
+		w, h = pic.Width, pic.Height
 	}
-	if !numeric.Positive(w) || !numeric.Positive(h) {
+	pl := placedImage{pic: pic, x: r.length(n, "x", st, axisX, 0), y: r.length(n, "y", st, axisY, 0), w: w, h: h}
+	return pl, numeric.Positive(w) && numeric.Positive(h)
+}
+
+// image draws an image element styled st (SVG 1.1, 5.7): its picture
+// fitted into its box by preserveAspectRatio. A sliced picture is clipped to
+// the box.
+func (r *renderer) image(n *html.Node, st *style, s sink) {
+	if !st.visible {
 		return
 	}
+	pl, ok := r.placeImage(n, st)
+	if !ok || pl.pic == nil {
+		return
+	}
+	pic, x, y, w, h := pl.pic, pl.x, pl.y, pl.w, pl.h
 	par := parseAspect(attrOf(n, "preserveAspectRatio"))
 	rect := fitRect(pic.Width, pic.Height, par, x, y, w, h)
-	r.mark(s, bbox{x0: x, y0: y, x1: x + w, y1: y + h, ok: true}, nil)
-	inner, done := r.open(s, n, st, nil)
+	box := bbox{x0: x, y0: y, x1: x + w, y1: y + h, ok: true}
+	r.mark(s, box, nil)
+	inner, done := r.open(s, n, st, &box)
 	defer done()
 	if inner.alpha < 1 {
 		// An image carries no alpha of its own: a translucent one needs a

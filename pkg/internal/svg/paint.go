@@ -364,18 +364,17 @@ type clipRegion []*typeset.Path
 
 // clipMember is one child of a clip path: its outline in the clip path's
 // coordinates, its clip rule, and the clip path it names itself, with the
-// element, the transform and the bounding box that clip path resolves in.
+// transform and the bounding box that clip path resolves in.
 type clipMember struct {
 	ops  []typeset.PathOp
 	rule typeset.FillRule
 	clip string
-	el   *html.Node
 	m    typeset.Matrix
 	box  bbox
 }
 
-// clipPath returns the clip path id names for the element n (SVG 1.1,
-// 14.3.5), in n's user space, as regions whose union it is: each child
+// clipPath returns the clip path id names for an element whose bounding box
+// is what box returns (SVG 1.1, 14.3.5), in its user space, as regions whose union it is: each child
 // shape's or text's outline under its transform and the clip path's, in
 // bounding box units when clipPathUnits asks, intersected with the clip
 // path that child names; the regions then intersect the clip path the
@@ -386,10 +385,10 @@ type clipMember struct {
 // the nonzero rule, as they fill.
 //
 // It reports empty for a clip path that has nothing to clip with, which
-// hides n; a reference that does not name a clipPath, or that leads back
+// hides the element; a reference that does not name a clipPath, or that leads back
 // into the chain, returns no region and clips nothing. seen holds the clip
 // paths of the chain so far.
-func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Node) ([]clipRegion, bool) {
+func (r *renderer) clipPath(id string, box func() bbox, seen []*html.Node) ([]clipRegion, bool) {
 	cp := r.d.server(id)
 	if cp == nil || cp.Data != "clipPath" {
 		return nil, false
@@ -408,12 +407,7 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 	cs := r.styleOf(cp)
 	m := r.transformOf(cp, cs)
 	if attrOf(cp, "clipPathUnits") == "objectBoundingBox" {
-		var b bbox
-		if box != nil {
-			b = *box
-		} else {
-			b = r.bboxOf(n, cs, identity)
-		}
+		b := box()
 		if !b.hasArea() {
 			return nil, true
 		}
@@ -456,7 +450,7 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 			continue
 		}
 		// The child's clip path is in the child's user space.
-		sub, empty := r.clipPath(mb.el, mb.clip, &mb.box, seen)
+		sub, empty := r.clipPath(mb.clip, func() bbox { return mb.box }, seen)
 		if empty {
 			continue
 		}
@@ -480,7 +474,7 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 	}
 	r.clipOutside(cs)
 	if cs.clipPath != "" {
-		sub, empty := r.clipPath(n, cs.clipPath, box, seen)
+		sub, empty := r.clipPath(cs.clipPath, box, seen)
 		if empty {
 			return nil, true
 		}
@@ -554,55 +548,95 @@ func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) 
 	}
 	cm := mul(m, local)
 	r.clipOutside(es)
-	return clipMember{ops: transformOps(g, cm), rule: rule, clip: es.clipPath, el: el, m: cm, box: opsBBox(g)}, true
+	return clipMember{ops: transformOps(g, cm), rule: rule, clip: es.clipPath, m: cm, box: opsBBox(g)}, true
 }
 
 // bboxOf returns the bounding box of the element n styled st, in the
-// coordinates m maps its user space to (SVG 1.1, 7.11): its outline for a
-// shape, the union of its children's for a container. Text and images
-// count by their positions alone.
+// coordinates m maps its user space to (SVG 1.1, 7.11; SVG 2, 8.10): of its
+// outline for a shape, of the cells of its characters for a text, of the
+// box it is placed in for a picture and a foreign object, and of what they
+// draw for the containers and a use, without what clips it.
+//
+// # Corpus evidence
+//
+//   - probe, svg: getBBox in Chromium 156 counts what visibility hides and
+//     leaves out what display removes, strokes, the children a switch does
+//     not take and those whose conditions fail; it takes the content of a
+//     nested svg and of a symbol through their viewBox, whether or not
+//     their viewport clips it.
 func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix) bbox {
-	var b bbox
 	if r.stop() || !r.enter() {
-		return b
+		return bbox{}
 	}
 	defer r.leave()
 	switch {
 	case shapes[n.Data]:
-		for _, op := range transformOps(r.geometry(n, st), m) {
-			for _, p := range op.P[:pointsOf(op.Kind)] {
-				b.add(p)
-			}
-		}
+		return opsBBox(transformOps(r.geometry(n, st), m))
+	case n.Data == "text":
+		return r.textBBox(r.measureText(n, st), m)
 	case n.Data == "image":
-		x, y := r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0)
-		w, h := r.length(n, "width", st, axisX, 0), r.length(n, "height", st, axisY, 0)
-		b.add(apply(m, typeset.Point{X: x, Y: y}))
-		b.add(apply(m, typeset.Point{X: x + w, Y: y + h}))
-	case containers[n.Data] || n.Data == "use":
-		kids := n
-		km := m
-		if n.Data == "use" {
-			id, _ := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
-			t := r.d.byID(id)
-			if t == nil || r.boxing[t] || isAncestor(t, n) {
-				return b
-			}
-			r.boxing[t] = true
-			defer delete(r.boxing, t)
-			km = mul(m, translate(r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0)))
-			if t.Data != "symbol" && t.Data != "svg" {
-				return r.childBBox(t, st, km)
-			}
-			kids = t
+		var b bbox
+		if pl, ok := r.placeImage(n, st); ok {
+			b.addRect(m, pl.x, pl.y, pl.w, pl.h)
 		}
-		for c := kids.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type == html.ElementNode && c.Namespace == "svg" {
-				cb := r.childBBox(c, st, km)
-				if cb.ok {
-					b.add(typeset.Point{X: cb.x0, Y: cb.y0})
-					b.add(typeset.Point{X: cb.x1, Y: cb.y1})
-				}
+		return b
+	case n.Data == "foreignObject":
+		var b bbox
+		b.addRect(m, r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0),
+			r.length(n, "width", st, axisX, 0), r.length(n, "height", st, axisY, 0))
+		return b
+	case n.Data == "use":
+		return r.useBBox(n, st, m)
+	case n.Data == "switch":
+		if c := r.switched(n); c != nil {
+			return r.childBBox(c, st, m)
+		}
+	case n.Data == "svg" && n != r.d.root:
+		return r.viewportBBox(r.viewportOf(n, st, nil, nil), m)
+	case containers[n.Data]:
+		return r.childrenBBox(n, st, m)
+	}
+	return bbox{}
+}
+
+// useBBox is [renderer.bboxOf] of the use element n.
+func (r *renderer) useBBox(n *html.Node, st *style, m typeset.Matrix) bbox {
+	id, _ := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
+	t := r.d.byID(id)
+	if t == nil || r.boxing[t] || isAncestor(t, n) {
+		return bbox{}
+	}
+	r.boxing[t] = true
+	defer delete(r.boxing, t)
+	m = mul(m, translate(r.length(n, "x", st, axisX, 0), r.length(n, "y", st, axisY, 0)))
+	if t.Data != "symbol" && t.Data != "svg" {
+		return r.childBBox(t, st, m)
+	}
+	ts := r.computeStyle(t, st)
+	if !ts.displayed {
+		return bbox{}
+	}
+	return r.viewportBBox(r.viewportOf(t, ts, n, st), m)
+}
+
+// viewportBBox returns the bounding box of what the viewport v shows.
+func (r *renderer) viewportBBox(v viewport, m typeset.Matrix) bbox {
+	vm, leave, ok := r.enterViewport(v)
+	if !ok {
+		return bbox{}
+	}
+	defer leave()
+	return r.childrenBBox(v.n, v.st, mul(mul(m, translate(v.x, v.y)), vm))
+}
+
+// childrenBBox returns the bounding box of the children of n, styled st.
+func (r *renderer) childrenBBox(n *html.Node, st *style, m typeset.Matrix) bbox {
+	var b bbox
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Namespace == "svg" {
+			if cb := r.childBBox(c, st, m); cb.ok {
+				b.add(typeset.Point{X: cb.x0, Y: cb.y0})
+				b.add(typeset.Point{X: cb.x1, Y: cb.y1})
 			}
 		}
 	}
@@ -612,6 +646,9 @@ func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix) bbox {
 // childBBox returns the bounding box of c, a child of an element styled
 // parent, under its own transform.
 func (r *renderer) childBBox(c *html.Node, parent *style, m typeset.Matrix) bbox {
+	if !passes(c) {
+		return bbox{}
+	}
 	cs := r.computeStyle(c, parent)
 	if !cs.displayed {
 		return bbox{}

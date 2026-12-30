@@ -92,6 +92,17 @@ func (b *bbox) add(p typeset.Point) {
 	b.x1, b.y1 = max(b.x1, p.X), max(b.y1, p.Y)
 }
 
+// addRect grows b to hold the rectangle at (x, y) of w by h taken through m;
+// one of a negative or no size adds nothing.
+func (b *bbox) addRect(m typeset.Matrix, x, y, w, h float64) {
+	if !(w > 0) || !(h > 0) {
+		return
+	}
+	for _, p := range [4]typeset.Point{{X: x, Y: y}, {X: x + w, Y: y}, {X: x, Y: y + h}, {X: x + w, Y: y + h}} {
+		b.add(apply(m, p))
+	}
+}
+
 // opsBBox returns the bounding box of a path, its curves bounded by their
 // extrema (SVG 1.1, 7.11: the bounding box is tight, not the hull of the
 // control points).
