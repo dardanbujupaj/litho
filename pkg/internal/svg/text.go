@@ -183,12 +183,7 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 			}
 			for _, ch := range c.Data {
 				switch ch {
-				case '\n', '\r':
-					if !preserve {
-						continue
-					}
-					ch = ' '
-				case '\t':
+				case '\n', '\r', '\t':
 					ch = ' '
 				}
 				tc.chars = append(tc.chars, textChar{r: ch, st: st, chain: chain, keep: true, pre: preserve, path: path, link: tc.link})
@@ -219,10 +214,17 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 	}
 }
 
-// collapseSpaces applies xml:space="default" (SVG 1.1, 10.15): runs of
-// spaces collapse to one, and leading and trailing spaces go. Newlines
-// were already removed and tabs turned into spaces as the characters were
-// collected.
+// collapseSpaces applies xml:space="default": runs of spaces collapse to
+// one, and leading and trailing spaces go. Line ends and tabs were turned
+// into spaces as the characters were collected.
+//
+// SVG 1.1, 10.15 removes line ends, which joins the words of two lines; CSS
+// Text 3, 4.1.3 makes one a space.
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 156 counts a space for a line end between two
+//     words, between two tspans and between Chinese characters.
 func collapseSpaces(chars []textChar) {
 	prevSpace := true
 	for i := range chars {
