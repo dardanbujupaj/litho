@@ -499,25 +499,12 @@ func allocateBlankForm(alloc *writer.ObjAllocator, bbox ast.PdfArray) ast.PdfInd
 	return alloc.Alloc(ast.NewStream(formDict, nil))
 }
 
-// climbField calls visit with the annotation annot and then with each field up
-// its /Parent chain (ISO 32000-1, 12.7.3.1), until visit returns true, the
-// chain ends or it comes back to a field passed. It returns false when the
-// chain goes on past [fieldname.MaxTreeDepth] fields, the bound of every climb
-// of the form ([fieldname.Climb]): what visit looked for may lie further up.
+// climbField is [fieldname.Inherit] on the annotation annot, objects read from
+// the document.
 func climbField(ctx context.Context, doc *document.Document, annot ast.PdfDict, visit func(dict ast.PdfDict) bool) bool {
-	dict := annot
-	seen := make(map[int]bool)
-	for hops := 0; !visit(dict); hops++ {
-		_, parent, ok := document.ResolveFieldParent(ctx, doc, dict, seen)
-		if !ok {
-			return true
-		}
-		if hops == fieldname.MaxTreeDepth {
-			return false
-		}
-		dict = parent
-	}
-	return true
+	return fieldname.Inherit(annot, func(obj ast.PdfObject) (ast.PdfDict, error) {
+		return document.ResolveDict(ctx, doc, obj)
+	}, visit)
 }
 
 // rendersOwnValue reports whether a viewer would draw this annotation from text

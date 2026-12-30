@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/fieldname"
 )
 
 // maxActionCompare bounds how many pairs of objects [sameAcross] compares, and
@@ -486,14 +487,9 @@ func actionsOf(ctx context.Context, doc *document.Document, num int, widget ast.
 // [ExtractSignatures], which fails on such a chain, so only the signed revision
 // is asked.
 func fieldClimbsPastBound(ctx context.Context, doc *document.Document, widget ast.PdfDict) bool {
-	seen := make(map[int]bool)
-	for depth, dict := 0, widget; depth <= maxFieldTreeDepth; depth++ {
-		var ok bool
-		if _, dict, ok = document.ResolveFieldParent(ctx, doc, dict, seen); !ok {
-			return false
-		}
-	}
-	return true
+	return !fieldname.Inherit(widget, func(obj ast.PdfObject) (ast.PdfDict, error) {
+		return document.ResolveDict(ctx, doc, obj)
+	}, func(ast.PdfDict) bool { return false })
 }
 
 // partialName returns the partial name of the field of a widget of doc: the

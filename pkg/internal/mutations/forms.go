@@ -1510,25 +1510,13 @@ const (
 // [fieldname.MaxTreeDepth]: what it inherits from the fields above is unknown.
 var errFieldTooDeep = fmt.Errorf("%w: a widget's field tree climbs past %d levels", fieldname.ErrFormTooLarge, fieldname.MaxTreeDepth)
 
-// climbField calls read on the widget annotDict and on each field above it,
-// the nearest first, until read reports it found what it looks for: most
-// entries of a field are inheritable (ISO 32000-1, 12.7.3.1). It climbs as far
-// as [fieldname.Climb] does, objects read from alloc first. A chain past that
-// is [fieldname.Chain.Deep], which a caller that would lose something of the
-// field asks first.
+// climbField is [fieldname.Inherit] on the widget annotDict, objects read from
+// alloc first. A chain past the levels it reads is [fieldname.Chain.Deep],
+// which a caller that would lose something of the field asks first.
 func climbField(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, annotDict ast.PdfDict, read func(ast.PdfDict) bool) {
-	dict := annotDict
-	seen := make(map[int]bool)
-	for range fieldname.MaxTreeDepth + 1 {
-		if read(dict) {
-			return
-		}
-		_, parent, ok := fieldParentAllocFirst(ctx, alloc, doc, dict, seen)
-		if !ok {
-			return
-		}
-		dict = parent
-	}
+	fieldname.Inherit(annotDict, func(obj ast.PdfObject) (ast.PdfDict, error) {
+		return resolveDictAllocFirst(ctx, alloc, doc, obj)
+	}, read)
 }
 
 // widgetDrawsNothing reports whether a widget that stores no appearance, and
