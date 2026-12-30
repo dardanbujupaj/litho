@@ -24,6 +24,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typography/cff"
 	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
@@ -887,10 +888,11 @@ func ResolveToUnicode(ctx context.Context, doc *document.Document, fontDict ast.
 }
 
 // parseAndCacheToUnicode parses a ToUnicode CMap stream and caches the result
-// by object number for reuse by other fonts referencing the same stream.
+// by object number for reuse by other fonts referencing the same stream. A
+// reading cut short, or ended by what a limit refused, caches nothing.
 func parseAndCacheToUnicode(ctx context.Context, doc *document.Document, tuObj ast.PdfObject, objNum int) *cmap.CMap {
 	c := parseToUnicode(ctx, doc, tuObj)
-	if c != nil {
+	if c != nil && ctx.Err() == nil {
 		doc.SetCachedCMap(objNum, c)
 	}
 	return c
@@ -923,8 +925,9 @@ func parseToUnicode(ctx context.Context, doc *document.Document, tuObj ast.PdfOb
 	if err != nil {
 		return nil
 	}
-	c, err := cmap.Parse(ctx, decoded)
+	c, err := cmap.ParseWithin(ctx, decoded, doc.Limits())
 	if err != nil {
+		limits.Refused(ctx, err)
 		return nil
 	}
 	if c != nil && c.UseCMap() != "" {
@@ -936,7 +939,8 @@ func parseToUnicode(ctx context.Context, doc *document.Document, tuObj ast.PdfOb
 			c = c.WithBase(nil, base, false)
 		}
 	}
-	if withCIDs, err := cmap.WithCIDValuesAsUnicode(ctx, c, decoded); err != nil {
+	if withCIDs, err := cmap.WithCIDValuesAsUnicode(ctx, c, decoded, doc.Limits()); err != nil {
+		limits.Refused(ctx, err)
 		doc.Logger.Debug("reading the CID entries of a /ToUnicode CMap", slog.Any("err", err))
 	} else {
 		c = withCIDs

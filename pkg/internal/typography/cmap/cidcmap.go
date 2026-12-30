@@ -10,6 +10,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ioat"
 	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/core/parser"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // CIDCMap maps character codes (integers) to CIDs (integers).
@@ -29,6 +31,8 @@ type CIDCMap struct {
 	// [maxNotdefEntries] or more usecmap operators than [maxUseCMapOps], some
 	// of whose mappings litho then does not hold.
 	incomplete bool
+	// moreNotdefs records that the notdef entries are what it does not hold.
+	moreNotdefs bool
 }
 
 // useCMapCall is one usecmap operator of a CMap program: the base it names, and
@@ -59,7 +63,7 @@ func (c *CIDCMap) UseCMapOperands() (names []string, ok bool) {
 // An entry whose code is not one to four bytes wide or whose CID is negative
 // or overflows maps nothing; see [codeInt] and [cidValue].
 func ParseCID(ctx context.Context, data []byte) (*CIDCMap, error) {
-	return parseCID(ctx, data, newParseBudget())
+	return parseCID(ctx, data, newParseBudget(models.Limits{}))
 }
 
 // parseCID is [ParseCID] under budget b.
@@ -253,8 +257,8 @@ func parseNotdefBlock(ctx context.Context, p *parser.Parser, c *CIDCMap, b *pars
 		if !okLow || !okHigh || !okCID || low > high {
 			continue
 		}
-		if len(c.notdefs) >= maxNotdefEntries {
-			c.incomplete = true
+		if len(c.notdefs) >= b.maxNotdefs {
+			c.incomplete, c.moreNotdefs = true, true
 			continue
 		}
 		c.notdefs = append(c.notdefs, notdefSpan{lo: low, hi: high, cid: cid})
@@ -267,7 +271,7 @@ func parseNotdefBlock(ctx context.Context, p *parser.Parser, c *CIDCMap, b *pars
 // content-stream strings. It is [ParseEmbeddedCIDMapOver] with no base named
 // by the stream dictionary.
 func ParseEmbeddedCIDMap(ctx context.Context, data []byte) *CIDMap {
-	return ParseEmbeddedCIDMapOver(ctx, data, Base{})
+	return ParseEmbeddedCIDMapOver(ctx, data, Base{}, models.Limits{})
 }
 
 // Base is the CMap a CMap stream dictionary's /UseCMap entry names (ISO
@@ -301,12 +305,16 @@ type Base struct {
 // resolve could still supply the code, it stays unknown instead; see
 // [CIDMap.UnmappedNotdef].
 //
+// lim bounds what the program expands to ([ErrCMapTooLarge]). A program past
+// it is nil, as one that does not parse, and ends a reading that must lose
+// nothing ([limits.Refused]).
+//
 // # Corpus evidence
 //
 //   - pdfjs bug920426.pdf: gives a Type 0 font an encoding CMap written with
 //     bfchar alone, and veraPDF's CMap.toCID reads its codes as CID 0.
-func ParseEmbeddedCIDMapOver(ctx context.Context, data []byte, dictBase Base) *CIDMap {
-	return parseCIDMapOver(ctx, data, dictBase, NamedBase)
+func ParseEmbeddedCIDMapOver(ctx context.Context, data []byte, dictBase Base, lim models.Limits) *CIDMap {
+	return parseCIDMapOver(ctx, data, dictBase, lim, NamedBase)
 }
 
 // ParseConformanceCIDMapOver is [ParseEmbeddedCIDMapOver] for the
@@ -314,18 +322,24 @@ func ParseEmbeddedCIDMapOver(ctx context.Context, data []byte, dictBase Base) *C
 // [ConformanceNamedBase], the CMaps veraPDF 1.30.2 bundles, and dictBase is
 // expected to come from the same set.
 func ParseConformanceCIDMapOver(ctx context.Context, data []byte, dictBase Base) *CIDMap {
-	return parseCIDMapOver(ctx, data, dictBase, ConformanceNamedBase)
+	return parseCIDMapOver(ctx, data, dictBase, models.Limits{}, ConformanceNamedBase)
 }
 
 // parseCIDMapOver is [ParseEmbeddedCIDMapOver] resolving each usecmap
 // operand through named.
-func parseCIDMapOver(ctx context.Context, data []byte, dictBase Base, named func(string) Base) *CIDMap {
-	cidc, err := ParseCID(ctx, data)
+func parseCIDMapOver(ctx context.Context, data []byte, dictBase Base, lim models.Limits, named func(string) Base) *CIDMap {
+	b := newParseBudget(lim)
+	cidc, err := parseCID(ctx, data, b)
 	if err != nil || cidc == nil {
+		limits.Refused(ctx, err)
 		return nil
 	}
-	full, err := Parse(ctx, data)
+	if cidc.moreNotdefs {
+		limits.Refused(ctx, b.tooManyNotdefs())
+	}
+	full, err := ParseWithin(ctx, data, lim)
 	if err != nil || full == nil {
+		limits.Refused(ctx, err)
 		return nil
 	}
 	m := &CIDMap{
@@ -341,7 +355,8 @@ func parseCIDMapOver(ctx context.Context, data []byte, dictBase Base, named func
 	}
 	m.notdefs = append(m.notdefs, cidc.notdefs[ownNotdefs:]...)
 	m.useBase(dictBase)
-	if len(m.notdefs) > maxNotdefEntries {
+	if len(m.notdefs) > b.maxNotdefs {
+		limits.Refused(ctx, b.tooManyNotdefs())
 		m.notdefs = nil
 		m.unmappedNotdef = false
 	}

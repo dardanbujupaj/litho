@@ -437,7 +437,7 @@ func (w *walk) cidsShown(ctx context.Context, top node, use *fontUse) (map[int]b
 			}
 			base = cmap.NamedBase(string(name))
 		}
-		if m = cmap.ParseEmbeddedCIDMapOver(ctx, data, base); m == nil {
+		if m = cmap.ParseEmbeddedCIDMapOver(ctx, data, base, w.lim); m == nil {
 			return nil, "an /Encoding CMap stream that does not parse"
 		}
 	default:

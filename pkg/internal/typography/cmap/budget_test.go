@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // rangeBomb returns a CMap program of n blocks, each holding one range entry
@@ -178,14 +180,14 @@ func TestParseChecksContextInsideBlocks(t *testing.T) {
 	tu.WriteString("endbfchar\n")
 	cid.WriteString("endcidchar\n")
 
-	b := newParseBudget()
+	b := newParseBudget(models.Limits{})
 	if _, err := parse(&cancelAfterTwoChecks{Context: context.Background()}, []byte(tu.String()), b); !errors.Is(err, context.Canceled) {
 		t.Fatalf("parse: err = %v, want context.Canceled", err)
 	}
 	if b.steps != ctxCheckInterval {
 		t.Errorf("parse stopped after %d entries, want %d", b.steps, ctxCheckInterval)
 	}
-	b = newParseBudget()
+	b = newParseBudget(models.Limits{})
 	if _, err := parseCID(&cancelAfterTwoChecks{Context: context.Background()}, []byte(cid.String()), b); !errors.Is(err, context.Canceled) {
 		t.Fatalf("parseCID: err = %v, want context.Canceled", err)
 	}
