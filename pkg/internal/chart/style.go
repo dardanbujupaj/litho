@@ -141,6 +141,15 @@ func (c *Chart) SeriesCount() int {
 	return max(n, last+1)
 }
 
+// seriesCount returns [Chart.SeriesCount], counted once a drawing: the
+// colour of every point asks for it.
+func (rd *renderer) seriesCount() int {
+	if rd.cycle == 0 {
+		rd.cycle = rd.c.SeriesCount()
+	}
+	return rd.cycle
+}
+
 // maxMarkerSize caps a marker's size, in points. Anti-DoS guard, not
 // spec-mandated: ECMA-376's ST_MarkerSize allows 2 to 72, and the cap
 // keeps a marker from a lenient file inside its chart.
@@ -186,7 +195,7 @@ func (rd *renderer) fillOf(g *Group, s *Series, j int) *Paint {
 	if s.Fill != nil {
 		return s.Fill
 	}
-	return &Paint{Color: rd.c.SeriesColor(s.Index, rd.c.SeriesCount())}
+	return &Paint{Color: rd.c.SeriesColor(s.Index, rd.seriesCount())}
 }
 
 // borderOf returns the outline of point j of series s, nil for none. A
@@ -199,7 +208,7 @@ func (rd *renderer) borderOf(g *Group, s *Series, j int) *Stroke {
 		return s.Border
 	}
 	if rd.c.ShadedOutlines > 0 && !lined(g.Kind) {
-		c := rd.c.SeriesColor(s.Index, rd.c.SeriesCount())
+		c := rd.c.SeriesColor(s.Index, rd.seriesCount())
 		if g.VaryColors && j >= 0 && (g.Kind == Pie || g.Kind == Doughnut || len(g.Series) == 1) {
 			c = rd.c.SeriesColor(j, s.Values.Len())
 		}
@@ -208,7 +217,7 @@ func (rd *renderer) borderOf(g *Group, s *Series, j int) *Stroke {
 		return &Stroke{Color: c, Width: rd.c.ShadedOutlines}
 	}
 	if lined(g.Kind) && (g.Kind != Radar || !g.Filled) {
-		return &Stroke{Color: rd.c.SeriesColor(s.Index, rd.c.SeriesCount()), Width: 1}
+		return &Stroke{Color: rd.c.SeriesColor(s.Index, rd.seriesCount()), Width: 1}
 	}
 	return nil
 }

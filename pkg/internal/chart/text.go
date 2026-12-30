@@ -631,6 +631,15 @@ type renderer struct {
 	labelLines bool
 	// points indexes each series' point overrides by point index.
 	points map[*Series]map[int]*Point
+	// resolved keeps what [Chart.Resolver] returned for each range, stacks
+	// the plotted values of each group ([renderer.stack]).
+	resolved map[string][]Value
+	stacks   map[*Group]stackedValues
+	// subtotals are the points of each waterfall that are totals.
+	subtotals map[*Series]map[int]bool
+	// cycle is the series the colours cycle over ([Chart.SeriesCount]), 0
+	// before it is counted.
+	cycle int
 	// shown, when not nil, is the part of the page that shows
 	// ([RenderPart]).
 	shown *typeset.Rect

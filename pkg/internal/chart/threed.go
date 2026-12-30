@@ -818,6 +818,11 @@ type solid struct {
 	draw        func()
 }
 
+// solidCost is what one solid costs the conversion's budget while the chart
+// is drawn: the solid, and the corners, the frame and the label its drawing
+// keeps.
+const solidCost = 320
+
 // paintSolids draws ss in the painter's order of p: the farthest row
 // first; within a row, the farthest along the category direction; then
 // the farthest along the value direction. Bars, ribbons and slabs stand on
@@ -919,6 +924,9 @@ func (rd *renderer) bars3D(p *projection, g *Group, x, y *dim) ([]solid, []func(
 			row = i
 		}
 		z0, z1 := p.row(row)
+		if rd.ctx.Err() != nil || !rd.hold(int64(min(sv.n, x.n))*solidCost) {
+			return nil, nil
+		}
 		for j := 0; j < sv.n && j < x.n; j++ {
 			v := sv.hi[i][j]
 			if math.IsNaN(v) {

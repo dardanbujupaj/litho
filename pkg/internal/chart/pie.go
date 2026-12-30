@@ -210,6 +210,7 @@ func (rd *renderer) pies(plot typeset.Rect) {
 	ringW := (r - hole) / float64(len(series))
 	var labels []pieLabel
 	var tops []typeset.Fragment
+	zeroLabels := rd.officeZeroLabel(g, t)
 	for si, s := range series {
 		vals := rd.data(s.Values)
 		n := vals.Len()
@@ -234,7 +235,7 @@ func (rd *renderer) pies(plot typeset.Rect) {
 				return
 			}
 			v, ok := vals.number(j)
-			if !ok || (v == 0 && !rd.officeZeroLabel(g, t)) {
+			if !ok || (v == 0 && !zeroLabels) {
 				continue
 			}
 			sweep := float64(dir * math.Abs(v) / total * 2 * math.Pi)

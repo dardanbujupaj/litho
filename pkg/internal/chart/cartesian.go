@@ -945,7 +945,15 @@ func xValues(cats Data) func(i int) (float64, bool) {
 // file held no cache.
 func (rd *renderer) data(d Data) Data {
 	if d.Values == nil && !d.Cached && d.Ref != "" && rd.c.Resolver != nil {
-		d.Values = rd.c.Resolver(d.Ref)
+		vals, ok := rd.resolved[d.Ref]
+		if !ok {
+			vals = rd.c.Resolver(d.Ref)
+			if rd.resolved == nil {
+				rd.resolved = map[string][]Value{}
+			}
+			rd.resolved[d.Ref] = vals
+		}
+		d.Values = vals
 	}
 	return d
 }

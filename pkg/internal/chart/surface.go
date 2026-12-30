@@ -134,10 +134,12 @@ func (rd *renderer) surface3D(p *projection, g *Group, x, y *dim) []solid {
 		return nil
 	}
 	n := len(levels) - 1
+	// A series holds the values its data does: the grid has no cell past the
+	// shorter of two series, however long the longest is.
 	vals := make([][]float64, len(g.Series))
 	for i, s := range g.Series {
 		d := rd.data(s.Values)
-		row := make([]float64, x.n)
+		row := make([]float64, min(d.Len(), x.n))
 		for j := range row {
 			v, ok := d.number(j)
 			if !ok || !numeric.Finite(v) {
@@ -156,10 +158,11 @@ func (rd *renderer) surface3D(p *projection, g *Group, x, y *dim) []solid {
 	}
 	var ss []solid
 	for i := 0; i+1 < len(vals); i++ {
-		if rd.ctx.Err() != nil || !rd.hold(int64(x.n)*surfaceCellCost) {
+		cols := min(len(vals[i]), len(vals[i+1]))
+		if rd.ctx.Err() != nil || !rd.hold(int64(cols)*solidCost) {
 			return nil
 		}
-		for j := 0; j+1 < x.n; j++ {
+		for j := 0; j+1 < cols; j++ {
 			c := [4]gridPoint{
 				{float64(j), float64(i), vals[i][j]},
 				{float64(j + 1), float64(i), vals[i][j+1]},
@@ -183,16 +186,16 @@ func (rd *renderer) surface3D(p *projection, g *Group, x, y *dim) []solid {
 	return ss
 }
 
-// surfaceCellCost is what one cell of a surface's grid costs the
-// conversion's budget while the chart is drawn: its solid and the corners
-// its drawing keeps.
-const surfaceCellCost = 320
-
 // fillCell fills the parts of cell c in each band, a band's parts of the
 // cell's four triangles as one path, so no seam shows between them.
 func (rd *renderer) fillCell(g *Group, c [4]gridPoint, levels []float64, n int, at func(gridPoint) typeset.Point) {
 	tris := surfaceCell(c)
+	lo, hi := min(c[0].v, c[1].v, c[2].v, c[3].v), max(c[0].v, c[1].v, c[2].v, c[3].v)
 	for k := range n {
+		if k > 0 && levels[k] > hi || k < n-1 && levels[k+1] < lo {
+			// The band lies over the whole cell, or under it.
+			continue
+		}
 		var ops []typeset.PathOp
 		for _, tri := range tris {
 			part := tri[:]

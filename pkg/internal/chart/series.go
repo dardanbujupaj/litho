@@ -83,11 +83,32 @@ func (rd *renderer) blanks(g *Group) Blanks {
 	return b
 }
 
-// stack resolves the plotted values of a category group.
+// stack returns the plotted values of a category group, which the caller
+// doesn't change: resolved once, and charged to the conversion's budget
+// until [Render] returns. Past the budget the group has no category.
 func (rd *renderer) stack(g *Group) stackedValues {
+	if sv, ok := rd.stacks[g]; ok {
+		return sv
+	}
+	sv := rd.stacked(g)
+	if rd.stacks == nil {
+		rd.stacks = map[*Group]stackedValues{}
+	}
+	rd.stacks[g] = sv
+	return sv
+}
+
+// stacked resolves what stack returns.
+func (rd *renderer) stacked(g *Group) stackedValues {
 	var sv stackedValues
 	for _, s := range g.Series {
 		sv.n = max(sv.n, rd.data(s.Values).Len())
+	}
+	// Three values of eight bytes a point, whatever the length of the
+	// series' own data.
+	if !rd.hold(int64(len(g.Series)+1) * int64(sv.n) * 24) {
+		none := make([][]float64, len(g.Series))
+		return stackedValues{raw: none, lo: none, hi: none}
 	}
 	blank := math.NaN()
 	if rd.blanks(g) == BlanksZero {
@@ -178,7 +199,8 @@ func (rd *renderer) valueRange(g *Group) (float64, float64, bool) {
 		lo, hi := boxRange(g)
 		return lo, hi, false
 	}
-	if g.Kind == Scatter || g.Kind == Bubble {
+	if g.Kind == Scatter || g.Kind == Bubble ||
+		g.Kind == Surface && g.Grouping == Clustered && rd.blanks(g) != BlanksZero {
 		for _, s := range g.Series {
 			vals := rd.data(s.Values)
 			for j := range vals.Len() {
