@@ -2462,6 +2462,7 @@ func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
 
 // shapeBody builds the drawing of a shape without its text.
 func (b *builder) shapeBody(c *odf.Element, g frameGeom) *layout.Node {
+	b.warnShapePaint(c, g.props)
 	if c.Is(odf.NSDraw, "custom-shape") {
 		if pic := b.customShape(c, g); pic != nil {
 			return b.shapeNode(c, pic)
@@ -2495,6 +2496,29 @@ func (b *builder) shapeBody(c *odf.Element, g frameGeom) *layout.Node {
 	st := b.frameBox(g)
 	st.Display = css.InlineBlock
 	return b.node(&layout.Node{Kind: layout.Element, Style: st})
+}
+
+// warnShapePaint reports what the graphic properties p ask of the drawing
+// of the shape c and its picture leaves out.
+func (b *builder) warnShapePaint(c *odf.Element, p odf.Props) {
+	if p.Get("draw:stroke") == "dash" {
+		b.warn("shape-dash", warn.ContentUnsupported, warn.Approximated, "a dashed line is drawn solid")
+	}
+	if p.Get("draw:shadow") == "visible" {
+		b.warn("shape-shadow", warn.ContentUnsupported, warn.Omitted, "the shadow of a shape is not drawn")
+	}
+	if c.Is(odf.NSDraw, "line") || c.Is(odf.NSDraw, "measure") || c.Is(odf.NSDraw, "connector") {
+		return
+	}
+	switch p.Get("draw:fill") {
+	case "none":
+		return
+	case "gradient", "hatch", "bitmap":
+		b.warn("shape-fill", warn.ContentUnsupported, warn.Approximated, "a shape's gradient, hatch or picture is drawn as a plain colour")
+	}
+	if alpha, graded := b.fillAlpha(p); alpha < 1 || graded {
+		b.warn("shape-opacity", warn.ContentUnsupported, warn.Approximated, "a transparent shape is drawn opaque")
+	}
 }
 
 // shapeNode returns the replaced node drawing a shape's picture.

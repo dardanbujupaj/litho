@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -952,5 +953,37 @@ func TestGeometry_StackLevel(t *testing.T) {
 	}
 	if got := level("2147483648"); got != math.MaxInt32 {
 		t.Errorf("level %d past the bound, want %d", got, math.MaxInt32)
+	}
+}
+
+// TestShape_PaintReported warns of what a shape's picture leaves out of its
+// graphic properties.
+func TestShape_PaintReported(t *testing.T) {
+	t.Parallel()
+	const (
+		fill   = "a shape's gradient, hatch or picture is drawn as a plain colour"
+		opaque = "a transparent shape is drawn opaque"
+	)
+	for _, c := range []struct {
+		shape, props string
+		want         []string
+	}{
+		{"rect", `draw:fill="solid" draw:stroke="solid" draw:opacity="100%" draw:shadow="hidden"`, nil},
+		{"rect", `draw:fill="gradient"`, []string{fill}},
+		{"rect", `draw:fill="hatch"`, []string{fill}},
+		{"rect", `draw:fill="bitmap" draw:opacity="40%"`, []string{fill, opaque}},
+		{"rect", `draw:fill="none" draw:opacity="40%"`, nil},
+		{"rect", `draw:stroke="dash" draw:shadow="visible"`, []string{"a dashed line is drawn solid", "the shadow of a shape is not drawn"}},
+		{"line", `draw:stroke="dash" draw:fill="gradient" draw:opacity="40%"`, []string{"a dashed line is drawn solid"}},
+	} {
+		b := newTestBuilder(t, doc{
+			contentAuto: `<style:style style:name="s" style:family="graphic"><style:graphic-properties ` + c.props + `/></style:style>`,
+			body:        `<text:p><draw:` + c.shape + ` draw:style-name="s" text:anchor-type="as-char" svg:x1="0cm" svg:y1="0cm" svg:x2="3cm" svg:y2="0cm" svg:width="2cm" svg:height="2cm"/></text:p>`,
+		})
+		el := odfBody(b).Children[0].Children[0]
+		b.shapeBody(el, b.geometry(el))
+		if got := warnedMessages(b); !slices.Equal(got, c.want) {
+			t.Errorf("%s %s: warnings %q, want %q", c.shape, c.props, got, c.want)
+		}
 	}
 }
