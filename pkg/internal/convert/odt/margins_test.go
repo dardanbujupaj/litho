@@ -7,7 +7,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // TestMargins_Caller checks where the body and the border of a page of a
@@ -132,5 +134,25 @@ func TestMargins_Shared(t *testing.T) {
 		if p := links[1].Parent; p == nil || p == links[3].Parent {
 			t.Errorf("%s: the links of two pages share the element %v", name, p)
 		}
+	}
+}
+
+// TestMargins_NotLaidOut leaves out, with one warning, a header that no font
+// of the index draws.
+func TestMargins_NotLaidOut(t *testing.T) {
+	t.Parallel()
+	b := newTestBuilder(t, headedDoc(`<text:p>Head</text:p>`, `<text:p>Foot</text:p>`, 1))
+	b.pages.start("Standard", 0)
+	b.pages.pageFor(layout.PageInfo{})
+	none, err := text.NewFonts(t.Context(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.fonts = none; b.pages.marginContent(layout.PageInfo{}, 1) != nil {
+		t.Error("a header drawn without a font")
+	}
+	b.pages.measure(b.pages.entries[0].geom.header, 1)
+	if b.err != nil || len(b.warnings) != 1 || b.warnings[0].Code != warn.TextNotLaidOut || b.warnings[0].Effect != warn.Omitted {
+		t.Errorf("error %v, warnings %+v, want one for the header", b.err, b.warnings)
 	}
 }

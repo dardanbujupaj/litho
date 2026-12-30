@@ -964,14 +964,21 @@ func (f *pageFlow) measure(g *hfGeom, pages int) float64 {
 	})
 	defer res.Release()
 	if err != nil {
-		// A header that does not lay out takes no room.
-		f.b.stop(err)
+		f.b.notLaidOut("a header or footer", err)
 		return 0
 	}
 	if r, ok := res.Extents["odt-hf-measure"]; ok {
 		return max(r.Height-res.TrailingSlack["odt-hf-measure"], 0)
 	}
 	return 0
+}
+
+// notLaidOut settles err, met laying out what: one that ends the conversion
+// is recorded, any other leaves what out with a warning.
+func (b *builder) notLaidOut(what string, err error) {
+	if err != nil && !b.stop(err) {
+		b.warn("not-laid-out", warn.TextNotLaidOut, warn.Omitted, what+" does not lay out and is left out: "+err.Error())
+	}
 }
 
 // wrap returns a root block holding n.
@@ -1072,8 +1079,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	res, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
-		// A header or footer that does not lay out prints nothing.
-		f.b.stop(err)
+		f.b.notLaidOut("a header or footer", err)
 		return nil
 	}
 	m := &office.LaidMargins{Links: res.Pages[0].Links}
@@ -1096,7 +1102,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		fr, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 		defer fr.Release()
 		if err != nil || len(fr.Pages) == 0 {
-			f.b.stop(err)
+			f.b.notLaidOut("a header or footer", err)
 		} else {
 			m.Front = artifacts(fr.Pages[0].Content)
 			f.frontPaint = m.Front
@@ -1198,8 +1204,7 @@ func (f *pageFlow) hfExclusions(g *pageGeom) *[]layout.PageExclusion {
 	})
 	defer res.Release()
 	if err != nil {
-		// A part that does not lay out wraps nothing.
-		f.b.stop(err)
+		f.b.notLaidOut("a header or footer", err)
 		return nil
 	}
 	var out []layout.PageExclusion
