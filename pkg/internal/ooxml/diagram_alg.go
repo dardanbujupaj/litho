@@ -1723,11 +1723,8 @@ func (e *engine) fontStart(cons []DiagramConstraint, typ, name string) float64 {
 // of that size read in millimetres, and the size's key; false for another
 // constraint or a size no constraint starts.
 func (e *engine) fontLength(c DiagramConstraint, cons []DiagramConstraint) (float64, string, bool) {
-	if c.RefType != primFontSz && c.RefType != secFontSz {
-		return 0, "", false
-	}
-	start := e.fontStart(cons, c.RefType, c.RefForName)
-	if start <= 0 {
+	start, ok := e.startSize(c, cons)
+	if !ok {
 		return 0, "", false
 	}
 	key := fontKey(c.RefType, c.RefForName)
@@ -1741,6 +1738,13 @@ func (e *engine) fontLength(c DiagramConstraint, cons []DiagramConstraint) (floa
 // to a font size gives at the size it starts at, as [engine.fontLength]
 // does, without sizing the shape again at the size its text settles at.
 func (e *engine) startLength(c DiagramConstraint, cons []DiagramConstraint) (float64, bool) {
+	start, ok := e.startSize(c, cons)
+	return float64(float64(c.Factor*start) * 36000), ok
+}
+
+// startSize returns the size the font size a constraint refers to starts
+// at, false for a constraint that refers to none.
+func (e *engine) startSize(c DiagramConstraint, cons []DiagramConstraint) (float64, bool) {
 	if c.RefType != primFontSz && c.RefType != secFontSz {
 		return 0, false
 	}
@@ -1748,7 +1752,7 @@ func (e *engine) startLength(c DiagramConstraint, cons []DiagramConstraint) (flo
 	if start <= 0 {
 		return 0, false
 	}
-	return float64(float64(c.Factor*start) * 36000), true
+	return start, true
 }
 
 // fontLayout is what the font-sized lengths of a linear layout are: the

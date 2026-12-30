@@ -73,7 +73,26 @@ func (t *hierTree) length(name, typ string) (float64, bool) {
 			return t.h, true
 		}
 	}
-	key := name + "\x00" + typ
+	return t.constrained(name+"\x00"+typ, typ, func(c DiagramConstraint, found bool) bool {
+		switch {
+		case c.ForName != name && (name == "" || c.ForName != "" || c.For != "des" || (c.PtType != "none" && c.PtType != "all")):
+			// A constraint for every descendant (for des, no forName, no
+			// ptType) sets the property of any named node.
+			return false
+		case c.ForName == "" && name != "" && found:
+			// A constraint naming the node wins over one for all.
+			return false
+		case name == "" && c.For != "none" && c.For != "self":
+			return false
+		}
+		return true
+	})
+}
+
+// constrained returns the value the last equality on the property typ that
+// applies sets, told whether one before it did; false when none does or its
+// value refers back to itself. key names the value in the memo.
+func (t *hierTree) constrained(key, typ string, applies func(c DiagramConstraint, found bool) bool) (float64, bool) {
 	if v, ok := t.memo[key]; ok {
 		return v, true
 	}
@@ -84,18 +103,7 @@ func (t *hierTree) length(name, typ string) (float64, bool) {
 	defer delete(t.busy, key)
 	v, found := 0.0, false
 	for _, c := range t.cons {
-		if c.Type != typ || (c.Op != "none" && c.Op != "equ") {
-			continue
-		}
-		switch {
-		case c.ForName != name && (name == "" || c.ForName != "" || c.For != "des" || (c.PtType != "none" && c.PtType != "all")):
-			// A constraint for every descendant (for des, no forName, no
-			// ptType) sets the property of any named node.
-			continue
-		case c.ForName == "" && name != "" && found:
-			// A constraint naming the node wins over one for all.
-			continue
-		case name == "" && c.For != "none" && c.For != "self":
+		if c.Type != typ || (c.Op != "none" && c.Op != "equ") || !applies(c, found) {
 			continue
 		}
 		switch {
@@ -130,36 +138,9 @@ func (t *hierTree) refLength(c DiagramConstraint) (float64, bool) {
 // on a property of the shapes that present points of a type (21.4.2.6
 // constr ptType, with no forName).
 func (t *hierTree) typeLength(pt, typ string) (float64, bool) {
-	key := "\x01" + pt + "\x00" + typ
-	if v, ok := t.memo[key]; ok {
-		return v, true
-	}
-	if t.busy[key] || t.e.stepN(int64(len(t.cons))) {
-		return 0, false
-	}
-	t.busy[key] = true
-	defer delete(t.busy, key)
-	v, found := 0.0, false
-	for _, c := range t.cons {
-		if c.Type != typ || c.ForName != "" || c.PtType != pt || (c.Op != "none" && c.Op != "equ") {
-			continue
-		}
-		switch {
-		case c.RefType != "none":
-			ref, ok := t.refLength(c)
-			if !ok {
-				continue
-			}
-			v, found = float64(ref*c.Factor), true
-		case c.HasValue:
-			v, found = float64(c.Value*36000), true
-		}
-	}
-	if !found || !(v >= 0) || math.IsInf(v, 0) {
-		return 0, false
-	}
-	t.memo[key] = v
-	return v, true
+	return t.constrained("\x01"+pt+"\x00"+typ, typ, func(c DiagramConstraint, _ bool) bool {
+		return c.ForName == "" && c.PtType == pt
+	})
 }
 
 // shapeLength returns a property of a root shape: what its layout node's

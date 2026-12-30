@@ -1416,12 +1416,5 @@ func removeEmptyGroups(s *DiagramShape) {
 
 // dropEmptyGroups returns kids without its group shapes that hold none.
 func dropEmptyGroups(kids []*DiagramShape) []*DiagramShape {
-	out := kids[:0]
-	for _, k := range kids {
-		if k.Group && len(k.Kids) == 0 {
-			continue
-		}
-		out = append(out, k)
-	}
-	return out
+	return dropEmptyGroupsBut(kids, nil)
 }
