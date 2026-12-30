@@ -224,7 +224,7 @@ func (r *renderer) element(n *html.Node, parent *style, s sink) {
 	s = s.with(r.transformOf(n, st))
 	switch {
 	case name == "svg":
-		r.nestedSVG(n, st, s)
+		r.viewport(r.viewportOf(n, st, nil, nil), s)
 	case name == "use":
 		r.use(n, st, s)
 	case name == "switch":
@@ -647,53 +647,72 @@ func similarity(m typeset.Matrix) (float64, bool) {
 	return k, rot || refl
 }
 
-// nestedSVG draws an svg element inside the drawing (SVG 1.1, 7.9): a new
-// viewport at x, y of width by height, 100% by default, its viewBox mapped
-// onto it, its content clipped to it unless overflow is visible.
-func (r *renderer) nestedSVG(n *html.Node, st *style, s sink) {
-	x := r.length(n, "x", st, axisX, 0)
-	y := r.length(n, "y", st, axisY, 0)
-	w := r.length(n, "width", st, axisX, r.vw)
-	h := r.length(n, "height", st, axisY, r.vh)
-	r.viewport(n, st, s, x, y, w, h, n)
+// viewport is a viewport inside the drawing (SVG 1.1, 7.9): the svg or
+// symbol element whose children it shows, styled st, at (x, y) of w by h.
+type viewport struct {
+	n          *html.Node
+	st         *style
+	x, y, w, h float64
 }
 
-// viewport draws the content of the element content inside a new
-// viewport at (x, y) of w by h, with the viewBox and preserveAspectRatio
-// of vbOf: a nested svg, or a symbol a use instantiates.
-func (r *renderer) viewport(n *html.Node, st *style, s sink, x, y, w, h float64, vbOf *html.Node) {
-	if !numeric.Positive(w) || !numeric.Positive(h) {
-		// A zero width or height disables rendering (SVG 1.1, 7.9).
+// viewportOf returns the viewport of the svg or symbol element n styled st,
+// 100% wide and high by default. The width and height of use, the use
+// element styled us that instantiates n, nil for none, replace those n
+// states (SVG 2, 5.5).
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 156 places a symbol at its own x and y, sizes it
+//     by its own width and height where the use states none, and resolves
+//     the percentages in it against that size, whether or not it has a
+//     viewBox.
+func (r *renderer) viewportOf(n *html.Node, st *style, use *html.Node, us *style) viewport {
+	v := viewport{n: n, st: st, x: r.length(n, "x", st, axisX, 0), y: r.length(n, "y", st, axisY, 0)}
+	v.w, v.h = r.length(n, "width", st, axisX, r.vw), r.length(n, "height", st, axisY, r.vh)
+	if use != nil {
+		v.w, v.h = r.length(use, "width", us, axisX, v.w), r.length(use, "height", us, axisY, v.h)
+	}
+	return v
+}
+
+// enterViewport makes v the viewport percentages resolve against, and
+// returns the transform of its viewBox and the function that restores the
+// outer viewport. It reports false, changing nothing, for a viewport that
+// shows nothing: a zero width or height disables rendering (SVG 1.1, 7.9).
+func (r *renderer) enterViewport(v viewport) (typeset.Matrix, func(), bool) {
+	if !numeric.Positive(v.w) || !numeric.Positive(v.h) {
+		return identity, nil, false
+	}
+	m, vw, vh := identity, v.w, v.h
+	if vb := parseViewBox(attrOf(v.n, "viewBox")); vb.ok {
+		var ok bool
+		if m, ok = viewBoxTransform(vb, parseAspect(attrOf(v.n, "preserveAspectRatio")), v.w, v.h); !ok {
+			return identity, nil, false
+		}
+		vw, vh = vb.w, vb.h
+	}
+	ovw, ovh := r.vw, r.vh
+	r.vw, r.vh = vw, vh
+	return m, func() { r.vw, r.vh = ovw, ovh }, true
+}
+
+// viewport draws v, its content clipped to it unless overflow is visible.
+func (r *renderer) viewport(v viewport, s sink) {
+	if !numeric.Positive(v.w) || !numeric.Positive(v.h) {
 		return
 	}
-	cs := st
-	if vbOf != n {
-		cs = r.computeStyle(vbOf, st)
-		if !cs.displayed {
-			return
-		}
-	}
 	var clip *typeset.Path
-	if !cs.overflowOK {
-		clip = &typeset.Path{Ops: rectOps(x, y, w, h), Fill: &typeset.Fill{}}
+	if !v.st.overflowOK {
+		clip = &typeset.Path{Ops: rectOps(v.x, v.y, v.w, v.h), Fill: &typeset.Fill{}}
 	}
-	inner, done := r.openClip(s, n, st, clip)
-	inner = inner.with(translate(x, y))
-	ovw, ovh := r.vw, r.vh
-	if vb := parseViewBox(attrOf(vbOf, "viewBox")); vb.ok {
-		m, ok := viewBoxTransform(vb, parseAspect(attrOf(vbOf, "preserveAspectRatio")), w, h)
-		if !ok {
-			done()
-			return
-		}
-		inner = inner.with(m)
-		r.vw, r.vh = vb.w, vb.h
-	} else {
-		r.vw, r.vh = w, h
+	inner, done := r.openClip(s, v.n, v.st, clip)
+	defer done()
+	m, leave, ok := r.enterViewport(v)
+	if !ok {
+		return
 	}
-	r.children(vbOf, cs, inner)
-	r.vw, r.vh = ovw, ovh
-	done()
+	defer leave()
+	r.children(v.n, v.st, inner.with(translate(v.x, v.y)).with(m))
 }
 
 // openClip opens the group of an element that clips to a viewport, with
@@ -731,62 +750,23 @@ func (r *renderer) use(n *html.Node, st *style, s sink) {
 	y := r.length(n, "y", st, axisY, 0)
 	inner, done := r.open(s, n, st, nil)
 	defer done()
-	if target.Data == "symbol" || target.Data == "svg" {
+	inner = inner.with(translate(x, y))
+	switch target.Data {
+	case "symbol", "svg":
 		if !r.enter() {
 			return
 		}
 		defer r.leave()
-	}
-	switch target.Data {
-	case "symbol":
 		ts := r.computeStyle(target, st)
 		if !ts.displayed {
 			return
 		}
-		w := r.length(n, "width", st, axisX, r.vw)
-		h := r.length(n, "height", st, axisY, r.vh)
-		// A symbol's own transform is ignored: SVG 1.1, 5.5 gives it
-		// none, and resvg and the SVG 1.1 test suite follow it.
-		inner = inner.with(translate(x, y))
-		r.symbol(target, ts, inner, w, h)
-	case "svg":
-		w := r.length(n, "width", st, axisX, r.length(target, "width", st, axisX, r.vw))
-		h := r.length(n, "height", st, axisY, r.length(target, "height", st, axisY, r.vh))
-		inner = inner.with(translate(x, y))
-		ts := r.computeStyle(target, st)
-		if !ts.displayed {
-			return
-		}
-		r.viewport(target, ts, inner, r.length(target, "x", ts, axisX, 0), r.length(target, "y", ts, axisY, 0), w, h, target)
+		// The element's own transform is ignored: SVG 1.1, 5.5 gives a
+		// symbol none, and resvg and the SVG 1.1 test suite follow it.
+		r.viewport(r.viewportOf(target, ts, n, st), inner)
 	default:
-		r.element(target, st, inner.with(translate(x, y)))
+		r.element(target, st, inner)
 	}
-}
-
-// symbol draws the content of a symbol a use instantiates, styled st, in
-// a viewport of w by h (SVG 1.1, 5.5).
-func (r *renderer) symbol(sym *html.Node, st *style, s sink, w, h float64) {
-	if !numeric.Positive(w) || !numeric.Positive(h) {
-		return
-	}
-	var clip *typeset.Path
-	if !st.overflowOK {
-		clip = &typeset.Path{Ops: rectOps(0, 0, w, h), Fill: &typeset.Fill{}}
-	}
-	inner, done := r.openClip(s, sym, st, clip)
-	ovw, ovh := r.vw, r.vh
-	if vb := parseViewBox(attrOf(sym, "viewBox")); vb.ok {
-		m, ok := viewBoxTransform(vb, parseAspect(attrOf(sym, "preserveAspectRatio")), w, h)
-		if !ok {
-			done()
-			return
-		}
-		inner = inner.with(m)
-		r.vw, r.vh = vb.w, vb.h
-	}
-	r.children(sym, st, inner)
-	r.vw, r.vh = ovw, ovh
-	done()
 }
 
 // isAncestor reports whether a is n or one of its ancestors: a use inside
