@@ -49,6 +49,10 @@ func (r *reader) diagram(c *shapeCtx, data *ooxml.Element, s *slides.Shape) (*sl
 			}
 		}
 	}
+	if parts.data == "" {
+		r.warn(warn.ContentUnsupported, warn.Omitted, "a SmartArt diagram without its data is left out")
+		return nil, nil
+	}
 	dataRoot, err := r.diagramPart(parts.data)
 	if err != nil {
 		return nil, err
