@@ -291,12 +291,7 @@ func formatPicture(t time.Time, picture string, names *pictureNames) string {
 	}
 	for i := 0; i < len(picture); {
 		c := picture[i]
-		n := 1
-		for i+n < len(picture) && picture[i+n] == c {
-			n++
-		}
-		switch c {
-		case '\'':
+		if c == '\'' {
 			j := strings.IndexByte(picture[i+1:], '\'')
 			if j < 0 {
 				b.WriteString(picture[i+1:])
@@ -305,6 +300,12 @@ func formatPicture(t time.Time, picture string, names *pictureNames) string {
 			b.WriteString(picture[i+1 : i+1+j])
 			i += j + 2
 			continue
+		}
+		n := 1
+		for i+n < len(picture) && picture[i+n] == c {
+			n++
+		}
+		switch c {
 		case 'd':
 			switch {
 			case n >= 4 && names != nil:
