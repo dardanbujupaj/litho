@@ -38,7 +38,7 @@ func FuzzBitsAt(f *testing.F) {
 			return
 		}
 
-		got := bitsAt(data, i, bps)
+		got := bitsAt(data, int64(i), bps)
 		if bps < 64 && got > uint64(1)<<uint(bps)-1 {
 			t.Fatalf("bitsAt returned %#x, wider than %d bits", got, bps)
 		}

@@ -1,6 +1,11 @@
 package function
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
+)
 
 // Sentinel errors for PDF function evaluation.
 var (
@@ -18,8 +23,12 @@ var (
 	ErrInputCount = errors.New("function: wrong number of inputs")
 
 	// ErrStitchTooLarge indicates a type 3 function whose subfunctions nest
-	// deeper, or number more, than the anti-DoS bounds of [New] allow.
+	// deeper than the anti-DoS bound of [New] allows.
 	ErrStitchTooLarge = errors.New("function: stitching function too large")
+
+	// ErrTooLarge indicates a function that takes more memory or work than the
+	// stream budget admits. It wraps [limits.ErrStreamTooLarge].
+	ErrTooLarge = fmt.Errorf("function: too large: %w", limits.ErrStreamTooLarge)
 
 	// ErrStitchCycle indicates a type 3 function that names itself, directly
 	// or through its subfunctions, so it describes no finite function.

@@ -210,30 +210,18 @@ func TestStitchingFunctionShapes(t *testing.T) {
 
 // TestMalformedStitchingFunctionsAreRefused pins every refusal of a type 3
 // function. Each entry it reads comes from the file, so a missing, short or
-// inconsistent one is reported rather than defaulted, and a self-reference or
-// an exponential fan-out ends at a named bound rather than in a stack
-// overflow or a blow-up.
+// inconsistent one is reported rather than defaulted, and a self-reference
+// ends at a named error rather than in a stack overflow.
 func TestMalformedStitchingFunctionsAreRefused(t *testing.T) {
 	t.Parallel()
 
-	// fanOut builds a stitch of 40 slots naming object next, the shape that
-	// grows as 40^depth while its bytes stay a few hundred.
-	fanOut := func(next int) string {
-		refs := strings.Repeat(fmt.Sprintf("%d 0 R ", next), 40)
-		bounds := make([]string, 39)
-		for i := range bounds {
-			bounds[i] = fmt.Sprintf("%.3f", float64(i+1)/40)
-		}
-		return fmt.Sprintf("<< /FunctionType 3 /Domain [0 1] /Functions [%s] /Bounds [%s] /Encode [%s] >>",
-			refs, strings.Join(bounds, " "), strings.Repeat("0 1 ", 40))
-	}
-
-	// chain builds n stitches, each naming the next, ending at a type 2.
-	chain := func(n int) []string {
+	// chain builds n stitches from object first on, each naming the next,
+	// ending at a type 2.
+	chain := func(first, n int) []string {
 		var objs []string
 		for i := range n {
 			objs = append(objs, fmt.Sprintf(
-				"<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", 4+i))
+				"<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", first+1+i))
 		}
 		return append(objs, redGreen)
 	}
@@ -268,8 +256,11 @@ func TestMalformedStitchingFunctionsAreRefused(t *testing.T) {
 			"<< /FunctionType 3 /Domain [0 1] /Functions [4 0 R] /Bounds [] /Encode [0 1] >>",
 			"<< /FunctionType 3 /Domain [0 1] /Functions [3 0 R] /Bounds [] /Encode [0 1] >>",
 		}, ErrStitchCycle},
-		{"nested past maxStitchDepth", chain(maxStitchDepth + 1), ErrStitchTooLarge},
-		{"a fan-out past maxStitchFunctions", []string{fanOut(4), fanOut(5), redGreen}, ErrStitchTooLarge},
+		{"nested past maxStitchDepth", chain(3, maxStitchDepth+1), ErrStitchTooLarge},
+		{"nested past maxStitchDepth through a part met before", append([]string{
+			"<< /FunctionType 3 /Domain [0 1] /Functions [5 0 R 4 0 R] /Bounds [0.5] /Encode [0 1 0 1] >>",
+			"<< /FunctionType 3 /Domain [0 1] /Functions [5 0 R] /Bounds [] /Encode [0 1] >>",
+		}, chain(5, maxStitchDepth-1)...), ErrStitchTooLarge},
 	} {
 		ctx, doc := funcPDF(t, append(append([]string(nil), stitchHead...), tc.parts...))
 		_, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3})
@@ -279,10 +270,9 @@ func TestMalformedStitchingFunctionsAreRefused(t *testing.T) {
 	}
 }
 
-// TestStitchingFunctionAtTheBounds pins that the bounds are inclusive: a
-// chain exactly maxStitchDepth deep and a fan-out of exactly
-// maxStitchFunctions compiled functions both compile.
-func TestStitchingFunctionAtTheBounds(t *testing.T) {
+// TestStitchingFunctionAtTheBound pins that the depth bound is inclusive: a
+// chain exactly maxStitchDepth deep compiles.
+func TestStitchingFunctionAtTheBound(t *testing.T) {
 	t.Parallel()
 
 	var objs []string
@@ -300,18 +290,43 @@ func TestStitchingFunctionAtTheBounds(t *testing.T) {
 		x    float64
 		want []float64
 	}{{0.5, []float64{0.5, 0.5, 0}}})
+}
 
-	// One stitch of maxStitchFunctions-1 slots plus itself is exactly the
-	// budget.
-	k := maxStitchFunctions - 1
+// wideStitch returns a stitch of k slots over /Domain [0 1], each naming object
+// next.
+func wideStitch(k, next int) string {
 	bounds := make([]string, k-1)
 	for i := range bounds {
 		bounds[i] = fmt.Sprintf("%.6f", float64(i+1)/float64(k))
 	}
-	wide := fmt.Sprintf("<< /FunctionType 3 /Domain [0 1] /Functions [%s] /Bounds [%s] /Encode [%s] >>",
-		strings.Repeat("4 0 R ", k), strings.Join(bounds, " "), strings.Repeat("0 1 ", k))
-	ctx, doc = funcPDF(t, append(append([]string(nil), stitchHead...), wide, redGreen))
-	if _, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3}); err != nil {
-		t.Fatalf("a %d-slot stitch: New: %v", k, err)
+	return fmt.Sprintf("<< /FunctionType 3 /Domain [0 1] /Functions [%s] /Bounds [%s] /Encode [%s] >>",
+		strings.Repeat(fmt.Sprintf("%d 0 R ", next), k), strings.Join(bounds, " "), strings.Repeat("0 1 ", k))
+}
+
+// TestStitchingFunctionOfManyParts pins that a stitch of any count of
+// subfunctions compiles, and that one whose slots name the same stitches at
+// every level, 40^7 functions as a tree, costs its objects.
+func TestStitchingFunctionOfManyParts(t *testing.T) {
+	t.Parallel()
+	fanOut := []string{}
+	for i := range maxStitchDepth - 1 {
+		fanOut = append(fanOut, wideStitch(40, 4+i))
+	}
+	for name, objs := range map[string][]string{
+		"5000 parts": {wideStitch(5000, 4), redGreen},
+		"a fan-out":  append(fanOut, redGreen),
+	} {
+		ctx, doc := funcPDF(t, append(append([]string(nil), stitchHead...), objs...))
+		f, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3})
+		if err != nil {
+			t.Fatalf("%s: New: %v", name, err)
+		}
+		evalAll(t, f, []struct {
+			x    float64
+			want []float64
+		}{{1, []float64{0, 1, 0}}})
+		if size := f.Size(); size > 1<<20 {
+			t.Errorf("%s: Size = %d", name, size)
+		}
 	}
 }

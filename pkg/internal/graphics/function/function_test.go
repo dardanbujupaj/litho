@@ -12,6 +12,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/postscript"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // funcPDF builds a one-page document whose objects are objs, and returns a
@@ -19,7 +21,7 @@ import (
 //
 // A function reaches its sample stream by indirect reference in every real
 // file, so the tests exercise resolution rather than hand-built objects.
-func funcPDF(t *testing.T, objs []string) (context.Context, *document.Document) {
+func funcPDF(t *testing.T, objs []string, opts ...document.Option) (context.Context, *document.Document) {
 	t.Helper()
 
 	var buf bytes.Buffer
@@ -38,7 +40,7 @@ func funcPDF(t *testing.T, objs []string) (context.Context, *document.Document) 
 
 	data := buf.Bytes()
 	ctx := context.Background()
-	doc, err := document.NewDocument(ctx, bytes.NewReader(data), int64(len(data)), nil)
+	doc, err := document.NewDocument(ctx, bytes.NewReader(data), int64(len(data)), nil, opts...)
 	if err != nil {
 		t.Fatalf("NewDocument: %v", err)
 	}
@@ -343,8 +345,79 @@ func TestBitsAt(t *testing.T) {
 		{2, 2, 0b00},
 		{2, 3, 0b10},
 	} {
-		if got := bitsAt(data, tc.i, tc.bps); got != tc.want {
+		if got := bitsAt(data, int64(tc.i), tc.bps); got != tc.want {
 			t.Errorf("bitsAt(%d bits, index %d) = %#x, want %#x", tc.bps, tc.i, got, tc.want)
+		}
+	}
+}
+
+// sampledPDF returns a document whose object 3 is a type 0 function of entries
+// over samples.
+func sampledPDF(entries string, samples []byte) []string {
+	return append(append([]string(nil), stitchHead...),
+		fmt.Sprintf("<< /FunctionType 0 %s /Length %d >>\nstream\n%s\nendstream", entries, len(samples), samples))
+}
+
+// TestSampledFunctionOfAnySize pins that a grid of more points than are decoded
+// at once evaluates, to the same values as one decoded: a table of four
+// inputs, as the tint transform of a CMYK space takes.
+func TestSampledFunctionOfAnySize(t *testing.T) {
+	t.Parallel()
+	const side = 47 // 47^4 points, past maxDecodedSamples
+	samples := make([]byte, side*side*side*side)
+	for i := range samples {
+		samples[i] = byte(i*7 ^ i>>9)
+	}
+	ctx, doc := funcPDF(t, sampledPDF(fmt.Sprintf("/Domain [0 1 0 1 0 1 0 1] /Range [0 1] /Size [%d %d %d %d] /BitsPerSample 8", side, side, side, side), samples))
+	f, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if f.samples != nil {
+		t.Fatal("the table was decoded")
+	}
+	at := [][]float64{{0, 0, 0, 0}, {1, 1, 1, 1}, {0.1, 0.72, 0.33, 0.95}}
+	packed := make([][]float64, len(at))
+	for i, in := range at {
+		if packed[i], err = f.Eval(in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.samples = make([]float64, len(samples))
+	for i, v := range samples {
+		f.samples[i] = float64(v) / 255
+	}
+	for i, in := range at {
+		if out, err := f.Eval(in); err != nil || out[0] != packed[i][0] {
+			t.Errorf("f(%v) = %v packed, %v decoded, %v", in, packed[i], out, err)
+		}
+	}
+}
+
+// TestSampledFunctionPastItsBudgetIsRefused pins the two bounds the stream
+// budget puts on a sampled function: the samples of a call together, and the
+// points one evaluation reads.
+func TestSampledFunctionPastItsBudgetIsRefused(t *testing.T) {
+	t.Parallel()
+	const inputs = 21
+	wide := sampledPDF("/Domain ["+strings.Repeat("0 1 ", inputs)+"] /Range [0 1] /Size ["+strings.Repeat("2 ", inputs)+"] /BitsPerSample 1", make([]byte, 1<<inputs/8))
+	ctx, doc := funcPDF(t, wide)
+	reading, end := limits.Whole(ctx)
+	_, err := New(reading, doc, ast.PdfIndirectRef{ObjectNum: 3})
+	end(&err)
+	if !errors.Is(err, ErrTooLarge) || limits.Field(err) != "MaxStreamBytes" || reading.Err() == nil {
+		t.Errorf("a grid of %d inputs: %v, want an error naming MaxStreamBytes that ends the reading", inputs, err)
+	}
+	ctx, doc = funcPDF(t, wide, document.WithLimits(models.Limits{MaxStreamBytes: 2 * limits.DefaultMaxStreamBytes}))
+	if _, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3}); err != nil {
+		t.Errorf("with the limit raised: %v", err)
+	}
+	table := sampledPDF("/Domain [0 1] /Range [0 1 0 1 0 1] /Size [20] /BitsPerSample 8", make([]byte, 60))[2]
+	two := append(append([]string(nil), stitchHead...), "<< /FunctionType 3 /Domain [0 1] /Functions [4 0 R 5 0 R] /Bounds [0.5] /Encode [0 1 0 1] >>", table, table)
+	for limit, want := range map[int64]error{100: ErrTooLarge, 120: nil} {
+		ctx, doc := funcPDF(t, two, document.WithLimits(models.Limits{MaxStreamBytes: limit}))
+		if _, err := New(ctx, doc, ast.PdfIndirectRef{ObjectNum: 3}); !errors.Is(err, want) {
+			t.Errorf("120 bytes of samples under %d: %v, want %v", limit, err, want)
 		}
 	}
 }
