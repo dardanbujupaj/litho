@@ -141,6 +141,13 @@ type section struct {
 	// buddhist counts the years of the Thai Buddhist calendar under excel
 	// ([excelBuddhist]).
 	buddhist bool
+	// What the tokens decide of every value ([Format.prepare]): how many
+	// "_x" blanks and percent signs they hold, and the layout of a section
+	// of digit placeholders, of a fraction and of a date.
+	blankCount, percents int
+	num                  mantissa
+	frac                 fractionLayout
+	when                 dateLayout
 }
 
 // decimal returns the decimal separator the section writes.

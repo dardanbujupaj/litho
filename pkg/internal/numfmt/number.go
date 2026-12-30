@@ -1,6 +1,7 @@
 package numfmt
 
 import (
+	"bytes"
 	"math"
 	"strconv"
 	"strings"
@@ -39,11 +40,13 @@ type mantissa struct {
 	percent int
 	// intHash reports a '#' among the integer placeholders.
 	intHash bool
+	// expDigits counts the placeholders of the exponent.
+	expDigits int
 }
 
 // maxPowerOfTen bounds the powers of ten a scientific mantissa is divided
 // by: 10^±307 are normal float64 values. Not a DoS guard: past it the
-// decimal point moves instead ([formatShifted]).
+// decimal point moves instead ([appendFloat]).
 const maxPowerOfTen = 307
 
 // analyse returns the layout of the number section's tokens.
@@ -75,12 +78,14 @@ func (s *section) analyse() mantissa {
 			}
 		case t.kind == tDigit && i > m.dot && i < m.exp:
 			m.decDigits++
+		case t.kind == tDigit && i > m.exp:
+			m.expDigits++
 		case t.kind == tPercent:
 			m.percent++
 		}
 	}
 	// The outermost placeholders decide every comma's role, found once: a
-	// scan per comma costs the square of the code's length at each value.
+	// scan per comma costs the square of the code's length.
 	first, last, lastInt := m.exp, -1, -1
 	for i := 0; i < m.exp; i++ {
 		if s.toks[i].kind == tDigit {
@@ -124,58 +129,55 @@ func (s *section) analyse() mantissa {
 func (s *section) fixed(x float64, first bool) Result {
 	neg := x < 0 && first
 	x = math.Abs(x)
-	m := s.analyse()
+	m := &s.num
+	scientific := m.exp < len(s.toks)
 	x, shift := scaled(x, m.percent, m.scale)
-	if m.exp == len(s.toks) || s.excel {
-		x = significant15(x)
+	var numBuf [maxNumberBytes]byte
+	num, e := numBuf[:0], 0
+	switch {
+	case scientific && x != 0:
+		if s.excel {
+			x = significant15(x)
+		}
+		num, e = m.appendMantissa(num, x, shift)
+	case x == 0:
+		num = appendFloat(num, 0, 0, fmtF, m.decDigits, false)
+	default:
+		var buf [maxDigits]byte
+		v, digits, pexp := significantParts(buf[:0], x)
+		num = appendDecimal(num, digits, pexp+shift, v < 0x1p53, fmtF, m.decDigits, false)
 	}
-	var str string
-	e := 0
-	if m.exp < len(s.toks) && x != 0 {
-		str, e = m.scientific(x, shift)
-	} else {
-		str = formatShifted(x, shift, fmtF, m.decDigits, false)
-	}
-	ip, dp, _ := strings.Cut(str, ".")
-	ip = strings.TrimLeft(ip, "0")
-	if s.excel && m.exp < len(s.toks) && x == 0 {
+	ip, dp, _ := bytes.Cut(num, []byte("."))
+	ip = bytes.TrimLeft(ip, "0")
+	if s.excel && scientific && x == 0 {
 		// Excel shows a zero in scientific notation with a 0 at every
 		// integer placeholder, a "#" as well.
-		ip = strings.Repeat("0", m.intDigits)
+		ip = appendZeros(nil, m.intDigits)
 	}
-	if neg && strings.Trim(ip+dp, "0") == "" {
-		neg = false
-	}
-	var b strings.Builder
+	var buf [maxNumberBytes]byte
+	b := buf[:0]
 	r := Result{Numeric: true}
-	if neg {
-		b.WriteByte('-')
+	if neg && len(bytes.TrimLeft(ip, "0"))+len(bytes.TrimLeft(dp, "0")) > 0 {
+		b = append(b, '-')
 	}
 	// Without a decimal point, the integer part ends at the exponent.
-	s.writeInt(&b, &r, ip, 0, min(m.dot, m.exp), m.role, m.group)
+	b = s.appendInt(b, &r, ip, 0, min(m.dot, m.exp), m.role, m.group)
 	if m.dot < len(s.toks) {
-		s.writeDecimals(&b, &r, dp, m)
+		b = s.appendDecimals(b, &r, dp)
 	}
-	if m.exp < len(s.toks) {
-		t := s.toks[m.exp]
-		b.WriteByte('E')
+	if scientific {
+		b = append(b, 'E')
 		if e < 0 {
-			b.WriteByte('-')
-		} else if t.text == "+" {
-			b.WriteByte('+')
+			b = append(b, '-')
+		} else if s.toks[m.exp].text == "+" {
+			b = append(b, '+')
 		}
-		nd := 0
-		for i := m.exp + 1; i < len(s.toks); i++ {
-			if s.toks[i].kind == tDigit {
-				nd++
-			}
-		}
-		writePadded(&b, int64(absInt(e)), nd)
-		for i := m.exp + 1; i < len(s.toks); i++ {
-			s.writeOther(&b, &r, s.toks[i])
+		b = appendPadded(b, int64(absInt(e)), m.expDigits)
+		for _, t := range s.toks[m.exp+1:] {
+			b = s.appendOther(b, &r, t)
 		}
 	}
-	r.Text = b.String()
+	r.Text = string(b)
 	return r
 }
 
@@ -204,11 +206,11 @@ func scaled(x float64, percent, commas int) (float64, int) {
 // minNormal is the least float64 that holds all its digits.
 const minNormal = 0x1p-1022
 
-// scientific returns the mantissa of x times 10^shift, x positive and finite,
-// with the decimals of the layout, and its exponent: a multiple of the
-// integer placeholders where one is a "#" (engineering notation), else the
-// one that fills them.
-func (m *mantissa) scientific(x float64, shift int) (string, int) {
+// appendMantissa appends the mantissa of x times 10^shift in scientific
+// notation, x positive and finite, with the decimals of the layout, and
+// returns its exponent: a multiple of the integer placeholders where one is
+// a "#" (engineering notation), else the one that fills them. b is empty.
+func (m *mantissa) appendMantissa(b []byte, x float64, shift int) ([]byte, int) {
 	// width is the most digits before the point, step what the exponent
 	// moves by.
 	width, step := max(m.intDigits, 1), 1
@@ -223,38 +225,36 @@ func (m *mantissa) scientific(x float64, shift int) (string, int) {
 		if roundTo(x/detmath.Pow(10, float64(e)), m.decDigits) >= detmath.Pow(10, float64(width)) {
 			e += step
 		}
-		return formatFloat(x/detmath.Pow(10, float64(e)), fmtF, m.decDigits, false), e
+		return appendFloat(b, x/detmath.Pow(10, float64(e)), 0, fmtF, m.decDigits, false), e
 	}
-	str := formatShifted(x, shift-e, fmtF, m.decDigits, false)
-	if ip, _, _ := strings.Cut(str, "."); len(ip) > width {
+	num := appendFloat(b, x, shift-e, fmtF, m.decDigits, false)
+	if ip, _, _ := bytes.Cut(num, []byte(".")); len(ip) > width {
 		// The decimals rounded the mantissa up to one more digit.
 		e += step
-		str = formatShifted(x, shift-e, fmtF, m.decDigits, false)
+		num = appendFloat(b, x, shift-e, fmtF, m.decDigits, false)
 	}
-	return str, e
+	return num, e
 }
 
-// writePadded writes v, padded with zeros to n digits.
-func writePadded(b *strings.Builder, v int64, n int) {
-	str := strconv.FormatInt(v, 10)
-	for range n - len(str) {
-		b.WriteByte('0')
-	}
-	b.WriteString(str)
+// appendPadded appends v, padded with zeros to n digits.
+func appendPadded(b []byte, v int64, n int) []byte {
+	var buf [20]byte // the digits and the sign of an int64
+	digits := strconv.AppendInt(buf[:0], v, 10)
+	return append(appendZeros(b, n-len(digits)), digits...)
 }
 
-// writeInt writes the tokens [from, to) of the section, the integer
+// appendInt appends the tokens [from, to) of the section, the integer
 // part, with the digits ip spread over the placeholders from the right,
 // the excess with the first, grouped by three when group is set.
-func (s *section) writeInt(b *strings.Builder, r *Result, ip string, from, to int, role []uint8, group bool) {
+func (s *section) appendInt(b []byte, r *Result, ip []byte, from, to int, role []uint8, group bool) []byte {
 	n := 0
-	for i := from; i < to; i++ {
-		if s.toks[i].kind == tDigit {
+	for _, t := range s.toks[from:to] {
+		if t.kind == tDigit {
 			n++
 		}
 	}
-	var out strings.Builder
-	k := 0
+	// run is where the digits after the last literal start in b.
+	run, k := len(b), 0
 	for i := from; i < to; i++ {
 		t := s.toks[i]
 		switch {
@@ -264,31 +264,32 @@ func (s *section) writeInt(b *strings.Builder, r *Result, ip string, from, to in
 			pos := len(ip) - (n - k)
 			switch {
 			case k == 0 && pos >= 0:
-				out.WriteString(ip[:pos+1])
+				b = append(b, ip[:pos+1]...)
 			case pos >= 0:
-				out.WriteByte(ip[pos])
+				b = append(b, ip[pos])
 			case t.text == "0":
-				out.WriteByte('0')
+				b = append(b, '0')
 			case t.text == "?":
-				out.WriteString(figureSpace)
+				b = append(b, figureSpace...)
 			}
 			k++
 		case t.kind == tComma && role != nil && role[i] != 0:
 		default:
-			if out.Len() > 0 {
-				s.writeGrouped(b, out.String(), group)
-				out.Reset()
+			if group {
+				b = s.groupDigits(b, run)
 			}
-			s.writeOther(b, r, t)
+			b = s.appendOther(b, r, t)
+			run = len(b)
 		}
 	}
-	if out.Len() > 0 {
-		s.writeGrouped(b, out.String(), group)
+	if group {
+		b = s.groupDigits(b, run)
 	}
+	return b
 }
 
-// writeGrouped writes the digits run d, with the thousands separator
-// between each group of three digits from the right when group is set, or
+// groupDigits writes the thousands separator into the digits that end b
+// from the byte from on: between each group of three from the right, or
 // in a locale that groups by three then two, between the first group of
 // three and each group of two after it (LibreOffice's digit grouping,
 // utl::DigitGroupingIterator). Excel groups by three in every locale.
@@ -297,33 +298,35 @@ func (s *section) writeInt(b *strings.Builder, r *Result, ip string, from, to in
 //
 //   - litho/xlsx: intl_scripts prints 1234567.89 in
 //     [$-4000439]#,##,##0.00, a hi-IN section, as १,२३४,५६७.८९.
-func (s *section) writeGrouped(b *strings.Builder, d string, group bool) {
-	if !group {
-		b.WriteString(d)
-		return
-	}
-	sep := s.group()
-	indian := s.loc != nil && s.loc.indian && !s.excel
+func (s *section) groupDigits(b []byte, from int) []byte {
 	digits := 0
-	for _, c := range d {
-		if c >= '0' && c <= '9' {
+	for _, c := range b[from:] {
+		if isASCIIDigit(rune(c)) {
 			digits++
 		}
 	}
-	seen := 0
-	for _, c := range d {
-		if c >= '0' && c <= '9' {
-			rest := digits - seen
-			if seen > 0 && (!indian && rest%3 == 0 || indian && rest >= 3 && (rest-3)%2 == 0) {
-				b.WriteString(sep)
-			}
-			seen++
-		}
-		b.WriteRune(c)
+	if digits <= 3 {
+		return b
 	}
+	sep := s.group()
+	indian := s.loc != nil && s.loc.indian && !s.excel
+	var buf [maxNumberBytes]byte
+	run := append(buf[:0], b[from:]...)
+	b = b[:from]
+	rest := digits
+	for _, c := range run {
+		if isASCIIDigit(rune(c)) {
+			if rest < digits && (!indian && rest%3 == 0 || indian && rest >= 3 && (rest-3)%2 == 0) {
+				b = append(b, sep...)
+			}
+			rest--
+		}
+		b = append(b, c)
+	}
+	return b
 }
 
-// writeDecimals writes the decimal point and the tokens after it up to
+// appendDecimals appends the decimal point and the tokens after it up to
 // the exponent, the decimal digits dp over the placeholders: trailing
 // zeros of '#' placeholders dropped, of '?' ones shown as figure spaces.
 // The point is dropped too when no decimal shows (LibreOffice writes 3
@@ -334,79 +337,68 @@ func (s *section) writeGrouped(b *strings.Builder, d string, group bool) {
 //
 //   - poi/xlsx spreadsheet/52348.xlsx: Excel prints 0 and 1000 in the
 //     format #0.# as "0." and "1000.".
-func (s *section) writeDecimals(b *strings.Builder, r *Result, dp string, m mantissa) {
-	type place struct {
-		tok   int
-		digit byte
-		show  string
-	}
-	var places []place
-	k := 0
-	for i := m.dot + 1; i < m.exp; i++ {
-		if s.toks[i].kind == tDigit {
-			d := byte('0')
-			if k < len(dp) {
-				d = dp[k]
-			}
-			places = append(places, place{tok: i, digit: d, show: string(d)})
-			k++
-		}
-	}
-	trailing := true
-	shown := false
-	for j := len(places) - 1; j >= 0; j-- {
-		p := &places[j]
-		ph := s.toks[p.tok].text
-		if trailing && p.digit == '0' && ph != "0" {
-			if ph == "#" {
-				p.show = ""
-			} else {
-				p.show = figureSpace
-				shown = true
-			}
+func (s *section) appendDecimals(b []byte, r *Result, dp []byte) []byte {
+	m := &s.num
+	// The decimals from kept on are zeros no "0" holds.
+	kept, shown := m.decDigits, false
+	for i := m.exp - 1; i > m.dot; i-- {
+		t := s.toks[i]
+		if t.kind != tDigit {
 			continue
 		}
-		trailing = false
-		shown = true
+		if t.text == "0" || kept <= len(dp) && dp[kept-1] != '0' {
+			shown = true
+			break
+		}
+		kept--
+		shown = shown || t.text == "?"
 	}
 	if shown || m.decDigits == 0 || s.excel {
-		b.WriteString(s.decimal())
+		b = append(b, s.decimal()...)
 	}
-	pi := 0
+	k := 0
 	for i := m.dot + 1; i < m.exp; i++ {
 		t := s.toks[i]
-		if t.kind == tDigit {
-			b.WriteString(places[pi].show)
-			pi++
-			continue
+		switch {
+		case t.kind == tDigit:
+			switch {
+			case k < kept && k < len(dp):
+				b = append(b, dp[k])
+			case k < kept:
+				b = append(b, '0')
+			case t.text == "?":
+				b = append(b, figureSpace...)
+			}
+			k++
+		case t.kind == tComma && m.role[i] != 0:
+		default:
+			b = s.appendOther(b, r, t)
 		}
-		if t.kind == tComma && m.role[i] != 0 {
-			continue
-		}
-		s.writeOther(b, r, t)
 	}
+	return b
 }
 
-// writeOther writes a token that is not a placeholder.
-func (s *section) writeOther(b *strings.Builder, r *Result, t token) {
+// appendOther appends a token that is not a placeholder.
+func (s *section) appendOther(b []byte, r *Result, t token) []byte {
 	switch t.kind {
 	case tLit:
-		r.writeLit(b, t, s.excel)
+		return s.appendLit(b, r, t)
 	case tPercent:
-		b.WriteByte('%')
+		return append(b, '%')
 	case tComma:
-		b.WriteString(s.group())
+		return append(b, s.group()...)
 	case tFill:
-		r.setFill(t, b.Len())
+		r.setFill(t, len(b))
 	case tSlash:
-		b.WriteByte('/')
+		return append(b, '/')
 	case tDot:
-		b.WriteString(s.decimal())
+		return append(b, s.decimal()...)
 	case tAt:
 	case tGeneral:
-		b.WriteString("General")
+		return append(b, "General"...)
 	case tDigit, tExp, tDate, tAMPM, tAP, tSecFrac:
 	}
+	return b
 }
 
 func floorDiv(a, b int) int {
@@ -424,47 +416,58 @@ func absInt(v int) int {
 	return v
 }
 
-// fraction formats x by a fraction section: an optional integer part,
-// the numerator's placeholders, the bar and the denominator's
-// placeholders or fixed digits.
-func (s *section) fraction(x float64, first bool) Result {
-	neg := x < 0 && first
-	x = math.Abs(x)
-	slash := -1
+// fractionLayout is what a fraction section's tokens say.
+type fractionLayout struct {
+	// The numerator is the run of placeholders [numFrom, slash) right before
+	// the bar, the denominator the placeholders or digits (slash, denTo)
+	// after it.
+	numFrom, slash, denTo int
+	// den is a denominator the code states, 0 for none; else places are the
+	// denominator's placeholders and maxDen the largest they search.
+	den, maxDen int64
+	places      string
+	// rest is the literal text the last digit of den is followed by in its
+	// token.
+	rest string
+	// hasInt reports an integer part before the numerator; blank is how
+	// many spaces stand for the fraction of a whole number.
+	hasInt bool
+	blank  int
+}
+
+// analyseFraction returns the layout of the fraction section's tokens.
+func (s *section) analyseFraction() fractionLayout {
+	l := fractionLayout{slash: -1}
 	for i, t := range s.toks {
 		if t.kind == tSlash {
-			slash = i
+			l.slash = i
 			break
 		}
 	}
-	// The numerator is the run of placeholders right before the bar.
-	numFrom := slash
-	for numFrom > 0 && s.toks[numFrom-1].kind == tDigit {
-		numFrom--
+	l.numFrom = l.slash
+	for l.numFrom > 0 && s.toks[l.numFrom-1].kind == tDigit {
+		l.numFrom--
 	}
-	// The denominator is the run of placeholders or digits after it.
-	denTo := slash + 1
+	l.denTo = l.slash + 1
 	fixedDen := ""
-	denPlaces := ""
-	rest := ""
 scan:
-	for ; denTo < len(s.toks); denTo++ {
-		t := s.toks[denTo]
+	for ; l.denTo < len(s.toks); l.denTo++ {
+		t := s.toks[l.denTo]
 		switch {
-		case t.kind == tDigit && fixedDen != "" && t.text == "0" && denPlaces == "":
+		case t.kind == tDigit && fixedDen != "" && t.text == "0" && l.places == "":
 			// The 0 of 105 is a digit, not a placeholder.
 			fixedDen += t.text
 		case t.kind == tDigit:
-			denPlaces += t.text
-		case t.kind == tLit && t.text != "" && isASCIIDigit(rune(t.text[0])) && denPlaces == "":
+			l.places += t.text
+		case t.kind == tLit && t.text != "" && isASCIIDigit(rune(t.text[0])) && l.places == "":
 			n := 0
 			for n < len(t.text) && isASCIIDigit(rune(t.text[n])) {
 				n++
 			}
 			fixedDen += t.text[:n]
 			if n < len(t.text) {
-				rest = t.text[n:]
-				denTo++
+				l.rest = t.text[n:]
+				l.denTo++
 				break scan
 			}
 		default:
@@ -472,51 +475,66 @@ scan:
 		}
 	}
 	if fixedDen != "" {
-		fixedDen += strings.Map(func(r rune) rune {
-			if r == '0' {
-				return r
-			}
-			return -1
-		}, denPlaces)
-		denPlaces = ""
-	}
-	hasInt := false
-	for i := 0; i < numFrom; i++ {
-		hasInt = hasInt || s.toks[i].kind == tDigit
-	}
-	ip, fr := 0.0, x
-	if hasInt {
-		ip = math.Floor(x)
-		fr = x - ip
-	}
-	var num, den int64
-	// big holds the digits of a numerator past the integers a float holds
-	// exactly, written as the float's: a value of no integer part and no
-	// fraction it can show, which an int64 may not hold.
-	var big string
-	switch {
-	case fixedDen != "":
+		fixedDen += strings.Repeat("0", strings.Count(l.places, "0"))
+		l.places = ""
 		// A denominator of 0, or past an int64, counts as 1.
 		d, err := strconv.ParseInt(fixedDen, 10, 64)
 		if err != nil || d <= 0 {
 			d = 1
 		}
-		den = d
-		if n := math.Floor(float64(fr*float64(d)) + 0.5); n < maxExactInteger {
+		l.den = d
+	}
+	l.maxDen = 1
+	for range min(len(l.places), maxDenominatorDigits) {
+		l.maxDen *= 10
+	}
+	l.maxDen--
+	for _, t := range s.toks[:l.numFrom] {
+		l.hasInt = l.hasInt || t.kind == tDigit
+	}
+	for _, t := range s.toks[l.numFrom:l.denTo] {
+		switch t.kind {
+		case tDigit, tSlash:
+			l.blank++
+		case tLit:
+			l.blank += len(t.text)
+		case tDot, tComma, tPercent, tExp, tDate, tAMPM, tAP, tSecFrac, tAt, tFill, tGeneral:
+		}
+	}
+	return l
+}
+
+// fraction formats x by a fraction section: an optional integer part,
+// the numerator's placeholders, the bar and the denominator's
+// placeholders or fixed digits.
+func (s *section) fraction(x float64, first bool) Result {
+	neg := x < 0 && first
+	x = math.Abs(x)
+	l := &s.frac
+	ip, fr := 0.0, x
+	if l.hasInt {
+		ip = math.Floor(x)
+		fr = x - ip
+	}
+	var num, den int64
+	// big is a numerator past the integers a float holds exactly, written as
+	// the float's digits, 0 for none: a value of no integer part and no
+	// fraction it can show, which an int64 may not hold.
+	big := 0.0
+	switch {
+	case l.den > 0:
+		den = l.den
+		if n := math.Floor(float64(fr*float64(den)) + 0.5); n < maxExactInteger {
 			num = int64(n) // fits int64: under 2^53, checked above
 		} else {
-			num, big = 1, strconv.FormatFloat(n, 'f', 0, 64)
+			num, big = 1, n
 		}
 	case fr >= maxExactInteger:
-		num, den, big = 1, 1, strconv.FormatFloat(fr, 'f', 0, 64)
+		num, den, big = 1, 1, fr
 	default:
-		maxDen := int64(1)
-		for range min(len(denPlaces), maxDenominatorDigits) {
-			maxDen *= 10
-		}
-		num, den = approximate(fr, maxDen-1, s.excel)
+		num, den = approximate(fr, l.maxDen, s.excel)
 	}
-	if hasInt && num == den && den > 0 {
+	if l.hasInt && num == den && den > 0 {
 		ip++
 		num = 0
 	}
@@ -524,64 +542,48 @@ scan:
 		neg = false
 	}
 	r := Result{Numeric: true}
-	var b strings.Builder
+	var buf, numBuf [maxNumberBytes]byte
+	b := buf[:0]
 	if neg {
-		b.WriteByte('-')
+		b = append(b, '-')
 	}
-	ipStr := strconv.FormatFloat(ip, 'f', 0, 64)
-	if ip == 0 {
-		ipStr = ""
-		if num == 0 {
-			ipStr = "0"
+	if l.hasInt {
+		digits := numBuf[:0]
+		if ip != 0 || num == 0 {
+			digits = strconv.AppendFloat(digits, ip, 'f', 0, 64)
 		}
+		b = s.appendInt(b, &r, digits, 0, l.numFrom, nil, false)
 	}
-	if hasInt {
-		s.writeInt(&b, &r, ipStr, 0, numFrom, nil, false)
-	}
-	if hasInt && num == 0 {
+	if l.hasInt && num == 0 {
 		// A whole number leaves the fraction blank.
-		width := 0
-		for i := numFrom; i < denTo; i++ {
-			switch s.toks[i].kind {
-			case tDigit, tSlash:
-				width++
-			case tLit:
-				width += len(s.toks[i].text)
-			case tDot, tComma, tPercent, tExp, tDate, tAMPM, tAP, tSecFrac, tAt, tFill, tGeneral:
-			}
+		for range l.blank {
+			b = append(b, ' ')
 		}
-		b.WriteString(strings.Repeat(" ", width))
 	} else {
-		ns := strconv.FormatInt(num, 10)
-		if big != "" {
-			ns = big
+		digits := numBuf[:0]
+		if big != 0 {
+			digits = strconv.AppendFloat(digits, big, 'f', 0, 64)
+		} else {
+			digits = strconv.AppendInt(digits, num, 10)
 		}
-		var nb strings.Builder
-		from := len(r.Blanks)
-		s.writeInt(&nb, &r, ns, numFrom, slash, nil, false)
-		// The numerator's blanks sit after what b already holds.
-		for i := from; i < len(r.Blanks); i++ {
-			r.Blanks[i].Start += b.Len()
-			r.Blanks[i].End += b.Len()
-		}
-		b.WriteString(nb.String())
-		b.WriteByte('/')
-		ds := strconv.FormatInt(den, 10)
-		b.WriteString(ds)
-		for i := len(ds); i < len(denPlaces); i++ {
-			switch denPlaces[i] {
+		b = s.appendInt(b, &r, digits, l.numFrom, l.slash, nil, false)
+		b = append(b, '/')
+		digits = strconv.AppendInt(numBuf[:0], den, 10)
+		b = append(b, digits...)
+		for i := len(digits); i < len(l.places); i++ {
+			switch l.places[i] {
 			case '?':
-				b.WriteString(figureSpace)
+				b = append(b, figureSpace...)
 			case '0':
-				b.WriteByte('0')
+				b = append(b, '0')
 			}
 		}
 	}
-	b.WriteString(rest)
-	for i := denTo; i < len(s.toks); i++ {
-		s.writeOther(&b, &r, s.toks[i])
+	b = append(b, l.rest...)
+	for _, t := range s.toks[l.denTo:] {
+		b = s.appendOther(b, &r, t)
 	}
-	r.Text = b.String()
+	r.Text = string(b)
 	return r
 }
 

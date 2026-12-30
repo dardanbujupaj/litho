@@ -1,6 +1,7 @@
 package numfmt
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"slices"
@@ -92,13 +93,22 @@ func (r Result) Measured() string {
 	return b.String()
 }
 
-// writeLit writes the literal t, recording a "_x" blank under Excel's
-// rules.
-func (r *Result) writeLit(b *strings.Builder, t token, excel bool) {
-	if excel && t.blank != 0 {
-		r.Blanks = append(r.Blanks, Blank{Start: b.Len(), End: b.Len() + len(t.text), Of: t.blank})
+// appendLit appends the literal t.
+func (s *section) appendLit(b []byte, r *Result, t token) []byte {
+	s.addBlank(r, t, len(b))
+	return append(b, t.text...)
+}
+
+// addBlank records the literal t, written at the byte at, when it is a "_x"
+// blank under Excel's rules.
+func (s *section) addBlank(r *Result, t token, at int) {
+	if !s.excel || t.blank == 0 {
+		return
 	}
-	b.WriteString(t.text)
+	if r.Blanks == nil {
+		r.Blanks = make([]Blank, 0, s.blankCount)
+	}
+	r.Blanks = append(r.Blanks, Blank{Start: at, End: at + len(t.text), Of: t.blank})
 }
 
 // Format is a parsed number format code. A Format is immutable and safe
@@ -122,7 +132,7 @@ type Format struct {
 }
 
 // General is the General format.
-var General = &Format{sections: []*section{{kind: secGeneral, toks: []token{{kind: tGeneral}}}}, standard: true}
+var General = (&Format{sections: []*section{{kind: secGeneral, toks: []token{{kind: tGeneral}}}}, standard: true}).prepare()
 
 // Parse reads a format code. "" and "General" (in any case) give
 // [General]. It returns [ErrSyntax] for a code Calc refuses.
@@ -155,7 +165,34 @@ func Parse(code string) (*Format, error) {
 		f.sections[0].toks = []token{{kind: tGeneral}}
 		f.standard = f.sections[0].color == nil && !f.sections[0].explicitCond
 	}
-	return f, nil
+	return f.prepare(), nil
+}
+
+// prepare reads once what the tokens of each section decide of every value,
+// and returns f. It ends each function that sets the tokens of a section or
+// the application it follows, before f is shared.
+func (f *Format) prepare() *Format {
+	for _, s := range f.sections {
+		s.blankCount, s.percents = 0, 0
+		for _, t := range s.toks {
+			if t.blank != 0 {
+				s.blankCount++
+			}
+			if t.kind == tPercent {
+				s.percents++
+			}
+		}
+		switch s.kind {
+		case secNumber:
+			s.num = s.analyse()
+		case secFraction:
+			s.frac = s.analyseFraction()
+		case secDate:
+			s.when = s.analyseDate()
+		case secLiteral, secGeneral, secText:
+		}
+	}
+	return f
 }
 
 // Excel returns f showing values as Excel shows them where Excel and Calc
@@ -207,7 +244,7 @@ func (f *Format) Excel() *Format {
 		// A number the one condition refuses shows as General.
 		g.sections = slices.Insert(g.sections, 1, &section{kind: secGeneral, toks: []token{{kind: tGeneral}}, excel: true, implied: true})
 	}
-	return &g
+	return g.prepare()
 }
 
 // The system date and time formats Excel for the web prints a section
@@ -510,8 +547,25 @@ func (f *Format) Apply(v Value) Result {
 
 // text formats the text t by the text section s.
 func (s *section) text(t string) Result {
-	var b strings.Builder
 	r := Result{}
+	if s.color != nil {
+		r.Color, r.HasColor = *s.color, true
+	}
+	if len(s.toks) == 1 && (s.toks[0].kind == tAt || s.toks[0].kind == tGeneral) {
+		r.Text = t
+		return r
+	}
+	// A code can write a long text many times: its size is counted first.
+	size := 0
+	for _, tk := range s.toks {
+		if tk.kind == tAt || tk.kind == tGeneral {
+			size += len(t)
+		} else {
+			size += len(tk.text) + 1
+		}
+	}
+	var b strings.Builder
+	b.Grow(max(size, 0)) // a size past int leaves the growth to the writes
 	for _, tk := range s.toks {
 		switch tk.kind {
 		case tAt, tGeneral:
@@ -519,16 +573,14 @@ func (s *section) text(t string) Result {
 		case tFill:
 			r.setFill(tk, b.Len())
 		case tLit:
-			r.writeLit(&b, tk, s.excel)
+			s.addBlank(&r, tk, b.Len())
+			b.WriteString(tk.text)
 		case tPercent:
 			b.WriteByte('%')
 		case tDigit, tDot, tComma, tExp, tSlash, tDate, tAMPM, tAP, tSecFrac:
 		}
 	}
 	r.Text = b.String()
-	if s.color != nil {
-		r.Color, r.HasColor = *s.color, true
-	}
 	return r
 }
 
@@ -602,28 +654,44 @@ func (s *section) general(x float64, first bool) Result {
 	if neg {
 		x = -x
 	}
-	percents := 0
-	for _, t := range s.toks {
-		if t.kind == tPercent {
-			percents++
-		}
+	x, shift := scaled(x, s.percents, 0)
+	var buf [maxNumberBytes]byte
+	g := buf[:0]
+	if neg && first {
+		g = append(g, '-')
 	}
-	x, shift := scaled(x, percents, 0)
-	var g string
+	start := len(g)
 	if s.excel {
-		g = s.dbnumGeneral(raiseExponent(excelNarrow(x, excelGeneralChars), shift))
+		g = appendNarrow(g, x, excelGeneralChars)
 	} else {
-		g = raiseExponent(generalString(x), shift)
+		g = appendGeneral(g, x)
+	}
+	if shift != 0 {
+		g = append(g[:start], raiseExponent(string(g[start:]), shift)...)
+	}
+	if s.excel && s.dbnum != 0 {
+		g = append(g[:start], s.dbnumGeneral(string(g[start:]))...)
 	}
 	if s.loc != nil {
-		g = strings.Replace(g, ".", s.loc.decimal, 1)
+		g = s.loc.localPoint(g)
 	}
-	if neg && first {
-		g = "-" + g
-	}
-	r := s.text(g)
+	r := s.text(string(g))
 	r.Numeric = true
 	return r
+}
+
+// localPoint returns the number g with the locale's decimal separator for its
+// ".".
+func (d *localeData) localPoint(g []byte) []byte {
+	i := bytes.IndexByte(g, '.')
+	if i < 0 {
+		return g
+	}
+	if len(d.decimal) == 1 {
+		g[i] = d.decimal[0]
+		return g
+	}
+	return slices.Replace(g, i, i+1, []byte(d.decimal)...)
 }
 
 // raiseExponent returns g, a positive number in scientific notation when
@@ -641,8 +709,14 @@ func raiseExponent(g string, shift int) string {
 // branch): fixed point for magnitudes in [1e-4, 1e15), scientific beyond,
 // at most 15 significant digits, an integer below 2^53 whole.
 func generalString(x float64) string {
+	var buf [maxNumberBytes]byte
+	return string(appendGeneral(buf[:0], x))
+}
+
+// appendGeneral appends [generalString] of x.
+func appendGeneral(b []byte, x float64) []byte {
 	if x == 0 {
-		return "0"
+		return append(b, '0')
 	}
 	if x > -1 && x < 1 {
 		fix := x < -expLowerBound || expLowerBound < x
@@ -655,11 +729,11 @@ func generalString(x float64) string {
 			}
 		}
 		if fix {
-			return formatFloat(x, fmtF, maxDecimals, true)
+			return appendFloat(b, x, 0, fmtF, maxDecimals, true)
 		}
-		return formatFloat(x, fmtE2, maxDecimals, true)
+		return appendFloat(b, x, 0, fmtE2, maxDecimals, true)
 	}
-	return formatFloat(x, fmtAuto, maxDecimals, true)
+	return appendFloat(b, x, 0, fmtAuto, maxDecimals, true)
 }
 
 // expLowerBound is the magnitude below which Calc prefers scientific

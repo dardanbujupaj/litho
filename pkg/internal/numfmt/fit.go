@@ -1,6 +1,7 @@
 package numfmt
 
 import (
+	"bytes"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -123,7 +124,7 @@ func (f *Format) excelGeneral(r Result, s string, w float64, measure func(string
 
 // maxFitDigits caps the digits a General number is narrowed to. Anti-DoS
 // guard, not spec-mandated: a double carries 17 significant digits, and
-// formatFloat writes at most 15.
+// appendFloat writes at most 15.
 const maxFitDigits = 64
 
 // digitCount returns how many digits of width digit fit in w.
@@ -180,50 +181,62 @@ const excelGeneralChars = 11
 //     columns of 8.43, 14 and 30 characters, where Calc writes 1E-05, and
 //     0.000123456789 as 0.000123457 and 0.00012.
 func excelNarrow(x float64, n int) string {
-	if x == 0 || !numeric.Finite(x) {
-		return generalString(x)
+	var buf [maxNumberBytes]byte
+	s := appendNarrow(buf[:0], math.Abs(x), n)
+	if math.Signbit(x) && len(bytes.Trim(s, "0.")) > 0 {
+		return "-" + string(s)
+	}
+	return string(s)
+}
+
+// appendNarrow appends [excelNarrow] of a, not negative.
+func appendNarrow(b []byte, a float64, n int) []byte {
+	if a == 0 || !numeric.Finite(a) {
+		return appendGeneral(b, a)
 	}
 	// Excel narrows the value rounded to 15 digits ([significant15]),
 	// where Calc narrows the value as it is.
-	x = significant15(x)
-	a := math.Abs(x)
-	var s string
-	switch g := generalString(a); {
-	case len(g) <= n && !strings.ContainsAny(g, "Ee"):
+	a = significant15(a)
+	start := len(b)
+	b = appendGeneral(b, a)
+	if len(b)-start <= n && bytes.IndexByte(b[start:], 'E') < 0 {
 		// A number Calc's standard format writes in fixed point within n
 		// characters is written alike: no digit it keeps rounds away.
-		s = g
-	case a >= 1:
-		s = narrowGeneral(a, n)
-	default:
-		digits, exp := decimalParts(a)
-		need := min(len(digits), 15)
-		// The zeros after the point before the first digit, and the
-		// digits fixed point leaves after them.
-		zeros := -(len(digits) + exp)
-		fixed := min(n-2-zeros, need)
-		sci := narrowScientific(a, n)
-		mant, _, _ := strings.Cut(sci, "E")
-		kept := min(len(mant)-strings.Count(mant, "."), need)
-		if fixed >= 1 && fixed >= kept {
-			s = formatFloat(a, fmtF, n-2, true)
-		} else {
-			s = sci
-		}
+		return b
 	}
-	if math.Signbit(x) && strings.Trim(s, "0.") != "" {
-		s = "-" + s
+	b = b[:start]
+	if a >= 1 {
+		return appendNarrowGeneral(b, a, n)
 	}
-	return s
+	var buf [maxDigits]byte
+	digits, exp := decimalParts(buf[:0], a)
+	need := min(len(digits), 15)
+	// The zeros after the point before the first digit, and the
+	// digits fixed point leaves after them.
+	zeros := -(len(digits) + exp)
+	fixed := min(n-2-zeros, need)
+	b = appendNarrowScientific(b, a, n)
+	mant, _, _ := bytes.Cut(b[start:], []byte("E"))
+	kept := min(len(mant)-bytes.Count(mant, []byte(".")), need)
+	if fixed >= 1 && fixed >= kept {
+		return appendFloat(b[:start], a, 0, fmtF, n-2, true)
+	}
+	return b
 }
 
 // narrowGeneral returns x in the General format in at most n characters
 // where it can (SvNumberformat::GetOutputString with a character count).
 func narrowGeneral(x float64, n int) string {
+	var buf [maxNumberBytes]byte
+	return string(appendNarrowGeneral(buf[:0], x, n))
+}
+
+// appendNarrowGeneral appends [narrowGeneral] of x.
+func appendNarrowGeneral(b []byte, x float64, n int) []byte {
 	a := math.Abs(x)
 	neg := math.Signbit(x)
 	if a < expLowerBound {
-		return narrowScientific(x, n)
+		return appendNarrowScientific(b, x, n)
 	}
 	e := detmath.Log10(a)
 	pre := 1
@@ -231,7 +244,7 @@ func narrowGeneral(x float64, n int) string {
 		pre = int(math.Ceil(e))
 	}
 	if pre > 15 {
-		return narrowScientific(x, n)
+		return appendNarrowScientific(b, x, n)
 	}
 	prec := 0
 	if n >= pre {
@@ -243,19 +256,20 @@ func narrowGeneral(x float64, n int) string {
 	if prec > 0 {
 		prec--
 	}
-	s := formatFloat(x, fmtF, min(prec, 15), true)
-	if s[0] == '-' && strings.Trim(s[1:], "0") == "" {
-		s = s[1:]
+	start := len(b)
+	b = appendFloat(b, x, 0, fmtF, min(prec, 15), true)
+	if s := b[start:]; s[0] == '-' && len(bytes.Trim(s[1:], "0")) == 0 {
+		b = append(b[:start], s[1:]...)
 	}
-	if len(s) > n {
-		return narrowScientific(x, n)
+	if len(b)-start > n {
+		return appendNarrowScientific(b[:start], x, n)
 	}
-	return s
+	return b
 }
 
-// narrowScientific returns x in scientific notation in about n
+// appendNarrowScientific appends x in scientific notation in about n
 // characters (lcl_GetOutputStringScientific).
-func narrowScientific(x float64, n int) string {
+func appendNarrowScientific(b []byte, x float64, n int) []byte {
 	e := detmath.Log10(math.Abs(x))
 	if e < 0 {
 		e = 1 - e
@@ -271,5 +285,5 @@ func narrowScientific(x float64, n int) string {
 	if prec > 0 && math.Signbit(x) {
 		prec--
 	}
-	return formatFloat(x, fmtE2, min(prec, 14), true)
+	return appendFloat(b, x, 0, fmtE2, min(prec, 14), true)
 }

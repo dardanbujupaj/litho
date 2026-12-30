@@ -336,7 +336,7 @@ func (f *Format) WithLocale(loc models.Locale) *Format {
 		}
 		out.sections[i] = &c
 	}
-	return &out
+	return out.prepare()
 }
 
 // LocaleInfo is what a reader of typed text needs of a locale.
