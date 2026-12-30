@@ -4,7 +4,7 @@
 // # Input
 //
 // The source is in the encoding package textfile reads it in: the one of its
-// byte order mark, which is dropped, UTF-8, the Windows code page of
+// byte order mark, which is dropped, UTF-16, UTF-8, the Windows code page of
 // [Options.Locale], or Windows-1252. A byte the encoding does not define reads
 // as U+FFFD, and CR LF and a lone CR read as LF.
 //
@@ -26,7 +26,9 @@
 //     the top margin plus the face's ascent. A paragraph whose lines do not
 //     fit continues on the next page; there is no widow or orphan control.
 //   - A source line longer than [maxParagraphRunes] characters is laid out in
-//     pieces of that length, each starting a new line, and reported.
+//     pieces, and its lines break as those of any other. One whose printed
+//     lines hold over half as many characters each starts a line at each
+//     piece, and is reported.
 //
 // # Tagging
 //
@@ -39,6 +41,7 @@
 //
 // Each character no indexed face covers is reported once, as a
 // [warn.MissingGlyph] warning naming it and the families asked for, a source
-// line laid out in pieces as a [warn.LimitReached] warning, and an encoding
-// nothing in the source names as a [warn.EncodingGuessed] warning.
+// line that starts a line at each of its pieces as a [warn.LimitReached]
+// warning, and an encoding nothing in the source names, or that some of its
+// bytes are not in, as a [warn.EncodingGuessed] warning.
 package plaintext

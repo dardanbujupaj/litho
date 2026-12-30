@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/plaintext"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -476,20 +477,79 @@ func TestConvert_IsDeterministic(t *testing.T) {
 	}
 }
 
-func TestConvert_SplitsAHugeLine(t *testing.T) {
+// TestConvert_BreaksAHugeLineAsAnyOther pins that a source line of many pieces
+// prints full lines alone, each character once, in one paragraph, and that it
+// takes no blank line at the end of its last piece.
+func TestConvert_BreaksAHugeLineAsAnyOther(t *testing.T) {
 	t.Parallel()
-	f := testFonts(t)
-	o := opts()
-	o.MaxPages = 1000
-	doc := convert(t, f, strings.Repeat("A", 1<<16+10), o)
-	n := 0
-	for _, w := range doc.Warnings {
-		if w.Code == warn.LimitReached {
-			n++
+	for name, tc := range map[string]struct {
+		fonts func(testing.TB) *text.Fonts
+		unit  string
+	}{
+		"words":                {testFonts, "WORDS "},
+		"one word":             {testFonts, "A"},
+		"tabs":                 {testFonts, "WO\tRDS "},
+		"proportional":         {propFonts, "Will i be "},
+		"proportional tabs":    {propFonts, "Will i\tbe "},
+		"control characters":   {testFonts, "WO\x01RDS "},
+		"line separators":      {testFonts, "WORDS WORDS WORDS WORDS\u2028"},
+		"tabs and separators":  {testFonts, "WO\tRDS WORDS WORDS\u2028"},
+		"a tab at the wrap":    {testFonts, "WORDS WORDS WORDS\t"},
+		"spaces at the breaks": {testFonts, "WORDS          WORDS"},
+	} {
+		for _, end := range []int{1 << 16, 1<<16 + 1, 3<<16 - 7} {
+			src := strings.Repeat(tc.unit, end/utf8.RuneCountInString(tc.unit)+1)
+			src = string([]rune(src)[:end])
+			o := opts()
+			o.MaxPages = 10_000
+			doc := convert(t, tc.fonts(t), src+"\nlast", o)
+			if len(doc.Warnings) > 0 {
+				t.Errorf("%s: warnings %+v", name, doc.Warnings)
+			}
+			if n := len(paragraphs(t, doc)); n != 2 {
+				t.Errorf("%s, %d characters: %d paragraphs, want 2", name, end, n)
+			}
+			var got strings.Builder
+			var lines []string
+			for _, p := range doc.Pages {
+				lines = append(lines, pageLines(p)...)
+			}
+			for _, line := range lines {
+				got.WriteString(strings.ReplaceAll(line, " ", ""))
+			}
+			want := strings.NewReplacer(" ", "", "\t", "", "\x01", "", "\u2028", "").Replace(src) + "last"
+			if c := doc.Pages[len(doc.Pages)-1].Content; len(c) > 1 {
+				if d := c[len(c)-1].(*typeset.Text).Origin.Y - c[len(c)-2].(*typeset.Text).Origin.Y; math.Abs(d-13.8) > 1e-6 {
+					t.Errorf("%s, %d characters: the next source line lies %v points below, want a line height", name, end, d)
+				}
+			}
+			if got.String() != want {
+				t.Errorf("%s, %d characters: the text changed", name, end)
+			}
+			if name != "words" {
+				continue
+			}
+			for i, line := range lines[:len(lines)-2] {
+				if line != lines[0] {
+					t.Fatalf("%d characters: line %d is %q, want %q as the first", end, i+1, line, lines[0])
+				}
+			}
 		}
 	}
-	if n != 1 {
-		t.Errorf("%d line-split warnings, want 1", n)
+}
+
+// TestConvert_ReportsALineOfPiecesWiderThanAPiece checks that a source line
+// whose printed lines hold a piece whole starts a line at each, and says so.
+func TestConvert_ReportsALineOfPiecesWiderThanAPiece(t *testing.T) {
+	t.Parallel()
+	o := opts()
+	o.PageWidth, o.PageHeight, o.FontSize = 14400, 14400, 0.1
+	doc := convert(t, testFonts(t), strings.Repeat("WORDS ", 1<<16/6)+strings.Repeat("A", 4)+"\nlast", o)
+	if len(doc.Warnings) != 1 || doc.Warnings[0].Code != warn.LimitReached {
+		t.Errorf("warnings %+v, want one of a limit", doc.Warnings)
+	}
+	if n := len(pageLines(doc.Pages[0])); n != 2 {
+		t.Errorf("%d lines, want 2", n)
 	}
 }
 
