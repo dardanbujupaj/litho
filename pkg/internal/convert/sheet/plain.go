@@ -116,7 +116,7 @@ type plainGroup struct {
 
 // plainRegion adds the cells of the region rg, nil for one the layout engine
 // lays out, to the page's plain text, clipped to the region's box of height
-// h, and an element for each.
+// h, and, on a tagged page, an element for each.
 func (b *pageBuilder) plainRegion(rg *region, h float64, cells []*plainCell) {
 	content := make([]typeset.Fragment, len(cells))
 	groups := make([]typeset.Group, len(cells))

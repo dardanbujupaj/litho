@@ -536,8 +536,9 @@ func (b *pageBuilder) emptyAt(r, c int) bool {
 }
 
 // textNode returns the node that draws the unit's text in the region, and
-// the horizontal span of its clip in region coordinates, nil when it shows
-// nothing.
+// the horizontal span of its clip in region coordinates. The node is nil
+// when the unit shows nothing, and when its text is set as a plain cell
+// ([pageBuilder.plainCell]), kept in b.direct.
 func (b *pageBuilder) textNode(rg *region, u *unit) (*layout.Node, float64, float64) {
 	d, ok := b.display(u, true)
 	if !ok {

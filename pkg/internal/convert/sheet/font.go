@@ -347,7 +347,9 @@ func (f font) apply(st *css.Style) {
 // printedSize returns the size text of size points is set at: under
 // Excel's rules, with a print scale ([font.zoom]), the size whose printed
 // height at that scale is a whole number of printer pixels, the nearest
-// ([excelPixel]), half a pixel rounding up; size otherwise.
+// ([excelPixel]), half a pixel rounding up; size otherwise. A cell shrunk
+// to fit keeps the size it is shrunk to, and chart text, which is not cell
+// text, keeps its own size.
 //
 // # Corpus evidence
 //
@@ -370,11 +372,10 @@ func (f font) apply(st *css.Style) {
 //   - The headers and footers of the same references: &12 at 12.00, the
 //     Normal 10 and 11 at 9.96 and 11.04, &14 at 14.04, and scaled with
 //     the sheet (47737.xlsx &12 at 63%, 7.56; the paper-fit sheets).
-//
-// A cell shrunk to fit keeps the size it is shrunk to: poi/xlsx
-// ShrinkToFit.xlsx prints at 2.16 points, which no stated size explains.
-// Chart text is not cell text and keeps its own size: the charts of the
-// same references print at 6.55, 6.58 and 10.66 points, off the grid.
+//   - poi/xlsx: ShrinkToFit.xlsx prints its shrunk cell at 2.16 points,
+//     which no stated size explains.
+//   - The charts of the same references print at 6.55, 6.58 and 10.66
+//     points, off the grid.
 func (f font) printedSize(size float64) float64 {
 	if !f.excel || !numeric.Positive(f.zoom) {
 		return size
@@ -472,6 +473,8 @@ func (f font) textStyle(lang string, fallback text.Fallback) text.Style {
 
 // measurer measures strings in cell fonts, caching the widths.
 type measurer struct {
+	// ctx is the conversion's, or that of the page being built ahead
+	// ([pageAhead.build]): a measurer does not outlive its conversion.
 	ctx   context.Context
 	fonts *text.Fonts
 	// quiet is fonts for the text that is measured and does not print, whose
@@ -574,10 +577,10 @@ func (m *measurer) remember(k measureKey, v float64) {
 	m.cache[k] = v
 }
 
-// newMeasurer returns a measurer of text in fonts. It keeps no line it
-// shapes, only measures: its lines' glyph runs are laid out uncharged
-// ([limits.WithLayoutRuns]) and each paragraph gives its items back once
-// measured ([text.Paragraph.Release]).
+// newMeasurer returns a measurer of text in fonts. Its lines' glyph runs
+// are laid out uncharged ([limits.WithLayoutRuns]) and each paragraph gives
+// its items back once shaped ([text.Paragraph.Release]); the page that
+// keeps the runs of its plain cells charges them once it is built.
 func newMeasurer(ctx context.Context, fonts *text.Fonts, lang string) *measurer {
 	return &measurer{ctx: limits.WithLayoutRuns(ctx), fonts: fonts, quiet: fonts.Unrecorded(), lang: lang, cache: map[measureKey]float64{}, lineCache: map[lineKey]float64{}, keys: map[fontID]string{}, prints: map[string]*printTable{}}
 }
@@ -680,6 +683,8 @@ func (m *measurer) printedWidth(f font, s string) float64 {
 	ts := m.textStyle(f)
 	ts.Size = t.size
 	w := 0.0
+	// A text that cannot be shaped measures nothing, as in
+	// [measurer.runsWidth].
 	if p, _, err := m.quiet.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{}); err == nil {
 		defer p.Release()
 		for i := range p.Len() {
@@ -864,6 +869,8 @@ func (m *measurer) textLineHeight(f font, s string) float64 {
 		own = mt.Ascent + mt.Descent
 	}
 	p, _, err := m.quiet.Shape(m.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
+	// A text that cannot be shaped takes the line of f: the page that draws
+	// it reports the failure, as for [measurer.runsWidth].
 	if err == nil {
 		defer p.Release()
 		for _, sp := range p.Line(0, p.Len(), false).Spans {
@@ -1020,7 +1027,7 @@ func (m *measurer) screenLine(f font) float64 {
 
 // fittedRow returns the row Excel fits to a line of f, in screen pixels,
 // where [excelFittedRows] or [MeasuredNormalFont] lists f's first family at
-// its size; false otherwise.
+// its size; false otherwise, and for a bold font.
 func (m *measurer) fittedRow(f font) (float64, bool) {
 	if f.bold || len(f.families) == 0 {
 		return 0, false
