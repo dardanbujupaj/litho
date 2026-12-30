@@ -434,6 +434,13 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 	if body.Rotation != 0 {
 		m = then(m, skewedAboutCentre(shape.TextRect(g, box), body.Rotation, 0, false, false))
 	}
+	for _, l := range lay.links {
+		if !b.resolveJump(&l) {
+			continue
+		}
+		l.Rect = transformRect(m, l.Rect)
+		res.links = append(res.links, l)
+	}
 	frags := lay.frags
 	if body.Warp != nil {
 		if warped, ok := b.warpText(body, res.box, m, lw, frags); ok {
@@ -463,13 +470,6 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		}}
 	} else {
 		res.frags = group(m, frags)
-	}
-	for _, l := range lay.links {
-		if !b.resolveJump(&l) {
-			continue
-		}
-		l.Rect = transformRect(m, l.Rect)
-		res.links = append(res.links, l)
 	}
 	res.structure = lay.structure
 	return res
