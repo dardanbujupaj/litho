@@ -342,8 +342,8 @@ func (b *builder) geometry(c *odf.Element) frameGeom {
 	}
 	if c.Is(odf.NSDraw, "g") {
 		// A group states no box: its members' bounds are its box.
-		if x0, y0, x1, y1, ok := b.groupBounds(c, 0); ok {
-			g.x, g.y, g.w, g.h, g.hasW, g.hasH = x0, y0, x1-x0, y1-y0, true, true
+		if r := b.groupBounds(c); r.ok {
+			g.x, g.y, g.w, g.h, g.hasW, g.hasH = r.x0, r.y0, r.x1-r.x0, r.y1-r.y0, true, true
 		}
 	}
 	if c.Is(odf.NSDraw, "measure") {
@@ -489,6 +489,16 @@ func (b *builder) pageFill(st *css.Style, g frameGeom) {
 	}
 }
 
+// linkOf returns the link the draw:a c makes of the drawings kids (ODF
+// 1.3 Part 3, 10.4.12), placed as the one drawing it holds is
+// ([builder.placedLink]).
+func (b *builder) linkOf(c *odf.Element, kids []*layout.Node) *layout.Node {
+	for _, k := range kids {
+		office.LinkedBox(limits.BudgetFrom(b.ctx), k)
+	}
+	return b.placedLink(b.node(&layout.Node{Kind: layout.Element, Style: baseStyle(), Href: b.pkg.LinkTarget(c.A(odf.NSXLink, "href")), Role: "Link", Children: kids}))
+}
+
 // placedLink returns the link element link, whose one child is a drawing
 // placed off the line (floated, positioned or set apart below the text),
 // as that placement: the link takes the drawing's place in the flow and
@@ -578,10 +588,7 @@ func (b *builder) inlineFrame(c *odf.Element, out *[]*layout.Node, ws *wsState, 
 			}
 			b.inlineFrame(k, &kids, ws, depth+1)
 		}
-		for _, k := range kids {
-			office.LinkedBox(limits.BudgetFrom(b.ctx), k)
-		}
-		*out = append(*out, b.placedLink(b.node(&layout.Node{Kind: layout.Element, Style: baseStyle(), Href: b.pkg.LinkTarget(c.A(odf.NSXLink, "href")), Role: "Link", Children: kids})))
+		*out = append(*out, b.linkOf(c, kids))
 		return
 	}
 	if b.duplicateFrame(c) {
@@ -1545,6 +1552,38 @@ func (b *builder) drawing(c *odf.Element, depth int) *layout.Node {
 	return nil
 }
 
+// scene warns of a dr3d:scene (ODF 1.3, Part 3, 10.5.1), which is not
+// drawn.
+func (b *builder) scene() {
+	b.warn("3d-scene", warn.ContentUnsupported, warn.Omitted, "3D scenes are not drawn")
+}
+
+// groupMember is a drawing of a draw:g and the draw:a that makes it a
+// link, nil for none.
+type groupMember struct{ el, link *odf.Element }
+
+// groupMembers returns the drawings of the draw:g c (ODF 1.3, Part 3,
+// 10.3.15), those a draw:a of the group holds among them: the link states
+// no place of its own.
+func groupMembers(c *odf.Element) []groupMember {
+	var out []groupMember
+	var walk func(el, link *odf.Element)
+	walk = func(el, link *odf.Element) {
+		for _, k := range el.Children {
+			switch {
+			case k.Is(odf.NSDraw, "a"):
+				walk(k, k)
+			case k.Is(odf.NSDraw, "glue-point"):
+				// A point connectors end at, which draws nothing.
+			case k.Name.Space == odf.NSDraw, k.Is(odf.NSDr3d, "scene"):
+				out = append(out, groupMember{k, link})
+			}
+		}
+	}
+	walk(c, nil)
+	return out
+}
+
 // group builds the box of the draw:g c of geometry g, the bounds of its
 // members (ODF 1.3, Part 3, 10.3.15): each member at its offset from the
 // box's corner, as its own svg:x and svg:y place it in the coordinates the
@@ -1565,11 +1604,13 @@ func (b *builder) group(c *odf.Element, g frameGeom, depth int) *layout.Node {
 	if alt := odf.Describe(c); alt != "" {
 		n.Role, n.Alt = "Figure", alt
 	}
-	for _, k := range c.Children {
+	for _, m := range groupMembers(c) {
 		if b.err != nil {
 			break
 		}
-		if k.Name.Space != odf.NSDraw {
+		k := m.el
+		if k.Name.Space == odf.NSDr3d {
+			b.scene()
 			continue
 		}
 		kn := b.drawing(k, depth+1)
@@ -1589,39 +1630,52 @@ func (b *builder) group(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			ks.Padding = [4]css.Dimension{css.Pts(0), css.Pts(0), css.Pts(0), css.Pts(0)}
 		}
 		kn.Style = &ks
+		if m.link != nil {
+			kn = b.linkOf(m.link, []*layout.Node{kn})
+		}
 		n.Children = append(n.Children, kn)
 	}
 	return n
 }
 
+// groupBox is the bounds of a draw:g, ok for one that holds a member.
+type groupBox struct {
+	x0, y0, x1, y1 float64
+	ok             bool
+}
+
 // groupBounds returns the box that holds the members of the draw:g c, in
-// the coordinates they state, and whether it holds any. Members past
-// [odf.MaxDepth] are left out.
-func (b *builder) groupBounds(c *odf.Element, depth int) (x0, y0, x1, y1 float64, ok bool) {
-	if depth > odf.MaxDepth {
-		return 0, 0, 0, 0, false
+// the coordinates they state. A group is measured once, whatever the
+// groups around it that ask.
+func (b *builder) groupBounds(c *odf.Element) groupBox {
+	if box, ok := b.groupBoxes[c]; ok {
+		return box
 	}
-	for _, k := range c.Children {
-		if k.Name.Space != odf.NSDraw {
-			continue
-		}
-		var kx0, ky0, kx1, ky1 float64
-		if k.Is(odf.NSDraw, "g") {
-			var kok bool
-			if kx0, ky0, kx1, ky1, kok = b.groupBounds(k, depth+1); !kok {
+	var box groupBox
+	for _, m := range groupMembers(c) {
+		var kb groupBox
+		switch {
+		case m.el.Is(odf.NSDraw, "g"):
+			if kb = b.groupBounds(m.el); !kb.ok {
 				continue
 			}
-		} else {
-			kg := b.geometry(k)
-			kx0, ky0, kx1, ky1 = kg.x, kg.y, kg.x+max(kg.w, 0), kg.y+max(kg.h, 0)
+		case m.el.Name.Space == odf.NSDr3d:
+			continue
+		default:
+			g := b.geometry(m.el)
+			kb = groupBox{g.x, g.y, g.x + max(g.w, 0), g.y + max(g.h, 0), true}
 		}
-		if !ok {
-			x0, y0, x1, y1, ok = kx0, ky0, kx1, ky1, true
+		if !box.ok {
+			box = kb
 			continue
 		}
-		x0, y0, x1, y1 = min(x0, kx0), min(y0, ky0), max(x1, kx1), max(y1, ky1)
+		box = groupBox{min(box.x0, kb.x0), min(box.y0, kb.y0), max(box.x1, kb.x1), max(box.y1, kb.y1), true}
 	}
-	return x0, y0, x1, y1, ok
+	if b.groupBoxes == nil {
+		b.groupBoxes = map[*odf.Element]groupBox{}
+	}
+	b.groupBoxes[c] = box
+	return box
 }
 
 // undescribed returns n, a drawing of geometry g, as an artifact when its

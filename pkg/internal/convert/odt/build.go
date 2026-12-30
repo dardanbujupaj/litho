@@ -93,6 +93,9 @@ type builder struct {
 	// linkAnchors holds the anchor of the drawings of a draw:a that state
 	// none of their own: the link's ([builder.inlineFrame]).
 	linkAnchors map[*odf.Element]string
+	// groupBoxes holds the bounds of the groups read so far
+	// ([builder.groupBounds]).
+	groupBoxes map[*odf.Element]groupBox
 	// cellStyle names the style of the table cell whose content is being
 	// built, "" outside a cell ([builder.cellLayers]).
 	cellStyle string

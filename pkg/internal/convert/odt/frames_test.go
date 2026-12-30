@@ -830,3 +830,62 @@ func TestFramePictures_IconAndJPEG2000(t *testing.T) {
 		}
 	}
 }
+
+// TestGroup_LinkedMember draws the shape a draw:a of a group holds where it
+// says, its text and its link kept, and gives the group its bounds.
+func TestGroup_LinkedMember(t *testing.T) {
+	t.Parallel()
+	rect := func(name, x string) string {
+		return `<draw:rect svg:x="` + x + `" svg:y="1cm" svg:width="2cm" svg:height="2cm"><text:p>` + name + `</text:p></draw:rect>`
+	}
+	group := func(first string) string {
+		return `<text:p><draw:g text:anchor-type="as-char">` + first + rect("BBB", "4cm") + `<draw:glue-point svg:x="0cm" svg:y="0cm"/></draw:g>y</text:p>`
+	}
+	at := func(body string) (map[string]run, *typeset.Document) {
+		d := convertDoc(t, doc{body: body}.pack(t), office.Options{})
+		pos := map[string]run{}
+		for _, r := range runs(d.Pages[0]) {
+			pos[strings.TrimSpace(r.text)] = r
+		}
+		return pos, d
+	}
+	want, _ := at(group(rect("AAA", "1cm")))
+	got, d := at(group(`<draw:a xlink:href="https://example.com/">` + rect("AAA", "1cm") + `</draw:a>`))
+	for _, name := range []string{"AAA", "BBB", "y"} {
+		w, ok := want[name]
+		if g, drawn := got[name]; !ok || !drawn || g != w {
+			t.Errorf("%s at %+v, want %+v", name, g, w)
+		}
+	}
+	if y := got["y"].x; !near(y, 5*72/2.54+2*72/2.54, 0.1) {
+		t.Errorf("the text after a group 5 cm wide starts at %.2f", y)
+	}
+	if l := d.Pages[0].Links; len(l) != 1 || l[0].URI != "https://example.com/" {
+		t.Errorf("links %+v, want the one of the first shape", l)
+	}
+	if len(d.Warnings) != 0 {
+		t.Errorf("warnings %+v, want none", d.Warnings)
+	}
+}
+
+// TestGroupBounds_NestedOnce reads the place of each group once, whatever
+// the groups it is nested in.
+func TestGroupBounds_NestedOnce(t *testing.T) {
+	t.Parallel()
+	const depth = 40
+	b := newTestBuilder(t, doc{body: `<text:p>` + strings.Repeat(`<draw:g>`, depth) + `<draw:rect svg:x="1cm" svg:y="1cm" svg:width="2cm" svg:height="2cm"/>` + strings.Repeat(`</draw:g>`, depth) + `</text:p>`})
+	g := odfBody(b).Children[0].Children[0]
+	b.geometry(g)
+	if len(b.groupBoxes) != depth {
+		t.Fatalf("%d groups measured, want %d", len(b.groupBoxes), depth)
+	}
+	inner := g
+	for range depth - 1 {
+		inner = inner.Children[0]
+	}
+	inner.Children = nil
+	delete(b.groupBoxes, g)
+	if got := b.geometry(g); !near(got.w, 2*72/2.54, 0.01) {
+		t.Errorf("the outer group is %.2f points wide: the groups in it were read again", got.w)
+	}
+}
