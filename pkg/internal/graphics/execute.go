@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
 // emptyBoundingBox represents an uninitialized bounding box. It uses
@@ -609,27 +610,16 @@ func (m *Machine) NoteUnparsedForm(objNum int, resources ast.PdfDict, bbox, matr
 	}
 	// The form's space maps to the page through /Matrix then the CTM
 	// (ISO 32000-1, 8.10.1), the identity when /Matrix is absent.
-	fm := [6]float64{1, 0, 0, 1, 0, 0}
-	if len(matrix) == len(fm) {
-		for i, v := range matrix {
-			fm[i] = document.Float(v)
-		}
-	}
-	ctm := m.Current().CTM
-	full := [6]float64{
-		float64(fm[0]*ctm[0]) + float64(fm[1]*ctm[2]),
-		float64(fm[0]*ctm[1]) + float64(fm[1]*ctm[3]),
-		float64(fm[2]*ctm[0]) + float64(fm[3]*ctm[2]),
-		float64(fm[2]*ctm[1]) + float64(fm[3]*ctm[3]),
-		float64(fm[4]*ctm[0]) + float64(fm[5]*ctm[2]) + ctm[4],
-		float64(fm[4]*ctm[1]) + float64(fm[5]*ctm[3]) + ctm[5],
+	full := geom.Matrix(m.Current().CTM)
+	if len(matrix) == len(full) {
+		full = matrixOf(matrix).Mul(full)
 	}
 	x0, y0 := document.Float(bbox[0]), document.Float(bbox[1])
 	x1, y1 := document.Float(bbox[2]), document.Float(bbox[3])
 	first := true
 	for _, corner := range [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}} {
-		x := float64(full[0]*corner[0]) + float64(full[2]*corner[1]) + full[4]
-		y := float64(full[1]*corner[0]) + float64(full[3]*corner[1]) + full[5]
+		p := full.Apply(geom.Point{X: corner[0], Y: corner[1]})
+		x, y := p.X, p.Y
 		if first {
 			form.MinX, form.MaxX, form.MinY, form.MaxY = x, x, y, y
 			first = false
@@ -671,21 +661,15 @@ func handleConcatMatrix(_ context.Context, _ *Machine, state *State, op content.
 	if len(op.Operands) != 6 {
 		return
 	}
-	a := document.Float(op.Operands[0])
-	b := document.Float(op.Operands[1])
-	c := document.Float(op.Operands[2])
-	d := document.Float(op.Operands[3])
-	e := document.Float(op.Operands[4])
-	f := document.Float(op.Operands[5])
+	state.CTM = [6]float64(matrixOf(op.Operands).Mul(geom.Matrix(state.CTM)))
+}
 
-	// New CTM = provided matrix × current CTM.
-	ctm := state.CTM
-	state.CTM[0] = float64(a*ctm[0]) + float64(b*ctm[2])
-	state.CTM[1] = float64(a*ctm[1]) + float64(b*ctm[3])
-	state.CTM[2] = float64(c*ctm[0]) + float64(d*ctm[2])
-	state.CTM[3] = float64(c*ctm[1]) + float64(d*ctm[3])
-	state.CTM[4] = float64(e*ctm[0]) + float64(f*ctm[2]) + ctm[4]
-	state.CTM[5] = float64(e*ctm[1]) + float64(f*ctm[3]) + ctm[5]
+// matrixOf returns the matrix of the six numbers of v.
+func matrixOf(v []ast.PdfObject) (m geom.Matrix) {
+	for i := range m {
+		m[i] = document.Float(v[i])
+	}
+	return m
 }
 
 var identityTextMatrix = [6]float64{1, 0, 0, 1, 0, 0}
