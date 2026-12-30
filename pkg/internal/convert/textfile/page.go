@@ -22,9 +22,11 @@ type page struct {
 	wide bool
 }
 
-// The encodings a byte order mark names, and the code pages Windows gives
-// the languages it does not write in windows1252.
+// The encodings the bytes of a text tell, damagedUTF8 that of a text some of
+// whose bytes are not UTF-8, and the code pages Windows gives the languages it
+// does not write in windows1252.
 var (
+	damagedUTF8 = page{name: "UTF-8", enc: unicode.UTF8BOM}
 	utf16LE     = page{name: "UTF-16", enc: unicode.UTF16(unicode.LittleEndian, unicode.UseBOM)}
 	utf16BE     = page{name: "UTF-16", enc: unicode.UTF16(unicode.BigEndian, unicode.UseBOM)}
 	windows874  = page{name: "Windows-874", enc: charmap.Windows874}

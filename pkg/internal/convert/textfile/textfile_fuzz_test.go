@@ -21,6 +21,8 @@ func FuzzDecode(f *testing.F) {
 	f.Add([]byte("caf\xe9 \x93\xfa"), "ja-JP")
 	f.Add([]byte("\x81\x30\x81"), "zh-CN")
 	f.Add([]byte("\xcf\xf0"), "ru-RU")
+	f.Add([]byte("caf\xc3\xa9 \xc3\xa9\xe2"), "")
+	f.Add([]byte("a\x00b\x00c"), "")
 	f.Fuzz(func(t *testing.T, data []byte, locale string) {
 		whole, _, err := textfile.Decode(context.Background(), data, models.Locale(locale))
 		if err != nil {
@@ -37,8 +39,8 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := bytes.ToValidUTF8(pieces, []byte("\uFFFD")); string(got) != whole {
-			t.Fatalf("in pieces %q, whole %q", got, whole)
+		if string(pieces) != whole {
+			t.Fatalf("in pieces %q, whole %q", pieces, whole)
 		}
 	})
 }

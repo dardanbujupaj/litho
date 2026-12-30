@@ -346,10 +346,10 @@ func TestConvert_ReplacesInvalidUTF8(t *testing.T) {
 	if len(lines) != 2 || lines[0] != "A�B���C" || lines[1] != "�" {
 		t.Errorf("lines %q", lines)
 	}
-	if len(doc.Warnings) != 1 {
-		t.Fatalf("warnings %+v, want one for U+FFFD", doc.Warnings)
+	if len(doc.Warnings) != 2 || doc.Warnings[0].Code != warn.EncodingGuessed {
+		t.Fatalf("warnings %+v, want one for the bytes and one for U+FFFD", doc.Warnings)
 	}
-	w := doc.Warnings[0]
+	w := doc.Warnings[1]
 	if w.Code != warn.MissingGlyph || !strings.Contains(w.Message, "U+FFFD") || !strings.Contains(w.Message, "Test Serif") || w.Page != 1 {
 		t.Errorf("warning %+v", w)
 	}

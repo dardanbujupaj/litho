@@ -15,10 +15,16 @@ type survey struct {
 	head []byte
 	// tail is the start of a character the next piece ends.
 	tail []byte
-	// invalid is set once the text is not UTF-8.
-	invalid bool
+	// size counts the bytes read.
+	size int64
+	// chars counts the characters of several bytes written in UTF-8, wrong
+	// the bytes that are not UTF-8, those of tail apart.
+	chars, wrong int64
 	// letters counts the ASCII letters, high the bytes of 0x80 and above.
 	letters, high int64
+	// low counts the bytes under 0x20 at the even offsets, then at the odd
+	// ones, and zeros those of them that are 0.
+	low, zeros [2]int64
 	// feeds counts the line feed bytes, returns the carriage returns, and
 	// breaks the form feeds, those that nothing but line ends follow yet in
 	// trailing.
@@ -53,22 +59,26 @@ func (s *survey) read(piece []byte) {
 		s.head = append(s.head, piece[:min(n, len(piece))]...)
 	}
 	s.lay(piece)
-	for _, c := range piece {
+	high := s.high
+	for i, c := range piece {
 		switch {
 		case c >= utf8.RuneSelf:
 			s.high++
 		case 'a' <= c|0x20 && c|0x20 <= 'z':
 			s.letters++
+		case c < ' ':
+			at := (s.size + int64(i)) & 1
+			s.low[at]++
+			if c == 0 {
+				s.zeros[at]++
+			}
 		}
 	}
-	if s.invalid {
-		return
-	}
+	s.size += int64(len(piece))
 	for len(s.tail) > 0 && len(piece) > 0 {
 		s.tail, piece = append(s.tail, piece[0]), piece[1:]
-		if utf8.FullRune(s.tail) {
-			s.invalid = !utf8.Valid(s.tail)
-			s.tail = s.tail[:0]
+		for utf8.FullRune(s.tail) {
+			s.tail = append(s.tail[:0], s.tail[s.char(s.tail):]...)
 		}
 	}
 	// The last bytes may start a character: they wait for the next piece.
@@ -81,17 +91,67 @@ func (s *survey) read(piece []byte) {
 			break
 		}
 	}
-	s.invalid = s.invalid || !utf8.Valid(piece)
+	if s.high == high {
+		return // each byte is a character
+	}
+	if utf8.Valid(piece) {
+		for _, c := range piece {
+			if c >= 0xC0 { // the first byte of a character of several
+				s.chars++
+			}
+		}
+		return
+	}
+	for len(piece) > 0 {
+		piece = piece[s.char(piece):]
+	}
 }
 
-// valid reports whether the whole text is UTF-8.
-func (s *survey) valid() bool { return !s.invalid && len(s.tail) == 0 }
+// char adds the first character of text to s, or its first byte when it is not
+// UTF-8, and returns its length.
+func (s *survey) char(text []byte) int {
+	r, n := utf8.DecodeRune(text)
+	switch {
+	case r == utf8.RuneError && n == 1:
+		s.wrong++
+	case n > 1:
+		s.chars++
+	}
+	return n
+}
+
+// invalid returns how many bytes of the text are not UTF-8.
+func (s *survey) invalid() int64 { return s.wrong + int64(len(s.tail)) }
+
+// mostlyUTF8 reports a text with more characters outside ASCII written in UTF-8
+// than bytes that are not UTF-8: one a few bytes of another encoding went into,
+// or one that was cut. A text in a code page holds hardly a pair of bytes that
+// reads as one.
+func (s *survey) mostlyUTF8() bool { return s.chars > s.invalid() }
+
+// unmarked returns the byte order of a text in UTF-16 without a byte order
+// mark, and false for any other text. In a script of few characters, such as
+// the Latin and the Cyrillic one, the high byte of nearly every character lies
+// under 0x20, and that of its spaces and line ends is 0. No other text holds
+// such bytes at every second place: they are control characters.
+func (s *survey) unmarked() (page, bool) {
+	units := s.size / 2
+	for high, p := range [2]page{utf16BE, utf16LE} {
+		if s.zeros[high] > 0 && s.low[high] >= units-units/8 && s.low[1-high] <= units-units/4 {
+			return p, true
+		}
+	}
+	return page{}, false
+}
 
 // marked returns the encoding the byte order mark of the text names, and
 // false for a text without one.
 func (s *survey) marked() (page, bool) {
 	switch {
 	case bytes.HasPrefix(s.head, utf8Mark):
+		if s.invalid() > 0 {
+			return damagedUTF8, true
+		}
 		return page{}, true
 	case bytes.HasPrefix(s.head, utf16LEMark):
 		return utf16LE, true
