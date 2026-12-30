@@ -187,6 +187,7 @@ func (r *renderer) paintAs(bounds image.Rectangle, fx effects, native *blend.Com
 		// A pixel of margin holds what the view's shifted matrix rounds past
 		// the bounds.
 		r.top().group.Touch(bounds.Inset(-1))
+		r.work.pixels(pixelsOf(bounds), costClear)
 		return draw(v, fx.opacity)
 	}
 	if native == nil {
@@ -220,6 +221,7 @@ func (r *renderer) paintAs(bounds image.Rectangle, fx effects, native *blend.Com
 	if err := draw(view{canvas: layer, x: area.Min.X, y: area.Min.Y}, surface.Opaque); err != nil {
 		return err
 	}
+	r.work.painted(layer.Pix[3:], 4, costPaint)
 	if native != nil && top.group.Space() != nil {
 		alpha := make([]float32, layer.Width*layer.Height) // fits int: layer from NewCanvas held to r.budget (MaxRenderPixels <= MaxInt/16)
 		for i := range alpha {
@@ -272,6 +274,7 @@ func (r *renderer) paintPlanes(bounds image.Rectangle, fx effects, planes int, d
 		if err := draw(view{canvas: layer, x: area.Min.X, y: area.Min.Y}, surface.Opaque, k); err != nil {
 			return err
 		}
+		r.work.painted(layer.Pix[3:], 4, costPaint)
 		layers[k] = layer
 	}
 	if err := top.group.PaintPlanes(r.ctx, layers, area.Min, fx.params(mask)); err != nil {
@@ -296,6 +299,7 @@ func (r *renderer) paintSolid(cov *raster.Coverage, c solid, fx effects) error {
 	if err != nil {
 		return err
 	}
+	r.work.painted(cov.A, 1, costPaint)
 	if err := r.top().group.PaintCoverage(r.ctx, rect, cov.A, c.in, fx.params(mask)); err != nil {
 		return fmt.Errorf("compositing: %w", err)
 	}
@@ -308,13 +312,22 @@ func (r *renderer) clipRect() image.Rectangle {
 	return image.Rect(x0, y0, x1, y1)
 }
 
+// clipReach returns the pixels of [renderer.clipRect] the clip's paths can let
+// through: an image or a shading under a small path scans no more of the page.
+func (r *renderer) clipReach() image.Rectangle {
+	if n := r.clip().node; n != nil {
+		return r.clipRect().Intersect(n.bounds)
+	}
+	return r.clipRect()
+}
+
 // clipIn returns the current clip over the part of v an element painting
 // within bounds, device pixels, can reach, and that part, in v's pixels: the
 // pixels of v outside it are clipped away. The mask is nil when the clip
 // clips nothing. An element costs the clip's values over its own pixels,
 // not a mask of the page, whether it paints into a layer of its size or
-// straight onto the page.
-func (r *renderer) clipIn(v view, bounds image.Rectangle) (*surface.Mask, image.Rectangle, error) {
+// straight onto the page. The pixels the clip lets through count at cost each.
+func (r *renderer) clipIn(v view, bounds image.Rectangle, cost int64) (*surface.Mask, image.Rectangle, error) {
 	c := r.clip()
 	// A pixel of margin absorbs the rounding of the element's bounds through
 	// the view's shifted matrix.
@@ -333,6 +346,7 @@ func (r *renderer) clipIn(v view, bounds image.Rectangle) (*surface.Mask, image.
 		}
 		return m, image.Rect(0, 0, 1, 1), nil
 	}
+	r.countClip(area)
 	values, err := c.in(r.ctx, area, r.width, r.height, r.budget)
 	if err != nil {
 		return nil, image.Rectangle{}, err
@@ -345,8 +359,10 @@ func (r *renderer) clipIn(v view, bounds image.Rectangle) (*surface.Mask, image.
 		}
 	}
 	if values == nil {
+		r.work.pixels(pixelsOf(area), cost)
 		return nil, image.Rectangle{}, nil
 	}
+	r.work.painted(values, 1, cost)
 	return &surface.Mask{Width: area.Dx(), Height: area.Dy(), A: values}, area.Sub(image.Pt(v.x, v.y)), nil
 }
 
@@ -397,6 +413,7 @@ func (r *renderer) reserve(n int64) (func(), error) {
 		return nil, pastRenderPixels(fmt.Errorf("offscreen rasters of %d pixels, more than %d", r.offscreen.live+n, r.budget))
 	}
 	r.offscreen.live += n
+	r.work.pixels(n, costClear)
 	return func() { r.offscreen.live -= n }, nil
 }
 

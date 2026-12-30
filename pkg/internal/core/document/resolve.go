@@ -124,6 +124,29 @@ func ResolveName(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pdf
 	return name, nil
 }
 
+// LastFilter returns the last filter of a stream dictionary, whose output the
+// samples of an image are (ISO 32000-1, 7.4.1), or "" for none.
+func LastFilter(ctx context.Context, doc *Document, dict ast.PdfDict) ast.PdfName {
+	obj, err := ResolveObject(ctx, doc, dict["Filter"])
+	if err != nil {
+		return ""
+	}
+	switch f := obj.(type) {
+	case ast.PdfName:
+		return f
+	case ast.PdfArray:
+		if len(f) == 0 {
+			return ""
+		}
+		name, err := ResolveName(ctx, doc, f[len(f)-1])
+		if err != nil {
+			return ""
+		}
+		return name
+	}
+	return ""
+}
+
 // ResolveStream resolves obj and returns it as a [ast.PdfStream]. Returns (zero, error)
 // when the resolved object is a non-null type other than [ast.PdfStream].
 // A nil or null object returns (zero, nil).

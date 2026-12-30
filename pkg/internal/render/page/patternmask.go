@@ -41,6 +41,7 @@ func (r *renderer) patternStencil(s *scope, mask *imgpaint.Alpha, p imgpaint.Par
 	if err != nil {
 		return fmt.Errorf("%w: image mask raster: %w", ErrTooLarge, err)
 	}
+	r.countClip(area)
 	clip, err := r.clip().in(r.ctx, area, r.width, r.height, r.budget)
 	if err != nil {
 		return err
@@ -53,6 +54,7 @@ func (r *renderer) patternStencil(s *scope, mask *imgpaint.Alpha, p imgpaint.Par
 	if err := imgpaint.DrawStencil(r.ctx, scratch, mask, 1, 1, 1, p); err != nil {
 		return fmt.Errorf("drawing image mask: %w", err)
 	}
+	r.work.painted(scratch.Pix[3:], 4, costPaint)
 	cov := coverageOf(scratch)
 	if cov.Empty() {
 		return nil

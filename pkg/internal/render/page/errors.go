@@ -9,9 +9,10 @@ import (
 
 // ErrTooLarge reports a render past a budget: a page whose pixels at the
 // requested resolution exceed the render pixel budget, the clips one render
-// keeps past their share of it, more operators than one render runs, or content
-// a budget of [models.Limits] cannot draw, which [limits.Field] then names.
-// pkg/pdf re-exports it as pdf.ErrRenderTooLarge.
+// keeps past their share of it, content that takes more work than one render
+// does ([maxRenderOperators]), or content a budget of [models.Limits] cannot
+// draw, which [limits.Field] then names. pkg/pdf re-exports it as
+// pdf.ErrRenderTooLarge.
 var ErrTooLarge = errors.New("page render exceeds its budget")
 
 // ErrStopped reports a render [Options.StopOverBudget] or

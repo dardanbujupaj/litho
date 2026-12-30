@@ -54,8 +54,9 @@
 // pixel budget.
 //
 // Every allocation sized by the page is held to the render pixel budget, and
-// the work of one render to [maxRenderOperators] operators; ctx is checked
-// every [opsPerContextCheck] operators.
+// the work of one render, its operators and the pixels they paint, to that of
+// [maxRenderOperators] operators; ctx is checked every [opsPerContextCheck]
+// operators.
 //
 // [Render] keeps no state between calls and reads the document only, so calls
 // may run concurrently on one document.

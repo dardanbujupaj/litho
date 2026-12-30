@@ -86,7 +86,7 @@ func (r *renderer) endText(s *scope) error {
 	if !t.clipped {
 		return nil
 	}
-	c, err := r.clip().withPath(r.ctx, t.clip, raster.NonZero, true, r.width, r.height, r.budget)
+	c, err := r.narrowed(t.clip, raster.NonZero, true)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -197,6 +197,9 @@ func (r *renderer) adjust(font *glyph.Font, size, n float64) {
 // the glyph's displacement (ISO 32000-1, 9.4.4).
 func (r *renderer) showString(s *scope, font *glyph.Font, size float64, data []byte) error {
 	for _, code := range font.Codes(data) {
+		if err := r.work.step(); err != nil {
+			return err
+		}
 		key := glyphKey{font: font, code: code.Value, n: len(code.Bytes)}
 		g, err := r.glyph(key, code)
 		if err != nil {

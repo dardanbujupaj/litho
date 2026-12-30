@@ -63,8 +63,9 @@ type renderer struct {
 	m *graphics.Machine
 	// clips is the clip of each graphics state of m.Stack, index for index.
 	clips []*clip
-	// ops counts the operators run so far (maxRenderOperators).
-	ops int64
+	// work counts what the render has done ([maxRenderOperators]), shared with
+	// the renderers of pattern cells and soft masks.
+	work *work
 	// chain holds the object numbers of the forms being painted, outermost
 	// first, so a form that paints itself is caught.
 	chain []int
@@ -209,11 +210,10 @@ func (r *renderer) run(ops []content.Operation, resources ast.PdfDict, base geom
 
 	s := &scope{resources: resources, base: base, depth: depth, floor: len(r.m.Stack)}
 	for _, op := range ops {
-		r.ops++
-		if r.ops > maxRenderOperators {
-			return fmt.Errorf("%w: more than %d operators", ErrTooLarge, maxRenderOperators)
+		if err := r.work.step(); err != nil {
+			return err
 		}
-		if r.ops%opsPerContextCheck == 0 {
+		if r.work.operators++; r.work.operators%opsPerContextCheck == 0 {
 			if err := r.ctx.Err(); err != nil {
 				return fmt.Errorf("rendering: %w", err)
 			}
@@ -383,6 +383,28 @@ func (r *renderer) clip() *clip {
 	return r.clips[len(r.clips)-1]
 }
 
+// narrowed returns the current clip narrowed to the device-space path p filled
+// with rule ([clip.withPath]).
+func (r *renderer) narrowed(p geom.Path, rule raster.FillRule, snap bool) (*clip, error) {
+	if n := r.clip().node; n != nil && len(n.tests) >= maxClipTests {
+		// The paths under this one are rasterised over the page.
+		r.countClip(image.Rect(0, 0, r.width, r.height))
+	}
+	return r.clip().withPath(r.ctx, p, rule, snap, r.width, r.height, r.budget)
+}
+
+// countClip counts what the paths of the current clip cost an element painted
+// over box: each is rasterised there, or read from its coverage of the page.
+func (r *renderer) countClip(box image.Rectangle) {
+	n := r.clip().node
+	if n == nil {
+		return
+	}
+	box = box.Intersect(n.bounds)
+	r.work.pixels(pixelsOf(box)*int64(len(n.tests)), costFill)
+	r.work.pixels(n.crossed*int64(box.Dy()), costCrossing)
+}
+
 // setClip installs c as the clip of the current graphics state, refusing it
 // when the masks the render keeps alive pass their budget.
 func (r *renderer) setClip(c *clip) error {
@@ -529,7 +551,7 @@ func (r *renderer) paintPath(s *scope, operator string) error {
 		// PDF.js have it, and as [graphics.Machine] tracks it.
 		return nil
 	}
-	c, err := r.clip().withPath(r.ctx, s.path, s.clipRule, true, r.width, r.height, r.budget)
+	c, err := r.narrowed(s.path, s.clipRule, true)
 	if err != nil {
 		if fatal(err) {
 			return err
@@ -581,6 +603,7 @@ func (r *renderer) pathCoverage(p geom.Path, rule raster.FillRule, glyph, whole 
 		return &raster.Coverage{}, nil
 	}
 	return r.clippedCoverage(b, whole, func(made *surface.Mask) (*raster.Coverage, error) {
+		r.work.pixels(crossings(p, r.height), costCrossing)
 		if !glyph || rule != raster.NonZero || r.shared == nil {
 			return raster.Fill(r.ctx, p, rule, r.width, r.height, made)
 		}
@@ -633,6 +656,8 @@ func (r *renderer) clippedCoverage(b geom.Rect, whole bool, fill func(made *surf
 		return nil, fmt.Errorf("rasterising: %w", err)
 	}
 	box := image.Rect(cov.X, cov.Y, cov.X+cov.Width, cov.Y+cov.Height)
+	r.work.pixels(pixelsOf(box), costFill)
+	r.countClip(box)
 	switch {
 	case cov.Empty():
 	case whole:
@@ -798,6 +823,9 @@ func (r *renderer) strokeCoverage(p geom.Path, style stroke.Style, m geom.Matrix
 		return &raster.Coverage{}, bounds, false, nil
 	}
 	cov, err := r.clippedCoverage(bounds.Grow(1), false, func(made *surface.Mask) (*raster.Coverage, error) {
+		// An outline on each side of the path, and a dash a pixel along it.
+		across := m.Mul(geom.Matrix{0, 1, 1, 0, 0, 0})
+		r.work.pixels(4*(crossings(p.Transform(m), r.height)+crossings(p.Transform(across), r.width)), costCrossing)
 		return raster.FillStream(r.ctx, raster.Stream{Steps: st.Steps(), Read: read}, raster.NonZero, r.width, r.height, made)
 	})
 	return cov, bounds, true, err

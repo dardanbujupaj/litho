@@ -111,6 +111,7 @@ func (r *renderer) repeatCell(s *scope, tp *tilingPattern, resources ast.PdfDict
 	}); err != nil {
 		return err
 	}
+	r.work.pixels(int64(w)*int64(h), costPaint)
 	src := cell.Canvas()
 	if tp.repeats > 1 {
 		thicken(src, tp.repeats)

@@ -31,7 +31,7 @@ import (
 // output applies to them.
 func (im *Images) convertPixelsByRows(ctx context.Context, label ast.PdfName, stream ast.PdfStream, sp imageSpace, resources, page ast.PdfDict, inline bool, w64, h64 int64) (ast.PdfStream, ImageOutcome, error) {
 	dict := stream.Dict
-	filterName := lastFilter(ctx, im.doc, dict)
+	filterName := document.LastFilter(ctx, im.doc, dict)
 	switch filterName {
 	case "DCTDecode", "DCT", "JPXDecode", "JBIG2Decode", "CCITTFaxDecode", "CCF":
 		// Their codecs decode the whole image, so the pixel budget bounds

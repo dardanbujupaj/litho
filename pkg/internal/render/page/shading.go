@@ -61,16 +61,18 @@ func (r *renderer) shading(s *scope, op content.Operation) error {
 		return nil
 	}
 	toDevice := r.toDevice()
-	bounds := r.clipRect()
-	if !r.anyWithin(bounds) {
+	bounds := r.clipReach()
+	var visited int64
+	defer func() { r.work.pixels(visited, costFill) }()
+	if bounds.Empty() || !r.anyWithin(bounds) {
 		return nil
 	}
 	err = r.paint(bounds, r.effectsOf(st, st.FillAlpha), func(v view, op surface.Opacity) error {
-		mask, rect, err := r.clipIn(v, bounds)
+		mask, rect, err := r.clipIn(v, bounds, costClear)
 		if err != nil {
 			return err
 		}
-		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: rect, Opacity: op, Convert: conv, MaxVisits: r.budget}
+		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: rect, Opacity: op, Convert: conv, MaxVisits: r.budget, Visited: &visited}
 		return meshError(sh.Paint(r.ctx, t, v.matrix(toDevice)))
 	})
 	if err != nil {
@@ -140,6 +142,8 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 		return nil
 	}
 	rect := image.Rect(cov.X, cov.Y, cov.X+cov.Width, cov.Y+cov.Height)
+	var visited int64
+	defer func() { r.work.pixels(visited, costFill) }()
 	err = r.paint(rect, r.effectsOf(r.m.Current(), a), func(v view, op surface.Opacity) error {
 		// The coverage of the shape stands for the clip, over the shape's own
 		// pixels.
@@ -155,7 +159,8 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 			from := (y-cov.Y)*cov.Width + area.Min.X - cov.X
 			copy(mask.A[(y-area.Min.Y)*mask.Width:(y-area.Min.Y+1)*mask.Width], cov.A[from:from+area.Dx()])
 		}
-		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: area.Sub(image.Pt(v.x, v.y)), Opacity: op, Convert: conv, MaxVisits: r.budget}
+		r.work.painted(mask.A, 1, costClear)
+		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: area.Sub(image.Pt(v.x, v.y)), Opacity: op, Convert: conv, MaxVisits: r.budget, Visited: &visited}
 		return meshError(pat.Fill(r.ctx, t, v.matrix(s.base)))
 	})
 	if err != nil {

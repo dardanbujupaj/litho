@@ -249,6 +249,7 @@ func (r *renderer) tilingFill(s *scope, cov *raster.Coverage, c graphics.Color, 
 	defer src.release()
 	rect := image.Rect(cov.X, cov.Y, cov.X+cov.Width, cov.Y+cov.Height)
 	return r.paint(rect, r.effectsOf(r.m.Current(), a), func(v view, op surface.Opacity) error {
+		r.work.painted(cov.A, 1, costFill)
 		composite(v, cov, op.Alpha(), src, tp.paintType == paintTypeUncoloured, stencil)
 		return nil
 	})
@@ -490,7 +491,6 @@ func (r *renderer) inCell(tp *tilingPattern, dst *blend.Group, ink *image.Rectan
 		// What this pass leaves out is told by the one that paints.
 		sub.ink, sub.report = ink, &Report{}
 	}
-	defer func() { r.ops = sub.ops }()
 	return draw(sub)
 }
 
@@ -517,7 +517,7 @@ func (r *renderer) drawCell(s *scope, tp *tilingPattern, resources ast.PdfDict, 
 	bp.LineTo(cell.Apply(b.Max))
 	bp.LineTo(cell.Apply(geom.Point{X: b.Min.X, Y: b.Max.Y}))
 	bp.Close()
-	c, err := r.clip().withPath(r.ctx, bp, raster.NonZero, false, r.width, r.height, r.budget)
+	c, err := r.narrowed(bp, raster.NonZero, false)
 	if err != nil {
 		if fatal(err) {
 			return err

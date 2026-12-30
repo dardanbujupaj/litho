@@ -286,11 +286,11 @@ func (r *renderer) paintMask(c maskContent, g *blend.Group, grid maskGrid, repor
 	sub.m.Current().CTM = c.ctm
 	parent := &scope{resources: c.resources, depth: r.depth}
 	err := sub.formXObject(parent, c.ref, c.stream, false)
-	r.ops = sub.ops
 	if err != nil {
 		return nil, err
 	}
 
+	r.work.pixels(pixelsOf(g.Touched()), costPaint)
 	if c.luminosity {
 		m, err := blend.LuminosityMask(r.ctx, g, c.backdrop, c.transfer, r.budget)
 		if err != nil {
@@ -521,8 +521,7 @@ func (r *renderer) backdropColor(obj, cs ast.PdfObject, resources ast.PdfDict, s
 // pixels, from the initial graphics state. The raster is a grid of its own
 // ([renderer.origin]); a caller whose raster lies on the page's grid sets
 // origin and pageRect. It shares the render's budgets
-// and caches but its own soft masks, which belong to its device space; the
-// caller copies its operator count back.
+// and caches but its own soft masks, which belong to its device space.
 func (r *renderer) sub(width, height int, device geom.Matrix, root *blend.Group) *renderer {
 	s := *r
 	s.width, s.height, s.device = width, height, device

@@ -124,5 +124,6 @@ func (r *renderer) flushText(s *scope) error {
 			return err
 		}
 	}
+	r.work.pixels(pixelsOf(g.Touched()), costPaint)
 	return g.Into(r.ctx, top.group, blend.Params{})
 }

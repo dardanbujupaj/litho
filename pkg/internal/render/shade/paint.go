@@ -123,7 +123,19 @@ type Target struct {
 	// MaxVisits is how many pixels the primitives of a mesh may visit over an
 	// area too small for [meshOverdraw] times its own to allow as many.
 	MaxVisits int64
+	// Visited, when not nil, gains the work a paint takes past reading the
+	// clip at each pixel, in pixels visited by the primitives of a mesh: those,
+	// [colorVisits] for each pixel coloured and [functionVisits] for each a
+	// function-based shading evaluates its function at.
+	Visited *int64
 }
+
+// How many pixels a mesh visits in the time one pixel is coloured, and the function
+// of a function-based shading takes, a PostScript function of ten operators.
+const (
+	colorVisits    = 4
+	functionVisits = 24
+)
 
 // Paint paints the shading as the sh operator does (ISO 32000-1, 8.7.4.2):
 // over the whole clip, through toDevice, the matrix from shading space to
@@ -152,6 +164,7 @@ type painter struct {
 	hasBG   bool
 	bg      [3]float32
 	comps   []float64 // scratch, ncomp values
+	visited int64     // for [Target.Visited]
 }
 
 func (s *Shading) paint(ctx context.Context, t Target, toDevice geom.Matrix, withBackground bool) error {
@@ -177,6 +190,9 @@ func (s *Shading) paint(ctx context.Context, t Target, toDevice geom.Matrix, wit
 		return nil
 	}
 	p := &painter{s: s, t: t, toDevice: toDevice, inv: inv, area: clipBounds(t), comps: make([]float64, s.ncomp)}
+	if t.Visited != nil {
+		defer func() { *t.Visited += p.visited }()
+	}
 	if p.area.empty() {
 		return nil
 	}
@@ -282,6 +298,7 @@ func (p *painter) paintPerPixel(ctx context.Context, sample sampler) error {
 				r, g, b = p.bg[0], p.bg[1], p.bg[2]
 			}
 			p.t.Canvas.BlendOver(x, y, r, g, b, cov)
+			p.visited += colorVisits
 		}
 	}
 	return nil
@@ -311,6 +328,7 @@ func (p *painter) paintFunctionBased(ctx context.Context) error {
 			return 0, 0, 0, false
 		}
 		in[0], in[1] = u.X, u.Y
+		p.visited += functionVisits
 		if evalErr = p.s.evalFuncs(in, p.comps); evalErr != nil {
 			return 0, 0, 0, false
 		}
@@ -490,6 +508,7 @@ func (p *painter) paintMesh(ctx context.Context) error {
 		}
 	}
 	buf := p.newMeshBuffer(area)
+	defer func(most int64) { p.visited += most - buf.work }(buf.work)
 	if p.s.long == nil {
 		if err := p.drawMesh(ctx, buf, &p.s.mesh); err != nil {
 			return err
@@ -803,6 +822,7 @@ func (p *painter) resolveMesh(ctx context.Context, mb *meshBuffer) error {
 				continue
 			}
 			p.t.Canvas.BlendOver(x, y, r, g, b, cov)
+			p.visited += colorVisits
 		}
 	}
 	return nil

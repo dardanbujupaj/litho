@@ -332,6 +332,7 @@ func (c *clip) withPath(ctx context.Context, p geom.Path, rule raster.FillRule, 
 		rect:      c.rect,
 		applyRect: !c.whole(width, height) && !c.inMask,
 		depth:     1,
+		crossed:   1 + crossings(p, height)/int64(max(1, shape.Bounds().Dy())),
 		bounds:    shape.Bounds(),
 		width:     width,
 		height:    height,
@@ -340,6 +341,7 @@ func (c *clip) withPath(ctx context.Context, p geom.Path, rule raster.FillRule, 
 	if prev != nil {
 		n.bounds = n.bounds.Intersect(prev.bounds)
 		n.depth += prev.depth
+		n.crossed += prev.crossed
 	}
 	if n.applyRect {
 		x0, x1, y0, y1 := c.span(width, height)
@@ -505,6 +507,9 @@ type clipNode struct {
 	applyRect bool
 	// depth counts the nodes down the chain not made yet, this one included.
 	depth int
+	// crossed is how many times the paths of those nodes cross a row they reach,
+	// on average ([crossings]).
+	crossed int64
 	// bounds holds every pixel the coverage can be above zero at.
 	bounds image.Rectangle
 	// work counts the pixels computed in parts so far.
@@ -540,7 +545,7 @@ func (n *clipNode) materialize(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w: clip mask: %w", ErrTooLarge, err)
 	}
-	n.values, n.prev, n.shape, n.depth = m, nil, nil, 0
+	n.values, n.prev, n.shape, n.depth, n.crossed = m, nil, nil, 0, 0
 	return nil
 }
 

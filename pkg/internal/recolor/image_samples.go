@@ -80,7 +80,7 @@ func readRawSamples(ctx context.Context, doc *document.Document, stream ast.PdfS
 	// So does a JPEG 2000 image's, of which each pixel keeps the components
 	// of its space ([pdfimage.FitJPXSamples]). The filter holds all of them
 	// already, within the image budget.
-	isJPX := lastFilter(ctx, doc, stream.Dict) == "JPXDecode"
+	isJPX := document.LastFilter(ctx, doc, stream.Dict) == "JPXDecode"
 	if isJPX {
 		limit = max(limit, doc.Limits().MaxStreamBytes)
 	}

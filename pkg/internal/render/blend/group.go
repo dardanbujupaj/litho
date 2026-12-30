@@ -611,6 +611,10 @@ func (g *Group) Touch(r image.Rectangle) {
 	g.touched = g.touched.Union(r.Intersect(g.bounds))
 }
 
+// Touched returns the pixels painted so far, which compositing the group or
+// deriving a mask from it reads.
+func (g *Group) Touched() image.Rectangle { return g.touched }
+
 // Into composites the finished group into parent as one element (ISO
 // 32000-1, 11.4.4): the group's colour, shape and alpha become the
 // element's colour, object shape and object alpha, combined with params'

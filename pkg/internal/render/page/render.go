@@ -1,6 +1,7 @@
 package page
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,13 +25,21 @@ import (
 	"github.com/gotenberg/litho/pkg/models"
 )
 
-// maxRenderOperators bounds the operators one render executes, across the
-// page and every form XObject it paints, each painting counted as often as it
-// runs. Anti-DoS, not spec-mandated: ISO 32000-1, 8.10 lets forms paint forms
-// any number of times, so a few kilobytes of forms that each paint the next
-// twice run 2^depth times their operators, whatever [maxNesting] allows in
-// depth. 1<<26 is a hundred times the operators of the heaviest real page,
-// 608,043 on page 1 of pdfjs issue21089.pdf.
+// maxRenderOperators bounds the work of one render, in operators: those it runs
+// across the page and every form XObject, pattern cell and soft mask it paints,
+// each painting counted as often as it runs, and what they paint counted by its
+// pixels ([costPaint] and the others). Anti-DoS, not spec-mandated: ISO
+// 32000-1, 8.10 lets forms paint forms any number of times, so a few kilobytes of
+// forms that each paint the next twice run 2^depth times their operators,
+// whatever [maxNesting] allows in depth. 1<<26 is about a minute of work, and
+// room for every real page up to the default render pixel budget.
+//
+// # Corpus evidence
+//
+//   - pdfjs bug1260585.pdf: two hundred shadings the size of the page take 63%
+//     of it at 600 dpi, the most of any page.
+//   - pdfjs issue8078.pdf: 7,409,305 operators on its page, the most of any, take
+//     15% of it with what they paint at 72 dpi.
 const maxRenderOperators = 1 << 26
 
 // opsPerContextCheck is how many operators run between two checks of ctx.
@@ -264,6 +273,8 @@ type Options struct {
 	// the page again at a lower resolution, pays for none of the rest of
 	// it. The report returned with the error holds that count.
 	StopOverBudget, StopCoarseMasks bool
+	// operators, when not 0, stands for [maxRenderOperators] in tests.
+	operators int64
 }
 
 // Report says what a render left out.
@@ -492,6 +503,7 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		clips:       []*clip{newClip(g.Width, g.Height)},
 		edition:     blend.EditionFor(doc.Version),
 		offscreen:   &offscreen{},
+		work:        newWork(cmp.Or(opts.operators, maxRenderOperators), budget),
 		masks:       newMaskCache(),
 		normalForms: make(map[int]bool),
 		opaqueForms: make(map[int]bool),
