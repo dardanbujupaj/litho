@@ -26,6 +26,10 @@ import (
 // [ErrUnsupportedFilter], the way the pipeline expects of any filter it cannot
 // decode; malformed data is an error of its own.
 //
+// A defect of the data that encodes the globals is the image's: the bitmap comes
+// back with the error [jbig2Globals] gives of it, so the chain reports the
+// filter damaged or salvaged ([DecodeReport]).
+//
 // The bitmap cap, in bytes ([jbig2.DefaultMaxBitmapBytes]), scales with the
 // image budget of lim, and the globals stream decodes under its stream budget.
 //
@@ -35,7 +39,7 @@ import (
 //     whose foreground poppler draws dark at 158,888 of its 159,600 pixels,
 //     the rest being resampled edges.
 func decodeJBIG2(ctx context.Context, data []byte, parms ast.PdfDict, lim models.Limits) ([]byte, error) {
-	globals, err := jbig2Globals(ctx, parms, lim)
+	globals, defect, err := jbig2Globals(ctx, parms, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -48,13 +52,13 @@ func decodeJBIG2(ctx context.Context, data []byte, parms ast.PdfDict, lim models
 	for i, b := range bm.Data {
 		bm.Data[i] = ^b
 	}
-	return bm.Data, nil
+	return bm.Data, defect
 }
 
 // probeJBIG2 is the probe of JBIG2Decode (see codecProbes): decodeJBIG2 with
 // [jbig2.Check] in place of decoding the regions.
 func probeJBIG2(ctx context.Context, data []byte, parms, _ ast.PdfDict, lim models.Limits) error {
-	globals, err := jbig2Globals(ctx, parms, lim)
+	globals, _, err := jbig2Globals(ctx, parms, lim)
 	if err != nil {
 		return err
 	}
@@ -65,17 +69,26 @@ func probeJBIG2(ctx context.Context, data []byte, parms, _ ast.PdfDict, lim mode
 }
 
 // jbig2Globals returns the decoded JBIG2Globals stream of parms, or nil when
-// there is none, decoded under the stream budget of lim.
-func jbig2Globals(ctx context.Context, parms ast.PdfDict, lim models.Limits) ([]byte, error) {
+// there is none, decoded by the built-in decoders under the stream budget of
+// lim. defect is nil when that stream decoded whole and sound. Otherwise it
+// wraps errDamagedData or errSalvagedData, as the error of the filter that met
+// the defect does: the JBIG2Decode filter returns it with the image, which
+// lacks what the globals do.
+func jbig2Globals(ctx context.Context, parms ast.PdfDict, lim models.Limits) (globals []byte, defect, err error) {
 	stream, ok := parms["JBIG2Globals"].(ast.PdfStream)
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
-	decoded, err := NewDecoder(nil, lim).DecodeStream(ctx, stream)
-	if err != nil {
-		return nil, fmt.Errorf("decoding JBIG2Globals: %w", err)
+	globals, report, err := NewDecoder(nil, lim).DecodeStreamReport(ctx, stream)
+	switch {
+	case err != nil:
+		return nil, nil, fmt.Errorf("decoding JBIG2Globals: %w", err)
+	case len(report.Damaged) > 0:
+		defect = fmt.Errorf("%w: JBIG2Globals: %s", errDamagedData, joinNames(report.Damaged))
+	case len(report.Salvaged) > 0:
+		defect = fmt.Errorf("%w: JBIG2Globals: %s", errSalvagedData, joinNames(report.Salvaged))
 	}
-	return decoded, nil
+	return globals, defect, nil
 }
 
 // jbig2Error wraps an error of the jbig2 package, marking data that uses a

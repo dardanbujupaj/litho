@@ -55,12 +55,6 @@ func (d *Decoder) limits() models.Limits {
 	return limits.WithDefaults(d.lim)
 }
 
-// builtin returns a Decoder that consults no plugin and decodes under d's
-// budgets, refusing salvaged data when d does.
-func (d *Decoder) builtin() *Decoder {
-	return &Decoder{lim: d.limits(), refuse: d.refusesSalvaged()}
-}
-
 // RefuseSalvaged returns a Decoder that decodes as d does, with its plugins
 // and budgets, but fails with [ErrSalvagedStream] a stream d hands on
 // salvaged: one a filter met damaged data in and kept the prefix of
@@ -597,7 +591,7 @@ func joinNames(names []ast.PdfName) string {
 func (d *Decoder) applyDecodeFilter(ctx context.Context, data []byte, filterName ast.PdfName, parms, dict ast.PdfDict) ([]byte, error) {
 	lim := d.limits()
 	if p, ok := d.plugin(filterName); ok {
-		pubParms, err := d.marshalParms(ctx, filterName, parms)
+		pubParms, defect, err := marshalParms(ctx, filterName, parms, lim)
 		if err != nil {
 			return nil, err
 		}
@@ -613,7 +607,7 @@ func (d *Decoder) applyDecodeFilter(ctx context.Context, data []byte, filterName
 			// Matches collect: a stream exactly at the cap is kept.
 			return nil, fmt.Errorf("%s plugin output of %d bytes exceeds %d: %w", filterName, len(decoded), lim.MaxStreamBytes, ErrDecompressionBomb)
 		default:
-			return decoded, nil
+			return decoded, defect
 		}
 	}
 
@@ -622,24 +616,25 @@ func (d *Decoder) applyDecodeFilter(ctx context.Context, data []byte, filterName
 
 // marshalParms converts an internal ast.PdfDict to a public map[string]any
 // suitable for the plugin interface. The JBIG2Globals stream of a JBIG2Decode
-// filter is decoded into []byte, by the built-in decoders under d's budgets.
-// Any other value that is not a number, boolean, name or string reads as nil.
-func (d *Decoder) marshalParms(ctx context.Context, filterName ast.PdfName, dict ast.PdfDict) (map[string]any, error) {
+// filter is decoded into []byte, by the built-in decoders under the budgets of
+// lim, and defect is what [jbig2Globals] says of its data. Any other value that
+// is not a number, boolean, name or string reads as nil.
+func marshalParms(ctx context.Context, filterName ast.PdfName, dict ast.PdfDict, lim models.Limits) (out map[string]any, defect, err error) {
 	if dict == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	out := make(map[string]any, len(dict))
+	out = make(map[string]any, len(dict))
 	for k, v := range dict {
 		key := string(k)
 
 		if filterName == "JBIG2Decode" && key == "JBIG2Globals" {
-			if stream, ok := v.(ast.PdfStream); ok {
-				decoded, err := d.builtin().DecodeStream(ctx, stream)
+			if _, ok := v.(ast.PdfStream); ok {
+				globals, damage, err := jbig2Globals(ctx, dict, lim)
 				if err != nil {
-					return nil, fmt.Errorf("decoding JBIG2Globals: %w", err)
+					return nil, nil, err
 				}
-				out[key] = decoded
+				out[key], defect = globals, damage
 				continue
 			}
 		}
@@ -660,5 +655,5 @@ func (d *Decoder) marshalParms(ctx context.Context, filterName ast.PdfName, dict
 		}
 	}
 
-	return out, nil
+	return out, defect, nil
 }
