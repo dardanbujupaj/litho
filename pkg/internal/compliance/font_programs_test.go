@@ -2,10 +2,12 @@ package compliance
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 
@@ -140,4 +142,73 @@ func TestFontProgram_ConcurrentReads(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// TestDecodeFontProgram_RunJudgesItsOwnBytes checks that a validation reads a
+// damaged program the same whether or not rendering left what the filter
+// recovered from it in the document's font-program cache: a program whose
+// deflate data is corrupt embeds nothing, and one whose ASCII data is damaged
+// counts as embedded, whatever the recovered bytes look like.
+func TestDecodeFontProgram_RunJudgesItsOwnBytes(t *testing.T) {
+	t.Parallel()
+
+	ttf, err := os.ReadFile("testdata/cidfont_notdef_min.ttf")
+	if err != nil {
+		t.Fatalf("read the font: %v", err)
+	}
+	var deflated bytes.Buffer
+	zw := zlib.NewWriter(&deflated)
+	if _, err := zw.Write(ttf); err != nil {
+		t.Fatalf("deflate: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("deflate: %v", err)
+	}
+	corrupt := deflated.Bytes()
+	corrupt[len(corrupt)-1] ^= 0x55 // the Adler-32 check
+
+	const programNum = 8
+	for _, tc := range []struct {
+		name, filter string
+		program      []byte
+		recovered    []byte
+	}{
+		{"corrupt deflate data", "FlateDecode", corrupt, ttf},
+		{"damaged ASCII data", "ASCIIHexDecode", []byte("007F0000!>"), []byte{0, 0x7F, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			violations := func(rendered bool) []string {
+				t.Helper()
+				const content = "BT /F1 12 Tf 10 50 Td <0001> Tj ET"
+				doc := cycleDoc(t,
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+					exponentStream("", content),
+					"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Test /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+					"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Test /CIDToGIDMap /Identity"+
+						" /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R >>",
+					"<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0"+
+						" /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>",
+					exponentStream("/Filter /"+tc.filter, string(tc.program)),
+				)
+				if rendered {
+					doc.SetCachedFontProgram(programNum, tc.recovered)
+				}
+				found, err := ValidatePDFA(context.Background(), doc, models.PDFA2b)
+				if err != nil {
+					t.Fatalf("ValidatePDFA: %v", err)
+				}
+				var out []string
+				for _, v := range found {
+					out = append(out, v.Error())
+				}
+				return out
+			}
+			if got, want := violations(true), violations(false); !slices.Equal(got, want) {
+				t.Errorf("violations once the program is cached as rendering recovers it = %q, want %q", got, want)
+			}
+		})
+	}
 }

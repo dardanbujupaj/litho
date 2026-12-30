@@ -344,6 +344,10 @@ func namesBytes[K comparable](m map[K]string) int64 {
 // working out what each needs again took most of the time and allocations of a
 // long document's run.
 //
+// The run judges each program from its own decode ([decodeFontProgram]), never
+// from the bytes the document's cache holds: rendering keeps there what a
+// damaged program decodes to before the damage, which is no program to a rule.
+//
 // What it keeps, bytes and tables, stays within
 // [limits.MaxFontProgCacheBytes]. Past it, it lets go of every program: a rule
 // then decodes and derives what it needs again, which costs time and changes

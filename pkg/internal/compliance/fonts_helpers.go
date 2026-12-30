@@ -736,12 +736,13 @@ func decodeFontProgram(ctx context.Context, doc *document.Document, obj ast.PdfO
 	}
 	if set, _ := ctx.Value(sharedPageContentsKey{}).(*sharedPageContents); set != nil {
 		return set.fonts.program(ctx, doc, ref.ObjectNum, func() ([]byte, error) {
-			if data, hit := doc.CachedFontProgram(ref.ObjectNum); hit {
-				return data, nil
-			}
 			data, err := decodeFontProgramData(ctx, doc, stream)
 			if err != nil {
 				return nil, err
+			}
+			// One copy of the bytes serves the run and the document.
+			if cached, _ := doc.CachedFontProgram(ref.ObjectNum); len(data) > 0 && bytes.Equal(cached, data) {
+				return cached, nil
 			}
 			doc.SetCachedFontProgram(ref.ObjectNum, data)
 			return data, nil
