@@ -723,21 +723,22 @@ func (b *builder) backgroundImage(st *css.Style, bi *odf.Element) {
 		st.BackgroundSize = css.BackgroundSize{Kind: css.SizeExplicit, Width: css.Dimension{Kind: css.Percent, Value: 1}, Height: css.Dimension{Kind: css.Percent, Value: 1}}
 	}
 	if pos := strings.Fields(bi.A(odf.NSStyle, "position")); len(pos) > 0 {
-		at := map[string]float64{"left": 0, "top": 0, "center": 0.5, "right": 1, "bottom": 1}
+		// An axis no word names is centred: "top center" is at the top, in
+		// the middle.
+		at := [2]float64{0.5, 0.5}
 		for _, p := range pos {
-			v, ok := at[p]
-			if !ok {
-				continue
-			}
 			switch p {
-			case "top", "bottom":
-				st.BackgroundPosition[1] = css.Dimension{Kind: css.Percent, Value: v}
-			case "left", "right":
-				st.BackgroundPosition[0] = css.Dimension{Kind: css.Percent, Value: v}
-			default:
-				st.BackgroundPosition = [2]css.Dimension{{Kind: css.Percent, Value: v}, {Kind: css.Percent, Value: v}}
+			case "left":
+				at[0] = 0
+			case "right":
+				at[0] = 1
+			case "top":
+				at[1] = 0
+			case "bottom":
+				at[1] = 1
 			}
 		}
+		st.BackgroundPosition = [2]css.Dimension{{Kind: css.Percent, Value: at[0]}, {Kind: css.Percent, Value: at[1]}}
 	}
 }
 
