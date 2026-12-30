@@ -207,14 +207,15 @@ func (e *Element) charge() (cost, cover int64) {
 // is skipped, never processed, so no entity but the five predefined ones
 // expands; a document that is not well-formed fails with
 // office.ErrMalformed, one past [models.Limits.MaxConvertDepth] or the
-// memory budget with limits.ErrInputTooLarge. It returns ctx's error when ctx ends first.
+// memory budget with limits.ErrInputTooLarge. It returns ctx's error when ctx
+// ends first.
 func ParseXML(ctx context.Context, data []byte) (*Element, error) {
 	root, _, err := parseXML(ctx, office.NewTokenReader(bytes.NewReader(data), limits.BudgetFrom(ctx)))
 	return root, err
 }
 
-// parseXML is [ParseXML] over in. It returns
-// what the tree holds of the memory budget.
+// parseXML is [ParseXML] over in. It returns what the tree holds of the
+// memory budget.
 func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.TreeHold, error) {
 	d := xml.NewDecoder(in)
 	d.Strict = true
@@ -257,7 +258,8 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 	}
 	for {
 		tok, err := d.Token()
-		if errors.Is(err, io.EOF) {
+		// io.EOF alone ends the document: a failed read may wrap it.
+		if err == io.EOF {
 			break
 		}
 		if errors.Is(err, limits.ErrInputTooLarge) || errors.Is(err, office.ErrMalformed) {
