@@ -16,7 +16,7 @@ const prunedPageMarker = "PRUNEDPAGEMARKER"
 // express "deeper than this prune walks" from the public package:
 // maxFieldParentDepth is 32.
 const (
-	pastFieldBound   = 40
+	pastFieldBound = 40
 )
 
 // deepChain nests a tree far deeper than any producer.

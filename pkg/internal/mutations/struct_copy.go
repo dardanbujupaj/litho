@@ -78,9 +78,10 @@ type structSource struct {
 // reaches the page it described.
 //
 // It returns nil and overrides unchanged when doc has no structure tree or one
-// the copy cannot carry whole: a /ParentTree it cannot read, or a tree deeper
-// than [maxStructTreeDepth]. The output then holds the pages' content without
-// its structure.
+// damaged past carrying whole, with a /ParentTree it cannot read. The output then
+// holds the pages' content without its structure. A tree nested past
+// [document.MaxTreeDepth] is an error ([document.TreeTooDeep]): it is sound, and
+// the output would lose it without a word.
 //
 // index is doc's structure tree when it is read already, nil otherwise. The
 // elements it says go are then left out of the overrides, and the copy asks
@@ -154,19 +155,13 @@ func newStructSource(ctx context.Context, doc *document.Document, overrides map[
 		}
 		p.subtree(ctx, elem)
 	}
-	// Each pass can reach elements whose own /Ref and /P reach further.
-	for range maxStructTreeDepth {
-		before := len(p.memo)
-		p.refs(ctx)
-		p.climbParents(ctx, s.rootRef)
-		if len(p.memo) == before {
-			break
-		}
-	}
+	p.settle(ctx, func(ctx context.Context, num int) {
+		p.refs(ctx, num)
+		p.climbParent(ctx, num, s.rootRef)
+	})
 	p.repointParents(ctx, s.rootRef)
 	if p.truncated {
-		doc.Logger.Debug("structure copy: the structure tree is deeper than the walk reads, copying the pages without their structure")
-		return nil, overrides, nil
+		return nil, nil, document.TreeTooDeep("the structure tree")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, fmt.Errorf("reading the structure tree: %w", err)
@@ -212,29 +207,24 @@ func readStructParentTree(ctx context.Context, alloc *writer.ObjAllocator, doc *
 	return readParentTree(ctx, alloc, doc, obj)
 }
 
-// climbParents prunes the parent of each element the prune kept that no walk
-// reached. Such a parent is reached only upwards, as in a tree whose
-// /ParentTree lists an element its parent never lists in /K, and a copy
-// follows /P. Its caller repeats it until no element is new.
-func (p *structPrune) climbParents(ctx context.Context, root ast.PdfIndirectRef) {
-	for _, num := range slices.Sorted(maps.Keys(p.memo)) {
-		if ctx.Err() != nil {
-			return
-		}
-		if p.memo[num].drop {
-			continue
-		}
-		elem, err := resolveDictAllocFirst(ctx, p.alloc, p.doc, ast.PdfIndirectRef{ObjectNum: num})
-		if err != nil || elem == nil {
-			continue
-		}
-		parent, isRef := elem["P"].(ast.PdfIndirectRef)
-		if !isRef || parent.ObjectNum == root.ObjectNum {
-			continue
-		}
-		if _, decided := p.memo[parent.ObjectNum]; !decided {
-			p.subtree(ctx, parent)
-		}
+// climbParent prunes the parent of element num, when the prune kept it and no
+// walk reached its parent. Such a parent is reached only upwards, as in a tree
+// whose /ParentTree lists an element its parent never lists in /K, and a copy
+// follows /P.
+func (p *structPrune) climbParent(ctx context.Context, num int, root ast.PdfIndirectRef) {
+	if p.memo[num].drop {
+		return
+	}
+	elem, err := resolveDictAllocFirst(ctx, p.alloc, p.doc, ast.PdfIndirectRef{ObjectNum: num})
+	if err != nil || elem == nil {
+		return
+	}
+	parent, isRef := elem["P"].(ast.PdfIndirectRef)
+	if !isRef || parent.ObjectNum == root.ObjectNum {
+		return
+	}
+	if _, decided := p.memo[parent.ObjectNum]; !decided {
+		p.subtree(ctx, parent)
 	}
 }
 
@@ -303,22 +293,16 @@ func (n structNames) add(elem ast.PdfDict) {
 func (p *structPrune) keptNames(ctx context.Context) structNames {
 	names := newStructNames()
 	arrays := make(map[int]bool)
-	var direct func(elem ast.PdfDict, depth int)
-	direct = func(elem ast.PdfDict, depth int) {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
-			return
+	direct := func(kid ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		d, isDict := kid.(ast.PdfDict)
+		if !isDict {
+			return nil, down, nil
 		}
-		for _, kid := range structKidListOnce(ctx, p.alloc, p.doc, elem["K"], arrays) {
-			d, isDict := kid.(ast.PdfDict)
-			if !isDict {
-				continue
-			}
-			if kind, _ := d["Type"].(ast.PdfName); kind == "MCR" || kind == "OBJR" {
-				continue
-			}
-			names.add(d)
-			direct(d, depth+1)
+		if kind, _ := d["Type"].(ast.PdfName); kind == "MCR" || kind == "OBJR" {
+			return nil, down, nil
 		}
+		names.add(d)
+		return structKidListOnce(ctx, p.alloc, p.doc, d["K"], arrays), down, nil
 	}
 	for _, num := range slices.Sorted(maps.Keys(p.memo)) {
 		if p.memo[num].drop {
@@ -329,7 +313,9 @@ func (p *structPrune) keptNames(ctx context.Context) structNames {
 			continue
 		}
 		names.add(elem)
-		direct(elem, 0)
+		if document.Descend(ctx, structKidListOnce(ctx, p.alloc, p.doc, elem["K"], arrays), struct{}{}, direct) != nil {
+			return names // ctx is done, which the caller checks.
+		}
 	}
 	return names
 }

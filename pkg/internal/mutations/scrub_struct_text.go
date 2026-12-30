@@ -236,14 +236,17 @@ func (s *structTextScrub) mcid(mcid, pg int) contentSides {
 // kids returns what became of the content a /K entry names, kObj, on the page
 // pg its items inherit, at depth in the tree.
 //
-// The walk stops at [maxStructTreeDepth], and what lies past it reads as kept:
-// an element above content the walk cannot see refuses rather than lose a
-// description of it. A kid that does not resolve is null, and names nothing.
+// A tree nested past [document.MaxTreeDepth] is refused: an element above content
+// the walk cannot see may describe removed content. A kid that does not resolve
+// is null, and names nothing.
 func (s *structTextScrub) kids(ctx context.Context, kObj ast.PdfObject, pg, depth int) contentSides {
 	if kObj == nil {
 		return contentSides{}
 	}
-	if depth > maxStructTreeDepth || ctx.Err() != nil {
+	if depth > document.MaxTreeDepth && s.err == nil {
+		s.err = document.TreeTooDeep("the structure tree")
+	}
+	if s.err != nil || ctx.Err() != nil {
 		return contentSides{kept: true}
 	}
 	arr, err := resolveArrayAllocFirst(ctx, s.alloc, s.doc, kObj)
@@ -468,9 +471,9 @@ func pageParentTreeEntries(ctx context.Context, doc *document.Document, page *do
 // /Stm names content in a form XObject rather than on the page, and is passed
 // over, as are object references.
 //
-// The walk reads each element and each /K array once, and stops at
-// [maxStructTreeDepth]. An element that does not resolve is passed over: the
-// rewrite writes null in its place, and with it every element only it reaches.
+// The walk reads each element and each /K array once. An element that does not
+// resolve is passed over: the rewrite writes null in its place, and with it
+// every element only it reaches.
 func structElementsByMCID(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, root ast.PdfDict, page *document.Page) map[int][]ast.PdfObject {
 	out := make(map[int][]ast.PdfObject)
 	visited := make(map[int]bool)
@@ -491,42 +494,43 @@ func structElementsByMCID(ctx context.Context, alloc *writer.ObjAllocator, doc *
 		return inherited, inherited == 0 || inherited == pageNum
 	}
 
-	var walk func(kObj, owner ast.PdfObject, pg, depth int)
-	walk = func(kObj, owner ast.PdfObject, pg, depth int) {
-		if kObj == nil || depth > maxStructTreeDepth || ctx.Err() != nil {
-			return
-		}
-		for _, kid := range structKidListOnce(ctx, alloc, doc, kObj, visited) {
-			if mcid, isInt := kid.(ast.PdfInt); isInt {
-				if _, here := onPage(nil, pg); here && owner != nil {
-					add(intconv.Clamp(mcid), owner)
-				}
-				continue
-			}
-			if document.VisitedBefore(kid, visited) {
-				continue
-			}
-			dict, err := resolveDictAllocFirst(ctx, alloc, doc, kid)
-			if err != nil || dict == nil {
-				continue
-			}
-			switch kind, _ := dict["Type"].(ast.PdfName); kind {
-			case "MCR":
-				if _, inForm := dict["Stm"]; inForm {
-					continue
-				}
-				mcid, ok := intEntry(ctx, doc, dict["MCID"])
-				if _, here := onPage(dict["Pg"], pg); ok && here && owner != nil {
-					add(mcid, owner)
-				}
-			case "OBJR":
-			default:
-				elemPg, _ := onPage(dict["Pg"], pg)
-				walk(dict["K"], kid, elemPg, depth+1)
-			}
-		}
+	// above is what lists an item: the element, nil for the tree root, and the
+	// page the content under it lies on, 0 when nothing states one.
+	type above struct {
+		owner ast.PdfObject
+		pg    int
 	}
-	walk(root["K"], nil, 0, 0)
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, structKidListOnce(ctx, alloc, doc, root["K"], visited), above{}, func(kid ast.PdfObject, in above) (ast.PdfArray, above, error) {
+		if mcid, isInt := kid.(ast.PdfInt); isInt {
+			if _, here := onPage(nil, in.pg); here && in.owner != nil {
+				add(intconv.Clamp(mcid), in.owner)
+			}
+			return nil, in, nil
+		}
+		if document.VisitedBefore(kid, visited) {
+			return nil, in, nil
+		}
+		dict, err := resolveDictAllocFirst(ctx, alloc, doc, kid)
+		if err != nil || dict == nil {
+			return nil, in, nil //nolint:nilerr // Written as null by the rewrite, see above.
+		}
+		switch kind, _ := dict["Type"].(ast.PdfName); kind {
+		case "MCR":
+			if _, inForm := dict["Stm"]; inForm {
+				return nil, in, nil
+			}
+			mcid, ok := intEntry(ctx, doc, dict["MCID"])
+			if _, here := onPage(dict["Pg"], in.pg); ok && here && in.owner != nil {
+				add(mcid, in.owner)
+			}
+			return nil, in, nil
+		case "OBJR":
+			return nil, in, nil
+		}
+		pg, _ := onPage(dict["Pg"], in.pg)
+		return structKidListOnce(ctx, alloc, doc, dict["K"], visited), above{owner: kid, pg: pg}, nil
+	})
 	return out
 }
 

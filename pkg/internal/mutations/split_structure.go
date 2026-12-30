@@ -258,7 +258,7 @@ type structOwner struct {
 // kids indexes a /K entry as [structPrune.kids] walks it, and returns what
 // each kid reaches together. It reports false when the tree is not regular.
 func (w *structIndexer) kids(ctx context.Context, kidsObj ast.PdfObject, owner structOwner, depth int) (structReach, bool) {
-	if depth > maxStructTreeDepth || ctx.Err() != nil {
+	if depth > document.MaxTreeDepth || ctx.Err() != nil {
 		return structReach{}, false
 	}
 	if kidsObj == nil {

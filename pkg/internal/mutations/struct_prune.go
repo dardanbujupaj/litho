@@ -12,20 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
-// maxStructTreeDepth caps the structure tree walks of this package,
-// [structPrune] among them. Anti-DoS guard, not spec-mandated: a real tree
-// nests a few dozen levels at most, and a crafted /K cycle must not hang the
-// writer.
-//
-// The same conceptual limit is compliance.MaxStructTreeWalkDepth, at 200, which
-// validation and the remediation fixers walk to. The values differ, and the
-// difference is observable: these walks stop short conservatively, a page
-// deletion refusing with [ErrPagePruneIncomplete] and a split or merge leaving
-// the structure out, so a tree nested between 65 and 200 levels validates and
-// remediates whole while a page operation declines to carry it. Keep the two
-// consts and this note in step when either moves.
-const maxStructTreeDepth = 64
-
 // structPrune decides which elements of a structure tree outlive the pages an
 // operation takes out of the document, and rewrites the ones that stay so they
 // name none of those pages.
@@ -71,9 +57,16 @@ type structPrune struct {
 	// elements such an array holds can each name it again as their /K (see
 	// [structPrune.kids]).
 	arrays map[int]structKidsResult
-	// truncated reports that a walk stopped at [maxStructTreeDepth] with part of
-	// the tree unread.
+	// truncated reports that a walk stopped at [document.MaxTreeDepth] with part
+	// of the tree unread.
 	truncated bool
+	// reached lists the elements memo decides on in the order the walks came to
+	// them, and settled how many of them [structPrune.settle] is done with.
+	reached []int
+	settled int
+	// climbed holds the elements [structPrune.clearGonePgOnAncestors] climbed
+	// from or through.
+	climbed map[int]bool
 }
 
 // structElemVerdict is what pruning one element decided, remembered so an
@@ -94,6 +87,7 @@ func newStructPrune(alloc *writer.ObjAllocator, doc *document.Document, gone fun
 		dropEmptied: dropEmptied,
 		memo:        make(map[int]structElemVerdict),
 		arrays:      make(map[int]structKidsResult),
+		climbed:     make(map[int]bool),
 	}
 }
 
@@ -184,7 +178,7 @@ func pruneStructTree(
 		changed = true
 		setOrDelete(newRoot, "IDTree", ids)
 	}
-	p.refs(ctx)
+	p.settle(ctx, p.refs)
 	p.emptyDropped(ctx)
 
 	// Any walk stopping short leaves elements naming a removed page, and the
@@ -274,7 +268,7 @@ type structKidsResult struct {
 	Dropped int
 	Carries bool
 	Queued  bool
-	// Truncated reports that the walk stopped at [maxStructTreeDepth] with
+	// Truncated reports that the walk stopped at [document.MaxTreeDepth] with
 	// subtree left unread. Everything below that point keeps whatever /Pg it
 	// named, so a page the caller asked to delete survives in the output along
 	// with its content stream. The caller must refuse rather than report a
@@ -290,22 +284,21 @@ type structKidsResult struct {
 // integer kid, a marked-content identifier on that very page, dead too.
 //
 // The verdicts are a cache, not a visited set, and the difference matters here.
-// This walk fans out over /K, so [maxStructTreeDepth] caps the work at
-// branch^depth rather than at depth, and an element whose /K names the same
-// child twice costs 2^64. Simply refusing the second visit would answer "keep,
-// unchanged" where the first visit may have said "drop", and the two entries of
-// one /K array would then disagree. Returning the remembered verdict keeps the
-// output exactly what the unguarded walk produced while the work stays linear.
-// A /K array written as an object of its own is remembered the same way
-// ([structPrune.arrays]): its direct elements, which no element memo holds,
-// can each name it again. A well-formed tree never hits either memo, because
-// no element or array is named twice.
+// This walk fans out over /K, so an element whose /K names the same child twice
+// doubles the work at each level. Simply refusing the second visit would answer
+// "keep, unchanged" where the first visit may have said "drop", and the two
+// entries of one /K array would then disagree. Returning the remembered verdict
+// keeps the output exactly what the unguarded walk produced while the work
+// stays linear. A /K array written as an object of its own is remembered the
+// same way ([structPrune.arrays]): its direct elements, which no element memo
+// holds, can each name it again. A well-formed tree never hits either memo,
+// because no element or array is named twice.
 func (p *structPrune) kids(ctx context.Context, owner int, kidsObj ast.PdfObject, ownerGone bool, depth int) structKidsResult {
 	// The two conditions are not the same thing and must not share a branch. An
 	// element with no /K is a leaf, which every tagged tree is full of; the depth
 	// bound is a subtree this walk never read. Marking the leaf truncated would
 	// make the delete refuse on ordinary documents.
-	if depth > maxStructTreeDepth {
+	if depth > document.MaxTreeDepth {
 		p.truncated = true
 		return structKidsResult{Value: kidsObj, Survivors: 1, Carries: true, Truncated: true}
 	}
@@ -531,6 +524,7 @@ func (p *structPrune) element(ctx context.Context, obj ast.PdfObject, element as
 		// Recorded before the descent, so an element that names itself below
 		// answers "keep" to its own descendant rather than looping.
 		p.memo[elemRef.ObjectNum] = structElemVerdict{carries: true}
+		p.reached = append(p.reached, elemRef.ObjectNum)
 	}
 
 	pageGone := p.pageGone(element)
@@ -600,43 +594,46 @@ func (p *structPrune) subtree(ctx context.Context, obj ast.PdfObject) bool {
 	return !p.element(ctx, obj, dict, 0).drop
 }
 
-// refs drops from each element the prune kept the /Ref entries naming elements
-// it dropped (ISO 32000-2, 14.7.2, Table 355). An element /Ref names that the
-// walks never reached is pruned as a subtree of its own first.
-func (p *structPrune) refs(ctx context.Context) {
-	for _, num := range slices.Sorted(maps.Keys(p.memo)) {
-		if ctx.Err() != nil {
-			return
-		}
-		if p.memo[num].drop {
-			continue
-		}
-		ref := ast.PdfIndirectRef{ObjectNum: num}
-		element, err := resolveDictAllocFirst(ctx, p.alloc, p.doc, ref)
-		if err != nil || element == nil {
-			continue
-		}
-		targets, err := resolveArrayAllocFirst(ctx, p.alloc, p.doc, element["Ref"])
-		if err != nil {
-			continue
-		}
-		kept := make(ast.PdfArray, 0, len(targets))
-		for _, target := range targets {
-			if p.subtree(ctx, target) {
-				kept = append(kept, target)
-			}
-		}
-		if len(kept) == len(targets) {
-			continue
-		}
-		updated := maps.Clone(element)
-		if len(kept) == 0 {
-			delete(updated, "Ref")
-		} else {
-			updated["Ref"] = kept
-		}
-		p.alloc.AllocAt(num, updated)
+// settle calls each on every element a walk of the prune came to that it has not
+// been called on, until none is left: each can reach elements no walk came to
+// before, whose own entries reach further.
+func (p *structPrune) settle(ctx context.Context, each func(ctx context.Context, num int)) {
+	for ; p.settled < len(p.reached) && ctx.Err() == nil; p.settled++ {
+		each(ctx, p.reached[p.settled])
 	}
+}
+
+// refs drops from element num, when the prune kept it, the /Ref entries naming
+// elements it dropped (ISO 32000-2, 14.7.2, Table 355). An element /Ref names
+// that the walks never reached is pruned as a subtree of its own first.
+func (p *structPrune) refs(ctx context.Context, num int) {
+	if p.memo[num].drop {
+		return
+	}
+	element, err := resolveDictAllocFirst(ctx, p.alloc, p.doc, ast.PdfIndirectRef{ObjectNum: num})
+	if err != nil || element == nil || element["Ref"] == nil {
+		return
+	}
+	targets, err := resolveArrayAllocFirst(ctx, p.alloc, p.doc, element["Ref"])
+	if err != nil {
+		return
+	}
+	kept := make(ast.PdfArray, 0, len(targets))
+	for _, target := range targets {
+		if p.subtree(ctx, target) {
+			kept = append(kept, target)
+		}
+	}
+	if len(kept) == len(targets) {
+		return
+	}
+	updated := maps.Clone(element)
+	if len(kept) == 0 {
+		delete(updated, "Ref")
+	} else {
+		updated["Ref"] = kept
+	}
+	p.alloc.AllocAt(num, updated)
 }
 
 // idTree drops from the /IDTree the identifiers of the elements the prune
@@ -725,14 +722,13 @@ func (p *structPrune) parentTreeValue(ctx context.Context, value ast.PdfObject) 
 //     lists it back in /K, and 22297 bytes of the deleted page came along
 //     through that ancestor.
 func (p *structPrune) clearGonePgOnAncestors(ctx context.Context, obj ast.PdfObject) {
-	visited := make(map[int]bool)
 	current := obj
-	for range maxStructTreeDepth {
+	for ctx.Err() == nil {
+		// One climbed through before had its ancestors cleared then.
 		ref, isRef := current.(ast.PdfIndirectRef)
-		if !isRef || visited[ref.ObjectNum] {
+		if !isRef || document.VisitedBefore(ref, p.climbed) {
 			return
 		}
-		visited[ref.ObjectNum] = true
 
 		element, err := resolveDictAllocFirst(ctx, p.alloc, p.doc, ref)
 		if err != nil || element == nil {

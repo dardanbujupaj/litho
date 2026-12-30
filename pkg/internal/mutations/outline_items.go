@@ -66,21 +66,22 @@ func outlineItems(bookmarks []models.Bookmark) []OutlineItem {
 // following the structure destination shows (ISO 32000-2, 12.3.2.3).
 func sourceOutline(ctx context.Context, doc *document.Document, pages []*document.Page, source int) ([]OutlineItem, error) {
 	pageMap := document.BuildPageMap(pages)
+	resolve := func(obj ast.PdfObject) ast.PdfObject {
+		resolved, err := document.ResolveObject(ctx, doc, obj)
+		if err != nil {
+			return nil
+		}
+		return resolved
+	}
+	starts := newElementPages(resolve)
 	actions := &carriedActions{doc: doc, known: make(map[int]bool)}
 	return semantics.ResolveOutlineItems(ctx, doc, func(b models.Bookmark, item ast.PdfDict, children []OutlineItem) OutlineItem {
 		out := OutlineItem{Title: b.Title, PageNumber: b.PageNumber, Children: children, source: source}
 		out.structDest = itemStructDest(ctx, doc, item)
 		readItemAttributes(ctx, doc, item, actions, &out)
 		if out.PageNumber == 0 && out.structDest != nil {
-			resolve := func(obj ast.PdfObject) ast.PdfObject {
-				resolved, err := document.ResolveObject(ctx, doc, obj)
-				if err != nil {
-					return nil
-				}
-				return resolved
-			}
 			if elem, ok := resolve(out.structDest[0]).(ast.PdfDict); ok {
-				if page, found := newElementPages(resolve).first(ctx, elem); found {
+				if page, found := starts.first(ctx, elem); found {
 					out.PageNumber = pageMap[page]
 				}
 			}
@@ -468,42 +469,32 @@ func StructPageTargets(ctx context.Context, resolve func(ast.PdfObject) ast.PdfO
 	targets := make(map[int]ast.PdfIndirectRef)
 	pages := newElementPages(resolve)
 	visited := make(map[int]bool)
-	var walk func(kObj ast.PdfObject, depth int)
-	walk = func(kObj ast.PdfObject, depth int) {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
-			return
-		}
-		// A /K array written as an object of its own is walked once, as an
-		// element is: its direct elements can each name it again as their /K.
+	// A /K array written as an object of its own is walked once, as an element
+	// is: its direct elements can each name it again as their /K.
+	kids := func(kObj ast.PdfObject) ast.PdfArray {
 		if _, isArr := resolve(kObj).(ast.PdfArray); isArr && document.VisitedBefore(kObj, visited) {
-			return
+			return nil
 		}
-		for _, kid := range pages.kids(kObj) {
-			ref, isRef := kid.(ast.PdfIndirectRef)
-			if isRef {
-				if visited[ref.ObjectNum] {
-					continue
-				}
-				visited[ref.ObjectNum] = true
-			}
-			elem, isDict := resolve(kid).(ast.PdfDict)
-			if !isDict {
-				continue
-			}
-			if !pages.isElement(elem) {
-				continue
-			}
-			if isRef {
-				if page, found := pages.first(ctx, elem); found {
-					if _, taken := targets[page.ObjectNum]; !taken {
-						targets[page.ObjectNum] = ref
-					}
-				}
-			}
-			walk(elem["K"], depth+1)
-		}
+		return pages.kids(kObj)
 	}
-	walk(rootK, 0)
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, kids(rootK), struct{}{}, func(kid ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if document.VisitedBefore(kid, visited) {
+			return nil, down, nil
+		}
+		elem, isDict := resolve(kid).(ast.PdfDict)
+		if !isDict || !pages.isElement(elem) {
+			return nil, down, nil
+		}
+		if ref, isRef := kid.(ast.PdfIndirectRef); isRef {
+			if page, found := pages.first(ctx, elem); found {
+				if _, taken := targets[page.ObjectNum]; !taken {
+					targets[page.ObjectNum] = ref
+				}
+			}
+		}
+		return kids(elem["K"]), down, nil
+	})
 	return targets
 }
 
@@ -511,8 +502,8 @@ func StructPageTargets(ctx context.Context, resolve func(ast.PdfObject) ast.PdfO
 // reading objects through resolve.
 type elementPages struct {
 	resolve func(ast.PdfObject) ast.PdfObject
-	memo    map[int]elementStart
-	onPath  map[int]bool
+	memo    map[structWalkKey]elementStart
+	onPath  map[structWalkKey]bool
 }
 
 // elementStart is where an element's content begins: found with the page it
@@ -526,7 +517,7 @@ type elementStart struct {
 
 // newElementPages returns an [elementPages] reading objects through resolve.
 func newElementPages(resolve func(ast.PdfObject) ast.PdfObject) *elementPages {
-	return &elementPages{resolve: resolve, memo: make(map[int]elementStart), onPath: make(map[int]bool)}
+	return &elementPages{resolve: resolve, memo: make(map[structWalkKey]elementStart), onPath: make(map[structWalkKey]bool)}
 }
 
 // isElement reports whether d is a structure element: a dictionary whose /S
@@ -563,25 +554,86 @@ func (e *elementPages) kids(kObj ast.PdfObject) ast.PdfArray {
 // found is false when the first content item names no page, so the page the
 // element begins on is not known, and when the element holds none.
 func (e *elementPages) first(ctx context.Context, elem ast.PdfDict) (ast.PdfIndirectRef, bool) {
-	start := e.start(ctx, elem, 0)
+	start := e.start(ctx, elem)
 	return start.page, start.found
 }
 
-// start is [elementPages.first] telling an empty element apart.
-func (e *elementPages) start(ctx context.Context, elem ast.PdfDict, depth int) elementStart {
-	if depth > maxStructTreeDepth || ctx.Err() != nil {
-		return elementStart{}
+// elementRead is an element [elementPages.start] is reading: its key (see
+// [elementPages.key]), the page its /Pg names, the kids left to read, and
+// whether it holds none.
+type elementRead struct {
+	key    structWalkKey
+	onPage elementStart
+	kids   ast.PdfArray
+	empty  bool
+}
+
+// key returns what elem, the object num, is remembered under, the zero key when
+// nothing can name it twice. An element written directly in another's /K has no
+// number, but its own /K can be an array that has one, which the elements it
+// holds can name again: it is remembered as that array, read for the page its
+// /Pg names.
+func (e *elementPages) key(elem ast.PdfDict, num int) structWalkKey {
+	if num != 0 {
+		return structWalkKey{num: num}
+	}
+	ref, isRef := elem["K"].(ast.PdfIndirectRef)
+	if !isRef {
+		return structWalkKey{}
+	}
+	if _, isArr := e.resolve(ref).(ast.PdfArray); !isArr {
+		return structWalkKey{}
+	}
+	pg, _ := elem["Pg"].(ast.PdfIndirectRef)
+	return structWalkKey{num: ref.ObjectNum, page: pg.ObjectNum}
+}
+
+// read returns elem, remembered under key, ready to be read.
+func (e *elementPages) read(elem ast.PdfDict, key structWalkKey) elementRead {
+	if key.num != 0 {
+		e.onPath[key] = true
 	}
 	pg, hasPg := elem["Pg"].(ast.PdfIndirectRef)
-	onElementPage := elementStart{page: pg, found: hasPg}
 	kids := e.kids(elem["K"])
-	for _, kid := range kids {
-		if _, isMCID := kid.(ast.PdfInt); isMCID {
-			return onElementPage
+	return elementRead{key: key, onPage: elementStart{page: pg, found: hasPg}, kids: kids, empty: len(kids) == 0}
+}
+
+// start is [elementPages.first] telling an empty element apart. The elements
+// above the one being read are kept in a slice rather than on the goroutine
+// stack: the file sets how deep they nest.
+func (e *elementPages) start(ctx context.Context, elem ast.PdfDict) elementStart {
+	path := []elementRead{e.read(elem, e.key(elem, 0))}
+	for ctx.Err() == nil {
+		start, below, key := e.next(&path[len(path)-1])
+		if below != nil {
+			path = append(path, e.read(below, key))
+			continue
 		}
-		ref, isRef := kid.(ast.PdfIndirectRef)
-		if isRef && e.onPath[ref.ObjectNum] {
-			return elementStart{}
+		for {
+			if key := path[len(path)-1].key; key.num != 0 {
+				delete(e.onPath, key)
+				e.memo[key] = start
+			}
+			path = path[:len(path)-1]
+			if len(path) == 0 {
+				return start
+			}
+			if start.empty {
+				break // The element above goes on with its next kid.
+			}
+		}
+	}
+	return elementStart{}
+}
+
+// next reads the kids left of r up to the first content item, and returns where
+// r starts, or the kid element to read before that is known, with its key.
+func (e *elementPages) next(r *elementRead) (start elementStart, below ast.PdfDict, key structWalkKey) {
+	for len(r.kids) > 0 {
+		kid := r.kids[0]
+		r.kids = r.kids[1:]
+		if _, isMCID := kid.(ast.PdfInt); isMCID {
+			return r.onPage, nil, key
 		}
 		d, isDict := e.resolve(kid).(ast.PdfDict)
 		if !isDict {
@@ -590,32 +642,28 @@ func (e *elementPages) start(ctx context.Context, elem ast.PdfDict, depth int) e
 		switch kind, _ := e.resolve(d["Type"]).(ast.PdfName); kind {
 		case "MCR", "OBJR":
 			if own, has := d["Pg"].(ast.PdfIndirectRef); has {
-				return elementStart{page: own, found: true}
+				return elementStart{page: own, found: true}, nil, key
 			}
-			return onElementPage
+			return r.onPage, nil, key
 		}
 		if !e.isElement(d) {
 			continue
 		}
-		kidStart, memoised := elementStart{}, false
-		if isRef {
-			kidStart, memoised = e.memo[ref.ObjectNum]
+		ref, _ := kid.(ast.PdfIndirectRef)
+		at := e.key(d, ref.ObjectNum)
+		if e.onPath[at] {
+			return elementStart{}, nil, key
 		}
-		if !memoised {
-			if isRef {
-				e.onPath[ref.ObjectNum] = true
-			}
-			kidStart = e.start(ctx, d, depth+1)
-			if isRef {
-				delete(e.onPath, ref.ObjectNum)
-				e.memo[ref.ObjectNum] = kidStart
-			}
+		known, memoised := e.memo[at]
+		if memoised && known.empty {
+			continue
 		}
-		if !kidStart.empty {
-			return kidStart
+		if memoised {
+			return known, nil, key
 		}
+		return elementStart{}, d, at
 	}
-	return elementStart{empty: len(kids) == 0}
+	return elementStart{empty: r.empty}, nil, key
 }
 
 // AllocResolver returns a resolve function reading an object from alloc first,

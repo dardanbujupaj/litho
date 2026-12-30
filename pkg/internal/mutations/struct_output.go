@@ -201,33 +201,21 @@ func newTargetStructOutput(ctx context.Context, alloc *writer.ObjAllocator, doc 
 func elementNames(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, kObj ast.PdfObject) structNames {
 	names := newStructNames()
 	visited := make(map[int]bool)
-	var walk func(obj ast.PdfObject, depth int)
-	walk = func(obj ast.PdfObject, depth int) {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
-			return
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, structKidListOnce(ctx, alloc, doc, kObj, visited), struct{}{}, func(kid ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if _, isInt := kid.(ast.PdfInt); isInt || document.VisitedBefore(kid, visited) {
+			return nil, down, nil
 		}
-		for _, kid := range structKidListOnce(ctx, alloc, doc, obj, visited) {
-			if ref, isRef := kid.(ast.PdfIndirectRef); isRef {
-				if visited[ref.ObjectNum] {
-					continue
-				}
-				visited[ref.ObjectNum] = true
-			}
-			if _, isInt := kid.(ast.PdfInt); isInt {
-				continue
-			}
-			elem, err := resolveDictAllocFirst(ctx, alloc, doc, kid)
-			if err != nil || elem == nil {
-				continue
-			}
-			if _, isElement := elem["S"].(ast.PdfName); !isElement {
-				continue
-			}
-			names.add(elem)
-			walk(elem["K"], depth+1)
+		elem, err := resolveDictAllocFirst(ctx, alloc, doc, kid)
+		if err != nil || elem == nil {
+			return nil, down, nil //nolint:nilerr // An unresolvable kid is null (ISO 32000-1, 7.3.10).
 		}
-	}
-	walk(kObj, 0)
+		if _, isElement := elem["S"].(ast.PdfName); !isElement {
+			return nil, down, nil
+		}
+		names.add(elem)
+		return structKidListOnce(ctx, alloc, doc, elem["K"], visited), down, nil
+	})
 	return names
 }
 
@@ -472,20 +460,14 @@ func (t *structOutput) insertionIndex(ctx context.Context, s *structSource, page
 func (t *structOutput) firstPage(ctx context.Context, obj ast.PdfObject, index map[int]int) (int, bool) {
 	first, found := 0, false
 	visited := make(map[int]bool)
-	var walk func(obj ast.PdfObject, depth int)
-	walk = func(obj ast.PdfObject, depth int) {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
-			return
-		}
-		if ref, isRef := obj.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				return
-			}
-			visited[ref.ObjectNum] = true
+	// ctx alone ends the walk early, and the callers check it.
+	_ = document.Descend(ctx, ast.PdfArray{obj}, struct{}{}, func(obj ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if document.VisitedBefore(obj, visited) {
+			return nil, down, nil
 		}
 		dict := t.resolveDict(ctx, obj)
 		if dict == nil {
-			return
+			return nil, down, nil
 		}
 		if pg, isRef := dict["Pg"].(ast.PdfIndirectRef); isRef {
 			if i, held := index[pg.ObjectNum]; held && (!found || i < first) {
@@ -493,13 +475,10 @@ func (t *structOutput) firstPage(ctx context.Context, obj ast.PdfObject, index m
 			}
 		}
 		if kind, _ := dict["Type"].(ast.PdfName); kind == "MCR" || kind == "OBJR" {
-			return
+			return nil, down, nil
 		}
-		for _, kid := range t.kidListOnce(ctx, dict["K"], visited) {
-			walk(kid, depth+1)
-		}
-	}
-	walk(obj, 0)
+		return t.kidListOnce(ctx, dict["K"], visited), down, nil
+	})
 	return first, found
 }
 
@@ -589,11 +568,12 @@ func kidsValue(kids ast.PdfArray) ast.PdfObject {
 // Only the keys the copied content names are carried: an entry for content
 // the output does not hold describes nothing in it. Copying an entry's
 // elements can copy content naming a key of its own, an object reference's
-// annotation or XObject, so the keys are read again until none is new.
+// annotation or XObject, so the keys of what each round copied are read in turn,
+// until none is new.
 //
-// Each reading lists and orders every object copied for s, a million for a
-// large source, so settle checks ctx before each and returns ctx's error once
-// ctx is done.
+// The first reading, and the renumbering, list and order every object copied for
+// s, a million for a large source, so settle checks ctx before each and returns
+// ctx's error once ctx is done.
 func (t *structOutput) settle(ctx context.Context, s *structSource) error {
 	base := t.nextKey
 
@@ -611,12 +591,12 @@ func (t *structOutput) settle(ctx context.Context, s *structSource) error {
 	carried := make(map[int]ast.PdfObject)
 	seen := make(map[int]bool)
 	maxKey := s.nextKey - 1
-	for range maxStructTreeDepth {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("carrying the parent tree: %w", err)
-		}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("carrying the parent tree: %w", err)
+	}
+	for copied := copiedObjects(s.copier, s.pageRefs); len(copied) > 0; {
 		var fresh []int
-		for _, num := range copiedObjects(s.copier, s.pageRefs) {
+		for _, num := range copied {
 			dict := structKeysOf(t.alloc, num)
 			for _, entry := range structKeyEntries {
 				if key, isInt := dict[entry].(ast.PdfInt); isInt && key >= 0 && !seen[intconv.Clamp(key)] {
@@ -625,10 +605,8 @@ func (t *structOutput) settle(ctx context.Context, s *structSource) error {
 				}
 			}
 		}
-		if len(fresh) == 0 {
-			break
-		}
 		slices.Sort(fresh)
+		first := t.alloc.NextObjNum()
 		for _, key := range fresh {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("carrying the parent tree: %w", err)
@@ -647,6 +625,10 @@ func (t *structOutput) settle(ctx context.Context, s *structSource) error {
 				return fmt.Errorf("copying the parent tree: %w", err)
 			}
 			carried[key] = dst
+		}
+		copied = copied[:0]
+		for num := first; num < t.alloc.NextObjNum(); num++ {
+			copied = append(copied, num)
 		}
 	}
 
