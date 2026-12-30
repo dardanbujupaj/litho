@@ -223,7 +223,8 @@ func ResolveBool(ctx context.Context, doc *Document, obj ast.PdfObject) (ast.Pdf
 // For simple fonts it reads the direct /FontDescriptor key. For Type0
 // (composite) fonts it traverses /DescendantFonts[0]/FontDescriptor.
 // Returns nil if no descriptor is found. An object that fails to resolve on the
-// way is logged at Debug and passed over.
+// way is logged at Debug and passed over; one a limit refuses also ends the
+// reading of a ctx that must lose nothing ([limits.Whole]).
 func ResolveFontDescriptor(ctx context.Context, doc *Document, fontDict ast.PdfDict) ast.PdfDict {
 	if fdObj, ok := fontDict["FontDescriptor"]; ok {
 		fdDict, err := ResolveDict(ctx, doc, fdObj)

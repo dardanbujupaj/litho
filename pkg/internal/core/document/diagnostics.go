@@ -2,10 +2,12 @@ package document
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/xref"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // StreamDiagnostic identifies an in-use stream object and the filters of its
@@ -62,6 +64,15 @@ type StreamDiagnostic struct {
 //     rise on one file, 54 ms, decodes the LZWDecode layer its JPEGs sit
 //     behind (govdocs thread_400_400358.pdf).
 func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, error) {
+	return d.diagnoseStreams(ctx, d.undecodableFilters)
+}
+
+// diagnoseStreams returns the filters that reported names for each in-use
+// stream object of the document, by object number, less the streams it names
+// none for. An object the file damages is left out. One past
+// the bound [models.Limits.MaxStreamBytes] raises is sound and may be a stream to report, so it
+// ends the call with its error.
+func (d *Document) diagnoseStreams(ctx context.Context, reported func(context.Context, ast.PdfStream) ([]string, error)) ([]StreamDiagnostic, error) {
 	var diags []StreamDiagnostic
 	for objNum, entry := range d.XRefEntries() {
 		if err := ctx.Err(); err != nil {
@@ -71,6 +82,9 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 			continue
 		}
 		obj, err := d.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: objNum, GenNum: entry.Generation})
+		if limits.Field(err) != "" {
+			return diags, fmt.Errorf("reading object %d: %w", objNum, err)
+		}
 		if err != nil {
 			// The report covers the objects that read: one broken object does
 			// not fail it.
@@ -82,7 +96,7 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 		if !ok {
 			continue
 		}
-		bad, err := d.undecodableFilters(ctx, stream)
+		bad, err := reported(ctx, stream)
 		if err != nil {
 			return diags, err
 		}
@@ -132,39 +146,10 @@ func (d *Document) UndecodableStreams(ctx context.Context) ([]StreamDiagnostic, 
 //   - All corpora: the call lists exactly the streams whose decode reports
 //     a damaged or salvaged filter.
 func (d *Document) SalvagedStreams(ctx context.Context) ([]StreamDiagnostic, error) {
-	var diags []StreamDiagnostic
-	for objNum, entry := range d.XRefEntries() {
-		if err := ctx.Err(); err != nil {
-			return diags, err
-		}
-		if entry.Free || entry.Type != xref.XRefTypeNormal {
-			continue
-		}
-		obj, err := d.Resolve(ctx, ast.PdfIndirectRef{ObjectNum: objNum, GenNum: entry.Generation})
-		if err != nil {
-			// The report covers the objects that read: one broken object does
-			// not fail it.
-			d.Logger.Debug("leaving an unresolved object out of the stream diagnostics",
-				slog.Int("object", objNum), slog.Any("err", err))
-			continue
-		}
-		stream, ok := obj.(ast.PdfStream)
-		if !ok {
-			continue
-		}
+	return d.diagnoseStreams(ctx, func(ctx context.Context, stream ast.PdfStream) ([]string, error) {
 		names, err := d.Filters.SalvagedFilters(ctx, d.resolveStreamFilterKeys(ctx, stream))
-		if err != nil {
-			return diags, err
-		}
-		if len(names) > 0 {
-			bad := make([]string, len(names))
-			for i, n := range names {
-				bad[i] = string(n)
-			}
-			diags = append(diags, StreamDiagnostic{ObjectNum: objNum, Filters: bad})
-		}
-	}
-	return diags, nil
+		return nameStrings(names), err
+	})
 }
 
 // StreamHasUndecodableFilter reports whether the stream's /Filter chain contains
@@ -207,12 +192,17 @@ func (d *Document) UndecodableFilters(ctx context.Context, stream ast.PdfStream)
 // ctx as its error.
 func (d *Document) undecodableFilters(ctx context.Context, stream ast.PdfStream) ([]string, error) {
 	names, err := d.Filters.UndecodableFilters(ctx, d.resolveStreamFilterKeys(ctx, stream))
-	if err != nil {
-		return nil, err
+	return nameStrings(names), err
+}
+
+// nameStrings returns names as strings, nil for none.
+func nameStrings(names []ast.PdfName) []string {
+	if len(names) == 0 {
+		return nil
 	}
-	var bad []string
-	for _, name := range names {
-		bad = append(bad, string(name))
+	s := make([]string, len(names))
+	for i, name := range names {
+		s[i] = string(name)
 	}
-	return bad, nil
+	return s
 }
