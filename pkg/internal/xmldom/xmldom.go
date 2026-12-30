@@ -38,6 +38,10 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 		n.DataAtom = atom.Lookup([]byte(n.Data))
 	}
 	lang := ""
+	// The attributes gather on the stack, so that the node takes one slice of
+	// their number. Few elements have more than the array holds.
+	var buf [8]dom.Attribute
+	attrs := buf[:0]
 	for _, a := range t.Attr {
 		if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
 			continue
@@ -49,9 +53,9 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 				lang = v
 			}
 		case nsXLink, "xlink":
-			n.Attr = append(n.Attr, dom.Attribute{Namespace: "xlink", Key: a.Name.Local, Val: v})
+			attrs = append(attrs, dom.Attribute{Namespace: "xlink", Key: a.Name.Local, Val: v})
 		case NSOPS, "epub":
-			n.Attr = append(n.Attr, dom.Attribute{Namespace: css.OPSAttributeNamespace, Key: a.Name.Local, Val: v})
+			attrs = append(attrs, dom.Attribute{Namespace: css.OPSAttributeNamespace, Key: a.Name.Local, Val: v})
 		case "":
 			key := a.Name.Local
 			if n.Namespace == "" {
@@ -60,13 +64,17 @@ func Element(t xml.StartElement, parent *dom.Node) *dom.Node {
 			if key == "lang" && lang != "" {
 				continue
 			}
-			n.Attr = append(n.Attr, dom.Attribute{Key: key, Val: v})
+			attrs = append(attrs, dom.Attribute{Key: key, Val: v})
 		}
 	}
 	if lang != "" {
 		// xml:lang is the language of an XML document's element, whatever
 		// its lang attribute says (HTML Standard, 3.2.6.2).
-		n.Attr = append(removeAttr(n.Attr, "lang"), dom.Attribute{Key: "lang", Val: lang})
+		attrs = append(removeAttr(attrs, "lang"), dom.Attribute{Key: "lang", Val: lang})
+	}
+	if len(attrs) > 0 {
+		n.Attr = make([]dom.Attribute, len(attrs))
+		copy(n.Attr, attrs)
 	}
 	return n
 }
