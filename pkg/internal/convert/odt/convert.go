@@ -3,6 +3,7 @@ package odt
 import (
 	"cmp"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -372,15 +373,22 @@ func oneText(body *odf.Element) {
 		return
 	}
 	keep := body.Children[:0]
+	// joined holds the elements the later texts' join, by name, once read.
+	joined := map[xml.Name]*odf.Element{}
 	for _, c := range body.Children {
 		if !c.Is(odf.NSOffice, "text") || c == first {
 			keep = append(keep, c)
 			continue
 		}
 		for _, k := range c.Children {
-			if into := first.Child(k.Name.Space, k.Name.Local); into != nil && joinedInText(k) {
-				into.Children = append(into.Children, k.Children...)
-				continue
+			if joinedInText(k) {
+				if joined[k.Name] == nil {
+					joined[k.Name] = first.Child(k.Name.Space, k.Name.Local)
+				}
+				if into := joined[k.Name]; into != nil {
+					into.Children = append(into.Children, k.Children...)
+					continue
+				}
 			}
 			first.Children = append(first.Children, k)
 		}
