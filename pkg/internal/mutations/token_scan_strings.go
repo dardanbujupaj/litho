@@ -2,40 +2,57 @@ package mutations
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"slices"
 
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/lexer"
+	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 )
 
-// writtenStrings returns a content stream that shows, with Tj and TJ, every
-// string written in runs, pieces of the decoded data of one: the operands of
-// its operators, the strings of its arrays, together, and those of its property
-// lists. It reads the strings and the brackets around them, and no operator, so
-// it finds the strings of a stream a content parser gives up on or reads only
-// the start of: an array or a string left open, an operator inside an array, a
-// stray bracket. What it returns has none of these faults.
+// maxStringPiece is how many bytes [stringWriter] gathers before it reads them.
+const maxStringPiece = 64 << 10
+
+// writtenStrings calls visit with every string written in runs, pieces of the
+// decoded data of one content stream: the operands of its operators, those of its
+// arrays and those of its property lists. array numbers the array a string is an
+// element of, from 1, and is 0 outside one. It reads the strings and the brackets
+// around them, and no operator, so it finds the strings of a stream a content
+// parser gives up on or reads only the start of: an array or a string left open,
+// an operator inside an array, a stray bracket. An empty string is left out.
 //
 // A string is read as every reader does (ISO 32000-1, 7.3.4), a hexadecimal one
 // past the characters that are no digit. What such a character may have run
 // into the string is read on its own as well, and so is what follows a literal
 // string nothing closes, which takes the rest of the data: from there on, each
-// parenthesis begins a string that the next one ends. The work is linear in the
-// data.
-func writtenStrings(runs [][]byte) []byte {
-	var w stringWriter
+// parenthesis begins a string that the next one ends.
+//
+// The work is linear in the data. A few bytes can write a string that takes
+// many times their number once read, so no more than a piece of them is held at
+// once.
+func writtenStrings(ctx context.Context, runs [][]byte, visit func(s ast.PdfString, array int)) error {
+	w := stringWriter{ctx: ctx, visit: visit}
 	for _, run := range runs {
 		w.read(run)
 	}
-	w.closeArray()
-	return append(w.out, w.aside...)
+	w.flush()
+	return w.err
 }
 
-// stringWriter writes the stream [writtenStrings] returns.
+// stringWriter gathers the strings [writtenStrings] finds as the elements of an
+// array a content parser reads.
 type stringWriter struct {
-	out []byte
-	// aside holds the strings read a second way, kept out of the arrays.
-	aside []byte
-	// inArray is set between a "[" and the "]" that closes it, or the next "[".
+	ctx   context.Context
+	visit func(s ast.PdfString, array int)
+	out   []byte
+	// arrays holds the number of the array each string of out is an element of.
+	arrays []int
+	// array is the number of the last array begun.
+	array int
+	// inArray is set between a "[" and the "]" that closes it.
 	inArray bool
+	err     error
 }
 
 func (w *stringWriter) read(data []byte) {
@@ -44,7 +61,7 @@ func (w *stringWriter) read(data []byte) {
 	// hexEnd is where the last hexadecimal string that holds a character that
 	// is no digit ends. The strings before it are read aside.
 	hexEnd := 0
-	for i := 0; i < len(data); i++ {
+	for i := 0; i < len(data) && w.err == nil; i++ {
 		aside := i < hexEnd
 		switch data[i] {
 		case '\\':
@@ -58,24 +75,23 @@ func (w *stringWriter) read(data []byte) {
 			}
 		case '[':
 			if !aside {
-				w.closeArray()
+				w.array++
 				w.inArray = true
-				w.out = append(w.out, '[')
 			}
 		case ']':
 			if !aside {
-				w.closeArray()
+				w.inArray = false
 			}
 		case '(':
 			if !open && !aside {
 				if n := literalLength(data[i:]); n > 0 {
-					w.show(false, data[i:i+n])
+					w.show(false, '(', data[i+1:i+n-1], ')')
 					i += n - 1
 					continue
 				}
 				open = true
 			}
-			w.show(aside, []byte("("), data[i+1:i+1+openLength(data[i+1:])], []byte(")"))
+			w.show(aside, '(', data[i+1:i+1+openLength(data[i+1:])], ')')
 		case '<':
 			if i+1 < len(data) && data[i+1] == '<' {
 				i++
@@ -87,39 +103,60 @@ func (w *stringWriter) read(data []byte) {
 			}
 			digits := data[i+1 : end]
 			if !aside && end < len(data) && data[end] != '>' {
-				w.show(true, []byte("<"), digits, []byte(">"))
+				w.show(true, '<', digits, '>')
 				hexEnd = len(data)
 				if n := bytes.IndexByte(data[end:], '>'); n >= 0 {
 					hexEnd = end + n
 				}
 				digits = hexDigits(data[i+1 : hexEnd])
 			}
-			w.show(aside, []byte("<"), digits, []byte(">"))
+			w.show(aside, '<', digits, '>')
 			i = end - 1
 		}
 	}
 }
 
-// closeArray ends the array being written, if one is.
-func (w *stringWriter) closeArray() {
-	if w.inArray {
-		w.out = append(w.out, "]TJ\n"...)
+// show adds the string text spells between its delimiters. One read aside is no
+// element of the array around it.
+func (w *stringWriter) show(aside bool, left byte, text []byte, right byte) {
+	if len(text) == 0 {
+		return
 	}
-	w.inArray = false
+	array := 0
+	if w.inArray && !aside {
+		array = w.array
+	}
+	w.arrays = append(w.arrays, array)
+	w.out = append(append(append(w.out, left), text...), right)
+	if len(w.out) >= maxStringPiece {
+		w.flush()
+	}
 }
 
-// show writes the string whose parts, its delimiters among them, str holds.
-func (w *stringWriter) show(aside bool, str ...[]byte) {
-	to := &w.out
-	if aside {
-		to = &w.aside
+// flush reads the strings gathered.
+func (w *stringWriter) flush() {
+	if w.err != nil || len(w.arrays) == 0 {
+		return
 	}
-	for _, part := range str {
-		*to = append(*to, part...)
+	ops, err := content.ParseStreamData(w.ctx, slices.Concat([]byte("["), w.out, []byte("]TJ")))
+	if err != nil {
+		w.err = err
+		return
 	}
-	if aside || !w.inArray {
-		*to = append(*to, "Tj\n"...)
+	var strs ast.PdfArray
+	if len(ops) == 1 && len(ops[0].Operands) == 1 {
+		strs, _ = ops[0].Operands[0].(ast.PdfArray)
 	}
+	if len(strs) != len(w.arrays) {
+		w.err = fmt.Errorf("%d strings read as %d", len(w.arrays), len(strs))
+		return
+	}
+	for i, item := range strs {
+		if s, isStr := item.(ast.PdfString); isStr {
+			w.visit(s, w.arrays[i])
+		}
+	}
+	w.out, w.arrays = w.out[:0], w.arrays[:0]
 }
 
 // openLength returns the length of the string text data begins with, up to the

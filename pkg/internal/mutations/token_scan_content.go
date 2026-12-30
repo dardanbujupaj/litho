@@ -183,7 +183,21 @@ func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []by
 	if w.err != nil {
 		return
 	}
-	ops, err := content.ParseStreamData(ctx, writtenStrings(runs))
+	var joined strings.Builder
+	last := 0
+	err := writtenStrings(ctx, runs, func(s ast.PdfString, array int) {
+		w.matchText(objNum, string(s))
+		w.matchText(objNum, document.DecodePdfString(s))
+		if array == 0 {
+			return
+		}
+		if array != last {
+			w.matchText(objNum, joined.String())
+			joined.Reset()
+			last = array
+		}
+		joined.WriteString(string(s))
+	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			w.err = ctxErr
@@ -192,40 +206,7 @@ func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []by
 		w.unread(objNum, fmt.Errorf("reading its strings: %w", err))
 		return
 	}
-	for _, op := range ops {
-		for _, operand := range op.Operands {
-			w.scanOperand(objNum, operand)
-		}
-		if op.Operator != "TJ" || len(op.Operands) == 0 {
-			continue
-		}
-		if arr, isArr := op.Operands[0].(ast.PdfArray); isArr {
-			var joined strings.Builder
-			for _, item := range arr {
-				if s, isStr := item.(ast.PdfString); isStr {
-					joined.WriteString(string(s))
-				}
-			}
-			w.matchText(objNum, joined.String())
-		}
-	}
-}
-
-// scanOperand compares the strings one content stream operand holds.
-func (w *scanWalk) scanOperand(objNum int, operand ast.PdfObject) {
-	switch v := operand.(type) {
-	case ast.PdfString:
-		w.matchText(objNum, string(v))
-		w.matchText(objNum, document.DecodePdfString(v))
-	case ast.PdfArray:
-		for _, item := range v {
-			w.scanOperand(objNum, item)
-		}
-	case ast.PdfDict:
-		for _, item := range v {
-			w.scanOperand(objNum, item)
-		}
-	}
+	w.matchText(objNum, joined.String())
 }
 
 // matchContentBytes looks for the tokens in the decoded bytes of a content

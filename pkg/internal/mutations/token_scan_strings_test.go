@@ -2,10 +2,14 @@ package mutations
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
@@ -56,38 +60,63 @@ func TestScanOutputForTokens_ReadsTheStringsOfADamagedStream(t *testing.T) {
 	}
 }
 
-// TestWrittenStrings pins what is read as a string and what is not.
+// TestWrittenStrings pins what is read as a string, and in which array.
 func TestWrittenStrings(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{
-		`(a(b)\)) Tj <61 62> Tj`:   "(a(b)\\))Tj\n<61 62>Tj\n",
-		"[(a) -20 (b)] TJ (c) '":   "[(a)(b)]TJ\n(c)Tj\n",
-		"/P <</T <61>/N 1>> BDC":   "<61>Tj\n",
-		"% (a)\n(b) Tj":            "(b)Tj\n",
-		"[(a) [(b) TJ":             "[(a)]TJ\n[(b)]TJ\n",
-		"[<61z62> (c)] TJ":         "[<6162>(c)]TJ\n<61>Tj\n",
-		`(a <61> (b) \`:            "(a <61> )Tj\n<61>Tj\n(b)Tj\n",
-		"<61 (b) <63>":             "<61b63>Tj\n<61 >Tj\n(b)Tj\n<63>Tj\n",
+		`(a(b)\)) Tj <61 62> Tj`:   "a(b)):0 ab:0",
+		"[(a) -20 (b)] TJ (c) '":   "a:1 b:1 c:0",
+		"/P <</T <61>/N 1>> BDC":   "a:0",
+		"% (a)\n(b) Tj":            "b:0",
+		"[(a) [(b) TJ":             "a:1 b:2",
+		"[<61z62> (c)] TJ":         "a:0 ab:1 c:1",
+		`(a <61> (b) \`:            "a <61> :0 a:0 b:0",
+		"<61 (b) <63>":             "a:0 a\xb60:0 b:0 c:0",
+		"() Tj <> Tj (a) Tj ((":    "a:0",
 		"1 0 0 1 0 0 cm /Im1 Do ]": "",
 	} {
-		if got := string(writtenStrings([][]byte{[]byte(in)})); got != want {
-			t.Errorf("writtenStrings(%q) = %q, want %q", in, got, want)
+		var got []string
+		err := writtenStrings(context.Background(), [][]byte{[]byte(in)}, func(s ast.PdfString, array int) {
+			got = append(got, fmt.Sprintf("%s:%d", string(s), array))
+		})
+		slices.Sort(got)
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("writtenStrings(%q) = %q, %v, want %q", in, strings.Join(got, " "), err, want)
+		}
+	}
+}
+
+// TestScanOutputForTokens_ReadsAnArrayPastAPiece pins that a word split across an
+// array is found where the strings between two pieces divide it.
+func TestScanOutputForTokens_ReadsAnArrayPastAPiece(t *testing.T) {
+	t.Parallel()
+	for _, before := range []int{maxStringPiece - 4, maxStringPiece - 2, 3 * maxStringPiece} {
+		objs := copiesObjects("")
+		objs[4] = streamObject("", []byte("BT ["+strings.Repeat("(a)", before/3)+"(SEC) -20 <52> (ET)] TJ ET"))
+		if res := scanFor(t, copiesDoc(t, objs, nil, ""), "SECRET"); len(res.Hits) != 1 || len(res.Unreadable) != 0 {
+			t.Errorf("after %d bytes: %+v, want the copy", before, res)
 		}
 	}
 }
 
 // TestWrittenStrings_Linear pins that strings left open one after another do not
-// each read the rest of the stream.
+// each read the rest of the stream, and that the strings held at once do not
+// grow with it: each takes many times the bytes that write it.
 func TestWrittenStrings_Linear(t *testing.T) {
 	t.Parallel()
-	for _, unit := range []string{"(", "<", "<z", "[", "(<z", "(\\", "%", "<<"} {
+	for _, unit := range []string{"(", "(a", "<", "<z", "<4z", "[", "[(a", "(<z", "(\\", "%", "<<"} {
 		start := time.Now()
-		out := writtenStrings([][]byte{bytes.Repeat([]byte(unit), 1_000_000)})
+		w := stringWriter{ctx: context.Background(), visit: func(ast.PdfString, int) {}}
+		data := bytes.Repeat([]byte(unit), 1_000_000)
+		w.read(data)
+		if w.err != nil {
+			t.Errorf("%q a million times: %v", unit, w.err)
+		}
 		if took := time.Since(start); took > testlimit.Duration(2*time.Second) {
 			t.Errorf("%q a million times took %v", unit, took)
 		}
-		if len(out) > 20_000_000 {
-			t.Errorf("%q a million times gave %d bytes", unit, len(out))
+		if held := cap(w.out) + 8*cap(w.arrays); held > 1<<20+2*len(data) {
+			t.Errorf("%q a million times held %d bytes", unit, held)
 		}
 	}
 }
