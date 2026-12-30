@@ -17,12 +17,10 @@ import (
 // (sheet.PageSetup Notes).
 func (r *reader) note(sh *sheet.Sheet, a *odf.Element, row, col int) {
 	var paras []string
-	for _, p := range a.Children {
-		if p.Is(odf.NSText, "p") || p.Is(odf.NSText, "h") {
-			var sb strings.Builder
-			r.noteRun(p, &sb, 0)
-			paras = append(paras, sb.String())
-		}
+	for _, p := range allParagraphs(a) {
+		var sb strings.Builder
+		r.noteRun(p, &sb, 0)
+		paras = append(paras, sb.String())
 	}
 	text := strings.Join(paras, "\n")
 	if err := sheet.ChargeNote(limits.BudgetFrom(r.ctx), text); err != nil {

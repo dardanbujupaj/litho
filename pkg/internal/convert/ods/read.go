@@ -68,6 +68,11 @@ type reader struct {
 	// pdfErr is why the embedded PDF file decodePicture last met does not
 	// draw, which picture records with the picture.
 	pdfErr error
+	// adjusted remembers the pictures their graphic styles redrew.
+	adjusted odf.Adjusted
+	// late takes the error of a drawing's text that does not lay out as
+	// the pages are drawn.
+	late *lateText
 	// drawings and sparks count the drawings and the sparklines placed.
 	drawings, sparks int
 	// names maps a named range's name, in lower case, to the cell it

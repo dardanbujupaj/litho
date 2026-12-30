@@ -128,7 +128,7 @@ func (r *reader) shape(ts *tableState, el *odf.Element, at *sheet.Anchor) {
 	if !ok {
 		return
 	}
-	if hasText(el) && el.Name.Local != "measure" {
+	if len(paragraphsOf(el)) > 0 && el.Name.Local != "measure" {
 		if art.logic == nil {
 			r.warn("shape-text", warn.ContentUnsupported, warn.Omitted, "the text of lines and connectors is not drawn")
 		} else {
@@ -136,16 +136,6 @@ func (r *reader) shape(ts *tableState, el *odf.Element, at *sheet.Anchor) {
 		}
 	}
 	r.place(ts, el, at, art)
-}
-
-// hasText reports a shape with text in its paragraphs.
-func hasText(el *odf.Element) bool {
-	for _, c := range el.Children {
-		if c.Is(odf.NSText, "p") && strings.TrimSpace(c.TextContent()) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // place adds the drawing of art to the sheet: anchored to the cell at,
