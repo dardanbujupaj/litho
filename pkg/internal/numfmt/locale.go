@@ -397,12 +397,13 @@ func Info(loc models.Locale) (LocaleInfo, bool) {
 func dateOrder(code string) string {
 	var out []byte
 	for i := 0; i < len(code); i++ {
-		c := code[i] &^ 0x20
-		switch c {
-		case '"':
+		if code[i] == '"' {
 			if j := strings.IndexByte(code[i+1:], '"'); j >= 0 {
 				i += j + 1
 			}
+			continue
+		}
+		switch c := code[i] &^ 0x20; c {
 		case 'D', 'M', 'Y':
 			if !slices.Contains(out, c) {
 				out = append(out, c)
