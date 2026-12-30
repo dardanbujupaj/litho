@@ -56,12 +56,18 @@ type customProps struct {
 	// out receives the values of the declared ones, as state counts them.
 	out   map[string][]token
 	state map[string]uint8
+	// visiting lists the ones being resolved, each asked for by the one
+	// before it.
+	visiting []string
 }
 
 // The states of a declared custom property.
 const (
 	customVisiting = 1
 	customDone     = 2
+	// customCyclic is a property being resolved that refers to itself,
+	// directly or through others.
+	customCyclic = 3
 )
 
 func (p *customProps) set(name string, v []token, ok bool) ([]token, bool) {
@@ -107,14 +113,26 @@ func (p *customProps) get(name string, depth int) ([]token, bool) {
 		return p.base(name)
 	}
 	switch p.state[name] {
-	case customVisiting:
+	case customVisiting, customCyclic:
+		// Every property of a cycle is invalid at computed-value time,
+		// whatever the fallback of its reference (CSS Variables 1, 2.3).
+		for _, v := range slices.Backward(p.visiting) {
+			p.state[v] = customCyclic
+			if v == name {
+				break
+			}
+		}
 		return nil, false
 	case customDone:
 		v, ok := p.out[name]
 		return v, ok
 	}
 	p.state[name] = customVisiting
-	defer func() { p.state[name] = customDone }()
+	p.visiting = append(p.visiting, name)
+	defer func() {
+		p.state[name] = customDone
+		p.visiting = p.visiting[:len(p.visiting)-1]
+	}()
 	reg := cs.r.registered[name]
 	if w, ok := wideKeyword(significant(raw)); ok {
 		switch {
@@ -144,7 +162,7 @@ func (p *customProps) get(name string, depth int) ([]token, bool) {
 		// element that uses it (CSS Values 5, 9).
 		v, ok = cs.countSiblings(v)
 	}
-	if !ok || reg != nil && !reg.matches(significant(v)) {
+	if !ok || p.state[name] == customCyclic || reg != nil && !reg.matches(significant(v)) {
 		return p.invalid(name)
 	}
 	return p.set(name, v, true)
