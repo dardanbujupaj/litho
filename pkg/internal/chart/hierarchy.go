@@ -296,6 +296,10 @@ func squarify(ns []*node, r typeset.Rect, place func(*node, typeset.Rect)) {
 			sum, lo, hi, worst = s2, lo2, hi2, w
 		}
 		thick := sum / side
+		if !numeric.PositiveFinite(thick) {
+			// The nodes left are too small beside the first for an area.
+			return
+		}
 		at := 0.0
 		for _, n := range ns[i:j] {
 			length := float64(n.value*scale) / thick
@@ -365,6 +369,10 @@ func (rd *renderer) sunburst(g *Group, s *Series, tops []*node, depth int, plot 
 				return
 			}
 			sweep := float64(span*n.value) / total
+			if !numeric.Finite(sweep) {
+				// The product of a value near the float range passes it.
+				sweep = float64(span * (n.value / total))
+			}
 			fill := rd.hierarchyFill(s, n.top, len(tops))
 			// Angles run counter-clockwise from three o'clock, so a
 			// clockwise sweep from twelve o'clock goes down from 90
