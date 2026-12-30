@@ -22,8 +22,8 @@ const pixelPoints = 5
 // 2.3.2.2). An object past it is malformed.
 const maxObjects = 1 << 16
 
-// maxWarnings caps the distinct warnings a picture records, and drops those
-// past it. Anti-DoS guard, not spec-mandated: some messages quote a value of
+// maxWarnings caps the distinct warnings a picture records: one more says
+// that others follow. Anti-DoS guard, not spec-mandated: some messages quote a value of
 // the file, such as a raster operation, which a file can vary at will.
 const maxWarnings = 32
 
@@ -119,8 +119,11 @@ func newPlayer(ctx context.Context, opts Options) *player {
 
 // warn records a warning once per message.
 func (p *player) warn(code warn.Code, effect warn.Effect, msg string) {
-	if p.warned[msg] || len(p.warns) >= maxWarnings && code != warn.LimitReached {
+	if p.warned[msg] || len(p.warns) > maxWarnings {
 		return
+	}
+	if len(p.warns) == maxWarnings {
+		code, effect, msg = warn.ContentUnsupported, warn.Omitted, fmt.Sprintf("more is left out of the picture, or drawn otherwise, than the %d warnings before this one say", maxWarnings)
 	}
 	p.warned[msg] = true
 	p.warns = append(p.warns, typeset.Warning{Code: code, Effect: effect, Message: msg})
