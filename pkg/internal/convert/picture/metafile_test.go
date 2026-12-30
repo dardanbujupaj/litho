@@ -87,7 +87,10 @@ func TestConvert_DrawsAMetafileAsVectors(t *testing.T) {
 		{"images-formats/word/media/image8.wmf", 10, 5},
 	} {
 		data := corpusMetafile(t, tc.name)
-		for _, src := range [][]byte{data, compress(t, data), append(compress(t, data), "past the end"...)} {
+		for _, src := range [][]byte{
+			data, compress(t, data), append(compress(t, data), "past the end"...), append(compress(t, data), '\n'),
+			slices.Concat(compress(t, data[:9]), compress(t, nil), compress(t, data[9:]), make([]byte, 30)),
+		} {
 			doc, err := convert(src, Options{})
 			if err != nil {
 				t.Fatalf("%s: %v", tc.name, err)

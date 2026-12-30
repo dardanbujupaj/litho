@@ -64,18 +64,19 @@ func (c *converter) metafile(ctx context.Context, data []byte, fonts *text.Fonts
 const compressedHeadBytes = 512
 
 // compressed expands the gzip-compressed picture data, an .emz or a .wmz
-// file as Office writes it or an .svgz one (SVG 1.1, 1.2), and returns its
-// bytes, which it charges to the conversion's budget and the caller
+// file as Office writes it or an .svgz one (SVG 1.1, 1.2), of one member or
+// several (RFC 1952, 2.2), and returns its bytes, which it charges to the conversion's budget and the caller
 // releases. Data that expands to anything else, or does not expand, returns
 // nil. The expansion is held to the source cap, as the file it holds would
 // be.
 func (c *converter) compressed(ctx context.Context, data []byte) ([]byte, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(data))
+	src := bytes.NewReader(data)
+	first, err := gzip.NewReader(src)
 	if err != nil {
 		return nil, nil //nolint:nilerr // not gzip data: the caller names what it is
 	}
-	// A file holds one member; what follows it is not read.
-	zr.Multistream(false)
+	first.Multistream(false)
+	zr := &members{zr: first, src: src}
 	head := make([]byte, compressedHeadBytes)
 	n, err := io.ReadFull(zr, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -109,6 +110,29 @@ func (c *converter) compressed(ctx context.Context, data []byte) ([]byte, error)
 		return nil, err
 	}
 	return out, nil
+}
+
+// members reads the members of a gzip file one after the other, to the first
+// bytes that start none: gzip ignores what follows the last one.
+type members struct {
+	zr   *gzip.Reader
+	src  *bytes.Reader
+	done bool
+}
+
+func (m *members) Read(p []byte) (int, error) {
+	for !m.done {
+		n, err := m.zr.Read(p)
+		if err != io.EOF { // it comes unwrapped at the end of a member
+			return n, err //nolint:wrapcheck // the caller names the file
+		}
+		m.done = m.zr.Reset(m.src) != nil
+		m.zr.Multistream(false)
+		if n > 0 {
+			return n, nil
+		}
+	}
+	return 0, io.EOF
 }
 
 // startsMarkup reports a head whose first character past a byte order mark
