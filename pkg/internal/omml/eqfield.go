@@ -26,7 +26,7 @@ import (
 // [Read] does, and fails as it does and past [models.Limits.MaxConvertDepth].
 func ReadField(ctx context.Context, instr string, families []string, style RunStyle) (*Equation, error) {
 	s := strings.TrimSpace(strings.ToValidUTF8(instr, "\uFFFD"))
-	if len(s) < 2 || !strings.EqualFold(s[:2], "EQ") || len(s) > 2 && s[2] != ' ' && s[2] != '\\' {
+	if len(s) < 2 || !strings.EqualFold(s[:2], "EQ") || len(s) > 2 && s[2] != ' ' && s[2] != '\t' && s[2] != '\\' {
 		return nil, nil //nolint:nilnil // another field is no failure
 	}
 	p := &eqParser{s: s[2:], r: &reader{base: style, ctx: ctx, mem: limits.BudgetFrom(ctx)}}
@@ -77,6 +77,15 @@ func (p *eqParser) seq(depth int, arg bool) []*formula.Element {
 		case c == '\\' && p.i+1 < len(p.s) && strings.IndexByte(`(),;\`, p.s[p.i+1]) >= 0:
 			text.WriteByte(p.s[p.i+1])
 			p.i += 2
+		case !arg && strings.HasPrefix(p.s[p.i:], `\*`):
+			// A general formatting switch, such as \* MERGEFORMAT, says how
+			// the field's result is formatted (17.16.4.3).
+			flush()
+			for p.i += len(`\*`); p.i < len(p.s) && p.s[p.i] == ' '; p.i++ {
+			}
+			for p.i < len(p.s) && isLetter(p.s[p.i]) {
+				p.i++
+			}
 		case c == '\\' && p.i+1 < len(p.s) && isLetter(p.s[p.i+1]):
 			flush()
 			if e := p.field(depth + 1); e != nil {
@@ -202,6 +211,15 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		}
 		return el("mrow")
 	}
+	// rest is the last argument a switch takes, with those past it: a
+	// comma no backslash escapes splits a text its author wrote as one.
+	rest := func(i int) *formula.Element {
+		e := row(i)
+		for j := i + 1; j < len(args); j++ {
+			e.Children = append(append(e.Children, op(",")), args[j]...)
+		}
+		return e
+	}
 	switch name {
 	case "a":
 		return p.array(opts, args)
@@ -220,7 +238,7 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		if left != "" {
 			kids = append(kids, op(left, "form", "prefix", "fence", "true", "stretchy", "true"))
 		}
-		kids = append(kids, row(0))
+		kids = append(kids, rest(0))
 		if right != "" {
 			kids = append(kids, op(right, "form", "postfix", "fence", "true", "stretchy", "true"))
 		}
@@ -233,7 +251,7 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		}
 		return nil
 	case "f":
-		return el("mfrac", row(0), row(1))
+		return el("mfrac", row(0), rest(1))
 	case "i":
 		ch := "∫"
 		if _, ok := option(opts, "su"); ok {
@@ -242,8 +260,10 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		if _, ok := option(opts, "pr"); ok {
 			ch = "∏"
 		}
-		if v, ok := option(opts, "fc"); ok {
-			ch = v
+		for _, name := range [...]string{"fc", "vc"} {
+			if v, ok := option(opts, name); ok {
+				ch = v
+			}
 		}
 		_, inline := option(opts, "in")
 		under := ch != "∫" && !inline
@@ -251,7 +271,7 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		if under {
 			name = "munderover"
 		}
-		return el("mrow", el(name, op(ch, "largeop", "true", "movablelimits", "false"), row(0), row(1)), row(2))
+		return el("mrow", el(name, op(ch, "largeop", "true", "movablelimits", "false"), row(0), row(1)), rest(2))
 	case "l":
 		var kids []*formula.Element
 		for i := range args {
@@ -265,17 +285,17 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		return p.overstrike(opts, args)
 	case "r":
 		if len(args) > 1 {
-			return el("mroot", row(1), row(0))
+			return el("mroot", rest(1), row(0))
 		}
 		return el("msqrt", row(0))
 	case "s":
 		if _, ok := option(opts, "do"); ok {
-			return el("msub", el("mrow"), row(0))
+			return el("msub", el("mrow"), rest(0))
 		}
 		if _, ok := option(opts, "up"); ok || len(args) == 1 {
-			return el("msup", el("mrow"), row(0))
+			return el("msup", el("mrow"), rest(0))
 		}
-		return el("msubsup", el("mrow"), row(1), row(0))
+		return el("msubsup", el("mrow"), rest(1), row(0))
 	case "x":
 		// \to, \bo, \le and \ri draw the top, bottom, left and right
 		// sides; none of them draws all four (17.16.5.20, \x).
@@ -288,11 +308,11 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		if len(sides) == 0 {
 			sides = []string{"box"}
 		}
-		e := el("menclose", row(0))
+		e := el("menclose", rest(0))
 		e.Attrs = []formula.Attr{{Name: "notation", Value: strings.Join(sides, " ")}}
 		return e
 	}
-	return el("mrow", row(0))
+	return el("mrow", rest(0))
 }
 
 // closing returns the closing bracket of the opening bracket c, c itself
