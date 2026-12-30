@@ -1,11 +1,13 @@
 package document
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -14,6 +16,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/parser"
 	"github.com/gotenberg/litho/pkg/internal/core/xref"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // unboundedEndobjScanBytes bounds the search for the "endobj" of an object
@@ -778,62 +781,105 @@ func objectHeaderAt(data []byte) (header, cut bool) {
 	return bytes.HasPrefix(data, []byte("obj")), false
 }
 
-// maxXRefFormatCheckBytes bounds the window [Document.ValidateXRefTableFormat]
-// reads from the start of a table. It is an anti-DoS guard, not spec-mandated: a
-// table runs as long as the file makes it. A table of up to about 3,000 entries
-// fits the window whole. A subsection header past it goes unchecked.
-const maxXRefFormatCheckBytes = 65536
-
 // ValidateXRefTableFormat performs raw-byte validation of a traditional xref
 // table's format and returns the violations found, in byte order. It reads
 // directly from the underlying io.ReaderAt to check byte-level formatting
 // that the lenient lexer-based parser cannot detect.
+//
+// It reads the table to its end, as opening the document did, and keeps none of
+// it. It returns once it holds more violations than
+// [limits.MaxViolationsPerRule], which no report states in full.
 //
 // The findings belong to a table, not to an object, so they are returned to
 // the caller instead of joining the per-object record. Handing them back also
 // spares the caller from reading them back out of shared state that a
 // concurrent resolution is still writing.
 func (d *Document) ValidateXRefTableFormat(offset int64) []error {
-	// No longer than what the file holds past offset: most files are far
-	// shorter than the window.
-	window := int64(maxXRefFormatCheckBytes)
-	if left := d.size - offset; left > 0 && left < window {
-		window = left
-	}
-	buf := make([]byte, window)
+	t := xrefTableScan{r: bufio.NewReader(ioat.NewReader(d.r, d.size, offset))}
+	violations := t.violations()
 	// A short read, whatever cut it, is judged on the bytes it gave.
-	n, err := d.r.ReadAt(buf, offset)
-	if err != nil && err != io.EOF {
-		d.Logger.Debug("reading an xref table", slog.Int64("offset", offset), slog.Any("err", err))
+	if t.err != nil && t.err != io.EOF {
+		d.Logger.Debug("reading an xref table", slog.Int64("offset", offset), slog.Any("err", t.err))
 	}
-	if n < 5 { // "xref" + at least 1 byte
-		return nil
-	}
-	buf = buf[:n]
+	return violations
+}
 
-	if !bytes.HasPrefix(buf, []byte("xref")) {
-		return nil
-	}
-	pos := 4
+// xrefTableScan reads the bytes of a cross-reference table in order.
+type xrefTableScan struct {
+	r   *bufio.Reader
+	err error // What ended the reading.
+}
 
-	var violations []error
-
-	// After "xref": must be a single EOL marker (\n or \r\n).
-	if pos >= len(buf) {
-		return nil
+// peek returns the next byte without reading past it, and reports false at the
+// end of the data.
+func (t *xrefTableScan) peek() (byte, bool) {
+	b, err := t.r.Peek(1)
+	if err != nil {
+		t.err = err
+		return 0, false
 	}
-	switch buf[pos] {
-	case '\r':
-		pos++
-		if pos < len(buf) && buf[pos] == '\n' {
-			pos++
+	return b[0], true
+}
+
+// skip reads n bytes, and reports whether the data holds them.
+func (t *xrefTableScan) skip(n int) bool {
+	_, err := t.r.Discard(n)
+	if err != nil {
+		t.err = err
+	}
+	return err == nil
+}
+
+// skipByte reads the next byte if it is c, and reports whether it was.
+func (t *xrefTableScan) skipByte(c byte) bool {
+	b, ok := t.peek()
+	return ok && b == c && t.skip(1)
+}
+
+// skipEOL reads one end-of-line marker, and reports whether there was one.
+func (t *xrefTableScan) skipEOL() bool {
+	if t.skipByte('\r') {
+		t.skipByte('\n')
+		return true
+	}
+	return t.skipByte('\n')
+}
+
+// number reads a run of digits. It returns how many there were and what they
+// state, or -1 for a number that an int cannot hold.
+func (t *xrefTableScan) number() (digits, value int) {
+	for {
+		b, ok := t.peek()
+		if !ok || b < '0' || b > '9' {
+			return digits, value
 		}
-		// \r alone is acceptable as EOL here.
-	case '\n':
-		pos++
-	default:
-		return append(violations,
-			parser.NewFormatViolation(ErrXRefEOLMarkers, "compliance: xref keyword not followed by EOL"))
+		t.skip(1)
+		digits++
+		if value < 0 || value > (math.MaxInt-int(b-'0'))/10 {
+			value = -1
+			continue
+		}
+		value = value*10 + int(b-'0')
+	}
+}
+
+// violations reads the table and returns what breaks its format.
+func (t *xrefTableScan) violations() []error {
+	const keyword = "xref"
+	head, err := t.r.Peek(len(keyword) + 1)
+	if err != nil {
+		t.err = err
+		return nil
+	}
+	if !bytes.HasPrefix(head, []byte(keyword)) {
+		return nil
+	}
+	t.skip(len(keyword))
+
+	// After "xref": must be a single EOL marker. A carriage return alone is
+	// accepted as one.
+	if !t.skipEOL() {
+		return []error{parser.NewFormatViolation(ErrXRefEOLMarkers, "compliance: xref keyword not followed by EOL")}
 	}
 
 	// The single EOL marker must be followed by the subsection header, whose
@@ -848,89 +894,62 @@ func (d *Document) ValidateXRefTableFormat(offset int64) []error {
 	// following the marker. The test is one verdict on the bytes between the
 	// keyword and the header, so it is stated once.
 	//
-	// Whatever white space stands there is skipped: leaving pos on it makes
-	// the subsection header scan below read no digits and stop, so this defect
-	// would mask a defect in the header that follows.
-	if pos < len(buf) && (buf[pos] < '0' || buf[pos] > '9') {
+	// Whatever white space stands there is skipped: the subsection header scan
+	// below would read no digits and stop at it, so this defect would mask a
+	// defect in the header that follows.
+	var violations []error
+	if b, ok := t.peek(); ok && (b < '0' || b > '9') {
 		msg := "compliance: xref keyword not followed by a subsection header"
 		switch {
-		case buf[pos] == '\n' || buf[pos] == '\r':
+		case b == '\n' || b == '\r':
 			msg = "compliance: xref keyword and subsection header separated by multiple EOL markers"
-		case lexer.IsWhitespace(buf[pos]):
+		case lexer.IsWhitespace(b):
 			msg = "compliance: xref keyword and subsection header separated by extra whitespace"
 		}
 		violations = append(violations, parser.NewFormatViolation(ErrXRefEOLMarkers, msg))
-		for pos < len(buf) && lexer.IsWhitespace(buf[pos]) {
-			pos++
+		for ok && lexer.IsWhitespace(b) {
+			t.skip(1)
+			b, ok = t.peek()
 		}
 	}
 
-	// Parse subsection headers and validate format.
-	for pos < len(buf) {
-		// Check for "trailer" keyword, end of xref table.
-		if pos+7 <= len(buf) && string(buf[pos:pos+7]) == "trailer" {
+	for len(violations) <= limits.MaxViolationsPerRule {
+		// Subsection header: <digits> <SP> <digits> <EOL>. The start object
+		// number and the count must be separated by a single SPACE (0x20).
+		// Anything but a digit, the trailer keyword first of all, ends the
+		// table.
+		if digits, _ := t.number(); digits == 0 {
 			break
 		}
-
-		// Subsection header: <digits> <SP> <digits> <EOL>
-		// The start object number and count must be separated by a single SPACE (0x20).
-		headerStart := pos
-
-		for pos < len(buf) && buf[pos] >= '0' && buf[pos] <= '9' {
-			pos++
-		}
-		if pos == headerStart {
-			break // Not a digit, likely end of table or malformed.
-		}
-
-		if pos >= len(buf) {
+		b, ok := t.peek()
+		if !ok {
 			break
 		}
-		if buf[pos] != ' ' {
+		if b != ' ' {
+			return append(violations,
+				parser.NewFormatViolation(ErrXRefSubsectionSpacing, fmt.Sprintf("compliance: xref subsection header separator is not a single space (0x%02X)", b)))
+		}
+		spaces := 0
+		for t.skipByte(' ') {
+			spaces++
+		}
+		if spaces > 1 {
 			violations = append(violations,
-				parser.NewFormatViolation(ErrXRefSubsectionSpacing, fmt.Sprintf("compliance: xref subsection header separator is not a single space (0x%02X)", buf[pos])))
-			break
-		}
-		sepCount := 0
-		for pos < len(buf) && buf[pos] == ' ' {
-			sepCount++
-			pos++
-		}
-		if sepCount > 1 {
-			violations = append(violations,
-				parser.NewFormatViolation(ErrXRefSubsectionSpacing, fmt.Sprintf("compliance: xref subsection header has %d spaces between start and count (must be 1)", sepCount)))
-		}
-
-		countStart := pos
-		for pos < len(buf) && buf[pos] >= '0' && buf[pos] <= '9' {
-			pos++
-		}
-		if pos == countStart {
-			break
-		}
-		count, err := intconv.Atoi(string(buf[countStart:pos]))
-		if err != nil || count < 0 {
-			break
-		}
-
-		if pos < len(buf) && buf[pos] == '\r' {
-			pos++
-			if pos < len(buf) && buf[pos] == '\n' {
-				pos++
-			}
-		} else if pos < len(buf) && buf[pos] == '\n' {
-			pos++
+				parser.NewFormatViolation(ErrXRefSubsectionSpacing, fmt.Sprintf("compliance: xref subsection header has %d spaces between start and count (must be 1)", spaces)))
 		}
 
 		// The entries are skipped unchecked, 20 bytes each (ISO 32000-1,
-		// 7.5.4). The count is checked against the bytes left before it is
-		// multiplied, so the product cannot wrap: from 107,374,183 entries
-		// where int is 32 bits, from 461,168,601,842,738,791 where it is 64.
-		if count > (len(buf)-pos)/20 {
-			break // Not enough data to skip all entries.
+		// 7.5.4). A count whose entries take more bytes than an int counts is
+		// more than any file holds.
+		const entryBytes = 20
+		digits, count := t.number()
+		if digits == 0 || count < 0 || count > math.MaxInt/entryBytes {
+			break
 		}
-		pos += count * 20
+		t.skipEOL()
+		if !t.skip(count * entryBytes) {
+			break
+		}
 	}
-
 	return violations
 }

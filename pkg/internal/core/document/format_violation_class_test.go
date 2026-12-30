@@ -47,7 +47,7 @@ func TestXRefTableFormatViolationsMatchTheirClass(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			body := "xref" + tt.header + "0000000000 65535 f\r\ntrailer\n<< /Size 1 >>\n"
-			got := (&Document{r: bytes.NewReader([]byte(body))}).ValidateXRefTableFormat(0)
+			got := (&Document{r: bytes.NewReader([]byte(body)), size: int64(len(body))}).ValidateXRefTableFormat(0)
 			if len(got) != 1 {
 				t.Fatalf("got %d violations, want 1: %v", len(got), got)
 			}
@@ -70,7 +70,7 @@ func TestXRefTableFormatViolationsMatchTheirClass(t *testing.T) {
 		t.Run(fmt.Sprintf("no subsection after %q", eol), func(t *testing.T) {
 			t.Parallel()
 			body := "xref" + eol + "trailer\n<< /Size 1 >>\n"
-			got := (&Document{r: bytes.NewReader([]byte(body))}).ValidateXRefTableFormat(0)
+			got := (&Document{r: bytes.NewReader([]byte(body)), size: int64(len(body))}).ValidateXRefTableFormat(0)
 			if len(got) != 1 || !errors.Is(got[0], ErrXRefEOLMarkers) {
 				t.Fatalf("got %v, want one ErrXRefEOLMarkers", got)
 			}
@@ -85,7 +85,7 @@ func TestXRefTableFormatViolationsMatchTheirClass(t *testing.T) {
 	t.Run("a spacing defect behind a form feed", func(t *testing.T) {
 		t.Parallel()
 		body := "xref\n\f0  1\n0000000000 65535 f\r\ntrailer\n<< /Size 1 >>\n"
-		got := (&Document{r: bytes.NewReader([]byte(body))}).ValidateXRefTableFormat(0)
+		got := (&Document{r: bytes.NewReader([]byte(body)), size: int64(len(body))}).ValidateXRefTableFormat(0)
 		if len(got) != 2 || !errors.Is(got[0], ErrXRefEOLMarkers) || !errors.Is(got[1], ErrXRefSubsectionSpacing) {
 			t.Fatalf("got %v, want ErrXRefEOLMarkers then ErrXRefSubsectionSpacing", got)
 		}

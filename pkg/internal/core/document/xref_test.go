@@ -57,7 +57,7 @@ func TestNewDocument_CyclicPrevTerminates(t *testing.T) {
 func TestValidateXRefTableFormat_SurplusEOLDoesNotMaskSpacing(t *testing.T) {
 	table := func(header string) *Document {
 		body := "xref" + header + "0000000000 65535 f\r\ntrailer\n<< /Size 1 >>\n"
-		return &Document{r: bytes.NewReader([]byte(body))}
+		return &Document{r: bytes.NewReader([]byte(body)), size: int64(len(body))}
 	}
 
 	count := func(violations []error, needle string) int {

@@ -2,14 +2,16 @@ package document
 
 import (
 	"bytes"
+	"strings"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // TestValidateXRefTableFormat_CountPastThirtyTwoBits pins that a subsection
 // count whose entries the table cannot hold ends the format scan with no
 // violation where int is 32 bits and where it is 64: the count is checked
-// against the bytes left before it is multiplied by the 20 bytes of an entry,
-// a product that wraps from 107,374,183 entries where int is 32 bits and for
+// before it is multiplied by the 20 bytes of an entry, a product that wraps from 107,374,183 entries where int is 32 bits and for
 // the largest 64-bit count where it is 64.
 func TestValidateXRefTableFormat_CountPastThirtyTwoBits(t *testing.T) {
 	t.Parallel()
@@ -18,9 +20,31 @@ func TestValidateXRefTableFormat_CountPastThirtyTwoBits(t *testing.T) {
 		t.Run(count, func(t *testing.T) {
 			t.Parallel()
 			body := "xref\n0 " + count + "\n0000000000 65535 f\r\n0 1\n0000000000 65535 f\r\ntrailer\n<< /Size 1 >>\n"
-			if got := (&Document{r: bytes.NewReader([]byte(body))}).ValidateXRefTableFormat(0); len(got) != 0 {
+			if got := (&Document{r: bytes.NewReader([]byte(body)), size: int64(len(body))}).ValidateXRefTableFormat(0); len(got) != 0 {
 				t.Errorf("violations = %v, want none", got)
 			}
 		})
+	}
+}
+
+// TestValidateXRefTableFormat_LongTable asserts that every subsection header of
+// a table is judged, whatever comes before it, and that the violations of a
+// table that breaks the format everywhere stay few.
+func TestValidateXRefTableFormat_LongTable(t *testing.T) {
+	t.Parallel()
+
+	const entry = "0000000000 65535 f\r\n"
+	check := func(body string) []error {
+		return (&Document{r: strings.NewReader(body), size: int64(len(body))}).ValidateXRefTableFormat(0)
+	}
+	long := "xref\n0 10000\n" + strings.Repeat(entry, 10000)
+	if got := check(long + "10000  1\n" + entry + "trailer\n"); len(got) != 1 {
+		t.Errorf("a wide separator after 10000 entries: violations = %v, want one", got)
+	}
+	if got := check(long + "10000 1\n" + entry + "trailer\n"); len(got) != 0 {
+		t.Errorf("a sound table of 10001 entries: violations = %v, want none", got)
+	}
+	if got := check("xref\n" + strings.Repeat("0  1\n"+entry, 10000) + "trailer\n"); len(got) != limits.MaxViolationsPerRule+1 {
+		t.Errorf("10000 wide separators: %d violations, want %d", len(got), limits.MaxViolationsPerRule+1)
 	}
 }
