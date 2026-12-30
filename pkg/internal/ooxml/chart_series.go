@@ -834,12 +834,15 @@ func (p *chartReader) readLevels(mc *Element, d *chart.Data) bool {
 	n := 0
 	// Looked up once: a search for each level is quadratic in the levels of
 	// a cache that states its count after them.
-	ptCount := mc.Child(NSChart, "ptCount")
+	var count []*Element
+	if c := mc.Child(NSChart, "ptCount"); c != nil {
+		count = []*Element{c}
+	}
 	for _, lvl := range mc.Kids() {
 		if !lvl.Is(NSChart, "lvl") {
 			continue
 		}
-		vals, _ := p.readCache(&Element{Space: NSChart, Local: "strCache", Children: append([]*Element{ptCount}, lvl.Children...)}, d.Ref)
+		vals, _ := p.readCache(&Element{Space: NSChart, Local: "strCache", Children: slices.Concat(count, lvl.Children)}, d.Ref)
 		if n++; n == 1 {
 			d.Values = vals
 		} else {
@@ -863,7 +866,7 @@ func (p *chartReader) readCache(cache *Element, ref string) ([]chart.Value, stri
 	}
 	last := int64(-1)
 	for _, pt := range cache.Kids() {
-		if pt != nil && pt.Is(NSChart, "pt") {
+		if pt.Is(NSChart, "pt") {
 			if i, ok := Int(attrOr(pt, "idx")); ok {
 				last = max(last, int64(i))
 			}
@@ -878,7 +881,7 @@ func (p *chartReader) readCache(cache *Element, ref string) ([]chart.Value, stri
 	vals := make([]chart.Value, count) // fits int: the values of the budget, an int64 of bytes this machine holds
 	next := 0
 	for _, pt := range cache.Kids() {
-		if pt == nil || !pt.Is(NSChart, "pt") {
+		if !pt.Is(NSChart, "pt") {
 			continue
 		}
 		i, ok := Int(attrOr(pt, "idx"))
