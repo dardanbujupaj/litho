@@ -325,7 +325,9 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 				charged += elementsPerCharge * limits.XMLElementCost
 			}
 			if len(stack) > maxDepth {
-				return nil, office.TreeHold{}, limits.TooDeep(maxDepth)
+				// Refused rather than returned alone: a reader that goes on
+				// without a part it cannot read would leave its content out.
+				return nil, office.TreeHold{}, mem.Refuse(limits.TooDeep(maxDepth))
 			}
 			parent := &stack[len(stack)-1]
 			ns := parent.ns
