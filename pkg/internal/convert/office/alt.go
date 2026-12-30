@@ -20,10 +20,19 @@ type altText struct {
 	full  bool
 }
 
+// stackNodes is how many nodes a walk of a box holds before its stack
+// leaves the goroutine's: more than a box or a paragraph usually has.
+const stackNodes = 16
+
 // add appends s.
 func (a *altText) add(s string) {
 	if a.full = a.full || !a.mem.Take(int64(len(s)), 1, "alternative text"); a.full {
 		return
+	}
+	// Room for the text of s and the space before it at once, not rune by
+	// rune. White space alone writes nothing and takes no room.
+	if t := strings.TrimSpace(s); t != "" {
+		a.sb.Grow(len(t) + 1)
 	}
 	for _, r := range s {
 		if unicode.IsSpace(r) {
@@ -53,7 +62,8 @@ func (a *altText) part() { a.space = true }
 // lost to it.
 func ShownText(mem *limits.Budget, nodes []*layout.Node) string {
 	out := altText{mem: mem}
-	stack := slices.Clone(nodes)
+	var buf [stackNodes]*layout.Node
+	stack := append(buf[:0], nodes...)
 	slices.Reverse(stack)
 	for len(stack) > 0 && !out.full {
 		n := stack[len(stack)-1]
@@ -105,7 +115,8 @@ func LinkedBox(mem *limits.Budget, n *layout.Node) {
 // a box shows as text, which a reader reads in the box's structure. A
 // replaced node, a picture or text drawn as outlines, holds none.
 func HasText(nodes []*layout.Node) bool {
-	stack := slices.Clone(nodes)
+	var buf [stackNodes]*layout.Node
+	stack := append(buf[:0], nodes...)
 	for len(stack) > 0 {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
