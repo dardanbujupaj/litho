@@ -420,8 +420,8 @@ const streamReadingBytes = int64(unsafe.Sizeof(streamReading{}))
 // The walks of a run enter one form from several checks and from every page
 // that draws it, so a stream obj references is read once for the document,
 // through its form cache. Only a whole reading is kept: a stream that fails, or
-// that ctx cut short, is read again at each use, which notes it again where the first reading did
-// ([WithUncheckedLedger]).
+// that ctx cut short, is read again at each use, which notes it again where the
+// first reading did ([WithUncheckedLedger]).
 func readContentStream(ctx context.Context, doc *document.Document, obj ast.PdfObject, stream ast.PdfStream) (r *streamReading, reads bool, err error) {
 	ref, _ := obj.(ast.PdfIndirectRef)
 	indirect := ref.ObjectNum != 0 // object 0 is always free (ISO 32000-1, 7.5.4)

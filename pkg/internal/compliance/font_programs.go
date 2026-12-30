@@ -340,9 +340,7 @@ func namesBytes[K comparable](m map[K]string) int64 {
 
 // runFontPrograms keeps the font programs one validation run reads, by the
 // object number of their stream, with the tables the rules derive from them.
-// The rules ask for the same program for every page that shows its font, and
-// working out what each needs again took most of the time and allocations of a
-// long document's run.
+// The rules ask for the same program for every page that shows its font.
 //
 // The run judges each program from its own decode ([decodeFontProgram]), never
 // from the bytes the document's cache holds: rendering keeps there what a
@@ -353,6 +351,12 @@ func namesBytes[K comparable](m map[K]string) int64 {
 // then decodes and derives what it needs again, which costs time and changes
 // nothing it reads. The run's memory pool counts it as it counts the page
 // readings ([pageReadings]).
+//
+// # Corpus evidence
+//
+//   - pdfcpu WaldenFull.pdf: deriving the glyphs of its simple fonts at each
+//     use accounts for half of what its PDF/A-2b validation allocates, 281 of
+//     549 MB.
 type runFontPrograms struct {
 	mu       sync.Mutex
 	byNum    map[int]*keptProgram

@@ -856,7 +856,8 @@ func usedGlyphNamesResolvable(ctx context.Context, doc *document.Document, fontD
 
 // resolveSimpleFontEncoding builds a charCode → glyphName mapping for a
 // simple font (Type1, TrueType). Checks PDF-level /Encoding first, then
-// falls back to the Type 1 font program's built-in encoding.
+// falls back to the Type 1 font program's built-in encoding. That one is a table
+// of the shared program ([fontProgram]), so no caller changes the mapping.
 //
 // # Corpus evidence
 //
@@ -1057,6 +1058,8 @@ func builtinEncodingNames(builtin *[256]string) map[byte]string {
 // builtinProgramEncoding returns the charCode → glyphName mapping an embedded
 // Type 1 (/FontFile) or CFF (/FontFile3) program carries in its own encoding.
 // Returns nil when the descriptor holds no such program or it cannot be read.
+// The mapping is a table of the shared program ([fontProgram]), so no caller
+// changes it.
 //
 // A TrueType (/FontFile2) program has no branch on purpose. Its built-in
 // encoding is a cmap from codes to glyphs, not to names (ISO 32000-1,
