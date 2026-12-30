@@ -152,8 +152,9 @@ func (b *builder) tableFormula(t, c *odf.Element) wresult {
 	return r
 }
 
-// grid returns the cells of table t as its formulas name them, nil past
-// the budget.
+// grid returns the cells of table t as its formulas name them. The grid
+// stops short once the budget or the context ends the conversion, which
+// b.err then holds.
 //
 // # Corpus evidence
 //
@@ -169,10 +170,10 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 	}
 	g := &wgrid{}
 	tc.grids[t] = g
-	// below holds, for each column of the grid, the rows a cell above
-	// still spans, the first column of that cell and its width.
-	type span struct{ rows, first, width int }
-	var below []span
+	// below holds, by the first column of a cell spanning rows, the row it
+	// starts in, the rows it spans and its width.
+	type span struct{ top, rows, width int }
+	below := map[int]span{}
 	widest := widestSpan(t)
 	// hold charges n boxes of the grid.
 	hold := func(n int) bool {
@@ -218,34 +219,23 @@ func (tc *tableCalc) grid(t *odf.Element) *wgrid {
 								continue
 							}
 							if covered {
-								if col < len(below) && below[col].rows > 0 && below[col].first == col {
-									row = append(row, wbox{l: col, r: col + below[col].width, top: len(g.rows), bot: len(g.rows) + 1})
+								if s, ok := below[col]; ok && len(g.rows)-s.top < s.rows {
+									row = append(row, wbox{l: col, r: col + s.width, top: len(g.rows), bot: len(g.rows) + 1})
 								}
 								col++
 								continue
 							}
-							w := min(max(attrInt(c, "number-columns-spanned"), 1), widest)
+							w := min(max(attrInt(c, "number-columns-spanned"), 1), widest, math.MaxInt-col)
 							h := max(attrInt(c, "number-rows-spanned"), 1)
-							row = append(row, wbox{cell: c, l: col, r: col + w, top: len(g.rows), bot: len(g.rows) + h})
-							tc.owner[c] = t
+							row = append(row, wbox{cell: c, l: col, r: col + w, top: len(g.rows), bot: len(g.rows) + min(h, math.MaxInt-len(g.rows))})
 							if h > 1 {
-								if !hold(max(col+w-len(below), 0)) {
+								if _, ok := below[col]; !ok && !hold(1) {
 									return
 								}
-								for len(below) < col+w {
-									below = append(below, span{})
-								}
-								for i := col; i < col+w; i++ {
-									below[i] = span{rows: h, first: col, width: w}
-								}
+								below[col] = span{top: len(g.rows), rows: h, width: w}
 							}
 							col += w
 							skip = w - 1
-						}
-					}
-					for i := range below {
-						if below[i].rows > 0 {
-							below[i].rows--
 						}
 					}
 					g.rows = append(g.rows, row)

@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/warn"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // fcell returns a table cell of formula f storing the stale value 999.
@@ -516,5 +518,31 @@ func TestCellNumber(t *testing.T) {
 		if st != tc.st || st == wOK && (it.n != tc.n || it.blank != tc.blank) {
 			t.Errorf("cellNumber(%q) = %+v, %v", tc.s, it, st)
 		}
+	}
+}
+
+// formulaTableOf returns a builder and the table of the rows.
+func formulaTableOf(t *testing.T, rows string) (*builder, *odf.Element) {
+	t.Helper()
+	b := newTestBuilder(t, doc{body: `<table:table>` + rows + `</table:table>`})
+	return b, odfBody(b).Child(odf.NSTable, "table")
+}
+
+// TestTableFormula_GridHoldsASpanOnce charges a cell spanning rows as one
+// entry of the grid, whatever the columns it spans.
+func TestTableFormula_GridHoldsASpanOnce(t *testing.T) {
+	t.Parallel()
+	b, tb := formulaTableOf(t, `<table:table-column table:number-columns-repeated="1000000"/>`+
+		`<table:table-row><table:table-cell table:number-columns-spanned="1000000" table:number-rows-spanned="2"/></table:table-row>`+
+		`<table:table-row><table:covered-table-cell table:number-columns-repeated="3"/></table:table-row>`)
+	ctx, _, stop := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer stop()
+	b.ctx = ctx
+	g := (&tableCalc{b: b, grids: map[*odf.Element]*wgrid{}}).grid(tb)
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	if len(g.rows) != 2 || len(g.rows[1]) != 1 || g.rows[1][0].r != 1000000 {
+		t.Errorf("rows %+v", g.rows)
 	}
 }
