@@ -95,19 +95,62 @@ func toUnicodeCodeValues(ctx context.Context, doc *document.Document, tuObj ast.
 	if err != nil || stream.Dict == nil {
 		return nil, false
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	reading, err := readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: failed to decode ToUnicode CMap", "error", err)
 		return nil, false
 	}
-	parsed, err := cmap.Parse(ctx, data)
-	if err != nil || parsed == nil || parsed.Malformed() {
+	parsed := reading.cmap
+	if parsed == nil || parsed.Malformed() {
 		return map[int]bool{}, true
 	}
 	if parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); parsed == nil {
 		return nil, false
 	}
 	return sourceCodeValues(parsed.StrictMapping()), true
+}
+
+// toUnicodeReading is what validation reads of a /ToUnicode program: its
+// decoded bytes and the CMap they parse to, nil when they do not parse. Every
+// rule that reads the program shares one reading, so none changes it.
+type toUnicodeReading struct {
+	data []byte
+	cmap *cmap.CMap
+}
+
+// readToUnicode decodes and parses stream, the /ToUnicode program tuObj
+// resolves to, as [parseToUnicodeProgram] reads its bytes. One that tuObj
+// references is read once for the document, through its CMap cache; one that
+// does not parse, or that ctx cut short, is read again at each use.
+func readToUnicode(ctx context.Context, doc *document.Document, tuObj ast.PdfObject, stream ast.PdfStream) (*toUnicodeReading, error) {
+	ref, indirect := tuObj.(ast.PdfIndirectRef)
+	if indirect {
+		if cached, ok := doc.CachedCMap(ref.ObjectNum, document.CMapVariantValidation); ok {
+			if reading, ok := cached.(*toUnicodeReading); ok {
+				return reading, nil
+			}
+		}
+	}
+	data, err := doc.DecodeStream(ctx, stream)
+	if err != nil {
+		return nil, err
+	}
+	reading := parseToUnicodeProgram(ctx, doc, data)
+	if indirect && reading.cmap != nil && ctx.Err() == nil {
+		doc.SetCachedCMap(ref.ObjectNum, document.CMapVariantValidation, reading, reading.cmap.RetainedBytes()+int64(len(data)))
+	}
+	return reading, nil
+}
+
+// parseToUnicodeProgram returns the reading of a /ToUnicode program of the
+// decoded bytes data.
+func parseToUnicodeProgram(ctx context.Context, doc *document.Document, data []byte) *toUnicodeReading {
+	parsed, err := cmap.Parse(ctx, data)
+	if err != nil {
+		doc.Logger.Debug("compliance: fonts: failed to parse ToUnicode CMap", "error", err)
+		return &toUnicodeReading{data: data}
+	}
+	return &toUnicodeReading{data: data, cmap: parsed}
 }
 
 // resolveUsedCMaps returns parsed, the /ToUnicode CMap tuObj names, with the
@@ -188,13 +231,13 @@ func resolveUsedCMapsAt(ctx context.Context, doc *document.Document, dict ast.Pd
 		noteUseCMapUnchecked(ctx)
 		return nil
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	reading, err := readToUnicode(ctx, doc, baseObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: failed to decode /UseCMap base CMap", "error", err)
 		return parsed
 	}
-	base, err := cmap.Parse(ctx, data)
-	if err != nil || base == nil || base.Malformed() {
+	base := reading.cmap
+	if base == nil || base.Malformed() {
 		return parsed
 	}
 	base = resolveUsedCMapsAt(ctx, doc, stream.Dict, base, visited, depth+1)

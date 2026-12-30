@@ -1685,18 +1685,18 @@ func checkStreamPUAWithoutActualText(ctx context.Context, doc *document.Document
 	// its code, and otherwise, for a simple font, from its encoding's glyph name
 	// (ISO 32000-1, 9.10.2; veraPDF PDSimpleFont.toUnicode), so a PUA value can
 	// come from either.
-	tuData, based := toUnicodeBasedView(ctx, doc, fontDict)
+	reading, based := toUnicodeBasedView(ctx, doc, fontDict)
 	tuHasPUA := false
 	puaCodes := make(map[uint32]bool)
 	switch {
 	case based != nil:
 		puaCodes = mappingPUACodes(based.StrictMapping())
-	case tuData != nil && containsPUAMapping(string(tuData)):
+	case reading != nil && containsPUAMapping(string(reading.data)):
 		tuHasPUA = true
-		puaCodes = puaSourceCodes(string(tuData))
+		puaCodes = puaSourceCodes(string(reading.data))
 	}
 	if fontSubtype(ctx, doc, fontDict) != "Type0" {
-		for code := range glyphNamePUACodes(ctx, doc, fontDict, tuData, based) {
+		for code := range glyphNamePUACodes(ctx, doc, fontDict, reading, based) {
 			puaCodes[code] = true
 		}
 	}
@@ -1879,19 +1879,18 @@ func showPaintsPUACode(op content.Operation, puaCodes map[uint32]bool, splitCode
 // (veraPDF PDSimpleFont.toUnicode). A /ToUnicode that cannot be parsed leaves no
 // code to judge by name, so the font keeps the CMap route alone rather than
 // risk reporting a glyph the CMap in fact covers. based, when not nil, is the
-// CMap tuData holds merged with the CMaps it builds on ([toUnicodeBasedView]),
+// CMap reading holds merged with the CMaps it builds on ([toUnicodeBasedView]),
 // whose codes take precedence as well.
-func glyphNamePUACodes(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, tuData []byte, based *cmap.CMap) map[uint32]bool {
+func glyphNamePUACodes(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, reading *toUnicodeReading, based *cmap.CMap) map[uint32]bool {
 	var mapped map[int]bool
 	switch {
 	case based != nil:
 		mapped = cmapSourceCodeValues(based)
-	case tuData != nil:
-		parsed, err := cmap.Parse(ctx, tuData)
-		if err != nil || parsed == nil {
+	case reading != nil:
+		if reading.cmap == nil {
 			return nil
 		}
-		mapped = cmapSourceCodeValues(parsed)
+		mapped = cmapSourceCodeValues(reading.cmap)
 	}
 	// A subset CFF declaring a predefined encoding names only the codes whose
 	// glyph it embeds, so cffPredefinedEncodingFilled restores the rest: the
@@ -1908,14 +1907,14 @@ func glyphNamePUACodes(ctx context.Context, doc *document.Document, fontDict ast
 	return out
 }
 
-// toUnicodeBasedView returns the decoded bytes of fontDict's /ToUnicode CMap,
-// nil when the font has none or it cannot be read, and, when that CMap builds
+// toUnicodeBasedView returns the reading of fontDict's /ToUnicode CMap, nil
+// when the font has none or it cannot be read, and, when that CMap builds
 // on another through the usecmap operator or a /UseCMap entry (ISO 32000-1,
 // 9.7.5), the CMap merged with its bases as [resolveUsedCMaps] merges them.
 // based is nil for a CMap that builds on nothing, or that does not parse or
 // carries a token its syntax cannot produce ([cmap.CMap.Malformed]), which
 // the other /ToUnicode rules read as mapping nothing.
-func toUnicodeBasedView(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) (tuData []byte, based *cmap.CMap) {
+func toUnicodeBasedView(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) (reading *toUnicodeReading, based *cmap.CMap) {
 	tuObj, ok := fontDict["ToUnicode"]
 	if !ok {
 		return nil, nil
@@ -1925,25 +1924,22 @@ func toUnicodeBasedView(ctx context.Context, doc *document.Document, fontDict as
 		doc.Logger.Debug("compliance: cannot resolve ToUnicode stream", "error", err)
 		return nil, nil
 	}
-	tuData, err = doc.DecodeStream(ctx, stream)
+	reading, err = readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: cannot decode ToUnicode stream", "error", err)
 		return nil, nil
 	}
-	if _, entry := stream.Dict["UseCMap"]; !entry && !bytes.Contains(tuData, []byte("usecmap")) {
-		return tuData, nil
-	}
-	parsed, err := cmap.Parse(ctx, tuData)
-	if err != nil || parsed == nil || parsed.Malformed() {
-		return tuData, nil
+	parsed := reading.cmap
+	if parsed == nil || parsed.Malformed() {
+		return reading, nil
 	}
 	if _, entry := stream.Dict["UseCMap"]; !entry && parsed.UseCMap() == "" {
-		return tuData, nil
+		return reading, nil
 	}
 	if based = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); based == nil {
 		return nil, nil
 	}
-	return tuData, based
+	return reading, based
 }
 
 // mappingPUACodes returns the value of every source code of a /ToUnicode

@@ -13,7 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/cff"
-	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
 )
@@ -1906,15 +1905,15 @@ func checkType0PerGlyphToUnicode(ctx context.Context, doc *document.Document, fo
 	if err != nil {
 		return nil
 	}
-	data, err := doc.DecodeStream(ctx, tuStream)
+	reading, err := readToUnicode(ctx, doc, fontDict["ToUnicode"], tuStream)
 	if err != nil {
 		return nil
 	}
-	tu, err := cmap.Parse(ctx, data)
-	if err == nil && tu != nil {
+	tu := reading.cmap
+	if tu != nil {
 		tu = resolveUsedCMaps(ctx, doc, fontDict["ToUnicode"], tuStream.Dict, tu)
 	}
-	if err != nil || tu == nil || len(tu.Mapping) == 0 {
+	if tu == nil || len(tu.Mapping) == 0 {
 		return nil
 	}
 	// A code only a bfrange crossing a first-byte boundary reaches has no

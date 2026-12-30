@@ -5,7 +5,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
-	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
 )
 
@@ -23,14 +22,13 @@ func toUnicodeMappedCodes(ctx context.Context, doc *document.Document, fontDict 
 	if err != nil || stream.Dict == nil {
 		return nil, true
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	reading, err := readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: failed to decode ToUnicode CMap", "error", err)
 		return nil, true
 	}
-	parsed, err := cmap.Parse(ctx, data)
-	if err != nil || parsed == nil {
-		doc.Logger.Debug("compliance: fonts: failed to parse ToUnicode CMap", "error", err)
+	parsed := reading.cmap
+	if parsed == nil {
 		return nil, true
 	}
 	if parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); parsed == nil {

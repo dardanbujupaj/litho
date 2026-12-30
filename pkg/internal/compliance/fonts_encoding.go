@@ -1649,17 +1649,16 @@ func shownCodesOutsideToUnicode(ctx context.Context, doc *document.Document, fon
 		doc.Logger.Debug("compliance: fonts: ToUnicode is not a stream", "error", err)
 		return nil
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	reading, err := readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
 		doc.Logger.Debug("compliance: fonts: failed to decode ToUnicode CMap", "error", err)
 		return nil
 	}
-	parsed, err := cmap.Parse(ctx, data)
-	if err == nil && parsed != nil {
+	parsed := reading.cmap
+	if parsed != nil {
 		parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed)
 	}
-	if err != nil || parsed == nil || len(parsed.Mapping) == 0 {
-		doc.Logger.Debug("compliance: fonts: failed to parse ToUnicode CMap", "error", err)
+	if parsed == nil || len(parsed.Mapping) == 0 {
 		return nil
 	}
 
@@ -2121,14 +2120,16 @@ func toUnicodeMapsNothing(ctx context.Context, doc *document.Document, tuObj ast
 	if err != nil || stream.Dict == nil {
 		return false
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	reading, err := readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
-		if data, err = stream.Bytes(ctx); err != nil {
+		data, err := stream.Bytes(ctx)
+		if err != nil {
 			return false
 		}
+		reading = parseToUnicodeProgram(ctx, doc, data)
 	}
-	parsed, err := cmap.Parse(ctx, data)
-	if err != nil || parsed == nil || parsed.Malformed() {
+	parsed := reading.cmap
+	if parsed == nil || parsed.Malformed() {
 		return true
 	}
 	parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed)
@@ -2218,27 +2219,28 @@ func toUnicodeValueFaults(ctx context.Context, doc *document.Document, fontDict 
 		return names(nil)
 	}
 
-	data, err := doc.DecodeStream(ctx, stream)
+	reading, err := readToUnicode(ctx, doc, tuObj, stream)
 	if err != nil {
 		// Fall back to raw data.
-		data, err = stream.Bytes(ctx)
+		data, err := stream.Bytes(ctx)
 		if err != nil || len(data) == 0 {
 			doc.Logger.Debug("compliance: fonts: failed to decode ToUnicode CMap",
 				"font", fontName, "error", err)
 			return names(nil)
 		}
+		reading = parseToUnicodeProgram(ctx, doc, data)
 	}
 
-	parsed, err := cmap.Parse(ctx, data)
-	if err == nil && parsed != nil {
+	parsed := reading.cmap
+	if parsed != nil {
 		if parsed = resolveUsedCMaps(ctx, doc, tuObj, stream.Dict, parsed); parsed == nil {
 			return nil
 		}
 	}
-	if err != nil || parsed == nil || len(parsed.Mapping) == 0 {
+	if parsed == nil || len(parsed.Mapping) == 0 {
 		// Unparseable CMap: fall back to the destination-only byte scan
 		// over the whole map rather than silently passing.
-		if containsInvalidUnicodeMapping(string(data)) {
+		if containsInvalidUnicodeMapping(string(reading.data)) {
 			return append(failf(rule, "font %s on page %d: /ToUnicode CMap maps to U+0000, U+FEFF, or U+FFFE",
 				fontName, pageNum), names(nil)...)
 		}
