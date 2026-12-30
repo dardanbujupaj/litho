@@ -1590,7 +1590,7 @@ func (b *builder) drawnMetrics(runs []Run, ts text.Style, k float64, fc *text.Fa
 	if len(runs) == 0 || ownFaceDraws(runs, ts, k, fc, big) {
 		return text.Metrics{}, false
 	}
-	key := drawnKey{run: &runs[0], size: ts.Size}
+	key := drawnKey{run: &runs[0], n: len(runs), size: ts.Size}
 	if d, ok := b.drawn[key]; ok {
 		return d.m, d.ok
 	}
@@ -1627,9 +1627,11 @@ func ownFaceDraws(runs []Run, ts text.Style, k float64, fc *text.Face, big *RunS
 }
 
 // drawnKey and drawnBounds cache drawnMetrics: a paragraph is laid out
-// once a scale level a fit tries.
+// once a scale level a fit tries, and its first run is measured alone too
+// ([builder.runLineBox]).
 type drawnKey struct {
 	run  *Run
+	n    int
 	size float64
 }
 
