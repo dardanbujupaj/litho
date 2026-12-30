@@ -64,7 +64,7 @@ func (r *reader) push(s *story, done func(blocks []*ooxml.Element)) {
 	if s.charge == nil {
 		s.charge = r.story.charge
 	}
-	fields := r.fields
+	fields, last, lastNum := r.fields, r.lastLabel, r.lastNum
 	r.story, r.fields = s, nil
 	g := r.group()
 	g.dest, g.para = inBody, r.pard()
@@ -72,6 +72,8 @@ func (r *reader) push(s *story, done func(blocks []*ooxml.Element)) {
 		r.finish(true)
 		blocks := s.blocks
 		r.story, r.fields = s.parent, fields
+		// The paragraphs of another story end no list of this one.
+		r.lastLabel, r.lastNum = last, lastNum
 		done(blocks)
 	})
 }

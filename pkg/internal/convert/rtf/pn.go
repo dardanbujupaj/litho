@@ -48,13 +48,13 @@ func (r *reader) openLabel() {
 			s.kids = append(s.kids[:s.pnfrom], s.kids[s.pntext:]...)
 			s.begun, s.pntext, s.pnfrom = len(s.kids) > 0, 0, 0
 		}
-		if r.labels == 0 || r.lastLabel != l {
+		if r.lastLabel != l {
 			r.labels++
-			r.lastLabel = l
+			r.lastLabel, r.lastNum = l, r.labels
 			r.addLabel(&l)
 		}
 		p := &r.groups[len(r.groups)-2].para
-		p.list, p.level = clamp32(firstLabel+r.labels), 0
+		p.list, p.level = clamp32(firstLabel+r.lastNum), 0
 	})
 }
 

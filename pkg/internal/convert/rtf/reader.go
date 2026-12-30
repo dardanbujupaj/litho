@@ -104,10 +104,11 @@ type reader struct {
 	style, noStyle       *style
 	lists                lists
 	// label is the \pn being read, lastLabel the one before, continued by
-	// a paragraph of the same, and labels how many were made.
-	label     *label
-	lastLabel label
-	labels    int
+	// a paragraph of the same, lastNum its number among those made, and
+	// labels how many were made.
+	label           *label
+	lastLabel       label
+	lastNum, labels int
 	// ended is set once the document's group closed.
 	ended   bool
 	authors []string
