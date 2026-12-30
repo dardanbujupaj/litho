@@ -142,3 +142,24 @@ func TestBackgroundClip_TextFarBelow(t *testing.T) {
 	root := doc(el(sty(width(30), bg(lime), clipText, transparent), n))
 	assertPixels(t, run(t, root, page(30, 20)), 1, rowsOf("GGGGGGGGGG____________________", 10, 10))
 }
+
+// TestGlyphFace_ReadsEachOutlineOnce locks that a face reads the outline of
+// a glyph once for all the lines that cross it, with the extent of its
+// points, and forgets the outlines it holds past [maxHeldSegments].
+func TestGlyphFace_ReadsEachOutlineOnce(t *testing.T) {
+	e, rb := engineBoxes(t, doc(el(sty(), txt(sty(), "x"))), page(100, 100))
+	it := kid(t, rb, 0, 0).lines[0].items[0]
+	f, gid := e.outlineFace(it.text.Face), it.text.Glyphs[0].GID
+	o := f.outline(gid)
+	if o.yMin != -200 || o.yMax != 800 || len(o.segments) == 0 {
+		t.Errorf("the Ahem square spans %v to %v in %d segments", o.yMin, o.yMax, len(o.segments))
+	}
+	if f.outline(gid) != o || f.held != len(o.segments) {
+		t.Errorf("the outline is read twice, %d segments held", f.held)
+	}
+	f.held = maxHeldSegments
+	other := f.outline(0)
+	if len(f.glyphs) != 1 || f.held != len(other.segments) {
+		t.Errorf("%d outlines and %d segments held past the limit", len(f.glyphs), f.held)
+	}
+}

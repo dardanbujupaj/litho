@@ -102,27 +102,75 @@ func descends(a, d *box) bool {
 	return false
 }
 
-// outlineFace returns the parsed program of the typeset face cf, nil when
-// it does not parse; each face is parsed once per layout.
-func (p *painter) outlineFace(cf *typeset.Face) *gofont.Face { return p.e.outlineFace(cf) }
+// maxHeldSegments bounds the outline segments a [glyphFace] keeps, 28 bytes
+// each: past it the face forgets those it holds and reads on.
+const maxHeldSegments = 1 << 16
+
+// glyphFace is a parsed font program and the outlines of its glyphs read so
+// far.
+type glyphFace struct {
+	*gofont.Face
+	glyphs map[uint16]*glyphOutline
+	held   int
+}
+
+// glyphOutline is the outline of a glyph in font units, y up, and the
+// lowest and highest of its points, control points included: 0 and 0
+// without segments.
+type glyphOutline struct {
+	segments   []opentype.Segment
+	yMin, yMax float64
+}
+
+// outline returns the outline of glyph gid, without segments for a glyph
+// that has none.
+func (f *glyphFace) outline(gid uint16) *glyphOutline {
+	if o, ok := f.glyphs[gid]; ok {
+		return o
+	}
+	o := &glyphOutline{}
+	if data, ok := f.GlyphData(gofont.GID(gid)).(gofont.GlyphOutline); ok {
+		o.segments = data.Segments
+	}
+	first := true
+	for i := range o.segments {
+		for _, a := range o.segments[i].ArgsSlice() {
+			y := float64(a.Y)
+			if first {
+				o.yMin, o.yMax, first = y, y, false
+				continue
+			}
+			o.yMin, o.yMax = min(o.yMin, y), max(o.yMax, y)
+		}
+	}
+	if f.glyphs == nil || f.held+len(o.segments) > maxHeldSegments {
+		f.glyphs, f.held = map[uint16]*glyphOutline{}, 0
+	}
+	f.glyphs[gid] = o
+	f.held += len(o.segments)
+	return o
+}
 
 // outlineFace returns the parsed program of the typeset face cf, nil when
 // it does not parse; each face is parsed once per layout.
-func (e *engine) outlineFace(cf *typeset.Face) *gofont.Face {
+func (p *painter) outlineFace(cf *typeset.Face) *glyphFace { return p.e.outlineFace(cf) }
+
+// outlineFace returns the parsed program of the typeset face cf, nil when
+// it does not parse; each face is parsed once per layout.
+func (e *engine) outlineFace(cf *typeset.Face) *glyphFace {
 	if f, ok := e.outlines[cf]; ok {
 		return f
 	}
 	if e.outlines == nil {
-		e.outlines = map[*typeset.Face]*gofont.Face{}
+		e.outlines = map[*typeset.Face]*glyphFace{}
 	}
-	f, err := gofont.ParseTTF(opentype.NewSlicedResource(cf.Program))
-	if err != nil {
+	var f *glyphFace
+	if face, err := gofont.ParseTTF(opentype.NewSlicedResource(cf.Program)); err == nil {
+		f = &glyphFace{Face: face}
+	} else if lg := e.opts.Logger; lg != nil {
 		// The text stack shaped with this program, so it parses; one that
 		// does not adds no glyph outline, as a face without outlines.
-		if lg := e.opts.Logger; lg != nil {
-			lg.Debug("layout: face without outlines", slog.Any("error", err))
-		}
-		f = nil
+		lg.Debug("layout: face without outlines", slog.Any("error", err))
 	}
 	e.outlines[cf] = f
 	return f
@@ -131,18 +179,14 @@ func (e *engine) outlineFace(cf *typeset.Face) *gofont.Face {
 // appendGlyph appends the outline of glyph gid of f, drawn at size k
 // points per font unit with its origin at x, y and slanted by skew, to
 // ops. Quadratic segments become the cubic Béziers they equal.
-func appendGlyph(ops []typeset.PathOp, f *gofont.Face, gid uint16, x, y, k, hs, skew float64) []typeset.PathOp {
-	data, ok := f.GlyphData(gofont.GID(gid)).(gofont.GlyphOutline)
-	if !ok {
-		return ops
-	}
+func appendGlyph(ops []typeset.PathOp, f *glyphFace, gid uint16, x, y, k, hs, skew float64) []typeset.PathOp {
 	pt := func(s opentype.SegmentPoint) typeset.Point {
 		up := float64(float64(s.Y) * k)
 		return typeset.Point{X: x + float64(hs*float64(s.X)*k) + float64(skew*up), Y: y - up}
 	}
 	var last typeset.Point
 	open := false
-	for _, s := range data.Segments {
+	for _, s := range f.outline(gid).segments {
 		switch s.Op {
 		case opentype.SegmentOpMoveTo:
 			if open {

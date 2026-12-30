@@ -6,8 +6,6 @@ import (
 	"math"
 	"sort"
 
-	gofont "github.com/go-text/typesetting/font"
-
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/effect"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -105,7 +103,7 @@ type engine struct {
 	// an underline that skips ink or an initial letter reads; letters the
 	// styles of the initial letters, sized for their paragraphs
 	// (initialletter.go).
-	outlines map[*typeset.Face]*gofont.Face
+	outlines map[*typeset.Face]*glyphFace
 	// palettes holds the text stack's form of each font-palette met, so
 	// the runs of one value share one palette.
 	palettes map[*css.FontPalette]*text.Palette
