@@ -65,6 +65,10 @@ func TestField_NamesTheLimitToRaise(t *testing.T) {
 		"pixels":                   {strict.CheckPicture(20, 20), "MaxImagePixels"},
 		"source":                   {limits.SourceTooLong(2), "MaxConvertInputBytes"},
 		"source at the ceiling":    {limits.SourceTooLong(limits.MaxConvertInputBytesCeiling), ""},
+		"a stream":                 {limits.ErrStreamTooLarge, "MaxStreamBytes"},
+		"page content":             {limits.ErrPageContentTooLarge, "MaxStreamBytes"},
+		"an object":                {limits.ErrObjectTooLarge, "MaxStreamBytes"},
+		"an image":                 {limits.ErrImageTooLarge, "MaxImagePixels"},
 		"a fixed cap":              {fmt.Errorf("%w: more than 10 parts", limits.ErrInputTooLarge), ""},
 	} {
 		if got := limits.Field(fmt.Errorf("converting: %w", tc.err)); got != tc.want || (tc.err == nil) != (name == "nil") {

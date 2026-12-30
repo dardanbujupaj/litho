@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // maxSpaceNesting bounds how deep a colour space definition is read through
@@ -106,7 +107,9 @@ type walker struct {
 //
 // Each stream is walked once, and the descent stops at the document's form
 // nesting budget.
-func Page(ctx context.Context, doc *document.Document, page *document.Page) ([]Use, error) {
+func Page(ctx context.Context, doc *document.Document, page *document.Page) (_ []Use, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	w := &walker{
 		doc:      doc,
 		seen:     make(map[int]bool),

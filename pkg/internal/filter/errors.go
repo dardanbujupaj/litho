@@ -16,7 +16,7 @@ var (
 	// and the budget, when a filter's output would exceed the stream budget
 	// (models.Limits.MaxStreamBytes). pkg/pdf re-exports it as
 	// pdf.ErrStreamTooLarge.
-	ErrDecompressionBomb = errors.New("decoded stream exceeds the stream size limit")
+	ErrDecompressionBomb = limits.ErrStreamTooLarge
 
 	// ErrImageTooLarge is returned, wrapped in an error naming the codec,
 	// when the codestream of an image codec, DCTDecode, JPXDecode or

@@ -541,6 +541,7 @@ func (d *Document) DecodeStreamReport(ctx context.Context, stream ast.PdfStream)
 	// a skipped filter is logged whether or not plugins are registered.
 	data, report, err := d.Filters.DecodeStreamReport(ctx, stream)
 	err = panicerr.Log(d.Logger, err)
+	limits.Refused(ctx, err)
 	switch {
 	case report.Incomplete():
 		// The bytes are only partially decoded: a skipped filter left them

@@ -372,6 +372,7 @@ func WithJPEGQuality(q int) ColorOption {
 // rewrite (see [Writer.DroppedSignatures]).
 func (w *Writer) ConvertColors(ctx context.Context, target ColorTarget, opts ...ColorOption) (_ *models.ColorReport, err error) {
 	defer recoverToError(w.logger(), "Writer.ConvertColors", &err)
+	defer nameLimit(&err, w.reader)
 
 	if w.closed {
 		return nil, ErrWriterClosed

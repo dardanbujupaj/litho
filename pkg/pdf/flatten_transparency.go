@@ -222,6 +222,7 @@ func WithFlattenOverprintSimulation() FlattenOption {
 // [models.FlattenReport.SkippedPages].
 func (w *Writer) FlattenTransparency(ctx context.Context, opts ...FlattenOption) (_ *models.FlattenReport, err error) {
 	defer recoverToError(w.logger(), "Writer.FlattenTransparency", &err)
+	defer nameLimit(&err, w.reader)
 
 	if w.closed {
 		return nil, ErrWriterClosed

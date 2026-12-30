@@ -486,7 +486,8 @@ func resolveFontFromResources(ctx context.Context, doc *document.Document, resou
 	if err != nil {
 		return nil, FontUnattributable
 	}
-	if ref, ok := fontRefObj.(ast.PdfIndirectRef); ok && doc != nil {
+	// A context that ended may have cut the font short.
+	if ref, ok := fontRefObj.(ast.PdfIndirectRef); ok && doc != nil && ctx.Err() == nil {
 		doc.SetCachedFont(ref.ObjectNum, font)
 	}
 	return font, objNum
@@ -836,7 +837,10 @@ func HasWhiteFillInvisible(elements []models.TextElement, whiteFills []bool) boo
 //     overshoot rule makes words match PDF.js on these 2 files and on none
 //     fewer; pdfjs bug920426.pdf, whose "Checkliste Service" the rule was
 //     written for, keeps its words, its "e" 24 points inside the edge.
-func extractElements(ctx context.Context, doc *document.Document, machine *graphics.Machine, page *document.Page, ops []content.Operation, record extractionRecord) (extraction, error) {
+func extractElements(ctx context.Context, doc *document.Document, machine *graphics.Machine, page *document.Page, ops []content.Operation, record extractionRecord) (_ extraction, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	// Collect annotation appearance object numbers to skip them during text
 	// extraction. Annotation appearances are visual overlays, not page content.
 	annotAppearances := collectAnnotAppearanceObjects(ctx, doc, page.Dict)

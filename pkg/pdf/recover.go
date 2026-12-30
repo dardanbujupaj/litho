@@ -68,9 +68,10 @@ func (w *Writer) logger() *slog.Logger {
 // error with "page N: ". It is the one place such an error names its page, so
 // the method's helpers leave the page out, and so does a caller. A method
 // defers it before recoverToError, so that a recovered panic names its page
-// too.
-func pageError(pageNum int, err *error) {
+// too. A limit that ends the method comes back as a [LimitError].
+func (r *Reader) pageError(pageNum int, err *error) {
 	if *err != nil {
 		*err = fmt.Errorf("page %d: %w", pageNum, *err)
+		nameLimit(err, r)
 	}
 }

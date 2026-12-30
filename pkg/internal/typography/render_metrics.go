@@ -33,7 +33,8 @@ func ResolveFontObject(ctx context.Context, doc *document.Document, obj ast.PdfO
 	if err != nil {
 		return nil, fmt.Errorf("resolving font: %w", err)
 	}
-	if indirect {
+	// A context that ended may have cut the font short.
+	if indirect && ctx.Err() == nil {
 		doc.SetCachedFont(ref.ObjectNum, font)
 	}
 	return font, nil

@@ -314,7 +314,7 @@ func WithRenderRedactionReading() RenderOption {
 // [Reader.RenderPageReport] draws the same page and also says what the drawing
 // approximated.
 func (r *Reader) RenderPage(ctx context.Context, pageNum int, use func(image.Image) error, opts ...RenderOption) (err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.RenderPage", &err)
 	_, err = r.renderPage(ctx, pageNum, use, opts)
 	return err
@@ -331,7 +331,7 @@ func (r *Reader) RenderPage(ctx context.Context, pageNum int, use func(image.Ima
 // RenderPageReport is safe for concurrent use with every other read of the
 // [Reader], as [Reader.RenderPage] is.
 func (r *Reader) RenderPageReport(ctx context.Context, pageNum int, use func(image.Image) error, opts ...RenderOption) (_ models.RenderReport, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.RenderPageReport", &err)
 	rep, err := r.renderPage(ctx, pageNum, use, opts)
 	if err != nil {

@@ -329,7 +329,7 @@ func Document(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		pr, changed, err := f.page(ctx, pg)
+		pr, annotations, changed, err := f.wholePage(ctx, pg)
 		if errors.Is(err, errUnreadable) {
 			f.doc.Logger.Debug("flatten: page content does not read", slog.Int("page", i+1), slog.Any("err", err))
 			report.Skipped = append(report.Skipped, i)
@@ -338,13 +338,26 @@ func Document(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 		if err != nil {
 			return nil, fmt.Errorf("page %d: %w", i+1, err)
 		}
-		report.TransparentAnnotations += f.transparentAnnotations(ctx, pg.Dict)
+		report.TransparentAnnotations += annotations
 		if changed {
 			pr.Page = i
 			report.Pages = append(report.Pages, pr)
 		}
 	}
 	return report, nil
+}
+
+// wholePage is [flattener.page] with the count of pg's transparent annotations,
+// and fails where a limit refuses what either reads: transparency it hides would
+// stay in the page, unreported.
+func (f *flattener) wholePage(ctx context.Context, pg *document.Page) (_ PageReport, annotations int, _ bool, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+	pr, changed, err := f.page(ctx, pg)
+	if err != nil {
+		return pr, 0, false, err
+	}
+	return pr, f.transparentAnnotations(ctx, pg.Dict), changed, nil
 }
 
 // opEdit is what happens to one operation of a content stream.

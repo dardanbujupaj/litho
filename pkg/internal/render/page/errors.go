@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
@@ -74,13 +73,9 @@ func pastLimit(field string, err error) error {
 // the render where a limit refused it: the file is sound, and the page would miss
 // the content without a word. Any other err comes back as it is.
 func pastDecoding(err error) error {
-	switch {
-	case errors.Is(err, ErrTooLarge): // names its limit already
+	field := limits.Field(err)
+	if field == "" || errors.Is(err, ErrTooLarge) { // the latter names its limit already
 		return err
-	case errors.Is(err, filter.ErrImageTooLarge):
-		return pastLimit("MaxImagePixels", err)
-	case errors.Is(err, filter.ErrDecompressionBomb):
-		return pastLimit("MaxStreamBytes", err)
 	}
-	return err
+	return pastLimit(field, err)
 }

@@ -79,7 +79,7 @@ func invisibleMode(mode int) bool {
 // [models.Limits.MaxRenderPixels] or its glyph boxes cover the page past 64
 // times. It is safe for concurrent use with every other read of the [Reader].
 func (r *Reader) ExtractUnseenText(ctx context.Context, pageNum int) (_ []models.UnseenText, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractUnseenText", &err)
 	pg, err := r.resolvePage(ctx, pageNum)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
 	"github.com/gotenberg/litho/pkg/internal/render/annot"
 )
@@ -151,7 +152,9 @@ func Annotations(ctx context.Context, alloc *writer.ObjAllocator, doc *document.
 
 // annotationBakes returns the annotations of pg [Annotations] bakes, and how
 // many of them go under one drawn before them.
-func (f *flattener) annotationBakes(ctx context.Context, pg *document.Page, opts AnnotationOptions, report *AnnotationReport) ([]mutations.AnnotationBake, int, error) {
+func (f *flattener) annotationBakes(ctx context.Context, pg *document.Page, opts AnnotationOptions, report *AnnotationReport) (_ []mutations.AnnotationBake, restacked int, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	selects := func(a annot.Appearance, dict ast.PdfDict) bool {
 		return f.annotationTransparent(ctx, dict) || opts.Printed && a.Flags&annot.FlagPrint != 0
 	}
@@ -353,7 +356,9 @@ func (f *flattener) selectedBakes(
 //     issue13447's quarter, before synthesised ones were: poppler drew
 //     its own Ink and Line where the page then showed litho's, 5 and 116
 //     pixels. 69 more scenarios succeeded with both drawn.
-func RedactionAnnotations(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pg *document.Page, regions [][4]float64) (RedactionBake, error) {
+func RedactionAnnotations(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pg *document.Page, regions [][4]float64) (_ RedactionBake, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	f := &flattener{doc: doc}
 	straddles := make(map[int]bool)
 	inexact := make(map[int]bool)

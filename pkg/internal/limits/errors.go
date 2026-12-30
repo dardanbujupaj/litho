@@ -57,6 +57,17 @@ var (
 	// [Budget.ChargePicture] for a picture without a positive side.
 	ErrPictureEmpty = errors.New("picture without pixels")
 
+	// ErrStreamTooLarge reports a stream that decodes past
+	// [models.Limits.MaxStreamBytes]. pkg/internal/filter documents it as
+	// filter.ErrDecompressionBomb, and pkg/pdf re-exports it as
+	// pdf.ErrStreamTooLarge.
+	ErrStreamTooLarge = errors.New("decoded stream exceeds the stream size limit")
+
+	// ErrObjectTooLarge reports an object past [MaxObjectBytes].
+	// pkg/internal/core/parser documents it, and pkg/pdf re-exports it as
+	// pdf.ErrObjectTooLarge.
+	ErrObjectTooLarge = errors.New("object too large")
+
 	// ErrImageTooLarge reports an image past [models.Limits.MaxImagePixels].
 	// pkg/pdf re-exports it as pdf.ErrImageTooLarge.
 	ErrImageTooLarge = errors.New("image exceeds the pixel budget")
@@ -88,7 +99,9 @@ func (e raisable) Unwrap() error { return e.error }
 func Raisable(field string, err error) error { return raisable{error: err, field: field} }
 
 // Field returns the name of the field of [models.Limits] that raises the limit
-// err reports, "" when err reports none or one no field raises. An
+// err reports, "" when err reports none or one no field raises. A reader that
+// skips what the file damages asks it first: what a limit refuses is sound, and
+// leaving it out would lose it without a word. An
 // [ErrTooManyPages] is told as the pages of the document: one of a layout of a
 // piece of it, such as a header, does not leave its converter.
 func Field(err error) string {
@@ -104,8 +117,10 @@ func Field(err error) string {
 		return "MaxConvertOutputBytes"
 	case errors.Is(err, ErrTooManyPages):
 		return "MaxConvertPages"
-	case errors.Is(err, ErrPictureLimit):
+	case errors.Is(err, ErrImageTooLarge):
 		return "MaxImagePixels"
+	case errors.Is(err, ErrStreamTooLarge), errors.Is(err, ErrPageContentTooLarge), errors.Is(err, ErrObjectTooLarge):
+		return "MaxStreamBytes"
 	}
 	return ""
 }

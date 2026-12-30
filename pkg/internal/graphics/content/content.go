@@ -869,9 +869,11 @@ func (vp *violationPlacer) finish() []FormatViolation {
 // the document's budgets: ISO 32000-1, 7.7.3.3 lets a page split its content
 // across an array of streams, and the per-stream budget says nothing about
 // their sum. Content past it fails with [limits.ErrPageContentTooLarge]. A part
-// of /Contents that does not resolve or decode is left out ([DroppedParts]),
-// save one a strict decoder refuses ([filter.ErrSalvagedStream]). opts choose
-// how it reads the streams, as for [ParseStreamData].
+// of /Contents that the file damages, one that does not resolve or decode, is
+// left out ([DroppedParts]). A part that is sound is not: one past a limit fails
+// with the error of the limit ([limits.Field]), and so does one a strict decoder
+// refuses ([filter.ErrSalvagedStream]). opts choose how it reads the streams, as
+// for [ParseStreamData].
 func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfObject, opts ...Option) ([]Operation, error) {
 	var streams []ast.PdfStream
 	// objects holds the object number of each of streams, 0 for one
@@ -907,6 +909,9 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 			for _, item := range c {
 				ref, _ := item.(ast.PdfIndirectRef)
 				resolved, err := document.ResolveObject(ctx, doc, item)
+				if limits.Field(err) != "" {
+					return nil, fmt.Errorf("resolving page content: %w", err)
+				}
 				if err != nil {
 					// Tolerate missing or unresolvable content streams:
 					// skip the bad item and continue with the rest.
@@ -956,10 +961,10 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 			noteDroppedPart(ctx, objects[i], errPartPastUndecodableFilter)
 			continue
 		}
-		if errors.Is(err, filter.ErrSalvagedStream) {
-			// The document's decoder refuses salvaged data
-			// (pdf.WithStrictStreams): skipping the stream would hand on a
-			// page that passes for whole without it.
+		if errors.Is(err, filter.ErrSalvagedStream) || limits.Field(err) != "" {
+			// A limit refuses a sound stream, and the document's decoder
+			// refuses salvaged data (pdf.WithStrictStreams): skipping the
+			// stream would hand on a page that passes for whole without it.
 			return nil, fmt.Errorf("decoding page content: %w", err)
 		}
 		if err != nil {
@@ -976,7 +981,9 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 		allData = append(allData, data...)
 		allData = append(allData, '\n')
 		if int64(len(allData)) > limit {
-			return nil, fmt.Errorf("%w of %d bytes", limits.ErrPageContentTooLarge, limit)
+			err := fmt.Errorf("%w of %d bytes", limits.ErrPageContentTooLarge, limit)
+			limits.Refused(ctx, err)
+			return nil, err
 		}
 	}
 	// A stream ctx cut short was left out above as one that does not decode.

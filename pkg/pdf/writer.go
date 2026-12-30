@@ -2894,6 +2894,7 @@ func (w *Writer) remediateConfig(opts []RemediateOption) (remediateOpts, remedia
 // [Writer.Sign], [Writer.WriteTo] and [Writer.Close] alone.
 func (w *Writer) RemediatePDFA(ctx context.Context, profile models.PDFAProfile, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediatePDFA", &err)
+	defer nameLimit(&err, w.reader)
 	cfg, remOpts := w.remediateConfig(opts)
 	revalidate := func(ctx context.Context, r *Reader) ([]error, error) {
 		return r.ValidatePDFA(ctx, profile)
@@ -3024,6 +3025,7 @@ func (w *Writer) remediateFlattening(ctx context.Context, target remediationTarg
 // [Writer.Sign], [Writer.WriteTo] and [Writer.Close] alone.
 func (w *Writer) RemediatePDFUA(ctx context.Context, profile models.PDFUAProfile, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediatePDFUA", &err)
+	defer nameLimit(&err, w.reader)
 	cfg, remOpts := w.remediateConfig(opts)
 	revalidate := func(ctx context.Context, r *Reader) ([]error, error) {
 		return r.ValidatePDFUA(ctx, profile)
@@ -3050,6 +3052,7 @@ func (w *Writer) RemediatePDFUA(ctx context.Context, profile models.PDFUAProfile
 // [Writer.Sign], [Writer.WriteTo] and [Writer.Close] alone.
 func (w *Writer) RemediateWTPDF(ctx context.Context, profile models.WTPDFProfile, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediateWTPDF", &err)
+	defer nameLimit(&err, w.reader)
 	cfg, remOpts := w.remediateConfig(opts)
 	revalidate := func(ctx context.Context, r *Reader) ([]error, error) {
 		return r.ValidateWTPDF(ctx, profile)
@@ -3112,6 +3115,7 @@ func (w *Writer) RemediateWTPDF(ctx context.Context, profile models.WTPDFProfile
 // is judged against the PDF/A-3 profile alone and its XML is not checked.
 func (w *Writer) RemediateFacturX(ctx context.Context, cfg models.FacturXConfig, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RemediateFacturX", &err)
+	defer nameLimit(&err, w.reader)
 	if len(cfg.InvoiceXML) == 0 {
 		return nil, ErrEmptyInvoiceXML
 	}
@@ -3208,6 +3212,7 @@ func (w *Writer) RemediateFacturX(ctx context.Context, cfg models.FacturXConfig,
 // document without an invoice [ErrNoInvoiceAttachment], before either runs.
 func (w *Writer) RepairFacturX(ctx context.Context, opts ...RemediateOption) (_ *models.RemediationReport, err error) {
 	defer recoverToError(w.logger(), "Writer.RepairFacturX", &err)
+	defer nameLimit(&err, w.reader)
 	rcfg := remediateOpts{preserveContent: true, tolerance: models.DefaultRegressionTolerance}
 	for _, o := range opts {
 		o(&rcfg)
@@ -4968,6 +4973,7 @@ func (w *Writer) copyFromPreSerialized(ctx context.Context, dst io.Writer) error
 // writes, and leaves the others as the source has them.
 func (w *Writer) WriteTo(ctx context.Context, dst io.Writer, opts ...WriteOption) (err error) {
 	defer recoverToError(w.logger(), "Writer.WriteTo", &err)
+	defer nameLimit(&err, w.reader)
 	if w.closed {
 		return ErrWriterClosed
 	}
@@ -5809,6 +5815,7 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 // left as it was and other goroutines may read it meanwhile.
 func Split(ctx context.Context, src *Reader, pages []int, dst io.Writer, opts ...WriteOption) (err error) {
 	defer recoverToError(src.logger(), "pdf.Split", &err)
+	defer nameLimit(&err, src)
 	cfg := writeOpts{}
 	for _, o := range opts {
 		o(&cfg)
@@ -5917,6 +5924,7 @@ func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteO
 		lg = sources[0].logger()
 	}
 	defer recoverToError(lg, "pdf.Merge", &err)
+	defer nameLimit(&err, sources...)
 	cfg := writeOpts{}
 	for _, o := range opts {
 		o(&cfg)

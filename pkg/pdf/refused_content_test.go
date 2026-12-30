@@ -1,0 +1,186 @@
+package pdf
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"image"
+	"strings"
+	"testing"
+
+	"github.com/gotenberg/litho/pkg/models"
+)
+
+// refusedStreamBytes is the MaxStreamBytes the fixtures of this file read
+// under: each holds one stream of more, and nothing else near it.
+const refusedStreamBytes = 4 << 10
+
+// contentPiece is a page a stream of its own is a piece of.
+type contentPiece struct {
+	// page is what the page dictionary holds besides its /MediaBox, and
+	// content what the first stream of its /Contents draws.
+	page, content string
+	// dict and body are the piece, object 5.
+	dict, body string
+	// text is set when the piece shows text, which an extraction reads.
+	text bool
+	// other holds the objects from 6 on.
+	other []string
+}
+
+// contentPieces are the streams a page is made of, each the piece of a page
+// that paints it.
+var contentPieces = map[string]contentPiece{
+	"part of /Contents": {body: "BT /F0 20 Tf 10 10 Td (Piece) Tj ET", text: true},
+	"form": {
+		page: "/XObject << /X 5 0 R >>", content: "/X Do", text: true,
+		dict: "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /F0 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+		body: "BT /F0 20 Tf 10 10 Td (Piece) Tj ET",
+	},
+	"tiling pattern": {
+		page: "/Pattern << /P 5 0 R >>", content: "/Pattern cs /P scn 0 0 100 100 re f",
+		dict: "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
+		body: "0 0 5 5 re f",
+	},
+	"Type 3 glyph": {
+		page:    "/Font << /T << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [1000] /Encoding << /Differences [65 /a] >> /CharProcs << /a 5 0 R >> >> >>",
+		content: "BT /T 50 Tf 10 10 Td (A) Tj ET",
+		body:    "1000 0 d0 0 0 1000 1000 re f",
+	},
+	"soft mask": {
+		page: "/ExtGState << /G << /SMask << /S /Luminosity /G 5 0 R >> >> >>", content: "/G gs 0 0 100 100 re f",
+		dict: "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>",
+		body: "1 g 0 0 50 100 re f",
+	},
+	"transfer function": {
+		page: "/ExtGState << /G << /SMask << /S /Luminosity /G 6 0 R /TR 5 0 R >> >> >>", content: "/G gs 0 0 100 100 re f",
+		dict: "/FunctionType 4 /Domain [0 1] /Range [0 1]", body: "{ 1 exch sub }",
+		other: []string{streamObj("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>", []byte("1 g 0 0 50 100 re f"))},
+	},
+	"tint function": {
+		page: "/ColorSpace << /S [/Separation /Spot /DeviceRGB 5 0 R] >>", content: "/S cs 1 scn 0 0 100 100 re f",
+		dict: "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]", body: "{ dup dup }",
+	},
+	"font program": {
+		page:    "/Font << /F << /Type /Font /Subtype /TrueType /BaseFont /Helvetica /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor << /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontFile2 5 0 R >> >> >>",
+		content: "BT /F 50 Tf 10 10 Td (A) Tj ET",
+		body:    "no font",
+	},
+	"colour table": {
+		page: "/ColorSpace << /I [/Indexed /DeviceRGB 1 5 0 R] >>", content: "/I cs 1 scn 0 0 100 100 re f",
+		body: "abcdef",
+	},
+}
+
+// pdf returns a page of the piece. The piece is padded with white space past
+// refusedStreamBytes, or cut inside its Flate data for a damaged one.
+func (p contentPiece) pdf(t *testing.T, damaged bool) []byte {
+	t.Helper()
+	data := deflated(t, []byte(p.body+strings.Repeat(" ", refusedStreamBytes)))
+	if damaged {
+		data = bytes.Repeat([]byte{0xff}, 40)
+	}
+	resources := p.page
+	if resources == "" {
+		resources = "/Font << /F0 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+	}
+	contents := "[4 0 R]"
+	if p.content == "" {
+		contents = "[4 0 R 5 0 R]"
+	}
+	return limitsPDF(append([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents " + contents + " /Resources << " + resources + " >> >>",
+		streamObj("", []byte("0 0 1 1 re f\n"+p.content)),
+		streamObj(p.dict+" /Filter /FlateDecode", data),
+	}, p.other...)...)
+}
+
+// checkNamesStreamBytes reports a call that did not end with a [LimitError]
+// naming MaxStreamBytes in its field and at the end of its message.
+func checkNamesStreamBytes(t *testing.T, what string, err error) {
+	t.Helper()
+	var limit *LimitError
+	if !errors.As(err, &limit) || limit.Field != "MaxStreamBytes" || !strings.HasSuffix(err.Error(), "; raise Limits.MaxStreamBytes") {
+		t.Errorf("%s: %v, want an error naming MaxStreamBytes", what, err)
+	}
+}
+
+// TestRefusedPiecesFailThePage pins that a page is never returned without a
+// piece a limit refuses: drawing it, and extracting its text where the piece
+// shows some, fail with a [LimitError]. The same page draws and reads once the
+// limit is raised, and without the piece when the file damages it.
+func TestRefusedPiecesFailThePage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	draw := func(r *Reader) error {
+		return r.RenderPage(ctx, 1, func(image.Image) error { return nil }, WithRenderDPI(36))
+	}
+	low := models.Limits{MaxStreamBytes: refusedStreamBytes}
+	for name, piece := range contentPieces {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := openLimited(t, piece.pdf(t, false), low)
+			defer r.Close()
+			checkNamesStreamBytes(t, "RenderPage", draw(r))
+			checkNamesStreamBytes(t, "RenderPage again", draw(r)) // what the first kept answers no other way
+			if piece.text {
+				_, err := r.ExtractText(ctx, 1)
+				checkNamesStreamBytes(t, "ExtractText", err)
+				_, err = r.ExtractText(ctx, 1)
+				checkNamesStreamBytes(t, "ExtractText again", err)
+			}
+
+			raised := openLimited(t, piece.pdf(t, false), models.Limits{MaxStreamBytes: 8 * refusedStreamBytes})
+			defer raised.Close()
+			if err := draw(raised); err != nil {
+				t.Errorf("RenderPage with the limit raised: %v", err)
+			}
+			if text, err := raised.ExtractText(ctx, 1); err != nil || piece.text != strings.Contains(text, "Piece") {
+				t.Errorf("ExtractText with the limit raised = %q, %v", text, err)
+			}
+
+			damaged := openLimited(t, piece.pdf(t, true), low)
+			defer damaged.Close()
+			if err := draw(damaged); err != nil {
+				t.Errorf("RenderPage with the piece damaged: %v", err)
+			}
+			if _, err := damaged.ExtractText(ctx, 1); err != nil {
+				t.Errorf("ExtractText with the piece damaged: %v", err)
+			}
+		})
+	}
+}
+
+// TestRenderRefusesPageContentPastItsBudget pins that a page whose streams pass
+// the page budget together is not drawn blank.
+func TestRenderRefusesPageContentPastItsBudget(t *testing.T) {
+	t.Parallel()
+	r := openLimited(t, heavyPagePDF(), models.Limits{MaxStreamBytes: 64 << 10})
+	defer r.Close()
+	err := r.RenderPage(context.Background(), 1, func(image.Image) error { return nil }, WithRenderDPI(36))
+	checkNamesStreamBytes(t, "RenderPage", err)
+}
+
+// TestFlattenTransparencyRefusesAPieceItCannotRead pins that transparency
+// inside a form past MaxStreamBytes is not reported as none.
+func TestFlattenTransparencyRefusesAPieceItCannotRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	piece := contentPiece{
+		page: "/XObject << /X 5 0 R >>", content: "/X Do",
+		dict: "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /ExtGState << /G << /ca 0.5 >> >> >>",
+		body: "/G gs 0 0 100 100 re f",
+	}
+	flatten := func(limit int64) error {
+		w := NewWriter(openLimited(t, piece.pdf(t, false), models.Limits{MaxStreamBytes: limit}))
+		defer w.Close()
+		_, err := w.FlattenTransparency(ctx, WithFlattenDPI(72))
+		return err
+	}
+	checkNamesStreamBytes(t, "FlattenTransparency", flatten(refusedStreamBytes))
+	if err := flatten(1 << 20); err != nil {
+		t.Errorf("FlattenTransparency with the limit raised: %v", err)
+	}
+}

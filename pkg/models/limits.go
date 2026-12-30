@@ -50,8 +50,12 @@ type Limits struct {
 	// [github.com/gotenberg/litho/pkg/pdf.ErrStreamTooLarge]:
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.DecodeImage], an image's
 	// Decode function and the Open function of an image or an embedded file
-	// return that error, and a stream litho reads for its own use, such as a
-	// content stream, is skipped as a damaged one would be. The image, mask
+	// return that error, and so does a call that reads or draws a page made of
+	// one, its content, a form, a pattern, a glyph procedure or a font program:
+	// the stream is sound, and the page is not returned without it. Validation
+	// answers for a content stream past it as for a damaged one, and reports it
+	// as not checked
+	// ([github.com/gotenberg/litho/pkg/pdf.WithUncheckedReport]). The image, mask
 	// or shading of a page past it ends the drawing of the page with
 	// [github.com/gotenberg/litho/pkg/pdf.ErrRenderTooLarge]. The image codecs,
 	// DCTDecode, JPXDecode and JBIG2Decode, are bounded by MaxImagePixels
@@ -90,11 +94,10 @@ type Limits struct {
 	// [github.com/gotenberg/litho/pkg/pdf.Reader.ExtractSignatures] when the
 	// names of its signature fields pass it. What the parse of one object
 	// holds may take a quarter of it and never less than 16 MiB, 64 MiB by
-	// default, a stream's data aside: an object that would hold more reads
-	// as a damaged one, so a call that needs it fails with
+	// default, a stream's data aside: a call that needs, reads a page made
+	// of, or copies an object that would hold more fails with
 	// [github.com/gotenberg/litho/pkg/pdf.ErrObjectTooLarge], which wraps
-	// [github.com/gotenberg/litho/pkg/pdf.ErrMalformedPDF], and one that
-	// reads past damage skips it. The parsed objects the
+	// [github.com/gotenberg/litho/pkg/pdf.ErrMalformedPDF]. The parsed objects the
 	// [github.com/gotenberg/litho/pkg/pdf.Reader] keeps cached, a stream's
 	// data counted at its length, may hold four times that bound, the whole
 	// of it by default: past it, objects not used lately make room, as they

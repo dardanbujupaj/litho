@@ -451,8 +451,13 @@ func (res *Result) Release(pool *surface.Pool) {
 // 11.4.7) when [Options.GroupSpace] asks for it or its content paints with
 // transparency, and in sRGB, the space of the device the renderer draws for,
 // otherwise.
-func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page, opts Options) (*Result, Report, error) {
-	var report Report
+func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page, opts Options) (res *Result, report Report, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer func() {
+		if end(&err); err != nil {
+			res, err = nil, pastDecoding(err)
+		}
+	}()
 	g, err := boxGeometry(pg, opts.Box, opts.DPI, opts.WholePixels)
 	if err != nil {
 		return nil, report, err
@@ -476,7 +481,7 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	}
 	ops, err := content.ParsePageContent(ctx, doc, pg.Dict, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())
 	if err != nil {
-		if fatal(err) {
+		if fatal(err) || limits.Field(err) != "" {
 			return nil, report, fmt.Errorf("parsing page content: %w", err)
 		}
 		// A viewer draws a page whose content it cannot read as blank paper,
@@ -588,7 +593,7 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	if err := r.compositeSpots(root); err != nil {
 		return nil, report, err
 	}
-	res := &Result{Group: root, budget: budget}
+	res = &Result{Group: root, budget: budget}
 	bg := opts.Background
 	if space == nil {
 		if bg[3] > 0 {
@@ -614,8 +619,10 @@ func fatal(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTooLarge)
 }
 
-// skip logs and counts a construct the file damages.
+// skip logs and counts a construct the file damages. One a limit refuses is
+// sound: the render ends there ([limits.Whole]).
 func (r *renderer) skip(what string, err error) {
+	limits.Refused(r.ctx, err)
 	r.report.count(Skipped)
 	r.doc.Logger.Debug("render: skipping "+what, slog.Any("err", err))
 }

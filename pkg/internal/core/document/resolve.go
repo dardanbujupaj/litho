@@ -1012,7 +1012,9 @@ func (d *Document) cacheObjStm(objStmNum int, data *objStmData) {
 //
 // Resolve is safe for concurrent use by multiple goroutines.
 func (d *Document) Resolve(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfObject, error) {
-	return d.resolveWith(ctx, ref, nil)
+	obj, err := d.resolveWith(ctx, ref, nil)
+	limits.Refused(ctx, err)
+	return obj, err
 }
 
 // XRefEntry returns the cross-reference entry for objNum, and whether the index

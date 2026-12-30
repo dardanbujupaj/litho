@@ -1189,7 +1189,7 @@ func (r *Reader) parsePageOperations(ctx context.Context, page *document.Page) (
 // parse, the page's content parsed afresh when parse is nil. parse never
 // writes the operations it returns, and neither does the extraction.
 func (r *Reader) extractText(ctx context.Context, pageNum int, parse pageOperations, opts ...ExtractTextOption) (_ string, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractText", &err)
 	var o extractTextOpts
 	for _, opt := range opts {
@@ -1710,7 +1710,7 @@ func (r *Reader) FormFields(ctx context.Context) (_ []models.FormField, err erro
 // spatially clustering text elements into rows and inferring column boundaries
 // from consistent X-gaps.
 func (r *Reader) ExtractTables(ctx context.Context, pageNum int) (_ []models.Table, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractTables", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -1863,7 +1863,7 @@ func (r *Reader) EmbeddedFiles(ctx context.Context) (_ []models.EmbeddedFile, er
 
 // ExtractAnnotations extracts annotations from the given 1-based page number.
 func (r *Reader) ExtractAnnotations(ctx context.Context, pageNum int) (_ []models.Annotation, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractAnnotations", &err)
 	pages, err := r.resolvePages(ctx)
 	if err != nil {
@@ -2137,7 +2137,7 @@ func (r *Reader) DSSInfo(ctx context.Context) (_ *models.DSSInfo, err error) {
 // the entries those four are derived from, as written, and nil when absent. See
 // [models.Page] for the exact rules.
 func (r *Reader) Page(ctx context.Context, pageNum int) (_ models.Page, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.Page", &err)
 	p, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2201,7 +2201,7 @@ func (r *Reader) Page(ctx context.Context, pageNum int) (_ models.Page, err erro
 // the given 1-based page number. An element's Invisible reports rendering
 // mode 3 or white paint on white, judged as [Reader.ExtractText] judges it.
 func (r *Reader) ExtractTextElements(ctx context.Context, pageNum int) (_ []models.TextElement, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractTextElements", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2243,7 +2243,7 @@ func (r *Reader) ExtractTextElements(ctx context.Context, pageNum int) (_ []mode
 // does, with the same errors. Two form XObjects may each name an image Im0, so
 // a Filename can repeat on a page: Decode decodes the entry it belongs to.
 func (r *Reader) ExtractImages(ctx context.Context, pageNum int) (_ []models.ImageMeta, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractImages", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2261,7 +2261,7 @@ func (r *Reader) ExtractImages(ctx context.Context, pageNum int) (_ []models.Ima
 func (r *Reader) imageDecoder(pageNum int, name string, decode func(context.Context) (image.Image, error)) func(context.Context) (image.Image, error) {
 	return func(ctx context.Context) (_ image.Image, err error) {
 		// Decode runs after ExtractImages returned, so it names its page itself.
-		defer pageError(pageNum, &err)
+		defer r.pageError(pageNum, &err)
 		defer recoverToError(r.logger(), "ImageMeta.Decode", &err)
 		img, err := decode(ctx)
 		if err != nil {
@@ -2294,7 +2294,7 @@ func (r *Reader) imageDecoder(pageNum int, name string, decode func(context.Cont
 // It returns [ErrImageNotFound] when the page shows no image of that name and
 // [ErrImageNotDecodable] when litho cannot decode its samples.
 func (r *Reader) DecodeImage(ctx context.Context, pageNum int, name string) (_ image.Image, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.DecodeImage", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2330,7 +2330,7 @@ func imageDecodeError(name string, err error) error {
 // ExtractLines extracts stroked line segments from the content stream of
 // the given 1-based page number.
 func (r *Reader) ExtractLines(ctx context.Context, pageNum int) (_ []models.Line, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractLines", &err)
 	targetPage, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2352,7 +2352,7 @@ func (r *Reader) ExtractLines(ctx context.Context, pageNum int) (_ []models.Line
 // map PDF coordinates to GPS (latitude/longitude). Returns nil when the
 // page declares no geospatial data.
 func (r *Reader) ExtractGeoData(ctx context.Context, pageNum int) (_ []models.GeoData, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractGeoData", &err)
 	page, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2367,7 +2367,7 @@ func (r *Reader) ExtractGeoData(ctx context.Context, pageNum int) (_ []models.Ge
 // /Subtype /RL, returning scale axes that map PDF coordinates to
 // real-world units.
 func (r *Reader) ExtractMeasurements(ctx context.Context, pageNum int) (_ []models.Measurement, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.ExtractMeasurements", &err)
 	page, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2381,7 +2381,7 @@ func (r *Reader) ExtractMeasurements(ctx context.Context, pageNum int) (_ []mode
 // a lazy Open accessor; the stream data is not decoded until the caller
 // invokes Open. The caller must close the reader returned by Open.
 func (r *Reader) Extract3DModels(ctx context.Context, pageNum int) (_ []models.Model3D, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.Extract3DModels", &err)
 	page, err := r.resolvePage(ctx, pageNum)
 	if err != nil {
@@ -2517,7 +2517,8 @@ func (r *Reader) UnreadablePages(ctx context.Context) (_ []models.UnreadablePage
 // as a viewer leaves them out: a /Contents element that does not resolve or
 // is no stream, and a stream whose data does not decode. They are listed in
 // page order, then in the order the page's /Contents lists them. A page whose
-// content does not read at all is not listed: its reads fail. Returns an empty
+// content does not read at all, or holds a part past a limit, is not listed:
+// its reads fail. Returns an empty
 // slice when every part reads.
 //
 // The call decodes the content of every page. The slice is the caller's.

@@ -998,8 +998,10 @@ var (
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes] bytes: by
 	// [Reader.DecodeImage] and an image's Decode function alongside
 	// [ErrImageNotDecodable], by [Writer.ConvertColors] alongside
-	// [ErrColorConversionRefused], and by the Open function of an image or an
-	// embedded file.
+	// [ErrColorConversionRefused], by the Open function of an image or an
+	// embedded file, and by the calls that read or draw a page, for a stream
+	// the page is made of: its content, a form, a pattern, a glyph procedure,
+	// a font program.
 	ErrStreamTooLarge = filter.ErrDecompressionBomb
 
 	// ErrDamagedStream is returned, wrapped in an error naming the filter and
@@ -1018,8 +1020,9 @@ var (
 	// than a quarter of
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes]: by
 	// [Reader.ExtractText] and the other calls that read a page's operators,
-	// and by [Writer.Redact] alongside [ErrRedactionRefused]. Validation and
-	// remediation read such a page as they read a damaged one instead.
+	// and by [Writer.Redact] alongside [ErrRedactionRefused]. Validation
+	// answers for such a page as for a damaged one instead, and reports it as
+	// not checked ([WithUncheckedReport]); remediation leaves it as it is.
 	// [Writer.WriteTo] for a [Writer.StampPDF], and [Compose], return it for
 	// a source page whose content takes more than the whole of MaxStreamBytes:
 	// they draw the page as one stream and parse none of its operators.
@@ -1030,9 +1033,10 @@ var (
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes], and
 	// never less than 16 MiB, in memory: by the calls that need that object,
 	// such as [Reader.PageCount] and every call that needs the pages when it
-	// is the root of the page tree. A page, a field, an annotation, a font
-	// or an outline item past it is skipped as a damaged one is, and the call
-	// succeeds without it. The same error wraps [ErrMalformedPDF] too, so a
+	// is the root of the page tree, those that read or draw a page made of
+	// it, and those that copy it ([Merge], [Split], [Writer.WriteTo]). A page
+	// past it is left out, listed by [Reader.UnreadablePages], and a field or
+	// an outline item is skipped where the form or the outline is read. The same error wraps [ErrMalformedPDF] too, so a
 	// caller that only tests for a damaged file reads it as one. A Reader
 	// opened with a larger MaxStreamBytes reads the object.
 	ErrObjectTooLarge = document.ErrObjectTooLarge
@@ -1216,14 +1220,17 @@ func (e *EditError) Unwrap() error {
 // LimitError reports a limit that a field of
 // [github.com/gotenberg/litho/pkg/models.Limits] raises. Use [errors.As] to
 // extract it: every [Conversion] that fails on such a limit returns one, and so
-// does drawing a page, for content past a limit ([Reader.RenderPage],
-// [Writer.FlattenTransparency], [Writer.Redact]). A failure without one, such
-// as a cap of the source's own format or a field already at its ceiling, goes
-// away with no larger limit.
+// does a call that reads a page, draws it, rewrites it or copies its objects
+// ([Reader.ExtractText], [Reader.RenderPage], [Writer.FlattenTransparency],
+// [Writer.Redact], [Writer.WriteTo], [Merge], [Split]): what a limit refuses is
+// sound, and no such call leaves it out. A failure without one, such as a cap
+// of the source's own format or a field already at its ceiling, goes away with
+// no larger limit.
 //
 // It wraps the sentinel of the limit: [ErrConvertInputTooLarge],
 // [ErrConvertMemoryBudget], [ErrConvertOutputTooLarge],
-// [ErrConvertTooManyPages], [ErrRenderTooLarge] or [ErrPageContentTooLarge].
+// [ErrConvertTooManyPages], [ErrRenderTooLarge], [ErrPageContentTooLarge],
+// [ErrStreamTooLarge], [ErrObjectTooLarge] or [ErrImageTooLarge].
 // Concurrent reads of a value are safe.
 type LimitError struct {
 	// Field is the name of the field of
@@ -1261,6 +1268,22 @@ func limitError(err error, l models.Limits) error {
 		return err
 	}
 	return &LimitError{Field: field, err: err}
+}
+
+// nameLimit has *err, the error a method reading readers ends with, name the
+// limit it reports, one a caller can still raise on a reader ([limitError]). A
+// method that reads content or copies objects defers it with the address of its
+// named error.
+func nameLimit(err *error, readers ...*Reader) {
+	for _, r := range readers {
+		var known *LimitError
+		if *err == nil || errors.As(*err, &known) {
+			return
+		}
+		if r != nil && r.doc != nil {
+			*err = limitError(*err, r.doc.Limits())
+		}
+	}
 }
 
 // invalidInputErrors lists the sentinels the caller causes: a document litho

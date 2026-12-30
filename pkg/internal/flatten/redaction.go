@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
@@ -103,8 +104,9 @@ func RedactionJPEG(q int) mutations.RasterFunc {
 
 // redaction is [Redaction] encoding photographic tiles as JPEG at quality,
 // lossless throughout at 0.
-func redaction(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pg *document.Page, seeds []int, regions [][4]float64, quality int) (mutations.RasterResult, error) {
-	var out mutations.RasterResult
+func redaction(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pg *document.Page, seeds []int, regions [][4]float64, quality int) (out mutations.RasterResult, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	if pg.Ref.ObjectNum == 0 {
 		return out, mutations.ErrPageNotAddressable
 	}

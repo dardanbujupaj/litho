@@ -127,7 +127,7 @@ func WithEnhancedContrast() ContrastOption {
 // [models.Limits.MaxRenderPixels] or its glyph boxes cover the page past 64
 // times. It is safe for concurrent use with every other read of the [Reader].
 func (r *Reader) CheckTextContrast(ctx context.Context, pageNum int, opts ...ContrastOption) (_ models.ContrastReport, err error) {
-	defer pageError(pageNum, &err)
+	defer r.pageError(pageNum, &err)
 	defer recoverToError(r.logger(), "Reader.CheckTextContrast", &err)
 	var o contrastOpts
 	for _, opt := range opts {

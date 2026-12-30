@@ -722,8 +722,8 @@ const minObjectBytes = 16 << 20
 //
 // Past it the object reads as a damaged one: resolving it fails with
 // ErrMalformedPDF. A page tree root past it leaves no page tree, and a call
-// that needs the pages returns that error; a page, a field, an annotation, a
-// font or an outline item past it is skipped as a damaged one is. A trailer
+// that needs the pages returns that error, as does one that reads a page made of
+// the object ([Whole]) or copies it. A trailer
 // and the dictionary of a cross-reference stream are bounded the same way.
 //
 // A quarter, as the page content bound is, so that the object cache holds
