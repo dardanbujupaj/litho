@@ -3,6 +3,7 @@ package officefx
 import (
 	"context"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -97,7 +98,7 @@ const pathOffset = 0.154
 //
 // A text whose transform turns or flips it, or past the bounds, is
 // returned mapped by m and unwarped, as is one with no glyphs, or with a
-// nil w or one without lanes. The error is ctx's.
+// nil w, one without lanes or a path without a length. The error is ctx's.
 //
 // # Corpus evidence
 //
@@ -135,6 +136,9 @@ func WarpText(ctx context.Context, frags []typeset.Fragment, m typeset.Matrix, w
 		return unwarped, WarpNotes{Capped: wp.glyphs > MaxWarpGlyphs}, nil
 	}
 	wp.lines(m)
+	if slices.ContainsFunc(wp.runs, func(r *warpRun) bool { return wp.laneOf(r.line).flat() }) {
+		return unwarped, WarpNotes{}, nil
+	}
 	if err := wp.prepare(ctx); err != nil {
 		return nil, WarpNotes{}, err
 	}
@@ -285,6 +289,12 @@ func (wp *warper) prepare(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// flat reports a lane of one path without a length, which has no room for
+// a glyph.
+func (lt *laneText) flat() bool {
+	return !lt.lane.Envelope() && !numeric.Positive(lt.lane.Top.Length())
 }
 
 // addInk grows the lane's ink box to hold p.
