@@ -546,7 +546,7 @@ func (t *tokenizer) consumeURL() token {
 // or to the end of the input.
 func (t *tokenizer) run(ends func(byte) bool) string {
 	start := t.pos
-	for t.pos < len(t.s) && !(t.s[t.pos] < utf8.RuneSelf && ends(t.s[t.pos])) {
+	for t.pos < len(t.s) && (t.s[t.pos] >= utf8.RuneSelf || !ends(t.s[t.pos])) {
 		t.pos++
 	}
 	return t.s[start:t.pos]
