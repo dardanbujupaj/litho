@@ -102,7 +102,11 @@ const levelSlack = 1e-6
 
 // pct returns c's ST_Percentage attribute name as a fraction, 100,000 for 1.
 func pct(c *Element, name string) float64 {
-	v, _ := Int(attrOr(c, name))
+	s := attrOr(c, name)
+	if s == "" {
+		return 0 // gamma, gray, inv and comp have no val: Int would allocate its error
+	}
+	v, _ := Int(s)
 	return float64(v) / 100000
 }
 
@@ -200,6 +204,10 @@ func PresetColor(name string) (css.Color, bool) {
 			n = p[1] + rest
 			break
 		}
+	}
+	// The common names, without the allocations of the CSS tokenizer.
+	if c, ok := presetColor(n); ok {
+		return c, true
 	}
 	if c, current, ok := css.ParseColor(n); ok && !current && c.A > 0 {
 		return c, true
