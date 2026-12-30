@@ -3,15 +3,16 @@ package typeset
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
-	"io"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/filter/jpx"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // MaxICCBytes caps the ICC profile an [ImageLayout] carries. Anti-DoS
@@ -322,7 +323,7 @@ func JPEGLayout(ctx context.Context, data []byte, l ImageLayout) (*ImageSource, 
 // channels and its depth, palette, inversion and alpha unset. It returns
 // an error wrapping [ErrInvalidImage] for a file that is not a JP2 file
 // of that size, and one wrapping [ErrLimitExceeded] for a picture past the
-// pixels a source may hold.
+// pixels a source may hold or the samples ctx's budget allows it.
 func JPXImage(ctx context.Context, data []byte, width, height int, l ImageLayout) (*ImageSource, error) {
 	if l.Palette != nil || l.AlphaBits != 0 || l.BitsPerComponent != 0 || l.Invert {
 		return nil, fmt.Errorf("%w: a JPEG 2000 file states its own depth, palette and alpha", ErrInvalidImage)
@@ -334,7 +335,7 @@ func JPXImage(ctx context.Context, data []byte, width, height int, l ImageLayout
 	if err := l.check(false); err != nil {
 		return nil, err
 	}
-	if err := checkJPX(data, width, height); err != nil {
+	if err := checkJPX(ctx, data, width, height); err != nil {
 		return nil, err
 	}
 	src := &ImageSource{Width: width, Height: height, JPEG: data, Layout: &l}
@@ -344,12 +345,17 @@ func JPXImage(ctx context.Context, data []byte, width, height int, l ImageLayout
 	return src, nil
 }
 
-// checkJPX checks that data is a JP2 file of width by height pixels.
-func checkJPX(data []byte, width, height int) error {
+// checkJPX checks that data is a JP2 file of width by height pixels, whose
+// samples, summed over its components, stay within the cap
+// models.Limits.MaxImagePixels gives the conversion of ctx.
+func checkJPX(ctx context.Context, data []byte, width, height int) error {
 	if !jpx.IsJP2(data) {
 		return fmt.Errorf("%w: not a JP2 file", ErrInvalidImage)
 	}
-	img, err := jpx.Describe(data, jpx.DefaultMaxSamples)
+	img, err := jpx.Describe(data, limits.ScaleImageCap(limits.BudgetFrom(ctx).Limits(), jpx.DefaultMaxSamples))
+	if errors.Is(err, jpx.ErrTooLarge) {
+		return fmt.Errorf("%w: %w: JPEG 2000: %w", ErrLimitExceeded, limits.ErrImageTooLarge, err)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: JPEG 2000: %w", ErrInvalidImage, err)
 	}
@@ -491,7 +497,7 @@ func (w *docWriter) iccProfile(profile []byte, n int) (ast.PdfIndirectRef, error
 
 // checkLayoutSource checks a source with a layout: its layout, and the
 // header of its JPEG or JPEG 2000 file against its size.
-func checkLayoutSource(src *ImageSource) error {
+func checkLayoutSource(ctx context.Context, src *ImageSource) error {
 	l := src.Layout
 	if err := l.check(!src.IsJPEG()); err != nil {
 		return err
@@ -506,11 +512,19 @@ func checkLayoutSource(src *ImageSource) error {
 		return nil
 	}
 	if l.JPX {
-		data, err := io.ReadAll(src.jpegReader())
-		if err != nil {
-			return fmt.Errorf("%w: JPEG 2000: %w", ErrInvalidImage, err)
+		if src.stored == nil {
+			return checkJPX(ctx, src.JPEG, src.Width, src.Height)
 		}
-		return checkJPX(data, src.Width, src.Height)
+		mem, n := limits.BudgetFrom(ctx), src.stored.jpeg.Len()
+		if err := mem.ChargeUnits(n, 1, "a JPEG 2000 file read back"); err != nil {
+			return fmt.Errorf("reading JPEG 2000: %w", err)
+		}
+		defer mem.Release(n)
+		data, err := src.stored.jpeg.Bytes(ctx)
+		if err != nil {
+			return fmt.Errorf("reading JPEG 2000: %w", err)
+		}
+		return checkJPX(ctx, data, src.Width, src.Height)
 	}
 	cfg, err := jpeg.DecodeConfig(src.jpegReader())
 	if err != nil {

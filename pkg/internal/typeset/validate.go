@@ -156,7 +156,7 @@ func (v *validator) fragment(ctx context.Context, f Fragment, depth int) error {
 		if f == nil {
 			return ErrInvalidFragment
 		}
-		return v.image(f)
+		return v.image(ctx, f)
 	case *Path:
 		if f == nil {
 			return ErrInvalidFragment
@@ -236,7 +236,7 @@ func (v *validator) text(t *Text) error {
 	return v.parent(t.Parent)
 }
 
-func (v *validator) image(img *Image) error {
+func (v *validator) image(ctx context.Context, img *Image) error {
 	if !finiteRect(img.Rect) {
 		return fmt.Errorf("%w: rectangle %v", ErrInvalidImage, img.Rect)
 	}
@@ -245,7 +245,7 @@ func (v *validator) image(img *Image) error {
 		return fmt.Errorf("%w: nil source", ErrInvalidImage)
 	}
 	if !v.images[src] {
-		if err := checkSource(src); err != nil {
+		if err := checkSource(ctx, src); err != nil {
 			return err
 		}
 		v.images[src] = true
@@ -256,7 +256,7 @@ func (v *validator) image(img *Image) error {
 // checkSource checks that src holds one picture, a JPEG whose header
 // matches its size or compressed samples, or an embedded PDF page, with
 // pixels and within [maxImagePixels].
-func checkSource(src *ImageSource) error {
+func checkSource(ctx context.Context, src *ImageSource) error {
 	if err := checkPixels(src.Width, src.Height); err != nil {
 		return err
 	}
@@ -270,7 +270,7 @@ func checkSource(src *ImageSource) error {
 		if src.Gray {
 			return fmt.Errorf("%w: gray source with a layout", ErrInvalidImage)
 		}
-		return checkLayoutSource(src)
+		return checkLayoutSource(ctx, src)
 	}
 	if src.IsJPEG() {
 		if src.hasSamples() || src.hasAlpha() || src.Gray {
