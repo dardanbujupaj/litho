@@ -39,6 +39,10 @@ type ParseOptions struct {
 	// conversion past its limits, nil for none. [Parse] takes the budget of
 	// its context.
 	Mem *limits.Budget
+	// SVG keeps the declarations of the properties package svg reads, for
+	// [Resolver.SVGStyles]: those of SVG alone, which the cascade ignores,
+	// and the text of the others. Without it they are dropped.
+	SVG bool
 	// predefined parses the predefined counter styles, whose names no
 	// document rule may define.
 	predefined bool
@@ -237,7 +241,7 @@ func (sp *sheetParser) addRule(r styleRule) {
 	cost := int64(ruleCost)
 	for i := range r.decls {
 		d := &r.decls[i]
-		cost += declCost + int64(len(d.entries))*entryCost + (tokenCount(d.custom)+tokenCount(d.pending))*heldTokenCost
+		cost += declCost + int64(len(d.entries))*entryCost + (tokenCount(d.custom)+tokenCount(d.pending))*heldTokenCost + int64(len(d.text))
 	}
 	if sp.charge(1, cost) {
 		sp.sheet.rules = append(sp.sheet.rules, r)
@@ -332,7 +336,7 @@ func (sp *sheetParser) rule(ctx context.Context, it item, base string, cond *med
 	if sp.err != nil {
 		return
 	}
-	c := &declCtx{baseURL: base, userAgent: sp.opts.userAgent, quirks: sp.opts.Quirks}
+	c := &declCtx{baseURL: base, userAgent: sp.opts.userAgent, quirks: sp.opts.Quirks, svg: sp.opts.SVG}
 	defer sp.flush(c)
 	switch it.kind { //nolint:exhaustive // declarations and errors cannot reach the top level
 	case itemQualified:
@@ -652,7 +656,7 @@ func parseDeclList(block []token, c *declCtx) []Declaration {
 
 // declares reports whether d takes part in the cascade.
 func (d *Declaration) declares() bool {
-	return d.isCustom || len(d.entries) > 0 || len(d.pending) > 0
+	return d.isCustom || len(d.entries) > 0 || len(d.pending) > 0 || d.text != ""
 }
 
 // importRule handles @import (CSS Cascade 4, 2): the URL, an optional
@@ -745,7 +749,7 @@ func (sp *sheetParser) importRule(ctx context.Context, it item, base string, con
 // text the limits of opts.Mem do not hold ends its conversion. Warnings travel
 // with the declarations and surface in [Computed.Warnings] when they are used.
 func ParseDeclarations(src string, opts ParseOptions) []Declaration {
-	c := &declCtx{baseURL: opts.BaseURL, quirks: opts.Quirks}
+	c := &declCtx{baseURL: opts.BaseURL, quirks: opts.Quirks, svg: opts.SVG}
 	p := newTextParser(src, opts.Mem)
 	defer p.tz.release()
 	var out []Declaration

@@ -166,7 +166,7 @@ func (e *bandEnv) guest(ctx context.Context) {
 	r.svg.fonts, r.svg.foreignImage = e.res.svg.fonts, e.res.svg.foreignImage
 	e.res = r
 	e.scan = &scan{lang: e.scan.lang, resourceBase: documentURL, docURL: documentURL}
-	e.c = &collector{res: r, base: documentURL, logger: e.o.Logger}
+	e.c = &collector{res: r, base: documentURL, logger: e.o.Logger, svg: bandsDraw(e.o.Bands)}
 	e.sheets = e.c.stylesheets(ctx, e.o.UserStylesheets, nil, nil)
 	// The document's own parse of them reports what they hold.
 	e.c.warnings = nil

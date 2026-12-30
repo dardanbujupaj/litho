@@ -75,7 +75,7 @@ func (cs *computeState) reusable(cands []cand, only *[numProps]bool) bool {
 		return false
 	}
 	for _, c := range cands {
-		if c.ord < 0 || c.spec == styleAttrSpec || c.d.isCustom || len(c.d.pending) > 0 || c.d.containerUnits {
+		if c.ord < 0 || c.spec == styleAttrSpec || c.d.isCustom || len(c.d.pending) > 0 && !c.d.foreign || c.d.containerUnits {
 			return false
 		}
 		scoped := c.scope != nil && len(cs.r.counterScopes.names) > 0

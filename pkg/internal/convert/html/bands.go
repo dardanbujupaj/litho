@@ -305,6 +305,11 @@ func buildBands(ctx context.Context, env bandEnv, root *css.Style) ([]*bandState
 	return out, boxes, warns, nil
 }
 
+// bandsDraw reports whether a band can hold an inline SVG drawing.
+func bandsDraw(bands []Band) bool {
+	return slices.ContainsFunc(bands, func(b Band) bool { return strings.Contains(strings.ToLower(b.HTML), "<svg") })
+}
+
 // build styles and builds the band's document, the n-th band.
 func (s *bandState) build(ctx context.Context, env bandEnv, base *css.Stylesheet, n int) ([]typeset.Warning, error) {
 	b := s.band
@@ -356,6 +361,7 @@ func (s *bandState) build(ctx context.Context, env bandEnv, base *css.Stylesheet
 		warned: map[string]bool{}, omitBackgrounds: env.o.OmitBackgrounds,
 		counterStyles: r.CounterStyles(), band: true,
 	}
+	bb.svgPage = bb.newSVGPage(r, opts)
 	root, err := bb.buildRoot(ctx, sc.root)
 	if err != nil {
 		return nil, err

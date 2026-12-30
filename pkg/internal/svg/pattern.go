@@ -30,6 +30,7 @@ var patternAttrs = []string{
 // with those its href chain gives, and the element whose children are
 // its content, the first of the chain that has element children.
 type patternSource struct {
+	el      *html.Node
 	attrs   map[string]string
 	content *html.Node
 }
@@ -37,11 +38,11 @@ type patternSource struct {
 // resolvePattern follows the href chain of the pattern element of id,
 // nil when id names no pattern element.
 func (r *renderer) resolvePattern(id string) *patternSource {
-	el := r.d.ids[id]
+	el := r.d.byID(id)
 	if el == nil || el.Data != "pattern" {
 		return nil
 	}
-	ps := &patternSource{attrs: map[string]string{}}
+	ps := &patternSource{el: el, attrs: map[string]string{}}
 	seen := map[*html.Node]bool{}
 	for cur := el; cur != nil && cur.Data == "pattern" && !seen[cur] && r.tick(1); {
 		seen[cur] = true
@@ -61,7 +62,7 @@ func (r *renderer) resolvePattern(id string) *patternSource {
 			r.hrefOutside(cur, warn.Approximated, templateOutside)
 			break
 		}
-		cur = r.d.ids[ref]
+		cur = r.d.byID(ref)
 	}
 	return ps
 }
@@ -149,13 +150,7 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		}
 		cm = scale(bw, bh)
 	}
-	pm := identity
-	if t, ok := ps.attrs["patternTransform"]; ok {
-		if m, good := parseTransform(t); good {
-			pm = m
-		}
-	}
-	tm := mul(pm, translate(x, y))
+	tm := mul(r.serverTransform(ps.el, ps.attrs["patternTransform"]), translate(x, y))
 	if !invertible(tm) {
 		return nil, true
 	}

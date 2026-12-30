@@ -690,6 +690,10 @@ func supportsLeaf(t token, ns *namespaces, quirks bool) (bool, bool) {
 			return declarationValue(it.value), true
 		}
 		name := propertyName(lower(it.name))
+		if svgProperties[name] {
+			// Package svg parses the value, for the elements it styles.
+			return len(significant(it.value)) > 0 && declarationValue(it.value), true
+		}
 		if !knownProperty(name) {
 			return false, true
 		}

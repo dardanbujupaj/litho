@@ -45,15 +45,14 @@ func (r *renderer) resolveTextPath(n *html.Node, st *style) *textPath {
 		r.hrefOutside(n, warn.Omitted, "a textPath element was left out: the document it references is not loaded")
 		return nil
 	}
-	el := r.d.ids[id]
+	el := r.d.byID(id)
 	if el == nil || el.Data != "path" {
 		return nil
 	}
-	ops := r.geometry(el, r.styleOf(el))
-	if t, ok := attrOK(el, "transform"); ok {
-		if m, good := parseTransform(t); good {
-			ops = transformOps(ops, m)
-		}
+	es := r.styleOf(el)
+	ops := r.geometry(el, es)
+	if m := r.transformOf(el, es); !isIdentity(m) {
+		ops = transformOps(ops, m)
 	}
 	tp := &textPath{anchor: st.anchor}
 	tp.flatten(ops, func(n int) bool { return r.pass(n, segmentCost) })

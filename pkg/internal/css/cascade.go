@@ -141,6 +141,8 @@ type selRef struct {
 type selIndex struct {
 	byID, byClass, byTag map[string][]selRef
 	universal            []selRef
+	// pseudo reports an index of the selectors of a pseudo-element.
+	pseudo bool
 }
 
 // PseudoElement names a pseudo-element whose style [Computed.Pseudo]
@@ -201,6 +203,9 @@ var pseudoNames = map[string]PseudoElement{
 // conditions match media. A nil Sheet is skipped.
 func NewResolver(media Media, sheets []Sheet) *Resolver {
 	r := &Resolver{media: media}
+	for pe := range r.pseudos {
+		r.pseudos[pe].pseudo = true
+	}
 	cache := map[*mediaCond]bool{}
 	var w warnings
 	order := 0
@@ -868,6 +873,9 @@ type computeState struct {
 	// element or pseudo-element cqMemoAt counts.
 	cqMemo   map[*containerCond]bool
 	cqMemoAt int
+	// svg keeps the text of the properties package svg reads in the style
+	// attributes ([ParseOptions.SVG]).
+	svg bool
 }
 
 // unitLang returns the language the font units of the element n are
@@ -1055,7 +1063,7 @@ func (cs *computeState) element(n, parent *html.Node) {
 		parentStyle = cs.out[parent]
 		parentVars = cs.vars[parent]
 	}
-	cands := cs.elementCands(n)
+	cands := cs.elementCands(n, &cs.r.elems)
 	cs.node = n
 	cs.lang, cs.parentLang = cs.unitLang(n), cs.unitLang(parent)
 	if parent == nil {
@@ -1147,10 +1155,10 @@ func (cs *computeState) element(n, parent *html.Node) {
 }
 
 // elementCands returns the declarations competing for the element n: its
-// matching rules, its presentational hints and its style attribute, in a
+// matching rules of the index x, its presentational hints and its style attribute, in a
 // buffer the next match reuses.
-func (cs *computeState) elementCands(n *html.Node) []cand {
-	cands := cs.match(n, &cs.r.elems)
+func (cs *computeState) elementCands(n *html.Node, x *selIndex) []cand {
+	cands := cs.match(n, x)
 	if cs.opts.Hints != nil {
 		hints := cs.opts.Hints(n)
 		for i := range hints {
@@ -1162,7 +1170,7 @@ func (cs *computeState) elementCands(n *html.Node) []cand {
 	// The style attribute of an HTML, SVG and MathML element (MathML Core,
 	// 2.1.4: the same syntax and semantics as on an HTML element).
 	if v, ok := attr(n, "style"); ok && (n.Namespace == "" || n.Namespace == "svg" || n.Namespace == "math") {
-		decls := ParseDeclarations(v, ParseOptions{BaseURL: cs.opts.BaseURL, Quirks: cs.opts.Mode == Quirks, Mem: cs.mem})
+		decls := ParseDeclarations(v, ParseOptions{BaseURL: cs.opts.BaseURL, Quirks: cs.opts.Mode == Quirks, Mem: cs.mem, SVG: cs.svg})
 		var own *html.Node
 		if cs.opts.Shadows != nil {
 			own = treeScope(n)
@@ -1189,7 +1197,7 @@ func (cs *computeState) restyle(n *html.Node, x *selIndex, parent *Style, parent
 	cs.elem++
 	var cands []cand
 	if elem {
-		cands = cs.elementCands(n)
+		cands = cs.elementCands(n, &cs.r.elems)
 	} else {
 		cands = cs.match(n, x)
 	}
@@ -1226,15 +1234,9 @@ func (cs *computeState) boxParentOf(p *html.Node) Display {
 	return Block
 }
 
-// cascade sorts the declarations competing for one element or
-// pseudo-element and computes its style from them, and its custom
-// properties. only, when not nil, names the longhands the declarations
-// may set: the others take their inherited or initial values.
-func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map[string][]token, isRoot bool, only *[numProps]bool) (*Style, map[string][]token) {
-	cs.mem.Release(cs.varBytes)
-	cs.varBytes = 0
-	inherited := parentVars
-	parentVars = cs.registeredBase(parentVars)
+// sortCands orders cands by ascending precedence (CSS Cascade 5, 6.1): the
+// last declaration of a property wins.
+func sortCands(cands []cand) {
 	slices.SortStableFunc(cands, func(a, b cand) int {
 		if c := cmp.Compare(a.rank, b.rank); c != 0 {
 			return c
@@ -1261,7 +1263,19 @@ func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map
 		}
 		return cmp.Compare(a.idx, b.idx)
 	})
-	cs.containerUnits = cs.sizeContainers > 0 && slices.ContainsFunc(cands, func(c cand) bool { return c.d.containerUnits || len(c.d.pending) > 0 })
+}
+
+// cascade sorts the declarations competing for one element or
+// pseudo-element and computes its style from them, and its custom
+// properties. only, when not nil, names the longhands the declarations
+// may set: the others take their inherited or initial values.
+func (cs *computeState) cascade(cands []cand, parentStyle *Style, parentVars map[string][]token, isRoot bool, only *[numProps]bool) (*Style, map[string][]token) {
+	cs.mem.Release(cs.varBytes)
+	cs.varBytes = 0
+	inherited := parentVars
+	parentVars = cs.registeredBase(parentVars)
+	sortCands(cands)
+	cs.containerUnits = cs.sizeContainers > 0 && slices.ContainsFunc(cands, func(c cand) bool { return c.d.containerUnits || len(c.d.pending) > 0 && !c.d.foreign })
 	reuse := cs.reusable(cands, only)
 	var key reuseKey
 	if reuse {
@@ -1584,7 +1598,7 @@ func (cs *computeState) match(n *html.Node, r *selIndex) []cand {
 	out := cs.cands[:0]
 	for _, ri := range matched {
 		rr := &cs.r.rules[ri]
-		if rr.rule.cont != nil && !cs.matchesContainers(rr.rule.cont, n, r != &cs.r.elems) {
+		if rr.rule.cont != nil && !cs.matchesContainers(rr.rule.cont, n, r.pseudo) {
 			continue
 		}
 		ctx := cs.ctx

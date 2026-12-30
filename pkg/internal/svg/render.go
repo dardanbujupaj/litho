@@ -105,27 +105,31 @@ func newRenderer(ctx context.Context, d *Document, vw, vh float64, host typeset.
 	return &renderer{ctx: ctx, d: d, vw: vw, vh: vh, active: map[*html.Node]bool{}, boxing: map[*html.Node]bool{}, host: host, depth: 1}
 }
 
-// styleOf is [Document.styleOf], and counts the rules it matches.
+// styleOf is [Document.styleOf].
 func (r *renderer) styleOf(n *html.Node) *style {
-	r.tick(1 + len(r.d.rules))
-	return r.d.styleOf(n, 0)
+	r.tick(1)
+	return r.d.styleOf(r.ctx, n)
 }
 
-// computeStyle is [Document.computeStyle], and counts the rules it matches.
+// computeStyle is [Document.computeStyle], what the budget holds for it given
+// back once the drawing ends: the elements under it take its custom
+// properties.
 func (r *renderer) computeStyle(n *html.Node, parent *style) *style {
-	r.tick(1 + len(r.d.rules))
-	return r.d.computeStyle(n, parent)
+	r.tick(1)
+	st, held := r.d.computeStyle(r.ctx, n, parent)
+	r.passing += held
+	return st
 }
 
 // lc returns the length context of an element styled st.
 func (r *renderer) lc(st *style) lengthCtx {
-	return lengthCtx{fontSize: st.fontSize, vw: r.vw, vh: r.vh}
+	return st.lc(r.vw, r.vh)
 }
 
 // length reads the length key of n in user units, its geometry property
 // or its attribute, def when it is absent or invalid.
 func (r *renderer) length(n *html.Node, key string, st *style, a axis, def float64) float64 {
-	l, ok := parseLength(r.d.geometryOf(n, key))
+	l, ok := parseCSSLength(geometryOf(n, st, key))
 	if !ok {
 		return def
 	}
@@ -135,7 +139,7 @@ func (r *renderer) length(n *html.Node, key string, st *style, a axis, def float
 // root draws the root element and returns its fragments in user units.
 func (r *renderer) root() []typeset.Fragment {
 	c := &container{}
-	st := r.computeStyle(r.d.root, initialStyle(r.d.opts.Context))
+	st := r.styleOf(r.d.root)
 	if !st.displayed {
 		return nil
 	}
@@ -215,13 +219,7 @@ func (r *renderer) element(n *html.Node, parent *style, s sink) {
 		return
 	}
 	r.unsupportedProps(st)
-	local := identity
-	if t, ok := attrOK(n, "transform"); ok {
-		if m, good := parseTransform(t); good {
-			local = m
-		}
-	}
-	s = s.with(local)
+	s = s.with(r.transformOf(n, st))
 	switch {
 	case name == "svg":
 		r.nestedSVG(n, st, s)
@@ -721,7 +719,7 @@ func (r *renderer) use(n *html.Node, st *style, s sink) {
 		r.hrefOutside(n, warn.Omitted, useOutside)
 		return
 	}
-	target := r.d.ids[id]
+	target := r.d.byID(id)
 	if target == nil || r.active[target] || isAncestor(target, n) {
 		return
 	}

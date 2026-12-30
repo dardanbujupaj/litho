@@ -1,0 +1,583 @@
+package css
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+
+	"golang.org/x/net/html"
+
+	"github.com/gotenberg/litho/pkg/internal/limits"
+)
+
+// SVGStyles cascades the elements of the drawings of a document for package
+// svg: the rules match, the origins, the layers and the specificities order
+// the declarations, and var() takes its value, as for an HTML element, and
+// package svg parses the values of the properties it draws with. An element
+// is matched when it is asked for. It is safe for concurrent use.
+type SVGStyles struct {
+	mu sync.Mutex
+	cs *computeState
+	// own indexes the rules that declare a property package svg reads,
+	// hosts those that declare one of SVG alone, which the elements around
+	// a drawing hand down to it, and custom those that declare a custom
+	// property.
+	own, hosts, custom selIndex
+	// path holds the ancestors, the outermost first, whose features the
+	// ancestor filter counts.
+	path []*html.Node
+	// hints and chain are the memory of [svgHints] and align, which the
+	// next element takes over.
+	hints []Declaration
+	chain []*html.Node
+	// nodes and vars hold what the elements met declare and the custom
+	// properties they take in the document.
+	nodes map[*html.Node]svgDecls
+	vars  map[*html.Node]*SVGVars
+	// declared holds the custom properties the elements met declare.
+	declared map[*html.Node]map[string][]token
+	// held counts the bytes the budget holds for the call under way.
+	held int64
+}
+
+// SVGDeclaration is a declaration of an element of a drawing.
+type SVGDeclaration struct {
+	// Property is the lowercased name of the property, and Value its
+	// value, var() substituted. A value that has none left computes as
+	// unset ("unset").
+	Property, Value string
+	// Attribute reports a presentation attribute (SVG 2, 6.6).
+	Attribute bool
+	// Substituted reports a value that held var(): it computes as unset
+	// when it is invalid (CSS Variables 1, 3.1).
+	Substituted bool
+}
+
+// SVGDeclared is what [SVGStyles.Declarations] returns.
+type SVGDeclared struct {
+	// Declarations are in ascending precedence: the last valid one of a
+	// property wins. The slice is shared: it is not modified.
+	Declarations []SVGDeclaration
+	// Held is what the memory budget holds for the values, which the
+	// caller releases once it has read them.
+	Held int64
+	// Warnings tell of the values that passed a limit.
+	Warnings []Warning
+}
+
+// svgDecls are the declarations the cascade of one element keeps.
+type svgDecls struct {
+	list []SVGDeclaration
+	// pending holds the values of list that wait for the element's custom
+	// properties, by their place in it, nil for none.
+	pending map[int][]token
+}
+
+// svgAttributes are the presentation attributes package svg reads (SVG 2,
+// 6.6; CSS Masking 1, 7.1 for mask-type), which map to the property of the
+// same name. mix-blend-mode and isolation have none (CSS Compositing 1, 3.2
+// and 3.3).
+var svgAttributes = map[string]bool{
+	"fill": true, "fill-opacity": true, "fill-rule": true, "stroke": true, "stroke-width": true,
+	"stroke-opacity": true, "stroke-linecap": true, "stroke-linejoin": true, "stroke-miterlimit": true,
+	"stroke-dasharray": true, "stroke-dashoffset": true, "opacity": true, "visibility": true,
+	"display": true, "color": true, "clip-path": true, "clip-rule": true, "stop-color": true,
+	"stop-opacity": true, "mask": true, "filter": true, "marker-start": true, "marker-mid": true,
+	"marker-end": true, "overflow": true, "font-family": true, "font-size": true,
+	"font-weight": true, "font-style": true, "text-anchor": true, "mask-type": true,
+	"flood-color": true, "flood-opacity": true, "color-interpolation-filters": true,
+	"paint-order": true, "vector-effect": true, "shape-rendering": true,
+	"transform": true, "transform-origin": true, "letter-spacing": true, "word-spacing": true,
+	"text-decoration": true, "dominant-baseline": true, "alignment-baseline": true, "baseline-shift": true,
+	"writing-mode": true,
+}
+
+// svgGeometry are the geometry properties and the elements each applies to,
+// whose attributes of the same name are their presentation attributes (SVG
+// 2, 6.7 and 10). The x, y, width and height of an svg element stay
+// attributes, as Chromium draws them, departing from SVG 2, 5.1.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 156 (gotenberg/gotenberg:9.4.1) draws a
+//     circle, an ellipse, a rect, a path, an image and a use by the cx,
+//     cy, r, rx, ry, x, y, width, height and d its style sheet sets over
+//     their attributes, unitless numbers, percentages and em included,
+//     an important rule over the style attribute, rx auto as ry, a rect
+//     of width auto not at all and d none as no path; it keeps a text's
+//     x and y and a nested svg's x, y, width and height from their
+//     attributes. It draws a circle whose r attribute is var(--w) and a
+//     rect whose width attribute is calc(10px + 20px), and a rect of
+//     all: unset not at all.
+var svgGeometry = map[string][]string{
+	"cx":     {"circle", "ellipse"},
+	"cy":     {"circle", "ellipse"},
+	"r":      {"circle"},
+	"rx":     {"ellipse", "rect"},
+	"ry":     {"ellipse", "rect"},
+	"x":      {"rect", "image", "use", "foreignObject"},
+	"y":      {"rect", "image", "use", "foreignObject"},
+	"width":  {"rect", "image", "use", "foreignObject"},
+	"height": {"rect", "image", "use", "foreignObject"},
+	"d":      {"path"},
+}
+
+// SVGGeometry reports whether the attribute key of the element name is the
+// presentation attribute of a geometry property.
+func SVGGeometry(name, key string) bool { return slices.Contains(svgGeometry[key], name) }
+
+// SVGStyles returns the styles of the drawings of a document whose styles
+// computed holds, computed with opts; nil for a document without any, an SVG
+// file. mem is charged for what it keeps. The sheets of r are parsed with
+// [ParseOptions.SVG].
+func (r *Resolver) SVGStyles(mem *limits.Budget, opts ComputeOptions, computed *Computed) *SVGStyles {
+	s := &SVGStyles{nodes: map[*html.Node]svgDecls{}, vars: map[*html.Node]*SVGVars{}, declared: map[*html.Node]map[string][]token{}}
+	opts.Hints = func(n *html.Node) []Declaration {
+		s.hints = svgHints(n, s.hints[:0])
+		return s.hints
+	}
+	cs := &computeState{
+		r: r, opts: opts, m: newMatcher(opts.Lang, 0, opts.Mode == Quirks, opts.Shadows), mem: mem, anc: &ancestorFilter{},
+		stamp: make([]int, len(r.rules)), spec: make([]uint32, len(r.rules)), prox: make([]int32, len(r.rules)), svg: true,
+	}
+	cs.m.mem = mem
+	if computed != nil {
+		// Container queries read the styles of the ancestors.
+		cs.out = computed.styles
+	}
+	s.cs = cs
+	own, hosts, custom := make([]bool, len(r.rules)), make([]bool, len(r.rules)), make([]bool, len(r.rules))
+	for i := range r.rules {
+		decls := r.rules[i].rule.decls
+		for k := range decls {
+			own[i] = own[i] || svgDeclares(&decls[k])
+			hosts[i] = hosts[i] || decls[k].foreign
+			custom[i] = custom[i] || decls[k].isCustom
+		}
+	}
+	r.elems.each(func(ref selRef) {
+		if own[ref.rule] {
+			s.own.add(ref)
+		}
+		if hosts[ref.rule] {
+			s.hosts.add(ref)
+		}
+		if custom[ref.rule] {
+			s.custom.add(ref)
+		}
+	})
+	return s
+}
+
+// each calls f with every selector of the index, those of one bucket in the
+// order they were added.
+func (x *selIndex) each(f func(selRef)) {
+	for _, m := range []map[string][]selRef{x.byID, x.byClass, x.byTag} {
+		for _, refs := range m {
+			for _, ref := range refs {
+				f(ref)
+			}
+		}
+	}
+	for _, ref := range x.universal {
+		f(ref)
+	}
+}
+
+// svgDeclares reports whether package svg reads the declaration d.
+func svgDeclares(d *Declaration) bool {
+	return d.text != "" || len(d.pending) > 0 && svgReads(d.Property)
+}
+
+// svgHints appends to out the presentation attributes of the element n, which rank
+// as presentational hints do (SVG 2, 6.6: in the author origin, of
+// specificity 0, before the style sheets).
+func svgHints(n *html.Node, out []Declaration) []Declaration {
+	if n.Namespace != "svg" {
+		return out
+	}
+	for _, a := range n.Attr {
+		if a.Namespace != "" || !svgAttributes[a.Key] && !SVGGeometry(n.Data, a.Key) {
+			continue
+		}
+		d := Declaration{Property: a.Key, text: a.Val}
+		if mayCall(a.Val) {
+			if v, ok := parseComponentValues(a.Val, nil); ok && (containsVar(v) || containsSubstitution(v)) {
+				if !declarationValue(v) {
+					continue
+				}
+				d.text, d.pending = "", v
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// mayCall reports whether v can hold a function that takes its value from the
+// element, which few attributes do: only those are read as tokens.
+func mayCall(v string) bool {
+	for i := strings.IndexByte(v, '('); i >= 0; {
+		for _, name := range [...]string{"var", "env", "attr", "if", "sibling-index", "sibling-count"} {
+			if i >= len(name) && eqFold(v[i-len(name):i], name) {
+				return true
+			}
+		}
+		next := strings.IndexByte(v[i+1:], '(')
+		if next < 0 {
+			return false
+		}
+		i += 1 + next
+	}
+	return false
+}
+
+// Parent returns the element n inherits from: its parent, the slot it is
+// assigned to, or the host of its shadow tree (CSS Scoping 1, 2.3).
+func (s *SVGStyles) Parent(n *html.Node) *html.Node {
+	if slot := s.cs.opts.Shadows.Slot(n); slot != nil {
+		return slot
+	}
+	return s.cs.m.shadowIncludingParent(n)
+}
+
+// Declares reports whether the element n, which is no element of a drawing,
+// can declare a property of SVG alone, which a drawing inside it inherits.
+func (s *SVGStyles) Declares(n *html.Node) bool {
+	_, styled := attr(n, "style")
+	return styled || !s.hosts.empty()
+}
+
+// Declarations returns what the element n declares of the properties package
+// svg reads: every property for an element of a drawing, those of SVG alone
+// for any other. vars are its custom properties, nil for those it takes in
+// the document.
+func (s *SVGStyles) Declarations(ctx context.Context, n *html.Node, vars *SVGVars) SVGDeclared {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cs := s.cs
+	cs.m.ctx, cs.m.over = ctx, false
+	s.held = 0
+	kept := s.cascade(n)
+	out := SVGDeclared{Declarations: kept.list}
+	if len(kept.pending) > 0 {
+		out.Declarations = slices.Clone(kept.list)
+		if vars == nil {
+			vars = s.varsOf(n)
+		}
+	}
+	for i := range out.Declarations {
+		pending, ok := kept.pending[i]
+		if !ok {
+			continue
+		}
+		d := &out.Declarations[i]
+		d.Value = "unset"
+		if v, ok := s.substituted(n, pending, vars); ok {
+			d.Value, d.Substituted = v, true
+		}
+	}
+	out.Held, s.held = s.held, 0
+	out.Warnings = cs.warns.result()
+	cs.warns = warnings{}
+	return out
+}
+
+// substituted returns the text of the value pending on the element n once its
+// functions are substituted, false when it is invalid.
+func (s *SVGStyles) substituted(n *html.Node, pending []token, vars *SVGVars) (string, bool) {
+	cs := s.cs
+	saved := cs.node
+	cs.node = n
+	defer func() { cs.node = saved }()
+	budget := maxVarTokens
+	v, ok := cs.substitute(pending, vars.lookup, &budget)
+	if ok {
+		v, ok = cs.countSiblings(v)
+	}
+	if !ok {
+		return "", false
+	}
+	size := textSize(v)
+	if size > maxSubstitutedText || !cs.mem.Take(1, size, "values of custom properties") {
+		return "", false
+	}
+	s.held += size
+	text := tokenText(v)
+	return text, text != ""
+}
+
+// maxSubstitutedText caps the text of a value after substitution: 2 MiB, past
+// which the value is invalid, as in Chromium (kMaxVariableBytes). Tokens
+// share the text they repeat, which their text would copy.
+const maxSubstitutedText = 2 << 20
+
+// svgDeclCost is what the memory budget is charged for a declaration an
+// element of a drawing keeps.
+const svgDeclCost = 128
+
+// cascade returns the declarations of n that take part in its style, in
+// ascending precedence: those a CSS-wide keyword or a value holding var()
+// overrides are left out, a revert and a revert-layer with what they roll
+// back (CSS Cascade 5, 7.3).
+func (s *SVGStyles) cascade(n *html.Node) svgDecls {
+	if v, ok := s.nodes[n]; ok {
+		return v
+	}
+	drawn := n.Namespace == "svg"
+	x := &s.hosts
+	if drawn {
+		x = &s.own
+	}
+	if _, styled := attr(n, "style"); !drawn && !styled && x.empty() {
+		return svgDecls{}
+	}
+	cands := s.cands(n, x, func(d *Declaration) bool { return d.foreign || drawn && svgDeclares(d) })
+	var below map[string]svgFloor
+	var all svgFloor
+	out := svgDecls{list: make([]SVGDeclaration, 0, len(cands))}
+	keep := func(c *cand, name string) {
+		if below[name].hides(c) || all.hides(c) {
+			return
+		}
+		next, closes := floorOf(c)
+		switch {
+		case !closes:
+		case name == "all":
+			all = next
+		default:
+			if below == nil {
+				below = map[string]svgFloor{}
+			}
+			below[name] = next
+		}
+		if next.revert || next.revertLayer {
+			return
+		}
+		if len(c.d.pending) > 0 {
+			if out.pending == nil {
+				out.pending = map[int][]token{}
+			}
+			out.pending[len(out.list)] = c.d.pending
+		}
+		out.list = append(out.list, SVGDeclaration{Property: name, Value: c.d.text, Attribute: c.layer == -attachedRank})
+	}
+	// The nearest declarations come first: the floors hide the ones below.
+	for i := range slices.Backward(cands) {
+		c := &cands[i]
+		if c.d.Property == "marker" {
+			for _, k := range [3]string{"marker-end", "marker-mid", "marker-start"} {
+				keep(c, k)
+			}
+			continue
+		}
+		keep(c, c.d.Property)
+	}
+	slices.Reverse(out.list)
+	if len(out.pending) > 0 {
+		turned := make(map[int][]token, len(out.pending))
+		for i, v := range out.pending {
+			turned[len(out.list)-1-i] = v
+		}
+		out.pending = turned
+	}
+	if !s.cs.mem.Take(int64(len(out.list))+1, svgDeclCost, "SVG styles") {
+		return svgDecls{}
+	}
+	s.nodes[n] = out
+	return out
+}
+
+// svgFloor is what a declaration leaves of the ones below it.
+type svgFloor struct {
+	// closed hides every declaration below.
+	closed bool
+	// revert hides those of the origin of rank and above, revertLayer
+	// those of the layer too.
+	revert, revertLayer bool
+	origin              Origin
+	rank, layer         int
+}
+
+// hides reports whether the floor leaves the declaration c out.
+func (f svgFloor) hides(c *cand) bool {
+	switch {
+	case f.revert:
+		return originOf(c.rank) >= f.origin
+	case f.revertLayer:
+		return c.rank == f.rank && c.layer == f.layer
+	}
+	return f.closed
+}
+
+// floorOf returns the floor the declaration c lays, false when the ones below
+// it still count, in case its value is invalid.
+func floorOf(c *cand) (svgFloor, bool) {
+	if len(c.d.pending) > 0 {
+		return svgFloor{closed: true}, true
+	}
+	switch lower(c.d.text) {
+	case "inherit", "initial", "unset":
+		return svgFloor{closed: true}, true
+	case "revert":
+		return svgFloor{revert: true, origin: originOf(c.rank)}, true
+	case "revert-layer":
+		return svgFloor{revertLayer: true, rank: c.rank, layer: c.layer}, true
+	}
+	return svgFloor{}, false
+}
+
+// cands returns the declarations of n that want accepts, matched through the
+// index x, in ascending precedence.
+func (s *SVGStyles) cands(n *html.Node, x *selIndex, want func(*Declaration) bool) []cand {
+	cs := s.cs
+	s.align(n)
+	cs.elem++
+	cands := slices.DeleteFunc(cs.elementCands(n, x), func(c cand) bool { return !want(c.d) })
+	sortCands(cands)
+	return cands
+}
+
+// align fills the ancestor filter with the ancestors of n, from the ones it
+// holds: a drawing asks for its elements one after the other.
+func (s *SVGStyles) align(n *html.Node) {
+	chain := s.chain[:0]
+	for a := parentElement(n); a != nil; a = parentElement(a) {
+		chain = append(chain, a)
+	}
+	s.cs.m.charge(1 + len(chain)/passedOverPerStep)
+	slices.Reverse(chain)
+	same := 0
+	for same < len(chain) && same < len(s.path) && chain[same] == s.path[same] {
+		same++
+	}
+	for _, a := range s.path[same:] {
+		s.cs.anc.pop(a)
+	}
+	for _, a := range chain[same:] {
+		s.cs.anc.push(a)
+	}
+	s.path, s.chain = chain, s.path
+}
+
+// SVGVars are the custom properties of an element of a drawing, resolved as
+// they are asked for. An element that a use element draws takes those of the
+// use element (SVG 2, 5.6).
+type SVGVars struct {
+	s  *SVGStyles
+	n  *html.Node
+	up *SVGVars
+	// shared reports the custom properties n takes in the document, which
+	// are kept as long as the styles.
+	shared bool
+	props  *customProps
+	// taken holds the ones asked for that n does not declare.
+	taken map[string]customValue
+}
+
+// customValue is the value of a custom property, ok false for the
+// guaranteed-invalid value.
+type customValue struct {
+	v  []token
+	ok bool
+}
+
+// Vars returns the custom properties the element n takes in the document.
+func (s *SVGStyles) Vars(n *html.Node) *SVGVars {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.varsOf(n)
+}
+
+func (s *SVGStyles) varsOf(n *html.Node) *SVGVars {
+	v := s.vars[n]
+	if v == nil {
+		v = &SVGVars{s: s, n: n, shared: true}
+		s.vars[n] = v
+	}
+	return v
+}
+
+// Under returns the custom properties of the element n drawn under an
+// element that has those of up.
+func (v *SVGVars) Under(n *html.Node) *SVGVars {
+	return &SVGVars{s: v.s, n: n, up: v}
+}
+
+// lookup returns the value of the custom property name.
+func (v *SVGVars) lookup(name string) ([]token, bool) {
+	if v == nil {
+		return nil, false
+	}
+	s, cs := v.s, v.s.cs
+	if v.props == nil {
+		declared, ok := s.declared[v.n]
+		if !ok {
+			declared = s.customOf(v.n)
+			s.declared[v.n] = declared
+		}
+		if v.shared {
+			if p := s.Parent(v.n); p != nil {
+				v.up = s.varsOf(p)
+			}
+		}
+		v.props = &customProps{cs: cs, declared: declared, base: v.undeclared, parent: v.up.lookup, out: map[string][]token{}, state: map[string]uint8{}}
+	}
+	if _, ok := v.props.declared[name]; !ok {
+		return v.undeclared(name)
+	}
+	node, bytes := cs.node, cs.varBytes
+	cs.node, cs.varBytes = v.n, 0
+	out, ok := v.props.get(name, 0)
+	if !v.shared {
+		s.held += cs.varBytes
+	}
+	cs.node, cs.varBytes = node, bytes
+	return out, ok
+}
+
+// undeclared returns the value of a custom property the element does not
+// declare: its parent's, or the initial value of a registered one (CSS
+// Properties and Values API 1, 2.4).
+func (v *SVGVars) undeclared(name string) ([]token, bool) {
+	if t, ok := v.taken[name]; ok {
+		return t.v, t.ok
+	}
+	cs := v.s.cs
+	reg := cs.r.registered[name]
+	var t customValue
+	if reg == nil || reg.inherits {
+		t.v, t.ok = v.up.lookup(name)
+	}
+	if reg != nil && !t.ok {
+		t.v, t.ok = reg.initial, reg.initial != nil
+	}
+	if !cs.m.charge(1) || !cs.mem.Take(1, varEntryCost, "custom properties") {
+		return nil, false
+	}
+	if !v.shared {
+		v.s.held += varEntryCost
+	}
+	if v.taken == nil {
+		v.taken = map[string]customValue{}
+	}
+	v.taken[name] = t
+	return t.v, t.ok
+}
+
+// customOf returns the custom properties n declares.
+func (s *SVGStyles) customOf(n *html.Node) map[string][]token {
+	if _, styled := attr(n, "style"); !styled && s.custom.empty() {
+		return nil
+	}
+	cands := s.cands(n, &s.custom, func(d *Declaration) bool { return d.isCustom })
+	if len(cands) == 0 || !s.cs.mem.Take(int64(len(cands)), varEntryCost, "custom properties") {
+		return nil
+	}
+	out := make(map[string][]token, len(cands))
+	for i := range cands {
+		out[cands[i].d.Property] = cands[i].d.custom
+	}
+	return out
+}

@@ -210,14 +210,14 @@ func bisect(in, out typeset.Point) float64 {
 // those of its path data for a path, of its points for a polyline and a
 // polygon, and the two ends of a line. Other shapes have none (SVG 2,
 // 13.7: markable elements).
-func (r *renderer) shapeVertices(n *html.Node, ops []typeset.PathOp) []vertex {
+func (r *renderer) shapeVertices(n *html.Node, st *style, ops []typeset.PathOp) []vertex {
 	if len(ops) >= chargeStep && !r.pass(len(ops), markedCost) {
 		return nil
 	}
 	switch n.Data {
 	case "path":
 		var segs []pathSeg
-		ops, _ = parsePathSegs(r.d.geometryOf(n, "d"), &segs, r.roomForOps)
+		ops, _ = parsePathSegs(geometryOf(n, st, "d"), &segs, r.roomForOps)
 		return markerVertices(ops, segs)
 	case "line", "polyline", "polygon":
 		segs := make([]pathSeg, len(ops))
@@ -246,7 +246,7 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 	if st.markerStart == "" && st.markerMid == "" && st.markerEnd == "" {
 		return
 	}
-	vs := r.shapeVertices(n, ops)
+	vs := r.shapeVertices(n, st, ops)
 	if len(vs) == 0 {
 		return
 	}
@@ -276,7 +276,7 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 // ancestors, not from the shape. start reports the first vertex, which
 // auto-start-reverse turns round.
 func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
-	me := r.d.ids[id]
+	me := r.d.byID(id)
 	if me == nil || me.Data != "marker" || r.marking[me] {
 		return
 	}

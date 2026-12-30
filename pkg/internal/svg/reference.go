@@ -23,7 +23,7 @@ func (d *Document) ClipRegions(ctx context.Context, id string, w, h float64) (re
 	if d.disabled || !numeric.Finite(w) || !numeric.Finite(h) || w < 0 || h < 0 {
 		return nil, false
 	}
-	cp := d.ids[id]
+	cp := d.byID(id)
 	if cp == nil || cp.Data != "clipPath" {
 		return nil, false
 	}
@@ -159,7 +159,7 @@ func (d *Document) ShapePath(ctx context.Context, id string) (ops []typeset.Path
 	if d.disabled {
 		return nil, false
 	}
-	el := d.ids[id]
+	el := d.byID(id)
 	if el == nil || !shapes[el.Data] {
 		return nil, false
 	}

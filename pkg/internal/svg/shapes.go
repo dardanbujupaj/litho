@@ -21,7 +21,7 @@ const kappa = 0.5522847498307936
 func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 	lc := r.lc(st)
 	num := func(key string, a axis) float64 {
-		l, ok := parseLength(r.d.geometryOf(n, key))
+		l, ok := parseCSSLength(geometryOf(n, st, key))
 		if !ok {
 			return 0
 		}
@@ -36,8 +36,8 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		}
 		// SVG 1.1, 9.2: an auto radius takes the other's value, and each
 		// is at most half its side.
-		rxl, rxok := parseLength(r.d.geometryOf(n, "rx"))
-		ryl, ryok := parseLength(r.d.geometryOf(n, "ry"))
+		rxl, rxok := parseCSSLength(geometryOf(n, st, "rx"))
+		ryl, ryok := parseCSSLength(geometryOf(n, st, "ry"))
 		rx, ry := 0.0, 0.0
 		if rxok && rxl.v >= 0 {
 			rx = rxl.resolve(lc, axisX)
@@ -70,8 +70,8 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		rx, ry := num("rx", axisX), num("ry", axisY)
 		// SVG 2, 10.4: an auto radius takes the other's value, and a
 		// negative one is invalid, which leaves it auto.
-		rxl, rxok := parseLength(r.d.geometryOf(n, "rx"))
-		ryl, ryok := parseLength(r.d.geometryOf(n, "ry"))
+		rxl, rxok := parseCSSLength(geometryOf(n, st, "rx"))
+		ryl, ryok := parseCSSLength(geometryOf(n, st, "ry"))
 		rxok = rxok && rxl.v >= 0
 		ryok = ryok && ryl.v >= 0
 		switch {
@@ -111,7 +111,7 @@ func (r *renderer) geometry(n *html.Node, st *style) []typeset.PathOp {
 		}
 		return ops
 	case "path":
-		ops, _ := parsePath(r.d.geometryOf(n, "d"), r.roomForOps)
+		ops, _ := parsePath(geometryOf(n, st, "d"), r.roomForOps)
 		return trimTrailingMove(ops)
 	}
 	return nil

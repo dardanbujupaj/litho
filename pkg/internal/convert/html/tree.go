@@ -117,10 +117,9 @@ type builder struct {
 	// are looked for in.
 	symbols     *office.SymbolCodes
 	symbolFonts *text.Fonts
-	// svgSheets holds the style elements of the document parsed for the
-	// inline SVG drawings, once for all of them, in document order; nil
-	// until the first drawing.
-	svgSheets []*svg.StyleSheet
+	// svgPage is the document as its inline SVG drawings see it, nil for a
+	// document without any.
+	svgPage *svg.Page
 	// media is the medium a <source media> and a sizes attribute are
 	// evaluated against.
 	media css.Media

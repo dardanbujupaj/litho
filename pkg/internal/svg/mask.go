@@ -27,7 +27,7 @@ const maxMaskChain = 8
 // is not already being drawn; a mask whose region is empty masks
 // everything out.
 func (r *renderer) mask(n *html.Node, st *style, id string, box *bbox) (m *typeset.SoftMask, found bool) {
-	me := r.d.ids[id]
+	me := r.d.byID(id)
 	if me == nil || me.Data != "mask" || r.masking[me] {
 		return nil, false
 	}

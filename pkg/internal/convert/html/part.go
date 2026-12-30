@@ -101,6 +101,7 @@ type Shared struct {
 type sheetKey struct {
 	url, media string
 	quirks     bool
+	svg        bool
 }
 
 // NewShared returns a Shared for the parts of one conversion, which draw

@@ -75,18 +75,8 @@ func treeCost(data []byte) int64 {
 const (
 	// styleCost is one computed style a [Document] keeps, and its map entry.
 	styleCost = 800
-	// declarationCost is one declaration of an element's cascade or of a
-	// rule, two strings and a flag.
-	declarationCost = 56
-	// ruleCost is one rule of a style sheet, its selector's compounds and
-	// its declarations aside.
-	ruleCost = 512
-	// compoundCost is what a byte of a selector costs at most: a compound
-	// takes two, "a ".
-	compoundCost = 64
-	// blockCost is what a byte of a declaration block costs at most: a
-	// declaration takes four, "a:b;".
-	blockCost = 24
+	// styleEntryCost is the map entry of an element that has its parent's.
+	styleEntryCost = 64
 	// lengthCost is what a byte of a list of lengths costs at most: a length
 	// takes two, "1 ".
 	lengthCost = 16

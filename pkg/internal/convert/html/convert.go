@@ -498,7 +498,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 	if o.frame == nil {
 		res.pdf14 = o.Version == typeset.Version14
 	}
-	c := &collector{res: res, base: scan.resourceBase, logger: o.Logger, quirks: o.mode == css.Quirks, noPageRules: o.inset != nil}
+	c := &collector{res: res, base: scan.resourceBase, logger: o.Logger, quirks: o.mode == css.Quirks, svg: scan.svg || bandsDraw(o.Bands), noPageRules: o.inset != nil}
 	if o.part != nil {
 		c.shared, c.noPageMargins = o.part.Shared, o.part.KeepMargins
 	}
@@ -666,6 +666,7 @@ func prepareDoc(ctx context.Context, doc *dom.Node, o Options, fonts *text.Fonts
 		counterStyles: resolver.CounterStyles(), derivedAlt: o.DerivedAltText,
 		frames: o.frames, frameOpts: o, frameSelf: scan.docURL,
 	}
+	b.svgPage = b.newSVGPage(resolver, computeOpts)
 	if o.inset != nil {
 		b.symbols, b.symbolFonts = o.inset.Symbols, fonts
 	}
@@ -889,6 +890,8 @@ type scan struct {
 	shadowSheets []treeSheets
 	// ids holds every id attribute and a[name] of the document.
 	ids map[string]bool
+	// svg reports an inline SVG drawing in the document.
+	svg bool
 	// defs holds the first SVG clipPath, mask, filter or shape element of
 	// each id, the elements a clip-path, a mask, a filter or an
 	// offset-path names by url() (CSS Masking 1, 5.1 and 6.2; Filter
@@ -947,6 +950,7 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 		if n.Namespace == "math" {
 			s.math = true
 		}
+		s.svg = s.svg || n.Namespace == "svg"
 		s.scripts += scriptsOf(n)
 		if n.Namespace == "svg" && n.Data == "style" {
 			// An SVG style element of an HTML document is a style sheet of
@@ -1002,6 +1006,7 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 			if n.Namespace == "math" {
 				s.math = true
 			}
+			s.svg = s.svg || n.Namespace == "svg"
 			s.scripts += scriptsOf(n)
 			if n.Namespace != "" {
 				return true

@@ -259,7 +259,7 @@ func (cs *computeState) matchShadow(n *html.Node, x *selIndex, addAt func(selRef
 			}
 		}
 	}
-	if x != &cs.r.elems {
+	if x.pseudo {
 		return
 	}
 	for s := sh.Slot(n); s != nil && !m.over; s = sh.Slot(s) {

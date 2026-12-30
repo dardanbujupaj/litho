@@ -33,96 +33,121 @@ func (cs *computeState) resolveCustom(names []string, declared map[string][]toke
 	}
 	out := make(map[string][]token, len(base)+len(names))
 	maps.Copy(out, base)
-	const (
-		visiting = 1
-		done     = 2
-	)
-	state := map[string]uint8{}
-	set := func(name string, v []token, ok bool) ([]token, bool) {
-		if ok {
-			out[name] = v
-		} else {
-			delete(out, name)
-		}
-		return v, ok
-	}
-	// unset is the value of a property that computes as unset (CSS
-	// Cascade 5, 7.3.3): inherited when it inherits, else its initial
-	// value, guaranteed-invalid for an unregistered property.
-	unset := func(name string) ([]token, bool) {
-		reg := cs.r.registered[name]
-		if reg == nil || reg.inherits {
-			v, ok := parent[name]
-			if !ok && reg != nil && reg.initial != nil {
-				return set(name, reg.initial, true)
-			}
-			return set(name, v, ok)
-		}
-		return set(name, reg.initial, reg.initial != nil)
-	}
-	// invalid is the value of a property invalid at computed-value time:
-	// the guaranteed-invalid value (CSS Variables 1, 3), or unset for a
-	// registered property.
-	invalid := func(name string) ([]token, bool) {
-		if cs.r.registered[name] == nil {
-			return set(name, nil, false)
-		}
-		return unset(name)
-	}
-	var resolve func(name string, depth int) ([]token, bool)
-	resolve = func(name string, depth int) ([]token, bool) {
-		raw, isDeclared := declared[name]
-		if !isDeclared {
-			v, ok := base[name]
+	of := func(vars map[string][]token) func(string) ([]token, bool) {
+		return func(name string) ([]token, bool) {
+			v, ok := vars[name]
 			return v, ok
 		}
-		switch state[name] {
-		case visiting:
-			return nil, false
-		case done:
-			v, ok := out[name]
-			return v, ok
-		}
-		state[name] = visiting
-		defer func() { state[name] = done }()
-		reg := cs.r.registered[name]
-		if w, ok := wideKeyword(significant(raw)); ok {
-			switch {
-			case w == wideInitial && reg != nil:
-				return set(name, reg.initial, reg.initial != nil)
-			case w == wideInitial:
-				return set(name, nil, false)
-			case w == wideInherit:
-				v, ok := parent[name]
-				return set(name, v, ok)
-			}
-			return unset(name)
-		}
-		if limit := cs.mem.Limits().MaxConvertDepth; depth > limit {
-			_ = cs.mem.Refuse(limits.TooDeep(limit)) // the conversion returns it
-			return invalid(name)
-		}
-		v, ok := raw, true
-		if containsVar(raw) || containsSubstitution(raw) {
-			budget := maxVarTokens
-			v, ok = cs.substitute(raw, func(ref string) ([]token, bool) { return resolve(ref, depth+1) }, &budget)
-			ok = cs.holdVars(int64(maxVarTokens-budget)*heldTokenCost) && ok
-		}
-		if ok && reg != nil && !reg.universal {
-			// A registered value computes on its element, its
-			// tree-counting functions with it; an unregistered one keeps
-			// them for the element that uses it (CSS Values 5, 9).
-			v, ok = cs.countSiblings(v)
-		}
-		if !ok || reg != nil && !reg.matches(significant(v)) {
-			return invalid(name)
-		}
-		return set(name, v, true)
 	}
+	p := &customProps{cs: cs, declared: declared, base: of(base), parent: of(parent), out: out, state: map[string]uint8{}}
 	for _, name := range names {
-		resolve(name, 0)
+		p.get(name, 0)
 	}
 	return out
+}
+
+// customProps resolves the custom properties of one element.
+type customProps struct {
+	cs       *computeState
+	declared map[string][]token
+	// base gives the value of a property the element does not declare, and
+	// parent its parent's.
+	base, parent func(string) ([]token, bool)
+	// out receives the values of the declared ones, as state counts them.
+	out   map[string][]token
+	state map[string]uint8
+}
+
+// The states of a declared custom property.
+const (
+	customVisiting = 1
+	customDone     = 2
+)
+
+func (p *customProps) set(name string, v []token, ok bool) ([]token, bool) {
+	if ok {
+		p.out[name] = v
+	} else {
+		delete(p.out, name)
+	}
+	return v, ok
+}
+
+// unset gives name the value of a property that computes as unset (CSS
+// Cascade 5, 7.3.3): inherited when it inherits, else its initial value,
+// guaranteed-invalid for an unregistered property.
+func (p *customProps) unset(name string) ([]token, bool) {
+	reg := p.cs.r.registered[name]
+	if reg == nil || reg.inherits {
+		v, ok := p.parent(name)
+		if !ok && reg != nil && reg.initial != nil {
+			return p.set(name, reg.initial, true)
+		}
+		return p.set(name, v, ok)
+	}
+	return p.set(name, reg.initial, reg.initial != nil)
+}
+
+// invalid gives name the value of a property invalid at computed-value time:
+// the guaranteed-invalid value (CSS Variables 1, 3), or unset for a
+// registered property.
+func (p *customProps) invalid(name string) ([]token, bool) {
+	if p.cs.r.registered[name] == nil {
+		return p.set(name, nil, false)
+	}
+	return p.unset(name)
+}
+
+// get returns the value of name, which a value depth references away asks
+// for, false for the guaranteed-invalid value.
+func (p *customProps) get(name string, depth int) ([]token, bool) {
+	cs := p.cs
+	raw, isDeclared := p.declared[name]
+	if !isDeclared {
+		return p.base(name)
+	}
+	switch p.state[name] {
+	case customVisiting:
+		return nil, false
+	case customDone:
+		v, ok := p.out[name]
+		return v, ok
+	}
+	p.state[name] = customVisiting
+	defer func() { p.state[name] = customDone }()
+	reg := cs.r.registered[name]
+	if w, ok := wideKeyword(significant(raw)); ok {
+		switch {
+		case w == wideInitial && reg != nil:
+			return p.set(name, reg.initial, reg.initial != nil)
+		case w == wideInitial:
+			return p.set(name, nil, false)
+		case w == wideInherit:
+			v, ok := p.parent(name)
+			return p.set(name, v, ok)
+		}
+		return p.unset(name)
+	}
+	if limit := cs.mem.Limits().MaxConvertDepth; depth > limit {
+		_ = cs.mem.Refuse(limits.TooDeep(limit)) // the conversion returns it
+		return p.invalid(name)
+	}
+	v, ok := raw, true
+	if containsVar(raw) || containsSubstitution(raw) {
+		budget := maxVarTokens
+		v, ok = cs.substitute(raw, func(ref string) ([]token, bool) { return p.get(ref, depth+1) }, &budget)
+		ok = cs.holdVars(int64(maxVarTokens-budget)*heldTokenCost) && ok
+	}
+	if ok && reg != nil && !reg.universal {
+		// A registered value computes on its element, its tree-counting
+		// functions with it; an unregistered one keeps them for the
+		// element that uses it (CSS Values 5, 9).
+		v, ok = cs.countSiblings(v)
+	}
+	if !ok || reg != nil && !reg.matches(significant(v)) {
+		return p.invalid(name)
+	}
+	return p.set(name, v, true)
 }
 
 // varEntryCost is what the memory budget is charged for a custom property of an

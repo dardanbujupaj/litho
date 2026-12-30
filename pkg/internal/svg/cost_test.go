@@ -112,6 +112,9 @@ func TestParse_ChargesTheStyleSheet(t *testing.T) {
 		d.Draw(ctx, typeset.Rect{Width: 10, Height: 10})
 		return mem.Peak()
 	}
+	// What a rule and a declaration of it hold at the least, and one an
+	// element takes.
+	const ruleCost, takenCost = 512, 40
 	const rules = 5000
 	if got, want := peak(strings.Repeat("a{fill:red}", rules), ""), int64(rules*ruleCost); got < want {
 		t.Errorf("%d rules: a peak of %d bytes, want %d or more", rules, got, want)
@@ -119,7 +122,7 @@ func TestParse_ChargesTheStyleSheet(t *testing.T) {
 	const elements, decls = 1000, 50
 	css := "g{" + strings.Repeat("fill:red;", decls) + "}"
 	body := strings.Repeat("<g/>", elements)
-	if got, want := peak(css, body)-peak("", body), int64(elements*decls*declarationCost); got < want {
+	if got, want := peak(css, body)-peak("", body), int64(elements*decls*takenCost); got < want {
 		t.Errorf("%d declarations of %d elements: %d bytes more, want %d or more", decls, elements, got, want)
 	}
 }

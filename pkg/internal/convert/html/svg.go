@@ -158,7 +158,7 @@ func (b *builder) inlineSVG(ctx context.Context, n *dom.Node, st *css.Style, dep
 	if err := b.foreignContent(ctx, n, depth); err != nil {
 		return nil, err
 	}
-	doc, err := svg.FromNode(ctx, n, b.svgOptions(n, st))
+	doc, err := svg.FromNode(ctx, n, b.svgOptions())
 	if err != nil {
 		if ctx.Err() == nil {
 			b.warnings = append(b.warnings, typeset.Warning{Code: warningCode(pictureDataError{err}), Effect: warn.Omitted, Message: fmt.Sprintf("an inline SVG was left out: %v", err)})
@@ -199,40 +199,51 @@ func (b *builder) inlineSVG(ctx context.Context, n *dom.Node, st *css.Style, dep
 	return []*layout.Node{node}, nil
 }
 
-// svgOptions returns the options the svg element n of the document,
-// styled st, draws with: the document's style elements apply to its
-// content, those of other drawings among them, its own read by the
-// drawing, it inherits the element's colour, font and language, and its
-// text falls back as Chromium's does.
-func (b *builder) svgOptions(n *dom.Node, st *css.Style) svg.Options {
-	if b.svgSheets == nil {
-		// Parsed once: every drawing of the document takes the same
-		// sheets, but for its own, which it leaves to itself.
-		b.svgSheets = []*svg.StyleSheet{}
-		for _, s := range b.scan.sheets {
-			if s.Data != "style" {
-				continue
-			}
-			if sh := svg.ParseStyleSheet(b.mem, textContent(s), s); sh.Len() > 0 {
-				b.svgSheets = append(b.svgSheets, sh)
-			}
-		}
+// newSVGPage returns the document of b, styled by r with opts, as its inline
+// SVG drawings see it, nil when it has none: its style sheets apply to their
+// elements, and each inherits the properties of the elements around it.
+func (b *builder) newSVGPage(r *css.Resolver, opts css.ComputeOptions) *svg.Page {
+	if !b.scan.svg {
+		return nil
 	}
+	styleOf := func(n *dom.Node) *css.Style {
+		if st := b.computed.Style(n); st != nil {
+			return st
+		}
+		return css.Initial()
+	}
+	vw, vh := b.media.ViewportWidth, b.media.ViewportHeight
+	if vw <= 0 || vh <= 0 {
+		vw, vh = b.media.Width, b.media.Height
+	}
+	return &svg.Page{
+		Styles: r.SVGStyles(b.mem, opts, b.computed),
+		Units:  css.Units{RootFontSize: styleOf(b.scan.root).FontSize / css.Pt, ViewportWidth: vw / css.Pt, ViewportHeight: vh / css.Pt},
+		Context: func(n *dom.Node) svg.Context {
+			st := styleOf(n)
+			return svg.Context{
+				Color:    typeset.Color{R: st.Color.R, G: st.Color.G, B: st.Color.B, A: st.Color.A},
+				Families: st.FontFamilies,
+				FontSize: st.FontSize / css.Pt,
+				Weight:   st.FontWeight,
+				Italic:   st.FontStyle != css.FontNormal,
+				Lang:     b.langOf(n),
+				Hidden:   st.Visibility != css.Visible,
+			}
+		},
+	}
+}
+
+// svgOptions returns the options an inline SVG of the document draws with: its
+// text falls back as Chromium's does.
+func (b *builder) svgOptions() svg.Options {
 	opts := svg.Options{
 		Fonts:    b.res.svg.fonts,
 		Fallback: text.FallbackChromium,
 		Image: func(ctx context.Context, href string) (*svg.Raster, error) {
 			return b.res.svgRaster(ctx, resolveRef(b.scan.resourceBase, href))
 		},
-		Context: svg.Context{
-			Color:    typeset.Color{R: st.Color.R, G: st.Color.G, B: st.Color.B, A: st.Color.A},
-			Families: st.FontFamilies,
-			FontSize: st.FontSize / css.Pt,
-			Weight:   st.FontWeight,
-			Italic:   st.FontStyle != css.FontNormal,
-			Lang:     b.langOf(n),
-		},
-		Sheets: b.svgSheets,
+		Page: b.svgPage,
 		// The links of an inline SVG are the document's (SVG 2, 5.4); an
 		// SVG image's are not: an image is not interactive (HTML
 		// Standard, 4.8.4.3).
@@ -293,11 +304,7 @@ func (b *builder) definition(ctx context.Context, url, kind string) (*svg.Docume
 	if doc, ok := b.defDocs[owner]; ok {
 		return doc, id, doc != nil
 	}
-	st := b.computed.Style(owner)
-	if st == nil {
-		st = css.Initial()
-	}
-	doc, err := svg.FromNode(ctx, owner, b.svgOptions(owner, st))
+	doc, err := svg.FromNode(ctx, owner, b.svgOptions())
 	if err != nil {
 		// The drawing that holds the definition does not parse, which its
 		// own placement reports: the url names nothing, as one that names

@@ -90,7 +90,7 @@ func (r *renderer) flatPaint(p paint, st *style, box bbox, what string) (typeset
 	if p.kind != paintURL {
 		return r.colorOf(p, st)
 	}
-	if el := r.d.ids[p.url]; el != nil && el.Data == "pattern" {
+	if el := r.d.byID(p.url); el != nil && el.Data == "pattern" {
 		r.d.warn(warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("a pattern %s is drawn in its fallback colour", what))
 		if p.fallback == nil {
 			return typeset.Color{}, false
@@ -155,7 +155,7 @@ func (r *renderer) gradientOf(id string) (*gradient, bool) {
 // the attributes and stops of its href chain. It reports false when the
 // reference does not name a gradient.
 func (r *renderer) resolveGradient(id string) (*gradient, bool) {
-	el := r.d.ids[id]
+	el := r.d.byID(id)
 	if el == nil || el.Data != "linearGradient" && el.Data != "radialGradient" {
 		return nil, false
 	}
@@ -191,7 +191,7 @@ func (r *renderer) resolveGradient(id string) (*gradient, bool) {
 			r.hrefOutside(cur, warn.Approximated, templateOutside)
 			break
 		}
-		cur = r.d.ids[ref]
+		cur = r.d.byID(ref)
 	}
 	return g, true
 }
@@ -224,12 +224,7 @@ func (r *renderer) shading(p paint, st *style, box bbox) (*typeset.Shading, *pai
 	}
 	units := g.attrs["gradientUnits"]
 	bboxUnits := units != "userSpaceOnUse"
-	m := identity
-	if t, ok := g.attrs["gradientTransform"]; ok {
-		if gm, good := parseTransform(t); good {
-			m = gm
-		}
-	}
+	m := r.serverTransform(g.el, g.attrs["gradientTransform"])
 	lc := r.lc(st)
 	if bboxUnits {
 		w, h := box.x1-box.x0, box.y1-box.y0
@@ -239,7 +234,7 @@ func (r *renderer) shading(p paint, st *style, box bbox) (*typeset.Shading, *pai
 			return nil, nil, true
 		}
 		m = mul(typeset.Matrix{A: w, D: h, E: box.x0, F: box.y0}, m)
-		lc = lengthCtx{fontSize: st.fontSize, vw: 1, vh: 1}
+		lc = st.lc(1, 1)
 	}
 	if !invertible(m) {
 		return nil, nil, true
@@ -395,7 +390,7 @@ type clipMember struct {
 // into the chain, returns no region and clips nothing. seen holds the clip
 // paths of the chain so far.
 func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Node) ([]clipRegion, bool) {
-	cp := r.d.ids[id]
+	cp := r.d.byID(id)
 	if cp == nil || cp.Data != "clipPath" {
 		return nil, false
 	}
@@ -411,12 +406,7 @@ func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Nod
 	defer r.leave()
 	seen = append(seen, cp)
 	cs := r.styleOf(cp)
-	m := identity
-	if t, ok := attrOK(cp, "transform"); ok {
-		if tm, good := parseTransform(t); good {
-			m = tm
-		}
-	}
+	m := r.transformOf(cp, cs)
 	if attrOf(cp, "clipPathUnits") == "objectBoundingBox" {
 		var b bbox
 		if box != nil {
@@ -526,36 +516,31 @@ func asContent(reg clipRegion) []typeset.Fragment {
 func (r *renderer) clipChild(c *html.Node, m typeset.Matrix) (clipMember, bool) {
 	el := c
 	local := identity
+	var es *style
 	if el.Data == "use" {
 		ref, ok := strings.CutPrefix(strings.TrimSpace(href(el)), "#")
 		r.hrefOutside(el, warn.Omitted, useOutside)
-		t := r.d.ids[ref]
+		t := r.d.byID(ref)
 		if !ok || t == nil || !shapes[t.Data] && t.Data != "text" {
 			return clipMember{}, false
 		}
 		us := r.styleOf(el)
 		ux := r.length(el, "x", us, axisX, 0)
 		uy := r.length(el, "y", us, axisY, 0)
-		if tr, ok := attrOK(el, "transform"); ok {
-			if tm, good := parseTransform(tr); good {
-				local = tm
-			}
-		}
-		local = mul(local, translate(ux, uy))
+		local = mul(r.transformOf(el, us), translate(ux, uy))
+		es = r.computeStyle(t, us)
 		el = t
 	}
 	if !shapes[el.Data] && el.Data != "text" {
 		return clipMember{}, false
 	}
-	es := r.styleOf(el)
+	if es == nil {
+		es = r.styleOf(el)
+	}
 	if !es.displayed {
 		return clipMember{}, false
 	}
-	if tr, ok := attrOK(el, "transform"); ok {
-		if tm, good := parseTransform(tr); good {
-			local = mul(local, tm)
-		}
-	}
+	local = mul(local, r.transformOf(el, es))
 	var g []typeset.PathOp
 	rule := es.clipRule
 	if el.Data == "text" {
@@ -599,7 +584,7 @@ func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix) bbox {
 		km := m
 		if n.Data == "use" {
 			id, _ := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
-			t := r.d.ids[id]
+			t := r.d.byID(id)
 			if t == nil || r.boxing[t] || isAncestor(t, n) {
 				return b
 			}
@@ -631,12 +616,7 @@ func (r *renderer) childBBox(c *html.Node, parent *style, m typeset.Matrix) bbox
 	if !cs.displayed {
 		return bbox{}
 	}
-	if t, ok := attrOK(c, "transform"); ok {
-		if tm, good := parseTransform(t); good {
-			m = mul(m, tm)
-		}
-	}
-	return r.bboxOf(c, cs, m)
+	return r.bboxOf(c, cs, mul(m, r.transformOf(c, cs)))
 }
 
 // pointsOf returns how many points an operator of kind k uses.

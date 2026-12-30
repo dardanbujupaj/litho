@@ -71,6 +71,31 @@ func FuzzParseDeclarations(f *testing.F) {
 	})
 }
 
+// FuzzTokenText checks that the text of a value reads back as the value, and
+// that its size bounds the text.
+func FuzzTokenText(f *testing.F) {
+	for _, s := range []string{"red", "url(#a) 1.5e3px", `"a\"b" \31 a`, "calc(1px + -2%)", "--a/**/-b", "#fff #1a", "rgb(0 0 0/.5)", "a(b[c]{d})", `url(a\)b)`, "1e3 1 e3", "U+26", "@media", "- -->"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		v, ok := parseComponentValues(src, nil)
+		if !ok || !declarationValue(v) {
+			return
+		}
+		text := tokenText(v)
+		if size := textSize(v); int64(len(text)) > size {
+			t.Fatalf("%q: a text of %d bytes, of a size of %d", src, len(text), size)
+		}
+		again, ok := parseComponentValues(text, nil)
+		if !ok {
+			t.Fatalf("%q gives %q, which does not parse", src, text)
+		}
+		if twice := tokenText(again); twice != text {
+			t.Fatalf("%q gives %q, then %q", src, text, twice)
+		}
+	})
+}
+
 func FuzzSelector(f *testing.F) {
 	f.Add("div > p.a#b[c~='d' i]:not(:nth-child(2n+1 of .x)) ~ span:lang(en)::before")
 	f.Add(":is(a, b:where(c")

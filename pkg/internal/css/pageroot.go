@@ -49,7 +49,7 @@ func (r *Resolver) ForRoot(ctx context.Context, root *html.Node, opts ComputeOpt
 		cs.node = root
 		cs.lang = cs.unitLang(root)
 		cs.rootLang = cs.lang
-		_, vars = cs.cascade(cs.elementCands(root), initialStyle, nil, true, nil)
+		_, vars = cs.cascade(cs.elementCands(root, &cs.r.elems), initialStyle, nil, true, nil)
 		// The page context is no element: attr() reads nothing on it.
 		cs.node, cs.warns = nil, warnings{}
 	}

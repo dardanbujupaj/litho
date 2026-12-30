@@ -26,6 +26,9 @@ type collector struct {
 	// ([css.ParseOptions.Quirks]); a user sheet is parsed as it is
 	// written.
 	quirks bool
+	// svg keeps what the sheets declare for the inline SVG drawings
+	// ([css.ParseOptions.SVG]).
+	svg bool
 	// noPageRules drops the @page rules of the author's sheets ([Inset]),
 	// noPageMargins the margins they set ([Part.KeepMargins]).
 	noPageRules, noPageMargins bool
@@ -161,7 +164,7 @@ func (c *collector) linkElement(ctx context.Context, n *dom.Node) *css.Styleshee
 		}
 	}
 	media, _ := attr(n, "media")
-	key := sheetKey{url: resolveRef(c.base, href), media: media, quirks: c.quirks}
+	key := sheetKey{url: resolveRef(c.base, href), media: media, quirks: c.quirks, svg: c.svg}
 	if s := c.shared.sheet(key); s != nil {
 		return s
 	}
@@ -218,7 +221,7 @@ func (c *collector) parse(ctx context.Context, body []byte, u, media string, qui
 		}
 		src, base = []byte(`@import url("`+cssString(u)+`") `+m+";"), ""
 	}
-	s, err := css.Parse(ctx, src, css.ParseOptions{BaseURL: base, Fetch: fetch, FetchCode: warningCode, Logger: c.logger, Quirks: quirks})
+	s, err := css.Parse(ctx, src, css.ParseOptions{BaseURL: base, Fetch: fetch, FetchCode: warningCode, Logger: c.logger, Quirks: quirks, SVG: c.svg})
 	if err != nil {
 		// Either ctx's error, which the conversion returns at its next
 		// check, or a sheet past a limit, which ends it.

@@ -4,6 +4,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/gotenberg/litho/pkg/internal/css"
 )
 
 // scanner reads the numbers, flags and separators of an attribute value:
@@ -161,6 +163,9 @@ const (
 	unitEx
 	unitRem
 	unitPercent
+	// unitCSS is a length of any other CSS unit, or a math function, which
+	// [length.css] holds.
+	unitCSS
 )
 
 // pxPer maps an absolute unit to its size in user units, CSS pixels at 96
@@ -178,8 +183,9 @@ var units = map[string]unit{
 
 // length is a length as written: a number and its unit.
 type length struct {
-	v float64
-	u unit
+	v   float64
+	u   unit
+	css *css.Length
 }
 
 // axis says what a percentage length refers to (SVG 1.1, 7.10).
@@ -192,31 +198,51 @@ const (
 )
 
 // lengthCtx is what resolving a length needs: the font size for em and ex,
-// and the viewport for percentages.
+// the viewport of the drawing for percentages, and what the other units of
+// CSS resolve against, nil for the defaults.
 type lengthCtx struct {
 	fontSize float64
 	vw, vh   float64
+	units    *css.Units
+}
+
+// css returns the units of CSS for an element of the font size of c.
+func (c lengthCtx) css() css.Units {
+	u := css.Units{RootFontSize: 16}
+	if c.units != nil {
+		u = *c.units
+	}
+	u.FontSize = c.fontSize
+	return u
+}
+
+// basis returns what 100% of a length along a stands for.
+func (c lengthCtx) basis(a axis) float64 {
+	switch a {
+	case axisY:
+		return c.vh
+	case axisDiag:
+		return math.Sqrt(float64(c.vw*c.vw)+float64(c.vh*c.vh)) / math.Sqrt2
+	case axisX:
+	}
+	return c.vw
 }
 
 // resolve returns l in user units.
 func (l length) resolve(c lengthCtx, a axis) float64 {
 	switch l.u {
-	case unitEm, unitRem:
+	case unitEm:
 		return clampCoord(l.v * c.fontSize)
+	case unitRem:
+		return clampCoord(l.v * c.css().RootFontSize)
+	case unitCSS:
+		return clampCoord(l.css.Resolve(c.css(), c.basis(a)))
 	case unitEx:
 		// The x-height is taken as half the font size, the fallback CSS
 		// Values 3, 5.1.1 allows when the font's is not at hand.
 		return clampCoord(l.v * c.fontSize / 2)
 	case unitPercent:
-		ref := c.vw
-		switch a {
-		case axisY:
-			ref = c.vh
-		case axisDiag:
-			ref = math.Sqrt(float64(c.vw*c.vw)+float64(c.vh*c.vh)) / math.Sqrt2
-		case axisX:
-		}
-		return clampCoord(l.v / 100 * ref)
+		return clampCoord(l.v / 100 * c.basis(a))
 	case unitNone, unitPx, unitPt, unitPc, unitMm, unitCm, unitIn, unitQ:
 	}
 	return clampCoord(l.v * pxPer[l.u])
@@ -235,6 +261,46 @@ func parseLength(s string) (length, bool) {
 		return length{}, false
 	}
 	return length{v: v, u: u}, true
+}
+
+// percent reports a length that depends on the size of the viewport.
+func (l length) percent() bool { return l.u == unitPercent || l.u == unitCSS && l.css.Percentage() }
+
+// parseCSSLength parses the length of a property: one [parseLength] reads, or
+// any <length-percentage> of CSS, math functions included (SVG 2, 4.2).
+func parseCSSLength(s string) (length, bool) {
+	if l, ok := parseLength(s); ok || s == "" {
+		return l, ok
+	}
+	if l, ok := css.ParseLength(s); ok {
+		return length{u: unitCSS, css: l}, true
+	}
+	return length{}, false
+}
+
+// parseCSSNumber parses the number of a property, a math function included.
+func parseCSSNumber(s string) (float64, bool) {
+	if v, ok := parseNumber(s); ok {
+		return v, true
+	}
+	if !strings.Contains(s, "(") {
+		return 0, false
+	}
+	v, ok := css.ParseNumber(s)
+	return clampCoord(v), ok
+}
+
+// parseDashes parses a stroke-dasharray other than none.
+func parseDashes(s string) ([]length, bool) {
+	if l, ok := parseLengthList(s); ok {
+		return l, len(l) > 0
+	}
+	list, ok := css.ParseLengths(s)
+	out := make([]length, len(list))
+	for i, l := range list {
+		out[i] = length{u: unitCSS, css: l}
+	}
+	return out, ok
 }
 
 // parseLengthList parses a list of lengths separated by white space or

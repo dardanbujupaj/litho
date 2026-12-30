@@ -88,7 +88,7 @@ type filterGraph struct {
 // graph with an empty region, or one in bounding box units of an element
 // without area, draws nothing.
 func (r *renderer) filterGraph(id string, box bbox) (g *filterGraph, found bool) {
-	fe := r.d.ids[id]
+	fe := r.d.byID(id)
 	if fe == nil || fe.Data != "filter" {
 		return nil, false
 	}
