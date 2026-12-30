@@ -807,12 +807,14 @@ func (p *Parser) parseObject(ctx context.Context) (ast.PdfObject, error) {
 	}
 
 	switch t0.Type {
-	case lexer.TokenEOF, lexer.TokenError:
+	case lexer.TokenError:
 		// Peek records every lexer error but one: the data ending inside a
 		// token, which leaves nothing further to read.
-		if t0.Type == lexer.TokenError && p.err == nil {
+		if p.err == nil {
 			return nil, fmt.Errorf("%s: %w", t0.Value, errTruncatedToken)
 		}
+		return nil, p.err
+	case lexer.TokenEOF:
 		return nil, fmt.Errorf("unexpected token type: %v", t0.Type)
 	case lexer.TokenKeyword:
 		switch t0.Value {
@@ -916,10 +918,12 @@ func (p *Parser) parseIndirectObject(ctx context.Context) (ast.PdfObject, error)
 	// An indirect object with no value (`N G obj endobj`, or truncated at EOF)
 	// is the null object per ISO 32000-1 §7.3.9; qpdf and Acrobat tolerate it.
 	// Peek before parsing so the endobj keyword is not mistaken for an
-	// unexpected value token. The error is dropped here: Peek keeps it and
-	// returns it to every later read, and its TokenEOF reads this object as one
-	// with no value.
-	if t, _ := p.Peek(0); t.Type == lexer.TokenEOF || (t.Type == lexer.TokenKeyword && t.Value == "endobj") {
+	// unexpected value token.
+	t, err := p.Peek(0)
+	if err != nil {
+		return nil, err
+	}
+	if t.Type == lexer.TokenEOF || (t.Type == lexer.TokenKeyword && t.Value == "endobj") {
 		if t.Type == lexer.TokenKeyword {
 			_, _ = p.Consume() //nolint:errcheck // endobj already validated by Peek
 		}
@@ -938,7 +942,7 @@ func (p *Parser) parseIndirectObject(ctx context.Context) (ast.PdfObject, error)
 	// value "between the keywords obj and endobj". The value parsed so far is
 	// returned without its closing keyword. No file or Acrobat measurement
 	// backing the attribution is recorded.
-	t, _ := p.Peek(0) //nolint:errcheck // Peek keeps the error, and the type guard below skips its TokenEOF
+	t, _ = p.Peek(0) //nolint:errcheck // Peek keeps the error, and the type guard below skips its TokenEOF
 	if t.Type == lexer.TokenKeyword && t.Value == "endobj" {
 		_, _ = p.Consume() //nolint:errcheck // Token already validated by Peek
 	}
@@ -971,7 +975,8 @@ func (p *Parser) parseDict(ctx context.Context) (ast.PdfObject, error) {
 // keyword as implicit close markers so it still returns a partial dict for
 // malformed input (the top-level parser continues, lenient by design). A token
 // the data ends inside, such as a literal string still open at the end set by
-// [Parser.WithObjectEnd], closes it the same way.
+// [Parser.WithObjectEnd], closes it the same way. A failed read, a refusal and
+// an ended context do not: they return no dictionary.
 //
 // Deliberate leniency: ISO 32000-1, 7.3.7 writes a dictionary as a sequence of
 // key-value pairs whose keys are names, and a malformed pair costs that pair
@@ -1133,6 +1138,14 @@ func (p *Parser) parseDictBody(ctx context.Context) (ast.PdfDict, error) {
 				vera.item(nil, t)
 				resync = true
 				continue
+			}
+			// A failed read and an ended context say nothing about the
+			// dictionary: the pairs read so far are not all it holds.
+			if p.err != nil {
+				return nil, p.err
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("parsing dict: %w", ctxErr)
 			}
 			// A value that fails for any other reason, such as a string that
 			// does not decrypt, closes the dict with the pairs read so far.
@@ -1981,8 +1994,8 @@ func (p *Parser) parseArray(ctx context.Context) (ast.PdfObject, error) {
 			// arrays): drop the bad element and continue with the next one.
 			// veraPDF gives up on the stream there.
 			p.abandon()
-			if p.SkipFailedObject(mark) != nil {
-				break
+			if err := p.SkipFailedObject(mark); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -2003,7 +2016,7 @@ func (p *Parser) parseArray(ctx context.Context) (ast.PdfObject, error) {
 		arr = make(ast.PdfArray, n)
 		copy(arr, p.elements[base:])
 	}
-	return arr, nil //nolint:nilerr // An element that cannot be skipped ends the lenient array, keeping the ones parsed.
+	return arr, nil
 }
 
 // popElements drops the elements stacked past base, so that the stack holds
