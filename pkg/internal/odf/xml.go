@@ -282,7 +282,9 @@ func parseXML(ctx context.Context, in *office.TokenReader) (*Element, *office.Tr
 		case xml.StartElement:
 			gather()
 			if len(stack) >= maxDepth {
-				return nil, nil, limits.TooDeep(maxDepth)
+				// Refused rather than returned alone: a reader that goes on
+				// without a part it cannot read would leave its content out.
+				return nil, nil, mem.Refuse(limits.TooDeep(maxDepth))
 			}
 			el := &Element{Name: t.Name, Attr: t.Attr}
 			keep(el)
