@@ -23,12 +23,20 @@ import (
 // PDFDocEncoding bytes that also form UTF-8 with a multi-byte sequence take
 // UTF-16BE as well: [DecodePdfString] reads such bytes as UTF-8, for the
 // producers that write it unmarked. "CAFÉ’S" is one: its C9h 90h is the UTF-8
-// of U+0250.
+// of U+0250. So do those that start as a mark of another encoding does: "þÿ" is
+// FEh FFh, and what follows would read as UTF-16.
 func EncodePdfString(s string) ast.PdfString {
-	if b, ok := encodePdfDocEncoding(s); ok && (!utf8.ValidString(b) || utf8.RuneCountInString(b) == len(b)) {
-		return ast.PdfString(b)
+	b, ok := encodePdfDocEncoding(s)
+	if !ok || startsWithMark(b) || utf8.ValidString(b) && utf8.RuneCountInString(b) != len(b) {
+		return ast.PdfString(encodeUTF16BE(s))
 	}
-	return ast.PdfString(encodeUTF16BE(s))
+	return ast.PdfString(b)
+}
+
+// startsWithMark reports whether b starts with a mark [DecodePdfString] reads
+// as that of UTF-16BE, UTF-16LE or UTF-8.
+func startsWithMark(b string) bool {
+	return strings.HasPrefix(b, "\xFE\xFF") || strings.HasPrefix(b, "\xFF\xFE") || strings.HasPrefix(b, "\xEF\xBB\xBF")
 }
 
 // EncodePdfDocString renders s in PDFDocEncoding, reporting whether every rune
