@@ -319,7 +319,7 @@ func TestBuilder_WarnsOfASimplerDrawing(t *testing.T) {
 		{"pattern", func(b *builder, past bool) []typeset.Fragment {
 			r := box
 			if past {
-				r.Width = 5000
+				r.Width, r.Height = 1e7, 1e7
 			}
 			return b.patternFill(&Fill{Kind: FillPattern, Pattern: "ltDnDiag", PatternTile: true, Color: black}, r, rectOps(r))
 		}},
