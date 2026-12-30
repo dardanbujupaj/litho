@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/filter"
+	"github.com/gotenberg/litho/pkg/internal/graphics/cie"
 	"github.com/gotenberg/litho/pkg/internal/graphics/function"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -1143,7 +1144,7 @@ type labParams struct {
 
 // withMatrix returns p with toLinear computed from its white point.
 func (p labParams) withMatrix() labParams {
-	p.toLinear = mul3(xyzToLinearS, adaptToD65([3]float64{p.whiteX, p.whiteY, p.whiteZ}))
+	p.toLinear = cie.Mul(xyzToLinearS, adaptToD65([3]float64{p.whiteX, p.whiteY, p.whiteZ}))
 	return p
 }
 
@@ -1348,7 +1349,7 @@ func resolveLabParams(ctx context.Context, doc *document.Document, obj ast.PdfOb
 // matrix yields negative channels for colours outside the sRGB gamut, which
 // real palettes hold, and a float-to-uint8 conversion outside [0, 255] is not
 // defined to saturate: uint8(-1.0) is 255, so an out-of-gamut entry would
-// come out as its opposite. [encodeSRGB] clamps.
+// come out as its opposite. [cie.EncodeSRGB] clamps.
 //
 // # Corpus evidence
 //
@@ -1390,19 +1391,8 @@ func labValuesToRGB(lStar, aStar, bStar float64, p labParams) (uint8, uint8, uin
 	aStar = clip(aStar, p.aMin, p.aMax)
 	bStar = clip(bStar, p.bMin, p.bMax)
 
-	g := func(x float64) float64 {
-		if x >= 6.0/29.0 {
-			return x * x * x
-		}
-		return (108.0 / 841.0) * (x - 4.0/29.0)
-	}
-	m := (lStar + 16) / 116
-	x := p.whiteX * g(m+aStar/500)
-	y := p.whiteY * g(m)
-	z := p.whiteZ * g(m-bStar/200)
-
-	rgb := apply3(p.toLinear, [3]float64{x, y, z})
-	return encodeSRGB(rgb[0]), encodeSRGB(rgb[1]), encodeSRGB(rgb[2])
+	rgb := cie.Apply(p.toLinear, cie.LabToXYZ(lStar, aStar, bStar, [3]float64{p.whiteX, p.whiteY, p.whiteZ}))
+	return cie.EncodeSRGB(rgb[0]), cie.EncodeSRGB(rgb[1]), cie.EncodeSRGB(rgb[2])
 }
 
 // decodeIndexed builds the image of an indexed colour space, mapping each
