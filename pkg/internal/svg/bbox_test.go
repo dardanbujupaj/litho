@@ -60,6 +60,11 @@ func TestDraw_BoundingBox(t *testing.T) {
 			"curve", `<g clip-path="url(#top)"><path d="M0 100C0 -33 100 -33 100 100" fill="lime"/></g>`,
 			[]probe{{50, 45, lime}, {50, 60, white}},
 		},
+		{
+			// The p of Ahem fills the descent of its cell alone.
+			"text-turned-about", `<text x="10" y="50" style="transform:scale(1,-1);transform-box:fill-box;transform-origin:center"` + font + `>p</text>`,
+			[]probe{{20, 36, lime}, {20, 52, white}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
