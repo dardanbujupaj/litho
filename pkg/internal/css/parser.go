@@ -77,17 +77,6 @@ type parser struct {
 	nested bool
 }
 
-// mark is a list parser's position, which restore returns to.
-type mark struct {
-	i    int
-	back bool
-	cur  token
-}
-
-func (p *parser) mark() mark { return mark{p.i, p.back, p.cur} }
-
-func (p *parser) restore(m mark) { p.i, p.back, p.cur = m.i, m.back, m.cur }
-
 // nestedRule consumes a qualified rule nested in a style rule's block
 // (CSS Syntax 3, 5.4.3 with nested set): a semicolon before its block
 // ends it as an error, after which the declarations go on.
@@ -110,23 +99,37 @@ func (p *parser) nestedRule() item {
 	}
 }
 
-// blockAndMore reports a declaration value that holds a {} block and
-// anything else, which CSS Syntax 3, 5.4.6 refuses as a declaration.
-func blockAndMore(v []token) bool {
+// atDeclaration reports whether the list from the parser's position on, past
+// the ident it just consumed, reads as the rest of a declaration (CSS Syntax 3,
+// 5.4.6): a colon, then a value that holds no {} block beside anything else.
+// It reads no further than what tells: a block of n nested rules without a
+// semicolon between them is read in a time that grows with n.
+func (p *parser) atDeclaration() bool {
+	i := p.i
+	for i < len(p.list) && p.list[i].typ == tWhitespace {
+		i++
+	}
+	if i >= len(p.list) || p.list[i].typ != tColon {
+		return false
+	}
 	block, other := false, false
-	for _, t := range v {
+	for _, t := range p.list[i+1:] {
 		switch t.typ { //nolint:exhaustive // the other token types count as other values
 		case tWhitespace:
+			continue
+		case tSemicolon:
+			return true
 		case tLBrace:
-			if block {
-				other = true
-			}
+			other = other || block
 			block = true
 		default:
 			other = true
 		}
+		if block && other {
+			return false
+		}
 	}
-	return block && other
+	return true
 }
 
 // newTextParser parses src, charged to mem, whose limits bound its nesting.
@@ -328,7 +331,15 @@ func (p *parser) declarations(yield func(item) bool) {
 				return
 			}
 		case tIdent:
-			m := p.mark()
+			if p.nested && !p.atDeclaration() {
+				// Not a declaration: a nested style rule (CSS Syntax 3,
+				// 5.4.4, consume a block's contents).
+				p.reconsume()
+				if !yield(p.nestedRule()) {
+					return
+				}
+				continue
+			}
 			tmp := []token{t}
 			for {
 				n := p.next()
@@ -338,16 +349,6 @@ func (p *parser) declarations(yield func(item) bool) {
 				tmp = append(tmp, p.componentValue(n))
 			}
 			it, ok := declaration(tmp)
-			if ok && p.nested && blockAndMore(it.value) {
-				ok = false
-			}
-			if !ok && p.nested {
-				// Not a declaration: a nested style rule (CSS Syntax 3,
-				// 5.4.4, consume a block's contents).
-				p.restore(m)
-				p.reconsume()
-				it, ok = p.nestedRule(), true
-			}
 			if !ok {
 				it = item{kind: itemError, name: "invalid"}
 			}
