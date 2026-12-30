@@ -231,9 +231,11 @@ func (m *Measurer) Glyph(face *Face, r rune) (uint16, bool) {
 // run spans its glyphs' advances, from its face's ascent above the
 // baseline to its descent below it; an image its rectangle; a path its
 // points and control points, its stroke's half width added; a group what
-// it holds under its transform.
+// it holds under its transform. It does not count a run's [Text.Skew],
+// [Text.Upright], [Text.Mirror], stroke or outline, a group's clip, or
+// what a [Late] shows.
 func (m *Measurer) Bounds(frags []Fragment) (Rect, bool) {
-	b := bounds{x0: math.Inf(1), y0: math.Inf(1), x1: math.Inf(-1), y1: math.Inf(-1)}
+	b := newBounds()
 	m.add(&b, frags, Identity, 0)
 	// point adds finite coordinates alone: an empty box keeps its infinite
 	// start, x1 below x0.
@@ -281,11 +283,7 @@ func (m *Measurer) add(b *bounds, frags []Fragment, t Matrix, depth int) {
 			if v.Stroke != nil {
 				half = v.Stroke.Width / 2
 			}
-			for _, op := range v.Ops {
-				for _, p := range op.P[:opPoints(op.Kind)] {
-					b.box(t, p.X-half, p.Y-half, p.X+half, p.Y+half)
-				}
-			}
+			b.ops(t, v.Ops, half)
 		case *Group:
 			if v == nil || depth >= maxGroupDepth {
 				continue

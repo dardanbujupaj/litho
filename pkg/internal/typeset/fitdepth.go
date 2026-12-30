@@ -105,14 +105,7 @@ func (d *depthFitter) merged(g, in *Group) *Group {
 			d.lossy = true
 		}
 	}
-	c.Transform = Matrix{
-		A: float64(inner.A*outer.A) + float64(inner.B*outer.C),
-		B: float64(inner.A*outer.B) + float64(inner.B*outer.D),
-		C: float64(inner.C*outer.A) + float64(inner.D*outer.C),
-		D: float64(inner.C*outer.B) + float64(inner.D*outer.D),
-		E: float64(inner.E*outer.A) + float64(inner.F*outer.C) + outer.E,
-		F: float64(inner.E*outer.B) + float64(inner.F*outer.D) + outer.F,
-	}
+	c.Transform = multiply(inner, outer)
 	if g.Opacity > 0 && g.Opacity < 1 {
 		o := in.Opacity
 		if o == 0 {

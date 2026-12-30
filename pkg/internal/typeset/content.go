@@ -32,8 +32,8 @@ const maxTJElements = 4096
 const minAdjust = 1.01 / 4096
 
 // maxStringGlyphs bounds the glyphs of one string in a TJ array: Annex C.2,
-// Table C.1 bounds a string at 32767 bytes, and each glyph takes a 2-byte
-// code.
+// Table C.1 bounds a string at 32767 bytes, and each glyph takes a code of
+// at most 2 bytes.
 const maxStringGlyphs = 8192
 
 // ctxCheckInterval is how many fragments, glyphs or path operators the
@@ -60,14 +60,15 @@ type gsUse struct {
 	gsKey
 }
 
-// xobjUse is one image XObject a page's resources name.
+// xobjUse is one XObject or pattern a page's resources name.
 type xobjUse struct {
 	name string
 	ref  ast.PdfIndirectRef
 }
 
-// pageWriter builds the content stream and the resources of one page. It
-// is used by one goroutine, for one page.
+// pageWriter builds one content stream and its resources: a page's, a
+// form's, a pattern cell's or an appearance's. One goroutine uses it, for
+// one stream.
 type pageWriter struct {
 	w      *docWriter
 	index  int
@@ -117,9 +118,10 @@ type pageWriter struct {
 	// coordinates plus off (see [pageWriter.group]).
 	off Point
 
-	// bare writes no marked content: the stream is a widget's
-	// appearance, whose content the structure tree names through the
-	// annotation (see [docWriter.appearance]).
+	// bare writes no marked content. The stream is a widget's appearance,
+	// whose content the structure tree names through the annotation (see
+	// [docWriter.appearance]), a pattern cell, a soft mask's content or a
+	// [Late]'s form.
 	bare bool
 
 	// Marked content: whether a sequence is open, for which element (nil
@@ -149,7 +151,8 @@ func newPageWriter(w *docWriter, index int, page *Page) *pageWriter {
 }
 
 // step counts one fragment, glyph or path operator and checks ctx every
-// [ctxCheckInterval] of them.
+// [ctxCheckInterval] of them. On a page's own stream it also charges the
+// budget for the growth of the buffer.
 func (p *pageWriter) step(ctx context.Context) error {
 	if p.pageBuf {
 		// The buffer doubles as it grows: what it holds next is charged
@@ -580,10 +583,11 @@ func (p *pageWriter) text(ctx context.Context, t *Text, opacity float64) error {
 			// of DW2 sets it half the glyph's width across and 0.88 em
 			// above its horizontal origin, which X and Y place, in the
 			// glyph's space turned as below. The pen moves down the column
-			// by the default advance of one em; a glyph elsewhere along
-			// the column takes a TJ adjustment, which in this mode moves
-			// the next glyph down by adj/1000 of the text space unit
-			// (9.4.3), and one across it a text matrix of its own.
+			// by the advance the font gives the code, an em unless its W2
+			// entry says otherwise; a glyph elsewhere along the column
+			// takes a TJ adjustment, which in this mode moves the next
+			// glyph down by adj/1000 of the text space unit (9.4.3), and
+			// one across it a text matrix of its own.
 			x = t.Origin.X + g.X
 			// Every glyph asks its code's advance, an em one included:
 			// one W2 entry serves each column the code stands in.
@@ -726,7 +730,7 @@ func (t *tjWriter) closeString() {
 }
 
 // code writes c as a code of width bytes: 2 for a Type 0 font's
-// Identity-H codes, 1 for a simple font's.
+// Identity-H or Identity-V codes, 1 for a simple font's.
 func (t *tjWriter) code(c uint16, width int) {
 	t.begin()
 	if !t.inString {
@@ -907,21 +911,23 @@ func (p *pageWriter) ops(ctx context.Context, ops []PathOp) error {
 
 // group writes q, the group's transform as cm, its clip as W n or W* n
 // (ISO 32000-1, 8.5.4), its opacity as an ExtGState, its content, then Q
-// (8.4.2).
+// (8.4.2). A group with a [Group.Late] shows that alone, and its other
+// fields are not read (see [pageWriter.late]).
 //
 // A translation that moves the group's origin off the page is not written
 // as cm: it is folded into the coordinates of what the group holds, text
 // origins, path points, image rectangles, clips and shading placements
 // alike, and a transform that also scales, rotates or skews takes the
-// folded translation into its own cm. Content is so written near the
-// page's coordinates whatever the translation the producer laid it out
-// under: the engines place a page's slice of a long flow under a
-// translation that grows with the page, and PDF 1.4 readers hold real
-// numbers within +/-32767 (PDF Reference 1.4, Appendix C, Table C.1), a
-// limit PDF/A-1 makes a rule (ISO 19005-1, 6.1.12). The sum is exact to
-// the precision every number is written at. A translation within the page
-// stays a cm: what the group holds is then near its own origin, and its
-// numbers are shorter as they are.
+// folded translation into its own cm, except that at PDF 1.4 a translation
+// past what its readers hold folds on through the inverse of the linear
+// part. Content is so written near the page's coordinates whatever the
+// translation the producer laid it out under: the engines place a page's
+// slice of a long flow under a translation that grows with the page, and
+// PDF 1.4 readers hold real numbers within +/-32767 (PDF Reference 1.4,
+// Appendix C, Table C.1), a limit PDF/A-1 makes a rule (ISO 19005-1,
+// 6.1.12). The sum is exact to the precision every number is written at. A
+// translation within the page stays a cm: what the group holds is then near
+// its own origin, and its numbers are shorter as they are.
 //
 // Without Transparency, the opacity is a constant alpha (11.6.4.4), not a
 // transparency group (11.4.7): it multiplies into every child's own alpha,
