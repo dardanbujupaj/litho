@@ -628,14 +628,19 @@ func (d *document) proportionalLine(st *css.Style, mult float64) float64 {
 // lineMetrics returns the ascent, descent and line gap of st's first
 // available face as factors of the font size.
 func (d *document) lineMetrics(st *css.Style) (float64, float64, float64) {
-	key := strings.Join(st.FontFamilies, ",")
+	// Looked up for every paragraph and every run: the key stays off the heap.
+	var buf [128]byte
+	key := buf[:0]
+	for _, f := range st.FontFamilies {
+		key = append(append(key, f...), ',')
+	}
 	if st.FontWeight >= 600 {
-		key += ",b"
+		key = append(key, ",b"...)
 	}
 	if st.FontStyle != css.FontNormal {
-		key += ",i"
+		key = append(key, ",i"...)
 	}
-	if f, ok := d.lineFactors[key]; ok {
+	if f, ok := d.lineFactors[string(key)]; ok {
 		return f[0], f[1], f[2]
 	}
 	f := [3]float64{0.9, 0.25, 0}
@@ -652,7 +657,7 @@ func (d *document) lineMetrics(st *css.Style) (float64, float64, float64) {
 			}
 		}
 	}
-	d.lineFactors[key] = f
+	d.lineFactors[string(key)] = f
 	return f[0], f[1], f[2]
 }
 
