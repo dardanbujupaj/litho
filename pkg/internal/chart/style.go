@@ -236,14 +236,14 @@ func (rd *renderer) point(s *Series, j int) *Point {
 	return idx[j]
 }
 
-// markerOf returns the marker of point j of series s, its symbol resolved.
-// outlinedOffice reports a marker m of an Excel or PowerPoint chart whose
-// border is drawn, which markerOf leaves without an automatic fill so
-// that officeSquare tells a stated fill.
+// outlinedOffice reports a marker m of a chart under [OfficeRules] whose
+// border is drawn: markerOf leaves such a marker of strokes alone without
+// an automatic fill, so that officeSquare tells a stated fill.
 func (rd *renderer) outlinedOffice(m Marker) bool {
 	return rd.office() && m.Border != nil && !m.Border.None
 }
 
+// markerOf returns the marker of point j of series s, its symbol resolved.
 func (rd *renderer) markerOf(g *Group, s *Series, j int) Marker {
 	m := s.Marker
 	if p := rd.point(s, j); p != nil && p.HasMarker {

@@ -26,6 +26,10 @@ const (
 // drawable, in points.
 const defaultFontSize = 10
 
+// unboundedWidth is the width, in points, a text without a width limit is
+// laid out in: [text.Fonts.Layout] takes a finite one.
+const unboundedWidth = 1e4
+
 // fontSize returns the size v of a chart text, defaultFontSize when v is
 // under minFontSize or NaN.
 func fontSize(v float64) float64 {
@@ -127,10 +131,10 @@ func (rd *renderer) measure(s string, st TextStyle, maxW float64) *block {
 		return nil
 	}
 	if !numeric.Positive(maxW) {
-		maxW = 1e4
+		maxW = unboundedWidth
 	}
 	ts := rd.shapeStyle(st)
-	if rd.office() && maxW < 1e4 && officeJoins(s) {
+	if rd.office() && maxW < unboundedWidth && officeJoins(s) {
 		s = rd.officeLines(s, ts, maxW)
 	}
 	lines, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: s, Style: ts}}, maxW, text.Options{Whitespace: text.Preserve})
@@ -221,7 +225,7 @@ func (rd *renderer) hangingAdvance(l text.Line, ts text.Style) float64 {
 		return 0
 	}
 	width := func(s string) float64 {
-		ls, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: s, Style: ts}}, 1e4, text.Options{Whitespace: text.Preserve})
+		ls, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: s, Style: ts}}, unboundedWidth, text.Options{Whitespace: text.Preserve})
 		if err != nil || len(ls) != 1 {
 			return 0
 		}
@@ -389,7 +393,7 @@ func (rd *renderer) stackLetters(s string, st TextStyle, maxH float64) *block {
 	for _, c := range cols {
 		cells := make([]text.Line, len(c))
 		for i, ch := range c {
-			ls, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: string(ch), Style: ts}}, 1e4, text.Options{Whitespace: text.Preserve})
+			ls, _, err := rd.fonts.Layout(rd.ctx, []text.Run{{Text: string(ch), Style: ts}}, unboundedWidth, text.Options{Whitespace: text.Preserve})
 			if err == nil && len(ls) == 1 {
 				cells[i] = ls[0]
 			}
@@ -595,6 +599,7 @@ func rotateAbout(deg, cx, cy float64) typeset.Matrix {
 
 // renderer holds one [Render] call's state.
 type renderer struct {
+	// ctx is the call's context: a renderer does not outlive its call.
 	ctx   context.Context
 	fonts *text.Fonts
 	c     *Chart

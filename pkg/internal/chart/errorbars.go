@@ -113,6 +113,9 @@ func (rd *renderer) errorBars(g *Group, s *Series, x, y *dim, at func(j int) (fl
 		}
 		stats := seriesErrorStats(e, data)
 		for j := range rd.data(s.Values).Len() {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			cx, cy, ok := at(j)
 			if !ok {
 				continue

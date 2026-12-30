@@ -63,7 +63,7 @@ const (
 // alone.
 //
 // A three-dimensional chart with a view is drawn as a projection (see
-// [View3D]); trendline equations are not drawn.
+// [View3D]), without trendlines or error bars.
 func Render(ctx context.Context, fonts *text.Fonts, c *Chart, r typeset.Rect) []typeset.Fragment {
 	return render(ctx, fonts, c, r, nil)
 }
