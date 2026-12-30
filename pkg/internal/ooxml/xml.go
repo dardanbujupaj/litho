@@ -153,9 +153,8 @@ func attrOr(e *Element, local string) string {
 // with [ErrNoPart] for a missing part, office.ErrMalformed for XML that
 // does not parse or declares a document type, and limits.ErrInputTooLarge
 // past office.EntryRoom, [models.Limits.MaxConvertDepth] or the memory
-// budget. A later parse of a part [office.PaddedPart] reports, with the same
-// understood, returns the same tree, or the same error where the part is
-// malformed.
+// budget. A later parse with the same understood returns the same tree for a
+// part [office.PaddedPart] reports, and the same error for a malformed part.
 func (p *Package) ParseXML(ctx context.Context, name string, understood []string) (*Element, error) {
 	root, _, err := p.parseXML(ctx, name, understood)
 	return root, err
@@ -197,7 +196,10 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 	root, hold, err := parse(ctx, office.NewTokenReader(rc, limits.BudgetFrom(ctx)), understood, p.elements)
 	if err != nil {
 		err = fmt.Errorf("parsing %s: %w", warn.Shown(name), err)
-		if errors.Is(err, office.ErrMalformed) && office.PaddedPart(rc.n, nil) {
+		// Kept whatever the part's size: a caller that goes on without the
+		// part, such as the relationships of a sheet of hyperlinks, asks for
+		// it again each time. A cancellation says nothing about the part.
+		if errors.Is(err, office.ErrMalformed) && ctx.Err() == nil {
 			p.keep(key, nil, err)
 		}
 		return nil, office.TreeHold{}, err
