@@ -207,8 +207,11 @@ func decodeText(ctx context.Context, p textParams, src textSource) (*Bitmap, err
 func refineSymbol(ctx context.Context, p textParams, symbol *Bitmap, deltas [4]int64, dec *mq.Decoder, gr []mq.Context, b *budget) (*Bitmap, error) {
 	rdw, rdh, rdx, rdy := deltas[0], deltas[1], deltas[2], deltas[3]
 	w, h := int64(symbol.Width)+rdw, int64(symbol.Height)+rdh
-	if w < 0 || h < 0 || bitmapExceeds(w, h, b.byteCap()) {
+	if w < 0 || h < 0 {
 		return nil, fmt.Errorf("%w: refined symbol of %dx%d pixels", ErrMalformed, w, h)
+	}
+	if limit := b.byteCap(); bitmapExceeds(w, h, limit) {
+		return nil, fmt.Errorf("%w: refined symbol of %dx%d pixels exceeds %d bytes", ErrTooLarge, w, h, limit)
 	}
 	// Table 12 gives GRREFERENCEDX as RDWI/2 + RDXI. T.88 (2000) does not
 	// say how the halving rounds, and the two readings differ only for an odd

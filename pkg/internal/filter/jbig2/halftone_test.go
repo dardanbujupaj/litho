@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -95,7 +96,7 @@ func TestDecodeGrayScale_MMR(t *testing.T) {
 		for x := range 23 {
 			msb := planes[0].pixel(x, y)
 			lsb := msb ^ planes[1].pixel(x, y)
-			if want := uint16(msb<<1 | lsb); got[y*23+x] != want {
+			if want := uint32(msb<<1 | lsb); got[y*23+x] != want {
 				t.Fatalf("value at (%d,%d) = %d, want %d", x, y, got[y*23+x], want)
 			}
 		}
@@ -237,4 +238,57 @@ func differingPixels(a, b *Bitmap) int {
 		}
 	}
 	return n
+}
+
+// TestDecode_HalftonePastSixteenBits draws a halftone whose dictionary holds
+// more patterns than 16 bits index, which GRAYMAX, 32 bits (T.88, 7.4.4.1),
+// allows. The bitmap cap alone bounds them: a dictionary past it is refused
+// with the error a larger cap lifts.
+func TestDecode_HalftonePastSixteenBits(t *testing.T) {
+	t.Parallel()
+
+	patterns := make([]*Bitmap, 70_000)
+	for i := range patterns {
+		patterns[i] = &Bitmap{Width: 1, Height: 1, Stride: 1, Data: []byte{0}}
+	}
+	// A value cut to 16 bits would draw a white pattern in place of these.
+	for _, i := range []int{1<<16 + 1, len(patterns) - 1} {
+		patterns[i].Data[0] = 0x80
+	}
+	h := encHalftone{width: 4, height: 1, combineOp: combineOr, gridW: 4, gridH: 1, vectorX: 1 << 8}
+	page := append([]byte{0, 0, 0, 4, 0, 0, 0, 1}, make([]byte, 11)...)
+	stream := func(dict []byte) []byte {
+		return concat(segmentBytes(0, typePageInformation, 1, page), dict,
+			halftoneSegment(2, 1, h, []int{1<<16 + 1, 1, len(patterns) - 1, 0}, len(patterns), 1, 1))
+	}
+	dict := patternDictSegment(1, patterns, 0)
+	got, err := Decode(context.Background(), stream(dict), nil, DefaultMaxBitmapBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Data, []byte{0xA0}) {
+		t.Errorf("row %08b, want 10100000", got.Data)
+	}
+	if _, err := Decode(context.Background(), stream(dict), nil, 1<<20); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("under a cap of 1 MiB: %v, want %v", err, ErrTooLarge)
+	}
+	last := bytes.Clone(dict)
+	copy(last[bytes.Index(last, []byte{0, 1, 0x11, 0x6F}):], []byte{0xFF, 0xFF, 0xFF, 0xFF}) // GRAYMAX
+	if _, err := Decode(context.Background(), stream(last), nil, DefaultMaxBitmapBytes); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("4,294,967,296 patterns: %v, want %v", err, ErrTooLarge)
+	}
+}
+
+// TestRefineSymbol_Size tells a refined symbol no page can hold from one past
+// the bitmap cap, which a larger cap admits.
+func TestRefineSymbol_Size(t *testing.T) {
+	t.Parallel()
+
+	b := &budget{bytes: 100}
+	symbol := &Bitmap{Width: 8, Height: 1, Stride: 1, Data: []byte{0}}
+	for rdh, want := range map[int64]error{-2: ErrMalformed, 200: ErrTooLarge} {
+		if _, err := refineSymbol(context.Background(), textParams{}, symbol, [4]int64{0, rdh}, nil, nil, b); !errors.Is(err, want) {
+			t.Errorf("a symbol refined by %d rows: %v, want %v", rdh, err, want)
+		}
+	}
 }
