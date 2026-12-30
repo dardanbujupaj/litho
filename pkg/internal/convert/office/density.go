@@ -2,12 +2,6 @@ package office
 
 import "encoding/binary"
 
-// maxDensityScan bounds the bytes [Density] reads past a picture's
-// signature looking for its resolution: 64 KiB. Anti-DoS guard, not
-// spec-mandated: a PNG's pHYs comes before its image data and a JPEG's
-// JFIF segment first, both within a few hundred bytes of the start.
-const maxDensityScan = 64 << 10
-
 // The resolutions [Density] accepts, in pixels per inch: a stated
 // resolution outside them is a writer's mistake, and the picture takes
 // the default resolution.
@@ -23,9 +17,6 @@ const (
 // 2). LibreOffice sizes a picture by it; a picture without one takes 96
 // pixels per inch.
 func Density(data []byte) (float64, float64, bool) {
-	if len(data) > maxDensityScan {
-		data = data[:maxDensityScan]
-	}
 	ok := func(x, y float64) (float64, float64, bool) {
 		if x < minDensity || y < minDensity || x > maxDensity || y > maxDensity {
 			return 0, 0, false
@@ -37,13 +28,10 @@ func Density(data []byte) (float64, float64, bool) {
 		for i := 8; i+8 <= len(data); {
 			n := binary.BigEndian.Uint32(data[i:])
 			typ := string(data[i+4 : i+8])
-			if n > maxDensityScan {
+			if int64(n) > int64(len(data)-i-12) {
 				return 0, 0, false
 			}
-			end := i + 8 + int(n) // fits int: n is at most maxDensityScan, checked above
-			if end+4 > len(data) {
-				return 0, 0, false
-			}
+			end := i + 8 + int(n) // fits int: within data, checked above
 			switch typ {
 			case "pHYs":
 				if n != 9 || data[i+16] != 1 {
