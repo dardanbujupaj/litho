@@ -1,6 +1,9 @@
 package ast
 
-import "unsafe"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 // The sizes the memory a parsed value holds adds up: an interface slot, a
 // string's and a slice's header, the box of a reference, of a number and of a
@@ -25,17 +28,16 @@ const (
 )
 
 // The sizes [DictBytes] counts by: the map's header; the header and the one
-// group of slots that a map of at most smallDictEntries entries holds; the
-// bytes of each slot of a larger table, whose slots number a power of two the
-// entries fill at most to seven eighths; and the bytes an entry takes, on
-// average, once the map spreads over several tables of tableSlots slots.
+// group of slots that a map of at most smallDictEntries entries holds; and the
+// bytes of each slot of a larger map, whose slots number a power of two the
+// entries fill at most to seven eighths. Past 1024 slots the map spreads over
+// several tables, which fill and double at about the same count of entries,
+// since the hash spreads the entries evenly.
 const (
 	mapHeaderBytes   = 48
 	smallDictBytes   = 336
 	smallDictEntries = 8
 	mapSlotBytes     = 38
-	tableSlots       = 1024
-	spreadEntryBytes = 61
 )
 
 // LeafBytes returns what a value that holds no other value keeps beside the
@@ -47,8 +49,10 @@ const (
 // These sizes, [ArrayBytes] and [DictBytes] are the one definition of what a
 // parsed value holds: the parser charges each value it builds by them, and a
 // document's object cache counts what it keeps by them. They are what the Go
-// runtime allocates, measured against the live heap of parsed objects: within
-// a tenth of it for dictionaries, arrays and numbers, above it for strings.
+// runtime allocates, within a tenth of the live heap, but for a number, which
+// can take half of what is counted, and for a dictionary of about 896, 1792 or
+// any further doubling of entries: the tables of such a map double one after
+// the other, and it holds from 0.7 to 1.6 times what is counted.
 func LeafBytes(o PdfObject) int64 {
 	switch v := o.(type) {
 	case PdfInt:
@@ -82,14 +86,9 @@ func DictBytes(n int) int64 {
 		return mapHeaderBytes
 	case n <= smallDictEntries:
 		return smallDictBytes
-	case n <= tableSlots*7/8:
-		slots := 2 * smallDictEntries
-		for slots*7/8 < n {
-			slots *= 2
-		}
-		return mapHeaderBytes + int64(slots)*mapSlotBytes
 	}
-	return mapHeaderBytes + int64(n)*spreadEntryBytes
+	needed := (uint64(n)*8 + 6) / 7
+	return mapHeaderBytes + mapSlotBytes<<bits.Len64(needed-1)
 }
 
 // ValueBytes returns what the value o holds beside the slot that holds it:

@@ -729,9 +729,9 @@ const minObjectBytes = 16 << 20
 // flat array may hold 2,097,151 references (24 MB of syntax), or 190,110
 // dictionaries <</A 1>> (1.5 MB), and one string takes at most the bound as
 // written, two bytes a byte in hexadecimal. A stream's data is not charged: its
-// loader reads it when asked. An
-// object an object stream stores is charged the same way, so a small file
-// that inflates to a large object meets the same bound.
+// loader reads it when asked. An object an object stream stores is charged the
+// same way, so a small file that inflates to a large object meets the same
+// bound.
 //
 // Past it the object reads as a damaged one: resolving it fails with
 // ErrMalformedPDF. A page tree root past it leaves no page tree, and a call
@@ -766,7 +766,8 @@ const minObjectBytes = 16 << 20
 //     counted.
 //   - probe, pdf: the running charge reads 0.91 of the live heap for an
 //     array of references, 1.00 for dictionaries of one entry, 0.93 for
-//     reals and 0.85 for strings of 45 bytes.
+//     reals and 0.85 for strings of 45 bytes. [ast.LeafBytes] states how close
+//     the sizes come for each kind of value.
 func MaxObjectBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/objectShare, minObjectBytes)
 }
@@ -787,8 +788,8 @@ const objectCacheObjects = 4
 // What an object holds is what the parser charged for it, taken when it is
 // cached, and a stream's data at the length the file gives it, which its
 // loader keeps once read for as long as the stream is cached. The count stays
-// within a tenth of the live heap of parsed dictionaries, arrays and numbers,
-// and above it for strings and for the data of streams nothing reads.
+// as close to the live heap as [ast.LeafBytes] states, and above it for the data
+// of streams nothing reads.
 //
 // It moves with MaxStreamBytes, as the object bound does. Four times that
 // bound, so that every object that parses fits in the cache, a stream's data
