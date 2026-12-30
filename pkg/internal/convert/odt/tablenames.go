@@ -257,7 +257,6 @@ func (f *wfields) gather(el *odf.Element) {
 					}
 					if sets++; sets > maxVariableSets {
 						f.tooMany = true
-						return
 					}
 				}
 			}

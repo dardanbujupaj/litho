@@ -163,3 +163,17 @@ func TestTableFormula_VariableSetsChild(t *testing.T) {
 	runtime.ReadMemStats(&ms)
 	fmt.Printf("VARIABLE-SETS %d %g %g\n", r.st, took, float64(ms.HeapInuse)/(1<<20))
 }
+
+// TestTableFormula_SequenceAfterTheVariableCap keeps the names past
+// [maxVariableSets] known: a formula naming a sequence numbered there
+// keeps its stored value rather than read it as 0.
+func TestTableFormula_SequenceAfterTheVariableCap(t *testing.T) {
+	t.Parallel()
+	b := newTestBuilder(t, doc{body: `<text:p>` + strings.Repeat(`<text:variable-set text:name="v" office:value-type="float" office:value="1">1</text:variable-set>`, maxVariableSets+1) +
+		`<text:sequence text:name="Figure">1</text:sequence></text:p><table:table><table:table-row>` + fcell("ooow:Figure+1") + `</table:table-row></table:table>`})
+	b.body = odfBody(b)
+	tb := b.body.Child(odf.NSTable, "table")
+	if r := b.tableFormula(tb, tb.Child(odf.NSTable, "table-row").Child(odf.NSTable, "table-cell")); r.st != wRefused {
+		t.Errorf("result %+v", r)
+	}
+}
