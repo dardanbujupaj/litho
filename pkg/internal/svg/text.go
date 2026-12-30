@@ -57,7 +57,8 @@ type textCtx struct {
 // asks (10.15), positioned by the x, y, dx and dy lists of the elements
 // they sit in (10.5), shaped run by run with the text package, and
 // anchored chunk by chunk by text-anchor (10.9.1), or set along the path
-// of a textPath (SVG 2, 11.8). textLength and rotate are not drawn.
+// of a textPath (SVG 2, 11.8). textLength and rotate are not drawn, with a
+// warning.
 func (r *renderer) text(n *html.Node, st *style, s sink) {
 	if r.d.opts.Fonts == nil {
 		r.d.warn(warn.TextNotLaidOut, warn.Omitted, "text is not drawn: no fonts are available")
@@ -161,6 +162,7 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 	if depth > maxDepth {
 		return
 	}
+	r.unsupportedText(n)
 	pc := &posCtx{}
 	for i, k := range [4]string{"x", "y", "dx", "dy"} {
 		// A textPath has no positioning attributes (SVG 2, 11.8.1).
@@ -211,6 +213,18 @@ func (r *renderer) collectText(n *html.Node, st *style, chain []*posCtx, tc *tex
 				r.collectText(c, cs, chain, tc, preserve, depth+1, tp)
 			}
 		}
+	}
+}
+
+// unsupportedText warns of the attributes of the text content element n that
+// change its look and are not drawn: a textLength, and a rotate that turns
+// a character (SVG 1.1, 10.5).
+func (r *renderer) unsupportedText(n *html.Node) {
+	if l, ok := parseLength(attrOf(n, "textLength")); ok && l.v > 0 {
+		r.d.warn(warn.ContentUnsupported, warn.Approximated, "textLength is not applied: the text keeps the width its font gives it")
+	}
+	if strings.Trim(attrOf(n, "rotate"), "0., \t\r\n") != "" {
+		r.d.warn(warn.ContentUnsupported, warn.Approximated, "the rotate attribute of a text is not applied: its characters are drawn upright")
 	}
 }
 

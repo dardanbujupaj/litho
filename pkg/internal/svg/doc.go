@@ -116,9 +116,9 @@
 // read as transparent black. A mask that names no mask element is not applied.
 // A gradient spreadMethod of reflect or repeat is drawn as pad, and a
 // gradient text fill in the gradient's middle colour, each with a
-// warning. textLength, rotate, the method, spacing, side and path of
-// textPath, animation, scripting and external style sheets are not
-// supported, nor are the font shorthand, a clip-path of a basic shape,
+// warning, as a text with a textLength or a rotate is drawn without it. The
+// method, spacing, side and path of textPath, animation, scripting and
+// external style sheets are not supported, nor are the font shorthand, a clip-path of a basic shape,
 // letter-spacing, word-spacing, text-decoration, writing-mode and the
 // baseline properties, each with a warning. A width or height media feature
 // of a standalone drawing sees its natural size, whatever size it is drawn at.
