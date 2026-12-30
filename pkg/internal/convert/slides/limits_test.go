@@ -327,7 +327,7 @@ func TestBuilder_WarnsOfASimplerDrawing(t *testing.T) {
 			pic := &layout.Picture{Vector: func(context.Context, typeset.Rect) []typeset.Fragment {
 				return []typeset.Fragment{&typeset.Path{}}
 			}}
-			return b.pictureFill(pic, &Fill{Kind: FillPicture, Picture: pic, Stretched: func(typeset.Rect) bool { return past }}, box)
+			return b.pictureFill(pic, &Fill{Kind: FillPicture, Picture: pic, Stretched: func(typeset.Rect) (bool, bool) { return false, past }}, box)
 		}},
 		{"bevel", func(b *builder, past bool) []typeset.Fragment {
 			n := 1000

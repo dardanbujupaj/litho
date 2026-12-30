@@ -591,16 +591,16 @@ func tilesOver(area typeset.Rect, w, h float64) float64 {
 	return (area.Width/w + 2) * (area.Height/h + 2)
 }
 
-// stretched reports whether the picture of t draws its tiles over area larger
-// than the document sizes them ([shape.TileSize]), or, tiles without a size,
-// one copy over the whole area.
-func (t tiling) stretched(area typeset.Rect) bool {
+// stretched reports whether the picture of t draws one copy over the whole
+// area, its tiles having no size, or tiles larger than the document sizes them
+// ([shape.TileSize]).
+func (t tiling) stretched(area typeset.Rect) (stretched, larger bool) {
 	w, h := t.tile(area)
 	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
-		return true
+		return true, false
 	}
-	_, _, grown := shape.TileSize(area, w, h)
-	return grown
+	_, _, larger = shape.TileSize(area, w, h)
+	return false, larger
 }
 
 // picture returns a picture that, stretched over an area as the model

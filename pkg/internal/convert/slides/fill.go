@@ -139,8 +139,12 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 		b.warn(warn.PictureMissing, warn.Omitted, "a picture fill has no picture and paints nothing")
 		return nil
 	}
-	if f.Stretched != nil && f.Stretched(box) {
-		b.warn(warn.LimitReached, warn.Approximated, largerTilesMessage)
+	if f.Stretched != nil {
+		if stretched, larger := f.Stretched(box); stretched {
+			b.warn(warn.ContentUnsupported, warn.Approximated, stretchedTileMessage)
+		} else if larger {
+			b.warn(warn.LimitReached, warn.Approximated, largerTilesMessage)
+		}
 	}
 	if !f.Tile {
 		return b.picture(pic, box)
@@ -151,7 +155,7 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 	}
 	w, h := float64(pic.Width*rule.ScaleX), float64(pic.Height*rule.ScaleY)
 	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
-		b.warn(warn.ContentUnsupported, warn.Approximated, "a tiled picture fill whose tile has no size is stretched instead")
+		b.warn(warn.ContentUnsupported, warn.Approximated, stretchedTileMessage)
 		return b.picture(pic, box)
 	}
 	w, h, grown := shape.TileSize(box, w, h)
@@ -168,6 +172,9 @@ func (b *builder) pictureFill(pic *layout.Picture, f *Fill, box typeset.Rect) []
 // largerTilesMessage warns of a tiled picture fill drawn in larger tiles than
 // the document's.
 const largerTilesMessage = "a tiled picture fill needs too many copies and is drawn in larger tiles"
+
+// stretchedTileMessage warns of a tiled picture fill drawn as one picture.
+const stretchedTileMessage = "a tiled picture fill whose tile has no size is stretched instead"
 
 // tiling returns the path filling box with a tiling pattern of one cell
 // of w by h drawn by content, its first tile placed by rule's alignment

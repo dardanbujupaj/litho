@@ -292,8 +292,13 @@ func TestTiling_Pattern(t *testing.T) {
 		}
 	}
 	tiny := tiling{offset: 0.5, size: fillImageSize{w: 0.001, h: 0.001}}
-	if whole := (tiling{offset: 0.5, size: fillImageSize{w: 5, h: 4}}); !tiny.stretched(area) || whole.stretched(area) {
-		t.Errorf("stretched: %v and %v, want the tiny tiles alone", tiny.stretched(area), whole.stretched(area))
+	for _, tc := range []struct {
+		size              fillImageSize
+		stretched, larger bool
+	}{{tiny.size, false, true}, {fillImageSize{w: 5, h: 4}, false, false}, {fillImageSize{}, true, false}} {
+		if one, larger := (tiling{offset: 0.5, size: tc.size}).stretched(area); one != tc.stretched || larger != tc.larger {
+			t.Errorf("tiles of %+v: stretched %v, larger %v, want %v and %v", tc.size, one, larger, tc.stretched, tc.larger)
+		}
 	}
 	frags := tiny.picture(src).Vector(t.Context(), area)
 	if p, ok := frags[0].(*typeset.Path); !ok || p.Fill.Tiling == nil || p.Fill.Tiling.Width != 1.024 || p.Fill.Tiling.Height != 2.048 {
