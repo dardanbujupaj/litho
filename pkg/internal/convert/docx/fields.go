@@ -425,6 +425,9 @@ func fieldNumber(n int, format string, words []string) string {
 // Part 1, 17.16.4.3 \* Caps, FirstCap, Lower, Upper), the last one
 // winning.
 func fieldCase(s string, words []string) string {
+	if s == "" {
+		return ""
+	}
 	for i := len(words) - 2; i >= 1; i-- {
 		if words[i] != `\*` {
 			continue

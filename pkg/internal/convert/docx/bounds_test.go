@@ -47,3 +47,14 @@ func TestFields_HidingNested(t *testing.T) {
 		t.Errorf("text %q, want abc", got)
 	}
 }
+
+// TestFieldCase_Empty leaves the empty result of a field empty whatever its
+// case switch.
+func TestFieldCase_Empty(t *testing.T) {
+	t.Parallel()
+	for _, sw := range []string{"FirstCap", "Caps", "Upper", "Lower"} {
+		if got := fieldCase("", []string{"STYLEREF", `\*`, sw}); got != "" {
+			t.Errorf("%s of an empty result: %q", sw, got)
+		}
+	}
+}
