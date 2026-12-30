@@ -64,8 +64,10 @@ type pages struct {
 	// document they lead to.
 	hfLinks []typeset.Link
 	anchors map[string]typeset.Dest
-	// bands holds the headers and footers measured.
-	bands map[bandKey]band
+	// bands holds the headers and footers measured, and shared the margins
+	// laid out that the pages after may show again ([pages.keepMargins]).
+	bands  map[bandKey]band
+	shared map[marginsKey]*laidMargins
 	// starts is where the sections start, nil until a page asks for its
 	// number and again once the sections are placed ([pages.sectionStarts]).
 	starts *sectionStarts
@@ -598,7 +600,7 @@ func (p *pages) place(anchors map[string]typeset.Dest) {
 	if p.d.refs != nil {
 		p.d.refs.setAnchors(anchors)
 	}
-	p.starts = nil
+	p.starts, p.shared = nil, nil
 	for _, s := range p.secs {
 		if d, ok := anchors[s.id]; ok {
 			s.start = d.Page
@@ -636,6 +638,24 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		pb.Height = info.Height
 	}
 	areaW := max(pb.Width-pb.Margin[css.Left]-pb.Margin[css.Right], minPageArea)
+	headH, footH := s.headerH[kind], foot.footerH[footKind]
+	if g, ok := p.grown[info.Index]; ok {
+		headH, footH = max(headH, g[0]), max(footH, g[1])
+	}
+	key := marginsKey{
+		head: s.geometry(), foot: foot.geometry(), headPart: s.headers[kind], footPart: foot.footers[footKind],
+		width: pb.Width, height: pb.Height, left: pb.Margin[css.Left], textWidth: areaW, headH: headH, footH: footH,
+	}
+	measured := [2]float64{s.headerH[kind], foot.footerH[footKind]}
+	numbers := p.lineNumberNodes(info.Index)
+	if m := p.shared[key]; m != nil && len(numbers) == 0 {
+		p.noteGrown(info.Index, m.heights, measured)
+		p.noteOwner(info, s)
+		p.hfLinks = pageLinks(m.links)
+		return m.content
+	}
+	// paged is set once a field of the header or the footer reads the page.
+	paged := false
 	root := &layout.Node{Kind: layout.Element, Style: p.d.blockStyle()}
 	place := func(s *section, part string, y float64, fromBottom bool, h float64) {
 		if part == "" {
@@ -643,6 +663,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		}
 		v := &fieldValues{page: number, pages: total, sectionPages: sectionPages, format: pageFormat(s.pageFormat), sheet: info.Index + 1}
 		n, anchors := p.content(s, part, v)
+		paged = paged || v.read
 		if p.d.refs != nil {
 			n.ID = "\x00head"
 			if fromBottom {
@@ -671,13 +692,9 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		}
 		root.Children = append(root.Children, n)
 	}
-	headH, footH := s.headerH[kind], foot.footerH[footKind]
-	if g, ok := p.grown[info.Index]; ok {
-		headH, footH = max(headH, g[0]), max(footH, g[1])
-	}
 	place(s, s.headers[kind], s.headerAt(headH), false, headH)
 	place(foot, foot.footers[footKind], foot.footerAt(footH), true, footH)
-	root.Children = append(root.Children, p.lineNumberNodes(info.Index)...)
+	root.Children = append(root.Children, numbers...)
 	if len(root.Children) == 0 {
 		return nil
 	}
@@ -695,13 +712,18 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		p.d.stop(err)
 		return nil
 	}
-	if p.d.refs != nil {
-		p.noteGrown(info.Index, res, [2]float64{s.headerH[kind], foot.footerH[footKind]})
+	m := &laidMargins{content: artifacts(res.Pages[0].Content), links: res.Pages[0].Links}
+	for side, id := range [2]string{"\x00head", "\x00foot"} {
+		m.heights[side] = res.Extents[id].Height
 	}
+	if !paged && len(numbers) == 0 && p.d.comments == nil {
+		p.keepMargins(key, m)
+	}
+	p.noteGrown(info.Index, m.heights, measured)
 	p.noteOwner(info, s)
 	p.hfComments = res.Pages[0].Comments
-	p.hfLinks = layout.ArtifactLinks(res.Pages[0])
-	return artifacts(res.Pages[0].Content)
+	p.hfLinks = pageLinks(m.links)
+	return m.content
 }
 
 // marginLinks is the layout's MarginLinks: the links of the header and
@@ -726,17 +748,17 @@ func (p *pages) marginComments(layout.PageInfo) []typeset.CommentMark {
 	return out
 }
 
-// noteGrown records the heights of the header and footer of page index
-// laid out in res where they pass measured, the heights they were
-// measured at: their running heads (STYLEREF) show another heading than
+// noteGrown records heights, those the header and footer of page index were
+// laid out at, where they pass measured, the heights they were measured at:
+// their running heads (STYLEREF) show another heading than
 // the one measured. Word grows the page's margin to hold its header and
 // footer (17.10.1), as [pages.sectionBox] does for the measured ones.
-func (p *pages) noteGrown(index int, res *layout.Result, measured [2]float64) {
+func (p *pages) noteGrown(index int, heights, measured [2]float64) {
 	var g [2]float64
 	grew := false
-	for side, id := range [2]string{"\x00head", "\x00foot"} {
-		if r, ok := res.Extents[id]; ok && r.Height > measured[side]+heightSlack {
-			g[side], grew = r.Height, true
+	for side, h := range heights {
+		if h > measured[side]+heightSlack {
+			g[side], grew = h, true
 		}
 	}
 	if !grew {

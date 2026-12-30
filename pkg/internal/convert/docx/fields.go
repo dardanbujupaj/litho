@@ -342,8 +342,10 @@ func (d *document) computeField(s *story, instr, lang string, locked bool) (stri
 		return "", false
 	}
 	v := s.fields
+	name := strings.ToUpper(words[0])
+	v.read = v.read || slices.Contains([]string{"STYLEREF", "PAGE", "NUMPAGES", "SECTIONPAGES"}, name)
 	n, format := v.page, v.format
-	switch strings.ToUpper(words[0]) {
+	switch name {
 	case "STYLEREF":
 		ref, ok := parseStyleRef(instr)
 		if !ok || d.refs == nil || v.sheet == 0 {

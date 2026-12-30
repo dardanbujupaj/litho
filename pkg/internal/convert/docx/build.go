@@ -62,6 +62,8 @@ type story struct {
 type fieldValues struct {
 	page, pages, sheet, sectionPages int
 	format                           string
+	// read is set once a field shows one of them.
+	read bool
 }
 
 // cond is what a table style's conditional formatting adds to the

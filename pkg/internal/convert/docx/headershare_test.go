@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/models"
@@ -18,6 +19,46 @@ import (
 func headed(n int) string {
 	return strings.Repeat(`<w:p><w:r><w:t>x</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>`, n-1) + `<w:p><w:r><w:t>x</w:t></w:r></w:p>` +
 		`<w:sectPr><w:headerReference w:type="default" r:id="rIdheader1"/><w:footerReference w:type="default" r:id="rIdfooter1"/></w:sectPr>`
+}
+
+// TestMargins_Shared lays out once the header and the footer that read
+// nothing of the page, gives each page links of its own, and lays out anew
+// those that show its number.
+func TestMargins_Shared(t *testing.T) {
+	t.Parallel()
+	const link = `<w:p><w:hyperlink r:id="rIdlink"><w:r><w:t>Site</w:t></w:r></w:hyperlink></w:p>`
+	for name, tc := range map[string]struct {
+		footer string
+		shared bool
+	}{
+		"text":   {`<w:p><w:r><w:t>Static</w:t></w:r></w:p>`, true},
+		"number": {`<w:p><w:fldSimple w:instr="PAGE"><w:r><w:t>9</w:t></w:r></w:fldSimple></w:p>`, false},
+		"text box": {`<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:90pt;height:40pt"><v:textbox><w:txbxContent>` +
+			`<w:p><w:fldSimple w:instr="NUMPAGES"><w:r><w:t>9</w:t></w:r></w:fldSimple></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>`, false},
+	} {
+		b := build(t, headed(3), map[string]string{
+			"word/header1.xml": `<w:hdr ` + nsDecl + ` >` + link + `</w:hdr>`,
+			"word/footer1.xml": `<w:ftr ` + nsDecl + `>` + tc.footer + `</w:ftr>`,
+			"word/_rels/header1.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+				`<Relationship Id="rIdlink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>`,
+		})
+		b.d.releaseTree()
+		p := b.d.newPages(b.secs)
+		info := func(i int) layout.PageInfo { return layout.PageInfo{Index: i, Name: b.secs[0].name} }
+		first := p.margins(info(0), 3)
+		firstLinks := p.marginLinks(info(0))
+		second := p.margins(info(1), 3)
+		secondLinks := p.marginLinks(info(1))
+		if len(first) == 0 || len(second) != len(first) || len(firstLinks) != 1 || len(secondLinks) != 1 {
+			t.Fatalf("%s: %d and %d fragments, %d and %d links", name, len(first), len(second), len(firstLinks), len(secondLinks))
+		}
+		if shared := first[0] == second[0]; shared != tc.shared {
+			t.Errorf("%s: margins shared %v, want %v", name, shared, tc.shared)
+		}
+		if a, b := firstLinks[0].Parent, secondLinks[0].Parent; a == nil || a == b {
+			t.Errorf("%s: the links of two pages share the element %v", name, a)
+		}
+	}
 }
 
 // TestMargins_NumberedHeader numbers the list of a header from its first item
