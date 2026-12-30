@@ -273,6 +273,12 @@ type docWriter struct {
 //     of its pages at the peak, 2.3 KB a page.
 const pageCost = 2 << 10
 
+// linkCost is what one link of a page written costs the conversion's memory
+// budget until the file is written: its [pendingLink], then its annotation's
+// dictionary, rectangle, border and action. Its address and description, in
+// ASCII, are the model's own strings.
+const linkCost = 1280
+
 // pendingLink is a link of a page written whose annotation is finished at
 // the end: its destination's page and element are resolved then.
 type pendingLink struct {
@@ -456,7 +462,12 @@ func (w *docWriter) finish(ctx context.Context, tail *Document, producer string,
 			delete(pc.dict, "StructParent")
 		}
 	}
-	for _, pl := range w.links {
+	for i, pl := range w.links {
+		if i%ctxCheckInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("writing links: %w", err)
+			}
+		}
 		w.alloc.AllocAt(pl.ref.ObjectNum, w.linkDict(pl, n, dest))
 	}
 
@@ -698,6 +709,10 @@ func (w *docWriter) page(ctx context.Context, page *Page, links []Link) error {
 		return fmt.Errorf("writing page %d: %w", i+1, err)
 	}
 	w.charged += pageCost
+	if err := w.mem.ChargeUnits(int64(len(links)), linkCost, "the links of the pages written"); err != nil {
+		return fmt.Errorf("writing page %d: %w", i+1, err)
+	}
+	w.charged += int64(len(links)) * linkCost
 	if w.st != nil {
 		w.st.addPage()
 	}

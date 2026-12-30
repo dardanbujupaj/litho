@@ -43,6 +43,9 @@ func textString(s string) ast.PdfString {
 // 32000-1, 12.6.4.7, Table 206), percent-encoding every byte outside
 // printable ASCII as RFC 3986 does for a URI's octets.
 func uriString(uri string) ast.PdfString {
+	if !strings.ContainsFunc(uri, func(r rune) bool { return r <= 0x20 || r >= 0x7F }) {
+		return ast.PdfString(uri)
+	}
 	var b strings.Builder
 	for i := 0; i < len(uri); i++ {
 		c := uri[i]
