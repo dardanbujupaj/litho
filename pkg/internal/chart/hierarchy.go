@@ -223,6 +223,9 @@ func (rd *renderer) treemap(g *Group, s *Series, tops []*node, plot typeset.Rect
 			return
 		}
 		squarify(largestFirst(ns), r, func(n *node, cell typeset.Rect) {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			if len(n.children) > 0 {
 				in := cell
 				if s.Hierarchy != nil && s.Hierarchy.Banner {
@@ -259,6 +262,9 @@ func (rd *renderer) treemap(g *Group, s *Series, tops []*node, plot typeset.Rect
 	}
 	lay(tops, plot)
 	for _, l := range labels {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		l()
 	}
 }
@@ -324,8 +330,8 @@ func aspectWorst(sum, lo, hi, side float64) float64 {
 // hole and each level a ring of equal width, the top-level parents
 // innermost; at each level the nodes run clockwise from twelve o'clock,
 // the largest first, each over the angle its value takes of its
-// parent's. Leaves are filled and labelled at their middle, along the
-// radius, turned to read from the left.
+// parent's. Every sector is filled; leaves are labelled at their middle,
+// along the radius, turned to read from the left.
 //
 // # Corpus evidence
 //
@@ -355,6 +361,9 @@ func (rd *renderer) sunburst(g *Group, s *Series, tops []*node, depth int, plot 
 		r0 := float64(float64(level+1) * ring)
 		at := a0
 		for _, n := range largestFirst(ns) {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			sweep := float64(span*n.value) / total
 			fill := rd.hierarchyFill(s, n.top, len(tops))
 			// Angles run counter-clockwise from three o'clock, so a
@@ -383,6 +392,9 @@ func (rd *renderer) sunburst(g *Group, s *Series, tops []*node, depth int, plot 
 	}
 	lay(tops, 0, 0, 360, total)
 	for _, l := range labels {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		l()
 	}
 }

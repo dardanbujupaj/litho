@@ -200,9 +200,6 @@ func (rd *renderer) boxes(g *Group, x, y *dim) []func() {
 	catW := x.length() / float64(max(x.n, 1))
 	w := catW / float64((1+gap)*(float64(k)+float64(float64(k-1)*boxGapShare)))
 	for i, s := range g.Series {
-		if rd.ctx.Err() != nil {
-			return labels
-		}
 		b := s.Box
 		if b == nil {
 			b = &Box{}
@@ -212,6 +209,9 @@ func (rd *renderer) boxes(g *Group, x, y *dim) []func() {
 		offset := float64(float64(i)*float64(w*(1+boxGapShare))) - float64(span/2) + half
 		var means []typeset.Point
 		for j, v := range s.samples {
+			if rd.ctx.Err() != nil {
+				return labels
+			}
 			if j >= x.n || len(v) == 0 {
 				continue
 			}
@@ -306,6 +306,9 @@ func (rd *renderer) boxLabels(g *Group, s *Series, j int, lb Labels, b *Box, st 
 	return func() {
 		right := rd.page.X + rd.page.Width - boxLabelInset
 		label := func(v, edge float64) {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			bl := rd.measure(rd.labelText(g, s, j, v, lb, math.NaN()), lb.Style, 0)
 			if bl == nil {
 				return

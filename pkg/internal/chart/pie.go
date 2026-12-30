@@ -90,7 +90,8 @@ type pieLabel struct {
 }
 
 // pies draws a pie or doughnut group into plot: the sectors of the first
-// series, or a ring per series, clockwise from the first slice angle.
+// series, or a ring per series, from the first slice angle, clockwise
+// unless [Group.CounterClockwise].
 func (rd *renderer) pies(plot typeset.Rect) {
 	g := rd.c.Groups[0]
 	if len(g.Series) == 0 {
@@ -123,6 +124,9 @@ func (rd *renderer) pies(plot typeset.Rect) {
 	maxW, maxH := 0.0, 0.0
 	for _, s := range series {
 		for j := range rd.data(s.Values).Len() {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			if lb := rd.labelsAt(g, s, j); rd.labelOutside(lb) {
 				if b := rd.measure(rd.labelText(g, s, j, 0, lb, 0), lb.Style, 0); b != nil {
 					w, h := b.rotated()
@@ -226,6 +230,9 @@ func (rd *renderer) pies(plot typeset.Rect) {
 		r1 := r0 + ringW
 		a := start
 		for j := range n {
+			if rd.ctx.Err() != nil {
+				return
+			}
 			v, ok := vals.number(j)
 			if !ok || (v == 0 && !rd.officeZeroLabel(g, t)) {
 				continue
@@ -320,6 +327,9 @@ func (rd *renderer) pies(plot typeset.Rect) {
 	rd.out = append(rd.out, tops...)
 	var out []pieLabel
 	for _, l := range labels {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		if (rd.powerPointOutside(l) || rd.officeOutside(l)) && l.lb.Layout == nil {
 			out = append(out, l)
 			continue
@@ -370,6 +380,9 @@ func (rd *renderer) pieSlices(s *Series, start, dir float64) []pieSlice {
 func (rd *renderer) cameraSlices(g *Group, s *Series, t *pie3D, cut []pieSlice, dir float64) {
 	n := len(cut)
 	for _, i := range t.farFirst(cut) {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		c := cut[i]
 		lo, hi := false, false
 		if n > 1 {
@@ -386,6 +399,9 @@ func (rd *renderer) cameraSlices(g *Group, s *Series, t *pie3D, cut []pieSlice, 
 		}
 	}
 	for _, c := range cut {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		rd.pieSector(t.topOps(c), rd.fillOf(g, s, c.j), rd.borderOf(g, s, c.j))
 	}
 }
@@ -689,9 +705,6 @@ func (rd *renderer) pieOutside(g *Group) bool {
 	return false
 }
 
-// labelOutside reports a pie's label lb that takes room outside the pie:
-// one placed outside its end, or at best fit in a presentation
-// (powerPointBestFit).
 // powerPointBestFitPie reports a flat pie of a presentation whose labels
 // that may stand outside are all at best fit (powerPointBestFit), none
 // asked outside its end.
@@ -737,6 +750,9 @@ func (rd *renderer) powerPointBestFitPie(g *Group) bool {
 //     outside labels leave gave 403.4 pt.
 const officeLabelledShare = 0.86
 
+// labelOutside reports a pie's label lb that takes room outside the pie:
+// one placed outside its end, or at best fit in a presentation
+// (powerPointBestFit).
 func (rd *renderer) labelOutside(lb Labels) bool {
 	return lb.Any() && (lb.Placement == LabelOutsideEnd || rd.powerPointBestFit(lb))
 }
@@ -762,9 +778,10 @@ func (rd *renderer) powerPointBestFit(lb Labels) bool {
 }
 
 // placePieLabel draws a sector's label: inside the sector, at the middle
-// of its radius, when it fits or is asked there; else outside the edge
-// with a leader line. A label the file places (officeLabelPlace) is
-// placed from where Office sets it, outside when officeOutside says so.
+// of its radius, when it fits or is asked there; else outside the edge. A
+// label the file places (officeLabelPlace) is placed from where Office sets
+// it, outside when officeOutside says so, with a leader line when it asks
+// for one.
 //
 // # Corpus evidence
 //
@@ -1284,6 +1301,9 @@ func (rd *renderer) radar(avail typeset.Rect) {
 	maxW, maxH := 0.0, 0.0
 	var names []*block
 	for _, n := range x.names {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		b := rd.measure(n, st, avail.Width*0.3)
 		names = append(names, b)
 		if b != nil && x.labelled() {
@@ -1332,6 +1352,9 @@ func (rd *renderer) radar(avail typeset.Rect) {
 	}
 	sv := rd.stack(g)
 	for i, s := range g.Series {
+		if rd.ctx.Err() != nil {
+			return
+		}
 		var pts []typeset.Point
 		var idx []int
 		for j := 0; j < sv.n && j < x.n; j++ {

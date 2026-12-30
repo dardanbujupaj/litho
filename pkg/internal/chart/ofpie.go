@@ -30,8 +30,15 @@ const (
 	ofPiePieGap = 0.5
 )
 
-// ofPieSecond reports which of the n points of s the group's [OfPie]
-// sends to the second plot, nil when it sends none or all.
+// minSecondSize and maxSecondSize bound the second plot, in percent of the
+// pie's size: the range of ECMA-376's secondPieSize.
+const (
+	minSecondSize = 5
+	maxSecondSize = 200
+)
+
+// ofPieSecond reports which of the n points of vals the split o sends to
+// the second plot, nil when it sends none or all.
 func (rd *renderer) ofPieSecond(o *OfPie, vals Data, n int) []bool {
 	second := make([]bool, n)
 	total := 0.0
@@ -113,7 +120,7 @@ func (rd *renderer) ofPie(g *Group, plot, square typeset.Rect) bool {
 	if !(total > 0) || !(other > 0) {
 		return false
 	}
-	size := math.Max(5, math.Min(o.SecondSize, 200)) / 100
+	size := math.Max(minSecondSize, math.Min(o.SecondSize, maxSecondSize)) / 100
 	gap, width := ofPiePieGap, float64(1+ofPiePieGap)+size
 	if o.Bar {
 		gap, width = ofPieBarGap, float64(1+ofPieBarGap)+float64(size/2)
@@ -158,6 +165,9 @@ func (rd *renderer) ofPie(g *Group, plot, square typeset.Rect) bool {
 	label(n, other, cx, cy, r, from, to)
 	a := to
 	for j := range n {
+		if rd.ctx.Err() != nil {
+			return true
+		}
 		v, ok := vals.number(j)
 		if !ok || v == 0 || second[j] {
 			continue
@@ -174,6 +184,9 @@ func (rd *renderer) ofPie(g *Group, plot, square typeset.Rect) bool {
 		w := float64(h / 2)
 		y := cy - float64(h/2)
 		for j := range n {
+			if rd.ctx.Err() != nil {
+				return true
+			}
 			v, ok := vals.number(j)
 			if !ok || v == 0 || !second[j] {
 				continue
@@ -201,6 +214,9 @@ func (rd *renderer) ofPie(g *Group, plot, square typeset.Rect) bool {
 		cx2 := x0 + r2
 		a := to
 		for j := range n {
+			if rd.ctx.Err() != nil {
+				return true
+			}
 			v, ok := vals.number(j)
 			if !ok || v == 0 || !second[j] {
 				continue
