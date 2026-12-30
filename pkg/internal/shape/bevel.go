@@ -187,19 +187,6 @@ func (s *Scene) Covers(r Rim) bool {
 // coordinates: the front's fill and line are clipped to it, since the
 // outline itself lies in the face's plane past the bands that slope down
 // from it. nil for a front seen square on.
-//
-// # Corpus evidence
-//
-//   - probe, pptx: 5B9BD5 rectangles with a circle bevel of 6 by 6 points
-//     and lines of 0.75, 2 and 4.5 points in 1F3864 print the line's
-//     colour shaded by the slope from its outer edge inward (213B68 to
-//     5E79A8 across the 4.5-point line) and the face 4.8 to 6 points in
-//     from the line's outer edge; an unfilled rectangle's 4.5-point line
-//     under the default bevel prints lit, lighter on its top and left.
-//   - probe, pptx: rectangles with a 12-point circle bevel and a 40-point
-//     extrusion under isometricRightUp, perspectiveRelaxed and
-//     obliqueTopLeft print no part of the front past the bands' outer
-//     edge.
 func (s *Scene) BevelRim(paths []Path, box typeset.Rect, rot float64, flipH, flipV bool, c typeset.Color, r Rim) ([]typeset.Fragment, []typeset.PathOp) {
 	bands, edge, face, turned := s.bevelBands(paths, box, rot, flipH, flipV, c, r, false)
 	if len(bands) == 0 {
@@ -277,6 +264,19 @@ func (s *Scene) GlyphBevel(paths []Path, box typeset.Rect, rot float64, c typese
 // point of the outline is inset no further than halfway to the outline
 // across from it ([insetLimits]), so that a stroke narrower than twice
 // the bevel meets itself in its middle instead of crossing over.
+//
+// # Corpus evidence
+//
+//   - probe, pptx: 5B9BD5 rectangles with a circle bevel of 6 by 6 points
+//     and lines of 0.75, 2 and 4.5 points in 1F3864 print the line's
+//     colour shaded by the slope from its outer edge inward (213B68 to
+//     5E79A8 across the 4.5-point line) and the face 4.8 to 6 points in
+//     from the line's outer edge; an unfilled rectangle's 4.5-point line
+//     under the default bevel prints lit, lighter on its top and left.
+//   - probe, pptx: rectangles with a 12-point circle bevel and a 40-point
+//     extrusion under isometricRightUp, perspectiveRelaxed and
+//     obliqueTopLeft print no part of the front past the bands' outer
+//     edge.
 func (s *Scene) bevelBands(paths []Path, box typeset.Rect, rot float64, flipH, flipV bool, c typeset.Color, r Rim, glyphs bool) (bands []typeset.Fragment, clip, faceOps []typeset.PathOp, turned bool) {
 	b := s.Top
 	if !s.Drawn() || s.Wireframe() || b == nil || !numeric.PositiveFinite(b.Width) || !numeric.Finite(b.Height) || b.Height < 0 {

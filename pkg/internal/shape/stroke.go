@@ -412,7 +412,9 @@ func StrokeOutline(mem *limits.Budget, ops []typeset.PathOp, l Line) []typeset.P
 		return stroke.Outline(mem, p, st, geom.Identity, tolerance)
 	})
 	if err != nil {
-		// A refusal stops the conversion, which reports it.
+		// A refusal stops the conversion, which reports it. An outline that
+		// cannot be built, as one of points that are not finite, paints
+		// nothing.
 		return nil
 	}
 	return res

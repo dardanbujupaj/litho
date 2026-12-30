@@ -23,8 +23,8 @@ type FrameEdge struct {
 //
 // widths are the widths of the whole frame's sides. A run that ends at a
 // corner is cut there along the diagonal the widths of the two sides set
-// (CSS Backgrounds 3, 4.4), and takes the whole corner when the side after
-// it has no width.
+// (CSS Backgrounds 3, 4.4), and takes the whole corner when the corner's
+// other side has no width.
 func Frame(outer, inner FrameEdge, widths [4]float64, on [4]bool) []typeset.PathOp {
 	first := -1
 	for s := range 4 {

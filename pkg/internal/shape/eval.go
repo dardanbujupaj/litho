@@ -461,7 +461,7 @@ func (pb *pathBuilder) arcRect(a func(int) float64, move, clockwise bool) {
 	pb.ellipse(cx, cy, rx, ry, t0, dt)
 }
 
-// Check evaluates g's guides in a unit box and returns nil when every
+// Check evaluates g's guides in a square box and returns nil when every
 // one resolves, else an error wrapping [ErrUnresolved] that names the
 // problem, for the caller's warnings. A preset of the table always
 // resolves; an unknown preset is not an error, Paths draws its box.

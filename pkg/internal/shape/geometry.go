@@ -14,15 +14,15 @@ import (
 type Geometry struct {
 	// Preset is the DrawingML preset name (ECMA-376 Part 1, 20.1.10.56
 	// ST_ShapeType: "rect", "roundRect", "ellipse", "triangle",
-	// "rightArrow", ...), or, for an OpenDocument shape, the draw:type the
-	// engine maps onto one ("round-rectangle" to "roundRect"). "" with a
+	// "rightArrow", ...). A reader of OpenDocument maps the draw:type onto
+	// one ("round-rectangle" to "roundRect") and keeps a type it cannot
+	// map, which draws a rectangle, as every unknown name does. "" with a
 	// nil Custom draws a rectangle.
 	Preset string
 	// Adjust are the adjustment values the file sets, by the preset's
 	// guide name ("adj", "adj1", "adj2"), in the preset's units: a
 	// DrawingML value is 1/100,000 of the shorter side for most presets
-	// and 1/60,000 of a degree for angles (20.1.9.5 gd); an OpenDocument
-	// draw:modifiers value is read in the same scale by the engine.
+	// and 1/60,000 of a degree for angles (20.1.9.5 gd).
 	Adjust []Adjust
 	// Custom, when not nil, is a custom geometry, which overrides Preset.
 	Custom *Custom
@@ -47,8 +47,8 @@ type Adjust struct {
 //
 // Guides are evaluated in order over the adjustments, then the guides: an
 // [ArgGuide] operand's Ref indexes Adjust followed by Guides. A guide may
-// name a later one; a reference cycle, a chain deeper than [MaxGuideDepth]
-// or an index out of range evaluates to 0, and [Check] reports it.
+// name a later one; a reference cycle or an index out of range evaluates
+// to 0, and [Check] reports it.
 type Custom struct {
 	// Adjust are the adjustment guides with their defaults (20.1.9.5
 	// avLst; ODF draw:modifiers), which a [Geometry]'s Adjust overrides by
@@ -77,7 +77,7 @@ type Custom struct {
 	OpenUnfilled bool
 	// Unresolved lists the names the reader could not resolve, which it
 	// replaced with 0 (20.1.9.11: a guide names an earlier guide, an
-	// adjustment or a built-in).
+	// adjustment or a built-in). A reader records the first ones alone.
 	Unresolved []string
 }
 
