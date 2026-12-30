@@ -107,7 +107,8 @@ func ReadSettings(mathPr *ooxml.Element) Settings {
 	return s
 }
 
-// maxMargin caps the side margins of math paragraphs at 1584 points, 22
-// inches, the widest page Word makes. Anti-DoS guard, not spec-mandated:
-// a wider margin leaves an equation no room on any page.
+// maxMargin caps the side margins of math paragraphs, and the exact row
+// spacing of equation arrays and matrices, at 1584 points, 22 inches, the
+// widest page Word makes. Anti-DoS guard, not spec-mandated: a wider margin
+// leaves an equation no room on any page.
 const maxMargin = 1584

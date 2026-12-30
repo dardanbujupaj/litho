@@ -79,13 +79,13 @@ const (
 const checkEvery = 256
 
 // Read reads zone, an m:oMath or m:oMathPara (ECMA-376 Part 1, 22.1.2.77
-// and 22.1.2.78), nil when it holds nothing to draw. A math paragraph is
-// a display equation: its m:oMath children are set on one line, as Word
-// merges adjacent ones (MS-OI29500, 2.1.1689, a), unless a line break
-// in a run between them starts a new line. What it reads is charged to ctx's
-// memory budget until [Equation.Release]; it fails with an error wrapping
-// [limits.ErrInputTooLarge] once the budget is spent, and with ctx's error when
-// ctx ends first.
+// and 22.1.2.78), into an [Equation], nil when zone holds nothing to draw.
+// A math paragraph is a display equation: its m:oMath children are set on
+// one line, as Word merges adjacent ones (MS-OI29500, 2.1.1689, a), unless a
+// line break in a run between them starts a new line. What it reads is charged
+// to ctx's memory budget until [Equation.Release]; it fails with an error
+// wrapping [limits.ErrInputTooLarge] once the budget is spent, and with ctx's
+// error when ctx ends first.
 func Read(ctx context.Context, zone *ooxml.Element, opts Options) (*Equation, error) {
 	b := &reader{opts: opts, ctx: ctx, mem: limits.BudgetFrom(ctx)}
 	q := &Equation{font: opts.Settings.Font, justify: opts.Settings.Justify}
@@ -232,7 +232,7 @@ func (q *Equation) Style() formula.Style {
 //
 // # Corpus evidence
 //
-//   - litho/docx: equations-basic boxes E = mc² at 11 pt in Cambria Math;
+//   - litho/docx equations-basic: boxes E = mc² at 11 pt in Cambria Math;
 //     Word's PDF draws the four lines 0.75 pt thick, the fraction bar of
 //     the same document's quadratic formula as thick, the left line's
 //     inner edge 1.76 pt before E's origin, the top line's 1.39 pt above
@@ -941,6 +941,11 @@ func (b *reader) matrix(o, pr *ooxml.Element, depth int) *formula.Element {
 // 22.1.2.94) set its letters and digits in their mathematical
 // alphanumeric forms; a size or colour other than the equation's is
 // stated on each token. With seg, an alignment mark splits the row.
+//
+// # Corpus evidence
+//
+//   - litho/docx equations-basic: the run "bold-italic" prints U+2212
+//     between its words.
 func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*formula.Element)) {
 	if !b.admit(depth) {
 		return
@@ -1029,11 +1034,6 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 			if c == '-' {
 				// Word sets a hyphen-minus in an equation as a minus
 				// sign.
-				//
-				// # Corpus evidence
-				//
-				//   - litho/docx equations-basic: the run "bold-italic"
-				//     prints U+2212 between its words.
 				text = "−" + string(rs[i+1:j])
 			}
 			// A character of a run stays at its size: only the

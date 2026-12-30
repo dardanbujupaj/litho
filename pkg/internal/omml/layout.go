@@ -176,8 +176,8 @@ type alignment struct {
 	rows [][][]*formula.Element
 	// cells are the rows' elements, whose children the padding fills.
 	cells []*formula.Element
-	// justify places a row without alignment marks: Center leaves the
-	// rows as they are when none has a mark.
+	// justify places the rows when none has an alignment mark: Center
+	// leaves them as they are.
 	justify Justify
 }
 
@@ -186,7 +186,8 @@ type alignment struct {
 const maxMeasured = 16
 
 // Layout lays the equation out with s in style st, the equation's
-// [Equation.Style] or one the converter adjusts.
+// [Equation.Style] or one the converter adjusts. It writes what it
+// measures into q, so one goroutine at a time lays q out.
 func (q *Equation) Layout(ctx context.Context, s *formula.Setter, st formula.Style) (*formula.Box, error) {
 	measure := st
 	measure.Display = false

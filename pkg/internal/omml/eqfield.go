@@ -19,11 +19,11 @@ import (
 // \co), \b brackets (\lc, \rc, \bc), \f a fraction, \i an integral, sum
 // (\su) or product (\pr) with its limits, \l a list, \o its arguments
 // drawn over each other (\al, \ac, \ar), \r a radical, \s a superscript
-// (\up) or subscript (\do), \d a space (\fo); \x draws its argument
-// without its box, and the spacing
-// options (\vs, \hs, \ba, \li, \ai, \di) are not read. Text is set
-// upright, as Word sets a field's text. It charges what it reads as [Read]
-// does, and fails as it does and past [models.Limits.MaxConvertDepth].
+// (\up) or subscript (\do), \d a space (\fo), \x a border around its
+// argument (\to, \bo, \le, \ri for single sides, all four by default).
+// The spacing options (\vs, \hs, \ba, \li, \ai, \di) are not read. Text is
+// set upright, as Word sets a field's text. It charges what it reads as
+// [Read] does, and fails as it does and past [models.Limits.MaxConvertDepth].
 func ReadField(ctx context.Context, instr string, families []string, style RunStyle) (*Equation, error) {
 	s := strings.TrimSpace(strings.ToValidUTF8(instr, "\uFFFD"))
 	if len(s) < 2 || !strings.EqualFold(s[:2], "EQ") || len(s) > 2 && s[2] != ' ' && s[2] != '\\' {
@@ -43,6 +43,11 @@ func ReadField(ctx context.Context, instr string, families []string, style RunSt
 	}
 	return q, nil
 }
+
+// maxSpace caps the space of a \d switch's \fo option at 1,000 points.
+// Anti-DoS guard, not spec-mandated: 1,000 points are wider than an A4 or
+// US Letter page, portrait or landscape.
+const maxSpace = 1000
 
 // eqParser reads the switches of an EQ field.
 type eqParser struct {
@@ -223,7 +228,7 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 	case "d":
 		if v, ok := option(opts, "fo"); ok {
 			if n, err := strconv.ParseInt(v, 10, 32); err == nil && n > 0 {
-				return space(fmt.Sprintf("%dpt", min(n, 1000)))
+				return space(fmt.Sprintf("%dpt", min(n, maxSpace)))
 			}
 		}
 		return nil
