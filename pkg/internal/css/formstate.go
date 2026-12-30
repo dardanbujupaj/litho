@@ -18,7 +18,7 @@ import (
 // attributes and text, nothing chosen but what the attributes choose.
 // What only a user's edits decide, tooLong and tooShort among the
 // validity states, never holds.
-func formState(k pseudoKind, n *html.Node) bool {
+func (m *matcher) formState(k pseudoKind, n *html.Node) bool {
 	if n.Namespace != "" {
 		return k == psReadOnly
 	}
@@ -34,11 +34,11 @@ func formState(k pseudoKind, n *html.Node) bool {
 	case psPlaceholderShown:
 		return placeholderShown(n)
 	case psDefault:
-		return isDefault(n)
+		return m.isDefault(n)
 	case psIndeterminate:
-		return indeterminate(n)
+		return m.indeterminate(n)
 	case psValid, psInvalid:
-		valid, ok := validity(n, 0)
+		valid, ok := m.validity(n, 0)
 		return ok && valid == (k == psValid)
 	case psInRange, psOutOfRange:
 		in, ok := inRange(n)
@@ -157,7 +157,7 @@ func isSubmit(n *html.Node) bool {
 // isDefault reports an element :default matches: a selected option, a
 // checked check box or radio button, and the first submit button of its
 // form.
-func isDefault(n *html.Node) bool {
+func (m *matcher) isDefault(n *html.Node) bool {
 	switch {
 	case isHTML(n, "option"):
 		return hasAttr(n, "selected")
@@ -168,7 +168,7 @@ func isDefault(n *html.Node) bool {
 		if f == nil {
 			return false
 		}
-		return firstSubmit(f, 0) == n
+		return m.firstSubmitOf(f) == n
 	}
 	return false
 }
@@ -199,67 +199,132 @@ const maxFormDepth = limits.MaxWalkDepth
 
 // indeterminate reports an element :indeterminate matches: a radio button
 // whose group has none checked, and a progress bar without a value.
-func indeterminate(n *html.Node) bool {
+func (m *matcher) indeterminate(n *html.Node) bool {
 	if isHTML(n, "progress") {
 		return !hasAttr(n, "value")
 	}
 	if !isHTML(n, "input") || inputType(n) != "radio" || hasAttr(n, "checked") {
 		return false
 	}
-	return !groupChecked(n)
+	return !m.groupChecked(n)
+}
+
+// radioGroup names a group of radio buttons: the form they belong to, or the
+// root of their tree when they belong to none, and their name (HTML Standard,
+// 4.10.5.1.18).
+type radioGroup struct {
+	owner *html.Node
+	name  string
+}
+
+// formAnswers keeps what the controls of a form ask for one after the other,
+// so that a tree is walked once for all its controls.
+type formAnswers struct {
+	// checked holds the groups with a checked radio button, of the trees
+	// whose roots walked holds.
+	checked map[radioGroup]bool
+	walked  map[*html.Node]bool
+	// submits holds the first submit button of each form, nil for none.
+	submits map[*html.Node]*html.Node
+}
+
+// formAnswerCost is what the memory budget is charged for an answer
+// [formAnswers] keeps: its map entry with the map's share of buckets.
+const formAnswerCost = 96
+
+// keepFormAnswer charges the budget for one more answer, and ends the matching
+// when it refuses.
+func (m *matcher) keepFormAnswer() bool {
+	if !m.mem.Take(1, formAnswerCost, "the state of the forms") {
+		m.over = true
+		return false
+	}
+	return true
 }
 
 // groupChecked reports a checked radio button in the group of the radio
 // button n: its form's, or its tree's when it has none, of one name (HTML
 // Standard, 4.10.5.1.18).
-func groupChecked(n *html.Node) bool {
+func (m *matcher) groupChecked(n *html.Node) bool {
 	name, ok := attr(n, "name")
 	if !ok || name == "" {
 		return hasAttr(n, "checked")
 	}
-	root := formOwner(n)
-	if root == nil {
-		root = n
-		for p := n.Parent; p != nil; p = p.Parent {
-			root = p
-		}
+	root := n
+	for p := n.Parent; p != nil; p = p.Parent {
+		root = p
 	}
-	found := false
-	var walk func(e *html.Node, depth int)
-	walk = func(e *html.Node, depth int) {
-		for c := e.FirstChild; c != nil && !found && depth < maxFormDepth; c = c.NextSibling {
-			if !isElement(c) {
-				continue
-			}
-			if isHTML(c, "input") && inputType(c) == "radio" && hasAttr(c, "checked") {
-				if v, _ := attr(c, "name"); v == name && formOwner(c) == formOwner(n) {
-					found = true
-					return
-				}
-			}
-			walk(c, depth+1)
+	f := &m.forms
+	if !f.walked[root] && m.keepFormAnswer() {
+		if f.walked == nil {
+			f.walked, f.checked = map[*html.Node]bool{}, map[radioGroup]bool{}
 		}
+		f.walked[root] = true
+		m.findChecked(root, root, 0)
 	}
-	walk(root, 0)
-	return found
+	owner := formOwner(n)
+	if owner == nil {
+		owner = root
+	}
+	return f.checked[radioGroup{owner, name}]
+}
+
+// findChecked records the groups of the checked radio buttons under e, at
+// depth below the root of the tree; owner is the form around them, or that root
+// for none.
+func (m *matcher) findChecked(e, owner *html.Node, depth int) {
+	if isHTML(e, "form") {
+		owner = e
+	}
+	for c := e.FirstChild; c != nil && depth < maxFormDepth; c = c.NextSibling {
+		if !isElement(c) {
+			continue
+		}
+		if !m.charge(1) {
+			return
+		}
+		if isHTML(c, "input") && inputType(c) == "radio" && hasAttr(c, "checked") {
+			name, _ := attr(c, "name")
+			if g := (radioGroup{owner, name}); !m.forms.checked[g] && m.keepFormAnswer() {
+				m.forms.checked[g] = true
+			}
+		}
+		m.findChecked(c, owner, depth+1)
+	}
+}
+
+// firstSubmitOf returns the first submit button of the form f, nil for none.
+func (m *matcher) firstSubmitOf(f *html.Node) *html.Node {
+	s, ok := m.forms.submits[f]
+	if ok {
+		return s
+	}
+	s = firstSubmit(f, 0)
+	if m.keepFormAnswer() {
+		if m.forms.submits == nil {
+			m.forms.submits = map[*html.Node]*html.Node{}
+		}
+		m.forms.submits[f] = s
+	}
+	return s
 }
 
 // validity returns whether n is valid and whether :valid and :invalid
 // apply to it: a candidate for constraint validation, a form or a
 // fieldset, which is invalid when a control in it is (HTML Standard,
 // 4.10.20).
-func validity(n *html.Node, depth int) (valid, ok bool) {
+func (m *matcher) validity(n *html.Node, depth int) (valid, ok bool) {
 	if isHTML(n, "form") || isHTML(n, "fieldset") {
-		return !invalidUnder(n, depth), true
+		return !m.invalidUnder(n, depth), true
 	}
 	if !candidate(n) {
 		return false, false
 	}
-	return !suffers(n), true
+	return !m.suffers(n), true
 }
 
 // invalidUnder reports an invalid control under e.
-func invalidUnder(e *html.Node, depth int) bool {
+func (m *matcher) invalidUnder(e *html.Node, depth int) bool {
 	if depth >= maxFormDepth {
 		return false
 	}
@@ -267,7 +332,7 @@ func invalidUnder(e *html.Node, depth int) bool {
 		if !isElement(c) {
 			continue
 		}
-		if candidate(c) && suffers(c) || invalidUnder(c, depth+1) {
+		if candidate(c) && m.suffers(c) || m.invalidUnder(c, depth+1) {
 			return true
 		}
 	}
@@ -311,7 +376,7 @@ func candidate(n *html.Node) bool {
 // validity states its attributes decide (HTML Standard, 4.10.20.2):
 // valueMissing, typeMismatch, patternMismatch, rangeUnderflow,
 // rangeOverflow and stepMismatch.
-func suffers(n *html.Node) bool {
+func (m *matcher) suffers(n *html.Node) bool {
 	switch {
 	case isHTML(n, "select"):
 		return hasAttr(n, "required") && placeholderSelected(n)
@@ -326,7 +391,7 @@ func suffers(n *html.Node) bool {
 	case "checkbox":
 		return required && !hasAttr(n, "checked")
 	case "radio":
-		return required && !groupChecked(n)
+		return required && !m.groupChecked(n)
 	case "file":
 		return required
 	}

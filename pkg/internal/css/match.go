@@ -52,6 +52,8 @@ type matcher struct {
 	// first compound of the last :has() argument to match stood for.
 	runs map[siblingKey]*siblingRun
 	led  *html.Node
+	// forms keeps what the controls of the document's forms ask for.
+	forms formAnswers
 	// quirks matches class and ID selectors ASCII case-insensitively, as
 	// a document in quirks mode asks (Selectors 4, 6.6 and 6.7).
 	quirks bool
@@ -629,8 +631,12 @@ func disabled(n *html.Node) bool {
 	child := n
 	for p := parentElement(n); p != nil; p = parentElement(p) {
 		if isHTML(p, "fieldset") && hasAttr(p, "disabled") {
+			// Only a legend may be the first one.
+			if !isHTML(child, "legend") {
+				return true
+			}
 			first := p.FirstChild
-			for first != nil && !isHTML(first, "legend") {
+			for !isHTML(first, "legend") {
 				first = first.NextSibling
 			}
 			if first != child {
@@ -738,7 +744,7 @@ func (m *matcher) pseudo(p *pseudoSel, n *html.Node) bool {
 		return p.a < 2 && m.rtlOf(n) == (p.a == 1)
 	case psRequired, psOptional, psReadOnly, psReadWrite, psPlaceholderShown, psDefault,
 		psIndeterminate, psValid, psInvalid, psInRange, psOutOfRange, psOpen:
-		return formState(p.kind, n)
+		return m.formState(p.kind, n)
 	}
 	return false
 }
