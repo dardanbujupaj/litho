@@ -2,7 +2,6 @@ package document
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 
@@ -27,74 +26,23 @@ func LookupNumberTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject,
 	if doc.trees.long() {
 		return doc.trees.lookupNumber(ctx, doc, nodeObj, key)
 	}
-	seen := make(map[int]bool)
 	var found ast.PdfObject
 	var steps int64
 	defer func() { doc.trees.steps.Add(steps) }()
-	err := Descend(ctx, ast.PdfArray{nodeObj}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
-		if VisitedBefore(node, seen) {
-			return nil, down, nil
-		}
-		var kids ast.PdfArray
-		var err error
-		found, kids, err = searchNumberTreeNode(ctx, doc, node, key, seen, &steps)
-		if err == nil && found != nil {
-			err = errFound
-		}
-		return kids, down, err
+	err := readTree(ctx, nodeObj, func(node ast.PdfObject, seen map[int]bool) (ast.PdfArray, error) {
+		steps++
+		return readNumberTreeNode(ctx, doc, node, seen, func(int) {}, func(k int, value ast.PdfObject) bool {
+			steps++
+			if k == key {
+				found = value
+			}
+			return found != nil
+		})
 	})
-	if err != nil && !errors.Is(err, errFound) {
-		return nil, err
+	if found != nil {
+		return found, nil
 	}
-	return found, nil
-}
-
-// searchNumberTreeNode searches one number-tree node for key. It returns the
-// value when the node holds it, and otherwise the /Kids to search next.
-//
-// seen visits each node, and each /Kids array written as an object of its own,
-// once: a number tree is a strict tree, so a /Kids entry reached twice is
-// malformed, and without the guard a node whose /Kids lists the same child
-// twice, or a /Kids array whose direct nodes each name it again as their own
-// /Kids, fans out 2^depth on a key that is absent, which is a denial of
-// service ([VisitedBefore]). steps counts the nodes and the entries read.
-func searchNumberTreeNode(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key int, seen map[int]bool, steps *int64) (ast.PdfObject, ast.PdfArray, error) {
-	*steps++
-	nodeDict, err := ResolveDict(ctx, doc, nodeObj)
-	if err != nil || nodeDict == nil {
-		return nil, nil, err
-	}
-
-	// A node may carry both /Nums and /Kids in a malformed file. Read the
-	// leaves first: a direct hit needs no descent.
-	if numsObj, ok := nodeDict["Nums"]; ok {
-		nums, numsErr := ResolveArray(ctx, doc, numsObj)
-		if numsErr != nil {
-			return nil, nil, numsErr
-		}
-		*steps += int64(len(nums) / 2)
-		for i := 0; i+1 < len(nums); i += 2 {
-			k, kErr := ResolveInt(ctx, doc, nums[i])
-			// A canceled ctx fails an indirect key, which would read as a miss.
-			if err := ctx.Err(); err != nil {
-				return nil, nil, err
-			}
-			if kErr != nil {
-				doc.Logger.Debug("resolving number tree key", slog.Any("err", kErr))
-				continue
-			}
-			if intconv.Clamp(k) == key {
-				return nums[i+1], nil, nil
-			}
-		}
-	}
-
-	kidsObj, ok := nodeDict["Kids"]
-	if !ok || VisitedBefore(kidsObj, seen) {
-		return nil, nil, nil
-	}
-	kids, err := ResolveArray(ctx, doc, kidsObj)
-	return nil, kids, err
+	return nil, err
 }
 
 // WalkNumberTree calls leaf with each key and value the number tree rooted at
@@ -107,7 +55,8 @@ func searchNumberTreeNode(ctx context.Context, doc *Document, nodeObj ast.PdfObj
 // Each node, and each /Kids array written as an object of its own, is walked
 // once, as in [LookupNumberTree], so a cycle, a /Kids entry listed twice or a
 // /Kids array that direct nodes name again ends the walk there. A node that
-// does not resolve reports its error.
+// does not resolve is passed over, and the first one's error returned once the
+// others are read.
 func WalkNumberTree(
 	ctx context.Context,
 	doc *Document,
@@ -115,44 +64,34 @@ func WalkNumberTree(
 	node func(num int),
 	leaf func(key int, value ast.PdfObject),
 ) error {
-	seen := make(map[int]bool)
-	return Descend(ctx, ast.PdfArray{nodeObj}, struct{}{}, func(obj ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
-		if VisitedBefore(obj, seen) {
-			return nil, down, nil
-		}
+	return readTree(ctx, nodeObj, func(obj ast.PdfObject, seen map[int]bool) (ast.PdfArray, error) {
 		if ref, ok := obj.(ast.PdfIndirectRef); ok {
 			node(ref.ObjectNum)
 		}
-		kids, err := walkNumberTreeNode(ctx, doc, obj, node, leaf, seen)
-		return kids, down, err
+		return readNumberTreeNode(ctx, doc, obj, seen, node, func(key int, value ast.PdfObject) bool {
+			leaf(key, value)
+			return false
+		})
 	})
 }
 
-// walkNumberTreeNode reads one number-tree node for [WalkNumberTree] and
-// returns its /Kids.
-func walkNumberTreeNode(
-	ctx context.Context,
-	doc *Document,
-	nodeObj ast.PdfObject,
-	node func(num int),
-	leaf func(key int, value ast.PdfObject),
-	seen map[int]bool,
-) (ast.PdfArray, error) {
+// readNumberTreeNode reads one number-tree node for [LookupNumberTree] and
+// [WalkNumberTree] and returns its /Kids. leaf ends the walk by returning true.
+// A malformed node may hold both /Nums and /Kids, the leaves read first.
+func readNumberTreeNode(ctx context.Context, doc *Document, nodeObj ast.PdfObject, seen map[int]bool, node func(num int), leaf func(key int, value ast.PdfObject) bool) (ast.PdfArray, error) {
 	nodeDict, err := ResolveDict(ctx, doc, nodeObj)
 	if err != nil {
 		return nil, fmt.Errorf("resolving a number tree node: %w", err)
 	}
-	if nodeDict == nil {
-		return nil, nil
-	}
 
+	var damage error
 	if numsObj, ok := nodeDict["Nums"]; ok {
 		if ref, isRef := numsObj.(ast.PdfIndirectRef); isRef {
 			node(ref.ObjectNum)
 		}
 		nums, err := ResolveArray(ctx, doc, numsObj)
 		if err != nil {
-			return nil, fmt.Errorf("resolving a number tree node's /Nums: %w", err)
+			damage = fmt.Errorf("resolving a number tree node's /Nums: %w", err)
 		}
 		for i := 0; i+1 < len(nums); i += 2 {
 			// Table 37 keys a number tree by integer, so a null, which
@@ -166,22 +105,22 @@ func walkNumberTreeNode(
 				doc.Logger.Debug("resolving number tree key", slog.Any("err", err))
 				continue
 			}
-			if key, ok := k.(ast.PdfInt); ok {
-				leaf(intconv.Clamp(key), nums[i+1])
+			if key, ok := k.(ast.PdfInt); ok && leaf(intconv.Clamp(key), nums[i+1]) {
+				return nil, errFound
 			}
 		}
 	}
 
 	kidsObj, ok := nodeDict["Kids"]
 	if !ok || VisitedBefore(kidsObj, seen) {
-		return nil, nil
+		return nil, damage
 	}
 	if ref, isRef := kidsObj.(ast.PdfIndirectRef); isRef {
 		node(ref.ObjectNum)
 	}
 	kids, err := ResolveArray(ctx, doc, kidsObj)
-	if err != nil {
-		return nil, fmt.Errorf("resolving a number tree node's /Kids: %w", err)
+	if err != nil && damage == nil {
+		damage = fmt.Errorf("resolving a number tree node's /Kids: %w", err)
 	}
-	return kids, nil
+	return kids, damage
 }

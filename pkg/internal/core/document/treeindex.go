@@ -2,13 +2,11 @@ package document
 
 import (
 	"context"
-	"log/slog"
 	"reflect"
 	"sync"
 	"sync/atomic"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
 // maxLookupSteps is how many tree nodes and entries the lookups of a document
@@ -68,8 +66,7 @@ type nameIndex struct {
 	// dests holds the destination the values of a key resolved to once asked,
 	// nil when none of them is one.
 	dests map[string]ast.PdfArray
-	// err is the first error the tree gave, returned for a key not found: a
-	// search ends there, and may miss what the index holds.
+	// err is the first error the tree gave, returned for a key not found.
 	err error
 }
 
@@ -222,42 +219,12 @@ func (t *treeIndexes) number(ctx context.Context, doc *Document, root ast.PdfObj
 		}
 	}
 	index := &numberIndex{indexRoot: indexRoot{root}, values: make(map[int]ast.PdfObject)}
-	fail := func(err error) {
-		if index.err == nil {
-			index.err = err
+	index.err = WalkNumberTree(ctx, doc, root, func(int) {}, func(key int, value ast.PdfObject) {
+		if index.values[key] == nil {
+			index.values[key] = value
 		}
-	}
-	seen := make(map[int]bool)
-	err := Descend(ctx, ast.PdfArray{root}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
-		if VisitedBefore(node, seen) {
-			return nil, down, nil
-		}
-		dict, err := ResolveDict(ctx, doc, node)
-		if err != nil || dict == nil {
-			fail(err)
-			return nil, down, ctx.Err()
-		}
-		nums, err := ResolveArray(ctx, doc, dict["Nums"])
-		fail(err)
-		for i := 0; i+1 < len(nums); i += 2 {
-			k, err := ResolveInt(ctx, doc, nums[i])
-			if err != nil {
-				doc.Logger.Debug("resolving number tree key", slog.Any("err", err))
-				continue
-			}
-			if key := intconv.Clamp(k); index.values[key] == nil {
-				index.values[key] = nums[i+1]
-			}
-		}
-		kidsObj, ok := dict["Kids"]
-		if !ok || VisitedBefore(kidsObj, seen) {
-			return nil, down, ctx.Err()
-		}
-		kids, err := ResolveArray(ctx, doc, kidsObj)
-		fail(err)
-		return kids, down, ctx.Err()
 	})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	t.numbers = keepIndex(t.numbers, index)

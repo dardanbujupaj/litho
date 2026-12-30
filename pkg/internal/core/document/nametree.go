@@ -92,13 +92,12 @@ func lookupNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, k
 	if doc.trees.long() {
 		return doc.trees.lookupName(ctx, doc, nodeObj, key, dest)
 	}
-	search := nameSearch{doc: doc, key: key, dest: dest, prune: true, seen: make(map[int]bool)}
+	search := nameSearch{doc: doc, key: key, dest: dest, prune: true}
 	defer func() { doc.trees.steps.Add(search.steps) }()
 	result, err := search.run(ctx, nodeObj)
-	if err != nil || result != nil {
+	if result != nil || ctx.Err() != nil {
 		return result, err
 	}
-	clear(search.seen) // the second search starts over, in the room the first one grew
 	search.prune = false
 	return search.run(ctx, nodeObj)
 }
@@ -106,18 +105,44 @@ func lookupNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, k
 // errFound ends the walk of a search that found its key.
 var errFound = errors.New("found")
 
-// nameSearch is the search of [lookupNameTree] for key. seen visits each node,
-// and each /Kids array written as an object of its own, once: a name tree is a
-// strict tree, so a /Kids entry reached twice is malformed, and without the
-// guard a node whose /Kids lists the same child twice (with no pruning
-// /Limits), or a /Kids array whose direct nodes each name it again as their own
-// /Kids, fans out 2^depth on a key that is absent (a denial of service).
+// readTree reads a name or number tree from its root, the nodes in the order
+// the tree lists them, with read, which returns the /Kids of one. It passes over
+// what does not read, and returns the first error of read once the rest is
+// read; [errFound] and the end of ctx end it at once.
+//
+// seen holds each node read, and read adds to it each /Kids array written as an
+// object of its own: a name or number tree is a strict tree, so a /Kids entry
+// reached twice is malformed, and without the guard a node whose /Kids lists
+// the same child twice, or a /Kids array whose direct nodes each name it again
+// as their own /Kids, fans out 2^depth (a denial of service).
+func readTree(ctx context.Context, root ast.PdfObject, read func(node ast.PdfObject, seen map[int]bool) (ast.PdfArray, error)) error {
+	seen := make(map[int]bool)
+	var damage error
+	err := Descend(ctx, ast.PdfArray{root}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if VisitedBefore(node, seen) {
+			return nil, down, nil
+		}
+		kids, err := read(node, seen)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errFound) {
+			if damage == nil {
+				damage = err
+			}
+			err = nil
+		}
+		return kids, down, err
+	})
+	if err != nil {
+		return err
+	}
+	return damage
+}
+
+// nameSearch is the search of [lookupNameTree] for key.
 type nameSearch struct {
 	doc   *Document
 	key   string
 	dest  bool
 	prune bool
-	seen  map[int]bool
 	// steps counts the nodes and the entries read.
 	steps int64
 }
@@ -125,27 +150,22 @@ type nameSearch struct {
 // run searches the name tree rooted at root.
 func (s *nameSearch) run(ctx context.Context, root ast.PdfObject) (ast.PdfObject, error) {
 	var found ast.PdfObject
-	err := Descend(ctx, ast.PdfArray{root}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
-		if VisitedBefore(node, s.seen) {
-			return nil, down, nil
-		}
-		var kids ast.PdfArray
-		var err error
-		found, kids, err = s.node(ctx, node)
+	err := readTree(ctx, root, func(node ast.PdfObject, seen map[int]bool) (kids ast.PdfArray, err error) {
+		found, kids, err = s.node(ctx, node, seen)
 		if err == nil && found != nil {
 			err = errFound
 		}
-		return kids, down, err
+		return kids, err
 	})
-	if err != nil && !errors.Is(err, errFound) {
-		return nil, err
+	if found != nil {
+		return found, nil
 	}
-	return found, nil
+	return nil, err
 }
 
 // node searches one node of the tree. It returns the value when the node holds
 // it, and otherwise the /Kids to search next.
-func (s *nameSearch) node(ctx context.Context, nodeObj ast.PdfObject) (ast.PdfObject, ast.PdfArray, error) {
+func (s *nameSearch) node(ctx context.Context, nodeObj ast.PdfObject, seen map[int]bool) (ast.PdfObject, ast.PdfArray, error) {
 	s.steps++
 	nodeDict, err := ResolveDict(ctx, s.doc, nodeObj)
 	if err != nil || nodeDict == nil {
@@ -162,7 +182,7 @@ func (s *nameSearch) node(ctx context.Context, nodeObj ast.PdfObject) (ast.PdfOb
 
 	// Intermediate node: its /Kids are searched next.
 	if kidsObj, ok := nodeDict["Kids"]; ok {
-		if VisitedBefore(kidsObj, s.seen) {
+		if VisitedBefore(kidsObj, seen) {
 			return nil, nil, nil
 		}
 		kidsArr, err := ResolveArray(ctx, s.doc, kidsObj)
@@ -380,16 +400,11 @@ func VisitedBefore(obj ast.PdfObject, seen map[int]bool) bool {
 // Each node, and each /Kids array written as an object of its own, is walked
 // once, as in [LookupNameTree], so a cycle, a /Kids entry listed twice or a
 // /Kids array that direct nodes name again ends the walk there. /Limits is not
-// read: the walk visits every node anyway. A node that does not resolve
-// reports its error.
+// read: the walk visits every node anyway. A node that does not resolve is
+// passed over, and the first one's error returned once the others are read.
 func WalkNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, leaf func(key string, value ast.PdfObject)) error {
-	seen := make(map[int]bool)
-	return Descend(ctx, ast.PdfArray{nodeObj}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
-		if VisitedBefore(node, seen) {
-			return nil, down, nil
-		}
-		kids, err := walkNameTreeNode(ctx, doc, node, leaf, seen)
-		return kids, down, err
+	return readTree(ctx, nodeObj, func(node ast.PdfObject, seen map[int]bool) (ast.PdfArray, error) {
+		return walkNameTreeNode(ctx, doc, node, leaf, seen)
 	})
 }
 
@@ -400,32 +415,27 @@ func walkNameTreeNode(ctx context.Context, doc *Document, nodeObj ast.PdfObject,
 	if err != nil {
 		return nil, fmt.Errorf("resolving a name tree node: %w", err)
 	}
-	if nodeDict == nil {
-		return nil, nil
-	}
 
-	if namesObj, ok := nodeDict["Names"]; ok {
-		names, err := ResolveArray(ctx, doc, namesObj)
-		if err != nil {
-			return nil, fmt.Errorf("resolving a name tree node's /Names: %w", err)
+	names, damage := ResolveArray(ctx, doc, nodeDict["Names"])
+	if damage != nil {
+		damage = fmt.Errorf("resolving a name tree node's /Names: %w", damage)
+	}
+	for i := 0; i+1 < len(names); i += 2 {
+		key := nameTreeKey(ctx, doc, names[i])
+		// A canceled ctx reads an indirect key as "".
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		for i := 0; i+1 < len(names); i += 2 {
-			key := nameTreeKey(ctx, doc, names[i])
-			// A canceled ctx reads an indirect key as "".
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			leaf(key, names[i+1])
-		}
+		leaf(key, names[i+1])
 	}
 
 	kidsObj, ok := nodeDict["Kids"]
 	if !ok || VisitedBefore(kidsObj, seen) {
-		return nil, nil
+		return nil, damage
 	}
 	kids, err := ResolveArray(ctx, doc, kidsObj)
-	if err != nil {
-		return nil, fmt.Errorf("resolving a name tree node's /Kids: %w", err)
+	if err != nil && damage == nil {
+		damage = fmt.Errorf("resolving a name tree node's /Kids: %w", err)
 	}
-	return kids, nil
+	return kids, damage
 }
