@@ -904,7 +904,9 @@ func (f *pageFlow) hf(el *odf.Element, props odf.Props, x, w float64, top bool) 
 const hfMinHeight = 0.5 / 2.54 * 72
 
 // hfNodes builds the content of a header or footer for the page number
-// of pages, after pages following it.
+// of pages, after pages following it. Its lists and its headings are its
+// own: they count from their first on every page, and neither number nor
+// outline the body's.
 func (f *pageFlow) hfNodes(g *hfGeom, number, pages, after int, format string, page int, top, pageW float64) []*layout.Node {
 	b := f.b
 	saved, savedScope := b.hf, b.scope
@@ -915,11 +917,14 @@ func (f *pageFlow) hfNodes(g *hfGeom, number, pages, after int, format string, p
 	}
 	restore := b.comments.apart()
 	savedBack := b.backdrop
+	lists, heads, sources := b.lists, len(b.headings), len(b.sources)
+	b.lists = nil
 	if g.bg.A > 0 {
 		b.backdrop = g.bg
 	}
 	nodes := b.wrapLists(b.blocks(g.el, blockCtx{}), 0)
 	b.backdrop = savedBack
+	b.lists, b.headings, b.sources = lists, b.headings[:heads], b.sources[:sources]
 	restore()
 	f.hfFront = append(f.hfFront, b.hf.front...)
 	f.hfWraps = append(f.hfWraps, b.hf.wraps...)

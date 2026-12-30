@@ -1,6 +1,7 @@
 package odt
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -44,6 +45,38 @@ func TestMargins_Caller(t *testing.T) {
 		if !near(box.Margin[css.Top], tc.body[0], 0.1) || !near(box.Margin[css.Left], tc.body[1], 0.1) ||
 			!near(inset[css.Top], tc.frame[0], 0.1) || !near(inset[css.Left], tc.frame[1], 0.1) {
 			t.Errorf("%s: body at %v, border at %v, want %v and %v down and in", tc.name, box.Margin, inset, tc.body, tc.frame)
+		}
+	}
+}
+
+// headedDoc returns a document of n pages under header and footer.
+func headedDoc(header, footer string, n int) doc {
+	return doc{
+		styles:      `<text:list-style style:name="L"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/></text:list-style>`,
+		autoStyles:  `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin="2cm"/></style:page-layout>`,
+		masters:     `<style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header>` + header + `</style:header><style:footer>` + footer + `</style:footer></style:master-page>`,
+		contentAuto: `<style:style style:name="pb" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:break-before="page"/></style:style>`,
+		body:        `<text:p>a</text:p>` + strings.Repeat(`<text:p text:style-name="pb">a</text:p>`, n-1),
+	}
+}
+
+// TestMargins_NumbersOfTheirOwn numbers the lists and headings of a header
+// from the first on every page, and the body's as if the header had none.
+func TestMargins_NumbersOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	const list = `<text:list text:style-name="L" text:continue-numbering="true"><text:list-item><text:p>%</text:p></text:list-item></text:list>`
+	d := headedDoc(strings.Replace(list, "%", "head <text:page-number/>", 1)+`<text:h text:outline-level="1">Head</text:h>`, "", 2)
+	d.styles += `<text:outline-style style:name="Outline"><text:outline-level-style text:level="1" style:num-format="1" style:num-suffix="."/></text:outline-style>`
+	d.body += strings.Replace(list, "%", "body", 1) + `<text:h text:outline-level="1">Body</text:h>`
+	doc := convertDoc(t, d.pack(t), office.Options{})
+	if len(doc.Pages) != 2 || len(doc.Outline) != 1 {
+		t.Fatalf("%d pages and %d bookmarks, want 2 and 1", len(doc.Pages), len(doc.Outline))
+	}
+	for i, pg := range doc.Pages {
+		for _, l := range strings.Split(pageText(pg), "\n") {
+			if l != "a" && !strings.HasPrefix(l, "1.") {
+				t.Errorf("page %d: line %q, want it numbered 1.", i, l)
+			}
 		}
 	}
 }
