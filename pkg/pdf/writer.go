@@ -23,6 +23,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/crypto"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
 	"github.com/gotenberg/litho/pkg/internal/remediation"
 	"github.com/gotenberg/litho/pkg/internal/tagging"
@@ -4075,6 +4076,11 @@ func (w *Writer) remediate(
 	}
 
 	baseline, baseErr := probeIntegrity(ctx, w.reader, target.structureText)
+	if limits.Field(baseErr) != "" {
+		// The pages are sound: no output holds them all under this limit.
+		unmaterialize()
+		return nil, baseErr
+	}
 	if baseErr != nil {
 		// Treat an unreadable source as a zero baseline: the user asked
 		// litho to fix a broken PDF, so refusing at the door defeats the
@@ -4225,14 +4231,15 @@ func (w *Writer) remediate(
 	// integrity snapshot. The caller must os.Remove the returned tmpPath on
 	// every branch except the happy path, where tmpPath is kept as
 	// w.preSerializedPath. A temp file that cannot be written leaves no file
-	// and comes back as unverified, wrapping ErrRemediationUnverified.
+	// and comes back as unverified, wrapping ErrRemediationUnverified, and so
+	// does an output a limit refuses to write, as that refusal.
 	serializeAndProbe := func() (tmpPath string, residuals []error, post integritySnap, outcome attemptResult, unverified error) {
 		// writeTempFile serializes through writeToInternal: this is a probe
 		// write to a temp file, not the caller's final output, so it must not
 		// trip the single-use guard nor the sign/full-rewrite check
 		// (remediation may set forceRewrite legitimately).
 		tmpPath, writeErr := w.writeTempFile(ctx, w, "litho-remediate-*.pdf")
-		if errors.Is(writeErr, ErrRemediationUnverified) {
+		if errors.Is(writeErr, ErrRemediationUnverified) || limits.Field(writeErr) != "" {
 			return "", nil, integritySnap{}, attemptBroken, writeErr
 		}
 		if writeErr != nil {

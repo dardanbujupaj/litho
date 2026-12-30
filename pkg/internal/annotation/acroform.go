@@ -14,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/fieldname"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -49,25 +50,32 @@ func ExtractFormFields(ctx context.Context, doc *document.Document) ([]models.Fo
 // whose fields Reader.FormFields lists.
 //
 // The walk stops at the first field found, so a document with a large form costs
-// no more than one.
+// no more than one. Without one, a limit that something the walk reads passes is
+// an error: what it refuses may be a field.
 //
 // # Corpus evidence
 //
 //   - pdfjs issue12963.pdf: has 27 fields that Reader.FormFields lists and no
 //     /AcroForm at all.
-func HasPageWidgetField(ctx context.Context, doc *document.Document) bool {
+func HasPageWidgetField(ctx context.Context, doc *document.Document) (_ bool, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err != nil {
-		return false
+		return false, nil
 	}
 
 	pages, err := document.ResolvePages(ctx, doc, catalog)
+	if limits.Field(err) != "" {
+		return false, err
+	}
 	if err != nil {
-		return false
+		return false, nil
 	}
 	for _, page := range pages {
 		if ctx.Err() != nil {
-			return false
+			return false, nil
 		}
 		annotsObj, ok := page.Dict["Annots"]
 		if !ok {
@@ -79,11 +87,11 @@ func HasPageWidgetField(ctx context.Context, doc *document.Document) bool {
 		}
 		for _, annotObj := range annots {
 			if _, ok, _ := widgetFieldRoot(ctx, doc, annotObj); ok {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // maxFieldParentDepth bounds the walk up a widget's /Parent chain. It is an
@@ -122,6 +130,9 @@ func unregisteredWidgetFields(
 ) (ast.PdfArray, []pageWidget, error) {
 	pages, err := document.ResolvePages(ctx, doc, catalog)
 	if err != nil {
+		if limits.Field(err) != "" {
+			return nil, nil, err // the pages are sound, and so are the fields they hold
+		}
 		doc.Logger.Debug("resolving pages for form widgets", "err", err)
 		return nil, nil, nil
 	}

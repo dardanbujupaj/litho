@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -330,5 +331,90 @@ func TestFlattenTransparencyRefusesAPieceItCannotRead(t *testing.T) {
 	checkNamesStreamBytes(t, "FlattenTransparency", flatten(refusedStreamBytes))
 	if err := flatten(1 << 20); err != nil {
 		t.Errorf("FlattenTransparency with the limit raised: %v", err)
+	}
+}
+
+// refusedObject is an entry whose value, 60,000 dictionaries, has the object
+// that holds it take more than the 16 MiB bound of a 64 MiB stream budget.
+var refusedObject = "/Private [" + strings.Repeat("<</A 1>>", 60_000) + "]"
+
+// checkRefusedObject runs call on data, whose object holding [refusedObject] is
+// past the limit, then with the limit raised.
+func checkRefusedObject(t *testing.T, name string, data []byte, call func(r *Reader) error) {
+	t.Helper()
+	r := openLimited(t, data, models.Limits{MaxStreamBytes: 64 << 20})
+	checkNamesStreamBytes(t, name, call(r))
+	_ = r.Close()
+	r = openLimited(t, data, models.Limits{})
+	if err := call(r); err != nil {
+		t.Errorf("%s under the default limits: %v", name, err)
+	}
+	_ = r.Close()
+}
+
+// TestPagePastTheObjectLimitIsLeftOutOfNothing pins that a page whose own
+// dictionary passes the object limit, or a dictionary the page tree walk reads
+// of it, fails every call that needs the pages, and that validation says it did
+// not check it: the pages after it would otherwise take its number, and a copy
+// would lose it.
+func TestPagePastTheObjectLimitIsLeftOutOfNothing(t *testing.T) {
+	if raceEnabled {
+		t.Skip("runs in one goroutine, where the race detector has nothing to report")
+	}
+	t.Parallel()
+	ctx := context.Background()
+	doc := func(page, resources string) []byte {
+		return limitsPDF(
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources 5 0 R "+page+" >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+			"<< /ExtGState << >> "+resources+" >>",
+		)
+	}
+	write := func(r *Reader, prepare func(w *Writer) error, opts ...WriteOption) error {
+		w := NewWriter(r)
+		defer w.Close()
+		if err := prepare(w); err != nil {
+			return err
+		}
+		return w.WriteTo(ctx, io.Discard, opts...)
+	}
+	calls := map[string]func(r *Reader) error{
+		"PageCount": func(r *Reader) error {
+			n, err := r.PageCount(ctx)
+			if err == nil && n != 2 {
+				t.Errorf("PageCount = %d, want 2", n)
+			}
+			return err
+		},
+		"UnreadablePages": func(r *Reader) error { _, err := r.UnreadablePages(ctx); return err },
+		"HasFormFields":   func(r *Reader) error { _, err := r.HasFormFields(ctx); return err },
+		"FormFields":      func(r *Reader) error { _, err := r.FormFields(ctx); return err },
+		"Merge":           func(r *Reader) error { return Merge(ctx, []*Reader{r}, io.Discard) },
+		"Split":           func(r *Reader) error { return Split(ctx, r, []int{1}, io.Discard) },
+		"WriteTo, full rewrite": func(r *Reader) error {
+			return write(r, func(*Writer) error { return nil }, WithFullRewrite())
+		},
+		"WriteTo, a page rotated": func(r *Reader) error {
+			return write(r, func(w *Writer) error { return w.RotatePages(90, 1) })
+		},
+		"RemediatePDFA": func(r *Reader) error {
+			return write(r, func(w *Writer) error { _, err := w.RemediatePDFA(ctx, models.PDFA2b); return err })
+		},
+	}
+	for name, call := range calls {
+		checkRefusedObject(t, name, doc(refusedObject, ""), call)
+	}
+	checkRefusedObject(t, "PageCount, the resources", doc("", refusedObject), calls["PageCount"])
+
+	r := openLimited(t, doc(refusedObject, ""), models.Limits{MaxStreamBytes: 64 << 20})
+	defer r.Close()
+	var unchecked []models.Unchecked
+	if _, err := r.ValidatePDFA(ctx, models.PDFA2b, WithUncheckedReport(&unchecked)); err != nil {
+		t.Fatalf("ValidatePDFA: %v", err)
+	}
+	if want := "page tree node past a bound of MaxStreamBytes (67108864 bytes) not checked"; !slices.ContainsFunc(unchecked, func(u models.Unchecked) bool { return u.What == want }) {
+		t.Errorf("not checked: %+v, want %q", unchecked, want)
 	}
 }

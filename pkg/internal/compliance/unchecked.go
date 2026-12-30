@@ -68,10 +68,20 @@ func pageContentUnchecked(limit int64) string {
 // checks answer for it as for one that does not read. It does nothing for a
 // stream the file damages, which a viewer draws nothing of.
 func noteContentRefused(ctx context.Context, doc *document.Document, err error) {
+	noteRefused(ctx, doc, "content stream", err)
+}
+
+// notePageRefused is [noteContentRefused] for a node of the page tree, or its
+// /Kids: the pages below it were not checked.
+func notePageRefused(ctx context.Context, doc *document.Document, err error) {
+	noteRefused(ctx, doc, "page tree node", err)
+}
+
+func noteRefused(ctx context.Context, doc *document.Document, what string, err error) {
 	if limits.Field(err) != "MaxStreamBytes" {
 		return
 	}
-	noteUnchecked(ctx, fmt.Sprintf("content stream past a bound of MaxStreamBytes (%d bytes) not checked", limits.WithDefaults(doc.Limits()).MaxStreamBytes))
+	noteUnchecked(ctx, fmt.Sprintf("%s past a bound of MaxStreamBytes (%d bytes) not checked", what, limits.WithDefaults(doc.Limits()).MaxStreamBytes))
 }
 
 // formUnchecked says that the forms, patterns and glyph procedures nested

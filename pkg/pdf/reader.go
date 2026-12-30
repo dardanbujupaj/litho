@@ -988,9 +988,9 @@ func (r *Reader) derivesFromEncrypted() bool {
 	return r.doc.IsEncrypted || r.encryptedOrigin
 }
 
-// PageCount returns the total number of pages in the document. A kid of the
-// page tree that does not read is left out with its pages:
-// [Reader.UnreadablePages] lists them.
+// PageCount returns the total number of pages in the document. A damaged kid of
+// the page tree is left out with its pages: [Reader.UnreadablePages] lists them.
+// One past a limit fails the call with a [LimitError].
 func (r *Reader) PageCount(ctx context.Context) (_ int, err error) {
 	defer recoverToError(r.logger(), "Reader.PageCount", &err)
 	pages, err := r.resolvePages(ctx)
@@ -1604,6 +1604,7 @@ func (r *Reader) buildBookmarkInput(ctx context.Context) (bookmarks.Input, error
 // Use [Reader.FormFields] to list every field, including the ones nobody
 // filled in.
 func (r *Reader) FormData(ctx context.Context) (_ map[string]string, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.FormData", &err)
 	fields, err := annotation.ExtractFormData(ctx, r.doc)
 	if err != nil {
@@ -1701,6 +1702,7 @@ func (r *Reader) FormData(ctx context.Context) (_ map[string]string, err error) 
 // Use [Reader.FormData] for the flat name-to-value mapping of the fields that
 // actually carry a value.
 func (r *Reader) FormFields(ctx context.Context) (_ []models.FormField, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.FormFields", &err)
 	return annotation.ExtractFormFields(ctx, r.doc)
 }
@@ -1827,11 +1829,12 @@ func (r *Reader) HasXFAForm(ctx context.Context) (has bool) {
 // /AcroForm lists: a document can present widget fields on its pages with no
 // /AcroForm at all, and the narrower answer reads "no" for it.
 func (r *Reader) HasFormFields(ctx context.Context) (_ bool, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.HasFormFields", &err)
 	if r.HasAcroForm(ctx) {
 		return true, nil
 	}
-	return annotation.HasPageWidgetField(ctx, r.doc), nil
+	return annotation.HasPageWidgetField(ctx, r.doc)
 }
 
 // IsPortfolio reports whether the document is a PDF Portfolio (Collection).
@@ -2503,7 +2506,8 @@ func (r *Reader) SalvagedStreams(ctx context.Context) (_ []models.StreamDiagnost
 // damaged or past the page tree depth limit, in the order the tree lists
 // them. The pages below them are missing from [Reader.PageCount], [Merge] and
 // [Split], and from every page-numbered read. Returns an empty slice when the
-// whole tree reads.
+// whole tree reads. A kid too large to read under the reader's limits is sound
+// and left out of nothing: it fails this call and those, with a [LimitError].
 //
 // The walk is the one every page read shares, run once. The slice is the
 // caller's. Safe for concurrent use.
@@ -2581,6 +2585,7 @@ func (r *Reader) resolvePages(ctx context.Context) ([]*document.Page, error) {
 	} else {
 		found.pages, found.pruned, found.err = document.ResolvePagesPruned(ctx, r.doc, catalog)
 	}
+	nameLimit(&found.err, r)
 	if found.err != nil && ctx.Err() != nil {
 		return nil, found.err
 	}

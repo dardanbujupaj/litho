@@ -1033,12 +1033,12 @@ var (
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes], and
 	// never less than 16 MiB, in memory: by the calls that need that object,
 	// such as [Reader.PageCount] and every call that needs the pages when it
-	// is the root of the page tree, those that read or draw a page made of
-	// it, and those that copy it ([Merge], [Split], [Writer.WriteTo]). A page
-	// past it is left out, listed by [Reader.UnreadablePages], and a field or
-	// an outline item is skipped where the form or the outline is read. The same error wraps [ErrMalformedPDF] too, so a
-	// caller that only tests for a damaged file reads it as one. A Reader
-	// opened with a larger MaxStreamBytes reads the object.
+	// is a node of the page tree, those that list the form, the outline or
+	// the annotations it belongs to, those that read or draw a page made of
+	// it, and those that copy it ([Merge], [Split], [Writer.WriteTo]). The
+	// same error wraps [ErrMalformedPDF] too, so a caller that only tests for
+	// a damaged file reads it as one. A Reader opened with a larger
+	// MaxStreamBytes reads the object.
 	ErrObjectTooLarge = document.ErrObjectTooLarge
 
 	// ErrImageTooLarge is returned, wrapped alongside [ErrImageNotDecodable],

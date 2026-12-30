@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/crypto"
 	"github.com/gotenberg/litho/pkg/internal/fontsubset"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/semantics"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -350,7 +351,9 @@ func rewriteExtents(doc *document.Document, overrides map[int]ast.PdfObject, cop
 }
 
 // defaultPages returns the pages of doc as the reader reads them, none when
-// its catalog or page tree cannot be read. Only a cancelled ctx is an error.
+// its catalog or page tree is damaged. A cancelled ctx is an error, and so is a
+// limit the page tree passes: the pages are then sound, and a copy without them
+// would lose them.
 func defaultPages(ctx context.Context, doc *document.Document) ([]*document.Page, error) {
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err == nil {
@@ -361,6 +364,9 @@ func defaultPages(ctx context.Context, doc *document.Document) ([]*document.Page
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
+	}
+	if limits.Field(err) != "" {
+		return nil, err
 	}
 	doc.Logger.Debug("rewrite: no source pages to measure", slog.Any("err", err))
 	return nil, nil

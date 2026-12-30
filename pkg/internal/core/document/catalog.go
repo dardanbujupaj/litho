@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -447,7 +448,6 @@ var prunedKidReasons = []struct {
 	{errKidsDoNotRead, errKidsDoNotRead.Error()},
 	{errNotAPageTreeNode, errNotAPageTreeNode.Error()},
 	{errKidNotADictionary, "page tree kid is not a dictionary"},
-	{ErrObjectTooLarge, ErrObjectTooLarge.Error()},
 	{ErrCircularRef, ErrCircularRef.Error()},
 	{ErrObjectNotFound, ErrObjectNotFound.Error()},
 }
@@ -474,8 +474,13 @@ func prunedKidReason(err error) string {
 //
 // A kid that does not read is left out with the pages under it
 // ([ResolvePagesPruned] lists them). A catalog /Pages or a page tree root that
-// does not read is an error wrapping [ErrMalformedPDF].
-func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) ([]*Page, error) {
+// does not read is an error wrapping [ErrMalformedPDF]. A node, or anything the
+// walk reads of one, past a limit is sound and leaves no page out: it fails the
+// walk ([limits.Whole]).
+func ResolvePages(ctx context.Context, doc *Document, catalog *Catalog) (_ []*Page, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	// ISO 32000-1, 7.7.2, Table 28 requires the catalog /Pages, the root of
 	// the page tree (7.7.3): a document without one, or whose tree cannot be
 	// walked, is malformed.

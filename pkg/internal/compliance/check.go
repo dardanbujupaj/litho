@@ -847,6 +847,7 @@ func collectPagesRecursive(ctx context.Context, doc *document.Document, obj ast.
 	}
 	dict, err := document.ResolveDict(ctx, doc, obj)
 	if err != nil || dict == nil {
+		notePageRefused(ctx, doc, err)
 		return
 	}
 	typeName, _ := document.ResolveName(ctx, doc, dict["Type"])
@@ -858,6 +859,7 @@ func collectPagesRecursive(ctx context.Context, doc *document.Document, obj ast.
 	}
 	kids, err := document.ResolveArray(ctx, doc, dict["Kids"])
 	if err != nil || document.VisitedBefore(dict["Kids"], seen) {
+		notePageRefused(ctx, doc, err)
 		return
 	}
 	node := &pageTreeNode{dict: dict, objNum: objNum, key: key, parent: parent}
