@@ -93,6 +93,10 @@ func (b *builder) readComments(roots ...*odf.Element) {
 		}
 		e := it.e
 		switch {
+		case e.Is(odf.NSText, "tracked-changes"):
+			// What the view put back of a deletion stands in the body; the
+			// rest is not built, and an end there closes no range.
+			continue
 		case e.Is(odf.NSOffice, "annotation-end"):
 			cs.ended[e.A(odf.NSOffice, "name")] = true
 			continue

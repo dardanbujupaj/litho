@@ -219,3 +219,15 @@ func TestComments_OverlappingRangesShareAStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The end of a range in text a change deleted closes nothing: the comment
+// stands at its start, and marks none of what follows.
+func TestComments_EndInDeletedText(t *testing.T) {
+	t.Parallel()
+	body := `<text:tracked-changes>` + region("c1", "deletion", "A", "<text:p>c"+annEnd("c")+"d</text:p>") + `</text:tracked-changes>` +
+		`<text:p>a` + ann("c", "Ada", "Note", "") + `b<text:change text:change-id="c1"/>e</text:p><text:p>later</text:p>`
+	d := convertDoc(t, doc{body: body}.flat(), office.Options{Comments: models.CommentsAnnotations})
+	if c := d.Pages[0].Comments; len(c) != 1 || len(c[0].Lines) != 0 {
+		t.Errorf("%d comments, want one over no line: %+v", len(c), c)
+	}
+}
