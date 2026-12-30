@@ -123,6 +123,9 @@ func (b *pageBuilder) plainRegion(rg *region, h float64, cells []*plainCell) {
 	paths := make([]typeset.Path, len(cells))
 	texts := make([][1]typeset.Fragment, len(cells))
 	holes := 0
+	if !b.untagged {
+		b.plainAt, b.plainElems = slices.Grow(b.plainAt, len(cells)), slices.Grow(b.plainElems, len(cells))
+	}
 	for i, c := range cells {
 		if c == nil {
 			holes++

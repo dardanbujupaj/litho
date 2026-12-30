@@ -98,23 +98,38 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 	inRows := func(rg *Range, r int) bool { return rg != nil && r >= rg.FirstRow && r <= rg.LastRow }
 	inCols := func(rg *Range, c int) bool { return rg != nil && c >= rg.FirstColumn && c <= rg.LastColumn }
 	heads := b.headerCells(rows, cols)
-	printed := map[[2]int]bool{}
-	for _, r := range rows {
-		for _, c := range cols {
-			printed[key(r, c)] = true
+	// printed holds the cells the page prints, listed once content stands at
+	// a place it does not print, for a merge that reaches into the page.
+	var printed map[[2]int]bool
+	prints := func(k [2]int) bool {
+		if printed == nil {
+			printed = make(map[[2]int]bool, len(rows)*len(cols)) // fits int: at most maxTableCells (2^17), checked above
+			for _, r := range rows {
+				for _, c := range cols {
+					printed[key(r, c)] = true
+				}
+			}
 		}
+		return printed[k]
 	}
-	// target is the cell each tagged node's content belongs to; filled
-	// marks the cells that hold content.
+	// target is the cell each tagged node's content belongs to; filled holds
+	// the element of each cell with content, that of its first plain text,
+	// which has no child, when it has one.
 	target := make([][2]int, len(ats))
-	filled := map[[2]int]bool{}
+	filled := make(map[[2]int]filledCell, len(ats))
 	for i, at := range ats {
 		k := key(at[0], at[1])
-		if !printed[k] {
+		if !b.printsCell(at) && !prints(k) {
 			k = nearestCell(key, rows, cols, at)
 		}
 		target[i] = k
-		filled[k] = true
+		if filled[k].el == nil {
+			el := elems[i]
+			if i < len(nodes) {
+				el = &typeset.StructElem{Role: "TD"}
+			}
+			filled[k] = filledCell{el: el}
+		}
 	}
 	// A row that holds no content, no header cell and no part of a merge
 	// is left out: it tells a reader nothing, and the rows kept stay
@@ -126,7 +141,7 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 	for _, r := range rows {
 		keep := inRows(ps.RepeatRows, r)
 		for _, c := range cols {
-			if k := key(r, c); keep || filled[k] || !g.single(k, r, c) || inCols(ps.RepeatColumns, c) || heads[[2]int{r, c}] != typeset.ScopeNone {
+			if k := key(r, c); keep || filled[k].el != nil || !g.single(k, r, c) || inCols(ps.RepeatColumns, c) || heads[[2]int{r, c}] != typeset.ScopeNone {
 				keep = true
 				break
 			}
@@ -140,7 +155,6 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 		}
 	}
 	rows = kept
-	cellAt := map[[2]int]*typeset.StructElem{}
 	taken := make([]bool, len(rows)*len(cols)) // fits int: len(rows) <= maxTableCells/len(cols) (2^17), checked above; rows only shrink
 	var placed []placedCell
 	trs := make([]*typeset.StructElem, len(rows))
@@ -164,13 +178,13 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 			case typeset.ScopeNone:
 			}
 			cs := 1
-			if g.single(k, r, c) && !filled[k] && !colHead && !rowHead {
+			if g.single(k, r, c) && filled[k].el == nil && !colHead && !rowHead {
 				// A run of empty cells is one cell spanning them: the
 				// row keeps its columns, and the page does not carry an
 				// element per empty cell.
 				for j+cs < len(cols) && !taken[i*len(cols)+j+cs] {
 					c2 := cols[j+cs]
-					if k2 := key(r, c2); !g.single(k2, r, c2) || filled[k2] || inCols(ps.RepeatColumns, c2) || heads[[2]int{r, c2}] != typeset.ScopeNone {
+					if k2 := key(r, c2); !g.single(k2, r, c2) || filled[k2].el != nil || inCols(ps.RepeatColumns, c2) || heads[[2]int{r, c2}] != typeset.ScopeNone {
 						break
 					}
 					cs++
@@ -189,7 +203,13 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 					taken[y*len(cols)+x] = true
 				}
 			}
-			el := &typeset.StructElem{Role: "TD"}
+			held := filled[k]
+			el := held.el
+			if el == nil || held.placed {
+				el = &typeset.StructElem{Role: "TD"}
+			} else {
+				filled[k] = filledCell{el: el, placed: true}
+			}
 			switch {
 			case colHead && rowHead:
 				el.Role, el.Scope = "TH", typeset.ScopeBoth
@@ -205,11 +225,8 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 				el.RowSpan = rs
 			}
 			trs[i].Kids = append(trs[i].Kids, el)
-			if _, ok := cellAt[k]; !ok {
-				cellAt[k] = el
-			}
 			if heads != nil {
-				placed = append(placed, placedCell{el: el, row: i, col: j, rows: rs, cols: cs, empty: !filled[k]})
+				placed = append(placed, placedCell{el: el, row: i, col: j, rows: rs, cols: cs, empty: held.el == nil})
 			}
 		}
 	}
@@ -220,7 +237,13 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 		if _, gone := remap[elems[i]]; gone {
 			continue
 		}
-		el := cellAt[target[i]]
+		var el *typeset.StructElem
+		if c := filled[target[i]]; c.placed {
+			el = c.el
+		}
+		if el == elems[i] {
+			continue
+		}
 		remap[elems[i]] = el
 		if el != nil {
 			el.Kids = append(el.Kids, elems[i].Kids...)
@@ -294,6 +317,13 @@ func (b *pageBuilder) dropRepeatedMerges(elems []*typeset.StructElem, target [][
 	for e := range gone {
 		remap[e] = nil
 	}
+}
+
+// filledCell is the element of a cell with content, and whether it stands in
+// the table.
+type filledCell struct {
+	el     *typeset.StructElem
+	placed bool
 }
 
 // placedCell is a cell element of a page's Table at its row and column
@@ -475,6 +505,15 @@ func nearestCell(key func(r, c int) [2]int, rows, cols []int, at [2]int) [2]int 
 		}
 	}
 	return key(at[0], best)
+}
+
+// printsCell reports whether the page prints the row and the column of the
+// cell at.
+func (b *pageBuilder) printsCell(at [2]int) bool {
+	in := func(v int, bd band, rep *band) bool {
+		return v >= bd.first && v <= bd.last || rep != nil && v >= rep.first && v <= rep.last
+	}
+	return in(at[0], b.p.rows, b.p.repRows) && in(at[1], b.p.cols, b.p.repCols) && !b.g.rowHidden(at[0]) && !b.g.colHidden(at[1])
 }
 
 // printedRows returns the rows the page prints, in order: the repeated

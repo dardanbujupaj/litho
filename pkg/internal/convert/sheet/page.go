@@ -289,7 +289,7 @@ func (b *pageBuilder) region(rg *region) *layout.Node {
 		row.Children = append(row.Children, n)
 	}
 	draft := g.sh.Page.Draft
-	b.units(rg, func() bool { return b.chargeVectors(len(bs.order)) }, func(u *unit) {
+	b.units(rg, func() bool { return b.chargeVectors(len(bs.edges)) }, func(u *unit) {
 		if gr := u.st.Fill.Gradient; gr != nil && !draft {
 			if n := int64(len(gr.Stops)); limits.BudgetFrom(b.ctx).Take(n, stopCost, "gradients") {
 				b.vectors += n * stopCost

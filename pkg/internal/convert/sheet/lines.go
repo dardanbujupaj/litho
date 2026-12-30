@@ -67,25 +67,24 @@ func stronger(a, b Border) bool {
 // borders collects the border edges of the units of a region, a shared
 // edge drawn once with the stronger line.
 type borders struct {
-	edges map[edgeKey]edge
-	order []edgeKey
+	edges []edge          // in the order they are first drawn
+	at    map[edgeKey]int // the index in edges of each
 }
 
-func newBorders() *borders { return &borders{edges: map[edgeKey]edge{}} }
+func newBorders() *borders { return &borders{at: map[edgeKey]int{}} }
 
 // add records the border b along an edge.
 func (bs *borders) add(k edgeKey, b Border, x1, y1, x2, y2 float64) {
 	if b.Line == LineNone {
 		return
 	}
-	cur, ok := bs.edges[k]
-	if ok && !stronger(b, cur.b) {
-		return
+	e := edge{b: b, x1: x1, y1: y1, x2: x2, y2: y2}
+	if i, ok := bs.at[k]; !ok {
+		bs.at[k] = len(bs.edges)
+		bs.edges = append(bs.edges, e)
+	} else if stronger(b, bs.edges[i].b) {
+		bs.edges[i] = e
 	}
-	if !ok {
-		bs.order = append(bs.order, k)
-	}
-	bs.edges[k] = edge{b: b, x1: x1, y1: y1, x2: x2, y2: y2}
 }
 
 // unitBorders records the borders of u that lie in the region, one edge a row
@@ -144,9 +143,8 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 // paths returns the border lines, in edge order, in the bands Excel fills
 // at the print scale excel when it is not 0 ([excelBand]).
 func (bs *borders) paths(excel float64) []typeset.Fragment {
-	out := make([]typeset.Fragment, 0, len(bs.order))
-	for _, k := range bs.order {
-		e := bs.edges[k]
+	out := make([]typeset.Fragment, 0, len(bs.edges))
+	for _, e := range bs.edges {
 		out = append(out, linePaths(e.b, e.x1, e.y1, e.x2, e.y2, true, excel)...)
 	}
 	return out
