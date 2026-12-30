@@ -1332,6 +1332,14 @@ func (p *fparser) wholeRows() bool {
 	return rest != "" && rest[0] >= '0' && rest[0] <= '9'
 }
 
+// maxRefLetters and maxRefDigits are the most letters of a column and digits
+// of a row a reference is read with, so that neither number overflows an
+// int. Anti-DoS guard, not spec-mandated: an Excel sheet ends at XFD1048576.
+const (
+	maxRefLetters = 4
+	maxRefDigits  = 8
+)
+
 // cellRef reads one A1 cell reference, its relative parts moved by the
 // parser's offset.
 func (p *fparser) cellRef() (row, col int, ok bool) {
@@ -1341,7 +1349,7 @@ func (p *fparser) cellRef() (row, col int, ok bool) {
 	}
 	col = 0
 	n := 0
-	for p.pos < len(p.src) && n < 4 {
+	for p.pos < len(p.src) && n < maxRefLetters {
 		ch := p.src[p.pos] | 0x20
 		if ch < 'a' || ch > 'z' {
 			break
@@ -1358,7 +1366,7 @@ func (p *fparser) cellRef() (row, col int, ok bool) {
 		p.pos++
 	}
 	row, n = 0, 0
-	for p.pos < len(p.src) && p.src[p.pos] >= '0' && p.src[p.pos] <= '9' && n < 8 {
+	for p.pos < len(p.src) && p.src[p.pos] >= '0' && p.src[p.pos] <= '9' && n < maxRefDigits {
 		row = row*10 + int(p.src[p.pos]-'0')
 		p.pos++
 		n++
@@ -1487,9 +1495,8 @@ func (e *formulaEval) reference(s, r0, c0, r1, c1, depth int) fval {
 }
 
 // call reads the arguments of the function fn, separated by commas or
-// OpenFormula's semicolons, and computes it: SUM, AVERAGE, MIN, MAX and
-// COUNT over numbers, ranges and booleans, as Calc does, text in a range
-// skipped, an error the result.
+// OpenFormula's semicolons, and computes it ([fparser.applied]); false for
+// arguments that do not read and for a function that is not computed.
 func (p *fparser) call(fn string) (fval, bool) {
 	if fn == "CELL" {
 		start := p.pos
@@ -1910,8 +1917,7 @@ func (e *formulaEval) zero(v fval) bool {
 	return fc != nil && fc.ok
 }
 
-// scalar returns the value of v, a range's first cell standing for it as
-// Calc's implicit intersection would not: an error.
+// scalar returns the value of v, #VALUE! for a range or an array.
 func scalar(v fval) Value {
 	if v.multiple() {
 		return Value{Kind: Error, Text: errValue}
@@ -2308,18 +2314,7 @@ const percentFormat = "0.00%"
 //   - probe, ods: in LibreOffice 26.8.2.2, a cell =[.A1]+2 saved as 5
 //     prints 4, whatever program wrote the file.
 func (b *builder) applyFormulas(doc *Document) (*Document, error) {
-	any := doc.KeptFormulas > 0
-	for _, sh := range doc.Sheets {
-		if sh == nil {
-			continue
-		}
-		for _, r := range sh.Rows {
-			for _, c := range r.Cells {
-				any = any || c.Formula != ""
-			}
-		}
-	}
-	if !any {
+	if doc.KeptFormulas == 0 && !doc.HasFormulas() {
 		return doc, nil
 	}
 	e := newFormulaEval(b.ctx, doc)
@@ -2474,9 +2469,10 @@ func (e *formulaEval) formatLocale() models.Locale {
 
 // scalarFunction computes the functions of scalar arguments the
 // evaluator knows besides the aggregates: ROW and COLUMN of the cell or of
-// a reference, ABS, INT, MOD, ROUND, ISEVEN, ISODD, IF, NOT,
-// HOUR, MINUTE, SECOND and SWITCH, as Calc defines them; false for
-// another function or a wrong count of arguments.
+// a reference, ABS, INT, MOD, ROUND, ISEVEN, ISODD, IF, NOT, TRUE, FALSE,
+// SWITCH, HYPERLINK, NOW, TODAY, DAY, MONTH, YEAR, WEEKDAY, HOUR, MINUTE and
+// SECOND, as Calc defines them; false for another function or a wrong count
+// of arguments.
 //
 // ROW and COLUMN of a reference read its first cell's position, a
 // one-cell reference's included (ECMA-376 Part 1, 18.17.7, ROW and

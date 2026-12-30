@@ -8,7 +8,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// strconvFloat writes v compactly.
+// strconvFloat writes v with four decimals.
 func strconvFloat(v float64) string {
 	return strconv.FormatFloat(v, 'f', 4, 64)
 }

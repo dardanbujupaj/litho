@@ -510,7 +510,7 @@ func runShows(t *typeset.Text, m typeset.Matrix, shown typeset.Rect) bool {
 	box := [4]float64{t.Origin.X + x0 - em, t.Origin.Y + y0 - em, t.Origin.X + x1 + em, t.Origin.Y + y1 + em/5}
 	r, ok := boundsThrough([]typeset.Point{{X: box[0], Y: box[1]}, {X: box[2], Y: box[1]}, {X: box[2], Y: box[3]}, {X: box[0], Y: box[3]}}, m)
 	if !ok {
-		// A matrix of non-numbers: keep the run, as before.
+		// A matrix of non-numbers: keep the run.
 		return true
 	}
 	return r.X < shown.X+shown.Width && r.X+r.Width > shown.X && r.Y < shown.Y+shown.Height && r.Y+r.Height > shown.Y
