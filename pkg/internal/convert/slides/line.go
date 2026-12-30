@@ -64,8 +64,10 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 			sl.Dash = l.Dash
 		}
 	}
-	if l.Paint != nil && !l.Hairline && sl.Compound == shape.CompoundSingle && sl.Head.Kind == shape.ArrowNone && sl.Tail.Kind == shape.ArrowNone {
-		if out := b.paintedStroke(l.Paint, ops, sl); out != nil {
+	if l.Paint != nil && !l.Hairline {
+		if sl.Compound != shape.CompoundSingle || sl.Head.Kind != shape.ArrowNone || sl.Tail.Kind != shape.ArrowNone {
+			b.warn(warn.ContentUnsupported, warn.Approximated, "a gradient or pattern line with arrowheads or parallel bands is drawn in its first colour")
+		} else if out := b.paintedStroke(l.Paint, ops, sl); out != nil {
 			return out
 		}
 	}
