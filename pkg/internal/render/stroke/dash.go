@@ -138,8 +138,7 @@ type dashPieces struct {
 }
 
 func (c *dashPieces) begin(at geom.Point, _ bool) {
-	c.cur = piece{}
-	c.cur.add(at, false)
+	c.cur = startPiece(at)
 }
 
 func (c *dashPieces) add(p geom.Point, smooth bool) { c.cur.add(p, smooth) }

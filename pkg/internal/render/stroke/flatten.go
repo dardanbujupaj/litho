@@ -35,18 +35,34 @@ func (pc *piece) add(p geom.Point, smooth bool) {
 	pc.smooth = append(pc.smooth, smooth)
 }
 
+// startPiece returns the piece of the point at, with room for the second one a
+// line or a dash goes on to.
+func startPiece(at geom.Point) piece {
+	pc := piece{pts: make([]geom.Point, 0, 2)}
+	pc.add(at, false)
+	return pc
+}
+
 // dedupe drops each point equal to its predecessor, and for a closed piece
 // the last point when it equals the first. A merged point is smooth only when
 // both points were, since a corner that falls on a curve point stays a
-// corner.
+// corner. A piece with no point equal to its predecessor keeps its arrays.
 func (pc piece) dedupe() piece {
-	out := piece{closed: pc.closed, tangent: pc.tangent, degenerate: pc.degenerate}
-	for i, p := range pc.pts {
-		if n := len(out.pts); n > 0 && out.pts[n-1] == p {
-			out.smooth[n-1] = out.smooth[n-1] && pc.smooth[i]
-			continue
+	out := pc
+	i := 1
+	for i < len(pc.pts) && pc.pts[i] != pc.pts[i-1] {
+		i++
+	}
+	// Most pieces repeat no point, and are not copied.
+	if i < len(pc.pts) {
+		out.pts, out.smooth = nil, nil
+		for i, p := range pc.pts {
+			if n := len(out.pts); n > 0 && out.pts[n-1] == p {
+				out.smooth[n-1] = out.smooth[n-1] && pc.smooth[i]
+				continue
+			}
+			out.add(p, pc.smooth[i])
 		}
-		out.add(p, pc.smooth[i])
 	}
 	if out.closed && len(out.pts) > 1 && out.pts[len(out.pts)-1] == out.pts[0] {
 		out.pts = out.pts[:len(out.pts)-1]
@@ -164,8 +180,7 @@ type pieces struct {
 }
 
 func (f *pieces) begin(at geom.Point) {
-	f.cur, f.drawn = piece{}, false
-	f.cur.add(at, false)
+	f.cur, f.drawn = startPiece(at), false
 }
 
 func (f *pieces) line(to geom.Point) {
