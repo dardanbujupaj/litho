@@ -18,13 +18,13 @@ import (
 const maxMaskChain = 8
 
 // mask returns the soft mask the mask element of id gives an element whose
-// bounding box is what box returns, in its user space (CSS Masking 1, 7.1; SVG 1.1, 14.4): the content of the mask
-// element clipped to its region, x, y, width and height in maskUnits,
-// objectBoundingBox by default at -10%, -10%, 120% and 120%; its content
-// in maskContentUnits, userSpaceOnUse by default; by luminance unless its
-// mask-type is alpha. found reports an id that names a mask element and
-// is not already being drawn; a mask whose region is empty masks
-// everything out.
+// bounding box is what box returns, in its user space (CSS Masking 1, 7.1;
+// SVG 1.1, 14.4): the content of the mask element clipped to its region, x, y,
+// width and height in maskUnits, objectBoundingBox by default at -10%, -10%,
+// 120% and 120%; its content in maskContentUnits, userSpaceOnUse by default;
+// by luminance unless its mask-type is alpha. found reports an id that names a
+// mask element and is not already being drawn; a mask whose region is empty
+// masks everything out.
 func (r *renderer) mask(id string, box func() bbox) (m *typeset.SoftMask, found bool) {
 	me := r.d.server(id)
 	if me == nil || me.Data != "mask" || r.loops(r.masking[me]) {

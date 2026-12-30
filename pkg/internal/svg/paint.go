@@ -374,7 +374,8 @@ type clipMember struct {
 }
 
 // clipPath returns the clip path id names for an element whose bounding box
-// is what box returns (SVG 1.1, 14.3.5), in its user space, as regions whose union it is: each child
+// is what box returns (SVG 1.1, 14.3.5), in its user space, as regions whose
+// union it is: each child
 // shape's or text's outline under its transform and the clip path's, in
 // bounding box units when clipPathUnits asks, intersected with the clip
 // path that child names; the regions then intersect the clip path the
