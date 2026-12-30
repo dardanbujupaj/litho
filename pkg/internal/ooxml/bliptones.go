@@ -155,6 +155,7 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 	}
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	b := src.Bounds()
@@ -181,6 +182,7 @@ func BlipTones(ctx context.Context, memo *BlipMemo, pic *layout.Picture, blip *E
 	enc, err := typeset.EncodeImage(ctx, out)
 	typeset.ReleaseImage(ctx, src)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	memo.put(key, enc)

@@ -141,6 +141,7 @@ func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture,
 	}
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	b := src.Bounds()
@@ -163,6 +164,7 @@ func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture,
 	enc, err := typeset.EncodeImage(ctx, out)
 	typeset.ReleaseImage(ctx, src)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	memo.Keep(pic.Source, key, enc)
@@ -170,12 +172,21 @@ func blipEffects(ctx context.Context, memo *ooxml.BlipMemo, pic *layout.Picture,
 }
 
 // blipPicture returns the picture ref of the part fc reads, changed as blip
-// asks, with a warning for a change that is not drawn.
+// asks ([reader.recolor]).
 func (r *reader) blipPicture(fc *fillCtx, ref ooxml.PictureRef, blip *ooxml.Element) *layout.Picture {
-	pic := ooxml.BlipColors(r.ctx, &r.recolored, r.pictureOf(fc.part, ref), blip, fc.heldColor)
+	return r.recolor(fc, r.pictureOf(fc.part, ref), blip)
+}
+
+// recolor returns the picture pic, nil for none, changed as blip asks, with a
+// warning for a change that is not drawn.
+func (r *reader) recolor(fc *fillCtx, pic *layout.Picture, blip *ooxml.Element) *layout.Picture {
+	pic = ooxml.BlipColors(r.ctx, &r.recolored, pic, blip, fc.heldColor)
 	pic = blipEffects(r.ctx, &r.recolored, pic, blip, fc.colorChoice)
 	if msg := r.recolored.Cut(); msg != "" {
 		r.warn(warn.LimitReached, warn.Approximated, msg)
+	}
+	if msg := r.recolored.Unread(); msg != "" {
+		r.warn(warn.PictureUnreadable, warn.Approximated, msg)
 	}
 	if pic == nil {
 		return nil

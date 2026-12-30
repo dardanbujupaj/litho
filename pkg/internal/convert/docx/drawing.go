@@ -424,6 +424,9 @@ func (d *document) picture(s *story, ref ooxml.PictureRef, st *css.Style, w, h f
 	if msg := d.recolored.Cut(); msg != "" {
 		d.warn(warn.LimitReached, warn.Approximated, msg)
 	}
+	if msg := d.recolored.Unread(); msg != "" {
+		d.warn(warn.PictureUnreadable, warn.Approximated, msg)
+	}
 	if pic == nil {
 		return nil
 	}

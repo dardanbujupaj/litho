@@ -709,6 +709,9 @@ func (w *sheetReader) leaves(part string, obj *ooxml.Element, x, y, bw, bh float
 		if msg := r.recolored.Cut(); msg != "" {
 			r.warn(warn.LimitReached, warn.Approximated, msg)
 		}
+		if msg := r.recolored.Unread(); msg != "" {
+			r.warn(warn.PictureUnreadable, warn.Approximated, msg)
+		}
 		if pic != nil {
 			// A picture draws in its shape's geometry, over its fill and under
 			// its line (ECMA-376 Part 1, 20.1.2.2.35 spPr).

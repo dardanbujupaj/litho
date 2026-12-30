@@ -292,6 +292,9 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 			if msg := r.adjusted.Cut(); msg != "" {
 				r.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
 			}
+			if msg := r.adjusted.Unread(); msg != "" {
+				r.warn("picture-adjust-unread", warn.PictureUnreadable, warn.Approximated, msg)
+			}
 			if v, ok := odf.Percent(ss.graphic.Get("draw:image-opacity")); ok && v < 1 {
 				s.Picture = translucent(s.Picture, max(v, 0))
 			}

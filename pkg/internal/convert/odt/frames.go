@@ -1728,6 +1728,9 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			if msg := b.adjusted.Cut(); msg != "" {
 				b.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
 			}
+			if msg := b.adjusted.Unread(); msg != "" {
+				b.warn("picture-adjust-unread", warn.PictureUnreadable, warn.Approximated, msg)
+			}
 			if lacks != nil {
 				b.warn(lacks.key, warn.ContentUnsupported, warn.Approximated, lacks.name+" are drawn as their replacement picture")
 			}

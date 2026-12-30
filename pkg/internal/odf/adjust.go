@@ -111,6 +111,7 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 	// drawn in its own colours.
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
+		memo.fail(ctx)
 		return pic
 	}
 	b := src.Bounds()
@@ -135,6 +136,7 @@ func AdjustPicture(ctx context.Context, memo *Adjusted, pic *layout.Picture, p P
 	enc, err := typeset.EncodeImage(ctx, out)
 	typeset.ReleaseImage(ctx, src)
 	if err != nil {
+		memo.fail(ctx)
 		return pic
 	}
 	memo.keep(key, enc)
@@ -151,6 +153,30 @@ type Adjusted struct {
 	// pixels of the conversion ([Adjusted.TakePixels]), warned once
 	// [Adjusted.Cut] said so.
 	cut, warned bool
+	// unread is set once a picture is drawn in its own colors because it does
+	// not decode or its copy does not encode, unreadWarned once
+	// [Adjusted.Unread] said so.
+	unread, unreadWarned bool
+}
+
+// fail records that the picture ctx draws keeps its own colors, not having
+// been read or written anew; a conversion that ctx or its budget stopped says
+// so itself.
+func (m *Adjusted) fail(ctx context.Context) {
+	if m != nil && ctx.Err() == nil && limits.BudgetFrom(ctx).Err() == nil {
+		m.unread = true
+	}
+}
+
+// Unread returns the warning that a picture is drawn in its own colors because
+// it could not be adjusted, the first time it is asked after one was, and ""
+// otherwise.
+func (m *Adjusted) Unread() string {
+	if m == nil || !m.unread || m.unreadWarned {
+		return ""
+	}
+	m.unreadWarned = true
+	return effect.RecolorsUnread
 }
 
 // adjustKey names a redrawn picture: its source and the adjustments that

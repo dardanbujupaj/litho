@@ -198,6 +198,7 @@ func recolored(ctx context.Context, memo *BlipMemo, pic *layout.Picture, changes
 	}
 	src, err := pic.Source.Decode(ctx)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	b := src.Bounds()
@@ -231,6 +232,7 @@ func recolored(ctx context.Context, memo *BlipMemo, pic *layout.Picture, changes
 	enc, err := typeset.EncodeImage(ctx, out)
 	typeset.ReleaseImage(ctx, src)
 	if err != nil {
+		memo.Fail(ctx)
 		return pic
 	}
 	memo.put(key, enc)
@@ -268,6 +270,38 @@ type BlipMemo struct {
 	// conversion ([BlipMemo.TakePixels]), warned is set once [BlipMemo.Cut]
 	// said so.
 	cut, warned bool
+	// unread is set once a recolor is left out for a picture that does not
+	// decode or whose copy does not encode, unreadWarned once
+	// [BlipMemo.Unread] said so.
+	unread, unreadWarned bool
+}
+
+// Fail records that the picture ctx draws keeps its own colors, not having
+// been read or written anew; a conversion that ctx or its budget stopped says
+// so itself.
+func (m *BlipMemo) Fail(ctx context.Context) {
+	if m == nil || ctx.Err() != nil || limits.BudgetFrom(ctx).Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	m.unread = true
+	m.mu.Unlock()
+}
+
+// Unread returns the warning that a picture is drawn in its own colors
+// because it could not be recolored ([BlipMemo.Fail]), the first time it is
+// asked after one was, and "" otherwise.
+func (m *BlipMemo) Unread() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.unread || m.unreadWarned {
+		return ""
+	}
+	m.unreadWarned = true
+	return effect.RecolorsUnread
 }
 
 // TakePixels counts the pixels of a recoloured copy of the picture src
