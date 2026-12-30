@@ -21,21 +21,23 @@ const sphereScale = 150.0 / 72
 // Each pixel takes the normal of the sphere's point it shows, seen square
 // on, and is lit as Impress lights a 3-D object (ODF 1.3 Part 3, 10.5.1
 // dr3d:scene, 10.5.2 dr3d:light): the ambient light and each light's
-// diffuse light times the material colour, by the cosine between the
-// normal and the light, plus each highlight light's specular colour by
-// the cosine to the half-way vector raised to the shininess, each channel
-// cut at full. A pixel outside the outline takes the colour of the edge
-// beside it, so the clip's antialiased edge shows the face's colour. The
-// picture is charged to the budget while it is drawn, and its pixels to
-// the slide's effect pixels ([effect.MaxPagePixels]): past them the
-// sphere is its disc in its colour, with a warning.
+// diffuse light times the material color, by the cosine between the
+// normal and the light, plus, for each light that makes a highlight, the
+// specular color by the cosine to the half-way vector raised to the
+// shininess, each channel cut at full. A pixel outside the outline takes
+// the color of the edge beside it, so the clip's antialiased edge shows
+// the face's color. The picture is charged to the budget while it is
+// drawn, and its pixels to the effect pixels of the slide and the document
+// ([effect.MaxPagePixels], [effect.MaxDocumentPixels]): past them, or
+// past the pixels of one surface ([effect.MaxPixels]), the sphere is its
+// disc in its color, with a warning.
 //
 // # Corpus evidence
 //
 //   - libreoffice/odp sd/tdf169675_3d_object_anim.odp: LibreOffice prints
 //     its sphere of 729FCF under an ambient light of 666666 and one light
 //     of CCCCCC toward (1, 1, 1) with a highlight: the left edge 2E4054
-//     (ambient alone), the centre 8EB4DB, the top and right 7FAFE0 and
+//     (ambient alone), the center 8EB4DB, the top and right 7FAFE0 and
 //     83B1E3, within 3 levels of this rule with a shininess of 15.
 func (b *builder) sphere(s *Shape, box typeset.Rect) []typeset.Fragment {
 	sp := s.Sphere
@@ -56,7 +58,7 @@ func (b *builder) sphere(s *Shape, box typeset.Rect) []typeset.Fragment {
 	if surf == nil {
 		// Each pixel is lit by every light: a slide's spheres together
 		// take no more pixels than its effects may, past which a sphere
-		// is its disc in its colour.
+		// is its disc in its color.
 		b.warn(warn.LimitReached, warn.Approximated, "a 3-D sphere past the slide's effect pixels is drawn as a flat disc")
 		return []typeset.Fragment{&typeset.Path{Ops: ops, Fill: &typeset.Fill{Color: colorOf(sp.Color)}}}
 	}
@@ -84,8 +86,8 @@ func (b *builder) sphere(s *Shape, box typeset.Rect) []typeset.Fragment {
 	return []typeset.Fragment{&typeset.Group{Clip: &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: typeset.NonZero}}, Opacity: 1, Content: []typeset.Fragment{img}}}
 }
 
-// lit returns the colour of the point of sp seen at (u, v), the shares of
-// the half width right and the half height up from the centre of its
+// lit returns the color of the point of sp seen at (u, v), the shares of
+// the half width right and the half height up from the center of its
 // outline; a point outside it takes the edge's normal.
 func (sp *Sphere) lit(u, v float64) css.Color {
 	r2 := float64(u*u) + float64(v*v)
@@ -125,7 +127,7 @@ func (sp *Sphere) lit(u, v float64) css.Color {
 	return css.Color{R: min(out[0], 1), G: min(out[1], 1), B: min(out[2], 1), A: 1}
 }
 
-// channel returns the byte of a colour channel from 0 to 1, rounded.
+// channel returns the byte of a color channel from 0 to 1, rounded.
 func channel(v float64) uint8 {
 	return uint8(math.Round(min(max(v, 0), 1) * 255)) //nolint:gosec // within 0 and 255
 }

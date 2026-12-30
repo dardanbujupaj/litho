@@ -32,7 +32,8 @@ type reader struct {
 	mem *limits.Budget
 	// model charges the slide model to mem as it is read.
 	model slides.Meter
-	ctx   context.Context
+	// ctx is the conversion's: a reader does not outlive it.
+	ctx context.Context
 	// paraFolds counts the paragraphs whose layers were folded
 	// ([reader.paraLayers]), which tests bound.
 	paraFolds int

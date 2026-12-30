@@ -134,9 +134,9 @@ func (r *reader) styleLayers(scope odf.Scope, family, name string) []layer {
 	return out
 }
 
-// textLayers returns the paragraph and text properties of a paragraph or
-// text style family:name, the default style and the chain from the
-// farthest, as scope sees it; nil for an empty name.
+// textLayers returns the layers of the chain of the paragraph or text style
+// family:name from the farthest, as scope sees it, without the default
+// style; nil for an empty name.
 func (r *reader) textLayers(scope odf.Scope, family, name string) []layer {
 	if name == "" {
 		return nil

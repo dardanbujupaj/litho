@@ -208,7 +208,7 @@ func phOf(el *ooxml.Element) (placeholder, bool) {
 		}
 		if v, ok := ph.Attr("idx"); ok {
 			if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-				p.idx, p.hasIdx = int(n), true // fits int: at most 2^32-1, parsed as 32 bits
+				p.idx, p.hasIdx = int(n), true // fits int: a wrap on 32 bits keeps indexes distinct, and they are only compared for equality
 				p.skip = n == 1<<32-1
 			}
 		}

@@ -26,7 +26,7 @@ func (b *builder) textEffects(rs *RunStyle) *css.OfficeEffects {
 }
 
 // textPaint returns how a run of style rs paints its glyphs otherwise
-// than filled in its colour (css.Office.TextPaint), by PowerPoint's rules:
+// than filled in its color (css.Office.TextPaint), by PowerPoint's rules:
 // the glyphs stay text under the outlines that show them. It returns nil
 // for a run that sets none and on Impress's rules.
 //
@@ -35,7 +35,7 @@ func (b *builder) textEffects(rs *RunStyle) *css.OfficeEffects {
 //   - litho/pptx: text-fill-effects prints in PowerPoint its runs of a
 //     gradient fill, of no fill with a line, and of a fill with a line as
 //     the glyphs' outlines filled with a shading or stroked, over text
-//     painted invisible; litho drew the first in one colour and the second
+//     painted invisible; litho drew the first in one color and the second
 //     not at all.
 //   - openxmlsdk/pptx: presentation/Text_withEffects_100chars prints in
 //     PowerPoint its title, filled near white, inside its orange line;
@@ -49,7 +49,7 @@ func (b *builder) textPaint(rs *RunStyle) *css.OfficeTextPaint {
 	}
 	if rs.Paint.Radial && b.warpedBody {
 		// A warp bends the glyphs and not the shading under them: a path
-		// gradient, centred on the unwarped run, misses the warped one.
+		// gradient, centered on the unwarped run, misses the warped one.
 		b.warn(warn.ContentUnsupported, warn.Approximated, "a path gradient filling warped text is drawn linear, top to bottom")
 		p := *rs.Paint
 		p.Radial, p.Angle = false, 90

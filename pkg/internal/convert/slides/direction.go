@@ -301,7 +301,7 @@ func allSpace(cs []unitChar) bool {
 // maxBracketDepth caps the opening brackets [pairBrackets] keeps open,
 // as UAX #9 BD16 does with its stack of 63. Anti-DoS guard, not
 // spec-mandated beyond that clause: past it the pairing stops, the
-// brackets keeping the kind their neighbours gave them.
+// brackets keeping the kind their neighbors gave them.
 const maxBracketDepth = 63
 
 // pairBrackets lays a pair of brackets whose opening one reads left to

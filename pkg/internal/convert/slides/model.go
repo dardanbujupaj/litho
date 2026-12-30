@@ -565,8 +565,8 @@ type Line struct {
 	Paint *Fill
 	Color css.Color
 	// Dash is the dash pattern in points, dash then gap, repeated; nil for
-	// a solid line. The reader resolves a dash to the lengths its judging
-	// engine strokes at Width under Cap: Impress for ODP, PowerPoint for
+	// a solid line. The reader resolves a dash to the lengths its application
+	// strokes at Width under Cap: Impress for ODP, PowerPoint for
 	// PPTX (a preset of 20.1.10.48 ST_PresetLineDashVal, with the change a
 	// round cap makes).
 	Dash []float64
@@ -706,8 +706,9 @@ type TextBody struct {
 	// descent, as Impress lays an OpenDocument text out unless the
 	// paragraph's style:font-independent-line-spacing is true (ODF 1.3
 	// Part 3, 20.330); false, the default, makes every line 1.2 times its
-	// largest size tall with the baseline the size below the line's top,
-	// whatever the face, as Impress lays a PresentationML text out.
+	// largest size tall, whatever the face, the baseline where the
+	// application of [Document.Fallback] puts it in a PresentationML text:
+	// the size below the line's top under Impress's rules.
 	FontLineSpacing bool
 	// MaxParagraphSpacing makes the space between two paragraphs the
 	// larger of the first's SpaceAfter and the second's SpaceBefore, as
@@ -875,10 +876,9 @@ type Bullet struct {
 	// Format is the number format of a BulletNumber (21.1.10.62
 	// ST_TextAutonumberScheme: "arabicPeriod", "alphaLcParenR",
 	// "romanUcPeriod", ...; an ODF style:num-format with its prefix and
-	// suffix mapped onto one). StartAt, when not 0, restarts the level's
-	// count at that number for this paragraph, as Impress numbers a
-	// paragraph whose file states a start (21.1.2.4.1 buAutoNum startAt);
-	// 0 continues the count.
+	// suffix mapped onto one). StartAt, when not 0, is the number the
+	// level's count starts at (21.1.2.4.1 buAutoNum startAt): a value other
+	// than the one the count began at restarts it; 0 continues the count.
 	Format  string
 	StartAt int
 	// Picture is the picture of a BulletPicture.
@@ -968,7 +968,7 @@ type RunStyle struct {
 	Bold, Italic bool
 	// Underline and Strike decorate the text. UnderlineStyle is the
 	// underline's line, solid by default, and UnderlineHeavy draws it
-	// twice as thick; DoubleStrike draws the strike as two lines.
+	// thicker; DoubleStrike draws the strike as two lines.
 	Underline      bool
 	UnderlineStyle css.DecorationStyle
 	UnderlineHeavy bool

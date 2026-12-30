@@ -100,8 +100,8 @@ const (
 const powerPointScriptScale = 2.0 / 3
 
 // scriptScale returns the size of a superscript or a subscript over the
-// text's, by the judging engine's rule: PowerPoint's two thirds, else
-// Impress's [scriptScale].
+// text's: PowerPoint's two thirds under its rules, else Impress's
+// [scriptScale].
 func (b *builder) scriptScale() float64 {
 	if powerPointLinesOutside(b.doc) {
 		return powerPointScriptScale
@@ -109,9 +109,10 @@ func (b *builder) scriptScale() float64 {
 	return scriptScale
 }
 
-// maxRise caps a run's shift as a fraction of its size. Anti-DoS guard,
-// not spec-mandated: PowerPoint and Impress offer shifts of up to 100% of
-// the size, a run so shifted standing a line above or below its own.
+// maxRise is the largest shift a run takes, as a fraction of its size, a
+// larger one leaving the shift of its [Script]. Anti-DoS guard, not
+// spec-mandated: PowerPoint and Impress offer shifts of up to 100% of the
+// size, a run so shifted standing a line above or below its own.
 const maxRise = 1
 
 // scriptShift returns how far a superscript or a subscript of a text of

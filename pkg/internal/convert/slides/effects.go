@@ -40,8 +40,9 @@ func imageOn(ctx context.Context, g officefx.Grid, img image.Image) typeset.Frag
 type silhouette struct {
 	paths  []effect.Path
 	colors []typeset.Color
-	// flat is false when a path paints a shading or a picture, which a
-	// soft edge's bitmap cannot redraw in one colour.
+	// flat is false when a path paints a shading, a tiling or a picture,
+	// or stands for a clip that covers its group, which a soft edge's
+	// bitmap cannot redraw in one color.
 	flat bool
 	// filled is true when a path is filled or a picture or a clip covers
 	// an area, false for lines alone.
@@ -325,9 +326,9 @@ func effectsTwice(s *Shape) bool {
 // loext:shadow-blur, loext:glow-radius and loext:softedge-radius), paths
 // being the shape's paths in its box, m mapping its parent's coordinates
 // to the slide's; the paths the builder still fills and strokes: none
-// when a soft edge has drawn them already; and what paints over the
-// shape's fills and under its lines: its inner shadow (ECMA-376 Part 1,
-// 20.1.8.40 innerShdw).
+// when the bitmap of a soft edge, a blur or a fill overlay stands for
+// them; and what paints over the shape's fills and under its lines: its
+// inner shadow (ECMA-376 Part 1, 20.1.8.40 innerShdw).
 //
 // Both programs paint, from the bottom: the shadow of everything above it,
 // the glows, then the shape with its soft edge, then its text. A blurred
@@ -471,7 +472,8 @@ func withoutText(frags []typeset.Fragment) []typeset.Fragment {
 // paintEffects returns, in the coordinates of own, what paints under it
 // for the effects of s, own being what s paints and text its text, both
 // mapped to the slide by toSlide, box the shape's box there; and, when a
-// soft edge drew own as a bitmap, that bitmap to paint instead of own.
+// soft edge, a blur or a fill overlay drew own as a bitmap, that bitmap to
+// paint instead of own.
 func (b *builder) paintEffects(s *Shape, own, text []typeset.Fragment, box typeset.Rect, toSlide typeset.Matrix, twice bool) ([]typeset.Fragment, []typeset.Fragment) {
 	back, ok := invert(toSlide)
 	if !ok {
@@ -805,8 +807,9 @@ func (b *builder) outlinedText(frags []typeset.Fragment) []typeset.Fragment {
 	return out
 }
 
-// recolorBitmap returns the hard shadow of a soft edge's bitmap in slide
-// coordinates: its alpha in the shadow's colour, moved and faded.
+// recolorBitmap returns the hard shadow of the bitmap f that stands for
+// the shape, in slide coordinates: its alpha in the shadow's color, moved
+// and faded.
 func (p *effectPlan) recolorBitmap(ctx context.Context, f typeset.Fragment, sh *Shadow) []typeset.Fragment {
 	img, ok := f.(*typeset.Image)
 	if !ok {

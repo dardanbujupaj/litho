@@ -32,8 +32,9 @@ func (b *builder) verticalCellHeight(body *TextBody, w float64) float64 {
 // a Table element from parent, with a TR per row and a TD per cell, a
 // merged cell one TD with its spans and nothing for the cells it covers,
 // a row the source lists short padded with empty TDs, so every row counts
-// the table's columns (ISO 14289-1, 7.2; ISO 32000-1, 14.8.5.7). The
-// model carries no header row, so every cell is a TD. Under Impress's
+// the table's columns (ISO 14289-1, 7.2; ISO 32000-1, 14.8.5.7). A cell of
+// the first row under [Table.HeaderRow], or of the first column under
+// [Table.HeaderColumn], is a TH with its scope instead. Under Impress's
 // rules a cell's text turned a quarter turn clockwise (vert) sits at the
 // cell's left edge when anchored at its top, at its right edge at its
 // bottom; under [Table.VerticalFitsRow] it sits as a turned shape's text

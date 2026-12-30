@@ -89,7 +89,7 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 // PowerPoint paints a gradient or a pattern line (ECMA-376 Part 1,
 // 20.1.2.2.24 ln with a gradFill or a pattFill); nil when the outline
 // cannot be built. A line with arrowheads or compound bands is stroked in
-// the fill's first colour instead. A gradient spans the bounds of ops, a
+// the fill's first color instead. A gradient spans the bounds of ops, a
 // pattern the stroke's.
 //
 // # Corpus evidence
@@ -169,7 +169,7 @@ const hairlineArrowedWidth = 0.1
 
 // hairlineArrowWidth is the line width a hairline's arrowheads are sized
 // for, in points: any width up to it gives the engine's smallest
-// arrowhead, 0.7 millimetre.
+// arrowhead, 0.7 millimeter.
 const hairlineArrowWidth = 0.1
 
 // arrowheadOf returns the engine's arrowhead for a: its kind, and its
@@ -195,8 +195,8 @@ func arrowheadOf(a Arrow) shape.Arrowhead {
 	return h
 }
 
-// arrowSizeOf returns the engine's size for a model factor: below 1 small,
-// above 1 large, else medium.
+// arrowSizeOf returns the engine's size for a model factor: a positive one
+// below 1 small, above 1 large, else medium.
 func arrowSizeOf(f float64) shape.ArrowSize {
 	switch {
 	case f > 0 && f < 1:

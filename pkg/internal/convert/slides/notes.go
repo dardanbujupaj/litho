@@ -27,14 +27,14 @@ func (b *builder) defaultPaper() (float64, float64) {
 
 // The boxes of Impress's default notes page, as fractions of the page
 // (sd/xml/objectlist.xml, PageKind::Notes): the slide drawn in the upper
-// box, fitted and centred, the notes text in the lower one.
+// box, fitted and centered, the notes text in the lower one.
 const (
 	notesSlideY, notesSlideH                       = 0.076, 0.375
 	notesTextX, notesTextY, notesTextW, notesTextH = 0.1, 0.475, 0.8, 0.45
 )
 
 // The insets of the default notes text box, in points: Impress's default
-// text frame distances, 0.25 centimetre left and right, 0.125 top and
+// text frame distances, 0.25 centimeter left and right, 0.125 top and
 // bottom.
 const (
 	notesInsetX = 0.25 * 72 / 2.54
@@ -49,7 +49,7 @@ const (
 	masterInsetY = 3.6
 )
 
-// notesFrameGray is the grey of the hairline frame Impress draws around a
+// notesFrameGray is the gray of the hairline frame Impress draws around a
 // notes page's slide picture, C0C0C0; notesFrameWidth its width.
 const (
 	notesFrameGray  = 0xc0 / 255.0
@@ -67,7 +67,7 @@ const (
 // one), as Impress prints a PresentationML notes page; on the notes paper of the
 // options, the notes page is drawn at its top-left corner at that size,
 // as Impress prints an OpenDocument one; on the paper of the options, it
-// is scaled down to fit, never up, and centred, as a slide is. The first
+// is scaled down to fit, never up, and centered, as a slide is. The first
 // slide of a document whose file gave it no notes takes the page's size
 // instead. The slide's links are left out, unless the notes pages print
 // alone: they then sit on the slide's picture.
@@ -223,7 +223,8 @@ func thumbnailAlt(s *Slide, n int) string {
 	return alt
 }
 
-// usable reports whether r is a box with an area within the page limits.
+// usable reports whether r is a box with an area whose numbers [finite]
+// accepts.
 func usable(r typeset.Rect) bool {
 	return finite(r) && r.Width > 0 && r.Height > 0
 }

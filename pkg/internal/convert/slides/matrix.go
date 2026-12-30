@@ -47,7 +47,7 @@ func translate(x, y float64) typeset.Matrix {
 
 // skewedAboutCentre returns the transform that mirrors, then shears by
 // skew degrees, the top edge moving right for a positive angle, then
-// turns clockwise by deg degrees, about the centre of r (ECMA-376 Part 1,
+// turns clockwise by deg degrees, about the center of r (ECMA-376 Part 1,
 // 20.1.7.6 xfrm: the flips apply before the rotation; ODF 1.3 Part 3,
 // 19.228 draw:transform, whose skewX applies before its rotate).
 func skewedAboutCentre(r typeset.Rect, deg, skew float64, flipH, flipV bool) typeset.Matrix {
@@ -69,7 +69,7 @@ func skewedAboutCentre(r typeset.Rect, deg, skew float64, flipH, flipV bool) typ
 	if flipV {
 		f.D = -1
 	}
-	// With y down, a point above the centre has a negative y: the shear
+	// With y down, a point above the center has a negative y: the shear
 	// moves it right for a positive angle.
 	sh := typeset.Matrix{A: 1, C: -detmath.Tan(skew * math.Pi / 180), D: 1}
 	// In page coordinates, y down, a clockwise turn maps the x axis onto

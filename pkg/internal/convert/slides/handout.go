@@ -41,7 +41,7 @@ const handoutNoteLines = 7
 // by three grid, or the first row of a landscape page's three by two
 // grid; ruled lists, for each of them, the cell ruled for its notes, the
 // one to its right on a portrait page and the one below it on a landscape
-// page. It is nil for any other count.
+// page. per is a count [validHandouts] accepts.
 func handoutGrid(per int, landscape bool) (cols, rows int, cells, ruled []int) {
 	switch per {
 	case 1:
@@ -74,7 +74,7 @@ func handoutGrid(per int, landscape bool) (cols, rows int, cells, ruled []int) {
 // margins, a header band and a footer band of [handoutBand] each, and a
 // [handoutGap] all round is cut into the grid of [handoutGrid] with a gap
 // between its cells; every slide takes the size of the largest slide that
-// fits a cell, its aspect ratio kept, centred in its cell, and a ruled
+// fits a cell, its aspect ratio kept, centered in its cell, and a ruled
 // rectangle the same place in its own cell (SdPage::CalculateHandoutAreas).
 // A page too small for the grid gets empty rectangles.
 //
@@ -159,7 +159,7 @@ func turned(w, h, pw, ph float64) bool {
 
 // turnBox returns the box a shape of the handout master takes once its
 // page, w by h with the margins m (indexed by css.Top and the others), is
-// turned, the margins staying on their sides: the centre of the box r
+// turned, the margins staying on their sides: the center of the box r
 // keeps its place in proportion to the page less its margins; a flexible
 // box, a rectangle or a text frame, keeps its share of that area too, and
 // any other keeps its size, so a picture is not stretched. A page whose
@@ -214,7 +214,7 @@ func turnBox(r typeset.Rect, flexible bool, w, h float64, m [4]float64) typeset.
 // Impress lays a handout out for the orientation of the printer's page
 // (InitHandoutTemplate in sd's DocumentRenderer), and the master's shapes
 // moved by [turnBox]. It is then scaled down to fit the page, never up,
-// and centred, as a slide is.
+// and centered, as a slide is.
 //
 // # Corpus evidence
 //
