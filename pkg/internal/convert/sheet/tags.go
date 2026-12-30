@@ -478,11 +478,12 @@ func nearestCell(key func(r, c int) [2]int, rows, cols []int, at [2]int) [2]int 
 }
 
 // printedRows returns the rows the page prints, in order: the repeated
-// rows, then the band's, hidden rows left out.
+// rows, then the band's, hidden rows left out. A page of more than
+// [maxTableCells] rows gives one more than that.
 func (b *pageBuilder) printedRows() []int {
 	var out []int
 	add := func(bd band) {
-		for r := bd.first; r <= bd.last && len(out) < maxTableCells; r++ {
+		for r := bd.first; r <= bd.last && len(out) <= maxTableCells; r++ {
 			if !b.g.rowHidden(r) {
 				out = append(out, r)
 			}
@@ -496,11 +497,12 @@ func (b *pageBuilder) printedRows() []int {
 }
 
 // printedCols returns the columns the page prints, in order: the repeated
-// columns, then the band's, hidden columns left out.
+// columns, then the band's, hidden columns left out. A page of more than
+// [maxTableCells] columns gives one more than that.
 func (b *pageBuilder) printedCols() []int {
 	var out []int
 	add := func(bd band) {
-		for c := bd.first; c <= bd.last && len(out) < maxTableCells; c++ {
+		for c := bd.first; c <= bd.last && len(out) <= maxTableCells; c++ {
 			if !b.g.colHidden(c) {
 				out = append(out, c)
 			}
