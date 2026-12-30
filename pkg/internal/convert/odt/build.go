@@ -266,10 +266,15 @@ type builder struct {
 	// scriptRuns records the runs of the paragraph being built, which
 	// [builder.splitScripts] cuts by script; nil outside a paragraph.
 	scriptRuns *[]scriptRun
+	// freeRuns holds the emptied buffers of the paragraphs built, for the
+	// next to record its runs in.
+	freeRuns [][]scriptRun
 	// lastSpan holds the text properties of the last text:span met in
-	// the paragraph being built, nil before any: an empty paragraph's line
-	// takes them.
-	lastSpan *textState
+	// the paragraph being built, once spanMet is set: an empty paragraph's
+	// line takes them.
+	lastSpan textState
+	// spanMet is set once the paragraph being built has met a text:span.
+	spanMet bool
 	// meta records the paragraph blocks' spacing properties.
 	meta map[*layout.Node]paraMeta
 	// spaced maps each block [builder.spacing] spaced from the sibling
@@ -988,17 +993,17 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 	t.noAutospace = p.autospace == "none"
 	ws := &wsState{space: true}
 	var kids []*layout.Node
-	outer, outerBreak, outerSpan := b.scriptRuns, b.lineBreak, b.lastSpan
-	var runs []scriptRun
-	b.scriptRuns, b.lineBreak, b.lastSpan = &runs, st.LineBreak, nil
+	outer, outerBreak, outerSpan, outerMet := b.scriptRuns, b.lineBreak, b.lastSpan, b.spanMet
+	runs := b.takeRuns()
+	b.scriptRuns, b.lineBreak, b.spanMet = &runs, st.LineBreak, false
 	outerBack := b.backdrop
 	if p.background.A > 0 {
 		b.backdrop = p.background
 	}
 	b.inline(el, t, &kids, ws, ctx.depth)
 	b.backdrop = outerBack
-	lastSpan := b.lastSpan
-	b.scriptRuns, b.lastSpan = outer, outerSpan
+	lastSpan, spanMet := b.lastSpan, b.spanMet
+	b.scriptRuns, b.lastSpan, b.spanMet = outer, outerSpan, outerMet
 	if p.dropCap != nil {
 		kids = b.dropCap(kids, runs, p.dropCap, strings.HasPrefix(p.writing, "rl"))
 	}
@@ -1011,6 +1016,7 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 	if st.TextAlign == css.AlignJustify && slices.ContainsFunc(runs, func(r scriptRun) bool { return hasArabic(r.text) }) {
 		b.warn("kashida", warn.ContentUnsupported, warn.Approximated, "justified Arabic text is stretched at its spaces, without kashida")
 	}
+	b.giveRuns(runs)
 	b.anchorFrames(kids, st, 0)
 	if !hasText(kids) && b.floatCount(kids) > 1 {
 		b.pinFloats(kids, p)
@@ -1032,10 +1038,10 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 			break
 		}
 	}
-	if lastSpan != nil && visible(kids) == 0 {
+	if spanMet && visible(kids) == 0 {
 		// Writer sets an empty paragraph's line in the text properties
 		// at its start, which its last empty span gives.
-		applyText(st, *lastSpan, false)
+		applyText(st, lastSpan, false)
 	}
 	n.Style = b.share(st)
 	if lineBreak {
@@ -1469,6 +1475,33 @@ type scriptRun struct {
 	changed bool
 }
 
+// maxFreeRuns is the capacity past which a paragraph's buffer of runs is
+// dropped rather than kept for the next paragraph. Anti-DoS guard, not
+// spec-mandated: an entry holds the text properties of a run, some 700
+// bytes, and a paragraph of more runs is rare enough to allocate its own.
+const maxFreeRuns = 256
+
+// takeRuns returns an empty buffer for the runs of a paragraph.
+func (b *builder) takeRuns() []scriptRun {
+	n := len(b.freeRuns)
+	if n == 0 {
+		return nil
+	}
+	runs := b.freeRuns[n-1]
+	b.freeRuns = b.freeRuns[:n-1]
+	return runs
+}
+
+// giveRuns keeps the buffer runs, which nothing refers to any more, for
+// the next paragraph.
+func (b *builder) giveRuns(runs []scriptRun) {
+	if cap(runs) == 0 || cap(runs) > maxFreeRuns {
+		return
+	}
+	clear(runs)
+	b.freeRuns = append(b.freeRuns, runs[:0])
+}
+
 // splitScripts cuts the runs of a paragraph, made in runs and laid in
 // kids, at each change of script, rtl when the paragraph runs right to
 // left: each part draws in the text properties of its script (ODF 1.3,
@@ -1596,7 +1629,7 @@ func (b *builder) inlineElement(c *odf.Element, t textState, out *[]*layout.Node
 		switch c.Name.Local {
 		case "span":
 			st := b.spanText(t, c.A(odf.NSText, "style-name"))
-			b.lastSpan = &st
+			b.lastSpan, b.spanMet = st, true
 			b.inline(c, st, out, ws, depth)
 		case "s":
 			count := 1

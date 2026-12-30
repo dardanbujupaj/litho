@@ -2,6 +2,7 @@ package odt
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,5 +57,27 @@ func TestSpanText_ResolvesEachStyleOnce(t *testing.T) {
 	}
 	if len(colors) != 1 {
 		t.Errorf("span colours %v, want the style's one", colors)
+	}
+}
+
+// The paragraphs of a document record their runs in one buffer, and one
+// inside another in its own.
+func TestParagraph_RunsBuffer(t *testing.T) {
+	b := newTestBuilder(t, doc{body: strings.Repeat(`<text:p>a<text:span>b</text:span><text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>n</text:p></text:note-body></text:note>c</text:p>`, 20)})
+	b.document(odfBody(b))
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	if n := len(b.freeRuns); n != 2 {
+		t.Errorf("%d buffers for paragraphs nested two deep, want 2", n)
+	}
+	for _, runs := range b.freeRuns {
+		if len(runs) != 0 || slices.ContainsFunc(runs[:cap(runs)], func(r scriptRun) bool { return r.node != nil || r.text != "" }) {
+			t.Errorf("a free buffer still holds its paragraph's runs")
+		}
+	}
+	b.giveRuns(make([]scriptRun, maxFreeRuns+1))
+	if n := len(b.freeRuns); n != 2 {
+		t.Errorf("a buffer past the bound was kept")
 	}
 }
