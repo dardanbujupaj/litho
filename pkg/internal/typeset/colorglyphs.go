@@ -41,17 +41,6 @@ import (
 // Type 3 font of the same face and palette.
 const maxType3Codes = 256
 
-// maxType3Text caps the UTF-16 units of one ToUnicode destination.
-// Anti-DoS guard, not spec-mandated: a glyph stands for one cluster, and
-// the longest emoji ZWJ sequences run to about twenty units.
-const maxType3Text = 512
-
-// maxGlyphImageSide caps the side of a colour glyph's bitmap in pixels.
-// Anti-DoS guard, not spec-mandated: a strike's pixels per em fit a byte
-// in CBLC and emoji strikes stay under 512 in sbix, while the image file
-// may claim any size.
-const maxGlyphImageSide = 2048
-
 // bitmapScale is how many pixels of a colour bitmap litho asks for each
 // point of text: twice the 4/3 pixels a CSS point holds, the sharpness of
 // a 192 dpi rendering, so a font with several strikes gives the one that
@@ -372,8 +361,10 @@ func (w *docWriter) bitmapProc(ctx context.Context, c *colorFace, key bitmapKey,
 	return nil
 }
 
-// decodeGlyphImage decodes the image of bm, charging its pixels to ctx's
-// budget, and returns it as an [ImageSource].
+// decodeGlyphImage decodes the image of bm, charging its pixels and what its
+// decoder holds beside them to ctx's budget, and returns it as an
+// [ImageSource]. An image past models.Limits.MaxImagePixels ends the
+// conversion: left out, its glyph would be missing from the page.
 func decodeGlyphImage(ctx context.Context, bm colorfont.Bitmap) (*ImageSource, error) {
 	var cfg image.Config
 	var err error
@@ -385,11 +376,18 @@ func decodeGlyphImage(ctx context.Context, bm colorfont.Bitmap) (*ImageSource, e
 	if err != nil {
 		return nil, fmt.Errorf("%w: colour glyph image: %w", ErrInvalidImage, err)
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxGlyphImageSide || cfg.Height > maxGlyphImageSide {
-		return nil, fmt.Errorf("%w: colour glyph image of %d by %d pixels, at most %d a side", ErrInvalidImage, cfg.Width, cfg.Height, maxGlyphImageSide)
+	mem := limits.BudgetFrom(ctx)
+	held, err := mem.ChargePicture(cfg.Width, cfg.Height, cfg.ColorModel)
+	switch {
+	case errors.Is(err, limits.ErrPictureEmpty):
+		return nil, fmt.Errorf("%w: colour glyph image: %w", ErrInvalidImage, err)
+	case err != nil:
+		return nil, fmt.Errorf("colour glyph image: %w", mem.RefusePicture(err))
 	}
-	if err := ChargeImage(ctx, cfg.Width, cfg.Height, cfg.ColorModel); err != nil {
-		return nil, err
+	scratch := DecoderScratch(bm.Data, cfg.Width, cfg.Height, cfg.ColorModel)
+	if err := mem.ChargeUnits(scratch, 1, "decoded pictures"); err != nil {
+		mem.Release(held)
+		return nil, fmt.Errorf("colour glyph image: %w", err)
 	}
 	var img image.Image
 	if bm.Format == colorfont.JPEG {
@@ -397,8 +395,9 @@ func decodeGlyphImage(ctx context.Context, bm colorfont.Bitmap) (*ImageSource, e
 	} else {
 		img, err = png.Decode(bytes.NewReader(bm.Data))
 	}
+	mem.Release(scratch)
 	if err != nil {
-		limits.BudgetFrom(ctx).Release(int64(cfg.Width) * int64(cfg.Height) * limits.PixelCost(cfg.ColorModel))
+		mem.Release(held)
 		return nil, fmt.Errorf("%w: colour glyph image: %w", ErrInvalidImage, err)
 	}
 	return EncodeImage(ctx, img)
@@ -646,8 +645,9 @@ func (w *docWriter) type3Descriptor() bool {
 }
 
 // type3ToUnicode returns the ToUnicode CMap of a Type 3 font's single-byte
-// codes (ISO 32000-1, 9.10.3): each code to the text of its glyph, a code
-// standing for no text left out.
+// codes (ISO 32000-1, 9.10.3): each code to the text of its glyph, which
+// [mappable] cut to what an entry holds, a code standing for no text left
+// out.
 func type3ToUnicode(texts []string) []byte {
 	var b strings.Builder
 	b.WriteString("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n")
@@ -667,11 +667,7 @@ func type3ToUnicode(texts []string) []byte {
 		fmt.Fprintf(&b, "%d beginbfchar\n", end-i)
 		for _, code := range entries[i:end] {
 			fmt.Fprintf(&b, "<%02X> <", code)
-			units := utf16.Encode([]rune(texts[code]))
-			if len(units) > maxType3Text {
-				units = units[:maxType3Text]
-			}
-			for _, u := range units {
+			for _, u := range utf16.Encode([]rune(texts[code])) {
 				fmt.Fprintf(&b, "%04X", u)
 			}
 			b.WriteString(">\n")
