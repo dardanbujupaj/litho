@@ -250,7 +250,9 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 	ss := r.shapeStyle(el, pc)
 	s := &slides.Shape{Box: pl.box, Rotation: pl.rotation, FlipH: pl.flipH, FlipV: pl.flipV, SkewX: pl.skew}
 	s.Alt, s.Decorative = odf.Describe(el), odf.Decorative(ss.graphic)
-	media := false
+	// object is set from an embedded object that is not drawn itself until the
+	// picture that stands in for it is.
+	media, object := false, false
 	var pdfErr error
 	defer func() {
 		if pdfErr != nil && s.Picture == nil {
@@ -279,6 +281,7 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 				if err := r.pdfFailure(k); err != nil && pdfErr == nil {
 					pdfErr = err
 				}
+				object = false
 				continue
 			}
 			if pdfErr != nil {
@@ -325,8 +328,10 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 				s.Chart = c
 				return s
 			}
+			object = true
 		case k.Is(odf.NSDraw, "object-ole"):
 			r.warn("ole-object", warn.ContentUnsupported, warn.Approximated, "embedded OLE objects are drawn as their replacement picture")
+			object = true
 		case k.Is(odf.NSTable, "table"):
 			if t := r.table(k, s.Box, pc); t != nil {
 				s.Kind = slides.KindTable
@@ -346,6 +351,9 @@ func (r *reader) frame(el *odf.Element, pc *pageCtx) *slides.Shape {
 		s.Kind = slides.KindGeometry
 		s.Fill = slides.Fill{Kind: slides.FillSolid, Color: css.Color{R: 0x43 / 255.0, G: 0x43 / 255.0, B: 0x43 / 255.0, A: 1}}
 		return s
+	}
+	if object {
+		r.warn("object-missing", warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
 	}
 	return nil
 }
