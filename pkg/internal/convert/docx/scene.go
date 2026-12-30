@@ -22,8 +22,8 @@ import (
 // 20.1.5.12 sp3d, else the theme's effect style the style references:
 // [ooxml.ParseStyledScene3D]), nil for none or for a front camera that
 // neither turns, extrudes nor bevels the drawing.
-// A camera 20.1.10.47 does not list and a bevel are reported and drawn
-// flat.
+// A camera 20.1.10.47 does not list is reported and drawn flat, a bottom
+// bevel reported and left out.
 func (d *document) scene3D(spPr, style *ooxml.Element) *shape.Scene {
 	sc, ok := ooxml.ParseStyledScene3D(spPr, style, d.theme)
 	if !ok {

@@ -2,8 +2,9 @@
 // Part 1, 17; Part 2 for the package), to the typeset model: it reads
 // the package, resolves the styles, numbering and sections, builds a
 // layout.Node tree in the vocabulary of css.Style, and lays it out with
-// layout.Layout. LibreOffice is the reference wherever the specification
-// leaves room or LibreOffice departs from it; see [Convert].
+// layout.Layout. Where the specification leaves room, or an application
+// departs from it, the document prints as Word prints it, and as
+// LibreOffice does where this comment says so.
 //
 // # Text and styles
 //
@@ -22,7 +23,7 @@
 // superscript and subscript (58% of the size, as LibreOffice draws them),
 // language, horizontal-in-vertical runs (eastAsianLayout vert) set upright
 // as one character, and shadow, emboss and imprint as a grey text shadow
-// are read; outline text draws as plain text. A run is kerned only at or
+// are read; outline text is stroked and unfilled. A run is kerned only at or
 // above the size its kern property sets, as LibreOffice kerns.
 //
 // Paragraphs read their alignment, indents with first-line and hanging
@@ -63,16 +64,21 @@
 // size does not change). Headers and footers of the default, first and
 // even kinds, inherited across sections, draw in the margins, which grow
 // to hold a taller header or footer; a first or even one no section
-// defines is empty, as Word and LibreOffice show it. PAGE and NUMPAGES are computed
-// per page in the section's number format; STYLEREF in a header or footer
-// shows the paragraph of its style each page holds, a page whose header
-// grows with it laid out again; DATE, TIME and PRINTDATE show office.Options.PrintDate when it is
-// set and the field is not locked; SECTIONPAGES in a header or footer
-// counts the pages of its section; every other field shows the result
-// Word last computed.
+// defines is empty, as Word and LibreOffice show it. PAGE and NUMPAGES are
+// computed per page in the section's number format; STYLEREF in a header
+// or footer shows the paragraph of its style each page holds, a page whose
+// header grows with it laid out again; DATE, TIME and PRINTDATE show
+// office.Options.PrintDate when it is set and the field is not locked;
+// SECTIONPAGES in a header or footer counts the pages of its section;
+// FILENAME shows office.Options.SourceFileName when it is set, unless it
+// asks for the folder; EQ draws its equation; a legacy check box prints as
+// a box and a drop-down as its chosen item; SET and ASK fields print
+// nothing, MACROBUTTON and GOTOBUTTON fields show their button text, and
+// every other field shows the result Word last computed.
+// office.Options.UpdateIndexes rebuilds the body's tables of contents.
 // A section's line numbering (lnNumType) prints the numbers of the body's
-// lines left of the text, the lines of tables, text boxes, notes and
-// paragraphs that suppress them left out.
+// lines left of the text, right of it in a right-to-left section, the lines
+// of tables, text boxes, notes and paragraphs that suppress them left out.
 // The empty paragraph that only carries a section break is not laid out.
 // The document's background colour, or its gradient, paints every page,
 // as Word prints it.
@@ -92,16 +98,15 @@
 //
 // # Tables
 //
-// Tables are laid out with the fixed algorithm over their grid, borders
-// collapsed, with the table width, alignment and indent (measured to the
-// first cell's text before Word 2013's compatibility mode, as LibreOffice
-// places it; a row's alignment aligns a table that sets none), the
-// borders, shading and cell margins of the table, its
-// style's conditional formatting under its look, and of each cell, column
-// spans, vertical merges, row heights, rows that do not split, header
-// rows repeated across pages, vertical alignment and nested tables. A
-// floating table floats on its side; a centred one is centred on its own
-// line.
+// Tables are laid out with the fixed algorithm over their grid, those Word
+// fits to their content with the automatic one, borders collapsed, with
+// the table width, alignment and indent (measured to the first cell's text
+// before Word 2013's compatibility mode, as LibreOffice places it), the
+// borders, shading and cell margins of the table, its style's conditional
+// formatting under its look, and of each cell, column spans, vertical
+// merges, row heights, rows that do not split, header rows repeated across
+// pages, vertical alignment and nested tables. A floating table floats on
+// its side; a centred one is centred on its own line.
 //
 // # Drawings
 //
@@ -109,14 +114,15 @@
 // transformed; anchored ones float, stand on their own line or are
 // positioned by their wrapping, from their page when their vertical
 // position is relative to the page or its margins, else from their
-// paragraph. Text boxes, preset rectangles, rounded rectangles, ellipses
-// and lines, and groups are drawn, in DrawingML and in VML: VML groups
-// with their coordinate spaces, text boxes, pictures, and shapes with
-// their fill, opacity and stroke. Charts, Office 2016 charts included,
-// draw from their chart parts. PNG, JPEG, GIF, BMP, TIFF, ICO (its
-// largest image) and SVG pictures decode; JPEG 2000 pictures are left out
-// with a warning; EMF, WMF, SmartArt and embedded objects without a fallback
-// picture are left out with a warning.
+// paragraph. Text boxes, shapes of preset or custom geometry and groups
+// are drawn, in DrawingML and in VML: VML groups with their coordinate
+// spaces, text boxes, pictures, and shapes with their fill, opacity and
+// stroke. Charts, Office 2016 charts included, draw from their chart
+// parts. SmartArt draws from its saved drawing, else is laid out from its
+// layout definition. PNG, JPEG, GIF, BMP, TIFF and ICO (its largest image)
+// pictures decode, and SVG, EMF and WMF pictures draw as vectors. JPEG
+// 2000 pictures, linked pictures and embedded objects without a picture
+// are left out with a warning.
 //
 // # Notes, links and revisions
 //
@@ -131,8 +137,9 @@
 // green, the runs of a property change bold, an inserted or deleted row
 // shaded, and a change bar beside each changed line; a paragraph whose
 // mark the view deletes, or whose mark is hidden, joins the next one, and
-// property changes print their new properties. Comments are left out;
-// equations draw as their text with a warning.
+// property changes print their new properties. Comments are left out
+// unless office.Options.Comments asks for annotations or a margin column.
+// Equations are laid out as formulas.
 //
 // # Document
 //
@@ -147,9 +154,13 @@
 // package (MS-OFFCRYPTO, 2.3.4.4), opens with the options' Password, with
 // the Agile and Standard schemes offcrypto reads.
 //
+// # Forms
+//
+// office.Options.FormFields writes the content controls and legacy form
+// fields of the text that hold a value as interactive PDF form fields,
+// those of headers and footers excepted; off, they print as they show.
+//
 // # Not supported
 //
-// Vertical text outside table cells and text boxes, section vertical
-// alignment, SmartArt, VML shapes of custom geometry, form fields beyond
-// their text, and the binary .doc format.
+// Art page borders, a note inside another note and the binary .doc format.
 package docx

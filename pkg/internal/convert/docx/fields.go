@@ -47,10 +47,11 @@ type field struct {
 
 // maxButtonHead caps the instruction read to find the display text of a
 // MACROBUTTON or GOTOBUTTON field, its keyword and its first argument, a
-// macro or bookmark name. It leaves no such name out and keeps a field split
-// over many instrText runs from rescanning a long instruction at each: a
-// macro is named by a project, a module and a procedure, each of at most 255
-// characters (MS-VBAL, 3.3.5.1), and a bookmark by at most 40.
+// macro or bookmark name. Anti-DoS guard, not spec-mandated: it leaves no
+// such name out and keeps a field split over many instrText runs from
+// rescanning a long instruction at each, since a macro is named by a
+// project, a module and a procedure, each of at most 255 characters
+// (MS-VBAL, 3.3.5.1), and a bookmark by at most 40.
 const maxButtonHead = 1024
 
 // buttonText returns the display text of a MACROBUTTON (17.16.5.36) or
@@ -169,10 +170,10 @@ func (s *story) hiding() bool {
 }
 
 // fieldChar handles a w:fldChar (17.16.18): begin opens a field, separate
-// starts its result, end closes it. The page fields of a header or
-// footer are computed; a HYPERLINK makes its result a link; every other
-// field shows its cached result, what Word last rendered. lang is the
-// language the character's run states.
+// starts its result, end closes it. [document.startResult] decides what
+// a result shows: a value the converter computes, or the cached result,
+// what Word last rendered. lang is the language the character's run
+// states.
 func (d *document) fieldChar(s *story, c *ooxml.Element, st *css.Style, lang string, sink *inlineSink) {
 	switch attrOr(c, "fldCharType") {
 	case "begin":

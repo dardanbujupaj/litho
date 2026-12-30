@@ -562,9 +562,11 @@ func highlightColor(name string, compat int) (css.Color, bool) {
 	return ooxml.HexColor(hex)
 }
 
-// maxFontSize bounds font sizes and letter spacing, in points: ECMA-376
-// Part 1, 17.3.2.38 allows sizes to 1638 points; the text stack takes at
-// most 1000.
+// maxFontSize bounds, in points, font sizes, letter spacing, raised and
+// lowered text and the kern size, at the most the text stack takes
+// ([text.Style]): ECMA-376 Part 1, 17.3.2.38 allows sizes to 1638 points.
+// Overflow guard, not spec-mandated: documents never set type larger than
+// a poster headline.
 const maxFontSize = 1000
 
 // borderSpec is one border of a paragraph, a table or a cell (ECMA-376
@@ -877,7 +879,7 @@ func (d *document) parseParaProps(e *ooxml.Element) *paraProps {
 				p.numID = new(v)
 			}
 			if v, ok := ooxml.Int(attrOr(c.Child(w, "ilvl"), "val")); ok {
-				p.ilvl = new(max(0, min(8, v)))
+				p.ilvl = new(max(0, min(maxLevels-1, v)))
 			}
 		case "framePr":
 			p.framePr = c
@@ -1001,6 +1003,11 @@ func (d *document) parseInd(c *ooxml.Element, p *paraProps) {
 }
 
 // parseTab reads a w:tab stop (ECMA-376 Part 1, 17.3.1.37).
+//
+// # Corpus evidence
+//
+//   - litho/docx para-tabs: Word prints "after bar" at the left stop past
+//     a bar stop.
 func parseTab(t *ooxml.Element) (tabSpec, bool) {
 	pos, ok := ooxml.Twips(attrOr(t, "pos"))
 	if !ok {
@@ -1018,8 +1025,7 @@ func parseTab(t *ooxml.Element) (tabSpec, bool) {
 		ts.stop.Align = css.TabDecimal
 	case "bar":
 		// Word draws a rule at a bar stop and sets no tab at it: a tab
-		// goes on to the next stop (17.18.84 ST_TabJc bar). litho/docx
-		// para-tabs prints "after bar" at the left stop past the bar.
+		// goes on to the next stop (17.18.84 ST_TabJc bar).
 		ts.stop.Align = css.TabBar
 	}
 	ts.stop.Leader = tabLeader(attrOr(t, "leader"))

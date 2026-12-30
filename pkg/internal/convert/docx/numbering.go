@@ -359,11 +359,13 @@ func knownNumberFormat(format string) bool {
 	return false
 }
 
-// romanNumerals are the additive symbols of roman numbers.
-var romanNumerals = []struct {
-	v int
-	s string
-}{{1000, "M"}, {900, "CM"}, {500, "D"}, {400, "CD"}, {100, "C"}, {90, "XC"}, {50, "L"}, {40, "XL"}, {10, "X"}, {9, "IX"}, {5, "V"}, {4, "IV"}, {1, "I"}}
+// The last numbers written in letters: Latin ones end where Word's do, at
+// 30 times z, Russian ones at 29 times the last of the 28 letters written.
+// A number past them is written in decimal digits. Not spec-mandated.
+const (
+	maxLatinLetterNumber   = 30 * 26
+	maxRussianLetterNumber = 29 * 28
+)
 
 // formatNumber writes n in an ST_NumberFormat (ECMA-376 Part 1,
 // 17.18.59); a format the converter does not write falls back to decimal
@@ -390,7 +392,7 @@ func formatNumber(n int, format string) string {
 		}
 	case "upperLetter", "lowerLetter":
 		// Word repeats the letter: 27 is AA, 53 is AAA.
-		if n > 0 && n <= 780 {
+		if n > 0 && n <= maxLatinLetterNumber {
 			c := byte('A' + (n-1)%26)
 			if format == "lowerLetter" {
 				c += 'a' - 'A'
@@ -408,7 +410,7 @@ func formatNumber(n int, format string) string {
 			return strings.ToUpper(s[:1]) + s[1:]
 		}
 	case "russianLower", "russianUpper":
-		if n > 0 && n <= 29*28 {
+		if n > 0 && n <= maxRussianLetterNumber {
 			letters := []rune("абвгдежзиклмнопрстуфхцчшщэюя")
 			s := strings.Repeat(string(letters[(n-1)%len(letters)]), (n-1)/len(letters)+1)
 			if format == "russianUpper" {

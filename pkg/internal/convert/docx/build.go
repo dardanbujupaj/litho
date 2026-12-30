@@ -1402,6 +1402,8 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 // the indent; it draws no picture bullet. Without a hanging indent an
 // empty label takes no room.
 //
+// pst is the style n takes, st the paragraph's: number writes pst.
+//
 // # Corpus evidence
 //
 //   - libreoffice/docx: ooxmlimport/tdf101626.docx, a U+00AD bullet, prints "-".
@@ -1412,8 +1414,14 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 //   - libreoffice/docx ooxmlexport/decimal-numbering-no-leveltext.docx:
 //     an empty lvlText of no indent prints its item's text at the
 //     paragraph's start.
-//
-// pst is the style n takes, st the paragraph's: number writes pst.
+//   - litho/docx numbering-suffix-alignment, numbering-headings and
+//     sections-page-numbers (compatibilityMode 15) and libreoffice/docx
+//     ooxmlexport/chtoutline (14): every space after a label prints in Arial
+//     or Arial Bold, 0.278 em wide, after labels of Calibri, Cambria Bold
+//     and PMingLiU.
+//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/bookmark/bookmark.docx
+//     (no compatibilityMode): the space prints in the label's Times New
+//     Roman.
 func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *css.Style) {
 	label, ordinal := rp.num.next(rp.ilvl)
 	lv := rp.num.levelOf(rp.ilvl)
@@ -1569,17 +1577,6 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	if suffix == " " && d.settings.compat >= 14 {
 		// Word 2010 and later set the space after a label in Arial, in
 		// the label's size, weight and slant, whatever its typeface.
-		//
-		// # Corpus evidence
-		//
-		//   - litho/docx numbering-suffix-alignment, numbering-headings and
-		//     sections-page-numbers (compatibilityMode 15) and
-		//     libreoffice/docx ooxmlexport/chtoutline (14): every space
-		//     after a label prints in Arial or Arial Bold, 0.278 em wide,
-		//     after labels of Calibri, Cambria Bold and PMingLiU.
-		//   - openxmlsdk/docx v2FxTestFiles/wordprocessing/bookmark/bookmark.docx
-		//     (no compatibilityMode): the space prints in the label's Times
-		//     New Roman.
 		kids = append(labelKids(shared, label), &layout.Node{Kind: layout.Text, Style: d.slotStyle(shared, "Arial"), Text: suffix})
 	}
 	n.Marker = &layout.Node{Kind: layout.Element, Style: shared, Children: kids}
@@ -1800,8 +1797,8 @@ type inlineSink struct {
 	// para is the style of the paragraph the nodes are collected for,
 	// which a comment range's element takes ([inlineSink.addComment]).
 	para *css.Style
-	// hold charges the element of a comment range, nil charges nothing: a
-	// range makes one in every paragraph it covers.
+	// hold charges an element [inlineSink.wrap] adds, nil charges nothing: a
+	// comment range makes one in every paragraph it covers.
 	hold func(cost int64)
 	// mem is charged the text a linked box is described by
 	// ([office.LinkedBox]).
@@ -2071,8 +2068,8 @@ func (k *inlineSink) addComment(f *linkFrame) {
 	flush()
 }
 
-// finish closes the open hyperlinks and returns the segments, at least
-// one.
+// finish closes the open hyperlinks and comment ranges and returns the
+// segments, at least one.
 func (k *inlineSink) finish() []*segment {
 	if call := k.markCall; call != nil {
 		k.markCall = nil
@@ -2168,6 +2165,12 @@ func (d *document) hyperlink(s *story, e *ooxml.Element) string {
 
 // run builds a w:r (17.3.2.25): its text, tabs, breaks, symbols, fields,
 // note references and drawings, in the run's style.
+//
+// # Corpus evidence
+//
+//   - govdocs/rtf 247/247738.rtf: the first paragraph of the document, a
+//     frame that opens with a page break, prints on the first page, and so
+//     does a drop cap after a page break below the picture before it.
 func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float64, r *ooxml.Element, sink *inlineSink, depth int) {
 	d.runSeq++
 	d.holdNodes(runNodeCost)
@@ -2337,11 +2340,7 @@ func (d *document) run(s *story, rp resolvedPara, ps *css.Style, lineMult float6
 			case "page", "column":
 				if d.framePlaced(rp.pp.framePr) || dropCap(rp.pp.framePr) {
 					// Word moves nothing at a break inside a text frame of
-					// the body or a drop cap (govdocs/rtf 247/247738.rtf:
-					// the first paragraph of the document, a frame that
-					// opens with a page break, prints on the first page,
-					// and so does a drop cap after a page break below the
-					// picture before it).
+					// the body or a drop cap.
 					continue
 				}
 				if d.inFloating > 0 && attrOr(c, "type") == "page" {

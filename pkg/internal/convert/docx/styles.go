@@ -275,6 +275,11 @@ func (s *styleSheet) headingStyle(n int) string {
 //     LibreOffice kern the line without w:kern in the first four and leave
 //     it unkerned in the last two. At 6 pt, without a styles part, both
 //     kern it too.
+//   - poi/docx 60329: its spacer rows of trHeight 180 twips hold an empty
+//     paragraph of EmptyCellLayoutStyle, a style of 1 point text with a
+//     name and neither styleId nor type; Word prints the rows 9.8 points
+//     apart from the rows before them where a row of Normal text would
+//     take 12.4.
 func (d *document) parseStyles(root *ooxml.Element) *styleSheet {
 	s := &styleSheet{byID: map[string]*style{}, mem: d.mem}
 	if root == nil || root.Child(w, "docDefaults").Child(w, "rPrDefault") == nil {
@@ -380,14 +385,6 @@ func (d *document) parseStyles(root *ooxml.Element) *styleSheet {
 		if st.id == "" {
 			// Word keys a style without a styleId by its name: a pStyle
 			// naming it applies it.
-			//
-			// # Corpus evidence
-			//
-			//   - poi/docx 60329: its spacer rows of trHeight 180 twips
-			//     hold an empty paragraph of EmptyCellLayoutStyle, a style
-			//     of 1 point text with a name and neither styleId nor type;
-			//     Word prints the rows 9.8 points apart from the rows
-			//     before them where a row of Normal text would take 12.4.
 			st.id = st.name
 		}
 		if st.id == "" {

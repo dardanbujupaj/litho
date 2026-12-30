@@ -36,8 +36,8 @@ func (r *styleRefs) setAnchors(anchors map[string]typeset.Dest) {
 }
 
 // refIndex is the paragraphs of one style that landed, by page, for the
-// lookups of [styleRefs.onPage]: each field of each page asks, so that a
-// scan of every paragraph a field costs the product of the fields, the
+// lookups of [styleRefs.onPage]: each field of each page asks, and a scan
+// of every paragraph for each would cost the product of the fields, the
 // pages and the paragraphs.
 type refIndex struct {
 	// byPage holds the paragraphs' pages and their indexes in

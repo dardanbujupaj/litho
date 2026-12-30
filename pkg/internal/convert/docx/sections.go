@@ -154,10 +154,11 @@ func sectionWritingMode(v string) css.WritingMode {
 
 // sectionModes gives the sections of tree, one child of its root a
 // section of secs in order, the writing modes of their text directions
-// ([sectionWritingMode]), and reports whether they differ: each section is
-// then laid out in its own, on its own pages ([layout.Options.PageModes]),
-// the root taking the first section's. Sections of one writing mode, and
-// a single page, lay the document out in the first section's.
+// ([sectionWritingMode]), and reports whether each section is laid out in
+// its own, on its own pages ([layout.Options.PageModes]), as sections of
+// different modes are, the root taking the first section's. Sections of
+// one writing mode, and a single page, lay the document out in the first
+// section's.
 //
 // # Corpus evidence
 //
@@ -222,8 +223,8 @@ func (s *section) readPage(e *ooxml.Element) {
 	}
 }
 
-// pageOf returns a section holding the page size and margins of the
-// sectPr e alone, as [document.parseSection] reads them: what the
+// pageOf returns a section holding the page size, margins and columns of
+// the sectPr e alone, as [document.parseSection] reads them: what the
 // drawings of the section use before the section is read whole.
 func (d *document) pageOf(e *ooxml.Element) *section {
 	pw, ph := d.opts.DefaultPage(defaultPageWidth, defaultPageHeight)
@@ -478,10 +479,10 @@ func (s *section) applyMargins(m office.PageMargins) {
 }
 
 // checkRoom returns the error of margins the caller gives that leave the
-// text of section s, the number-th, less than [minPageArea]
-// ([office.NoRoomError]), the header and footer of its pages included once
-// they are measured, and that of a paper the caller gives too low for it;
-// nil for a page and margins that are all the file's.
+// text of section s less than [minPageArea] ([office.NoRoomError]), the header
+// and footer of its pages included once they are measured, and that of a paper
+// the caller gives too low for it; nil for a page and margins that are all the
+// file's.
 func (s *section) checkRoom(opts office.Options) error {
 	where := fmt.Sprintf("section %d", s.index+1)
 	if opts.PageHeight > 0 && !opts.SinglePage && s.height < minPageArea {

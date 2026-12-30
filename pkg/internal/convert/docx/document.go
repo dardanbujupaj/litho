@@ -109,7 +109,7 @@ type document struct {
 	// its styles state none ([document.lang]); set once the tree is built.
 	stated string
 	// ctx is the conversion's context: a document lives for the one
-	// [Convert] call that makes it.
+	// [Convert] or [ConvertRTF] call that makes it.
 	ctx context.Context
 	// recolored remembers the pictures their blips recoloured.
 	recolored ooxml.BlipMemo
@@ -700,7 +700,7 @@ func blankSeparator(n *ooxml.Element) bool {
 	return !texts(n, 0)
 }
 
-// warn records a warning, once per effect and message.
+// warn records a warning, once per code, effect and message.
 func (d *document) warn(code warn.Code, effect warn.Effect, msg string) {
 	key := code.String() + "\x00" + effect.String() + "\x00" + msg
 	if d.warned[key] {

@@ -81,7 +81,7 @@ func (d *document) blockOf() css.Style {
 	// half of adjacent fullwidth punctuation, as CSS text-spacing-trim
 	// does; from Word 2013's mode under its East Asian spacing, on the
 	// justified lines alone, trimming adjacent punctuation only where a
-	// run kerns ([document.runStyle]).
+	// run kerns ([document.applyRun]).
 	legacy := d.settings.compressPunct && d.settings.eastAsianLayout && d.settings.compat < 15
 	st.CompressPunctuation = legacy || d.settings.compressPunct && d.word2013EastAsian()
 	st.NoSpacingTrim = !legacy
@@ -302,6 +302,21 @@ func wordUnderlineLine(style string) css.OfficeUnderlineLine {
 //     fullwidth commas, quotation marks, ※ and fullwidth Latin letters 16
 //     points apart; d71d-docx-wide-spacing-felayout, under useFELayout
 //     alone, 14.
+//   - probe, docx: cjk-compress-none, -punct and -kana, compatibility
+//     mode 15, MS Mincho 11 points: with w:kern 2 every pair of 。「, 」、,
+//     、（, ）。 and 。【 is 5.5 points narrow under the three settings,
+//     justified or left-aligned, the line's first and last punctuation
+//     whole; with w:kern 0 every pair is full width.
+//   - litho/docx intl-cjk-layout, compatibility mode 15 with w:kern 2 and
+//     Word's East Asian spacing off: every pair full width.
+//   - litho/docx: intl-vertical-text prints in Word, in its tbRl section,
+//     the run "12" of eastAsianLayout vert as one upright character
+//     between 和 and 年, its two digits side by side across the column.
+//   - probe, docx: vert-horizontal-in-vertical-m15 (compatibility mode 15)
+//     prints "2026" under vert and vertCompress alike 22 points wide
+//     across a widened column.
+//   - litho/docx: intl-cjk-layout prints "12" of vert and "34" of vert and
+//     vertCompress in a horizontal line as plain digits.
 func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 	st.FontFamilies = d.families(r)
 	st.FontSize = defaultFontSize
@@ -416,19 +431,6 @@ func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 		// Word 2013 trims the blank half of adjacent fullwidth
 		// punctuation in the runs it kerns, under its East Asian
 		// spacing, whatever characterSpacingControl says.
-		//
-		// # Corpus evidence
-		//
-		//   - probe, docx: cjk-compress-none, -punct and -kana,
-		//     compatibility mode 15, MS Mincho 11 points: with w:kern
-		//     2 every pair of 。「, 」、, 、（, ）。 and 。【 is 5.5
-		//     points narrow under the three settings, justified or
-		//     left-aligned, the line's first and last punctuation
-		//     whole; with w:kern 0 every pair is full width.
-		//   - litho/docx intl-cjk-layout, compatibility mode 15 with
-		//     w:kern 2 and Word's East Asian spacing off: every pair
-		//     full width.
-		st.NoSpacingTrim = !kerned
 		st.NoSpacingTrim = !kerned
 	}
 	st.TextScale = 0
@@ -439,18 +441,6 @@ func (d *document) applyRun(st *css.Style, r runProps, lineMult float64) {
 	// the column, at its full width whether or not vertCompress asks to
 	// compress it (text.OrientCombine under Word's metrics); in a
 	// horizontal line it changes nothing.
-	//
-	// # Corpus evidence
-	//
-	//   - litho/docx: intl-vertical-text prints in Word, in its tbRl
-	//     section, the run "12" of eastAsianLayout vert as one upright
-	//     character between 和 and 年, its two digits side by side across
-	//     the column.
-	//   - probe, docx: vert-horizontal-in-vertical-m15 (compatibility mode
-	//     15) prints "2026" under vert and vertCompress alike 22 points
-	//     wide across a widened column.
-	//   - litho/docx: intl-cjk-layout prints "12" of vert and "34" of vert
-	//     and vertCompress in a horizontal line as plain digits.
 	st.TextCombineUpright = css.CombineNone
 	if boolOf(r.combine) {
 		st.TextCombineUpright = css.CombineAll

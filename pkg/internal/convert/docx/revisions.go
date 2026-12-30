@@ -240,7 +240,7 @@ type revisions struct {
 //     deleted row out and the cell marked deleted in, and the formatting
 //     of every property change.
 func (r *revisions) resolve(el *ooxml.Element, depth int) {
-	if depth > ooxml.MaxDepth || len(el.Children) == 0 {
+	if depth > maxNesting || len(el.Children) == 0 {
 		return
 	}
 	if strings.HasSuffix(el.Local, "Pr") || strings.HasSuffix(el.Local, "PrChange") {
@@ -361,7 +361,7 @@ func (r *revisions) paragraphMark(p *ooxml.Element) bool {
 // undelete renames the deleted text and field instructions under el to
 // the text and instructions they were.
 func undelete(el *ooxml.Element, depth int) {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return
 	}
 	for _, k := range el.Children {
@@ -383,7 +383,7 @@ func undelete(el *ooxml.Element, depth int) {
 // 17.3.2.37 strike, 17.3.2.9 dstrike, 17.3.2.1 b). A run an inner
 // revision marked keeps its mark.
 func (r *revisions) mark(el *ooxml.Element, author string, kind office.MarkKind, depth int) {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return
 	}
 	if _, ok := r.authors[author]; !ok {
@@ -453,7 +453,7 @@ func (r *revisions) markRun(k *ooxml.Element, author string, kind office.MarkKin
 //     the centred paragraph and the numbered one, bold in the author's colour,
 //     each line with a change bar; its w:sectPrChange paragraph unmarked.
 func (r *revisions) markAttributes(p, pChange *ooxml.Element, depth int) {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return
 	}
 	for _, k := range p.Children {
@@ -570,7 +570,7 @@ func (r *revisions) findMoves(root *ooxml.Element) {
 	budget := maxMoveBytes
 	var walk func(el *ooxml.Element, depth int)
 	walk = func(el *ooxml.Element, depth int) {
-		if depth > ooxml.MaxDepth {
+		if depth > maxNesting {
 			return
 		}
 		for _, k := range el.Children {
@@ -619,7 +619,7 @@ func (r *revisions) findMoves(root *ooxml.Element) {
 // than [maxMoveText] bytes. It reports false for a revision holding a
 // paragraph, which pairs with nothing.
 func revisionText(el *ooxml.Element, b *strings.Builder, depth int) bool {
-	if depth > ooxml.MaxDepth {
+	if depth > maxNesting {
 		return false
 	}
 	for _, k := range el.Children {

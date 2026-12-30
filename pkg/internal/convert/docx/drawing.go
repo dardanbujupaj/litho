@@ -198,7 +198,7 @@ func onBaseline(n *layout.Node) {
 	n.Style.BaselineAtBottom = true
 }
 
-// maxEffectExtent bounds each side of an inline drawing's effect extent,
+// maxEffectExtent bounds each side of a drawing's effect extent,
 // in points. Anti-DoS guard, not spec-mandated: Word writes a few dozen
 // points for a turned picture or a shadow, and a page is at most 1,584
 // points wide.
@@ -474,7 +474,8 @@ func setTransform(st *css.Style, rot float64, flipH, flipV bool) {
 }
 
 // loadPicture decodes the picture the relationship id of part names,
-// once per target, nil with a warning when it cannot be drawn.
+// once per target, nil when it cannot be drawn, with a warning the first
+// time unless part has no relationship id.
 func (d *document) loadPicture(part, id string) *layout.Picture {
 	if strings.HasPrefix(id, chunkPicturePrefix) {
 		// An HTML chunk's picture, decoded as the chunk was read.

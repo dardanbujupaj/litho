@@ -375,11 +375,12 @@ func alignTurned(p *placement, n *layout.Node, rot float64) {
 	}
 }
 
-// vmlShape builds the VML shape k of w by h points: a group, a text box,
-// a picture, or a preset geometry drawn with the shape's fill and stroke;
-// a shape of another geometry is left out, with a warning, and keeps its
-// room in the line when inLine. A text box turned by its rotation turns
-// with its text, laid out left to right whatever its layout-flow says.
+// vmlShape builds the VML shape k of w by h points: a group, a text box, a
+// horizontal line, a picture, a text path, or a preset or custom geometry
+// drawn with the shape's fill and stroke; a shape of neither geometry is left
+// out, with a warning, and keeps its room in the line when inLine. A text box
+// turned by its rotation turns with its text, laid out left to right whatever
+// its layout-flow says.
 //
 // # Corpus evidence
 //

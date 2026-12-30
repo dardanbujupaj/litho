@@ -72,7 +72,8 @@ func (d *document) diagram(s *story, data *ooxml.Element, st *css.Style, w, h fl
 	return n
 }
 
-// The ids of the two blocks a diagram text is measured in.
+// The ids of the blocks a text is measured in: a diagram's in both, a
+// warped text box's in measureFlow.
 const (
 	measureFlow  = "\x00diagram-flow"
 	measureWords = "\x00diagram-words"

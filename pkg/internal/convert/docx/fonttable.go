@@ -28,8 +28,8 @@ const (
 // without it: the DejaVu face of its class.
 var secondFallback = map[string]string{fallbackSerif: "DejaVu Serif", fallbackSans: "DejaVu Sans"}
 
-// knownClasses classes the common Office families a font table may not
-// describe.
+// knownClasses classes the common Office families, whatever a font table
+// says of them.
 var knownClasses = map[string]string{
 	"times new roman": fallbackSerif, "times": fallbackSerif, "cambria": fallbackSerif, "georgia": fallbackSerif, "garamond": fallbackSerif,
 	"book antiqua": fallbackSerif, "palatino linotype": fallbackSerif, "constantia": fallbackSerif, "century": fallbackSerif,
@@ -40,9 +40,9 @@ var knownClasses = map[string]string{
 
 // readFontTable reads the font table part's root, w:fonts (ECMA-376 Part
 // 1, 17.8.3), into the fallback face of each family: its w:family
-// (roman serif, modern monospace, any other sans-serif), else the serif
-// style of its PANOSE classification (2 to 10 serif, 11 and up sans);
-// and into the alternate name of each family that states one (17.8.3.1
+// (roman serif, modern monospace, swiss, script and decorative sans-serif),
+// else the serif style of its PANOSE classification (2 to 10 serif, 11 and up
+// sans); and into the alternate name of each family that states one (17.8.3.1
 // altName), which [document.fallbackFor] tries first.
 func (d *document) readFontTable(root *ooxml.Element) {
 	d.fontClass = map[string]string{}

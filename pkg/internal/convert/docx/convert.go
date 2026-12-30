@@ -2,7 +2,6 @@ package docx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -297,10 +296,6 @@ func (d *document) placeOnSinglePage(res *layout.Result) bool {
 // when a style was written after it was shared, which every node holding
 // it would see. The package's tests set it.
 var checkSharedStyles bool
-
-// errSharedStyleWritten reports a style written after it was shared: a
-// converter bug.
-var errSharedStyleWritten = errors.New("a node's style was written after it was shared")
 
 // share returns the style of the conversion equal to st, adopting a copy
 // of st when there is none: st stays the caller's, the result is read

@@ -94,7 +94,7 @@ type tocSource struct {
 	p *ooxml.Element
 	// styleLevel is the outline level the paragraph's style sets and
 	// ownLevel the one its own properties set (17.3.1.20), 1 to 9, 0 for
-	// none; style its style's name, lower-cased.
+	// none.
 	styleLevel, ownLevel int
 	// style and id are its style's name and id as [styleKey] writes
 	// them.
@@ -127,8 +127,8 @@ type tocSwitches struct {
 	hasOutline, own bool
 	// styles maps the lower-cased style names of \t to their levels.
 	styles map[string]int
-	// seq is the identifier of \c or \a, captions set by either; label
-	// is unset by \a, which leaves the caption's label and number out.
+	// seq is the identifier of \c or \a, captions set by either; bare is
+	// set by \a, which leaves the caption's label and number out.
 	seq            string
 	captions, bare bool
 	// tc is set by \f or \l, tcType \f's identifier, tcLevels \l's range.

@@ -34,9 +34,10 @@ const maxFitWidth = 1584
 // last character keeping none, or squeezed into it by a horizontal scale
 // when they are wider. Each run takes its style as [document.run] makes
 // it; the run's own spacing and scale give way to the fit, as Word
-// recomputes them. A run of ruby text, a hidden run and a run stating
-// w:fitText through a character style alone are left as they are, and so
-// is one character fitted to a wider width.
+// recomputes them. A run of ruby text and a run stating w:fitText through
+// a character style alone are left as they are, and so are all the runs
+// of a fitted text that holds a hidden one, and one character fitted to a
+// wider width.
 //
 // # Corpus evidence
 //

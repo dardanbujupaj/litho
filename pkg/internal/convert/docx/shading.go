@@ -189,8 +189,8 @@ func diagonalsURL(down, up *borderSpec) string {
 }
 
 // maxDiagonalWidth bounds the width of a diagonal border in points.
-// Anti-DoS guard, not spec-mandated: the widest border Word draws, a
-// triple line of sz 96, is 60 points.
+// Anti-DoS guard, not spec-mandated: the widest border Word's interface
+// offers, a triple line of sz 96, is 60 points.
 const maxDiagonalWidth = 64
 
 // diagonals returns the picture of the diagonals rest names, after
