@@ -32,9 +32,8 @@ func cellHref(href string) string {
 // # Corpus evidence
 //
 //   - libreoffice/xlsx: sc/hyperlink.xlsx links a shape to Sheet2!A1, a
-//     sheet that prints nothing: its Figure stood in a Link element
-//     without an annotation; litho/xlsx: options_hidden_sheets links
-//     cells to hidden sheets alike.
+//     sheet that prints nothing; litho/xlsx: options_hidden_sheets links
+//     cells to hidden sheets.
 func (b *builder) linkHref(href string) string {
 	h := cellHref(href)
 	if target, ok := strings.CutPrefix(h, sheetLink); ok && b.links != nil {
@@ -76,8 +75,8 @@ func sheetTarget(sheetIndex func(string) int, target string) (sheet, row, col in
 	return sheet, 0, 0, false, true
 }
 
-// pageIndex finds the page that prints a cell in a time that does not
-// grow with the pages: a book of thousands of pages and a hundred
+// pageIndex finds the page that prints a cell in a time that grows with
+// the sheet's print areas and only with the logarithm of its pages: a book of thousands of pages and a hundred
 // thousand links into it resolves each link in a few steps rather than a
 // walk of every page and every sheet name.
 //
@@ -179,7 +178,8 @@ func (ix *pageIndex) cellPage(pages []*pagePlan, si, r, c int) int {
 // sheetLinker turns the links of the pages that mark a target in the
 // book into links to the page that prints their cell, or the first page
 // of their sheet, as LibreOffice exports a link into the book; a link to a
-// sheet or a name that prints no page is dropped. pages are the planned
+// name no sheet has is dropped, as is under Excel's rules one to a sheet
+// that prints no page ([pageIndex.targetPage]). pages are the planned
 // pages, pages[k] printing as page k+1, tables[i] the Table element of
 // page i+1, which the link names as its structure destination (ISO
 // 14289-2, 8.8).

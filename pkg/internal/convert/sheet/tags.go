@@ -141,7 +141,7 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 	}
 	rows = kept
 	cellAt := map[[2]int]*typeset.StructElem{}
-	taken := make([]bool, len(rows)*len(cols)) // fits int: len(rows) <= maxTableCells/len(cols) (2^17), line 63; rows only shrink
+	taken := make([]bool, len(rows)*len(cols)) // fits int: len(rows) <= maxTableCells/len(cols) (2^17), checked above; rows only shrink
 	var placed []placedCell
 	trs := make([]*typeset.StructElem, len(rows))
 	for i := range rows {

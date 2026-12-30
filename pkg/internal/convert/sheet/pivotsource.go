@@ -119,8 +119,9 @@ func compareItems(col *collate.Collator, a, b Value) int {
 // The rows past the last one with a value count as one record of empty
 // values, as Calc's cache appends one empty item for them. A field's
 // number format is the last one other than General among its cells with
-// a value. It returns false when the range is not on a sheet or passes
-// [maxPivotSourceCells].
+// a value. It returns false when the range is not on a sheet, holds no
+// record or passes [maxPivotSourceCells], and when the budget or the
+// context stops the conversion.
 func (b *builder) readPivotSource(p *Pivot) (*pivotSource, bool) {
 	if p.SourceSheet < 0 || p.SourceSheet >= len(b.doc.Sheets) || b.doc.Sheets[p.SourceSheet] == nil {
 		return nil, false

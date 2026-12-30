@@ -94,7 +94,7 @@ type condStats struct {
 }
 
 // condResult is what the rules give a cell: a differential style, a
-// colour scale's fill, a data bar.
+// colour scale's fill, a data bar, an icon set.
 type condResult struct {
 	style    *Style
 	scale    css.Color
@@ -293,8 +293,9 @@ func (cs *conditions) ofRow(r int) []int32 {
 // condFormatsName is what a refusal calls what conditional formatting holds.
 const condFormatsName = "conditional formats"
 
-// evaluable reports a rule the builder evaluates: its operands constants,
-// its kind one of those whose operands are the cell's value.
+// evaluable reports a rule the builder evaluates: one with the formula or
+// the operands its kind needs, a RuleCellIs taking a formula in place of
+// its one operand.
 func evaluable(r *Rule) bool {
 	switch r.Kind {
 	case RuleExpression:
@@ -324,7 +325,8 @@ func evaluable(r *Rule) bool {
 // not evaluate, and why: the functions their formulas call that the
 // evaluator does not compute, then, sorted, the kinds of rule it leaves out
 // (icon sets of an unknown set, thresholds and operands given by
-// formulas, time periods without a print date, date conditions). An
+// formulas, time periods without a print date, date conditions, rules of
+// an unknown kind). An
 // expression counts when the evaluator does not compute it at the
 // format's first cell.
 func unevaluated(g *grid) (int, []string) {
@@ -926,8 +928,9 @@ func mixColor(a, b css.Color, f float64) css.Color {
 }
 
 // overlayStyle returns base with the differential style diff over it and
-// the colour scale's fill: a font colour, bold, italic, an underline or a
-// strike diff sets, its fill, its border sides, its number format.
+// the colour scale's fill: a font colour, face, size, bold, italic, an
+// underline or a strike diff sets, its fill, its border sides, its number
+// format.
 func (cs *conditions) overlayStyle(base *Style, res *condResult) *Style {
 	key := condStyleKey{base: base, diff: res.style, scale: res.scale, hasScale: res.hasScale}
 	if st, ok := cs.styles[key]; ok {

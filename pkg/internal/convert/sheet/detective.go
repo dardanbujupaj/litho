@@ -373,7 +373,7 @@ func (ts *traceState) errorsInto(cell [2]int, waiting *[][2]int) bool {
 	return true
 }
 
-// formula returns the formula of the cell at, "" for none.
+// formula returns the formula of the cell at (r, c), "" for none.
 func (ts *traceState) formula(r, c int) string {
 	if cell := ts.g.cell(r, c); cell != nil {
 		return cell.Formula

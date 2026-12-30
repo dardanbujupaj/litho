@@ -47,11 +47,12 @@ const chartValueChunk = 4096
 // chartValues returns the values of the cells of sh in rg, row by row,
 // without those of hidden rows and columns when visible is set.
 //
-// Its work is bounded by the values it returns and the rows and columns
-// sh lists, never by the size of rg: a range can name every row and
-// column of a sheet, so a stretch of unlisted hidden rows, or a hidden
-// column range, is passed over in one step, the row's cells are walked
-// once as the columns rise, and the first row is found by search.
+// A range can name every row and column of a sheet, so a stretch of
+// unlisted hidden rows, or a hidden column range, is passed over in one
+// step, the row's cells are walked once as the columns rise, and the first
+// row is found by search. The work is bounded by the values returned and
+// the rows and columns sh lists, but for a range of hidden columns alone,
+// each of whose shown rows is still visited.
 func chartValues(mem *limits.Budget, sh *Sheet, rg Range, visible bool) []chart.Value {
 	if rg.LastRow >= maxRows-1 {
 		last := -1

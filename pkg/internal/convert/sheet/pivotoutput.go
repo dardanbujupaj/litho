@@ -139,8 +139,8 @@ func (o *pivotOut) boxFrame(c1, r1, c2, r2 int) {
 }
 
 // pivotOutput computes the output of the pivot table p of the sheet in
-// doc, false when it cannot: a source that is not a range of a sheet, or
-// a result past the caps (ScDPOutput::Output).
+// doc, false when it cannot: a source [builder.readPivotSource] refuses, or
+// a result past the caps or the sheet (ScDPOutput::Output).
 func (b *builder) pivotOutput(p *Pivot) (*pivotOut, bool) {
 	src, ok := b.readPivotSource(p)
 	if !ok {
@@ -538,7 +538,7 @@ func (o *pivotOut) dataArea() {
 	o.blockFrame(o.dataStartCol, o.tabStartRow, o.tabEndCol, o.dataStartRow-1, false)
 }
 
-// sortedKeys returns the keys of m, rising, within the sheet.
+// sortedKeys returns the keys of m, rising.
 func sortedKeys(m map[int]bool) []int {
 	out := make([]int, 0, len(m))
 	for k := range m {

@@ -53,7 +53,7 @@ type Note struct {
 // ChargeNote charges mem for the note of a cell as it is read, text its
 // text, held until the document is written.
 func ChargeNote(mem *limits.Budget, text string) error {
-	return mem.Charge(int64(noteCost+2*len(text)), "notes")
+	return mem.Charge(noteCost+2*int64(len(text)), "notes")
 }
 
 // noteCost is what a note holds beside its text: the note, its comment and
