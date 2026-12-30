@@ -15,9 +15,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// maxFontSize is the largest font size the text package shapes at; a
-// larger one is drawn at it. Overflow guard, not spec-mandated: see
-// text.Style.Size.
+// maxFontSize is the largest font size the text package shapes at
+// (text.Style.Size); a run of a larger one is shaped at it and drawn scaled
+// up, as a drawing whose view box counts in small units asks.
 const maxFontSize = 1000
 
 // posCtx is the positioning attributes of a text or tspan element (SVG
@@ -102,7 +102,7 @@ func (r *renderer) textBBox(pieces []*piece, m typeset.Matrix) bbox {
 			continue
 		}
 		for _, g := range r.pathGlyphs(p) {
-			b.addRect(mul(m, g.m), g.run.Origin.X, -p.ascent, -2*g.run.Origin.X, p.ascent+p.descent)
+			b.addRect(mul(m, g.m), -g.half, -p.ascent, 2*g.half, p.ascent+p.descent)
 		}
 	}
 	return b
@@ -133,14 +133,13 @@ func (r *renderer) textOutline(n *html.Node, st *style) []typeset.PathOp {
 		}
 		if p.path != nil {
 			for _, g := range r.pathGlyphs(p) {
-				out = append(out, transformOps(r.runOutline(g.run), g.m)...)
+				out = append(out, transformOps(r.scaledOutline(g.run, p.scale), g.m)...)
 			}
 			continue
 		}
 		for _, t := range p.runs {
-			c := *t
-			c.Origin = typeset.Point{X: p.x + t.Origin.X, Y: p.y + t.Origin.Y}
-			out = append(out, r.runOutline(&c)...)
+			c := p.placed(t)
+			out = append(out, r.scaledOutline(&c, p.scale)...)
 		}
 	}
 	return out
@@ -252,10 +251,13 @@ func collapseSpaces(chars []textChar) {
 // piece is a run of characters drawn together: one style, positioned at
 // its first character.
 type piece struct {
-	text   []rune
-	st     *style
-	x, y   float64
+	text []rune
+	st   *style
+	x, y float64
+	// runs are its glyph runs, in user units divided by scale, which is
+	// above 1 for a font size past [maxFontSize] alone.
 	runs   []*typeset.Text
+	scale  float64
 	width  float64
 	chunk  int
 	anchor anchor
@@ -436,9 +438,18 @@ func textStyle(st *style, fonts *text.Fonts, fb text.Fallback) text.Style {
 	}
 }
 
+// placed returns the run t of p at its place in the drawing, in the units of
+// p's runs.
+func (p *piece) placed(t *typeset.Text) typeset.Text {
+	c := *t
+	c.Origin = typeset.Point{X: p.x/p.scale + t.Origin.X, Y: p.y/p.scale + t.Origin.Y}
+	return c
+}
+
 // shapePiece shapes p with the text package and records its glyph runs
 // and advance.
 func (r *renderer) shapePiece(p *piece) {
+	p.scale = max(p.st.fontSize/maxFontSize, 1)
 	if !numeric.Positive(p.st.fontSize) || len(p.text) == 0 {
 		return
 	}
@@ -460,13 +471,13 @@ func (r *renderer) shapePiece(p *piece) {
 	defer para.Release()
 	line := para.Line(0, para.Len(), false)
 	for _, sp := range line.Spans {
-		p.ascent, p.descent = max(p.ascent, sp.Ascent), max(p.descent, sp.Descent)
+		p.ascent, p.descent = max(p.ascent, sp.Ascent*p.scale), max(p.descent, sp.Descent*p.scale)
 		if sp.Text != nil {
 			t := *sp.Text
 			p.runs = append(p.runs, &t)
 		}
 	}
-	p.width = line.Width
+	p.width = line.Width * p.scale
 }
 
 // drawPiece draws the glyph runs of p with its fill, then its stroke (SVG
@@ -508,39 +519,49 @@ func (r *renderer) drawPiece(p *piece, s sink) {
 	paint := func(c typeset.Text, s sink) {
 		c.Color = fill
 		if strokeW > 0 {
-			c.Stroke = min(max(c.Stroke, strokeW), c.Size)
+			c.Stroke = min(max(c.Stroke, strokeW/p.scale), c.Size)
+		}
+		ts := s
+		if p.scale != 1 {
+			ts = s.with(scale(p.scale, p.scale))
 		}
 		if ok && !st.strokeFirst {
-			r.emit(s, &c)
+			r.emit(ts, &c)
 		}
 		if stroke != nil {
-			r.strokeRun(&c, stroke, outline, s)
+			r.strokeRun(r.scaledOutline(&c, p.scale), stroke, outline, s)
 		}
 		if ok && st.strokeFirst {
-			r.emit(s, &c)
+			r.emit(ts, &c)
 		}
 	}
 	if p.path != nil {
 		for _, g := range r.pathGlyphs(p) {
 			gs := s.with(g.m)
-			r.mark(gs, bbox{x0: g.run.Origin.X, y0: -p.ascent, x1: -g.run.Origin.X, y1: p.descent, ok: true}, p.link)
+			r.mark(gs, bbox{x0: -g.half, y0: -p.ascent, x1: g.half, y1: p.descent, ok: true}, p.link)
 			paint(*g.run, gs)
 		}
 		return
 	}
 	r.mark(s, bbox{x0: p.x, y0: p.y - p.ascent, x1: p.x + p.width, y1: p.y + p.descent, ok: true}, p.link)
 	for _, t := range p.runs {
-		c := *t
-		c.Origin = typeset.Point{X: p.x + t.Origin.X, Y: p.y + t.Origin.Y}
-		paint(c, s)
+		paint(p.placed(t), s)
 	}
 }
 
-// strokeRun strokes the glyph outlines of the run t with stroke, or fills
-// the outline of that stroke with outline when the stroke paints a
-// gradient.
-func (r *renderer) strokeRun(t *typeset.Text, stroke *typeset.Stroke, outline *typeset.Fill, s sink) {
+// scaledOutline returns the outlines of the glyphs of the run t scaled up by
+// k.
+func (r *renderer) scaledOutline(t *typeset.Text, k float64) []typeset.PathOp {
 	ops := r.runOutline(t)
+	if k != 1 {
+		return transformOps(ops, scale(k, k))
+	}
+	return ops
+}
+
+// strokeRun strokes the glyph outlines ops with stroke, or fills the outline
+// of that stroke with outline when the stroke paints a gradient.
+func (r *renderer) strokeRun(ops []typeset.PathOp, stroke *typeset.Stroke, outline *typeset.Fill, s sink) {
 	if len(ops) == 0 {
 		return
 	}
