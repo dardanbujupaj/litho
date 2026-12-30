@@ -3,6 +3,7 @@ package layout
 import (
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
@@ -47,17 +48,15 @@ type shapeFrag struct {
 	s           *floatShape
 }
 
-// maxShapeFrags caps the parts a float area is cut into at page or column
-// breaks. Anti-DoS guard, not spec-mandated: a float spans a few pages;
-// past the cap the last part's area stands for the rest.
-const maxShapeFrags = 256
-
 // shapeRow is the span from x0 to x1 of the pixels of one row of a shape
 // image over the threshold; x0 > x1 for a row with none.
 type shapeRow struct{ x0, x1 float64 }
 
 // shapeRowCost is what one [shapeRow] costs the conversion's memory budget.
 const shapeRowCost = 16
+
+// wrapPtCost is what one [wrapPt] of an outline costs it.
+const wrapPtCost = 16
 
 // maxShapeSegments caps the straight segments a path() float area is
 // flattened to. Anti-DoS guard, not spec-mandated: a path's data is
@@ -284,6 +283,9 @@ func (e *engine) newFloatShape(f *box, so *css.ShapeOutside, cbw float64) *float
 	default:
 		s.rect, s.radii = basicShapeRect(so.Shape, ref)
 	}
+	for _, ring := range s.polys {
+		e.charge(int64(len(ring))*wrapPtCost, "float areas")
+	}
 	if len(s.polys) == 0 && len(s.rows) == 0 && m > 0 {
 		// The margin grows every corner, a square one included, by the
 		// margin: the contour at a distance (CSS Shapes 1, 6.3).
@@ -315,7 +317,7 @@ func (e *engine) fragmentedShape(f *box, so *css.ShapeOutside, cbw, top, bottom 
 		return nil
 	}
 	var cuts []float64
-	for p := e.pageOf(top + eps); len(cuts) < maxShapeFrags; p++ {
+	for p := e.pageOf(top + eps); e.err == nil; p++ {
 		end := e.pageTop(p) + e.areaH(p)
 		if end >= bottom-eps || end <= top+eps {
 			break
@@ -543,13 +545,8 @@ func (s *floatShape) moveDown(d float64) {
 // leaves the band free. A zero-height band is the line at y0.
 func (s *floatShape) extent(y0, y1 float64) (float64, float64, bool) {
 	if len(s.frags) > 0 {
-		fr := s.frags[len(s.frags)-1]
-		for _, c := range s.frags {
-			if y0 < c.bottom-eps {
-				fr = c
-				break
-			}
-		}
+		i := sort.Search(len(s.frags), func(i int) bool { return y0 < s.frags[i].bottom-eps })
+		fr := s.frags[min(i, len(s.frags)-1)]
 		if fr.s == nil {
 			return 0, 0, false
 		}
