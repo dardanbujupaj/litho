@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/effect"
@@ -693,10 +694,21 @@ func (b *builder) commentMarks(s *Slide, m typeset.Matrix, sect *typeset.StructE
 	sw, sh := b.slideSize()
 	for _, c := range s.Comments {
 		box := c.At
+		// A place that is no number is the slide's edge.
+		if math.IsNaN(box.X) {
+			box.X = 0
+		}
+		if math.IsNaN(box.Y) {
+			box.Y = 0
+		}
 		box.X = max(0, min(box.X, sw-box.Width))
 		box.Y = max(0, min(box.Y, sh-box.Height))
 		at := transformRect(m, box)
-		if c.Comment == nil || !numeric.PositiveFinite(at.Width) || !numeric.PositiveFinite(at.Height) || !numeric.Finite(at.X) || !numeric.Finite(at.Y) {
+		if c.Comment == nil {
+			continue
+		}
+		if !numeric.PositiveFinite(at.Width) || !numeric.PositiveFinite(at.Height) || !numeric.Finite(at.X) || !numeric.Finite(at.Y) {
+			b.warn(warn.ContentUnsupported, warn.Omitted, "a comment whose marker has no size on its slide is left out")
 			continue
 		}
 		annot := &typeset.StructElem{Role: "Annot"}
