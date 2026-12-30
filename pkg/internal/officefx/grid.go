@@ -28,12 +28,12 @@ type Grid struct {
 // of pixels: [effect.Dilate] and [effect.Erode] move by whole pixels, and
 // a rounded distance would move the edge by up to half a pixel. It
 // returns false for a box with a coordinate that is not finite, or a side
-// that is not positive or is past 1,048,576 points.
+// that is not positive.
 func PlanGrid(box typeset.Rect, sigma, morph float64) (g Grid, reduced, ok bool) {
 	if !usable(box) {
 		return Grid{}, false, false
 	}
-	res, ok := effect.Plan(sigma, box.Width, box.Height)
+	res, ok := plan(sigma, box.Width, box.Height)
 	if !ok {
 		return Grid{}, false, false
 	}
@@ -43,6 +43,25 @@ func PlanGrid(box typeset.Rect, sigma, morph float64) (g Grid, reduced, ok bool)
 	}
 	box.Width, box.Height = float64(res.W)/res.Scale, float64(res.H)/res.Scale
 	return Grid{Box: box, W: res.W, H: res.H, Unit: res.Scale}, res.Reduced, true
+}
+
+// planSide is the longest side, in points, [effect.Plan] gives a grid.
+const planSide = 1 << 20
+
+// pastPlan returns how many times too long for [effect.Plan] the longer of
+// two sides is, 1 for sides it takes. Sides past it always meet the
+// engine's surface cap, whatever the scale: a grid planned over the sides
+// divided by the factor, its scale divided by it too, is theirs.
+func pastPlan(w, h float64) float64 {
+	return max(w/planSide, h/planSide, 1)
+}
+
+// plan is [effect.Plan] for sides of any length.
+func plan(sigma, w, h float64) (effect.Resolution, bool) {
+	far := pastPlan(w, h)
+	res, ok := effect.Plan(sigma/far, w/far, h/far)
+	res.Scale /= far
+	return res, ok
 }
 
 // Fit takes g's pixels from pixels and returns it, or a coarser grid over the

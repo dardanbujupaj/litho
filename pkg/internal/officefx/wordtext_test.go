@@ -17,7 +17,7 @@ func TestWordScale(t *testing.T) {
 		t.Errorf("scale at %d points %v, want 1", wordScaleSize, got)
 	}
 	prev := 0.0
-	for _, size := range []float64{1, 8, 11, 24, 48, 72, 96, 400} {
+	for _, size := range []float64{1, 8, 11, 24, 48, 72, 96, 400, 1638, 4000} {
 		got := wordScale(size)
 		want := math.Pow(size/wordScaleSize, wordScalePower)
 		if math.Abs(got-want) > 1e-12 {
@@ -33,8 +33,9 @@ func TestWordScale(t *testing.T) {
 			t.Errorf("scale at %v points %v, want 1", size, got)
 		}
 	}
-	if got, want := wordScale(1e6), wordScale(maxFontSize); got != want {
-		t.Errorf("scale at a million points %v, want the cap's %v", got, want)
+	// PowerPoint sets text up to 4000 points (ECMA-376 Part 1, 20.1.10.72).
+	if got, want := pptScale(4000, pptGlowSize), math.Pow(4000.0/pptGlowSize, 2.0/3); math.Abs(got-want) > 1e-12 {
+		t.Errorf("PowerPoint's scale at 4000 points %v, want %v", got, want)
 	}
 }
 

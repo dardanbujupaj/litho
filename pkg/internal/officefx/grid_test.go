@@ -51,6 +51,23 @@ func TestPlanGrid_LastBitsTakeTheSamePixels(t *testing.T) {
 	}
 }
 
+// TestPlanGrid_LongSides checks that an effect over a side of any length
+// takes the grid the surface cap leaves it, reduced, and is not left out.
+func TestPlanGrid_LongSides(t *testing.T) {
+	for _, side := range []float64{planSide, planSide + 1, 3e7, 1e300} {
+		g, reduced, ok := PlanGrid(typeset.Rect{X: -5, Width: 100, Height: side}, 3, 0)
+		if !ok || !reduced {
+			t.Fatalf("a side of %g points: %v, %v, want a reduced grid", side, ok, reduced)
+		}
+		if n := int64(g.W) * int64(g.H); n <= 0 || n > effect.MaxPixels || g.Box.X != -5 || g.Box.Width < 100 || g.Box.Height < side*(1-1e-12) {
+			t.Errorf("a side of %g points: %d by %d pixels over %+v, want the whole area within the cap", side, g.W, g.H, g.Box)
+		}
+	}
+	if _, _, ok := PlanGrid(typeset.Rect{Width: 0, Height: 2 * planSide}, 3, 0); ok {
+		t.Error("an area without a width was given a grid")
+	}
+}
+
 // TestGaussian_WideBlursTakeBoxes weighs a blur reaching up to
 // [maxGaussianReach] pixels as the Gaussian itself, and a wider one as
 // three boxes, which blur a surface of millions of pixels at a few

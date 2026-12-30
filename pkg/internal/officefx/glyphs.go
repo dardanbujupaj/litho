@@ -144,7 +144,7 @@ func pptScale(size, full float64) float64 {
 	if !numeric.PositiveFinite(size) {
 		return 1
 	}
-	return detmath.Pow(min(size, maxFontSize)/full, 2.0/3)
+	return detmath.Pow(size/full, 2.0/3)
 }
 
 // take returns the grid of an effect over box blurred by sigma after a
@@ -214,10 +214,12 @@ func inkBounds(ctx context.Context, t *typeset.Text, pixels *effect.Page) (ink t
 	if !usable(box) {
 		return typeset.Rect{}, false, nil
 	}
-	res, ok := effect.PlanAt(inkScale, box.Width, box.Height)
+	far := pastPlan(box.Width, box.Height)
+	res, ok := effect.PlanAt(inkScale, box.Width/far, box.Height/far)
 	if !ok {
 		return typeset.Rect{}, false, nil
 	}
+	res.Scale /= far
 	res = pixels.Fit(res)
 	w, h, k := res.W, res.H, res.Scale
 	surfaces, err := effect.Paint(ctx, []effect.Content{{Fragments: []typeset.Fragment{t}, Grid: effect.Grid{X: box.X, Y: box.Y, Scale: k}, W: w, H: h}})
@@ -442,7 +444,7 @@ func glyphReflection(ctx context.Context, t *typeset.Text, rf *css.OfficeReflect
 	if h := float64(pptRunBox * t.Size); numeric.PositiveFinite(h) {
 		run.Y, run.Height = t.Origin.Y-h, h
 	}
-	dist := float64(radius(rf.Dist)*min(t.Size, maxFontSize)) / pptReflectionDist
+	dist := float64(radius(rf.Dist)*t.Size) / pptReflectionDist
 	grown := run
 	grown.Height += float64(dist / 2)
 	sin, cos := sincosDeg(rf.Dir)

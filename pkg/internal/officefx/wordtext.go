@@ -19,11 +19,6 @@ const wordScaleSize = 72
 // a run of text by: see [wordScale].
 const wordScalePower = 0.69
 
-// maxFontSize caps the font size the effects of a run of text are scaled
-// by, in points, Word's and PowerPoint's alike. Anti-DoS guard, not
-// spec-mandated: Word sets no font size past 1638 points.
-const maxFontSize = 1638
-
 // wordScale returns the factor Word scales the lengths of a run's w14
 // glow and outer shadow by (MS-DOCX 2.6.1.4, 2.6.1.27) at font size size,
 // (size/72)^0.69: the glow's radius, the shadow's distance and its blur
@@ -77,7 +72,7 @@ func wordScale(size float64) float64 {
 	if !numeric.PositiveFinite(size) {
 		return 1
 	}
-	return detmath.Pow(min(size, maxFontSize)/wordScaleSize, wordScalePower)
+	return detmath.Pow(size/wordScaleSize, wordScalePower)
 }
 
 // wordReflectionDist is what a w14 reflection's distance times the font
@@ -203,7 +198,7 @@ func wordReflectionShift(rf *css.OfficeReflection, size float64) float64 {
 // per, the part of it along rf's direction that points down.
 func reflectionShift(rf *css.OfficeReflection, size, per float64) float64 {
 	s, _ := sincosDeg(rf.Dir)
-	return max(float64(s*float64(radius(rf.Dist)*min(size, maxFontSize)))/per, 0)
+	return max(float64(s*float64(radius(rf.Dist)*size))/per, 0)
 }
 
 // wordEffects returns the glow, outer shadow and reflection of a run of
@@ -338,7 +333,7 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 	// down; the rest of the distance along the direction moves it as it
 	// moves a shape's.
 	sin, cos := sincosDeg(rf.Dir)
-	dist := float64(radius(rf.Dist)*min(src.Size, maxFontSize)) / wordReflectionDist
+	dist := float64(radius(rf.Dist)*src.Size) / wordReflectionDist
 	dx, dy := float64(dist*cos), float64(dist*sin)-shift
 	m := mul(translate(dx, dy), skewScale(b, rf.Align, rf.SX, rf.SY, rf.KX, rf.KY))
 	fade := mapRect(b, m)

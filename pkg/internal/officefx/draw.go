@@ -371,14 +371,14 @@ func coverArea(ctx context.Context, paths []effect.Path, area typeset.Rect, m ty
 
 // planArea returns the resolution and grid of an effect over b grown by pad
 // points, blurred by sigma. A zero resolution draws nothing: an empty
-// effect, or one [effect.Plan] refuses. The notes say when a cap lowered
+// effect, or one [plan] refuses. The notes say when a cap lowered
 // it.
 func planArea(b typeset.Rect, sigma, pad float64, pixels *effect.Page) (effect.Resolution, effect.Grid, Notes) {
 	if !numeric.Finite(b.X) || !numeric.Finite(b.Y) || !(b.Width >= 0) || !(b.Height >= 0) {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
 	}
 	b = typeset.Rect{X: b.X - pad, Y: b.Y - pad, Width: b.Width + 2*pad, Height: b.Height + 2*pad}
-	res, ok := effect.Plan(sigma, b.Width, b.Height)
+	res, ok := plan(sigma, b.Width, b.Height)
 	if !ok {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
 	}
