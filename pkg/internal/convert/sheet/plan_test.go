@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // grid150 returns a sheet of 150 rows by 20 columns of 50 points, each
@@ -199,6 +201,28 @@ func TestConvert_SinglePageSheets(t *testing.T) {
 	}
 	if r := find(t, out.Pages[0], "r0c0"); !near(r.x, 1, 0.1) {
 		t.Errorf("first cell at x %v, want 1", r.x)
+	}
+}
+
+// TestConvert_SinglePageRepeats makes room on the one page of a sheet for the
+// rows and columns it repeats before its print area, and says which print areas
+// the page leaves out.
+func TestConvert_SinglePageRepeats(t *testing.T) {
+	sh := grid150(a4())
+	sh.Page.PrintAreas = []Range{{FirstRow: 10, LastRow: 19, FirstColumn: 2, LastColumn: 3}, {FirstRow: 30, LastRow: 39, LastColumn: 1}}
+	sh.Page.RepeatRows, sh.Page.RepeatColumns = &Range{LastRow: 1}, &Range{}
+	out := convert(t, newDoc(sh), office.Options{SinglePageSheets: true})
+	if len(out.Pages) != 1 {
+		t.Fatalf("%d pages, want 1", len(out.Pages))
+	}
+	// Twelve rows of 12.8 points and three columns of 50.
+	if pg := out.Pages[0]; !near(pg.Width, 150, 1e-6) || !near(pg.Height, 153.6, 1e-6) {
+		t.Errorf("page %vx%v, want 150x153.6", pg.Width, pg.Height)
+	}
+	if !slices.ContainsFunc(out.Warnings, func(w typeset.Warning) bool {
+		return w.Code == warn.PageSetupUnsupported && strings.Contains(w.Message, "2 print areas")
+	}) {
+		t.Errorf("warnings %+v, want one about the second print area", out.Warnings)
 	}
 }
 

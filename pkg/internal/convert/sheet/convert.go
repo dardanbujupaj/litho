@@ -633,6 +633,9 @@ func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 			// LibreOffice's SinglePageSheets export sizes the page to the
 			// printed cells alone, without the file's margins, header or
 			// footer. The margins the caller asks for go around the cells.
+			if len(sp.cuts) > 1 {
+				b.warn(warn.PageSetupUnsupported, warn.Omitted, fmt.Sprintf("sheet %s has %d print areas, and its one page shows the first", quote(sh.Name), len(sp.cuts)))
+			}
 			sp.pages = sp.pages[:1]
 			limit := b.opts.FittedPageLimit()
 			if sp.pastSingle(limit) {

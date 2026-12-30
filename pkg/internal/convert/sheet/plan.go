@@ -1217,7 +1217,7 @@ func (sp *sheetPlan) emit(ctx context.Context, sparse bool, room int) (int64, er
 
 // singleSize returns the content size of the sheet's first print range at
 // 100%, for a page the size of its content: the sum of the layout widths
-// and heights, which the cells, printed truncated ([calcPrinted]), may
+// and heights, those of the repeated rows and columns before them, which the cells, printed truncated ([calcPrinted]), may
 // fall a little short of.
 //
 // # Corpus evidence
@@ -1236,11 +1236,15 @@ func (sp *sheetPlan) singleSize() (float64, float64) {
 	}
 	p := sp.pages[0]
 	w, h := 0.0, 0.0
-	for c := p.cols.first; c <= p.cols.last; c++ {
-		w += sp.g.layoutColWidth(c)
+	for _, b := range []*band{p.repCols, &p.cols} {
+		for c := 0; b != nil && c <= b.last-b.first; c++ {
+			w += sp.g.layoutColWidth(b.first + c)
+		}
 	}
-	for r := p.rows.first; r <= p.rows.last; r++ {
-		h += sp.g.layoutRowHeight(r)
+	for _, b := range []*band{p.repRows, &p.rows} {
+		for r := 0; b != nil && r <= b.last-b.first; r++ {
+			h += sp.g.layoutRowHeight(b.first + r)
+		}
 	}
 	if sp.g.sh.Page.Headings {
 		w += sp.g.headW
