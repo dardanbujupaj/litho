@@ -530,6 +530,35 @@ func TestReduceImages_DrawnLargerPastTheFormDepth(t *testing.T) {
 	}
 }
 
+// TestReduceImages_DrawnLargerByAGlyphPastTheFormDepth pins that an image the
+// page draws small keeps its resolution when a glyph of a Type 3 font, shown past
+// the form depth budget, draws it large through resources of its own.
+func TestReduceImages_DrawnLargerByAGlyphPastTheFormDepth(t *testing.T) {
+	t.Parallel()
+	shared := ast.PdfDict{"XObject": ast.PdfIndirectRef{ObjectNum: 20}}
+	form := func(content string, resources ast.PdfDict) ast.PdfStream {
+		return ast.NewStream(ast.PdfDict{"Type": ast.PdfName("XObject"), "Subtype": ast.PdfName("Form"), "Resources": resources}, []byte(content))
+	}
+	alloc, trailer := reduceDoc("q 36 0 0 36 0 0 cm /Im10 Do Q /Fm11 Do", shared, map[int]ast.PdfObject{
+		10: rawImage(300, 300, ast.PdfName("DeviceGray"), noisyPhoto(300, 300, 1), nil),
+		11: form("/Fm12 Do", xobjects(map[string]int{"Fm12": 12})),
+		12: form("BT /F1 144 Tf (a) Tj ET", ast.PdfDict{"Font": ast.PdfDict{"F1": ast.PdfIndirectRef{ObjectNum: 13}}}),
+		13: ast.PdfDict{
+			"Type": ast.PdfName("Font"), "Subtype": ast.PdfName("Type3"),
+			"FontMatrix": ast.PdfArray{ast.PdfInt(1), ast.PdfInt(0), ast.PdfInt(0), ast.PdfInt(1), ast.PdfInt(0), ast.PdfInt(0)},
+			"CharProcs":  ast.PdfDict{"a": ast.PdfIndirectRef{ObjectNum: 14}},
+		},
+		14: ast.NewStream(ast.PdfDict{"Resources": shared}, []byte("1 0 d0 /Im10 Do")),
+		20: ast.PdfDict{"Im10": ast.PdfIndirectRef{ObjectNum: 10}, "Fm11": ast.PdfIndirectRef{ObjectNum: 11}},
+	})
+	if _, err := ReduceImages(context.Background(), alloc, trailer, ImageReduction{MaxDPI: 150, Limits: models.Limits{MaxFormDepth: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if w := streamAt(t, alloc, 10).Dict["Width"]; w != ast.PdfInt(300) {
+		t.Errorf("width %v, want 300", w)
+	}
+}
+
 // TestReduceImages_EncoderStaysInTheStreamBudget: an image is encoded as JPEG
 // only when the encoder's working set, three bytes a sample beside the
 // samples, fits the stream budget.

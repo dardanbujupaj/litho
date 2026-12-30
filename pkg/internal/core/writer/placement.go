@@ -880,6 +880,11 @@ func (w *placementWalk) taint(ctx context.Context, res pnode, hasRes bool, reaso
 		}
 		for _, f := range w.named(res, "Font") {
 			inner(f)
+			// A glyph procedure may hold resources of its own, as
+			// [placementWalk.form] reads it.
+			for _, glyph := range w.named(f, "CharProcs") {
+				inner(glyph)
+			}
 		}
 		for _, gs := range w.named(res, "ExtGState") {
 			if mask, ok := w.child(gs, "SMask"); ok {
@@ -892,10 +897,10 @@ func (w *placementWalk) taint(ctx context.Context, res pnode, hasRes bool, reaso
 	}, res)
 }
 
-// named returns the entries of a category of the resources res, in the order of
-// their names.
-func (w *placementWalk) named(res pnode, category ast.PdfName) []pnode {
-	cat, ok := w.child(res, category)
+// named returns the entries of the dictionary key of n, a category of its
+// resources or the glyphs of a font, in the order of their names.
+func (w *placementWalk) named(n pnode, key ast.PdfName) []pnode {
+	cat, ok := w.child(n, key)
 	if !ok {
 		return nil
 	}
