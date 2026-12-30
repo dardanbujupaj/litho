@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -28,18 +29,19 @@ type File struct {
 	// Size is the number of its bytes.
 	Size int64
 	// Open returns a reader of the file's bytes. It is called as the document is
-	// written, once for most files: see [docWriter.writeFile].
+	// written, once for most files: see [docWriter.writeFile]. Every call
+	// returns a reader of the same bytes, which nothing closes.
 	Open func(ctx context.Context) (io.Reader, error)
 }
 
-// checkFiles reports files a document can't carry: one without a name, or two
-// of one name, whose keys the name tree could not tell apart
+// checkFiles reports files a document can't carry: one without a name or
+// content, or two of one name, whose keys the name tree could not tell apart
 // (ISO 32000-1, 7.9.6).
 func checkFiles(files []File) error {
 	seen := make(map[string]bool, len(files))
 	for i, f := range files {
 		if f.Name == "" || f.Open == nil || f.Size < 0 || seen[f.Name] {
-			return fmt.Errorf("%w: embedded file %d has no name of its own or no content", ErrInvalidFile, i+1)
+			return fmt.Errorf("%w %d: no name of its own or no content", ErrInvalidFile, i+1)
 		}
 		seen[f.Name] = true
 	}
@@ -106,9 +108,9 @@ func (w *docWriter) writeFile(ctx context.Context, f File) (ast.PdfIndirectRef, 
 	w.hashBytes([]byte(f.Name))
 	w.hashBytes([]byte(f.Desc))
 	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(f.Size)) //nolint:gosec // validate refuses a negative size
+	binary.BigEndian.PutUint64(n[:], uint64(f.Size)) //nolint:gosec // checkFiles refuses a negative size
 	w.id.Write(n[:])                                 // hash.Hash writes never fail
-	read := &countingReader{r: io.TeeReader(src, w.id)}
+	read := &countingReader{ctx: ctx, r: io.TeeReader(upTo(src, f.Size), w.id)}
 	head := make([]byte, min(f.Size, fileProbe))
 	if _, err := io.ReadFull(read, head); err != nil {
 		return ast.PdfIndirectRef{}, fmt.Errorf("reading %d bytes: %w", f.Size, err)
@@ -142,11 +144,15 @@ func (w *docWriter) writeFile(ctx context.Context, f File) (ast.PdfIndirectRef, 
 			if _, err := io.Copy(io.Discard, read); err != nil {
 				return ast.PdfIndirectRef{}, err
 			}
+			if err := read.whole(f.Size); err != nil {
+				return ast.PdfIndirectRef{}, err
+			}
 			if src, err = f.Open(ctx); err != nil {
 				return ast.PdfIndirectRef{}, err
 			}
+			read = &countingReader{ctx: ctx, r: upTo(src, f.Size)}
 			ref, err = w.fileStream(ctx, dict, f.Size, func(dst io.Writer) error {
-				_, err := io.Copy(dst, src)
+				_, err := io.Copy(dst, read)
 				return err
 			})
 		}
@@ -159,8 +165,8 @@ func (w *docWriter) writeFile(ctx context.Context, f File) (ast.PdfIndirectRef, 
 	if err != nil {
 		return ast.PdfIndirectRef{}, err
 	}
-	if read.n != f.Size {
-		return ast.PdfIndirectRef{}, fmt.Errorf("%w: %d bytes read of a file of %d", ErrInvalidFile, read.n, f.Size)
+	if err := read.whole(f.Size); err != nil {
+		return ast.PdfIndirectRef{}, err
 	}
 
 	spec := ast.PdfDict{"Type": ast.PdfName("Filespec"), "F": ast.PdfString(f.Name), "EF": ast.PdfDict{"F": ref}}
@@ -211,14 +217,35 @@ func (w *docWriter) fileStream(ctx context.Context, dict ast.PdfDict, size int64
 	return ref, nil
 }
 
-// countingReader counts the bytes read through it.
+// upTo returns a reader of the bytes of r up to one past size, enough to tell
+// that r holds more.
+func upTo(r io.Reader, size int64) io.Reader {
+	if size == math.MaxInt64 {
+		return r
+	}
+	return io.LimitReader(r, size+1)
+}
+
+// countingReader counts the bytes read through it, and fails once ctx ends.
 type countingReader struct {
-	r io.Reader
-	n int64
+	ctx context.Context //nolint:containedctx // the reader does not outlive the call to writeFile
+	r   io.Reader
+	n   int64
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
+}
+
+// whole fails unless c read the size bytes of its file.
+func (c *countingReader) whole(size int64) error {
+	if c.n != size {
+		return fmt.Errorf("%w: %d bytes read of a file of %d", ErrInvalidFile, c.n, size)
+	}
+	return nil
 }
