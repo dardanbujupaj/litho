@@ -132,6 +132,12 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	} else {
 		at.pos, at.rel, at.auto = noteAnchorRaise, noteAnchorScale, 1
 	}
+	// Both numbers are kept out of the paragraph's script runs: a run split
+	// by script is built anew, without the note, the ID and the link it
+	// carried, and a number's digits, weak, take the script of the text
+	// before them.
+	runs := b.scriptRuns
+	b.scriptRuns = nil
 	call := b.run(label, at)
 	ws.space = false
 
@@ -167,6 +173,7 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	b.hf = saved
 	prefix := b.run(label, bt)
 	b.cellStyle, b.inCell, b.backdrop = cell, inCell, backdrop
+	b.scriptRuns = runs
 	if pn != nil {
 		pn.texts = append(textNodes(call), textNodes(prefix)...)
 		b.notes.perPage = append(b.notes.perPage, pn)

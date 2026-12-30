@@ -126,6 +126,22 @@ func footnoteText(cit, s string) string {
 	return `<text:note text:note-class="footnote"><text:note-citation>` + cit + `</text:note-citation><text:note-body><text:p>` + s + `</text:p></text:note-body></text:note>`
 }
 
+// A note's number follows text of another script: its digits take that
+// script, and the call keeps its note.
+func TestConvert_NoteAfterOtherScriptKeepsItsBody(t *testing.T) {
+	rtl := `<style:style style:name="R" style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb"/></style:style>`
+	for name, para := range map[string]string{
+		"after Han text":          `<text:p>漢字` + footnoteText("1", "BODY") + `</text:p>`,
+		"a right-to-left one":     `<text:p text:style-name="R">של` + footnoteText("1", "BODY") + `</text:p>`,
+		"an endnote after Arabic": `<text:p>عر` + strings.ReplaceAll(footnoteText("1", "BODY"), `"footnote"`, `"endnote"`) + `</text:p>`,
+	} {
+		res := convertDoc(t, doc{contentAuto: rtl, body: para}.pack(t), office.Options{})
+		if got := docText(res); !strings.Contains(got, "BODY") {
+			t.Errorf("%s: %q, want the note's body", name, got)
+		}
+	}
+}
+
 // A note cited in hidden text prints neither its number nor its body.
 func TestConvert_NoteInHiddenTextPrintsNothing(t *testing.T) {
 	auto := `<style:style style:name="H" style:family="text"><style:text-properties text:display="none"/></style:style>`
