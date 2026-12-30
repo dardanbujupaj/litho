@@ -979,6 +979,10 @@ func runCounterOps(cur map[string]int, base func(string) int, st *css.Style, imp
 	}
 }
 
+// pageCounterCost is what the value of one counter on one page is charged: the
+// style sheet names the counters, and every page holds them all.
+const pageCounterCost = 64
+
 // pageCounters returns the counters of the page context on the page of
 // index (CSS Page 3, 6.1), computed in page order from the page styles:
 // the page counter starts at [Options.PageCounterStart] before the first
@@ -1005,6 +1009,9 @@ func (p *prepared) pageCounters(index int) map[string]int {
 		ps := s.entry(p.infos[k]).style
 		st := css.Style{CounterReset: ps.CounterReset, CounterIncrement: ps.CounterIncrement, CounterSet: ps.CounterSet}
 		runCounterOps(cur, func(name string) int { return cur[name] }, &st, true)
+		if p.b != nil && !p.b.hold(int64(len(cur))*pageCounterCost) {
+			return nil
+		}
 		s.counters = append(s.counters, cur)
 	}
 	if index < len(s.counters) {
