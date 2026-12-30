@@ -57,6 +57,12 @@ type structPrune struct {
 	// elements such an array holds can each name it again as their /K (see
 	// [structPrune.kids]).
 	arrays map[int]structKidsResult
+	// values remembers what pruning each /ParentTree array written as an
+	// object of its own produced ([structPrune.parentTreeValue]), and refsLeft
+	// whether each such /Ref array kept an entry ([structPrune.refs]): thousands
+	// of keys, or of elements, can name one array of thousands.
+	values   map[int]prunedValue
+	refsLeft map[int]bool
 	// truncated reports that a walk stopped at [document.MaxTreeDepth] with part
 	// of the tree unread.
 	truncated bool
@@ -75,6 +81,13 @@ type structPrune struct {
 // [structPrune.element]).
 type structElemVerdict struct{ drop, carries bool }
 
+// prunedValue is what stands for a /ParentTree value once pruned, nil when the
+// entry goes, and whether the prune changed it.
+type prunedValue struct {
+	value   ast.PdfObject
+	changed bool
+}
+
 // newStructPrune returns a prune of the tree doc holds as alloc stages it, for
 // an operation after which the pages gone reports no longer belong to the
 // document. keptAnnots lists the annotations the remaining pages list.
@@ -87,6 +100,8 @@ func newStructPrune(alloc *writer.ObjAllocator, doc *document.Document, gone fun
 		dropEmptied: dropEmptied,
 		memo:        make(map[int]structElemVerdict),
 		arrays:      make(map[int]structKidsResult),
+		values:      make(map[int]prunedValue),
+		refsLeft:    make(map[int]bool),
 		climbed:     make(map[int]bool),
 	}
 }
@@ -605,7 +620,9 @@ func (p *structPrune) settle(ctx context.Context, each func(ctx context.Context,
 
 // refs drops from element num, when the prune kept it, the /Ref entries naming
 // elements it dropped (ISO 32000-2, 14.7.2, Table 355). An element /Ref names
-// that the walks never reached is pruned as a subtree of its own first.
+// that the walks never reached is pruned as a subtree of its own first. A /Ref
+// array written as an object of its own is pruned there, once for all the
+// elements that name it.
 func (p *structPrune) refs(ctx context.Context, num int) {
 	if p.memo[num].drop {
 		return
@@ -614,25 +631,38 @@ func (p *structPrune) refs(ctx context.Context, num int) {
 	if err != nil || element == nil || element["Ref"] == nil {
 		return
 	}
-	targets, err := resolveArrayAllocFirst(ctx, p.alloc, p.doc, element["Ref"])
-	if err != nil {
-		return
-	}
-	kept := make(ast.PdfArray, 0, len(targets))
-	for _, target := range targets {
-		if p.subtree(ctx, target) {
-			kept = append(kept, target)
+	array, shared := element["Ref"].(ast.PdfIndirectRef)
+	left, done := p.refsLeft[array.ObjectNum]
+	if !done {
+		targets, err := resolveArrayAllocFirst(ctx, p.alloc, p.doc, element["Ref"])
+		if err != nil {
+			return
+		}
+		kept := make(ast.PdfArray, 0, len(targets))
+		for _, target := range targets {
+			if p.subtree(ctx, target) {
+				kept = append(kept, target)
+			}
+		}
+		left = len(kept) > 0 || len(targets) == 0
+		if shared {
+			p.refsLeft[array.ObjectNum] = left
+		}
+		switch {
+		case len(kept) == len(targets):
+		case left && shared:
+			p.alloc.AllocAt(array.ObjectNum, kept)
+		case left:
+			updated := maps.Clone(element)
+			updated["Ref"] = kept
+			p.alloc.AllocAt(num, updated)
 		}
 	}
-	if len(kept) == len(targets) {
+	if left {
 		return
 	}
 	updated := maps.Clone(element)
-	if len(kept) == 0 {
-		delete(updated, "Ref")
-	} else {
-		updated["Ref"] = kept
-	}
+	delete(updated, "Ref")
 	p.alloc.AllocAt(num, updated)
 }
 
@@ -676,8 +706,22 @@ func (p *structPrune) parentTree(ctx context.Context, tree ast.PdfObject) (ast.P
 
 // parentTreeValue filters one /Nums value, which is either a single element or
 // an array of them. It returns the replacement and whether anything was
-// dropped; a nil replacement means the whole entry goes.
+// dropped; a nil replacement means the whole entry goes. An array written as an
+// object of its own is filtered once, however many keys hold it.
 func (p *structPrune) parentTreeValue(ctx context.Context, value ast.PdfObject) (ast.PdfObject, bool) {
+	ref, isRef := value.(ast.PdfIndirectRef)
+	if !isRef {
+		return p.filterParentTreeValue(ctx, value)
+	}
+	out, done := p.values[ref.ObjectNum]
+	if !done {
+		out.value, out.changed = p.filterParentTreeValue(ctx, value)
+		p.values[ref.ObjectNum] = out
+	}
+	return out.value, out.changed
+}
+
+func (p *structPrune) filterParentTreeValue(ctx context.Context, value ast.PdfObject) (ast.PdfObject, bool) {
 	if arr, err := resolveArrayAllocFirst(ctx, p.alloc, p.doc, value); err == nil {
 		kept := make(ast.PdfArray, 0, len(arr))
 		for _, entry := range arr {

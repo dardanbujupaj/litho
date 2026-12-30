@@ -589,6 +589,7 @@ func (t *structOutput) settle(ctx context.Context, s *structSource) error {
 	}
 
 	carried := make(map[int]ast.PdfObject)
+	arrays := make(map[int]ast.PdfObject)
 	seen := make(map[int]bool)
 	maxKey := s.nextKey - 1
 	if err := ctx.Err(); err != nil {
@@ -616,15 +617,30 @@ func (t *structOutput) settle(ctx context.Context, s *structSource) error {
 			if !listed {
 				continue
 			}
-			kept := s.carriedValue(ctx, value)
-			if kept == nil {
+			// An array several keys hold is copied once, and the second key
+			// makes the copy an object for the others to name.
+			array, isRef := value.(ast.PdfIndirectRef)
+			if dst, copied := arrays[array.ObjectNum]; copied {
+				if direct, isArray := dst.(ast.PdfArray); isArray {
+					dst = t.alloc.Alloc(direct)
+					arrays[array.ObjectNum] = dst
+				}
+				if dst != nil {
+					carried[key] = dst
+				}
 				continue
 			}
-			dst, err := s.copier.CopyObject(ctx, kept)
-			if err != nil {
-				return fmt.Errorf("copying the parent tree: %w", err)
+			var dst ast.PdfObject
+			if kept := s.carriedValue(ctx, value); kept != nil {
+				var err error
+				if dst, err = s.copier.CopyObject(ctx, kept); err != nil {
+					return fmt.Errorf("copying the parent tree: %w", err)
+				}
+				carried[key] = dst
 			}
-			carried[key] = dst
+			if isRef {
+				arrays[array.ObjectNum] = dst
+			}
 		}
 		copied = copied[:0]
 		for num := first; num < t.alloc.NextObjNum(); num++ {

@@ -213,8 +213,9 @@ func (w *structIndexer) run(ctx context.Context) bool {
 		w.kept[ref.ObjectNum] = true
 		return true
 	}
+	arrays := make(map[int]bool)
 	for _, key := range slices.Sorted(maps.Keys(x.parentTree)) {
-		for _, elem := range structKidList(ctx, nil, w.doc, x.parentTree[key]) {
+		for _, elem := range structKidListOnce(ctx, nil, w.doc, x.parentTree[key], arrays) {
 			if !reach(elem) {
 				return false
 			}
@@ -427,8 +428,9 @@ func (x *structIndex) namedElements(ctx context.Context, alloc *writer.ObjAlloca
 		}
 		return out
 	}
+	arrays := make(map[int]bool)
 	for _, key := range slices.Sorted(maps.Keys(x.parentTree)) {
-		out = append(out, structKidList(ctx, alloc, doc, x.parentTree[key])...)
+		out = append(out, structKidListOnce(ctx, alloc, doc, x.parentTree[key], arrays)...)
 	}
 	for _, id := range slices.Sorted(maps.Keys(x.named)) {
 		out = append(out, x.named[id])
