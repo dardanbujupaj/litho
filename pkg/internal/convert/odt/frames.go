@@ -2025,7 +2025,7 @@ func (b *builder) textBox(k *odf.Element, g frameGeom, depth int) *layout.Node {
 		bareOutline(st, g)
 	}
 	b.pageFill(st, g)
-	applyWritingMode(st, writingMode(g.props))
+	b.applyWritingMode(st, writingMode(g.props))
 	st.Display = css.InlineBlock
 	if h, ok := odf.Length(k.A(odf.NSFO, "min-height")); ok && h > 0 {
 		st.MinHeight = css.Pts(h)

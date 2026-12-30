@@ -87,21 +87,11 @@ type changes struct {
 // change prints with its new formatting under every view: the file keeps
 // no record of the old one but what text:format-change names (5.5.5).
 func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedChanges, rowTracked func(*odf.Element) bool) (map[string]changeMark, error) {
-	tc := body.Child(odf.NSText, "tracked-changes")
-	if tc == nil {
+	c := readChanges(body)
+	if c == nil {
 		return nil, nil
 	}
-	c := &changes{
-		body: body, regions: map[string]*change{},
-		parent: map[*odf.Element]*odf.Element{}, done: map[*odf.Element][]*odf.Element{},
-		starts: map[string]*odf.Element{}, ends: map[string]*odf.Element{}, points: map[string]*odf.Element{},
-		rowTracked: rowTracked,
-	}
-	c.readRegions(tc)
-	if len(c.regions) == 0 {
-		return nil, nil
-	}
-	c.index(body, nil)
+	c.rowTracked = rowTracked
 	var marks map[string]changeMark
 	switch view {
 	case models.TrackedChangesAccepted:
@@ -129,6 +119,48 @@ func resolveChanges(ctx context.Context, body *odf.Element, view models.TrackedC
 		return nil, err
 	}
 	return marks, nil
+}
+
+// readChanges returns the changes tracked in body, an office:text or a
+// header or footer (ODF 1.3, Part 3, 5.5.1), with their marks, nil for
+// none.
+func readChanges(body *odf.Element) *changes {
+	tc := body.Child(odf.NSText, "tracked-changes")
+	if tc == nil {
+		return nil
+	}
+	c := &changes{
+		body: body, regions: map[string]*change{},
+		parent: map[*odf.Element]*odf.Element{}, done: map[*odf.Element][]*odf.Element{},
+		starts: map[string]*odf.Element{}, ends: map[string]*odf.Element{}, points: map[string]*odf.Element{},
+	}
+	c.readRegions(tc)
+	if len(c.regions) == 0 {
+		return nil
+	}
+	c.index(body, nil)
+	return c
+}
+
+// changesLost reports whether view shows the header or footer el, whose
+// text prints as the file holds it, otherwise than it prints: without the
+// text its deletions span in the accepted view, without its insertions
+// and with its deletions in the rejected one, with its marks in the
+// marked one.
+func changesLost(el *odf.Element, view models.TrackedChanges) bool {
+	c := readChanges(el)
+	if c == nil {
+		return false
+	}
+	for id, ch := range c.regions {
+		switch {
+		case view == models.TrackedChangesMarked,
+			view == models.TrackedChangesRejected && (ch.kind == changeInsertion || ch.kind == changeDeletion && !ch.inserted),
+			ch.kind == changeDeletion && c.starts[id] != nil:
+			return true
+		}
+	}
+	return false
 }
 
 // readRegions reads the changed regions of text:tracked-changes.

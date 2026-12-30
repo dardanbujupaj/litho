@@ -90,6 +90,8 @@
 // right of the body's lines; the lines of text frames are not counted, nor
 // a separator printed between numbers. Ruby
 // annotations are drawn above or below their base, centred or from its
-// start; their other alignments center. The marked view draws no mark in a
-// header or a footer, and no change bar beside the lines of a frame.
+// start; their other alignments center. No view applies the
+// changes a header or a footer tracks, with a warning where it would print
+// otherwise, and the marked view draws no change bar beside the lines of a
+// frame.
 package odt

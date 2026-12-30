@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -467,11 +468,15 @@ func TestApplyColumnTracks_FillsTheEngineTracks(t *testing.T) {
 
 func TestApplyWritingMode_TurnsTheBox(t *testing.T) {
 	t.Parallel()
-	for mode, want := range map[string]css.WritingMode{"bt-lr": css.SidewaysLR, "tb-rl": css.VerticalRL, "tb": css.VerticalRL, "lr-tb": css.HorizontalTB, "": css.HorizontalTB} {
+	for mode, want := range map[string]css.WritingMode{"bt-lr": css.SidewaysLR, "tb-rl": css.VerticalRL, "tb": css.VerticalRL, "lr-tb": css.HorizontalTB, "tb-lr": css.HorizontalTB, "tb-rl90": css.HorizontalTB, "": css.HorizontalTB} {
+		b := newTestBuilder(t, doc{})
 		st := css.Initial()
-		applyWritingMode(st, mode)
+		b.applyWritingMode(st, mode)
 		if st.WritingMode != want {
 			t.Errorf("%q: writing mode %v, want %v", mode, st.WritingMode, want)
+		}
+		if warned := len(b.warnings) > 0; warned != (mode == "tb-lr" || mode == "tb-rl90") {
+			t.Errorf("%q: warnings %q", mode, warnedMessages(b))
 		}
 	}
 }
@@ -1014,6 +1019,28 @@ func TestPageBackground_Area(t *testing.T) {
 		}
 		if !near(in[css.Top], want.inset, 0.01) || !near(in[css.Left], want.inset, 0.01) || bg.BackgroundColor != want.color || (bg.BackgroundImage != "") != want.image {
 			t.Errorf("%s: inset %v, colour %+v, image %q; want inset %v, colour %+v, image %v", name, *in, bg.BackgroundColor, bg.BackgroundImage, want.inset, want.color, want.image)
+		}
+	}
+}
+
+// TestPageBackground_Reported reports what a page's fill asks for and is
+// not drawn: the transparency of a colour and of a hatch, and a gradient.
+func TestPageBackground_Reported(t *testing.T) {
+	for props, want := range map[string][]string{
+		`draw:fill="solid" draw:fill-color="#0000ff"`:                                    nil,
+		`draw:fill="solid" draw:fill-color="#0000ff" draw:opacity="100%"`:                nil,
+		`draw:fill="solid" draw:fill-color="#0000ff" draw:opacity="30%"`:                 {"a transparent page background is drawn opaque"},
+		`draw:fill="hatch" draw:fill-hatch-name="h" draw:opacity="30%"`:                  {"a transparent page background is drawn opaque"},
+		`draw:fill="gradient" draw:fill-gradient-name="g" fo:background-color="#0000ff"`: {"the gradient of a page is drawn as a plain colour"},
+	} {
+		b := newTestBuilder(t, doc{
+			autoStyles: `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="10cm" fo:page-height="10cm" ` + props + `/></style:page-layout>`,
+			masters:    `<style:master-page style:name="Standard" style:page-layout-name="pm1"/>`,
+			body:       `<text:p>a</text:p>`,
+		})
+		b.pages.buildGeom(b.styles.Master("Standard"), false, false, false)
+		if got := warnedMessages(b); !slices.Equal(got, want) {
+			t.Errorf("%s: warnings %q, want %q", props, got, want)
 		}
 	}
 }

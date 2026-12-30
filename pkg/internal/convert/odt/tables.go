@@ -300,7 +300,7 @@ func (b *builder) cell(c *odf.Element, tb *tableBuild, header bool) *layout.Node
 	// Writer closes a cell's border at a page cut and opens it again on
 	// the next page.
 	st.BoxDecorationBreak = css.DecorationCloneAll
-	applyWritingMode(st, writingMode(props))
+	b.applyWritingMode(st, writingMode(props))
 	st.VerticalAlign = css.VerticalAlign{Kind: css.AlignTop}
 	if k, ok := cellAligns[props.Get("style:vertical-align")]; ok {
 		st.VerticalAlign = css.VerticalAlign{Kind: k}

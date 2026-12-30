@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -449,6 +451,42 @@ func TestConvert_InsertedThenDeleted(t *testing.T) {
 	for view, want := range map[models.TrackedChanges]string{models.TrackedChangesRejected: "xy", models.TrackedChangesMarked: "xgoney"} {
 		if got := docText(convertDoc(t, doc{body: body}.flat(), office.Options{TrackedChanges: view})); got != want {
 			t.Errorf("view %v: %q, want %q", view, got, want)
+		}
+	}
+}
+
+// TestChanges_MarginReported reports the changes a header tracks where the
+// view asks for another text than the header prints.
+func TestChanges_MarginReported(t *testing.T) {
+	tracked := func(kind string) string {
+		return `<text:tracked-changes>` + region("c1", kind, "A", "") + `</text:tracked-changes>`
+	}
+	const span = `<text:p>a<text:change-start text:change-id="c1"/>b<text:change-end text:change-id="c1"/></text:p>`
+	const point = `<text:p>a<text:change text:change-id="c1"/></text:p>`
+	views := []models.TrackedChanges{models.TrackedChangesAccepted, models.TrackedChangesRejected, models.TrackedChangesMarked}
+	for name, tc := range map[string]struct {
+		header string
+		want   [3]bool
+	}{
+		"none":             {`<text:p>a</text:p>`, [3]bool{}},
+		"insertion":        {tracked("insertion") + span, [3]bool{false, true, true}},
+		"deletion":         {tracked("deletion") + point, [3]bool{false, true, true}},
+		"deletion in text": {tracked("deletion") + span, [3]bool{true, true, true}},
+		"format":           {tracked("format-change") + span, [3]bool{false, false, true}},
+	} {
+		d := doc{
+			autoStyles: `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="10cm" fo:page-height="10cm" fo:margin="1cm"/></style:page-layout>`,
+			masters:    `<style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header>` + tc.header + `</style:header></style:master-page>`,
+			body:       `<text:p>x</text:p>`,
+		}
+		for i, view := range views {
+			res := convertDoc(t, d.pack(t), office.Options{TrackedChanges: view})
+			got := slices.ContainsFunc(res.Warnings, func(w typeset.Warning) bool {
+				return w.Message == "the tracked changes of a header or footer are not applied"
+			})
+			if got != tc.want[i] {
+				t.Errorf("%s, view %d: warnings %+v, want the changes reported: %v", name, view, res.Warnings, tc.want[i])
+			}
 		}
 	}
 }

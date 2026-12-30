@@ -1,6 +1,8 @@
 package odt
 
 import (
+	"fmt"
+	"iter"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -8,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // noteState is the notes of the document: the numbers given and the
@@ -395,28 +398,53 @@ const maxNotePasses = 2
 //     chapter 1, 2 and 3 then 1 and 2 after a heading of outline level 1,
 //     whatever their saved citations say.
 func (b *builder) renumberNotes(anchors map[string]typeset.Dest) bool {
-	if b.notes == nil {
-		return false
-	}
 	changed := false
-	page, k := -1, 0
-	for _, pn := range b.notes.perPage {
-		dest, ok := anchors[pn.call]
-		if !ok {
-			continue
-		}
-		if dest.Page != page {
-			page, k = dest.Page, 0
-		}
-		k++
-		label := pn.prefix + formatNumber(k+pn.start, pn.format) + pn.suffix
-		for _, t := range pn.texts {
-			if t.Text != label {
-				t.Text, changed = label, true
-			}
+	for t, label := range b.pageNoteLabels(anchors) {
+		if t.Text != label {
+			t.Text, changed = label, true
 		}
 	}
 	return changed
+}
+
+// warnNoteNumbers reports the footnotes numbered on each page that the
+// layout, whose anchors are given, left with another number than their
+// page's: the number itself moves the call to another page.
+func (b *builder) warnNoteNumbers(anchors map[string]typeset.Dest) {
+	for t, label := range b.pageNoteLabels(anchors) {
+		if t.Text != label {
+			b.warn("note-numbers", warn.LimitReached, warn.Approximated, fmt.Sprintf("the footnote numbers of a page still moved after %d layouts and keep the last ones", maxNotePasses+1))
+			return
+		}
+	}
+}
+
+// pageNoteLabels yields the text nodes that draw the numbers of the
+// footnotes numbered on each page, each with the number the page of its
+// call in anchors gives it.
+func (b *builder) pageNoteLabels(anchors map[string]typeset.Dest) iter.Seq2[*layout.Node, string] {
+	return func(yield func(*layout.Node, string) bool) {
+		if b.notes == nil {
+			return
+		}
+		page, k := -1, 0
+		for _, pn := range b.notes.perPage {
+			dest, ok := anchors[pn.call]
+			if !ok {
+				continue
+			}
+			if dest.Page != page {
+				page, k = dest.Page, 0
+			}
+			k++
+			label := pn.prefix + formatNumber(k+pn.start, pn.format) + pn.suffix
+			for _, t := range pn.texts {
+				if !yield(t, label) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // textNodes returns the text nodes of the tree n.

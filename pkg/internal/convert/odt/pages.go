@@ -751,17 +751,28 @@ func (f *pageFlow) pageBackground(mp *odf.MasterPage, pp odf.Props, ps paraState
 		if col, ok := odf.ParseColor(fill.Get("draw:fill-color")); ok {
 			st.BackgroundColor = cssColor(col)
 		}
+		f.warnOpaque(fill)
 	case "bitmap":
 		f.b.fillImage(st, fill)
 	case "gradient":
 		st.BackgroundColor = ps.background
+		f.b.warn("page-gradient", warn.ContentUnsupported, warn.Approximated, "the gradient of a page is drawn as a plain colour")
 	case "hatch":
 		f.b.hatchFill(st, fill, 1)
+		f.warnOpaque(fill)
 	}
 	if st.BackgroundColor.A == 0 && st.BackgroundImage == "" {
 		return nil, false
 	}
 	return st, full
+}
+
+// warnOpaque reports a page's colour or hatch whose transparency, in the
+// properties fill, is not drawn.
+func (f *pageFlow) warnOpaque(fill odf.Props) {
+	if alpha, graded := f.b.fillAlpha(fill); alpha < 1 || graded {
+		f.b.warn("page-opacity", warn.ContentUnsupported, warn.Approximated, "a transparent page background is drawn opaque")
+	}
 }
 
 // fillImage sets st's background to the bitmap a draw:fill bitmap names
@@ -863,6 +874,9 @@ func hfElement(def, leftEl, firstEl *odf.Element, left, first bool) *odf.Element
 func (f *pageFlow) hf(el *odf.Element, props odf.Props, x, w float64, top bool) *hfGeom {
 	if el == nil {
 		return nil
+	}
+	if changesLost(el, f.opts.TrackedChanges) {
+		f.b.warn("margin-changes", warn.ContentUnsupported, warn.Approximated, "the tracked changes of a header or footer are not applied")
 	}
 	ps := foldPara(paraState{}, props)
 	g := &hfGeom{el: el, x: x + ps.margin[css.Left], w: max(w-ps.margin[css.Left]-ps.margin[css.Right], minPageArea), footer: !top}

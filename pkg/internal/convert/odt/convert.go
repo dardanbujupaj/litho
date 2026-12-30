@@ -274,6 +274,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	if checkSharedStyles && !b.shared.Intact() {
 		return nil, errSharedStyleWritten
 	}
+	b.warnNoteNumbers(res.Anchors)
 	doc, err := b.assemble(res, opts, root.Lang)
 	if err != nil {
 		return nil, err

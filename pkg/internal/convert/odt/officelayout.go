@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/odf"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // This file holds the mappings of the layout engine's Office fields that
@@ -38,13 +39,17 @@ func applyColumnTracks(st *css.Style, tracks []columnTrack, start, end float64) 
 // applyWritingMode turns the content of the frame or table cell styled st
 // whose style:writing-mode is mode (ODF 1.3, Part 3, 20.394): bt-lr reads
 // bottom to top, tb-rl and tb top to bottom, a quarter turn of horizontal
-// lines. Any other value keeps the horizontal lines.
-func applyWritingMode(st *css.Style, mode string) {
+// lines. Any other value keeps the horizontal lines, with a warning for
+// the other vertical ones: tb-lr, its columns set from the left, and
+// LibreOffice's tb-rl90.
+func (b *builder) applyWritingMode(st *css.Style, mode string) {
 	switch mode {
 	case "bt-lr":
 		st.WritingMode = css.SidewaysLR
 	case "tb-rl", "tb":
 		st.WritingMode = css.VerticalRL
+	case "tb-lr", "tb-rl90":
+		b.warnEach("writing-mode", mode, warn.ContentUnsupported, warn.Approximated, "vertical text of writing mode "+mode+" is laid out in horizontal lines")
 	}
 }
 
