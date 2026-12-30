@@ -1591,11 +1591,8 @@ func objectHeaderMatches(r io.ReaderAt, offset int64, expected int) bool {
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
 		i++
 	}
-	objNum, consumed := readDecimal(s, i)
-	if consumed == 0 {
-		return false
-	}
-	if objNum != expected {
+	objNum, consumed, ok := readDecimal(s, i)
+	if !ok || objNum != expected {
 		return false
 	}
 	i += consumed
@@ -1603,7 +1600,7 @@ func objectHeaderMatches(r io.ReaderAt, offset int64, expected int) bool {
 		return false
 	}
 	i++
-	_, consumed = readDecimal(s, i)
+	_, consumed, _ = readDecimal(s, i)
 	if consumed == 0 {
 		return false
 	}
@@ -1758,50 +1755,21 @@ func (d *Document) nextObjectStart(starts []objectStart, offset int64) (int64, b
 }
 
 // scanIndirectObjects returns an xref entry for every "N G obj" header
-// found in the raw document bytes. The scan reads the file in chunks
-// with a small overlap so that markers straddling chunk boundaries are
-// still detected.
+// found in the raw document bytes.
 func scanIndirectObjects(ctx context.Context, r io.ReaderAt, size int64) (map[int]xref.XRefEntry, error) {
-	const chunkSize = 256 * 1024
-	const overlap = 32
-	buf := make([]byte, chunkSize+overlap)
 	entries := make(map[int]xref.XRefEntry)
-	var offset int64
-	for offset < size {
-		if err := ctx.Err(); err != nil {
-			return entries, err
-		}
-		readSize := int64(chunkSize + overlap)
-		if remaining := size - offset; remaining < readSize {
-			readSize = remaining
-		}
-		n, err := r.ReadAt(buf[:readSize], offset)
-		if n == 0 {
-			if err != nil {
-				return entries, err
-			}
-			break
-		}
-		recordIndirectObjectOffsets(buf[:n], offset, entries)
-		// Advance by one chunk. A chunk that reached EOF (or returned
-		// fewer bytes than requested) is the last one. Otherwise step
-		// back by overlap so markers straddling the boundary land
-		// inside the next chunk.
-		if offset+int64(n) >= size || int64(n) < readSize {
-			break
-		}
-		offset += int64(n) - overlap
-	}
-	return entries, nil
+	err := scanFile(ctx, r, size, func(c scanChunk) { recordIndirectObjectOffsets(c, entries) })
+	return entries, err
 }
 
-// recordIndirectObjectOffsets finds every "N G obj" header inside chunk that
-// starts a line or the file, and records its absolute offset (baseOffset +
-// local index) in entries. N and G are non-negative decimal integers separated
-// by single spaces, followed by the literal "obj" keyword and a whitespace
-// character or the end of the chunk. Malformed candidates are skipped, and of
-// two headers with one number the later offset stands.
-func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int]xref.XRefEntry) {
+// recordIndirectObjectOffsets finds every "N G obj" header inside c that
+// starts a line or the file, and records its offset in the file in entries. N
+// and G are non-negative decimal integers separated by single spaces, followed
+// by the literal "obj" keyword and a whitespace character or the end of the
+// file. Malformed candidates are skipped, and of two headers with one number
+// the later offset stands.
+func recordIndirectObjectOffsets(c scanChunk, entries map[int]xref.XRefEntry) {
+	chunk := c.data
 	// Every header holds "obj", which is far rarer than the start of a line:
 	// search for it, then read the header backward from there.
 	for from := 0; ; {
@@ -1811,8 +1779,11 @@ func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int
 		}
 		k += from
 		from = k + 3
-		if k+3 < len(chunk) {
-			trailer := chunk[k+3]
+		if !c.inner(from) {
+			continue
+		}
+		if from < len(chunk) {
+			trailer := chunk[from]
 			if trailer != '\n' && trailer != '\r' && trailer != ' ' && trailer != '\t' {
 				continue
 			}
@@ -1825,16 +1796,22 @@ func recordIndirectObjectOffsets(chunk []byte, baseOffset int64, entries map[int
 		if !ok || i > 0 && chunk[i-1] != '\n' && chunk[i-1] != '\r' {
 			continue
 		}
-		// A later chunk may start inside the object number: "7 0 obj" of
-		// "17 0 obj". The chunk before holds the header whole.
-		if i == 0 && baseOffset > 0 {
+		// The chunk may start inside the object number of a header longer than
+		// a chunk keeps: "7 0 obj" of "17 0 obj".
+		if i == 0 && c.base > 0 {
 			continue
 		}
-		objNum, _ := readDecimal(chunk, i)
-		genNum, _ := readDecimal(chunk, gen)
+		// ISO 32000-1, Annex C, Table C.1 holds both numbers to 32 bits. An
+		// object number past it names no object litho can refer to. A
+		// generation past it reads as 0, since objects resolve by number alone.
+		objNum, _, ok := readDecimal(chunk, i)
+		if !ok {
+			continue
+		}
+		genNum, _, _ := readDecimal(chunk, gen)
 		entry := xref.XRefEntry{
 			Type:       xref.XRefTypeNormal,
-			Offset:     baseOffset + int64(i),
+			Offset:     c.base + int64(i),
 			Generation: genNum,
 		}
 		if existing, ok := entries[objNum]; !ok || entry.Offset > existing.Offset {
@@ -1853,21 +1830,19 @@ func numberBefore(b []byte, end int) (int, bool) {
 	return start, start < end-1
 }
 
-// readDecimal parses a sequence of ASCII digits starting at s[pos] and
-// returns the integer value plus the number of bytes consumed. Zero
-// consumption signals that no digit was present.
-func readDecimal(s []byte, pos int) (int, int) {
-	start := pos
-	n := 0
-	for pos < len(s) {
-		c := s[pos]
-		if c < '0' || c > '9' {
-			break
-		}
-		n = n*10 + int(c-'0')
-		pos++
+// readDecimal parses the ASCII digits that start at s[pos] and returns their
+// value with how many there are. It returns 0 and false when there are none, or
+// when the number does not fit in 32 bits.
+func readDecimal(s []byte, pos int) (n, digits int, ok bool) {
+	end := pos
+	for end < len(s) && '0' <= s[end] && s[end] <= '9' {
+		end++
 	}
-	return n, pos - start
+	n, err := intconv.Atoi32(string(s[pos:end]))
+	if err != nil {
+		return 0, end - pos, false
+	}
+	return n, end - pos, true
 }
 
 // resolveWith is the internal implementation of Resolve. The visited map tracks

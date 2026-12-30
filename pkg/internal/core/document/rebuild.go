@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,10 +18,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/xref"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
-
-// rebuildChunkSize is the read buffer size of the whole-file scans a rebuild
-// runs, for object headers and for trailer keywords.
-const rebuildChunkSize = 64 * 1024
 
 // nextObjHeader returns the first indirect object header, such as "12 0 obj",
 // in chunk at or after from: 0, or the end of the header before. m[0]:m[1] is
@@ -91,73 +88,16 @@ func digitRunStart(b []byte, end int) int {
 //     0. Without the /Info recovery, ISO 19005-4, 6.1.3 t4 and t5 reported
 //     nothing on them while veraPDF reported both.
 func (d *Document) rebuildXRef(ctx context.Context) error {
-	entries := make(map[int]xref.XRefEntry)
-
-	// Scan the file in overlapping chunks to avoid missing headers that
-	// span a chunk boundary. The overlap must be large enough to cover the
-	// longest plausible "N G obj" header (e.g. "999999999 65535 obj" = ~25 bytes).
-	const overlap = 64
-
-	buf := make([]byte, rebuildChunkSize+overlap)
-	var filePos int64
-
-	for filePos < d.size {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("rebuild xref at %d: %w", filePos, err)
-		}
-
-		readLen := min(int64(len(buf)), d.size-filePos)
-		n, err := d.r.ReadAt(buf[:readLen], filePos)
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("rebuild xref read error at %d: %w", filePos, err)
-		}
-		if n == 0 {
-			break
-		}
-
-		chunk := buf[:n]
-		for m, ok := nextObjHeader(chunk, 0); ok; m, ok = nextObjHeader(chunk, m[1]) {
-			// The chunk may start inside the object number: "7 0 obj" of
-			// "17 0 obj". The chunk before holds the header whole.
-			if m[0] == 0 && filePos > 0 {
-				continue
-			}
-			absOffset := filePos + int64(m[0])
-
-			// ISO 32000-1, Annex C, Table C.1 holds an object and a
-			// generation number to 32 bits: a header past it is skipped
-			// on every platform.
-			objNum, err := intconv.Atoi32(string(chunk[m[2]:m[3]]))
-			if err != nil {
-				continue
-			}
-			genNum, err := intconv.Atoi32(string(chunk[m[4]:m[5]]))
-			if err != nil {
-				continue
-			}
-
-			// Keep the last occurrence: in incrementally updated PDFs,
-			// later definitions override earlier ones.
-			entries[objNum] = xref.XRefEntry{
-				Offset:     absOffset,
-				Generation: genNum,
-				Type:       1,
-			}
-		}
-
-		// Advance past the chunk, minus the overlap to catch boundary spans.
-		advance := int64(n) - overlap
-		if advance <= 0 {
-			break
-		}
-		filePos += advance
+	found, err := d.scanForRebuild(ctx)
+	if err != nil {
+		return fmt.Errorf("rebuilding the cross-reference table: %w", err)
 	}
-
+	entries := found.entries
 	if len(entries) == 0 {
 		return fmt.Errorf("%w: rebuild found no objects", ErrDamagedXRef)
 	}
 
-	trailer, err := d.findLastTrailer(ctx)
+	trailer, err := d.recoverTrailer(ctx, found)
 	if err != nil {
 		// Last-resort: synthesize a minimal trailer. The file has
 		// parseable objects but no recoverable trailer, so downstream
@@ -177,7 +117,7 @@ func (d *Document) rebuildXRef(ctx context.Context) error {
 		// [ResolveCatalog] scans for /Type /Catalog when the trailer has none.
 		// This branch also never runs for a synthesized trailer, so a trailer
 		// litho invented gains nothing it cannot evidence.
-		if infoRef, ok := d.findTrailerInfoRef(ctx); ok {
+		if infoRef, ok := d.findTrailerInfoRef(ctx, found); ok {
 			trailer["Info"] = infoRef
 		}
 	}
@@ -186,6 +126,102 @@ func (d *Document) rebuildXRef(ctx context.Context) error {
 	d.Index.Trailer = trailer
 
 	return nil
+}
+
+// rebuildScan is what one pass over a damaged file finds, each list in the
+// order of the file.
+type rebuildScan struct {
+	// entries holds the last definition of each object number.
+	entries map[int]xref.XRefEntry
+	// headers holds the offset of every object header.
+	headers []int64
+	// trailers holds the offset just past every "trailer" keyword.
+	trailers []int64
+	// eofs holds the offset of every "%%EOF" marker.
+	eofs []int64
+}
+
+// scanForRebuild reads the whole file once for a rebuild.
+func (d *Document) scanForRebuild(ctx context.Context) (*rebuildScan, error) {
+	found := &rebuildScan{entries: make(map[int]xref.XRefEntry)}
+	err := scanFile(ctx, d.r, d.size, func(c scanChunk) {
+		found.trailers = appendKeywordEnds(found.trailers, c, trailerKeyword)
+		found.eofs = appendKeywordEnds(found.eofs, c, eofKeyword)
+		for m, ok := nextObjHeader(c.data, 0); ok; m, ok = nextObjHeader(c.data, m[1]) {
+			// The chunk may start inside the object number of a header longer
+			// than a chunk keeps: "7 0 obj" of "17 0 obj".
+			if m[0] == 0 && c.base > 0 || !c.inner(m[1]) {
+				continue
+			}
+			// ISO 32000-1, Annex C, Table C.1 holds an object and a
+			// generation number to 32 bits: a header past it is skipped
+			// on every platform.
+			objNum, err := intconv.Atoi32(string(c.data[m[2]:m[3]]))
+			if err != nil {
+				continue
+			}
+			genNum, err := intconv.Atoi32(string(c.data[m[4]:m[5]]))
+			if err != nil {
+				continue
+			}
+			// Keep the last occurrence: in incrementally updated PDFs,
+			// later definitions override earlier ones.
+			at := c.base + int64(m[0])
+			found.entries[objNum] = xref.XRefEntry{Offset: at, Generation: genNum, Type: xref.XRefTypeNormal}
+			if n := len(found.headers); n == 0 || at > found.headers[n-1] {
+				found.headers = append(found.headers, at)
+			}
+		}
+	})
+	return found, err
+}
+
+// The keywords a rebuild looks for besides object headers.
+var (
+	trailerKeyword = []byte("trailer")
+	eofKeyword     = []byte("%%EOF")
+)
+
+// appendKeywordEnds appends to ends the offset just past each keyword in c,
+// less those the chunk before c held too.
+func appendKeywordEnds(ends []int64, c scanChunk, keyword []byte) []int64 {
+	for from := 0; ; {
+		i := bytes.Index(c.data[from:], keyword)
+		if i < 0 {
+			return ends
+		}
+		from += i + len(keyword)
+		if end := c.base + int64(from); len(ends) == 0 || end > ends[len(ends)-1] {
+			ends = append(ends, end)
+		}
+	}
+}
+
+// endAfter returns where what starts at offset ends at the latest: at the next
+// object header or "trailer" keyword of the file, or at size, its end. A
+// damaged file has no table to bound an object by, and a dictionary left open
+// would otherwise be read to the end of the file, once for every pointer to it.
+func (s *rebuildScan) endAfter(offset, size int64) int64 {
+	end := size
+	if i, _ := slices.BinarySearch(s.headers, offset+1); i < len(s.headers) {
+		end = s.headers[i]
+	}
+	if i, _ := slices.BinarySearch(s.trailers, offset+1); i < len(s.trailers) {
+		end = min(end, s.trailers[i]-int64(len(trailerKeyword)))
+	}
+	return end
+}
+
+// parseFound parses the object at offset, up to the end found gives it. It
+// returns nil for one that does not parse, which it logs.
+func (d *Document) parseFound(ctx context.Context, found *rebuildScan, offset int64) ast.PdfObject {
+	lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, offset))
+	obj, err := parser.NewParser(lex).WithObjectLimit(d.objectLimit()).WithObjectEnd(found.endAfter(offset, d.size)).ParseObject(ctx)
+	if err != nil {
+		d.Logger.Debug("parsing a trailer candidate", slog.Int64("offset", offset), slog.Any("err", err))
+		return nil
+	}
+	return obj
 }
 
 // expandObjectStreamsForRebuild augments a raw-scan rebuild with the objects
@@ -272,282 +308,132 @@ func synthesizeTrailer(entries map[int]xref.XRefEntry) ast.PdfDict {
 	}
 }
 
-// maxRecoveredTrailers caps how many trailer dictionaries
-// [Document.findTrailerInfoRef] parses. Anti-DoS guard, not spec-mandated: the
-// count of "trailer" keywords is untrusted input, while a real file carries one
-// per revision and a handful of revisions is already unusual.
-const maxRecoveredTrailers = 16
-
-// maxRecoveryTailBytes is how many bytes at the end of the file
-// [Document.findTrailerViaStartXRef] searches for %%EOF markers. The window is
-// large because an incremental update can put much data between the last two
-// markers. It is an anti-DoS guard, not spec-mandated: the newest revision ends
-// the file, so its marker is inside the window. An earlier marker outside it is
-// not tried.
-const maxRecoveryTailBytes = 65536
+// recoveryTailBytes is how much of the end of the file
+// [Document.recoverTrailer] trusts over the last "trailer" keyword: a %%EOF
+// marker in it is likely that of the newest revision, or of one shortly before.
+// It orders the candidates and bounds none.
+const recoveryTailBytes = 65536
 
 // startXRefLookbackBytes is how far before a %%EOF marker
-// [Document.findTrailerViaStartXRef] looks for its startxref keyword, enough
-// for the keyword, a byte offset and their line ends.
+// [Document.trailerViaStartXRef] looks for its startxref keyword, enough for
+// the keyword, a byte offset and their line ends.
 const startXRefLookbackBytes = 60
 
-// maxRecoveryXRefTableBytes bounds the window
-// [Document.parseTrailerAfterXRef] reads to find the trailer that follows a
-// table. It is an anti-DoS guard, not spec-mandated: a table runs as long as
-// the file makes it. A table of up to about 3,000 entries fits the window with
-// its trailer keyword. A trailer past it is not read from this startxref
-// pointer.
-const maxRecoveryXRefTableBytes = 65536
+// recoverTrailer locates the trailer dictionary of a damaged file. It follows
+// the startxref pointers in the tail of the file, newest first, since one may
+// point to a cross-reference stream, whose dictionary is the trailer. It then
+// takes the last "trailer" keyword of the file, and follows the pointers before
+// the tail only when that gives none.
+func (d *Document) recoverTrailer(ctx context.Context, found *rebuildScan) (ast.PdfDict, error) {
+	tail, _ := slices.BinarySearch(found.eofs, d.size-recoveryTailBytes)
+	tried := make(map[int64]struct{})
+	if dict := d.trailerViaStartXRef(ctx, found, found.eofs[tail:], tried); dict != nil {
+		return dict, nil
+	}
+	if n := len(found.trailers); n > 0 {
+		if dict, ok := d.parseFound(ctx, found, found.trailers[n-1]).(ast.PdfDict); ok {
+			return dict, nil
+		}
+	}
+	if dict := d.trailerViaStartXRef(ctx, found, found.eofs[:tail], tried); dict != nil {
+		return dict, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("looking for a trailer: %w", err)
+	}
+	return nil, errors.New("no trailer dictionary found in the file")
+}
+
+// trailerViaStartXRef tries the startxref pointer before each %%EOF marker
+// eofs lists the end of, last first, and returns the first trailer one leads to:
+// the dictionary of a cross-reference stream, or the one that follows a table.
+// It returns nil when none does. tried holds the offsets already parsed, which
+// it neither parses again nor returns.
+func (d *Document) trailerViaStartXRef(ctx context.Context, found *rebuildScan, eofs []int64, tried map[int64]struct{}) ast.PdfDict {
+	for _, end := range slices.Backward(eofs) {
+		if ctx.Err() != nil {
+			return nil
+		}
+		at, table, ok := d.pointedXRef(end - int64(len(eofKeyword)))
+		if !ok {
+			continue
+		}
+		if table {
+			i, _ := slices.BinarySearch(found.trailers, at)
+			if i == len(found.trailers) {
+				continue
+			}
+			at = found.trailers[i]
+		}
+		if _, seen := tried[at]; seen {
+			continue
+		}
+		tried[at] = struct{}{}
+		switch obj := d.parseFound(ctx, found, at).(type) {
+		case ast.PdfDict:
+			if table {
+				return obj
+			}
+		case ast.PdfStream:
+			if name, _ := obj.Dict["Type"].(ast.PdfName); !table && name == "XRef" {
+				return obj.Dict
+			}
+		}
+	}
+	return nil
+}
+
+// pointedXRef returns the offset the startxref keyword before the %%EOF marker
+// at eof gives, and whether a cross-reference table starts there. It returns
+// false when no such keyword gives an offset in the file.
+func (d *Document) pointedXRef(eof int64) (offset int64, table, ok bool) {
+	var region [startXRefLookbackBytes]byte
+	n, err := d.r.ReadAt(region[:min(eof, startXRefLookbackBytes)], max(0, eof-startXRefLookbackBytes))
+	if err != nil && err != io.EOF {
+		d.Logger.Debug("reading before an %%EOF marker", slog.Int64("offset", eof), slog.Any("err", err))
+		return 0, false, false
+	}
+	keyword := []byte("startxref")
+	i := bytes.LastIndex(region[:n], keyword)
+	if i < 0 {
+		return 0, false, false
+	}
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(region[i+len(keyword):n])), "%d", &offset); err != nil || offset <= 0 || offset >= d.size {
+		return 0, false, false
+	}
+	var probe [16]byte
+	if _, err := d.r.ReadAt(probe[:], offset); err != nil {
+		if err != io.EOF {
+			d.Logger.Debug("reading at a startxref offset", slog.Int64("offset", offset), slog.Any("err", err))
+		}
+		return 0, false, false
+	}
+	return offset, bytes.HasPrefix(bytes.TrimSpace(probe[:]), []byte("xref")), true
+}
 
 // findTrailerInfoRef returns the /Info value of the newest trailer in the file
 // that states one, for a rebuild whose recovered trailer has none.
 //
-// The scan runs over the whole file rather than a window near the end: the
-// trailer carrying /Info can sit near the start of a large document, behind a
-// stub trailer at the end, so a tail window never reaches it. Candidates are
-// examined newest first, matching the rule the rebuild's object scan already
-// follows, and only /Info is read.
-//
-// The scan reads the whole file, so it checks ctx once per chunk and reports
-// nothing found once the caller cancels.
+// The trailer carrying /Info can sit near the start of a large document, behind
+// a stub trailer at the end, so every trailer of the file is a candidate.
+// Candidates are examined newest first, matching the rule the rebuild's object
+// scan already follows, and only /Info is read. It reports nothing found once
+// ctx is done.
 //
 // # Corpus evidence
 //
 //   - govdocs/pdf thread_100_100982.pdf, thread_100_100983.pdf: the stub trailer
 //     is last while the trailer carrying /Info sits about a kilobyte into a
 //     hundred-kilobyte document.
-func (d *Document) findTrailerInfoRef(ctx context.Context) (ast.PdfObject, bool) {
-	keyword := []byte("trailer")
-	const overlap = 16 // longer than the keyword, so a chunk boundary cannot split it.
-
-	var offsets []int64
-	buf := make([]byte, rebuildChunkSize)
-	for filePos := int64(0); filePos < d.size; {
+func (d *Document) findTrailerInfoRef(ctx context.Context, found *rebuildScan) (ast.PdfObject, bool) {
+	for _, at := range slices.Backward(found.trailers) {
 		if ctx.Err() != nil {
 			return nil, false
 		}
-		// A short read, whatever cut it, is searched in the bytes it gave.
-		n, err := d.r.ReadAt(buf, filePos)
-		if err != nil && err != io.EOF {
-			d.Logger.Debug("scanning for trailer keywords", slog.Int64("offset", filePos), slog.Any("err", err))
-		}
-		if n == 0 {
-			break
-		}
-		chunk := buf[:n]
-		for searched := 0; ; {
-			idx := bytes.Index(chunk[searched:], keyword)
-			if idx == -1 {
-				break
-			}
-			off := filePos + int64(searched+idx) + int64(len(keyword))
-			// Chunks overlap so a keyword cannot be split across a boundary,
-			// which means one inside the overlap region is seen twice. Offsets
-			// only ever increase, so dropping a repeat keeps
-			// maxRecoveredTrailers a bound on DISTINCT trailers rather than
-			// on sightings.
-			if len(offsets) == 0 || off > offsets[len(offsets)-1] {
-				offsets = append(offsets, off)
-			}
-			searched += idx + len(keyword)
-		}
-		if err != nil {
-			break
-		}
-		advance := int64(n) - overlap
-		if advance <= 0 {
-			break
-		}
-		filePos += advance
-	}
-
-	for i := len(offsets) - 1; i >= 0 && len(offsets)-i <= maxRecoveredTrailers; i-- {
-		lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, offsets[i]))
-		obj, err := parser.NewParser(lex).WithObjectLimit(d.objectLimit()).ParseObject(ctx)
-		if err != nil {
-			d.Logger.Debug("parsing a trailer candidate", slog.Int64("offset", offsets[i]), slog.Any("err", err))
-			continue
-		}
-		dict, ok := obj.(ast.PdfDict)
-		if !ok {
-			continue
-		}
-		if infoRef, ok := dict["Info"]; ok {
-			return infoRef, true
+		dict, _ := d.parseFound(ctx, found, at).(ast.PdfDict)
+		if info, ok := dict["Info"]; ok {
+			return info, true
 		}
 	}
 	return nil, false
-}
-
-// findLastTrailer locates the document's authoritative trailer dictionary.
-// It first follows the startxref pointers, newest first (one may point to a
-// cross-reference stream whose dict IS the trailer). Falls back to scanning
-// for the last "trailer" keyword.
-func (d *Document) findLastTrailer(ctx context.Context) (ast.PdfDict, error) {
-	if dict := d.findTrailerViaStartXRef(ctx); dict != nil {
-		return dict, nil
-	}
-
-	const searchBuf = 4096
-	searchSize := min(d.size, int64(searchBuf))
-
-	// Each pass doubles the window, so a file holding no trailer keyword is
-	// read almost in full before the scan gives up. Check ctx once per pass.
-	for window := searchSize; window <= d.size; window = min(window*2, d.size) {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("scanning for the last trailer: %w", err)
-		}
-		buf := make([]byte, window)
-		offset := d.size - window
-		_, err := d.r.ReadAt(buf, offset)
-		if err != nil && err != io.EOF {
-			return nil, fmt.Errorf("failed to read trailer region: %w", err)
-		}
-
-		idx := bytes.LastIndex(buf, []byte("trailer"))
-		if idx == -1 {
-			if window >= d.size {
-				break
-			}
-			continue
-		}
-
-		dictStart := offset + int64(idx) + int64(len("trailer"))
-		lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, dictStart))
-		p := parser.NewParser(lex).WithObjectLimit(d.objectLimit())
-		obj, err := p.ParseObject(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse trailer dictionary: %w", err)
-		}
-
-		dict, ok := obj.(ast.PdfDict)
-		if !ok {
-			return nil, fmt.Errorf("trailer is not a dictionary: %T", obj)
-		}
-		return dict, nil
-	}
-
-	return nil, fmt.Errorf("trailer keyword not found in file")
-}
-
-// findTrailerViaStartXRef scans backwards through the %%EOF markers in the
-// last [maxRecoveryTailBytes] bytes and tries each startxref pointer. Returns
-// the trailer from the first valid one found (cross-reference stream dict or
-// traditional xref trailer).
-func (d *Document) findTrailerViaStartXRef(ctx context.Context) ast.PdfDict {
-	searchSize := min(d.size, maxRecoveryTailBytes)
-	buf := make([]byte, searchSize)
-	baseOffset := d.size - searchSize
-	if _, err := d.r.ReadAt(buf, baseOffset); err != nil && err != io.EOF {
-		d.Logger.Debug("reading the file tail for %%EOF markers", slog.Int64("offset", baseOffset), slog.Any("err", err))
-		return nil
-	}
-
-	eofPattern := []byte("%%EOF")
-	var eofPositions []int
-	pos := len(buf)
-	for {
-		idx := bytes.LastIndex(buf[:pos], eofPattern)
-		if idx == -1 {
-			break
-		}
-		eofPositions = append(eofPositions, idx)
-		pos = idx
-	}
-
-	// Try each %%EOF's startxref, newest first.
-	for _, eofIdx := range eofPositions {
-		if ctx.Err() != nil {
-			return nil
-		}
-		region := buf[max(0, eofIdx-startXRefLookbackBytes):eofIdx]
-		sxrIdx := bytes.LastIndex(region, []byte("startxref"))
-		if sxrIdx == -1 {
-			continue
-		}
-		after := strings.TrimSpace(string(region[sxrIdx+len("startxref"):]))
-		var xrefOffset int64
-		if _, err := fmt.Sscanf(after, "%d", &xrefOffset); err != nil {
-			continue
-		}
-		if xrefOffset <= 0 || xrefOffset >= d.size {
-			continue
-		}
-
-		probe := make([]byte, 16)
-		if _, err := d.r.ReadAt(probe, xrefOffset); err != nil {
-			if err != io.EOF {
-				d.Logger.Debug("reading at a startxref offset", slog.Int64("offset", xrefOffset), slog.Any("err", err))
-			}
-			continue
-		}
-		trimmed := bytes.TrimSpace(probe)
-
-		// Traditional xref table: parse the trailer after the table.
-		if bytes.HasPrefix(trimmed, []byte("xref")) {
-			if dict := d.parseTrailerAfterXRef(ctx, xrefOffset); dict != nil {
-				return dict
-			}
-			continue
-		}
-
-		// Cross-reference stream: parse the object.
-		if dict := d.parseXRefStreamDict(ctx, xrefOffset); dict != nil {
-			return dict
-		}
-	}
-
-	return nil
-}
-
-// parseTrailerAfterXRef reads an xref table at offset and returns its
-// trailer dictionary. The xref entries themselves are discarded.
-func (d *Document) parseTrailerAfterXRef(ctx context.Context, offset int64) ast.PdfDict {
-	readLen := min(d.size-offset, maxRecoveryXRefTableBytes)
-	buf := make([]byte, readLen)
-	if _, err := d.r.ReadAt(buf, offset); err != nil && err != io.EOF {
-		d.Logger.Debug("reading an xref table for its trailer", slog.Int64("offset", offset), slog.Any("err", err))
-		return nil
-	}
-	idx := bytes.Index(buf, []byte("trailer"))
-	if idx == -1 {
-		return nil
-	}
-	dictStart := offset + int64(idx) + int64(len("trailer"))
-	lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, dictStart))
-	p := parser.NewParser(lex).WithObjectLimit(d.objectLimit())
-	obj, err := p.ParseObject(ctx)
-	if err != nil {
-		d.Logger.Debug("parsing the trailer after an xref table", slog.Int64("offset", dictStart), slog.Any("err", err))
-		return nil
-	}
-	dict, ok := obj.(ast.PdfDict)
-	if !ok {
-		return nil
-	}
-	return dict
-}
-
-// parseXRefStreamDict parses a cross-reference stream and returns its dict.
-func (d *Document) parseXRefStreamDict(ctx context.Context, offset int64) ast.PdfDict {
-	lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, offset))
-	p := parser.NewParser(lex).WithObjectLimit(d.objectLimit())
-	obj, err := p.ParseObject(ctx)
-	if err != nil {
-		d.Logger.Debug("parsing a cross-reference stream", slog.Int64("offset", offset), slog.Any("err", err))
-		return nil
-	}
-	stream, ok := obj.(ast.PdfStream)
-	if !ok {
-		return nil
-	}
-	if stream.Dict == nil {
-		return nil
-	}
-	if typeObj, ok := stream.Dict["Type"]; ok {
-		if typeName, ok := typeObj.(ast.PdfName); ok && typeName == "XRef" {
-			return stream.Dict
-		}
-	}
-	return nil
 }
