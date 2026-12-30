@@ -60,6 +60,32 @@ func TestSpanText_ResolvesEachStyleOnce(t *testing.T) {
 	}
 }
 
+// Text whose white space stands is not copied, and text that collapses
+// takes one buffer.
+func TestCollapse(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+		space    bool
+		allocs   float64
+	}{
+		{"one two, three", "one two, three", true, 0},
+		{" é after a word ", " é after a word ", false, 0},
+		{" at the start", "at the start", true, 1},
+		{"a\n\t b  c", "a b c", false, 1},
+		{"", "", true, 0},
+		{" \t\n", "", true, 1},
+	} {
+		var got string
+		ws := wsState{space: c.space}
+		if n := testing.AllocsPerRun(10, func() { ws.space = c.space; got = ws.collapse(c.in) }); n > c.allocs {
+			t.Errorf("%q: %v allocations, want at most %v", c.in, n, c.allocs)
+		}
+		if got != c.want || ws.space != (c.space && c.in == "" || strings.HasSuffix(c.want, " ") || c.want == "" && c.space) {
+			t.Errorf("%q: got %q, space %t", c.in, got, ws.space)
+		}
+	}
+}
+
 // The paragraphs of a document record their runs in one buffer, and one
 // inside another in its own.
 func TestParagraph_RunsBuffer(t *testing.T) {

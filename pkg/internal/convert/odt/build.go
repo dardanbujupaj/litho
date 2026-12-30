@@ -1310,17 +1310,33 @@ type wsState struct {
 // 6.1.2 asks: each run of space, tab, carriage return and line feed is
 // one space, none at the start of the paragraph.
 func (ws *wsState) collapse(s string) string {
+	// kept is how much of s stands as it is; most text holds nothing to
+	// collapse and is returned whole.
+	kept := 0
+	for ; kept < len(s); kept++ {
+		c := s[kept]
+		if c == '\t' || c == '\n' || c == '\r' || c == ' ' && ws.space {
+			break
+		}
+		ws.space = c == ' '
+	}
+	if kept == len(s) {
+		return s
+	}
 	var sb strings.Builder
-	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+	sb.Grow(len(s))
+	sb.WriteString(s[:kept])
+	for i := kept; i < len(s); i++ {
+		switch c := s[i]; c {
+		case ' ', '\t', '\n', '\r':
 			if !ws.space {
 				sb.WriteByte(' ')
 				ws.space = true
 			}
-			continue
+		default:
+			sb.WriteByte(c)
+			ws.space = false
 		}
-		sb.WriteRune(r)
-		ws.space = false
 	}
 	return sb.String()
 }
