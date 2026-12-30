@@ -680,6 +680,21 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 		return nil
 	}
 
+	// A form that draws nothing the machine reads is not run: forms that draw
+	// each other several times would run it a number of times that grows as a
+	// power of them. It still parts the show-text chains around it, and so
+	// advances the chunk as its run would.
+	if ref, ok := targetObj.(ast.PdfIndirectRef); ok {
+		use, err := formUse(ctx, doc, machine, ref)
+		if err != nil {
+			return err
+		}
+		if !machine.ReadsForm(use, depth, doc.Limits().MaxFormDepth) {
+			machine.Chunk += use.Chunks
+			return nil
+		}
+	}
+
 	// Determine the Form's own /Resources; inherit the parent's on absence.
 	formRes := resources
 	if resObj, ok := stream.Dict["Resources"]; ok {

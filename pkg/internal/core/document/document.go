@@ -31,7 +31,7 @@ import (
 // Concurrent use. Document is safe for concurrent use by multiple
 // goroutines after construction completes. All mutable caches
 // (objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache,
-// formCache, textVisCache),
+// formCache, formUses, textVisCache),
 // the cross-reference entries, which a resolution that misses them rewrites
 // (see [Document.XRefEntries]), and the format-violation record are protected
 // by internal locks, and ComplianceMode is atomic. The record is keyed by
@@ -74,9 +74,10 @@ type Document struct {
 	colorCacheBytes  int                 // bytes held in colorCache, bounded by limits.MaxColorCacheBytes
 	formCache        map[[2]int]any      // parsed form XObject content by form object number and parse variant
 	formCacheBytes   int64               // bytes retained by formCache, bounded by limits.MaxFormCacheBytes
+	formUses         map[[2]int]any      // what drawing an XObject does, by object number and parse variant
 	textVisCache     map[int]any         // text visibility verdicts by page object number
 	textVisBytes     int64               // bytes retained by textVisCache, bounded by limits.MaxTextVisibilityCacheBytes
-	mu               sync.RWMutex        // protects objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache, formCache, textVisCache, formatViolations and xrefEntries once construction completes
+	mu               sync.RWMutex        // protects objectCache, fontCache, cmapCache, objStmCache, fontProgCache, colorCache, formCache, formUses, textVisCache, formatViolations and xrefEntries once construction completes
 	runMu            sync.Mutex          // serializes compliance-engine validation runs
 	xrefAugment      xrefAugmentation    // runs the raw-bytes augmentation of xrefEntries to completion at most once
 	xrefAugmented    bool                // the augmentation added or overrode an entry; protected by mu
@@ -1582,6 +1583,7 @@ func (d *Document) ClearCaches() {
 	d.colorCacheBytes = 0
 	d.formCache = nil
 	d.formCacheBytes = 0
+	d.formUses = nil
 	d.textVisCache = nil
 	d.textVisBytes = 0
 	d.formatViolations = nil
@@ -1712,6 +1714,28 @@ func (d *Document) SetCachedFormContent(objNum, variant int, c any, size int64) 
 	}
 	d.formCache[key] = c
 	d.formCacheBytes += size
+}
+
+// CachedFormUse returns what is known of drawing the XObject with the given
+// object number, read as variant names.
+func (d *Document) CachedFormUse(objNum, variant int) (any, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	u, ok := d.formUses[[2]int{objNum, variant}]
+	return u, ok
+}
+
+// SetCachedFormUse stores what drawing the XObject with the given object number
+// does, read as variant names. It stays when [Document.SetCachedFormContent]
+// evicts the content it was read from, since a form that draws others would have
+// all of them read again: an entry is a few words, one for each XObject.
+func (d *Document) SetCachedFormUse(objNum, variant int, u any) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.formUses == nil {
+		d.formUses = make(map[[2]int]any)
+	}
+	d.formUses[[2]int{objNum, variant}] = u
 }
 
 // CachedTextVisibility returns the text visibility verdict cached for the

@@ -163,6 +163,10 @@ type Machine struct {
 	// define, and resolving that against the document alone would count the Do
 	// as unresolved. Nil reads the document alone.
 	Staged map[int]ast.PdfObject
+	// StagedForms keeps the [FormUse] of the forms the caller driving the walk
+	// has read, by object number, while Staged holds objects: what a form draws
+	// is then the edit's and not the document's, which keeps it otherwise.
+	StagedForms map[int]FormUse
 	// Chunk is a monotonically increasing counter bumped by text
 	// operators that start or reposition a new show-text chain
 	// (BT, ET, Td, TD, Tm, Tf, T*). Glyphs produced while it is
