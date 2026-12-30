@@ -155,6 +155,30 @@ func (b *builder) lineOf(c *odf.Element, g frameGeom) lineDrawing {
 // that a long one costs a document of many lines as many times.
 const pathOpCost = 56
 
+// markerOutline is the outline of a draw:marker, in its viewBox, and whether
+// its path data read whole.
+type markerOutline struct {
+	ops   []typeset.PathOp
+	whole bool
+}
+
+// outlineOf returns the outline of the marker m, read once however many
+// lines it ends; nothing for a nil m or one whose viewBox is empty.
+func (b *builder) outlineOf(m *odf.Marker) ([]typeset.PathOp, bool) {
+	if m == nil || !(m.ViewBox[2] > 0) || !(m.ViewBox[3] > 0) {
+		return nil, false
+	}
+	o, ok := b.markers[m]
+	if !ok {
+		o.ops, o.whole = svg.PathData(m.D)
+		if b.markers == nil {
+			b.markers = map[*odf.Marker]markerOutline{}
+		}
+		b.markers[m] = o
+	}
+	return o.ops, o.whole
+}
+
 // marker returns the outline of the line end named by draw:marker-<end>
 // at the point at, the line leaving the marker in the unit direction out
 // (pointing away from the line), and how far back along the line the
@@ -166,11 +190,7 @@ func (b *builder) marker(p odf.Props, end string, at, out typeset.Point) ([]type
 		return nil, 0, false
 	}
 	m := b.draws().Markers[name]
-	var ops []typeset.PathOp
-	whole := false
-	if m != nil && m.ViewBox[2] > 0 && m.ViewBox[3] > 0 {
-		ops, whole = svg.PathData(m.D)
-	}
+	ops, whole := b.outlineOf(m)
 	if len(ops) == 0 {
 		b.warn("line-marker", warn.PartMalformed, warn.Omitted, "a line end whose marker the document does not define, or that has no outline, is not drawn")
 		return nil, 0, false

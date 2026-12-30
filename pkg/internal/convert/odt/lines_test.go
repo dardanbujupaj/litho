@@ -279,3 +279,17 @@ func TestLineMarker_Charged(t *testing.T) {
 		t.Errorf("error %v, want the memory limit's", b.err)
 	}
 }
+
+// TestOutlineOf_ReadOnce reads the outline of a line end once for the lines
+// it ends.
+func TestOutlineOf_ReadOnce(t *testing.T) {
+	b := newTestBuilder(t, doc{styles: `<draw:marker draw:name="m" svg:viewBox="0 0 10 10" svg:d="M5 0L10 10H0Z"/>`})
+	m := b.draws().Markers["m"]
+	first, whole := b.outlineOf(m)
+	if len(first) == 0 || !whole {
+		t.Fatalf("outline %v, whole %t", first, whole)
+	}
+	if again, _ := b.outlineOf(m); &again[0] != &first[0] {
+		t.Error("the outline was read again")
+	}
+}
