@@ -39,9 +39,10 @@ const curveTolerance = 1.0 / 65535
 // many times the bytes of the source, and that many sampled curves beside
 // them. They are anti-DoS guards, not spec-mandated: the tags of a hostile
 // profile overlap, so that a thousand of them each span the whole of it, and a
-// parametric curve of 16 bytes is sampled to 128 KiB. In a real profile the
-// tables of the three rendering intents may share their data, and ICC.1:2010,
-// 9.2 defines four tone curves.
+// parametric curve of 16 bytes is sampled to 128 KiB. Tags that share their
+// data, as the tables of several rendering intents may, count once, since they
+// are written once, and ICC.1:2010, 9.2 defines four tone curves, so no sound
+// profile reaches either.
 const (
 	maxV2Growth = 4
 	maxV2Curves = 16
@@ -112,6 +113,7 @@ func ToV2(data []byte) ([]byte, error) {
 	// The three tone curves of an RGB profile are commonly one curve: the loop
 	// carries the last one it sampled.
 	var last, samples []byte
+	counted := make(map[span]bool, len(sigs))
 	for _, sig := range sigs {
 		b := p.tags[sig]
 		typ := string(b[:4])
@@ -142,7 +144,11 @@ func ToV2(data []byte) ([]byte, error) {
 		default:
 			return nil, fmt.Errorf("%w: tag %q of version 4 type %q", ErrUnsupported, sig, typ)
 		}
-		if room -= int64(len(tags[sig])); room < 0 {
+		if s := spanOf(tags[sig]); !counted[s] {
+			counted[s] = true
+			room -= int64(s.n)
+		}
+		if room < 0 {
 			return nil, fmt.Errorf("%w: version 2 tags of more than %d bytes", ErrLimit, limit)
 		}
 	}
@@ -158,6 +164,16 @@ func ToV2(data []byte) ([]byte, error) {
 	clear(header[84:100])
 	return assemble(header, sigs, tags), nil
 }
+
+// span is the memory a tag's data takes: tags the source's table points at the
+// same bytes share one, and so are known for one without reading them.
+type span struct {
+	first *byte
+	n     int
+}
+
+// spanOf returns the span of b, which holds a byte or more.
+func spanOf(b []byte) span { return span{&b[0], len(b)} }
 
 // tagOrder returns the tag signatures in the order of the profile's tag
 // table, so the converted profile lists them as the source does. A signature
@@ -182,13 +198,17 @@ func assemble(header []byte, sigs []string, tags map[string][]byte) []byte {
 	size := 128 + 4 + 12*len(sigs)
 	offsets := make([]int, len(sigs))
 	written := make(map[string]int, len(sigs))
+	placed := make(map[span]int, len(sigs))
 	for i, sig := range sigs {
 		tag := tags[sig]
-		at, ok := written[string(tag)]
+		at, ok := placed[spanOf(tag)]
 		if !ok {
-			at = size
-			written[string(tag)] = at
-			size += (len(tag) + 3) &^ 3
+			if at, ok = written[string(tag)]; !ok {
+				at = size
+				written[string(tag)] = at
+				size += (len(tag) + 3) &^ 3
+			}
+			placed[spanOf(tag)] = at
 		}
 		offsets[i] = at
 	}
@@ -202,7 +222,10 @@ func assemble(header []byte, sigs []string, tags map[string][]byte) []byte {
 		copy(entry, sig)
 		binary.BigEndian.PutUint32(entry[4:], uint32(at))       //nolint:gosec // under 2 GiB with the whole profile, which ToV2 bounds.
 		binary.BigEndian.PutUint32(entry[8:], uint32(len(tag))) //nolint:gosec // under 2 GiB: ToV2 bounds the tags.
-		copy(out[at:], tag)
+		if s := spanOf(tag); placed[s] == at {
+			copy(out[at:], tag)
+			placed[s] = 0 // copied
+		}
 	}
 	return out
 }
