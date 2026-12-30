@@ -152,7 +152,7 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 		if m := p.maskRef; m != nil {
 			clip = m.clip.r
 		}
-		if d, ok := p.descendantBounds(b, maxMaskBoundsBoxes); ok {
+		if d, ok := p.descendantBounds(b); ok {
 			clip = union(clip, d)
 		}
 	}
@@ -198,34 +198,56 @@ func maskClipped(out maskLayer, frags []typeset.Fragment, clip typeset.Rect) mas
 	return out
 }
 
-// maxMaskBoundsBoxes caps the boxes descendantBounds visits. Anti-DoS
-// guard, not spec-mandated: a masked element holds a handful of boxes;
-// past the cap the bounds of the boxes visited stand for all of them.
-const maxMaskBoundsBoxes = 4096
-
 // descendantBounds returns the union of the border boxes of b's
-// descendants in flow coordinates, b's own relative offset in force,
-// visiting at most n boxes; false for none.
-func (p *painter) descendantBounds(b *box, n int) (typeset.Rect, bool) {
-	var out typeset.Rect
-	set := false
-	stack := slices.Clone(b.kids)
-	for len(stack) > 0 && n > 0 {
-		k := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		n--
+// descendants where they paint, b's own relative offset in force; false for
+// none.
+func (p *painter) descendantBounds(b *box) (typeset.Rect, bool) {
+	m := p.boundsBelow(b)
+	m.r.X, m.r.Y = m.r.X+p.dx, m.r.Y+p.dy
+	return m.r, m.any
+}
+
+// maskBounds is the union of the border boxes of the descendants of a box,
+// any false for a box without any.
+type maskBounds struct {
+	r   typeset.Rect
+	any bool
+}
+
+// boundsBelow returns the union of the border boxes of b's descendants in
+// flow coordinates, each moved by its relative offset and by those of the
+// boxes around it up to b, b's own left out. It keeps the answer for the
+// boxes with a mask, so that masks nested in one another read the boxes
+// they share once.
+func (p *painter) boundsBelow(b *box) maskBounds {
+	if m, ok := p.maskBounds[b]; ok {
+		return m
+	}
+	var out maskBounds
+	add := func(r typeset.Rect) {
+		if out.any {
+			r = union(out.r, r)
+		}
+		out = maskBounds{r: r, any: true}
+	}
+	for _, k := range b.kids {
+		ox, oy := 0.0, 0.0
 		if k.kind != kindText && k.kind != kindBreak {
-			ox, oy := offset(k)
-			r := typeset.Rect{X: k.x + p.dx + ox, Y: k.y + p.dy + oy, Width: k.borderW(), Height: k.borderH()}
-			if r.Width > 0 && r.Height > 0 {
-				if set {
-					out = union(out, r)
-				} else {
-					out, set = r, true
-				}
+			ox, oy = offset(k)
+			if w, h := k.borderW(), k.borderH(); w > 0 && h > 0 {
+				add(typeset.Rect{X: k.x + ox, Y: k.y + oy, Width: w, Height: h})
 			}
 		}
-		stack = append(stack, k.kids...)
+		if below := p.boundsBelow(k); below.any {
+			below.r.X, below.r.Y = below.r.X+ox, below.r.Y+oy
+			add(below.r)
+		}
 	}
-	return out, set
+	if len(b.st.Mask.Images) > 0 {
+		if p.maskBounds == nil {
+			p.maskBounds = map[*box]maskBounds{}
+		}
+		p.maskBounds[b] = out
+	}
+	return out
 }

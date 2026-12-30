@@ -194,6 +194,9 @@ type painter struct {
 	// strip is the inline box fragment being painted, laid on the strip
 	// of all its fragments for its border image; nil for none.
 	strip *imageStrip
+	// maskBounds holds, by box with a mask, where its descendants paint
+	// ([painter.boundsBelow]).
+	maskBounds map[*box]maskBounds
 	// broken holds the leaders whose word break is painted
 	// ([painter.leaderBreak]).
 	broken map[*box]bool
