@@ -117,3 +117,18 @@ func TestConvert_LastNoteLineEndsOnTheBody(t *testing.T) {
 		t.Errorf("last note line at %v, want one baseline whatever the spacing", last)
 	}
 }
+
+// footnoteText returns a footnote of the body text s, its citation cit.
+func footnoteText(cit, s string) string {
+	return `<text:note text:note-class="footnote"><text:note-citation>` + cit + `</text:note-citation><text:note-body><text:p>` + s + `</text:p></text:note-body></text:note>`
+}
+
+// A note cited in hidden text prints neither its number nor its body.
+func TestConvert_NoteInHiddenTextPrintsNothing(t *testing.T) {
+	auto := `<style:style style:name="H" style:family="text"><style:text-properties text:display="none"/></style:style>`
+	body := `<text:p>a<text:span text:style-name="H">hid` + footnoteText("7", "BODY") + `</text:span>b</text:p>`
+	res := convertDoc(t, doc{contentAuto: auto, body: body}.pack(t), office.Options{})
+	if got := docText(res); got != "ab" {
+		t.Errorf("text %q, want %q", got, "ab")
+	}
+}

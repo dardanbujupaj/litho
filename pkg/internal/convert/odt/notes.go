@@ -58,6 +58,7 @@ const (
 // citation lands on, or an endnote laid out after the text, as
 // text:notes-configuration's footnotes-position says. A number set in
 // a hanging first-line indent sits on a line of its paragraph's height.
+// A citation in hidden text prints nothing, and its note neither.
 //
 // # Corpus evidence
 //
@@ -86,6 +87,10 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 		if restart == "chapter" {
 			count = b.notes.inChapter + b.notes.chapterBase
 		}
+	}
+	if t.hidden || len(b.hiddenMarks) > 0 {
+		// The note keeps its place in the count.
+		return
 	}
 	cit := c.Child(odf.NSText, "note-citation")
 	label := cit.A(odf.NSText, "label")
