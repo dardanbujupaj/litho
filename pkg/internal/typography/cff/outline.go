@@ -392,12 +392,13 @@ func (f *Font) GlyphOutline(ctx context.Context, gid int) (geom.Path, error) {
 //
 // It fails on a glyph ID the font does not hold, on a charstring that breaks
 // the Type 2 limits (48 operands, 10 nested subroutine calls, 32 transient
-// array entries: Appendix B), that runs more operators than
-// [maxCharstringOps], which wraps [limits.ErrStreamTooLarge] too, that calls a subroutine it does not hold, or that is cut
-// short, and on a seac whose glyphs the charset does not name. A glyph whose
-// charstring states no width, an empty one included, advances by the Private
-// DICT's defaultWidthX (section 3.1), as the package's width readers take it.
-// A CFF2 glyph advances by 0: its charstring states no width, 'hmtx' does.
+// array entries: Appendix B), that runs more operators than [maxCharstringOps],
+// which wraps [limits.ErrStreamTooLarge] too, that calls a subroutine it does
+// not hold, or that is cut short, and on a seac whose glyphs the charset does
+// not name. A glyph whose charstring states no width, an empty one included,
+// advances by the Private DICT's defaultWidthX (section 3.1), as the package's
+// width readers take it. A CFF2 glyph advances by 0: its charstring states no
+// width, 'hmtx' does.
 //
 // # Corpus evidence
 //

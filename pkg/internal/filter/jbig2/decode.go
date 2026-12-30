@@ -193,9 +193,10 @@ type auxRegion struct {
 	info regionInfo
 }
 
-// budget holds each bitmap one Decode call decodes or draws to the bitmap
-// cap, in bytes, and counts the work of the call against maxDecodedAreas and
-// maxCodedPixels times it. It is not safe for concurrent use: each Decode call has its own.
+// budget holds each bitmap one Decode call decodes or draws to the bitmap cap,
+// in bytes, and counts the work of the call against maxDecodedAreas and
+// maxCodedPixels times it. It is not safe for concurrent use: each Decode call
+// has its own.
 type budget struct {
 	used  int64 // bytes drawn and held
 	coded int64 // pixels coded

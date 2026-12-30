@@ -206,9 +206,9 @@ func TestExtractColorSpaces_RejectsBadPage(t *testing.T) {
 	}
 }
 
-// TestExtractColorSpaces_ReadsEveryLevel pins that a space is reported down to its
-// last base and alternate, however deep they nest, and that one nested in itself
-// ends.
+// TestExtractColorSpaces_ReadsEveryLevel pins that a space is reported down to
+// its last base and alternate, however deep they nest, and that one nested in
+// itself ends.
 func TestExtractColorSpaces_ReadsEveryLevel(t *testing.T) {
 	t.Parallel()
 	const tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"

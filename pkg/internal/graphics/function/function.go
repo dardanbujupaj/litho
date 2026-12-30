@@ -284,7 +284,8 @@ func (f *Function) Size() int64 {
 	return f.sizeBeside(make(map[*Function]bool))
 }
 
-// sizeBeside is [Function.Size] without the functions of seen, which it adds f to.
+// sizeBeside is [Function.Size] without the functions of seen, which it adds f
+// to.
 func (f *Function) sizeBeside(seen map[*Function]bool) int64 {
 	if seen[f] {
 		return 0

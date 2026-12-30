@@ -9,10 +9,11 @@ import (
 // maxCodeBlocks bounds the code-blocks and precincts one [Decode],
 // [Image.Render] or [Image.Check] call lays out for an image capped at
 // [DefaultMaxSamples] or under; a larger cap raises it in proportion
-// ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: T.800, B.7 lets a precinct exponent of 1 shrink code-blocks to
-// a single coefficient, so a short codestream can describe one code-block per
-// sample of a huge image. Four million leaves room for small code-blocks on
-// large images while refusing per-sample layouts of gigapixel ones.
+// ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: T.800,
+// B.7 lets a precinct exponent of 1 shrink code-blocks to a single coefficient,
+// so a short codestream can describe one code-block per sample of a huge image.
+// Four million leaves room for small code-blocks on large images while refusing
+// per-sample layouts of gigapixel ones.
 //
 // # Corpus evidence
 //
