@@ -230,7 +230,7 @@ func scanTag(s string, n, steps int) (length int, attrs int64) {
 // isFormatting reports an element the parser makes again (HTML Standard,
 // 13.2.4.2, formatting).
 func isFormatting(a atom.Atom) bool {
-	switch a {
+	switch a { //nolint:exhaustive // the parser makes no other again
 	case atom.A, atom.B, atom.Big, atom.Code, atom.Em, atom.Font, atom.I, atom.Nobr, atom.S, atom.Small, atom.Strike, atom.Strong, atom.Tt, atom.U:
 		return true
 	}
@@ -240,7 +240,7 @@ func isFormatting(a atom.Atom) bool {
 // isInline reports an element common in text that is no block (13.2.4.2,
 // special) or holds nothing.
 func isInline(a atom.Atom) bool {
-	switch a {
+	switch a { //nolint:exhaustive // every other element is a block or rare in text
 	case atom.Br, atom.Hr, atom.Img, atom.Input, atom.Label, atom.Span, atom.Sub, atom.Sup, atom.Wbr:
 		return true
 	}
