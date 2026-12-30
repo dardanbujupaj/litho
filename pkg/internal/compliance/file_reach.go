@@ -301,13 +301,13 @@ func structureValues(ctx context.Context, vctx *validationCtx, catalogSite prope
 // and read anew wherever it is reached it fans out 2^depth.
 func structParentLangValues(ctx context.Context, vctx *validationCtx, root ast.PdfDict) []typedValue {
 	doc := vctx.doc
-	tree, err := document.ResolveDict(ctx, doc, root["ParentTree"])
-	if err != nil {
-		return nil
-	}
-	parents := parentTreeValues(ctx, doc, root["ParentTree"], tree)
-	if parents == nil {
-		parents = numberTreeValues(ctx, doc, tree)
+	parents := make(map[int]ast.PdfObject)
+	if err := document.WalkNumberTree(ctx, doc, root["ParentTree"], func(int) {}, func(key int, value ast.PdfObject) {
+		if parents[key] == nil {
+			parents[key] = value
+		}
+	}); err != nil {
+		doc.Logger.Debug("compliance: cannot read the whole /ParentTree", "error", err)
 	}
 	if len(parents) == 0 {
 		return nil

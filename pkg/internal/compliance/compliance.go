@@ -130,7 +130,6 @@ func runValidationCounted(ctx context.Context, doc *document.Document, profile s
 		return nil, nil, err
 	}
 	ctx = withSweptObjects(ctx, sweep)
-	ctx = withParentTreeIndexes(ctx, doc)
 
 	violations, err := runCheckGroups(ctx, doc, catalog, profile, groups)
 	if err != nil {

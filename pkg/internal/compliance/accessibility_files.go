@@ -7,7 +7,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // checkPDFUAFileSpecFUF validates that file specification dictionaries for embedded
@@ -105,35 +104,15 @@ func collectEmbeddedFilesTreeSpecs(ctx context.Context, doc *document.Document, 
 }
 
 // collectNameTreeSpecRefs records in specs the object number of every indirect
-// value the name tree obj holds in the /Names of its leaves. Each node, and
-// each /Kids array written as an object of its own, whose direct nodes can each
-// name it again, is read once, so a tree whose every node lists the same child
-// twice cannot fan out 2^depth (a denial of service).
+// value the name tree obj holds.
 func collectNameTreeSpecRefs(ctx context.Context, doc *document.Document, obj ast.PdfObject, specs map[int]bool) {
-	seen := make(map[int]bool)
-	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
-		if document.VisitedBefore(obj, seen) {
-			return true
+	if err := document.WalkNameTree(ctx, doc, obj, func(_ string, value ast.PdfObject) {
+		if ref, ok := value.(ast.PdfIndirectRef); ok {
+			specs[ref.ObjectNum] = true
 		}
-		node, err := document.ResolveDict(ctx, doc, obj)
-		if err != nil || node == nil {
-			return true
-		}
-		if namesArr, err := document.ResolveArray(ctx, doc, node["Names"]); err == nil {
-			for i := 1; i < len(namesArr); i += 2 {
-				if ref, ok := namesArr[i].(ast.PdfIndirectRef); ok {
-					specs[ref.ObjectNum] = true
-				}
-			}
-		}
-		if document.VisitedBefore(node["Kids"], seen) {
-			return true
-		}
-		if kids, err := document.ResolveArray(ctx, doc, node["Kids"]); err == nil {
-			s.Push(kids...)
-		}
-		return true
-	}, obj)
+	}); err != nil {
+		doc.Logger.Debug("compliance: cannot read the whole name tree of the embedded files", "error", err)
+	}
 }
 
 // checkPDFUA2AnnotationConstraints validates PDF/UA-2 per-annotation-type
