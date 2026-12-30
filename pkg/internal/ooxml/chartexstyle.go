@@ -250,7 +250,7 @@ func (p *chartExReader) styleText(name string) textProps {
 	return t
 }
 
-// over lays the text properties own over base.
+// over returns t with the properties own states laid over it.
 func (t textProps) over(own textProps) textProps {
 	out := t
 	if own.family != "" {
@@ -270,6 +270,15 @@ func (t textProps) over(own textProps) textProps {
 	}
 	if own.hasRotation {
 		out.rotation, out.hasRotation = own.rotation, true
+	}
+	if own.stacked {
+		out.stacked = true
+	}
+	if own.hasKern {
+		out.kern, out.hasKern = own.kern, true
+	}
+	if own.hasUnderline {
+		out.underline, out.hasUnderline = own.underline, true
 	}
 	return out
 }
