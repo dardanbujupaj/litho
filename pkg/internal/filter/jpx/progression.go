@@ -11,10 +11,11 @@ import (
 // image capped at [DefaultMaxSamples] or under pass over because an earlier
 // volume read their packets already, each tile taking an equal share of it and
 // at least minTileSkips; a larger cap raises it in proportion
-// ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: every packet
-// read costs at least a byte of data, but what is passed over costs none, and a
-// POC marker segment of some seven thousand volumes over 16 384 components,
-// which the tiles share, would pass over trillions. 2^26 take under a second.
+// ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: every
+// packet read costs at least a byte of data, but what is passed over costs
+// none, and a POC marker segment of some seven thousand volumes over 16 384
+// components, which the tiles share, would pass over trillions. 2^26 take under
+// a second.
 //
 // # Corpus evidence
 //

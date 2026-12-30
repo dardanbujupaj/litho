@@ -7,14 +7,14 @@ import (
 )
 
 // maxCodeBlocks bounds the tile-components, resolution levels, precincts and
-// code-blocks one [Decode], [Image.Render] or [Image.Check] call lays out for an
-// image capped at
-// [DefaultMaxSamples] or under; a larger cap raises it in proportion
-// ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: T.800,
-// B.7 lets a precinct exponent of 1 shrink code-blocks to a single coefficient,
-// so a short codestream can describe one code-block per sample of a huge image,
-// and a megabyte can describe 65 535 tiles of 16 384 components each. Four million leaves room for small code-blocks on large images while refusing
-// per-sample layouts of gigapixel ones.
+// code-blocks one [Decode], [Image.Render] or [Image.Check] call lays out for
+// an image capped at [DefaultMaxSamples] or under; a larger cap raises it in
+// proportion ([Image.newBlockBudget]). It is an anti-DoS guard, not
+// spec-mandated: T.800, B.7 lets a precinct exponent of 1 shrink code-blocks to
+// a single coefficient, so a short codestream can describe one code-block per
+// sample of a huge image, and a megabyte can describe 65 535 tiles of 16 384
+// components each. Four million leaves room for small code-blocks on large
+// images while refusing per-sample layouts of gigapixel ones.
 //
 // # Corpus evidence
 //
