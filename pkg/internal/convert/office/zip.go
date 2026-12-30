@@ -193,10 +193,11 @@ func CheckParsedBytes(files []*zip.File, maxBytes int64) error {
 	var sum uint64
 	for _, f := range files {
 		if ParsedPart(f.Name) {
-			sum += f.CompressedSize64
-			if sum > uint64(maxBytes) {
+			// Compared before the sum, which a ZIP64 size would wrap around.
+			if f.CompressedSize64 > uint64(maxBytes)-sum {
 				return limits.InputPast(maxBytes, fmt.Errorf("%w: the parts the conversion parses take more than %d bytes", limits.ErrInputTooLarge, maxBytes))
 			}
+			sum += f.CompressedSize64
 		}
 	}
 	return nil
