@@ -1,9 +1,7 @@
 package layout
 
 import (
-	"bytes"
-	"compress/zlib"
-	"io"
+	"fmt"
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
@@ -27,8 +25,10 @@ type floatShape struct {
 	// ring of points.
 	polys [][]wrapPt
 	// rows are the spans of an image's pixels over shape-image-threshold,
-	// one a pixel row from rowTop, rowH tall (CSS Shapes 1, 4).
+	// one a pixel row from rowTop, rowH tall, their edges from left (CSS
+	// Shapes 1, 4). The floats of one image and size share them.
 	rows   []shapeRow
+	left   float64
 	rowTop float64
 	rowH   float64
 	// margin is the shape-margin polys and rows grow by (CSS Shapes 1,
@@ -55,6 +55,9 @@ const maxShapeFrags = 256
 // shapeRow is the span from x0 to x1 of the pixels of one row of a shape
 // image over the threshold; x0 > x1 for a row with none.
 type shapeRow struct{ x0, x1 float64 }
+
+// shapeRowCost is what one [shapeRow] costs the conversion's memory budget.
+const shapeRowCost = 16
 
 // maxShapeSegments caps the straight segments a path() float area is
 // flattened to. Anti-DoS guard, not spec-mandated: a path's data is
@@ -92,12 +95,6 @@ const maxShapeTries = 10000
 // coarser grid.
 const maxShapeCells = 1 << 22
 
-// maxShapeImagePixels caps the pixels of a picture whose alpha channel
-// makes a float area. Anti-DoS guard, not spec-mandated: the alpha is
-// inflated whole, one byte a pixel; a picture of 16 million pixels takes
-// 16 MiB.
-const maxShapeImagePixels = 1 << 24
-
 // imageShape returns the float area of the float f whose shape-outside is
 // an image, grown by the margin m: the pixels whose alpha is over
 // shape-image-threshold, the image filling the content box as a replaced
@@ -110,51 +107,95 @@ func (e *engine) imageShape(f *box, so *css.ShapeOutside, m float64) *floatShape
 	if !(w > 0) || !(h > 0) {
 		return nil
 	}
-	rows := numeric.ClampInt(math.Ceil(h/css.Pt), 1, maxShapeCells)
-	cols := numeric.ClampInt(math.Ceil(w/css.Pt), 1, maxShapeCells/rows)
-	var alpha func(x, y float64) float64
-	if g := so.Image.Gradient; g != nil {
-		fill, ok := e.gradientFill(g, w, h, f.y)
-		if !ok {
-			alpha = func(float64, float64) float64 { return 0 }
-		} else {
-			alpha = func(x, y float64) float64 { return fillAlpha(fill, x, y) }
+	k := shapeKey{url: so.Image.URL, gradient: so.Image.Gradient, w: w, h: h, threshold: so.Threshold}
+	rows, ok := e.shapeRows[k]
+	if !ok {
+		rows = e.readShape(k, f.y)
+		if e.shapeRows == nil {
+			e.shapeRows = map[shapeKey][]shapeRow{}
 		}
-	} else {
-		pic := e.picture(so.Image.URL, f.y)
-		if pic == nil {
-			return nil
-		}
-		alpha = pictureAlpha(pic, w, h)
+		e.shapeRows[k] = rows
+		e.charge(int64(len(rows))*shapeRowCost, "float areas")
 	}
-	s := &floatShape{rowTop: y0, rowH: h / float64(rows), margin: m, rows: make([]shapeRow, rows)}
-	cw := w / float64(cols)
-	for r := range rows {
-		yc := (float64(r) + 0.5) * s.rowH
-		row := shapeRow{x0: 1, x1: 0}
-		for c := range cols {
-			if alpha((float64(c)+0.5)*cw, yc) > so.Threshold {
-				if row.x0 > row.x1 {
-					row.x0 = x0 + float64(float64(c)*cw)
-				}
-				row.x1 = x0 + float64(float64(c+1)*cw)
-			}
-		}
-		s.rows[r] = row
+	if rows == nil {
+		return nil
 	}
-	return s
+	return &floatShape{left: x0, rowTop: y0, rowH: h / float64(len(rows)), margin: m, rows: rows}
 }
 
-// inflateFull decompresses the zlib stream z into dst, which it must
-// fill.
-func inflateFull(z []byte, dst []byte) error {
-	r, err := zlib.NewReader(bytes.NewReader(z))
-	if err != nil {
-		return err
+// shapeKey is what the rows of an image float area depend on: the image,
+// the size it fills and the opacity its pixels must pass.
+type shapeKey struct {
+	url             string
+	gradient        *css.Gradient
+	w, h, threshold float64
+}
+
+// readShape returns the spans of the pixels of the image of k over its
+// threshold, a row a CSS pixel tall, nil when the image does not load.
+func (e *engine) readShape(k shapeKey, y float64) []shapeRow {
+	n := numeric.ClampInt(math.Ceil(k.h/css.Pt), 1, maxShapeCells)
+	cols := numeric.ClampInt(math.Ceil(k.w/css.Pt), 1, maxShapeCells/n)
+	rowH, colW := k.h/float64(n), k.w/float64(cols)
+	mid := func(r int) float64 { return float64((float64(r) + 0.5) * rowH) }
+	rows := make([]shapeRow, n)
+	read := func(r int, alpha func(x float64) float64) {
+		row := shapeRow{x0: 1, x1: 0}
+		for c := range cols {
+			if alpha((float64(c)+0.5)*colW) > k.threshold {
+				if row.x0 > row.x1 {
+					row.x0 = float64(float64(c) * colW)
+				}
+				row.x1 = float64(float64(c+1) * colW)
+			}
+		}
+		rows[r] = row
 	}
-	defer r.Close() // Close reports nothing a read did not
-	_, err = io.ReadFull(r, dst)
-	return err
+	if g := k.gradient; g != nil {
+		fill, ok := e.gradientFill(g, k.w, k.h, y)
+		for r := range n {
+			if e.tick(); e.err != nil {
+				return nil
+			}
+			read(r, func(x float64) float64 {
+				if !ok {
+					return 0
+				}
+				return fillAlpha(fill, x, mid(r))
+			})
+		}
+		return rows
+	}
+	pic := e.picture(k.url, y)
+	if pic == nil {
+		return nil
+	}
+	if src := pic.Source; src != nil {
+		r := 0
+		found, err := src.AlphaRows(e.ctx, func(sy int, row []byte) {
+			for ; r < n && numeric.ClampInt(mid(r)/k.h*float64(src.Height), 0, src.Height-1) == sy; r++ {
+				read(r, func(x float64) float64 {
+					return float64(row[numeric.ClampInt(x/k.w*float64(src.Width), 0, src.Width-1)]) / 255
+				})
+			}
+		})
+		if err != nil {
+			// The alpha was written by the picture's own decoder: one that
+			// does not read back is a fault of the host or of litho, or the
+			// end of the context.
+			e.fail(fmt.Errorf("reading the shape of a picture: %w", err))
+			return nil
+		}
+		if found {
+			return rows
+		}
+	}
+	// A picture without an alpha channel is opaque all over, and so counts
+	// a vector picture, whose coverage the engine does not read.
+	for r := range n {
+		read(r, func(float64) float64 { return 1 })
+	}
+	return rows
 }
 
 // fillAlpha returns the opacity of the fill at x, y: its colour's, or
@@ -210,29 +251,6 @@ func fillAlpha(fill *typeset.Fill, x, y float64) float64 {
 		}
 	}
 	return stops[len(stops)-1].Color.A
-}
-
-// pictureAlpha returns the opacity of the picture pic stretched over a w
-// by h box, at a point of the box: its alpha channel's, a pixel at a
-// time; 1 everywhere for a picture without one and for a vector picture,
-// whose coverage the engine does not read.
-func pictureAlpha(pic *Picture, w, h float64) func(x, y float64) float64 {
-	opaque := func(float64, float64) float64 { return 1 }
-	src := pic.Source
-	if src == nil || src.Alpha == nil || src.Width <= 0 || src.Height <= 0 || src.Width > maxShapeImagePixels/src.Height {
-		return opaque
-	}
-	a := make([]byte, src.Width*src.Height) // fits int: at most maxShapeImagePixels
-	if inflateFull(src.Alpha, a) != nil {
-		// An alpha stream the picture's own decoder wrote does not fail;
-		// one that does leaves the picture opaque, as it then paints.
-		return opaque
-	}
-	return func(x, y float64) float64 {
-		c := numeric.ClampInt(x/w*float64(src.Width), 0, src.Width-1)
-		r := numeric.ClampInt(y/h*float64(src.Height), 0, src.Height-1)
-		return float64(a[r*src.Width+c]) / 255
-	}
 }
 
 // newFloatShape returns the float area of the float f of shape-outside so,
@@ -744,7 +762,7 @@ func (s *floatShape) rowExtent(y0, y1 float64) (float64, float64, bool) {
 		} else if top+s.rowH <= y0 || top > y1 || (top == y1 && y1 > y0) {
 			continue
 		}
-		lo, hi = min(lo, r.x0-reach), max(hi, r.x1+reach)
+		lo, hi = min(lo, s.left+r.x0-reach), max(hi, s.left+r.x1+reach)
 	}
 	if lo > hi {
 		return 0, 0, false

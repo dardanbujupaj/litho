@@ -110,6 +110,9 @@ type engine struct {
 	// the runs of one value share one palette.
 	palettes map[*css.FontPalette]*text.Palette
 	letters  map[*box]*css.Style
+	// shapeRows holds the float areas read from images, one for each image,
+	// size and threshold ([engine.imageShape]).
+	shapeRows map[shapeKey][]shapeRow
 	// dropLines holds the lines a Writer drop cap spans when its
 	// paragraph has fewer lines than it asks ([engine.fitDropCaps]).
 	dropLines map[*box]int

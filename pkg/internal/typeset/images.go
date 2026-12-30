@@ -319,6 +319,38 @@ func inflateAlpha(ctx context.Context, s *ImageSource, img *image.NRGBA) error {
 	})
 }
 
+// AlphaRows hands use the opacity of the picture a row at a time, top row
+// first, 0 for a transparent pixel and 255 for an opaque one, whether its
+// bytes are in memory or in a [PictureStore]'s file. An alpha of 16 bits
+// gives the high byte of each sample. The row is valid until use returns.
+// It reports false, and calls nothing, for a picture whose pixels are all
+// opaque or whose alpha is not at hand: a JPEG 2000 file and a page of a PDF
+// file, which hold theirs inside. It fails with an error wrapping
+// [ErrInvalidImage] for an alpha that does not decompress to the picture's
+// size, and with ctx's when ctx ends first.
+func (s *ImageSource) AlphaRows(ctx context.Context, use func(y int, row []byte)) (bool, error) {
+	if !s.hasAlpha() {
+		return false, nil
+	}
+	if err := checkPixels(s.Width, s.Height); err != nil {
+		return false, err
+	}
+	wide := s.Layout != nil && s.Layout.AlphaBits == 16
+	stride := s.Width
+	if wide {
+		stride *= 2 // fits int: at most 2*maxImagePixels, checkPixels
+	}
+	return true, inflateRows(ctx, s.alphaReader(), s.Height, stride, func(y int, row []byte) error {
+		if wide {
+			for x := range s.Width {
+				row[x] = row[2*x]
+			}
+		}
+		use(y, row[:s.Width])
+		return nil
+	})
+}
+
 // imageRowsPerCheck is how many rows of a picture a loop takes between two
 // checks of the context.
 const imageRowsPerCheck = 64
