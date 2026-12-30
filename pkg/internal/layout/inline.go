@@ -290,14 +290,26 @@ func (e *engine) prepareInline(d *ifcData, cb cblock) {
 // paraWidths returns the width every character of p takes on a line: its
 // advance, the start edges of the boxes opening before it and the end edges
 // of those closing after it. object, when set, gives an atomic's width
-// instead of its laid-out advance.
+// instead of its laid-out advance. The widths of a paragraph of text alone
+// in boxes without edges are its advances themselves, which the caller
+// changes at a character of another kind alone, a tab.
 func (p *ifcPara) paraWidths(object func(*box) float64) []float64 {
 	n := p.p.Len()
-	w := make([]float64, n)
-	for i := range n {
-		w[i] = p.p.Advance(i)
-		if object != nil {
-			if info := p.infos[p.p.RunOf(i)]; info.kind == runAtomic {
+	w := p.p.Advances()
+	own := false
+	add := func(i int, edge float64) {
+		if edge == 0 {
+			return
+		}
+		if !own {
+			w, own = slices.Clone(w), true
+		}
+		w[i] += edge
+	}
+	if slices.ContainsFunc(p.infos, func(r runInfo) bool { return r.kind != runText }) {
+		w, own = slices.Clone(w), true
+		for i := range n {
+			if info := p.infos[p.p.RunOf(i)]; object != nil && info.kind == runAtomic {
 				w[i] = object(info.box)
 			}
 		}
@@ -305,13 +317,13 @@ func (p *ifcPara) paraWidths(object func(*box) float64) []float64 {
 	for _, o := range p.opens {
 		if o.pos < n {
 			l, _ := inlineEdges(o.box)
-			w[o.pos] += l
+			add(o.pos, l)
 		}
 	}
 	for _, c := range p.closes {
 		if c.pos > 0 && c.pos <= n {
 			_, r := inlineEdges(c.box)
-			w[c.pos-1] += r
+			add(c.pos-1, r)
 		}
 	}
 	return w

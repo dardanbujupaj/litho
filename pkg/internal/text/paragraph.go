@@ -1103,6 +1103,11 @@ func (p *Paragraph) object(i int) *Object { return p.objects[p.runOf[i]] }
 // cluster's advance sits on its first character, 0 on the others.
 func (p *Paragraph) Advance(i int) float64 { return p.adv[i] }
 
+// Advances returns the advance of every character of p, as
+// [Paragraph.Advance] gives it. The slice is p's own: the caller changes
+// nothing in it, and [Paragraph.SetAdvance] shows in it.
+func (p *Paragraph) Advances() []float64 { return p.adv }
+
 // SetAdvance sets the advance of the object character at i, for an object
 // whose width depends on where it lands, a tab. It does nothing on a
 // character that is not an object or for a width that is not finite and
