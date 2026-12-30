@@ -223,14 +223,14 @@ func parsePathSegs(d string, segs *[]pathSeg, room func(n int) bool) (ops []type
 				return ops, false
 			}
 			end := typeset.Point{X: p.X + base.X, Y: p.Y + base.Y}
-			arc := arcToCubics(cur, rx, ry, rot, large, sweep, end)
-			for _, op := range arc {
+			arc, pieces := arcToCubics(cur, rx, ry, rot, large, sweep, end)
+			for _, op := range arc[:pieces] {
 				if !add(op) {
 					return ops, false
 				}
 			}
 			cur, prev = end, 'A'
-			if len(arc) > 0 {
+			if pieces > 0 {
 				seg(segDraw)
 			}
 		default:
@@ -286,14 +286,16 @@ func quadToCubic(p0, q, p1 typeset.Point) typeset.PathOp {
 // parameterization (F.6.5), radii out of range corrected (F.6.6), and each
 // piece approximated with the control distance 4/3 tan(θ/4) of the unit
 // circle. A zero radius draws a line, and coincident ends draw nothing
-// (F.6.2).
-func arcToCubics(p0 typeset.Point, rx, ry, rotDeg float64, large, sweep bool, p1 typeset.Point) []typeset.PathOp {
+// (F.6.2). It returns the operators and how many of them draw the arc: an
+// array, so that an arc allocates nothing.
+func arcToCubics(p0 typeset.Point, rx, ry, rotDeg float64, large, sweep bool, p1 typeset.Point) (ops [4]typeset.PathOp, n int) {
 	if p0 == p1 {
-		return nil
+		return ops, 0
 	}
 	rx, ry = math.Abs(rx), math.Abs(ry)
 	if rx == 0 || ry == 0 {
-		return []typeset.PathOp{{Kind: typeset.LineTo, P: [3]typeset.Point{p1}}}
+		ops[0] = typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{p1}}
+		return ops, 1
 	}
 	phi := rotDeg * math.Pi / 180
 	cos, sin := detmath.Cos(phi), detmath.Sin(phi)
@@ -331,9 +333,10 @@ func arcToCubics(p0 typeset.Point, rx, ry, rotDeg float64, large, sweep bool, p1
 		delta += 2 * math.Pi
 	}
 	if !numeric.Finite(delta) || !numeric.Finite(theta) || !numeric.Finite(cx) || !numeric.Finite(cy) {
-		return []typeset.PathOp{{Kind: typeset.LineTo, P: [3]typeset.Point{p1}}}
+		ops[0] = typeset.PathOp{Kind: typeset.LineTo, P: [3]typeset.Point{p1}}
+		return ops, 1
 	}
-	n := int(math.Ceil(math.Abs(delta)/(math.Pi/2) - 1e-9)) // at most 4: |delta| <= 2π
+	n = int(math.Ceil(math.Abs(delta)/(math.Pi/2) - 1e-9)) // at most 4: |delta| <= 2π
 	n = max(n, 1)
 	step := delta / float64(n)
 	t := 4.0 / 3 * detmath.Tan(step/4)
@@ -345,7 +348,6 @@ func arcToCubics(p0 typeset.Point, rx, ry, rotDeg float64, large, sweep bool, p1
 		return typeset.Point{X: float64(cos*px) - float64(sin*py) + cx, Y: float64(sin*px) + float64(cos*py) + cy},
 			typeset.Point{X: float64(cos*tx) - float64(sin*ty), Y: float64(sin*tx) + float64(cos*ty)}
 	}
-	ops := make([]typeset.PathOp, 0, n)
 	a := theta
 	from, d0 := onEllipse(a)
 	for i := range n {
@@ -354,14 +356,14 @@ func arcToCubics(p0 typeset.Point, rx, ry, rotDeg float64, large, sweep bool, p1
 		if i == n-1 {
 			to = p1
 		}
-		ops = append(ops, typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{
+		ops[i] = typeset.PathOp{Kind: typeset.CurveTo, P: [3]typeset.Point{
 			{X: from.X + float64(t*d0.X), Y: from.Y + float64(t*d0.Y)},
 			{X: to.X - float64(t*d1.X), Y: to.Y - float64(t*d1.Y)},
 			to,
-		}})
+		}}
 		a, from, d0 = b, to, d1
 	}
-	return ops
+	return ops, n
 }
 
 // PathData parses SVG path data (SVG 1.1, 8.3) into path operators in user

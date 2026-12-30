@@ -92,7 +92,7 @@ func markerVertices(ops []typeset.PathOp, segs []pathSeg) []vertex {
 			sp.segs = append(sp.segs, d)
 		}
 	}
-	var out []vertex
+	out := make([]vertex, 0, len(segs)) // a segment gives one vertex at most
 	for i := range subs {
 		sp := &subs[i]
 		resolveDirs(sp.segs)

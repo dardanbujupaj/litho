@@ -207,7 +207,8 @@ func (r *renderer) shape(n *html.Node, st *style, s sink) {
 		return
 	}
 	if fill != nil && stroke != nil || marked || st.clipPath != "" || st.grouped() {
-		inner, done := r.open(s, n, st, &box)
+		b := box // a copy, so that only an element that opens a group allocates it
+		inner, done := r.open(s, n, st, &b)
 		defer done()
 		s = inner
 	} else {

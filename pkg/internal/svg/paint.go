@@ -450,7 +450,8 @@ func (r *renderer) clipPath(id string, box func() bbox, seen []*html.Node) ([]cl
 			continue
 		}
 		// The child's clip path is in the child's user space.
-		sub, empty := r.clipPath(mb.clip, func() bbox { return mb.box }, seen)
+		box := mb.box // the closure would else allocate mb on every turn
+		sub, empty := r.clipPath(mb.clip, func() bbox { return box }, seen)
 		if empty {
 			continue
 		}
