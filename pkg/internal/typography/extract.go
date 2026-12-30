@@ -112,10 +112,9 @@ func collectAnnotAppearanceObjects(ctx context.Context, doc *document.Document, 
 
 // extractTextRecursive recursively extracts text from operations, supporting
 // Form XObjects. The visited set tracks indirect reference object numbers to
-// break circular references, and depth guards against non-circular but
-// excessively deep nesting: it is how many forms the operations sit below the
-// page, 0 for the page's own, and a form deeper than the document's form
-// budget (limits.DefaultMaxFormDepth by default) has no text extracted.
+// break circular references, and depth is how many forms the operations sit
+// below the page, 0 for the page's own: [handleDoOp] enters no form deeper than
+// the document's form budget.
 // annotAppearances contains object numbers of annotation appearance streams to
 // skip.
 //
@@ -145,14 +144,6 @@ func collectAnnotAppearanceObjects(ctx context.Context, doc *document.Document, 
 //     output drawn by poppler moves closer to the source (342 pixels apart
 //     at 72 dpi, from 491).
 func extractTextRecursive(ctx context.Context, doc *document.Document, machine *graphics.Machine, resources ast.PdfDict, ops []content.Operation, elements *[]models.TextElement, visited map[int]bool, depth int, annotAppearances map[int]bool, origins, fontRefs, pageOps *[]int, runs *runRecorder) error {
-	if depth > doc.Limits().MaxFormDepth {
-		if doc != nil {
-			doc.Logger.Debug("form xobject max depth reached",
-				slog.Int("depth", depth),
-			)
-		}
-		return nil
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -687,8 +678,15 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 		}
 	}
 
-	formOps, err := parseFormOps(ctx, doc, machine, targetObj, stream)
-	if err != nil {
+	// A form nested past the document's form budget
+	// (limits.DefaultMaxFormDepth by default) is not entered, which guards
+	// against nesting no visited set ends. The machine is told, as below.
+	tooDeep := depth >= doc.Limits().MaxFormDepth
+	var formOps []content.Operation
+	if tooDeep {
+		doc.Logger.Debug("form XObject nested deeper than MaxFormDepth; skipping it",
+			slog.Int("object", objNum), slog.Int("depth", depth+1))
+	} else if formOps, err = parseFormOps(ctx, doc, machine, targetObj, stream); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -698,6 +696,8 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 		// absent.
 		doc.Logger.Debug("form XObject content does not parse; skipping it",
 			slog.Int("object", objNum), slog.Any("err", err))
+	}
+	if tooDeep || err != nil {
 		var bbox, matrix ast.PdfArray
 		if obj, ok := stream.Dict["BBox"]; ok {
 			if bbox, err = document.ResolveArray(ctx, doc, machine.StagedObject(obj)); err != nil {
@@ -709,7 +709,7 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 				doc.Logger.Debug("resolving Form XObject matrix", slog.Int("object", objNum), slog.Any("err", err))
 			}
 		}
-		machine.NoteUnparsedForm(objNum, formRes, bbox, matrix)
+		machine.NoteUnparsedForm(objNum, formRes, bbox, matrix, tooDeep)
 		return nil
 	}
 

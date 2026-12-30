@@ -569,8 +569,9 @@ func (m *Machine) UnresolvedXObjects() int {
 }
 
 // UnparsedForm names a form XObject a Do drew whose content the walker that
-// descends into forms could not parse, with the resources it would have
-// painted from: its own, or those it inherits.
+// descends into forms did not read, because it does not parse or nests too
+// deep, with the resources it would have painted from: its own, or those it
+// inherits.
 type UnparsedForm struct {
 	// ObjNum is the form's object number, 0 when its resource entry was not
 	// an indirect reference.
@@ -582,20 +583,24 @@ type UnparsedForm struct {
 	// the form states no usable /BBox, so where it paints is not known.
 	MinX, MinY, MaxX, MaxY float64
 	Unbounded              bool
+	// TooDeep is set when the form nests past [models.Limits.MaxFormDepth],
+	// and not when its content does not parse.
+	TooDeep bool
 }
 
 // NoteUnparsedForm records that the form XObject at objNum, drawn with
-// resources under the current CTM, has content the caller's walk could not
-// parse, when [Machine.RecordImageBoxes] is set. bbox and matrix are the
-// form's /BBox and /Matrix as resolved, nil when absent. The machine never
+// resources under the current CTM, has content the caller's walk did not read,
+// when [Machine.RecordImageBoxes] is set: tooDeep says why (see
+// [UnparsedForm.TooDeep]). bbox and matrix are the form's /BBox and /Matrix as
+// resolved, nil when absent. The machine never
 // descends into a form itself: the walker that does reports here what it
 // could not read, so that [Machine.ImageBoxes] is known to be missing what
 // such a form paints.
-func (m *Machine) NoteUnparsedForm(objNum int, resources ast.PdfDict, bbox, matrix ast.PdfArray) {
+func (m *Machine) NoteUnparsedForm(objNum int, resources ast.PdfDict, bbox, matrix ast.PdfArray, tooDeep bool) {
 	if !m.RecordImageBoxes {
 		return
 	}
-	form := UnparsedForm{ObjNum: objNum, Resources: resources}
+	form := UnparsedForm{ObjNum: objNum, Resources: resources, TooDeep: tooDeep}
 	if !document.UsableBox(bbox) {
 		form.Unbounded = true
 		m.unparsedForms = append(m.unparsedForms, form)

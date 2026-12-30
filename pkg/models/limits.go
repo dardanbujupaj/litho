@@ -165,10 +165,11 @@ type Limits struct {
 	// form that form paints at depth 2. Text extraction, compliance validation and
 	// auto-tagging read forms down to depth MaxFormDepth, and skip deeper ones
 	// without an error: their text is not extracted and their content is not
-	// checked. Compliance counts a tiling pattern and a Type 3 glyph description
-	// as one level each, as a form. Forms that share sub-forms cost work that
-	// grows with the depth, so raise it only as far as the documents need. Default
-	// 10, at most 256.
+	// checked. A redaction fails when a deeper one may draw in a region.
+	// Compliance counts a tiling pattern and a Type 3 glyph description as one
+	// level each, as a form. Forms that share sub-forms cost work that grows with
+	// the depth, so raise it only as far as the documents need. Default 10, at
+	// most 256.
 	//
 	// Rendering and the listings of a page's images and color spaces do not
 	// read it: they take whatever the content nests, to 256 levels, past which
