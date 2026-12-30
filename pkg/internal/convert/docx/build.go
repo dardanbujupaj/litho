@@ -130,8 +130,8 @@ type blockNode struct {
 }
 
 // blocks builds the block-level content of a container element (w:body,
-// w:tc, w:hdr, w:txbxContent, w:footnote...): paragraphs, tables and the
-// content controls and revisions wrapping them.
+// w:tc, w:hdr, w:txbxContent, w:footnote...): paragraphs, tables, equations
+// and the content controls and revisions wrapping them.
 func (d *document) blocks(s *story, c *cond, parent *ooxml.Element, depth int) []blockNode {
 	var out []blockNode
 	d.blocksInto(s, c, parent, depth, &out)
@@ -175,6 +175,11 @@ func (d *document) blocksInto(s *story, c *cond, parent *ooxml.Element, depth in
 		d.markCaptions(kids)
 	}
 	for i, e := range kids {
+		if e.Is(ooxml.NSM, "oMath") || e.Is(ooxml.NSM, "oMathPara") {
+			// The schema allows an equation where a paragraph stands
+			// (17.13.5.18, 22.1.2.78): it takes one of its own.
+			e = &ooxml.Element{Space: w, Local: "p", Children: []*ooxml.Element{e}}
+		}
 		if e.Space != w || d.ctx.Err() != nil {
 			continue
 		}

@@ -106,15 +106,24 @@ func Read(ctx context.Context, zone *ooxml.Element, opts Options) (*Equation, er
 			q.justify = j
 		}
 		var cur []*formula.Element
-		for _, c := range zone.Kids() {
-			switch {
-			case c.Is(ooxml.NSM, "oMath"):
-				cur = append(cur, b.row(c, 0, nil)...)
-			case c.Is(ooxml.NSW, "r") && c.Child(ooxml.NSW, "br") != nil:
-				lines = append(lines, cur)
-				cur = nil
+		var walk func(p *ooxml.Element, d int)
+		walk = func(p *ooxml.Element, d int) {
+			if d > maxDepth {
+				return
+			}
+			for _, c := range p.Kids() {
+				switch {
+				case c.Is(ooxml.NSM, "oMath"):
+					cur = append(cur, b.row(c, 0, nil)...)
+				case c.Is(ooxml.NSW, "r") && c.Child(ooxml.NSW, "br") != nil:
+					lines = append(lines, cur)
+					cur = nil
+				case wrapsMath(c):
+					walk(c, d+1)
+				}
 			}
 		}
+		walk(zone, 0)
 		lines = append(lines, cur)
 	} else {
 		lines = [][]*formula.Element{b.row(zone, 0, nil)}
@@ -337,20 +346,28 @@ func (b *reader) row(parent *ooxml.Element, depth int, seg *segmenter) []*formul
 				if e := b.object(c, depth+1); e != nil {
 					emit(e)
 				}
-			case c.Is(ooxml.NSW, "ins"), c.Is(ooxml.NSW, "moveTo"), c.Is(ooxml.NSW, "smartTag"),
-				c.Is(ooxml.NSW, "hyperlink"), c.Is(ooxml.NSW, "customXml"), c.Is(ooxml.NSW, "sdtContent"),
-				c.Is(ooxml.NSW, "fldSimple"), c.Is(ooxml.NSW, "dir"), c.Is(ooxml.NSW, "bdo"), c.Is(ooxml.NSM, "oMath"):
-				// Word allows hyperlinks and smart tags in an equation
-				// (MS-OI29500, 2.1.1689, c), and inserted runs print as
-				// the final text. A field prints its last result.
+			case wrapsMath(c), c.Is(ooxml.NSM, "oMath"):
 				walk(c, d+1)
-			case c.Is(ooxml.NSW, "sdt"):
-				walk(c.Child(ooxml.NSW, "sdtContent"), d+1)
 			}
 		}
 	}
 	walk(parent, 0)
 	return out
+}
+
+// wrapsMath reports an element whose content is the equation's around it.
+// Word allows hyperlinks and smart tags in an equation (MS-OI29500, 2.1.1689,
+// c), and inserted runs print as the final text. A field prints its last
+// result.
+func wrapsMath(e *ooxml.Element) bool {
+	if e.Space != ooxml.NSW {
+		return false
+	}
+	switch e.Local {
+	case "ins", "moveTo", "smartTag", "hyperlink", "customXml", "sdt", "sdtContent", "fldSimple", "dir", "bdo":
+		return true
+	}
+	return false
 }
 
 // isObject reports the math objects of 22.1.2 that [reader.object]
