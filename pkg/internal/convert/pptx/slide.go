@@ -62,11 +62,9 @@ func (r *reader) slide(n int, part string) (*slides.Slide, error) {
 	if r.annotate {
 		s.Comments = r.slideComments(part, root)
 	}
-	notes, has, err := r.notes(part)
-	if err != nil {
+	if err := r.notes(s, part); err != nil {
 		return nil, err
 	}
-	s.Notes, s.HasNotes = notes, has
 	return s, nil
 }
 
@@ -185,31 +183,33 @@ func (r *reader) background(sl *layer) slides.Fill {
 	return slides.Fill{}
 }
 
-// notes reads the notes of the slide part: the text of its notes slide's
-// body placeholder (19.3.1.26 notes), nil for none, and whether the slide
-// has a notes slide at all, empty or not.
-func (r *reader) notes(slidePart string) ([]slides.Paragraph, bool, error) {
+// notes reads into s the notes of the slide part (19.3.1.26 notes): the text
+// of its notes slide's first body placeholder, whether the slide has a notes
+// slide at all, empty or not, and, when notes pages print, the notes slide's
+// other shapes but its date, footer, header and slide number placeholders,
+// which the notes page layout holds ([reader.notesLayout]).
+func (r *reader) notes(s *slides.Slide, slidePart string) error {
 	part := r.related(slidePart, relNotesSlide)
 	if part == "" {
-		return nil, false, nil
+		return nil
 	}
 	root, err := r.pkg.ParseXML(r.ctx, part, understood)
 	if err != nil {
 		if isMalformed(err) {
 			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the notes %s do not parse and are left out: %v", warn.Shown(part), err))
-			return nil, false, nil
+			return nil
 		}
-		return nil, false, err
+		return err
 	}
 	if !root.Is(nsP, "notes") {
 		r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the notes %s are not a notes slide and are left out", warn.Shown(part)))
-		return nil, false, nil
+		return nil
 	}
 	var nm *layer
 	if mpart := r.related(part, relNotesMaster); mpart != "" {
 		if nm, err = r.master(mpart); err != nil {
 			if !isMalformed(err) {
-				return nil, false, err
+				return err
 			}
 			r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("the notes master %s does not parse and is left out: %v", warn.Shown(mpart), err))
 			nm = nil
@@ -227,21 +227,31 @@ func (r *reader) notes(slidePart string) ([]slides.Paragraph, bool, error) {
 	if nm != nil && !r.notesRead {
 		r.notesRead = true
 		if err := r.notesLayout(nl, nm, part); err != nil {
-			return nil, true, err
+			return err
 		}
 	}
+	s.HasNotes = true
+	c := &shapeCtx{layer: nl, sc: sc, ns: nsP, part: part, slide: true}
+	var text *ooxml.Element
 	for _, k := range nl.phs {
-		if p, _ := phOf(k); p.typ != "body" {
-			continue
+		if p, _ := phOf(k); p.typ == "body" {
+			if body := r.textBody(c, inherited(nl, k), p0(k), nil); body != nil {
+				s.Notes = body.Paragraphs
+			}
+			text = k
+			break
 		}
-		c := &shapeCtx{layer: nl, sc: sc, ns: nsP, part: part}
-		body := r.textBody(c, inherited(nl, k), p0(k), nil)
-		if body == nil {
-			return nil, true, nil
-		}
-		return body.Paragraphs, true, nil
 	}
-	return nil, true, nil
+	if !r.notesPages {
+		return nil
+	}
+	var others ooxml.Element
+	for _, k := range nl.tree.Kids() {
+		if p, ok := phOf(k); k != text && (!ok || p.typ != "sldImg" && !footerKind(p)) {
+			others.Children = append(others.Children, k)
+		}
+	}
+	return r.shapeList(&s.NotesShapes, c, &others)
 }
 
 // notesLayout reads the notes page layout from the first notes slide nl

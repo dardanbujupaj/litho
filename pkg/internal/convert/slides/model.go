@@ -157,6 +157,10 @@ type Slide struct {
 	// zero for none.
 	NotesFill Fill
 	NotesLine Line
+	// NotesShapes are the other shapes of the slide's notes page, a text box
+	// or a picture put on it by hand, at their places on the page; nil for
+	// none, and when no notes page prints.
+	NotesShapes []*Shape
 	// Comments are the comments of the slide that its page writes as
 	// annotations, in the order the file lists them; nil when the
 	// conversion writes none.

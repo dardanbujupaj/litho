@@ -143,7 +143,10 @@ type reader struct {
 	// (office.Options Comments); authors holds the comment authors by id,
 	// read at the first comment.
 	annotate bool
-	authors  map[string]string
+	// notesPages reads the shapes of the slides' notes pages beside their
+	// text ([slides.Slide.NotesShapes]), which print on those pages alone.
+	notesPages bool
+	authors    map[string]string
 	// err is the first error that ends the conversion met where a
 	// construct is otherwise left out with a warning ([reader.stop]).
 	err error
@@ -216,7 +219,7 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		layers: map[string]*layer{}, themes: map[string]*theme{}, under: map[underKey][]*slides.Shape{},
 		pictures: map[string]*layout.Picture{}, warned: map[string]bool{}, owner: map[*ooxml.Element]string{},
 		annotate: opts.Comments == models.CommentsAnnotations,
-		locale:   opts.Locale, printDate: opts.PrintDate,
+		locale:   opts.Locale, printDate: opts.PrintDate, notesPages: opts.Notes != models.NotesHidden,
 	}
 	root, err := pkg.ParseXML(ctx, main, understood)
 	if err != nil {

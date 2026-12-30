@@ -197,6 +197,11 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 		pg.Links = append(pg.Links, txt.links...)
 		sect.Kids = append(sect.Kids, txt.structure...)
 	}
+	b.links = nil
+	for _, sp := range s.NotesShapes {
+		pg.Content = append(pg.Content, b.shape(sp, typeset.Identity, sect)...)
+	}
+	pg.Links = append(pg.Links, b.links...)
 	if m := fitMatrix(nw, nh, pw, ph); !corner && m != typeset.Identity {
 		pg.Content = []typeset.Fragment{&typeset.Group{Transform: m, Opacity: 1, Content: pg.Content}}
 		for i, l := range pg.Links {
