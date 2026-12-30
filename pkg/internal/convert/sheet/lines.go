@@ -18,7 +18,8 @@ import (
 //     and frames the printed cells.
 const gridWidth = 0.1
 
-// hairline is the width a border line thinner than it draws at.
+// hairline is the width a border line without one draws at, and the least
+// width of each line of a double one.
 const hairline = 0.05
 
 // edgeKey names one cell edge of a page: horizontal edges by the row
@@ -87,8 +88,9 @@ func (bs *borders) add(k edgeKey, b Border, x1, y1, x2, y2 float64) {
 	bs.edges[k] = edge{b: b, x1: x1, y1: y1, x2: x2, y2: y2}
 }
 
-// unitBorders records the four borders of u, one edge a row or a column
-// it spans.
+// unitBorders records the borders of u that lie in the region, one edge a row
+// or a column it spans. A merge the region cuts has no border along the cut:
+// its sides end there, and its far edges belong to the pages that hold them.
 func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 	g := b.g
 	st := u.st
@@ -96,26 +98,38 @@ func (b *pageBuilder) unitBorders(bs *borders, rg *region, u *unit) {
 		b.shearedBorders(bs, u, s)
 		return
 	}
-	for c := u.c; c <= u.lastC; c++ {
+	within := func(v, start, size float64) bool { return v >= start-epsilon && v <= start+size+epsilon }
+	top, bottom := u.y, u.y+u.h
+	hasTop, hasBottom := within(top, rg.y0, rg.h), within(bottom, rg.y0, rg.h)
+	below := g.nextRow(u.lastR)
+	for c := max(u.c, rg.cols.first); c <= min(u.lastC, rg.cols.last); c++ {
 		if g.colHidden(c) {
 			continue
 		}
 		x1, x2 := rg.edge(g, c), rg.edge(g, c+1)
-		bs.add(edgeKey{at: u.r, along: c}, st.Border[css.Top], x1, u.y, x2, u.y)
-		next := b.g.nextRow(u.lastR)
-		bs.add(edgeKey{at: next, along: c}, st.Border[css.Bottom], x1, u.y+u.h, x2, u.y+u.h)
+		if hasTop {
+			bs.add(edgeKey{at: u.r, along: c}, st.Border[css.Top], x1, top, x2, top)
+		}
+		if hasBottom {
+			bs.add(edgeKey{at: below, along: c}, st.Border[css.Bottom], x1, bottom, x2, bottom)
+		}
 	}
-	for r := u.r; r <= u.lastR; r++ {
+	// The left and right borders sit at the start and end of the columns,
+	// swapped when they run from the right.
+	start, end := rg.edge(g, u.c), rg.edge(g, u.lastC+1)
+	hasStart, hasEnd := within(start, rg.x0, rg.w), within(end, rg.x0, rg.w)
+	after := g.nextCol(u.lastC)
+	for r := max(u.r, rg.rows.first); r <= min(u.lastR, rg.rows.last); r++ {
 		if g.rowHidden(r) {
 			continue
 		}
 		y1, y2 := rg.y(g, r), rg.y(g, r+1)
-		// The left and right borders sit at the start and end of the
-		// columns, swapped when they run from the right.
-		x0, x1 := rg.edge(g, u.c), rg.edge(g, u.lastC+1)
-		bs.add(edgeKey{vertical: true, at: u.c, along: r}, st.Border[css.Left], x0, y1, x0, y2)
-		next := b.g.nextCol(u.lastC)
-		bs.add(edgeKey{vertical: true, at: next, along: r}, st.Border[css.Right], x1, y1, x1, y2)
+		if hasStart {
+			bs.add(edgeKey{vertical: true, at: u.c, along: r}, st.Border[css.Left], start, y1, start, y2)
+		}
+		if hasEnd {
+			bs.add(edgeKey{vertical: true, at: after, along: r}, st.Border[css.Right], end, y1, end, y2)
+		}
 	}
 	if (st.DiagonalUp || st.DiagonalDown) && st.Diagonal.Line != LineNone {
 		if st.DiagonalDown {
