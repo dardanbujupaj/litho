@@ -68,7 +68,7 @@ func TestDecode_CountsPastTheData(t *testing.T) {
 		"instances": textSegmentBytes(2, 1<<31, coded),
 		"symbols":   dict,
 	} {
-		if _, err := Decode(context.Background(), concat(page, segment), nil, 1<<20); !errors.Is(err, ErrMalformed) || errors.Is(err, ErrLimit) {
+		if _, err := Decode(context.Background(), concat(page, segment), nil, 1<<20); !errors.Is(err, ErrMalformed) || errors.Is(err, ErrTooLarge) {
 			t.Errorf("%s: %v, want %v", name, err, ErrMalformed)
 		}
 	}

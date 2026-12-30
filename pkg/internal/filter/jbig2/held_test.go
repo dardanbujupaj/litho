@@ -85,8 +85,8 @@ func TestDecode_ChargesWhatDictionariesHold(t *testing.T) {
 			for n := range maxDecodedAreas*limit/tc.held + 1 {
 				data = append(data, tc.segment(uint32(n+1))...)
 			}
-			if _, err := Decode(context.Background(), data, nil, limit); !errors.Is(err, ErrLimit) {
-				t.Errorf("dictionaries of %d bytes of data that hold more than %d: err = %v, want ErrLimit", len(data), maxDecodedAreas*limit, err)
+			if _, err := Decode(context.Background(), data, nil, limit); !errors.Is(err, ErrTooLarge) {
+				t.Errorf("dictionaries of %d bytes of data that hold more than %d: err = %v, want ErrTooLarge", len(data), maxDecodedAreas*limit, err)
 			}
 		})
 	}

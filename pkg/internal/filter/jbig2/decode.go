@@ -64,9 +64,9 @@ const instanceUnits = 16
 // data. Global segments, and segments of that page, are processed in order;
 // segments associated with any other page are skipped.
 //
-// An error the data causes wraps [ErrMalformed], [ErrUnsupported] or
-// [ErrLimit]. [ErrTooLarge], which wraps ErrLimit, reports a page, a region, a
-// symbol or the patterns of a dictionary past the cap.
+// An error the data causes wraps [ErrMalformed], [ErrUnsupported] or, for a
+// page, a region, a symbol or the patterns of a dictionary past the cap,
+// [ErrTooLarge].
 // Decode checks ctx before each segment and while it decodes one, and returns
 // ctx's error when it finds ctx done.
 //
