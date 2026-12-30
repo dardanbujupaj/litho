@@ -24,13 +24,6 @@ import (
 // four of /QuadPoints.
 const pointBytes = 6
 
-// maxDashEntries caps the dash array of a synthesised border. Anti-DoS guard,
-// not spec-mandated: ISO 32000-1, 12.5.4 shows dash arrays of one to three
-// numbers, and poppler 26.09.0 reads at most 10. A longer array is not usable
-// ([readDash]): a /BS dashed with one dashes [3], and a /Border with one draws
-// solid.
-const maxDashEntries = 16
-
 // maxSquiggleSteps caps the zig-zag segments of one /Squiggly quadrilateral.
 // Anti-DoS guard, not spec-mandated: the zig-zag steps 2 units, so a crafted
 // quadrilateral a billion units wide would loop a billion times; past the
@@ -980,10 +973,9 @@ func readBorder(ctx context.Context, doc *document.Document, dict ast.PdfDict) b
 }
 
 // readDash reads a dash array (ISO 32000-1, 8.4.3.6): nil, a solid line,
-// when it is not numbers, holds more than [maxDashEntries] of them or a
-// negative one, or is all zeros.
+// when it is not numbers, holds a negative one or is all zeros.
 func readDash(ctx context.Context, doc *document.Document, obj ast.PdfObject) []float64 {
-	v, ok := readNumbers(ctx, doc, obj, maxDashEntries)
+	v, ok := readNumbers(ctx, doc, obj, math.MaxInt)
 	if !ok || len(v) == 0 {
 		return nil
 	}

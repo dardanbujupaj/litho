@@ -456,6 +456,10 @@ func TestSynthesizeEmptyFieldBox(t *testing.T) {
 	// inside the box.
 	_, c = synthOne(t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 90 30] /BS << /S /D >> /MK << /BC [0] >> >>")
 	wantIn(t, c, "[3] 0 d", "10.5 10.5 m 89.5 10.5 l")
+	// A dash array has as many elements as it writes (8.4.3.6).
+	long := strings.Repeat("1 2 ", 20) + "5"
+	_, c = synthOne(t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 90 30] /BS << /S /D /D ["+long+"] >> /MK << /BC [0] >> >>")
+	wantIn(t, c, "["+long+"] 0 d")
 	_, c = synthOne(t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 90 30] /BS << /S /U /W 2 >> /MK << /BC [0] >> >>")
 	wantIn(t, c, "10 11 m 90 11 l S")
 	// An inherited /FT, an off check box, a bare push button and a
