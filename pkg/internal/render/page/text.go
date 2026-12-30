@@ -111,9 +111,9 @@ func (r *renderer) showText(s *scope, op content.Operation) error {
 	if len(op.Operands) == 0 {
 		return nil
 	}
-	font, size, ok := r.textFont(s)
-	if !ok {
-		return nil
+	font, size, err := r.textFont(s)
+	if err != nil || font == nil {
+		return err
 	}
 	last := op.Operands[len(op.Operands)-1]
 	if op.Operator == "TJ" {
@@ -144,9 +144,10 @@ func (r *renderer) showText(s *scope, op content.Operation) error {
 
 // textFont returns the current text font and size: the font an ExtGState's
 // /Font set when it is the latest (ISO 32000-1, 8.4.5, Table 58), else the
-// /Font resource Tf named (9.3.1). A font that does not load shows nothing
-// and moves nothing, as poppler skips a show with no font ("No font in show").
-func (r *renderer) textFont(s *scope) (*glyph.Font, float64, bool) {
+// /Font resource Tf named (9.3.1). A font that does not load is nil, and so
+// shows nothing and moves nothing, as poppler skips a show with no font ("No
+// font in show"). The error is that of a render whose ctx ended.
+func (r *renderer) textFont(s *scope) (*glyph.Font, float64, error) {
 	ts := r.m.Current().Text
 	var (
 		font *glyph.Font
@@ -161,20 +162,20 @@ func (r *renderer) textFont(s *scope) (*glyph.Font, float64, bool) {
 		font, err = r.fonts.Resource(r.ctx, s.resources, ts.Tf)
 	default:
 		r.skip("text", errors.New("text shown with no font set"))
-		return nil, 0, false
+		return nil, 0, nil
 	}
 	if err != nil {
-		if r.ctx.Err() != nil {
-			return nil, 0, false
+		if ctxErr := r.ctx.Err(); ctxErr != nil {
+			return nil, 0, fmt.Errorf("rendering text: %w", ctxErr)
 		}
 		if font == nil {
 			r.skip("text", err)
-			return nil, 0, false
+			return nil, 0, nil
 		}
 		// A provider that failed leaves the font drawing placeholders.
 		r.doc.Logger.Debug("render: font provider failed", slog.Any("err", err))
 	}
-	return font, size, true
+	return font, size, nil
 }
 
 // adjust applies a TJ position adjustment n, in thousandths of text space
