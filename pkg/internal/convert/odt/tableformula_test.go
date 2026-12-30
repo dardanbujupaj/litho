@@ -559,3 +559,15 @@ func TestTableFormula_RowsOfNoCellCountAsReads(t *testing.T) {
 		t.Errorf("result %+v after %d reads", r, b.calc.reads)
 	}
 }
+
+// TestTableFormula_TextCellIsReadOnce keeps a formula naming a text cell
+// many times from reading its text as many times.
+func TestTableFormula_TextCellIsReadOnce(t *testing.T) {
+	b, tb := formulaTableOf(t, `<table:table-row>`+tcell("", strings.Repeat("x", 100_000))+fcell("ooow:sum <A1>"+strings.Repeat("|<A1>", 500))+`</table:table-row>`)
+	cells := tb.Child(odf.NSTable, "table-row").All(odf.NSTable, "table-cell")
+	var r wresult
+	got := allocated(func() { r = b.tableFormula(tb, cells[1]) })
+	if r.st != wOK || got > 4<<20 {
+		t.Errorf("result %+v, %d bytes allocated", r, got)
+	}
+}

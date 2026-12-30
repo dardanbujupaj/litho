@@ -122,6 +122,12 @@ const (
 	calcDone
 )
 
+// wtext is what a formula reads from a cell's paragraph.
+type wtext struct {
+	it witem
+	st wstatus
+}
+
 // tableCalc computes the table formulas of one document, each formula
 // cell once.
 type tableCalc struct {
@@ -130,10 +136,11 @@ type tableCalc struct {
 	// a name; nil until a formula names another table.
 	byName map[string]*odf.Element
 	grids  map[*odf.Element]*wgrid
-	// owner maps a cell of a grid to its table.
-	owner map[*odf.Element]*odf.Element
-	state map[*odf.Element]uint8
-	done  map[*odf.Element]wresult
+	state  map[*odf.Element]uint8
+	done   map[*odf.Element]wresult
+	// text holds what each cell without a formula or a typed value was
+	// read as from its paragraph, read once.
+	text map[*odf.Element]wtext
 	// fields holds what the document's fields give a formula's names,
 	// nil until a formula names one.
 	fields *wfields
@@ -144,7 +151,7 @@ type tableCalc struct {
 // of table t, its status wRefused when litho does not compute it.
 func (b *builder) tableFormula(t, c *odf.Element) wresult {
 	if b.calc == nil {
-		b.calc = &tableCalc{b: b, grids: map[*odf.Element]*wgrid{}, owner: map[*odf.Element]*odf.Element{}, state: map[*odf.Element]uint8{}, done: map[*odf.Element]wresult{}}
+		b.calc = &tableCalc{b: b, grids: map[*odf.Element]*wgrid{}, state: map[*odf.Element]uint8{}, done: map[*odf.Element]wresult{}, text: map[*odf.Element]wtext{}}
 	}
 	r := b.calc.cell(t, c, 0)
 	if r.st == wRefused {
@@ -764,6 +771,9 @@ func (tc *tableCalc) value(t, c *odf.Element, depth int) (witem, wstatus) {
 	case "time":
 		return witem{}, wRefused
 	}
+	if read, ok := tc.text[c]; ok {
+		return read.it, read.st
+	}
 	var para *odf.Element
 	for _, k := range c.Children {
 		if k.Is(odf.NSText, "p") || k.Is(odf.NSText, "h") {
@@ -775,7 +785,9 @@ func (tc *tableCalc) value(t, c *odf.Element, depth int) (witem, wstatus) {
 		return witem{blank: true}, wOK
 	}
 	dec, grp := numfmt.Separators(office.FieldLocale(tc.b.locale, ""))
-	return cellNumber(flatText(para, 0), dec, grp)
+	it, st := cellNumber(flatText(para, 0), dec, grp)
+	tc.text[c] = wtext{it: it, st: st}
+	return it, st
 }
 
 // cellNumber reads s, a cell's text, as Writer's number recognition does
