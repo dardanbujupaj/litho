@@ -787,7 +787,7 @@ func objectHeaderAt(data []byte) (header, cut bool) {
 		}
 	}
 	if len(data) < len("obj") {
-		return false, bytes.HasPrefix([]byte("obj"), data)
+		return false, string(data) == "obj"[:len(data)]
 	}
 	return bytes.HasPrefix(data, []byte("obj")), false
 }

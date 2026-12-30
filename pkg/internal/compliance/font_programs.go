@@ -326,7 +326,7 @@ const fontProgramBytes = int64(unsafe.Sizeof(fontProgram{}))
 func tableBytes[K comparable, V any](m map[K]V) int64 {
 	var k K
 	var v V
-	return mapBytes + 2*int64(len(m))*int64(unsafe.Sizeof(k)+unsafe.Sizeof(v)+1)
+	return mapBytes + 2*int64(len(m))*int64(unsafe.Sizeof(k)+unsafe.Sizeof(v)+1) //nolint:gosec // the sizes of two types
 }
 
 // namesBytes is [tableBytes] for a table of names, their text included.

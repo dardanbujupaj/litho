@@ -184,10 +184,11 @@ func (x *fieldIndex) register(ctx context.Context, doc *document.Document, alloc
 		return append(fields, root)
 	}
 	delete(x.lists, &list.fields[0])
-	list.fields, list.grown = append(fields, root), true
+	fields = append(fields, root)
+	list.fields, list.grown = fields, true
 	list.add(ctx, doc, alloc, fieldname.NewPartials(ctx, doc), root)
-	x.lists[&list.fields[0]] = list
-	return list.fields
+	x.lists[&fields[0]] = list
+	return fields
 }
 
 // fieldWidgets returns the annotations of the pages whose field may be named

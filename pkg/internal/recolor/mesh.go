@@ -195,7 +195,7 @@ func (w *bitWriter) write(v uint64, n int) {
 		k := min(n, w.free)
 		n -= k
 		w.free -= k
-		w.data[len(w.data)-1] |= byte(v>>uint(n)&(1<<uint(k)-1)) << uint(w.free)
+		w.data[len(w.data)-1] |= byte(v>>uint(n)&(1<<uint(k)-1)) << uint(w.free) //nolint:gosec // k is 8 at most
 	}
 }
 

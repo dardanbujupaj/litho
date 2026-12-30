@@ -11,7 +11,7 @@ import (
 func TestBitWriterReadsBack(t *testing.T) {
 	t.Parallel()
 	widths := []int{1, 2, 4, 8, 12, 16, 24, 32}
-	value := func(i, n int) uint64 { return uint64(0xA5C3F00F+i) & (1<<uint(n) - 1) }
+	value := func(i, n int) uint64 { return (0xA5C3F00F + uint64(i)) & (1<<uint(n) - 1) }
 	var w bitWriter
 	for i := range widths {
 		for j, n := range widths[i:] {
