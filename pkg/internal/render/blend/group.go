@@ -760,22 +760,25 @@ func (g *Group) Underlay(bg Components, a float32) {
 	a = clamp01(a)
 	c := g.space.store(bg)
 	n, s := g.n, g.stride
+	// What a pixel the group leaves bare holds: most of a page's, set whole.
+	var paper [len(c) + 1]float32
+	for k := range n {
+		paper[k] = c[k] * a
+	}
+	paper[n] = a
+	rgb := [4]float32(paper[:])
 	for i := 0; i < len(g.color.Pix); i += s {
 		p := g.color.Pix[i : i+s]
-		keep := 1 - p[n]
-		switch {
+		switch keep := 1 - p[n]; {
 		case keep <= 0:
-			continue
+		case keep >= 1 && s == len(rgb):
+			*(*[4]float32)(p) = rgb // one store
 		case keep >= 1:
-			for k := range n {
-				p[k] = c[k] * a
+			copy(p, paper[:s])
+		default:
+			for k := range p {
+				p[k] += float32(paper[k] * keep)
 			}
-			p[n] = a
-			continue
 		}
-		for k := range n {
-			p[k] += float32(c[k] * a * keep)
-		}
-		p[n] += float32(a * keep)
 	}
 }
