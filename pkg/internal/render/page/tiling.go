@@ -297,15 +297,15 @@ func (r *renderer) tilingSource(s *scope, tp *tilingPattern, resources ast.PdfDi
 		ro := geom.Point{X: math.Round(o.X), Y: math.Round(o.Y)}
 		p = p.Mul(geom.Matrix{1, 0, 0, 1, -o.X, -o.Y}).Mul(geom.Matrix{wi / w, 0, 0, hi / h, ro.X, ro.Y})
 		o = ro
-		tw, th := int64(wi), int64(hi)
-		if tw*th < area && tw*th <= cacheCap {
+		// Compared as floats: a step from the file passes the integers.
+		if wi*hi < float64(area) && wi*hi <= float64(cacheCap) {
 			ox, oy := math.Floor(o.X), math.Floor(o.Y)
 			toTile := p.Mul(geom.Matrix{1, 0, 0, 1, -ox, -oy})
-			tile, release, err := r.tile(s, tp, resources, toTile, intconv.Clamp(tw), intconv.Clamp(th))
+			tile, release, err := r.tile(s, tp, resources, toTile, int(wi), int(hi)) // fits int: their product is at most the cache cap
 			if err != nil || tile == nil {
 				return nil, err
 			}
-			return &patternSource{canvas: tile, release: release, exact: true, ox: int(ox), oy: int(oy)}, nil
+			return &patternSource{canvas: tile, release: release, exact: true, ox: int(math.Mod(ox, wi)), oy: int(math.Mod(oy, hi))}, nil // fits int: below the tile's sides
 		}
 		return r.directSource(s, tp, resources, p, cov)
 	}
