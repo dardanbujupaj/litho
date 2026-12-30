@@ -32,7 +32,8 @@ func (r *renderer) annotations(g Geometry, mode annot.Mode) error {
 			r.report.count(UnsupportedAnnotation)
 		}
 	}
-	stale := r.needAppearances()
+	// A page that draws none leaves the catalog alone.
+	stale := len(apps) > 0 && r.needAppearances()
 	for _, a := range apps {
 		if stale && a.Subtype == "Widget" {
 			r.report.count(StaleAppearance)

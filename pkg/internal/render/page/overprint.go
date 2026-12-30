@@ -218,7 +218,9 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 	if r.currentTransfer() != nil || r.hasDefault(s, "DefaultCMYK") {
 		return in, ink, 0, false
 	}
-	names, ok := r.colorantNames(c.Space.Object)
+	// Room for the names of most spaces, on the stack.
+	var buf [4]ast.PdfName
+	names, ok := r.colorantNames(buf[:0], c.Space.Object)
 	if !ok {
 		return in, ink, 0, false
 	}
@@ -282,9 +284,9 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 	return in, ink, keep, true
 }
 
-// colorantNames returns the colorant names of the Separation or DeviceN
-// space def (ISO 32000-1, 8.6.6.4, 8.6.6.5).
-func (r *renderer) colorantNames(def ast.PdfObject) ([]ast.PdfName, bool) {
+// colorantNames appends to names the colorant names of the Separation or
+// DeviceN space def (ISO 32000-1, 8.6.6.4, 8.6.6.5).
+func (r *renderer) colorantNames(names []ast.PdfName, def ast.PdfObject) ([]ast.PdfName, bool) {
 	arr, err := document.ResolveArray(r.ctx, r.doc, def)
 	if err != nil || len(arr) < 2 {
 		return nil, false
@@ -301,7 +303,7 @@ func (r *renderer) colorantNames(def ast.PdfObject) ([]ast.PdfName, bool) {
 			return nil, false
 		}
 	}
-	names := make([]ast.PdfName, 0, len(list))
+	names = slices.Grow(names, len(list))
 	for _, o := range list {
 		name, err := document.ResolveName(r.ctx, r.doc, o)
 		if err != nil {

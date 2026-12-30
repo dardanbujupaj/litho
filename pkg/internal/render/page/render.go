@@ -529,10 +529,11 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		imagePixels: opts.ImagePixels,
 		stopOver:    opts.StopOverBudget,
 		stopCoarse:  opts.StopCoarseMasks,
-		forms:       newFormCache(),
 	}
 	if opts.Shared != nil {
 		r.forms = opts.Shared.forms
+	} else {
+		r.forms = newFormCache()
 	}
 	// 11.4.7: the page is an isolated group over a transparent backdrop,
 	// composited with the medium afterwards; its own /Group may make it a

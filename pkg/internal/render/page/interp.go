@@ -477,6 +477,9 @@ func (r *renderer) construct(s *scope, op content.Operation) {
 	case "m":
 		if v, ok := numbers(op, 2); ok {
 			p := pt(v, 0)
+			// Room for this point and the next: a path of one line, the
+			// commonest, then grows its points once.
+			s.path.Pts = slices.Grow(s.path.Pts, 2)
 			s.path.MoveTo(p)
 			s.start, s.cur, s.hasCur = p, p, true
 		}
@@ -513,6 +516,7 @@ func (r *renderer) construct(s *scope, op content.Operation) {
 		if v, ok := numbers(op, 4); ok {
 			x, y, w, h := v[0], v[1], v[2], v[3]
 			p := m.Apply(geom.Point{X: x, Y: y})
+			s.path.Pts = slices.Grow(s.path.Pts, 4) // the four corners, at once
 			s.path.MoveTo(p)
 			s.path.LineTo(m.Apply(geom.Point{X: x + w, Y: y}))
 			s.path.LineTo(m.Apply(geom.Point{X: x + w, Y: y + h}))
@@ -576,8 +580,10 @@ func (r *renderer) paintPath(s *scope, operator string) error {
 // 8.5.3.3).
 func (r *renderer) fill(s *scope, rule raster.FillRule, st *graphics.State) error {
 	path := s.path
-	if adj, ok := adjustedRect(path); ok && r.adjusts() {
-		path = adj
+	if r.adjusts() {
+		if adj, ok := adjustedRect(path); ok {
+			path = adj
+		}
 	}
 	cov, err := r.coverage(path, rule)
 	if err != nil {

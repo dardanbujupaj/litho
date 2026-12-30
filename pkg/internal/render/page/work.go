@@ -67,13 +67,25 @@ func (w *work) pixels(n, cost int64) { w.spent += n * cost }
 // painted counts, at cost each, the pixels an element paints, those of alpha
 // above zero: one value in every stride of alpha.
 func (w *work) painted(alpha []float32, stride int, cost int64) {
-	var n int64
-	for i := 0; i < len(alpha); i += stride {
-		if alpha[i] > 0 {
-			n++
-		}
+	var n, i int
+	// Four values a turn: the running count then waits on one addition for
+	// the four of them, not on one for each.
+	for ; i < len(alpha)-3*stride; i += 4 * stride {
+		n += covered(alpha[i]) + covered(alpha[i+stride]) + covered(alpha[i+2*stride]) + covered(alpha[i+3*stride])
 	}
-	w.pixels(n, cost)
+	for ; i < len(alpha); i += stride {
+		n += covered(alpha[i])
+	}
+	w.pixels(int64(n), cost)
+}
+
+// covered returns 1 for an alpha above zero, 0 for any other value, NaN
+// included.
+func covered(alpha float32) int {
+	if alpha > 0 {
+		return 1
+	}
+	return 0
 }
 
 // crossings returns how many rows of a raster of the given height the segments of

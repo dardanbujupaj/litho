@@ -566,23 +566,38 @@ func composite(v view, cov *raster.Coverage, a float32, src *patternSource, unco
 		return
 	}
 	t, dst := src.canvas, v.canvas
+	// The columns of cov that v holds.
+	x0, x1 := max(v.x-cov.X, 0), min(v.x+dst.Width-cov.X, cov.Width)
+	// An exact tile's column is carried along each row: [wrap] divides.
+	var first, ty int
+	if src.exact {
+		first = wrap(cov.X+x0-src.ox, t.Width)
+	}
 	for y := range cov.Height {
 		dy := cov.Y + y
 		if dy < v.y || dy >= v.y+dst.Height {
 			continue
 		}
-		for x := range cov.Width {
+		if src.exact {
+			ty = wrap(dy-src.oy, t.Height)
+		}
+		next := first
+		for x := x0; x < x1; x++ {
+			tx := next
+			if next++; next == t.Width {
+				next = 0
+			}
 			k := cov.A[y*cov.Width+x] * a
-			dx := cov.X + x
-			if k <= 0 || dx < v.x || dx >= v.x+dst.Width {
+			if k <= 0 {
 				continue
 			}
+			dx := cov.X + x
 			var pr, pg, pb, pa float32
 			switch {
 			case src.direct:
 				pr, pg, pb, pa = t.At(dx-src.ox, dy-src.oy)
 			case src.exact:
-				pr, pg, pb, pa = t.At(wrap(dx-src.ox, t.Width), wrap(dy-src.oy, t.Height))
+				pr, pg, pb, pa = t.At(tx, ty)
 			default:
 				pr, pg, pb, pa = sampleWrapped(t, src.fromDevice.Apply(geom.Point{X: float64(dx) + 0.5, Y: float64(dy) + 0.5}))
 			}
@@ -607,6 +622,16 @@ func wrap(v, n int) int {
 	return v
 }
 
+// wrapWhole is [wrap] of v, a finite whole number.
+func wrapWhole(v float64, n int) int {
+	// [math.Mod] costs more than the rest of a sample: where an int holds v
+	// on every platform, the integers give the same remainder.
+	if v >= math.MinInt32 && v <= math.MaxInt32 {
+		return wrap(int(v), n)
+	}
+	return wrap(int(math.Mod(v, float64(n))), n)
+}
+
 // sampleWrapped reads tile t at point p, its pixel (i, j) centred at
 // (i+0.5, j+0.5), interpolating the four nearest pixels bilinearly and
 // wrapping at the edges, as the tile repeats.
@@ -617,8 +642,7 @@ func sampleWrapped(t *surface.Canvas, p geom.Point) (r, g, b, a float32) {
 	}
 	x0, y0 := math.Floor(fx), math.Floor(fy)
 	wx, wy := float32(fx-x0), float32(fy-y0)
-	ix := wrap(int(math.Mod(x0, float64(t.Width))), t.Width)
-	iy := wrap(int(math.Mod(y0, float64(t.Height))), t.Height)
+	ix, iy := wrapWhole(x0, t.Width), wrapWhole(y0, t.Height)
 	ix1, iy1 := (ix+1)%t.Width, (iy+1)%t.Height
 	var out [4]float32
 	for _, tap := range [4]struct {

@@ -69,11 +69,21 @@ func (r *renderer) patternStencil(s *scope, mask *imgpaint.Alpha, p imgpaint.Par
 func coverageOf(c *surface.Canvas) *raster.Coverage {
 	x0, y0, x1, y1 := c.Width, c.Height, -1, -1
 	for y := range c.Height {
-		for x := range c.Width {
-			if c.Pix[4*(y*c.Width+x)+3] > 0 {
-				x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-			}
+		row := c.Pix[4*y*c.Width:][:4*c.Width] // fits int: a row of c, whose length is at most len(c.Pix)
+		// Only a row's first and last touched pixels move the bounds, so the
+		// pixels between them are not read.
+		first := 0
+		for first < c.Width && !(row[4*first+3] > 0) {
+			first++
 		}
+		if first == c.Width {
+			continue
+		}
+		last := c.Width - 1
+		for !(row[4*last+3] > 0) {
+			last--
+		}
+		x0, y0, x1, y1 = min(x0, first), min(y0, y), max(x1, last), y
 	}
 	if x1 < x0 {
 		return &raster.Coverage{}

@@ -30,7 +30,7 @@ type formCache struct {
 }
 
 func newFormCache() *formCache {
-	return &formCache{ops: make(map[ast.PdfIndirectRef][]content.Operation)}
+	return &formCache{}
 }
 
 // get returns the operations kept for ref.
@@ -48,6 +48,10 @@ func (c *formCache) put(ref ast.PdfIndirectRef, ops []content.Operation) {
 	defer c.mu.Unlock()
 	if _, ok := c.ops[ref]; ok || c.count+len(ops) > maxCachedFormOperators {
 		return
+	}
+	// Made on the first form kept: most pages paint none.
+	if c.ops == nil {
+		c.ops = make(map[ast.PdfIndirectRef][]content.Operation)
 	}
 	c.ops[ref] = ops
 	c.count += len(ops)

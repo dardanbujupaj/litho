@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -61,7 +60,7 @@ func (r *renderer) currentTransfer() *transfer {
 	if obj == nil || r.noTransfer {
 		return nil
 	}
-	key := fmt.Sprintf("%v", obj)
+	key := obj.String()
 	if t, ok := r.transfers[key]; ok {
 		return t
 	}
@@ -204,14 +203,10 @@ func (r *renderer) transferImage(img image.Image) (image.Image, error) {
 	if t == nil {
 		return img, nil
 	}
-	if own, ok := img.(*image.NRGBA); ok {
-		opaque := *own
-		opaque.Pix = slices.Clone(own.Pix)
-		for i := 3; i < len(opaque.Pix); i += 4 {
-			opaque.Pix[i] = 0xff
-		}
-		img = &opaque
-	}
+	own, _ := img.(*image.NRGBA)
+	// At allocates a color.Color for each pixel of most image types, and
+	// RGBA64At returns the same values without one.
+	wide, _ := img.(image.RGBA64Image)
 	b := img.Bounds()
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	for y := range b.Dy() {
@@ -221,7 +216,17 @@ func (r *renderer) transferImage(img image.Image) (image.Image, error) {
 			}
 		}
 		for x := range b.Dx() {
-			cr, cg, cb, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			var cr, cg, cb uint32
+			switch {
+			case own != nil:
+				c := own.NRGBAAt(b.Min.X+x, b.Min.Y+y)
+				c.A = 0xff
+				cr, cg, cb, _ = c.RGBA()
+			case wide != nil:
+				cr, cg, cb, _ = wide.RGBA64At(b.Min.X+x, b.Min.Y+y).RGBA()
+			default:
+				cr, cg, cb, _ = img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			}
 			tr, tg, tb := t.apply(float32(cr)/0xffff, float32(cg)/0xffff, float32(cb)/0xffff)
 			i := y*out.Stride + 4*x
 			out.Pix[i] = surface.Level8(tr)

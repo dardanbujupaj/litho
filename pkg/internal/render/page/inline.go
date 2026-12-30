@@ -85,7 +85,9 @@ func (r *renderer) inlineImage(s *scope, op content.Operation) error {
 //     /Decode in one image each. Folded in one pass over the map, it renders
 //     six different PNGs in six runs.
 func (r *renderer) inlineDict(s *scope, inline ast.PdfDict) (ast.PdfDict, error) {
-	dict := ast.PdfDict{"Type": ast.PdfName("XObject"), "Subtype": ast.PdfName("Image")}
+	// Room for every key: a scan's dictionary outgrows the map's first group.
+	dict := make(ast.PdfDict, len(inline)+2)
+	dict["Type"], dict["Subtype"] = ast.PdfName("XObject"), ast.PdfName("Image")
 	for k, v := range inline {
 		if _, abbreviated := inlineKeys[k]; !abbreviated {
 			dict[k] = v

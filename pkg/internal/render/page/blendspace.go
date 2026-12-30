@@ -177,7 +177,7 @@ func (r *renderer) groupSpace(cs ast.PdfObject, resources ast.PdfDict) *blend.Sp
 		// The space is still the group's /CS: colours selected in it keep
 		// their components ([renderer.nativeColor]), and it is told apart
 		// from the alternate named on its own.
-		key = fmt.Sprintf("%v", resolved)
+		key = resolved.String()
 	}
 	if sp, ok := r.spaces[key]; ok {
 		return sp
@@ -237,7 +237,7 @@ func (r *renderer) blendKind(cs ast.PdfObject) (blend.Kind, string, bool) {
 			r.doc.Logger.Debug("render: reading the family of a group's colour space", slog.Any("err", err))
 			return 0, "", false
 		}
-		key := fmt.Sprintf("%v", v)
+		key := v.String()
 		switch family {
 		case graphics.FamilyCalGray:
 			return blend.Gray, key, true
@@ -469,7 +469,7 @@ func (r *renderer) nativeColor(s *scope, c graphics.Color, sp *blend.Space) (ble
 			return blend.Components{0, 0, 0, 1 - g}, true
 		}
 	case graphics.FamilyICCBased, graphics.FamilyCalGray:
-		if c.Space.Object != nil && fmt.Sprintf("%v", c.Space.Object) == key {
+		if c.Space.Object != nil && c.Space.Object.String() == key {
 			return componentsOf(c.Components, sp.Kind().Channels()), true
 		}
 	case graphics.FamilySeparation, graphics.FamilyDeviceN:
@@ -647,7 +647,7 @@ func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream,
 		// a palette, which its native samples do not apply.
 		return nil
 	}
-	if _, ok := r.nativeColor(s, graphics.Color{Space: space, Components: make([]float64, space.Components)}, sp); !ok {
+	if _, ok := r.nativeColor(s, graphics.Color{Space: space}, sp); !ok {
 		return nil
 	}
 	if !r.nativeUnder(s, space, r.paintedIntent(stream.Dict)) {
@@ -669,27 +669,26 @@ func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream,
 	if len(native.Data) < px*native.Components { // fits int: px <= MaxImagePixels (<= MaxInt/4), Components <= 4
 		return nil
 	}
-	comps := func(i int) (c blend.Components) {
-		d := native.Data[i*native.Components:] // fits int: i < px <= MaxImagePixels (<= MaxInt/4), Components <= 4
-		if native.Components == 1 && n == 4 {
-			// ISO 32000-1, 10.3: a DeviceGray colour enters CMYK as black
-			// alone.
-			return blend.Components{0, 0, 0, float32(255-d[0]) / 255}
-		}
-		for k := range n {
-			c[k] = float32(d[k]) / 255
-		}
-		return c
-	}
 	if n == 1 {
 		return []image.Image{&image.Gray{Pix: native.Data[:px], Stride: width, Rect: image.Rect(0, 0, width, height)}}
 	}
 	inks := image.NewNRGBA(image.Rect(0, 0, width, height))
 	black := image.NewGray(image.Rect(0, 0, width, height))
-	for i := range px {
-		c := comps(i)
-		inks.Pix[4*i], inks.Pix[4*i+1], inks.Pix[4*i+2], inks.Pix[4*i+3] = surface.Level8(c[0]), surface.Level8(c[1]), surface.Level8(c[2]), 0xff
-		black.Pix[i] = surface.Level8(c[3])
+	// The planes take the samples as they are: [surface.Level8] gives a
+	// sample over 255 back unchanged.
+	if native.Components == 1 {
+		// ISO 32000-1, 10.3: a DeviceGray colour enters CMYK as black alone.
+		for i, v := range native.Data[:px] {
+			inks.Pix[4*i+3] = 0xff
+			black.Pix[i] = 255 - v
+		}
+	} else {
+		for i := range px {
+			d := native.Data[4*i : 4*i+4 : 4*i+4] // fits int: i < px <= MaxImagePixels (<= MaxInt/4)
+			p := inks.Pix[4*i : 4*i+4 : 4*i+4]    // fits int: the same bound
+			p[0], p[1], p[2], p[3] = d[0], d[1], d[2], 0xff
+			black.Pix[i] = d[3]
+		}
 	}
 	return []image.Image{inks, black}
 }
@@ -748,7 +747,7 @@ func (r *renderer) tintIn(c graphics.Color, family string, n int) (blend.Compone
 	if err != nil || string(alt) != family {
 		return blend.Components{}, false
 	}
-	key := fmt.Sprintf("%v", arr)
+	key := arr.String()
 	fn, ok := r.tints[key]
 	if !ok {
 		fn, err = function.New(r.ctx, r.doc, arr[3])
@@ -872,26 +871,41 @@ func (r *renderer) clipMaskBounds() image.Rectangle {
 	// cover.
 	sx0, sx1, sy0, sy1 := c.span(r.width, r.height)
 	scan := image.Rect(sx0, sy0, sx1, sy1)
-	if c.node.values == nil {
+	// The scan reads values from first on, a row every stride: a mask already
+	// made where it lies, rather than a copy of its part.
+	var values []float32
+	var first, stride int
+	if m := c.node.values; m != nil {
+		values, first, stride = m.A, scan.Min.Y*m.Width+scan.Min.X, m.Width // fits int: within the mask
+	} else {
 		scan = scan.Intersect(c.node.bounds)
-	}
-	values, err := c.node.in(r.ctx, scan)
-	if err != nil {
-		// A clip whose coverage cannot be made bounds nothing; the
-		// element's own painting meets the error.
-		r.doc.Logger.Debug("render: clip bounds", slog.Any("err", err))
-		return image.Rect(0, 0, r.width, r.height)
+		var err error
+		if values, err = c.node.in(r.ctx, scan); err != nil {
+			// A clip whose coverage cannot be made bounds nothing; the
+			// element's own painting meets the error.
+			r.doc.Logger.Debug("render: clip bounds", slog.Any("err", err))
+			return image.Rect(0, 0, r.width, r.height)
+		}
+		stride = scan.Dx()
 	}
 	x0, y0, x1, y1 := scan.Max.X, scan.Max.Y, scan.Min.X, scan.Min.Y
 	for y := scan.Min.Y; y < scan.Max.Y; y++ {
-		row := values[(y-scan.Min.Y)*scan.Dx() : (y-scan.Min.Y+1)*scan.Dx()]
-		for i, v := range row {
-			if v > 0 {
-				x := scan.Min.X + i
-				x0, x1 = min(x0, x), max(x1, x+1)
-				y0, y1 = min(y0, y), max(y1, y+1)
-			}
+		at := first + (y-scan.Min.Y)*stride // fits int: within values
+		row := values[at : at+scan.Dx()]
+		// A row's first and last pixels let through bound it: what lies
+		// between them is not read.
+		lo, hi := 0, len(row)
+		for lo < hi && !(row[lo] > 0) {
+			lo++
 		}
+		if lo == hi {
+			continue
+		}
+		for !(row[hi-1] > 0) {
+			hi--
+		}
+		x0, x1 = min(x0, scan.Min.X+lo), max(x1, scan.Min.X+hi)
+		y0, y1 = min(y0, y), max(y1, y+1)
 	}
 	var b image.Rectangle
 	if x0 < x1 {

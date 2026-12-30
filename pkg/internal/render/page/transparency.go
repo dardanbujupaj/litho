@@ -226,7 +226,8 @@ func (r *renderer) paintAs(bounds image.Rectangle, fx effects, native *blend.Com
 	}
 	r.work.painted(layer.Pix[3:], 4, costPaint)
 	if native != nil && top.group.Space() != nil {
-		alpha := make([]float32, layer.Width*layer.Height) // fits int: layer from NewCanvas held to r.budget (MaxRenderPixels <= MaxInt/16)
+		// The layer's colour is not read, so its alpha packs over it.
+		alpha := layer.Pix[:len(layer.Pix)/4]
 		for i := range alpha {
 			alpha[i] = layer.Pix[4*i+3]
 		}

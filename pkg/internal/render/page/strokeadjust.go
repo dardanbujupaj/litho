@@ -107,6 +107,10 @@ func axisThickness(m geom.Matrix, w float64) (thickX, thickY float64, ok bool) {
 type edgeMap []struct{ from, to float64 }
 
 func (e *edgeMap) add(from, to float64) {
+	if *e == nil {
+		// Edges come in pairs, a side's two or a line's two ends.
+		*e = make(edgeMap, 0, 2)
+	}
 	*e = append(*e, struct{ from, to float64 }{from, to})
 }
 
@@ -238,7 +242,7 @@ func adjustedRect(p geom.Path) (geom.Path, bool) {
 	}
 	x0, x1 := snapEdges(minMax(corners, func(q geom.Point) float64 { return q.X }))
 	y0, y1 := snapEdges(minMax(corners, func(q geom.Point) float64 { return q.Y }))
-	var out geom.Path
+	out := geom.Path{Pts: make([]geom.Point, 0, 4)}
 	out.MoveTo(geom.Point{X: x0, Y: y0})
 	out.LineTo(geom.Point{X: x1, Y: y0})
 	out.LineTo(geom.Point{X: x1, Y: y1})

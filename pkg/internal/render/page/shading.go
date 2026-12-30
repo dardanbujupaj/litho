@@ -222,13 +222,18 @@ func (r *renderer) patternFill(s *scope, cov *raster.Coverage, c graphics.Color,
 		if area.Empty() {
 			return nil
 		}
-		mask, err := surface.NewMask(area.Dx(), area.Dy(), r.budget)
-		if err != nil {
-			return fmt.Errorf("%w: pattern coverage: %w", ErrTooLarge, err)
-		}
-		for y := area.Min.Y; y < area.Max.Y; y++ {
-			from := (y-cov.Y)*cov.Width + area.Min.X - cov.X
-			copy(mask.A[(y-area.Min.Y)*mask.Width:(y-area.Min.Y+1)*mask.Width], cov.A[from:from+area.Dx()])
+		// Over the whole shape, the coverage itself is the clip: a shading only
+		// reads it.
+		mask := &surface.Mask{Width: cov.Width, Height: cov.Height, A: cov.A}
+		if area != rect {
+			var err error
+			if mask, err = surface.NewMask(area.Dx(), area.Dy(), r.budget); err != nil {
+				return fmt.Errorf("%w: pattern coverage: %w", ErrTooLarge, err)
+			}
+			for y := area.Min.Y; y < area.Max.Y; y++ {
+				from := (y-cov.Y)*cov.Width + area.Min.X - cov.X
+				copy(mask.A[(y-area.Min.Y)*mask.Width:(y-area.Min.Y+1)*mask.Width], cov.A[from:from+area.Dx()])
+			}
 		}
 		r.work.painted(mask.A, 1, costClear)
 		t := shade.Target{Canvas: v.canvas, Clip: mask, ClipRect: area.Sub(image.Pt(v.x, v.y)), Opacity: op, Convert: conv, MaxVisits: r.budget, Visited: &visited}
