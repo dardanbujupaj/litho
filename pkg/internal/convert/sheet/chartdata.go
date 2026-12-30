@@ -50,9 +50,9 @@ const chartValueChunk = 4096
 // A range can name every row and column of a sheet, so a stretch of
 // unlisted hidden rows, or a hidden column range, is passed over in one
 // step, the row's cells are walked once as the columns rise, and the first
-// row is found by search. The work is bounded by the values returned and
-// the rows and columns sh lists, but for a range of hidden columns alone,
-// each of whose shown rows is still visited.
+// row is found by search. A range of hidden columns alone is left before
+// its rows, so the work is bounded by the values returned and the rows and
+// columns sh lists.
 func chartValues(mem *limits.Budget, sh *Sheet, rg Range, visible bool) []chart.Value {
 	if rg.LastRow >= maxRows-1 {
 		last := -1
@@ -60,6 +60,9 @@ func chartValues(mem *limits.Budget, sh *Sheet, rg Range, visible bool) []chart.
 			last = sh.Rows[n-1].Index
 		}
 		rg.LastRow = min(rg.LastRow, max(last, rg.FirstRow))
+	}
+	if visible && !columnShown(sh.Columns, rg.FirstColumn, rg.LastColumn) {
+		return nil
 	}
 	var out []chart.Value
 	paid, chunk := 0, chartValueChunk
@@ -130,6 +133,18 @@ func columnHidden(cols []Column, c int, at *int) bool {
 		*at++
 	}
 	return *at < len(cols) && cols[*at].First <= c && cols[*at].Hidden
+}
+
+// columnShown reports whether one of the columns first to last is not hidden.
+func columnShown(cols []Column, first, last int) bool {
+	at := 0
+	for c := first; c <= last; c++ {
+		if !columnHidden(cols, c, &at) {
+			return true
+		}
+		c = max(c, cols[at].Last)
+	}
+	return false
 }
 
 // ChartFormat returns the number format of the first cell of rg in sh,

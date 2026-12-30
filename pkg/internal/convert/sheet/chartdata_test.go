@@ -179,3 +179,29 @@ func TestChartValues_SameAsCellByCell(t *testing.T) {
 		}
 	}
 }
+
+// TestColumnShown finds the one column of a range that shows, whether the
+// sheet lists it or not, and none where hidden ranges cover it whole.
+func TestColumnShown(t *testing.T) {
+	cols := []Column{{First: 0, Last: 3, Hidden: true}, {First: 4, Last: 9, Hidden: true}, {First: 12, Last: 12}, {First: 13, Last: maxColumns - 1, Hidden: true}}
+	for _, tc := range []struct {
+		first, last int
+		want        bool
+	}{{0, 9, false}, {2, 5, false}, {0, 10, true}, {11, 11, true}, {12, 12, true}, {13, maxColumns - 1, false}, {9, 13, true}} {
+		if got := columnShown(cols, tc.first, tc.last); got != tc.want {
+			t.Errorf("columns %d to %d: shown %v, want %v", tc.first, tc.last, got, tc.want)
+		}
+	}
+}
+
+// TestChartValues_HiddenColumns reads nothing of a range whose columns are all
+// hidden, and both its cells when hidden ones count.
+func TestChartValues_HiddenColumns(t *testing.T) {
+	sh := &Sheet{Columns: []Column{{First: 0, Last: 1, Hidden: true}}, Rows: []Row{{Index: 0, Cells: []Cell{{Value: Value{Kind: Number, Number: 1}}}}}}
+	if got := chartValues(nil, sh, Range{LastRow: maxRows - 2, LastColumn: 1}, true); got != nil {
+		t.Errorf("%d values, want none", len(got))
+	}
+	if got := chartValues(nil, sh, Range{LastColumn: 1}, false); len(got) != 2 {
+		t.Errorf("%d values with the hidden ones, want 2", len(got))
+	}
+}
