@@ -27,7 +27,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// FieldOptions tunes [SetFormField] and [SetFormFieldValues].
+// FieldOptions tunes [EditRun.SetFormField] and [EditRun.SetFormFieldValues].
 type FieldOptions struct {
 	// Fonts offers the programs that draw a field's value when the standard
 	// fonts cannot: a value outside WinAnsiEncoding. Nil offers none, and such
@@ -63,25 +63,25 @@ type FieldOptions struct {
 //   - pdfjs issue18561.pdf and litho/pdf syntax_1b.pdf: a field set after a
 //     PDF/A-2b remediation was rewritten from its source copy, and the output
 //     failed ISO 19005-2, 6.4.1 again.
-func SetFormField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name, value string, opts FieldOptions) error {
-	return setField(ctx, alloc, doc, name, fieldValue{values: []string{value}}, opts)
+func (run *EditRun) SetFormField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name, value string, opts FieldOptions) error {
+	return run.setField(ctx, alloc, doc, name, fieldValue{values: []string{value}}, opts)
 }
 
 // SetFormFieldValues finds a list box by name and sets its selections, which
 // /V holds as an array of text strings and /I as their positions in /Opt (ISO
-// 32000-1, Table 231), as [SetFormField] finds and sets a field. The field
+// 32000-1, Table 231), as [EditRun.SetFormField] finds and sets a field. The field
 // must allow several selections (Table 230), unless values holds one, which
-// any field takes as [SetFormField] does. A value outside the field's options
+// any field takes as [EditRun.SetFormField] does. A value outside the field's options
 // returns [ErrFormFieldValue].
-func SetFormFieldValues(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, values []string, opts FieldOptions) error {
+func (run *EditRun) SetFormFieldValues(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, values []string, opts FieldOptions) error {
 	if len(values) == 0 {
 		return fmt.Errorf("%w: no value for field %q", ErrFormFieldValue, name)
 	}
-	return setField(ctx, alloc, doc, name, fieldValue{values: values, list: true}, opts)
+	return run.setField(ctx, alloc, doc, name, fieldValue{values: values, list: true}, opts)
 }
 
-// setField is [SetFormField] and [SetFormFieldValues], writing val.
-func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, val fieldValue, opts FieldOptions) error {
+// setField is [EditRun.SetFormField] and [EditRun.SetFormFieldValues], writing val.
+func (run *EditRun) setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, name string, val fieldValue, opts FieldOptions) error {
 	catalogRef, ok := CatalogRef(ctx, doc)
 	if !ok {
 		return fmt.Errorf("trailer missing /Root")
@@ -113,7 +113,7 @@ func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 	look := &fieldAppearances{
 		catalog: catalogDict,
 		da:      formDefaultAppearance(ctx, doc, alloc, catalogDict),
-		fonts:   newTextFonts(opts.Fonts),
+		fonts:   run.fonts.forEdit(opts.Fonts),
 	}
 	found, cut := false, false
 	if len(fieldsArr) > 0 {
@@ -138,9 +138,7 @@ func setField(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 		}
 		registered = ref
 	}
-	if err := look.fonts.finish(ctx, alloc, doc); err != nil {
-		return err
-	}
+	run.fonts.place(alloc)
 
 	newAcroForm := make(ast.PdfDict, len(acroFormDict)+2)
 	maps.Copy(newAcroForm, acroFormDict)
@@ -780,7 +778,7 @@ func FlattenFormWith(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 			return err
 		}
 	}
-	if err := fonts.finish(ctx, alloc, doc); err != nil {
+	if err := fonts.store.write(ctx, alloc, doc); err != nil {
 		return err
 	}
 

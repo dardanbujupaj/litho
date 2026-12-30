@@ -770,10 +770,8 @@ func (w *Writer) redact(ctx context.Context, regions []models.RedactRegion, o re
 	// [Writer.folded]): a refusal has to be able to put the Writer back as it
 	// was.
 	seedAllocator(alloc, w.rewriteOverrides)
-	for i, m := range w.unfoldedMutations() {
-		if applyErr := m.run(ctx, alloc, doc, w.folded+i); applyErr != nil {
-			return nil, fmt.Errorf("applying the edits queued before Writer.Redact: %w", applyErr)
-		}
+	if applyErr := w.applyQueued(ctx, alloc, doc); applyErr != nil {
+		return nil, fmt.Errorf("applying the edits queued before Writer.Redact: %w", applyErr)
 	}
 	// What the passes below queue is told apart from what the stages above
 	// staged, which is pending too.

@@ -12,7 +12,7 @@ import (
 )
 
 // PDFStampOptions describes a single PDF-page overlay applied by
-// [StampPDF]. It is the internal form of the public PDFStamp API.
+// [EditRun.StampPDF]. It is the internal form of the public PDFStamp API.
 type PDFStampOptions struct {
 	// SourceDoc is the PDF document the stamp page is copied from. The
 	// caller keeps ownership and is responsible for keeping it valid

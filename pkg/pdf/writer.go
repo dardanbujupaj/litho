@@ -1383,6 +1383,11 @@ func (w *Writer) rewritesForOptions(ctx context.Context, cfg writeOpts) bool {
 // mutation is a deferred modification applied during WriteTo.
 type mutation struct {
 	apply mutations.MutationFunc
+	// applyIn is set in place of apply by an edit that takes part in run, what
+	// the edits applied together share. Such an edit reads none of the fonts
+	// the run holds open (see [mutations.EditRun]), so they stay open across
+	// it.
+	applyIn func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error
 	// pageSource is the document an insertion copies pages from, nil for
 	// every other edit. The output declares at least its version (see
 	// [Writer.InsertPages]).
@@ -1402,14 +1407,37 @@ func (w *Writer) queue(method string, m mutation) {
 	w.mutations = append(w.mutations, m)
 }
 
-// run applies m and reports a failure as the [EditError] of the call that
-// queued it. index is m's position in the queue, which only the Debug log
+// applyQueued applies to alloc the queued edits the rewrite overrides do not
+// hold yet, in order, as one [mutations.EditRun].
+func (w *Writer) applyQueued(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+	run := mutations.NewEditRun()
+	for i, m := range w.unfoldedMutations() {
+		if m.applyIn == nil {
+			if err := run.Settle(ctx, alloc, doc); err != nil {
+				return err
+			}
+		}
+		if err := m.run(ctx, run, alloc, doc, w.folded+i); err != nil {
+			return err
+		}
+		doc.Logger.Debug("mutation applied", slog.Int("index", w.folded+i))
+	}
+	return run.Settle(ctx, alloc, doc)
+}
+
+// run applies m, in run when it takes part in one, and reports a failure as
+// the [EditError] of the call that queued it. index is m's position in the queue, which only the Debug log
 // records: a caller cannot map it back to a call, since a remediation clears
 // the queue it writes out, a Split or a Merge stage starts another Writer, and
 // one call may queue more than one edit. A cancellation is no failure of the
 // edit and is returned as it is.
-func (m mutation) run(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, index int) error {
-	err := m.apply(ctx, alloc, doc)
+func (m mutation) run(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document, index int) error {
+	var err error
+	if m.applyIn != nil {
+		err = m.applyIn(ctx, run, alloc, doc)
+	} else {
+		err = m.apply(ctx, alloc, doc)
+	}
 	if err == nil {
 		return nil
 	}
@@ -1778,7 +1806,7 @@ func (w *Writer) RotatePages(rotation int, pages ...int) error {
 		return fmt.Errorf("%w: got %d", ErrInvalidRotation, rotation)
 	}
 	w.queue("RotatePages", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
@@ -1921,7 +1949,7 @@ func (w *Writer) InsertPages(pos int, source *Reader, sourcePages ...int) error 
 	w.takesFrom("InsertPages", source)
 	w.queue("InsertPages", mutation{
 		pageSource: source.doc,
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			targetPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving target pages: %w", err)
@@ -2214,8 +2242,8 @@ func (w *Writer) SetFormField(name, value string, opts ...FormFieldOption) {
 	}
 	fieldOpts := formFieldOptions(opts)
 	w.queue("SetFormField", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			return mutations.SetFormField(ctx, alloc, doc, name, value, fieldOpts)
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
+			return run.SetFormField(ctx, alloc, doc, name, value, fieldOpts)
 		},
 	})
 }
@@ -2239,8 +2267,8 @@ func (w *Writer) SetFormFieldValues(name string, values []string, opts ...FormFi
 	values = slices.Clone(values)
 	fieldOpts := formFieldOptions(opts)
 	w.queue("SetFormFieldValues", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			return mutations.SetFormFieldValues(ctx, alloc, doc, name, values, fieldOpts)
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
+			return run.SetFormFieldValues(ctx, alloc, doc, name, values, fieldOpts)
 		},
 	})
 }
@@ -2331,9 +2359,10 @@ func (w *Writer) FlattenForm(opts ...FlattenFormOption) {
 // The default font is a standard font and is NOT embedded, which
 // ISO 14289-1, 7.21.4.1 requires of every font used for rendering. A stamp
 // that has to survive PDF/UA validation needs a TTF supplied through
-// [TextStamp.Font]: litho embeds the whole font program with a matching
-// ToUnicode CMap. With the default font, PDF/UA validation reports a
-// 7.21.4.1 violation naming the stamp font.
+// [TextStamp.Font]: litho embeds the font program, once for all the stamps
+// drawn with it, with a ToUnicode CMap naming the characters they draw. With
+// the default font, PDF/UA validation reports a 7.21.4.1 violation naming the
+// stamp font.
 //
 // A standard font draws only the characters of WinAnsiEncoding (ISO 32000-1,
 // Annex D.2), Latin-1 and a few more. Text with any other character, Cyrillic
@@ -2355,12 +2384,12 @@ func (w *Writer) StampText(stamp TextStamp, pages ...int) error {
 		}
 	}
 	w.queue("StampText", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
 			}
-			return mutations.StampText(ctx, alloc, doc, resolvedPages, textStampToOptions(stamp), pages)
+			return run.StampText(ctx, alloc, doc, resolvedPages, textStampToOptions(stamp), pages)
 		},
 	})
 	return nil
@@ -2397,7 +2426,7 @@ func (w *Writer) StampImage(stamp ImageStamp, pages ...int) error {
 		return err
 	}
 	w.queue("StampImage", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
@@ -2464,7 +2493,7 @@ func (w *Writer) StampPDF(stamp PDFStamp, pages ...int) error {
 	}
 	w.takesFrom("StampPDF", stamp.Source)
 	w.queue("StampPDF", mutation{
-		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+		applyIn: func(ctx context.Context, _ *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document) error {
 			resolvedPages, err := w.reader.resolvePages(ctx)
 			if err != nil {
 				return fmt.Errorf("resolving pages: %w", err)
@@ -5552,13 +5581,6 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 	// redaction's overrides already hold are not applied again (see
 	// [Writer.folded]).
 	if step != nil {
-		pending := w.unfoldedMutations()
-		mutFuncs := make([]mutations.MutationFunc, len(pending))
-		for i, m := range pending {
-			mutFuncs[i] = func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-				return m.run(ctx, alloc, doc, w.folded+i)
-			}
-		}
 		// The promoted page tree goes under the overrides, which build on it,
 		// since the update names its pages by the numbers it gave them.
 		overrides := w.reader.doc.PromotedObjects()
@@ -5567,7 +5589,7 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 		} else {
 			maps.Copy(overrides, w.rewriteOverrides)
 		}
-		return step.fail(ctx, keptEncryptionError(mutations.WriteWithSignature(ctx, dst, w.reader.doc, step.signer, step.info, overrides, mutFuncs, cfg.xrefStream, w.mediaBoxDefault(cfg))))
+		return step.fail(ctx, keptEncryptionError(mutations.WriteWithSignature(ctx, dst, w.reader.doc, step.signer, step.info, overrides, w.applyQueued, cfg.xrefStream, w.mediaBoxDefault(cfg))))
 	}
 
 	if cfg.fullRewrite || w.forceRewrite {
@@ -5589,7 +5611,7 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 		// the edit (a page rotation landed on whatever object the copier
 		// had renumbered into that slot).
 		overrides := w.rewriteOverrides
-		if pending := w.unfoldedMutations(); len(pending) > 0 {
+		if len(w.unfoldedMutations()) > 0 {
 			mutAlloc := writer.NewDocumentAllocator(ctx, w.reader.doc)
 			// A done ctx can stop the raw-byte augmentation short, and the allocator
 			// then starts below objects the file defines.
@@ -5609,10 +5631,8 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 			for objNum, obj := range w.rewriteOverrides {
 				mutAlloc.AllocAt(objNum, obj)
 			}
-			for i, m := range pending {
-				if err := m.run(ctx, mutAlloc, w.reader.doc, w.folded+i); err != nil {
-					return err
-				}
+			if err := w.applyQueued(ctx, mutAlloc, w.reader.doc); err != nil {
+				return err
 			}
 			if len(mutAlloc.Pending()) > 0 {
 				overrides = mutAlloc.Pending()
@@ -5671,11 +5691,8 @@ func (w *Writer) writeToInternal(ctx context.Context, dst io.Writer, step *signi
 		alloc.AllocAt(objNum, obj)
 	}
 
-	for i, m := range w.unfoldedMutations() {
-		if err := m.run(ctx, alloc, doc, w.folded+i); err != nil {
-			return err
-		}
-		logger.Debug("mutation applied", slog.Int("index", w.folded+i))
+	if err := w.applyQueued(ctx, alloc, doc); err != nil {
+		return err
 	}
 
 	// If no mutations produced pending objects AND the trailer was not

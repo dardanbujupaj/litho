@@ -452,7 +452,7 @@ func offering(programs ...[]byte) TextFontSource {
 	return func(context.Context, TextFontRequest) ([]TextFontCandidate, error) {
 		out := make([]TextFontCandidate, len(programs))
 		for i, p := range programs {
-			out[i] = func(context.Context) ([]byte, error) { return p, nil }
+			out[i].Program = func(context.Context) ([]byte, error) { return p, nil }
 		}
 		return out, nil
 	}

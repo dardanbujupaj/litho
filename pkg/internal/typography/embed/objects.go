@@ -49,17 +49,35 @@ func (f *Font) scaler() (float64, func(int16) ast.PdfInt) {
 	}
 }
 
-// writeDescriptor allocates the FontDescriptor of a font named name whose
+// fontObjects gives the objects of one written font their numbers: those
+// reserved first, in order, then new ones.
+type fontObjects struct {
+	alloc    *writer.ObjAllocator
+	reserved []ast.PdfIndirectRef
+}
+
+// add writes obj at the next number and returns it.
+func (o *fontObjects) add(obj ast.PdfObject) ast.PdfIndirectRef {
+	if len(o.reserved) == 0 {
+		return o.alloc.Alloc(obj)
+	}
+	ref := o.reserved[0]
+	o.reserved = o.reserved[1:]
+	o.alloc.AllocAt(ref.ObjectNum, obj)
+	return ref
+}
+
+// writeDescriptor writes the FontDescriptor of a font named name whose
 // program is the stream fileRef, reached by fileKey: FontFile2 for TrueType
 // outlines, FontFile3 for CFF (ISO 32000-1, 9.8.2, Table 126).
-func (f *Font) writeDescriptor(alloc *writer.ObjAllocator, name, fileKey string, fileRef ast.PdfIndirectRef) ast.PdfIndirectRef {
+func (f *Font) writeDescriptor(out *fontObjects, name, fileKey string, fileRef ast.PdfIndirectRef) ast.PdfIndirectRef {
 	_, scale := f.scaler()
 	// CapHeight and StemV are required of a font descriptor (ISO 32000-1,
 	// 9.8.2, Table 122), and the tables Load reads record neither: the
 	// ascent stands for the cap height and 80 for a regular stem. Such
 	// metrics serve a reader that substitutes a font it lacks (9.8.1); the
 	// embedded program draws its own glyphs.
-	return alloc.Alloc(ast.PdfDict{
+	return out.add(ast.PdfDict{
 		"Type":               ast.PdfName("FontDescriptor"),
 		"FontName":           ast.PdfName(name),
 		"Flags":              ast.PdfInt(f.flags),
@@ -181,12 +199,17 @@ func cidVerticalArray(vadvances map[uint16]int, widths map[uint16]uint16, unitsP
 	return result
 }
 
-// toUnicodeCMap generates the ToUnicode CMap stream mapping each 2-byte code
+// toUnicodeCMap returns [toUnicodeText] as a stream, uncompressed.
+func toUnicodeCMap(toUnicode map[uint16]string) ast.PdfStream {
+	return ast.NewStream(ast.PdfDict{}, toUnicodeText(toUnicode))
+}
+
+// toUnicodeText generates the ToUnicode CMap mapping each 2-byte code
 // to the text it stands for (ISO 32000-1, 9.10.3), as PDF/A requires and
 // text extraction needs. Each entry is a bfchar whose destination is the
 // text in UTF-16BE, so a ligature's code maps to every character it draws
 // (Adobe Technical Note #5411). Code 0, .notdef, and empty text get no entry.
-func toUnicodeCMap(toUnicode map[uint16]string) ast.PdfStream {
+func toUnicodeText(toUnicode map[uint16]string) []byte {
 	type entry struct {
 		code uint16
 		text string
@@ -233,5 +256,5 @@ func toUnicodeCMap(toUnicode map[uint16]string) ast.PdfStream {
 	b.WriteString("end\n")
 	b.WriteString("end\n")
 
-	return ast.NewStream(ast.PdfDict{}, []byte(b.String()))
+	return []byte(b.String())
 }

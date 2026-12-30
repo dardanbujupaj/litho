@@ -315,7 +315,7 @@ func mergedLang(ctx context.Context, sources []MergeSource) (ast.PdfString, stri
 //
 // A merge carries the catalog entries of its first source and the pages of
 // every source, and a page insertion keeps the target's catalog (see
-// [InsertPages]). litho reads the entry in both directions, as pdf.js does
+// [EditRun.InsertPages]). litho reads the entry in both directions, as pdf.js does
 // (see document.initCatalogVersion), so a first source whose catalog said
 // /1.4 made the merge with a PDF 2.0 source read as 1.4 under a %PDF-2.0
 // header. ISO 32000-1, 7.7.2 (Table 28) lets the entry raise a document's

@@ -14,8 +14,16 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typography/embed"
 )
 
-// TextFontCandidate reads one font program a [TextFontSource] offers.
-type TextFontCandidate func(ctx context.Context) ([]byte, error)
+// TextFontCandidate is one font program a [TextFontSource] offers.
+type TextFontCandidate struct {
+	// Key identifies the program among all the ones offered while a document is
+	// edited, so that it is read once: two candidates with one comparable Key
+	// read the same program. Nil reads the program at every line that tries it.
+	Key any
+	// Program reads the program. No bytes and no error stand for a program to
+	// pass over.
+	Program func(ctx context.Context) ([]byte, error)
+}
 
 // TextFontRequest describes the font a line of text asks for.
 type TextFontRequest struct {
@@ -42,26 +50,35 @@ const maxTextFontCandidates = 4096
 // maxUncoveredListed bounds how many characters a refusal names.
 const maxUncoveredListed = 8
 
-// textFonts embeds, once per program, the fonts the lines of text of one
-// edit draw with. A line asks [textFonts.draw] for its font, which reserves
-// the font's object and records the glyphs the line uses; [textFonts.finish]
-// then writes each font subset to every glyph recorded, so two lines drawn
-// with the same program share one embedded subset.
+// textFonts draws the lines of text of one edit with the fonts of a
+// [fontStore]. A line asks [textFonts.draw] for its font, which records the
+// glyphs the line uses, so two lines drawn with the same program share one
+// embedded subset, whichever edit of the store drew them.
 type textFonts struct {
+	store  *fontStore
 	source TextFontSource
-	fonts  []*sharedTextFont
-	// loaded caches the programs parsed, by the hash of their bytes, so a
-	// program the source offers for every line is read once.
-	loaded map[[32]byte]*embed.Font
-	// standard is the standard Helvetica the edit's appearances fall back
-	// on ([appearanceFont]), written at its first use; zero before.
-	standard ast.PdfIndirectRef
-	// zapf is the standard ZapfDingbats a check mark falls back on
-	// ([checkMarkAppearance]), written at its first use; zero before.
-	zapf ast.PdfIndirectRef
+	// fonts are the fonts the lines of this edit draw with, in the order they
+	// were taken. A line takes one of them before it asks the source, so what
+	// an edit draws with does not depend on the edits before it.
+	fonts []*sharedTextFont
 	// fontMetrics caches the /DR fonts read for their widths, by object
 	// number ([textFonts.metrics]).
 	fontMetrics map[int]*typography.Font
+}
+
+// fontStore holds the fonts the edits of one [EditRun] draw with. Each
+// program is parsed once and written once, subset to the glyphs every edit
+// drew.
+type fontStore struct {
+	// loaded holds the programs parsed, by the hash of their bytes, and read
+	// those a candidate with a key gave, by that key, nil for one that gave
+	// none that parses.
+	loaded map[[32]byte]*embed.Font
+	read   map[any]*embed.Font
+	// fonts are the embedded fonts, in the order they were first drawn with.
+	fonts []*sharedTextFont
+	// standard are the standard 14 fonts written, by name.
+	standard map[string]ast.PdfIndirectRef
 }
 
 // metrics returns the font dict, reached as obj, read for its widths as text
@@ -88,39 +105,56 @@ func (f *textFonts) metrics(ctx context.Context, doc *document.Document, obj ast
 	return font
 }
 
-// zapfDingbats returns the standard ZapfDingbats of the edit, writing it at
-// the first call ([typography.WriteStandard14Font]).
+// zapfDingbats returns the standard ZapfDingbats a check mark falls back on
+// ([checkMarkAppearance]), see [fontStore.standardFont].
 func (f *textFonts) zapfDingbats(alloc *writer.ObjAllocator) (ast.PdfIndirectRef, error) {
-	if f.zapf.ObjectNum == 0 {
-		ref, err := typography.WriteStandard14Font(alloc, "ZapfDingbats")
-		if err != nil {
-			return ast.PdfIndirectRef{}, fmt.Errorf("writing the check mark font: %w", err)
-		}
-		f.zapf = ref
+	ref, err := f.store.standardFont(alloc, "ZapfDingbats")
+	if err != nil {
+		return ast.PdfIndirectRef{}, fmt.Errorf("writing the check mark font: %w", err)
 	}
-	return f.zapf, nil
+	return ref, nil
 }
 
-// standardFont returns the standard Helvetica of the edit, writing it at the
-// first call ([typography.WriteStandard14Font]).
+// standardFont returns the standard Helvetica the edit's appearances fall
+// back on ([appearanceFont]), see [fontStore.standardFont].
 func (f *textFonts) standardFont(alloc *writer.ObjAllocator) (ast.PdfIndirectRef, error) {
-	if f.standard.ObjectNum == 0 {
-		ref, err := typography.WriteStandard14Font(alloc, "Helvetica")
-		if err != nil {
-			return ast.PdfIndirectRef{}, fmt.Errorf("writing the fallback font: %w", err)
-		}
-		f.standard = ref
+	ref, err := f.store.standardFont(alloc, "Helvetica")
+	if err != nil {
+		return ast.PdfIndirectRef{}, fmt.Errorf("writing the fallback font: %w", err)
 	}
-	return f.standard, nil
+	return ref, nil
 }
 
-// sharedTextFont is one program the edit draws with: the font object it
-// is reached by and the subset recording the glyphs its lines draw (see
+// standardFont returns the standard 14 font name, writing it at the first
+// call for it ([typography.WriteStandard14Font]).
+func (t *fontStore) standardFont(alloc *writer.ObjAllocator, name string) (ast.PdfIndirectRef, error) {
+	if ref, ok := t.standard[name]; ok {
+		return ref, nil
+	}
+	ref, err := typography.WriteStandard14Font(alloc, name)
+	if err != nil {
+		return ast.PdfIndirectRef{}, err
+	}
+	if t.standard == nil {
+		t.standard = make(map[string]ast.PdfIndirectRef)
+	}
+	t.standard[name] = ref
+	return ref, nil
+}
+
+// sharedTextFont is one program the edits draw with: the font object it
+// is reached by and the subset recording the glyphs their lines draw (see
 // [embed.Subset]).
 type sharedTextFont struct {
 	font *embed.Font
 	sub  *embed.Subset
 	ref  ast.PdfIndirectRef
+	// identity is set for a font whose codes are glyph IDs
+	// ([embed.Font.NewIdentitySubset]).
+	identity bool
+	// placed is set once the font's objects have their numbers, and stale
+	// while it was drawn with since it was last written.
+	placed, stale bool
 }
 
 // encode records the glyphs text draws and returns text as a hex string of
@@ -130,6 +164,7 @@ type sharedTextFont struct {
 // the text held, not as the first the program's cmap lists. A character the
 // program lacks draws .notdef and names nothing.
 func (s *sharedTextFont) encode(text string) string {
+	s.stale = true
 	var b strings.Builder
 	b.WriteString("<")
 	for _, r := range text {
@@ -144,10 +179,15 @@ func (s *sharedTextFont) encode(text string) string {
 	return b.String()
 }
 
-// newTextFonts returns the fonts of one edit, offered by source, which may
-// be nil: every line then fails with [ErrNoFontCovers].
+// newTextFonts returns the fonts of one edit that shares none, offered by
+// source, which may be nil: every line then fails with [ErrNoFontCovers].
 func newTextFonts(source TextFontSource) *textFonts {
-	return &textFonts{source: source, loaded: make(map[[32]byte]*embed.Font)}
+	return new(fontStore).forEdit(source)
+}
+
+// forEdit is [newTextFonts] for an edit that shares the fonts of the store.
+func (t *fontStore) forEdit(source TextFontSource) *textFonts {
+	return &textFonts{store: t, source: source}
 }
 
 // drawnText is what a line of text draws with: the font object, the name it
@@ -160,8 +200,8 @@ type drawnText struct {
 	font *embed.Font
 }
 
-// draw returns the font that draws req's text: a font of an earlier line
-// when its program covers the text, else the first program the source offers
+// draw returns the font that draws req's text: a font of an earlier line of
+// the edit when its program covers the text, else the first program the source offers
 // that does. It fails with [ErrNoFontCovers], naming the characters no
 // program has, when none does.
 func (t *textFonts) draw(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, req TextFontRequest) (drawnText, error) {
@@ -186,20 +226,16 @@ func (t *textFonts) draw(ctx context.Context, alloc *writer.ObjAllocator, doc *d
 		if err := ctx.Err(); err != nil {
 			return drawnText{}, err
 		}
-		data, err := candidate(ctx)
+		font, err := t.store.program(ctx, doc, candidate)
 		if err != nil {
 			return drawnText{}, fmt.Errorf("reading a font program: %w", err)
 		}
-		if len(data) == 0 {
-			continue
-		}
-		font, err := t.load(ctx, doc, data)
-		if err != nil {
+		if font == nil {
 			continue
 		}
 		missing := font.Uncovered(req.Text)
 		if len(missing) == 0 {
-			s := &sharedTextFont{font: font, sub: font.NewSubset(), ref: alloc.Alloc(ast.PdfNull{})}
+			s := t.store.shared(alloc, font, false)
 			t.fonts = append(t.fonts, s)
 			return t.use(s, req.Text), nil
 		}
@@ -220,33 +256,102 @@ func (t *textFonts) use(s *sharedTextFont, text string) drawnText {
 	}
 }
 
+// program returns the program candidate reads, parsed, or nil for one to
+// pass over: it gives no bytes, or does not parse.
+func (t *fontStore) program(ctx context.Context, doc *document.Document, candidate TextFontCandidate) (*embed.Font, error) {
+	if candidate.Key != nil {
+		if font, ok := t.read[candidate.Key]; ok {
+			return font, nil
+		}
+	}
+	data, err := candidate.Program(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var font *embed.Font
+	if len(data) > 0 {
+		if font, err = t.load(ctx, data); err != nil {
+			if doc != nil {
+				doc.Logger.Debug("text font: skipping a program that does not parse", "err", err)
+			}
+			font = nil
+		}
+	}
+	// A program that did not parse because ctx ended is not one to pass over.
+	if candidate.Key != nil && ctx.Err() == nil {
+		if t.read == nil {
+			t.read = make(map[any]*embed.Font)
+		}
+		t.read[candidate.Key] = font
+	}
+	return font, nil
+}
+
 // load parses data under ctx, once per distinct program.
-func (t *textFonts) load(ctx context.Context, doc *document.Document, data []byte) (*embed.Font, error) {
+func (t *fontStore) load(ctx context.Context, data []byte) (*embed.Font, error) {
 	key := sha256.Sum256(data)
 	if f, ok := t.loaded[key]; ok {
 		return f, nil
 	}
 	f, err := embed.Load(ctx, data)
 	if err != nil {
-		if doc != nil {
-			doc.Logger.Debug("text font: skipping a program that does not parse", "err", err)
-		}
 		return nil, err
+	}
+	if t.loaded == nil {
+		t.loaded = make(map[[32]byte]*embed.Font)
 	}
 	t.loaded[key] = f
 	return f, nil
 }
 
-// finish writes every font drawn with, subset to the glyphs recorded.
-func (t *textFonts) finish(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+// shared returns the embedded font of font, a program the store loaded,
+// allocating its object at the first call. identity asks for codes that are
+// glyph IDs ([embed.Font.NewIdentitySubset]): one program drawn with in both
+// shapes is two fonts.
+func (t *fontStore) shared(alloc *writer.ObjAllocator, font *embed.Font, identity bool) *sharedTextFont {
+	for _, s := range t.fonts {
+		if s.font == font && s.identity == identity {
+			return s
+		}
+	}
+	s := &sharedTextFont{font: font, identity: identity, ref: alloc.Alloc(ast.PdfNull{})}
+	if identity {
+		s.sub = font.NewIdentitySubset()
+	} else {
+		s.sub = font.NewSubset()
+	}
+	t.fonts = append(t.fonts, s)
+	return s
+}
+
+// place gives the objects of every font drawn with the numbers they are
+// written at, so that they stand after what the edit that first drew with the
+// font wrote, whenever [fontStore.write] writes them.
+func (t *fontStore) place(alloc *writer.ObjAllocator) {
+	for _, s := range t.fonts {
+		if !s.placed {
+			s.sub.Reserve(alloc)
+			s.placed = true
+		}
+	}
+}
+
+// write writes every font drawn with since it was last written, subset to
+// the glyphs recorded.
+func (t *fontStore) write(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
+	t.place(alloc)
 	var d writer.Deflater
 	for _, s := range t.fonts {
+		if !s.stale {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := s.sub.Write(ctx, alloc, &d, textFontLogger(doc), s.ref, ast.PdfIndirectRef{}); err != nil {
-			return err
+			return fmt.Errorf("embedding a font: %w", err)
 		}
+		s.stale = false
 	}
 	return nil
 }

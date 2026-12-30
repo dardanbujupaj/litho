@@ -56,7 +56,7 @@ func NewFontProviderSource(p plugins.FontProvider) FontSource {
 		if err != nil || program == nil {
 			return nil, err
 		}
-		return []mutations.TextFontCandidate{func(context.Context) ([]byte, error) { return program, nil }}, nil
+		return []mutations.TextFontCandidate{{Program: func(context.Context) ([]byte, error) { return program, nil }}}, nil
 	}}
 }
 
@@ -74,7 +74,10 @@ func newFontFilesSource(files *fontFiles) FontSource {
 		offered := make(map[*fontFile]bool, len(ranked))
 		out := make([]mutations.TextFontCandidate, 0, len(indexed))
 		read := func(file *fontFile) mutations.TextFontCandidate {
-			return func(context.Context) ([]byte, error) { return files.load(logger, file) }
+			return mutations.TextFontCandidate{
+				Key:     file,
+				Program: func(context.Context) ([]byte, error) { return files.load(logger, file) },
+			}
 		}
 		for _, file := range ranked {
 			offered[file] = true

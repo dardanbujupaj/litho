@@ -286,7 +286,7 @@ type FullRewriteConfig struct {
 	Version         string
 	RequiredVersion string
 	// PageSources are the documents the overrides hold pages copied from (see
-	// [InsertPages]). The header declares at least the version each of them
+	// [EditRun.InsertPages]). The header declares at least the version each of them
 	// declares, as a merge's header declares its latest source's (see
 	// [Merge]), whichever version the fields above name.
 	PageSources []*document.Document

@@ -408,7 +408,7 @@ var ErrFieldValueNotAddressable = errors.New("form field value has no indirect r
 
 // ErrFormFieldNotFound reports a form field name the document does not carry.
 //
-// [SetFormField] looks for the name in the interactive form's /Fields (ISO
+// [EditRun.SetFormField] looks for the name in the interactive form's /Fields (ISO
 // 32000-1, 12.7.2) and among the widget annotations the pages carry
 // (12.5.6.19). A name found in neither, including in a document with no form at
 // all, is the caller's mistake: inventing the field would leave a value no
@@ -420,7 +420,7 @@ var ErrFormFieldNotFound = errors.New("form field not found")
 // button or a signature field, a state no widget of a check box or radio
 // button group shows, a value outside the options of a choice field the user
 // cannot type into, or several selections for a field that allows one (see
-// [SetFormField] and [SetFormFieldValues]). pdf.ErrFormFieldValue is this
+// [EditRun.SetFormField] and [EditRun.SetFormFieldValues]). pdf.ErrFormFieldValue is this
 // value.
 var ErrFormFieldValue = errors.New("value the form field cannot hold")
 
@@ -436,7 +436,7 @@ var ErrFlattenIncomplete = errors.New("the form cannot be flattened in full")
 
 // ErrTextNotEncodable reports stamp text a standard font cannot draw.
 //
-// [StampText] writes a standard font's text in WinAnsiEncoding (ISO 32000-1,
+// [EditRun.StampText] writes a standard font's text in WinAnsiEncoding (ISO 32000-1,
 // Annex D.2), one byte a character. A character outside it has no code to
 // show, and writing the text's UTF-8 bytes instead puts mojibake on the page,
 // so the stamp is refused and the caller supplies a font that covers the text.

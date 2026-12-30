@@ -140,8 +140,9 @@ type MutationFunc func(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 //
 // overrides holds objects an earlier stage replaced or added, keyed by their
 // number in doc, such as the repairs of a remediation. They are queued before
-// the mutations, so the update carries them and a mutation builds on them, the
-// way the unsigned incremental write orders them. Signing used to start from
+// edits, which may be nil, applies the queued ones, so the update carries them
+// and an edit builds on them, the way the unsigned incremental write orders
+// them. Signing used to start from
 // an empty allocator, and a document signed after a remediation lost every
 // repair the remediation had kept in overrides.
 //
@@ -158,7 +159,7 @@ type MutationFunc func(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 //   - All corpora: of another 110 files sampled across them, remediated at
 //     PDF/A-2b and signed, poppler's pdfsig reported a digest mismatch on all
 //     58 signed while the ByteRange was filled in after the digest.
-func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Document, signer Signer, info SignatureInfo, overrides map[int]ast.PdfObject, mutations []MutationFunc, xrefStream bool, media *document.MediaBoxDefault) error {
+func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Document, signer Signer, info SignatureInfo, overrides map[int]ast.PdfObject, edits MutationFunc, xrefStream bool, media *document.MediaBoxDefault) error {
 	alloc := writer.NewDocumentAllocator(ctx, doc)
 	// A done ctx can stop the raw-byte augmentation short, and the allocator
 	// then starts below objects the file defines.
@@ -171,9 +172,9 @@ func WriteWithSignature(ctx context.Context, dst io.Writer, doc *document.Docume
 		alloc.AllocAt(objNum, overrides[objNum])
 	}
 
-	// Apply non-signature mutations first.
-	for _, m := range mutations {
-		if err := m(ctx, alloc, doc); err != nil {
+	// Apply the other edits first.
+	if edits != nil {
+		if err := edits(ctx, alloc, doc); err != nil {
 			return fmt.Errorf("applying mutation: %w", err)
 		}
 	}

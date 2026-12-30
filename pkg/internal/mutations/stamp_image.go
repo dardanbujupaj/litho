@@ -22,7 +22,7 @@ import (
 )
 
 // ImageStampOptions describes a single image overlay applied by
-// [StampImage]. It is the internal form of the public ImageStamp API.
+// [EditRun.StampImage]. It is the internal form of the public ImageStamp API.
 type ImageStampOptions struct {
 	// Data is the raw image file bytes. Supported formats are JPEG
 	// (pass-through via /DCTDecode) and PNG (decoded and re-compressed
@@ -51,7 +51,7 @@ type ImageStampOptions struct {
 // as an image of mimeType: a JPEG whose markers name no frame of one, three or
 // four components, or a PNG whose header does not decode. It reads the headers
 // alone, so a caller checks a stamp before it is applied. A PNG whose pixel
-// data is damaged passes, and fails with the same error when [StampImage]
+// data is damaged passes, and fails with the same error when [EditRun.StampImage]
 // decodes it.
 func CheckStampImage(data []byte, mimeType string) error {
 	switch mimeType {
