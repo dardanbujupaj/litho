@@ -426,6 +426,9 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 	next := 0
 	// twice holds the indexes in sh.Rows of the rows the file lists again.
 	twice := map[int]bool{}
+	// The cells of a row gather in cells, which every row reuses, so that
+	// each row keeps a slice of its own size.
+	var cells []sheet.Cell
 	for _, re := range data.Kids() {
 		if !re.Is(nsMain, "row") {
 			continue
@@ -442,11 +445,18 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 		}
 		next = idx + 1
 		row := sheet.Row{Index: idx, CustomHeight: boolAttr(re, "customHeight"), Hidden: boolAttr(re, "hidden"), ThickTop: boolAttr(re, "thickTop"), ThickBottom: boolAttr(re, "thickBot")}
-		if v, err := strconv.ParseFloat(attr(re, "ht"), 64); err == nil && numeric.PositiveFinite(v) {
+		height := 0.0
+		// Parsing an absent attribute would allocate its error.
+		if s, ok := re.Attr("ht"); ok {
+			if v, err := strconv.ParseFloat(s, 64); err == nil && numeric.PositiveFinite(v) {
+				height = v
+			}
+		}
+		if height > 0 {
 			// Excel measures again a row whose height no screen of its own
 			// gives, in a book it measures (sheet.Document.FitRows).
-			if row.CustomHeight || w.customDefault || r.styles.knownFonts || r.normalUnserved || wholePixels(v) {
-				row.Height = r.rowHeight(v)
+			if row.CustomHeight || w.customDefault || r.styles.knownFonts || r.normalUnserved || wholePixels(height) {
+				row.Height = r.rowHeight(height)
 			}
 		} else if w.customDefault && !row.ThickTop && !row.ThickBottom {
 			// A custom default height is the row's own; Excel fits a row
@@ -457,6 +467,7 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			row.Style = r.style(intAttr(re, "s", 0))
 		}
 		col := 0
+		cells = cells[:0]
 		for _, c := range re.Kids() {
 			if !c.Is(nsMain, "c") {
 				continue
@@ -481,9 +492,9 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 			if err := sheet.ChargeCells(limits.BudgetFrom(r.ctx), 1); err != nil {
 				return err
 			}
-			row.Cells = append(row.Cells, cell)
+			cells = append(cells, cell)
 		}
-		if len(row.Cells) == 0 && row.Height == 0 && !row.Hidden && row.Style == nil {
+		if len(cells) == 0 && row.Height == 0 && !row.Hidden && row.Style == nil {
 			if !sh.UnlistedRowsHidden {
 				continue
 			}
@@ -493,7 +504,9 @@ func (w *sheetReader) sheetData(data *ooxml.Element) error {
 				return err
 			}
 		}
-		row.Cells = w.dedupCells(row.Cells)
+		if len(cells) > 0 {
+			row.Cells = slices.Clone(w.dedupCells(cells))
+		}
 		if at, dup := w.rowAt[idx]; dup {
 			// A row listed twice keeps its first record, its cells merged
 			// once they are all read.

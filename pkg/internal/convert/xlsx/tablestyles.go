@@ -386,35 +386,45 @@ func (ts *tableStyle) overlay(t tableInfo, row, col int) overlay {
 	if t.header {
 		bodyRow--
 	}
-	var chain []*dxf
-	add := func(on bool, name string) {
-		if d := ts.elements[name]; on && d != nil {
-			chain = append(chain, d)
+	// The formats that apply, in order, with the region each covers. A cell
+	// takes at most one stripe of each kind, so eight hold them all.
+	type element struct {
+		d      *dxf
+		region int
+	}
+	var held [8]element
+	chain := held[:0]
+	add := func(on bool, name string, region int) {
+		if !on {
+			return
+		}
+		if d := ts.elements[name]; d != nil {
+			chain = append(chain, element{d, region})
 		}
 	}
-	add(header && col == a.LastColumn, "lastHeaderCell")
-	add(header && col == a.FirstColumn, "firstHeaderCell")
-	add(header, "headerRow")
-	add(total, "totalRow")
-	add(t.firstCol && col == a.FirstColumn, "firstColumn")
-	add(t.lastCol && col == a.LastColumn, "lastColumn")
+	add(header && col == a.LastColumn, "lastHeaderCell", regionCell)
+	add(header && col == a.FirstColumn, "firstHeaderCell", regionCell)
+	add(header, "headerRow", regionRow)
+	add(total, "totalRow", regionRow)
+	add(t.firstCol && col == a.FirstColumn, "firstColumn", regionColumn)
+	add(t.lastCol && col == a.LastColumn, "lastColumn", regionColumn)
 	if !total && !header {
 		if t.rowStripes && bodyRow >= 0 {
 			first := bodyRow%(ts.rowStripe[0]+ts.rowStripe[1]) < ts.rowStripe[0]
-			add(!first, "secondRowStripe")
-			add(first, "firstRowStripe")
+			add(!first, "secondRowStripe", regionRow)
+			add(first, "firstRowStripe", regionRow)
 		}
 		if t.colStripes {
 			rel := col - a.FirstColumn
 			first := rel%(ts.colStripe[0]+ts.colStripe[1]) < ts.colStripe[0]
-			add(!first, "secondColumnStripe")
-			add(first, "firstColumnStripe")
+			add(!first, "secondColumnStripe", regionColumn)
+			add(first, "firstColumnStripe", regionColumn)
 		}
 	}
-	add(true, "wholeTable")
+	add(true, "wholeTable", regionTable)
 	var o overlay
-	for _, d := range chain {
-		o.add(d)
+	for _, e := range chain {
+		o.add(e.d)
 	}
 	// A border side comes from the first element that draws it there: an
 	// element's outer side on the edge of the region it covers, its inner
@@ -431,12 +441,11 @@ func (ts *tableStyle) overlay(t tableInfo, row, col int) overlay {
 		css.Right:  {col == a.LastColumn, dxfRight, dxfVertical, true},
 	}
 	for side, s := range sides {
-		for _, d := range chain {
-			region := ts.region(d)
-			outer := s.edge || region == regionCell || s.vertical && region == regionColumn || !s.vertical && region == regionRow
-			b := d.border[s.inner]
+		for _, e := range chain {
+			outer := s.edge || e.region == regionCell || s.vertical && e.region == regionColumn || !s.vertical && e.region == regionRow
+			b := e.d.border[s.inner]
 			if outer {
-				b = d.border[s.outer]
+				b = e.d.border[s.outer]
 			}
 			if b != nil {
 				o.border[side] = *b
@@ -447,45 +456,15 @@ func (ts *tableStyle) overlay(t tableInfo, row, col int) overlay {
 	return o
 }
 
-// The regions a table style element covers.
+// The regions a table style element covers: a row (the header and total
+// rows, a row stripe) across the table, a column (the first and last
+// columns, a column stripe) down it, one header cell, or the whole table.
 const (
 	regionTable = iota
 	regionRow
 	regionColumn
 	regionCell
 )
-
-// region returns the region the element of format d covers: a row (the
-// header and total rows, a row stripe) across the table, a column (the
-// first and last columns, a column stripe) down it, one header cell, or
-// the whole table.
-func (ts *tableStyle) region(d *dxf) int {
-	for _, e := range elementRegions {
-		if ts.elements[e.name] == d {
-			return e.region
-		}
-	}
-	return regionTable
-}
-
-// elementRegions are the regions of the table style elements that cover
-// less than the whole table. Each element holds its own format, so at
-// most one of them matches a format.
-var elementRegions = [...]struct {
-	name   string
-	region int
-}{
-	{"headerRow", regionRow},
-	{"totalRow", regionRow},
-	{"firstRowStripe", regionRow},
-	{"secondRowStripe", regionRow},
-	{"firstColumn", regionColumn},
-	{"lastColumn", regionColumn},
-	{"firstColumnStripe", regionColumn},
-	{"secondColumnStripe", regionColumn},
-	{"firstHeaderCell", regionCell},
-	{"lastHeaderCell", regionCell},
-}
 
 // cellRef returns the cell at row and col, added with its row when the
 // sheet lacks it.
