@@ -107,12 +107,18 @@ func (b *builder) mathElement(ctx context.Context, n *dom.Node, st *css.Style) [
 // element of another kind is left out; depth is n's nesting under the
 // math element and count the elements met, for the context's check.
 func (b *builder) formulaTree(ctx context.Context, n *dom.Node, lang string, depth int, count *int) *formula.Element {
+	// A child CSS displays none, or positions out of the flow, is no
+	// in-flow child of its parent (MathML Core, 3.1.2).
 	st := b.computed.Style(n)
-	if st == nil || st.Display == css.DisplayNone || depth > 0 && (st.Position == css.Absolute || st.Position == css.Fixed) {
-		// A child CSS displays none, or positions out of the flow, is no
-		// in-flow child of its parent (MathML Core, 3.1.2); litho draws
-		// the absolutely positioned children of a formula nowhere.
+	if st == nil || st.Display == css.DisplayNone {
 		return nil
+	}
+	if depth > 0 && (st.Position == css.Absolute || st.Position == css.Fixed) {
+		b.warnOnce(warn.ContentUnsupported, warn.Omitted, "positioned formula part", "an absolutely positioned part of a formula is not drawn")
+		return nil
+	}
+	if st.FontSize > maxFormulaSize {
+		b.warnOnce(warn.ContentUnsupported, warn.Approximated, "formula size", fmt.Sprintf("a formula is set at a font size of %d points, the largest a formula takes", maxFormulaSize))
 	}
 	*count++
 	if *count%1024 == 0 && ctx.Err() != nil {
@@ -147,6 +153,10 @@ func (b *builder) formulaTree(ctx context.Context, n *dom.Node, lang string, dep
 	return e
 }
 
+// maxFormulaSize is the largest font size of a formula, in points: 1,000,
+// the largest its text is shaped at ([text.Style]).
+const maxFormulaSize = 1000
+
 // formulaStyle returns the formula style of the computed style st of a
 // MathML element in language lang. It sets none of the formula's options
 // for other producers: menclose is laid out as an mrow, its notations
@@ -159,7 +169,7 @@ func formulaStyle(st *css.Style, lang string) *formula.Style {
 	}
 	fs := &formula.Style{
 		Families: text.BrowserFamilies(st.FontFamilies, lang),
-		Size:     min(max(st.FontSize, 0.01), 1000),
+		Size:     min(max(st.FontSize, 0.01), maxFormulaSize),
 		Weight:   st.FontWeight,
 		Italic:   st.FontStyle != css.FontNormal,
 		Lang:     lang,
