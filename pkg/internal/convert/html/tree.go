@@ -603,21 +603,15 @@ func headerScope(n *dom.Node) typeset.TableScope {
 	if g := tr.Parent; g != nil && g.DataAtom == atom.Thead {
 		return typeset.ScopeColumn
 	}
-	first, data := true, false
-	for c := tr.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type != dom.ElementNode {
-			continue
-		}
-		if c == n && !first {
+	for c := n.PrevSibling; c != nil; c = c.PrevSibling {
+		if c.Type == dom.ElementNode {
 			return typeset.ScopeColumn
 		}
-		first = false
-		if c.DataAtom == atom.Td {
-			data = true
-		}
 	}
-	if data {
-		return typeset.ScopeRow
+	for c := n.NextSibling; c != nil; c = c.NextSibling {
+		if c.Type == dom.ElementNode && c.DataAtom == atom.Td {
+			return typeset.ScopeRow
+		}
 	}
 	return typeset.ScopeColumn
 }
