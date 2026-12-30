@@ -133,10 +133,12 @@ type reader struct {
 	// diagrams read, the last one's id.
 	shrinkGroupCount int
 	// notesRead marks the notes page layout read from the first notes
-	// slide: notesSlideBox, notesTextBox and notesShapes.
+	// slide: notesSlideBox, notesTextBox and notesShapes, whose first
+	// notesDecorations are the notes master's own.
 	notesRead                   bool
 	notesSlideBox, notesTextBox typeset.Rect
 	notesShapes                 []*slides.Shape
+	notesDecorations            int
 	warnings                    []typeset.Warning
 	warned                      map[string]bool
 	// annotate reads the slides' comments as their annotations write them

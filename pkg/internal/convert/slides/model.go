@@ -157,6 +157,11 @@ type Slide struct {
 	// zero for none.
 	NotesFill Fill
 	NotesLine Line
+	// NotesFurniture, when not nil, are the shapes the slide's notes page
+	// repeats in place of the document's NotesShapes: the notes master's
+	// decorations and the slide number, date and footer placeholders the
+	// slide's own notes page holds.
+	NotesFurniture []*Shape
 	// NotesShapes are the other shapes of the slide's notes page, a text box
 	// or a picture put on it by hand, at their places on the page; nil for
 	// none, and when no notes page prints.

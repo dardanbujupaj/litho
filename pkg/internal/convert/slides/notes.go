@@ -165,7 +165,11 @@ func (b *builder) notesPage(s *Slide, n int) (*typeset.Page, *typeset.StructElem
 		// page, as a running header or footer does: artifacts (ISO
 		// 32000-1, 14.8.2.2.2).
 		b.links = nil
-		for _, sp := range b.doc.NotesShapes {
+		repeated := b.doc.NotesShapes
+		if s.NotesFurniture != nil {
+			repeated = s.NotesFurniture
+		}
+		for _, sp := range repeated {
 			if sp == nil {
 				continue
 			}

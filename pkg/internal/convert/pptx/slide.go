@@ -3,6 +3,7 @@ package pptx
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -187,7 +188,8 @@ func (r *reader) background(sl *layer) slides.Fill {
 // of its notes slide's first body placeholder, whether the slide has a notes
 // slide at all, empty or not, and, when notes pages print, the notes slide's
 // other shapes but its date, footer, header and slide number placeholders,
-// which the notes page layout holds ([reader.notesLayout]).
+// which it reads apart, with the notes master's shapes, as the page's
+// furniture.
 func (r *reader) notes(s *slides.Slide, slidePart string) error {
 	part := r.related(slidePart, relNotesSlide)
 	if part == "" {
@@ -245,6 +247,9 @@ func (r *reader) notes(s *slides.Slide, slidePart string) error {
 	if !r.notesPages {
 		return nil
 	}
+	if nm != nil {
+		s.NotesFurniture = append(slices.Clip(r.notesShapes[:r.notesDecorations]), r.notesFooters(nl, part)...)
+	}
 	var others ooxml.Element
 	for _, k := range nl.tree.Kids() {
 		if p, ok := phOf(k); k != text && (!ok || p.typ != "sldImg" && !footerKind(p)) {
@@ -286,15 +291,24 @@ func (r *reader) notesLayout(nl, nm *layer, part string) error {
 	if err := r.shapeList(&r.notesShapes, &shapeCtx{layer: nm, sc: nl.sc, ns: nsP, part: nm.part}, nm.tree); err != nil {
 		return err
 	}
+	r.notesDecorations = len(r.notesShapes)
+	r.notesShapes = append(r.notesShapes, r.notesFooters(nl, part)...)
+	return nil
+}
+
+// notesFooters reads the date, footer, header and slide number placeholders of
+// the notes slide nl of part, which take the places of its notes master's.
+func (r *reader) notesFooters(nl *layer, part string) []*slides.Shape {
+	var out []*slides.Shape
 	c := &shapeCtx{layer: nl, sc: nl.sc, ns: nsP, part: part, slide: true}
 	for _, k := range nl.phs {
 		if p, _ := phOf(k); footerKind(p) {
 			if s := r.autoShape(c, k); s != nil {
-				r.notesShapes = append(r.notesShapes, s)
+				out = append(out, s)
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 // p0 returns the placeholder of el, the zero placeholder for none.
