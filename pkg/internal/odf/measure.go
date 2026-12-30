@@ -70,9 +70,9 @@ var (
 //   - probe, odt: Writer strokes its hairline dimension lines the same.
 const measureHairline = 0.1
 
-// hairlineArrow is the width a hairline's dashes are sized for: half a
+// hairlineDashWidth is the width a hairline's dashes are sized for: half a
 // point.
-const hairlineArrow = 0.5
+const hairlineDashWidth = 0.5
 
 // The value's font when no style sets one: Liberation Serif at 11.991
 // points, Calc's 12 points as it prints them.
@@ -401,7 +401,8 @@ func LayMeasure(ctx context.Context, el *Element, p Props, ds *DrawStyles, app M
 // quarter turn it lies on.
 const turnEpsilon = 1e-9
 
-// Draw returns the fragments of m moved by (dx, dy).
+// Draw returns the fragments of m moved by (dx, dy). Every call shares
+// the fragments m holds: don't change them.
 func (m *Measure) Draw(dx, dy float64) []typeset.Fragment {
 	if dx == 0 && dy == 0 {
 		return m.frags
@@ -457,7 +458,7 @@ func measureStroke(p Props, ds *DrawStyles, kind string) measureLine {
 		l.Color.A = math.Max(0, math.Min(1, v))
 	}
 	if w == 0 {
-		l.Width, l.hairline = hairlineArrow, true
+		l.Width, l.hairline = hairlineDashWidth, true
 	}
 	if kind == "dash" && ds != nil {
 		if d := ds.Dashes[p.Get("draw:stroke-dash")]; d != nil {

@@ -72,8 +72,8 @@ const (
 
 // Element is one element of an XML document, or one of its text nodes:
 // a text node has an empty Name and its characters in Text. Children are
-// in document order. An Element is read-only once parsed and safe for
-// concurrent reads.
+// in document order. An Element is safe for concurrent reads. Once parsed,
+// only [Package.DropContent] changes one.
 type Element struct {
 	Name     xml.Name
 	Attr     []xml.Attr

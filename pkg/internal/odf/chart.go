@@ -58,7 +58,7 @@ func ParseChart(ctx context.Context, pkg *Package, dir string) (*chart.Chart, er
 		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parsing the chart %s: %w", warn.Shown(dir), err)
+		return nil, fmt.Errorf("reading the chart: %w", err)
 	}
 	// The chart keeps strings of the trees, none of their elements.
 	defer hold.Keep(0)
@@ -67,7 +67,7 @@ func ParseChart(ctx context.Context, pkg *Package, dir string) (*chart.Chart, er
 	unread := err != nil && !IsNotExist(err)
 	switch {
 	case unread && limits.Stops(err):
-		return nil, fmt.Errorf("parsing the chart %s: %w", warn.Shown(dir), err)
+		return nil, fmt.Errorf("reading the chart: %w", err)
 	case err != nil:
 		styles = nil
 	default:
@@ -114,7 +114,9 @@ func (p *Package) keepChart(dir string, c *chart.Chart) {
 // ChartFromDocument reads a chart from its parsed content document, an
 // office:document-content root or the office:document a flat document
 // embeds in its draw:object, and its styles document, nil for none. The
-// points it styles are charged to the budget ctx carries.
+// points it styles are charged to the budget ctx carries. It fails with
+// office.ErrMalformed when content holds no chart, and with the budget's
+// error when the budget refuses what the chart holds.
 func ChartFromDocument(ctx context.Context, content, styles *Element) (*chart.Chart, error) {
 	ch := Section(content, "body").Child(NSOffice, "chart").Child(NSChart, "chart")
 	if ch == nil {

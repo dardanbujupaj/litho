@@ -153,9 +153,9 @@ var zipMagic = []byte("PK\x03\x04")
 // decrypted and opened in its place.
 //
 // It fails with office.ErrMalformed for anything else, office.ErrEncrypted
-// for a package whose content or styles are encrypted and opts.Password
-// is empty or does not open, limits.ErrInputTooLarge past the caps, and
-// ctx's error when ctx ends first.
+// when opts.Password is empty or does not open an encrypted entry Open
+// reads, limits.ErrInputTooLarge past the caps, and ctx's error when ctx
+// ends first.
 func Open(ctx context.Context, data []byte, opts Options) (*Package, error) {
 	return OpenSource(ctx, office.NewSource(data), opts)
 }

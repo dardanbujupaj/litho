@@ -44,7 +44,8 @@ type Formula struct {
 	// settings' RelativeFontHeightIndices, 60 per cent when they state
 	// none.
 	ScriptScale float64
-	// Warnings lists what the reading left out of the formula.
+	// Warnings lists what the reading left out of the formula or
+	// approximated.
 	Warnings []typeset.Warning
 	// view is the visible area LibreOffice Math's layout gave the
 	// formula, as its settings record it; zero when they do not.
@@ -127,6 +128,7 @@ const maxFormulaSize = 1000
 // object once for all the references to it: an object reads from its own
 // parts alone and lays out from the formula, the document's setter and
 // fonts alone, wherever it is referenced. The zero value is ready to use.
+// It is not safe for concurrent use.
 type Formulas struct {
 	setter *formula.Setter
 	read   map[string]*Formula
@@ -183,7 +185,9 @@ func formulaObject(obj *Element) string {
 // flat document, or the object directory of the package its xlink:href
 // names, whose manifest media type is a formula's or whose content is a
 // math element. It fails as [Package.ParseFile] does on the object's
-// content.
+// content, with office.ErrMalformed for an object of a formula's media
+// type whose content holds no math element, and with an error
+// [limits.Stops] reports on its settings.
 func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, error) {
 	if obj == nil {
 		return nil, nil
@@ -213,7 +217,7 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 		}
 		content, err := pkg.ParseFile(ctx, path.Join(dir, "content.xml"))
 		if err != nil {
-			return nil, fmt.Errorf("reading the formula %s: %w", warn.Shown(dir), err)
+			return nil, fmt.Errorf("reading the formula: %w", err)
 		}
 		math = formulaMath(content)
 		if math == nil {
@@ -229,7 +233,7 @@ func ReadFormula(ctx context.Context, pkg *Package, obj *Element) (*Formula, err
 			settings = s
 		case IsNotExist(err):
 		case limits.Stops(err):
-			return nil, fmt.Errorf("reading the formula %s: %w", warn.Shown(dir), err)
+			return nil, fmt.Errorf("reading the formula: %w", err)
 		default:
 			r.warn(warn.PartMalformed, warn.Approximated, "a formula's settings do not parse; it takes the default fonts and size")
 		}
@@ -286,10 +290,11 @@ func formulaConfig(settings *Element, name string) (string, bool) {
 	return ConfigItem(settings, name)
 }
 
-// ConfigItem returns the text of the first configuration item name of
+// ConfigItem returns the text of the configuration item name of
 // settings, an office:document-settings root or an office:settings
-// element (ODF 1.3, Part 3, 3.10), and whether it holds one. A nil
-// settings holds none.
+// element (ODF 1.3, Part 3, 3.10), and whether it holds one. Of several
+// items of that name, the last in document order counts. A nil settings
+// holds none.
 func ConfigItem(settings *Element, name string) (string, bool) {
 	if settings == nil {
 		return "", false
@@ -556,7 +561,8 @@ type FittedFormula struct {
 	// AltText is the formula's alternate description: the tokens in
 	// reading order (ISO 32000-1, 14.9.3).
 	AltText string
-	// Warnings lists what the layout could not draw.
+	// Warnings lists the formula's own warnings, then what the layout
+	// could not draw.
 	Warnings []typeset.Warning
 }
 

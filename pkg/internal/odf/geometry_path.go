@@ -21,8 +21,8 @@ import (
 // turn (SVG 1.1, F.6). The geometry has one path, filled and stroked,
 // whose open subpaths are stroked only, as LibreOffice draws a path
 // shape. On an error it keeps the path up to the last complete command,
-// as SVG 1.1, F.2 asks. It returns nil for data that draws nothing. The
-// commands are charged to mem.
+// as SVG 1.1, F.2 asks. It returns nil for data without a complete
+// command. The commands are charged to mem.
 func PathData(mem *limits.Budget, d string, view typeset.Rect) *shape.Custom {
 	cmds := parsePathData(mem, d)
 	if len(cmds) == 0 {
