@@ -377,6 +377,9 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 //     uncompressed mode in any row, so none is reported incomplete for it.
 //   - All corpora: no JPXDecode image lacks coded data, so none is reported
 //     incomplete.
+//   - All corpora: five DCTDecode images lack coded data and are reported
+//     incomplete, four in pdfjs issue11230.pdf and one in pdfjs bug1130815.pdf.
+//     Reporting them leaves their samples unchanged.
 func keepsDamagedPrefix(decoded []byte, err error) bool {
 	return len(decoded) > 0 && (errors.Is(err, ErrInvalidASCIIHex) || errors.Is(err, ErrInvalidASCII85) || errors.Is(err, errDamagedData))
 }
