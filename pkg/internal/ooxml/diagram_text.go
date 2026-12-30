@@ -414,12 +414,22 @@ func (z *sizer) spec(s *DiagramShape) *textSize {
 			}
 		}
 	}
-	for i, r := range sameAs {
-		switch {
-		case t.hasInset[r.side]:
-			t.insets[i], t.hasInset[i] = float64(t.insets[r.side]*r.factor), true
-		case s.Inset[r.side]:
-			s.Insets[i], s.Inset[i] = trunc(float64(s.Insets[r.side])*r.factor), true
+	// In side order, never the map's, and in as many passes as there are
+	// sides: a margin may refer to one that refers to another.
+	for range t.insets {
+		for i := range t.insets {
+			r, ok := sameAs[i]
+			switch {
+			case !ok:
+				continue
+			case t.hasInset[r.side]:
+				t.insets[i], t.hasInset[i] = float64(t.insets[r.side]*r.factor), true
+			case s.Inset[r.side]:
+				s.Insets[i], s.Inset[i] = trunc(float64(s.Insets[r.side])*r.factor), true
+			default:
+				continue
+			}
+			delete(sameAs, i)
 		}
 	}
 	for i := range t.insets {
