@@ -702,7 +702,7 @@ func (f *flattener) composite(ctx context.Context, pg *document.Page, a *Analysi
 		if err == nil {
 			return comp, nil
 		}
-		if !errors.Is(err, page.ErrStopped) && limits.Field(err) != "MaxRenderPixels" {
+		if !fitsFewerPixels(err) {
 			return nil, err
 		}
 		if last {
@@ -710,6 +710,16 @@ func (f *flattener) composite(ctx context.Context, pg *document.Page, a *Analysi
 		}
 		dpi /= 2
 	}
+}
+
+// fitsFewerPixels reports whether a composite that failed with err may succeed
+// at a lower resolution: one stopped at the render pixel budget, and not one
+// whose content takes too much work, which would only take it again.
+func fitsFewerPixels(err error) bool {
+	if errors.Is(err, page.ErrTooMuchWork) {
+		return false
+	}
+	return errors.Is(err, page.ErrStopped) || limits.Field(err) == "MaxRenderPixels"
 }
 
 // compositeAt is [flattener.composite] at one resolution, the page's pixels

@@ -193,8 +193,8 @@ func TestWorkCountsPixels(t *testing.T) {
 			doc, pg := open(t, workFixture(kind, levels).bytes(), models.Limits{})
 			takes := int64(1<<levels) * pixels * cost / costOperator
 			_, _, err := Render(context.Background(), doc, pg, Options{DPI: 72, operators: takes})
-			if !errors.Is(err, ErrTooLarge) || limits.Field(err) != "" || !strings.Contains(err.Error(), "the work of more than") {
-				t.Errorf("within %d operators: %v, want ErrTooLarge", takes, err)
+			if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrTooMuchWork) || limits.Field(err) != "MaxRenderPixels" {
+				t.Errorf("within %d operators: %v, want ErrTooMuchWork", takes, err)
 			}
 			if _, report, err := Render(context.Background(), doc, pg, Options{DPI: 72, operators: takes + takes/2 + 5000}); err != nil || report.Unsupported[Skipped] != 0 {
 				t.Errorf("within half as much again: %v, %v", err, report.Unsupported)

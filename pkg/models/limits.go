@@ -186,6 +186,10 @@ type Limits struct {
 	// is drawn. The renderer holds 16 bytes a pixel for the page. Default
 	// 50,000,000, a US Letter or A4 page at 600 dpi, at most 2^30.
 	//
+	// It bounds what drawing a page costs too: content that paints the page over
+	// and over fails with the same error. A bound above the default allows as
+	// much more work, and one below it no less.
+	//
 	// It bounds flattening transparency the same way
 	// ([github.com/gotenberg/litho/pkg/pdf.Writer.FlattenTransparency], and
 	// PDF/A-1 remediation). Flattening draws a page of more than a few million

@@ -15,6 +15,12 @@ import (
 // pdf.ErrRenderTooLarge.
 var ErrTooLarge = errors.New("page render exceeds its budget")
 
+// ErrTooMuchWork reports content that takes more work than one render does
+// ([maxRenderOperators]). It wraps [ErrTooLarge], and [limits.Field] names
+// MaxRenderPixels for it, but fewer pixels are no way around it: the operators
+// of the content count at any resolution.
+var ErrTooMuchWork = fmt.Errorf("%w: its content takes too much work", ErrTooLarge)
+
 // ErrStopped reports a render [Options.StopOverBudget] or
 // [Options.StopCoarseMasks] ended early. It wraps [ErrTooLarge], so every
 // construct that stops on a budget stops on it too.

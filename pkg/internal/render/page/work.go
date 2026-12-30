@@ -56,7 +56,7 @@ func newWork(operators, budget int64) *work {
 func (w *work) step() error {
 	w.spent += costOperator
 	if w.spent > w.limit {
-		return fmt.Errorf("%w: its content takes the work of more than %d operators, what they paint counted by its pixels", ErrTooLarge, w.limit/costOperator)
+		return limits.Raisable("MaxRenderPixels", fmt.Errorf("%w, more than that of %d operators, what they paint counted by its pixels", ErrTooMuchWork, w.limit/costOperator))
 	}
 	return nil
 }
