@@ -236,6 +236,7 @@ func (d *document) pageOf(e *ooxml.Element) *section {
 	if e != nil {
 		s.readPage(e)
 		s.readColumns(e.Child(w, "cols"))
+		s.placeGutter(d.settings.gutterAtTop, e.Child(w, "rtlGutter"))
 	}
 	s.applyMargins(d.opts.Margins)
 	s.applyOptions(d.opts)
@@ -347,9 +348,7 @@ func (d *document) parseSection(e *ooxml.Element, prev *section) *section {
 	if t := e.Child(w, "titlePg"); t != nil {
 		s.titlePage = ooxml.Toggle(t)
 	}
-	if s.gutter > 0 {
-		s.placeGutter(d.settings.gutterAtTop, e.Child(w, "rtlGutter") != nil && ooxml.Toggle(e.Child(w, "rtlGutter")))
-	}
+	s.placeGutter(d.settings.gutterAtTop, e.Child(w, "rtlGutter"))
 	// The page borders measured from the text follow its margins.
 	s.applyMargins(d.opts.Margins)
 	if v := e.Child(w, "vAlign"); v != nil {
@@ -414,8 +413,8 @@ func namesDefault(e *ooxml.Element, local string) bool {
 // placeGutter moves the section's gutter into the margin it widens: the
 // top margin when the document puts the gutter at the top (ECMA-376 Part
 // 1, 17.15.1.49 gutterAtTop), the right one for a right-to-left gutter
-// (17.6.16 rtlGutter), else the gutter stays beside the left margin, on
-// the inside edge of a page with mirrored margins.
+// (17.6.16 rtlGutter, the element rtl), else the gutter stays beside the
+// left margin, on the inside edge of a page with mirrored margins.
 //
 // # Corpus evidence
 //
@@ -424,15 +423,17 @@ func namesDefault(e *ooxml.Element, local string) bool {
 //     full width between the side margins.
 //   - litho/docx sections-margins-gutter: Word prints the even pages of
 //     mirrored margins with the inside margin and the gutter on the right.
-func (s *section) placeGutter(atTop, rtl bool) {
+func (s *section) placeGutter(atTop bool, rtl *ooxml.Element) {
 	switch {
+	case s.gutter <= 0:
+		return
 	case atTop:
 		if s.margin[css.Top] < 0 {
 			s.margin[css.Top] -= s.gutter
 		} else {
 			s.margin[css.Top] += s.gutter
 		}
-	case rtl:
+	case rtl != nil && ooxml.Toggle(rtl):
 		s.margin[css.Right] += s.gutter
 	default:
 		return

@@ -126,3 +126,22 @@ func TestComments_PastTheDepth(t *testing.T) {
 		t.Errorf("comments nested past the depth: %v, want an error naming MaxConvertDepth", err)
 	}
 }
+
+// TestPageOf_Gutter gives the drawings of a section the page its text has:
+// a gutter above the text or on its right leaves its left edge alone.
+func TestPageOf_Gutter(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ settings, sect string }{
+		"top":  {`<w:gutterAtTop/>`, ``},
+		"rtl":  {``, `<w:rtlGutter/>`},
+		"left": {``, ``},
+	} {
+		b := build(t, `<w:p/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:gutter="720"/>`+tc.sect+`</w:sectPr>`,
+			map[string]string{"word/settings.xml": `<w:settings ` + nsDecl + `>` + tc.settings + `</w:settings>`})
+		page, sec := b.d.pageOf(b.d.root.Child(w, "body").Child(w, "sectPr")), b.secs[0]
+		if page.margin != sec.margin || page.gutter != sec.gutter || page.contentWidth() != sec.contentWidth() {
+			t.Errorf("%s: margins %v, gutter %v and width %v, want %v, %v and %v", name,
+				page.margin, page.gutter, page.contentWidth(), sec.margin, sec.gutter, sec.contentWidth())
+		}
+	}
+}
