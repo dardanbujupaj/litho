@@ -439,14 +439,23 @@ func charOf(pr *ooxml.Element, local, def string) string {
 	return v[:size]
 }
 
-// op returns an mo of text s and attributes kv, name and value pairs.
-func op(s string, kv ...string) *formula.Element {
-	e := &formula.Element{Name: "mo", Text: s}
+// token returns the element name of text s, its attributes kv, name and
+// value pairs, then more.
+func token(name, s string, more []formula.Attr, kv ...string) *formula.Element {
+	e := &formula.Element{Name: name, Text: s}
+	// Sized once: tokens are most of what an equation makes.
+	if n := len(kv)/2 + len(more); n > 0 {
+		e.Attrs = make([]formula.Attr, 0, n)
+	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		e.Attrs = append(e.Attrs, formula.Attr{Name: kv[i], Value: kv[i+1]})
 	}
+	e.Attrs = append(e.Attrs, more...)
 	return e
 }
+
+// op returns an mo of text s and attributes kv, name and value pairs.
+func op(s string, kv ...string) *formula.Element { return token("mo", s, nil, kv...) }
 
 // el returns the element name holding children.
 func el(name string, children ...*formula.Element) *formula.Element {
@@ -833,7 +842,7 @@ func (b *reader) cell(content *formula.Element) *formula.Element {
 	if b.scaled > 0 {
 		return el("mtd", content)
 	}
-	strut := &formula.Element{Name: "mspace", Attrs: []formula.Attr{{Name: "height", Value: emOf(rowAscent)}, {Name: "depth", Value: emOf(rowDescent)}}}
+	strut := &formula.Element{Name: "mspace", Attrs: []formula.Attr{{Name: "height", Value: strutHeight}, {Name: "depth", Value: strutDepth}}}
 	td := el("mtd", strut, content)
 	b.cells = append(b.cells, td)
 	return td
@@ -857,6 +866,10 @@ const (
 	rowDescent = 0.32
 	cellSpace  = 0.5
 )
+
+// strutHeight and strutDepth are [rowAscent] and [rowDescent] as CSS
+// lengths, formatted once for the struts of every cell.
+var strutHeight, strutDepth = emOf(rowAscent), emOf(rowDescent)
 
 // matrix maps m:m (22.1.2.60): its rows (m:mr) of cells, each column
 // justified as its mcJc says (22.1.2.65, centred by default), the
@@ -954,25 +967,14 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 	if seg != nil && onOff(rPr, "aln", false) {
 		seg.split()
 	}
-	var sb strings.Builder
-	for _, t := range r.Kids() {
-		if t.Is(ooxml.NSM, "t") {
-			sb.WriteString(t.Text)
-		}
-	}
-	s := sb.String()
+	s := runText(r)
 	if s == "" {
 		return
 	}
 	s = strings.ToValidUTF8(s, "�")
 	attrs := b.runAttrs(r)
 	tok := func(name, text string, kv ...string) *formula.Element {
-		e := &formula.Element{Name: name, Text: text}
-		for i := 0; i+1 < len(kv); i += 2 {
-			e.Attrs = append(e.Attrs, formula.Attr{Name: kv[i], Value: kv[i+1]})
-		}
-		e.Attrs = append(e.Attrs, attrs...)
-		return e
+		return token(name, text, attrs, kv...)
 	}
 	if onOff(rPr, "nor", false) {
 		for i, part := range strings.Split(s, "&") {
@@ -1030,7 +1032,7 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 			emit(mi)
 		default:
 			marks()
-			text := string(rs[i:j])
+			text := mapRunes(rs[i:j], normal)
 			if c == '-' {
 				// Word sets a hyphen-minus in an equation as a minus
 				// sign.
@@ -1048,13 +1050,38 @@ func (b *reader) run(r *ooxml.Element, depth int, seg *segmenter, emit func(*for
 	}
 }
 
+// runText returns the text of the m:t elements of the run r.
+func runText(r *ooxml.Element) string {
+	// A run's one m:t, the usual case, is returned as it is, not copied.
+	first := ""
+	var joined strings.Builder
+	for _, t := range r.Kids() {
+		switch {
+		case !t.Is(ooxml.NSM, "t"):
+		case first == "":
+			first = t.Text
+		default:
+			if joined.Len() == 0 {
+				joined.WriteString(first)
+			}
+			joined.WriteString(t.Text)
+		}
+	}
+	if joined.Len() > 0 {
+		return joined.String()
+	}
+	return first
+}
+
 // mapRunes returns rs in variant v.
 func mapRunes(rs []rune, v variant) string {
-	var sb strings.Builder
+	// A token fits the buffer on the stack, so its string is all it takes.
+	var buf [32]byte
+	out := buf[:0]
 	for _, r := range rs {
-		sb.WriteRune(styled(r, v))
+		out = utf8.AppendRune(out, styled(r, v))
 	}
-	return sb.String()
+	return string(out)
 }
 
 // runAttrs returns the attributes that state the size and colour of the
