@@ -38,7 +38,7 @@ type patternSource struct {
 // resolvePattern follows the href chain of the pattern element of id,
 // nil when id names no pattern element.
 func (r *renderer) resolvePattern(id string) *patternSource {
-	el := r.d.byID(id)
+	el := r.d.server(id)
 	if el == nil || el.Data != "pattern" {
 		return nil
 	}
@@ -62,7 +62,7 @@ func (r *renderer) resolvePattern(id string) *patternSource {
 			r.hrefOutside(cur, warn.Approximated, templateOutside)
 			break
 		}
-		cur = r.d.byID(ref)
+		cur = r.d.server(ref)
 	}
 	return ps
 }

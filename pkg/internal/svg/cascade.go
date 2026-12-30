@@ -12,15 +12,21 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
-// Page is the document the drawings of [FromNode] sit in, which styles
-// them. One Page serves every drawing of a
+// Page is the document the drawings of [FromNode] sit in: what styles them,
+// and where their references lead. One Page serves every drawing of a
 // document, and is safe for concurrent use.
 type Page struct {
 	// Styles cascades the document's style sheets.
 	Styles *css.SVGStyles
+	// Element returns the first element of the document whose id is id, nil
+	// for none, for a drawing whose svg element is from. known is false
+	// where the drawing resolves its references alone, in a shadow tree.
+	Element func(from *html.Node, id string) (n *html.Node, known bool)
 	// Context returns what the drawing of an svg element of the document
 	// inherits.
 	Context func(svg *html.Node) Context
+	// Hidden reports an element display: none hides, itself or an ancestor.
+	Hidden func(n *html.Node) bool
 	// Units is what the font-relative and viewport units resolve against,
 	// its FontSize aside.
 	Units css.Units
@@ -72,8 +78,50 @@ func styleText(n *html.Node) string {
 	return b.String()
 }
 
-// byID returns the element of the drawing whose id is id, nil for none.
-func (d *Document) byID(id string) *html.Node { return d.ids[id] }
+// byID returns the SVG element of id a reference of the drawing names, nil for
+// none: the document's first element of that id, in another drawing or not.
+func (d *Document) byID(id string) *html.Node {
+	if d.page.Element != nil {
+		if n, known := d.page.Element(d.root, id); known {
+			if n == nil || n.Namespace != "svg" {
+				return nil
+			}
+			return n
+		}
+	}
+	return d.ids[id]
+}
+
+// server returns the element of id a paint, a clip-path, a mask or a marker
+// names. One in another drawing that is not displayed gives nothing.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 156 paints a gradient and a pattern of an svg of
+//     display: none, or inside a div of display: none, as their fallback,
+//     drops the clip path, the mask and the marker, and draws the filter,
+//     the textPath and the use that name an element there; those of an svg
+//     of no size all apply. A gradient named by the id of a div before it,
+//     or of a gradient of display: none before it, paints nothing.
+func (d *Document) server(id string) *html.Node {
+	n := d.byID(id)
+	if n == nil || d.page.Hidden == nil {
+		return n
+	}
+	top := outermost(n)
+	if top != d.root && d.page.Hidden(top) {
+		return nil
+	}
+	return n
+}
+
+// outermost returns the svg element of the drawing the SVG element n is in.
+func outermost(n *html.Node) *html.Node {
+	for n.Parent != nil && n.Parent.Type == html.ElementNode && n.Parent.Namespace == "svg" {
+		n = n.Parent
+	}
+	return n
+}
 
 // boxProperties are the properties of an svg element of an HTML document
 // that apply to its box: its own style, and the layout, have them.

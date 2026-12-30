@@ -100,8 +100,11 @@
 //     elements alone, on a screen of its natural size. The geometry
 //     properties cx, cy, r, rx, ry, x, y, width, height and d apply over the
 //     attributes of the same name (SVG 2, 6.7).
-//   - Reuse: what a use element draws matches the rules where it is
-//     declared and inherits from the use element (SVG 2, 5.6).
+//   - References: an inline drawing reaches the elements of the other
+//     drawings of its document. What a use element draws matches the rules
+//     where it is declared and inherits from the use element (SVG 2, 5.6). A
+//     gradient, a pattern, a clip path, a mask and a marker of a drawing that
+//     display: none hides give nothing, as in Chromium.
 //
 // # Not supported
 //

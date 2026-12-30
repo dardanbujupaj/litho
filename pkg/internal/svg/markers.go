@@ -276,7 +276,7 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 // ancestors, not from the shape. start reports the first vertex, which
 // auto-start-reverse turns round.
 func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
-	me := r.d.byID(id)
+	me := r.d.server(id)
 	if me == nil || me.Data != "marker" || r.marking[me] {
 		return
 	}

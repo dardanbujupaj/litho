@@ -90,7 +90,7 @@ func (r *renderer) flatPaint(p paint, st *style, box bbox, what string) (typeset
 	if p.kind != paintURL {
 		return r.colorOf(p, st)
 	}
-	if el := r.d.byID(p.url); el != nil && el.Data == "pattern" {
+	if el := r.d.server(p.url); el != nil && el.Data == "pattern" {
 		r.d.warn(warn.ContentUnsupported, warn.Approximated, fmt.Sprintf("a pattern %s is drawn in its fallback colour", what))
 		if p.fallback == nil {
 			return typeset.Color{}, false
@@ -155,7 +155,7 @@ func (r *renderer) gradientOf(id string) (*gradient, bool) {
 // the attributes and stops of its href chain. It reports false when the
 // reference does not name a gradient.
 func (r *renderer) resolveGradient(id string) (*gradient, bool) {
-	el := r.d.byID(id)
+	el := r.d.server(id)
 	if el == nil || el.Data != "linearGradient" && el.Data != "radialGradient" {
 		return nil, false
 	}
@@ -191,7 +191,7 @@ func (r *renderer) resolveGradient(id string) (*gradient, bool) {
 			r.hrefOutside(cur, warn.Approximated, templateOutside)
 			break
 		}
-		cur = r.d.byID(ref)
+		cur = r.d.server(ref)
 	}
 	return g, true
 }
@@ -390,7 +390,7 @@ type clipMember struct {
 // into the chain, returns no region and clips nothing. seen holds the clip
 // paths of the chain so far.
 func (r *renderer) clipPath(n *html.Node, id string, box *bbox, seen []*html.Node) ([]clipRegion, bool) {
-	cp := r.d.byID(id)
+	cp := r.d.server(id)
 	if cp == nil || cp.Data != "clipPath" {
 		return nil, false
 	}

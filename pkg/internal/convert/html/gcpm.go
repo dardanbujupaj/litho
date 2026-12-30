@@ -75,7 +75,7 @@ func (b *builder) gcpmID() string {
 	for {
 		b.gcpm.ids++
 		id := fmt.Sprintf("litho-gcpm-%d", b.gcpm.ids)
-		if !b.scan.ids[id] {
+		if _, taken := b.scan.ids[id]; !taken {
 			return id
 		}
 	}

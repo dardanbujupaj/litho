@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -100,6 +101,95 @@ func TestDraw_SVGImageKeepsItsOwnStyles(t *testing.T) {
 		if a, b := paintedAt(page, 10, y), paintedAt(page, 30, y); a != "lime" || b != "blue" {
 			t.Errorf("the image at %d is %s and %s, want lime and blue", y, a, b)
 		}
+	}
+}
+
+// TestDraw_ReferencesBetweenInlineSVGs draws what one inline SVG names in
+// another, by how the page hides that one ([svg.Page]).
+func TestDraw_ReferencesBetweenInlineSVGs(t *testing.T) {
+	t.Parallel()
+	const defs = `<symbol id="sym" viewBox="0 0 10 10"><rect width="10" height="10" fill="lime"/></symbol><path id="path" d="M0 0h20v20H0z" fill="lime"/>
+		<linearGradient id="lin"><stop stop-color="lime"/></linearGradient><pattern id="pat" width="1" height="1"><rect width="20" height="20" fill="lime"/></pattern>
+		<clipPath id="clip"><rect width="5" height="5"/></clipPath><mask id="mask"><rect width="5" height="5" fill="white"/></mask>
+		<marker id="mark" markerWidth="20" markerHeight="20" refX="10" refY="10" markerUnits="userSpaceOnUse"><rect width="20" height="20" fill="lime"/></marker>
+		<filter id="filter"><feFlood flood-color="lime"/></filter>`
+	const rect = `<rect width="20" height="20" `
+	none, shown := map[string]string{
+		`<use href="#sym"/>`: "lime", `<use xlink:href="#path"/>`: "lime",
+		rect + `fill="url(#lin)"/>`: "white", rect + `fill="url(#lin) blue"/>`: "blue", rect + `fill="url(#pat) blue"/>`: "blue",
+		rect + `clip-path="url(#clip)" fill="blue"/>`: "blue", rect + `mask="url(#mask)" fill="blue"/>`: "blue",
+		`<path d="M10 10h1" marker-start="url(#mark)"/>`: "white", rect + `filter="url(#filter)"/>`: "lime",
+	}, map[string]string{
+		`<use href="#sym"/>`: "lime", `<use href="#path"/>`: "lime",
+		rect + `fill="url(#lin) blue"/>`: "lime", rect + `fill="url(#pat) blue"/>`: "lime",
+		rect + `clip-path="url(#clip)" fill="blue"/>`: "white", rect + `mask="url(#mask)" fill="blue"/>`: "white",
+		`<path d="M10 10h1" marker-start="url(#mark)"/>`: "lime", rect + `filter="url(#filter)"/>`: "lime",
+	}
+	for hide, tests := range map[string]map[string]string{
+		`<svg style="display:none">` + defs + `</svg>`:                       none,
+		`<div style="display:none"><svg>` + defs + `</svg></div>`:            none,
+		`<svg width="0" height="0" style="display:block">` + defs + `</svg>`: shown,
+	} {
+		for body, want := range tests {
+			for name, src := range map[string]string{
+				"before": hide + `<svg class="v" width="20" height="20">` + body + `</svg>`,
+				"after":  `<svg class="v" width="20" height="20">` + body + `</svg>` + hide,
+			} {
+				img := drawSVGPage(t, `<!DOCTYPE html><style>@page{margin:0} body{margin:0} .v{display:block}</style>`+src, 40, 40)
+				if got := paintedAt(img, 14, 14); got != want {
+					t.Errorf("%s of %.30s, defined %s, is %s, want %s", body, hide, name, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestDraw_ReferencesTheFirstElementOfAnID checks that the first element of
+// the document with an id takes the reference, whatever it is.
+func TestDraw_ReferencesTheFirstElementOfAnID(t *testing.T) {
+	t.Parallel()
+	const own = `<svg class="v" width="20" height="20"><defs><rect id="a" width="20" height="20" fill="lime"/></defs><use href="#a"/></svg>`
+	for first, want := range map[string]string{
+		"": "lime", `<svg style="display:none"><rect id="a" width="20" height="20" fill="blue"/></svg>`: "blue", `<div id="a"></div>`: "white",
+	} {
+		img := drawSVGPage(t, `<!DOCTYPE html><style>@page{margin:0} body{margin:0} .v{display:block}</style>`+first+own, 40, 40)
+		if got := paintedAt(img, 14, 14); got != want {
+			t.Errorf("after %q the use is %s, want %s", first, got, want)
+		}
+	}
+}
+
+// TestDraw_UseAcrossInlineSVGs checks that the element of a sprite matches the
+// rules where the sprite declares it and takes its colours and variables from
+// the use element (SVG 2, 5.6).
+func TestDraw_UseAcrossInlineSVGs(t *testing.T) {
+	t.Parallel()
+	img := drawSVGPage(t, `<!DOCTYPE html><style>@page{margin:0} body{margin:0} .v{display:block;float:left;width:20px;height:20px}
+		.sprite .m{fill:lime} .icon .m{fill:red} .c{--c:lime;color:lime}</style>
+		<svg class="sprite" style="display:none;fill:red;--c:red"><symbol id="m"><path class="m" d="M0 0h20v20H0z"/></symbol><symbol id="v"><path style="fill:var(--c)" d="M0 0h20v20H0z"/></symbol><symbol id="f"><path d="M0 0h20v20H0z"/></symbol></svg>
+		<div class="icon c"><svg class="v"><use href="#m"/></svg><svg class="v"><use href="#v"/></svg><svg class="v" fill="currentColor"><use href="#f"/></svg></div>`, 80, 40)
+	for i, what := range []string{"a rule of the sprite", "a variable of the use", "the fill of the use"} {
+		if got := paintedAt(img, 10+20*i, 10); got != "lime" {
+			t.Errorf("%s: %s, want lime", what, got)
+		}
+	}
+}
+
+// TestConvert_UsesAcrossInlineSVGsEnd checks that drawings whose uses lead
+// round one another, and drawings that each use the next twice, end.
+func TestConvert_UsesAcrossInlineSVGsEnd(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	b.WriteString(`<!DOCTYPE html><svg><g id="x"><use href="#y"/></g></svg><svg><g id="y"><use href="#x"/></g></svg><svg id="s"><use href="#t"/></svg><svg id="t"><use href="#s"/></svg>`)
+	b.WriteString(`<svg width="10" height="10"><path id="n0" d="M0 0h1v1z"/></svg>`)
+	for i := range 10 {
+		fmt.Fprintf(&b, `<svg style="display:none"><g id="n%d"><use href="#n%d"/><use href="#n%d"/></g></svg>`, i+1, i, i)
+	}
+	b.WriteString(`<svg width="10" height="10"><use href="#n10"/></svg>`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := Convert(ctx, strings.NewReader(b.String()), testFonts(t), Options{}); err != nil {
+		t.Fatal(err)
 	}
 }
 

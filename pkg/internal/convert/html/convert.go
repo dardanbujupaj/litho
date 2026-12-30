@@ -888,8 +888,9 @@ type scan struct {
 	// shadowSheets lists those of each shadow tree that has some, in the
 	// order of [css.Shadows.Roots].
 	shadowSheets []treeSheets
-	// ids holds every id attribute and a[name] of the document.
-	ids map[string]bool
+	// ids holds the first element of every id attribute of the document,
+	// and nil for an a[name] no element has as its id.
+	ids map[string]*dom.Node
 	// svg reports an inline SVG drawing in the document.
 	svg bool
 	// defs holds the first SVG clipPath, mask, filter or shape element of
@@ -922,7 +923,7 @@ type scan struct {
 // stylesheet elements, the ids and the base URL. docURL is the document's
 // URL, see [documentBase].
 func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docURL string) (*scan, error) {
-	s := &scan{ids: map[string]bool{}, defs: map[string]*dom.Node{}, resourceBase: docURL, docURL: docURL}
+	s := &scan{ids: map[string]*dom.Node{}, defs: map[string]*dom.Node{}, resourceBase: docURL, docURL: docURL}
 	if docURL != documentURL {
 		// A document on the network resolves its links against its URL.
 		s.linkBase = docURL
@@ -942,7 +943,9 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 			}
 		}
 		if id, ok := attr(n, "id"); ok && id != "" {
-			s.ids[id] = true
+			if s.ids[id] == nil {
+				s.ids[id] = n
+			}
 			if _, seen := s.defs[id]; !seen && n.Namespace == "svg" && (n.Data == "clipPath" || n.Data == "mask" || n.Data == "filter" || svgShapes[n.Data]) {
 				s.defs[id] = n
 			}
@@ -969,7 +972,9 @@ func scanDocument(ctx context.Context, doc *dom.Node, shadows *css.Shadows, docU
 			}
 		case atom.A:
 			if name, ok := attr(n, "name"); ok && name != "" {
-				s.ids[name] = true
+				if _, taken := s.ids[name]; !taken {
+					s.ids[name] = nil
+				}
 			}
 		case atom.Template:
 			// A template's content is inert (HTML Standard, 4.12.3).

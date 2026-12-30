@@ -677,7 +677,7 @@ func (b *builder) syntheticID() string {
 	for {
 		b.synthetic++
 		id := fmt.Sprintf("litho-heading-%d", b.synthetic)
-		if !b.scan.ids[id] {
+		if _, taken := b.scan.ids[id]; !taken {
 			return id
 		}
 	}

@@ -201,7 +201,8 @@ func (b *builder) inlineSVG(ctx context.Context, n *dom.Node, st *css.Style, dep
 
 // newSVGPage returns the document of b, styled by r with opts, as its inline
 // SVG drawings see it, nil when it has none: its style sheets apply to their
-// elements, and each inherits the properties of the elements around it.
+// elements, their references reach one another, and each inherits the
+// properties of the elements around it.
 func (b *builder) newSVGPage(r *css.Resolver, opts css.ComputeOptions) *svg.Page {
 	if !b.scan.svg {
 		return nil
@@ -216,9 +217,16 @@ func (b *builder) newSVGPage(r *css.Resolver, opts css.ComputeOptions) *svg.Page
 	if vw <= 0 || vh <= 0 {
 		vw, vh = b.media.Width, b.media.Height
 	}
+	doc := documentOf(b.scan.root)
+	styles := r.SVGStyles(b.mem, opts, b.computed)
 	return &svg.Page{
-		Styles: r.SVGStyles(b.mem, opts, b.computed),
+		Styles: styles,
 		Units:  css.Units{RootFontSize: styleOf(b.scan.root).FontSize / css.Pt, ViewportWidth: vw / css.Pt, ViewportHeight: vh / css.Pt},
+		Element: func(from *dom.Node, id string) (*dom.Node, bool) {
+			// An id names an element of its own tree alone (HTML Standard,
+			// 7.4.6.4).
+			return b.scan.ids[id], documentOf(from) == doc
+		},
 		Context: func(n *dom.Node) svg.Context {
 			st := styleOf(n)
 			return svg.Context{
@@ -230,6 +238,14 @@ func (b *builder) newSVGPage(r *css.Resolver, opts css.ComputeOptions) *svg.Page
 				Lang:     b.langOf(n),
 				Hidden:   st.Visibility != css.Visible,
 			}
+		},
+		Hidden: func(n *dom.Node) bool {
+			for ; n != nil; n = styles.Parent(n) {
+				if st := b.computed.Style(n); st != nil && st.Display == css.DisplayNone {
+					return true
+				}
+			}
+			return false
 		},
 	}
 }
