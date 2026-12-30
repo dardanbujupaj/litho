@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/mutations"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // matchStructDest matches the PDF/UA-2 intra-document destination rules
@@ -19,11 +20,6 @@ import (
 func matchStructDest(v compliance.Violation) bool {
 	return v.Rule == compliance.Rule_14289_2_8_8_t01 || v.Rule == compliance.Rule_14289_2_8_8_t02
 }
-
-// maxOutlineFixWalk bounds the outline sibling/child walk. Anti-DoS
-// guard, not spec-mandated: real outlines hold far fewer items, and the
-// visited set already breaks cycles.
-const maxOutlineFixWalk = 10000
 
 // fixStructDest gives the destinations of the catalog /OpenAction, of the
 // outline items, of the pages' additional actions and of the annotations a
@@ -124,7 +120,7 @@ func fixStructDest(ctx context.Context, alloc *writer.ObjAllocator, doc *documen
 	}
 
 	if outlines, err := document.ResolveDict(ctx, doc, catalogDict["Outlines"]); err == nil && outlines != nil {
-		count += picker.fixOutlineLevel(ctx, outlines["First"], make(map[int]bool))
+		count += picker.fixOutline(ctx, outlines["First"])
 	}
 
 	count += picker.fixPages(ctx)
@@ -145,8 +141,10 @@ type structElemPicker struct {
 	// [newStructElemPicker]).
 	targets map[int]ast.PdfIndirectRef
 	// walked holds the object numbers of the actions, and of the /Next arrays,
-	// the run has walked (see [structElemPicker.fixAction]).
-	walked map[int]bool
+	// the run has walked (see [structElemPicker.fixAction]), and pending those
+	// it has yet to rewrite.
+	walked  map[int]bool
+	pending []ast.PdfIndirectRef
 }
 
 // newStructElemPicker returns nil when the document has no structure tree
@@ -324,11 +322,11 @@ func (p *structElemPicker) destAction(ctx context.Context, dest ast.PdfObject, i
 		if !ok {
 			return nil, 0
 		}
-		chained, n := p.fixActionDict(ctx, fixed, 0)
+		chained, n := p.fixActionDict(ctx, fixed)
 		if chained == nil {
 			chained = fixed
 		}
-		return chained, 1 + n
+		return chained, 1 + n + p.fixPending(ctx)
 	}
 	d, sd, ok := p.structDest(ctx, resolved)
 	if !ok {
@@ -361,7 +359,7 @@ func (p *structElemPicker) fixOwner(ctx context.Context, owner ast.PdfDict, dest
 	if !hasAction {
 		return nil, 0
 	}
-	fixed, n := p.fixAction(ctx, owner[actionKey], 0)
+	fixed, n := p.fixAction(ctx, owner[actionKey])
 	if fixed == nil {
 		return nil, n
 	}
@@ -383,37 +381,63 @@ func (p *structElemPicker) fixOwner(ctx context.Context, owner ast.PdfDict, dest
 // direct one comes back rewritten for its owner to hold, or nil when it keeps
 // its entries. Each object is walked once a run: a /Next that loops back ends
 // there, an action several owners share gains /SD once, and a /Next array
-// whose direct actions each name it again cannot fan out 2^depth. The depth
-// is capped at [maxActionChainDepth], as deep as compliance judges a chain.
-// It returns the number of GoTo actions given a structure destination.
-func (p *structElemPicker) fixAction(ctx context.Context, obj ast.PdfObject, depth int) (ast.PdfDict, int) {
-	if ctx.Err() != nil || depth > maxActionChainDepth {
-		return nil, 0
-	}
-	ref, isRef := obj.(ast.PdfIndirectRef)
-	if isRef {
-		if ref.ObjectNum <= 0 || p.walked[ref.ObjectNum] {
-			return nil, 0
+// whose direct actions each name it again cannot fan out 2^depth. It returns
+// the number of GoTo actions given a structure destination.
+func (p *structElemPicker) fixAction(ctx context.Context, obj ast.PdfObject) (ast.PdfDict, int) {
+	fixed, n := p.fixDirectAction(ctx, obj)
+	return fixed, n + p.fixPending(ctx)
+}
+
+// fixDirectAction is [structElemPicker.fixAction] for an action written in the
+// value holding it. One written as an object of its own is left to
+// [structElemPicker.fixPending].
+func (p *structElemPicker) fixDirectAction(ctx context.Context, obj ast.PdfObject) (ast.PdfDict, int) {
+	switch v := obj.(type) {
+	case ast.PdfIndirectRef:
+		if v.ObjectNum > 0 && !document.VisitedBefore(v, p.walked) {
+			p.pending = append(p.pending, v)
 		}
-		p.walked[ref.ObjectNum] = true
+	case ast.PdfDict:
+		return p.fixActionDict(ctx, v)
 	}
-	act := liveDictValue(ctx, p.alloc, p.doc, obj)
-	if act == nil {
-		return nil, 0
+	return nil, 0
+}
+
+// fixPending rewrites, at their own object numbers, the actions and the /Next
+// arrays met since it last ran, those they name in turn included, and returns
+// the number of GoTo actions given a structure destination.
+func (p *structElemPicker) fixPending(ctx context.Context) int {
+	count := 0
+	for len(p.pending) > 0 && ctx.Err() == nil {
+		last := len(p.pending) - 1
+		ref := p.pending[last]
+		p.pending = p.pending[:last]
+		if arr := liveArray(ctx, p.alloc, p.doc, ref); arr != nil {
+			fixed, n := p.fixActionArray(ctx, arr)
+			count += n
+			if fixed != nil {
+				p.alloc.AllocAt(ref.ObjectNum, fixed)
+			}
+			continue
+		}
+		act := liveDictValue(ctx, p.alloc, p.doc, ref)
+		if act == nil {
+			continue
+		}
+		fixed, n := p.fixActionDict(ctx, act)
+		count += n
+		if fixed != nil {
+			p.alloc.AllocAt(ref.ObjectNum, fixed)
+		}
 	}
-	fixed, n := p.fixActionDict(ctx, act, depth)
-	if fixed == nil || !isRef {
-		return fixed, n
-	}
-	p.alloc.AllocAt(ref.ObjectNum, fixed)
-	return nil, n
+	return count
 }
 
 // fixActionDict returns the action act with /SD when it is a GoTo action that
 // takes one, and with its /Next rewritten when a direct action in it changed,
 // or nil when act keeps its entries, and the number of GoTo actions of act's
 // tree given a structure destination (see [structElemPicker.fixAction]).
-func (p *structElemPicker) fixActionDict(ctx context.Context, act ast.PdfDict, depth int) (ast.PdfDict, int) {
+func (p *structElemPicker) fixActionDict(ctx context.Context, act ast.PdfDict) (ast.PdfDict, int) {
 	out, ok := p.withStructDest(ctx, act)
 	count := 0
 	if ok {
@@ -423,7 +447,7 @@ func (p *structElemPicker) fixActionDict(ctx context.Context, act ast.PdfDict, d
 	if !hasNext {
 		return out, count
 	}
-	next, m := p.fixNext(ctx, nextObj, depth+1)
+	next, m := p.fixNext(ctx, nextObj)
 	count += m
 	if next == nil {
 		return out, count
@@ -435,47 +459,30 @@ func (p *structElemPicker) fixActionDict(ctx context.Context, act ast.PdfDict, d
 	return out, count
 }
 
-// fixNext gives the GoTo actions of the /Next value nextObj a structure
+// fixNext gives the GoTo actions written in the /Next value nextObj a structure
 // destination (see [structElemPicker.fixAction]). It returns the value
 // rewritten for the action holding it, or nil when the action keeps it, and
 // the number of GoTo actions given a structure destination.
-func (p *structElemPicker) fixNext(ctx context.Context, nextObj ast.PdfObject, depth int) (ast.PdfObject, int) {
-	arr, isArr := nextObj.(ast.PdfArray)
-	ref, isRef := nextObj.(ast.PdfIndirectRef)
-	if isRef {
-		arr = liveArray(ctx, p.alloc, p.doc, ref)
-		isArr = arr != nil
+func (p *structElemPicker) fixNext(ctx context.Context, nextObj ast.PdfObject) (ast.PdfObject, int) {
+	if arr, isArr := nextObj.(ast.PdfArray); isArr {
+		return p.fixActionArray(ctx, arr)
 	}
-	if !isArr {
-		fixed, n := p.fixAction(ctx, nextObj, depth)
-		if fixed == nil {
-			return nil, n
-		}
-		return fixed, n
+	fixed, n := p.fixDirectAction(ctx, nextObj)
+	if fixed == nil {
+		return nil, n
 	}
-	if !isRef {
-		return p.fixActionArray(ctx, arr, depth)
-	}
-	if ref.ObjectNum <= 0 || p.walked[ref.ObjectNum] {
-		return nil, 0
-	}
-	p.walked[ref.ObjectNum] = true
-	fixed, n := p.fixActionArray(ctx, arr, depth)
-	if fixed != nil {
-		p.alloc.AllocAt(ref.ObjectNum, fixed)
-	}
-	return nil, n
+	return fixed, n
 }
 
 // fixActionArray gives the GoTo actions of the actions arr lists a structure
 // destination (see [structElemPicker.fixAction]). It returns arr rewritten,
 // or nil when every entry keeps its value, and the number of GoTo actions
 // given a structure destination.
-func (p *structElemPicker) fixActionArray(ctx context.Context, arr ast.PdfArray, depth int) (ast.PdfObject, int) {
+func (p *structElemPicker) fixActionArray(ctx context.Context, arr ast.PdfArray) (ast.PdfObject, int) {
 	var out ast.PdfArray
 	count := 0
 	for i, item := range arr {
-		fixed, n := p.fixAction(ctx, item, depth)
+		fixed, n := p.fixDirectAction(ctx, item)
 		count += n
 		if fixed == nil {
 			continue
@@ -582,7 +589,7 @@ func (p *structElemPicker) fixAdditionalActions(ctx context.Context, aaObj ast.P
 		if triggers != nil && !slices.Contains(triggers, key) {
 			continue
 		}
-		fixed, n := p.fixAction(ctx, aa[key], 0)
+		fixed, n := p.fixAction(ctx, aa[key])
 		count += n
 		if fixed == nil {
 			continue
@@ -602,23 +609,20 @@ func (p *structElemPicker) fixAdditionalActions(ctx context.Context, aaObj ast.P
 	return out, count
 }
 
-// fixOutlineLevel walks one outline level, giving each item's destination a
-// structure destination, and recurses into children. visited breaks crafted
-// /Next and /First cycles.
-func (p *structElemPicker) fixOutlineLevel(ctx context.Context, obj ast.PdfObject, visited map[int]bool) int {
+// fixOutline gives the destination of each outline item first and the /Next
+// and /First links of the items reach a structure destination. Each item is
+// read once, so a link back to one ends there.
+func (p *structElemPicker) fixOutline(ctx context.Context, first ast.PdfObject) int {
 	count := 0
-	for obj != nil && len(visited) < maxOutlineFixWalk {
-		if ctx.Err() != nil {
-			return count
-		}
+	visited := make(map[int]bool)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
 		ref, isRef := obj.(ast.PdfIndirectRef)
-		if !isRef || visited[ref.ObjectNum] {
-			return count
+		if !isRef || document.VisitedBefore(ref, visited) {
+			return true
 		}
-		visited[ref.ObjectNum] = true
 		item := resolveFromAllocOrDoc(ctx, p.alloc, p.doc, ref)
 		if item == nil {
-			return count
+			return true
 		}
 		if fixed, n := p.fixOwner(ctx, item, "Dest", "A"); n > 0 {
 			if fixed != nil {
@@ -626,9 +630,9 @@ func (p *structElemPicker) fixOutlineLevel(ctx context.Context, obj ast.PdfObjec
 			}
 			count += n
 		}
-		count += p.fixOutlineLevel(ctx, item["First"], visited)
-		obj = item["Next"]
-	}
+		s.Push(item["First"], item["Next"])
+		return true
+	}, first)
 	return count
 }
 
