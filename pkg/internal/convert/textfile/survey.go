@@ -60,22 +60,11 @@ func (s *survey) read(piece []byte) {
 	}
 	s.lay(piece)
 	high := s.high
-	for i, c := range piece {
-		switch {
-		case c >= utf8.RuneSelf:
-			s.high++
-		case 'a' <= c|0x20 && c|0x20 <= 'z':
-			s.letters++
-		case c < ' ':
-			at := (s.size + int64(i)) & 1
-			s.low[at]++
-			if c == 0 {
-				s.zeros[at]++
-			}
-		}
-	}
-	s.size += int64(len(piece))
+	leads := s.count(piece)
 	for len(s.tail) > 0 && len(piece) > 0 {
+		if piece[0] >= firstLead {
+			leads--
+		}
 		s.tail, piece = append(s.tail, piece[0]), piece[1:]
 		for utf8.FullRune(s.tail) {
 			s.tail = append(s.tail[:0], s.tail[s.char(s.tail):]...)
@@ -87,6 +76,7 @@ func (s *survey) read(piece []byte) {
 			if !utf8.FullRune(piece[len(piece)-i:]) {
 				s.tail = append(s.tail, piece[len(piece)-i:]...)
 				piece = piece[:len(piece)-i]
+				leads-- // c is one, as more bytes are to follow it
 			}
 			break
 		}
@@ -95,16 +85,80 @@ func (s *survey) read(piece []byte) {
 		return // each byte is a character
 	}
 	if utf8.Valid(piece) {
-		for _, c := range piece {
-			if c >= 0xC0 { // the first byte of a character of several
-				s.chars++
-			}
-		}
+		s.chars += leads
 		return
 	}
 	for len(piece) > 0 {
 		piece = piece[s.char(piece):]
 	}
+}
+
+// firstLead is the first byte that may start a character of several.
+const firstLead = 0xC0
+
+// The lanes of a sum of [laneOf], each of laneBits bits: how many bytes were of
+// 0x80 and above, of these how many were the first of a character of several,
+// how many were ASCII letters, how many lay under 0x20, and of these how many
+// were 0.
+const (
+	laneHigh = iota * laneBits
+	laneLead
+	laneLetter
+	laneLow
+	laneZero
+
+	laneBits = 12
+	// laneBytes is how many bytes at every second place a lane counts.
+	laneBytes = 1<<laneBits - 1
+)
+
+// laneOf holds what a byte adds to each lane of a sum: a table and a sum take no
+// branch, where the words of a text follow no pattern.
+var laneOf = func() (t [256]uint64) {
+	for c := range t {
+		switch {
+		case c >= firstLead:
+			t[c] = 1<<laneHigh | 1<<laneLead
+		case c >= utf8.RuneSelf:
+			t[c] = 1 << laneHigh
+		case 'a' <= c|0x20 && c|0x20 <= 'z':
+			t[c] = 1 << laneLetter
+		case c == 0:
+			t[c] = 1<<laneLow | 1<<laneZero
+		case c < ' ':
+			t[c] = 1 << laneLow
+		}
+	}
+	return t
+}()
+
+// count adds the bytes of piece to the size, the letters, the high bytes and
+// those under 0x20 of s, and returns how many may start a character of several.
+func (s *survey) count(piece []byte) (leads int64) {
+	for len(piece) > 0 {
+		part := piece[:min(2*laneBytes, len(piece))]
+		piece = piece[len(part):]
+		at := s.size & 1
+		s.size += int64(len(part))
+		var sums [2]uint64
+		for len(part) >= 2 {
+			sums[0] += laneOf[part[0]]
+			sums[1] += laneOf[part[1]]
+			part = part[2:]
+		}
+		if len(part) > 0 {
+			sums[0] += laneOf[part[0]]
+		}
+		for i, sum := range sums {
+			lane := func(shift int) int64 { return int64(sum >> shift & laneBytes) } //nolint:gosec // at most laneBytes
+			leads += lane(laneLead)
+			s.high += lane(laneHigh)
+			s.letters += lane(laneLetter)
+			s.low[(at+int64(i))&1] += lane(laneLow)
+			s.zeros[(at+int64(i))&1] += lane(laneZero)
+		}
+	}
+	return leads
 }
 
 // char adds the first character of text to s, or its first byte when it is not
