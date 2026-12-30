@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/models"
 )
 
 // paths returns the paths of a page, groups' translations applied to
@@ -254,5 +256,26 @@ func TestLineDrawing_Reported(t *testing.T) {
 		if got := warnedMessages(b); !slices.Equal(got, want) {
 			t.Errorf("%s: warnings %q, want %q", name, got, want)
 		}
+	}
+}
+
+// TestLineMarker_Charged counts the outline each line keeps of its end
+// against the conversion's memory: a long outline costs every line it ends.
+func TestLineMarker_Charged(t *testing.T) {
+	d := doc{
+		styles:      `<draw:marker draw:name="long" svg:viewBox="0 0 10 10" svg:d="M5 0` + strings.Repeat("L10 10 0 10", 500) + `Z"/>`,
+		contentAuto: `<style:style style:name="long" style:family="graphic"><style:graphic-properties draw:marker-start="long"/></style:style>`,
+		body:        `<text:p><draw:line text:anchor-type="as-char" svg:x1="0cm" svg:y1="0cm" svg:x2="3cm" svg:y2="0cm"/></text:p>`,
+	}
+	b := newTestBuilder(t, d)
+	ctx, _, stop := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 20})
+	defer stop()
+	b.ctx = ctx
+	line := odfBody(b).Child(odf.NSText, "p").Child(odf.NSDraw, "line")
+	for range 100 {
+		b.lineDrawing(line, b.graphicProps("long"))
+	}
+	if b.err == nil {
+		t.Errorf("error %v, want the memory limit's", b.err)
 	}
 }

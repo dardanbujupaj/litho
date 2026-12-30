@@ -150,6 +150,11 @@ func (b *builder) lineOf(c *odf.Element, g frameGeom) lineDrawing {
 	return d
 }
 
+// pathOpCost is what one operator of a line end's outline costs, a
+// typeset.PathOp: each line keeps the outline of its ends placed on it, so
+// that a long one costs a document of many lines as many times.
+const pathOpCost = 56
+
 // marker returns the outline of the line end named by draw:marker-<end>
 // at the point at, the line leaving the marker in the unit direction out
 // (pointing away from the line), and how far back along the line the
@@ -190,6 +195,9 @@ func (b *builder) marker(p odf.Props, end string, at, out typeset.Point) ([]type
 		across := float64((q.X-m.ViewBox[0])/m.ViewBox[2]-0.5) * w
 		along := shift - float64((q.Y-m.ViewBox[1])/m.ViewBox[3]*h)
 		return typeset.Point{X: at.X + float64(along*out.X) + float64(across*nx), Y: at.Y + float64(along*out.Y) + float64(across*ny)}
+	}
+	if !b.take(len(ops), pathOpCost, "the ends of lines") {
+		return nil, 0, false
 	}
 	placed := make([]typeset.PathOp, len(ops))
 	for i, op := range ops {
