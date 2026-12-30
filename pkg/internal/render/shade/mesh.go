@@ -3,6 +3,7 @@ package shade
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -144,7 +145,7 @@ func (s *Shading) readMesh(ctx context.Context, data []byte, p meshParams, limit
 	}
 	s.npatches = len(m.patches)
 	if r.done {
-		s.mesh = *m
+		s.mesh = mesh{points: fit(m.points), colors: fit(m.colors), tris: fit(m.tris), patches: m.patches}
 		return nil
 	}
 	s.long = &longMesh{params: p}
@@ -155,6 +156,19 @@ func (s *Shading) readMesh(ctx context.Context, data []byte, p meshParams, limit
 		s.npatches += len(m.patches)
 	}
 	return nil
+}
+
+// fit returns s without the room a reader set aside for what the mesh did not
+// hold, such as the triangles its vertices could have formed: a mesh is kept
+// for the whole render.
+func fit[E any](s []E) []E {
+	switch {
+	case len(s) == 0:
+		return nil
+	case cap(s)-len(s) > len(s)/8:
+		return slices.Clone(s)
+	}
+	return s
 }
 
 // meshReader reads the vertex data of a mesh shading, limit values at a time.
@@ -245,6 +259,13 @@ func readPoint(r *bitReader, p meshParams) (geom.Point, bool) {
 // boundary, which is how poppler and pdf.js read the stream.
 func (mr *meshReader) freeForm(ctx context.Context, m *mesh) error {
 	r, p := &mr.r, mr.p
+	// The part holds at most a vertex for each record of the data, up to the
+	// limit, and a triangle for each vertex past the second.
+	size := (p.flagBits + 2*p.coordBits + p.nvals*p.compBits + 7) / 8 // fits int: at most 73 bytes
+	vertices := min(len(mr.tri)+(len(r.data)-r.off)/size, mr.limit/(2+p.nvals))
+	m.points = slices.Grow(m.points, vertices)
+	m.colors = slices.Grow(m.colors, vertices*p.nvals) // fits int: at most limit
+	m.tris = slices.Grow(m.tris, max(0, vertices-2))
 	// A triangle may lean on the one before it, in the part read before.
 	m.points = append(m.points, mr.tri...)
 	m.colors = append(m.colors, mr.triColors...)
@@ -315,6 +336,9 @@ func (mr *meshReader) lattice(ctx context.Context, m *mesh) error {
 	} else {
 		cols = min(cols, vertices/2)
 	}
+	m.points = slices.Grow(m.points, n*cols)         // fits int: at most vertices
+	m.colors = slices.Grow(m.colors, n*cols*p.nvals) // fits int: at most limit
+	m.tris = slices.Grow(m.tris, 2*(n-1)*(cols-1))   // fits int: under twice vertices
 	for y := range n {
 		r.off, r.pos = size*((mr.row+y)*p.perRow+mr.col), 0 // fits int: at most len(data), a vertex of its whole rows
 		for x := range cols {
