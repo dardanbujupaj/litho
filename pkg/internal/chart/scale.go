@@ -381,7 +381,9 @@ func trimmedEnds(aMin, aMax, dist, lo, hi float64, autoMin, autoMax bool) float6
 }
 
 // logScale returns the logarithmic scale of [lo, hi]: the decades the
-// values span, ticks at the powers of the base.
+// values span, ticks at the powers of the base. A major unit the file fixes
+// that gives more than [maxIntervals] intervals gives way to the automatic
+// one, as [autoScale]'s does.
 func logScale(sc scale, lo, hi, fixMin, fixMax, fixMajor float64) scale {
 	b := sc.log
 	lg := func(v float64) float64 { return detmath.Log(v) / detmath.Log(b) }
@@ -406,7 +408,10 @@ func logScale(sc scale, lo, hi, fixMin, fixMax, fixMajor float64) scale {
 	}
 	step := math.Max(1, math.Ceil((lmax-lmin)/maxAutoTicks))
 	if fixMajor > 1 {
-		step = math.Max(lg(fixMajor), minLogStep)
+		fixed := math.Max(lg(fixMajor), minLogStep)
+		if (lmax-lmin)/fixed <= maxIntervals {
+			step = fixed
+		}
 	}
 	sc.min, sc.max, sc.major = detmath.Pow(b, lmin), detmath.Pow(b, lmax), step
 	return sc
