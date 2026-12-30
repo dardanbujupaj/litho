@@ -126,6 +126,7 @@ func (d *document) pictureDPI(id string) (float64, float64) {
 	}
 	data, err := d.pkg.Read(d.ctx, rel.Target)
 	if err != nil {
+		d.stop(err)
 		return 0, 0
 	}
 	var x, y float64
@@ -136,6 +137,7 @@ func (d *document) pictureDPI(id string) (float64, float64) {
 	if err != nil {
 		// The picture itself loaded ([document.loadPicture]): a file
 		// whose resolution cannot be read tiles at 96 pixels an inch.
+		d.stop(err)
 		return 0, 0
 	}
 	return x, y

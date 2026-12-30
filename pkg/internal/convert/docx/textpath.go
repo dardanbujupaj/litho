@@ -107,6 +107,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 			width = max(width, lines[i].Width)
 		}
 		if err != nil || !numeric.Positive(width) {
+			d.stop(err)
 			return nil
 		}
 		var outlines text.Outlines

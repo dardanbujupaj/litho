@@ -1776,7 +1776,11 @@ func (d *document) textWidth(s string, st *css.Style) float64 {
 		ts.Settings = &text.FontSettings{Emoji: text.EmojiText}
 	}
 	p, _, err := d.fonts.Unrecorded().Shape(d.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
-	if err != nil || p.Len() == 0 {
+	if err != nil {
+		d.stop(err)
+		return 0
+	}
+	if p.Len() == 0 {
 		return 0
 	}
 	return p.Line(0, p.Len(), false).Width

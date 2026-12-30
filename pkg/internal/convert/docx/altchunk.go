@@ -276,6 +276,9 @@ func (d *document) chunkPackage(kind, name string) (*ooxml.Package, string, bool
 		return nil, "", false
 	}
 	main, err := pkg.MainPart(d.ctx)
+	if d.stop(err) {
+		return nil, "", false
+	}
 	if err != nil || kind != "RTF" && !strings.Contains(pkg.ContentType(main), "wordprocessingml") {
 		d.warn(warn.ContentUnsupported, warn.Omitted, "an imported chunk without a WordprocessingML document is left out")
 		return nil, "", false

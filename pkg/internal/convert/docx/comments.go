@@ -61,6 +61,9 @@ func (d *document) readComments() {
 		return
 	}
 	root, err := d.pkg.ParseXML(d.ctx, name, understood)
+	if d.stop(err) {
+		return
+	}
 	if err != nil {
 		d.warn(warn.PartMalformed, warn.Omitted, "the comments part does not parse; its comments are left out")
 		return
@@ -100,6 +103,9 @@ func (d *document) readComments() {
 		return
 	}
 	xroot, err := d.pkg.ParseXML(d.ctx, ext, slices.Concat(understood, []string{ooxml.NSW15}))
+	if d.stop(err) {
+		return
+	}
 	if err != nil {
 		d.warn(warn.PartMalformed, warn.Omitted, "the comments extension part does not parse; the threads of the comments are left out")
 		return

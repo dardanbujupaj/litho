@@ -214,6 +214,7 @@ func (d *document) chunkCascade(root *dom.Node) *chunkCSS {
 				// No Fetch: an @import loads nothing.
 				s, err := css.Parse(d.ctx, []byte(b.String()), css.ParseOptions{})
 				if err != nil {
+					d.stop(err)
 					return
 				}
 				s = s.Filter(func(keys []string) bool { return !defined(keys) })

@@ -98,3 +98,17 @@ func TestDataBinding_CheckBox(t *testing.T) {
 		t.Errorf("text %q, want the check box's x", got)
 	}
 }
+
+// TestComments_PastTheDepth fails when the comments part passes a limit,
+// naming it, rather than leaving the comments out.
+func TestComments_PastTheDepth(t *testing.T) {
+	t.Parallel()
+	const depth = 32
+	comments := `<w:comments ` + nsDecl + `>` + strings.Repeat(`<w:sdt>`, depth) + strings.Repeat(`</w:sdt>`, depth) + `</w:comments>`
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertDepth: depth})
+	defer done()
+	_, err := Convert(ctx, bytes.NewReader(docx(t, `<w:p/>`, map[string]string{"word/comments.xml": comments})), testFonts(t), office.Options{Comments: models.CommentsAnnotations})
+	if limits.Field(err) != "MaxConvertDepth" {
+		t.Errorf("comments nested past the depth: %v, want an error naming MaxConvertDepth", err)
+	}
+}

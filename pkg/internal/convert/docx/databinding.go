@@ -125,6 +125,7 @@ func (d *document) dataStore(id string) *ooxml.Element {
 		b.trees = map[string]*ooxml.Element{}
 		rels, err := d.pkg.Relationships(d.ctx, d.main)
 		if err != nil {
+			d.stop(err)
 			return nil
 		}
 		for _, r := range rels {
@@ -136,6 +137,9 @@ func (d *document) dataStore(id string) *ooxml.Element {
 				continue
 			}
 			root, err := d.pkg.ParseXML(d.ctx, props, nil)
+			if d.stop(err) {
+				return nil
+			}
 			if err != nil {
 				continue
 			}
@@ -158,6 +162,7 @@ func (d *document) dataStore(id string) *ooxml.Element {
 	if err != nil {
 		// A store that does not parse binds nothing: the controls keep
 		// their cached text, as they print it.
+		d.stop(err)
 		tree = nil
 	}
 	b.trees[k] = tree
