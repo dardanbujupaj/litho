@@ -297,10 +297,11 @@ func objectNumberFits(objNum int) bool {
 // understates the file, which broken producers do emit, simply loses to the
 // index.
 //
-// /Size is bounded by [maxTrailerObjectCount] and not by the file's length. A file can reference an object number past its byte count, and
-// every caller of this method is choosing the next object number to WRITE.
-// Rejecting such a /Size would drop the estimate back to the index, and the
-// update's own objects would land on top of ones the file references.
+// /Size is bounded by [maxTrailerObjectCount] and not by the file's length. A
+// file can reference an object number past its byte count, and every caller of
+// this method is choosing the next object number to WRITE. Rejecting such a
+// /Size would drop the estimate back to the index, and the update's own objects
+// would land on top of ones the file references.
 //
 // A table and its /Size can both stop short of an object the bytes define, so
 // the raw-byte augmentation runs first ([Document.AugmentXRef]) and adds every

@@ -96,10 +96,9 @@ func (u *UndefinedReferences) add(n int) {
 // and the promoted page-tree nodes, and decodes no stream data but that of the
 // object streams it reads objects from. A reference more than
 // [maxTrailerObjectCount] above the highest object is left out: nothing
-// allocates there. The answer is
-// cached once a walk runs to the end; a walk ctx stops short answers what it
-// read, and the caller checks ctx.Err() before it numbers an object from it,
-// as for HighestObjectNumber.
+// allocates there. The answer is cached once a walk runs to the end; a walk ctx
+// stops short answers what it read, and the caller checks ctx.Err() before it
+// numbers an object from it, as for HighestObjectNumber.
 //
 // # Corpus evidence
 //
