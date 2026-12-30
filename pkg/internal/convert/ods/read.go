@@ -212,7 +212,7 @@ func (r *reader) document(body *odf.Element) *sheet.Document {
 				r.pkg.DropContent(c)
 			}
 		case c.Is(odf.NSTable, "named-expressions"):
-			r.namedRanges(c)
+			r.namedRanges(c, -1)
 		case c.Is(odf.NSTable, "data-pilot-tables"):
 			r.warn("data-pilot", warn.ContentUnsupported, warn.Approximated, "pivot tables are shown as the cells the file stores")
 			pilots = c
@@ -257,19 +257,25 @@ func (r *reader) document(body *odf.Element) *sheet.Document {
 // past 20 decimals changes no number Calc shows.
 const maxGeneralDecimals = 20
 
-// namedRanges reads the table:named-range elements of a
-// table:named-expressions (ODF 1.3, Part 3, 9.4.12) as link targets: the
-// first cell of each range. Named expressions and the names in formulas
-// are not evaluated.
-func (r *reader) namedRanges(el *odf.Element) {
-	if len(el.Children) > 0 {
-		r.warn("named-expressions", warn.ContentUnsupported, warn.Approximated, "named ranges and expressions are not evaluated in formulas")
-	}
+// namedRanges reads the names of a table:named-expressions (ODF 1.3, Part 3,
+// 9.4.12), those of the table at index table, or of the book for a negative
+// one: each for the formulas ([sheet.Document.Names]), as Calc evaluates
+// them, and the first cell of each range as a link target.
+func (r *reader) namedRanges(el *odf.Element, table int) {
 	for _, c := range el.Children {
+		if !c.Is(odf.NSTable, "named-range") && !c.Is(odf.NSTable, "named-expression") {
+			continue
+		}
+		name := c.A(odf.NSTable, "name")
+		if f, ok := namedFormula(c); ok && name != "" {
+			r.doc.Names = append(r.doc.Names, sheet.DefinedName{Name: name, Sheet: table, Formula: f})
+		} else {
+			r.warn("named-expressions", warn.ContentUnsupported, warn.Approximated, "named ranges and expressions relative to another cell than A1, or that do not read, are not evaluated in formulas")
+		}
 		if !c.Is(odf.NSTable, "named-range") {
 			continue
 		}
-		name := strings.ToLower(c.A(odf.NSTable, "name"))
+		name = strings.ToLower(name)
 		addr, _, _ := strings.Cut(c.A(odf.NSTable, "cell-range-address"), ":")
 		addr = strings.ReplaceAll(addr, "$", "")
 		if name == "" || addr == "" {
@@ -281,6 +287,50 @@ func (r *reader) namedRanges(el *odf.Element) {
 		if _, ok := r.names[name]; !ok {
 			r.names[name] = addr
 		}
+	}
+}
+
+// namedFormula returns the formula the named range or expression c stands
+// for (ODF 1.3, Part 3, 9.4.13 and 9.4.14), false for none and for one whose
+// relative references are written from another cell than A1
+// (table:base-cell-address): [sheet.DefinedName] writes them from A1.
+func namedFormula(c *odf.Element) (string, bool) {
+	f := strings.TrimPrefix(strings.TrimSpace(c.A(odf.NSTable, "expression")), "of:")
+	if c.Is(odf.NSTable, "named-range") {
+		addr := strings.TrimSpace(c.A(odf.NSTable, "cell-range-address"))
+		if addr == "" {
+			return "", false
+		}
+		f = "[" + addr + "]"
+	}
+	if f == "" {
+		return "", false
+	}
+	if at, ok := cellRef(c.A(odf.NSTable, "base-cell-address")); !ok || at.row == 0 && at.col == 0 && !at.whole {
+		return f, true
+	}
+	return f, !relativeReference(f)
+}
+
+// relativeReference reports whether a reference of the OpenFormula formula f
+// has a relative part: a row or a column without its "$" (ODF 1.3, Part 4,
+// 5.8).
+func relativeReference(f string) bool {
+	for {
+		_, rest, ok := strings.Cut(f, "[")
+		if !ok {
+			return false
+		}
+		body, after, ok := strings.Cut(rest, "]")
+		if !ok {
+			return true
+		}
+		for part := range strings.SplitSeq(body, ":") {
+			if at := part[strings.LastIndexByte(part, '.')+1:]; strings.Count(at, "$") != 2 {
+				return true
+			}
+		}
+		f = after
 	}
 }
 
@@ -647,7 +697,7 @@ func (r *reader) table(el *odf.Element) *sheet.Sheet {
 	for _, c := range el.Children {
 		switch {
 		case c.Is(odf.NSTable, "named-expressions"):
-			r.namedRanges(c)
+			r.namedRanges(c, len(r.doc.Sheets))
 		case c.Is(nsCalcExt, "conditional-formats"):
 			r.conditionalFormats(sh, c)
 			calcext = true
