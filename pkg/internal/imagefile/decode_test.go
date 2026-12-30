@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/internal/imagetest"
+	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/models"
@@ -197,8 +198,12 @@ func TestDecode_ChargesWhatTheDecoderHoldsBesideThePicture(t *testing.T) {
 		typeset.ReleaseImage(ctx, img)
 		done()
 		// Read, through which a PNG file becomes a picture of its own,
-		// charges the same.
-		ctx, _, done = limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: tc.budget})
+		// charges the same, then the compressor of that picture.
+		room := tc.budget
+		if tc.held > 0 {
+			room += writer.DeflaterState
+		}
+		ctx, _, done = limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: room})
 		_, err = Read(ctx, tc.data, PNG, Options{}, func(*Picture) error { return nil })
 		if tc.held == 0 != errors.Is(err, limits.ErrMemoryBudget) {
 			t.Errorf("%s: reading: %v", tc.name, err)
@@ -243,7 +248,8 @@ func TestDecode_ChargesWhatATIFFStripUnpacksTo(t *testing.T) {
 // TestRead_ChargesAGIFByWhatItsFrameAndScreenHold locks the charge of a
 // GIF's first frame, a byte a pixel, and of the screen it is composed on
 // when smaller than it: a byte a pixel more over a palette with room for a
-// transparent entry, four over a full one of opaque colours.
+// transparent entry, four over a full one of opaque colours, beside the
+// compressor of the picture they become.
 func TestRead_ChargesAGIFByWhatItsFrameAndScreenHold(t *testing.T) {
 	t.Parallel()
 	const w, h = 256, 256
@@ -272,7 +278,7 @@ func TestRead_ChargesAGIFByWhatItsFrameAndScreenHold(t *testing.T) {
 		if _, err := Read(ctx, tc.data, GIF, Options{}, func(*Picture) error { return nil }); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if peak := mem.Peak(); peak < tc.min || peak >= tc.max {
+		if peak := mem.Peak() - writer.DeflaterState; peak < tc.min || peak >= tc.max {
 			t.Errorf("%s: peak of %d bytes charged, want from %d to %d", tc.name, peak, tc.min, tc.max)
 		}
 		done()

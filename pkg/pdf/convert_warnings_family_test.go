@@ -66,7 +66,7 @@ func TestConvertWarnings_Families(t *testing.T) {
 		{"value formats", func() *Conversion { return FromXLSX(bytes.NewReader(brokenSheetXLSX(t)), fonts) }, models.WarningValueFormatUnsupported, "[Bogus]"},
 		{"page setup", html(`<style>@page { size: 20000in }</style><p>x`), models.WarningPageSetupUnsupported, "@page size"},
 		{"other content", html(`<p>a<audio controls>i</audio>`), models.WarningContentUnsupported, "<audio>"},
-		{"limits", func() *Conversion { return FromText(strings.NewReader(strings.Repeat("a", 1<<16+1)), fonts) }, models.WarningLimitReached, ""},
+		{"limits", html(`<svg width="10" height="10">` + strings.Repeat(`<g opacity=".9"><path d="M0 0h1v1z"/>`, 80) + strings.Repeat(`</g>`, 80) + `</svg>`), models.WarningLimitReached, "nested deeper"},
 	} {
 		var out bytes.Buffer
 		rep, err := tc.conv().WriteTo(context.Background(), &out)
