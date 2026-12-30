@@ -883,6 +883,14 @@ legend {
 video {
   object-fit: contain;
 }
+/* CSS Overflow 4, 3.2: a replaced element clips its picture to its content
+ * box. litho clips every picture so: the rule tells an author's visible,
+ * which Chromium honors on these elements alone. */
+img,
+video,
+svg {
+  overflow: clip;
+}
 option {
   display: block;
 }

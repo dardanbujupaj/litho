@@ -382,7 +382,9 @@ func (b *builder) element(ctx context.Context, n *dom.Node, parent *css.Style, d
 			if n.Data != "svg" {
 				return nil, nil
 			}
-			return b.inlineSVG(ctx, n, b.computed.Style(n), depth)
+			st := b.computed.Style(n)
+			nodes, err := b.inlineSVG(ctx, n, st, depth)
+			return overflowing(nodes, st), err
 		}
 		if n.Namespace == "math" && n.Data == "math" && b.res.formulas != nil {
 			return b.mathElement(ctx, n, b.computed.Style(n)), nil
@@ -427,9 +429,9 @@ func (b *builder) styled(ctx context.Context, n *dom.Node, parent *css.Style, de
 		case atom.Wbr:
 			return []*layout.Node{{Kind: layout.Text, Style: parent, Text: "\u200b"}}, nil
 		case atom.Img:
-			return b.image(ctx, n, st), nil
+			return overflowing(b.image(ctx, n, st), st), nil
 		case atom.Video:
-			return b.video(ctx, n, st), nil
+			return overflowing(b.video(ctx, n, st), st), nil
 		case atom.Iframe:
 			return b.frame(n, st), nil
 		case atom.Frame:
@@ -772,6 +774,24 @@ func (b *builder) image(ctx context.Context, n *dom.Node, st *css.Style) []*layo
 	return []*layout.Node{node}
 }
 
+// overflowing returns nodes, the boxes of an img, video or svg element
+// styled st, their pictures drawn past the content box when the element's
+// overflow is visible, which the user agent style sheet does not give it.
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 159 draws an img and a video of overflow:
+//     visible and object-fit: cover past their boxes, and them and an svg
+//     element square under border-radius: 50%; it clips an iframe, an
+//     object, an embed, an image button and an element whose content is an
+//     image to the rounded content box under overflow: visible too.
+func overflowing(nodes []*layout.Node, st *css.Style) []*layout.Node {
+	for _, n := range nodes {
+		n.PictureOverflows = n.Kind == layout.Replaced && st.Overflow == css.OverflowVisible
+	}
+	return nodes
+}
+
 // video builds the replaced box of a video element styled st (HTML
 // Standard, 15.4.1): its poster frame, the picture its poster attribute
 // names (4.8.8), drawn as an img draws its picture, which the user agent
@@ -951,6 +971,13 @@ func (b *builder) replacedByContent(ctx context.Context, n *dom.Node, st *css.St
 //     height 40px, a 100 by 40 box holding the icon and the text at its
 //     top left.
 func altImage(n *dom.Node, st *css.Style, alt string) []*layout.Node {
+	if st.ClipOnly() {
+		// The user agent style sheet clips a picture: text shows whole. The
+		// computed style is shared: the box takes a copy.
+		s := *st
+		s.Overflow = css.OverflowVisible
+		st = &s
+	}
 	node := &layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{{Kind: layout.Text, Style: st, Text: alt}}}
 	node.ID, _ = attr(n, "id")
 	if lang, ok := attr(n, "lang"); ok {

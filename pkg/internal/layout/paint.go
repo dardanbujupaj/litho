@@ -1536,18 +1536,53 @@ func (p *painter) replaced(b *box) {
 	}
 	orderOwned(img, p.orderOf(b), 0)
 	page := p.e.monoPage(box.Y, box.Height)
-	if r == box {
-		p.emit(b, false, img, r.Y, r.Y+r.Height, page)
+	clip := pictureCurve(b, box)
+	if clip == nil && r != box && !b.pictureOverflows() {
+		clip = rectOps(box)
+	}
+	draw := func() { p.emit(b, false, img, box.Y, box.Y+box.Height, page) }
+	if clip == nil {
+		draw()
 		return
 	}
-	if p.mono >= 0 {
-		page = p.mono
-	}
-	g := &ditem{group: true, fx: &groupFx{opacity: 1, clip: &typeset.Path{Ops: rectOps(box), Fill: &typeset.Fill{}}}}
-	g.kids = append(g.kids, &ditem{frag: img, y0: box.Y, y1: box.Y + box.Height, page: page})
-	c := p.sync(p.chain(b, false))
-	c.kids = append(c.kids, g)
+	p.clipped(b, &typeset.Path{Ops: clip, Fill: &typeset.Fill{}}, draw)
 }
+
+// pictureCurve returns the path of box, the content box of the replaced
+// element b, where the border radius rounds it, which trims its picture (CSS
+// Backgrounds 3, 5.3): the content edge's curve is the border's, its radii
+// less the border and the padding (5.2). It returns nil when no corner of
+// the content box is round, and for a box whose picture overflows
+// ([box.pictureOverflows]).
+//
+// # Corpus evidence
+//
+//   - probe, html: Chromium 159 trims to that curve the picture of an img,
+//     a video, an object, an embed, an image button and an element whose
+//     content is an image, an inline svg and the document of an iframe, in
+//     a line, floated, positioned or a flex item, under any object-fit,
+//     inside a border and a padding, and draws the picture square where
+//     the padding is wider than the radius.
+//   - No document of wpt, weasyprint, litho/html, litho/epub or
+//     litho/email rounds a replaced element.
+func pictureCurve(b *box, box typeset.Rect) []typeset.PathOp {
+	if b.st.BorderRadius == [4]css.Radius{} || b.pictureOverflows() {
+		return nil
+	}
+	w, h := b.borderW(), b.borderH()
+	var d [4]float64
+	for i := range d {
+		d[i] = b.bd[i] + b.pd[i]
+	}
+	_, radii := insetRect(typeset.Rect{Width: w, Height: h}, radiiOf(b, w, h), d)
+	if radii == [4][2]float64{} {
+		return nil
+	}
+	return roundedRect(box, radii)
+}
+
+// pictureOverflows reports [Node.PictureOverflows] of the replaced box b.
+func (b *box) pictureOverflows() bool { return b.node != nil && b.node.PictureOverflows }
 
 // objectRect returns where the picture pic lands in the content box box,
 // placed by the object-fit and object-position of st (CSS Images 3, 5.5 and

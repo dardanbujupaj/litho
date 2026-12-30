@@ -56,8 +56,15 @@ func (p *painter) embedded(b *box, box typeset.Rect) {
 	if p.mono >= 0 {
 		page = p.mono
 	}
-	c := p.holder(b, false)
-	c.kids = append(c.kids, &ditem{frag: f, y0: box.Y, y1: box.Y + box.Height, page: page})
+	draw := func() {
+		c := p.holder(b, false)
+		c.kids = append(c.kids, &ditem{frag: f, y0: box.Y, y1: box.Y + box.Height, page: page})
+	}
+	if curve := pictureCurve(b, box); curve != nil {
+		p.clipped(b, &typeset.Path{Ops: curve, Fill: &typeset.Fill{}}, draw)
+	} else {
+		draw()
+	}
 	if p.artifact {
 		return
 	}
