@@ -118,6 +118,22 @@ func (s *ShapeStyle) SetPicture(ctx context.Context, pic *layout.Picture) {
 	s.Blip = &b
 }
 
+// LargerTiles reports whether the picture fill of s, tiled over a shape fitted
+// to r, draws larger tiles than the document's, those being more than
+// [shape.MaxTileCells] ([shape.TileSize]).
+func (s ShapeStyle) LargerTiles(r typeset.Rect) bool {
+	b := s.Blip
+	if b == nil || !b.Tile || b.Fade >= 1 || b.Picture == nil && b.Draw == nil {
+		return false
+	}
+	w, h := b.Width*b.ScaleX, b.Height*b.ScaleY
+	if !numeric.PositiveFinite(w) || !numeric.PositiveFinite(h) {
+		return false
+	}
+	_, _, grown := shape.TileSize(r, w, h)
+	return grown
+}
+
 // maxVectorTiles is the copies of a vector picture past which a tiled fill
 // draws them as one tiling pattern ([shape.Tiled]): each copy draws the whole
 // picture again.

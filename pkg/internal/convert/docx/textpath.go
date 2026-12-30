@@ -90,6 +90,9 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 	}
 	trim := on("trim")
 	ss := d.vmlShapeStyle(k, typ)
+	if ss.LargerTiles(typeset.Rect{Width: w, Height: h}) {
+		d.warn(warn.LimitReached, warn.Approximated, shape.LargerTiles)
+	}
 	shadow, shadowDX, shadowDY := vmlShadow(k)
 	fonts := d.fonts
 	ps := d.inlineCopy(st)

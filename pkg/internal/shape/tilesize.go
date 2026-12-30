@@ -6,6 +6,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
+// LargerTiles warns of a tiled picture fill that [TileSize] grew.
+const LargerTiles = "a tiled picture fill needs too many copies and is drawn in larger tiles"
+
 // TileSize returns the size at which tiles of w by h points, both positive
 // and finite, repeat over the finite area in at most [MaxTileCells] cells: w
 // by h, or, with grown set, both doubled as often as it takes. Tiles that small

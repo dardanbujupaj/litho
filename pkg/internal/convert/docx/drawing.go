@@ -762,6 +762,9 @@ func (d *document) checkGeometry(g *shape.Geometry) {
 // vectorShape returns the replaced box of w by h points drawing the
 // geometry g with the fill and outline ss.
 func (d *document) vectorShape(st *css.Style, g *shape.Geometry, ss ooxml.ShapeStyle, w, h float64) *layout.Node {
+	if ss.LargerTiles(typeset.Rect{Width: w, Height: h}) {
+		d.warn(warn.LimitReached, warn.Approximated, shape.LargerTiles)
+	}
 	ps := d.inlineCopy(st)
 	ps.Width, ps.Height = css.Pts(max(w, 0.1)), css.Pts(max(h, 0.1))
 	ps.LineHeight = css.Dimension{Kind: css.Normal}
