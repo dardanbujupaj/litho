@@ -338,10 +338,11 @@ func (b *reader) row(parent *ooxml.Element, depth int, seg *segmenter) []*formul
 					emit(e)
 				}
 			case c.Is(ooxml.NSW, "ins"), c.Is(ooxml.NSW, "moveTo"), c.Is(ooxml.NSW, "smartTag"),
-				c.Is(ooxml.NSW, "hyperlink"), c.Is(ooxml.NSW, "customXml"), c.Is(ooxml.NSW, "sdtContent"):
+				c.Is(ooxml.NSW, "hyperlink"), c.Is(ooxml.NSW, "customXml"), c.Is(ooxml.NSW, "sdtContent"),
+				c.Is(ooxml.NSW, "fldSimple"), c.Is(ooxml.NSW, "dir"), c.Is(ooxml.NSW, "bdo"), c.Is(ooxml.NSM, "oMath"):
 				// Word allows hyperlinks and smart tags in an equation
 				// (MS-OI29500, 2.1.1689, c), and inserted runs print as
-				// the final text.
+				// the final text. A field prints its last result.
 				walk(c, d+1)
 			case c.Is(ooxml.NSW, "sdt"):
 				walk(c.Child(ooxml.NSW, "sdtContent"), d+1)
