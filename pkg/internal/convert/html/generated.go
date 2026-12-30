@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	dom "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -704,12 +705,16 @@ func langQuotes(lang string) [][2]string {
 // without its own: those of English, which CLDR's root gives.
 const basicQuotes = 0
 
+// initialStyle returns the initial value of every property, one copy for
+// every reader: do not modify it.
+var initialStyle = sync.OnceValue(css.Initial)
+
 // anonInline returns the style of the anonymous inline replaced box of an
 // image in generated content: the pseudo-element's inherited properties,
 // the initial value of the others (CSS Generated Content 3, 1.1).
 func anonInline(ps *css.Style) *css.Style {
 	st := *ps
-	in := css.Initial()
+	in := initialStyle()
 	st.Display = css.Inline
 	st.Position, st.Float, st.Clear = in.Position, in.Float, in.Clear
 	st.Width, st.Height = in.Width, in.Height

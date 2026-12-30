@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -522,6 +523,9 @@ func probeID(mb *marginBox, kind string) string {
 // width.
 func (p *prepared) measureVariable(ctx context.Context, boxes []*marginBox) error {
 	root := measureRoot()
+	probe := func(mb *marginBox, id string, width float64) *layout.Node {
+		return &layout.Node{Kind: layout.Element, Style: p.pages.boxStyle(boxStyle{of: mb.st, kind: probeStyle, w: width, h: -1}), ID: id, Children: mb.kids}
+	}
 	for _, mb := range boxes {
 		switch side, _ := marginSide(mb.which); side {
 		case sideTop, sideBottom:
@@ -531,16 +535,14 @@ func (p *prepared) measureVariable(ctx context.Context, boxes []*marginBox) erro
 			// The max-content width is the shrink-to-fit width on a wide
 			// page, the min-content width the one in a container of no
 			// width (CSS 2.1, 10.3.7 and 10.3.5).
-			root.Children = append(root.Children, probeNode(mb, probeID(mb, "max"), -1))
-			zero := absStyle(css.Initial(), 0, 0)
-			zero.Width = css.Pts(0)
-			fl := probeStyle(mb.st)
-			fl.Position, fl.Float = css.Static, css.FloatLeft
+			root.Children = append(root.Children, probe(mb, probeID(mb, "max"), -1))
+			zero := p.pages.boxStyle(boxStyle{of: initialStyle(), kind: placedStyle, h: -1})
+			fl := p.pages.boxStyle(boxStyle{of: mb.st, kind: floatStyle})
 			root.Children = append(root.Children, &layout.Node{Kind: layout.Element, Style: zero, Children: []*layout.Node{
 				{Kind: layout.Element, Style: fl, ID: probeID(mb, "min"), Children: mb.kids},
 			}})
 		case sideLeft, sideRight:
-			root.Children = append(root.Children, probeNode(mb, probeID(mb, "h"), mb.x.size))
+			root.Children = append(root.Children, probe(mb, probeID(mb, "h"), mb.x.size))
 		}
 	}
 	if len(root.Children) == 0 {
@@ -573,12 +575,13 @@ func (p *prepared) measureHeights(ctx context.Context, boxes []*marginBox) error
 	root := measureRoot()
 	var fills []string
 	for _, mb := range boxes {
-		n := probeNode(mb, probeID(mb, "h"), mb.x.size)
+		id, height := probeID(mb, "h"), -1.0
 		if mb.filled() {
-			n.Style.Height = css.Pts(mb.fill)
-			fills = append(fills, n.ID)
+			height = mb.fill
+			fills = append(fills, id)
 		}
-		root.Children = append(root.Children, n)
+		st := p.pages.boxStyle(boxStyle{of: mb.st, kind: probeStyle, w: mb.x.size, h: height})
+		root.Children = append(root.Children, &layout.Node{Kind: layout.Element, Style: st, ID: id, Children: mb.kids})
 	}
 	ext, over, err := p.measure(ctx, root, fills...)
 	if err != nil {
@@ -625,26 +628,23 @@ func (p *prepared) measure(ctx context.Context, root *layout.Node, over ...strin
 func (p *prepared) paintMargins(ctx context.Context, boxes []*marginBox, pb layout.PageBox) ([]typeset.Fragment, []typeset.Link, error) {
 	root := measureRoot()
 	for _, mb := range boxes {
-		st := absStyle(mb.st, mb.cb.X+mb.x.m1, mb.cb.Y+mb.y.m1)
-		st.Width, st.Height = css.Pts(mb.x.size), css.Pts(mb.y.size)
-		st.BoxSizing = css.ContentBox
-		inner := probeStyle(mb.st)
-		inner.Position = css.Static
+		st := p.pages.boxStyle(boxStyle{of: mb.st, kind: placedStyle, x: mb.cb.X + mb.x.m1, y: mb.cb.Y + mb.y.m1, w: mb.x.size, h: mb.y.size})
+		inner := boxStyle{of: mb.st, kind: contentStyle, h: -1}
 		// vertical-align places the content in the box as in a table cell
 		// (CSS Page 3, 5, the page-margin box defaults).
 		free := mb.y.size - mb.contentH
 		switch mb.st.VerticalAlign.Kind { //nolint:exhaustive // the other values align to the top
 		case css.Middle:
 			if mb.filled() {
-				inner.Height, inner.Margin[css.Top] = css.Pts(mb.fill), css.Pts(mb.fillTop())
+				inner.h, inner.y = mb.fill, mb.fillTop()
 				break
 			}
-			inner.Margin[css.Top] = css.Pts(free / 2)
+			inner.y = free / 2
 		case css.AlignBottom:
-			inner.Margin[css.Top] = css.Pts(free)
+			inner.y = free
 		}
 		root.Children = append(root.Children, &layout.Node{Kind: layout.Element, Style: st, Children: []*layout.Node{
-			{Kind: layout.Element, Style: inner, Children: mb.kids},
+			{Kind: layout.Element, Style: p.pages.boxStyle(inner), Children: mb.kids},
 		}})
 	}
 	var targets map[string]typeset.Dest
@@ -691,54 +691,125 @@ func artifacts(frags []typeset.Fragment) []typeset.Fragment {
 // wrapRoot returns a root element holding body, so that no box of body
 // propagates its background to the canvas (CSS Backgrounds 3, 2.11.2).
 func wrapRoot(body *layout.Node) *layout.Node {
-	return &layout.Node{Kind: layout.Element, Style: blockStyle(css.Initial()), Children: []*layout.Node{body}}
+	return &layout.Node{Kind: layout.Element, Style: rootBlock(), Children: []*layout.Node{body}}
 }
 
 // measureRoot returns the body of a sub-layout: a plain block whose
 // children are positioned on the page.
 func measureRoot() *layout.Node {
-	return &layout.Node{Kind: layout.Element, Style: blockStyle(css.Initial())}
+	return &layout.Node{Kind: layout.Element, Style: rootBlock()}
 }
 
-// probeNode returns a box that measures the content of mb: absolutely
-// positioned at the top left, width wide, or shrink-to-fit for a negative
-// width, with mb's text styles and no edges.
-func probeNode(mb *marginBox, id string, width float64) *layout.Node {
-	st := probeStyle(mb.st)
-	if width >= 0 {
-		st.Width = css.Pts(width)
+// rootBlock returns the style of the two boxes around the page-margin boxes
+// of a sub-layout, shared: do not modify it.
+var rootBlock = sync.OnceValue(func() *css.Style { return blockStyle(initialStyle()) })
+
+// boxStyleKind is what a style derived from that of a page-margin box is for.
+type boxStyleKind int
+
+const (
+	// textStyle is the box's inherited properties, for the text in it.
+	textStyle boxStyleKind = iota
+	// probeStyle measures the content at the top left of the page, at a
+	// width and a height, or at those of the content where they are negative.
+	probeStyle
+	// floatStyle measures the content as a float of the box around it.
+	floatStyle
+	// contentStyle holds the content in the box, y below its top.
+	contentStyle
+	// placedStyle is the box itself, its border box at x and y, of a content
+	// width and height, the content's where they are negative.
+	placedStyle
+)
+
+// boxStyle names a style derived from of, that of a page-margin box.
+type boxStyle struct {
+	of         *css.Style
+	kind       boxStyleKind
+	x, y, w, h float64
+}
+
+// maxBoxStyles is how many of the derived styles a document keeps: 64, those
+// of a dozen page-margin boxes, each of a few kilobytes. Past it they are
+// derived again.
+const maxBoxStyles = 64
+
+// boxStyle returns the style k names, one copy for the pages alike. It is
+// shared: do not modify it.
+func (s *pageSetup) boxStyle(k boxStyle) *css.Style {
+	if st := s.styles[k]; st != nil {
+		return st
 	}
-	return &layout.Node{Kind: layout.Element, Style: st, ID: id, Children: mb.kids}
+	if len(s.styles) >= maxBoxStyles {
+		s.styles = nil
+	}
+	if s.styles == nil {
+		s.styles = map[boxStyle]*css.Style{}
+	}
+	st := k.derive()
+	s.styles[k] = st
+	return st
 }
 
-// probeStyle returns the style of a block holding the content of a box
-// of style st: st's inherited properties, no edges, positioned at the top
-// left of the page.
-func probeStyle(st *css.Style) *css.Style {
-	return absStyle(anonInline(st), 0, 0)
+// derive returns a new style for k.
+func (k boxStyle) derive() *css.Style {
+	var st *css.Style
+	switch k.kind {
+	case textStyle:
+		return anonInline(k.of)
+	case floatStyle:
+		st = anonInline(k.of)
+		place(st, 0, 0)
+		st.Position, st.Float = css.Static, css.FloatLeft
+		return st
+	case probeStyle:
+		st = anonInline(k.of)
+		place(st, 0, 0)
+	case contentStyle:
+		st = anonInline(k.of)
+		place(st, 0, 0)
+		st.Position, st.Margin[css.Top] = css.Static, css.Pts(k.y)
+		k.w = -1
+	case placedStyle:
+		s := *k.of
+		st = &s
+		place(st, k.x, k.y)
+		st.BoxSizing = css.ContentBox
+	}
+	if k.w >= 0 {
+		st.Width = css.Pts(k.w)
+	}
+	if k.h >= 0 {
+		st.Height = css.Pts(k.h)
+	}
+	return st
 }
 
-// absStyle returns a copy of st absolutely positioned with its border box
-// at x, y on the page, without margins.
-func absStyle(st *css.Style, x, y float64) *css.Style {
-	s := blockStyle(st)
+// place positions s, a style of the caller's own, absolutely with its border
+// box at x, y on the page, without margins.
+func place(s *css.Style, x, y float64) {
+	makeBlock(s)
 	s.Position = css.Absolute
 	s.Left, s.Top = css.Pts(x), css.Pts(y)
 	s.Right, s.Bottom = css.Dimension{Kind: css.Auto}, css.Dimension{Kind: css.Auto}
 	s.Margin = [4]css.Dimension{css.Pts(0), css.Pts(0), css.Pts(0), css.Pts(0)}
 	s.MinWidth, s.MinHeight = css.Pts(0), css.Pts(0)
 	s.MaxWidth, s.MaxHeight = css.Dimension{Kind: css.None}, css.Dimension{Kind: css.None}
-	return s
 }
 
 // blockStyle returns a copy of st as a block in flow.
 func blockStyle(st *css.Style) *css.Style {
 	s := *st
+	makeBlock(&s)
+	return &s
+}
+
+// makeBlock makes s, a style of the caller's own, that of a block in flow.
+func makeBlock(s *css.Style) {
 	s.Display, s.Float, s.Position, s.OuterInline = css.Block, css.FloatNone, css.Static, false
 	s.Content = css.Content{}
 	s.Page = ""
 	s.BreakBefore, s.BreakAfter = css.BreakAuto, css.BreakAuto
-	return &s
 }
 
 // marginNodes returns the content of a page-margin box of style st on
@@ -749,7 +820,7 @@ func blockStyle(st *css.Style) *css.Style {
 // strings and running elements the page shows (CSS GCPM 3, 1), a running
 // element's page and pages counters at the page's values.
 func (p *prepared) marginNodes(ctx context.Context, st *css.Style, index, pages int, pb layout.PageBox) []*layout.Node {
-	ts := anonInline(st)
+	ts := p.pages.boxStyle(boxStyle{of: st, kind: textStyle})
 	var out []*layout.Node
 	var sb strings.Builder
 	flush := func() {
@@ -773,7 +844,7 @@ func (p *prepared) marginNodes(ctx context.Context, st *css.Style, index, pages 
 			if p.b != nil {
 				if pic := p.b.contentImage(ctx, it.Text); pic != nil {
 					flush()
-					out = append(out, &layout.Node{Kind: layout.Replaced, Style: anonInline(ts), Picture: pic})
+					out = append(out, &layout.Node{Kind: layout.Replaced, Style: ts, Picture: pic})
 				}
 			}
 		case css.ItemLeader:

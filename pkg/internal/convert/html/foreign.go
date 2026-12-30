@@ -134,7 +134,7 @@ func (b *builder) foreignObject(ctx context.Context, n *dom.Node, depth int) err
 // drawing applies itself, its opacity, clip, mask, filter and blending.
 func foreignStyle(st *css.Style) *css.Style {
 	s := blockStyle(anonInline(st))
-	in := css.Initial()
+	in := initialStyle()
 	s.Filter, s.BackdropFilter, s.ClipPath, s.Mask, s.Clip = in.Filter, in.BackdropFilter, in.ClipPath, in.Mask, in.Clip
 	s.MixBlendMode, s.Isolation, s.Overflow = in.MixBlendMode, in.Isolation, in.Overflow
 	return s

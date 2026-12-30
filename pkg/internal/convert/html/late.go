@@ -185,7 +185,7 @@ func (l *Late) add(ctx context.Context, p *prepared) error {
 	// The layout resolved the page style of every page: the rules, the
 	// styles and the trees of the source go.
 	values := p.pages.r.FontValues()
-	p.pages.r = values
+	p.pages.r, p.pages.styles = values, nil
 	p.late, p.root, p.headings, p.warnings, p.anchors = nil, nil, nil, nil, nil
 	of := p.layout
 	p.layout = layout.Options{
@@ -219,8 +219,12 @@ func (l *Late) add(ctx context.Context, p *prepared) error {
 func (l *Late) Resolve(total int, warn func(typeset.Warning)) {
 	for _, part := range l.parts {
 		part.p.o.place.Pages = total
-		for _, pg := range part.pages {
+		for i, pg := range part.pages {
 			pg.into.Draw = func(ctx context.Context) ([]typeset.Fragment, error) {
+				if i == len(part.pages)-1 {
+					// The part draws no page after its last.
+					defer func() { part.p.pages.styles = nil }()
+				}
 				return part.p.drawLate(ctx, pg.info, len(part.pages), warn)
 			}
 		}

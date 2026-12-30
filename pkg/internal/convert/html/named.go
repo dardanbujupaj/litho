@@ -56,6 +56,9 @@ type pageSetup struct {
 	// page-margin boxes of the page last painted.
 	counters []map[string]int
 	links    []typeset.Link
+	// styles are the styles the layouts of the page-margin boxes derived
+	// ([pageSetup.boxStyle]).
+	styles map[boxStyle]*css.Style
 	// overflow indexes the warnings of content overflowing its box, which
 	// a second layout drops.
 	overflow []int
