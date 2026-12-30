@@ -564,7 +564,9 @@ func (f *flattener) page(ctx context.Context, pg *document.Page) (PageReport, bo
 	if len(xobjects) > 0 {
 		resources["XObject"] = xobjects
 	}
-	pr.ReplacedImages = f.droppedImages(ctx, pg.DrawResources, resources)
+	if pr.ReplacedImages, err = f.droppedImages(ctx, pg.DrawResources, resources); err != nil {
+		return pr, false, err
+	}
 	out["Resources"] = resources
 	if pr.GroupRemoved {
 		// ISO 32000-2, 11.6.6: the group only sets how the page's

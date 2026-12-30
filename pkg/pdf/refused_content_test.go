@@ -237,6 +237,22 @@ func TestCopiesRefuseAnObjectPastTheLimit(t *testing.T) {
 	}
 }
 
+// TestListImagesFailsOnADoneContext pins that a listing a done context cuts
+// short is no list.
+func TestListImagesFailsOnADoneContext(t *testing.T) {
+	t.Parallel()
+	r := openLimited(t, contentPieces["form"].pdf(t, false), models.Limits{})
+	defer r.Close()
+	if _, err := r.ExtractImages(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := r.ExtractImages(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("ExtractImages = %v, %v; want context.Canceled", got, err)
+	}
+}
+
 // TestFlattenTransparencyRefusesAPieceItCannotRead pins that transparency
 // inside a form past MaxStreamBytes is not reported as none.
 func TestFlattenTransparencyRefusesAPieceItCannotRead(t *testing.T) {

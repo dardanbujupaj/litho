@@ -91,7 +91,11 @@ func (r *Reader) runOCR(ctx context.Context, pg *document.Page, pictures []graph
 	name := ""
 	if shown := shownPictures(pictures, boxToRect(pg.ViewedBox())); len(shown) == 1 && shown[0].FormDepth == 0 && shown[0].Name != graphics.InlineImageName && upright(shown[0].CTM, pg.Rotate) {
 		budget := limits.WithDefaults(r.doc.Limits()).MaxImagePixels
-		for _, listed := range pdfimage.ExtractImages(ctx, r.doc, pg) {
+		listing, err := pdfimage.ExtractImages(ctx, r.doc, pg)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrOCRFailed, err)
+		}
+		for _, listed := range listing {
 			if area := int64(listed.Width) * int64(listed.Height); listed.Filename == shown[0].Name && area > 0 && area <= budget {
 				name = listed.Filename
 			}

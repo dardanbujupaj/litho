@@ -292,7 +292,7 @@ func TestExtractImages_Basic(t *testing.T) {
 		},
 	}
 
-	images := ExtractImages(context.Background(), doc, page)
+	images := must(ExtractImages(context.Background(), doc, page))
 	if len(images) != 1 {
 		t.Fatalf("expected 1 image, got %d", len(images))
 	}
@@ -310,7 +310,7 @@ func TestExtractImages_NoXObject(t *testing.T) {
 		Resources: ast.PdfDict{},
 	}
 
-	images := ExtractImages(context.Background(), doc, page)
+	images := must(ExtractImages(context.Background(), doc, page))
 	if images != nil {
 		t.Errorf("expected nil for no XObjects, got %d", len(images))
 	}
@@ -333,7 +333,7 @@ func TestExtractImages_SkipsNonImage(t *testing.T) {
 		},
 	}
 
-	images := ExtractImages(context.Background(), doc, page)
+	images := must(ExtractImages(context.Background(), doc, page))
 	if len(images) != 0 {
 		t.Errorf("expected 0 images for Form XObject, got %d", len(images))
 	}

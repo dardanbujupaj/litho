@@ -117,10 +117,17 @@ func (f *flattener) formEdges(ctx context.Context, a *Analysis, ops []content.Op
 // pixels a composite now holds, net of the composites themselves. after is
 // read with the objects the run queued on f.alloc in place of their
 // references, as the output holds them.
-func (f *flattener) droppedImages(ctx context.Context, before, after ast.PdfDict) int {
-	was := pdfimage.CountResourceImages(ctx, f.doc, before)
+func (f *flattener) droppedImages(ctx context.Context, before, after ast.PdfDict) (int, error) {
+	was, err := pdfimage.CountResourceImages(ctx, f.doc, before)
+	if err != nil {
+		return 0, fmt.Errorf("counting the images of the page: %w", err)
+	}
 	inlined, _ := f.inlineQueued(after, 0).(ast.PdfDict)
-	return max(0, was-pdfimage.CountResourceImages(ctx, f.doc, inlined))
+	left, err := pdfimage.CountResourceImages(ctx, f.doc, inlined)
+	if err != nil {
+		return 0, fmt.Errorf("counting the images of the flattened page: %w", err)
+	}
+	return max(0, was-left), nil
 }
 
 // inlineQueued returns obj with every reference to an object queued on

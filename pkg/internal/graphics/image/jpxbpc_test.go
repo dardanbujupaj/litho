@@ -43,7 +43,7 @@ func TestImageMetaIgnoresBitsPerComponentForJPX(t *testing.T) {
 		{"a filter array without JPX keeps it", "[/ASCII85Decode /FlateDecode]", "/BitsPerComponent 1", 1},
 	} {
 		ctx, doc, page := imagePDF(t, jpxImagePDF(tc.filter, tc.bpc))
-		got := ExtractImagesRecursive(ctx, doc, page)
+		got := must(ExtractImagesRecursive(ctx, doc, page))
 		if len(got) != 1 {
 			t.Errorf("%s: reported %d images, want 1", tc.name, len(got))
 			continue

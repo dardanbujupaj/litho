@@ -73,7 +73,7 @@ func TestCollectImagesFollowsPatternsAndSoftMasks(t *testing.T) {
 		},
 	} {
 		ctx, doc, page := imagePDF(t, nestedResourcePDF(tc.resources))
-		got := ExtractImagesRecursive(ctx, doc, page)
+		got := must(ExtractImagesRecursive(ctx, doc, page))
 		if len(got) != tc.want {
 			t.Errorf("%s: reported %d images, want %d", tc.name, len(got), tc.want)
 			continue
@@ -105,7 +105,7 @@ func TestCollectImagesSoftMaskCycleTerminates(t *testing.T) {
 			" /Length 0 >>\nstream\n\nendstream",
 	})
 
-	if got := ExtractImagesRecursive(ctx, doc, page); len(got) != 1 {
+	if got := must(ExtractImagesRecursive(ctx, doc, page)); len(got) != 1 {
 		t.Errorf("reported %d images for a self-referential soft mask, want 1", len(got))
 	}
 }

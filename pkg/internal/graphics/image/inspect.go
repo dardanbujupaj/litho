@@ -9,6 +9,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -19,19 +20,19 @@ import (
 // name belongs to the page's resources and not to a form's.
 //
 // Use [ExtractImagesRecursive] to answer "which images does this page show",
-// which includes the ones drawn through a form XObject.
-func ExtractImages(ctx context.Context, doc *document.Document, page *document.Page) []models.ImageMeta {
+// which includes the ones drawn through a form XObject. It fails as that one
+// does.
+func ExtractImages(ctx context.Context, doc *document.Document, page *document.Page) (_ []models.ImageMeta, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	xobjObj, ok := page.Resources["XObject"]
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	xobjDict, err := document.ResolveDict(ctx, doc, xobjObj)
-	if err != nil {
-		return nil
-	}
-	if xobjDict == nil {
-		return nil
+	if err != nil || xobjDict == nil {
+		return nil, ctx.Err()
 	}
 
 	var images []models.ImageMeta
@@ -44,8 +45,8 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 	sort.Strings(names)
 
 	for _, nameStr := range names {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		name := ast.PdfName(nameStr)
 		obj := xobjDict[name]
@@ -88,7 +89,7 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 		})
 	}
 
-	return images
+	return images, ctx.Err()
 }
 
 // ExtractImagesRecursive returns the images a page shows, including those drawn
@@ -108,7 +109,8 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 // listing is keyed by resource name, and both names are real placements.
 //
 // The listing leaves out, without an error, what does not resolve and what
-// lies deeper than models.Limits.MaxFormDepth. A cancelled ctx cuts it short.
+// lies deeper than models.Limits.MaxFormDepth. It fails, rather than cut the
+// listing short, when ctx is done and when a limit refuses what it reads.
 //
 // # Corpus evidence
 //
@@ -116,7 +118,9 @@ func ExtractImages(ctx context.Context, doc *document.Document, page *document.P
 //     appearance and nothing else, and poppler draws it.
 //   - All corpora: reporting only the page's own resources missed the images
 //     nested in form XObjects on 583 pages of the pdfjs and govdocs corpora.
-func ExtractImagesRecursive(ctx context.Context, doc *document.Document, page *document.Page) []models.ImageMeta {
+func ExtractImagesRecursive(ctx context.Context, doc *document.Document, page *document.Page) (_ []models.ImageMeta, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	var images []models.ImageMeta
 	walkPageImages(ctx, doc, page, func(name string, objNum int, stream ast.PdfStream, resources ast.PdfDict) bool {
 		if meta, ok := imageMeta(ctx, doc, name, objNum, stream, colorContext{resources: resources, page: page.Dict}); ok {
@@ -124,7 +128,10 @@ func ExtractImagesRecursive(ctx context.Context, doc *document.Document, page *d
 		}
 		return true
 	})
-	return images
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return images, nil
 }
 
 // imageVisitor receives each image stream a walk reaches, under the resource

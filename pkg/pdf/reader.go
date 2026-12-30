@@ -2249,7 +2249,10 @@ func (r *Reader) ExtractImages(ctx context.Context, pageNum int) (_ []models.Ima
 	if err != nil {
 		return nil, err
 	}
-	metas := pdfimage.ExtractImagesRecursive(ctx, r.doc, targetPage)
+	metas, err := pdfimage.ExtractImagesRecursive(ctx, r.doc, targetPage)
+	if err != nil {
+		return nil, err
+	}
 	for i := range metas {
 		metas[i].Decode = r.imageDecoder(pageNum, metas[i].Filename, metas[i].Decode)
 	}

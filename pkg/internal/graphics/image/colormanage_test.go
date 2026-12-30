@@ -456,7 +456,7 @@ func TestDecodeImage_DefaultsOfTheFormThatPaints(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeImage: %v", err)
 			}
-			listed := ExtractImagesRecursive(ctx, doc, page)
+			listed := must(ExtractImagesRecursive(ctx, doc, page))
 			if len(listed) != 1 || listed[0].Decode == nil {
 				t.Fatalf("listed %d images, want 1 with a Decode function", len(listed))
 			}
