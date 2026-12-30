@@ -1428,12 +1428,12 @@ func (w *Writer) applyQueued(ctx context.Context, alloc *writer.ObjAllocator, do
 	return run.Settle(ctx, alloc, doc)
 }
 
-// run applies m, in run when it takes part in one, and reports a failure as
-// the [EditError] of the call that queued it. index is m's position in the queue, which only the Debug log
-// records: a caller cannot map it back to a call, since a remediation clears
-// the queue it writes out, a Split or a Merge stage starts another Writer, and
-// one call may queue more than one edit. A cancellation is no failure of the
-// edit and is returned as it is.
+// run applies m, in run when it takes part in one, and reports a failure as the
+// [EditError] of the call that queued it. index is m's position in the queue,
+// which only the Debug log records: a caller cannot map it back to a call,
+// since a remediation clears the queue it writes out, a Split or a Merge stage
+// starts another Writer, and one call may queue more than one edit. A
+// cancellation is no failure of the edit and is returned as it is.
 func (m mutation) run(ctx context.Context, run *mutations.EditRun, alloc *writer.ObjAllocator, doc *document.Document, index int) error {
 	var err error
 	if m.applyIn != nil {

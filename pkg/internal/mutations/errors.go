@@ -420,8 +420,8 @@ var ErrFormFieldNotFound = errors.New("form field not found")
 // button or a signature field, a state no widget of a check box or radio
 // button group shows, a value outside the options of a choice field the user
 // cannot type into, or several selections for a field that allows one (see
-// [EditRun.SetFormField] and [EditRun.SetFormFieldValues]). pdf.ErrFormFieldValue is this
-// value.
+// [EditRun.SetFormField] and [EditRun.SetFormFieldValues]).
+// pdf.ErrFormFieldValue is this value.
 var ErrFormFieldValue = errors.New("value the form field cannot hold")
 
 // ErrNoFontCovers reports a line of text no program the fonts offered cover,

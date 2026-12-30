@@ -200,9 +200,9 @@ type drawnText struct {
 	font *embed.Font
 }
 
-// draw returns the font that draws req's text: a font of an earlier line of
-// the edit when its program covers the text, else the first program the source offers
-// that does. It fails with [ErrNoFontCovers], naming the characters no
+// draw returns the font that draws req's text: a font of an earlier line of the
+// edit when its program covers the text, else the first program the source
+// offers that does. It fails with [ErrNoFontCovers], naming the characters no
 // program has, when none does.
 func (t *textFonts) draw(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, req TextFontRequest) (drawnText, error) {
 	for _, s := range t.fonts {

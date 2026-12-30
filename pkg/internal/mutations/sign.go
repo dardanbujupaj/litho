@@ -142,9 +142,8 @@ type MutationFunc func(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 // number in doc, such as the repairs of a remediation. They are queued before
 // edits, which may be nil, applies the queued ones, so the update carries them
 // and an edit builds on them, the way the unsigned incremental write orders
-// them. Signing used to start from
-// an empty allocator, and a document signed after a remediation lost every
-// repair the remediation had kept in overrides.
+// them. Signing used to start from an empty allocator, and a document signed
+// after a remediation lost every repair the remediation had kept in overrides.
 //
 // info sets the signature dictionary's optional entries and the field the
 // signature goes in (see [SignatureInfo]). A field named there that exists and
