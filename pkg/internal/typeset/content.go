@@ -85,7 +85,7 @@ type pageWriter struct {
 	xobjNames map[*ImageSource]string
 	gstates   []gsUse
 	gsNames   map[gsKey]string
-	shadings  []shUse
+	shadings  map[ast.PdfIndirectRef]string
 	masks     []maskUse
 	// paper is the box to paint white beneath the stream's content, in the
 	// page's model coordinates, nil for none (see [Group.OnPaper]).
@@ -1059,8 +1059,8 @@ func (p *pageWriter) resources() ast.PdfDict {
 	}
 	if len(p.shadings) > 0 {
 		sh := ast.PdfDict{}
-		for _, s := range p.shadings {
-			sh[ast.PdfName(s.name)] = s.ref
+		for ref, name := range p.shadings {
+			sh[ast.PdfName(name)] = ref
 		}
 		res["Shading"] = sh
 	}

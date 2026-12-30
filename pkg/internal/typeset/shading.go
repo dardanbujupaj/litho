@@ -2,8 +2,10 @@ package typeset
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,12 +38,6 @@ type shadingRefs struct {
 	translucent bool
 }
 
-// shUse is one shading a page's resources name.
-type shUse struct {
-	name string
-	ref  ast.PdfIndirectRef
-}
-
 // maskUse is one ExtGState with a soft mask a page's resources name, and
 // the blend mode it sets when withBlend is set.
 type maskUse struct {
@@ -52,30 +48,69 @@ type maskUse struct {
 	withBlend bool
 }
 
-// shadingKey returns what identifies sh's dictionaries: its kind,
-// coordinates and stops as written. Two shadings with equal keys, placed
-// under different transforms, share their objects.
-func shadingKey(sh *Shading) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d %v %v %v %v %v %v", sh.Kind, fine(sh.From.X), fine(sh.From.Y), fine(sh.To.X), fine(sh.To.Y), fine(sh.FromRadius), fine(sh.ToRadius))
+// appendShadingKey appends to b what identifies the dictionaries of sh over
+// domain: its kind, coordinates and stops as written, eight bytes a number.
+// Two shadings with equal keys, placed under different transforms, share
+// their objects.
+func appendShadingKey(b []byte, sh *Shading, domain [4]float64) []byte {
+	add := func(vs ...ast.PdfReal) {
+		for _, v := range vs {
+			b = binary.BigEndian.AppendUint64(b, math.Float64bits(float64(v)))
+		}
+	}
+	b = append(b, byte(sh.Kind))
+	add(fine(sh.From.X), fine(sh.From.Y), fine(sh.To.X), fine(sh.To.Y), fine(sh.FromRadius), fine(sh.ToRadius))
+	if sh.Kind == Conic {
+		add(fine(domain[0]), fine(domain[1]), fine(domain[2]), fine(domain[3]))
+	}
 	for _, s := range sh.Stops {
 		c := s.Color
-		fmt.Fprintf(&b, ";%v %v %v %v %v", fine(s.Offset), pdfReal(c.R), pdfReal(c.G), pdfReal(c.B), pdfReal(c.A))
+		add(fine(s.Offset), pdfReal(c.R), pdfReal(c.G), pdfReal(c.B), pdfReal(c.A))
 	}
-	return b.String()
+	return b
 }
+
+// What the objects of one distinct shading cost the conversion's memory
+// budget until the file is written, which holds them with the other
+// objects: shadingDictCost for its dictionary, and for each stop rampCost
+// for the function of a pair, or conicRampCost for its part of the program
+// of a conic shading; twice for a shading whose alpha has a dictionary of
+// its own.
+//
+// # Corpus evidence
+//
+//   - probe, typeset: 2,000 shadings of 16 stops hold 11,932 bytes of live
+//     heap a shading when they are axial, 11,972 radial and 4,922 conic,
+//     and 23,440 and 9,583 when they are translucent axial and conic ones
+//     (TestShadingCostCoversAShading).
+const (
+	shadingDictCost = 1024
+	rampCost        = 640
+	conicRampCost   = 320
+)
 
 // shading returns the objects of sh, writing them on first use. domain
 // is the box a conic shading paints, in its own coordinates, which its
 // objects depend on; the other kinds ignore it.
-func (w *docWriter) shading(sh *Shading, domain [4]float64) shadingRefs {
-	key := shadingKey(sh)
+func (w *docWriter) shading(sh *Shading, domain [4]float64) (shadingRefs, error) {
+	w.shadingKey = appendShadingKey(w.shadingKey[:0], sh, domain)
+	if r, ok := w.shadings[string(w.shadingKey)]; ok {
+		return r, nil
+	}
+	translucent := slices.ContainsFunc(sh.Stops, func(s ColorStop) bool { return round(s.Color.A) < 1 })
+	ramp := int64(rampCost)
 	if sh.Kind == Conic {
-		key += fmt.Sprintf(";%v %v %v %v", fine(domain[0]), fine(domain[1]), fine(domain[2]), fine(domain[3]))
+		ramp = conicRampCost
 	}
-	if r, ok := w.shadings[key]; ok {
-		return r
+	cost := shadingDictCost + int64(len(sh.Stops))*ramp
+	if translucent {
+		cost *= 2
 	}
+	cost += int64(len(w.shadingKey))
+	if err := w.mem.ChargeUnits(cost, 1, "shadings"); err != nil {
+		return shadingRefs{}, err
+	}
+	w.charged += cost
 	rgb := func(c Color) ast.PdfArray { return ast.PdfArray{pdfReal(c.R), pdfReal(c.G), pdfReal(c.B)} }
 	dict := func(cs ast.PdfName, comp func(Color) ast.PdfArray) ast.PdfDict {
 		if sh.Kind == Conic {
@@ -83,19 +118,13 @@ func (w *docWriter) shading(sh *Shading, domain [4]float64) shadingRefs {
 		}
 		return shadingDict(sh, cs, comp)
 	}
-	r := shadingRefs{color: w.alloc.Alloc(dict(ast.PdfName("DeviceRGB"), rgb))}
-	for _, s := range sh.Stops {
-		if round(s.Color.A) < 1 {
-			r.translucent = true
-			break
-		}
-	}
-	if r.translucent {
+	r := shadingRefs{color: w.alloc.Alloc(dict(ast.PdfName("DeviceRGB"), rgb)), translucent: translucent}
+	if translucent {
 		grey := func(c Color) ast.PdfArray { return ast.PdfArray{pdfReal(c.A)} }
 		r.alpha = w.alloc.Alloc(dict(ast.PdfName("DeviceGray"), grey))
 	}
-	w.shadings[key] = r
-	return r
+	w.shadings[string(w.shadingKey)] = r
+	return r, nil
 }
 
 // conicDict returns the dictionary of the conic shading sh over domain:
@@ -267,7 +296,10 @@ func (p *pageWriter) shadingFill(ctx context.Context, pa *Path, opacity float64)
 	if sh.Kind == Conic {
 		domain = conicDomain(sh, inverseBBox(pa.Ops, p.off, m))
 	}
-	refs := p.w.shading(sh, domain)
+	refs, err := p.w.shading(sh, domain)
+	if err != nil {
+		return fmt.Errorf("writing a shading: %w", err)
+	}
 	p.mark(pa.Parent, pa.Order)
 	p.buf.WriteString("q\n")
 	p.alpha = append(p.alpha, p.currentAlpha())
@@ -342,13 +374,14 @@ func placedShading(sh *Shading, off Point) (*Shading, Matrix) {
 
 // shadingName returns the page's resource name of the shading ref.
 func (p *pageWriter) shadingName(ref ast.PdfIndirectRef) string {
-	for _, s := range p.shadings {
-		if s.ref == ref {
-			return s.name
+	name, ok := p.shadings[ref]
+	if !ok {
+		name = fmt.Sprintf("Sh%d", len(p.shadings)+1)
+		if p.shadings == nil {
+			p.shadings = make(map[ast.PdfIndirectRef]string)
 		}
+		p.shadings[ref] = name
 	}
-	name := fmt.Sprintf("Sh%d", len(p.shadings)+1)
-	p.shadings = append(p.shadings, shUse{name: name, ref: ref})
 	return name
 }
 
@@ -404,15 +437,7 @@ func inverseBBox(ops []PathOp, off Point, m Matrix) [4]float64 {
 	}
 	box := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 	for _, op := range ops {
-		n := 0
-		switch op.Kind {
-		case MoveTo, LineTo:
-			n = 1
-		case CurveTo:
-			n = 3
-		case ClosePath:
-		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:opPoints(op.Kind)] {
 			x, y := inv(pt)
 			box = [4]float64{min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)}
 		}

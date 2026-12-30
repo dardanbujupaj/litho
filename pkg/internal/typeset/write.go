@@ -220,8 +220,11 @@ type docWriter struct {
 	images    map[*ImageSource]ast.PdfIndirectRef
 	// profiles are the ICC profile streams written, by their bytes.
 	profiles map[string]ast.PdfIndirectRef
-	// shadings maps a [shadingKey] to the objects written for it.
-	shadings map[string]shadingRefs
+	// shadings maps the key of a shading ([appendShadingKey]) to the
+	// objects written for it, and shadingKey is the room the key of the one
+	// being drawn is built in.
+	shadings   map[string]shadingRefs
+	shadingKey []byte
 	// st is nil for an untagged document; untagged is set for one that
 	// lost its tags as it was written ([docWriter.untag]).
 	st       *structState
