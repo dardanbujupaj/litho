@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/matrix"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -20,72 +21,12 @@ import (
 // 2D matrix that maps its four corners closest to where the projection
 // puts them, by least squares.
 
-// mat4 is a 4x4 matrix, row by row, for column vectors.
-type mat4 [16]float64
-
-// ident4 is the identity.
-var ident4 = mat4{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
-
-// mul4 returns a·b: b applied first.
-func mul4(a, b mat4) mat4 {
-	var out mat4
-	for r := range 4 {
-		for c := range 4 {
-			var s float64
-			for k := range 4 {
-				s += float64(a[r*4+k] * b[k*4+c])
-			}
-			out[r*4+c] = s
-		}
-	}
-	return out
-}
-
-// translate4 returns the translation by (x, y, z).
-func translate4(x, y, z float64) mat4 {
-	m := ident4
-	m[3], m[7], m[11] = x, y, z
-	return m
-}
-
-// of2D returns the 4x4 matrix of the 2D matrix m.
-func of2D(m typeset.Matrix) mat4 {
-	return mat4{m.A, m.C, 0, m.E, m.B, m.D, 0, m.F, 0, 0, 1, 0, 0, 0, 0, 1}
-}
-
-// funcMatrix4 returns the 4x4 matrix of one transform function on the
-// reference box r (CSS Transforms 2, 12).
-func funcMatrix4(f css.TransformFunc, r typeset.Rect) mat4 {
-	switch f.Kind { //nolint:exhaustive // the 2D functions go through funcMatrix
-	case css.TransformMatrix3D:
-		if f.M == nil {
-			return ident4
-		}
-		m := mat4(*f.M)
-		for i := range m {
-			m[i] = clamp(m[i])
-		}
-		return m
-	case css.TransformPerspective:
-		m := ident4
-		if d := clamp(f.V[0]); d > 0 {
-			m[14] = -1 / d
-		}
-		return m
-	case css.TransformTranslate:
-		m := of2D(funcMatrix(f, r))
-		m[11] = clamp(f.V[0])
-		return m
-	}
-	return of2D(funcMatrix(f, r))
-}
-
 // is2D reports a transform list whose every function is 2D, which the
 // 2D matrices compose exactly.
 func is2D(st *css.Style) bool {
 	for _, l := range st.TransformLists() {
 		for _, f := range l {
-			if f.Kind == css.TransformMatrix3D || f.Kind == css.TransformPerspective || f.Kind == css.TransformTranslate && f.V[0] != 0 {
+			if matrix.Is3D(f) {
 				return false
 			}
 		}
@@ -97,10 +38,10 @@ func is2D(st *css.Style) bool {
 // about the parent's perspective origin in its border box, in the
 // coordinates r, b's border box, is in, and false when the parent has no
 // perspective (CSS Transforms 2, 7 and 8).
-func perspectiveOf(b *box, r typeset.Rect) (mat4, bool) {
+func perspectiveOf(b *box, r typeset.Rect) (matrix.Matrix3D, bool) {
 	p := solidParent(b)
 	if p == nil || !p.st.HasPerspective() || p.kind != kindBlock && p.kind != kindReplaced {
-		return ident4, false
+		return matrix.Identity3D, false
 	}
 	sp := p.st.Space()
 	pr := ancestorRect(b, p, r)
@@ -108,84 +49,16 @@ func perspectiveOf(b *box, r typeset.Rect) (mat4, bool) {
 	if sp.OriginSet {
 		ox, oy = pr.X+resolve(sp.Origin[0], pr.Width), pr.Y+resolve(sp.Origin[1], pr.Height)
 	}
-	pm := ident4
+	pm := matrix.Identity3D
 	pm[14] = -1 / sp.Perspective
-	return mul4(translate4(ox, oy, 0), mul4(pm, translate4(-ox, -oy, 0))), true
-}
-
-// project returns the 2D matrix that draws the plane z = 0 of the 3D
-// matrix m on the page, for the box r, and false when the box is not
-// drawn: a corner at or behind the eye, or a projection of no area.
-func project(m mat4, r typeset.Rect) (typeset.Matrix, bool) {
-	corners := [4][2]float64{{r.X, r.Y}, {r.X + r.Width, r.Y}, {r.X, r.Y + r.Height}, {r.X + r.Width, r.Y + r.Height}}
-	var out [4][2]float64
-	for i, c := range corners {
-		w := float64(m[12]*c[0]) + float64(m[13]*c[1]) + m[15]
-		if !(w > 0) {
-			return typeset.Identity, false
-		}
-		out[i] = [2]float64{
-			(float64(m[0]*c[0]) + float64(m[1]*c[1]) + m[3]) / w,
-			(float64(m[4]*c[0]) + float64(m[5]*c[1]) + m[7]) / w,
-		}
-	}
-	if m[12] == 0 && m[13] == 0 {
-		w := m[15]
-		return typeset.Matrix{A: m[0] / w, B: m[4] / w, C: m[1] / w, D: m[5] / w, E: m[3] / w, F: m[7] / w}, true
-	}
-	return fitCorners(corners, out)
-}
-
-// fitCorners returns the 2D matrix that maps the corners from closest to
-// the points to, by least squares, and false for a degenerate box.
-func fitCorners(from, to [4][2]float64) (typeset.Matrix, bool) {
-	// The normal equations of x' = a x + c y + e (and of y' alike) over
-	// the four corners, solved by Cramer's rule.
-	var sxx, sxy, syy, sx, sy float64
-	var tx, ty [3]float64
-	for i, p := range from {
-		x, y := p[0], p[1]
-		sxx += float64(x * x)
-		sxy += float64(x * y)
-		syy += float64(y * y)
-		sx += x
-		sy += y
-		for k, v := range [2]float64{to[i][0], to[i][1]} {
-			t := &tx
-			if k == 1 {
-				t = &ty
-			}
-			t[0] += float64(v * x)
-			t[1] += float64(v * y)
-			t[2] += v
-		}
-	}
-	det3 := func(a, b, c [3]float64) float64 {
-		return float64(a[0]*(float64(b[1]*c[2])-float64(b[2]*c[1]))) -
-			float64(a[1]*(float64(b[0]*c[2])-float64(b[2]*c[0]))) +
-			float64(a[2]*(float64(b[0]*c[1])-float64(b[1]*c[0])))
-	}
-	r0, r1, r2 := [3]float64{sxx, sxy, sx}, [3]float64{sxy, syy, sy}, [3]float64{sx, sy, 4}
-	d := det3(r0, r1, r2)
-	if math.Abs(d) < 1e-12 {
-		return typeset.Identity, false
-	}
-	solve := func(t [3]float64) [3]float64 {
-		c0, c1, c2 := [3]float64{r0[0], r1[0], r2[0]}, [3]float64{r0[1], r1[1], r2[1]}, [3]float64{r0[2], r1[2], r2[2]}
-		cols := func(a, b, c [3]float64) float64 {
-			return det3([3]float64{a[0], b[0], c[0]}, [3]float64{a[1], b[1], c[1]}, [3]float64{a[2], b[2], c[2]})
-		}
-		return [3]float64{cols(t, c1, c2) / d, cols(c0, t, c2) / d, cols(c0, c1, t) / d}
-	}
-	x, y := solve(tx), solve(ty)
-	return typeset.Matrix{A: x[0], C: x[1], E: x[2], B: y[0], D: y[1], F: y[2]}, true
+	return matrix.Mul(matrix.Translate(ox, oy, 0), matrix.Mul(pm, matrix.Translate(-ox, -oy, 0))), true
 }
 
 // backfaceShown reports whether the back of the plane of the 3D matrix m
 // faces the viewer: the z component of the third column of its inverse
 // is negative (CSS Transforms 2, 11), read from the cofactor of m33 and
 // the determinant, which share the inverse's denominator.
-func backfaceShown(m mat4) bool {
+func backfaceShown(m matrix.Matrix3D) bool {
 	det := det4(m)
 	if det == 0 {
 		return false
@@ -200,7 +73,7 @@ func det3m(a, b, c, d, e, f, g, h, i float64) float64 {
 }
 
 // det4 returns the determinant of m, by cofactors along its first row.
-func det4(m mat4) float64 {
+func det4(m matrix.Matrix3D) float64 {
 	minor := func(col int) float64 {
 		var v [9]float64
 		k := 0
@@ -313,7 +186,7 @@ func transform3DOf(b *box, border typeset.Rect) (typeset.Matrix, bool, bool) {
 	if det4(full) == 0 || b.st.Space() != nil && b.st.Space().BackfaceHidden && backfaceShown(full) {
 		return typeset.Identity, true, false
 	}
-	p, ok := project(full, border)
+	p, ok := matrix.Project(full, border)
 	if !ok || !finiteMatrix(p) {
 		return typeset.Identity, true, false
 	}
@@ -323,7 +196,7 @@ func transform3DOf(b *box, border typeset.Rect) (typeset.Matrix, bool, bool) {
 			continue
 		}
 		ar := ancestorRect(b, a, border)
-		d, ok := project(accum3D(a, ar, 0), ar)
+		d, ok := matrix.Project(accum3D(a, ar, 0), ar)
 		if !ok {
 			return typeset.Identity, true, false
 		}
@@ -357,22 +230,22 @@ func finiteMatrix(m typeset.Matrix) bool {
 // border: that of the 3D rendering context its parent extends to it, then
 // the perspective its parent gives it, then its own transform (CSS
 // Transforms 2, 13). depth counts the ancestors already chained.
-func accum3D(b *box, border typeset.Rect, depth int) mat4 {
+func accum3D(b *box, border typeset.Rect, depth int) matrix.Matrix3D {
 	m := local3D(b, border)
 	if persp, ok := perspectiveOf(b, border); ok {
-		m = mul4(persp, m)
+		m = matrix.Mul(persp, m)
 	}
 	if p := context3DParent(b); p != nil && depth < maxContext3D {
-		m = mul4(accum3D(p, ancestorRect(b, p, border), depth+1), m)
+		m = matrix.Mul(accum3D(p, ancestorRect(b, p, border), depth+1), m)
 	}
 	return m
 }
 
 // local3D returns the 3D matrix of b's own transform about its origin,
 // border being its border box: the identity for a box without one.
-func local3D(b *box, border typeset.Rect) mat4 {
+func local3D(b *box, border typeset.Rect) matrix.Matrix3D {
 	if !b.transformed() {
-		return ident4
+		return matrix.Identity3D
 	}
 	r := border
 	if b.st.TransformBox == css.TransformContentBox {
@@ -382,18 +255,18 @@ func local3D(b *box, border typeset.Rect) mat4 {
 		r.Height = max(r.Height-vEdges(b), 0)
 	}
 	o := typeset.Point{X: r.X + resolve(b.st.TransformOrigin[0], r.Width), Y: r.Y + resolve(b.st.TransformOrigin[1], r.Height)}
-	m := translate4(o.X, o.Y, 0)
+	m := matrix.Translate(o.X, o.Y, 0)
 	for i, l := range b.st.TransformLists() {
 		if i == 3 {
 			if mm, ok := motionOf(b, border, o); ok {
-				m = mul4(m, of2D(mm))
+				m = matrix.Mul(m, matrix.Of2D(mm))
 			}
 		}
 		for _, f := range l {
-			m = mul4(m, funcMatrix4(f, r))
+			m = matrix.Mul(m, matrix.Function3D(f, r))
 		}
 	}
-	return mul4(m, translate4(-o.X, -o.Y, 0))
+	return matrix.Mul(m, matrix.Translate(-o.X, -o.Y, 0))
 }
 
 // ancestorRect returns the border box of a, an ancestor of b, in the

@@ -4,7 +4,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/matrix"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -816,7 +816,7 @@ func transformOf(b *box, r typeset.Rect) (typeset.Matrix, bool, bool) {
 			}
 		}
 		for _, f := range l {
-			m = mul(m, funcMatrix(f, r))
+			m = mul(m, matrix.Function(f, r))
 		}
 	}
 	m = mul(m, typeset.Matrix{A: 1, D: 1, E: -ox, F: -oy})
@@ -829,29 +829,6 @@ func transformOf(b *box, r typeset.Rect) (typeset.Matrix, bool, bool) {
 		return typeset.Identity, true, false
 	}
 	return m, true, true
-}
-
-// funcMatrix returns the matrix of one transform function on a border box
-// r (CSS Transforms 1, 13.1).
-func funcMatrix(f css.TransformFunc, r typeset.Rect) typeset.Matrix {
-	v := f.V
-	for i := range v {
-		v[i] = clamp(v[i])
-	}
-	switch f.Kind { //nolint:exhaustive // the 3D functions go through funcMatrix4
-	case css.TransformMatrix:
-		return typeset.Matrix{A: v[0], B: v[1], C: v[2], D: v[3], E: v[4], F: v[5]}
-	case css.TransformTranslate:
-		return typeset.Matrix{A: 1, D: 1, E: resolve(f.X, r.Width), F: resolve(f.Y, r.Height)}
-	case css.TransformScale:
-		return typeset.Matrix{A: v[0], D: v[1]}
-	case css.TransformRotate:
-		sin, cos := detmath.Sincos(v[0])
-		return typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}
-	case css.TransformSkew:
-		return typeset.Matrix{A: 1, B: detmath.Tan(v[1]), C: detmath.Tan(v[0]), D: 1}
-	}
-	return typeset.Identity
 }
 
 // mul returns the matrix that applies b, then a.
