@@ -16,12 +16,12 @@ import (
 // mode. An annotation with no appearance stream is drawn from its
 // dictionary where ISO 32000-1 defines how ([annot.Options.Synthesize]),
 // counted in [Report.Synthesized] when drawn, and counted as unsupported
-// otherwise. Widgets whose appearances the form marks
-// stale are drawn from the stream the file holds and counted
-// ([renderer.needAppearances]). Each runs as a form XObject from the initial
-// graphics state, placed by Algorithm 8.1 and clipped to its /BBox, unless
-// optional content hides the annotation (its /OC, 8.11.3.3) or its
-// appearance stream (the stream's /OC).
+// otherwise. Where the form marks appearances stale
+// ([renderer.needAppearances]), every widget selected is counted, and one the
+// file holds a stream for is drawn from it. Each runs as a form XObject from
+// the initial graphics state, placed by Algorithm 8.1 and clipped to its
+// /BBox, unless optional content hides the annotation (its /OC, 8.11.3.3) or
+// its appearance stream (the stream's /OC).
 func (r *renderer) annotations(g Geometry, mode annot.Mode) error {
 	apps, skips, err := annot.Collect(r.ctx, r.doc, r.page, annot.Options{Mode: mode, Synthesize: true})
 	if err != nil {
@@ -53,10 +53,10 @@ func (r *renderer) annotations(g Geometry, mode annot.Mode) error {
 // needAppearances reads /NeedAppearances of the document's interactive form
 // (ISO 32000-1, 12.7.2, Table 218): true asks the viewer to construct the
 // appearance streams of every widget annotation, so the streams the file
-// holds are stale. A viewer draws the ones it builds; litho builds none and
-// draws the stored stream, as a viewer that cannot construct appearances
-// does, rather than drop visible form content. poppler 26.09.0 builds new
-// streams, so its rendering of such a widget can differ.
+// holds are stale. A viewer draws the ones it builds; litho rebuilds no
+// stored appearance it can place and draws the stream, as a viewer that cannot
+// construct appearances does, rather than drop visible form content. poppler
+// 26.09.0 builds new streams, so its rendering of such a widget can differ.
 func (r *renderer) needAppearances() bool {
 	catalog, err := document.ResolveCatalog(r.ctx, r.doc)
 	if err != nil || catalog == nil {

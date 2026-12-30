@@ -40,9 +40,10 @@ type Shared struct {
 	imageBytes int64
 }
 
-// maxSharedImageBytes bounds the reduced images a [Shared] holds: the two or
-// three a page drawn at a screen's resolution may fill whole. An image past
-// it is read by each render as it would be without one.
+// maxSharedImageBytes bounds the reduced images a [Shared] holds. Anti-DoS
+// guard, not spec-mandated: it holds the two or three a page drawn at a
+// screen's resolution may fill whole. An image past it is read by each render
+// as it would be without one.
 const maxSharedImageBytes = 1 << 24
 
 // reducedKey names the reading of an image, the object num, reduced to cols x

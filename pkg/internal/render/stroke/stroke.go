@@ -70,7 +70,8 @@ type Style struct {
 	// [DefaultMiterLimit].
 	MiterLimit float64
 	// Dash is the dash array and DashPhase the dash phase (8.4.3.6). An empty
-	// array strokes a solid line.
+	// array strokes a solid line, and so does one that is all zero or holds a
+	// negative or non-finite length. A non-finite phase counts as zero.
 	Dash      []float64
 	DashPhase float64
 }
@@ -79,7 +80,9 @@ type Style struct {
 // in user space and ctm mapping user space to device space. Fill the outline
 // with the nonzero winding rule. tolerance is the largest distance, in device
 // pixels, between a flattened curve or arc and the exact one; a value that is
-// not positive and finite selects [DefaultTolerance].
+// not positive and finite selects [DefaultTolerance]. A curve or a full turn
+// takes 4096 chords at the most, and lies further from the exact one where it
+// needs more.
 //
 // A subpath of a single point, closed or made of coincident points, paints a
 // filled circle with round caps and nothing otherwise (8.5.3.2); a lone
@@ -94,8 +97,10 @@ type Style struct {
 // outline. A nil mem has the default limit, and the error is then
 // [ErrTooComplex].
 //
-// Outline returns [ErrInvalidStyle] for a negative or non-finite width and
-// [ErrNonFinite] for a non-finite point or matrix entry.
+// Outline returns [ErrInvalidStyle] for a negative or non-finite width,
+// [ErrNonFinite] for a non-finite point or matrix entry, and [ErrMalformedPath]
+// for a path whose steps consume more points than it holds. A ctm whose linear
+// part is zero yields an empty outline, whatever the steps of the path.
 func Outline(mem *limits.Budget, path geom.Path, s Style, ctm geom.Matrix, tolerance float64) (geom.Path, error) {
 	for {
 		points := mem.Left() / pointCost
@@ -112,7 +117,7 @@ func Outline(mem *limits.Budget, path geom.Path, s Style, ctm geom.Matrix, toler
 			return geom.Path{}, err
 		}
 		if err := mem.ChargeUnits(held, pointCost, "the outline of a stroke"); err != nil {
-			return geom.Path{}, fmt.Errorf("outlining a stroke: %w", err)
+			return geom.Path{}, err
 		}
 		mem.Release(held * pointCost)
 		if err == nil {

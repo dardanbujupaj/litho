@@ -64,7 +64,7 @@ func newDashPattern(arr []float64, phase float64) (dashPattern, bool) {
 // the start.
 func (dp dashPattern) start() (idx int, rem float64) {
 	ph := dp.phase
-	// The phase is below the total, so the walk ends within one pass; the
+	// The phase is at most the total, so the walk ends within one pass; the
 	// bound only documents that.
 	for range 2 * len(dp.lengths) {
 		if ph <= 0 || ph < dp.lengths[idx] {
@@ -260,7 +260,7 @@ func (x *dashIndex) at(u float64) (idx int, rem float64) {
 	return x.within(in)
 }
 
-// within returns the element at length in from the start of the pattern, less than
+// within returns the element at length in from the start of the pattern, at most
 // its whole length, and the length left in it.
 func (x *dashIndex) within(in float64) (idx int, rem float64) {
 	idx = min(sort.Search(len(x.ends), func(i int) bool { return x.ends[i] > in }), len(x.ends)-1)

@@ -26,16 +26,18 @@ import (
 // flat-coloured page all fit.
 const fromRGBMemoBits = 12
 
-// maxBlendSpaces bounds the blending colour spaces and the tint transforms
-// one render keeps. Anti-DoS guard, not spec-mandated: a page names a
-// handful of group spaces and spot colours, and past the bound a space or a
-// transform is simply read again on each use.
+// maxBlendSpaces bounds the blending colour spaces, the tint transforms and
+// the [renderer.readsAlike] answers one render keeps. Anti-DoS guard, not
+// spec-mandated: a page names a handful of group spaces and spot colours, and
+// past the bound a space, a transform or an answer is worked out again on
+// each use.
 const maxBlendSpaces = 1024
 
 // blendConverter connects a grey or CMYK blending colour space with sRGB.
 // To sRGB it reads the space as [colorconv] reads a colour in it, so a
 // colour composited in the space shows as the same colour painted in sRGB
-// does. From sRGB it converts a CMYK space, and a grey ICCBased space,
+// does; a CMYK device profile reads through a [linkConverter] instead. From
+// sRGB it converts a CMYK space, and a grey ICCBased space,
 // through an ICC link from sRGB to the profile the space is read through
 // ([blendLinkOptions]), and DeviceGray, CalGray, or a space whose profile
 // holds no way back from the connection space, by the device formulas of
@@ -69,6 +71,7 @@ type blendConverter struct {
 // conversions of one colour in separate slots.
 const uncompensatedKey = uint32(1) << 25
 
+// ToRGB returns the sRGB of comps ([blend.Converter]).
 func (c *blendConverter) ToRGB(comps blend.Components) [3]float32 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -80,6 +83,8 @@ func (c *blendConverter) ToRGB(comps blend.Components) [3]float32 {
 	return [3]float32{r, g, b}
 }
 
+// FromRGB returns the colour of the space for the sRGB colour rgb
+// ([blend.Converter]).
 func (c *blendConverter) FromRGB(rgb [3]float32) blend.Components {
 	if c.link == nil {
 		return c.formula.FromRGB(rgb)
@@ -144,11 +149,11 @@ func (c *blendConverter) convert(link *icc.Link, rgb [3]float32, tag uint32) ble
 // groupSpace returns the blending colour space a transparency group's /CS
 // object cs names (ISO 32000-1, 11.3.4, Table 147), against resources, or nil
 // for sRGB: when cs is absent or names an RGB space, which the renderer
-// blends in sRGB, or a space it does not blend in. DeviceGray, CalGray and a
-// one-component ICCBased space are grey; DeviceCMYK and a four-component
-// ICCBased space are CMYK. An ICCBased space whose profile litho cannot use
-// sorts as its /Alternate does ([renderer.readGroupSpace]). Spaces are kept
-// per render by their definition.
+// blends in sRGB, or a space it does not blend in or cannot read. DeviceGray,
+// CalGray and a one-component ICCBased space are grey; DeviceCMYK and a
+// four-component ICCBased space are CMYK. An ICCBased space whose profile
+// litho cannot use sorts as its /Alternate does ([renderer.readGroupSpace]).
+// Spaces are kept per render by their definition.
 //
 // Lab and the special families are no blending space Table 147 admits, and
 // a calibrated or ICC RGB space blends in sRGB rather than in its own
@@ -160,6 +165,7 @@ func (r *renderer) groupSpace(cs ast.PdfObject, resources ast.PdfDict) *blend.Sp
 	}
 	resolved, err := document.ResolveObject(r.ctx, r.doc, cs)
 	if err != nil {
+		r.doc.Logger.Debug("render: reading a group's colour space", slog.Any("err", err))
 		return nil
 	}
 	read, substituted := r.readGroupSpace(resolved)
@@ -228,6 +234,7 @@ func (r *renderer) blendKind(cs ast.PdfObject) (blend.Kind, string, bool) {
 		}
 		family, err := document.ResolveName(r.ctx, r.doc, v[0])
 		if err != nil {
+			r.doc.Logger.Debug("render: reading the family of a group's colour space", slog.Any("err", err))
 			return 0, "", false
 		}
 		key := fmt.Sprintf("%v", v)
@@ -237,6 +244,7 @@ func (r *renderer) blendKind(cs ast.PdfObject) (blend.Kind, string, bool) {
 		case graphics.FamilyICCBased:
 			space, err := graphics.DescribeColorSpace(r.ctx, r.doc, v)
 			if err != nil {
+				r.doc.Logger.Debug("render: describing a group's ICCBased colour space", slog.Any("err", err))
 				return 0, "", false
 			}
 			switch space.Components {
@@ -270,16 +278,18 @@ func (r *renderer) blendKind(cs ast.PdfObject) (blend.Kind, string, bool) {
 // # Corpus evidence
 //
 //   - litho/pdf greygroup_2b.pdf: in a page group of a linear tone curve, an RGB
-//     grey 0.66 drew 213 through the formula and draws 170, as outside the
-//     group and on poppler 26.09.0, PDFium and MuPDF 1.26.10. In a group of
-//     an L* profile whose perceptual table reads lighter, a fill of its own
-//     space under /Perceptual drew 163 and draws 171, as poppler (171) and
-//     PDFium (170) draw it; MuPDF keeps its components (118).
+//     grey 0.66 draws 213 through the formula and 170 through the link, as
+//     outside the group and on poppler 26.09.0, PDFium and MuPDF 1.26.10. In
+//     a group of an L* profile whose perceptual table reads lighter, a fill
+//     of its own space under /Perceptual draws 163 through the formula and
+//     171 through the link, as poppler (171) and PDFium (170) draw it; MuPDF
+//     keeps its components (118).
 //   - All corpora: 6 files name a grey ICCBased group (blendcs_4,
 //     iccgroupalt_2b, pdfjs bug1721218_reduced, veraPDF 6-2-4-3-t04-fail-n,
-//     -p, -u). Two draw otherwise: 0.95% of fail-u's page drew more than 8
-//     levels from poppler 26.09.0, none does now, and 8 pixels of
-//     bug1721218_reduced move by at most 2 levels.
+//     -p, -u). Two draw otherwise through the link than through the formula:
+//     0.95% of fail-u's page draws more than 8 levels from poppler 26.09.0
+//     through the formula and none through the link, and 8 pixels of
+//     bug1721218_reduced differ by at most 2 levels.
 func (r *renderer) linkFromRGB(cs ast.PdfObject, kind blend.Kind) (*icc.Link, *icc.Profile, *icc.Profile) {
 	var dst *icc.Profile
 	if _, isArray := cs.(ast.PdfArray); isArray {
@@ -360,9 +370,9 @@ func (r *renderer) deviceCMYK(profile *icc.Profile) (*blend.Space, error) {
 // cmsFLAGS_BLACKPOINTCOMPENSATION, an ICC source to a CMYK display profile
 // included, and litho's links match Little CMS 2.19's under that flag.
 // PDFium converts to sRGB alone and has no CMYK link to compare with.
-// Uncompensated, sRGB black reached the profile's darkest clipped inks
+// Uncompensated, sRGB black reaches the profile's darkest clipped inks
 // rather than its black point, and a profile whose black is lighter than
-// sRGB's read K alone lighter through the device than through the page.
+// sRGB's reads K alone lighter through the device than through the page.
 //
 // Every link compensates but one: a colour painted under /UseBlackPtComp
 // /OFF (ISO 32000-2, Table 57) enters a CMYK or grey space through a second
@@ -375,13 +385,14 @@ func (r *renderer) deviceCMYK(profile *icc.Profile) (*blend.Space, error) {
 // # Corpus evidence
 //
 //   - All corpora: of the 11 distinct CMYK output intent profiles of 110
-//     files, every one with a black point above XYZ 0 read K alone through
+//     files, every one with a black point above XYZ 0 reads K alone through
 //     the device 14 to 118 levels lighter than through the page's DeviceCMYK
 //     reading; compensated, the two agree to the level.
-//   - litho/pdf, govdocs/pdf, pdfjs: the render, flatten, recolor and redact-render
-//     cells score as before. DeviceCMYK under litho's built-in profile, whose
-//     black point is XYZ 0, converts as before; only pdfjs issue8019 and
-//     issue19319 flatten to other composites, within the cell's bars.
+//   - litho/pdf, govdocs/pdf, pdfjs: the render, flatten, recolor and
+//     redact-render cells score the same with and without compensation.
+//     DeviceCMYK under litho's built-in profile, whose black point is XYZ 0,
+//     converts the same either way; only pdfjs issue8019 and issue19319
+//     flatten to other composites with it, within the cell's bars.
 func blendLinkOptions(compensate bool) icc.TransformOptions {
 	return icc.TransformOptions{Intent: icc.RelativeColorimetric, BlackPointCompensation: compensate}
 }
@@ -390,6 +401,8 @@ func blendLinkOptions(compensate bool) icc.TransformOptions {
 // [colorconv.Converter]. It is safe for concurrent use, as [icc.Link] is.
 type linkConverter struct{ link *icc.Link }
 
+// RGB returns the sRGB of components, a colour of the link's source space
+// ([colorconv.Converter]).
 func (c linkConverter) RGB(components []float64) (r, g, b float32) {
 	var out [3]float64
 	c.link.Convert(components, out[:])
@@ -404,8 +417,8 @@ type solid struct {
 	in  blend.Components
 }
 
-// solidOf returns the solid colour of c, whose sRGB conv gave as rgb, for the
-// group being painted. A colour in the group's own space, or in a device
+// solidOf returns the solid colour of c, whose sRGB is rgb, for the group
+// being painted. A colour in the group's own space, or in a device
 // space the group's converts from by ISO 32000-1, 10.3, keeps its
 // components ([renderer.nativeColor]) unless the graphics state's rendering
 // intent reads them otherwise ([renderer.nativeUnder]); any other reaches
@@ -490,15 +503,15 @@ func (r *renderer) nativeColor(s *scope, c graphics.Color, sp *blend.Space) (ble
 //   - All corpora: 7 files paint under a perceptual ri or state an image
 //     /Intent /Perceptual and hold a grey or CMYK transparency group (pdfjs
 //     bug1721218_reduced, issue14297, issue14562, issue18444, issue18956,
-//     issue19319; govdocs thread_200_200804). Every one of their pages draws
-//     as before, their profiles reading alike; without the comparison
-//     issue19319's pages 8, 9 and 19 drew farther from poppler 26.09.0, a
-//     saturated ink taken through sRGB.
+//     issue19319; govdocs thread_200_200804). Their profiles read alike, so
+//     every one of their pages keeps its native components; without the
+//     comparison issue19319's pages 8, 9 and 19 draw farther from poppler
+//     26.09.0, a saturated ink taken through sRGB.
 //   - litho/pdf cmykintent_2b.pdf: an image and a fill in a CMYK profile whose
 //     perceptual table reads K 0.5 lighter, after /Perceptual ri, in a page
-//     group of that profile, drew as relative colorimetric reads them (118);
-//     they now draw 184, as outside the group and on poppler. MuPDF 1.26.10
-//     draws 118.
+//     group of that profile, draw 184 through sRGB, as outside the group and
+//     on poppler. Their native components draw as relative colorimetric reads
+//     them (118), as MuPDF 1.26.10 draws.
 func (r *renderer) nativeUnder(s *scope, space graphics.ColorSpace, intent icc.Intent) bool {
 	if r.deviceInks || intent&3 == icc.RelativeColorimetric || space.Family == graphics.FamilyDeviceGray {
 		return true
@@ -510,11 +523,19 @@ func (r *renderer) nativeUnder(s *scope, space graphics.ColorSpace, intent icc.I
 // a space at: 0, 1/4 ... 1, 625 colours of a CMYK space.
 const alikeSteps = 5
 
+// maxAlikeComponents caps the components of a space [renderer.readsAlike]
+// samples. Anti-DoS guard, not spec-mandated: the samples grow as
+// [alikeSteps] to the power of the components, and a DeviceN space may name
+// many colorants. A space past the bound reports false, so its colours go
+// through sRGB, which shows them under their own intent.
+const maxAlikeComponents = 4
+
 // readsAlike reports whether the colours of space, against s's resources,
 // read in sRGB to within one 8-bit level alike under the given rendering
 // intent and under relative colorimetric, sampled at [alikeSteps] values per
-// component. A space it cannot read reports false. Answers are kept per
-// render by the space's definition and the intent, up to [maxBlendSpaces].
+// component. A space it cannot read, or of more than [maxAlikeComponents],
+// reports false. Answers are kept per render by the space's definition and the
+// intent, up to [maxBlendSpaces].
 func (r *renderer) readsAlike(s *scope, space graphics.ColorSpace, intent icc.Intent) bool {
 	key := fmt.Sprintf("%s|%v|%d", space.Family, space.Object, intent)
 	if v, ok := r.alike[key]; ok {
@@ -532,7 +553,7 @@ func (r *renderer) readsAlike(s *scope, space graphics.ColorSpace, intent icc.In
 
 func (r *renderer) compareIntents(s *scope, space graphics.ColorSpace, intent icc.Intent) bool {
 	n := space.Components
-	if n < 1 || n > 4 {
+	if n < 1 || n > maxAlikeComponents {
 		return false
 	}
 	var res ast.PdfDict
@@ -585,12 +606,12 @@ func levelsApart(a, b float32) bool {
 // three components each in the red, green and blue channels
 // ([renderer.paintPlanes]), when it needs no trip through sRGB: the image's
 // /ColorSpace is one whose colours [renderer.nativeColor] passes through,
-// a device or ICC space, and its samples decode in it at that size. It
-// returns nil otherwise, for samples a soft mask's /Matte preblends (ISO
-// 32000-1, 11.6.5.3), which the native reading leaves preblended, and for an
-// image converted under a rendering intent its native samples would not read
-// under ([renderer.nativeUnder]): its own /Intent, else the graphics
-// state's (8.6.5.8).
+// DeviceGray, DeviceCMYK, CalGray or ICCBased, and its samples decode in it
+// at that size. It returns nil otherwise, for samples a soft mask's /Matte
+// preblends (ISO 32000-1, 11.6.5.3), which the native reading leaves
+// preblended, and for an image converted under a rendering intent its native
+// samples would not read under ([renderer.nativeUnder]): its own /Intent, else
+// the graphics state's (8.6.5.8).
 //
 // ISO 32000-1, 11.3.4 converts a colour painted into a group into the
 // group's blending colour space, which a colour already in it needs none
@@ -601,14 +622,15 @@ func levelsApart(a, b float32) bool {
 //
 // # Corpus evidence
 //
-//   - litho/pdf blendspace_2b: the raster fallback's DeviceCMYK image of the
-//     page's process cyan, drawn back into the page's DeviceCMYK group,
-//     drew 1,755 pixels at 4 167 221 where the cyan fill beside it draws
-//     0 174 239; poppler 26.09.0 and PDFium draw both alike.
-//   - govdocs/pdf, pdfjs: flattening writes other composites for 9 files whose
-//     CMYK page groups draw images. Of the 16 pages, 11 differ less from the
-//     source by litho's rendering, 5 by at most 800 levels summed over the
-//     page more; the flatten, render and recolor cells score as before.
+//   - litho/pdf blendspace_2b: taken through sRGB, the raster fallback's
+//     DeviceCMYK image of the page's process cyan, drawn back into the page's
+//     DeviceCMYK group, draws 1,755 pixels at 4 167 221 where the cyan fill
+//     beside it draws 0 174 239; poppler 26.09.0 and PDFium draw both alike.
+//   - govdocs/pdf, pdfjs: native components flatten 9 files whose CMYK page
+//     groups draw images to other composites than the trip through sRGB. Of
+//     the 16 pages, 11 differ less from the source by litho's rendering, 5 by
+//     at most 800 levels summed over the page more; the flatten, render and
+//     recolor cells score the same either way.
 func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream, sp *blend.Space, width, height int) []image.Image {
 	cs, ok := stream.Dict["ColorSpace"]
 	if !ok || sp == nil {
@@ -803,11 +825,12 @@ func (r *renderer) pageSpace(cs ast.PdfObject, resources ast.PdfDict, force bool
 }
 
 // PageBlendSpace returns the /CS object of pg's page group when [Render],
-// with no [Options.GroupSpace], [Options.CMYK] or [Options.Overprint], blends
-// the page group in the grey or CMYK space it names (ISO 32000-1, 11.4.7,
-// Table 147): when the page's content paints with transparency, as
-// [renderer.pageSpace] decides. It returns nil when the page group blends in
-// sRGB. Only the page's resources are scanned: the page group is not drawn.
+// with no [Options.GroupSpace], [Options.DefaultGroupSpace], [Options.CMYK]
+// or [Options.Overprint], blends the page group in the grey or CMYK space it
+// names (ISO 32000-1, 11.4.7, Table 147): when the page's content paints with
+// transparency, as [renderer.pageSpace] decides. It returns nil when the page
+// group blends in sRGB. Only the page's resources are scanned: the page group
+// is not drawn.
 func PageBlendSpace(ctx context.Context, doc *document.Document, pg *document.Page) ast.PdfObject {
 	r := &renderer{
 		ctx:         ctx,
@@ -845,7 +868,8 @@ func (r *renderer) clipMaskBounds() image.Rectangle {
 		return r.lastMask.bounds
 	}
 	// Only the clip's rectangle can let a pixel through, so only it is
-	// scanned, and of it only the pixels the clip's shapes can cover.
+	// scanned, and of a clip not yet held as a mask only what its shapes can
+	// cover.
 	sx0, sx1, sy0, sy1 := c.span(r.width, r.height)
 	scan := image.Rect(sx0, sy0, sx1, sy1)
 	if c.node.values == nil {

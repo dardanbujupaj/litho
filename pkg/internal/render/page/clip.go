@@ -215,8 +215,7 @@ func (c *clip) wholePixels() *clip {
 // through that test (Splash::fillGlyph2), so a glyph keeps its whole
 // coverage at each pixel it passes. ISO 32000-1, 8.5.4 leaves the
 // rasterisation of the clipping path to the renderer; this is poppler's
-// convention, not a spec rule, and the one page it moves comes closer to
-// PDFium too.
+// convention, not a spec rule.
 //
 // # Corpus evidence
 //
@@ -315,7 +314,7 @@ func (c *clip) withPath(ctx context.Context, p geom.Path, rule raster.FillRule, 
 	}
 	shape, err := raster.NewShape(ctx, p, rule, width, height)
 	if err != nil {
-		return nil, fmt.Errorf("clipping: computing the clip path: %w", err)
+		return nil, fmt.Errorf("computing the clip path: %w", err)
 	}
 	prev := c.node
 	if prev != nil && prev.depth >= maxLazyClipDepth {
@@ -483,8 +482,8 @@ const maxLazyClipDepth = 8
 //
 // The flattening composite of a page draws each element a composited region
 // overlaps outside the region under the crop box with the region's box cut
-// out, an even-odd clip as large as the page. A page whose elements were
-// each clipped so rasterised that page for every element.
+// out, an even-odd clip as large as the page. Computed over the page, those
+// clips would rasterise it once for every element clipped so.
 //
 // # Corpus evidence
 //
@@ -545,9 +544,9 @@ func (n *clipNode) materialize(ctx context.Context) error {
 	m, err := raster.Clip(ctx, n.path, n.rule, cur, n.width, n.height, n.budget)
 	if err != nil {
 		if fatal(err) {
-			return fmt.Errorf("clip mask: %w", err)
+			return err
 		}
-		return fmt.Errorf("%w: clip mask: %w", ErrTooLarge, err)
+		return fmt.Errorf("%w: %w", ErrTooLarge, err)
 	}
 	n.values, n.prev, n.shape, n.depth, n.crossed = m, nil, nil, 0, 0
 	return nil

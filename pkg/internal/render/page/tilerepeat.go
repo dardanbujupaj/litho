@@ -27,7 +27,7 @@ import (
 // cell inks on.
 const inkGrid = 256
 
-// gathered returns tp with each step that maps to less than half a device pixel,
+// gathered returns tp with each step that maps to half a device pixel or less,
 // u and v the two on the device, taken as many times as fit a pixel, and how
 // many cells of tp then share one place in its repeats. A pattern whose cells
 // overlap too seldom to pass [maxCellRuns] is returned as it is.

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 	"slices"
 
@@ -31,10 +32,10 @@ const (
 // maxCellRuns is how many cells one painting with a tiling pattern draws by
 // running the pattern's content for each: those that cover the painted area, or
 // one tile. A painting of more runs the content once and repeats its pixels
-// ([renderer.repeatCell]). It bounds work, not what is drawn: Table 75 allows
-// any non-zero /XStep and /YStep, so the cells of a /BBox a thousand steps wide
-// overlap a million times. 1<<14 cells is a step of under 5 pixels over a
-// letter page at 72 dpi.
+// ([renderer.repeatCell]). Anti-DoS guard, not spec-mandated. It bounds work,
+// not what is drawn: Table 75 allows any non-zero /XStep and /YStep, so the
+// cells of a /BBox a thousand steps wide overlap a million times. 1<<14 cells
+// is a step of about 5.5 pixels over a letter page at 72 dpi.
 const maxCellRuns = 1 << 14
 
 // tileCacheShare bounds the tiles one render keeps for reuse: their pixels
@@ -47,8 +48,9 @@ const tileCacheShare = 4
 // directCellLimit is how many cells a pattern whose matrix rotates or skews
 // its cells against the device grid draws one by one over the painted area,
 // exactly; past it the cells draw once into a tile resampled per pixel, as a
-// viewer tiles them. Not spec-mandated: 8.7.3.1 lets a viewer place cells to
-// device precision, and 64 cells keep the exact path cheap.
+// viewer tiles them, where one period is smaller than that area and fits the
+// tile cache. Not spec-mandated: 8.7.3.1 lets a viewer place cells to device
+// precision, and 64 cells keep the exact path cheap.
 const directCellLimit = 64
 
 // axisTolerance is the share of a step's length its cross-axis component may
@@ -110,15 +112,21 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 		}
 	}
 	stream, err := document.ResolveStream(r.ctx, r.doc, obj)
-	if err != nil || stream.Dict == nil {
+	if err != nil {
+		return nil, fmt.Errorf("resolving tiling pattern: %w", err)
+	}
+	if stream.Dict == nil {
 		// Table 75: a tiling pattern is a stream.
-		return nil, fmt.Errorf("tiling pattern is not a stream: %w", err)
+		return nil, errors.New("tiling pattern is not a stream")
 	}
 	dict := stream.Dict
 	tp := &tilingPattern{ref: ref, matrix: geom.Identity, repeats: 1}
 	paint, err := document.ResolveInt(r.ctx, r.doc, dict["PaintType"])
-	if err != nil || (paint != paintTypeColoured && paint != paintTypeUncoloured) {
-		return nil, fmt.Errorf("tiling pattern /PaintType %d is neither 1 nor 2: %w", paint, err)
+	if err != nil {
+		return nil, fmt.Errorf("resolving tiling pattern /PaintType: %w", err)
+	}
+	if paint != paintTypeColoured && paint != paintTypeUncoloured {
+		return nil, fmt.Errorf("tiling pattern /PaintType %d is neither 1 nor 2", paint)
 	}
 	tp.paintType = intconv.Clamp(paint)
 	box, ok := r.numberArray(dict["BBox"], 4)
@@ -132,9 +140,12 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 	steps := [2]float64{}
 	for i, key := range []ast.PdfName{"XStep", "YStep"} {
 		v, err := document.ResolveObject(r.ctx, r.doc, dict[key])
+		if err != nil {
+			return nil, fmt.Errorf("resolving tiling pattern /%s: %w", key, err)
+		}
 		f, isNum := document.Number(v)
 		// Table 75: /XStep and /YStep shall not be zero; they may be negative.
-		if err != nil || !isNum || f == 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		if !isNum || f == 0 || math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, fmt.Errorf("tiling pattern /%s is no non-zero number", key)
 		}
 		steps[i] = f
@@ -143,7 +154,12 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 	if m, ok := r.numberArray(dict["Matrix"], 6); ok {
 		tp.matrix = geom.Matrix(m)
 	}
-	if res, err := document.ResolveDict(r.ctx, r.doc, dict["Resources"]); err == nil && res != nil {
+	res, err := document.ResolveDict(r.ctx, r.doc, dict["Resources"])
+	switch {
+	case err != nil:
+		// The cells then resolve names as in a pattern with no /Resources.
+		r.doc.Logger.Debug("render: unreadable tiling pattern /Resources", slog.Any("err", err))
+	case res != nil:
 		tp.resources = res
 	}
 	tp.ops, err = content.ParsePageContent(r.ctx, r.doc, stream, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())
@@ -160,7 +176,12 @@ func (r *renderer) compileTiling(obj ast.PdfObject) (*tilingPattern, error) {
 func (r *renderer) numberArray(obj ast.PdfObject, n int) ([6]float64, bool) {
 	var out [6]float64
 	arr, err := document.ResolveArray(r.ctx, r.doc, obj)
-	if err != nil || len(arr) != n {
+	if err != nil {
+		// The caller refuses or defaults the entry, which the bool alone tells.
+		r.doc.Logger.Debug("render: unreadable number array", slog.Any("err", err))
+		return out, false
+	}
+	if len(arr) != n {
 		return out, false
 	}
 	for i, e := range arr {
@@ -262,11 +283,12 @@ type patternSource struct {
 	// release returns the raster's pixels to the live budget.
 	release func()
 	// direct marks a raster over the painted area, (ox, oy) its device
-	// origin. Otherwise canvas is a tile of one period.
+	// origin. Otherwise canvas is a tile of one period, or of the part of one
+	// the area shows ([renderer.latticeSource]).
 	direct bool
 	ox, oy int
-	// exact marks a tile on the device grid, (ox, oy) the device pixel of
-	// its (0, 0); otherwise fromDevice maps a device point into the tile,
+	// exact marks a tile on the device grid, (ox, oy) a device pixel its
+	// (0, 0) repeats at; otherwise fromDevice maps a device point into the tile,
 	// sampled with wrapping.
 	exact      bool
 	fromDevice geom.Matrix
@@ -392,7 +414,7 @@ func (r *renderer) directSource(s *scope, tp *tilingPattern, resources ast.PdfDi
 	dst, err := blend.NewPage(cov.Width, cov.Height, r.budget)
 	if err != nil {
 		release()
-		return nil, fmt.Errorf("%w: pattern raster: %w", ErrTooLarge, err)
+		return nil, pastRenderPixels(fmt.Errorf("pattern raster: %w", err))
 	}
 	toDst := p.Mul(geom.Matrix{1, 0, 0, 1, -float64(cov.X), -float64(cov.Y)})
 	if err := r.drawCells(s, tp, resources, dst, toDst); err != nil {
@@ -423,7 +445,7 @@ func (r *renderer) tile(s *scope, tp *tilingPattern, resources ast.PdfDict, toTi
 	g, err := blend.NewPage(w, h, r.budget)
 	if err != nil {
 		release()
-		return nil, nil, fmt.Errorf("%w: pattern tile: %w", ErrTooLarge, err)
+		return nil, nil, pastRenderPixels(fmt.Errorf("pattern tile: %w", err))
 	}
 	t := g.Canvas()
 	if err := r.drawCells(s, tp, resources, g, toTile); err != nil {
@@ -441,8 +463,10 @@ func (r *renderer) tile(s *scope, tp *tilingPattern, resources ast.PdfDict, toTi
 
 // drawCells runs tp's content once per cell that overlaps dst, an isolated
 // group of the tile's or the painted area's size, toDst mapping pattern space
-// to its pixels. A tile's edges cut cells that the tile's
-// neighbours continue, so a tile drawn this way repeats seamlessly.
+// to its pixels. A tile's edges cut cells that the tile's neighbours continue,
+// so a tile drawn this way repeats seamlessly. Past [maxCellRuns] cells, or for
+// gathered ones, [renderer.repeatCell] paints them from one run of the content
+// instead.
 //
 // The cells run in a renderer of their own, sharing the render's budgets and
 // caches, from the initial graphics state (ISO 32000-1, 8.7.3.1: the cell is

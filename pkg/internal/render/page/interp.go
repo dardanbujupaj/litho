@@ -25,20 +25,25 @@ import (
 
 // renderer carries one render.
 type renderer struct {
-	ctx  context.Context // one render's context, never kept past Render
+	ctx  context.Context // one call's: the renderer does not outlive the call
 	doc  *document.Document
 	page *document.Page
-	// width and height are the device raster's size: the page's, or a
-	// pattern tile's in the renderer its cells run in.
+	// width and height are the device raster's size: the page's or its
+	// window's, and in a renderer of [renderer.sub] that of a soft mask's or a
+	// pattern's raster.
 	width, height int
-	device        geom.Matrix // the page's default user space to device pixels
-	// origin is the pixel of the whole page's device grid the raster's
-	// (0, 0) is: the corner of [Options.Window], (0, 0) without one, and in
-	// the renderer of a soft mask drawn coarse, that corner on the coarse
-	// grid. device is the whole page's matrix moved by -origin, so adding
-	// origin back gives that matrix exactly ([renderer.pageDevice]).
+	// device maps the page's default user space to device pixels. In a pattern
+	// cell's renderer it is the identity: the CTM maps to pixels alone.
+	device geom.Matrix
+	// origin is the pixel of the device grid the raster's (0, 0) is. On the
+	// page's grid it is the corner of [Options.Window], (0, 0) without one. In
+	// a soft mask's renderer it is the corner of the cells its raster spans
+	// ([maskGrid]): the window's, a band's or, drawn coarse, those of the
+	// coarse grid. A pattern cell's raster is a grid of its own, at (0, 0).
+	// device is the grid's matrix moved by -origin ([renderer.pageDevice]).
 	origin image.Point
-	// pageRect is the whole page's pixels on the grid origin counts on.
+	// pageRect is the whole page's pixels on the grid origin counts on, and in
+	// a pattern cell's renderer those of its raster.
 	pageRect  image.Rectangle
 	budget    int64 // render pixel budget
 	clipLimit int64 // pixels the live clip masks may hold
@@ -65,14 +70,16 @@ type renderer struct {
 	// work counts what the render has done ([maxRenderOperators]), shared with
 	// the renderers of pattern cells and soft masks.
 	work *work
-	// chain holds the object numbers of the forms being painted, outermost
-	// first, so a form that paints itself is caught.
+	// chain holds the object numbers of the forms and tiling patterns being
+	// painted, outermost first, so one that paints itself is caught.
 	chain []int
-	// depth is how many forms enclose the stream being run.
+	// depth is how many forms, pattern cells and Type 3 glyph descriptions
+	// enclose the stream being run.
 	depth int
 
-	// groups is the stack of transparency groups being painted, the page
-	// group at the bottom; every painting goes into the top one.
+	// groups is the stack of transparency groups being painted, at the bottom
+	// the page group or the root of [renderer.sub]; every painting goes into
+	// the top one.
 	groups []frame
 	// edition is the edition of ISO 32000 the blend modes follow.
 	edition blend.Edition
@@ -106,7 +113,8 @@ type renderer struct {
 	// shadings keeps the shadings compiled so far.
 	shadings *shadingCache
 	// forms keeps the content of the form XObjects parsed so far
-	// ([renderer.formContent]), unless [Options.Shared] keeps it.
+	// ([renderer.formContent]): the cache of [Options.Shared] when the render
+	// has one.
 	forms *formCache
 
 	// colorCache keeps the colour converters of the render's page. It is a
@@ -128,7 +136,7 @@ type renderer struct {
 	tiling *tilingState
 	// omit is the content left out ([Options.Omit]). It is cleared where a
 	// kind's own content runs: a Type 3 glyph description, a pattern cell, a
-	// soft mask's group.
+	// soft mask's group, an annotation appearance.
 	omit models.RenderContent
 	// overprint simulates overprinting ([Options.Overprint]).
 	overprint bool
@@ -172,13 +180,15 @@ func (r *renderer) omits(k models.RenderContent) bool {
 	return r.omit&k != 0
 }
 
-// scope is one content stream being run: the page's or a form's.
+// scope is one content stream being run: the page's, a form's, a pattern
+// cell's or a Type 3 glyph description's.
 type scope struct {
 	resources ast.PdfDict
 	// base maps the stream's default coordinate space to device space, the
 	// space a pattern's matrix maps into (ISO 32000-1, 8.7.3.1).
 	base geom.Matrix
-	// depth is how many forms enclose the stream.
+	// depth is how many forms, pattern cells and Type 3 glyph descriptions
+	// enclose the stream.
 	depth int
 	// floor is the depth of m.Stack when the stream began, below which a Q
 	// does not restore: a form's Q cannot undo the state of its parent.
@@ -288,10 +298,11 @@ func (r *renderer) exec(s *scope, op content.Operation) error {
 // ISO 32000-1, 8.6.8, Table 74 requires the operand to name a colour space
 // family or an entry of the /ColorSpace subdictionary of the resources, and
 // says nothing of one that names neither. The graphics machine selects an
-// unresolved space, which compliance judges as such, and the renderer painted
-// it black. Deliberate leniency toward that construct, as the renderers draw
-// it: poppler 26.09.0 (Gfx::opSetFillColorSpace reports "Bad color space" and
-// changes nothing) and PDFium (pypdfium2 4.30.0) keep the space and colour in
+// unresolved space, which compliance judges as such, and which
+// [renderer.colorFor] would paint black. Deliberate leniency toward that
+// construct, as the renderers draw it: poppler 26.09.0
+// (Gfx::opSetFillColorSpace reports "Bad color space" and changes nothing) and
+// PDFium (pypdfium2 4.30.0) keep the space and colour in
 // force, so a later sc or scn reads its components in it. PDF.js
 // (ColorSpaceUtils.parse, "Unrecognized ColorSpace") selects DeviceGray
 // instead, which agrees with them while DeviceGray is in force.
@@ -300,9 +311,8 @@ func (r *renderer) exec(s *scope, op content.Operation) error {
 //
 //   - litho/pdf resinherit_2b.pdf page 2: /CS4 cs, which the page's own
 //     /Resources do not define (7.7.3.4), then 1 scn. poppler fills it white
-//     in the initial DeviceGray. Read without the resources of an ancestor,
-//     litho filled it black.
-//   - A crafted page (TestUndefinedColourSpaceKeepsTheCurrentOne): red in
+//     in the initial DeviceGray.
+//   - probe, pdf (TestUndefinedColourSpaceKeepsTheCurrentOne): red in
 //     DeviceRGB, an undefined cs, then 0 0 1 sc fills blue in poppler and
 //     PDFium, black in PDF.js.
 func (r *renderer) selectSpace(op content.Operation) error {
@@ -430,7 +440,8 @@ func (r *renderer) toDevice() geom.Matrix {
 // pageDevice returns the device matrix of the whole page's grid, of which
 // the raster holds the pixels from [renderer.origin]: what decides a pixel
 // on that grid, such as which image sample its centre falls in, is then
-// computed as the whole page computes it, whatever window draws it.
+// computed as the whole page computes it, whatever window draws it, but for
+// the rounding of the matrix moved by the origin and back.
 func (r *renderer) pageDevice() geom.Matrix {
 	d := r.device
 	d[4] += float64(r.origin.X)

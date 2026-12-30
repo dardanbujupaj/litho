@@ -470,7 +470,8 @@ func (r *renderer) type3Glyph(s *scope, key glyphKey, g glyph.Glyph, glyphToUser
 	return r.run(ops, resources, r.toDevice(), s.depth+1)
 }
 
-// type3Ops parses the Type 3 glyph description of key once per render.
+// type3Ops returns the parsed Type 3 glyph description of key, through the
+// render's memo.
 func (r *renderer) type3Ops(key glyphKey, g glyph.Glyph) ([]content.Operation, error) {
 	if ops, ok := r.type3[key]; ok {
 		return ops, nil

@@ -232,7 +232,8 @@ func (s *stroker) capAt(p, d geom.Point, style Cap) {
 // arc emits the chords of the arc of radius half around c that starts in the
 // unit direction from and turns by sweep radians, the last point included
 // and the first one not. The chords are inscribed, each within tol of the
-// arc: a chord spanning angle δ deviates from it by r·(1 − cos(δ/2)).
+// arc unless [maxArcSegments] caps their count: a chord spanning angle δ
+// deviates from it by r·(1 − cos(δ/2)).
 func (s *stroker) arc(c, from geom.Point, sweep float64) {
 	n := arcSteps(s.half, s.tol, math.Abs(sweep))
 	for i := 1; i <= n && !s.over; i++ {

@@ -156,10 +156,10 @@ func walk(p geom.Path, to steps) error {
 // pieces is the [steps] of [flatten].
 type pieces struct {
 	tol   float64
-	most  int // the points the flattened path may hold
+	most  int // the segments the flattened path may hold
 	out   []piece
 	cur   piece
-	drawn bool // cur holds a segment or a Close
+	drawn bool // cur holds a segment
 	total int
 }
 
@@ -192,17 +192,18 @@ func (f *pieces) end(closed bool) {
 	}
 }
 
-// stop holds the flattened points to those of the outline: each gives it two or
-// more.
+// stop bounds the flattened segments by the points the outline may hold, which
+// bounds the memory of the flattening. They are counted before coincident points
+// merge and dashes are cut.
 func (f *pieces) stop() error {
 	if f.total > f.most {
-		return fmt.Errorf("flattened path exceeds %d points: %w", f.most, ErrTooComplex)
+		return fmt.Errorf("more than %d points: %w", f.most, ErrTooComplex)
 	}
 	return nil
 }
 
 // flatten splits p into subpaths and flattens their curves to line segments
-// within tol, into no more than most points. Lone MoveTo steps produce no piece
+// within tol, into no more than most segments. Lone MoveTo steps produce no piece
 // (ISO 32000-1, 8.5.3.2 paints a degenerate subpath only when it is closed or
 // holds two or more coincident points).
 func flatten(p geom.Path, tol float64, most int) ([]piece, error) {
@@ -214,9 +215,10 @@ func flatten(p geom.Path, tol float64, most int) ([]piece, error) {
 }
 
 // cubicSteps returns the number of equal parameter steps that keep the chords
-// of the cubic within tol of it. By Wang's bound, a degree-3 Bézier split into
-// n uniform steps deviates from its chords by at most 3/4·M/n², M being the
-// larger norm of the second differences of the control points.
+// of the cubic within tol of it, [maxCurveSegments] at the most. By Wang's
+// bound, a degree-3 Bézier split into n uniform steps deviates from its chords
+// by at most 3/4·M/n², M being the larger norm of the second differences of the
+// control points.
 func cubicSteps(p0, p1, p2, p3 geom.Point, tol float64) int {
 	m := max(
 		detmath.Hypot(p0.X-2*p1.X+p2.X, p0.Y-2*p1.Y+p2.Y),

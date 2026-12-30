@@ -75,14 +75,15 @@ func (r *renderer) inlineImage(s *scope, op content.Operation) error {
 // spelling of the key and does not say which of two spellings wins; pdf.js
 // reads the abbreviation first (dict.get("W", "Width")), and the PDF
 // Association's test file names the abbreviations the correct ones. Folding
-// both spellings in one pass over the map let its random order pick the
-// winner, so the same page rendered differently from run to run.
+// both spellings in one pass over the map would let its random order pick the
+// winner, and the same page would render differently from run to run.
 //
 // # Corpus evidence
 //
 //   - pdfjs issue14256.pdf: page 1 writes /W and /Width, /H and /Height,
 //     /BPC and /BitsPerComponent, /F and /Filter, /CS and /ColorSpace, /D and
-//     /Decode in one image each, and rendered six different PNGs in six runs.
+//     /Decode in one image each. Folded in one pass over the map, it renders
+//     six different PNGs in six runs.
 func (r *renderer) inlineDict(s *scope, inline ast.PdfDict) (ast.PdfDict, error) {
 	dict := ast.PdfDict{"Type": ast.PdfName("XObject"), "Subtype": ast.PdfName("Image")}
 	for k, v := range inline {

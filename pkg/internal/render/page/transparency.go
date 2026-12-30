@@ -3,6 +3,7 @@ package page
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -15,11 +16,12 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
-// maxBlendScanDepth bounds how deeply [renderer.normalOnly] follows forms
+// maxBlendScanDepth bounds how deeply [renderer.scanNormal] follows forms
 // nested in forms. Anti-DoS guard, not spec-mandated: the scan only decides
-// whether an isolated group may be painted without its own raster, so a
-// form nested deeper than this is taken to blend, which paints the group
-// with a raster, the exact way; real files nest a handful of forms.
+// whether a group may do without its own raster ([renderer.elide]) or
+// blending space ([renderer.formSpace], [renderer.pageSpace]), so a form
+// nested deeper than this is taken to blend, which composites the group the
+// exact way; real files nest a handful of forms.
 const maxBlendScanDepth = 16
 
 // frame is one transparency group being painted (ISO 32000-1, 11.4): the
@@ -120,8 +122,9 @@ func (e effects) opaque() effects {
 }
 
 // blends reports whether a painting needs its group's compositing: a blend
-// mode other than Normal, or a soft mask. Anything else composites as Normal
-// source over at its constant alpha, which painting onto a direct plane does.
+// mode other than Normal, a soft mask, or components it overprints
+// ([blend.Params.Keep]). Anything else composites as Normal source over at its
+// constant alpha, which painting onto a direct plane does.
 func (e effects) blends() bool {
 	return e.mode != blend.Normal || e.mask != nil || e.keep != 0
 }
@@ -227,15 +230,9 @@ func (r *renderer) paintAs(bounds image.Rectangle, fx effects, native *blend.Com
 		for i := range alpha {
 			alpha[i] = layer.Pix[4*i+3]
 		}
-		if err := top.group.PaintCoverage(r.ctx, area, alpha, *native, fx.params(mask)); err != nil {
-			return fmt.Errorf("compositing: %w", err)
-		}
-		return nil
+		return top.group.PaintCoverage(r.ctx, area, alpha, *native, fx.params(mask))
 	}
-	if err := top.group.PaintCanvas(r.ctx, layer, area.Min, fx.params(mask)); err != nil {
-		return fmt.Errorf("compositing: %w", err)
-	}
-	return nil
+	return top.group.PaintCanvas(r.ctx, layer, area.Min, fx.params(mask))
 }
 
 // paintPlanes is [renderer.paint] for an element whose colour is in the
@@ -277,10 +274,7 @@ func (r *renderer) paintPlanes(bounds image.Rectangle, fx effects, planes int, d
 		r.work.painted(layer.Pix[3:], 4, costPaint)
 		layers[k] = layer
 	}
-	if err := top.group.PaintPlanes(r.ctx, layers, area.Min, fx.params(mask)); err != nil {
-		return fmt.Errorf("compositing: %w", err)
-	}
-	return nil
+	return top.group.PaintPlanes(r.ctx, layers, area.Min, fx.params(mask))
 }
 
 // paintSolid paints coverage cov in the colour c, as [renderer.paint] does,
@@ -300,10 +294,7 @@ func (r *renderer) paintSolid(cov *raster.Coverage, c solid, fx effects) error {
 		return err
 	}
 	r.work.painted(cov.A, 1, costPaint)
-	if err := r.top().group.PaintCoverage(r.ctx, rect, cov.A, c.in, fx.params(mask)); err != nil {
-		return fmt.Errorf("compositing: %w", err)
-	}
-	return nil
+	return r.top().group.PaintCoverage(r.ctx, rect, cov.A, c.in, fx.params(mask))
 }
 
 // clipRect returns the device pixels the current clip's rectangle touches.
@@ -462,8 +453,16 @@ func (r *renderer) groupAttrs(dict ast.PdfDict) (blend.Attributes, ast.PdfObject
 	if s, err := document.ResolveName(r.ctx, r.doc, g["S"]); err != nil || s != "Transparency" {
 		return blend.Attributes{}, nil, false
 	}
-	isolated, _ := document.ResolveBool(r.ctx, r.doc, g["I"])
-	knockout, _ := document.ResolveBool(r.ctx, r.doc, g["K"])
+	// An /I or /K that does not read as a boolean is false, its default
+	// (Table 147).
+	isolated, err := document.ResolveBool(r.ctx, r.doc, g["I"])
+	if err != nil {
+		r.doc.Logger.Debug("render: reading a group's /I", slog.Any("err", err))
+	}
+	knockout, err := document.ResolveBool(r.ctx, r.doc, g["K"])
+	if err != nil {
+		r.doc.Logger.Debug("render: reading a group's /K", slog.Any("err", err))
+	}
 	return blend.Attributes{Isolated: bool(isolated), Knockout: bool(knockout)}, g["CS"], true
 }
 

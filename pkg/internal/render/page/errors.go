@@ -11,9 +11,9 @@ import (
 // ErrTooLarge reports a render past a budget: a page whose pixels at the
 // requested resolution exceed the render pixel budget, the clips one render
 // keeps past their share of it, content that takes more work than one render
-// does ([maxRenderOperators]), or content a budget of [models.Limits] cannot
-// draw, which [limits.Field] then names. pkg/pdf re-exports it as
-// pdf.ErrRenderTooLarge.
+// does ([maxRenderOperators]) or nests past [maxNesting], or content a budget
+// of [models.Limits] cannot draw, which [limits.Field] then names. pkg/pdf
+// re-exports it as pdf.ErrRenderTooLarge.
 var ErrTooLarge = errors.New("page render exceeds its budget")
 
 // ErrTooMuchWork reports content that takes more work than one render does
@@ -27,9 +27,10 @@ var ErrTooMuchWork = fmt.Errorf("%w: its content takes too much work", ErrTooLar
 // construct that stops on a budget stops on it too.
 var ErrStopped = fmt.Errorf("%w: render stopped where the caller asked", ErrTooLarge)
 
-// ErrInvalidOptions reports a resolution that is not positive and finite, or
-// a CMYK device profile that is not one ([Options.CMYKProfile]). pkg/pdf
-// re-exports it as pdf.ErrInvalidRenderOptions.
+// ErrInvalidOptions reports options a render cannot draw with: a resolution
+// that is not positive and finite, a CMYK device profile that is not one
+// ([Options.CMYKProfile]), or an [Options.Window] or [Options.Within] that
+// does not fit the page. pkg/pdf re-exports it as pdf.ErrInvalidRenderOptions.
 var ErrInvalidOptions = errors.New("invalid render options")
 
 // pastRenderPixels returns the error of a raster past the render pixel budget,

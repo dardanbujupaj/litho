@@ -1,7 +1,6 @@
 package page
 
 import (
-	"fmt"
 	"log/slog"
 	"math/bits"
 	"slices"
@@ -97,7 +96,13 @@ func (r *renderer) processPainted(def ast.PdfObject) (uint8, bool) {
 		return 0, false
 	}
 	names := []ast.PdfObject{arr[1]}
-	if family, _ := document.ResolveName(r.ctx, r.doc, arr[0]); family == graphics.FamilyDeviceN {
+	family, err := document.ResolveName(r.ctx, r.doc, arr[0])
+	if err != nil {
+		// The space then reads as a Separation, whose one name a DeviceN list
+		// is not: the loop below rejects it.
+		r.doc.Logger.Debug("render: colorant space family", slog.Any("err", err))
+	}
+	if family == graphics.FamilyDeviceN {
 		list, err := document.ResolveArray(r.ctx, r.doc, arr[1])
 		if err != nil {
 			return 0, false
@@ -232,10 +237,15 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 		}
 		hasSpot = true
 		if !slices.Contains(r.spots, name) && !slices.Contains(fresh, name) {
+			// A DeviceN space names any number of colorants: stopping at the
+			// cap keeps each comparison against a few names.
+			if len(r.spots)+len(fresh) == blend.MaxSpots {
+				return in, ink, 0, false
+			}
 			fresh = append(fresh, name)
 		}
 	}
-	if !hasSpot || len(r.spots)+len(fresh) > blend.MaxSpots {
+	if !hasSpot {
 		return in, ink, 0, false
 	}
 	tables := make([]blend.SpotTable, len(fresh))
@@ -280,7 +290,13 @@ func (r *renderer) colorantNames(def ast.PdfObject) ([]ast.PdfName, bool) {
 		return nil, false
 	}
 	list := []ast.PdfObject{arr[1]}
-	if family, _ := document.ResolveName(r.ctx, r.doc, arr[0]); family == graphics.FamilyDeviceN {
+	family, err := document.ResolveName(r.ctx, r.doc, arr[0])
+	if err != nil {
+		// The space then reads as a Separation, whose one name a DeviceN list
+		// is not: the loop below rejects it.
+		r.doc.Logger.Debug("render: colorant space family", slog.Any("err", err))
+	}
+	if family == graphics.FamilyDeviceN {
 		if list, err = document.ResolveArray(r.ctx, r.doc, arr[1]); err != nil {
 			return nil, false
 		}
@@ -317,8 +333,5 @@ func (r *renderer) spotTable(s *scope, c graphics.Color, i, n int) (blend.SpotTa
 // compositeSpots folds the page group's spot colorant planes into its
 // process colorants once the page is drawn ([blend.Group.CompositeSpots]).
 func (r *renderer) compositeSpots(root *blend.Group) error {
-	if err := root.CompositeSpots(r.ctx, r.spotTables); err != nil {
-		return fmt.Errorf("compositing spot colorants: %w", err)
-	}
-	return nil
+	return root.CompositeSpots(r.ctx, r.spotTables)
 }

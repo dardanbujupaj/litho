@@ -70,11 +70,12 @@ const (
 	UnreadableGlyph = "unreadable glyph"
 	// TransparencyOverBudget counts transparency groups, soft masks and the
 	// knockout groups of text objects (ISO 32000-1, 11.4, 11.6.5.2, 9.3.8)
-	// whose rasters would pass the render pixel budget, drawn other than the
-	// file draws them. A group's content is painted into the enclosing
+	// whose rasters would pass the render pixel budget. A group is drawn
+	// other than the file draws it, its content painted into the enclosing
 	// group, each element through the group's blend mode, alpha and soft
-	// mask; a knockout text object paints glyph by glyph; a soft mask that
-	// does not fit even at a fraction of the device resolution ends the render
+	// mask, and a knockout text object paints glyph by glyph. A soft mask
+	// that does not fit even at a fraction of the device resolution ends the
+	// render, so only the report returned with that error counts it
 	// ([Report.CoarseMasks] counts those that fit).
 	TransparencyOverBudget = "transparency over budget"
 	// UnsupportedAnnotation counts annotations with no appearance stream
@@ -120,8 +121,8 @@ type Options struct {
 	// GroupSpace composites the page group in the grey or CMYK space its
 	// /Group /CS names whatever its content (ISO 32000-1, 11.4.7), as a
 	// writer of the composite in that space needs it. Unset, the page group
-	// blends there only when its content blends with another mode than
-	// Normal ([RenderGroup]).
+	// blends there only when its content paints with transparency
+	// ([RenderGroup]).
 	GroupSpace bool
 	// DefaultGroupSpace, when not nil, is the colour space object the page
 	// group blends in when the page's /Group names no /CS, or the page has
@@ -289,8 +290,9 @@ type Report struct {
 	CoarseMasks int
 	// ReducedImages counts the images past models.Limits.MaxImagePixels, or
 	// [Options.ImagePixels], drawn from a reduced reading at about the
-	// resolution the page draws them, as their masks are. An image past the
-	// first the reading cannot reduce ends the render.
+	// resolution the page draws them, as their masks are. An image past
+	// models.Limits.MaxImagePixels that the reading cannot reduce ends the
+	// render.
 	ReducedImages int
 	// SkippedImages counts the images, inline ones included, among what
 	// [Skipped] counts: they do not decode, or their masks do not.
@@ -376,7 +378,8 @@ func (r *Report) count(key string) {
 // pixel budget ([models.Limits.MaxRenderPixels]): a page past it fails with
 // [ErrTooLarge] before anything is drawn. A construct the file damages is
 // skipped and counted in the report, as a viewer skips it, and content that
-// does not parse leaves the page blank; the render fails only on ctx or a
+// does not parse leaves the page blank. Options it cannot draw with fail the
+// render with [ErrInvalidOptions]; past those, it fails only on ctx or a
 // budget.
 func Render(ctx context.Context, doc *document.Document, pg *document.Page, opts Options) (*surface.Canvas, Report, error) {
 	res, report, err := RenderGroup(ctx, doc, pg, opts)
@@ -390,7 +393,8 @@ func Render(ctx context.Context, doc *document.Document, pg *document.Page, opts
 	return c, report, nil
 }
 
-// Result is a rendered page: its page group, and its sRGB canvas.
+// Result is a rendered page: its page group, and its sRGB canvas. It is not
+// safe for concurrent use: [Result.Canvas] keeps the canvas it converts.
 type Result struct {
 	// Group is the page group (ISO 32000-1, 11.4.7), over the background
 	// too, in its blending colour space ([blend.Group.Space]): sRGB, or the
@@ -425,14 +429,10 @@ func (res *Result) Canvas(ctx context.Context) (*surface.Canvas, error) {
 
 // CMYK returns the page in CMYK, over the background, the page group
 // composited with paper that takes no ink where neither covers it
-// ([blend.Group.CMYK]). Only a render with [Options.CMYK] set has one; any
-// other returns [blend.ErrNotCMYK].
+// ([blend.Group.CMYK]). Only a page group that blends in a CMYK space has one,
+// as under [Options.CMYK]; any other returns [blend.ErrNotCMYK].
 func (res *Result) CMYK(ctx context.Context) (*image.CMYK, error) {
-	img, err := res.Group.CMYK(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("reading the page as CMYK: %w", err)
-	}
-	return img, nil
+	return res.Group.CMYK(ctx)
 }
 
 // Release hands the page group's pixels to pool, which the result must not be
@@ -446,10 +446,11 @@ func (res *Result) Release(pool *surface.Pool) {
 }
 
 // RenderGroup draws pg as [Render] does and returns the page group, whose
-// sRGB canvas [Result.Canvas] makes when it is first asked for. The page group blends in the grey or CMYK space its /Group /CS
-// names (ISO 32000-1, 11.3.4, 11.4.7) when [Options.GroupSpace] asks for it
-// or its content blends with another mode than Normal, and in sRGB, the
-// space of the device the renderer draws for, otherwise.
+// sRGB canvas [Result.Canvas] makes when it is first asked for. The page group
+// blends in the grey or CMYK space its /Group /CS names (ISO 32000-1, 11.3.4,
+// 11.4.7) when [Options.GroupSpace] asks for it or its content paints with
+// transparency, and in sRGB, the space of the device the renderer draws for,
+// otherwise.
 func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page, opts Options) (*Result, Report, error) {
 	var report Report
 	g, err := boxGeometry(pg, opts.Box, opts.DPI, opts.WholePixels)

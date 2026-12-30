@@ -33,16 +33,17 @@ const softMaskCacheShare = 4
 // floor, not spec-mandated nor a resource limit: past it the mask is too
 // coarse to stand for the one the file draws, and the render fails
 // instead. Sixteen pixels are 1.4 mm at 300 dpi, and a group needs that
-// reduction only when its planes pass 256 times what the budget has left.
+// reduction only when its planes pass about 225 times what the budget has left.
 const maxMaskReduction = 16
 
 // maxMaskBands is the most bands one soft mask renders in, each running the
 // mask's content again, and maxBandedShare how many times the render pixel budget
 // the masks of one render draw in bands: past either a mask renders coarser
-// ([renderer.maskGroup]). They bound work, not what is drawn: ISO 32000-1,
-// 11.6.5.2 bounds neither a mask's content nor how many states install one,
-// and a page may alternate two masks too large to keep. An A4 page at 600 dpi
-// takes 9 bands under the default budget, and 22 masks of it may be drawn so.
+// ([renderer.maskGroup]). Anti-DoS guards, not spec-mandated, which bound
+// work, not what is drawn: ISO 32000-1, 11.6.5.2 bounds neither a mask's
+// content nor how many states install one, and a page may alternate two masks
+// too large to keep. An A4 page at 600 dpi takes 9 bands under the default
+// budget, and 22 masks of it may be drawn so.
 const (
 	maxMaskBands   = 16
 	maxBandedShare = 16
@@ -88,7 +89,9 @@ func (c *maskCache) empty() {
 }
 
 // keepMask caches m under key, emptying the cache first when m would pass
-// its share of the budget. kept holds the dictionaries key names.
+// its share of the budget. kept holds the dictionaries key names. A mask past
+// the share by itself, or one the budget has no room to keep, is not cached,
+// and renders again when next installed.
 func (r *renderer) keepMask(key maskKey, m *blend.Mask, kept ...ast.PdfDict) {
 	c := r.masks
 	var px int64
@@ -159,7 +162,8 @@ func (r *renderer) softMask(sm *graphics.SoftMask) (*blend.Mask, error) {
 // one (11.5.2). The values pass through /TR.
 //
 // It reports whether /G holds /Resources of its own; one without reads the
-// resources of the stream in force.
+// resources of the stream in force. A mask refused before they are read
+// reports true.
 func (r *renderer) renderSoftMask(sm *graphics.SoftMask) (*blend.Mask, bool, error) {
 	dict := sm.Dict
 	kind, err := document.ResolveName(r.ctx, r.doc, dict["S"])
@@ -171,8 +175,11 @@ func (r *renderer) renderSoftMask(sm *graphics.SoftMask) (*blend.Mask, bool, err
 	}
 	ref, _ := dict["G"].(ast.PdfIndirectRef)
 	stream, err := document.ResolveStream(r.ctx, r.doc, dict["G"])
-	if err != nil || stream.Dict == nil {
+	if err != nil {
 		return nil, true, fmt.Errorf("soft mask /G is not a stream: %w", err)
+	}
+	if stream.Dict == nil {
+		return nil, true, errors.New("soft mask /G is not a stream")
 	}
 	matrix, box, err := r.formGeometry(stream.Dict)
 	if err != nil {
@@ -294,13 +301,13 @@ func (r *renderer) paintMask(c maskContent, g *blend.Group, grid maskGrid, repor
 	if c.luminosity {
 		m, err := blend.LuminosityMask(r.ctx, g, c.backdrop, c.transfer, r.budget)
 		if err != nil {
-			return nil, fmt.Errorf("deriving a luminosity mask: %w", err)
+			return nil, fmt.Errorf("luminosity mask: %w", err)
 		}
 		return m, nil
 	}
 	m, err := blend.AlphaMask(r.ctx, g, c.transfer, r.budget)
 	if err != nil {
-		return nil, fmt.Errorf("deriving an alpha mask: %w", err)
+		return nil, fmt.Errorf("alpha mask: %w", err)
 	}
 	return m, nil
 }
