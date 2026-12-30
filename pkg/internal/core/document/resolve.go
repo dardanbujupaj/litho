@@ -10,6 +10,7 @@ import (
 	"iter"
 	"log/slog"
 	"maps"
+	"math"
 	"math/bits"
 	"slices"
 	"strings"
@@ -1858,15 +1859,19 @@ func numberBefore(b []byte, end int) (int, bool) {
 // value with how many there are. It returns 0 and false when there are none, or
 // when the number does not fit in 32 bits.
 func readDecimal(s []byte, pos int) (n, digits int, ok bool) {
-	end := pos
-	for end < len(s) && '0' <= s[end] && s[end] <= '9' {
-		end++
+	for pos+digits < len(s) && '0' <= s[pos+digits] && s[pos+digits] <= '9' {
+		digit := int(s[pos+digits] - '0')
+		digits++
+		if n < 0 || n > (math.MaxInt32-digit)/10 {
+			n = -1
+			continue
+		}
+		n = n*10 + digit
 	}
-	n, err := intconv.Atoi32(string(s[pos:end]))
-	if err != nil {
-		return 0, end - pos, false
+	if digits == 0 || n < 0 {
+		return 0, digits, false
 	}
-	return n, end - pos, true
+	return n, digits, true
 }
 
 // resolveWith is the internal implementation of Resolve. The visited map tracks

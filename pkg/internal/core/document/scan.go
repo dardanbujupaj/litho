@@ -29,27 +29,32 @@ func (c scanChunk) inner(end int) bool {
 // scanDone is what the visit of [scanFile] returns to end the scan.
 const scanDone = -1
 
-// scanFile hands visit the size bytes of r in chunks, in order. visit returns
-// where in the chunk the bytes start that the end of the chunk may cut, such as
-// [openHeaderStart]: the next chunk starts with them, so what they hold is
-// whole in one chunk. [scanDone] ends the scan.
+// scanFile is [scanRange] over the size bytes of r.
+func scanFile(ctx context.Context, r io.ReaderAt, size int64, visit func(scanChunk) int) error {
+	return scanRange(ctx, r, make([]byte, min(scanChunkSize, size)), 0, size, visit)
+}
+
+// scanRange hands visit the bytes of r from pos to end in chunks of at most
+// len(buf) bytes, in order. visit returns where in the chunk the bytes start
+// that the end of the chunk may cut, such as [openHeaderStart]: the next chunk
+// starts with them, so what they hold is whole in one chunk. [scanDone] ends the
+// scan.
 //
 // It checks ctx once per chunk. visit must not keep the bytes.
-func scanFile(ctx context.Context, r io.ReaderAt, size int64, visit func(scanChunk) int) error {
-	buf := make([]byte, min(scanChunkSize, size))
+func scanRange(ctx context.Context, r io.ReaderAt, buf []byte, pos, end int64, visit func(scanChunk) int) error {
 	kept := 0
-	for pos := int64(0); pos < size; {
+	for pos < end {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("scanning the file at %d: %w", pos, err)
 		}
-		want := min(int64(len(buf)-kept), size-pos)
+		want := min(int64(len(buf)-kept), end-pos)
 		n, err := r.ReadAt(buf[kept:int64(kept)+want], pos)
 		if err != nil && err != io.EOF {
 			return fmt.Errorf("scanning the file at %d: %w", pos, err)
 		}
 		c := scanChunk{data: buf[:kept+n], base: pos - int64(kept)}
 		pos += int64(n)
-		c.last = pos >= size || int64(n) < want
+		c.last = pos >= end || int64(n) < want
 		from := visit(c)
 		if c.last || from == scanDone {
 			return nil

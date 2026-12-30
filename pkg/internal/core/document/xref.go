@@ -686,7 +686,8 @@ func (d *Document) ValidateObjectHeaderFormat(ctx context.Context, offset int64,
 func (d *Document) validateEndobjFormat(ctx context.Context, offset int64, objNum int) []error {
 	var scan endobjScan
 	reach := d.endobjReach(offset, objNum)
-	if err := scanFile(ctx, io.NewSectionReader(d.r, offset, reach), reach, scan.visit); err != nil {
+	buf := make([]byte, min(reach, unboundedEndobjScanBytes))
+	if err := scanRange(ctx, d.r, buf, offset, offset+reach, scan.visit); err != nil {
 		// The bytes read before the failure are judged.
 		d.Logger.Debug("reading an object body", slog.Int("object_number", objNum), slog.Any("err", err))
 	}
@@ -740,7 +741,7 @@ type endobjScan struct {
 	ends          bool // Nothing follows the keyword.
 }
 
-// visit is the visit of [scanFile].
+// visit is the visit of [scanRange].
 func (s *endobjScan) visit(c scanChunk) int {
 	const keyword = "endobj"
 	for from := 0; ; {
