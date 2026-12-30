@@ -29,7 +29,8 @@ import (
 const unboundedEndobjScanBytes = 16384
 
 // startXRefTailBytes is how many bytes at the end of the file [FindStartXRef]
-// searches for the startxref keyword.
+// searches for the startxref keyword. It is a bound of recovery: a file that
+// has the keyword further back is rebuilt from its objects.
 const startXRefTailBytes = 1024
 
 // FindStartXRef scans the last [startXRefTailBytes] bytes of the PDF for the

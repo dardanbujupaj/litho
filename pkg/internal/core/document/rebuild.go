@@ -16,7 +16,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/lexer"
 	"github.com/gotenberg/litho/pkg/internal/core/parser"
 	"github.com/gotenberg/litho/pkg/internal/core/xref"
-	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
 // nextObjHeader returns the first indirect object header, such as "12 0 obj",
@@ -156,12 +155,9 @@ func (d *Document) scanForRebuild(ctx context.Context) (*rebuildScan, error) {
 			// ISO 32000-1, Annex C, Table C.1 holds an object and a
 			// generation number to 32 bits: a header past it is skipped
 			// on every platform.
-			objNum, err := intconv.Atoi32(string(c.data[m[2]:m[3]]))
-			if err != nil {
-				continue
-			}
-			genNum, err := intconv.Atoi32(string(c.data[m[4]:m[5]]))
-			if err != nil {
+			objNum, _, okNum := readDecimal(c.data, m[2])
+			genNum, _, okGen := readDecimal(c.data, m[4])
+			if !okNum || !okGen {
 				continue
 			}
 			// Keep the last occurrence: in incrementally updated PDFs,
@@ -317,7 +313,8 @@ const recoveryTailBytes = 65536
 
 // startXRefLookbackBytes is how far before a %%EOF marker
 // [Document.trailerViaStartXRef] looks for its startxref keyword, enough for
-// the keyword, a byte offset and their line ends.
+// the keyword, a byte offset and their line ends. It is a bound of recovery: a
+// file whose keyword lies further back gives its trailer another way.
 const startXRefLookbackBytes = 60
 
 // recoverTrailer locates the trailer dictionary of a damaged file. It follows
