@@ -319,7 +319,8 @@ func (r *reader) diagramDrawing(c *shapeCtx, d *ooxml.Diagram) string {
 func (r *reader) diagramShapes(out *[]*slides.Shape, c *shapeCtx, ds *ooxml.DiagramShape, ox, oy int64) {
 	x, y := ox+ds.X, oy+ds.Y
 	if !ds.Group {
-		if !r.model.Take(1, slides.ShapeSize, "shapes") {
+		// A refusal and an ended context stop the conversion, which reports it.
+		if r.ctx.Err() != nil || !r.model.Take(1, slides.ShapeSize, "shapes") {
 			return
 		}
 		if s := r.diagramShape(c, ds, ds.Preset(), x, y); s != nil {

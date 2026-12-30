@@ -34,6 +34,9 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 			return
 		}
 		for _, k := range el.Children {
+			if !r.tick() {
+				return
+			}
 			switch {
 			case k.Is(odf.NSTable, "table-column"):
 				w, _ := odf.Length(r.styles.Resolve(pc.scope, odf.FamilyColumn, k.A(odf.NSTable, "style-name"), odf.ColumnProps).Get("style:column-width"))

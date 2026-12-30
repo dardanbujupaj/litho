@@ -527,7 +527,8 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 	// [directionPieces] and ends in a piece read right to left.
 	afterRTL := false
 	for _, k := range p.Kids() {
-		if !r.model.Take(1, slides.RunSize, "text runs") {
+		// A refusal and an ended context stop the conversion, which reports it.
+		if r.ctx.Err() != nil || !r.model.Take(1, slides.RunSize, "text runs") {
 			break
 		}
 		var run slides.Run

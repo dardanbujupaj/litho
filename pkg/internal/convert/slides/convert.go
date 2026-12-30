@@ -620,6 +620,9 @@ func (b *builder) fields(pg *typeset.Page, s *Slide, m typeset.Matrix, sect *typ
 		return true
 	}
 	for _, sf := range s.Fields {
+		if b.ctx.Err() != nil {
+			break
+		}
 		if sf.Page != nil {
 			page := sf.Page(b.ctx, sf.Box)
 			if !charge(page) {

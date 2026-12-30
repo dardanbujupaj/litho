@@ -66,7 +66,7 @@ func (r *reader) shape(el *odf.Element, pc *pageCtx, depth int, href string) []*
 	case el.Is(odf.NSDraw, "a"):
 		var out []*slides.Shape
 		for _, k := range el.Children {
-			if !k.IsText() {
+			if !k.IsText() && r.tick() {
 				out = append(out, r.shape(k, pc, depth+1, r.pkg.LinkTarget(el.A(odf.NSXLink, "href")))...)
 			}
 		}
