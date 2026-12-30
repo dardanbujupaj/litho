@@ -155,7 +155,7 @@ func (t *timeAxis) startOf(s float64) float64 {
 	case TimeAuto, TimeDays:
 		return s
 	}
-	return math.Round(d.Sub(serialDate(0)).Hours() / 24)
+	return serialDay(d)
 }
 
 // serialOf returns the serial day slot m, counted from the first, starts
@@ -164,10 +164,10 @@ func (t *timeAxis) serialOf(m int) float64 {
 	switch t.base {
 	case TimeMonths:
 		d := serialDate(t.first).AddDate(0, m, 0)
-		return math.Round(d.Sub(serialDate(0)).Hours() / 24)
+		return serialDay(d)
 	case TimeYears:
 		d := serialDate(t.first).AddDate(m, 0, 0)
-		return math.Round(d.Sub(serialDate(0)).Hours() / 24)
+		return serialDay(d)
 	case TimeAuto, TimeDays:
 	}
 	return t.first + float64(m)
@@ -348,6 +348,13 @@ func (t *timeAxis) majors() []int {
 // serialDate returns the date of a spreadsheet serial day.
 func serialDate(serial float64) time.Time {
 	return time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(serial)) // fits int: at most maxSerialDay
+}
+
+// serialDay returns the spreadsheet serial day of the date d, a midnight:
+// serialDate's inverse. Seconds hold the span of every date, where a
+// [time.Duration] ends 292 years from the first.
+func serialDay(d time.Time) float64 {
+	return float64((d.Unix() - serialDate(0).Unix()) / 86400)
 }
 
 // ticks returns the fractions along the axis of its major ticks, the
@@ -576,14 +583,13 @@ func calcPeriodNames(cats Data, code string, loc models.Locale) []string {
 	if code == "" {
 		code = numfmt.Code("en-US", numfmt.CodeDateDDMMYYYY)
 	}
-	epoch := serialDate(0)
 	names := make([]string, 0, n)
 	for _, d := range dates {
 		start := time.Date(d.Year(), d.Month(), 1, 0, 0, 0, 0, time.UTC)
 		if years {
 			start = time.Date(d.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
 		}
-		names = append(names, formatLabel(code, math.Round(start.Sub(epoch).Hours()/24), loc))
+		names = append(names, formatLabel(code, serialDay(start), loc))
 	}
 	return names
 }
