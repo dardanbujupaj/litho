@@ -577,8 +577,8 @@ func (s *SVGStyles) align(n *html.Node) {
 		for same < len(chain) && same < len(s.path) && chain[same] == s.path[same] {
 			same++
 		}
-		for _, a := range s.path[same:] {
-			s.cs.anc.pop(a)
+		for range s.path[same:] {
+			s.cs.anc.pop()
 		}
 		for _, a := range chain[same:] {
 			s.cs.anc.push(a)

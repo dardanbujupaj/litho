@@ -787,9 +787,10 @@ type computeState struct {
 	warns  warnings
 	out    map[*html.Node]*Style
 	pseudo map[pseudoKey]*Style
-	vars   map[*html.Node]map[string][]token
-	stamp  []int
-	spec   []uint32
+	// vars holds the custom properties of the elements that have some.
+	vars  map[*html.Node]map[string][]token
+	stamp []int
+	spec  []uint32
 	// prox is the scope proximity of each rule matched last, by rule
 	// index ([noProximity] outside @scope).
 	prox []int32
@@ -1027,7 +1028,7 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 		n := f.n
 		parent := f.parent
 		if f.exit {
-			cs.anc.pop(n)
+			cs.anc.pop()
 			continue
 		}
 		if n.Type == html.ElementNode {
@@ -1045,15 +1046,14 @@ func (r *Resolver) Compute(ctx context.Context, root *html.Node, opts ComputeOpt
 			cs.anc.push(n)
 			stack = append(stack, frame{n: n, exit: true})
 		}
-		var kids []*html.Node
+		// The first child is taken off the stack first.
+		start := len(stack)
 		for c := range opts.Shadows.Children(n) {
 			if c.Type == html.ElementNode || c.Type == html.DocumentNode {
-				kids = append(kids, c)
+				stack = append(stack, frame{n: c, parent: parent})
 			}
 		}
-		for _, kid := range slices.Backward(kids) {
-			stack = append(stack, frame{n: kid, parent: parent})
-		}
+		slices.Reverse(stack[start:])
 	}
 	// The styles a restyle computes inherit from styles the caller
 	// gives, which no shared table holds: none is reused.
@@ -1093,7 +1093,9 @@ func (cs *computeState) element(n, parent *html.Node) {
 		}
 	}
 	cs.out[n] = st
-	cs.vars[n] = vars
+	if vars != nil {
+		cs.vars[n] = vars
+	}
 	cs.varBytes = 0
 	if st.SizeContainer() {
 		cs.sizeContainers++

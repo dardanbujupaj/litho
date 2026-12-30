@@ -218,11 +218,13 @@ func (m *matcher) infoOf(n *html.Node) *elemInfo {
 		byType[lower(s.Data)]++
 	}
 	m.charge(len(sibs))
-	seen := map[string]int{}
+	seen := make(map[string]int, len(byType))
+	infos := make([]elemInfo, len(sibs))
 	for i, s := range sibs {
 		t := lower(s.Data)
 		seen[t]++
-		m.info[s] = &elemInfo{index: i + 1, count: len(sibs), typeIndex: seen[t], typeCount: byType[t]}
+		infos[i] = elemInfo{index: i + 1, count: len(sibs), typeIndex: seen[t], typeCount: byType[t]}
+		m.info[s] = &infos[i]
 	}
 	if i, ok := m.info[n]; ok {
 		return i
@@ -1038,6 +1040,10 @@ func hasWord(list, word string, fold bool) bool {
 // full match.
 type ancestorFilter struct {
 	counts [1 << bloomBits]uint32
+	// features holds the feature hashes of the ancestors in the order they
+	// were pushed, and starts where those of each begin.
+	features []uint64
+	starts   []int
 }
 
 // bloomBits is the width of a slot index of [ancestorFilter]: a feature
@@ -1070,9 +1076,9 @@ func featureHash(kind byte, s string) uint64 {
 	return h
 }
 
-// elementFeatures returns the feature hashes of n.
-func elementFeatures(n *html.Node) []uint64 {
-	out := []uint64{featureHash('t', lower(n.Data))}
+// appendFeatures appends the feature hashes of n to out.
+func appendFeatures(out []uint64, n *html.Node) []uint64 {
+	out = append(out, featureHash('t', lower(n.Data)))
 	if id, ok := attr(n, "id"); ok {
 		out = append(out, featureHash('#', id))
 	}
@@ -1084,18 +1090,26 @@ func elementFeatures(n *html.Node) []uint64 {
 	return out
 }
 
+// push adds the element n.
 func (f *ancestorFilter) push(n *html.Node) {
-	for _, h := range elementFeatures(n) {
+	start := len(f.features)
+	f.starts = append(f.starts, start)
+	f.features = appendFeatures(f.features, n)
+	for _, h := range f.features[start:] {
 		f.counts[h&bloomMask]++
 		f.counts[h>>bloomBits&bloomMask]++
 	}
 }
 
-func (f *ancestorFilter) pop(n *html.Node) {
-	for _, h := range elementFeatures(n) {
+// pop removes the element pushed last.
+func (f *ancestorFilter) pop() {
+	last := len(f.starts) - 1
+	start := f.starts[last]
+	for _, h := range f.features[start:] {
 		f.counts[h&bloomMask]--
 		f.counts[h>>bloomBits&bloomMask]--
 	}
+	f.features, f.starts = f.features[:start], f.starts[:last]
 }
 
 // admits reports whether every feature in need may be present.
