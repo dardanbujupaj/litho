@@ -143,7 +143,7 @@ func Describe(data []byte, maxSamples int64) (*Image, error) {
 	}
 	img.header, img.cs = hdr, cs
 	if hdr != nil {
-		img.Colours = rankColours(hdr.colours)
+		img.Colours = hdr.colours
 	}
 	return img, nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -49,8 +50,7 @@ func TestReadFile_JP2(t *testing.T) {
 	if !bytes.Equal(stream, annexJ10) {
 		t.Errorf("codestream differs from the one wrapped")
 	}
-	if len(hdr.colours) != 2 || hdr.colours[0].Method != methodEnumerated || hdr.colours[0].EnumCS != 17 ||
-		hdr.colours[1].Method != methodICC || string(hdr.colours[1].profile) != "ICC" {
+	if len(hdr.colours) != 2 || hdr.colours[0].Enumerated != 17 || string(hdr.colours[1].ICC) != "ICC" {
 		t.Errorf("colours = %+v, want enumerated greyscale then the ICC profile", hdr.colours)
 	}
 	p := hdr.palette
@@ -90,7 +90,7 @@ func TestReadFile_BoxLengths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readFile: %v", err)
 	}
-	if !bytes.Equal(stream, annexJ10) || len(hdr.colours) != 1 || hdr.colours[0].EnumCS != 17 {
+	if !bytes.Equal(stream, annexJ10) || len(hdr.colours) != 1 || hdr.colours[0].Enumerated != 17 {
 		t.Errorf("stream of %d bytes, colours %+v", len(stream), hdr.colours)
 	}
 }
@@ -270,5 +270,54 @@ func TestReadImageHeader(t *testing.T) {
 	}
 	if _, err := ReadImageHeader(imageHeaderBox[8:21]); !errors.Is(err, ErrMalformed) {
 		t.Errorf("ReadImageHeader of 13 bytes = %v, want %v", err, ErrMalformed)
+	}
+}
+
+// TestDescribe_ManyColourBoxes pins what a header of the smallest Colour
+// Specification boxes costs to describe: a few times its size, whatever its
+// boxes hold.
+func TestDescribe_ManyColourBoxes(t *testing.T) {
+	const boxes = 100_000
+	for name, body := range map[string][]byte{
+		"ICC":    {methodICC, 0, 0},
+		"CIELab": {methodEnumerated, 0, 0, 0, 0, 0, ColourCIELab},
+	} {
+		header := boxOf(BoxHeader, imageHeaderBox, bytes.Repeat(boxOf(BoxColour, body), boxes))
+		file := slices.Concat(signatureBox, fileTypeBox, header, boxOf(boxCodestream, annexJ10))
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		img, err := Describe(file, DefaultMaxSamples)
+		runtime.ReadMemStats(&after)
+		if err != nil || len(img.Colours) != boxes {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > uint64(6*len(file)) {
+			t.Errorf("%s: %d bytes allocated for %d of data, want 6 times as many at most", name, got, len(file))
+		}
+	}
+}
+
+// TestRankColours puts the boxes of a JPX header in the order ISO 32000-1,
+// 7.4.9 has a reader try them: precedence, then approximation, an unstated one
+// last, then the order of the file.
+func TestRankColours(t *testing.T) {
+	t.Parallel()
+
+	var header []byte
+	// PREC, APPROX and the EnumCS that names the box.
+	for _, b := range [][3]byte{{0, 0, 1}, {0xFF, 1, 2}, {5, 4, 3}, {5, 1, 4}, {5, 9, 5}, {0, 0, 6}, {0x80, 1, 7}, {0x7F, 3, 8}, {5, 1, 9}} {
+		header = append(header, boxOf(BoxColour, []byte{methodEnumerated, b[0], b[1], 0, 0, 0, b[2]})...)
+	}
+	header = append(header, boxOf(BoxColour, []byte{4, 0x7F, 1})...) // a method no reader here knows
+	colours, err := rankColours(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, c := range colours {
+		got = append(got, c.Enumerated)
+	}
+	if want := []int{8, 4, 9, 3, 5, 1, 6, 2, 7}; !slices.Equal(got, want) {
+		t.Errorf("order %v, want %v", got, want)
 	}
 }

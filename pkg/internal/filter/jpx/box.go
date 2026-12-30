@@ -199,8 +199,8 @@ func ReadColourSpec(body []byte) (ColourSpec, error) {
 // components into image channels (T.800, I.5.3).
 type fileHeader struct {
 	// colours holds the Colour Specification boxes whose method this
-	// package knows, in file order.
-	colours []colourSpec
+	// package knows, as [rankColours] orders them.
+	colours []Colour
 	// palette is the Palette box, or nil.
 	palette *palette
 	// mapping is the Component Mapping box, or nil, which maps component i
@@ -217,17 +217,6 @@ const (
 	methodICC        = 2
 	methodAnyICC     = 3
 )
-
-// colourSpec is one Colour Specification box (T.800, I.5.3.3) of a method
-// this package knows. PREC and APPROX, which a JP2 file sets to 0, rank a JPX
-// file's boxes (ISO/IEC 15444-2, M.11.7.2).
-type colourSpec struct {
-	ColourSpec
-	// profile is the ICC profile when Method is methodICC or methodAnyICC.
-	profile []byte
-	// lab holds the EP fields of an enumerated CIELab specification.
-	lab *LabParams
-}
 
 // labEPBytes is the size of the EP fields of an enumerated CIELab
 // specification: RL, OL, RA, OA, RB, OB and IL, four bytes each (ISO/IEC
@@ -346,18 +335,11 @@ func readHeader(body []byte) (*fileHeader, error) {
 	}
 	hdr := &fileHeader{}
 	var err error
+	if hdr.colours, err = rankColours(body); err != nil {
+		return nil, err
+	}
 	for b := range eachBox(body) { //nolint:errcheck // checkBoxes has passed: no error comes.
 		switch b.Type {
-		case BoxColour:
-			c, ok, err := readColour(b.Body)
-			if err != nil {
-				return nil, err
-			}
-			// T.800, Table I.9: a reader ignores a box whose method it does
-			// not know.
-			if ok {
-				hdr.colours = append(hdr.colours, c)
-			}
 		case boxPalette:
 			if hdr.palette != nil {
 				return nil, fmt.Errorf("%w: more than one Palette box", ErrMalformed)
@@ -393,28 +375,28 @@ func readHeader(body []byte) (*fileHeader, error) {
 }
 
 // readColour reads a Colour Specification box (T.800, I.5.3.3) and reports
-// whether its method is one this package knows.
-func readColour(body []byte) (colourSpec, bool, error) {
-	spec, err := ReadColourSpec(body)
+// whether its method is one this package knows: a reader ignores a box of
+// another (Table I.9).
+func readColour(body []byte) (ColourSpec, bool, error) {
+	c, err := ReadColourSpec(body)
 	if err != nil {
-		return colourSpec{}, false, err
+		return ColourSpec{}, false, err
 	}
-	c := colourSpec{ColourSpec: spec}
 	switch c.Method {
 	case methodEnumerated:
-		if len(body) < 7 {
-			return colourSpec{}, false, fmt.Errorf("%w: enumerated Colour Specification box of %d bytes", ErrMalformed, len(body))
-		}
-		if c.EnumCS == ColourCIELab {
-			c.lab = readLabEP(body[7:])
+		if len(c.Params) < 4 {
+			return ColourSpec{}, false, fmt.Errorf("%w: enumerated Colour Specification box of %d bytes", ErrMalformed, len(body))
 		}
 	case methodICC, methodAnyICC:
-		c.profile = c.Params
 	default:
-		return colourSpec{}, false, nil
+		return ColourSpec{}, false, nil
 	}
 	return c, true, nil
 }
+
+// noLabEP is what [readLabEP] reads from a box without EP fields, shared by
+// every such box of every image: nothing writes to it.
+var noLabEP = &LabParams{Default: true, Illuminant: IlluminantD50}
 
 // readLabEP reads the EP fields of an enumerated CIELab specification
 // (ISO/IEC 15444-2, M.11.7.4.1). A box without them takes the defaults, whose
@@ -423,7 +405,7 @@ func readColour(body []byte) (colourSpec, bool, error) {
 // states no parameters a reader could apply and is read as holding none.
 func readLabEP(ep []byte) *LabParams {
 	if len(ep) < labEPBytes {
-		return &LabParams{Default: true, Illuminant: IlluminantD50}
+		return noLabEP
 	}
 	u := func(i int) float64 { return float64(binary.BigEndian.Uint32(ep[4*i:])) }
 	return &LabParams{
