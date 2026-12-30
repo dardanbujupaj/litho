@@ -64,26 +64,17 @@ type PaletteColor struct {
 	Color typeset.Color
 }
 
-// maxPaletteMixDepth caps the nesting of mixed palettes [Palette.colors]
-// resolves. Anti-DoS guard, not spec-mandated: a palette-mix() nests
-// within the colour nesting bound of the style, and real styles nest one
-// or two.
-const maxPaletteMixDepth = 16
-
 // colors returns the colours of p for a face whose declared family is
-// family and whose colour tables are cf, entry by entry, nil when p draws the face's first
-// palette unchanged.
+// family and whose colour tables are cf, entry by entry, nil when p draws the
+// face's first palette unchanged. Mixed palettes nest no deeper than the style
+// that builds p nests its palette-mix().
 func (p *Palette) colors(cf *colorfont.Font, family string) []typeset.Color {
-	return p.resolve(cf, family, 0)
-}
-
-func (p *Palette) resolve(cf *colorfont.Font, family string, depth int) []typeset.Color {
-	if p == nil || depth > maxPaletteMixDepth {
+	if p == nil {
 		return nil
 	}
 	if p.From != nil && p.To != nil && p.Mix != nil {
-		a := p.From.resolve(cf, family, depth+1)
-		b := p.To.resolve(cf, family, depth+1)
+		a := p.From.colors(cf, family)
+		b := p.To.colors(cf, family)
 		if a == nil {
 			a = toColors(cf.Palette(0))
 		}

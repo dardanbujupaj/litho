@@ -27,6 +27,11 @@ func TestPalette_Colors(t *testing.T) {
 	half := func(a, b typeset.Color) typeset.Color {
 		return typeset.Color{R: (a.R + b.R) / 2, G: (a.G + b.G) / 2, B: (a.B + b.B) / 2, A: (a.A + b.A) / 2}
 	}
+	// The colours of the innermost palette, however many mixes take them on.
+	deep := &Palette{PaletteRule: PaletteRule{Base: PaletteIndex, Index: 1}}
+	for range 100 {
+		deep = &Palette{From: &Palette{}, To: deep, Mix: func(_, b typeset.Color) typeset.Color { return b }}
+	}
 	cases := []struct {
 		name string
 		p    *Palette
@@ -45,6 +50,7 @@ func TestPalette_Colors(t *testing.T) {
 		}}, []typeset.Color{white, green}},
 		{"light without types", &Palette{PaletteRule: PaletteRule{Base: PaletteLight}}, nil},
 		{"mix", &Palette{From: &Palette{}, To: &Palette{PaletteRule: PaletteRule{Base: PaletteIndex, Index: 1}}, Mix: half}, []typeset.Color{half(red, blue), half(green, black)}},
+		{"mix nested deep", deep, []typeset.Color{blue, black}},
 	}
 	for _, c := range cases {
 		if got := c.p.colors(cf, "My Face"); !slices.Equal(got, c.want) {
