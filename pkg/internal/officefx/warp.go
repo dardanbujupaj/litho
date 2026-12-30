@@ -337,6 +337,7 @@ func (wp *warper) placeOnPath(i int) {
 	length := curve.Length()
 	var lines []*pathLine
 	byLine := map[int]*pathLine{}
+	glyphs := 0
 	for _, r := range wp.runs {
 		if wp.laneOf(r.line) != lt {
 			continue
@@ -348,6 +349,8 @@ func (wp *warper) placeOnPath(i int) {
 			lines = append(lines, pl)
 		}
 		pl.size = max(pl.size, r.t.Size*r.m.D)
+		glyphs += len(r.t.Glyphs)
+		pl.glyphs = slices.Grow(pl.glyphs, len(r.t.Glyphs))
 		for gi := range r.t.Glyphs {
 			x := mapPoint(r.m, typeset.Point{X: r.t.Origin.X + float64(r.t.Glyphs[gi].X*runHScale(r.t)), Y: r.t.Origin.Y})
 			adv := float64(wp.outlines.Advance(r.t, gi) * r.m.A)
@@ -375,6 +378,7 @@ func (wp *warper) placeOnPath(i int) {
 	}
 	off := float64(pathOffset*k) * anchor.size
 	left, block := wp.blockSpan()
+	lt.cells = make([]glyphCell, 0, glyphs)
 	for _, pl := range lines {
 		width := pl.x1 - pl.x0
 		share := 0.0
@@ -520,6 +524,11 @@ func (lt *laneText) cell(x, y float64) *glyphCell {
 		d := float64(dx*dx) + float64((y-c.baseline)*(y-c.baseline))
 		if d < bestD {
 			best, bestD = c, d
+			// No later cell is nearer, and a glyph most often has its own at
+			// no distance: without the stop a long text is scanned whole.
+			if d == 0 {
+				break
+			}
 		}
 	}
 	return best
