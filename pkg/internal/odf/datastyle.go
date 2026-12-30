@@ -297,9 +297,16 @@ func (d *DataStyles) sectionCode(el *Element) string {
 			return code
 		}
 	}
-	// The first hours element of a time style that does not truncate on
-	// overflow counts the elapsed hours, written in brackets.
-	elapsed := el.A(NSNumber, "truncate-on-overflow") == "false"
+	// The first hours, minutes or seconds of a time style that does not
+	// truncate on overflow count the elapsed time, written in brackets.
+	elapsed := kind == "time-style" && el.A(NSNumber, "truncate-on-overflow") == "false"
+	clock := func(unit string) string {
+		if elapsed {
+			unit = "[" + unit + "]"
+		}
+		elapsed = false
+		return unit
+	}
 	for _, c := range el.Children {
 		if c.IsText() || c.Name.Space != NSNumber && !c.Is(NSLOExt, "fill-character") {
 			continue
@@ -353,18 +360,13 @@ func (d *DataStyles) sectionCode(el *Element) string {
 		case "quarter":
 			b.WriteString(pick(long, `"1st quarter"`, `"Q1"`))
 		case "hours":
-			h := pick(long, "hh", "h")
-			if elapsed && kind == "time-style" {
-				h = "[" + h + "]"
-				elapsed = false
-			}
-			b.WriteString(h)
+			b.WriteString(clock(pick(long, "hh", "h")))
 		case "minutes":
 			// A code has no mark of its own for minutes: "m" and "mm" read
 			// as minutes after hours or before seconds.
-			b.WriteString(pick(long, "mm", "m"))
+			b.WriteString(clock(pick(long, "mm", "m")))
 		case "seconds":
-			b.WriteString(pick(long, "ss", "s"))
+			b.WriteString(clock(pick(long, "ss", "s")))
 			if n, err := intconv.Atoi(c.A(NSNumber, "decimal-places")); err == nil && n > 0 {
 				b.WriteString("." + strings.Repeat("0", min(n, maxSecondDecimals)))
 			}
@@ -699,7 +701,7 @@ func fractionCode(el *Element) string {
 		num = 1
 	}
 	b.WriteString(strings.Repeat("?", num) + "/")
-	if dv, ok := attrInt(el, NSNumber, "denominator-value"); ok && dv > 0 {
+	if dv, err := intconv.Atoi(el.A(NSNumber, "denominator-value")); err == nil && dv > 0 {
 		b.WriteString(strconv.Itoa(dv))
 		return b.String()
 	}
@@ -707,7 +709,7 @@ func fractionCode(el *Element) string {
 	if !ok || den == 0 {
 		den = 1
 	}
-	if mx, ok := attrInt(el, NSNumber, "max-denominator-value"); ok && mx > 0 {
+	if mx, err := intconv.Atoi(el.A(NSNumber, "max-denominator-value")); err == nil && mx > 0 {
 		den = max(den, len(strconv.Itoa(mx)))
 	}
 	b.WriteString(strings.Repeat("?", den))
