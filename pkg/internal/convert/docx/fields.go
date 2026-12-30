@@ -43,7 +43,16 @@ type field struct {
 	// style is the style of the first run of the instruction that holds
 	// text, which a value the converter computes takes.
 	style *css.Style
+	// toc is set for a TOC field (17.16.5.68) once its result is read.
+	toc bool
+	// inHidden and inTOC are what [story.hiding] and [story.inTOC] report
+	// of the fields f lies in, which stay as they are while f is open.
+	inHidden, inTOC bool
 }
+
+// hides reports whether f hides the content being read, in its instruction
+// or in its result.
+func (f *field) hides() bool { return f.inHidden || !f.result && !f.shows || f.computed }
 
 // maxButtonHead caps the instruction read to find the display text of a
 // MACROBUTTON or GOTOBUTTON field, its keyword and its first argument, a
@@ -133,12 +142,8 @@ func (f *field) read(s string) string {
 
 // inTOC reports a run inside the result of an open TOC field (17.16.5.68).
 func (s *story) inTOC() bool {
-	for _, f := range s.open {
-		if f.result && strings.EqualFold(firstWord(f.instr.String()), "TOC") {
-			return true
-		}
-	}
-	return false
+	f := s.top()
+	return f != nil && (f.inTOC || f.toc)
 }
 
 // firstWord returns the first space-separated word of s.
@@ -161,12 +166,8 @@ func (s *story) top() *field {
 // being read, past the display text of a button field ([buttonText]), or
 // the cached result of a field the converter computed.
 func (s *story) hiding() bool {
-	for _, f := range s.open {
-		if !f.result && !f.shows || f.computed {
-			return true
-		}
-	}
-	return false
+	f := s.top()
+	return f != nil && f.hides()
 }
 
 // fieldChar handles a w:fldChar (17.16.18): begin opens a field, separate
@@ -181,7 +182,10 @@ func (d *document) fieldChar(s *story, c *ooxml.Element, st *css.Style, lang str
 			// A field nested in a button's display text prints in it.
 			f.lead = false
 		}
-		s.open = append(s.open, &field{locked: fieldLocked(c), lang: lang, ff: c.Child(w, "ffData")})
+		s.open = append(s.open, &field{
+			locked: fieldLocked(c), lang: lang, ff: c.Child(w, "ffData"),
+			inHidden: s.hiding(), inTOC: s.inTOC(),
+		})
 	case "separate":
 		if f := s.top(); f != nil && !f.result {
 			d.startResult(s, f, st, sink)
@@ -208,6 +212,7 @@ func (d *document) fieldChar(s *story, c *ooxml.Element, st *css.Style, lang str
 // the converter computes.
 func (d *document) startResult(s *story, f *field, st *css.Style, sink *inlineSink) {
 	f.result = true
+	f.toc = strings.EqualFold(firstWord(f.instr.String()), "TOC")
 	if f.shows {
 		// A button field prints its display text, whatever result it
 		// cached.
