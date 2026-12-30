@@ -110,9 +110,8 @@ func statsOf(v []float64, exclusive bool) boxStats {
 }
 
 // boxed returns c with each box and whisker series replaced by a copy
-// whose categories are its distinct categories, in the order they first
-// appear, and whose values are their medians, its samples kept apart:
-// the values of each category, sorted. c itself returns when no series
+// whose categories are the group's distinct ones and whose values are their
+// medians, its samples kept apart: the values of each category, sorted. c itself returns when no series
 // draws boxes, so c stays read-only. A series without categories is one
 // category of all its values.
 func boxed(c *Chart) *Chart {
@@ -132,43 +131,66 @@ func boxed(c *Chart) *Chart {
 			continue
 		}
 		gg := *g
-		gg.Series = make([]*Series, len(g.Series))
-		for j, s := range g.Series {
-			ss := *s
-			cats, vals := rd.data(s.Categories), rd.data(s.Values)
-			index := map[string]int{}
-			ss.Categories, ss.Values = Data{Cached: true}, Data{Cached: true, Format: vals.Format}
-			ss.samples = nil
-			for k := range vals.Len() {
-				v, ok := vals.number(k)
-				if !ok {
-					continue
-				}
-				key := ""
-				if cats.Len() > 0 {
-					key = cats.label(k, "")
-				}
-				at, seen := index[key]
-				if !seen {
-					at = len(ss.samples)
-					index[key] = at
-					ss.samples = append(ss.samples, nil)
-					ss.Categories.Values = append(ss.Categories.Values, Str(key))
-				}
-				ss.samples[at] = append(ss.samples[at], v)
-			}
-			for k := range ss.samples {
-				slices.Sort(ss.samples[k])
-				ss.Values.Values = append(ss.Values.Values, Num(quartile(ss.samples[k], 0.5, false)))
-			}
-			if cats.Len() == 0 {
-				ss.Categories = Data{}
-			}
-			gg.Series[j] = &ss
-		}
+		gg.Series = rd.sampled(g.Series)
 		cc.Groups[i] = &gg
 	}
 	return &cc
+}
+
+// sampled returns copies of the box and whisker series series with their
+// samples kept by category. The series of a group share its categories, in
+// the order they first appear down the rows of all of them, so that a
+// category one series holds no value of keeps its place in it.
+func (rd *renderer) sampled(series []*Series) []*Series {
+	type column struct{ cats, vals Data }
+	columns, rows := make([]column, len(series)), 0
+	for j, s := range series {
+		columns[j] = column{rd.data(s.Categories), rd.data(s.Values)}
+		rows = max(rows, columns[j].vals.Len())
+	}
+	index := map[string]int{}
+	var names []Value
+	samples := make([][][]float64, len(series))
+	for k := range rows {
+		for j, col := range columns {
+			v, ok := col.vals.number(k)
+			if !ok {
+				continue
+			}
+			at := 0
+			if col.cats.Len() > 0 {
+				key := col.cats.label(k, rd.c.Locale)
+				if at, ok = index[key]; !ok {
+					at = len(names)
+					index[key] = at
+					names = append(names, Str(key))
+				}
+			}
+			for len(samples[j]) <= at {
+				samples[j] = append(samples[j], nil)
+			}
+			samples[j][at] = append(samples[j][at], v)
+		}
+	}
+	out := make([]*Series, len(series))
+	for j, s := range series {
+		ss := *s
+		ss.Categories, ss.Values = Data{}, Data{Cached: true, Format: columns[j].vals.Format}
+		if columns[j].cats.Len() > 0 {
+			ss.Categories = Data{Cached: true, Values: names}
+		}
+		ss.samples = samples[j]
+		for _, v := range ss.samples {
+			if len(v) == 0 {
+				ss.Values.Values = append(ss.Values.Values, Value{})
+				continue
+			}
+			slices.Sort(v)
+			ss.Values.Values = append(ss.Values.Values, Num(quartile(v, 0.5, false)))
+		}
+		out[j] = &ss
+	}
+	return out
 }
 
 // boxRange returns the least and greatest values of g's samples.
