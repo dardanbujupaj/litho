@@ -520,13 +520,12 @@ func mathAttrs(el *Element) []formula.Attr {
 // mathbackground, fontsize to mathsize, each unless the element also
 // sets the newer attribute (MathML 3, 3.2.2.1 and 3.3.4.2).
 func styleAttrs(attrs []formula.Attr) []formula.Attr {
-	has := func(name string) bool {
-		for _, a := range attrs {
-			if a.Name == name {
-				return true
-			}
+	set := map[string]bool{}
+	for _, a := range attrs {
+		switch a.Name {
+		case "mathcolor", "mathbackground", "mathsize":
+			set[a.Name] = true
 		}
-		return false
 	}
 	out := make([]formula.Attr, 0, len(attrs))
 	for _, a := range attrs {
@@ -540,7 +539,7 @@ func styleAttrs(attrs []formula.Attr) []formula.Attr {
 			to = "mathsize"
 		}
 		if to != "" {
-			if !has(to) {
+			if !set[to] {
 				out = append(out, formula.Attr{Name: to, Value: a.Value})
 			}
 			continue

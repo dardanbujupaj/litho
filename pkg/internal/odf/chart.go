@@ -115,14 +115,15 @@ func (p *Package) keepChart(dir string, c *chart.Chart) {
 // office:document-content root or the office:document a flat document
 // embeds in its draw:object, and its styles document, nil for none. The
 // points it styles are charged to the budget ctx carries. It fails with
-// office.ErrMalformed when content holds no chart, and with the budget's
-// error when the budget refuses what the chart holds.
+// office.ErrMalformed when content holds no chart, with the budget's error
+// when the budget refuses what the chart holds, and with ctx's error once
+// ctx ends.
 func ChartFromDocument(ctx context.Context, content, styles *Element) (*chart.Chart, error) {
 	ch := Section(content, "body").Child(NSOffice, "chart").Child(NSChart, "chart")
 	if ch == nil {
 		return nil, fmt.Errorf("%w: the object holds no chart:chart", office.ErrMalformed)
 	}
-	r := &chartReader{styles: map[string]*Element{}, formats: DataStylesOf(content, styles), c: &chart.Chart{}, mem: limits.BudgetFrom(ctx)}
+	r := &chartReader{ctx: ctx, styles: map[string]*Element{}, formats: DataStylesOf(content, styles), c: &chart.Chart{}, mem: limits.BudgetFrom(ctx)}
 	for _, doc := range []*Element{styles, content} {
 		for _, sec := range []string{"styles", "automatic-styles"} {
 			for _, el := range kids(Section(doc, sec)) {
@@ -135,6 +136,9 @@ func ChartFromDocument(ctx context.Context, content, styles *Element) (*chart.Ch
 	r.read(ch)
 	if err := r.mem.Err(); err != nil {
 		return nil, fmt.Errorf("reading the chart: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return r.c, nil
 }
@@ -153,6 +157,8 @@ const chartPointCost = 576
 
 // chartReader holds the state of one chart's reading.
 type chartReader struct {
+	// ctx is the context of the reading, which the reader does not outlive.
+	ctx    context.Context
 	c      *chart.Chart
 	styles map[string]*Element
 	// formats indexes the chart document's data styles, which name the
@@ -167,6 +173,9 @@ type chartReader struct {
 	// chart that states any, which a later series without its own takes
 	// ([chartReader.series]).
 	domains []string
+	// ranges holds what [chartReader.data] read, for the series that name a
+	// range again: their domains and labels.
+	ranges map[chartRange]chart.Data
 	// mem is the conversion's budget, charged the points data points
 	// style.
 	mem *limits.Budget
@@ -713,9 +722,17 @@ func (r *chartReader) plotArea(ch, pa *Element) {
 		name := w.A(NSChart, "style-name")
 		c.PlotArea = chart.Frame{Fill: noneToNil(r.fill(name, nil)), Border: r.lineOf(name, nil)}
 	}
+	named := map[string][]*Element{}
+	for _, a := range pa.All(NSChart, "axis") {
+		name := a.A(NSChart, "name")
+		named[name] = append(named[name], a)
+	}
 	groups := map[string]*chart.Group{}
 	var order []string
 	for i, se := range pa.All(NSChart, "series") {
+		if r.ctx.Err() != nil {
+			return
+		}
 		sClass := strings.TrimPrefix(se.A(NSChart, "class"), "chart:")
 		if sClass == "" {
 			sClass = class
@@ -743,10 +760,7 @@ func (r *chartReader) plotArea(ch, pa *Element) {
 			// LibreOffice writes a bar group's gap and overlap on the
 			// style of the value axis it is drawn against (its
 			// GapwidthSequence and OverlapSequence are per axis).
-			for _, a := range pa.All(NSChart, "axis") {
-				if a.A(NSChart, "name") != ax {
-					continue
-				}
+			for _, a := range named[ax] {
 				aName := a.A(NSChart, "style-name")
 				if v := r.numProp(aName, "gap-width"); !math.IsNaN(v) {
 					g.GapWidth = v
@@ -1144,7 +1158,12 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 		}
 	}
 	idx := 0
+	// styled holds the format of each style, which its points share.
+	styled := map[string]chart.Point{}
 	for _, dp := range se.All(NSChart, "data-point") {
+		if r.ctx.Err() != nil {
+			break
+		}
 		rep := 1
 		if v, err := intconv.Atoi(dp.A(NSChart, "repeated")); err == nil && v > 1 {
 			rep = min(v, math.MaxInt32-idx)
@@ -1155,11 +1174,16 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 				// The refusal stops the conversion.
 				break
 			}
+			pt, ok := styled[dName]
+			if !ok {
+				pt = r.point(dName, s, g)
+				styled[dName] = pt
+			}
+			if pt.HasLabels {
+				r.labelFrame(dp, &pt.Labels)
+			}
 			for k := range rep {
-				pt := r.point(dName, idx+k, s, g)
-				if pt.HasLabels {
-					r.labelFrame(dp, &pt.Labels)
-				}
+				pt.Index = idx + k
 				s.Points = append(s.Points, pt)
 			}
 		}
@@ -1184,9 +1208,10 @@ func (r *chartReader) series(se *Element, g *chart.Group, i int, cats chart.Data
 	return s
 }
 
-// point reads the format of a chart:data-point (ODF 1.3 Part 3, 11.12).
-func (r *chartReader) point(name string, idx int, s *chart.Series, g *chart.Group) chart.Point {
-	p := chart.Point{Index: idx}
+// point reads the format the chart style name gives a chart:data-point
+// (ODF 1.3 Part 3, 11.12).
+func (r *chartReader) point(name string, s *chart.Series, g *chart.Group) chart.Point {
+	var p chart.Point
 	if _, ok := r.prop(name, "graphic-properties", NSDraw, "fill-color"); ok {
 		p.Fill = r.fill(name, nil)
 	} else if v, ok := r.prop(name, "graphic-properties", NSDraw, "fill"); ok && v == "none" {
@@ -1435,10 +1460,30 @@ func (r *chartReader) labels(name string, inherit chart.Labels, g *chart.Group) 
 	return l
 }
 
+// chartRange is a cell range address read as labels or as data.
+type chartRange struct {
+	addr   string
+	labels bool
+}
+
 // data returns the data of a cell range address from the embedded table,
 // with the address as the reference; nil values when the table does not
-// hold the range.
+// hold the range. Every use of a range shares its values.
 func (r *chartReader) data(addr string, labels bool) chart.Data {
+	key := chartRange{addr, labels}
+	d, ok := r.ranges[key]
+	if !ok {
+		d = r.readData(addr, labels)
+		if r.ranges == nil {
+			r.ranges = map[chartRange]chart.Data{}
+		}
+		r.ranges[key] = d
+	}
+	return d
+}
+
+// readData reads what data returns.
+func (r *chartReader) readData(addr string, labels bool) chart.Data {
 	d := chart.Data{Ref: addr}
 	if addr == "" || r.table == nil {
 		return d
