@@ -220,6 +220,32 @@ func TestComments_OverlappingRangesShareAStyle(t *testing.T) {
 	}
 }
 
+// TestComments_RangeCoveringNothing keeps a comment whose range covers no
+// text of its paragraphs, or ends in deleted text, as a point.
+func TestComments_RangeCoveringNothing(t *testing.T) {
+	t.Parallel()
+	open := `<text:p>a` + ann("c", "Ada", "Note", "")
+	frame := `<draw:frame text:anchor-type="paragraph" svg:width="2cm" svg:height="1cm"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame>`
+	for name, body := range map[string]string{
+		"nothing":           open + annEnd("c") + `b</text:p>`,
+		"a paragraph break": open + `</text:p><text:p>` + annEnd("c") + `b</text:p>`,
+		"a line break":      open + `<text:line-break/>` + annEnd("c") + `b</text:p>`,
+		"a floating frame":  open + frame + annEnd("c") + `b</text:p>`,
+		"a bookmark":        open + `<text:bookmark text:name="m"/>` + annEnd("c") + `b</text:p>`,
+	} {
+		d := convertDoc(t, doc{body: body}.flat(), office.Options{Comments: models.CommentsAnnotations})
+		var got []string
+		for _, pg := range d.Pages {
+			for _, m := range pg.Comments {
+				got = append(got, fmt.Sprintf("%s over %d lines", m.Comment.Text, len(m.Lines)))
+			}
+		}
+		if want := []string{"Note over 0 lines"}; !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}
+
 // The end of a range in text a change deleted closes nothing: the comment
 // stands at its start, and marks none of what follows.
 func TestComments_EndInDeletedText(t *testing.T) {
