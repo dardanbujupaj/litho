@@ -143,7 +143,7 @@ func ParseChartShapes(ctx context.Context, pkg *Package, part string, theme *The
 			theme = documentTheme(ctx, pkg, main)
 		}
 	}
-	theme = chartTheme(ctx, pkg, part, theme)
+	theme, unread := chartTheme(ctx, pkg, part, theme)
 	if m := root.Child(NSChart, "clrMapOvr"); m != nil {
 		theme = theme.Mapped(readColorMap(m))
 	}
@@ -157,6 +157,7 @@ func ParseChartShapes(ctx context.Context, pkg *Package, part string, theme *The
 	if err := mem.Err(); err != nil {
 		return nil, "", fmt.Errorf("reading the chart %s: %w", part, err)
 	}
+	c.Warnings = append(c.Warnings, unread...)
 	shapes := ""
 	if rels, err := pkg.Relationships(ctx, part); err == nil {
 		for _, r := range rels {
@@ -234,18 +235,19 @@ func readColorMap(e *Element) map[string]string {
 // chartTheme returns theme with the colours and fonts the chart part's
 // theme override replaces (ECMA-376 Part 1, 20.1.6.12 themeOverride: a
 // colour, font or format scheme the chart takes instead of the
-// document's), theme itself without one that reads, Office's own for nil.
-func chartTheme(ctx context.Context, pkg *Package, part string, theme *Theme) *Theme {
+// document's), theme itself without one that reads, Office's own for nil,
+// and a warning of an override that does not read.
+func chartTheme(ctx context.Context, pkg *Package, part string, theme *Theme) (*Theme, []typeset.Warning) {
 	if theme == nil {
 		theme = officeTheme
 	}
 	name := pkg.RelatedPart(ctx, part, relThemeOverride)
 	if name == "" {
-		return theme
+		return theme, nil
 	}
-	root, err := pkg.ParseXML(ctx, name, nil)
-	if err != nil || !root.Is(NSA, "themeOverride") {
-		return theme
+	root, err := parseStylePart(ctx, pkg, name, NSA, "themeOverride")
+	if err != nil {
+		return theme, []typeset.Warning{unreadStylePart(name, err)}
 	}
 	o := ParseTheme(&Element{Space: NSA, Local: "theme", Children: []*Element{{Space: NSA, Local: "themeElements", Children: root.Children}}})
 	out := &Theme{Colors: map[string]css.Color{}, Major: theme.Major, Minor: theme.Minor, LineStyles: theme.LineStyles, ColorMap: theme.ColorMap}
@@ -257,7 +259,7 @@ func chartTheme(ctx context.Context, pkg *Package, part string, theme *Theme) *T
 	if len(o.LineStyles) > 0 {
 		out.LineStyles = o.LineStyles
 	}
-	return out
+	return out, nil
 }
 
 // errNotChart reports a part whose root is not a chart space.

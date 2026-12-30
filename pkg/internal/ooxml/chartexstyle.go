@@ -2,14 +2,17 @@ package ooxml
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"unsafe"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // nsChartStyle is the namespace of a chart's style and colour style parts
@@ -36,30 +39,51 @@ type chartStyle struct {
 // chart part (MS-ODRAWXML, 2.1.2 Chart Style, 2.1.3 Chart Color Style;
 // Office writes their relationship types under the 2011 and 2012 names).
 // Each is nil when the chart part has none that reads: a part that does
-// not parse, or has another root, styles nothing. A refusal of ctx's
-// memory budget sticks to the budget, for the caller to read.
-func readChartStyles(ctx context.Context, pkg *Package, part string) (*Element, *Element) {
+// not parse, or has another root, styles nothing and is warned of. A refusal
+// of ctx's memory budget sticks to the budget, for the caller to read.
+func readChartStyles(ctx context.Context, pkg *Package, part string) (style, colors *Element, unread []typeset.Warning) {
 	rels, err := pkg.Relationships(ctx, part)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var style, colors *Element
+	read := func(name, root string) *Element {
+		e, err := parseStylePart(ctx, pkg, name, nsChartStyle, root)
+		if err != nil {
+			unread = append(unread, unreadStylePart(name, err))
+		}
+		return e
+	}
 	for _, r := range rels {
 		if r.External || !pkg.Has(r.Target) {
 			continue
 		}
 		switch {
 		case style == nil && strings.HasSuffix(r.Type, "/relationships/chartStyle"):
-			if root, err := pkg.ParseXML(ctx, r.Target, nil); err == nil && root.Is(nsChartStyle, "chartStyle") {
-				style = root
-			}
+			style = read(r.Target, "chartStyle")
 		case colors == nil && strings.HasSuffix(r.Type, "/relationships/chartColorStyle"):
-			if root, err := pkg.ParseXML(ctx, r.Target, nil); err == nil && root.Is(nsChartStyle, "colorStyle") {
-				colors = root
-			}
+			colors = read(r.Target, "colorStyle")
 		}
 	}
-	return style, colors
+	return style, colors, unread
+}
+
+// parseStylePart parses the part name, whose root is the element local of the
+// namespace space, failing with office.ErrMalformed for another.
+func parseStylePart(ctx context.Context, pkg *Package, name, space, local string) (*Element, error) {
+	root, err := pkg.ParseXML(ctx, name, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !root.Is(space, local) {
+		return nil, fmt.Errorf("%w: the root element is not %s", office.ErrMalformed, local)
+	}
+	return root, nil
+}
+
+// unreadStylePart warns of a part that formats a chart and that err leaves
+// out: the chart is drawn in the formatting it has without the part.
+func unreadStylePart(name string, err error) typeset.Warning {
+	return typeset.Warning{Code: warn.PartMalformed, Effect: warn.Approximated, Message: fmt.Sprintf("the chart style %s does not parse: %v", warn.Shown(name), err)}
 }
 
 // newChartStyle reads a cs:chartStyle and a cs:colorStyle element, nil

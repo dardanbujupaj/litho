@@ -92,8 +92,9 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	opts.ChartStyle, opts.ColorStyle = readChartStyles(ctx, pkg, part)
-	theme = chartTheme(ctx, pkg, part, theme)
+	style, colors, unread := readChartStyles(ctx, pkg, part)
+	opts.ChartStyle, opts.ColorStyle = style, colors
+	theme, override := chartTheme(ctx, pkg, part, theme)
 	if m := root.Child(NSChartEx, "clrMapOvr"); m != nil {
 		theme = theme.Mapped(readColorMap(m))
 	}
@@ -104,6 +105,7 @@ func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) 
 	if err := mem.Err(); err != nil {
 		return nil, fmt.Errorf("reading the chart %s: %w", part, err)
 	}
+	c.Warnings = slices.Concat(c.Warnings, unread, override)
 	return pkg.charts.keep(key, under, c, ""), nil
 }
 

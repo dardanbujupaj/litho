@@ -2,10 +2,13 @@ package ooxml
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // cxStyleXML returns a cs:chartStyle whose entries are entries, each a
@@ -99,5 +102,49 @@ func TestChartExFromElement_PlaceholderChartStyle(t *testing.T) {
 	}
 	if st := c.Axes[1].Style; st.Size != 9 || !st.Bold {
 		t.Errorf("value labels %+v, want the style's 9 pt bold", st)
+	}
+}
+
+// TestParseChart_UnreadableStyleParts checks that a style, a colour style or
+// a theme override that does not parse, or whose root is another, is warned of
+// by its name, as the other parts are, and that the chart is read without it.
+func TestParseChart_UnreadableStyleParts(t *testing.T) {
+	const rel = `<Relationship Id="%s" Type="http://schemas.%s/relationships/%s" Target="%s.xml"/>`
+	files := minimalPackage()
+	rels := `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+		fmt.Sprintf(rel, "rId1", "microsoft.com/office/2011", "chartStyle", "style1") +
+		fmt.Sprintf(rel, "rId2", "microsoft.com/office/2011", "chartColorStyle", "colors1") +
+		fmt.Sprintf(rel, "rId3", "openxmlformats.org/officeDocument/2006", "themeOverride", "override1") + `</Relationships>`
+	files["word/charts/chartEx1.xml"] = chartExXML(cxData("0", "", nil, "1", "2"), `<cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion>`+cxAxes+`</cx:plotArea>`)
+	files["word/charts/_rels/chartEx1.xml.rels"] = rels
+	files["word/charts/chart1.xml"] = chartXML("", "", `<c:barChart>`+ser(0, "A", "", "1")+`</c:barChart>`)
+	files["word/charts/_rels/chart1.xml.rels"] = rels
+	files["word/charts/style1.xml"] = `<cs:chartStyle xmlns:cs="` + nsChartStyle + `"><cs:dataPoint>`
+	files["word/charts/colors1.xml"] = `<colors/>`
+	files["word/charts/override1.xml"] = `<a:themeOverride`
+	pkg, err := Open(t.Context(), buildZip(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := func(c *chart.Chart) (names string) {
+		for _, w := range c.Warnings {
+			if w.Code == warn.PartMalformed && w.Effect == warn.Approximated {
+				names += strings.Fields(w.Message)[3] + " "
+			}
+		}
+		return names
+	}
+	c, err := ParseChartEx(t.Context(), pkg, "word/charts/chartEx1.xml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := unread(c), "word/charts/style1.xml word/charts/colors1.xml word/charts/override1.xml "; got != want || len(c.Groups) != 1 {
+		t.Errorf("warnings of %q in %+v, %d groups, want of %q and a chart", got, c.Warnings, len(c.Groups), want)
+	}
+	if c, err = ParseChart(t.Context(), pkg, "word/charts/chart1.xml", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := unread(c), "word/charts/override1.xml "; got != want || len(c.Groups) != 1 {
+		t.Errorf("warnings of %q in %+v, %d groups, want of %q and a chart", got, c.Warnings, len(c.Groups), want)
 	}
 }
