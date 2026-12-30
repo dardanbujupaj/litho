@@ -2287,15 +2287,13 @@ func (p *Parser) parseHexString(val string) (ast.PdfString, error) {
 	nonWhiteSpace := 0
 	if p.checkFormat {
 		reported := false
-		for _, r := range val {
-			// PDF whitespace: null, tab, LF, FF, CR, space (ISO 32000-1 §7.2.2).
-			isWS := r == 0x00 || r == '\t' || r == '\n' || r == 0x0C || r == '\r' || r == ' '
-			if isWS {
+		for i := range len(val) {
+			if lexer.IsWhitespace(val[i]) {
 				continue
 			}
 			nonWhiteSpace++
-			if !isHexDigit(r) && !reported {
-				p.recordStringViolation(fmt.Errorf("%w %q", ErrHexStringInvalidChar, r))
+			if !isHexDigit(val[i]) && !reported {
+				p.recordStringViolation(fmt.Errorf("%w %q", ErrHexStringInvalidChar, val[i]))
 				reported = true
 			}
 		}
@@ -2312,11 +2310,10 @@ func (p *Parser) parseHexString(val string) (ast.PdfString, error) {
 	// stream, the whole operator. The stray character is still recorded as
 	// a format violation above under checkFormat.
 	//
-	// The digits are gathered in the scratch buffer and decoded in place. A
-	// byte past ASCII is part of no digit, so bytes serve as well as runes.
+	// The digits are gathered in the scratch buffer and decoded in place.
 	buf := slices.Grow(p.scratch[:0], len(val)+1)
 	for i := range len(val) {
-		if isHexDigit(rune(val[i])) {
+		if isHexDigit(val[i]) {
 			buf = append(buf, val[i])
 		}
 	}
@@ -2338,9 +2335,9 @@ func (p *Parser) parseHexString(val string) (ast.PdfString, error) {
 	return ast.PdfString(buf[:n]), nil
 }
 
-// isHexDigit reports whether r is a digit of a hexadecimal string.
-func isHexDigit(r rune) bool {
-	return (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+// isHexDigit reports whether c is a digit of a hexadecimal string.
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // isDecimalDigits reports whether s is an optionally signed run of decimal
