@@ -278,8 +278,11 @@ func (s *Scene) GlyphBevel(paths []Path, box typeset.Rect, rot float64, c typese
 //     obliqueTopLeft print no part of the front past the bands' outer
 //     edge.
 func (s *Scene) bevelBands(paths []Path, box typeset.Rect, rot float64, flipH, flipV bool, c typeset.Color, r Rim, glyphs bool) (bands []typeset.Fragment, clip, faceOps []typeset.PathOp, turned bool) {
+	if !s.Drawn() || s.Wireframe() {
+		return nil, nil, nil, false
+	}
 	b := s.Top
-	if !s.Drawn() || s.Wireframe() || b == nil || !numeric.PositiveFinite(b.Width) || !numeric.Finite(b.Height) || b.Height < 0 {
+	if b == nil || !numeric.PositiveFinite(b.Width) || !numeric.Finite(b.Height) || b.Height < 0 {
 		return nil, nil, nil, false
 	}
 	if !(r.Width > 0) || !numeric.Finite(r.Width) || !(r.Color.A > 0) {
