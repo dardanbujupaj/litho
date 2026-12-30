@@ -33,3 +33,26 @@ func TestLine_SharedDashes(t *testing.T) {
 
 // dashedStyle is a graphic style of a dashed line.
 const dashedStyle = `<style:style style:name="NAME" style:family="graphic"><style:graphic-properties draw:stroke="dash" draw:stroke-dash="dots" svg:stroke-width="WIDTH"/></style:style>`
+
+// TestTable_RepeatedCells checks that the places of a cell its element
+// repeats share its text, read once, and that a banded table still gives
+// each its own style.
+func TestTable_RepeatedCells(t *testing.T) {
+	tb := firstShape(t, flat{
+		styles: `<style:style style:name="odd" style:family="table-cell"><loext:graphic-properties draw:fill="solid" draw:fill-color="#ff0000"/></style:style>` +
+			`<style:style style:name="even" style:family="table-cell"><loext:graphic-properties draw:fill="solid" draw:fill-color="#0000ff"/></style:style>` +
+			`<table:table-template table:name="banded"><table:body table:style-name="even"/><table:odd-rows table:style-name="odd"/></table:table-template>`,
+		body: page(`<draw:frame svg:width="8cm" svg:height="3cm"><table:table table:template-name="banded" table:use-banding-rows-styles="true"><table:table-column table:number-columns-repeated="2"/>` +
+			`<table:table-row table:number-rows-repeated="3"><table:table-cell table:number-columns-repeated="2"><text:p>x</text:p></table:table-cell></table:table-row></table:table></draw:frame>`),
+	}).Table
+	if tb == nil || len(tb.Rows) != 3 || len(tb.Rows[2].Cells) != 2 {
+		t.Fatalf("table read as %+v, want 3 rows of 2 cells", tb)
+	}
+	first := tb.Rows[0].Cells[0]
+	if first.Text == nil || first.Text != tb.Rows[0].Cells[1].Text || first.Text != tb.Rows[2].Cells[0].Text {
+		t.Error("the places of a repeated cell do not share its text")
+	}
+	if a, b := first.Fill.Color, tb.Rows[1].Cells[0].Fill.Color; a.R != 1 || b.B != 1 {
+		t.Errorf("the rows are filled with %v and %v, want red and blue", a, b)
+	}
+}

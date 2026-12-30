@@ -100,6 +100,13 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 		HeaderRow:    t.A(odf.NSTable, "use-first-row-styles") == "true",
 		HeaderColumn: t.A(odf.NSTable, "use-first-column-styles") == "true",
 	}
+	// A cell its element repeats is read once for each style the template
+	// gives it, and its places share its text.
+	type cellKey struct {
+		el    *odf.Element
+		style string
+	}
+	read := map[cellKey]slides.TableCell{}
 	for i, row := range rows {
 		tr := slides.TableRow{Height: heights[i]}
 		for j := range n {
@@ -110,7 +117,13 @@ func (r *reader) table(t *odf.Element, box typeset.Rect, pc *pageCtx) *slides.Ta
 			if j < len(row.cells) {
 				c = row.cells[j]
 			}
-			tr.Cells = append(tr.Cells, r.tableCell(c, tmpl.styleOf(i, j, len(rows), n), pc))
+			key := cellKey{el: c, style: tmpl.styleOf(i, j, len(rows), n)}
+			cell, ok := read[key]
+			if !ok {
+				cell = r.tableCell(c, key.style, pc)
+				read[key] = cell
+			}
+			tr.Cells = append(tr.Cells, cell)
 		}
 		out.Rows = append(out.Rows, tr)
 	}
