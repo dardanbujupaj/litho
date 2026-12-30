@@ -2,12 +2,14 @@ package docx
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
@@ -241,5 +243,42 @@ func TestTableFormat_Shared(t *testing.T) {
 	}
 	if len(f.made) != 9 {
 		t.Errorf("%d formats made, want those of the corners, the edges and the inside", len(f.made))
+	}
+}
+
+// bandBoxes returns boxes of a header that keep off each other, each of a
+// left, a top, a width and a height.
+func bandBoxes(boxes ...[4]float64) []pendingAnchor {
+	var out []pendingAnchor
+	for _, b := range boxes {
+		st := css.Initial()
+		st.Left, st.Top = css.Pts(b[0]), css.Pts(b[1])
+		out = append(out, pendingAnchor{st: st, p: placement{w: b[2], h: b[3], noOverlap: true}, page: true, area: true})
+	}
+	return out
+}
+
+// TestClearBand moves a drawing until it meets none of those before it,
+// however many times it meets the same ones, and stops once the conversion is
+// canceled.
+func TestClearBand(t *testing.T) {
+	t.Parallel()
+	var boxes [][4]float64
+	for i := range 6 {
+		boxes = append(boxes, [4]float64{200, float64(100 * i), 100, 100})
+	}
+	boxes = append(boxes, [4]float64{100, 0, 100, 600}, [4]float64{0, 0, 100, 600}, [4]float64{0, 0, 100, 50})
+	d := &document{ctx: t.Context()}
+	anchors := bandBoxes(boxes...)
+	d.clearBand(anchors, 300)
+	if last := anchors[len(anchors)-1].st; d.err != nil || last.Left != css.Pts(0) || last.Top != css.Pts(600) {
+		t.Errorf("the last drawing comes to rest at %v, %v, want below the others at 0, 600", last.Left, last.Top)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	d = &document{ctx: ctx}
+	d.clearBand(bandBoxes(boxes...), 300)
+	if !errors.Is(d.err, context.Canceled) {
+		t.Errorf("canceled: error %v", d.err)
 	}
 }

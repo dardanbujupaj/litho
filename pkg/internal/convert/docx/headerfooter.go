@@ -310,11 +310,13 @@ func (d *document) clearBand(anchors []pendingAnchor, width float64) {
 		}
 		others := before[:len(before)-1]
 		x, y, x0 := a.st.Left.Value, a.st.Top.Value, a.st.Left.Value
-		for range before {
+		// Each move passes the right edge of a drawing or, for good, its
+		// bottom edge, so the drawing comes to rest.
+		for moved := true; moved; {
 			if d.stop(d.ctx.Err()) {
 				return
 			}
-			moved := false
+			moved = false
 			for _, b := range others {
 				bx, by := b.st.Left.Value, b.st.Top.Value
 				if x < bx+b.p.w && x+a.p.w > bx && y < by+b.p.h && y+a.p.h > by {
@@ -325,9 +327,6 @@ func (d *document) clearBand(anchors []pendingAnchor, width float64) {
 					}
 					moved = true
 				}
-			}
-			if !moved {
-				break
 			}
 		}
 		a.st.Left, a.st.Top = css.Pts(x), css.Pts(y)
