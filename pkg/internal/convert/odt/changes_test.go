@@ -382,3 +382,14 @@ func TestChangeMark_Open(t *testing.T) {
 		}
 	}
 }
+
+// A reference at the start of a paragraph a change cuts stays, though it is
+// no text of its own.
+func TestConvert_ReferenceBeforeACut(t *testing.T) {
+	t.Parallel()
+	body := `<text:tracked-changes>` + region("c1", "deletion", "A", "<text:p>foo</text:p><text:p>bar</text:p>") + `</text:tracked-changes>` +
+		`<text:p><text:bookmark-ref text:ref-name="x">Section 2</text:bookmark-ref><text:change-start text:change-id="c1"/>foo</text:p><text:p>bar<text:change-end text:change-id="c1"/> rest</text:p>`
+	if got, want := docText(convertDoc(t, doc{body: body}.flat(), office.Options{TrackedChanges: models.TrackedChangesAccepted})), "Section 2 rest"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}

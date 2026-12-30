@@ -312,7 +312,8 @@ func printsNothing(el *odf.Element) bool {
 			if !printsNothing(k) {
 				return false
 			}
-		case k.Name.Space == odf.NSText && (strings.HasPrefix(k.Name.Local, "bookmark") || strings.HasPrefix(k.Name.Local, "change") || k.Name.Local == "soft-page-break"):
+		case k.Is(odf.NSText, "bookmark"), k.Is(odf.NSText, "bookmark-start"), k.Is(odf.NSText, "bookmark-end"),
+			k.Is(odf.NSText, "soft-page-break"), k.Name.Space == odf.NSText && strings.HasPrefix(k.Name.Local, "change"):
 		default:
 			return false
 		}
