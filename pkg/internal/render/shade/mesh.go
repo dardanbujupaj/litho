@@ -242,7 +242,7 @@ func (m *mesh) readVertex(r *bitReader, p meshParams) (int32, bool) {
 			m.colors = m.colors[:n]
 			return 0, false
 		}
-		m.colors = append(m.colors, decodeValue(raw, p.compBits, p.decode[4+2*i], p.decode[5+2*i]))
+		m.colors = append(m.colors, DecodeValue(raw, p.compBits, p.decode[4+2*i], p.decode[5+2*i]))
 	}
 	m.points = append(m.points, pt)
 	return int32(len(m.points) - 1), true //nolint:gosec // len(points) <= maxMeshValues/2, which fits int32
@@ -256,8 +256,8 @@ func readPoint(r *bitReader, p meshParams) (geom.Point, bool) {
 		return geom.Point{}, false
 	}
 	return geom.Point{
-		X: decodeValue(x, p.coordBits, p.decode[0], p.decode[1]),
-		Y: decodeValue(y, p.coordBits, p.decode[2], p.decode[3]),
+		X: DecodeValue(x, p.coordBits, p.decode[0], p.decode[1]),
+		Y: DecodeValue(y, p.coordBits, p.decode[2], p.decode[3]),
 	}, true
 }
 
@@ -446,7 +446,7 @@ func (mr *meshReader) patches(ctx context.Context, m *mesh) error {
 			for i := 0; i < p.nvals && complete; i++ {
 				var raw uint64
 				raw, complete = r.read(p.compBits)
-				m.colors = append(m.colors, decodeValue(raw, p.compBits, p.decode[4+2*i], p.decode[5+2*i]))
+				m.colors = append(m.colors, DecodeValue(raw, p.compBits, p.decode[4+2*i], p.decode[5+2*i]))
 			}
 		}
 		if !complete {
@@ -499,9 +499,9 @@ func coonsInterior(pt *patch) {
 		term{3, 0, 2}, term{3, 2, 0}, term{-1, 0, 0})
 }
 
-// decodeValue maps a raw sample of the given width onto [dmin, dmax], the
+// DecodeValue maps a raw sample of the given width onto [dmin, dmax], the
 // Decode mapping of 8.7.4.5.5.
-func decodeValue(raw uint64, bits int, dmin, dmax float64) float64 {
+func DecodeValue(raw uint64, bits int, dmin, dmax float64) float64 {
 	maxVal := float64(uint64(1)<<uint(bits) - 1) //nolint:gosec // bits <= 32, validated by initMesh
 	return dmin + float64(raw)*(dmax-dmin)/maxVal
 }
@@ -539,6 +539,19 @@ func (r *bitReader) align() {
 		r.off, r.pos = r.off+1, 0
 	}
 }
+
+// BitReader reads the bit fields of mesh data as [New] reads them, for a caller
+// that rewrites the data.
+type BitReader struct{ r bitReader }
+
+// NewBitReader returns a reader at the start of data.
+func NewBitReader(data []byte) *BitReader { return &BitReader{r: bitReader{data: data}} }
+
+// Read returns the next n bits, n at most 32, and false when fewer remain.
+func (b *BitReader) Read(n int) (uint64, bool) { return b.r.read(n) }
+
+// Align skips to the next byte boundary, where a record starts.
+func (b *BitReader) Align() { b.r.align() }
 
 // intEntry resolves the integer entry key of dict.
 func intEntry(ctx context.Context, doc *document.Document, dict ast.PdfDict, key string) (int, error) {
