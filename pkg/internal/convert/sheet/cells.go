@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
 	"github.com/gotenberg/litho/pkg/internal/text"
@@ -253,6 +254,17 @@ func (b *pageBuilder) display(u *unit, fit bool) (display, bool) {
 		}
 		if c.Value.Kind == Number && !b.doc.ExcelRules && b.doc.LimitGeneral && generalCode(st.Format) {
 			v.Number = roundPlaces(v.Number, b.doc.GeneralDecimals)
+		}
+		if v.Kind == numfmt.Text {
+			if n := f.TextBytes(v.Text); n > 0 {
+				// The budget is to hold the text before the format makes it.
+				// What is laid out of it is charged on its own.
+				mem := limits.BudgetFrom(b.ctx)
+				if !mem.Take(n, 1, "formatted text") {
+					return display{}, false // the refusal stops the conversion
+				}
+				defer mem.Release(n)
+			}
 		}
 		measure := func(s string) float64 { return b.m.width(d.font, s) }
 		if b.doc.ExcelRules {

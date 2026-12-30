@@ -545,27 +545,48 @@ func (f *Format) Apply(v Value) Result {
 	return r
 }
 
+// TextBytes returns how many bytes [Format.Apply] makes for the text t, 0
+// when it gives t itself: a code can write a long text a thousand times, which
+// the caller's budget is to hold first.
+func (f *Format) TextBytes(t string) int64 {
+	s := f.textSection()
+	if s == nil || s.asWritten() {
+		return 0
+	}
+	return s.textBytes(t)
+}
+
+// asWritten reports a text section that shows a text as it is.
+func (s *section) asWritten() bool {
+	return len(s.toks) == 1 && (s.toks[0].kind == tAt || s.toks[0].kind == tGeneral)
+}
+
+// textBytes returns the most bytes the section writes for the text t: a code
+// has at most [maxCodeBytes] tokens.
+func (s *section) textBytes(t string) int64 {
+	n := int64(0)
+	for _, tk := range s.toks {
+		if tk.kind == tAt || tk.kind == tGeneral {
+			n += int64(len(t))
+		} else {
+			n += int64(len(tk.text)) + 1
+		}
+	}
+	return n
+}
+
 // text formats the text t by the text section s.
 func (s *section) text(t string) Result {
 	r := Result{}
 	if s.color != nil {
 		r.Color, r.HasColor = *s.color, true
 	}
-	if len(s.toks) == 1 && (s.toks[0].kind == tAt || s.toks[0].kind == tGeneral) {
+	if s.asWritten() {
 		r.Text = t
 		return r
 	}
-	// A code can write a long text many times: its size is counted first.
-	size := 0
-	for _, tk := range s.toks {
-		if tk.kind == tAt || tk.kind == tGeneral {
-			size += len(t)
-		} else {
-			size += len(tk.text) + 1
-		}
-	}
 	var b strings.Builder
-	b.Grow(max(size, 0)) // a size past int leaves the growth to the writes
+	b.Grow(int(min(s.textBytes(t), math.MaxInt32))) // fits int: at most MaxInt32
 	for _, tk := range s.toks {
 		switch tk.kind {
 		case tAt, tGeneral:

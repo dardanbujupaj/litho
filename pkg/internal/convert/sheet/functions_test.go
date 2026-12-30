@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -790,6 +791,41 @@ func TestFunctions_AfterUnknownNames(t *testing.T) {
 	got := computedFunctions(t, functionsDoc(append(formulas, `LEN("four")`)...))
 	if last := got[len(got)-1]; last != "4" {
 		t.Errorf("LEN after %d unknown functions gives %s, want 4", len(formulas), last)
+	}
+}
+
+// TestFunctions_TextRepeated refuses a text that a format would repeat past what
+// a cell holds, without making it.
+func TestFunctions_TextRepeated(t *testing.T) {
+	doc := functionsDoc(`TEXT(REPT("ab",10000),"`+strings.Repeat("@", 1000)+`")`, `LEN(TEXT(REPT("ab",10000),"@"))`, `TEXT("ab","@@@")`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := computedFunctions(t, doc)
+	runtime.ReadMemStats(&after)
+	if want := []string{"#VALUE!", "20000", `"ababab"`}; !slices.Equal(got, want) {
+		t.Errorf("results %v, want %v", got, want)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 4<<20 {
+		t.Errorf("%d bytes allocated, want 4 MB at most: the text takes 20 MB", n)
+	}
+}
+
+// TestDisplay_RepeatedText fails a conversion whose budget does not hold the
+// text a format makes of a cell's.
+func TestDisplay_RepeatedText(t *testing.T) {
+	st := &Style{Format: strings.Repeat("@", 200), Align: Alignment{Wrap: true}}
+	doc := newDoc(&Sheet{Name: "S", Rows: []Row{{Cells: []Cell{textCell(0, strings.Repeat("ab ", 30000), st)}}}})
+	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 8 << 20})
+	defer done()
+	b := newBuilder(ctx, doc, nil, office.Options{})
+	g := newGrid(ctx, doc, doc.Sheets[0])
+	pb := &pageBuilder{builder: b, g: g}
+	cell := &doc.Sheets[0].Rows[0].Cells[0]
+	if _, ok := pb.display(&unit{cell: cell, st: st, w: 100, h: 12}, false); ok {
+		t.Error("the text is made, want the budget to refuse it")
+	}
+	if ctx.Err() == nil {
+		t.Error("the conversion goes on, want the refusal to stop it")
 	}
 }
 

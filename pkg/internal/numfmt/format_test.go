@@ -1276,3 +1276,28 @@ func TestFormat_CalcLastDay(t *testing.T) {
 		}
 	}
 }
+
+// TestFormat_TextBytes counts what a format makes of a text before it makes it,
+// and nothing for one that shows the text as it is.
+func TestFormat_TextBytes(t *testing.T) {
+	long := strings.Repeat("é", 500)
+	for _, tc := range []struct {
+		code string
+		made bool
+	}{{"General", false}, {"@", false}, {"0.00", false}, {"@@", true}, {`0;0;0;"<"@">"`, true}, {strings.Repeat("@", 1024), true}} {
+		f, err := Parse(tc.code)
+		if err != nil {
+			t.Fatalf("%.20q: %v", tc.code, err)
+		}
+		n, got := f.TextBytes(long), int64(len(f.Apply(Value{Kind: Text, Text: long}).Text))
+		if !tc.made {
+			if n != 0 {
+				t.Errorf("%.20q: %d bytes counted, want none", tc.code, n)
+			}
+			continue
+		}
+		if n < got || n > got+2*int64(len(tc.code)) {
+			t.Errorf("%.20q: %d bytes counted, %d made", tc.code, n, got)
+		}
+	}
+}
