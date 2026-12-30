@@ -9,6 +9,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -34,7 +35,7 @@ type SplitSource struct {
 	annotPages sourceMemo[map[int][]int]
 	structure  sourceMemo[*structIndex]
 	form       sourceMemo[*formIndex]
-	outline    sourceMemo[*outlineList]
+	outline    sourceMemo[sourceItems]
 	dests      sourceMemo[*destTables]
 	labels     sourceMemo[pageLabels]
 	boxes      sourceMemo[sourceBoxes]
@@ -156,21 +157,32 @@ func (s *SplitSource) destTables(ctx context.Context) (*destTables, error) {
 // passed over; any other policy writes every item. It also reports whether the
 // source has an outline.
 func (s *SplitSource) outlineOn(ctx context.Context, pages map[int]bool, policy models.OrphanPolicy) ([]OutlineItem, bool, error) {
-	list, err := s.outline.get(ctx, func() *outlineList {
+	read, err := s.outline.get(ctx, func() sourceItems {
 		items, err := sourceOutline(ctx, s.doc.Fork(), s.pages, 0)
 		if err != nil {
 			s.doc.Logger.Debug("reading source outline for split failed", "err", err)
 		}
 		list, _, _ := newOutlineList(items)
-		return list
+		return sourceItems{list: list, err: err}
 	})
 	if err != nil {
 		return nil, false, err
 	}
+	if limits.Field(read.err) != "" {
+		return nil, false, read.err // a damaged outline is none; this one is sound
+	}
+	list := read.list
 	if policy != models.OrphanDrop {
 		return list.items, len(list.items) > 0, nil
 	}
 	return list.on(pages), len(list.items) > 0, nil
+}
+
+// sourceItems is what reading the source's outline returned: its items, or none
+// and the error.
+type sourceItems struct {
+	list *outlineList
+	err  error
 }
 
 // outlineList is one level of an outline, indexed by the pages its items and

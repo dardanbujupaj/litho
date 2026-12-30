@@ -30,6 +30,8 @@ type headingCandidate struct {
 type pageTextElements struct {
 	PageNum  int
 	Elements []models.TextElement
+	// Err is the error that kept the elements from being read, nil for none.
+	Err error
 }
 
 // maxScriptSample is about how many bytes of text the script is told from.

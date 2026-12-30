@@ -10,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -190,6 +191,9 @@ func Split(ctx context.Context, doc *document.Document, src *SplitSource, pages 
 	// [outlineTargets]).
 	if bookmarkCfg.Handling != models.BookmarkNone {
 		newBookmarks, err := resolveSplitBookmarks(ctx, doc, src, pages, bookmarkCfg)
+		if limits.Field(err) != "" {
+			return fmt.Errorf("reading the bookmarks of the source: %w", err)
+		}
 		if err != nil {
 			doc.Logger.Debug("resolving split bookmarks failed",
 				slog.Any("err", err),

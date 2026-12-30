@@ -278,13 +278,18 @@ func widgetDictFieldRoot(ctx context.Context, doc *document.Document, annotObj a
 }
 
 // extractForm walks the interactive form once. includeEmpty selects between the
-// answers of [ExtractFormData] and [ExtractFormFields].
+// answers of [ExtractFormData] and [ExtractFormFields]. What the file damages is
+// skipped, and what a limit refuses, a field or anything read of one, fails the
+// listing ([limits.Whole]).
 //
 // # Corpus evidence
 //
 //   - pdfjs issue12963.pdf: has 241 fields the interactive form does not
 //     list, and Reader.FormFields reported none of them.
-func extractForm(ctx context.Context, doc *document.Document, includeEmpty bool) ([]models.FormField, error) {
+func extractForm(ctx context.Context, doc *document.Document, includeEmpty bool) (_ []models.FormField, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err != nil {
 		return nil, fmt.Errorf("getting catalog for AcroForm: %w", err)

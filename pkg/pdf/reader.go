@@ -1475,6 +1475,7 @@ func (r *Reader) DeclaredPDFAPart(ctx context.Context) (_ int, err error) {
 
 // Bookmarks extracts the hierarchical outline (table of contents) from the document.
 func (r *Reader) Bookmarks(ctx context.Context) (_ []models.Bookmark, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.Bookmarks", &err)
 	return semantics.ResolveOutline(ctx, r.doc)
 }
@@ -1528,6 +1529,7 @@ type BookmarkGenerationOptions struct {
 //
 // It returns [ErrInvalidBookmarkOptions] when a field of opts is out of range.
 func (r *Reader) GenerateBookmarks(ctx context.Context, opts BookmarkGenerationOptions) (_ []models.Bookmark, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.GenerateBookmarks", &err)
 	if err := opts.validate(); err != nil {
 		return nil, err
@@ -1577,11 +1579,7 @@ func (r *Reader) buildBookmarkInput(ctx context.Context) (bookmarks.Input, error
 		Pages: func(yield func(bookmarks.PageTextElements) bool) {
 			for i := range resolvedPages {
 				elements, err := r.ExtractTextElements(ctx, i+1)
-				if err != nil {
-					// Skip pages that fail to extract; don't abort the whole operation.
-					continue
-				}
-				if !yield(bookmarks.PageTextElements{PageNum: i + 1, Elements: elements}) {
+				if !yield(bookmarks.PageTextElements{PageNum: i + 1, Elements: elements, Err: err}) {
 					return
 				}
 			}
@@ -1933,6 +1931,7 @@ func (r *Reader) LinearizationInfo() *models.LinearizationParams {
 // [Reader.VerifySignatures] validates the signatures this list holds, and
 // fails as it does.
 func (r *Reader) ExtractSignatures(ctx context.Context) (_ []models.Signature, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.ExtractSignatures", &err)
 	return signature.ExtractSignatures(ctx, r.doc)
 }
@@ -1947,6 +1946,7 @@ func (r *Reader) ExtractSignatures(ctx context.Context) (_ []models.Signature, e
 // [ErrFormTooLarge]: a signature may lie below, so "no" cannot be stated. It
 // validates nothing; see [Reader.VerifySignatures].
 func (r *Reader) HasSignatures(ctx context.Context) (_ bool, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.HasSignatures", &err)
 	return signature.HasSignatures(ctx, r.doc)
 }

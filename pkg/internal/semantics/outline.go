@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -33,8 +34,12 @@ func ResolveOutline(ctx context.Context, doc *document.Document) ([]models.Bookm
 // walks the outline as ResolveOutline does and makes each item with build,
 // from the item's bookmark, whose Children it leaves empty, the outline item
 // dictionary the document holds (ISO 32000-1, 12.3.3, Table 153), and the
-// item's children, made first.
-func ResolveOutlineItems[T any](ctx context.Context, doc *document.Document, build func(b models.Bookmark, item ast.PdfDict, children []T) T) ([]T, error) {
+// item's children, made first. A damaged item ends its level, and one a limit
+// refuses fails the walk ([limits.Whole]): the items after it are sound.
+func ResolveOutlineItems[T any](ctx context.Context, doc *document.Document, build func(b models.Bookmark, item ast.PdfDict, children []T) T) (_ []T, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
+
 	catalog, err := document.ResolveCatalog(ctx, doc)
 	if err != nil {
 		return nil, err

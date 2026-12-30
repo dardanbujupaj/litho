@@ -1986,7 +1986,11 @@ func (d *Document) resolveWith(ctx context.Context, ref ast.PdfIndirectRef, visi
 	case xref.XRefTypeCompressed:
 		obj, held, err = d.extractFromObjectStream(ctx, entry.ObjStmNum, entry.ObjStmIndex, ref.ObjectNum, visited, checkFormat)
 		if err != nil {
-			return nil, d.refuseTooLarge(ctx, ref.ObjectNum, fmt.Errorf("failed to extract object %d from stream %d: %w", ref.ObjectNum, entry.ObjStmNum, err))
+			err = fmt.Errorf("failed to extract object %d from stream %d: %w", ref.ObjectNum, entry.ObjStmNum, err)
+			if errors.Is(err, parser.ErrObjectTooLarge) {
+				err = fmt.Errorf("%w: %w", ErrMalformedPDF, err) // as one written on its own ([Document.parseNormalObject])
+			}
+			return nil, d.refuseTooLarge(ctx, ref.ObjectNum, err)
 		}
 
 		if d.Logger.Enabled(ctx, slog.LevelDebug) {

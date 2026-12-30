@@ -205,15 +205,14 @@ var objectBudgetLimits = []OpenOption{WithLimits(models.Limits{MaxStreamBytes: 6
 // gigabytes for how one object, or the set of cached ones, is written.
 var objectBudgetCases = map[string]objectBudgetCase{
 	// One field of a million direct kids, a 33 MB file holding 406 MiB
-	// parsed, past the bound on one object: the listing skips it as a
-	// damaged field.
+	// parsed, past the bound on one object: the listing refuses it.
 	"million direct kids, FormFields": {
 		build: func() []byte {
 			return objectBudgetPDF("/AcroForm << /Fields [4 0 R] >>", "", []string{directKids(1_000_000)}, nil)
 		},
-		call: formFieldsCall,
-		want: "0 fields",
-		race: true,
+		call:    formFieldsCall,
+		refused: true,
+		race:    true,
 	},
 	// The same object inside an object stream of a 2.3 MB file, decoded to
 	// 33 MB.
@@ -221,9 +220,9 @@ var objectBudgetCases = map[string]objectBudgetCase{
 		build: func() []byte {
 			return objectBudgetPDF("/AcroForm << /Fields [4 0 R] >>", "", nil, []string{directKids(1_000_000)})
 		},
-		call: formFieldsCall,
-		want: "0 fields",
-		race: true,
+		call:    formFieldsCall,
+		refused: true,
+		race:    true,
 	},
 	// A page tree root of a million direct kids, a 41 MB file: no page tree
 	// is reachable.

@@ -418,3 +418,71 @@ func TestPagePastTheObjectLimitIsLeftOutOfNothing(t *testing.T) {
 		t.Errorf("not checked: %+v, want %q", unchecked, want)
 	}
 }
+
+// TestListingsRefuseWhatPassesTheObjectLimit pins that a form field, a signed
+// field, an outline item or an annotation past the object limit fails the call
+// that lists its kind, and a copy that carries the outline, rather than come
+// back as a list, or a copy, without it.
+func TestListingsRefuseWhatPassesTheObjectLimit(t *testing.T) {
+	if raceEnabled {
+		t.Skip("runs in one goroutine, where the race detector has nothing to report")
+	}
+	t.Parallel()
+	ctx := context.Background()
+	data := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /Outlines << /Type /Outlines /First 5 0 R /Last 6 0 R /Count 2 >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [7 0 R] >>",
+		"<< /FT /Sig /T (Signed) /V << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 1] /Contents <00> >> "+refusedObject+" >>",
+		"<< /Title (First) /Parent 1 0 R /Next 6 0 R >>",
+		"<< /Title (Second) /Parent 1 0 R /Prev 5 0 R "+refusedObject+" >>",
+		"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] "+refusedObject+" >>",
+	)
+	listed := func(n, want int, err error) error {
+		if err == nil && n != want {
+			t.Errorf("listed %d, want %d", n, want)
+		}
+		return err
+	}
+	for name, call := range map[string]func(r *Reader) error{
+		"FormFields":         func(r *Reader) error { l, err := r.FormFields(ctx); return listed(len(l), 1, err) },
+		"FormData":           func(r *Reader) error { _, err := r.FormData(ctx); return err },
+		"ExtractSignatures":  func(r *Reader) error { l, err := r.ExtractSignatures(ctx); return listed(len(l), 1, err) },
+		"HasSignatures":      func(r *Reader) error { _, err := r.HasSignatures(ctx); return err },
+		"Bookmarks":          func(r *Reader) error { l, err := r.Bookmarks(ctx); return listed(len(l), 2, err) },
+		"ExtractAnnotations": func(r *Reader) error { l, err := r.ExtractAnnotations(ctx, 1); return listed(len(l), 1, err) },
+	} {
+		checkRefusedObject(t, name, data, call)
+	}
+
+	outline := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R /Outlines << /Type /Outlines /First 4 0 R /Last 5 0 R /Count 2 >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+		"<< /Title (First) /Parent 1 0 R /Next 5 0 R >>",
+		"<< /Title (Second) /Parent 1 0 R /Prev 4 0 R "+refusedObject+" >>",
+	)
+	checkRefusedObject(t, "Merge", outline, func(r *Reader) error {
+		return Merge(ctx, []*Reader{r}, io.Discard)
+	})
+	checkRefusedObject(t, "Split", outline, func(r *Reader) error {
+		return Split(ctx, r, []int{1}, io.Discard)
+	})
+}
+
+// TestGeneratedBookmarksRefuseAPageTheyCannotRead pins that the headings of a
+// page whose content passes MaxStreamBytes are not left out of the outline made
+// of them.
+func TestGeneratedBookmarksRefuseAPageTheyCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, damaged := range []bool{false, true} {
+		r := openLimited(t, contentPieces["part of /Contents"].pdf(t, damaged), models.Limits{MaxStreamBytes: refusedStreamBytes})
+		_, err := r.GenerateBookmarks(context.Background(), BookmarkGenerationOptions{})
+		if !damaged {
+			checkNamesStreamBytes(t, "GenerateBookmarks", err)
+		} else if err != nil {
+			t.Errorf("GenerateBookmarks with the stream damaged: %v", err)
+		}
+		_ = r.Close()
+	}
+}

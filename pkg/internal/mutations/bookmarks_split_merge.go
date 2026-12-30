@@ -7,6 +7,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/bookmarks"
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -104,9 +105,8 @@ func reconstructFromKeptPages(
 						slog.Int("page", oldPage),
 						slog.Any("err", err),
 					)
-					continue
 				}
-				if !yield(bookmarks.PageTextElements{PageNum: num, Elements: elements}) {
+				if !yield(bookmarks.PageTextElements{PageNum: num, Elements: elements, Err: err}) {
 					return
 				}
 			}
@@ -116,15 +116,16 @@ func reconstructFromKeptPages(
 }
 
 // resolveMergeBookmarks computes the final bookmark tree for a [Merge]
-// operation. cumulativeOffsets[i] is the page count BEFORE source i.
+// operation. cumulativeOffsets[i] is the page count BEFORE source i. A source
+// whose outline is damaged brings none; one a limit refuses is an error.
 func resolveMergeBookmarks(
 	ctx context.Context,
 	sources []MergeSource,
 	cumulativeOffsets []int,
 	cfg BookmarkConfig,
-) []OutlineItem {
+) ([]OutlineItem, error) {
 	if cfg.Handling == models.BookmarkNone {
-		return nil
+		return nil, nil
 	}
 
 	perSource := make([][]OutlineItem, len(sources))
@@ -137,6 +138,9 @@ func resolveMergeBookmarks(
 		switch cfg.Handling {
 		case models.BookmarkUpdate:
 			existing, err := sourceOutline(ctx, src.Doc, src.Pages, i)
+			if limits.Field(err) != "" {
+				return nil, err
+			}
 			if err != nil {
 				src.Doc.Logger.Debug("reading source outline for merge failed",
 					slog.Int("source", i),
@@ -147,6 +151,9 @@ func resolveMergeBookmarks(
 
 		case models.BookmarkReconstruct:
 			generated, err := generateForMergeSource(ctx, src, i, offset, cfg)
+			if limits.Field(err) != "" {
+				return nil, err
+			}
 			if err != nil {
 				src.Doc.Logger.Debug("generating bookmarks for merge source failed",
 					slog.Int("source", i),
@@ -157,6 +164,9 @@ func resolveMergeBookmarks(
 
 		case models.BookmarkMixed:
 			existing, err := sourceOutline(ctx, src.Doc, src.Pages, i)
+			if limits.Field(err) != "" {
+				return nil, err
+			}
 			if err != nil {
 				src.Doc.Logger.Debug("reading source outline for mixed merge failed",
 					slog.Int("source", i),
@@ -167,6 +177,9 @@ func resolveMergeBookmarks(
 				perSource[i] = OffsetPages(existing, offset)
 			} else {
 				generated, genErr := generateForMergeSource(ctx, src, i, offset, cfg)
+				if limits.Field(genErr) != "" {
+					return nil, genErr
+				}
 				if genErr != nil {
 					src.Doc.Logger.Debug("mixed-fallback reconstruct failed",
 						slog.Int("source", i),
@@ -190,7 +203,7 @@ func resolveMergeBookmarks(
 			}
 			wrapped = append(wrapped, WrapInRoot(bms, label, firstPageOfSource[i]))
 		}
-		return wrapped
+		return wrapped, nil
 	}
 
 	// Otherwise concatenate.
@@ -198,7 +211,7 @@ func resolveMergeBookmarks(
 	for _, bms := range perSource {
 		all = append(all, bms...)
 	}
-	return all
+	return all, nil
 }
 
 // generateForMergeSource auto-generates bookmarks for one source in a [Merge]
@@ -231,9 +244,8 @@ func generateForMergeSource(
 						slog.Int("page", i+1),
 						slog.Any("err", err),
 					)
-					continue
 				}
-				if !yield(bookmarks.PageTextElements{PageNum: offset + i + 1, Elements: elements}) {
+				if !yield(bookmarks.PageTextElements{PageNum: offset + i + 1, Elements: elements, Err: err}) {
 					return
 				}
 			}

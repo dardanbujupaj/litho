@@ -186,7 +186,10 @@ func Merge(ctx context.Context, sources []MergeSource, dst io.Writer, version st
 	// whole, so each item can open the structure element it names (see
 	// [outlineTargets]).
 	if bookmarkCfg.Handling != models.BookmarkNone {
-		newBookmarks := resolveMergeBookmarks(ctx, sources, cumulativeOffsets, bookmarkCfg)
+		newBookmarks, err := resolveMergeBookmarks(ctx, sources, cumulativeOffsets, bookmarkCfg)
+		if err != nil {
+			return fmt.Errorf("reading the bookmarks of the sources: %w", err)
+		}
 		if len(newBookmarks) > 0 {
 			newPageRefs := make(map[int]ast.PdfIndirectRef, len(allPageRefs))
 			for i, ref := range allPageRefs {

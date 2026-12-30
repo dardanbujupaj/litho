@@ -2037,6 +2037,9 @@ func (w *Writer) GenerateBookmarks(opts BookmarkGenerationOptions, mode models.B
 					existing, err = w.reader.Bookmarks(ctx)
 					existing = renumberBookmarks(existing, readerPages, resolvedPages)
 				}
+				if limits.Field(err) != "" {
+					return fmt.Errorf("reading the bookmarks to keep: %w", err)
+				}
 				if err == nil && len(existing) > 0 {
 					if mode == models.BookmarkPrepend {
 						merged := make([]models.Bookmark, 0, len(generated)+len(existing))
