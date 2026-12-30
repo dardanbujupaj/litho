@@ -253,15 +253,7 @@ func intersect(box [4]float64, b bounds) [4]float64 {
 // 32000-1, 8.5.2.2).
 func (b *bounds) ops(t Matrix, ops []PathOp, half float64) {
 	for _, op := range ops {
-		n := 0
-		switch op.Kind {
-		case MoveTo, LineTo:
-			n = 1
-		case CurveTo:
-			n = 3
-		case ClosePath:
-		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:opPoints(op.Kind)] {
 			b.box(t, pt.X-half, pt.Y-half, pt.X+half, pt.Y+half)
 		}
 	}
@@ -280,7 +272,7 @@ func (b *bounds) ops(t Matrix, ops []PathOp, half float64) {
 //     skew and horizontal scale (9.4.4), grown by half its stroke.
 //   - An image spans its rectangle.
 //   - A group spans what its content spans under its transform, within its
-//     clip.
+//     clip; what a [Late] shows is not measured, and is not known.
 //
 // Validate has bounded the nesting of groups the recursion follows.
 func (p *pageWriter) bounds(ctx context.Context, b *bounds, frags []Fragment, t Matrix) (bool, error) {
@@ -316,6 +308,10 @@ func (p *pageWriter) bounds(ctx context.Context, b *bounds, frags []Fragment, t 
 			}
 			known = known && ok
 		case *Group:
+			if v.Late != nil {
+				known = false
+				continue
+			}
 			m := v.Transform
 			if m == (Matrix{}) {
 				m = Identity
