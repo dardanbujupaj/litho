@@ -18,7 +18,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -95,9 +94,9 @@ type sheetReader struct {
 	// printed marks a sheet that prints; one that does not is read
 	// without its drawings and conditional formats.
 	printed bool
-	// noteRuns holds the rich text of each note by cell, read for a sheet
-	// that prints its notes as displayed.
-	noteRuns map[[2]int][]text.Run
+	// noteTexts are the rich texts of the notes drawn as displayed, by
+	// their cell ([sheetReader.noteBox]).
+	noteTexts map[[2]int]*ooxml.Element
 	// customDefault reports a default row height marked custom (18.3.1.81
 	// sheetFormatPr customHeight): a row without a height of its own keeps
 	// it, unmeasured (sheet.Document.FitRows).

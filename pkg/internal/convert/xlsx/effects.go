@@ -57,6 +57,18 @@ type lateWarnings struct {
 	seen map[string]bool
 }
 
+// notLaidOut adds the warning for a text called what that err keeps from
+// being laid out. An error that ends the conversion drops its warnings.
+func (l *lateWarnings) notLaidOut(what string, err error) {
+	l.add(warn.TextNotLaidOut, warn.Omitted, what+" could not be laid out: "+err.Error())
+}
+
+// lateOf returns the late warnings of the conversion of ctx, nil for none.
+func lateOf(ctx context.Context) *lateWarnings {
+	l, _ := ctx.Value(lateKey{}).(*lateWarnings) // a type assertion, nil when absent
+	return l
+}
+
 // lateKey addresses the lateWarnings of a conversion on its context.
 type lateKey struct{}
 

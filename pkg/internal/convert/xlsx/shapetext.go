@@ -378,7 +378,7 @@ func (r *reader) runPaint(pr, def *ooxml.Element) runPaint {
 		if e.Child(ooxml.NSA, "ln") == nil {
 			continue
 		}
-		st := ooxml.ParseShapeStyle(e, nil, r.theme)
+		st := r.shapeStyle(e, nil)
 		if st.Line == nil || !numeric.PositiveFinite(st.LineWidth) {
 			break
 		}
@@ -412,7 +412,7 @@ func (r *reader) glyphFill(e *ooxml.Element) *shape.Paint {
 	if e.Child(ooxml.NSA, "gradFill") == nil && e.Child(ooxml.NSA, "pattFill") == nil {
 		return nil
 	}
-	st := ooxml.ParseShapeStyle(e, nil, r.theme)
+	st := r.shapeStyle(e, nil)
 	switch {
 	case st.Gradient != nil:
 		g := st.Gradient
@@ -565,7 +565,7 @@ type placedLine struct {
 // lines aligned and the whole anchored to the top, middle or bottom,
 // unturned, and returns the lines of the paragraphs that reach b, the
 // text's index and the top its lines start from. Text that does not lay
-// out sets no line.
+// out sets no line and is warned of.
 //
 // The first layout at a width lays every paragraph out and indexes where
 // each sits ([textIndex]); a later one lays out only the paragraphs that
@@ -593,6 +593,7 @@ func (st *shapeText) layout(ctx context.Context, fonts *text.Fonts, box typeset.
 		}
 		ls, _, err := fonts.Layout(ctx, runs, w, text.Options{Whitespace: text.Preserve})
 		if err != nil {
+			lateOf(ctx).notLaidOut("a drawing's text", err)
 			return nil
 		}
 		for _, l := range ls {

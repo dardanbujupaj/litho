@@ -146,6 +146,7 @@ func (w *sheetReader) controls(id string) error {
 		}
 		from, to, ok := clientAnchor(clientText(cd, "Anchor"))
 		if !ok {
+			r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("a form control or an embedded object of sheet %q is left out: its anchor does not parse", warn.Shown(w.sh.Name)))
 			continue
 		}
 		n++
@@ -250,6 +251,9 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 	}
 	if kind == ctrlDrop {
 		c.caption = w.listItem(child("FmlaRange"), child("Sel"))
+		if _, own := rangeRef(child("FmlaRange")); !own && child("FmlaRange") != "" && child("Sel") != "0" {
+			w.r.warn(warn.ContentUnsupported, warn.Omitted, "the selected item of a drop-down is left out: its list is not a range of its sheet")
+		}
 	}
 	return c
 }
@@ -464,7 +468,10 @@ func (c *control) layout(ctx context.Context, fonts *text.Fonts) (*text.Line, li
 	}
 	st := text.Style{Families: []string{c.family}, Size: c.size, Color: c.color}
 	lines, _, err := fonts.Layout(ctx, []text.Run{{Text: c.caption, Style: st}}, 1<<16, text.Options{Whitespace: text.Preserve})
-	if err != nil || len(lines) == 0 {
+	if err != nil {
+		lateOf(ctx).notLaidOut("the caption of a form control", err)
+	}
+	if len(lines) == 0 {
 		return nil, lineMetrics{}
 	}
 	return &lines[0], lineMetrics{lines[0].Ascent, lines[0].Descent}
