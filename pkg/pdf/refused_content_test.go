@@ -538,3 +538,26 @@ func TestContentBehindAnImageFilterIsDamage(t *testing.T) {
 		}
 	}
 }
+
+// TestAutoTagKeepsARefusedFormOutOfTheArtifacts pins that a form past
+// MaxStreamBytes, which may show text, is not tagged as decoration: its text,
+// read under the default limits, is still text of the page.
+func TestAutoTagKeepsARefusedFormOutOfTheArtifacts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	piece := contentPieces["form"]
+	piece.page += " /Font << /F0 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+	piece.content = "BT /F0 20 Tf 10 50 Td (Body) Tj ET /X Do"
+	w := NewWriter(openLimited(t, piece.pdf(t, false), models.Limits{MaxStreamBytes: refusedStreamBytes}))
+	defer w.Close()
+	report := w.AutoTag()
+	var out bytes.Buffer
+	if err := w.WriteTo(ctx, &out); err != nil || !report.Applied || report.Skipped != nil {
+		t.Fatalf("AutoTag: %v, %+v", err, report)
+	}
+	r := openLimited(t, out.Bytes(), models.Limits{})
+	defer r.Close()
+	if text, err := r.ExtractText(ctx, 1); err != nil || !strings.Contains(text, "Body") || !strings.Contains(text, "Piece") {
+		t.Errorf("ExtractText of the output = %q, %v; want the text of the page and of its form", text, err)
+	}
+}

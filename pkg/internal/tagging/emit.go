@@ -683,11 +683,12 @@ func (f *formReader) read(ctx context.Context, entry ast.PdfObject) (shows bool,
 // readForm reports whether the Form XObject entry shows text of its own and,
 // when it does not, returns the XObjects its resources list, which the scan
 // follows next. Anything that is not a readable Form XObject, an image among
-// them, shows no text and lists nothing.
+// them, shows no text and lists nothing. A form past a limit is sound, so it
+// may show text and is taken to (see [formGraph]).
 func readForm(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, entry ast.PdfObject) (shows bool, inner ast.PdfDict) {
 	stream, err := stagedStream(ctx, alloc, doc, entry)
 	if err != nil || stream.Dict == nil {
-		return false, nil
+		return limits.Field(err) != "", nil
 	}
 	// An unreadable /Subtype names no form, so its error needs no other
 	// handling: the entry shows no text either way.
@@ -697,18 +698,18 @@ func readForm(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 	body, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		doc.Logger.Debug("decoding form xobject for text scan", slog.Any("err", err))
-		return false, nil
+		return limits.Field(err) != "", nil
 	}
 	if showsText(body) {
 		return true, nil
 	}
 	nested, err := stagedDict(ctx, alloc, doc, stream.Dict["Resources"])
 	if err != nil || nested == nil {
-		return false, nil
+		return limits.Field(err) != "", nil
 	}
 	inner, err = stagedDict(ctx, alloc, doc, nested["XObject"])
 	if err != nil {
-		return false, nil
+		return limits.Field(err) != "", nil
 	}
 	return false, inner
 }
