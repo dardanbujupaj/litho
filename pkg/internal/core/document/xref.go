@@ -875,6 +875,11 @@ func (t *xrefTableScan) number() (digits, value int) {
 }
 
 // violations reads the table and returns what breaks its format.
+//
+// # Corpus evidence
+//
+//   - pdfjs filled-background.pdf: a comment of 100 KB stands between the rows of
+//     the table, and the digits it ends with are no subsection header.
 func (t *xrefTableScan) violations() []error {
 	const keyword = "xref"
 	head, err := t.r.Peek(len(keyword) + 1)
@@ -949,16 +954,27 @@ func (t *xrefTableScan) violations() []error {
 				parser.NewFormatViolation(ErrXRefSubsectionSpacing, fmt.Sprintf("compliance: xref subsection header has %d spaces between start and count (must be 1)", spaces)))
 		}
 
-		// The entries are skipped unchecked, 20 bytes each (ISO 32000-1,
-		// 7.5.4). A count whose entries take more bytes than an int counts is
-		// more than any file holds.
-		const entryBytes = 20
+		// The entries are skipped, 20 bytes each (ISO 32000-1, 7.5.4), and the
+		// last one is checked to be one: rows of another length, or a comment
+		// between them, leave the scan inside a row or the comment, whose
+		// digits are no subsection header. A count whose entries take more
+		// bytes than an int counts is more than any file holds.
+		const (
+			entryBytes = 20
+			keywordAt  = len("0000000000 65535 ")
+		)
 		digits, count := t.number()
 		if digits == 0 || count < 0 || count > math.MaxInt/entryBytes {
 			break
 		}
 		t.skipEOL()
-		if !t.skip(count * entryBytes) {
+		if count == 0 {
+			continue
+		}
+		if !t.skip((count-1)*entryBytes + keywordAt) {
+			break
+		}
+		if b, ok := t.peek(); !ok || b != 'n' && b != 'f' || !t.skip(entryBytes-keywordAt) {
 			break
 		}
 	}

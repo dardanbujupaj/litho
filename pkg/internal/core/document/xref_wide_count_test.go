@@ -11,8 +11,9 @@ import (
 // TestValidateXRefTableFormat_CountPastThirtyTwoBits pins that a subsection
 // count whose entries the table cannot hold ends the format scan with no
 // violation where int is 32 bits and where it is 64: the count is checked
-// before it is multiplied by the 20 bytes of an entry, a product that wraps from 107,374,183 entries where int is 32 bits and for
-// the largest 64-bit count where it is 64.
+// before it is multiplied by the 20 bytes of an entry, a product that wraps
+// from 107,374,183 entries where int is 32 bits and for the largest 64-bit
+// count where it is 64.
 func TestValidateXRefTableFormat_CountPastThirtyTwoBits(t *testing.T) {
 	t.Parallel()
 
@@ -46,5 +47,26 @@ func TestValidateXRefTableFormat_LongTable(t *testing.T) {
 	}
 	if got := check("xref\n" + strings.Repeat("0  1\n"+entry, 10000) + "trailer\n"); len(got) != limits.MaxViolationsPerRule+1 {
 		t.Errorf("10000 wide separators: %d violations, want %d", len(got), limits.MaxViolationsPerRule+1)
+	}
+}
+
+// TestValidateXRefTableFormat_RowsOfAnotherLength asserts that only a row the
+// entries end at is judged as a subsection header: not the digits of a comment
+// between the entries, nor a row that short entries before it shift.
+func TestValidateXRefTableFormat_RowsOfAnotherLength(t *testing.T) {
+	t.Parallel()
+
+	const entry = "0000000000 65535 f\r\n"
+	for name, body := range map[string]string{
+		"comment": "xref\n0 6\n" + entry + entry + "% " + strings.Repeat("7", 200) + "\n" + strings.Repeat(entry, 4) + "trailer\n",
+		"short":   "xref\n0 2\n" + strings.Repeat("0000000000 65535 f\n", 2) + "9 1\n" + entry + "trailer\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := (&Document{r: strings.NewReader(body), size: int64(len(body))}).ValidateXRefTableFormat(0)
+			if len(got) != 0 {
+				t.Errorf("violations = %v, want none", got)
+			}
+		})
 	}
 }
