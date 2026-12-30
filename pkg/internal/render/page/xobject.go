@@ -349,12 +349,10 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	}
 	if isMask {
 		cols, rows := maskFootprint(toDevice)
-		r.countSamples(dict)
-		img, err := pdfimage.DecodeMaskAt(r.ctx, r.doc, name, stream, cols, rows)
+		stencil, err := r.maskPicture(name, ref, stream, bool(interpolate), cols, rows)
 		if err != nil {
 			return r.imageFailed(err)
 		}
-		stencil := imgpaint.StencilMask(img, bool(interpolate))
 		if st.Fill.Space.Family == graphics.FamilyPattern {
 			p := imgpaint.Params{Matrix: onPage, Origin: r.origin, Interpolate: bool(interpolate)}
 			return r.imageFailed(r.patternStencil(s, stencil, p, bounds, st))
@@ -388,13 +386,24 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	if r.imagePixels > 0 {
 		maxPixels = min(maxPixels, r.imagePixels)
 	}
-	r.countSamples(dict)
-	reduced, ok, err := r.reduceImage(name, ref, stream, cols, rows, maxPixels)
-	switch {
-	case err != nil:
-		r.doc.Logger.Debug("render: reducing an image", slog.String("image", string(name)), slog.Any("err", err))
-	case ok:
-		stream, dict = reduced, reduced.Dict
+	key, spaces := r.pictureKey(s, ref, dict, cols, rows, maxPixels)
+	pic, kept := r.pictures.get(key)
+	before := r.work.spent
+	if kept {
+		r.work.spent += pic.work
+	} else {
+		r.countSamples(dict)
+		pic = &picture{stream: stream, spaces: spaces}
+		reduced, ok, err := r.reduceImage(name, ref, stream, cols, rows, maxPixels)
+		switch {
+		case err != nil:
+			r.doc.Logger.Debug("render: reducing an image", slog.String("image", string(name)), slog.Any("err", err))
+		case ok:
+			pic.stream, pic.reduced = reduced, true
+		}
+	}
+	stream, dict = pic.stream, pic.stream.Dict
+	if pic.reduced {
 		r.report.ReducedImages++
 	}
 	// A size that does not read is 0 here, and the decoder refuses the image.
@@ -413,40 +422,23 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 	r.ctx = held
 	defer func() { r.ctx = outer }()
 
-	// An image in a Separation or DeviceN space over the colorant None only
-	// produces no visible output (ISO 32000-1, 8.6.6.4 and 8.6.6.5), whatever
-	// its samples and masks. The decoder reads it as transparent pixels, and
-	// imgpaint takes transparency from the masks alone, so it is skipped here.
-	if cs, ok := dict["ColorSpace"]; ok && pdfimage.PaintsNothing(r.ctx, r.doc, cs, s.resources, r.page.Dict) {
-		return nil
-	}
-	var img image.Image
-	if intent, ok := r.imageIntent(); ok {
-		img, err = pdfimage.DecodePaintedUnder(r.ctx, r.doc, name, stream, s.resources, r.page.Dict, intent)
-	} else {
-		img, err = pdfimage.DecodePainted(r.ctx, r.doc, name, stream, s.resources, r.page.Dict)
-	}
-	if err != nil {
-		return r.imageFailed(err)
-	}
-	b := img.Bounds()
-	var masks imgpaint.Masks
-	if own, ok := img.(*image.NRGBA); ok {
-		// The decoder returns an image's own opacity as its alpha: the soft
-		// mask a JPXDecode image carries in its data (Table 89
-		// /SMaskInData), which it applies only where no /SMask is named. It
-		// is a soft mask, so it overrides /Mask as /SMask does (11.6.5.3).
-		masks.SMask = imgpaint.OwnAlpha(own, bool(interpolate))
-	} else {
-		masks, err = r.imageMasks(name, stream, b.Dx(), b.Dy(), toDevice)
-		if err != nil {
-			// A mask that cannot be read leaves no telling what it hides, and
-			// painting the image opaque would show it all (ISO 32000-1, 8.9.6
-			// and 11.6.5.3): the image is skipped instead.
+	if !kept {
+		// An image in a Separation or DeviceN space over the colorant None only
+		// produces no visible output (ISO 32000-1, 8.6.6.4 and 8.6.6.5), whatever
+		// its samples and masks. The decoder reads it as transparent pixels, and
+		// imgpaint takes transparency from the masks alone, so it is skipped here.
+		if cs, ok := dict["ColorSpace"]; ok && pdfimage.PaintsNothing(r.ctx, r.doc, cs, s.resources, r.page.Dict) {
+			return nil
+		}
+		if err := r.decodePicture(s, name, pic, bool(interpolate), toDevice); err != nil {
 			return r.imageFailed(err)
 		}
+		pic.work = r.work.spent - before
+		r.keepPicture(key, pic)
 	}
-	if planes := r.nativeImage(s, name, stream, r.top().group.Space(), b.Dx(), b.Dy()); planes != nil {
+	img, masks := pic.img, pic.masks
+	b := img.Bounds()
+	if planes := r.nativeImage(s, name, stream, key, spaces, r.top().group.Space(), b.Dx(), b.Dy()); planes != nil {
 		return r.imageFailed(r.paintPlanes(bounds, fx, len(planes), func(v view, op surface.Opacity, k int) error {
 			p, err := params(v, op)
 			if err != nil {
@@ -465,6 +457,34 @@ func (r *renderer) image(s *scope, name ast.PdfName, ref ast.PdfIndirectRef, str
 		}
 		return imgpaint.Draw(r.ctx, v.canvas, img, masks, p)
 	}))
+}
+
+// decodePicture reads the colour and the masks of p.stream, an image painted in
+// s through toDevice.
+func (r *renderer) decodePicture(s *scope, name ast.PdfName, p *picture, interpolate bool, toDevice geom.Matrix) error {
+	var err error
+	if intent, ok := r.imageIntent(); ok {
+		p.img, err = pdfimage.DecodePaintedUnder(r.ctx, r.doc, name, p.stream, s.resources, r.page.Dict, intent)
+	} else {
+		p.img, err = pdfimage.DecodePainted(r.ctx, r.doc, name, p.stream, s.resources, r.page.Dict)
+	}
+	if err != nil {
+		return err
+	}
+	if own, ok := p.img.(*image.NRGBA); ok {
+		// The decoder returns an image's own opacity as its alpha: the soft
+		// mask a JPXDecode image carries in its data (Table 89
+		// /SMaskInData), which it applies only where no /SMask is named. It
+		// is a soft mask, so it overrides /Mask as /SMask does (11.6.5.3).
+		p.masks.SMask = imgpaint.OwnAlpha(own, interpolate)
+		return nil
+	}
+	// A mask that cannot be read leaves no telling what it hides, and painting
+	// the image opaque would show it all (ISO 32000-1, 8.9.6 and 11.6.5.3): the
+	// image is skipped instead.
+	b := p.img.Bounds()
+	p.masks, err = r.imageMasks(name, p.stream, b.Dx(), b.Dy(), toDevice)
+	return err
 }
 
 // countSamples counts the reading of an image of dict's size, however small it

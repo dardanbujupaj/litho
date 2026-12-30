@@ -611,7 +611,8 @@ func levelsApart(a, b float32) bool {
 // preblends (ISO 32000-1, 11.6.5.3), which the native reading leaves
 // preblended, and for an image converted under a rendering intent its native
 // samples would not read under ([renderer.nativeUnder]): its own /Intent, else
-// the graphics state's (8.6.5.8).
+// the graphics state's (8.6.5.8). The planes are kept as a picture of their own,
+// under key, spaces being the dictionary it names ([pictureCache]).
 //
 // ISO 32000-1, 11.3.4 converts a colour painted into a group into the
 // group's blending colour space, which a colour already in it needs none
@@ -631,7 +632,7 @@ func levelsApart(a, b float32) bool {
 //     the 16 pages, 11 differ less from the source by litho's rendering, 5 by
 //     at most 800 levels summed over the page more; the flatten, render and
 //     recolor cells score the same either way.
-func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream, sp *blend.Space, width, height int) []image.Image {
+func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream, key pictureKey, spaces ast.PdfDict, sp *blend.Space, width, height int) []image.Image {
 	cs, ok := stream.Dict["ColorSpace"]
 	if !ok || sp == nil {
 		return nil
@@ -656,12 +657,26 @@ func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream,
 	if r.preblended(stream) {
 		return nil
 	}
+	key.inks = sp.Kind().Channels()
+	if p, ok := r.pictures.get(key); ok {
+		return p.planes
+	}
+	planes := r.nativePlanes(s, name, stream, key.inks, width, height)
+	if planes != nil {
+		r.keepPicture(key, &picture{planes: planes, spaces: spaces})
+	}
+	return planes
+}
+
+// nativePlanes returns the samples of an image as the planes
+// [renderer.nativeImage] describes, of a blending colour space of n
+// components, nil when they do not decode at width by height in that many.
+func (r *renderer) nativePlanes(s *scope, name ast.PdfName, stream ast.PdfStream, n, width, height int) []image.Image {
 	native, ok, err := pdfimage.DecodeStreamNative(r.ctx, r.doc, &document.Page{Dict: r.page.Dict, Resources: s.resources}, name, stream)
 	if err != nil {
 		r.doc.Logger.Debug("render: reading an image's own components", slog.String("image", string(name)), slog.Any("err", err))
 		return nil
 	}
-	n := sp.Kind().Channels()
 	if !ok || native.Width != width || native.Height != height || (native.Components != n && (native.Components != 1 || n != 4)) {
 		return nil
 	}

@@ -1,7 +1,6 @@
 package page
 
 import (
-	"container/list"
 	"errors"
 	"fmt"
 	"image"
@@ -105,9 +104,8 @@ type shadingKey struct {
 	pattern bool
 }
 
-// compiledShading is the outcome of compiling the shading key names.
+// compiledShading is the outcome of compiling a shading.
 type compiledShading struct {
-	key     shadingKey
 	shading *shade.Shading
 	err     error
 }
@@ -123,35 +121,19 @@ func (c compiledShading) size() int64 {
 // shadingCache keeps the shadings one render used last, and the errors of those
 // that do not compile, limit bytes of them in all or the last one alone.
 type shadingCache struct {
-	entries map[shadingKey]*list.Element
-	// recent holds a compiledShading for each entry, the last used first.
-	recent      list.List
-	held, limit int64
+	recent[shadingKey, compiledShading]
+	limit int64
 }
 
 func newShadingCache(limit int64) *shadingCache {
-	return &shadingCache{entries: make(map[shadingKey]*list.Element), limit: limit}
+	return &shadingCache{limit: limit}
 }
 
-// get returns what is kept for key.
-func (c *shadingCache) get(key shadingKey) (compiledShading, bool) {
-	e, ok := c.entries[key]
-	if !ok {
-		return compiledShading{}, false
-	}
-	c.recent.MoveToFront(e)
-	return e.Value.(compiledShading), true //nolint:errcheck,forcetypeassert // recent holds nothing else
-}
-
-// put keeps sh, which the cache does not hold, in place of those used longest ago.
-func (c *shadingCache) put(sh compiledShading) {
-	c.entries[sh.key] = c.recent.PushFront(sh)
-	c.held += sh.size()
-	for c.held > c.limit && c.recent.Len() > 1 {
-		old := c.recent.Remove(c.recent.Back()).(compiledShading) //nolint:errcheck,forcetypeassert // as in get
-		delete(c.entries, old.key)
-		c.held -= old.size()
-	}
+// put keeps sh, which the cache does not hold, under key in place of those used
+// longest ago.
+func (c *shadingCache) put(key shadingKey, sh compiledShading) {
+	c.recent.put(key, sh, sh.size())
+	c.shrink(c.limit, 1)
 }
 
 // compileShading compiles the shading obj, pattern being the shading pattern that
@@ -178,7 +160,7 @@ func (r *renderer) compileShading(obj, pattern ast.PdfObject) (*shade.Shading, e
 		r.work.pixels(sh.Read(), costFill)
 	}
 	if kept {
-		r.shadings.put(compiledShading{key: key, shading: sh, err: err})
+		r.shadings.put(key, compiledShading{shading: sh, err: err})
 	}
 	return sh, err
 }

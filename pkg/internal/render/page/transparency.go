@@ -399,12 +399,14 @@ func (r *renderer) unitSquareRect(m geom.Matrix) image.Rectangle {
 type offscreen struct{ live, banded int64 }
 
 // reserve counts n pixels of offscreen raster against the render pixel
-// budget, refusing them past it, and returns their release.
+// budget, refusing them past it, and returns their release. The pictures kept give
+// way to them ([pictureCache]).
 func (r *renderer) reserve(n int64) (func(), error) {
 	if n > r.budget-r.offscreen.live {
 		return nil, pastRenderPixels(fmt.Errorf("offscreen rasters of %d pixels, more than %d", r.offscreen.live+n, r.budget))
 	}
 	r.offscreen.live += n
+	r.pictures.shrink((r.budget-r.offscreen.live)*canvasPixelBytes, 0)
 	r.work.pixels(n, costClear)
 	return func() { r.offscreen.live -= n }, nil
 }

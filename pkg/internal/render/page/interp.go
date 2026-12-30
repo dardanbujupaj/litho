@@ -112,6 +112,8 @@ type renderer struct {
 
 	// shadings keeps the shadings compiled so far.
 	shadings *shadingCache
+	// pictures keeps the images decoded for more than one painting.
+	pictures *pictureCache
 	// forms keeps the content of the form XObjects parsed so far
 	// ([renderer.formContent]): the cache of [Options.Shared] when the render
 	// has one.
