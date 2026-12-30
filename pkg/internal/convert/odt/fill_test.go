@@ -123,3 +123,39 @@ func TestConvert_HatchFill(t *testing.T) {
 		t.Error("the frame's hatch is not drawn over its fill colour")
 	}
 }
+
+// A transparency the fill cannot take, and a picture held in the fill's
+// definition, are reported.
+func TestFrameFill_Reported(t *testing.T) {
+	d := doc{
+		styles: `<draw:opacity draw:name="fade" draw:style="linear" draw:start="0%" draw:end="100%"/>` +
+			`<draw:opacity draw:name="flat" draw:style="linear" draw:start="50%" draw:end="50%"/>` +
+			`<draw:fill-image draw:name="pic" xlink:href="Pictures/p.png"/>` +
+			`<draw:fill-image draw:name="bin"><office:binary-data>AAAA</office:binary-data></draw:fill-image>`,
+		contentAuto: `<style:style style:name="fade" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#008000" draw:opacity-name="fade"/></style:style>` +
+			`<style:style style:name="flat" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#008000" draw:opacity-name="flat"/></style:style>` +
+			`<style:style style:name="pic" style:family="graphic"><style:graphic-properties draw:fill="bitmap" draw:fill-image-name="pic" draw:opacity="30%"/></style:style>` +
+			`<style:style style:name="bin" style:family="graphic"><style:graphic-properties draw:fill="bitmap" draw:fill-image-name="bin"/></style:style>`,
+	}
+	for name, want := range map[string][]string{
+		"fade": {"a transparency gradient is drawn at its mean opacity"},
+		"flat": nil,
+		"pic":  {"a transparent background picture is drawn opaque"},
+		"bin":  {"an inline background picture is not drawn"},
+	} {
+		b := newTestBuilder(t, d)
+		b.frameFill(baseStyle(), b.graphicProps(name), 10, 10)
+		if got := warnedMessages(b); !slices.Equal(got, want) {
+			t.Errorf("%s: warnings %q, want %q", name, got, want)
+		}
+		if name != "pic" && name != "bin" {
+			continue
+		}
+		// The bitmap of a page.
+		b = newTestBuilder(t, d)
+		b.fillImage(baseStyle(), b.graphicProps(name))
+		if got := warnedMessages(b); !slices.Equal(got, want) {
+			t.Errorf("%s of a page: warnings %q, want %q", name, got, want)
+		}
+	}
+}

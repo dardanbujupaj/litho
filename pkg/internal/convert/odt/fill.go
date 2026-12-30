@@ -34,21 +34,7 @@ import (
 //   - libreoffice/odt: odfimport/fdo90130-2.odt prints its frame's
 //     radial gradient, yellow at the centre.
 func (b *builder) frameFill(st *css.Style, p odf.Props, w, h float64) bool {
-	alpha := 1.0
-	switch {
-	case p.Has("draw:opacity"):
-		if v, ok := odf.Percent(p.Get("draw:opacity")); ok {
-			alpha = clamp01(v)
-		}
-	case p.Has("draw:opacity-name"):
-		if g := b.draws().Opacities[p.Get("draw:opacity-name")]; g != nil {
-			alpha = clamp01(float64(g.StartValue+g.EndValue) / 2)
-		}
-	case p.Has("style:background-transparency"):
-		if v, ok := odf.Percent(p.Get("style:background-transparency")); ok {
-			alpha = clamp01(1 - v)
-		}
-	}
+	alpha, graded := b.fillAlpha(p)
 	switch p.Get("draw:fill") {
 	case "solid":
 		if col, ok := odf.ParseColor(p.Get("draw:fill-color")); ok {
@@ -61,12 +47,38 @@ func (b *builder) frameFill(st *css.Style, p odf.Props, w, h float64) bool {
 		}
 	case "bitmap":
 		b.fillImage(st, p)
+		return true
 	case "hatch":
 		b.hatchFill(st, p, alpha)
 	default:
 		return false
 	}
+	if graded {
+		b.warn("fill-opacity-gradient", warn.ContentUnsupported, warn.Approximated, "a transparency gradient is drawn at its mean opacity")
+	}
 	return true
+}
+
+// fillAlpha returns the opacity the graphic properties p give an area fill,
+// and whether it is the mean of a gradient's.
+func (b *builder) fillAlpha(p odf.Props) (alpha float64, graded bool) {
+	alpha = 1
+	switch {
+	case p.Has("draw:opacity"):
+		if v, ok := odf.Percent(p.Get("draw:opacity")); ok {
+			alpha = clamp01(v)
+		}
+	case p.Has("draw:opacity-name"):
+		if g := b.draws().Opacities[p.Get("draw:opacity-name")]; g != nil {
+			alpha = clamp01(float64(g.StartValue+g.EndValue) / 2)
+			graded = g.StartValue != g.EndValue
+		}
+	case p.Has("style:background-transparency"):
+		if v, ok := odf.Percent(p.Get("style:background-transparency")); ok {
+			alpha = clamp01(1 - v)
+		}
+	}
+	return alpha, graded
 }
 
 // writerHatchScale is how much wider apart Writer draws the lines of a

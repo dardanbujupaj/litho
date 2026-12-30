@@ -676,12 +676,19 @@ func (b *builder) tabStops(ts *odf.Element, indent float64) []css.TabStop {
 				stop.Leader = css.TabLeaderHyphens
 			case "solid":
 				stop.Leader = css.TabLeaderUnderscore
+			case "wave":
+				b.warn("tab-leader", warn.ContentUnsupported, warn.Omitted, "a wavy tab leader is not drawn")
 			}
 		default:
 			// A leader character the contract has no value for fills
 			// with the nearest: dots.
 			stop.Leader = css.TabLeaderDots
 			b.warn("tab-leader", warn.ContentUnsupported, warn.Approximated, "a tab leader character other than . - _ · is drawn as dots")
+		}
+		// The layout aligns a decimal stop on the decimal separator of the
+		// paragraph's language, whatever style:char says.
+		if c := t.A(odf.NSStyle, "char"); stop.Align == css.TabDecimal && c != "" && c != "." && c != "," {
+			b.warn("tab-char", warn.ContentUnsupported, warn.Approximated, "a tab stop aligning on a character other than . and , aligns on the decimal separator")
 		}
 		out = append(out, stop)
 	}
@@ -715,6 +722,9 @@ func (b *builder) backgroundImage(st *css.Style, bi *odf.Element) {
 		return
 	}
 	st.BackgroundImage = pictureURL(href)
+	if v, ok := odf.Percent(bi.A(odf.NSDraw, "opacity")); ok && v < 1 {
+		b.warnOpaquePicture()
+	}
 	switch bi.A(odf.NSStyle, "repeat") {
 	case "no-repeat":
 		st.BackgroundRepeat = [2]css.Repeat{css.RepeatNoRepeat, css.RepeatNoRepeat}
@@ -740,6 +750,12 @@ func (b *builder) backgroundImage(st *css.Style, bi *odf.Element) {
 		}
 		st.BackgroundPosition = [2]css.Dimension{{Kind: css.Percent, Value: at[0]}, {Kind: css.Percent, Value: at[1]}}
 	}
+}
+
+// warnOpaquePicture reports a background picture whose transparency is not
+// drawn.
+func (b *builder) warnOpaquePicture() {
+	b.warn("background-opacity", warn.ContentUnsupported, warn.Approximated, "a transparent background picture is drawn opaque")
 }
 
 // textWidth returns the advance of s set in st's font, 0 without fonts.

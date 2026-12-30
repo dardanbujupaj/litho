@@ -777,7 +777,13 @@ func (b *builder) fillImage(st *css.Style, p odf.Props) {
 	}
 	href := el.A(odf.NSXLink, "href")
 	if href == "" {
+		if el.Child(odf.NSOffice, "binary-data") != nil {
+			b.warn("background-binary", warn.ContentUnsupported, warn.Omitted, "an inline background picture is not drawn")
+		}
 		return
+	}
+	if alpha, graded := b.fillAlpha(p); alpha < 1 || graded {
+		b.warnOpaquePicture()
 	}
 	st.BackgroundImage = pictureURL(href)
 	size := func(name string) css.Dimension {
