@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"log/slog"
 	"unicode/utf16"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
@@ -174,9 +173,7 @@ func (w *scanWalk) scanContainer(ctx context.Context, objNum int, data []byte, d
 		return
 	}
 	if depth >= maxNestedScanDepth {
-		w.doc.Logger.Debug("token scan: container nested past the scan bound",
-			slog.Int("object", objNum), slog.String("kind", kind), slog.Int("depth", depth))
-		w.unreadable[objNum] = true
+		w.unread(objNum, fmt.Errorf("%w: a %s nested in %d others", ErrNestedContainerUnread, kind, depth))
 		return
 	}
 	var err error
@@ -189,9 +186,7 @@ func (w *scanWalk) scanContainer(ctx context.Context, objNum int, data []byte, d
 		err = w.scanGzip(ctx, objNum, data, depth)
 	}
 	if err != nil {
-		w.doc.Logger.Debug("token scan: container could not be read",
-			slog.Int("object", objNum), slog.String("kind", kind), slog.Any("err", err))
-		w.unreadable[objNum] = true
+		w.unread(objNum, err)
 	}
 }
 
@@ -233,7 +228,8 @@ func (w *scanWalk) scanNestedPDF(ctx context.Context, objNum int, data []byte, d
 		w.hits[TokenHit{ObjectNum: objNum, Token: hit.Token, Where: "stream"}] = true
 	}
 	if len(result.Unreadable) > 0 {
-		return fmt.Errorf("%w: %d object(s) of the embedded PDF unread", ErrNestedContainerUnread, len(result.Unreadable))
+		return fmt.Errorf("%w: %d object(s) of the embedded PDF unread, the first %d: %w",
+			ErrNestedContainerUnread, len(result.Unreadable), result.Unreadable[0], result.Reason)
 	}
 	return nil
 }

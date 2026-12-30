@@ -898,7 +898,7 @@ func (w *Writer) redact(ctx context.Context, regions []models.RedactRegion, o re
 		// error would then write a half-sanitized document, so the Writer is
 		// restored here and the report carries the diagnosis instead.
 		restoreTrailer()
-		return report, fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr)
+		return report, limitError(fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr), doc.Limits())
 	}
 
 	// Seed via rewriteOverrides only. Queueing a mutation that replayed the
@@ -1195,7 +1195,7 @@ func (w *Writer) untolerated(
 		others = append(others, kept...)
 		rest = others
 	}
-	return mutations.ScanResult{Hits: rest, Unreadable: scan.Unreadable}, nil
+	return mutations.ScanResult{Hits: rest, Unreadable: scan.Unreadable, Reason: scan.Reason}, nil
 }
 
 // appendNewObjects appends each object number of add that objs does not hold
@@ -1342,7 +1342,7 @@ func (w *Writer) enforceRedactions(ctx context.Context, overrides map[int]ast.Pd
 		}
 	}
 	if sanErr != nil {
-		return nil, fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr)
+		return nil, limitError(fmt.Errorf("%w: %w", ErrRedactionIncomplete, sanErr), doc.Limits())
 	}
 	return alloc.Pending(), nil
 }

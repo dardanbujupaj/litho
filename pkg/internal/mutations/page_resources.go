@@ -300,10 +300,15 @@ func (b *resourceBorrowers) resources(ctx context.Context, res ast.PdfDict, seen
 	return false
 }
 
-// object walks one resource. Nesting past [maxScanDepth] counts as borrowing:
+// maxBorrowDepth bounds how many forms, patterns and fonts deep the walk of
+// [resourceBorrowers] descends. Anti-DoS guard, not spec-mandated: they nest a
+// handful of levels in real files.
+const maxBorrowDepth = 100
+
+// object walks one resource. Nesting past [maxBorrowDepth] counts as borrowing:
 // the page then keeps the dictionary it shares.
 func (b *resourceBorrowers) object(ctx context.Context, obj ast.PdfObject, seen map[ast.PdfIndirectRef]bool, depth int) bool {
-	if depth > maxScanDepth {
+	if depth > maxBorrowDepth {
 		return true
 	}
 	if ref, ok := obj.(ast.PdfIndirectRef); ok {

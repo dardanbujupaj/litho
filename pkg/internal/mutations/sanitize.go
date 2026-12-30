@@ -101,6 +101,10 @@ func SanitizeDocument(
 	// could not decode is one it has not proved clean, and reporting the empty
 	// hit list as success would be the same false negative the scan exists to
 	// prevent.
+	if len(scan.Unreadable) > 0 {
+		return report, fmt.Errorf("%w: %d surviving %s, %d object(s) unread, the first %d: %w",
+			ErrSanitizationIncomplete, len(scan.Hits), hitWord(len(scan.Hits)), len(scan.Unreadable), scan.Unreadable[0], scan.Reason)
+	}
 	if !scan.Clean() {
 		return report, fmt.Errorf("%w: %d surviving %s, %d object(s) unread",
 			ErrSanitizationIncomplete, len(scan.Hits), hitWord(len(scan.Hits)), len(scan.Unreadable))

@@ -407,6 +407,30 @@ func TestLimits_RedactRefusesAFormPastMaxFormDepth(t *testing.T) {
 	}
 }
 
+// TestLimits_RedactNamesTheLimitOfAnUnreadStream pins that a redaction refused
+// because a stream elsewhere in the document is longer than its scan for copies
+// reads says so, with the limit that raises it.
+func TestLimits_RedactNamesTheLimitOfAnUnreadStream(t *testing.T) {
+	t.Parallel()
+	data := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R /Unread 6 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /T 5 0 R >> >> >>",
+		streamObj("", []byte("BT /T 12 Tf 100 100 Td (SECRET) Tj ET")),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		streamObj("", bytes.Repeat([]byte(" "), 100_000)),
+	)
+	regions := []models.RedactRegion{{Page: 1, Rect: [4]float64{50, 50, 250, 250}}}
+	_, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 200_000})).Redact(t.Context(), regions)
+	var limit *LimitError
+	if !errors.Is(err, ErrRedactionIncomplete) || !errors.As(err, &limit) || limit.Field != "MaxStreamBytes" {
+		t.Errorf("Redact() = %v, want ErrRedactionIncomplete naming MaxStreamBytes", err)
+	}
+	if _, err := NewWriter(openLimited(t, data, models.Limits{MaxStreamBytes: 800_000})).Redact(t.Context(), regions); err != nil {
+		t.Errorf("Redact() within a larger limit = %v", err)
+	}
+}
+
 // TestLimits_PageContentTooLargeReachesTheWriter pins that a Writer operation
 // refusing a page past the page content bound says so with
 // [ErrPageContentTooLarge]: [Writer.Redact], alongside

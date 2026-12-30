@@ -76,7 +76,7 @@ func (w *scanWalk) markCharProcs(ctx context.Context, dict ast.PdfDict) {
 		if !isRef || w.contents[ref.ObjectNum] {
 			continue
 		}
-		if obj, ok := w.resolve(ctx, ref); ok {
+		if obj, err := w.resolve(ctx, ref); err == nil {
 			if _, isStream := obj.(ast.PdfStream); isStream {
 				w.markContent(ctx, ref)
 			}
@@ -119,15 +119,15 @@ func (w *scanWalk) markContent(ctx context.Context, ref ast.PdfIndirectRef) ast.
 		w.rescanSkippedImage(ctx, ref.ObjectNum)
 		return nil
 	}
-	obj, ok := w.resolve(ctx, ref)
-	if !ok {
+	obj, err := w.resolve(ctx, ref)
+	if err != nil {
 		return nil
 	}
 	switch v := obj.(type) {
 	case ast.PdfStream:
-		data, ok := w.readStream(ctx, ref.ObjectNum, v, limits.MaxPageContentBytes(w.doc.Limits()))
-		if !ok {
-			w.unreadable[ref.ObjectNum] = true
+		data, err := w.readStream(ctx, ref.ObjectNum, v, limits.MaxPageContentBytes(w.doc.Limits()))
+		if err != nil {
+			w.unread(ref.ObjectNum, err)
 			return nil
 		}
 		w.scanContentStrings(ctx, ref.ObjectNum, data)
@@ -190,7 +190,7 @@ func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []by
 	}
 	for _, op := range ops {
 		for _, operand := range op.Operands {
-			w.scanOperand(objNum, operand, 0)
+			w.scanOperand(objNum, operand)
 		}
 		if op.Operator != "TJ" || len(op.Operands) == 0 {
 			continue
@@ -208,22 +208,18 @@ func (w *scanWalk) scanContentStrings(ctx context.Context, objNum int, data []by
 }
 
 // scanOperand compares the strings one content stream operand holds.
-func (w *scanWalk) scanOperand(objNum int, operand ast.PdfObject, depth int) {
-	if depth > maxScanDepth {
-		w.unreadable[objNum] = true
-		return
-	}
+func (w *scanWalk) scanOperand(objNum int, operand ast.PdfObject) {
 	switch v := operand.(type) {
 	case ast.PdfString:
 		w.matchText(objNum, string(v))
 		w.matchText(objNum, document.DecodePdfString(v))
 	case ast.PdfArray:
 		for _, item := range v {
-			w.scanOperand(objNum, item, depth+1)
+			w.scanOperand(objNum, item)
 		}
 	case ast.PdfDict:
 		for _, item := range v {
-			w.scanOperand(objNum, item, depth+1)
+			w.scanOperand(objNum, item)
 		}
 	}
 }
