@@ -611,10 +611,7 @@ func (r *reader) dxfElementStyle(e *ooxml.Element) *sheet.Style {
 				code = r.format(fid)
 			}
 		}
-		if len(code) > maxFormatCode {
-			code = code[:maxFormatCode]
-		}
-		st.Format = code
+		st.Format = r.formatCode(code)
 	}
 	return st
 }

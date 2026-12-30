@@ -147,14 +147,8 @@ func (w *sheetReader) row(row int) *sheet.Row {
 // setEmptyText gives the cell at row and col the text s when it holds no
 // value, adding the cell and the row when the sheet lacks them.
 func (w *sheetReader) setEmptyText(row, col int, s string) {
-	rw := w.row(row)
-	for i := range rw.Cells {
-		if rw.Cells[i].Column == col {
-			if rw.Cells[i].Value.Kind == sheet.Empty {
-				rw.Cells[i].Value = sheet.Value{Kind: sheet.Text, Text: s}
-			}
-			return
-		}
+	c := w.cellRef(row, col)
+	if c.Value.Kind == sheet.Empty {
+		c.Value = sheet.Value{Kind: sheet.Text, Text: s}
 	}
-	rw.Cells = dedupCells(append(rw.Cells, sheet.Cell{Column: col, Value: sheet.Value{Kind: sheet.Text, Text: s}}))
 }

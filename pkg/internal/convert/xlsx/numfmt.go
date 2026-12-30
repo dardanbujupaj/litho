@@ -1,9 +1,11 @@
 package xlsx
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/numfmt"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -150,4 +152,14 @@ func isDateFormat(code string) bool {
 		months = 0
 	}
 	return false
+}
+
+// formatCode returns the number format code a workbook states, General with
+// a warning for one past [maxFormatCode].
+func (r *reader) formatCode(code string) string {
+	if len(code) <= maxFormatCode {
+		return code
+	}
+	r.warn(warn.ValueFormatUnsupported, warn.Approximated, fmt.Sprintf("a number format of more than %d bytes shows its values as General", maxFormatCode))
+	return "General"
 }

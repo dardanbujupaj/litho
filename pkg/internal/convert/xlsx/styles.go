@@ -190,11 +190,7 @@ func (r *reader) readStyles(main string) error {
 			continue
 		}
 		if id, ok := ooxml.Int(attr(c, "numFmtId")); ok {
-			code := attr(c, "formatCode")
-			if len(code) > maxFormatCode {
-				code = code[:maxFormatCode]
-			}
-			s.numFmts[id] = code
+			s.numFmts[id] = r.formatCode(attr(c, "formatCode"))
 		}
 	}
 	fonts := root.Child(nsMain, "fonts")
