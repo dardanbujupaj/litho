@@ -153,10 +153,7 @@ func (r *reader) fillChoice(fc *fillCtx, k *ooxml.Element) (slides.Fill, bool) {
 	case "blipFill":
 		ref := ooxml.ParsePicture(&ooxml.Element{Space: ooxml.NSPic, Local: "pic", Children: []*ooxml.Element{k}})
 		blip := k.Child(ooxml.NSA, "blip")
-		pic := blipEffects(r.ctx, &r.recolored, ooxml.BlipColors(r.ctx, &r.recolored, r.pictureOf(fc.part, ref), blip, fc.heldColor), blip, fc.colorChoice)
-		if msg := r.recolored.Cut(); msg != "" {
-			r.warn(warn.LimitReached, warn.Approximated, msg)
-		}
+		pic := r.blipPicture(fc, ref, blip)
 		if pic == nil {
 			return slides.Fill{}, true
 		}
