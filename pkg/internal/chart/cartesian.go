@@ -1051,7 +1051,13 @@ func (rd *renderer) fitScale(d *dim) {
 		}
 	}
 	if d.officeScale {
-		if b := rd.measure(d.tickText(ticks[0]), d.style(), 0); b != nil {
+		// A unit longer than the axis may leave no tick on it: the label of
+		// its start is as high.
+		first := d.sc.min
+		if len(ticks) > 0 {
+			first = ticks[0]
+		}
+		if b := rd.measure(d.tickText(first), d.style(), 0); b != nil {
 			lineH := faceLineHeight(b.lines[0], b.style.Size)
 			switch {
 			case d.vertical:
