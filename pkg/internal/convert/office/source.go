@@ -81,7 +81,7 @@ func ReadSource(ctx context.Context, src io.Reader, o SourceOptions) (_ *Source,
 	if o.Hold > 0 {
 		hold = min(o.Hold, maxBytes)
 	}
-	in := io.LimitReader(src, maxBytes+1)
+	in := io.LimitReader(ctxReader{ctx: ctx, r: src}, maxBytes+1)
 	// One growing buffer, as [ReadAll] reads: a copy through a second
 	// buffer would allocate the source twice.
 	head, err := io.ReadAll(&chargingReader{r: io.LimitReader(in, hold+1), s: s})
@@ -106,7 +106,7 @@ func ReadSource(ctx context.Context, src io.Reader, o SourceOptions) (_ *Source,
 	}
 	s.mem.Release(s.charged)
 	s.charged = 0
-	m, err := io.Copy(f, ctxReader{ctx: ctx, r: in})
+	m, err := io.Copy(f, in)
 	if err != nil {
 		if errors.Is(err, errSourceRead) {
 			return nil, readError(err)
@@ -158,7 +158,7 @@ func (c *chargingReader) Read(p []byte) (int, error) {
 // ctxReader reads r until ctx ends, marking r's errors with
 // [errSourceRead].
 type ctxReader struct {
-	ctx context.Context //nolint:containedctx // lives for one ReadSource call
+	ctx context.Context //nolint:containedctx // lives for one ReadSource or ReadAll call
 	r   io.Reader
 }
 
@@ -167,7 +167,8 @@ func (c ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	n, err := c.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
+	// io.EOF alone ends the data: a failed read may wrap it.
+	if err != nil && err != io.EOF {
 		return n, fmt.Errorf("%w: %w", errSourceRead, err)
 	}
 	return n, err

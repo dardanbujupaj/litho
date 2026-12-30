@@ -2,7 +2,6 @@ package office
 
 import (
 	"context"
-	"fmt"
 	"io"
 
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -24,9 +23,9 @@ func ReadAll(ctx context.Context, src io.Reader, maxBytes int64) ([]byte, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(src, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(ctxReader{ctx: ctx, r: src}, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("reading the source: %w", err)
+		return nil, readError(err)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, limits.SourceTooLong(maxBytes)

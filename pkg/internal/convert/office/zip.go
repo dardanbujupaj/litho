@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -114,10 +113,11 @@ func Hold(ctx context.Context, mem *limits.Budget, r io.Reader, what string, sto
 		}
 		k, err := r.Read(data[len(data):cap(data)])
 		data = data[:len(data)+k]
-		if errors.Is(err, io.EOF) && int64(len(data)) <= n {
+		// io.EOF alone ends the data: a failed read may wrap it.
+		if err == io.EOF && int64(len(data)) <= n {
 			return data, held, nil
 		}
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil && err != io.EOF {
 			return nil, held, err
 		}
 		if len(data) == cap(data) {
