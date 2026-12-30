@@ -153,9 +153,6 @@ type extSchemaGrammarWalk struct {
 func (w *extSchemaGrammarWalk) startElement(t xml.StartElement, startOff, endOff int) bool {
 	w.stack = append(w.stack, t.Name)
 	depth := len(w.stack)
-	if depth > maxXMPDepth {
-		return false
-	}
 	switch {
 	case w.schemasDepth == 0:
 		if t.Name.Space == pdfaExtensionNS && t.Name.Local == "schemas" {

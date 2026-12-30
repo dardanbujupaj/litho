@@ -121,32 +121,31 @@ func TestFindXMPProperty_MalformedReturnsNotFound(t *testing.T) {
 	}
 }
 
-func TestFindXMPProperty_DepthBound(t *testing.T) {
-	// Build an XMP packet whose rdf:Description contains a deeply
-	// nested element tree. The splicer must bail out rather than
-	// walking all the way down.
+func TestFindXMPProperty_AfterDeepNesting(t *testing.T) {
+	// The property stands after an element tree nested deeper than any
+	// writer's: it is found all the same.
 	var b strings.Builder
 	b.WriteString(`<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
   <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
     <rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">
 `)
-	const depth = maxXMPDepth + 50
+	const depth = 5000
 	for range depth {
 		b.WriteString("<x:n>")
 	}
 	for range depth {
 		b.WriteString("</x:n>")
 	}
-	b.WriteString(`
+	b.WriteString(`<pdfaid:conformance>B</pdfaid:conformance>
     </rdf:Description>
   </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>`)
 
 	loc := findXMPProperty([]byte(b.String()), pdfaidNS, "conformance")
-	if loc.Form != xmpPropertyNotFound {
-		t.Errorf("expected not-found (depth exceeded), got %v", loc)
+	if loc.Form == xmpPropertyNotFound {
+		t.Error("the property after the deep nesting was not found")
 	}
 }
 
