@@ -41,6 +41,9 @@ type reader struct {
 	// annotate reads the pages' comments as their annotations write them
 	// (office.Options Comments).
 	annotate bool
+	// notesPages reads the shapes of the pages' notes beside their text
+	// ([slides.Slide.NotesShapes]), which print on the notes pages alone.
+	notesPages bool
 	// formFields makes the pages' form controls fields (office.Options
 	// FormFields): pageForms indexes the forms of the page being read,
 	// pageFields gathers its controls, fields counts the fields.
@@ -525,7 +528,7 @@ func (r *reader) slide(pg *odf.Element, n int) *slides.Slide {
 	}
 	s.Title = r.title(pg, pc)
 	if notes := pg.Child(odf.NSPresentation, "notes"); notes != nil {
-		s.Notes, s.NotesFill, s.NotesLine = r.notes(notes, pc)
+		r.notes(s, notes, pc)
 		s.HasNotes = hasElements(notes)
 	}
 	return s
@@ -614,44 +617,55 @@ func (r *reader) title(pg *odf.Element, pc *pageCtx) string {
 	return ""
 }
 
-// notes reads a page's presentation:notes (ODF 1.3, Part 3, 16.19): the
-// paragraphs of its notes placeholder (presentation:class notes), else
+// notes reads into s a page's presentation:notes (ODF 1.3, Part 3, 16.19):
+// the paragraphs of its notes placeholder (presentation:class notes), else
 // of the text frames it holds, which a converted document writes without
-// a class, with the fill and line of the notes placeholder's style.
+// a class, with the fill and line of the notes placeholder's style, and, when
+// notes pages print, its other shapes of no class.
 //
 // # Corpus evidence
 //
 //   - litho/odp: notes-pages' notes frames, of no style in a document of
 //     no styles, print on a filled and outlined box in white, the
 //     default graphic style's fill, line and text colour.
-func (r *reader) notes(notes *odf.Element, pc *pageCtx) ([]slides.Paragraph, slides.Fill, slides.Line) {
-	nc := *pc
-	var out, other []slides.Paragraph
-	var fill slides.Fill
-	var line slides.Line
+func (r *reader) notes(s *slides.Slide, notes *odf.Element, pc *pageCtx) {
+	var text []slides.Paragraph
+	var others []*odf.Element
+	textFrame := func(el *odf.Element) bool {
+		return el.Is(odf.NSDraw, "frame") && el.Child(odf.NSDraw, "text-box") != nil
+	}
 	for _, el := range notes.Children {
-		if !el.Is(odf.NSDraw, "frame") || el.A(odf.NSPresentation, "placeholder") == "true" {
+		class := el.A(odf.NSPresentation, "class")
+		if el.IsText() || el.A(odf.NSPresentation, "placeholder") == "true" {
 			continue
 		}
-		box := el.Child(odf.NSDraw, "text-box")
-		if box == nil {
+		if r.annotate && (el.Is(odf.NSOffice, "annotation") || el.Is(odf.NSOfficeOOO, "annotation")) {
+			r.warn("comments", warn.ContentUnsupported, warn.Omitted, "comments of a notes page are not written")
 			continue
 		}
-		ss := r.shapeStyle(el, &nc)
-		body := r.textBody(box, ss, &nc)
-		if el.A(odf.NSPresentation, "class") == "notes" {
-			if out == nil {
-				fill, line = r.fill(ss.graphic, "solid"), r.line(ss.graphic)
-			}
-			out = append(out, body.Paragraphs...)
-		} else {
-			other = append(other, body.Paragraphs...)
+		if class == "" {
+			others = append(others, el)
 		}
+		if !textFrame(el) {
+			continue
+		}
+		ss := r.shapeStyle(el, pc)
+		body := r.textBody(el.Child(odf.NSDraw, "text-box"), ss, pc)
+		if class != "notes" {
+			text = append(text, body.Paragraphs...)
+			continue
+		}
+		if s.Notes == nil {
+			s.NotesFill, s.NotesLine = r.fill(ss.graphic, "solid"), r.line(ss.graphic)
+		}
+		s.Notes = append(s.Notes, body.Paragraphs...)
 	}
-	if len(out) == 0 {
-		out = other
+	if len(s.Notes) == 0 {
+		s.Notes, others = text, slices.DeleteFunc(others, textFrame)
 	}
-	return out, fill, line
+	if r.notesPages {
+		s.NotesShapes = r.shapeList(others, pc, 0)
+	}
 }
 
 // metadata reads meta.xml's office:meta (ODF 1.3, Part 3, 4): the title,
