@@ -104,11 +104,8 @@ func (rd *renderer) connectors(g *Group, x, y *dim) {
 // of g from its category's centre along x, as [renderer.bars] places the
 // one column of a single-series group.
 func (rd *renderer) columnEdges(g *Group, x *dim) (float64, float64) {
-	gap := math.Max(0, math.Min(g.GapWidth, 500)) / 100
-	catW := x.length() / float64(max(x.n, 1))
-	if !x.between && x.n > 1 {
-		catW = x.length() / float64(x.n-1)
-	}
+	gap := math.Max(0, math.Min(g.GapWidth, maxGapWidth)) / 100
+	catW := x.slotWidth()
 	w := catW / (1 + gap)
 	sign := 1.0
 	if x.ax != nil && x.ax.Reverse {

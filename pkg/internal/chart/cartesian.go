@@ -311,6 +311,18 @@ func (d *dim) atHighEnd() bool {
 	return d.other.ax != nil && d.other.ax.Reverse && d.other.category
 }
 
+// slotWidth returns the length of the slot a category takes along d, a
+// category axis: a day, a month or a year on a date axis.
+func (d *dim) slotWidth() float64 {
+	if d.time == nil {
+		return d.slotOn(d.length())
+	}
+	if n := d.time.slots; !d.between && n > 1 {
+		return d.length() / float64(n-1)
+	}
+	return d.length() / float64(d.time.slots)
+}
+
 // tickPositions returns the fractions along d of its major ticks.
 func (d *dim) tickPositions() []float64 {
 	var out []float64

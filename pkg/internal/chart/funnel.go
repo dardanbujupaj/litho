@@ -64,7 +64,7 @@ func (rd *renderer) funnel(g *Group, x, y *dim) []func() {
 	plot := y.inner
 	cx := plot.X + float64(plot.Width/2)
 	catW := x.length() / float64(max(x.n, 1))
-	h := catW / (1 + math.Max(0, math.Min(g.GapWidth, 500))/100)
+	h := catW / (1 + math.Max(0, math.Min(g.GapWidth, maxGapWidth))/100)
 	var labels []func()
 	for j := 0; j < sv.n && j < x.n; j++ {
 		if rd.ctx.Err() != nil {

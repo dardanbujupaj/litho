@@ -196,7 +196,7 @@ func (rd *renderer) boxes(g *Group, x, y *dim) []func() {
 	if k == 0 {
 		return nil
 	}
-	gap := math.Max(0, math.Min(g.GapWidth, 500)) / 100
+	gap := math.Max(0, math.Min(g.GapWidth, maxGapWidth)) / 100
 	catW := x.length() / float64(max(x.n, 1))
 	w := catW / float64((1+gap)*(float64(k)+float64(float64(k-1)*boxGapShare)))
 	for i, s := range g.Series {

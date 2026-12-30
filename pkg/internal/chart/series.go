@@ -255,21 +255,12 @@ func (rd *renderer) bars(g *Group, x, y *dim) []func() {
 	if k == 0 {
 		return nil
 	}
-	gap := math.Max(0, math.Min(g.GapWidth, 500)) / 100
+	gap := math.Max(0, math.Min(g.GapWidth, maxGapWidth)) / 100
 	ov := math.Max(-1, math.Min(g.Overlap, 100)/100)
 	if g.Grouping != Clustered {
 		ov = 1
 	}
-	catW := x.length() / float64(max(x.n, 1))
-	if !x.between && x.n > 1 {
-		catW = x.length() / float64(x.n-1)
-	}
-	if x.time != nil {
-		catW = x.length() / float64(x.time.slots)
-		if !x.between && x.time.slots > 1 {
-			catW = x.length() / float64(x.time.slots-1)
-		}
-	}
+	catW := x.slotWidth()
 	barW := catW / (float64(k) - float64(float64(k-1)*ov) + gap)
 	step := barW * (1 - ov)
 	total := barW + float64(float64(k-1)*step)

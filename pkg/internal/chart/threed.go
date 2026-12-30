@@ -341,7 +341,7 @@ func (p *projection) layout(rd *renderer, g0 *Group, x *dim, inner typeset.Rect)
 	} else if g0.Kind == Bar && g0.Grouping == Clustered {
 		k = max(len(g0.Series), 1)
 	}
-	gap := math.Max(0, math.Min(g0.GapWidth, 500)) / 100
+	gap := math.Max(0, math.Min(g0.GapWidth, maxGapWidth)) / 100
 	ov := math.Max(-1, math.Min(g0.Overlap, 100)/100)
 	if k == 1 {
 		ov = 0
@@ -350,7 +350,7 @@ func (p *projection) layout(rd *renderer, g0 *Group, x *dim, inner typeset.Rect)
 	if !x.between && x.n > 1 {
 		units = float64(x.n - 1)
 	}
-	gd := math.Max(0, math.Min(g0.GapDepth, 500)) / 100
+	gd := math.Max(0, math.Min(g0.GapDepth, maxGapWidth)) / 100
 	dp := rd.c.View3D.depthPercent() / 100
 	// The depth per point of the category axis's length.
 	ratio := float64(rows) * dp * (1 + gd) / (units * (float64(k) - float64(float64(k-1)*ov) + gap))
@@ -894,15 +894,12 @@ func (rd *renderer) bars3D(p *projection, g *Group, x, y *dim) ([]solid, []func(
 	if k == 0 {
 		return nil, nil
 	}
-	gap := math.Max(0, math.Min(g.GapWidth, 500)) / 100
+	gap := math.Max(0, math.Min(g.GapWidth, maxGapWidth)) / 100
 	ov := math.Max(-1, math.Min(g.Overlap, 100)/100)
 	if k == 1 {
 		ov = 1
 	}
-	catW := x.length() / float64(max(x.n, 1))
-	if !x.between && x.n > 1 {
-		catW = x.length() / float64(x.n-1)
-	}
+	catW := x.slotWidth()
 	barW := catW / (float64(k) - float64(float64(k-1)*ov) + gap)
 	step := barW * (1 - ov)
 	total := barW + float64(float64(k-1)*step)
