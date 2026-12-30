@@ -38,7 +38,7 @@ type face struct {
 }
 
 // faces holds the Microsoft faces Office prints: their metrics read from
-// the programs the prints embed, in units of 2048, which the stand-ins
+// the programs the prints embed, most in units of 2048, which the stand-ins
 // record otherwise. Carlito records Calibri's win metrics as its hhea
 // ones, the line a face takes in litho, but a real Calibri records others
 // there, and its underline 103 and 194 units, where Calibri records 232
