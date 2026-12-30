@@ -243,3 +243,41 @@ func TestScrubStructTree_TooDeep(t *testing.T) {
 		t.Errorf("the removed content under %d levels was not found: %v", document.MaxTreeDepth, scrub.err)
 	}
 }
+
+// TestPruneArticleBeads_AnyLength covers ISO 32000-1, 12.4.3, whose bead ring
+// has no bound: a bead on a removed page leaves the ring however many beads
+// come before it.
+func TestPruneArticleBeads_AnyLength(t *testing.T) {
+	atAnyDepth(t, func(ctx context.Context) {
+		doc := deepDoc(t, nil, "<< /P 3 0 R /N %d 0 R >>",
+			fmt.Sprintf("<< /P %d 0 R /N 4 0 R >>", deepNodes+5), "<< /Type /Page >>")
+		ring, _ := (&beadRings{}).read(ctx, doc, ast.PdfIndirectRef{ObjectNum: 4})
+		if len(ring) != deepNodes+1 {
+			t.Errorf("the ring holds %d beads, want %d", len(ring), deepNodes+1)
+		}
+	})
+}
+
+// TestDocumentElement_LongRoleMap covers ISO 32000-1, 14.7.3, which follows a
+// role map until it leads to a standard type, with no bound on its steps: only
+// one that leads back to itself maps to nothing.
+func TestDocumentElement_LongRoleMap(t *testing.T) {
+	t.Parallel()
+
+	doc, alloc := newMutationDoc(t, rawPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+	}))
+	roles := ast.PdfDict{"Loop": ast.PdfName("Back"), "Back": ast.PdfName("Loop")}
+	for i := range 1000 {
+		roles[ast.PdfName(fmt.Sprintf("R%d", i))] = ast.PdfName(fmt.Sprintf("R%d", i+1))
+	}
+	roles["R1000"] = ast.PdfName("Document")
+	root := ast.PdfDict{"RoleMap": roles}
+	for role, want := range map[string]bool{"R0": true, "Loop": false} {
+		if got := isDocumentElement(context.Background(), alloc, doc, root, ast.PdfDict{"S": ast.PdfName(role)}, make(map[structType]bool)); got != want {
+			t.Errorf("isDocumentElement of an element mapped from %s = %v, want %v", role, got, want)
+		}
+	}
+}

@@ -9,23 +9,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
-// maxBeadsPerThread caps the walk around one article's bead ring. Anti-DoS
-// guard, not spec-mandated: the ring is circular by construction (ISO 32000-1,
-// 12.4.3), so a crafted /N that never returns to the first bead must not spin
-// forever. The walk also tracks visited beads, so this only bounds ring length.
-//
-// A ring longer than this is handled as if it ended there. A bead is one
-// rectangle of an article on one page, so a hundred thousand beads is more
-// than three orders of magnitude past the longest real article. The thread
-// reader in package semantics walks the same ring with its visited set alone,
-// which the object count already bounds.
-//
-// # Corpus evidence
-//
-//   - All corpora: 36 files carry 417 threads, and the longest ring holds 68
-//     beads (govdocs thread_400_400594.pdf).
-const maxBeadsPerThread = 100000
-
 // pruneArticleBeads unlinks the article beads that sit on pages the operation
 // removed, keeping each thread a valid ring.
 //
@@ -57,10 +40,11 @@ func pruneArticleBeads(
 		return
 	}
 
+	rings := &beadRings{ringOf: make(map[int]*beadRing)}
 	keptThreads := make(ast.PdfArray, 0, len(threads))
 	changed := false
 	for _, threadObj := range threads {
-		if spliceThreadBeads(ctx, alloc, doc, threadObj, removed) {
+		if rings.splice(ctx, alloc, doc, threadObj, removed) {
 			changed = true
 			continue
 		}
@@ -89,9 +73,24 @@ func pruneArticleBeads(
 	alloc.AllocAt(catalogRef.ObjectNum, newCatalog)
 }
 
-// spliceThreadBeads rebuilds one thread's ring from the beads whose pages
-// survived, reporting whether the thread itself must be dropped.
-func spliceThreadBeads(
+// beadRing is the ring of the beads of one article: the first of them that
+// stays, zero when none does, and the beads that go.
+type beadRing struct {
+	first ast.PdfIndirectRef
+	gone  map[int]bool
+}
+
+// beadRings holds the rings [pruneArticleBeads] spliced, by the object number of
+// each bead. A bead belongs to one article (ISO 32000-1, 12.4.3), so one a
+// damaged file names from a second article stays in the ring that held it
+// first: every thread of a file could otherwise read the same beads again.
+type beadRings struct {
+	ringOf map[int]*beadRing
+}
+
+// splice rebuilds one thread's ring from the beads whose pages survived,
+// reporting whether the thread itself must be dropped.
+func (r *beadRings) splice(
 	ctx context.Context,
 	alloc *writer.ObjAllocator,
 	doc *document.Document,
@@ -103,22 +102,38 @@ func spliceThreadBeads(
 		return false
 	}
 
-	ring := readBeadRing(ctx, doc, thread["F"])
-	survivors := make([]ast.PdfIndirectRef, 0, len(ring))
-	for _, bead := range ring {
+	beads, joined := r.read(ctx, doc, thread["F"])
+	ring := &beadRing{gone: make(map[int]bool)}
+	survivors := make([]ast.PdfIndirectRef, 0, len(beads))
+	for _, bead := range beads {
+		r.ringOf[bead.ObjectNum] = ring
 		dict, resolveErr := document.ResolveDict(ctx, doc, bead)
 		if resolveErr != nil || dict == nil {
+			ring.gone[bead.ObjectNum] = true
 			continue
 		}
 		if pageRef, isRef := dict["P"].(ast.PdfIndirectRef); isRef && removed[pageRef.ObjectNum] {
+			ring.gone[bead.ObjectNum] = true
 			continue
 		}
 		survivors = append(survivors, bead)
 	}
-	if len(survivors) == len(ring) {
+	first, isRef := thread["F"].(ast.PdfIndirectRef)
+	switch {
+	case len(survivors) > 0:
+		ring.first = survivors[0]
+	case joined != nil:
+		// Its beads all belong to a ring read before, or went.
+		ring.first = joined.first
+		if isRef && r.ringOf[first.ObjectNum] == joined && !joined.gone[first.ObjectNum] {
+			return false
+		}
+	}
+	// A bead that leads into another ring can lead to one that left it.
+	if len(ring.gone) == 0 && (joined == nil || len(joined.gone) == 0) {
 		return false
 	}
-	if len(survivors) == 0 {
+	if ring.first.ObjectNum == 0 {
 		return true
 	}
 
@@ -137,31 +152,33 @@ func spliceThreadBeads(
 	if ref, isRef := threadObj.(ast.PdfIndirectRef); isRef {
 		newThread := make(ast.PdfDict, len(thread))
 		maps.Copy(newThread, thread)
-		newThread["F"] = survivors[0]
+		newThread["F"] = ring.first
 		alloc.AllocAt(ref.ObjectNum, newThread)
 	}
 	return false
 }
 
-// readBeadRing walks a thread's beads from its first one, following /N until it
-// comes back round.
-func readBeadRing(ctx context.Context, doc *document.Document, first ast.PdfObject) []ast.PdfIndirectRef {
-	var ring []ast.PdfIndirectRef
+// read walks a thread's beads from its first one, following /N until it comes
+// back round or leads into a ring read before, which joined is then.
+func (r *beadRings) read(ctx context.Context, doc *document.Document, first ast.PdfObject) (beads []ast.PdfIndirectRef, joined *beadRing) {
 	visited := make(map[int]bool)
 	current := first
-	for range maxBeadsPerThread {
+	for ctx.Err() == nil {
 		ref, isRef := current.(ast.PdfIndirectRef)
 		if !isRef || visited[ref.ObjectNum] {
-			return ring
+			break
+		}
+		if ring := r.ringOf[ref.ObjectNum]; ring != nil {
+			return beads, ring
 		}
 		visited[ref.ObjectNum] = true
-		ring = append(ring, ref)
+		beads = append(beads, ref)
 
 		dict, err := document.ResolveDict(ctx, doc, current)
 		if err != nil || dict == nil {
-			return ring
+			break
 		}
 		current = dict["N"]
 	}
-	return ring
+	return beads, nil
 }

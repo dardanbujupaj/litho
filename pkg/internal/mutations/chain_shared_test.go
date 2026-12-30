@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
 // TestSharedChains_ReadOnce pins that a chain [deepNodes] objects long costs
@@ -50,6 +51,31 @@ func TestSharedChains_ReadOnce(t *testing.T) {
 			}, "/Next to "+end.last)
 		})
 	}
+	atAnyDepth(t, func(ctx context.Context) {
+		roles, kids := ast.PdfDict{}, ast.PdfArray{}
+		for i := range deepNodes {
+			roles[ast.PdfName(fmt.Sprintf("R%d", i))] = ast.PdfName(fmt.Sprintf("R%d", i+1))
+			kids = append(kids, ast.PdfDict{"S": ast.PdfName("R0")})
+		}
+		doc := deepDoc(t, nil, "%d")
+		if found := rootDocument(ctx, nil, doc, ast.PdfDict{"RoleMap": roles, "K": kids}); found.ObjectNum != 0 {
+			t.Errorf("rootDocument = %v, want none", found)
+		}
+	})
+	atAnyDepth(t, func(ctx context.Context) {
+		// Every article names the one ring, whose last bead is on page 3.
+		doc := deepDoc(t, nil, "<< /P 1 0 R /N %d 0 R >>", "<< /P 3 0 R /N 4 0 R >>")
+		threads := ast.PdfArray{}
+		for range deepNodes {
+			threads = append(threads, ast.PdfDict{"F": first})
+		}
+		alloc := writer.NewObjAllocator(doc.HighestObjectNumber(ctx))
+		pruneArticleBeads(ctx, alloc, doc, ast.PdfDict{"Threads": threads}, map[int]bool{3: true})
+		last, _ := alloc.Pending()[3+deepNodes].(ast.PdfDict)
+		if last["N"] != first {
+			t.Errorf("the last bead kept leads to %v, want %v", last["N"], first)
+		}
+	})
 }
 
 // TestCarriedActions_SharedParts pins the answer for actions that share a part
@@ -79,6 +105,46 @@ func TestCarriedActions_SharedParts(t *testing.T) {
 			if got != want[num] {
 				t.Errorf("order %v: an action leading to object %d carried = %v, want %v", order, num, got, want[num])
 			}
+		}
+	}
+}
+
+// TestPruneArticleBeads_SharedRing pins what a second article keeps when its
+// beads lead into the ring of the first: no bead left names the removed page,
+// or a bead that does.
+func TestPruneArticleBeads_SharedRing(t *testing.T) {
+	t.Parallel()
+
+	ref := func(num int) ast.PdfIndirectRef { return ast.PdfIndirectRef{ObjectNum: num} }
+	doc, alloc := newMutationDoc(t, rawPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+		"<< /P 4 0 R /N 6 0 R /V 7 0 R >>", // 5 to 7: a ring, 6 on the removed page
+		"<< /P 3 0 R /N 7 0 R /V 5 0 R >>",
+		"<< /P 4 0 R /N 5 0 R /V 6 0 R >>",
+		"<< /P 4 0 R /N 6 0 R >>", // 8 leads into it
+		"<< /F 5 0 R >>",
+		"<< /F 7 0 R >>",
+		"<< /F 6 0 R >>",
+		"<< /F 8 0 R >>",
+	}))
+	pruneArticleBeads(context.Background(), alloc, doc,
+		ast.PdfDict{"Threads": ast.PdfArray{ref(9), ref(10), ref(11), ref(12)}}, map[int]bool{3: true})
+	first := func(num int) ast.PdfObject {
+		if thread, ok := alloc.Pending()[num].(ast.PdfDict); ok {
+			return thread["F"]
+		}
+		return nil // As the file holds it.
+	}
+	if first(10) != nil || first(11) != ref(5) || first(12) != ref(8) {
+		t.Errorf("the articles open on %v, %v and %v", first(10), first(11), first(12))
+	}
+	for num, next := range map[int]int{5: 7, 7: 5, 8: 8} {
+		bead, _ := alloc.Pending()[num].(ast.PdfDict)
+		if bead["N"] != ref(next) {
+			t.Errorf("bead %d leads to %v, want %v", num, bead["N"], ref(next))
 		}
 	}
 }
