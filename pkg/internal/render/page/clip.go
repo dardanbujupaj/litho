@@ -81,6 +81,10 @@ func axisRect(p geom.Path) (geom.Rect, bool) {
 	for len(ops) > 0 && ops[len(ops)-1] == geom.Close {
 		ops = ops[:len(ops)-1]
 	}
+	if len(p.Pts) != len(ops) {
+		// A curve has more points, and an h midway none.
+		return geom.Rect{}, false
+	}
 	if len(ops) == 5 && ops[4] == geom.LineTo {
 		// A fifth point back on the first closes the same rectangle.
 		if !near(p.Pts[4], p.Pts[0]) {
