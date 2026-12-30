@@ -7,14 +7,13 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
-// maxBoxTaps caps the footprint, in samples per axis, the box filter
-// averages exactly. Not spec-mandated: it bounds the work of drawing a huge
-// image into a few pixels, which a file controls, to (maxBoxTaps+1)² reads per
-// pixel, since a footprint of up to maxBoxTaps samples overlaps at most
-// maxBoxTaps+1 of them. Up to 8:1 every sample is weighed by the share of the
-// footprint it covers; a larger reduction reads maxBoxTaps evenly spaced
-// samples, which keeps its residual aliasing below what one 8-bit level shows
-// on photographic content.
+// maxBoxTaps is the footprint, in samples per axis, past which an image is
+// first averaged into boxes of whole samples ([boxSide]), the grid its pixels
+// then filter. It bounds the work of a pixel, whose footprint of up to
+// maxBoxTaps samples overlaps at most maxBoxTaps+1 of them, to (maxBoxTaps+1)²
+// reads whatever image a file draws into it. Up to 8:1 every sample is weighed
+// by the share of the footprint it covers; past that each box is, and it is an
+// eighth to a quarter of the footprint wide.
 const maxBoxTaps = 8
 
 // footprintSlack is how far past a whole number of samples a pixel's
@@ -39,17 +38,36 @@ type axisTaps struct {
 }
 
 // grid is a sample grid laid over the unit square: size samples per axis and
-// the extent, in samples, one device pixel's footprint covers on each axis.
+// the extent, in samples, one device pixel's footprint covers on each axis. A
+// sample is a box of kx × ky samples of the image. The unit square is sx × sy
+// samples, less than w × h where the last box is not full.
 type grid struct {
 	w, h        int
+	kx, ky      int
+	sx, sy      float64
 	ex, ey      float64
 	interpolate bool
 }
 
-// newGrid lays a w × h grid over the unit square whose device-to-unit
-// Jacobian has extents eux and euy (unit-square units per device pixel).
+// newGrid lays the grid of an image of w × h samples over the unit square whose
+// device-to-unit Jacobian has extents eux and euy (unit-square units per device
+// pixel).
 func newGrid(w, h int, eux, euy float64, interpolate bool) grid {
-	return grid{w: w, h: h, ex: eux * float64(w), ey: euy * float64(h), interpolate: interpolate}
+	g := grid{interpolate: interpolate}
+	g.w, g.kx, g.sx, g.ex = boxes(w, eux)
+	g.h, g.ky, g.sy, g.ey = boxes(h, euy)
+	return g
+}
+
+// boxes returns how many boxes an axis of size samples makes, the samples of
+// each ([boxSide]), and the axis and a device pixel's footprint in boxes.
+func boxes(size int, extent float64) (n, k int, scale, footprint float64) {
+	scale, footprint = float64(size), extent*float64(size)
+	if k = boxSide(footprint, size); k == 1 {
+		return size, 1, scale, min(footprint, maxBoxTaps)
+	}
+	// A footprint past the whole axis takes in all of it.
+	return (size-1)/k + 1, k, scale / float64(k), min(footprint/float64(k), maxBoxTaps)
 }
 
 // minTabledPixels is how many device pixels an upright drawing covers before
@@ -143,12 +161,12 @@ func (g *grid) taps(u, v float64, xt, yt *axisTaps) {
 
 // column fills xt with the taps along the width at u.
 func (g *grid) column(u float64, xt *axisTaps) {
-	axis(u*float64(g.w), g.ex, g.w, g.interpolate, xt)
+	axis(u*g.sx, g.ex, g.w, g.interpolate, xt)
 }
 
 // row fills yt with the taps along the height at v.
 func (g *grid) row(v float64, yt *axisTaps) {
-	axis((1-v)*float64(g.h), g.ey, g.h, g.interpolate, yt)
+	axis((1-v)*g.sy, g.ey, g.h, g.interpolate, yt)
 }
 
 // axis fills out with the taps at sample coordinate s for a footprint of
@@ -156,7 +174,7 @@ func (g *grid) row(v float64, yt *axisTaps) {
 // for the choice of filter.
 func axis(s, extent float64, size int, interpolate bool, out *axisTaps) {
 	switch {
-	case extent > 1+footprintSlack && extent <= maxBoxTaps:
+	case extent > 1+footprintSlack:
 		// A box filter weighs each sample by the length of the footprint it
 		// covers: a footprint of 10/9 sample lies mostly over one sample and
 		// takes a ninth of the next, rather than half of each.
@@ -169,15 +187,6 @@ func axis(s, extent float64, size int, interpolate bool, out *axisTaps) {
 			}
 			out.t[n] = tap{i: clampIndex(i, size), w: float32(cover / extent)}
 			n++
-		}
-		out.n = n
-	case extent > maxBoxTaps:
-		n := maxBoxTaps
-		w := 1 / float32(n)
-		step := extent / float64(n)
-		start := s - float64(extent/2) + float64(step/2)
-		for k := range n {
-			out.t[k] = tap{i: clampIndex(math.Floor(start+float64(float64(k)*step)), size), w: w}
 		}
 		out.n = n
 	case interpolate:

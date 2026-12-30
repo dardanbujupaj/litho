@@ -238,6 +238,21 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 	for k, plane := range j.separate {
 		sep[k] = newGrid(plane.Width, plane.Height, eux, euy, plane.Interpolate)
 	}
+	covers := image.Rect(x0, y0, x1, y1).Add(p.Origin)
+	if img.boxed() {
+		if err := j.reduce(ctx, &img, img.reach(inv, covers)); err != nil {
+			return err
+		}
+	}
+	for k, plane := range j.separate {
+		if g := &sep[k]; g.boxed() {
+			own := job{w: plane.Width, h: plane.Height, folded: []*Alpha{plane}}
+			if err := own.reduce(ctx, g, g.reach(inv, covers)); err != nil {
+				return err
+			}
+			j.separate[k] = own.folded[0]
+		}
+	}
 	// An upright matrix, which almost every image has, turns neither axis into
 	// the other: the taps along the width are then the same at every row, and
 	// those along the height at every column.

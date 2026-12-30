@@ -160,6 +160,65 @@ func TestDrawDownscaleThirds(t *testing.T) {
 	wantPixel(t, c, 1, 0, [4]int{180, 180, 180, 255})
 }
 
+// TestDrawReducesEverySample draws an image far larger than the pixels it
+// covers, all of it white but one line or one column, and checks that the line
+// weighs what it covers wherever it lies, in the colour, a mask of the image's
+// size, one of its own and a stencil, upright and turned.
+func TestDrawReducesEverySample(t *testing.T) {
+	ctx := context.Background()
+	const side = 96
+	for _, tc := range []struct {
+		name string
+		m    geom.Matrix
+		w, h int
+		want int // the grey level of a line's share of the pixel it lies in
+	}{
+		{"upright", upright(0, 0, 4, 4), 4, 4, 244},
+		{"turned", geom.Matrix{0, 4, -4, 0, 4, 0}, 4, 4, 244},
+		{"one pixel", upright(0, 0, 1, 1), 1, 1, 252},
+	} {
+		for line := range side {
+			img, stencil := image.NewGray(image.Rect(0, 0, side, side)), &Alpha{Width: side, Height: side, A: make([]uint8, side*side)}
+			rgb := image.NewRGBA(image.Rect(0, 0, side, side))
+			for i := range img.Pix {
+				if i%side != line {
+					img.Pix[i], stencil.A[i] = 255, 255
+					copy(rgb.Pix[4*i:], []uint8{255, 255, 255, 255})
+				}
+			}
+			white := image.NewGray(image.Rect(0, 0, side/2, side))
+			for i := range white.Pix {
+				white.Pix[i] = 255
+			}
+			for name, draw := range map[string]func(*surface.Canvas) error{
+				"grey":    func(c *surface.Canvas) error { return Draw(ctx, c, img, Masks{}, with(opaque, tc.m)) },
+				"color":   func(c *surface.Canvas) error { return Draw(ctx, c, rgb, Masks{}, with(opaque, tc.m)) },
+				"mask":    func(c *surface.Canvas) error { return Draw(ctx, c, rgb, Masks{Mask: stencil}, with(opaque, tc.m)) },
+				"smask":   func(c *surface.Canvas) error { return Draw(ctx, c, white, Masks{SMask: stencil}, with(opaque, tc.m)) },
+				"stencil": func(c *surface.Canvas) error { return DrawStencil(ctx, c, stencil, 1, 1, 1, with(opaque, tc.m)) },
+			} {
+				c := newCanvas(t, tc.w, tc.h)
+				if err := draw(c); err != nil {
+					t.Fatal(err)
+				}
+				least := 255
+				for y := range tc.h {
+					for x := range tc.w {
+						px := pixel(c, x, y)
+						least = min(least, px[0], px[3])
+						if name == "mask" && px[0] != 255 {
+							t.Fatalf("%s, line %d: the masked line bleeds into the color: %v", tc.name, line, px)
+						}
+					}
+				}
+				if least < tc.want-1 || least > tc.want+1 {
+					t.Errorf("%s, %s, line %d: the darkest pixel is %d, want %d", tc.name, name, line, least, tc.want)
+				}
+			}
+		}
+	}
+}
+
 func TestDrawDownscaleAreaWeights(t *testing.T) {
 	// Ten samples across nine pixels: each pixel's footprint is 10/9 of a
 	// sample, so it lies mostly over one sample and slightly over the next.
