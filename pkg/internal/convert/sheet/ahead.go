@@ -95,7 +95,7 @@ type pageAhead struct {
 	opts     office.Options
 	links    *sheetLinker
 	untagged bool
-	ctx      context.Context //nolint:containedctx // the conversion's, for the budgets of the pages.
+	ctx      context.Context //nolint:containedctx // the conversion's, for the budgets of the pages: the pool does not outlive the call.
 	pages    []*pagePlan
 	slots    []*aheadPage
 	next     atomic.Int64

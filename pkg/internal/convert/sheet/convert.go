@@ -39,6 +39,8 @@ const (
 
 // builder holds what one conversion shares.
 type builder struct {
+	// ctx is the conversion's, or that of one page built ahead: a builder
+	// does not outlive the conversion.
 	ctx   context.Context
 	doc   *Document
 	fonts *text.Fonts
@@ -123,32 +125,36 @@ func (b *builder) warn(code warn.Code, effect warn.Effect, msg string) {
 // when ctx ends first, typeset.ErrInvalidOptions for options out of range
 // or a nil fonts or doc, text.ErrNoFonts for an index without faces, and
 // limits.ErrTooManyPages past the page cap, blank pages aside under
-// Excel's rules. The output depends on doc, fonts' index and opts alone.
+// Excel's rules unless the limits are strict. The output depends on doc,
+// fonts' index and opts alone.
 //
 // # Pages
 //
 // The sheets [Printed] selects print, in book order: every sheet that is
 // not hidden without a selection. A sheet that does not print still feeds
-// the formulas, charts and pivot tables of the sheets that do; a link to
-// it is dropped, and the page counts of the headers and footers count the
-// pages that print. A sheet prints each of its print areas, else its used
-// range (the cells with a value, a fill or a border, and its drawings),
-// cut into pages as Calc cuts it. Hidden rows and
+// the formulas, charts and pivot tables of the sheets that do. A link to
+// it leads to the first page under Calc's rules, and is dropped under
+// Excel's (Document.ExcelRules). The page counts of the headers and
+// footers count the pages that print. A sheet prints each of its print
+// areas, else its used range (the cells with a value, a fill or a border,
+// and its drawings), cut into pages as Calc cuts it. Hidden rows and
 // columns take no room. Columns fill a page's width less its margins at
 // the print scale, rows its height, the repeated rows and columns taking
 // their room from every page after the first; manual breaks start a page
 // unless the sheet fits that direction to pages. A fit to pages finds the
 // largest whole percent up to 100 at which the sheet fits, by Calc's
 // bisection. Under Calc's rules a page of rows and columns that hold no
-// value and no drawing is not printed; under Excel's every page up to the
-// last that holds something prints, the blank ones too
+// value, no border and no drawing is not printed, unless text or a merged
+// cell runs into it from the page on its left; under Excel's every page up
+// to the last that holds something prints, the blank ones too
 // ([sheetPlan.lastPrinted]). When those pages of the book pass MaxPages,
 // the pages that hold nothing are left out ([sheetPlan.contentPages]),
 // with one warning saying how many: the page limit refuses a book for the
-// pages that hold something alone. Pages number down then over, or over
-// then down, from the sheet's first page number or on from the previous
-// sheet, and the page count fields count the pages printed, as Calc
-// numbers the pages it prints when it leaves empty ones out.
+// pages that hold something alone. Strict limits refuse the book instead.
+// Pages number down then over, or over then down, from the sheet's first
+// page number or on from the previous sheet, and the page count fields
+// count the pages printed, as Calc numbers the pages it prints when it
+// leaves empty ones out.
 //
 // # Cells
 //
@@ -166,19 +172,18 @@ func (b *builder) warn(code warn.Code, effect warn.Effect, msg string) {
 //
 // # Pivot tables
 //
-// A sheet's pivot tables are rebuilt from their source cells before the
-// sheet is cut into pages, as Calc rebuilds them when it loads a
-// workbook: the area the file saved the output in is emptied, and the
-// output written in its place with Calc's captions ("Total Result",
-// "(empty)", the field names), its frames and its DataPilot cell styles.
+// Under Calc's rules a sheet's pivot tables are rebuilt from their source
+// cells before the sheet is cut into pages, as Calc rebuilds them when it
+// loads a workbook: the area the file saved the output in is emptied, and
+// the output written in its place with Calc's captions ("Total Result",
+// "(empty)", the field names), its frames and its DataPilot cell styles. A
+// table litho cannot rebuild prints as the file saved it, with a warning.
+// Under Excel's rules every pivot table's cells stay as saved.
 //
 // # Not supported
 //
 // The conditional formatting rules whose formula is not computed are
-// left out with a warning; right-to-left sheets are laid out left to
-// right with a warning; text rotated by other than a quarter turn starts
-// in the cell's corner, an approximation, with a warning; the accounting
-// underlines draw as plain ones.
+// left out with a warning; the accounting underlines draw as plain ones.
 func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.Options) (*typeset.Document, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err

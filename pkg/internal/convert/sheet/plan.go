@@ -302,9 +302,9 @@ func (sp *sheetPlan) fixedZoom() float64 {
 // bands at the room a page leaves, the repeated rows and columns taking
 // theirs from every band after them, manual breaks unless the sheet fits
 // that direction to pages, and the bands of rows without content left out.
-// It returns the column bands and, per row band kept, which column bands
-// hold content. Under Excel's rules it keeps every band and returns no
-// such flags. ctx's error, checked every [rowsPerCheck] rows or columns,
+// It returns the column bands, the row bands kept and, per row band, which
+// column bands hold nothing. Under Excel's rules it keeps every band and
+// returns no such flags. ctx's error, checked every [rowsPerCheck] rows or columns,
 // stops it.
 func (sp *sheetPlan) layoutPages(ctx context.Context, a Range, zoom int) ([]band, []band, [][]bool, error) {
 	g := sp.g
