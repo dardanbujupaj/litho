@@ -751,7 +751,9 @@ func (b *builder) textWidth(s string, st *css.Style) float64 {
 	p, _, err := b.fonts.Unrecorded().Shape(b.ctx, []text.ParagraphRun{{Text: s, Style: ts}}, text.ParagraphOptions{})
 	if err != nil || p.Len() == 0 {
 		// A label that does not shape is measured as nothing: the layout
-		// shapes it again and reports what fails.
+		// shapes it again and reports what fails. An error that ends the
+		// conversion is recorded here.
+		b.stop(err)
 		return 0
 	}
 	return p.Line(0, p.Len(), false).Width
