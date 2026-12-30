@@ -506,7 +506,9 @@ func (r *reader) fontProps(e *ooxml.Element, f *sheet.Font) {
 //   - litho/xlsx: fonts prints its record named Cambria in the major
 //     scheme of a theme whose major font is Calibri in Calibri.
 func (r *reader) schemeFace(scheme string) string {
-	if r.theme == nil {
+	if r.standIn || r.theme == nil {
+		// The record's name is the face its scheme had in the theme the
+		// workbook lacks.
 		return ""
 	}
 	switch scheme {

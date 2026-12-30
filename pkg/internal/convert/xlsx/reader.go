@@ -69,6 +69,9 @@ type reader struct {
 	// recolored remembers the pictures their blips recoloured.
 	recolored ooxml.BlipMemo
 	theme     *ooxml.Theme
+	// standIn reports that theme is Office's, in the place of one the
+	// workbook lacks.
+	standIn bool
 	// styles is the stylesheet, strings the shared string table.
 	styles  *styleSheet
 	strings []richText
@@ -209,13 +212,8 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 	if r.recalculation == models.RecalculateAsNeeded && recalculatesOnLoad(root) {
 		r.recalculation = models.RecalculateAlways
 	}
-	if name := pkg.RelatedPart(ctx, main, ooxml.RelTheme); name != "" {
-		if t, err := pkg.ParseXML(ctx, name, understood); err == nil {
-			r.theme = ooxml.ParseTheme(t)
-			r.systemColors = systemColors(t)
-		} else if !isMalformed(err) {
-			return nil, nil, err
-		}
+	if err := r.readTheme(main); err != nil {
+		return nil, nil, err
 	}
 	if err := r.readStyles(main); err != nil {
 		return nil, nil, err
@@ -247,6 +245,29 @@ func read(ctx context.Context, pkg *ooxml.Package, fonts *text.Fonts, opts offic
 		return nil, nil, r.err
 	}
 	return doc, r.warnings, nil
+}
+
+// readTheme reads the theme of the workbook part main (ECMA-376 Part 1,
+// 14.2.7). A workbook without one takes Office's (20.1.6.10 leaves a missing
+// theme to the application), and so does one whose theme does not parse.
+func (r *reader) readTheme(main string) error {
+	r.theme, r.standIn = ooxml.OfficeTheme(), true
+	const officeTheme = "the colors, fonts and effects of the Office theme stand in"
+	name := r.related(main, ooxml.RelTheme, "the theme part", warn.Approximated, officeTheme)
+	if name == "" {
+		return nil
+	}
+	root, err := r.pkg.ParseXML(r.ctx, name, understood)
+	if err != nil {
+		if isMalformed(err) {
+			r.warn(warn.PartMalformed, warn.Approximated, "the theme part does not parse; "+officeTheme)
+			return nil
+		}
+		return err
+	}
+	r.theme, r.standIn = ooxml.ParseTheme(root), false
+	r.systemColors = systemColors(root)
+	return nil
 }
 
 // application returns the application docProps/app.xml names, "" for
