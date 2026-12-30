@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -239,14 +240,16 @@ func (w *sheetReader) control(kind controlKind, sp, cd *ooxml.Element) *control 
 	c.center = strings.EqualFold(child("TextHAlign"), "center")
 	c.horiz = cd.Child(nsExcelVML, "Horiz") != nil
 	if kind == ctrlScroll {
+		// A minimum or a value that does not parse reads as 0.
 		lo, _ := strconv.ParseFloat(child("Min"), 64)
 		hi, err := strconv.ParseFloat(child("Max"), 64)
 		if err != nil {
 			hi = 100
 		}
 		v, _ := strconv.ParseFloat(child("Val"), 64)
-		if hi > lo {
-			c.pos = max(0, min(1, (v-lo)/(hi-lo)))
+		// A range or a value that is no finite number gives no place.
+		if at := (v - lo) / (hi - lo); hi > lo && !math.IsNaN(at) {
+			c.pos = max(0, min(1, at))
 		}
 	}
 	if kind == ctrlDrop {

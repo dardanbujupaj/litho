@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
@@ -96,5 +98,24 @@ func TestControls_ItemOfAnotherSheet(t *testing.T) {
 	_, warnings = readBytes(t, zipFiles(t, controlFiles(strings.Replace(vml, "Lists!", "", 1))))
 	if len(warnings) != 0 {
 		t.Errorf("warnings %v for a list of the sheet, want none", warnings)
+	}
+}
+
+// TestControl_ScrollPlace checks where the thumb of a scroll bar stands, at
+// the start for a range or a value that is no finite number.
+func TestControl_ScrollPlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		lo, hi, v string
+		want      float64
+	}{{"0", "10", "5", 0.5}, {"0", "10", "50", 1}, {"-Inf", "Inf", "5", 0}, {"0", "10", "NaN", 0}} {
+		cd, err := ooxml.Parse(t.Context(), []byte(`<x:ClientData xmlns:x="`+nsExcelVML+`"><x:Min>`+tc.lo+`</x:Min><x:Max>`+tc.hi+`</x:Max><x:Val>`+tc.v+`</x:Val></x:ClientData>`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := &sheetReader{r: &reader{ctx: t.Context()}, sh: &sheet.Sheet{}}
+		if c := w.control(ctrlScroll, &ooxml.Element{}, cd); c.pos != tc.want {
+			t.Errorf("%s to %s at %s: %v, want %v", tc.lo, tc.hi, tc.v, c.pos, tc.want)
+		}
 	}
 }
