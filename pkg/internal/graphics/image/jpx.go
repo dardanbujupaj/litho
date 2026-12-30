@@ -105,7 +105,7 @@ func jpxColorSpace(ctx context.Context, doc *document.Document, stream ast.PdfSt
 	for _, c := range img.Colours {
 		switch {
 		case c.ICC != nil:
-			if t := embeddedTransform(doc, c.ICC, n, intent); t != nil {
+			if t := embeddedTransform(ctx, doc, c.ICC, n, intent); t != nil {
 				return jpxColour{space: space, transform: t}, nil
 			}
 		case c.Enumerated == jpx.ColourSRGB && n == 3,

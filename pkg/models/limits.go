@@ -64,7 +64,7 @@ type Limits struct {
 	// bound fails with [github.com/gotenberg/litho/pkg/pdf.ErrStreamTooLarge]
 	// as well. Default 256 MiB, at most 4 GiB.
 	//
-	// Seven further bounds move with it. The content of one page, summed across
+	// Eight further bounds move with it. The content of one page, summed across
 	// the streams of its /Contents array, may take a quarter of it, 64 MiB by
 	// default: text extraction, validation, remediation, auto-tagging and
 	// redaction refuse a page with more, as they refuse a damaged one, and a
@@ -83,7 +83,10 @@ type Limits struct {
 	// whole of it, and the decoded font programs and the colour transforms
 	// built from ICC profiles it keeps cached a quarter each, 64 MiB by
 	// default: when one would take more, its cache is emptied and refilled,
-	// which costs re-decoding, never a wrong answer. The text one listing of
+	// which costs re-decoding, never a wrong answer. One ICC profile may take a
+	// sixteenth of it and never less than 16 MiB, 16 MiB by default: a call
+	// that draws a page or decodes an image it colours fails past it with
+	// [github.com/gotenberg/litho/pkg/pdf.ErrStreamTooLarge]. The text one listing of
 	// the interactive form makes, its fields' names, values, calculate
 	// scripts, options and states, may take a sixteenth of it, 16 MiB by
 	// default:

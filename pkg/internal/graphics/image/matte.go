@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // unpreblend undoes the preblending of an image whose soft mask carries a
@@ -59,6 +60,7 @@ func unpreblend(ctx context.Context, doc *document.Document, name ast.PdfName, d
 	smask.Dict = matteMaskDimensions(ctx, doc, smask.Dict, img.Bounds())
 	alphaImg, err := DecodeMask(ctx, doc, name+" soft mask", smask)
 	if err != nil {
+		limits.Refused(ctx, err)
 		doc.Logger.Debug("decoding the soft mask to undo a matte", slog.String("image", string(name)), slog.Any("err", err))
 		return img
 	}

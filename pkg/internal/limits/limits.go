@@ -460,6 +460,15 @@ func ScaleImageCap(l models.Limits, base int64) int64 {
 	return max(base*pixels/DefaultMaxImagePixels, 1)
 }
 
+// ScaleStreamCap returns base, a cap on what a reader makes of one stream under
+// the default stream budget, scaled by MaxStreamBytes over
+// [DefaultMaxStreamBytes] and never below base: MaxStreamBytes itself bounds
+// the stream under a lowered budget. The product stays within int64 for any base
+// up to 2^30, under [MaxStreamBytesCeiling].
+func ScaleStreamCap(l models.Limits, base int64) int64 {
+	return max(base*WithDefaults(l).MaxStreamBytes/DefaultMaxStreamBytes, base)
+}
+
 // pageContentShare divides the stream budget into the page content bound:
 // [MaxPageContentBytes] is MaxStreamBytes over it. That function says why
 // a page gets a quarter.

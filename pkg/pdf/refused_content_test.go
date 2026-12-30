@@ -566,3 +566,78 @@ func TestAutoTagKeepsARefusedFormOutOfTheArtifacts(t *testing.T) {
 		t.Errorf("ExtractText of the output = %q, %v; want the text of the page and of its form", text, err)
 	}
 }
+
+// TestAProfilePastItsLimitFailsThePage pins that no page is drawn, and no image
+// decoded, in the device space of a colour profile a limit refuses, whether the
+// profile is that of a colour, of an image, or of the output intent the device
+// colours are read through. A profile the file damages falls back as before.
+func TestAProfilePastItsLimitFailsThePage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const capped = 16<<20 + 1 // a byte past the bound of a profile under the default limits
+	for name, c := range map[string]struct {
+		catalog, resources, content string
+		size                        int
+		low, raised                 int64
+		image                       bool
+	}{
+		"colour": {
+			resources: "/ColorSpace << /C [/ICCBased 5 0 R] >>", content: "/C cs 1 0 0 scn 0 0 100 100 re f",
+			size: 2 * refusedStreamBytes, low: refusedStreamBytes, raised: 8 * refusedStreamBytes,
+		},
+		"image":         {content: "100 0 0 100 0 0 cm /Im Do", size: 2 * refusedStreamBytes, low: refusedStreamBytes, raised: 8 * refusedStreamBytes, image: true},
+		"image, capped": {content: "100 0 0 100 0 0 cm /Im Do", size: capped, raised: 512 << 20, image: true},
+		"output intent": {
+			catalog: "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 5 0 R >>]", content: "1 0 0 0 k 0 0 100 100 re f",
+			size: 2 * refusedStreamBytes, low: refusedStreamBytes, raised: 8 * refusedStreamBytes,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pdf := func(profile []byte) []byte {
+				return limitsPDF(
+					"<< /Type /Catalog /Pages 2 0 R "+c.catalog+" >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im 6 0 R >> "+c.resources+" >> >>",
+					streamObj("", []byte(c.content)),
+					streamObj("/N 3 /Filter /FlateDecode", profile),
+					streamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/ICCBased 5 0 R]", []byte("abc")),
+				)
+			}
+			calls := map[string]func(r *Reader) error{
+				"RenderPage": func(r *Reader) error {
+					return r.RenderPage(ctx, 1, func(image.Image) error { return nil }, WithRenderDPI(36))
+				},
+				"ConvertColors": func(r *Reader) error {
+					w := NewWriter(r)
+					defer w.Close()
+					_, err := w.ConvertColors(ctx, CMYKColorTarget(), WithReplacedOutputIntents())
+					return err
+				},
+			}
+			if c.image {
+				calls["DecodeImage"] = func(r *Reader) error {
+					_, err := r.DecodeImage(ctx, 1, "Im")
+					return err
+				}
+			}
+			sound := pdf(deflated(t, make([]byte, c.size)))
+			low := openLimited(t, sound, models.Limits{MaxStreamBytes: c.low})
+			defer low.Close()
+			raised := openLimited(t, sound, models.Limits{MaxStreamBytes: c.raised})
+			defer raised.Close()
+			damaged := openLimited(t, pdf(bytes.Repeat([]byte{0xff}, 40)), models.Limits{MaxStreamBytes: c.low})
+			defer damaged.Close()
+			for what, call := range calls {
+				checkNamesStreamBytes(t, what, call(low))
+				checkNamesStreamBytes(t, what+" again", call(low))
+				if err := call(raised); err != nil {
+					t.Errorf("%s with the limit raised: %v", what, err)
+				}
+				if err := call(damaged); err != nil {
+					t.Errorf("%s with the profile damaged: %v", what, err)
+				}
+			}
+		})
+	}
+}

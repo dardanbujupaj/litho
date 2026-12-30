@@ -15,6 +15,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/function"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // Anti-DoS bounds on what an image dictionary may make the decoder allocate
@@ -1623,7 +1624,9 @@ func lookupImage(ctx context.Context, doc *document.Document, page *document.Pag
 // opacity as its alpha and its colour straight: the mask is part of the
 // image's own samples, where an /SMask is an image of its own, which the
 // result leaves out. Premultiplied colour is undone (T.800, Table I.16).
-func decodeImageStream(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext) (image.Image, error) {
+func decodeImageStream(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext) (_ image.Image, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	cc.dataMask = paintedDataMask(ctx, doc, name, stream)
 	img, err := decodeImagePixels(ctx, doc, name, stream, cc)
 	if err != nil {
@@ -1646,7 +1649,8 @@ func decodeImagePixels(ctx context.Context, doc *document.Document, name ast.Pdf
 // conversion and fills native with the samples of a DeviceGray, DeviceRGB or
 // DeviceCMYK reading, or with the tints of a space that paints nothing,
 // /Decode applied, or reports errNotNative when the samples do not come out
-// that way.
+// that way. What a limit refuses of the image, its colour profile or its
+// colour table among them, fails the decoding ([limits.Whole]).
 //
 // # Corpus evidence
 //
@@ -1669,7 +1673,9 @@ func decodeImagePixels(ctx context.Context, doc *document.Document, name ast.Pdf
 //   - govdocs/pdf: painting the rows short data holds, with the filters keeping
 //     what a truncated stream holds, took the pages PDF.js paints images on
 //     that litho failed to decode from 375 to 3.
-func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext, native *NativeSamples) (image.Image, error) {
+func decodeImageInto(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream, cc colorContext, native *NativeSamples) (_ image.Image, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	// A default colour space in the painting resources stands in for a device
 	// space, and an /Alternate for an ICCBased space whose profile litho
 	// cannot use, from here on, for every reading of the colour space below.

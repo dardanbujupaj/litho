@@ -14,12 +14,16 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
-// maxICCProfileBytes bounds the decoded bytes of an ICC profile stream. It is
+// maxICCProfileBytes bounds the decoded bytes of an ICC profile stream under
+// the default stream budget, which scales it ([limits.ScaleStreamCap]). It is
 // an anti-DoS guard, not spec-mandated: the densest lookup table in common
 // use, 33 points over four inputs at 16 bits, makes a profile of about 7 MB,
-// so 16 MB leaves room while a crafted stream cannot demand more.
+// so 16 MB leaves room while a crafted stream cannot demand more. A reading of
+// a page or an image fails on a profile past it ([limits.Refused]): the device
+// space it would fall back to shows other colours.
 const maxICCProfileBytes = 16 << 20
 
 // deviceCMYKKey, deviceRGBKey and deviceGrayKey key the colour cache entries
@@ -353,8 +357,9 @@ func profileTransform(ctx context.Context, doc *document.Document, obj ast.PdfOb
 	if err != nil {
 		doc.Logger.Debug("reading ICC profile", slog.Any("err", err))
 	}
-	if cacheable && (t != nil || ctx.Err() == nil) {
-		// A read a cancellation cut short says nothing of the profile.
+	if cacheable && (t != nil || ctx.Err() == nil && limits.Field(err) == "") {
+		// A read a cancellation or a limit cut short says nothing of the
+		// profile.
 		size := 0
 		if t != nil {
 			size = t.Size()
@@ -387,17 +392,28 @@ func readProfile(ctx context.Context, doc *document.Document, obj ast.PdfObject)
 	if err != nil {
 		return nil, fmt.Errorf("opening ICC profile stream: %w", err)
 	}
-	data, err := io.ReadAll(io.LimitReader(rc, maxICCProfileBytes+1))
+	limit := limits.ScaleStreamCap(doc.Limits(), maxICCProfileBytes)
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 	if closeErr := rc.Close(); closeErr != nil {
 		doc.Logger.Debug("closing ICC profile stream", slog.Any("err", closeErr))
 	}
+	if err == nil {
+		err = profileFits(len(data), limit)
+	}
 	if err != nil {
+		limits.Refused(ctx, err)
 		return nil, fmt.Errorf("reading ICC profile stream: %w", err)
 	}
-	if len(data) > maxICCProfileBytes {
-		return nil, fmt.Errorf("ICC profile exceeds the %d-byte safety cap", maxICCProfileBytes)
-	}
 	return icc.Parse(data)
+}
+
+// profileFits returns the error of an ICC profile of n bytes past limit, nil
+// for one within it.
+func profileFits(n int, limit int64) error {
+	if int64(n) > limit {
+		return fmt.Errorf("%w: ICC profile of more than %d bytes", limits.ErrStreamTooLarge, limit)
+	}
+	return nil
 }
 
 // embeddedTransform returns the transform of an ICC profile an image's own
@@ -405,12 +421,13 @@ func readProfile(ctx context.Context, doc *document.Document, obj ast.PdfObject)
 // is none or it cannot be used for components components. It is built per
 // image: the profile has no object to key a cache on, and images that carry
 // one are rare.
-func embeddedTransform(doc *document.Document, profile []byte, components int, intent icc.Intent) *icc.Transform {
+func embeddedTransform(ctx context.Context, doc *document.Document, profile []byte, components int, intent icc.Intent) *icc.Transform {
 	if profile == nil {
 		return nil
 	}
-	if len(profile) > maxICCProfileBytes {
-		doc.Logger.Debug("ignoring an embedded ICC profile past the safety cap", slog.Int("bytes", len(profile)))
+	if err := profileFits(len(profile), limits.ScaleStreamCap(doc.Limits(), maxICCProfileBytes)); err != nil {
+		limits.Refused(ctx, err)
+		doc.Logger.Debug("ignoring an embedded ICC profile", slog.Any("err", err))
 		return nil
 	}
 	p, err := icc.Parse(profile)
@@ -521,17 +538,21 @@ func outputIntentTransform(ctx context.Context, doc *document.Document, key, com
 		return t
 	}
 	var t *icc.Transform
-	if catalog, err := document.ResolveCatalog(ctx, doc); err != nil {
+	var refused error
+	reading, end := limits.Whole(ctx)
+	if catalog, err := document.ResolveCatalog(reading, doc); err != nil {
 		doc.Logger.Debug("resolving catalog for output intents", slog.Any("err", err))
 	} else {
-		t = outputIntentsProfile(ctx, doc, catalog.Dict["OutputIntents"], components, intent)
+		t = outputIntentsProfile(reading, doc, catalog.Dict["OutputIntents"], components, intent)
 	}
+	end(&refused)
+	limits.Refused(ctx, refused)
 	if t == nil {
 		t = fallback()
 	}
-	// After a cancellation the fallback may stand in for a profile the
-	// document has, so it is not kept.
-	if ctx.Err() == nil {
+	// After a cancellation or a refusal the fallback may stand in for a
+	// profile the document has, so it is not kept.
+	if ctx.Err() == nil && refused == nil {
 		// Stored with no size of its own. A profile's transform is counted
 		// under its profile's object where the cache takes it, and litho
 		// shares the built-in one. The one built from the caller's profile, at

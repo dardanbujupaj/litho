@@ -33,6 +33,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
 	"github.com/gotenberg/litho/pkg/internal/heuristics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/schematron"
 	"github.com/gotenberg/litho/pkg/internal/semantics"
 	"github.com/gotenberg/litho/pkg/internal/semantics/structure"
@@ -2321,7 +2322,7 @@ func imageDecodeError(name string, err error) error {
 		return fmt.Errorf("image %q: %w", name, err)
 	case errors.Is(err, pdfimage.ErrImageNotFound):
 		return fmt.Errorf("image %q: %w", name, ErrImageNotFound)
-	case errors.Is(err, ErrImageTooLarge) || errors.Is(err, ErrStreamTooLarge) || errors.Is(err, ErrDamagedStream) || errors.Is(err, ErrInternalPanic):
+	case limits.Field(err) != "" || errors.Is(err, ErrDamagedStream) || errors.Is(err, ErrInternalPanic):
 		// A budget the caller can raise ([models.Limits]), or
 		// [WithStrictStreams], refused the image, or a decoding worker
 		// panicked, and its sentinel is public, so the cause is wrapped

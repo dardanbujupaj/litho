@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 )
 
 // Report counts what [Content] converted and lists what it left.
@@ -116,7 +117,9 @@ type Skip struct {
 //     issue18973.pdf: a stream two pages' /Contents arrays share, /Resources
 //     naming a missing object or no dictionary, and a /Contents element
 //     naming a missing object, which each left a page unconverted.
-func Content(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, pages []*document.Page, target Target, opts Options) (*Report, error) {
+func Content(ctx context.Context, doc *document.Document, alloc *writer.ObjAllocator, pages []*document.Page, target Target, opts Options) (_ *Report, err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	s, err := NewSession(doc, alloc, target, opts)
 	if err != nil {
 		return nil, err
@@ -155,8 +158,12 @@ func NewSession(doc *document.Document, alloc *writer.ObjAllocator, target Targe
 // Pages converts the content of pages, as [Content] describes, then rewrites
 // the graphics state dictionaries overprinting needs rewritten
 // ([OverprintReport]). It is called once per session, with every page: a
-// dictionary is rewritten only when no painting of pages needs it as it was.
-func (s *Session) Pages(ctx context.Context, pages []*document.Page) error {
+// dictionary is rewritten only when no painting of pages needs it as it was. It
+// fails on what a limit refuses to read ([limits.Whole]), a colour profile
+// among it, rather than convert colours it would mistake.
+func (s *Session) Pages(ctx context.Context, pages []*document.Page) (err error) {
+	ctx, end := limits.Whole(ctx)
+	defer end(&err)
 	for i, page := range pages {
 		if err := s.s.rewritePage(ctx, page); err != nil {
 			return fmt.Errorf("recolouring page %d: %w", i+1, err)
