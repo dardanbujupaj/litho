@@ -296,6 +296,9 @@ func (r *reader) shapePaint(p odf.Props) *shape.Paint {
 		case "axial":
 			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: e}, {Offset: 0.5, Color: s}, {Offset: 1, Color: e}}
 		default:
+			if g.Style != "radial" {
+				r.warn("gradient-"+g.Style, warn.ContentUnsupported, warn.Approximated, warn.Shown(g.Style)+" gradients are drawn radial")
+			}
 			pt.Radial = true
 			pt.Stops = []typeset.ColorStop{{Offset: 0, Color: e}, {Offset: 1, Color: s}}
 		}

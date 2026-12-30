@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/chart"
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
@@ -54,37 +55,44 @@ func (r *reader) drawing(ts *tableState, el *odf.Element, at *sheet.Anchor, dept
 		case el.Is(odf.NSDraw, "control"):
 			r.control(ts, el, at)
 		case shapeElement(el):
+			r.shadowLeftOut(el)
 			r.shape(ts, el, at)
 		default:
 			r.warn("shapes", warn.ContentUnsupported, warn.Omitted, "drawing shapes of this kind are not drawn")
 		}
 		return
 	}
+	r.shadowLeftOut(el)
 	d := sheet.Drawing{Name: el.A(odf.NSDraw, "name"), Alt: odf.Describe(el), Decorative: r.decorative(el), Unbounded: true}
+	img := el.Child(odf.NSDraw, "image")
+	// read is set for an object of a kind the conversion draws: what it
+	// does not draw of it is warned of.
+	read := false
 	if obj := el.Child(odf.NSDraw, "object"); obj != nil {
 		if pic, alt, ok := r.formula(obj); ok {
+			read = true
 			d.Picture, d.Formula = pic, pic != nil
 			if d.Alt == "" {
 				d.Alt = alt
 			}
 		} else {
-			d.Chart = r.object(obj)
+			d.Chart, read = r.object(obj, img != nil)
 		}
 	}
 	if d.Chart == nil && !d.Formula {
-		img := el.Child(odf.NSDraw, "image")
 		if img == nil {
 			if tb := el.Child(odf.NSDraw, "text-box"); tb != nil {
 				r.textBox(ts, el, tb, at)
-			} else if el.Child(odf.NSDraw, "object") == nil && el.Child(odf.NSDraw, "object-ole") != nil {
-				r.warn("ole-objects", warn.ContentUnsupported, warn.Omitted, "embedded OLE objects are not drawn")
+			} else {
+				r.undrawnFrame(el, read)
 			}
 			return
 		}
+		r.replaced(el, read)
 		// A frame whose picture is not drawn, linked from outside the
 		// package or in a format litho does not read, keeps its place:
 		// Calc prints the pages it covers ([sheet.Drawing.Picture] nil).
-		d.Picture = r.framePicture(el)
+		d.Picture = r.styledPicture(el, r.framePicture(el))
 	}
 	x, _ := odf.Length(el.A(odf.NSSVG, "x"))
 	y, _ := odf.Length(el.A(odf.NSSVG, "y"))
@@ -119,23 +127,24 @@ func (r *reader) drawing(ts *tableState, el *odf.Element, at *sheet.Anchor, dept
 // object returns the chart a draw:object embeds (ODF 1.3, Part 3,
 // 10.4.6): the object directory its xlink:href names whose manifest media
 // type is a chart's, or the inline office:document of a flat document
-// that says it is one; nil for any other object, whose replacement
-// picture, a sibling draw:image, is drawn instead.
-func (r *reader) object(obj *odf.Element) *chart.Chart {
+// that says it is one, nil for one that does not parse; false for any other
+// object. The replacement picture of an object that is not drawn, a sibling
+// draw:image, which replaced says it has, is drawn instead.
+func (r *reader) object(obj *odf.Element, replaced bool) (*chart.Chart, bool) {
 	if inline := obj.Child(odf.NSOffice, "document"); inline != nil {
 		if inline.A(odf.NSOffice, "mimetype") == odf.MimeChart {
-			return r.chartOf("", inline)
+			return r.chartOf("", inline, replaced), true
 		}
-		return nil
+		return nil, false
 	}
 	dir := strings.TrimSuffix(strings.TrimPrefix(obj.A(odf.NSXLink, "href"), "./"), "/")
 	if dir == "" || strings.Contains(dir, "://") {
-		return nil
+		return nil, false
 	}
 	if r.pkg.MediaType(dir+"/") == odf.MimeChart || r.pkg.MediaType(dir) == odf.MimeChart {
-		return r.chartOf(dir, nil)
+		return r.chartOf(dir, nil, replaced), true
 	}
-	return nil
+	return nil, false
 }
 
 // chartOf reads the chart document of a draw:object: the package
@@ -143,7 +152,7 @@ func (r *reader) object(obj *odf.Element) *chart.Chart {
 // nil with a warning when it does not parse. The chart's warnings become
 // the document's, and its series read the sheets' cells through
 // [reader.rangeValues] when the chart holds no data table of its own.
-func (r *reader) chartOf(dir string, inline *odf.Element) *chart.Chart {
+func (r *reader) chartOf(dir string, inline *odf.Element, replaced bool) *chart.Chart {
 	var (
 		c   *chart.Chart
 		err error
@@ -155,6 +164,10 @@ func (r *reader) chartOf(dir string, inline *odf.Element) *chart.Chart {
 	}
 	if err != nil {
 		if r.stop(err) {
+			return nil
+		}
+		if replaced {
+			r.warn("chart-malformed", warn.PartMalformed, warn.Approximated, "a chart does not parse and is drawn as its replacement picture: "+err.Error())
 			return nil
 		}
 		r.warn("chart-malformed", warn.PartMalformed, warn.Omitted, "a chart does not parse and is left out: "+err.Error())
@@ -562,6 +575,9 @@ func (r *reader) decodePicture(img *odf.Element) *layout.Picture {
 	}
 	tooLarge := limits.BudgetFrom(r.ctx).CheckPicture(cfg.Width, cfg.Height)
 	pic := &layout.Picture{Width: float64(cfg.Width) * css.Pt, Height: float64(cfg.Height) * css.Pt}
+	if dx, dy, ok := office.Density(data); ok {
+		pic.Width, pic.Height = float64(cfg.Width)*72/dx, float64(cfg.Height)*72/dy
+	}
 	if limits.Stops(tooLarge) {
 		// Strict limits: the picture is not read reduced.
 		r.stop(fmt.Errorf("%s: %w", odf.PictureLabel(img.A(odf.NSXLink, "href")), tooLarge))
