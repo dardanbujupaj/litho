@@ -12,6 +12,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/function"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
+	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
 // transferLevels is the number of levels a transfer table samples: the 8-bit
@@ -223,9 +224,9 @@ func (r *renderer) transferImage(img image.Image) (image.Image, error) {
 			cr, cg, cb, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
 			tr, tg, tb := t.apply(float32(cr)/0xffff, float32(cg)/0xffff, float32(cb)/0xffff)
 			i := y*out.Stride + 4*x
-			out.Pix[i] = uint8(float32(tr*255) + 0.5)   //nolint:gosec // tr is in [0, 1], so the product fits a byte
-			out.Pix[i+1] = uint8(float32(tg*255) + 0.5) //nolint:gosec // tg is in [0, 1], so the product fits a byte
-			out.Pix[i+2] = uint8(float32(tb*255) + 0.5) //nolint:gosec // tb is in [0, 1], so the product fits a byte
+			out.Pix[i] = surface.Level8(tr)
+			out.Pix[i+1] = surface.Level8(tg)
+			out.Pix[i+2] = surface.Level8(tb)
 			out.Pix[i+3] = 0xff
 		}
 	}

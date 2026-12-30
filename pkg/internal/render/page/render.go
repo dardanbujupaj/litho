@@ -587,15 +587,16 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		return nil, report, err
 	}
 	res := &Result{Group: root, budget: budget}
+	bg := opts.Background
 	if space == nil {
-		res.canvas = root.Canvas()
-		if bg := opts.Background; bg[3] > 0 {
-			underlay(res.canvas, bg)
+		if bg[3] > 0 {
+			root.Underlay(blend.Components{bg[0], bg[1], bg[2]}, bg[3])
 		}
+		res.canvas = root.Canvas()
 		return res, report, nil
 	}
 	res.Space = cs
-	if bg := opts.Background; bg[3] > 0 {
+	if bg[3] > 0 {
 		paper := space.White()
 		if bg[0] < 1 || bg[1] < 1 || bg[2] < 1 {
 			paper = space.FromRGB([3]float32{bg[0], bg[1], bg[2]})
@@ -603,27 +604,6 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 		root.Underlay(paper, bg[3])
 	}
 	return res, report, nil
-}
-
-// underlay composites c over the unpremultiplied colour bg, the medium the
-// page group is composited with (ISO 32000-1, 11.4.7).
-func underlay(c *surface.Canvas, bg [4]float32) {
-	a := min(bg[3], 1)
-	r, g, b := bg[0]*a, bg[1]*a, bg[2]*a
-	for i := 0; i < len(c.Pix); i += 4 {
-		switch keep := 1 - c.Pix[i+3]; {
-		case keep <= 0:
-			continue
-		case keep >= 1:
-			c.Pix[i], c.Pix[i+1], c.Pix[i+2], c.Pix[i+3] = r, g, b, a
-			continue
-		}
-		keep := 1 - c.Pix[i+3]
-		c.Pix[i] += float32(r * keep)
-		c.Pix[i+1] += float32(g * keep)
-		c.Pix[i+2] += float32(b * keep)
-		c.Pix[i+3] += float32(a * keep)
-	}
 }
 
 // fatal reports whether err ends the render: a cancelled or expired ctx, or a

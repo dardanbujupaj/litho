@@ -568,12 +568,8 @@ func composite(v view, cov *raster.Coverage, a float32, src *patternSource, unco
 			if uncoloured {
 				pr, pg, pb = stencil[0]*pa, stencil[1]*pa, stencil[2]*pa
 			}
-			i := 4 * ((dy-v.y)*dst.Width + dx - v.x)
-			keep := 1 - min(1, pa*k)
-			dst.Pix[i] = float32(pr*k) + float32(dst.Pix[i]*keep)
-			dst.Pix[i+1] = float32(pg*k) + float32(dst.Pix[i+1]*keep)
-			dst.Pix[i+2] = float32(pb*k) + float32(dst.Pix[i+2]*keep)
-			dst.Pix[i+3] = float32(pa*k) + float32(dst.Pix[i+3]*keep)
+			at := (*[4]float32)(dst.Pix[4*((dy-v.y)*dst.Width+dx-v.x):]) // fits int: a pixel of dst
+			surface.Over(at, float32(pr*k), float32(pg*k), float32(pb*k), float32(pa*k))
 		}
 	}
 }

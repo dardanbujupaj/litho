@@ -14,9 +14,9 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/function"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
-	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/render/blend"
 	"github.com/gotenberg/litho/pkg/internal/render/colorconv"
+	"github.com/gotenberg/litho/pkg/internal/render/surface"
 )
 
 // fromRGBMemoBits sizes the table a [blendConverter] remembers the colours
@@ -123,7 +123,7 @@ func (c *blendConverter) convert(link *icc.Link, rgb [3]float32, tag uint32) ble
 	// The renderer's rasters hold 8-bit colours at heart, so a colour is
 	// quantised to 8 bits a channel and converted as such, whatever was
 	// converted before; bit 24 keeps the empty slot unmatched.
-	q := [3]uint8{to8(rgb[0]), to8(rgb[1]), to8(rgb[2])}
+	q := [3]uint8{surface.Level8(rgb[0]), surface.Level8(rgb[1]), surface.Level8(rgb[2])}
 	key := tag | uint32(1)<<24 | uint32(q[0])<<16 | uint32(q[1])<<8 | uint32(q[2])
 	if c.keys == nil {
 		c.keys = make([]uint32, 1<<fromRGBMemoBits)
@@ -139,17 +139,6 @@ func (c *blendConverter) convert(link *icc.Link, rgb [3]float32, tag uint32) ble
 	comps := blend.Components{float32(out[0]), float32(out[1]), float32(out[2]), float32(out[3])}
 	c.keys[slot], c.memo[slot] = key, comps
 	return comps
-}
-
-// to8 rounds v, in [0, 1], to an 8-bit level.
-func to8(v float32) uint8 {
-	switch {
-	case !numeric.Positive(float64(v)):
-		return 0
-	case v >= 1:
-		return 255
-	}
-	return uint8(float32(v*255) + 0.5)
 }
 
 // groupSpace returns the blending colour space a transparency group's /CS
@@ -677,8 +666,8 @@ func (r *renderer) nativeImage(s *scope, name ast.PdfName, stream ast.PdfStream,
 	black := image.NewGray(image.Rect(0, 0, width, height))
 	for i := range px {
 		c := comps(i)
-		inks.Pix[4*i], inks.Pix[4*i+1], inks.Pix[4*i+2], inks.Pix[4*i+3] = to8(c[0]), to8(c[1]), to8(c[2]), 0xff
-		black.Pix[i] = to8(c[3])
+		inks.Pix[4*i], inks.Pix[4*i+1], inks.Pix[4*i+2], inks.Pix[4*i+3] = surface.Level8(c[0]), surface.Level8(c[1]), surface.Level8(c[2]), 0xff
+		black.Pix[i] = surface.Level8(c[3])
 	}
 	return []image.Image{inks, black}
 }

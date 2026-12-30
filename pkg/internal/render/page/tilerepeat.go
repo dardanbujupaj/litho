@@ -204,7 +204,8 @@ func (a axis) foldColumns(out, src *surface.Canvas) {
 			continue
 		}
 		for y := range src.Height {
-			over(out.Pix[4*(y*out.Width+to):][:4], src.Pix[4*(y*src.Width+x):][:4]) // fits int: pixels of the two rasters
+			q := (*[4]float32)(src.Pix[4*(y*src.Width+x):])                                   // fits int: a pixel of src
+			surface.Over((*[4]float32)(out.Pix[4*(y*out.Width+to):]), q[0], q[1], q[2], q[3]) // fits int: a pixel of out
 		}
 	}
 }
@@ -223,19 +224,8 @@ func (a axis) foldRows(out, src *surface.Canvas) {
 		row := src.Pix[4*y*src.Width:][:4*src.Width] // fits int: a row of src
 		at := out.Pix[4*to*out.Width:][:4*out.Width] // fits int: a row of out
 		for x := 0; x < len(row); x += 4 {
-			over(at[x:x+4], row[x:x+4])
+			surface.Over((*[4]float32)(at[x:]), row[x], row[x+1], row[x+2], row[x+3])
 		}
-	}
-}
-
-// over composites the pixel src over dst.
-func over(dst, src []float32) {
-	if src[3] <= 0 {
-		return
-	}
-	keep := 1 - min(1, src[3])
-	for c := range 4 {
-		dst[c] = src[c] + float32(dst[c]*keep)
 	}
 }
 

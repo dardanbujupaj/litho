@@ -344,12 +344,8 @@ func (j *job) run(ctx context.Context, dst *surface.Canvas, p Params) error {
 				continue
 			}
 			total = min(total, 1)
-			i := 4 * (y*dst.Width + x0 + col)
-			keep := 1 - total
-			dst.Pix[i] = float32(clamp01(r)*total) + float32(dst.Pix[i]*keep)
-			dst.Pix[i+1] = float32(clamp01(g)*total) + float32(dst.Pix[i+1]*keep)
-			dst.Pix[i+2] = float32(clamp01(b)*total) + float32(dst.Pix[i+2]*keep)
-			dst.Pix[i+3] = total + float32(dst.Pix[i+3]*keep)
+			p := (*[4]float32)(dst.Pix[4*(y*dst.Width+x0+col):]) // fits int: a pixel of dst
+			surface.Over(p, float32(clamp01(r)*total), float32(clamp01(g)*total), float32(clamp01(b)*total), total)
 		}
 	}
 	return nil
