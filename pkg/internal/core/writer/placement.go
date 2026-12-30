@@ -13,6 +13,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -206,7 +207,9 @@ type placementWalk struct {
 	// the walk did not look.
 	xobjectDicts map[ploc]bool
 	done         map[drawKey]bool
-	operators    int
+	// tainted are the resources whose images [placementWalk.taint] marked.
+	tainted   map[ploc]bool
+	operators int
 }
 
 // measurePlacements walks the content of every page, its forms, tiling
@@ -234,6 +237,7 @@ func measurePlacements(ctx context.Context, pending map[int]ast.PdfObject, trail
 		out:          &placements{drawn: make(map[int]*imagePlacement), unmeasured: make(map[int]unmeasuredReason)},
 		xobjectDicts: make(map[ploc]bool),
 		done:         make(map[drawKey]bool),
+		tainted:      make(map[ploc]bool),
 	}
 	root := pnode{val: trailer, at: ploc{obj: -1}}
 	catalog, ok := w.child(root, "Root")
@@ -511,7 +515,7 @@ func (w *placementWalk) draw(ctx context.Context, c, res pnode, hasRes bool, m l
 		return err
 	}
 	if !ok {
-		w.taint(res, hasRes, reasonUnreadContent, 0, make(map[ploc]bool))
+		w.taint(ctx, res, hasRes, reasonUnreadContent)
 		return nil
 	}
 	for _, opts := range [][]content.Option{nil, {content.SplitGluedOperators()}} {
@@ -522,7 +526,7 @@ func (w *placementWalk) draw(ctx context.Context, c, res pnode, hasRes bool, m l
 		if err != nil || (len(ops) == 0 && len(bytes.TrimSpace(data)) > 0) {
 			// A stream the parser gives up on draws what a reader makes of
 			// it, which the walk cannot tell.
-			w.taint(res, hasRes, reasonUnreadContent, 0, make(map[ploc]bool))
+			w.taint(ctx, res, hasRes, reasonUnreadContent)
 			return nil //nolint:nilerr // A stream that does not parse leaves the images it may draw at their resolution; the write goes on.
 		}
 		if err := w.interpret(ctx, ops, res, hasRes, m, depth); err != nil {
@@ -629,10 +633,9 @@ func (w *placementWalk) interpret(ctx context.Context, ops []content.Operation, 
 		case "Tj", "TJ", "'", "\"":
 			// Showing again in the state last shown in draws nothing more:
 			// res names the same font, and draw draws a glyph once a size.
-			// A glyph past the depth budget taints at every showing instead.
 			if !hasShown || cur != shown {
 				err = w.showType3(ctx, cur.text, cur.ctm, res, hasRes, depth)
-				shown, hasShown = cur, depth < w.lim.MaxFormDepth
+				shown, hasShown = cur, true
 			}
 		case "Do":
 			err = w.do(ctx, op, cur.ctm, res, hasRes, depth)
@@ -715,7 +718,7 @@ func (w *placementWalk) form(ctx context.Context, s pnode, m linear, res pnode, 
 	if depth+1 > w.lim.MaxFormDepth {
 		// A reader that keeps to the budget does not draw past it either,
 		// but another reader may.
-		w.taint(formRes, formHasRes, reasonTooDeep, 0, make(map[ploc]bool))
+		w.taint(ctx, formRes, formHasRes, reasonTooDeep)
 		return nil
 	}
 	return w.draw(ctx, s, formRes, formHasRes, m, depth+1)
@@ -842,58 +845,67 @@ func (w *placementWalk) place(num int, ctm linear) {
 
 // taint records that every image a stream drawing with res may draw has an
 // unknown size: the images res names, and those of the forms, patterns,
-// Type 3 glyphs and soft-mask groups it names, down to the form depth
-// budget.
-func (w *placementWalk) taint(res pnode, hasRes bool, reason unmeasuredReason, depth int, seen map[ploc]bool) {
-	if !hasRes || seen[res.at] || depth > w.lim.MaxFormDepth {
+// Type 3 glyphs and soft-mask groups it names, however deep they nest. The mark
+// of an image is final, so resources are read once in the whole walk.
+func (w *placementWalk) taint(ctx context.Context, res pnode, hasRes bool, reason unmeasuredReason) {
+	if !hasRes {
 		return
 	}
-	seen[res.at] = true
-	streamsOf := func(category ast.PdfName) []pnode {
-		cat, ok := w.child(res, category)
-		if !ok {
-			return nil
+	treewalk.Walk(ctx, func(st *treewalk.Stack[pnode], res pnode) bool {
+		if w.tainted[res.at] {
+			return true
 		}
-		var out []pnode
-		for _, name := range sortedKeys(cat.dict()) {
-			if v, ok := w.child(cat, name); ok {
-				out = append(out, v)
+		w.tainted[res.at] = true
+		inner := func(s pnode) {
+			if own, ok := w.child(s, "Resources"); ok {
+				st.Push(own)
 			}
 		}
-		return out
-	}
-	inner := func(s pnode) {
-		if own, ok := w.child(s, "Resources"); ok {
-			w.taint(own, true, reason, depth+1, seen)
-		}
-	}
-	for _, x := range streamsOf("XObject") {
-		if _, isStream := x.val.(ast.PdfStream); !isStream {
-			continue
-		}
-		switch x.name("Subtype") {
-		case "Image":
-			if x.at.path == "" {
-				w.out.unmeasured[x.at.obj] = reason
-				delete(w.out.drawn, x.at.obj)
+		for _, x := range w.named(res, "XObject") {
+			if _, isStream := x.val.(ast.PdfStream); !isStream {
+				continue
 			}
-		case "Form":
-			inner(x)
-		}
-	}
-	for _, p := range streamsOf("Pattern") {
-		inner(p)
-	}
-	for _, f := range streamsOf("Font") {
-		inner(f)
-	}
-	for _, gs := range streamsOf("ExtGState") {
-		if mask, ok := w.child(gs, "SMask"); ok {
-			if group, ok := w.child(mask, "G"); ok {
-				inner(group)
+			switch x.name("Subtype") {
+			case "Image":
+				if x.at.path == "" {
+					w.out.unmeasured[x.at.obj] = reason
+					delete(w.out.drawn, x.at.obj)
+				}
+			case "Form":
+				inner(x)
 			}
 		}
+		for _, p := range w.named(res, "Pattern") {
+			inner(p)
+		}
+		for _, f := range w.named(res, "Font") {
+			inner(f)
+		}
+		for _, gs := range w.named(res, "ExtGState") {
+			if mask, ok := w.child(gs, "SMask"); ok {
+				if group, ok := w.child(mask, "G"); ok {
+					inner(group)
+				}
+			}
+		}
+		return true
+	}, res)
+}
+
+// named returns the entries of a category of the resources res, in the order of
+// their names.
+func (w *placementWalk) named(res pnode, category ast.PdfName) []pnode {
+	cat, ok := w.child(res, category)
+	if !ok {
+		return nil
 	}
+	var out []pnode
+	for _, name := range sortedKeys(cat.dict()) {
+		if v, ok := w.child(cat, name); ok {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // census checks every reference to an image: one held by an /XObject
