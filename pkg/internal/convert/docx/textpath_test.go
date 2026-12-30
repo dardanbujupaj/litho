@@ -2,11 +2,14 @@ package docx
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
+	"github.com/gotenberg/litho/pkg/internal/officefx"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // TestVMLTextPath checks Word's fit of a text path to its shape: an
@@ -126,5 +129,28 @@ func TestVMLTextPath_FollowsItsShapeTypePath(t *testing.T) {
 	}
 	if math.Abs(x0) > 0.01 || math.Abs(x1-200) > 0.01 || math.Abs(y1-50) > 0.01 || math.Abs(y0) > 0.5 {
 		t.Errorf("outlines span (%.2f, %.2f)-(%.2f, %.2f), want the envelope from the top right corner to the bottom", x0, y0, x1, y1)
+	}
+}
+
+// TestVMLTextPath_TooLongToWarp checks that a string of more glyphs than a
+// warp bends is drawn straight, fitted to its shape, and warned of.
+func TestVMLTextPath_TooLongToWarp(t *testing.T) {
+	t.Parallel()
+	b := build(t, `<w:p><w:r><w:pict><v:shapetype id="_x0000_t172" coordsize="21600,21600" o:spt="172" path="m0,10800l21600,0m0,21600l21600,21600e"><v:path textpathok="t"/><v:textpath on="t" fitshape="t"/></v:shapetype>`+
+		`<v:shape id="w" type="#_x0000_t172" style="width:200pt;height:50pt" fillcolor="red" stroked="f">`+
+		`<v:textpath style="font-family:&quot;Test Sans&quot;" trim="t" string="`+strings.Repeat("A", officefx.MaxWarpGlyphs+1)+`"/></v:shape></w:pict></w:r></w:p>`, nil)
+	pics := find(b.root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+	if len(pics) != 1 {
+		t.Fatalf("%d replaced boxes, want the text path", len(pics))
+	}
+	paths := filledPaths(pics[0].Picture.Vector(t.Context(), typeset.Rect{Width: 200, Height: 50}))
+	if len(paths) != 1 {
+		t.Fatalf("%d paths, want the text", len(paths))
+	}
+	if x0, y0, x1, y1, _ := opsBounds(paths[0].Ops); math.Abs(x0) > 0.01 || math.Abs(x1-200) > 0.01 || math.Abs(y0) > 0.01 || math.Abs(y1-50) > 0.01 {
+		t.Errorf("outlines span (%.2f, %.2f)-(%.2f, %.2f), want the shape's box", x0, y0, x1, y1)
+	}
+	if !slices.ContainsFunc(b.d.warnings, func(w typeset.Warning) bool { return w.Code == warn.LimitReached }) {
+		t.Errorf("warnings %v, want one of the limit", b.d.warnings)
 	}
 }

@@ -92,12 +92,7 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 		d.stop(err)
 		return nil
 	}
-	if notes.Capped {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("warped text of more than %d glyphs is drawn unwarped", officefx.MaxWarpGlyphs))
-	}
-	if notes.Effects {
-		d.warn(warn.ContentUnsupported, warn.Omitted, "the effects of warped text are not drawn")
-	}
+	d.warnWarp(notes)
 	spPr := sp.Child(ooxml.NSWPS, "spPr")
 	g := ooxml.ParseGeometry(spPr)
 	n := d.vectorShape(st, g, ss, w, h)
@@ -122,4 +117,14 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 		setTransform(n.Style, rot, fh, fv)
 	}
 	return n
+}
+
+// warnWarp warns of what a warp of text left out.
+func (d *document) warnWarp(notes officefx.WarpNotes) {
+	if notes.Capped {
+		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("warped text of more than %d glyphs is drawn unwarped", officefx.MaxWarpGlyphs))
+	}
+	if notes.Effects {
+		d.warn(warn.ContentUnsupported, warn.Omitted, "the effects of warped text are not drawn")
+	}
 }
