@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-30T04:31:18Z",
+  "captured_at": "2026-12-30T09:47:44Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -125250,16 +125250,16 @@
           }
         },
         "flatten": {
-          "matched": 330,
+          "matched": 331,
           "mismatched": 15,
-          "skipped": 1193,
+          "skipped": 1192,
           "metrics": {
             "annotations_left": 6,
             "flatten_failed": 0,
             "flatten_refused": 0,
             "flatten_unchanged": 0,
             "litho_mismatch": 7,
-            "pages_checked": 537,
+            "pages_checked": 538,
             "pages_skipped": 1,
             "poppler_mismatch": 9,
             "poppler_no_oracle": 45,
@@ -125365,12 +125365,12 @@
           }
         },
         "text": {
-          "matched": 1411,
-          "mismatched": 111,
+          "matched": 1412,
+          "mismatched": 110,
           "skipped": 2,
           "metrics": {
             "chars_match": 1462,
-            "words_match": 1411
+            "words_match": 1412
           }
         }
       }
