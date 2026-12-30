@@ -97,6 +97,7 @@ func (r *reader) word(t rtf.Token) {
 		if r.listWord(w, v) {
 			return
 		}
+		r.stateWord(w, v, on)
 	case inPicture:
 		r.pictureWord(w, v)
 		return
@@ -551,7 +552,7 @@ func (r *reader) paraWord(w string, v int, on bool) bool {
 	case "ls":
 		p.list = n
 	case "ilvl":
-		p.level = int8(max(0, min(v, 8))) //nolint:gosec // clamped on the line
+		p.level = int8(max(0, min(v, maxListLevels-1))) //nolint:gosec // clamped on the line
 	case "tx", "tb":
 		r.addTab(p, n, w == "tb")
 	case "aspalpha":
