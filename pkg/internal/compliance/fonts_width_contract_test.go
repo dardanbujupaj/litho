@@ -40,7 +40,7 @@ func TestWidthMismatchContext_IsTheWordingTheFixerMatches(t *testing.T) {
 		"FirstChar": ast.PdfInt(32),
 		"Widths":    widths,
 	}
-	identMap := map[uint16]uint16{32: 32}
+	identMap := &codeGlyphs{program: map[uint16]uint16{32: 32}}
 	usage := &fontUsageInfo{visible: true, charCodes: map[byte]bool{32: true}}
 
 	results := checkSimpleFontWidths(ctx, nopDoc(), fontDict, binaryWidths,

@@ -157,29 +157,41 @@ const pooledGrain = 1 << 20
 // waitForRoom waits until the memory pool of ctx, if any, has room for what c
 // holds. A ctx that ends first fails the run, which looks at it by itself.
 func (c *pageReadings) waitForRoom(ctx context.Context) {
-	c.mu.Lock()
-	more := c.held - c.pooled
+	waitForPoolRoom(ctx, &c.mu, &c.held, &c.pooled)
+}
+
+// waitForPoolRoom waits until the memory pool of ctx, if any, has room for
+// held bytes, of which it counts pooled already, once the difference reaches
+// [pooledGrain]. mu guards both.
+func waitForPoolRoom(ctx context.Context, mu *sync.Mutex, held, pooled *int64) {
+	mu.Lock()
+	more := *held - *pooled
 	if more < pooledGrain {
-		c.mu.Unlock()
+		mu.Unlock()
 		return
 	}
-	c.pooled += more // before the wait, so that no other goroutine asks for it
-	c.mu.Unlock()
+	*pooled += more // before the wait, so that no other goroutine asks for it
+	mu.Unlock()
 	if limits.HoldMore(ctx, more) != nil {
-		c.mu.Lock()
-		c.pooled -= more
-		c.mu.Unlock()
+		mu.Lock()
+		*pooled -= more
+		mu.Unlock()
 	}
 }
 
-// releasePageReadings gives back what the memory pool of ctx counts for the
-// readings of the run of ctx, once the run ends.
-func releasePageReadings(ctx context.Context) {
+// releaseRunReadings gives back what the memory pool of ctx counts for the
+// page readings and the font programs of the run of ctx, once the run ends.
+func releaseRunReadings(ctx context.Context) {
 	set, _ := ctx.Value(sharedPageContentsKey{}).(*sharedPageContents)
-	set.readings.mu.Lock()
-	defer set.readings.mu.Unlock()
-	limits.GiveBack(ctx, set.readings.pooled)
-	set.readings.pooled = 0
+	for _, count := range []struct {
+		mu     *sync.Mutex
+		pooled *int64
+	}{{&set.readings.mu, &set.readings.pooled}, {&set.fonts.mu, &set.fonts.pooled}} {
+		count.mu.Lock()
+		limits.GiveBack(ctx, *count.pooled)
+		*count.pooled = 0
+		count.mu.Unlock()
+	}
 }
 
 // pageReading is one page's reading, made once while it stays in its

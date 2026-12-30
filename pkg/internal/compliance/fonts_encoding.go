@@ -12,7 +12,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
-	"github.com/gotenberg/litho/pkg/internal/typography"
 	"github.com/gotenberg/litho/pkg/internal/typography/cmap"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
@@ -949,8 +948,8 @@ func fontDifferencesNames(ctx context.Context, doc *document.Document, fontDict 
 // cffPredefinedEncodingFilled returns names plus the codes a predefined CFF
 // encoding assigns that names leaves unnamed.
 //
-// [typography.ExtractCFFPredefinedEncodingNames] reports the whole table while
-// [typography.ExtractCFFEncodingNames] reports only the codes whose glyph the
+// [fontProgram.cffPredefinedEncodingNames] reports the whole table while
+// [fontProgram.cffEncodingNames] reports only the codes whose glyph the
 // subset embeds. That intersection is right for drawing and wrong for asking
 // what a code means: a subset CFF declaring the Expert encoding leaves a code
 // unnamed when its charset lacks the glyph the encoding plainly assigns it.
@@ -987,11 +986,11 @@ func cffPredefinedEncodingFilled(ctx context.Context, doc *document.Document, fo
 	if err != nil {
 		return names
 	}
-	data, err := decodeFontProgram(ctx, doc, fontFile3Obj, stream)
+	program, err := decodeFontProgram(ctx, doc, fontFile3Obj, stream)
 	if err != nil {
 		return names
 	}
-	predefined := typography.ExtractCFFPredefinedEncodingNames(data)
+	predefined := program.cffPredefinedEncodingNames(ctx)
 	if len(predefined) == 0 {
 		return names
 	}
@@ -1025,15 +1024,14 @@ func builtinEncodingGoverns(ctx context.Context, doc *document.Document, fontDic
 	return err != nil || baseName == ""
 }
 
-// builtinEncodingNames returns a Type 1 program's own charCode → glyphName
-// mapping. [typography.ExtractType1BuiltinEncoding] reports a program that
-// references a predefined encoding ("/Encoding StandardEncoding def") by
-// repeating that encoding's name across every code, so expand the reference to
+// builtinEncodingNames returns the charCode → glyphName mapping of builtin, a
+// Type 1 program's own encoding ([fontProgram.type1BuiltinEncoding]). A program
+// that references a predefined encoding ("/Encoding StandardEncoding def")
+// repeats that encoding's name across every code, so expand the reference to
 // the table's glyph names instead of reading the name as a glyph. Returns nil
 // for a reference to an encoding litho holds no table for, leaving the codes
 // unresolved rather than guessed.
-func builtinEncodingNames(fontData []byte) map[byte]string {
-	builtin := typography.ExtractType1BuiltinEncoding(fontData)
+func builtinEncodingNames(builtin *[256]string) map[byte]string {
 	switch builtin[0] {
 	case "":
 	case "StandardEncoding":
@@ -1092,17 +1090,17 @@ func builtinProgramEncoding(ctx context.Context, doc *document.Document, fontDic
 		// anyway credited glyphs with Unicode values from a program the font
 		// was reported as lacking.
 		if err == nil && streamHoldsFontProgram(ctx, doc, "FontFile", fontFileObj, stream) {
-			data, err := decodeFontProgram(ctx, doc, fontFileObj, stream)
+			program, err := decodeFontProgram(ctx, doc, fontFileObj, stream)
 			if err == nil {
-				if enc := typography.ExtractType1EncodingNames(data); len(enc) > 0 {
+				if enc := program.type1VectorNames(ctx); len(enc) > 0 {
 					return enc
 				}
 				// A program that names a predefined encoding rather than
 				// building one ("/Encoding StandardEncoding def") carries no
-				// per-code array for [typography.ExtractType1EncodingNames]
+				// per-code array for [fontProgram.type1VectorNames]
 				// to read, so its codes would stay unnamed.
 				// [builtinEncodingNames] expands the reference.
-				if enc := builtinEncodingNames(data); len(enc) > 0 {
+				if enc := program.type1BuiltinNames(ctx); len(enc) > 0 {
 					return enc
 				}
 			}
@@ -1115,9 +1113,9 @@ func builtinProgramEncoding(ctx context.Context, doc *document.Document, fontDic
 	if fontFile3Obj, ok := fd["FontFile3"]; ok {
 		stream, err := document.ResolveStream(ctx, doc, fontFile3Obj)
 		if err == nil {
-			data, err := decodeFontProgram(ctx, doc, fontFile3Obj, stream)
+			program, err := decodeFontProgram(ctx, doc, fontFile3Obj, stream)
 			if err == nil {
-				if enc := typography.ExtractCFFEncodingNames(data); len(enc) > 0 {
+				if enc := program.cffEncodingNames(ctx); len(enc) > 0 {
 					return enc
 				}
 			}
@@ -1750,11 +1748,11 @@ func symbolicCmapViolation(profile string, subs []truetype.CmapSubtable) bool {
 //   - pdfjs issue13626.pdf: names uni0453 in /Differences, and veraPDF reports
 //     it.
 func nonSymbolicDifferencesProblem(ctx context.Context, doc *document.Document, fd ast.PdfDict, differences ast.PdfArray) string {
-	fontData := extractFontProgramData(ctx, doc, fd, "TrueType")
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, "TrueType")
+	if program == nil {
 		return ""
 	}
-	subs, err := truetype.CmapSubtables(fontData)
+	subs, err := program.cmapSubtableList(ctx)
 	switch {
 	case errors.Is(err, truetype.ErrTableNotFound):
 		return "Differences array over a program with no cmap table"
@@ -1898,8 +1896,8 @@ func checkTrueTypeEncoding(ctx context.Context, doc *document.Document, fontDict
 		// Macintosh (1,0) encoding irrespective of the subtable count.
 		cmapRule := trueTypeSymbolicCmapRule(profile)
 		if cmapRule.Specification != "" {
-			if fontData := extractFontProgramData(ctx, doc, fd, "TrueType"); len(fontData) > 0 {
-				if subs, err := truetype.CmapSubtables(fontData); err == nil && symbolicCmapViolation(profile, subs) {
+			if program := embeddedFontProgram(ctx, doc, fd, "TrueType"); program != nil && len(program.data) > 0 {
+				if subs, err := program.cmapSubtableList(ctx); err == nil && symbolicCmapViolation(profile, subs) {
 					results = append(results, failf(cmapRule, "font %s on page %d: symbolic TrueType cmap subtable set is not permitted (%d subtables)", fontName, pageNum, len(subs))...)
 				}
 			}
@@ -1909,8 +1907,8 @@ func checkTrueTypeEncoding(ctx context.Context, doc *document.Document, fontDict
 		// depends on the conformance level the same way the symbolic set does.
 		// PDF/A-1 states no such requirement, so the rule is empty there.
 		if cmapRule := trueTypeNonSymbolicCmapRule(profile); cmapRule.Specification != "" {
-			if fontData := extractFontProgramData(ctx, doc, fd, "TrueType"); len(fontData) > 0 {
-				subs, err := truetype.CmapSubtables(fontData)
+			if program := embeddedFontProgram(ctx, doc, fd, "TrueType"); program != nil && len(program.data) > 0 {
+				subs, err := program.cmapSubtableList(ctx)
 				switch {
 				case errors.Is(err, truetype.ErrTableNotFound):
 					// The rule asks the program to carry "at least" a (3,1) or

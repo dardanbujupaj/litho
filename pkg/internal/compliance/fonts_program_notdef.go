@@ -5,7 +5,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
-	"github.com/gotenberg/litho/pkg/internal/typography"
 )
 
 // programNotdefCodes returns the codes usage shows through an embedded Type 1
@@ -97,11 +96,11 @@ func programGlyphName(ctx context.Context, doc *document.Document, fontDict ast.
 		return nil
 	}
 	if obj, ok := fd["FontFile"]; ok {
-		data := readableProgram(ctx, doc, "FontFile", obj)
-		if data == nil {
+		program := readableProgram(ctx, doc, "FontFile", obj)
+		if program == nil {
 			return nil
 		}
-		return type1ProgramGlyphName(data)
+		return type1ProgramGlyphName(ctx, program)
 	}
 	obj, ok := fd["FontFile3"]
 	if !ok {
@@ -114,25 +113,25 @@ func programGlyphName(ctx context.Context, doc *document.Document, fontDict ast.
 	if sub, _ := document.ResolveName(ctx, doc, stream.Dict["Subtype"]); sub != "Type1C" {
 		return nil
 	}
-	data := readableProgram(ctx, doc, "FontFile3", obj)
-	if data == nil || isSfntFontProgram(data) {
+	program := readableProgram(ctx, doc, "FontFile3", obj)
+	if program == nil || isSfntFontProgram(program.data) {
 		return nil
 	}
-	return cffProgramGlyphName(data)
+	return cffProgramGlyphName(ctx, program)
 }
 
 // readableProgram returns the decoded program a font file entry holds, or nil
 // when it holds none [streamHoldsFontProgram] accepts.
-func readableProgram(ctx context.Context, doc *document.Document, key ast.PdfName, obj ast.PdfObject) []byte {
+func readableProgram(ctx context.Context, doc *document.Document, key ast.PdfName, obj ast.PdfObject) *fontProgram {
 	stream, err := document.ResolveStream(ctx, doc, obj)
 	if err != nil || !streamHoldsFontProgram(ctx, doc, key, obj, stream) {
 		return nil
 	}
-	data, err := decodeFontProgram(ctx, doc, obj, stream)
-	if err != nil || len(data) == 0 {
+	program, err := decodeFontProgram(ctx, doc, obj, stream)
+	if err != nil || len(program.data) == 0 {
 		return nil
 	}
-	return data
+	return program
 }
 
 // type1ProgramGlyphName names a code through a Type 1 program's built-in
@@ -142,8 +141,8 @@ func readableProgram(ctx context.Context, doc *document.Document, key ast.PdfNam
 // when the program filled it with .notdef first and nothing when it did not.
 // A reference to any other predefined encoding builds no vector veraPDF reads,
 // so it names no code.
-func type1ProgramGlyphName(data []byte) func(byte) string {
-	builtin := typography.ExtractType1BuiltinEncoding(data)
+func type1ProgramGlyphName(ctx context.Context, program *fontProgram) func(byte) string {
+	builtin := program.type1BuiltinEncoding(ctx)
 	if builtin[0] != "" && builtin[0] == builtin[len(builtin)-1] && isPredefinedReference(builtin) {
 		if builtin[0] != "StandardEncoding" {
 			return func(byte) string { return "" }
@@ -156,7 +155,7 @@ func type1ProgramGlyphName(data []byte) func(byte) string {
 			return ".notdef"
 		}
 	}
-	filled := typography.ExtractType1NotdefFilled(data)
+	filled := program.type1NotdefFilled(ctx)
 	return func(code byte) string {
 		if name := builtin[code]; name != "" {
 			return name
@@ -169,9 +168,9 @@ func type1ProgramGlyphName(data []byte) func(byte) string {
 }
 
 // isPredefinedReference reports whether builtin is the form
-// [typography.ExtractType1BuiltinEncoding] gives a program that refers to a
+// [fontProgram.type1BuiltinEncoding] gives a program that refers to a
 // predefined encoding: the encoding's name at every code.
-func isPredefinedReference(builtin [256]string) bool {
+func isPredefinedReference(builtin *[256]string) bool {
 	for _, name := range builtin {
 		if name != builtin[0] {
 			return false
@@ -189,10 +188,10 @@ func isPredefinedReference(builtin [256]string) bool {
 // DICT selects, read whole, or the program's own encoding; a code either
 // leaves without a glyph is .notdef. It returns nil when the program states no
 // encoding litho can read.
-func cffProgramGlyphName(data []byte) func(byte) string {
-	names := typography.ExtractCFFPredefinedEncodingNames(data)
+func cffProgramGlyphName(ctx context.Context, program *fontProgram) func(byte) string {
+	names := program.cffPredefinedEncodingNames(ctx)
 	if names == nil {
-		names = typography.ExtractCFFEncodingNames(data)
+		names = program.cffEncodingNames(ctx)
 	}
 	if len(names) == 0 {
 		return nil

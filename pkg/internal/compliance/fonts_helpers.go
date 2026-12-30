@@ -600,7 +600,7 @@ func isFontEmbedded(ctx context.Context, doc *document.Document, fd ast.PdfDict,
 // 'hhea' or 'hmtx' is not embedded in a /TrueType or a /CIDFontType2 font.
 // litho fontcff2_2b.pdf plants each.
 //
-// The glyph rules take the same verdict: [extractFontProgramData] hands them
+// The glyph rules take the same verdict: [embeddedFontProgram] hands them
 // no program the font cannot read, and hands them the one it can as the font
 // reads it ([ProgramAsFontReadsIt]).
 //
@@ -616,26 +616,26 @@ func isFontEmbedded(ctx context.Context, doc *document.Document, fd ast.PdfDict,
 //   - All corpora: no "OpenType" program lacks the tables its font reads,
 //     and none carries a 'CFF2' table, so the OpenType readings move no cell.
 func fontFile3ParsesForFont(ctx context.Context, doc *document.Document, fontSub, declared string, obj ast.PdfObject, stream ast.PdfStream) bool {
-	data, err := decodeFontProgram(ctx, doc, obj, stream)
-	if err != nil || len(data) == 0 {
+	program, err := decodeFontProgram(ctx, doc, obj, stream)
+	if err != nil || len(program.data) == 0 {
 		// Bytes that will not decode, and an empty program, are
 		// [streamHoldsFontProgram]'s to judge. Leave both to it.
 		return true
 	}
 	if fontSub == "TrueType" {
-		return isSfntFontProgram(data) && sfntMetricsReadable(data)
+		return isSfntFontProgram(program.data) && program.sfntMetricsReadable(ctx)
 	}
 	switch declared {
 	case "OpenType":
-		if !isSfntFontProgram(data) {
+		if !isSfntFontProgram(program.data) {
 			return false
 		}
 		if fontSub == "CIDFontType2" {
-			return sfntMetricsReadable(data)
+			return program.sfntMetricsReadable(ctx)
 		}
-		return openTypeCFFReadable(data)
+		return program.openTypeCFFReadable(ctx)
 	case "Type1C", "CIDFontType0C":
-		return isCFFFontProgram(data)
+		return isCFFFontProgram(program.data)
 	}
 	return true
 }
@@ -699,7 +699,7 @@ func ProgramAsFontReadsIt(fontSub string, data []byte) []byte {
 // programFontSubtype returns the /Subtype of the font whose descriptor
 // [document.ResolveFontDescriptor] reads for fontDict: the font's own for a
 // simple font, the descendant CIDFont's for a Type 0 font, which is the font
-// that embeds the program ([extractFontProgramData]).
+// that embeds the program ([embeddedFontProgram]).
 func programFontSubtype(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) string {
 	if _, direct := fontDict["FontDescriptor"]; !direct {
 		if cid := type0NameDict(ctx, doc, fontDict); cid != nil {
@@ -709,33 +709,66 @@ func programFontSubtype(ctx context.Context, doc *document.Document, fontDict as
 	return fontSubtype(ctx, doc, fontDict)
 }
 
-// decodeFontProgram decodes an embedded font program, reusing the document's
-// font-program cache when the stream is reached through an indirect reference.
+// decodeFontProgram returns the embedded font program stream holds, which obj
+// resolves to, with what the rules derive from it ([fontProgram]). The data of
+// the program is nil when a consumer reads none.
 //
-// The font rules re-read the same embedded program for every page that declares
-// the font, and inflating it is far from free. A direct stream is not
+// The font rules read the same embedded program for every page that declares
+// the font, and inflating it is far from free, so a run decodes one obj
+// references once ([runFontPrograms]), and a caller outside a run takes the
+// bytes from the document's font-program cache. A direct stream is not
 // cacheable, having no object number to key on, and is not shared between pages
 // anyway.
-//
-// The returned slice is shared with every other caller and must not be
-// modified. All callers pass it to a parser that only reads it.
 //
 // # Corpus evidence
 //
 //   - govdocs/pdf: on one 4 MB government document the program decode ran 11248
 //     times over 66 distinct streams and accounted for roughly three quarters
 //     of the whole validation.
+func decodeFontProgram(ctx context.Context, doc *document.Document, obj ast.PdfObject, stream ast.PdfStream) (*fontProgram, error) {
+	ref, indirect := obj.(ast.PdfIndirectRef)
+	if !indirect {
+		data, err := decodeFontProgramData(ctx, doc, stream)
+		if err != nil {
+			return nil, err
+		}
+		return newFontProgram(data), nil
+	}
+	if set, _ := ctx.Value(sharedPageContentsKey{}).(*sharedPageContents); set != nil {
+		return set.fonts.program(ctx, doc, ref.ObjectNum, func() ([]byte, error) {
+			if data, hit := doc.CachedFontProgram(ref.ObjectNum); hit {
+				return data, nil
+			}
+			data, err := decodeFontProgramData(ctx, doc, stream)
+			if err != nil {
+				return nil, err
+			}
+			doc.SetCachedFontProgram(ref.ObjectNum, data)
+			return data, nil
+		})
+	}
+	data, hit := doc.CachedFontProgram(ref.ObjectNum)
+	if !hit {
+		var err error
+		if data, err = decodeFontProgramData(ctx, doc, stream); err != nil {
+			return nil, err
+		}
+		doc.SetCachedFontProgram(ref.ObjectNum, data)
+	}
+	return newFontProgram(data), nil
+}
+
+// decodeFontProgramData decodes an embedded font program, nil for one whose
+// deflate data is corrupt, which embeds nothing. It fails for one whose data
+// will not decode.
+//
+// # Corpus evidence
+//
 //   - pdfjs poppler-395-0-fuzzed.pdf: its /FontFile2 keeps 37 bytes before a
 //     byte ASCIIHexDecode rejects. They open with 00 7F 00 00, no sfnt
 //     version, so judged as the program they would fail a font veraPDF
 //     passes as embedded.
-func decodeFontProgram(ctx context.Context, doc *document.Document, obj ast.PdfObject, stream ast.PdfStream) ([]byte, error) {
-	ref, indirect := obj.(ast.PdfIndirectRef)
-	if indirect {
-		if data, hit := doc.CachedFontProgram(ref.ObjectNum); hit {
-			return data, nil
-		}
-	}
+func decodeFontProgramData(ctx context.Context, doc *document.Document, stream ast.PdfStream) ([]byte, error) {
 	data, report, err := doc.DecodeStreamReport(ctx, stream)
 	if err != nil {
 		return nil, err
@@ -757,10 +790,7 @@ func decodeFontProgram(ctx context.Context, doc *document.Document, obj ast.PdfO
 	// reads as absent, so the font counts as unembedded and no rule weighs its
 	// glyphs, as in veraPDF.
 	if deflateDataCorrupt(ctx, doc, stream, len(data)) {
-		data = nil
-	}
-	if indirect {
-		doc.SetCachedFontProgram(ref.ObjectNum, data)
+		return nil, nil
 	}
 	return data, nil
 }
@@ -840,7 +870,7 @@ func deflateDataCorrupt(ctx context.Context, doc *document.Document, stream ast.
 //   - pdfjs issue4668.pdf: declares /Type1C over a TrueType sfnt, and veraPDF
 //     reports it embedded. Enforcing the /Subtype would fail it.
 func streamHoldsFontProgram(ctx context.Context, doc *document.Document, key ast.PdfName, obj ast.PdfObject, stream ast.PdfStream) bool {
-	data, err := decodeFontProgram(ctx, doc, obj, stream)
+	program, err := decodeFontProgram(ctx, doc, obj, stream)
 	if err != nil {
 		// A program whose bytes will not decode says nothing about which
 		// container it holds, and veraPDF still counts the font as embedded.
@@ -849,10 +879,10 @@ func streamHoldsFontProgram(ctx context.Context, doc *document.Document, key ast
 			"key", key, "error", err)
 		return true
 	}
-	if len(data) == 0 {
+	if len(program.data) == 0 {
 		return false
 	}
-	return fontContainerMatches(key, data) && fontProgramReadable(key, data)
+	return fontContainerMatches(key, program.data) && program.readableAs(ctx, key)
 }
 
 // fontContainerMatches reports whether data is in the container the font file

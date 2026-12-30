@@ -3,7 +3,6 @@ package compliance
 import (
 	"context"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/typography"
-	"github.com/gotenberg/litho/pkg/internal/typography/cff"
 	"github.com/gotenberg/litho/pkg/internal/typography/encodings"
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
 )
@@ -74,7 +72,7 @@ func checkGlyphWidths(ctx context.Context, doc *document.Document, fontDict ast.
 	if !ok {
 		// A classic Type1 (/FontFile) program carries advance widths in each
 		// glyph's charstring rather than a GID-keyed hmtx/CFF table, so
-		// [typography.ExtractBinaryWidths] yields nothing. Compare against those
+		// [fontProgram.glyphWidths] yields nothing. Compare against those
 		// charstring widths by glyph name instead.
 		return checkType1FontWidths(ctx, doc, fontDict, fontName, pageNum, rule, usage)
 	}
@@ -94,9 +92,44 @@ func checkGlyphWidths(ctx context.Context, doc *document.Document, fontDict ast.
 // Returns ok=false when the font program is absent or unparseable. Shared by the
 // width-consistency check and the [ExpectedSimpleFontWidths] repair helper so the
 // two always agree on the authoritative widths.
-func simpleFontGlyphMetrics(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) (map[uint16]float64, uint16, map[uint16]uint16, bool) {
+func simpleFontGlyphMetrics(ctx context.Context, doc *document.Document, fontDict ast.PdfDict) (map[uint16]float64, uint16, *codeGlyphs, bool) {
 	g, ok := resolveSimpleFontGlyphs(ctx, doc, fontDict)
 	return g.widths, g.unitsPerEm, g.codeToGID, ok
+}
+
+// codeGlyphs maps the character codes of a simple font to glyph indexes. A nil
+// one says that litho cannot tell which glyph any code selects.
+type codeGlyphs struct {
+	// program holds the codes the program's own cmap maps. Every font that
+	// embeds the program shares it ([fontProgram]), so it is never written to.
+	program map[uint16]uint16
+	// named holds the codes the font's encoding decides, which stand before
+	// the program's.
+	named map[uint16]uint16
+}
+
+// gid returns the glyph index code selects, and false for a code nothing maps.
+func (g *codeGlyphs) gid(code uint16) (uint16, bool) {
+	if gid, ok := g.named[code]; ok {
+		return gid, true
+	}
+	gid, ok := g.program[code]
+	return gid, ok
+}
+
+// all yields every code that selects a glyph with the index of that glyph, in
+// no order.
+func (g *codeGlyphs) all(yield func(code, gid uint16) bool) {
+	for code, gid := range g.named {
+		if !yield(code, gid) {
+			return
+		}
+	}
+	for code, gid := range g.program {
+		if _, decided := g.named[code]; !decided && !yield(code, gid) {
+			return
+		}
+	}
 }
 
 // simpleFontGlyphs is what [resolveSimpleFontGlyphs] learns about a simple
@@ -104,7 +137,7 @@ func simpleFontGlyphMetrics(ctx context.Context, doc *document.Document, fontDic
 type simpleFontGlyphs struct {
 	widths     map[uint16]float64
 	unitsPerEm uint16
-	codeToGID  map[uint16]uint16
+	codeToGID  *codeGlyphs
 	// symbolCmap is set when the codes resolve through a (3,0) or (1,0) cmap
 	// subtable the program carries, so a code absent from codeToGID has no
 	// glyph at all rather than an unknown one.
@@ -205,20 +238,24 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 		return simpleFontGlyphs{}, false
 	}
 
-	fontData := extractFontProgramData(ctx, doc, fd, programFontSubtype(ctx, doc, fontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, programFontSubtype(ctx, doc, fontDict))
+	if program == nil {
 		return simpleFontGlyphs{}, false
 	}
 
-	binaryWidths := typography.ExtractBinaryWidths(ctx, fontData)
+	binaryWidths := program.glyphWidths(ctx)
 	if binaryWidths == nil {
-		return emptyCFFGlyphs(ctx, doc, fontDict, fontData)
+		return emptyCFFGlyphs(ctx, doc, fontDict, program)
 	}
 
-	unitsPerEm := FontProgramUnitsPerEm(fontData)
+	unitsPerEm := program.unitsPerEm(ctx)
 
 	// Extract charCode → GID mapping from font's cmap table (TrueType/OTTO).
-	charCodeToGID := typography.ExtractCharCodeToGID(ctx, fontData)
+	charCodeToGID := program.charCodeToGID(ctx)
+	var glyphs *codeGlyphs
+	if charCodeToGID != nil {
+		glyphs = &codeGlyphs{program: charCodeToGID}
+	}
 	var encNames map[byte]string
 	var notdefNamed map[byte]bool
 
@@ -242,16 +279,16 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 	// (ISO 32000-1 §9.6.6.2), which the glyph-name path below reads, so
 	// short-circuiting it here leaves such a font with no mapping and no width
 	// check at all.
-	if isSfntFontProgram(fontData) && isSymbolicFont(ctx, doc, fd) {
-		if sym := typography.ExtractSymbolCharCodeToGID(ctx, fontData); sym != nil {
-			return simpleFontGlyphs{widths: binaryWidths, unitsPerEm: unitsPerEm, codeToGID: sym, symbolCmap: true}, true
+	if isSfntFontProgram(program.data) && isSymbolicFont(ctx, doc, fd) {
+		if sym, _ := program.symbolCharCodeToGID(ctx); sym != nil { // Best-effort: a cmap that will not read holds no symbol subtable.
+			return simpleFontGlyphs{widths: binaryWidths, unitsPerEm: unitsPerEm, codeToGID: &codeGlyphs{program: sym}, symbolCmap: true}, true
 		}
 		if charCodeToGID == nil && fontDict["Encoding"] == nil {
 			return simpleFontGlyphs{
 				widths:         binaryWidths,
 				unitsPerEm:     unitsPerEm,
-				codeToGID:      map[uint16]uint16{},
-				symbolPresence: trueTypeSymbolPresence(ctx, doc, fontDict, fd, fontData),
+				codeToGID:      &codeGlyphs{},
+				symbolPresence: trueTypeSymbolPresence(ctx, doc, fontDict, fd, program),
 			}, true
 		}
 	}
@@ -259,11 +296,11 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 	// For fonts without a cmap (Type1/CFF), build charCode→GID via glyph names:
 	// PDF encoding maps charCode→glyphName; font program maps GID→glyphName.
 	if charCodeToGID == nil {
-		glyphNames := typography.ExtractGlyphNames(ctx, fontData)
+		glyphNames := program.glyphNames(ctx)
 		if glyphNames != nil {
 			enc := resolveSimpleFontEncoding(ctx, doc, fontDict)
 			if len(enc) > 0 {
-				nameToGID := buildNameToGID(glyphNames)
+				nameToGID := program.glyphNamed(ctx)
 				// The font program's own built-in encoding is authoritative for a
 				// code whose PDF /Encoding name labels a glyph the program does not
 				// carry. A CFF names its WinAnsi 0xA0 (NO-BREAK SPACE) slot "space",
@@ -272,8 +309,8 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 				// (.notdef) and misreports both a width mismatch and an absent glyph.
 				// Falling back to the program's built-in name for the code resolves
 				// the glyph the font author intended (mirrors [checkType1FontWidths]).
-				builtin := typography.ExtractCFFEncodingNames(fontData)
-				charCodeToGID = make(map[uint16]uint16)
+				builtin := program.cffEncodingNames(ctx)
+				glyphs = &codeGlyphs{named: make(map[uint16]uint16, len(enc))}
 				for code, name := range enc {
 					if name == "" {
 						continue
@@ -284,7 +321,7 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 					// (CFFType1FontProgram.getWidth) while holding the glyph
 					// present.
 					if name == ".notdef" {
-						charCodeToGID[uint16(code)] = 0
+						glyphs.named[uint16(code)] = 0
 						if notdefNamed == nil {
 							notdefNamed = make(map[byte]bool)
 						}
@@ -298,12 +335,12 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 						}
 					}
 					if ok {
-						charCodeToGID[uint16(code)] = gid
+						glyphs.named[uint16(code)] = gid
 					} else {
 						// Glyph name absent from both the PDF /Encoding's charset
 						// and the program's built-in encoding → GID 0 (.notdef).
 						// Include it so width comparison can detect the mismatch.
-						charCodeToGID[uint16(code)] = 0
+						glyphs.named[uint16(code)] = 0
 					}
 				}
 			}
@@ -313,7 +350,7 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 		// resolves a code through its glyph name (ISO 32000-1 §9.6.6.4): the name
 		// maps to a Unicode value via the Adobe Glyph List, and that Unicode is
 		// looked up in the font's cmap (charCodeToGID is keyed by the cmap's
-		// Unicode value, see [typography.ExtractCharCodeToGID]). This differs from
+		// Unicode value, see [fontProgram.charCodeToGID]). This differs from
 		// matching the glyph literally named `name`: a font may carry a distinct
 		// glyph under that name (e.g. a Greek "mu" beside the micro-sign "mu1"
 		// that WinAnsi code 0xB5 actually selects), and a raw code lookup picks
@@ -321,23 +358,22 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 		// AGL/cmap path resolves both. Fall back to a direct name match only when
 		// that path is empty, keeping codes the program does not name at their
 		// cmap value rather than forcing .notdef.
-		glyphNames := typography.ExtractGlyphNames(ctx, fontData)
 		enc := resolveSimpleFontEncoding(ctx, doc, fontDict)
 		if len(enc) > 0 {
-			unicodeToGID := maps.Clone(charCodeToGID)
-			nameToGID := buildNameToGID(glyphNames)
+			glyphs.named = make(map[uint16]uint16, len(enc))
+			nameToGID := program.glyphNamed(ctx)
 			for code, name := range enc {
 				if name == ".notdef" || name == "" {
 					continue
 				}
 				if r, ok := encodings.GlyphToRuneFull(name); ok && r >= 0 && r <= 0xFFFF {
-					if gid, ok := unicodeToGID[uint16(r)]; ok {
-						charCodeToGID[uint16(code)] = gid
+					if gid, ok := charCodeToGID[uint16(r)]; ok {
+						glyphs.named[uint16(code)] = gid
 						continue
 					}
 				}
 				if gid, ok := nameToGID[name]; ok {
-					charCodeToGID[uint16(code)] = gid
+					glyphs.named[uint16(code)] = gid
 				}
 			}
 			// The same clause makes the name the only route to a glyph, so a code
@@ -354,10 +390,10 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 	return simpleFontGlyphs{
 		widths:         binaryWidths,
 		unitsPerEm:     unitsPerEm,
-		codeToGID:      charCodeToGID,
+		codeToGID:      glyphs,
 		encodingNames:  encNames,
 		notdefNamed:    notdefNamed,
-		symbolPresence: trueTypeSymbolPresence(ctx, doc, fontDict, fd, fontData),
+		symbolPresence: trueTypeSymbolPresence(ctx, doc, fontDict, fd, program),
 	}, true
 }
 
@@ -389,14 +425,14 @@ func resolveSimpleFontGlyphs(ctx context.Context, doc *document.Document, fontDi
 //   - pdfjs issue5701.pdf: a symbolic font carrying /Encoding and a (3,1)
 //     subtable alone; veraPDF reports its 7 glyphs absent at the same five
 //     levels, and litho reported none.
-func trueTypeSymbolPresence(ctx context.Context, doc *document.Document, fontDict, fd ast.PdfDict, fontData []byte) map[uint16]uint16 {
-	if fd["FontFile2"] == nil || !isSfntFontProgram(fontData) {
+func trueTypeSymbolPresence(ctx context.Context, doc *document.Document, fontDict, fd ast.PdfDict, program *fontProgram) map[uint16]uint16 {
+	if fd["FontFile2"] == nil || !isSfntFontProgram(program.data) {
 		return nil
 	}
 	if fontDict["Encoding"] != nil && !isSymbolicFont(ctx, doc, fd) {
 		return nil
 	}
-	sym, err := truetype.SymbolCharCodeToGID(ctx, fontData)
+	sym, err := program.symbolCharCodeToGID(ctx)
 	if err != nil {
 		return nil
 	}
@@ -408,7 +444,7 @@ func trueTypeSymbolPresence(ctx context.Context, doc *document.Document, fontDic
 
 // emptyCFFGlyphs resolves the glyphs of a simple font whose name-keyed bare
 // CFF program reaches a CharStrings INDEX holding no charstring
-// ([cff.EmptyCharStrings]). Such a program reads, so the font is embedded
+// ([fontProgram.emptyCharStrings]). Such a program reads, so the font is embedded
 // ([fontProgramReadable]), but it defines no glyph: every code maps to GID 0
 // and none of them to a glyph the program holds, so each one shown fails ISO
 // 19005-2, 6.2.11.4.1 t2. A code the encoding names .notdef is the exception:
@@ -429,19 +465,19 @@ func trueTypeSymbolPresence(ctx context.Context, doc *document.Document, fontDic
 //
 //   - All corpora: no CFF program reaches an empty CharStrings INDEX, so no
 //     cell moves.
-func emptyCFFGlyphs(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, fontData []byte) (simpleFontGlyphs, bool) {
-	defaultWidthX, cidKeyed, ok := cff.EmptyCharStrings(fontData)
+func emptyCFFGlyphs(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, program *fontProgram) (simpleFontGlyphs, bool) {
+	defaultWidthX, cidKeyed, ok := program.emptyCharStrings(ctx)
 	if !ok || cidKeyed {
 		return simpleFontGlyphs{}, false
 	}
-	unitsPerEm := FontProgramUnitsPerEm(fontData)
+	unitsPerEm := program.unitsPerEm(ctx)
 	advance := defaultWidthX
 	if cffSubsetName(fontBaseFont(ctx, doc, fontDict)) {
 		advance = simpleFontMissingWidth(ctx, doc, fontDict) * float64(unitsPerEm) / 1000
 	}
-	codeToGID := make(map[uint16]uint16, 256)
+	codeToGID := &codeGlyphs{named: make(map[uint16]uint16, 256)}
 	for code := range uint16(256) {
-		codeToGID[code] = 0
+		codeToGID.named[code] = 0
 	}
 	var notdefNamed map[byte]bool
 	for code, name := range resolveSimpleFontEncoding(ctx, doc, fontDict) {
@@ -495,7 +531,7 @@ func buildNameToGID(glyphNames map[uint16]string) map[string]uint16 {
 // checkType1FontWidths compares a classic Type1 (/FontFile) simple font's
 // /Widths array against the advance widths in its embedded charstrings. It is
 // the counterpart to [checkSimpleFontWidths] for programs whose widths live in
-// each glyph's hsbw/sbw operator (which the GID-keyed [typography.ExtractBinaryWidths]
+// each glyph's hsbw/sbw operator (which the GID-keyed [fontProgram.glyphWidths]
 // cannot read). The charstring advance is scaled by the /FontMatrix to reach
 // the 1000-unit text space of /Widths.
 //
@@ -541,29 +577,26 @@ func checkType1FontWidths(ctx context.Context, doc *document.Document, fontDict 
 	if fd == nil {
 		return nil
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, fontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, fontDict))
+	if program == nil {
 		return nil
 	}
-	nameWidths := typography.ExtractType1AdvanceWidths(fontData)
+	nameWidths := program.type1AdvanceWidths(ctx)
 	if len(nameWidths) == 0 {
 		return nil
 	}
-	builtin := builtinEncodingNames(fontData)
+	builtin := program.type1BuiltinNames(ctx)
 	pdfEnc := resolveSimpleFontEncoding(ctx, doc, fontDict)
-	scale, _ := typography.ExtractType1FontMatrixScale(fontData)
+	scale := program.type1MatrixScale(ctx)
 	table := type1EncodingTable(ctx, doc, fontDict)
 	differences := fontDifferencesNames(ctx, doc, fontDict)
 	// A predefined encoding the program references names .notdef wherever it
 	// defines nothing, as a vector the program fills with .notdef does; a bare
 	// "256 array" names nothing there, and veraPDF then finds no glyph for such a
 	// code and takes the /MissingWidth.
-	raw := typography.ExtractType1BuiltinEncoding(fontData)
-	fillsNotdef := (raw[0] != "" && raw[0] == raw[255]) || typography.ExtractType1NotdefFilled(fontData)
-	definedGlyphs := make(map[string]bool)
-	for _, name := range typography.ExtractGlyphNames(ctx, fontData) {
-		definedGlyphs[name] = true
-	}
+	raw := program.type1BuiltinEncoding(ctx)
+	fillsNotdef := (raw[0] != "" && raw[0] == raw[255]) || program.type1NotdefFilled(ctx)
+	definedGlyphs := program.glyphNamed(ctx)
 
 	// A font stating no /Widths, or none it can be indexed by, declares the
 	// /MissingWidth for every code it shows (ISO 32000-1, 9.6.2.1, Table 111),
@@ -588,7 +621,7 @@ func checkType1FontWidths(ctx context.Context, doc *document.Document, fontDict 
 		expected := missingWidth
 		if rawWidth, ok := nameWidths[name]; ok && name != "" {
 			expected = rawWidth * scale * 1000.0
-		} else if !absentIsMissing || definedGlyphs[name] {
+		} else if _, defined := definedGlyphs[name]; !absentIsMissing || defined {
 			// A glyph the program defines but whose advance litho could not
 			// read is not missing: skip it rather than weigh it at /MissingWidth.
 			continue
@@ -686,7 +719,7 @@ func widthValue(ctx context.Context, doc *document.Document, obj ast.PdfObject) 
 //     through a supplement naming SID 1, space, whose advance 569 equals
 //     /Widths. veraPDF takes GID 2, y, and reports 1139 at every level, on
 //     the original and on every remediated output.
-func checkSimpleFontWidths(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, charCodeToGID map[uint16]uint16, usage *fontUsageInfo) []Violation {
+func checkSimpleFontWidths(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, charCodeToGID *codeGlyphs, usage *fontUsageInfo) []Violation {
 	// Width consistency is a property of a glyph the document actually
 	// paints: the rule compares the program advance against the declared
 	// width only when both are resolvable and the glyph is rendered visibly
@@ -750,7 +783,7 @@ func checkSimpleFontWidths(ctx context.Context, doc *document.Document, fontDict
 		if charCodeToGID == nil {
 			continue
 		}
-		mappedGID, ok := charCodeToGID[uint16(charCode)] //nolint:gosec // G115: charCode is bounded to 0..255 by the guard above.
+		mappedGID, ok := charCodeToGID.gid(uint16(charCode)) //nolint:gosec // G115: charCode is bounded to 0..255 by the guard above.
 		if !ok {
 			continue
 		}
@@ -815,7 +848,7 @@ func checkSimpleFontWidths(ctx context.Context, doc *document.Document, fontDict
 //   - govdocs/pdf thread_100_100945.pdf: shows a space at code 32, below its
 //     /FirstChar of 48, against a 222-unit program glyph, which veraPDF
 //     reports under ISO 19005-2 §6.2.11.5 and litho never looked at.
-func checkSimpleFontUncoveredWidths(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, charCodeToGID map[uint16]uint16, firstChar, widthCount int, usage *fontUsageInfo) []Violation {
+func checkSimpleFontUncoveredWidths(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, charCodeToGID *codeGlyphs, firstChar, widthCount int, usage *fontUsageInfo) []Violation {
 	if charCodeToGID == nil {
 		return nil
 	}
@@ -835,7 +868,7 @@ func checkSimpleFontUncoveredWidths(ctx context.Context, doc *document.Document,
 		// the program's charset does not hold, so comparing /MissingWidth
 		// against the .notdef advance would test a glyph the font never
 		// selects. Glyph presence is the rule for that; leave it there.
-		gid, mapped := charCodeToGID[uint16(code)]
+		gid, mapped := charCodeToGID.gid(uint16(code))
 		if !mapped || gid == 0 {
 			continue
 		}
@@ -860,7 +893,7 @@ func checkSimpleFontUncoveredWidths(ctx context.Context, doc *document.Document,
 // compares the program advance against the declared width. The declared width is
 // /Widths[0-FirstChar] when code 0 is covered by the array, otherwise
 // /MissingWidth (default 0, ISO 32000-1 Table 111).
-func checkSimpleFontCode0Width(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, charCodeToGID map[uint16]uint16, firstChar int, widths []ast.PdfObject) []Violation {
+func checkSimpleFontCode0Width(ctx context.Context, doc *document.Document, fontDict ast.PdfDict, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, charCodeToGID *codeGlyphs, firstChar int, widths []ast.PdfObject) []Violation {
 	// Symbolic fonts (FontDescriptor /Flags bit 3) map code 0 through the
 	// embedded program's built-in encoding, which litho does not reconstruct
 	// for CFF; the GID-0 fallback below would then read the wrong glyph and
@@ -875,7 +908,7 @@ func checkSimpleFontCode0Width(ctx context.Context, doc *document.Document, font
 	// program width is that glyph's own advance.
 	gid := uint16(0)
 	if charCodeToGID != nil {
-		if mapped, ok := charCodeToGID[0]; ok {
+		if mapped, ok := charCodeToGID.gid(0); ok {
 			gid = mapped
 		}
 	}
@@ -980,7 +1013,7 @@ func checkSimpleGlyphPresence(ctx context.Context, doc *document.Document, fontD
 		if code == 0 {
 			continue
 		}
-		gid, mapped := glyphs.codeToGID[uint16(code)]
+		gid, mapped := glyphs.codeToGID.gid(uint16(code))
 		if glyphs.symbolPresence != nil {
 			if gid, mapped = glyphs.symbolPresence[uint16(code)]; !mapped {
 				gid, mapped = 0, true
@@ -1039,19 +1072,20 @@ func checkType1GlyphPresence(ctx context.Context, doc *document.Document, fontDi
 	if fd == nil {
 		return nil
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, fontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, fontDict))
+	if program == nil {
 		return nil
 	}
-	defined := make(map[string]bool)
-	for _, name := range typography.ExtractGlyphNames(ctx, fontData) {
-		defined[name] = true
-	}
-	if len(defined) == 0 {
+	glyphs := program.glyphNamed(ctx)
+	if len(glyphs) == 0 {
 		return nil
+	}
+	defined := func(name string) bool {
+		_, ok := glyphs[name]
+		return ok
 	}
 
-	builtin := builtinEncodingNames(fontData)
+	builtin := program.type1BuiltinNames(ctx)
 	differences := fontDifferencesNames(ctx, doc, fontDict)
 	pdfEnc := resolveSimpleFontEncoding(ctx, doc, fontDict)
 	faults := newGlyphFaults(rule)
@@ -1062,7 +1096,7 @@ func checkType1GlyphPresence(ctx context.Context, doc *document.Document, fontDi
 		// a subset commonly keeps synthetic G-names in its built-in encoding
 		// (mirrors [checkType1FontWidths]). A name /Differences states is the
 		// file's own choice for that code (ISO 32000-1, 9.6.6.1) and stands.
-		if _, override := differences[code]; !override && !defined[name] && builtin[code] != "" {
+		if _, override := differences[code]; !override && !defined(name) && builtin[code] != "" {
 			name = builtin[code]
 		}
 		if name == "" {
@@ -1084,7 +1118,7 @@ func checkType1GlyphPresence(ctx context.Context, doc *document.Document, fontDi
 			faults.add(uint32(code), "font %s on page %d: charCode %d selects .notdef, which paints no glyph", fontName, pageNum, code)
 			continue
 		}
-		if !defined[name] {
+		if !defined(name) {
 			faults.add(uint32(code), "font %s on page %d: glyph %s for charCode %d not present in embedded font program",
 				fontName, pageNum, name, code)
 		}
@@ -1153,18 +1187,18 @@ func ExpectedCIDFontWidths(ctx context.Context, doc *document.Document, cidFontD
 	if fd == nil {
 		return nil, false
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
+	if program == nil {
 		return nil, false
 	}
-	// CID-keyed map: shares typography.ExtractCIDBinaryWidths with the
+	// CID-keyed map: shares [fontProgram.cidGlyphWidths] with the
 	// width check so detector and repair agree on the authoritative widths
 	// (CID-keyed CFF subsets renumber GIDs; /W stays CID-indexed).
-	binaryWidths := typography.ExtractCIDBinaryWidths(ctx, fontData)
+	binaryWidths := program.cidGlyphWidths(ctx)
 	if binaryWidths == nil {
 		return nil, false
 	}
-	unitsPerEm := FontProgramUnitsPerEm(fontData)
+	unitsPerEm := program.unitsPerEm(ctx)
 
 	out := make(map[int]int, len(binaryWidths))
 	for cid, bw := range binaryWidths {
@@ -1619,7 +1653,7 @@ func checkCIDDefaultWidths(ctx context.Context, doc *document.Document, cidFontD
 // /DW 443 with /W [256 [500]] fails; with glyph 0 advancing 0, /DW 1000 fails
 // and /DW 0 passes, so no zero advance is excused here. A CID a map stream
 // sends past the program, or does not reach, fails alike.
-func checkType2MissingGlyphWidths(ctx context.Context, doc *document.Document, cidFontDict ast.PdfDict, fontData []byte, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, usedCIDs map[uint16]bool) []Violation {
+func checkType2MissingGlyphWidths(ctx context.Context, doc *document.Document, cidFontDict ast.PdfDict, program *fontProgram, binaryWidths map[uint16]float64, unitsPerEm uint16, fontName string, pageNum int, rule Rule, usedCIDs map[uint16]bool) []Violation {
 	if fontSubtype(ctx, doc, cidFontDict) != "CIDFontType2" {
 		return nil
 	}
@@ -1633,7 +1667,7 @@ func checkType2MissingGlyphWidths(ctx context.Context, doc *document.Document, c
 	}
 	expected := notdefAdvance * 1000.0 / float64(unitsPerEm)
 	faults := newGlyphFaults(rule)
-	for _, cid := range missingType2CIDs(ctx, doc, cidFontDict, fontData, usedCIDs) {
+	for _, cid := range missingType2CIDs(ctx, doc, cidFontDict, program, usedCIDs) {
 		gid, covered := cid, true
 		if mapped != nil {
 			gid, covered = mapped(cid)
@@ -1652,7 +1686,7 @@ func checkType2MissingGlyphWidths(ctx context.Context, doc *document.Document, c
 	return faults.violations()
 }
 
-// cidFontType0Glyphs returns whether the CFF program fontData of a
+// cidFontType0Glyphs returns whether the CFF program of a
 // CIDFontType0 holds a glyph for a CID. ok is false when the program is no CFF
 // litho can read.
 //
@@ -1684,7 +1718,7 @@ func checkType2MissingGlyphWidths(ctx context.Context, doc *document.Document, c
 //     inside OpenType, and none shows a CID past its program, so no count
 //     moves at PDF/A-1b, PDF/A-2b or PDF/A-2u. litho fontclaims_2b.pdf shows
 //     one.
-func cidFontType0Glyphs(fontData []byte) (holds func(cid uint16) bool, nameKeyed bool, defaultWidthX float64, ok bool) {
+func cidFontType0Glyphs(ctx context.Context, program *fontProgram) (holds func(cid uint16) bool, nameKeyed bool, defaultWidthX float64, ok bool) {
 	// A program whose CharStrings INDEX is empty reads and holds no glyph,
 	// whichever way it is keyed ([emptyCFFGlyphs]): veraPDF reports every CID
 	// shown other than 0 under ISO 19005-2, 6.2.11.4.1 t2 and 6.2.11.8 t1,
@@ -1692,13 +1726,13 @@ func cidFontType0Glyphs(fontData []byte) (holds func(cid uint16) bool, nameKeyed
 	// with veraPDF 1.30.2 at PDF/A-2b on CIDs 1 and 2: a CID-keyed program
 	// fails /W 700 and 500 with no /DW, a name-keyed one under defaultWidthX
 	// 700 passes /W 700 and fails 1000 and 0.
-	if dw, cidKeyed, empty := cff.EmptyCharStrings(fontData); empty {
+	if dw, cidKeyed, empty := program.emptyCharStrings(ctx); empty {
 		return func(uint16) bool { return false }, !cidKeyed, dw, true
 	}
-	if charset := typography.ExtractValidCIDs(fontData); charset != nil {
+	if charset := program.charsetCIDs(ctx); charset != nil {
 		return func(cid uint16) bool { return charset[cid] }, false, 0, true
 	}
-	glyphs, defaultWidthX, ok := typography.ExtractNameKeyedCFFGlyphs(fontData)
+	glyphs, defaultWidthX, ok := program.nameKeyedCFFGlyphs(ctx)
 	if !ok {
 		return nil, false, 0, false
 	}
@@ -1758,11 +1792,11 @@ const cffSubsetTagLength = 6
 //     PDF/A-2u and litho now does too, 1 of veraPDF's 2. The other is a CID
 //     whose charstring advances 333, as /W declares, which veraPDF reads as
 //     400.
-func checkCFFMissingGlyphWidths(ctx context.Context, doc *document.Document, cidFontDict ast.PdfDict, fontData []byte, unitsPerEm uint16, fontName string, pageNum int, rule Rule, usedCIDs map[uint16]bool) []Violation {
+func checkCFFMissingGlyphWidths(ctx context.Context, doc *document.Document, cidFontDict ast.PdfDict, program *fontProgram, unitsPerEm uint16, fontName string, pageNum int, rule Rule, usedCIDs map[uint16]bool) []Violation {
 	if fontSubtype(ctx, doc, cidFontDict) != "CIDFontType0" {
 		return nil
 	}
-	holds, nameKeyed, defaultWidthX, ok := cidFontType0Glyphs(fontData)
+	holds, nameKeyed, defaultWidthX, ok := cidFontType0Glyphs(ctx, program)
 	if !ok {
 		return nil
 	}
@@ -1802,8 +1836,8 @@ func sortedCIDs(set map[uint16]bool) []uint16 {
 	return out
 }
 
-// extractFontProgramData gets the font program a descriptor embeds, in the
-// form the font whose /Subtype is fontSub reads it. fontSub is the
+// embeddedFontProgram returns the font program a descriptor embeds, in the form
+// the font whose /Subtype is fontSub reads it, nil when it embeds none. fontSub is the
 // descriptor's own font: the simple font, or the CIDFont of a Type 0 font
 // ([programFontSubtype]).
 //
@@ -1812,12 +1846,12 @@ func sortedCIDs(set map[uint16]bool) []uint16 {
 // its program, and a /FontFile3 must name a program ([namesAFontProgram]) in
 // the container the font reads ([fontFile3ParsesForFont]); a program the font
 // cannot read is no program to the glyph rules either. The program that
-// remains is returned as the font reads it ([ProgramAsFontReadsIt]), so the
+// remains is returned as the font reads it ([fontProgram.as]), so the
 // presence, width, .notdef, CIDSet, CharSet and cmap rules weigh the tables
 // veraPDF weighs rather than the outlines the bytes carry.
 //
-// The bytes come from [decodeFontProgram] and are shared with every other
-// caller, so they must not be modified.
+// The program comes from [decodeFontProgram] and is shared with every other
+// caller, so neither its bytes nor its tables may be modified.
 //
 // # Corpus evidence
 //
@@ -1828,9 +1862,9 @@ func sortedCIDs(set map[uint16]bool) []uint16 {
 //   - All corpora, every profile the compliance goldens hold, and PDF/A-1b,
 //     PDF/A-2b, PDF/A-4, PDF/UA-1 and PDF/UA-2 for the corpora that hold
 //     none: that cell is the only one the font-type reading moves.
-func extractFontProgramData(ctx context.Context, doc *document.Document, fdDict ast.PdfDict, fontSub string) []byte {
+func embeddedFontProgram(ctx context.Context, doc *document.Document, fdDict ast.PdfDict, fontSub string) *fontProgram {
 	allowed := fontFileKeys(fontSub)
-	for _, key := range []ast.PdfName{"FontFile2", "FontFile3", "FontFile"} {
+	for _, key := range fontProgramKeys {
 		ffObj, ok := fdDict[key]
 		if !ok || !slices.Contains(allowed, key) {
 			continue
@@ -1848,22 +1882,25 @@ func extractFontProgramData(ctx context.Context, doc *document.Document, fdDict 
 				continue
 			}
 		}
-		data, err := decodeFontProgram(ctx, doc, ffObj, stream)
+		program, err := decodeFontProgram(ctx, doc, ffObj, stream)
 		if err != nil {
 			// Fall back to raw data.
 			rawData, rawErr := stream.Bytes(ctx)
 			if rawErr == nil && len(rawData) > 0 {
-				return rawData
+				return newFontProgram(rawData)
 			}
 			doc.Logger.Debug("compliance: fonts: failed to decode font program stream", "key", key, "error", err)
 			continue
 		}
 		// A program veraPDF's parser cannot finish is no program to it: no rule
 		// weighs its glyphs, widths or cmap ([fontProgramReadable]).
-		if len(data) > 0 && !fontProgramReadable(key, data) {
+		if len(program.data) > 0 && !program.readableAs(ctx, key) {
 			continue
 		}
-		return ProgramAsFontReadsIt(fontSub, data)
+		if program.data == nil {
+			return nil
+		}
+		return program.as(ctx, fontSub)
 	}
 	return nil
 }
@@ -2025,8 +2062,8 @@ func ExpectedSimpleFontWidths(ctx context.Context, doc *document.Document, fontD
 	if !ok || charCodeToGID == nil {
 		return nil, false
 	}
-	out := make(map[int]float64, len(charCodeToGID))
-	for code, gid := range charCodeToGID {
+	out := make(map[int]float64, len(charCodeToGID.program))
+	for code, gid := range charCodeToGID.all {
 		bw, ok := binaryWidths[gid]
 		if !ok {
 			continue

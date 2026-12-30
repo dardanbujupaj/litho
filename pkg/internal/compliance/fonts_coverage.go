@@ -6,7 +6,6 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
-	"github.com/gotenberg/litho/pkg/internal/typography"
 )
 
 // charSetRule returns the CharSet rule for Type1 font subsets.
@@ -126,8 +125,8 @@ func checkGlyphCoverage(ctx context.Context, doc *document.Document, fontDict as
 			return nil
 		}
 
-		fontData := extractFontProgramData(ctx, doc, fd, subtype)
-		if fontData == nil {
+		program := embeddedFontProgram(ctx, doc, fd, subtype)
+		if program == nil {
 			// ISO 19005-1, 6.3.5 asks the /CharSet of a Type 1 subset to list
 			// the names the subset defines, and a file that does not embed the
 			// subset holds nothing it could list them from, so part 1 fails the
@@ -157,7 +156,7 @@ func checkGlyphCoverage(ctx context.Context, doc *document.Document, fontDict as
 		// differently from the program (math/symbol fonts) cannot produce a
 		// false positive: only a name that is both rendered and present in the
 		// program, yet absent from /CharSet, is a genuine omission.
-		glyphNames := typography.ExtractGlyphNames(ctx, fontData)
+		glyphNames := program.glyphNames(ctx)
 		if glyphNames == nil {
 			return nil
 		}
@@ -213,11 +212,11 @@ func checkCharSetDeclaredCoverage(ctx context.Context, doc *document.Document, f
 	if completenessRule.Specification == "" {
 		return nil
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, programFontSubtype(ctx, doc, fontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, programFontSubtype(ctx, doc, fontDict))
+	if program == nil {
 		return nil
 	}
-	glyphNames := typography.ExtractGlyphNames(ctx, fontData)
+	glyphNames := program.glyphNames(ctx)
 	if glyphNames == nil {
 		return nil
 	}
@@ -406,7 +405,7 @@ func checkCIDFontGlyphCoverage(ctx context.Context, doc *document.Document, cidF
 			// t2): a subset CIDFont with a /CIDSet but no embedded program cannot
 			// satisfy cidSetListsAllGlyphs, since there is no program to list, so
 			// veraPDF fires (alongside the separate not-embedded rule).
-			if extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict)) == nil {
+			if embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict)) == nil {
 				return failf(rule, "font %s on page %d: /CIDSet present but the CIDFont subset is not embedded", fontName, pageNum)
 			}
 			// CFF subsets: ValidCIDs enumerates the embedded subset charset.
@@ -465,11 +464,11 @@ func checkCIDSetCompletenessTrueType(ctx context.Context, doc *document.Document
 	if !ok {
 		return nil
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
+	if program == nil {
 		return nil
 	}
-	numGlyphs := typography.ExtractNumGlyphs(fontData)
+	numGlyphs := program.numGlyphs(ctx)
 	if numGlyphs == 0 {
 		return nil // Not a parseable TrueType program (e.g. CFF).
 	}
@@ -485,7 +484,7 @@ func checkCIDSetCompletenessTrueType(ctx context.Context, doc *document.Document
 	if lookup != nil {
 		return checkCIDSetStreamMap(ctx, doc, cidFontDict, cidSetBits, numGlyphs, fontName, pageNum, rule)
 	}
-	listed := min(typography.ExtractNumberOfHMetrics(fontData), numGlyphs)
+	listed := min(program.numberOfHMetrics(ctx), numGlyphs)
 	for gid := 1; gid < listed; gid++ {
 		if !cidSetBits[uint16(gid)] { //nolint:gosec // gid < numGlyphs, a uint16 from maxp.
 			return failf(rule, "font %s on page %d: CID %d in font program not in /CIDSet",
@@ -605,11 +604,11 @@ func checkCIDSetCompletenessTrueTypeRendered(ctx context.Context, doc *document.
 	if usedCIDs == nil {
 		return nil
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
+	if program == nil {
 		return nil
 	}
-	numGlyphs := typography.ExtractNumGlyphs(fontData)
+	numGlyphs := program.numGlyphs(ctx)
 	if numGlyphs == 0 {
 		return nil // Not a TrueType program, or one with no glyph count to hold a CID.
 	}
@@ -726,18 +725,18 @@ func checkCIDSetCompleteness(ctx context.Context, doc *document.Document, cidFon
 	if fd == nil {
 		return nil
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
+	if program == nil {
 		return nil
 	}
 
 	// TrueType subsets use the full-program check (every glyph in the program);
 	// CFF subsets are scoped to the CIDs the content actually renders.
-	if typography.ExtractNumGlyphs(fontData) > 0 {
+	if program.numGlyphs(ctx) > 0 {
 		return checkCIDSetCompletenessTrueType(ctx, doc, cidFontDict, fd, cidSetObj, fontName, pageNum, rule)
 	}
 
-	validCIDs := typography.ExtractValidCIDs(fontData)
+	validCIDs := program.charsetCIDs(ctx)
 	// Lowest offending CID; see lowestOffender.
 	var worst lowestOffender[uint16]
 	for cid := range validCIDs {
@@ -765,13 +764,13 @@ func checkCIDSetCompletenessCFF(ctx context.Context, doc *document.Document, cid
 	if fd == nil {
 		return nil
 	}
-	fontData := extractFontProgramData(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
-	if fontData == nil {
+	program := embeddedFontProgram(ctx, doc, fd, fontSubtype(ctx, doc, cidFontDict))
+	if program == nil {
 		return nil
 	}
 
 	// Only check CFF fonts. Skip TrueType.
-	validCIDs := typography.ExtractValidCIDs(fontData)
+	validCIDs := program.charsetCIDs(ctx)
 	if validCIDs == nil {
 		return nil
 	}

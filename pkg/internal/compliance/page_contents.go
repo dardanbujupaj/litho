@@ -45,6 +45,10 @@ type sharedPageContents struct {
 	// ([pageReadings]).
 	readings pageReadings
 
+	// fonts keeps the embedded font programs the checks read
+	// ([runFontPrograms]).
+	fonts runFontPrograms
+
 	// plainPages holds, by the key of the content it reads
 	// ([pageContentKey]), the first page of the run that reads a plain
 	// content: one that decodes to some bytes and is no composed page.
