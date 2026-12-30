@@ -144,7 +144,7 @@ type rebuildScan struct {
 // scanForRebuild reads the whole file once for a rebuild.
 func (d *Document) scanForRebuild(ctx context.Context) (*rebuildScan, error) {
 	found := &rebuildScan{entries: make(map[int]xref.XRefEntry)}
-	err := scanFile(ctx, d.r, d.size, func(c scanChunk) {
+	err := scanFile(ctx, d.r, d.size, func(c scanChunk) int {
 		found.trailers = appendKeywordEnds(found.trailers, c, trailerKeyword)
 		found.eofs = appendKeywordEnds(found.eofs, c, eofKeyword)
 		for m, ok := nextObjHeader(c.data, 0); ok; m, ok = nextObjHeader(c.data, m[1]) {
@@ -172,6 +172,7 @@ func (d *Document) scanForRebuild(ctx context.Context) (*rebuildScan, error) {
 				found.headers = append(found.headers, at)
 			}
 		}
+		return openHeaderStart(c.data)
 	})
 	return found, err
 }

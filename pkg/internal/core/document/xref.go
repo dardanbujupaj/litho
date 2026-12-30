@@ -16,15 +16,14 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxEndobjScanBytes bounds the window read while looking for an object's
-// "endobj" keyword. It is an anti-DoS guard, not spec-mandated: the scan starts
-// at an offset taken from the cross-reference table, so a crafted entry could
-// otherwise point near the start of a huge file and have litho allocate and
-// search all of it for every object. 16 KB is far larger than any real
-// indirect object's header and payload preamble, and the window shrinks
-// further whenever the next object's offset is nearer. The endobj of an object
-// longer than the window goes unchecked.
-const maxEndobjScanBytes = 16384
+// unboundedEndobjScanBytes bounds the search for the "endobj" of an object
+// whose end nothing gives: its cross-reference offset does not lead to its
+// header, or the offsets after it do not lead to theirs
+// ([maxObjectEndProbes]). It is an anti-DoS guard, not spec-mandated: such
+// objects can each run to the end of the file, and a table can list as many as
+// it has bytes for. What is unchecked past it is one format rule of an object
+// the table misplaces.
+const unboundedEndobjScanBytes = 16384
 
 // startXRefTailBytes is how many bytes at the end of the file [FindStartXRef]
 // searches for the startxref keyword.
@@ -529,16 +528,12 @@ const mergeCheckInterval = 1024
 // object judged, rather than whichever ones happened to be resolved, iterate
 // the cross-reference entries and call this directly. See
 // [Document.ValidateXRefTableFormat] for the same arrangement on xref tables.
-func (d *Document) ValidateObjectHeaderFormat(offset int64, objNum int) []error {
-	return d.validateObjectHeaderFormat(offset, objNum)
-}
-
-// validateObjectHeaderFormat performs raw-byte validation of an indirect object
-// header "N G obj". The spec requires: object number and generation number
-// separated by a single white-space character, generation number and obj
-// keyword separated by a single white-space character, obj followed by EOL,
-// endobj preceded and followed by EOL. It returns the violations found, in byte
-// order.
+//
+// The spec requires: object number and generation number separated by a single
+// white-space character, generation number and obj keyword separated by a
+// single white-space character, obj followed by EOL, endobj preceded and
+// followed by EOL. The whole object is read for its endobj, and once ctx is
+// done the violations are those found until then.
 //
 // The rule (ISO 19005-2, 6.1.9 t1, ISO 19005-4, 6.1.8 t1) asks for "a single
 // white-space character", any of the six [lexer.IsWhitespace] knows, not for a
@@ -552,7 +547,7 @@ func (d *Document) ValidateObjectHeaderFormat(offset int64, objNum int) []error 
 //
 //   - pdfjs colors.pdf: writes every header as "3\n0\nobj", which veraPDF
 //     accepts.
-func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error {
+func (d *Document) ValidateObjectHeaderFormat(ctx context.Context, offset int64, objNum int) []error {
 	// Read enough bytes to cover the header: "NNNNNNNNN GGGGG obj\n" ≈ 25 bytes.
 	var buf [40]byte
 	// A short read, whatever cut it, is judged on the bytes it gave.
@@ -631,7 +626,7 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 
 	// Validate endobj: scan forward to find "endobj" and check it's
 	// preceded by an EOL marker (LF or CR).
-	return append(violations, d.validateEndobjFormat(offset, objNum)...)
+	return append(violations, d.validateEndobjFormat(ctx, offset, objNum)...)
 }
 
 // validateEndobjFormat scans the object body starting at offset to find
@@ -647,9 +642,8 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 // can place an object inside the body of the one before it, and the scan of that
 // one would end short of its own endobj until the augmentation moved the
 // entry. An offset that misses the header of the object listed there is
-// stepped over instead, as [Document.objectEnd] steps over it, and
-// [nextObjectHeader] still ends the window at the header the object really
-// has.
+// stepped over instead, as [Document.objectEnd] steps over it, and [endobjScan]
+// still ends at the header the object really has.
 //
 // The EOL before endobj is judged whatever the object holds, as ISO 19005-2/3,
 // 6.1.9 and ISO 19005-1 and -4, 6.1.8 require it of every indirect object.
@@ -677,139 +671,111 @@ func (d *Document) validateObjectHeaderFormat(offset int64, objNum int) []error 
 //     same offset before and after it reports the same findings, whether the
 //     window comes from the live index or the opening one. No PDF/A-1b or
 //     PDF/A-2b violation moves.
-func (d *Document) validateEndobjFormat(offset int64, objNum int) []error {
-	// A binary search over the ascending offsets keeps this O(log N) per
-	// object; scanning every entry here would be O(N^2) across a full pass on
-	// a file with many objects.
-	scanLimit := int64(maxEndobjScanBytes)
-	if next, ok := d.nextObjectStart(d.objectStarts, offset); ok && next-offset < scanLimit {
-		scanLimit = next - offset
-	}
-	buf := make([]byte, scanLimit)
-	// A short read, whatever cut it, is judged on the bytes it gave.
-	n, err := d.r.ReadAt(buf, offset)
-	if err != nil && err != io.EOF {
+func (d *Document) validateEndobjFormat(ctx context.Context, offset int64, objNum int) []error {
+	var scan endobjScan
+	reach := d.endobjReach(offset, objNum)
+	if err := scanFile(ctx, io.NewSectionReader(d.r, offset, reach), reach, scan.visit); err != nil {
+		// The bytes read before the failure are judged.
 		d.Logger.Debug("reading an object body", slog.Int("object_number", objNum), slog.Any("err", err))
 	}
-	if n < len("endobj")+4 { // too short to hold an object and its endobj
+	if !scan.found {
 		return nil
-	}
-	data := buf[:n]
-
-	// The cap above is the next offset the cross-reference table lists, which
-	// an incremental update can leave far past this object: a superseded
-	// definition keeps its bytes in the file but loses its xref entry, so the
-	// window runs on through it. Stop at the next object header instead, so the
-	// backward scan below cannot reach a dead object's "endobj" and report it
-	// against this one.
-	if hdr := nextObjectHeader(data); hdr > 0 {
-		data = data[:hdr]
-	}
-
-	// Scan backward for "endobj". Since `data` stops at the start of
-	// the next object the last endobj in the buffer belongs to this
-	// object, not a neighbour; embedded string occurrences earlier in
-	// the body are skipped over.
-	endobjIdx := -1
-	for i := len(data) - 6; i >= 0; i-- { // 6 = len("endobj"), the keyword matched just below.
-		if string(data[i:i+6]) == "endobj" {
-			endobjIdx = i
-			break
-		}
-	}
-	if endobjIdx < 1 {
-		return nil // Not found or at position 0.
 	}
 
 	var violations []error
-
-	prevByte := data[endobjIdx-1] //nolint:gosec // endobjIdx >= 1, checked above
-	if prevByte != '\n' && prevByte != '\r' {
+	if scan.before != '\n' && scan.before != '\r' {
 		violations = append(violations,
-			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj %d: endobj not preceded by EOL marker (0x%02X)", objNum, prevByte)))
+			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj %d: endobj not preceded by EOL marker (0x%02X)", objNum, scan.before)))
 	}
-
-	afterIdx := endobjIdx + 6 // 6 = len("endobj"): step past the keyword just matched.
-	if afterIdx < len(data) {
-		afterByte := data[afterIdx]
-		if afterByte != '\n' && afterByte != '\r' {
-			violations = append(violations,
-				parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj %d: endobj not followed by EOL marker (0x%02X)", objNum, afterByte)))
-		}
+	if !scan.ends && scan.after != '\n' && scan.after != '\r' {
+		violations = append(violations,
+			parser.NewFormatViolation(ErrObjectHeaderFormat, fmt.Sprintf("compliance: obj %d: endobj not followed by EOL marker (0x%02X)", objNum, scan.after)))
 	}
-
 	return violations
 }
 
-// nextObjectHeader returns the offset of the first indirect-object header
-// ("N G obj" on its own line) that starts after the one at the beginning of
-// data, or -1 when data holds only one object.
+// endobjReach returns how many bytes from offset hold object objNum with its
+// endobj: up to the next object the cross-reference table places, or to the
+// end of the file after the last one.
 //
-// Per ISO 32000-1, 7.3.10 the header is two non-negative integers and the obj
-// keyword, and 7.5.5 puts an EOL marker before the object number, which is what
-// makes the pattern specific enough to look for in bytes that may include
-// stream data. Only a header preceded by "endobj" and an EOL is accepted, so a
-// digit sequence inside a stream cannot end the window early.
-func nextObjectHeader(data []byte) int {
+// An object that neither gives an end, or whose own header is not at offset,
+// gets [unboundedEndobjScanBytes]. The other reaches overlap nowhere, so
+// scanning every object of a file reads the file once.
+func (d *Document) endobjReach(offset int64, objNum int) int64 {
+	left := max(0, d.size-offset)
+	next, ok := d.nextObjectStart(d.objectStarts, offset)
+	if ok {
+		left = min(left, next-offset)
+	}
+	last := len(d.objectStarts) == 0 || d.objectStarts[len(d.objectStarts)-1].offset <= offset
+	if left <= unboundedEndobjScanBytes || (ok || last) && d.headerMatchesAt(offset, objNum) {
+		return left
+	}
+	return unboundedEndobjScanBytes
+}
+
+// endobjScan finds the endobj keyword that ends the object a scan starts at:
+// the last one before the header of another object, since a string or a stream
+// can hold the keyword too.
+//
+// The bytes scanned can hold another object. They end at the next offset the
+// cross-reference table lists, which an incremental update can leave far past
+// this object: a superseded definition keeps its bytes in the file but loses
+// its entry, and its endobj must not be judged as this object's.
+type endobjScan struct {
+	found         bool
+	before, after byte // The bytes around the keyword.
+	ends          bool // Nothing follows the keyword.
+}
+
+// visit is the visit of [scanFile].
+func (s *endobjScan) visit(c scanChunk) int {
 	const keyword = "endobj"
-	for i := 0; ; {
-		next := bytes.Index(data[i:], []byte(keyword))
-		if next < 0 {
-			return -1
+	for from := 0; ; {
+		i := bytes.Index(c.data[from:], []byte(keyword))
+		if i < 0 {
+			return max(0, from-1, len(c.data)-len(keyword))
 		}
-		pos := i + next + len(keyword)
-		i = pos
+		at := from + i
+		from = at + len(keyword)
+		rest := c.data[from:]
+		if at > 0 {
+			s.found, s.ends, s.before = true, len(rest) == 0, c.data[at-1]
+			if !s.ends {
+				s.after = rest[0]
+			}
+		}
 		// Step over the end-of-line (and any spaces a lax producer wrote)
 		// separating this object from the next.
-		j := pos
-		for j < len(data) && (data[j] == '\r' || data[j] == '\n' || data[j] == ' ' || data[j] == '\t') {
-			j++
+		next := bytes.TrimLeft(rest, " \t\r\n")
+		header, cut := objectHeaderAt(next)
+		if cut && !c.last {
+			// The next chunk holds the keyword again with what follows.
+			return max(0, at-1)
 		}
-		if j == pos || j >= len(data) {
-			continue // No separator, so nothing can start here.
-		}
-		if isObjectHeaderAt(data[j:]) {
-			return j
+		if header && len(next) < len(rest) {
+			return scanDone
 		}
 	}
 }
 
-// isObjectHeaderAt reports whether data begins with "N G obj".
-func isObjectHeaderAt(data []byte) bool {
-	digits := func(p int) int {
-		start := p
-		for p < len(data) && data[p] >= '0' && data[p] <= '9' {
-			p++
+// objectHeaderAt reports whether data begins with "N G obj" (ISO 32000-1,
+// 7.3.10), and whether data ends before it can tell.
+func objectHeaderAt(data []byte) (header, cut bool) {
+	for range 2 {
+		rest := bytes.TrimLeft(data, "0123456789")
+		if len(rest) == len(data) {
+			return false, len(data) == 0
 		}
-		if p == start {
-			return -1
+		data = bytes.TrimLeft(rest, " \t\r\n")
+		if len(data) == len(rest) {
+			return false, len(rest) == 0
 		}
-		return p
 	}
-	spaces := func(p int) int {
-		start := p
-		for p < len(data) && (data[p] == ' ' || data[p] == '\r' || data[p] == '\n' || data[p] == '\t') {
-			p++
-		}
-		if p == start {
-			return -1
-		}
-		return p
+	if len(data) < len("obj") {
+		return false, bytes.HasPrefix([]byte("obj"), data)
 	}
-	p := digits(0)
-	if p < 0 {
-		return false
-	}
-	if p = spaces(p); p < 0 {
-		return false
-	}
-	if p = digits(p); p < 0 {
-		return false
-	}
-	if p = spaces(p); p < 0 {
-		return false
-	}
-	return bytes.HasPrefix(data[p:], []byte("obj"))
+	return bytes.HasPrefix(data, []byte("obj")), false
 }
 
 // maxXRefFormatCheckBytes bounds the window [Document.ValidateXRefTableFormat]

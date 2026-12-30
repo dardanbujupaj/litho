@@ -600,7 +600,7 @@ func (o *objStmData) parser(off, end int, objectLimit int64) *parser.Parser {
 // [Document.parseNormalObject] does for an uncompressed object, and a member
 // that does not parse records an empty list. The findings are the parser's
 // alone: ISO 32000-1, 7.5.7 stores the object with no "obj" header and no
-// endobj keyword, so the layout [Document.validateObjectHeaderFormat] judges
+// endobj keyword, so the layout [Document.ValidateObjectHeaderFormat] judges
 // is not there. What the parser judges is the object's own syntax, the same
 // inside an object stream as outside one: ISO 19005-1/2/3, 6.1.6 states the
 // hex string tests over every string a file writes, and a stream written in
@@ -1704,8 +1704,8 @@ func (d *Document) headerMatchesAt(offset int64, num int) bool {
 // resolution check every object after it, a cost quadratic in the object
 // count. A table that places the next object correctly needs one check, and
 // one that points a few objects astray still finds a header within the bound.
-// Past it the parse runs to the end of the file, and the endobj scan to its own
-// cap, [maxEndobjScanBytes].
+// Past it the parse runs to the end of the file, and the endobj scan to the
+// window it gives an object of unknown end, [unboundedEndobjScanBytes].
 //
 // # Corpus evidence
 //
@@ -1758,7 +1758,10 @@ func (d *Document) nextObjectStart(starts []objectStart, offset int64) (int64, b
 // found in the raw document bytes.
 func scanIndirectObjects(ctx context.Context, r io.ReaderAt, size int64) (map[int]xref.XRefEntry, error) {
 	entries := make(map[int]xref.XRefEntry)
-	err := scanFile(ctx, r, size, func(c scanChunk) { recordIndirectObjectOffsets(c, entries) })
+	err := scanFile(ctx, r, size, func(c scanChunk) int {
+		recordIndirectObjectOffsets(c, entries)
+		return openHeaderStart(c.data)
+	})
 	return entries, err
 }
 
@@ -2043,7 +2046,7 @@ func (d *Document) parseNormalObject(ctx context.Context, ref ast.PdfIndirectRef
 	// already triggered the augmentation.
 	var formatViolations []error
 	if checkFormat {
-		formatViolations = d.validateObjectHeaderFormat(entry.Offset, ref.ObjectNum)
+		formatViolations = d.ValidateObjectHeaderFormat(ctx, entry.Offset, ref.ObjectNum)
 	}
 
 	lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, entry.Offset))
@@ -2143,7 +2146,7 @@ func (d *Document) VisitObjectFormatViolations(ctx context.Context, objNum int, 
 	var p *parser.Parser
 	switch entry.Type {
 	case xref.XRefTypeNormal:
-		for _, v := range d.validateObjectHeaderFormat(entry.Offset, objNum) {
+		for _, v := range d.ValidateObjectHeaderFormat(ctx, entry.Offset, objNum) {
 			visit(v)
 		}
 		lex := lexer.NewLexer(ioat.NewReader(d.r, d.size, entry.Offset))
