@@ -243,7 +243,7 @@ func openZip(ctx context.Context, src *office.Source, opts Options, outer bool) 
 		if !bytes.HasPrefix(inner, zipMagic) {
 			return nil, fmt.Errorf("%w: the encrypted package is not a zip archive", office.ErrMalformed)
 		}
-		q, err := openZip(ctx, office.NewSource(inner), Options{Password: password}, false)
+		q, err := openZip(ctx, office.NewSource(inner), Options{Password: password, MaxParsed: opts.MaxParsed}, false)
 		if err != nil {
 			return nil, fmt.Errorf("opening the encrypted package: %w", err)
 		}
