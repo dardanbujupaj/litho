@@ -779,6 +779,9 @@ func (b *builder) block(c *odf.Element, ctx *blockCtx) []*layout.Node {
 		// A frame anchored to the page or a paragraph sits among the body's
 		// blocks.
 		return b.blockFrame(c, *ctx)
+	case odf.NSDr3d:
+		b.scene()
+		return nil
 	case odf.NSOffice:
 		if c.Name.Local == "annotation-end" && b.comments != nil {
 			// A range ending between paragraphs ends with the last one.
@@ -1676,6 +1679,8 @@ func (b *builder) inlineElement(c *odf.Element, t textState, out *[]*layout.Node
 		if b.comments != nil && (c.Name.Local == "annotation" || c.Name.Local == "annotation-end") {
 			b.commentMark(c, out)
 		}
+	case odf.NSDr3d:
+		b.scene()
 	case odf.NSTable, odf.NSForm:
 	default:
 		b.inline(c, t, out, ws, depth)

@@ -1689,12 +1689,30 @@ func undescribed(n *layout.Node, g frameGeom) *layout.Node {
 	return n
 }
 
+// frameObject is a kind of content of a draw:frame that is drawn as the
+// frame's replacement picture: what names it in the warnings of a
+// document, and the words that name it to a reader.
+type frameObject struct{ key, name string }
+
+// frameObjects are the contents of a draw:frame drawn as its replacement
+// picture (ODF 1.3, Part 3, 10.4.6 to 10.4.10), by their local name.
+var frameObjects = map[string]*frameObject{
+	"object":         {"object", "embedded objects"},
+	"object-ole":     {"object", "embedded objects"},
+	"plugin":         {"media", "audio and video"},
+	"applet":         {"frame-applet", "Java applets"},
+	"floating-frame": {"frame-floating-frame", "floating frames"},
+}
+
 // frame builds a draw:frame (10.4.2) from its first content it draws: a
 // picture, a text box, or an object's replacement picture.
 func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 	alt := odf.Describe(c)
 	var object *odf.Element
 	var pdfErr error
+	// lacks is what the frame holds that is drawn as its replacement
+	// picture alone, a draw:image after it.
+	var lacks *frameObject
 	for _, k := range c.Children {
 		switch {
 		case k.Is(odf.NSDraw, "image"):
@@ -1712,6 +1730,9 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			pic = odf.AdjustPicture(b.ctx, &b.adjusted, pic, g.props)
 			if msg := b.adjusted.Cut(); msg != "" {
 				b.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
+			}
+			if lacks != nil {
+				b.warn(lacks.key, warn.ContentUnsupported, warn.Approximated, lacks.name+" are drawn as their replacement picture")
 			}
 			if alt == "" {
 				alt = b.captions[c]
@@ -1750,11 +1771,13 @@ func (b *builder) frame(c *odf.Element, g frameGeom, depth int) *layout.Node {
 			}
 			// The replacement picture, a draw:image after the object, is
 			// tried next.
-			object = k
-			b.warn("object", warn.ContentUnsupported, warn.Approximated, "embedded objects are drawn as their replacement picture")
-		case k.Is(odf.NSDraw, "object-ole"):
-			b.warn("object", warn.ContentUnsupported, warn.Approximated, "embedded objects are drawn as their replacement picture")
+			object, lacks = k, frameObjects["object"]
+		case k.Name.Space == odf.NSDraw && frameObjects[k.Name.Local] != nil:
+			lacks = frameObjects[k.Name.Local]
 		}
+	}
+	if lacks != nil && b.err == nil {
+		b.warn(lacks.key+"-empty", warn.ContentUnsupported, warn.Omitted, lacks.name+" without a replacement picture that draws are left out")
 	}
 	if pdfErr != nil {
 		b.warn("picture-pdf", warn.PictureUnreadable, warn.Omitted, fmt.Sprintf("an embedded PDF page is left out, its frame holding no replacement picture: the PDF does not read (%v)", pdfErr))

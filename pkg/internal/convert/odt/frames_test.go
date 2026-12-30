@@ -889,3 +889,36 @@ func TestGroupBounds_NestedOnce(t *testing.T) {
 		t.Errorf("the outer group is %.2f points wide: the groups in it were read again", got.w)
 	}
 }
+
+// TestFrame_WithoutReplacement says that an object is left out when its
+// frame holds no picture that stands for it, and that it is drawn as the
+// picture when it does; a 3-D scene is always left out.
+func TestFrame_WithoutReplacement(t *testing.T) {
+	t.Parallel()
+	const none, pic = "", `<draw:image xlink:href="Pictures/a.png"/>`
+	frame := func(content string) string {
+		return `<draw:frame text:anchor-type="as-char" svg:width="2cm" svg:height="2cm">` + content + `</draw:frame>`
+	}
+	for _, tc := range []struct {
+		body, want string
+		effect     warn.Effect
+	}{
+		{frame(`<draw:object-ole xlink:href="./x"/>` + none), "embedded objects without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:object xlink:href="./x"/>` + none), "embedded objects without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:object-ole xlink:href="./x"/>` + pic), "embedded objects are drawn as their replacement picture", warn.Approximated},
+		{frame(`<draw:plugin xlink:href="./x"/>` + none), "audio and video without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:plugin xlink:href="./x"/>` + pic), "audio and video are drawn as their replacement picture", warn.Approximated},
+		{frame(`<draw:applet draw:code="x"/>`), "Java applets without a replacement picture that draws are left out", warn.Omitted},
+		{frame(`<draw:floating-frame xlink:href="./x"/>`), "floating frames without a replacement picture that draws are left out", warn.Omitted},
+		{`<dr3d:scene xmlns:dr3d="urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0" svg:width="2cm" svg:height="2cm"><svg:title>t</svg:title></dr3d:scene>`, "3D scenes are not drawn", warn.Omitted},
+		{`<draw:g text:anchor-type="as-char"><dr3d:scene xmlns:dr3d="urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0"/></draw:g>`, "3D scenes are not drawn", warn.Omitted},
+	} {
+		d := convertDoc(t, doc{body: `<text:p>a` + tc.body + `b</text:p>`, pictures: map[string][]byte{"Pictures/a.png": tinyPNG(t)}}.pack(t), office.Options{})
+		if len(d.Warnings) != 1 || d.Warnings[0].Message != tc.want || d.Warnings[0].Effect != tc.effect {
+			t.Errorf("%s: warnings %+v, want %q", tc.body, d.Warnings, tc.want)
+		}
+		if got := docText(d); got != "ab" {
+			t.Errorf("%s: text %q, want ab", tc.body, got)
+		}
+	}
+}
