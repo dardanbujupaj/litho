@@ -115,7 +115,7 @@ func (d *document) parseNumbering(part string, root *ooxml.Element) *numbering {
 				continue
 			}
 			if s, ok := ooxml.Int(attrOr(o.Child(w, "startOverride"), "val")); ok {
-				ni.starts[i] = new(s)
+				ni.starts[i] = new(countStart(s))
 			}
 			if l := o.Child(w, "lvl"); l != nil {
 				lv := d.parseLevel(l)
@@ -173,11 +173,15 @@ func (lv *level) withBullet(l *ooxml.Element, bullets map[string]picBullet) {
 	}
 }
 
+// countStart returns v, the number a list starts at, within the range its
+// counter grows from without overflow ([intconv.MaxCountStart]).
+func countStart(v int) int { return max(-intconv.MaxCountStart, min(v, intconv.MaxCountStart)) }
+
 // parseLevel reads a w:lvl element.
 func (d *document) parseLevel(l *ooxml.Element) level {
 	lv := level{start: 1, format: "decimal", suffix: "tab", restart: -1, set: true}
 	if v, ok := ooxml.Int(attrOr(l.Child(w, "start"), "val")); ok {
-		lv.start = max(-intconv.MaxCountStart, min(v, intconv.MaxCountStart))
+		lv.start = countStart(v)
 	}
 	if f := l.Child(w, "numFmt"); f != nil {
 		lv.format = attrOr(f, "val")

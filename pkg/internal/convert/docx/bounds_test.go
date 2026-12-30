@@ -72,3 +72,17 @@ func TestParaStyle_LineMultiple(t *testing.T) {
 		}
 	}
 }
+
+// TestCountStart bounds the first number of a list and the one its override
+// restarts it at alike.
+func TestCountStart(t *testing.T) {
+	t.Parallel()
+	numbering := `<w:numbering ` + nsDecl + `><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="2147483647"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl></w:abstractNum>` +
+		`<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>` +
+		`<w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="2147483647"/></w:lvlOverride></w:num></w:numbering>`
+	d := build(t, `<w:p/>`, map[string]string{"word/numbering.xml": numbering}).d
+	first, _ := d.numbering.nums[1].next(0)
+	if over, _ := d.numbering.nums[2].next(0); over != first {
+		t.Errorf("a list starts at %s, its override at %s", first, over)
+	}
+}
