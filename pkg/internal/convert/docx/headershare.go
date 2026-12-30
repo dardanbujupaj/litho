@@ -3,7 +3,44 @@ package docx
 import (
 	"cmp"
 	"slices"
+
+	"github.com/gotenberg/litho/pkg/internal/layout"
 )
+
+// sectionGeometry is what of a section the content of a header or a footer
+// is built and placed from: sections alike in it, naming the same part, show
+// the same header.
+type sectionGeometry struct {
+	width, height, header, footer, gutter float64
+	margin                                [4]float64
+	asked                                 [4]bool
+	cols                                  int
+	colSpace, firstCol                    float64
+}
+
+// geometry returns the geometry of s.
+func (s *section) geometry() sectionGeometry {
+	return sectionGeometry{
+		width: s.width, height: s.height, header: s.header, footer: s.footer, gutter: s.gutter,
+		margin: s.margin, asked: s.asked,
+		cols: s.cols, colSpace: s.colSpace, firstCol: s.columnWidth(),
+	}
+}
+
+// bandKey names a header or footer part measured on the pages of a section
+// ([pages.measure]).
+type bandKey struct {
+	at   sectionGeometry
+	part string
+	foot bool
+}
+
+// band is a header or footer measured: its height, and the areas of its
+// drawings and tables the text keeps clear of.
+type band struct {
+	height float64
+	areas  []layout.PageExclusion
+}
 
 // sectionStarts is where the sections of a document of total pages start,
 // found once for all its pages.

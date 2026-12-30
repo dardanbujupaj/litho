@@ -41,6 +41,27 @@ func TestMargins_NumberedHeader(t *testing.T) {
 	}
 }
 
+// TestMeasured_SectionsAlike measures a header once for the sections of one
+// page.
+func TestMeasured_SectionsAlike(t *testing.T) {
+	t.Parallel()
+	sect := func(w string) string {
+		return `<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdheader1"/><w:pgSz w:w="` + w + `" w:h="15840"/></w:sectPr></w:pPr></w:p>`
+	}
+	b := build(t, sect("12240")+sect("12240")+sect("10000")+sect("12240")+`<w:p/>`, map[string]string{
+		"word/header1.xml": `<w:hdr ` + nsDecl + `><w:p><w:r><w:t>Head</w:t></w:r></w:p></w:hdr>`,
+	})
+	p := b.d.newPages(b.secs)
+	if len(p.bands) != 2 {
+		t.Errorf("%d headers measured, want one for each page width", len(p.bands))
+	}
+	for i, s := range b.secs {
+		if s.headerH["default"] <= 0 {
+			t.Errorf("section %d: header of height %v", i, s.headerH["default"])
+		}
+	}
+}
+
 // TestContent_Charged refuses the grid of a header's table past the memory
 // budget, and gives back what a header it builds held.
 func TestContent_Charged(t *testing.T) {

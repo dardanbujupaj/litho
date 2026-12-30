@@ -3,6 +3,7 @@ package docx
 import (
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,6 +64,8 @@ type pages struct {
 	// document they lead to.
 	hfLinks []typeset.Link
 	anchors map[string]typeset.Dest
+	// bands holds the headers and footers measured.
+	bands map[bandKey]band
 	// starts is where the sections start, nil until a page asks for its
 	// number and again once the sections are placed ([pages.sectionStarts]).
 	starts *sectionStarts
@@ -102,19 +105,22 @@ func (d *document) newPages(secs []*section) *pages {
 		for _, kind := range []string{"default", "first", "even"} {
 			probe := &fieldValues{page: 1, pages: 1, sectionPages: 1, format: "decimal"}
 			if part := s.headers[kind]; part != "" {
-				s.headerH[kind], s.areas[kind] = p.measure(s, part, probe, false)
+				b := p.measured(s, part, probe, false)
+				s.headerH[kind], s.areas[kind] = b.height, b.areas
 			}
 			if part := s.footers[kind]; part != "" {
-				var areas []layout.PageExclusion
-				s.footerH[kind], areas = p.measure(s, part, probe, true)
-				s.areas[kind] = append(s.areas[kind], areas...)
+				b := p.measured(s, part, probe, true)
+				s.footerH[kind], s.areas[kind] = b.height, slices.Concat(s.areas[kind], b.areas)
 			}
 		}
-		if d.footNotice != nil && p.notices[s.contentWidth()] == nil {
-			if p.notices == nil {
-				p.notices = map[float64]*layout.FootnoteNotice{}
+		if d.footNotice != nil {
+			width := s.contentWidth()
+			if _, ok := p.notices[width]; !ok {
+				if p.notices == nil {
+					p.notices = map[float64]*layout.FootnoteNotice{}
+				}
+				p.notices[width] = p.notice(width)
 			}
-			p.notices[s.contentWidth()] = p.notice(s.contentWidth())
 		}
 	}
 	return p
@@ -200,6 +206,21 @@ func (p *pages) content(sec *section, part string, v *fieldValues) (*layout.Node
 	anchors := p.d.marginAnchors
 	p.d.inMargin, p.d.marginAnchors, p.d.page = false, nil, page
 	return n, anchors
+}
+
+// measured returns the header or footer part measured on the pages of s,
+// once for the sections alike.
+func (p *pages) measured(s *section, part string, v *fieldValues, foot bool) band {
+	key := bandKey{at: s.geometry(), part: part, foot: foot}
+	b, ok := p.bands[key]
+	if !ok {
+		b.height, b.areas = p.measure(s, part, v, foot)
+		if p.bands == nil {
+			p.bands = map[bandKey]band{}
+		}
+		p.bands[key] = b
+	}
+	return b
 }
 
 // measure returns the height of a header or footer part laid out at the
