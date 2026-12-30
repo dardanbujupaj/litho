@@ -155,7 +155,7 @@ func silhouette(mem *limits.Budget, frags []typeset.Fragment, r typeset.Rect, bo
 	return out
 }
 
-// mapOps returns ops mapped by m.
+// mapOps returns ops mapped by m, ops itself under the identity.
 func mapOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
 	if m == typeset.Identity {
 		return ops

@@ -128,7 +128,7 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 					}
 				}
 				if x := (width - l.Width) / 2; x != 0 || y != 0 {
-					line = transformOps(line, typeset.Matrix{A: 1, D: 1, E: x, F: y})
+					line = mapOps(line, typeset.Matrix{A: 1, D: 1, E: x, F: y})
 				}
 				ops = append(ops, line...)
 				if i < len(lines)-1 {
@@ -146,11 +146,11 @@ func (d *document) vmlTextPath(k *ooxml.Element, st *css.Style, w, h float64) *l
 				m = typeset.Matrix{A: r.Width / (x1 - x0), D: r.Height / (y1 - y0)}
 				m.E, m.F = r.X-float64(x0*m.A), r.Y-float64(y0*m.D)
 			}
-			ops = transformOps(ops, m)
+			ops = mapOps(ops, m)
 		}
 		var out []typeset.Fragment
 		if shadow != nil {
-			sh := transformOps(ops, typeset.Matrix{A: 1, D: 1, E: shadowDX, F: shadowDY})
+			sh := mapOps(ops, typeset.Matrix{A: 1, D: 1, E: shadowDX, F: shadowDY})
 			out = append(out, shape.Fill(sh, r, shape.Paint{Kind: shape.PaintSolid, Color: *shadow})...)
 		}
 		return append(out, ss.PaintOps(ops, r)...)
@@ -231,10 +231,10 @@ func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width fl
 		for _, f := range fs {
 			switch v := f.(type) {
 			case *typeset.Path:
-				ops = append(ops, transformOps(v.Ops, m)...)
+				ops = append(ops, mapOps(v.Ops, m)...)
 			case *typeset.Text:
 				if !v.Invisible {
-					ops = append(ops, transformOps(outlines.Run(nil, v), m)...)
+					ops = append(ops, mapOps(outlines.Run(nil, v), m)...)
 				}
 			case *typeset.Group:
 				gt := v.Transform
@@ -296,16 +296,4 @@ func opsBounds(ops []typeset.PathOp) (x0, y0, x1, y1 float64, ok bool) {
 		}
 	}
 	return x0, y0, x1, y1, ok
-}
-
-// transformOps returns ops mapped through m.
-func transformOps(ops []typeset.PathOp, m typeset.Matrix) []typeset.PathOp {
-	out := make([]typeset.PathOp, len(ops))
-	for i, op := range ops {
-		out[i].Kind = op.Kind
-		for j, p := range op.P {
-			out[i].P[j] = typeset.Point{X: float64(m.A*p.X) + float64(m.C*p.Y) + m.E, Y: float64(m.B*p.X) + float64(m.D*p.Y) + m.F}
-		}
-	}
-	return out
 }
