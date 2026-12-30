@@ -251,7 +251,14 @@ var pseudoHref = regexp.MustCompile(`\shref\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 
 // decodeXML returns data in UTF-8: as it is, unless its XML declaration
 // names another encoding the WHATWG Encoding Standard knows (XML 1.0,
-// 4.3.3), which decodes it. A byte order mark decides first.
+// 4.3.3), which decodes it. A byte order mark decides first. A declaration
+// that reads as ASCII is not in UTF-16, whatever it says: programs that
+// write XML into a string of theirs name UTF-16, and save it in UTF-8.
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 156 draws a file in UTF-8 whose declaration names
+//     UTF-16.
 func decodeXML(data []byte) []byte {
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || !bytes.HasPrefix(data, []byte("<?xml")) {
 		return data
@@ -265,7 +272,7 @@ func decodeXML(data []byte) []byte {
 		return data
 	}
 	enc, name := charset.Lookup(string(m[1]))
-	if enc == nil || name == "utf-8" {
+	if enc == nil || name == "utf-8" || strings.HasPrefix(name, "utf-16") {
 		return data
 	}
 	out, err := enc.NewDecoder().Bytes(data)
