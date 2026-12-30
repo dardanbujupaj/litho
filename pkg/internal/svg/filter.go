@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -22,8 +23,8 @@ const colourMatrixValues = 20
 
 // primitivesPerPass is how many primitives of a filter count as one drawing
 // of its region against the pixels a conversion filters
-// ([effect.Page.Take]): each is a pass over them, and real filters chain a
-// handful.
+// ([effect.Page.Take]): each is a pass over them. Anti-DoS guard, not
+// spec-mandated: real filters chain a handful.
 const primitivesPerPass = 64
 
 // errFilterSkipped reports a filter the renderer draws the content
@@ -224,6 +225,7 @@ func (g *filterGraph) run(ctx context.Context, src *effect.Surface, k, ox, oy fl
 		}
 		return s, err
 	}
+	own := func(s *effect.Surface) { owned = append(owned, s) }
 	clone := func(s *effect.Surface) (*effect.Surface, error) {
 		c, err := s.Clone(ctx)
 		if err == nil {
@@ -268,12 +270,16 @@ func (g *filterGraph) run(ctx context.Context, src *effect.Surface, k, ox, oy fl
 		}
 		return source, nil
 	}
-	// in returns a copy of the input name of p in the colour space linear
-	// asks, its subregion with it.
-	in := func(name string, linear bool) (*effect.Surface, image.Rectangle, error) {
+	// in returns the input name of p in the colour space linear asks, its
+	// subregion with it: a copy, unless the caller only reads it and it is
+	// in that space already.
+	in := func(name string, linear, read bool) (*effect.Surface, image.Rectangle, error) {
 		res, err := input(name)
 		if err != nil {
 			return nil, image.Rectangle{}, err
+		}
+		if read && res.linear == linear {
+			return res.s, res.rect, nil
 		}
 		c, err := clone(res.s)
 		if err != nil {
@@ -291,7 +297,7 @@ func (g *filterGraph) run(ctx context.Context, src *effect.Surface, k, ox, oy fl
 		}
 		ps := g.r.styleOf(p)
 		linear := !ps.sRGBFilters
-		out, rect, err := g.primitive(ctx, p, name, ps, linear, k, in, fresh)
+		out, rect, err := g.primitive(ctx, p, name, ps, linear, k, in, fresh, own)
 		if err != nil {
 			return nil, err
 		}
@@ -310,14 +316,12 @@ func (g *filterGraph) run(ctx context.Context, src *effect.Surface, k, ox, oy fl
 		// A filter of no primitive draws nothing (Filter Effects 1, 8.3).
 		return effect.New(ctx, effect.RGBA, src.W, src.H, src.Grid)
 	}
-	out, err := last.s.Clone(ctx)
-	if err != nil {
-		return nil, err
-	}
+	out := last.s
 	if err := convertSpace(ctx, out, last.linear, false); err != nil {
-		out.Release()
 		return nil, err
 	}
+	// The last result is the caller's: it is not released with the others.
+	owned = slices.DeleteFunc(owned, func(s *effect.Surface) bool { return s == out })
 	return out, nil
 }
 
@@ -380,7 +384,8 @@ func (g *filterGraph) subregion(p *html.Node, def, region image.Rectangle, px fu
 // the union of its inputs' subregions, empty for a primitive with none.
 func (g *filterGraph) primitive(
 	ctx context.Context, p *html.Node, name string, ps *style, linear bool, k float64,
-	in func(string, bool) (*effect.Surface, image.Rectangle, error), fresh func() (*effect.Surface, error),
+	in func(string, bool, bool) (*effect.Surface, image.Rectangle, error), fresh func() (*effect.Surface, error),
+	own func(*effect.Surface),
 ) (*effect.Surface, image.Rectangle, error) {
 	// num reads a number attribute of p, 0 when it is absent or invalid,
 	// the default of every one the primitives read here.
@@ -413,7 +418,9 @@ func (g *filterGraph) primitive(
 			if c.Type != html.ElementNode || !strings.EqualFold(c.Data, "feMergeNode") {
 				continue
 			}
-			node, rect, err := in(attrOf(c, "in"), linear)
+			// A copy a node, held until the filter ends, so that the
+			// memory budget bounds how many nodes are composited.
+			node, rect, err := in(attrOf(c, "in"), linear, false)
 			if err != nil {
 				return nil, image.Rectangle{}, err
 			}
@@ -424,7 +431,9 @@ func (g *filterGraph) primitive(
 		}
 		return s, union, nil
 	}
-	s, rect, err := in(attrOf(p, "in"), linear)
+	// These only read their input: they draw into another surface.
+	read := name == "feComposite" || name == "feBlend" || name == "feTile" || name == "feDropShadow"
+	s, rect, err := in(attrOf(p, "in"), linear, read)
 	if err != nil {
 		return nil, image.Rectangle{}, err
 	}
@@ -480,7 +489,7 @@ func (g *filterGraph) primitive(
 		}
 		return out, image.Rectangle{}, effect.Tile(ctx, out, s, rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y)
 	case "feComposite", "feBlend":
-		dst, rect2, err := in(attrOf(p, "in2"), linear)
+		dst, rect2, err := in(attrOf(p, "in2"), linear, false)
 		if err != nil {
 			return nil, image.Rectangle{}, err
 		}
@@ -501,7 +510,7 @@ func (g *filterGraph) primitive(
 		}
 		return dst, union, effect.Composite(ctx, dst, s, effect.Over)
 	case "feDropShadow":
-		return g.dropShadow(ctx, p, ps, linear, k, s, rect, fresh)
+		return g.dropShadow(ctx, p, ps, linear, k, s, rect, own)
 	}
 	return s, rect, nil
 }
@@ -509,7 +518,7 @@ func (g *filterGraph) primitive(
 // dropShadow applies feDropShadow (Filter Effects 1, 9.10): the input's
 // alpha blurred by stdDeviation, moved by dx and dy, flooded with
 // flood-color and flood-opacity, under the input.
-func (g *filterGraph) dropShadow(ctx context.Context, p *html.Node, ps *style, linear bool, k float64, s *effect.Surface, rect image.Rectangle, fresh func() (*effect.Surface, error)) (*effect.Surface, image.Rectangle, error) {
+func (g *filterGraph) dropShadow(ctx context.Context, p *html.Node, ps *style, linear bool, k float64, s *effect.Surface, rect image.Rectangle, own func(*effect.Surface)) (*effect.Surface, image.Rectangle, error) {
 	cov, err := effect.AlphaOf(ctx, s)
 	if err != nil {
 		return nil, image.Rectangle{}, err
@@ -540,14 +549,8 @@ func (g *filterGraph) dropShadow(ctx context.Context, p *html.Node, ps *style, l
 	if err != nil {
 		return nil, image.Rectangle{}, err
 	}
-	out, err := fresh()
-	if err != nil {
-		shadow.Release()
-		return nil, image.Rectangle{}, err
-	}
-	copy(out.Pix, shadow.Pix)
-	shadow.Release()
-	return out, rect, effect.Composite(ctx, out, s, effect.Over)
+	own(shadow)
+	return shadow, rect, effect.Composite(ctx, shadow, s, effect.Over)
 }
 
 // colourMatrix returns the matrix of the feColorMatrix p (Filter Effects
