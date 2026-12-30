@@ -999,8 +999,13 @@ func (r *reader) inline(el *odf.Element, tc *textCtx, rs runState, href string, 
 			w.raw(slides.Run{Text: cmp.Or(editor, k.TextContent()), Style: st, Href: href})
 		case "ruby":
 			r.inline(k.Child(odf.NSText, "ruby-base"), tc, rs, href, w, depth+1)
+			if strings.TrimSpace(k.Child(odf.NSText, "ruby-text").TextContent()) != "" {
+				r.warn("ruby", warn.ContentUnsupported, warn.Omitted, "ruby text over its base is not drawn")
+			}
+		case "note":
+			r.warn("text-note", warn.ContentUnsupported, warn.Omitted, "footnotes and endnotes in a presentation's text are not printed")
 		case "soft-page-break", "bookmark", "bookmark-start", "bookmark-end", "reference-mark", "reference-mark-start",
-			"reference-mark-end", "change", "change-start", "change-end", "note", "ruby-text":
+			"reference-mark-end", "change", "change-start", "change-end", "ruby-text":
 		default:
 			r.inline(k, tc, rs, href, w, depth+1)
 		}
