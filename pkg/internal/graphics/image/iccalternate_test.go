@@ -86,9 +86,9 @@ func TestDecodeImage_ICCBasedAlternate(t *testing.T) {
 			[]string{unusable(3, "[/Pattern /DeviceRGB]")},
 		},
 		{
-			"a chain of twenty alternates reads as its last", "[/ICCBased 5 0 R]", lab,
+			"a chain of 2,000 alternates reads as its last", "[/ICCBased 5 0 R]", lab,
 			[]byte{128, 200, 40},
-			chain(20, lab),
+			chain(2000, lab),
 		},
 		{
 			"an alternate naming its own space ends at the device space", "[/ICCBased 5 0 R]", "/DeviceRGB",

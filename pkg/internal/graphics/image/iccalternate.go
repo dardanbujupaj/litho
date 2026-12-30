@@ -13,15 +13,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 )
 
-// maxICCAlternateDepth bounds the colour space arrays a substitution of
-// /Alternate spaces descends through: an ICCBased space whose /Alternate is
-// another ICCBased space, or an Indexed, Separation or DeviceN space around
-// one. Anti-DoS guard, not spec-mandated, on the recursion alone: a chain that
-// comes back to a profile ends there, and Table 66 of ISO 32000-1, which lets an
-// alternate be any space but Pattern, gives a producer no reason to chain
-// hundreds.
-const maxICCAlternateDepth = 256
-
 // ICCAlternate returns the /Alternate of the ICCBased stream dictionary
 // profile, whose /N states n components, when ISO 32000-1, 8.6.5.5, Table 66
 // lets a reader use it in place of a profile it cannot use: a colour space
@@ -104,13 +95,13 @@ func (r SpaceRole) admits(family string) bool {
 // [withICCAlternates] names, and whether anything was replaced. An alternate
 // the role does not admit leaves its ICCBased space as it is, read in the
 // device space of its /N. A chain is followed to its end, and to the space that
-// comes back to a profile of it, which stays as it is ([maxICCAlternateDepth]).
+// comes back to a profile of it, which stays as it is.
 // cs is not modified.
 //
 // The image decoder, the renderer, recolouring and flattening all substitute
 // through it, so each reads an unusable profile through the same space.
 func SubstituteICCAlternate(ctx context.Context, doc *document.Document, cs ast.PdfObject, intent icc.Intent, role SpaceRole) (ast.PdfObject, bool) {
-	return substituteICCAlternate(ctx, doc, cs, intent, role, nil)
+	return substituteICCAlternate(ctx, doc, cs, intent, role, make(map[int]bool))
 }
 
 // withICCAlternates returns dict with its /ColorSpace replaced where an
@@ -138,7 +129,7 @@ func withICCAlternates(ctx context.Context, doc *document.Document, dict ast.Pdf
 	if !ok {
 		return dict
 	}
-	sub, changed := substituteICCAlternate(ctx, doc, csObj, intent, RoleSpace, nil)
+	sub, changed := substituteICCAlternate(ctx, doc, csObj, intent, RoleSpace, make(map[int]bool))
 	if !changed {
 		return dict
 	}
@@ -150,60 +141,63 @@ func withICCAlternates(ctx context.Context, doc *document.Document, dict ast.Pdf
 // substituteICCAlternate returns the space obj stands for in the role once
 // the /Alternate of every ICCBased space litho cannot use, in the positions
 // [withICCAlternates] names, replaces it, and whether anything was replaced.
-// chain holds the object numbers of the profiles whose alternates lead to obj.
-func substituteICCAlternate(ctx context.Context, doc *document.Document, obj ast.PdfObject, intent icc.Intent, role SpaceRole, chain []int) (ast.PdfObject, bool) {
-	if len(chain) > maxICCAlternateDepth {
-		doc.Logger.Debug("ICCBased /Alternate substitution past its depth cap", slog.Int("depth", len(chain)))
-		return obj, false
+// followed holds the object numbers of the profiles whose alternates lead to
+// obj.
+func substituteICCAlternate(ctx context.Context, doc *document.Document, obj ast.PdfObject, intent icc.Intent, role SpaceRole, followed map[int]bool) (ast.PdfObject, bool) {
+	changed := false
+	for {
+		arr, family := spaceArray(ctx, doc, obj)
+		switch family {
+		case graphics.FamilyICCBased:
+			if _, isRef := arr[1].(ast.PdfIndirectRef); !isRef || document.VisitedBefore(arr[1], followed) {
+				return obj, changed
+			}
+			alt, altFamily, ok := unusableICCAlternate(ctx, doc, arr, intent)
+			if !ok || !role.admits(altFamily) {
+				return obj, changed
+			}
+			obj, changed = alt, true
+			continue
+		case graphics.FamilyIndexed, graphics.FamilySeparation, graphics.FamilyDeviceN:
+			if role != RoleSpace {
+				return obj, changed
+			}
+			pos, inner := 1, RoleIndexedBase
+			if family != graphics.FamilyIndexed {
+				pos, inner = 2, RoleTintAlternate
+			}
+			if pos >= len(arr) {
+				return obj, changed
+			}
+			// One level only: no role but RoleSpace descends into a space.
+			if sub, replaced := substituteICCAlternate(ctx, doc, arr[pos], intent, inner, followed); replaced {
+				out := slices.Clone(arr)
+				out[pos] = sub
+				return out, true
+			}
+		}
+		return obj, changed
 	}
+}
+
+// spaceArray returns the colour space array obj is, with its family, and an
+// empty family when obj is none.
+func spaceArray(ctx context.Context, doc *document.Document, obj ast.PdfObject) (ast.PdfArray, ast.PdfName) {
 	resolved, err := document.ResolveObject(ctx, doc, obj)
 	if err != nil {
 		doc.Logger.Debug("resolving a colour space for ICCBased /Alternate substitution", slog.Any("err", err))
-		return obj, false
+		return nil, ""
 	}
 	arr, ok := resolved.(ast.PdfArray)
 	if !ok || len(arr) < 2 {
-		return obj, false
+		return nil, ""
 	}
 	family, err := document.ResolveName(ctx, doc, arr[0])
 	if err != nil {
 		doc.Logger.Debug("resolving a colour space family for ICCBased /Alternate substitution", slog.Any("err", err))
-		return obj, false
+		return nil, ""
 	}
-	switch family {
-	case graphics.FamilyICCBased:
-		ref, isRef := arr[1].(ast.PdfIndirectRef)
-		if !isRef || slices.Contains(chain, ref.ObjectNum) {
-			return obj, false
-		}
-		alt, altFamily, ok := unusableICCAlternate(ctx, doc, arr, intent)
-		if !ok || !role.admits(altFamily) {
-			return obj, false
-		}
-		if sub, changed := substituteICCAlternate(ctx, doc, alt, intent, role, append(chain, ref.ObjectNum)); changed {
-			return sub, true
-		}
-		return alt, true
-	case graphics.FamilyIndexed, graphics.FamilySeparation, graphics.FamilyDeviceN:
-		if role != RoleSpace {
-			return obj, false
-		}
-		pos, inner := 1, RoleIndexedBase
-		if family != graphics.FamilyIndexed {
-			pos, inner = 2, RoleTintAlternate
-		}
-		if pos >= len(arr) {
-			return obj, false
-		}
-		sub, changed := substituteICCAlternate(ctx, doc, arr[pos], intent, inner, chain)
-		if !changed {
-			return obj, false
-		}
-		out := slices.Clone(arr)
-		out[pos] = sub
-		return out, true
-	}
-	return obj, false
+	return arr, family
 }
 
 // unusableICCAlternate returns the /Alternate ([ICCAlternate]) of the
