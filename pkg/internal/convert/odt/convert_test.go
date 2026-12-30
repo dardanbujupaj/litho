@@ -298,3 +298,16 @@ func TestConvert_OutlineLabelOnItsOwnLine(t *testing.T) {
 		}
 	}
 }
+
+// TestConvert_ElementsWithoutContent reads the elements whose content the
+// document leaves out as empty.
+func TestConvert_ElementsWithoutContent(t *testing.T) {
+	body := `<text:p>a<text:ruby><text:ruby-text>x</text:ruby-text></text:ruby>b</text:p>` +
+		`<text:table-of-content/><text:alphabetical-index/><text:bibliography/><text:object-index/><text:user-index/><text:illustration-index/><text:table-index/><text:p>c</text:p>`
+	for _, update := range []bool{false, true} {
+		d := convertDoc(t, doc{body: body}.pack(t), office.Options{UpdateIndexes: update})
+		if got := docText(d); !strings.HasPrefix(got, "ab\n") || !strings.HasSuffix(got, "c") {
+			t.Errorf("update %v: text = %q, want ab and c", update, got)
+		}
+	}
+}

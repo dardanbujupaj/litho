@@ -394,10 +394,10 @@ type blockCtx struct {
 
 // blocks builds the block content of el's children (ODF 1.3, Part 3, 5:
 // the text body's paragraphs, headings, lists, tables, sections and
-// indexes).
+// indexes), none for a nil el.
 func (b *builder) blocks(el *odf.Element, ctx blockCtx) []*layout.Node {
 	var out []*layout.Node
-	if ctx.depth > odf.MaxDepth || b.err != nil {
+	if el == nil || ctx.depth > odf.MaxDepth || b.err != nil {
 		return nil
 	}
 	ctx.depth++
@@ -1529,7 +1529,7 @@ func (b *builder) splitScripts(kids []*layout.Node, runs []scriptRun, rtl bool) 
 // inline appends the inline content of el's children, in the text
 // properties t, to out (ODF 1.3, Part 3, 6).
 func (b *builder) inline(el *odf.Element, t textState, out *[]*layout.Node, ws *wsState, depth int) {
-	if depth > odf.MaxDepth || b.err != nil {
+	if el == nil || depth > odf.MaxDepth || b.err != nil {
 		return
 	}
 	depth++
@@ -1746,10 +1746,7 @@ func (b *builder) ruby(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	base := make([]*layout.Node, 0, 1)
 	b.inline(c.Child(odf.NSText, "ruby-base"), t, &base, ws, depth)
 	rt := c.Child(odf.NSText, "ruby-text")
-	annot := ""
-	if rt != nil {
-		annot = strings.TrimSpace(rt.TextContent())
-	}
+	annot := strings.TrimSpace(rt.TextContent())
 	if annot == "" || len(base) == 0 || t.hidden {
 		*out = append(*out, base...)
 		return
