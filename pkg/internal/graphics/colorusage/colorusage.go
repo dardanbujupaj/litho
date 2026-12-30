@@ -483,7 +483,9 @@ func parseDrawnStream(ctx context.Context, doc *document.Document, obj ast.PdfOb
 	if err != nil {
 		return nil, err
 	}
-	doc.SetCachedFormContent(ref.ObjectNum, variant, ops, content.RetainedBytes(ops))
+	if ctx.Err() == nil {
+		doc.SetCachedFormContent(ref.ObjectNum, variant, ops, content.RetainedBytes(ops))
+	}
 	return ops, nil
 }
 
