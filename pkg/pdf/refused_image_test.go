@@ -2,11 +2,13 @@ package pdf
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -55,5 +57,44 @@ func TestADeviceNImageIsDrawnOrRefused(t *testing.T) {
 	checkNamesLimit(t, "DecodeImage", "MaxImagePixels", decodeErr)
 	if _, drawErr, decodeErr = draw(deviceNPDF(8, 5), 400); drawErr != nil || decodeErr != nil {
 		t.Errorf("with the limit raised: RenderPage %v, DecodeImage %v", drawErr, decodeErr)
+	}
+}
+
+// TestAListingReadsEveryForm pins that the images and the colours of a page are
+// listed however deep its forms nest, whatever MaxFormDepth says, and that a call
+// fails past the depth its stack is safe at, where it would leave some out.
+func TestAListingReadsEveryForm(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		forms int
+		fails bool
+	}{{3, false}, {limits.MaxFormDepthCeiling, false}, {limits.MaxFormDepthCeiling + 1, true}} {
+		objs := []string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /X 5 0 R >> >> >>",
+			streamObj("", []byte("/X Do")),
+		}
+		for i := range tc.forms {
+			name := "X"
+			if i == tc.forms-1 {
+				name = "Deep"
+			}
+			objs = append(objs, streamObj(fmt.Sprintf("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /%s %d 0 R >> >>", name, 6+i), []byte("/"+name+" Do")))
+		}
+		objs = append(objs, streamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", []byte{0}))
+		r := openLimited(t, limitsPDF(objs...), models.Limits{MaxFormDepth: 2})
+		defer r.Close()
+		images, listErr := r.ExtractImages(ctx, 1)
+		colors, colorErr := r.ExtractColorSpaces(ctx, 1)
+		_, err := r.DecodeImage(ctx, 1, "Deep")
+		if tc.fails {
+			if err == nil || listErr == nil || colorErr == nil {
+				t.Errorf("%d forms: DecodeImage %v, ExtractImages %v, ExtractColorSpaces %v; want three errors", tc.forms, err, listErr, colorErr)
+			}
+		} else if err != nil || listErr != nil || colorErr != nil || len(images) != 1 || len(colors) != 1 {
+			t.Errorf("%d forms: %v; %d images, %v; %d color spaces, %v", tc.forms, err, len(images), listErr, len(colors), colorErr)
+		}
 	}
 }

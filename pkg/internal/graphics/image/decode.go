@@ -1617,13 +1617,14 @@ func lookupImage(ctx context.Context, doc *document.Document, page *document.Pag
 		}
 		return stream, pageColorContext(page), nil
 	}
-	if stream, resources, ok := findImage(ctx, doc, page, string(name)); ok {
-		return stream, colorContext{resources: resources, page: page.Dict}, nil
+	stream, resources, err := findImage(ctx, doc, page, string(name))
+	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return ast.PdfStream{}, colorContext{}, err
+		}
+		return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q: %w", string(name), err)
 	}
-	if err := ctx.Err(); err != nil {
-		return ast.PdfStream{}, colorContext{}, err
-	}
-	return ast.PdfStream{}, colorContext{}, fmt.Errorf("image %q: %w", string(name), ErrImageNotFound)
+	return stream, colorContext{resources: resources, page: page.Dict}, nil
 }
 
 // decodeImageStream decodes the Image XObject stream that name refers to.

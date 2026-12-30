@@ -541,9 +541,9 @@ func nestedFormsPDF() []byte {
 	)
 }
 
-// TestLimits_FormDepth pins [models.Limits.MaxFormDepth] for text extraction
-// and image listing alike: what /Fm3, three forms down, shows is read under a
-// budget of 3 and the default, and skipped under a budget of 2.
+// TestLimits_FormDepth pins [models.Limits.MaxFormDepth] for text extraction:
+// what /Fm3, three forms down, shows is read under a budget of 3 and the default,
+// and skipped under a budget of 2. The image listing reads it under each.
 func TestLimits_FormDepth(t *testing.T) {
 	t.Parallel()
 
@@ -562,11 +562,8 @@ func TestLimits_FormDepth(t *testing.T) {
 			t.Errorf("depth %d: text %q holds \"Deep\" = %v, want %v", tc.depth, text, got, tc.reads)
 		}
 		metas, err := r.ExtractImages(ctx, 1)
-		if err != nil {
-			t.Fatalf("depth %d: ExtractImages: %v", tc.depth, err)
-		}
-		if got := len(metas) == 1 && metas[0].Filename == "Deep"; got != tc.reads {
-			t.Errorf("depth %d: listing %+v holds /Deep = %v, want %v", tc.depth, metas, got, tc.reads)
+		if err != nil || len(metas) != 1 || metas[0].Filename != "Deep" {
+			t.Errorf("depth %d: ExtractImages lists %+v, %v; want /Deep", tc.depth, metas, err)
 		}
 	}
 }

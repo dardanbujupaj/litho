@@ -19,7 +19,7 @@ func CountResourceImages(ctx context.Context, doc *document.Document, resources 
 	ctx, end := limits.Whole(ctx)
 	defer end(&err)
 	n := 0
-	walkImages(ctx, doc, resources, make(map[int]bool), 0, func(name string, _ int, stream ast.PdfStream, res ast.PdfDict) bool {
+	walkImages(ctx, doc, resources, &imageWalk{seen: make(map[int]bool)}, 0, func(name string, _ int, stream ast.PdfStream, res ast.PdfDict) bool {
 		if _, ok := imageMeta(ctx, doc, name, 0, stream, colorContext{resources: res}); ok {
 			n++
 		}

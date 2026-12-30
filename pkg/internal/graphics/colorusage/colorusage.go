@@ -92,7 +92,6 @@ type walker struct {
 	// what those of ICC profiles name: a page selects one all over its content.
 	spaces     map[int]Space
 	alternates map[int]*Space
-	maxDepth   int
 	index      map[string]int
 	uses       []Use
 	ops        int
@@ -110,16 +109,16 @@ type walker struct {
 // its own colour operators report. A soft mask's group (11.6.5.2) shapes
 // opacity, not colour, and is not walked.
 //
-// Each stream is walked once, and the descent stops at the document's form
-// nesting budget.
+// Each stream is walked once, so the walk costs what the document holds however
+// deep it nests. One nested past [limits.MaxFormDepthCeiling], where only the
+// stack stops it, fails the listing.
 func Page(ctx context.Context, doc *document.Document, page *document.Page) (_ []Use, err error) {
 	ctx, end := limits.Whole(ctx)
 	defer end(&err)
 	w := &walker{
-		doc:      doc,
-		seen:     make(map[int]bool),
-		maxDepth: doc.Limits().MaxFormDepth,
-		index:    make(map[string]int),
+		doc:   doc,
+		seen:  make(map[int]bool),
+		index: make(map[string]int),
 	}
 	if page.Ref.ObjectNum > 0 {
 		w.seen[page.Ref.ObjectNum] = true
@@ -428,7 +427,13 @@ func (w *walker) xobject(ctx context.Context, name ast.PdfName, resources ast.Pd
 // appearance stream obj resolves to, once, under its own /Resources or, when
 // it has none, those of the stream that draws it (ISO 32000-1, 7.8.3).
 func (w *walker) stream(ctx context.Context, obj ast.PdfObject, stream ast.PdfStream, parent ast.PdfDict, depth int) error {
-	if depth >= w.maxDepth || document.VisitedBefore(obj, w.seen) {
+	if depth >= limits.MaxFormDepthCeiling {
+		if w.seen[objectNum(obj)] {
+			return nil
+		}
+		return fmt.Errorf("content streams nested deeper than %d", limits.MaxFormDepthCeiling)
+	}
+	if document.VisitedBefore(obj, w.seen) {
 		return nil
 	}
 	resources := parent
@@ -486,9 +491,9 @@ func (w *walker) type3(ctx context.Context, name ast.PdfName, resources ast.PdfD
 	if own, err := document.ResolveDict(ctx, w.doc, font["Resources"]); err == nil && own != nil {
 		glyphResources = own
 	}
-	// Past the depth budget no glyph is walked, and a damaged file can write
-	// one as a direct stream, which is walked each time it is met.
-	markable := num > 0 && depth < w.maxDepth
+	// A damaged file can write a glyph as a direct stream, which is walked each
+	// time it is met.
+	markable := num > 0
 	for _, key := range slices.Sorted(maps.Keys(procs)) {
 		stream, err := document.ResolveStream(ctx, w.doc, procs[key])
 		if err != nil || stream.Dict == nil {
