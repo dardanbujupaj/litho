@@ -1441,6 +1441,10 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	// bullet made of one: a label never breaks, so the hyphen is not
 	// optional there.
 	label = strings.ReplaceAll(label, "\u00ad", "-")
+	// The level's text is stated once and copied into every label.
+	if d.holdNodes(int64(len(label))); d.err != nil {
+		return
+	}
 	mr := rp.mark
 	mr.underline = nil
 	mr = mr.merge(lv.rpr)
@@ -1577,7 +1581,6 @@ func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *c
 	}
 	pst.ListStylePosition = css.Inside
 	shared := d.share(ms)
-	d.holdNodes(int64(len(label)))
 	kids := labelKids(shared, label+suffix)
 	if suffix == " " && d.settings.compat >= 14 {
 		// Word 2010 and later set the space after a label in Arial, in

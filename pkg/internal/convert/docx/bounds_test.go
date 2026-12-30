@@ -2,6 +2,7 @@ package docx
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"strconv"
 	"strings"
@@ -124,6 +125,31 @@ func TestComments_PastTheDepth(t *testing.T) {
 	_, err := Convert(ctx, bytes.NewReader(docx(t, `<w:p/>`, map[string]string{"word/comments.xml": comments})), testFonts(t), office.Options{Comments: models.CommentsAnnotations})
 	if limits.Field(err) != "MaxConvertDepth" {
 		t.Errorf("comments nested past the depth: %v, want an error naming MaxConvertDepth", err)
+	}
+}
+
+// TestNumber_LabelCharged refuses the text a list level repeats in each of
+// its labels past the memory budget.
+func TestNumber_LabelCharged(t *testing.T) {
+	const items, text, budget = 400, 1 << 18, 64 << 20
+	numbering := `<w:numbering ` + nsDecl + `><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="nothing"/><w:lvlText w:val="` +
+		strings.Repeat("a", text) + `%1"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`
+	body := strings.Repeat(`<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`, items)
+	ctx, _, done := limits.WithBudget(context.Background(), models.Limits{MaxConvertMemoryBytes: budget})
+	defer done()
+	pkg, err := ooxml.Open(ctx, docx(t, body, map[string]string{"word/numbering.xml": numbering}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := load(ctx, pkg, testFonts(t), office.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range d.body(d.root) {
+		d.sectionNode(s, nil)
+	}
+	if limits.Field(d.err) != "MaxConvertMemoryBytes" {
+		t.Errorf("%d labels of %d KiB under a budget of %d MiB: %v", items, text>>10, budget>>20, d.err)
 	}
 }
 
