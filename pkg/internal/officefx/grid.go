@@ -174,7 +174,12 @@ func Straight(ctx context.Context, s *effect.Surface) (*image.NRGBA, error) {
 	img := image.NewNRGBA(image.Rect(0, 0, s.W, s.H))
 	for i := 0; i < len(s.Pix); i += 4 {
 		px, out := s.Pix[i:i+4:i+4], img.Pix[i:i+4:i+4]
-		if a := px[3]; a != 0 {
+		switch a := px[3]; a {
+		case 0:
+		case 255:
+			// Premultiplied by 1 is straight already.
+			out[0], out[1], out[2], out[3] = px[0], px[1], px[2], a
+		default:
 			out[0], out[1], out[2], out[3] = Unpremultiply(px[0], a), Unpremultiply(px[1], a), Unpremultiply(px[2], a), a
 		}
 	}
