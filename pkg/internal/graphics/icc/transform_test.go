@@ -249,9 +249,9 @@ func TestParse_RefusesICC2(t *testing.T) {
 	}
 }
 
-// TestNewTransform_Limits refuses a CLUT past maxCLUTEntries before reading
-// it: 255 points over eight inputs.
-func TestNewTransform_Limits(t *testing.T) {
+// TestNewTransform_CLUTPastItsTag refuses a CLUT its tag does not hold before
+// making room for it: 255 points over eight inputs.
+func TestNewTransform_CLUTPastItsTag(t *testing.T) {
 	t.Parallel()
 
 	b := []byte("mft2\x00\x00\x00\x00")
@@ -262,8 +262,69 @@ func TestNewTransform_Limits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.NewTransform(RelativeColorimetric); !errors.Is(err, ErrLimit) {
-		t.Errorf("%v, want %v", err, ErrLimit)
+	if _, err := p.NewTransform(RelativeColorimetric); !errors.Is(err, ErrMalformed) {
+		t.Errorf("%v, want %v", err, ErrMalformed)
+	}
+}
+
+// TestNewTransform_ReadsATableOfAnySize checks that a table of more values than
+// a transform decodes converts as a small table of the same function does, with
+// the same black point.
+func TestNewTransform_ReadsATableOfAnySize(t *testing.T) {
+	t.Parallel()
+
+	lab := func(in []float64) []float64 {
+		out := []float64{0.2 + 0.8*in[0], 0.5, 0.5}
+		for i, v := range in[1:] {
+			out[1+i] = 0.4 + 0.2*v
+		}
+		return out
+	}
+	transform := func(space string, grid ...int) *Transform {
+		n := len(grid)
+		table := lutABElement("mAB ", n, 3, repeatCurve(identityCurve(), 3), nil, nil, clutElement(grid, 3, lab), repeatCurve(identityCurve(), n))
+		tr, err := mustParse(t, buildClassProfile("prtr", space, "Lab ", 4, map[string][]byte{"A2B0": table})).NewTransform(RelativeColorimetric)
+		if err != nil {
+			t.Fatalf("table of %v points: %v", grid, err)
+		}
+		return tr
+	}
+	small, large := transform("RGB ", 2, 2, 2), transform("RGB ", 113, 113, 113)
+	if n := large.lut.clut.values(); n <= maxDecodedCLUT {
+		t.Fatalf("the large table holds %d values, want more than %d", n, maxDecodedCLUT)
+	}
+	for _, in := range [][]byte{{0, 0, 0}, {255, 255, 255}, {10, 200, 90}, {90, 10, 200}, {200, 90, 10}, {1, 2, 3}} {
+		r, g, b := small.Convert(in)
+		lr, lg, lb := large.Convert(in)
+		if diff8(r, lr) > 1 || diff8(g, lg) > 1 || diff8(b, lb) > 1 {
+			t.Errorf("%v gives %d %d %d, want %d %d %d", in, lr, lg, lb, r, g, b)
+		}
+	}
+	if got, want := large.Size(), 6*113*113*113; got < want || got > want+1<<14 {
+		t.Errorf("the large table counts %d bytes, want the %d it reads", got, want)
+	}
+}
+
+// diff8 returns how far a is from b.
+func diff8(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
+
+// TestReadCurve_OfAnyLength checks that a curve of more entries than a transform
+// holds gives what a short one of the same function gives.
+func TestReadCurve_OfAnyLength(t *testing.T) {
+	t.Parallel()
+	vs := make([]uint16, 100_001)
+	for i := range vs {
+		vs[i] = u16(float64(i) / 100_000)
+	}
+	b := tableCurve(vs...)
+	c, size, err := readCurve(b)
+	if err != nil || size != len(b) {
+		t.Fatalf("readCurve = %d bytes, %v; want %d", size, err, len(b))
+	}
+	for _, x := range []float64{0, 1, 0.5, 1.0 / 3, 0.999999} {
+		if got := c.eval(x); math.Abs(got-x) > 2.0/65535 {
+			t.Errorf("eval(%v) = %v", x, got)
+		}
 	}
 }
 

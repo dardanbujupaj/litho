@@ -377,7 +377,7 @@ func (t *Transform) Size() int {
 		add(p.m...)
 		add(p.b...)
 		if p.clut != nil {
-			size += 8 * len(p.clut.data)
+			size += 8*len(p.clut.data) + len(p.clut.raw)
 		}
 	}
 	return size

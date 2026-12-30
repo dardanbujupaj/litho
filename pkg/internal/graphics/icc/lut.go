@@ -10,15 +10,17 @@ import (
 // maxChannels bounds the input channels of a lookup table: the 15 channels of
 // 'FCLR', the widest data colour space of ICC.1:2010, Table 19, so that an
 // n-colour profile reads. It is an anti-DoS guard, not spec-mandated: a CLUT
-// holds grid^channels entries, which maxCLUTEntries bounds, and one colour
+// holds grid^channels entries, which its tag bounds, and one colour
 // interpolates over at most 2^(15-3) = 4096 tetrahedra.
 const maxChannels = maxOutputs
 
-// maxCLUTEntries bounds the values of a CLUT, each held as a float64. It is an
-// anti-DoS guard, not spec-mandated: the grid is a byte of the file raised to
-// the channel count. A 33-point grid over four channels into three outputs,
-// the densest in common use, holds 3.6 million values.
-const maxCLUTEntries = 1 << 22
+// maxDecodedCLUT is the most values a CLUT holds as float64s, eight bytes
+// each. One of more is read from the bytes of its profile, which interpolates
+// the same values at about half the speed and holds nothing more than the
+// profile, so that no table is refused for its size. A 33-point grid over four
+// channels into three outputs, the densest in common use, holds 3.6 million
+// values.
+const maxDecodedCLUT = 1 << 22
 
 // PCS encodings a pipeline's output is read in.
 const (
@@ -58,8 +60,12 @@ type pipeline struct {
 type clut struct {
 	grid []int
 	out  int
-	data []float64
-	// stride is the offset in data between neighbouring points along each
+	// data holds the values, or is nil for a table of more than
+	// [maxDecodedCLUT], whose values are in raw, width bytes each.
+	data  []float64
+	raw   []byte
+	width int
+	// stride is the offset in the values between neighbouring points along each
 	// input, set by setStrides.
 	stride [maxChannels]int
 	// trilinear interpolates linearly along every input, for a table over
@@ -121,25 +127,18 @@ func readLut(b []byte, pcs string, fromPCS bool) (*pipeline, error) {
 		inEntries, outEntries = int(binary.BigEndian.Uint16(b[48:])), int(binary.BigEndian.Uint16(b[50:]))
 		pos, width = 52, 2
 	}
-	if err := checkShape(p.in, p.out, grid); err != nil {
-		return nil, err
+	if p.in < 1 || p.in > maxChannels || p.out < 1 || p.out > maxOutputs || grid < 2 {
+		return nil, fmt.Errorf("%w: lookup table of %d inputs, %d outputs and %d grid points", ErrMalformed, p.in, p.out, grid)
 	}
 	if inEntries < 2 || outEntries < 2 {
 		return nil, fmt.Errorf("%w: lookup table curves of %d and %d entries", ErrMalformed, inEntries, outEntries)
 	}
 	read := func(n int) ([]float64, error) {
-		if pos+n*width > len(b) { // fits int: n <= max(maxCLUTEntries 2^22 via checkShape, 65535), width <= 2
+		if n > (len(b)-pos)/width {
 			return nil, fmt.Errorf("%w: lookup table past its tag", ErrMalformed)
 		}
-		v := make([]float64, n)
-		for i := range v {
-			if wide {
-				v[i] = float64(binary.BigEndian.Uint16(b[pos+2*i:])) / 65535
-			} else {
-				v[i] = float64(b[pos+i]) / 255
-			}
-		}
-		pos += n * width // fits int: n <= max(maxCLUTEntries 2^22 via checkShape, 65535), width <= 2
+		v := decodeValues(b[pos:], n, width)
+		pos += n * width // fits int: at most len(b), checked above
 		return v, nil
 	}
 	p.a = make([]curve, 0, p.in)
@@ -150,13 +149,11 @@ func readLut(b []byte, pcs string, fromPCS bool) (*pipeline, error) {
 		}
 		p.a = append(p.a, sampled(s))
 	}
-	points := pow(grid, p.in)
-	data, err := read(points * p.out)
-	if err != nil {
+	var err error
+	if p.clut, err = newCLUT(b[pos:], repeat(grid, p.in), p.out, width); err != nil {
 		return nil, err
 	}
-	p.clut = &clut{grid: repeat(grid, p.in), out: p.out, data: data}
-	p.clut.setStrides()
+	pos += p.clut.values() * width // fits int: at most len(b), checked by newCLUT
 	p.b = make([]curve, 0, p.out)
 	for range p.out {
 		s, err := read(outEntries)
@@ -266,37 +263,58 @@ func readABCLUT(b []byte, off, in, out int) (*clut, error) {
 	if off > len(b)-20 {
 		return nil, fmt.Errorf("%w: CLUT header", ErrMalformed)
 	}
-	c := &clut{grid: make([]int, 0, in), out: out}
-	points := 1
+	grid := make([]int, 0, in)
 	for i := range in {
 		g := int(b[off+i])
 		if g < 2 {
 			return nil, fmt.Errorf("%w: CLUT of %d points along input %d", ErrMalformed, g, i)
 		}
-		c.grid = append(c.grid, g)
-		points *= g
-		if points > maxCLUTEntries {
-			return nil, fmt.Errorf("%w: CLUT of more than %d points", ErrLimit, maxCLUTEntries)
-		}
+		grid = append(grid, g)
 	}
 	precision := int(b[off+16])
 	if precision != 1 && precision != 2 {
 		return nil, fmt.Errorf("%w: CLUT precision %d", ErrMalformed, precision)
 	}
-	n := points * out                                      // fits int: points <= maxCLUTEntries (2^22), out <= maxOutputs (15)
-	if n > maxCLUTEntries || n*precision > len(b)-off-20 { // fits int: n <= maxCLUTEntries (2^22), checked first; precision <= 2
-		return nil, fmt.Errorf("%w: CLUT past its tag", ErrMalformed)
-	}
-	c.data = make([]float64, n)
-	for i := range c.data {
-		if precision == 2 {
-			c.data[i] = float64(binary.BigEndian.Uint16(b[off+20+2*i:])) / 65535
-		} else {
-			c.data[i] = float64(b[off+20+i]) / 255
+	return newCLUT(b[off+20:], grid, out, precision)
+}
+
+// newCLUT returns the table of out values of width bytes a point over grid that
+// b begins with, whose size bounds it.
+func newCLUT(b []byte, grid []int, out, width int) (*clut, error) {
+	most := len(b) / width
+	n := out
+	for _, g := range grid {
+		if n > most/g {
+			return nil, fmt.Errorf("%w: CLUT past its tag", ErrMalformed)
 		}
+		n *= g // fits int: at most most, checked above
+	}
+	c := &clut{grid: grid, out: out, width: width}
+	if n > maxDecodedCLUT {
+		c.raw = b[:n*width] // fits int: at most len(b)
+	} else {
+		c.data = decodeValues(b, n, width)
 	}
 	c.setStrides()
 	return c, nil
+}
+
+// decodeValues returns the n values of width bytes, one or two, that b begins
+// with, normalized to 0 to 1.
+func decodeValues(b []byte, n, width int) []float64 {
+	v := make([]float64, n)
+	for i := range v {
+		v[i] = value(b, i, width)
+	}
+	return v
+}
+
+// value returns value i of width bytes, one or two, of b, normalized to 0 to 1.
+func value(b []byte, i, width int) float64 {
+	if width == 2 {
+		return float64(binary.BigEndian.Uint16(b[2*i:])) / 65535
+	}
+	return float64(b[i]) / 255
 }
 
 // readAtoB parses a lutAtoBType tag (ICC.1:2010, 10.10).
@@ -393,24 +411,6 @@ func readBtoA(b []byte, pcs string) (*pipeline, error) {
 	return p, nil
 }
 
-// checkShape validates the channel counts and grid of a lut8 or lut16 table.
-func checkShape(in, out, grid int) error {
-	if in < 1 || in > maxChannels || out < 1 || out > maxOutputs || grid < 2 {
-		return fmt.Errorf("%w: lookup table of %d inputs, %d outputs and %d grid points", ErrMalformed, in, out, grid)
-	}
-	points := 1
-	for range in {
-		points *= grid
-		if points > maxCLUTEntries {
-			return fmt.Errorf("%w: CLUT of more than %d points", ErrLimit, maxCLUTEntries)
-		}
-	}
-	if points*out > maxCLUTEntries { // fits int: points <= maxCLUTEntries (2^22) checked in loop, out <= 15
-		return fmt.Errorf("%w: CLUT of more than %d values", ErrLimit, maxCLUTEntries)
-	}
-	return nil
-}
-
 // maxOutputs is the most outputs a pipeline stage has: 15 colour channels
 // (ICC.1:2010, Table 19).
 const maxOutputs = 15
@@ -444,8 +444,24 @@ func (c *clut) setStrides() {
 	s := c.out
 	for d := len(c.grid) - 1; d >= 0; d-- {
 		c.stride[d] = s
-		s *= c.grid[d] // fits int: at most len(c.data), which the readers bound by maxCLUTEntries
+		s *= c.grid[d] // fits int: at most the values of the table, bytes of the file newCLUT checked
 	}
+}
+
+// values returns how many values the table holds.
+func (c *clut) values() int {
+	if c.data == nil {
+		return len(c.raw) / c.width
+	}
+	return len(c.data)
+}
+
+// value returns value i of the table.
+func (c *clut) value(i int) float64 {
+	if c.data != nil {
+		return c.data[i]
+	}
+	return value(c.raw, i, c.width)
 }
 
 // eval replaces the normalized inputs in v by the table's outputs,
@@ -469,7 +485,7 @@ func (c *clut) interp(in []float64, dim, base int, weight float64, out *[maxOutp
 	}
 	if remaining == 0 {
 		for k := range c.out {
-			out[k] += float64(weight * c.data[base+k])
+			out[k] += float64(weight * c.value(base+k))
 		}
 		return
 	}
@@ -488,7 +504,7 @@ func (c *clut) tetrahedral(in []float64, base int, weight float64, out *[maxOutp
 	y, ry := cell(in[1], c.grid[n-2])
 	z, rz := cell(in[2], c.grid[n-1])
 	sx, sy, sz := c.stride[n-3], c.stride[n-2], c.stride[n-1]
-	o := base + x*sx + y*sy + z*sz // fits int: a corner of the cell, inside c.data (at most maxCLUTEntries, 2^22)
+	o := base + x*sx + y*sy + z*sz // fits int: a corner of the cell, inside the table
 	// The tetrahedron runs from the cell's near corner to its far one by one
 	// step along each input, the largest fraction first: r1, r2 and r3 are the
 	// fractions in that order, o1 and o2 the two corners passed on the way.
@@ -510,6 +526,14 @@ func (c *clut) tetrahedral(in []float64, base int, weight float64, out *[maxOutp
 	}
 	far := sx + sy + sz
 	sum := out[:c.out]
+	if c.data == nil {
+		for k := range sum {
+			c000, c1, c2, c111 := c.value(o+k), c.value(o+o1+k), c.value(o+o2+k), c.value(o+far+k)
+			v := c000 + float64(r1*(c1-c000)) + float64(r2*(c2-c1)) + float64(r3*(c111-c2))
+			sum[k] += float64(weight * v)
+		}
+		return
+	}
 	d0, d1 := c.data[o:][:len(sum)], c.data[o+o1:][:len(sum)]
 	d2, d3 := c.data[o+o2:][:len(sum)], c.data[o+far:][:len(sum)]
 	for k, c000 := range d0 {
@@ -525,14 +549,6 @@ func cell(v float64, g int) (int, float64) {
 	x := float64(clamp01(v) * float64(g-1))
 	i := min(int(x), g-2)
 	return i, x - float64(i)
-}
-
-func pow(b, e int) int {
-	r := 1
-	for range e {
-		r *= b
-	}
-	return r
 }
 
 func repeat(v, n int) []int {
