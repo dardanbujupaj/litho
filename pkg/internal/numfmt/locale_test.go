@@ -1391,3 +1391,21 @@ func TestWithLocale_NumberInTextFormat(t *testing.T) {
 		}
 	}
 }
+
+// TestDateOrder_PassesOverQuotes reads the order of a date from its keywords,
+// not from the letters of a quoted text.
+func TestDateOrder_PassesOverQuotes(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[string]string{
+		`"day "yyyy/mm/dd`:         "YMD",
+		`mm" de "dd" my "yyyy`:     "MDY",
+		`"y"dd"y"mm"d"yyyy`:        "DMY",
+		`yyyy"dmy"`:                "DMY",
+		`yyyy"m"dd"unclosed mm`:    "YDM",
+		`[$-411]yyyy"年"mm"月"dd"日"`: "YMD",
+	} {
+		if got := dateOrder(code); got != want {
+			t.Errorf("dateOrder(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
