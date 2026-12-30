@@ -303,6 +303,10 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 	var pic *layout.Picture
 	if el := ole.Child(nsP, "pic"); el != nil {
 		ref := ooxml.ParsePicture(asPicture(el))
+		if ref.SVG == "" && ref.Embed == "" && ref.Link == "" {
+			r.warn(warn.ContentUnsupported, warn.Omitted, objectWithoutPicture)
+			return nil
+		}
 		pic = ooxml.Cropped(r.pictureOf(c.part, ref), ref.Crop)
 		fc, chain := &fillCtx{sc: c.sc, part: c.part, group: c.group}, []*ooxml.Element{el}
 		s.Fill, s.Line = r.shapeFill(fc, chain, nil), r.shapeLine(fc, chain, nil)
@@ -311,7 +315,7 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 		sp, typ := r.vmlShape(part, attr(ole, "spid"))
 		ref := ooxml.VMLPicture(sp.Child(ooxml.NSV, "imagedata"))
 		if ref.Embed == "" {
-			r.warn(warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
+			r.warn(warn.ContentUnsupported, warn.Omitted, objectWithoutPicture)
 			return nil
 		}
 		pic = ooxml.VMLRecolored(r.ctx, &r.recolored, r.pictureOf(part, ref), sp.Child(ooxml.NSPV, "recolorinfo"), c.sc.resolver(nil))
@@ -330,6 +334,9 @@ func (r *reader) object(c *shapeCtx, ole *ooxml.Element, s *slides.Shape) *slide
 	s.Kind, s.Picture = slides.KindPicture, pic
 	return s
 }
+
+// objectWithoutPicture warns of an embedded object that no picture shows.
+const objectWithoutPicture = "an embedded object without a picture of it is left out"
 
 // vmlShape returns the shape of the VML drawing part whose shape ID is id
 // and the shape type it names, nil for none. The ID is the o:spid of a

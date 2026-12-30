@@ -144,8 +144,12 @@ func (r *reader) table(c *shapeCtx, tbl *ooxml.Element) (*slides.Table, error) {
 		row := slides.TableRow{Height: max(0, emuAttr(tr, "h"))}
 		j := 0
 		for _, tc := range tr.Kids() {
-			if !tc.Is(ooxml.NSA, "tc") || j >= ncols {
+			if !tc.Is(ooxml.NSA, "tc") {
 				continue
+			}
+			if j >= ncols {
+				r.warn(warn.PartMalformed, warn.Omitted, "the cells of a table row past the columns of its grid are left out")
+				break
 			}
 			cell := r.cell(c, tc, ts, i, j)
 			if hasBackground {

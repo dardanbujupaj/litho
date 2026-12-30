@@ -202,6 +202,7 @@ func (r *reader) notes(slidePart string) ([]slides.Paragraph, bool, error) {
 		return nil, false, err
 	}
 	if !root.Is(nsP, "notes") {
+		r.warn(warn.PartMalformed, warn.Omitted, fmt.Sprintf("the notes %s are not a notes slide and are left out", warn.Shown(part)))
 		return nil, false, nil
 	}
 	var nm *layer
@@ -210,6 +211,7 @@ func (r *reader) notes(slidePart string) ([]slides.Paragraph, bool, error) {
 			if !isMalformed(err) {
 				return nil, false, err
 			}
+			r.warn(warn.PartMalformed, warn.Approximated, fmt.Sprintf("the notes master %s does not parse and is left out: %v", warn.Shown(mpart), err))
 			nm = nil
 		}
 	}

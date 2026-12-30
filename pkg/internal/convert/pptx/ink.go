@@ -45,6 +45,8 @@ func (r *reader) inkStrokes(part string) []*slides.Shape {
 		}
 		if sh := r.inkStroke(k); sh != nil {
 			out = append(out, sh)
+		} else {
+			r.warn(warn.PartMalformed, warn.Omitted, "an ink stroke without a place or a path is left out")
 		}
 	}
 	return out
