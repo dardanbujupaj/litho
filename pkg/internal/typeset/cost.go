@@ -17,9 +17,9 @@ const (
 	// fragmentSlotCost is the interface value that holds a fragment in its
 	// page's or its group's content.
 	fragmentSlotCost = 16
-	// pathCost is a [Path] and its [Fill], 56 and 48 bytes on a 64-bit
-	// platform in allocations of 64 and 48.
-	pathCost = 112
+	// pathCost is a [Path] and its [Fill], 56 bytes each on a 64-bit
+	// platform in allocations of 64.
+	pathCost = 128
 	// pathOpCost is one [PathOp], 56 bytes, with the slack of its slice's
 	// size class.
 	pathOpCost = 64
@@ -37,7 +37,7 @@ const (
 	colorCost = 32
 	// imageCost is an [Image], 56 bytes in an allocation of 64, with slack.
 	imageCost = 72
-	// groupCost is a [Group], 104 bytes in an allocation of 112.
+	// groupCost is a [Group], 112 bytes on a 64-bit platform.
 	groupCost = 112
 	// transparencyCost is a [TransparencyGroup] and its [SoftMask], 16
 	// and 32 bytes.
@@ -115,7 +115,7 @@ func leafHeld(f Fragment) int64 {
 	switch f := f.(type) {
 	case *Text:
 		if f != nil {
-			return int64(len(f.Palette)) * colorCost
+			return int64(len(f.Palette))*colorCost + strokeHeld(f.Outline)
 		}
 	case *Image:
 		if f != nil {
@@ -142,8 +142,13 @@ func pathHeld(p *Path) int64 {
 	if p.Fill != nil && p.Fill.Tiling != nil {
 		n += tilingCost
 	}
-	if p.Stroke != nil {
-		n += strokeCost + int64(len(p.Stroke.Dash))*dashCost
+	return n + strokeHeld(p.Stroke)
+}
+
+// strokeHeld returns what the stroke s holds, 0 for nil.
+func strokeHeld(s *Stroke) int64 {
+	if s == nil {
+		return 0
 	}
-	return n
+	return strokeCost + int64(len(s.Dash))*dashCost
 }
