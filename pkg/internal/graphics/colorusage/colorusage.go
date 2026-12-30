@@ -451,7 +451,7 @@ func (w *walker) stream(ctx context.Context, obj ast.PdfObject, stream ast.PdfSt
 		resources = own
 	}
 	w.group(ctx, stream.Dict["Group"], objectNum(obj))
-	ops, err := content.ParsePageContent(ctx, w.doc, stream)
+	ops, err := parseDrawnStream(ctx, w.doc, obj, stream)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -459,6 +459,32 @@ func (w *walker) stream(ctx context.Context, obj ast.PdfObject, stream ast.PdfSt
 		return nil //nolint:nilerr // a stream that does not parse draws nothing the walk can read, as for rendering
 	}
 	return w.walk(ctx, ops, resources, objectNum(obj), depth+1)
+}
+
+// parseDrawnStream returns the operations of stream, which obj resolves to. One
+// that obj references is parsed once for the document, through its form cache,
+// however many pages draw it. The operations are shared: a caller does not
+// change them.
+func parseDrawnStream(ctx context.Context, doc *document.Document, obj ast.PdfObject, stream ast.PdfStream) ([]content.Operation, error) {
+	ref, indirect := obj.(ast.PdfIndirectRef)
+	if !indirect {
+		return content.ParsePageContent(ctx, doc, stream)
+	}
+	variant := document.FormVariantColors
+	if content.ReadsWholeStreams(ctx) {
+		variant = document.FormVariantColorsWhole
+	}
+	if cached, ok := doc.CachedFormContent(ref.ObjectNum, variant); ok {
+		if ops, ok := cached.([]content.Operation); ok {
+			return ops, nil
+		}
+	}
+	ops, err := content.ParsePageContent(ctx, doc, stream)
+	if err != nil {
+		return nil, err
+	}
+	doc.SetCachedFormContent(ref.ObjectNum, variant, ops, content.RetainedBytes(ops))
+	return ops, nil
 }
 
 // group records the blending space of the transparency group obj states, its
