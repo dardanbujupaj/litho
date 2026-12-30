@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -53,17 +54,9 @@ func ResolveNamedDest(ctx context.Context, doc *Document, name string) (ast.PdfA
 	return nil, nil
 }
 
-// maxNameTreeDepth caps the recursion depth of a name tree search or walk.
-// Anti-DoS guard, not spec-mandated: PDF name trees in real documents rarely
-// exceed a handful of levels, and the cap defends against adversarial files
-// that nest /Kids deeply or introduce cycles via indirect references. A search
-// that hits the cap degrades to "not found", and a walk skips what lies below
-// it, rather than overflowing the goroutine stack.
-const maxNameTreeDepth = 64
-
-// searchNameTree recursively searches a name tree node for the given key.
-// Name trees use /Kids for intermediate nodes and /Names for leaf nodes,
-// with optional /Limits [min max] arrays for efficient pruning.
+// searchNameTree searches a name tree for the given key. Name trees use /Kids
+// for intermediate nodes and /Names for leaf nodes, with optional /Limits [min
+// max] arrays for efficient pruning.
 //
 // A miss is retried with the /Limits ignored. ISO 32000-1, 7.9.6 requires keys
 // to be ordered by byte value and every /Limits pair to bound its subtree, and
@@ -78,13 +71,7 @@ const maxNameTreeDepth = 64
 //     Pruning on that discards the whole tree at the root, and with it the
 //     destinations of two bookmarks that every other reader resolves.
 func searchNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key string) (ast.PdfArray, error) {
-	obj, err := lookupNameTree(ctx, doc, nodeObj, key, func(v ast.PdfObject) (ast.PdfObject, error) {
-		arr, err := ResolveDestValue(ctx, doc, v)
-		if arr == nil {
-			return nil, err
-		}
-		return arr, err
-	})
+	obj, err := lookupNameTree(ctx, doc, nodeObj, key, true)
 	arr, _ := obj.(ast.PdfArray)
 	return arr, err
 }
@@ -94,122 +81,119 @@ func searchNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, k
 // strings (ISO 32000-1, 7.9.6), and a miss is retried with the /Limits ignored,
 // as in [ResolveNamedDest].
 func LookupNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key string) (ast.PdfObject, error) {
-	return lookupNameTree(ctx, doc, nodeObj, key, func(v ast.PdfObject) (ast.PdfObject, error) {
-		return v, nil
-	})
+	return lookupNameTree(ctx, doc, nodeObj, key, false)
 }
 
-// lookupNameTree searches with the /Limits pruning first and then without it,
-// handing each value whose key matches to leaf, which returns nil to keep
-// searching.
-func lookupNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key string, leaf func(ast.PdfObject) (ast.PdfObject, error)) (ast.PdfObject, error) {
-	seen := make(map[int]bool)
-	result, err := searchNameTreeAt(ctx, doc, nodeObj, key, seen, 0, true, leaf)
+// lookupNameTree searches with the /Limits pruning first and then without it.
+// It returns the first value of key, or with dest set the first that is a
+// destination, resolved ([ResolveDestValue]). The lookups of a document that
+// read a long tree over and over are answered from an index ([treeIndexes]).
+func lookupNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key string, dest bool) (ast.PdfObject, error) {
+	if doc.trees.long() {
+		return doc.trees.lookupName(ctx, doc, nodeObj, key, dest)
+	}
+	search := nameSearch{doc: doc, key: key, dest: dest, prune: true, seen: make(map[int]bool)}
+	defer func() { doc.trees.steps.Add(search.steps) }()
+	result, err := search.run(ctx, nodeObj)
 	if err != nil || result != nil {
 		return result, err
 	}
-	clear(seen) // the second search starts over, in the room the first one grew
-	return searchNameTreeAt(ctx, doc, nodeObj, key, seen, 0, false, leaf)
+	clear(search.seen) // the second search starts over, in the room the first one grew
+	search.prune = false
+	return search.run(ctx, nodeObj)
 }
 
-// searchNameTreeAt searches a name-tree node for key and returns what leaf
-// makes of the first matching value it accepts. seen visits each node, and
-// each /Kids array written as an object of its own, once: a name tree is a
+// errFound ends the walk of a search that found its key.
+var errFound = errors.New("found")
+
+// nameSearch is the search of [lookupNameTree] for key. seen visits each node,
+// and each /Kids array written as an object of its own, once: a name tree is a
 // strict tree, so a /Kids entry reached twice is malformed, and without the
 // guard a node whose /Kids lists the same child twice (with no pruning
-// /Limits), or a /Kids array whose direct nodes each name it again as their
-// own /Kids, fans out 2^depth on a key that is absent (a denial of service).
-func searchNameTreeAt(ctx context.Context, doc *Document, nodeObj ast.PdfObject, key string, seen map[int]bool, depth int, prune bool, leaf func(ast.PdfObject) (ast.PdfObject, error)) (ast.PdfObject, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if depth > maxNameTreeDepth {
-		return nil, nil
-	}
-	if ref, ok := nodeObj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return nil, nil
-		}
-		seen[ref.ObjectNum] = true
-	}
+// /Limits), or a /Kids array whose direct nodes each name it again as their own
+// /Kids, fans out 2^depth on a key that is absent (a denial of service).
+type nameSearch struct {
+	doc   *Document
+	key   string
+	dest  bool
+	prune bool
+	seen  map[int]bool
+	// steps counts the nodes and the entries read.
+	steps int64
+}
 
-	nodeDict, err := ResolveDict(ctx, doc, nodeObj)
-	if err != nil {
+// run searches the name tree rooted at root.
+func (s *nameSearch) run(ctx context.Context, root ast.PdfObject) (ast.PdfObject, error) {
+	var found ast.PdfObject
+	err := Descend(ctx, ast.PdfArray{root}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if VisitedBefore(node, s.seen) {
+			return nil, down, nil
+		}
+		var kids ast.PdfArray
+		var err error
+		found, kids, err = s.node(ctx, node)
+		if err == nil && found != nil {
+			err = errFound
+		}
+		return kids, down, err
+	})
+	if err != nil && !errors.Is(err, errFound) {
 		return nil, err
 	}
-	if nodeDict == nil {
-		return nil, nil
+	return found, nil
+}
+
+// node searches one node of the tree. It returns the value when the node holds
+// it, and otherwise the /Kids to search next.
+func (s *nameSearch) node(ctx context.Context, nodeObj ast.PdfObject) (ast.PdfObject, ast.PdfArray, error) {
+	s.steps++
+	nodeDict, err := ResolveDict(ctx, s.doc, nodeObj)
+	if err != nil || nodeDict == nil {
+		return nil, nil, err
 	}
 
 	// Check /Limits to prune this branch early.
-	if limitsObj, ok := nodeDict["Limits"]; ok && prune {
-		limitsArr, err := ResolveArray(ctx, doc, limitsObj)
-		if err != nil {
-			return nil, err
-		}
-		if len(limitsArr) >= 2 {
-			minStr := nameTreeKey(ctx, doc, limitsArr[0])
-			maxStr := nameTreeKey(ctx, doc, limitsArr[1])
-			if minStr != "" && maxStr != "" {
-				if key < minStr || key > maxStr {
-					return nil, nil
-				}
-			}
+	if s.prune {
+		limits, err := nodeLimits(ctx, s.doc, nodeDict)
+		if err != nil || !limits.admit(s.key) {
+			return nil, nil, err
 		}
 	}
 
-	// Intermediate node: recurse into /Kids.
+	// Intermediate node: its /Kids are searched next.
 	if kidsObj, ok := nodeDict["Kids"]; ok {
-		if VisitedBefore(kidsObj, seen) {
-			return nil, nil
+		if VisitedBefore(kidsObj, s.seen) {
+			return nil, nil, nil
 		}
-		kidsArr, err := ResolveArray(ctx, doc, kidsObj)
-		if err != nil {
-			return nil, err
-		}
-		if kidsArr == nil {
-			return nil, nil
-		}
-		for _, kid := range kidsArr {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			result, err := searchNameTreeAt(ctx, doc, kid, key, seen, depth+1, prune, leaf)
-			if err != nil {
-				return nil, err
-			}
-			if result != nil {
-				return result, nil
-			}
-		}
-		return nil, nil
+		kidsArr, err := ResolveArray(ctx, s.doc, kidsObj)
+		return nil, kidsArr, err
 	}
 
 	// Leaf node: scan /Names array (alternating key/value pairs).
-	namesObj, ok := nodeDict["Names"]
-	if !ok {
-		return nil, nil
-	}
-	namesArr, err := ResolveArray(ctx, doc, namesObj)
+	namesArr, err := ResolveArray(ctx, s.doc, nodeDict["Names"])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if namesArr == nil {
-		return nil, nil
-	}
-
 	for i := 0; i+1 < len(namesArr); i += 2 {
-		entryName := nameTreeKey(ctx, doc, namesArr[i])
+		s.steps++
+		entryName := nameTreeKey(ctx, s.doc, namesArr[i])
 		// A canceled ctx reads an indirect key as "".
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if entryName == key {
-			return leaf(namesArr[i+1])
+		if entryName != s.key {
+			continue
 		}
+		if !s.dest {
+			return namesArr[i+1], nil, nil
+		}
+		arr, err := ResolveDestValue(ctx, s.doc, namesArr[i+1])
+		if arr == nil {
+			return nil, nil, err
+		}
+		return arr, nil, err
 	}
-
-	return nil, nil
+	return nil, nil, nil
 }
 
 // ResolveDestValue resolves the value a named destination maps to, in the
@@ -241,15 +225,6 @@ func ResolveDestValue(ctx context.Context, doc *Document, obj ast.PdfObject) (as
 	return nil, nil
 }
 
-// maxDestIndirectionDepth caps how many times [ResolveDestinationPage] follows
-// a /D entry into another destination dictionary. Anti-DoS guard, not
-// spec-mandated: a real destination reaches its array in one hop, and the
-// action form (<< /S /GoTo /D ... >>) adds at most one more. Uncapped, a
-// dictionary whose /D points back at itself recurses until the goroutine stack
-// overflows, which Go cannot recover from, so a 700-byte file can kill the
-// process through the public Bookmarks and Annotations calls.
-const maxDestIndirectionDepth = 8
-
 // ResolveDestinationPage resolves a destination to a 1-based page number,
 // returning 0 when no page can be determined.
 //
@@ -261,45 +236,65 @@ const maxDestIndirectionDepth = 8
 // pageMap maps page object references to 1-based page numbers; build it with
 // [BuildPageMap].
 func ResolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObject, pageMap map[ast.PdfIndirectRef]int) int {
-	return resolveDestinationPage(ctx, doc, dest, pageMap, 0)
+	return resolveDestinationPage(ctx, doc, dest, pageMap)
 }
 
-// resolveDestinationPage resolves dest as [ResolveDestinationPage] describes,
-// following at most [maxDestIndirectionDepth] /D hops from depth.
+// ResolveDestination resolves dest to the array, name or string it is, reading
+// objects through resolve and a dictionary through its /D, or returns nil. A
+// dictionary in /Dest is malformed: ISO 32000-1, Table 153 allows an array, a
+// name or a byte string there, and an action belongs in /A. Real producers
+// write the action anyway, wrapping the destination in << /Type /Action /S
+// /GoTo /D [...] >>, and every other reader follows it. /D holds the
+// destination in both the action form and the plain << /D ... >> form.
+//
+// A dictionary reached twice, whose /D leads back to it, holds no destination.
+func ResolveDestination(dest ast.PdfObject, resolve func(ast.PdfObject) (ast.PdfObject, error)) (ast.PdfObject, error) {
+	var seen map[int]bool
+	for {
+		resolved, err := resolve(dest)
+		if err != nil {
+			return nil, err
+		}
+		dict, isDict := resolved.(ast.PdfDict)
+		if !isDict {
+			return resolved, nil
+		}
+		if _, isRef := dest.(ast.PdfIndirectRef); isRef {
+			if seen == nil {
+				seen = make(map[int]bool)
+			}
+			if VisitedBefore(dest, seen) {
+				return nil, nil
+			}
+		}
+		inner, ok := dict["D"]
+		if !ok {
+			return nil, nil
+		}
+		dest = inner
+	}
+}
+
+// resolveDestinationPage resolves dest as [ResolveDestinationPage] describes.
 //
 // # Corpus evidence
 //
 //   - govdocs/pdf thread_300_300865 and three other govdocs/pdf outlines: wrap the
 //     destination in a GoTo action in /Dest, so their bookmarks name no page
 //     unless /D is followed.
-func resolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObject, pageMap map[ast.PdfIndirectRef]int, depth int) int {
-	if depth > maxDestIndirectionDepth {
-		return 0
-	}
-	if err := ctx.Err(); err != nil {
-		return 0
-	}
-
-	resolved, err := ResolveObject(ctx, doc, dest)
+func resolveDestinationPage(ctx context.Context, doc *Document, dest ast.PdfObject, pageMap map[ast.PdfIndirectRef]int) int {
+	resolved, err := ResolveDestination(dest, func(obj ast.PdfObject) (ast.PdfObject, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return ResolveObject(ctx, doc, obj)
+	})
 	if err != nil {
 		doc.Logger.Debug("resolving destination object", slog.Any("err", err))
 		return 0
 	}
-
-	switch v := resolved.(type) {
-	case ast.PdfArray:
-		return pageFromDestArray(v, pageMap)
-	case ast.PdfDict:
-		// A dictionary in /Dest is malformed: ISO 32000-1, Table 153 allows an
-		// array, a name or a byte string there, and an action belongs in /A.
-		// Real producers write the action anyway, wrapping the destination in
-		// << /Type /Action /S /GoTo /D [...] >>, and every other reader follows
-		// it. /D holds the destination in both the action form and the plain
-		// << /D ... >> form, so one lookup covers each.
-		if inner, ok := v["D"]; ok {
-			return resolveDestinationPage(ctx, doc, inner, pageMap, depth+1)
-		}
-		return 0
+	if arr, isArray := resolved.(ast.PdfArray); isArray {
+		return pageFromDestArray(arr, pageMap)
 	}
 
 	// Named destination: look up in the name tree by raw byte key. Name tree
@@ -409,8 +404,7 @@ func nameTreeKey(ctx context.Context, doc *Document, obj ast.PdfObject) string {
 // a form field tree, an action's /Next tree) marks its node dictionaries and
 // also the arrays it descends through, /Kids or /Next: an array written as an
 // object of its own can hold direct nodes that each name it again, and walked
-// anew wherever it is reached it fans out 2^depth up to the walk's depth cap,
-// a denial of service no depth cap bounds.
+// anew wherever it is reached it fans out 2^depth, a denial of service.
 func VisitedBefore(obj ast.PdfObject, seen map[int]bool) bool {
 	ref, ok := obj.(ast.PdfIndirectRef)
 	if !ok {
@@ -430,46 +424,42 @@ func VisitedBefore(obj ast.PdfObject, seen map[int]bool) bool {
 // twice.
 //
 // Each node, and each /Kids array written as an object of its own, is walked
-// once and the descent stops at [maxNameTreeDepth], as in [LookupNameTree], so
-// a cycle, a /Kids entry listed twice or a /Kids array that direct nodes name
-// again ends the walk there. /Limits is not read: the walk visits every node anyway. A node that
-// does not resolve reports its error.
+// once, as in [LookupNameTree], so a cycle, a /Kids entry listed twice or a
+// /Kids array that direct nodes name again ends the walk there. /Limits is not
+// read: the walk visits every node anyway. A node that does not resolve
+// reports its error.
 func WalkNameTree(ctx context.Context, doc *Document, nodeObj ast.PdfObject, leaf func(key string, value ast.PdfObject)) error {
-	return walkNameTreeAt(ctx, doc, nodeObj, leaf, make(map[int]bool), 0)
+	seen := make(map[int]bool)
+	return Descend(ctx, ast.PdfArray{nodeObj}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if VisitedBefore(node, seen) {
+			return nil, down, nil
+		}
+		kids, err := walkNameTreeNode(ctx, doc, node, leaf, seen)
+		return kids, down, err
+	})
 }
 
-// walkNameTreeAt walks one name-tree node for [WalkNameTree].
-func walkNameTreeAt(ctx context.Context, doc *Document, nodeObj ast.PdfObject, leaf func(key string, value ast.PdfObject), seen map[int]bool, depth int) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if depth > maxNameTreeDepth {
-		return nil
-	}
-	if ref, ok := nodeObj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return nil
-		}
-		seen[ref.ObjectNum] = true
-	}
+// walkNameTreeNode reads one name-tree node for [WalkNameTree] and returns its
+// /Kids.
+func walkNameTreeNode(ctx context.Context, doc *Document, nodeObj ast.PdfObject, leaf func(key string, value ast.PdfObject), seen map[int]bool) (ast.PdfArray, error) {
 	nodeDict, err := ResolveDict(ctx, doc, nodeObj)
 	if err != nil {
-		return fmt.Errorf("resolving a name tree node: %w", err)
+		return nil, fmt.Errorf("resolving a name tree node: %w", err)
 	}
 	if nodeDict == nil {
-		return nil
+		return nil, nil
 	}
 
 	if namesObj, ok := nodeDict["Names"]; ok {
 		names, err := ResolveArray(ctx, doc, namesObj)
 		if err != nil {
-			return fmt.Errorf("resolving a name tree node's /Names: %w", err)
+			return nil, fmt.Errorf("resolving a name tree node's /Names: %w", err)
 		}
 		for i := 0; i+1 < len(names); i += 2 {
 			key := nameTreeKey(ctx, doc, names[i])
 			// A canceled ctx reads an indirect key as "".
 			if err := ctx.Err(); err != nil {
-				return err
+				return nil, err
 			}
 			leaf(key, names[i+1])
 		}
@@ -477,16 +467,11 @@ func walkNameTreeAt(ctx context.Context, doc *Document, nodeObj ast.PdfObject, l
 
 	kidsObj, ok := nodeDict["Kids"]
 	if !ok || VisitedBefore(kidsObj, seen) {
-		return nil
+		return nil, nil
 	}
 	kids, err := ResolveArray(ctx, doc, kidsObj)
 	if err != nil {
-		return fmt.Errorf("resolving a name tree node's /Kids: %w", err)
+		return nil, fmt.Errorf("resolving a name tree node's /Kids: %w", err)
 	}
-	for _, kid := range kids {
-		if err := walkNameTreeAt(ctx, doc, kid, leaf, seen, depth+1); err != nil {
-			return err
-		}
-	}
-	return nil
+	return kids, nil
 }

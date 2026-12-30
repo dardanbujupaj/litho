@@ -264,7 +264,7 @@ func locateInvoiceAttachment(ctx context.Context, alloc *writer.ObjAllocator, do
 	// entries for a known invoice filename and never rebuilds the tree, so a
 	// short read means the invoice is not found and the repair does nothing.
 	// Only the callers that rebuild have to refuse.
-	mutations.CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, 0, &entries)
+	mutations.CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, &entries)
 	for _, want := range hybridInvoiceNames {
 		for _, e := range entries {
 			if e.Name != want.fileName {

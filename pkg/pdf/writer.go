@@ -2624,25 +2624,13 @@ func (w *Writer) SeparatePageResources() {
 //
 // An attachment of the same name replaces the earlier one. An empty mimeType
 // writes the file with no /Subtype.
-// [Writer.WriteTo] reports [ErrAttachmentTreeIncomplete] when the existing
-// /EmbeddedFiles tree nests deeper than the attachment walk reads: the tree is
-// rebuilt from that walk, so adding one attachment would drop the others.
-// Nothing is written in that case.
 func (w *Writer) AddAttachment(name string, data []byte, mimeType string) {
 	if w.refuseAfterRemediation("AddAttachment") != nil {
 		return
 	}
 	w.queue("AddAttachment", mutation{
 		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			if err := mutations.AddAttachment(ctx, alloc, doc, name, data, mimeType); err != nil {
-				// Translate at the boundary so a caller can match with
-				// errors.Is without importing pkg/internal.
-				if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-					return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-				}
-				return err
-			}
-			return nil
+			return mutations.AddAttachment(ctx, alloc, doc, name, data, mimeType)
 		},
 	})
 }
@@ -2659,26 +2647,17 @@ func (w *Writer) AddAttachment(name string, data []byte, mimeType string) {
 // A file of the same name replaces the earlier one and takes its place in the
 // /AF array. An empty MimeType writes no /Subtype, and an empty Relationship
 // writes no /AFRelationship.
-// [Writer.WriteTo] reports [ErrAttachmentTreeIncomplete] on a tree too deep to
-// read, for the reason given on [Writer.AddAttachment].
 func (w *Writer) AddAssociatedFile(af models.AssociatedFile) {
 	if w.refuseAfterRemediation("AddAssociatedFile") != nil {
 		return
 	}
 	w.queue("AddAssociatedFile", mutation{
 		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			err := mutations.AddAttachmentWithOptions(ctx, alloc, doc, af.Name, af.Data, mutations.AttachmentOptions{
+			return mutations.AddAttachmentWithOptions(ctx, alloc, doc, af.Name, af.Data, mutations.AttachmentOptions{
 				MimeType:       af.MimeType,
 				AFRelationship: af.Relationship,
 				AddToCatalogAF: true,
 			})
-			if err != nil {
-				if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-					return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-				}
-				return err
-			}
-			return nil
 		},
 	})
 }
@@ -2688,24 +2667,13 @@ func (w *Writer) AddAssociatedFile(af models.AssociatedFile) {
 // applied when [Writer.WriteTo] is called. It also drops the FileAttachment
 // annotations that carry a file of that name. A name no attachment holds
 // leaves the document untouched and is not an error.
-// [Writer.WriteTo] reports [ErrAttachmentTreeIncomplete] when the tree nests
-// deeper than the attachment walk reads. That truncation has two silent
-// outcomes, which is why it refuses rather than proceeding: the rebuilt tree
-// loses every entry past the bound, and a target sitting past it matches
-// nothing, so the removal would report success having removed nothing.
 func (w *Writer) RemoveAttachment(name string) {
 	if w.refuseAfterRemediation("RemoveAttachment") != nil {
 		return
 	}
 	w.queue("RemoveAttachment", mutation{
 		apply: func(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) error {
-			if err := mutations.RemoveAttachment(ctx, alloc, doc, name); err != nil {
-				if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-					return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-				}
-				return err
-			}
-			return nil
+			return mutations.RemoveAttachment(ctx, alloc, doc, name)
 		},
 	})
 }
@@ -5871,11 +5839,6 @@ func Split(ctx context.Context, src *Reader, pages []int, dst io.Writer, opts ..
 	bookmarkCfg := buildSplitBookmarkConfig(src, cfg.bookmarks)
 	storeCompaction := cfg.recordCompaction()
 	if err := mutations.Split(ctx, src.doc, shared.document, pages, dst, version, cfg.xrefStream, cfg.compactOptions(), bookmarkCfg, cfg.outputEncryption(src.keptEncryption()), cfg.pageSize); err != nil {
-		// Translate at the boundary so a caller can match with errors.Is
-		// without importing pkg/internal.
-		if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-			return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-		}
 		return keptEncryptionError(err)
 	}
 	if cfg.droppedSignatures != nil {
@@ -6009,13 +5972,6 @@ func Merge(ctx context.Context, sources []*Reader, dst io.Writer, opts ...WriteO
 	bookmarkCfg := buildMergeBookmarkConfig(sources, cfg.bookmarks)
 	storeCompaction := cfg.recordCompaction()
 	if err := mutations.Merge(ctx, mergeSources, dst, cfg.version, cfg.xrefStream, cfg.compactOptions(), bookmarkCfg, cfg.internalEncrypt(), cfg.pageSize); err != nil {
-		// Translate at the boundary so a caller can match with errors.Is
-		// without importing pkg/internal. A merge rebuilds one attachment tree
-		// from every source, so a source the walk cannot read whole would lose
-		// its attachments silently.
-		if errors.Is(err, mutations.ErrAttachmentTreeIncomplete) {
-			return fmt.Errorf("%w: %w", ErrAttachmentTreeIncomplete, err)
-		}
 		return err
 	}
 	if cfg.droppedSignatures != nil {

@@ -3,6 +3,7 @@ package mutations
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -99,74 +100,198 @@ func buildTree(alloc *writer.ObjAllocator, pairs []treePair, leafKey ast.PdfName
 // readNameTree returns every key and value of the name tree rooted at obj
 // (ISO 32000-1, 7.9.6), read from alloc first, keyed by the raw bytes of each
 // key. ok is false when the tree cannot be read whole: a node that does not
-// resolve, a /Names array of odd length or with a key that is not a string, or
-// a descent past [maxStructTreeDepth]. An absent tree reads as an empty one.
-// The first value listed for a key is the one kept, as a lookup finds it. The
-// walk reads each node and each /Kids array once.
+// resolve, or a /Names array of odd length or with a key that is not a string.
+// An absent tree reads as an empty one. The first value listed for a key is
+// the one kept, as a lookup finds it.
 func readNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) (map[string]ast.PdfObject, bool) {
 	entries := make(map[string]ast.PdfObject)
-	if obj == nil {
-		return entries, true
-	}
-	visited := make(map[int]bool)
-	var walk func(node ast.PdfObject, depth int) bool
-	walk = func(node ast.PdfObject, depth int) bool {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
+	ok := readTree(ctx, alloc, doc, obj, "Names", func(key, value ast.PdfObject) bool {
+		resolved, err := resolveAllocFirst(ctx, alloc, doc, key)
+		if err != nil {
 			return false
 		}
-		if ref, isRef := node.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				return true
-			}
-			visited[ref.ObjectNum] = true
-		}
-		dict, err := resolveDictAllocFirst(ctx, alloc, doc, node)
-		if err != nil || dict == nil {
+		s, isString := resolved.(ast.PdfString)
+		if !isString {
 			return false
 		}
-		if namesObj, has := dict["Names"]; has {
-			names, err := resolveArrayAllocFirst(ctx, alloc, doc, namesObj)
-			if err != nil || len(names)%2 != 0 {
-				return false
-			}
-			for i := 0; i < len(names); i += 2 {
-				key, err := resolveAllocFirst(ctx, alloc, doc, names[i])
-				if err != nil {
-					return false
-				}
-				s, isString := key.(ast.PdfString)
-				if !isString {
-					return false
-				}
-				if _, seen := entries[string(s)]; !seen {
-					entries[string(s)] = names[i+1]
-				}
-			}
-		}
-		if kidsObj, has := dict["Kids"]; has {
-			// A /Kids array written as an object of its own can be named by
-			// several direct nodes, and re-read per node it fans out 2^depth
-			// (see [document.VisitedBefore]). A repeat adds nothing the first
-			// read did not.
-			if document.VisitedBefore(kidsObj, visited) {
-				return true
-			}
-			kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
-			if err != nil {
-				return false
-			}
-			for _, kid := range kids {
-				if !walk(kid, depth+1) {
-					return false
-				}
-			}
+		if _, seen := entries[string(s)]; !seen {
+			entries[string(s)] = value
 		}
 		return true
-	}
-	if !walk(obj, 0) {
+	})
+	if !ok {
 		return nil, false
 	}
 	return entries, true
+}
+
+// errTreeUnread ends [readTree] at a node it cannot read.
+var errTreeUnread = errors.New("a tree node does not read")
+
+// readTree calls pair with each key and value of the name or number tree
+// rooted at root, whose leaves hold them under leafKey, read from alloc first,
+// in the order the tree lists them. It reports whether the tree was read
+// whole, false when a node does not resolve, a leaf array has an odd length,
+// pair returns false or ctx ended. An absent tree has no pair. Each node and
+// each /Kids array is read once ([document.VisitedBefore]): a repeat adds
+// nothing the first read did not.
+func readTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, root ast.PdfObject, leafKey ast.PdfName, pair func(key, value ast.PdfObject) bool) bool {
+	if root == nil {
+		return true
+	}
+	visited := make(map[int]bool)
+	err := document.Descend(ctx, ast.PdfArray{root}, struct{}{}, func(node ast.PdfObject, down struct{}) (ast.PdfArray, struct{}, error) {
+		if document.VisitedBefore(node, visited) {
+			return nil, down, nil
+		}
+		dict, err := resolveDictAllocFirst(ctx, alloc, doc, node)
+		if err != nil || dict == nil {
+			return nil, down, errTreeUnread
+		}
+		if leafObj, has := dict[leafKey]; has {
+			leaf, err := resolveArrayAllocFirst(ctx, alloc, doc, leafObj)
+			if err != nil || len(leaf)%2 != 0 {
+				return nil, down, errTreeUnread
+			}
+			for i := 0; i < len(leaf); i += 2 {
+				if !pair(leaf[i], leaf[i+1]) {
+					return nil, down, errTreeUnread
+				}
+			}
+		}
+		kidsObj, has := dict["Kids"]
+		if !has || document.VisitedBefore(kidsObj, visited) {
+			return nil, down, nil
+		}
+		kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
+		return kids, down, err
+	})
+	return err == nil
+}
+
+// treeNode is one node of a tree [filterTree] filters.
+type treeNode struct {
+	obj  ast.PdfObject
+	dict ast.PdfDict
+	// parent is the index of the node listing this one, and at its place in
+	// that node's kids.
+	parent, at int
+	// kids is what /Kids holds, cloned once a node of it is replaced, and next
+	// the place of the kid to visit next.
+	kids        ast.PdfArray
+	next        int
+	kidsChanged bool
+	// leaf replaces what the node holds under the leaf key when leafChanged
+	// is set.
+	leaf        ast.PdfArray
+	leafChanged bool
+}
+
+// filterTree filters the leaves of the name or number tree rooted at root (ISO
+// 32000-1, 7.9.6 and 7.9.7), read from alloc first. filter takes the keys and
+// values a node holds under leafKey and returns those to keep and whether they
+// differ. Every object that changes is queued in alloc at its own number.
+//
+// It returns the object to store in the parent in place of root, which differs
+// from root only when the root node is written directly in the parent, and
+// whether anything was dropped or rewritten.
+//
+// Nodes keep their shape: only the pairs change. A /Limits left wider than the
+// keys that remain still contains every key below it, which is all a lookup
+// needs. A node, and a /Kids array written as an object of its own, is read
+// once ([document.VisitedBefore]).
+//
+// # Corpus evidence
+//
+//   - pdfjs issue18503.pdf: its /ParentTree and /Nums are both direct, and
+//     not storing the replacement for a direct node left the tree entirely
+//     unpruned: it was filtered and then thrown away.
+func filterTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, root ast.PdfObject, leafKey ast.PdfName, filter func(pairs ast.PdfArray) (ast.PdfArray, bool)) (ast.PdfObject, bool, error) {
+	if root == nil {
+		return nil, false, nil
+	}
+	visited := make(map[int]bool)
+	var nodes []treeNode
+	err := document.Descend(ctx, ast.PdfArray{root}, -1, func(obj ast.PdfObject, parent int) (ast.PdfArray, int, error) {
+		n := treeNode{obj: obj, parent: parent}
+		if parent >= 0 {
+			n.at = nodes[parent].next
+			nodes[parent].next++
+		}
+		if document.VisitedBefore(obj, visited) {
+			return nil, 0, nil
+		}
+		// Best-effort: a node that does not read ends the branch.
+		n.dict, _ = resolveDictAllocFirst(ctx, alloc, doc, obj)
+		if n.dict == nil {
+			return nil, 0, nil
+		}
+		if leafObj, has := n.dict[leafKey]; has {
+			if leaf, err := resolveArrayAllocFirst(ctx, alloc, doc, leafObj); err == nil {
+				if kept, changed := filter(leaf); changed {
+					n.leaf, n.leafChanged = kept, true
+				}
+			}
+		}
+		if kidsObj, has := n.dict["Kids"]; has && !document.VisitedBefore(kidsObj, visited) {
+			if kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj); err == nil {
+				n.kids = kids
+			}
+		}
+		nodes = append(nodes, n)
+		return n.kids, len(nodes) - 1, nil
+	})
+	if err != nil {
+		return root, false, err
+	}
+
+	// A node comes after the one listing it, so from the last to the first
+	// each finds its kids settled.
+	changed := false
+	for i := len(nodes) - 1; i >= 0; i-- {
+		n := &nodes[i]
+		changed = changed || n.leafChanged
+		direct := false
+		var updated ast.PdfDict
+		if n.leafChanged {
+			direct = storeArray(alloc, n.dict, &updated, leafKey, n.leaf)
+		}
+		if n.kidsChanged {
+			direct = storeArray(alloc, n.dict, &updated, "Kids", n.kids) || direct
+		}
+		if !direct {
+			continue
+		}
+		if ref, isRef := n.obj.(ast.PdfIndirectRef); isRef {
+			alloc.AllocAt(ref.ObjectNum, updated)
+			continue
+		}
+		if n.parent < 0 {
+			root = updated
+			continue
+		}
+		above := &nodes[n.parent]
+		if !above.kidsChanged {
+			above.kids, above.kidsChanged = slices.Clone(above.kids), true
+		}
+		above.kids[n.at] = updated
+	}
+	return root, changed, nil
+}
+
+// storeArray writes arr as what node holds under key: at its own number when
+// the entry is a reference, and otherwise into updated, a copy of node made
+// when it is nil. It reports whether it wrote into updated.
+func storeArray(alloc *writer.ObjAllocator, node ast.PdfDict, updated *ast.PdfDict, key ast.PdfName, arr ast.PdfArray) bool {
+	if ref, isRef := node[key].(ast.PdfIndirectRef); isRef {
+		alloc.AllocAt(ref.ObjectNum, arr)
+		return false
+	}
+	if *updated == nil {
+		*updated = maps.Clone(node)
+	}
+	(*updated)[key] = arr
+	return true
 }
 
 // documentLang is [catalogLang] for doc's catalog as the file holds it, and

@@ -603,20 +603,6 @@ var (
 	// 524,288 structure elements, which are 5,000 dense pages.
 	ErrAutoTagTooManyElements = tagging.ErrTooManyElements
 
-	// ErrAttachmentTreeIncomplete is returned by [Writer.WriteTo],
-	// [Split] and [Merge] when the document's /EmbeddedFiles name tree nests
-	// deeper than the attachment walk reads.
-	//
-	// Adding, removing, splitting and merging all rebuild that tree from what
-	// the walk collected, so an entry below the bound would be absent from the
-	// rebuilt tree: adding one attachment would destroy the others, and a split
-	// or merge would carry none of them across. The same truncation makes
-	// [Writer.RemoveAttachment] match nothing and report success having removed
-	// nothing. Every outcome is silent data loss or a false success, so litho
-	// refuses and writes nothing. Real trees nest two or three levels, so no
-	// ordinary document reaches this.
-	ErrAttachmentTreeIncomplete = errors.New("attachment tree incomplete: the embedded-files tree nests deeper than the attachment walk reads, so rebuilding it would drop entries")
-
 	// ErrNameHoldsNull is returned, wrapped with the name, by
 	// [Writer.WriteTo], [Split] and [Merge] when an object they write holds
 	// a name with a NUL byte in it. ISO 32000-1, 7.3.5 excludes NUL from
@@ -1350,7 +1336,6 @@ var invalidInputErrors = []error{
 	ErrAutoTagUnreadableContent,
 	ErrAutoTagNothingToTag,
 	ErrAutoTagTooManyElements,
-	ErrAttachmentTreeIncomplete,
 	ErrNameHoldsNull,
 	ErrRemediationBrokePDF,
 	ErrRemediationUnverified,

@@ -358,7 +358,7 @@ func (r *fileRemoval) pruneCatalog(ctx context.Context) {
 		return
 	}
 	var entries []mutations.EFEntry
-	truncated := mutations.CollectEmbeddedFileEntries(ctx, r.alloc, r.doc, tree, 0, &entries)
+	truncated := mutations.CollectEmbeddedFileEntries(ctx, r.alloc, r.doc, tree, &entries)
 
 	var kept []mutations.EFEntry
 	if r.treeRule != "" {

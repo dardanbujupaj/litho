@@ -68,15 +68,15 @@ func TestCollectEmbeddedFiles_AKidNamedTwiceIsWalkedOnce(t *testing.T) {
 	ctx, doc, alloc, efObj := embeddedFilesNode(t, duplicateKidsAttachmentPDF())
 
 	var viaSource []EFEntry
-	collectSourceEmbeddedFiles(ctx, doc, efObj, 0, &viaSource)
+	CollectEmbeddedFileEntries(ctx, nil, doc, efObj, &viaSource)
 	if len(viaSource) != 1 {
-		t.Errorf("collectSourceEmbeddedFiles found %d entries %v, want exactly one", len(viaSource), viaSource)
+		t.Errorf("CollectEmbeddedFileEntries without an allocator found %d entries %v, want exactly one", len(viaSource), viaSource)
 	} else if viaSource[0].Name != "payload.txt" {
-		t.Errorf("collectSourceEmbeddedFiles name = %q, want payload.txt", viaSource[0].Name)
+		t.Errorf("CollectEmbeddedFileEntries without an allocator name = %q, want payload.txt", viaSource[0].Name)
 	}
 
 	var viaShared []EFEntry
-	CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, 0, &viaShared)
+	CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, &viaShared)
 	if len(viaShared) != 1 {
 		t.Errorf("CollectEmbeddedFileEntries found %d entries %v, want exactly one", len(viaShared), viaShared)
 	} else if viaShared[0].Name != "payload.txt" {
@@ -94,13 +94,13 @@ func TestCollectEmbeddedFiles_SelfReferencingKidsTerminates(t *testing.T) {
 	ctx, doc, alloc, efObj := embeddedFilesNode(t, selfKidsAttachmentPDF())
 
 	var viaSource []EFEntry
-	collectSourceEmbeddedFiles(ctx, doc, efObj, 0, &viaSource)
+	CollectEmbeddedFileEntries(ctx, nil, doc, efObj, &viaSource)
 	if len(viaSource) != 0 {
-		t.Errorf("collectSourceEmbeddedFiles found %v, want none", viaSource)
+		t.Errorf("CollectEmbeddedFileEntries without an allocator found %v, want none", viaSource)
 	}
 
 	var viaShared []EFEntry
-	CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, 0, &viaShared)
+	CollectEmbeddedFileEntries(ctx, alloc, doc, efObj, &viaShared)
 	if len(viaShared) != 0 {
 		t.Errorf("CollectEmbeddedFileEntries found %v, want none", viaShared)
 	}

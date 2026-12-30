@@ -148,26 +148,26 @@ func TestDeletePages_DeepStructKidsRefused(t *testing.T) {
 	}
 }
 
-// TestDeletePages_DeepParentTreeRefused pins the second truncation site. The /K
-// chain here is short, so only the /ParentTree walk stops short: pruning /K
-// alone leaves the entry that maps the removed page's /StructParents key back
-// to its elements, and through their /Pg the page itself.
-func TestDeletePages_DeepParentTreeRefused(t *testing.T) {
+// TestDeletePages_DeepParentTree pins that the parent tree is pruned however
+// deep it nests. The /K chain here is short: pruning /K alone leaves the entry
+// that maps the removed page's /StructParents key back to its elements, and
+// through their /Pg the page itself.
+func TestDeletePages_DeepParentTree(t *testing.T) {
 	t.Parallel()
 
-	out, err := deletePageOne(t, structDepthPDF(2, deeperThanPrune, true, true))
-	if !errors.Is(err, ErrPageDeletionIncomplete) {
-		t.Fatalf("WriteTo error = %v, want ErrPageDeletionIncomplete", err)
+	out, err := deletePageOne(t, structDepthPDF(2, deepChain, true, true))
+	if err != nil {
+		t.Fatalf("WriteTo: %v", err)
 	}
-	if out.Len() != 0 {
-		t.Errorf("wrote %d bytes; a refused deletion must write nothing", out.Len())
+	if bytes.Contains(out.Bytes(), []byte(deletedPageMarker)) {
+		t.Error("the deleted page's content survives in the output")
 	}
 }
 
 // TestDeletePages_ShallowStructTreeStillDeletes is the control that keeps the
 // refusal from being blanket. An ordinary tagged document must still delete,
 // and the deleted page's content must be gone from the output: a guard that
-// refused everything would satisfy the two tests above while breaking deletion.
+// refused everything would satisfy the test above while breaking deletion.
 func TestDeletePages_ShallowStructTreeStillDeletes(t *testing.T) {
 	t.Parallel()
 

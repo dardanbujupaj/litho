@@ -238,6 +238,9 @@ func rebuildPageTree(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		// stopping short leaves a reference the rewrite will follow, so the page
 		// and its content would ship inside a document reporting one fewer page.
 		// Refuse before anything is written rather than delete it halfway.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("pruning references to the removed pages: %w", err)
+		}
 		if destsTruncated || fieldsTruncated || outlineTruncated || webTruncated {
 			return fmt.Errorf("pruning references to the removed pages: %w", ErrPagePruneIncomplete)
 		}

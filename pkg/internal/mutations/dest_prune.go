@@ -11,12 +11,6 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
 )
 
-// maxDestTreeDepth caps /Names/Dests recursion in [pruneDestNameTree].
-// Anti-DoS guard, not spec-mandated: real trees nest two or three levels;
-// 64 mirrors maxAttachmentTreeDepth and maxNameTreeDepth in
-// internal/core/document.
-const maxDestTreeDepth = 64
-
 // maxOutlineDepth caps the outline walk in [pruneOutlineItems]. Anti-DoS guard,
 // not spec-mandated: a real outline nests a handful of levels, and a crafted
 // /First or /Next cycle must not hang the writer. The walk also tracks visited
@@ -693,18 +687,26 @@ func dropWhen(gone func(value ast.PdfObject) bool) nameTreeDropFunc {
 }
 
 // pruneDestNameTree filters a name tree in place, returning the object to store
-// in the parent and whether anything was dropped or rewritten.
-//
-// Nodes keep their shape: only the /Names pairs change. A /Limits left wider
-// than the keys that remain still contains every key below it, which is all a
-// lookup needs (ISO 32000-1, 7.9.6).
-// The third result reports that the walk stopped at its depth bound with part
-// of the tree unread, so absence of a drop is not evidence there was nothing to
+// in the parent and whether anything was dropped or rewritten (see
+// [filterTree]). The third result reports that ctx ended the walk with part of
+// the tree unread, so absence of a drop is not evidence there was nothing to
 // drop.
 func pruneDestNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, nodeObj ast.PdfObject, drop nameTreeDropFunc) (ast.PdfObject, bool, bool) {
-	truncated := false
-	obj, dropped := pruneDestNameTreeAt(ctx, alloc, doc, nodeObj, drop, make(map[int]bool), 0, &truncated)
-	return obj, dropped, truncated
+	obj, changed, err := filterTree(ctx, alloc, doc, nodeObj, "Names", func(names ast.PdfArray) (ast.PdfArray, bool) {
+		kept := make(ast.PdfArray, 0, len(names))
+		changed := false
+		for i := 0; i+1 < len(names); i += 2 {
+			value, rewritten := drop(names[i+1])
+			if value == nil {
+				continue
+			}
+			changed = changed || rewritten
+			kept = append(kept, names[i], value)
+		}
+		// An odd trailing key has no value and goes with the rebuild.
+		return kept, changed || len(kept) != len(names)
+	})
+	return obj, changed, err != nil
 }
 
 // PruneNameTree drops from the name tree rooted at tree every value gone
@@ -712,98 +714,9 @@ func pruneDestNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 // queuing every node it rewrites in alloc at its own number. It returns the
 // object to store in the parent in place of tree, which differs from tree only
 // when the root node is written inline, whether anything was dropped, and
-// whether the walk stopped at its depth bound with part of the tree unread.
+// whether ctx ended the walk with part of the tree unread.
 func PruneNameTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, tree ast.PdfObject, gone func(value ast.PdfObject) bool) (ast.PdfObject, bool, bool) {
 	return pruneDestNameTree(ctx, alloc, doc, tree, dropWhen(gone))
-}
-
-// pruneDestNameTreeAt is [pruneDestNameTree] carrying the nodes already walked.
-//
-// visited mirrors the guard [document.LookupNameTree] applies to the same kind
-// of structure: a name tree is a strict tree (ISO 32000-1, 7.9.6), so a /Kids
-// entry reached twice is malformed. The depth bound does not stand in for it,
-// because this walk fans out and a node whose /Kids names the same child twice
-// costs 2^depth. Each kid is written back at its own index, so a repeated visit
-// produces the same output and only the work explodes.
-func pruneDestNameTreeAt(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, nodeObj ast.PdfObject, drop nameTreeDropFunc, visited map[int]bool, depth int, truncated *bool) (ast.PdfObject, bool) {
-	// Stopping here leaves the destinations below naming the deleted page, and
-	// the rewrite copies whatever the catalog reaches.
-	if depth > maxDestTreeDepth {
-		*truncated = true
-		return nodeObj, false
-	}
-	if ref, isRef := nodeObj.(ast.PdfIndirectRef); isRef {
-		if visited[ref.ObjectNum] {
-			return nodeObj, false
-		}
-		visited[ref.ObjectNum] = true
-	}
-
-	var node ast.PdfDict
-	if ref, isRef := nodeObj.(ast.PdfIndirectRef); isRef {
-		node = ResolveFromAllocOrDoc(ctx, alloc, doc, ref)
-	}
-	if node == nil {
-		node, _ = document.ResolveDict(ctx, doc, nodeObj) // Best-effort: a nil node ends the branch.
-	}
-	if node == nil {
-		return nodeObj, false
-	}
-
-	newNode := make(ast.PdfDict, len(node))
-	maps.Copy(newNode, node)
-	changed := false
-
-	// A /Kids array written as an object of its own is walked once too: its
-	// direct nodes can each name it again, which fans out 2^depth however
-	// the nodes are marked ([document.VisitedBefore]).
-	if kidsObj, hasKids := node["Kids"]; hasKids && !document.VisitedBefore(kidsObj, visited) {
-		if kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj); err == nil {
-			newKids := make(ast.PdfArray, len(kids))
-			for i, kid := range kids {
-				newKid, kidChanged := pruneDestNameTreeAt(ctx, alloc, doc, kid, drop, visited, depth+1, truncated)
-				newKids[i] = newKid
-				changed = changed || kidChanged
-			}
-			if _, kidsAreDirect := kidsObj.(ast.PdfArray); kidsAreDirect {
-				newNode["Kids"] = newKids
-			}
-		}
-	}
-
-	if namesObj, hasNames := node["Names"]; hasNames {
-		if names, err := resolveArrayAllocFirst(ctx, alloc, doc, namesObj); err == nil {
-			keptPairs := make(ast.PdfArray, 0, len(names))
-			pairsChanged := false
-			for i := 0; i+1 < len(names); i += 2 {
-				kept, rewritten := drop(names[i+1])
-				if kept == nil {
-					pairsChanged = true
-					continue
-				}
-				pairsChanged = pairsChanged || rewritten
-				keptPairs = append(keptPairs, names[i], kept)
-			}
-			// An odd trailing key has no value and goes with the rebuild.
-			if pairsChanged || len(keptPairs) != len(names) {
-				changed = true
-				if ref, isRef := namesObj.(ast.PdfIndirectRef); isRef {
-					alloc.AllocAt(ref.ObjectNum, keptPairs)
-				} else {
-					newNode["Names"] = keptPairs
-				}
-			}
-		}
-	}
-
-	if !changed {
-		return nodeObj, false
-	}
-	if ref, isRef := nodeObj.(ast.PdfIndirectRef); isRef {
-		alloc.AllocAt(ref.ObjectNum, newNode)
-		return nodeObj, true
-	}
-	return newNode, true
 }
 
 // pruneCatalogDestinations drops the named destinations that point at pages a

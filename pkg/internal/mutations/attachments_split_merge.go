@@ -44,11 +44,15 @@ func rebuildEmbeddedFiles(
 		names, err := document.ResolveDict(ctx, src.Doc, src.Catalog["Names"])
 		if err == nil && names != nil {
 			var srcEntries []EFEntry
+			// No allocator: it holds the OUTPUT, which numbers its objects
+			// independently of the source, so reading through it would answer
+			// with an unrelated object that happens to share a number.
+			//
 			// Losing an attachment is the bug this function exists to fix, so
-			// a source tree it cannot read whole is refused rather than carried
+			// a tree the end of ctx left unread is refused rather than carried
 			// across short.
-			if collectSourceEmbeddedFiles(ctx, src.Doc, names["EmbeddedFiles"], 0, &srcEntries) {
-				return fmt.Errorf("reading a source document's attachments: %w", ErrAttachmentTreeIncomplete)
+			if CollectEmbeddedFileEntries(ctx, nil, src.Doc, names["EmbeddedFiles"], &srcEntries) {
+				return fmt.Errorf("reading a source document's attachments: %w", ctx.Err())
 			}
 			for _, e := range srcEntries {
 				copied, err := src.Copier.CopyObject(ctx, e.Ref)
@@ -102,88 +106,5 @@ func uniqueEFName(used map[string]int, name string) string {
 			used[candidate] = 1
 			return candidate
 		}
-	}
-}
-
-// collectSourceEmbeddedFiles flattens a source document's /EmbeddedFiles name
-// tree (ISO 32000-1, 7.9.6) into out.
-//
-// [CollectEmbeddedFileEntries] resolves through an allocator first, which is
-// right when reading back what a mutation has queued. Here the tree belongs to
-// a SOURCE document while the allocator holds the OUTPUT, and the two number
-// their objects independently, so resolving through it would answer with an
-// unrelated output object that happens to share a number.
-// It reports whether the walk stopped at [maxAttachmentTreeDepth] with part of
-// the source tree unread; [rebuildEmbeddedFiles] writes the destination's whole
-// tree from what this collects, so a truncated read loses attachments.
-func collectSourceEmbeddedFiles(ctx context.Context, doc *document.Document, nodeObj ast.PdfObject, depth int, out *[]EFEntry) (truncated bool) {
-	collectSourceEmbeddedFilesAt(ctx, doc, nodeObj, depth, make(map[int]bool), out, &truncated)
-	return truncated
-}
-
-// collectSourceEmbeddedFilesAt is [collectSourceEmbeddedFiles] carrying the set
-// of nodes already walked.
-//
-// seen visits each node once, exactly as [document.LookupNameTree] does: a name
-// tree is a strict tree (ISO 32000-1, 7.9.6), so a /Kids entry reached twice is
-// malformed. The depth bound alone does not contain that, because this walk
-// fans out: a node whose /Kids lists the same child twice costs 2^depth, which
-// at maxAttachmentTreeDepth is a denial of service rather than a slow walk.
-//
-// It also keeps the answer right. Every entry collected here is written back
-// into a rebuilt tree, so traversing one leaf twice appends it twice and
-// [uniqueEFName] renames the copy, inventing an attachment the file never had.
-//
-// # Corpus evidence
-//
-//   - pdfjs issue18444.pdf: writes a name-tree key as an indirect reference.
-func collectSourceEmbeddedFilesAt(
-	ctx context.Context,
-	doc *document.Document,
-	nodeObj ast.PdfObject,
-	depth int,
-	seen map[int]bool,
-	out *[]EFEntry,
-	truncated *bool,
-) {
-	// The destination tree is rebuilt from out, so anything left uncollected
-	// here is an attachment the split or merge drops.
-	if depth > maxAttachmentTreeDepth {
-		*truncated = true
-		return
-	}
-	if ref, ok := nodeObj.(ast.PdfIndirectRef); ok {
-		if seen[ref.ObjectNum] {
-			return
-		}
-		seen[ref.ObjectNum] = true
-	}
-	node, err := document.ResolveDict(ctx, doc, nodeObj)
-	if err != nil || node == nil {
-		return
-	}
-	if document.VisitedBefore(node["Kids"], seen) {
-		return
-	}
-	if kids, err := document.ResolveArray(ctx, doc, node["Kids"]); err == nil && kids != nil {
-		for _, kid := range kids {
-			collectSourceEmbeddedFilesAt(ctx, doc, kid, depth+1, seen, out, truncated)
-		}
-		return
-	}
-	arr, err := document.ResolveArray(ctx, doc, node["Names"])
-	if err != nil || arr == nil {
-		return
-	}
-	for i := 0; i+1 < len(arr); i += 2 {
-		// The key may be an indirect reference like any other object, and
-		// real producers write one: a bare type assertion drops the entry and
-		// the attachment with it.
-		name, err := document.ResolveString(ctx, doc, arr[i])
-		if err != nil {
-			doc.Logger.Debug("resolving embedded file name", slog.Any("err", err))
-			continue
-		}
-		*out = append(*out, EFEntry{Name: document.DecodePdfString(name), Ref: arr[i+1]})
 	}
 }

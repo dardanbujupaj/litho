@@ -93,7 +93,7 @@ func invoiceEmbedded(ctx context.Context, alloc *writer.ObjAllocator, doc *docum
 		return false
 	}
 	var entries []mutations.EFEntry
-	if mutations.CollectEmbeddedFileEntries(ctx, alloc, doc, names["EmbeddedFiles"], 0, &entries) {
+	if mutations.CollectEmbeddedFileEntries(ctx, alloc, doc, names["EmbeddedFiles"], &entries) {
 		return false
 	}
 	idx := slices.IndexFunc(entries, func(e mutations.EFEntry) bool { return e.Name == cfg.FileName })

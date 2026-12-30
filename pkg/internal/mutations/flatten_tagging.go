@@ -607,72 +607,24 @@ func (t *flattenTags) rewriteParentTree(ctx context.Context, alloc *writer.ObjAl
 // readParentTree returns every key and value of the number tree rooted at obj
 // (ISO 32000-1, 7.9.7), read from alloc first, and its highest key, -1 when it
 // has none. ok is false when the tree cannot be read whole: a node that does not
-// resolve, a /Nums array of odd length or with a key that is not an integer, or
-// a descent past [maxStructTreeDepth]. An absent tree reads as an empty one.
-// The walk reads each node and each /Kids array once.
+// resolve, or a /Nums array of odd length or with a key that is not an integer.
+// An absent tree reads as an empty one. The first value listed for a key is the
+// one kept, as a lookup finds it ([document.LookupNumberTree]).
 func readParentTree(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, obj ast.PdfObject) (map[int]ast.PdfObject, int, bool) {
 	entries := make(map[int]ast.PdfObject)
 	maxKey := -1
-	if obj == nil {
-		return entries, maxKey, true
-	}
-	visited := make(map[int]bool)
-	var walk func(node ast.PdfObject, depth int) bool
-	walk = func(node ast.PdfObject, depth int) bool {
-		if depth > maxStructTreeDepth || ctx.Err() != nil {
+	ok := readTree(ctx, alloc, doc, obj, "Nums", func(keyObj, value ast.PdfObject) bool {
+		key, isInt := intEntry(ctx, doc, keyObj)
+		if !isInt {
 			return false
 		}
-		if ref, isRef := node.(ast.PdfIndirectRef); isRef {
-			if visited[ref.ObjectNum] {
-				// A strict tree names each node once. A repeat adds nothing the
-				// first visit did not read.
-				return true
-			}
-			visited[ref.ObjectNum] = true
+		if _, seen := entries[key]; !seen {
+			entries[key] = value
 		}
-		dict, err := resolveDictAllocFirst(ctx, alloc, doc, node)
-		if err != nil || dict == nil {
-			return false
-		}
-		if numsObj, has := dict["Nums"]; has {
-			nums, err := resolveArrayAllocFirst(ctx, alloc, doc, numsObj)
-			if err != nil || len(nums)%2 != 0 {
-				return false
-			}
-			for i := 0; i < len(nums); i += 2 {
-				key, isInt := intEntry(ctx, doc, nums[i])
-				if !isInt {
-					return false
-				}
-				// The first value listed for a key is the one a lookup finds
-				// ([document.LookupNumberTree]).
-				if _, seen := entries[key]; !seen {
-					entries[key] = nums[i+1]
-				}
-				maxKey = max(maxKey, key)
-			}
-		}
-		if kidsObj, has := dict["Kids"]; has {
-			// A /Kids array written as an object of its own can be named by
-			// several direct nodes, and re-read per node it fans out 2^depth
-			// (see [document.VisitedBefore]). A repeat adds nothing the first
-			// read did not.
-			if document.VisitedBefore(kidsObj, visited) {
-				return true
-			}
-			kids, err := resolveArrayAllocFirst(ctx, alloc, doc, kidsObj)
-			if err != nil {
-				return false
-			}
-			for _, kid := range kids {
-				if !walk(kid, depth+1) {
-					return false
-				}
-			}
-		}
+		maxKey = max(maxKey, key)
 		return true
-	}
-	if !walk(obj, 0) {
+	})
+	if !ok {
 		return nil, 0, false
 	}
 	return entries, maxKey, true

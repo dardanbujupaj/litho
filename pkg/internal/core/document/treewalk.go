@@ -1,0 +1,68 @@
+package document
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
+)
+
+// MaxTreeDepth is the deepest level the recursive walks of a document's trees
+// read, the structure tree and the outline. Anti-DoS guard, not spec-mandated:
+// ISO 32000-1 sets no depth on them, each level costs Go stack frames, and a
+// goroutine whose stack passes 250 MB on a 32-bit platform, 1 GB on a 64-bit
+// one, ends the process. Such a walk ends on what it builds of the nodes below
+// one, which a loop cannot give it; [Descend] serves the walks that do not,
+// with no bound. A tree past the bound fails the call ([TreeTooDeep]): nothing
+// below it is left out.
+//
+// # Corpus evidence
+//
+//   - probe, pdf: a structure tree and an outline nested to the bound are
+//     read, pruned, split and merged on a goroutine stack of 64 MB or less.
+const MaxTreeDepth = 1 << 14
+
+// TreeTooDeep returns the error of a tree nested past [MaxTreeDepth]. tree
+// names it, as "the outline".
+func TreeTooDeep(tree string) error {
+	return fmt.Errorf("%w: %s nests deeper than %d levels", ErrMalformedPDF, tree, MaxTreeDepth)
+}
+
+// Descend walks a tree from the nodes of a list, each node before the ones
+// under it, in the order the lists hold them. visit takes a node and what the
+// node above passed down, in for the first ones, and returns the list of nodes
+// under it and what to pass them. An error from visit, or the end of ctx, ends
+// the walk and is returned.
+//
+// What is left to visit is kept in a slice rather than on the goroutine stack,
+// so a tree of any depth is walked. visit keeps a node from being visited
+// twice ([VisitedBefore]), which ends a cycle and holds the work to the size
+// of the file.
+func Descend[C any](ctx context.Context, nodes ast.PdfArray, in C, visit func(node ast.PdfObject, in C) (ast.PdfArray, C, error)) error {
+	type level struct {
+		nodes ast.PdfArray
+		in    C
+	}
+	var held [8]level
+	left := append(held[:0], level{nodes, in})
+	for len(left) > 0 {
+		top := &left[len(left)-1]
+		if len(top.nodes) == 0 {
+			left = left[:len(left)-1]
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		node := top.nodes[0]
+		top.nodes = top.nodes[1:]
+		below, down, err := visit(node, top.in)
+		if err != nil {
+			return err
+		}
+		if len(below) > 0 {
+			left = append(left, level{below, down})
+		}
+	}
+	return nil
+}
