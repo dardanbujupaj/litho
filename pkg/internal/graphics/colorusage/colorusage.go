@@ -15,10 +15,11 @@ import (
 )
 
 // maxSpaceNesting bounds how deep a colour space definition is read through
-// its bases and alternates. Anti-DoS guard, not spec-mandated: ISO 32000-1,
-// 8.6.6 and 8.7.3.3 nest them at most three deep (a Pattern over an Indexed
-// over an ICCBased with an alternate), so a deeper chain is a crafted cycle.
-const maxSpaceNesting = 4
+// its bases and alternates. Anti-DoS guard, not spec-mandated, on the recursion
+// alone: ISO 32000-1, 8.6.5.5, 8.6.6 and 8.7.3.3 nest a Pattern over an Indexed
+// over a DeviceN over an ICCBased, whose /Alternate may be another ICCBased, so
+// only a chain of hundreds of profiles, or a cycle, passes it.
+const maxSpaceNesting = 256
 
 // ctxCheckInterval is how many operators the walk reads between two checks of
 // its context, the checkpoint CONTRIBUTING sets for content streams.
@@ -87,6 +88,10 @@ type walker struct {
 	// streams are all in seen: Tf selects a font all over a page, and listing
 	// its glyphs again would only find each one walked.
 	glyphsSeen map[int]bool
+	// spaces holds the colour spaces read, by object number, and alternates
+	// what those of ICC profiles name: a page selects one all over its content.
+	spaces     map[int]Space
+	alternates map[int]*Space
 	maxDepth   int
 	index      map[string]int
 	uses       []Use
@@ -274,11 +279,31 @@ func familySpace(family string) Space {
 
 // describe reads a colour space definition, a family name or an array whose
 // first element is the family (ISO 32000-1, 8.6.3), with its bases and
-// alternates, depth levels down.
+// alternates, depth levels down. A definition, and what is read under a
+// profile, is read once per object, and a space nested in itself has a base or
+// an alternate of no family.
 func (w *walker) describe(ctx context.Context, obj ast.PdfObject, depth int) Space {
 	if obj == nil || depth > maxSpaceNesting {
 		return Space{}
 	}
+	num := objectNum(obj)
+	if num == 0 {
+		return w.describeOnce(ctx, obj, depth)
+	}
+	s, ok := w.spaces[num]
+	if !ok {
+		if w.spaces == nil {
+			w.spaces = make(map[int]Space)
+		}
+		w.spaces[num] = Space{}
+		s = w.describeOnce(ctx, obj, depth)
+		w.spaces[num] = s
+	}
+	return s
+}
+
+// describeOnce is [walker.describe] of a definition it has not met.
+func (w *walker) describeOnce(ctx context.Context, obj ast.PdfObject, depth int) Space {
 	cs, err := graphics.DescribeColorSpace(ctx, w.doc, obj)
 	if err != nil {
 		return Space{}
@@ -320,9 +345,19 @@ func (w *walker) describe(ctx context.Context, obj ast.PdfObject, depth int) Spa
 		s.Alternate = sub(at(2))
 	case graphics.FamilyICCBased:
 		// The stream's /Alternate (8.6.5.5, Table 66).
+		num := objectNum(at(1))
+		if a, ok := w.alternates[num]; ok && num > 0 {
+			s.Alternate = a
+			break
+		}
+		if w.alternates == nil {
+			w.alternates = make(map[int]*Space)
+		}
+		w.alternates[num] = &Space{}
 		if stream, err := document.ResolveStream(ctx, w.doc, at(1)); err == nil && stream.Dict != nil {
 			s.Alternate = sub(stream.Dict["Alternate"])
 		}
+		w.alternates[num] = s.Alternate
 	case graphics.FamilyPattern:
 		if cs.Base != nil {
 			s.Alternate = sub(at(1))

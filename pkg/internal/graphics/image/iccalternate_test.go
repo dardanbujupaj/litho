@@ -21,6 +21,15 @@ func TestDecodeImage_ICCBasedAlternate(t *testing.T) {
 	unusable := func(n int, alternate string) string {
 		return fmt.Sprintf("<< /N %d /Alternate %s /Length 13 >>\nstream\nnot a profile\nendstream", n, alternate)
 	}
+	// chain returns n profiles from object 5 on, each naming the next, the last
+	// one alternate.
+	chain := func(n int, alternate string) []string {
+		var objs []string
+		for i := range n - 1 {
+			objs = append(objs, unusable(3, fmt.Sprintf("[/ICCBased %d 0 R]", 6+i)))
+		}
+		return append(objs, unusable(3, alternate))
+	}
 	for _, tc := range []struct {
 		name    string
 		cs      string
@@ -75,6 +84,11 @@ func TestDecodeImage_ICCBasedAlternate(t *testing.T) {
 			"a Pattern alternate reads as the device space", "[/ICCBased 5 0 R]", "/DeviceRGB",
 			[]byte{10, 20, 30},
 			[]string{unusable(3, "[/Pattern /DeviceRGB]")},
+		},
+		{
+			"a chain of twenty alternates reads as its last", "[/ICCBased 5 0 R]", lab,
+			[]byte{128, 200, 40},
+			chain(20, lab),
 		},
 		{
 			"an alternate naming its own space ends at the device space", "[/ICCBased 5 0 R]", "/DeviceRGB",

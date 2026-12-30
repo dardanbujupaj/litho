@@ -205,3 +205,36 @@ func TestExtractColorSpaces_RejectsBadPage(t *testing.T) {
 		t.Error("page 2 of a one-page document: want an error")
 	}
 }
+
+// TestExtractColorSpaces_ReadsEveryLevel pins that a space is reported down to its
+// last base and alternate, however deep they nest, and that one nested in itself
+// ends.
+func TestExtractColorSpaces_ReadsEveryLevel(t *testing.T) {
+	t.Parallel()
+	const tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"
+	for last, want := range map[string]int{"/DeviceGray": 7, "[/ICCBased 5 0 R]": 7} {
+		data := colorFixturePDF([]string{
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /ColorSpace <<" +
+				" /C [/Pattern [/Indexed [/DeviceN [/Spot] [/ICCBased 5 0 R] " + tint + "] 1 <00FF>]] >> >> >>",
+			colorStream("", "/C cs"),
+			colorStream("/N 1 /Alternate [/ICCBased 6 0 R]", "a profile"),
+			colorStream("/N 1 /Alternate [/ICCBased 7 0 R]", "a profile"),
+			colorStream("/N 1 /Alternate "+last, "a profile"),
+		})
+		r := openLimited(t, data, models.Limits{})
+		defer r.Close()
+		uses, err := r.ExtractColorSpaces(context.Background(), 1)
+		if err != nil || len(uses) != 1 {
+			t.Fatalf("%d uses, %v", len(uses), err)
+		}
+		levels := 0
+		for s := &uses[0]; s != nil && s.Family != ""; s = s.Alternate {
+			levels++
+		}
+		if levels != want {
+			t.Errorf("last alternate %s: %d levels, want %d: %s", last, levels, want, describeSpace(uses[0]))
+		}
+	}
+}
