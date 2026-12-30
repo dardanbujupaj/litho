@@ -307,6 +307,7 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 		lw, lh = lh, lw
 	}
 	if body.Autofit == AutofitStretch && !vertical {
+		b.warnCappedSize(body, noFit.font)
 		return b.stretchText(body, inner, res)
 	}
 	// A body of a shrink group takes the group's fit, which [builder.groupFits]
@@ -315,6 +316,7 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 	if !grouped || body.ShrinkGroup == 0 || body.Autofit != AutofitShrink {
 		f = b.fitBody(body, lw, lh)
 	}
+	b.warnCappedSize(body, f.font)
 	dx := 0.0
 	centred := powerPointCentresBlock(b.doc, body)
 	anchored := body.HorizontalAnchor != HorizontalStart && (!vertical || centred || impressTurnsBlock(b.doc, body))
@@ -920,16 +922,29 @@ func roundPt(v float64) float64 {
 }
 
 // scaledSize returns the size s at the font scale k: s rounded to a
-// point, scaled, and rounded again when k is not 1.
+// point, scaled, and rounded again when k is not 1, [maxFontSize] at most.
 func scaledSize(s, k float64) float64 {
 	if !numeric.Positive(s) {
 		s = defaultFontSize
 	}
-	s = min(s, maxFontSize)
 	if k == 1 {
-		return s
+		return min(s, maxFontSize)
 	}
 	return min(roundPt(roundPt(s)*k), maxFontSize)
+}
+
+// warnCappedSize warns when a run of body asks for more than [maxFontSize] at
+// the font scale k its text is drawn at, in the words the layout warns with.
+func (b *builder) warnCappedSize(body *TextBody, k float64) {
+	for i := range body.Paragraphs {
+		for j := range body.Paragraphs[i].Runs {
+			r := &body.Paragraphs[i].Runs[j]
+			if (r.Text != "" || r.Field != FieldNone) && float64(r.Style.Size*k) > maxFontSize {
+				b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("a font size above %d points was laid out at %d points", maxFontSize, maxFontSize))
+				return
+			}
+		}
+	}
 }
 
 // layoutBody lays the body out at the origin in a box w wide and h tall
