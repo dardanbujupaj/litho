@@ -4,37 +4,68 @@ import (
 	"context"
 	"math/rand/v2"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 )
 
 // TestGrid_ExtendPrint finds how far the texts of the rows run past a column as
-// the reach of each cell gives it, and measures one cell a row to do so.
+// the reach of each cell gives it, and measures one cell a row to do so. The
+// sheets mix texts aligned each way, turned, wrapped and merged, texts formulas
+// give, and cells that hold an empty text or none.
 func TestGrid_ExtendPrint(t *testing.T) {
 	const rows, cols = 20, 40
+	aligns := []Alignment{
+		{}, {Horizontal: HLeft}, {Horizontal: HCenter}, {Horizontal: HRight}, {Horizontal: HCenterContinuous}, {Horizontal: HFill},
+		{Rotation: 30}, {Rotation: -45, Horizontal: HCenter}, {Rotation: 90}, {Wrap: true}, {Horizontal: HLeft, Indent: 20}, {Shrink: true},
+	}
+	styles := make([]*Style, len(aligns))
+	for i, a := range aligns {
+		styles[i] = &Style{Align: a}
+	}
+	fonts := committedFonts(t)
 	rnd := rand.New(rand.NewPCG(3, 4))
-	for range 200 {
-		sh := &Sheet{Name: "S", DefaultColumnWidth: 50, DefaultRowHeight: 12}
+	// past counts the texts found to run past the column, by the place of
+	// their alignment, merged and computed those of a merge and a formula.
+	past, merged, computed, blank := make([]int, len(aligns)), 0, 0, 0
+	for range 400 {
+		sh := &Sheet{Name: "S", DefaultColumnWidth: 20, DefaultRowHeight: 12, RightToLeft: rnd.IntN(4) == 0}
+		place := map[[2]int]int{}
 		for r := range rows {
 			row := Row{Index: r, Hidden: rnd.IntN(8) == 0}
 			for c := range cols {
-				switch rnd.IntN(6) {
+				st := rnd.IntN(len(styles))
+				place[[2]int{r, c}] = st
+				switch rnd.IntN(12) {
 				case 0, 1:
-					row.Cells = append(row.Cells, textCell(c, "text", nil))
+					row.Cells = append(row.Cells, textCell(c, strings.Repeat("text ", 1+rnd.IntN(12)), styles[st]))
 				case 2:
-					row.Cells = append(row.Cells, numCell(c, 1, nil))
+					cell := textCell(c, "a text a formula gives", styles[st])
+					cell.Formula = `"a text"&" a formula gives"`
+					row.Cells = append(row.Cells, cell)
 				case 3:
-					row.Cells = append(row.Cells, Cell{Column: c, Style: &Style{}})
+					row.Cells = append(row.Cells, numCell(c, 1, styles[st]))
+				case 4:
+					row.Cells = append(row.Cells, Cell{Column: c, Style: styles[st]})
+				case 5:
+					row.Cells = append(row.Cells, Cell{Column: c, Style: styles[st], Formula: `""`, EmptyText: true})
+				case 6:
+					row.Cells = append(row.Cells, textCell(c, "", styles[st]))
 				}
 			}
 			sh.Rows = append(sh.Rows, row)
+			if c := rnd.IntN(cols - 4); rnd.IntN(3) == 0 {
+				sh.Merges = append(sh.Merges, Range{FirstRow: r, FirstColumn: c, LastRow: r, LastColumn: c + 1 + rnd.IntN(3)})
+			}
 		}
-		sh.Columns = []Column{{First: 7, Last: 8, Hidden: true, Width: 50}}
-		width := float64(rnd.IntN(400))
+		sh.Columns = []Column{{First: 7, Last: 8, Hidden: true, Width: 20}}
+		doc := newDoc(sh)
+		doc.ExcelRules = rnd.IntN(2) == 0
 		grid := func() *grid {
-			g := newPlainGrid(context.Background(), newDoc(sh), sh)
-			g.need = func(int, int, *Cell) float64 { return width }
+			g := newGrid(t.Context(), doc, sh)
+			g.need = newBuilder(t.Context(), doc, fonts, office.Options{}).textNeed(g)
 			return g
 		}
 		g, naive := grid(), grid()
@@ -42,17 +73,44 @@ func TestGrid_ExtendPrint(t *testing.T) {
 		want := last
 		for r := range rows {
 			for i := range sh.Rows[r].Cells {
-				if c := &sh.Rows[r].Cells[i]; !sh.Rows[r].Hidden && c.Column <= last && !naive.colHidden(c.Column) && c.Value.Kind == Text {
-					want = max(want, naive.overflowEnd(r, c.Column, c))
+				c := &sh.Rows[r].Cells[i]
+				if sh.Rows[r].Hidden || c.Column > last || naive.colHidden(c.Column) || c.Value.Kind != Text {
+					continue
+				}
+				end := naive.overflowEnd(r, c.Column, c)
+				if want = max(want, end); end <= last {
+					continue
+				}
+				past[place[[2]int{r, c.Column}]]++
+				if _, ok := naive.merges[[2]int{r, c.Column}]; ok {
+					merged++
+				}
+				if c.Formula != "" {
+					computed++
+				}
+				if i+1 < len(sh.Rows[r].Cells) && sh.Rows[r].Cells[i+1].EmptyText && sh.Rows[r].Cells[i+1].Column <= last {
+					blank++
 				}
 			}
 		}
 		if got := g.extendPrint(last, 0, rows-1); got != want {
-			t.Fatalf("texts of %v points up to column %d reach column %d, want %d", width, last, got, want)
+			t.Fatalf("the texts up to column %d reach column %d, want %d", last, got, want)
 		}
 		if n := len(g.overflows); n > rows {
 			t.Fatalf("%d cells measured, want one a row at most", n)
 		}
+	}
+	t.Logf("texts past the column by alignment %v, of merges %d, of formulas %d, over an empty text %d", past, merged, computed, blank)
+	for i, n := range past {
+		a := aligns[i]
+		// A text turned upright is as wide as its line is high, less than a
+		// column here.
+		if runs := !a.Wrap && !a.Shrink && a.Horizontal != HFill && a.Rotation != 90; runs && n == 0 {
+			t.Errorf("no text aligned %+v runs past the column: the sheets do not test it", a)
+		}
+	}
+	if merged == 0 || computed == 0 || blank == 0 {
+		t.Errorf("texts past the column: %d of merges, %d of formulas, %d over an empty text, want some of each", merged, computed, blank)
 	}
 }
 
