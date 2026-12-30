@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -169,5 +170,22 @@ func TestPageOf_Gutter(t *testing.T) {
 			t.Errorf("%s: margins %v, gutter %v and width %v, want %v, %v and %v", name,
 				page.margin, page.gutter, page.contentWidth(), sec.margin, sec.gutter, sec.contentWidth())
 		}
+	}
+}
+
+// TestTable_Canceled stops at a table's rows once the conversion is canceled.
+func TestTable_Canceled(t *testing.T) {
+	t.Parallel()
+	b := build(t, `<w:p/>`, nil)
+	rows := make([]*ooxml.Element, 1000)
+	for i := range rows {
+		rows[i] = &ooxml.Element{Space: w, Local: "tr", Children: []*ooxml.Element{{Space: w, Local: "tc"}}}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	b.d.ctx = ctx
+	n := b.d.table(&story{part: b.d.main}, &ooxml.Element{Space: w, Local: "tbl", Children: rows}, 0)
+	if n != nil || !errors.Is(b.d.err, context.Canceled) {
+		t.Errorf("a canceled table: node %v, error %v", n, b.d.err)
 	}
 }

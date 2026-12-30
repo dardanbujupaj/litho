@@ -634,6 +634,9 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 	}
 	placed := make([]rowRef, 0, len(rows))
 	for _, r := range rows {
+		if d.err != nil || d.stop(d.ctx.Err()) {
+			return nil
+		}
 		rp := parseRowProps(r.Child(w, "trPr"))
 		if ex := r.Child(w, "tblPrEx").Child(w, "tblBorders"); ex != nil {
 			rp.borders = d.parseBorders(ex)
@@ -873,6 +876,9 @@ func (d *document) table(s *story, t *ooxml.Element, depth int) *layout.Node {
 		}
 		rowTypes := rowCondTypes(look, rowBand, colBand, ri, nrows, row.cells, ncols)
 		for ci, c := range row.cells {
+			if d.err != nil || d.stop(d.ctx.Err()) {
+				return nil
+			}
 			span := c.span
 			if c.props.vMerge != nil && *c.props.vMerge != "restart" {
 				if prev := open[c.col]; prev != nil && prev.node != nil {
