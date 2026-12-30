@@ -733,14 +733,14 @@ func (b *builder) masterOf(c *odf.Element) (string, int, bool) {
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		var st *odf.Style
-		var kind string
+		var props string
 		switch {
 		case cur.Is(odf.NSText, "p"), cur.Is(odf.NSText, "h"):
 			st = b.styles.Style(b.scope, odf.FamilyParagraph, b.paraStyleName(cur))
-			kind = odf.ParagraphProps
+			props = "paragraph-properties"
 		case cur.Is(odf.NSTable, "table"):
 			st = b.styles.Style(b.scope, odf.FamilyTable, cur.A(odf.NSTable, "style-name"))
-			kind = odf.TableProps
+			props = "table-properties"
 		case cur.Is(odf.NSText, "list"), cur.Is(odf.NSText, "list-item"), cur.Is(odf.NSText, "section"),
 			cur.Is(odf.NSText, "list-header"), cur.Is(odf.NSText, "numbered-paragraph"):
 			for _, k := range slices.Backward(cur.Children) {
@@ -756,7 +756,7 @@ func (b *builder) masterOf(c *odf.Element) (string, int, bool) {
 			return "", 0, false
 		}
 		restart := 0
-		if n, err := intconv.Atoi(st.Props(kind).Get("style:page-number")); err == nil && n > 0 {
+		if n, err := intconv.Atoi(st.El.Child(odf.NSStyle, props).A(odf.NSStyle, "page-number")); err == nil && n > 0 {
 			restart = min(n, intconv.MaxCountStart)
 		}
 		return st.MasterPage, restart, true

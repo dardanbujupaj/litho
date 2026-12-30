@@ -69,6 +69,12 @@ type builder struct {
 	// resolved counts the paragraph styles resolved by folding their
 	// chains, which tests bound.
 	resolved int
+	// styleProps holds the properties of the styles of the other families
+	// resolved so far ([builder.remembered]), and listIndents what decides
+	// the indents of the items of each paragraph style in each list style
+	// ([builder.listIndent]).
+	styleProps  map[propsKey]odf.Props
+	listIndents map[indentKey]listIndent
 	// spanStyles holds the text properties each text style resolved to
 	// over the properties a span of it sat in ([builder.spanText]).
 	spanStyles map[spanKey]textState
@@ -952,12 +958,12 @@ func (b *builder) paragraph(el *odf.Element, isHeading bool, ctx *blockCtx) *lay
 	t, p := b.paraStyle(name)
 	var outline *odf.ListLevel
 	if ctx.indent != nil {
-		p = ctx.indent.indent(p, b.styles.Chain(b.scope, odf.FamilyParagraph, name))
+		p = ctx.indent.indent(b, p, name)
 	} else if isHeading {
 		outline = b.outlineIndents(el, name)
 		if outline != nil {
 			item := &itemCtx{lvl: outline, style: b.styles.Outline.Name}
-			p = item.indent(p, b.styles.Chain(b.scope, odf.FamilyParagraph, name))
+			p = item.indent(b, p, name)
 		}
 	}
 	// The paragraph's style is built here and shared once its children
@@ -1768,7 +1774,7 @@ func (b *builder) ruby(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	if name := rt.A(odf.NSText, "style-name"); name != "" {
 		rs = b.spanText(rs, name)
 	}
-	props := b.styles.Resolve(b.scope, odf.FamilyRuby, c.A(odf.NSText, "style-name"), odf.RubyProps)
+	props := b.resolve(odf.FamilyRuby, c.A(odf.NSText, "style-name"), odf.RubyProps)
 	annotNodes := b.scriptParts(annot, rs)
 	cs := baseValue()
 	applyText(&cs, t, false)
@@ -2059,7 +2065,7 @@ func (b *builder) section(c *odf.Element, ctx blockCtx) []*layout.Node {
 	}
 	st := baseStyle()
 	st.Display = css.Block
-	props := b.styles.Resolve(b.scope, odf.FamilySection, c.A(odf.NSText, "style-name"), odf.SectionProps)
+	props := b.resolve(odf.FamilySection, c.A(odf.NSText, "style-name"), odf.SectionProps)
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
 			st.BackgroundColor = cssColor(col)

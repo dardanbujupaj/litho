@@ -142,6 +142,13 @@ var builtinFrame = [][2]string{
 // its chain when the chain ends in that name and the document does not
 // define it.
 func (b *builder) graphicProps(name string) odf.Props {
+	return b.remembered(propsKey{scope: b.scope, family: odf.FamilyGraphic, name: name, kind: odf.GraphicProps}, func() odf.Props {
+		return b.resolveGraphic(name)
+	})
+}
+
+// resolveGraphic is [builder.graphicProps] for a style not read yet.
+func (b *builder) resolveGraphic(name string) odf.Props {
 	chain := b.styles.Chain(b.scope, odf.FamilyGraphic, name)
 	root := name
 	if len(chain) > 0 {

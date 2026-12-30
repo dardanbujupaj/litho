@@ -1938,17 +1938,29 @@ func cropped(pic *layout.Picture, clip string) *layout.Picture {
 //     yellow included; one of fo:border red under a default style
 //     of draw:stroke none prints no line at all.
 func (b *builder) bareFrame(c *odf.Element, g frameGeom) frameGeom {
-	chain := b.styles.Chain(b.scope, odf.FamilyGraphic, c.A(odf.NSDraw, "style-name"))
-	if len(chain) != 1 || !chain[0].Auto || chain[0].Parent != "" {
+	name := c.A(odf.NSDraw, "style-name")
+	chain := b.styles.Chain(b.scope, odf.FamilyGraphic, name)
+	g.bare = len(chain) == 1 && chain[0].Auto && chain[0].Parent == ""
+	g.props = b.remembered(propsKey{scope: b.scope, family: odf.FamilyGraphic, name: name, kind: odf.GraphicProps, textFrame: true}, func() odf.Props {
+		return textFrameProps(g.props, chain, g.bare)
+	})
+	return g
+}
+
+// textFrameProps returns props, those of a text frame whose graphic style
+// has the chain chain, with the fill and the outline of [builder.bareFrame]
+// laid over them when bare, else without the default graphic style's fill.
+func textFrameProps(props odf.Props, chain []*odf.Style, bare bool) odf.Props {
+	if !bare {
 		stated := false
 		for _, st := range chain {
 			stated = stated || st.Props(odf.GraphicProps).Has("draw:fill")
 		}
-		if !stated && g.props.Get("draw:fill") != "" {
+		if !stated && props.Get("draw:fill") != "" {
 			// The default graphic style's draw:fill fills no text frame.
-			g.props = g.props.Over(odf.PropsOf(&odf.Element{Attr: []xml.Attr{{Name: xml.Name{Space: odf.NSDraw, Local: "fill"}, Value: ""}}}))
+			return props.Over(odf.PropsOf(&odf.Element{Attr: []xml.Attr{{Name: xml.Name{Space: odf.NSDraw, Local: "fill"}, Value: ""}}}))
 		}
-		return g
+		return props
 	}
 	var attrs []xml.Attr
 	set := func(space, local, v string) {
@@ -1958,16 +1970,14 @@ func (b *builder) bareFrame(c *odf.Element, g frameGeom) frameGeom {
 	case "none", "gradient", "bitmap", "hatch":
 	default:
 		set(odf.NSDraw, "fill", "solid")
-		if _, ok := odf.ParseColor(g.props.Get("draw:fill-color")); !ok {
+		if _, ok := odf.ParseColor(props.Get("draw:fill-color")); !ok {
 			set(odf.NSDraw, "fill-color", "#729fcf")
 		}
 	}
-	g.bare = true
 	for _, side := range []string{"border", "border-top", "border-bottom", "border-left", "border-right"} {
 		set(odf.NSFO, side, "none")
 	}
-	g.props = g.props.Over(odf.PropsOf(&odf.Element{Attr: attrs}))
-	return g
+	return props.Over(odf.PropsOf(&odf.Element{Attr: attrs}))
 }
 
 // bareOutline gives st, the box of a frame of geometry g that Writer
