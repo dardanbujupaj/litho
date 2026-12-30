@@ -22,6 +22,10 @@ import (
 // at an ancestor would otherwise recurse until the stack is exhausted. A field
 // below it fails [ExtractSignatures] with [fieldname.ErrFormTooLarge]. It is
 // [fieldname.MaxTreeDepth], the depth the listing of the form reads.
+//
+// The walks that compare a document with its signed revision stop there too
+// without a word: verification starts with [ExtractSignatures] of the same
+// document, so none of its fields goes on past it.
 const maxFieldTreeDepth = fieldname.MaxTreeDepth
 
 // ExtractSignatures locates signature fields, extracts the PKCS#7 payload,
