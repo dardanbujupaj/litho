@@ -308,9 +308,9 @@ const maxPictureTiles = 4096
 
 // MaxTileCells caps the cells of a tiling pattern over its area, which a
 // reader paints one by one. Anti-DoS guard, not spec-mandated: a slide tiled
-// with a 2-point texture takes about 120,000 cells; past the cap a square cell
+// with a 2-point texture takes about 120,000 cells. Past the cap a square cell
 // on a 960 by 540 point slide is under a point across, too small to show a
-// texture, and the picture is stretched.
+// texture: [Fill] doubles its size until the cells fit.
 //
 // # Corpus evidence
 //
@@ -330,9 +330,12 @@ func Tiled(area, cell typeset.Rect, content []typeset.Fragment) *typeset.Path {
 // pictureTiles places a picture fill's image over box.
 func pictureTiles(box typeset.Rect, p Paint) []typeset.Fragment {
 	tw, th := p.TileWidth, p.TileHeight
-	if cells := math.Ceil(box.Width/tw) * math.Ceil(box.Height/th); tiled(p) && cells > maxPictureTiles && cells <= MaxTileCells {
+	if tiled(p) && tilesOver(box, tw, th) > maxPictureTiles {
+		for tilesOver(box, tw, th) > MaxTileCells {
+			tw, th = 2*tw, 2*th
+		}
 		return []typeset.Fragment{Tiled(box, typeset.Rect{X: box.X, Y: box.Y, Width: tw, Height: th}, []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: tw, Height: th}, Source: p.Picture}})}
-	} else if tiled(p) && cells <= maxPictureTiles {
+	} else if tiled(p) {
 		var out []typeset.Fragment
 		for y := box.Y; y < box.Y+box.Height; y += th {
 			for x := box.X; x < box.X+box.Width; x += tw {
@@ -358,6 +361,11 @@ func pictureTiles(box typeset.Rect, p Paint) []typeset.Fragment {
 		}
 	}
 	return []typeset.Fragment{&typeset.Image{Rect: r, Source: p.Picture}}
+}
+
+// tilesOver returns the tiles of w by h points that cover box.
+func tilesOver(box typeset.Rect, w, h float64) float64 {
+	return math.Ceil(box.Width/w) * math.Ceil(box.Height/h)
 }
 
 // tiled reports a picture paint that repeats its picture.
@@ -448,9 +456,9 @@ var patternCoverage = map[string]float64{ // a read-only table of Office's prese
 
 // maxPatternLines caps the lines of a line pattern, as [manyPatternLines]
 // counts them. Anti-DoS guard, not spec-mandated: the finest presets, their
-// lines 1.5 points apart, stay lines over a box whose width and height add up
-// to 1536 points, more than those of an A4 page. Past it the pattern is drawn
-// as a blend.
+// lines 1.5 points apart, are drawn line by line over a box whose width and
+// height add up to 1536 points, more than those of an A4 page. Past it a
+// tiling pattern repeats the lines of one cell ([lineTiling]).
 const maxPatternLines = 4096
 
 // patternFill paints a preset pattern.
@@ -464,15 +472,18 @@ func patternFill(ops []typeset.PathOp, box typeset.Rect, p Paint, flat func(type
 		return out
 	}
 	if lp, ok := linePatterns[p.Pattern]; ok {
+		w := lp.weight * patternPixel
+		if lp.down || lp.up {
+			w /= math.Sqrt2
+		}
+		stroke := &typeset.Stroke{Color: p.Color, Width: w}
+		if lp.dash {
+			stroke.Dash = []float64{4 * patternPixel, 4 * patternPixel}
+		}
+		if t := lineTiling(box, lp, stroke); t != nil {
+			return append(out, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: FillRule, Tiling: t}})
+		}
 		if lines := patternLines(box, lp); lines != nil {
-			w := lp.weight * patternPixel
-			if lp.down || lp.up {
-				w /= math.Sqrt2
-			}
-			stroke := &typeset.Stroke{Color: p.Color, Width: w}
-			if lp.dash {
-				stroke.Dash = []float64{4 * patternPixel, 4 * patternPixel}
-			}
 			return append(out, &typeset.Group{
 				Clip:    &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: FillRule}},
 				Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: stroke}},
@@ -499,10 +510,51 @@ func btoi(b bool) float64 {
 }
 
 // PatternBlended reports whether [Fill] paints the line pattern preset name
-// over box as a blend, its lines being past [maxPatternLines].
+// over box as a blend: a box so large that the largest cell of its lines
+// ([lineCell]) repeats past [MaxTileCells].
 func PatternBlended(name string, box typeset.Rect) bool {
 	lp, ok := linePatterns[name]
-	return ok && manyPatternLines(box, lp)
+	return ok && manyPatternLines(box, lp) && lineCell(box, lp) == 0
+}
+
+// lineCell returns the side of the square cell that repeats the lines of lp
+// over box in at most [MaxTileCells] cells, a multiple of the pitch and of the
+// length of a dash and its gap, 0 when its own lines pass [maxPatternLines].
+func lineCell(box typeset.Rect, lp linePattern) float64 {
+	side := float64(2 * lp.pitch * patternPixel)
+	for tilesOver(box, side, side) > MaxTileCells {
+		side *= 2
+	}
+	if manyPatternLines(typeset.Rect{Width: side, Height: side}, lp) {
+		return 0
+	}
+	return side
+}
+
+// lineTiling returns the tiling pattern of the lines of lp over box, stroked
+// with stroke, nil when they are drawn line by line or as a blend. A dash of a
+// diagonal is as long as the four pixels of a row it inks, so that it repeats
+// with the cell.
+func lineTiling(box typeset.Rect, lp linePattern, stroke *typeset.Stroke) *typeset.Tiling {
+	if !(box.Width > 0) || !(box.Height > 0) || !manyPatternLines(box, lp) {
+		return nil
+	}
+	side := lineCell(box, lp)
+	if side == 0 {
+		return nil
+	}
+	st := *stroke
+	if lp.dash && (lp.down || lp.up) {
+		st.Dash = []float64{4 * patternPixel * math.Sqrt2, 4 * patternPixel * math.Sqrt2}
+	}
+	// The lines start and end a pitch past the cell, which clips them.
+	step := float64(lp.pitch * patternPixel)
+	lines := patternLines(typeset.Rect{X: -step, Y: -step, Width: side + float64(2*step), Height: side + float64(2*step)}, lp)
+	return &typeset.Tiling{
+		Content: []typeset.Fragment{&typeset.Path{Ops: lines, Stroke: &st}},
+		Width:   side, Height: side, XStep: side, YStep: side,
+		Transform: typeset.Matrix{A: 1, D: 1, E: box.X, F: box.Y},
+	}
 }
 
 // manyPatternLines reports whether a line pattern over box counts more than
