@@ -686,6 +686,10 @@ func (r *reader) lineOf(srcs []lineSource) slides.Line {
 				}
 				dv, _ := intAttr(ds, "d")
 				sv, _ := intAttr(ds, "sp")
+				// A theme's line is read again for every shape that takes it.
+				if !r.model.Take(2, slides.DashSize, "line dashes") {
+					return slides.Line{}
+				}
 				l.Dash = append(l.Dash, max(0, float64(dv))/100000*unit, max(0, float64(sv))/100000*unit)
 			}
 			break
