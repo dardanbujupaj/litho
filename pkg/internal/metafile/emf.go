@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"math"
 	"strings"
 	"unicode/utf16"
 
@@ -211,6 +212,7 @@ func (p *player) playEMF(data []byte) (frame box, w, h float64, err error) {
 	w = frame.w() / p.pxPerMM.X * 72 / 25.4
 	h = frame.h() / p.pxPerMM.Y * 72 / 25.4
 	p.title = hd.title
+	p.reach = reachOf(frame)
 	p.device, p.mm = hd.device, hd.mm
 	p.objs = make([]object, 0, min(hd.handles, objectHint))
 
@@ -524,7 +526,7 @@ func (p *player) emfRecord(typ uint32, r *rec) {
 		p.deleteObject(r.u32(8))
 	case emrCreatePen:
 		i := r.u32(8)
-		pn := &pen{style: r.u32(12), width: float64(r.i32(16)), color: p.color(r.u32(24))}
+		pn := &pen{style: r.u32(12), width: math.Abs(float64(r.i32(16))), color: p.color(r.u32(24))}
 		if !r.bad {
 			p.put(i, object{pen: pn})
 		}

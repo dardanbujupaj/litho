@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -227,6 +228,7 @@ func (p *player) playWMF(data []byte) (frame box, w, h float64, err error) {
 		}
 	}
 	p.ref = ref
+	p.reach = reachOf(ref)
 	if ref.w() != 0 && ref.h() != 0 {
 		p.dc.winOrg = pt{X: ref.x0, Y: ref.y0}
 		p.dc.winExt = pt{X: ref.w(), Y: ref.h()}
@@ -438,7 +440,7 @@ func (p *player) wmfRecord(fn uint16, r *rec) {
 	case metaDeleteObject:
 		p.deleteObject(uint32(r.u16(0)))
 	case metaCreatePenIndirect:
-		style, width, c := uint32(r.u16(0)), float64(r.i16(2)), r.u32(6)
+		style, width, c := uint32(r.u16(0)), math.Abs(float64(r.i16(2))), r.u32(6)
 		if !r.bad {
 			p.add(object{pen: &pen{style: style, width: width, color: p.color(c)}})
 		}

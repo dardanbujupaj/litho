@@ -74,6 +74,9 @@ type player struct {
 	// window alone; ref is that frame.
 	wmf bool
 	ref box
+	// reach is how far from the origin, in device units, the area kept
+	// around excluded rectangles reaches ([reachOf]).
+	reach float64
 	// title is the picture's ([Picture.Title]).
 	title string
 
@@ -921,7 +924,11 @@ func (p *player) angleArc(c pt, r, start, sweep float64) {
 	if r <= 0 {
 		return
 	}
-	sweep = math.Max(-360, math.Min(360, sweep))
+	if math.Abs(sweep) > 360 {
+		// The turns past the first cover it, and the arc ends where the
+		// last does.
+		sweep = math.Copysign(360, sweep) + math.Mod(sweep, 360)
+	}
 	t0 := start * math.Pi / 180
 	sw := sweep * math.Pi / 180
 	sp := ellipsePoint(c, r, r, t0)
@@ -997,7 +1004,8 @@ func (p *player) polyDraw(pts []pt, types []byte) {
 	)
 	m := p.matrix()
 	var ops []typeset.PathOp
-	started := false
+	// Inside a path the points go on with the figure it has open.
+	started := p.inPath && p.open
 	for i := 0; i < len(pts); i++ {
 		t := types[i]
 		switch t &^ closeFigure {
@@ -1024,7 +1032,7 @@ func (p *player) polyDraw(pts []pt, types []byte) {
 			t = types[i]
 		}
 		p.dc.cur = pts[min(i, len(pts)-1)]
-		if t&closeFigure != 0 {
+		if t&closeFigure != 0 && started {
 			ops = append(ops, typeset.PathOp{Kind: typeset.ClosePath})
 		}
 	}
@@ -1084,8 +1092,14 @@ func rectsOps(rects []box) []typeset.PathOp {
 }
 
 // excludeReach is how far from the origin, in device units, the area kept
-// around excluded rectangles reaches: what lies farther is clipped away.
+// around excluded rectangles reaches at least.
 const excludeReach = 1e7
+
+// reachOf returns how far that area reaches in a picture of the given frame:
+// past the frame, which clips what the picture draws.
+func reachOf(frame box) float64 {
+	return max(excludeReach, math.Abs(frame.x0), math.Abs(frame.y0), math.Abs(frame.x1), math.Abs(frame.y1))
+}
 
 // intersectClip narrows the clip to the union of rects, or, when exclude
 // is set, to what lies outside it.
@@ -1100,7 +1114,7 @@ func (p *player) intersectClip(rects []box, exclude bool) {
 	if old != nil {
 		*next = *old
 	}
-	if next.path != nil && (exclude || len(rects) != 1) {
+	if next.path != nil && (exclude || len(rects) > 1) {
 		p.secondClipPath()
 	}
 	switch {
@@ -1111,10 +1125,13 @@ func (p *player) intersectClip(rects []box, exclude bool) {
 		}
 		next.rect = &r
 	case exclude:
-		big := box{-excludeReach, -excludeReach, excludeReach, excludeReach}
+		big := box{-p.reach, -p.reach, p.reach, p.reach}
 		ops := rectOps(big)
 		ops = append(ops, rectsOps(rects)...)
 		next.path = &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: typeset.EvenOdd}}
+	case len(rects) == 0:
+		// Nothing is drawn within no region.
+		next.rect = &box{}
 	default:
 		next.path = &typeset.Path{Ops: rectsOps(rects), Fill: &typeset.Fill{Rule: typeset.NonZero}}
 	}

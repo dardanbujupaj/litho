@@ -120,7 +120,7 @@ func rectOps(b box) []typeset.PathOp {
 // at most a quarter turn, its control points at 4/3 tan(θ/4) of the radii.
 // The ops start with a curve; the caller moves or draws to the start.
 func arcSegments(c pt, rx, ry, t0, sweep float64) []typeset.PathOp {
-	n := int(math.Ceil(math.Abs(sweep) / (math.Pi / 2))) // fits int: |sweep| is at most 2π, checked by the callers
+	n := int(math.Ceil(math.Abs(sweep) / (math.Pi / 2))) // fits int: |sweep| is under 4π, checked by the callers
 	n = max(n, 1)
 	d := sweep / float64(n)
 	k := float64(4.0/3.0) * detmath.Tan(d/4)
