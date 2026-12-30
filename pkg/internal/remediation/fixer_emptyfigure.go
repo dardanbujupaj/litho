@@ -819,7 +819,7 @@ func (f *emptyFigures) formMCIDs(ctx context.Context, obj ast.PdfObject, res ast
 		return true
 	}
 	visited[ref.ObjectNum] = true
-	body, err := f.doc.DecodeStream(ctx, stream)
+	body, err := f.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return false
 	}

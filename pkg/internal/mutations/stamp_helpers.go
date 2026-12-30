@@ -336,7 +336,7 @@ func endDanglingContent(ctx context.Context, doc *document.Document, alloc *writ
 		if !ok {
 			return elems
 		}
-		data, err := doc.DecodeStream(ctx, stream)
+		data, err := doc.DecodeContent(ctx, stream)
 		if err != nil {
 			doc.Logger.Debug("mutations: content element undecodable, appending after it unchecked", slog.Any("err", err))
 			return elems

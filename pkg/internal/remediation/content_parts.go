@@ -211,7 +211,7 @@ func probePart(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Do
 	if !ok {
 		return partProbe{probedClean: clean, probedLast: !clean}
 	}
-	data, report, err := doc.DecodeStreamReport(ctx, stream)
+	data, report, err := doc.DecodeContentReport(ctx, stream)
 	if err != nil {
 		return partProbe{probedClean: clean, probedLast: !clean}
 	}
@@ -258,7 +258,7 @@ func partData(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 	if !ok {
 		return nil, false
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	return data, err == nil
 }
 
@@ -374,7 +374,7 @@ func (w *contentStreamWalk) repairPart(ctx context.Context, ref ast.PdfIndirectR
 	if !ok {
 		return partRepair{}
 	}
-	data, err := w.doc.DecodeStream(ctx, stream)
+	data, err := w.doc.DecodeContent(ctx, stream)
 	if err != nil || len(data) == 0 {
 		return partRepair{}
 	}

@@ -12,6 +12,7 @@ import (
 	"hash/adler32"
 	"io"
 	"math"
+	"slices"
 	"sync"
 
 	"github.com/andybalholm/brotli"
@@ -131,6 +132,21 @@ func collect(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 		off += copy(out[off:], b)
 	}
 	return out, err
+}
+
+// BehindImageCodec reports whether the filter chain of a stream of dict, whose
+// /Filter holds no reference, has a filter that decodes to the samples of an
+// image and to nothing else (ISO 32000-1, 7.4.6 to 7.4.9), named in full or by
+// its abbreviation (8.9.7, Table 94).
+func BehindImageCodec(dict ast.PdfDict) bool {
+	names, err := streamFilterNames(dict)
+	return err == nil && slices.ContainsFunc(names, func(name ast.PdfName) bool {
+		switch name {
+		case "DCTDecode", "DCT", "JPXDecode", "JBIG2Decode", "CCITTFaxDecode", "CCF":
+			return true
+		}
+		return false
+	})
 }
 
 // Decodable reports whether the built-in decoders can handle the named

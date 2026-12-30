@@ -328,7 +328,7 @@ func joinContents(ctx context.Context, alloc *ObjAllocator, doc *document.Docume
 			// A null or any other non-stream draws nothing.
 			continue
 		}
-		data, err := doc.DecodeStream(ctx, stream)
+		data, err := doc.DecodeContent(ctx, stream)
 		if err != nil && asViewed && ctx.Err() == nil && !errors.Is(err, filter.ErrSalvagedStream) && limits.Field(err) == "" {
 			continue
 		}

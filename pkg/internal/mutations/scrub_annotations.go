@@ -235,7 +235,7 @@ func appearancePaintsText(ctx context.Context, doc *document.Document, annot ast
 		// that will not resolve: unread, so not provably clean.
 		return true
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		// An appearance that does not decode is not provably clean.
 		return true

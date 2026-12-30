@@ -306,7 +306,7 @@ func redactFormText(
 	if !ok {
 		return fmt.Errorf("%w: object %d is no form", ErrRegionInFormXObject, ref.ObjectNum)
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return fmt.Errorf("decoding a form showing text: %w", err)
 	}
@@ -383,7 +383,7 @@ func redactFormText(
 			if !ok {
 				return fmt.Errorf("%w: XObject %q is no form", ErrRegionInFormXObject, string(name))
 			}
-			innerData, err := doc.DecodeStream(ctx, inner)
+			innerData, err := doc.DecodeContent(ctx, inner)
 			if err != nil {
 				return fmt.Errorf("decoding a nested form showing text: %w", err)
 			}

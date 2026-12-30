@@ -158,7 +158,7 @@ func repairSharedNested(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 			return 0
 		}
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil || len(data) == 0 {
 		return 0
 	}

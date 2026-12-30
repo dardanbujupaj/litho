@@ -425,7 +425,7 @@ func appearanceText(ctx context.Context, doc *document.Document, obj ast.PdfObje
 	}
 	switch v := resolved.(type) {
 	case ast.PdfStream:
-		data, err := doc.DecodeStream(ctx, v)
+		data, err := doc.DecodeContent(ctx, v)
 		if err != nil {
 			return ""
 		}

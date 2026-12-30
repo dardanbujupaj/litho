@@ -390,7 +390,7 @@ func pageContentStreams(ctx context.Context, alloc *writer.ObjAllocator, doc *do
 		if !isStream {
 			continue
 		}
-		decoded, err := doc.DecodeStream(ctx, stream)
+		decoded, err := doc.DecodeContent(ctx, stream)
 		if err != nil {
 			return nil, nil, fmt.Errorf("decoding content stream %d: %w", objNum, err)
 		}

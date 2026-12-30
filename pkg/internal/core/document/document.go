@@ -557,6 +557,34 @@ func (d *Document) DecodeStreamReport(ctx context.Context, stream ast.PdfStream)
 	return data, report, err
 }
 
+// errImageContent reports a content stream that an image codec encodes.
+var errImageContent = errors.New("content stream behind an image filter holds no operators")
+
+// DecodeContent is [Document.DecodeStream] for a stream read for its operators:
+// the content of a page, a form, a pattern or a glyph. An image codec
+// gives samples, never operators (ISO 32000-1, 7.8.2), so a stream behind one
+// ([filter.BehindImageCodec]) is damaged and is refused before it is decoded, whatever
+// the samples would take.
+//
+// # Corpus evidence
+//
+//   - pdfjs bomb_giant.pdf: three of the four streams of its page's content are
+//     JBIG2 images of 100,000 x 100,000 pixels, past every limit, and the page
+//     reads by the fourth.
+func (d *Document) DecodeContent(ctx context.Context, stream ast.PdfStream) ([]byte, error) {
+	data, _, err := d.DecodeContentReport(ctx, stream)
+	return data, err
+}
+
+// DecodeContentReport is [Document.DecodeContent] with the report of
+// [Document.DecodeStreamReport].
+func (d *Document) DecodeContentReport(ctx context.Context, stream ast.PdfStream) ([]byte, filter.DecodeReport, error) {
+	if filter.BehindImageCodec(d.resolveFilterKeys(ctx, stream).Dict) {
+		return nil, filter.DecodeReport{}, errImageContent
+	}
+	return d.DecodeStreamReport(ctx, stream)
+}
+
 // DecodeStreamUpTo decodes stream through its filter chain, stopping before
 // the first stop filter, and returns the bytes that filter itself receives.
 // found reports whether stop appears in the chain. See

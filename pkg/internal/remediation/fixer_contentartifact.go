@@ -535,7 +535,7 @@ func formMarksContent(ctx context.Context, doc *document.Document, res ast.PdfDi
 		onChain[ref.ObjectNum] = true
 		defer delete(onChain, ref.ObjectNum)
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return true
 	}

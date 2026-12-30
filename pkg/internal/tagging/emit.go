@@ -694,7 +694,7 @@ func readForm(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Doc
 	if subtype, _ := document.ResolveName(ctx, doc, stream.Dict["Subtype"]); subtype != "Form" {
 		return false, nil
 	}
-	body, err := doc.DecodeStream(ctx, stream)
+	body, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		doc.Logger.Debug("decoding form xobject for text scan", slog.Any("err", err))
 		return false, nil
@@ -847,7 +847,7 @@ func pageContentParts(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 	var all []byte
 	var parts []contentPart
 	for i, s := range streams {
-		data, err := doc.DecodeStream(ctx, s)
+		data, err := doc.DecodeContent(ctx, s)
 		if limits.Field(err) != "" {
 			return nil, nil, err
 		}

@@ -385,7 +385,7 @@ func (s *session) rewriteContentsWith(ctx context.Context, obj ast.PdfObject, re
 		if !ok {
 			return false, nil, nil, fmt.Errorf("%w: a /Contents element that is a %T", ErrUnsupportedSpace, el)
 		}
-		data, err := s.doc.DecodeStream(ctx, st)
+		data, err := s.doc.DecodeContent(ctx, st)
 		if err != nil {
 			return false, nil, nil, fmt.Errorf("decoding content: %w", err)
 		}

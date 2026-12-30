@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/internal/imagetest"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -484,5 +485,56 @@ func TestGeneratedBookmarksRefuseAPageTheyCannotRead(t *testing.T) {
 			t.Errorf("GenerateBookmarks with the stream damaged: %v", err)
 		}
 		_ = r.Close()
+	}
+}
+
+// TestContentBehindAnImageFilterIsDamage pins that a part of a page's content,
+// or a form, that an image codec encodes holds no operators: every reading
+// leaves it out as damage, whatever its size, and none fails naming a limit
+// its samples would pass.
+func TestContentBehindAnImageFilterIsDamage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const side = 64
+	jpeg := imagetest.JPEG(image.NewRGBA(image.Rect(0, 0, side, side)), imagetest.JPEGOptions{Components: 3})
+	doc := func(dict string, data []byte) []byte {
+		return limitsPDF(
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [4 0 R 5 0 R] /Resources << /Font << /F0 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /XObject << /X 5 0 R >> >> >>",
+			streamObj("", []byte("BT /F0 20 Tf 10 10 Td (Body) Tj ET /X Do")),
+			streamObj("/Type /XObject /Subtype /Form /BBox [0 0 100 100] "+dict, data),
+		)
+	}
+	for name, data := range map[string][]byte{
+		"DCTDecode":             doc("/Filter /DCTDecode", jpeg),
+		"DCT":                   doc("/Filter /DCT", jpeg),
+		"DCTDecode in an array": doc("/Filter [/FlateDecode /DCTDecode]", deflated(t, jpeg)),
+		"CCITTFaxDecode":        doc("/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 100000 /Rows 100000 >>", []byte{0, 0x10, 0x01}),
+	} {
+		for _, pixels := range []int64{0, side * side / 4} {
+			r := openLimited(t, data, models.Limits{MaxImagePixels: pixels})
+			text, err := r.ExtractText(ctx, 1)
+			if err != nil || strings.TrimSpace(text) != "Body" {
+				t.Errorf("%s, %d pixels: ExtractText = %q, %v; want Body", name, pixels, text, err)
+			}
+			skipped, err := r.SkippedPageContent(ctx)
+			if err != nil || len(skipped) != 1 || skipped[0].ObjectNum != 5 {
+				t.Errorf("%s, %d pixels: SkippedPageContent = %+v, %v; want object 5", name, pixels, skipped, err)
+			}
+			if _, err := drawPage(ctx, r, 1); err != nil {
+				t.Errorf("%s, %d pixels: RenderPage: %v", name, pixels, err)
+			}
+			w := NewWriter(r)
+			w.AutoTag()
+			if err := w.StampPDF(PDFStamp{Source: r}); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.WriteTo(ctx, io.Discard); err != nil {
+				t.Errorf("%s, %d pixels: WriteTo: %v", name, pixels, err)
+			}
+			_ = w.Close()
+			_ = r.Close()
+		}
 	}
 }

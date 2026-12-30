@@ -325,7 +325,7 @@ func planContentNames(ctx context.Context, alloc *writer.ObjAllocator, doc *docu
 		if !ok || !contentStreamDict(ctx, doc, stream.Dict) {
 			continue
 		}
-		data, report, err := doc.DecodeStreamReport(ctx, stream)
+		data, report, err := doc.DecodeContentReport(ctx, stream)
 		if err != nil || report.Incomplete() {
 			doc.Logger.Debug("remediation: cannot read a content stream whole, leaving over-long resource names in place",
 				slog.Int("obj", objNum), slog.Any("err", err))
@@ -487,7 +487,7 @@ func renameContentStreams(ctx context.Context, alloc *writer.ObjAllocator, doc *
 		if !ok {
 			continue
 		}
-		data, report, err := doc.DecodeStreamReport(ctx, stream)
+		data, report, err := doc.DecodeContentReport(ctx, stream)
 		if err != nil || report.Incomplete() {
 			// The plan reads the same bytes, so it already left the keys
 			// of such a stream in place.

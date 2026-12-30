@@ -167,7 +167,7 @@ func copyFormForPlacement(
 	if subtype, _ := stream.Dict["Subtype"].(ast.PdfName); subtype != "Form" {
 		return 0, fmt.Errorf("%w: XObject %q is no form", ErrImageShared, string(name))
 	}
-	data, err := doc.DecodeStream(ctx, stream)
+	data, err := doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return 0, fmt.Errorf("%w: decoding form %q: %w", ErrImageShared, string(name), err)
 	}

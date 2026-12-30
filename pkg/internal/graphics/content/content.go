@@ -954,7 +954,7 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		data, report, err := doc.DecodeStreamReport(ctx, s)
+		data, report, err := doc.DecodeContentReport(ctx, s)
 		if err == nil && o.viewerChains && report.SkippedMidChain {
 			doc.Logger.Debug("content stream decodes past a filter litho cannot decode; skipping",
 				slog.Any("skipped", report.Skipped))

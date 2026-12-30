@@ -200,7 +200,7 @@ func fixFormXObjectResources(ctx context.Context, alloc *writer.ObjAllocator, do
 			continue
 		}
 
-		data, err := doc.DecodeStream(ctx, stream)
+		data, err := doc.DecodeContent(ctx, stream)
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -251,7 +251,7 @@ func fixTilingPatternResources(ctx context.Context, alloc *writer.ObjAllocator, 
 			continue
 		}
 
-		data, err := doc.DecodeStream(ctx, stream)
+		data, err := doc.DecodeContent(ctx, stream)
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -324,7 +324,7 @@ func fixType3FontResources(ctx context.Context, alloc *writer.ObjAllocator, doc 
 			if err != nil {
 				continue
 			}
-			data, err := doc.DecodeStream(ctx, stream)
+			data, err := doc.DecodeContent(ctx, stream)
 			if err != nil || len(data) == 0 {
 				continue
 			}

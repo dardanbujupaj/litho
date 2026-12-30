@@ -411,7 +411,7 @@ func resolveContentBytesAt(ctx context.Context, alloc *writer.ObjAllocator, doc 
 
 	switch v := resolved.(type) {
 	case ast.PdfStream:
-		return doc.DecodeStream(ctx, v)
+		return doc.DecodeContent(ctx, v)
 	case ast.PdfArray:
 		var all []byte
 		for _, item := range v {

@@ -530,7 +530,7 @@ func (w *contentStreamWalk) stream(ctx context.Context, entry ast.PdfObject, kee
 	}
 	w.visited[ref.ObjectNum] = true
 
-	data, err := w.doc.DecodeStream(ctx, stream)
+	data, err := w.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		w.doc.Logger.Debug("remediation: cannot decode a content stream to repair it",
 			"fixer", w.fixer, "obj", ref.ObjectNum, "error", err)

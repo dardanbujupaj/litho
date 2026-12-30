@@ -320,7 +320,7 @@ type copyKey struct {
 // with them. The copy has no transparency group, and its graphics states set
 // no transparency.
 func (f *flattener) copyTextForm(ctx context.Context, stream ast.PdfStream, parent ast.PdfDict, depth int, hides paints) (ast.PdfIndirectRef, error) {
-	data, err := f.doc.DecodeStream(ctx, stream)
+	data, err := f.doc.DecodeContent(ctx, stream)
 	if err != nil {
 		return ast.PdfIndirectRef{}, fmt.Errorf("decoding a form showing text: %w", err)
 	}

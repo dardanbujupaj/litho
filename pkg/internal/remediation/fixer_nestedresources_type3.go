@@ -284,7 +284,7 @@ func repairResourcelessType3(ctx context.Context, alloc *writer.ObjAllocator, do
 		if err != nil {
 			continue
 		}
-		data, err := doc.DecodeStream(ctx, stream)
+		data, err := doc.DecodeContent(ctx, stream)
 		if err != nil || len(data) == 0 {
 			continue
 		}

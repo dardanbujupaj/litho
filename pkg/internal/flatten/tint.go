@@ -240,7 +240,7 @@ func (s *scanner) tintableCell(ctx context.Context, resources ast.PdfDict, name 
 	if s.tiling(ctx, obj, stream, 1, nil) {
 		return false
 	}
-	data, err := s.doc.DecodeStream(ctx, stream)
+	data, err := s.doc.DecodeContent(ctx, stream)
 	if err != nil || len(data) > maxTintCellBytes {
 		return false
 	}
@@ -391,7 +391,7 @@ func (f *flattener) tintedPattern(ctx context.Context, obj ast.PdfObject, t Tint
 	if err != nil || stream.Dict == nil {
 		return nil, false, ctx.Err()
 	}
-	data, err := f.doc.DecodeStream(ctx, stream)
+	data, err := f.doc.DecodeContent(ctx, stream)
 	if err != nil || len(data) > maxTintCellBytes {
 		return nil, false, ctx.Err()
 	}

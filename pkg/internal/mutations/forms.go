@@ -1437,7 +1437,7 @@ func valueOutlivesAppearance(ctx context.Context, doc *document.Document, alloc 
 	if !fieldHoldsText(ctx, doc, alloc, annotDict) {
 		return false
 	}
-	data, err := doc.DecodeStream(ctx, apStream)
+	data, err := doc.DecodeContent(ctx, apStream)
 	if err != nil {
 		// Unreadable: assume it draws nothing rather than bake an unknown.
 		return true
