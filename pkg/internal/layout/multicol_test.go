@@ -948,3 +948,31 @@ func TestMulticol_BalancesOverWriterKeepRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestMulticol_EveryColumnHasItsPlace(t *testing.T) {
+	// The column flow has as many columns as its content fills, each with
+	// its own place, past the count one row may hold side by side.
+	const n = maxColumns + 5000
+	auto := func(s *css.Style) { s.Columns.Fill = css.FillAuto }
+	rb := boxes(t, doc(el(sty(columns(1, 0), height(1), auto), el(sty(height(n))), strip(lime))), page(5, 5))
+	c := kid(t, rb, 0, 0)
+	if s := setOf(c, kid(t, c, 1)); s == nil || len(s.frags) != n+1 {
+		t.Errorf("the column set does not hold the %d columns of its content", n+1)
+	}
+}
+
+func TestMulticol_CloneTallerThanItsColumnAdvances(t *testing.T) {
+	// The cloned edges of a box that fill its columns leave each of them a
+	// pixel of its content: no fragmentation container is shorter (CSS
+	// Fragmentation 3, 4.4).
+	auto := func(s *css.Style) { s.Columns.Fill = css.FillAuto }
+	clone := func(s *css.Style) {
+		s.BoxDecorationBreak = css.DecorationClone
+		s.Padding = dims(5, 0, 5, 0)
+	}
+	rb := boxes(t, doc(el(sty(columns(2, 0), height(8), auto), el(sty(clone), el(sty(height(20)))))), page(5, 20))
+	c := kid(t, rb, 0, 0)
+	if s := setOf(c, kid(t, c, 0)); s == nil || len(s.frags) > 40 {
+		t.Errorf("20 pixels of content fill more than 40 columns")
+	}
+}

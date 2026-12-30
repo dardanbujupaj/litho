@@ -41,11 +41,20 @@ import (
 // through a finite number of them, as Chromium clamps it.
 const minColumnHeight = css.Pt
 
-// maxColumns bounds the columns of one column set: past it the columns
-// repeat the last one's place. Anti-DoS guard, not spec-mandated: the
-// column flow of a long article over a thousand pages needs a few
-// thousand columns.
+// maxColumns bounds the columns side by side in one row. Anti-DoS guard,
+// not spec-mandated: no container is that many pixels wide. The rows, and
+// the columns past the last one of a row that no other follows, have no
+// bound but the memory budget ([colChunk]).
 const maxColumns = 1 << 16
+
+// colChunk is how many columns a column set adds between two charges of
+// colCost bytes each, a [colFrag] and its share of the [colRow]s with the
+// slack of the slices they grow in: the sets of ordinary documents, which
+// balancing lays out again and again, cost the budget nothing.
+const (
+	colChunk = 4096
+	colCost  = 256
+)
 
 // maxBalancePasses bounds the layouts of a column set that balancing its
 // last row takes. Anti-DoS guard, not spec-mandated: each pass halves the
@@ -123,8 +132,10 @@ type colFrag struct {
 }
 
 // room returns the column flow the slice of f holds below its column's
-// lead and above its tail, its overflow aside.
-func (f colFrag) room() float64 { return max(f.h-f.lead-f.tail, 0) }
+// lead and above its tail, its overflow aside: no less than
+// [minColumnHeight], so that content whose cloned edges fill a whole column
+// still advances from column to column (CSS Fragmentation 3, 4.4).
+func (f colFrag) room() float64 { return max(f.h-f.lead-f.tail, min(f.h, minColumnHeight)) }
 
 // end returns the column flow position the slice of f ends at, where the
 // next column's starts.
@@ -297,14 +308,17 @@ func (c *colCtx) newRow(top float64) {
 	c.frags = append(c.frags, c.cloned(colFrag{vtop: vtop, h: h, row: r}))
 }
 
-// grow appends the next column, reporting false past [maxColumns].
+// grow appends the next column, reporting false once the layout failed.
 func (c *colCtx) grow() bool {
 	n := len(c.frags)
 	if n == 0 {
 		c.newRow(c.start)
 		return true
 	}
-	if n >= maxColumns || c.e.err != nil {
+	if n%colChunk == 0 {
+		c.e.charge(colChunk*colCost, "columns")
+	}
+	if c.e.err != nil {
 		return false
 	}
 	last := c.frags[n-1]
@@ -366,7 +380,8 @@ func (c *colCtx) of(y float64) int {
 		return 0
 	}
 	if last := c.bottom(); last <= y+eps {
-		// Past the cap: the columns beyond are as tall as the last.
+		// Refused by the budget: the columns beyond are as tall as the
+		// last.
 		h := c.frags[len(c.frags)-1].h
 		return len(c.frags) + int(min((y+eps-last)/h, math.MaxInt32/2))
 	}

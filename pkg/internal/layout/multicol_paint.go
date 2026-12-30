@@ -604,7 +604,7 @@ func (p *painter) fragments(b *box) (frags []typeset.Rect, columns bool) {
 		return []typeset.Rect{r}, false
 	}
 	i0, i1 := at(r.Y-p.dy+eps), at(r.Y+r.Height-p.dy-eps)
-	if i1 <= i0 || i1-i0 > maxColumns {
+	if i1 <= i0 {
 		return []typeset.Rect{r}, false
 	}
 	out := make([]typeset.Rect, 0, i1-i0+1)

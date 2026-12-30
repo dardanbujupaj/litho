@@ -526,7 +526,7 @@ func columnPieces(c, k *box, rs []edges, each func(edges) edges) []edges {
 	for _, r := range rs {
 		i0, i1 := s.fragOf(c, r.y0+eps), s.fragOf(c, max(r.y1-eps, r.y0+eps))
 		found := false
-		for i := i0; i <= i1 && i-i0 <= maxColumns; i++ {
+		for i := i0; i <= i1; i++ {
 			y0, y1 := s.band(c, i)
 			if i == 0 {
 				y0 = math.Inf(-1)
