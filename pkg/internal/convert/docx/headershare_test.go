@@ -13,6 +13,8 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
+	"github.com/gotenberg/litho/pkg/internal/text"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -280,5 +282,26 @@ func TestClearBand(t *testing.T) {
 	d.clearBand(bandBoxes(boxes...), 300)
 	if !errors.Is(d.err, context.Canceled) {
 		t.Errorf("canceled: error %v", d.err)
+	}
+}
+
+// TestMargins_NotLaidOut leaves out, with one warning, a header that no font
+// of the index draws.
+func TestMargins_NotLaidOut(t *testing.T) {
+	t.Parallel()
+	b := build(t, headed(1), map[string]string{
+		"word/header1.xml": `<w:hdr ` + nsDecl + `><w:p><w:r><w:t>Head</w:t></w:r></w:p></w:hdr>`,
+	})
+	none, err := text.NewFonts(t.Context(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := b.d.newPages(b.secs)
+	if b.d.fonts = none; p.margins(layout.PageInfo{}, 1) != nil {
+		t.Error("a header drawn without a font")
+	}
+	b.d.newPages(b.secs)
+	if ws := b.d.warnings; b.d.err != nil || len(ws) != 1 || ws[0].Code != warn.TextNotLaidOut || ws[0].Effect != warn.Omitted {
+		t.Errorf("error %v, warnings %+v, want one for the header", b.d.err, ws)
 	}
 }

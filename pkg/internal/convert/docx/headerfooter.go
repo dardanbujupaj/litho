@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // measureSide is the height of the page a header or footer is measured
@@ -162,8 +163,7 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
-		// A notice that does not lay out prints nothing.
-		d.stop(err)
+		d.notLaidOut("a footnote continuation notice", err)
 		return nil
 	}
 	r, ok := res.Extents[n.ID]
@@ -171,6 +171,14 @@ func (p *pages) notice(width float64) *layout.FootnoteNotice {
 		return nil
 	}
 	return &layout.FootnoteNotice{Height: r.Height, Content: artifacts(res.Pages[0].Content)}
+}
+
+// notLaidOut settles err, met laying out what: one that ends the conversion
+// is recorded, any other leaves what out with a warning.
+func (d *document) notLaidOut(what string, err error) {
+	if err != nil && !d.stop(err) {
+		d.warn(warn.TextNotLaidOut, warn.Omitted, what+" does not lay out and is left out: "+err.Error())
+	}
 }
 
 // content builds the blocks of a header or footer part with the page
@@ -253,8 +261,7 @@ func (p *pages) measure(s *section, part string, v *fieldValues, foot bool) (flo
 	})
 	defer res.Release()
 	if err != nil {
-		// A header or footer that does not lay out takes no room.
-		p.d.stop(err)
+		p.d.notLaidOut("a header or footer", err)
 		return 0, nil
 	}
 	h := 0.0
@@ -716,8 +723,7 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 	})
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
-		// A header or footer that does not lay out prints nothing.
-		p.d.stop(err)
+		p.d.notLaidOut("a header or footer", err)
 		return nil
 	}
 	m := &laidMargins{content: artifacts(res.Pages[0].Content), links: res.Pages[0].Links}
