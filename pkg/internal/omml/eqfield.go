@@ -44,11 +44,6 @@ func ReadField(ctx context.Context, instr string, families []string, style RunSt
 	return q, nil
 }
 
-// maxSpace caps the space of a \d switch's \fo option at 1,000 points.
-// Anti-DoS guard, not spec-mandated: 1,000 points are wider than an A4 or
-// US Letter page, portrait or landscape.
-const maxSpace = 1000
-
 // eqParser reads the switches of an EQ field.
 type eqParser struct {
 	s string
@@ -244,12 +239,24 @@ func (p *eqParser) build(name string, opts []eqOption, args [][]*formula.Element
 		}
 		return el("mrow", kids...)
 	case "d":
+		// The parentheses are empty in the switch Word writes; what an
+		// author put there is drawn after the space.
+		var kids []*formula.Element
 		if v, ok := option(opts, "fo"); ok {
 			if n, err := strconv.ParseInt(v, 10, 32); err == nil && n > 0 {
-				return space(fmt.Sprintf("%dpt", min(n, maxSpace)))
+				kids = append(kids, space(fmt.Sprintf("%dpt", n)))
 			}
 		}
-		return nil
+		if text := rest(0); len(text.Children) > 0 {
+			kids = append(kids, text)
+		}
+		switch len(kids) {
+		case 0:
+			return nil
+		case 1:
+			return kids[0]
+		}
+		return el("mrow", kids...)
 	case "f":
 		return el("mfrac", row(0), rest(1))
 	case "i":
