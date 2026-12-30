@@ -437,11 +437,14 @@ scan:
 	for ; denTo < len(s.toks); denTo++ {
 		t := s.toks[denTo]
 		switch {
+		case t.kind == tDigit && fixedDen != "" && t.text == "0" && denPlaces == "":
+			// The 0 of 105 is a digit, not a placeholder.
+			fixedDen += t.text
 		case t.kind == tDigit:
 			denPlaces += t.text
-		case t.kind == tLit && t.text != "" && t.text[0] >= '0' && t.text[0] <= '9' && denPlaces == "":
+		case t.kind == tLit && t.text != "" && isASCIIDigit(rune(t.text[0])) && denPlaces == "":
 			n := 0
-			for n < len(t.text) && t.text[n] >= '0' && t.text[n] <= '9' {
+			for n < len(t.text) && isASCIIDigit(rune(t.text[n])) {
 				n++
 			}
 			fixedDen += t.text[:n]

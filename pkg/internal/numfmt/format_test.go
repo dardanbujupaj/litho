@@ -1171,3 +1171,32 @@ func TestExcel_RefusedNegative(t *testing.T) {
 		}
 	}
 }
+
+// TestApply_FixedDenominator reads every digit of a fixed denominator, a 0
+// among them, and shows every digit of the numerator however few its
+// placeholders are (ECMA-376 Part 1, 18.8.31).
+func TestApply_FixedDenominator(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code string
+		v    float64
+		want string
+	}{
+		{"# ?/105", 0.5, " 53/105"},
+		{"# ?/105", 2, "2      "},
+		{"??/1001", 0.5, "501/1001"},
+		{"# ?/1005\" kg\"", 0.25, " 251/1005 kg"},
+		{"# ?/100", 0.5, " 50/100"},
+		{"# ?/8", 0.5, " 4/8"},
+	} {
+		f, err := Parse(tc.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range []*Format{f, f.Excel()} {
+			if got := e.Apply(Value{Kind: Number, Number: tc.v}).Text; got != tc.want {
+				t.Errorf("%s of %v = %q, want %q", tc.code, tc.v, got, tc.want)
+			}
+		}
+	}
+}
