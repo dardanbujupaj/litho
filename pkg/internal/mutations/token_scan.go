@@ -479,9 +479,9 @@ func (w *scanWalk) followBinary(ctx context.Context, ref ast.PdfIndirectRef) {
 	w.visit(ctx, ref)
 }
 
-// walkSetAside walks each reference [scanWalk.visit] set aside, from the top, until none is left. Each object is entered once, so it ends,
-// and every object the roots reach is scanned whatever order the walk met
-// them in.
+// walkSetAside walks each reference [scanWalk.visit] set aside, from the top,
+// until none is left. Each object is entered once, so it ends, and every object
+// the roots reach is scanned whatever order the walk met them in.
 func (w *scanWalk) walkSetAside(ctx context.Context) {
 	for len(w.setAside) > 0 && w.err == nil {
 		ref := w.setAside[len(w.setAside)-1]
