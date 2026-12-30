@@ -191,11 +191,7 @@ func (f *Format) Excel() *Format {
 			if c.system == sysTime {
 				code = excelSystemLongTime
 			}
-			if ns, err := scanSection(code); err == nil {
-				ns.color, ns.op, ns.limit, ns.explicitCond = c.color, c.op, c.limit, c.explicitCond
-				ns.system = c.system
-				c = *ns
-			}
+			c = *s.systemSection(code)
 		}
 		if !c.empty && len(c.toks) == 0 {
 			// A section of a colour or a condition alone shows the number
@@ -397,6 +393,18 @@ func systemFormat(p string) (string, byte) {
 		return systemLongTime, sysTime
 	}
 	return p, 0
+}
+
+// systemSection returns s, a section of a system format, showing its values
+// by code in its place; s itself for a code numfmt does not read, "" for one.
+func (s *section) systemSection(code string) *section {
+	ns, err := scanSection(code)
+	if code == "" || err != nil {
+		return s
+	}
+	ns.color, ns.op, ns.limit, ns.explicitCond = s.color, s.op, s.limit, s.explicitCond
+	ns.system, ns.excel, ns.signed = s.system, s.excel, s.signed
+	return ns
 }
 
 // The system formats a section can stand for.

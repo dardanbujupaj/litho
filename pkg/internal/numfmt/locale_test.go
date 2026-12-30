@@ -1409,3 +1409,25 @@ func TestDateOrder_PassesOverQuotes(t *testing.T) {
 		}
 	}
 }
+
+// TestWithLocale_KeepsSignedDates writes a negative system date of the 1904
+// date system signed in every locale ([Format.SignedDates]).
+func TestWithLocale_KeepsSignedDates(t *testing.T) {
+	t.Parallel()
+	v := Value{Kind: Number, Number: epoch1904 - 1}
+	for code, want := range map[string]string{
+		`[$-F800]dddd\,\ mmmm\ dd\,\ yyyy`: "-Samstag, 2. Januar 1904",
+		"yyyy-mm-dd":                       "-1904-01-02",
+	} {
+		f, err := Parse(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := f.Excel().SignedDates().WithLocale(models.LocaleDeDE).Apply(v); r.Text != want || r.Hash {
+			t.Errorf("%s of the day before the 1904 system = %q, want %q", code, r.Text, want)
+		}
+		if r := f.Excel().WithLocale(models.LocaleDeDE).Apply(Value{Kind: Number, Number: -1}); !r.Hash {
+			t.Errorf("%s of -1 in the 1900 system = %q, want a cell of #", code, r.Text)
+		}
+	}
+}

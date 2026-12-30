@@ -317,11 +317,7 @@ func (f *Format) WithLocale(loc models.Locale) *Format {
 			if c.system == sysTime {
 				code = d.codes[CodeTime]
 			}
-			if ns, err := scanSection(code); code != "" && err == nil {
-				ns.color, ns.op, ns.limit, ns.explicitCond = c.color, c.op, c.limit, c.explicitCond
-				ns.excel, ns.system = c.excel, c.system
-				c = *ns
-			}
+			c = *s.systemSection(code)
 		}
 		if !c.tagged {
 			c.loc = d
