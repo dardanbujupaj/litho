@@ -218,8 +218,8 @@ type DecodeReport struct {
 	// litho cannot decode them. Each left its input still encoded.
 	Skipped []ast.PdfName
 	// Damaged lists, in chain order, the filters that met damaged data and
-	// handed on only the bytes decoded before the damage (see
-	// [keepsDamagedPrefix]).
+	// handed on only the bytes decoded before the damage, or an image without
+	// the parts its data lacks (see [keepsDamagedPrefix]).
 	Damaged []ast.PdfName
 	// Salvaged lists, in chain order, the filters whose data broke a rule of
 	// its format that does not delimit it, and decoded whole all the same: a
@@ -349,6 +349,10 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 // nothing to tell it from a whole image. In the first row nothing decoded
 // before it, and the decoder refuses the data as a feature it lacks.
 //
+// A JPXDecode image whose tiles lack some of their coded data keeps the samples
+// that data gives, at the image's whole size, and so does a JBIG2Decode image
+// whose JBIG2Globals stream is damaged ([jbig2Globals]).
+//
 // Every other filter either keeps a damaged stream's output itself or fails.
 //
 // # Corpus evidence
@@ -371,6 +375,8 @@ func decodeChain(ctx context.Context, stream ast.PdfStream, d *Decoder, strict b
 //     BrotliDecode streams is damaged.
 //   - All corpora: none of the 8061 CCITTFaxDecode streams enters
 //     uncompressed mode in any row, so none is reported incomplete for it.
+//   - All corpora: no JPXDecode image lacks coded data, so none is reported
+//     incomplete.
 func keepsDamagedPrefix(decoded []byte, err error) bool {
 	return len(decoded) > 0 && (errors.Is(err, ErrInvalidASCIIHex) || errors.Is(err, ErrInvalidASCII85) || errors.Is(err, errDamagedData))
 }

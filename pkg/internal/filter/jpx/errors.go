@@ -16,6 +16,12 @@ var (
 	// capability beyond ITU-T T.800, or a depth or size past what it holds.
 	ErrUnsupported = errors.New("unsupported JPEG 2000 construct")
 
+	// ErrPartial indicates samples that lack coded data, which
+	// [Image.RenderChecked] returns alongside it: a tile whose data ends before
+	// its last packet, a tile no tile-part carries, or a code-block whose
+	// segmentation symbols show its data is corrupt.
+	ErrPartial = errors.New("JPEG 2000 tiles lack some of their coded data")
+
 	// ErrLimit indicates data that exceeds one of this package's anti-DoS
 	// limits.
 	ErrLimit = errors.New("JPEG 2000 data exceeds a decoding limit")

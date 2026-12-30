@@ -26,6 +26,9 @@ type tileDecoder struct {
 	// truncated records that t.data or t.packetHeaders ran out before the last
 	// packet was read (B.11).
 	truncated bool
+	// corrupt records that a code-block's segmentation symbol was not the
+	// 1010 that T.800, D.5 codes to detect errors.
+	corrupt bool
 	// hr is readPacket's reader, kept here: the tag trees take it as a
 	// bitSource, so one local to readPacket is allocated for every packet.
 	hr headerReader
@@ -313,6 +316,9 @@ collect:
 	})
 	if err != nil {
 		return err
+	}
+	for i := range decoders {
+		d.corrupt = d.corrupt || decoders[i].segmentErrors > 0
 	}
 	return refused
 }

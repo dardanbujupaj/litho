@@ -67,7 +67,8 @@ var (
 	// filter returns alongside the bytes it decoded before damaged data:
 	// corrupt data, or data that ends before its final block. A
 	// CCITTFaxDecode filter returns it alongside the rows before a row in a
-	// coding its decoder lacks, whose rest it cannot read. The filter chain
+	// coding its decoder lacks, whose rest it cannot read, and an image codec
+	// alongside an image that lacks part of its data. The filter chain
 	// keeps those bytes and reports the stream incomplete (see
 	// keepsDamagedPrefix), so the error reaches no caller unless the decoder
 	// refuses salvaged data, wrapped in ErrSalvagedStream. When nothing decoded

@@ -2,6 +2,7 @@ package jpx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -256,7 +257,23 @@ func gcd(a, b int) int {
 // sample is decoded. Channels or data Render cannot decode fail with
 // [ErrMalformed], [ErrUnsupported] or [ErrLimit]. Cancelling ctx stops the
 // decoding with its error.
+//
+// Render says nothing of coded data the image lacks: [Image.RenderChecked]
+// does.
 func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, precision int, signed bool) byte) ([]byte, error) {
+	out, err := img.RenderChecked(ctx, chs, conv)
+	if errors.Is(err, ErrPartial) {
+		return out, nil
+	}
+	return out, err
+}
+
+// RenderChecked is [Image.Render], except that samples decoded without all of
+// their coded data come back with an error wrapping [ErrPartial]: a caller can
+// then tell them from a whole image. A tile's missing packets leave its
+// samples coarser than the image coded them, or at the middle of their range,
+// and a missing tile leaves zero bytes. Any other error comes without samples.
+func (img *Image) RenderChecked(ctx context.Context, chs []Channel, conv func(v int32, precision int, signed bool) byte) ([]byte, error) {
 	if err := img.checkChannels(chs); err != nil {
 		return nil, err
 	}
@@ -276,7 +293,7 @@ func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, 
 			grids[c] = img.grid(c)
 		}
 	}
-	err := img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
+	partial, err := img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
 		if len(mine[c]) == 0 {
 			return nil
 		}
@@ -284,6 +301,9 @@ func (img *Image) Render(ctx context.Context, chs []Channel, conv func(v int32, 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if partial > 0 {
+		return out, fmt.Errorf("%w: %d of %d tiles", ErrPartial, partial, len(img.cs.tiles))
 	}
 	return out, nil
 }

@@ -23,6 +23,9 @@ import (
 // channels, not the channels, to the components of the colour space, and a
 // soft mask carried in the data (SMaskInData) is a separate image.
 //
+// Tiles that lack some of their coded data give the samples they hold, with an
+// error wrapping errDamagedData (see [keepsDamagedPrefix]).
+//
 // maxSamples caps the samples of the image and of its rendered grid, scaled
 // from the image budget.
 func decodeJPX(ctx context.Context, data []byte, dict ast.PdfDict, maxSamples int64) ([]byte, error) {
@@ -31,14 +34,17 @@ func decodeJPX(ctx context.Context, data []byte, dict ast.PdfDict, maxSamples in
 		return nil, err
 	}
 	indexed := isIndexedSpace(dict["ColorSpace"])
-	out, err := img.Render(ctx, channels, func(v int32, precision int, signed bool) byte {
+	out, err := img.RenderChecked(ctx, channels, func(v int32, precision int, signed bool) byte {
 		return jpxByte(v, precision, signed, indexed)
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, jpx.ErrPartial):
+		err = fmt.Errorf("%w: JPXDecode: %w", errDamagedData, err)
+	case err != nil:
 		return nil, JPXError(err)
 	}
 	width, height := img.DefaultSize()
-	return codecFrame{out, width, height, len(channels)}.fit(dict, maxSamples), nil
+	return codecFrame{out, width, height, len(channels)}.fit(dict, maxSamples), err
 }
 
 // describeJPX reads the headers of the JPEG 2000 data of a JPXDecode stream

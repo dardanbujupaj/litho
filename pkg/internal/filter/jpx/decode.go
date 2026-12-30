@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync/atomic"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/limits"
@@ -103,7 +104,7 @@ func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) 
 		c := &img.Components[i]
 		c.Samples = make([]int32, c.Width*c.Height) // fits int: w*h <= maxSamples (<= MaxInt), checked by newImage
 	}
-	err = img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
+	_, err = img.decodeTiles(ctx, func(c int, tc *tileComponent) error {
 		img.Components[c].place(tc)
 		return nil
 	})
@@ -177,29 +178,43 @@ func newImage(cs *codestream, maxSamples int64) (*Image, error) {
 // decodes them on several workers (see [Image.tileShare]), a tile on one
 // worker each; emit must then accept tiles in any order and at once. The error
 // is that of the first tile in tile order that fails, as in the serial loop.
-func (img *Image) decodeTiles(ctx context.Context, emit func(c int, tc *tileComponent) error) error {
+//
+// partial counts the tiles that decoded without all of their coded data (see
+// [ErrPartial]), those no tile-part carries among them.
+func (img *Image) decodeTiles(ctx context.Context, emit func(c int, tc *tileComponent) error) (partial int, err error) {
 	if tiles, starts, nw := img.tileShare(); nw > 1 {
-		return forEach(ctx, len(tiles), nw, func(_, i int) error {
+		var short atomic.Int64
+		err := forEach(ctx, len(tiles), nw, func(_, i int) error {
 			t := tiles[i]
-			if err := decodeTile(ctx, img.cs, t, img.newBlockBudget(starts[i]), emit); err != nil {
+			whole, err := decodeTile(ctx, img.cs, t, img.newBlockBudget(starts[i]), emit)
+			if err != nil {
 				return fmt.Errorf("tile %d: %w", t.index, err)
+			}
+			if !whole {
+				short.Add(1)
 			}
 			return nil
 		})
+		return len(img.cs.tiles) - len(tiles) + int(short.Load()), err // fits int: at most maxTiles
 	}
 	budget := img.newBlockBudget(0)
 	for _, t := range img.cs.tiles {
 		if t == nil {
+			partial++
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return partial, err
 		}
-		if err := decodeTile(ctx, img.cs, t, budget, emit); err != nil {
-			return fmt.Errorf("tile %d: %w", t.index, err)
+		whole, err := decodeTile(ctx, img.cs, t, budget, emit)
+		if err != nil {
+			return partial, fmt.Errorf("tile %d: %w", t.index, err)
+		}
+		if !whole {
+			partial++
 		}
 	}
-	return nil
+	return partial, nil
 }
 
 // maxTileSamplesInFlight bounds the coefficients of the tiles decoded at once
@@ -257,35 +272,37 @@ func (img *Image) tileShare() (tiles []*tile, starts []int, nw int) {
 	return tiles, starts, nw
 }
 
-// decodeTile decodes one tile and hands its components to emit.
-func decodeTile(ctx context.Context, cs *codestream, t *tile, budget *blockBudget, emit func(c int, tc *tileComponent) error) error {
+// decodeTile decodes one tile and hands its components to emit. whole is false
+// for a tile whose coded data falls short: it ends before the last packet, or
+// a code-block's segmentation symbols show corrupt data (T.800, D.5).
+func decodeTile(ctx context.Context, cs *codestream, t *tile, budget *blockBudget, emit func(c int, tc *tileComponent) error) (whole bool, err error) {
 	d, err := cs.newTileDecoder(t, budget)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := d.decodePackets(ctx, cs); err != nil {
-		return err
+		return false, err
 	}
 	if err := d.decodeBlocks(ctx, cs); err != nil {
-		return err
+		return false, err
 	}
 	for c := range d.comps {
 		if err := d.comps[c].inverseTransform(ctx); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if d.transformed {
 		if err := inverseMCT(cs, d); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for c := range d.comps {
 		if err := emit(c, &d.comps[c]); err != nil {
-			return err
+			return false, err
 		}
 		d.comps[c].coeffs = plane{}
 	}
-	return nil
+	return !d.truncated && !d.corrupt, nil
 }
 
 // inverseMCT undoes the multiple component transformation on components 0, 1
