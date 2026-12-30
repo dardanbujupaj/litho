@@ -1,6 +1,7 @@
 package html
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -34,8 +35,11 @@ type assignment struct {
 type gcpmState struct {
 	strings, running []assignment
 	// placed are the anchors of the last layout, by ID.
-	placed map[string]typeset.Dest
-	ids    int
+	// stringPages and runningPages say which of strings and running each
+	// name assigns on each page of that layout, nil until a box asks.
+	placed                    map[string]typeset.Dest
+	stringPages, runningPages map[string][]pageAssignments
+	ids                       int
 	// paged holds the Text nodes of generated content that read the page
 	// or pages counter.
 	paged map[*layout.Node][]pagedText
@@ -79,6 +83,58 @@ func (b *builder) gcpmID() string {
 			return id
 		}
 	}
+}
+
+// pageAssignments is what one name assigns on one page of a layout, as
+// indexes in the document order of the list that holds them.
+type pageAssignments struct {
+	page, first, last int
+	// latest is the last assignment, in document order, on this page or on
+	// one before it.
+	latest int
+}
+
+// place takes the anchors of a new layout, by ID.
+func (g *gcpmState) place(anchors map[string]typeset.Dest) {
+	g.placed, g.stringPages, g.runningPages = anchors, nil, nil
+}
+
+// byPage returns the assignments of list that landed on a page, by name and
+// in page order.
+func (g *gcpmState) byPage(list []assignment) map[string][]pageAssignments {
+	out := map[string][]pageAssignments{}
+	for i, a := range list {
+		d, ok := g.placed[a.id]
+		if !ok {
+			continue
+		}
+		page := d.Page - 1
+		of := out[a.name]
+		if n := len(of); n > 0 && of[n-1].page == page {
+			of[n-1].last = i
+			continue
+		}
+		out[a.name] = append(of, pageAssignments{page: page, first: i, last: i})
+	}
+	for name, of := range out {
+		// The document order is the page order but for what leaves the flow.
+		slices.SortStableFunc(of, func(a, b pageAssignments) int { return cmp.Compare(a.page, b.page) })
+		kept := of[:0]
+		for _, p := range of {
+			if n := len(kept); n > 0 && kept[n-1].page == p.page {
+				kept[n-1].last = p.last
+			} else {
+				kept = append(kept, p)
+			}
+		}
+		latest := 0
+		for i := range kept {
+			latest = max(latest, kept[i].last)
+			kept[i].latest = latest
+		}
+		out[name] = kept
+	}
+	return out
 }
 
 // record adds the assignment a to list.
@@ -426,9 +482,28 @@ func (b *builder) firstLetterOf(n *dom.Node) string {
 	return s
 }
 
-// pick returns the assignment of name in list that a page-margin box of
-// page index shows under p (CSS GCPM 3, 1.1.2 for string(), 1.2.2 for
-// element()), and false when nothing applies:
+// namedString returns the named string name that a page-margin box shows, as
+// [pick] says.
+func (g *gcpmState) namedString(name string, p css.PagePick, index int, top float64, initial *assignment) (assignment, bool) {
+	if g.stringPages == nil {
+		g.stringPages = g.byPage(g.strings)
+	}
+	return pick(g.strings, g.stringPages[name], g.placed, p, index, top, initial)
+}
+
+// runningElement returns the running element name that a page-margin box
+// shows, as [pick] says.
+func (g *gcpmState) runningElement(name string, p css.PagePick, index int, top float64) (assignment, bool) {
+	if g.runningPages == nil {
+		g.runningPages = g.byPage(g.running)
+	}
+	return pick(g.running, g.runningPages[name], g.placed, p, index, top, nil)
+}
+
+// pick returns the assignment that a page-margin box of page index shows
+// under p (CSS GCPM 3, 1.1.2 for string(), 1.2.2 for element()), of those of
+// list that pages gives for one name in page order, and false when nothing
+// applies:
 //
 //   - first: the first assignment on the page, else the entry value, the
 //     one in effect at the end of the previous page;
@@ -441,29 +516,20 @@ func (b *builder) firstLetterOf(n *dom.Node) string {
 // top is the page area's top on the page: an element is the first on its
 // page when its anchor lands no lower than its lead below it. initial,
 // when not nil, is the entry value before the first assignment.
-func (g *gcpmState) pick(list []assignment, name string, p css.PagePick, index int, top float64, initial *assignment) (assignment, bool) {
+func pick(list []assignment, pages []pageAssignments, placed map[string]typeset.Dest, p css.PagePick, index int, top float64, initial *assignment) (assignment, bool) {
 	var entry, first, last assignment
 	hasEntry, onPage, firstAtTop := false, false, false
 	if initial != nil {
 		entry, hasEntry = *initial, true
 	}
-	for _, a := range list {
-		if a.name != name {
-			continue
-		}
-		d, ok := g.placed[a.id]
-		if !ok {
-			continue
-		}
-		switch page := d.Page - 1; {
-		case page < index:
-			entry, hasEntry = a, true
-		case page == index:
-			if !onPage {
-				first, firstAtTop = a, d.Y <= top+a.lead+pageTopSlack
-			}
-			last, onPage = a, true
-		}
+	at, found := slices.BinarySearchFunc(pages, index, func(a pageAssignments, page int) int { return cmp.Compare(a.page, page) })
+	if at > 0 {
+		entry, hasEntry = list[pages[at-1].latest], true
+	}
+	if found {
+		onPage = true
+		first, last = list[pages[at].first], list[pages[at].last]
+		firstAtTop = placed[first.id].Y <= top+first.lead+pageTopSlack
 	}
 	switch p {
 	case css.PickStart:

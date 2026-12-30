@@ -793,7 +793,7 @@ func (p *prepared) marginNodes(ctx context.Context, st *css.Style, index, pages 
 				continue
 			}
 			g := &p.b.gcpm
-			if a, ok := g.pick(g.running, it.Text, it.Pick, index, top, nil); ok && a.node != nil {
+			if a, ok := g.runningElement(it.Text, it.Pick, index, top); ok && a.node != nil {
 				flush()
 				n := a.node
 				if a.paged {

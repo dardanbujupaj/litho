@@ -324,7 +324,8 @@ func (p *prepared) resetPages() {
 	if p.b == nil {
 		return
 	}
-	p.b.gcpm.placed, p.b.gcpm.markAt = nil, 0
+	p.b.gcpm.place(nil)
+	p.b.gcpm.markAt = 0
 	t := &p.b.targets
 	t.infos, t.anchors, t.pageNums = nil, nil, nil
 }

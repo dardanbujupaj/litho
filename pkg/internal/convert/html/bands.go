@@ -589,7 +589,7 @@ func (p *prepared) pageText(box *css.Style, index, pages int, top float64) func(
 }
 
 // namedString returns the value of the named string name on the page of
-// index, whose page area's top is top, under pick (see [gcpmState.pick]):
+// index, whose page area's top is top, under pick (see [pick]):
 // the entry value of [titleString] before any element sets it is the
 // source's title, that of the whole for a document at a [Place] of one.
 func (p *prepared) namedString(name string, pick css.PagePick, index int, top float64) (assignment, bool) {
@@ -608,7 +608,7 @@ func (p *prepared) namedString(name string, pick css.PagePick, index int, top fl
 		return assignment{}, false
 	}
 	g := &p.b.gcpm
-	return g.pick(g.strings, name, pick, index, top, initial)
+	return g.namedString(name, pick, index, top, initial)
 }
 
 // warnBand records a band whose content is taller than its box: in the

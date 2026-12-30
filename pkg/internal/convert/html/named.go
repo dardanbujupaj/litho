@@ -161,7 +161,7 @@ func (p *prepared) setupPages(ctx context.Context, r *css.Resolver) {
 		// The named strings and running elements a page shows follow
 		// where their elements landed (CSS GCPM 3, 1), and the links of
 		// a band reach the document's anchors.
-		p.layout.Placed = func(a map[string]typeset.Dest) { p.b.gcpm.placed = a }
+		p.layout.Placed = func(a map[string]typeset.Dest) { p.b.gcpm.place(a) }
 	}
 	if p.b != nil && p.b.targets.use.Any {
 		// The cross-references read the pages of the layout: those of the
