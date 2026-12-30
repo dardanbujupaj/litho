@@ -376,13 +376,14 @@ func (p *Package) Relationships(ctx context.Context, source string) ([]Relations
 // normalizeRelType maps a Strict relationship type to its Transitional
 // name.
 func normalizeRelType(t string) string {
-	if rest, ok := strings.CutPrefix(t, strictRelPrefix); ok {
-		return transitionalRelPrefix + rest
-	}
-	if t == "http://purl.oclc.org/ooxml/officeDocument/relationships/metadata/core-properties" {
+	rest, ok := strings.CutPrefix(t, strictRelPrefix)
+	switch {
+	case !ok:
+		return t
+	case rest == "metadata/core-properties":
 		return RelCoreProperties
 	}
-	return t
+	return transitionalRelPrefix + rest
 }
 
 // ResolveTarget resolves the internal relationship target against the
