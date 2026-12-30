@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
 	pdfimage "github.com/gotenberg/litho/pkg/internal/graphics/image"
 	"github.com/gotenberg/litho/pkg/internal/imagetiles"
+	"github.com/gotenberg/litho/pkg/internal/treewalk"
 )
 
 // vectorBoxes returns the boxes, in default user space, where what the
@@ -115,50 +116,43 @@ func (f *flattener) formEdges(ctx context.Context, a *Analysis, ops []content.Op
 // [pdfimage.ExtractImagesRecursive] lists them, with after, the resource
 // dictionary the run writes, than with before, the source's: the images whose
 // pixels a composite now holds, net of the composites themselves. after is
-// read with the objects the run queued on f.alloc in place of their
-// references, as the output holds them.
+// read with the objects the run queued on f.alloc, as the output holds them.
 func (f *flattener) droppedImages(ctx context.Context, before, after ast.PdfDict) (int, error) {
 	was, err := pdfimage.CountResourceImages(ctx, f.doc, before)
 	if err != nil {
 		return 0, fmt.Errorf("counting the images of the page: %w", err)
 	}
-	inlined, _ := f.inlineQueued(after, 0).(ast.PdfDict)
-	left, err := pdfimage.CountResourceImages(ctx, f.doc, inlined)
+	left, err := pdfimage.CountResourceImages(ctx, f.doc.ForkStaged(f.queuedBelow(ctx, after)), after)
 	if err != nil {
 		return 0, fmt.Errorf("counting the images of the flattened page: %w", err)
 	}
 	return max(0, was-left), nil
 }
 
-// inlineQueued returns obj with every reference to an object queued on
-// f.alloc replaced by that object, read the same way, followed at most the
-// document's form-depth budget deep: the copies the run made of forms and
-// graphics states nest no deeper than the forms they copy.
-func (f *flattener) inlineQueued(obj ast.PdfObject, depth int) ast.PdfObject {
-	switch v := obj.(type) {
-	case ast.PdfIndirectRef:
-		queued, ok := f.alloc.Pending()[v.ObjectNum]
-		if !ok || depth >= f.scan.maxDepth {
-			return v
+// queuedBelow returns the objects queued on f.alloc that obj reaches, by object
+// number, through one another.
+func (f *flattener) queuedBelow(ctx context.Context, obj ast.PdfObject) map[int]ast.PdfObject {
+	queued := make(map[int]ast.PdfObject)
+	treewalk.Walk(ctx, func(s *treewalk.Stack[ast.PdfObject], obj ast.PdfObject) bool {
+		switch v := obj.(type) {
+		case ast.PdfIndirectRef:
+			target, ok := f.alloc.Pending()[v.ObjectNum]
+			if _, seen := queued[v.ObjectNum]; ok && !seen {
+				queued[v.ObjectNum] = target
+				s.Push(target)
+			}
+		case ast.PdfDict:
+			for _, e := range v {
+				s.Push(e)
+			}
+		case ast.PdfArray:
+			s.Push(v...)
+		case ast.PdfStream:
+			s.Push(v.Dict)
 		}
-		return f.inlineQueued(queued, depth+1)
-	case ast.PdfDict:
-		out := make(ast.PdfDict, len(v))
-		for k, e := range v {
-			out[k] = f.inlineQueued(e, depth)
-		}
-		return out
-	case ast.PdfArray:
-		out := make(ast.PdfArray, len(v))
-		for i, e := range v {
-			out[i] = f.inlineQueued(e, depth)
-		}
-		return out
-	case ast.PdfStream:
-		v.Dict, _ = f.inlineQueued(v.Dict, depth).(ast.PdfDict)
-		return v
-	}
-	return obj
+		return true
+	}, obj)
+	return queued
 }
 
 // encodeTiles encodes the composite of the device pixels px, samples holding
