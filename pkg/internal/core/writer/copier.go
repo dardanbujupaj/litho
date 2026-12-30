@@ -122,8 +122,9 @@ func (c *Copier) StandsIn(srcObjNum int) bool {
 
 // CopyRef resolves an indirect reference from the source document, deep-copies
 // the object graph, and returns the new reference in the destination namespace.
-// An object the source cannot resolve is copied as null. CopyRef fails when
-// ctx is done.
+// An object the source lacks or damages is copied as null. CopyRef fails when
+// ctx is done, and for an object past a limit, which is sound: the copy would
+// lose it without a word.
 func (c *Copier) CopyRef(ctx context.Context, ref ast.PdfIndirectRef) (ast.PdfIndirectRef, error) {
 	dstRef, err := c.copyRef(ctx, ref)
 	return dstRef, c.finish(ctx, err)
@@ -178,6 +179,9 @@ func (c *Copier) fill(ctx context.Context, ref, dst ast.PdfIndirectRef) error {
 			// never mask them as a recovered object.
 			if ctx.Err() != nil {
 				return err
+			}
+			if limits.Field(err) != "" {
+				return fmt.Errorf("copying object %d: %w", ref.ObjectNum, err)
 			}
 			// A source object that is missing (ISO 32000-1 §7.3.10: a reference
 			// to an absent object is the null object) or that fails to resolve,

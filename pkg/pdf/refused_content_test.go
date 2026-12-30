@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"io"
 	"strings"
 	"testing"
 
@@ -161,6 +162,79 @@ func TestRenderRefusesPageContentPastItsBudget(t *testing.T) {
 	defer r.Close()
 	err := r.RenderPage(context.Background(), 1, func(image.Image) error { return nil }, WithRenderDPI(36))
 	checkNamesStreamBytes(t, "RenderPage", err)
+}
+
+// TestStampPDF_RefusesASourcePastTheLimit pins that a stamp of a page one of
+// whose content streams passes MaxStreamBytes fails, rather than stamp the page
+// without it, where one the file damages is left out as a viewer leaves it out.
+func TestStampPDF_RefusesASourcePastTheLimit(t *testing.T) {
+	t.Parallel()
+	piece := contentPieces["part of /Contents"]
+	stamp := func(damaged bool) error {
+		target := openLimited(t, minimalPDF(), models.Limits{})
+		defer target.Close()
+		source := openLimited(t, piece.pdf(t, damaged), models.Limits{MaxStreamBytes: refusedStreamBytes})
+		defer source.Close()
+		w := NewWriter(target)
+		defer w.Close()
+		if err := w.StampPDF(PDFStamp{Source: source}); err != nil {
+			t.Fatal(err)
+		}
+		return w.WriteTo(context.Background(), io.Discard)
+	}
+	checkNamesStreamBytes(t, "WriteTo", stamp(false))
+	if err := stamp(true); err != nil {
+		t.Errorf("WriteTo with the stream damaged: %v", err)
+	}
+}
+
+// TestCopiesRefuseAnObjectPastTheLimit pins that no call that copies a document
+// writes null in place of an object past the limit on what its parse holds: a
+// page's private data of 60,000 dictionaries, past the 16 MiB bound of a 64 MiB
+// stream budget.
+func TestCopiesRefuseAnObjectPastTheLimit(t *testing.T) {
+	if raceEnabled {
+		t.Skip("runs in one goroutine, where the race detector has nothing to report")
+	}
+	t.Parallel()
+	ctx := context.Background()
+	data := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /PieceInfo << /App << /Private 5 0 R >> >> >>",
+		streamObj("", []byte("0 0 1 1 re f")),
+		"["+strings.Repeat("<</A 1>>", 60_000)+"]",
+	)
+	calls := map[string]func(r *Reader) error{
+		"Merge": func(r *Reader) error { return Merge(ctx, []*Reader{r}, io.Discard) },
+		"Split": func(r *Reader) error { return Split(ctx, r, []int{1}, io.Discard) },
+		"WriteTo": func(r *Reader) error {
+			w := NewWriter(r)
+			defer w.Close()
+			return w.WriteTo(ctx, io.Discard, WithFullRewrite())
+		},
+		"Compose": func(r *Reader) error {
+			return Compose(ctx, 100, 100, []Placement{{Source: r, Page: 1, Scale: 1}}, io.Discard)
+		},
+	}
+	for name, call := range calls {
+		r := openLimited(t, data, models.Limits{MaxStreamBytes: 64 << 20})
+		err := call(r)
+		if name == "Compose" {
+			// The page is drawn as a form, which takes none of its private data.
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		} else {
+			checkNamesStreamBytes(t, name, err)
+		}
+		_ = r.Close()
+		r = openLimited(t, data, models.Limits{})
+		if err := call(r); err != nil {
+			t.Errorf("%s under the default limits: %v", name, err)
+		}
+		_ = r.Close()
+	}
 }
 
 // TestFlattenTransparencyRefusesAPieceItCannotRead pins that transparency
