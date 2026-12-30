@@ -1,7 +1,6 @@
 package typeset
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -311,19 +310,7 @@ func JPEGLayout(ctx context.Context, data []byte, l ImageLayout) (*ImageSource, 
 	if err := l.check(false); err != nil {
 		return nil, err
 	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("%w: JPEG header: %w", ErrInvalidImage, err)
-	}
-	if n := jpegComponents(cfg.ColorModel); n != l.Components {
-		return nil, fmt.Errorf("%w: a JPEG of %d components read as %d", ErrInvalidImage, n, l.Components)
-	}
-	src, err := JPEGImage(ctx, data)
-	if err != nil {
-		return nil, err
-	}
-	src.Layout = &l
-	return src, nil
+	return jpegImage(ctx, data, &l)
 }
 
 // JPXImage returns the JP2 file data as an [ImageSource] of width by height

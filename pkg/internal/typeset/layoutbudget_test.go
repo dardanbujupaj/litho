@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"image"
+	"image/jpeg"
 	"io"
 	"testing"
 
@@ -110,5 +111,25 @@ func TestWrite_ChargesAnICCProfile(t *testing.T) {
 	}
 	if peak, n := budget.Peak(), int64(len(profile)); peak < n || peak > 2*n {
 		t.Errorf("a peak of %d bytes for one profile of %d", peak, n)
+	}
+}
+
+// TestJPEGLayout_ChargesItsProfile checks the ICC profile a JPEG is read in is
+// charged to the memory budget while the picture is held, as every other
+// picture's is.
+func TestJPEGLayout_ChargesItsProfile(t *testing.T) {
+	t.Parallel()
+	var file bytes.Buffer
+	if err := jpeg.Encode(&file, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, mem, done := limits.WithBudget(context.Background(), models.Limits{})
+	defer done()
+	profile := make([]byte, 100_000)
+	if _, err := typeset.JPEGLayout(ctx, file.Bytes(), typeset.ImageLayout{Components: 1, ICC: profile}); err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(len(profile) + file.Len()); mem.Held() < want {
+		t.Errorf("%d bytes charged, want the %d of the file and its profile", mem.Held(), want)
 	}
 }

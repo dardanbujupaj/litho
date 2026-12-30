@@ -152,6 +152,12 @@ func encodeImage(ctx context.Context, img image.Image) (*ImageSource, error) {
 // DCTDecode hands on unchanged ([dct.AdobeMarked]): its source has a layout
 // that inverts them back. A CMYK JPEG without the marker is read as it is.
 func JPEGImage(ctx context.Context, data []byte) (*ImageSource, error) {
+	return jpegImage(ctx, data, nil)
+}
+
+// jpegImage is [JPEGImage] and [JPEGLayout]: it keeps data under the layout
+// l, nil for the one the file states.
+func jpegImage(ctx context.Context, data []byte, l *ImageLayout) (*ImageSource, error) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("%w: JPEG header: %w", ErrInvalidImage, err)
@@ -163,7 +169,12 @@ func JPEGImage(ctx context.Context, data []byte) (*ImageSource, error) {
 		return nil, err
 	}
 	src := &ImageSource{Width: cfg.Width, Height: cfg.Height, JPEG: data}
-	if cfg.ColorModel == color.CMYKModel && dct.AdobeMarked(data) {
+	if l != nil {
+		if n := jpegComponents(cfg.ColorModel); n != l.Components {
+			return nil, fmt.Errorf("%w: a JPEG of %d components read as %d", ErrInvalidImage, n, l.Components)
+		}
+		src.Layout = l
+	} else if cfg.ColorModel == color.CMYKModel && dct.AdobeMarked(data) {
 		src.Layout = &ImageLayout{Components: 4, Invert: true}
 	}
 	if err := keep(ctx, src); err != nil {
