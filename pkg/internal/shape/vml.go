@@ -42,9 +42,9 @@ type VMLSource struct {
 // keeps with room.
 const MaxVMLAdjust = 16
 
-// vmlCmd is a command of the VML path grammar (Part 4, 14.1.2.19 path):
-// its name, the number of parameters of one segment (repeated while
-// parameters follow), and its kind.
+// vmlCmd is what a command of the VML path grammar takes (Part 4, 14.1.2.19
+// path): the number of parameters of one segment (repeated while parameters
+// follow), and its kind.
 type vmlCmd struct {
 	n    int
 	kind vmlKind

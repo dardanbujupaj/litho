@@ -17,8 +17,8 @@ import (
 var ErrNearViewpoint = errors.New("shape: a 3-D shape reaches its camera's viewpoint")
 
 // ErrProjectionCapped reports a projection that stopped at
-// [MaxProjectedOps]: what lies past the cap is left out, text staying as
-// invisible text.
+// [MaxProjectedOps]: what lies past the cap is left out of what
+// [Scene.Project] returns.
 var ErrProjectionCapped = errors.New("shape: a 3-D projection reaches its cap")
 
 // MaxProjectedOps caps the path operations a projection writes for one
@@ -340,7 +340,8 @@ func (pr *projection) path(v *typeset.Path, m typeset.Matrix) []typeset.Fragment
 }
 
 // outline returns the outline of ops stroked with st. One of more points than
-// the projection writes caps it.
+// the projection writes caps it. One that cannot be built, as one of points
+// that are not finite, paints nothing.
 func (pr *projection) outline(ops []typeset.PathOp, st stroke.Style) []typeset.PathOp {
 	if st.MiterLimit == 0 {
 		st.MiterLimit = stroke.DefaultMiterLimit

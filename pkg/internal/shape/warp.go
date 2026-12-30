@@ -107,15 +107,16 @@ func (c *WarpCurve) At(u float64) (typeset.Point, typeset.Point) {
 // The bounds of a text warp's paths. A warp evaluates no more.
 const (
 	// maxWarpCommands caps the path commands of a warp read. Anti-DoS guard,
-	// not spec-mandated: a warp preset has two paths of a few commands.
+	// not spec-mandated: a warp preset has at most six paths and a dozen
+	// commands.
 	maxWarpCommands = 1 << 16
 	// maxWarpLanes caps the lanes of a warp. Anti-DoS guard, not
 	// spec-mandated: the presets have at most three, a Fontwork shape a
 	// few.
 	maxWarpLanes = 64
 	// curveSteps is the number of chords a Bézier segment of a warp path
-	// is flattened into: at the size of a slide a chord's sagitta stays
-	// below a hundredth of a point on the presets' quarter arcs.
+	// is flattened into: on a quarter arc of 480 points radius, half a wide
+	// slide, a chord's sagitta is 0.15 point.
 	curveSteps = 32
 	// MaxWarpCurvePoints caps the vertices of the flattened paths of one
 	// warp together, 24 bytes each, 384 KiB in all. Anti-DoS guard, not

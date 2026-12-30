@@ -265,7 +265,7 @@ func rotZ(deg float64) mat3 {
 	return mat3{{c, -s, 0}, {s, c, 0}, {0, 0, 1}}
 }
 
-// view is how a parallel camera sees a shape: m turns a point of the
+// view is how a camera sees a shape: m turns a point of the
 // shape's space into the viewer's, x right, y down and z toward the
 // viewer; k slants a point by its depth, (x + k0 z, y + k1 z) on the page;
 // legacy turns the shape in its plane before the camera.

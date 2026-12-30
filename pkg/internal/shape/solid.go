@@ -15,8 +15,8 @@ import (
 // spec-mandated: every preset of Annex D cuts into a few hundred edges at
 // [solidCurveSteps] chords a curve, a glyph of Calibri into about 180, so
 // the cap holds a text body of about 360 characters, and an outline past
-// it keeps its first edges' walls ([Solid.Partial]). The walls are
-// charged to the conversion's budget by the caller.
+// it keeps its first edges' walls ([Solid.Partial]). [Scene.Solid]
+// charges nothing to the conversion's budget.
 //
 // # Corpus evidence
 //
@@ -65,13 +65,16 @@ type loop struct {
 // paths, a shape fitted to box, turned clockwise by rot degrees and
 // mirrored by flipH and flipV, as s's camera shows them: one wall
 // for each edge of the outlines, between the front at depth Z and the back
-// Depth points behind it, in the scene's Side colour, and the back
-// face in back, each lit by s's rig as it faces. A wall that faces away is
-// left out: the solid hides it. The rest are painted far to near, which
-// draws a convex outline's solid exactly and a concave one's as a
-// painter's approximation. Under a perspective camera a wall faces the
-// viewer when its viewpoint lies on its outer side. The zero Solid for a
-// scene whose camera 20.1.10.47 does not list, or that has no depth.
+// Depth points behind it, in the scene's Side colour, and, when the front
+// faces away, the back face in back, each lit by s's rig as it faces. A
+// wall that faces away is left out: the solid hides it. The rest are
+// painted far to near, which draws a convex outline's solid exactly and a
+// concave one's as a painter's approximation. Under a perspective camera a
+// wall faces the viewer when its viewpoint lies on its outer side. The zero
+// Solid for a
+// scene whose camera 20.1.10.47 does not list, or that has no depth, for
+// paths with no filled outline, and for a solid that reaches a perspective
+// camera's viewpoint.
 func (s *Scene) Solid(paths []Path, box typeset.Rect, rot float64, flipH, flipV bool, back typeset.Color) Solid {
 	if !s.Drawn() || !numeric.Positive(s.Depth) || !numeric.Finite(s.Depth) {
 		return Solid{}

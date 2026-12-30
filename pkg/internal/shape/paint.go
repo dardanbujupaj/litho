@@ -308,9 +308,13 @@ const maxPictureTiles = 4096
 
 // MaxTileCells caps the cells of a tiling pattern over its area, which a
 // reader paints one by one. Anti-DoS guard, not spec-mandated: a slide tiled
-// with a 2-point texture, the smallest the corpora print, takes about 120,000
-// cells; past the cap a cell is under a tenth of a point, too small to show a
+// with a 2-point texture takes about 120,000 cells; past the cap a square cell
+// on a 960 by 540 point slide is under a point across, too small to show a
 // texture, and the picture is stretched.
+//
+// # Corpus evidence
+//
+//   - All corpora: the smallest texture a slide tiles is of 2 points.
 const MaxTileCells = 1 << 20
 
 // Tiled returns the path filling area with a tiling pattern (ISO 32000-1,
@@ -442,8 +446,11 @@ var patternCoverage = map[string]float64{ // a read-only table of Office's prese
 	"trellis": 0.75, "zigZag": 0.25,
 }
 
-// maxPatternLines caps the lines of a line pattern. Anti-DoS guard, not
-// spec-mandated: past it the pattern is drawn as a blend.
+// maxPatternLines caps the lines of a line pattern, as [manyPatternLines]
+// counts them. Anti-DoS guard, not spec-mandated: the finest presets, their
+// lines 1.5 points apart, stay lines over a box whose width and height add up
+// to 1536 points, more than those of an A4 page. Past it the pattern is drawn
+// as a blend.
 const maxPatternLines = 4096
 
 // patternFill paints a preset pattern.
@@ -498,8 +505,9 @@ func PatternBlended(name string, box typeset.Rect) bool {
 	return ok && manyPatternLines(box, lp)
 }
 
-// manyPatternLines reports that a line pattern over box takes more than
-// [maxPatternLines] lines.
+// manyPatternLines reports whether a line pattern over box counts more than
+// [maxPatternLines] lines: four directions, each a pitch apart along the box's
+// width and height together, whatever directions the pattern draws.
 func manyPatternLines(box typeset.Rect, lp linePattern) bool {
 	return (box.Width+box.Height)/float64(lp.pitch*patternPixel)*4 > maxPatternLines
 }

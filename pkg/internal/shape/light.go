@@ -25,7 +25,7 @@ type rig struct {
 // ST_LightRigType. ECMA-376 names them but gives no lights: the lights
 // are LibreOffice's table of Office's rigs (oox/source/drawingml/
 // scene3dhelper.cxx), checked on PowerPoint's prints of harsh, threePt and
-// twoPt, whose faces it lights to within 2 levels a channel ([Scene.shade]).
+// twoPt, whose faces it lights to within 2 levels a channel ([lighting.shade]).
 // The light of soft is LibreOffice's turned toward the viewer, to the front
 // PowerPoint prints.
 //
