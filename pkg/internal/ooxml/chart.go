@@ -78,9 +78,9 @@ func hexColor(v uint32) css.Color {
 // scheme colours and fonts. What the file leaves automatic takes
 // LibreOffice's defaults for the chart's style (c:style, 2 by default):
 // the theme's accent colours for the series, a white chart area with a
-// light grey border (in a presentation, no fill and no border for the
-// styles 1 to 32), 10-point text in the theme's minor font and an
-// 18-point bold title, lines three times the theme's thinnest line.
+// grey border (in a presentation, no border, and no fill for the styles 1
+// to 32), 10-point text in the theme's minor font and an 18-point bold
+// title, lines three times the theme's thinnest line.
 //
 // The data comes from the series' caches (c:strCache, c:numCache, literal
 // c:strLit and c:numLit); a series with none keeps its range reference and
@@ -96,7 +96,8 @@ func hexColor(v uint32) css.Color {
 //
 // It fails with [ErrNoPart] for a missing part and wraps the parse errors
 // of [Package.ParseXML]; a part whose root is not c:chartSpace fails with
-// office.ErrMalformed. ctx's error stops it.
+// office.ErrMalformed. A chart that ctx's memory budget refuses fails with
+// [limits.Budget.Err]. ctx's error stops it.
 func ParseChart(ctx context.Context, pkg *Package, part string, pictures PictureLoader) (*chart.Chart, error) {
 	c, shapes, err := ParseChartShapes(ctx, pkg, part, nil, pictures)
 	if err != nil {
@@ -190,7 +191,7 @@ const chartPointCost = 576
 const relThemeOverride = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/themeOverride"
 
 // documentTheme returns the theme of the main part, Office's own when it has
-// none.
+// none that reads.
 func documentTheme(ctx context.Context, pkg *Package, main string) *Theme {
 	if name := pkg.RelatedPart(ctx, main, RelTheme); name != "" {
 		if root, err := pkg.ParseXML(ctx, name, nil); err == nil {
@@ -217,7 +218,7 @@ func readColorMap(e *Element) map[string]string {
 // chartTheme returns theme with the colours and fonts the chart part's
 // theme override replaces (ECMA-376 Part 1, 20.1.6.12 themeOverride: a
 // colour, font or format scheme the chart takes instead of the
-// document's), theme itself without one, Office's own for nil.
+// document's), theme itself without one that reads, Office's own for nil.
 func chartTheme(ctx context.Context, pkg *Package, part string, theme *Theme) *Theme {
 	if theme == nil {
 		theme = officeTheme
@@ -339,9 +340,10 @@ func savedBy2007(app, ver string, named, book2007 bool) bool {
 type ChartOptions struct {
 	// MSO2007 reads a file Office 2007 saved, with its defaults.
 	MSO2007 bool
-	// Presentation reads a chart of a presentation, whose chart area and
-	// two-dimensional plot area are transparent and unframed by default
-	// for the chart styles 1 to 32 (LibreOffice's Impress import:
+	// Presentation reads a chart of a presentation, whose chart area is
+	// unframed by default, and whose chart area and two-dimensional plot
+	// area are transparent for the chart styles 1 to 32 (LibreOffice's
+	// Impress import:
 	// PptGraphicHelper's default chart area fill, ObjectFormatter's
 	// chart space line).
 	Presentation bool
@@ -398,8 +400,9 @@ type chartReader struct {
 	// mso2007 reads absent booleans with Office 2007's defaults: no
 	// varied colours, no smoothing, an automatic title.
 	mso2007 bool
-	// classic draws the chart's automatic lines in Office 2007's looks,
-	// which Office keeps for a chart of its own ([c14Styles]).
+	// classic draws the chart's automatic lines, and the automatic plot
+	// area of the styles 35 to 40, in Office 2007's looks, which Office
+	// keeps for a chart of its own ([c14Styles]).
 	classic bool
 	// impress reads a presentation's chart (ChartOptions.Presentation).
 	impress bool
@@ -807,9 +810,31 @@ func (p *chartReader) palette(accents []string) []typeset.Color {
 // 1 to 32), the light colour (33 to 40) or the dark colour (41 to 48) with
 // Office's grey border; the plot area the
 // background colour (1 to 32), the dark colour tinted to 20% (33 and 34),
-// the style's accent tinted to 20% (35 to 40) or the dark colour tinted to
-// 95% (41 to 48), with no border. A presentation's chart area has no
-// border, and for styles 1 to 32 neither area has a fill.
+// the style's accent (35 to 40, tinted to 20% in Office 2007's looks) or
+// the dark colour tinted to 95% (41 to 48), with no border. A
+// presentation's chart area has no border, and for styles 1 to 32 neither
+// area has a fill.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: columns of styles 36, 38 and 40 without a c:spPr
+//     of the plot area: Excel fills it with the style's accent in
+//     files of AppVersion 14 and 16 and with no properties, and
+//     with its tint in one of 3.1.
+//   - libreoffice/xlsx: sc/tdf107586.xlsx and openxmlsdk/xlsx
+//     ChartSheet.xlsx, chartsheets of empty charts stating no chart
+//     area line, print a 0.75-point frame in grey 0.525; poi/xlsx
+//     spreadsheet/56557.xlsx, whose part states tx1 at 15%
+//     (D9D9D9), prints it in 0.851.
+//   - libreoffice/xlsx: chart2/hidden_cells.xlsx,
+//     chart-area-style-border, chart_pie2007 (style 10), fdo54361
+//     (style 36), autotitledel_2007 (no style), openxmlsdk/xlsx
+//     3D_Bar-O12-XL-Charts and Axis_Title-O12-XL-ChartProperties,
+//     poi/xlsx 60509: their chart areas without a line print a
+//     0.75-point frame in grey 0.525.
+//   - probe, xlsx: a chartsheet's chart without a chart area line,
+//     under a theme whose thinnest line is phClr alone and 6350
+//     EMUs wide, prints its frame 0.5 pt wide in grey 0.537.
 func (p *chartReader) autoFrame(area bool) chart.Frame {
 	f := chart.Frame{}
 	col := func(name string, tint float64) *chart.Paint {
@@ -834,13 +859,6 @@ func (p *chartReader) autoFrame(area bool) chart.Frame {
 		f.Fill = col("dk1", 0.2)
 	case p.style <= 40:
 		// Office 2007 tints the accent, later versions do not.
-		//
-		// # Corpus evidence
-		//
-		//   - probe, xlsx: columns of styles 36, 38 and 40 without a c:spPr
-		//     of the plot area: Excel fills it with the style's accent in
-		//     files of AppVersion 14 and 16 and with no properties, and
-		//     with its tint in one of 3.1.
 		tint := 1.0
 		if p.classic {
 			tint = 0.2
@@ -853,23 +871,6 @@ func (p *chartReader) autoFrame(area bool) chart.Frame {
 		// The line of a chart area whose part states none: the text colour
 		// at 75%, the theme's thinnest line, darker than the light grey
 		// (D9D9D9) Office writes into the charts it saves.
-		//
-		// # Corpus evidence
-		//
-		//   - libreoffice/xlsx: sc/tdf107586.xlsx and openxmlsdk/xlsx
-		//     ChartSheet.xlsx, chartsheets of empty charts stating no chart
-		//     area line, print a 0.75-point frame in grey 0.525; poi/xlsx
-		//     spreadsheet/56557.xlsx, whose part states tx1 at 15%
-		//     (D9D9D9), prints it in 0.851.
-		//   - libreoffice/xlsx: chart2/hidden_cells.xlsx,
-		//     chart-area-style-border, chart_pie2007 (style 10), fdo54361
-		//     (style 36), autotitledel_2007 (no style), openxmlsdk/xlsx
-		//     3D_Bar-O12-XL-Charts and Axis_Title-O12-XL-ChartProperties,
-		//     poi/xlsx 60509: their chart areas without a line print a
-		//     0.75-point frame in grey 0.525.
-		//   - probe, xlsx: a chartsheet's chart without a chart area line,
-		//     under a theme whose thinnest line is phClr alone and 6350
-		//     EMUs wide, prints its frame 0.5 pt wide in grey 0.537.
 		f.Border = &chart.Stroke{Color: p.tintedLine(0.75).Color, Width: p.thinLine()}
 	}
 	return f
@@ -927,8 +928,8 @@ func (p *chartReader) thinLine() float64 {
 
 // autoLine returns the automatic line of an axis and of its major
 // gridlines, as wide as the theme's thinnest line ([chartReader.thinLine]):
-// the text colour, which a file of Office 2007 takes tinted to 75% (oox's
-// spAxisLines and spMajorGridLines).
+// the text colour, which a chart in Office 2007's looks takes tinted to 75%
+// (oox's spAxisLines and spMajorGridLines).
 //
 // # Corpus evidence
 //
@@ -1039,7 +1040,8 @@ func (p *chartReader) frame(spPr *Element, def chart.Frame) chart.Frame {
 // fill reads the fill of a shape properties element and whether it sets
 // one: a:noFill, a:solidFill, a:gradFill (its middle stop, and the
 // gradient blended as Office blends it, [Ramp]), a:pattFill (its
-// foreground colour) (ECMA-376 Part 1, 20.1.8).
+// foreground colour), a:blipFill ([chartReader.pictureFill]), a:grpFill
+// (no paint) (ECMA-376 Part 1, 20.1.8).
 func (p *chartReader) fill(spPr *Element) (*chart.Paint, bool) {
 	for _, e := range spPr.Kids() {
 		if e.Space != NSA {
@@ -1462,7 +1464,8 @@ func (p *chartReader) emptyRich(tx *Element) bool {
 }
 
 // richText returns the text of a c:tx holding c:rich (its paragraphs'
-// runs, a paragraph each line) or a string reference's cache.
+// runs, a paragraph each line), a literal c:v or a string reference's
+// cache.
 func (p *chartReader) richText(tx *Element) string {
 	if tx == nil {
 		return ""
@@ -1498,9 +1501,9 @@ func (p *chartReader) richText(tx *Element) string {
 }
 
 // readTitle reads the chart title, or the automatic one Office shows: the
-// series name of a chart of one series, "Chart Title" for a title element
-// without text in a chart that plots a series, none in a chart of no
-// series.
+// series name of a chart of one series or of a pie group alone, "Chart
+// Title" for a title element without text in a chart that plots a series,
+// none in a chart of no series.
 //
 // # Corpus evidence
 //
@@ -1635,6 +1638,20 @@ func (p *chartReader) readAxes(pa *Element) {
 //     (formatCode "#,##0" over General caches and cells of
 //     "#,##0;[Red]-#,##0") prints 6,000; real_financial_statement over
 //     cells of the built-in format 37 prints 16,000.
+//   - libreoffice/xlsx: chart2/fdo54361.xlsx; openxmlsdk/xlsx:
+//     O12_templates/EventBudget_TP10194064.xltx; openxmlsdk/pptx:
+//     O12_templates/EdStudPres_TP10167125.potx, of Office 2007 and
+//     without c:majorTickMark: Excel and PowerPoint print the marks of
+//     both axes outside alone.
+//   - probe, xlsx: columns, lines and bars without c:majorTickMark and
+//     c:minorTickMark: Excel crosses the axes with both in files of
+//     AppVersion 14 and 16 and with no properties, and marks the major
+//     units alone, outside, in one of 3.1.
+//   - openxmlsdk/xlsx: BloodPressureTracker_TP10073878.xltx and
+//     RelationalPivotA2.xlsx, of Office 2007 and without
+//     c:noMultiLvlLbl: Excel prints a row for each level.
+//   - probe, xlsx: a workbook without docProps/app.xml: Excel
+//     prints an axis without c:noMultiLvlLbl as one that states 1.
 func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 	a := &chart.Axis{Kind: kind, Min: math.NaN(), Max: math.NaN(), MajorUnit: math.NaN(), MinorUnit: math.NaN()}
 	a.Deleted = boolVal(e, "delete", false)
@@ -1678,18 +1695,6 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 		a.Labels = chart.LabelNone
 	}
 	// Office 2007 writes no c:majorTickMark for marks outside the plot area.
-	//
-	// # Corpus evidence
-	//
-	//   - libreoffice/xlsx: chart2/fdo54361.xlsx; openxmlsdk/xlsx:
-	//     O12_templates/EventBudget_TP10194064.xltx; openxmlsdk/pptx:
-	//     O12_templates/EdStudPres_TP10167125.potx, of Office 2007 and
-	//     without the element: Excel and PowerPoint print the marks of both
-	//     axes outside alone.
-	//   - probe, xlsx: columns, lines and bars without c:majorTickMark and
-	//     c:minorTickMark: Excel crosses the axes with both in files of
-	//     AppVersion 14 and 16 and with no properties, and marks the major
-	//     units alone, outside, in one of 3.1.
 	major, minor := chart.TickCross, chart.TickCross
 	if p.mso2007 {
 		major, minor = chart.TickOut, chart.TickNone
@@ -1721,14 +1726,6 @@ func (p *chartReader) axis(e *Element, kind chart.AxisKind) *chart.Axis {
 		a.NoBreak = tp.hasRotation && r != 0 && (p.fixedInner || r != 90 && r != 270)
 		// Office 2007 writes no c:noMultiLvlLbl for an axis that labels
 		// every level; a later file without it labels one.
-		//
-		// # Corpus evidence
-		//
-		//   - openxmlsdk/xlsx: BloodPressureTracker_TP10073878.xltx and
-		//     RelationalPivotA2.xlsx, of Office 2007 and without the
-		//     element: Excel prints a row for each level.
-		//   - probe, xlsx: a workbook without docProps/app.xml: Excel
-		//     prints an axis without the element as one that states 1.
 		a.OneLevel = boolVal(e, "noMultiLvlLbl", !p.mso2007)
 		a.LabelSkip, a.TickSkip = skipVal(e, "tickLblSkip"), skipVal(e, "tickMarkSkip")
 	case chart.ValueAxis, chart.SeriesAxis:
@@ -1849,7 +1846,7 @@ func tickMarkOf(e *Element, local string, def chart.TickMark) chart.TickMark {
 }
 
 // tickMark reads an ST_TickMark (ECMA-376 Part 1, 21.2.3.48), def when
-// absent.
+// absent or unknown.
 func tickMark(v string, def chart.TickMark) chart.TickMark {
 	switch v {
 	case "none":

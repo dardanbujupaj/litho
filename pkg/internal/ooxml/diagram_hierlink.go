@@ -14,7 +14,8 @@ type hierLink struct {
 	// kind is how the line runs: linkRow down and across to the child's
 	// top, turning bend above it (negative for half way); linkSide down
 	// from the root's bottom centre and across to the child's near side;
-	// linkColumn alike from the root's kid that marks its line.
+	// linkColumn alike, from the root's kid that marks its line where the
+	// tree grows down and the root has one.
 	kind int
 	bend float64
 	// across and mirror turn the line with its tree (see [hierTree]);
@@ -49,19 +50,21 @@ func (t *hierTree) compOf(root *DiagramShape) *DiagramShape {
 // two columns, from the same point down to the height of the child's
 // middle and across to its side that faces the line (endPts midL midR);
 // to a child of a column, alike from the bottom centre of the parent
-// shape's kid that holds no text, the line orgChart1 names (srcNode
-// rootConnector). Each connector is a group of straight lines in the
-// style of a connector shape of the layout.
+// shape's first narrower kid that holds no text, the line orgChart1 names
+// (srcNode rootConnector), or of the parent shape where it has no such kid
+// or the tree grows across. Each connector is a group of straight lines in
+// the style of a connector shape of the layout.
 //
 // # Corpus evidence
 //
-//   - libreoffice/pptx: smartart-org-chart's Office page draws Employee2's
+//   - libreoffice/pptx smartart-org-chart: Office's page draws Employee2's
 //     connector from Manager's bottom centre down to 17.02 points above
 //     Employee2 (bendDist 0.5 of sp, 17.28), across and down, and the
 //     assistant's from the same point down to the assistant's middle and
-//     left to its right side; smartart-data-follow's column under A2 from
-//     the bottom centre of A2's rootConnector, a fifth of A2 wide on its
-//     left, to each child's left side.
+//     left to its right side.
+//   - libreoffice/pptx smartart-data-follow: Office's page draws the column
+//     under A2 from the bottom centre of A2's rootConnector, a fifth of A2
+//     wide on its left, to each child's left side.
 func (e *engine) drawLinks() {
 	for _, l := range e.hierLinks {
 		from := l.from

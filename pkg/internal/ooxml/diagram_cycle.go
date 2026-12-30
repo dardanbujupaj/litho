@@ -29,11 +29,10 @@ import (
 //     the box holds and sits in its middle.
 //
 // The standard gives neither the radius nor the scaling: those are read
-// from Office's pages. A cycle whose constraints size no node keeps the
-// quarter-box layout of [cycle]: no page shows one. Turned nodes at a
-// sibSp other than 0 follow a rule the pages do not settle: three of them
-// keep where their boxes touch at -0.35 and 0.5, twelve at 0.5 and sixteen
-// at -0.1 stand where the gap rule of upright nodes puts them.
+// from Office's pages. A cycle whose constraints give no node a width keeps
+// the quarter-box layout of [cycle]: no page shows one. Turned nodes ignore
+// sibSp at every count. Office's larger rings do not always, by a rule its
+// pages do not settle.
 //
 // # Corpus evidence
 //
@@ -200,11 +199,12 @@ func (e *engine) officeCycle(a *DiagramAtom, s *DiagramShape) bool {
 	return true
 }
 
-// cycleGap returns the radius at which every two neighbouring ring nodes,
-// each taken upright at its angle, stand sibSp apart along the line
-// between their centres, measured between their outlines on that line:
-// an ellipse's own outline, the box of any other shape. The last node
-// neighbours the first on a full circle. One pass over the ring.
+// cycleGap returns the smallest radius, 0 or more, at which every two
+// neighbouring ring nodes, each taken upright at its angle, stand at least
+// sibSp apart along the line between their centres, measured between their
+// outlines on that line: an ellipse's own outline, the box of any other
+// shape. The last node neighbours the first on a full circle. One pass over
+// the ring.
 //
 // # Corpus evidence
 //

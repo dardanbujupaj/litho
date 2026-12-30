@@ -306,8 +306,10 @@ type walker struct {
 // cycle, hierChild, hierRoot, lin, pyra, snake, sp, tx), the constraints
 // and rules they read, its z-order offsets. The result is the diagram's
 // group: its first kid the background rectangle when the data model
-// gives the background a fill or a line, then the layout's shapes. nil
-// when the diagram has no layout or no document point.
+// gives the background a fill or a line, then the layout's shapes. A
+// diagram with no layout or no document point lays out none: its group
+// holds the background alone, if any. LayOut caches in d, so calls on one
+// diagram must not run concurrently.
 //
 // The text of each shape takes the size its layout definition's font size
 // constraints and rules give it (see [DiagramTextFit]); fit measures it,
@@ -861,8 +863,8 @@ func (e *engine) bind(p *DiagramPoint, s *DiagramShape) {
 }
 
 // copyShape returns a new shape from a layout shape: copies share the
-// shape's preset and line, as LibreOffice's copies share their custom
-// shape and line properties.
+// shape's preset and adjust values, as LibreOffice's copies share their
+// custom shape properties.
 func (e *engine) copyShape(a *DiagramAtom) *DiagramShape {
 	t, ok := e.tmpls[a]
 	if !ok {
@@ -1045,9 +1047,10 @@ func parseConstraint(c DiagramConstraint, out []DiagramConstraint) []DiagramCons
 	return out
 }
 
-// decide evaluates an if (21.4.2.11) for a presentation point, as
-// LibreOffice does: the dir and hierBranch variables, the count of the
-// point's children and the depth below it; any other function holds.
+// decide evaluates an if (21.4.2.11) for a presentation point: the dir and
+// hierBranch variables, the count of the point's children and the depth
+// below it, as LibreOffice does, and its position among its siblings; any
+// other function holds.
 func (e *engine) decide(a *DiagramAtom, p *DiagramPoint) bool {
 	if a.Else {
 		return true

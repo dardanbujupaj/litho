@@ -18,9 +18,10 @@ const (
 	EMUPt = 1.0 / 12700
 )
 
-// maxLength bounds every length read, in points: a few pages beyond the
-// largest page side, so arithmetic on lengths stays finite. Anti-DoS
-// guard, not spec-mandated.
+// maxLength bounds the magnitude of a length [Measure] returns, in points,
+// and of a coordinate [VMLPair] returns, so arithmetic on them stays
+// finite. Anti-DoS guard, not spec-mandated: 1e6 points is far beyond any
+// page side.
 const maxLength = 1e6
 
 // Measure parses s as a length in units of unit points each, or as a
@@ -56,8 +57,8 @@ func Twips(s string) (float64, bool) { return Measure(s, TwipPt) }
 // EMU parses an EMU coordinate into points (ST_Coordinate).
 func EMU(s string) (float64, bool) { return Measure(s, EMUPt) }
 
-// Int parses a decimal integer, clamped to the range of an int32, and
-// whether it parsed.
+// Int parses a decimal number, truncated toward zero and clamped to the
+// range of an int32, and whether it parsed.
 func Int(s string) (int, bool) {
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	if err != nil || math.IsNaN(v) {
@@ -68,7 +69,8 @@ func Int(s string) (int, bool) {
 
 // OnOff parses an ST_OnOff value (ECMA-376 Part 1, 22.9.2.7): an absent
 // or empty value is true, as an empty element is; "0", "false", "off" and
-// "none" are false.
+// "none" are false, and every other value is true. Case and surrounding
+// space are ignored.
 func OnOff(s string, present bool) bool {
 	if !present {
 		return true
@@ -89,7 +91,8 @@ func Toggle(e *Element) bool {
 
 // HexColor parses an ST_HexColorRGB ("1F3864", ECMA-376 Part 1,
 // 22.9.2.5) into an opaque colour; "auto" and anything else that does not
-// parse report false.
+// parse report false. The "#" VML writes before a colour and surrounding
+// space are ignored.
 func HexColor(s string) (css.Color, bool) {
 	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
 	if len(s) != 6 {
@@ -104,7 +107,24 @@ func HexColor(s string) (css.Color, bool) {
 
 // Tint lightens c towards white as Word computes a themeTint (ECMA-376
 // Part 1, 17.3.2.41): the lightness of c in HSL taken to l·t + 1 - t, each
-// component then cut down to a whole 255th; t in [0, 1].
+// component then cut down to a whole 255th. t is clamped to [0, 1].
+func Tint(c css.Color, t float64) css.Color {
+	t = clamp01(t)
+	h, s, l := toHSL(c)
+	return wordLevels(fromHSL(h, s, clamp01(float64(l*t)+1-t), c.A))
+}
+
+// Shade darkens c towards black as Word computes a themeShade (ECMA-376
+// Part 1, 17.3.2.41): the lightness of c in HSL scaled by s, each
+// component then cut down to a whole 255th. s is clamped to [0, 1].
+func Shade(c css.Color, s float64) css.Color {
+	s = clamp01(s)
+	h, sat, l := toHSL(c)
+	return wordLevels(fromHSL(h, sat, float64(l*s), c.A))
+}
+
+// wordLevels cuts each component of c down to a whole 255th, the last step
+// of the rule [Tint] and [Shade] follow.
 //
 // # Corpus evidence
 //
@@ -116,23 +136,6 @@ func HexColor(s string) (css.Color, bool) {
 //   - libreoffice/docx, litho/docx, openxmlsdk/docx, poi/docx: of the 106
 //     w:color and w:shd values Word stored beside a theme colour and a tint
 //     or a shade, the rule gives 80 exactly, the blend 23.
-func Tint(c css.Color, t float64) css.Color {
-	t = clamp01(t)
-	h, s, l := toHSL(c)
-	return wordLevels(fromHSL(h, s, clamp01(float64(l*t)+1-t), c.A))
-}
-
-// Shade darkens c towards black as Word computes a themeShade (ECMA-376
-// Part 1, 17.3.2.41): the lightness of c in HSL scaled by s, each
-// component then cut down to a whole 255th; s in [0, 1]. The evidence is
-// [Tint]'s.
-func Shade(c css.Color, s float64) css.Color {
-	s = clamp01(s)
-	h, sat, l := toHSL(c)
-	return wordLevels(fromHSL(h, sat, float64(l*s), c.A))
-}
-
-// wordLevels cuts each component of c down to a whole 255th.
 func wordLevels(c css.Color) css.Color {
 	f := func(v float64) float64 { return math.Floor(clamp01(v)*255) / 255 }
 	return css.Color{R: f(c.R), G: f(c.G), B: f(c.B), A: c.A}

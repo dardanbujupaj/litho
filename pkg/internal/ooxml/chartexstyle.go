@@ -33,9 +33,11 @@ type chartStyle struct {
 }
 
 // readChartStyles returns the chart style and colour style parts of the
-// chart part, nil when it has no chart style part (MS-ODRAWXML, 2.1.2
-// Chart Style, 2.1.3 Chart Color Style; Office writes their
-// relationship types under the 2011 and 2012 names).
+// chart part (MS-ODRAWXML, 2.1.2 Chart Style, 2.1.3 Chart Color Style;
+// Office writes their relationship types under the 2011 and 2012 names).
+// Each is nil when the chart part has none that reads: a part that does
+// not parse, or has another root, styles nothing. A refusal of ctx's
+// memory budget sticks to the budget, for the caller to read.
 func readChartStyles(ctx context.Context, pkg *Package, part string) (*Element, *Element) {
 	rels, err := pkg.Relationships(ctx, part)
 	if err != nil {

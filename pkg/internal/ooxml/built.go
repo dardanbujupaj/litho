@@ -86,7 +86,7 @@ func (b *built) has(name string) bool {
 	return tree || data
 }
 
-// builtPart opens the part name an [Package.AddPart] added, nil for none.
+// builtPart opens the part name [Package.AddPart] added, nil for none.
 func (p *Package) builtPart(ctx context.Context, name string) *partReader {
 	open := p.built.data[partKey(name)]
 	if open == nil {
@@ -95,8 +95,8 @@ func (p *Package) builtPart(ctx context.Context, name string) *partReader {
 	return &partReader{ctx: ctx, rc: io.NopCloser(open()), p: p, name: name, limit: office.EntryRoom(p.mem)}
 }
 
-// takeTree hands over the tree of the part name, false when it was not
-// added or was handed over before.
+// takeTree hands over the tree of the part name, false when none was added.
+// It fails with [ErrNoPart] for a tree it handed over before.
 func (p *Package) takeTree(name string) (*Element, office.TreeHold, bool, error) {
 	key := partKey(name)
 	t, ok := p.built.trees[key]

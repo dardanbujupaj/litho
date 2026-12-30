@@ -12,8 +12,9 @@ type hierItem struct {
 	r hierRect
 }
 
-// hierSub is a laid out subtree: its shapes, the root's first, in the
-// coordinates of its root shape's top left corner.
+// hierSub is a laid out subtree, or the subtrees of a container: their
+// shapes and boxes. A hierRoot's holds its root shape first, at the
+// origin; a container's stand about the container's own origin.
 type hierSub struct {
 	items []hierItem
 }
@@ -278,10 +279,11 @@ func (t *hierTree) assistants(c *DiagramShape) bool {
 // align on a side (lCtrCh, rT, ...) grows across: it is laid out turned,
 // and from the right for r. The sizes are the constraints' on the root's
 // layout node, on the shapes of the points' type (ptType) or on every
-// descendant. The tree is then scaled to fit the frame whole and centred
-// in it. It reports false, leaving every shape as it was, for a tree it
-// cannot place that way: a root shape without a size, roots aligned at
-// the bottom, a parameter it does not know.
+// descendant. The tree is then shrunk, where it must, to fit the frame
+// whole, and centred in it; a column of trees whose chAlign is l or r
+// sits on that side instead. It reports false, leaving every shape as it
+// was, for a tree it cannot place that way: a root shape without a size,
+// roots aligned at the bottom, a parameter it does not know.
 //
 // # Corpus evidence
 //
@@ -413,7 +415,8 @@ func (t *hierTree) place(s *DiagramShape, abs map[*DiagramShape]hierRect, parent
 	}
 }
 
-// around returns the box around the laid out shapes under s.
+// around returns the box around the laid out shapes under s, false for
+// none. It adds the boxes it works out to abs.
 func (t *hierTree) around(s *DiagramShape, abs map[*DiagramShape]hierRect) (hierRect, bool) {
 	b, found := hierRect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}, false
 	for _, k := range s.Kids {

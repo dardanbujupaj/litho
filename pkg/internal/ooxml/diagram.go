@@ -29,6 +29,8 @@ const maxCustomScale = 100
 // 21.4): the data model with its points and connections, the layout
 // definition, the quick style and the colour definition. LayOut lays it
 // out into shapes.
+//
+// A Diagram is not safe for concurrent use: LayOut caches in it.
 type Diagram struct {
 	// Points and Connections are the data model (21.4.3.8 dataModel), in
 	// document order.
@@ -213,8 +215,8 @@ type DiagramConstraint struct {
 	RefFor, RefForName, RefType string
 	RefPtType, Op               string
 	Factor, Value               float64
-	// HasValue reports a val the constraint states; Unbounded a val of
-	// INF, a length without limit.
+	// HasValue reports a finite val the constraint states; Unbounded a val
+	// of INF, a length without limit.
 	HasValue, Unbounded bool
 }
 
@@ -493,8 +495,8 @@ func parseRule(r *Element) DiagramRule {
 }
 
 // parseIterator reads the iteration attributes of a for-each or an if,
-// with their defaults (21.4.2.8: cnt 0 for all, st 1, step 1,
-// hideLastTrans true; ptType all), the count -1 standing for all.
+// with their defaults (21.4.2.8: cnt 0 for all, step 1, hideLastTrans
+// true; ptType all), the count -1 standing for all; an absent st reads 0.
 func parseIterator(el *Element) IteratorAttr {
 	it := IteratorAttr{Axis: strings.Fields(attrOr(el, "axis")), Cnt: -1, HideLastTrans: true, Step: 1, PtType: "all"}
 	if v, ok := el.Attr("cnt"); ok {

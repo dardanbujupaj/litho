@@ -33,7 +33,7 @@ func DrawingColor(e *Element, scheme SchemeResolver) (css.Color, bool) {
 // hue, sat and lum with their Mod and Off in HSL; tint and shade in linear
 // RGB; gray and comp; inv in linear RGB; gamma and invGamma on the sRGB
 // curve; the result in whole levels ([wholeLevels]). false when c is no
-// colour choice or names no colour.
+// colour choice or names no colour; a nil scheme resolves no schemeClr.
 func DrawingColorChoice(c *Element, scheme SchemeResolver) (css.Color, bool) {
 	if c == nil || c.Space != NSA {
 		return css.Color{}, false
@@ -160,7 +160,8 @@ func sysColor(c *Element) (css.Color, bool) {
 // systemColor returns the colour of a system colour name (ECMA-376 Part
 // 1, 20.1.10.58 ST_SystemColorVal): the highlight, the hot-tracked item,
 // the button face and the window text as Office draws them; the other
-// text colours black and the other window and menu colours white, as
+// text colours and the dark 3D shadow black, and the window, menu,
+// information, desktop background and light 3D colours white, as
 // LibreOffice's defaults. A name not listed takes its lastClr
 // ([sysColor]).
 //

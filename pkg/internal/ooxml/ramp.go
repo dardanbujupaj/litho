@@ -25,16 +25,16 @@ const rampSigma = 0.25
 // stops of a run on ([rampColor]).
 const rampGamma = 2.2
 
-// rampTolerance is the largest distance, in a component's [0, 1] range,
-// between Office's blend and the straight line two neighbouring stops of
-// [Ramp] paint: half a level of 255, so that a renderer drawing in eight
-// bits draws the same levels.
+// rampTolerance is the distance, in a component's [0, 1] range, between
+// Office's blend and the straight line two neighbouring stops of [Ramp]
+// paint, past which [rampRun] halves the part of the run between them: half
+// a level of 255.
 const rampTolerance = 0.5 / 255
 
 // rampDepth bounds the halvings of the run between two stops: at most 256
-// pieces. The power curve is steepest where a channel nears 0, which
-// needs pieces of 1/256 of the run there to stay within [rampTolerance];
-// a run takes about twenty pieces in all.
+// pieces. The power curve is steepest where a channel nears 0: the piece of
+// 1/256 of the run at that end still strays past [rampTolerance], by a few
+// levels. A run takes about twenty pieces in all.
 const rampDepth = 8
 
 // rampPieces is the room [Ramp] makes for the stops of a run: about what
@@ -46,7 +46,8 @@ const rampPieces = 32
 // stops sorted by position and clamped to [0, 1]; for a gradient of two
 // opaque stops of different colours at its ends ([blendsEased]),
 // between them the stops of Office's blend, close enough that the
-// straight line between two of them stays within half a level of it.
+// straight line between two of them stays within a level of it, but for
+// the 1/256 of the run at an end where a channel nears 0 ([rampDepth]).
 // Office blends those two stops on a power curve of [rampGamma], its
 // weight eased along the run by [rampWeight].
 func Ramp(stops []RampStop) []RampStop {
@@ -110,8 +111,8 @@ func blendsEased(s []RampStop) bool {
 
 // rampRun appends to out the stops strictly inside the part [t0, t1] of
 // the run from a to b, halving it while the straight line between its ends
-// strays from Office's blend by more than rampTolerance, at most depth
-// times.
+// strays from Office's blend by more than rampTolerance at a quarter, half
+// or three quarters of the part, at most depth times.
 func rampRun(out []RampStop, a, b RampStop, t0, t1 float64, depth int) []RampStop {
 	c0, c1 := rampColor(a, b, t0), rampColor(a, b, t1)
 	far := false

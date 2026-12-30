@@ -13,7 +13,8 @@ import (
 // paths and text, their alpha included, mapped by tone, as the pixels of
 // a raster picture are: a flat colour is mapped as a pixel of that colour
 // would be, and one mapped to alpha 0 paints nothing. Shadings, tiling
-// patterns and embedded images are kept.
+// patterns, embedded images, and the outline and palette colours of text
+// are kept.
 func TonedVector(pic *layout.Picture, tone func(imgcolor.NRGBA) imgcolor.NRGBA) *layout.Picture {
 	col := func(c typeset.Color) typeset.Color {
 		level := func(v float64) uint8 { return uint8(math.Round(max(0, min(1, v)) * 255)) } // at most 255: v is held to [0, 1]

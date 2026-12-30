@@ -31,9 +31,9 @@ func adjustValues(p *Element) []shape.Adjust {
 		if !gd.Is(NSA, "gd") {
 			continue
 		}
-		// An adjustment value is "val n" (20.1.9.5 avLst); a formula
-		// over other guides has no meaning before the preset's own are
-		// evaluated, and is ignored.
+		// An adjustment value is "val n" (20.1.9.5 avLst). Another
+		// operator has no meaning before the preset's own guides are
+		// evaluated, and is ignored. A val with no numeric operand reads 0.
 		op, args, ok := shape.ParseFormula(attrOr(gd, "fmla"), nil)
 		if !ok || op != shape.OpVal || args[0].Kind != shape.ArgConst {
 			continue

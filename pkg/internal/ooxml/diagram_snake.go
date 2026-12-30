@@ -9,11 +9,12 @@ import (
 )
 
 // maxSnakePasses caps the passes that resolve the lengths a snake's
-// constraints set from one another. Anti-DoS guard, not spec-mandated:
-// the snake definitions PowerPoint offers chain at most four lengths (the
-// node's width, its height from the width, the transition's width from
-// the node's, the spacing from the transition's), so eight passes resolve
-// any of them.
+// constraints set from one another, and a cycle's (see
+// [engine.cycleLengths]). Anti-DoS guard, not spec-mandated: the snake
+// definitions PowerPoint offers chain at most four lengths (the node's
+// width, its height from the width, the transition's width from the
+// node's, the spacing from the transition's), so eight passes resolve any
+// of them.
 const maxSnakePasses = 8
 
 // snakeGrid is what the snake algorithm lays its nodes out on: the size of
@@ -291,10 +292,10 @@ func (e *engine) transition(k *DiagramShape) bool {
 }
 
 // snakeGrid resolves the lengths a snake's constraints set: the size of
-// each node, as wide and as tall as the widest and tallest, the gap the
-// transitions leave along a line and the spacing between lines. A length
-// that refers to another resolves once that one has, in at most
-// maxSnakePasses passes.
+// each node, a grid cell as wide as the widest and as tall as the tallest,
+// the gap the transitions leave along a line and the spacing between
+// lines. A length that refers to another resolves once that one has, in at
+// most maxSnakePasses passes.
 func (e *engine) snakeGrid(a *DiagramAtom, s *DiagramShape, cons []DiagramConstraint, nodes []*DiagramShape, cols bool, seed map[string][2]float64) (snakeGrid, [][2]float64) {
 	trans := snakeTransitionNames(a)
 	kinds := map[string]string{}

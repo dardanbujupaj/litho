@@ -1,6 +1,7 @@
 package ooxml
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strconv"
@@ -202,6 +203,12 @@ func barShape(v string, def chart.BarShape) chart.BarShape {
 // an unknown type: its curve, and its equation and R² label (21.2.2.49
 // dispEq, 21.2.2.48 dispRSqr, 21.2.2.212 trendlineLbl), which a moving
 // average does not write.
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: error bars, high-low lines and a trend line without
+//     c:spPr: Excel strokes them black and as wide as the theme's
+//     thinnest line, 0.5 pt, under AppVersion 3.1 and 16 alike.
 func (p *chartReader) trendline(e *Element) (chart.Trendline, bool) {
 	var t chart.Trendline
 	switch childVal(e, "trendlineType") {
@@ -239,12 +246,6 @@ func (p *chartReader) trendline(e *Element) (chart.Trendline, bool) {
 	}
 	t.Name = textOf(e.Child(NSChart, "name"))
 	// Without a line of its own a trend line is black, in every version.
-	//
-	// # Corpus evidence
-	//
-	//   - probe, xlsx: error bars, high-low lines and a trend line without
-	//     c:spPr: Excel strokes them black and as wide as the theme's
-	//     thinnest line, 0.5 pt, under AppVersion 3.1 and 16 alike.
 	t.Line = p.tintedLine(1)
 	if ln := e.Child(NSChart, "spPr").Child(NSA, "ln"); ln != nil {
 		t.Line = p.seriesLine(ln, nil)
@@ -311,11 +312,7 @@ func sortSeries(ss []*chart.Series, idx []int) {
 			of[s] = idx[i]
 		}
 	}
-	for i := 1; i < len(ss); i++ {
-		for j := i; j > 0 && ss[j].Index < ss[j-1].Index; j-- {
-			ss[j], ss[j-1] = ss[j-1], ss[j]
-		}
-	}
+	slices.SortStableFunc(ss, func(a, b *chart.Series) int { return cmp.Compare(a.Index, b.Index) })
 	for _, s := range ss {
 		if v, ok := of[s]; ok {
 			s.Index = v
@@ -356,6 +353,18 @@ func (p *chartReader) bands(e *Element) []chart.Frame {
 
 // series reads one c:ser (ECMA-376 Part 1, 21.2.2.167 and its kind's
 // variants).
+//
+// # Corpus evidence
+//
+//   - probe, xlsx: ten column charts whose series of -4 to 5 states no
+//     invertIfNegative and no fill print their bar of -4 white with a
+//     black outline in Excel.
+//   - poi/pptx: slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx
+//     slide 8, openxmlsdk/xlsx: O12_templates/StatusReportforProjectSponsors_TP10204408.xltx,
+//     both saved by Office 2007: such bars print in their series'
+//     colour.
+//   - litho/pptx: chart-scatter-bubble's bubble of -8, whose series
+//     states invertIfNegative 0, prints white in PowerPoint.
 func (p *chartReader) series(e *Element, g *chart.Group, scatterLines, lineMarkers bool) *chart.Series {
 	s := &chart.Series{}
 	idx, hasIdx := Int(childVal(e, "idx"))
@@ -418,24 +427,11 @@ func (p *chartReader) series(e *Element, g *chart.Group, scatterLines, lineMarke
 		// ECMA-376 Part 1, 21.2.2.86 leaves the absent element to the
 		// application: Office inverts the negative bars, except in a file
 		// Office 2007 saved.
-		//
-		// # Corpus evidence
-		//
-		//   - probe, xlsx: ten column charts whose series of -4 to 5 states
-		//     no invertIfNegative and no fill print their bar of -4 white
-		//     with a black outline in Excel.
-		//   - poi/pptx: slideshow/aascu.org_workarea_downloadasset.aspx_id_5864.pptx
-		//     slide 8, openxmlsdk/xlsx: O12_templates/StatusReportforProjectSponsors_TP10204408.xltx,
-		//     both saved by Office 2007: such bars print in their series'
-		//     colour.
 		s.Invert = p.invertFill(e)
 	}
 	if g.Kind == chart.Bubble && g.NegativeBubbles {
 		// Office fills a bubble of negative size white whether or not the
 		// series inverts its negative points.
-		//
-		// litho/pptx: chart-scatter-bubble's bubble of -8, whose series
-		// states invertIfNegative 0, prints white in PowerPoint.
 		s.Invert = p.invertFill(e)
 	}
 	s.Smooth = boolVal(e, "smooth", g.Kind == chart.Line && !p.mso2007)
@@ -1066,9 +1062,9 @@ func markerSymbol(name string) (chart.MarkerSymbol, bool) {
 //     openxmlsdk/xlsx VendorScorecardReport_TP10194032.xltx (seven): Excel
 //     draws their automatic lines 1.5 pt wide and the markers 6 pt, half a
 //     point over the rule; litho draws those lines 2.25 pt wide.
-//   - Explicit sizes print as stated in every application: litho/docx
-//     circles of 6 and 7 at 6 and 7 pt, libreoffice/xlsx circles of 5 at
-//     5.04 pt.
+//   - litho/docx, libreoffice/xlsx: explicit sizes print as stated in
+//     every application, litho/docx circles of 6 and 7 at 6 and 7 pt,
+//     libreoffice/xlsx circles of 5 at 5.04 pt.
 func officeMarkerSize(width float64) float64 {
 	return max(2, min(72, float64(2*width)+2.5))
 }
@@ -1109,10 +1105,11 @@ func officeAutoSymbol(idx int) chart.MarkerSymbol {
 // 2.3.1 c14).
 const nsChart14 = "http://schemas.microsoft.com/office/drawing/2007/8/2/chart"
 
-// invertFill returns the fill of the negative bars of the series e, which
-// asks to invert them (ECMA-376 Part 1, 21.2.2.86 invertIfNegative): the
-// fill its c14:invertSolidFillFmt extension states (MS-ODRAWXML, 2.3.1.13),
-// else white, as Office fills them.
+// invertFill returns the fill of the negative points of the series e, the
+// bars it asks to invert (ECMA-376 Part 1, 21.2.2.86 invertIfNegative) or
+// its bubbles of negative size: the fill its c14:invertSolidFillFmt
+// extension states (MS-ODRAWXML, 2.3.1.13), else white, as Office fills
+// them.
 func (p *chartReader) invertFill(e *Element) *chart.Paint {
 	for _, ext := range e.Child(NSChart, "extLst").Kids() {
 		for _, k := range ext.Kids() {

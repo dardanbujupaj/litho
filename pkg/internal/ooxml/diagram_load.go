@@ -3,8 +3,6 @@ package ooxml
 import (
 	"context"
 	"fmt"
-
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // LoadedDiagram is a SmartArt diagram as its parts hold it: its data
@@ -25,6 +23,8 @@ type LoadedDiagram struct {
 // colour of the colour definition's node0 label, as Office and Impress
 // give them. understood are the namespaces the caller reads; fail receives
 // each part that does not parse, as a message for a warning and the error.
+// An error that ends the conversion, such as a limit's or ctx's, reaches
+// fail the same way.
 //
 // # Corpus evidence
 //
@@ -41,7 +41,7 @@ func LoadDiagram(ctx context.Context, pkg *Package, part string, data *Element, 
 		if err != nil {
 			// The diagram is drawn without the part: from its saved drawing,
 			// or with the defaults the layout engine gives what is missing.
-			fail(fmt.Sprintf("the SmartArt %s %s does not parse: %v", what, warn.Shown(rel.Target), err), err)
+			fail(fmt.Sprintf("the SmartArt %s does not parse: %v", what, err), err)
 			return nil, ""
 		}
 		return root, rel.Target
@@ -72,7 +72,7 @@ func LoadDiagram(ctx context.Context, pkg *Package, part string, data *Element, 
 
 // recolorFonts gives every font reference (20.1.4.2.10 fontRef) of the
 // saved drawing under e the colour color. The parser holds the tree to
-// [MaxDepth] levels, which bounds the walk.
+// [models.Limits.MaxConvertDepth] levels, which bounds the walk.
 func recolorFonts(e, color *Element) {
 	for _, k := range e.Kids() {
 		if k.Is(NSA, "fontRef") {

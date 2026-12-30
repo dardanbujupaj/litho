@@ -383,8 +383,9 @@ func (z *sizer) spec(s *DiagramShape) *textSize {
 	}
 	starts(cons, 0)
 	defer func() {
-		// A linear layout that sized shapes from this size bounded it by
-		// its room (engine.fontLengths).
+		// The shapes sized from this size bound it: by the room of a linear
+		// layout (engine.fontLengths), or at the size the text settled at
+		// in an earlier layout (Diagram.LayOut).
 		if c, ok := z.e.fontCaps[fontKey(t.kind, s.Name)]; ok && t.hasStart {
 			t.start = min(t.start, c)
 		}
@@ -833,7 +834,7 @@ func firstRunSize(s *DiagramShape) float64 {
 				return 0
 			}
 			n, ok := Int(strings.TrimSpace(v))
-			if !ok || n < 100 || n > maxDiagramFontSize*100 {
+			if !ok || n < minDiagramFontSize*100 || n > maxDiagramFontSize*100 {
 				return 0
 			}
 			return float64(n) / 100

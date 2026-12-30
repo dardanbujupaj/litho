@@ -47,7 +47,9 @@ var vmlProperties = map[string]bool{
 }
 
 // ParseVMLStyle parses a VML style attribute ("position:absolute;
-// width:12pt", Part 4, 14.1.2.19).
+// width:12pt", Part 4, 14.1.2.19). Once the style holds
+// [maxVMLDeclarations] names, it takes a new one only from
+// [vmlProperties].
 func ParseVMLStyle(s string) VMLStyle {
 	st := VMLStyle{}
 	for decl := range strings.SplitSeq(s, ";") {
@@ -64,10 +66,11 @@ func ParseVMLStyle(s string) VMLStyle {
 	return st
 }
 
-// Length returns the property name as a length in points and whether it
-// is set: a CSS length with its unit, or a number in units of unit points
-// each, the shape's coordinate units inside a group and pixels at the top
-// level (Part 4, 14.1.2.19).
+// Length returns the property name as a length in points: a CSS length
+// with its unit, or a number in units of unit points each, the shape's
+// coordinate units inside a group and pixels at the top level (Part 4,
+// 14.1.2.19). It reports false for a property that is absent or does not
+// parse.
 func (s VMLStyle) Length(name string, unit float64) (float64, bool) {
 	v, ok := s[name]
 	if !ok {
@@ -145,7 +148,9 @@ func VMLFraction(s string) (float64, bool) {
 }
 
 // VMLPair parses a pair of numbers ("21600,21600", Part 4, 14.1.2.19
-// coordsize and coordorigin), each defaulting to def when absent.
+// coordsize and coordorigin). Each number is def when it is absent or does
+// not read as a number, and is otherwise clamped to [maxLength] either side
+// of zero.
 func VMLPair(s string, def float64) (float64, float64) {
 	a, b, _ := strings.Cut(s, ",")
 	x, y := def, def

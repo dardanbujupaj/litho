@@ -17,7 +17,8 @@ import (
 )
 
 // ShapeStyle is the fill and outline of a DrawingML shape (ECMA-376 Part
-// 1, 20.1.2.2.35 spPr): nil Fill (and nil Gradient) or Line for none.
+// 1, 20.1.2.2.35 spPr): nil Fill, Gradient and Blip for no fill, nil Line
+// for no outline.
 type ShapeStyle struct {
 	Fill *css.Color
 	// Gradient, when set, fills instead of Fill (20.1.8.33 gradFill).
@@ -79,7 +80,9 @@ type BlipFill struct {
 	// Picture is the picture the caller resolved Embed to, nil until it
 	// does.
 	Picture *typeset.ImageSource
-	// Draw draws a vector picture Embed resolved to, Picture nil.
+	// Draw draws a vector picture Embed resolved to, Picture nil. It draws
+	// under the ctx [ShapeStyle.SetPicture] took, so the fill does not
+	// outlive the call that ctx came with.
 	Draw func(r typeset.Rect) []typeset.Fragment
 	// Width and Height are the picture's natural size in points.
 	Width, Height float64
@@ -201,7 +204,7 @@ func OfficeLineWidth(w float64) float64 {
 }
 
 // ParseShapeStyle reads a shape's properties spPr and its style reference
-// (wps:style or p:style): the theme colour fillRef names when spPr sets no
+// (wps:style or p:style): the theme fill fillRef names when spPr sets no
 // fill, and each line property spPr's a:ln leaves unset from the theme
 // line lnRef names, colours resolved in theme.
 func ParseShapeStyle(spPr, style *Element, theme *Theme) ShapeStyle {
@@ -405,7 +408,8 @@ func parseLineStyle(s *ShapeStyle, lns []*Element) {
 					continue
 				}
 				// 20.1.10.44 ST_PositivePercentage: thousandths of a percent
-				// of the line width, an int, which a value past saturates.
+				// of the line width, an int, which a value past saturates. Text
+				// that is no integer reads as 0, so both errors are dropped.
 				dv, _ := intconv.Atoi32(attrOr(ds, "d"))
 				sv, _ := intconv.Atoi32(attrOr(ds, "sp"))
 				s.CustDash = append(s.CustDash, max(float64(dv), 0)/100000, max(float64(sv), 0)/100000)
@@ -491,7 +495,8 @@ const maxGradientStops = 256
 // (20.1.8.36 gs, pos in 1/1000 of a percent), blended as Office blends
 // them ([Ramp]), a linear one's angle
 // (20.1.8.41 lin ang, 60,000ths of a degree), or a path one (20.1.8.46
-// path) drawn as radial. nil without a stop.
+// path) drawn as radial, or along rectangles for a path rect. nil without
+// a stop.
 func parseGradient(g *Element, theme *Theme) *Gradient {
 	out := parseGradientStops(g, theme)
 	if out != nil {
@@ -510,8 +515,8 @@ func parseGradientIn(g *Element, scheme SchemeResolver) *Gradient {
 	return out
 }
 
-// parseGradientStops reads a gradient fill as [parseGradient] does, its
-// stops as the document gives them.
+// parseGradientStops reads a gradient fill as [parseGradient] does,
+// without blending its stops ([Ramp]).
 func parseGradientStops(g *Element, theme *Theme) *Gradient {
 	return gradientStops(g, func(gs *Element) (css.Color, bool) { return SchemeColor(gs, theme) })
 }
@@ -561,10 +566,17 @@ func gradientStops(g *Element, color func(*Element) (css.Color, bool)) *Gradient
 }
 
 // maxFillRectInset bounds how far past a shape's box, in shares of its
-// size, a picture's fill rectangle reaches. Anti-DoS guard, not
-// spec-mandated (20.1.8.30 sets no bound): ten times the box keeps the
-// picture within reach of a renderer, and Office writes a few tenths.
+// size, a picture's fill rectangle or its crop ([ParsePicture]) reaches.
+// Anti-DoS guard, not spec-mandated (20.1.8.30 sets no bound): ten times the
+// box keeps the picture within reach of a renderer, and Office writes a few
+// tenths.
 const maxFillRectInset = 10
+
+// maxFillRectShare is the largest inset [parseBlipFill] keeps from a side of
+// a shape's box, and [ParsePicture] crops from a side of a picture, in
+// shares of the size: under 1, so that one side alone leaves some of it.
+// Not spec-mandated.
+const maxFillRectShare = 0.99
 
 // parseBlipFill reads a shape's picture fill (20.1.8.14 blipFill): its
 // blip's embed, and its tile (20.1.8.58: sx, sy in thousandths of a
@@ -580,7 +592,7 @@ func parseBlipFill(bf *Element) *BlipFill {
 	if fr := bf.Child(NSA, "stretch").Child(NSA, "fillRect"); fr != nil {
 		for i, name := range [4]string{"l", "t", "r", "b"} {
 			if v, ok := Int(attrOr(fr, name)); ok {
-				b.FillRect[i] = max(-maxFillRectInset, min(0.99, float64(v)/100000))
+				b.FillRect[i] = max(-maxFillRectInset, min(maxFillRectShare, float64(v)/100000))
 			}
 		}
 	}
@@ -672,10 +684,10 @@ func (s ShapeStyle) dash() ([]float64, typeset.LineCap) {
 
 // OfficeDash returns the dash array dash of a line width wide as Word,
 // Excel and PowerPoint stroke it under the cap c, and the cap they stroke
-// it with: a round cap
-// shortens each dash by one width and lengthens each gap by as much, so
-// that the caps end where the dash and the gap meet; a square cap strokes
-// the lengths as they are with butt caps. A solid line keeps its cap.
+// it with: a round cap shortens each dash by one width and lengthens each
+// gap by as much, so that the caps end where the dash and the gap meet; a
+// square cap strokes the lengths as they are with butt caps. A solid line
+// keeps its cap. It changes dash in place and returns it.
 //
 // # Corpus evidence
 //

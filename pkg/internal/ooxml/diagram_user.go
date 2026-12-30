@@ -39,17 +39,17 @@ func (e *engine) userVars(cons []DiagramConstraint) map[string]int64 {
 }
 
 // desRefs resolves the constraints a layout node sets for its
-// descendants against each other and the shapes laid out so far. It finds
-// the constraint a type refers to and the shape a name refers to once a
-// resolution, so the constraints of one node cost their count and the
-// shapes of the drawing, not their product. It lives for one resolution,
-// during which the shapes laid out do not change.
+// descendants against each other and the shapes laid out so far. It indexes
+// the constraints by type once a resolution, and walks the drawing once
+// for each name referred to, not once for each reference. It lives for one
+// resolution, during which the shapes laid out do not change.
 type desRefs struct {
 	e    *engine
 	cons []DiagramConstraint
 	// last maps a type to the index of the last constraint for the
-	// descendants that sets it as a length; shapes a name to the first
-	// drawn shape of it, nil for none. Both are filled on first use.
+	// descendants that has it, lte and gte bounds aside; shapes a name to
+	// the first drawn shape of it, nil for none. Both are filled on first
+	// use.
 	last   map[string]int
 	shapes map[string]*DiagramShape
 }

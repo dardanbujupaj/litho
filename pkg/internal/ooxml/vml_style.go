@@ -254,7 +254,7 @@ func (in VMLInherit) attr(name string) string {
 	return attrOr(in.holder(name), name)
 }
 
-// child returns the VML child local of the shape, else of its type.
+// Child returns the VML child local of the shape, else of its type.
 func (in VMLInherit) Child(local string) *Element {
 	if c := in.Shape.Child(NSV, local); c != nil {
 		return c

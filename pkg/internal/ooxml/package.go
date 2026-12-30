@@ -53,8 +53,8 @@ const (
 	transitionalRelPrefix = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 )
 
-// Package is an opened OPC package (ECMA-376 Part 2). See the package
-// documentation for its caps and concurrency contract.
+// Package is an opened OPC package (ECMA-376 Part 2). It is not safe for
+// concurrent use. See the package documentation for its caps.
 type Package struct {
 	// entries maps a part name, lower-cased without its leading slash
 	// (part names compare case-insensitively, ECMA-376 Part 2, 9.1.1.1.2),
@@ -118,7 +118,9 @@ func Open(ctx context.Context, data []byte) (*Package, error) {
 // file is read whole and decrypted with password first (MS-OFFCRYPTO,
 // 2.3.4.4), failing as offcrypto.OpenOOXML fails. maxParsed caps the
 // compressed bytes of the parts a conversion parses
-// (office.CheckParsedBytes), zero for no cap.
+// (office.CheckParsedBytes) and the size of a source that is no zip
+// archive (office.CheckWholeSource), zero for no cap; past it, it fails
+// with limits.ErrInputTooLarge.
 func OpenSource(ctx context.Context, src *office.Source, password string, maxParsed int64) (*Package, error) {
 	if offcrypto.IsZip(src.Head(4)) {
 		return open(ctx, src, new(int), maxParsed)
@@ -216,10 +218,10 @@ func (p *Package) entry(name string) *zip.File {
 func (p *Package) Has(name string) bool { return p.entry(name) != nil || p.built.has(name) }
 
 // Read returns the bytes of the part name. It fails with [ErrNoPart] for a
-// part the package does not hold, with limits.ErrInputTooLarge past what
-// the memory budget has left ([office.ReadEntry]), and with
-// office.ErrMalformed for an entry that does not inflate, and ctx's error when
-// ctx ends first.
+// part the package does not hold or holds as a tree alone
+// ([Package.AddTree]), with limits.ErrInputTooLarge past what the memory
+// budget has left ([office.ReadEntry]), with office.ErrMalformed for an
+// entry that does not inflate, and with ctx's error when ctx ends first.
 func (p *Package) Read(ctx context.Context, name string) ([]byte, error) {
 	rc, err := p.open(ctx, name)
 	if err != nil {
@@ -334,7 +336,8 @@ func (p *Package) readContentTypes(ctx context.Context) error {
 // part sits in a _rels folder beside it), in document order; none when
 // the relationships part is missing. Internal targets are resolved
 // against source. The relationships part is parsed under ctx and its
-// memory budget, once: later calls return the cached list.
+// memory budget. Once it parses, later calls return the same list, which
+// the caller must not modify.
 func (p *Package) Relationships(ctx context.Context, source string) ([]Relationship, error) {
 	key := partKey(source)
 	if rels, ok := p.rels[key]; ok {
@@ -401,7 +404,7 @@ func ResolveTarget(source, target string) string {
 }
 
 // RelationshipByID returns the relationship of source with the id, false
-// when there is none.
+// when there is none or [Package.Relationships] fails.
 func (p *Package) RelationshipByID(ctx context.Context, source, id string) (Relationship, bool) {
 	rels, err := p.Relationships(ctx, source)
 	if err != nil {
@@ -444,7 +447,8 @@ func (p *Package) indexOf(source string, rels []Relationship) *relIndex {
 }
 
 // RelatedPart returns the target of source's first internal relationship
-// of type relType that the package holds, "" for none.
+// of type relType that the package holds, "" for none or when
+// [Package.Relationships] fails.
 func (p *Package) RelatedPart(ctx context.Context, source, relType string) string {
 	rels, err := p.Relationships(ctx, source)
 	if err != nil {
@@ -454,8 +458,9 @@ func (p *Package) RelatedPart(ctx context.Context, source, relType string) strin
 }
 
 // MainPart returns the package's main part, the target of its
-// officeDocument relationship (ECMA-376 Part 1, 11.3.10), and fails with
-// office.ErrMalformed when there is none.
+// officeDocument relationship (ECMA-376 Part 1, 11.3.10). It fails with
+// office.ErrMalformed when there is none or the package does not hold its
+// target, and as [Package.Relationships] fails.
 func (p *Package) MainPart(ctx context.Context) (string, error) {
 	rels, err := p.Relationships(ctx, "")
 	if err != nil {
@@ -472,7 +477,8 @@ func (p *Package) MainPart(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("%w: no officeDocument relationship", office.ErrMalformed)
 }
 
-// Parts returns the names of the parts, sorted.
+// Parts returns the names of the zip entries that are parts, sorted. It
+// lists none of the parts added in memory ([NewPackage]).
 func (p *Package) Parts() []string {
 	out := make([]string, 0, len(p.entries))
 	for _, f := range p.entries {

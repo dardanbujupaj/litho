@@ -97,8 +97,9 @@ func ParsePicture(e *Element) PictureRef {
 	if src := fill.Child(NSA, "srcRect"); src != nil {
 		for side, name := range map[css.Side]string{css.Top: "t", css.Right: "r", css.Bottom: "b", css.Left: "l"} {
 			if v, ok := Int(attrOr(src, name)); ok {
-				// ST_Percentage in thousandths of a percent.
-				r.Crop[side] = max(-10, min(0.99, float64(v)/100000))
+				// ST_Percentage in thousandths of a percent. A crop takes
+				// the bounds of a fill rectangle.
+				r.Crop[side] = max(-maxFillRectInset, min(maxFillRectShare, float64(v)/100000))
 			}
 		}
 	}

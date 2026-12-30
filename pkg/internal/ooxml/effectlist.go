@@ -13,10 +13,13 @@ import (
 // converters draw, and the names of the members they do not, for their
 // warnings.
 type EffectList struct {
+	// Effects holds the members to draw. Its Rules is left to the caller.
 	Effects css.OfficeEffects
-	// Undrawn names each member left out, in document order, at most once:
-	// "fill overlay" (of a fill other than a solid colour), "effect
-	// container".
+	// Undrawn names, for the warnings, each kind of member left out, in
+	// document order, at most once: "fill overlay" (of a fill other than a
+	// solid one whose colour resolves), "effect container". A shadow or a
+	// glow without a colour that resolves, and a preset shadow without its
+	// prst, are left out unnamed.
 	Undrawn []string
 }
 
@@ -86,14 +89,6 @@ func HasGroupEffects(grpSpPr *Element) bool {
 // 2.6.1.4, 2.6.1.27, 2.6.1.24), their attributes and colours those of
 // the DrawingML effects they mirror. A w14 colour's alpha is the
 // colour's transparency, the complement of a DrawingML alpha.
-//
-// # Corpus evidence
-//
-//   - litho/docx run-w14-effects: Word prints a glow and a shadow of
-//     w14:alpha 60000 at a peak opacity of 0.4 (soft mask 102 of 255).
-//   - libreoffice/docx ooxmlexport/TextEffects_Glow_Shadow_Reflection: a
-//     red shadow of w14:alpha 10000 blurred 15 points peaks at 98 of 255
-//     over 11 point glyphs, which an opacity of 0.1 cannot reach.
 func ParseTextEffects(rPr *Element, theme *Theme) EffectList {
 	var l EffectList
 	resolve := themeResolver(theme, nil)
@@ -128,9 +123,11 @@ func ParseTextEffects(rPr *Element, theme *Theme) EffectList {
 // its glyphs: w14:textFill (MS-DOCX, 2.6.1.29) unfilled, a solid colour,
 // returned as solid, or a gradient of DrawingML stops along a linear
 // angle (ECMA-376 Part 1, 20.1.8.33 gradFill, 20.1.8.41 lin), and
-// w14:textOutline (2.6.1.30), a line of its width w in its solid colour.
-// paint is nil when rPr sets neither; solid nil when the fill is not a
-// solid colour. A path gradient is read as linear, top to bottom.
+// w14:textOutline (2.6.1.30), a line of its width w in its solid colour,
+// or in that of the first stop its gradient lists. paint is nil unless the
+// glyphs are unfilled, outlined or filled with a gradient of two stops or
+// more; solid is nil unless the fill is a solid colour that resolves. A
+// path gradient is read as linear, top to bottom.
 func ParseTextPaint(rPr *Element, theme *Theme) (paint *css.OfficeTextPaint, solid *css.Color) {
 	resolve := themeResolver(theme, nil)
 	color := func(e *Element) (css.Color, bool) {
@@ -233,6 +230,14 @@ func sampleTextStops(stops []css.OfficeStop) []css.OfficeStop {
 
 // w14Color returns a w14 colour choice as the DrawingML one it mirrors,
 // its alpha turned from a transparency into an opacity.
+//
+// # Corpus evidence
+//
+//   - litho/docx run-w14-effects: Word prints a glow and a shadow of
+//     w14:alpha 60000 at a peak opacity of 0.4 (soft mask 102 of 255).
+//   - libreoffice/docx ooxmlexport/TextEffects_Glow_Shadow_Reflection: a
+//     red shadow of w14:alpha 10000 blurred 15 points peaks at 98 of 255
+//     over 11 point glyphs, which an opacity of 0.1 cannot reach.
 func w14Color(c *Element) *Element {
 	out := &Element{Space: NSA, Local: c.Local}
 	for _, a := range c.Attrs {
@@ -360,8 +365,8 @@ func (l *EffectList) read(e *Element, local string, color func(*Element) (css.Co
 }
 
 // fillOverlay reads a fill overlay e (20.1.8.29): its blend (20.1.10.11
-// ST_BlendMode, required) and its fill, of which a solid fill is drawn; a
-// fill of another kind is left undrawn.
+// ST_BlendMode, required) and its fill, of which a solid fill whose colour
+// resolves is drawn; any other is left undrawn.
 func (l *EffectList) fillOverlay(e *Element, color func(*Element) (css.Color, bool), attr func(string) (string, bool)) {
 	solid := e.Child(NSA, "solidFill")
 	if solid == nil {

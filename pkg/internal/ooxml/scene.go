@@ -22,10 +22,11 @@ type Scene3D struct {
 	BottomBevel bool
 }
 
-// maxSceneDepth bounds an extrusion's depth and a shape's distance
-// toward the viewer, in points. Anti-DoS guard, not spec-mandated:
-// ST_PositiveCoordinate reaches 2^63 EMU, and a depth past 20 inches,
-// longer than any page, draws walls off every page whatever their length.
+// maxSceneDepth bounds an extrusion's depth, a shape's distance toward the
+// viewer and a bevel's width and height, in points. Anti-DoS guard, not
+// spec-mandated: ST_PositiveCoordinate reaches [maxPathSize] EMU, and a
+// depth past 20 inches, longer than any page, draws walls off every page
+// whatever their length.
 const maxSceneDepth = 1440
 
 // ParseScene3D reads the scene3d and sp3d children of pr, a shape's or a
@@ -72,8 +73,8 @@ const defaultBevel = 6
 
 // parseBevel returns the bevel b gives (20.1.5.1 bevelB, 20.1.5.2 bevelT:
 // w and h in EMU, 6 points each by default, prst a 20.1.10.9
-// ST_BevelPresetType, circle by default), nil for none or one of no
-// width.
+// ST_BevelPresetType, circle by default), nil for none, one of no width or
+// one of a negative height.
 func parseBevel(b *Element) *shape.Bevel {
 	if b == nil {
 		return nil
@@ -178,9 +179,10 @@ func (s ShapeStyle) Lit(shade func(typeset.Color) typeset.Color) ShapeStyle {
 	return s
 }
 
-// BevelColor returns the colour a bevel of a shape of style s lights: its
-// fill colour, or the mean of its gradient's stops; false for no fill, a
-// pattern or a picture.
+// BevelColor returns the colour a bevel of a shape of style s lights: Fill,
+// which in a parsed style is a pattern's foreground or a gradient's first
+// stop, else the mean of the gradient's stops; false for no fill, a picture
+// or a colour of alpha 0.
 func (s ShapeStyle) BevelColor() (typeset.Color, bool) {
 	switch {
 	case s.Fill != nil:

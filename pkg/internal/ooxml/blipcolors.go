@@ -27,12 +27,13 @@ import (
 // circle, its saturation and lightness kept. A vector picture has its flat
 // colours changed as pixels of those colours are ([TonedVector]). color
 // resolves the colour a container element holds. It returns pic itself
-// when the blip asks for neither, or pic does not decode, or the budget
-// refuses the bitmap, which stops the conversion, or the recoloured
-// pictures of the conversion reach their pixels ([BlipMemo.TakePixels]).
-// More than blipPassChanges changes count the picture's pixels once
-// for each as many; a picture memo has recoloured under the same changes before is not recoloured again,
-// and the conversion's end leaves the rest uncoloured.
+// when the blip asks for none of them, or pic does not decode or its
+// recoloured copy does not encode, or ctx ends while it recolours, or the
+// budget refuses the bitmap, which stops the conversion, or the
+// recoloured pictures of the conversion reach their pixels
+// ([BlipMemo.TakePixels]). More than blipPassChanges changes count the
+// picture's pixels once for each as many. A picture memo has recoloured
+// under the same changes before is not recoloured again.
 //
 // # Corpus evidence
 //

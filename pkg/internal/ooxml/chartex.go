@@ -66,7 +66,8 @@ const chartExLineWidth = 18 * 72.0 / 2540
 //
 // It fails with [ErrNoPart] for a missing part and wraps the parse errors
 // of [Package.ParseXML]; a part whose root is not cx:chartSpace fails
-// with office.ErrMalformed. ctx's error stops it. theme is as for
+// with office.ErrMalformed. A chart that ctx's memory budget refuses fails
+// with [limits.Budget.Err]. ctx's error stops it. theme is as for
 // [ParseChartShapes].
 func ParseChartEx(ctx context.Context, pkg *Package, part string, theme *Theme) (*chart.Chart, error) {
 	root, release, err := pkg.ParseXMLReleasable(ctx, part, nil)
@@ -242,8 +243,9 @@ func (x *chartExReader) read(root *Element) {
 	if len(lines) > 0 {
 		c.Groups = append(c.Groups, x.paretoLines(lines, g.Series))
 	}
-	// The axes belong to the last series; a chart of several series draws
-	// them as secondary axes, whose gridlines LibreOffice does not draw.
+	// The axes belong to the last series. A chart of several series that is
+	// not drawn has them as secondary axes, whose gridlines LibreOffice
+	// does not draw.
 	grid := len(series) <= 1 || drawn
 	c.Axes = []*chart.Axis{x.axis(catAx, chart.CategoryAxis, grid), x.axis(valAx, chart.ValueAxis, grid)}
 	c.Axes[0].BetweenCategories = drawn
@@ -609,8 +611,9 @@ func (x *chartExReader) axis(e *Element, kind chart.AxisKind, grid bool) *chart.
 //
 //   - libreoffice/pptx: PowerPoint draws funnel-pp1's chart area neither
 //     filled nor framed, where its chart style fills it in bg1 and frames
-//     it, allowing the no-fill and no-line overrides; libreoffice/xlsx:
-//     Excel frames boxWhisker's chart area as its style says.
+//     it, allowing the no-fill and no-line overrides.
+//   - libreoffice/xlsx: Excel frames boxWhisker's chart area as its style
+//     says.
 func (x *chartExReader) styleFrame(name string, def chart.Frame) chart.Frame {
 	if x.style == nil {
 		return def
@@ -714,9 +717,10 @@ func (x *chartExReader) dataLabels(e *Element) chart.Labels {
 
 // kindOf returns the kind a chart of the cx:series series is drawn as
 // (MS-ODRAWXML, 2.24.4.21 ST_SeriesLayout): bars when every series is a
-// clusteredColumn, binned or not, or the paretoLine of one; a waterfall,
-// boxes and whiskers or a funnel when every series is one;
-// [chart.Unsupported] for the other kinds and their mixes.
+// clusteredColumn, binned or not, or the paretoLine of one; a treemap, a
+// sunburst, a waterfall, boxes and whiskers or a funnel when every series
+// is one; [chart.Unsupported] for the other kinds and their mixes, and for
+// no series.
 func (x *chartExReader) kindOf(series []*Element) chart.Kind {
 	if len(series) == 0 {
 		return chart.Unsupported
@@ -878,8 +882,8 @@ func (x *chartExReader) paretoLines(lines []*Element, cols []*chart.Series) *cha
 }
 
 // percentAxis reads the percentage axis of a Pareto chart, e, on the
-// right of the plot area from 0 to 1, its labels as percentages unless it
-// states a format.
+// right of the plot area: from 0 to 1 unless it states its bounds, its
+// labels as percentages unless it states a format.
 func (x *chartExReader) percentAxis(e *Element) *chart.Axis {
 	a := x.axis(e, chart.ValueAxis, false)
 	if e == nil {

@@ -153,7 +153,9 @@ func attrOr(e *Element, local string) string {
 // with [ErrNoPart] for a missing part, office.ErrMalformed for XML that
 // does not parse or declares a document type, and limits.ErrInputTooLarge
 // past office.EntryRoom, [models.Limits.MaxConvertDepth] or the memory
-// budget.
+// budget. A later parse of a part [office.PaddedPart] reports, with the same
+// understood, returns the same tree, or the same error where the part is
+// malformed.
 func (p *Package) ParseXML(ctx context.Context, name string, understood []string) (*Element, error) {
 	root, _, err := p.parseXML(ctx, name, understood)
 	return root, err
@@ -181,12 +183,12 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 	if root, hold, ok, err := p.takeTree(name); ok {
 		return root, hold, err
 	}
-	// The decoder reads the part as it inflates, one token at a time: no
-	// copy of the part is held, only the tree and one token.
 	key := partKey(name) + "\x00" + strings.Join(understood, "\x00")
 	if kept, ok := p.padded[key]; ok {
 		return kept.root, office.TreeHold{}, kept.err
 	}
+	// The decoder reads the part as it inflates, one token at a time: no
+	// copy of the part is held, only the tree and one token.
 	rc, err := p.open(ctx, name)
 	if err != nil {
 		return nil, office.TreeHold{}, err
@@ -194,7 +196,7 @@ func (p *Package) parseXML(ctx context.Context, name string, understood []string
 	defer rc.Close() //nolint:errcheck // a read-only zip entry has nothing to flush
 	root, hold, err := parse(ctx, office.NewTokenReader(rc, limits.BudgetFrom(ctx)), understood, p.elements)
 	if err != nil {
-		err = fmt.Errorf("parsing %s: %w", name, err)
+		err = fmt.Errorf("parsing %s: %w", warn.Shown(name), err)
 		if errors.Is(err, office.ErrMalformed) && office.PaddedPart(rc.n, nil) {
 			p.keep(key, nil, err)
 		}
@@ -436,7 +438,7 @@ func charsetReader(label string, input io.Reader) (io.Reader, error) {
 	case "utf-8", "utf8", "utf-16", "utf16", "utf-16le", "utf-16be":
 		return input, nil
 	}
-	return nil, fmt.Errorf("%w: the XML encoding %q is not UTF-8 or UTF-16", office.ErrMalformed, warn.Shown(label))
+	return nil, fmt.Errorf("%w: the XML encoding is not UTF-8 or UTF-16", office.ErrMalformed)
 }
 
 // requiresURIs is the attribute the parser adds to an mc:Choice: the

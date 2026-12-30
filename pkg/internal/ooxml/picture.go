@@ -58,7 +58,7 @@ func PictureFormat(data []byte) string {
 	case bytes.HasPrefix(data, []byte{0xD7, 0xCD, 0xC6, 0x9A}), bytes.HasPrefix(data, []byte{1, 0, 9, 0}), bytes.HasPrefix(data, []byte{2, 0, 9, 0}):
 		return "wmf"
 	}
-	head := bytes.TrimSpace(data[:min(len(data), 1024)])
+	head := bytes.TrimSpace(data[:min(len(data), svgSniffBytes)])
 	head = bytes.TrimPrefix(head, []byte("\xef\xbb\xbf"))
 	if bytes.HasPrefix(head, []byte("<?xml")) || bytes.HasPrefix(head, []byte("<svg")) || bytes.Contains(head, []byte("<svg")) {
 		return "svg"
@@ -77,19 +77,18 @@ func PictureFault(err error) (warn.Code, string) {
 
 // DecodePicture decodes picture data into a layout picture at its natural
 // size (96 pixels an inch for a raster picture, as Word and LibreOffice
-// size one without a resolution). JPEG pictures keep their bytes, a PNG
-// picture its compressed scanlines where [typeset.PNGImage] writes them as
-// they are, other raster pictures are encoded as they decode and keep no
-// decoded pixels,
-// an ICO file draws its largest image (see [iconPicture]), SVG, EMF
-// and WMF draw as vectors with fonts, their drawing added to the
-// conversion's collector of picture warnings (see svg.Collect) under the
-// part name name. Any other format fails with [ErrUnsupportedPicture].
+// size one without a resolution). Grey, YCbCr and CMYK JPEG pictures keep
+// their bytes, a PNG picture its compressed scanlines where
+// [typeset.PNGImage] writes them as they are, other raster pictures are
+// encoded as they decode and keep no decoded pixels, an ICO file draws its
+// largest image (see [iconPicture]), SVG, EMF and WMF draw as vectors with
+// fonts, their drawing added to the conversion's collector of picture
+// warnings (see svg.Collect) under the part name name. Any other format fails with [ErrUnsupportedPicture].
 // The decoded pixels are charged to the conversion's memory budget before
 // they are decoded, and a refused charge fails with the budget's error.
 //
-// A PNG or JPEG picture past the conversion's Limits.MaxImagePixels, or
-// whose decoded pixels would not fit Limits.MaxConvertMemoryBytes by
+// A PNG or JPEG picture past the conversion's Limits.MaxImagePixels, or one
+// to be decoded whose pixels would not fit Limits.MaxConvertMemoryBytes by
 // themselves, is read reduced ([imagefile.ReducedPicture]) at its natural
 // size, and note says so for the caller's warning; note is "" otherwise.
 // A picture past the pixel cap that cannot be read reduced fails with
@@ -102,7 +101,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	case "svg":
 		doc, err := svg.Parse(ctx, data, svg.Options{Fonts: fonts})
 		if err != nil {
-			return nil, "", fmt.Errorf("parsing the SVG picture: %w", err)
+			return nil, "", err
 		}
 		svg.Collect(ctx, doc, svg.PictureLabel(name))
 		return vectorPicture(doc), "", nil
@@ -155,7 +154,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	if format == "jpeg" && (cfg.ColorModel == color.GrayModel || cfg.ColorModel == color.YCbCrModel || cfg.ColorModel == color.CMYKModel) {
 		src, err := typeset.JPEGImage(ctx, data)
 		if err != nil {
-			return nil, "", fmt.Errorf("reading the JPEG picture: %w", err)
+			return nil, "", err
 		}
 		pic.Source = src
 		return pic, "", nil
@@ -163,7 +162,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	if format == "png" {
 		src, ok, err := typeset.PNGImage(ctx, data, nil)
 		if err != nil {
-			return nil, "", fmt.Errorf("reading the PNG picture: %w", err)
+			return nil, "", err
 		}
 		if ok {
 			pic.Source = src
@@ -172,11 +171,11 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	}
 	if !imagefile.DecodeFits(ctx, data, cfg) {
 		// A picture the budget cannot hold decoded is read reduced; one
-		// that cannot be is decoded as before, and the budget refuses it.
+		// that cannot be is decoded whole, and the budget refuses it.
 		src, note, rerr := imagefile.ReducedPicture(ctx, data, false)
 		if !errors.Is(rerr, imagefile.ErrUnreducible) {
 			if rerr != nil {
-				return nil, "", fmt.Errorf("reading the %s picture reduced: %w", format, rerr)
+				return nil, "", fmt.Errorf("reading the picture reduced: %w", rerr)
 			}
 			pic.Source = src
 			return pic, note, nil
@@ -187,7 +186,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 		if limits.Stops(err) {
 			return nil, "", err
 		}
-		return nil, "", fmt.Errorf("decoding the %s picture: %w", format, err)
+		return nil, "", fmt.Errorf("decoding the picture: %w", err)
 	}
 	src, err := imagefile.EncodeDecoded(ctx, img)
 	if err != nil {
