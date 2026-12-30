@@ -93,6 +93,31 @@ func TestConvert_LeavesOutWhatTheBookDoesNotHold(t *testing.T) {
 	}
 }
 
+// TestConvert_LeavesOutFilesOfAnotherKind leaves a spine item that is no text out
+// with a warning, whatever type the book states, and says where the links to it
+// go.
+func TestConvert_LeavesOutFilesOfAnotherKind(t *testing.T) {
+	for name, tc := range map[string]struct {
+		data string
+		want []string
+	}{
+		"pdf":             {"%PDF-1.7\n1 0 obj\n", []string{"one", "three"}},
+		"mp3":             {"ID3\x04\x00\x00\x00\x00", []string{"one", "three"}},
+		"text and zeros":  {strings.Repeat(" ", 100) + "<p>two</p>\x00\x00", []string{"one", "two", "three"}},
+		"utf-16":          {"<\x00p\x00>\x00t\x00w\x00o\x00", nil},
+		"utf-16 and mark": {"\xff\xfe<\x00p\x00>\x00t\x00w\x00o\x00", []string{"one", "two", "three"}},
+	} {
+		doc := convert(t, chapters("", "", []string{xhtml("", `<a href="c1.xhtml">one</a>`), tc.data, xhtml("", "three")}), Options{})
+		if got := pageTexts(doc); tc.want != nil && !slices.Equal(got, tc.want) {
+			t.Errorf("%s: pages = %q, want %q", name, got, tc.want)
+		}
+		out := len(tc.want) == 2
+		if warned(doc, warn.ContentUnsupported, "c1.xhtml") != out || warned(doc, warn.LinkUnresolved, "c1.xhtml") != out {
+			t.Errorf("%s: warnings = %v", name, doc.Warnings)
+		}
+	}
+}
+
 // TestConvert_FindsNamesInAnotherNormalizationForm reads a document and a
 // picture whose names the archive holds decomposed.
 func TestConvert_FindsNamesInAnotherNormalizationForm(t *testing.T) {
