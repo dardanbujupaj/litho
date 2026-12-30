@@ -282,15 +282,7 @@ func (m *Measurer) add(b *bounds, frags []Fragment, t Matrix, depth int) {
 				half = v.Stroke.Width / 2
 			}
 			for _, op := range v.Ops {
-				n := 0
-				switch op.Kind {
-				case MoveTo, LineTo:
-					n = 1
-				case CurveTo:
-					n = 3
-				case ClosePath:
-				}
-				for _, p := range op.P[:n] {
+				for _, p := range op.P[:opPoints(op.Kind)] {
 					b.box(t, p.X-half, p.Y-half, p.X+half, p.Y+half)
 				}
 			}

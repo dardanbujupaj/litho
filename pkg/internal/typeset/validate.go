@@ -379,17 +379,10 @@ func checkOps(ops []PathOp) error {
 		if i == 0 && op.Kind != MoveTo {
 			return fmt.Errorf("%w: first operator is not a MoveTo", ErrInvalidPath)
 		}
-		n := 0
-		switch op.Kind {
-		case MoveTo, LineTo:
-			n = 1
-		case CurveTo:
-			n = 3
-		case ClosePath:
-		default:
+		if op.Kind > ClosePath {
 			return fmt.Errorf("%w: operator %d has kind %d", ErrInvalidPath, i, op.Kind)
 		}
-		for _, pt := range op.P[:n] {
+		for _, pt := range op.P[:opPoints(op.Kind)] {
 			if !numeric.Finite(pt.X) || !numeric.Finite(pt.Y) {
 				return fmt.Errorf("%w: operator %d at (%v, %v)", ErrInvalidPath, i, pt.X, pt.Y)
 			}
