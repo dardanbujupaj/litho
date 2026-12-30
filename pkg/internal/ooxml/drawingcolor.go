@@ -189,11 +189,13 @@ func systemColor(name string) (css.Color, bool) {
 
 // PresetColor returns the colour of a DrawingML preset colour name
 // (ECMA-376 Part 1, 20.1.10.47 ST_PresetColorVal): the CSS named colours,
-// with the abbreviations dk, lt and med for dark, light and medium.
+// with the abbreviations dk, lt and med for dark, light and medium. Case
+// is ignored; false when the name, so read, is no CSS colour or is
+// transparent.
 func PresetColor(name string) (css.Color, bool) {
 	n := strings.ToLower(name)
 	for _, p := range [...][2]string{{"dk", "dark"}, {"lt", "light"}, {"med", "medium"}} {
-		if rest, ok := strings.CutPrefix(n, p[0]); ok {
+		if rest, ok := strings.CutPrefix(n, p[0]); ok && !strings.HasPrefix(n, p[1]) {
 			n = p[1] + rest
 			break
 		}
