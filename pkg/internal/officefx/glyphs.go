@@ -14,8 +14,9 @@ import (
 // glyphEffects returns the bitmaps of fx under the glyphs t on
 // PowerPoint's rules, in paint order: the reflection, the shadow, the
 // glow, each drawn from what the glyphs paint ([effect.Paint]) by the
-// rules of a shape's ([PowerPoint]), its scales and skews about the point
-// of the glyphs' ink that its alignment names. A shadow without a blur is
+// rules of a shape's ([PowerPoint]), the shadow mapped about the glyphs'
+// ink ([glyphMatrix]) and the reflection about the run's box
+// ([glyphReflection]). A shadow without a blur is
 // a copy of the glyphs in its colour: outlines, the glyphs' paths in the
 // page's coordinates, paint it, or the glyphs' text when nil. It returns
 // the errors of [Under].
@@ -158,7 +159,7 @@ func take(box typeset.Rect, sigma, morph float64, pixels *effect.Page) (Grid, No
 	return g, Notes{Reduced: reduced || coarse}, true
 }
 
-// glyphMatrix returns the map of a run's shadow or reflection whose ink
+// glyphMatrix returns the map of a run's shadow whose ink
 // is b: skewed by kx and ky about the ink's centre, scaled by sx and sy
 // about the point of the ink align names, then moved dist along dir. A
 // shape's skews about the point its alignment names ([Rules.ShadowMatrix]).

@@ -19,10 +19,9 @@ const wordScaleSize = 72
 // a run of text by: see [wordScale].
 const wordScalePower = 0.69
 
-// maxFontSize caps the font size the effects of a run of Word's text are
-// scaled by, in points. Anti-DoS guard, not spec-mandated: Word sets no
-// font size past 1638 points, and a larger value scales the effects past
-// [MaxRadius] anyway.
+// maxFontSize caps the font size the effects of a run of text are scaled
+// by, in points, Word's and PowerPoint's alike. Anti-DoS guard, not
+// spec-mandated: Word sets no font size past 1638 points.
 const maxFontSize = 1638
 
 // wordScale returns the factor Word scales the lengths of a run's w14
@@ -207,8 +206,10 @@ func reflectionShift(rf *css.OfficeReflection, size, per float64) float64 {
 	return max(float64(s*float64(radius(rf.Dist)*min(size, maxFontSize)))/per, 0)
 }
 
-// wordEffects returns the effects of a run of Word's text of the given
-// font size, their lengths scaled as Word draws them ([wordScale]).
+// wordEffects returns the glow, outer shadow and reflection of a run of
+// Word's text of the given font size, the glow's radius, the shadow's
+// distance and blur and the reflection's blur scaled as Word draws them
+// ([wordScale]).
 func wordEffects(fx *css.OfficeEffects, size float64) (glow *css.OfficeGlow, shadow *css.OfficeShadow, refl *css.OfficeReflection) {
 	k := wordScale(size)
 	if g := fx.Glow; g != nil {

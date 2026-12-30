@@ -25,9 +25,9 @@ type presetShadow struct {
 }
 
 // presetLean is the skew, in degrees, of the perspective presets
-// (shdw3, shdw4, shdw7, shdw8, shdw11, shdw12, shdw15, shdw16): before
-// their half-height scale, it leans the copy's far edge 60 degrees from
-// the vertical; its tangent is the square root of 3 over 2.
+// (shdw3, shdw4, shdw7, shdw8, shdw11, shdw12, shdw15, shdw16): applied
+// before their half-height scale, it leans the scaled copy's far edge 60
+// degrees from the vertical; its tangent is the square root of 3 over 2.
 const presetLean = 40.893394649130904
 
 // presetLighten is what the far copy of a preset shadow adds to each
@@ -210,7 +210,8 @@ func PresetMaps(src *Source, p *css.OfficePreset) []typeset.Matrix {
 // shadow's: fills, strokes and text in c, pictures as their rectangles
 // filled with c, groups at their own opacity. keepAlpha keeps the alpha
 // of each fill, stroke and text it copies in place of c's. A copy of a
-// text keeps no structure parent.
+// text keeps no structure parent. The copies share their path operations
+// and glyphs with frags.
 func Recolor(frags []typeset.Fragment, c typeset.Color, keepAlpha bool) []typeset.Fragment {
 	paint := func(own typeset.Color) typeset.Color {
 		if keepAlpha {

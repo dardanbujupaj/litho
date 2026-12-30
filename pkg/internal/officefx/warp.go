@@ -56,11 +56,13 @@ const (
 	// spec-mandated: a glyph has a few dozen segments.
 	MaxWarpOps = 1 << 19
 	// maxWarpPieces caps the pieces one segment of an outline is cut into
-	// before it is mapped into an envelope.
+	// before it is mapped into an envelope. Anti-DoS guard, not
+	// spec-mandated: a segment spanning up to a quarter of the envelope's
+	// width stays under it, and a wider one takes longer pieces.
 	maxWarpPieces = 16
-	// warpStep is the share of an envelope's width one piece of an
-	// outline spans at most: past it the segment is cut, so that a line
-	// bends with the envelope.
+	// warpStep is the share of an envelope's width a segment of an outline
+	// takes one piece for, up to maxWarpPieces, so that a line bends with
+	// the envelope.
 	warpStep = 1.0 / 64
 )
 
@@ -88,12 +90,14 @@ const pathOffset = 0.154
 // in their run's colour, artifacts, over the text kept invisible where it
 // lay, so it is still copied, searched and tagged. In a lane of one path
 // each glyph is turned upright on the path at its advance's middle and
-// stays text; the lines after the first follow it at their distance.
+// stays text; the other lines follow at their distances
+// ([Warp.LinesOutside]).
 // The paths of the text (decorations, outlines, gradient fills) are
 // mapped with the glyphs they cover; effect bitmaps are left out.
 //
 // A text whose transform turns or flips it, or past the bounds, is
-// returned mapped by m and unwarped.
+// returned mapped by m and unwarped, as is one with no glyphs, or with a
+// nil w or one without lanes. The error is ctx's.
 //
 // # Corpus evidence
 //
@@ -314,8 +318,8 @@ type pathGlyph struct {
 // upright at its advance's middle, which lies at its place along the
 // line times k from where the line starts on the path, the line's start,
 // middle or end on the path's as it lies in the block; the baseline of
-// the line on the path pathOffset ems below it, the others their distance
-// below it ([Warp.LinesOutside]).
+// the line on the path pathOffset ems below it, the others at their
+// distance from it ([Warp.LinesOutside]).
 func (wp *warper) placeOnPath(i int) {
 	lt := &wp.lanes[i]
 	curve := &lt.lane.Top
@@ -528,8 +532,9 @@ func (wp *warper) path(p *typeset.Path, m typeset.Matrix) *typeset.Path {
 	return &q
 }
 
-// lineAt returns the line whose baseline lies nearest below or at y, the
-// line of a mark that sits over or under its text.
+// lineAt returns the line of a mark at y, over or under its text: the one
+// with the nearest baseline, the distance to a baseline above y counted
+// twice.
 func (wp *warper) lineAt(y float64) int {
 	best, bestD := 0, math.Inf(1)
 	for _, r := range wp.runs {
@@ -588,8 +593,9 @@ func (wp *warper) baselineOf(line int) float64 {
 }
 
 // mapEnvelope returns ops, mapped by m, moved into the lane's envelope:
-// each segment cut into pieces of at most warpStep of the ink box's width
-// and drawn as cubic Béziers whose ends and control points are moved.
+// each segment cut into one piece for each warpStep of the ink box's width
+// it spans, at most maxWarpPieces, and drawn as cubic Béziers whose ends
+// and control points are moved. Nil past [MaxWarpOps].
 func (wp *warper) mapEnvelope(ops []typeset.PathOp, m typeset.Matrix, lt *laneText) []typeset.PathOp {
 	box := lt.box
 	toUV := func(p typeset.Point) (float64, float64) {
