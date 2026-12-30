@@ -27,6 +27,10 @@ const (
 // the notation's significance gives.
 const maxDecimals = math.MaxInt32
 
+// maxFloatDecimals is what [maxDecimals] comes to where the notation states
+// no significance: past the first digit of every normal float64.
+const maxFloatDecimals = 309
+
 // decimalParts returns the shortest decimal digits that read back as v,
 // v positive and finite, and the power of ten of the last one: v is
 // digits times 10^exp.
@@ -48,6 +52,12 @@ func decimalParts(v float64) (digits []byte, exp int) {
 // rounded half up to at most 15 significant digits, an integer below 2^53
 // written whole in fixed and automatic notation.
 func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
+	return formatShifted(v, 0, f, dec, erase)
+}
+
+// formatShifted is [formatFloat] for v times 10^shift, a value a float64
+// need not hold.
+func formatShifted(v float64, shift int, f floatFormat, dec int, erase bool) string {
 	if math.IsNaN(v) {
 		return "NaN"
 	}
@@ -65,6 +75,7 @@ func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
 	pexp := 0
 	if v != 0 {
 		digits, pexp = decimalParts(v)
+		pexp += shift
 	} else {
 		digits = []byte{'0'}
 	}
@@ -100,7 +111,9 @@ func formatFloat(v float64, f floatFormat, dec int, erase bool) string {
 			f = fmtF
 		}
 	}
-	dec = max(-309, min(dec, 309))
+	if dec == maxDecimals {
+		dec = maxFloatDecimals
+	}
 	nDigits := dec + 1
 	if f == fmtF {
 		nDigits += nExp

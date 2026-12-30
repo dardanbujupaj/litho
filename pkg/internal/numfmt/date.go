@@ -21,21 +21,16 @@ const epoch1904 = 1462
 // null date: Excel fills the cell of a later date with "#".
 const excelLastDay = 2958465
 
-// maxSerialDays bounds the serial numbers a date section formats, about
-// 27,000 years either side of the null date. Anti-DoS guard, not
-// spec-mandated: Calc's dates end in the year 32767.
-const maxSerialDays = 1e7
+// maxSerialDays is the serial of December 31, 32767, the last day of Calc's
+// dates (tools Date, a year of 16 bits): a later date or time shows "###",
+// and one as far before the null date. Not a DoS guard.
+const maxSerialDays = 11274306
 
-// maxSecondDigits caps the digits of a fraction of a second shown: a
-// nanosecond. Anti-DoS guard, not spec-mandated: the serial number of a
-// date of this century holds its time of day to about a microsecond.
+// maxSecondDigits is how many digits of a fraction of a second are the
+// value's, a nanosecond; those after it show 0. Not a DoS guard: the serial
+// number of a date of this century holds its time of day to about a
+// microsecond, that of a time alone to a hundredth of a nanosecond.
 const maxSecondDigits = 9
-
-// maxElapsedDigits caps the width an elapsed time keyword ([hh], [mm],
-// [ss]) pads its count to. Anti-DoS guard, not spec-mandated: a code
-// writes two or three letters, and nine digits hold any count of hours
-// within maxSerialDays.
-const maxElapsedDigits = 9
 
 // nullDate is Calc's day 0 (ECMA-376 Part 1, 18.17.4.1, the 1900 date
 // system as Calc counts it, without the 1900 leap day).
@@ -174,10 +169,10 @@ func calendarDay(days int64, excel bool) (int, time.Month, int, time.Weekday) {
 // (ECMA-376 Part 1, 18.17.4.1). It returns false for a number that is
 // not finite or lies past the serial numbers a format writes.
 func CalendarDay(x float64, excel bool) (int, time.Month, int, time.Weekday, bool) {
-	if math.IsNaN(x) || math.Abs(x) > maxSerialDays {
+	if math.IsNaN(x) || math.Abs(x) >= maxSerialDays+1 {
 		return 0, 0, 0, 0, false
 	}
-	y, m, d, wd := calendarDay(int64(approxFloor(x)), excel) // fits int64: |x| is at most maxSerialDays, checked above
+	y, m, d, wd := calendarDay(int64(approxFloor(x)), excel) // fits int64: |x| is under maxSerialDays+1, checked above
 	return y, m, d, wd, true
 }
 
@@ -289,7 +284,7 @@ func (s *section) date(x float64, first bool) Result {
 		neg = first
 		x = -x
 	}
-	if math.Abs(x) > maxSerialDays {
+	if math.Abs(x) >= maxSerialDays+1 {
 		r.Text = "###"
 		return r
 	}
@@ -343,11 +338,7 @@ func (s *section) date(x float64, first bool) Result {
 		b.WriteByte('-')
 	}
 	pad := func(v int64, n int) {
-		str := strconv.FormatInt(v, 10)
-		for len(str) < n {
-			str = "0" + str
-		}
-		b.WriteString(str)
+		writePadded(&b, v, n)
 	}
 	elapsedHour := false
 	elapsedMinute := false
@@ -379,10 +370,11 @@ func (s *section) date(x float64, first bool) Result {
 			}
 		case tSecFrac:
 			ds := strconv.FormatFloat(sub, 'f', min(t.n, maxSecondDigits), 64)
-			if i := strings.IndexByte(ds, '.'); i >= 0 {
-				b.WriteString(s.time100Sep() + ds[i+1:])
-			} else {
-				b.WriteString(s.time100Sep() + strings.Repeat("0", min(t.n, maxSecondDigits)))
+			b.WriteString(s.time100Sep())
+			_, digits, _ := strings.Cut(ds, ".")
+			b.WriteString(digits)
+			for range t.n - len(digits) {
+				b.WriteByte('0')
 			}
 		case tDate:
 			switch t.key {
@@ -467,12 +459,12 @@ func (s *section) date(x float64, first bool) Result {
 				pad(sec, min(t.n, 2))
 			case kElapsedHour:
 				elapsedHour = true
-				pad(total/3600, min(t.n, maxElapsedDigits))
+				pad(total/3600, t.n)
 			case kElapsedMinute:
 				elapsedMinute = true
-				pad(total/60, min(t.n, maxElapsedDigits))
+				pad(total/60, t.n)
 			case kElapsedSecond:
-				pad(total, min(t.n, maxElapsedDigits))
+				pad(total, t.n)
 			}
 		case tDigit, tDot, tComma, tPercent, tExp, tSlash, tAt, tGeneral:
 		}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -603,16 +604,16 @@ func (s *section) general(x float64, first bool) Result {
 	}
 	percents := 0
 	for _, t := range s.toks {
-		if t.kind == tPercent && percents < maxPercentSigns {
-			x *= 100
+		if t.kind == tPercent {
 			percents++
 		}
 	}
+	x, shift := scaled(x, percents, 0)
 	var g string
 	if s.excel {
-		g = s.dbnumGeneral(excelNarrow(x, excelGeneralChars))
+		g = s.dbnumGeneral(raiseExponent(excelNarrow(x, excelGeneralChars), shift))
 	} else {
-		g = generalString(x)
+		g = raiseExponent(generalString(x), shift)
 	}
 	if s.loc != nil {
 		g = strings.Replace(g, ".", s.loc.decimal, 1)
@@ -623,6 +624,16 @@ func (s *section) general(x float64, first bool) Result {
 	r := s.text(g)
 	r.Numeric = true
 	return r
+}
+
+// raiseExponent returns g, a positive number in scientific notation when
+// shift is not 0, times 10^shift.
+func raiseExponent(g string, shift int) string {
+	mant, exp, ok := strings.Cut(g, "E+")
+	if shift == 0 || !ok {
+		return g
+	}
+	return mant + "E+" + strconv.Itoa(decimalInt(exp)+shift)
 }
 
 // generalString returns x in Calc's standard format at unlimited
@@ -668,7 +679,11 @@ func roundTo(x float64, dec int) float64 {
 	if math.IsInf(p, 0) || p == 0 {
 		return x
 	}
-	return math.Copysign(math.Floor(float64(math.Abs(x)*p)+0.5)/p, x)
+	y := float64(math.Abs(x) * p)
+	if math.IsInf(y, 0) {
+		return x
+	}
+	return math.Copysign(math.Floor(y+0.5)/p, x)
 }
 
 // approxEqual reports a and b equal to about 15 significant digits

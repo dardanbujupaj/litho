@@ -6,34 +6,15 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
-	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // figureSpace is what a "?" placeholder without a digit shows.
 const figureSpace = " "
 
-// maxExponentDigits caps the exponent placeholders honoured. Anti-DoS
-// guard, not spec-mandated: a double's exponent has three digits.
-const maxExponentDigits = 8
-
-// maxDecimalPlaces caps the decimal placeholders honoured. Anti-DoS
-// guard, not spec-mandated: a double carries 17 significant digits, and
-// LibreOffice writes zeros past the fifteenth.
-const maxDecimalPlaces = 64
-
-// maxPercentSigns caps the percent signs that each scale a number by 100,
-// and maxScalingCommas the commas that each divide it by 1,000.
-// Anti-DoS guard, not spec-mandated: a code writes one or two. A percent
-// sign past its cap still shows and no longer scales.
-const (
-	maxPercentSigns  = 4
-	maxScalingCommas = 8
-)
-
-// maxDenominatorDigits caps the placeholders of a fraction's denominator
-// honoured: denominators up to 9,999,999. Anti-DoS guard, not
-// spec-mandated: a code writes one to three, and a double cannot tell
-// finer fractions apart.
+// maxDenominatorDigits is how many placeholders of a fraction's denominator
+// widen the search for the closest fraction, denominators up to 9,999,999;
+// the others pad. Not a DoS guard: two fractions of such denominators lie
+// 1e-14 apart or more, and a float64 tells little finer ones apart.
 const maxDenominatorDigits = 7
 
 // maxConvergents caps the continued fraction terms [approximate] reads.
@@ -60,11 +41,10 @@ type mantissa struct {
 	intHash bool
 }
 
-// maxDecimalExponent bounds the decimal exponent of a number a format
-// writes in scientific notation: 400, past the ±324 of every finite
-// float64. Not a DoS guard: it keeps the exponent of a value the format's
-// percent scaling made infinite within an int.
-const maxDecimalExponent = 400
+// maxPowerOfTen bounds the powers of ten a scientific mantissa is divided
+// by: 10^±307 are normal float64 values. Not a DoS guard: past it the
+// decimal point moves instead ([formatShifted]).
+const maxPowerOfTen = 307
 
 // analyse returns the layout of the number section's tokens.
 //
@@ -145,43 +125,17 @@ func (s *section) fixed(x float64, first bool) Result {
 	neg := x < 0 && first
 	x = math.Abs(x)
 	m := s.analyse()
-	for range min(m.percent, maxPercentSigns) {
-		x *= 100
-	}
-	for range min(m.scale, maxScalingCommas) {
-		x /= 1000
-	}
+	x, shift := scaled(x, m.percent, m.scale)
 	if m.exp == len(s.toks) || s.excel {
 		x = significant15(x)
 	}
-	dec := min(m.decDigits, maxDecimalPlaces)
+	var str string
 	e := 0
 	if m.exp < len(s.toks) && x != 0 {
-		n := max(m.intDigits, 1)
-		step := 1
-		// A finite x has a decimal exponent within ±324. One the % scaling
-		// made infinite saturates at the bound alike on every platform,
-		// where int(+Inf) is the platform's to choose and an engineering
-		// exponent formed from it wraps.
-		e0 := numeric.ClampInt(math.Floor(detmath.Log10(x)), -maxDecimalExponent, maxDecimalExponent)
-		if m.intDigits > 1 && m.intHash {
-			// Engineering notation: the exponent is a multiple of the
-			// integer placeholders.
-			step = m.intDigits
-			e = floorDiv(e0, step) * step // fits int: |e0| <= maxDecimalExponent, step a placeholder count
-		} else {
-			e = e0 - (n - 1)
-		}
-		limit := detmath.Pow(10, float64(n))
-		if step > 1 {
-			limit = detmath.Pow(10, float64(step))
-		}
-		if roundTo(x/detmath.Pow(10, float64(e)), dec) >= limit {
-			e += step
-		}
-		x /= detmath.Pow(10, float64(e))
+		str, e = m.scientific(x, shift)
+	} else {
+		str = formatShifted(x, shift, fmtF, m.decDigits, false)
 	}
-	str := formatFloat(x, fmtF, dec, false)
 	ip, dp, _ := strings.Cut(str, ".")
 	ip = strings.TrimLeft(ip, "0")
 	if s.excel && m.exp < len(s.toks) && x == 0 {
@@ -216,17 +170,77 @@ func (s *section) fixed(x float64, first bool) Result {
 				nd++
 			}
 		}
-		es := strconv.Itoa(absInt(e))
-		for len(es) < min(nd, maxExponentDigits) {
-			es = "0" + es
-		}
-		b.WriteString(es)
+		writePadded(&b, int64(absInt(e)), nd)
 		for i := m.exp + 1; i < len(s.toks); i++ {
 			s.writeOther(&b, &r, s.toks[i])
 		}
 	}
 	r.Text = b.String()
 	return r
+}
+
+// scaled returns x, not negative, times 100 for each of percent signs and
+// over 1,000 for each of commas, as a number and the power of ten it is still
+// to be multiplied by: 0, but for a value no float64 holds.
+func scaled(x float64, percent, commas int) (float64, int) {
+	shift := 0
+	for range percent {
+		if y := x * 100; math.IsInf(y, 0) {
+			shift += 2
+		} else {
+			x = y
+		}
+	}
+	for range commas {
+		if y := x / 1000; x != 0 && (shift > 0 || y < minNormal) {
+			shift -= 3
+		} else {
+			x = y
+		}
+	}
+	return x, shift
+}
+
+// minNormal is the least float64 that holds all its digits.
+const minNormal = 0x1p-1022
+
+// scientific returns the mantissa of x times 10^shift, x positive and finite,
+// with the decimals of the layout, and its exponent: a multiple of the
+// integer placeholders where one is a "#" (engineering notation), else the
+// one that fills them.
+func (m *mantissa) scientific(x float64, shift int) (string, int) {
+	// width is the most digits before the point, step what the exponent
+	// moves by.
+	width, step := max(m.intDigits, 1), 1
+	e := int(math.Floor(detmath.Log10(x))) + shift // fits int: a finite x has a decimal exponent within ±324
+	if m.intDigits > 1 && m.intHash {
+		step = m.intDigits
+		e = floorDiv(e, step) * step // fits int: a multiple of step, at most maxCodeBytes, next to e
+	} else {
+		e -= width - 1
+	}
+	if shift == 0 && absInt(e) <= maxPowerOfTen && width <= maxPowerOfTen {
+		if roundTo(x/detmath.Pow(10, float64(e)), m.decDigits) >= detmath.Pow(10, float64(width)) {
+			e += step
+		}
+		return formatFloat(x/detmath.Pow(10, float64(e)), fmtF, m.decDigits, false), e
+	}
+	str := formatShifted(x, shift-e, fmtF, m.decDigits, false)
+	if ip, _, _ := strings.Cut(str, "."); len(ip) > width {
+		// The decimals rounded the mantissa up to one more digit.
+		e += step
+		str = formatShifted(x, shift-e, fmtF, m.decDigits, false)
+	}
+	return str, e
+}
+
+// writePadded writes v, padded with zeros to n digits.
+func writePadded(b *strings.Builder, v int64, n int) {
+	str := strconv.FormatInt(v, 10)
+	for range n - len(str) {
+		b.WriteByte('0')
+	}
+	b.WriteString(str)
 }
 
 // writeInt writes the tokens [from, to) of the section, the integer
@@ -571,11 +585,6 @@ scan:
 	return r
 }
 
-// maxTerm ends a continued fraction at a term past it: a first term that
-// large leaves the value rounded to a whole number, and a later one is
-// past every denominator [maxDenominatorDigits] allows. Not a DoS guard.
-const maxTerm = 1e12
-
 // maxExactInteger is 2^53, past which a float holds no fraction and not
 // every integer: a fraction's numerator from there is the float's digits.
 const maxExactInteger = 1 << 53
@@ -599,28 +608,32 @@ func approximate(x float64, maxDen int64, excel bool) (int64, int64) {
 	if x <= 0 {
 		return 0, 1
 	}
+	if x > 1 {
+		// The numerator stays within an int64. A float64 that large holds
+		// no finer fraction.
+		maxDen = min(maxDen, int64((1<<62)/x)) // fits int64: under 2^62, x > 1
+	}
 	p0, q0, p1, q1 := int64(0), int64(1), int64(1), int64(0)
 	v := x
 	bestP, bestQ := int64(math.Floor(x+0.5)), int64(1)
 	bestErr := math.Abs(x - float64(bestP))
 	for range maxConvergents {
 		a := math.Floor(v)
-		if a > maxTerm {
-			break
-		}
-		ai := int64(a)
-		p2, q2 := ai*p1+p0, ai*q1+q0
-		if q2 > maxDen {
-			// The largest semiconvergent within the bound.
-			k := (maxDen - q0) / q1
-			if k > 0 && !excel {
-				ps, qs := k*p1+p0, k*q1+q0
-				if math.Abs(x-float64(ps)/float64(qs)) < bestErr {
-					bestP, bestQ = ps, qs
+		if q1 > 0 {
+			// k is the largest term whose denominator keeps within the
+			// bound: a larger one leaves its semiconvergent.
+			if k := (maxDen - q0) / q1; a > float64(k) {
+				if k > 0 && !excel {
+					ps, qs := k*p1+p0, k*q1+q0
+					if math.Abs(x-float64(ps)/float64(qs)) < bestErr {
+						bestP, bestQ = ps, qs
+					}
 				}
+				break
 			}
-			break
 		}
+		ai := int64(a) // fits int64: at most x at the first term, else at most maxDen
+		p2, q2 := ai*p1+p0, ai*q1+q0
 		if e := math.Abs(x - float64(p2)/float64(q2)); e < bestErr {
 			bestP, bestQ, bestErr = p2, q2, e
 		}

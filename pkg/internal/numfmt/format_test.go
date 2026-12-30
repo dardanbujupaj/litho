@@ -1200,3 +1200,79 @@ func TestApply_FixedDenominator(t *testing.T) {
 		}
 	}
 }
+
+// TestApply_FollowsTheWholeCode shows a value by every percent sign, scaling
+// comma, decimal, exponent digit and elapsed digit of its code, past what a
+// float64 holds too.
+func TestApply_FollowsTheWholeCode(t *testing.T) {
+	t.Parallel()
+	zeros := func(n int) string { return strings.Repeat("0", n) }
+	for _, tc := range []struct {
+		code string
+		v    float64
+		want string
+	}{
+		{"0%%%%%", 1, "10000000000%%%%%"},
+		{"0" + strings.Repeat("%", 200), 12, "12" + zeros(400) + strings.Repeat("%", 200)},
+		{"0%", 1e307, "1" + zeros(309) + "%"},
+		{"0.0E+0" + strings.Repeat("%", 200), 12, "1.2E+401" + strings.Repeat("%", 200)},
+		{"0" + strings.Repeat(",", 9), 5e27, "5"},
+		{"0." + zeros(3) + strings.Repeat(",", 9), 5e24, "0.005"},
+		{"0." + zeros(320) + strings.Repeat(",", 205), 5e299, "0." + zeros(315) + "5" + zeros(4)},
+		{"0." + zeros(80), 1.5e-79, "0." + zeros(78) + "15"},
+		{"0." + zeros(80), 1.25, "1.25" + zeros(78)},
+		{"0." + zeros(330), 5e-324, "0." + zeros(323) + "5" + zeros(6)},
+		{"0E+" + zeros(12), 100, "1E+" + zeros(11) + "2"},
+		{"0.00E+00", 5e-324, "5.00E-324"},
+		{zeros(400) + "E+0", 9, "9" + zeros(399) + "E-399"},
+		{"##0.0E+0", 999.96, "1.0E+3"},
+		{"##0.0E+0" + strings.Repeat("%", 160), 9.9996, "1.0E+321" + strings.Repeat("%", 160)},
+		{"[" + strings.Repeat("h", 12) + "]:mm", 1, zeros(10) + "24:00"},
+		{"ss." + zeros(12), 1.5 / 86400, "01.5" + zeros(11)},
+		{"?/?", 1234567890123.5, "2469135780247/2"},
+	} {
+		f, err := Parse(tc.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range []*Format{f, f.Excel()} {
+			if got := e.Apply(Value{Kind: Number, Number: tc.v}).Text; got != tc.want {
+				t.Errorf("%s of %v = %q, want %q", tc.code, tc.v, got, tc.want)
+			}
+		}
+	}
+	general := "General" + strings.Repeat("%", 200)
+	for _, tc := range []struct {
+		f    func(*Format) *Format
+		want string
+	}{
+		{func(f *Format) *Format { return f }, "1.5E+400"},
+		{(*Format).Excel, "1.5E+400"},
+	} {
+		f, err := Parse(general)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tc.f(f).Apply(Value{Kind: Number, Number: 1.5}).Text; got != tc.want+strings.Repeat("%", 200) {
+			t.Errorf("General of 200 percent signs = %q, want %q and the signs", got, tc.want)
+		}
+	}
+}
+
+// TestFormat_CalcLastDay locks the end of Calc's dates, December 31, 32767.
+func TestFormat_CalcLastDay(t *testing.T) {
+	t.Parallel()
+	f, err := Parse("yyyy-mm-dd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, want := range map[float64]string{
+		1e7 + 1:    "29279-01-25",
+		11274306.5: "32767-12-31",
+		11274307:   "###",
+	} {
+		if got := f.Apply(Value{Kind: Number, Number: v}).Text; got != want {
+			t.Errorf("%v = %q, want %q", v, got, want)
+		}
+	}
+}
