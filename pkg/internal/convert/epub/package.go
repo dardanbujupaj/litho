@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -47,12 +49,12 @@ const (
 
 // bookPackage is the zip container of a book (EPUB 3.3, 4.3), read as the
 // file system the HTML converter takes its resources from. A file is found
-// by its path, else by its path in another letter case, or as it is written
-// in the archive before its percent-encoding is decoded. It is safe for
-// concurrent use.
+// by its path, else by its path in another letter case or Unicode
+// normalization form ([foldPath]), or as it is written in the archive before its
+// percent-encoding is decoded. It is safe for concurrent use.
 type bookPackage struct {
 	files map[string]*zip.File
-	// folded maps the lowercase path of each file to its path.
+	// folded maps the [foldPath] of the path of each file to its path.
 	folded map[string]string
 	// keys holds the key of each obfuscated font by path, with how many
 	// bytes it changes.
@@ -93,7 +95,7 @@ func openPackage(ctx context.Context, src *office.Source, maxParsed int64) (*boo
 			continue
 		}
 		p.files[name] = f
-		if low := strings.ToLower(name); p.folded[low] == "" {
+		if low := foldPath(name); p.folded[low] == "" {
 			p.folded[low] = name
 		}
 	}
@@ -106,6 +108,11 @@ func cleanPath(name string) string {
 	return strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, `\`, "/")), "/")
 }
 
+// foldPath returns name as two names of one file compare (EPUB 3.3, 4.2.3):
+// archives made on a Mac hold "é" as a letter and its accent, where the book
+// writes one character.
+func foldPath(name string) string { return norm.NFC.String(strings.ToLower(name)) }
+
 // find returns the path of the file name names, "" when the package holds
 // none.
 func (p *bookPackage) find(name string) string {
@@ -113,7 +120,7 @@ func (p *bookPackage) find(name string) string {
 	if p.files[name] != nil {
 		return name
 	}
-	if at := p.folded[strings.ToLower(name)]; at != "" {
+	if at := p.folded[foldPath(name)]; at != "" {
 		return at
 	}
 	if enc := (&url.URL{Path: name}).EscapedPath(); enc != name && p.files[enc] != nil {

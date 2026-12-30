@@ -6,6 +6,7 @@ import (
 	"crypto/sha1" //nolint:gosec // the key of the font obfuscation (EPUB 3.3, 4.4.2)
 	"errors"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
@@ -89,6 +90,20 @@ func TestConvert_LeavesOutWhatTheBookDoesNotHold(t *testing.T) {
 	}
 	if !warned(doc, warn.PartMalformed, "c0.xhtml") {
 		t.Errorf("warnings = %v, want one of the missing document", doc.Warnings)
+	}
+}
+
+// TestConvert_FindsNamesInAnotherNormalizationForm reads a document and a
+// picture whose names the archive holds decomposed.
+func TestConvert_FindsNamesInAnotherNormalizationForm(t *testing.T) {
+	doc := convert(t, []file{
+		{containerPath, container},
+		{"OPS/book.opf", opf("", item("caf\u00e9.xhtml"), "<spine><itemref idref=\"caf\u00e9.xhtml\"/></spine>")},
+		{"OPS/cafe\u0301.xhtml", xhtml("", "<p>one</p><img src=\"\u00c9t\u00e9.png\"/>")},
+		{"OPS/e\u0301te\u0301.png", pngOf(t, 4, 4, color.Black)},
+	}, Options{})
+	if got := pageTexts(doc); !slices.Equal(got, []string{"one"}) || len(images(doc.Pages[0])) != 1 {
+		t.Errorf("pages %q, %d pictures, warnings %v", got, len(images(doc.Pages[0])), doc.Warnings)
 	}
 }
 
