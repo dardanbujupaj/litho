@@ -384,12 +384,31 @@ func (p *pageWriter) textBounds(ctx context.Context, b *bounds, v *Text, t Matri
 		// A mirrored run reflects y about each glyph's origin.
 		gy0, gy1 = -gy1, -gy0
 	}
-	for i, g := range v.Glyphs {
-		x, y := v.Origin.X+float64(g.X*hs), v.Origin.Y+v.GlyphY(i)
+	glyph := func(i int) {
+		x, y := v.Origin.X+float64(v.Glyphs[i].X*hs), v.Origin.Y+v.GlyphY(i)
 		if v.Upright {
-			x = v.Origin.X + g.X
+			x = v.Origin.X + v.Glyphs[i].X
 		}
 		b.box(t, x+gx0-half, y+gy0-half, x+gx1+half, y+gy1+half)
 	}
+	if v.ys != nil {
+		for i := range v.Glyphs {
+			glyph(i)
+		}
+		return true, nil
+	}
+	// The boxes of glyphs on one baseline are one box moved along it: the
+	// ones farthest along each way hold the others.
+	first, last := 0, 0
+	for i, g := range v.Glyphs {
+		if g.X < v.Glyphs[first].X {
+			first = i
+		}
+		if g.X > v.Glyphs[last].X {
+			last = i
+		}
+	}
+	glyph(first)
+	glyph(last)
 	return true, nil
 }

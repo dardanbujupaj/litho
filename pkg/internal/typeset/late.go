@@ -52,7 +52,7 @@ func (p *pageWriter) late(ctx context.Context, l *Late, opacity float64) error {
 	p.forms++
 	name := fmt.Sprintf("Fm%d", p.forms)
 	p.xobjs = append(p.xobjs, xobjUse{name: name, ref: form.ref})
-	fmt.Fprintf(&p.buf, "/%s Do\n", name)
+	p.named(name, "Do")
 	return nil
 }
 

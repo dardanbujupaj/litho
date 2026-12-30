@@ -2,7 +2,6 @@ package typeset
 
 import (
 	"bytes"
-	"fmt"
 	"slices"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -94,9 +93,11 @@ type actualSpan struct {
 // standing for more than its code can map to. Glyphs that start a
 // run without text stand for no character of the model and take what
 // they draw, with no span.
-func clusterTexts(f *embed.Font, t *Text) glyphTexts {
+//
+// The texts are written over buf, in place when it has the room.
+func clusterTexts(f *embed.Font, t *Text, buf []string) glyphTexts {
 	glyphs := t.Glyphs
-	out := glyphTexts{texts: make([]string, len(glyphs))}
+	out := glyphTexts{texts: slices.Grow(buf[:0], len(glyphs))[:len(glyphs)]}
 	for start := 0; start < len(glyphs); {
 		end := start + 1
 		for end < len(glyphs) && glyphs[end].n == 0 {
@@ -267,7 +268,13 @@ func drawnText(f *embed.Font, gid uint16) string {
 func writeActualText(buf *bytes.Buffer, text string) {
 	buf.WriteString("/Span <</ActualText <FEFF")
 	for _, u := range utf16.Encode([]rune(text)) {
-		fmt.Fprintf(buf, "%04X", u)
+		buf.Write(appendHex(buf.AvailableBuffer(), u))
 	}
 	buf.WriteString(">>> BDC\n")
+}
+
+// appendHex appends the four hexadecimal digits of v to b.
+func appendHex(b []byte, v uint16) []byte {
+	const digits = "0123456789ABCDEF"
+	return append(b, digits[v>>12], digits[v>>8&15], digits[v>>4&15], digits[v&15])
 }

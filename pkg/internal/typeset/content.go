@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/writer"
@@ -131,6 +132,10 @@ type pageWriter struct {
 	markedOrder int
 	nextMCID    int
 
+	// texts is the room the texts of a run's glyphs are spread in, run after
+	// run ([clusterTexts]).
+	texts []string
+
 	steps int
 }
 
@@ -193,7 +198,7 @@ func (p *pageWriter) content(ctx context.Context, content []Fragment) error {
 	// The model's origin is the top-left corner with y down; PDF user space
 	// has it bottom-left with y up (ISO 32000-1, 8.3.2.3). One cm maps the
 	// first onto the second for the whole stream.
-	fmt.Fprintf(&p.buf, "1 0 0 -1 0 %s cm\n", num(p.height))
+	p.operator("cm", 1, 0, 0, -1, 0, p.height)
 	p.local = Matrix{A: 1, D: -1, F: round(p.height)}
 	start := p.buf.Len()
 	if err := p.fragments(ctx, content, 1); err != nil {
@@ -348,7 +353,9 @@ func (p *pageWriter) mark(parent *StructElem, order int) {
 	if _, err := writer.SerializeName(&p.buf, ast.PdfName(parent.Role)); err != nil {
 		p.w.logger.Debug("typeset: structure role not a PDF name", "role", parent.Role, "error", err)
 	}
-	fmt.Fprintf(&p.buf, " <</MCID %d>> BDC\n", mcid)
+	b := append(p.buf.AvailableBuffer(), " <</MCID "...)
+	b = strconv.AppendInt(b, int64(mcid), 10)
+	p.buf.Write(append(b, ">> BDC\n"...))
 }
 
 // endMark closes the open marked-content sequence, if any. Sequences never
@@ -387,7 +394,7 @@ func (p *pageWriter) setState(a alphaState, b BlendMode) {
 		p.gsNames[key] = name
 		p.gstates = append(p.gstates, gsUse{name: name, gsKey: key})
 	}
-	fmt.Fprintf(&p.buf, "/%s gs\n", name)
+	p.named(name, "gs")
 	*top = a
 	p.blend = b
 }
@@ -396,15 +403,27 @@ func (p *pageWriter) currentAlpha() alphaState {
 	return p.alpha[len(p.alpha)-1]
 }
 
-// operator writes the operator op after its operands, each as [num]
-// formats it, in place: a page of cells writes several for each cell.
+// operator writes the operator op after its operands.
 func (p *pageWriter) operator(op string, operands ...float64) {
-	b := p.buf.AvailableBuffer()
+	writeOperator(&p.buf, op, operands...)
+}
+
+// writeOperator writes to buf the operator op after its operands, each as
+// [num] formats it, in place: a page of cells writes several for each cell.
+func writeOperator(buf *bytes.Buffer, op string, operands ...float64) {
+	b := buf.AvailableBuffer()
 	for _, f := range operands {
 		b = append(appendNum(b, f), ' ')
 	}
 	b = append(b, op...)
-	p.buf.Write(append(b, '\n'))
+	buf.Write(append(b, '\n'))
+}
+
+// named writes the operator op after its operand, the resource named name.
+func (p *pageWriter) named(name, op string) {
+	b := append(p.buf.AvailableBuffer(), '/')
+	b = append(append(b, name...), ' ')
+	p.buf.Write(append(append(b, op...), '\n'))
 }
 
 func (p *pageWriter) color(c Color, op string) {
@@ -464,12 +483,14 @@ func (p *pageWriter) text(ctx context.Context, t *Text, opacity float64) error {
 		}
 		// A dash an earlier path set would dash the outline: it is
 		// cleared (8.4.3.6).
-		fmt.Fprintf(&p.buf, "%s w %d j %s M [] 0 d\n", num(o.Width), o.Join, num(miter))
+		b := append(appendNum(p.buf.AvailableBuffer(), o.Width), " w "...)
+		b = append(strconv.AppendInt(b, int64(o.Join), 10), " j "...)
+		p.buf.Write(append(appendNum(b, miter), " M [] 0 d\n"...))
 	case t.Stroke > 0:
 		// Synthetic bold: the outline is stroked in the fill colour with
 		// round joins, so no miter spikes at sharp corners (8.4.3.4).
 		p.color(t.Color, "RG")
-		fmt.Fprintf(&p.buf, "%s w 1 j\n", num(t.Stroke))
+		p.buf.Write(append(appendNum(p.buf.AvailableBuffer(), t.Stroke), " w 1 j\n"...))
 	}
 	p.buf.WriteString("BT\n")
 	mode := 0
@@ -518,7 +539,8 @@ func (p *pageWriter) text(ctx context.Context, t *Text, opacity float64) error {
 	curFont, curMode := "", 0
 	// upright is the name of the run's Type 0 font, asked once a run.
 	upright := ""
-	gt := clusterTexts(fe.font, t)
+	gt := clusterTexts(fe.font, t, p.texts)
+	p.texts = gt.texts
 	spans := gt.spans
 	for i, g := range t.Glyphs {
 		if err := p.step(ctx); err != nil {
@@ -558,13 +580,13 @@ func (p *pageWriter) text(ctx context.Context, t *Text, opacity float64) error {
 		if name != curFont || glyphMode != curMode {
 			tj.end()
 			if name != curFont {
-				fmt.Fprintf(&p.buf, "/%s 1 Tf\n", name)
+				p.named(name, "1 Tf")
 			}
 			if glyphMode != curMode {
-				fmt.Fprintf(&p.buf, "%d Tr\n", glyphMode)
+				p.operator("Tr", float64(glyphMode))
 			}
 			if !started && hs != 1 {
-				fmt.Fprintf(&p.buf, "%s Tz\n", num(hs*100))
+				p.operator("Tz", hs*100)
 			}
 			curFont, curMode = name, glyphMode
 		}
@@ -595,7 +617,7 @@ func (p *pageWriter) text(ctx context.Context, t *Text, opacity float64) error {
 			ox, oy := float64(x-float64(size*columnOriginY)), float64(y-float64(size*mirror*advance/2))
 			if !started || round(oy) != round(baseline) {
 				tj.end()
-				fmt.Fprintf(&p.buf, "0 %s %s 0 %s %s Tm\n", num(-size*mirror), num(-size), num(ox+p.off.X), num(oy+p.off.Y))
+				p.operator("Tm", 0, -size*mirror, -size, 0, ox+p.off.X, oy+p.off.Y)
 				started, penX, baseline = true, ox, oy
 			} else if adj := round((ox - penX) / size * 1000); adj != 0 {
 				tj.number(adj)
@@ -609,23 +631,13 @@ func (p *pageWriter) text(ctx context.Context, t *Text, opacity float64) error {
 			// its position is unscaled.
 			x = t.Origin.X + g.X
 			tj.end()
-			fmt.Fprintf(&p.buf, "0 %s %s 0 %s %s Tm\n", num(-size*mirror), num(-size), num(x+p.off.X), num(y+p.off.Y))
+			p.operator("Tm", 0, -size*mirror, -size, 0, x+p.off.X, y+p.off.Y)
 			// A colour glyph of a column leaves the pen at its own
 			// origin: the next glyph of the column sets its matrix.
 			started, penX, baseline = !column, x, y
 		} else if !started || round(y) != round(baseline) {
 			tj.end()
-			// Written in place: a text object sets a matrix for each line.
-			b := appendNum(p.buf.AvailableBuffer(), size)
-			b = append(b, " 0 "...)
-			b = appendNum(b, size*t.Skew)
-			b = append(b, ' ')
-			b = appendNum(b, -size*mirror)
-			b = append(b, ' ')
-			b = appendNum(b, x+p.off.X)
-			b = append(b, ' ')
-			b = appendNum(b, y+p.off.Y)
-			p.buf.Write(append(b, " Tm\n"...))
+			p.operator("Tm", size, 0, size*t.Skew, -size*mirror, x+p.off.X, y+p.off.Y)
 			started, penX, baseline = true, x, y
 		} else if adj := round((penX - x) / (size * hs) * 1000); adj != 0 && math.Abs(penX-x) >= minAdjust {
 			// A positive adjustment moves the next glyph left (9.4.3, the
@@ -737,12 +749,9 @@ func (t *tjWriter) code(c uint16, width int) {
 		t.buf.WriteByte('<')
 		t.inString, t.glyphs = true, 0
 	}
-	const digits = "0123456789ABCDEF"
-	b := t.buf.AvailableBuffer()
+	b := appendHex(t.buf.AvailableBuffer(), c)
 	if width == 1 && c <= 0xFF {
-		b = append(b, digits[c>>4], digits[c&15])
-	} else {
-		b = append(b, digits[c>>12], digits[c>>8&15], digits[c>>4&15], digits[c&15])
+		b = append(b[:0], b[2:]...)
 	}
 	t.buf.Write(b)
 	t.glyphs++
@@ -814,8 +823,11 @@ func (p *pageWriter) image(ctx context.Context, img *Image, opacity float64) err
 	p.mark(img.Parent, img.Order)
 	cur := p.currentAlpha()
 	p.setAlpha(alphaState{fill: opacity, stroke: cur.stroke})
-	fmt.Fprintf(&p.buf, "q %s 0 0 %s %s %s cm /%s Do Q\n",
-		num(r.Width), num(-r.Height), num(r.X+p.off.X), num(r.Y+r.Height+p.off.Y), name)
+	b := append(appendNum(append(p.buf.AvailableBuffer(), "q "...), r.Width), " 0 0 "...)
+	b = append(appendNum(b, -r.Height), ' ')
+	b = append(appendNum(b, r.X+p.off.X), ' ')
+	b = append(appendNum(b, r.Y+r.Height+p.off.Y), " cm /"...)
+	p.buf.Write(append(append(b, name...), " Do Q\n"...))
 	return nil
 }
 
@@ -859,14 +871,17 @@ func (p *pageWriter) path(ctx context.Context, pa *Path, opacity float64) error 
 		if miter == 0 {
 			miter = 10
 		}
-		fmt.Fprintf(&p.buf, "%s w %d J %d j %s M [", num(s.Width), s.Cap, s.Join, num(miter))
+		b := append(appendNum(p.buf.AvailableBuffer(), s.Width), " w "...)
+		b = append(strconv.AppendInt(b, int64(s.Cap), 10), " J "...)
+		b = append(strconv.AppendInt(b, int64(s.Join), 10), " j "...)
+		b = append(appendNum(b, miter), " M ["...)
 		for i, d := range s.Dash {
 			if i > 0 {
-				p.buf.WriteByte(' ')
+				b = append(b, ' ')
 			}
-			p.buf.WriteString(num(d))
+			b = appendNum(b, d)
 		}
-		fmt.Fprintf(&p.buf, "] %s d\n", num(s.DashPhase))
+		p.buf.Write(append(appendNum(append(b, "] "...), s.DashPhase), " d\n"...))
 	}
 	if err := p.ops(ctx, pa.Ops); err != nil {
 		return err

@@ -302,9 +302,9 @@ func (w *docWriter) type3Proc(ctx context.Context, fe *fontEntry, s *type3Set, k
 	if body.Len() == 0 {
 		// A glyph that paints nothing is described with d1 and an empty
 		// box (ISO 32000-1, 9.6.5, Table 113).
-		fmt.Fprintf(&content, "%s 0 0 0 0 0 d1\n", num(p.width))
+		writeOperator(&content, "d1", p.width, 0, 0, 0, 0, 0)
 	} else {
-		fmt.Fprintf(&content, "%s 0 d0\n", num(p.width))
+		writeOperator(&content, "d0", p.width, 0)
 		content.Write(body.Bytes())
 	}
 	stream, err := w.flateStream(ast.PdfDict{}, content.Bytes())
@@ -443,7 +443,7 @@ func (w *docWriter) layersProc(ctx context.Context, c *colorFace, s *type3Set, g
 				name := s.alpha(col.A)
 				fmt.Fprintf(body, "/%s gs ", name)
 			}
-			fmt.Fprintf(body, "%s %s %s rg\n", num(col.R), num(col.G), num(col.B))
+			writeOperator(body, "rg", col.R, col.G, col.B)
 		}
 		writeGeomPath(body, path)
 		body.WriteString("f\n")
@@ -524,13 +524,13 @@ func writeGeomPath(buf *bytes.Buffer, path geom.Path) {
 	for _, op := range path.Ops {
 		switch op {
 		case geom.MoveTo:
-			fmt.Fprintf(buf, "%s %s m\n", num(pts[0].X), num(pts[0].Y))
+			writeOperator(buf, "m", pts[0].X, pts[0].Y)
 			pts = pts[1:]
 		case geom.LineTo:
-			fmt.Fprintf(buf, "%s %s l\n", num(pts[0].X), num(pts[0].Y))
+			writeOperator(buf, "l", pts[0].X, pts[0].Y)
 			pts = pts[1:]
 		case geom.CubicTo:
-			fmt.Fprintf(buf, "%s %s %s %s %s %s c\n", num(pts[0].X), num(pts[0].Y), num(pts[1].X), num(pts[1].Y), num(pts[2].X), num(pts[2].Y))
+			writeOperator(buf, "c", pts[0].X, pts[0].Y, pts[1].X, pts[1].Y, pts[2].X, pts[2].Y)
 			pts = pts[3:]
 		case geom.Close:
 			buf.WriteString("h\n")

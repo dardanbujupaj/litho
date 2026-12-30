@@ -1,6 +1,7 @@
 package typeset
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -254,6 +255,9 @@ type docWriter struct {
 	// it keeps between streams that charged holds.
 	deflate  writer.Deflater
 	deflated int64
+	// content is the room a page's content stream is written in, page after
+	// page, up to [contentKept] bytes.
+	content []byte
 	// lateForms are the forms the pages written paint what is not known yet
 	// with ([Late]), and lateOrder the same in the order of the pages.
 	lateForms map[*Late]*lateForm
@@ -272,6 +276,11 @@ type docWriter struct {
 //     4.5 MB of live heap in the page, resource and content dictionaries
 //     of its pages at the peak, 2.3 KB a page.
 const pageCost = 2 << 10
+
+// contentKept is the largest content buffer one page leaves the next: a
+// page of text or of table cells takes less, and the buffer of a larger one is
+// let go with it.
+const contentKept = 1 << 20
 
 // linkCost is what one link of a page written costs the conversion's memory
 // budget until the file is written: its [pendingLink], then its annotation's
@@ -412,6 +421,7 @@ func (w *docWriter) settle(ctx context.Context, num int, s ast.PdfStream) (int64
 // written, and tail has passed the checks of the end.
 func (w *docWriter) finish(ctx context.Context, tail *Document, producer string, dest func(Dest) Dest) (ast.PdfDict, error) {
 	n := len(w.heights)
+	w.content = nil
 	if w.st != nil {
 		w.st.number(tail.Structure)
 	}
@@ -718,7 +728,13 @@ func (w *docWriter) page(ctx context.Context, page *Page, links []Link) error {
 	}
 	pw := newPageWriter(w, i, page)
 	pw.pageBuf = true
-	defer pw.releaseContent()
+	pw.buf = *bytes.NewBuffer(w.content[:0])
+	defer func() {
+		pw.releaseContent()
+		if pw.buf.Cap() <= contentKept {
+			w.content = pw.buf.Bytes()
+		}
+	}()
 	if err := pw.content(ctx, page.Content); err != nil {
 		return err
 	}

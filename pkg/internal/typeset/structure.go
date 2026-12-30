@@ -172,7 +172,9 @@ func (st *structState) addAnnot(page int, ref ast.PdfIndirectRef, e, to *StructE
 // reference [elemRef] stands for it with. root has passed the checks of
 // [structElems], so the walk meets a tree within the caps.
 func (st *structState) number(root *StructElem) {
-	st.refs = make(map[*StructElem]ast.PdfIndirectRef)
+	n := countElems(root)
+	st.refs = make(map[*StructElem]ast.PdfIndirectRef, n)
+	st.order, st.parents = make([]*StructElem, 0, n), make([]int, 0, n)
 	type entry struct {
 		e      *StructElem
 		parent int
@@ -190,6 +192,16 @@ func (st *structState) number(root *StructElem) {
 			stack = append(stack, entry{v, i})
 		}
 	}
+}
+
+// countElems returns the elements of the tree under e, whose depth the checks
+// of [structElems] bound.
+func countElems(e *StructElem) int {
+	n := 1
+	for _, k := range e.Kids {
+		n += countElems(k)
+	}
+	return n
 }
 
 // index returns the index of e in order, false for an element the tree
@@ -753,6 +765,9 @@ func attributes(e *StructElem, role string, v Version, widget bool) ast.PdfObjec
 			return printField(e.PrintField, v)
 		}
 	case "TH", "TD":
+		if role == "TD" && e.RowSpan <= 1 && e.ColSpan <= 1 {
+			return nil // most cells of a table
+		}
 		a := ast.PdfDict{}
 		if e.RowSpan > 1 {
 			a["RowSpan"] = ast.PdfInt(e.RowSpan)

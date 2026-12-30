@@ -43,7 +43,8 @@ func (p *pageWriter) tilingFill(ctx context.Context, pa *Path, opacity float64) 
 	a.fill = opacity
 	p.setAlpha(a)
 	p.patterns = append(p.patterns, xobjUse{name: fmt.Sprintf("P%d", len(p.patterns)+1), ref: ref})
-	fmt.Fprintf(&p.buf, "/Pattern cs /%s scn\n", p.patterns[len(p.patterns)-1].name)
+	p.buf.WriteString("/Pattern cs ")
+	p.named(p.patterns[len(p.patterns)-1].name, "scn")
 	if err := p.ops(ctx, pa.Ops); err != nil {
 		return err
 	}
