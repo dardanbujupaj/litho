@@ -75,7 +75,7 @@ func (r *reader) picture(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	nv := nvProps(el)
 	s := &slides.Shape{Kind: slides.KindPicture, Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
-	if !place(s, chain) {
+	if !r.place(s, el, chain) {
 		return nil
 	}
 	media := mediaOf(el)
@@ -233,7 +233,7 @@ func (r *reader) graphicFrame(c *shapeCtx, el *ooxml.Element) (*slides.Shape, er
 	nv := nvProps(el)
 	s := &slides.Shape{Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
-	if !place(s, chain) {
+	if !r.place(s, el, chain) {
 		return nil, nil
 	}
 	data := el.Child(ooxml.NSA, "graphic").Child(ooxml.NSA, "graphicData")

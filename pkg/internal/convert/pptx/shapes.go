@@ -189,11 +189,15 @@ func placeOf(chain []*ooxml.Element) (placement, bool) {
 	return placement{}, false
 }
 
-// place sets s's box, rotation and flips from chain, false when no shape
-// of the chain places it.
-func place(s *slides.Shape, chain []*ooxml.Element) bool {
+// place sets the box, rotation and flips of s, the shape of el, from chain,
+// false when no shape of the chain places it: a placeholder prints nothing, as
+// in PowerPoint, another shape is left out with a warning.
+func (r *reader) place(s *slides.Shape, el *ooxml.Element, chain []*ooxml.Element) bool {
 	p, ok := placeOf(chain)
 	if !ok {
+		if _, isPh := phOf(el); !isPh {
+			r.warn(warn.ContentUnsupported, warn.Omitted, "a shape or a picture without a position is left out")
+		}
 		return false
 	}
 	s.Box, s.Rotation, s.FlipH, s.FlipV = p.box, p.rot, p.flipH, p.flipV
@@ -324,9 +328,7 @@ func (r *reader) autoShape(c *shapeCtx, el *ooxml.Element) *slides.Shape {
 	}
 	s := &slides.Shape{Kind: slides.KindGeometry, Name: attr(nv, "name"), Href: r.href(c.part, nv.Child(ooxml.NSA, "hlinkClick")), Jump: r.jump(c.part, nv.Child(ooxml.NSA, "hlinkClick"))}
 	s.Alt, s.Decorative = ooxml.Describe(nv)
-	if !place(s, chain) {
-		// Impress drops a placeholder neither the slide, its layout nor
-		// its master places.
+	if !r.place(s, el, chain) {
 		return nil
 	}
 	s.Geometry = r.geometryOf(chain)
