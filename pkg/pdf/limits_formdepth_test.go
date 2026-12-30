@@ -33,13 +33,16 @@ func deepFormsPDF(forms int, annotation bool) []byte {
 	return limitsPDF(append(objs, streamObj(fmt.Sprintf(form, 5), []byte("BT /T 12 Tf 100 600 Td (DEEP) Tj ET /F Do")))...)
 }
 
-// TestLimits_TextOfAFormPastMaxFormDepth pins that every call that reads the
-// text of a page fails on a form nested past MaxFormDepth, names that limit,
-// and reads the form once it is raised to its depth. A form that draws itself
-// again, damage and no depth, is passed over.
-func TestLimits_TextOfAFormPastMaxFormDepth(t *testing.T) {
-	t.Parallel()
-	const forms = 12
+// textReading is a call that reads the text of a page.
+type textReading struct {
+	// annotation is set for a call that reads the text of annotations, and
+	// noText for one that returns something other than the text.
+	annotation, noText bool
+	read               func(ctx context.Context, r *Reader) (string, error)
+}
+
+// textReadings is every call that reads the text of a page.
+func textReadings() map[string]textReading {
 	nothing := func(_ any, err error) (string, error) { return "", err }
 	joined := func(elements []models.TextElement, err error) (string, error) {
 		var b strings.Builder
@@ -48,10 +51,7 @@ func TestLimits_TextOfAFormPastMaxFormDepth(t *testing.T) {
 		}
 		return b.String(), err
 	}
-	for name, tc := range map[string]struct {
-		annotation, noText bool
-		read               func(ctx context.Context, r *Reader) (string, error)
-	}{
+	return map[string]textReading{
 		"ExtractText": {read: func(ctx context.Context, r *Reader) (string, error) { return r.ExtractText(ctx, 1) }},
 		"ExtractText of an annotation": {annotation: true, read: func(ctx context.Context, r *Reader) (string, error) {
 			return r.ExtractText(ctx, 1, WithAnnotationText())
@@ -73,7 +73,17 @@ func TestLimits_TextOfAFormPastMaxFormDepth(t *testing.T) {
 		"GenerateBookmarks": {noText: true, read: func(ctx context.Context, r *Reader) (string, error) {
 			return nothing(r.GenerateBookmarks(ctx, BookmarkGenerationOptions{}))
 		}},
-	} {
+	}
+}
+
+// TestLimits_TextOfAFormPastMaxFormDepth pins that every call that reads the
+// text of a page fails on a form nested past MaxFormDepth, names that limit,
+// and reads the form once it is raised to its depth. A form that draws itself
+// again, damage and no depth, is passed over.
+func TestLimits_TextOfAFormPastMaxFormDepth(t *testing.T) {
+	t.Parallel()
+	const forms = 12
+	for name, tc := range textReadings() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			data := deepFormsPDF(forms, tc.annotation)

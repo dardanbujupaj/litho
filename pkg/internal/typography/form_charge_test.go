@@ -1,0 +1,153 @@
+package typography
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/core/ast"
+	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
+)
+
+// nestForm is a form of [nestPDF]: its content, and its /XObject resources, or
+// none when it has no /Resources.
+type nestForm struct{ content, xobjects string }
+
+const (
+	nestFont = "/Font << /F1 4 0 R >>"
+	// nestFirst is the object number of the first form of [nestPDF].
+	nestFirst = 6
+)
+
+// nestPDF is a page of content that draws forms, the first of them /F.
+func nestPDF(page string, forms ...nestForm) []byte {
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /XObject << /F %d 0 R >> %s >> >>", nestFirst, nestFont),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(page), page),
+	}
+	for _, f := range forms {
+		resources := ""
+		if f.xobjects != "none" {
+			resources = fmt.Sprintf("/Resources << /XObject << %s >> %s >>", f.xobjects, nestFont)
+		}
+		objs = append(objs, fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 600 700] %s /Length %d >>\nstream\n%s\nendstream", resources, len(f.content), f.content))
+	}
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	offsets := make([]int, len(objs))
+	for i, o := range objs {
+		offsets[i] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	start := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&b, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF", len(objs)+1, start)
+	return b.Bytes()
+}
+
+// nestOf is levels forms that each draw the next ten times, the last one leaf.
+func nestOf(levels int, leaf string) []nestForm {
+	forms := make([]nestForm, levels)
+	for i := range forms {
+		forms[i] = nestForm{strings.Repeat("/F Do ", 10), fmt.Sprintf("/F %d 0 R", nestFirst+1+i)}
+	}
+	forms[levels-1] = nestForm{content: leaf}
+	return forms
+}
+
+// runNest extracts the text of the page of data with the machine set up by with,
+// and returns the machine as the walk left it.
+func runNest(ctx context.Context, t *testing.T, data []byte, l models.Limits, with func(m *graphics.Machine)) (string, *graphics.Machine, error) {
+	t.Helper()
+	doc, err := document.NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil, document.WithLimits(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := document.ResolveCatalog(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages, err := document.ResolvePages(t.Context(), doc, catalog)
+	if err != nil || len(pages) != 1 {
+		t.Fatalf("%d pages, %v", len(pages), err)
+	}
+	ops, err := content.ParsePageContent(t.Context(), doc, pages[0].Dict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := graphics.NewMachine([4]float64{0, 0, 612, 792})
+	if with != nil {
+		with(machine)
+	}
+	elements, err := ExtractElements(ctx, doc, machine, pages[0], ops)
+	var b strings.Builder
+	for _, el := range elements {
+		b.WriteString(el.Text)
+	}
+	return b.String(), machine, err
+}
+
+// TestRepeatedFormsArePageContent pins that the forms a page draws are counted
+// at each drawing and refused past the content a page may hold, and that a
+// done context ends the walk before that.
+func TestRepeatedFormsArePageContent(t *testing.T) {
+	t.Parallel()
+	const bound = 100_000
+	l := models.Limits{MaxStreamBytes: 4 * bound}
+	leaf := "BT /F1 12 Tf (Z) Tj ET"
+	text, machine, err := runNest(t.Context(), t, nestPDF("/F Do", nestOf(4, leaf)...), l, nil)
+	// Three levels of ten draws of six bytes each, over a thousand leaves, each
+	// stream read with an end of line after it.
+	want := int64(111*(61+len(drawnInPlace)) + 1000*(len(leaf)+1+len(drawnInPlace)))
+	if err != nil || strings.Count(text, "Z") != 1000 || machine.FormContent != want {
+		t.Errorf("4 levels: %d glyphs, %v, %d bytes, want 1000 and %d bytes", len(text), err, machine.FormContent, want)
+	}
+	text, machine, err = runNest(t.Context(), t, nestPDF("/F Do", nestOf(9, leaf)...), l, nil)
+	if !errors.Is(err, limits.ErrPageContentTooLarge) || limits.Field(err) != "MaxStreamBytes" || text != "" {
+		t.Errorf("9 levels: %d glyphs, %v, want none and an error naming MaxStreamBytes", len(text), err)
+	}
+	if machine.FormContent > bound+int64(61+len(drawnInPlace)) {
+		t.Errorf("9 levels: %d bytes of forms run past a bound of %d", machine.FormContent, bound)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := runNest(ctx, t, nestPDF("/F Do", nestOf(9, leaf)...), l, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("under a done context: %v, want context.Canceled", err)
+	}
+}
+
+// TestExtractFormTextOfRepeatedForms pins that the text of a form past the
+// content a page may hold is an error, not the empty text of a form that shows
+// none.
+func TestExtractFormTextOfRepeatedForms(t *testing.T) {
+	t.Parallel()
+	data := nestPDF("", nestOf(5, "BT /F1 12 Tf (Z) Tj ET")...)
+	for budget, past := range map[int64]bool{400_000: true, 40_000_000: false} {
+		doc, err := document.NewDocument(t.Context(), bytes.NewReader(data), int64(len(data)), nil, document.WithLimits(models.Limits{MaxStreamBytes: budget}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		form, err := document.ResolveStream(t.Context(), doc, ast.PdfIndirectRef{ObjectNum: nestFirst})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := ExtractFormText(t.Context(), doc, form, nil)
+		if past != errors.Is(err, limits.ErrPageContentTooLarge) || past != (text == "") {
+			t.Errorf("a budget of %d: %d glyphs, %v, want an error %t", budget, len(text), err, past)
+		}
+	}
+}

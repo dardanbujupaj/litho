@@ -73,7 +73,9 @@ func AutoTag(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Docu
 
 // AutoTagReadable is [AutoTag] for a caller that says on its own what a
 // document holds past its limits: it passes over the forms nested past
-// [models.Limits.MaxFormDepth].
+// [models.Limits.MaxFormDepth], and keeps the content order of a page whose
+// forms hold more content than extraction reads
+// ([limits.ErrFormContentTooLarge]).
 func AutoTagReadable(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) (Result, error) {
 	return autoTag(ctx, alloc, doc, maxElements, false)
 }
@@ -164,6 +166,10 @@ type Layout struct {
 	// such a page with no furniture cut, as the first pass read it, and so
 	// finds nothing on it either.
 	empty []bool
+	// refuses has a page fail whose forms hold more content than extraction
+	// reads, instead of keeping its content order, and refused holds the error.
+	refuses bool
+	refused error
 }
 
 // markedContentPage returns the first page, 1-based, whose content already
@@ -206,9 +212,10 @@ func markedContentPage(ctx context.Context, alloc *writer.ObjAllocator, doc *doc
 
 // firstPass reads every page once, in order, and finds the document's page
 // furniture ([furnitureScan]). With a formReader it fails on a page that
-// draws a form nested past the form budget ([pageReading.checkFormDepth]).
+// draws a form nested past the form budget ([pageReading.checkFormDepth]), and so
+// does the second pass on one whose glyphs a limit keeps from being placed.
 func firstPass(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, pages []*document.Page, forms *formReader) (*Layout, error) {
-	pass := &Layout{alloc: alloc, doc: doc, pages: pages, empty: make([]bool, len(pages))}
+	pass := &Layout{alloc: alloc, doc: doc, pages: pages, empty: make([]bool, len(pages)), refuses: forms != nil}
 	scan := newFurnitureScan()
 	for pi, pg := range pages {
 		if err := ctx.Err(); err != nil {
@@ -441,6 +448,9 @@ func (p *Layout) classify(ctx context.Context, m *marker, limit int) (*Element, 
 			return nil, nil, err
 		}
 		kids, reading, readErr := p.page(ctx, pi)
+		if p.refused != nil {
+			return nil, nil, fmt.Errorf("page %d: %w", pi+1, p.refused)
+		}
 		root.Kids = append(root.Kids, kids...)
 		if m == nil {
 			continue
@@ -500,7 +510,12 @@ func (p *Layout) classifyPage(ctx context.Context, reading *pageReading, pi int)
 	blocks, artifacts := splitFurniture(blocks, pi, furniture.kinds)
 	geo := &pageGeometry{alloc: p.alloc, doc: p.doc, page: page, reading: reading, blocks: blocks}
 	tables, rest := carveTables(ctx, geo, pi)
-	if kids, ok := classifyInReadingOrder(ctx, geo, pi, rest, images, tables); ok {
+	kids, ok := classifyInReadingOrder(ctx, geo, pi, rest, images, tables)
+	if p.refuses && geo.refused != nil {
+		p.refused = geo.refused
+		return nil
+	}
+	if ok {
 		return append(kids, artifacts...)
 	}
 	elems := mergeByOffset(classifyBlocks(rest, headingBody(geo.blocks, rest), pi, reading.data, nil), figureElements(images, pi))
@@ -1501,8 +1516,9 @@ func (r *pageReading) parse(ctx context.Context) ([]content.Operation, []content
 }
 
 // checkFormDepth returns the refusal of text extraction for a page that draws a
-// form nested past [models.Limits.MaxFormDepth], and nil for any other page, one
-// whose content does not parse included. Extraction follows the forms the page
+// form nested past [models.Limits.MaxFormDepth], or whose forms hold more content
+// than it reads before it meets one ([limits.ErrFormContentTooLarge]), and nil
+// for any other page, one whose content does not parse included. Extraction follows the forms the page
 // paints and nothing else here: it is given no other operation of the page.
 func (r *pageReading) checkFormDepth(ctx context.Context, forms *formReader, page *document.Page) error {
 	if !forms.mayNestPast(ctx, page, forms.doc.Limits().MaxFormDepth) {
@@ -1521,7 +1537,7 @@ func (r *pageReading) checkFormDepth(ctx context.Context, forms *formReader, pag
 	machine := pageMachine(forms.alloc, page)
 	machine.RefuseDeepForms = true
 	machine.IgnoreTextOps = true
-	if _, err := typography.ExtractElements(ctx, forms.doc, machine, page, paints); limits.Field(err) == "MaxFormDepth" {
+	if _, err := typography.ExtractElements(ctx, forms.doc, machine, page, paints); limits.Field(err) == "MaxFormDepth" || errors.Is(err, limits.ErrFormContentTooLarge) {
 		return err
 	}
 	return ctx.Err()

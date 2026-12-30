@@ -2,12 +2,14 @@ package typography
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
 	"github.com/gotenberg/litho/pkg/internal/graphics/content"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -21,7 +23,9 @@ const formXObjectName ast.PdfName = "LithoForm"
 // /Resources looks names up in resources, as an annotation's appearance
 // looks them up in its page's (ISO 32000-1, 7.8.3). Content in optional
 // content that is off draws nothing and gives no text. A form whose content
-// does not read gives no text and no error; only a done ctx fails the call.
+// does not read gives no text and no error; only a done ctx fails the call, and
+// a form whose text a limit refuses ([limits.ErrFormContentTooLarge]), which the
+// caller must not take for one that shows none.
 func ExtractFormText(ctx context.Context, doc *document.Document, form ast.PdfStream, resources ast.PdfDict) (string, error) {
 	machine := graphics.NewMachine([4]float64{})
 	res := make(ast.PdfDict, len(resources)+1)
@@ -34,6 +38,9 @@ func ExtractFormText(ctx context.Context, doc *document.Document, form ast.PdfSt
 	if err := handleDoOp(ctx, doc, machine, res, do, &elements, make(map[int]bool), 0, nil, nil); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
+		}
+		if errors.Is(err, limits.ErrFormContentTooLarge) {
+			return "", err
 		}
 		return "", nil //nolint:nilerr // a form that does not read draws no text, as extraction reads it everywhere else
 	}

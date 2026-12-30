@@ -494,6 +494,10 @@ const pageContentShare = 4
 // source when it is written, and only MaxStreamBytes, the bound of the one
 // stream the form is, refuses it.
 //
+// It bounds the forms a page draws too, their content counted at each drawing
+// ([ErrFormContentTooLarge]): one form drawn a thousand times is the work of a
+// page that writes its content a thousand times.
+//
 // It moves with MaxStreamBytes: a caller that raises the stream budget to read
 // a heavy page reads it whole, and one that lowers the budget bounds pages too.
 // It is a quarter of the budget, not the whole of it, because a page is held

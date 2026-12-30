@@ -32,6 +32,8 @@ type pageGeometry struct {
 	gapAt     map[int]float64
 	rtl       bool
 	boxesOK   bool
+	// refused is the refusal of a limit [pageInkBoxes] met.
+	refused error
 
 	linesRead bool
 	lines     []models.Line
@@ -45,7 +47,8 @@ type pageGeometry struct {
 func (g *pageGeometry) inkBoxes(ctx context.Context) (map[int][4]float64, bool, bool) {
 	if !g.boxesRead {
 		g.boxesRead = true
-		boxes, gaps, rtl, ok := pageInkBoxes(ctx, g.alloc, g.doc, g.page, g.reading, g.blocks)
+		boxes, gaps, rtl, ok, err := pageInkBoxes(ctx, g.alloc, g.doc, g.page, g.reading, g.blocks)
+		g.refused = err
 		if ok {
 			g.boxAt = make(map[int][4]float64, len(g.blocks))
 			g.gapAt = make(map[int]float64, len(g.blocks))

@@ -73,7 +73,12 @@ type Limits struct {
 	// scan reads no more than that from any one stream. A quarter and not the
 	// whole, because the operators parsed from a page hold several times its
 	// bytes: about three and a half on a very large page, up to ten on a page of
-	// short operators. [github.com/gotenberg/litho/pkg/pdf.Writer.StampPDF] and
+	// short operators. The forms a page draws may take as much again, each counted
+	// every time it is drawn as if the page held its content there: forms that draw
+	// one another several times multiply, and the calls that read the page's text,
+	// auto-tagging and redaction fail past it with the same error. A form that
+	// draws nothing the call reads is not counted.
+	// [github.com/gotenberg/litho/pkg/pdf.Writer.StampPDF] and
 	// [github.com/gotenberg/litho/pkg/pdf.Compose] parse none: they draw a source
 	// page as one form XObject, which may take the whole of MaxStreamBytes, and a
 	// form past a quarter of it is read from the source while the output is
@@ -171,9 +176,8 @@ type Limits struct {
 	// depth MaxFormDepth and tells the caller that asks what it did not check, and
 	// a remediation leaves deeper ones as they are and reports them as not
 	// checked. Compliance counts a tiling pattern and a Type 3 glyph description
-	// as one level each, as a form. Forms that share sub-forms cost work that
-	// grows with the depth, so raise it only as far as the documents need. Default
-	// 10, at most 256.
+	// as one level each, as a form. What forms that share sub-forms cost is bounded
+	// by MaxStreamBytes, whatever their depth. Default 10, at most 256.
 	//
 	// Rendering and the listings of a page's images and color spaces do not
 	// read it: they take whatever the content nests, to 256 levels, past which

@@ -563,6 +563,21 @@ const (
 	formOpsVariantTextWhole
 )
 
+// formOpsVariant returns the variant a parse under ctx is.
+func formOpsVariant(ctx context.Context) int {
+	if content.ReadsWholeStreams(ctx) {
+		return formOpsVariantTextWhole
+	}
+	return formOpsVariantText
+}
+
+// parsedForm is the parsed content of a form XObject.
+type parsedForm struct {
+	ops []content.Operation
+	// size is the bytes of content ops were parsed from.
+	size int64
+}
+
 // parseFormOps returns the operations of the form XObject stream that target
 // names, parsed as text extraction reads them, through the document's form
 // cache. A form drawn on every page is then parsed once per document rather
@@ -573,7 +588,7 @@ const (
 //
 // The cached operations are shared by every reader of the document, which
 // the extraction honours by only reading them.
-func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics.Machine, target ast.PdfObject, stream ast.PdfStream) ([]content.Operation, error) {
+func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics.Machine, target ast.PdfObject, stream ast.PdfStream) (parsedForm, error) {
 	ref, isRef := target.(ast.PdfIndirectRef)
 	if isRef {
 		if _, staged := machine.Staged[ref.ObjectNum]; staged {
@@ -581,23 +596,22 @@ func parseFormOps(ctx context.Context, doc *document.Document, machine *graphics
 		}
 	}
 	if !isRef {
-		return content.ParsePageContent(ctx, doc, stream, content.SplitGluedOperators())
+		ops, size, err := content.ParsePageContentSize(ctx, doc, stream, content.SplitGluedOperators())
+		return parsedForm{ops: ops, size: size}, err
 	}
-	variant := formOpsVariantText
-	if content.ReadsWholeStreams(ctx) {
-		variant = formOpsVariantTextWhole
-	}
+	variant := formOpsVariant(ctx)
 	if cached, ok := doc.CachedFormContent(ref.ObjectNum, variant); ok {
-		if ops, ok := cached.([]content.Operation); ok {
-			return ops, nil
+		if parsed, ok := cached.(parsedForm); ok {
+			return parsed, nil
 		}
 	}
-	ops, err := content.ParsePageContent(ctx, doc, stream, content.SplitGluedOperators())
+	ops, size, err := content.ParsePageContentSize(ctx, doc, stream, content.SplitGluedOperators())
 	if err != nil {
-		return nil, err
+		return parsedForm{}, err
 	}
-	doc.SetCachedFormContent(ref.ObjectNum, variant, ops, content.RetainedBytes(ops))
-	return ops, nil
+	parsed := parsedForm{ops: ops, size: size}
+	doc.SetCachedFormContent(ref.ObjectNum, variant, parsed, content.RetainedBytes(ops))
+	return parsed, nil
 }
 
 // handleDoOp processes the Do operator, invoking a Form XObject by name
@@ -683,7 +697,7 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 	// against nesting no visited set ends. The extraction fails when the
 	// machine asks for it, and the machine is told otherwise, as below.
 	tooDeep := depth >= doc.Limits().MaxFormDepth
-	var formOps []content.Operation
+	var form parsedForm
 	if tooDeep && machine.RefuseDeepForms {
 		err := limits.Raisable("MaxFormDepth", fmt.Errorf("%w: form %d is nested deeper than MaxFormDepth (%d)", limits.ErrPageContentTooLarge, objNum, doc.Limits().MaxFormDepth))
 		// An annotation's appearance that does not read is passed over, and this
@@ -694,7 +708,7 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 	if tooDeep {
 		doc.Logger.Debug("form XObject nested deeper than MaxFormDepth; skipping it",
 			slog.Int("object", objNum), slog.Int("depth", depth+1))
-	} else if formOps, err = parseFormOps(ctx, doc, machine, targetObj, stream); err != nil {
+	} else if form, err = parseFormOps(ctx, doc, machine, targetObj, stream); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -719,6 +733,10 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 		}
 		machine.NoteUnparsedForm(objNum, formRes, bbox, matrix, tooDeep)
 		return nil
+	}
+
+	if err := chargeForm(ctx, doc, machine, form.size); err != nil {
+		return err
 	}
 
 	// q / cm / recurse / Q. These trivial state operators cannot fail in
@@ -768,7 +786,7 @@ func handleDoOp(ctx context.Context, doc *document.Document, machine *graphics.M
 	// different font than the one that drew them. The run fonts do pass
 	// down: they name the font by what the form selected, not by an object
 	// a caller could act on.
-	err = extractTextRecursive(ctx, doc, machine, formRes, formOps, elements, visited, depth+1, annotAppearances, nil, nil, nil, runs)
+	err = extractTextRecursive(ctx, doc, machine, formRes, form.ops, elements, visited, depth+1, annotAppearances, nil, nil, nil, runs)
 	machine.Resources = prevResources
 	machine.ActiveOCs = prevOCs
 	machine.FormDepth = prevDepth

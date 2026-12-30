@@ -21,6 +21,11 @@ var (
 	// re-exports it as pdf.ErrPageContentTooLarge.
 	ErrPageContentTooLarge = errors.New("page content exceeds the page content limit")
 
+	// ErrFormContentTooLarge is the [ErrPageContentTooLarge] of a page whose
+	// forms, their content counted for every Do that draws them, pass
+	// [MaxPageContentBytes].
+	ErrFormContentTooLarge = fmt.Errorf("%w: the forms it draws, counted at each drawing, take more than the limit", ErrPageContentTooLarge)
+
 	// ErrInputTooLarge is returned, wrapped in an error naming the cap, by
 	// every converter for a source past one of its size caps: its bytes,
 	// its package entries, its elements, its cells, its boxes, the memory

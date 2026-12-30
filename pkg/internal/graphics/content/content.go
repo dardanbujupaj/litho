@@ -875,6 +875,14 @@ func (vp *violationPlacer) finish() []FormatViolation {
 // refuses ([filter.ErrSalvagedStream]). opts choose how it reads the streams, as
 // for [ParseStreamData].
 func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfObject, opts ...Option) ([]Operation, error) {
+	ops, _, err := ParsePageContentSize(ctx, doc, node, opts...)
+	return ops, err
+}
+
+// ParsePageContentSize is [ParsePageContent] that also returns how many bytes of
+// content the operations were parsed from, those [limits.MaxPageContentBytes]
+// bounds.
+func ParsePageContentSize(ctx context.Context, doc *document.Document, node ast.PdfObject, opts ...Option) ([]Operation, int64, error) {
 	var streams []ast.PdfStream
 	// objects holds the object number of each of streams, 0 for one
 	// written directly.
@@ -884,7 +892,7 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 	case ast.PdfDict:
 		contentsObj, ok := v["Contents"]
 		if !ok {
-			return nil, nil // Empty page
+			return nil, 0, nil // Empty page
 		}
 
 		// A reference to an object the file does not define is the null
@@ -893,15 +901,15 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 		// (Page.getContentStream) and poppler read them.
 		contentsResolved, err := document.ResolveObject(ctx, doc, contentsObj)
 		if errors.Is(err, document.ErrObjectNotFound) {
-			return nil, nil
+			return nil, 0, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve /Contents: %w", err)
+			return nil, 0, fmt.Errorf("failed to resolve /Contents: %w", err)
 		}
 
 		switch c := contentsResolved.(type) {
 		case ast.PdfNull:
-			return nil, nil
+			return nil, 0, nil
 		case ast.PdfStream:
 			ref, _ := contentsObj.(ast.PdfIndirectRef)
 			streams, objects = append(streams, c), append(objects, ref.ObjectNum)
@@ -910,7 +918,7 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 				ref, _ := item.(ast.PdfIndirectRef)
 				resolved, err := document.ResolveObject(ctx, doc, item)
 				if limits.Field(err) != "" {
-					return nil, fmt.Errorf("resolving page content: %w", err)
+					return nil, 0, fmt.Errorf("resolving page content: %w", err)
 				}
 				if err != nil {
 					// Tolerate missing or unresolvable content streams:
@@ -930,12 +938,12 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 		default:
 			// ISO 32000-1, 7.7.3.3, Table 30: /Contents is a stream or an
 			// array of streams.
-			return nil, fmt.Errorf("%w: invalid /Contents type: %T", document.ErrMalformedPDF, contentsResolved)
+			return nil, 0, fmt.Errorf("%w: invalid /Contents type: %T", document.ErrMalformedPDF, contentsResolved)
 		}
 	case ast.PdfStream:
 		streams, objects = append(streams, v), append(objects, 0)
 	default:
-		return nil, fmt.Errorf("invalid node type for ParsePageContent: %T", node)
+		return nil, 0, fmt.Errorf("invalid node type for ParsePageContent: %T", node)
 	}
 
 	o := optionsOf(ctx, opts)
@@ -946,13 +954,13 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 		encoded += s.DataSize()
 	}
 	if err := limits.HoldContent(ctx, encoded*contentCost); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	limit := limits.MaxPageContentBytes(doc.Limits())
 	var allData []byte
 	for i, s := range streams {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		data, report, err := doc.DecodeContentReport(ctx, s)
 		if err == nil && o.viewerChains && report.SkippedMidChain {
@@ -965,7 +973,7 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 			// A limit refuses a sound stream, and the document's decoder
 			// refuses salvaged data (pdf.WithStrictStreams): skipping the
 			// stream would hand on a page that passes for whole without it.
-			return nil, fmt.Errorf("decoding page content: %w", err)
+			return nil, 0, fmt.Errorf("decoding page content: %w", err)
 		}
 		if err != nil {
 			// Pages can legitimately split content across many small
@@ -983,12 +991,12 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 		if int64(len(allData)) > limit {
 			err := fmt.Errorf("%w of %d bytes", limits.ErrPageContentTooLarge, limit)
 			limits.Refused(ctx, err)
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	// A stream ctx cut short was left out above as one that does not decode.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	doc.Logger.Debug("content stream decoded",
@@ -999,12 +1007,12 @@ func ParsePageContent(ctx context.Context, doc *document.Document, node ast.PdfO
 	p := newParser(allData, o, interns(allData))
 	ops, err := parseOperations(ctx, p, o, allData, nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	doc.Logger.Debug("content stream parsed",
 		slog.Int("operators", len(ops)),
 	)
 
-	return ops, nil
+	return ops, int64(len(allData)), nil
 }

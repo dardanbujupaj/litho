@@ -289,6 +289,10 @@ type Machine struct {
 	// as it sets [Machine.FormDepth]. A recorded image carries a copy (see
 	// [ImageBox.Forms]).
 	FormCalls []FormCall
+	// FormContent sums the bytes of the content of the forms run below the
+	// page, each counted for every Do that ran it. The caller driving the walk
+	// adds to it and bounds it.
+	FormContent int64
 	// pathStartOp is the OpIndex of the first construction operator of the path
 	// being built. Bounds alone do not say which bytes drew them, and removing a
 	// paint operator without the construction operators that fed it would leave
