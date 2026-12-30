@@ -1109,7 +1109,9 @@ func (p *Parser) parseDictBody(ctx context.Context) (ast.PdfDict, error) {
 		}
 		// A key lives in the table, not boxed in a slot: its bytes are
 		// charged with its entry below.
-		p.held -= ast.LeafBytes(key)
+		if p.heldLimit > 0 {
+			p.held -= ast.LeafBytes(key)
+		}
 
 		t, err = p.Peek(0)
 		if err != nil {

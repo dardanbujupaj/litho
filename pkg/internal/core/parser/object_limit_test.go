@@ -127,5 +127,9 @@ func TestParseObject_NoLimitChargesNothing(t *testing.T) {
 		if p.Held() != 0 {
 			t.Errorf("limit %d: charged %d bytes", limit, p.Held())
 		}
+		p = limitedParser("<< /Key 1000 >>", limit)
+		if _, err := p.ParseObject(context.Background()); err != nil || p.Held() != 0 {
+			t.Errorf("limit %d: a dictionary charged %d bytes, %v", limit, p.Held(), err)
+		}
 	}
 }
