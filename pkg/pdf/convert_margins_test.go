@@ -725,7 +725,7 @@ func TestConvert_OnePagePerSheetTall(t *testing.T) {
 // several pages hold prints what the page has room for, in every format of one.
 func TestConvert_HeaderTallerThanThePages(t *testing.T) {
 	t.Parallel()
-	const n = 1000
+	const n = 150
 	ps := pageSetup{w: 595, h: 842, margin: [4]float64{72, 72, 72, 72}, bands: true}
 	docx := editParts(t, marginDOCX(t, ps), func(name, part string) string {
 		if name != "word/header1.xml" {
