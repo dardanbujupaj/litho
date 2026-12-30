@@ -2,6 +2,7 @@ package docx
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -44,6 +45,28 @@ func TestRevisions_DeletedMath(t *testing.T) {
 				t.Errorf("%s, view %d: equation %q, want %q", tc.name, view, got, tc.want[i])
 			}
 		}
+	}
+}
+
+// TestRevisions_LongMove pairs a deletion with an insertion of its text
+// however long the text is.
+func TestRevisions_LongMove(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("a moved sentence ", 1<<10)
+	el := func(local string, kids ...*ooxml.Element) *ooxml.Element {
+		return &ooxml.Element{Space: w, Local: local, Children: kids}
+	}
+	revision := func(local, textLocal, text string) *ooxml.Element {
+		t := el(textLocal)
+		t.Text = text
+		return el(local, el("r", t))
+	}
+	del, ins := revision("del", "delText", text), revision("ins", "t", text)
+	other := revision("ins", "t", text+"changed")
+	r := &revisions{moved: map[*ooxml.Element]bool{}}
+	r.findMoves(el("body", el("p", del), el("p", ins), el("p", other)))
+	if !r.moved[del] || !r.moved[ins] || r.moved[other] {
+		t.Errorf("moved: deletion %v, insertion %v, other insertion %v, want true, true, false", r.moved[del], r.moved[ins], r.moved[other])
 	}
 }
 

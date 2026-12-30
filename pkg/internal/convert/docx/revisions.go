@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"crypto/sha256"
 	"encoding/xml"
 	"slices"
 	"strings"
@@ -594,17 +595,6 @@ func (r *revisions) bound(p *ooxml.Element, ps *css.Style, sink *inlineSink, sta
 	sink.wrap(&layout.Node{Kind: layout.Element, Style: inlineStyle(ps), ChangeBar: true})
 }
 
-// maxMoveText bounds the characters of a revision's text the marked view
-// compares to find moved text, 4,096, and maxMoveBytes the characters of
-// all of them in a part, 1 MiB. Anti-DoS guard, not spec-mandated: the
-// texts are copied to be compared, and a moved sentence or paragraph is
-// far shorter; a longer revision, and every revision past the total, is
-// drawn as an insertion or a deletion.
-const (
-	maxMoveText  = 4096
-	maxMoveBytes = 1 << 20
-)
-
 // findMoves records in r.moved the w:ins and w:del (17.13.5.18,
 // 17.13.5.14) under root whose texts pair as moved text
 // ([office.MoveKey]), as w:moveTo and w:moveFrom are.
@@ -616,32 +606,28 @@ const (
 //     in green, double struck through and double underlined.
 func (r *revisions) findMoves(root *ooxml.Element) {
 	type pair struct{ del, ins []*ooxml.Element }
-	keys := map[string]*pair{}
-	budget := maxMoveBytes
+	// The texts are kept as their digests, however long they are.
+	keys := map[[sha256.Size]byte]*pair{}
 	var walk func(el *ooxml.Element, depth int)
 	walk = func(el *ooxml.Element, depth int) {
 		if depth > maxNesting {
 			return
 		}
 		for _, k := range el.Children {
-			if budget <= 0 {
-				return
-			}
 			del := k.Is(w, "del")
 			if !del && !k.Is(w, "ins") {
 				walk(k, depth+1)
 				continue
 			}
 			var b strings.Builder
-			ok := revisionText(k, &b, depth+1)
-			budget -= max(b.Len(), 1)
-			if !ok || b.Len() > maxMoveText {
+			if !revisionText(k, &b, depth+1) {
 				continue
 			}
-			key, ok := office.MoveKey(attrOr(k, "author"), b.String())
+			text, ok := office.MoveKey(attrOr(k, "author"), b.String())
 			if !ok {
 				continue
 			}
+			key := sha256.Sum256([]byte(text))
 			p := keys[key]
 			if p == nil {
 				p = &pair{}
@@ -665,17 +651,13 @@ func (r *revisions) findMoves(root *ooxml.Element) {
 }
 
 // revisionText writes to b the text of the runs under el, w:t and
-// w:delText (17.3.3.31, 17.3.3.7), w:tab as a tab, until b holds more
-// than [maxMoveText] bytes. It reports false for a revision holding a
-// paragraph, which pairs with nothing.
+// w:delText (17.3.3.31, 17.3.3.7), w:tab as a tab. It reports false for a
+// revision holding a paragraph, which pairs with nothing.
 func revisionText(el *ooxml.Element, b *strings.Builder, depth int) bool {
 	if depth > maxNesting {
 		return false
 	}
 	for _, k := range el.Children {
-		if b.Len() > maxMoveText {
-			return true
-		}
 		switch {
 		case k.Is(w, "t"), k.Is(w, "delText"):
 			b.WriteString(k.Text)
