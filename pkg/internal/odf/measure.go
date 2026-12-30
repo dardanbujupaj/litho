@@ -564,6 +564,36 @@ func measureString(mem *limits.Budget, el *Element, p Props, app MeasureApp, val
 	return sb.String()
 }
 
+// writeCollapsed writes s to sb, each run of white space as one space and
+// none at the start or after a space (ODF 1.3, Part 3, 6.1.2).
+func writeCollapsed(sb *strings.Builder, s string) {
+	space := sb.Len() == 0 || strings.HasSuffix(sb.String(), " ")
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			if !space {
+				sb.WriteByte(' ')
+			}
+			space = true
+		default:
+			sb.WriteRune(r)
+			space = false
+		}
+	}
+}
+
+// pathPoints returns how many points of a path operation of kind k count.
+func pathPoints(k typeset.OpKind) int {
+	switch k {
+	case typeset.MoveTo, typeset.LineTo:
+		return 1
+	case typeset.CurveTo:
+		return 3
+	case typeset.ClosePath:
+	}
+	return 0
+}
+
 // measureRuns writes the text of el to sb as [measureString] says.
 func measureRuns(mem *limits.Budget, el *Element, sb *strings.Builder, value, unit string, depth int) {
 	if depth > MaxDepth {
@@ -572,7 +602,7 @@ func measureRuns(mem *limits.Budget, el *Element, sb *strings.Builder, value, un
 	for _, c := range el.Children {
 		switch {
 		case c.IsText():
-			sb.WriteString(c.Text)
+			writeCollapsed(sb, c.Text)
 		case c.Is(NSText, "s"):
 			sb.WriteString(Spaces(mem, c))
 		case c.Is(NSText, "tab"), c.Is(NSText, "line-break"):
