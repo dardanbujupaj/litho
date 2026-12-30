@@ -24,10 +24,9 @@ import (
 // # Corpus evidence
 //
 //   - All corpora: the widest DeviceN image has seven colorants, CMYK plus
-//     three spots, which maxTintColorants leaves room beyond.
+//     three spots, far below maxTintColorants.
 //   - All corpora: the largest DeviceN image is 540x534 over seven colorants,
-//     36.9 million worst-case corner visits, which maxDeviceNWork accepts
-//     with room.
+//     36.9 million grid points at worst, a tenth of maxTintWork.
 //   - All corpora: the worst DeviceN image holds 31,400 distinct tuples, which
 //     maxTintMemo covers.
 const (
@@ -37,21 +36,19 @@ const (
 	// read from the filters. Anti-DoS, not spec-mandated.
 	maxBytesPerPixel = 4
 
-	// maxTintColorants bounds the colorant count of a DeviceN image.
-	// [decodeDeviceN] evaluates the tint transform once per distinct pixel
-	// tuple and the sampled evaluator visits 2^N corners each time, so the
-	// count drives the work exponentially. Twelve leaves room beyond the
-	// widest real images while keeping a single evaluation to 4096 corners.
-	// Anti-DoS, not spec-mandated: ISO 32000-1, 8.6.6.5 puts no limit on
-	// /DeviceN colorants.
-	maxTintColorants = 12
+	// maxTintColorants bounds the colorant count of a DeviceN image: ISO
+	// 32000-1, Annex C, Table C.1 makes 32 the implementation limit, and a
+	// tint transform takes no more ([function.New]).
+	maxTintColorants = maxSampleColorants
 
-	// maxDeviceNWork bounds pixels x 2^colorants, the worst-case corner
-	// visits when every pixel holds a distinct tuple and the memo below never
-	// hits. 1<<28 accepts the largest real DeviceN image with room while
-	// refusing a megapixel image over twelve colorants outright. Anti-DoS,
-	// not spec-mandated.
-	maxDeviceNWork = 1 << 28
+	// maxTintWork bounds the grid points [decodeDeviceN] reads of a sampled
+	// tint transform, [function.Function.GridPoints] for each evaluation, under
+	// the default pixel budget, which scales it ([limits.ScaleImageCap]). The
+	// transform runs once per distinct pixel tuple and reads 2^N points for N
+	// colorants that fall between two, so an image of few pixels can take
+	// hours. 1<<29 holds two million distinct tuples of eight colorants and
+	// takes a few seconds. Anti-DoS, not spec-mandated.
+	maxTintWork = 1 << 29
 
 	// maxTintMemo bounds the tuple cache [decodeDeviceN] keeps. Distinct
 	// tuples are bounded only by the pixel count, so an unbounded map on
@@ -639,17 +636,8 @@ func decodeNoneColorant(
 	if len(data) == 0 {
 		return nil, fmt.Errorf("decoded data holds no sample of the %dx%d image", width, height)
 	}
-	// Up to maxTintColorants samples a pixel, of up to 2 bytes, are held
-	// padded, unpacked and read through /Decode: each is held to the cap
-	// on the decoded samples of every other image, maxBytesPerPixel bytes
-	// a pixel of the pixel budget, which a short stream would otherwise
-	// pass by six times once padded.
-	maxImageBytes := maxBytesPerPixel * doc.Limits().MaxImagePixels
-	_, rowBytes, okRow := packedRow(width, colorants, bitsPerComp)
-	packed, okPacked := intconv.Mul(rowBytes, height)
-	samples, okSamples := intconv.Mul(width, height, colorants)
-	if !okRow || !okPacked || !okSamples || int64(packed) > maxImageBytes || int64(samples) > maxImageBytes {
-		return nil, fmt.Errorf("%w: %dx%d samples of %d colorants at %d bits exceed %d bytes", ErrImageTooLarge, width, height, colorants, bitsPerComp, maxImageBytes)
+	if err := tintSamplesFit(width, height, colorants, bitsPerComp, doc.Limits().MaxImagePixels); err != nil {
+		return nil, err
 	}
 	data, _ = padShortSamples(data, width, height, colorants, bitsPerComp)
 	unpacked, err := unpackSamples(data, width, height, colorants, bitsPerComp, true)
@@ -657,6 +645,22 @@ func decodeNoneColorant(
 		return nil, err
 	}
 	return nil, captureNative(native, unpacked, resolveDecodeArray(ctx, doc, dict, colorants), colorants, width, height)
+}
+
+// tintSamplesFit refuses with [ErrImageTooLarge] an image whose tints, up to
+// maxTintColorants samples a pixel of up to 2 bytes, held padded, unpacked and
+// read through /Decode, pass the cap on the decoded samples of every other
+// image, maxBytesPerPixel bytes a pixel of the pixel budget. A short stream
+// would otherwise pass it sixteen times over once padded.
+func tintSamplesFit(width, height, colorants, bitsPerComp int, maxPixels int64) error {
+	maxImageBytes := maxBytesPerPixel * maxPixels
+	_, rowBytes, okRow := packedRow(width, colorants, bitsPerComp)
+	packed, okPacked := intconv.Mul(rowBytes, height)
+	samples, okSamples := intconv.Mul(width, height, colorants)
+	if !okRow || !okPacked || !okSamples || int64(packed) > maxImageBytes || int64(samples) > maxImageBytes {
+		return fmt.Errorf("%w: %dx%d samples of %d colorants at %d bits exceed %d bytes", ErrImageTooLarge, width, height, colorants, bitsPerComp, maxImageBytes)
+	}
+	return nil
 }
 
 // decodeSeparation builds the image of a Separation colour space by mapping
@@ -778,9 +782,8 @@ func decodeDeviceN(
 		return nil, fmt.Errorf("devicen image declares %d colorants, outside the 1 to %d this decoder evaluates",
 			colorants, maxTintColorants)
 	}
-	if work := int64(width) * int64(height) * int64(1) << uint(colorants); work > maxDeviceNWork {
-		return nil, fmt.Errorf("devicen image of %dx%d over %d colorants needs up to %d tint evaluations, above the %d safety cap",
-			width, height, colorants, work, int64(maxDeviceNWork))
+	if err := tintSamplesFit(width, height, colorants, bitsPerComp, doc.Limits().MaxImagePixels); err != nil {
+		return nil, err
 	}
 
 	alt, ok := resolveTintAlternate(ctx, doc, cs, cc.renderingIntent(ctx, doc, dict), cc)
@@ -814,7 +817,7 @@ func decodeDeviceN(
 	if err != nil {
 		return nil, err
 	}
-	if len(unpacked) < width*height*colorants { // fits int: w*h*colorants <= w*h*2^colorants <= maxDeviceNWork (2^28), int64 check
+	if len(unpacked) < width*height*colorants { // fits int: tintSamplesFit
 		return nil, fmt.Errorf("decoded data too short for devicen image: got %d, want %d",
 			len(unpacked), width*height*colorants)
 	}
@@ -827,6 +830,8 @@ func decodeDeviceN(
 	memo := make(map[string]color.RGBA)
 	inputs := make([]float64, colorants)
 	tuple := make([]byte, colorants)
+	maxPoints := limits.ScaleImageCap(doc.Limits(), maxTintWork)
+	work := int64(0)
 
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	offset := 0
@@ -845,6 +850,9 @@ func decodeDeviceN(
 			if !seen {
 				for c := range colorants {
 					inputs[c] = float64(tuple[c]) / 255
+				}
+				if work += tint.GridPoints(inputs); work > maxPoints {
+					return nil, fmt.Errorf("%w: %dx%d image of %d colorants reads its tint transform at more than %d points", ErrImageTooLarge, width, height, colorants, maxPoints)
 				}
 				out, err := tint.Eval(inputs)
 				if err != nil {
