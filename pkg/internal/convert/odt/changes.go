@@ -691,7 +691,7 @@ func (c *changes) marks() map[string]changeMark {
 // row's own, not its text's alone: LibreOffice's
 // loext:text-changes-only false, an extension of the row properties.
 func (b *builder) rowTracked(row *odf.Element) bool {
-	props := b.styles.Resolve(b.scope, odf.FamilyRow, row.A(odf.NSTable, "style-name"), odf.RowProps)
+	props := b.resolve(odf.FamilyRow, row.A(odf.NSTable, "style-name"), odf.RowProps)
 	return props.Get("loext:text-changes-only") == "false"
 }
 
