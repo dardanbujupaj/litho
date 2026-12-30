@@ -546,3 +546,16 @@ func TestTableFormula_GridHoldsASpanOnce(t *testing.T) {
 		t.Errorf("rows %+v", g.rows)
 	}
 }
+
+// TestTableFormula_RowsOfNoCellCountAsReads counts the rows a range walks
+// that hold no cell, as their number is the source's to state.
+func TestTableFormula_RowsOfNoCellCountAsReads(t *testing.T) {
+	t.Parallel()
+	b, tb := formulaTableOf(t, `<table:table-row>`+vcell("1")+`</table:table-row><table:table-row table:number-rows-repeated="1000"/>`+
+		`<table:table-row>`+vcell("2")+`</table:table-row><table:table-row>`+fcell("ooow:sum <A1:A1002>")+`</table:table-row>`)
+	rows := tb.All(odf.NSTable, "table-row")
+	r := b.tableFormula(tb, rows[len(rows)-1].Child(odf.NSTable, "table-cell"))
+	if r.st != wOK || r.v != 3 || b.calc.reads < 1000 {
+		t.Errorf("result %+v after %d reads", r, b.calc.reads)
+	}
+}

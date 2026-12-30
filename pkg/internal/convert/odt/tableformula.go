@@ -53,9 +53,10 @@ const maxTableFormulaDepth = 64
 
 // maxTableFormulaReads caps the cells the table formulas of one document
 // read through their references and ranges, every cell a range passes
-// counted. Anti-DoS guard, not spec-mandated: a table of 100,000 cells
-// each summing the column above it would read five billion; an invoice
-// reads a few hundred, and a million reads take a few milliseconds.
+// counted, and every row of no cell as one. Anti-DoS guard, not
+// spec-mandated: a table of 100,000 cells each summing the column above it
+// would read five billion; an invoice reads a few hundred, and a million
+// reads take a few milliseconds.
 const maxTableFormulaReads = 1_000_000
 
 // maxTableFormulas caps the formulas computed in one table. Anti-DoS
@@ -606,23 +607,31 @@ func (tc *tableCalc) selection(g *wgrid, a, b wbox) ([]wbox, wstatus) {
 	first, last := u.t/wcol, min(u.b/wcol, len(g.rows)-1)
 	var firstBox, lastBox *wbox
 	for row := first; row <= last && firstBox == nil; row++ {
-		for i := range g.rows[row] {
+		boxes, st := tc.row(g, row)
+		if st != wOK {
+			return nil, st
+		}
+		for i := range boxes {
 			if st := tc.read(); st != wOK {
 				return nil, st
 			}
-			if u.holds(g.rows[row][i].rect()) {
-				firstBox = &g.rows[row][i]
+			if u.holds(boxes[i].rect()) {
+				firstBox = &boxes[i]
 				break
 			}
 		}
 	}
 	for row := last; row >= first && lastBox == nil; row-- {
-		for i := len(g.rows[row]) - 1; i >= 0; i-- {
+		boxes, st := tc.row(g, row)
+		if st != wOK {
+			return nil, st
+		}
+		for i := len(boxes) - 1; i >= 0; i-- {
 			if st := tc.read(); st != wOK {
 				return nil, st
 			}
-			if u.holds(g.rows[row][i].rect()) {
-				lastBox = &g.rows[row][i]
+			if u.holds(boxes[i].rect()) {
+				lastBox = &boxes[i]
 				break
 			}
 		}
@@ -634,7 +643,11 @@ func (tc *tableCalc) selection(g *wgrid, a, b wbox) ([]wbox, wstatus) {
 	u = wrect{l: min(f.l, l.l), t: min(f.t, l.t), r: max(f.r, l.r), b: max(f.b, l.b)}
 	var sel []wbox
 	for row := u.t / wcol; row <= min(u.b/wcol, len(g.rows)-1); row++ {
-		for _, bx := range g.rows[row] {
+		boxes, st := tc.row(g, row)
+		if st != wOK {
+			return nil, st
+		}
+		for _, bx := range boxes {
 			if st := tc.read(); st != wOK {
 				return nil, st
 			}
@@ -644,6 +657,15 @@ func (tc *tableCalc) selection(g *wgrid, a, b wbox) ([]wbox, wstatus) {
 		}
 	}
 	return sel, wOK
+}
+
+// row returns the boxes of row r of g, counting a row of none as a cell
+// read: a range walks it all the same.
+func (tc *tableCalc) row(g *wgrid, r int) ([]wbox, wstatus) {
+	if len(g.rows[r]) == 0 {
+		return nil, tc.read()
+	}
+	return g.rows[r], wOK
 }
 
 // read counts one cell read against [maxTableFormulaReads], checking the
