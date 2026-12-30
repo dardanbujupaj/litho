@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
@@ -236,12 +237,21 @@ func clipBounds(t Target) region {
 	r := region{t.Clip.Width, t.Clip.Height, 0, 0}
 	for y := range t.Clip.Height {
 		row := t.Clip.A[y*t.Clip.Width : (y+1)*t.Clip.Width]
-		for x, v := range row {
-			if v > 0 {
-				r.x0, r.x1 = min(r.x0, x), max(r.x1, x+1)
-				r.y0, r.y1 = min(r.y0, y), max(r.y1, y+1)
-			}
+		// A row is read from each end to its first pixel let through, so
+		// the inside of a clip is not read.
+		first := 0
+		for first < len(row) && !(row[first] > 0) {
+			first++
 		}
+		if first == len(row) {
+			continue
+		}
+		last := len(row) - 1
+		for !(row[last] > 0) {
+			last--
+		}
+		r.x0, r.x1 = min(r.x0, first), max(r.x1, last+1)
+		r.y0, r.y1 = min(r.y0, y), y+1
 	}
 	if !t.ClipRect.Empty() && !r.empty() {
 		at := t.ClipRect.Min
@@ -250,21 +260,17 @@ func clipBounds(t Target) region {
 	return r
 }
 
-// coverage returns the paint's alpha at pixel (x, y).
-func (p *painter) coverage(x, y int) float32 {
-	a := p.t.Opacity.Alpha()
-	c, at := p.t.Clip, p.t.ClipRect
-	switch {
-	case c == nil:
-	case at.Empty():
-		a *= c.A[y*c.Width+x]
-	case (image.Point{X: x, Y: y}).In(at):
-		a *= c.A[(y-at.Min.Y)*c.Width+x-at.Min.X]
-	default:
-		// Outside the clip's rectangle the clip is zero.
-		a *= 0
+// clipRow returns the clip over the pixels [x0, x1) of row y, nil without a
+// clip. The pixels lie in the area of [clipBounds], so within t.ClipRect.
+func (p *painter) clipRow(y, x0, x1 int) []float32 {
+	c := p.t.Clip
+	if c == nil {
+		return nil
 	}
-	return a
+	if at := p.t.ClipRect; !at.Empty() {
+		y, x0, x1 = y-at.Min.Y, x0-at.Min.X, x1-at.Min.X
+	}
+	return c.A[y*c.Width+x0 : y*c.Width+x1] // fits int: pixels of the clip
 }
 
 // inBBox reports whether the shading-space point q lies inside /BBox, or
@@ -284,12 +290,17 @@ type sampler func(q geom.Point) (r, g, b float32, ok bool)
 // paintPerPixel samples every pixel centre of the area in shading space.
 // Cost: one inverse transform and one sample per pixel.
 func (p *painter) paintPerPixel(ctx context.Context, sample sampler) error {
+	alpha := p.t.Opacity.Alpha()
 	for y := p.area.y0; y < p.area.y1; y++ {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("painting shading: %w", err)
 		}
+		clip := p.clipRow(y, p.area.x0, p.area.x1)
 		for x := p.area.x0; x < p.area.x1; x++ {
-			cov := p.coverage(x, y)
+			cov := alpha
+			if clip != nil {
+				cov *= clip[x-p.area.x0]
+			}
 			if cov <= 0 {
 				continue
 			}
@@ -601,13 +612,23 @@ func (p *painter) meshDeviceBounds() (region, bool) {
 	if p.s.long != nil {
 		return p.area, true
 	}
-	var path geom.Path
-	for _, pt := range p.s.mesh.points {
+	// A mesh holds up to a million points, so their box is taken a buffer at a
+	// time: a full one gives way to the two corners of its box.
+	var buf [64]geom.Point
+	path := geom.Path{Pts: buf[:0]}
+	add := func(pt geom.Point) {
+		if len(path.Pts) == len(buf) {
+			r, _ := path.Bounds()
+			path.Pts = append(path.Pts[:0], r.Min, r.Max)
+		}
 		path.Pts = append(path.Pts, p.toDevice.Apply(pt))
+	}
+	for _, pt := range p.s.mesh.points {
+		add(pt)
 	}
 	for i := range p.s.mesh.patches {
 		for _, pt := range p.s.mesh.patches[i].p {
-			path.Pts = append(path.Pts, p.toDevice.Apply(pt))
+			add(pt)
 		}
 	}
 	r, ok := path.Bounds()
@@ -633,7 +654,10 @@ func pixelSpan(r geom.Rect, within region) region {
 // attributes of a point of the triangle near it. Cost: the pixels of the
 // triangle's bounding box, grown by reach, inside the area.
 func (mb *meshBuffer) triangle(ctx context.Context, d [3]geom.Point, attr [3][2]float32, prim int32, reach float64) error {
-	area := float64((d[1].X-d[0].X)*(d[2].Y-d[0].Y)) - float64((d[2].X-d[0].X)*(d[1].Y-d[0].Y))
+	// The sides of the triangle from d[0].
+	ux, uy := d[1].X-d[0].X, d[1].Y-d[0].Y
+	vx, vy := d[2].X-d[0].X, d[2].Y-d[0].Y
+	area := float64(ux*vy) - float64(vx*uy)
 	if area == 0 || !numeric.Finite(area) {
 		return nil
 	}
@@ -663,11 +687,13 @@ func (mb *meshBuffer) triangle(ctx context.Context, d [3]geom.Point, attr [3][2]
 				return fmt.Errorf("rasterising shading mesh: %w", err)
 			}
 		}
-		py := float64(y) + 0.5
+		// The pixel centre from d[0], and the products one row shares.
+		py := float64(y) + 0.5 - d[0].Y
+		vpy, upy := float64(vx*py), float64(ux*py)
 		for x := span.x0; x < span.x1; x++ {
-			px := float64(x) + 0.5
-			w1 := (float64((px-d[0].X)*(d[2].Y-d[0].Y)) - float64((d[2].X-d[0].X)*(py-d[0].Y))) / area
-			w2 := (float64((d[1].X-d[0].X)*(py-d[0].Y)) - float64((px-d[0].X)*(d[1].Y-d[0].Y))) / area
+			px := float64(x) + 0.5 - d[0].X
+			w1 := (float64(px*vy) - vpy) / area
+			w2 := (upy - float64(px*uy)) / area
 			w0 := 1 - w1 - w2
 			if w0 < -near[0] || w1 < -near[1] || w2 < -near[2] {
 				continue
@@ -720,8 +746,9 @@ func (p *painter) drawPatches(ctx context.Context, mb *meshBuffer, m *mesh) erro
 			n = max(1, int(cells))
 		}
 		reach := min(maxPatchReach, chordReach(&dp, n)+patchSeamReach)
-		grid = grid[:0]
-		uv = uv[:0]
+		row := n + 1
+		grid = slices.Grow(grid[:0], row*row) // fits int: n is at most maxPatchGrid
+		uv = slices.Grow(uv[:0], 2*row*row)   // fits int: as above
 		for jv := range n + 1 {
 			v := float64(jv) / float64(n)
 			bv := bernstein(v)
@@ -740,7 +767,6 @@ func (p *painter) drawPatches(ctx context.Context, mb *meshBuffer, m *mesh) erro
 				uv = append(uv, float32(u), float32(v))
 			}
 		}
-		row := n + 1
 		at := func(iu, jv int) (geom.Point, [2]float32) {
 			k := jv*row + iu
 			return grid[k], [2]float32{uv[2*k], uv[2*k+1]}
@@ -796,12 +822,17 @@ func bernstein(t float64) [4]float64 {
 func (p *painter) resolveMesh(ctx context.Context, mb *meshBuffer) error {
 	s := p.s
 	vals := make([]float64, s.nvals)
+	alpha := p.t.Opacity.Alpha()
 	for y := mb.area.y0; y < mb.area.y1; y++ {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("painting shading mesh: %w", err)
 		}
+		clip := p.clipRow(y, mb.area.x0, mb.area.x1)
 		for x := mb.area.x0; x < mb.area.x1; x++ {
-			cov := p.coverage(x, y)
+			cov := alpha
+			if clip != nil {
+				cov *= clip[x-mb.area.x0]
+			}
 			if cov <= 0 {
 				continue
 			}
