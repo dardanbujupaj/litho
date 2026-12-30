@@ -218,7 +218,8 @@ func parseDeep(ctx context.Context, data []byte) (*html.Node, error) {
 	doc := &html.Node{Type: html.DocumentNode}
 	for cur, depth := doc, 0; ; {
 		tok, err := d.Token()
-		if errors.Is(err, io.EOF) {
+		// io.EOF alone ends the document: a failed read may wrap it.
+		if err == io.EOF {
 			return doc, nil
 		}
 		if err != nil {
