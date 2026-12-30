@@ -191,6 +191,16 @@ func iccRanges(ctx context.Context, doc *document.Document, csObj ast.PdfObject,
 // Components returns the number of components a colour in the space has.
 func (sc *SampleColor) Components() int { return len(sc.ranges) / 2 }
 
+// PaintsNothing reports whether csObj, the /ColorSpace of an image, is a space
+// [SampleColor.PaintsNothing] reports, resources and page being those
+// [NewSampleColor] takes. It reads the names of the colorants alone, not the tint
+// transform, whose table can be as large as a stream.
+func PaintsNothing(ctx context.Context, doc *document.Document, csObj ast.PdfObject, resources, page ast.PdfDict) bool {
+	cc := colorContext{resources: resources, page: page}
+	arr, family, colorants, ok := tintedColorSpace(ctx, doc, cc.effectiveSpaces(ctx, doc, ast.PdfDict{"ColorSpace": csObj}))
+	return ok && colorants <= maxSampleColorants && paintsNothing(ctx, doc, arr, family)
+}
+
 // PaintsNothing reports a Separation or DeviceN space over the colorant None
 // only, which never marks the page (ISO 32000-1, 8.6.6.4 and 8.6.6.5).
 func (sc *SampleColor) PaintsNothing() bool { return sc.none }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,5 +97,32 @@ func TestAListingReadsEveryForm(t *testing.T) {
 		} else if err != nil || listErr != nil || colorErr != nil || len(images) != 1 || len(colors) != 1 {
 			t.Errorf("%d forms: %v; %d images, %v; %d color spaces, %v", tc.forms, err, len(images), listErr, len(colors), colorErr)
 		}
+	}
+}
+
+// TestAnImageReadsItsTintTableOnce pins that drawing an image decodes the sample
+// table of its tint transform once: a second copy would double the memory of the
+// largest table a stream budget allows.
+func TestAnImageReadsItsTintTableOnce(t *testing.T) { //nolint:paralleltest // it counts what the process allocates.
+	const table = 1 << 24
+	data := limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /X 5 0 R >> >> >>",
+		streamObj("", []byte("100 0 0 100 0 0 cm /X Do")),
+		streamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/DeviceN [/A /B /C] /DeviceGray 6 0 R]", []byte("abc")),
+		streamObj("/FunctionType 0 /Domain [0 1 0 1 0 1] /Range [0 1] /Size [256 256 256] /BitsPerSample 8 /Filter /FlateDecode", deflated(t, make([]byte, table))),
+	)
+	r := openLimited(t, data, models.Limits{})
+	defer r.Close()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := r.RenderPage(context.Background(), 1, func(image.Image) error { return nil }, WithRenderDPI(36)); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	// The decoder reads the table into blocks, then copies them into one slice.
+	if got := after.TotalAlloc - before.TotalAlloc; got < table || got > 5*table/2 {
+		t.Errorf("drawing the image allocates %d MiB for a table of %d", got>>20, table>>20)
 	}
 }
