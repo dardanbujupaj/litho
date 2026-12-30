@@ -578,6 +578,9 @@ func (d *document) boundContent(pr, content *ooxml.Element) *ooxml.Element {
 			return nil
 		}
 	}
+	if pr.Child(ooxml.NSW14, "checkbox") != nil {
+		return nil
+	}
 	text, ok := d.boundText(pr)
 	if !ok {
 		return nil

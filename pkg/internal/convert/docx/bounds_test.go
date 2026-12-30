@@ -86,3 +86,15 @@ func TestCountStart(t *testing.T) {
 		t.Errorf("a list starts at %s, its override at %s", first, over)
 	}
 }
+
+// TestDataBinding_CheckBox keeps the glyph of a bound check box, not the
+// value its store holds.
+func TestDataBinding_CheckBox(t *testing.T) {
+	t.Parallel()
+	const box = `<w14:checkbox xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w14:checked w14:val="1"/></w14:checkbox>`
+	body := boundControl(box, "", "/on[1]", "{11111111-2222-3333-4444-555555555555}", "x")
+	doc := convertBytes(t, boundPackage(t, body, `<on>true</on>`), office.Options{})
+	if got := docText(doc); got != "x" {
+		t.Errorf("text %q, want the check box's x", got)
+	}
+}
