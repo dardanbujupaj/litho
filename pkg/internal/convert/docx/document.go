@@ -306,6 +306,9 @@ type document struct {
 	// the run took them ([document.twoLines]).
 	combineWith []*ooxml.Element
 	combined    bool
+	// partCounts are the list counters the header or footer being built
+	// changed ([document.keepCounts]).
+	partCounts partCounts
 	// combineApart is set while a run is built whose layout its group leaves
 	// plain ([combineGroup.combines]).
 	combineApart bool

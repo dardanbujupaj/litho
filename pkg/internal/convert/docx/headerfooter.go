@@ -189,6 +189,7 @@ func (p *pages) content(sec *section, part string, v *fieldValues) (*layout.Node
 	restore := p.d.comments.apart()
 	n.Children = p.d.finish(p.d.blocks(s, nil, r, 1), false)
 	restore()
+	p.d.restoreCounts()
 	anchors := p.d.marginAnchors
 	p.d.inMargin, p.d.marginAnchors, p.d.page = false, nil, page
 	return n, anchors

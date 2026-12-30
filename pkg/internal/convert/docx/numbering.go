@@ -48,8 +48,14 @@ type abstractNum struct {
 	id           string
 	levels       [maxLevels]level
 	numStyleLink string
-	counters     [maxLevels]int
-	used         [maxLevels]bool
+	listCounts
+}
+
+// listCounts are the counters of a list's levels: the number each reached,
+// and whether it numbered an item since it last restarted.
+type listCounts struct {
+	counters [maxLevels]int
+	used     [maxLevels]bool
 }
 
 // numInstance is a w:num (17.9.15): the abstract numbering it instantiates
@@ -306,6 +312,43 @@ func (ni *numInstance) count(ilvl int) {
 		a.used[ilvl] = true
 	}
 	a.counters[ilvl]++
+}
+
+// partCounts are the counters the lists of a header or a footer had before it
+// was built.
+type partCounts struct {
+	lists    map[*abstractNum]listCounts
+	restarts map[*numInstance][maxLevels]bool
+}
+
+// keepCounts records the counters of ni before a header or a footer first
+// numbers one of its paragraphs: the part is built again for every page and
+// each time it is measured, and its lists number each time as the first.
+func (d *document) keepCounts(ni *numInstance) {
+	if !d.inMargin {
+		return
+	}
+	if d.partCounts.lists == nil {
+		d.partCounts = partCounts{map[*abstractNum]listCounts{}, map[*numInstance][maxLevels]bool{}}
+	}
+	if _, ok := d.partCounts.lists[ni.abs]; !ok {
+		d.partCounts.lists[ni.abs] = ni.abs.listCounts
+	}
+	if _, ok := d.partCounts.restarts[ni]; !ok {
+		d.partCounts.restarts[ni] = ni.restarted
+	}
+}
+
+// restoreCounts gives the lists of the header or footer just built the
+// counters [document.keepCounts] recorded.
+func (d *document) restoreCounts() {
+	for a, c := range d.partCounts.lists {
+		a.listCounts = c
+	}
+	for ni, r := range d.partCounts.restarts {
+		ni.restarted = r
+	}
+	d.partCounts = partCounts{}
 }
 
 // label formats the lvlText of level ilvl: each %n stands for level n's

@@ -787,6 +787,7 @@ func (d *document) paragraph(s *story, c *cond, p *ooxml.Element, depth int) []b
 		// counts it all the same, as Word leaves such items to start a
 		// list at the number it continues.
 		if rp.num != nil {
+			d.keepCounts(rp.num)
 			rp.num.advance(rp.ilvl)
 		}
 		return nil
@@ -1435,6 +1436,7 @@ func (d *document) paraStyle(pp paraProps, mark runProps) (css.Style, float64) {
 //     (no compatibilityMode): the space prints in the label's Times New
 //     Roman.
 func (d *document) number(n *layout.Node, pst *css.Style, rp resolvedPara, st *css.Style) {
+	d.keepCounts(rp.num)
 	label, ordinal := rp.num.next(rp.ilvl)
 	lv := rp.num.levelOf(rp.ilvl)
 	hang := 0.0
