@@ -89,7 +89,7 @@ func (b *pageBuilder) tagTable(table *layout.Node, root *typeset.StructElem, fra
 	}
 	g := b.g
 	key := func(r, c int) [2]int {
-		if tl, ok := g.covered[[2]int{r, c}]; ok {
+		if tl, ok := g.covers.covering(r, c); ok {
 			return tl
 		}
 		return [2]int{r, c}

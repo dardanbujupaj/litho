@@ -455,7 +455,7 @@ func (b *pageBuilder) grid(rg *region, spans map[int][][2]float64) {
 		b.gridPaths = append(b.gridPaths, &typeset.Path{Ops: lineOps(x1+d, y1+d, x2+d, y2+d), Stroke: stroke})
 	}
 	inMerge := func(r, c int, vertical bool) bool {
-		if tl, ok := g.covered[[2]int{r, c}]; ok {
+		if tl, ok := g.covers.covering(r, c); ok {
 			if vertical {
 				return c > tl[1]
 			}

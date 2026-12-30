@@ -568,7 +568,7 @@ func excelMargin(v float64) float64 {
 func (b *builder) planSheet(i int, sh *Sheet) (*sheetPlan, error) {
 	g := newGrid(b.ctx, b.doc, sh)
 	if g.largeMerges > 0 {
-		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("sheet %s merges more than %d cells into one; such a merge is drawn as its first cell", quote(sh.Name), maxMergeCells))
+		b.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("sheet %s merges more than %d cells into one; such a merge is drawn over the cells that show something", quote(sh.Name), maxMergeCells))
 	}
 	g.need = b.textNeed(g)
 	if g.cond != nil && !b.opts.PrintDate.IsZero() {

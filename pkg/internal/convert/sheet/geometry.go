@@ -98,7 +98,7 @@ func (g *grid) sums(prefix *[]float64) *[]float64 {
 // read the grid at once. It goes no further: a workbook may hold a sheet of
 // one cell many thousand times.
 func (g *grid) freeze(row, col int) {
-	for _, m := range g.merges {
+	for _, m := range g.mergeRanges {
 		row, col = max(row, m.LastRow), max(col, m.LastColumn)
 	}
 	g.colX(col + 1)

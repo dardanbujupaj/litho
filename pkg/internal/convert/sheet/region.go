@@ -92,7 +92,7 @@ func (b *pageBuilder) units(rg *region, row func() bool, fn func(u *unit)) {
 				continue
 			}
 			r0, c0 := r, c
-			if tl, ok := g.covered[[2]int{r, c}]; ok {
+			if tl, ok := g.covers.covering(r, c); ok {
 				r0, c0 = tl[0], tl[1]
 				if seen[tl] || (r0 >= rg.rows.first && c0 >= rg.cols.first) {
 					continue

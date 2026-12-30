@@ -526,7 +526,7 @@ func (b *pageBuilder) emptyAt(r, c int) bool {
 	if c < 0 || c >= b.g.colEnd {
 		return false
 	}
-	if _, ok := b.g.covered[[2]int{r, c}]; ok {
+	if _, ok := b.g.covers.covering(r, c); ok {
 		return false
 	}
 	if _, ok := b.g.merges[[2]int{r, c}]; ok {

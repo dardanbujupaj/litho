@@ -511,7 +511,7 @@ func (g *grid) mergesCrossing(cols []band) [][]Range {
 	bandOf := func(c int) int {
 		return sort.Search(len(cols), func(i int) bool { return cols[i].first > c }) - 1
 	}
-	for _, m := range g.merges {
+	for _, m := range g.mergeRanges {
 		if m.LastColumn == m.FirstColumn {
 			continue
 		}
@@ -739,8 +739,8 @@ func (sp *sheetPlan) lastMerged(rows, cols []band) (int, int) {
 		return min(i, len(bs)-1)
 	}
 	lastR, lastC := -1, -1
-	for at0, m := range g.merges {
-		c := g.cell(at0[0], at0[1])
+	for _, m := range g.mergeRanges {
+		c := g.cell(m.FirstRow, m.FirstColumn)
 		if !g.doc.ExcelRules && (c == nil || !g.shows(c)) || m.LastRow < rows[0].first || m.LastColumn < cols[0].first {
 			continue
 		}
