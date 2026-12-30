@@ -1364,6 +1364,10 @@ var (
 //     options; a multiple select of two options as two rows and two empty
 //     ones.
 func (b *builder) listBox(n *dom.Node, st *css.Style, rows int, disabled bool) []*layout.Node {
+	// A size of a few digits asks for thousands of rows.
+	if !b.hold(int64(rows) * generatedCost) {
+		return nil
+	}
 	all := selectRows(n)
 	ctl := &layout.Control{Kind: layout.ControlListBox, Rows: rows, Disabled: disabled}
 	first, last := 0, -1
@@ -1389,9 +1393,20 @@ func (b *builder) listBox(n *dom.Node, st *css.Style, rows int, disabled bool) [
 	node := &layout.Node{Kind: layout.Element, Style: box, Control: ctl}
 	node.ID, _ = attr(n, "id")
 	formRole(node, n, typeset.PrintList, false)
+	// Rows alike share one style.
+	type look struct {
+		style                      *css.Style
+		heading, grouped, selected bool
+	}
+	styles := map[look]*css.Style{}
 	for i := first; i < len(all) && i < first+rows; i++ {
 		r := all[i]
-		rs := b.listRowStyle(r, st)
+		k := look{style: b.computed.Style(r.n), heading: r.heading, grouped: r.grouped, selected: r.selected}
+		rs := styles[k]
+		if rs == nil {
+			rs = b.listRowStyle(r, st)
+			styles[k] = rs
+		}
 		row := &layout.Node{Kind: layout.Element, Style: rs}
 		if r.label != "" {
 			row.Children = []*layout.Node{{Kind: layout.Text, Style: rs, Text: r.label}}
