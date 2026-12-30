@@ -1,7 +1,6 @@
 package lexer
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -160,7 +159,7 @@ func (l *Lexer) readNameEscape(buf *[]byte) (bool, error) {
 	hi, err := l.reader.ReadByte()
 	if err != nil {
 		*buf = append(*buf, '#')
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			return true, nil
 		}
 		return true, fmt.Errorf("reading name escape: %w", err)
@@ -180,7 +179,7 @@ func (l *Lexer) readNameEscape(buf *[]byte) (bool, error) {
 	if err != nil {
 		*buf = append(*buf, '#')
 		*buf = append(*buf, hi)
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			return true, nil
 		}
 		return true, fmt.Errorf("reading name escape: %w", err)
