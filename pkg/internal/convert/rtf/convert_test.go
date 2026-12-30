@@ -124,3 +124,15 @@ func TestConvert_HeaderLinks(t *testing.T) {
 		}
 	}
 }
+
+// TestConvert_BitmapWithoutPixels warns of a bitmap that ends in its
+// header, as of any other picture that does not decode.
+func TestConvert_BitmapWithoutPixels(t *testing.T) {
+	d, err := docx.ConvertRTF(t.Context(), strings.NewReader(`{\rtf1 a{\pict\dibitmap0\picw10\pich10\picwgoal150\pichgoal150 28000000}b}`), testFonts(t), office.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0].Message, "picture") {
+		t.Errorf("warnings %+v, want one of the picture left out", d.Warnings)
+	}
+}
