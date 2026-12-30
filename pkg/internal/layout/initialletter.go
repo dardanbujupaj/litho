@@ -351,30 +351,23 @@ func (e *engine) capHeight(st *css.Style, lang string) float64 {
 }
 
 // addFloatRect records the margin box of the float f, placed, in bc, and
-// returns its index there, -1 past [maxFloats]. initial marks an initial
-// letter.
+// returns its index there, -1 beside more than [maxFloats] others. initial
+// marks an initial letter.
 func (e *engine) addFloatRect(f *box, bc *bfc, initial bool) int {
-	if len(bc.floats) >= maxFloats {
-		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d floats in one formatting context: later ones do not push content aside", maxFloats), f.y)
+	if bc.crowded(f.y - f.m[css.Top]) {
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d floats beside each other: later ones do not push content aside", maxFloats), f.y)
 		return -1
 	}
-	bc.floats = append(bc.floats, floatRect{
+	return bc.add(floatRect{
 		side: f.float, x0: f.x - f.m[css.Left], y0: f.y - f.m[css.Top],
 		x1: f.x - f.m[css.Left] + f.marginW(), y1: f.y - f.m[css.Top] + f.marginH(), initial: initial,
 		overflows: f.st.FloatOverflows,
 	})
-	return len(bc.floats) - 1
 }
 
 // clearInitial returns the bottom of the lowest initial letter of c, -Inf
 // for none: a block that starts with an initial letter, or that
 // establishes a formatting context, goes below it (CSS Inline 3, 4.9.2).
 func (c *bfc) clearInitial() float64 {
-	y := math.Inf(-1)
-	for _, f := range c.floats {
-		if f.initial {
-			y = max(y, f.y1)
-		}
-	}
-	return y
+	return c.lowest(func(k *floatChunk) float64 { return cleared(&k.letters, css.ClearBoth) })
 }

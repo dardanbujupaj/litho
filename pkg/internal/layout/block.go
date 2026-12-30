@@ -304,10 +304,7 @@ func (mc *marginState) alignFloats(y float64) {
 			continue
 		}
 		f.box.shift(0, dy)
-		if f.idx >= 0 && f.idx < len(f.bc.floats) {
-			f.bc.floats[f.idx].y0 += dy
-			f.bc.floats[f.idx].y1 += dy
-		}
+		f.bc.shiftFloat(f.idx, dy)
 		f.y = y
 	}
 }
@@ -387,10 +384,7 @@ func (mc *marginState) commitFloats(y float64) {
 				continue
 			}
 			f.box.shift(0, dy)
-			if f.idx >= 0 && f.idx < len(f.bc.floats) {
-				f.bc.floats[f.idx].y0 += dy
-				f.bc.floats[f.idx].y1 += dy
-			}
+			f.bc.shiftFloat(f.idx, dy)
 		}
 	}
 	mc.floats = nil
@@ -1326,7 +1320,9 @@ func (e *engine) layoutOwnContext(b *box, cb cblock) {
 	if b == e.rootBox {
 		// The document's formatting context keeps clear the boxes the
 		// previous pass wrapped (framewrap.go).
-		own.floats = e.seedWraps(e.wraps)
+		for _, r := range e.seedWraps(e.wraps) {
+			own.add(r)
+		}
 	}
 	if ratioH && contentMinimum(b) && b.st.FlexOrGrid() && !wrapsColumns(b) {
 		// A flex or grid container lays its content out against its
@@ -1467,7 +1463,7 @@ func (e *engine) layoutBlockKids(b *box, cb cblock, bc *bfc, cursor float64, mc 
 	restore := func(s snapshot) float64 {
 		e.clampRestore(s.clamp)
 		*mc = s.mc.clone()
-		bc.floats = bc.floats[:s.floats]
+		bc.truncate(s.floats)
 		e.rollbackWarnings(s.warnings)
 		return s.cursor
 	}
@@ -2078,6 +2074,7 @@ func (e *engine) layoutFloat(f *box, cb cblock, bc *bfc, minY float64) int {
 		if r.area = e.fragmentedShape(f, f.st.ShapeOutside, cb.w, r.y0, r.y1); r.area == nil {
 			r.area = e.newFloatShape(f, f.st.ShapeOutside, cb.w)
 		}
+		bc.changed(i)
 	}
 	if i >= 0 && clampPage >= 0 {
 		// The text wraps around the part of the float over the page
@@ -2089,6 +2086,7 @@ func (e *engine) layoutFloat(f *box, cb cblock, bc *bfc, minY float64) int {
 		if r.area != nil {
 			r.area.moveDown(f.y - f.m[css.Top] - r.y0)
 		}
+		bc.changed(i)
 	}
 	return i
 }

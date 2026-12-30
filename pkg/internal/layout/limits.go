@@ -122,10 +122,13 @@ const ctxCheckEvery = 1024
 // guard, not spec-mandated: a tagged document nests a dozen roles.
 const maxStructDepth = 200
 
-// maxFloats bounds the floats one block formatting context tracks at once:
-// a float past it is laid out where it stands, without excluding the
-// content beside it, with a warning. Anti-DoS guard, not spec-mandated:
-// placing a float scans the floats tracked, and pages hold a handful.
+// maxFloats bounds the floats of one block formatting context that lie
+// beside each other: a float past it is laid out where it stands, without
+// excluding the content beside it, with a warning. Anti-DoS guard, not
+// spec-mandated: each line box scans the floats beside it, and a page as
+// wide as a page can be ([maxPageSide]) holds a thousand floats 14 points
+// wide in a row. The floats that end above a line cost it nothing
+// ([bfc.at]), so their number has no bound but the memory budget.
 const maxFloats = 1024
 
 // maxRelayouts bounds the extra layout passes of one Layout call: the

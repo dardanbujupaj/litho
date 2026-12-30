@@ -210,12 +210,12 @@ func (e *engine) layoutWordFloat(f *box, cb cblock, bc *bfc, top float64) int {
 			f.shift(0, ny-f.y)
 		}
 	}
-	if len(bc.floats) >= maxFloats {
-		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d floats in one formatting context: later ones do not push content aside", maxFloats), f.y)
+	r := e.wordRect(f)
+	if bc.crowded(r.y0) {
+		e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("more than %d floats beside each other: later ones do not push content aside", maxFloats), f.y)
 		return -1
 	}
-	bc.floats = append(bc.floats, e.wordRect(f))
-	return len(bc.floats) - 1
+	return bc.add(r)
 }
 
 // frameMoves reports whether the text frame f, whose paragraph's first line
@@ -518,7 +518,7 @@ func (e *engine) collectWordWraps(b *box, out []wrapSeed) []wrapSeed {
 // less each such float's exclusion. It returns false when no piece does.
 func (c *bfc) split(y, h, l, r, from float64) (float64, float64, bool) {
 	var cuts [][2]float64
-	for _, f := range c.at(y) {
+	for _, f := range c.at(y, h) {
 		by, bh := f.wordBand(y, h)
 		if f.wrap != css.FrameWrapBoth || !f.overlaps(by, bh) {
 			continue
@@ -558,12 +558,12 @@ func (d *mcolData) wrapInside(bc *bfc) *bfc {
 		return bc
 	}
 	left := *bc
-	left.floats = nil
+	left.floats, left.chunks, left.near = nil, nil, nil
 	for _, f := range bc.floats {
 		if word(f) {
 			d.outer = append(d.outer, f)
 		} else {
-			left.floats = append(left.floats, f)
+			left.add(f)
 		}
 	}
 	return &left

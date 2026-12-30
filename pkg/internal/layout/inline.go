@@ -991,6 +991,7 @@ func (s *inlineState) followPush(p *ifcPara, own int, top float64) {
 			b.shift(0, dy)
 			b.anchorTop = top
 			*r = e.wordRect(b)
+			s.bc.changed(i)
 			break
 		}
 	}
@@ -1127,7 +1128,7 @@ func (e *engine) layoutInline(b *box, cb cblock, bc *bfc, cursor float64, mc *ma
 	if b.st.TextWrapStyle == css.WrapStyleBalance && free || pretty {
 		restore := func() {
 			e.clampRestore(clampSaved)
-			bc.floats = bc.floats[:floats]
+			bc.truncate(floats)
 			e.rollbackWarnings(warnings)
 			*mc = saved.clone()
 		}
@@ -1147,7 +1148,7 @@ func (e *engine) layoutInline(b *box, cb cblock, bc *bfc, cursor float64, mc *ma
 		e.clampRestore(clampSaved)
 		end = e.flowLines(b, d, cb, bc, cursor, mc, forced)
 		if e.err == nil && pass < maxFragmentationPasses-1 && e.fitDropCaps(b, d) {
-			bc.floats = bc.floats[:floats]
+			bc.truncate(floats)
 			e.rollbackWarnings(warnings)
 			*mc = saved.clone()
 			continue
@@ -1159,7 +1160,7 @@ func (e *engine) layoutInline(b *box, cb cblock, bc *bfc, cursor float64, mc *ma
 		if !changed || !e.relayout(cursor) {
 			break
 		}
-		bc.floats = bc.floats[:floats]
+		bc.truncate(floats)
 		e.rollbackWarnings(warnings)
 		*mc = saved.clone()
 	}

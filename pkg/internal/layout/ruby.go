@@ -1061,10 +1061,7 @@ func (s *inlineState) lowerLetter(f *box, at int, grow float64) {
 		return
 	}
 	f.shift(0, grow)
-	if at >= 0 && at < len(s.bc.floats) {
-		s.bc.floats[at].y0 += grow
-		s.bc.floats[at].y1 += grow
-	}
+	s.bc.shiftFloat(at, grow)
 }
 
 // rubyEnd returns how much the block of the inline formatting context

@@ -172,8 +172,7 @@ func (c *bfc) shiftFloats(y, dy float64) {
 	}
 	for i := range c.floats {
 		if f := &c.floats[i]; !f.initial && f.y0 >= y-eps {
-			f.y0 += dy
-			f.y1 += dy
+			c.shiftFloat(i, dy)
 		}
 	}
 }
@@ -186,8 +185,7 @@ func (c *bfc) shiftFloatsBefore(y, dy float64) {
 	}
 	for i := range c.floats {
 		if f := &c.floats[i]; !f.initial && f.y0 < y-eps {
-			f.y0 += dy
-			f.y1 += dy
+			c.shiftFloat(i, dy)
 		}
 	}
 }
