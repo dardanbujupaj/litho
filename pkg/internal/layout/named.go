@@ -155,9 +155,14 @@ func (e *engine) mark(p int, name string, blank bool, owner *box) {
 	if p < 0 || p > e.maxPages || e.cols != nil {
 		return
 	}
+	from := p
+	if blank {
+		from--
+	}
 	for i := range e.marks {
-		if i > p || e.marks[i].owner == owner {
-			e.marks[i] = pageMark{}
+		if m := &e.marks[i]; m.set && (i > p || m.owner == owner) {
+			*m = pageMark{}
+			from = min(from, i)
 		}
 	}
 	for len(e.marks) <= p {
@@ -167,7 +172,7 @@ func (e *engine) mark(p int, name string, blank bool, owner *box) {
 	if blank && p > 0 {
 		e.marks[p-1] = pageMark{set: true, name: name, blank: true, owner: owner}
 	}
-	e.geom.resync()
+	e.geom.resync(from)
 }
 
 // infoOf returns the page p as the forced breaks decided it: the name of
@@ -205,23 +210,30 @@ func startsGroup(b *box) bool {
 // forgets the group b made before and every group past p, which the layout
 // makes again as it reaches them, as [engine.mark] forgets marks.
 func (e *engine) startGroup(b *box, p int) {
+	from := p
 	kept := e.groups[:0]
 	for _, g := range e.groups {
 		if g.owner != b && g.page <= p {
 			kept = append(kept, g)
+		} else {
+			from = min(from, g.page)
 		}
 	}
 	e.groups = kept
 	e.groups = append(e.groups, pageGroup{owner: b, name: b.st.Page, page: p, end: -1})
-	e.geom.resync()
+	e.geom.resync(from)
 }
 
 // endGroup records the page the box of b's page group ends on.
 func (e *engine) endGroup(b *box) {
 	for i := range e.groups {
 		if g := &e.groups[i]; g.owner == b {
+			from := g.end
 			g.end = max(e.pageOf(max(b.y+b.borderH()-1e-3, b.y, 0)), g.page)
-			e.geom.resync()
+			if from < 0 || from > g.end {
+				from = g.end
+			}
+			e.geom.resync(from + 1)
 			return
 		}
 	}

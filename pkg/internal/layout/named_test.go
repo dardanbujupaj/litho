@@ -353,3 +353,26 @@ func TestNarrowest_AnswersEveryRun(t *testing.T) {
 		}
 	}
 }
+
+// TestNamedPages_GroupsCostTheirPages locks that a page group resolves the
+// pages from its own on alone: twice the chapters allocate about twice as
+// much, not four times.
+func TestNamedPages_GroupsCostTheirPages(t *testing.T) {
+	allocs := func(n int) float64 {
+		chapter := sty(height(5), func(s *css.Style) { s.Page, s.BreakBefore = "chapter", css.Page })
+		kids := make([]*Node, 0, n)
+		for range n {
+			kids = append(kids, el(chapter))
+		}
+		root := doc(kids...)
+		pf := func(PageInfo) PageBox { return page(20, 20) }
+		return testing.AllocsPerRun(1, func() {
+			if _, err := Layout(t.Context(), root, ahem(t), Options{Page: page(20, 20), PageFor: pf, PageGroups: true}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if one, two := allocs(200), allocs(400); two > 2.5*one {
+		t.Errorf("400 chapters allocate %v times, 200 chapters %v times", two, one)
+	}
+}

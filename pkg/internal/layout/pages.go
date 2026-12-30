@@ -100,15 +100,17 @@ func (g *geometry) grow() bool {
 	return true
 }
 
-// resync drops the page boxes from the first one resolved for a page
-// whose name or blankness has changed since: they resolve again as the
-// layout reaches them. The pages before keep their boxes, so every flow
-// position above the first dropped page's top keeps its page.
-func (g *geometry) resync() {
+// resync drops the page boxes from the first one, page from or one after
+// it, resolved for a page whose name, blankness or groups have changed
+// since, the caller having changed those of no page before from: they
+// resolve again as the layout reaches them. The pages before keep their
+// boxes, so every flow position above the first dropped page's top keeps
+// its page.
+func (g *geometry) resync(from int) {
 	if g.e == nil || g.e.opts.PageFor == nil {
 		return
 	}
-	for i := 1; i < len(g.infos); i++ {
+	for i := max(from, 1); i < len(g.infos); i++ {
 		if !sameInfo(g.e.infoOf(i), g.infos[i]) {
 			g.boxes, g.infos, g.tops = g.boxes[:i], g.infos[:i], g.tops[:i+1]
 			return
