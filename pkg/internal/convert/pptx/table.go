@@ -101,6 +101,7 @@ func (r *reader) table(c *shapeCtx, tbl *ooxml.Element) (*slides.Table, error) {
 	}
 	ncols := len(t.ColumnWidths)
 	if ncols == 0 {
+		r.warn(warn.PartMalformed, warn.Omitted, "a table without columns is left out")
 		return nil, nil
 	}
 	var trs []*ooxml.Element

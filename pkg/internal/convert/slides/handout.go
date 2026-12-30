@@ -6,6 +6,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // handoutGap is the room between two slides of a handout page, and
@@ -247,6 +248,7 @@ func (b *builder) handoutPage(n int, group []*Slide, numberOf func(*Slide) int) 
 		frags, slideLinks, sect := b.slideContent(s, numberOf(s), sw, sh)
 		sects = append(sects, sect)
 		if i >= len(areas) || !numeric.Positive(areas[i].Width) {
+			b.warn(warn.ContentUnsupported, warn.Omitted, "a slide is left out of a handout page whose size and margins leave it no room")
 			continue
 		}
 		r := areas[i]
