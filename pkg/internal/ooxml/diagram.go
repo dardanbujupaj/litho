@@ -640,7 +640,10 @@ func (d *Diagram) index() {
 		}
 	}
 	depths := chainDepths{parent: parent, known: map[string]int{}}
-	for dest, m := range byOrd {
+	// In order: the depths of points whose parents run in a circle follow
+	// the first of them asked for.
+	for _, dest := range sortedKeys(byOrd) {
+		m := byOrd[dest]
 		ords := make([]int, 0, len(m))
 		for o := range m {
 			ords = append(ords, o)
@@ -664,8 +667,9 @@ type chainDepths struct {
 	known  map[string]int
 }
 
-// of returns the parents above the point id. Points whose parents run in a
-// circle count those met before it closes.
+// of returns how many parents are above the point id. Points whose parents
+// run in a circle take their depths from the walk of the first of them
+// asked for, which stops where the circle closes.
 func (c *chainDepths) of(id string) int {
 	var chain []string
 	on := map[string]bool{}
