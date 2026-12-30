@@ -218,7 +218,9 @@ func (r *reader) openNote() {
 	holder := r.story
 	auto := holder.noteRef
 	holder.noteRef = false
-	props := r.group().char
+	// The note's group gets back what it opened with: the reference and the
+	// text before it are formatted by the holder's paragraph.
+	props, para := r.group().char, r.group().para
 	s := &story{part: "word/footnotes.xml", charge: &r.other, kind: noteStory}
 	// Pictures are related to the part the note ends in; \ftnalt changes it.
 	if !r.doc.pageNotes {
@@ -231,7 +233,7 @@ func (r *reader) openNote() {
 		}
 		id := strconv.Itoa(len(r.notes[i]) + 1)
 		r.notes[i] = append(r.notes[i], setAttrs(r.el(name, blocks...), "id", id))
-		r.group().char = props
+		r.group().char, r.group().para = props, para
 		ref := r.attrs(name+"Reference", "id", id)
 		if !auto {
 			ref.Attrs = append(ref.Attrs, attr("customMarkFollows", "1"))
@@ -270,12 +272,14 @@ func (r *reader) remarkDest(w string) bool {
 			return true
 		}
 		r.remark = ""
+		props, para := r.group().char, r.group().para
 		r.push(&story{part: "word/comments.xml", charge: &r.other, kind: remarkStory}, func(blocks []*ooxml.Element) {
 			id := r.remark
 			if id == "" {
 				id = "c" + strconv.Itoa(len(r.comments))
 			}
 			r.comments = append(r.comments, setAttrs(r.el("comment", blocks...), "id", id, "author", strings.TrimSpace(r.writer), "initials", r.initials))
+			r.group().char, r.group().para = props, para
 			r.addElem(r.attrs("commentReference", "id", id))
 		})
 	default:
