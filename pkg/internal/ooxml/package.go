@@ -292,7 +292,7 @@ func (r *partReader) Read(b []byte) (int, error) {
 	if r.n > r.limit {
 		return n, office.EntryTooLarge(r.p.mem, r.name)
 	}
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && err != io.EOF { // a failed read may wrap it
 		return n, fmt.Errorf("%w: reading part %s: %w", office.ErrMalformed, r.name, err)
 	}
 	return n, err // io.EOF ends the part and must stay unwrapped

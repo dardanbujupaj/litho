@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // the font obfuscation of EPUB derives its key with SHA-1 (EPUB 3.3, 4.4.3); it protects nothing here
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -199,7 +198,7 @@ func (e *entry) Read(b []byte) (int, error) {
 		return 0, err
 	}
 	n, err := e.rc.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && err != io.EOF { // a failed read may wrap it
 		return n, fmt.Errorf("%w: reading the package entry %s: %w", office.ErrMalformed, warn.Shown(e.name), err)
 	}
 	return n, err // io.EOF ends the entry and must stay unwrapped

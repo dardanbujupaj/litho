@@ -2,7 +2,6 @@ package rtf
 
 import (
 	"bufio"
-	"errors"
 	"io"
 
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -121,7 +120,7 @@ func (l *Lexer) Offset() int64 { return l.at }
 // peek returns the bytes held, at least one unless the source has ended.
 func (l *Lexer) peek() ([]byte, error) {
 	if _, err := l.r.Peek(1); err != nil {
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF { // a failed read may wrap it
 			return nil, nil
 		}
 		return nil, err
@@ -140,7 +139,7 @@ func (l *Lexer) skip(n int) {
 func (l *Lexer) control(t *Token) (bool, error) {
 	// A word, its number and the space after it.
 	b, err := l.r.Peek(maxWord + maxDigits + 3)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && err != io.EOF { // a failed read may wrap it
 		return false, err
 	}
 	if len(b) < 2 {
@@ -201,7 +200,7 @@ func (l *Lexer) control(t *Token) (bool, error) {
 		skipped, err := io.CopyN(io.Discard, l.r, int64(max(t.Value, 0)))
 		l.at += skipped
 		t.Len = skipped
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil && err != io.EOF { // a failed read may wrap it
 			return false, err
 		}
 	}

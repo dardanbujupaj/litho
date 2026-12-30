@@ -332,7 +332,7 @@ func parse(ctx context.Context, in *office.TokenReader, understood []string, cou
 	var kids []*Element
 	for {
 		tok, err := dec.RawToken()
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF { // a failed read may wrap it
 			break
 		}
 		if errors.Is(err, limits.ErrInputTooLarge) || errors.Is(err, office.ErrMalformed) {

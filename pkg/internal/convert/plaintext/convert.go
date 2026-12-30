@@ -3,7 +3,6 @@ package plaintext
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -154,11 +153,11 @@ type source struct {
 // false at the end of the source.
 func (s *source) next() (r rune, ok bool, err error) {
 	r, _, err = s.r.ReadRune()
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF { // a failed read may wrap it
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("reading the plain text source: %w", err)
+		return 0, false, fmt.Errorf("reading the source: %w", err)
 	}
 	return r, true, nil
 }
@@ -167,11 +166,11 @@ func (s *source) next() (r rune, ok bool, err error) {
 // CR LF pair.
 func (s *source) skipLF() error {
 	b, err := s.r.ReadByte()
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF { // a failed read may wrap it
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading the plain text source: %w", err)
+		return fmt.Errorf("reading the source: %w", err)
 	}
 	if b != '\n' {
 		// A byte just read always goes back.

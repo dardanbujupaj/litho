@@ -3,6 +3,7 @@ package rtf
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"strings"
 
@@ -239,7 +240,7 @@ func (r *reader) read() error {
 		}
 		t, ok, err := r.lex.Next()
 		if err != nil {
-			return err
+			return fmt.Errorf("reading the source: %w", err)
 		}
 		if !ok {
 			break

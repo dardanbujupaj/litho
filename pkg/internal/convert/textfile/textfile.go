@@ -3,7 +3,6 @@ package textfile
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"unicode/utf8"
@@ -80,8 +79,7 @@ func Open(ctx context.Context, src io.Reader, locale models.Locale, o office.Sou
 	if err != nil {
 		return nil, fmt.Errorf("reading the source: %w", err)
 	}
-	// A file that grew since the passes over it gives what they read.
-	t.r = decoded(io.LimitReader(r, t.size), t.page)
+	t.r = decoded(&sizedReader{r: r, left: t.size}, t.page)
 	return t, nil
 }
 
@@ -159,10 +157,29 @@ func decoded(r io.Reader, p page) io.Reader {
 	head := make([]byte, len(utf8Mark))
 	n, err := io.ReadFull(r, head)
 	head = bytes.TrimPrefix(head[:n], utf8Mark)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return io.MultiReader(bytes.NewReader(head), failedReader{err})
 	}
 	return io.MultiReader(bytes.NewReader(head), r)
+}
+
+// sizedReader reads the bytes the passes over a source counted: what the
+// source gained since is left out, and one that lost some fails.
+type sizedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (s *sizedReader) Read(p []byte) (int, error) {
+	if s.left <= 0 {
+		return 0, io.EOF
+	}
+	n, err := s.r.Read(p[:min(int64(len(p)), s.left)])
+	s.left -= int64(n)
+	if err == io.EOF && s.left > 0 { // a failed read may wrap it
+		err = fmt.Errorf("the source lost %d bytes while it was read: %w", s.left, io.ErrUnexpectedEOF)
+	}
+	return n, err
 }
 
 // failedReader fails every read with err.
@@ -190,7 +207,7 @@ func scan(ctx context.Context, r io.Reader, maxBytes int64, read func(piece []by
 			return 0, limits.SourceTooLong(maxBytes)
 		}
 		read(buf[:n])
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF { // a failed read may wrap it
 			return size, nil
 		}
 		if err != nil {

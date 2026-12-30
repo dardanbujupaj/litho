@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -95,7 +94,7 @@ func parseXML(ctx context.Context, data []byte, content bool) (*dom.Node, error)
 	}
 	for {
 		tok, err := d.Token()
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF { // a failed read may wrap it
 			break
 		}
 		if err != nil {

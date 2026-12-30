@@ -3,6 +3,7 @@ package textfile_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -135,6 +136,62 @@ func TestOpen_Spools(t *testing.T) {
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Errorf("%d temp files left, %v", len(files), err)
+	}
+}
+
+// cutSource is a seekable source whose reads fail, from the pass after good
+// ones on, with an error that wraps io.EOF once half its bytes are read. A
+// lost one ends there instead, as a file cut short between two passes does.
+type cutSource struct {
+	*strings.Reader
+	good int
+	lost bool
+}
+
+func (c *cutSource) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekStart {
+		c.good--
+	}
+	return c.Reader.Seek(offset, whence)
+}
+
+func (c *cutSource) Read(p []byte) (int, error) {
+	at := c.Size() - int64(c.Len())
+	if c.good >= 0 {
+		return c.Reader.Read(p)
+	}
+	if left := c.Size()/2 - at; left > 0 {
+		return c.Reader.Read(p[:min(int64(len(p)), left)])
+	}
+	if c.lost {
+		return 0, io.EOF
+	}
+	return 0, fmt.Errorf("the disk was removed: %w", io.EOF)
+}
+
+// TestOpen_FailsOnASourceThatStopsEarly checks that no pass over a source
+// takes a read error that wraps io.EOF, or a file that lost bytes since the
+// pass before, for the end of the text.
+func TestOpen_FailsOnASourceThatStopsEarly(t *testing.T) {
+	t.Parallel()
+	read := func(src io.Reader) error {
+		text, err := textfile.Open(context.Background(), src, "", office.SourceOptions{})
+		if err != nil {
+			return err
+		}
+		_, err = io.ReadAll(text)
+		return err
+	}
+	for _, s := range []string{"ab", strings.Repeat("a", 3000), strings.Repeat("a", 3000) + "\xe9"} {
+		for good := range 4 {
+			c := &cutSource{Reader: strings.NewReader(s), good: good}
+			if err := read(c); c.good < 0 && !errors.Is(err, io.EOF) {
+				t.Errorf("%d bytes, %d good passes: error %v, want that of the read", len(s), good, err)
+			}
+		}
+		if err := read(&cutSource{Reader: strings.NewReader(s), good: 1, lost: true}); len(s) < 3001 && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("%d bytes cut before the last pass: error %v, want io.ErrUnexpectedEOF", len(s), err)
+		}
 	}
 }
 
