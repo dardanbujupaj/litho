@@ -57,9 +57,9 @@ func levelNames(cats Data, n int, loc models.Locale) [][]string {
 // them, in ems of their font size (placeLevels).
 const officeLevelPad = 0.074
 
-// placeLevels lays out the labels of d, a category axis across the page
-// whose categories have several levels, as LibreOffice prints them: the
-// innermost level's labels under each category, one line each, and under
+// placeLevels lays out the labels of d, a category axis whose categories
+// have several levels. Across the page they lie as LibreOffice prints them:
+// the innermost level's labels under each category, one line each, and under
 // them a row for each outer level, outermost last, each label centred
 // under its group of categories and broken at the group's width. A group
 // starts at a category whose label at that level is not empty, or where
@@ -67,6 +67,16 @@ const officeLevelPad = 0.074
 // than its room, the innermost labels stand upright. Between the groups
 // of each level a line runs from the axis past the rows of that level
 // and the levels inside it ([dim.seps]).
+//
+// Office's rows ([Chart.Rules]) are each as high as its labels, the gap
+// between an axis and its labels over them and officeLevelPad under them,
+// and its lines run from row to row without a tick mark's length. Its
+// innermost labels break between their words as those of one level do, and
+// stand upright, thinned where they overlap, when a word is wider than its
+// category; an outer label turns nothing. A group is at least a line's
+// height a category wide for its label to break in. Beside a vertical axis
+// the rows are columns, their gap that of its labels: the innermost labels
+// run across the page, the outer ones up it.
 //
 // # Corpus evidence
 //
@@ -87,19 +97,6 @@ const officeLevelPad = 0.074
 //     years 11.28 pt longer. tdf107097 with "Gla" and "Liv" for its long
 //     cities, or 30 cm wide, prints "A" and "B" unturned, its lines 15.54,
 //     26.82 and 38.10 pt long.
-//
-// Office's rows ([Chart.Rules]) are each as high as its labels, the gap
-// between an axis and its labels over them and officeLevelPad under them,
-// and its lines run from row to row without a tick mark's length. Its
-// innermost labels break between their words as those of one level do, and
-// stand upright, thinned where they overlap, when a word is wider than its
-// category; an outer label turns nothing. A group is at least a line's
-// height a category wide for its label to break in. Beside a vertical axis
-// the rows are columns, their gap that of its labels: the innermost labels
-// run across the page, the outer ones up it.
-//
-// # Corpus evidence
-//
 //   - openxmlsdk/xlsx: O12_templates/BloodPressureTracker_TP10073878.xltx:
 //     Excel prints "Morning" and "Evening" at 10 pt, their dates a row
 //     lower, in rows of 18.54 pt where the face's line is 11.46 pt high,

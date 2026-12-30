@@ -46,14 +46,16 @@ type timeAxis struct {
 }
 
 // maxTimeTicks bounds the major ticks of a date axis. Anti-DoS guard, not
-// spec-mandated: a major unit the file fixes that gives more is ignored
-// for the automatic one, which gives at most a few hundred.
+// spec-mandated: a major unit the file fixes that gives this many or more
+// is ignored for the automatic one, which gives at most a few hundred.
 const maxTimeTicks = 1024
 
 // newTimeAxis returns the time layout of a date axis ax over the
-// categories cats, nil when they are not all dates. A slot is a day, or a calendar month or year when
-// ax counts in months or years (ECMA-376 Part 1, 21.2.2.18
-// baseTimeUnit): each date then falls in the slot of its month or year.
+// categories cats, nil when ax is no date axis, when cats holds a text or no
+// number, or when a number in it is no serial day from 1 to maxSerialDay. A
+// slot is a day, or a calendar month or year when ax counts in months or
+// years (ECMA-376 Part 1, 21.2.2.18 baseTimeUnit): each date then falls in
+// the slot of its month or year.
 //
 // # Corpus evidence
 //
@@ -206,7 +208,7 @@ func (t *timeAxis) frac(i float64, between bool) float64 {
 }
 
 // fit chooses the major unit for an axis length points long: the unit
-// the file fixes when it gives at most maxTimeTicks ticks, else Office's
+// the file fixes when it gives fewer than maxTimeTicks ticks, else Office's
 // automatic unit (officeTimeUnit).
 //
 // On an axis of months or years the unit is a whole number of slots:

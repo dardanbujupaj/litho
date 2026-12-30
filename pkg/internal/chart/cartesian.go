@@ -64,9 +64,9 @@ type dim struct {
 	loc models.Locale
 	// other is the crossing dimension.
 	other *dim
-	// counted is the front plane whose length Office counts d's labels on
-	// (officeCountLength): inner but for a turned plot before its last
-	// pass.
+	// counted is the rectangle whose length Office counts d's labels on
+	// (officeCountLength): inner, or in a three-dimensional plot the one
+	// its view or box sets in its place.
 	counted typeset.Rect
 	// roomBack counts d's labels with the whole room the category labels
 	// take given back (officeCountLength).
@@ -347,7 +347,16 @@ func (d *dim) tickPositions() []float64 {
 	return out
 }
 
-// cartesian draws the groups of a plot area with axes into avail.
+// cartesian draws the groups of a plot area with axes into avail. Rows of
+// category labels of several levels that leave no plot area give way to
+// the innermost one.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/RelationalPivotA2.xlsx:
+//     Excel prints the seven levels of 92 categories over each other and
+//     past the chart's bottom edge, under a plot area 6 pt high in which no
+//     bar can be read.
 func (rd *renderer) cartesian(avail typeset.Rect) {
 	c := rd.c
 	g0 := c.Groups[0]
@@ -480,13 +489,6 @@ func (rd *renderer) cartesian(avail typeset.Rect) {
 		if !settle(avail) && len(x.levels) > 0 {
 			// Rows of labels that leave no plot area give way to the
 			// innermost one.
-			//
-			// # Corpus evidence
-			//
-			//   - openxmlsdk/xlsx: v2FxTestFiles/spreadsheet/RelationalPivotA2.xlsx:
-			//     Excel prints the seven levels of 92 categories over each
-			//     other and past the chart's bottom edge, under a plot area
-			//     6 pt high in which no bar can be read.
 			x.levels, x.seps = nil, nil
 			settle(avail)
 		}
@@ -993,7 +995,14 @@ func trimScale(sc scale, ax *Axis, lo, hi float64) scale {
 }
 
 // fitScale resolves d's scale for its current length, with as many major
-// intervals as its labels leave room for.
+// intervals as its labels leave room for. LibreOffice takes fewer intervals
+// where neighbouring ticks format alike; Office repeats those labels.
+//
+// # Corpus evidence
+//
+//   - openxmlsdk/xlsx: O12_templates/FitnessWomen_TP10193648.xltx's axis
+//     from 25.45 to 25.90 by 0.05 in a format of one decimal is labelled
+//     25.9, 25.9, 25.8, 25.8 and so on in Excel.
 func (rd *renderer) fitScale(d *dim) {
 	if d.category {
 		if d.time != nil {
@@ -1018,12 +1027,6 @@ func (rd *renderer) fitScale(d *dim) {
 	// Ticks whose labels format alike are fewer intervals than they look:
 	// LibreOffice caps the count so no label repeats (tdf#48041). Office
 	// repeats them.
-	//
-	// # Corpus evidence
-	//
-	//   - openxmlsdk/xlsx: O12_templates/FitnessWomen_TP10193648.xltx's axis
-	//     from 25.45 to 25.90 by 0.05 in a format of one decimal is labelled
-	//     25.9, 25.9, 25.8, 25.8 and so on in Excel.
 	same, run, prev := 0, 0, ""
 	for i, v := range ticks {
 		t := d.tickText(v)
@@ -1439,7 +1442,9 @@ func (d *dim) labelStride() int {
 }
 
 // maxLabelsPerPoint bounds the category labels laid out for each point of
-// an axis (labelStride).
+// an axis (labelStride). Anti-DoS guard, not spec-mandated: it is safe for
+// real documents, as labels that close print over each other and thin drops
+// those between.
 const maxLabelsPerPoint = 64
 
 // officeCut shortens the labels of d, a category axis under the plot
@@ -1633,10 +1638,11 @@ const officeTurnedPitch = 0.79
 
 // powerPointTruncate returns s, a turned label, cut to its longest start
 // that fits room points with an ellipsis after it, and its layout through
-// measure; c is nil when s fits whole. A label under a plot area the file
-// places loses its end so in PowerPoint, in the room from the label gap
-// (officeLabelGap) to the chart's bottom edge, where chart2 cuts by an
-// average character (truncateLabel).
+// measure; the layout is nil when s is returned whole, fitting or of one
+// character at most. A label under a plot area the file places loses its
+// end so in PowerPoint, in the room from the label gap (officeLabelGap) to
+// the chart's bottom edge, where chart2 cuts by an average character
+// (truncateLabel).
 //
 // A turned label of one line is never shorter for a longer start, so the
 // search finds the longest that fits ([longestStart]). A label that wraps in

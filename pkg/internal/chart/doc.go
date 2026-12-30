@@ -31,15 +31,16 @@
 // extraction reads it.
 //
 // A chart under [OfficeRules], as a DrawingML reader returns it, follows
-// Office's rules where they are known. Its vertical primary value axis
-// takes as many intervals as its labels fit end to end, each label the
-// height of its line rounded to a whole pixel, and counts its ticks from
-// its minimum. A two-dimensional cartesian chart puts its title, a legend
-// above or below the plot area and the plot area at Office's distances,
-// and its text lines are as high as their faces' ascent, descent and line
-// gap. A flat pie or doughnut without data labels takes Office's title,
-// legend and room, and fills a square inset in it. The rest keeps
-// LibreOffice's rules.
+// Office's rules where they are known. A value axis up a cartesian chart
+// takes no more intervals than its labels fit end to end, in Excel and Word
+// each label the height of its line rounded to a whole pixel, and counts its
+// ticks from its minimum. A chart whose plot area the file does not place
+// puts its title, legend and plot area at Office's distances, a
+// three-dimensional one included, and its text lines are as high as their
+// faces' ascent, descent and line gap. A pie or doughnut does so without
+// data labels, when flat in a presentation, or with labels Office's layout
+// sizes it for; a flat one without labels fills a square inset in that
+// room. Radar charts and other labelled pies keep LibreOffice's layout.
 //
 // Trendlines fit their series by least squares, or average them, and
 // enter the legend after their series. Error bars mark each point's error
@@ -61,10 +62,8 @@
 // band filled with one colour or, as a wireframe, drawn as lines; a
 // contour is the surface seen from straight above.
 //
-// Not drawn: lighting, trendlines and error bars of a 3D
-// group, the equations of trendlines, the high-low lines and up-down bars
-// of a 3D group, leader lines, multi-level categories (their levels join
-// on one label).
+// Not drawn: lighting, and the trendlines, error bars, high-low lines and
+// up-down bars of a 3D group.
 //
 // # The description
 //

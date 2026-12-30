@@ -740,9 +740,9 @@ func (rd *renderer) powerPointPlacedLabels(d *dim) bool {
 
 // officeRoom returns bb, the plot area inner with its axis labels, grown
 // as Office's layout grows it: to hold half of officeMinLabelRoom above
-// inner when an axis beside the plot area draws labels, and
-// officeRightRoom right of inner and of the labels under or over it unless
-// a legend stands at the top right.
+// inner when an axis beside the plot area draws labels, and officeRightRoom
+// right of inner and of the labels under or over it, which an Office 2016
+// chart does not take.
 //
 // # Corpus evidence
 //
@@ -787,11 +787,6 @@ func (rd *renderer) officeRoom(bb, inner typeset.Rect, dims []*dim) typeset.Rect
 			right = math.Max(right, l.cx+float64(w/2))
 		}
 		right = math.Max(right, officeTimeReserve(d))
-	}
-	if lg := rd.c.Legend; lg != nil && !lg.Overlay && (lg.Position == LegendTopRight || lg.Position == LegendRight) && !rd.officeSideLegend() && !rd.placedLegendRoom() {
-		// A legend the file places keeps LibreOffice's distance to the
-		// plot area (officePlot).
-		return bb
 	}
 	if rd.c.Office2016 {
 		// An Office 2016 chart keeps no room past officePad.
@@ -2041,7 +2036,7 @@ const officeLabelPadY = 1.5
 //     stated width takes the share's place ([Labels.Width]).
 const officeLabelShare = 0.2
 
-// officeLineLabels documents where Office sets the data label of a line
+// officeLineLabels is where Office sets the data label of a line
 // chart's point that states no position: right of the point, where
 // LibreOffice sets it above (ECMA-376 Part 1, 21.2.2.48 dLblPos leaves
 // the default to the application).

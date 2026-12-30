@@ -129,7 +129,7 @@ func (d Data) labelAs(i int, code string, loc models.Locale) string {
 	return d.label(i, loc)
 }
 
-// numeric reports whether every non-empty point is a number.
+// numeric reports whether d holds a number and no text.
 func (d Data) numeric() bool {
 	n := 0
 	for _, v := range d.Values {
