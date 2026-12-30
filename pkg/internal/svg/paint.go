@@ -603,7 +603,7 @@ func (r *renderer) bboxOf(n *html.Node, st *style, m typeset.Matrix) bbox {
 func (r *renderer) useBBox(n *html.Node, st *style, m typeset.Matrix) bbox {
 	id, _ := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
 	t := r.d.byID(id)
-	if t == nil || r.boxing[t] || isAncestor(t, n) {
+	if t == nil || r.loops(r.boxing[t]) || isAncestor(t, n) {
 		return bbox{}
 	}
 	r.boxing[t] = true

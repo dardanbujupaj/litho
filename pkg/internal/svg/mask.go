@@ -27,10 +27,10 @@ const maxMaskChain = 8
 // everything out.
 func (r *renderer) mask(id string, box func() bbox) (m *typeset.SoftMask, found bool) {
 	me := r.d.server(id)
-	if me == nil || me.Data != "mask" || r.masking[me] {
+	if me == nil || me.Data != "mask" || r.loops(r.masking[me]) {
 		return nil, false
 	}
-	if len(r.masking) >= maxMaskChain {
+	if r.loops(len(r.masking) >= maxMaskChain) {
 		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("the content of masks nested deeper than %d is drawn unmasked", maxMaskChain))
 		return nil, false
 	}
@@ -88,12 +88,11 @@ func (r *renderer) mask(id string, box func() bbox) (m *typeset.SoftMask, found 
 	}
 	r.masking[me] = true
 	defer delete(r.masking, me)
-	c := &container{}
-	r.children(me, ms, sink{c: c, pending: cm, alpha: 1, ctm: cm})
-	if len(c.out) == 0 {
+	content := r.contentOf(me, ms, cm, 1, 0, cm)
+	if len(content) == 0 {
 		return empty, true
 	}
 	clip := &typeset.Path{Ops: rectOps(x, y, rw, rh), Fill: &typeset.Fill{}}
 	r.hold(1, groupHeld(clip))
-	return &typeset.SoftMask{Kind: kind, Content: []typeset.Fragment{&typeset.Group{Clip: clip, Opacity: 1, Content: c.out}}}, true
+	return &typeset.SoftMask{Kind: kind, Content: []typeset.Fragment{&typeset.Group{Clip: clip, Opacity: 1, Content: content}}}, true
 }

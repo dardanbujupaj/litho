@@ -89,6 +89,12 @@ type renderer struct {
 	patterning map[*html.Node]bool
 	// gradients holds the gradients the shapes drawn refer to, by id.
 	gradients map[string]*gradient
+	// contents holds what markers, patterns and masks drew of their
+	// children, and looped reports a reference left out since it was last
+	// cleared because it leads back to an element being drawn, or nests past
+	// a cap ([renderer.contentOf]).
+	contents map[contentKey]*content
+	looped   bool
 	// filterPixels counts the pixels of the filtered elements drawn.
 	filterPixels effect.Page
 	// host maps the root's user space to the host coordinate space, the
@@ -759,7 +765,7 @@ func (r *renderer) use(n *html.Node, st *style, s sink) {
 		return
 	}
 	target := r.d.byID(id)
-	if target == nil || r.active[target] || isAncestor(target, n) {
+	if target == nil || r.loops(r.active[target]) || isAncestor(target, n) {
 		return
 	}
 	r.active[target] = true
@@ -785,6 +791,14 @@ func (r *renderer) use(n *html.Node, st *style, s sink) {
 	default:
 		r.element(target, st, inner)
 	}
+}
+
+// loops notes and returns back, whether a reference leads back to an element
+// being drawn or nests past a cap: what holds it then draws elsewhere what
+// it does not draw here.
+func (r *renderer) loops(back bool) bool {
+	r.looped = r.looped || back
+	return back
 }
 
 // isAncestor reports whether a is n or one of its ancestors: a use inside

@@ -277,7 +277,7 @@ func (r *renderer) markers(n *html.Node, st *style, s sink, ops []typeset.PathOp
 // auto-start-reverse turns round.
 func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 	me := r.d.server(id)
-	if me == nil || me.Data != "marker" || r.marking[me] {
+	if me == nil || me.Data != "marker" || r.loops(r.marking[me]) {
 		return
 	}
 	if r.stop() {
@@ -321,11 +321,6 @@ func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 	cos, sin := detmath.Cos(angle), detmath.Sin(angle)
 	place := mul(mul(translate(v.p.X, v.p.Y), typeset.Matrix{A: cos, B: sin, C: -sin, D: cos}), mul(scale(k, k), translate(-ref.X, -ref.Y)))
 	inner := s.with(place)
-	done := func() {}
-	if !ms.overflowOK {
-		clip := &typeset.Path{Ops: rectOps(0, 0, mw, mh), Fill: &typeset.Fill{}}
-		inner, done = r.openGroup(inner, 1, clip, effects{})
-	}
 	if r.marking == nil {
 		r.marking = map[*html.Node]bool{}
 	}
@@ -336,10 +331,22 @@ func (r *renderer) marker(id string, v vertex, start bool, sw float64, s sink) {
 	} else {
 		r.vw, r.vh = mw, mh
 	}
-	r.children(me, ms, inner.with(vbT))
+	if ms.overflowOK {
+		r.children(me, ms, inner.with(vbT))
+	} else {
+		clip := &typeset.Path{Ops: rectOps(0, 0, mw, mh), Fill: &typeset.Fill{}}
+		group, done := r.openGroup(inner, 1, clip, effects{})
+		if group.c == inner.c {
+			// No group was opened: the content lands where the marker does.
+			r.children(me, ms, group.with(vbT))
+		} else {
+			g := group.with(vbT)
+			group.c.out = r.contentOf(me, ms, g.pending, g.alpha, g.nest, g.ctm)
+		}
+		done()
+	}
 	r.vw, r.vh = ovw, ovh
 	delete(r.marking, me)
-	done()
 }
 
 // markerRef reads refX or refY (SVG 2, 13.7.2): a length or a number in

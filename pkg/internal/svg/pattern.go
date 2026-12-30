@@ -130,10 +130,10 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		// nothing (SVG 2, 14.3.4).
 		return nil, true
 	}
-	if r.patterning[ps.content] {
+	if r.loops(r.patterning[ps.content]) {
 		return nil, true
 	}
-	if len(r.patterning) >= maxPatternChain {
+	if r.loops(len(r.patterning) >= maxPatternChain) {
 		r.d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("patterns nested deeper than %d are painted in one of their colours", maxPatternChain))
 		return r.patternColor(p, ps, st), true
 	}
@@ -163,19 +163,17 @@ func (r *renderer) patternFill(p paint, st *style, box bbox) (*typeset.Fill, boo
 		r.patterning = map[*html.Node]bool{}
 	}
 	r.patterning[ps.content] = true
-	c := &container{}
 	cs := r.styleOf(ps.content)
 	// The content's own groups take the room the drawing's groups leave
 	// once the cell is one more level: what nests deeper folds into
 	// colours.
-	r.children(ps.content, cs, sink{c: c, pending: cm, nest: maxGroupNesting - 1, alpha: 1, ctm: cm})
+	t.Content = r.contentOf(ps.content, cs, cm, 1, maxGroupNesting-1, cm)
 	delete(r.patterning, ps.content)
-	if len(c.out) == 0 {
+	if len(t.Content) == 0 {
 		return nil, true
 	}
 	// The alpha of Color, which a tiling does not paint with, carries the
 	// opacity the pattern paints at ([withAlpha], [renderer.emitPaint]).
-	t.Content = c.out
 	return &typeset.Fill{Color: typeset.Black, Tiling: t}, true
 }
 
