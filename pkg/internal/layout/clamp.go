@@ -196,7 +196,7 @@ func (s *inlineState) remark(cl *clampLine, mark string) {
 		s.markEmpty(l, mark)
 		return
 	}
-	nl := s.marked(cl.p, cl.start, cl.end, l.x, l.w, cl.indent, mark, true)
+	nl := s.marked(cl.p, cl.start, cl.end, l.x, l.w, cl.indent, mark)
 	if nl == nil {
 		return
 	}
@@ -275,17 +275,16 @@ func (s *inlineState) overflowMark(p *ifcPara, l *lineBox, start, end int, inden
 	if contentWidth(l)-l.hangW <= l.w-indent+eps {
 		return l
 	}
-	if nl := s.marked(p, start, end, l.x, l.w, indent, st.TextOverflow.String(), false); nl != nil {
+	if nl := s.marked(p, start, end, l.x, l.w, indent, st.TextOverflow.String()); nl != nil {
 		return nl
 	}
 	return l
 }
 
 // marked builds the line of the characters [start, end) of p in the band
-// at x of width w, cut to leave room for mark after it, and the mark: nil
-// when the root's font draws no mark. always keeps the whole content when
-// it fits with the mark; else the line is cut as text-overflow cuts it.
-func (s *inlineState) marked(p *ifcPara, start, end int, x, w, indent float64, mark string, always bool) *lineBox {
+// at x of width w, cut where it leaves no room for mark after it, and the
+// mark: nil when the root's font draws no mark.
+func (s *inlineState) marked(p *ifcPara, start, end int, x, w, indent float64, mark string) *lineBox {
 	e := s.e
 	if mark == "" || e.fontSize(s.root.st) <= 0 {
 		return nil
@@ -312,21 +311,13 @@ func (s *inlineState) marked(p *ifcPara, start, end int, x, w, indent float64, m
 	for stop > start && p.hangs(stop-1) {
 		stop--
 	}
-	sum := func(k int) float64 {
-		t := 0.0
-		for i := start; i < k; i++ {
-			t += widths[i]
-		}
-		return t
-	}
-	cut := stop
-	if !always || sum(stop) > avail+eps {
-		cut = start
-		for k := stop; k > start; k-- {
-			if (k == stop || p.p.GraphemeStart(k)) && sum(k) <= avail+eps {
-				cut = k
-				break
-			}
+	// The line keeps the longest start of its content that leaves the mark
+	// room.
+	cut, sum := start, 0.0
+	for i := start; i < stop; i++ {
+		sum += widths[i]
+		if k := i + 1; sum <= avail+eps && (k == stop || p.p.GraphemeStart(k)) {
+			cut = k
 		}
 	}
 	s.keep = true
