@@ -6,15 +6,15 @@ import (
 
 	gofont "github.com/go-text/typesetting/font"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // maxLineWidth is the width a token is shaped in. MathML Core, 2.2.2
-// treats white-space as nowrap on every MathML element, but
-// [text.Fonts.Layout] lays out a line of at most 65536 points and cuts a
-// word longer than 1024 characters, and only the first line of a token
-// is drawn.
+// treats white-space as nowrap on every MathML element; the few tokens
+// [text.Fonts.Layout] breaks all the same, past 65536 points or 1024
+// characters without a break, are shaped again whole ([layouter.shapeWhole]).
 const maxLineWidth = 1e6
 
 // token lays out the token element e, styled st, by the layout of mtext
@@ -145,16 +145,73 @@ const rlm = "\u200f"
 // mark that makes it one left out of the glyphs, when st is right to
 // left.
 func (l *layouter) shape(s string, st *Style) ([]text.Line, text.Report, error) {
-	if !st.RTL {
-		return l.s.fonts.Layout(l.ctx, []text.Run{{Text: s, Style: textStyle(st)}}, maxLineWidth, text.Options{})
+	run := text.Run{Text: s, Style: textStyle(st)}
+	if st.RTL {
+		run.Text = rlm + s
 	}
-	lines, rep, err := l.s.fonts.Layout(l.ctx, []text.Run{{Text: rlm + s, Style: textStyle(st)}}, maxLineWidth, text.Options{})
-	for _, line := range lines {
-		for _, run := range line.Runs {
-			run.KeepGlyphs(func(i int) bool { return run.GlyphText(i) != rlm })
+	lines, rep, err := l.s.fonts.Layout(l.ctx, []text.Run{run}, maxLineWidth, text.Options{})
+	if err != nil {
+		return nil, rep, err
+	}
+	if len(lines) > 1 {
+		l.releaseRuns(lines)
+		line, err := l.shapeWhole(s, st)
+		if err != nil {
+			return nil, rep, err
+		}
+		return []text.Line{line}, rep, nil
+	}
+	if st.RTL {
+		for _, line := range lines {
+			for _, run := range line.Runs {
+				run.KeepGlyphs(func(i int) bool { return run.GlyphText(i) != rlm })
+			}
 		}
 	}
-	return lines, rep, err
+	return lines, rep, nil
+}
+
+// shapeWhole lays s out in st on one line however long it is, by a shaping
+// that breaks no line: the lines of [text.Fonts.Layout] set end to end would
+// miss the spaces that hang at each break, and the kerning across it.
+func (l *layouter) shapeWhole(s string, st *Style) (text.Line, error) {
+	dir := text.DirectionAuto
+	if st.RTL {
+		dir = text.RightToLeft
+	}
+	p, _, err := l.s.fonts.Shape(l.ctx, []text.ParagraphRun{{Text: s, Style: textStyle(st)}}, text.ParagraphOptions{Direction: dir})
+	if err != nil {
+		return text.Line{}, err
+	}
+	defer p.Release()
+	whole := p.Line(0, p.Len(), false)
+	// A line has no error to return: the budget holds its refusal.
+	if err := l.mem.Err(); err != nil {
+		return text.Line{}, err
+	}
+	line := text.Line{Width: whole.Width}
+	for _, sp := range whole.Spans {
+		if sp.Text != nil {
+			line.Runs = append(line.Runs, sp.Text)
+		}
+	}
+	return line, nil
+}
+
+// releaseRuns gives back what the text stack charged for the runs of lines,
+// which the box does not keep.
+func (l *layouter) releaseRuns(lines []text.Line) {
+	if limits.LayoutRuns(l.ctx) {
+		return
+	}
+	var cost int64
+	for _, line := range lines {
+		for _, run := range line.Runs {
+			cost += limits.TextCost(1, int64(len(run.Glyphs)))
+		}
+	}
+	l.mem.Release(cost)
+	limits.RunTallyFrom(l.ctx).Add(-cost)
 }
 
 // mirroredGlyph returns the glyph of f the shaper draws for r in a
