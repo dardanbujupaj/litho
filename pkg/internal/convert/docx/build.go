@@ -2113,6 +2113,7 @@ func (d *document) inlines(s *story, rp resolvedPara, ps *css.Style, lineMult fl
 		return
 	}
 	kids := parent.Kids()
+	var group combineGroup
 	for i := 0; i < len(kids); i++ {
 		if d.err != nil || d.stop(d.ctx.Err()) {
 			return
@@ -2122,13 +2123,15 @@ func (d *document) inlines(s *story, rp resolvedPara, ps *css.Style, lineMult fl
 		case e.Is(w, "r"):
 			was := sink.changed
 			sink.changed = was || d.revisions.changed(e)
-			n := combinedRuns(kids[i:])
-			d.combineWith, d.combined = kids[i+1:i+n], false
+			if i >= group.end {
+				group = combineGroupOf(kids, i)
+			}
+			d.combineWith, d.combineApart, d.combined = kids[i+1:group.end], !group.combines(i), false
 			d.run(s, rp, ps, lineMult, e, sink, depth)
 			if d.combined {
-				i += n - 1
+				i = group.end - 1
 			}
-			d.combineWith, d.combined = nil, false
+			d.combineWith, d.combineApart, d.combined = nil, false, false
 			sink.changed = was
 		case e.Is(w, "hyperlink"):
 			href := d.hyperlink(s, e)
@@ -2548,6 +2551,59 @@ func combinedRuns(kids []*ooxml.Element) int {
 	return n
 }
 
+// combineGroup is the runs of a parent [combinedRuns] counts together, up to
+// end. The group read from one of them on is set as two lines in one from the
+// run first to the run last, and as plain runs from any other.
+type combineGroup struct {
+	end, first, last int
+}
+
+// combineGroupOf returns the group the run kids[i] opens, a group of one run
+// left to [document.twoLines] to read. Its runs are read once, however many of
+// them open no two lines in one.
+func combineGroupOf(kids []*ooxml.Element, i int) combineGroup {
+	g := combineGroup{end: i + combinedRuns(kids[i:]), first: i, last: i}
+	if g.end == i+1 {
+		return g
+	}
+	// Two lines in one take two characters or more, and nothing but text.
+	g.last = i - 1
+	chars := 0
+	for k := g.end - 1; k >= i; k-- {
+		text, ok := combinedText(kids[k])
+		if !ok {
+			g.first = k + 1
+			break
+		}
+		if chars < 2 {
+			if chars += len(text); chars >= 2 {
+				g.last = k
+			}
+		}
+	}
+	return g
+}
+
+// combines reports whether the group read from its run i on is set as two
+// lines in one.
+func (g combineGroup) combines(i int) bool { return i >= g.first && i <= g.last }
+
+// combinedText returns the characters of the run r, which two lines in one
+// hold alone; ok is false for a run of anything else.
+func combinedText(r *ooxml.Element) (runes []rune, ok bool) {
+	var text strings.Builder
+	for _, c := range r.Kids() {
+		switch {
+		case c.Is(w, "rPr"):
+		case c.Is(w, "t"):
+			text.WriteString(wordText(c))
+		default:
+			return nil, false
+		}
+	}
+	return []rune(strings.ToValidUTF8(text.String(), "\uFFFD")), true
+}
+
 // combineID returns the w:id of the run e's own eastAsianLayout when it
 // states combine on, false otherwise.
 func combineID(e *ooxml.Element) (string, bool) {
@@ -2626,7 +2682,8 @@ var twoLinesBrackets = map[string][2]string{
 // the run's style. The runs after it that share its layout
 // ([document.combineWith]) join it, each piece in its own style; it
 // reports taking them in [document.combined]. It reports false, building
-// nothing, for a run of anything but text or of a single character.
+// nothing, for a run of anything but text or of a single character, and for
+// one its group leaves plain ([document.combineApart]).
 func (d *document) twoLines(s *story, rp resolvedPara, r *ooxml.Element, props runProps, ps *css.Style, lineMult float64, st *css.Style, lang string, sink *inlineSink) bool {
 	// Each run of the layout gives its text, at half its own size in its
 	// own style.
@@ -2634,19 +2691,16 @@ func (d *document) twoLines(s *story, rp resolvedPara, r *ooxml.Element, props r
 		runes []rune
 		style *css.Style
 	}
+	if d.combineApart {
+		return false
+	}
 	var pieces []piece
 	total := 0
 	var hs css.Style
 	for k, run := range append([]*ooxml.Element{r}, d.combineWith...) {
-		var text strings.Builder
-		for _, c := range run.Kids() {
-			switch {
-			case c.Is(w, "rPr"):
-			case c.Is(w, "t"):
-				text.WriteString(wordText(c))
-			default:
-				return false
-			}
+		runes, ok := combinedText(run)
+		if !ok {
+			return false
 		}
 		half := props
 		if k > 0 {
@@ -2660,7 +2714,6 @@ func (d *document) twoLines(s *story, rp resolvedPara, r *ooxml.Element, props r
 		if k == 0 {
 			hs = own
 		}
-		runes := []rune(strings.ToValidUTF8(text.String(), "�"))
 		pieces = append(pieces, piece{runes: runes, style: d.share(&own)})
 		total += len(runes)
 	}

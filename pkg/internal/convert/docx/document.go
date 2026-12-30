@@ -306,6 +306,9 @@ type document struct {
 	// the run took them ([document.twoLines]).
 	combineWith []*ooxml.Element
 	combined    bool
+	// combineApart is set while a run is built whose layout its group leaves
+	// plain ([combineGroup.combines]).
+	combineApart bool
 	// runSeq counts the runs built, which places a run among them
 	// ([document.recordRunRef]).
 	runSeq int

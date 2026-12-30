@@ -154,6 +154,42 @@ func TestNumber_LabelCharged(t *testing.T) {
 	}
 }
 
+// TestCombineGroup reads the same runs as two lines in one as reading the
+// runs from each on does.
+func TestCombineGroup(t *testing.T) {
+	t.Parallel()
+	run := func(text string) *ooxml.Element {
+		r := &ooxml.Element{Space: w, Local: "r", Children: []*ooxml.Element{
+			{Space: w, Local: "rPr", Children: []*ooxml.Element{{Space: w, Local: "eastAsianLayout", Attrs: []xml.Attr{wAttr("combine", "1"), wAttr("id", "7")}}}},
+		}}
+		if text == "/" {
+			r.Children = append(r.Children, &ooxml.Element{Space: w, Local: "br"})
+		} else {
+			r.Children = append(r.Children, &ooxml.Element{Space: w, Local: "t", Text: text})
+		}
+		return r
+	}
+	for _, runs := range [][]string{
+		{"ab", "c"}, {"a", "b"}, {"a", ""}, {"", "", "ab"}, {"a", "/", "b", "c"}, {"/", "/"}, {"ab", "/", "a"}, {"a", "b", "c", "", ""},
+	} {
+		var kids []*ooxml.Element
+		for _, s := range runs {
+			kids = append(kids, run(s))
+		}
+		if n := combinedRuns(kids); n != len(kids) {
+			t.Fatalf("%q: %d runs combined, want all", runs, n)
+		}
+		g := combineGroupOf(kids, 0)
+		for i := range runs {
+			rest := strings.Join(runs[i:], "")
+			want := !strings.Contains(rest, "/") && len(rest) >= 2
+			if got := g.combines(i); got != want {
+				t.Errorf("%q from run %d: combined %v, want %v", runs, i, got, want)
+			}
+		}
+	}
+}
+
 // TestPageOf_Gutter gives the drawings of a section the page its text has:
 // a gutter above the text or on its right leaves its left edge alone.
 func TestPageOf_Gutter(t *testing.T) {
