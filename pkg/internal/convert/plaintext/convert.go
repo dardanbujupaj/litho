@@ -394,7 +394,11 @@ func (l *layouter) unplaced(s string, lines []text.Line) string {
 			total++
 		}
 	}
-	if drawn != total || last > maxParagraphRunes/2 {
+	if drawn != total {
+		return ""
+	}
+	rest := lastRunes(s, last)
+	if utf8.RuneCountInString(rest) > maxParagraphRunes/2 {
 		return ""
 	}
 	dropped := typeset.Page{}
@@ -402,7 +406,7 @@ func (l *layouter) unplaced(s string, lines []text.Line) string {
 		dropped.Content = append(dropped.Content, run)
 	}
 	l.mem.Release(typeset.TextHeld(&dropped))
-	return lastRunes(s, last)
+	return rest
 }
 
 // takesPlace reports a character a line draws: neither a control character nor
