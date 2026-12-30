@@ -18,7 +18,7 @@ import (
 // its bases and alternates. Anti-DoS guard, not spec-mandated, on the recursion
 // alone: ISO 32000-1, 8.6.5.5, 8.6.6 and 8.7.3.3 nest a Pattern over an Indexed
 // over a DeviceN over an ICCBased, whose /Alternate may be another ICCBased, so
-// only a chain of hundreds of profiles, or a cycle, passes it.
+// only a chain of hundreds of profiles passes it, which fails the listing.
 const maxSpaceNesting = 256
 
 // ctxCheckInterval is how many operators the walk reads between two checks of
@@ -95,6 +95,8 @@ type walker struct {
 	index      map[string]int
 	uses       []Use
 	ops        int
+	// tooDeep reports a space nested past [maxSpaceNesting].
+	tooDeep bool
 }
 
 // Page returns the colour spaces page's content uses, in the order the walk
@@ -111,7 +113,8 @@ type walker struct {
 //
 // Each stream is walked once, so the walk costs what the document holds however
 // deep it nests. One nested past [limits.MaxFormDepthCeiling], where only the
-// stack stops it, fails the listing.
+// stack stops it, fails the listing, and so does a colour space nested past
+// [maxSpaceNesting].
 func Page(ctx context.Context, doc *document.Document, page *document.Page) (_ []Use, err error) {
 	ctx, end := limits.Whole(ctx)
 	defer end(&err)
@@ -138,6 +141,9 @@ func Page(ctx context.Context, doc *document.Document, page *document.Page) (_ [
 	// ended on the way leaves a partial list behind.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if w.tooDeep {
+		return nil, fmt.Errorf("%w: a colour space nested deeper than %d levels", document.ErrMalformedPDF, maxSpaceNesting)
 	}
 	return w.uses, nil
 }
@@ -282,7 +288,11 @@ func familySpace(family string) Space {
 // profile, is read once per object, and a space nested in itself has a base or
 // an alternate of no family.
 func (w *walker) describe(ctx context.Context, obj ast.PdfObject, depth int) Space {
-	if obj == nil || depth > maxSpaceNesting {
+	if obj == nil {
+		return Space{}
+	}
+	if depth > maxSpaceNesting {
+		w.tooDeep = true
 		return Space{}
 	}
 	num := objectNum(obj)
@@ -616,7 +626,11 @@ func (w *walker) inlineSpace(ctx context.Context, obj ast.PdfObject, resources a
 		}
 		return w.describe(ctx, w.resource(ctx, resources, "ColorSpace", v), 0)
 	case ast.PdfArray:
-		if len(v) == 0 || depth > maxSpaceNesting {
+		if len(v) == 0 {
+			return Space{}
+		}
+		if depth > maxSpaceNesting {
+			w.tooDeep = true
 			return Space{}
 		}
 		family, _ := v[0].(ast.PdfName)
