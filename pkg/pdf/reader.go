@@ -2471,7 +2471,12 @@ func (r *Reader) ExtractRedactedText(ctx context.Context, pageNum int) (_ []mode
 // past its first scan, or one of those five filters chained after an image
 // codec, is decoded. A refused stream whose image data also fails decoding,
 // damaged or past a decoding limit, is listed all the same.
+//
+// An object the file damages is left out. One past
+// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes] is sound and
+// may be a stream to list, so it fails the call with a [LimitError].
 func (r *Reader) UndecodableStreams(ctx context.Context) (_ []models.StreamDiagnostic, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.UndecodableStreams", &err)
 	diags, err := r.doc.UndecodableStreams(ctx)
 	if err != nil {
@@ -2501,7 +2506,12 @@ func (r *Reader) UndecodableStreams(ctx context.Context) (_ []models.StreamDiagn
 // filters in front of its images, but no image itself. A cross-reference or
 // object stream is listed too, although [WithStrictStreams] does not refuse
 // it.
+//
+// An object the file damages is left out. One past
+// [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes] is sound and
+// may be a stream to list, so it fails the call with a [LimitError].
 func (r *Reader) SalvagedStreams(ctx context.Context) (_ []models.StreamDiagnostic, err error) {
+	defer nameLimit(&err, r)
 	defer recoverToError(r.logger(), "Reader.SalvagedStreams", &err)
 	diags, err := r.doc.SalvagedStreams(ctx)
 	if err != nil {

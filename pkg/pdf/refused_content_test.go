@@ -123,6 +123,25 @@ func checkNamesLimit(t *testing.T, what, field string, err error) {
 	}
 }
 
+// TestStreamDiagnosticsNameTheLimit asserts that the stream diagnostics fail with
+// a [LimitError] on an object past MaxStreamBytes, which may be a stream to list,
+// and answer once the limit is raised.
+func TestStreamDiagnosticsNameTheLimit(t *testing.T) {
+	t.Parallel()
+	data := limitsPDF("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>",
+		"["+strings.Repeat("<< /T (k) >>", 100_000)+"]")
+	low, high := openLimited(t, data, models.Limits{MaxStreamBytes: 64 << 20}), openLimited(t, data, models.Limits{MaxStreamBytes: 512 << 20})
+	for name, call := range map[string]func(*Reader) error{
+		"UndecodableStreams": func(r *Reader) error { _, err := r.UndecodableStreams(t.Context()); return err },
+		"SalvagedStreams":    func(r *Reader) error { _, err := r.SalvagedStreams(t.Context()); return err },
+	} {
+		checkNamesStreamBytes(t, name, call(low))
+		if err := call(high); err != nil {
+			t.Errorf("%s under a raised limit: %v", name, err)
+		}
+	}
+}
+
 // TestRefusedPiecesFailThePage pins that a page is never returned without a
 // piece a limit refuses: drawing it, and extracting its text where the piece
 // shows some, fail with a [LimitError]. The same page draws and reads once the
