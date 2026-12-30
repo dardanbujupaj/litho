@@ -282,7 +282,7 @@ func (e *engine) ownContainer(b *box) absCB {
 		return absCB{w: e.pageW, h: h, page: fixed}
 	}
 	if a.kind == kindInline {
-		return inlineCB(a)
+		return e.inlineCB(a)
 	}
 	pad := absCB{
 		x: a.x + a.bd[css.Left], y: a.y + a.bd[css.Top],
@@ -351,7 +351,7 @@ func holderOf(b *box) *box {
 //     containing block starts at the empty piece before the block.
 //   - probe, html: Chromium 156 puts a box of top: 0 and left: 0 in such
 //     an inline at the inline's first fragment, after the text before it.
-func inlineCB(a *box) absCB {
+func (e *engine) inlineCB(a *box) absCB {
 	var host *box
 	for h := a.parent; h != nil; h = h.parent {
 		if h.kind != kindInline {
@@ -363,43 +363,11 @@ func inlineCB(a *box) absCB {
 	if host == nil {
 		return cb
 	}
-	// An inline box split around a block-level box is several pieces, in
-	// the anonymous blocks on either side (CSS 2.1, 9.2.1.1): the first
-	// and last fragments are searched in all of them, in order. A first
-	// piece that holds nothing makes no fragment; it starts the block
-	// where it opens.
-	for host.anon && host.parent != nil {
-		host = host.parent
+	in := e.inlinesOf(inlineHost(host))[keyOf(a)]
+	if in == nil {
+		return cb
 	}
-	piece := func(b *box) bool { return b == a || b.kind == kindInline && a.node != nil && b.node == a.node }
-	var first, last *inlineFrag
-	var fl, ll *lineBox
-	var opener *box
-	var scan func(h *box)
-	scan = func(h *box) {
-		for _, l := range h.lines {
-			for _, f := range l.frags {
-				if !piece(f.box) {
-					continue
-				}
-				if first == nil {
-					first, fl = f, l
-				}
-				last, ll = f, l
-			}
-		}
-		for _, k := range h.kids {
-			switch {
-			case piece(k):
-				if opener == nil {
-					opener = k
-				}
-			case k.anon && k.kind == kindBlock, k.kind == kindInline:
-				scan(k)
-			}
-		}
-	}
-	scan(host)
+	first, last, fl, ll, opener := in.first, in.last, in.fl, in.ll, in.opener
 	if first != nil && opener != nil && first.box != opener && opener.anchorSet {
 		// The first piece is empty: the block starts where it opens.
 		x1 := ll.x + last.x1 - a.bd[css.Right]
@@ -419,6 +387,94 @@ func inlineCB(a *box) absCB {
 	cb.x, cb.y = x0, y0
 	cb.w, cb.h = max(x1-x0, 0), max(y1-y0, 0)
 	return cb
+}
+
+// inlineHost returns the block container that holds every piece of the
+// inline boxes on the lines of the block container h: an inline box split
+// around a block-level box is several pieces, in the anonymous blocks on
+// either side (CSS 2.1, 9.2.1.1).
+func inlineHost(h *box) *box {
+	for h.anon && h.parent != nil {
+		h = h.parent
+	}
+	return h
+}
+
+// inlineEnds is where the inline element of a node starts and ends on the
+// lines of its [inlineHost]: the first and the last fragments of its
+// pieces, in order, with their lines, nil for an element on no line, and
+// the piece that opens it. A first piece that holds nothing makes no
+// fragment; it starts the containing block where it opens.
+type inlineEnds struct {
+	first, last *inlineFrag
+	fl, ll      *lineBox
+	opener      *box
+}
+
+// inlineKey names an inline element: the node its pieces share, or its one
+// box when it has none.
+type inlineKey struct {
+	node *Node
+	box  *box
+}
+
+// keyOf returns the key of the element of the inline box b.
+func keyOf(b *box) inlineKey {
+	if b.node != nil {
+		return inlineKey{node: b.node}
+	}
+	return inlineKey{box: b}
+}
+
+// inlinesOf returns the ends of the inline elements in the block container
+// host. It reads the lines once for all the positioned boxes that ask, until
+// [engine.flowLines] lays them out again.
+func (e *engine) inlinesOf(host *box) map[inlineKey]*inlineEnds {
+	if in, ok := e.inlineEnds[host]; ok {
+		return in
+	}
+	in := map[inlineKey]*inlineEnds{}
+	of := func(b *box) *inlineEnds {
+		k := keyOf(b)
+		p := in[k]
+		if p == nil {
+			p = &inlineEnds{}
+			in[k] = p
+		}
+		return p
+	}
+	var scan func(h *box)
+	scan = func(h *box) {
+		for _, l := range h.lines {
+			for _, f := range l.frags {
+				if f.box.kind != kindInline {
+					continue
+				}
+				p := of(f.box)
+				if p.first == nil {
+					p.first, p.fl = f, l
+				}
+				p.last, p.ll = f, l
+			}
+		}
+		for _, k := range h.kids {
+			switch {
+			case k.kind == kindInline:
+				if p := of(k); p.opener == nil {
+					p.opener = k
+				}
+				scan(k)
+			case k.anon && k.kind == kindBlock:
+				scan(k)
+			}
+		}
+	}
+	scan(host)
+	if e.inlineEnds == nil {
+		e.inlineEnds = map[*box]map[inlineKey]*inlineEnds{}
+	}
+	e.inlineEnds[host] = in
+	return in
 }
 
 // insetOf returns the used value of the offset property d against ref,

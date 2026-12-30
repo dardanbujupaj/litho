@@ -1369,6 +1369,9 @@ func (e *engine) flowLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor float6
 		}
 	}
 	b.lines = nil
+	if len(e.inlineEnds) > 0 {
+		delete(e.inlineEnds, inlineHost(b))
+	}
 	s.rootV = s.newVbox(b, nil)
 	y := cursor
 	first := true

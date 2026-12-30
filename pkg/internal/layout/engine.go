@@ -113,6 +113,9 @@ type engine struct {
 	// shapeRows holds the float areas read from images, one for each image,
 	// size and threshold ([engine.imageShape]).
 	shapeRows map[shapeKey][]shapeRow
+	// inlineEnds holds, by block container, where the inline elements on
+	// its lines start and end ([engine.inlinesOf]).
+	inlineEnds map[*box]map[inlineKey]*inlineEnds
 	// dropLines holds the lines a Writer drop cap spans when its
 	// paragraph has fewer lines than it asks ([engine.fitDropCaps]).
 	dropLines map[*box]int
