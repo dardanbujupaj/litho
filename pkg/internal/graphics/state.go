@@ -140,6 +140,11 @@ type MarkedContentState struct {
 	IsPagination  bool   // True when the block is an /Artifact whose property list names /Type /Pagination
 	Language      string // /Lang tag for TTS language override (BCP 47)
 	ExpansionText string // /E tag for abbreviation/acronym expansion
+
+	// Of this sequence or of one around it, so that neither closing one nor
+	// asking for them reads the whole stack.
+	inHiddenOC bool // optional content that is off
+	inSkipped  bool // left out of the extraction, by the machine's settings as the sequence opened
 }
 
 // Machine is the graphics state machine that processes content stream

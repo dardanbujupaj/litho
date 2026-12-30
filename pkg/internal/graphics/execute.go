@@ -389,7 +389,8 @@ func handleInlineImage(_ context.Context, m *Machine, state *State, _ content.Op
 // inHiddenOC reports whether an open marked-content sequence is optional
 // content that is off, whatever [Machine.IgnoreOCVisibility] says.
 func (m *Machine) inHiddenOC() bool {
-	return slices.ContainsFunc(m.MarkedContent, func(mc MarkedContentState) bool { return mc.IsHiddenOC })
+	n := len(m.MarkedContent)
+	return n > 0 && m.MarkedContent[n-1].inHiddenOC
 }
 
 // resolveXObject looks a name up in the current /XObject resources, reporting
@@ -1143,7 +1144,7 @@ func handleBDC(ctx context.Context, m *Machine, state *State, op content.Operati
 		state.SkipExtraction = true
 	}
 
-	m.MarkedContent = append(m.MarkedContent, mcState)
+	m.openMarkedContent(mcState)
 	if mcState.HasText {
 		m.PendingActualText = mcState.ActualText
 	}
@@ -1248,7 +1249,20 @@ func handleBMC(_ context.Context, m *Machine, state *State, op content.Operation
 			state.SkipExtraction = true
 		}
 	}
-	m.MarkedContent = append(m.MarkedContent, mcState)
+	m.openMarkedContent(mcState)
+}
+
+// openMarkedContent puts the sequence mc on the marked-content stack, with what
+// it takes from the sequences around it.
+func (m *Machine) openMarkedContent(mc MarkedContentState) {
+	mc.inHiddenOC = mc.IsHiddenOC
+	mc.inSkipped = mc.IsHiddenOC && !m.IgnoreOCVisibility || m.stripsArtifact(mc)
+	if n := len(m.MarkedContent); n > 0 {
+		around := &m.MarkedContent[n-1]
+		mc.inHiddenOC = mc.inHiddenOC || around.inHiddenOC
+		mc.inSkipped = mc.inSkipped || around.inSkipped
+	}
+	m.MarkedContent = append(m.MarkedContent, mc)
 }
 
 // stripsArtifact reports whether the extraction leaves out what the sequence
@@ -1328,16 +1342,8 @@ func (m *Machine) RestoreMarkedContent(snapshot []MarkedContentState) {
 // open. Deriving the flag afresh at every stack movement keeps the two
 // nestings from contaminating each other.
 func syncSkipExtraction(m *Machine, state *State) {
-	skip := false
-	for _, mc := range m.MarkedContent {
-		if mc.IsHiddenOC && !m.IgnoreOCVisibility {
-			skip = true
-		}
-		if m.stripsArtifact(mc) {
-			skip = true
-		}
-	}
-	state.SkipExtraction = skip
+	n := len(m.MarkedContent)
+	state.SkipExtraction = n > 0 && m.MarkedContent[n-1].inSkipped
 }
 
 func handleDesignatedMCPoint(_ context.Context, _ *Machine, _ *State, _ content.Operation) {
