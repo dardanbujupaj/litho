@@ -3,6 +3,8 @@ package odt
 import (
 	"context"
 	"encoding/xml"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -379,6 +381,49 @@ func TestChangeMark_Open(t *testing.T) {
 		}
 		if last != step.last {
 			t.Fatalf("after %s of %s: %q is open last, want %q", step.mark, step.id, last, step.last)
+		}
+	}
+}
+
+// allocated returns the bytes f allocates. A test that calls it does not
+// run in parallel, so that the count is f's own.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestResolveChanges_CostFollowsTheChanges keeps the views from copying a
+// paragraph, or the body, once a change.
+func TestResolveChanges_CostFollowsTheChanges(t *testing.T) {
+	const n = 4000
+	shapes := []struct {
+		name, kind, content, open, change, close string
+		view                                     models.TrackedChanges
+	}{
+		{"text put back in a paragraph", "deletion", "<text:p>x</text:p>", "<text:p>", `a<text:change text:change-id="ID"/>`, "</text:p>", models.TrackedChangesMarked},
+		{"paragraphs put back", "deletion", "<text:p>x</text:p><text:p>y</text:p>", "<text:p>", `a <text:change text:change-id="ID"/>`, "</text:p>", models.TrackedChangesMarked},
+		{"text cut from a paragraph", "insertion", "", "<text:p>", `a<text:change-start text:change-id="ID"/>b<text:change-end text:change-id="ID"/>`, "</text:p>", models.TrackedChangesRejected},
+		{"paragraph breaks cut", "insertion", "", "", `<text:p>a<text:change-start text:change-id="ID"/>b</text:p><text:p>c<text:change-end text:change-id="ID"/>d</text:p>`, "", models.TrackedChangesRejected},
+	}
+	for _, s := range shapes {
+		var regions, body strings.Builder
+		for i := range n {
+			id := "c" + strconv.Itoa(i)
+			regions.WriteString(region(id, s.kind, "A", s.content))
+			body.WriteString(strings.ReplaceAll(s.change, "ID", id))
+		}
+		b := newTestBuilder(t, doc{body: "<text:tracked-changes>" + regions.String() + "</text:tracked-changes>" + s.open + body.String() + s.close})
+		el := odfBody(b)
+		got := allocated(func() {
+			if _, err := resolveChanges(context.Background(), el, s.view, b.rowTracked); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got > n*4096 {
+			t.Errorf("%s: %d changes allocate %d bytes", s.name, n, got)
 		}
 	}
 }
