@@ -124,7 +124,7 @@ func Hold(ctx context.Context, mem *limits.Budget, r io.Reader, what string, sto
 			if charged && mem != nil {
 				room = EntryRoom(mem) - mem.Held() + held // others may have given back memory
 			}
-			n = min(2*n, max(room, n+1))
+			n = min(max(2*n, 1), max(room, n+1))
 			if err := grow(n); err != nil {
 				return nil, held, err
 			}
