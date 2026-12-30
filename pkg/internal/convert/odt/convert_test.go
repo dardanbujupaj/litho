@@ -311,3 +311,12 @@ func TestConvert_ElementsWithoutContent(t *testing.T) {
 		}
 	}
 }
+
+// TestConvert_HiddenLineBreak breaks no line at a break of hidden text.
+func TestConvert_HiddenLineBreak(t *testing.T) {
+	auto := `<style:style style:name="h" style:family="text"><style:text-properties text:display="none"/></style:style>`
+	body := `<text:p>a<text:span text:style-name="h">x<text:line-break/>y</text:span>b</text:p>`
+	if got := docText(convertDoc(t, doc{contentAuto: auto, body: body}.pack(t), office.Options{})); got != "ab" {
+		t.Errorf("text = %q, want ab on one line", got)
+	}
+}

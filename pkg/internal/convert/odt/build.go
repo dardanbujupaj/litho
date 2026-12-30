@@ -1595,6 +1595,9 @@ func (b *builder) inlineElement(c *odf.Element, t textState, out *[]*layout.Node
 			}
 			ws.space = false
 		case "line-break":
+			if t.hidden || len(b.hiddenMarks) > 0 {
+				return
+			}
 			st := baseValue()
 			applyText(&st, t, true)
 			*out = append(*out, b.node(&layout.Node{Kind: layout.LineBreak, Style: b.share(&st)}))
