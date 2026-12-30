@@ -74,7 +74,7 @@ func parseWidth(e *ooxml.Element) *widthSpec {
 	case typ == "pct" || strings.HasSuffix(val, "%"):
 		if before, ok := strings.CutSuffix(val, "%"); ok {
 			v, err := strconv.ParseFloat(before, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(v) {
 				return nil
 			}
 			return &widthSpec{kind: "pct", v: max(0, min(maxWidthShare, v/100))}

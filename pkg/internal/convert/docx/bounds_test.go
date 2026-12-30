@@ -2,6 +2,7 @@ package docx
 
 import (
 	"bytes"
+	"encoding/xml"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -84,6 +86,18 @@ func TestCountStart(t *testing.T) {
 	first, _ := d.numbering.nums[1].next(0)
 	if over, _ := d.numbering.nums[2].next(0); over != first {
 		t.Errorf("a list starts at %s, its override at %s", first, over)
+	}
+}
+
+// TestParseWidth_NotANumber reads no width from a percentage that is no
+// number.
+func TestParseWidth_NotANumber(t *testing.T) {
+	t.Parallel()
+	for val, want := range map[string]*widthSpec{"NaN%": nil, "x%": nil, "50%": {kind: "pct", v: 0.5}, "Inf%": {kind: "pct", v: maxWidthShare}} {
+		got := parseWidth(&ooxml.Element{Space: w, Local: "tcW", Attrs: []xml.Attr{wAttr("type", "pct"), wAttr("w", val)}})
+		if (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("%s: %+v, want %+v", val, got, want)
+		}
 	}
 }
 
