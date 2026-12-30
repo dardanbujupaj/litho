@@ -150,9 +150,9 @@ func (m *matcher) nthOf(p *pseudoSel, n *html.Node) bool {
 
 // hasLater reports whether an element that follows n among its siblings, or a
 // descendant of one, matches the relative selector s for the anchor n, whose
-// first compound stands for a sibling after n. What follows a sibling follows those before
-// it too: an argument that fails from n fails from every sibling after n, and
-// one that holds at a sibling holds from every one before it.
+// first compound stands for a sibling after n. What follows a sibling follows
+// those before it too: an argument that fails from n fails from every sibling
+// after n, and one that holds at a sibling holds from every one before it.
 func (m *matcher) hasLater(s *complexSel, n *html.Node) bool {
 	if n.Parent == nil {
 		return false

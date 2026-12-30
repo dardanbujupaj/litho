@@ -47,6 +47,8 @@ func TestNestedRuleOrDeclaration(t *testing.T) {
 		"color:red":                   {itemDeclaration},
 		"--x:{a:b};b{}":               {itemDeclaration, itemQualified},
 		"--x: {a:b} ":                 {itemDeclaration},
+		"--x:{a:b} c;b{}":             {itemDeclaration, itemQualified},
+		"--x:{a:b} !important;b{}":    {itemDeclaration, itemQualified},
 		"b :hover , i{}color : red":   {itemQualified, itemDeclaration},
 		"b;color:red":                 {itemError, itemDeclaration},
 		"&:hover{}b:not(i;u){}a:b;":   {itemQualified, itemQualified, itemDeclaration},

@@ -101,16 +101,20 @@ func (p *parser) nestedRule() item {
 
 // atDeclaration reports whether the list from the parser's position on, past
 // the ident it just consumed, reads as the rest of a declaration (CSS Syntax 3,
-// 5.4.6): a colon, then a value that holds no {} block beside anything else.
+// 5.4.6): a colon, then a value that holds no {} block beside anything else,
+// or any value for a custom property.
 // It reads no further than what tells: a block of n nested rules without a
 // semicolon between them is read in a time that grows with n.
-func (p *parser) atDeclaration() bool {
+func (p *parser) atDeclaration(name string) bool {
 	i := p.i
 	for i < len(p.list) && p.list[i].typ == tWhitespace {
 		i++
 	}
 	if i >= len(p.list) || p.list[i].typ != tColon {
 		return false
+	}
+	if strings.HasPrefix(name, "--") {
+		return true
 	}
 	block, other := false, false
 	for _, t := range p.list[i+1:] {
@@ -331,7 +335,7 @@ func (p *parser) declarations(yield func(item) bool) {
 				return
 			}
 		case tIdent:
-			if p.nested && !p.atDeclaration() {
+			if p.nested && !p.atDeclaration(t.value) {
 				// Not a declaration: a nested style rule (CSS Syntax 3,
 				// 5.4.4, consume a block's contents).
 				p.reconsume()
