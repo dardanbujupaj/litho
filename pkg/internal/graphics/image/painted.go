@@ -45,9 +45,7 @@ func DecodePaintedUnder(ctx context.Context, doc *document.Document, name ast.Pd
 // 11.6.5.3), a DeviceGray image whose grey level is opacity, or a stencil
 // mask, the /Mask stream of an image or an image mask (8.9.6.2, 8.9.6.3),
 // which reads as DeviceGray with its /Decode applied. A mask holds opacity,
-// not colour: no default colour space applies to it, and no page is given for
-// its output intents. A soft mask is still converted through the document's
-// Gray output intent, when it has one.
+// not colour: no default colour space and no output intent applies to it.
 func DecodeMask(ctx context.Context, doc *document.Document, name ast.PdfName, stream ast.PdfStream) (image.Image, error) {
-	return decodeImagePixels(ctx, doc, name, stream, colorContext{})
+	return decodeImagePixels(ctx, doc, name, stream, maskContext)
 }

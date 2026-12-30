@@ -57,10 +57,7 @@ func unpreblend(ctx context.Context, doc *document.Document, name ast.PdfName, d
 		return img
 	}
 	smask.Dict = matteMaskDimensions(ctx, doc, smask.Dict, img.Bounds())
-	// A soft mask holds opacity, not colour: the empty colorContext gives it no
-	// default colour space and no page's output intents. It is still converted
-	// through the document's Gray output intent, when it has one.
-	alphaImg, err := decodeImagePixels(ctx, doc, name+" soft mask", smask, colorContext{})
+	alphaImg, err := DecodeMask(ctx, doc, name+" soft mask", smask)
 	if err != nil {
 		doc.Logger.Debug("decoding the soft mask to undo a matte", slog.String("image", string(name)), slog.Any("err", err))
 		return img

@@ -33,8 +33,8 @@ const (
 )
 
 // colorContext holds what the colours of an image depend on beyond its own
-// dictionary. The zero value, for a soft mask or a caller with no page,
-// substitutes nothing and leaves output intents to the document.
+// dictionary. The zero value, for a caller with no page, substitutes nothing
+// and leaves output intents to the document.
 type colorContext struct {
 	// resources is the resource dictionary of the content stream that paints
 	// the image. Its DefaultGray, DefaultRGB and DefaultCMYK entries stand in
@@ -62,7 +62,27 @@ type colorContext struct {
 	// state's initial intent.
 	stateIntent icc.Intent
 	painted     bool
+	// opacity marks a mask ([maskContext]): one component a pixel is then
+	// read as the number it is, through no profile and no CIE-based space.
+	opacity bool
 }
+
+// maskContext reads the samples of a mask. A soft mask is a DeviceGray image
+// whose samples are the opacity itself (ISO 32000-1, 11.6.5.3), and an output
+// intent characterises the colours of a document (14.11.5): neither it nor a
+// default colour space applies to them. A gray the mask wrongly states in a
+// CIE-based space is read the same way, as [DecodeMaskAt] reads it reduced. A
+// mask of more components, which Table 145 rules out, is still read as
+// colour, for its gray.
+//
+// # Corpus evidence
+//
+//   - probe, pdf: black under a constant /SMask of 200 draws 55 on white on
+//     poppler 26.11.0 and macOS Quartz, with a Gray output intent of gamma 3.0
+//     as without. Read through the intent it draws 70.
+//   - All corpora: no file has both a Gray output intent and an /SMask, and
+//     every /SMask image is DeviceGray.
+var maskContext = colorContext{opacity: true}
 
 // effectiveSpaces returns dict with its /ColorSpace replaced by the space its
 // colours are read in: a default colour space where one stands in for a
