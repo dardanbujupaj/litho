@@ -1,6 +1,7 @@
 package page
 
 import (
+	"fmt"
 	"log/slog"
 	"math/bits"
 	"slices"
@@ -259,15 +260,7 @@ func (r *renderer) spotPaint(s *scope, st *graphics.State, c graphics.Color, str
 		}
 		tables[k] = t
 	}
-	if !g.HasSpots() {
-		_, release, err := limits.HoldImage(r.ctx, int64(g.Bounds().Dx()), int64(g.Bounds().Dy()), spotPixelBytes)
-		if err != nil {
-			// The context ended, and the render with it.
-			return in, ink, 0, false
-		}
-		r.releaseSpots = release
-	}
-	if err := g.EnableSpots(r.budget); err != nil {
+	if err := r.enableSpots(g); err != nil {
 		r.doc.Logger.Debug("render: spot colorant planes", slog.Any("err", err))
 		return in, ink, 0, false
 	}
@@ -345,6 +338,27 @@ func (r *renderer) spotTable(s *scope, c graphics.Color, i, n int) (blend.SpotTa
 // process colorants once the page is drawn ([blend.Group.CompositeSpots]).
 func (r *renderer) compositeSpots(root *blend.Group) error {
 	return root.CompositeSpots(r.ctx, r.spotTables)
+}
+
+// enableSpots gives the page group g its spot colorant planes, unless it has
+// them, and holds their memory in the process's pool until the render ends. A
+// failure holds nothing. The pool fails when the context ends, and inside a
+// conversion it stops or finds past its size, whose context it ends: the render
+// then ends too, whatever the caller paints instead.
+func (r *renderer) enableSpots(g *blend.Group) error {
+	if g.HasSpots() {
+		return nil
+	}
+	_, release, err := limits.HoldImage(r.ctx, int64(g.Bounds().Dx()), int64(g.Bounds().Dy()), spotPixelBytes)
+	if err != nil {
+		return fmt.Errorf("holding their memory: %w", err)
+	}
+	if err := g.EnableSpots(r.budget); err != nil {
+		release()
+		return err
+	}
+	r.releaseSpots = release
+	return nil
 }
 
 // spotPixelBytes is what a pixel of the spot colorant planes takes: a float32 for
