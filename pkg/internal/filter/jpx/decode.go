@@ -181,13 +181,13 @@ func (img *Image) decodeTiles(ctx context.Context, emit func(c int, tc *tileComp
 	if tiles, starts, nw := img.tileShare(); nw > 1 {
 		return forEach(ctx, len(tiles), nw, func(_, i int) error {
 			t := tiles[i]
-			if err := decodeTile(ctx, img.cs, t, &blockBudget{used: starts[i]}, emit); err != nil {
+			if err := decodeTile(ctx, img.cs, t, img.newBlockBudget(starts[i]), emit); err != nil {
 				return fmt.Errorf("tile %d: %w", t.index, err)
 			}
 			return nil
 		})
 	}
-	budget := &blockBudget{}
+	budget := img.newBlockBudget(0)
 	for _, t := range img.cs.tiles {
 		if t == nil {
 			continue
@@ -232,7 +232,7 @@ func (img *Image) tileShare() (tiles []*tile, starts []int, nw int) {
 	if len(img.cs.tiles) < 2 || workersFor(len(img.cs.tiles), samples) < 2 {
 		return nil, nil, 1
 	}
-	budget := &blockBudget{}
+	budget := img.newBlockBudget(0)
 	var largest int64
 	for _, t := range img.cs.tiles {
 		if t == nil {

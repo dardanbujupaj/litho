@@ -598,6 +598,7 @@ func (d *Document) DecodeContentReport(ctx context.Context, stream ast.PdfStream
 func (d *Document) DecodeStreamUpTo(ctx context.Context, stream ast.PdfStream, stop ast.PdfName) ([]byte, bool, error) {
 	stream = d.resolveStreamFilterKeys(ctx, stream)
 	data, found, err := d.Filters.DecodeStreamUpTo(ctx, stream, stop)
+	limits.Refused(ctx, err)
 	return data, found, panicerr.Log(d.Logger, err)
 }
 

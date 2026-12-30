@@ -278,3 +278,33 @@ func TestDescribe_CapScales(t *testing.T) {
 		t.Errorf("Describe under a cap one sample short: err = %v, want ErrLimit", err)
 	}
 }
+
+// TestCheck_CodeBlocksFollowTheImageCap pins that an image of one component in
+// code-blocks of 4 x 4, more of them than the default cap admits, is refused as
+// too large and admitted under a larger cap.
+func TestCheck_CodeBlocksFollowTheImageCap(t *testing.T) {
+	t.Parallel()
+
+	const w, h = 8192, 8200
+	cod := slices.Clone(codBody)
+	cod[6], cod[7] = 0, 0 // code-blocks of 2^2 x 2^2
+	main := slices.Concat(seg(markerSIZ, sizBody(w, h, w, h, 1)...), seg(markerCOD, cod...), seg(markerQCD, qcdBody...))
+	check := func(maxSamples int64) error {
+		img, err := Describe(codestreamOf(main, tilePart(0, 0, nil, nil)), maxSamples)
+		if err != nil {
+			t.Fatal(err)
+		}
+		channels, err := img.Channels()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = img.Check(context.Background(), channels)
+		return err
+	}
+	if err := check(DefaultMaxSamples); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("under the default cap: %v, want %v", err, ErrTooLarge)
+	}
+	if err := check(2 * DefaultMaxSamples); err != nil {
+		t.Errorf("under twice the default cap: %v", err)
+	}
+}

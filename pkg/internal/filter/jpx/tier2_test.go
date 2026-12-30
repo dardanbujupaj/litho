@@ -267,7 +267,7 @@ func decodeTiers(t *testing.T, data []byte) []*tileDecoder {
 	if err != nil {
 		t.Fatalf("parseCodestream: %v", err)
 	}
-	budget := &blockBudget{}
+	budget := &blockBudget{limit: maxCodeBlocks}
 	var out []*tileDecoder
 	for _, tl := range cs.tiles {
 		if tl == nil {
@@ -573,7 +573,7 @@ func TestNewTileDecoder_Precedence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		d, err := cs.newTileDecoder(cs.tiles[0], &blockBudget{})
+		d, err := cs.newTileDecoder(cs.tiles[0], &blockBudget{limit: maxCodeBlocks})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/core/document"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/filter"
 	"github.com/gotenberg/litho/pkg/internal/filter/jpx"
 	"github.com/gotenberg/litho/pkg/internal/graphics/icc"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
@@ -82,7 +83,7 @@ func jpxColorSpace(ctx context.Context, doc *document.Document, stream ast.PdfSt
 	}
 	img, err := jpx.Describe(data, limits.ScaleImageCap(doc.Limits(), jpx.DefaultMaxSamples))
 	if err != nil {
-		return jpxColour{}, fmt.Errorf("reading the header: %w", err)
+		return jpxColour{}, fmt.Errorf("reading the header: %w", filter.JPXError(err))
 	}
 	channels, err := img.Channels()
 	if err != nil {

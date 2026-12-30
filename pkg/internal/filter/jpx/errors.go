@@ -20,7 +20,9 @@ var (
 	// limits.
 	ErrLimit = errors.New("JPEG 2000 data exceeds a decoding limit")
 
-	// ErrTooLarge indicates an image, or the grid it renders on, of more
-	// samples than the caller's cap. It wraps [ErrLimit].
-	ErrTooLarge = fmt.Errorf("%w: too many samples", ErrLimit)
+	// ErrTooLarge indicates an image past what the caller's cap admits: of more
+	// samples than it, on the grid it renders on too, or of more precincts and
+	// code-blocks than follow from it. A larger cap decodes it. It wraps
+	// [ErrLimit].
+	ErrTooLarge = fmt.Errorf("%w: too large", ErrLimit)
 )

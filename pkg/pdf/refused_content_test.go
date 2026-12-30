@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -106,12 +107,19 @@ func (p contentPiece) pdf(t *testing.T, damaged bool) []byte {
 }
 
 // checkNamesStreamBytes reports a call that did not end with a [LimitError]
-// naming MaxStreamBytes in its field and at the end of its message.
+// naming MaxStreamBytes.
 func checkNamesStreamBytes(t *testing.T, what string, err error) {
 	t.Helper()
+	checkNamesLimit(t, what, "MaxStreamBytes", err)
+}
+
+// checkNamesLimit reports a call that did not end with a [LimitError] naming
+// field in its field and at the end of its message.
+func checkNamesLimit(t *testing.T, what, field string, err error) {
+	t.Helper()
 	var limit *LimitError
-	if !errors.As(err, &limit) || limit.Field != "MaxStreamBytes" || !strings.HasSuffix(err.Error(), "; raise Limits.MaxStreamBytes") {
-		t.Errorf("%s: %v, want an error naming MaxStreamBytes", what, err)
+	if !errors.As(err, &limit) || limit.Field != field || !strings.HasSuffix(err.Error(), "; raise Limits."+field) {
+		t.Errorf("%s: %v, want an error naming %s", what, err, field)
 	}
 }
 
@@ -639,5 +647,35 @@ func TestAProfilePastItsLimitFailsThePage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAJPEG2000ImagePastItsLimitFailsThePage pins that an image whose colour
+// space is that of its JPEG 2000 data, of more samples than MaxImagePixels
+// admits, fails the page and the decoding with an error naming it.
+func TestAJPEG2000ImagePastItsLimitFailsThePage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	data, err := os.ReadFile("../internal/filter/testdata/rgba.jp2") // 9 x 7 pixels of four channels
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pixels := range []int64{60, 63} {
+		r := openLimited(t, limitsPDF(
+			"<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>",
+			streamObj("", []byte("100 0 0 100 0 0 cm /Im Do")),
+			streamObj("/Type /XObject /Subtype /Image /Width 6 /Height 10 /Filter /JPXDecode", data),
+		), models.Limits{MaxImagePixels: pixels})
+		defer r.Close()
+		drawErr := r.RenderPage(ctx, 1, func(image.Image) error { return nil }, WithRenderDPI(36))
+		_, decodeErr := r.DecodeImage(ctx, 1, "Im")
+		if pixels < 63 {
+			checkNamesLimit(t, "RenderPage", "MaxImagePixels", drawErr)
+			checkNamesLimit(t, "DecodeImage", "MaxImagePixels", decodeErr)
+		} else if drawErr != nil || decodeErr != nil {
+			t.Errorf("with the limit raised: RenderPage %v, DecodeImage %v", drawErr, decodeErr)
+		}
 	}
 }

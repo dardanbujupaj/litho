@@ -1,10 +1,15 @@
 package jpx
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/gotenberg/litho/pkg/internal/intconv"
+)
 
 // maxCodeBlocks bounds the code-blocks and precincts one [Decode],
-// [Image.Render] or [Image.Check] call lays out. It is an anti-DoS guard, not
-// spec-mandated: T.800, B.7 lets a precinct exponent of 1 shrink code-blocks to
+// [Image.Render] or [Image.Check] call lays out for an image capped at
+// [DefaultMaxSamples] or under; a larger cap raises it in proportion
+// ([Image.newBlockBudget]). It is an anti-DoS guard, not spec-mandated: T.800, B.7 lets a precinct exponent of 1 shrink code-blocks to
 // a single coefficient, so a short codestream can describe one code-block per
 // sample of a huge image. Four million leaves room for small code-blocks on
 // large images while refusing per-sample layouts of gigapixel ones.
@@ -123,18 +128,29 @@ func ceilShift(v, s int) int {
 }
 
 // blockBudget counts the precincts and code-blocks one [Decode],
-// [Image.Render] or [Image.Check] call lays out against maxCodeBlocks.
+// [Image.Render] or [Image.Check] call lays out against limit.
 type blockBudget struct {
-	used int
+	used, limit int
+}
+
+// newBlockBudget returns the budget of a call that has laid out used of the
+// image's precincts and code-blocks: maxCodeBlocks, times the cap of the image
+// over [DefaultMaxSamples] where that is more.
+func (img *Image) newBlockBudget(used int) *blockBudget {
+	limit := maxCodeBlocks
+	if img.maxSamples > DefaultMaxSamples {
+		limit = intconv.Clamp(img.maxSamples / (DefaultMaxSamples / maxCodeBlocks))
+	}
+	return &blockBudget{used: used, limit: limit}
 }
 
 // charge counts a w x h grid, refusing it before w*h can overflow: w is
-// held to maxCodeBlocks first, and h to what is left of it over w.
+// held to the limit first, and h to what is left of it over w.
 func (b *blockBudget) charge(w, h int) error {
-	if w > maxCodeBlocks || h > maxCodeBlocks || (w > 0 && h > (maxCodeBlocks-b.used)/w) {
-		return fmt.Errorf("%w: more than %d precincts and code-blocks", ErrLimit, maxCodeBlocks)
+	if w > b.limit || h > b.limit || (w > 0 && h > (b.limit-b.used)/w) {
+		return fmt.Errorf("%w: more than %d precincts and code-blocks", ErrTooLarge, b.limit)
 	}
-	b.used += w * h // fits int: at most maxCodeBlocks, checked above
+	b.used += w * h // fits int: at most limit, checked above
 	return nil
 }
 
