@@ -249,7 +249,7 @@ func (d *document) startResult(s *story, f *field, st *css.Style, sink *inlineSi
 	}
 	if href := fieldLink(instr, sink); href != "" {
 		f.link = true
-		sink.openLink(href)
+		d.openFieldLink(sink, href)
 	}
 }
 
@@ -285,7 +285,7 @@ func (d *document) simpleField(s *story, rp resolvedPara, ps *css.Style, lineMul
 		return
 	}
 	if href := fieldLink(instr, sink); href != "" {
-		sink.openLink(href)
+		d.openFieldLink(sink, href)
 		d.inlines(s, rp, ps, lineMult, e, sink, depth+1)
 		sink.closeLink()
 		return

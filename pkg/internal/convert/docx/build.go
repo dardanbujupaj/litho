@@ -1899,6 +1899,18 @@ func (k *inlineSink) anchor(id string) bool {
 	return false
 }
 
+// openFieldLink starts collecting the hyperlink a field makes. A field that
+// never ends holds the ones after it, so links may nest deeper than the
+// elements of the source do: they count as its elements
+// ([models.Limits.MaxConvertDepth]).
+func (d *document) openFieldLink(k *inlineSink, href string) {
+	if limit := d.mem.Limits().MaxConvertDepth; len(k.links) >= limit {
+		d.stop(limits.TooDeep(limit))
+		return
+	}
+	k.openLink(href)
+}
+
 // openLink starts collecting a hyperlink.
 func (k *inlineSink) openLink(href string) { k.links = append(k.links, &linkFrame{href: href}) }
 

@@ -1,6 +1,36 @@
 package docx
 
-import "testing"
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
+	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/models"
+)
+
+// openLinks returns a paragraph of n HYPERLINK fields that never end.
+func openLinks(n int) string {
+	field := `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>HYPERLINK "https://example.com/"</w:instrText></w:r>` +
+		`<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>x</w:t></w:r>`
+	return `<w:p>` + strings.Repeat(field, n) + `</w:p>`
+}
+
+// TestFields_OpenLinks counts the hyperlinks fields leave open as nested
+// elements: they fail past the depth the caller sets, naming it.
+func TestFields_OpenLinks(t *testing.T) {
+	t.Parallel()
+	const depth = 32
+	for n, want := range map[int]string{depth: "", depth + 1: "MaxConvertDepth"} {
+		ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertDepth: depth})
+		_, err := Convert(ctx, bytes.NewReader(docx(t, openLinks(n), nil)), testFonts(t), office.Options{})
+		done()
+		if got := limits.Field(err); got != want || (err == nil) != (want == "") {
+			t.Errorf("%d open links under a depth of %d: %v, want the field %q", n, depth, err, want)
+		}
+	}
+}
 
 // TestFields_HidingNested hides a field's content by the fields around it,
 // and shows it again once they end.
