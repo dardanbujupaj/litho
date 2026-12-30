@@ -123,11 +123,8 @@ func (l *layouter) admit(depth int) bool {
 		return false
 	}
 	l.elements++
-	if l.elements%256 == 0 {
-		if err := l.ctx.Err(); err != nil {
-			l.fail(err)
-			return false
-		}
+	if l.elements%256 == 0 && l.stopped() {
+		return false
 	}
 	if err := l.mem.Charge(boxCost, "formula boxes"); err != nil {
 		l.fail(err)
@@ -135,6 +132,17 @@ func (l *layouter) admit(depth int) bool {
 	}
 	l.charged++
 	return true
+}
+
+// stopped reports whether the layout failed, or fails it when its context
+// ended.
+func (l *layouter) stopped() bool {
+	if l.err == nil {
+		if err := l.ctx.Err(); err != nil {
+			l.fail(err)
+		}
+	}
+	return l.err != nil
 }
 
 // inFlow returns the in-flow children of e with their indexes among its

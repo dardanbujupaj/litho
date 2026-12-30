@@ -366,8 +366,9 @@ func TestLayout_DepthFollowsTheLimit(t *testing.T) {
 	}
 }
 
-// TestTable_SpansPastTheBudgetFail refuses the slots of cells that each span
-// 1,000 columns once they pass the memory budget, naming it.
+// TestTable_SpansPastTheBudgetFail lays out 1,000 cells that each span 1,000
+// columns and 501 rows, and refuses their columns once they pass the memory
+// budget, naming it.
 func TestTable_SpansPastTheBudgetFail(t *testing.T) {
 	s := dejavu(t)
 	row := el("mtr")
@@ -378,10 +379,16 @@ func TestTable_SpansPastTheBudgetFail(t *testing.T) {
 	for range 500 {
 		table.Children = append(table.Children, el("mtr"))
 	}
-	ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: 1 << 30})
-	defer done()
-	_, err := s.Layout(ctx, el("math", table), mathStyle("DejaVu Math TeX Gyre", 10))
-	if limits.Field(err) != "MaxConvertMemoryBytes" || !strings.Contains(err.Error(), "a formula's table") {
+	layout := func(memory int64) error {
+		ctx, _, done := limits.WithBudget(t.Context(), models.Limits{MaxConvertMemoryBytes: memory})
+		defer done()
+		_, err := s.Layout(ctx, el("math", table), mathStyle("DejaVu Math TeX Gyre", 10))
+		return err
+	}
+	if err := layout(limits.DefaultMaxConvertMemoryBytes); err != nil {
+		t.Errorf("Layout = %v within the default budget", err)
+	}
+	if err := layout(16 << 20); limits.Field(err) != "MaxConvertMemoryBytes" || !strings.Contains(err.Error(), "a formula's table") {
 		t.Errorf("Layout = %v, want the table refused by the memory budget", err)
 	}
 }
