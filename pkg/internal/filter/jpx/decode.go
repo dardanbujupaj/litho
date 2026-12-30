@@ -388,9 +388,10 @@ func (s sampler) row(dst []int32, p *plane, j int) {
 		}
 		return
 	}
+	shift := int(s.shift)                          // fits int: within maxSampleBits
 	lo, hi := int(s.lo-s.shift), int(s.hi-s.shift) // fits int: within maxSampleBits
 	for i, v := range p.floats[j : j+len(dst)] {
-		dst[i] = int32(numeric.ClampInt(math.Round(float64(v)), lo, hi) + int(s.shift)) //nolint:gosec // the value lies in [lo, hi], within maxSampleBits.
+		dst[i] = int32(numeric.ClampInt(math.Round(float64(v)), lo, hi) + shift) //nolint:gosec // the value lies in [lo, hi], within maxSampleBits.
 	}
 }
 
