@@ -223,8 +223,8 @@ func (p *fparser) matrix(v fval) *array {
 	}
 	rows, columns := v.rng.size()
 	used := 0
-	if s := v.rng.sheet; s >= 0 && s < len(e.grids) && e.grids[s] != nil {
-		if order := e.grids[s].rowOrder; len(order) > 0 {
+	if g := e.grid(v.rng.sheet); g != nil {
+		if order := g.rowOrder; len(order) > 0 {
 			used = max(0, min(order[len(order)-1]-v.rng.rg.FirstRow+1, rows))
 		}
 	}

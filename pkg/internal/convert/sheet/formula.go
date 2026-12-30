@@ -270,13 +270,24 @@ func sharedValue[K comparable](e *formulaEval, values *map[K]fval, k K, least in
 // newFormulaEval returns an evaluator over doc, which the formulas of its
 // cells and of its conditional formats read.
 func newFormulaEval(ctx context.Context, doc *Document) *formulaEval {
-	e := &formulaEval{ctx: ctx, mem: limits.BudgetFrom(ctx), doc: doc, grids: make([]*grid, len(doc.Sheets)), cells: map[[3]int]*formulaCell{}, unsupported: map[string]bool{}, direct: map[string]bool{}}
-	for i, sh := range doc.Sheets {
-		if sh != nil {
-			e.grids[i] = newPlainGrid(ctx, doc, sh)
-		}
+	grids := doc.grids
+	if grids == nil {
+		grids = make([]*grid, len(doc.Sheets))
 	}
+	e := &formulaEval{ctx: ctx, mem: limits.BudgetFrom(ctx), doc: doc, grids: grids, cells: map[[3]int]*formulaCell{}, unsupported: map[string]bool{}, direct: map[string]bool{}}
 	return e
+}
+
+// grid returns the grid of the sheet s, made the first time a formula reads the
+// sheet, nil for a sheet the document does not have.
+func (e *formulaEval) grid(s int) *grid {
+	if s < 0 || s >= len(e.grids) || e.doc.Sheets[s] == nil {
+		return nil
+	}
+	if e.grids[s] == nil {
+		e.grids[s] = newPlainGrid(e.ctx, e.doc, e.doc.Sheets[s])
+	}
+	return e.grids[s]
 }
 
 // cellValue returns the value of the cell (r, c) of sheet s as a formula
@@ -284,13 +295,13 @@ func newFormulaEval(ctx context.Context, doc *Document) *formulaEval {
 // value the file holds. While deep is set it returns nothing: what reads the
 // cell is evaluated again.
 func (e *formulaEval) cellValue(s, r, c, depth int) fval {
-	if s < 0 || s >= len(e.grids) || e.grids[s] == nil || r < 0 || c < 0 || r >= maxRows || c >= maxColumns {
+	if e.grid(s) == nil || r < 0 || c < 0 || r >= maxRows || c >= maxColumns {
 		return fval{v: Value{Kind: Error, Text: errRef}}
 	}
 	if e.deep != nil {
 		return fval{}
 	}
-	g := e.grids[s]
+	g := e.grid(s)
 	cell := g.cell(r, c)
 	if cell == nil {
 		return fval{}
@@ -355,7 +366,7 @@ func (e *formulaEval) read(fc *formulaCell) fval {
 func (e *formulaEval) evaluateLast(depth int) bool {
 	last := len(e.path) - 1
 	k := e.path[last].k
-	g := e.grids[k[0]]
+	g := e.grid(k[0])
 	cell := g.cell(k[1], k[2])
 	move := e.doc.FormulaOffsets[k]
 	held := e.arrayBytes
@@ -396,7 +407,7 @@ func (e *formulaEval) evaluateLast(depth int) bool {
 		e.circular += len(members)
 	}
 	for _, m := range members {
-		mc, g := e.cells[m], e.grids[m[0]]
+		mc, g := e.cells[m], e.grid(m[0])
 		if mc.state = evaluated; circular {
 			mc.ok = false
 		}
@@ -454,19 +465,19 @@ func (e *formulaEval) nextUnread() ([3]int, bool) {
 		return [3]int{}, false
 	}
 	rg := v.rg.rg
-	g := e.grids[v.rg.sheet]
+	g := e.grid(v.rg.sheet)
 	for ; v.row < len(g.rowOrder) && g.rowOrder[v.row] <= rg.LastRow; v.row, v.col = v.row+1, 0 {
 		r := g.rowOrder[v.row]
 		cells := g.rows[r].Cells
-		for v.col < len(cells) {
+		if v.col == 0 {
+			v.col = sort.Search(len(cells), func(i int) bool { return cells[i].Column >= rg.FirstColumn })
+		}
+		for v.col < len(cells) && cells[v.col].Column <= rg.LastColumn {
 			c := &cells[v.col]
 			v.col++
 			if !e.live() {
 				v.rg = nil
 				return [3]int{}, false
-			}
-			if c.Column < rg.FirstColumn || c.Column > rg.LastColumn {
-				continue
 			}
 			e.reads++
 			if k := [3]int{v.rg.sheet, r, c.Column}; c.Formula != "" && e.cells[k] == nil {
@@ -567,7 +578,7 @@ func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fva
 	f = strings.TrimPrefix(f, "=")
 	p := &fparser{e: e, src: f, sheet: s, row: r, col: c, dr: dr, dc: dc, depth: depth, start: depth, given: depth == 0, read: read}
 	if depth > 0 {
-		cell := e.grids[s].cell(r, c)
+		cell := e.grid(s).cell(r, c)
 		if cell != nil && cell.Spread {
 			e.unsupported["array formulas that fill several cells"] = true
 			return fval{}, false
@@ -590,7 +601,7 @@ func (e *formulaEval) eval(f string, s, r, c, dr, dc, depth int, read *int) (fva
 // first returns the first element of v, the result of an array formula, which
 // its cell shows; false for the results that fill other cells too.
 func (p *fparser) first(v fval) (fval, bool) {
-	cell := p.e.grids[p.sheet].cell(p.row, p.col)
+	cell := p.e.grid(p.sheet).cell(p.row, p.col)
 	switch {
 	case v.arr != nil && (!cell.Spills || v.arr.rows == 1 && v.arr.columns == 1):
 		first := v.arr.at(0, 0)
@@ -1763,21 +1774,23 @@ func (p *fparser) eachOf(v fval, fn func(v fval, times int) bool) {
 // each range is quadratic in a column of formulas over short ranges. Once
 // ctx is done it reads nothing and records ctx's error in e.err.
 func (e *formulaEval) eachCell(rg *frange, depth int, fn func(fval) bool) {
-	if rg.sheet < 0 || rg.sheet >= len(e.grids) || e.grids[rg.sheet] == nil {
+	if e.grid(rg.sheet) == nil {
 		fn(fval{v: Value{Kind: Error, Text: errRef}})
 		return
 	}
-	g := e.grids[rg.sheet]
+	g := e.grid(rg.sheet)
 	by := len(e.path) - 1
 	for i := sort.SearchInts(g.rowOrder, rg.rg.FirstRow); i < len(g.rowOrder) && g.rowOrder[i] <= rg.rg.LastRow; i++ {
 		r := g.rowOrder[i]
-		for ci := range g.rows[r].Cells {
-			c := &g.rows[r].Cells[ci]
+		cells := g.rows[r].Cells
+		ci := sort.Search(len(cells), func(i int) bool { return cells[i].Column >= rg.rg.FirstColumn })
+		if !e.live() {
+			return
+		}
+		for ; ci < len(cells) && cells[ci].Column <= rg.rg.LastColumn; ci++ {
+			c := &cells[ci]
 			if !e.live() {
 				return
-			}
-			if c.Column < rg.rg.FirstColumn || c.Column > rg.rg.LastColumn {
-				continue
 			}
 			e.reads++
 			v := e.cellValue(rg.sheet, r, c.Column, depth)
@@ -1836,7 +1849,7 @@ func (p *fparser) stored() bool {
 	if p.e.whole || p.e.grids[p.sheet] == nil {
 		return false
 	}
-	c := p.e.grids[p.sheet].cell(p.row, p.col)
+	c := p.e.grid(p.sheet).cell(p.row, p.col)
 	return c == nil || !c.NoResult
 }
 
@@ -2326,7 +2339,7 @@ func (b *builder) applyFormulas(doc *Document) (*Document, error) {
 					continue
 				}
 				nc.Value, nc.Runs = res.v, nil
-				st := e.grids[s].baseStyle(row.Index, c.Column, c)
+				st := e.grid(s).baseStyle(row.Index, c.Column, c)
 				if code := strings.TrimSpace(st.Format); res.v.Kind == Number && (code == "" || strings.EqualFold(code, "General")) {
 					format := res.format
 					if res.percent {
@@ -2461,7 +2474,7 @@ func (p *fparser) scalarFunction(fn string, args []fval) (fval, bool) {
 	}
 	switch fn {
 	case "NOW", "TODAY":
-		if p.e.doc.ExcelRules && p.e.grids[p.sheet] != nil && p.stored() {
+		if p.e.doc.ExcelRules && p.e.grid(p.sheet) != nil && p.stored() {
 			// The workbook shows the moment it was saved.
 			return fval{}, false
 		}

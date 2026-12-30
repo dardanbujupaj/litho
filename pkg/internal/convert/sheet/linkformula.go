@@ -55,7 +55,7 @@ func (b *builder) applyLinks(doc *Document) (*Document, error) {
 		if l.Sheet >= len(doc.Sheets) || doc.Sheets[l.Sheet] == nil {
 			continue
 		}
-		cell := e.grids[l.Sheet].cell(l.Row, l.Column)
+		cell := e.grid(l.Sheet).cell(l.Row, l.Column)
 		if cell == nil || cell.Href != "" || !hasContent(cell) {
 			continue
 		}

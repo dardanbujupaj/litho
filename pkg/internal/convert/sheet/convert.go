@@ -218,6 +218,9 @@ func Convert(ctx context.Context, doc *Document, fonts *text.Fonts, opts office.
 	if doc, err = b.applyPivots(doc); err != nil {
 		return nil, err
 	}
+	shared := *doc
+	shared.grids = make([]*grid, len(doc.Sheets))
+	doc = &shared
 	b.doc = doc
 	limit := opts.PageLimit()
 	var plans []*sheetPlan

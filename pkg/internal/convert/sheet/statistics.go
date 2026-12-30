@@ -773,10 +773,10 @@ func (p *fparser) subtotal(args []fval) (fval, bool) {
 		return fval{v: *a.failed}, true
 	}
 	return p.aggregated(subtotalNames[int(kind)-1], args[1:], numbersOf{}, func(v fval) bool { // fits int: checked above
-		if v.sheet < 0 || v.sheet >= len(p.e.grids) || p.e.grids[v.sheet] == nil {
+		if p.e.grid(v.sheet) == nil {
 			return false
 		}
-		g := p.e.grids[v.sheet]
+		g := p.e.grid(v.sheet)
 		if r := g.rows[v.row-1]; r != nil && (r.Filtered || visible && r.Hidden) {
 			return true
 		}
@@ -843,10 +843,10 @@ func (p *fparser) anyAggregate(args []fval) (fval, bool) {
 	of := numbersOf{errors: leaves&2 != 0}
 	filtered := false
 	skip := func(v fval) bool {
-		if v.row == 0 || v.sheet < 0 || v.sheet >= len(p.e.grids) || p.e.grids[v.sheet] == nil {
+		if v.row == 0 || p.e.grid(v.sheet) == nil {
 			return false
 		}
-		g := p.e.grids[v.sheet]
+		g := p.e.grid(v.sheet)
 		if r := g.rows[v.row-1]; r != nil && r.Hidden {
 			if leaves&1 != 0 {
 				return true

@@ -390,8 +390,8 @@ func (p *fparser) countAnswering(conds []condition, cells float64) (float64, boo
 func (e *formulaEval) cellIn(rg *frange, r, c, depth int) fval {
 	by := len(e.path) - 1
 	v := e.cellValue(rg.sheet, rg.rg.FirstRow+r, rg.rg.FirstColumn+c, depth)
-	if e.deep != nil && by >= 0 && rg.sheet >= 0 && rg.sheet < len(e.grids) && e.grids[rg.sheet] != nil {
-		e.path[by].rg, e.path[by].row, e.path[by].col = rg, sort.SearchInts(e.grids[rg.sheet].rowOrder, rg.rg.FirstRow), 0
+	if e.deep != nil && by >= 0 && e.grid(rg.sheet) != nil {
+		e.path[by].rg, e.path[by].row, e.path[by].col = rg, sort.SearchInts(e.grid(rg.sheet).rowOrder, rg.rg.FirstRow), 0
 	}
 	return v
 }

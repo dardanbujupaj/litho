@@ -102,6 +102,10 @@ type Document struct {
 	Computed func(*Document)
 	// computed marks a book whose cells hold their formulas' results.
 	computed bool
+	// grids holds, once the formulas are computed, the grid of each sheet the
+	// rules of the conditional formats read, shared by the sheets that hold
+	// them.
+	grids []*grid
 	// GeneralDecimals, when LimitGeneral is set, is the most decimals a
 	// number in the General format shows under Calc's rules, rounded to
 	// them (ODF 1.3 Part 3, 20.255 style:decimal-places of the default

@@ -406,10 +406,10 @@ func (p *fparser) match(x Value, in cells, kind int) (int, bool) {
 	}
 	var g *grid
 	if in.arr == nil {
-		if in.sheet < 0 || in.sheet >= len(p.e.grids) || p.e.grids[in.sheet] == nil {
+		if p.e.grid(in.sheet) == nil {
 			return 0, true
 		}
-		g = p.e.grids[in.sheet]
+		g = p.e.grid(in.sheet)
 	}
 	// The search goes from the place first to end, among the rows of a range
 	// that hold something, its columns, or the elements of an array.
