@@ -35,8 +35,11 @@ func (b *builder) objectAlt(obj *odf.Element) (string, string) {
 	}
 	if err != nil || c == nil {
 		// A chart that does not parse is described by nothing; its
-		// replacement picture still draws.
+		// replacement picture still draws. An error that ends the
+		// conversion is recorded.
+		b.stop(err)
 		return "", ""
 	}
-	return chart.AltText(c), chart.AltTextLang(cmp.Or(b.paraText("Standard").langTag(), b.defaultLang))
+	t, _ := b.paraStyle("Standard")
+	return chart.AltText(c), chart.AltTextLang(cmp.Or(t.langTag(), b.defaultLang))
 }
