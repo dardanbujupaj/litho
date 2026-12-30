@@ -42,8 +42,8 @@ var (
 	// ErrInvalidLink is returned for a link holding neither or both of URI
 	// and Dest, or whose rectangle is not finite.
 	ErrInvalidLink = errors.New("invalid link")
-	// ErrInvalidComment is returned for a comment mark without a comment,
-	// a line box or a point box that is not finite and positive, a reply
+	// ErrInvalidComment is returned for a comment mark without a comment, a
+	// nil reply, a line box or a point box that is not finite and positive, a reply
 	// that has replies of its own, or a text that is not UTF-8.
 	ErrInvalidComment = errors.New("invalid comment")
 	// ErrInvalidField is returned for a form field of an unknown kind, a
@@ -76,10 +76,9 @@ var (
 	// name or content, or of the name of another.
 	ErrInvalidFile = errors.New("invalid embedded file")
 	// ErrLimitExceeded is returned when the document passes one of the
-	// package's anti-DoS caps: pages, fragments per page, glyphs per run,
-	// operators per path, dash entries, shading stops, group nesting,
-	// outline entries, form fields, their options and texts, structure
-	// elements, tree depth or image pixels. It wraps
+	// package's anti-DoS caps: pages, the pixels or the ICC profile of an
+	// image, palette colors, shading stops, group nesting, structure
+	// elements, or the depth of the structure tree or the outline. It wraps
 	// limits.ErrInputTooLarge: the model grows with the source, and a
 	// source that takes it past a cap is too large.
 	ErrLimitExceeded = fmt.Errorf("%w: past a cap of the PDF model", limits.ErrInputTooLarge)

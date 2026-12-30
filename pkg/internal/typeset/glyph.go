@@ -195,7 +195,8 @@ func (t *Text) DropGlyphs() {
 // MapGlyphTexts replaces the characters of each glyph of t that stands
 // for some by what mapping returns for them. When one changes, t takes
 // glyphs of its own first ([Text.CloneGlyphs]): the runs t shares its
-// glyphs with keep their characters.
+// glyphs with keep their characters. mapping may be called more than once
+// for a glyph, so it returns the same for the same characters.
 func (t *Text) MapGlyphTexts(mapping func(string) string) {
 	changed := false
 	for i, g := range t.Glyphs {
@@ -246,7 +247,7 @@ func SameGlyphs(a, b *Text) bool {
 
 // RunText builds the characters of a run's glyphs as they are made, the
 // run's text written once at the end ([RunText.Finish]). Its buffer is
-// reused from run to run.
+// reused from run to run. A RunText is not safe for concurrent use.
 type RunText struct {
 	buf []byte
 }
