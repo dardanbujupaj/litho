@@ -238,7 +238,7 @@ func (r *reader) runPr(p *charProps) *ooxml.Element {
 // paraPr returns the w:pPr of a paragraph of properties p and mark
 // formatted as mark.
 func (r *reader) paraPr(p *paraProps, mark *charProps) *ooxml.Element {
-	key := paraKey{p: *p, mark: *mark}
+	key := paraKey{p: *p, mark: *mark, framed: p.frame.on && r.story.kind != boxStory}
 	key.p.tabKind, key.p.tabLeader = 0, 0
 	if e, ok := r.paraCache[key]; ok {
 		return e

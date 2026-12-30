@@ -167,6 +167,8 @@ type runKey struct {
 type paraKey struct {
 	p    paraProps
 	mark charProps
+	// framed is set where the frame is written, which a text box does not.
+	framed bool
 }
 
 // maxCached caps the properties shared. Not a limit on the source: past it
