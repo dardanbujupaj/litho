@@ -179,9 +179,11 @@ func rangeValue(n *dom.Node) float64 {
 		}
 	}
 	if step > 0 {
-		v = lo + float64(math.Floor((v-lo)/step+0.5)*step)
-		for v > hi {
-			v -= step
+		// The step above may lie past the maximum: the one below it then. A
+		// step too small to count in floats leaves the maximum.
+		steps := math.Floor((v-lo)/step + 0.5)
+		if v = lo + float64(steps*step); v > hi {
+			v = min(lo+float64((steps-1)*step), hi)
 		}
 	}
 	if hi == lo {
