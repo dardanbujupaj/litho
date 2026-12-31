@@ -3,9 +3,12 @@ package mutations
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/core/document"
+	"github.com/gotenberg/litho/pkg/internal/testlimit"
 )
 
 // samePageMembershipPDF builds a page drawing "SECRET" at y=500 under /OC
@@ -55,7 +58,12 @@ func TestSplitSamePageCopies_MembershipHiddenCopyKeepsItsHit(t *testing.T) {
 // samePageEdgePDF builds a page drawing "SECRET" in 12-point Helvetica from
 // x on the left of a Letter page: its "S" advances 8 units.
 func samePageEdgePDF(x float64) []byte {
-	page := fmt.Sprintf("BT /F1 12 Tf %g 500 Td (SECRET) Tj ET", x)
+	return samePageTextPDF(fmt.Sprintf("BT /F1 12 Tf %g 500 Td (SECRET) Tj ET", x))
+}
+
+// samePageTextPDF builds a Letter page of the given content, whose font /F1 is
+// Helvetica.
+func samePageTextPDF(page string) []byte {
 	return objsPDF(
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -86,5 +94,48 @@ func TestSplitSamePageCopies_CopyAtTheCropBoxEdge(t *testing.T) {
 		if len(copies) != tc.tolerated || len(rest) != 1-tc.tolerated {
 			t.Errorf("x=%g: copies %+v, rest %+v; want %d tolerated", tc.x, copies, rest, tc.tolerated)
 		}
+	}
+}
+
+// TestSplitSamePageCopies_BoxesEachOfManyWords finds the boxes of thousands of
+// words a page draws, each where it draws it and one of them twice, in the time
+// of one reading of the page's operators and not of one for each word.
+func TestSplitSamePageCopies_BoxesEachOfManyWords(t *testing.T) {
+	const n = 3000
+	var page strings.Builder
+	var hits []TokenHit
+	page.WriteString("BT /F1 2 Tf ")
+	for i := range n + 1 {
+		word := fmt.Sprintf("W%dX", 10_000+i%n)
+		fmt.Fprintf(&page, "1 0 0 1 %d %d Tm (%s) Tj\n", 10+i%50*10, 10+i/50*5, word)
+		if i < n {
+			hits = append(hits, TokenHit{ObjectNum: 4, Token: word, Where: "stream"})
+		}
+	}
+	page.WriteString("ET")
+	doc, p, alloc := bakeDoc(t, samePageTextPDF(page.String()))
+	start := time.Now()
+	copies, rest, err := SplitSamePageCopies(t.Context(), alloc, doc, []*document.Page{p}, map[int][][4]float64{1: {{0, 700, 612, 720}}}, hits)
+	took := time.Since(start)
+	if err != nil || len(copies) != n || len(rest) != 0 {
+		t.Fatalf("%d copies, %d hits left, %v, want %d copies", len(copies), len(rest), err, n)
+	}
+	for i, c := range copies {
+		at := []int{i}
+		if i == 0 {
+			at = append(at, n)
+		}
+		if c.Hit != hits[i] || len(c.Boxes) != len(at) {
+			t.Fatalf("copy %d = %+v, want %d boxes of %s", i, c, len(at), hits[i].Token)
+		}
+		for k, j := range at {
+			x, y := float64(10+j%50*10), float64(10+j/50*5)
+			if b := c.Boxes[k]; b[0] < x-1 || b[2] > x+10 || b[1] < y-1 || b[3] > y+3 {
+				t.Fatalf("%s is boxed at %v, want it at %g, %g", c.Hit.Token, b, x, y)
+			}
+		}
+	}
+	if took > testlimit.Duration(2*time.Second) {
+		t.Errorf("found in %v", took)
 	}
 }
