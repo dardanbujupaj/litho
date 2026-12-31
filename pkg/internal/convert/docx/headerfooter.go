@@ -66,9 +66,9 @@ type pages struct {
 	hfLinks []typeset.Link
 	anchors map[string]typeset.Dest
 	// bands holds the headers and footers measured, and shared the margins
-	// laid out that the pages after may show again ([pages.keepMargins]).
+	// laid out that the pages after may show again.
 	bands  map[bandKey]band
-	shared map[marginsKey]*laidMargins
+	shared office.SharedMargins[marginsKey]
 	// starts is where the sections start, nil until a page asks for its
 	// number and again once the sections are placed ([pages.sectionStarts]).
 	starts *sectionStarts
@@ -613,7 +613,8 @@ func (p *pages) place(anchors map[string]typeset.Dest) {
 	if p.d.refs != nil {
 		p.d.refs.setAnchors(anchors)
 	}
-	p.starts, p.shared = nil, nil
+	p.starts = nil
+	p.shared.Reset()
 	for _, s := range p.secs {
 		if d, ok := anchors[s.id]; ok {
 			s.start = d.Page
@@ -661,11 +662,11 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 	}
 	measured := [2]float64{s.headerH[kind], foot.footerH[footKind]}
 	numbers := p.lineNumberNodes(info.Index)
-	if m := p.shared[key]; m != nil && len(numbers) == 0 {
-		p.noteGrown(info.Index, m.heights, measured)
+	if m := p.shared.Get(key); m != nil && len(numbers) == 0 {
+		p.noteGrown(info.Index, m.Heights, measured)
 		p.noteOwner(info, s)
-		p.hfLinks = pageLinks(m.links)
-		return m.content
+		p.hfLinks = m.PageLinks()
+		return m.Content
 	}
 	// paged is set once a field of the header or the footer reads the page.
 	paged := false
@@ -726,18 +727,18 @@ func (p *pages) margins(info layout.PageInfo, total int) []typeset.Fragment {
 		p.d.notLaidOut("a header or footer", err)
 		return nil
 	}
-	m := &laidMargins{content: artifacts(res.Pages[0].Content), links: res.Pages[0].Links}
+	m := &office.LaidMargins{Content: artifacts(res.Pages[0].Content), Links: res.Pages[0].Links}
 	for side, id := range [2]string{"\x00head", "\x00foot"} {
-		m.heights[side] = res.Extents[id].Height
+		m.Heights[side] = res.Extents[id].Height
 	}
 	if !paged && len(numbers) == 0 && p.d.comments == nil {
-		p.keepMargins(key, m)
+		p.shared.Keep(key, m)
 	}
-	p.noteGrown(info.Index, m.heights, measured)
+	p.noteGrown(info.Index, m.Heights, measured)
 	p.noteOwner(info, s)
 	p.hfComments = res.Pages[0].Comments
-	p.hfLinks = pageLinks(m.links)
-	return m.content
+	p.hfLinks = m.PageLinks()
+	return m.Content
 }
 
 // marginLinks is the layout's MarginLinks: the links of the header and

@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
-	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // sectionGeometry is what of a section the content of a header or a footer
@@ -51,38 +50,6 @@ type marginsKey struct {
 	headPart, footPart             string
 	width, height, left, textWidth float64
 	headH, footH                   float64
-}
-
-// laidMargins is what the margins of a page show, laid out: the fragments, read
-// and never written, the links, and the heights the header and the footer
-// took.
-type laidMargins struct {
-	content []typeset.Fragment
-	links   []typeset.Link
-	heights [2]float64
-}
-
-// maxSharedMargins is how many laid out margins [pages] keeps for the pages
-// after: the title, odd and even pages of a few sections. Past them the
-// margins of the sections before are laid out again when they come back.
-const maxSharedMargins = 16
-
-// keepMargins keeps m for the pages of key, until the sections are placed
-// again ([pages.place]), which moves what its links lead to.
-func (p *pages) keepMargins(key marginsKey, m *laidMargins) {
-	if len(p.shared) >= maxSharedMargins {
-		clear(p.shared)
-	}
-	if p.shared == nil {
-		p.shared = map[marginsKey]*laidMargins{}
-	}
-	p.shared[key] = m
-}
-
-// pageLinks returns a copy of links for a page of its own: each takes a
-// structure element of its own, which joins the tree with the page.
-func pageLinks(links []typeset.Link) []typeset.Link {
-	return layout.ArtifactLinks(&typeset.Page{Links: slices.Clone(links)})
 }
 
 // sectionStarts is where the sections of a document of total pages start,
