@@ -3,6 +3,7 @@ package ods
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func TestRead_FramesLostAreWarnedOf(t *testing.T) {
 		want        string
 	}{
 		{"object", `<draw:object xlink:href="./Object 1"/>` + image, warn.Approximated, "embedded objects other than charts are drawn as their replacement picture"},
-		{"object alone", `<draw:object xlink:href="./Object 1"/>`, warn.Omitted, "embedded objects without a replacement picture are not drawn"},
+		{"object alone", `<draw:object xlink:href="./Object 1"/>`, warn.Omitted, "an embedded object without a picture of it is left out"},
 		{"OLE object", `<draw:object-ole/>` + image, warn.Approximated, "embedded OLE objects are drawn as their replacement picture"},
 		{"video", `<draw:plugin/>` + image, warn.Approximated, "audio and video are drawn as their replacement picture"},
 		{"video alone", `<draw:plugin/>`, warn.Omitted, "audio and video without a replacement picture are not drawn"},
@@ -223,4 +224,19 @@ func pageTexts(t *testing.T, data []byte) string {
 		walk(p.Content)
 	}
 	return b.String()
+}
+
+// TestRead_PictureKeepsItsColors checks that a picture whose style changes its
+// colors and that does not decode is warned of.
+func TestRead_PictureKeepsItsColors(t *testing.T) {
+	pkg, err := odf.Open(context.Background(), framed(`draw:color-mode="greyscale"`, ""), odf.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newReader(context.Background(), pkg, nil)
+	el := &odf.Element{Attr: []xml.Attr{{Name: xml.Name{Space: odf.NSDraw, Local: "style-name"}, Value: "gr"}}}
+	r.styledPicture(el, &layout.Picture{Width: 2, Height: 2, Source: &typeset.ImageSource{Width: 2, Height: 2, JPEG: []byte("no picture")}})
+	if !hasWarning(r.warnings, warn.PictureUnreadable) {
+		t.Errorf("warnings %+v, want one for the picture", r.warnings)
+	}
 }

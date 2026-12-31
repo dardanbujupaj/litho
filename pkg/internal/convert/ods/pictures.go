@@ -25,6 +25,9 @@ func (r *reader) styledPicture(el *odf.Element, pic *layout.Picture) *layout.Pic
 	if msg := r.adjusted.Cut(); msg != "" {
 		r.warn("picture-adjust", warn.LimitReached, warn.Approximated, msg)
 	}
+	if msg := r.adjusted.Unread(); msg != "" {
+		r.warn("picture-adjust-unread", warn.PictureUnreadable, warn.Approximated, msg)
+	}
 	mirror := p.Get("style:mirror")
 	flipH, flipV := strings.Contains(mirror, "horizontal"), strings.Contains(mirror, "vertical")
 	opacity := 1.0
@@ -124,7 +127,7 @@ func (r *reader) undrawnFrame(el *odf.Element, read bool) {
 	for _, k := range el.Children {
 		switch {
 		case k.Is(odf.NSDraw, "object") && !read:
-			r.warn("object", warn.ContentUnsupported, warn.Omitted, "embedded objects without a replacement picture are not drawn")
+			r.warn("object", warn.ContentUnsupported, warn.Omitted, "an embedded object without a picture of it is left out")
 		case k.Is(odf.NSDraw, "object-ole") && !read:
 			r.warn("ole-objects", warn.ContentUnsupported, warn.Omitted, "embedded OLE objects are not drawn")
 		case k.Is(odf.NSDraw, "plugin"):
