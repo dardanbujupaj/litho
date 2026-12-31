@@ -1380,7 +1380,7 @@ func (e *engine) flowLines(b *box, d *ifcData, cb cblock, bc *bfc, cursor float6
 			k.anchorSet = false
 		}
 	}
-	b.lines = nil
+	e.clearLines(b)
 	if len(e.inlineEnds) > 0 {
 		delete(e.inlineEnds, inlineHost(b))
 	}

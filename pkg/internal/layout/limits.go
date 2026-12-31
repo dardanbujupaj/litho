@@ -77,11 +77,29 @@ func (s *inlineState) chargeLine(l *lineBox) {
 			glyphs += int64(len(it.text.Glyphs))
 		}
 	}
-	if n := limits.TextCost(runs, glyphs); n > 0 {
-		s.e.charge(n, "glyph runs")
+	charge := func(n int64, what string) {
+		if n <= 0 {
+			return
+		}
+		s.e.charge(n, what)
+		if s.e.err == nil {
+			s.root.ifc.lineCharge += n
+		}
 	}
+	charge(limits.TextCost(runs, glyphs), "glyph runs")
 	if len(s.lines) > linesPerBox*(len(s.d.boxes)+1) {
-		s.e.charge(lineHeld(l), "line boxes")
+		charge(lineHeld(l), "line boxes")
+	}
+}
+
+// clearLines drops the lines a layout of b left, which another replaces, and
+// gives back what they were charged.
+func (e *engine) clearLines(b *box) {
+	b.lines = nil
+	if d := b.ifc; d != nil {
+		e.mem.Release(d.lineCharge)
+		e.held -= d.lineCharge
+		d.lineCharge = 0
 	}
 }
 

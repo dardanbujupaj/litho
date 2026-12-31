@@ -175,6 +175,9 @@ type ifcData struct {
 	// released reports paragraphs whose shaped text [engine.releaseShaped]
 	// gave back: a layout that comes back to them shapes them again.
 	released bool
+	// lineCharge is what the engine charged for the lines of the last layout
+	// ([inlineState.chargeLine]), given back once another replaces them.
+	lineCharge int64
 }
 
 // collector walks an inline formatting context in tree order, applying the
