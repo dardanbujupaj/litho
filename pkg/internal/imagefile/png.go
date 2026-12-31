@@ -188,7 +188,7 @@ func PNGImage(ctx context.Context, data, icc []byte, pdf14 bool) (*typeset.Image
 	}
 	src, ok, err := typeset.PNGImage(ctx, data, p.forSpace(space))
 	if err != nil {
-		return nil, false, fmt.Errorf("keeping the PNG picture: %w", err)
+		return nil, false, fmt.Errorf("keeping the picture: %w", err)
 	}
 	return src, ok, nil
 }
@@ -204,7 +204,7 @@ func keptPNG(ctx context.Context, data []byte, m color.Model, p *profile) (*type
 	}
 	src, ok, err := typeset.PNGImageAtFewestBits(ctx, data, p.forSpace(3))
 	if err != nil {
-		return nil, false, fmt.Errorf("keeping the PNG picture: %w", err)
+		return nil, false, fmt.Errorf("keeping the picture: %w", err)
 	}
 	return src, ok, nil
 }

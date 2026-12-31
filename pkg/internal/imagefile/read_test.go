@@ -619,3 +619,16 @@ func TestDecode_PNGOfAZeroWindow(t *testing.T) {
 		}
 	}
 }
+
+// TestPNGImageNamesTheFormatOnce ends the reading of a picture that keeps its
+// bytes, whose error tells the format once.
+func TestPNGImageNamesTheFormatOnce(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	data := pngOf(t, image.NewGray(image.Rect(0, 0, 64, 64)))
+	_, _, err := PNGImage(ctx, data, nil, false)
+	if !errors.Is(err, context.Canceled) || strings.Count(err.Error(), "PNG") != 1 {
+		t.Errorf("error %v, want the format named once over the cancellation", err)
+	}
+}
