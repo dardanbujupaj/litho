@@ -1018,8 +1018,10 @@ var (
 	// and by [Writer.Redact] alongside [ErrRedactionRefused]. The calls that
 	// read the text of a page, and [Writer.WriteTo] for a [Writer.AutoTag],
 	// return it too when the page draws a form nested deeper than
-	// [github.com/gotenberg/litho/pkg/models.Limits.MaxFormDepth], or forms whose
-	// content, counted each time they are drawn, takes more than that quarter.
+	// [github.com/gotenberg/litho/pkg/models.Limits.MaxFormDepth], forms whose
+	// content, counted each time they are drawn, takes more than that quarter, or
+	// more glyphs than [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes]
+	// allows a page, 2,097,152 by default.
 	// Validation answers for a page of more content than the quarter as for a
 	// damaged one instead, and reports it as not checked
 	// ([WithUncheckedReport]); remediation leaves it as it is.

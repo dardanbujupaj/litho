@@ -311,6 +311,9 @@ type Machine struct {
 	// extraction keeps of each glyph. The caller driving the walk sets them, and
 	// waits for the memory they come to.
 	TextCodes, GlyphBytes int64
+	// MaxGlyphs is the most glyphs the text extractor may place, 0 for as many
+	// as the content shows. The caller driving the walk sets it.
+	MaxGlyphs int64
 	// pathStartOp is the OpIndex of the first construction operator of the path
 	// being built. Bounds alone do not say which bytes drew them, and removing a
 	// paint operator without the construction operators that fed it would leave

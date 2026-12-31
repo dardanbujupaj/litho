@@ -915,6 +915,7 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 
 	shown := shownCodes(ops)
 	machine.TextCodes, machine.GlyphBytes = shown, record.glyphBytes()
+	machine.MaxGlyphs = limits.MaxPageGlyphs(doc.Limits())
 	if err := limits.HoldGlyphs(ctx, machine.TextCodes*machine.GlyphBytes); err != nil {
 		return extraction{}, err
 	}

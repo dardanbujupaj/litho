@@ -527,6 +527,34 @@ func MaxPageContentBytes(l models.Limits) int64 {
 	return max(WithDefaults(l).MaxStreamBytes/pageContentShare, 1)
 }
 
+// pageGlyphs is what [MaxPageGlyphs] returns under the default stream budget.
+const pageGlyphs = 1 << 21
+
+// MaxPageGlyphs returns the bound on the glyphs one page shows, those of the
+// forms and annotations it draws included, each counted every time it is drawn:
+// 2,097,152 under the default budget. It is an anti-DoS guard, not
+// spec-mandated.
+//
+// A glyph takes a byte of its page's content at the least (ISO 32000-1, 9.4.3),
+// and compressed content a small part of one of its file, while what a reader of
+// the page's text keeps of it takes hundreds: without this bound a page within
+// [MaxPageContentBytes], of a few kilobytes of file, asks for tens of gigabytes.
+//
+// It moves with a raised MaxStreamBytes, as the content bound does, so the
+// caller of a page past it raises one budget. A lowered one leaves it in place
+// ([ScaleStreamCap]), since the content bound then stops the page first.
+//
+// # Corpus evidence
+//
+//   - All corpora: the page that shows the most is page 25 of pdfjs
+//     issue1721.pdf, at 89,728 glyphs, so the default leaves 23 times its size.
+//     Next are a page of verapdf PDF_A-1b 6-1-12-t03-fail-c.pdf at 65,538, of
+//     litho/html single-page-tall at 55,047 and of govdocs/pdf
+//     thread_100_100512.pdf at 38,490.
+func MaxPageGlyphs(l models.Limits) int64 {
+	return ScaleStreamCap(l, pageGlyphs)
+}
+
 // formTextShare divides the stream budget into the bound on the text a listing
 // of the interactive form holds: [MaxFormTextBytes] is MaxStreamBytes over it.
 // That function says why the listing gets a sixteenth.

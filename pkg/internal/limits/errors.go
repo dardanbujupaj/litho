@@ -17,8 +17,9 @@ var (
 	// across its /Contents array, passes [MaxPageContentBytes]. Every
 	// reader of page content's operators refuses such a page with it, and
 	// the form XObject that draws a page past MaxStreamBytes. So does a reader
-	// of a page's text for a form nested past MaxFormDepth. pkg/pdf
-	// re-exports it as pdf.ErrPageContentTooLarge.
+	// of a page's text for a form nested past MaxFormDepth, and for a page of
+	// more glyphs than [MaxPageGlyphs]. pkg/pdf re-exports it as
+	// pdf.ErrPageContentTooLarge.
 	ErrPageContentTooLarge = errors.New("page content exceeds the page content limit")
 
 	// ErrFormContentTooLarge is the [ErrPageContentTooLarge] of a page whose

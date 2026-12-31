@@ -306,9 +306,9 @@ func hasGutter(covered []span, width float64) bool {
 // a word space, while a row of figures one text object sets apart has one per
 // figure.
 //
-// refused is the limit that keeps the page's glyphs from being placed when the
-// forms it draws hold more content than a page may
-// ([limits.ErrFormContentTooLarge]), and nil otherwise; ok is then false.
+// refused is the limit that keeps the page's glyphs from being placed when it
+// shows more of them, or the forms it draws hold more content, than a page may
+// ([limits.ErrPageContentTooLarge]), and nil otherwise; ok is then false.
 func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document, page *document.Page, reading *pageReading, blocks []textBlock) (boxes [][4]float64, gaps []float64, rtl bool, ok bool, refused error) {
 	ops, ranges, err := reading.parse(ctx)
 	if err != nil {
@@ -317,7 +317,7 @@ func pageInkBoxes(ctx context.Context, alloc *writer.ObjAllocator, doc *document
 	elements, origins, err := typography.ExtractElementsWithOrigins(ctx, doc, pageMachine(alloc, page), page, ops)
 	if err != nil {
 		doc.Logger.Debug("tagging: page text cannot be placed; keeping content order", slog.Any("err", err))
-		if errors.Is(err, limits.ErrFormContentTooLarge) {
+		if errors.Is(err, limits.ErrPageContentTooLarge) {
 			refused = err
 		}
 		return nil, nil, false, false, refused

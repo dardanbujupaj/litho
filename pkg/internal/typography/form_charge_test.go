@@ -186,6 +186,34 @@ func TestRepeatedFormsArePageContent(t *testing.T) {
 	}
 }
 
+// TestPageGlyphsAreBounded pins that a page showing more glyphs than its machine
+// may place is refused, with no more placed than that, and that a page of as
+// many is read. Reading a page gives its machine the document's bound.
+func TestPageGlyphsAreBounded(t *testing.T) {
+	t.Parallel()
+	machine := graphics.NewMachine([4]float64{0, 0, 612, 792})
+	machine.MaxGlyphs = 3
+	var elements []models.TextElement
+	if err := processText(t.Context(), "abc", unmappedLigatureFont("abc"), machine, &elements, nil); err != nil || len(elements) != 3 {
+		t.Fatalf("%d glyphs, %v, want 3", len(elements), err)
+	}
+	ctx, end := limits.Whole(t.Context())
+	err := processText(ctx, "a", unmappedLigatureFont("abc"), machine, &elements, nil)
+	if !errors.Is(err, limits.ErrPageContentTooLarge) || limits.Field(err) != "MaxStreamBytes" || len(elements) != 3 {
+		t.Errorf("a glyph past the bound: %d glyphs, %v, want 3 and an error naming MaxStreamBytes", len(elements), err)
+	}
+	var whole error
+	if end(&whole); whole == nil {
+		t.Error("the reading that holds the glyphs is not told")
+	}
+
+	l := models.Limits{MaxStreamBytes: 1 << 30}
+	_, machine, err = runNest(t.Context(), t, nestPDF("/F Do", nestForm{content: "BT /F1 12 Tf (Z) Tj ET"}), l, nil)
+	if err != nil || machine.MaxGlyphs != limits.MaxPageGlyphs(l) {
+		t.Errorf("a page's machine places %d glyphs at the most, %v, want %d", machine.MaxGlyphs, err, limits.MaxPageGlyphs(l))
+	}
+}
+
 // TestExtractFormTextOfRepeatedForms pins that the text of a form past the
 // content a page may hold is an error, not the empty text of a form that shows
 // none.

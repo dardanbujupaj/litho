@@ -114,6 +114,18 @@ func TestDerivedBounds_FollowTheStreamBudget(t *testing.T) {
 	}
 }
 
+// TestMaxPageGlyphs_RisesWithTheStreamBudget pins that a raised stream budget
+// raises the glyphs a page may show, and that a lowered one leaves them.
+func TestMaxPageGlyphs_RisesWithTheStreamBudget(t *testing.T) {
+	t.Parallel()
+
+	for budget, want := range map[int64]int64{0: 1 << 21, 64 << 10: 1 << 21, 1 << 30: 1 << 23, limits.MaxStreamBytesCeiling: 1 << 21 * limits.MaxStreamBytesCeiling / limits.DefaultMaxStreamBytes} {
+		if got := limits.MaxPageGlyphs(models.Limits{MaxStreamBytes: budget}); got != want {
+			t.Errorf("MaxPageGlyphs() under %d bytes = %d, want %d", budget, got, want)
+		}
+	}
+}
+
 // TestMaxTextVisibilityCacheBytes_FollowsTheStreamBudget pins the text
 // visibility cache bound to a sixty-fourth of the stream budget, 4 MiB at the
 // default, never below 1.

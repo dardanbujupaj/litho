@@ -2,6 +2,7 @@ package typography
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"unicode"
 	"unicode/utf8"
@@ -9,6 +10,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/core/ast"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -116,6 +118,9 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 			offPageGlyph = offPage(glyphBaseline(state, font, fontSize, cid), machine.TextPageBox)
 		}
 
+		if err := roomForGlyph(ctx, machine, *elements); err != nil {
+			return err
+		}
 		// Unresolved single-byte glyphs (char == "") still get a
 		// models.TextElement so downstream layout code sees the
 		// width they occupy. CoalesceElements drops them before the
@@ -189,6 +194,19 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 		data = data[n:]
 	}
 	return nil
+}
+
+// roomForGlyph returns the refusal of the glyph after elements when the page
+// shows more than [graphics.Machine.MaxGlyphs].
+func roomForGlyph(ctx context.Context, machine *graphics.Machine, elements []models.TextElement) error {
+	if machine.MaxGlyphs == 0 || int64(len(elements)) < machine.MaxGlyphs {
+		return nil
+	}
+	err := fmt.Errorf("%w: it shows more than %d glyphs", limits.ErrPageContentTooLarge, machine.MaxGlyphs)
+	// An annotation's appearance that does not read is passed over, and this
+	// one is sound.
+	limits.Refused(ctx, err)
+	return err
 }
 
 // placesUnmappedCode reports whether processText places a glyph, as an

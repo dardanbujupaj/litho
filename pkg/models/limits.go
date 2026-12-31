@@ -64,7 +64,7 @@ type Limits struct {
 	// bound fails with [github.com/gotenberg/litho/pkg/pdf.ErrStreamTooLarge]
 	// as well. Default 256 MiB, at most 4 GiB.
 	//
-	// Eight further bounds move with it. The content of one page, summed across
+	// Nine further bounds move with it. The content of one page, summed across
 	// the streams of its /Contents array, may take a quarter of it, 64 MiB by
 	// default: text extraction, validation, remediation, auto-tagging and
 	// redaction refuse a page with more, as they refuse a damaged one, and a call
@@ -77,7 +77,10 @@ type Limits struct {
 	// every time it is drawn as if the page held its content there: forms that draw
 	// one another several times multiply, and the calls that read the page's text,
 	// auto-tagging and redaction fail past it with the same error. A form that
-	// draws nothing the call reads is not counted.
+	// draws nothing the call reads is not counted. The same calls fail with it too
+	// on a page that shows more than 2,097,152 glyphs, those of its forms counted
+	// each time they are drawn: that bound rises with a raised MaxStreamBytes, and
+	// a lowered one leaves it in place.
 	// [github.com/gotenberg/litho/pkg/pdf.Writer.StampPDF] and
 	// [github.com/gotenberg/litho/pkg/pdf.Compose] parse none: they draw a source
 	// page as one form XObject, which may take the whole of MaxStreamBytes, and a

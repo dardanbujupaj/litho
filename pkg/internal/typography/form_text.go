@@ -24,10 +24,11 @@ const formXObjectName ast.PdfName = "LithoForm"
 // looks them up in its page's (ISO 32000-1, 7.8.3). Content in optional
 // content that is off draws nothing and gives no text. A form whose content
 // does not read gives no text and no error; only a done ctx fails the call, and
-// a form whose text a limit refuses ([limits.ErrFormContentTooLarge]), which the
+// a form whose text a limit refuses ([limits.ErrPageContentTooLarge]), which the
 // caller must not take for one that shows none.
 func ExtractFormText(ctx context.Context, doc *document.Document, form ast.PdfStream, resources ast.PdfDict) (string, error) {
 	machine := graphics.NewMachine([4]float64{})
+	machine.MaxGlyphs = limits.MaxPageGlyphs(doc.Limits())
 	res := make(ast.PdfDict, len(resources)+1)
 	for k, v := range resources {
 		res[k] = v
@@ -39,7 +40,7 @@ func ExtractFormText(ctx context.Context, doc *document.Document, form ast.PdfSt
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
-		if errors.Is(err, limits.ErrFormContentTooLarge) {
+		if errors.Is(err, limits.ErrPageContentTooLarge) {
 			return "", err
 		}
 		return "", nil //nolint:nilerr // a form that does not read draws no text, as extraction reads it everywhere else

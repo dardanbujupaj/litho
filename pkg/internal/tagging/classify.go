@@ -73,9 +73,9 @@ func AutoTag(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Docu
 
 // AutoTagReadable is [AutoTag] for a caller that says on its own what a
 // document holds past its limits: it passes over the forms nested past
-// [models.Limits.MaxFormDepth], and keeps the content order of a page whose
-// forms hold more content than extraction reads
-// ([limits.ErrFormContentTooLarge]).
+// [models.Limits.MaxFormDepth], and keeps the content order of a page that
+// shows more glyphs, or whose forms hold more content, than extraction reads
+// ([limits.ErrPageContentTooLarge]).
 func AutoTagReadable(ctx context.Context, alloc *writer.ObjAllocator, doc *document.Document) (Result, error) {
 	return autoTag(ctx, alloc, doc, maxElements, false)
 }
