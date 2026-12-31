@@ -200,22 +200,6 @@ func (s *silhouette) coverage(ctx context.Context, g officefx.Grid, tr typeset.M
 	return g.Coverage(ctx, s.paths, tr)
 }
 
-// grow returns r grown by d on every side.
-func grow(r typeset.Rect, d float64) typeset.Rect {
-	return typeset.Rect{X: r.X - d, Y: r.Y - d, Width: r.Width + 2*d, Height: r.Height + 2*d}
-}
-
-// intersect returns the overlap of a and b, false for none.
-func intersect(a, b typeset.Rect) (typeset.Rect, bool) {
-	x0, y0 := max(a.X, b.X), max(a.Y, b.Y)
-	x1, y1 := min(a.X+a.Width, b.X+b.Width), min(a.Y+a.Height, b.Y+b.Height)
-	w, h := x1-x0, y1-y0
-	if !numeric.Positive(w) || !numeric.Positive(h) {
-		return typeset.Rect{}, false
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: w, Height: h}, true
-}
-
 // minDeterminant is the smallest determinant a transform inverts with:
 // one closer to zero flattens the shape to a line, whose inverse is not
 // finite.
@@ -919,7 +903,7 @@ func (p *effectPlan) glow(ctx context.Context, outer bool) typeset.Fragment {
 	if outer {
 		reach *= 2
 	}
-	box, ok := intersect(grow(p.sil.bounds, reach), grow(p.area, gl.Radius))
+	box, ok := p.sil.bounds.Grow(reach).Intersect(p.area.Grow(gl.Radius))
 	if !ok {
 		return nil
 	}
@@ -1040,7 +1024,7 @@ func (p *effectPlan) softEdge(ctx context.Context) typeset.Fragment {
 	if !p.sil.flat {
 		return nil
 	}
-	box, ok := intersect(p.sil.bounds, grow(p.area, 2*p.s.SoftEdge))
+	box, ok := p.sil.bounds.Intersect(p.area.Grow(2 * p.s.SoftEdge))
 	if !ok {
 		return nil
 	}
@@ -1127,12 +1111,12 @@ func (p *effectPlan) shadow(ctx context.Context) typeset.Fragment {
 	reach := p.sil.bounds
 	if gl := p.s.Glow; gl != nil && gl.Radius > 0 && gl.Opacity > 0 {
 		if p.twice {
-			reach = grow(reach, 2*gl.Radius)
+			reach = reach.Grow(2 * gl.Radius)
 		} else {
-			reach = grow(reach, gl.Radius)
+			reach = reach.Grow(gl.Radius)
 		}
 	}
-	box, ok := intersect(grow(tr.Bounds(reach), sh.Blur), grow(p.area, sh.Blur))
+	box, ok := tr.Bounds(reach).Grow(sh.Blur).Intersect(p.area.Grow(sh.Blur))
 	if !ok {
 		return nil
 	}
@@ -1247,7 +1231,7 @@ func (p *effectPlan) textShadow(ctx context.Context, text []typeset.Fragment, to
 		bounds = reach
 	}
 	tr := shadowMatrix(sh, bounds)
-	box, ok := intersect(grow(tr.Bounds(reach), sh.Blur), grow(p.area, sh.Blur))
+	box, ok := tr.Bounds(reach).Grow(sh.Blur).Intersect(p.area.Grow(sh.Blur))
 	if !ok {
 		return nil
 	}
@@ -1289,9 +1273,7 @@ func textReach(frags []typeset.Fragment, m typeset.Matrix) (typeset.Rect, bool) 
 			out, found = r, true
 			return
 		}
-		x0, y0 := min(out.X, r.X), min(out.Y, r.Y)
-		x1, y1 := max(out.X+out.Width, r.X+r.Width), max(out.Y+out.Height, r.Y+r.Height)
-		out = typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
+		out = out.Union(r)
 	}
 	for _, f := range frags {
 		switch f := f.(type) {
@@ -1371,7 +1353,7 @@ func (b *builder) innerShadow(s *Shape, fills []typeset.Fragment, toSlide typese
 	if !numeric.Finite(margin) {
 		return nil
 	}
-	g, ok := p.grid(grow(sil.bounds, margin), sh.Blur/3, 0)
+	g, ok := p.grid(sil.bounds.Grow(margin), sh.Blur/3, 0)
 	if !ok {
 		return nil
 	}
@@ -1427,7 +1409,7 @@ func (p *effectPlan) reflection(ctx context.Context, content []typeset.Fragment,
 	mirror := shadowMatrix(&Shadow{ScaleX: rf.ScaleX, ScaleY: rf.ScaleY, OffsetX: rf.OffsetX, OffsetY: rf.OffsetY}, p.sil.bounds)
 	copied := mirror.Bounds(p.sil.bounds)
 	blurRad := max(rf.Blur, 0)
-	box, ok := intersect(grow(copied, blurRad), grow(p.area, blurRad))
+	box, ok := copied.Grow(blurRad).Intersect(p.area.Grow(blurRad))
 	if !ok {
 		return nil
 	}
@@ -1513,7 +1495,7 @@ func (p *effectPlan) contentBitmap(ctx context.Context, own, over []typeset.Frag
 		}
 		_, morph = officefx.PowerPoint.SoftSize(s.SoftEdge)
 	}
-	box, ok := intersect(grow(p.sil.bounds, reach), grow(p.area, reach))
+	box, ok := p.sil.bounds.Grow(reach).Intersect(p.area.Grow(reach))
 	if !ok {
 		return nil
 	}
@@ -1576,7 +1558,7 @@ func (b *builder) overlay(s *Shape, box typeset.Rect) []typeset.Fragment {
 	if s.FillOverlay == nil {
 		return nil
 	}
-	return b.fill(&s.FillOverlay.Fill, box, typeset.RectOps(grow(box, max(box.Width, box.Height))), shape.FillNorm)
+	return b.fill(&s.FillOverlay.Fill, box, typeset.RectOps(box.Grow(max(box.Width, box.Height))), shape.FillNorm)
 }
 
 // fadeContent fades the content surface c by the shape's soft edge, in

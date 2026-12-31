@@ -59,7 +59,7 @@ func TestPresetCopies_MatchPowerPoint(t *testing.T) {
 			if !ok || len(copies) != len(tc.quads) {
 				t.Fatalf("%d copies, ok %v, want %d", len(copies), ok, len(tc.quads))
 			}
-			b := Grow(typeset.Rect{Width: tc.w, Height: tc.h}, 0.5)
+			b := typeset.Rect{Width: tc.w, Height: tc.h}.Grow(0.5)
 			for i, cp := range copies {
 				m := shadowMatrix(&cp, b)
 				for _, c := range [4][2]float64{{0, 0}, {tc.w, 0}, {tc.w, tc.h}, {0, tc.h}} {

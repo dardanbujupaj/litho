@@ -205,7 +205,7 @@ func TestShape_Glow(t *testing.T) {
 				t.Fatalf("%d fragments, want %d glows then the shape", len(ps), len(tc.grown))
 			}
 			for i, d := range tc.grown {
-				if got := ps[i].bounds(); !rectNear(got, grow(box, d), 0.01) {
+				if got := ps[i].bounds(); !rectNear(got, box.Grow(d), 0.01) {
 					t.Errorf("glow %d bounds %+v, want the box grown by %v", i, got, d)
 				}
 			}

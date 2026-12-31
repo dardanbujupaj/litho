@@ -413,7 +413,7 @@ func presetShadow(e *ooxml.Element, s *slides.Shape, color func(*ooxml.Element) 
 	}
 	box := turnedBounds(s.Box, s.Rotation)
 	if s.Line.Width > 0 {
-		box = officefx.Grow(box, float64(s.Line.Width/2))
+		box = box.Grow(float64(s.Line.Width / 2))
 	}
 	shadows := make([]*slides.Shadow, len(copies))
 	for i, cp := range copies {

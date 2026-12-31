@@ -254,7 +254,7 @@ func glow(ctx context.Context, src *Source, g *css.OfficeGlow, rules *Rules, pix
 		return nil, Notes{}, nil
 	}
 	sigma, morph := rules.GlowSize(r)
-	gr, notes, ok := take(Grow(pathBounds(src.Paths), r), sigma, morph, pixels)
+	gr, notes, ok := take(pathBounds(src.Paths).Grow(r), sigma, morph, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -380,7 +380,7 @@ func planArea(b typeset.Rect, sigma, pad float64, pixels *effect.Page) (effect.R
 	if !numeric.Finite(b.X) || !numeric.Finite(b.Y) || !(b.Width >= 0) || !(b.Height >= 0) {
 		return effect.Resolution{}, effect.Grid{}, Notes{}
 	}
-	b = typeset.Rect{X: b.X - pad, Y: b.Y - pad, Width: b.Width + 2*pad, Height: b.Height + 2*pad}
+	b = b.Grow(pad)
 	res, ok := plan(sigma, b.Width, b.Height)
 	if !ok {
 		return effect.Resolution{}, effect.Grid{}, Notes{}

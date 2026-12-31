@@ -143,7 +143,7 @@ func (w *docWriter) comments(ctx context.Context, page int, height float64, mark
 		if len(m.Lines) > 0 {
 			rect = m.Lines[0]
 			for _, r := range m.Lines[1:] {
-				rect = union(rect, r)
+				rect = rect.Union(r)
 			}
 		}
 		ref, err := w.commentAnnot(ctx, page, height, m, m.Comment, rect, ast.PdfIndirectRef{})
@@ -283,11 +283,4 @@ func pdfDate(t time.Time, zoned bool) ast.PdfString {
 		}
 	}
 	return ast.PdfString(sb.String())
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b Rect) Rect {
-	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
-	x1, y1 := max(a.X+a.Width, b.X+b.Width), max(a.Y+a.Height, b.Y+b.Height)
-	return Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }

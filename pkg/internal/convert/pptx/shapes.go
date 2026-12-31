@@ -567,14 +567,11 @@ func (r *reader) group(c *shapeCtx, el *ooxml.Element) (*slides.Shape, error) {
 func union(kids []*slides.Shape) typeset.Rect {
 	var u typeset.Rect
 	for i, k := range kids {
-		b := k.Box
 		if i == 0 {
-			u = b
+			u = k.Box
 			continue
 		}
-		x0, y0 := min(u.X, b.X), min(u.Y, b.Y)
-		x1, y1 := max(u.X+u.Width, b.X+b.Width), max(u.Y+u.Height, b.Y+b.Height)
-		u = typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
+		u = u.Union(k.Box)
 	}
 	return u
 }

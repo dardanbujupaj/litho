@@ -285,8 +285,3 @@ func abs(v float64) float64 {
 	}
 	return v
 }
-
-// Grow returns r grown by d on every side.
-func Grow(r typeset.Rect, d float64) typeset.Rect {
-	return typeset.Rect{X: r.X - d, Y: r.Y - d, Width: r.Width + 2*d, Height: r.Height + 2*d}
-}

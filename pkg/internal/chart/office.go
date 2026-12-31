@@ -771,7 +771,7 @@ func (rd *renderer) officeRoom(bb, inner typeset.Rect, dims []*dim) typeset.Rect
 	right := inner.X + inner.Width
 	for _, d := range dims {
 		if d.vertical && d.labelled() {
-			bb = union(bb, typeset.Rect{X: inner.X, Y: inner.Y - officeMinLabelRoom/2, Width: inner.Width})
+			bb = bb.Union(typeset.Rect{X: inner.X, Y: inner.Y - officeMinLabelRoom/2, Width: inner.Width})
 			break
 		}
 	}
@@ -792,7 +792,7 @@ func (rd *renderer) officeRoom(bb, inner typeset.Rect, dims []*dim) typeset.Rect
 		// An Office 2016 chart keeps no room past officePad.
 		return bb
 	}
-	return union(bb, typeset.Rect{X: right, Y: inner.Y, Width: officeRightRoom})
+	return bb.Union(typeset.Rect{X: right, Y: inner.Y, Width: officeRightRoom})
 }
 
 // officeTitleRoom returns the room the title b of d's axis takes across

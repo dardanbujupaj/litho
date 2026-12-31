@@ -383,7 +383,7 @@ func (g *grid) paintedBox(ctx context.Context, d *Drawing, rc typeset.Rect) (typ
 		if len(parts) == 0 {
 			out = p
 		} else {
-			out = unionRect(out, p)
+			out = out.Union(p)
 		}
 		parts = append(parts, p)
 	}
@@ -401,13 +401,6 @@ func (g *grid) paintedBox(ctx context.Context, d *Drawing, rc typeset.Rect) (typ
 // kept from its Reach, nil when it kept none.
 func (g *grid) reachedParts(d *Drawing) []typeset.Rect {
 	return g.reached[d].parts
-}
-
-// unionRect returns the smallest box holding a and b.
-func unionRect(a, b typeset.Rect) typeset.Rect {
-	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
-	x1, y1 := max(a.X+a.Width, b.X+b.Width), max(a.Y+a.Height, b.Y+b.Height)
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // reachedBox is what a drawing's Reach returned for its anchors' box:

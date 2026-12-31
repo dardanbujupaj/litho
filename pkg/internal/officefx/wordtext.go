@@ -344,7 +344,7 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 		whole := b
 		for _, f := range src.Content {
 			if img, ok := f.(*typeset.Image); ok {
-				whole = union(whole, img.Rect)
+				whole = whole.Union(img.Rect)
 			}
 		}
 		area = m.Bounds(whole)
@@ -376,7 +376,7 @@ func contentShadow(ctx context.Context, content []typeset.Fragment, bounds types
 	area := bounds
 	for _, f := range content {
 		if img, ok := f.(*typeset.Image); ok {
-			area = union(area, img.Rect)
+			area = area.Union(img.Rect)
 		}
 	}
 	res, grid, notes := planArea(m.Bounds(area), sigma, 3*sigma, pixels)
@@ -407,11 +407,4 @@ func pathOps(paths []effect.Path) []typeset.PathOp {
 		ops = append(ops, p.Ops...)
 	}
 	return ops
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b typeset.Rect) typeset.Rect {
-	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
-	x1, y1 := max(a.X+a.Width, b.X+b.Width), max(a.Y+a.Height, b.Y+b.Height)
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }

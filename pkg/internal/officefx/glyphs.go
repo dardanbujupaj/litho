@@ -288,7 +288,7 @@ func glyphShadow(ctx context.Context, t *typeset.Text, outlines []effect.Path, s
 		cp.Color = opaque
 		return &typeset.Group{Transform: tr, Opacity: c.A, Content: []typeset.Fragment{&cp}}, Notes{}, nil
 	}
-	g, notes, ok := take(Grow(tr.Bounds(ink), blurRad), blurRad/3, 0, pixels)
+	g, notes, ok := take(tr.Bounds(ink).Grow(blurRad), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -318,7 +318,7 @@ func glyphGlow(ctx context.Context, t *typeset.Text, gl *css.OfficeGlow, ink typ
 		return nil, Notes{}, nil
 	}
 	sigma, morph := PowerPoint.GlowSize(r)
-	g, notes, ok := take(Grow(ink, r), sigma, morph, pixels)
+	g, notes, ok := take(ink.Grow(r), sigma, morph, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -456,7 +456,7 @@ func glyphReflection(ctx context.Context, t *typeset.Text, rf *css.OfficeReflect
 		copied.Y = top
 	}
 	blurRad := radius(rf.Blur)
-	g, notes, ok := take(Grow(copied, blurRad), blurRad/3, 0, pixels)
+	g, notes, ok := take(copied.Grow(blurRad), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -532,7 +532,7 @@ func glyphInner(ctx context.Context, t *typeset.Text, sh *css.OfficeShadow, ink 
 	dx, dy := offset(sh.Dist, sh.Dir)
 	blurRad := radius(sh.Blur)
 	margin := float64(detmath.Hypot(dx, dy)) + blurRad
-	g, notes, ok := take(Grow(ink, margin), blurRad/3, 0, pixels)
+	g, notes, ok := take(ink.Grow(margin), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}

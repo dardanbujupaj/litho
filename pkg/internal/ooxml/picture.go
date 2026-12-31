@@ -274,7 +274,7 @@ func Framed(pic *layout.Picture, g *shape.Geometry, ss ShapeStyle, outset float6
 				out = append(out, &typeset.Group{Clip: &typeset.Path{Ops: ops}, Content: content})
 			}
 		}
-		return append(out, over.Paint(limits.BudgetFrom(ctx), g, typeset.Rect{X: r.X - outset, Y: r.Y - outset, Width: r.Width + 2*outset, Height: r.Height + 2*outset})...)
+		return append(out, over.Paint(limits.BudgetFrom(ctx), g, r.Grow(outset))...)
 	}}
 }
 

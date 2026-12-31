@@ -237,7 +237,7 @@ func (p *painter) vectorLinks(b *box, r, content typeset.Rect) {
 		p.e.vectorLinks[b] = elems
 	}
 	for i, l := range links {
-		cut, ok := intersect(l.Rect, content)
+		cut, ok := l.Rect.Intersect(content)
 		if !ok || l.URI == "" {
 			continue
 		}

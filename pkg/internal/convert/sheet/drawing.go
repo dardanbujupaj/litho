@@ -232,7 +232,7 @@ func (b *pageBuilder) vector(pic *layout.Picture, draw func(context.Context, typ
 		mem.Take(1, typeset.TextHeld(&typeset.Page{Content: content}), "glyph runs")
 		return content, culled
 	}
-	frags := draw(limits.WithLayoutRuns(b.ctx), r, grow(shown, c.pad))
+	frags := draw(limits.WithLayoutRuns(b.ctx), r, shown.Grow(c.pad))
 	content, culled := c.part(frags, typeset.Identity, shown)
 	if culled {
 		mem.Release(typeset.TextHeld(&typeset.Page{Content: frags}) - typeset.TextHeld(&typeset.Page{Content: content}))
@@ -343,7 +343,7 @@ type pageCull struct {
 // without what the region does not show, and reports whether it left
 // anything out. Leaving nothing out, it returns frags itself.
 func (c pageCull) part(frags []typeset.Fragment, m typeset.Matrix, shown typeset.Rect) ([]typeset.Fragment, bool) {
-	return c.cut(frags, m, shown, grow(shown, c.pad))
+	return c.cut(frags, m, shown, shown.Grow(c.pad))
 }
 
 // cut is [pageCull.part] with area, the printed area grown by the margin
@@ -466,11 +466,6 @@ func meets(r, area typeset.Rect) bool {
 	return r.X <= area.X+area.Width && r.X+r.Width >= area.X && r.Y <= area.Y+area.Height && r.Y+r.Height >= area.Y
 }
 
-// grow returns r grown by pad on every side.
-func grow(r typeset.Rect, pad float64) typeset.Rect {
-	return typeset.Rect{X: r.X - pad, Y: r.Y - pad, Width: r.Width + float64(2*pad), Height: r.Height + float64(2*pad)}
-}
-
 // clipArea returns the part of area the bounds of the clipping path ops,
 // carried through m and grown by pad, leave: area itself when the bounds
 // are not known, an area no rectangle meets when they share no part.
@@ -479,7 +474,7 @@ func clipArea(ops []typeset.PathOp, m typeset.Matrix, area typeset.Rect, pad flo
 	if !ok {
 		return area
 	}
-	r = grow(r, pad)
+	r = r.Grow(pad)
 	x0, y0 := max(r.X, area.X), max(r.Y, area.Y)
 	x1, y1 := min(r.X+r.Width, area.X+area.Width), min(r.Y+r.Height, area.Y+area.Height)
 	if x1 < x0 || y1 < y0 {
@@ -524,12 +519,7 @@ func clipIn(ops []typeset.PathOp, m typeset.Matrix, shown typeset.Rect) (typeset
 	if !ok {
 		return shown, true
 	}
-	x0, y0 := max(r.X, shown.X), max(r.Y, shown.Y)
-	x1, y1 := min(r.X+r.Width, shown.X+shown.Width), min(r.Y+r.Height, shown.Y+shown.Height)
-	if x1 <= x0 || y1 <= y0 {
-		return typeset.Rect{}, false
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, true
+	return r.Intersect(shown)
 }
 
 // opsBounds returns the bounding box of the points of the path ops, its

@@ -231,7 +231,7 @@ func attach(res *layout.Result, c *Control, byPage map[int]formIndex, m *typeset
 	area := typeset.Rect{X: anchor.X - flowSlack, Y: anchor.Y - flowSlack, Width: 2 * flowSlack, Height: flowSlack + maxBaselineDrop}
 	if c.Box && hasBox {
 		const slack = 1
-		area = typeset.Rect{X: box.X - slack, Y: box.Y - slack, Width: box.Width + 2*slack, Height: box.Height + 2*slack}
+		area = box.Grow(slack)
 	}
 	best := byPage[page].nearest(area, typeset.Point{X: anchor.X, Y: anchor.Y})
 	if best == nil || best.pages != 1 {

@@ -351,7 +351,7 @@ func (p *painter) inlineBounds(b *box) (typeset.Rect, bool) {
 	}
 	out := fs[0].r
 	for _, f := range fs[1:] {
-		out = union(out, f.r)
+		out = out.Union(f.r)
 	}
 	return out, true
 }

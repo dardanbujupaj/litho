@@ -178,7 +178,7 @@ func Inner(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *effe
 	dx, dy := offset(sh.Dist, sh.Dir)
 	blurRad := radius(sh.Blur)
 	margin := float64(detmath.Hypot(dx, dy)) + blurRad
-	g, notes, ok := take(Grow(pathBounds(paths), margin), blurRad/3, 0, pixels)
+	g, notes, ok := take(pathBounds(paths).Grow(margin), blurRad/3, 0, pixels)
 	if !ok {
 		return nil, notes, nil
 	}
@@ -252,7 +252,7 @@ func Content(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *ef
 		}
 		morph = m
 	}
-	g, notes, ok := take(Grow(pathBounds(src.Paths), reach), sigma, morph, pixels)
+	g, notes, ok := take(pathBounds(src.Paths).Grow(reach), sigma, morph, pixels)
 	if !ok {
 		return nil, notes, nil
 	}

@@ -637,7 +637,7 @@ func labelBounds(inner typeset.Rect, dims []*dim) typeset.Rect {
 			if right := inner.X + inner.Width; l.spill && r.X+r.Width > right {
 				r.Width = math.Max(0, right-r.X)
 			}
-			bb = union(bb, r)
+			bb = bb.Union(r)
 		}
 	}
 	return bb
@@ -650,13 +650,6 @@ func compatible(g0, g *Group) bool {
 		return false
 	}
 	return g0.Horizontal == g.Horizontal || g.Kind != Bar
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b typeset.Rect) typeset.Rect {
-	x0, y0 := math.Min(a.X, b.X), math.Min(a.Y, b.Y)
-	x1, y1 := math.Max(a.X+a.Width, b.X+b.Width), math.Max(a.Y+a.Height, b.Y+b.Height)
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // axisAt returns axis i of the chart, nil when out of range.

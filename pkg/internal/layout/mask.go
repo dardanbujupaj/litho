@@ -94,7 +94,7 @@ func (p *painter) maskOf(b *box) *typeset.SoftMask {
 	}
 	all := drawn[0].clip
 	for _, l := range drawn[1:] {
-		all = union(all, l.clip)
+		all = all.Union(l.clip)
 	}
 	var acc []typeset.Fragment
 	for i, l := range slices.Backward(drawn) {
@@ -153,7 +153,7 @@ func (p *painter) maskLayer(b *box, l css.MaskLayer) maskLayer {
 			clip = m.clip.r
 		}
 		if d, ok := p.descendantBounds(b); ok {
-			clip = union(clip, d)
+			clip = clip.Union(d)
 		}
 	}
 	out := maskLayer{clip: clip, op: l.Composite, luminance: l.Mode == css.MaskLuminance}
@@ -226,7 +226,7 @@ func (p *painter) boundsBelow(b *box) maskBounds {
 	var out maskBounds
 	add := func(r typeset.Rect) {
 		if out.any {
-			r = union(out.r, r)
+			r = out.r.Union(r)
 		}
 		out = maskBounds{r: r, any: true}
 	}

@@ -458,7 +458,7 @@ func (p *painter) nineTile(src nineSource, pc ninePiece, t typeset.Rect) *ditem 
 // region: the whole image scaled so the part lands on the tile; false
 // for a tile outside the region or an image that draws nothing.
 func (e *engine) nineFrag(src nineSource, pc ninePiece, t typeset.Rect) (typeset.Fragment, typeset.Rect, bool) {
-	clip, ok := intersect(t, pc.dst)
+	clip, ok := t.Intersect(pc.dst)
 	if !ok {
 		return nil, typeset.Rect{}, false
 	}
@@ -541,15 +541,4 @@ func (p *painter) cropSource(pic *Picture, r typeset.Rect, decode func() image.I
 	}
 	p.crops[key] = c
 	return c
-}
-
-// intersect returns the overlap of a and b, false when they do not
-// overlap.
-func intersect(a, b typeset.Rect) (typeset.Rect, bool) {
-	x0, y0 := max(a.X, b.X), max(a.Y, b.Y)
-	x1, y1 := min(a.X+a.Width, b.X+b.Width), min(a.Y+a.Height, b.Y+b.Height)
-	if x1 <= x0 || y1 <= y0 {
-		return typeset.Rect{}, false
-	}
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}, true
 }

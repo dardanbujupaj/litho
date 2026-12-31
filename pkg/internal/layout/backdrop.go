@@ -328,12 +328,12 @@ func (e *engine) backdropImage(bd *backdropFx, page int) (*typeset.Image, error)
 	toLevel := typeset.Identity
 	for i := top; i >= root; i-- {
 		l := &levels[i]
-		near := padRect(toLevel.Bounds(box), 1)
+		near := toLevel.Bounds(box).Grow(1)
 		content := e.cullBackdrop(ms, l.content(page), near, 0)
 		content = append(content, inner...)
 		if i == root {
 			if ground {
-				lead := []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(padRect(near, 1)), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}}
+				lead := []typeset.Fragment{&typeset.Path{Ops: typeset.RectOps(near.Grow(1)), Fill: &typeset.Fill{Color: typeset.Color{R: 1, G: 1, B: 1, A: 1}}}}
 				if l.flow && e.backdropGround != nil && page >= 0 {
 					lead = append(lead, e.backdropGround(page)...)
 				}
@@ -424,11 +424,6 @@ func invertMatrix(m typeset.Matrix) (typeset.Matrix, bool) {
 	}, true
 }
 
-// padRect returns r grown by d on every side.
-func padRect(r typeset.Rect, d float64) typeset.Rect {
-	return typeset.Rect{X: r.X - d, Y: r.Y - d, Width: r.Width + 2*d, Height: r.Height + 2*d}
-}
-
 // meets reports whether a and b overlap.
 func meets(a, b typeset.Rect) bool {
 	return a.X < b.X+b.Width && b.X < a.X+a.Width && a.Y < b.Y+b.Height && b.Y < a.Y+a.Height
@@ -461,7 +456,7 @@ func (e *engine) cullBackdrop(ms *typeset.Measurer, frags []typeset.Fragment, r 
 				continue
 			}
 		}
-		if b, ok := ms.Bounds([]typeset.Fragment{f}); ok && meets(padRect(b, 1), r) {
+		if b, ok := ms.Bounds([]typeset.Fragment{f}); ok && meets(b.Grow(1), r) {
 			out = append(out, f)
 		}
 	}

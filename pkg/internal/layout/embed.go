@@ -70,7 +70,7 @@ func (p *painter) embedded(b *box, box typeset.Rect) {
 	}
 	cx, cy := box.X+float64(box.Width/2), box.Y+float64(box.Height/2)
 	for _, l := range doc.Links {
-		r, ok := intersect(l.Rect, typeset.Rect{Width: view.Width, Height: view.Height})
+		r, ok := l.Rect.Intersect(typeset.Rect{Width: view.Width, Height: view.Height})
 		if !ok {
 			continue
 		}

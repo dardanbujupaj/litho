@@ -457,7 +457,7 @@ func (p *painter) clipPath(b *box) *typeset.Path {
 		if b.st.Overflow == css.OverflowHidden {
 			// One clip a box: where overflow and clip both apply, the
 			// clip keeps within the border box, its corners square.
-			c, _ = intersect(c, r) // an empty intersection clips everything, which the empty rectangle does
+			c, _ = c.Intersect(r) // an empty intersection clips everything, which the empty rectangle does
 		}
 		return &typeset.Path{Ops: typeset.RectOps(c), Fill: &typeset.Fill{}}
 	}
@@ -500,7 +500,7 @@ func (p *painter) clipPath(b *box) *typeset.Path {
 	case css.ClipBorderBox:
 	}
 	if m := cm.Margin; m > 0 {
-		pr = typeset.Rect{X: pr.X - m, Y: pr.Y - m, Width: pr.Width + 2*m, Height: pr.Height + 2*m}
+		pr = pr.Grow(m)
 		for c := range pradii {
 			if pradii[c] != [2]float64{} {
 				pradii[c] = [2]float64{pradii[c][0] + m, pradii[c][1] + m}
@@ -1889,7 +1889,7 @@ func (p *painter) line(l *lineBox, fl *firstLine) {
 			if !s.set {
 				s.rect, s.set = r, true
 			} else {
-				s.rect = union(s.rect, r)
+				s.rect = s.rect.Union(r)
 			}
 		}
 	}
@@ -1976,13 +1976,6 @@ func isInlineLink(lk *link, b *box) bool {
 		}
 	}
 	return false
-}
-
-// union returns the smallest rectangle holding a and b.
-func union(a, b typeset.Rect) typeset.Rect {
-	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
-	x1, y1 := max(a.X+a.Width, b.X+b.Width), max(a.Y+a.Height, b.Y+b.Height)
-	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // compositing returns the blend mode b composites its stacking context

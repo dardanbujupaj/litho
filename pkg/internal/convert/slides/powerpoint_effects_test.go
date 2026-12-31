@@ -220,7 +220,7 @@ func TestShape_PowerPointEffectsApplyOnce(t *testing.T) {
 	if len(ps) != 2 || ps[0].img == nil || ps[1].path == nil {
 		t.Fatalf("%d fragments, want one glow then the shape", len(ps))
 	}
-	if got := ps[0].bounds(); !rectNear(got, grow(box, 10), 1) {
+	if got := ps[0].bounds(); !rectNear(got, box.Grow(10), 1) {
 		t.Errorf("glow bounds %+v, want the box grown by 10 within a pixel", got)
 	}
 	if len(warns) != 0 {
@@ -300,7 +300,7 @@ func TestShape_ContentEffects(t *testing.T) {
 		if len(ps) != 1 || ps[0].img == nil {
 			t.Fatalf("%d fragments, want the shape's bitmap alone", len(ps))
 		}
-		if got := ps[0].bounds(); !rectNear(got, grow(box, 6), 1) {
+		if got := ps[0].bounds(); !rectNear(got, box.Grow(6), 1) {
 			t.Errorf("blur bounds %+v, want the box grown by 6", got)
 		}
 		if got := alphaAt(t, ps[0], 100, 130); got < 118 || got > 138 {

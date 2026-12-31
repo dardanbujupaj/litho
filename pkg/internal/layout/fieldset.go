@@ -146,7 +146,7 @@ func legendBorder(f, lg *box) (float64, typeset.Rect) {
 // whose border box is r, so that nothing it paints lands in cut: an
 // even-odd clip of r, grown to hold cut, and of cut.
 func (p *painter) cutBorder(b *box, r, cut typeset.Rect, draw func()) {
-	outer := union(r, cut)
+	outer := r.Union(cut)
 	ops := append(typeset.RectOps(outer), typeset.RectOps(cut)...)
 	p.clipped(b, &typeset.Path{Ops: ops, Fill: &typeset.Fill{Rule: typeset.EvenOdd}}, draw)
 }

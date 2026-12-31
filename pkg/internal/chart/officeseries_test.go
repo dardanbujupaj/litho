@@ -256,7 +256,7 @@ func TestRender_OfficePieLayout(t *testing.T) {
 			if i == 0 {
 				b = bounds(p)
 			} else {
-				b = union(b, bounds(p))
+				b = b.Union(bounds(p))
 			}
 		}
 		return b
@@ -347,7 +347,7 @@ func TestRender_Office3DPieLayout(t *testing.T) {
 	if len(top) != 1 || len(rim) != 1 {
 		t.Fatalf("got %d tops and %d rims, want 1 each", len(top), len(rim))
 	}
-	b := union(drawnBounds(top[0]), drawnBounds(rim[0]))
+	b := drawnBounds(top[0]).Union(drawnBounds(rim[0]))
 	room := officePieRoom(typeset.Rect{X: officePad, Y: officeTopPad, Width: 300 - 2*officePad, Height: 200 - officeTopPad - officePad})
 	room = scaleRect(room, officeBoxFill)
 	if math.Abs(b.Width-room.Width) > 0.05 {
@@ -366,7 +366,7 @@ func TestRender_Office3DPieLayout(t *testing.T) {
 		if len(top) != 1 || len(rim) != 1 {
 			t.Fatalf("word %v: got %d tops and %d rims, want 1 each", word, len(top), len(rim))
 		}
-		lb := union(drawnBounds(top[0]), drawnBounds(rim[0]))
+		lb := drawnBounds(top[0]).Union(drawnBounds(rim[0]))
 		shared := math.Abs(lb.Width-officeLabelledShare*room.Width) < 0.05 && math.Abs(lb.Y+lb.Height/2-(room.Y+room.Height/2)) < 0.05
 		if !shared {
 			t.Errorf("word %v: labelled pie %.2f wide, middle at %.2f; the share gives %.2f at %.2f", word, lb.Width, lb.Y+lb.Height/2, officeLabelledShare*room.Width, room.Y+room.Height/2)
@@ -382,7 +382,7 @@ func TestRender_Office3DPieLayout(t *testing.T) {
 		if len(top) != 1 || len(rim) != 1 {
 			t.Fatalf("presentation, %v pt: got %d tops and %d rims, want 1 each", size, len(top), len(rim))
 		}
-		lb := union(drawnBounds(top[0]), drawnBounds(rim[0]))
+		lb := drawnBounds(top[0]).Union(drawnBounds(rim[0]))
 		if math.Abs(lb.Width-officeLabelledShare*room.Width) > 0.05 || math.Abs(lb.Y+lb.Height/2-(room.Y+room.Height/2)) > 0.05 {
 			t.Errorf("presentation, %v pt: labelled pie %.2f wide, middle at %.2f; want %.2f at %.2f", size, lb.Width, lb.Y+lb.Height/2, officeLabelledShare*room.Width, room.Y+room.Height/2)
 		}
@@ -401,7 +401,7 @@ func TestRender_Office3DPieRightAngle(t *testing.T) {
 			if j == 0 {
 				got[i] = drawnBounds(p)
 			} else {
-				got[i] = union(got[i], drawnBounds(p))
+				got[i] = got[i].Union(drawnBounds(p))
 			}
 		}
 	}
@@ -500,7 +500,7 @@ func TestRender_WordCameraPieLabels(t *testing.T) {
 			if i == 0 {
 				face = drawnBounds(p)
 			} else {
-				face = union(face, drawnBounds(p))
+				face = face.Union(drawnBounds(p))
 			}
 		}
 		cx, cy, r, tilt := face.X+face.Width/2, face.Y+face.Height/2, face.Width/2, face.Height/face.Width
@@ -549,7 +549,7 @@ func TestRender_OfficePieLabelNearRim(t *testing.T) {
 			if i == 0 {
 				pie = bounds(p)
 			} else {
-				pie = union(pie, bounds(p))
+				pie = pie.Union(bounds(p))
 			}
 		}
 		r, cx := pie.Width/2, pie.X+pie.Width/2
@@ -578,7 +578,7 @@ func officePieGeometry(frags []typeset.Fragment, size float64) (cx, cy, r float6
 		if i == 0 {
 			pie = bounds(p)
 		} else {
-			pie = union(pie, bounds(p))
+			pie = pie.Union(bounds(p))
 		}
 	}
 	labels = map[string][2]float64{}
@@ -675,7 +675,7 @@ func office3DPieSeen(t *testing.T, v *View3D, vs ...float64) (top typeset.Rect, 
 		if i == 0 {
 			top = bounds(p)
 		} else {
-			top = union(top, bounds(p))
+			top = top.Union(bounds(p))
 		}
 	}
 	foot = math.Inf(-1)
@@ -1004,7 +1004,7 @@ func TestRender_PowerPointBestFitOutside(t *testing.T) {
 		if i == 0 {
 			pie = bounds(p)
 		} else {
-			pie = union(pie, bounds(p))
+			pie = pie.Union(bounds(p))
 		}
 	}
 	cx, cy, r := pie.X+pie.Width/2, pie.Y+pie.Height/2, pie.Width/2
