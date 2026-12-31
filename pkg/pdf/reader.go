@@ -1762,7 +1762,7 @@ func (r *Reader) ExtractTables(ctx context.Context, pageNum int) (_ []models.Tab
 	// Extract stroked line segments from the same content stream.
 	lines := graphics.ExtractLines(ops)
 
-	return heuristics.DetectTables(elements, lines)
+	return heuristics.DetectTables(elements, lines, limits.MaxTableCells(r.doc.Limits()))
 }
 
 // HasAcroForm reports whether the document exposes an interactive

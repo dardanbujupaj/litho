@@ -120,3 +120,27 @@ func TestLimits_EditsOfRepeatedForms(t *testing.T) {
 		t.Errorf("a remediation: %v", err)
 	}
 }
+
+// TestLimits_TableOfManyCells pins that a table whose lines part the page into
+// more cells than MaxStreamBytes allows is refused with an error naming it.
+func TestLimits_TableOfManyCells(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	for i := range 2100 {
+		fmt.Fprintf(&b, "0 %d m 9 %d l S %d 0 m %d 9 l S\n", 4*i, 4*i, 4*i, 4*i)
+	}
+	b.WriteString("BT /F1 1 Tf 1 1 Td (a) Tj 20 0 Td (b) Tj 0 20 Td (c) Tj 20 0 Td (d) Tj ET")
+	r := openLimited(t, limitsPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+		streamObj("", []byte(b.String())),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	), models.Limits{})
+	defer func() { _ = r.Close() }()
+	tables, err := r.ExtractTables(t.Context(), 1)
+	if len(tables) != 0 {
+		t.Errorf("%d tables, want none", len(tables))
+	}
+	wantFormContentRefusal(t, err)
+}

@@ -555,6 +555,30 @@ func MaxPageGlyphs(l models.Limits) int64 {
 	return ScaleStreamCap(l, pageGlyphs)
 }
 
+// tableCells is what [MaxTableCells] returns under the default stream budget:
+// at the 16 bytes of an empty Go string, 64 MiB of cells, the default of
+// [MaxPageContentBytes].
+const tableCells = 1 << 22
+
+// MaxTableCells returns the bound on the cells of a table read from a page:
+// 4,194,304 under the default budget. It is an anti-DoS guard, not
+// spec-mandated: the lines a page rules part it into as many cells as the
+// product of their numbers, so a few thousand each way, of a few kilobytes of
+// file, ask for gigabytes of empty cells.
+//
+// It moves with a raised MaxStreamBytes, as [MaxPageGlyphs] does.
+//
+// # Corpus evidence
+//
+//   - All corpora: the table of the most cells is on a page of pdfjs
+//     bug1753983.pdf, 160 rows of 186, 29,760 cells of which 383 hold text, so
+//     the default leaves 140 times its size. Next are pdfjs issue19624.pdf at
+//     24,000 and bug1077808.pdf at 20,592, and govdocs/pdf
+//     thread_400_400230.pdf at 18,476.
+func MaxTableCells(l models.Limits) int64 {
+	return ScaleStreamCap(l, tableCells)
+}
+
 // formTextShare divides the stream budget into the bound on the text a listing
 // of the interactive form holds: [MaxFormTextBytes] is MaxStreamBytes over it.
 // That function says why the listing gets a sixteenth.

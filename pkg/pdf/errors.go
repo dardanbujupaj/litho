@@ -1021,7 +1021,8 @@ var (
 	// [github.com/gotenberg/litho/pkg/models.Limits.MaxFormDepth], forms whose
 	// content, counted each time they are drawn, takes more than that quarter, or
 	// more glyphs than [github.com/gotenberg/litho/pkg/models.Limits.MaxStreamBytes]
-	// allows a page, 2,097,152 by default.
+	// allows a page, 2,097,152 by default, and [Reader.ExtractTables] when a
+	// table has more cells than it allows, 4,194,304 by default.
 	// Validation answers for a page of more content than the quarter as for a
 	// damaged one instead, and reports it as not checked
 	// ([WithUncheckedReport]); remediation leaves it as it is.

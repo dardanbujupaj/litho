@@ -1,10 +1,12 @@
 package heuristics
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -21,21 +23,19 @@ const lineTolerance = 1.5
 // Spatial clustering (fallback): when no drawn grid exists, group text
 // by Y-coordinate into rows and infer column boundaries from consistent
 // X-gaps across multiple rows.
-func DetectTables(elements []models.TextElement, lines []models.Line) ([]models.Table, error) {
+//
+// A table of more than maxCells cells ([limits.MaxTableCells]) fails with
+// [limits.ErrPageContentTooLarge].
+func DetectTables(elements []models.TextElement, lines []models.Line, maxCells int64) ([]models.Table, error) {
 	visible := filterVisible(elements)
 	if len(visible) < 4 {
 		return nil, nil
 	}
 
-	if tables := detectFromLines(visible, lines); len(tables) > 0 {
-		return tables, nil
+	if tables, err := detectFromLines(visible, lines, maxCells); err != nil || len(tables) > 0 {
+		return tables, err
 	}
-
-	if tables := detectFromClustering(visible); len(tables) > 0 {
-		return tables, nil
-	}
-
-	return nil, nil
+	return detectFromClustering(visible, maxCells)
 }
 
 // filterVisible removes hidden, invisible, and whitespace-only elements.
@@ -49,9 +49,9 @@ func filterVisible(elements []models.TextElement) []models.TextElement {
 	return out
 }
 
-func detectFromLines(elements []models.TextElement, lines []models.Line) []models.Table {
+func detectFromLines(elements []models.TextElement, lines []models.Line, maxCells int64) ([]models.Table, error) {
 	if len(lines) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var hLines, vLines []models.Line
@@ -78,7 +78,7 @@ func detectFromLines(elements []models.TextElement, lines []models.Line) []model
 	}
 
 	if len(hLines) < 2 || len(vLines) < 2 {
-		return nil
+		return nil, nil
 	}
 
 	// Cluster gridlines by coordinate.
@@ -86,7 +86,7 @@ func detectFromLines(elements []models.TextElement, lines []models.Line) []model
 	vXs := clusterFloats(lineXs(vLines), lineTolerance*2)
 
 	if len(hYs) < 2 || len(vXs) < 2 {
-		return nil
+		return nil, nil
 	}
 
 	// Sort Y descending (PDF Y grows upward → visual top-to-bottom).
@@ -95,7 +95,10 @@ func detectFromLines(elements []models.TextElement, lines []models.Line) []model
 
 	numRows := len(hYs) - 1
 	numCols := len(vXs) - 1
-	grid := newTableGrid(numRows, numCols)
+	grid, err := newTableGrid(numRows, numCols, maxCells)
+	if err != nil {
+		return nil, err
+	}
 
 	for _, el := range elements {
 		r := findRowDesc(el.Y, hYs)
@@ -106,7 +109,7 @@ func detectFromLines(elements []models.TextElement, lines []models.Line) []model
 	}
 
 	bbox := [4]float64{vXs[0], hYs[len(hYs)-1], vXs[len(vXs)-1], hYs[0]}
-	return []models.Table{{Rows: grid.rows(), BBox: bbox}}
+	return []models.Table{{Rows: grid.rows(), BBox: bbox}}, nil
 }
 
 func lineYs(lines []models.Line) []float64 {
@@ -145,7 +148,7 @@ func findColAsc(x float64, vXs []float64) int {
 	return -1
 }
 
-func detectFromClustering(elements []models.TextElement) []models.Table {
+func detectFromClustering(elements []models.TextElement, maxCells int64) ([]models.Table, error) {
 	medFS := medianFontSize(elements)
 	if medFS < 1 {
 		medFS = 12
@@ -161,16 +164,19 @@ func detectFromClustering(elements []models.TextElement) []models.Table {
 		}
 	}
 	if len(multi) < 2 {
-		return nil
+		return nil, nil
 	}
 
 	boundaries := findColumnBoundaries(multi, medFS*2.0)
 	if len(boundaries) < 1 {
-		return nil
+		return nil, nil
 	}
 
 	numCols := len(boundaries) + 1
-	grid := newTableGrid(len(multi), numCols)
+	grid, err := newTableGrid(len(multi), numCols, maxCells)
+	if err != nil {
+		return nil, err
+	}
 
 	var minX, minY, maxX, maxY float64
 	minX, minY = math.MaxFloat64, math.MaxFloat64
@@ -199,7 +205,7 @@ func detectFromClustering(elements []models.TextElement) []models.Table {
 	return []models.Table{{
 		Rows: grid.rows(),
 		BBox: [4]float64{minX, minY, maxX, maxY},
-	}}
+	}}, nil
 }
 
 // clusterByY groups elements into rows by Y proximity (top-to-bottom).
@@ -303,12 +309,17 @@ type tableGrid struct {
 	joined map[[2]int]*strings.Builder
 }
 
-func newTableGrid(rows, cols int) *tableGrid {
+// newTableGrid returns the empty grid of rows by cols cells, or the refusal of
+// one of more than maxCells.
+func newTableGrid(rows, cols int, maxCells int64) (*tableGrid, error) {
+	if int64(rows)*int64(cols) > maxCells {
+		return nil, fmt.Errorf("%w: a table of %d rows by %d columns has more than %d cells", limits.ErrPageContentTooLarge, rows, cols, maxCells)
+	}
 	g := &tableGrid{cells: make([][]string, rows), joined: make(map[[2]int]*strings.Builder)}
 	for r := range g.cells {
 		g.cells[r] = make([]string, cols)
 	}
-	return g
+	return g, nil
 }
 
 // add puts text, which is not empty, after what the cell holds, a space
