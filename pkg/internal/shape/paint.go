@@ -331,9 +331,7 @@ func Tiled(area, cell typeset.Rect, content []typeset.Fragment) *typeset.Path {
 func pictureTiles(box typeset.Rect, p Paint) []typeset.Fragment {
 	tw, th := p.TileWidth, p.TileHeight
 	if tiled(p) && tilesOver(box, tw, th) > maxPictureTiles {
-		for tilesOver(box, tw, th) > MaxTileCells {
-			tw, th = 2*tw, 2*th
-		}
+		tw, th, _ = TileSize(box, tw, th)
 		return []typeset.Fragment{Tiled(box, typeset.Rect{X: box.X, Y: box.Y, Width: tw, Height: th}, []typeset.Fragment{&typeset.Image{Rect: typeset.Rect{Width: tw, Height: th}, Source: p.Picture}})}
 	} else if tiled(p) {
 		var out []typeset.Fragment
@@ -361,11 +359,6 @@ func pictureTiles(box typeset.Rect, p Paint) []typeset.Fragment {
 		}
 	}
 	return []typeset.Fragment{&typeset.Image{Rect: r, Source: p.Picture}}
-}
-
-// tilesOver returns the tiles of w by h points that cover box.
-func tilesOver(box typeset.Rect, w, h float64) float64 {
-	return math.Ceil(box.Width/w) * math.Ceil(box.Height/h)
 }
 
 // tiled reports a picture paint that repeats its picture.
@@ -522,9 +515,7 @@ func PatternBlended(name string, box typeset.Rect) bool {
 // length of a dash and its gap, 0 when its own lines pass [maxPatternLines].
 func lineCell(box typeset.Rect, lp linePattern) float64 {
 	side := float64(2 * lp.pitch * patternPixel)
-	for tilesOver(box, side, side) > MaxTileCells {
-		side *= 2
-	}
+	side, _, _ = TileSize(box, side, side)
 	if manyPatternLines(typeset.Rect{Width: side, Height: side}, lp) {
 		return 0
 	}
