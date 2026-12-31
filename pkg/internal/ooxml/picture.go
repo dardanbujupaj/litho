@@ -74,6 +74,41 @@ func PictureFault(err error) (warn.Code, string) {
 	}
 	return warn.PictureUnreadable, "does not decode"
 }
+// Picture decodes the picture rel targets, once per target: seen holds those
+// decoded. It returns nil for one that cannot be drawn, reported the first
+// time, and for a linked one, which is not read. An error stop takes ends
+// the conversion, and is not reported.
+func (p *Package) Picture(ctx context.Context, seen map[string]*layout.Picture, fonts *text.Fonts, rel Relationship, report func(code warn.Code, effect warn.Effect, msg string), stop func(error) bool) *layout.Picture {
+	if rel.External {
+		report(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
+		return nil
+	}
+	if pic, ok := seen[rel.Target]; ok {
+		return pic
+	}
+	seen[rel.Target] = nil
+	data, err := p.Read(ctx, rel.Target)
+	if err != nil {
+		if stop(err) {
+			return nil
+		}
+		report(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
+		return nil
+	}
+	pic, note, err := DecodePicture(ctx, data, fonts, rel.Target)
+	if err != nil {
+		if !stop(err) {
+			code, fate := PictureFault(err)
+			report(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
+		}
+		return nil
+	}
+	if note != "" {
+		report(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
+	}
+	seen[rel.Target] = pic
+	return pic
+}
 
 // DecodePicture decodes picture data into a layout picture at its natural
 // size (96 pixels an inch for a raster picture, as Word and LibreOffice

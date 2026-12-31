@@ -1178,37 +1178,9 @@ func transform(box typeset.Rect, rot float64, flipH, flipV bool) (typeset.Matrix
 // per target, nil with a warning when it cannot be drawn.
 func (r *reader) loadPicture(part, id string) *layout.Picture {
 	rel, ok := r.relationship(part, id)
-	switch {
-	case !ok:
+	if !ok {
 		r.warn(warn.PictureMissing, warn.Omitted, "a picture whose part is missing is left out")
 		return nil
-	case rel.External:
-		r.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
-		return nil
 	}
-	if pic, ok := r.pictures[rel.Target]; ok {
-		return pic
-	}
-	r.pictures[rel.Target] = nil
-	data, err := r.pkg.Read(r.ctx, rel.Target)
-	if err != nil {
-		if r.stop(err) {
-			return nil
-		}
-		r.warn(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
-		return nil
-	}
-	pic, note, err := ooxml.DecodePicture(r.ctx, data, r.fonts, rel.Target)
-	if err != nil {
-		if !r.stop(err) {
-			code, fate := ooxml.PictureFault(err)
-			r.warn(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
-		}
-		return nil
-	}
-	if note != "" {
-		r.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
-	}
-	r.pictures[rel.Target] = pic
-	return pic
+	return r.pkg.Picture(r.ctx, r.pictures, r.fonts, rel, r.warn, r.stop)
 }

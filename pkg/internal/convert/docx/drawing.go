@@ -485,37 +485,10 @@ func (d *document) loadPicture(part, id string) *layout.Picture {
 		return d.pictures[id]
 	}
 	rel, ok := d.pkg.RelationshipByID(d.ctx, part, id)
-	if !ok || rel.External {
-		if ok {
-			d.warn(warn.PictureMissing, warn.Omitted, "a linked picture is left out: linked files are not read")
-		}
+	if !ok {
 		return nil
 	}
-	if pic, ok := d.pictures[rel.Target]; ok {
-		return pic
-	}
-	d.pictures[rel.Target] = nil
-	data, err := d.pkg.Read(d.ctx, rel.Target)
-	if err != nil {
-		if d.stop(err) {
-			return nil
-		}
-		d.warn(warn.PictureMissing, warn.Omitted, fmt.Sprintf("picture %s cannot be read: %v", warn.Shown(rel.Target), err))
-		return nil
-	}
-	pic, note, err := ooxml.DecodePicture(d.ctx, data, d.fonts, rel.Target)
-	if err != nil {
-		if !d.stop(err) {
-			code, fate := ooxml.PictureFault(err)
-			d.warn(code, warn.Omitted, fmt.Sprintf("picture %s %s: %v", warn.Shown(rel.Target), fate, err))
-		}
-		return nil
-	}
-	if note != "" {
-		d.warn(warn.LimitReached, warn.Approximated, fmt.Sprintf("picture %s is drawn reduced: %s", warn.Shown(rel.Target), note))
-	}
-	d.pictures[rel.Target] = pic
-	return pic
+	return d.pkg.Picture(d.ctx, d.pictures, d.fonts, rel, d.warn, d.stop)
 }
 
 // boxTextColor returns the colour of the automatic text of a wps:wsp
