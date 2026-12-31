@@ -169,6 +169,9 @@ func WarpLanes(w *TextWarp, r typeset.Rect) []WarpLane {
 	return lanes
 }
 
+// WarpCut is the warning of a warp whose lanes [WarpLanesCut] cut.
+const WarpCut = "warped text follows the start of a path of too many points or lines"
+
 // WarpLanesCut returns the lanes of [WarpLanes], and reports whether the
 // paths of w pass the bounds of a warp's commands, lanes or vertices, so
 // that the lanes follow the start of them only.

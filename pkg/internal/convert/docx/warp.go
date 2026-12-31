@@ -42,7 +42,7 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 	if !(inner.Width > 0) || !(inner.Height > 0) {
 		return nil
 	}
-	if lanes := shape.WarpLanes(warp, inner); lanes == nil {
+	if lanes := d.warpLanes(warp, inner); lanes == nil {
 		if warp.Custom != nil || warp.Preset != "textNoShape" {
 			d.warn(warn.ContentUnsupported, warn.Approximated, "warped text of an unknown shape is drawn unwarped")
 		}
@@ -127,6 +127,15 @@ func (d *document) warpedBox(s *story, sp, bodyPr, content *ooxml.Element, warp 
 		setTransform(n.Style, rot, fh, fv)
 	}
 	return n
+}
+
+// warpLanes returns the lanes of warp fitted to r, warning of those cut.
+func (d *document) warpLanes(warp *shape.TextWarp, r typeset.Rect) []shape.WarpLane {
+	lanes, cut := shape.WarpLanesCut(warp, r)
+	if cut {
+		d.warn(warn.LimitReached, warn.Approximated, shape.WarpCut)
+	}
+	return lanes
 }
 
 // warnWarp warns of what a warp of text left out.

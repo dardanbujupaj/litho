@@ -484,7 +484,7 @@ func (b *builder) shapeText(body *TextBody, g *shape.Geometry, box typeset.Rect)
 func (b *builder) warpText(body *TextBody, box typeset.Rect, m typeset.Matrix, block float64, frags []typeset.Fragment) ([]typeset.Fragment, bool) {
 	lanes, cut := shape.WarpLanesCut(body.Warp, box)
 	if cut {
-		b.warn(warn.LimitReached, warn.Approximated, "warped text follows the start of a path of too many points or lines")
+		b.warn(warn.LimitReached, warn.Approximated, shape.WarpCut)
 	}
 	if lanes == nil {
 		if body.Warp.Custom != nil || body.Warp.Preset != "textNoShape" {

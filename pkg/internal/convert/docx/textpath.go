@@ -198,7 +198,7 @@ func (d *document) vmlTextWarp(k, typ *ooxml.Element) *shape.TextWarp {
 //     litho/docx shapes-wordart: Word's PDFs hold no text for their VML
 //     text paths.
 func (d *document) warpTextPath(ctx context.Context, lines []text.Line, width float64, warp *shape.TextWarp, r typeset.Rect, outlines *text.Outlines) ([]typeset.PathOp, bool) {
-	lanes := shape.WarpLanes(warp, r)
+	lanes := d.warpLanes(warp, r)
 	if lanes == nil {
 		return nil, false
 	}

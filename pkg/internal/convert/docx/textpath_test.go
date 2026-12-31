@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/shape"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
@@ -156,5 +157,22 @@ func TestVMLTextPath_TooLargeToWarp(t *testing.T) {
 	}
 	if !slices.ContainsFunc(b.d.warnings, func(w typeset.Warning) bool { return w.Code == warn.LimitReached }) {
 		t.Errorf("warnings %v, want one of the limit", b.d.warnings)
+	}
+}
+
+// TestVMLTextPath_CutPathIsReported checks that a string set along the start
+// of a path of too many lines is warned of, as on a slide.
+func TestVMLTextPath_CutPathIsReported(t *testing.T) {
+	t.Parallel()
+	b := build(t, `<w:p><w:r><w:pict><v:shapetype id="_x0000_t172" coordsize="21600,21600" o:spt="172" path="`+strings.Repeat("m0,10800l21600,0", 200)+`e"><v:path textpathok="t"/><v:textpath on="t" fitshape="t"/></v:shapetype>`+
+		`<v:shape id="w" type="#_x0000_t172" style="width:200pt;height:50pt" fillcolor="red" stroked="f">`+
+		`<v:textpath style="font-family:&quot;Test Sans&quot;" trim="t" string="AB"/></v:shape></w:pict></w:r></w:p>`, nil)
+	pics := find(b.root, func(n *layout.Node) bool { return n.Kind == layout.Replaced })
+	if len(pics) != 1 {
+		t.Fatalf("%d replaced boxes, want the text path", len(pics))
+	}
+	pics[0].Picture.Vector(t.Context(), typeset.Rect{Width: 200, Height: 50})
+	if !slices.ContainsFunc(b.d.warnings, func(w typeset.Warning) bool { return w.Code == warn.LimitReached && w.Message == shape.WarpCut }) {
+		t.Errorf("warnings %v, want one of the path", b.d.warnings)
 	}
 }
