@@ -84,6 +84,25 @@ func (s VMLStyle) Length(name string, unit float64) (float64, bool) {
 	return Measure(v, unit)
 }
 
+// Transform returns the rotation of the style in degrees and its flips about
+// the vertical and the horizontal axis (Part 4, 14.1.2.19).
+func (s VMLStyle) Transform() (rot float64, flipH, flipV bool) {
+	return vmlAngle(s["rotation"]), strings.Contains(s["flip"], "x"), strings.Contains(s["flip"], "y")
+}
+
+// vmlAngle reads a VML angle (Part 4, 14.1.2.19 rotation, 14.1.2.5 angle) in
+// degrees: a number of degrees, or of 1/65,536 of one with an fd suffix; 0
+// when it does not parse.
+func vmlAngle(s string) float64 {
+	unit := 1.0
+	v, fd := strings.CutSuffix(s, "fd")
+	if fd {
+		unit = 1.0 / 65536
+	}
+	deg, _ := Measure(v, unit)
+	return deg
+}
+
 // vmlColors are the sixteen colour names of VML (Part 4, 14.1.2.19
 // ST_ColorType, the HTML 4 names).
 var vmlColors = map[string]uint32{

@@ -305,11 +305,7 @@ func vmlGradient(fill *Element, c css.Color) *Gradient {
 	if kind != "gradient" && kind != "gradientRadial" {
 		return nil
 	}
-	angle, _ := Measure(strings.TrimSuffix(attrOr(fill, "angle"), "fd"), 1)
-	if strings.HasSuffix(attrOr(fill, "angle"), "fd") {
-		angle /= 65536
-	}
-	g := &Gradient{Angle: angle + 90}
+	g := &Gradient{Angle: vmlAngle(attrOr(fill, "angle")) + 90}
 	if kind == "gradientRadial" {
 		x, y, _ := strings.Cut(attrOr(fill, "focusposition"), ",")
 		fx, _ := VMLFraction(x)

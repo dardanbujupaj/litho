@@ -53,7 +53,8 @@ func (d *document) vml(s *story, c *ooxml.Element, st *css.Style, sink *inlineSi
 			if d.vmlLineBox(k, vs) {
 				fitLineWidth(n)
 			}
-			alignTurned(&p, n, vmlRotation(vs))
+			rot, _, _ := vs.Transform()
+			alignTurned(&p, n, rot)
 			d.place(p, n, sink)
 		}
 		sink.add(n)
@@ -69,7 +70,10 @@ func (d *document) vml(s *story, c *ooxml.Element, st *css.Style, sink *inlineSi
 // unturned, left to right, a rectangle without a shadow.
 func (d *document) vmlLineBox(k *ooxml.Element, vs ooxml.VMLStyle) bool {
 	tb := k.Child(ooxml.NSV, "textbox")
-	if tb == nil || tb.Child(ooxml.NSW, "txbxContent") == nil || vs["mso-wrap-style"] != "none" || vmlRotation(vs) != 0 {
+	if tb == nil || tb.Child(ooxml.NSW, "txbxContent") == nil || vs["mso-wrap-style"] != "none" {
+		return false
+	}
+	if rot, _, _ := vs.Transform(); rot != 0 {
 		return false
 	}
 	if vmlFlow(ooxml.ParseVMLStyle(attrOr(tb, "style"))) != "" {
@@ -392,9 +396,10 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 	if depth > maxNesting {
 		return nil
 	}
+	rot, flipH, flipV := vs.Transform()
 	if k.Local == "group" {
 		n := d.vmlGroup(s, k, st, w, h, depth)
-		setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+		setTransform(n.Style, rot, flipH, flipV)
 		return n
 	}
 	ss := d.vmlShapeStyle(k, d.vmlTypeOf(k))
@@ -407,7 +412,6 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 			n := d.textBox(s, content, w, h, ss, vmlInsets(attrOr(tb, "inset")), attrOr(k, "alt"), depth)
 			tbs := ooxml.ParseVMLStyle(attrOr(tb, "style"))
 			fit := tbs["mso-fit-shape-to-text"] == "t"
-			rot := vmlRotation(vs)
 			if !fit {
 				keepExtent(n, h)
 			} else if rot != 0 || vmlFlow(tbs) == "" {
@@ -455,13 +459,13 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 			n.Alt = caption
 		}
 		if n != nil {
-			setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+			setTransform(n.Style, rot, flipH, flipV)
 		}
 		return n
 	}
 	if k.Child(ooxml.NSV, "textpath") != nil {
 		if n := d.vmlTextPath(k, st, w, h); n != nil {
-			setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+			setTransform(n.Style, rot, flipH, flipV)
 			return n
 		}
 	}
@@ -486,7 +490,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 		// A frame fill stating no rotate stands upright in its turned
 		// shape ([ooxml.VMLShapeStyle]).
 		b := *ss.Blip
-		b.Upright = vmlRotation(vs)
+		b.Upright = rot
 		ss.Blip = &b
 	}
 	n := d.vectorShape(st, g, ss, w, h)
@@ -499,7 +503,7 @@ func (d *document) vmlShape(s *story, k *ooxml.Element, vs ooxml.VMLStyle, st *c
 			return append(shadow.Paint(limits.BudgetFrom(ctx), g, moved), drawn(ctx, r)...)
 		}
 	}
-	setTransform(n.Style, vmlRotation(vs), strings.Contains(vs["flip"], "x"), strings.Contains(vs["flip"], "y"))
+	setTransform(n.Style, rot, flipH, flipV)
 	return n
 }
 
@@ -550,18 +554,6 @@ func vmlAnchor(v string) string {
 		return "b"
 	}
 	return "t"
-}
-
-// vmlRotation returns the rotation of a VML shape's style in degrees.
-func vmlRotation(vs ooxml.VMLStyle) float64 {
-	v, ok := ooxml.Measure(strings.TrimSuffix(vs["rotation"], "fd"), 1)
-	if !ok {
-		return 0
-	}
-	if strings.HasSuffix(vs["rotation"], "fd") {
-		v /= 65536
-	}
-	return v
 }
 
 // vmlGeometry returns the preset geometry a VML shape draws (Part 4,
