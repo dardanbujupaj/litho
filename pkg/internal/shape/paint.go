@@ -186,9 +186,12 @@ func hasArea(ops []typeset.PathOp) bool {
 }
 
 // normalStops returns the stops sorted by position, clamped to [0, 1],
-// with a stop at each end, as a shading needs; nil for none. More than
-// [typeset.MaxShadingStops] are sampled at as many places, which look the
-// same.
+// with a stop at each end, as a shading needs; nil for none.
+//
+// More than [typeset.MaxShadingStops] are sampled at as many places without a
+// warning, for a reader holds a gradient to that many and warns of the ones
+// past them: here they are at most two more, the ends just added, and places
+// a thousandth of the gradient apart show the same colours.
 func normalStops(in []typeset.ColorStop) []typeset.ColorStop {
 	if len(in) == 0 {
 		return nil
