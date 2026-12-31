@@ -64,7 +64,7 @@ type textScene struct {
 	// the boxes of what the page paints other than text, in the order
 	// [graphics.TextPaint.PaintsBefore] counts them: its paths, images and
 	// shadings, those form XObjects draw included.
-	paints  []graphics.TextPaint
+	paints  []*graphics.TextPaint
 	painted [3][][4]float64
 	// rects is each element's ink box in pixels, empty when it has none or
 	// is not counted, and cover counts, per pixel, the rects covering it,

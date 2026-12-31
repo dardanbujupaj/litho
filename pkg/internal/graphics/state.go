@@ -242,7 +242,7 @@ type Machine struct {
 	// A caller judging whether text can be seen, or against what, needs it.
 	// See [Machine.TextPaints].
 	RecordTextPaints bool
-	textPaints       []TextPaint
+	textPaints       []*TextPaint
 	// RecordWhiteFills makes the text extractor remember, element by element,
 	// only whether it judged the element invisible by its white paint alone:
 	// the one part of [TextPaint] text extraction reads, recorded without the

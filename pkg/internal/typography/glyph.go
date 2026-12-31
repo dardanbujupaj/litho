@@ -38,6 +38,8 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 	effectiveFontSize, spaceAdvance := computeTextScale(state, font, fontSize)
 	mcid, mcLang, mcExpansion := currentMCIDFromStack(machine.MarkedContent)
 
+	// paint is how the string's glyphs are painted, read at the first.
+	var paint *graphics.TextPaint
 	charCount := 0
 	for len(data) > 0 {
 		charCount++
@@ -145,25 +147,31 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 				lift.record(ctx, machine, font, fontSize, cid, len(*elements)-1)
 			}
 		}
-		if machine.RecordTextPaints || machine.RecordWhiteFills {
-			machine.RecordTextPaint(graphics.TextPaint{
-				Mode:        state.Text.Tmode,
-				Fill:        state.Fill,
-				Stroke:      state.Stroke,
-				FillAlpha:   state.FillAlpha,
-				StrokeAlpha: state.StrokeAlpha,
-				BlendMode:   state.BlendMode,
-				SoftMask:    state.SoftMask != nil,
-				Intent:      state.RenderingIntent,
-				Transfer:    state.Transfer,
-				Resources:   machine.Resources,
-				Bold:        font.Bold,
-				Type3:       font.Subtype == "Type3",
-				WhiteFill:   paintsOnlyWhite(state),
-				PaintsBefore: [3]int{
-					len(machine.PathBoxes()), len(machine.ImageBoxes()), len(machine.ShadingBoxes()),
-				},
-			})
+		if machine.RecordWhiteFills {
+			machine.RecordWhiteFill(paintsOnlyWhite(state))
+		}
+		if machine.RecordTextPaints {
+			if paint == nil {
+				paint = &graphics.TextPaint{
+					Mode:        state.Text.Tmode,
+					Fill:        state.Fill,
+					Stroke:      state.Stroke,
+					FillAlpha:   state.FillAlpha,
+					StrokeAlpha: state.StrokeAlpha,
+					BlendMode:   state.BlendMode,
+					SoftMask:    state.SoftMask != nil,
+					Intent:      state.RenderingIntent,
+					Transfer:    state.Transfer,
+					Resources:   machine.Resources,
+					Bold:        font.Bold,
+					Type3:       font.Subtype == "Type3",
+					WhiteFill:   paintsOnlyWhite(state),
+					PaintsBefore: [3]int{
+						len(machine.PathBoxes()), len(machine.ImageBoxes()), len(machine.ShadingBoxes()),
+					},
+				}
+			}
+			machine.RecordTextPaint(paint)
 		}
 		if runs != nil && pageWidth == 0 && font.WMode != 1 {
 			if w, ok := font.programGapWidth(cid); ok {

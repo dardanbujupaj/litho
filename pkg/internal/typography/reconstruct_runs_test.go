@@ -207,6 +207,32 @@ func TestExtractElements_RunFontsAreShared(t *testing.T) {
 	}
 }
 
+// TestExtractElements_TextPaintsAreShared pins that the glyphs of a string have
+// one paint in common, and that the paint of the next string is its own.
+func TestExtractElements_TextPaintsAreShared(t *testing.T) {
+	t.Parallel()
+	doc, page, _ := runsPage(t)
+	ops, err := content.ParseStreamData(t.Context(), []byte("BT /F1 10 Tf (abc) Tj 1 0 0 rg (d) Tj ET"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := graphics.NewMachine([4]float64{0, 0, 612, 792})
+	machine.RecordTextPaints = true
+	if _, err := extractElements(t.Context(), doc, machine, page, ops, extractionRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	paints := machine.TextPaints()
+	if len(paints) != 4 {
+		t.Fatalf("got %d paints, want 4", len(paints))
+	}
+	if paints[1] != paints[0] || paints[2] != paints[0] {
+		t.Error("the glyphs of one string have paints of their own, want one")
+	}
+	if got := paints[3].Fill.Space.Family; got != graphics.FamilyDeviceRGB {
+		t.Errorf("the second string is painted in %q, want %q", got, graphics.FamilyDeviceRGB)
+	}
+}
+
 // TestExtractElements_RunFontsCarryRiseAndHeight pins that extraction
 // records, for each element, the text rise it was lifted by and the size of
 // its font across the line, both on the page.

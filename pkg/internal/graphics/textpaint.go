@@ -48,22 +48,23 @@ type TextPaint struct {
 }
 
 // RecordTextPaint appends the paint of the text element the extractor just
-// emitted to [Machine.TextPaints] when [Machine.RecordTextPaints] is set, and
-// its WhiteFill to [Machine.WhiteFills] when [Machine.RecordWhiteFills] is.
-func (m *Machine) RecordTextPaint(p TextPaint) {
-	if m.RecordTextPaints {
-		m.textPaints = append(m.textPaints, p)
-	}
-	if m.RecordWhiteFills {
-		m.whiteFills = append(m.whiteFills, p.WhiteFill)
-	}
+// emitted to [Machine.TextPaints]. The elements one string shows are painted
+// alike and share p, which is not modified once recorded.
+func (m *Machine) RecordTextPaint(p *TextPaint) {
+	m.textPaints = append(m.textPaints, p)
+}
+
+// RecordWhiteFill appends to [Machine.WhiteFills] whether the text element the
+// extractor just emitted is painted white alone.
+func (m *Machine) RecordWhiteFill(white bool) {
+	m.whiteFills = append(m.whiteFills, white)
 }
 
 // TextPaints returns the paint of each text element the extractor emitted,
 // parallel to the elements, in emission order. It is empty unless
 // [Machine.RecordTextPaints] was set before extraction. The slice is the
 // machine's own, not a copy.
-func (m *Machine) TextPaints() []TextPaint {
+func (m *Machine) TextPaints() []*TextPaint {
 	return m.textPaints
 }
 

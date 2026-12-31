@@ -279,8 +279,8 @@ func contrastRuns(s *textScene) [][]int {
 
 // samePaint reports two glyphs painted alike: the same mode, colours,
 // transparency and transfer function.
-func samePaint(a, b graphics.TextPaint) bool {
-	return a.Mode == b.Mode && sameColour(a.Fill, b.Fill) && sameColour(a.Stroke, b.Stroke) &&
+func samePaint(a, b *graphics.TextPaint) bool {
+	return a == b || a.Mode == b.Mode && sameColour(a.Fill, b.Fill) && sameColour(a.Stroke, b.Stroke) &&
 		a.FillAlpha == b.FillAlpha && a.StrokeAlpha == b.StrokeAlpha && a.BlendMode == b.BlendMode &&
 		a.SoftMask == b.SoftMask && a.Type3 == b.Type3 && transferKey(a.Transfer) == transferKey(b.Transfer)
 }
@@ -315,7 +315,7 @@ func sameColour(a, b graphics.Color) bool {
 // mode that paints fills them (ISO 32000-1, 9.3.6, Table 106). In modes 2
 // and 6 a paint whose constant alpha is 0 leaves no mark (11.6.4.4) and gives
 // no colour, unless both do.
-func (r *Reader) textColours(ctx context.Context, p graphics.TextPaint, pageDict ast.PdfDict, conv *inkConverter) ([][3]float64, bool) {
+func (r *Reader) textColours(ctx context.Context, p *graphics.TextPaint, pageDict ast.PdfDict, conv *inkConverter) ([][3]float64, bool) {
 	type side struct {
 		c     graphics.Color
 		alpha float64
@@ -386,7 +386,7 @@ func strongestInk(inks [][3]float64, background [3]float64) [3]float64 {
 //     white text reads black on the black the drawing shows; read through
 //     the transfer, its 10,128 failures fall to 56, each in colours poppler
 //     shows.
-func (r *Reader) textColour(ctx context.Context, p graphics.TextPaint, c graphics.Color, alpha float64, pageDict ast.PdfDict, ic *inkConverter) ([3]float64, bool) {
+func (r *Reader) textColour(ctx context.Context, p *graphics.TextPaint, c graphics.Color, alpha float64, pageDict ast.PdfDict, ic *inkConverter) ([3]float64, bool) {
 	if p.Type3 || p.SoftMask || alpha < 1 || (p.BlendMode != "" && p.BlendMode != "Normal" && p.BlendMode != "Compatible") ||
 		c.Space.Family == graphics.FamilyPattern || c.Pattern != "" {
 		return [3]float64{}, false
