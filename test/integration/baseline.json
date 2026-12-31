@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "captured_at": "2026-12-30T17:56:51Z",
+  "captured_at": "2026-12-31T10:09:27Z",
   "corpora": {
     "facturx": {
       "features": {
@@ -7869,27 +7869,27 @@
           "mismatched": 38,
           "skipped": 0,
           "metrics": {
-            "convert_error": 2,
+            "convert_error": 1,
             "oracle_targets": 133,
-            "pass_a1a": 46,
-            "pass_a1b": 46,
-            "pass_a2a": 44,
+            "pass_a1a": 47,
+            "pass_a1b": 47,
+            "pass_a2a": 45,
             "pass_a2a+ua1": 12,
-            "pass_a2b": 47,
-            "pass_a2u": 47,
-            "pass_a3a": 44,
-            "pass_a3b": 47,
-            "pass_a3u": 47,
-            "pass_a4": 47,
+            "pass_a2b": 48,
+            "pass_a2u": 48,
+            "pass_a3a": 45,
+            "pass_a3b": 48,
+            "pass_a3u": 48,
+            "pass_a4": 48,
             "pass_a4+ua2": 12,
-            "pass_a4e": 47,
+            "pass_a4e": 48,
             "pass_ua1": 12,
             "pass_ua2": 12,
-            "pass_v1.4": 47,
-            "pass_v1.5": 47,
-            "pass_v1.6": 47,
-            "pass_v1.7": 47,
-            "pass_v2.0": 47,
+            "pass_v1.4": 48,
+            "pass_v1.5": 48,
+            "pass_v1.6": 48,
+            "pass_v1.7": 48,
+            "pass_v2.0": 48,
             "pdfcpu_unavailable": 0,
             "poppler_unavailable": 0,
             "renderer_disagrees": 19,
@@ -8069,25 +8069,25 @@
               "v2.0": 1
             },
             "216/216690.pptx": {
-              "a1a": 0,
-              "a1b": 0,
-              "a2a": 0,
+              "a1a": 1,
+              "a1b": 1,
+              "a2a": 1,
               "a2a+ua1": 0,
-              "a2b": 0,
-              "a2u": 0,
-              "a3a": 0,
-              "a3b": 0,
-              "a3u": 0,
-              "a4": 0,
+              "a2b": 1,
+              "a2u": 1,
+              "a3a": 1,
+              "a3b": 1,
+              "a3u": 1,
+              "a4": 1,
               "a4+ua2": 0,
-              "a4e": 0,
+              "a4e": 1,
               "ua1": 0,
               "ua2": 0,
-              "v1.4": 0,
-              "v1.5": 0,
-              "v1.6": 0,
-              "v1.7": 0,
-              "v2.0": 0
+              "v1.4": 1,
+              "v1.5": 1,
+              "v1.6": 1,
+              "v1.7": 1,
+              "v2.0": 1
             },
             "216/216691.pptx": {
               "a1a": 0,
@@ -34270,13 +34270,13 @@
               "text_f1": 1
             },
             "sc/named-range-conflict.ods": {
-              "layout": 0.9638,
+              "layout": 0.9976,
               "link_recall": 1,
-              "missing_words": 1,
+              "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 0.9615
+              "text_f1": 1
             },
             "sc/named-ranges-global.ods": {
               "layout": 0.9969,
@@ -35227,7 +35227,7 @@
               "text_f1": 1
             },
             "sc/tdf137082_LTR_arrow_image.ods": {
-              "layout": 0.9891,
+              "layout": 0.9896,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -48135,7 +48135,7 @@
               "text_f1": 1
             },
             "sd/multiplelayoutfooter.pptx": {
-              "layout": 0.9988,
+              "layout": 0.9987,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -48945,7 +48945,7 @@
               "text_f1": 1
             },
             "sd/tdf105739.pptx": {
-              "layout": 0.9456,
+              "layout": 0.9988,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -58289,7 +58289,7 @@
               "text_f1": 0.8696
             },
             "rtfimport/default-values.rtf": {
-              "layout": 0.9109,
+              "layout": 0.967,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -83228,13 +83228,13 @@
               "text_f1": 1
             },
             "markdown-extensions": {
-              "layout": 0.9886,
+              "layout": 0.9876,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 1
+              "text_f1": 0.9778
             },
             "markdown-files": {
               "layout": 0.9834,
@@ -83255,13 +83255,13 @@
               "text_f1": 0.9965
             },
             "markdown-nested-lists": {
-              "layout": 0.9916,
+              "layout": 0.9912,
               "link_recall": 1,
-              "missing_words": 0,
+              "missing_words": 1,
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 1
+              "text_f1": 0.9926
             },
             "markdown-plain": {
               "layout": 0.9857,
@@ -98034,9 +98034,9 @@
           }
         },
         "mutate-redact": {
-          "matched": 2652,
+          "matched": 2665,
           "mismatched": 0,
-          "skipped": 728,
+          "skipped": 715,
           "metrics": {
             "pages_wrong": 0,
             "promise_broken": 0,
@@ -98113,9 +98113,9 @@
             "fallback_litho_reading": 5,
             "fallback_outside_changed": 0,
             "fallback_poppler_no_oracle": 4,
-            "fallback_refused": 42,
+            "fallback_refused": 40,
             "fallback_resampled": 8,
-            "fallback_scenarios_run": 89,
+            "fallback_scenarios_run": 91,
             "fallback_strict_changed": 0,
             "image_spill": 23,
             "inside_leaked": 0,
@@ -98127,12 +98127,12 @@
             "outside_changed_poppler": 0,
             "poppler_no_oracle": 34,
             "poppler_unavailable": 0,
-            "rasterised_units": 138,
+            "rasterised_units": 142,
             "redaction_failed": 0,
             "redaction_incomplete": 2,
-            "redaction_refused": 125,
+            "redaction_refused": 124,
             "render_failed": 0,
-            "scenarios_run": 736
+            "scenarios_run": 737
           }
         },
         "remediation": {
@@ -98225,7 +98225,7 @@
           },
           "scores": {
             "background-gradient": {
-              "layout": 0.9866,
+              "layout": 0.9975,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -98504,7 +98504,7 @@
               "text_f1": 1
             },
             "fill-gradient": {
-              "layout": 0.9447,
+              "layout": 0.9458,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -99332,7 +99332,7 @@
               "text_f1": 1
             },
             "text-tabs": {
-              "layout": 0.9538,
+              "layout": 0.9824,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -109269,11 +109269,11 @@
             "v2FxTestFiles/asSources/wordprocessing/complex1_NOR.docx": {
               "layout": 0.5321,
               "link_recall": 1,
-              "missing_words": 5,
+              "missing_words": 4,
               "outline_recall": 1,
               "pages": 1,
               "strict": 0.25,
-              "text_f1": 0.939
+              "text_f1": 0.9387
             },
             "v2FxTestFiles/bugregression/680607.HelloO14.docx": {
               "layout": 0.9621,
@@ -109573,12 +109573,12 @@
               "text_f1": 1
             },
             "v2FxTestFiles/wordprocessing/O12_templates/HappyBirthdayCard_TP10169560.dotx": {
-              "layout": 0.8042,
+              "layout": 0.9392,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0,
+              "strict": 1,
               "text_f1": 1
             },
             "v2FxTestFiles/wordprocessing/O12_templates/Invoice1_TP10072676.dotx": {
@@ -109645,12 +109645,12 @@
               "text_f1": 0.9014
             },
             "v2FxTestFiles/wordprocessing/O12_templates/PartyInvitation_TP10173189.dotx": {
-              "layout": 0.9699,
+              "layout": 0.9995,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
               "pages": 1,
-              "strict": 0.5,
+              "strict": 1,
               "text_f1": 1
             },
             "v2FxTestFiles/wordprocessing/O12_templates/PositioningandMessagingFramework_TP10192906.dotx": {
@@ -109789,7 +109789,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/wordprocessing/SDT/Sdt/sdtContent.docx": {
-              "layout": 0.9915,
+              "layout": 0.9886,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -109885,7 +109885,7 @@
               "outline_recall": 1,
               "pages": 1,
               "strict": 1,
-              "text_f1": 0.9811
+              "text_f1": 1
             },
             "v2FxTestFiles/wordprocessing/bullet/bullet-picture.docx": {
               "layout": 0.7975,
@@ -110077,7 +110077,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/wordprocessing/cover_page/covwepage4.docx": {
-              "layout": 0.9798,
+              "layout": 0.9804,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -110149,7 +110149,7 @@
               "text_f1": 1
             },
             "v2FxTestFiles/wordprocessing/footer_header/footer_header-odd.docx": {
-              "layout": 0.9402,
+              "layout": 0.9767,
               "link_recall": 1,
               "missing_words": 0,
               "outline_recall": 1,
@@ -110605,7 +110605,7 @@
             "v2FxTestFiles/wordprocessing/Normalize/sym_sym.docx": "unscored (dead end, invisible): Word's PDF reads Webdings symbols (w:sym) as their Private Use codes and litho's draws the same glyphs with other text; the pages draw alike",
             "v2FxTestFiles/wordprocessing/Normalize/text_sym.docx": "unscored (dead end, invisible): Word's PDF reads Webdings symbols as their Private Use codes and litho's draws the same glyphs with other text; the pages draw alike",
             "v2FxTestFiles/wordprocessing/O12_templates/2007_calendar2_TP10072666.dotx": "unscored: the reference draws Candara, Candara-Bold, which no fixture font draws as it does",
-            "v2FxTestFiles/wordprocessing/O12_templates/CD_DVDFaceLabel_TP10169558.dotx": "unscored: the reference draws Corbel, Corbel-Italic, Tahoma-Bold, which no fixture font draws as it does; pages 1 against 1, text F1 1.000, link recall 1.000, layout 0.698, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/wordprocessing/O12_templates/CD_DVDFaceLabel_TP10169558.dotx": "unscored: the reference draws Corbel, Corbel-Italic, Tahoma-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/ChronologicalResume2_TP10173182.dotx": "unscored: the reference draws FranklinGothic-Book, FranklinGothic-BookItalic, FranklinGothic-Medium, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/ChronologicalResume_TP10168650.dotx": "unscored: the reference draws Corbel, Corbel-Bold, Corbel-Italic, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/O12_templates/CoverLetter_SalaryRequirements_TP10168652.dotx": "unscored: the reference draws Corbel, Corbel-Bold, Corbel-Italic, which no fixture font draws as it does",
@@ -110626,11 +110626,11 @@
             "v2FxTestFiles/wordprocessing/O12_templates/UrbanFax_TP10192755.dotx": "unscored: the reference draws GillSansMT, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/columns/columns1.docx": "unscored: the reference draws SimSun, which no fixture font draws as it does; pages 20 against 19, text F1 0.890, link recall 1.000, layout 0.598, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/wordprocessing/columns/columns2.docx": "unscored: the reference draws SimSun, which no fixture font draws as it does",
-            "v2FxTestFiles/wordprocessing/complex0.docx": "unscored: the reference draws Algerian, Bauhaus93, ForteMT, Marlett, Tahoma-Bold, which no fixture font draws as it does; pages 10 against 9, text F1 0.813, link recall 1.000, layout 0.376, strict 0.000, outline recall 1.000",
+            "v2FxTestFiles/wordprocessing/complex0.docx": "unscored: the reference draws Algerian, Bauhaus93, ForteMT, Marlett, Tahoma-Bold, which no fixture font draws as it does; pages 10 against 9, text F1 0.813, link recall 1.000, layout 0.375, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/wordprocessing/complexDocx/complex0.docx": "unscored: the reference draws Algerian, Bauhaus93, ForteMT, Marlett, Tahoma-Bold, which no fixture font draws as it does; pages 9 against 9, text F1 0.911, link recall 1.000, layout 0.428, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/wordprocessing/equation/equation-1.docx": "unscored: the reference draws ArialUnicodeMS, MT-Extra, SimHei, which no fixture font draws as it does; pages 6 against 6, text F1 0.751, link recall 1.000, layout 0.568, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/wordprocessing/equation/equation.docx": "unscored: the reference draws CambriaMath, which no fixture font draws as it does; pages 1 against 1, text F1 0.811, link recall 1.000, layout 0.042, strict 0.000, outline recall 1.000",
-            "v2FxTestFiles/wordprocessing/footer_header/Business_Plan_for_a_Startup_Business_July.docx": "unscored: the reference draws Garamond-Bold, PalatinoLinotype-Bold, PalatinoLinotype-Italic, PalatinoLinotype-Roman, which no fixture font draws as it does; pages 30 against 31, text F1 0.503, link recall 0.500, layout 0.354, strict 0.032, outline recall 0.410",
+            "v2FxTestFiles/wordprocessing/footer_header/Business_Plan_for_a_Startup_Business_July.docx": "unscored: the reference draws Garamond-Bold, PalatinoLinotype-Bold, PalatinoLinotype-Italic, PalatinoLinotype-Roman, which no fixture font draws as it does; pages 30 against 31, text F1 0.503, link recall 0.500, layout 0.358, strict 0.032, outline recall 0.410",
             "v2FxTestFiles/wordprocessing/hyperlink/Hyperlink_-_internal.docx": "unscored: the reference draws Tahoma-Bold, which no fixture font draws as it does",
             "v2FxTestFiles/wordprocessing/page_layout/page_layout_big_file/A4.docx": "unscored: the reference draws ArialUnicodeMS, Calibri, LiSu, STKaiti, STSong, STXihei, SimHei, SimSun, which no fixture font draws as it does; pages 6 against 7, text F1 0.846, link recall 1.000, layout 0.637, strict 0.000, outline recall 1.000",
             "v2FxTestFiles/wordprocessing/page_layout/page_layout_big_file/Indent_Spacing.docx": "unscored: the reference draws SimSun, which no fixture font draws as it does",
@@ -134886,7 +134886,7 @@
             "poppler_unavailable": 0,
             "renderer_disagrees": 0,
             "report_disagrees": 0,
-            "ua_pass_stated": 5,
+            "ua_pass_stated": 4,
             "verapdf_disagrees": 0,
             "verapdf_unavailable": 0,
             "version_strict_failed": 0
@@ -148301,8 +148301,8 @@
     "resvg": {
       "features": {
         "svgdraw": {
-          "matched": 490,
-          "mismatched": 24,
+          "matched": 489,
+          "mismatched": 25,
           "skipped": 0,
           "metrics": {
             "convert_error": 0
@@ -148779,7 +148779,7 @@
             "structure/symbol/with-percent-size-on-use.svg": "pass",
             "structure/symbol/with-size-on-symbol-and-use.svg": "pass",
             "structure/symbol/with-transform-on-use-no-size.svg": "pass",
-            "structure/symbol/with-transform.svg": "pass",
+            "structure/symbol/with-transform.svg": "fail",
             "structure/symbol/with-viewBox.svg": "pass",
             "structure/systemLanguage/en-GB.svg": "pass",
             "structure/systemLanguage/en.svg": "pass",
@@ -149208,8 +149208,8 @@
     "wpt": {
       "features": {
         "reftest": {
-          "matched": 6011,
-          "mismatched": 571,
+          "matched": 6012,
+          "mismatched": 570,
           "skipped": 0,
           "metrics": {
             "convert_error": 0
@@ -151081,7 +151081,7 @@
             "css/css-backgrounds/background-clip/clip-text-background-table-cell.html": "fail",
             "css/css-backgrounds/background-clip/clip-text-composited-descendant-with-bg-color.html": "pass",
             "css/css-backgrounds/background-clip/clip-text-constrain-geometry.html": "fail",
-            "css/css-backgrounds/background-clip/clip-text-descendants.html": "fail",
+            "css/css-backgrounds/background-clip/clip-text-descendants.html": "pass",
             "css/css-backgrounds/background-clip/clip-text-ellipsis.html": "pass",
             "css/css-backgrounds/background-clip/clip-text-fragmentation.html": "fail",
             "css/css-backgrounds/background-clip/clip-text-inline-block-child.html": "pass",
