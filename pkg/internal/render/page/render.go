@@ -250,7 +250,8 @@ type Options struct {
 	// Spent, when not nil, counts the work of the render with that of the
 	// renders given it before, which together may take what one does
 	// ([maxRenderOperators]): a caller that draws a page many times over to
-	// answer one question then costs no more than drawing it. Not safe for
+	// answer one question then costs no more than drawing it. Each render also
+	// counts its raster and the bytes of the page's content. Not safe for
 	// renders at the same time.
 	Spent *int64
 	// SolidPlaceholders fills the whole box of each glyph drawn as a
@@ -488,7 +489,7 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	if w := opts.Within; w != nil && (w.Width != g.Width || w.Height != g.Height || len(w.A) != g.Width*g.Height) { // fits int: reached only when sides equal Within's, a NewMask under MaxRenderPixels
 		return nil, report, fmt.Errorf("%w: a %dx%d Within on a %dx%d page", ErrInvalidOptions, w.Width, w.Height, g.Width, g.Height)
 	}
-	ops, err := content.ParsePageContent(ctx, doc, pg.Dict, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())
+	ops, read, err := content.ParsePageContentSize(ctx, doc, pg.Dict, content.SplitGluedOperators(), content.InlineImageData(), content.ViewerFilterChains())
 	if err != nil {
 		if fatal(err) || limits.Field(err) != "" {
 			return nil, report, fmt.Errorf("parsing page content: %w", err)
@@ -505,6 +506,10 @@ func RenderGroup(ctx context.Context, doc *document.Document, pg *document.Page,
 	if opts.Spent != nil {
 		spent.spent = *opts.Spent
 		defer func() { *opts.Spent = spent.spent }()
+		// Once a render, these are within its limits; not when any number
+		// of renders each take them again.
+		spent.pixels(read, costFill)
+		spent.pixels(pixelsOf(image.Rect(0, 0, g.Width, g.Height)), costPaint)
 	}
 	r := &renderer{
 		ctx:         ctx,

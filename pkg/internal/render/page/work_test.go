@@ -242,9 +242,27 @@ func TestRendersOfOneCountShareTheirWork(t *testing.T) {
 	}.bytes(), models.Limits{})
 	var spent int64
 	for n := range 4 {
-		_, _, err := Render(context.Background(), doc, pg, Options{DPI: 72, operators: 3500, Spent: &spent})
+		_, _, err := Render(context.Background(), doc, pg, Options{DPI: 72, operators: 5500, Spent: &spent})
 		if past := n == 3; past != errors.Is(err, ErrTooMuchWork) {
-			t.Errorf("render %d of 1000 glyphs within 3500 operators in all: %v", n+1, err)
+			t.Errorf("render %d of 1000 glyphs within 5500 operators in all: %v", n+1, err)
+		}
+	}
+}
+
+// TestRendersOfOneCountCountTheirPage checks that each render counted with others
+// counts the pixels of its raster and the bytes of the page's content, when no
+// operator does.
+func TestRendersOfOneCountCountTheirPage(t *testing.T) {
+	t.Parallel()
+	const read = 50_000
+	doc, pg := open(t, fixture{page: "/MediaBox [0 0 200 200]", content: strings.Repeat(" ", read)}.bytes(), models.Limits{})
+	var spent int64
+	for n := range int64(3) {
+		if _, _, err := Render(context.Background(), doc, pg, Options{DPI: 72, Spent: &spent}); err != nil {
+			t.Fatal(err)
+		}
+		if want := (n + 1) * (200*200*costPaint + read*costFill); spent < want || spent > want+want/100 {
+			t.Errorf("%d renders counted %d, want about %d", n+1, spent, want)
 		}
 	}
 }
