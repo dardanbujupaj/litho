@@ -884,9 +884,19 @@ func (p *fparser) anyAggregate(args []fval) (fval, bool) {
 // CallsSubtotal reports whether the formula f calls SUBTOTAL, or AGGREGATE,
 // which leave each other out.
 func CallsSubtotal(f string) bool {
-	if len(f) < len("SUBTOTAL(") {
-		return false
+	for {
+		name, rest, ok := strings.Cut(f, "(")
+		if !ok {
+			return false
+		}
+		if endsFold(name, "SUBTOTAL") || endsFold(name, "AGGREGATE") {
+			return true
+		}
+		f = rest
 	}
-	f = strings.ToUpper(f)
-	return strings.Contains(f, "SUBTOTAL(") || strings.Contains(f, "AGGREGATE(")
+}
+
+// endsFold reports whether s ends with suffix, whatever the case of either.
+func endsFold(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
 }

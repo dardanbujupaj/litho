@@ -622,10 +622,21 @@ func TestFunctions_Subtotal(t *testing.T) {
 	if want := []string{"29", "27.5", "6", "5", "1.5", "1031.5"}; !slices.Equal(got, want) {
 		t.Errorf("subtotals = %v, want %v", got, want)
 	}
-	for f, want := range map[string]bool{"SUBTOTAL(9,A1)": true, "1+subtotal(9,A1)": true, "SUM(A1)": false, "": false} {
+}
+
+// TestCallsSubtotal finds a call of SUBTOTAL or AGGREGATE in any case and at
+// any depth, and takes no memory to look for it.
+func TestCallsSubtotal(t *testing.T) {
+	for f, want := range map[string]bool{
+		"SUBTOTAL(9,A1)": true, "1+subtotal(9,A1)": true, "IF(A1,Aggregate(9,5,B1),0)": true,
+		"SUM(A1)": false, "SUBTOTAL": false, "SUBTOTALS(1)": false, "\"é\"&LEN(A1)": false, "(": false, "": false,
+	} {
 		if CallsSubtotal(f) != want {
 			t.Errorf("CallsSubtotal(%q) = %v", f, !want)
 		}
+	}
+	if n := testing.AllocsPerRun(10, func() { CallsSubtotal("round(sum(a1:a200)*if(b7>0,b7,1),2)") }); n != 0 {
+		t.Errorf("%v allocations, want none", n)
 	}
 }
 
