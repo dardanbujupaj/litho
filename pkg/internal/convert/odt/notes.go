@@ -1,16 +1,13 @@
 package odt
 
 import (
-	"fmt"
-	"iter"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/odf"
-	"github.com/gotenberg/litho/pkg/internal/typeset"
-	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // noteState is the notes of the document: the numbers given and the
@@ -18,8 +15,8 @@ import (
 type noteState struct {
 	counts map[string]int
 	// perPage are the footnotes numbered on each page, in document order
-	// ([builder.renumberNotes]).
-	perPage []*pageNote
+	// ([office.PageNotes.Renumber]).
+	perPage office.PageNotes
 	// inChapter counts the footnotes since the last heading of outline
 	// level 1, a chapter's start (ODF 1.3, Part 3, 19.796
 	// text:start-numbering-at chapter).
@@ -101,17 +98,10 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 		// The number the document saved stands, unless the count restarts
 		// on each page, which this layout's pages decide, or at each
 		// chapter, which Writer counts again from the chapter's start
-		// whatever the document saved ([builder.renumberNotes]).
+		// whatever the document saved ([office.PageNotes.Renumber]).
 		label = strings.TrimSpace(cit.TextContent())
 	}
-	var pn *pageNote
-	if label == "" && restart == "page" {
-		start, _ := intconv.Atoi(cfg.A(odf.NSText, "start-value"))
-		pn = &pageNote{prefix: cfg.A(odf.NSStyle, "num-prefix"), suffix: cfg.A(odf.NSStyle, "num-suffix"), format: cfg.A(odf.NSStyle, "num-format"), start: max(-intconv.MaxCountStart, min(start, intconv.MaxCountStart))}
-		if pn.format == "" {
-			pn.format = "1"
-		}
-	}
+	var pn *office.PageNote
 	if label == "" {
 		// An absent or unreadable text:start-value counts from 0, Atoi's
 		// result on an error.
@@ -126,7 +116,15 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 				format = "i"
 			}
 		}
-		label = cfg.A(odf.NSStyle, "num-prefix") + formatNumber(count+start, format) + cfg.A(odf.NSStyle, "num-suffix")
+		number := func(n int) string {
+			return cfg.A(odf.NSStyle, "num-prefix") + formatNumber(n+start, format) + cfg.A(odf.NSStyle, "num-suffix")
+		}
+		label = number(count)
+		if restart == "page" {
+			// Numbered on each page (ODF 1.3, Part 3, 19.796
+			// text:start-numbering-at).
+			pn = &office.PageNote{Label: number}
+		}
 	}
 	at := t
 	at.under, at.through, at.over = decoLine{}, decoLine{}, decoLine{}
@@ -178,7 +176,7 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	b.cellStyle, b.inCell, b.backdrop = cell, inCell, backdrop
 	b.scriptRuns = runs
 	if pn != nil {
-		pn.texts = append(textNodes(call), textNodes(prefix)...)
+		pn.Texts = append(textNodes(call), textNodes(prefix)...)
 		b.notes.perPage = append(b.notes.perPage, pn)
 	}
 	// The call links to its note's number and the number back to the
@@ -186,7 +184,7 @@ func (b *builder) note(c *odf.Element, t textState, out *[]*layout.Node, ws *wsS
 	callID, noteID := b.newID(noteCallKind), b.newID("note")
 	call.ID, call.Href = callID, "#"+noteID
 	if pn != nil {
-		pn.call = callID
+		pn.Call = callID
 	}
 	prefix.ID, prefix.Href = noteID, "#"+callID
 	// Each link is a Link element, as ISO 14289-1, 7.18.1 asks of every
@@ -369,82 +367,6 @@ func (b *builder) pageRule() *layout.FootnoteRule {
 		return g.box.FootnoteRule
 	}
 	return footnoteRule(odf.Props{})
-}
-
-// pageNote is a footnote numbered on each page (ODF 1.3, Part 3, 19.796
-// text:start-numbering-at page): its call's ID, the text nodes that draw
-// its number, and the configuration's prefix, suffix, format and start.
-type pageNote struct {
-	call, prefix, suffix, format string
-	texts                        []*layout.Node
-	start                        int
-}
-
-// maxNotePasses caps the layouts that renumber the footnotes numbered on
-// each page. Anti-DoS guard, not spec-mandated: a number set once its
-// page is known moves a call to another page rarely; a second layout
-// settles it.
-const maxNotePasses = 2
-
-// renumberNotes numbers the footnotes numbered on each page from where
-// their calls landed, anchors the layout's: the notes whose calls share a
-// page count from the start value on that page, in document order. It
-// reports whether a number changed, which calls for another layout.
-//
-// # Corpus evidence
-//
-//   - probe, odt: Writer numbers the footnotes of three pages under
-//     text:start-numbering-at page 1 and 2, 1 and 2, then 1, and under
-//     chapter 1, 2 and 3 then 1 and 2 after a heading of outline level 1,
-//     whatever their saved citations say.
-func (b *builder) renumberNotes(anchors map[string]typeset.Dest) bool {
-	changed := false
-	for t, label := range b.pageNoteLabels(anchors) {
-		if t.Text != label {
-			t.Text, changed = label, true
-		}
-	}
-	return changed
-}
-
-// warnNoteNumbers reports the footnotes numbered on each page that the
-// layout, whose anchors are given, left with another number than their
-// page's: the number itself moves the call to another page.
-func (b *builder) warnNoteNumbers(anchors map[string]typeset.Dest) {
-	for t, label := range b.pageNoteLabels(anchors) {
-		if t.Text != label {
-			b.warn("note-numbers", warn.LimitReached, warn.Approximated, fmt.Sprintf("the footnote numbers of a page still moved after %d layouts and keep the last ones", maxNotePasses+1))
-			return
-		}
-	}
-}
-
-// pageNoteLabels yields the text nodes that draw the numbers of the
-// footnotes numbered on each page, each with the number the page of its
-// call in anchors gives it.
-func (b *builder) pageNoteLabels(anchors map[string]typeset.Dest) iter.Seq2[*layout.Node, string] {
-	return func(yield func(*layout.Node, string) bool) {
-		if b.notes == nil {
-			return
-		}
-		page, k := -1, 0
-		for _, pn := range b.notes.perPage {
-			dest, ok := anchors[pn.call]
-			if !ok {
-				continue
-			}
-			if dest.Page != page {
-				page, k = dest.Page, 0
-			}
-			k++
-			label := pn.prefix + formatNumber(k+pn.start, pn.format) + pn.suffix
-			for _, t := range pn.texts {
-				if !yield(t, label) {
-					return
-				}
-			}
-		}
-	}
 }
 
 // textNodes returns the text nodes of the tree n.

@@ -14,6 +14,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/svg"
 	"github.com/gotenberg/litho/pkg/internal/text"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 	"github.com/gotenberg/litho/pkg/models"
 )
 
@@ -199,7 +200,7 @@ func (d *document) convert() (*typeset.Document, error) {
 	if d.err != nil {
 		return nil, d.err
 	}
-	for pass := 0; len(d.pageNotes) > 0 && pass < maxNotePasses && d.renumberNotes(res.Anchors); pass++ {
+	for pass := 0; pass < office.MaxNotePasses && d.pageNotes.Renumber(res.Anchors); pass++ {
 		// A footnote numbered on each page takes its page's number: the
 		// document is laid out again with it.
 		res.Release()
@@ -271,6 +272,9 @@ func (d *document) convert() (*typeset.Document, error) {
 	}
 	if checkSharedStyles && !d.shared.Intact() {
 		return nil, errSharedStyleWritten
+	}
+	if !d.pageNotes.Settled(res.Anchors) {
+		d.warn(warn.LimitReached, warn.Approximated, office.NoteNumbersMessage)
 	}
 	return d.assemble(res)
 }

@@ -244,8 +244,8 @@ type document struct {
 	noteSect                     *ooxml.Element
 	noteSects, footSect, endSect int
 	// pageNotes are the footnotes numbered on each page, in document
-	// order ([document.renumberNotes]).
-	pageNotes []*pageNote
+	// order ([office.PageNotes.Renumber]).
+	pageNotes office.PageNotes
 	// noteSizes holds the elements of each note's body built.
 	noteSizes     map[*ooxml.Element]int64
 	endnoteBodies []*layout.Node

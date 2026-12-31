@@ -3,12 +3,12 @@ package docx
 import (
 	"slices"
 
+	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/intconv"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/ooxml"
-	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -27,7 +27,7 @@ import (
 //     upperRoman I and II, the next of a section of decimal from 4 as 6,
 //     its count going on, and those of a section restarting each section
 //     in lowerLetter a and b.
-func (d *document) noteMark(foot bool) (string, *pageNote) {
+func (d *document) noteMark(foot bool) (string, *office.PageNote) {
 	name, format := "endnotePr", "lowerRoman"
 	doc := d.settings.endnotePr
 	if foot {
@@ -56,59 +56,11 @@ func (d *document) noteMark(foot bool) (string, *pageNote) {
 	}
 	*sect = d.noteSects
 	*count++
-	var pn *pageNote
+	number := func(n int) string { return formatNumber(n+start-1, format) }
 	if foot && prop("numRestart") == "eachPage" {
-		pn = &pageNote{format: format, start: start}
+		return number(*count), &office.PageNote{Label: number}
 	}
-	return formatNumber(*count+start-1, format), pn
-}
-
-// pageNote is a footnote numbered on each page (17.11.19 numRestart
-// eachPage): its call's ID, the text nodes that draw its number, its
-// number format and start.
-type pageNote struct {
-	call   string
-	texts  []*layout.Node
-	format string
-	start  int
-}
-
-// maxNotePasses caps the layouts that renumber the footnotes numbered on
-// each page. Anti-DoS guard, not spec-mandated: a number set once its
-// page is known changes a line's width by a digit, which moves a call to
-// another page rarely; a second layout settles it.
-const maxNotePasses = 2
-
-// renumberNotes numbers the footnotes numbered on each page from where
-// their calls landed, anchors the layout's: the notes whose calls share a
-// page count from their start on that page, in document order. It reports
-// whether a number changed, which calls for another layout.
-//
-// # Corpus evidence
-//
-//   - litho/docx footnotes-formats-sections: Word numbers the three notes
-//     of a page of a section restarting on each page in chicago *, † and
-//     ‡, the count of the notes before them set aside.
-func (d *document) renumberNotes(anchors map[string]typeset.Dest) bool {
-	changed := false
-	page, k := -1, 0
-	for _, pn := range d.pageNotes {
-		dest, ok := anchors[pn.call]
-		if !ok {
-			continue
-		}
-		if dest.Page != page {
-			page, k = dest.Page, 0
-		}
-		k++
-		mark := formatNumber(k+pn.start-1, pn.format)
-		for _, t := range pn.texts {
-			if t.Text != mark {
-				t.Text, changed = mark, true
-			}
-		}
-	}
-	return changed
+	return number(*count), nil
 }
 
 // noteCall builds a footnote or endnote reference (17.11.14, 17.11.7): the
@@ -146,7 +98,7 @@ func (d *document) noteCall(s *story, c *ooxml.Element, st *css.Style, sink *inl
 		d.holdNodes(size * limits.XMLElementCost)
 	}
 	mark := ""
-	var pn *pageNote
+	var pn *office.PageNote
 	if custom := hasAttr(c, "customMarkFollows") && ooxml.OnOff(attrOr(c, "customMarkFollows"), true); !custom {
 		mark, pn = d.noteMark(foot)
 	}
@@ -171,7 +123,7 @@ func (d *document) noteCall(s *story, c *ooxml.Element, st *css.Style, sink *inl
 		call.Children = []*layout.Node{{Kind: layout.Text, Style: st, Text: mark}}
 	}
 	if pn != nil {
-		pn.call, pn.texts = callID, slices.Concat(ns.noteTexts, call.Children)
+		pn.Call, pn.Texts = callID, slices.Concat(ns.noteTexts, call.Children)
 		d.pageNotes = append(d.pageNotes, pn)
 	}
 	if foot {

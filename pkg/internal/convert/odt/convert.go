@@ -212,7 +212,7 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 			return nil, b.err
 		}
 	}
-	for pass := 0; pass < maxNotePasses && b.renumberNotes(res.Anchors); pass++ {
+	for pass := 0; b.notes != nil && pass < office.MaxNotePasses && b.notes.perPage.Renumber(res.Anchors); pass++ {
 		// A footnote numbered on each page takes its page's number: the
 		// document is laid out again with it.
 		res.Release()
@@ -274,7 +274,9 @@ func Convert(ctx context.Context, src io.Reader, fonts *text.Fonts, opts office.
 	if checkSharedStyles && !b.shared.Intact() {
 		return nil, errSharedStyleWritten
 	}
-	b.warnNoteNumbers(res.Anchors)
+	if b.notes != nil && !b.notes.perPage.Settled(res.Anchors) {
+		b.warn("note-numbers", warn.LimitReached, warn.Approximated, office.NoteNumbersMessage)
+	}
 	doc, err := b.assemble(res, opts, root.Lang)
 	if err != nil {
 		return nil, err

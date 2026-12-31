@@ -49,7 +49,7 @@ type story struct {
 	noteRef          bool
 	// noteTexts collects the text nodes of the note's number its
 	// footnoteRef runs draw, which a footnote numbered per page rewrites
-	// ([document.renumberNotes]).
+	// ([office.PageNotes.Renumber]).
 	noteTexts []*layout.Node
 }
 
