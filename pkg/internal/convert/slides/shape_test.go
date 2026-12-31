@@ -271,8 +271,7 @@ func TestShape_Arrowheads(t *testing.T) {
 
 // TestShape_PaintedLine checks that a gradient line paints its stroke's
 // outline with the gradient over the outline's bounds, filled by the
-// nonzero rule, and that a gradient line with an arrowhead is stroked in
-// its colour.
+// nonzero rule, and its arrowhead with the same gradient.
 func TestShape_PaintedLine(t *testing.T) {
 	b := &builder{warned: map[string]bool{}}
 	g := &Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{0, red}, {1, css.Color{B: 1, A: 1}}}}}
@@ -287,9 +286,18 @@ func TestShape_PaintedLine(t *testing.T) {
 	if sh := p.Fill.Shading; !near(sh.From.X, 10, 1e-9) || !near(sh.To.X, 110, 1e-9) {
 		t.Errorf("shading from %v to %v, want across the outline's bounds", sh.From, sh.To)
 	}
-	arrowed := b.stroke(&Line{Width: 4, Color: red, Paint: g, Tail: Arrow{Kind: ArrowTriangle}}, typeset.LineOps(0, 0, 100, 0))
-	if p, ok := arrowed[0].(*typeset.Path); !ok || p.Stroke == nil {
-		t.Errorf("arrowed gradient line %+v, want a solid stroke", arrowed[0])
+	arrowed := b.stroke(&Line{Width: 4, Color: red, Paint: g, Tail: Arrow{Kind: ArrowTriangle}}, typeset.LineOps(0, 0, 100, 50))
+	if len(arrowed) != 2 {
+		t.Fatalf("arrowed gradient line %+v, want the line and its arrowhead", arrowed)
+	}
+	for _, f := range arrowed {
+		p, ok := f.(*typeset.Path)
+		if !ok || p.Stroke != nil || p.Fill == nil || p.Fill.Shading == nil {
+			t.Fatalf("path %+v, want an outline filled with a shading", f)
+		}
+		if sh := p.Fill.Shading; !near(sh.From.X, 0, 1e-9) || !near(sh.To.X, 100, 1e-9) {
+			t.Errorf("shading from %v to %v, want across the line", sh.From, sh.To)
+		}
 	}
 }
 

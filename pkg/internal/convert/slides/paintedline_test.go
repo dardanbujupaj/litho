@@ -8,25 +8,32 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
-// TestStroke_PaintedLineInOneColorIsWarned checks that a gradient line whose
-// arrowhead or bands leave it one color says so, and that a plain one does not.
-func TestStroke_PaintedLineInOneColorIsWarned(t *testing.T) {
+// TestStroke_PaintedLineOfSeveralParts checks that a gradient paints a line's
+// arrowhead and each of its bands, without a warning.
+func TestStroke_PaintedLineOfSeveralParts(t *testing.T) {
 	t.Parallel()
 	red := css.Color{R: 1, A: 1}
-	paint := &Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{Color: red}, {Position: 1, Color: css.Color{B: 1, A: 1}}}}}
+	gradient := &Fill{Kind: FillGradient, Gradient: &Gradient{Stops: []Stop{{Color: red}, {Position: 1, Color: css.Color{B: 1, A: 1}}}}}
 	for name, tc := range map[string]struct {
-		line Line
-		want int
+		line  Line
+		ops   []typeset.PathOp
+		parts int
 	}{
-		"plain":     {Line{}, 0},
-		"arrowhead": {Line{Tail: Arrow{Kind: ArrowTriangle}}, 1},
-		"bands":     {Line{Compound: shape.CompoundDouble}, 1},
+		"plain":     {Line{}, typeset.RectOps(typeset.Rect{Width: 100, Height: 50}), 1},
+		"arrowhead": {Line{Tail: Arrow{Kind: ArrowTriangle}}, typeset.LineOps(0, 0, 100, 50), 2},
+		"bands":     {Line{Compound: shape.CompoundDouble}, typeset.RectOps(typeset.Rect{Width: 100, Height: 50}), 2},
 	} {
 		b := &builder{warned: map[string]bool{}}
 		l := tc.line
-		l.Width, l.Color, l.Paint = 4, red, paint
-		if b.stroke(&l, typeset.RectOps(typeset.Rect{Width: 100, Height: 50})); len(b.warnings) != tc.want {
-			t.Errorf("%s: warnings %+v, want %d", name, b.warnings, tc.want)
+		l.Width, l.Color, l.Paint = 4, red, gradient
+		out := b.stroke(&l, tc.ops)
+		if len(out) != tc.parts || len(b.warnings) != 0 {
+			t.Errorf("%s: %d fragments, warnings %+v; want %d and none", name, len(out), b.warnings, tc.parts)
+		}
+		for _, f := range out {
+			if p, ok := f.(*typeset.Path); !ok || p.Fill == nil || p.Fill.Shading == nil {
+				t.Errorf("%s: %+v is not filled with the gradient", name, f)
+			}
 		}
 	}
 }

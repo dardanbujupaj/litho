@@ -400,29 +400,55 @@ var arrowDock = map[ArrowKind]float64{ // a read-only table of LibreOffice's mar
 // not show at print sizes.
 const strokeTolerance = 1e-4
 
-// GradientStroke returns the fragments that stroke the outline ops with
-// the width, dash, cap and join of l, painted with p over box: the
-// stroke's own outline filled with p, as a gradient line (ECMA-376 Part
-// 1, 20.1.2.2.24 ln with a gradFill) paints. Arrowheads are left out. nil
-// when the stroke paints nothing or its outline cannot be built. An outline mem
-// cannot hold refuses it ([stroke.Outline]).
+// GradientStroke returns the fragments that stroke the outline ops with l,
+// painted with p over box: the outlines of the line, its bands and its
+// arrowheads ([StrokeOutlines]) filled with p, as a gradient line (ECMA-376
+// Part 1, 20.1.2.2.24 ln with a gradFill) paints. nil when the stroke paints
+// nothing or its outline cannot be built. An outline mem cannot hold refuses
+// it ([stroke.Outline]).
 func GradientStroke(mem *limits.Budget, ops []typeset.PathOp, l Line, p Paint, box typeset.Rect) []typeset.Fragment {
-	res := StrokeOutline(mem, ops, l)
-	if len(res) == 0 {
-		return nil
-	}
-	if p.Kind != PaintGradient {
-		return []typeset.Fragment{&typeset.Path{Ops: res, Fill: &typeset.Fill{Color: p.Color, Rule: typeset.NonZero}}}
-	}
-	stops := normalStops(p.Stops)
-	sh := gradientShading(box, stops, p)
-	if sh == nil {
+	fill := typeset.Fill{Color: p.Color}
+	if p.Kind == PaintGradient {
+		stops := normalStops(p.Stops)
 		if len(stops) == 0 {
 			return nil
 		}
-		return []typeset.Fragment{&typeset.Path{Ops: res, Fill: &typeset.Fill{Color: stops[0].Color, Rule: typeset.NonZero}}}
+		fill.Color, fill.Shading = stops[0].Color, gradientShading(box, stops, p)
+		if fill.Shading != nil {
+			fill.Color = typeset.Color{}
+		}
 	}
-	return []typeset.Fragment{&typeset.Path{Ops: res, Fill: &typeset.Fill{Rule: typeset.NonZero, Shading: sh}}}
+	var out []typeset.Fragment
+	for _, o := range StrokeOutlines(mem, ops, l) {
+		f := fill
+		f.Rule = o.Fill.Rule
+		o.Fill = &f
+		out = append(out, o)
+	}
+	return out
+}
+
+// StrokeOutlines returns what [Stroke] draws of the outline ops as filled
+// paths: the outline of the line, or of its bands, and its arrowheads, each to
+// fill by its rule; nil when they paint nothing or cannot be built. An outline
+// mem cannot hold refuses it ([stroke.Outline]).
+func StrokeOutlines(mem *limits.Budget, ops []typeset.PathOp, l Line) []*typeset.Path {
+	var out []*typeset.Path
+	for _, f := range Stroke(ops, l) {
+		p, ok := f.(*typeset.Path)
+		if !ok {
+			continue
+		}
+		if s := p.Stroke; s != nil {
+			// The outline is empty for a line its arrowheads leave no length.
+			o := StrokeOutline(mem, p.Ops, Line{Width: s.Width, Cap: s.Cap, Join: s.Join, Dash: s.Dash})
+			p = &typeset.Path{Ops: o, Fill: &typeset.Fill{Rule: typeset.NonZero}}
+		}
+		if len(p.Ops) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // StrokeOutline returns the outline of ops stroked with the width, dash,

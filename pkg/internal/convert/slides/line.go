@@ -64,15 +64,13 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 			sl.Dash = l.Dash
 		}
 	}
-	if l.Paint != nil && !l.Hairline {
-		if sl.Compound != shape.CompoundSingle || sl.Head.Kind != shape.ArrowNone || sl.Tail.Kind != shape.ArrowNone {
-			b.warn(warn.ContentUnsupported, warn.Approximated, "a gradient or pattern line with arrowheads or parallel bands is drawn in its first colour")
-		} else if out := b.paintedStroke(l.Paint, ops, sl); out != nil {
-			return out
-		}
-	}
 	if shape.BandsMerged(ops, sl) {
 		b.warn(warn.LimitReached, warn.Approximated, "a compound line along an outline of too many points is drawn as one line of its whole width")
+	}
+	if l.Paint != nil && !l.Hairline {
+		if out := b.paintedStroke(l.Paint, ops, sl); out != nil {
+			return out
+		}
 	}
 	out := shape.Stroke(ops, sl)
 	if l.Hairline {
@@ -87,12 +85,11 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 }
 
 // paintedStroke returns the stroke sl of ops painted with the gradient or
-// pattern f: the stroke's outline filled with f over the bounds of ops, as
-// PowerPoint paints a gradient or a pattern line (ECMA-376 Part 1,
-// 20.1.2.2.24 ln with a gradFill or a pattFill); nil when the outline
-// cannot be built. A line with arrowheads or compound bands is stroked in
-// the fill's first color instead. A gradient spans the bounds of ops, a
-// pattern the stroke's.
+// pattern f: the outlines of its line, bands and arrowheads filled with f over
+// the bounds of ops, as PowerPoint paints a gradient or a pattern line
+// (ECMA-376 Part 1, 20.1.2.2.24 ln with a gradFill or a pattFill); nil when an
+// outline cannot be built. A gradient spans the bounds of ops, a pattern the
+// stroke's.
 //
 // # Corpus evidence
 //
@@ -101,10 +98,52 @@ func (b *builder) stroke(l *Line, ops []typeset.PathOp) []typeset.Fragment {
 //     purple at the top and bottom; its 12-point ltUpDiag line, black on
 //     yellow, prints the preset's diagonal hatch along the rectangle.
 func (b *builder) paintedStroke(f *Fill, ops []typeset.PathOp, sl shape.Line) []typeset.Fragment {
-	outline := shape.StrokeOutline(b.mem, ops, sl)
-	if len(outline) == 0 {
+	outlines := shape.StrokeOutlines(b.mem, ops, sl)
+	if len(outlines) == 0 {
 		return nil
 	}
+	box := bounds(ops)
+	if f.Kind == FillPattern {
+		// A pattern covers the whole stroke, half its width past the
+		// outline.
+		h := float64(sl.Width / 2)
+		box = typeset.Rect{X: box.X - h, Y: box.Y - h, Width: box.Width + sl.Width, Height: box.Height + sl.Width}
+		if len(outlines) > 1 {
+			// Arrowheads reach past it.
+			var all []typeset.PathOp
+			for _, o := range outlines {
+				all = append(all, o.Ops...)
+			}
+			box = bounds(all)
+		}
+	}
+	if !finite(box) {
+		return nil
+	}
+	var out []typeset.Fragment
+	for _, o := range outlines {
+		for _, fr := range b.fill(f, box, o.Ops, shape.FillNorm) {
+			// An outline that overlaps itself, as a stroke's does at its joins,
+			// fills by its own rule, not that of a shape.
+			switch v := fr.(type) {
+			case *typeset.Path:
+				if v.Fill != nil {
+					v.Fill.Rule = o.Fill.Rule
+				}
+			case *typeset.Group:
+				if v.Clip != nil && v.Clip.Fill != nil {
+					v.Clip.Fill.Rule = o.Fill.Rule
+				}
+			}
+			out = append(out, fr)
+		}
+	}
+	return out
+}
+
+// bounds returns the box of the points of ops, curves' control points among
+// them.
+func bounds(ops []typeset.PathOp) typeset.Rect {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, op := range ops {
 		if op.Kind == typeset.ClosePath {
@@ -114,32 +153,7 @@ func (b *builder) paintedStroke(f *Fill, ops []typeset.PathOp, sl shape.Line) []
 			x0, y0, x1, y1 = min(x0, q.X), min(y0, q.Y), max(x1, q.X), max(y1, q.Y)
 		}
 	}
-	box := typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
-	if f.Kind == FillPattern {
-		// A pattern covers the whole stroke, half its width past the
-		// outline.
-		h := float64(sl.Width / 2)
-		box = typeset.Rect{X: box.X - h, Y: box.Y - h, Width: box.Width + sl.Width, Height: box.Height + sl.Width}
-	}
-	if !finite(box) {
-		return nil
-	}
-	out := b.fill(f, box, outline, shape.FillNorm)
-	// The outline of a stroke overlaps itself at its joins: it fills by
-	// the nonzero rule.
-	for _, fr := range out {
-		switch v := fr.(type) {
-		case *typeset.Path:
-			if v.Fill != nil {
-				v.Fill.Rule = typeset.NonZero
-			}
-		case *typeset.Group:
-			if v.Clip != nil && v.Clip.Fill != nil {
-				v.Clip.Fill.Rule = typeset.NonZero
-			}
-		}
-	}
-	return out
+	return typeset.Rect{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // hairlineWidth returns the width a hairline strokes at: a PDF zero-width
