@@ -131,9 +131,10 @@ func arrowFactor(s ArrowSize, open bool) float64 {
 // line width (2.5, 3.5, 5.5 for the open arrow), at least 0.7 mm, and as
 // long by the same factors; the triangle, stealth and open arrow have
 // their tip at the line's end, the diamond and the oval their centre, and
-// the line stops just short of the arrowhead's base, notch or centre. A closed subpath has no
-// arrowheads. A zero width strokes nothing. A compound line is its bands
-// ([CompoundBands]), with flat ends.
+// the line stops just short of the arrowhead's base, notch or centre. A
+// straight line its arrowheads cover whole is its arrowheads alone. A closed
+// subpath has no arrowheads. A zero width strokes nothing. A compound line is
+// its bands ([CompoundBands]), with flat ends.
 //
 // Stroke takes no context: it copies ops and reads them in passes linear in
 // their length, and makes at most two arrowheads.
@@ -145,18 +146,23 @@ func Stroke(ops []typeset.PathOp, l Line) []typeset.Fragment {
 	line := slices.Clone(ops)
 	var heads []typeset.Fragment
 	base := math.Max(l.Width, minArrowBase)
-	if l.Head.Kind != ArrowNone {
-		if tip, dir, ok := startTangent(line); ok {
-			frag, back := arrowhead(l.Head, l.Width, base, tip, dir, l.Color)
-			heads = append(heads, frag)
-			shortenStart(line, back)
-		}
+	// Both ends are read before either is shortened: an arrowhead longer than
+	// the line leaves the other end no direction.
+	start, startDir, startOpen := startTangent(line)
+	end, endDir, endOpen := endTangent(line)
+	if l.Head.Kind != ArrowNone && startOpen {
+		frag, back := arrowhead(l.Head, l.Width, base, start, startDir, l.Color)
+		heads = append(heads, frag)
+		shortenStart(line, back)
 	}
-	if l.Tail.Kind != ArrowNone {
-		if tip, dir, ok := endTangent(line); ok {
-			frag, back := arrowhead(l.Tail, l.Width, base, tip, dir, l.Color)
-			heads = append(heads, frag)
-			shortenEnd(line, back)
+	if l.Tail.Kind != ArrowNone && endOpen {
+		frag, back := arrowhead(l.Tail, l.Width, base, end, endDir, l.Color)
+		heads = append(heads, frag)
+		shortenEnd(line, back)
+	}
+	if len(heads) > 0 && len(line) == 2 && line[1].Kind == typeset.LineTo {
+		if _, _, ok := endTangent(line); !ok {
+			return heads
 		}
 	}
 	if l.Compound != CompoundSingle && (len(l.Dash) == 0 || l.DashBands) {
@@ -213,17 +219,11 @@ func endTangent(ops []typeset.PathOp) (typeset.Point, typeset.Point, bool) {
 		return typeset.Point{}, typeset.Point{}, false
 	}
 	var pts []typeset.Point
-	prev := ops[len(ops)-2]
-	switch prev.Kind {
-	case typeset.MoveTo, typeset.LineTo:
-		pts = append(pts, prev.P[0])
-	case typeset.CurveTo:
-		pts = append(pts, prev.P[2])
-	case typeset.ClosePath:
+	if prev := ops[len(ops)-2]; prev.Kind != typeset.ClosePath {
+		pts = append(pts, pathEnd(prev))
 	}
-	end := last.P[0]
+	end := pathEnd(last)
 	if last.Kind == typeset.CurveTo {
-		end = last.P[2]
 		pts = append([]typeset.Point{last.P[1], last.P[0]}, pts...)
 	}
 	for _, q := range pts {
@@ -264,7 +264,9 @@ func shortenStart(ops []typeset.PathOp, d float64) {
 	}
 }
 
-// shortenEnd moves the last point back along the line by d.
+// shortenEnd moves the last point back along the line by d, or by the length
+// of the last segment when d passes it: a point moved past the segment's start
+// would draw it on the other side.
 func shortenEnd(ops []typeset.PathOp, d float64) {
 	if d <= 0 {
 		return
@@ -274,12 +276,33 @@ func shortenEnd(ops []typeset.PathOp, d float64) {
 	if !ok {
 		return
 	}
+	d = math.Min(d, segmentLength(ops[i-1], ops[i]))
 	if ops[i].Kind == typeset.CurveTo {
 		ops[i].P[2] = typeset.Point{X: ops[i].P[2].X - float64(dir.X*d), Y: ops[i].P[2].Y - float64(dir.Y*d)}
 		ops[i].P[1] = typeset.Point{X: ops[i].P[1].X - float64(dir.X*d), Y: ops[i].P[1].Y - float64(dir.Y*d)}
 		return
 	}
 	ops[i].P[0] = typeset.Point{X: ops[i].P[0].X - float64(dir.X*d), Y: ops[i].P[0].Y - float64(dir.Y*d)}
+}
+
+// segmentLength returns the length of the segment op draws from the end of
+// prev, of a curve that of its control polygon, which is no shorter.
+func segmentLength(prev, op typeset.PathOp) float64 {
+	q := pathEnd(prev)
+	n := 0.0
+	for _, p := range nextPoints(op) {
+		n += detmath.Hypot(p.X-q.X, p.Y-q.Y)
+		q = p
+	}
+	return n
+}
+
+// pathEnd returns the point op, which closes no subpath, ends at.
+func pathEnd(op typeset.PathOp) typeset.Point {
+	if op.Kind == typeset.CurveTo {
+		return op.P[2]
+	}
+	return op.P[0]
 }
 
 // arrowPolygons are LibreOffice's arrowhead outlines in a 100 by 100

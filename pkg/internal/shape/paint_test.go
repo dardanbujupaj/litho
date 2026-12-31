@@ -93,6 +93,65 @@ func TestStroke_Arrowheads(t *testing.T) {
 	}
 }
 
+// TestStroke_ArrowheadsPastTheLine checks a line shorter than its arrowheads:
+// each arrowhead is drawn at its own end, whatever the other covers, and the
+// line stays between its ends, or is gone when they cover it.
+//
+// # Corpus evidence
+//
+//   - probe, pptx: the pinned image's PDF draws both arrowheads of 4 pt lines 5
+//     and 12 pt long under triangles of 20 pt, and nothing past them.
+func TestStroke_ArrowheadsPastTheLine(t *testing.T) {
+	t.Parallel()
+	pt := func(x, y float64) [3]typeset.Point { return [3]typeset.Point{{X: x, Y: y}} }
+	short := []typeset.PathOp{{Kind: typeset.MoveTo, P: pt(0, 0)}, {Kind: typeset.LineTo, P: pt(5, 0)}}
+	bent := []typeset.PathOp{{Kind: typeset.MoveTo, P: pt(-50, 0)}, {Kind: typeset.LineTo, P: pt(0, 0)}, {Kind: typeset.LineTo, P: pt(0, 5)}}
+	curved := []typeset.PathOp{
+		{Kind: typeset.MoveTo, P: pt(0, 0)},
+		{Kind: typeset.CurveTo, P: [3]typeset.Point{{X: 1}, {X: 4}, {X: 5}}},
+	}
+	big := func(k ArrowKind) Arrowhead { return Arrowhead{Kind: k, Width: ArrowLarge, Length: ArrowLarge} }
+	for _, tc := range []struct {
+		name string
+		ops  []typeset.PathOp
+		line Line
+		// tips are the arrowheads' tips; body is whether a line is left, and
+		// end its last point.
+		tips []typeset.Point
+		body bool
+		end  typeset.Point
+	}{
+		{"one arrowhead", short, Line{Width: 4, Tail: big(ArrowTriangle)}, []typeset.Point{{X: 5}}, false, typeset.Point{}},
+		{"two arrowheads", short, Line{Width: 4, Head: big(ArrowTriangle), Tail: big(ArrowTriangle)}, []typeset.Point{{}, {X: 5}}, false, typeset.Point{}},
+		{"the bands of a line", short, Line{Width: 4, Compound: CompoundDouble, Head: big(ArrowOpen), Tail: big(ArrowOpen)}, []typeset.Point{{}, {X: 5}}, false, typeset.Point{}},
+		{"a last segment", bent, Line{Width: 4, Tail: big(ArrowTriangle)}, []typeset.Point{{Y: 5}}, true, typeset.Point{}},
+		{"a curve", curved, Line{Width: 4, Tail: big(ArrowTriangle)}, []typeset.Point{{X: 5}}, true, typeset.Point{}},
+	} {
+		tc.line.Color = typeset.Color{A: 1}
+		frags := Stroke(tc.ops, tc.line)
+		if tc.body {
+			ops := frags[0].(*typeset.Path).Ops
+			if end := pathEnd(ops[len(ops)-1]); math.Abs(end.X-tc.end.X) > 1e-9 || math.Abs(end.Y-tc.end.Y) > 1e-9 {
+				t.Errorf("%s: the line ends at %v, want %v", tc.name, end, tc.end)
+			}
+			frags = frags[1:]
+		}
+		if len(frags) != len(tc.tips) {
+			t.Errorf("%s: %d arrowheads, want %d", tc.name, len(frags), len(tc.tips))
+			continue
+		}
+		for i, want := range tc.tips {
+			if p := frags[i].(*typeset.Path); p.Fill == nil || p.Ops[0].P[0] != want {
+				t.Errorf("%s: arrowhead %d at %v, want %v", tc.name, i, p.Ops[0].P[0], want)
+			}
+		}
+	}
+	// A line of no length keeps the dot its caps draw.
+	if got := Stroke([]typeset.PathOp{short[0], {Kind: typeset.LineTo, P: pt(0, 0)}}, Line{Width: 4, Cap: typeset.RoundCap, Tail: big(ArrowOval)}); len(got) != 1 {
+		t.Errorf("a line of no length: %d fragments, want 1", len(got))
+	}
+}
+
 func TestFill_Gradient(t *testing.T) {
 	box := typeset.Rect{X: 0, Y: 0, Width: 200, Height: 100}
 	stops := []typeset.ColorStop{{Offset: 0.8, Color: typeset.Color{B: 1, A: 1}}, {Offset: 0.2, Color: typeset.Color{R: 1, A: 1}}}
