@@ -63,7 +63,7 @@ func (b *builder) lineDrawing(c *odf.Element, p odf.Props) lineDrawing {
 	d := lineDrawing{ends: [2]typeset.Point{{X: x1, Y: y1}, {X: x2, Y: y2}}}
 	d.color = typeset.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}
 	if col, ok := odf.ParseColor(p.Get("svg:stroke-color")); ok {
-		d.color = typeset.Color{R: float64(col.R) / 255, G: float64(col.G) / 255, B: float64(col.B) / 255, A: 1}
+		d.color = typeset.Color(col.CSS())
 	}
 	if w, ok := odf.Length(p.Get("svg:stroke-width")); ok && numeric.PositiveFinite(w) {
 		d.width = w
@@ -345,7 +345,7 @@ func frameOutline(st *css.Style, k *odf.Element, g frameGeom) bool {
 	if g.props.Get("draw:stroke") == "solid" {
 		bd := css.Border{Width: css.MinBorderStroke, Style: css.Solid, Color: css.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}}
 		if col, ok := odf.ParseColor(g.props.Get("svg:stroke-color")); ok {
-			bd.Color = cssColor(col)
+			bd.Color = col.CSS()
 		}
 		if w, ok := odf.Length(g.props.Get("svg:stroke-width")); ok && w > bd.Width {
 			bd.Width = w

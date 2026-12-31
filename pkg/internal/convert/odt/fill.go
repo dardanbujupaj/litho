@@ -39,7 +39,7 @@ func (b *builder) frameFill(st *css.Style, p odf.Props, w, h float64) bool {
 	switch p.Get("draw:fill") {
 	case "solid":
 		if col, ok := odf.ParseColor(p.Get("draw:fill-color")); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 			st.BackgroundColor.A *= alpha
 		}
 	case "gradient":
@@ -109,7 +109,7 @@ func hatchURL(name string, alpha float64) string {
 func (b *builder) hatchFill(st *css.Style, p odf.Props, alpha float64) {
 	if p.Get("draw:fill-hatch-solid") == "true" {
 		if col, ok := odf.ParseColor(p.Get("draw:fill-color")); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 			st.BackgroundColor.A *= alpha
 		}
 	}
@@ -136,7 +136,8 @@ func (b *builder) hatchPicture(u string) *layout.Picture {
 	if !ok || err != nil || h == nil {
 		return nil
 	}
-	col := typeset.Color{R: float64(h.Color.R) / 255, G: float64(h.Color.G) / 255, B: float64(h.Color.B) / 255, A: numeric.Unit(alpha)}
+	col := typeset.Color(h.Color.CSS())
+	col.A = numeric.Unit(alpha)
 	style := office.ParseHatchStyle(h.Style)
 	return &layout.Picture{
 		Width: 1, Height: 1, NoNaturalWidth: true, NoNaturalHeight: true, NoRatio: true,
@@ -169,7 +170,7 @@ func (b *builder) cssGradient(g *odf.Gradient, alpha, w, h float64) *css.Gradien
 		stops = []odf.GradientStop{{Offset: 0, Color: g.Start}, {Offset: 1, Color: g.End}}
 	}
 	stop := func(at float64, c odf.Color) css.GradientStop {
-		cc := cssColor(c)
+		cc := c.CSS()
 		cc.A *= alpha
 		return css.GradientStop{Color: cc, Position: css.Dimension{Kind: css.Percent, Value: numeric.Unit(at)}}
 	}

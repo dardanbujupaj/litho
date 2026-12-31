@@ -749,7 +749,7 @@ func (f *pageFlow) pageBackground(mp *odf.MasterPage, pp odf.Props, ps paraState
 	switch fill.Get("draw:fill") {
 	case "solid":
 		if col, ok := odf.ParseColor(fill.Get("draw:fill-color")); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 		f.warnOpaque(fill)
 	case "bitmap":
@@ -887,7 +887,7 @@ func (f *pageFlow) hf(el *odf.Element, props odf.Props, x, w float64, top bool) 
 	}
 	g.border, g.pad = foldBox(g.border, g.pad, props)
 	if col, ok := odf.ParseColor(props.Get("fo:background-color")); ok {
-		g.bg = cssColor(col)
+		g.bg = col.CSS()
 	}
 	minH, hasMin := odf.Length(props.Get("fo:min-height"))
 	fixed, hasFixed := odf.Length(props.Get("svg:height"))
@@ -1435,7 +1435,7 @@ func footnoteRule(pp odf.Props) *layout.FootnoteRule {
 		r.Width = min(v, 1)
 	}
 	if col, ok := odf.ParseColor(sep.A(odf.NSStyle, "color")); ok {
-		r.Color = cssColor(col)
+		r.Color = col.CSS()
 	}
 	switch sep.A(odf.NSStyle, "adjustment") {
 	case "center":

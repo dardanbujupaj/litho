@@ -634,7 +634,7 @@ func borderOf(v string) (bool, *typeset.Color) {
 
 // colorOf returns the typeset colour of c.
 func colorOf(c odf.Color) *typeset.Color {
-	return &typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
+	return new(typeset.Color(c.CSS()))
 }
 
 // line lays s out on one line in the font st states, else in family at

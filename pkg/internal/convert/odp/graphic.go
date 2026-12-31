@@ -32,11 +32,6 @@ var (
 // does not honour Hairline: half a point, a device pixel at 150 dpi.
 const hairline = 0.5
 
-// cssColor converts an ODF colour to an opaque css.Color.
-func cssColor(c odf.Color) css.Color {
-	return css.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
-}
-
 // opacity returns the opacity of a fill: draw:opacity, else 1 less
 // draw:transparency (ODF 1.3, Part 3, 20.152 and 20.169), 1 when
 // neither is set. A draw:opacity-name gradient is approximated by its
@@ -72,7 +67,7 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 		if !ok {
 			c = d
 		}
-		cc := cssColor(c)
+		cc := c.CSS()
 		cc.A = alpha
 		return cc
 	}
@@ -132,7 +127,7 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 		if h == nil {
 			return slides.Fill{}
 		}
-		f := slides.Fill{Kind: slides.FillPattern, Pattern: hatchPattern(h), Color: cssColor(h.Color)}
+		f := slides.Fill{Kind: slides.FillPattern, Pattern: hatchPattern(h), Color: h.Color.CSS()}
 		f.Color.A = alpha
 		if p.Get("draw:fill-hatch-solid") == "true" {
 			f.Background = color("draw:fill-color", poolFill)
@@ -157,7 +152,7 @@ func (r *reader) fill(p odf.Props, def string) slides.Fill {
 // and rectangular gradients are drawn radial, with a warning.
 func (r *reader) gradient(g *odf.Gradient, alpha float64) *slides.Gradient {
 	col := func(c odf.Color) css.Color {
-		cc := cssColor(c)
+		cc := c.CSS()
 		cc.A = alpha
 		return cc
 	}
@@ -281,7 +276,7 @@ func (r *reader) line(p odf.Props) slides.Line {
 	if !ok {
 		c = poolStroke
 	}
-	ln := slides.Line{Width: w, Color: cssColor(c)}
+	ln := slides.Line{Width: w, Color: c.CSS()}
 	if v, ok := odf.Percent(p.Get("svg:stroke-opacity")); ok {
 		ln.Color.A = math.Max(0, math.Min(1, v))
 	}

@@ -105,7 +105,7 @@ func (r *reader) bullet(ls *odf.ListStyle, lv int, item *odf.Element, listStart 
 		b.Scale = f
 	}
 	if c, ok := odf.ParseColor(l.Text.Get("fo:color")); ok && l.Text.Get("style:use-window-font-color") != "true" {
-		b.Color = cssColor(c)
+		b.Color = c.CSS()
 	}
 	switch l.Kind {
 	case "bullet":

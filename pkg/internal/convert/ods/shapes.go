@@ -269,7 +269,9 @@ func (r *reader) shapePaint(p odf.Props) *shape.Paint {
 		alpha = math.Max(0, math.Min(1, 1-v))
 	}
 	col := func(c odf.Color) typeset.Color {
-		return typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: alpha}
+		tc := typeset.Color(c.CSS())
+		tc.A = alpha
+		return tc
 	}
 	solid := func() *shape.Paint {
 		c, ok := odf.ParseColor(p.Get("draw:fill-color"))
@@ -345,7 +347,8 @@ func (r *reader) shapeHatch(p odf.Props) hatchArt {
 	} else if v, ok := odf.Percent(p.Get("draw:transparency")); ok {
 		alpha = math.Max(0, math.Min(1, 1-v))
 	}
-	col := typeset.Color{R: float64(h.Color.R) / 255, G: float64(h.Color.G) / 255, B: float64(h.Color.B) / 255, A: alpha}
+	col := typeset.Color(h.Color.CSS())
+	col.A = alpha
 	style := office.ParseHatchStyle(h.Style)
 	return func(ops []typeset.PathOp, box typeset.Rect) []typeset.Fragment {
 		return office.Hatch(limits.BudgetFrom(r.ctx), style, h.Distance, h.Rotation, col, ops, box)
@@ -385,7 +388,7 @@ func (r *reader) shapeLine(p odf.Props) *shapeStroke {
 	if !ok {
 		c = poolStroke
 	}
-	s := &shapeStroke{line: shape.Line{Width: w, Color: typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}, Join: typeset.RoundJoin}}
+	s := &shapeStroke{line: shape.Line{Width: w, Color: typeset.Color(c.CSS()), Join: typeset.RoundJoin}}
 	if v, ok := odf.Percent(p.Get("svg:stroke-opacity")); ok {
 		s.line.Color.A = math.Max(0, math.Min(1, v))
 	}

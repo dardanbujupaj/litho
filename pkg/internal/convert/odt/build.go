@@ -2141,7 +2141,7 @@ func (b *builder) section(c *odf.Element, ctx blockCtx) []*layout.Node {
 	props := b.resolve(odf.FamilySection, c.A(odf.NSText, "style-name"), odf.SectionProps)
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	for i, s := range []string{"fo:margin-top", "fo:margin-right", "fo:margin-bottom", "fo:margin-left"} {
@@ -2222,7 +2222,7 @@ func (b *builder) columns(st *css.Style, cols *odf.Element, width float64, page 
 		}
 		st.Columns.RuleColor = css.Color{A: 1}
 		if c, ok := odf.ParseColor(sep.A(odf.NSStyle, "color")); ok {
-			st.Columns.RuleColor = cssColor(c)
+			st.Columns.RuleColor = c.CSS()
 		}
 		st.Columns.Separator = columnSeparator(sep, page)
 	}

@@ -86,7 +86,7 @@ func sparkGroup(e *odf.Element) *sheet.SparkGroup {
 		if !ok {
 			return def
 		}
-		return typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
+		return typeset.Color(c.CSS())
 	}
 	series := typeset.Color{R: 0x37 / 255.0, G: 0x60 / 255.0, B: 0x92 / 255.0, A: 1}
 	g.Series = col("color-series", series)

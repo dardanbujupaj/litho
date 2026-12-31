@@ -288,7 +288,7 @@ func (r *reader) tableCell(c *odf.Element, tmpl string, pc *pageCtx) slides.Tabl
 	out.Fill = r.fill(p, "none")
 	if out.Fill.Kind == slides.FillNone {
 		if col, ok := odf.ParseColor(p.Get("fo:background-color")); ok {
-			out.Fill = slides.Fill{Kind: slides.FillSolid, Color: cssColor(col)}
+			out.Fill = slides.Fill{Kind: slides.FillSolid, Color: col.CSS()}
 		}
 	}
 	all := p.Get("fo:border")
@@ -329,7 +329,7 @@ func borderLine(v string) slides.Line {
 		if w, ok := odf.Length(t); ok {
 			ln.Width = w
 		} else if c, ok := odf.ParseColor(t); ok {
-			ln.Color = cssColor(c)
+			ln.Color = c.CSS()
 		} else if t == "none" || t == "hidden" {
 			return slides.Line{}
 		}

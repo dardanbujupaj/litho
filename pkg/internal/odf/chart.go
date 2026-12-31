@@ -275,7 +275,7 @@ func color(s string) (typeset.Color, bool) {
 	if !ok {
 		return typeset.Color{}, false
 	}
-	return typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}, true
+	return typeset.Color(c.CSS()), true
 }
 
 // fill reads a style's area fill (ODF 1.3 Part 3, 20.110 draw:fill and

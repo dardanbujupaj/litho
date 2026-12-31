@@ -118,7 +118,7 @@ func (b *builder) table(c *odf.Element, ctx blockCtx) []*layout.Node {
 	}
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	if strings.HasPrefix(props.Get("style:writing-mode"), "rl") {
@@ -235,7 +235,7 @@ func (b *builder) row(c *odf.Element, tb *tableBuild, header bool) *layout.Node 
 	}
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	fill, filled := b.rowFill(c)
@@ -294,7 +294,7 @@ func (b *builder) cell(c *odf.Element, tb *tableBuild, header bool) *layout.Node
 	st.Padding[css.Bottom] = css.Pts(writerTwips(pad[css.Bottom]))
 	if v := props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	// Writer closes a cell's border at a page cut and opens it again on

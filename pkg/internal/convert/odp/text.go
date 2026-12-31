@@ -427,7 +427,7 @@ func (r *reader) applyText(rs *runState, p odf.Props) {
 		rs.style.Strike = false
 	}
 	if c, ok := odf.ParseColor(p.Get("fo:color")); ok {
-		rs.style.Color, rs.auto = cssColor(c), false
+		rs.style.Color, rs.auto = c.CSS(), false
 	}
 	if p.Get("style:use-window-font-color") == "true" {
 		rs.auto = true
@@ -473,7 +473,7 @@ func (r *reader) applyText(rs *runState, p odf.Props) {
 		// transparent clears a highlight inherited.
 		rs.style.Highlight = css.Color{}
 		if c, ok := odf.ParseColor(v); ok {
-			rs.style.Highlight = cssColor(c)
+			rs.style.Highlight = c.CSS()
 		}
 	}
 }

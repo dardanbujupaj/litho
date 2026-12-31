@@ -170,7 +170,7 @@ func MeasureTextStyle(s *Styles, scope Scope, el *Element, generic bool) Measure
 			t.Size = min(v, maxMeasureFont)
 		}
 		if c, ok := ParseColor(l.Get("fo:color")); ok {
-			t.Color = typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}
+			t.Color = typeset.Color(c.CSS())
 		}
 		if l.Get("style:use-window-font-color") == "true" {
 			t.Color = typeset.Color{A: 1}
@@ -453,7 +453,7 @@ func measureStroke(p Props, ds *DrawStyles, kind string) measureLine {
 	if !ok {
 		c = Color{R: 0x34, G: 0x65, B: 0xa4}
 	}
-	l := measureLine{Line: shape.Line{Width: w, Color: typeset.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}, Join: typeset.RoundJoin}}
+	l := measureLine{Line: shape.Line{Width: w, Color: typeset.Color(c.CSS()), Join: typeset.RoundJoin}}
 	if v, ok := Percent(p.Get("svg:stroke-opacity")); ok {
 		l.Color.A = math.Max(0, math.Min(1, v))
 	}

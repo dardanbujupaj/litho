@@ -403,7 +403,7 @@ func color(v string) (css.Color, bool) {
 	if !ok {
 		return css.Color{}, false
 	}
-	return css.Color{R: float64(c.R) / 255, G: float64(c.G) / 255, B: float64(c.B) / 255, A: 1}, true
+	return c.CSS(), true
 }
 
 // sideNames are the side suffixes of the border and padding properties,

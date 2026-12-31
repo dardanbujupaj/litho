@@ -296,7 +296,7 @@ func (b *builder) frameBox(g frameGeom) *css.Style {
 	}
 	if v := g.props.Get("fo:background-color"); v != "" {
 		if col, ok := odf.ParseColor(v); ok {
-			st.BackgroundColor = cssColor(col)
+			st.BackgroundColor = col.CSS()
 		}
 	}
 	switch g.props.Get("draw:fill") {
@@ -1846,7 +1846,7 @@ func bareOutline(st *css.Style, g frameGeom) {
 	}
 	bd := css.Border{Width: css.MinBorderStroke, Style: css.Solid, Color: css.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}}
 	if col, ok := odf.ParseColor(g.props.Get("svg:stroke-color")); ok {
-		bd.Color = cssColor(col)
+		bd.Color = col.CSS()
 	}
 	if w, ok := odf.Length(g.props.Get("svg:stroke-width")); ok && w > bd.Width {
 		bd.Width = w
@@ -2266,14 +2266,14 @@ func geometryPicture(geom *shape.Geometry, g frameGeom) *layout.Picture {
 	if g.props.Get("draw:fill") == "none" {
 		fill = nil
 	} else if col, ok := odf.ParseColor(g.props.Get("draw:fill-color")); ok {
-		fill = &typeset.Color{R: float64(col.R) / 255, G: float64(col.G) / 255, B: float64(col.B) / 255, A: 1}
+		fill = new(typeset.Color(col.CSS()))
 	}
 	line := shape.Line{Width: 0.75, Color: typeset.Color{R: 0x34 / 255.0, G: 0x65 / 255.0, B: 0xa4 / 255.0, A: 1}, Join: typeset.RoundJoin}
 	if g.props.Get("draw:stroke") == "none" {
 		line.Width = 0
 	} else {
 		if col, ok := odf.ParseColor(g.props.Get("svg:stroke-color")); ok {
-			line.Color = typeset.Color{R: float64(col.R) / 255, G: float64(col.G) / 255, B: float64(col.B) / 255, A: 1}
+			line.Color = typeset.Color(col.CSS())
 		}
 		if sw, ok := odf.Length(g.props.Get("svg:stroke-width")); ok && sw > 0 {
 			line.Width = sw
