@@ -702,13 +702,7 @@ func blinkScale(c typeset.Color, k float64) typeset.Color {
 //   - probe, html: Chromium's shades take #202020 and #300000 as very
 //     dark, #212121 and #003000 as not.
 func veryDark(c typeset.Color) bool {
-	lin := func(v float64) float64 {
-		v = min(max(v, 0), 1)
-		if v <= 0.04045 {
-			return v / 12.92
-		}
-		return detmath.Pow((v+0.055)/1.055, 2.4)
-	}
+	lin := func(v float64) float64 { return typeset.LinearLight(min(max(v, 0), 1)) }
 	l := float64(0.2126*lin(c.R)) + float64(0.7152*lin(c.G)) + float64(0.0722*lin(c.B))
 	return l <= lin(0x20/255.0)+1e-9
 }

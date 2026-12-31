@@ -1,7 +1,6 @@
 package chart
 
 import (
-	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
@@ -86,33 +85,17 @@ func (c *Chart) SeriesColor(i, n int) typeset.Color {
 	}
 	t := float64(float64(cycle+1)/float64(last+2)*1.4) - 0.7
 	f := func(v float64) float64 {
-		l := linearLight(v)
+		l := typeset.LinearLight(v)
 		switch {
 		case t < -1e-9:
 			l *= 1 + t
 		case t > 1e-9:
 			l += float64((1 - l) * t)
 		}
-		return encodeLight(l)
+		return typeset.EncodeLight(l)
 	}
 	col.R, col.G, col.B = f(col.R), f(col.G), f(col.B)
 	return col
-}
-
-// linearLight and encodeLight convert an sRGB component to and from
-// linear light (IEC 61966-2-1).
-func linearLight(v float64) float64 {
-	if v <= 0.04045 {
-		return v / 12.92
-	}
-	return detmath.Pow((v+0.055)/1.055, 2.4)
-}
-
-func encodeLight(v float64) float64 {
-	if v <= 0.0031308 {
-		return v * 12.92
-	}
-	return float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
 }
 
 // SeriesCount returns the number of series the chart's colour cycles run
@@ -207,7 +190,7 @@ func (rd *renderer) borderOf(g *Group, s *Series, j int) *Stroke {
 		if g.VaryColors && j >= 0 && (g.Kind == Pie || g.Kind == Doughnut || len(g.Series) == 1) {
 			c = rd.c.SeriesColor(j, s.Values.Len())
 		}
-		half := func(v float64) float64 { return encodeLight(linearLight(v) * 0.5) }
+		half := func(v float64) float64 { return typeset.EncodeLight(typeset.LinearLight(v) * 0.5) }
 		c.R, c.G, c.B = half(c.R), half(c.G), half(c.B)
 		return &Stroke{Color: c, Width: rd.c.ShadedOutlines}
 	}

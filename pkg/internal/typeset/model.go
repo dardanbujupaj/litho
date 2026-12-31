@@ -3,6 +3,7 @@ package typeset
 import (
 	"context"
 
+	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -133,6 +134,23 @@ type Color struct {
 // RGB returns the opaque color 0xRRGGBB.
 func RGB(v uint32) Color {
 	return Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
+}
+
+// LinearLight converts an sRGB component to linear light (IEC 61966-2-1).
+func LinearLight(v float64) float64 {
+	if v <= 0.04045 {
+		return v / 12.92
+	}
+	return detmath.Pow((v+0.055)/1.055, 2.4)
+}
+
+// EncodeLight converts linear light to an sRGB component (IEC 61966-2-1),
+// the inverse of [LinearLight].
+func EncodeLight(v float64) float64 {
+	if v <= 0.0031308 {
+		return v * 12.92
+	}
+	return float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
 }
 
 // Black is opaque black.

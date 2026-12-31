@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // SchemeResolver returns the colour a scheme colour name stands for
@@ -132,11 +133,11 @@ func pct(c *Element, name string) float64 {
 //     the sRGB curve's colour for 32 shades of DrawingML shapes, the power
 //     of 2.3's for none; libreoffice/xlsx, openxmlsdk/xlsx: Excel for 17,
 //     none.
-func gammaIn(v float64) float64 { return toLinear(numeric.Unit(v)) }
+func gammaIn(v float64) float64 { return typeset.LinearLight(numeric.Unit(v)) }
 
 // gammaOut converts a linear RGB component back to sRGB, as [gammaIn]
 // reads it.
-func gammaOut(v float64) float64 { return fromLinear(numeric.Unit(v)) }
+func gammaOut(v float64) float64 { return typeset.EncodeLight(numeric.Unit(v)) }
 
 // sysColor returns the colour of a sysClr (ECMA-376 Part 1, 20.1.2.3.33):
 // the system colour its val names, as Office draws it, whatever its

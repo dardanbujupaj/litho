@@ -78,7 +78,7 @@ func TestBorderOf_ShadedOutlines(t *testing.T) {
 	rd := &renderer{c: c}
 	for j := range 2 {
 		b, f := rd.borderOf(pie, s, j), rd.fillOf(pie, s, j)
-		if b == nil || f == nil || math.Abs(linearLight(b.Color.R)-linearLight(f.Color.R)/2) > 1e-6 {
+		if b == nil || f == nil || math.Abs(typeset.LinearLight(b.Color.R)-typeset.LinearLight(f.Color.R)/2) > 1e-6 {
 			t.Errorf("point %d: outline %+v around %+v", j, b, f)
 		}
 	}

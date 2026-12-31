@@ -1027,26 +1027,10 @@ func (p *chartReader) lineStyled(c css.Color) css.Color {
 // colour.
 func linearTint(c css.Color, t float64) css.Color {
 	f := func(v float64) float64 {
-		l := toLinear(v)
-		return fromLinear(1 - float64((1-l)*t))
+		l := typeset.LinearLight(v)
+		return typeset.EncodeLight(1 - float64((1-l)*t))
 	}
 	return css.Color{R: f(c.R), G: f(c.G), B: f(c.B), A: c.A}
-}
-
-// toLinear and fromLinear convert an sRGB channel to and from linear
-// light (IEC 61966-2-1).
-func toLinear(v float64) float64 {
-	if v <= 0.04045 {
-		return v / 12.92
-	}
-	return detmath.Pow((v+0.055)/1.055, 2.4)
-}
-
-func fromLinear(v float64) float64 {
-	if v <= 0.0031308 {
-		return v * 12.92
-	}
-	return float64(1.055*detmath.Pow(v, 1/2.4)) - 0.055
 }
 
 // frame reads a shape properties element over the automatic frame def.

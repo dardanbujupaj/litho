@@ -2,7 +2,6 @@ package layout
 
 import (
 	"github.com/gotenberg/litho/pkg/internal/css"
-	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -133,12 +132,6 @@ func themeOf(st *css.Style) widgetTheme {
 // contrastWithWhite returns the contrast ratio of the opaque colour c
 // against white (WCAG 2, relative luminance and contrast ratio).
 func contrastWithWhite(c typeset.Color) float64 {
-	lin := func(v float64) float64 {
-		if v <= 0.04045 {
-			return v / 12.92
-		}
-		return detmath.Pow((v+0.055)/1.055, 2.4)
-	}
-	l := float64(0.2126*lin(c.R)) + float64(0.7152*lin(c.G)) + float64(0.0722*lin(c.B))
+	l := float64(0.2126*typeset.LinearLight(c.R)) + float64(0.7152*typeset.LinearLight(c.G)) + float64(0.0722*typeset.LinearLight(c.B))
 	return 1.05 / (l + 0.05)
 }
