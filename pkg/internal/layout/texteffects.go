@@ -259,6 +259,16 @@ func artifact(f typeset.Fragment) typeset.Fragment {
 	return f
 }
 
+// artifactCopy returns a copy of f with no structure parent, nor any for
+// what a group holds.
+func artifactCopy(f typeset.Fragment) typeset.Fragment {
+	f = cloneFragment(f)
+	if g, ok := f.(*typeset.Group); ok {
+		g.Content = adopt(g.Content, nil, 0)
+	}
+	return artifact(f)
+}
+
 // opsBounds returns the extent of the points ops pass through or bend
 // towards, ops not empty.
 func opsBounds(ops []typeset.PathOp) (x0, y0, x1, y1 float64) {

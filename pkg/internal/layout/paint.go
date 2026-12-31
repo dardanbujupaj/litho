@@ -528,17 +528,7 @@ func (p *painter) emit(b *box, content bool, frag typeset.Fragment, y0, y1 float
 		}
 	}
 	if p.artifact || inLeader(b) {
-		frag = cloneFragment(frag)
-		switch v := frag.(type) {
-		case *typeset.Text:
-			v.Parent = nil
-		case *typeset.Image:
-			v.Parent = nil
-		case *typeset.Path:
-			v.Parent = nil
-		case *typeset.Group:
-			v.Content = adopt(v.Content, nil, 0)
-		}
+		frag = artifactCopy(frag)
 	}
 	d := &ditem{frag: frag, y0: y0, y1: y1, page: page}
 	c.kids = append(c.kids, d)

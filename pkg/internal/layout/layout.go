@@ -637,17 +637,7 @@ func (e *engine) flatten(it *ditem, depth int, artifact bool) []typeset.Fragment
 		}
 		f := e.fitLeaf(k.frag, depth)
 		if artifact {
-			f = cloneFragment(f)
-			switch v := f.(type) {
-			case *typeset.Text:
-				v.Parent = nil
-			case *typeset.Image:
-				v.Parent = nil
-			case *typeset.Path:
-				v.Parent = nil
-			case *typeset.Group:
-				v.Content = adopt(v.Content, nil, 0)
-			}
+			f = artifactCopy(f)
 		}
 		out = append(out, f)
 	}
