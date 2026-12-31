@@ -311,8 +311,12 @@ func (r *reader) flowWord(w string, v int) bool {
 		r.simpleField("PAGE", "1")
 	case "sectnum":
 		r.simpleField("SECTION", "1")
-	case "chdate", "chdpl", "chdpa":
+	case "chdate":
 		r.simpleField("DATE", "")
+	case "chdpl":
+		r.simpleField(`DATE \@ "dddd, MMMM d, yyyy"`, "")
+	case "chdpa":
+		r.simpleField(`DATE \@ "ddd, MMM d, yyyy"`, "")
 	case "chtime":
 		r.simpleField("TIME", "")
 	case "chftn":
