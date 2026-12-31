@@ -850,11 +850,11 @@ type Paragraph struct {
 	SpaceBeforePct, SpaceAfterPct float64
 	// RightToLeft is the paragraph's base direction.
 	RightToLeft bool
-	// TabStops are the paragraph's tab stop positions in points from the
-	// text rectangle's left edge; DefaultTab is the interval of the tab
+	// TabStops are the paragraph's tab stops, their positions in points
+	// from the text rectangle's left edge; DefaultTab is the interval of the tab
 	// stops past the last of them, in points (21.1.2.2.7 defTabSz; ODF
 	// style:tab-stop-distance), 0 for the builder's default.
-	TabStops   []float64
+	TabStops   []css.TabStop
 	DefaultTab float64
 }
 

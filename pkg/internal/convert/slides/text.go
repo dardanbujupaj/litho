@@ -2401,8 +2401,8 @@ func (b *builder) paragraph(p *Paragraph, i, n int, body *TextBody, f fit, numbe
 		hang = min(indent+shift, 0)
 	}
 	for _, t := range p.TabStops {
-		if pos := t - ml; pos >= hang && !math.IsInf(pos, 0) {
-			stops = append(stops, css.TabStop{Pos: pos})
+		if t.Pos -= ml; t.Pos >= hang && !math.IsInf(t.Pos, 0) {
+			stops = append(stops, t)
 		}
 	}
 	if hang < 0 {

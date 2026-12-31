@@ -612,10 +612,6 @@ func pageBreak(v string, cur css.Break) css.Break {
 	return cur
 }
 
-// tabTypes maps style:type of a style:tab-stop (ODF 1.3, Part 3,
-// 19.502) to its alignment.
-var tabTypes = map[string]css.TabAlign{"left": css.TabLeft, "center": css.TabCenter, "right": css.TabRight, "char": css.TabDecimal}
-
 // tabStops reads a style:tab-stops element (ODF 1.3, Part 3, 17.8) of a
 // paragraph whose start indent is indent: the stops in increasing
 // position, measured from the start of the paragraph's content box, its
@@ -648,48 +644,11 @@ func (b *builder) tabStops(ts *odf.Element, indent float64) []css.TabStop {
 	}
 	out := []css.TabStop{}
 	for _, t := range ts.All(odf.NSStyle, "tab-stop") {
-		pos, ok := odf.Length(t.A(odf.NSStyle, "position"))
-		if !ok || pos < 0 {
+		stop, ok := odf.TabStop(t, b.warn)
+		if !ok || stop.Pos < 0 || stop.Pos < indent {
 			continue
 		}
-		if pos < indent {
-			continue
-		}
-		stop := css.TabStop{Pos: pos - indent, Align: tabTypes[t.A(odf.NSStyle, "type")]}
-		switch t.A(odf.NSStyle, "leader-text") {
-		case ".", "…":
-			stop.Leader = css.TabLeaderDots
-		case "-":
-			stop.Leader = css.TabLeaderHyphens
-		case "_":
-			stop.Leader = css.TabLeaderUnderscore
-		case "·":
-			stop.Leader = css.TabLeaderMiddleDots
-		case "", " ":
-			if t.A(odf.NSStyle, "leader-text") == " " || t.A(odf.NSStyle, "leader-style") == "none" {
-				break
-			}
-			switch t.A(odf.NSStyle, "leader-style") {
-			case "dotted":
-				stop.Leader = css.TabLeaderDots
-			case "dash", "long-dash", "dot-dash", "dot-dot-dash":
-				stop.Leader = css.TabLeaderHyphens
-			case "solid":
-				stop.Leader = css.TabLeaderUnderscore
-			case "wave":
-				b.warn("tab-leader", warn.ContentUnsupported, warn.Omitted, "a wavy tab leader is not drawn")
-			}
-		default:
-			// A leader character the contract has no value for fills
-			// with the nearest: dots.
-			stop.Leader = css.TabLeaderDots
-			b.warn("tab-leader", warn.ContentUnsupported, warn.Approximated, "a tab leader character other than . - _ · is drawn as dots")
-		}
-		// The layout aligns a decimal stop on the decimal separator of the
-		// paragraph's language, whatever style:char says.
-		if c := t.A(odf.NSStyle, "char"); stop.Align == css.TabDecimal && c != "" && c != "." && c != "," {
-			b.warn("tab-char", warn.ContentUnsupported, warn.Approximated, "a tab stop aligning on a character other than . and , aligns on the decimal separator")
-		}
+		stop.Pos -= indent
 		out = append(out, stop)
 	}
 	out, err := b.stopLists.Sort(limits.BudgetFrom(b.ctx), out)

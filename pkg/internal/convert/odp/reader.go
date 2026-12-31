@@ -90,7 +90,7 @@ type reader struct {
 	styleProps map[*odf.Style]layer
 	base       *layer
 	// tabs holds the positions each style:tab-stops read lists.
-	tabs map[*odf.Element][]float64
+	tabs map[*odf.Element][]css.TabStop
 	// dashes holds the dash arrays made so far ([reader.dashArray]).
 	dashes map[dashKey][]float64
 	// layers maps a draw:layer name to its draw:display (ODF 1.3, Part 3,

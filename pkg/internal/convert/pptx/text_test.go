@@ -176,8 +176,8 @@ func TestText_ParagraphsAndBullets(t *testing.T) {
 				t.Errorf("paragraph %+v", p)
 			}
 		}},
-		{"spacing, alignment, tabs, direction", `<a:p><a:pPr algn="ctr" rtl="1" marR="12700"><a:lnSpc><a:spcPct val="150000"/></a:lnSpc><a:spcBef><a:spcPts val="600"/></a:spcBef><a:spcAft><a:spcPct val="50%"/></a:spcAft><a:tabLst><a:tab pos="914400"/></a:tabLst></a:pPr><a:r><a:t>x</a:t></a:r><a:br/><a:r><a:t>y</a:t></a:r></a:p>`, func(t *testing.T, p slides.Paragraph) {
-			if p.Align != css.AlignCenter || !p.RightToLeft || p.MarginRight != 1 || p.LineSpacing != 1.5 || p.SpaceBefore != 6 || p.SpaceAfterPct != 0.5 || !slices.Equal(p.TabStops, []float64{72, 27}) {
+		{"spacing, alignment, tabs, direction", `<a:p><a:pPr algn="ctr" rtl="1" marR="12700"><a:lnSpc><a:spcPct val="150000"/></a:lnSpc><a:spcBef><a:spcPts val="600"/></a:spcBef><a:spcAft><a:spcPct val="50%"/></a:spcAft><a:tabLst><a:tab pos="914400"/><a:tab pos="1828800" algn="ctr"/><a:tab pos="2743200" algn="r"/><a:tab pos="3657600" algn="dec"/><a:tab pos="4572000" algn="l"/></a:tabLst></a:pPr><a:r><a:t>x</a:t></a:r><a:br/><a:r><a:t>y</a:t></a:r></a:p>`, func(t *testing.T, p slides.Paragraph) {
+			if p.Align != css.AlignCenter || !p.RightToLeft || p.MarginRight != 1 || p.LineSpacing != 1.5 || p.SpaceBefore != 6 || p.SpaceAfterPct != 0.5 || !slices.Equal(p.TabStops, []css.TabStop{{Pos: 72}, {Pos: 144, Align: css.TabCenter}, {Pos: 216, Align: css.TabRight}, {Pos: 288, Align: css.TabDecimal}, {Pos: 360}, {Pos: 27}}) {
 				t.Errorf("paragraph %+v", p)
 			}
 			if len(p.Runs) != 3 || !p.Runs[1].Break {
@@ -2048,7 +2048,7 @@ func TestText_DefaultTab(t *testing.T) {
 			if p.DefaultTab != tc.want {
 				t.Errorf("default tab %v, want %v", p.DefaultTab, tc.want)
 			}
-			if tc.want == 36 && !slices.Equal(p.TabStops, []float64{50}) {
+			if tc.want == 36 && !slices.Equal(p.TabStops, []css.TabStop{{Pos: 50}}) {
 				t.Errorf("tab stops %v, want the explicit one alone", p.TabStops)
 			}
 		})

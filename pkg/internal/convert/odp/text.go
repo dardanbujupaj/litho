@@ -158,7 +158,7 @@ type paraState struct {
 	atLeast                  float64
 	before, after            float64
 	rtl                      bool
-	tabs                     []float64
+	tabs                     []css.TabStop
 	defaultTab               float64
 }
 
@@ -247,20 +247,20 @@ func (r *reader) applyPara(ps *paraState, p odf.Props, direction bool) {
 	}
 }
 
-// tabStops returns the positions of the tab stops ts lists, read once for
-// every shape and level that inherits them. No reader writes through them.
-func (r *reader) tabStops(ts *odf.Element) []float64 {
+// tabStops returns the tab stops ts lists, read once for every shape and
+// level that inherits them. No reader writes through them.
+func (r *reader) tabStops(ts *odf.Element) []css.TabStop {
 	if tabs, ok := r.tabs[ts]; ok {
 		return tabs
 	}
-	var tabs []float64
+	var tabs []css.TabStop
 	for _, t := range ts.All(odf.NSStyle, "tab-stop") {
-		if v, ok := odf.Length(t.A(odf.NSStyle, "position")); ok {
-			tabs = append(tabs, v)
+		if stop, ok := odf.TabStop(t, r.warn); ok {
+			tabs = append(tabs, stop)
 		}
 	}
 	if r.tabs == nil {
-		r.tabs = map[*odf.Element][]float64{}
+		r.tabs = map[*odf.Element][]css.TabStop{}
 	}
 	r.tabs[ts] = tabs
 	return tabs
@@ -646,7 +646,8 @@ func (r *reader) paragraph(p *odf.Element, tc *textCtx, lc listCtx) slides.Parag
 		return out
 	}
 	for _, t := range ps.tabs {
-		out.TabStops = append(out.TabStops, out.MarginLeft+t)
+		t.Pos += out.MarginLeft
+		out.TabStops = append(out.TabStops, t)
 	}
 	w := newRunWriter(r)
 	r.inline(p, tc, rs, "", w, 0)

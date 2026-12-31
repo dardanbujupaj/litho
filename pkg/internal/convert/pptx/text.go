@@ -426,6 +426,20 @@ func (r *reader) paragraphs(tb *ooxml.Element, ts *textStyles) []slides.Paragrap
 	return out
 }
 
+// tabAlign returns the alignment algn gives a tab stop (ECMA-376 Part 1,
+// 21.1.2.2.13 tab): on its left side where a file says none.
+func tabAlign(algn string) css.TabAlign {
+	switch algn {
+	case "ctr":
+		return css.TabCenter
+	case "r":
+		return css.TabRight
+	case "dec":
+		return css.TabDecimal
+	}
+	return css.TabLeft
+}
+
 // paragraph reads one a:p (21.1.2.2.6) with its properties resolved along
 // its level's chain.
 //
@@ -509,13 +523,13 @@ func (r *reader) paragraph(p *ooxml.Element, ts *textStyles) slides.Paragraph {
 		if !ok {
 			continue
 		}
-		out.TabStops = append(out.TabStops, max(0, v))
+		out.TabStops = append(out.TabStops, css.TabStop{Pos: max(0, v), Align: tabAlign(attr(t, "algn"))})
 	}
 	if out.Indent < 0 && out.MarginLeft > 0 {
 		// A hanging indent is a tab stop (ECMA-376 Part 1, 21.1.2.2.7 marL
 		// and indent): a tab on the first line before the margin goes to
 		// the margin, as PowerPoint prints it.
-		out.TabStops = append(out.TabStops, out.MarginLeft)
+		out.TabStops = append(out.TabStops, css.TabStop{Pos: out.MarginLeft})
 	}
 	if !r.model.Take(len(out.TabStops), slides.TabStopSize, "tab stops") {
 		return out
