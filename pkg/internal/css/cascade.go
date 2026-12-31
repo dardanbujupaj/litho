@@ -140,8 +140,8 @@ type selRef struct {
 // way browsers bucket them, so an element is only tested against
 // selectors that can match it.
 type selIndex struct {
-	byID, byClass, byTag map[string][]selRef
-	universal            []selRef
+	byID, byClass, byAttr, byTag map[string][]selRef
+	universal                    []selRef
 	// broad reports a universal selector that can match another element
 	// than the root of the document.
 	broad bool
@@ -409,6 +409,8 @@ func (x *selIndex) add(ref selRef) {
 		put(&x.byClass, lower(last.classes[0]))
 	case last.tag != "":
 		put(&x.byTag, last.tag)
+	case len(last.attrs) > 0:
+		put(&x.byAttr, last.attrs[0].name)
 	default:
 		x.universal = append(x.universal, ref)
 		x.broad = x.broad || !slices.ContainsFunc(last.pseudos, func(p pseudoSel) bool { return p.kind == psRoot })
@@ -417,7 +419,7 @@ func (x *selIndex) add(ref selRef) {
 
 // empty reports an index without selectors.
 func (x *selIndex) empty() bool {
-	return len(x.byID) == 0 && len(x.byClass) == 0 && len(x.byTag) == 0 && len(x.universal) == 0
+	return len(x.byID) == 0 && len(x.byClass) == 0 && len(x.byAttr) == 0 && len(x.byTag) == 0 && len(x.universal) == 0
 }
 
 // CounterStyles returns the counter styles of the sheets: the predefined
@@ -1624,6 +1626,11 @@ func (cs *computeState) match(n *html.Node, r *selIndex) []cand {
 			test(r.byClass[lower(c)])
 		}
 		cs.classes = seen[:0]
+	}
+	if len(r.byAttr) > 0 {
+		for i := range n.Attr {
+			test(r.byAttr[lower(n.Attr[i].Key)])
+		}
 	}
 	test(r.byTag[lower(n.Data)])
 	test(r.universal)

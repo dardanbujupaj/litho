@@ -193,7 +193,7 @@ func (r *Resolver) SVGStyles(mem *limits.Budget, opts ComputeOptions, computed *
 // each calls f with every selector of the index, those of one bucket in the
 // order they were added.
 func (x *selIndex) each(f func(selRef)) {
-	for _, m := range []map[string][]selRef{x.byID, x.byClass, x.byTag} {
+	for _, m := range []map[string][]selRef{x.byID, x.byClass, x.byAttr, x.byTag} {
 		for _, refs := range m {
 			for _, ref := range refs {
 				f(ref)
@@ -373,6 +373,13 @@ func (x *selIndex) names(n *html.Node) bool {
 				if len(x.byClass[lower(c)]) > 0 {
 					return true
 				}
+			}
+		}
+	}
+	if len(x.byAttr) > 0 {
+		for i := range n.Attr {
+			if len(x.byAttr[lower(n.Attr[i].Key)]) > 0 {
+				return true
 			}
 		}
 	}
