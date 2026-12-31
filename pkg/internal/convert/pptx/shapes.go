@@ -493,12 +493,11 @@ func (r *reader) effects(fc *fillCtx, chain []*ooxml.Element, style *ooxml.Eleme
 	}
 }
 
-// fixGradient turns a shape's linear gradient so it keeps the direction
-// PowerPoint gives it on the page: the gradient's angle turned by the
-// shape's whole rotation, or, when the gradient does not rotate with the
-// shape (20.1.8.33 gradFill rotWithShape false), by its camera's turn
-// alone, not its own rotation turn (20.1.7.6 xfrm rot): the camera turns
-// the shape as drawn, its fill with it.
+// fixGradient keeps a shape's linear gradient that does not rotate with it
+// (20.1.8.33 gradFill rotWithShape false) in the direction PowerPoint gives
+// it on the page: turned by the shape's camera alone, not by its own rotation
+// turn (20.1.7.6 xfrm rot), for the camera turns the shape as drawn, its fill
+// with it.
 //
 // # Corpus evidence
 //
@@ -506,23 +505,27 @@ func (r *reader) effects(fc *fillCtx, chain []*ooxml.Element, style *ooxml.Eleme
 //     left-to-right gradient that does not rotate with it, turned a
 //     quarter anticlockwise by its camera, prints its gradient from the
 //     bottom up.
+//   - govdocs/pptx: 036/036279's arrows turned by 10 to 52 degrees and
+//     427/427950's arrow flipped about the horizontal and turned by 21, of
+//     a top-to-bottom gradient that does not rotate with them, print it
+//     straight down the page.
 func fixGradient(s *slides.Shape, chain []*ooxml.Element, turn float64) {
 	if s.Fill.Kind != slides.FillGradient || s.Fill.Gradient.Radial {
 		return
 	}
-	page := s.Rotation
 	for _, el := range chain {
 		if g := spPr(el).Child(ooxml.NSA, "gradFill"); g != nil {
-			if v, ok := g.Attr("rotWithShape"); ok && !ooxml.OnOff(v, true) {
-				page = s.Rotation - turn
+			if v, ok := g.Attr("rotWithShape"); ok && !ooxml.OnOff(v, true) && turn != 0 {
+				g := *s.Fill.Gradient
+				g.Upright = turn
+				if s.FlipH != s.FlipV {
+					// Under one flip the shape's own space turns the other way.
+					g.Upright = -turn
+				}
+				s.Fill.Gradient = &g
 			}
 			break
 		}
-	}
-	if d := page - s.Rotation; d != 0 {
-		g := *s.Fill.Gradient
-		g.Angle = math.Mod(g.Angle+d+720, 360)
-		s.Fill.Gradient = &g
 	}
 }
 

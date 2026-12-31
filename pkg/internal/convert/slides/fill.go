@@ -35,7 +35,7 @@ func (b *builder) fill(f *Fill, box typeset.Rect, ops []typeset.PathOp, mode sha
 		}
 		g := f.Gradient
 		p := shape.Paint{
-			Kind: shape.PaintGradient, Angle: g.Angle, Radial: g.Radial, Circle: g.Circle, Tile: g.Tile,
+			Kind: shape.PaintGradient, Angle: g.Angle, Upright: g.Upright, Radial: g.Radial, Circle: g.Circle, Tile: g.Tile,
 			Rect: g.Rect, Off: [2]float64{2*g.CenterX - 1, 2*g.CenterY - 1},
 		}
 		stops := g.Stops

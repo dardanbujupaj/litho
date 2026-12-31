@@ -598,6 +598,9 @@ func TestShapes_Scene3D(t *testing.T) {
 	}
 }
 
+// TestShapes_GradientTurn checks the turn a gradient does not follow in a
+// shape flipped and turned by 90 degrees: its own under rotWithShape false,
+// never its camera's.
 func TestShapes_GradientTurn(t *testing.T) {
 	t.Parallel()
 	grad := func(attrs string) string {
@@ -609,15 +612,15 @@ func TestShapes_GradientTurn(t *testing.T) {
 		want       float64
 	}{
 		{"a gradient turns with its shape", grad(""), 0},
-		{"a gradient that does not rotate with the shape keeps the page's direction", grad(`rotWithShape="0"`), 270},
+		{"a gradient that does not rotate with the shape keeps the page's direction", grad(`rotWithShape="0"`), -90},
 		{"a camera's turn turns the gradient with the shape", grad("") + camera, 0},
-		{"one that does not rotate with the shape too", grad(`rotWithShape="0"`) + camera, 270},
+		{"one that does not rotate with the shape too", grad(`rotWithShape="0"`) + camera, -90},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := oneSlide(t, sp("S", tc.spPr, "")).Shapes[0]
-			if s.Fill.Gradient == nil || s.Fill.Gradient.Angle != tc.want {
-				t.Errorf("gradient %+v, want an angle of %v", s.Fill.Gradient, tc.want)
+			if s.Fill.Gradient == nil || s.Fill.Gradient.Angle != 0 || s.Fill.Gradient.Upright != tc.want {
+				t.Errorf("gradient %+v, want an angle of 0, upright by %v", s.Fill.Gradient, tc.want)
 			}
 		})
 	}

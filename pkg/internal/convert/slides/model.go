@@ -528,6 +528,8 @@ type Gradient struct {
 	// gradient instead, Angle ignored.
 	Angle  float64
 	Radial bool
+	// Upright is that of [shape.Paint].
+	Upright float64
 	// CenterX and CenterY are the centre of a radial gradient as fractions
 	// of the box's width and height (20.1.8.46 path with fillToRect; ODF
 	// draw:cx and draw:cy), 0.5 each for the middle: the reader resolves
