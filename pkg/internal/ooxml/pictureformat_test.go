@@ -14,3 +14,23 @@ func TestPictureFormat_SVGBehindALongComment(t *testing.T) {
 		t.Errorf("format %q, want svg", got)
 	}
 }
+
+// TestPictureFormat_TellsMarkupByItsRoot tells an SVG picture in UTF-16, and
+// takes no other XML for one.
+func TestPictureFormat_TellsMarkupByItsRoot(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		`<?xml version="1.0" encoding="UTF-16"?><svg/>`: "svg",
+		`<?xml version="1.0"?><html/>`:                  "",
+	} {
+		wide := []byte{0xFF, 0xFE}
+		for _, c := range []byte(in) {
+			wide = append(wide, c, 0)
+		}
+		for _, data := range [][]byte{[]byte(in), wide} {
+			if got := PictureFormat(data); got != want {
+				t.Errorf("format of %q %q, want %q", data, got, want)
+			}
+		}
+	}
+}

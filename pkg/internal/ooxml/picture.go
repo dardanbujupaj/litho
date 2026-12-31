@@ -1,11 +1,10 @@
 package ooxml
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
@@ -23,46 +22,30 @@ import (
 // layout refuses a picture without a positive size.
 const minPictureSide = 1e-3
 
-// svgSniffBytes is how much of the start of a picture [PictureFormat]
-// searches for an <svg tag or an XML declaration, for a file
-// [imagefile.Sniff] does not tell.
-const svgSniffBytes = 1024
-
-// PictureFormat names the format of picture data from its signature:
-// "png", "jpeg", "gif", "bmp", "tiff", "ico", "jpeg 2000", "svg", "emf",
-// "wmf", or "" when unknown.
+// PictureFormat names the format of picture data from its signature, as
+// [imagefile.Sniff] and [metafile.Format] tell it: "png", "jpeg", "gif",
+// "bmp", "tiff", "ico", "jpeg 2000", "svg", "emf", "wmf", or "" for any other.
 func PictureFormat(data []byte) string {
 	switch imagefile.Sniff(data) {
+	case imagefile.PNG:
+		return "png"
+	case imagefile.JPEG:
+		return "jpeg"
+	case imagefile.GIF:
+		return "gif"
+	case imagefile.BMP:
+		return "bmp"
+	case imagefile.TIFF:
+		return "tiff"
 	case imagefile.ICO:
 		return "ico"
 	case imagefile.JPEG2000:
 		return "jpeg 2000"
 	case imagefile.SVG:
 		return "svg"
-	case imagefile.Unknown, imagefile.PNG, imagefile.JPEG, imagefile.GIF, imagefile.WebP, imagefile.BMP, imagefile.TIFF:
+	case imagefile.Unknown, imagefile.WebP:
 	}
-	switch {
-	case bytes.HasPrefix(data, []byte("\x89PNG")):
-		return "png"
-	case bytes.HasPrefix(data, []byte{0xFF, 0xD8}):
-		return "jpeg"
-	case bytes.HasPrefix(data, []byte("GIF8")):
-		return "gif"
-	case bytes.HasPrefix(data, []byte("BM")):
-		return "bmp"
-	case bytes.HasPrefix(data, []byte("II*\x00")), bytes.HasPrefix(data, []byte("MM\x00*")):
-		return "tiff"
-	case len(data) >= 44 && binary.LittleEndian.Uint32(data) == 1 && string(data[40:44]) == " EMF":
-		return "emf"
-	case bytes.HasPrefix(data, []byte{0xD7, 0xCD, 0xC6, 0x9A}), bytes.HasPrefix(data, []byte{1, 0, 9, 0}), bytes.HasPrefix(data, []byte{2, 0, 9, 0}):
-		return "wmf"
-	}
-	head := bytes.TrimSpace(data[:min(len(data), svgSniffBytes)])
-	head = bytes.TrimPrefix(head, []byte("\xef\xbb\xbf"))
-	if bytes.HasPrefix(head, []byte("<?xml")) || bytes.HasPrefix(head, []byte("<svg")) || bytes.Contains(head, []byte("<svg")) {
-		return "svg"
-	}
-	return ""
+	return strings.ToLower(metafile.Format(data))
 }
 
 // PictureFault returns the code of the warning for a picture that err,
