@@ -106,7 +106,7 @@ func TestReconstructText_RunGapAtItemScale(t *testing.T) {
 		{Text: "f", X: 150.48, Y: 100.3, Width: 9.9, FontSize: 18},
 		{Text: "1", X: 157.14, Y: 96.63, Width: 7.61, FontSize: 13.14},
 	}
-	fonts := []runFont{
+	fonts := []*runFont{
 		{name: "C2_0", font: f, size: 1, height: 18},
 		{name: "C2_0", font: f, size: 1, height: 13.14},
 	}

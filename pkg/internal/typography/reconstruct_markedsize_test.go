@@ -30,7 +30,7 @@ func TestReconstructText_WordGapAcrossMarkedContent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fonts := []runFont{
+			fonts := []*runFont{
 				{name: "TT2", size: 1, height: 12.96, marked: 1},
 				{name: "TT3", size: 1, height: 7.44, marked: tc.marked},
 			}

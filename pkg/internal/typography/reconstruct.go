@@ -86,7 +86,7 @@ func ReconstructText(ctx context.Context, elements []models.TextElement, beads [
 //     not move. On issue14928.pdf it reads "ap rès" as PDF.js does: a
 //     soft hyphen earlier on the line moves the text after it back by its
 //     advance, until the Td that sets "rès" where the page shows it.
-func reconstructText(ctx context.Context, elements []models.TextElement, fonts []runFont, beads []document.Bead) string {
+func reconstructText(ctx context.Context, elements []models.TextElement, fonts []*runFont, beads []document.Bead) string {
 	if len(elements) == 0 {
 		return ""
 	}
@@ -641,7 +641,7 @@ type runTracker struct {
 	// lastIdx indexes the glyph in last, to look up its font.
 	lastIdx int
 	// fonts is the font of each element, or nil when unknown.
-	fonts []runFont
+	fonts []*runFont
 	// elements are the elements fonts pairs with.
 	elements []models.TextElement
 	// items is the [textItemStarts] of elements, or nil when the fonts are
@@ -658,7 +658,7 @@ type runTracker struct {
 // newRunTracker starts tracking runs at the first of elements. fonts is
 // the font of each element, or nil when unknown, and items their
 // [textItemStarts].
-func newRunTracker(elements []models.TextElement, fonts []runFont, items []int) runTracker {
+func newRunTracker(elements []models.TextElement, fonts []*runFont, items []int) runTracker {
 	r := runTracker{start: elements[0], last: elements[0], fonts: fonts, elements: elements, items: items, advIdx: -1, marks: newMarkAdvances(elements, fonts)}
 	if advances(elements[0]) {
 		r.adv, r.advIdx = elements[0], 0
@@ -704,7 +704,7 @@ const (
 // getTextContent, OPS.paintXObject, where the form's text is read with a
 // builder of its own). Space glyphs carry no position in PDF.js, so they
 // neither begin an item nor end one. It returns nil without fonts.
-func textItemStarts(elements []models.TextElement, fonts []runFont) []int {
+func textItemStarts(elements []models.TextElement, fonts []*runFont) []int {
 	if fonts == nil {
 		return nil
 	}
@@ -756,6 +756,9 @@ func textItemStarts(elements []models.TextElement, fonts []runFont) []int {
 // OPS.endMarkedContent, each of which calls flushTextContentItem). Unlike
 // a Do, it leaves the glyph after it compared with the glyph before it, as
 // a change of font does.
+//
+// The elements shown alike share one runFont ([runRecorder.add]), which is
+// not modified once recorded.
 type runFont struct {
 	name    string
 	font    *Font
@@ -782,7 +785,7 @@ type runFont struct {
 // and numbers the streams and segments it names. gapWidths holds the
 // [runFont] gapWidth of the elements that have one, by element index.
 type runRecorder struct {
-	fonts     []runFont
+	fonts     []*runFont
 	ids       int
 	gapWidths map[int]float64
 }
@@ -793,6 +796,18 @@ func (r *runRecorder) recordGapWidth(i int, w float64) {
 		r.gapWidths = make(map[int]float64)
 	}
 	r.gapWidths[i] = w
+}
+
+// add records f, which the caller keeps, for the next element. The glyphs of
+// a show operator have one in common, and so do those of the next while the
+// text state stays the same, so f is copied once for as long as it repeats.
+func (r *runRecorder) add(f *runFont) {
+	if n := len(r.fonts); n > 0 && *r.fonts[n-1] == *f {
+		r.fonts = append(r.fonts, r.fonts[n-1])
+		return
+	}
+	own := *f
+	r.fonts = append(r.fonts, &own)
 }
 
 // next returns a stream or segment number no element has been given yet.
@@ -1522,7 +1537,7 @@ func spaceGlyphsBetween(elems []models.TextElement, p, i int) int {
 //     thread_300_300653.pdf) and on 1 more page of a file that still differs
 //     (govdocs thread_300_300695.pdf), and on none fewer; facturx, pdf20,
 //     pdfcpu and pdfjs do not move.
-func literalSpaceSize(elems []models.TextElement, fonts []runFont, p, i int) float64 {
+func literalSpaceSize(elems []models.TextElement, fonts []*runFont, p, i int) float64 {
 	prev, el := elems[p], elems[i]
 	if fonts != nil && prev.MCID == el.MCID {
 		prevSize, size := math.Abs(fonts[p].size), math.Abs(fonts[i].size)
@@ -1685,7 +1700,7 @@ func stringHasRTL(s string) bool {
 //     PDF.js, which reads no beads, breaks the line at each. Reading the
 //     text inside a bead in content order makes words match PDF.js on that
 //     file and on none fewer; facturx, pdf20, pdfcpu and pdfjs do not move.
-func reconstructWithBeads(ctx context.Context, elements []models.TextElement, fonts []runFont, beads []document.Bead) string {
+func reconstructWithBeads(ctx context.Context, elements []models.TextElement, fonts []*runFont, beads []document.Bead) string {
 	if len(fonts) != len(elements) {
 		fonts = nil
 	}
@@ -1709,9 +1724,9 @@ func reconstructWithBeads(ctx context.Context, elements []models.TextElement, fo
 			return ""
 		}
 		groupElements := make([]models.TextElement, len(group))
-		var groupFonts []runFont
+		var groupFonts []*runFont
 		if fonts != nil {
-			groupFonts = make([]runFont, len(group))
+			groupFonts = make([]*runFont, len(group))
 		}
 		for k, i := range group {
 			groupElements[k] = elements[i]
@@ -2014,7 +2029,7 @@ const trackingSpaceFactor = 0.102
 //     measures the gap at 13 points and reads "^Riverine". Taking the size
 //     of the glyph before a marked-content operator makes words match PDF.js
 //     on that page and on none fewer; no file moves.
-func wordSpaceThreshold(elems []models.TextElement, fonts []runFont, p, i int, lineThreshold float64) float64 {
+func wordSpaceThreshold(elems []models.TextElement, fonts []*runFont, p, i int, lineThreshold float64) float64 {
 	prev, el := elems[p], elems[i]
 	if prev.MCID != el.MCID || (fonts != nil && fonts[p].marked != fonts[i].marked) {
 		return trackingSpaceFactor * math.Abs(prev.FontSize)
@@ -2346,7 +2361,7 @@ type markAdvances struct {
 
 // newMarkAdvances indexes the nonspacing marks of elements. fonts is the
 // font of each element, or nil when unknown.
-func newMarkAdvances(elements []models.TextElement, fonts []runFont) markAdvances {
+func newMarkAdvances(elements []models.TextElement, fonts []*runFont) markAdvances {
 	if len(fonts) == len(elements) {
 		m := markAdvances{recorded: make([]float64, len(fonts))}
 		for k, f := range fonts {
@@ -2420,7 +2435,7 @@ func (m markAdvances) drift(a, b int) float64 {
 // size, or in a font of another resource name and another font, the change
 // PDF.js starts a new item on (src/core/evaluator.js, buildTextContentItem,
 // as [runTracker.fontChanged] reads it).
-func itemEndingSpace(elems []models.TextElement, fonts []runFont, p, i int) int {
+func itemEndingSpace(elems []models.TextElement, fonts []*runFont, p, i int) int {
 	for k := p + 1; k < i; k++ {
 		if !isSpaceGlyph(elems[k].Text) {
 			continue
@@ -2439,7 +2454,7 @@ func itemEndingSpace(elems []models.TextElement, fonts []runFont, p, i int) int 
 // font dictionary gives its code ([recordProgramGapWidths]). Every other
 // element, and elements itself, are left as they are; without fonts paired
 // one to one it returns elements.
-func gapMeasured(elements []models.TextElement, fonts []runFont) []models.TextElement {
+func gapMeasured(elements []models.TextElement, fonts []*runFont) []models.TextElement {
 	if len(fonts) != len(elements) {
 		return elements
 	}

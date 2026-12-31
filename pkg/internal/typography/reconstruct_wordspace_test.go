@@ -25,7 +25,7 @@ func TestReconstructText_LiteralSpaceFollowsTheGlyphSize(t *testing.T) {
 		{Text: " ", X: 162.9, Y: 611.8, Width: 3.28, FontSize: 11.8},
 		{Text: "j", X: 163.4, Y: 611.8, Width: 4.73, FontSize: 21.3},
 	}
-	fonts := []runFont{
+	fonts := []*runFont{
 		{name: "F9", font: f, size: 1},
 		{name: "F9", font: f, size: 1},
 		{name: "F9", font: f, size: 1},
@@ -45,13 +45,13 @@ func TestReconstructText_WordSpaceFollowsTheGlyphSize(t *testing.T) {
 
 	// glyphs lays out texts left to right at the given page sizes, each
 	// glyph as wide as its size, with gaps[i] before glyph i+1.
-	glyphs := func(texts []string, sizes, gaps []float64, mcids []int) ([]models.TextElement, []runFont) {
+	glyphs := func(texts []string, sizes, gaps []float64, mcids []int) ([]models.TextElement, []*runFont) {
 		var elems []models.TextElement
-		var fonts []runFont
+		var fonts []*runFont
 		x := 100.0
 		for i, s := range texts {
 			elems = append(elems, models.TextElement{Text: s, X: x, Y: 500, Width: sizes[i], FontSize: sizes[i], MCID: mcids[i]})
-			fonts = append(fonts, runFont{name: "F1", font: f, size: 1})
+			fonts = append(fonts, &runFont{name: "F1", font: f, size: 1})
 			x += sizes[i]
 			if i < len(gaps) {
 				x += gaps[i]

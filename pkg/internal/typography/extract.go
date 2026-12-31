@@ -364,7 +364,7 @@ func extractTextRecursive(ctx context.Context, doc *document.Document, machine *
 			// which its synthetic Q has already put back.
 			for len(runs.fonts) < len(*elements) {
 				key.gapWidth = runs.gapWidths[len(runs.fonts)]
-				runs.fonts = append(runs.fonts, key)
+				runs.add(&key)
 				if el := (*elements)[len(runs.fonts)-1]; isShow && skipsAdvance(el.Text) {
 					key.unadvanced += el.Width
 				}
@@ -940,7 +940,7 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 	}
 	var runs *runRecorder
 	if record.runFonts {
-		runs = &runRecorder{fonts: make([]runFont, 0, estimatedCap)}
+		runs = &runRecorder{fonts: make([]*runFont, 0, estimatedCap)}
 	}
 	resources := page.DrawResources
 	if record.merged {
@@ -985,7 +985,7 @@ func extractElements(ctx context.Context, doc *document.Document, machine *graph
 		)
 	}
 
-	var runFonts []runFont
+	var runFonts []*runFont
 	if runs != nil {
 		runFonts = runs.fonts
 	}
@@ -1074,7 +1074,7 @@ func (r extractionRecord) glyphBytes() int64 {
 		}
 	}
 	if r.runFonts {
-		n += int64(unsafe.Sizeof(runFont{}))
+		n += int64(unsafe.Sizeof((*runFont)(nil)))
 	}
 	return n
 }
@@ -1086,7 +1086,7 @@ type extraction struct {
 	origins  []int
 	fontRefs []int
 	pageOps  []int
-	runFonts []runFont
+	runFonts []*runFont
 }
 
 // OriginUnattributable marks an element whose bytes are not in the operations
@@ -1459,7 +1459,7 @@ type ShownText struct {
 	PageOps []int
 	// fonts are the run fonts parallel to Elements, nil when they do not
 	// pair one to one with them.
-	fonts []runFont
+	fonts []*runFont
 	// beads are the article thread beads on the page, when they cover every
 	// glyph (see [beadsCoverAllElements]).
 	beads []document.Bead
@@ -1475,9 +1475,9 @@ func (s ShownText) Text(ctx context.Context) string {
 // aside: the caller orders a part of the page itself.
 func (s ShownText) TextOf(ctx context.Context, indices []int) string {
 	elements := make([]models.TextElement, len(indices))
-	var fonts []runFont
+	var fonts []*runFont
 	if s.fonts != nil {
-		fonts = make([]runFont, len(indices))
+		fonts = make([]*runFont, len(indices))
 	}
 	for i, k := range indices {
 		elements[i] = s.Elements[k]

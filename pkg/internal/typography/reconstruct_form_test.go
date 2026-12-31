@@ -14,11 +14,11 @@ import (
 
 // streamFonts returns one run font per element, all in the font F1 at
 // size, placed in the streams and segments given.
-func streamFonts(size float64, streams, segments []int) []runFont {
+func streamFonts(size float64, streams, segments []int) []*runFont {
 	f := &Font{}
-	fonts := make([]runFont, len(streams))
+	fonts := make([]*runFont, len(streams))
 	for i := range streams {
-		fonts[i] = runFont{name: "F1", font: f, size: size, stream: streams[i], segment: segments[i]}
+		fonts[i] = &runFont{name: "F1", font: f, size: size, stream: streams[i], segment: segments[i]}
 	}
 	return fonts
 }
@@ -288,7 +288,7 @@ func TestExtractElements_RunFontsNameStreams(t *testing.T) {
 	if len(ex.runFonts) != len(ex.elements) {
 		t.Fatalf("got %d run fonts for %d elements, want one each", len(ex.runFonts), len(ex.elements))
 	}
-	first := map[byte]runFont{}
+	first := map[byte]*runFont{}
 	for i, el := range ex.elements {
 		if _, ok := first[el.Text[0]]; !ok {
 			first[el.Text[0]] = ex.runFonts[i]
