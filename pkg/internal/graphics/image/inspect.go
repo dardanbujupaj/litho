@@ -296,8 +296,8 @@ func normalAppearance(ctx context.Context, doc *document.Document, annotDict ast
 		ref, _ := nObj.(ast.PdfIndirectRef)
 		return v, ref, true
 	case ast.PdfDict:
-		state, ok := annotDict["AS"].(ast.PdfName)
-		if !ok {
+		state, err := document.ResolveName(ctx, doc, annotDict["AS"])
+		if err != nil || state == "" {
 			// Without /AS the state is ambiguous, unless there is only one.
 			if len(v) != 1 {
 				return ast.PdfStream{}, none, false
