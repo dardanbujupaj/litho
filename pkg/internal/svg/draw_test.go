@@ -389,10 +389,6 @@ func TestDraw_RootAndEdgeCases(t *testing.T) {
 			"style-comments", `<svg width="100" height="100"><rect width="100" height="100" style="/*x*/fill:lime/*y*/"/></svg>`,
 			[]probe{{50, 50, lime}},
 		},
-		{
-			"symbol-transform-ignored", `<svg width="100" height="100"><symbol id="s" transform="translate(50 0)"><rect width="50" height="100" fill="red"/></symbol><use href="#s"/></svg>`,
-			[]probe{{25, 50, red}, {75, 50, white}},
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

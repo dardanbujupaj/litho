@@ -49,6 +49,10 @@ func TestDraw_BoundingBox(t *testing.T) {
 			[]probe{{60, 70, lime}, {80, 70, white}},
 		},
 		{
+			"symbol-moved", `<symbol id="m" transform="translate(50 50)"><rect width="40" height="40" fill="lime"/></symbol><use href="#m" mask="url(#half)"/>`,
+			[]probe{{60, 70, lime}, {80, 70, white}, {10, 10, white}},
+		},
+		{
 			"switch", `<g mask="url(#half)"><switch><rect width="40" height="100" fill="lime"/><rect width="100" height="100"/></switch></g>`,
 			[]probe{{10, 50, lime}, {30, 50, white}},
 		},

@@ -722,8 +722,17 @@ const useOutside = "a use element was left out: the document it references is no
 
 // use draws the element a use references (SVG 1.1, 5.6), translated by x
 // and y and styled as the use's child. A symbol, or an svg, becomes a
-// viewport of the use's width and height, 100% by default. A reference
-// that does not resolve, or that leads back to itself, draws nothing.
+// viewport of the use's width and height, 100% by default, under its own
+// transform (SVG 2, 5.5; SVG 1.1 gives a symbol none). A reference that does
+// not resolve, or that leads back to itself, draws nothing.
+//
+// # Corpus evidence
+//
+//   - probe, svg: Chromium 159 applies the transform of a symbol after the x
+//     and y of the use and before the symbol's own x, y, clip and viewBox. Its
+//     percentages and its origin are those of the viewport around the use.
+//   - resvg/svg: structure/symbol/with-transform.svg expects the transform
+//     ignored, as SVG 1.1 has it.
 func (r *renderer) use(n *html.Node, st *style, s sink) {
 	id, ok := strings.CutPrefix(strings.TrimSpace(href(n)), "#")
 	if !ok {
@@ -751,9 +760,7 @@ func (r *renderer) use(n *html.Node, st *style, s sink) {
 		if !ts.displayed {
 			return
 		}
-		// The element's own transform is ignored: SVG 1.1, 5.5 gives a
-		// symbol none, and resvg and the SVG 1.1 test suite follow it.
-		r.viewport(r.viewportOf(target, ts, n, st), inner)
+		r.viewport(r.viewportOf(target, ts, n, st), inner.with(r.transformOf(target, ts)))
 	default:
 		r.element(target, st, inner)
 	}

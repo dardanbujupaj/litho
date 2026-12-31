@@ -618,7 +618,7 @@ func (r *renderer) useBBox(n *html.Node, st *style, m typeset.Matrix) bbox {
 	if !ts.displayed {
 		return bbox{}
 	}
-	return r.viewportBBox(r.viewportOf(t, ts, n, st), m)
+	return r.viewportBBox(r.viewportOf(t, ts, n, st), r.transformOf(t, ts).Then(m))
 }
 
 // viewportBBox returns the bounding box of what the viewport v shows.
