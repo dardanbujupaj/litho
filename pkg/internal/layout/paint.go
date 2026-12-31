@@ -179,6 +179,9 @@ type painter struct {
 	// fragments that paint before it, nil for none: a decoration line
 	// spanning several runs does not cross them (decoRun).
 	cuts []bool
+	// runs is what the decorations of the line being painted ask of its
+	// glyph runs ([painter.runsOf]).
+	runs lineRuns
 	// joinLine is the line whose joined Office underlines joins holds,
 	// by glyph run ([painter.officeUnderline]).
 	joinLine *lineBox
@@ -2152,17 +2155,22 @@ type decoShadow struct {
 //     overline 1 to 30px thick at 16, 20, 40 and 50px ends one pixel
 //     below the glyphs' top edge.
 func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.TextDecoration, sh *decoShadow) {
-	for _, d := range it.box.decos {
+	if len(it.box.decos) == 0 {
+		return
+	}
+	lr := p.runsOf(l)
+	at := slices.Index(l.items, it)
+	turned, writer := transposed(p.e.frameOf(it.box)), writerInline(it.box)
+	for i, d := range it.box.decos {
 		lines := d.lines & which
 		if lines == 0 {
 			continue
 		}
-		g, ok := p.decoGeom(it, l, d, sh)
+		g, ok := p.decoGeom(it, l, d, sh, turned)
 		if !ok {
 			continue
 		}
-		start := p.decoStart(it, l, d)
-		dl := decoLine{it: it, l: l, page: page, style: d.style, color: g.color, thick: g.thick, x0: start, x: it.x, w: it.w, office: d.office, unit: d.unit}
+		dl := decoLine{it: it, l: l, page: page, style: d.style, color: g.color, thick: g.thick, x: it.x, w: it.w, office: d.office, unit: d.unit}
 		if sh != nil {
 			dl.dx, dl.dy = sh.x, sh.y
 		}
@@ -2171,12 +2179,12 @@ func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.
 				continue
 			}
 			k := decoIndex(line)
-			runs := []*lineItem{it}
+			var runs []*lineItem
 			if sh == nil && p.blink() {
 				// One line spans the runs of the decorating box that
 				// touch: the first run draws an underline or overline under
 				// the glyphs of all, the last a line-through over them.
-				from, to, ok := p.decoRun(it, l, d, k, line == css.LineThrough)
+				from, to, ok := p.decoRun(lr, at, i, k, g, line == css.LineThrough)
 				if !ok {
 					continue
 				}
@@ -2186,8 +2194,10 @@ func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.
 					lo, hi = min(lo, r.x), max(hi, r.x+r.w)
 				}
 				dl.x, dl.w = lo, hi-lo
+			} else {
+				runs = []*lineItem{it}
 			}
-			if writerInline(it.box) {
+			if writer {
 				lo, hi := l.writerDecoBounds()
 				dl.x, dl.w = max(dl.x, lo), min(dl.x+dl.w, hi)-max(dl.x, lo)
 			}
@@ -2196,7 +2206,10 @@ func (p *painter) textDecorations(it *lineItem, l *lineBox, page int, which css.
 			if line == css.LineThrough && g.throughThick > 0 {
 				dl.thick = g.throughThick
 			}
-			dl.x0 = start
+			dl.x0 = it.x
+			if d.style != css.DecorationSolid && d.style != css.DecorationDouble {
+				dl.x0 = p.decoStart(it, lr, d)
+			}
 			if j, ok := p.officeUnderline(it, l, d); ok && dl.under {
 				// One line under the runs it joins, its pattern from the
 				// first run's start.
@@ -2302,16 +2315,17 @@ type decoGeom struct {
 }
 
 // decoGeom returns where decoration d draws on item it of line l, false
-// when it draws nothing.
-func (p *painter) decoGeom(it *lineItem, l *lineBox, d deco, sh *decoShadow) (decoGeom, bool) {
-	if transposed(p.e.frameOf(it.box)) {
+// when it draws nothing. turned reports an item whose line is turned over
+// ([transposed]).
+func (p *painter) decoGeom(it *lineItem, l *lineBox, d deco, sh *decoShadow, turned bool) (decoGeom, bool) {
+	if turned {
 		// The line is turned over across its middle (overRight): each
 		// line is placed as on the line before the turn, then reflected
 		// across the baseline it is measured from.
 		u := *it
 		u.ascent, u.descent = it.descent, it.ascent
 		g, ok := p.flatDecoGeom(&u, l, d, sh)
-		under := decoBaseline(it, l, d)
+		under := p.decoBaseline(it, l, d)
 		g.y[0] = float64(2*under) - g.y[0] - g.thick
 		g.y[1] = float64(2*it.baseline) - g.y[1] - g.thick
 		through := g.thick
@@ -2404,7 +2418,7 @@ func (p *painter) flatDecoGeom(it *lineItem, l *lineBox, d deco, sh *decoShadow)
 	}
 	g.y[0] = it.baseline + pos
 	if p.blink() {
-		g.y[0] = decoBaseline(it, l, d) + pos
+		g.y[0] = p.decoBaseline(it, l, d) + pos
 	}
 	top := it.baseline - it.ascent
 	g.y[1] = top
@@ -2450,98 +2464,6 @@ func blinkLineThrough(baseline, ascent, size, thick float64, auto bool) float64 
 		resolved = size / 10
 	}
 	return baseline - a + roundPx(float64(2*a)/3-float64(resolved/2))
-}
-
-// decoRun returns the first and last indices in l's items of the runs
-// that draw decoration line k of d with item it: it and the runs beside
-// it that d decorates at the same place, in the same colour and moved by
-// the same relative offset. It reports false when another run of them
-// draws the line: the first for an underline or overline, the last for a
-// line-through (last).
-func (p *painter) decoRun(it *lineItem, l *lineBox, d deco, k int, last bool) (int, int, bool) {
-	at := slices.Index(l.items, it)
-	if at < 0 {
-		return 0, -1, false
-	}
-	g, _ := p.decoGeom(it, l, d, nil)
-	ox, oy := inlineOffset(it.box.parent)
-	joins := func(a, b *lineItem) bool {
-		if b.text == nil || b.text.Face == nil || b.box == nil || b.box.hidden {
-			return false
-		}
-		if math.Abs(a.x+a.w-b.x) > metricSlack && math.Abs(b.x+b.w-a.x) > metricSlack {
-			return false
-		}
-		bx, by := inlineOffset(b.box.parent)
-		if bx != ox || by != oy || effectOwner(b.box, parentBox) != effectOwner(it.box, parentBox) {
-			return false
-		}
-		for _, bd := range b.box.decos {
-			if bd != d {
-				continue
-			}
-			bg, ok := p.decoGeom(b, l, bd, nil)
-			return ok && bg.color == g.color && bg.thick == g.thick && bg.y[k] == g.y[k]
-		}
-		return false
-	}
-	cut := func(i int) bool { return i < len(p.cuts) && p.cuts[i] }
-	from, to := at, at
-	for from > 0 && !cut(from) && joins(l.items[from], l.items[from-1]) {
-		if !last {
-			return 0, -1, false
-		}
-		from--
-	}
-	for to+1 < len(l.items) && !cut(to+1) && joins(l.items[to], l.items[to+1]) {
-		if last {
-			return 0, -1, false
-		}
-		to++
-	}
-	return from, to, true
-}
-
-// decoBaseline returns the baseline, below the line top, of the decorating
-// box of d on line l: the line's for a block container, the inline box's
-// own for an inline box, the baseline of item it when the box is not on
-// the line.
-func decoBaseline(it *lineItem, l *lineBox, d deco) float64 {
-	o := d.origin
-	if o == nil {
-		return it.baseline
-	}
-	if o.kind != kindInline {
-		return l.baseline
-	}
-	for _, f := range l.frags {
-		if f.box == o || o.node != nil && f.box.node == o.node {
-			return f.base
-		}
-	}
-	return it.baseline
-}
-
-// decoStart returns the left edge, relative to the line box, of the first
-// glyph run of line l that d decorates: a wavy line keeps its phase from
-// there across the runs of other boxes.
-func (p *painter) decoStart(it *lineItem, l *lineBox, d deco) float64 {
-	x := it.x
-	if d.origin == nil || !p.blink() {
-		return x
-	}
-	for _, o := range l.items {
-		if o.text == nil || o.x >= x {
-			continue
-		}
-		for _, od := range o.box.decos {
-			if od.origin == d.origin {
-				x = o.x
-				break
-			}
-		}
-	}
-	return x
 }
 
 // decoLine is one decoration line of item it of line l to paint: its top
@@ -2960,7 +2882,7 @@ func (p *painter) officeJoins(l *lineBox) map[*lineItem]officeJoin {
 			if d.lines&css.Underline == 0 || d.line == css.OfficeLineNone {
 				continue
 			}
-			g, ok := p.decoGeom(it, l, d, nil)
+			g, ok := p.decoGeom(it, l, d, nil, false)
 			if !ok {
 				return run{}, false
 			}
