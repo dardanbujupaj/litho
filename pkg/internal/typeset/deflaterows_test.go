@@ -58,8 +58,9 @@ func TestEncodeImage_HoldsNoMoreThanTheStoreKeeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Two compressors and two buffers that grew to the hold.
-	if grew := after.TotalAlloc - before.TotalAlloc; grew > 2*writer.DeflaterState+8*hold {
+	// Two compressors and two buffers that grew to the hold. The race detector
+	// drops pooled ones, which are then made again.
+	if grew := after.TotalAlloc - before.TotalAlloc; !typeset.RaceEnabled && grew > 2*writer.DeflaterState+8*hold {
 		t.Errorf("encoding allocated %d bytes for a hold of %d", grew, hold)
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {

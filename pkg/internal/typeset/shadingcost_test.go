@@ -28,6 +28,9 @@ func shadedPage(kind ShadingKind, n, stops int, alpha float64) *Page {
 // TestShadingCostCoversAShading holds what the writer charges for a distinct
 // shading to what it holds until the file is written.
 func TestShadingCostCoversAShading(t *testing.T) {
+	if RaceEnabled {
+		t.Skip("the race detector makes the heap hold more than it does in a normal build")
+	}
 	for _, tc := range []struct {
 		scenario string
 		kind     ShadingKind
