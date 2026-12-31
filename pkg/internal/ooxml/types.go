@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -122,16 +123,16 @@ func RGB(v uint32) css.Color { return css.Color(typeset.RGB(v)) }
 // Part 1, 17.3.2.41): the lightness of c in HSL taken to l·t + 1 - t, each
 // component then cut down to a whole 255th. t is clamped to [0, 1].
 func Tint(c css.Color, t float64) css.Color {
-	t = clamp01(t)
+	t = numeric.Unit(t)
 	h, s, l := toHSL(c)
-	return wordLevels(fromHSL(h, s, clamp01(float64(l*t)+1-t), c.A))
+	return wordLevels(fromHSL(h, s, numeric.Unit(float64(l*t)+1-t), c.A))
 }
 
 // Shade darkens c towards black as Word computes a themeShade (ECMA-376
 // Part 1, 17.3.2.41): the lightness of c in HSL scaled by s, each
 // component then cut down to a whole 255th. s is clamped to [0, 1].
 func Shade(c css.Color, s float64) css.Color {
-	s = clamp01(s)
+	s = numeric.Unit(s)
 	h, sat, l := toHSL(c)
 	return wordLevels(fromHSL(h, sat, float64(l*s), c.A))
 }
@@ -150,7 +151,7 @@ func Shade(c css.Color, s float64) css.Color {
 //     w:color and w:shd values Word stored beside a theme colour and a tint
 //     or a shade, the rule gives 80 exactly, the blend 23.
 func wordLevels(c css.Color) css.Color {
-	f := func(v float64) float64 { return math.Floor(clamp01(v)*255) / 255 }
+	f := func(v float64) float64 { return math.Floor(numeric.Unit(v)*255) / 255 }
 	return css.Color{R: f(c.R), G: f(c.G), B: f(c.B), A: c.A}
 }
 

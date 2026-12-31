@@ -179,7 +179,7 @@ func WordRunReach(fx *css.OfficeEffects, size, descent float64) (above, below fl
 		below = max(below, glow+b+dy)
 	}
 	if rf := fx.Reflection; rf != nil && (rf.StartAlpha > 0 || rf.EndAlpha > 0) {
-		end := wordReflectionShift(rf, size) + float64(unit(rf.EndPos)*float64(wordRunBox*size)) + float64(k*radius(rf.Blur))
+		end := wordReflectionShift(rf, size) + float64(numeric.Unit(rf.EndPos)*float64(wordRunBox*size)) + float64(k*radius(rf.Blur))
 		below = max(below, end-max(descent, 0))
 	}
 	return max(above, 0), max(below, 0)
@@ -355,7 +355,7 @@ func wordReflection(ctx context.Context, src *Source, rf *css.OfficeReflection, 
 	}
 	if rf.FadeDir == 90 {
 		// Word draws nothing past the end of a downward fade.
-		if end := fade.Y + float64(unit(rf.EndPos)*fade.Height); area.Y+area.Height > end {
+		if end := fade.Y + float64(numeric.Unit(rf.EndPos)*fade.Height); area.Y+area.Height > end {
 			area.Height = max(end-area.Y, 0)
 		}
 	}

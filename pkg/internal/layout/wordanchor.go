@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -63,17 +64,9 @@ func newWordShape(poly []css.WrapPoint, x, y, w, h float64, gap [4]float64) *wor
 	}
 	s := &wordShape{gap: gap, pts: make([]wrapPt, 0, min(len(poly), maxWrapPoints))}
 	for _, p := range poly[:min(len(poly), maxWrapPoints)] {
-		s.pts = append(s.pts, wrapPt{x: x + float64(clamp01(p.X)*w), y: y + float64(clamp01(p.Y)*h)})
+		s.pts = append(s.pts, wrapPt{x: x + float64(numeric.Unit(p.X)*w), y: y + float64(numeric.Unit(p.Y)*h)})
 	}
 	return s
-}
-
-// clamp01 returns v within [0, 1], 0 for NaN.
-func clamp01(v float64) float64 {
-	if !(v > 0) {
-		return 0
-	}
-	return min(v, 1)
 }
 
 // extent returns the left and right edges of the part of the contour over

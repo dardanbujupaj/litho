@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -63,7 +64,7 @@ func Ramp(stops []RampStop) []RampStop {
 // ramp is [Ramp] in the caller's own s, which it changes and may return.
 func ramp(s []RampStop) []RampStop {
 	for i := range s {
-		s[i].Pos = clamp01(s[i].Pos)
+		s[i].Pos = numeric.Unit(s[i].Pos)
 	}
 	slices.SortStableFunc(s, func(a, b RampStop) int {
 		switch {
@@ -162,7 +163,7 @@ type rampBlend struct {
 
 func newRampBlend(a, b RampStop) rampBlend {
 	raise := func(c css.Color) [3]float64 {
-		return [3]float64{detmath.Pow(clamp01(c.R), rampGamma), detmath.Pow(clamp01(c.G), rampGamma), detmath.Pow(clamp01(c.B), rampGamma)}
+		return [3]float64{detmath.Pow(numeric.Unit(c.R), rampGamma), detmath.Pow(numeric.Unit(c.G), rampGamma), detmath.Pow(numeric.Unit(c.B), rampGamma)}
 	}
 	return rampBlend{a: a, b: b, pa: raise(a.Color), pb: raise(b.Color)}
 }

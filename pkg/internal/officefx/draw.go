@@ -175,9 +175,9 @@ func paintAlpha(content []typeset.Fragment) float64 {
 	switch p, _ := content[0].(*typeset.Path); {
 	case p == nil || p.Fill != nil && p.Stroke != nil:
 	case p.Stroke != nil:
-		return unit(p.Stroke.Color.A)
+		return numeric.Unit(p.Stroke.Color.A)
 	case p.Fill != nil && p.Fill.Shading == nil && p.Fill.Tiling == nil:
-		return unit(p.Fill.Color.A)
+		return numeric.Unit(p.Fill.Color.A)
 	}
 	return 1
 }
@@ -195,7 +195,7 @@ func fillAlpha(content []typeset.Fragment) float64 {
 		if p.Fill == nil {
 			continue
 		}
-		v := unit(p.Fill.Color.A)
+		v := numeric.Unit(p.Fill.Color.A)
 		if p.Fill.Shading != nil || p.Fill.Tiling != nil || !math.IsNaN(a) && a != v {
 			return 1
 		}
@@ -335,9 +335,9 @@ func reflect(ctx context.Context, src *Source, r *css.OfficeReflection, m typese
 		t := float64((2*f - 1) * half)
 		return px(cx+float64(t*dx), s.Grid.X), px(cy+float64(t*dy), s.Grid.Y)
 	}
-	x0, y0 := at(unit(r.StartPos))
-	x1, y1 := at(unit(r.EndPos))
-	if err := effect.AlphaRamp(ctx, s, x0, y0, x1, y1, unit(r.StartAlpha), unit(r.EndAlpha)); err != nil {
+	x0, y0 := at(numeric.Unit(r.StartPos))
+	x1, y1 := at(numeric.Unit(r.EndPos))
+	if err := effect.AlphaRamp(ctx, s, x0, y0, x1, y1, numeric.Unit(r.StartAlpha), numeric.Unit(r.EndAlpha)); err != nil {
 		return nil, Notes{}, err
 	}
 	f, err := encodeFrag(ctx, s)
@@ -410,7 +410,7 @@ func tinted(ctx context.Context, cov *effect.Surface, c typeset.Color) (typeset.
 
 // opaqueEnough returns c as a page colour and whether it paints anything.
 func opaqueEnough(c css.Color) (typeset.Color, bool) {
-	t := typeset.Color{R: unit(c.R), G: unit(c.G), B: unit(c.B), A: unit(c.A)}
+	t := typeset.Color{R: numeric.Unit(c.R), G: numeric.Unit(c.G), B: numeric.Unit(c.B), A: numeric.Unit(c.A)}
 	return t, t.A > 0
 }
 
@@ -421,14 +421,6 @@ func radius(r float64) float64 {
 		return 0
 	}
 	return min(r, MaxRadius)
-}
-
-// unit returns v within [0, 1], 0 for NaN.
-func unit(v float64) float64 {
-	if !(v > 0) {
-		return 0
-	}
-	return min(v, 1)
 }
 
 // offset returns the move of dist points along dir degrees, clockwise

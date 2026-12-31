@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/layout"
 	"github.com/gotenberg/litho/pkg/internal/limits"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/odf"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 	"github.com/gotenberg/litho/pkg/internal/warn"
@@ -66,16 +67,16 @@ func (b *builder) fillAlpha(p odf.Props) (alpha float64, graded bool) {
 	switch {
 	case p.Has("draw:opacity"):
 		if v, ok := odf.Percent(p.Get("draw:opacity")); ok {
-			alpha = clamp01(v)
+			alpha = numeric.Unit(v)
 		}
 	case p.Has("draw:opacity-name"):
 		if g := b.draws().Opacities[p.Get("draw:opacity-name")]; g != nil {
-			alpha = clamp01(float64(g.StartValue+g.EndValue) / 2)
+			alpha = numeric.Unit(float64(g.StartValue+g.EndValue) / 2)
 			graded = g.StartValue != g.EndValue
 		}
 	case p.Has("style:background-transparency"):
 		if v, ok := odf.Percent(p.Get("style:background-transparency")); ok {
-			alpha = clamp01(1 - v)
+			alpha = numeric.Unit(1 - v)
 		}
 	}
 	return alpha, graded
@@ -135,7 +136,7 @@ func (b *builder) hatchPicture(u string) *layout.Picture {
 	if !ok || err != nil || h == nil {
 		return nil
 	}
-	col := typeset.Color{R: float64(h.Color.R) / 255, G: float64(h.Color.G) / 255, B: float64(h.Color.B) / 255, A: clamp01(alpha)}
+	col := typeset.Color{R: float64(h.Color.R) / 255, G: float64(h.Color.G) / 255, B: float64(h.Color.B) / 255, A: numeric.Unit(alpha)}
 	style := office.ParseHatchStyle(h.Style)
 	return &layout.Picture{
 		Width: 1, Height: 1, NoNaturalWidth: true, NoNaturalHeight: true, NoRatio: true,
@@ -170,9 +171,9 @@ func (b *builder) cssGradient(g *odf.Gradient, alpha, w, h float64) *css.Gradien
 	stop := func(at float64, c odf.Color) css.GradientStop {
 		cc := cssColor(c)
 		cc.A *= alpha
-		return css.GradientStop{Color: cc, Position: css.Dimension{Kind: css.Percent, Value: clamp01(at)}}
+		return css.GradientStop{Color: cc, Position: css.Dimension{Kind: css.Percent, Value: numeric.Unit(at)}}
 	}
-	bd := clamp01(g.Border)
+	bd := numeric.Unit(g.Border)
 	out := &css.Gradient{Kind: css.LinearGradient, Angle: 180 - g.Angle}
 	switch g.Style {
 	case "axial":
@@ -220,12 +221,4 @@ func (b *builder) cssGradient(g *odf.Gradient, alpha, w, h float64) *css.Gradien
 		}
 	}
 	return out
-}
-
-// clamp01 returns v held to [0, 1], 0 for NaN.
-func clamp01(v float64) float64 {
-	if !(v > 0) {
-		return 0
-	}
-	return min(v, 1)
 }

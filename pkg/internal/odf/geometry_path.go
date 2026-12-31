@@ -85,7 +85,7 @@ func RegularPolygon(mem *limits.Budget, corners int, concave bool, sharpness flo
 		n *= 2
 		// T lies on MR, R the midpoint of the arc PQ at radius 1, at
 		// (1 - s%) of its length.
-		inner = 1 - clamp01(sharpness/100)
+		inner = 1 - numeric.Unit(sharpness/100)
 		if corners%2 == 0 {
 			start -= float64(step / 2)
 		}

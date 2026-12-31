@@ -179,8 +179,8 @@ func glyphMatrix(b typeset.Rect, align css.RectAlign, sx, sy, kx, ky, dist, dir 
 	// Scaling about the alignment point is scaling about the centre and
 	// moving by the alignment point's offset from the centre times 1 less
 	// the scale.
-	dx += float64((unit(align.X) - 0.5) * b.Width * (1 - sx))
-	dy += float64((unit(align.Y) - 0.5) * b.Height * (1 - sy))
+	dx += float64((numeric.Unit(align.X) - 0.5) * b.Width * (1 - sx))
+	dy += float64((numeric.Unit(align.Y) - 0.5) * b.Height * (1 - sy))
 	// x' = sx (x + tx y), y' = sy (ty x + y), about the centre.
 	m := typeset.Matrix{A: sx, B: float64(sy * ty), C: float64(sx * tx), D: sy}
 	return typeset.Translate(-cx, -cy).Then(m).Then(typeset.Translate(cx+dx, cy+dy))
@@ -476,7 +476,7 @@ func glyphReflection(ctx context.Context, t *typeset.Text, rf *css.OfficeReflect
 	px := g.Pixels()
 	sx0, sy0 := px.ApplyXY(x0, y0)
 	sx1, sy1 := px.ApplyXY(x1, y1)
-	if err := effect.AlphaRamp(ctx, s, sx0, sy0, sx1, sy1, unit(rf.StartAlpha), unit(rf.EndAlpha)); err != nil {
+	if err := effect.AlphaRamp(ctx, s, sx0, sy0, sx1, sy1, numeric.Unit(rf.StartAlpha), numeric.Unit(rf.EndAlpha)); err != nil {
 		return nil, Notes{}, err
 	}
 	img, err := Straight(ctx, s)

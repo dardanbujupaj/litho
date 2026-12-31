@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 )
 
 // SchemeResolver returns the colour a scheme colour name stands for
@@ -48,7 +49,7 @@ func DrawingColorChoice(c *Element, scheme SchemeResolver) (css.Color, bool) {
 		ok = true
 	case "hslClr":
 		h, _ := Int(attrOr(c, "hue"))
-		col = fromHSL(math.Mod(float64(h)/60000/360, 1), clamp01(pct(c, "sat")), clamp01(pct(c, "lum")), 1)
+		col = fromHSL(math.Mod(float64(h)/60000/360, 1), numeric.Unit(pct(c, "sat")), numeric.Unit(pct(c, "lum")), 1)
 		ok = true
 	case "sysClr":
 		col, ok = sysColor(c)
@@ -89,7 +90,7 @@ func DrawingColorChoice(c *Element, scheme SchemeResolver) (css.Color, bool) {
 //     HSL gives 22.5 and its floating-point arithmetic 22.500000000000004.
 func wholeLevels(c css.Color) css.Color {
 	level := func(v float64) float64 {
-		return math.Max(0, math.Ceil(float64(clamp01(v)*255)-0.5-levelSlack)) / 255
+		return math.Max(0, math.Ceil(float64(numeric.Unit(v)*255)-0.5-levelSlack)) / 255
 	}
 	c.R, c.G, c.B = level(c.R), level(c.G), level(c.B)
 	return c
@@ -105,9 +106,6 @@ func pct(c *Element, name string) float64 {
 	v, _ := Int(attrOr(c, name))
 	return float64(v) / 100000
 }
-
-// clamp01 clamps v to [0, 1].
-func clamp01(v float64) float64 { return max(0, min(1, v)) }
 
 // gammaIn converts an sRGB component to DrawingML's linear RGB
 // (ECMA-376 Part 1, 20.1.2.3.30 scrgbClr) on the sRGB transfer curve
@@ -134,11 +132,11 @@ func clamp01(v float64) float64 { return max(0, min(1, v)) }
 //     the sRGB curve's colour for 32 shades of DrawingML shapes, the power
 //     of 2.3's for none; libreoffice/xlsx, openxmlsdk/xlsx: Excel for 17,
 //     none.
-func gammaIn(v float64) float64 { return toLinear(clamp01(v)) }
+func gammaIn(v float64) float64 { return toLinear(numeric.Unit(v)) }
 
 // gammaOut converts a linear RGB component back to sRGB, as [gammaIn]
 // reads it.
-func gammaOut(v float64) float64 { return fromLinear(clamp01(v)) }
+func gammaOut(v float64) float64 { return fromLinear(numeric.Unit(v)) }
 
 // sysColor returns the colour of a sysClr (ECMA-376 Part 1, 20.1.2.3.33):
 // the system colour its val names, as Office draws it, whatever its
@@ -221,11 +219,11 @@ func transformColor(col css.Color, c *Element) css.Color {
 		v := pct(m, "val")
 		switch m.Local {
 		case "alpha":
-			col.A = clamp01(v)
+			col.A = numeric.Unit(v)
 		case "alphaMod":
-			col.A = clamp01(col.A * v)
+			col.A = numeric.Unit(col.A * v)
 		case "alphaOff":
-			col.A = clamp01(col.A + v)
+			col.A = numeric.Unit(col.A + v)
 		case "red", "redMod", "redOff":
 			col.R = linearComponent(col.R, m.Local[3:], v)
 		case "green", "greenMod", "greenOff":
@@ -291,7 +289,7 @@ func gammaShift(c float64) float64 { return gammaOut(c) }
 // shadeColor darkens c towards black by the fraction s of its linear RGB
 // it keeps (ECMA-376 Part 1, 20.1.2.3.31 shade).
 func shadeColor(c css.Color, s float64) css.Color {
-	s = clamp01(s)
+	s = numeric.Unit(s)
 	c.R, c.G, c.B = gammaOut(gammaIn(c.R)*s), gammaOut(gammaIn(c.G)*s), gammaOut(gammaIn(c.B)*s)
 	return c
 }
@@ -299,7 +297,7 @@ func shadeColor(c css.Color, s float64) css.Color {
 // tintComponent tints one sRGB component towards white by 1-t of the way
 // in linear RGB (ECMA-376 Part 1, 20.1.2.3.34 tint).
 func tintComponent(c, t float64) float64 {
-	t = clamp01(t)
+	t = numeric.Unit(t)
 	return gammaOut(1 - float64((1-gammaIn(c))*t))
 }
 
@@ -352,9 +350,9 @@ func hslTransform(col css.Color, op string, v float64) css.Color {
 		h++
 	}
 	if op == "satMod" && s > 1 {
-		return freeSaturation(h, s, clamp01(l), col.A)
+		return freeSaturation(h, s, numeric.Unit(l), col.A)
 	}
-	return fromHSL(h, clamp01(s), clamp01(l), col.A)
+	return fromHSL(h, numeric.Unit(s), numeric.Unit(l), col.A)
 }
 
 // freeSaturation returns the colour of hue h, saturation s past 1 and
@@ -377,6 +375,6 @@ func hslTransform(col css.Color, op string, v float64) css.Color {
 //     255,149,62.
 func freeSaturation(h, s, l, a float64) css.Color {
 	c := fromHSL(h, s, l, a)
-	c.R, c.G, c.B = clamp01(c.R), clamp01(c.G), clamp01(c.B)
+	c.R, c.G, c.B = numeric.Unit(c.R), numeric.Unit(c.G), numeric.Unit(c.B)
 	return c
 }

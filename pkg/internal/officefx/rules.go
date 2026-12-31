@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/effect"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -255,7 +256,7 @@ func reflectionMatrix(rf *css.OfficeReflection, b typeset.Rect) typeset.Matrix {
 func skewScale(b typeset.Rect, align css.RectAlign, sx, sy, kx, ky float64) typeset.Matrix {
 	sx, sy = factor(sx), factor(sy)
 	tx, ty := tanDeg(kx), tanDeg(ky)
-	px, py := b.X+float64(unit(align.X)*b.Width), b.Y+float64(unit(align.Y)*b.Height)
+	px, py := b.X+float64(numeric.Unit(align.X)*b.Width), b.Y+float64(numeric.Unit(align.Y)*b.Height)
 	// x' = sx (x + tx y), y' = sy (ty x + y), about (px, py).
 	m := typeset.Matrix{A: sx, B: float64(sy * ty), C: float64(sx * tx), D: sy}
 	return typeset.Translate(-px, -py).Then(m).Then(typeset.Translate(px, py))
@@ -270,7 +271,7 @@ func FadeLine(r typeset.Rect, rf *css.OfficeReflection) (x0, y0, x1, y1 float64)
 	// The copy's extent along the direction, from its centre.
 	half := (float64(abs(cos)*r.Width) + float64(abs(sin)*r.Height)) / 2
 	at := func(pos float64) (float64, float64) {
-		t := float64((2*unit(pos) - 1) * half)
+		t := float64((2*numeric.Unit(pos) - 1) * half)
 		return cx + float64(t*cos), cy + float64(t*sin)
 	}
 	x0, y0 = at(rf.StartPos)

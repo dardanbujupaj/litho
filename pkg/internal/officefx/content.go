@@ -7,6 +7,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/detmath"
 	"github.com/gotenberg/litho/pkg/internal/effect"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -278,7 +279,7 @@ func Content(ctx context.Context, src *Source, fx *css.OfficeEffects, pixels *ef
 			}
 			defer cover.Release()
 		}
-		if err := Overlay(ctx, g, out, cover, effect.ColorOf(typeset.Color{R: unit(fo.Color.R), G: unit(fo.Color.G), B: unit(fo.Color.B), A: unit(fo.Color.A)}), BlendOf(fo.Blend)); err != nil {
+		if err := Overlay(ctx, g, out, cover, effect.ColorOf(typeset.Color{R: numeric.Unit(fo.Color.R), G: numeric.Unit(fo.Color.G), B: numeric.Unit(fo.Color.B), A: numeric.Unit(fo.Color.A)}), BlendOf(fo.Blend)); err != nil {
 			return nil, Notes{}, err
 		}
 	}

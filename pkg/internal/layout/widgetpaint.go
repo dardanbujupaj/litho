@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
@@ -337,7 +338,7 @@ func (p *painter) slider(b *box, r typeset.Rect, c *Control, t widgetTheme, draw
 		value, thumb = disabledThumb, disabledThumb
 	}
 	thumbR := float64(7.5 * wpx)
-	cx := r.X + thumbR + float64(clamp01(c.Value)*max(r.Width-2*thumbR, 0))
+	cx := r.X + thumbR + float64(numeric.Unit(c.Value)*max(r.Width-2*thumbR, 0))
 	cy := r.Y + float64(r.Height/2)
 	if drawn {
 		th := min(8*wpx, r.Height)
@@ -395,7 +396,7 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 		if c.Kind == ControlMeter {
 			bar := typeset.Rect{X: r.X, Y: r.Y + float64(r.Height/4), Width: r.Width, Height: float64(r.Height / 2)}
 			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(bar), Fill: meterGradient(bar, meterBar)})
-			if v := clamp01(c.Value); v > 0 {
+			if v := numeric.Unit(c.Value); v > 0 {
 				val := bar
 				val.Width = float64(v * bar.Width)
 				p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(val), Fill: meterGradient(val, meterValues[min(int(c.Level), 2)])})
@@ -403,7 +404,7 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 			return
 		}
 		p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(r), Fill: &typeset.Fill{Color: typeset.RGB(0x808080)}})
-		if v := clamp01(c.Value); v > 0 {
+		if v := numeric.Unit(c.Value); v > 0 {
 			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: r.X, Y: r.Y, Width: float64(v * r.Width), Height: r.Height}), Fill: &typeset.Fill{Color: typeset.RGB(0x008000)}})
 		}
 		return
@@ -413,7 +414,7 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 	if c.Kind == ControlMeter {
 		shape := roundedRect(track, cornerRadii(min(h/2, track.Width/2)))
 		p.widgetPath(b, &typeset.Path{Ops: shape, Fill: &typeset.Fill{Color: t.track}})
-		if v := clamp01(c.Value); v > 0 && track.Width > 2*wpx && h > 2*wpx {
+		if v := numeric.Unit(c.Value); v > 0 && track.Width > 2*wpx && h > 2*wpx {
 			fill := t.meter[min(int(c.Level), 2)]
 			p.widgetPath(b, &typeset.Path{Ops: typeset.RectOps(typeset.Rect{X: track.X + wpx, Y: track.Y + wpx, Width: float64(v * (track.Width - 2*wpx)), Height: h - 2*wpx}), Fill: &typeset.Fill{Color: fill}})
 		}
@@ -427,7 +428,7 @@ func (p *painter) bar(b *box, r typeset.Rect, c *Control, t widgetTheme, drawn b
 		p.widgetPath(b, &typeset.Path{Ops: roundedRect(seg, cornerRadii(min(h/2, seg.Width/2))), Fill: &typeset.Fill{Color: t.accent}})
 		return
 	}
-	p.track(b, track, h/2, t.track, t.trackEdge, t.accent, float64(clamp01(c.Value)*track.Width))
+	p.track(b, track, h/2, t.track, t.trackEdge, t.accent, float64(numeric.Unit(c.Value)*track.Width))
 }
 
 // swatch paints the colour of the colour well c in its content box r,
