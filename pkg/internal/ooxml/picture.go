@@ -24,7 +24,8 @@ const minPictureSide = 1e-3
 
 // PictureFormat names the format of picture data from its signature, as
 // [imagefile.Sniff] and [metafile.Format] tell it: "png", "jpeg", "gif",
-// "bmp", "tiff", "ico", "jpeg 2000", "svg", "emf", "wmf", or "" for any other.
+// "webp", "bmp", "tiff", "ico", "jpeg 2000", "svg", "emf", "wmf", or "" for any
+// other.
 func PictureFormat(data []byte) string {
 	switch imagefile.Sniff(data) {
 	case imagefile.PNG:
@@ -33,6 +34,8 @@ func PictureFormat(data []byte) string {
 		return "jpeg"
 	case imagefile.GIF:
 		return "gif"
+	case imagefile.WebP:
+		return "webp"
 	case imagefile.BMP:
 		return "bmp"
 	case imagefile.TIFF:
@@ -43,7 +46,7 @@ func PictureFormat(data []byte) string {
 		return "jpeg 2000"
 	case imagefile.SVG:
 		return "svg"
-	case imagefile.Unknown, imagefile.WebP:
+	case imagefile.Unknown:
 	}
 	return strings.ToLower(metafile.Format(data))
 }

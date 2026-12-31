@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/gotenberg/litho/internal/cfbtest"
@@ -812,21 +813,73 @@ func TestConvert_SameMetadataInEveryFormat(t *testing.T) {
 	}
 }
 
-// TestConvert_SamePictureOutcomeInEveryFormat converts a BMP picture past
-// MaxImagePixels, which no decoder reads reduced, in every format that
+// TestConvert_SamePictureOutcomeInEveryFormat converts a BMP and a WebP picture
+// past MaxImagePixels, which no decoder reads reduced, in every format that
 // holds pictures: the conversion fails naming the limit that raises it, with
 // or without [WithStrictLimits].
 func TestConvert_SamePictureOutcomeInEveryFormat(t *testing.T) {
 	t.Parallel()
-	data := imagetest.BMP(image.NewGray(image.Rect(0, 0, 40, 30)), 24, 96)
 	lim := models.Limits{MaxImagePixels: 100}
-	for _, opts := range [][]ConvertOption{nil, {WithStrictLimits()}} {
-		for name, conv := range reducedPictureConversions(t, data, lim, opts...) {
-			_, err := conv().WriteTo(t.Context(), io.Discard)
-			var le *LimitError
-			if !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) || !errors.As(err, &le) || le.Field != "MaxImagePixels" {
-				t.Errorf("%s, %d options: %v, want ErrImageTooLarge naming MaxImagePixels", name, len(opts), err)
+	for format, data := range map[string][]byte{
+		"BMP":  imagetest.BMP(image.NewGray(image.Rect(0, 0, 40, 30)), 24, 96),
+		"WebP": webpFile(testPicture(40, 30)),
+	} {
+		for _, opts := range [][]ConvertOption{nil, {WithStrictLimits()}} {
+			for name, conv := range reducedPictureConversions(t, data, lim, opts...) {
+				_, err := conv().WriteTo(t.Context(), io.Discard)
+				var le *LimitError
+				if !errors.Is(err, ErrImageTooLarge) || !errors.Is(err, ErrConvertInputTooLarge) || !errors.As(err, &le) || le.Field != "MaxImagePixels" {
+					t.Errorf("%s, %s, %d options: %v, want ErrImageTooLarge naming MaxImagePixels", format, name, len(opts), err)
+				}
 			}
+		}
+	}
+}
+
+// webpFile returns pic as a lossless WebP file.
+func webpFile(pic image.Image) []byte {
+	return imagetest.RIFFWebP(imagetest.Chunk{FourCC: "VP8L", Body: imagetest.VP8L(pic)})
+}
+
+// TestConvert_DrawsWebPInEveryFormat converts a WebP picture, still and
+// animated, in every format that holds pictures: its pixels, those of the first
+// frame, are the page's, without a warning.
+func TestConvert_DrawsWebPInEveryFormat(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(60, 30)
+	for kind, data := range map[string][]byte{"still": webpFile(pic), "animated": imagetest.AnimatedWebP(pic, image.NewGray(pic.Rect))} {
+		cases := reducedPictureConversions(t, data, models.Limits{})
+		fonts := WithConvertFontDirs(convertFontDir(t))
+		cases["rtf"] = func() *Conversion { return FromRTF(bytes.NewReader(jpegPictureRTF(data)), fonts) }
+		cases["markdown"] = func() *Conversion {
+			return FromMarkdown(strings.NewReader("![a](a.webp)"), fonts, WithResources(fstest.MapFS{"a.webp": {Data: data}}))
+		}
+		for name, conv := range cases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var out bytes.Buffer
+				rep, err := conv().WriteTo(t.Context(), &out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rep.Warnings) > 0 {
+					t.Errorf("warnings %+v", rep.Warnings)
+				}
+				r, err := Open(t.Context(), bytes.NewReader(out.Bytes()), int64(out.Len()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				images, err := r.ExtractImages(t.Context(), 1)
+				if err != nil || len(images) != 1 {
+					t.Fatalf("%d images, %v", len(images), err)
+				}
+				got, err := images[0].Decode(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				samePixels(t, got, pic, 0)
+			})
 		}
 	}
 }

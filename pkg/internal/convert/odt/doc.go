@@ -33,11 +33,11 @@
 //   - Tables: column widths, header rows repeated on each page, row
 //     heights, spans, borders in the collapsing or separating model,
 //     padding, backgrounds and vertical alignment, nested tables.
-//   - Frames: pictures (PNG, JPEG, GIF, BMP, TIFF, SVG) as characters,
-//     floating beside the text or standing above it, cropped and mirrored;
-//     text boxes; the replacement pictures of objects; rectangles,
-//     ellipses, lines, polygons and paths, and the custom shapes whose
-//     geometry the shape engine knows, with the text they hold.
+//   - Frames: pictures (PNG, JPEG, GIF, WebP, BMP, TIFF, SVG) as
+//     characters, floating beside the text or standing above it, cropped
+//     and mirrored; text boxes; the replacement pictures of objects;
+//     rectangles, ellipses, lines, polygons and paths, and the custom shapes
+//     whose geometry the shape engine knows, with the text they hold.
 //   - Form controls as LibreOffice prints them, or as interactive form
 //     fields when office.Options.FormFields asks.
 //   - Notes: footnotes at the bottom of their page under the page

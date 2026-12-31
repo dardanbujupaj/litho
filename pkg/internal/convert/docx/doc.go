@@ -119,10 +119,10 @@
 // spaces, text boxes, pictures, and shapes with their fill, opacity and
 // stroke. Charts, Office 2016 charts included, draw from their chart
 // parts. SmartArt draws from its saved drawing, else is laid out from its
-// layout definition. PNG, JPEG, GIF, BMP, TIFF and ICO (its largest image)
-// pictures decode, and SVG, EMF and WMF pictures draw as vectors. JPEG
-// 2000 pictures, linked pictures and embedded objects without a picture
-// are left out with a warning.
+// layout definition. PNG, JPEG, GIF, WebP, BMP, TIFF and ICO (its largest
+// image) pictures decode, and SVG, EMF and WMF pictures draw as vectors.
+// JPEG 2000 pictures, linked pictures and embedded objects without a
+// picture are left out with a warning.
 //
 // # Notes, links and revisions
 //

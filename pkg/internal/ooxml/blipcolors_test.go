@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/internal/imagetest"
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/effect"
 	"github.com/gotenberg/litho/pkg/internal/layout"
@@ -209,5 +210,34 @@ func TestVMLRecolored(t *testing.T) {
 	}
 	if VMLRecolored(t.Context(), nil, pic, nil, scheme) != pic {
 		t.Error("a picture without a p:recolorinfo is not the one given")
+	}
+}
+
+// TestBlipColors_WebP recolours and crops a WebP picture as any other raster
+// one.
+func TestBlipColors_WebP(t *testing.T) {
+	t.Parallel()
+	img := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+	for i := range img.Pix {
+		img.Pix[i] = 0xFF
+	}
+	pic, _, err := DecodePicture(t.Context(), imagetest.RIFFWebP(imagetest.Chunk{FourCC: "VP8L", Body: imagetest.VP8L(img)}), nil, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blip, err := Parse(t.Context(), []byte(`<a:blip xmlns:a="`+NSA+`"><a:clrChange><a:clrFrom><a:srgbClr val="FFFFFF"/></a:clrFrom><a:clrTo><a:srgbClr val="C00000"/></a:clrTo></a:clrChange></a:blip>`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	red := BlipColors(t.Context(), nil, pic, blip, func(e *Element) (css.Color, bool) { return SchemeColor(e, nil) })
+	got, err := red.Source.Decode(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := color.NRGBAModel.Convert(got.At(3, 1)); c != (color.NRGBA{R: 0xC0, A: 0xFF}) {
+		t.Errorf("the white of the picture turns %v, want C00000", c)
+	}
+	if c := Cropped(red, [4]float64{0, 0.5, 0, 0}); c.Vector == nil || c.Width != pic.Width/2 {
+		t.Errorf("cropped to %v by %v", c.Width, c.Height)
 	}
 }
