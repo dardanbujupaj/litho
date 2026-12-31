@@ -190,7 +190,8 @@ func (cs *computeState) scopeRoots(s *scopeRule, owner, n *html.Node) []scopeHit
 	hops := 0
 	a := n
 	for ; isElement(a); a, hops = a.Parent, hops+1 {
-		if cs.m.over {
+		// An implicit root tests no selector, which would charge a step.
+		if cs.m.passOver(); cs.m.over {
 			return nil
 		}
 		if !cs.scopeRoot(s, owner, a) {
