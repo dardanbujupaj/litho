@@ -103,7 +103,8 @@
   },
   "hostile-note-references": {
     "result": "ErrConvertInputTooLarge",
-    "why": "5,000 references to one footnote of 2,000 words: each reference prints the note again, 10,000,000 words, which pass the default memory budget."
+    "max_rss_mib": 1536,
+    "why": "5,000 references to one footnote of 2,000 words: each reference prints the note again, 10,000,000 words, which pass the default memory budget. Each line is charged once, so the budget refuses the document with about 860 MiB alive and the process near 1.2 GiB."
   },
   "hostile-numbering-cycle": {
     "result": "pdf",
