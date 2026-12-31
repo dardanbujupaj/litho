@@ -464,12 +464,30 @@ func TestSubsetCapsTheCodes(t *testing.T) {
 
 func TestToUnicodeWritesSurrogatePairs(t *testing.T) {
 	t.Parallel()
-	data, err := toUnicodeCMap(map[uint16]string{1: "😀", 2: "", 0: "A"}).Bytes(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := toUnicodeText(map[uint16]string{1: "😀", 2: "", 0: "A"})
 	if !strings.Contains(string(data), "1 beginbfchar\n<0001> <D83DDE00>\n") {
 		t.Errorf("ToUnicode = %s, want U+1F600 as a surrogate pair and nothing for codes 0 and 2", data)
+	}
+}
+
+// TestShorterStream compresses a ToUnicode CMap, one of a single code too, and
+// leaves data the filter makes no shorter as it is.
+func TestShorterStream(t *testing.T) {
+	t.Parallel()
+	d := new(writer.Deflater)
+	long := make(map[uint16]string)
+	for i := range uint16(200) {
+		long[i+1] = string(rune('a' + i))
+	}
+	for name, texts := range map[string]map[uint16]string{"one code": {1: "A"}, "200 codes": long} {
+		if s, plain := toUnicodeCMap(d, texts), toUnicodeText(texts); s.Dict["Filter"] != ast.PdfName("FlateDecode") || s.DataSize() >= int64(len(plain)) {
+			t.Errorf("%s: filter %v, %d bytes of %d", name, s.Dict["Filter"], s.DataSize(), len(plain))
+		}
+	}
+	short := []byte("too short to compress")
+	s := shorterStream(d, short)
+	if data, err := s.Bytes(t.Context()); err != nil || !bytes.Equal(data, short) || len(s.Dict) != 0 {
+		t.Errorf("%q is written as %q, %v, %v", short, data, s.Dict, err)
 	}
 }
 

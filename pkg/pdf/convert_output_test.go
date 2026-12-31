@@ -82,7 +82,7 @@ func TestConvert_OutputBound(t *testing.T) {
 				what    string
 			}{
 				{bound: size - 1, written: size - 1, what: "the file"},
-				{bound: 1 << 10, written: 0, what: tc.what},
+				{bound: 1 << 9, written: 0, what: tc.what},
 			} {
 				var out bytes.Buffer
 				rep, err := conversion(tc.bound).WriteTo(context.Background(), &out)

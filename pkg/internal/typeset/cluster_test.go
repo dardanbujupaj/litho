@@ -256,12 +256,11 @@ func TestWriteClusterMapsEveryGlyph(t *testing.T) {
 var bfcharEntry = regexp.MustCompile(`<([0-9A-F]{4})> <([0-9A-F]+)>`)
 
 // toUnicodeTexts returns the texts the bfchar entries of the ToUnicode
-// CMaps in out, a file whose CMap streams are not compressed, name, one per
-// code.
+// CMaps in out name, one per code.
 func toUnicodeTexts(t *testing.T, out []byte) []string {
 	t.Helper()
 	var texts []string
-	for _, block := range bytes.Split(out, []byte("beginbfchar"))[1:] {
+	for _, block := range bytes.Split(inflated(t, out), []byte("beginbfchar"))[1:] {
 		block, _, _ = bytes.Cut(block, []byte("endbfchar"))
 		for _, m := range bfcharEntry.FindAllSubmatch(block, -1) {
 			texts = append(texts, utf16Hex(t, string(m[2])))

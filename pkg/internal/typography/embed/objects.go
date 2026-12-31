@@ -125,10 +125,10 @@ func writeType0Encoded(alloc *writer.ObjAllocator, ref ast.PdfIndirectRef, name,
 }
 
 // flateStream returns data as a FlateDecode stream carrying dict (ISO
-// 32000-1, 7.4.4), compressed by d, which the embedded programs and the
-// CIDToGIDMap take: a font program the subset left whole, as a CID-keyed
-// CFF program is, weighs what its subroutines weigh, and Flate takes a
-// fifth to a half off it.
+// 32000-1, 7.4.4), compressed by d, which the embedded programs, the
+// CIDToGIDMap and the ToUnicode CMap take: a font program the subset left
+// whole, as a CID-keyed CFF program is, weighs what its subroutines weigh, and
+// Flate takes a fifth to a half off it.
 func flateStream(d *writer.Deflater, dict ast.PdfDict, data []byte) ast.PdfStream {
 	// A Deflater writes to a bytes.Buffer, which grows without failing.
 	z, _ := d.Deflate(data)
@@ -199,9 +199,19 @@ func cidVerticalArray(vadvances map[uint16]int, widths map[uint16]uint16, unitsP
 	return result
 }
 
-// toUnicodeCMap returns [toUnicodeText] as a stream, uncompressed.
-func toUnicodeCMap(toUnicode map[uint16]string) ast.PdfStream {
-	return ast.NewStream(ast.PdfDict{}, toUnicodeText(toUnicode))
+// toUnicodeCMap returns [toUnicodeText] as a [shorterStream].
+func toUnicodeCMap(d *writer.Deflater, toUnicode map[uint16]string) ast.PdfStream {
+	return shorterStream(d, toUnicodeText(toUnicode))
+}
+
+// shorterStream returns data as [flateStream] does, or uncompressed when that
+// takes no fewer bytes in the file.
+func shorterStream(d *writer.Deflater, data []byte) ast.PdfStream {
+	z := flateStream(d, ast.PdfDict{}, data)
+	if z.DataSize()+int64(len("/Filter /FlateDecode")) >= int64(len(data)) {
+		return ast.NewStream(ast.PdfDict{}, data)
+	}
+	return z
 }
 
 // toUnicodeText generates the ToUnicode CMap mapping each 2-byte code
