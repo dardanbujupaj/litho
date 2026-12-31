@@ -101,21 +101,23 @@ func seenOnPage(ctx context.Context, after *Reader, pages []*document.Page, page
 		for _, box := range copies[i].Boxes {
 			region = unionBox(region, box)
 		}
-		var within []int
-		for e, el := range s.elements {
-			if el.InkBox == [4]float64{} {
-				continue
-			}
-			for _, box := range copies[i].Boxes {
-				if boxWithin(el.InkBox, box, seenCopyBoxSlack) {
-					within = append(within, e)
-					break
-				}
-			}
-		}
-		runs[k] = spelling(s, within, copies[i].Token)
+		runs[k] = spelling(s, s.glyphsWithin(copies[i].Boxes), copies[i].Token)
 	}
 	return s.showsOwnInk(ctx, after, pg, region, runs)
+}
+
+// glyphsWithin returns the glyphs of s whose ink box lies within one of boxes,
+// up to [seenCopyBoxSlack], in the order the content shows them.
+func (s *textScene) glyphsWithin(boxes [][4]float64) []int {
+	x := newBoxIndex(boxes)
+	x.addTo(len(boxes))
+	var within []int
+	for i, el := range s.elements {
+		if el.InkBox != [4]float64{} && x.any(func(box [4]float64) bool { return boxWithin(el.InkBox, box, seenCopyBoxSlack) }) {
+			within = append(within, i)
+		}
+	}
+	return within
 }
 
 // spelling returns the glyphs of within, glyphs of s in the order the content

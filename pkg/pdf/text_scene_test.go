@@ -237,6 +237,18 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 				t.Error("the run is not copied by its last copy")
 			}
 		},
+		"copies of one removed word": func(t *testing.T) {
+			s := &textScene{}
+			var boxes [][4]float64
+			for i := range n {
+				x, y := float64(i%1000), float64(i/1000)
+				boxes = append(boxes, [4]float64{x, y, x + 0.4, y + 1})
+				s.elements = append(s.elements, models.TextElement{InkBox: boxes[i]})
+			}
+			if got := s.glyphsWithin(boxes); !slices.Equal(got, all) {
+				t.Errorf("%d glyphs found, want %d", len(got), n)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
