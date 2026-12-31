@@ -66,7 +66,8 @@ func pictureContent(ctx context.Context, pic *layout.Picture, rect typeset.Rect)
 // cropped returns pic cut to fo:clip, "rect(top, right, bottom, left)"
 // (ODF 1.3, Part 3, 20.186; XSL 1.0, 7.21.1): the insets in the
 // picture's natural size; the picture keeps its frame's box and shows
-// the rest. pic itself for no clip or one that does not parse.
+// the rest. pic itself for no clip, one that does not parse or one that
+// leaves nothing.
 func cropped(pic *layout.Picture, clip string) *layout.Picture {
 	inner, ok := strings.CutPrefix(strings.TrimSpace(clip), "rect(")
 	if !ok {
@@ -111,7 +112,7 @@ func (r *reader) replaced(el *odf.Element, read bool) {
 			r.warn("ole-object", warn.ContentUnsupported, warn.Approximated, "embedded OLE objects are drawn as their replacement picture")
 		case k.Is(odf.NSDraw, "plugin"):
 			r.warn("media", warn.ContentUnsupported, warn.Approximated, "audio and video are drawn as their replacement picture")
-		case k.Is(odf.NSDraw, "image") && len(paragraphsOf(k)) > 0:
+		case k.Is(odf.NSDraw, "image") && len(paragraphsOf(r.ctx, k)) > 0:
 			r.warn("picture-text", warn.ContentUnsupported, warn.Omitted, "the text over a picture is not drawn")
 		}
 	}

@@ -128,7 +128,7 @@ func (r *reader) shape(ts *tableState, el *odf.Element, at *sheet.Anchor) {
 	if !ok {
 		return
 	}
-	if len(paragraphsOf(el)) > 0 && el.Name.Local != "measure" {
+	if len(paragraphsOf(r.ctx, el)) > 0 && el.Name.Local != "measure" {
 		if art.logic == nil {
 			r.warn("shape-text", warn.ContentUnsupported, warn.Omitted, "the text of lines and connectors is not drawn")
 		} else {
@@ -760,13 +760,7 @@ func (r *reader) transformedPicture(ts *tableState, el *odf.Element, at *sheet.A
 		pts = append(pts, [2]float64{px, py})
 	}
 	local := func(ctx context.Context, box typeset.Rect) []typeset.Fragment {
-		switch {
-		case pic.Vector != nil:
-			return pic.Vector(ctx, box)
-		case pic.Source != nil:
-			return []typeset.Fragment{&typeset.Image{Rect: box, Source: pic.Source}}
-		}
-		return nil
+		return pictureContent(ctx, pic, box)
 	}
 	lin := m
 	lin.E, lin.F = 0, 0

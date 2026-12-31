@@ -16,8 +16,9 @@ import (
 // (office:display). The page style says whether the notes print
 // (sheet.PageSetup Notes).
 func (r *reader) note(sh *sheet.Sheet, a *odf.Element, row, col int) {
-	var paras []string
-	for _, p := range allParagraphs(a) {
+	ps := allParagraphs(r.ctx, a)
+	paras := make([]string, 0, len(ps))
+	for _, p := range ps {
 		var sb strings.Builder
 		r.noteRun(p, &sb, 0)
 		paras = append(paras, sb.String())

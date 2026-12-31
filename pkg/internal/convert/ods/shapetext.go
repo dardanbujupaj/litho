@@ -73,7 +73,7 @@ type shapeText struct {
 //     textarea-vertical-align bottom and middle put it at the bottom and
 //     in the middle.
 func (r *reader) shapeTextOf(container *odf.Element, styleName string, p odf.Props, custom bool) *shapeText {
-	paras := paragraphsOf(container)
+	paras := paragraphsOf(r.ctx, container)
 	if r.fonts == nil || len(paras) == 0 {
 		return nil
 	}
@@ -183,6 +183,8 @@ func (st *shapeText) draw(ctx context.Context, fonts *text.Fonts, box typeset.Re
 	avail := box.Width - st.pad[1] - st.pad[3]
 	w := avail
 	if w <= 0 {
+		// Padding that leaves no room wraps nothing: the lines lay out in
+		// a width far past a line's.
 		w = 1 << 16
 	}
 	type placed struct {
@@ -309,8 +311,8 @@ func (r *reader) textBox(ts *tableState, el, tb *odf.Element, at *sheet.Anchor) 
 
 // paragraphsOf returns the paragraphs of the text of el ([allParagraphs]),
 // none when all are empty.
-func paragraphsOf(el *odf.Element) []*odf.Element {
-	out := allParagraphs(el)
+func paragraphsOf(ctx context.Context, el *odf.Element) []*odf.Element {
+	out := allParagraphs(ctx, el)
 	if !slices.ContainsFunc(out, func(p *odf.Element) bool { return strings.TrimSpace(p.TextContent()) != "" }) {
 		return nil
 	}
@@ -318,10 +320,11 @@ func paragraphsOf(el *odf.Element) []*odf.Element {
 }
 
 // allParagraphs returns the paragraphs of the text of el (ODF 1.3, Part 3,
-// 5.1), those of its lists and sections included, in order.
-func allParagraphs(el *odf.Element) []*odf.Element {
+// 5.1), those of its lists and sections included, in order; those walked so
+// far once ctx ends.
+func allParagraphs(ctx context.Context, el *odf.Element) []*odf.Element {
 	var out []*odf.Element
-	treewalk.Walk(context.Background(), func(s *treewalk.Stack[*odf.Element], e *odf.Element) bool {
+	treewalk.Walk(ctx, func(s *treewalk.Stack[*odf.Element], e *odf.Element) bool {
 		switch {
 		case e.Is(odf.NSText, "p") || e.Is(odf.NSText, "h"):
 			out = append(out, e)
