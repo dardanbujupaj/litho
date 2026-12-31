@@ -1002,7 +1002,8 @@ const minElementCapacity = 64
 // spec-mandated: string operands whose codes place no glyph, under a font
 // that maps none of them, would otherwise reserve an element for every byte.
 // A dense printed page shows a few thousand glyphs, so 1<<15 covers a page set
-// in a small size; a page past it still extracts, its slices grown by append.
+// in a small size; a page past it still extracts, its elements given the room of
+// every byte once they pass it ([roomForGlyph]).
 const maxElementCapacity = 1 << 15
 
 // shownCodes returns the bytes of the strings the text-showing operators of ops
@@ -1187,7 +1188,8 @@ func ExtractElementsAttributed(ctx context.Context, doc *document.Document, mach
 // text-run-level items rather than per-glyph fragments; internal
 // callers that need per-glyph positions (text reconstruction, bidi,
 // crop-clip) keep using the raw output from [ExtractElements]. The
-// context is checked periodically so large pages can be cancelled.
+// context is checked periodically so large pages can be cancelled. The runs
+// take the place of the glyphs in the array of in, which the caller gives up.
 func CoalesceElements(ctx context.Context, in []models.TextElement) []models.TextElement {
 	coalesced := coalesceTextElements(ctx, in)
 	out := coalesced[:0]
@@ -1218,13 +1220,13 @@ const coalesceCancelStride = 512
 // consumers. Grouping glyphs that came from the same text-showing
 // operator restores run-level granularity for the public API without
 // losing the per-glyph positions accumulated elsewhere in the pipeline
-// (text-reconstruction, bidi, crop-clip).
+// (text-reconstruction, bidi, crop-clip). A run is written no further in the
+// array of in than its first glyph, whose text it keeps until its last is read.
 func coalesceTextElements(ctx context.Context, in []models.TextElement) []models.TextElement {
 	if len(in) < 2 {
 		return in
 	}
-	out := make([]models.TextElement, 0, len(in))
-	out = append(out, in[0])
+	out := in[:1]
 	first := 0 // the element the run at the end of out starts at
 	for i := 1; i < len(in); i++ {
 		if i%coalesceCancelStride == 0 && ctx.Err() != nil {

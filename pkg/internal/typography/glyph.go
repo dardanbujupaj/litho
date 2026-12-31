@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 
@@ -118,7 +119,7 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 			offPageGlyph = offPage(glyphBaseline(state, font, fontSize, cid), machine.TextPageBox)
 		}
 
-		if err := roomForGlyph(ctx, machine, *elements); err != nil {
+		if err := roomForGlyph(ctx, machine, elements); err != nil {
 			return err
 		}
 		// Unresolved single-byte glyphs (char == "") still get a
@@ -197,16 +198,27 @@ func processText(ctx context.Context, str ast.PdfString, font *Font, machine *gr
 }
 
 // roomForGlyph returns the refusal of the glyph after elements when the page
-// shows more than [graphics.Machine.MaxGlyphs].
-func roomForGlyph(ctx context.Context, machine *graphics.Machine, elements []models.TextElement) error {
-	if machine.MaxGlyphs == 0 || int64(len(elements)) < machine.MaxGlyphs {
-		return nil
+// shows more than [graphics.Machine.MaxGlyphs]. Elements that are full past
+// [maxElementCapacity] get room for every glyph the strings shown so far can
+// place, one for each byte: grown a step at a time, a long page would be copied
+// at each step, and held twice at the last.
+func roomForGlyph(ctx context.Context, machine *graphics.Machine, elements *[]models.TextElement) error {
+	n, most := int64(len(*elements)), machine.MaxGlyphs
+	if most != 0 && n >= most {
+		err := fmt.Errorf("%w: it shows more than %d glyphs", limits.ErrPageContentTooLarge, most)
+		// An annotation's appearance that does not read is passed over, and this
+		// one is sound.
+		limits.Refused(ctx, err)
+		return err
 	}
-	err := fmt.Errorf("%w: it shows more than %d glyphs", limits.ErrPageContentTooLarge, machine.MaxGlyphs)
-	// An annotation's appearance that does not read is passed over, and this
-	// one is sound.
-	limits.Refused(ctx, err)
-	return err
+	if n >= maxElementCapacity && len(*elements) == cap(*elements) {
+		room := machine.TextCodes - n
+		if most != 0 {
+			room = min(room, most-n)
+		}
+		*elements = slices.Grow(*elements, int(max(room, 1))) // fits int: at most the bytes of the strings shown
+	}
+	return nil
 }
 
 // placesUnmappedCode reports whether processText places a glyph, as an
