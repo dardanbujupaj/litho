@@ -4,6 +4,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
 // randomSide returns a side of a box between 0 and 100, often one other boxes
@@ -70,6 +72,55 @@ func TestBoxIndexFindsWhatAPlainSearchFinds(t *testing.T) {
 	}
 	if found == 0 {
 		t.Error("no search found a box")
+	}
+}
+
+// TestBoxIndexNearestIsTheFirstOfTheNearest compares the index with a look at
+// each point, over points many of which lie at one place, or as far from what
+// is asked for as another.
+func TestBoxIndexNearestIsTheFirstOfTheNearest(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(2, 2))
+	const reach = 0.25
+	point := func() [4]float64 {
+		x, y := float64(r.IntN(40))/16, float64(r.IntN(40))/16
+		if r.IntN(3) == 0 {
+			x, y = 2.5*r.Float64(), 2.5*r.Float64()
+		}
+		if r.IntN(50) == 0 {
+			x = math.NaN()
+		}
+		return [4]float64{x, y, x, y}
+	}
+	points := make([][4]float64, 1200)
+	for i := range points {
+		points[i] = point()
+	}
+	x := newBoxIndex(points)
+	found := 0
+	for added := 0; added <= len(points); added += 3 {
+		x.addTo(added)
+		for range 4 {
+			q := point()
+			p := geom.Point{X: q[0], Y: q[1]}
+			want, best := 0, math.Inf(1)
+			for i, o := range points[:added] {
+				dx, dy := math.Abs(o[0]-p.X), math.Abs(o[1]-p.Y)
+				if dx <= reach && dy <= reach && dx+dy < best {
+					want, best = i, dx+dy
+				}
+			}
+			got, ok := x.nearest(p, reach)
+			if ok == math.IsInf(best, 1) || ok && got != want {
+				t.Fatalf("%d points: nearest to %v = %d, %v, want %d at %v", added, p, got, ok, want, best)
+			}
+			if ok {
+				found++
+			}
+		}
+	}
+	if found == 0 {
+		t.Error("no search found a point")
 	}
 }
 

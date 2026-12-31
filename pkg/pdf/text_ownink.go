@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"math"
 	"math/bits"
 	"slices"
 
@@ -77,49 +76,6 @@ type ownInkOptions struct {
 	omitClip bool
 }
 
-// sceneOrigin is the device-space origin of one glyph of a scene, beside its
-// index.
-type sceneOrigin struct {
-	p geom.Point
-	i int
-}
-
-// originSet holds glyph origins in device space, by the whole pixel they lie
-// in, so a renderer's glyph is looked up among them in constant time.
-type originSet map[image.Point][]sceneOrigin
-
-// add puts p, the origin of glyph i, in the set.
-func (o originSet) add(p geom.Point, i int) {
-	k := image.Pt(int(math.Floor(p.X)), int(math.Floor(p.Y)))
-	o[k] = append(o[k], sceneOrigin{p: p, i: i})
-}
-
-// nearest returns the glyph of the set whose origin lies nearest p, within
-// [sceneOriginSlack], or false when none does.
-func (o originSet) nearest(p geom.Point) (int, bool) {
-	if math.IsNaN(p.X) || math.IsNaN(p.Y) || math.IsInf(p.X, 0) || math.IsInf(p.Y, 0) {
-		return 0, false
-	}
-	best, bestD := 0, math.Inf(1)
-	cx, cy := int(math.Floor(p.X)), int(math.Floor(p.Y))
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -1; dx <= 1; dx++ {
-			for _, q := range o[image.Pt(cx+dx, cy+dy)] {
-				ddx, ddy := math.Abs(q.p.X-p.X), math.Abs(q.p.Y-p.Y)
-				if ddx > sceneOriginSlack || ddy > sceneOriginSlack {
-					continue
-				}
-				// Ties go to the glyph shown first, so the choice is the
-				// same whatever order the map yields its pixels in.
-				if d := ddx + ddy; d < bestD || (d == bestD && q.i < best) {
-					best, bestD = q.i, d
-				}
-			}
-		}
-	}
-	return best, !math.IsInf(bestD, 1)
-}
-
 // glyphPlaces groups the glyphs of a scene by the place they are drawn at:
 // glyphs whose origins lie within [sceneOriginSlack] of one another share a
 // place, in the order the content shows them. A renderer's glyph is known by
@@ -141,24 +97,39 @@ func (o originSet) nearest(p geom.Point) (int, bool) {
 //     7 to clip an image; the fill copy, painted over by the image, shows no
 //     ink of its own.
 type glyphPlaces struct {
-	at      originSet
+	at      *boxIndex
 	of      []int
 	members [][]int
 }
 
 // places returns the places of every glyph of s, at the geometry s draws at.
 func (s *textScene) places() *glyphPlaces {
-	g := &glyphPlaces{at: make(originSet, len(s.elements)), of: make([]int, len(s.elements))}
+	origins := make([][4]float64, len(s.elements))
 	for i, el := range s.elements {
 		p := s.geo.Matrix.Apply(geom.Point{X: el.X, Y: el.Y})
-		if e, ok := g.at.nearest(p); ok {
-			g.of[i] = g.of[e]
-			g.members[g.of[i]] = append(g.members[g.of[i]], i)
-		} else {
-			g.of[i] = len(g.members)
-			g.members = append(g.members, []int{i})
+		origins[i] = [4]float64{p.X, p.Y, p.X, p.Y}
+	}
+	g := &glyphPlaces{at: newBoxIndex(origins), of: make([]int, len(s.elements))}
+	var counts []int
+	for i, o := range origins {
+		c, ok := g.place(geom.Point{X: o[0], Y: o[1]})
+		if !ok {
+			c = len(counts)
+			counts = append(counts, 0)
 		}
-		g.at.add(p, i)
+		g.of[i] = c
+		counts[c]++
+		g.at.addTo(i + 1)
+	}
+	// The glyphs of every place share one slice, each place the length of its
+	// own.
+	g.members = make([][]int, len(counts))
+	all := make([]int, len(origins))
+	for c, n := range counts {
+		g.members[c], all = all[:0:n], all[n:]
+	}
+	for i, c := range g.of {
+		g.members[c] = append(g.members[c], i)
 	}
 	return g
 }
@@ -166,7 +137,7 @@ func (s *textScene) places() *glyphPlaces {
 // place returns the place of the glyph a renderer shows at origin p, or
 // false when no glyph of the scene lies there.
 func (g *glyphPlaces) place(p geom.Point) (int, bool) {
-	e, ok := g.at.nearest(p)
+	e, ok := g.at.nearest(p, sceneOriginSlack)
 	if !ok {
 		return 0, false
 	}
@@ -200,6 +171,9 @@ type glyphOmitter struct {
 	omit   []bool
 	shown  []int
 	hits   []bool
+	// marked holds, for each place whose counts differ that a glyph was shown
+	// at, whether it holds a marked glyph.
+	marked map[int]bool
 }
 
 // newGlyphOmitter returns the omitter that leaves out the glyphs idx names.
@@ -228,7 +202,12 @@ func (o *glyphOmitter) omitGlyph(p geom.Point) bool {
 		}
 		return o.omit[i]
 	}
-	found := false
+	// Every glyph shown there is answered alike, so the glyphs of the place are
+	// read once.
+	found, known := o.marked[c]
+	if known {
+		return found
+	}
 	for _, i := range members {
 		if o.omit[i] {
 			found = true
@@ -237,6 +216,10 @@ func (o *glyphOmitter) omitGlyph(p geom.Point) bool {
 			}
 		}
 	}
+	if o.marked == nil {
+		o.marked = make(map[int]bool)
+	}
+	o.marked[c] = found
 	return found
 }
 

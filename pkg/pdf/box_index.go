@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
 )
 
 // boxIndex finds boxes [minX minY maxX maxY] by where they lie, among those
@@ -177,4 +179,65 @@ func (x *boxIndex) anyIn(k, lo, hi int, holds func(box [4]float64) bool) bool {
 	}
 	mid := (lo + hi) / 2
 	return x.anyIn(2*k+1, lo, mid, holds) || x.anyIn(2*k+2, mid, hi, holds)
+}
+
+// boxDistance is how far p lies from a box, the sum of its distances along x
+// and y, infinite when one of them passes reach or is no number.
+func boxDistance(p geom.Point, box *[4]float64, reach float64) float64 {
+	dx, dy := max(box[0]-p.X, p.X-box[2], 0), max(box[1]-p.Y, p.Y-box[3], 0)
+	if dx <= reach && dy <= reach {
+		return dx + dy
+	}
+	return math.Inf(1)
+}
+
+// nearestBox is what [boxIndex.nearest] found so far.
+type nearestBox struct {
+	number   int
+	distance float64
+}
+
+// nearer reports that a box or a part at distance, first its lowest number,
+// may stand before n: nearer, or as near and with a lower number.
+func (n nearestBox) nearer(distance float64, first int) bool {
+	return distance < n.distance || distance == n.distance && first < n.number
+}
+
+// nearest returns the number of the box added that lies nearest p, within
+// reach of it along x and along y, the lowest of those as near, or false when
+// none does.
+func (x *boxIndex) nearest(p geom.Point, reach float64) (int, bool) {
+	best := nearestBox{distance: math.Inf(1)}
+	if d := boxDistance(p, &x.parts[0].bounds, reach); best.nearer(d, x.parts[0].first) {
+		x.nearestIn(0, 0, len(x.order), p, reach, &best)
+	}
+	return best.number, !math.IsInf(best.distance, 1)
+}
+
+// nearestIn is [boxIndex.nearest] for part k, the boxes from lo to hi, when
+// best may be bettered there.
+func (x *boxIndex) nearestIn(k, lo, hi int, p geom.Point, reach float64, best *nearestBox) {
+	if x.isLeaf(k) {
+		for _, i := range x.order[lo:hi] {
+			if i >= x.added {
+				continue
+			}
+			if d := boxDistance(p, &x.boxes[i], reach); best.nearer(d, i) {
+				*best = nearestBox{number: i, distance: d}
+			}
+		}
+		return
+	}
+	mid := (lo + hi) / 2
+	low, high := &x.parts[2*k+1], &x.parts[2*k+2]
+	dl, dh := boxDistance(p, &low.bounds, reach), boxDistance(p, &high.bounds, reach)
+	if dl <= dh && best.nearer(dl, low.first) {
+		x.nearestIn(2*k+1, lo, mid, p, reach, best)
+	}
+	if best.nearer(dh, high.first) {
+		x.nearestIn(2*k+2, mid, hi, p, reach, best)
+	}
+	if dl > dh && best.nearer(dl, low.first) {
+		x.nearestIn(2*k+1, lo, mid, p, reach, best)
+	}
 }

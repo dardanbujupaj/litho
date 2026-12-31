@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gotenberg/litho/pkg/internal/graphics"
+	"github.com/gotenberg/litho/pkg/internal/render/geom"
 	"github.com/gotenberg/litho/pkg/internal/testlimit"
 	"github.com/gotenberg/litho/pkg/models"
 )
@@ -133,6 +134,30 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 			}
 			if under, err := s.paintedUnder(t.Context(), all); under || err != nil {
 				t.Errorf("painted under: %v, %v, want nothing", under, err)
+			}
+		},
+		"glyphs of one pixel": func(t *testing.T) {
+			s := &textScene{}
+			s.geo.Matrix = geom.Identity
+			for i := range n {
+				s.elements = append(s.elements, models.TextElement{X: float64(i%1000) / 1000, Y: float64(i/1000) / 1000})
+			}
+			if got := len(s.places().members); got != 1 {
+				t.Errorf("%d places, want one: each glyph lies as near the next as a place is wide", got)
+			}
+		},
+		"glyphs of one place the page draws in part": func(t *testing.T) {
+			s := &textScene{elements: make([]models.TextElement, n)}
+			places := s.places()
+			hits := make([]bool, n)
+			o := newGlyphOmitter(places, []int{n - 1}, all[n-1:], hits)
+			for range n {
+				if !o.omitGlyph(geom.Point{}) {
+					t.Fatal("a glyph shown where a marked one lies stays in")
+				}
+			}
+			if !hits[n-1] || hits[0] {
+				t.Error("the glyph marked is not the one left out")
 			}
 		},
 	} {
