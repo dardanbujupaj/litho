@@ -171,8 +171,8 @@ func (e *engine) columnGap(b *box, w float64) float64 {
 }
 
 // maxNotePasses bounds the layouts of a column set again for the footnote
-// areas its calls change: 4. Anti-DoS guard, not spec-mandated: a page's
-// footnotes settle in one or two passes.
+// areas its calls change: 4. Anti-DoS guard, not spec-mandated: an area
+// that pushes its call to the next page may come and go at each layout.
 const maxNotePasses = 4
 
 // minColumnWidth is the used column-width of a column-width of 0: a CSS
@@ -742,6 +742,9 @@ func (e *engine) layoutColumnSet(b *box, s *colSet, cb cblock, y, limit float64,
 		}
 		sig = now
 		cons = pass(-1, 0)
+	}
+	if e.noteSignature() != sig {
+		e.warnNotesMoved("columns", maxNotePasses+1, y)
 	}
 	notes = e.snapshotNotes()
 	last := ctx.lastFrag(cons)

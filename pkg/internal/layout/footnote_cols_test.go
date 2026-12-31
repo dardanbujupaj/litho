@@ -2,11 +2,13 @@ package layout
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // TestFootnote_BalancedColumnsKeepBodiesOnTheirPage puts the bodies of the
@@ -210,4 +212,56 @@ func redYs(res *Result, n int) []float64 {
 	}
 	walk(res.Pages[n-1].Content, typeset.Identity)
 	return out
+}
+
+// TestFootnote_UnsettledCallsAreReported checks that footnotes whose areas
+// push their calls to other pages at each layout, in columns or in the cells
+// of a table, are reported, and that ones that settle are not.
+func TestFootnote_UnsettledCallsAreReported(t *testing.T) {
+	t.Parallel()
+	// Each paragraph is words, a call of a note of so many words, and more
+	// words.
+	paragraphs := func(counts [][3]int) []*Node {
+		block := sty()
+		var out []*Node
+		for _, n := range counts {
+			c := call("c", "")
+			c.Footnote = el(block, txt(block, strings.Repeat("n ", n[2])))
+			out = append(out, el(block, txt(block, strings.Repeat("w ", n[0])), c, txt(block, strings.Repeat(" m", n[1]))))
+		}
+		return out
+	}
+	columns := func(counts ...[3]int) *Node {
+		return doc(el(sty(func(s *css.Style) { s.Columns.Count, s.ColumnGap = 2, css.Pts(px(10)) }), paragraphs(counts)...))
+	}
+	cells := func(counts ...[3]int) *Node {
+		var rows []*Node
+		for _, p := range paragraphs(counts) {
+			rows = append(rows, tr(nil, part(css.TableCell, nil, p)))
+		}
+		return doc(table(nil, rows...))
+	}
+	fonts := ahem(t)
+	for _, tc := range []struct {
+		name string
+		root *Node
+		page PageBox
+		want bool
+	}{
+		{"columns", columns([3]int{4, 3, 14}, [3]int{9, 0, 3}, [3]int{4, 3, 16}, [3]int{2, 1, 15}, [3]int{4, 6, 13}), page(122, 145), true},
+		{"columns that settle", columns([3]int{4, 3, 1}, [3]int{9, 0, 1}), page(122, 145), false},
+		{"cells", cells([3]int{10, 3, 8}, [3]int{10, 1, 10}), page(109, 92), true},
+		{"cells that settle", cells([3]int{4, 3, 1}, [3]int{9, 0, 1}), page(109, 92), false},
+	} {
+		res, err := Layout(t.Context(), tc.root, fonts, Options{Page: tc.page})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := slices.ContainsFunc(res.Warnings, func(w typeset.Warning) bool {
+			return w.Code == warn.LimitReached && w.Effect == warn.Approximated && strings.HasPrefix(w.Message, "the footnotes called in ")
+		})
+		if got != tc.want {
+			t.Errorf("%s: warnings %+v, want the footnotes reported: %v", tc.name, res.Warnings, tc.want)
+		}
+	}
 }

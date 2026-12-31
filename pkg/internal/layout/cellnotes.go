@@ -27,6 +27,24 @@ func (e *engine) layoutTable(t *box, cb cblock, y float64) {
 		}
 		e.layoutTableOnce(t, cb, y)
 	}
+	if !e.cellNotesSettled(t, calls) {
+		e.warnNotesMoved("the cells of a table", maxCellNotePasses+1, y)
+	}
+}
+
+// cellNotesSettled reports whether the body of each call of calls, inside the
+// table box t, that stands on a page stands on that of the line holding the
+// call.
+func (e *engine) cellNotesSettled(t *box, calls []*box) bool {
+	lines := callLines(t, calls)
+	for _, call := range calls {
+		if l := lines[call]; l != nil {
+			if p, ok := e.foot.where[call]; ok && p >= 0 && p != e.pageOf(l.y+eps) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // cellCalls returns the footnote calls inside the table box t, in tree

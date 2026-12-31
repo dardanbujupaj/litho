@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/limits"
 	"github.com/gotenberg/litho/pkg/internal/numeric"
 	"github.com/gotenberg/litho/pkg/internal/typeset"
+	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
 // maxFootnotesPerPage bounds the footnote bodies one page's footnote area
@@ -1042,6 +1044,12 @@ func (e *engine) noteSignature() float64 {
 		sig += float64(float64(p+1) * (fp.h + 2*fp.nh))
 	}
 	return sig
+}
+
+// warnNotesMoved reports that the footnotes called in what, columns or a
+// table's cells at y, still moved when it had been laid out passes times.
+func (e *engine) warnNotesMoved(what string, passes int, y float64) {
+	e.warnOnce(warn.LimitReached, warn.Approximated, fmt.Sprintf("the footnotes called in %s still moved after %d layouts and keep their last places", what, passes), y)
 }
 
 // footSnapshot is the footnote state of the bodies placed so far, which a
