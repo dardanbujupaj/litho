@@ -31,7 +31,7 @@ const strokeTolerance = 1.0 / 4000
 // strokeOutline returns the outline of ops stroked with s (SVG 1.1, 11.4),
 // to be filled with the nonzero rule, in ops' coordinates, nil when the
 // stroke paints nothing. The error is a refusal of mem, which cannot hold the
-// outline, or [stroke.ErrTooComplex].
+// outline, or [stroke.ErrTooComplex] without a budget.
 func strokeOutline(mem *limits.Budget, ops []typeset.PathOp, s *typeset.Stroke) ([]typeset.PathOp, error) {
 	b := opsBBox(ops)
 	diag := detmath.Hypot(b.x1-b.x0, b.y1-b.y0) + s.Width
@@ -47,13 +47,10 @@ func strokeOutline(mem *limits.Budget, ops []typeset.PathOp, s *typeset.Stroke) 
 		Dash: s.Dash, DashPhase: s.DashPhase,
 	}
 	out, err := stroke.Outline(mem, toGeom(ops), st, geom.Identity, diag*strokeTolerance)
-	if limits.Stops(err) {
+	if limits.Stops(err) || errors.Is(err, stroke.ErrTooComplex) {
 		return nil, err
 	}
 	if err != nil {
-		if errors.Is(err, stroke.ErrTooComplex) {
-			return nil, err
-		}
 		return nil, nil //nolint:nilerr // A stroke of no finite outline paints nothing.
 	}
 	return fromGeom(out, geom.Identity), nil
@@ -63,10 +60,6 @@ func strokeOutline(mem *limits.Budget, ops []typeset.PathOp, s *typeset.Stroke) 
 // pattern, as the fill of the stroke's outline.
 func (r *renderer) emitStrokeOutline(sk sink, ops []typeset.PathOp, s *typeset.Stroke, outline *typeset.Fill) {
 	o, err := strokeOutline(r.d.mem, ops, s)
-	if errors.Is(err, stroke.ErrTooComplex) {
-		r.d.warn(warn.LimitReached, warn.Omitted, fmt.Sprintf("a stroke painted with a gradient or a pattern was left out: %v", err))
-		return
-	}
 	if err != nil {
 		r.err, r.full = err, true
 		return
