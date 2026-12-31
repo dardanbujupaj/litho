@@ -14,8 +14,8 @@ import (
 // out for every box from the start, and each part of it holds the bounds of its
 // boxes added so far, so a search passes over the parts that hold none for it.
 //
-// A box is known by its number, its place in boxes, and they are added in the
-// order of their numbers. Not safe for concurrent use while they are.
+// A box is known by its number, its place in boxes. Not safe for concurrent use
+// while boxes are added.
 type boxIndex struct {
 	boxes [][4]float64
 	// order holds the numbers of the boxes in the order of the tree, whose
@@ -25,8 +25,10 @@ type boxIndex struct {
 	// parts holds the tree by levels, the two halves of part k at 2k+1 and
 	// 2k+2, down to parts of [boxIndexLeaf] boxes at the most.
 	parts []boxPart
-	// added is how many boxes were added, those numbered below it.
-	added int
+	// has marks the boxes added, and first is how many of them
+	// [boxIndex.addTo] went through, those numbered below it.
+	has   []bool
+	first int
 }
 
 // boxPart is what a part of the tree of a [boxIndex] holds so far: the bounds
@@ -41,9 +43,9 @@ type boxPart struct {
 const boxIndexLeaf = 8
 
 // boxIndexBytes is about what a [boxIndex] holds for each of its boxes: the box,
-// its number and part in the tree, and its share of the parts, of 40 bytes
-// each, one for two boxes at the most.
-const boxIndexBytes = 32 + 2*8 + 40/2
+// its number and part in the tree, its mark, and its share of the parts, of 40
+// bytes each, one for two boxes at the most.
+const boxIndexBytes = 32 + 2*8 + 1 + 40/2
 
 // emptyBounds holds nothing: every box widens it.
 var emptyBounds = [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
@@ -54,15 +56,28 @@ func newBoxIndex(boxes [][4]float64) *boxIndex {
 	for size := n; size > boxIndexLeaf; size = (size + 1) / 2 {
 		levels++
 	}
-	x := &boxIndex{boxes: boxes, order: make([]int, n), leaf: make([]int, n), parts: make([]boxPart, 2<<levels-1)}
+	x := &boxIndex{boxes: boxes, order: make([]int, n), leaf: make([]int, n), parts: emptyParts(2<<levels-1, n), has: make([]bool, n)}
 	for i := range x.order {
 		x.order[i] = i
 	}
-	for k := range x.parts {
-		x.parts[k] = boxPart{bounds: emptyBounds, first: n}
-	}
 	x.halve(0, 0, n, 0)
 	return x
+}
+
+// emptied returns an index of the boxes of x, none of them added, that shares
+// the layout of its tree.
+func (x *boxIndex) emptied() *boxIndex {
+	n := len(x.boxes)
+	return &boxIndex{boxes: x.boxes, order: x.order, leaf: x.leaf, parts: emptyParts(len(x.parts), n), has: make([]bool, n)}
+}
+
+// emptyParts returns count parts of a tree of n boxes, none of them added.
+func emptyParts(count, n int) []boxPart {
+	parts := make([]boxPart, count)
+	for k := range parts {
+		parts[k] = boxPart{bounds: emptyBounds, first: n}
+	}
+	return parts
 }
 
 // halve orders the boxes from lo to hi, those of part k, so that the first half
@@ -126,12 +141,18 @@ func (x *boxIndex) placeMiddle(lo, hi, mid, side int) {
 
 // addTo adds the boxes numbered below n.
 func (x *boxIndex) addTo(n int) {
-	for ; x.added < n; x.added++ {
-		box := &x.boxes[x.added]
-		// A part that holds the box already lies in others that do.
-		for k := x.leaf[x.added]; x.parts[k].widen(box, x.added) && k > 0; {
-			k = (k - 1) / 2
-		}
+	for ; x.first < n; x.first++ {
+		x.add(x.first)
+	}
+}
+
+// add adds the box numbered i.
+func (x *boxIndex) add(i int) {
+	x.has[i] = true
+	box := &x.boxes[i]
+	// A part that holds the box already lies in others that do.
+	for k := x.leaf[i]; x.parts[k].widen(box, i) && k > 0; {
+		k = (k - 1) / 2
 	}
 }
 
@@ -171,7 +192,7 @@ func (x *boxIndex) anyIn(k, lo, hi int, holds func(box [4]float64) bool) bool {
 	}
 	if x.isLeaf(k) {
 		for _, i := range x.order[lo:hi] {
-			if i < x.added && holds(x.boxes[i]) {
+			if x.has[i] && holds(x.boxes[i]) {
 				return true
 			}
 		}
@@ -219,7 +240,7 @@ func (x *boxIndex) nearest(p geom.Point, reach float64) (int, bool) {
 func (x *boxIndex) nearestIn(k, lo, hi int, p geom.Point, reach float64, best *nearestBox) {
 	if x.isLeaf(k) {
 		for _, i := range x.order[lo:hi] {
-			if i >= x.added {
+			if !x.has[i] {
 				continue
 			}
 			if d := boxDistance(p, &x.boxes[i], reach); best.nearer(d, i) {

@@ -3,6 +3,7 @@ package pdf
 import (
 	"context"
 	"image"
+	"math/bits"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -142,6 +143,81 @@ func TestOwnPixelsAreThoseOfTheGlyphBoxes(t *testing.T) {
 	}
 }
 
+// randomRects adds to s, a scene of a raster of w by h, runs of glyphs whose
+// boxes are small and lie close together or anywhere, some of them empty.
+func randomRects(r *rand.Rand, s *textScene, w, h, count int) [][]int {
+	s.geo.Width, s.geo.Height = w, h
+	runs := make([][]int, count)
+	for k := range runs {
+		spread := []int{4, w - 8}[r.IntN(2)]
+		for range 1 + r.IntN(4) {
+			x, y := r.IntN(spread), r.IntN(min(spread, h-8))
+			rect := image.Rect(x, y, x+r.IntN(8), y+r.IntN(8))
+			if rect.Empty() {
+				rect = image.Rectangle{}
+			}
+			runs[k] = append(runs[k], len(s.rects))
+			s.rects = append(s.rects, rect)
+		}
+	}
+	return runs
+}
+
+// TestGroupedRunsHoldNoPixelTogether expects each run in the first group none
+// of whose runs holds one of its pixels, and left out when there is none.
+func TestGroupedRunsHoldNoPixelTogether(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(7, 7))
+	leftOut := 0
+	for _, count := range []int{0, 1, 2, 10, 60, 200} {
+		s := &textScene{}
+		runs := randomRects(r, s, 60, 40, count)
+		var pending []int
+		for k := range runs {
+			if r.IntN(5) > 0 {
+				pending = append(pending, k)
+			}
+		}
+		var groups [][]int
+		var left []int
+		held := map[image.Point]int{} // the groups that hold each pixel, a bit each
+		for _, k := range pending {
+			pixels, taken := map[image.Point]bool{}, 0
+			for _, i := range runs[k] {
+				for y := s.rects[i].Min.Y; y < s.rects[i].Max.Y; y++ {
+					for x := s.rects[i].Min.X; x < s.rects[i].Max.X; x++ {
+						pixels[image.Pt(x, y)] = true
+						taken |= held[image.Pt(x, y)]
+					}
+				}
+			}
+			g := bits.TrailingZeros(^uint(taken))
+			if g >= maxSceneOwnDrawings {
+				left = append(left, k)
+				continue
+			}
+			if g == len(groups) {
+				groups = append(groups, nil)
+			}
+			groups[g] = append(groups[g], k)
+			for p := range pixels {
+				held[p] |= 1 << g
+			}
+		}
+		gotGroups, gotLeft, err := s.groupRuns(t.Context(), runs, pending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(gotGroups, groups, slices.Equal) || !slices.Equal(gotLeft, left) {
+			t.Fatalf("%d runs: groups %v, left %v, want %v and %v", count, gotGroups, gotLeft, groups, left)
+		}
+		leftOut += len(left)
+	}
+	if leftOut == 0 {
+		t.Error("no run is left out")
+	}
+}
+
 // TestARunOfGlyphsAtOnePlaceShows measures the contrast of 65,536 letters drawn
 // at one place, whose glyph boxes all hold the same pixels.
 func TestARunOfGlyphsAtOnePlaceShows(t *testing.T) {
@@ -220,6 +296,18 @@ func TestJudgingAGlyphCostsNoOther(t *testing.T) {
 			}
 			if held != 8*n/100 {
 				t.Errorf("%d pixels held, want 8 a run", held)
+			}
+		},
+		"runs that each hold every pixel": func(t *testing.T) {
+			s := &textScene{rects: make([]image.Rectangle, n)}
+			s.geo.Width, s.geo.Height = 1000, 1000
+			runs := make([][]int, n)
+			for i := range n {
+				s.rects[i], runs[i] = image.Rect(0, 0, 1000, 1000), all[i:i+1]
+			}
+			groups, left, err := s.groupRuns(t.Context(), runs, all)
+			if err != nil || len(groups) != maxSceneOwnDrawings || len(left) != n-len(groups) {
+				t.Errorf("%d groups, %d runs left, %v", len(groups), len(left), err)
 			}
 		},
 		"a run many runs copy a glyph of": func(t *testing.T) {

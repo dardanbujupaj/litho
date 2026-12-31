@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"math/bits"
 	"slices"
 
 	"github.com/gotenberg/litho/pkg/internal/core/document"
@@ -24,15 +23,8 @@ import (
 // so a page needs as many as the runs piled on one pixel: a few where a
 // heading crosses a large initial or copies of a word lie over one another,
 // so 16 leaves room for every real page, and a run past it is left
-// unjudged. One bit of [runGroups] stands for each drawing.
+// unjudged.
 const maxSceneOwnDrawings = 16
-
-// runGroups marks, at one pixel, the drawings of [maxSceneOwnDrawings] whose
-// runs hold it, one bit each.
-type runGroups uint16
-
-// allRunGroups holds the bit of every drawing [maxSceneOwnDrawings] allows.
-const allRunGroups runGroups = 1<<maxSceneOwnDrawings - 1
 
 // sceneOriginSlack is how far apart, in device pixels, the origin the
 // renderer shows a glyph at and the one text extraction reads for it may lie
@@ -480,42 +472,46 @@ func (s *textScene) groupRuns(ctx context.Context, runs [][]int, pending []int) 
 	if len(pending) == 0 {
 		return nil, nil, nil
 	}
-	w := s.geo.Width
-	held := make([]runGroups, w*s.geo.Height) // fits int: <= MaxRenderPixels, inkMask's NewMask at line 332 runs first
+	// The boxes of the n-th run pending go from starts[n] to starts[n+1]. Two
+	// boxes of whole pixels share one when they share area.
+	var boxes [][4]float64
+	starts := make([]int, 1, len(pending)+1)
+	for _, k := range pending {
+		for _, i := range runs[k] {
+			if r := s.rects[i]; !r.Empty() {
+				boxes = append(boxes, [4]float64{float64(r.Min.X), float64(r.Min.Y), float64(r.Max.X), float64(r.Max.Y)})
+			}
+		}
+		starts = append(starts, len(boxes))
+	}
+	layout := newBoxIndex(boxes)
+	var held []*boxIndex // the boxes of each group
 	for n, k := range pending {
 		if n%100 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
 		}
-		var taken runGroups
-		for _, i := range runs[k] {
-			r := s.rects[i]
-			for y := r.Min.Y; y < r.Max.Y; y++ {
-				for _, g := range held[y*w+r.Min.X : y*w+r.Max.X] {
-					taken |= g
-				}
+		own := boxes[starts[n]:starts[n+1]]
+		// A run joins the first group it fits in, so few groups are drawn.
+		g := slices.IndexFunc(held, func(x *boxIndex) bool {
+			return !slices.ContainsFunc(own, func(box [4]float64) bool {
+				return x.any(func(b [4]float64) bool { return boxesMeet(box, b) })
+			})
+		})
+		if g < 0 {
+			if g = len(held); g == maxSceneOwnDrawings {
+				left = append(left, k)
+				continue
 			}
-		}
-		free := allRunGroups &^ taken
-		if free == 0 {
-			left = append(left, k)
-			continue
-		}
-		// Groups fill lowest first, so the lowest free one exists or is next.
-		g := bits.TrailingZeros16(uint16(free))
-		if g == len(groups) {
-			groups = append(groups, nil)
+			if err := limits.HoldMore(ctx, int64(len(boxes))*boxIndexBytes); err != nil {
+				return nil, nil, err
+			}
+			held, groups = append(held, layout.emptied()), append(groups, nil)
 		}
 		groups[g] = append(groups[g], k)
-		for _, i := range runs[k] {
-			r := s.rects[i]
-			for y := r.Min.Y; y < r.Max.Y; y++ {
-				row := held[y*w+r.Min.X : y*w+r.Max.X]
-				for x := range row {
-					row[x] |= 1 << g
-				}
-			}
+		for i := starts[n]; i < starts[n+1]; i++ {
+			held[g].add(i)
 		}
 	}
 	return groups, left, nil
