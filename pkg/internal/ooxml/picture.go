@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"image/color"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
 	"github.com/gotenberg/litho/pkg/internal/imagefile"
@@ -74,6 +73,7 @@ func PictureFault(err error) (warn.Code, string) {
 	}
 	return warn.PictureUnreadable, "does not decode"
 }
+
 // Picture decodes the picture rel targets, once per target: seen holds those
 // decoded. It returns nil for one that cannot be drawn, reported the first
 // time, and for a linked one, which is not read. An error stop takes ends
@@ -186,7 +186,7 @@ func DecodePicture(ctx context.Context, data []byte, fonts *text.Fonts, name str
 	case err != nil:
 		return nil, "", err
 	}
-	if format == "jpeg" && (cfg.ColorModel == color.GrayModel || cfg.ColorModel == color.YCbCrModel || cfg.ColorModel == color.CMYKModel) {
+	if format == "jpeg" && typeset.KeepsJPEG(cfg.ColorModel) {
 		src, err := typeset.JPEGImage(ctx, data)
 		if err != nil {
 			return nil, "", err

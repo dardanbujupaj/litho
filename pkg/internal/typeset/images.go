@@ -138,6 +138,12 @@ func encodeImage(ctx context.Context, img image.Image) (*ImageSource, error) {
 	return src, nil
 }
 
+// KeepsJPEG reports whether [JPEGImage] takes a JPEG of color model m: gray,
+// YCbCr or CMYK.
+func KeepsJPEG(m color.Model) bool {
+	return m == color.GrayModel || m == color.YCbCrModel || m == color.CMYKModel
+}
+
 // JPEGImage returns the JPEG file data as an [ImageSource] written as it
 // is, decoded by DCTDecode (ISO 32000-1, 7.4.8). It reads the frame header
 // alone and keeps data, which the caller must not modify, or copies it to

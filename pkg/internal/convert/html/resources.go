@@ -510,7 +510,7 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		}
 		return r.encodePicture(ctx, pic, img, format, orient, icc, note)
 	}
-	if format == "jpeg" && orient == 1 && dctModel(cfg.ColorModel) && icc != nil {
+	if format == "jpeg" && orient == 1 && typeset.KeepsJPEG(cfg.ColorModel) && icc != nil {
 		// A JPEG that embeds a colour profile is kept as its bytes, its
 		// colours read through the profile, as the image file import
 		// reads it.
@@ -523,7 +523,7 @@ func (r *resources) decodePicture(ctx context.Context, u string) (*layout.Pictur
 		}
 		return pic, nil
 	}
-	if format == "jpeg" && orient == 1 && dctModel(cfg.ColorModel) {
+	if format == "jpeg" && orient == 1 && typeset.KeepsJPEG(cfg.ColorModel) {
 		src, err := typeset.JPEGImage(ctx, data)
 		if err != nil {
 			return nil, pictureDataError{fmt.Errorf("reading the JPEG image: %w", err)}
@@ -646,12 +646,6 @@ func (r *resources) decodeIcon(ctx context.Context, data []byte) (*layout.Pictur
 	default:
 		return nil, err
 	}
-}
-
-// dctModel reports a JPEG colour model the backend writes as a DCTDecode
-// stream untouched (ISO 32000-1, 7.4.8): grey, YCbCr and CMYK.
-func dctModel(m color.Model) bool {
-	return m == color.GrayModel || m == color.YCbCrModel || m == color.CMYKModel
 }
 
 // isSVG reports a picture in SVG, by its URL's extension or media type,
