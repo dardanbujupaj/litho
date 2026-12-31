@@ -88,31 +88,39 @@ func (r *renderer) foreignLinks(s sink, l []typeset.Link, x, y, w, h float64, cl
 }
 
 // linkText returns the description of the a element n: the text of its
-// first title child, else its text content, white space collapsed.
+// title child, else its text content, white space collapsed.
 func linkText(n *html.Node) string {
+	if t := childText(n, "title", maxLinkText); t != "" {
+		return t
+	}
+	return collapsedText(n, maxLinkText)
+}
+
+// childText returns the text of the first child element of n of the given
+// name that holds any, as [collapsedText] does, "" for none.
+func childText(n *html.Node, name string, limit int) string {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.ElementNode && c.Namespace == "svg" && c.Data == "title" {
-			if t := collapsedText(c); t != "" {
+		if c.Type == html.ElementNode && c.Namespace == "svg" && c.Data == name {
+			if t := collapsedText(c, limit); t != "" {
 				return t
 			}
-			break
 		}
 	}
-	return collapsedText(n)
+	return ""
 }
 
 // collapsedText returns the text under n, title and desc elements left
-// out, its white space collapsed, at most maxLinkText characters.
-func collapsedText(n *html.Node) string {
+// out, its white space collapsed, at most limit characters.
+func collapsedText(n *html.Node, limit int) string {
 	var sb strings.Builder
 	count, space := 0, false
 	var walk func(n *html.Node, depth int)
 	walk = func(n *html.Node, depth int) {
-		for c := n.FirstChild; c != nil && count < maxLinkText && depth < maxDepth; c = c.NextSibling {
+		for c := n.FirstChild; c != nil && count < limit && depth < maxDepth; c = c.NextSibling {
 			switch {
 			case c.Type == html.TextNode:
 				for _, ch := range c.Data {
-					if count >= maxLinkText {
+					if count >= limit {
 						return
 					}
 					if unicode.IsSpace(ch) {

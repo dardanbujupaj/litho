@@ -418,6 +418,25 @@ func newDocument(ctx context.Context, root *html.Node, opts Options, image bool)
 // Size returns the drawing's natural size.
 func (d *Document) Size() Size { return d.size }
 
+// ViewBox returns the width and height of the root's view box in CSS
+// pixels, false for a root without one.
+func (d *Document) ViewBox() (w, h float64, ok bool) {
+	return d.viewBox.w, d.viewBox.h, d.viewBox.ok
+}
+
+// maxDescription bounds the characters of a title or a description read.
+// Anti-DoS guard, not spec-mandated: a description is read by people, a
+// few hundred characters.
+const maxDescription = 4096
+
+// Title returns the title of the drawing, the root's title child (SVG 2,
+// 5.9), its white space collapsed, "" for none.
+func (d *Document) Title() string { return childText(d.root, "title", maxDescription) }
+
+// Description returns the description of the drawing, the root's desc
+// child (SVG 2, 5.9), its white space collapsed, "" for none.
+func (d *Document) Description() string { return childText(d.root, "desc", maxDescription) }
+
 // Warnings returns what the drawing holds that is not drawn as the source
 // means it, in the order met. The slice is a copy.
 func (d *Document) Warnings() []typeset.Warning {
