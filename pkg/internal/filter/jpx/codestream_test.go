@@ -227,10 +227,9 @@ func TestParseCodestream_Rejects(t *testing.T) {
 	withCOD := func(body ...byte) []byte {
 		return codestreamOf(slices.Concat(siz, seg(markerCOD, body...), qcd), part)
 	}
-	truncated := codestreamOf(main, part)
-	truncated = truncated[:len(truncated)-2]
-	overlong := slices.Clone(part)
-	binary.BigEndian.PutUint32(overlong[6:], 100)
+	whole := codestreamOf(main, part)
+	short := slices.Clone(part)
+	binary.BigEndian.PutUint32(short[6:], 13)
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -265,8 +264,9 @@ func TestParseCodestream_Rejects(t *testing.T) {
 		{"PPT alongside PPM", codestreamOf(slices.Concat(main, seg(markerPPM, 0, 0, 0, 0, 0)), tilePart(0, 0, seg(markerPPT, 0), nil)), ErrMalformed},
 		{"PPM for too few tile-parts", codestreamOf(slices.Concat(main, seg(markerPPM, 0)), part), ErrMalformed},
 		{"PPM for too many tile-parts", codestreamOf(slices.Concat(main, seg(markerPPM, 0, 0, 0, 0, 0, 0, 0, 0, 0)), part), ErrMalformed},
-		{"Psot past the end", codestreamOf(main, overlong), ErrMalformed},
-		{"no EOC", truncated, ErrMalformed},
+		{"Psot shorter than its markers", codestreamOf(main, short), ErrMalformed},
+		{"no byte of coded data", whole[:len(whole)-3], ErrMalformed},
+		{"no tile-part", whole[:len(whole)-2-len(part)], ErrMalformed},
 		{"segment longer than the data", codestreamOf(slices.Concat(main, []byte{0xFF, 0x64, 0xFF, 0xFF}), part), ErrMalformed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -43,7 +43,7 @@ func TestReadFile_JP2(t *testing.T) {
 	header := boxOf(BoxHeader, imageHeaderBox, vendor, greyBox, icc, pclr, cmap, cdef)
 	file := slices.Concat(signatureBox, fileTypeBox, header, boxOf(boxCodestream, annexJ10))
 
-	stream, hdr, err := readFile(file)
+	stream, hdr, _, err := readFile(file)
 	if err != nil {
 		t.Fatalf("readFile: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestReadFile_BoxLengths(t *testing.T) {
 	last = binary.BigEndian.AppendUint32(last, boxCodestream)
 	file := slices.Concat(signatureBox, fileTypeBox, header, last, annexJ10)
 
-	stream, hdr, err := readFile(file)
+	stream, hdr, _, err := readFile(file)
 	if err != nil {
 		t.Fatalf("readFile: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestReadFile_BoxLengths(t *testing.T) {
 func TestReadFile_Codestream(t *testing.T) {
 	t.Parallel()
 
-	stream, hdr, err := readFile(annexJ10)
+	stream, hdr, _, err := readFile(annexJ10)
 	if err != nil || hdr != nil || !bytes.Equal(stream, annexJ10) {
 		t.Errorf("readFile = %d bytes, %+v, %v", len(stream), hdr, err)
 	}
@@ -114,8 +114,8 @@ func TestReadFile_Rejects(t *testing.T) {
 	codestream := boxOf(boxCodestream, annexJ10)
 	reserved := slices.Clone(codestream)
 	binary.BigEndian.PutUint32(reserved, 2)
-	overlong := slices.Clone(codestream)
-	binary.BigEndian.PutUint32(overlong, uint32(len(codestream)+1))
+	overlong := slices.Clone(header)
+	binary.BigEndian.PutUint32(overlong, uint32(len(header)+1))
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -126,8 +126,8 @@ func TestReadFile_Rejects(t *testing.T) {
 		{"no codestream", slices.Concat(signatureBox, fileTypeBox, header)},
 		{"two headers", slices.Concat(signatureBox, fileTypeBox, header, header, codestream)},
 		{"reserved LBox", slices.Concat(signatureBox, fileTypeBox, header, reserved)},
-		{"box past the end", slices.Concat(signatureBox, fileTypeBox, header, overlong)},
-		{"stray bytes", slices.Concat(signatureBox, fileTypeBox, header, codestream, []byte{0, 0, 0})},
+		{"header box past the end", slices.Concat(signatureBox, fileTypeBox, overlong)},
+		{"stray bytes in place of the codestream", slices.Concat(signatureBox, fileTypeBox, header, []byte{0, 0, 0})},
 		{"palette of 1025 entries", slices.Concat(signatureBox, fileTypeBox, boxOf(BoxHeader, imageHeaderBox, greyBox, boxOf(boxPalette, []byte{0x04, 0x01, 1, 7}), boxOf(boxComponentMapping, []byte{0, 0, 1, 0})), codestream)},
 		{"palette shorter than its entries", slices.Concat(signatureBox, fileTypeBox, boxOf(BoxHeader, imageHeaderBox, greyBox, boxOf(boxPalette, []byte{0, 2, 1, 7, 0}), boxOf(boxComponentMapping, []byte{0, 0, 1, 0})), codestream)},
 		{"mapping type 2", slices.Concat(signatureBox, fileTypeBox, boxOf(BoxHeader, imageHeaderBox, greyBox, boxOf(boxPalette, []byte{0, 1, 1, 7, 0}), boxOf(boxComponentMapping, []byte{0, 0, 2, 0})), codestream)},
@@ -136,10 +136,26 @@ func TestReadFile_Rejects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, _, err := readFile(tc.data); !errors.Is(err, ErrMalformed) {
+			if _, _, _, err := readFile(tc.data); !errors.Is(err, ErrMalformed) {
 				t.Errorf("readFile = %v, want %v", err, ErrMalformed)
 			}
 		})
+	}
+}
+
+// TestReadFile_Cut reads the codestream of a file that ends inside its box, and
+// of one that ends inside a later box, whose codestream is whole.
+func TestReadFile_Cut(t *testing.T) {
+	t.Parallel()
+
+	file := slices.Concat(signatureBox, fileTypeBox, boxOf(BoxHeader, imageHeaderBox, greyBox), boxOf(boxCodestream, annexJ10))
+	stream, _, cut, err := readFile(file[:len(file)-7])
+	if err != nil || !cut || !bytes.Equal(stream, annexJ10[:len(annexJ10)-7]) {
+		t.Errorf("cut in the codestream: %d bytes, cut %v, %v", len(stream), cut, err)
+	}
+	stream, _, cut, err = readFile(append(slices.Clone(file), 0, 0, 0))
+	if err != nil || cut || !bytes.Equal(stream, annexJ10) {
+		t.Errorf("cut in a later box: %d bytes, cut %v, %v", len(stream), cut, err)
 	}
 }
 

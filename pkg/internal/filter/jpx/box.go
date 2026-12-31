@@ -68,9 +68,10 @@ func ReadBoxes(b []byte) ([]Box, error) {
 }
 
 // eachBox yields the boxes of b as [ReadBoxes] splits them, and ends at a
-// malformed box header with its error. The decoder walks with it and keeps no
-// list: a stream of 8-byte boxes compresses to almost nothing, and listed, it
-// takes many times its own size.
+// malformed box header with its error. A box that declares more bytes than
+// remain comes with that error and the bytes it has. The decoder walks with
+// it and keeps no list: a stream of 8-byte boxes compresses to almost nothing,
+// and listed, it takes many times its own size.
 func eachBox(b []byte) iter.Seq2[Box, error] {
 	return func(yield func(Box, error) bool) {
 		// The loop is bounded by len(b): every box header is at least 8
@@ -98,7 +99,11 @@ func eachBox(b []byte) iter.Seq2[Box, error] {
 			// Per T.800, Table I.1, LBox 2 to 7 are reserved and any length
 			// counts the header it sits in.
 			if length < head || length > uint64(len(rest)) {
-				yield(Box{}, fmt.Errorf("%w: box %q at offset %d declares %d bytes, %d remain", ErrMalformed, boxName(kind), off, length, len(rest)))
+				var b Box
+				if length >= head {
+					b = Box{Type: kind, Offset: off, Body: rest[head:]}
+				}
+				yield(b, fmt.Errorf("%w: box %q at offset %d declares %d bytes, %d remain", ErrMalformed, boxName(kind), off, length, len(rest)))
 				return
 			}
 			whole := rest[:length]
@@ -257,7 +262,8 @@ type channelDefinition struct {
 
 // readFile finds the codestream in data and the JP2 header describing it.
 // data is either a JP2 file (T.800, Annex I) or a bare codestream (Annex A),
-// in which case the header is nil.
+// in which case the header is nil. cut reports a codestream that its box says
+// runs past the end of data. The boxes after the codestream are not read.
 //
 // ISO 32000-1, 7.4.9 says the filter shall expect a full JPX file structure.
 // A bare codestream is accepted anyway: real documents embed such streams
@@ -268,21 +274,18 @@ type channelDefinition struct {
 //
 //   - All corpora: 3 streams are bare codestreams, and OpenJPEG decodes
 //     them.
-func readFile(data []byte) ([]byte, *fileHeader, error) {
+func readFile(data []byte) (codestream []byte, hdr *fileHeader, cut bool, err error) {
 	if bytes.HasPrefix(data, codestreamStart) {
-		return data, nil, nil
+		return data, nil, false, nil
 	}
-	// Every box header is checked before any box is read.
-	if err := checkBoxes(data); err != nil {
-		return nil, nil, err
-	}
-	var (
-		signed     bool
-		hdr        *fileHeader
-		codestream []byte
-		err        error
-	)
-	for b := range eachBox(data) { //nolint:errcheck // checkBoxes has passed: no error comes.
+	signed := false
+	for b, boxErr := range eachBox(data) {
+		if boxErr != nil {
+			if b.Type != boxCodestream || !signed {
+				return nil, nil, false, boxErr
+			}
+			cut = true
+		}
 		// T.800, I.5.1: the signature box is first, 12 bytes long.
 		if !signed {
 			if b.Type != boxSignature || !bytes.Equal(b.Body, signature) {
@@ -295,10 +298,10 @@ func readFile(data []byte) ([]byte, *fileHeader, error) {
 		case BoxHeader:
 			// T.800, I.5.3: one JP2 Header box, before the codestream.
 			if hdr != nil {
-				return nil, nil, fmt.Errorf("%w: more than one JP2 Header box", ErrMalformed)
+				return nil, nil, false, fmt.Errorf("%w: more than one JP2 Header box", ErrMalformed)
 			}
 			if hdr, err = readHeader(b.Body); err != nil {
-				return nil, nil, err
+				return nil, nil, false, err
 			}
 		case boxCodestream:
 			// T.800, I.2.2 allows several codestreams and a JP2 reader decodes
@@ -312,15 +315,15 @@ func readFile(data []byte) ([]byte, *fileHeader, error) {
 		}
 	}
 	if !signed {
-		return nil, nil, fmt.Errorf("%w: data is neither a JP2 file nor a codestream", ErrMalformed)
+		return nil, nil, false, fmt.Errorf("%w: data is neither a JP2 file nor a codestream", ErrMalformed)
 	}
 	if hdr == nil {
-		return nil, nil, fmt.Errorf("%w: no JP2 Header box before the codestream", ErrMalformed)
+		return nil, nil, false, fmt.Errorf("%w: no JP2 Header box before the codestream", ErrMalformed)
 	}
 	if codestream == nil {
-		return nil, nil, fmt.Errorf("%w: no Contiguous Codestream box", ErrMalformed)
+		return nil, nil, false, fmt.Errorf("%w: no Contiguous Codestream box", ErrMalformed)
 	}
-	return codestream, hdr, nil
+	return codestream, hdr, cut, nil
 }
 
 // readHeader reads the boxes of a JP2 Header box (T.800, I.5.3).

@@ -259,7 +259,7 @@ func TestHeaderReader_Stuffing(t *testing.T) {
 // the tile decoders.
 func decodeTiers(t *testing.T, data []byte) []*tileDecoder {
 	t.Helper()
-	stream, _, err := readFile(data)
+	stream, _, _, err := readFile(data)
 	if err != nil {
 		t.Fatalf("readFile: %v", err)
 	}

@@ -256,8 +256,8 @@ func TestRead_TakesTheLargestIcon(t *testing.T) {
 }
 
 // TestRead_WritesJPEG2000AsItIsFromPDF15 checks that a JP2 file is kept
-// from PDF 1.5 and decoded under PDF 1.4, and that a bare codestream is
-// decoded.
+// from PDF 1.5 and decoded under PDF 1.4, and that a bare codestream and a
+// file cut short are decoded.
 func TestRead_WritesJPEG2000AsItIsFromPDF15(t *testing.T) {
 	t.Parallel()
 	jp2 := imagetest.JPX(ramp(20, 10), imagetest.JPXOptions{})
@@ -270,6 +270,9 @@ func TestRead_WritesJPEG2000AsItIsFromPDF15(t *testing.T) {
 	j2k := imagetest.JPX(ramp(20, 10), imagetest.JPXOptions{Codestream: true})
 	if p := readOne(t, j2k, Options{}); p.Source.Layout.JPX {
 		t.Errorf("a bare codestream is kept: %+v", p.Source.Layout)
+	}
+	if p := readOne(t, jp2[:len(jp2)-20], Options{}); p.Source.Layout.JPX || p.Width != 20 || p.Height != 10 {
+		t.Errorf("a file cut short: %dx%d, layout %+v", p.Width, p.Height, p.Source.Layout)
 	}
 }
 

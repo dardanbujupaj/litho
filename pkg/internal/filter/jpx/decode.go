@@ -69,11 +69,21 @@ type Image struct {
 	Colours []Colour
 	header  *fileHeader
 	cs      *codestream
+	// cut reports data that stops before its codestream does.
+	cut bool
 	// x0, y0, x1 and y1 bound the image area on the reference grid (B.2).
 	x0, y0, x1, y1 int
 	// maxSamples is the cap [Describe] was given, which [Image.Render]
 	// applies to its grid too.
 	maxSamples int64
+}
+
+// Cut reports whether the data stops before the codestream's end: in a
+// tile-part, before the EOC marker (T.800, A.4.4), or before the end of the box
+// that holds it. The samples may be whole all the same, which
+// [Image.RenderChecked] tells.
+func (img *Image) Cut() bool {
+	return img.cut
 }
 
 // Component is one decoded component (T.800, B.2): Width x Height samples in
@@ -129,7 +139,7 @@ func Decode(ctx context.Context, data []byte, maxSamples int64) (*Image, error) 
 // Malformed data fails with [ErrMalformed], and a construct this package does
 // not implement with [ErrUnsupported].
 func Describe(data []byte, maxSamples int64) (*Image, error) {
-	stream, hdr, err := readFile(data)
+	stream, hdr, cut, err := readFile(data)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +151,7 @@ func Describe(data []byte, maxSamples int64) (*Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	img.header, img.cs = hdr, cs
+	img.header, img.cs, img.cut = hdr, cs, cut || cs.cut
 	if hdr != nil {
 		img.Colours = hdr.colours
 	}

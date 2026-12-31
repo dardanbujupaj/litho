@@ -400,6 +400,7 @@ func TestDecodeStreamReport_PartialImages(t *testing.T) {
 		data   []byte
 	}{
 		{"JPXDecode", cutJPX(t)},
+		{"JPXDecode", stoppedJPX(t)},
 		{"DCTDecode", cutJPEG(t)},
 	} {
 		dict := ast.PdfDict{"Filter": tc.filter, "Width": ast.PdfInt(40), "Height": ast.PdfInt(24)}
@@ -430,6 +431,14 @@ func cutJPEG(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()[:buf.Len()*4/5]
+}
+
+// stoppedJPX returns the codestream of T.800, J.10 whose data stops inside its
+// one tile-part.
+func stoppedJPX(t *testing.T) []byte {
+	t.Helper()
+	data := readJPX(t, "testdata/annex_j10.j2k")
+	return data[:len(data)-6]
 }
 
 // cutJPX returns the codestream of T.800, J.10 with its one tile-part cut

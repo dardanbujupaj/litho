@@ -40,6 +40,55 @@ func withoutTile(t *testing.T, b []byte, index int) []byte {
 	return append(out, b[off:]...)
 }
 
+// TestRenderChecked_DataCutShort renders every test codestream cut at a run of
+// lengths. Without the EOC marker alone it renders whole, with no error. Cut
+// earlier it gives samples for the whole image with ErrPartial, or is refused
+// when no coded data arrived.
+func TestRenderChecked_DataCutShort(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	conv := func(v int32, _ int, _ bool) byte { return byte(v) }
+	render := func(data []byte) ([]byte, error) {
+		img, err := Describe(data, DefaultMaxSamples)
+		if err != nil {
+			return nil, err
+		}
+		if img.Cut() != !bytes.HasSuffix(data, []byte{0xFF, 0xD9}) {
+			t.Errorf("Cut = %v for %d bytes", img.Cut(), len(data))
+		}
+		chs, err := img.Channels()
+		if err != nil {
+			return nil, err
+		}
+		return img.RenderChecked(ctx, chs, conv)
+	}
+	paths, err := filepath.Glob("testdata/*.j2k")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no test codestreams: %v", err)
+	}
+	for _, path := range paths {
+		data := readTestdata(t, filepath.Base(path))
+		want, err := render(data)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if got, err := render(data[:len(data)-2]); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s without its EOC marker: %d bytes, %v; want the whole image", path, len(got), err)
+		}
+		coded := bytes.Index(data, []byte{markerSOD >> 8, markerSOD & 0xFF}) + 2
+		for n := len(data) - 12; n > 0; n -= max(1, len(data)/60) {
+			got, err := render(data[:n])
+			switch {
+			case n <= coded && !errors.Is(err, ErrMalformed):
+				t.Errorf("%s cut to %d bytes: %v, want %v", path, n, err, ErrMalformed)
+			case n > coded && (len(got) != len(want) || !errors.Is(err, ErrPartial)):
+				t.Errorf("%s cut to %d bytes: %d samples, %v; want %d with %v", path, n, len(got), err, len(want), ErrPartial)
+			}
+		}
+	}
+}
+
 // TestRenderChecked_NamesPartialTiles renders tiles that lack coded data: one
 // that ends inside its last packet, one no tile-part carries, and one whose
 // segmentation symbols come out wrong. RenderChecked returns the samples Render

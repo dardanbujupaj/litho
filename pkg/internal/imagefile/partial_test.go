@@ -59,6 +59,7 @@ func cutPictures(t *testing.T) map[string]cutPicture {
 		"tiff t.4":         {fax(3), Unknown},
 		"tiff t.6":         {fax(4), Unknown},
 		"tiff huffman":     {fax(2), Unknown},
+		"jpeg 2000":        {cut(imagetest.JPX(pic, imagetest.JPXOptions{})), JPEG2000},
 		"ico":              {cut(imagetest.ICO(imagetest.ICOImage{Width: 64, Height: 48, Bits: 32, Data: imagetest.DIB(pic, 32)})), Unknown},
 	}
 }
@@ -76,8 +77,12 @@ func TestRead_ReportsAPictureDrawnInPart(t *testing.T) {
 				return err
 			},
 			"placed": func(ctx context.Context) error {
-				if tc.partial == JPEG {
+				switch tc.partial {
+				case JPEG:
 					_, err := JPEGImage(ctx, tc.data)
+					return err
+				case JPEG2000: // [Decode] takes none: a placed one is read as a file is.
+					_, err := Read(ctx, tc.data, JPEG2000, Options{}, func(*Picture) error { return nil })
 					return err
 				}
 				_, err := Decode(ctx, tc.data)
