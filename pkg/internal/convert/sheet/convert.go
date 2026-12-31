@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -67,6 +68,8 @@ type builder struct {
 	// vectors is what the lines and fills of the page being built are
 	// charged ([pageBuilder.chargeVectors]), given back once it is written.
 	vectors int64
+	// laid holds the margins laid out that later pages show again.
+	laid office.SharedMargins[marginsKey]
 	// record, when not nil, takes the warnings of a page built ahead
 	// ([pageAhead]).
 	record *[]pageNote
@@ -670,7 +673,7 @@ func (b *builder) renderPage(p *pagePlan, first bool, total int, built *builtPag
 	sp := p.sp
 	if p.notes != nil {
 		pg := &typeset.Page{Width: sp.width, Height: sp.height}
-		pg.Content = append(b.margins(p, first, p.number, total, sp.width, sp.height), p.notes.Content...)
+		pg.Content = slices.Concat(b.margins(p, first, total), p.notes.Content)
 		var st *typeset.StructElem
 		if p.noteTags != nil {
 			st = &typeset.StructElem{Kids: []*typeset.StructElem{p.noteTags}}
@@ -690,7 +693,7 @@ func (b *builder) renderPage(p *pagePlan, first bool, total int, built *builtPag
 	ox, oy := cellsOrigin(p, pb.dataW, pb.dataH)
 	pg := &typeset.Page{Width: sp.width, Height: sp.height, Fitted: sp.single}
 	if !sp.single {
-		pg.Content = append(pg.Content, b.margins(p, first, p.number, total, sp.width, sp.height)...)
+		pg.Content = append(pg.Content, b.margins(p, first, total)...)
 	}
 	grow := 0.0
 	clipW, clipH := pb.dataW, pb.dataH

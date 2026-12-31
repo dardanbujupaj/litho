@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
@@ -185,21 +186,62 @@ func (b *builder) partNode(spans []Span, f hfFields, align css.TextAlign, def Fo
 	return n
 }
 
-// margins returns the header and footer of page p, numbered number of
-// total, in page coordinates: each part laid out across the width between
-// the margins, the left part aligned left, the centre centred and the
-// right right, centred down the header's height, as Calc prints them
-// (ScPrintFunc::PrintHF).
-func (b *builder) margins(p *pagePlan, first bool, number, total int, width, height float64) []typeset.Fragment {
+// marginsKey names what the margins of a page show when no field of its
+// header and footer reads the page: the sheet, which of its headers and
+// footers, and the print scale.
+type marginsKey struct {
+	sp   *sheetPlan
+	m    *Margins
+	zoom float64
+}
+
+// paged reports a header or footer that shows its page's number, or how many
+// pages there are.
+func (m *Margins) paged() bool {
+	for _, parts := range [2][3][]Span{m.Header, m.Footer} {
+		for _, spans := range parts {
+			if slices.ContainsFunc(spans, func(s Span) bool { return s.Field == FieldPage || s.Field == FieldPages }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// margins returns the header and footer of page p of total, in page
+// coordinates, read and never written: those that show nothing of the page
+// are laid out once for the pages of a sheet. The page is charged for the
+// glyph runs it shows ([typeset.TextHeld]), whoever laid them out.
+func (b *builder) margins(p *pagePlan, first bool, total int) []typeset.Fragment {
 	hf := &p.sp.g.sh.HeaderFooter
-	m := hf.Odd
+	m := &hf.Odd
 	switch {
 	case hf.DifferentFirst && first:
-		m = hf.First
-	case hf.DifferentOddEven && number%2 == 0:
-		m = hf.Even
+		m = &hf.First
+	case hf.DifferentOddEven && p.number%2 == 0:
+		m = &hf.Even
 	}
-	f := hfFields{page: number, pages: total, sheet: p.sp.g.sh.Name}
+	key := marginsKey{sp: p.sp, m: m, zoom: p.zoom()}
+	if laid := b.laid.Get(key); laid != nil {
+		// A refusal ends the conversion's context.
+		limits.BudgetFrom(b.ctx).Take(1, typeset.TextHeld(&typeset.Page{Content: laid.Content}), "glyph runs")
+		return laid.Content
+	}
+	content := b.layMargins(p, m, total)
+	if !m.paged() {
+		b.laid.Keep(key, &office.LaidMargins{Content: content})
+	}
+	return content
+}
+
+// layMargins lays out the header and footer m on page p of total: each part
+// across the width between the margins, the left part aligned left, the
+// centre centred and the right right, centred down the header's height, as
+// Calc prints them (ScPrintFunc::PrintHF).
+func (b *builder) layMargins(p *pagePlan, m *Margins, total int) []typeset.Fragment {
+	hf := &p.sp.g.sh.HeaderFooter
+	width, height := p.sp.width, p.sp.height
+	f := hfFields{page: p.number, pages: total, sheet: p.sp.g.sh.Name}
 	// Calc prints the header and footer at the sheet's print scale
 	// (ScPrintFunc::PrintHF draws in the zoomed twip map mode): they are
 	// laid out on the page divided by the zoom and drawn multiplied by
