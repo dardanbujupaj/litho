@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/typeset"
 )
 
 // The units of OOXML lengths, in points.
@@ -111,8 +112,11 @@ func HexColor(s string) (css.Color, bool) {
 	if err != nil {
 		return css.Color{}, false
 	}
-	return css.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}, true
+	return RGB(uint32(v)), true
 }
+
+// RGB returns the opaque color 0xRRGGBB.
+func RGB(v uint32) css.Color { return css.Color(typeset.RGB(v)) }
 
 // Tint lightens c towards white as Word computes a themeTint (ECMA-376
 // Part 1, 17.3.2.41): the lightness of c in HSL taken to l·t + 1 - t, each

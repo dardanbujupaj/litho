@@ -371,7 +371,7 @@ func TestAutoColor_CyclesTinted(t *testing.T) {
 // among three series, 3b64ad among six, 8fa2d4 as the seventh, 375da1
 // among twelve and the thirteenth plain.
 func TestSeriesColor_OfficeCycles(t *testing.T) {
-	pal := []typeset.Color{rgb(0x4472c4), rgb(0xed7d31), rgb(0xa5a5a5), rgb(0xffc000), rgb(0x5b9bd5), rgb(0x70ad47)}
+	pal := []typeset.Color{typeset.RGB(0x4472c4), typeset.RGB(0xed7d31), typeset.RGB(0xa5a5a5), typeset.RGB(0xffc000), typeset.RGB(0x5b9bd5), typeset.RGB(0x70ad47)}
 	c := &Chart{Palette: pal, PaletteCycleTint: true}
 	for _, tc := range []struct {
 		i, n int
@@ -384,7 +384,7 @@ func TestSeriesColor_OfficeCycles(t *testing.T) {
 		{6, 12, 0x4472c4},
 	} {
 		got := c.SeriesColor(tc.i, tc.n)
-		w := rgb(tc.want)
+		w := typeset.RGB(tc.want)
 		if math.Abs(got.R-w.R) > 1.5/255 || math.Abs(got.G-w.G) > 1.5/255 || math.Abs(got.B-w.B) > 1.5/255 {
 			t.Errorf("series %d of %d: %.0f %.0f %.0f, want %06x", tc.i, tc.n, got.R*255, got.G*255, got.B*255, tc.want)
 		}
@@ -395,7 +395,7 @@ func TestSeriesColor_OfficeCycles(t *testing.T) {
 // before the last one, so that no series is tinted past white.
 func TestSeriesCount_KeepsTheIndexesOfDeletedSeries(t *testing.T) {
 	c := &Chart{
-		Palette:          []typeset.Color{rgb(0x4472c4), rgb(0xed7d31)},
+		Palette:          []typeset.Color{typeset.RGB(0x4472c4), typeset.RGB(0xed7d31)},
 		PaletteCycleTint: true,
 		Groups:           []*Group{{Series: []*Series{{Index: 1}, {Index: 21}}}, {Series: []*Series{{Index: 6}}}},
 	}

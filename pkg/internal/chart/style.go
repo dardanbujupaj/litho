@@ -10,13 +10,8 @@ import (
 // colours of a chart whose reader sets no palette (chart2's
 // ChartColorPaletteHelper default palette).
 var defaultPalette = []typeset.Color{
-	rgb(0x004586), rgb(0xff420e), rgb(0xffd320), rgb(0x579d1c), rgb(0x7e0021), rgb(0x83caff),
-	rgb(0x314004), rgb(0xaecf00), rgb(0x4b1f6f), rgb(0xff950e), rgb(0xc5000b), rgb(0x0084d1),
-}
-
-// rgb returns the opaque colour 0xRRGGBB.
-func rgb(v uint32) typeset.Color {
-	return typeset.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
+	typeset.RGB(0x004586), typeset.RGB(0xff420e), typeset.RGB(0xffd320), typeset.RGB(0x579d1c), typeset.RGB(0x7e0021), typeset.RGB(0x83caff),
+	typeset.RGB(0x314004), typeset.RGB(0xaecf00), typeset.RGB(0x4b1f6f), typeset.RGB(0xff950e), typeset.RGB(0xc5000b), typeset.RGB(0x0084d1),
 }
 
 // AutoColor returns the automatic colour of item i of n items: the

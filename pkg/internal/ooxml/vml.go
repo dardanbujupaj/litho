@@ -125,7 +125,7 @@ func VMLColor(s string) (css.Color, bool) {
 		return HexColor(s)
 	}
 	if v, ok := vmlColors[strings.ToLower(s)]; ok {
-		return hexColor(v), true
+		return RGB(v), true
 	}
 	return css.Color{}, false
 }

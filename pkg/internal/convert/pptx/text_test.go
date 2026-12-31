@@ -22,7 +22,7 @@ import (
 )
 
 // rgb returns the opaque colour of 0xRRGGBB.
-func rgb(v uint32) css.Color { return hex(v) }
+func rgb(v uint32) css.Color { return ooxml.RGB(v) }
 
 // sameColor reports whether two colours agree to a level of 255.
 func sameColor(a, b css.Color) bool {

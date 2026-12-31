@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
 
 // TestRead_PivotTableStyle checks the preset pivot table style painted
@@ -30,7 +31,7 @@ func TestRead_PivotTableStyle(t *testing.T) {
 		}
 		return *c.Style
 	}
-	accent := rgb(0x4472C4)
+	accent := ooxml.RGB(0x4472C4)
 	band, line := tint(accent, 0.79998168889431442), tint(accent, 0.39997558519241921)
 	for _, col := range []int{4, 5} {
 		if h := style(2, col); !near(h.Fill.Color, band) || !h.Font.Bold || h.Border[css.Bottom].Line != sheet.LineSolid || !near(h.Border[css.Bottom].Color, line) {

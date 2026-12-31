@@ -265,7 +265,7 @@ func colorValue(n *dom.Node) typeset.Color {
 	if err != nil {
 		return typeset.Black
 	}
-	return typeset.Color{R: float64(x>>16&0xff) / 255, G: float64(x>>8&0xff) / 255, B: float64(x&0xff) / 255, A: 1}
+	return typeset.RGB(uint32(x))
 }
 
 // dateText returns the text a date or time input n of type typ shows and

@@ -46,11 +46,6 @@ type widgetTheme struct {
 	selected typeset.Color
 }
 
-// hexColor returns the opaque colour 0xRRGGBB.
-func hexColor(v uint32) typeset.Color {
-	return typeset.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
-}
-
 // over returns c at opacity a composited over the opaque base.
 func over(c, base typeset.Color, a float64) typeset.Color {
 	mix := func(x, y float64) float64 { return float64(x*a) + float64(y*(1-a)) }
@@ -78,23 +73,23 @@ func over(c, base typeset.Color, a float64) typeset.Color {
 //     #74b374, a list box's selected rows #545454.
 var (
 	lightWidgets = widgetTheme{
-		field: hexColor(0xffffff), fieldEdge: over(hexColor(0x767676), hexColor(0xffffff), 0.75), listEdge: hexColor(0x767676),
-		button: hexColor(0xefefef), buttonEdge: hexColor(0x767676),
-		box: hexColor(0xffffff), boxEdge: hexColor(0x767676),
-		track: hexColor(0xefefef), trackEdge: over(hexColor(0x767676), hexColor(0xefefef), 0.5),
-		meterEdge: over(hexColor(0x767676), hexColor(0xefefef), 0.3),
-		accent:    hexColor(0x0075ff), tick: hexColor(0xffffff),
-		meter:    [3]typeset.Color{hexColor(0x107c10), hexColor(0xffb900), hexColor(0xd83b01)},
-		selected: hexColor(0xcecece),
+		field: typeset.RGB(0xffffff), fieldEdge: over(typeset.RGB(0x767676), typeset.RGB(0xffffff), 0.75), listEdge: typeset.RGB(0x767676),
+		button: typeset.RGB(0xefefef), buttonEdge: typeset.RGB(0x767676),
+		box: typeset.RGB(0xffffff), boxEdge: typeset.RGB(0x767676),
+		track: typeset.RGB(0xefefef), trackEdge: over(typeset.RGB(0x767676), typeset.RGB(0xefefef), 0.5),
+		meterEdge: over(typeset.RGB(0x767676), typeset.RGB(0xefefef), 0.3),
+		accent:    typeset.RGB(0x0075ff), tick: typeset.RGB(0xffffff),
+		meter:    [3]typeset.Color{typeset.RGB(0x107c10), typeset.RGB(0xffb900), typeset.RGB(0xd83b01)},
+		selected: typeset.RGB(0xcecece),
 	}
 	darkWidgets = widgetTheme{
-		field: hexColor(0x3b3b3b), fieldEdge: over(hexColor(0x858585), hexColor(0x3b3b3b), 0.75), listEdge: hexColor(0x858585),
-		button: hexColor(0x6b6b6b), buttonEdge: hexColor(0x6b6b6b),
-		box: hexColor(0x3b3b3b), boxEdge: hexColor(0x858585),
-		track: hexColor(0x3b3b3b), trackEdge: hexColor(0x858585), meterEdge: hexColor(0x858585),
-		accent: hexColor(0x99c8ff), tick: hexColor(0x3b3b3b),
-		meter:    [3]typeset.Color{hexColor(0x74b374), hexColor(0xffb900), hexColor(0xd83b01)},
-		selected: hexColor(0x545454),
+		field: typeset.RGB(0x3b3b3b), fieldEdge: over(typeset.RGB(0x858585), typeset.RGB(0x3b3b3b), 0.75), listEdge: typeset.RGB(0x858585),
+		button: typeset.RGB(0x6b6b6b), buttonEdge: typeset.RGB(0x6b6b6b),
+		box: typeset.RGB(0x3b3b3b), boxEdge: typeset.RGB(0x858585),
+		track: typeset.RGB(0x3b3b3b), trackEdge: typeset.RGB(0x858585), meterEdge: typeset.RGB(0x858585),
+		accent: typeset.RGB(0x99c8ff), tick: typeset.RGB(0x3b3b3b),
+		meter:    [3]typeset.Color{typeset.RGB(0x74b374), typeset.RGB(0xffb900), typeset.RGB(0xd83b01)},
+		selected: typeset.RGB(0x545454),
 	}
 )
 
@@ -129,7 +124,7 @@ func themeOf(st *css.Style) widgetTheme {
 	if contrastWithWhite(accent) < 3 {
 		t = darkWidgets
 	} else {
-		t.tick = hexColor(0xffffff)
+		t.tick = typeset.RGB(0xffffff)
 	}
 	t.accent = accent
 	return t

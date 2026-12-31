@@ -130,6 +130,11 @@ type Color struct {
 	R, G, B, A float64
 }
 
+// RGB returns the opaque color 0xRRGGBB.
+func RGB(v uint32) Color {
+	return Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
+}
+
 // Black is opaque black.
 var Black = Color{A: 1}
 

@@ -1566,7 +1566,7 @@ func TestChartFromElement_ThemelessColours(t *testing.T) {
 		t.Fatalf("palette %+v", c.Palette)
 	}
 	for i, want := range []uint32{0x4472c4, 0xed7d31, 0xa5a5a5, 0xffc000, 0x5b9bd5, 0x70ad47} {
-		if got, w := c.Palette[i], hexColor(want); got.R != w.R || got.G != w.G || got.B != w.B {
+		if got, w := c.Palette[i], RGB(want); got.R != w.R || got.G != w.G || got.B != w.B {
 			t.Errorf("palette %d %+v, want %06x", i, got, want)
 		}
 	}

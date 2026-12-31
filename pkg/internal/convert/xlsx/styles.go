@@ -147,7 +147,7 @@ func (s *styleSheet) indexed(i int) (css.Color, bool) {
 	case i == indexWindowBack:
 		return css.Color{R: 1, G: 1, B: 1, A: 1}, true
 	case i == indexNoteBack:
-		return rgb(0xFFFFE1), true
+		return ooxml.RGB(0xFFFFE1), true
 	}
 	return css.Color{}, false
 }
@@ -158,7 +158,7 @@ func (s *styleSheet) indexed(i int) (css.Color, bool) {
 func (r *reader) readStyles(main string) error {
 	s := &styleSheet{numFmts: map[int]string{}, resolved: map[int]*sheet.Style{}, tables: map[string]*tableStyle{}, dxfStyles: map[int]*sheet.Style{}}
 	for i, v := range defaultPalette {
-		s.palette[i] = rgb(v)
+		s.palette[i] = ooxml.RGB(v)
 	}
 	r.styles = s
 	name := r.related(main, relStyles, "the styles part", warn.Approximated, "its styles are left out")

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 	"github.com/gotenberg/litho/pkg/internal/warn"
 )
 
@@ -128,7 +129,7 @@ func TestRead_WorkbookWithoutThemeTakesOffices(t *testing.T) {
 		t.Errorf("warnings %v, want none", warnings)
 	}
 	c, _ := cellAt(doc.Sheets[0], 0, 0)
-	if c.Style == nil || !near(c.Style.Fill.Color, rgb(0x4472C4)) || c.Style.Font.Families[0] != "Test Sans" {
+	if c.Style == nil || !near(c.Style.Fill.Color, ooxml.RGB(0x4472C4)) || c.Style.Font.Families[0] != "Test Sans" {
 		t.Errorf("style %+v, want the fill of accent 1 of Office's theme and the font the record names", c.Style)
 	}
 }

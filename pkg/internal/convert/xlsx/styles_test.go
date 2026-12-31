@@ -11,6 +11,7 @@ import (
 	"github.com/gotenberg/litho/pkg/internal/convert/office"
 	"github.com/gotenberg/litho/pkg/internal/convert/sheet"
 	"github.com/gotenberg/litho/pkg/internal/css"
+	"github.com/gotenberg/litho/pkg/internal/ooxml"
 )
 
 // testTheme is a theme whose dk1 is black, lt1 white and accent1
@@ -101,8 +102,8 @@ func TestRead_Fonts(t *testing.T) {
 		{Families: []string{"Calibri"}, Size: 11, Bold: true},
 		// Excel prints the accounting underlines without a line.
 		{Families: []string{"Arial"}, Size: 9, Italic: true, Strike: true, Underline: sheet.NoUnderline, Script: sheet.Superscript, Color: css.Color{R: 1, A: 1}},
-		{Families: []string{"Arial"}, Size: 11, Underline: sheet.Single, Color: tint(rgb(0x4472C4), -0.5)},
-		{Families: []string{"Calibri"}, Size: 11, Underline: sheet.NoUnderline, Color: rgb(0x008000)},
+		{Families: []string{"Arial"}, Size: 11, Underline: sheet.Single, Color: tint(ooxml.RGB(0x4472C4), -0.5)},
+		{Families: []string{"Calibri"}, Size: 11, Underline: sheet.NoUnderline, Color: ooxml.RGB(0x008000)},
 		{Families: []string{"Calibri"}, Size: 11},
 		// Excel has no DejaVu Sans and prints it in Arial.
 		{Families: []string{"Arial"}, Size: 11},
@@ -113,7 +114,7 @@ func TestRead_Fonts(t *testing.T) {
 			t.Errorf("font %d = %+v, want %+v", i, got, want)
 		}
 	}
-	if got := styleOf(t, doc, 2).Font.Color; !near(got, rgb(0x203864)) {
+	if got := styleOf(t, doc, 2).Font.Color; !near(got, ooxml.RGB(0x203864)) {
 		t.Errorf("accent1 darkened by half = %+v, want 203864", got)
 	}
 	if f := doc.Default.Font; f.Families[0] != "Test Sans" || f.Size != 11 {
@@ -149,15 +150,15 @@ func TestRead_Fills(t *testing.T) {
 			`<fill><patternFill patternType="darkGray"><fgColor auto="1"/><bgColor rgb="FFFFFFFF"/></patternFill></fill>`,
 		"", "", `<xf fillId="2"/><xf fillId="3"/><xf fillId="4"/><xf fillId="5"/><xf fillId="1"/><xf fillId="6"/><xf fillId="7"/>`, 7)
 	for i, want := range []css.Color{
-		rgb(0xDDEEFF),
-		rgb(0xBFBFBF),
+		ooxml.RGB(0xDDEEFF),
+		ooxml.RGB(0xBFBFBF),
 		{},
-		rgb(0x80007F),
-		rgb(0xDFDFDF),
+		ooxml.RGB(0x80007F),
+		ooxml.RGB(0xDFDFDF),
 		// A solid fill of the automatic colour paints the window colour.
-		rgb(0xFFFFFF),
+		ooxml.RGB(0xFFFFFF),
 		// A pattern's automatic colour is the window text colour.
-		rgb(0x404040),
+		ooxml.RGB(0x404040),
 	} {
 		if got := styleOf(t, doc, i).Fill.Color; !near(got, want) {
 			t.Errorf("fill %d = %+v, want %+v", i, got, want)
@@ -179,8 +180,8 @@ func TestRead_GradientFills(t *testing.T) {
 			`<fill><gradientFill>`+many.String()+`</gradientFill></fill>`,
 		"", "", `<xf fillId="2"/><xf fillId="3"/><xf fillId="4"/>`, 3)
 	g := styleOf(t, doc, 0).Fill.Gradient
-	if g == nil || g.Path || g.Degree != 45 || len(g.Stops) != 4 || g.Stops[0] != (sheet.GradientStop{Color: rgb(0xFF0000)}) ||
-		g.Stops[1].Position != 0.2 || g.Stops[3] != (sheet.GradientStop{Position: 1, Color: rgb(0x0000FF)}) {
+	if g == nil || g.Path || g.Degree != 45 || len(g.Stops) != 4 || g.Stops[0] != (sheet.GradientStop{Color: ooxml.RGB(0xFF0000)}) ||
+		g.Stops[1].Position != 0.2 || g.Stops[3] != (sheet.GradientStop{Position: 1, Color: ooxml.RGB(0x0000FF)}) {
 		t.Errorf("linear %+v", g)
 	}
 	g = styleOf(t, doc, 1).Fill.Gradient
@@ -259,7 +260,7 @@ func TestRead_StyleRecords(t *testing.T) {
 		`<xf numFmtId="10" fontId="1" fillId="2"><alignment horizontal="right"/></xf>`,
 		`<xf xfId="1"/><xf xfId="1" fontId="0" applyFont="0"/>`, 2)
 	a, b := styleOf(t, doc, 0), styleOf(t, doc, 1)
-	if a.Format != "0.00%" || !a.Font.Bold || !near(a.Fill.Color, rgb(0x123456)) || a.Align.Horizontal != sheet.HGeneral {
+	if a.Format != "0.00%" || !a.Font.Bold || !near(a.Fill.Color, ooxml.RGB(0x123456)) || a.Align.Horizontal != sheet.HGeneral {
 		t.Errorf("inherited style %+v", a)
 	}
 	if b.Font.Bold || b.Format != "0.00%" {
@@ -278,7 +279,7 @@ func TestRead_SystemThemeColors(t *testing.T) {
 	files := workbookFiles([]testSheet{{name: "S", xml: `<sheetData><row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>1</v></c><c r="C1" s="3"><v>1</v></c></row></sheetData>`}},
 		styles, "", "", map[string]string{"xl/theme/theme1.xml": theme})
 	doc, _ := readBytes(t, zipFiles(t, files))
-	for i, want := range []css.Color{{A: 1}, tint(css.Color{R: 1, G: 1, B: 1, A: 1}, -0.5), rgb(0x4472C4)} {
+	for i, want := range []css.Color{{A: 1}, tint(css.Color{R: 1, G: 1, B: 1, A: 1}, -0.5), ooxml.RGB(0x4472C4)} {
 		if got := styleOf(t, doc, i).Font.Color; !near(got, want) {
 			t.Errorf("column %d colour %v, want %v", i, got, want)
 		}
@@ -368,8 +369,8 @@ func TestTint_ExcelColours(t *testing.T) {
 		{0x000000, 0.7999816888943144, 0xCCCCCC},
 		{0xFFFFFF, -0.1499984740745262, 0xD9D9D9},
 	} {
-		got := tint(rgb(tc.base), tc.tint)
-		if want := rgb(tc.want); got != want {
+		got := tint(ooxml.RGB(tc.base), tc.tint)
+		if want := ooxml.RGB(tc.want); got != want {
 			t.Errorf("tint(%06X, %v) = %v, want %06X", tc.base, tc.tint, got, tc.want)
 		}
 	}

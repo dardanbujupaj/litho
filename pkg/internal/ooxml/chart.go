@@ -54,10 +54,10 @@ const defaultChartStyle = 2
 //     body text in Calibri and headings in Calibri Light.
 //   - PowerPoint is not measured.
 var officeTheme = &Theme{Colors: map[string]css.Color{
-	"dk1": hexColor(0x000000), "lt1": hexColor(0xffffff), "dk2": hexColor(0x44546a), "lt2": hexColor(0xe7e6e6),
-	"accent1": hexColor(0x4472c4), "accent2": hexColor(0xed7d31), "accent3": hexColor(0xa5a5a5),
-	"accent4": hexColor(0xffc000), "accent5": hexColor(0x5b9bd5), "accent6": hexColor(0x70ad47),
-	"hlink": hexColor(0x0563c1), "folHlink": hexColor(0x954f72),
+	"dk1": RGB(0x000000), "lt1": RGB(0xffffff), "dk2": RGB(0x44546a), "lt2": RGB(0xe7e6e6),
+	"accent1": RGB(0x4472c4), "accent2": RGB(0xed7d31), "accent3": RGB(0xa5a5a5),
+	"accent4": RGB(0xffc000), "accent5": RGB(0x5b9bd5), "accent6": RGB(0x70ad47),
+	"hlink": RGB(0x0563c1), "folHlink": RGB(0x954f72),
 }, Minor: FontScheme{Latin: "Calibri"}, Major: FontScheme{Latin: "Calibri Light"}}
 
 // OfficeTheme returns a copy of the Office theme of Office 2013 to 2021,
@@ -66,11 +66,6 @@ func OfficeTheme() *Theme {
 	t := *officeTheme
 	t.Colors = maps.Clone(officeTheme.Colors)
 	return &t
-}
-
-// hexColor returns the opaque colour 0xRRGGBB.
-func hexColor(v uint32) css.Color {
-	return css.Color{R: float64(v>>16&0xff) / 255, G: float64(v>>8&0xff) / 255, B: float64(v&0xff) / 255, A: 1}
 }
 
 // ParseChart reads the chart part of pkg (ECMA-376 Part 1, 21.2: a
