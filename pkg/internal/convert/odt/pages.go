@@ -984,7 +984,7 @@ func (f *pageFlow) measure(g *hfGeom, pages int) float64 {
 	})
 	defer res.Release()
 	if err != nil {
-		f.b.notLaidOut("a header or footer", err)
+		f.b.furnitureNotLaidOut(err)
 		return 0
 	}
 	if r, ok := res.Extents["odt-hf-measure"]; ok {
@@ -993,11 +993,11 @@ func (f *pageFlow) measure(g *hfGeom, pages int) float64 {
 	return 0
 }
 
-// notLaidOut settles err, met laying out what: one that ends the conversion
-// is recorded, any other leaves what out with a warning.
-func (b *builder) notLaidOut(what string, err error) {
+// furnitureNotLaidOut settles err, met laying out a header or footer: one that
+// ends the conversion is recorded, any other leaves it out with a warning.
+func (b *builder) furnitureNotLaidOut(err error) {
 	if err != nil && !b.stop(err) {
-		b.warn("not-laid-out", warn.TextNotLaidOut, warn.Omitted, what+" does not lay out and is left out: "+err.Error())
+		b.warn("not-laid-out", warn.TextNotLaidOut, warn.Omitted, "a header or footer does not lay out and is left out: "+err.Error())
 	}
 }
 
@@ -1099,7 +1099,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 	res, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 	defer res.Release()
 	if err != nil || len(res.Pages) == 0 {
-		f.b.notLaidOut("a header or footer", err)
+		f.b.furnitureNotLaidOut(err)
 		return nil
 	}
 	m := &office.LaidMargins{Links: res.Pages[0].Links}
@@ -1122,7 +1122,7 @@ func (f *pageFlow) marginContent(info layout.PageInfo, pages int) []typeset.Frag
 		fr, err := layout.Part(f.b.ctx, rn, f.b.fonts, opts)
 		defer fr.Release()
 		if err != nil || len(fr.Pages) == 0 {
-			f.b.notLaidOut("a header or footer", err)
+			f.b.furnitureNotLaidOut(err)
 		} else {
 			m.Front = artifacts(fr.Pages[0].Content)
 			f.frontPaint = m.Front
@@ -1224,7 +1224,7 @@ func (f *pageFlow) hfExclusions(g *pageGeom) *[]layout.PageExclusion {
 	})
 	defer res.Release()
 	if err != nil {
-		f.b.notLaidOut("a header or footer", err)
+		f.b.furnitureNotLaidOut(err)
 		return nil
 	}
 	var out []layout.PageExclusion
