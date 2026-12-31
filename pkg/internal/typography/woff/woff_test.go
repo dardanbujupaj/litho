@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"testing"
+	"testing/iotest"
 
 	"github.com/gotenberg/litho/pkg/internal/typography/truetype"
 )
@@ -563,5 +566,16 @@ func TestDecode_StopsOnCancel(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: Decode on a cancelled context = %v, want context.Canceled alone", name, err)
 		}
+	}
+}
+
+// TestReadExactly_KeepsAFailedRead checks that a read that fails with an
+// error that wraps io.EOF fails, however many bytes came before it.
+func TestReadExactly_KeepsAFailedRead(t *testing.T) {
+	t.Parallel()
+	failed := fmt.Errorf("the disk went away: %w", io.EOF)
+	r := io.MultiReader(bytes.NewReader([]byte("abc")), iotest.ErrReader(failed))
+	if got, err := readExactly(t.Context(), r, 3); !errors.Is(err, failed) {
+		t.Errorf("read %q, error %v, want %v", got, err, failed)
 	}
 }

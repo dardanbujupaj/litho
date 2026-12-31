@@ -1,9 +1,11 @@
 package text
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"sync"
 	"testing"
@@ -191,4 +193,17 @@ func TestFonts_ConversionsShareAnImage(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// TestImageGroup_RefusesAFileCutShort checks that a font file that holds
+// fewer bytes than it did when it was indexed is an error, which no caller
+// may take for a clean end, and not a program that ends in zeros.
+func TestImageGroup_RefusesAFileCutShort(t *testing.T) {
+	t.Parallel()
+	g := &imageGroup{src: &fontSource{path: "a.ttf", open: func(string) (sfntFile, int64, error) {
+		return memFile{bytes.NewReader(make([]byte, 100))}, 4096, nil
+	}}}
+	if data, _, err := g.read(); !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		t.Errorf("read %d bytes, error %v, want io.ErrUnexpectedEOF", len(data), err)
+	}
 }
