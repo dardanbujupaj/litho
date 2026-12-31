@@ -212,6 +212,50 @@ func TestAltChunk_ReadsItsBytesAsAnHTMLDocument(t *testing.T) {
 	}
 }
 
+// TestAltChunk_ReadsPlainTextInItsEncoding checks that a plain text chunk
+// is read as a plain text file is: in UTF-8 but for the bytes that are not,
+// in UTF-16 with a byte order mark or without one, else in Windows-1252,
+// with a warning where nothing in it names the encoding.
+func TestAltChunk_ReadsPlainTextInItsEncoding(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		chunk, want string
+		guessed     bool
+	}{
+		"utf-8 with a byte order mark":  {"\xef\xbb\xbfcaf\xc3\xa9", "café", false},
+		"utf-8 but for a byte":          {"caf\xc3\xa9 No\xc3\xabl caf\xe9", "café Noël caf\uFFFD", true},
+		"utf-16 with a byte order mark": {"\xff\xfec\x00a\x00f\x00\xe9\x00", "café", false},
+		"utf-16 without one":            {"c\x00a\x00f\x00\xe9\x00", "café", true},
+		"windows-1252":                  {"caf\xe9", "café", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := pkgFiles(`<w:altChunk r:id="rIdT"/>`, map[string]string{"word/chunk.txt": tc.chunk})
+			files["word/_rels/document.xml.rels"] = strings.Replace(files["word/_rels/document.xml.rels"], `</Relationships>`,
+				`<Relationship Id="rIdT" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.txt"/></Relationships>`, 1)
+			pkg, err := ooxml.Open(t.Context(), zipFiles(t, files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := load(context.Background(), pkg, testFonts(t), office.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := &layout.Node{Kind: layout.Element, Style: d.blockStyle()}
+			for _, s := range d.body(d.root) {
+				root.Children = append(root.Children, d.sectionNode(s, nil))
+			}
+			if got := textOf(root); got != tc.want {
+				t.Errorf("text %q, want %q", got, tc.want)
+			}
+			guessed := slices.ContainsFunc(d.warnings, func(w typeset.Warning) bool { return w.Code == warn.EncodingGuessed })
+			if guessed != tc.guessed {
+				t.Errorf("warnings %+v, want a guess %v", d.warnings, tc.guessed)
+			}
+		})
+	}
+}
+
 // TestAltChunk_WordprocessingML imports a chunk that is a
 // WordprocessingML document in place: its paragraphs and table flow
 // between the paragraphs around it, and the document's package is its
