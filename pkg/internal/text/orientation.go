@@ -60,6 +60,13 @@ func followsBase(r rune) bool {
 	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc, unicode.Variation_Selector) || r == zeroWidthJoin || r == '‌'
 }
 
+// JoinsPrevious reports a character shaped with the one before it: a
+// combining mark, a joiner or non-joiner, a variation selector or an emoji
+// modifier.
+func JoinsPrevious(r rune) bool {
+	return followsBase(r) || r >= 0x1f3fb && r <= 0x1f3ff
+}
+
 // splitByOrientation cuts in, shaped in a style of orientation o, into
 // pieces of one orientation each: the upright pieces shaped top to
 // bottom, with the vertical forms and metrics of their face (OpenType
